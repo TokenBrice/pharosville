@@ -48,6 +48,10 @@
    "AxCNH",
    "AxCNH"
   ],
+  "bnbusd-sigma-money": [
+   "bnbUSD",
+   "bnbUSD"
+  ],
   "bold-liquity": [
    "BOLD",
    "Liquity BOLD"
@@ -232,6 +236,10 @@
    "EUSD",
    "Electronic Dollar"
   ],
+  "eusd-own": [
+   "eUSD",
+   "Own eUSD"
+  ],
   "eusd-telcoin": [
    "eUSD",
    "eUSD"
@@ -288,6 +296,10 @@
    "GBPm",
    "Mento British Pound"
   ],
+  "gdlr-doma": [
+   "GDLR",
+   "GDollar"
+  ],
   "ggbr-goldfish-gold": [
    "GGBR",
    "Goldfish Gold"
@@ -340,6 +352,10 @@
    "IDRX",
    "IDRX"
   ],
+  "invusd-inverse-finance": [
+   "invUSD",
+   "invUSD"
+  ],
   "itry-brix": [
    "iTRY",
    "Brix iTRY"
@@ -355,6 +371,10 @@
   "jpyc-jpyc": [
    "JPYC",
    "JPY Coin"
+  ],
+  "jpydf-deltaforesight": [
+   "JPYdf",
+   "JPYdf"
   ],
   "jpym-mento": [
    "JPYm",
@@ -524,6 +544,10 @@
    "scUSD",
    "Rings scUSD"
   ],
+  "sdlr-doma": [
+   "SDLR",
+   "SDollar"
+  ],
   "sofid-sofi": [
    "SOFID",
    "SoFiUSD"
@@ -531,6 +555,10 @@
   "stbt-matrixdock": [
    "STBT",
    "Matrixdock Short-Term Treasury Bill Token"
+  ],
+  "stt-silvertimes": [
+   "STT",
+   "SilverTimes Token"
   ],
   "suiusde-sui": [
    "suiUSDe",
@@ -544,6 +572,10 @@
    "swanUSD",
    "swanUSD"
   ],
+  "tbrl-tenbin": [
+   "tBRL",
+   "Tenbin Brazilian Real"
+  ],
   "tgbp-tokenised": [
    "tGBP",
    "Tokenised GBP"
@@ -551,6 +583,10 @@
   "thusd-theo": [
    "THUSD",
    "Theo thUSD"
+  ],
+  "tmxn-tenbin": [
+   "tMXN",
+   "Tenbin Mexican Peso"
   ],
   "trusd-tori": [
    "trUSD",
@@ -611,10 +647,6 @@
   "usdcv-societe-generale-forge": [
    "USDCV",
    "USD CoinVertible"
-  ],
-  "usdcx-movement": [
-   "USDCx",
-   "Movement USDCx"
   ],
   "usdd-tron-dao-reserve": [
    "USDD",
@@ -744,6 +776,10 @@
    "USDU",
    "USDU Finance"
   ],
+  "usdv-delpho": [
+   "USDV",
+   "Delpho USDV"
+  ],
   "usdv-solomon-v2": [
    "USDV",
    "Solomon USDv"
@@ -836,6 +872,10 @@
    "XAGm",
    "Matrixdock Silver"
   ],
+  "xauh-herculis": [
+   "XAUH",
+   "Herculis Gold Coin"
+  ],
   "xaum-matrixdock": [
    "XAUm",
    "Matrixdock Gold"
@@ -918,6 +958,10 @@
    "BUIDL",
    "BlackRock USD Institutional Digital Liquidity Fund"
   ],
+  "cetes-etherfuse": [
+   "CETES",
+   "Etherfuse CETES"
+  ],
   "eutbl-spiko": [
    "EUTBL",
    "Spiko EU T-Bills Money Market Fund"
@@ -926,6 +970,10 @@
    "JAAA",
    "Janus Henderson Anemoy AAA CLO Fund"
   ],
+  "jltxx-jpmorgan": [
+   "JLTXX",
+   "JPMorgan OnChain Liquidity-Token Money Market Fund"
+  ],
   "jtrsy-anemoy": [
    "JTRSY",
    "Janus Henderson Anemoy Treasury Fund"
@@ -933,6 +981,10 @@
   "mf-one-midas": [
    "mF-ONE",
    "Midas mF-ONE"
+  ],
+  "mglo-midas-fasanara": [
+   "mGLO",
+   "Midas Fasanara Global Open"
   ],
   "mglobal-midas-fasanara": [
    "mGLOBAL",
@@ -945,6 +997,10 @@
   "reusd-re-protocol": [
    "reUSD",
    "Re Protocol reUSD"
+  ],
+  "tbill-openeden": [
+   "TBILL",
+   "OpenEden TBILL"
   ],
   "thbill-theo": [
    "thBILL",
@@ -965,6 +1021,10 @@
   "vbill-vaneck": [
    "VBILL",
    "VanEck Treasury Fund"
+  ],
+  "wtgxx-wisdomtree": [
+   "WTGXX",
+   "WisdomTree Treasury Money Market Digital Fund"
   ]
  },
  "yard": {
@@ -979,6 +1039,14 @@
   "arc-anq": [
    "ARC",
    "ARC"
+  ],
+  "bancomat-coin-flowpay": [
+   "EUR-BANCOMAT",
+   "BANCOMAT Coin"
+  ],
+  "beatusd-hyperbeat": [
+   "beatUSD",
+   "Hyperbeat USD"
   ],
   "bils-bitsofgold": [
    "BILS",
@@ -1020,6 +1088,10 @@
    "EJPY",
    "EJPY"
   ],
+  "eub-bison-bank": [
+   "EUB",
+   "Bison Bank EUB"
+  ],
   "eur-qivalis": [
    "EURqi",
    "Qivalis Euro"
@@ -1060,6 +1132,14 @@
    "FIUSD",
    "Fiserv USD"
   ],
+  "fusd-falcon": [
+   "fUSD",
+   "Falcon Finance USD"
+  ],
+  "gbp-monee": [
+   "GBP-MONEE",
+   "Monee GBP stablecoin"
+  ],
   "gbp-vvtx": [
    "GBP-VVTX",
    "VVTX GBP stablecoin"
@@ -1096,10 +1176,6 @@
    "JPY-MEGABANKS",
    "Japan Megabank JPY Stablecoin"
   ],
-  "jpydf-deltaforesight": [
-   "JPYdf",
-   "JPYdf"
-  ],
   "klarnausd-klarna": [
    "KLARNAUSD",
    "KlarnaUSD"
@@ -1119,6 +1195,14 @@
   "kusd-kerne": [
    "kUSD",
    "Kerne USD"
+  ],
+  "lavausd-lava": [
+   "LavaUSD",
+   "LavaUSD"
+  ],
+  "musd-mercadopago": [
+   "MUSD",
+   "Meli Dólar"
   ],
   "net-cloudflare": [
    "NET",
@@ -1180,6 +1264,10 @@
    "SQUSD",
    "Squads USD"
   ],
+  "tako-takenos": [
+   "TAKO",
+   "Takenos USD"
+  ],
   "tgld-tenbin": [
    "tGLD",
    "Tenbin Gold"
@@ -1187,6 +1275,10 @@
   "thgold-theo": [
    "THGOLD",
    "Theo thGOLD"
+  ],
+  "thslvr-theo": [
+   "thSLVR",
+   "Theo thSLVR"
   ],
   "usd-bank-consortium": [
    "USD-CONSORTIUM",
@@ -1200,6 +1292,10 @@
    "USDAU",
    "AllUnity USD"
   ],
+  "usdcx-canton": [
+   "USDCx",
+   "Canton USDCx"
+  ],
   "usdf-flipcash": [
    "USDF",
    "Flipcash USDF"
@@ -1207,6 +1303,10 @@
   "usdpa-gr8-pay": [
    "USD.PA",
    "GR8 Pay USD PARITY"
+  ],
+  "usds-arq": [
+   "USDS",
+   "ARQ USDs"
   ],
   "usdvb-versabank": [
    "VUSD",
@@ -1227,6 +1327,10 @@
   "weur-aplauz": [
    "WEUR",
    "Aplauz WEUR"
+  ],
+  "wylds-hastra": [
+   "wYLDS",
+   "Hastra Wrapped YLDS"
   ],
   "zlusd-zelle": [
    "ZLUSD",
