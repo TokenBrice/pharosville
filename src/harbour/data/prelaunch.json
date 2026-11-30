@@ -1,10 +1,10 @@
 {
  "source": "pharos-watch shared/data/stablecoins/coins.generated.json (status: pre-launch)",
- "count": 66,
+ "count": 77,
  "phases": {
-  "announced": 21,
-  "launched": 22,
-  "launching-soon": 3,
+  "announced": 23,
+  "launched": 29,
+  "launching-soon": 5,
   "testnet": 7,
   "null": 8,
   "beta": 2,
@@ -129,6 +129,72 @@
    "logo": "/logos/arc-anq.png",
    "brandColor": null,
    "llamaId": null,
+   "geckoId": null
+  },
+  {
+   "id": "bancomat-coin-flowpay",
+   "name": "BANCOMAT Coin",
+   "symbol": "EUR-BANCOMAT",
+   "pegCurrency": "EUR",
+   "pegType": "peggedEUR",
+   "launchPhase": "announced",
+   "launchPhaseDetail": "BANCOMAT S.p.A. formally unveiled BANCOMAT Coin (formerly developed under the working title EUR.BANK) on November 24, 2026. Initial issuance is assigned to wholly owned Italian fintech subsidiary FlowPay (acquired July 22, 2025 with Bank of Italy approval), targeting market entry in the first months of 2027 subject to completion of the regulatory authorization process. Arbitrum (developed by Offchain Labs) will provide public blockchain infrastructure alongside Italian ecosystem partners Hercle, Young Platform, CheckSig, and Conio, following technical trials with nine Italian banks. EUR-BANCOMAT is Pharos's descriptive display label because no exchange ticker is published; no mainnet Arbitrum contract is deployed.",
+   "expectedLaunchDate": "2027-Q1",
+   "announcedDate": "2026-11-24",
+   "milestones": [
+    {
+     "date": "2025-07-22",
+     "type": "milestone",
+     "title": "BANCOMAT completes FlowPay acquisition with Bank of Italy approval",
+     "sourceUrl": "https://bancomat.it/en/press-releases/bancomat-acquires-flowpay-closing-finalized"
+    },
+    {
+     "date": "2026-10-29",
+     "type": "partnership",
+     "title": "Hercle joins BANCOMAT's EUR.BANK stablecoin ecosystem",
+     "sourceUrl": "https://bancomat.it/en/press-releases/bancomat-welcomes-hercle-to-the-eur-bank-initiative"
+    },
+    {
+     "date": "2026-11-24",
+     "type": "announcement",
+     "title": "BANCOMAT unveils BANCOMAT Coin name, FlowPay issuer role, and Arbitrum rail",
+     "sourceUrl": "https://bancomat.it/en/press-releases/nasce-bancomat-coin-la-nuova-stablecoin-in-euro"
+    }
+   ],
+   "issuer": "Italy",
+   "logo": "/logos/bancomat-coin-flowpay.png",
+   "brandColor": "#1381ae",
+   "llamaId": null,
+   "geckoId": null
+  },
+  {
+   "id": "beatusd-hyperbeat",
+   "name": "Hyperbeat USD",
+   "symbol": "beatUSD",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "Hyperbeat launched Liquid Banking on April 8, 2026 with beatUSD as its on-chain Cash Mode spending and settlement token on HyperEVM (0x669abe85f96a9e3b34723f7be9bc6f250abc0cc1, 6 decimals). Live HyperEVM RPC inspection on November 27, 2026 (block 52396858) confirms positive supply of 886,600.43 beatUSD and an unset beforeTransfer hook (open-loop transfers), matching DefiLlama stablecoin ID 397 supply tracking since June 19, 2026. The same CREATE2 BoringVault address is also deployed on Ethereum mainnet with zero supply. No admitted market price lane exists: DefiLlama price is null, exact-contract quotes are empty, DexScreener lists no pairs, and GeckoTerminal reports null USD price.",
+   "expectedLaunchDate": null,
+   "announcedDate": "2026-04-08",
+   "milestones": [
+    {
+     "date": "2026-04-08",
+     "type": "milestone",
+     "title": "Hyperbeat launches Liquid Banking with beatUSD on HyperEVM",
+     "sourceUrl": "https://hyperbeat.org/blog/introducing-liquid-banking"
+    },
+    {
+     "date": "2026-11-18",
+     "type": "milestone",
+     "title": "Hyperbeat launches USD+ yield vault accepting beatUSD deposits",
+     "sourceUrl": "https://hyperbeat.org/blog/introducing-usd-plus"
+    }
+   ],
+   "issuer": null,
+   "logo": "/logos/beatusd-hyperbeat.png",
+   "brandColor": "#242424",
+   "llamaId": "397",
    "geckoId": null
   },
   {
@@ -267,6 +333,12 @@
      "type": "milestone",
      "title": "B3 says B3RL will not settle the first tokenized shares",
      "sourceUrl": "https://bpmoney.com.br/mercado/cripto/b3-acoes-tokenizadas-2027-licenca-cripto-banco-central/"
+    },
+    {
+     "date": "2026-11-27",
+     "type": "partnership",
+     "title": "B3 and six Brazilian financial institutions announce Open BRL stablecoin initiative",
+     "sourceUrl": "https://b3.com.br/pt_br/noticias/bolsa-e-seis-instituicoes-financeiras-se-unem-para-criar-stablecoin-em-reais.htm"
     }
    ],
    "issuer": "Brazil",
@@ -315,6 +387,12 @@
      "type": "milestone",
      "title": "Itaú digital-assets head reiterates watchful stance; no own-stablecoin decision",
      "sourceUrl": "https://bitnoticias.com.br/noticias/exclusivo-clientes-cripto-do-itau-aumentaram-252-e-banco-prepara-novidades"
+    },
+    {
+     "date": "2026-11-27",
+     "type": "partnership",
+     "title": "Itaú Unibanco joins B3 and five other institutions in Open BRL stablecoin initiative",
+     "sourceUrl": "https://b3.com.br/pt_br/noticias/bolsa-e-seis-instituicoes-financeiras-se-unem-para-criar-stablecoin-em-reais.htm"
     }
    ],
    "issuer": "Brazil",
@@ -572,6 +650,48 @@
    "issuer": "Japan",
    "logo": "/logos/ejpy-jbfd.png",
    "brandColor": "#640e11",
+   "llamaId": null,
+   "geckoId": null
+  },
+  {
+   "id": "eub-bison-bank",
+   "name": "Bison Bank EUB",
+   "symbol": "EUB",
+   "pegCurrency": "EUR",
+   "pegType": "peggedEUR",
+   "launchPhase": "launching-soon",
+   "launchPhaseDetail": "Bison Bank S.A. notified its EUB MiCA white paper to Banco de Portugal on March 12, 2026 (ESMA interim EMTWP register FFG DTI JQNWG6VL5, DTI H5MHNTQW9, offer start date April 10, 2026) and announced the launch of EUB and sister USD token USB on May 6, 2026. Pharos keeps EUB in launching-soon rather than launched because no public Solana mint address is disclosed in the white paper or issuer pages, and the white paper restricts issuance, holding, and transfers to pre-approved allowlisted institutional partner wallets via Bison Bank home banking rather than open-loop public circulation.",
+   "expectedLaunchDate": null,
+   "announcedDate": "2026-01-27",
+   "milestones": [
+    {
+     "date": "2026-01-27",
+     "type": "announcement",
+     "title": "Bison Bank announces plan to launch Portugal's first bank-issued stablecoin under MiCA",
+     "sourceUrl": "https://bisonbank.com/strategic-reorganization-and-the-first-portuguese-stablecoin/"
+    },
+    {
+     "date": "2026-03-12",
+     "type": "regulatory",
+     "title": "Bison Bank notifies EUB MiCA white paper to Banco de Portugal",
+     "sourceUrl": "https://bisonbank.com/wp-content/uploads/2026/04/Bison-Bank-EUB-White-Paper_20260312-1.pdf"
+    },
+    {
+     "date": "2026-05-06",
+     "type": "milestone",
+     "title": "Bison Bank announces launch of EUB and USB institutional e-money tokens",
+     "sourceUrl": "https://bisonbank.com/bison-electronic-money-token-the-first-portuguese-stablecoin-is-launched-today/"
+    },
+    {
+     "date": "2026-06-22",
+     "type": "regulatory",
+     "title": "Bison Bank becomes Portugal's first MiCA-regulated bank CASP",
+     "sourceUrl": "https://bisonbank.com/bison-bank-becomes-portugals-first-mica-regulated-crypto-asset-service-provider/"
+    }
+   ],
+   "issuer": "Portugal",
+   "logo": "/logos/eub-bison-bank.png",
+   "brandColor": "#a36006",
    "llamaId": null,
    "geckoId": null
   },
@@ -1062,6 +1182,66 @@
    "geckoId": null
   },
   {
+   "id": "fusd-falcon",
+   "name": "Falcon Finance USD",
+   "symbol": "fUSD",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "Anchorage Digital Bank, N.A. recorded initial Ethereum issuance of fUSD on May 8, 2026 and announced live launch with Falcon Finance on May 27, 2026 across Ethereum and BSC using verified open-loop AnchorageToken UUPS proxies. Circulating supply remains at seed scale with no admitted market price lane or published fUSD reserve report.",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2026-05-08",
+     "type": "milestone",
+     "title": "Initial fUSD issuance is recorded on Ethereum",
+     "sourceUrl": "https://etherscan.io/tx/0xbd08b06961e400b627f6c373b238a790b6c034e04f09569b832d3f8ca83a6f7b"
+    },
+    {
+     "date": "2026-05-27",
+     "type": "announcement",
+     "title": "Anchorage Digital Bank announces fUSD live launch with Falcon Finance",
+     "sourceUrl": "https://www.anchorage.com/press-room/anchorage-digital-issues-fusd-falcon-finances-new-u-s-federally-regulated-stablecoin"
+    }
+   ],
+   "issuer": "United States",
+   "logo": "/logos/fusd-falcon.png",
+   "brandColor": "#c13701",
+   "llamaId": "395",
+   "geckoId": "falcon-finance-usd"
+  },
+  {
+   "id": "gbp-monee",
+   "name": "Monee GBP stablecoin",
+   "symbol": "GBP-MONEE",
+   "pegCurrency": "GBP",
+   "pegType": "peggedGBP",
+   "launchPhase": "announced",
+   "launchPhaseDetail": "The UK Financial Conduct Authority selected Monee Financial Technologies Ltd (UK company number 16398284, incorporated April 22, 2025) on February 25, 2026 as one of four firms in its Regulatory Sandbox Stablecoins Cohort alongside Revolut, ReStabilise, and VVTX. The FCA cohort page describes Monee as building a stablecoin for settlement and cross-border issuance, trading, and settlement of digital securities; Monee also participates in the joint Bank of England and FCA Digital Securities Sandbox (Gate 1), the Bank of England RTGS Synchronisation Lab, and the Central Bank of Ireland Innovation Sandbox. Neither the FCA nor Monee has published the token's exact currency denomination yet; Pharos tracks it under GBP by UK FCA cohort assumption with GBP-MONEE as a descriptive display label because no official ticker is published. Sandbox selection is not full stablecoin authorization, and no production chain, contract, or commercial launch date is verified.",
+   "expectedLaunchDate": null,
+   "announcedDate": "2026-02-25",
+   "milestones": [
+    {
+     "date": "2025-04-22",
+     "type": "milestone",
+     "title": "Monee Financial Technologies Ltd incorporated in the United Kingdom",
+     "sourceUrl": "https://find-and-update.company-information.service.gov.uk/company/16398284"
+    },
+    {
+     "date": "2026-02-25",
+     "type": "regulatory",
+     "title": "FCA selects Monee Financial Technologies for stablecoin Regulatory Sandbox",
+     "sourceUrl": "https://www.fca.org.uk/news/press-releases/4-firms-selected-test-stablecoin-regulatory-sandbox"
+    }
+   ],
+   "issuer": "United Kingdom",
+   "logo": "/logos/gbp-monee.png",
+   "brandColor": "#1a7f4a",
+   "llamaId": null,
+   "geckoId": null
+  },
+  {
    "id": "gbp-vvtx",
    "name": "VVTX GBP stablecoin",
    "symbol": "GBP-VVTX",
@@ -1287,6 +1467,12 @@
      "type": "milestone",
      "title": "HSBC RedCoin goes live in the HSBC HK Mobile Banking App with tokenized fund access",
      "sourceUrl": "https://www.about.hsbc.com.hk/news-and-media/hsbc-redcoin-expands-into-wealth-with-tokenised-fund-access"
+    },
+    {
+     "date": "2026-11-26",
+     "type": "milestone",
+     "title": "HSBC reports RedCoin surpassed 100,000 users",
+     "sourceUrl": "https://www.about.hsbc.com.hk/news-and-media/hsbc-redcoin-surpasses-100-000-users"
     }
    ],
    "issuer": "Hong Kong",
@@ -1454,7 +1640,7 @@
      "date": "2024-07-18",
      "type": "regulatory",
      "title": "RD InnoTech enters HKMA Stablecoin Issuer Sandbox (first cohort)",
-     "sourceUrl": "https://www.rd.group/news/blogs/Announcement-RD-Technologies-Joins-the-HKMA-Stablecoin-Issuer-Sandbox/"
+     "sourceUrl": "https://web.archive.org/web/20251009052828/https://rd.group/news/blogs/Announcement-RD-Technologies-Joins-the-HKMA-Stablecoin-Issuer-Sandbox/"
     },
     {
      "date": "2024-08-07",
@@ -1466,7 +1652,7 @@
      "date": "2024-10-28",
      "type": "partnership",
      "title": "RD InnoTech names HashKey Exchange as distribution partner; Ethereum confirmed as deployment chain",
-     "sourceUrl": "https://rd.group/news/press-releases/RDinnoTech_future_stablecoin_launch_with_hashkey/"
+     "sourceUrl": "https://web.archive.org/web/20251103015317/https://rd.group/news/press-releases/RDinnoTech_future_stablecoin_launch_with_hashkey/"
     },
     {
      "date": "2025-05-21",
@@ -1550,66 +1736,6 @@
    "issuer": "Japan",
    "logo": null,
    "brandColor": null,
-   "llamaId": null,
-   "geckoId": null
-  },
-  {
-   "id": "jpydf-deltaforesight",
-   "name": "JPYdf",
-   "symbol": "JPYdf",
-   "pegCurrency": "JPY",
-   "pegType": "peggedJPY",
-   "launchPhase": "launched",
-   "launchPhaseDetail": "JPY DeFi launched on Ethereum mainnet on October 15 2026, so JPYdf is live. Pharos tracks it pre-launch only because no runtime price source admits it: on launch day DefiLlama and CoinGecko listed neither the token nor the protocol, and the DefiLlama contract-price endpoint returned no quote. The token is 0xb122f4a154f84708407213d6a715181180012f45 (18 decimals, Ethereum only, no registered bridge minter). At block 26196851 (08:54 UTC on October 15), supply was 91,738,933 JPYdf, about $581,000 at that day's yen rate, with 69.4 million borrowed against USDC and 22.3 million against wstETH. Trading was confined to one Uniswap v4 JPYdf/USDC pool created that morning with about $552,000 of liquidity. The token and the Liquity v2 core are non-upgradeable and the token owner is renounced. The dToken vault and strategy layer is upgradeable and pausable, and governance can recognize collateral losses, replace oracle sources after a 12-hour timelock and resume paused branches without delay. The governance, operator and guardian Safes are each 2-of-3 with the same three signers, although the documentation describes a higher quorum for loss recognition. The deployed JPY/USD staleness threshold is 30 hours, while the documentation describes 72 hours. Chain Defenders and Guardian reviewed the JPYdf-specific code. The docs list a Guardian Defender bounty contest with a submission period from October 14 to November 13 2026, and GitHub private vulnerability reporting for the SDK. JPYdf Foundation DAO LLC operates the app, which excludes Japanese residents, and does not disclose its domicile.",
-   "expectedLaunchDate": null,
-   "announcedDate": "2026-09-25",
-   "milestones": [
-    {
-     "date": "2026-08",
-     "type": "audit",
-     "title": "Chain Defenders completes two JPYdf security reviews",
-     "sourceUrl": "https://jpydf.gitbook.io/jpy-defi/technical-information/audits-and-bug-bounty.md"
-    },
-    {
-     "date": "2026-09-25",
-     "type": "announcement",
-     "title": "DeltaForesight announces JPYdf development before mainnet",
-     "sourceUrl": "https://prtimes.jp/main/html/rd/p/000000001.000190693.html"
-    },
-    {
-     "date": "2026-09-29",
-     "type": "partnership",
-     "title": "DeltaForesight plans related vaults using Fusion by IPOR",
-     "sourceUrl": "https://deltaforesight.com/en/news/fusion-vaults-20260929/"
-    },
-    {
-     "date": "2026-10-09",
-     "type": "audit",
-     "title": "Guardian issues updated review of JPYdf-specific changes",
-     "sourceUrl": "https://jpydf.gitbook.io/jpy-defi/technical-information/audits-and-bug-bounty.md"
-    },
-    {
-     "date": "2026-10-14",
-     "type": "audit",
-     "title": "Guardian Defender bounty contest for JPYdf opens",
-     "sourceUrl": "https://jpydf.gitbook.io/jpy-defi/technical-information/audits-and-bug-bounty"
-    },
-    {
-     "date": "2026-10-15",
-     "type": "milestone",
-     "title": "JPY DeFi launches on Ethereum mainnet",
-     "sourceUrl": "https://deltaforesight.com/en/news/jpy-defi-mainnet-20261015/"
-    },
-    {
-     "date": "2026-10-22",
-     "type": "milestone",
-     "title": "DefiLlama begins tracking JPYdf supply without a price",
-     "sourceUrl": "https://stablecoins.llama.fi/stablecoin/448"
-    }
-   ],
-   "issuer": "Japan",
-   "logo": "/logos/jpydf-deltaforesight.png",
-   "brandColor": "#09233e",
    "llamaId": null,
    "geckoId": null
   },
@@ -1989,6 +2115,72 @@
    "logo": "/logos/kusd-kerne.png",
    "brandColor": "#166255",
    "llamaId": "402",
+   "geckoId": null
+  },
+  {
+   "id": "lavausd-lava",
+   "name": "LavaUSD",
+   "symbol": "LavaUSD",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "LavaUSD is issued on Solana as an open-loop Token-2022 mint with initialized default accounts and no transfer hook. The recorded launch date reflects the first observed mint by its current mint authority; Bridge publishes live supply and reserve categories, but no admitted price lane exists.",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2026-06-10",
+     "type": "milestone",
+     "title": "LavaUSD issuance is recorded on Solana",
+     "sourceUrl": "https://solscan.io/tx/3aoAn7T7AW2Z4tMh7XJnWVzoqJiJXTCh1ELb5bwWUwu8uSMp1Enjzyc2twrpGi6PxnqQf86iw8ihVmWCLThhzxXV"
+    }
+   ],
+   "issuer": "United States",
+   "logo": "/logos/lavausd-lava.png",
+   "brandColor": "#242424",
+   "llamaId": "471",
+   "geckoId": null
+  },
+  {
+   "id": "musd-mercadopago",
+   "name": "Meli Dólar",
+   "symbol": "MUSD",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "MUSD is live on Ethereum with open-loop ERC-20 transfers verified in the deployed MeliDolar implementation. Operations migrated from Uruguay to Bermuda-licensed Meli ISAC Ltd. in September 2025. Pharos keeps MUSD outside live monitoring because no admitted price or supply lane is available.",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2024-02-20",
+     "type": "milestone",
+     "title": "Initial MUSD issuance is recorded on Ethereum",
+     "sourceUrl": "https://etherscan.io/tx/0x729027d8a3b30dc3f806b9ab9bec4e7246ee71bed14c872c531c59ccdc7db752"
+    },
+    {
+     "date": "2025-08-18",
+     "type": "regulatory",
+     "title": "Bermuda Monetary Authority issues Class M license to Meli ISAC Ltd.",
+     "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1099590/000109959026000006/meli-20251231.htm"
+    },
+    {
+     "date": "2025-09-22",
+     "type": "milestone",
+     "title": "Meli Dólar issuance migrates from Uruguay to Bermuda",
+     "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1099590/000109959026000006/meli-20251231.htm"
+    },
+    {
+     "date": "2026-08",
+     "type": "regulatory",
+     "title": "BMA extends Meli ISAC Ltd. Class M license through February 2027",
+     "sourceUrl": "https://www.sec.gov/Archives/edgar/data/1099590/000109959026000029/meli-20260930.htm"
+    }
+   ],
+   "issuer": "Bermuda",
+   "logo": "/logos/musd-mercadopago.svg",
+   "brandColor": "#b78f0b",
+   "llamaId": null,
    "geckoId": null
   },
   {
@@ -2640,6 +2832,36 @@
    "geckoId": null
   },
   {
+   "id": "tako-takenos",
+   "name": "Takenos USD",
+   "symbol": "TAKO",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "TAKO is issued on Solana as an open-loop Token-2022 mint with initialized default accounts and no transfer hook. The recorded launch date reflects the first observed mint on Solana; Bridge publishes live supply and reserve categories, but no admitted price lane exists.",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2024-07-24",
+     "type": "milestone",
+     "title": "TAKO Token-2022 mint is initialized on Solana",
+     "sourceUrl": "https://solscan.io/tx/3EzXKtGWAqK6p5vnL3E2d2RrzQRvid6N72aVouR1GA87CfBYGohNwcgTVss69f6dFbQYDriYuvg5Kn9hymUy2fcw"
+    },
+    {
+     "date": "2024-07-30",
+     "type": "milestone",
+     "title": "First positive TAKO issuance is recorded on Solana",
+     "sourceUrl": "https://solscan.io/tx/5PtYzqZGk9qvLW2b9p5St2oTeHaNo1zT8MTrqY8rVz9VedbTY5cHbnvfKQPQtQdJXjsScVpCFdcSjEpmn4R8ar2R"
+    }
+   ],
+   "issuer": "United States",
+   "logo": "/logos/tako-takenos.png",
+   "brandColor": "#411e84",
+   "llamaId": "470",
+   "geckoId": null
+  },
+  {
    "id": "tgld-tenbin",
    "name": "Tenbin Gold",
    "symbol": "tGLD",
@@ -2748,6 +2970,36 @@
    "geckoId": "thgold"
   },
   {
+   "id": "thslvr-theo",
+   "name": "Theo thSLVR",
+   "symbol": "thSLVR",
+   "pegCurrency": "SILVER",
+   "pegType": "peggedSILVER",
+   "launchPhase": "launching-soon",
+   "launchPhaseDetail": "Theo deployed the thSLVR ERC-1967 proxy on Ethereum on September 17, 2026 (0x84c8f334434fb6ff769f760653feb88838357039, 6 decimals, MetalToken implementation 0x899140a8394b9c6a4c51b7ecc529ffbcd3ff82da) alongside the sthSLVR ERC-4626 staking vault (0x69cf8ce76c39afa240a31c79239a55c9f40b12d2) and announced thSLVR in beta on September 30, 2026. Theo's documentation states that one thSLVR equals one fixed troy ounce of physical silver without accruing yield, while lease income goes exclusively to sthSLVR stakers. The 4-of-6 Operator Safe holds the minter role and a 2-day Timelock owns the UUPS proxies. On November 27, 2026 (Ethereum block 26507594), all 610,400 thSLVR in existence sit in two Theo issuer addresses (610,398 in the thUSD Cash Wallet Safe and 2 in the Yield distributor EOA), sthSLVR supply is zero, direct mint and redemption remain marked coming soon, secondary liquidity is documented as in the works, and no public price feed exists.",
+   "expectedLaunchDate": null,
+   "announcedDate": "2026-09-30",
+   "milestones": [
+    {
+     "date": "2026-09-17",
+     "type": "milestone",
+     "title": "thSLVR and sthSLVR contracts deployed and verified on Ethereum",
+     "sourceUrl": "https://docs.theo.xyz/developers/deployed-addresses"
+    },
+    {
+     "date": "2026-09-30",
+     "type": "announcement",
+     "title": "Theo introduces thSLVR tokenized silver in beta",
+     "sourceUrl": "https://theo.xyz/articles/introducing-thslvr-silver-that-works-for-you"
+    }
+   ],
+   "issuer": "Panama",
+   "logo": "/logos/thslvr-theo.png",
+   "brandColor": "#053b43",
+   "llamaId": null,
+   "geckoId": null
+  },
+  {
    "id": "usd-bank-consortium",
    "name": "Bank Consortium USD Stablecoin",
    "symbol": "USD-CONSORTIUM",
@@ -2820,6 +3072,30 @@
    "geckoId": null
   },
   {
+   "id": "usdcx-canton",
+   "name": "Canton USDCx",
+   "symbol": "USDCx",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "USDCx launched on Canton Network on December 4, 2025 using Circle xReserve (remote domain 10001) and CIP-0056 across 13 launch apps and participants (composite identifier InstrumentId.admin decentralized-usdc-interchain-rep::12208115f1e168dd7e792320be9c4ca720c751a02a3053c7606e1c1cd3dad9bf60ef plus InstrumentId.id USDCx; omitted from contracts[] until composite Canton instrument identities are modeled). Active admission remains blocked because Canton sub-transaction privacy prevents public verification of Daml bridge/mint authority controls, and no unauthenticated clocked Canton supply API reconciles the 2.37x gap between CoinGecko circulating supply ($3.28M) and Ethereum xReserve escrow ($7.79M as of 2026-11-27). Upon active promotion, Canton USDCx is designated for stablecoin-variant classification (variantOf usdc-circle, pure-wrapper, matching usdcx-movement) so USDC supply is not double-counted.",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2025-12-04",
+     "type": "milestone",
+     "title": "USDCx launches on Canton Network via Circle xReserve",
+     "sourceUrl": "https://www.canton.network/blog/usdcx-now-live-on-canton-unlocking-private-and-composable-usdc-backed-settlement"
+    }
+   ],
+   "issuer": "United States",
+   "logo": "/logos/usdcx-canton.png",
+   "brandColor": "#1d4a7b",
+   "llamaId": null,
+   "geckoId": "xreserve-bridged-usdc-canton"
+  },
+  {
    "id": "usdf-flipcash",
    "name": "Flipcash USDF",
    "symbol": "USDF",
@@ -2877,6 +3153,36 @@
    "logo": "/logos/usdpa-gr8-pay.svg",
    "brandColor": "#992400",
    "llamaId": null,
+   "geckoId": null
+  },
+  {
+   "id": "usds-arq",
+   "name": "ARQ USDs",
+   "symbol": "USDS",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "USDS is live on Tempo as an open-loop TIP-20 token under chain-global TIP-403 blacklist policy 2. Bridge publishes real-time reserve totals and BPM LLP signs monthly AICPA examinations, but no admitted market price lane exists yet.",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2026-03-20",
+     "type": "milestone",
+     "title": "Initial USDS issuance is recorded on Tempo",
+     "sourceUrl": "https://explorer.tempo.xyz/tx/0xd80184cab9f368b34d88579c60507696a44471bc94abdff953c11c80956b3c81"
+    },
+    {
+     "date": "2026-10-30",
+     "type": "audit",
+     "title": "BPM LLP signs September 2026 USDS reserves examination",
+     "sourceUrl": "https://cdn.arqfinance.com/attestations/USDS_reserves_report_september_2026.pdf"
+    }
+   ],
+   "issuer": "United States",
+   "logo": "/logos/usds-arq.png",
+   "brandColor": "#01462a",
+   "llamaId": "467",
    "geckoId": null
   },
   {
@@ -3046,6 +3352,42 @@
    "brandColor": "#1b7a66",
    "llamaId": null,
    "geckoId": null
+  },
+  {
+   "id": "wylds-hastra",
+   "name": "Hastra Wrapped YLDS",
+   "symbol": "wYLDS",
+   "pegCurrency": "USD",
+   "pegType": "peggedUSD",
+   "launchPhase": "launched",
+   "launchPhaseDetail": "Hastra wYLDS is publicly issued and open-loop transferable on Ethereum ($307.11M at block 26507604) and Solana ($233.69M at slot 474607859 as of 2026-11-27). Active admission remains blocked by stale and illiquid market pricing (CoinGecko stale since 2026-10-30 with empty tickers; $737 Solana DEX liquidity) and unresolved reserve deduplication and classification scope between Provenance YLDS ($301.34M total supply) and Prime (formerly Democratized Prime) credit-pool claims ($527.08M reported by Hastra Pulse).",
+   "expectedLaunchDate": null,
+   "announcedDate": null,
+   "milestones": [
+    {
+     "date": "2025-11-20",
+     "type": "milestone",
+     "title": "Hastra deploys Solana vault-mint program for wYLDS on mainnet",
+     "sourceUrl": "https://solscan.io/tx/5Kg9npX1AubZDh7boXvaaus1fqtvdRiS8br3RR8tpoFqx5J1YhqTqZASHedwKHo949E6KJ9THy7qvio1ZyJch1kz"
+    },
+    {
+     "date": "2026-03-05",
+     "type": "milestone",
+     "title": "Hastra publishes Solana vault-mint release v0.0.4",
+     "sourceUrl": "https://github.com/provenance-io/hastra-sol-vault/releases/tag/v0.0.4"
+    },
+    {
+     "date": "2026-04-17",
+     "type": "milestone",
+     "title": "Hastra deploys wYLDS UUPS YieldVault proxy on Ethereum",
+     "sourceUrl": "https://eth.blockscout.com/tx/0x04f894c85b6b235015d5fd61e9f85e9d3d333f4973449ca257b7659e945983cc"
+    }
+   ],
+   "issuer": "United States",
+   "logo": "/logos/wylds-hastra.png",
+   "brandColor": "#c073ce",
+   "llamaId": null,
+   "geckoId": "hastra-wrapped-ylds"
   },
   {
    "id": "zlusd-zelle",
