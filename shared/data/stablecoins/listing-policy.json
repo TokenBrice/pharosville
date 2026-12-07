@@ -2,18 +2,23 @@
   "policyVersion": "2.0",
   "fundIds": [
     "buidl-blackrock",
+    "cetes-etherfuse",
     "eutbl-spiko",
     "jaaa-janus-henderson-anemoy",
+    "jltxx-jpmorgan",
     "jtrsy-anemoy",
     "mf-one-midas",
+    "mglo-midas-fasanara",
     "mglobal-midas-fasanara",
     "onyc-onre",
     "reusd-re-protocol",
+    "tbill-openeden",
     "thbill-theo",
     "ustb-superstate",
     "ustbl-spiko",
     "usyc-hashnote",
-    "vbill-vaneck"
+    "vbill-vaneck",
+    "wtgxx-wisdomtree"
   ],
   "reviewHoldIds": [
     "rcusd-r25"
@@ -27,6 +32,7 @@
     "autousd-auto-finance",
     "bbqusdc-steakhouse",
     "bbqusdc-steakhouse-v2",
+    "bread-bread-coop",
     "busd0-usual",
     "cscbusdc-clearstar",
     "ctusd-citrea",
@@ -35,7 +41,9 @@
     "earnusd-lido",
     "eearn-ember",
     "ethenausdc-steakhouse",
+    "fliteusd-fluid",
     "fxsave-f-x-protocol",
+    "gpyusdse-galaxy",
     "gtusdc-gauntlet",
     "gtusdcp-gauntlet",
     "gtusdtp-gauntlet",
@@ -68,6 +76,7 @@
     "sfrxusd-frax",
     "sgho-aave",
     "sirloinusdc-steakhouse",
+    "siusd-infinifi",
     "skymoneyusdsflagship-sky",
     "skymoneyusdtsavings-sky",
     "sparkusdc-spark",
@@ -79,6 +88,7 @@
     "steakcusdc-steakhouse",
     "steakeurcv-steakhouse",
     "steakusdc-steakhouse",
+    "steakusdc-steakhouse-base",
     "steakusdg-steakhouse",
     "steakusdt-steakhouse",
     "stkgho-umbrella-aave",
@@ -97,6 +107,7 @@
     "susdt-spark",
     "susdx-axis",
     "susn-noon",
+    "svzchf-frankencoin",
     "sxsrlusd-sentora",
     "syrupusdc-maple",
     "syrupusdg-maple",
@@ -104,6 +115,8 @@
     "syusd-aegis",
     "syzusd-yuzu",
     "usd3-3jane",
+    "usdcx-movement",
+    "usdhl-felix",
     "usdk-kast",
     "usdnr-nerona",
     "usdplus-streamflow",
@@ -126,6 +139,7 @@
     "acred-apollo-securitize",
     "bc3m-backed",
     "bd-basedollar",
+    "benji-franklin-templeton",
     "bfusd-binance",
     "brsrv-blackrock",
     "chfsafo-spiko",
@@ -204,6 +218,7 @@
     "mim-abracadabra",
     "msusd-main-street",
     "msy-main-street",
+    "pmusd-precious-metals",
     "sdusd-dtrinity",
     "silk-shade-protocol",
     "susd-synthetix",
@@ -238,6 +253,14 @@
         "usdtb-ethena"
       ]
     },
+    "cetes-etherfuse": {
+      "navToken": true,
+      "pegCurrency": "MXN",
+      "archetype": "tbill",
+      "backedIds": [
+        "mxne-real-mxn"
+      ]
+    },
     "eutbl-spiko": {
       "navToken": true,
       "pegCurrency": "EUR",
@@ -257,6 +280,15 @@
         "usdf-falcon"
       ]
     },
+    "jltxx-jpmorgan": {
+      "navToken": true,
+      "pegCurrency": "USD",
+      "archetype": "tbill",
+      "backedIds": [
+        "usdgo-osl",
+        "usdpt-western-union"
+      ]
+    },
     "jtrsy-anemoy": {
       "navToken": true,
       "pegCurrency": "USD",
@@ -274,6 +306,14 @@
       "archetype": "rwa-credit-fund",
       "backedIds": [
         "iusd-infinifi"
+      ]
+    },
+    "mglo-midas-fasanara": {
+      "navToken": true,
+      "pegCurrency": "USD",
+      "archetype": "rwa-credit-fund",
+      "backedIds": [
+        "yzusd-yuzu"
       ]
     },
     "mglobal-midas-fasanara": {
@@ -300,6 +340,14 @@
       "backedIds": [
         "iusd-infinifi",
         "yzusd-yuzu"
+      ]
+    },
+    "tbill-openeden": {
+      "navToken": true,
+      "pegCurrency": "USD",
+      "archetype": "tbill",
+      "backedIds": [
+        "usdo-openeden"
       ]
     },
     "thbill-theo": {
@@ -345,6 +393,16 @@
       "backedIds": [
         "yzusd-yuzu"
       ]
+    },
+    "wtgxx-wisdomtree": {
+      "navToken": false,
+      "pegCurrency": "USD",
+      "archetype": "tbill",
+      "backedIds": [
+        "cusd-cap",
+        "frax-frax",
+        "frxusd-frax"
+      ]
     }
   },
   "variantsByParent": {
@@ -362,14 +420,6 @@
         "symbol": "apyUSD",
         "name": "apyUSD",
         "kind": "strategy-vault"
-      }
-    ],
-    "ausd-agora": [
-      {
-        "id": "iusd-initia",
-        "symbol": "iUSD",
-        "name": "Initia iUSD",
-        "kind": "pure-wrapper"
       }
     ],
     "avusd-avant": [
@@ -492,6 +542,14 @@
         "kind": "savings-passthrough"
       }
     ],
+    "iusd-infinifi": [
+      {
+        "id": "siusd-infinifi",
+        "symbol": "siUSD",
+        "name": "Staked infiniFi USD",
+        "kind": "risk-absorption"
+      }
+    ],
     "m-m0": [
       {
         "id": "ctusd-citrea",
@@ -509,6 +567,12 @@
         "id": "musd-metamask",
         "symbol": "MUSD",
         "name": "MetaMask USD",
+        "kind": "pure-wrapper"
+      },
+      {
+        "id": "usdhl-felix",
+        "symbol": "USDhl",
+        "name": "Hyper USD",
         "kind": "pure-wrapper"
       },
       {
@@ -557,6 +621,12 @@
       }
     ],
     "pyusd-paypal": [
+      {
+        "id": "gpyusdse-galaxy",
+        "symbol": "gPYUSDse",
+        "name": "StableEarn Prime PYUSD",
+        "kind": "strategy-vault"
+      },
       {
         "id": "senpyusdmain-sentora",
         "symbol": "senPYUSDmain",
@@ -726,6 +796,12 @@
         "kind": "strategy-vault"
       },
       {
+        "id": "fliteusd-fluid",
+        "symbol": "fLiteUSD",
+        "name": "Fluid Lite USD Vault",
+        "kind": "strategy-vault"
+      },
+      {
         "id": "gtusdc-gauntlet",
         "symbol": "gtUSDC",
         "name": "Gauntlet USDC Prime V1",
@@ -748,6 +824,12 @@
         "symbol": "hyperUSDCa",
         "name": "Hyperithm USDC Apex",
         "kind": "strategy-vault"
+      },
+      {
+        "id": "iusd-initia",
+        "symbol": "iUSD",
+        "name": "Initia iUSD",
+        "kind": "pure-wrapper"
       },
       {
         "id": "kpkusdcprime-kpk",
@@ -804,6 +886,12 @@
         "kind": "strategy-vault"
       },
       {
+        "id": "steakusdc-steakhouse-base",
+        "symbol": "steakUSDC",
+        "name": "Steakhouse Prime USDC (Base)",
+        "kind": "strategy-vault"
+      },
+      {
         "id": "stusd-stoneyield",
         "symbol": "stUSD",
         "name": "StoneYield USD",
@@ -832,6 +920,12 @@
         "symbol": "USD3",
         "name": "3Jane USD3",
         "kind": "strategy-vault"
+      },
+      {
+        "id": "usdcx-movement",
+        "symbol": "USDCx",
+        "name": "Movement USDCx",
+        "kind": "pure-wrapper"
       },
       {
         "id": "yousd-yield-optimizer",
@@ -1008,6 +1102,12 @@
     ],
     "xdai-gnosis": [
       {
+        "id": "bread-bread-coop",
+        "symbol": "BREAD",
+        "name": "Bread",
+        "kind": "pure-wrapper"
+      },
+      {
         "id": "sdai-gnosis",
         "symbol": "sDAI",
         "name": "Savings xDAI",
@@ -1028,6 +1128,14 @@
         "symbol": "syzUSD",
         "name": "Staked Yuzu USD",
         "kind": "strategy-vault"
+      }
+    ],
+    "zchf-frankencoin": [
+      {
+        "id": "svzchf-frankencoin",
+        "symbol": "svZCHF",
+        "name": "SavingsVault ZCHF",
+        "kind": "savings-passthrough"
       }
     ],
     "zsd-zephyr-protocol": [
