@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "./hooks";
 import { composePostcard, postcardCaption } from "./postcard";
 
@@ -55,7 +55,8 @@ export function Postcard() {
     const unsubscribe = store.onPostcard(() => {
       if (open.current || pending.current || document.querySelector("dialog[open]")) return;
       const active = document.activeElement;
-      opener.current = active instanceof HTMLElement ? active : null;
+      opener.current = active instanceof HTMLElement && active !== document.body
+        ? active : document.querySelector<HTMLElement>(".hb-mark-btn");
       open.current = true;
       for (const direction of ["up", "down", "left", "right"] as const) store.keyPan(direction, false);
       store.stopAutomation();
@@ -68,8 +69,17 @@ export function Postcard() {
     };
   }, [store]);
 
-  useEffect(() => {
-    if (phase !== "closed" && !dialog.current?.open) dialog.current?.showModal();
+  // Move focus with the DOM commit. A late Save effect must never steal it back on a quick close.
+  useLayoutEffect(() => {
+    if (phase === "closed") {
+      const origin = opener.current;
+      opener.current = null;
+      if (!origin) return;
+      const target = origin.isConnected && !origin.closest("[inert]") ? origin : document.querySelector<HTMLElement>(".hb-mark-btn");
+      target?.focus({ preventScroll: true });
+      return;
+    }
+    if (!dialog.current?.open) dialog.current?.showModal();
     if (phase === "ready") save.current?.focus({ preventScroll: true });
   }, [phase]);
 
@@ -78,8 +88,6 @@ export function Postcard() {
     pending.current?.abort(); pending.current = null;
     dialog.current?.close(); setPhase("closed"); setCards({}); setView("current");
     urls.current.splice(0).forEach((url) => URL.revokeObjectURL(url));
-    const target = opener.current?.isConnected ? opener.current : document.querySelector<HTMLElement>(".hb-mark-btn");
-    target?.focus({ preventScroll: true });
   };
 
   const choose = (next: View) => {

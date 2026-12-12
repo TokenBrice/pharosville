@@ -13,7 +13,11 @@ export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
   const reduced = useSyncExternalStore(store.motion.subscribe, () => store.motion.reduced);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
-  const button = (id: HarbourAction, Icon?: typeof Search) => <button type="button" className="hb-control" key={id} onClick={() => run(id)}>
+  const button = (id: HarbourAction, Icon?: typeof Search) => <button type="button" className="hb-control" key={id} onClick={(event) => {
+    // A touch click need not focus its button. Give the native dialog a reliable return target.
+    if (id === "postcard") event.currentTarget.focus({ preventScroll: true });
+    run(id);
+  }}>
     {Icon && <Icon aria-hidden="true" strokeWidth={1.25} />}<span>{ACTIONS[id].label}</span>{ACTIONS[id].cap && <kbd aria-hidden="true">{ACTIONS[id].cap}</kbd>}
   </button>;
   return <section className="hb-help hb-paper hb-neat" role="dialog" aria-labelledby="hb-help-title"

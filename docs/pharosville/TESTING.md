@@ -19,6 +19,11 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | Docs only | `npm run validate:docs` | `git diff --check` |
 | Mixed or uncertain scope | `npm run validate:changed` | relevant browser lane |
 
+The 700-hull simulation benchmark runs first in its own Vitest group so that
+other workers do not compete for CPU during the measurement. To run it alone,
+use `npm test -- src/harbour/sim/pose-budget.test.ts`. After 200 warm-up steps
+the mean wall time across 600 updates must stay below 1.5 ms per update.
+
 ## Required browser contracts
 
 `npm run test:visual` (`tests/visual/harbour-dom.spec.ts`) asserts DOM state

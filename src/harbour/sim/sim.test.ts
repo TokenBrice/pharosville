@@ -384,18 +384,6 @@ describe("HarbourSim", () => {
     expect(maxV).toBeLessThanOrEqual(1);
     expect(maxA).toBeLessThan(0.6); // m/s per second
   });
-
-  it("poses 700 hulls well inside the frame budget", () => {
-    const big = buildHarbourModel(makePayloads({ coins: [...makeCoins(), ...makeCoins().slice(0, 75).map((c) => ({ ...c, id: c.id + "-b" }))] }), T0_MS, opts);
-    const sim = new HarbourSim(big, layout, T0_MS, null, buildPlan);
-    for (let k = 0; k < 200; k++) sim.poseAt(T0_MS + k * 16); // warm paths
-    const t0 = performance.now();
-    const N = 600;
-    for (let k = 0; k < N; k++) sim.poseAt(T0_MS + 3200 + k * 16);
-    const per = (performance.now() - t0) / N;
-    expect(sim.pose.count).toBe(700);
-    expect(per).toBeLessThan(1.5);
-  });
 });
 
 describe("boot work off the main thread (sim/warm-legs)", () => {
