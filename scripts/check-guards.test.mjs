@@ -193,7 +193,7 @@ assert.equal(
 
 const markdown = [
   "Run `npm run typecheck`, then `npm run missing-command`, then `npm run -s typecheck`.",
-  "See `src/App.tsx:12,18-20`, `agents/example-plan.md`, `src/missing.ts:12-18`, and [guide](./guide.md).",
+  "See `src/App.tsx:12,18-20`, `docs/example-plan.md`, `agents/scratch-plan.md`, `src/missing.ts:12-18`, and [guide](./guide.md).",
 ].join("\n");
 
 assert.deepEqual(
@@ -202,14 +202,14 @@ assert.deepEqual(
 );
 assert.deepEqual(
   findPathReferencesInMarkdown("docs/check.md", markdown).map((reference) => reference.target),
-  ["./guide.md", "src/App.tsx", "agents/example-plan.md", "src/missing.ts"],
+  ["./guide.md", "src/App.tsx", "docs/example-plan.md", "src/missing.ts"],
 );
 
 const repoRoot = resolve("/repo");
 const existingPaths = new Set([
   resolve(repoRoot, "docs/check.md"),
   resolve(repoRoot, "docs/guide.md"),
-  resolve(repoRoot, "agents/example-plan.md"),
+  resolve(repoRoot, "docs/example-plan.md"),
   resolve(repoRoot, "src/App.tsx"),
 ]);
 const result = checkMarkdownFiles({
