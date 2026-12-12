@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { requestClassifier, loadRequestClassifier } from "../tests/helpers/request-classifier.ts";
 const hash = "/harbour/_immutable/123456789012345678901234/";
 const registry = { urls: { "/harbour/poster-960.avif": hash + "poster.avif", "/harbour/emblems.avif": hash + "emblems.avif", "/harbour/sea-sdf.webp": hash + "sea-sdf.bin.br" }, models: { "/harbour/island.glb": { url: hash + "kit.pack.br" } } };
@@ -13,7 +14,7 @@ assert.equal(requestClassifier()("/src/welcome-handoff.ts"), false, "the welcome
 for (const path of ["/assets/index-123.js", "/assets/shell-456.js", hash + "poster.avif", "/harbour/poster-960.avif", "/fonts/eb-garamond-400-latin.woff2", "/src/harbour/app/poster.ts"]) assert.equal(classify(path), false, path);
 console.log("Request classifier self-check passed");
 
-const root = mkdtempSync(resolve("agents", ".qa-classifier-"));
+const root = mkdtempSync(join(tmpdir(), "pharosville-qa-classifier-"));
 try {
   mkdirSync(resolve(root, "dist/assets"), { recursive: true });
   writeFileSync(resolve(root, "dist/index.html"), '<script type="module" src="/assets/index.js"></script><link rel="stylesheet" href="/assets/shell.css">');
