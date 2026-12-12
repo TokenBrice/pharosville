@@ -3,6 +3,8 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
 import { staticDataProjections } from "./scripts/vite/static-data-plugin";
 
+const poseBudget = "src/harbour/sim/pose-budget.test.ts";
+
 export default defineConfig({
   plugins: [staticDataProjections(), react()],
   resolve: {
@@ -14,12 +16,21 @@ export default defineConfig({
   test: {
     environment: "node",
     exclude: ["node_modules/**", "dist/**"],
-    include: [
-      "src/**/*.test.ts",
-      "src/**/*.test.tsx",
-      "functions/**/*.test.ts",
-      "shared/**/*.test.ts",
-      "tests/qa/**/*.test.mjs",
+    // Wall-clock performance must not include time waiting behind other Vitest workers.
+    projects: [
+      { extends: true, test: { name: "pose-budget", include: [poseBudget], sequence: { groupOrder: 0 } } },
+      { extends: true, test: {
+        name: "suite",
+        sequence: { groupOrder: 1 },
+        exclude: [poseBudget],
+        include: [
+          "src/**/*.test.ts",
+          "src/**/*.test.tsx",
+          "functions/**/*.test.ts",
+          "shared/**/*.test.ts",
+          "tests/qa/**/*.test.mjs",
+        ],
+      } },
     ],
     setupFiles: ["./src/test-setup.ts"],
     // Vitest's 5 s default is wrong for this suite. Many cases build a whole

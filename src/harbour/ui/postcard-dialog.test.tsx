@@ -190,18 +190,25 @@ it("ignores late clipboard and composition results after close or teardown", asy
   expect(URL.createObjectURL).toHaveBeenCalledTimes(1); expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
 });
 
-it("opens the postcard by touch from the existing help sheet and returns focus to its launcher", async () => {
+it.each(["touch", "keyboard"])("returns focus to the Help launcher after opening a postcard by %s", async (input) => {
   f = accessFixture();
   vi.spyOn(f.store, "captureFrame").mockResolvedValue(captured());
   render(<StoreContext.Provider value={f.store}><HarbourUI /></StoreContext.Provider>);
   fireEvent.click(screen.getByRole("button", { name: /Help and controls/ }));
   const sheet = screen.getByRole("dialog", { name: "Help and controls" });
   fireEvent.click(within(sheet).getByText("Explore further"));
-  const launch = within(sheet).getByRole("button", { name: /^Postcard/ }); launch.focus();
-  fireEvent.pointerUp(launch, { pointerType: "touch" }); fireEvent.click(launch);
+  const launch = within(sheet).getByRole("button", { name: /^Postcard/ });
+  if (input === "touch") {
+    // Touch activation can leave focus on the heading until the dialog opens.
+    expect(document.activeElement).toBe(within(sheet).getByRole("heading"));
+    fireEvent.pointerUp(launch, { pointerType: "touch" });
+  } else launch.focus();
+  fireEvent.click(launch);
   await screen.findByRole("link", { name: "Save" });
   expect((screen.getByRole("dialog", { name: "Postcard" }) as HTMLDialogElement).open).toBe(true);
   fireEvent.click(within(screen.getByRole("dialog", { name: "Postcard" })).getByRole("button", { name: "Close" }));
+  expect(document.activeElement).toBe(launch);
+  await act(async () => { await new Promise(requestAnimationFrame); });
   expect(document.activeElement).toBe(launch);
 });
 
