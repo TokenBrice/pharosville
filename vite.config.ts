@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import type { OutputBundle, OutputChunk } from "rollup";
 import { onRequest as pharosVilleApiProxy } from "./functions/api/[[path]]";
 import { loadWorktreeSharedPharosEnv } from "./scripts/pharosville/local-api-env.mjs";
+import { glslComments } from "./scripts/vite/glsl-comments";
 import { staticDataProjections } from "./scripts/vite/static-data-plugin";
 import { posterVariantDev } from "./scripts/vite/poster-variant-plugin";
 
@@ -241,6 +242,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       staticDataProjections(),
+      glslComments(),
       posterVariantDev(),
       localCheckoutIdentity(),
       localPharosVilleApiProxy({

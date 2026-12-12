@@ -1,6 +1,7 @@
 /** Fuzzy search over coins, harbours (chains) and landmarks. Pure; the ranking favours what a reader means by a ticker. */
+import { bySupply } from "../model/supply";
 
-export interface Searchable { id: string; symbol: string; name: string; supply: number }
+export interface Searchable { id: string; symbol: string; name: string; supply: number | null }
 
 function subsequenceScore(q: string, s: string): number {
   // every query char in order; reward contiguous runs and word starts, penalise gaps
@@ -55,6 +56,6 @@ export function searchCoins<T extends Searchable>(query: string, coins: readonly
   }
   const floor = top >= STRONG ? 500 : 0;
   return scored.filter(([s]) => s >= floor)
-    .sort((x, y) => y[0] - x[0] || y[1].supply - x[1].supply)
+    .sort((x, y) => y[0] - x[0] || bySupply(x[1], y[1]))
     .slice(0, limit).map(([, c]) => c);
 }

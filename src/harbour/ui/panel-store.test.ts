@@ -44,7 +44,7 @@ describe("selection owns layout framing only until camera input", () => {
 describe("visitor-paced current Watch", () => {
   const ranked = () => {
     const f = fixture(), base = f.model.boats[0];
-    f.model.boats = [{ ...base, id: "mover", symbol: "M", supplyPrevDay: base.supply - 2e6 }, { ...base, id: "depeg", symbol: "D", activeDepeg: true, pegDeviationBps: 300, supplyPrevDay: base.supply }];
+    f.model.boats = [{ ...base, id: "mover", symbol: "M", supplyPrevDay: base.supply! - 2e6 }, { ...base, id: "depeg", symbol: "D", activeDepeg: true, pegDeviationBps: 300, supplyPrevDay: base.supply }];
     f.ctx.services.set("model", { ...f.model }); f.frame(); return f;
   };
   it("holds for 60s under reduced motion and uses Previous/Next/Inspect explicitly", () => {

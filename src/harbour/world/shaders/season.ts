@@ -39,8 +39,10 @@ float hbEvergreen(float pid, vec3 vc) {
  *   coastal lichen-moss winter.
  * - Autumn deciduous canopies (pid 8): rebalanced 40% sunlit ochre-gold, 25% warm amber, 15% muted terracotta-rust,
  *   and 20% holdout olive-green, lifted in luminance so autumn trees separate cleanly from terracotta roofs.
- * - Under `HB_VEG_INSTANCED`, `vVegMeta.x` drives one coherent spring-blossom and autumn-hue identity per tree (no
- *   mid-crown 6 m grid cuts), and `hbEvergreen` classifies strictly by `pid == 14`.
+ * - Instanced foliage uses the HBVG prototype and seed packed in `vVegMeta.x`. Leaf PID still owns winter
+ *   discard in every pass. Only almonds bloom, and vine colour follows bud break, harvest and leaf turn.
+ *   HBVG order is pine 0–3, cypress 4–6, olive 7–9, plane 10–11 (base deciduous palette), almond 12–13,
+ *   fig 14, pomegranate 15 and trellis 16–17. Grapes hang just above the lower rail in local metres.
  * - Arable fields (pid 15, hbCrop): warm Mediterranean terra-rossa/ochre tilled soil with `hbFbm(W * 0.085)` breakup.
  */
 export const GLSL_CROP = /* glsl */ `vec3 hbCrop(vec3 col, vec3 vc, vec3 W, float dW) {
@@ -126,6 +128,27 @@ void hbGrassTerrain(vec3 W, out float dry, out float lush) {
 ${GLSL_CROP}
 
 ${DRY_SEASON_GLSL}
+#ifdef HB_VEG_INSTANCED
+vec3 hbVine(vec3 col, float tree, float shade, float dW) {
+  float p = uSeasonPhase + (tree - 0.5) * 0.022;
+  vec3 shoots = mix(vec3(0.105, 0.079, 0.039) * shade, col * vec3(1.32, 1.36, 0.68), smoothstep(0.20, 0.32, p));
+  vec3 leaves = mix(shoots, col * vec3(0.86, 1.02, 0.78), smoothstep(0.32, 0.45, p));
+  vec3 russet = mix(vec3(0.31, 0.17, 0.035), vec3(0.22, 0.054, 0.024), tree);
+  leaves = mix(leaves, russet * shade, smoothstep(0.72, 0.83, p));
+  #ifndef HB_LITE
+    float ripe = smoothstep(0.55, 0.63, p) * (1.0 - smoothstep(0.68, 0.75, p)) * hbFine(dW, 0.32);
+    if (ripe > 0.0) {
+      vec2 q = vec2(vHbLocal.x * 1.6 + vVegMeta.w, vHbLocal.y);
+      float bunch = hbWhite(vec3(floor(q.x), tree * 255.0, 13.0));
+      q = vec2(fract(q.x) - 0.5, (q.y - 0.68 - 0.16 * bunch) * 1.4);
+      float grapes = 1.0 - smoothstep(0.12, 0.21, length(q) - 0.3 * q.y);
+      leaves = mix(leaves, vec3(0.073, 0.025, 0.096) * shade, grapes * ripe * step(0.28, bunch));
+    }
+  #endif
+  return leaves;
+}
+#endif
+
 vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW, out float bare) {
   bare = 0.0;
   float leaf = hbLeafPid(pid), grass = hbIs(pid, 6.0);
@@ -133,11 +156,10 @@ vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW, out float bare) {
   if (leaf + grass < 0.5) return col;
   float sp = uFoliage.x, su = uFoliage.y, au = uFoliage.z, wi = uFoliage.w;
   float patShade = hbLuma(col) / max(hbLuma(vc), 1e-4);
-  float patchN = hbNoise(W * 0.06);
   if (grass > 0.5) {
     float hbDry, hbLush;
     hbGrassTerrain(W, hbDry, hbLush);
-    patchN = clamp(patchN + 0.5 * hbDry - 0.35 * hbLush, 0.0, 1.0);
+    float patchN = clamp(hbNoise(W * 0.06) + 0.5 * hbDry - 0.35 * hbLush, 0.0, 1.0);
     float vcAO = clamp(hbLuma(vc) / 0.215, 0.30, 1.35);
     float vcShade = vcAO * patShade;
     float colL = hbLuma(col);
@@ -162,36 +184,52 @@ vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW, out float bare) {
     return mix(wet, straw, hbDrySeason());
   }
   float conifer = hbEvergreen(pid, vc);
-  #ifdef HB_VEG_INSTANCED
-    float tree = vVegMeta.x;
-  #else
-    float tree = hbWhite(floor(W * 0.17) + 31.0);
-  #endif
+  vec3 needles = col * (vec3(1.08, 1.16, 0.78) * sp + vec3(0.84, 0.96, 0.78) * su + vec3(0.92, 0.95, 0.88) * au + vec3(0.8, 0.86, 0.86) * wi);
+  float fall = hbLeafFall();
+  bare = fall * (1.0 - conifer);
+  vec3 twig = vec3(0.12, 0.1, 0.085) * (0.7 + 0.6 * patShade);
   vec3 lime = col * vec3(1.1, 1.24, 0.38) + vec3(0.008, 0.012, 0.0);
-  float bloomTree = step(0.45, tree);
-  float dotN = hbWhite(floor(W * 1.15) + 7.0);
-  float dots = step(0.45, dotN);
-  dots = mix(dots, 0.55, smoothstep(0.2, 0.45, dW * 1.15)) * bloomTree;
-  vec3 bloom = mix(vec3(0.95, 0.34, 0.52), vec3(0.93, 0.9, 0.86), step(0.76, tree)) * (0.55 + 0.45 * patShade);
-  lime = mix(lime, bloom, (0.55 + 0.45 * dots) * bloomTree);
-  vec3 deep = col * vec3(0.68, 0.92, 0.56);
   #ifdef HB_VEG_INSTANCED
+    float proto = floor(vVegMeta.x);
+    float tree = floor(fract(vVegMeta.x) * 256.0) / 255.0;
+    if (conifer > 0.5) {
+      if (proto < 4.0) return needles;
+      if (proto < 7.0) return needles * vec3(0.89, 0.96, 1.07);
+      return mix(col, needles, 0.36);
+    }
+    if (proto >= 16.0) return mix(hbVine(col, tree, patShade, dW), twig, fall);
+    float bloomTree = hbIs(proto, 12.0) + hbIs(proto, 13.0);
+    bloomTree *= 1.0 - smoothstep(0.31, 0.40, uSeasonPhase);
+    vec3 petalPos = vHbLocal + vVegMeta.w * 17.0;
     float t = tree;
   #else
-    float t = fract(tree * 3.7 + patchN * 0.5);
+    float tree = hbWhite(floor(W * 0.17) + 31.0);
+    float bloomTree = step(0.45, tree);
+    vec3 petalPos = W;
+    float t = fract(tree * 3.7 + hbNoise(W * 0.06) * 0.5);
   #endif
+  if (bloomTree > 0.0 && sp > 0.0) {
+    float dots = step(0.45, hbWhite(floor(petalPos * 1.15) + 7.0));
+    dots = mix(dots, 0.55, smoothstep(0.2, 0.45, dW * 1.15));
+    vec3 bloom = mix(vec3(0.95, 0.34, 0.52), vec3(0.93, 0.9, 0.86), step(0.76, tree)) * (0.55 + 0.45 * patShade);
+    lime = mix(lime, bloom, (0.55 + 0.45 * dots) * bloomTree);
+  }
+  vec3 deep = col * vec3(0.68, 0.92, 0.56);
   vec3 holdout = mix(col, vec3(hbLuma(col)), 0.28) / max(patShade, 0.2) * 1.75;
   vec3 hue = t < 0.40 ? mix(vec3(0.54, 0.34, 0.095), vec3(0.62, 0.40, 0.108), t / 0.40)
            : t < 0.65 ? mix(vec3(0.52, 0.245, 0.088), vec3(0.58, 0.295, 0.098), (t - 0.40) / 0.25)
            : t < 0.80 ? mix(vec3(0.44, 0.165, 0.082), vec3(0.50, 0.205, 0.094), (t - 0.65) / 0.15)
            : mix(vec3(0.30, 0.33, 0.105), holdout, (t - 0.80) / 0.20);
   vec3 autumn = hue * patShade * 0.46;
-  vec3 twig = vec3(0.12, 0.1, 0.085) * (0.7 + 0.6 * patShade);
-  float fall = hbLeafFall();
   vec3 decid = lime * sp + deep * su + autumn * au + mix(autumn, twig, 0.7) * wi;
+  #ifdef HB_VEG_INSTANCED
+    if (proto == 15.0) {
+      decid = mix(decid, vec3(0.29, 0.16, 0.023) * patShade, au * 0.65);
+    } else if (proto == 14.0) {
+      decid = mix(decid, col * vec3(1.18, 1.10, 0.72), 0.45 * (sp + au));
+    }
+  #endif
   decid = mix(decid, twig, fall * 0.35);
-  bare = fall * (1.0 - conifer);
-  vec3 needles = col * (vec3(1.08, 1.16, 0.78) * sp + vec3(0.84, 0.96, 0.78) * su + vec3(0.92, 0.95, 0.88) * au + vec3(0.8, 0.86, 0.86) * wi);
   return mix(decid, needles, conifer);
 }
 

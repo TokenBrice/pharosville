@@ -34,7 +34,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-for _sp in (site.getusersitepackages(), '/home/ahirice/.local/lib/python3.14/site-packages'):
+for _sp in (site.getusersitepackages(),):
     if _sp and os.path.isdir(_sp) and _sp not in sys.path:
         sys.path.append(_sp)
 
@@ -400,7 +400,7 @@ def _load_standalone_context(root_dir):
     compose_path = os.path.join(root_dir, 'outputs/harbour/island/compose.json')
     layout_path = os.path.join(root_dir, 'src/harbour/data/layout.json')
     layout = json.load(open(layout_path))
-    if os.path.exists(compose_path):
+    if '--strict' in sys.argv or os.path.exists(compose_path):
         cj = json.load(open(compose_path))
     else:
         cj = bake_terrain._cj_from_layout(layout)
@@ -486,6 +486,8 @@ def _load_standalone_context(root_dir):
     # Read exact HBVG v1 vegetation-instances.bin WITH proto_id so pines/olives/cypresses get biome-accurate understory
     tree_pts = _read_hbvg_trees(root_dir)
     if not tree_pts:
+        if '--strict' in sys.argv:
+            raise ValueError('Missing or invalid vegetation instances')
         veg_trees = bake_terrain._fallback_tree_placements(cj, coast, ql, roads)
         tree_pts = [(float(tx), float(ty), float(tr), 0 if tr >= 5.0 else (4 if tr <= 3.0 else 8)) for (tx, ty, tr, _tw) in veg_trees]
 
@@ -541,12 +543,13 @@ def _read_hbvg_trees(root_dir):
 def _read_placed_outcrops(root_dir, terrain_mod):
     """Read exact placed strata_outcrops world coords from hb_dress.py (fallback to terrain.OUTCROPS_UV)."""
     oc_path = os.path.join(root_dir, 'outputs/harbour/island/outcrops_placed.json')
-    if os.path.exists(oc_path):
+    if '--strict' in sys.argv or os.path.exists(oc_path):
         try:
             data = json.load(open(oc_path))
             return [(float(o['x']), float(o['y'])) for o in data]
         except Exception:
-            pass
+            if '--strict' in sys.argv:
+                raise
     return [terrain_mod.from_uv(u, v) for (u, v) in terrain_mod.OUTCROPS_UV]
 
 

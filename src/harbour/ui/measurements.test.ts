@@ -134,5 +134,17 @@ it("caches visible overlay rectangles and makes only covered controls inert", as
   ui.container.querySelector<HTMLElement>(".hb-search")!.hidden = true;
   await settle(); expect(ui.container.querySelector<HTMLElement>(".covered")!.inert).toBe(false);
   expect(rects!.current).toHaveLength(1);
+  const host = ui.container.firstElementChild!;
+  const slip = document.createElement("div");
+  slip.className = "hb-slip"; slip.dataset.shown = "true";
+  const guide = document.createElement("section"), watch = document.createElement("section");
+  guide.className = "hb-guide"; watch.className = "hb-watch";
+  host.append(slip, guide, watch);
+  await settle();
+  expect(rects!.current).toHaveLength(4);
+  expect(guide.style.getPropertyValue("--top")).toBe("244px");
+  slip.dataset.shown = "false";
+  await settle();
+  expect(rects!.current).toHaveLength(3);
   cleanup(); read.mockRestore();
 });

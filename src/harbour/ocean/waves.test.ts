@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { MathUtils } from "three";
 import { describe, expect, it, vi } from "vitest";
 import { MotionClock } from "../ui/services";
-import { RUNUP_GLSL } from "../world/runup";
+import { RUNUP_GLSL, SHORE_RUNUP_GLSL, SWASH_GLSL } from "../world/runup";
+import { GLSL_TERRAIN } from "../world/shaders/terrain";
 import { OCEAN_FRAG } from "./ocean-material";
 import { hullSwell, hullSwellCache, pointSwell, pointSwellCache, SEA_STATES, SWELL_PHASE_GLSL, swellPhase, waveHeight, WAVES, wavesGLSL } from "./waves";
 
@@ -128,12 +130,12 @@ describe("E14 one swell phase", () => {
     }
   });
 
-  // TS twins of the four consumers' phases at one point (their fixed per-stretch offsets as constants)
+  // At contact, the train cosine peaks at the swell sine crest. Only offshore surf has a noise offset.
   const consumers = {
-    trains: (x: number, z: number, t: number) => 1.7 * 1.25 - swellPhase(x, z, t) + 0.6 * 5.0 + 0.4 * 0.8,
-    swash: (x: number, z: number, t: number) => swellPhase(x, z, t) + 0.6 * 2.2 + 0.4 * 1.2,
+    trains: (x: number, z: number, t: number) => Math.PI / 2 - swellPhase(x, z, t),
+    swash: swellPhase,
     reef: (x: number, z: number, t: number) => swellPhase(x, z, t) + (0.6 - 0.5) * 5.0,
-    runup: (x: number, z: number, t: number) => (-swellPhase(x, z, t) / (2 * Math.PI) + 0.37 * 0.35) * 2 * Math.PI,
+    runup: (x: number, z: number, t: number) => 0.45 * 2 * Math.PI - swellPhase(x, z, t),
   };
 
   it("drives the coast trains, swash, reef surf and run-up on that one clock: one cycle per swell period, never beating", () => {
@@ -152,15 +154,45 @@ describe("E14 one swell phase", () => {
     for (const w of [0.78, 0.85, 0.105 * 2 * Math.PI]) expect((2 * Math.PI) / Math.abs(w - W0.w)).toBeLessThan(200);
   });
 
+  it("crests at maximum swell, drains the film before the damp fringe and wraps smoothly", () => {
+    expect(SWASH_GLSL).toContain("fract(0.45 - swPhase * 0.15915494)");
+    expect(SWASH_GLSL).toContain("swRise = smoothstep(0.0, 0.20, swCycle)");
+    expect(SWASH_GLSL).toContain("sw = swRise - smoothstep(0.20, 0.68, swCycle)");
+    expect(SWASH_GLSL).toContain("swWet = swRise - smoothstep(0.28, 1.0, swCycle)");
+    const wash = (phase: number) => {
+      const cycle = 0.45 - phase * 0.15915494, p = cycle - Math.floor(cycle);
+      const rise = MathUtils.smoothstep(p, 0, 0.20);
+      return [rise - MathUtils.smoothstep(p, 0.20, 0.68), rise - MathUtils.smoothstep(p, 0.28, 1)];
+    };
+    const crest = Math.PI / 2;
+    expect(wash(crest)[0]).toBeCloseTo(1, 10);
+    expect(wash(crest - Math.PI)[0]).toBe(0);
+    expect(wash(crest - Math.PI)[1]).toBeGreaterThan(0.3);
+    let last = wash(crest);
+    for (let i = 1; i <= 1000; i++) {
+      const next = wash(crest - 2 * Math.PI * i / 1000);
+      expect(next[0]).toBeLessThanOrEqual(next[1]);
+      for (let k = 0; k < 2; k++) expect(Math.abs(next[k] - last[k])).toBeLessThan(0.008);
+      last = next;
+    }
+  });
+
   it("wires every consumer to hbSwellPhase on the sea clock, and leaves the declared sea-state amplitudes alone", () => {
-    expect(OCEAN_FRAG).toContain("float trainPh = dnC * shoalW - hbSwellPhase(xz, t) + nA.b * 5.0 + nA.a * 0.8;");
-    expect(OCEAN_FRAG).toContain("float swPh = hbSwellPhase(xz, t) + nA.b * 2.2 + nA.a * 1.2;");
-    expect(OCEAN_FRAG).toContain("float sPh = hbSwellPhase(xz, t) + (nA.b - 0.5) * 5.0;");
-    expect(RUNUP_GLSL).toContain("float ph = fract(-hbSwellPhase(W.xz, uRunup.y) * 0.15915494 + fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453) * 0.35);");
-    expect(RUNUP_GLSL).toContain(SWELL_PHASE_GLSL);
+    expect(OCEAN_FRAG).toContain("float swPhase = hbSwellPhase(xz, t);");
+    expect(OCEAN_FRAG).toContain("coast * shoalW + 1.5707963 - swPhase");
+    expect(OCEAN_FRAG).toContain("float sPh = swPhase + (nA.b - 0.5) * 5.0 * offshore;");
+    expect(OCEAN_FRAG).toContain(SWASH_GLSL);
+    expect(SHORE_RUNUP_GLSL).toContain(SWASH_GLSL);
+    expect(SHORE_RUNUP_GLSL).toContain("float swPhase = hbSwellPhase(xz, uRunup.y);");
+    for (const shader of [RUNUP_GLSL, GLSL_TERRAIN]) {
+      expect(shader).toContain(SWELL_PHASE_GLSL);
+      expect(shader).toContain(SHORE_RUNUP_GLSL);
+      expect(shader).toContain("hbSwash(W.xz)");
+      expect(shader).not.toMatch(/floor\(W\.xz\s*\/\s*7\.0\)/);
+    }
     for (const old of ["+ t * 0.78", "- t * 0.748", "- t * 0.85"]) expect(OCEAN_FRAG).not.toContain(old);
     expect(RUNUP_GLSL).not.toContain("uRunup.y * 0.105");
-    // the run-up's cycles-per-radian literal is 1 / 2π to float32 precision (its sawtooth keeps the swell's period)
+    // the run-up's cycles-per-radian literal is 1 / 2π to float32 precision
     expect(Math.abs(0.15915494 * 2 * Math.PI - 1)).toBeLessThan(1e-7);
     // the sea clock (uTime / uRunup.y) is the one MotionClock the ocean system steps
     const sys = readFileSync(resolve(__dirname, "ocean-system.ts"), "utf8");
@@ -168,7 +200,8 @@ describe("E14 one swell phase", () => {
     expect(sys).toContain("runupUniforms.uRunup.value.set(this.seaU.value.x, this.time);");
     // sea-state amplitudes (the off-peg reading's swell, chop, caps, bands) are unchanged
     expect(SEA_STATES.map((s) => [s.amp, s.chop, s.caps, s.bands])).toEqual([[0.1, 0.35, 0, 0.8], [0.24, 0.55, 0, 1], [0.5, 0.8, 0.85, 1.15], [0.85, 1, 1, 1.35]]);
-    expect(RUNUP_GLSL).toContain("float reach = (0.22 + 0.55 * uRunup.x) * (0.5 + 0.5 * pow(1.0 - ph, 1.5));");
+    expect(RUNUP_GLSL).toContain("(0.22 + 0.55 * uRunup.x) * (0.5 + 0.5 * swash)");
+    expect(GLSL_TERRAIN).toContain("(0.28+0.62*uRunup.x)*(0.55+0.45*swash)");
   });
 
   it("evaluates the five phases once for every shading use, equal to the former per-wave normal and crest", () => {

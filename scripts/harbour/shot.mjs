@@ -422,7 +422,7 @@ const { stats, marks, gpuSamples, cpuProfile, longTasks } = await page.evaluate(
   const stats = JSON.parse(JSON.stringify(window.__harbourStats));
   const info = engine.ctx.renderer.info;
   Object.assign(stats, { textures: info.memory.textures, geometries: info.memory.geometries, programs: info.programs?.length ?? 0 });
-  return { cpuProfile: window.__harbourProf?.snapshot() ?? null, longTasks: window.__harbourLongTasks ?? null, stats, marks: Object.fromEntries(["pv:first-frame", "pv:first-fleet-frame"].map((name) => [name, performance.getEntriesByName(name).at(-1)?.startTime ?? null])), gpuSamples: (engine.governor.completedGpuSamples?.() ?? []).filter((sample) => sample.frame > range.governorFrameStart && sample.frame <= range.governorFrameEnd) };
+  return { cpuProfile: window.__harbourProf?.snapshot() ?? null, longTasks: window.__harbourLongTasks ?? null, stats, marks: Object.fromEntries(["pv:first-frame", "pv:first-fleet-frame", "pv:first-complete-fleet", "pv:decorations-enabled"].map((name) => [name, performance.getEntriesByName(name).at(-1)?.startTime ?? null])), gpuSamples: (engine.governor.completedGpuSamples?.() ?? []).filter((sample) => sample.frame > range.governorFrameStart && sample.frame <= range.governorFrameEnd) };
 }, timing);
 const gpuValues = gpuSamples.map((sample) => sample.ms).sort((a, b) => a - b);
 const gpuSampleDistribution = { samples: gpuValues.length, population: "bounded retained completed governor samples within the measured frame range", p10Ms: gpuValues.length ? gpuValues[Math.floor(gpuValues.length * 0.1)] : null, p50Ms: gpuValues.length ? gpuValues[Math.floor(gpuValues.length * 0.5)] : null, p95Ms: gpuValues.length ? gpuValues[Math.floor(gpuValues.length * 0.95)] : null };

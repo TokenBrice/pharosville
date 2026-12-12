@@ -71,7 +71,7 @@ function enrichModel(model: HarbourModel) {
   model.boats.push(buidl, jaaa);
   model.coreCount = 1;
   model.reserveCount = 2;
-  model.reserveSupplyTotal = buidl.supply + jaaa.supply;
+  model.reserveSupplyTotal = buidl.supply! + jaaa.supply!;
   model.variantsByParent = {
     [core.id]: [
       { id: "susdc-spark", symbol: "sUSDC", name: "Savings USDC", kind: "savings-passthrough", supply: 420e6 },
@@ -115,7 +115,7 @@ describe("Policy 2.0 tokenized funds, Reserve Anchorage & core variants", () => 
     expect(whyHere(unsynced, w)).toBe("Anchored in Reserve Anchorage off the Bonded Warehouse. Retained as a tokenized fund outside core stablecoin totals and Safety Scores.");
   });
 
-  it("renders the dedicated tokenized fund panel, omits Depeg history, links backed stablecoins and tags HoverTag", () => {
+  it("renders the dedicated tokenized fund panel, omits Depeg history, links backed stablecoins and leaves tags for exploration", () => {
     const { core, buidl, jaaa } = enrichModel(f.model);
     f.store.set({ model: { ...f.model } });
     f.store.select({ kind: "boat", id: buidl.id }, { fly: false });
@@ -125,7 +125,14 @@ describe("Policy 2.0 tokenized funds, Reserve Anchorage & core variants", () => 
         <HoverTag />
       </StoreContext.Provider>,
     );
-    expect(screen.getAllByText("Tokenized fund · not a stablecoin").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Tokenized fund · not a stablecoin")).toBeTruthy();
+    expect(ui.container.querySelector("header .hb-sub")?.textContent).toContain("in Reserve Anchorage");
+    expect(ui.container.querySelector(".hb-tag")).toBeNull();
+    act(() => f.store.hoverLedger({ kind: "boat", id: core.id }));
+    expect(ui.container.querySelector(".hb-tag-name")?.textContent).toBe(core.symbol);
+    act(() => f.store.hoverLedger({ kind: "boat", id: buidl.id }));
+    expect(ui.container.querySelector(".hb-tag")).toBeNull();
+    act(() => f.store.hoverLedger(null));
     expect(screen.getByText("Not a stablecoin · outside core totals & Safety Scores")).toBeTruthy();
     expect(screen.getByText("Fixed-$1 NAV fund share")).toBeTruthy();
     expect(screen.getByText("Tokenized T-bill fund")).toBeTruthy();
@@ -141,6 +148,9 @@ describe("Policy 2.0 tokenized funds, Reserve Anchorage & core variants", () => 
     // Clicking a backed stablecoin jumps to that core boat
     fireEvent.click(within(screen.getByRole("heading", { name: /Backed stablecoins/ }).closest("section")!).getByRole("button", { name: new RegExp(core.symbol) }));
     expect(f.store.getSnapshot().selected).toEqual({ kind: "boat", id: core.id });
+    act(() => f.store.hoverLedger({ kind: "boat", id: buidl.id }));
+    expect(ui.container.querySelector(".hb-tag")?.textContent).toContain("Tokenized fund · not a stablecoin");
+    act(() => f.store.hoverLedger(null));
 
     // Switching to NAV-accreting credit fund updates instrument & NAV basis
     act(() => f.store.select({ kind: "boat", id: jaaa.id }, { fly: false }));

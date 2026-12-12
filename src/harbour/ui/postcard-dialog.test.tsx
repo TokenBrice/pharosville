@@ -204,3 +204,82 @@ it("opens the postcard by touch from the existing help sheet and returns focus t
   fireEvent.click(within(screen.getByRole("dialog", { name: "Postcard" })).getByRole("button", { name: "Close" }));
   expect(document.activeElement).toBe(launch);
 });
+
+it("offers the low view on request, keeping the original pixels and caption until close", async () => {
+  const { opener, capture } = setup();
+  vi.mocked(URL.createObjectURL).mockReturnValueOnce("blob:original").mockReturnValueOnce("blob:low");
+  fireEvent.click(opener);
+  const view = await screen.findByRole("combobox", { name: "Postcard view" }) as HTMLSelectElement;
+  expect(view.value).toBe("current");
+  const original = screen.getByRole("link", { name: "Save" }).getAttribute("download");
+  const low = captured();
+  capture.mockResolvedValueOnce({ ...low, receipt: { ...low.receipt, clockHour: 18, capturedAtMs: TRUTH_NOW + 60000 } });
+  fireEvent.change(view, { target: { value: "low" } });
+  const save = await screen.findByRole("link", { name: "Save" });
+  expect(capture).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
+  expect(save.getAttribute("href")).toBe("blob:low"); expect(save.getAttribute("download")).not.toBe(original);
+  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:low");
+  expect(screen.getByText(/18:00 local/)).toBeTruthy(); await scanDialog();
+  fireEvent.change(view, { target: { value: "current" } });
+  expect(save.getAttribute("href")).toBe("blob:original"); expect(save.getAttribute("download")).toBe(original);
+  expect(screen.getByText(/17:00 local/)).toBeTruthy();
+  fireEvent.change(view, { target: { value: "low" } });
+  expect(capture).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:original");
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:low");
+});
+
+it("keeps the original after failure and cancels a second shot on Escape", async () => {
+  const { opener, capture } = setup();
+  fireEvent.click(opener);
+  const view = await screen.findByRole("combobox", { name: "Postcard view" }) as HTMLSelectElement;
+  capture.mockRejectedValueOnce(new Error("blocked"));
+  fireEvent.change(view, { target: { value: "low" } });
+  await screen.findByRole("alert");
+  expect(view.value).toBe("current");
+  expect(screen.getByRole("link", { name: "Save" }).getAttribute("href")).toBe("blob:postcard");
+  capture.mockReturnValueOnce(new Promise(() => {}));
+  fireEvent.change(view, { target: { value: "low" } });
+  const signal = capture.mock.calls.at(-1)![1]!;
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(signal.aborted).toBe(true);
+  expect(document.activeElement).toBe(opener);
+});
+
+it.each([[1600, 1000], [600, 720], [2400, 900]])("holds the last live image and resolves the low view at 16:10 for %i × %i", async (width, height) => {
+  f = accessFixture();
+  const frames = completedFrames(), restore = vi.fn(), drawImage = vi.fn();
+  f.store.engine.printFrom = vi.fn(() => restore);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  const host = document.createElement("div"); host.append(f.canvas);
+  f.canvas.width = width; f.canvas.height = height;
+  const shot = f.store.captureFrame(true);
+  frames.render();
+  expect(host.children).toHaveLength(2);
+  expect(f.store.engine.printFrom).toHaveBeenCalledWith({ target: [-163, 33, -108], distance: 127, pitchDeg: 1.7, yawDeg: 40, fovDeg: 56 }, 1.6);
+  frames.render();
+  const { frame, receipt } = await shot;
+  expect(frame.width / frame.height).toBe(1.6);
+  expect(frame.width).toBeLessThanOrEqual(width); expect(frame.height).toBeLessThanOrEqual(height);
+  expect(drawImage).toHaveBeenLastCalledWith(f.canvas, 0, 0, frame.width, frame.height);
+  expect(receipt.clockHour).toBe(17); expect(f.store.ctx.timeOfDay.hour).toBe(19.85);
+  expect(restore).toHaveBeenCalledOnce();
+  await new Promise(requestAnimationFrame);
+  expect(host.children).toHaveLength(1);
+});
+
+it.each(["obstruction", "close"])("releases the low view on %s", async (why) => {
+  f = accessFixture();
+  const frames = completedFrames(), restore = vi.fn(), controller = new AbortController();
+  f.store.engine.printFrom = vi.fn(() => restore);
+  f.store.ctx.services.set("ground", { heightAt: () => 100 } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const shot = f.store.captureFrame(true, controller.signal);
+  frames.render();
+  if (why === "close") controller.abort(); else frames.render();
+  await expect(shot).rejects.toThrow(why === "close" ? "cancelled" : "obstructed");
+  expect(restore).toHaveBeenCalledOnce();
+  expect(frames.unsubscribe).toHaveBeenCalledOnce();
+  expect(f.store.getSnapshot().capturing).toBe(false);
+});

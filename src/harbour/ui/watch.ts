@@ -26,7 +26,7 @@ export const WATCH_DWELL_S = 20;
 /** The Shoals are a stop of their own from this many boats off peg (one is the depeg stop's ship). */
 export const WATCH_SHOALS_MIN = 2;
 
-export interface WatchCoin { id: string; symbol: string; supply: number; activeDepeg: boolean; pegDeviationBps: number | null; prevDay: number | null; maiden: boolean }
+export interface WatchCoin { id: string; symbol: string; supply: number | null; activeDepeg: boolean; pegDeviationBps: number | null; prevDay: number | null; maiden: boolean }
 /** A ship (`id` = coin id) or a landmark (`id` = its landmark id, `name` = its place name). */
 export interface WatchStop { id: string; kind: "boat" | "landmark"; reason: "mover" | "depeg" | "launch" | "pharos" | "shoals" | "station"; line: string; name?: string }
 /** The landmark stops a reading supports now (watchLandmarks), each already in its tag's words. */
@@ -45,11 +45,11 @@ export function rankWatch(coins: readonly WatchCoin[], current = { fleet: true, 
 
   let mover: WatchCoin | undefined, dMax = WATCH_MOVER_MIN_USD;
   for (const c of coins) {
-    if (!current.fleet || c.prevDay == null || c.prevDay <= 0) continue;
+    if (!current.fleet || c.supply == null || c.prevDay == null) continue;
     const d = Math.abs(c.supply - c.prevDay);
     if (d >= dMax) { dMax = d; mover = c; }
   }
-  if (mover && mover.prevDay != null) add(mover, "mover", `biggest supply change in 24 h (${money(mover.supply - mover.prevDay, { signed: true })})`);
+  if (mover?.supply != null && mover.prevDay != null) add(mover, "mover", `biggest supply change in 24 h among comparable coins (${money(mover.supply - mover.prevDay, { signed: true })})`);
   if (current.peg) place("shoals");
 
   let depeg: WatchCoin | undefined, bMax = -1;
@@ -62,7 +62,7 @@ export function rankWatch(coins: readonly WatchCoin[], current = { fleet: true, 
   place("station");
 
   let launch: WatchCoin | undefined;
-  for (const c of coins) if (current.fleet && c.maiden && c.supply > 0 && (!launch || c.supply > launch.supply)) launch = c;
+  for (const c of coins) if (current.fleet && c.maiden && c.supply != null && c.supply > (launch?.supply ?? 0)) launch = c;
   if (launch) add(launch, "launch", "new to the register this week");
   return out;
 }

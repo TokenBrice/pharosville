@@ -5,29 +5,29 @@ import { deadSummaries, FAMILIES } from "../model/obituary";
 import { placeName } from "./places";
 import { expectedLabel, PHASE_NAME, yardCoins } from "./yard";
 import { useFrame, useFrameWrite, usePresence, useStore, useSticky, useUI } from "./hooks";
-import { getFeed, getLayout, sameHit, type PickHit, type ScreenPoint } from "./services";
+import { getFeed, getLayout, sameHit, titanName, type PickHit, type ScreenPoint } from "./services";
 import { devicePx, setStyle, tagPlacement, useMeasurements } from "./measurements";
 import { LANDMARK_ENDPOINT } from "../readings/bind";
 import { isTokenizedFund, type EndpointKey } from "../model/types";
-import { money } from "./format";
+import { supplyFigure } from "./format";
 import { Freshness } from "./bits";
 import { observedEmpty, qualificationCopy } from "./source-state";
 
 /**
  * The chart-paper tag: name + one fact, hung from a brass leader at the object's anchor. Follows the
- * object every engine frame (no lag). Hover shows it; selection pins it.
+ * object every engine frame (no lag). The selected subject has its own record, so only tag other hits.
  */
 export function HoverTag({ overlayRef }: { overlayRef?: RefObject<LabelBox> | undefined }) {
   const { hover, selected, tick } = useUI();
   void tick; // re-render each second: a boat's whereabouts change as it sails
-  const shownHit = hover ?? selected;
+  const shownHit = sameHit(hover, selected) ? null : hover;
   const [mounted, shown] = usePresence(shownHit != null, 160);
   const hit = useSticky(shownHit);
-  if (!mounted || !hit) return null;
-  return <Tag overlayRef={overlayRef} hit={hit} shown={shown && shownHit != null} pinned={sameHit(hit, selected)} />;
+  if (!mounted || !hit || sameHit(hit, selected)) return null;
+  return <Tag overlayRef={overlayRef} hit={hit} shown={shown} />;
 }
 
-function Tag({ hit, shown, pinned, overlayRef }: { overlayRef?: RefObject<LabelBox> | undefined; hit: PickHit; shown: boolean; pinned: boolean }) {
+function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | undefined; hit: PickHit; shown: boolean }) {
   const store = useStore();
   const { model } = useUI();
   const ref = useRef<HTMLDivElement>(null);
@@ -76,8 +76,9 @@ function Tag({ hit, shown, pinned, overlayRef }: { overlayRef?: RefObject<LabelB
       const w = store.whereaboutsOf(b.id);
       if (isTokenizedFund(b)) {
         badge = "Tokenized fund · not a stablecoin";
-        fact = `${money(b.supply)} · in Reserve Anchorage`;
+        fact = `${supplyFigure(b)} · in Reserve Anchorage`;
       } else {
+        badge = titanName(store.ctx, b) ?? "";
         fact = boatFact(b, w).slice(b.symbol.length + 3);
         // a coin launched during this visit sails dressed overall for her first circuit (fleet/bunting.ts)
         if (!b.maiden && store.ctx.services.get("bunting")?.isDressed?.(b.id)) fact += ` · ${LAUNCH_HOVER}`;
@@ -124,7 +125,7 @@ function Tag({ hit, shown, pinned, overlayRef }: { overlayRef?: RefObject<LabelB
   const qualification = hit.kind === "landmark" && hit.id === "pharos" ? qualificationCopy(getFeed(store.ctx)?.payloads) : "";
 
   return (
-    <div ref={ref} onPointerEnter={() => store.holdHover(true)} onPointerLeave={() => store.holdHover(false)} className="hb-tag-anchor hb-fade" data-shown={shown} data-pinned={pinned} aria-hidden="true">
+    <div ref={ref} onPointerEnter={() => store.holdHover(true)} onPointerLeave={() => store.holdHover(false)} className="hb-tag-anchor hb-fade" data-shown={shown} aria-hidden="true">
       <div className="hb-tag hb-paper" >
         {swatch && <span className="hb-tag-swatch" style={{ background: swatch }} />}
         <span className="hb-tag-name">{name}</span>

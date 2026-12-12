@@ -1,6 +1,6 @@
 # PharosVille Architecture
 
-Last updated: 2026-11-25
+Last updated: 2026-12-12
 
 PharosVille is The Harbour: a desktop-gated React shell around one imperative
 three.js WebGL2 world (`src/harbour/`). Every core stablecoin is one boat sailing a
@@ -10,11 +10,9 @@ in Reserve Anchorage off the Bonded Warehouse (excluded from core supply, sea
 state, weather and safety-grade totals); the lighthouse beam is the Pharos Stability
 Index; sea state, weather and fog carry off-peg share, stress signals and stale data. The world carries
 the meaning; text appears only on demand (hover tag, side panel, ledger).
-Decisions D1-D14 live in `agents/2026-10-13-pharosville-reboot/PLAN.md`.
-Since v1.2.0 the town, civic buildings and fleet share the Pharos's era (a
-Ptolemaic Mediterranean harbour, ancient hulls); that restyle changed art only,
-no data mapping (`agents/2026-10-15-classical-town/PLAN.md`). The civic and
-hull GLB node names the runtime relies on are checked by
+The town, civic buildings and fleet share the era of the Pharos. See
+[the art brief](./ART_DIRECTION.md) for the visual language and reference
+scenes of this Ptolemaic Mediterranean harbour. The civic and hull GLB node names the runtime relies on are checked by
 `npm run check:harbour-contracts`.
 
 ## Request and loading boundary
@@ -38,7 +36,7 @@ emitted as `/asset-registry.json`) feeds HTML hints, rewritten media references,
 manifests and runtime loaders. Production media, fonts, posters and arrival CSS
 use `/harbour/_immutable/<24-character SHA-256 prefix>/...` with one-year
 immutable caching; stable HTML and the registry revalidate. Lossless kit and
-civic packs replace the 49 eager kit and 17 civic GLB requests. GLBs, packs and
+civic packs replace individual eager kit and civic GLB requests. GLBs, packs and
 the exact sea transport use precompressed Brotli with real
 `Content-Encoding: br`: the browser HTTP stack decodes them, not a JavaScript
 Brotli inflater.
@@ -101,7 +99,7 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
 - `systems.ts`: the ordered registry. Season, layout, data, readings, weather,
   sky, ocean, island, lighthouse, civic, fleet, deferred life, deferred identity,
   office works, moments stage, lights, beam.
-- Shared services added by the 2026-10-24 sweep (`agents/claudeville-prettier/`):
+- Shared services include
   `gust` (`weather/gust.ts`, one spatial gust field on CPU and GPU for the
   water, the fleet's heel, tree sway and the sound), `events`
   (`model/event-hub.ts`: poll-delta detection with two-poll hysteresis, the
@@ -130,13 +128,14 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
   and preparation-owned material variants, restoring live renderer/material
   state before awaits. The governor keeps the current tier drawing while one
   adjacent tier prepares, then publishes the tier atomically.
-  Resolution-only changes skip preparation; seasonal and late-material changes
-  invalidate prepared state. KHR completion waits race cancellation; timed-out
-  idle callbacks still receive a bounded 4 ms submission slice. Preparation has
-  a 30 s deadline: an active, non-superseded timeout warns once and retains the
-  partial batch so scenery can appear, with possible synchronous first-use
-  compilation. Without KHR, driver compilation can also block. Preparation is
-  therefore an optimization, not a universal non-blocking guarantee.
+  The governor retains one complete batch per tier across resolution changes.
+  Seasonal and late material changes invalidate prepared state. Behind the
+  static poster, the queue yields between 2 ms tasks. Once the chart starts,
+  preparation shares one 2 ms allowance per frame. Explicit frame waits and
+  GPU polls still use animation frames. A single driver call can overrun.
+  KHR completion waits race cancellation. After 30 seconds an active batch
+  warns once and retains its partial work so scenery can appear. The driver
+  can finish compilation synchronously on first use.
 - The static island/civic depth prepass uses an explicit contributor registry,
   not global scene visibility swaps. Its depth variants preserve colour-pass
   transforms, sidedness and seasonal/procedural discard; unsupported or

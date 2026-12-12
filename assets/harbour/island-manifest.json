@@ -1,0 +1,342 @@
+{
+  "counts": {
+    "berths": 271,
+    "groundcover": 6510,
+    "lights": {
+      "harbourlight": 4,
+      "hearth": 9,
+      "lamp": 83,
+      "pierhead": 28,
+      "window": 55
+    },
+    "models": {
+      "flora/vegetation": {
+        "meshes": 36,
+        "triangles": 23340
+      },
+      "island": {
+        "meshes": 18,
+        "triangles": 232002
+      }
+    },
+    "moorings": 469,
+    "reserveSlots": 20,
+    "vegetation": 871,
+    "walkways": {
+      "benches": 6,
+      "bunting": 19,
+      "cartway": 59,
+      "causeway": 14,
+      "chimneys": 38,
+      "flagpoles": 0,
+      "pastures": 3,
+      "paths": 40,
+      "spots": 149
+    }
+  },
+  "dependencies": {
+    "blender": "Blender 5.3.0",
+    "gzip": "gzip 1.15",
+    "node": "v24.16.0",
+    "numpy": "2.5.5",
+    "packages": {
+      "@gltf-transform/core": "4.5.1",
+      "@gltf-transform/extensions": "4.5.1",
+      "@gltf-transform/functions": "4.5.1",
+      "esbuild": "0.28.1",
+      "meshoptimizer": "1.2.0",
+      "sharp": "0.35.4",
+      "three": "0.186.0"
+    },
+    "pillow": "13.0.0",
+    "python": "3.14.10",
+    "scipy": "1.17.1",
+    "webp": "1.6.0"
+  },
+  "inputs": {
+    "package-lock.json": {
+      "bytes": 211550,
+      "sha256": "9553fa8a0239968403ed58f48b3c74d2a6a189eb4baeaae3dacc7b31359b6695"
+    },
+    "public/harbour/civic/manifest.json": {
+      "bytes": 51969,
+      "sha256": "88e30da799b33ef4ef5672c0078c30762d94dde0529978a5a24dc12d8f78ac4b"
+    },
+    "scripts/harbour/blender/civic/cv_lib.py": {
+      "bytes": 72348,
+      "sha256": "f2b9c6b5238245aa2851f15ba0eaf35df277f985aab1ce173e975b79a6bf360c"
+    },
+    "scripts/harbour/blender/hulls/hb_ancient.py": {
+      "bytes": 85675,
+      "sha256": "e53f1e8f7766b00d45a0f34996ed8ecb010e1530d6e2a6e09d8b058ecf9114dc"
+    },
+    "scripts/harbour/blender/hulls/hb_hulls.py": {
+      "bytes": 67223,
+      "sha256": "23dc20defc97e46c52aef52ef524e8fc2418b2e5702f12d64d88083956094ef7"
+    },
+    "scripts/harbour/blender/hulls/hb_lib.py": {
+      "bytes": 13893,
+      "sha256": "905b1dac37650d53059dad46781b3ce004f8a1218f37d856940a911489a29733"
+    },
+    "scripts/harbour/blender/island/bake_sdf.py": {
+      "bytes": 7910,
+      "sha256": "789c678305c0d5ab00315b5242badb1f4744bc515355a6b2a8533ab9540fbbf2"
+    },
+    "scripts/harbour/blender/island/bake_terrain.py": {
+      "bytes": 90261,
+      "sha256": "3eb155483dfad7e934044f2da8996ca72b8d98b0fdc950b9a0e4e20609831252"
+    },
+    "scripts/harbour/blender/island/build_island.py": {
+      "bytes": 4493,
+      "sha256": "339dca611ca7ac6e19e59408aa18d43cc81b078c55bfea9314e3a5ba8abd5930"
+    },
+    "scripts/harbour/blender/island/capacity.json": {
+      "bytes": 863,
+      "sha256": "8069adaa7b580cd7a118796e4d57464d1c94c9e40b8ca321d2b96b9bb542090a"
+    },
+    "scripts/harbour/blender/island/check_waterfront.py": {
+      "bytes": 5400,
+      "sha256": "c351a437702ad2446ee8defdf79d0fa7f7617ab361273f000ac893c482689018"
+    },
+    "scripts/harbour/blender/island/compose.py": {
+      "bytes": 145378,
+      "sha256": "710b9be35fcdff55eb165aa9866be5f95a29fc6efc7aeb6e122be6220718eeb1"
+    },
+    "scripts/harbour/blender/island/geom.py": {
+      "bytes": 5981,
+      "sha256": "c42bb1e697c75788bbeb3a9512334196e26384aa8234df677707fe7ae68ba142"
+    },
+    "scripts/harbour/blender/island/hb_cliffs.py": {
+      "bytes": 20931,
+      "sha256": "be5171116a971d3a2ae3047c6276e19fb2eb4606a636f401247d734ea0bd5664"
+    },
+    "scripts/harbour/blender/island/hb_dress.py": {
+      "bytes": 115994,
+      "sha256": "ea1779e8970732b6de037c1b001e15676758412b10ba7faa8b83c8db59982af8"
+    },
+    "scripts/harbour/blender/island/hb_export.py": {
+      "bytes": 25790,
+      "sha256": "8bc7c62e237d219ef245882e9e815628844e96efa157e7c64557c8da43d4b9dd"
+    },
+    "scripts/harbour/blender/island/hb_groundcover.py": {
+      "bytes": 58100,
+      "sha256": "aa8caf971649922c3ad0c0c1fa19dc1ce940e38b4e149c981067cfc2db56bbef"
+    },
+    "scripts/harbour/blender/island/hb_land.py": {
+      "bytes": 82476,
+      "sha256": "c3104917e04484ae10172aa3b6fe079c6d83c10e218e7569041e919fc7a61b99"
+    },
+    "scripts/harbour/blender/island/hb_town.py": {
+      "bytes": 56815,
+      "sha256": "0b3cb56b2c283dddcec2dd83ba3fc6769df0267a9f4a6aa8ff292e178890faaf"
+    },
+    "scripts/harbour/blender/island/nl_classical.py": {
+      "bytes": 2412,
+      "sha256": "8bdd25f0d484980686c94dfbb22e163363bb5278a8e96c0cb7512f52cfe6a279"
+    },
+    "scripts/harbour/blender/island/nl_common.py": {
+      "bytes": 32143,
+      "sha256": "4dbfddaa664df32451ff6a1fb50bddb49735c731ab5838a1b4bfb63f1075bcdb"
+    },
+    "scripts/harbour/blender/island/nl_kit.py": {
+      "bytes": 60475,
+      "sha256": "1c8701a7a7df751410e32312f7fa637144386e8f507862aa4929a31a7518a765"
+    },
+    "scripts/harbour/blender/island/reserve-anchorage.json": {
+      "bytes": 770,
+      "sha256": "72add1c87a5eac239ce5409eaf7413931ceb32ffcd239c45207de90f3a8b01f3"
+    },
+    "scripts/harbour/blender/island/terrain.py": {
+      "bytes": 46692,
+      "sha256": "42f77ac7f7c6ad1cd3fd587bc055444169eac69d41822067978de24fe54f8500"
+    },
+    "scripts/harbour/blender/island/waterfront.py": {
+      "bytes": 2218,
+      "sha256": "99aab82e73c394a30f60d5e8c2d82d3553e8805b2695def7921a2a957b354879"
+    },
+    "scripts/harbour/blender/vegetation/export.py": {
+      "bytes": 13548,
+      "sha256": "77db3e2064af9b66a8f32cf7b46f0f55e80fceb2b5da92f5161e87615bb5041f"
+    },
+    "scripts/harbour/blender/vegetation/veg_prototypes.py": {
+      "bytes": 128016,
+      "sha256": "3893c98313df0232c6bd833a4c4b62c8dd533b10d6c58c055d24942041ae6c19"
+    },
+    "scripts/harbour/blender/wrecks/export.py": {
+      "bytes": 8376,
+      "sha256": "52c59c76655632561829ecff2d8d02ae5c78fa3bf28deea888f0108be6eb778c"
+    },
+    "scripts/harbour/blender/wrecks/wk_lib.py": {
+      "bytes": 24362,
+      "sha256": "61b78ba3153f8a24a0644ef0b3e371905c241e545a32046e83eae914c03a287c"
+    },
+    "scripts/harbour/blender/wrecks/wk_props.py": {
+      "bytes": 28775,
+      "sha256": "4aabef78f53b77fe47c79b7e07bcd733fc8d3e3a5c3c3cabaa83ddb99dc6d496"
+    },
+    "scripts/harbour/blender/wrecks/wk_wrecks.py": {
+      "bytes": 40359,
+      "sha256": "8cd05143c747e9b553e6f98113f00911979d38f2bf857ebb86a91da9c8fc4db1"
+    },
+    "scripts/harbour/build-sim-seeds.mjs": {
+      "bytes": 3533,
+      "sha256": "32b8f85feef926882e41f2020e196e28341a63897ddfdc660e8289a51950747f"
+    },
+    "scripts/harbour/build_island.py": {
+      "bytes": 16225,
+      "sha256": "7c1e246c912c82e8f6d6417534beba7e42cf686f9065db10f7a4a31830d6504a"
+    },
+    "scripts/harbour/check-island-models.mjs": {
+      "bytes": 2155,
+      "sha256": "9a186ec7d53a8e86809a959624f325d99e6a6ed43319e2882c8c023937003668"
+    },
+    "scripts/harbour/compress-assets.mjs": {
+      "bytes": 4294,
+      "sha256": "de3ab9a151266ff62fef767ffa3bfd31cf42dcdca0a036f0476a3b1c9e0fe1e8"
+    },
+    "scripts/harbour/meshopt.mjs": {
+      "bytes": 709,
+      "sha256": "401cc059cf74696ae08a1fb7608ed0c4bd9e763e7f3ad3ac400d5a67589231a0"
+    },
+    "src/harbour/life/tools/export_walkways.py": {
+      "bytes": 10349,
+      "sha256": "ed27ca373b6b0c6a21d23045b77f3aa53d7c05af6aee13f5643d2f351023d0d0"
+    }
+  },
+  "intermediate": {
+    "files": {
+      "outputs/harbour/island/compose.json": {
+        "bytes": 254388,
+        "sha256": "918f7cc2de328cf82a574a0642975c3f920949a9d6888bf301a45d9a8b44f320"
+      },
+      "outputs/harbour/island/export-stats.json": {
+        "bytes": 1772,
+        "sha256": "bd3acd03fd83f53b0105a1c6cba5f1e63d6b3a0789a2360059373054d242d74f"
+      },
+      "outputs/harbour/island/island.raw.glb": {
+        "bytes": 17329532,
+        "sha256": "9aeac54343fb87d150dd357028f4ec6218dd186205dd568d91625984b3028190"
+      },
+      "outputs/harbour/island/outcrops_placed.json": {
+        "bytes": 2403,
+        "sha256": "7c660b67f66a52d24ed9ba3f38b26c6c9083d778f96342fb28e6c2abd625f9d2"
+      },
+      "outputs/harbour/island/window_lights.json": {
+        "bytes": 15410,
+        "sha256": "a33277bfac10dae78c0dd8ad257a1198ef5e59d18c388a4135fa66bed4a92e6a"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_anchor.glb": {
+        "bytes": 14220,
+        "sha256": "afe5c221de586102a00b72901dd54058bb076e0f54b6ae9bf37adcf42abda070"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_bell.glb": {
+        "bytes": 24104,
+        "sha256": "703bad31f8a1765c11512a7fd64a9745fb507c0a9f809ae606c428629d438812"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_driftwood.glb": {
+        "bytes": 17532,
+        "sha256": "2ab92ed9882f7dd1859f930f076322af9b487f9e545e457a393838113bee19a7"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_flotsam.glb": {
+        "bytes": 27288,
+        "sha256": "6be6f2d93cdb1afe08ade76b8de333c61a67cba6d3024518958c2d1a39ec6d73"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_gull_perches.glb": {
+        "bytes": 19708,
+        "sha256": "8733820ae344aa717fc9ecfd3ceee0d3248118a262a02bf23dbe42eb0428d1e3"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_lifeboat_station.glb": {
+        "bytes": 36948,
+        "sha256": "3143bbc2e68a77343b898a6a86852179c0ccdff0d3b7e081adca1d1cffa3bef2"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_lobster_pots.glb": {
+        "bytes": 41556,
+        "sha256": "4d2a5604dd87a8cd3cc6bec5a0724673bf74045414da5cf3d8e4f68937a3e05a"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_pennants.glb": {
+        "bytes": 22328,
+        "sha256": "0bab9de4b3002dd0090b009e8d4c59ceff4e9cb08903e752c9b374810d02176f"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_tidepool.glb": {
+        "bytes": 24736,
+        "sha256": "639c6ea0e69d2b736e23935882bf7b07aa1f986d2c031dcd98cddc78d8e41451"
+      },
+      "outputs/harbour/wrecks/raw/wreck_cove_warden_hut.glb": {
+        "bytes": 31064,
+        "sha256": "0300d521ef19576127d11f499311d5288baa20e33be30e333c2f0fe5ad50aa46"
+      },
+      "outputs/terrain-veg-overhaul/vegetation-stats.json": {
+        "bytes": 24688,
+        "sha256": "84f92ec1ef5893248c663829258a97235be7936893dffa8265c8d7c3ef124fdb"
+      },
+      "outputs/terrain-veg-overhaul/vegetation.raw.glb": {
+        "bytes": 648948,
+        "sha256": "fe11e6e9ac2a1dadcdd0cd61b67f8522d93042b441e66ed50394b856d7872086"
+      }
+    },
+    "lots": 53,
+    "outcrops": 30,
+    "wreckProps": 16,
+    "wreckSlots": 88
+  },
+  "outputs": {
+    "assets/harbour/sea-sdf.png": {
+      "bytes": 1405275,
+      "sha256": "d39bd8f2652443894f5439722b9789ce1ce3c16188e843dd373ea5c6577f3d7c"
+    },
+    "assets/harbour/terrain-splat.png": {
+      "bytes": 149464,
+      "sha256": "0071ebf55d5933697398c7d17fd294a771746fc92d136f2f6601b5803a75c3b5"
+    },
+    "assets/harbour/terrain-topo.png": {
+      "bytes": 87191,
+      "sha256": "99e01df4cbfa8da5dae76ff5870fd5e90bd46fb34bb6ad95dc71c44a82863aa4"
+    },
+    "public/harbour/flora/vegetation-instances.bin": {
+      "bytes": 17436,
+      "sha256": "5cf802daf088dca94fcca5c11e5a6d3d2db7d2d02a869afa350ea7254d37aadf"
+    },
+    "public/harbour/flora/vegetation.glb": {
+      "bytes": 286584,
+      "sha256": "fb4e49d31a5d4157d2b5c5c6dcc5dbb232e2619410f1a3a7fff9cfd92fd46348"
+    },
+    "public/harbour/flora/vegetation.glb.gz": {
+      "bytes": 190746,
+      "sha256": "2acfad66973ec2a684557526ae9e8bd1c005bce977429ff5046b1b5b0dd36a3c"
+    },
+    "public/harbour/groundcover.bin": {
+      "bytes": 78208,
+      "sha256": "96e3ea6ac1f65670c3d22ee32af11bae0c73e18d784738cabf4238dd077d7840"
+    },
+    "public/harbour/island.glb": {
+      "bytes": 3212864,
+      "sha256": "ea0765136c66ee2bd9a2aee589881976b11acb722c49658435058bc50e0cc679"
+    },
+    "public/harbour/island.glb.gz": {
+      "bytes": 1860382,
+      "sha256": "b2d59dc1c905562b97f35b38f5588595aaebb998967efbc22a5ffeb1efbf2b33"
+    },
+    "public/harbour/sea-sdf.webp": {
+      "bytes": 823078,
+      "sha256": "668e71f0bd3978e46859bbd962df64d3414c971e9b317ff751e5bf3543194bdb"
+    },
+    "public/harbour/terrain-splat.webp": {
+      "bytes": 91626,
+      "sha256": "9c31c37a14ba82abd5c3e6ca0cc6e70e5558c5cc606f71410a365aabbd588824"
+    },
+    "public/harbour/terrain-topo.webp": {
+      "bytes": 54694,
+      "sha256": "fb8c475c9c54462e2a629a062987cfa9f5947205814a7ee4f2d071363b7bf929"
+    },
+    "public/harbour/walkways.json": {
+      "bytes": 41342,
+      "sha256": "57eb43d903afd378ae2cb4e68586a0fc6771757ee297a8f81874166244df395d"
+    },
+    "src/harbour/data/layout.json": {
+      "bytes": 290512,
+      "sha256": "95df9dc595d82d0ca5bbf7a8122ef953188c6dcab84e46c5b28df6577804fd57"
+    }
+  },
+  "threads": 3,
+  "version": 1
+}

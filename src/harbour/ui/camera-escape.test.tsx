@@ -25,7 +25,10 @@ it("Escape closes the top layer, then hover, then automation, and respects consu
   expect(harness.store.select).toHaveBeenCalledWith(null);
   harness.state.selected = null; fireEvent.keyDown(window, { key: "Escape" });
   expect(harness.store.set).toHaveBeenLastCalledWith({ ledgerOpen: false });
-  harness.state.ledgerOpen = false; harness.store.dismissHover.mockReturnValueOnce(true);
+  harness.state.ledgerOpen = false;
+  fireEvent.keyDown(window, { key: "Escape" }); expect(harness.store.stopWatch).toHaveBeenCalledOnce();
+  expect(harness.store.dismissHover).not.toHaveBeenCalled();
+  harness.state.watch = null; harness.store.dismissHover.mockReturnValueOnce(true);
   fireEvent.keyDown(window, { key: "Escape" }); expect(harness.store.stopAutomation).not.toHaveBeenCalled();
   fireEvent.keyDown(window, { key: "Escape" }); expect(harness.store.stopAutomation).toHaveBeenCalledTimes(1);
   const consumed = new KeyboardEvent("keydown", { key: "Escape", cancelable: true }); consumed.preventDefault(); window.dispatchEvent(consumed);

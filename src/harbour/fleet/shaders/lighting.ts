@@ -60,6 +60,12 @@ export const FLEET_LIGHTING = /* glsl */ `
     // (02-L2: view- and elevation-dependent, brightest against a low sun; 06-F12 seams and roundel in silhouette)
     if (vFleetMisc.z > 0.5 && vFleetMisc.z < 1.5) {
       outgoingLight += hbSailGlow(diffuseColor.rgb, fN, fV, vFleetRig.x, vHbAerial);
+      // Diffuse light through unfurled cloth. Keep the ink and stitching
+      // opaque. The moon term follows illumination, even at the lowest tier.
+      float cloth = (1.0 - vFleetRig.x) * (0.32 + 0.68 * abs(dot(fN, fV)))
+                  * (1.0 - 0.7 * vHbAerial) * (1.0 - 0.55 * hbSailOpaque);
+      vec3 fill = mix(vec3(0.28, 0.255, 0.22), 5.7 * uNightLift, uNight);
+      outgoingLight += diffuseColor.rgb * fill * (cloth * hbCs * (1.0 - 0.45 * uWetness));
       #ifndef HB_LITE
         float billowRim = pow(1.0 - clamp(abs(dot(fN, fV)), 0.0, 1.0), 2.8);
         float sunFace = max(dot(fN, uSunDir), 0.0);
@@ -73,9 +79,9 @@ export const FLEET_LIGHTING = /* glsl */ `
       // soft #FF9E44 stern self-bounce on aft transoms/swan-necks from lit stern lanterns (D11) & Titan galleries (hbLampGlow)
       if (vFleetMisc.z < 0.5 && vFleetRig.z < 0.5 && vPaintA.w < 4.5 && vPaintC.x < -0.42) {
         float flS = 0.92 + 0.08 * sin(uTime * 5.7 + vHbWorld.x * 1.9);
-        float sternProx = smoothstep(-0.55, -0.92, vPaintC.x) * smoothstep(0.1, 0.7, vHbLocal.y) * (1.0 - smoothstep(3.8, 6.5, vHbLocal.y));
+        float sternProx = (1.0 - smoothstep(-0.92, -0.55, vPaintC.x)) * smoothstep(0.1, 0.7, vHbLocal.y) * (1.0 - smoothstep(3.8, 6.5, vHbLocal.y));
         float bAmt = max(vFleetLamp, 0.0) * smoothstep(1.5, 22.0, uLamp) * sternProx * 0.32;
-        float titanAft = step(vPaintA.w, 0.5) * step(4.5, -vHbLocal.x) * smoothstep(-0.42, -0.82, vPaintC.x)
+        float titanAft = step(vPaintA.w, 0.5) * step(4.5, -vHbLocal.x) * (1.0 - smoothstep(-0.82, -0.42, vPaintC.x))
                        * smoothstep(0.2, 1.0, vHbLocal.y) * (1.0 - smoothstep(4.5, 7.5, vHbLocal.y));
         if (titanAft > 0.01 && uWindowGlow > 0.02) {
           bAmt += titanAft * smoothstep(0.05, 0.72, hbLampGlow(uWindowGlow, hbLampRank(vHbWorld, 0.5))) * 0.24;

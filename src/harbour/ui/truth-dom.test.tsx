@@ -9,7 +9,7 @@ import { buildHarbourModel } from "../model/build";
 import type { DewsBand, HarbourModel, HarbourPayloads } from "../model/types";
 import { mastForBand } from "../readings/bind";
 import { ChainSplit, FlowBars, TideBars } from "./bits";
-import { allocationLine, BOAT_SIGNALS_RULE, BY_EAR, FAR_PORTS_LINE, landmarkFact, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE } from "./facts";
+import { type Whereabouts, allocationLine, BOAT_SIGNALS_RULE, BY_EAR, FAR_PORTS_LINE, landmarkFact, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE } from "./facts";
 import { coinNet, CUSTOMS_BARS, NET_UNAVAILABLE, VALUATION_UNKNOWN, type CoinFlow, type FlowHour } from "./flow-copy";
 import { Ledger } from "./Ledger";
 import { Search } from "./Search";
@@ -26,7 +26,7 @@ const { state, services, store } = vi.hoisted(() => {
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
     updateLedger: (patch: Partial<LedgerContext>) => { state.ledger = { ...state.ledger!, ...patch }; for (const fn of listeners) fn(); },
     ctx: { services }, getSnapshot: () => state, select: vi.fn(),
-    whereaboutsOf: () => ({ kind: "moored", place: "Ethereum" }),
+    whereaboutsOf: (): Whereabouts => ({ kind: "moored", place: "Ethereum" }),
   } };
 });
 vi.mock("./hooks", () => ({
@@ -195,6 +195,34 @@ describe("reported allocation and Registry reconciliation", () => {
     expect(screen.getByText(line)).toBeTruthy();
     if (attributed) expect(screen.getByText("Percentages are shares of reported chain-attributed holdings.")).toBeTruthy();
     expect(allocationLine([b])).toBe(line);
+  });
+
+  it("shows the next call and approximate dock time only with a current circuit", () => {
+    const b = state.model!.boats[0];
+    b.state = "circuit";
+    b.circuit = [
+      { chain: "Ethereum", where: "pier-ethereum", rawShare: 0.52, share: 0.5 },
+      { chain: "Tron", where: "pier-tron", rawShare: 0.3, share: 0.3 },
+      { chain: null, where: "far", rawShare: 0.18, share: 0.2 },
+    ];
+    const position = { kind: "moored" as const, place: "Ethereum", order: ["Ethereum", null, "Tron"] };
+    const whereabouts = vi.spyOn(store, "whereaboutsOf").mockReturnValue(position);
+    const ui = panel(b.id, "boat");
+    expect(whereabouts).toHaveBeenCalledWith(b.id, true);
+    expect(screen.getByText("Next stop · the Far Ports")).toBeTruthy();
+    expect([...document.querySelectorAll(".hb-stops button")].map((row) => row.textContent)).toEqual(["Ethereum≈50%", "Far Ports≈20%", "Tron≈30%"]);
+    expect(screen.getByText(/simulated docked time.*not a bridge transfer/)).toBeTruthy();
+    expect(screen.getByText(/At Ethereum/)).toBeTruthy();
+    whereabouts.mockReturnValue({ ...position, order: null, staleRoute: true });
+    ui.rerender(<SidePanel onClose={() => {}} />);
+    expect(screen.getByText(/Circuit paused until fresh supply/)).toBeTruthy();
+    expect(screen.queryByText(/Next stop/)).toBeNull();
+    whereabouts.mockReturnValue({ kind: "shoals", place: null });
+    ui.rerender(<SidePanel onClose={() => {}} />);
+    expect(screen.getByText(/Circuit paused.*Shoals/)).toBeTruthy();
+    whereabouts.mockRestore();
+    ui.rerender(<SidePanel onClose={() => {}} />);
+    expect(screen.queryByText(/Next stop|simulated docked time|dashed line/)).toBeNull();
   });
 
   it("names the chain denominator and includes holders outside its quantized circuit", () => {

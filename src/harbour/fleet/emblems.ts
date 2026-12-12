@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { AssetStore } from "../engine/assets";
+import { deferred } from "../engine/deferred";
 import { abortable, transport } from "../engine/transport";
 import type { PreparationService } from "../engine/types";
 import { runtimeLogoPath } from "../../lib/logos";
@@ -32,6 +33,9 @@ export class EmblemAtlas {
   private heroAbort: AbortController | null = null;
   private heroKey = "";
   private logoTask: Promise<void> | null = null;
+  private readonly lifetime = new AbortController();
+  private readonly signal: AbortSignal;
+  private pendingCoins: { controller: AbortController; done: Promise<void> } | null = null;
   /** (cols, rows, 1/cols, 1/rows) for the shader. */
   readonly grid = new THREE.Vector4(32, 1, 1 / 32, 1);
   private canvas: HTMLCanvasElement;
@@ -44,14 +48,13 @@ export class EmblemAtlas {
   private rows: number;
   /** Last painted roundel inputs, also used to finish pending logos with monograms on failure. */
   private readonly roundels = new Map<number, EmblemCoin>();
-  private logos: "wait" | "loading" | "done" = "wait";
-  private logoLoaded = false;
-  private disposed = false;
+  private logos: "pending" | "loaded" | "failed" = "pending";
   private painted = false;
   private dirty = false;
   private batching = false;
 
-  private constructor(private readonly meta: AtlasMeta, private readonly extraSlots: number, private readonly signal?: AbortSignal) {
+  private constructor(private readonly meta: AtlasMeta, private readonly extraSlots: number, signal?: AbortSignal) {
+    this.signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     const rowsLogos = logoRows(meta);
     this.logoSlots = rowsLogos * meta.cols;
     this.capacity = Math.max(1, Math.min(meta.cols, rowsLogos + Math.ceil(extraSlots / meta.cols) + 1)) * meta.cols;
@@ -122,8 +125,7 @@ export class EmblemAtlas {
   }
 
   private async decodeLogos(preparation?: PreparationService): Promise<void> {
-    if (this.logos !== "wait" || this.disposed || this.signal?.aborted) return;
-    this.logos = "loading";
+    if (this.signal.aborted) return;
     let img: ImageBitmap | null = null;
     for (const url of [EMBLEMS_IMG, EMBLEMS_IMG_FALLBACK]) {
       try {
@@ -134,39 +136,47 @@ export class EmblemAtlas {
           signal.throwIfAborted();
           return abortable(createImageBitmap(blob, { premultiplyAlpha: "none" }), signal, (image) => image.close());
         }, (image) => image?.close());
-      } catch (e) { if (isAbort(e) || this.signal?.aborted) return; console.warn(`[harbour] fleet: emblem logos unavailable from ${url}`, e); }
+      } catch (e) { if (this.signal.aborted) return; console.warn(`[harbour] fleet: emblem logos unavailable from ${url}`, e); }
       if (img) break;
     }
-    this.logos = "done";
-    if (this.disposed || this.signal?.aborted) { img?.close(); return; }
-    if (img && preparation) {
-      try {
-        if (await this.stageLogos(img, preparation)) { img.close(); return; }
-      } catch (error) {
-        if (isAbort(error) || this.signal?.aborted) { img.close(); return; }
-        console.warn("[harbour] fleet: staged emblem logos failed, painting them in place", error);
+    // Only decoration waits. A fleet delta owns the next swap until commit or cancellation.
+    let staged = !!preparation;
+    try {
+      while (!this.signal.aborted) {
+        if (this.pendingCoins) { await this.pendingCoins.done; continue; }
+        if (img && preparation && staged) {
+          try {
+            if (await this.stageLogos(img, preparation)) return;
+          } catch (error) {
+            if (isAbort(error) || this.signal.aborted) return;
+            console.warn("[harbour] fleet: staged emblem logos failed, painting them in place", error);
+            staged = false;
+          }
+          continue; // A new atlas revision during upload needs a fresh copy of its monogram rows.
+        }
+        this.paintLogos(img);
+        if (preparation) await preparation.stageTexture(this.texture, { signal: this.signal });
+        return;
       }
-      if (this.disposed || this.signal?.aborted) { img.close(); return; }
-    }
+    } finally { img?.close(); }
+  }
+
+  private paintLogos(img: ImageBitmap | null): void {
+    this.batching = true;
+    this.logos = img ? "loaded" : "failed";
     if (img) {
-      this.batching = true;
       const rows = logoRows(this.meta);
       if (this.rows < rows + 1) this.grow(rows + 1);
       this.g.clearRect(0, 0, this.canvas.width, rows * EMBLEM_SLOT_PX);
       this.g.drawImage(img, 0, 0, this.meta.width, this.meta.height, 0, 0, this.canvas.width, rows * EMBLEM_SLOT_PX);
-      img.close();
       this.painted = true;
-      this.logoLoaded = true;
       this.invalidate();
-      this.end();
     } else {
-      this.batching = true;
       for (const [slot, c] of this.roundels) {
         if (slot < this.logoSlots) { this.drawRoundel(slot, c, true); this.invalidate(); }
       }
-      this.end();
     }
-    if (preparation && !this.disposed) await preparation.stageTexture(this.texture, { signal: this.signal });
+    this.end();
   }
 
   /**
@@ -177,8 +187,10 @@ export class EmblemAtlas {
    * its own 96 px row (the 0.75 bilinear taps never leave a row).
    */
   private async stageLogos(img: ImageBitmap, preparation: PreparationService): Promise<boolean> {
-    const rows = logoRows(this.meta), signal = this.signal;
-    const fork = new EmblemAtlas(this.meta, this.extraSlots, signal);
+    const rows = logoRows(this.meta), texture = this.texture, version = texture.version;
+    const current = () => !this.signal.aborted && !this.pendingCoins && texture === this.texture && version === texture.version;
+    const options = { signal: this.signal, priority: "background" } as const;
+    const fork = new EmblemAtlas(this.meta, this.extraSlots);
     let committed = false;
     try {
       fork.grow(Math.max(this.rows, rows + 1));
@@ -188,25 +200,33 @@ export class EmblemAtlas {
         await preparation.submit(() => {
           const y = row * EMBLEM_SLOT_PX;
           fork.g.drawImage(this.canvas, 0, y, this.canvas.width, EMBLEM_SLOT_PX, 0, y, fork.canvas.width, EMBLEM_SLOT_PX);
-        }, { signal });
+        }, options);
+        if (!current()) return false;
       }
       for (let row = 0; row < rows; row++) {
         await preparation.submit(() => {
           fork.g.drawImage(img, 0, row * srcRow, this.meta.width, srcRow, 0, row * EMBLEM_SLOT_PX, fork.canvas.width, EMBLEM_SLOT_PX);
-        }, { signal });
+        }, options);
+        if (!current()) return false;
       }
       fork.texture.needsUpdate = true;
-      await preparation.stageTextureRows(fork.texture, EMBLEM_SLOT_PX, { signal });
-      if (this.disposed || signal?.aborted) return false;
-      const old = this.texture, canvas = this.canvas;
-      this.texture = fork.texture; this.uniform.value = fork.texture;
-      this.canvas = fork.canvas; this.g = fork.g; this.rows = fork.rows; this.grid.copy(fork.grid);
-      this.painted = true; this.logoLoaded = true;
+      await preparation.stageTextureRows(fork.texture, EMBLEM_SLOT_PX, options);
+      if (!current()) return false;
+      this.logos = "loaded";
+      fork.painted = true;
       committed = true;
-      old.dispose(); canvas.width = canvas.height = 0;
-      fork.heroUniform.value.dispose();
+      this.publish(fork);
       return true;
     } finally { if (!committed) fork.dispose(); }
+  }
+
+  private publish(fork: EmblemAtlas): void {
+    const old = this.texture, canvas = this.canvas;
+    this.texture = fork.texture; this.uniform.value = fork.texture;
+    this.canvas = fork.canvas; this.g = fork.g; this.rows = fork.rows; this.grid.copy(fork.grid);
+    this.painted = fork.painted;
+    old.dispose(); canvas.width = canvas.height = 0;
+    fork.heroUniform.value.dispose();
   }
 
   /** The first monogram slot: marks from here on are lettering (an alpha mask), not printed logos. */
@@ -217,12 +237,12 @@ export class EmblemAtlas {
     const hit = this.slots.get(c.id);
     if (hit != null) {
       const logo = hit < this.logoSlots;
-      if (logo && this.logoLoaded) return hit;
+      if (logo && this.logos === "loaded") return hit;
       const old = this.roundels.get(hit);
       if (!old || old.symbol !== c.symbol || old.brandColor !== c.brandColor) {
         if (hit >= this.rows * this.meta.cols) this.grow(Math.floor(hit / this.meta.cols) + 2);
         this.roundels.set(hit, { ...c });
-        if (logo) this.drawRoundel(hit, c, this.logos === "done"); else this.drawLetters(hit, c);
+        if (logo) this.drawRoundel(hit, c, this.logos === "failed"); else this.drawLetters(hit, c);
         this.invalidate();
       }
       return hit;
@@ -301,21 +321,34 @@ export class EmblemAtlas {
   }
 
   /** Detached atlas delta: row copies/paint/upload finish before its single publication. */
-  async prepareCoins(coins: readonly EmblemCoin[], preparation?: PreparationService, signal?: AbortSignal): Promise<{ slots: Map<string, number>; commit(): void; dispose(): void }> {
-    if (this.logoTask) await abortable(this.logoTask, signal);
-    signal?.throwIfAborted();
-    const fork = new EmblemAtlas(this.meta, this.extraSlots, this.signal), slots = new Map<string, number>();
-    let committed = false;
-    const dispose = () => { if (!committed) fork.dispose(); };
+  async prepareCoins(coins: readonly EmblemCoin[], preparation?: PreparationService, request?: AbortSignal): Promise<{ slots: Map<string, number>; commit(): void; dispose(): void }> {
+    this.signal.throwIfAborted();
+    request?.throwIfAborted();
+    this.pendingCoins?.controller.abort();
+    const controller = new AbortController(), done = deferred();
+    const signal = AbortSignal.any([this.signal, controller.signal, ...(request ? [request] : [])]);
+    const fork = new EmblemAtlas(this.meta, this.extraSlots), slots = new Map<string, number>();
+    this.pendingCoins = { controller, done: done.promise };
+    const release = () => {
+      signal.removeEventListener("abort", dispose);
+      this.pendingCoins = null;
+      done.resolve();
+    };
+    const dispose = () => {
+      if (this.pendingCoins?.controller !== controller) return;
+      release();
+      fork.dispose();
+    };
+    signal.addEventListener("abort", dispose, { once: true });
     try {
       fork.slots.clear(); for (const [id, slot] of this.slots) fork.slots.set(id, slot);
       for (const [slot, coin] of this.roundels) fork.roundels.set(slot, coin);
-      fork.nextFree = this.nextFree; fork.logos = this.logos; fork.logoLoaded = this.logoLoaded;
+      fork.nextFree = this.nextFree; fork.logos = this.logos;
       fork.begin(coins);
       if (fork.rows < this.rows) fork.grow(this.rows);
       let row = 0, cursor = 0;
       const slice = (deadline: number) => {
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         do {
           if (row < this.rows) {
             const y = row++ * EMBLEM_SLOT_PX;
@@ -331,18 +364,15 @@ export class EmblemAtlas {
       }
       fork.end();
       if (preparation) await preparation.stageTexture(fork.texture, { signal });
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       return { slots, dispose, commit: () => {
-        signal?.throwIfAborted();
-        if (this.disposed) throw new DOMException("Atlas disposed", "AbortError");
-        const old = this.texture, canvas = this.canvas;
-        this.texture = fork.texture; this.uniform.value = fork.texture;
-        this.canvas = fork.canvas; this.g = fork.g; this.rows = fork.rows; this.grid.copy(fork.grid);
+        signal.throwIfAborted();
+        if (this.pendingCoins?.controller !== controller) throw new DOMException("Atlas superseded", "AbortError");
         this.slots.clear(); for (const [id, slot] of fork.slots) this.slots.set(id, slot);
         this.roundels.clear(); for (const [slot, coin] of fork.roundels) this.roundels.set(slot, coin);
-        this.nextFree = fork.nextFree; this.painted = fork.painted;
-        committed = true; old.dispose(); canvas.width = canvas.height = 0;
-        fork.heroUniform.value.dispose();
+        this.nextFree = fork.nextFree;
+        release();
+        this.publish(fork);
       } };
     } catch (error) { dispose(); throw error; }
   }
@@ -351,10 +381,10 @@ export class EmblemAtlas {
   async setHeroes(coins: readonly EmblemCoin[], preparation?: PreparationService): Promise<void> {
     const active = coins.filter((coin, i) => coins.findIndex((other) => other.id === coin.id) === i).slice(0, 2);
     const key = active.map((coin) => `${coin.id}:${coin.symbol}:${coin.brandColor}:${coin.logo ?? ""}`).join("|");
-    if (key === this.heroKey || this.disposed) return;
+    if (key === this.heroKey || this.signal.aborted) return;
     this.heroKey = key; this.heroAbort?.abort();
     const controller = this.heroAbort = new AbortController();
-    const signal = this.signal ? AbortSignal.any([this.signal, controller.signal]) : controller.signal;
+    const signal = AbortSignal.any([this.signal, controller.signal]);
     if (!active.length) { this.heroSlots.value.set(-1, -1); this.heroUniform.value.dispose(); this.heroUniform.value = new THREE.Texture(); return; }
     const canvas = document.createElement("canvas");
     canvas.width = HERO_TILE_PX * 2; canvas.height = HERO_TILE_PX;
@@ -376,7 +406,7 @@ export class EmblemAtlas {
             }, (bitmap) => bitmap?.close());
           } catch (error) { if (signal.aborted) throw error; }
         }
-        signal.throwIfAborted();
+        if (signal.aborted) { image?.close(); signal.throwIfAborted(); }
         if (image) {
           try {
             const S = HERO_TILE_PX, cx = x + S / 2, cy = S / 2;
@@ -388,7 +418,7 @@ export class EmblemAtlas {
             g.restore();
           } finally { image.close(); }
         } else if (slot >= this.logoSlots) this.drawLetters(slot, coin, g, HERO_TILE_PX, x, 0);
-        else g.drawImage(this.canvas, (slot % this.meta.cols) * EMBLEM_SLOT_PX, Math.floor(slot / this.meta.cols) * EMBLEM_SLOT_PX, EMBLEM_SLOT_PX, EMBLEM_SLOT_PX, x, 0, HERO_TILE_PX, HERO_TILE_PX);
+        else slots.setComponent(i, -1); // Sample the live atlas, including logos arriving after this inspection.
       }
       if (preparation) await preparation.stageTexture(texture, { signal });
       signal.throwIfAborted();
@@ -400,8 +430,8 @@ export class EmblemAtlas {
   }
 
   dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true; this.heroAbort?.abort();
+    if (this.lifetime.signal.aborted) return;
+    this.lifetime.abort();
     this.heroUniform.value.dispose();
     this.texture.dispose();
     this.canvas.width = this.canvas.height = 0;

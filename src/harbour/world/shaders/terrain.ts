@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { SWELL_PHASE_GLSL } from "../../ocean/waves";
 import { patch } from "../../engine/shader-patch";
 import type { EngineContext, PreparationService } from "../../engine/types";
 import { DRY_SEASON_GLSL, SPRING_TURF_GLSL, STRAW_GLSL } from "../ground-year";
@@ -7,7 +6,7 @@ import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../aerial";
 import { BEAM_LIGHT_GLSL, BEAM_LIGHT_VERT_GLSL } from "../../beam/beam-light-glsl";
 import { CLOUD_SHADOW_GLSL, cloudShadowUniforms } from "../../sky/cloud-shadow";
 import { LANDMARK_HOVER_GLSL } from "../landmark-hover";
-import { runupUniforms } from "../runup";
+import { runupUniforms, SHORE_RUNUP_GLSL } from "../runup";
 import { dewUniforms } from "../../weather/dew";
 import { GLSL_ENV, GLSL_POOL, GLSL_AO } from "./lighting";
 import { GLSL_NOISE, GLSL_VORONOI } from "./patterns";
@@ -54,7 +53,7 @@ varying vec3 vHbLocal,vHbLocalN,vHbWorld,vHbWorldN;
 float hbTIs(float p,float k){return step(abs(p-k),0.25);}
 float hbLuma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}
 float hbTFine(float dc,float pr){return 1.0-smoothstep(0.25,0.6,dc/pr);}
-${SWELL_PHASE_GLSL}
+${SHORE_RUNUP_GLSL}
 ${DRY_SEASON_GLSL}
 ${GLSL_VORONOI}
 ${GLSL_CROP}
@@ -162,13 +161,12 @@ float rGrass=mix(0.96,0.90,smoothstep(0.35,0.82,h2));
 vec3 cHumus=mix(vec3(0.148,0.096,0.052)*(0.78+0.32*ao3),vec3(0.055,0.108,0.042)*(0.75+0.35*ao3),clamp(nMoss*(1.0-splat.g*0.5),0.0,1.0));
 float rHumus=mix(0.96,0.92,h3),ripW=hbFbm(W*0.24),swsh=sin(dot(W.xz,vec2(0.76,-0.65))*1.96+ripW*4.2)*0.5+0.5;
 vec3 cShore=mix(vec3(0.370,0.340,0.275)*(0.82+0.28*ao4),vec3(0.648,0.517,0.305)*(0.94+0.10*(swsh-0.5)*hbTFine(dW,2.5)),clamp(bPid*0.92+smoothstep(0.45,0.75,nMac)*0.25,0.0,1.0));
-vec2 wC=floor(W.xz/7.0);
-float wPh=fract(-hbSwellPhase(W.xz,uRunup.y)*0.15915494+fract(sin(dot(wC,vec2(12.9898,78.233)))*43758.5453)*0.35);
-float reach=(0.28+0.62*uRunup.x)*(0.55+0.45*pow(1.0-wPh,1.5));
+vec2 swash=hbSwash(W.xz);
+vec2 reach=(0.28+0.62*uRunup.x)*(0.55+0.45*swash);
 float cSub=smoothstep(-4.35,-3.9,W.y);
-float wSpl=(1.0-smoothstep(reach-0.12,reach+0.42,W.y+(ripW-0.5)*0.22))*cSub;
-float wSplGlaze=wSpl*smoothstep(-0.35,0.08,W.y);
-float rShore=mix(0.88,0.14,wSplGlaze*0.92);cShore*=1.0-0.44*wSpl;
+vec2 wSpl=(1.0-smoothstep(reach-0.12,reach+vec2(0.18,0.42),vec2(W.y+(ripW-0.5)*0.22)))*cSub;
+float wSplGlaze=wSpl.x*smoothstep(-0.35,0.08,W.y);
+float rShore=mix(0.88,0.14,wSplGlaze*0.92);cShore*=1.0-0.44*wSpl.y;
 alb=cRock*wRock+cEarth*wEarth+cGrass*wGrass+cHumus*wHumus+cShore*wShore;
 rough=rRock*wRock+rEarth*wEarth+rGrass*wGrass+rHumus*wHumus+rShore*wShore;
 float detH=h0*wRock+h1*wEarth+h2*wGrass+h3*wHumus+h4*wShore;
@@ -181,15 +179,15 @@ float rBio=(1.0-smoothstep(0.18,0.48,W.y+bioN*0.14))*cSub*rStp;
 float subD=1.0-smoothstep(-1.4,0.05,W.y);
 float saltN=hbNoise(W*1.85+23.7);
 float rSalt=smoothstep(0.38,0.62,W.y)*(1.0-smoothstep(0.95,1.32,W.y))*rStp*(0.45+0.55*saltN);
-float sRun=rStp*(1.0-smoothstep(reach-0.06,reach+0.14,W.y))*smoothstep(-0.35,0.08,W.y);
-alb=mix(alb,vec3(0.76,0.74,0.68),rSalt*(1.0-sRun*0.5)*0.16);
+vec2 sRun=rStp*hbStoneWet(swash,W.y);
+alb=mix(alb,vec3(0.76,0.74,0.68),rSalt*(1.0-sRun.y*0.5)*0.16);
 alb*=mix(vec3(1.0),mix(vec3(0.36,0.44,0.30),vec3(0.24,0.31,0.21),subD*0.65),rBio*0.72);
 rough=mix(rough,mix(0.26,0.38,subD),rBio*0.85);
-alb*=1.0-0.48*sRun;rough=mix(rough,0.10,sRun*0.88);
+alb*=1.0-0.48*sRun.y;rough=mix(rough,0.10,sRun.x*0.88);
 }
 vec3 nPert=vec3(0.0);
 #ifndef HB_LITE
-vec2 pN=n1*wEarth*0.42+n2*wGrass*0.36+n3*wHumus*0.34+n4*wShore*0.28*(1.0-wSpl*0.7);
+vec2 pN=n1*wEarth*0.42+n2*wGrass*0.36+n3*wHumus*0.34+n4*wShore*0.28*(1.0-wSpl.x*0.7);
 nPert=rNOff*wRock*0.58+vec3(pN.x,0.0,pN.y);
 rough=sqrt(clamp(rough*rough+clamp(dot(nPert,nPert)*0.34+(length(dFdx(bareN))+length(dFdy(bareN)))*0.48,0.0,0.32),0.0,0.96));
 #endif

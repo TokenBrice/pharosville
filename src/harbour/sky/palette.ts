@@ -66,6 +66,8 @@ export function applySkyPalette(hour: number, u: SkyPaletteUniforms): void {
   mix(u.uCloudRim.value, a.cloudRim, b.cloudRim);
   mix(u.uMount.value, a.mount, b.mount);
   mix(u.uMountLit.value, a.mountLit, b.mountLit);
-  u.uSkyK.value.set(lerp(a.glowK, b.glowK, f), lerp(a.rimK, b.rimK, f), lerp(a.snow, b.snow, f), lerp(a.stars, b.stars, f));
+  // The seasonal clock maps sunrise to key hour 6. The first-light palette otherwise leaves stars until 7:30.
+  const stars = lerp(a.stars, b.stars, f) * (hour < 12 ? 1 - THREE.MathUtils.smoothstep(hour, 5.25, 6) : 1);
+  u.uSkyK.value.set(lerp(a.glowK, b.glowK, f), lerp(a.rimK, b.rimK, f), lerp(a.snow, b.snow, f), stars);
   u.uDiscK.value.set(lerp(a.sun, b.sun, f), lerp(a.moon, b.moon, f));
 }

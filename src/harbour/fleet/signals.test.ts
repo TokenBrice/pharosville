@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { Bunting, LAUNCH_DRESS_MS } from "./bunting";
 import { MastSignals, MIN_PX, mastSignalSize, signalParts } from "./storm-cones-mast";
 import type { StormFlag } from "../model/types";
+import { shapeData } from "../readings/storm-cones";
 
 const mat = new THREE.MeshBasicMaterial();
 const flag = (id: string, shape: StormFlag["shape"]): StormFlag => ({ id, symbol: id, band: "ALERT", score: 80, shape });
@@ -41,6 +42,42 @@ describe("DA-04 masthead storm signals", () => {
     s.sync([], 0.016, true);
     s.sync([flag("a", "cone+drum")], 0.016, true);
     expect(s.lift("a", 20)).toBeCloseTo(mastSignalSize(20) * 1.12 * 2, 5);
+  });
+
+  it.each([false, true])("replaces five occupied slots and keeps the latest five through rapid updates (reduced=%s)", (reduced) => {
+    const s = new MastSignals(mat);
+    const sync = (ids: string, dt = 0.1) => s.sync([...ids].map((id) => flag(id, "cone")), dt, reduced);
+    sync("abcde");
+    sync("fghij");
+    for (const id of "abcde") expect(s.lift(id, 20)).toBe(0);
+    for (const id of "fghij") expect(s.lift(id, 20)).toBeGreaterThan(0);
+    sync("fghij", 1);
+    sync("fg");
+    sync("khifg");
+    if (!reduced) expect(s.lift("h", 20)).toBeGreaterThan(s.lift("k", 20)); // resumes mid-lowering
+    sync("akjgfz");
+    for (let i = 0; i < 4; i++) sync("akjgfz", 1);
+    for (const id of "akjgf") expect(s.lift(id, 20)).toBeCloseTo(mastSignalSize(20) * 1.12);
+    for (const id of "bcdehiz") expect(s.lift(id, 20)).toBe(0);
+    s.dispose();
+  });
+
+  it.each([false, true])("changes severity in place without ghosts or a new hoist (reduced=%s)", (reduced) => {
+    const s = new MastSignals(mat), mast = new THREE.Vector3(0, 10, 0), pose = new THREE.Matrix4();
+    const others = [..."bcde"].map((id) => flag(id, "cone"));
+    for (const shape of ["cone", "drum", "cone+drum", "cone", "drum", "cone+drum"] as const) {
+      s.sync([flag("a", shape), ...others], 0.05, reduced);
+      s.hull("a", pose, mast, 1, 20);
+      s.end();
+      expect(s.lift("a", 20)).toBeCloseTo(mastSignalSize(20) * 1.12 * signalParts(shape).length);
+      // Only this hull was posed. A stale cone beside a drum would have the same lift as a drum alone.
+      const positions = s.mesh.geometry.getAttribute("position");
+      let live = 0;
+      for (let i = 0; i < positions.count; i++) if (positions.getY(i) > 0) live++;
+      const expected = signalParts(shape).reduce((n, part) => n + shapeData(part).pos.length / 3, 0);
+      expect(live).toBe(expected);
+    }
+    s.dispose();
   });
 });
 

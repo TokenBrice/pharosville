@@ -1,8 +1,9 @@
+import { completeSupply } from "../../model/supply";
 import { qualificationCopy } from "../source-state";
 import { describe, expect, it } from "vitest";
 import { reportFixture } from "../../__fixtures__/report";
 import type { ProjectionJson } from "../../../../functions/api/_project";
-import { completeSupply, harbourReport } from "./report";
+import { harbourReport } from "./report";
 
 function report(f = reportFixture(), days: 1 | 7 = 1) { return harbourReport(f.model, f.payloads, days, f.nowMs); }
 const texts = (f = reportFixture(), days: 1 | 7 = 1) => report(f, days).map((r) => r.text);

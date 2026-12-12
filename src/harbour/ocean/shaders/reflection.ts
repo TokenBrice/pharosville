@@ -107,7 +107,8 @@ export const OCEAN_REFLECTION = /* glsl */ `  vec3 vd = -V;
         float dok = smoothstep(0.0, 0.02, min(de.x, de.y));
         dynAcc += textureLod(uDynPoolTex, clamp(duv, 0.0, 1.0), 0.0).rgb * dok * dw;
       }
-      acc += dynAcc * uDynPool.x;
+      // Keep the reflection secondary to the lantern and its sail at chart scale.
+      acc += dynAcc * uDynPool.x * mix(0.76, 0.53, smoothstep(120.0, 470.0, camD));
     }
     #endif
     float poolLum = dot(acc, vec3(0.2126, 0.7152, 0.0722));

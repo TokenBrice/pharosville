@@ -1,10 +1,10 @@
 /**
- * Top-10 Major Titan flagships: the ten largest stablecoins each sail a bespoke classical hero vessel
+ * The ten named Titans each sail a bespoke classical hero vessel
  * (public/harbour/kit/titan_*.glb, built by scripts/harbour/blender/titans/), unmistakable by silhouette and craft:
- *   - Flagship class (>= $10B, beam <= 7.80 m for 7/7 flagship berths):
+ *   - Flagship berths (beam <= 7.80 m):
  *     1. titan_usdt  (32.0 × 7.80 m) Sovereign Syracusia grain colossus, emerald-jade & ivory, Aphrodite temple aft
  *     2. titan_usdc  (28.5 × 7.60 m) Imperial Deceres, navy & marble, Astrolabe rotunda & Archimedes catapult
- *   - Large class ($1B–$10B, <= 22.0 × 6.20 m for 33/33 large pier berths):
+ *   - Large berths (<= 22.0 × 6.20 m):
  *     3. titan_usde  (22.0 × 5.05 m) Obsidian & satin-silver Hellenistic pentere, hanging deck-garden & sprit mizzen
  *     4. titan_dai   (21.2 × 6.20 m) Golden-ochre Doric corbita citadel, stone fortress & collateral vault
  *     5. titan_usds  (21.8 × 6.15 m) Ptolemaic Thalamegos sky-palace, twin swan-neck prows & living brazier tower
@@ -30,6 +30,21 @@ export const TITANS: Readonly<Record<string, string>> = {
   "xaut-tether": "titan_xaut",
   "usdg-paxos": "titan_usdg",
   "pyusd-paypal": "titan_pyusd",
+};
+
+/** The kit's legacy rig "syracusia" records the common Blender template. The individual
+ * silhouettes follow each variant's authored look and stay fixed across supply classes. */
+export const TITAN_NAMES: Readonly<Record<string, string>> = {
+  titan_usdt: "Syracusia grain ship",
+  titan_usdc: "astrolabe deceres",
+  titan_usde: "garden pentere",
+  titan_dai: "fortress corbita",
+  titan_usds: "Thalamegos palace barge",
+  titan_rlusd: "courier trireme",
+  titan_usd1: "eagle-prowed liburna",
+  titan_xaut: "bullion galley",
+  titan_usdg: "twin-castled naus",
+  titan_pyusd: "sapphire lembos packet",
 };
 
 /** The coin's titan hull id when it is in the kit; null otherwise (the boat falls back to its kit variant). */

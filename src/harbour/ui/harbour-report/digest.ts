@@ -1,6 +1,7 @@
+import { completeSupply } from "../../model/supply";
 import { z } from "zod";
 import { isCoreBoat, type HarbourModel, type HarbourPayloads } from "../../model/types";
-import { dated, byId, completeSupply, currentSource, input, moverSentence, movers, type ReportSentence, type SupplyChange } from "./report";
+import { dated, byId, currentSource, input, moverSentence, movers, type ReportSentence, type SupplyChange } from "./report";
 import { psiChange } from "../charts";
 import { truthCopy } from "../truth-copy";
 

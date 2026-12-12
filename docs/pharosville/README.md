@@ -1,6 +1,6 @@
 # PharosVille Maintenance Guide
 
-Last updated: 2026-11-25
+Last updated: 2026-12-12
 
 Current code and route contracts win over historical plans. Use this directory
 for durable operational guidance; use `agents/` for plans and handoffs, not as
@@ -12,7 +12,7 @@ an alternative source of runtime truth.
 | --- | --- |
 | Find the right lane and first check | `AGENT_ONBOARDING.md` |
 | Understand app/data/renderer boundaries | `ARCHITECTURE.md` |
-| World meaning, art direction, circuits, minimal UI | `../../agents/2026-10-13-pharosville-reboot/PLAN.md` (D1-D14) |
+| World meaning, art direction, circuits, minimal UI | `ART_DIRECTION.md` |
 | Runtime, access, security, or budgets | `CONTRACTS.md` |
 | Select and interpret validation | `TESTING.md` |
 | Read generated limits and inventories | `RUNTIME_FACTS.md` |

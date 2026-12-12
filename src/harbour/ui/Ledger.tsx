@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FAMILIES, FAMILY_ORDER } from "../model/obituary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
-import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
-import { bps, causeName, money, pegName, share, titleCase } from "./format";
+import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
+import { bps, causeName, money, supplyFigure, pegName, share, titleCase } from "./format";
 import { Freshness, Logo, stamped } from "./bits";
 import { observedEmpty, readingSentence, qualificationCopy, READING_NAMES, sourceTruth } from "./source-state";
 import { truthCopy } from "./truth-copy";
@@ -166,7 +166,7 @@ function Legend({ model }: { model: HarbourModel | null }) {
       <section className="hb-sec" aria-label="Harbour now">
         <h3 className="hb-sec-h hb-sc">Harbour now</h3>
         {([["pharos", "Pharos Stability Index", "stability"], ["shoals", "Off peg", "pegSummary"], ["storm-mast", "Early warning", "stress"]] as const).map(([id, label, source]) => <p key={id} className="hb-caption">{label} — {landmarkFact(id, model, null).fact} {stamped(readingSentence(model, source))}</p>)}
-        <p className="hb-caption">Supply (USD) — {money(model?.supplyTotal)}. {stamped(readingSentence(model, "stablecoins"))}</p>
+        <p className="hb-caption">Supply (USD) — {supplyTotalLine(model)}. {stamped(readingSentence(model, "stablecoins"))}</p>
         {reserveCount > 0 && <p className="hb-caption">Reserve Anchorage — {landmarkFact("reserve-anchorage", model, null).fact}. {stamped(readingSentence(model, "stablecoins"))}</p>}
         <button type="button" className="hb-textbtn" onClick={() => store.select({ kind: "landmark", id: "keeperslog" }, { fly: false })}>The Keeper’s Log</button>
       </section>
@@ -270,7 +270,7 @@ function Coins({ model }: { model: HarbourModel | null }) {
   const update = (patch: Partial<typeof filters>) => store.updateLedger({ filters: { ...filters, ...patch } });
   const cols = useMemo<Col<Boat>[]>(() => [
     { key: "symbol", label: "Coin", get: (b) => b.symbol, cell: (b) => <>{readBtn(store, { kind: "boat", id: b.id }, b.symbol, `${b.symbol}, ${b.name}`)} <em className="hb-trunc" title={b.name}>{b.name !== b.symbol ? b.name : ""}</em></> },
-    { key: "supply", label: filters.chain ? "Chain supply" : "Supply", num: true, get: (b) => filters.chain ? b.chainShares.find((c) => c.chain === filters.chain)?.usd ?? 0 : b.supply, cell: (b) => money(filters.chain ? b.chainShares.find((c) => c.chain === filters.chain)?.usd ?? 0 : b.supply) },
+    { key: "supply", label: filters.chain ? "Chain supply" : "Supply", num: true, get: (b) => filters.chain ? b.chainShares.find((c) => c.chain === filters.chain)?.usd ?? null : b.supply, cell: (b) => filters.chain ? money(b.chainShares.find((c) => c.chain === filters.chain)?.usd) : supplyFigure(b) },
     { key: "peg", priority: 3, label: "Peg", get: (b) => pegName(b.pegType) },
     { key: "dev", wrap: true, label: "Deviation", num: true, get: (b) => b.pegDeviationBps, cell: (b) => <span className={b.activeDepeg ? "hb-down" : ""}>{b.pegDeviationBps == null ? truthCopy({ kind: "absent-row", reading: "peg" }) : bps(b.pegDeviationBps)}</span> },
     { key: "home", priority: 3, label: "Home", get: (b) => b.chainShares[0]?.chain ?? "No chain allocation reported." },
@@ -299,7 +299,7 @@ function Funds({ model }: { model: HarbourModel | null }) {
     { key: "symbol", label: "Fund", get: (b) => b.symbol, cell: (b) => <span className="hb-wreck-name"><Logo src={b.logo} label={b.symbol} color={b.brandColor} size={20} />{readBtn(store, { kind: "boat", id: b.id }, b.symbol, `${b.symbol}, ${b.name}`)}<em className="hb-trunc" title={b.name}>{b.name !== b.symbol ? b.name : ""}</em></span> },
     { key: "nav", priority: 2, label: "NAV", get: (b) => (b.fundMeta?.navToken === true ? "Accruing NAV" : b.fundMeta?.navToken === false ? "Fixed $1" : "Not stated") },
     { key: "backed", priority: 2, wrap: true, label: "Backs", get: (b) => b.fundMeta?.backedIds.length ?? 0, cell: (b) => backedText(b) || "—" },
-    { key: "supply", label: "Reserve AUM", num: true, get: (b) => b.supply, cell: (b) => money(b.supply) },
+    { key: "supply", label: "Reserve AUM", num: true, get: (b) => b.supply, cell: (b) => supplyFigure(b) },
     locateCol(store, (b) => b.symbol, (b) => b.symbol, (b) => ({ kind: "boat", id: b.id })),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- byId tracks model
   ], [store, byId]);
@@ -312,7 +312,7 @@ function Funds({ model }: { model: HarbourModel | null }) {
       <SortTable rows={funds} hitOf={(b) => ({ kind: "boat", id: b.id })} cols={cols} rowKey={(b) => b.id}
         caption="Tokenized funds retained as reserve backing under Listing Policy 2.0. Read record keeps the view; Locate finds it in Reserve Anchorage."
         initial={{ key: "supply", dir: -1 }} filterOf={(b) => `${b.symbol} ${b.name} ${backedText(b)}`} noun="funds" />
-      {reviewHold.length > 0 && <p className="hb-caption" style={{ marginTop: 12 }}>Under listing review (outside core totals): {reviewHold.map((r) => `${r.symbol} (${money(r.supply)})`).join(", ")}.</p>}
+      {reviewHold.length > 0 && <p className="hb-caption" style={{ marginTop: 12 }}>Under listing review (outside core totals): {reviewHold.map((r) => `${r.symbol} (${supplyFigure(r)})`).join(", ")}.</p>}
     </>
   );
 }

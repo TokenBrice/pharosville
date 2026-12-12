@@ -1,5 +1,9 @@
+import { SWASH_GLSL } from "../../world/runup";
+
 /**
  * Foam, wakes, persistent downwind-advected FFT Jacobian whitecaps, curved wake ribbons, and breaking Shoals surf.
+ * Offshore distortion falls away at contact. Camera height runs from ~305 m at heart to 500 m at
+ * overview, where old trails fade. Keep live bow foam, warning rings and whitecaps independent.
  * Strictly B07/C04 compliant (ascending `smoothstep` edges only, squaring by multiplication).
  */
 export const OCEAN_FOAM = /* glsl */ `  float bands = uSea.w;
@@ -18,22 +22,23 @@ export const OCEAN_FOAM = /* glsl */ `  float bands = uSea.w;
   foamWeb = mix(foamWeb, 1.0, roughFoam);
   bubbleHoles = mix(bubbleHoles, 1.0, roughFoam);
   float dnC = coast + (nB.r - 0.5) * 2.4 + (nC.g - 0.5) * 0.8;
+  float swPhase = hbSwellPhase(xz, t);
+  ${SWASH_GLSL}
+  float lap = 0.72 + 0.28 * sw;
+  float offshore = smoothstep(0.0, 7.0, coast);
   float expSurf = mix(1.0, shoreExp, 1.0 - smoothstep(14.0, 28.0, coast));
   float fContactExp = (1.0 - smoothstep(0.18, 1.05, dnC)) * (0.42 + 0.58 * foamWeb) * clamp(expSurf, 0.55, 1.2);
   float fContactCalm = (1.0 - smoothstep(0.02, 0.48, coast + (nC.g - 0.5) * 0.32)) * smoothstep(0.45, 0.82, foamWeb + 0.15 * nC.b) * (0.16 + 0.22 * uSea.y);
-  float fContact = mix(fContactExp, fContactCalm, shelter);
+  float fContact = mix(fContactExp, fContactCalm, shelter) * lap;
   float shoalW = mix(0.62, 1.25, 1.0 - smoothstep(1.0, 9.0, depth));
-  float trainPh = dnC * shoalW - hbSwellPhase(xz, t) + nA.b * 5.0 + nA.a * 0.8;
+  float trainPh = coast * shoalW + 1.5707963 - swPhase + (nA.b - 0.5) * 2.2 * offshore;
   float crestL = pow(0.5 + 0.5 * cos(trainPh), mix(10.0, 22.0, smoothstep(2.0, 8.0, dnC)));
   float trainK = (1.0 - smoothstep(5.0, 9.5, dnC)) * smoothstep(0.7, 1.6, dnC) * (0.45 + 0.55 * (1.0 - smoothstep(1.5, 7.0, dnC)));
   float band2 = crestL * trainK * smoothstep(0.36, 0.62, nB.g + 0.12 * nC.r) * (0.48 + 0.52 * foamWeb) * mix(0.08, 1.0, exposed) * expSurf;
   float coastFoam = max(fContact, band2 * 0.9 * bands) * step(-1.0, coast);
   {
-    float swPh = hbSwellPhase(xz, t) + nA.b * 2.2 + nA.a * 1.2;
-    float sw = 0.5 + 0.5 * sin(swPh);
-    sw = sw * sw * (3.0 - 2.0 * sw);
     float beachK = 1.0 - smoothstep(2.5, 9.0, depth);
-    float sheetW = (0.45 + 2.5 * sw) * bands * mix(0.45, 1.0, beachK) * (0.7 + 0.6 * nB.g) * clamp(expSurf, 0.55, 1.25);
+    float sheetW = (0.45 + 2.1 * sw + 0.4 * swWet) * bands * mix(0.45, 1.0, beachK) * (0.7 + 0.6 * nB.g) * clamp(expSurf, 0.55, 1.25);
     float inSheet = 1.0 - smoothstep(sheetW - 0.4, sheetW + 0.25, dnC);
     float lip = (1.0 - smoothstep(0.0, 0.30, abs(dnC - sheetW))) * (0.45 + 0.55 * sw) * smoothstep(0.32, 0.58, nC.g + 0.15) * (0.55 + 0.45 * foamWeb);
     float torn = smoothstep(0.28 + 0.38 * (1.0 - sw), 0.54 + 0.36 * (1.0 - sw), mix(lA, 0.5, laceFar) * 0.8 + nC.r * 0.4);
@@ -48,9 +53,10 @@ export const OCEAN_FOAM = /* glsl */ `  float bands = uSea.w;
     float eddyK = (1.0 - smoothstep(0.5, 3.2, sdN)) * smoothstep(0.0, 0.25, sdN);
     fStruct = max(fStruct, max(scum * 0.45, lace * 0.42) * eddyK * (1.0 - 0.92 * smoothstep(18.0, 50.0, coast)));
   }
-  fStruct *= mix(0.24, 1.0, max(storm, uPrecip.x)) * mix(1.0, 0.55, shelter);
+  fStruct *= mix(0.24, 1.0, max(storm, uPrecip.x)) * mix(1.0, 0.55, shelter) * lap;
   float fTrail = smoothstep(0.14, 0.68, trail * (0.35 + 1.15 * nC.g * nB.b * 1.4)) * (0.48 + 0.42 * smoothstep(0.25, 0.85, trail));
   fTrail = max(fTrail, lace * smoothstep(0.06, 0.3, trail) * (1.0 - smoothstep(0.55, 0.95, trail)) * (0.35 + 0.4 * nB.g) * (1.0 - laceFar * 0.6));
+  fTrail *= trailGain;
   float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * nC.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));
   float fRing = smoothstep(0.3, 0.75, live.g * (0.35 + 1.0 * nC.b)) * 0.52;
   fRing *= mix(1.0, 0.72 + 0.38 * foamWeb, smoothstep(0.18, 0.55, zm.r));
@@ -83,7 +89,7 @@ export const OCEAN_FOAM = /* glsl */ `  float bands = uSea.w;
   }
   caps = max(caps, snowSpeck * 0.8);
   {
-    float sPh = hbSwellPhase(xz, t) + (nA.b - 0.5) * 5.0;
+    float sPh = swPhase + (nA.b - 0.5) * 5.0 * offshore;
     float wrapK = (1.0 - smoothstep(2.0, 26.0, max(coast, 0.0))) * smoothstep(0.15, 0.65, zm.r);
     float sPhW = sPh - coast * 0.52 * wrapK;
     float brk = pow(0.5 + 0.5 * sin(sPhW), 16.0) * smoothstep(0.34, 0.62, nB.g * 0.78 + nC.r * 0.36) * (0.45 + 0.55 * foamWeb) * mix(0.72, 1.18, smoothstep(0.45, 1.25, shoreExp));
@@ -95,7 +101,7 @@ export const OCEAN_FOAM = /* glsl */ `  float bands = uSea.w;
   foam *= 1.0 - smoothstep(uHorizonDist * 0.86, uHorizonDist * 0.99, fwdD);
   float ndl = max(dot(N, uSunDir), 0.0);
   vec3 foamLit = mix(uFoamCol, uFoamNight, uNight * 0.6) * (uAmbient * 1.1 + uSunColor * (0.25 + 0.75 * ndl) * 0.3183 * mix(1.0, sunSh, 0.8));
-  foamLit *= 1.0 - 0.38 * smoothstep(310.0, 500.0, uCameraPos.y) * (1.0 - uNight);
+  foamLit *= 1.0 - 0.38 * wakeFar * (1.0 - uNight);
 
   {
     float sk = smoothstep(0.05, 0.55, amp) * (1.0 - far01 * 0.65);
@@ -111,6 +117,6 @@ export const OCEAN_FOAM = /* glsl */ `  float bands = uSea.w;
   vec3 apronTint = mix(uSunlitShoal * 0.16 * mix(1.0, 0.25, uNight) * (1.0 - cover * 0.5), vec3(0.05, 0.19, 0.17) * mix(1.0, 0.25, uNight), roughFoam);
   vec3 foamEdge = mix(col + apronTint, foamLit, foamWhite);
   col = mix(col, foamEdge, max(mix(smoothstep(0.03, 0.92, foam), smoothstep(0.02, 0.78, foam), roughFoam), smoothstep(0.04, 0.65, wakeWhite)));
-  col += hbBiolum(trail * 0.9 + live.r * 1.4 + live.g * 0.7 + max(coastFoam - fContact * 0.6, 0.0) * step(dnC, 7.0), zm.r, t, nC.a);
+  col += hbBiolum(trail * 0.9 * trailGain + live.r * 1.4 + live.g * 0.7 + max(coastFoam - fContact * 0.6, 0.0) * step(dnC, 7.0), zm.r, t, nC.a);
 
 `;

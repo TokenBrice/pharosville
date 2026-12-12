@@ -370,7 +370,9 @@ export function buildVegetationPools(
         mat4.compose(pos, quat, scl);
         inst.setMatrixAt(i, mat4);
         const base = i * 4;
-        meta[base] = rec.seed;
+        // HBVG prototype in the integer part, seed byte at the centre of a
+        // 1/256 bin. Both endpoints survive Float32 and varying interpolation.
+        meta[base] = protoId + (rec.seed * 255 + 0.5) / 256;
         meta[base + 1] = rec.luma;
         meta[base + 2] = rec.swayGain;
         meta[base + 3] = rec.patternOffset;

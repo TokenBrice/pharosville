@@ -1,4 +1,5 @@
 /** Number formatting for the chart voice. Pure. U+2212 for minus, thin spaces where a typesetter would. */
+import type { ReportedSupply } from "../model/types";
 
 export const MINUS = "−";
 
@@ -17,6 +18,10 @@ export function money(n: number | null | undefined, opts: { signed?: boolean } =
   if (a >= 1e6) return unit(a / 1e6, "M");
   if (a >= 1e3) return unit(a / 1e3, "K");
   return `${s}$${a.toFixed(0)}`;
+}
+
+export function supplyFigure(row: ReportedSupply): string {
+  return row.supply != null ? money(row.supply) : row.partialSupply ? "Partial" : "Unavailable";
 }
 
 /** Signed basis points: "−35 bps", "+12 bps", "0 bps". */

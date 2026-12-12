@@ -200,7 +200,9 @@ if COMPRESS:
     M['titans'] = dict(
         generator='scripts/harbour/blender/titans/export.py (lookdev: scripts/harbour/blender/titans/lineup.py)',
         note='Top-10 classical hero ships for the majors, appended to "hulls"/"lods" with family "titan" (never picked '
-             'by a peg family). Same node/morph/material contract as the kit hulls, built at runtime size (draw at scale 1). '
+             'by a peg family). For all Titans, rig "syracusia" identifies the shared construction template. '
+             'Each hull’s look describes its silhouette, including the RLUSD trireme. '
+             'Same node/morph/material contract as the kit hulls, built at runtime size (draw at scale 1). '
              'They keep their own paint: no _PAINT regions and a painted (not _BRAND) boot-top; pennants and sail '
              'covers still take the brand colour; static hull/deck/mast carry E15 BVHTree _AO. Runtime map: src/harbour/fleet/titans.ts.',
         coins=T,

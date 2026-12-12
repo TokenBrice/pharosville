@@ -35,7 +35,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-for _sp in (site.getusersitepackages(), '/home/ahirice/.local/lib/python3.14/site-packages'):
+for _sp in (site.getusersitepackages(),):
     if _sp and os.path.isdir(_sp) and _sp not in sys.path:
         sys.path.append(_sp)
 
@@ -1421,6 +1421,8 @@ def _blender_bvh_ao(x_b, y_b, h_grid, nx_b, ny_b, nz_b, land_mask, glb_path=None
         try:
             bpy.ops.import_scene.gltf(filepath=glb_path)
             imported_objs = [o for o in bpy.data.objects if o not in before]
+            if '--strict' in sys.argv and not any(o.type == 'MESH' for o in imported_objs):
+                raise ValueError(f'No terrain AO meshes imported from {glb_path}')
         except RuntimeError as exc:
             if 'Meshopt' in str(exc) or 'meshopt' in str(exc):
                 decoded = _decode_meshopt_glb_via_node(glb_path)
@@ -1755,6 +1757,8 @@ def bake(cj, bounds_xz, use_blender_bvh=True, glb_path=None):
     trees = _try_load_veg_instances()
     tree_source = 'vegetation-instances.bin'
     if trees is None:
+        if '--strict' in sys.argv:
+            raise ValueError('Missing or invalid vegetation instances')
         trees = _fallback_tree_placements(cj, coast, ql, roads)
         tree_source = 'hb_dress fallback'
 
@@ -1775,7 +1779,7 @@ def bake(cj, bounds_xz, use_blender_bvh=True, glb_path=None):
 
     # Maquis clusters & karst halos: read EXACT placed strata_outcrops from hb_dress.py (zero orphaned rings!)
     outcrops_json = os.path.join(ROOT, 'outputs/harbour/island/outcrops_placed.json')
-    if os.path.exists(outcrops_json):
+    if '--strict' in sys.argv or os.path.exists(outcrops_json):
         _oc_data = json.load(open(outcrops_json))
         outcrop_circles = [(float(o['x']), float(o['y']), max(3.0, float(o.get('r', 4.0)) * 0.9)) for o in _oc_data]
     else:
@@ -1830,6 +1834,8 @@ def bake(cj, bounds_xz, use_blender_bvh=True, glb_path=None):
         nyb = ndimage.zoom(-nz_w, SPLAT_N // TOPO_N, order=1)[:SPLAT_N, :SPLAT_N]
         nzb = ndimage.zoom(ny_w, SPLAT_N // TOPO_N, order=1)[:SPLAT_N, :SPLAT_N]
         bvh_ao = _blender_bvh_ao(xs, ys, h_s, nxb, nyb, nzb, sd_s > -2.0, glb_path=glb_path)
+        if bvh_ao is None and '--strict' in sys.argv:
+            raise ValueError('Structural terrain AO unavailable')
         if bvh_ao is not None:
             contact_ao = np.clip(contact_ao * bvh_ao, 0.25, 1.0)
 
@@ -1921,7 +1927,7 @@ def main():
     bounds_xz = [float(b['min'][0]), float(b['min'][2]), float(b['max'][0]), float(b['max'][2])]
 
     compose_path = arg('--compose', os.path.join(ROOT, 'outputs/harbour/island/compose.json'))
-    if os.path.exists(compose_path):
+    if '--strict' in argv or os.path.exists(compose_path):
         cj = json.load(open(compose_path))
         print(f'Using compose.json: {compose_path}')
     else:
@@ -1929,6 +1935,8 @@ def main():
         print(f'compose.json absent; reconstructed island layout from {layout_path}')
 
     glb_path = arg('--glb', os.path.join(ROOT, 'public/harbour/island.glb'))
+    if '--strict' in argv and not os.path.isfile(glb_path):
+        raise FileNotFoundError(glb_path)
     use_bvh = '--no-bvh' not in argv
     splat, topo = bake(cj, bounds_xz, use_blender_bvh=use_bvh, glb_path=glb_path)
     write_maps(splat, topo, encode_webp='--no-webp' not in argv)

@@ -27,12 +27,19 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from geom import *
+import waterfront
 
 ROOT = os.path.abspath(os.path.join(HERE, '../../../..'))
 OUTD = os.path.join(ROOT, 'outputs/harbour/island')
 ART = os.path.join(ROOT, 'agents/2026-10-13-pharosville-reboot/p2/island-v3')
 os.makedirs(OUTD, exist_ok=True); os.makedirs(ART, exist_ok=True)
-OCC = json.load(open(os.path.join(OUTD, 'occupancy.json')))
+# Shipping composition uses the approved berth needs and Far Ports moorings at aac11854.
+# occupancy.py remains available for independent experiments with a different fleet.
+APPROVED = '--approved' in sys.argv
+if APPROVED:
+    CAPACITY = json.load(open(os.path.join(HERE, 'capacity.json')))
+else:
+    OCC = json.load(open(os.path.join(OUTD, 'occupancy.json')))
 
 CLASSES = ['flagship', 'large', 'medium', 'small', 'boat', 'skiff']
 LOA = dict(flagship=26.0, large=18.0, medium=13.0, small=10.0, boat=7.5, skiff=5.0)
@@ -55,6 +62,8 @@ SIM_EXTRA = {('far', 'medium'): 1, ('far', 'small'): 2, ('far', 'boat'): 2, ('pi
 
 
 def need(pid, cls):
+    if APPROVED:
+        return CAPACITY[pid][cls]
     o = OCC['occupancy'][pid][cls]
     # capacity rule (occupancy.py): max(ceil(expected x 1.2), p95), + the overflow fix
     n = max(math.ceil(o['expected'] * 1.2 - 1e-9), o['p95']) if o['visitors'] else 0
@@ -1220,8 +1229,12 @@ def _yard_slips():
     try:
         nodes = json.load(open(mf))['kinds']['shipyard']['nodes']
         sl = sorted((n_ for n_ in nodes if n_['name'].startswith('slip_')), key=lambda n_: int(n_['name'][5:]))
+        if APPROVED and [n_['name'] for n_ in sl] != [f'slip_{i}' for i in range(6)]:
+            raise ValueError('Incomplete civic shipyard manifest')
         return [(n_['origin'][0], -n_['origin'][2]) for n_ in sl] or None        # glTF (x, z) -> local (Blender x, y)
     except Exception:
+        if APPROVED:
+            raise
         return None
 
 
@@ -1389,7 +1402,7 @@ KIT_BOX = {      # local footprint (x0, x1, z0, z1) at scale 1 (raw GLB bounds)
     'wreck_capsized': (-7.2, 9.4, -3.5, 6.1), 'wreck_burned': (-9.6, 10.2, -5.3, 7.5), 'wreck_rib_cage': (-8.3, 11.1, -2.5, 6.1),
     'wreck_mast_stump': (-7.3, 7.3, -4.5, 4.5), 'wreck_skiff': (-2.5, 4.5, -3.1, 3.3), 'wreck_dinghy': (-1.8, 3.2, -1.6, 1.7),
     'wreck_cove_warden_hut': (-3.4, 3.0, -2.0, 3.5), 'wreck_cove_lobster_pots': (-1.6, 3.4, -1.7, 0.8), 'wreck_cove_driftwood': (-4.1, 3.4, -2.6, 2.5),
-    'wreck_cove_lifeboat_station': (-2.8, 2.8, -8.3, 15.0), 'wreck_cove_tidepool': (-3.2, 3.0, -2.7, 2.5), 'wreck_cove_anchor': (-2.8, 2.4, -4.0, 1.0),
+    'wreck_cove_lifeboat_station': (-2.8, 2.8, -8.3, 21.0), 'wreck_cove_tidepool': (-3.2, 3.0, -2.7, 2.5), 'wreck_cove_anchor': (-2.8, 2.4, -4.0, 1.0),
     'wreck_cove_flotsam': (-2.3, 2.1, -1.6, 2.2), 'wreck_cove_bell': (-1.2, 1.5, -0.7, 1.0), 'wreck_cove_pennants': (-2.1, 3.5, -1.8, 1.7),
     'wreck_cove_gull_perches': (-2.5, 2.7, -0.5, 2.0), 'wreck_cove_epitaph': (-0.5, 0.6, -0.3, 0.3)}
 WK_CLASS = {'wreck_great_hulk': 'flagship', 'wreck_merchant_sunk': 'large', 'wreck_stern_section': 'large', 'wreck_capsized': 'medium',
@@ -1745,7 +1758,17 @@ def _hides_civic(l):
 
 for _i, _l in enumerate(LOTS):
     _l['seed'] = _i
-LOTS[:] = [_l for _l in LOTS if not _hides_civic(_l)]
+# Replace the west arc and the battery strip together. The old strip crossed the upper
+# row and the cut behind it. Keep the procedural pass above for the other districts'
+# random draws and original lot IDs, then fit the street before the usual sightline test.
+LOTS[:] = [l for l in LOTS if not (l['style'] == 'terrace' and UV(l['c'])[0] < CT[0])]
+for _l in waterfront.parcels(W(*CT), RINGS):
+    if any(_sat_overlap(rect(_l['c'], _l['face'], _l['d'], _l['w']), q) for q in _PLOT_KEEP):
+        raise ValueError(f"Waterfront parcel {_l['seed']} intrudes on a civic lane")
+    LOTS.append(_l)
+LOTS[:] = sorted((l for l in LOTS if not _hides_civic(l)), key=lambda l: l['seed'])
+if len({l['seed'] for l in LOTS}) != len(LOTS):
+    raise ValueError('Duplicate building seed')
 WINDMILL = W(-210.0, -176.0)          # P4: off the Polygon office plot (P6 put its pad over the old knoll)
 print('buildings', len(LOTS), '+ landmarks')
 
@@ -2366,6 +2389,11 @@ def write_layout(window_lights, sea_bounds):
         capacity={pid: {k: dict(need=REQ[pid][k], have=counts_by(pid).get(k, 0)) for k in CLASSES if REQ[pid][k] or counts_by(pid).get(k, 0)}
                   for pid in CHAINS},
     )
+    if APPROVED:
+        reserve = json.load(open(os.path.join(HERE, 'reserve-anchorage.json')))
+        zones['reserveAnchorage'] = dict(polygon=reserve['polygon'], slots=reserve.pop('slots'))
+        index = next(i for i, zone in enumerate(layout['seaZones']) if zone['id'] == 'outer-passage')
+        layout['seaZones'].insert(index, reserve)
     path = os.path.join(ROOT, 'src/harbour/data/layout.json')
     json.dump(layout, open(path, 'w'), separators=(',', ':'))
     return path
@@ -2394,7 +2422,11 @@ def sea_bounds():
 
 
 # =====================================================================================================
-if __name__ == '__main__':
+if __name__ == '__main__' and APPROVED:
+    # Blender needs the moorings before it can place the Far Ports lights.
+    write_compose([])
+    write_layout([], sea_bounds())
+elif __name__ == '__main__':
     ok, rows = check_capacity()
     print(f"{'chain':22s}{'class':9s}{'E':>7s}{'p95':>5s}{'need':>6s}{'have':>6s}")
     for pid, k, E, p95, r, h in rows:

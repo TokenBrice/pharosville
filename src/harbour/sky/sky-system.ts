@@ -175,7 +175,8 @@ export class SkySystem implements WorldSystem {
     this.u.uCloudAtlas.value = this.atlas.texture;
     this.u.uSkyNoise.value = this.fx.noise;
     const W = ctx.uniforms;
-    const world = { uTime: this.decorativeTime, uNight: W.uNight, uZenith: W.uZenith, uHorizon: W.uHorizon, uHaze: W.uHaze, uSunColor: W.uSunColor };
+    const world = { uTime: this.decorativeTime, uNight: W.uNight, uZenith: W.uZenith, uHorizon: W.uHorizon, uHaze: W.uHaze, uSunColor: W.uSunColor,
+      uFwdAz: this.shared.uFwdAz, uHorizonDepr: this.shared.uHorizonDepr };
 
     // backdrop card: unit grid, vertex shader wraps it round the camera
     const g = new THREE.PlaneGeometry(1, 1, 96, 1);
@@ -200,7 +201,7 @@ export class SkySystem implements WorldSystem {
     // Only inputs consumed by SKY_REFLECTION: no stars/discs/cloud atlas/banks/cirrus.
     this.band.setInputs([
       W.uNight, W.uZenith, W.uHorizon, W.uHaze, this.u.uGlowCol, this.u.uCloudLight, this.u.uCloudMid,
-      this.u.uCloudShade, this.u.uMount, this.u.uMountLit, this.u.uSkyK, this.u.uSunDisc, this.u.uMoonDisc,
+      this.u.uCloudShade, this.u.uCloudRim, this.u.uMount, this.u.uMountLit, this.u.uSkyK, this.u.uSunDisc, this.u.uMoonDisc,
       this.u.uLight, this.u.uParallax, this.u.uStorm, this.u.uDeckK, this.u.uPrecipSky, this.u.uPrecipSkyB, this.shared.uSkyBandRange,
       // Living Harbour: the clearing haze tint and storm strip (uSunColor), the W01 front and the W09 squall
       W.uSunColor, this.u.uClearZen, this.u.uClearHor, this.u.uFrontA, this.u.uFrontB, this.u.uSquall,
@@ -222,8 +223,9 @@ export class SkySystem implements WorldSystem {
     if (q.has("wind")) svc.setWind(Number(q.get("wind")));
     this.coverS = this.cover; this.windS = this.wind;
     this.moonOverride = parseMoonOverride((k) => q.get(k));
-    // dev: ?skyT0=<s> pins the bank composition (it otherwise drifts with the wall clock) for A/B captures
-    if (q.has("skyT0")) this.seedBanks(Number(q.get("skyT0")));
+    // dev: ?skyT0=<s> pins both the banks and their shadow field for A/B captures.
+    const seed = Number(q.get("skyT0"));
+    if (q.has("skyT0") && Number.isFinite(seed)) { this.seedBanks(seed); this.shadowDrift = seed % 5000; }
     const forced = METEOR_SHOWERS.find((m) => m.name === q.get("meteors"));
     if (forced) { this.shower = { shower: forced, strength: 1 }; this.meteorForced = true; this.meteorIn = 2; }
   }
@@ -579,6 +581,14 @@ export class SkySystem implements WorldSystem {
     const sqSide = across >= 0 ? 1 : -1;
     this.u.uSquall.value.set(sq ? sqSide * fL * (sq.pos - 1) : 0, sqK, brk, 0);
     cs.uCloudShadowG.value.z = brk;
+    // Invert the sea's reflected angles in skyBand. Pack the camera in shadow UVs, so the band cache sees
+    // drift only while a break is open. Low keeps its original shafts and direct shadows.
+    if (brk > 0.001 && ctx.services.get("quality")?.tier !== "low") {
+      const s = cs.uCloudShadow.value;
+      this.u.uLight.value.z = (camPos.x + s.x) * s.z;
+      this.u.uLight.value.w = (camPos.z + s.y) * s.z;
+      this.u.uSquall.value.w = camPos.y * s.z;
+    }
     cs.uCloudShadowS.value.set(wind.z * ((sq?.pos ?? 0) - 1) * 1100, wind.w * ((sq?.pos ?? 0) - 1) * 1100, 1 / 260, 0.32 * sqK * sunUp * (1 - 0.7 * night));
 
     // ---- band texture for the sea (cheap: 512 x 128) and sky-coherent world IBL / aerial sun lobe

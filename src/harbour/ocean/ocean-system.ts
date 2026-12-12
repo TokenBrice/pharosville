@@ -595,8 +595,10 @@ export class OceanSystem implements WorldSystem {
       const gl = typeof renderer.getContext === "function" ? (renderer.getContext() as WebGL2RenderingContext | null) : null;
       const wasScissor = gl && typeof gl.isEnabled === "function" ? gl.isEnabled(gl.SCISSOR_TEST) : false;
       try {
+        // Only SSR samples roughness mips. Refraction fetches level 0 and planar has its own mipped target.
+        const ssr = !this.lite && this.reflectMode === 1 && this.hizSsr?.enabled ? this.hizSsr : null;
         if (this.refractEnabled && dpr >= 0.8) {
-          capture.capture(renderer, source!, ctx.camera, this.captureHalfRes, !this.lite);
+          capture.capture(renderer, source!, ctx.camera, this.captureHalfRes, ssr !== null);
         } else {
           if (dpr < 0.8) capture.release();
           else capture.uniforms.uCapReady.value = 0;
@@ -611,10 +613,10 @@ export class OceanSystem implements WorldSystem {
           this.planarMirror.render(renderer, ctx.scene, ctx.camera, ctx.rig?.target, this.lastDt);
           this.material.uniforms.uMirrorTex.value = this.planarMirror.uniforms.uMirrorTex.value;
           (this.material.uniforms.uMirror.value as THREE.Vector4).copy(this.planarMirror.uniforms.uMirror.value);
-        } else if (!this.lite && this.reflectMode === 1 && this.hizSsr?.enabled && capture.uniforms.uCapReady.value > 0.5) {
-          this.hizSsr.render(renderer, capture.uniforms.uCapColor.value, capture.uniforms.uCapDepth.value, ctx.camera, this.seaU.value.x, this.lastDt);
-          this.material.uniforms.uMirrorTex.value = this.hizSsr.texture;
-          (this.material.uniforms.uMirror.value as THREE.Vector4).copy(this.hizSsr.uniforms.uMirror.value);
+        } else if (ssr && capture.uniforms.uCapReady.value > 0.5) {
+          ssr.render(renderer, capture.uniforms.uCapColor.value, capture.uniforms.uCapDepth.value, ctx.camera, this.seaU.value.x, this.lastDt);
+          this.material.uniforms.uMirrorTex.value = ssr.texture;
+          (this.material.uniforms.uMirror.value as THREE.Vector4).copy(ssr.uniforms.uMirror.value);
         } else {
           this.material.uniforms.uMirrorTex.value = this.mirrorFallback;
           (this.material.uniforms.uMirror.value as THREE.Vector4).x = 0;

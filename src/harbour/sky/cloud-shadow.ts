@@ -20,17 +20,26 @@ export const cloudShadowUniforms = {
   uCloudShadowS: { value: new THREE.Vector4(0, 0, 1 / 260, 0) } as THREE.IUniform<THREE.Vector4>,
 };
 
+/** W03. Both samplers are the same FX tile. UV includes the wind drift and sun projection exactly once. */
+export const SUNBREAK_GLSL = /* glsl */ `
+float hbSunbreak(sampler2D field, vec2 uv) {
+  vec2 ub = uv * 0.5 + 0.61;
+  float nb = texture2D(field, ub).r * 0.72 + texture2D(field, ub * 2.3 + 0.13).g * 0.38;
+  return 1.0 - smoothstep(0.4, 0.47, nb);
+}
+`;
+
 export const CLOUD_SHADOW_GLSL = /* glsl */ `
+${SUNBREAK_GLSL}
 uniform vec4 uCloudShadow;
 uniform vec2 uCloudShadowK;
 uniform sampler2D uCloudShadowTex;
 uniform vec4 uCloudShadowF;
 uniform vec3 uCloudShadowG;
 uniform vec4 uCloudShadowS;
-// E01: deck = this point's deck: x its coverage 0 (clear) … 1 (under a cloud), the shadow's own term before its
-// strength, the sunbreaks or the squall; y the storm grade on this side of a front, the sky's stormOf(cover)
+// E01: deck.x is coverage independent of shadow strength and squall. deck.y is this side's stormOf(cover)
 // recovered from the threshold it sets as 0.66 - 0.3 × cover (sky-system.ts): 0.546 ↔ cover 0.38, 0.435 ↔ 0.75
-float hbCloudShadow(vec2 xz, out vec2 deck) {
+float hbCloudShadow(vec2 xz, vec2 breakXZ, out vec2 deck) {
   // W01: under a front, the ground behind its line already has the weather it brings (the shadow line crosses
   // the water toward the island); ahead of it, the old sky
   float bh = uCloudShadowF.w > 0.5 ? 1.0 - smoothstep(-60.0, 60.0, dot(xz, uCloudShadowF.xy) - uCloudShadowF.z) : 0.0;
@@ -46,9 +55,8 @@ float hbCloudShadow(vec2 xz, out vec2 deck) {
   }
   // W03 sunbreaks: the field inverts — most of the land and sea shadowed, a few large sunlit patches drifting
   if (uCloudShadowG.z > 0.001) {
-    vec2 ub = uv * 0.5 + 0.61;
-    float nb = texture2D(uCloudShadowTex, ub).r * 0.72 + texture2D(uCloudShadowTex, ub * 2.3 + 0.13).g * 0.38;
-    float lit = 1.0 - smoothstep(0.4, 0.47, nb);
+    float lit = hbSunbreak(uCloudShadowTex, (breakXZ + uCloudShadow.xy) * uCloudShadow.z);
+    deck.x *= 1.0 - lit * uCloudShadowG.z;
     r = mix(r, 1.0 - 0.55 * (1.0 - lit), uCloudShadowG.z);
   }
   // W09 the passing squall's own shadow
@@ -58,5 +66,5 @@ float hbCloudShadow(vec2 xz, out vec2 deck) {
   }
   return r;
 }
-float hbCloudShadow(vec2 xz) { vec2 deck; return hbCloudShadow(xz, deck); }
+float hbCloudShadow(vec2 xz) { vec2 deck; return hbCloudShadow(xz, xz, deck); }
 `;

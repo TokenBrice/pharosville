@@ -1921,11 +1921,12 @@ def _wk_col(me):
 def wk_import(kit, c, bow, k, z):
     path = os.path.join(WK_RAW, kit + '.glb')
     if not os.path.exists(path):
-        print('WRECK KIT missing', path)
-        return []
+        raise FileNotFoundError(path)
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=path)
     new = [o for o in bpy.data.objects if o not in before]
+    if not any(o.type == 'MESH' for o in new):
+        raise ValueError(f'No wreck geometry imported from {path}')
     for o in new:
         for cl in list(o.users_collection):
             cl.objects.unlink(o)
@@ -1942,6 +1943,11 @@ def wk_import(kit, c, bow, k, z):
                 nm = (m.name if m else 'hb_opaque').split('.')[0]
                 o.data.materials[i] = M[_WK_MAT.get(nm, 'kit')]
     bpy.context.view_layer.update()
+    if kit == 'wreck_cove_lifeboat_station' and '--verify-contacts' in ARGV:
+        foot, = [o.matrix_world.translation for o in new if o.name.split('.')[0] == 'slip_foot']
+        if not -0.5 < foot.z < -0.4 or point_in_poly(foot.x, foot.y, COAST):
+            raise ValueError(f'Slipway must end in the sea, got {tuple(foot)}')
+        print('Lifeboat slip enters the sea at', tuple(round(v, 2) for v in foot))
     for o in new:                                            # the hut's and the station's lanterns light at night
         if o.type == 'EMPTY' and o.name.split('.')[0] == 'lamp_light':
             p = o.matrix_world.translation

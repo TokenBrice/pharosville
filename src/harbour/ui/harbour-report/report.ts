@@ -1,3 +1,4 @@
+import { completeSupply, sameBuckets } from "../../model/supply";
 import { isCoreBoat, type CoinRow, type EndpointKey, type HarbourModel, type HarbourPayloads } from "../../model/types";
 import { endpointTruth } from "../../model/truth";
 import { PHAROSVILLE_ENDPOINT_REGISTRY } from "@shared/lib/pharosville-endpoint-registry";
@@ -45,17 +46,6 @@ export function currentSource(model: HarbourModel | null, payloads: HarbourPaylo
     && model.truth[key].receivedAtMs === snap.fetchedAtMs && endpointTruth(key, snap, nowMs).state === "current";
 }
 
-/** A null/absent bucket is unknown, never zero; all bucket identities must match. */
-export function completeSupply(buckets: unknown): number | null {
-  if (!buckets || typeof buckets !== "object" || Array.isArray(buckets)) return null;
-  const values = Object.values(buckets);
-  if (!values.length || values.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0)) return null;
-  const total = values.reduce<number>((sum, v) => sum + (v as number), 0);
-  return Number.isFinite(total) ? total : null;
-}
-export function sameBuckets(a: unknown, b: unknown): boolean {
-  return !!a && !!b && JSON.stringify(Object.keys(a).sort()) === JSON.stringify(Object.keys(b).sort());
-}
 export interface SupplyChange { id: string; symbol: string; current: number; previous: number; delta: number }
 export const movers = (changes: SupplyChange[]): SupplyChange[] => changes.filter((r) => Math.abs(r.delta) >= 1e6).sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || byId(a.id, b.id)).slice(0, 3);
 export function moverSentence(row: SupplyChange, inputs: ReportSentence["inputs"]): ReportSentence {

@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
+import manifest from "../../../public/harbour/kit/manifest.json";
+import { TITANS, TITAN_NAMES } from "../fleet/titans";
+import { snapshotPayloads } from "../__fixtures__/recorded-fleet";
+import layout from "../data/layout.json";
+import { buildHarbourModel } from "../model/build";
+import { makePayloads, T0_MS } from "../sim/test-fixtures";
 import type { Boat } from "../model/types";
 import { cullLabels } from "./cull";
 import { overlaps } from "./measurements";
-import { boatFact, circuitStops, landmarkFact, whereabouts, whyHere } from "./facts";
+import { allocationLine, boatFact, circuitStops, landmarkFact, whereabouts, whyHere } from "./facts";
 import { bps, money, pctChange, pegName, share, vesselKind } from "./format";
 import { searchCoins } from "./search";
 
@@ -50,6 +56,19 @@ describe("format", () => {
     expect(vesselKind("usd", "flagship")).toBe("grain ship");
     expect(vesselKind("usd", "odd")).toBe("odd");
   });
+  it("names each Titan by its authored silhouette despite the common rig template", () => {
+    const hulls = manifest.hulls.filter((h) => h.family === "titan");
+    expect(manifest.titans.coins).toEqual(TITANS);
+    expect(Object.keys(TITAN_NAMES).sort()).toEqual(hulls.map((h) => h.id).sort());
+    expect(new Set(Object.values(TITAN_NAMES)).size).toBe(10);
+    const types = ["Syracusia", "deceres", "pentere", "corbita", "Thalamegos", "trireme", "liburna", "galley", "naus", "lembos"];
+    for (const type of types) {
+      const match = new RegExp(`\\b${type}\\b`, "i");
+      const hull = hulls.find((h) => match.test(h.look!))!;
+      expect(TITAN_NAMES[hull.id]).toMatch(match);
+    }
+    expect(TITAN_NAMES[TITANS["rlusd-ripple"]]).toContain("trireme");
+  });
   it("peg names", () => { expect(pegName("peggedUSD")).toBe("US dollar"); expect(pegName("peggedXYZ")).toBe("XYZ"); });
 });
 
@@ -81,7 +100,7 @@ describe("facts", () => {
     expect(boatFact(boat({ maiden: true }), whereabouts(0, "berth", "Tron"))).toBe("USDT · $184.1B · alongside Tron · dressed overall: new to the register this week");
   });
   it("explains the position from the data", () => {
-    expect(whyHere(boat(), whereabouts(0, "berth", "Tron"))).toMatch(/circuit of 2 stops, Tron and Ethereum,.*longest at Tron, where 51% of its supply sits/);
+    expect(whyHere(boat(), whereabouts(0, "berth", "Tron"))).toContain("Tron accounts for 50.52% of total supply.");
     expect(whyHere(boat({ state: "shoals", pegDeviationBps: -35 }), whereabouts(5, "shoals", null))).toMatch(/35 bps below its peg/);
     expect(whyHere(boat({ circuit: [{ chain: null, where: "far", share: 1, rawShare: 1 }] }), whereabouts(4, "far", null))).toMatch(/Far Ports/);
   });
@@ -92,15 +111,54 @@ describe("facts", () => {
 });
 
 describe("circuit stops", () => {
-  it("lists the stops the prose names, and what the Far Ports absorbs", () => {
+  it("separates recorded holdings from rounded dock time and fallback homes", () => {
+    const epoch = 1794189387491;
+    const m = buildHarbourModel(snapshotPayloads(epoch), epoch, { pieredChains: layout.piers.map((p) => p.chain) });
+    const usdt = m.boats.find((b) => b.id === "usdt-tether")!;
+    const usdc = m.boats.find((b) => b.id === "usdc-circle")!;
+    const xaut = m.boats.find((b) => b.id === "xaut-tether")!;
+    const w = { ...whereabouts(0, "berth", "Tron"), order: ["Tron", "BSC", "Ethereum"] };
+    expect(whyHere(usdt, w)).toBe("Tron accounts for 52.14% of total supply.");
+    expect(circuitStops(usdt, w).map((r) => [r.name, r.dockShare])).toEqual([["Tron", 0.55], ["BSC", 0.05], ["Ethereum", 0.4]]);
+    for (const b of [usdt, usdc]) expect(allocationLine([b])).toBeNull();
+    expect(whyHere(xaut, whereabouts(4, "mooring", "Ethereum"))).toBe("No chain amounts were reported. The chart uses Ethereum as a fallback home.");
+  });
+
+  it("omits a 4% stop without redistributing actual holdings or losing an unknown balance", () => {
+    const split = (other: number) => buildHarbourModel(makePayloads({ coins: [{
+      id: "split", name: "Split", symbol: "S", chains: ["Ethereum", "Tron", "Solana"], pegType: "peggedUSD", circulating: { peggedUSD: 100 },
+      chainCirculating: { Ethereum: { current: 60 }, Tron: { current: 36 }, Solana: { current: other } },
+    }] }), T0_MS).boats[0];
+    const w = { ...whereabouts(4, "mooring", "Tron"), order: ["Tron", "Ethereum"] };
+    expect(circuitStops(split(4), w).map((r) => [r.name, r.dockShare])).toEqual([["Tron", 0.35], ["Ethereum", 0.65]]);
+    expect(whyHere(split(4), w)).toBe("Ethereum accounts for 60% of total supply.");
+    expect(whyHere(split(0), w)).toBe("Ethereum accounts for 60% of total supply. $4 has no reported chain allocation.");
+    expect(allocationLine([split(3.999)])).toBeNull();
+    expect(allocationLine([split(4.001)])).toBeNull();
+    expect(allocationLine([split(3.99)])).toBe("$0.01 has no reported chain allocation.");
+    expect(circuitStops(split(4), { ...w, order: null })).toEqual([]);
+    expect(circuitStops(split(4), { ...w, kind: "unknown" })).toEqual([]);
+    expect(circuitStops({ ...split(4), state: "shoals" }, w)).toEqual([]);
+  });
+
+  it("does not assign the rest of the supply to a single home mooring", () => {
+    const b = boat({ supply: 100, state: "moored", chainShares: [{ chain: "Tron", usd: 96, share: 1 }],
+      circuit: [{ chain: "Tron", where: "pier-tron", share: 1, rawShare: 1 }] });
+    const w = whereabouts(4, "mooring", "Tron");
+    expect(whyHere(b, w)).toBe("Tron accounts for 96% of total supply. $4 has no reported chain allocation. The chart uses Tron as the home port.");
+    expect(circuitStops(b, w).map((s) => s.name)).toEqual(["Tron"]);
+  });
+
+  it("lists the Far Ports group without claiming the unknown balance as a holding", () => {
     const b = boat({
+      supply: 100,
       chainShares: [{ chain: "XRPL", share: 0.73, usd: 73 }, { chain: "BSC", share: 0.1, usd: 10 }, { chain: "Polygon", share: 0.046, usd: 4.6 }],
       circuit: [{ chain: null, where: "far", share: 0.8, rawShare: 0.8 }, { chain: "BSC", where: "pier-bsc", share: 0.2, rawShare: 0.2 }],
     });
-    const rows = circuitStops(b);
+    const rows = circuitStops(b, { ...whereabouts(4, "far", null), order: [null, "BSC"] });
     expect(rows.map((r) => r.name)).toEqual(["the Far Ports", "BSC"]);
     expect(rows[0].folded).toEqual(["XRPL", "Polygon"]);
-    expect(whyHere(b, whereabouts(2, "far", null))).toMatch(/2 stops, the Far Ports and BSC,.*longest at the Far Ports, where 80%/);
+    expect(whyHere(b, whereabouts(2, "far", null))).toBe("XRPL accounts for 73% of total supply. $12 has no reported chain allocation.");
   });
 });
 

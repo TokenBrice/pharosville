@@ -1,6 +1,6 @@
 # PharosVille GitHub Media
 
-Last updated: 2026-11-09
+Last updated: 2026-12-12
 
 Use this file to keep GitHub, README, and social-preview media consistent.
 
@@ -43,7 +43,7 @@ for scratch captures before promoting anything into docs.
 ## Provenance Rules
 
 The key art is a real-GPU runtime capture of the classical harbour
-(`agents/2026-10-15-classical-town/p8/key-heart-golden.jpg`: `shot.mjs` on the
+(the original October 2026 capture used `shot.mjs` on the
 heart view, `?t=18.5&season=summer&dews=CALM`, with the DOM overlay hidden so
 only the canvas shows). The OG card is an offline crop and encode of it
 (ImageMagick, pngquant). The posters, day and night, are rendered from the
@@ -52,11 +52,14 @@ arrival registers the poster onto the live first frame through the same
 preset) and encoder settings:
 
 ```bash
-node scripts/harbour/render-posters.mjs --base http://localhost:5204
+node scripts/harbour/render-posters.mjs --base http://localhost:5173
 ```
 
-Re-run it after the hero assets change, look at both masters, and re-budget the
-files in `scripts/perf/budgets.json`. Never bake numerical readings, token names
+Regenerate both sizes after a change to the island, lighting or camera.
+Use `--snapshot` with a local recording to keep the fleet and moon consistent
+between the two views. Check both masters at full size against the live heart
+view, including the unlit quay before the night arrival. Check all eight
+encodes against `scripts/perf/budgets.json` and regenerate the OG card. Never bake numerical readings, token names
 or chain names into promotional art, and keep the alt text saying
 "Illustration, not live readings".
 

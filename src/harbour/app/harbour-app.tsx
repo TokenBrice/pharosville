@@ -116,6 +116,7 @@ export function HarbourApp() {
       let warnedIncompleteRevision: number | undefined;
       const simulation = engine.ctx.services.get("simulation-status");
       let revealed = false;
+      let markedCompleteFleet = false;
       const reveal = (next: Exclude<Stage, "loading" | "failed" | "recovering">) => {
         if (cancelled || !engine?.canPublish) return;
         setStage(next);
@@ -144,6 +145,11 @@ export function HarbourApp() {
         const complete = model?.hasFleet && readiness?.prepared && readiness.revision > 0
           && rendered.revision === readiness.revision && rendered.boats === readiness.boats;
         if (complete) {
+          // The first non-empty render can be partial. Mark only a matched, prepared revision.
+          if (!markedCompleteFleet && readiness.boats > 0 && !simulation?.unavailable) {
+            performance.mark("pv:first-complete-fleet");
+            markedCompleteFleet = true;
+          }
           reveal(readiness.boats === 0 ? "empty" : "live");
           return;
         }

@@ -4,6 +4,7 @@
  * callbacks run inside the engine frame (a WorldSystem registered last), after the camera rig and
  * the sim have advanced and before the composer renders, so DOM tags never lag the hulls.
  */
+import { bySupply } from "../model/supply";
 import * as THREE from "three";
 import { CHAIN_META, resolveChainId } from "@shared/lib/chains";
 import { formatSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectLink } from "@shared/lib/selection-link";
@@ -13,6 +14,7 @@ import type { Engine } from "../engine/engine";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { isCoreBoat, isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import { PANEL_LANDMARKS, whereabouts, type Whereabouts } from "./facts";
+import { terrainOccludes } from "./pick-visibility";
 import { UIPicking } from "./picking";
 import { civicTop, inPoly, plotFor, seaZones } from "./places";
 import { idleBreath, modelWatch, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
@@ -209,6 +211,7 @@ export class HarbourUIStore {
       if (!sim) return null;
       const b = this.boat(id);
       if (b && isTokenizedFund(b)) return this.backingFor(b, sim.pose);
+      if (this.state.model?.truth.stablecoins.state === "stale") return null;
       return sim.itineraryOf?.(id) ?? null;
     });
     this.cleanups.push(() => this.route.dispose());
@@ -248,6 +251,7 @@ export class HarbourUIStore {
   }
 
   private frame(frame: FrameState): void {
+    if (this.printing) return; // Never project labels or steer selections from the print rig.
     this.picking.beginFrame();
     const model = this.readModel();
     if (model !== this.state.model) this.set({ model });
@@ -468,7 +472,7 @@ export class HarbourUIStore {
     this.picking.setSelected(hit);
     if (hit?.kind !== "boat" || hit.id !== this.backingCache?.id) this.backingCache = null;
     this.route.show(hit?.kind === "boat" ? hit.id : null);
-    this.set({ selected: hit, searchOpen: false, shipChoices: [], linkNotice: null, ...(hit && opts.fly !== false ? { ledgerOpen: false } : {}) });
+    this.set({ selected: hit, searchOpen: false, guideStop: null, shipChoices: [], linkNotice: null, ...(hit && opts.fly !== false ? { ledgerOpen: false } : {}) });
     this.selectionEpoch = hit && opts.fly !== false ? this.ctx.rig.inputEpoch : null;
     if (hit && opts.fly !== false) this.flyTo(hit);
   }
@@ -757,6 +761,9 @@ export class HarbourUIStore {
     if (!stops.length) { this.set({ announce: this.watchEmpty() }); return; }
     if (this.state.selected) this.select(null, { history: "none" });
     this.setFollow(null);
+    // A held key or a coasting pan would otherwise cancel the first stop on the next frame.
+    this.keyDirs.clear();
+    this.keyVel.x = this.keyVel.y = 0;
     this.set({ ledgerOpen: false, searchOpen: false, guideStop: null });
     const rig = this.ctx.rig;
     this.watchRun = { stops, i: -1, dwell: 0, epoch: rig.inputEpoch, spring: { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0 } };
@@ -871,37 +878,69 @@ export class HarbourUIStore {
 
   // ------------------------------------------------------------------ postcard (P)
 
+  private printing = false;
   private readonly postcardFns = new Set<() => void>();
   onPostcard(fn: () => void): () => void { this.postcardFns.add(fn); return () => this.postcardFns.delete(fn); }
   requestPostcard(): void { for (const fn of this.postcardFns) fn(); }
 
   /** Copy pixels and provenance inside the same successful composer render, at display resolution. */
-  async captureFrame(): Promise<PostcardFrame> {
+  async captureFrame(low = false, cancel?: AbortSignal): Promise<PostcardFrame> {
     this.setHover(null);
     this.set({ capturing: true });
     try {
-      // let the hover lift fade from the hulls (~250 ms) before the shutter
-      await new Promise((r) => setTimeout(r, 320));
+      // let the hover lift fade from the hulls (~250 ms) before the first shutter
+      if (!low) await new Promise((r) => setTimeout(r, 320));
+      const signal = this.ctx.signal;
+      signal?.throwIfAborted(); cancel?.throwIfAborted();
       return await new Promise<PostcardFrame>((resolve, reject) => {
-        const signal = this.ctx.signal;
-        if (signal?.aborted) { reject(new DOMException("Capture cancelled", "AbortError")); return; }
-        const finish = () => { unsubscribe(); clearTimeout(timeout); signal?.removeEventListener("abort", abort); };
+        const src = this.ctx.renderer.domElement;
+        const aspect = 1.6;
+        let cover: HTMLCanvasElement | undefined, restore: (() => void) | undefined;
+        const finish = () => {
+          unsubscribe(); clearTimeout(timeout);
+          signal?.removeEventListener("abort", abort); cancel?.removeEventListener("abort", abort);
+          restore?.(); this.printing = false;
+          // The engine has already queued the next live render before this callback.
+          if (cover) requestAnimationFrame(() => cover?.remove());
+        };
         const abort = () => { finish(); reject(new DOMException("Capture cancelled", "AbortError")); };
         const timeout = setTimeout(() => { finish(); reject(new Error("No completed postcard frame")); }, 5000);
         const unsubscribe = this.engine.onRendered((rendered) => {
-          finish();
           try {
+            if (low && !cover) {
+              // Hold the last live image over the WebGL canvas for the single alternate render.
+              cover = document.createElement("canvas");
+              cover.width = src.width; cover.height = src.height;
+              cover.getContext("2d")!.drawImage(src, 0, 0);
+              cover.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+              cover.setAttribute("aria-hidden", "true");
+              src.after(cover);
+              restore = this.engine.printFrom({ target: [-163, 33, -108], distance: 127, pitchDeg: 1.7, yawDeg: 40, fovDeg: 56 }, aspect);
+              this.printing = true;
+              return;
+            }
+            if (low && terrainOccludes(this.ctx.services.get("ground") ?? null, this.ctx.camera.position, ...this.ctx.rig.target.toArray())) {
+              throw new Error("Low view obstructed");
+            }
             const receipt = postcardReceipt(this.readModel(), this.ctx.timeOfDay.clockHour, Date.now(),
               renderedPresentation(rendered, this.ctx.services.get("readiness"), this.ctx.services.get("simulation-status")?.unavailable === true),
               this.state.selected, this.state.chartMode);
-            const src = this.ctx.renderer.domElement;
             const frame = document.createElement("canvas");
-            frame.width = src.width; frame.height = src.height;
-            frame.getContext("2d")!.drawImage(src, 0, 0);
+            if (low) {
+              // The lens is always 16:10. Resolve back to that ratio without enlarging either axis.
+              frame.width = Math.min(src.width, Math.round(src.height * aspect));
+              frame.height = Math.round(frame.width / aspect);
+              frame.getContext("2d")!.drawImage(src, 0, 0, frame.width, frame.height);
+            } else {
+              frame.width = src.width; frame.height = src.height;
+              frame.getContext("2d")!.drawImage(src, 0, 0);
+            }
             resolve({ frame, receipt });
           } catch (error) { reject(error); }
+          finish();
         });
         signal?.addEventListener("abort", abort, { once: true });
+        cancel?.addEventListener("abort", abort, { once: true });
       });
     } finally { this.set({ capturing: false }); }
   }
@@ -975,7 +1014,7 @@ export class HarbourUIStore {
       if (v.z >= 1 || Math.abs(v.x) > 0.95 || Math.abs(v.y) > 0.95) continue;
       const id = sim.pose.ids[i];
       if (this.picking.hidden(id)) continue;
-      out.push({ id, s: this.boat(id)?.supply ?? 0 });
+      out.push({ id, s: this.boat(id)?.supply ?? -1 });
     }
     return out.sort((a, b) => b.s - a.s).map((o) => o.id);
   }
@@ -1037,14 +1076,20 @@ export class HarbourUIStore {
     return this.state.model?.boats.find((b) => b.id === id) ?? null;
   }
 
-  whereaboutsOf(id: string): Whereabouts {
+  whereaboutsOf(id: string, includeCircuit = false): Whereabouts {
     const sim = getSim(this.ctx);
     if (!sim) return { kind: "unknown", place: null };
     const i = sim.pose.ids.indexOf(id);
     if (i < 0) return { kind: "unknown", place: null };
+    if (sim.routeUnavailable?.has(id)) return { kind: "route-unavailable", place: null };
     const slot = sim.layout.slots[sim.pose.slot[i]] ?? null;
     const place = slot ? sim.layout.pierChains.get(slot.where) ?? null : null;
-    return whereabouts(sim.pose.phase[i], slot?.kind ?? null, place, sim.pose.outing?.[i] === 1);
+    const w = whereabouts(sim.pose.phase[i], slot?.where === "far" ? "far" : slot?.kind ?? null, place, sim.pose.outing?.[i] === 1);
+    if (includeCircuit) {
+      w.staleRoute = sim.frozen || this.state.model?.truth.stablecoins.state === "stale";
+      w.order = w.staleRoute ? null : sim.circuitOrderOf?.(id) ?? null;
+    }
+    return w;
   }
 
   underWay(): number | null { return getSim(this.ctx)?.stats.underWay ?? null; }
@@ -1059,7 +1104,7 @@ export class HarbourUIStore {
       const b = this.boat(sim.pose.ids[i]);
       if (b) out.push(b);
     }
-    return out.sort((a, b) => b.supply - a.supply);
+    return out.sort((a, b) => bySupply(a, b));
   }
 
   dispose(): void {

@@ -160,6 +160,9 @@ void main() {
   float winside = step(0.0, min(wedge.x, wedge.y));
   vec4 wakeS = texture2D(uWake, clamp(wuv, 0.0, 1.0)) * winside;
   float trail = wakeS.r;
+  // At chart scale let old foam, glints and disturbed water recede together.
+  float wakeFar = smoothstep(310.0, 500.0, uCameraPos.y);
+  float trailGain = 1.0 - 0.42 * wakeFar;
   float jacFoam = 0.0;
   float ribChurn = 0.0;
   float kelH = 0.0;
@@ -348,7 +351,8 @@ void main() {
     kelSlope = clamp(-vec2(rx - live.r, rz - live.r) * 1.45, vec2(-0.55), vec2(0.55)) * (1.0 - smoothstep(1.2, 3.0, fp));
   }
   #endif
-  dn += (nC.rg - 0.5) * 0.35 * clamp(trail + live.r, 0.0, 1.0) + kelSlope;
+  kelSlope *= 1.0 - 0.24 * wakeFar;
+  dn += (nC.rg - 0.5) * 0.35 * clamp(trail * trailGain + live.r, 0.0, 1.0) + kelSlope;
 
   float rainK = uPrecip.x * (1.0 - smoothstep(260.0, 680.0, camD)) * step(0.0, coast);
   float snowSpeck = 0.0;
@@ -467,7 +471,7 @@ void main() {
   float quayOcc = (1.0 - smoothstep(0.0, 2.8, max(coast, 0.0))) * step(-0.5, coast) * (0.20 + 0.16 * zm.b);
   float pierOcc = (1.0 - smoothstep(0.0, 1.6, sdist)) * 0.22;
   body *= 1.0 - max(quayOcc, pierOcc);
-  float churnTint = clamp(trail * 0.25 + live.r * 0.34 + ribChurn * 0.24 * (0.6 + 0.55 * nB.g), 0.0, 0.38);
+  float churnTint = clamp(trail * trailGain * 0.25 + live.r * 0.34 + ribChurn * 0.24 * (0.6 + 0.55 * nB.g), 0.0, 0.38);
   body = mix(body, uSunlitShoal * 1.15 * mix(1.0, 0.42, uNight), churnTint);
   body *= (1.0 - hullOcc * 0.46) * (1.0 - 0.12 * slick);
   body = hbSeaGolden(body, sunSh, sunUp);
@@ -607,5 +611,14 @@ void main() {
     vec3 refrBody = mix(capRgb, (capRgb + causAdd) * T + deepScatter * (1.0 - T), shoreFeather);
     body = mix(deepScatter, refrBody, refrMask);
   }
+
+  // The dredged basin stays deep teal against stone. Use the baked distance
+  // to structures (saturates at 16 m), not a uniform band along every beach.
+  // Restrict contact darkening to the built coast, away from mooring buoys.
+  float masonry = (1.0 - smoothstep(1.0, 16.0, sdist)) * (1.0 - smoothstep(16.0, 36.0, coast));
+  float basin = max(masonry, 0.84 * zm.b) * (1.0 - smoothstep(0.02, 0.45, zm.r));
+  float shallowLight = smoothstep(0.025, 0.29, body.g) * (1.0 - uNight) * (1.0 - smoothstep(0.18, 0.55, storm));
+  body *= mix(vec3(1.0), vec3(0.51, 0.49, 0.68), basin * shallowLight);
+  body *= 1.0 - 0.23 * masonry * (1.0 - zm.r);
 
 `;

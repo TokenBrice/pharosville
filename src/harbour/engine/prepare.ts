@@ -178,7 +178,7 @@ export class ProgramPreparation implements PreparationService {
 
   async prepareGroup(root: THREE.Object3D): Promise<void> {
     this.invalidate();
-    // Resize/season supersession retries detached additions against the new current state.
+    // Scene and season changes retry detached additions against the new current state.
     while (!this.disposed) {
       const epoch = this.epoch;
       try {
@@ -250,7 +250,11 @@ export class ProgramPreparation implements PreparationService {
     shadowTarget.depthTexture.compareFunction = THREE.LessEqualCompare;
     const pending: Promise<unknown>[] = [];
     const observedSources = new Set<THREE.Material>();
+    let released = false;
     const batch: PreparedPrograms & { status: PreparedPrograms["status"] } = { sources: observedSources, status: "complete", dispose: () => {
+      // Abort releases immediately, before the rejected submission reaches the catch below.
+      if (released) return;
+      released = true;
       for (const material of materials) material.dispose(); materials.length = 0; shadowTarget.dispose();
     } };
     let timedOut = false;

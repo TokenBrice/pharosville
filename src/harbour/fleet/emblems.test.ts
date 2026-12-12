@@ -3,7 +3,8 @@ import type { PreparationService } from "../engine/types";
 import type { ShaderMaterial } from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssetStore } from "../engine/assets";
-import { EmblemAtlas, EMBLEMS_JSON, type EmblemCoin } from "./emblems";
+import { deferred } from "../engine/deferred";
+import { EmblemAtlas, EMBLEMS_IMG, EMBLEMS_IMG_FALLBACK, EMBLEMS_JSON, type EmblemCoin } from "./emblems";
 import type { WorldUniforms } from "../engine/uniforms";
 import { HouseFlags } from "./house-flags";
 
@@ -31,7 +32,7 @@ function decodedLogo() {
 }
 
 const coin = (id: string): EmblemCoin => ({ id, symbol: "COIN", brandColor: "#548AB3" });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("combined emblem atlas", () => {
   it("does not start fallback logos or paint after lifetime cancellation", async () => {
@@ -198,6 +199,116 @@ describe("monograms as sail lettering", () => {
 });
 
 describe("staged atlas identity", () => {
+  function staging() {
+    return {
+      submit: async <T>(work: (deadline: number) => T) => work(-Infinity),
+      stageTexture: vi.fn(async (_texture: THREE.Texture) => {}),
+      stageTextureRows: vi.fn(async (_texture: THREE.Texture) => {}),
+    };
+  }
+
+  it("publishes roundels through slow AVIF and WebP decodes, then overlays only the winning bitmap", async () => {
+    vi.useFakeTimers();
+    const { drawImage, g } = canvasHarness();
+    const avif = decodedLogo(), webp = decodedLogo(), slow = deferred<typeof avif>(), fallback = deferred<typeof webp>();
+    vi.stubGlobal("createImageBitmap", vi.fn().mockReturnValueOnce(slow.promise).mockReturnValueOnce(fallback.promise));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const atlas = await EmblemAtlas.load(assets() as unknown as AssetStore, 420);
+    const uploads = staging(), preparation = uploads as unknown as PreparationService;
+    const logos = atlas.loadLogos(preparation);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+    const first = await atlas.prepareCoins([coin("logo-1")], preparation);
+    first.commit(); first.dispose();
+    expect(atlas.texture).toBe(uploads.stageTexture.mock.calls[0][0]);
+    expect(g.arc).toHaveBeenCalled(); expect(g.fillText).not.toHaveBeenCalled();
+    await atlas.setHeroes([coin("logo-1")]);
+    expect(atlas.heroSlots.value.x).toBe(-1); // no stale placeholder over the subsequent atlas swap
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([EMBLEMS_IMG, EMBLEMS_IMG_FALLBACK]);
+    expect(createImageBitmap).toHaveBeenCalledTimes(2);
+    const second = await atlas.prepareCoins([coin("logo-2"), coin("letters")], preparation);
+    second.commit(); second.dispose();
+    expect(second.slots.get("letters")).toBe(640);
+    slow.resolve(avif); fallback.resolve(webp); await logos;
+    expect(avif.close).toHaveBeenCalledOnce(); expect(webp.close).toHaveBeenCalledOnce();
+    expect(drawImage.mock.calls.some(([image]) => image === avif)).toBe(false);
+    expect(drawImage.mock.calls.some(([image]) => image === webp)).toBe(true);
+    expect(uploads.stageTextureRows).toHaveBeenCalledOnce();
+    expect(atlas.uniform.value).toBe(uploads.stageTextureRows.mock.calls[0][0]);
+    atlas.dispose();
+  });
+
+  it("discards an overlay uploaded against a previous atlas and recopies all new monogram rows", async () => {
+    const { canvases, drawImage, g } = canvasHarness(), image = decodedLogo();
+    const atlas = await EmblemAtlas.load(assets() as unknown as AssetStore, 420);
+    const uploads = staging(), preparation = uploads as unknown as PreparationService;
+    const started = deferred(), finish = deferred(), disposed = vi.fn();
+    uploads.stageTextureRows.mockImplementationOnce(async (texture) => {
+      texture.addEventListener("dispose", disposed);
+      started.resolve(); await finish.promise;
+    });
+    const logos = atlas.loadLogos(preparation);
+    await started.promise;
+    const coins = [coin("logo-0"), ...Array.from({ length: 70 }, (_, i) => coin(`letter-${i}`))];
+    const first = await atlas.prepareCoins(coins, preparation);
+    first.commit(); first.dispose();
+    const live = atlas.texture.image;
+    expect(atlas.grid.y).toBe(23);
+    expect(g.fillText).toHaveBeenCalledTimes(70);
+    finish.resolve(); await logos;
+    expect(disposed).toHaveBeenCalledOnce();
+    expect(uploads.stageTextureRows).toHaveBeenCalledTimes(2);
+    expect(atlas.texture).toBe(uploads.stageTextureRows.mock.calls[1][0]);
+    expect(atlas.grid.y).toBe(23);
+    for (let y = 20 * 96; y < 23 * 96; y += 96) expect(drawImage).toHaveBeenCalledWith(live, 0, y, 3072, 96, 0, y, 3072, 96);
+    expect(atlas.slotFor(coin("letter-69"))).toBe(709);
+    expect(image.close).toHaveBeenCalledOnce();
+    expect(canvases.filter((c) => c.width)).toEqual([atlas.texture.image]);
+    atlas.dispose();
+  });
+
+  it("waits for the current coin commit before lettering failed logos, skipping cancelled revisions", async () => {
+    vi.useFakeTimers();
+    const { g, canvases } = canvasHarness();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
+    const atlas = await EmblemAtlas.load(assets() as unknown as AssetStore, 420);
+    const controller = new AbortController();
+    const stale = await atlas.prepareCoins([coin("logo-0"), coin("cancelled")], undefined, controller.signal);
+    const logos = atlas.loadLogos();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    controller.abort();
+    const superseded = await atlas.prepareCoins([coin("logo-1")]);
+    const current = await atlas.prepareCoins([{ ...coin("logo-2"), symbol: "LIVE" }, coin("current")]);
+    expect(() => stale.commit()).toThrow(/abort/i);
+    expect(() => superseded.commit()).toThrow(/abort/i);
+    stale.dispose(); superseded.dispose();
+    expect(current.slots.get("current")).toBe(640);
+    current.commit(); current.dispose(); await logos;
+    expect(g.fillText.mock.calls.map(([text]) => text)).toEqual(["COIN", "COIN", "LIVE"]);
+    expect(canvases.filter((c) => c.width)).toEqual([atlas.texture.image]);
+    atlas.dispose();
+  });
+
+  it("releases an uncommitted delta and delayed overlay on atlas disposal", async () => {
+    vi.useFakeTimers();
+    const { canvases } = canvasHarness(), image = decodedLogo();
+    const atlas = await EmblemAtlas.load(assets() as unknown as AssetStore, 420);
+    const uploads = staging(), preparation = uploads as unknown as PreparationService;
+    const pending = await atlas.prepareCoins([coin("logo-0")], preparation);
+    const logos = atlas.loadLogos(preparation);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+    atlas.dispose();
+    await logos;
+    expect(() => pending.commit()).toThrow(/abort/i);
+    pending.dispose();
+    expect(image.close).toHaveBeenCalledOnce();
+    expect(uploads.stageTextureRows).not.toHaveBeenCalled();
+    expect(canvases.every((c) => c.width === 0)).toBe(true);
+  });
+
   it("keeps the visible texture/grid unchanged until the complete painted upload can commit", async () => {
     canvasHarness();
     const atlas = await EmblemAtlas.load(assets() as unknown as AssetStore, 420);

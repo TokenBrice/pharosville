@@ -120,6 +120,7 @@ describe("owned program preparation", () => {
 
   it("reports live material disposal as an abort even without an epoch change", async () => {
     const h = harness(true);
+    const releaseTarget = vi.spyOn(THREE.WebGLRenderTarget.prototype, "dispose");
     const material = new THREE.MeshBasicMaterial(), mesh = new THREE.Mesh(new THREE.BoxGeometry(), material);
     h.scene.add(mesh);
     const pending = h.preparation.prepareGroup(mesh);
@@ -130,6 +131,7 @@ describe("owned program preparation", () => {
     await cancelled;
     expect(mesh.material).toBe(material);
     expect(h.target()).toBe(h.previous);
+    expect(releaseTarget).toHaveBeenCalledOnce();
     h.preparation.dispose(); mesh.geometry.dispose();
   });
 

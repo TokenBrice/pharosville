@@ -1,16 +1,21 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Guide, guideStopFor } from "./Guide";
-import { WatchControls } from "./WatchControls";
+import { HarbourUI } from "./App";
+import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";
 import { panelFixture } from "./__fixtures__/store";
 import { TRUTH_NOW } from "../__fixtures__/projection";
 
 let f: ReturnType<typeof panelFixture>;
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW); f = panelFixture(); });
-afterEach(() => { cleanup(); f.dispose(); vi.useRealTimers(); vi.restoreAllMocks(); });
-const mount = () => render(<StoreContext.Provider value={f.store}><Guide /><WatchControls /></StoreContext.Provider>);
+afterEach(() => { cleanup(); f.ctx.services.get("sound")?.dispose(); f.dispose(); vi.useRealTimers(); vi.restoreAllMocks(); });
+const mount = () => render(<StoreContext.Provider value={f.store}><Guide /></StoreContext.Provider>);
+const mountApp = () => {
+  Object.assign(f.ctx.services.get("feed")!, { subscribe: () => () => {} });
+  return render(<StoreContext.Provider value={f.store}><HarbourUI /></StoreContext.Provider>);
+};
 
 describe("optional five-stop guide", () => {
   it("never starts or flies without a request; replays without storage and restores focus", () => {
@@ -31,6 +36,47 @@ describe("optional five-stop guide", () => {
     fireEvent.click(screen.getByRole("button", { name: "Inspect reading" }));
     expect(fly).toHaveBeenCalledOnce(); expect(f.store.getSnapshot().selected).toEqual({ kind: "landmark", id: "pharos" }); origin.remove();
   });
+  it.each([
+    ["boat", "other", "OTHER"], ["boat", "fund", "FUND"], ["harbour", "Ethereum", "Ethereum"],
+  ] as const)("keeps the selected %s %s through navigation and Inspect", (kind, id, name) => {
+    const base = f.model.boats[0];
+    f.model.boats.push({ ...base, id: "other", symbol: "OTHER" },
+      { ...base, id: "fund", symbol: "FUND", listingClass: "tokenized-fund", state: "reserve" });
+    const hit = { kind, id };
+    f.store.select(hit, { fly: false });
+    render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => {}} /><Guide /></StoreContext.Provider>);
+    const how = screen.getByRole("button", { name: "How to read this" });
+    how.focus(); fireEvent.click(how);
+    expect(document.activeElement?.textContent).toContain(name);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(how);
+    fireEvent.click(how);
+    const guide = within(screen.getByRole("dialog", { name: "How to read the harbour" }));
+    fireEvent.click(guide.getByRole("button", { name: "Next" }));
+    fireEvent.click(guide.getByRole("button", { name: "Back" }));
+    expect(document.activeElement?.textContent).toContain(name);
+    if (id === "fund") expect(guide.getByText(/Excluded from core stablecoin totals/)).toBeTruthy();
+    const fly = vi.spyOn(f.store, "flyTo");
+    fireEvent.click(guide.getByRole("button", { name: "Inspect reading" }));
+    expect(fly).toHaveBeenCalledWith(hit);
+    expect(f.store.getSnapshot()).toMatchObject({ selected: hit, guideStop: null });
+    expect(document.activeElement?.id).toBe("hb-panel-title");
+  });
+
+  it("keeps focus on the new guide after Help closes, then returns to the controls", () => {
+    mountApp(); act(() => f.store.set({ chartMode: true }));
+    const opener = screen.getByRole("button", { name: /Help and controls/ });
+    opener.focus(); fireEvent.click(opener);
+    const launch = screen.getByRole("button", { name: "How to read the harbour" });
+    launch.focus(); fireEvent.click(launch);
+    act(() => vi.advanceTimersByTime(50));
+    expect(document.activeElement).toBe(screen.getByText("The Pharos: market-wide stability"));
+    expect(document.querySelector(".hb-slip")?.getAttribute("data-shown")).toBe("false");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(opener);
+    expect(f.store.getSnapshot().chartMode).toBe(true);
+  });
+
   it("explains unavailable targets and keeps navigation available", () => {
     vi.mocked(f.store.picking.worldPosition).mockReturnValue(null);
     mount(); act(() => f.store.startGuide(2));
@@ -41,9 +87,41 @@ describe("optional five-stop guide", () => {
   });
 });
 
+it("W gives the watch arrow priority even away from its controls and Escape stops before its pin or Names", () => {
+  const base = { ...f.model.boats[0], supply: 8e6 };
+  f.model.boats = [{ ...base, id: "mover", symbol: "M", supplyPrevDay: base.supply - 2e6 },
+    { ...base, id: "depeg", symbol: "D", activeDepeg: true, pegDeviationBps: 300, supplyPrevDay: base.supply }];
+  f.store.set({ chartMode: true });
+  mountApp();
+  const mark = screen.getByRole("button", { name: /PharosVille —/ });
+  mark.focus();
+  fireEvent.keyDown(mark, { key: "ArrowLeft" });
+  act(() => f.frame());
+  fireEvent.keyDown(mark, { key: "w" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Previous" }));
+  const pan = vi.spyOn(f.store, "keyPan");
+  mark.focus();
+  fireEvent.keyDown(mark, { key: "ArrowRight" });
+  act(() => f.frame());
+  expect(f.store.getSnapshot().watch?.symbol).toBe("D");
+  const input = document.createElement("input");
+  document.body.append(input); input.focus();
+  for (const key of ["ArrowRight", "ArrowLeft", "w", "Home"]) fireEvent.keyDown(input, { key });
+  input.remove();
+  expect(f.store.getSnapshot().watch?.symbol).toBe("D");
+  fireEvent.keyDown(window, { key: "ArrowLeft" });
+  expect(f.store.getSnapshot().watch?.symbol).toBe("M");
+  expect(pan).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(f.store.getSnapshot()).toMatchObject({ watch: null, hover: null, chartMode: true });
+  expect(document.activeElement).toBe(mark);
+  fireEvent.keyDown(mark, { key: "ArrowLeft" });
+  expect(pan).toHaveBeenCalledWith("left", true);
+});
+
 it("Watch buttons and keys invoke the same store controls", () => {
   const previous = vi.spyOn(f.store, "watchPrevious").mockImplementation(() => {}), next = vi.spyOn(f.store, "watchNext").mockImplementation(() => {}), inspect = vi.spyOn(f.store, "inspectWatch").mockImplementation(() => {});
-  mount(); act(() => f.store.set({ watch: { symbol: "X", line: "current reason" } }));
+  mountApp(); act(() => f.store.set({ watch: { symbol: "X", line: "current reason" } }));
   fireEvent.click(screen.getByRole("button", { name: "Previous" })); fireEvent.keyDown(screen.getByRole("region", { name: "Harbourmaster’s watch" }), { key: "ArrowLeft" });
   fireEvent.click(screen.getByRole("button", { name: "Next" })); fireEvent.keyDown(screen.getByRole("region", { name: "Harbourmaster’s watch" }), { key: "ArrowRight" });
   fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
@@ -62,7 +140,7 @@ it("links matching panels to the relevant guide stop", () => {
 
 it("returns keyboard focus to the Watch launcher after Stop", () => {
   const origin = document.createElement("button"); document.body.append(origin); origin.focus();
-  mount(); act(() => f.store.set({ watch: { symbol: "X", line: "current reason" } }));
+  mountApp(); act(() => f.store.set({ watch: { symbol: "X", line: "current reason" } }));
   const stop = screen.getByRole("button", { name: "Stop watch" }); act(() => stop.focus()); fireEvent.click(stop);
   expect(document.activeElement).toBe(origin); origin.remove();
 });
@@ -94,7 +172,7 @@ it("discloses every degraded PSI input at the Pharos stop with the shared wordin
 
 it("Home ends the watch from its own controls (D14)", () => {
   const home = vi.spyOn(f.store, "goHome");
-  mount(); act(() => f.store.set({ watch: { symbol: "X", line: "current reason" } }));
+  mountApp(); act(() => f.store.set({ watch: { symbol: "X", line: "current reason" } }));
   const next = screen.getByRole("button", { name: "Next" }); act(() => next.focus());
   fireEvent.keyDown(next, { key: "Home" });
   expect(home).toHaveBeenCalledOnce();

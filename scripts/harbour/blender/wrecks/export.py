@@ -110,7 +110,12 @@ for pid, fn in wk_props.PROPS:
     if ONLY and pid not in ONLY:
         continue
     reset_scene(); wk_lib.ensure_materials()
-    root, info = fn()
+    if pid == 'cove_lifeboat_station' and '--cape-z' in ARGV:
+        if COMPRESS:
+            raise ValueError('Only the raw island bake can use the cape elevation')
+        root, info = fn(cape_z=float(ARGV[ARGV.index('--cape-z') + 1]))
+    else:
+        root, info = fn()
     fname = f'wreck_{pid}.glb'
     _, tris = export(root, fname)
     entries.append(dict(id='wreck_' + pid, file=fname, kind='cove', size_class=root['class'], tris=tris, budget=PROP_BUDGET,

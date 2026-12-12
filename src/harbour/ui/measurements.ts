@@ -84,6 +84,8 @@ export function tagPlacement(x: number, y: number, w: number, h: number, viewpor
   return { left, top, below };
 }
 
+const SURFACES = ".hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-guide, .hb-watch, .hb-slip, .hb-sound-menu, .hb-back-controls, .hb-mark, dialog[open]";
+
 /** Layout reads are batched on changes, never repeated in the engine's frame loop. */
 export function useOverlayRects(root: RefObject<HTMLElement | null>) {
   const rects = useRef<LabelBox[]>([]);
@@ -93,13 +95,22 @@ export function useOverlayRects(root: RefObject<HTMLElement | null>) {
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const surfaces = [...host.querySelectorAll<HTMLElement>(".hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-sound-menu, .hb-back-controls, .hb-mark")]
+      const surfaces = [...host.querySelectorAll<HTMLElement>(SURFACES)]
         .filter((el) => el.dataset.shown !== "false" && !el.hidden);
       const boxes = surfaces.map((el) => ({ el, r: el.getBoundingClientRect() }));
       const controls = [...host.querySelectorAll<HTMLElement>(".hb-mark button")].map((el) => ({ el, r: el.getBoundingClientRect() }));
       rects.current = boxes.filter(({ r }) => r.width && r.height)
         .map(({ r }) => ({ x: r.left, y: r.top, w: r.width, h: r.height, visible: true }));
-      const order = (el: HTMLElement) => el.matches(".hb-help") ? 4 : el.matches(".hb-search") ? 3 : el.matches(".hb-panel") ? 2 : el.matches(".hb-ledger") ? 1 : 0;
+      const guide = boxes.find(({ el }) => el.matches(".hb-guide")), mark = boxes.find(({ el }) => el.matches(".hb-mark"));
+      if (guide && mark) {
+        const top = `${Math.ceil(mark.r.bottom) + 12}px`;
+        // A wrapped strip can move the guide without resizing it. Refresh its label exclusion then too.
+        if (guide.el.style.getPropertyValue("--top") !== top) {
+          guide.el.style.setProperty("--top", top);
+          schedule();
+        }
+      }
+      const order = (el: HTMLElement) => el.matches(".hb-help") ? 5 : el.matches(".hb-guide") ? 4 : el.matches(".hb-search") ? 3 : el.matches(".hb-panel") ? 2 : el.matches(".hb-ledger") ? 1 : 0;
       for (const { el, r } of boxes) {
         if (!order(el)) continue;
         el.inert = boxes.some(({ el: higher, r: b }) => order(higher) > order(el) && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top);
@@ -114,7 +125,7 @@ export function useOverlayRects(root: RefObject<HTMLElement | null>) {
     const observe = () => {
       resize?.disconnect();
       resize?.observe(host);
-      host.querySelectorAll<HTMLElement>(".hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-mark, .hb-sound-menu").forEach((el) => resize?.observe(el));
+      host.querySelectorAll<HTMLElement>(SURFACES).forEach((el) => resize?.observe(el));
       schedule();
     };
     const mutation = new MutationObserver(observe);

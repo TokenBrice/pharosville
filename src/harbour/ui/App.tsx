@@ -60,8 +60,12 @@ export function HarbourUI() {
       const target = el?.isConnected && !el.closest("[inert]") ? el : document.querySelector<HTMLElement>(".hb-mark-btn");
       target?.focus({ preventScroll: true });
     };
-    if ((el ?? document.querySelector<HTMLElement>(".hb-mark-btn"))?.closest("[inert]")) requestAnimationFrame(() => requestAnimationFrame(focus));
-    else focus();
+    if ((el ?? document.querySelector<HTMLElement>(".hb-mark-btn"))?.closest("[inert]")) {
+      // A newly opened sheet or Watch may have taken focus while its predecessor faded out.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (document.activeElement === document.body || document.activeElement?.closest(layer)) focus();
+      }));
+    } else focus();
   }, []);
   const closeSearch = useCallback(() => { store.set({ searchOpen: false }); restore(".hb-search"); }, [store, restore]);
   const closePanel = useCallback(() => { store.select(null); restore(".hb-panel"); }, [store, restore]);
@@ -85,13 +89,14 @@ export function HarbourUI() {
   }, [store, remember]);
   const action = useCallback((id: HarbourAction) => {
     if (id === "help") { if (!helpOpen) remember(".hb-help"); setHelpOpen(true); return; }
-    if (id === "search" || id === "ledger" || id === "reading") {
+    const leavingHelp = id === "search" || id === "ledger" || id === "reading" || (id === "watch" && !store.getSnapshot().watch);
+    if (leavingHelp) {
       if (helpOpen) { setHelpOpen(false); restore(".hb-help"); }
       if (id === "ledger" && store.getSnapshot().ledgerOpen) { closeLedger(); return; }
     }
     const active = document.activeElement;
     performAction(store, id);
-    if (helpOpen && id !== "postcard" && active instanceof HTMLElement) requestAnimationFrame(() => { if (active.isConnected) active.focus({ preventScroll: true }); });
+    if (helpOpen && !leavingHelp && id !== "postcard" && active instanceof HTMLElement) requestAnimationFrame(() => { if (active.isConnected) active.focus({ preventScroll: true }); });
   }, [store, helpOpen, remember, restore, closeLedger]);
 
   useEffect(() => {
@@ -107,6 +112,7 @@ export function HarbourUI() {
         else if (s.searchOpen) closeSearch();
         else if (s.selected) closePanel();
         else if (s.ledgerOpen) closeLedger();
+        else if (s.watch) store.stopWatch();
         else if (s.chartMode) store.set({ chartMode: false });
         else if (store.dismissHover()) { /* hover closes before camera automation */ }
         else store.stopAutomation();
@@ -117,7 +123,11 @@ export function HarbourUI() {
       if ((PAN_KEYS[e.key] || e.key === "Home") && ownsNavigation(e.target)) return;
       if (e.key.length === 1 && !shortcuts) return;
       if (PAN_KEYS[e.key]) {
-        e.preventDefault(); store.keyPan(PAN_KEYS[e.key], true); return;
+        e.preventDefault();
+        if (!s.watch) store.keyPan(PAN_KEYS[e.key], true);
+        else if (e.key === "ArrowLeft") store.watchPrevious();
+        else if (e.key === "ArrowRight") store.watchNext();
+        return;
       }
       const entry = Object.entries(ACTIONS).find(([, a]) => (a.keys as readonly string[]).includes(e.key.length === 1 ? e.key.toLowerCase() : e.key));
       if (entry && !e.repeat) { e.preventDefault(); action(entry[0] as HarbourAction); }
@@ -151,7 +161,7 @@ export function HarbourUI() {
       {!!shipChoices?.length && <ShipChooser choices={shipChoices} />}
       <Guide />
       <WatchControls />
-      <Slip />
+      <Slip helpOpen={helpOpen} />
       <div className="hb-sr" aria-live="polite">{chartMode ? "Chart mode on: names shown." : ""}{searchOpen ? "Search open." : ""}{announce}</div>
     </div></ActionContext.Provider>
   );

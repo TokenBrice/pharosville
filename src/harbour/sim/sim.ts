@@ -299,10 +299,12 @@ export class HarbourSim {
   /** Last frame's phase per hull (255 = not yet posed): arrivals are counted from it. */
   private prevPhase = new Uint8Array(0);
   private cellNext = new Int32Array(0);
+  private movingIndices = new Int32Array(0);
   private pendingPose = new Float32Array(0);
   private pendingBoat = new Uint8Array(0);
   /** Hot-path doubles live in fields, not arguments: a double passed to a non-inlined call is boxed. */
   private t = 0;
+  private cycleTime = 0;
   private blend = 1;
   private legT = 0;
   /** Seconds since she arrived at the slot she lies at / until she casts off from it (1e9: long ago / not soon). */
@@ -333,37 +335,65 @@ export class HarbourSim {
   /** The layout-only outing and scenic answers (gate loops, metres), warmed off the main thread likewise (outings.outingSeed). */
   seedOutings(seed: OutingSeed): void { seedOutings(this.layout, seed); this.poseVersion++; }
 
-  /**
-   * Read-only: a circuit hull's day of rounds under the plan (the route chart line, fleet/route-line.ts),
-   * starting with the leg she is on (or the next one, alongside). Each leg is its main path's samples
-   * (x, z interleaved); ports are the dock slots in calling order. Null for static, wrecked or unknown
-   * hulls. Missing legs are requested from the worker; an unchanged plan/segment reuses its views.
-   */
+  /** Use the posed leg, including early departures, late arrivals and spare time at either dock. */
+  private circuitLeg(id: string) {
+    const i = this.indexOf(id), r = this.rt[i];
+    if (!this.posed || !r || r.plan.kind !== "circuit" || (r.mode !== MODE_PLAN && !r.reducedPlan) ||
+      r.shoals || r.wrecked || r.reserve || this.frozen || this.routeUnavailable.has(id) || (this.pendingBoat[i] && !r.reducedPlan)) return null;
+    const { plan, cursor } = r, phase = this.pose.phase[i], slot = this.pose.slot[i];
+    const sailing = phase >= PH_CASTING_OFF && phase <= PH_APPROACHING;
+    let seg = r.legSeg;
+    if (!sailing) {
+      if (phase !== PH_DOCKED && phase !== PH_MOORED) return null;
+      const step = plan.segKind[cursor] === SEG_DOCK ? 1 : plan.segSlot[cursor] === slot ? 2 : 0;
+      seg = (cursor + step) % plan.segKind.length;
+    }
+    if (seg < 0 || slot !== (sailing ? plan.segSlot[seg] : plan.segFrom[seg])) return null;
+    const request: PathRequest = [plan.segFrom[seg], plan.segSlot[seg], r.cls, plan.segLoop[seg], r.loa, r.beam];
+    const key = pathKey(...request);
+    return this.badOuting.has(key) ? null : { plan, seg, request, key };
+  }
+
+  /** One round in sailing order, starting at the departure port. Independent of geometry loading. */
+  circuitOrderOf(id: string): Array<string | null> | null {
+    const leg = this.circuitLeg(id);
+    if (!leg) return null;
+    const { plan, seg } = leg;
+    const order: Array<string | null> = [];
+    for (let k = 0; k < plan.dwell.size; k++) {
+      const where = this.layout.slots[plan.segFrom[(seg + 2 * k) % plan.segKind.length]].where;
+      const chain = this.layout.pierChains.get(where);
+      if (!chain && where !== "far") return null;
+      order.push(chain ?? null);
+    }
+    return order;
+  }
+
+  /** Chart the active leg first, then later legs in sailing order as worker paths arrive. */
   itineraryOf(id: string): { legs: Array<{ pts: Float32Array; current: boolean }>; ports: Array<[number, number]> } | null {
     if (this.itineraryId !== id) { this.itineraryId = id; this.itineraryCache.clear(); this.itineraryRequests.clear(); }
-    const i = this.index.get(id);
-    const r = i === undefined ? undefined : this.rt[i];
-    const plan = r?.plan;
-    if (!r || !plan || plan.kind !== "circuit" || (r.mode !== MODE_PLAN && !r.reducedPlan) || r.shoals || r.wrecked || r.reserve || this.frozen || this.routeUnavailable.has(id)) return null;
-    const nSeg = plan.segStart.length, c = findSegment(plan, boatLocalTime(plan, this.t));
+    const leg = this.circuitLeg(id);
+    if (!leg) return null;
+    const { plan, seg, request, key } = leg;
     const cached = this.itineraryCache.get(id);
-    if (cached?.segment === c) return cached.value;
+    if (cached?.segment === seg) return cached.value;
     const legs: Array<{ pts: Float32Array; current: boolean }> = [];
     const ports: Array<[number, number]> = [];
-    let missing = false;
-    for (let k = 0; k < nSeg; k++) {
-      const seg = (c + k) % nSeg;
-      const slot = this.layout.slots[plan.segSlot[seg]];
-      if (plan.segKind[seg] === SEG_DOCK) { if (slot) ports.push([slot.x, slot.z]); continue; }
-      const request: PathRequest = [plan.segFrom[seg], plan.segSlot[seg], r.cls, plan.segLoop[seg], r.loa, r.beam];
-      const key = pathKey(...request), path = this.pathCache.get(key);
-      if (!path) { this.itineraryRequests.set(key, request); missing = true; continue; }
-      if (this.badOuting.has(key)) return null;
+    for (let k = 0; k < plan.dwell.size; k++) {
+      const s = (seg + 2 * k) % plan.segKind.length;
+      const from = this.layout.slots[plan.segFrom[s]];
+      ports.push([from.x, from.z]);
+      const next: PathRequest = k === 0 ? request : [plan.segFrom[s], plan.segSlot[s], plan.cls, plan.segLoop[s], plan.loa, plan.beam];
+      const pathId = k === 0 ? key : pathKey(...next);
+      if (this.badOuting.has(pathId)) continue;
+      const path = this.pathCache.get(pathId);
+      if (!path) { this.itineraryRequests.set(pathId, next); continue; }
       legs.push({ pts: path.pts.subarray(0, path.n * 2), current: k === 0 });
     }
-    if (missing) return null;
+    // Never promote a later leg while the actual departure is pending.
+    if (!legs[0]?.current) return null;
     const value = { legs, ports };
-    this.itineraryCache.set(id, { segment: c, value });
+    this.itineraryCache.set(id, { segment: seg, value });
     return value;
   }
 
@@ -414,7 +444,8 @@ export class HarbourSim {
     for (const [k, p, bad] of entries) {
       if (this.pathCache.has(k)) continue;
       if (bad) this.badOuting.add(k);
-      this.missingPaths.delete(k); this.itineraryRequests.delete(k);
+      this.missingPaths.delete(k);
+      if (this.itineraryRequests.delete(k)) this.itineraryCache.clear();
       if (this.pathCache.size >= 1500) {
         for (const key of this.pathCache.keys()) if (!this.pathPins.has(key)) { this.pathCache.delete(key); this.badOuting.delete(key); break; }
       }
@@ -685,6 +716,7 @@ export class HarbourSim {
     if (this.laneW.length !== n) {
       this.pendingPose = new Float32Array(n * 5); this.pendingBoat = new Uint8Array(n);
       this.laneW = new Float32Array(n); this.sepW = new Float32Array(n); this.sepX = new Float32Array(n); this.sepZ = new Float32Array(n); this.cellNext = new Int32Array(n);
+      this.movingIndices = new Int32Array(n);
       this.pushX = new Float32Array(n); this.pushZ = new Float32Array(n);
       this.laneX = new Float32Array(n); this.laneZ = new Float32Array(n); this.legV = new Float32Array(n); this.pushF = new Float32Array(n);
       this.carryX = new Float32Array(n); this.carryZ = new Float32Array(n); this.settled = new Float32Array(n);
@@ -744,7 +776,7 @@ export class HarbourSim {
     }
     const freeR = L.reserve.filter((s) => !usedR.has(s));
     const pendingR = this.rt
-      .map((r, i) => [r, this.model.boats[i]?.supply ?? 0] as const)
+      .map((r, i) => [r, this.model.boats[i]?.supply ?? -1] as const)
       .filter(([r]) => r.reserve && !res.has(r.id))
       .sort((a, b) => b[1] - a[1] || (a[0].id < b[0].id ? -1 : 1));
     for (const [r] of pendingR) {
@@ -992,7 +1024,7 @@ export class HarbourSim {
   private resyncFrom(i: number, t: number, at: { x: number; z: number; px?: number; pz?: number; h: number; speed?: number; slot: number; moving: boolean }): void {
     const r = this.rt[i];
     r.mode = MODE_PLAN; r.voyage = null;
-    this.t = t;
+    this.setPoseTime(t);
     this.evalBoat(i);
     const p = this.pose;
     // (a raft index from the old plan can name a different raft now: same slot means same place)
@@ -1222,6 +1254,11 @@ export class HarbourSim {
     }
   }
 
+  private setPoseTime(t: number): void {
+    this.t = t;
+    this.cycleTime = ((t % CYCLE_S) + CYCLE_S) % CYCLE_S;
+  }
+
   private evalBoat(i: number): void {
     const t = this.t;
     const r = this.rt[i];
@@ -1284,8 +1321,7 @@ export class HarbourSim {
     const plan = r.plan;
     if (plan.kind === "static" && !plan.outing) { this.blend = 1; this.restPose(i, r, L.slots[plan.staticSlot], PH_DOCKED); return; }
     if (plan.kind === "none") { p.speed[i] = 0; p.phase[i] = PH_ANCHORED; p.slot[i] = -1; p.lines[i] = 0; return; }
-    const g = ((t % CYCLE_S) + CYCLE_S) % CYCLE_S;
-    const u = (g + plan.offset) % CYCLE_S; // boatLocalTime, inlined
+    const u = (this.cycleTime + plan.offset) % CYCLE_S; // boatLocalTime, inlined
     let c = r.cursor;
     if (!(plan.segStart[c] <= u && u < plan.segEnd[c])) {
       const nx = (c + 1) % plan.segStart.length;
@@ -1390,6 +1426,8 @@ export class HarbourSim {
     const head = this.cellHead, next = this.cellNext;
     head.fill(-1);
     p.drift.fill(0);
+    // Keep fleet order for both separation passes. Still and pending hulls remain in the neighbour grid.
+    const movingIndices = this.movingIndices;
     let movers = 0;
     for (let i = 0; i < n; i++) {
       this.hullStations.update(i, p.heading[i], rt[i].loa, n);
@@ -1399,7 +1437,7 @@ export class HarbourSim {
       sx[i] = 0; sz[i] = 0; lx[i] = 0; lz[i] = 0; this.pushX[i] = 0; this.pushZ[i] = 0;
       if (this.pendingBoat[i]) continue;
       if (ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING) {
-        movers++;
+        movingIndices[movers++] = i;
         const lw = this.laneW[i];
         if (lw > 0) {
           const oStation = i * HullStations.stride, stations = this.hullStations.data;
@@ -1424,10 +1462,8 @@ export class HarbourSim {
     if (!movers) return;
     const stations = this.hullStations.data;
     for (let pass = 0; pass < SEP_PASSES; pass++) {
-      for (let i = 0; i < n; i++) {
-        const ph = p.phase[i];
-        if (this.pendingBoat[i] || !(ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING)) continue;
-        const r = rt[i];
+      for (let m = 0; m < movers; m++) {
+        const i = movingIndices[m], r = rt[i];
         // berthing / leaving a berth: slips and fairways are laid out with room; only true overlaps count
         const sw = this.sepW[i];
         const ramp = 1 + (SEP_RAMP - 1) * sw, gap = 0.4 + (SEP_GAP - 0.4) * sw;
@@ -1504,13 +1540,10 @@ export class HarbourSim {
       }
     }
     const cw = Math.min(1, Math.max(0, (this.t - this.carryT0) / PUSH_FADE_S)), carry = cw < 1 ? 1 - cw * cw * (3 - 2 * cw) : 0;
-    for (let i = 0; i < n; i++) {
-      if (this.pendingBoat[i]) continue;
+    for (let m = 0; m < movers; m++) {
+      const i = movingIndices[m];
       if (carry > 0 && (this.carryX[i] !== 0 || this.carryZ[i] !== 0)) {
-        const ph = p.phase[i];
-        if (ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING) {
-          sx[i] += (this.carryX[i] - sx[i]) * carry; sz[i] += (this.carryZ[i] - sz[i]) * carry;
-        }
+        sx[i] += (this.carryX[i] - sx[i]) * carry; sz[i] += (this.carryZ[i] - sz[i]) * carry;
       }
       if (sx[i] === 0 && sz[i] === 0) continue;
       this.keepOffHard(i);
@@ -1518,39 +1551,43 @@ export class HarbourSim {
     this.mooredYield();
     // Summed give-way forces can squeeze a smaller hull between two larger neighbours.
     // Merge their forbidden lateral intervals before choosing the nearest clear side.
-    for (let pass = 0; pass < SEP_PASSES; pass++) for (let i = 0; i < n; i++) {
-      const ph = p.phase[i];
-      if (this.pendingBoat[i] || !(ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING)) continue;
-      const r = rt[i], oi = i * HullStations.stride, stx = -stations[oi + 11], stz = stations[oi + 10];
-      const xi = pos[i * 3] + sx[i], zi = pos[i * 3 + 2] + sz[i];
-      const ci = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3] + O) / CELL))), cj = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3 + 2] + O) / CELL)));
-      let left = 0, right = 0, changed = true;
-      while (changed) {
-        changed = false;
-        for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
-          for (let j = head[a * G + b]; j >= 0; j = next[j]) {
-            if (j === i) continue;
-            const phj = p.phase[j], moving = !this.pendingBoat[j] && (phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING);
-            if (moving && (r.loa > rt[j].loa || r.loa === rt[j].loa && i < j)) continue;
-            const dx = xi - pos[j * 3] - sx[j], dz = zi - pos[j * 3 + 2] - sz[j];
-            const gap = (r.beam + rt[j].beam) / 2 + 0.4, along = dx * stz - dz * stx;
-            if (along * along >= gap * gap) continue;
-            const lateral = dx * stx + dz * stz, dl = lateral + left, dr = lateral + right, reach2 = gap * gap - along * along;
-            if (dl * dl >= reach2 && dr * dr >= reach2) continue;
-            const half = Math.sqrt(reach2);
-            const lo = -lateral - half, hi = -lateral + half;
-            if (left > lo && left < hi) { left = lo; changed = true; }
-            if (right > lo && right < hi) { right = hi; changed = true; }
+    for (let pass = 0; pass < SEP_PASSES; pass++) {
+      let shifted = false;
+      for (let m = 0; m < movers; m++) {
+        const i = movingIndices[m];
+        const r = rt[i], oi = i * HullStations.stride, stx = -stations[oi + 11], stz = stations[oi + 10];
+        const xi = pos[i * 3] + sx[i], zi = pos[i * 3 + 2] + sz[i];
+        const ci = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3] + O) / CELL))), cj = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3 + 2] + O) / CELL)));
+        let left = 0, right = 0, changed = true;
+        while (changed) {
+          changed = false;
+          for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
+            for (let j = head[a * G + b]; j >= 0; j = next[j]) {
+              if (j === i) continue;
+              const phj = p.phase[j], moving = !this.pendingBoat[j] && (phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING);
+              if (moving && (r.loa > rt[j].loa || r.loa === rt[j].loa && i < j)) continue;
+              const dx = xi - pos[j * 3] - sx[j], dz = zi - pos[j * 3 + 2] - sz[j];
+              const gap = (r.beam + rt[j].beam) / 2 + 0.4, along = dx * stz - dz * stx;
+              if (along * along >= gap * gap) continue;
+              const lateral = dx * stx + dz * stz, dl = lateral + left, dr = lateral + right, reach2 = gap * gap - along * along;
+              if (dl * dl >= reach2 && dr * dr >= reach2) continue;
+              const half = Math.sqrt(reach2);
+              const lo = -lateral - half, hi = -lateral + half;
+              if (left > lo && left < hi) { left = lo; changed = true; }
+              if (right > lo && right < hi) { right = hi; changed = true; }
+            }
           }
         }
+        if (left === 0 && right === 0) continue;
+        shifted = true;
+        let shift = -left < right ? left : right;
+        const want = Math.min(hullClearance(L.hard, xi, zi, p.heading[i], r.loa, r.beam), hullMargin(r.loa) * 0.8);
+        if (hullClearance(L.hard, xi + stx * shift, zi + stz * shift, p.heading[i], r.loa, r.beam) < want) shift = shift === left ? right : left;
+        sx[i] += stx * shift; sz[i] += stz * shift;
+        this.keepOffHard(i);
+        this.pushX[i] = sx[i] - lx[i]; this.pushZ[i] = sz[i] - lz[i];
       }
-      if (left === 0 && right === 0) continue;
-      let shift = -left < right ? left : right;
-      const want = Math.min(hullClearance(L.hard, xi, zi, p.heading[i], r.loa, r.beam), hullMargin(r.loa) * 0.8);
-      if (hullClearance(L.hard, xi + stx * shift, zi + stz * shift, p.heading[i], r.loa, r.beam) < want) shift = shift === left ? right : left;
-      sx[i] += stx * shift; sz[i] += stz * shift;
-      this.keepOffHard(i);
-      this.pushX[i] = sx[i] - lx[i]; this.pushZ[i] = sz[i] - lz[i];
+      if (!shifted) break; // another pass would test the same intervals
     }
     const drift = p.drift;
     for (let i = 0; i < n; i++) {
@@ -1674,13 +1711,13 @@ export class HarbourSim {
     st.underWay = 0; st.docked = 0; st.moored = 0; st.anchored = 0; st.voyages = 0; st.outings = 0;
     const prev = this.prevPhase;
     this.pendingBoat.fill(0);
-    this.t = t;
+    this.setPoseTime(t);
     this.wind.veer = windVeer(t);
     for (let i = 0; i < n; i++) {
       const r = this.rt[i];
       if (!this.planner && r.mode === MODE_PLAN && r.plan.segStart.length > 1) {
-        const c = findSegment(r.plan, boatLocalTime(r.plan, t));
-        const n = r.plan.segStart.length, u = boatLocalTime(r.plan, t);
+        const u = (this.cycleTime + r.plan.offset) % CYCLE_S;
+        const n = r.plan.segStart.length, c = findSegment(r.plan, u);
         const cap = (r.plan.segEnd[c] - r.plan.segStart[c]) * 0.25;
         const seg = r.plan.segKind[c] !== SEG_DOCK ? c : u - r.plan.segStart[c] < cap ? (c - 1 + n) % n : r.plan.segEnd[c] - u < cap ? (c + 1) % n : -1;
         if (seg >= 0 && !(r.legSeg === seg && r.legPath) && !this.legPathFor(r.plan.segFrom[seg], r.plan.segSlot[seg], r, r.plan.segLoop[seg])) {

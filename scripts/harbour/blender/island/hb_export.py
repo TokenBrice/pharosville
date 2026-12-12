@@ -231,7 +231,10 @@ def bake_sway(o, src, fam):
         else:
             idx = np.nonzero(sel)[0]
             zg = np.array([_ground(co[i, 0], co[i, 1]) for i in idx], np.float32)
-            w[idx] = np.clip((co[idx, 2] - zg) / span, 0.0, 1.0) ** 1.3
+            height = np.clip((co[idx, 2] - zg) / span, 0.0, 1.0)
+            if not np.isfinite(height).all():
+                raise ValueError(f'Invalid sway heights on {o.name}')
+            w[idx] = height.astype(np.float64) ** 1.3
         w *= float(k)
         w[~sel] = 0.0
     at = me.attributes.new('_sway', 'INT8', 'POINT')          # glTF BYTE (1 B/vertex): weight x 100, 0..100
@@ -425,9 +428,8 @@ def bake_ao(objs, distance=7.0, samples=48, strength=0.8):
                 bpy.context.preferences.addons['cycles'].preferences.compute_device_type = 'NONE'
                 continue
             break
-        if a is None:
-            me.color_attributes.remove(ao)
-            continue
+        if a is None or not np.isfinite(a).all() or not a[:, 0].any():
+            raise RuntimeError(f'Invalid AO bake on {o.name}')
         c = np.zeros(n * 4, np.float32); col = me.color_attributes['Col']; col.data.foreach_get('color', c); c = c.reshape(-1, 4)
         occ = np.clip(a[:, 0], 0, 1)
         k = 1.0 - strength * (1.0 - occ)
@@ -532,10 +534,8 @@ STATS = dict(island=dict(tris=tri_count_of(island_objs), meshes=sum(1 for o in i
 # (scripts/harbour/blender/pharos/export.py writes public/harbour/lighthouse.glb); the island never exports one any more.
 # ------------------------------------------------------------------ meshopt (gltf-transform)
 def meshopt(src, dst):
-    cmd = ['npx', '--yes', '@gltf-transform/cli@4.1.1', 'meshopt', src, dst]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        print('MESHOPT failed', r.stderr[-600:]); import shutil; shutil.copy(src, dst)
+    subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/meshopt.mjs'), src, dst, 'high'],
+                   check=True, timeout=600)
 
 
 meshopt(raw, os.path.join(OUT_PUB, 'island.glb'))

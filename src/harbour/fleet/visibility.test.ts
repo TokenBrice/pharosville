@@ -3,8 +3,11 @@ import type { Services } from "../engine/services";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import type { EngineContext, FrameState } from "../engine/types";
+import type { ReadingsService } from "../readings/readings-system";
+import type { SprayService } from "../ocean/spray-system";
 import { PH_DOCKED, PH_SAILING } from "../sim/sim";
 import { FleetSystem } from "./fleet-system";
+import { MastSignals } from "./storm-cones-mast";
 import { fleetShadowFrustum, rigRadius } from "./visibility";
 import { castFadeUniforms, FADE_FROM } from "../world/shadow-casters";
 
@@ -43,7 +46,82 @@ function fixture(shadows: boolean) {
   return { system, mesh, camera, sun, sim, model, boat, ocean, wake, context };
 }
 
+it("keeps a compass around small selections at overview and a hull-sized mark up close, preserving scene alpha", () => {
+  const { context, camera, system, boat, ocean } = fixture(false);
+  Object.assign(ocean, { heightAt: () => 0 });
+  Object.assign(boat.variant, { masthead: new THREE.Vector3(0, 8, 0), bowCleat: new THREE.Vector3(4, 1.4, 0) });
+  Object.assign(system, { ctx: context, selected: boat.id });
+  const ring = (system as unknown as { makeRing(): THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> }).makeRing();
+  Object.assign(system, { ring });
+  for (const distance of [1200, 100]) {
+    camera.position.set(1000000, distance * 0.6, distance * 0.8);
+    camera.lookAt(1000000, 0, 0);
+    system.update(frame, context);
+    expect(ring.visible).toBe(true);
+    const radius = ring.scale.x * camera.projectionMatrix.elements[5] * 300 / camera.position.distanceTo(ring.position);
+    expect(radius).toBeGreaterThanOrEqual(23.99);
+    if (distance === 100) expect(ring.scale.x).toBeCloseTo(boat.loa * 0.66);
+  }
+  expect(ring.material.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
+  expect(ring.material.blendSrcAlpha).toBe(THREE.ZeroFactor);
+  expect(ring.material.blendDstAlpha).toBe(THREE.OneFactor);
+  ring.geometry.dispose();
+  ring.material.dispose();
+});
+
 describe("conservative fleet visual culling", () => {
+  it("keeps the mast and analytical signal on a distant docked boat beyond decorative flag range", () => {
+    const f = fixture(false), material = new THREE.MeshBasicMaterial(), mastSignals = new MastSignals(material);
+    Object.assign(f.system, { mastSignals });
+    Object.assign(f.boat.variant, { masthead: new THREE.Vector3(0, 10, 0) });
+    f.sim.pose.position[0] = 0;
+    f.camera.position.set(0, 50, 2500); f.camera.lookAt(0, 0, 0);
+    f.system.update(frame, f.context);
+    expect(f.boat.visible).toBe(true);
+    expect(f.boat.struck).toBe(true);
+    const readings: Pick<ReadingsService, "stormFlags"> = {
+      stormFlags: [{ id: "coin", symbol: "COIN", band: "WARNING", score: 80, shape: "drum" }],
+    };
+    f.context.services.set("readings", readings as ReadingsService);
+    f.system.update(frame, f.context);
+    expect(f.boat.struck).toBe(false);
+    expect(mastSignals.mesh.visible).toBe(true);
+    f.context.services.delete("readings");
+    f.system.update({ ...frame, delta: 4 }, f.context);
+    expect(f.boat.struck).toBe(true);
+    expect(mastSignals.mesh.visible).toBe(false);
+    mastSignals.dispose(); material.dispose();
+  });
+
+  it("keeps galley strokes and water effects in phase across the LOD switch with sails brailed", () => {
+    const { system, boat, camera, context, sim } = fixture(false);
+    const push = vi.fn(), pushOar = vi.fn();
+    context.services.set("wakeCollars", { enabled: true, push });
+    context.services.set("spray", { pushOar, pushBow: vi.fn() } as unknown as SprayService);
+    Object.assign(boat, { titan: true, variant: { id: "titan_rlusd", oars: true }, geomLod: 1, loa: 22, row: 1, vz: 2 });
+    const { data, paint } = system as unknown as { data: Float32Array; paint: Float32Array };
+    paint[11] = 0.5;
+    sim.pose.phase[0] = PH_SAILING;
+    const raw = frame.elapsed * Math.PI + paint[11] * 2.1;
+    const phase = raw + 0.28 * Math.sin(raw);
+    for (const [distance, geom] of [[650, boat.geomLod], [100, boat.geomFull]]) {
+      camera.position.set(boat.px, 50, distance);
+      camera.lookAt(boat.px, 0, 0);
+      system.update(frame, context);
+      expect(boat.geomCur).toBe(geom);
+      expect(data[0]).toBe(1); // canvas furled
+      expect(data[11]).toBe(1); // oars out
+      expect(push.mock.lastCall?.slice(-2)).toEqual([1, phase]);
+    }
+    expect(pushOar).toHaveBeenCalledTimes(1);
+    expect(pushOar.mock.lastCall?.at(-1)).toBe(phase);
+    sim.pose.phase[0] = PH_DOCKED;
+    system.update(frame, context);
+    expect(data[11]).toBeLessThan(1);
+    expect(push.mock.lastCall?.slice(-2)).toEqual([0, 0]);
+    expect(pushOar).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])("defers logos and Wreck Cove until the engine opens the frontier, respecting cancellation=%s", (cancelled) => {
     const f = fixture(false), lifetime = new AbortController();
     const callbacks: FrameRequestCallback[] = [], loadLogos = vi.fn(() => Promise.resolve()), loadCove = vi.fn(); // B17: staged uploads return a promise

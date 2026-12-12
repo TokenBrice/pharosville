@@ -40,6 +40,7 @@ def collect_windows(root, name):
 # shutters on plain deep-set windows, a kitchen flue (chimney_top); quay-front shops open as arched tabernae with a
 # counter and a linen velarium on free poles. P4: every terrace lot.
 import nl_classical as cl
+import waterfront
 CV, CP = cl.cv, cl.cv.PAL
 WASHES = ['wash_white', 'wash_cream', 'wash_ochre', 'wash_sienna', 'wash_rose', 'wash_cream', 'wash_white', 'wash_blue']
 BANDS = [('poly_red', 'poly_ochre'), ('poly_blue', 'wash_white'), ('poly_red', 'wash_white')]
@@ -65,36 +66,48 @@ def classical_house(name, lot, rng):
     K.lit_p = 0.85        # small openings: light more of them so the night quarter stays as lit as the town
     op = K.op
     B = 0.6
-    floors = rng.choice((2, 2, 3)) if w < 9.2 else rng.choice((2, 3))
-    fh = rng.uniform(2.9, 3.2)
-    E = B + floors * fh
-    wk = rng.choice([k for k in WASHES if k != _LAST_WASH[0]])
-    _LAST_WASH[0] = wk
-    wash = CP[wk]
-    sh = CP[rng.choice(SHUTTERS)]
+    street = lot.get('street')
     shop = bool(lot.get('shop'))
-    sides = [s for s, k in ((-1, 'nb_w'), (1, 'nb_e')) if not lot.get(k)]
+    cover = None
+    if street:
+        floors = street['floors']
+        fh = rng.uniform(3.15, 3.35)
+        wash = CP[street['wash']]
+        sh = CP[rng.choice(('shutter_green', 'shutter_teal', 'shutter_ox'))]
+        # Narrow party alleys stay blind. Only the exposed end returns face the camera.
+        sides = [-1] if lot['seed'] in waterfront.EXPOSED_RETURNS else []
+    else:
+        floors = rng.choice((2, 2, 3)) if w < 9.2 else rng.choice((2, 3))
+        fh = rng.uniform(2.9, 3.2)
+        wash = pick_wash(rng)
+        sh = CP[rng.choice(SHUTTERS)]
+        sides = [s for s, k in ((-1, 'nb_w'), (1, 'nb_e')) if not lot.get(k)]
+    E = B + floors * fh
     CV.box2(op, -w / 2 - 0.08, -d / 2 - 0.08, -2.0, w / 2 + 0.08, d / 2 + 0.08, B, CP['sandstone'], CV.PT['ashlar'])
     CV.box2(op, -w / 2, -d / 2, B, w / 2, d / 2, E, wash, CV.PT['render'])
-    # the painted band: its top >= 1.3 m under the eave (the eave shadow and the icicles leave it legible)
-    g, k = BANDS[rng.randrange(len(BANDS))]
-    zb = E - 1.3 - 0.55
-    CV.meander(op, (-w / 2, -d / 2), (w / 2, -d / 2), zb, 0.55, (0, -1, 0), ground=CP[g], key=CP[k])
+    # The street's narrow red key clears the upper lintels and the projecting eaves.
+    g, k = ('poly_red', 'wash_cream') if street else rng.choice(BANDS)
+    zb, bh = (E - 1.06, 0.46) if street else (E - 1.85, 0.55)
+    CV.meander(op, (-w / 2, -d / 2), (w / 2, -d / 2), zb, bh, (0, -1, 0), ground=CP[g], key=CP[k])
     for s in sides:
-        CV.meander(op, (s * w / 2, -d / 2), (s * w / 2, d / 2), zb, 0.55, (s, 0, 0), ground=CP[g], key=CP[k])
+        CV.meander(op, (s * w / 2, -d / 2), (s * w / 2, d / 2), zb, bh, (s, 0, 0), ground=CP[g], key=CP[k])
     # roof: a low hip, a gable along the street, or a roof terrace with a pergola (~1 in 4)
-    kind = 'terrace' if rng.random() < 0.25 else ('hip' if rng.random() < 0.55 else 'gable')
-    tile = CP[rng.choice(TILES)]
+    if street:
+        kind = street['roof']
+        tile = CV.mix(CP['tile_b'], CP['clay'], rng.uniform(0.18, 0.38))
+    else:
+        kind = 'terrace' if rng.random() < 0.25 else ('hip' if rng.random() < 0.55 else 'gable')
+        tile = CP[rng.choice(TILES)]
     fx, fy = rng.choice((-1, 1)) * w * 0.26, d * 0.2
     if kind == 'terrace':
-        zf = CV.roof_terrace(op, -w / 2, -d / 2, w / 2, d / 2, E, wash, parapet_h=0.75, pergola_canopy=rng.choice(('vine', 'bougain')),
-                             rng=rng)
+        zf = CV.roof_terrace(op, -w / 2, -d / 2, w / 2, d / 2, E, wash, parapet_h=0.75,
+                             pergola_canopy='vine' if street else rng.choice(('vine', 'bougain')), rng=rng)
         fz = zf + 0.5
         root['t8_roof'] = (zf, 1, 0)       # 08-T8: roof-terrace life (floor z, pergola, upper cube)
     else:
         CV.box2(op, -w / 2 - 0.15, -d / 2 - 0.15, E - 0.22, w / 2 + 0.15, d / 2 + 0.15, E, CP['lime'], 0)
         if kind == 'hip':
-            rise = CV.tiled_hip(op, -w / 2, -d / 2, w / 2, d / 2, E, rng.uniform(20.0, 24.0), tile, ov=0.4)
+            rise = CV.tiled_hip(op, -w / 2, -d / 2, w / 2, d / 2, E, rng.uniform(20.0, 24.0), tile, ov=0.4, finials=not street)
             fz = E + rise * min(d / 2 - abs(fy), w / 2 - abs(fx)) / (min(w, d) / 2)
         else:
             rise = CV.tiled_gable(op, -w / 2, -d / 2, w / 2, d / 2, E, rng.uniform(20.0, 24.0), tile, 'x', ov=0.4, end_col=wash)
@@ -103,14 +116,23 @@ def classical_house(name, lot, rng):
     root['chimney_top'] = tuple(top)
     # the street front
     nwin = int((w - 0.8) / 2.1) + 1        # G1: one more opening per front than the first pilot
+    if street:
+        nwin = max(2, int(w / 2.1))
     shut = w / nwin >= 2.05                # board shutters only where they fold open clear of the next opening
     xs = [(i + 0.5) / nwin * w - w / 2 for i in range(nwin)]
+    if street:
+        # Put the counter and the door on real stepped sills, including the exposed return.
+        cx = 0.0 if shop else xs[len(xs) // 2]
+        half = w / 2 - 0.4 if shop else 1.1
+        for i in range(3):
+            CV.box2(op, cx - half, -d / 2 - 1.4 + i * 0.3, i * B / 3 if i else -0.25,
+                    cx + half, -d / 2, (i + 1) * B / 3, CP['lime'], CV.PT['ashlar'], skip=('-z', '+y'))
     if shop:      # tabernae: one or two open arches with a counter, glowing at night
         nsh = 2 if w > 8.2 else 1
         for i in range(nsh):
             x = ((i + 0.5) / nsh - 0.5) * w * 0.92
             ow = 2.3 if nsh == 2 else 3.0
-            hs = B + 2.2
+            hs = B + (1.75 if street else 2.2)
             pts = [(x - ow / 2, -d / 2 - 0.07, B + 0.05), (x + ow / 2, -d / 2 - 0.07, B + 0.05)] + \
                 [(x + ow / 2 * math.cos(math.pi * j / 6), -d / 2 - 0.07, hs + ow / 2 * math.sin(math.pi * j / 6)) for j in range(7)]
             CV.lit_opening(K, pts, (0, -1, 0), lit=rng.uniform(0.75, 1.0), warm=rng.uniform(0.4, 0.7))
@@ -118,24 +140,28 @@ def classical_house(name, lot, rng):
             CV.box2(op, x - ow / 2 + 0.1, -d / 2 - 0.75, B, x + ow / 2 - 0.1, -d / 2 - 0.1, B + 1.0, CP['lime'], CV.PT['ashlar'])
             for j in range(3):
                 CV.amphora(op, (x - 0.6 + j * 0.6, -d / 2 - 0.45, B + 1.0), 0.45)
-        CV.velarium(K, (-w / 2 + 0.3, -d / 2 - 1.0), (w / 2 - 0.3, -d / 2 - 1.0), 2.6, B + 3.0, B + 2.6, ground=0.0,
-                    panels=max(3, round(w / 1.5)))
+        if street:
+            # Flax bleached by salt, with the same madder and ochre as the market stalls.
+            dye = 'poly_red' if street['dye'] == 'madder' else 'poly_ochre'
+            cover = CV.mix(CP[dye], CP['linen'], 0.25)
+        CV.velarium(K, (-w / 2 + 0.3, -d / 2 - 1.0), (w / 2 - 0.3, -d / 2 - 1.0), 2.6, B + 3.0, B + 2.6,
+                    ground=-0.12, panels=max(3, round(w / 1.5)))
     else:
         xd = xs[len(xs) // 2] if nwin > 1 else 0.0
-        CV.arch_door(K, (xd, -d / 2, B), (0, -1, 0), 1.3, 2.8, sh, CP['lime'])
+        CV.arch_door(K, (xd, -d / 2, B), (0, -1, 0), 1.3, 2.8, sh, CP['lime'], step=not street)
         for x in xs:
             if abs(x - xd) > 1.5:
                 CV.plain_window(K, (x, -d / 2, B + 1.7), (0, -1, 0), 0.75, 1.0, wash, shutter=sh if shut else None,
-                                closed=shut and rng.random() < 0.12)
+                                closed=not street and shut and rng.random() < 0.12)
     for f in range(1, floors):
-        z = B + f * fh + 1.5
+        z = B + f * fh + (1.15 if street else 1.5)
         top_floor = f == floors - 1 and floors == 3
         for x in xs:
             if top_floor:
                 CV.plain_window(K, (x, -d / 2, z - 0.2), (0, -1, 0), 0.7, 0.8, wash)
             else:
                 CV.plain_window(K, (x, -d / 2, z), (0, -1, 0), 0.85, 1.2, wash, shutter=sh if shut else None,
-                                closed=shut and rng.random() < 0.1)
+                                closed=not street and shut and rng.random() < 0.1)
         for s in sides:
             CV.plain_window(K, (s * w / 2, d * 0.12, z), (s, 0, 0), 0.75, 1.05, wash, shutter=sh)
     if floors == 3 and not shop and rng.random() < 0.5:      # a timber balcony on beams at the first floor
@@ -147,7 +173,7 @@ def classical_house(name, lot, rng):
                 r=0.04)
     if not shop and rng.random() < 0.5:
         CV.pot_plant(op, rng, (rng.choice((-1, 1)) * (w / 2 - 0.6), -d / 2 - 0.6, 0.0), rng.choice(('vine', 'bougain')))
-    cl.kit_objects(K, name, root, family='house')
+    cl.kit_objects(K, name, root, family='house', cover=cover)
     CHIMNEYS.append(Matrix.Translation(root.location) @ Matrix.Rotation(root.rotation_euler.z, 4, 'Z') @ Vector(root['chimney_top']))
     return root
 
@@ -185,6 +211,49 @@ def finish(K, name, root, top=None):
     if top is not None:
         CHIMNEYS.append(Matrix.Translation(root.location) @ Matrix.Rotation(root.rotation_euler.z, 4, 'Z') @ Vector(root['chimney_top']))
     return root
+
+
+def pine_court(name, lot, rng):
+    """A shallow white range behind an open, raised forecourt. The door lines up with the stair."""
+    root = lot_root(name, lot)
+    K = CV.Kit(rng.randint(0, 10 ** 6))
+    op = K.op
+    x, back = lot['w'] / 2, lot['d'] / 2
+    z, door = waterfront.COURT_Z, waterfront.STAIR_X
+    wall = back - 2.8
+    white = CP[lot['street']['wash']]
+    # Capped sandstone podium, with a dressed lip and a low parapet on the two returns.
+    CV.box2(op, -x, -back, -0.5, x, back, z - 0.18, CP['sandstone'], CV.PT['ashlar'])
+    CV.box2(op, -x, -back, z - 0.18, x, back, z, CP['stone_light'], CV.PT['cobble'])
+    for s in (-1, 1):
+        u = s * (x - 0.22)
+        CV.box2(op, u - 0.18, -back, z, u + 0.18, wall, z + 0.72, white, CV.PT['render'])
+        CV.box2(op, u - 0.22, -back, z + 0.72, u + 0.22, wall, z + 0.87, CP['lime'])
+        u = door + s * 1.77
+        CV.box2(op, u - 0.22, -back - 0.88, -0.32, u + 0.22, -back, z + 0.26, CP['sandstone'], CV.PT['ashlar'])
+        CV.box2(op, u - 0.26, -back - 0.92, z + 0.26, u + 0.26, -back, z + 0.43, white)
+    for step in waterfront.court_steps(-back):
+        CV.box2(op, *step, CP['lime'], CV.PT['ashlar'], skip=('-z',))
+    eave = z + 3.5
+    CV.box2(op, -x, wall, z, x, back, eave, white, CV.PT['render'])
+    CV.arch_door(K, (door, wall, z), (0, -1, 0), 1.45, 2.8, CP['shutter_teal'], CP['lime'], step=False)
+    for u in (-2.7, -0.75):
+        CV.plain_window(K, (u, wall, z + 1.85), (0, -1, 0), 0.78, 1.2, white, lit=0.83)
+    rise = CV.tiled_gable(op, -x, wall, x, back, eave, 19.0, CP['tile_c'], ov=0.26, end_col=white)
+    top = CV.flue(op, x - 1.1, (wall + back) / 2, eave + rise, h=0.86, col=white)
+    # A stone tree well and a forked, flat-topped umbrella pine. Leave the right half sunlit.
+    px, py = waterfront.PINE
+    CV.cyl(op, (px, py), 0.9, 0.9, z, z + 0.38, CP['lime_dark'], CV.PT['ashlar'], 8)
+    CV.cyl(op, (px, py), 0.68, 0.68, z + 0.38, z + 0.41, CP['oak_dark'], segs=8)
+    fork = (px + 0.24, py, z + 3.25)
+    CV.beam(op, (px, py, z), fork, 0.34, 0.32, CP['oak_dark'])
+    for dx, dy, h, r in ((-0.34, 0.18, 4.38, 1.25), (0.98, -0.15, 4.57, 1.16), (0.14, -0.68, 4.94, 1.22)):
+        q = (px + dx, py + dy, z + h)
+        CV.beam(op, fork, q, 0.18, 0.19, CP['oak_dark'])
+        CV.lathe(op, q, [(0, q[2] - 0.52), (r, q[2] - 0.23), (r * 0.83, q[2] + 0.39), (0, q[2] + 0.73)],
+                 CP['olive_dark'], CV.LEAF_EVERGREEN, 7, smooth=False,
+                 colfn=lambda height: CP['olive_dark'] if height < q[2] else CP['olive_leaf'])
+    return finish(K, name, root, top)
 
 
 def free_faces(lot, back=True):
@@ -585,6 +654,43 @@ STYLE_BUILD = {'cottage': courtyard_house, 'hamlet': island_house, 'warehouse': 
                'barn': barn_press, 'boathouse': boat_shed}
 
 
+def support_waterfront():
+    """The battery cut and civic pads undercut the terraces. Fit the actual built spans,
+    including the returns at civic plots, without filling in the paths underneath."""
+    K = CV.Kit(761)
+    for name in ('terrace_walls', 'town_lanes'):
+        mesh = bpy.data.objects[name].data
+        for face in mesh.polygons:
+            if face.normal.z > -0.99:
+                continue
+            c = face.center
+            _, angle = terrain.town_polar(*uvp(c.x, c.y))
+            if not 120 < angle < 156:
+                continue
+            corners = [mesh.vertices[i].co for i in face.vertices]
+            foot = min(H(v.x, v.y) for v in [c, *corners])
+            if foot >= c.z - 0.15:
+                continue
+            # Align the courses to this chord. The pale impost bears on a darker
+            # pier under the lane, and a continuous deep footing under the wall.
+            normal = (c.xy - CTW).normalized().to_3d()
+            along = Vector((normal.y, -normal.x, 0))
+            width = 2 * max(abs((v - c).dot(along)) for v in corners)
+            depth = 2 * max(abs((v - c).dot(normal)) for v in corners)
+            pier = name == 'town_lanes'
+            bottom = foot - 0.65
+            crown = c.z - 0.38
+            for lo, hi, w, d, col in (
+                (bottom, crown, 1.35 if pier else width + 0.12, depth * 0.86 if pier else depth + 0.18, 'sandstone'),
+                (crown, c.z + 0.06, width + 0.05, depth + 0.28, 'lime'),
+            ):
+                CV.obox(K.op, (c.x, c.y, (lo + hi) / 2), along, normal, w, d, hi - lo, CP[col], CV.PT['ashlar'], skip=('-z',))
+    cl.kit_objects(K, 'waterfront_supports', None, family='quay')
+
+
+support_waterfront()
+
+
 CHIMNEYS = []
 BUILDINGS = []
 # party walls: a house with a neighbour flush against a side shows no windows on that side (any heading)
@@ -602,12 +708,18 @@ for i, lot in enumerate(LOTS_):
     i = lot.get('seed', i)                 # the lot's index before compose dropped the sightline lots
     nm = f"{lot['style']}_{i:03d}"
     rng = random.Random(7000 + i)          # per lot: the P2 terrace row keeps its look
-    if lot['style'] == 'terrace':
+    if lot.get('street', {}).get('roof') == 'court':
+        root = pine_court(nm, lot, rng)
+    elif lot['style'] == 'terrace':
         root = classical_house(nm, lot, rng)
     elif lot['style'] == 'cottage' and lot.get('pid') and rng.random() < 0.5:
         root = courtyard_house(nm, lot, rng, hamlet_wash(lot['pid']))
     else:
         root = STYLE_BUILD[lot['style']](nm, lot, rng)
+    if 'street' in lot:
+        # Keep the white end wall as the fixed starting point for the next
+        # procedural district, independent of edits inside either row.
+        _LAST_WASH[0] = 'wash_white'
     BUILDINGS.append((nm, root))
     bpy.context.view_layer.update()
     collect_windows(root, nm)

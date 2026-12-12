@@ -10,7 +10,7 @@ This docs index is for public readers, contributors, and agents arriving from Gi
 - [Releases](./pharosville/RELEASES.md) - protected release workflow, recovery, historical backfill, and drift audit
 - [Operations](./pharosville/OPERATIONS.md) - Cloudflare Pages setup, deploy, live smoke, rollback, and credential rotation
 - [Security headers](./pharosville/SECURITY_HEADERS.md) - static and API response header policy
-- [The Harbour plan](../agents/2026-10-13-pharosville-reboot/PLAN.md) - locked decisions (circuits, minimal UI, chart voice) for the current world
+- [The Harbour art brief](./pharosville/ART_DIRECTION.md) - chart language, fixed views and visual review
 - [GitHub media](./pharosville/GITHUB_MEDIA.md) - social preview, README image, and screenshot guidance
 
 ## Contributor Links

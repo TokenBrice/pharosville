@@ -14,14 +14,16 @@ interface Submission {
 
 /**
  * One allowance per presentation frame, shared by compilation, uploads, bakes and CPU slices.
- * The frame callback only marks the frame: the bounded work runs in its own task just after it, so an
- * indivisible link, upload or bake never lengthens the task that updates, renders and commits the frame.
+ * Until the first render loop starts, only the static poster is visible. Yield between the same
+ * bounded tasks without waiting for an otherwise unused animation frame. Explicit next-frame
+ * requests (including GPU polls) always wait for a frame.
  */
 export class PreparationQueue {
   private readonly pending: Submission[] = [];
   private scheduled = 0;
-  /** Token of the frame whose post-frame drain is in flight (0: none). */
+  /** Token of the posted drain in flight (0: none). */
   private posted = 0;
+  private booting = false;
   private tokens = 0;
   private draining = false;
   private frame = 0;
@@ -55,16 +57,32 @@ export class PreparationQueue {
     return promise;
   }
 
+  setBooting(booting: boolean): void {
+    if (this.booting === booting) return;
+    this.booting = booting;
+    // A task posted behind the poster must never spend a live frame's allowance.
+    this.cancelFrame();
+    this.schedule();
+  }
+
   private schedule(): void {
     if (this.scheduled || this.posted || this.draining || this.disposed || !this.pending.length) return;
     if (!this.native) { this.scheduled = window.setTimeout(() => { void this.drain(); }, 16); return; }
     const token = ++this.tokens;
+    if (this.booting && !document.hidden && this.pending.some((job) => job.frame <= this.frame)) {
+      const channel = this.postChannel();
+      if (channel) {
+        this.posted = token;
+        channel.port2.postMessage({ token, frame: false });
+        return;
+      }
+    }
     this.scheduled = requestAnimationFrame(() => {
       this.scheduled = 0;
       if (this.disposed) return;
       this.posted = token;
       const channel = this.postChannel();
-      if (channel) channel.port2.postMessage(token);
+      if (channel) channel.port2.postMessage({ token, frame: true });
       else window.setTimeout(() => { if (token === this.posted) void this.drain(); }, 0);
     });
   }
@@ -73,28 +91,34 @@ export class PreparationQueue {
   private postChannel(): MessageChannel | null {
     if (this.channel || typeof MessageChannel !== "function") return this.channel;
     const channel = this.channel = new MessageChannel();
-    channel.port1.onmessage = (event: MessageEvent<number>) => { if (event.data === this.posted) void this.drain(); };
+    channel.port1.onmessage = ({ data }: MessageEvent<{ token: number; frame: boolean }>) => {
+      if (data.token === this.posted) void this.drain(data.frame);
+    };
     // Node test hosts: an idle port must not hold the process open.
     (channel.port1 as MessagePort & { unref?: () => void }).unref?.();
     return channel;
   }
 
-  private async drain(): Promise<void> {
-    this.scheduled = 0; this.posted = 0; this.draining = true; this.frame++;
+  private async drain(frame = true): Promise<void> {
+    this.scheduled = 0; this.posted = 0; this.draining = true;
+    if (frame) this.frame++;
     const deadline = performance.now() + PREPARATION_ALLOWANCE_MS;
+    let ran = false;
     try {
-      while (this.pending.length && !this.disposed && performance.now() < deadline) {
+      while (this.pending.length && !this.disposed) {
         const now = performance.now();
+        if (ran && now >= deadline) break;
         // Ageing gives background warming a turn even under a stream of visible additions.
         let index = this.pending.findIndex((job) => job.frame <= this.frame && now - job.queuedAt >= 250);
         if (index < 0) index = this.pending.findIndex((job) => job.frame <= this.frame && job.priority === "visible");
         if (index < 0) index = this.pending.findIndex((job) => job.frame <= this.frame);
         if (index < 0) break;
         const job = this.pending[index];
-        if (job.estimateMs > deadline - now && now > deadline - PREPARATION_ALLOWANCE_MS) break;
+        // Even an indivisible job larger than the allowance gets the first slot.
+        if (ran && job.estimateMs > deadline - now) break;
         this.pending.splice(index, 1);
         this.counters.maxQueueAgeMs = Math.max(this.counters.maxQueueAgeMs, now - job.queuedAt);
-        job.run(deadline); this.counters.submitted++;
+        job.run(deadline); this.counters.submitted++; ran = true;
         const overrun = performance.now() - deadline;
         // shortcut: a driver call (or one CPU row) is indivisible; profile overruns before splitting it further.
         if (overrun > 0) { this.counters.overruns++; this.counters.maxOverrunMs = Math.max(this.counters.maxOverrunMs, overrun); }
