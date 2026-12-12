@@ -64,7 +64,7 @@ export interface HarbourEvent {
 
 export interface CoinObs {
   symbol: string;
-  supply: number;
+  supply: number | null;
   hullClass: HullClass;
   wrecked: boolean;
   /** Peg reading (null = no row or no numeric deviation: a coverage gap, never "at peg"). */
@@ -178,7 +178,7 @@ function varsOf(s: EventSnapshot, endpoint: EndpointKey): Map<string, Obs> {
       out.set(`wreck:${id}`, { value: c.wrecked ? "1" : "0", aux: null, method: null });
       if (c.wrecked) continue;
       out.set(`live:${id}`, { value: "1", aux: c.supply, method: null });
-      out.set(`class:${id}`, { value: c.hullClass, aux: c.supply, method: null });
+      if (c.supply != null) out.set(`class:${id}`, { value: c.hullClass, aux: c.supply, method: null });
     }
   } else if (endpoint === "pegSummary") {
     for (const [id, c] of s.coins) if (!c.wrecked && c.peg) out.set(`peg:${id}`, { value: c.peg.depeg ? "1" : "0", aux: c.peg.bps, method: c.peg.method });

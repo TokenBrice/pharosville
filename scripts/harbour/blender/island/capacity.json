@@ -1,0 +1,11 @@
+{
+  "pier-ethereum": {"flagship": 2, "large": 13, "medium": 59, "small": 107, "boat": 63, "skiff": 81},
+  "pier-tron": {"flagship": 1, "large": 1, "medium": 2, "small": 2, "boat": 2, "skiff": 2},
+  "pier-bsc": {"flagship": 0, "large": 4, "medium": 4, "small": 10, "boat": 9, "skiff": 8},
+  "pier-solana": {"flagship": 1, "large": 4, "medium": 6, "small": 7, "boat": 12, "skiff": 9},
+  "pier-hyperliquid-l1": {"flagship": 1, "large": 0, "medium": 0, "small": 0, "boat": 5, "skiff": 6},
+  "pier-base": {"flagship": 1, "large": 2, "medium": 4, "small": 9, "boat": 10, "skiff": 22},
+  "pier-arbitrum": {"flagship": 0, "large": 2, "medium": 4, "small": 5, "boat": 5, "skiff": 16},
+  "pier-polygon": {"flagship": 0, "large": 1, "medium": 2, "small": 4, "boat": 5, "skiff": 17},
+  "far": {"flagship": 1, "large": 4, "medium": 11, "small": 43, "boat": 48, "skiff": 94}
+}

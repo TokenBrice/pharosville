@@ -221,7 +221,7 @@
 /* one long name or line ends in an ellipsis rather than pushing its row */
 :is(.hb-stops .hb-row em, .hb-wreck-name em, .hb-wreck-epitaph, .hb-result em, .hb-yard .hb-row em, .hb-trunc, .hb-ledger td:first-child button) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* scroll containers: a thin brass bar, no scroll chaining */
-:is(.hb-panel-record, .hb-panel-body, .hb-ledger-body, .hb-help-body, .hb-results) { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--neat) transparent; }
+:is(.hb-panel-record, .hb-panel-body, .hb-ledger-body, .hb-help-body, .hb-guide-body, .hb-results) { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--neat) transparent; }
 
 /* ------------------------------------------------------------------ corner mark
    At rest the calm wordmark and its state; hover or keyboard focus uncovers the key strip, which stays open on touch.
@@ -279,13 +279,14 @@
 .hb-tag-leader { left: -0.5px; bottom: 3px; width: 1px; height: 12px; background: var(--rule); }
 .hb-tag-pin { left: -3px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--paper); border: 1px solid var(--brass-ink); }
 .hb-tag-anchor[data-below="true"] .hb-tag-leader { bottom: auto; top: 3px; }
-.hb-tag-anchor[data-pinned="true"] .hb-tag-pin { background: var(--rule); }
 .hb-tag-swatch { width: 9px; height: 9px; border-radius: 50%; flex: none; align-self: center; box-shadow: inset 0 0 0 1px var(--ring); }
 
 /* ------------------------------------------------------------------ side panel */
+.hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-guide {
+  position: fixed; display: flex; flex-direction: column; pointer-events: auto;
+}
 .hb-panel {
-  position: fixed; top: 14px; right: 14px; width: 364px; max-width: calc(100vw - 28px); max-height: calc(100vh - 28px);
-  display: flex; flex-direction: column; pointer-events: auto;
+  top: 14px; right: 14px; width: 364px; max-width: calc(100vw - 28px); max-height: calc(100vh - 28px);
   transform: translateX(10px);
 }
 .hb-panel[data-shown="true"] { transform: none; }
@@ -316,6 +317,7 @@
 .hb-title[data-long] { font-size: var(--fs-title-long); }
 .hb-title[data-long="2"] { overflow-wrap: anywhere; }
 .hb-sub { color: var(--ink-2); margin-top: 4px; }
+.hb-sub em { color: var(--brass-ink); }
 .hb-logo {
   width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center; overflow: hidden;
   background: var(--medal); box-shadow: 0 0 0 1px var(--neat), 0 0 0 4px var(--paper), 0 0 0 4.5px var(--neat);
@@ -325,8 +327,8 @@
 .hb-why { margin: var(--s3) 0 0; line-height: 1.42; color: var(--ink-2); }
 .hb-where { display: inline-flex; align-items: center; gap: 7px; margin-top: 10px; font-size: var(--fs-small); }
 .hb-where::before { content: ""; width: 5px; height: 5px; transform: rotate(45deg); background: var(--rule); }
-/* follow her (F): a quiet toggle beside the whereabouts */
-.hb-follow { margin: 10px 0 0 12px; padding: 2px 7px 2px 4px; font-size: var(--fs-note); font-style: italic; color: var(--ink-3); }
+/* follow her (F) in the scenery disclosure */
+.hb-follow { margin-top: 10px; padding: 2px 7px 2px 4px; font-size: var(--fs-note); font-style: italic; color: var(--ink-3); }
 .hb-follow[aria-pressed="true"] { color: var(--brass-ink); }
 
 .hb-sec { margin-top: var(--s5); }
@@ -350,6 +352,9 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 .hb-events p { margin: 0; }
 .hb-events p:first-child { color: var(--ink); }
 .hb-big { font-size: var(--fs-display); font-weight: 600; line-height: 1; letter-spacing: -0.01em; margin-top: 6px; }
+.hb-supply { font-weight: 500; letter-spacing: -0.035em; margin: 2px 0 7px; }
+.hb-supply ~ .hb-foot { font-style: normal; line-height: 1.3; margin-bottom: var(--s2); }
+.hb-supply ~ .hb-empty { font-size: var(--fs-small); border-top: 0.5px solid var(--neat); padding-top: 7px; }
 .hb-big small { font-size: var(--fs-lead); font-weight: 400; color: var(--ink-2); margin-left: 8px; letter-spacing: 0; }
 
 .hb-dl { display: grid; grid-template-columns: 1fr auto; margin: 0; }
@@ -443,7 +448,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 .hb-chart-axis { color: var(--brass-ink); }
 
 /* ------------------------------------------------------------------ search */
-.hb-search { position: fixed; top: var(--s3); left: 50%; width: 440px; max-width: calc(100vw - var(--s6)); transform: translateX(-50%); pointer-events: auto; display: flex; flex-direction: column; }
+.hb-search { top: var(--s3); left: 50%; width: 440px; max-width: calc(100vw - var(--s6)); transform: translateX(-50%); }
 .hb-search-field { display: flex; flex: none; align-items: center; gap: var(--s2); padding: var(--s3); }
 .hb-search-field svg { flex: none; color: var(--brass-ink); }
 .hb-search-field .hb-control { flex: none; font-size: var(--fs-small); }
@@ -500,8 +505,8 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 
 /* ------------------------------------------------------------------ ledger */
 .hb-ledger {
-  position: fixed; top: 14px; left: 14px; bottom: 14px; width: 700px; max-width: calc(100vw - 28px);
-  display: flex; flex-direction: column; pointer-events: auto; transform: translateX(-10px);
+  inset: 14px auto 14px 14px; width: 700px; max-width: calc(100vw - 28px);
+  transform: translateX(-10px);
 }
 .hb-ledger[data-shown="true"] { transform: none; }
 .hb-ledger[hidden] { display: none; }
@@ -612,19 +617,19 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 :is(.hb-slip, .hb-watch) .hb-sc { color: var(--brass-ink); }
 .hb-slip { transform: translateY(4px); visibility: hidden; transition: all var(--t-med) var(--ease); } /* visibility too: hidden only once faded */
 .hb-slip[data-shown="true"] { transform: none; visibility: visible; }
+dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none; }
 .hb-slip[data-mode="link"] { padding-right: 14px; }
 .hb-watch .hb-keys { gap: 4px; padding-left: 10px; border-left: 0.5px solid var(--neat); }
 .hb-watch button { min-height: 28px; padding: 0 8px 0 5px; border: 1px solid var(--rule); color: var(--ink); }
 
 /* ------------------------------------------------------------------ sheets and cards over the world */
-.hb-help { position: fixed; top: 14px; right: 14px; z-index: 2; width: min(100% - 28px, 30em); max-height: calc(100dvh - 28px); display: flex; flex-direction: column; pointer-events: auto; }
+/* Guide and Help share a sheet. Only the reading scrolls so the guide's actions stay within reach. */
+.hb-help, .hb-guide { right: 14px; top: var(--top, 14px); width: min(100% - 28px, 30em); max-height: calc(100dvh - var(--top, 14px) - 14px); }
+.hb-help { z-index: 2; }
 .hb-help-body { padding: 0 var(--s6) var(--s6); }
 .hb-help-preferences { display: grid; gap: var(--s3); margin-top: var(--s5); }
-/* the five-stop guide keeps clear of the Pharos it explains (the home view frames it top-left): top-right, and
-   bottom-left while a panel or the sheet is open, where its "How to read this" link opens it (UI art director B1) */
-.hb-guide { position: fixed; inset: 72px 14px auto auto; width: min(30em, 100vw - 28px); max-height: calc(100dvh - 86px); overflow: auto; padding: var(--s6); pointer-events: auto; }
-.hb-ui:has(.hb-panel) .hb-guide { inset: auto auto 14px 14px; }
-.hb-guide .hb-title { font-size: var(--fs-h3); line-height: 1.2; margin-top: 4px; }
+.hb-guide { --top:72px; padding: var(--s3) var(--s5); }
+.hb-guide .hb-title { font-size: var(--fs-h3); line-height: 1.2; outline-offset: -2px; }
 /* keyboard ways in and out, shown while focused: skip to the readings; back to the corner when a sheet covers it */
 .hb-skip { position: fixed; top: var(--s3); left: var(--s3); z-index: 4; transform: translateY(-200%); }
 .hb-back-controls { position: fixed; bottom: var(--s3); left: var(--s3); z-index: 3; transform: translateY(200%); }
@@ -635,7 +640,9 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 .hb-postcard[open] { display: flex; flex-direction: column; gap: 6px; }
 :is(.hb-postcard, .hb-ship-chooser)::backdrop { background: var(--veil); }
 .hb-postcard img { display: block; width: 100%; min-height: 40dvh; flex: 0 1 auto; object-fit: contain; }
-.hb-postcard-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: 6px; }
+.hb-postcard .hb-caption { overflow: auto; min-height: 3em; }
+.hb-postcard-actions select { margin-inline-end: auto; background-color: var(--paper); }
+.hb-postcard-actions { display: flex; flex-shrink: 0; justify-content: flex-end; gap: var(--s2); margin-top: 6px; }
 .hb-ui.hb-capturing > :not(.hb-postcard) { visibility: hidden; }
 
 /* ------------------------------------------------------------------ touch and smaller screens
@@ -647,7 +654,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
   [data-pv-live] .hb-mark-more { grid-template-columns: minmax(0, 1fr); opacity: 1; }
   [data-pv-live] .hb-mark-btn { padding-right: 8px; }
   :is(.hb-keys, .hb-slip) kbd { display: none; }
-  .hb-help { top: 72px; max-height: calc(100dvh - 86px); }
+  .hb-help { --top:72px; }
 }
 @media (any-pointer: coarse) {
   .hb-ui :is(button, a, summary, [role="option"], select, input:not([type="checkbox"]), label) { min-height: var(--ctl-touch); min-width: var(--ctl-touch); }
@@ -664,6 +671,8 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
   .hb-list .hb-row { align-items: center; }
 }
 @media (max-width: 899.98px) {
+  /* Leave the entire lower half for the record, even at 720 × 600. */
+  .hb-panel ~ .hb-guide { left: 14px; width: auto; max-height: calc(50dvh - var(--top) - 12px); }
   .hb-panel {
     inset: auto 0 0; width: auto; max-width: none;
     max-height: 50vh; max-height: 50dvh;
@@ -676,10 +685,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
   .hb-panel-body { padding: 0 20px 18px; }
   .hb-panel-record { padding-inline: max(0px, (100% - 46em) / 2); }
   .hb-link-status:not(:empty) { margin-inline: max(20px, (100% - 696px) / 2); }
-  .hb-ui:has(.hb-panel) :is(.hb-slip, .hb-watch) { bottom: calc(50dvh + 12px); }
-  /* the sheet heads with the selection's own name and reading, and the camera frames the subject just under the
-     strip: its pinned tag would only repeat the sheet and, with no room above, cover the subject (the Pharos's lantern) */
-  .hb-ui:has(.hb-panel) .hb-tag-anchor[data-pinned="true"] { visibility: hidden; }
+  .hb-panel ~ :is(.hb-slip, .hb-watch) { bottom: calc(50dvh + 12px); }
 }
 
 /* ------------------------------------------------------------------ chart-paper unroll (12-M9)
@@ -692,10 +698,10 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
   :is(.hb-panel, .hb-ledger).hb-fade[data-shown="true"] { clip-path: inset(-24px -24px -36px); transition: opacity var(--t-med), transform var(--t-slow) var(--ease), clip-path var(--t-slow) var(--ease); }
   .hb-panel-head::after { content: ""; position: absolute; inset: auto var(--s6) 0; height: 1px; background: var(--neat); transform: scaleX(0); transform-origin: left; transition: transform 0s var(--t-fast); }
   .hb-panel[data-shown="true"] .hb-panel-head::after { transform: none; transition: transform var(--t-slow) var(--ease) 140ms; }
-  .hb-ui:has(.hb-panel) :is(.hb-slip, .hb-watch) { right: 392px; }
-  .hb-ui:has(.hb-help) :is(.hb-slip, .hb-watch) { right: 508px; }
-  .hb-ui:has(.hb-ledger) :is(.hb-slip, .hb-watch) { left: 728px; }
-  .hb-ui:has(.hb-panel):has(.hb-guide) .hb-slip { left: 506px; }
+  .hb-panel ~ .hb-guide { inset: auto auto 14px 14px; }
+  .hb-panel ~ :is(.hb-slip, .hb-watch) { right: 392px; }
+  .hb-help ~ :is(.hb-slip, .hb-watch) { right: 508px; }
+  .hb-ledger:not([hidden]) ~ :is(.hb-slip, .hb-watch) { left: 728px; }
 }
 @media (forced-colors: active) {
   .hb-ui :focus-visible { outline: 2px solid Highlight; }

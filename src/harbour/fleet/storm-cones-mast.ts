@@ -89,14 +89,14 @@ export class MastSignals {
     if (key !== this.key) {
       this.key = key;
       const want = new Map(flags.slice(0, MAST_SIGNALS_MAX).map((f) => [f.id, f.shape] as const));
-      for (const s of this.slots) if (s.id && (!want.has(s.id) || want.get(s.id) !== s.shape)) s.up = false;
+      // Reserve every returning hull before assigning newcomers, even if it was lowering.
+      for (const s of this.slots) s.up = s.id !== null && want.has(s.id);
       for (const [id, shape] of want) {
         const cur = this.byId.get(id);
-        if (cur && cur.shape === shape) { cur.up = true; continue; }
-        // a free slot (or one being struck that is already down)
-        const free = this.slots.find((s) => !s.id) ?? this.slots.find((s) => !s.up && s.p <= 0);
-        if (!free) continue;
-        if (free.id && this.byId.get(free.id) === free) this.byId.delete(free.id);
+        if (cur) { cur.shape = shape; continue; } // change severity at the current hoist height
+        // Let cleared signals lower in spare slots only. At most five are wanted, so one is always available.
+        const free = this.slots.find((s) => s.id === null) ?? this.slots.find((s) => !s.up)!;
+        if (free.id !== null) this.byId.delete(free.id);
         free.id = id; free.shape = shape; free.up = true; free.p = 0; free.size = 0;
         this.byId.set(id, free);
       }
@@ -105,9 +105,9 @@ export class MastSignals {
     }
     const step = dt / HOIST_SEC;
     for (const s of this.slots) {
-      if (!s.id) continue;
+      if (s.id === null) continue;
       s.p = reduced ? (s.up ? 1 : 0) : s.up ? Math.min(1, s.p + step) : Math.max(0, s.p - step);
-      if (!s.up && s.p <= 0) { if (this.byId.get(s.id) === s) this.byId.delete(s.id); s.id = null; }
+      if (!s.up && s.p <= 0) { this.byId.delete(s.id); s.id = null; }
     }
     this.drawn.clear();
   }
@@ -122,11 +122,11 @@ export class MastSignals {
 
   /**
    * One posed hull: `m` = the hull's world matrix (kit frame, scale `scale`), `masthead` its masthead anchor in the
-   * kit frame, `pxPerM` the screen px per metre at the hull (the minimum size). No-op unless the coin flies a signal.
+   * kit frame, `pxPerM` the screen px per metre at the hull. Returns true while the signal needs its mast.
    */
-  hull(id: string, m: THREE.Matrix4, masthead: THREE.Vector3, scale: number, loa: number, pxPerM = Infinity): void {
+  hull(id: string, m: THREE.Matrix4, masthead: THREE.Vector3, scale: number, loa: number, pxPerM = Infinity): boolean {
     const s = this.byId.get(id);
-    if (!s || s.p <= 0.002) return;
+    if (!s || s.p <= 0.002) return false;
     const si = this.slots.indexOf(s);
     this.o.copy(masthead).applyMatrix4(m);
     m.extractBasis(this.ax, this.ay, this.az);
@@ -155,6 +155,7 @@ export class MastSignals {
     if (!hasCone) this.collapse(si * this.per, this.cone.pos.length / 3, P);
     if (!hasDrum) this.collapse(si * this.per + this.cone.pos.length / 3, this.drum.pos.length / 3, P);
     this.drawn.add(si);
+    return true;
   }
 
   /** After the hulls: any slot whose hull was not posed this frame (off screen, struck) draws nothing. */

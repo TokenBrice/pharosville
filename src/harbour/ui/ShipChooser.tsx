@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useStore } from "./hooks";
-import type { PickHit } from "./services";
+import { titanName, type PickHit } from "./services";
 import "./camera-controls.css";
 
 export function ShipChooser({ choices }: { choices: PickHit[] }) {
@@ -12,7 +12,8 @@ export function ShipChooser({ choices }: { choices: PickHit[] }) {
     <p id="hb-ship-chooser-title" className="hb-sec-h hb-sc">Choose a ship</p>
     <ul className="hb-list">{choices.slice(0, 5).map((hit) => {
       const boat = store.boat(hit.id);
-      return <li key={hit.id}><button type="button" className="hb-row" onClick={() => store.select(hit)}>{boat ? `${boat.symbol} · ${boat.name}` : hit.id}</button></li>;
+      const label = boat ? [boat.symbol, boat.name, titanName(store.ctx, boat)].filter(Boolean).join(" · ") : hit.id;
+      return <li key={hit.id}><button type="button" className="hb-row" onClick={() => store.select(hit)}>{label}</button></li>;
     })}</ul>
     <button type="button" className="hb-control" onClick={cancel}>Cancel</button>
   </dialog>;

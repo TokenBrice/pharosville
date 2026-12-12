@@ -49,9 +49,9 @@ function useMoment(store: HarbourUIStore): StagedMoment | null {
  * their own announcements and Still world its checkbox, so it adds no second voice. The element stays mounted
  * (hidden) so it can fade both ways.
  */
-export function Slip() {
+export function Slip({ helpOpen }: { helpOpen?: boolean }) {
   const store = useStore();
-  const names = useUISlice((s) => s.chartMode);
+  const names = useUISlice((s) => s.chartMode && !s.selected && !s.ledgerOpen && !s.searchOpen && s.guideStop == null && !s.shipChoices?.length) && !helpOpen;
   const still = useUISlice((s) => !!s.still);
   const watch = useUISlice((s) => s.watch);
   const moment = useMoment(store);
@@ -79,7 +79,7 @@ export function Slip() {
   const s = last && last !== "moment" ? SLIPS[last] : null;
   const off = () => last === "still" ? store.motion.setStill(false) : store.set({ chartMode: false });
   return (
-    <div className="hb-slip hb-paper hb-fade" data-shown={!!top} data-mode={last ?? undefined}>
+    <div className="hb-slip hb-paper hb-fade" inert={!top} data-shown={!!top} data-mode={last ?? undefined}>
       {last && s && <>
         <span className="hb-sc">{s.label}</span>
         <span>{s.line}</span>

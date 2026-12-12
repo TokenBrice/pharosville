@@ -280,6 +280,31 @@ describe("SceneCapture (C1 WebGL2 FBO-cache-safe opaque capture)", () => {
     env.source.dispose();
   });
 
+  it("switches full-size capture mips with the SSR fallback and keeps level zero after resize", () => {
+    const env = makeMockEnv();
+    const cap = new SceneCapture();
+    const capture = (mips: boolean) => cap.capture(env.renderer, env.source, env.camera, false, mips);
+    capture(false);
+    const first = cap.target;
+    capture(false);
+    expect(cap.target).toBe(first);
+    expect(env.gl.generateMipmap).not.toHaveBeenCalled();
+    capture(true);
+    expect(cap.target).not.toBe(first);
+    expect(cap.target?.texture.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+    expect(env.gl.generateMipmap).toHaveBeenCalledTimes(1);
+    capture(false);
+    expect(cap.target?.texture.minFilter).toBe(THREE.LinearFilter);
+    env.source.setSize(960, 720);
+    capture(false);
+    expect(cap.target?.texture.generateMipmaps).toBe(false);
+    expect(env.gl.generateMipmap).toHaveBeenCalledTimes(1);
+    expect(cap.uniforms.uCapSize.value.toArray()).toEqual([960, 720]);
+    expect(cap.uniforms.uCapReady.value).toBe(1);
+    cap.dispose();
+    env.source.dispose();
+  });
+
   it("MSAA source binds __webglMultisampledFramebuffer and performs a same-size single NEAREST COLOR|DEPTH blit", () => {
     const env = makeMockEnv();
     env.source.samples = 4;

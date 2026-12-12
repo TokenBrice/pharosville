@@ -33,7 +33,7 @@ it("reuses unchanged itinerary geometry and rebuilds when an interior path chang
   line.dispose();
 });
 
-describe("backing-line mode (selected tokenized fund -> backed core stablecoins)", () => {
+describe("selected routes and backing lines", () => {
   function mockCtx(night = 0) {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, 1.6, 1, 5000);
@@ -46,6 +46,35 @@ describe("backing-line mode (selected tokenized fund -> backed core stablecoins)
       uniforms: { uNight: { value: night } },
     };
   }
+
+  it("scales the dash period with zoom while keeping leg kinds, draw distance and boat position in metres", () => {
+    const ctx = mockCtx();
+    const it: Itinerary = {
+      legs: [
+        { pts: Float32Array.of(0, 0, 80, 0), current: true },
+        { pts: Float32Array.of(80, 0, 80, 40), current: false },
+      ],
+      ports: [[80, 0]],
+    };
+    const line = new RouteLine(ctx as never, () => it);
+    line.show("coin");
+    line.update(0.1, false, false, [40, 0]);
+    const mesh = ctx.scene.getObjectByName("route-line") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    const u = mesh.material.uniforms, side = mesh.geometry.getAttribute("aSide");
+    expect(u.uDraw.value).toBe(0);
+    expect(new Set(Array.from({ length: side.count }, (_, i) => side.getY(i)))).toEqual(new Set([0, 1, 2]));
+    for (const [distance, height] of [[120, 1080], [1500, 600]]) {
+      ctx.camera.position.set(0, 0.6 * distance, 0.8 * distance);
+      ctx.renderer.domElement.clientHeight = height;
+      line.update(1, true, false, [40, 0]);
+      const metresPerPixel = 2 * distance * Math.tan(Math.PI / 8) / height;
+      expect(u.uDash.value / metresPerPixel).toBeCloseTo(13);
+      expect(u.uPixel.value.y * height).toBeCloseTo(2);
+      expect(u.uBoatS.value).toBe(40);
+      expect(u.uDraw.value).toBeGreaterThanOrEqual(120);
+    }
+    line.dispose();
+  });
 
   it("radiates multiple disconnected arcs from s = 0 without cross-leg index bridges", () => {
     const ctx = mockCtx(0);

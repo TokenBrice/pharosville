@@ -1,3 +1,4 @@
+import { completeSupply, sameBuckets } from "./supply";
 import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 import { hourlyObservations, validObservationDate } from "@shared/lib/dated-observations";
 import type { DeadStablecoin } from "@shared/types/market";
@@ -61,14 +62,17 @@ export function psiQualified(d: { dewsUnavailable?: boolean; depegEventsUnavaila
 
 /** Sea state: supply-weighted share off peg, in 4 declared steps. */
 export function seaStateReading(boats: Boat[], pegAvailable: boolean, truth: EndpointTruth): SeaStateReading {
-  if (!pegAvailable || boats.length === 0) return { offPegShare: null, step: null, stale: truth.state === "stale" };
+  const unknown = { offPegShare: null, step: null, stale: truth.state === "stale" };
+  if (!pegAvailable) return unknown;
   let tot = 0, off = 0;
   for (const b of boats) {
     if (b.state === "wrecked" || isTokenizedFund(b)) continue;
+    if (b.supply == null) return unknown;
     tot += b.supply;
     if (b.activeDepeg) off += b.supply;
   }
-  const share = tot > 0 ? off / tot : 0;
+  if (tot <= 0 || !Number.isFinite(tot)) return unknown;
+  const share = off / tot;
   const step = share < 0.005 ? 0 : share < 0.02 ? 1 : share < 0.1 ? 2 : 3;
   return { offPegShare: share, step, stale: truth.state === "stale" };
 }
@@ -76,16 +80,19 @@ export function seaStateReading(boats: Boat[], pegAvailable: boolean, truth: End
 /** Weather: supply-weighted DEWS band over the supply that has a reading. */
 export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: EndpointTruth): WeatherReading {
   const stale = truth.state === "stale";
-  if (!stressAvailable) return { level: null, band: null, cloudCover: null, wind: null, coverage: null, stale };
+  const unknown = { level: null, band: null, cloudCover: null, wind: null, coverage: null, stale };
+  if (!stressAvailable) return unknown;
   let tot = 0, seen = 0, acc = 0;
   for (const b of boats) {
     if (b.state === "wrecked" || isTokenizedFund(b)) continue;
+    if (b.supply == null) return unknown;
     tot += b.supply;
     if (b.dews == null) continue;
     seen += b.supply;
     acc += b.supply * DEWS_LEVEL[b.dews];
   }
-  if (seen <= 0) return { level: null, band: null, cloudCover: null, wind: null, coverage: tot > 0 ? 0 : null, stale };
+  if (!Number.isFinite(tot) || !Number.isFinite(acc)) return unknown;
+  if (seen <= 0) return { ...unknown, coverage: tot > 0 ? 0 : null };
   const level = acc / seen;
   return {
     level,
@@ -161,7 +168,7 @@ export function stormFlags(boats: readonly Boat[], stress: EndpointTruth): Storm
     if (shape) out.push({ id: b.id, symbol: b.symbol, band: b.dews, score: b.dewsScore, shape });
   }
   const sup = new Map(boats.map((b) => [b.id, b.supply]));
-  return out.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (sup.get(b.id) ?? 0) - (sup.get(a.id) ?? 0) || (a.id < b.id ? -1 : 1)).slice(0, STORM_FLAGS_MAX);
+  return out.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || (sup.get(b.id) ?? -1) - (sup.get(a.id) ?? -1) || (a.id < b.id ? -1 : 1)).slice(0, STORM_FLAGS_MAX);
 }
 
 /**
@@ -171,24 +178,22 @@ export function stormFlags(boats: readonly Boat[], stress: EndpointTruth): Storm
  */
 export const MAIDEN_MAX_GAP_SHARE = 0.02;
 
-const bucketSum = (o: Record<string, number> | null | undefined) => {
-  let s = 0;
-  for (const v of Object.values(o ?? {})) if (typeof v === "number" && Number.isFinite(v)) s += v;
-  return s;
-};
+// A missing history window can indicate a new launch. A partially reported one cannot.
+const noHistory = (current: CoinRow["circulating"], prior: CoinRow["circulatingPrevWeek"]) =>
+  prior == null || !Object.keys(prior).length || (sameBuckets(current, prior) && completeSupply(prior) === 0);
 
 /** No week-ago supply (absent or 0) while supply now is positive. */
 export function lacksWeekAgo(row: Pick<CoinRow, "circulating" | "circulatingPrevWeek">): boolean {
-  return bucketSum(row.circulating) > 0 && bucketSum(row.circulatingPrevWeek) <= 0;
+  return (completeSupply(row.circulating) ?? 0) > 0 && noHistory(row.circulating, row.circulatingPrevWeek);
 }
 
 /** Share of coins with supply now that lack a week-ago supply (the producer-gap test). */
 export function weekAgoGapShare(rows: ReadonlyArray<Pick<CoinRow, "circulating" | "circulatingPrevWeek">>): number {
   let n = 0, gap = 0;
   for (const r of rows) {
-    if (bucketSum(r.circulating) <= 0) continue;
+    if ((completeSupply(r.circulating) ?? 0) <= 0) continue;
     n++;
-    if (bucketSum(r.circulatingPrevWeek) <= 0) gap++;
+    if ((completeSupply(r.circulatingPrevWeek) ?? 0) <= 0) gap++;
   }
   return n > 0 ? gap / n : 0;
 }
@@ -199,5 +204,5 @@ export function weekAgoGapShare(rows: ReadonlyArray<Pick<CoinRow, "circulating" 
  * gap share ≤ MAIDEN_MAX_GAP_SHARE.
  */
 export function isMaiden(row: Pick<CoinRow, "circulating" | "circulatingPrevWeek" | "circulatingPrevMonth">, feedCurrent: boolean, gapShare: number): boolean {
-  return feedCurrent && gapShare <= MAIDEN_MAX_GAP_SHARE && lacksWeekAgo(row) && bucketSum(row.circulatingPrevMonth) <= 0;
+  return feedCurrent && gapShare <= MAIDEN_MAX_GAP_SHARE && lacksWeekAgo(row) && noHistory(row.circulating, row.circulatingPrevMonth);
 }

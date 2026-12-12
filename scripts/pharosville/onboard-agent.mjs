@@ -13,11 +13,11 @@ const requiredPaths = [
   "docs/pharosville/AGENT_ONBOARDING.md",
   "docs/pharosville/ARCHITECTURE.md",
   "docs/pharosville/TESTING.md",
-  "agents",
+  "docs/pharosville/ART_DIRECTION.md",
 ];
 
 const fallbackNodeMajor = 24;
-const writableScratchPaths = ["outputs"];
+const writableScratchPaths = ["agents", "outputs"];
 
 function summarizeGitStatus(repoRoot) {
   try {

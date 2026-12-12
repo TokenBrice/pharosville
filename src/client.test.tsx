@@ -132,6 +132,8 @@ describe("first-paint poster and arrival shell", () => {
     expect(shell.title).toBe("PharosVille: a living stablecoin harbour");
     expect(shell.querySelector("#root h1")?.textContent).toBe("PharosVille");
     expect([...shell.querySelectorAll("#root dt")].map((node) => node.textContent)).toEqual(HARBOUR_GUIDE.map((row) => row.term));
+    expect([...shell.querySelectorAll("#root dd")].map((node) => node.textContent)).toEqual(HARBOUR_GUIDE.map((row) => row.text));
+    expect(HARBOUR_GUIDE[0].text).toMatch(/core stablecoin.*Tokenized fund boats.*Reserve Anchorage/);
     // D20: without JavaScript the card is finished; only admission (main.tsx) writes "Raising the harbour."
     expect(shell.querySelector("#root [role=status]")?.textContent).toBe("");
     expect(readFileSync(resolve(process.cwd(), "index.html"), "utf8")).not.toContain("Raising the harbour.");

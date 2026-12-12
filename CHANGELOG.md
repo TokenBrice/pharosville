@@ -72,7 +72,7 @@ Collected from `release/v1.9.0` after v1.8.0: a visual pass over the sky, the se
 
 The harbour holds the golden hour: richer skies and sunlit trees frame a quieter town, readings open into evidence you can inspect and carry away, shared links keep their subject, and even the smallest screen gets a finished welcome.
 
-Collected from `release/v1.8.0` after v1.7.0: the fourth and final release of the ultimate enhancement pass (see `agents/pharosville-ultimate/PLAN.md`). Promise amendments: the return digest keeps one local, forgettable reading, described as "this browser's reading" and never transmitted; the Open Graph card carries a small PharosVille wordmark; and the welcome is first-byte HTML, complete without JavaScript. The Weather legend now explains that the town and its animals take shelter in rough weather. No analytical mapping changed.
+Collected from `release/v1.8.0` after v1.7.0: the fourth and final release of the ultimate enhancement pass (see [the archived plan](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/pharosville-ultimate/PLAN.md)). Promise amendments: the return digest keeps one local, forgettable reading, described as "this browser's reading" and never transmitted; the Open Graph card carries a small PharosVille wordmark; and the welcome is first-byte HTML, complete without JavaScript. The Weather legend now explains that the town and its animals take shelter in rough weather. No analytical mapping changed.
 
 - The golden hour reaches further: at sunset and through the blue hour a soft pink belt rests above the Earth's blue-grey shadow opposite the sun, and the sea takes its colours; clear mornings gain rays beside the rising sun. On Medium and High, low sunlight glows through the edges of pines and trees.
 - A sky with depth: the Milky Way turns through clear, dark nights and shooting stars fall within view, no more often than before. Storms gain darker cells and paler seams, lightning stays clear of the Pharos, and rain and snow recede into the distance.
@@ -91,7 +91,7 @@ Collected from `release/v1.8.0` after v1.7.0: the fourth and final release of th
 
 The harbour arrives without a seam and lights its own lamps: the picture settles onto the live world at your own hour, the lamplighter's round walks out from a rebuilt Pharos over a warmer island, shadows hold still, the harbour sounds calm and balanced, and lighter shading and steadier frames keep it smooth on more machines.
 
-Collected from `release/v1.7.0` after v1.6.0: the third release of the ultimate enhancement pass (see `agents/pharosville-ultimate/PLAN.md`). Promise amendments: slips may also carry a staged moment's Day book sentence for its run (never an alarm, never a camera move of their own), and very large or high-density screens draw the world at up to 4 megapixels, trading the finest native-2× sail lettering for steady frames. No analytical mapping changed; reading lights now show their state at once and go dark when their reading is stale.
+Collected from `release/v1.7.0` after v1.6.0: the third release of the ultimate enhancement pass (see [the archived plan](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/pharosville-ultimate/PLAN.md)). Promise amendments: slips may also carry a staged moment's Day book sentence for its run (never an alarm, never a camera move of their own), and very large or high-density screens draw the world at up to 4 megapixels, trading the finest native-2× sail lettering for steady frames. No analytical mapping changed; reading lights now show their state at once and go dark when their reading is stale.
 
 - A visit opens at your own hour: at night on the night harbour, chosen before the page paints. The picture settles softly onto the live harbour around a Pharos that holds still and dissolves with soft edges, on tablets too; with reduced motion it simply crossfades. Then the town's lamps catch one by one, outward from the fire, while the Pharos and every reading's light show at once.
 - At dusk the lamplighter's round is visible from about sunset into the blue hour, lamp by lamp outward from the Pharos. When the harbour stages a moment, a quiet slip shows the Day book's own sentence with a Look button, and the harbourmaster's watch also visits the Pharos, the Shoals and the storm station when their current readings call for it; on touch screens it starts from Help and controls.
@@ -109,7 +109,7 @@ Collected from `release/v1.7.0` after v1.6.0: the third release of the ultimate 
 
 The harbour comes into focus: the Pharos leads the day and owns the night, the water follows the hour, coins are printed on cloth, and the chart chrome becomes one calm instrument you can read, steer and learn at your own pace.
 
-Collected from `release/v1.6.0` after v1.5.0: the second release of the ultimate enhancement pass (see `agents/pharosville-ultimate/PLAN.md`). Promise amendments: coin marks are printed on cloth (v1.4.1 kept full-contrast marks at every range), the overlay turns to a dark night bridge after dusk, and the Ledger's Pre-launch tab is now Admission. No analytical mapping changed.
+Collected from `release/v1.6.0` after v1.5.0: the second release of the ultimate enhancement pass (see [the archived plan](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/pharosville-ultimate/PLAN.md)). Promise amendments: coin marks are printed on cloth (v1.4.1 kept full-contrast marks at every range), the overlay turns to a dark night bridge after dusk, and the Ledger's Pre-launch tab is now Admission. No analytical mapping changed.
 
 - The Pharos leads the day: a bluer sky, a cleaner sea haze and a whiter limewash keep the tower the brightest thing against its sky, and the overview keeps the Pharos and the docked rows in focus.
 - The night belongs to the fire. After dusk the charts turn to a dark night bridge (a slow fade, or a cut when motion is reduced) and back to paper at dawn, so the Pharos's fire, not the chrome, is the brightest thing on a night screen.
@@ -135,7 +135,7 @@ Collected from `release/v1.5.1` after v1.5.0: a fix-forward patch for a defect r
 
 The harbour says exactly what it knows: every reading names its source and how current it is, a rising storm no longer looks like stale fog, and the world explains and recovers from interruptions instead of stalling.
 
-Collected from `release/v1.5.0` after v1.4.1: the first release of the ultimate enhancement pass (see `agents/pharosville-ultimate/PLAN.md`). No analytical mapping changed; where a reading's wording or sound source changed, it is listed below.
+Collected from `release/v1.5.0` after v1.4.1: the first release of the ultimate enhancement pass (see [the archived plan](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/pharosville-ultimate/PLAN.md)). No analytical mapping changed; where a reading's wording or sound source changed, it is listed below.
 
 - Every reading says how current it is. Panels, hover tags and the ledger state each source on its own line (current with its update time, stale with when it was last observed, or unavailable), the corner keeps a short status word, and a missing reading is never described as clear water or a calm sky. Fog over the harbour now appears only when the fleet's own data is stale and dated.
 - Details that had gone missing are back: the Pharos panel says when the Stability Index was computed without stress or depeg inputs (and the horn shutter narrows the beam), the tide gauge shows its 24-hour and 30-day changes again, and a change of methodology is no longer reported as a market event.
@@ -161,7 +161,7 @@ Collected from `release/v1.4.1` after v1.4.0 (the fleet legibility fix). No data
 
 The harbour comes alive: the fleet rides at anchor instead of scattering like confetti, one wind moves sea, sails, trees and sky, the Pharos's light falls on the world it watches, weather rolls in from the horizon, the hinterland is farmed and inhabited, and the data's real moments are staged, sparingly, and written down.
 
-Collected from `feat/prettier` after v1.3.0 (the 2026-10-24 sweep; see `agents/claudeville-prettier/PLAN.md`). No existing data mapping changed; every new cue below names its source and has the same words in a panel or tag.
+Collected from `feat/prettier` after v1.3.0 (the 2026-10-24 sweep; see [the archived plan](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/claudeville-prettier/PLAN.md)). No existing data mapping changed; every new cue below names its source and has the same words in a panel or tag.
 
 - The fleet rides at anchor. Far hulls fly smaller burgees, their emblems melt into the sail's dye and their hulls gain a pale sheer and a bright waterline; sails are dyed in earth pigments (every coin keeps its hue); ships sit in the water with a dark waterline, a wet band and a glassy slick downwind. The ship you hover, select or search keeps full colour.
 - Water with depth and light. A dredged channel, sandy shallows and sea-grass on the bed; clouds drift across the harbour's mirror; swell lines arrive and break, quays carry a wet run-up line; the sea receives the sun's shadow, so at dawn and in the golden hour the Pharos lays a long blue finger across the bay. Far ships and shores settle into the day's haze (decorative distance, never the stale-data fog). Summer nights: wakes glow faintly.
@@ -181,7 +181,7 @@ Collected from `feat/prettier` after v1.3.0 (the 2026-10-24 sweep; see `agents/c
 
 The same harbour arrives with less to download, keeps its work off the sailing frame, and welcomes smaller screens without loading the world.
 
-Collected from `perf/need-for-speed` after v1.2.1 (`main..HEAD` and the integrated phase-3 work; see `agents/2026-10-19-need-for-speed/impl/STATUS.md`).
+Collected from `perf/need-for-speed` after v1.2.1 (`main..HEAD` and the integrated phase-3 work; see [the archived implementation record](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/2026-10-19-need-for-speed/impl/STATUS.md)).
 
 - Faster arrival: lossless asset packs use Brotli compression, unchanged files stay cached at immutable content-hashed addresses, and the live feeds send only the fields the harbour and its records need. The scenery and the readings keep their detail.
 - Steadier frames: quality and weather changes prepare shaders ahead of taking over instead of doing all that work in one sailing frame. A depth prepass makes the island and civic quarter cheaper to shade, and the sky and ocean skip redundant work. Browsers without parallel shader compilation, or a preparation that stalls, can still pause on shader work; scenery is never discarded to hide the delay.
@@ -204,7 +204,7 @@ Collected from `main` after v1.2.0.
 
 The town around the Pharos now belongs to the Pharos's own age: a painted Mediterranean harbour of stoas, temple fronts, clay-tiled houses, umbrella pines and an ancient fleet, with every building and ship meaning exactly what it did before.
 
-Collected from `restyle/classical` after v1.1.0 (P0-P8; see `agents/2026-10-15-classical-town/`).
+Collected from `restyle/classical` after v1.1.0 (P0-P8; see [the archived project](https://github.com/TokenBrice/pharosville/tree/aac118546936639606532e8edc154e09b830259b/agents/2026-10-15-classical-town)).
 
 - The civic quarter is Ptolemaic Alexandria: an Ionic Customs House with its Tower of the Winds, the Registry behind a temple front, the Ethereum office as a painted stoa, and the Mint of Moneta with a gilt acroterion and bronze-capped flues instead of factory stacks. The Burn is a fire altar, the Chart Room an exedra, the storm-signal station flies wicker cones, the Harbourmaster keeps a loggia and the Keeper's Log a tholos; the seven chain offices are classical, still flagged in their chain's colours and crests.
 - The town is a Mediterranean harbour town: courtyard and terrace houses in limewash and ochre with painted bands, shutters, outside stairs, pergolas and roof terraces under clay tiles, lit windows as plain warm openings at night, horrea on the quays, fire-bowl beacons on the pier heads, a Cycladic windmill, and terraced gardens where a stone wall stood behind the Storm Station.
@@ -218,7 +218,7 @@ Collected from `restyle/classical` after v1.1.0 (P0-P8; see `agents/2026-10-15-c
 
 The harbour now lives through the year and through the market's weather: seasons follow your calendar, storms follow the stress signals, twice as many boats are out sailing, Wreck Cove tells each dead coin's story, and the world loads faster and runs on unfolded foldables and tablets.
 
-Collected from `reboot/harbour` after v1.0.0 (P9-P10, the need-for-speed pass and device support; see `agents/2026-10-13-pharosville-reboot/`).
+Collected from `reboot/harbour` after v1.0.0 (P9-P10, the need-for-speed pass and device support; see [the archived project](https://github.com/TokenBrice/pharosville/tree/aac118546936639606532e8edc154e09b830259b/agents/2026-10-13-pharosville-reboot)).
 
 - Seasons follow the visitor's calendar and hemisphere and are decorative: spring blossom and fresh greens, deep summer, amber and red autumn with falling leaves, and winter snow on roofs and land with bare trees and icicles, under a seasonal sun path.
 - Storminess is data: the early-warning stress band sets the cloud deck, wind, rain or snow, lightning, wet ground and sea spray, from fair skies when calm to a full storm at Danger, and a rainbow marks a recovery from an alert. Fog still means stale data only. The opt-in ambience gains rain, thunder, gusts, the hush of snow and seasonal birdsong.
@@ -232,7 +232,7 @@ Collected from `reboot/harbour` after v1.0.0 (P9-P10, the need-for-speed pass an
 
 PharosVille is reborn as a lantern-lit harbour island where every stablecoin is a boat: the Pharos of Alexandria keeps the market's watch, the sea and sky carry the readings, and the whole world is legible at a glance.
 
-Collected from the `reboot/harbour` branch (P1-P9, see `agents/2026-10-13-pharosville-reboot/PLAN.md`) after v0.20.1, including the per-chain null-holdings fix from #71. Replaces the Garden Observatory world, which never shipped.
+Collected from the `reboot/harbour` branch (P1-P9, see [the archived plan](https://github.com/TokenBrice/pharosville/blob/aac118546936639606532e8edc154e09b830259b/agents/2026-10-13-pharosville-reboot/PLAN.md)) after v0.20.1, including the per-chain null-holdings fix from #71. Replaces the Garden Observatory world, which never shipped.
 
 - A new world on one three.js WebGL2 engine: a bounded harbour island in a crafted-miniature style, authored as reproducible Blender kits, seen from a 3/4 view with pan and zoom, with a poster first paint that crossfades to the live harbour. Windows too small to chart keep the welcome page and request no world data or runtime.
 - Every stablecoin is a boat. Each sails a circuit between its chains' harbours and docks longest where it holds the most supply; 15-17% of the fleet is under way at any moment, with real dockings, mooring lines and wakes. Boats show their coin's real logo on brand-coloured sails, and USDT, USDC, USDe and USDS sail their own Titan-class ships.

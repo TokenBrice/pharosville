@@ -47,7 +47,11 @@ function cloudShadow(s: Sky, bh: number, n: number, nb: number, g: number) {
     deck.cover = smoothstep(k, k + 0.16, n);
     r = 1 - w * deck.cover;
   }
-  if (s.breaks > 0.001) r = mix(r, 1 - 0.55 * smoothstep(0.4, 0.47, nb), s.breaks);
+  if (s.breaks > 0.001) {
+    const lit = 1 - smoothstep(0.4, 0.47, nb);
+    deck.cover *= 1 - lit * s.breaks;
+    r = mix(r, 1 - 0.55 * (1 - lit), s.breaks);
+  }
   if (s.squall > 0.001) r *= 1 - s.squall * g;
   return { r, deck };
 }
@@ -96,6 +100,19 @@ describe("E01 clouds in the mirror under a weather front", () => {
     expect(weightNow(s, 0, 0.5, 0, 0)).toBe(0);
   });
 
+  it("opens the mirror above sunlit water without altering the front grade or erasing a squall's shadow", () => {
+    for (const bh of steps(4)) for (const breaks of steps(5)) {
+      const s = sky("ALERT", "CALM", 1, 0, breaks, 0.32);
+      const gap = cloudShadow(s, bh, 1, 0.4, 0);
+      const closed = cloudShadow(s, bh, 1, 0.47, 0);
+      expect(gap.deck.cover).toBeCloseTo(1 - breaks);
+      expect(closed.deck.cover).toBe(1);
+      expect(gap.deck.storm).toBe(closed.deck.storm);
+      expect(gap.r - closed.r).toBeCloseTo(0.55 * breaks);
+      expect(cloudShadow(s, bh, 1, 0.4, 1).r).toBeCloseTo(gap.r * 0.68);
+    }
+  });
+
   it("leaves settled weather exactly as it was (Calm included), by day and by night", () => {
     for (const band of BANDS) for (const sunUp of [0, 0.02, 0.3, 1]) for (const night of [0, 1]) {
       const s = sky(band, band, sunUp, night);
@@ -120,13 +137,15 @@ describe("E01 clouds in the mirror under a weather front", () => {
   });
 
   it("pins the twin to the shaders", () => {
-    expect(CLOUD_SHADOW_GLSL).toContain("float hbCloudShadow(vec2 xz, out vec2 deck) {");
+    expect(CLOUD_SHADOW_GLSL).toContain("float hbCloudShadow(vec2 xz, vec2 breakXZ, out vec2 deck) {");
     expect(CLOUD_SHADOW_GLSL).toContain("deck = vec2(0.0, 1.0 - smoothstep(0.435, 0.546, k));");
     expect(CLOUD_SHADOW_GLSL).toContain("deck.x = smoothstep(k, k + uCloudShadowK.y, n);");
     expect(CLOUD_SHADOW_GLSL).toContain("r = 1.0 - w * deck.x;");
-    expect(CLOUD_SHADOW_GLSL).toContain("float hbCloudShadow(vec2 xz) { vec2 deck; return hbCloudShadow(xz, deck); }");
+    expect(CLOUD_SHADOW_GLSL).toContain("deck.x *= 1.0 - lit * uCloudShadowG.z;");
+    expect(CLOUD_SHADOW_GLSL).toContain("float hbCloudShadow(vec2 xz) { vec2 deck; return hbCloudShadow(xz, xz, deck); }");
     expect(SEA_TONE_GLSL).toContain("if (max(uCloudShadow.w, uCloudShadowG.y * step(0.5, uCloudShadowF.w)) < 0.001) return vec4(sky, 0.0);");
-    expect(SEA_TONE_GLSL).toContain("hbCloudShadow(q, deck);");
+    expect(SEA_TONE_GLSL).toContain("hbCloudShadow(q, p.xz, deck);");
+    expect(SEA_TONE_GLSL).toMatch(/vec4 hbMirrorClouds\([^{}]+\{\s*#ifdef HB_LITE\s*return vec4\(sky, 0\.0\);/);
     expect(SEA_TONE_GLSL).toContain("float cc = clamp(deck.x, 0.0, 1.0);");
     expect(SEA_TONE_GLSL).toContain("cloud = mix(cloud, vec3(l) * vec3(0.86, 0.94, 1.07) * 0.85, deck.y);");
     expect(SEA_TONE_GLSL).not.toMatch(/\/\s*uCloudShadow\.w/);

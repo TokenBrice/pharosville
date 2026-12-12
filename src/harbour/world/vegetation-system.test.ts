@@ -174,6 +174,13 @@ describe("HBVG v1 binary parser", () => {
   });
 });
 
+async function loadVegetation() {
+  await MeshoptDecoder.ready;
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation.glb"));
+  return loader.parseAsync(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength), "");
+}
+
 describe("prototype dequantization to true metres", () => {
   it("bakes node translation & scale into Float32 metres without mutating source GLTF geometry", () => {
     const src = makeQuantizedPrototype("almond_spread", [0.056, 2.936, -0.204], 3.6095);
@@ -206,11 +213,7 @@ describe("prototype dequantization to true metres", () => {
   });
 
   it("loads the shipped public/harbour/flora/vegetation.glb, matches all 18 LOD0 + 18 *_lod LOD1 prototypes, and dequantizes to metre scale", async () => {
-    await MeshoptDecoder.ready;
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation.glb"));
-    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-    const gltf = await loader.parseAsync(ab, "");
+    const gltf = await loadVegetation();
     const prototypes = indexPrototypeMeshes(gltf.scene);
 
     let totalLod0Tris = 0;
@@ -255,6 +258,50 @@ describe("prototype dequantization to true metres", () => {
 });
 
 describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallback", () => {
+  it("keeps all shipped seeds and species distinct across LODs, including the 34 formerly flowering vine rows", async () => {
+    const gltf = await loadVegetation();
+    const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
+    const parsed = parseVegetationInstances(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+    const mats = new HarbourMaterials(createWorldUniforms());
+    // Keep HBVG bucket order so we can compare every packed seed with its source.
+    const built = buildVegetationPools(gltf.scene, parsed, mats.vegSolid(), mats.vegDepth(), { minSplitCount: Infinity });
+    expect(built.pools.map(p => p.protoName.split("_")[0])).toEqual([
+      "pine", "pine", "pine", "pine", "cypress", "cypress", "cypress", "olive", "olive", "olive",
+      "plane", "plane", "almond", "almond", "fig", "pomegranate", "vine", "vine",
+    ]);
+    let almonds = 0, vines = 0, oldPinkVines = 0;
+    for (const pool of built.pools) {
+      const meta = pool.lod0Geometry.attributes.aVegMeta;
+      expect(pool.lod1Geometry!.attributes.aVegMeta).toBe(meta);
+      for (const geometry of [pool.lod0Geometry, pool.lod1Geometry!]) {
+        const color = geometry.attributes.color;
+        const pids = new Set<number>();
+        for (let i = 0; i < color.count; i++) pids.add(Math.round(color.getW(i) * 16));
+        expect(pids, pool.protoName).toEqual(new Set([0, pool.protoId < 10 ? 14 : 8]));
+      }
+      const records = parsed.buckets[pool.protoId];
+      expect(meta.count).toBe(records.length);
+      for (let i = 0; i < meta.count; i++) {
+        const packed = meta.getX(i), proto = Math.floor(packed);
+        const tree = Math.floor((packed - proto) * 256) / 255;
+        expect(proto).toBe(pool.protoId);
+        expect(tree).toBe(records[i].seed);
+        if (proto === 12 || proto === 13) almonds++;
+        if (proto >= 16) {
+          vines++;
+          if (tree >= 0.45) oldPinkVines++;
+        }
+      }
+      pool.lod0Geometry.dispose();
+      pool.lod1Geometry!.dispose();
+      pool.mesh.dispose();
+    }
+    expect({ almonds, vines, oldPinkVines }).toEqual({ almonds: 70, vines: 54, oldPinkVines: 34 });
+    for (const g of built.baseGeometries) g.dispose();
+    gltf.scene.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
+    mats.dispose();
+  });
+
   it("handles missing / 404 vegetation-instances.bin gracefully without crashing", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
     const assets = new AssetStore();
@@ -277,8 +324,8 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
   it("mounts InstancedMeshes with aVegMeta (no instanceColor), binds vegDepth & opts into StaticDepthRegistry", async () => {
     const bin = encodeHbvg([
       { x: 10, y: 2, z: -15, yawU16: 16384, scaleXZ: 100, scaleY: 160, protoId: 0, seed: 51, luma: 128, swayGain: 204 },
-      { x: 24, y: 3, z: -20, yawU16: 49152, scaleXZ: 180, scaleY: 90, protoId: 0, seed: 204, luma: 255, swayGain: 0 },
-      { x: -12, y: 5, z: 8, yawU16: 0, scaleXZ: 128, scaleY: 128, protoId: 10, seed: 100, luma: 0, swayGain: 128 },
+      { x: 24, y: 3, z: -20, yawU16: 49152, scaleXZ: 180, scaleY: 90, protoId: 0, seed: 0, luma: 255, swayGain: 0 },
+      { x: -12, y: 5, z: 8, yawU16: 0, scaleXZ: 128, scaleY: 128, protoId: 10, seed: 255, luma: 0, swayGain: 128 },
     ]);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url === VEGETATION_INSTANCES_URL) return new Response(bin, { status: 200, headers: { "content-type": "application/octet-stream" } });
@@ -325,7 +372,9 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     expect(meta).toBeInstanceOf(THREE.InstancedBufferAttribute);
     expect(meta.itemSize).toBe(4);
     expect(meta.count).toBe(2);
-    expect(meta.getX(0)).toBeCloseTo(51 / 255, 5);
+    expect(meta.getX(0)).toBe(51.5 / 256);
+    expect(meta.getX(1)).toBe(0.5 / 256);
+    expect(plane.geometry.attributes.aVegMeta.getX(0)).toBe(10 + 255.5 / 256);
     expect(meta.getY(0)).toBeCloseTo(decodeLumaByte(128), 5);
     expect(meta.getZ(0)).toBeCloseTo(decodeSwayGainByte(204), 5);
     expect(meta.getW(0)).toBeGreaterThanOrEqual(0);
@@ -482,6 +531,23 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
 });
 
 describe("HB_VEG_INSTANCED shader contracts", () => {
+  it.each([false, true])("reserves tree blossom for almonds and gives vines a separate calendar (lite=%s)", lite => {
+    const mats = new HarbourMaterials(createWorldUniforms());
+    mats.setLite(lite);
+    const { defines, fragmentShader } = assembleShader(mats.vegSolid());
+    expect("HB_LITE" in (defines ?? {})).toBe(lite);
+    const instanced = fragmentShader.split("float proto = floor(vVegMeta.x);")[1].split("#else")[0];
+    expect(instanced).toContain("if (proto >= 16.0) return mix(hbVine(col, tree, patShade, dW), twig, fall);");
+    expect(instanced).toContain("float bloomTree = hbIs(proto, 12.0) + hbIs(proto, 13.0);");
+    expect(instanced).not.toContain("step(0.45, tree)");
+    const vine = fragmentShader.split("vec3 hbVine(")[1].split("vec3 hbFoliage(")[0];
+    expect(vine).toContain("smoothstep(0.20, 0.32, p)");
+    expect(vine).toContain("smoothstep(0.72, 0.83, p)");
+    expect(vine).toMatch(/#ifndef HB_LITE\s+float ripe = smoothstep\(0.55, 0.63, p\) \* \(1.0 - smoothstep\(0.68, 0.75, p\)\)/);
+    expect(vine).not.toMatch(/bloom|uTime/);
+    mats.dispose();
+  });
+
   it("compiles evergreen PID-14 classification, 0.97 winter bare discard, aVegMeta, and instanced sway across colour/depth/predepth", () => {
     const u = createWorldUniforms();
     u.uFoliage.value.set(0, 0, 0, 1); // winter (HB_BARE active)
@@ -505,7 +571,8 @@ describe("HB_VEG_INSTANCED shader contracts", () => {
     expect(solidShader.vertexShader).toContain("float hbSwGain = aVegMeta.z;");
     expect(solidShader.fragmentShader).toContain("varying vec4 vVegMeta;");
     expect(solidShader.fragmentShader).toContain("return hbIs(pid, 14.0);");
-    expect(solidShader.fragmentShader).toContain("float tree = vVegMeta.x;");
+    expect(solidShader.fragmentShader).toContain("float proto = floor(vVegMeta.x);");
+    expect(solidShader.fragmentShader).toContain("float tree = floor(fract(vVegMeta.x) * 256.0) / 255.0;");
     expect(solidShader.fragmentShader).toContain("diffuseColor.rgb *= vVegMeta.y;");
     expect(solidShader.fragmentShader).toContain("vec3 Pl = P + vVegMeta.w * 17.0;");
     expect(solidShader.fragmentShader).toContain("if (hbBareNoise < hbBare * 0.97) discard;");

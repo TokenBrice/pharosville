@@ -19,7 +19,7 @@ import { planSails, printFill, ROLE_BODY, type EmblemFrame, type SailMeshOut } f
  *   aMeta = (kind 0 opaque | 1 sail | 2 cover, node, brand 0..1 (opaque) | sail role (sail-plan ROLE_*), flag 0..1)
  *     LOD sails (hb_opaque in the kit: rig paint 8 in the full hull's cloth colour) bake as kind 1 so they take the dye,
  *     and carry the full hull's main roundel (its EmblemFrame, projected), so a small far hull still shows her coin.
- *     node: 0 rigid · 1 rigid + mirrored on port tack · 2 boom · 3 boom_2 · 4 jib
+ *     node: 0 rigid · 1 rigid + mirrored on port tack · 2 boom · 3 boom_2 · 4 jib · 5 rowing oar
  *   aPivot / aAxis: rotation pivot + axis of the node's group (boom: gooseneck, +y; jib: tack, stay axis)
  *   aPaint = (livery region, x / (loa / 2) | tube radius, _AO ?? 1): the kit's _PAINT corner attribute (0 keep ·
  *     1 + 0.98 t topsides, t boot-top 0 .. sheer 1 · 3 sheer stripe / band · 4 deck · 5 rail cap · 6 inside bulwarks ·
@@ -79,8 +79,8 @@ export const KIND_WINDOW = 5;
 const MIRROR_RIGID = new Set(["yards", "sail_extra", "oars", "yard_artemon", "steering_oar"]);
 /**
  * Oar banks (06-F3): node 5, each oar pivoting about its own thole pin (aPivot = the oar's inboard end, found by
- * a connected-component scan; aAxis unused). Symmetric port/starboard, so never mirrored on a tack. LOD hulls
- * keep them rigid (node 1): far away the strip just holds its pose.
+ * a connected-component scan; aAxis unused). Symmetric port/starboard, so never mirrored on a tack. Titan LODs
+ * retain individual blades. Other galleys have a single strip per bank and keep node 1 at distance.
  */
 export const NODE_OARS = 5;
 /** Square rigs hang these from _heel, braced with the yard: mirrored on port tack like the yards. */
@@ -298,6 +298,7 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
   g.setAttribute("aAxis", new THREE.Float32BufferAttribute(AX, 3));
   g.setAttribute("aPaint", new THREE.Float32BufferAttribute(PA, 3));
   g.setIndex(I);
+  if (opts.lod && gltf.scene.children.some((root) => root.userData.family === "titan")) assignTitanLodOars(g);
   g.userData.cloth = clothOut;
   g.userData.emblem = [...sails.values()].find((x) => x.frame)?.frame ?? null;
   // bounds cover the set AND furled shapes and the boom swung either way
@@ -338,7 +339,7 @@ const BUNDLE_DEPTH = 0.8, BUNDLE_DROP = 0.85, BUNDLE_BEAM = 0.9;
 const ROLL_SLIM = 0.22;
 
 /** Connected components of a mesh by index connectivity and shared world positions (5 mm quantization). */
-function meshComponents(geo: THREE.BufferGeometry, W: Float32Array): Map<number, number[]> {
+function meshComponents(geo: THREE.BufferGeometry, W: ArrayLike<number>): Map<number, number[]> {
   const nv = geo.attributes.position.count;
   const parent = new Int32Array(nv).map((_, i) => i);
   const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
@@ -360,6 +361,24 @@ function meshComponents(geo: THREE.BufferGeometry, W: Float32Array): Map<number,
     if (list) list.push(vi); else groups.set(r, [vi]);
   }
   return groups;
+}
+
+/** tt_lod.py merges the oars into the hull. Each blade is an isolated quad with a fixed inboard
+ * edge and two submerged tips that rake aft and up. Use the baked, dequantized furl deltas. */
+function assignTitanLodOars(geo: THREE.BufferGeometry): void {
+  const { position, aFurl, aMeta, aPivot } = geo.attributes;
+  for (const verts of meshComponents(geo, position.array).values()) {
+    if (verts.length !== 4) continue;
+    const tips = verts.filter((v) => position.getY(v) < 0 && aFurl.getX(v) < 0 && aFurl.getY(v) > 0);
+    if (tips.length !== 2) continue;
+    const roots = verts.filter((v) => position.getY(v) > 0 && tmpV.fromBufferAttribute(aFurl, v).lengthSq() === 0);
+    if (roots.length !== 2) continue;
+    const pin = tmpV.fromBufferAttribute(position, roots[0]).lerp(tmpP.fromBufferAttribute(position, roots[1]), 0.5);
+    for (const v of verts) {
+      aMeta.setY(v, NODE_OARS);
+      aPivot.setXYZ(v, pin.x, pin.y, pin.z);
+    }
+  }
 }
 
 /** Extract each square-rig yard's mast-hinge centroid (kit frame) from `yards` / `yard_artemon` meshes. */

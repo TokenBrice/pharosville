@@ -13,10 +13,13 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("shows at most five named ships and offers selection, Cancel and native Escape", () => {
   const set = vi.fn(), select = vi.fn();
-  const store = { set, select, boat: (id: string) => ({ symbol: id.toUpperCase(), name: `Coin ${id}` }) } as unknown as HarbourUIStore;
+  const store = { set, select, ctx: { services: new Map() }, boat: (id: string) => id === "1"
+    ? { id: "rlusd-ripple", symbol: "RLUSD", name: "Ripple USD" }
+    : { id, symbol: id.toUpperCase(), name: `Coin ${id}` } } as unknown as HarbourUIStore;
   render(<StoreContext.Provider value={store}><ShipChooser choices={Array.from({ length: 8 }, (_, i) => ({ kind: "boat", id: `${i}` }))} /></StoreContext.Provider>);
   const dialog = screen.getByRole("dialog", { name: "Choose a ship" });
   expect(screen.getAllByRole("button")).toHaveLength(6);
+  expect(screen.getByRole("button", { name: "RLUSD · Ripple USD · courier trireme" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "0 · Coin 0" }));
   expect(select).toHaveBeenCalledWith({ kind: "boat", id: "0" });
   fireEvent.click(screen.getByRole("button", { name: "Cancel" })); expect(set).toHaveBeenLastCalledWith({ shipChoices: [] });

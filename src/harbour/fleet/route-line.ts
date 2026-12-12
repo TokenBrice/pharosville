@@ -6,9 +6,8 @@ import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
  * The route as a chart line (12-M3): when a circuit boat is selected, today's rounds under the plan are
  * pencilled on the water as a navigator would — the leg she is on in brass dashes that draw on once the
  * camera has landed (fading out behind her), later legs fainter and finer, a brass tick at each port of
- * call. Data-bound: the plan's dock time per chain is the coin's supply share (D11); the panel's circuit
- * list says the same in words ("today's rounds (from supply share)"). Static single-chain hulls have no
- * route and draw nothing.
+ * call. Dock time uses a rounded weight for the stops retained in the simulation. The panel keeps
+ * reported chain amounts and simulated time separate. Static single-chain hulls draw no route.
  *
  * One draw (a screen-width ribbon expanded in the vertex shader), ≤ ~4k vertices, only while selected.
  */
@@ -17,8 +16,8 @@ import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
 export const ROUTE_STEP_M = 4;
 /** Height above mean sea level (m): above the swell's usual troughs, so the line lies on the water. */
 const LIFT_M = 0.8;
-/** Dash length (m) on the current leg; later legs are dotted at half that. */
-const DASH_M = 9;
+/** Dash period at the camera target in CSS px, before foreshortening. */
+const DASH_PX = 13;
 /** Draw-on time (s) after the glide lands. */
 const DRAW_S = 0.6;
 /** Re-read the itinerary this often (s): she casts off for the next leg, or the plan changes. */
@@ -58,7 +57,7 @@ const VERT = /* glsl */ `
 attribute vec2 aSide;
 attribute vec2 aNormal;
 attribute float aS;
-uniform float uWidth;
+uniform vec2 uPixel;
 uniform float uOceanOn;
 uniform float uTime;
 uniform vec3 uCameraPos;
@@ -68,12 +67,13 @@ uniform sampler2D uSdf;
 uniform vec2 uSceneCenter;
 varying float vS;
 varying float vKind;
+varying float vSide;
 ${OCEAN_DISP_GLSL}
 void main() {
   vS = aS;
   vKind = aSide.y;
-  float w = uWidth * (aSide.y > 1.5 ? 1.4 : aSide.y > 0.5 ? 0.7 : 1.0);
-  vec3 p = position + vec3(aNormal.x, 0.0, aNormal.y) * aSide.x * w;
+  vSide = aSide.x;
+  vec3 p = position;
   if (uOceanOn > 0.5) {
     vec2 suv = (p.xz - uSdfBounds.xy) / max(uSdfBounds.zw - uSdfBounds.xy, vec2(1.0));
     float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
@@ -87,7 +87,14 @@ void main() {
     vec2 sn = uFftOn > 0.5 ? hbShoreNormal(uSdf, suv, coast, inside) : vec2(0.0);
     p.y += hbOceanDisp(p.xz, uTime, amp, damp, camD, depth, coast, sn).y;
   }
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  // Expand across the projected tangent, so even an east-west course keeps its hairline.
+  mat4 pv = projectionMatrix * modelViewMatrix;
+  vec4 c = pv * vec4(p, 1.0);
+  vec4 t = pv * vec4(aNormal.y, 0.0, -aNormal.x, 0.0);
+  vec2 d = (t.xy * c.w - c.xy * t.w) / uPixel;
+  float w = vKind > 1.5 ? 1.65 : vKind > 0.5 ? 1.0 : 1.3;
+  c.xy += vec2(d.y, -d.x) / max(length(d), 0.001) * uPixel * c.w * w * vSide;
+  gl_Position = c;
 }`;
 
 const FRAG = /* glsl */ `
@@ -98,20 +105,22 @@ uniform float uK;         // presence 0..1
 uniform float uDash;
 varying float vS;
 varying float vKind;
+varying float vSide;
 void main() {
+  float aa = max(0.0001, 0.5 * fwidth(vS));
   if (vS > uDraw) discard;
-  float a;
-  if (vKind > 1.5) a = 0.9;                                       // port tick
-  else if (vKind > 0.5) {                                         // later legs: fine dots, faint
-    if (fract(vS / (uDash * 0.5)) > 0.4) discard;
-    a = 0.38;
-  } else {                                                        // the leg she sails: dashes, fading out behind her
-    if (fract(vS / uDash) > 0.58) discard;
-    a = 0.85 * smoothstep(uBoatS - 40.0, uBoatS - 4.0, vS);
+  float a = 0.9;
+  if (vKind < 1.5) {
+    bool later = vKind > 0.5;
+    float period = uDash * (later ? 0.62 : 1.0);
+    float gap = abs(fract(vS / period) - 0.5) - (later ? 0.18 : 0.29);
+    a = later ? 0.5 : 0.78 * smoothstep(uBoatS - 40.0, uBoatS - 4.0, vS);
+    a *= 1.0 - smoothstep(-aa, aa, gap * period);
   }
-  a *= uK;
+  float side = abs(vSide);
+  a *= uK * (1.0 - smoothstep(0.52, 1.0, side));
   if (a < 0.01) discard;
-  gl_FragColor = vec4(uColor, a);
+  gl_FragColor = vec4(uColor * (1.0 - 0.86 * smoothstep(0.32, 0.8, side)), a);
 }`;
 
 export class RouteLine {
@@ -141,8 +150,8 @@ export class RouteLine {
     this.mat = new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG,
       uniforms: {
-        uColor: { value: new THREE.Color(0.72, 0.5, 0.18) }, uDraw: { value: 0 }, uBoatS: { value: 0 },
-        uK: { value: 0 }, uDash: { value: DASH_M }, uWidth: { value: 0.6 },
+        uColor: { value: new THREE.Color(0.83, 0.62, 0.29) }, uDraw: { value: 0 }, uBoatS: { value: 0 },
+        uK: { value: 0 }, uDash: { value: 1 }, uPixel: { value: new THREE.Vector2() },
         uOceanOn: { value: oc ? 1 : 0 },
         uTime: oc?.uTime ?? { value: 0 },
         uCameraPos: ctx.uniforms?.uCameraPos ?? { value: new THREE.Vector3() },
@@ -194,13 +203,13 @@ export class RouteLine {
     u.uDraw.value = reduced || this.drawT >= DRAW_S ? this.total + 1 : this.total * (this.drawT / DRAW_S) ** 0.7;
     u.uK.value = this.k;
     u.uBoatS.value = this.backing ? -1e6 : boat ? this.placeOf(boat[0], boat[1]) : 0;
-    // about 1.6 px wide at any zoom
     const cam = this.ctx.camera, h = this.ctx.renderer.domElement.clientHeight || innerHeight;
     const dist = cam.position.distanceTo(this.ctx.rig.target);
-    u.uWidth.value = Math.max(0.25, (dist * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) * 2 / h) * 0.8);
+    u.uPixel.value.set(2 / (h * cam.aspect), 2 / h);
+    u.uDash.value = DASH_PX * dist * 2 / (h * cam.projectionMatrix.elements[5]);
     const night = this.ctx.uniforms.uNight.value;
     if (this.backing) u.uColor.value.setRGB(0.8, 0.64, 0.34).multiplyScalar(1 - 0.5 * night);
-    else u.uColor.value.setRGB(0.72, 0.5, 0.18).multiplyScalar(1 - 0.55 * night);
+    else u.uColor.value.setRGB(0.83, 0.62, 0.29).multiplyScalar(1 - 0.4 * night);
   }
 
   /** Her arc length on the current leg: the nearest resampled point. */

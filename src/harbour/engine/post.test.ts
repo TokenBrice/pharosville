@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { BloomEffect, EdgeDetectionMaterial, type Pass, RenderPass, SMAAEffect, SMAAPreset, SMAAWeightsMaterial, TiltShiftEffect, VignetteEffect } from "postprocessing";
+import { BloomEffect, EdgeDetectionMaterial, EffectPass, type Pass, RenderPass, SMAAEffect, SMAAPreset, SMAAWeightsMaterial, TiltShiftEffect, VignetteEffect } from "postprocessing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fillGradeLUT, gradePixel, GtaoEffect, gtaoDirsFor, gtaoStepsFor, HarbourBloomEffect, LUT_SIZE, PostChain, SlicedGradeLUT, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
 import { PreparationQueue } from "./preparation-queue";
@@ -247,7 +247,7 @@ describe("E08 overview focus", () => {
     // (private fields set directly: the chain is built without a WebGL renderer)
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer: { toneMappingExposure: 1 }, bloom: new BloomEffect(), tiltShift, vignette,
+      renderer: { toneMappingExposure: 1 }, composer: { passes: [] }, bloom: new BloomEffect(), tiltShift, vignette,
       cam: camera, focusV: new THREE.Vector3(), band: { lo: 0, hi: 0 }, lutAge: 0, lutKey: new Float32Array(15),
       tiltNear: 715, tiltFar: 1000, tiltShiftEnabled: false,
       tiltFocus: [new THREE.Vector3(...heroPoints(L)[0]), lantern], tiltDock: dock,
@@ -275,6 +275,43 @@ describe("E08 overview focus", () => {
 });
 
 describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
+  it("reconstructs the rig's actual depth after zoom, breathing and late pass insertion without recompiling", () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const camera = new THREE.PerspectiveCamera(25, 1.6, 5, 9000);
+    const rig = new CameraRig(camera);
+    rig.maxDistance = 1150;
+    const main = new EffectPass(camera, new GtaoEffect(camera));
+    const passes: Pass[] = [new RenderPass(new THREE.Scene(), camera), main];
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    Object.assign(chain, {
+      cam: camera, renderer: {}, composer: { passes }, bloom: new BloomEffect(), tiltShift: new TiltShiftEffect(),
+      vignette: new VignetteEffect(), tiltNear: 260, tiltFar: 700, lutAge: 0,
+    });
+    const tod = new TimeOfDay();
+    const check = () => {
+      const versions = passes.map((p) => p instanceof EffectPass ? p.fullscreenMaterial.version : -1);
+      chain.update(0.016, tod, rig);
+      passes.forEach((pass, i) => {
+        if (!(pass instanceof EffectPass)) return;
+        const material = pass.fullscreenMaterial as THREE.ShaderMaterial;
+        const near = material.uniforms.cameraNear.value, far = material.uniforms.cameraFar.value;
+        expect([near, far, material.version]).toEqual([camera.near, camera.far, versions[i]]);
+        const depth = new THREE.Vector3(0, 0, -rig.distance).applyMatrix4(camera.projectionMatrix).z * 0.5 + 0.5;
+        expect(near * far / (far - depth * (far - near))).toBeCloseTo(rig.distance, 6);
+      });
+    };
+    for (const distance of [650, 1000, 150, 1000]) {
+      rig.applyPreset({ ...layoutJson.camera.presets.heart, target: [0, 0, 0], distance }, true);
+      check();
+      if (distance === 650) passes.splice(1, 0, new EffectPass(camera, new VignetteEffect()));
+    }
+    rig.breath.k = 0.01;
+    rig.update(0.016);
+    check();
+    for (const pass of passes) pass.dispose();
+    chain.bloom.dispose(); chain.tiltShift.dispose(); chain.vignette.dispose();
+  });
+
   it("seals depth prepass at index 0, RenderPass at index 1, StaleFog at index 2, beam, scrub, main, and SMAA", () => {
     const camera = new THREE.PerspectiveCamera();
     const render = new RenderPass(new THREE.Scene(), camera);

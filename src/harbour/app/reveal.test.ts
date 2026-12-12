@@ -83,6 +83,15 @@ describe("composer-completed arrival reveal", () => {
     expect(document.activeElement).toBe(mark); expect(arrival.inert).toBe(true);
     await advance(1300); expect(arrival.isConnected).toBe(false); expect(document.activeElement).toBe(mark);
   });
+  it("marks the first complete nonempty fleet once, separately from an earlier reveal", async () => {
+    const mark = vi.spyOn(performance, "mark");
+    await mount(); commit(1, 0); await frame(1, 0);
+    commit(2, 10); await frame(1, 10); await frame(2, 9);
+    expect(mark).not.toHaveBeenCalledWith("pv:first-complete-fleet");
+    await frame(2, 10); await frame(2, 10);
+    commit(3, 12); await frame(3, 12);
+    expect(mark.mock.calls.filter(([key]) => key === "pv:first-complete-fleet")).toHaveLength(1);
+  });
   it("keeps display integrity after reveal, including complete → partial → complete revisions", async () => {
     await mount(); commit(1, 12); await frame(1, 12);
     expect(readPresentation(engine().ctx)).toEqual({ status: "complete", revision: 1, displayed: 12, expected: 12 });

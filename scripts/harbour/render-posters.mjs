@@ -42,7 +42,8 @@ const { values } = parseArgs({ options: {
 } });
 const snapshot = values["record-snapshot"] ?? values.snapshot;
 
-const QUERY = "season=summer&dews=CALM&psi=STEADY&offpeg=0";
+// Use the same lighting path and cloud seed as the fixed summer review, independent of the host's startup tier.
+const QUERY = "season=summer&dews=CALM&psi=STEADY&offpeg=0&quality=high&skyT0=0";
 const HIDE_UI = "for (const el of document.querySelectorAll('.hb-ui, #pv-poster, .pv-arrival')) el.style.visibility = 'hidden';";
 const VARIANTS = {
   day: { name: "poster", hour: 18.5, setup: HIDE_UI },
@@ -82,7 +83,7 @@ try {
     if (!values["encode-only"]) {
       const url = `${base.replace(/\/$/, "")}/?t=${v.hour}&${QUERY}`;
       execFileSync(process.execPath, [resolve(root, "scripts/harbour/shot.mjs"), "--url", url, "--out", master, "--width", "1600", "--height", "1000",
-        "--wait", "7000", "--seconds", "0", "--eval-wait", "400", "--eval", `(async () => { ${v.setup} return window.__harbour.ctx.timeOfDay.clockHour; })()`,
+        "--ready-timeout", "120", "--wait", "13500", "--seconds", "0", "--eval-wait", "400", "--eval", `(async () => { ${v.setup} return window.__harbour.ctx.timeOfDay.clockHour; })()`,
         ...(snapshot ? ["--snapshot", resolve(snapshot)] : [])],
       { cwd: root, stdio: ["ignore", "ignore", "inherit"] });
     }

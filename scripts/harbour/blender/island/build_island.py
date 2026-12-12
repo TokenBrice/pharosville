@@ -11,9 +11,8 @@ import sys, os, time
 sys.dont_write_bytecode = True
 HERE_ = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE_)
-for p in ('/home/ahirice/.local/lib/python3.14/site-packages',):
-    if p not in sys.path:
-        sys.path.append(p)
+import site
+sys.path.append(site.getusersitepackages())
 import importlib, json
 import nl_common; importlib.reload(nl_common)
 import nl_kit; importlib.reload(nl_kit)
@@ -40,7 +39,7 @@ PCT = int(arg('--pct', '100'))
 SUFFIX = arg('--suffix', '')
 OUT = arg('--out', OUTD)
 EXPORT = '--export' in ARGV
-t0 = time.time()
+island_started = time.monotonic()
 random.seed(11)
 
 CJ = json.load(open(os.path.join(OUTD, 'compose.json')))
@@ -73,9 +72,14 @@ CIRCLES_EXTRA = []
 for stage in ('land', 'town', 'dress', 'boats'):
     if stage in STAGES:
         exec(open(os.path.join(HERE_, f'hb_{stage}.py')).read())
+        if stage == 'town' and '--verify-contacts' in ARGV:
+            from check_waterfront import check_mesh
+            street_lots = [lot for lot in CJ['lots'] if 'street' in lot]
+            street_court, = [lot for lot in street_lots if lot['street']['roof'] == 'court']
+            check_mesh(street_lots, street_court)
         if stage == 'land':
             CIRCLES_EXTRA += CIRCLES
-print('BUILD', round(time.time() - t0, 1), 's')
+print('BUILD', round(time.monotonic() - island_started, 1), 's')
 
 if EXPORT:
     exec(open(os.path.join(HERE_, 'hb_export.py')).read())
@@ -88,4 +92,4 @@ if RENDER:
 
 if '--save' in ARGV:
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUTD, 'island.blend'), compress=True)
-print('DONE', round(time.time() - t0, 1), 's')
+print('DONE', round(time.monotonic() - island_started, 1), 's')

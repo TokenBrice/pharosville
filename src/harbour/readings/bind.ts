@@ -14,6 +14,7 @@
  *   mint/burn  → the Mint and the Burn (src/harbour/civic, D19; the tide board is gone)
  *   freshness  → sea fog, ONLY when /api/stablecoins is dated stale
  */
+import { bySupply } from "../model/supply";
 import type {
   ConditionBand, DewsBand, EndpointKey, EndpointTruth, FlowsReading, HarbourModel, StormFlag, StormSignalShape,
 } from "../model/types";
@@ -82,7 +83,7 @@ export interface TideReading {
   level: number;
 }
 
-export interface AlertCoin { id: string; symbol: string; band: DewsBand; score: number | null; supply: number }
+export interface AlertCoin { id: string; symbol: string; band: DewsBand; score: number | null; supply: number | null }
 
 export interface WorldTargets {
   /** `qualified` (DA-09): lit but computed without early-warning inputs → the horn shutter narrows the beam. */
@@ -160,7 +161,7 @@ export function alertCoins(model: Pick<HarbourModel, "boats">): AlertCoin[] {
     if (b.state === "wrecked" || b.dews == null || DEWS_LEVEL[b.dews] < DEWS_LEVEL.ALERT) continue;
     out.push({ id: b.id, symbol: b.symbol, band: b.dews, score: b.dewsScore, supply: b.supply });
   }
-  return out.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.supply - a.supply);
+  return out.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || bySupply(a, b));
 }
 
 export function landmarkState(t: EndpointTruth): LandmarkState {

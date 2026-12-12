@@ -5,19 +5,25 @@
 import { isCoreBoat, isTokenizedFund, type Boat, type DewsBand, type HarbourModel, type StormSignalShape } from "../model/types";
 import { mastForBand, type OfficeState } from "../readings/bind";
 import { deadSummaries, FAMILIES } from "../model/obituary";
-import { bps, money, monthYear, pctChange, share, titleCase } from "./format";
+import { bps, money, monthYear, pctChange, share, supplyFigure, titleCase } from "./format";
 import { flowValued, flowWindow, grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN } from "./flow-copy";
-import { observedEmpty, readingCoverage, readingSentence, sourceTruth } from "./source-state";
+import { hasObservations, observedEmpty, readingCoverage, readingSentence, sourceTruth } from "./source-state";
 
 export type WhereKind = "alongside" | "moored" | "casting-off" | "sailing" | "outing" | "shoals" | "wreck" | "far" | "reserve" | "route-unavailable" | "unknown";
-export interface Whereabouts { kind: WhereKind; /** Chain name, "the Far Ports", "Reserve Anchorage", or null. */ place: string | null }
+export interface Whereabouts {
+  kind: WhereKind;
+  place: string | null;
+  /** Selected boat only. Departure first, next stop second. A null stop means Far Ports. */
+  order?: Array<string | null> | null;
+  staleRoute?: boolean;
+}
 
 export const epitaphOf = (id: string): string | null => deadSummaries().get(id)?.epitaph ?? null;
 /** “Epitaph.” with exactly one closing stop. */
 export const quoted = (s: string) => `“${s}${/[.!?…]$/.test(s) ? "" : "."}”`;
 
 const FAR_PORTS = "the Far Ports";
-export const FAR_PORTS_LINE = "Far Ports includes small chain allocations, chains without a pier, and supply without a reported chain allocation.";
+export const FAR_PORTS_LINE = "Far Ports can group smaller holdings, chains without a pier and supply with no reported chain allocation.";
 export const STATION_RULE = "The station repeats the supply-weighted stress band: Calm, no shapes; Watch, one cone; Alert, two cones; Warning, two cones and one drum; Danger, two cones and two drums with a red pennant.";
 export const BOAT_SIGNALS_RULE = "The five highest-scoring Alert-or-worse coins may fly a masthead signal: Alert, a cone; Warning, a drum; Danger, a cone and a drum. Early warning, not a depeg.";
 export { BY_EAR, SOUND_DECORATIVE, SOUND_FLOW, SOUND_FOG, SOUND_PHAROS, SOUND_SURF, SOUND_WEATHER } from "../audio/legend";
@@ -37,14 +43,39 @@ export function stationFact(m: HarbourModel | null): string {
 
 export function alertCountLine(m: HarbourModel | null): string {
   const c = m?.readings.stormCones;
-  if (!c || (readingCoverage(m, "stress") ?? 0) <= 0) return readingSentence(m, "stress");
+  if (!c || !hasObservations(m, "stress")) return readingSentence(m, "stress");
   return sourceTruth(m, "stress").state === "current" && sourceTruth(m, "stablecoins").state === "current"
     ? `${c.count} covered coins are at Alert or worse.` : `Last received Alert-or-worse count: ${c.count}.`;
 }
 
+function allocationGap(b: Boat): number | null {
+  if (b.supply == null) return null;
+  const gap = b.supply - b.chainShares.reduce((n, c) => n + c.usd, 0);
+  // Summing many chain amounts can leave a fraction of a cent in either direction.
+  return Math.abs(gap) + Number.EPSILON * b.supply < 0.01 ? 0 : gap;
+}
+
+export function supplyTotalLine(model: HarbourModel | null, label: "reserve AUM" | "AUM" | "" = ""): string {
+  const reserve = !!label;
+  const total = reserve ? model?.reserveSupplyTotal : model?.supplyTotal;
+  if (total != null) return reserve ? `${money(total)} ${label}` : money(total);
+  const partial = model?.boats.some((b) => b.state !== "wrecked" && isTokenizedFund(b) === reserve && (b.supply != null || b.partialSupply));
+  return `${label ? label + " " : ""}unavailable${partial ? " (partial reporting)" : ""}`;
+}
+
 export function allocationLine(boats: readonly Boat[]): string | null {
-  const gap = boats.reduce((s, b) => s + b.supply - b.chainShares.reduce((n, c) => n + c.usd, 0), 0);
-  return gap > 0 ? `${money(gap)} has no reported chain allocation.` : gap < 0 ? "Reported totals do not reconcile." : null;
+  let gap = 0;
+  for (const b of boats) {
+    const delta = allocationGap(b);
+    if (delta == null) return "Total supply unavailable. Chain holdings cannot be reconciled.";
+    gap += delta;
+  }
+  return allocationText(gap);
+}
+
+function allocationText(gap: number): string | null {
+  if (gap < 0) return "Reported totals do not reconcile.";
+  return gap > 0 ? `${gap < 1 ? "$" + gap.toFixed(2) : money(gap)} has no reported chain allocation.` : null;
 }
 
 const ROUTE_UNAVAILABLE = "Route unavailable. Holding the last safe position.";
@@ -105,8 +136,8 @@ export const LAUNCH_HOVER = "Dressed overall: joined the tracked register this v
 
 /** "USDT · $184.0B · alongside Tron" (+ " · signal hoisted: early warning, not a depeg" under a DA-04 signal). */
 export function boatFact(b: Boat, w: Whereabouts): string {
-  if (isTokenizedFund(b)) return [b.symbol, "tokenized fund", money(b.supply), "in Reserve Anchorage"].filter(Boolean).join(" · ");
-  return [b.symbol, money(b.supply), whereLine(b, w), b.stormSignal ? signalWords(b) : "", b.maiden ? MAIDEN_HOVER : ""].filter(Boolean).join(" · ");
+  if (isTokenizedFund(b)) return [b.symbol, "tokenized fund", supplyFigure(b), "in Reserve Anchorage"].filter(Boolean).join(" · ");
+  return [b.symbol, supplyFigure(b), whereLine(b, w), b.stormSignal ? signalWords(b) : "", b.maiden ? MAIDEN_HOVER : ""].filter(Boolean).join(" · ");
 }
 
 /** DA-04 Boat panel line, or null when she flies no signal and is not at Alert or worse. */
@@ -140,41 +171,46 @@ export function whyHere(b: Boat, w: Whereabouts): string {
   if (b.state === "shoals" || w.kind === "shoals") {
     const d = b.pegDeviationBps;
     const side = d == null ? "away from" : d < 0 ? "below" : "above";
-    return `${w.kind === "sailing" && w.place === "the Shoals" ? "Drifting to" : "Anchored on"} the Shoals because it trades ${d == null ? "" : `${Math.abs(Math.round(d))} bps `}${side} its peg. It rejoins its circuit once the peg holds.`;
+    return `${w.kind === "sailing" && w.place === "the Shoals" ? "Drifting to" : "Anchored on"} the Shoals because it trades ${d == null ? "" : `${Math.abs(Math.round(d))} bps `}${side} its peg.`;
   }
+  const home = b.circuit[0]?.chain ?? FAR_PORTS;
+  const out = w.kind === "outing" ? " This decorative sail returns to the same berth." : "";
+  if (!b.chainShares.length) return `No chain amounts were reported. The chart uses ${home} as a fallback home.${out}`;
   const top = b.chainShares[0];
-  if (b.circuit.length <= 1) {
-    if (!b.circuit[0]?.chain) return `It rides at anchor in ${FAR_PORTS}. ${FAR_PORTS_LINE}`;
-    const out = w.kind === "outing" ? " Out for a sail just now (decorative): it comes back to the same berth." : "";
-    return `Stays at ${b.circuit[0].chain} because ${top ? share(top.share) : "all"} of its reported chain-attributed holdings are there.${out}`;
-  }
-  const stops = circuitStops(b);
-  const names = stops.map((s) => s.name);
-  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
-  const stop = stops.reduce((m, s) => (s.supplyShare > m.supplyShare ? s : m), stops[0]);
-  return `Sails a circuit of ${stops.length} stops, ${list}, staying at each in proportion to its supply there. It stays longest at ${stop.name}, where ${share(stop.supplyShare)} of its supply sits.`;
+  const gap = allocationGap(b);
+  const pct = b.supply != null && b.supply > 0 ? +(100 * top.usd / b.supply).toFixed(2) : 0;
+  const amount = pct === 100 && ((gap ?? 0) > 0 || b.chainShares.length > 1) ? ">99.99" : pct || "<0.01";
+  const holding = b.supply != null && b.supply > 0 && gap != null && gap >= 0
+    ? `${top.chain} accounts for ${amount}% of total supply.`
+    : `${top.chain} accounts for ${share(top.share)} of reported chain holdings.`;
+  const single = b.circuit.length === 1 ? ` The chart uses ${home} as the home port.` : "";
+  const remainder = gap != null && gap > 0 ? ` ${allocationText(gap)}` : "";
+  return holding + remainder + single + out;
 }
 
 export interface StopRow {
-  /** Chain name, or "the Far Ports". */
   name: string;
-  /** Pier chain (null for the Far Ports). */
   chain: string | null;
-  /** Share of the coin's supply this stop stands for (drives the time docked there). */
-  supplyShare: number;
-  /** For the Far Ports: the chains folded into it (no pier, or too small a share for a call of their own). */
+  /** Approximate fraction of docked time, excluding sailing. */
+  dockShare: number;
   folded: string[];
 }
 
-/** The circuit as the panel lists it: the stops in sailing order, the Far Ports naming what it absorbs. */
-export function circuitStops(b: Boat): StopRow[] {
-  const piered = new Set(b.circuit.map((c) => c.chain).filter((c): c is string => !!c));
-  return b.circuit.map((c) => ({
-    name: c.chain ?? FAR_PORTS,
-    chain: c.chain,
-    supplyShare: c.rawShare,
-    folded: c.chain ? [] : b.chainShares.filter((x) => !piered.has(x.chain)).map((x) => x.chain),
-  }));
+/** Never substitute descending holding size for a missing sailing order. */
+export function circuitStops(b: Boat, w: Whereabouts): StopRow[] {
+  if (w.staleRoute || (b.state !== "circuit" && b.state !== "moored") || w.kind === "unknown" || w.kind === "route-unavailable" || w.kind === "shoals") return [];
+  const order = b.circuit.length === 1 ? [b.circuit[0].chain] : w.order;
+  if (!order || order.length !== b.circuit.length) return [];
+  const rows: StopRow[] = [];
+  for (const chain of order) {
+    const stop = b.circuit.find((c) => c.chain === chain);
+    if (!stop) return [];
+    rows.push({
+      name: chain ?? FAR_PORTS, chain, dockShare: stop.share,
+      folded: chain ? [] : b.chainShares.filter((x) => !order.includes(x.chain)).map((x) => x.chain),
+    });
+  }
+  return rows;
 }
 
 /** 24 h mint and burn totals of the flows reading (null when there is none). */
@@ -246,8 +282,7 @@ export function landmarkFact(id: string, m: HarbourModel | null, underWay: numbe
     case "church": return { fact: "the town on the hill", decorative: true };
     case "warehouse": case "reserve-anchorage": {
       const n = m?.reserveCount ?? m?.boats.filter(isTokenizedFund).length ?? 0;
-      const aum = m?.reserveSupplyTotal ?? m?.boats.filter(isTokenizedFund).reduce((s, b) => s + b.supply, 0) ?? 0;
-      return { fact: n > 0 ? `${n} tokenized ${n === 1 ? "fund" : "funds"} · ${money(aum)} reserve AUM · outside core totals` : "no reserve fund readings" };
+      return { fact: n > 0 ? `${n} tokenized ${n === 1 ? "fund" : "funds"} · ${supplyTotalLine(m, "reserve AUM")} · outside core totals` : "no reserve fund readings" };
     }
     default: return { fact: "", decorative: true };
   }
@@ -291,7 +326,7 @@ export const LETTERING_RULE = "Sea zones are lettered on the water. Chain harbou
 export const OFFICE_RULE = "Office works begin at +8% over 30 days and remain until below +6%; furled awnings begin at −8% and remain until above −6%. Unavailable or stale comparisons leave offices neutral.";
 export const FLOW_RULE = "Mint and Burn activity uses 60% of the 24-hour mean and 40% of the latest completed hour, on a compressed scale. Direction is unavailable when net valuation is withheld.";
 export const TIDE_RULE = "The tide gauge shows seven-day global supply change on a signed square-root scale, full at ±2%; changes smaller than 0.01% are slack.";
-export const HULL_RULE = "Hull supply classes begin at $1M, $10M, $100M, $1B and $10B.";
+export const HULL_RULE = "Hull supply classes begin at $1M, $10M, $100M, $1B and $10B. The ten named Titans keep their own silhouettes across supply classes.";
 export const PRINT_RULE = "Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.";
 export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank.";
 export const WREATH_RULE = "A fresh wreath marks the newest recorded death within 90 days; month-only dates count from month end.";
@@ -301,5 +336,5 @@ export const RESERVE_RULE = "Reserve Anchorage holds tokenized funds off the Bon
 
 /** Shared guide/legend wording: teaching stays on demand and adds no analytical mapping. */
 export const PHAROS_GUIDE = "A fire in the lantern, thrown out to sea by a bronze mirror. A slow, wide sweep is a calm market; a faster, shorter beam is stress. A dark lantern means no reading. Its light passes over the ships and walls it reaches; a horn shutter narrows it when the index was computed without stress signals or depeg events.";
-export const BOATS_GUIDE = "Every active core stablecoin is one boat; tokenized funds anchor in Reserve Anchorage. Core boats visit each chain in proportion to their supply there; sailing is not a bridge transfer.";
+export const BOATS_GUIDE = "Every active core stablecoin is one boat. Tokenized funds anchor in Reserve Anchorage. Simulated dock time roughly reflects supply across a simplified set of stops. Sailing is not a bridge transfer.";
 export const FOG_GUIDE = "When the feed stops refreshing, fog rolls in and every boat finishes its leg and holds. Nothing pretends to be live.";

@@ -67,7 +67,8 @@ export class SkyCameraFrame {
     }
     if (far > 0) R = Math.max(R, far + 14);
     const depr = Math.atan(camY / R);
-    const yTop = camY - R * Math.tan(Math.max(0.02, pitch - vfov / 2 - 0.06));
+    // The top ray can point above horizontal in a low camera. Keep its signed angle and the usual overscan.
+    const yTop = camY - R * Math.tan(pitch - vfov / 2 - 0.06);
     bd.uCam.value.copy(camera.position);
     bd.uFwdAzV.value = fwdAz; bd.uR.value = R; bd.uSpan.value = span;
     bd.uYBot.value = -4; bd.uYTop.value = Math.max(yTop, 20);

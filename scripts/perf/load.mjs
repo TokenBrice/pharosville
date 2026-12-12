@@ -56,9 +56,22 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const init = `(() => {
   const m = window.__pvLoad = { crossfadeStartMs: null, posterRemovedMs: null, sawPoster: false };
   performance.setResourceTimingBufferSize(4000);
+  // Element load events reach the document in capture, but do not propagate to Window.
+  document.addEventListener("load", (event) => {
+    if (event.target?.matches?.("#pv-poster img")) m.posterLoadedMs ??= performance.now();
+  }, true);
   const observe = () => {
     m.sawPoster ||= !!document.getElementById("pv-poster");
+    if (m.sawPoster && m.posterLoadedMs == null) {
+      // Cached images may already be complete by the first observed mutation.
+      const image = document.querySelector("#pv-poster img");
+      if (image?.complete && image.naturalWidth > 0) m.posterLoadedMs = performance.now();
+    }
     if (document.documentElement?.hasAttribute("data-pv-live")) m.crossfadeStartMs ??= performance.now();
+    if (m.crossfadeStartMs != null && m.controlsReadyMs == null) {
+      const mark = document.querySelector(".hb-mark-btn:enabled");
+      if (mark && !mark.closest("[inert]")) m.controlsReadyMs = performance.now();
+    }
     if (m.sawPoster && !document.getElementById("pv-poster")) m.posterRemovedMs ??= performance.now();
   };
   new MutationObserver(observe).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-pv-live"] });
@@ -70,6 +83,7 @@ const evaluate = `(async () => {
   const mark = name => performance.getEntriesByName(name, "mark")[0]?.startTime ?? null;
   return {
     ...window.__pvLoad, firstFrameMs: mark("pv:first-frame"), firstFleetFrameMs: mark("pv:first-fleet-frame"),
+    completeFleetMs: mark("pv:first-complete-fleet"), decorationsEnabledMs: mark("pv:decorations-enabled"),
     renderedRevision: window.__harbourStats?.renderedRevision ?? null,
     renderedBoats: window.__harbourStats?.renderedBoats ?? null,
     resources: performance.getEntriesByType("resource").map(e => ({ url: e.name, startMs: e.startTime, responseEndMs: e.responseEnd, transferBytes: e.transferSize, encodedBodyBytes: e.encodedBodySize, decodedBodyBytes: e.decodedBodySize, initiator: e.initiatorType }))
@@ -105,7 +119,7 @@ function distribution(numbers) {
   const sorted = numbers.filter(Number.isFinite).sort((a, b) => a - b), n = sorted.length;
   return n ? { n, median: (sorted[Math.floor((n - 1) / 2)] + sorted[Math.floor(n / 2)]) / 2, min: sorted[0], max: sorted[n - 1] } : { n: 0, median: null, min: null, max: null };
 }
-const metrics = ["firstFrameMs", "firstFleetFrameMs", "crossfadeStartMs", "posterRemovedMs", "wireBytes", "requests", "true304Count"];
+const metrics = ["posterLoadedMs", "firstFrameMs", "firstFleetFrameMs", "completeFleetMs", "controlsReadyMs", "decorationsEnabledMs", "crossfadeStartMs", "posterRemovedMs", "wireBytes", "requests", "true304Count"];
 let exitCode = 0;
 outer: for (let round = 1; round <= runs; round++) {
   for (const config of selected) for (const arm of arms) {
@@ -135,6 +149,8 @@ outer: for (let round = 1; round <= runs; round++) {
         const rows = (report.waterfall ?? []).filter((row) => row.fullUrl?.startsWith(new URL(target.url).origin + "/"));
         if (!rows.length) throw new Error("Missing site waterfall; cannot report true network status/bytes");
         Object.assign(sample, { status: "PASS", firstFrameMs: observed.firstFrameMs, firstFleetFrameMs: observed.firstFleetFrameMs,
+          posterLoadedMs: observed.posterLoadedMs ?? null, controlsReadyMs: observed.controlsReadyMs ?? null,
+          completeFleetMs: observed.completeFleetMs, decorationsEnabledMs: observed.decorationsEnabledMs,
           crossfadeStartMs: observed.crossfadeStartMs, posterRemovedMs: observed.posterRemovedMs,
           renderedRevision: observed.renderedRevision, renderedBoats: observed.renderedBoats,
           wireBytes: rows.reduce((sum, row) => sum + (row.wire ?? 0), 0), requests: rows.length,

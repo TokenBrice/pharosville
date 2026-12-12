@@ -57,6 +57,8 @@ import { enableReflectLayer } from "../ocean/reflect-layer";
 
 export type PickHit = { kind: "boat"; id: string } | { kind: "landmark"; id: string };
 export interface PickingService {
+  /** Installed silhouette, including the kit fallback when a named hull is absent. */
+  hullVariant(id: string): string | undefined;
   pick(clientX: number, clientY: number): PickHit | null;
   /** Client-pixel position of a boat's masthead / a landmark's top; visible = in front and on screen. */
   screenPosition(kind: "boat" | "landmark", id: string): { x: number; y: number; visible: boolean };
@@ -1389,10 +1391,11 @@ export class FleetSystem implements WorldSystem {
       // pennants: small hulls strike theirs when small on screen (no speckle across the bay)
       b.flag = b.loa >= 12 ? 1 : b.flag ? (px > 55 ? 1 : 0) : (px > 72 ? 1 : 0);
       const far = b.hi > 0.05 || b.wrecked ? 0 : 1 - THREE.MathUtils.smoothstep(px, SPAR_FAR, SPAR_NEAR);
-      b.struck = !moving && sail < 0.1 && b.mastK < far * STRIKE_SHARE;
+      // Analytical shapes and their supporting mast survive decorative flag range and rig culling.
+      const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale, b.loa, pxPerM / b.dist);
+      b.struck = !signalling && !moving && sail < 0.1 && b.mastK < far * STRIKE_SHARE;
       if (!moving && !b.wrecked && !b.struck && !b.titan && b.visible) this.mastheads.set(i, this.lampAt(b.variant.masthead.x, b.variant.masthead.y, b.variant.masthead.z));
 
-      if (this.mastSignals && !b.wrecked && b.visible && !b.struck && b.dist < tier.flagRange) this.mastSignals.hull(b.id, this.m4, b.variant.masthead, b.scale, b.loa, pxPerM / b.dist);
       if (this.bunting && !b.wrecked && b.visible && !b.struck && b.dist < tier.flagRange
         && this.bunting.hull(b.id, this.m4, b.variant.bowCleat, b.variant.masthead, b.variant.sternCleat, b.loa, b.brand, time, windK, pxPerM / b.dist) && b.dist < tier.lineRange) {
         const [l0, l1, l2] = this.bunting.line;
@@ -1560,8 +1563,8 @@ export class FleetSystem implements WorldSystem {
         }
         // S-3 wakeCollars: High-only screen-res waterline AO meniscus, bow mustache & galley oar-splash ripples
         if (wakeCollars && (b.visible || moving)) {
-          const isGalley = b.variant.oars || b.variant.id === "titan_rlusd" || b.variant.id === "titan_xaut";
-          const collarKind: 0 | 1 = isGalley && b.row > 0.1 ? 1 : 0;
+          // Same manifest role and deployment as writeMotion, at both hull detail levels.
+          const collarKind: 0 | 1 = moving && b.variant.oars && b.row > 0.1 ? 1 : 0;
           const seed = this.paint[b.inst * PAINT_TEXELS * 4 + 11] ?? 0;
           const rawPh = time * Math.PI + seed * 2.1;
           const oarPhase = collarKind === 1 ? rawPh + 0.28 * Math.sin(rawPh) : 0;
@@ -1636,7 +1639,7 @@ export class FleetSystem implements WorldSystem {
     }
     this.uploadData();
 
-    this.updateRing(frame, ctx);
+    this.updateRing(frame, ctx, pxPerM);
     this.hoverLantern.update(ctx, this.hover ? this.byId.get(this.hover) : undefined);
     // Clear against the boats this fleet could install (a missing kit variant must not force full posing forever);
     // fleet-frame still reports the actual posed count, so the reveal compares it with readiness honestly.
@@ -1782,26 +1785,30 @@ export class FleetSystem implements WorldSystem {
 
   private makeRing(): THREE.Mesh {
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uK: { value: 0 }, uNight: this.ctx!.uniforms.uNight },
+      uniforms: { uFleetScreen: this.uniforms.uFleetScreen!, uK: { value: 0 }, uNight: this.ctx!.uniforms.uNight },
       vertexShader: /* glsl */ `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: /* glsl */ `
-        uniform float uTime, uK, uNight; varying vec2 vQ;
+        uniform vec2 uFleetScreen;
+        uniform float uK, uNight;
+        varying vec2 vQ;
         void main() {
+          // Fold the water plane onto the nearest compass axis. Four arcs, each with a diamond point.
           float r = length(vQ);
-          float d0 = (r - 0.86) / 0.035, d2 = (r - 0.97) / 0.03;
-          float ring = exp(-d0 * d0);
-          float h1 = 1.0 - smoothstep(0.0, 0.22, abs(r - 0.86));
-          float halo = h1 * h1 * 0.16;
-          float a = atan(vQ.y, vQ.x);
-          float ticks = smoothstep(0.55, 0.95, cos(a * 24.0 + uTime * 0.25)) * exp(-d2 * d2) * 0.4;
-          float pulse = 0.85 + 0.15 * sin(uTime * 2.0);
-          vec3 col = mix(vec3(1.0, 0.86, 0.58), vec3(1.0, 0.8, 0.5), uNight);
-          float mask = 1.0 - smoothstep(0.96, 1.0, r);
-          gl_FragColor = vec4(col * (ring * pulse + halo + ticks) * mask * uK * (0.65 + 1.0 * uNight), 1.0);
+          float px = max(fwidth(r), 0.0001);
+          float ink = px * max(1.0, uFleetScreen.y);
+          float q = min(abs(vQ.x), abs(vQ.y));
+          float d = abs(r - 0.85);
+          float arc = max(d - 0.62 * ink, q - 0.19);
+          float point = d * 0.64 + q - clamp(3.1 * ink, 0.04, 0.063);
+          float edge = min(arc, point) / px;
+          float face = 1.0 - smoothstep(-0.55, 0.55, edge);
+          float keyline = 1.0 - smoothstep(0.0, 1.2, edge);
+          vec3 brass = mix(vec3(1.0, 0.69, 0.28), vec3(0.73, 0.52, 0.23), uNight);
+          gl_FragColor = vec4(mix(vec3(0.065, 0.04, 0.018), brass, face), max(face, 0.68 * keyline) * uK);
         }`,
-      // additive colour, alpha untouched (later passes read the frame's alpha)
+      // Ink over light or dark water, preserving the scene alpha used by later passes.
       transparent: true, depthWrite: false, blending: THREE.CustomBlending,
-      blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+      blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
     // a unit quad in its own xy (vQ), laid flat on the water
@@ -1817,7 +1824,7 @@ export class FleetSystem implements WorldSystem {
     return m;
   }
 
-  private updateRing(frame: FrameState, ctx: EngineContext): void {
+  private updateRing(frame: FrameState, ctx: EngineContext, pxPerM: number): void {
     const ring = this.ring;
     if (!ring) return;
     const b = this.selected ? this.byId.get(this.selected) : undefined;
@@ -1830,13 +1837,13 @@ export class FleetSystem implements WorldSystem {
       const ocean = ctx.services.get("ocean");
       const y = (ocean ? ocean.heightAt(b.cx, b.cz) : 0) + 0.3;
       ring.position.set(b.cx, y, b.cz);
-      ring.scale.setScalar(Math.max(4, b.loa * 0.66));
     } else if (w) {
       ring.position.set(w.x, w.y + 0.45, w.z);
-      ring.scale.setScalar(Math.max(4, w.len * 0.62));
     }
+    // Keep the four points clear of the smallest hulls even at overview.
+    const minRadius = 24 * ctx.camera.position.distanceTo(ring.position) / pxPerM;
+    ring.scale.setScalar(Math.max(minRadius, 4, b ? b.loa * 0.66 : w!.len * 0.62));
     const m = ring.material as THREE.ShaderMaterial;
-    m.uniforms.uTime.value = this.time;
     m.uniforms.uK.value = this.ringK;
   }
 
@@ -1863,6 +1870,7 @@ export class FleetSystem implements WorldSystem {
       return true;
     };
     return {
+      hullVariant: (id) => this.byId.get(id)?.variant.id,
       pick: (cx, cy) => {
         const ctx = this.ctx;
         if (!ctx || !toNdc(cx, cy)) return null;

@@ -3,6 +3,8 @@
  * e.g. 'model'), so nothing here caches a service object for longer than a frame.
  */
 import type { EngineContext } from "../engine/types";
+import { TITANS, TITAN_NAMES } from "../fleet/titans";
+import { isTokenizedFund, type Boat } from "../model/types";
 
 export type PickKind = "boat" | "landmark" | "harbour" | "yard" | "wreck";
 
@@ -43,6 +45,7 @@ export interface PickingService {
 
 /** The fleet's 'picking' service shape (src/harbour/fleet/fleet-system.ts), read structurally. */
 export interface WorldPicking {
+  hullVariant(id: string): string | undefined;
   pick(clientX: number, clientY: number): { kind: "boat" | "landmark"; id: string } | null;
   screenPosition(kind: "boat" | "landmark", id: string): { x: number; y: number; visible: boolean };
   setHover(id: string | null): void;
@@ -114,6 +117,12 @@ export const getSim = (ctx: EngineContext) => ctx.services.get("sim") ?? null;
 export const getLayout = (ctx: EngineContext) => ctx.services.get("layout") ?? null;
 export const getFeed = (ctx: EngineContext) => ctx.services.get("feed") ?? null;
 export const getWorldPicking = (ctx: EngineContext) => ctx.services.get("picking") ?? null;
+/** Use the installed hull when available. Before fleet installation the named roster is all we have. */
+export function titanName(ctx: EngineContext, boat: Boat): string | undefined {
+  if (isTokenizedFund(boat)) return;
+  const variant = getWorldPicking(ctx)?.hullVariant(boat.id) ?? TITANS[boat.id];
+  return TITAN_NAMES[variant];
+}
 /** The island's top-down height field (src/harbour/world/ground.ts), read structurally. */
 export interface GroundLike { heightAt(x: number, z: number): number }
 export const getGround = (ctx: EngineContext) => ctx.services.get("ground") ?? null;

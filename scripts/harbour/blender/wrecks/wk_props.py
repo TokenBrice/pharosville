@@ -190,11 +190,11 @@ def warden_hut(coll=None):
 
 
 # ------------------------------------------------------------------ 4. lifeboat station
-def lifeboat_station(coll=None):
+def lifeboat_station(coll=None, *, cape_z=None):
     """The rescue boatshed (classical restyle G6b): a whitewashed ashlar shed gable-on to the sea, its front open between
     two Doric columns under a low terracotta pediment, the station's oared boat (an ochre-red double-ender with a stern
     curl and painted eyes) on a timber cradle at the head of a timber slipway that runs down into the water on piles.
-    Origin = the shed floor; the slip foot is ~1.6 m below it. Same nodes as before (station_windows, station_lamp,
+    Origin = the shed floor. The island bake fits a lower run to the cape. Same nodes (station_windows, station_lamp,
     lamp_light, slip_foot)."""
     lin = hb_lib.lin
     WASH, ASHLAR, TILE, OCHRE = lin('#E6DDCB'), lin('#CFC2A8'), lin('#A9573A'), lin('#9E3B2C')
@@ -203,7 +203,9 @@ def lifeboat_station(coll=None):
     op, win, em = MB(1006), MB(1007), MB(1008)
     W, D, Hh = 4.8, 8.0, 3.0
     y0 = 0.0
-    box2(op, -W / 2 - 0.15, y0 - 0.3, -0.8, W / 2 + 0.15, y0 + D, 0.15, PAL['rock'], PT['ashlar'], skip=('-z',))   # stylobate
+    # The back corner spans the falling ground on the inland side of the cape.
+    base = -3.6 if cape_z is not None else -0.8
+    box2(op, -W / 2 - 0.15, y0 - 0.3, base, W / 2 + 0.15, y0 + D, 0.15, PAL['rock'], PT['ashlar'], skip=('-z',))   # stylobate
     # side and back walls: whitewashed ashlar
     box2(op, -W / 2, y0 + 0.5, 0.15, W / 2, y0 + D, Hh, WASH, PT['ashlar'], skip=('-z', '+z', '-y'))
     # the open front: two antae and two Doric columns, a plain architrave
@@ -230,19 +232,34 @@ def lifeboat_station(coll=None):
     lantern(op, em, lp, 0.22)
     box(win, (-W / 2 - 0.06, y0 + 3.0, 1.7), (0.04, 0.7, 0.8), (0.85, 0.8, 0.0), 0, skip=('+x',))
     box(win, (-W / 2 - 0.06, y0 + 5.6, 1.7), (0.04, 0.7, 0.8), (0.4, 0.8, 0.0), 0, skip=('+x',))
-    # the slipway: timber ways from the shed down to the sea on piles
-    s0, s1 = Vector((0, y0 + 1.0, 0.15)), Vector((0, y0 - 15.0, -1.7))
-    d = (s1 - s0)
-    for sx in (-1, 1):
-        rod(op, s0 + Vector((sx * 0.75, 0, 0.1)), s1 + Vector((sx * 0.75, 0, 0.1)), 0.11, PAL['timber_dark'], 4)
-    ids = [op.vert(s0 + Vector((-1.2, 0, 0))), op.vert(s1 + Vector((-1.2, 0, 0))), op.vert(s1 + Vector((1.2, 0, 0))), op.vert(s0 + Vector((1.2, 0, 0)))]
-    op.face(ids, PAL['timber_grey'], PT['planks_x'])
-    ids = [op.vert(s0 + Vector((-1.2, 0, -0.3))), op.vert(s0 + Vector((1.2, 0, -0.3))), op.vert(s1 + Vector((1.2, 0, -0.3))), op.vert(s1 + Vector((-1.2, 0, -0.3)))]
-    op.face(ids, PAL['timber_dark'], 0)
-    for k in range(1, 5):
-        p = s0 + d * (k / 4.5)
+    # Keep the cradle on a gentle grade over the rocky knuckle. Beyond the
+    # cliff the rails descend to the sea, with each pile extending below water.
+    def slipway(a, b, piles):
         for sx in (-1, 1):
-            rod(op, p + Vector((sx * 1.05, 0, -0.3)), p + Vector((sx * 1.05, 0, -2.8)), 0.13, PAL['timber_dark'], 4)
+            edge = Vector((sx * 0.75, 0, 0.1))
+            rod(op, a + edge, b + edge, 0.11, PAL['timber_dark'], 4)
+        deck = [a + Vector((-1.2, 0, 0)), b + Vector((-1.2, 0, 0)),
+                b + Vector((1.2, 0, 0)), a + Vector((1.2, 0, 0))]
+        op.face([op.vert(p) for p in deck], PAL['timber_grey'], PT['planks_x'])
+        op.face([op.vert(deck[i] - Vector((0, 0, 0.3))) for i in (0, 3, 2, 1)], PAL['timber_dark'], 0)
+        for k in range(1, piles + 1):
+            p = a.lerp(b, k / (piles + 0.5))
+            for sx in (-1, 1):
+                top = p + Vector((sx * 1.05, 0, -0.3))
+                foot = Vector((top.x, top.y, -cape_z - 1.2 if cape_z is not None else p.z - 2.8))
+                rod(op, top, foot, 0.13, PAL['timber_dark'], 4)
+
+    if cape_z is None:
+        s0, s1 = Vector((0, y0 + 1.0, 0.15)), Vector((0, y0 - 15.0, -1.7))
+        foot = s1
+        slipway(s0, s1, 4)
+    else:
+        s0, s1 = Vector((0, y0, 0.21)), Vector((0, y0 - 8.8, -1.45))
+        foot = Vector((0, y0 - 21.0, -cape_z - 0.45))
+        slipway(s0, s1, 3)
+        slipway(s1, foot, 4)
+    d = s1 - s0
+    cradle = s0.lerp(s1, 0.28 if cape_z is None else 0.42)
     # the station boat on her cradle: an oared double-ender
     H = Hull(6.0, FORMS.get('fisher') or FORMS['work'])
     lb = MB(1009)
@@ -267,10 +284,10 @@ def lifeboat_station(coll=None):
         rod(lb, P(-0.7, 1.0, 1).lerp(P(-0.7, 1.0, -1), 0.5 + sd) + Vector((0, 0, 0.12)),
             P(0.7, 1.0, 1).lerp(P(0.7, 1.0, -1), 0.5 + sd) + Vector((0, 0, 0.12)), 0.04, PAL['timber'], 3)          # oars
     tag(lb, 0, wk=0.15)
-    Mlb = Matrix.Translation(s0.lerp(s1, 0.28) + Vector((0, 0, 0.75 + H.dr))) @ Matrix.Rotation(math.atan2(-d.z, -d.y), 4, 'X') @ Matrix.Rotation(R(-90), 4, 'Z')
+    Mlb = Matrix.Translation(cradle + Vector((0, 0, 0.75 + H.dr))) @ Matrix.Rotation(math.atan2(-d.z, -d.y), 4, 'X') @ Matrix.Rotation(R(-90), 4, 'Z')
     xform(lb, Mlb)
     op.extend(lb)
-    cc = s0.lerp(s1, 0.28)
+    cc = cradle
     box(op, cc + Vector((0, 0, 0.25)), (1.5, 3.4, 0.25), PAL['timber_dark'], PT['boards'], axes=(X, d.normalized(), d.normalized().cross(X)))  # cradle
     # a timber capstan for the haul-up
     cyl(op, (0, y0 + D - 0.8, 0.15), 0.32, 1.0, PAL['timber'], segs=6, caps=(False, True))
@@ -279,7 +296,7 @@ def lifeboat_station(coll=None):
     hb_lib.to_object(win, 'station_windows', 'hb_window', parent=root, coll=coll)
     hb_lib.to_object(em, 'station_lamp', 'hb_emissive', parent=root, coll=coll)
     empty('lamp_light', tuple(lp), parent=root, coll=coll)
-    empty('slip_foot', tuple(s1), parent=root, coll=coll)
+    empty('slip_foot', tuple(foot), parent=root, coll=coll)
     return info(root, [op, win, em])
 
 

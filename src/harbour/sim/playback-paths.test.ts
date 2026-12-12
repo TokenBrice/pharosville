@@ -6,7 +6,7 @@ import { buildSimLayout } from "./layout-graph";
 import { buildPlan, boatLocalTime, findSegment, SEG_DOCK } from "./plan";
 import { buildPlanLegPath, pathKey, planPathRequests, type PathRequest, type PreparedPlan } from "./plan-paths";
 import * as paths from "./plan-paths";
-import { HarbourSim, PH_SAILING } from "./sim";
+import { HarbourSim, PH_MOORED, PH_SAILING } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
 
 function prepared(real = false) {
@@ -45,19 +45,76 @@ describe("worker-only ordinary playback", () => {
     expect(sim.pose.position.slice(p * 3, p * 3 + 3)).not.toEqual(before.position.slice(p * 3, p * 3 + 3));
   });
 
-  it("caches itinerary views, never builds on selection, and invalidates at a segment change", () => {
-    const { sim, build } = prepared(); sim.poseAt(T0_MS);
-    const id = sim.plan.boats.find((p) => p.kind === "circuit" && !sim.routeUnavailable.has(p.id))!.id;
+  it("prioritizes the selected missing leg, caches the route and invalidates on arrival", () => {
+    const { sim, build } = prepared();
+    const plan = sim.plan.boats.find((p) => p.kind === "circuit")!, id = plan.id;
+    const midDock = (c: number) => T0_MS + ((plan.segStart[c] + plan.segEnd[c]) / 2 - boatLocalTime(plan, T0_MS / 1000)) * 1000;
+    const now = midDock(0);
+    sim.poseAt(now);
+    const key = pathKey(plan.segFrom[1], plan.segSlot[1], plan.cls, plan.segLoop[1], plan.loa, plan.beam);
+    (sim as unknown as { pathCache: Map<string, unknown> }).pathCache.delete(key);
     const spy = vi.spyOn(paths, "buildPlanLegPath");
+    const before = sim.circuitOrderOf(id)!;
     expect(sim.itineraryOf(id)).toBeNull(); expect(spy).not.toHaveBeenCalled(); spy.mockRestore();
-    const req = sim.pathRequests(T0_MS);
+    const req = sim.pathRequests(now);
     expect(new Set([...req.now, ...req.soon].map((r) => pathKey(...r))).size).toBe(req.now.length + req.soon.length);
-    sim.seedPaths(sim.plan, build([...req.now, ...req.soon]));
-    const a = sim.itineraryOf(id); expect(a).not.toBeNull(); expect(sim.itineraryOf(id)).toBe(a);
-    sim.settleMotion(T0_MS); expect(sim.itineraryOf(id)).toBe(a); sim.resumeMotion(T0_MS);
-    const plan = sim.plan.byId.get(id)!, c = findSegment(plan, boatLocalTime(plan, T0_MS / 1000));
-    sim.poseAt(T0_MS + (plan.segEnd[c] - boatLocalTime(plan, T0_MS / 1000) + 1) * 1000);
+    const selected = [...req.now, ...req.soon].filter((r) => pathKey(...r) === key);
+    expect(selected).toHaveLength(1);
+    sim.seedPaths(sim.plan, build(selected));
+    const a = sim.itineraryOf(id)!;
+    expect(a.legs[0].current).toBe(true);
+    expect(a.legs.slice(1).every((l) => !l.current)).toBe(true);
+    expect(sim.itineraryOf(id)).toBe(a);
+    sim.settleMotion(now); expect(sim.itineraryOf(id)).toBe(a); sim.resumeMotion(now);
+    sim.poseAt(midDock(2));
+    expect(sim.circuitOrderOf(id)?.[0]).toBe(before[1]);
     expect(sim.itineraryOf(id)).not.toBe(a);
+  });
+
+  it("rotates the optimized round at a mooring and keeps the chart on the posed leg", () => {
+    const layout = makeLayout({ berthsPerClass: 3 });
+    const coins = [{ id: "round", symbol: "R", name: "Round", chains: ["Ethereum", "Minor", "Solana", "Tron"], pegType: "peggedUSD", circulating: { peggedUSD: 1e8 },
+      chainCirculating: { Ethereum: { current: 4e7 }, Minor: { current: 3e7 }, Solana: { current: 2e7 }, Tron: { current: 1e7 } } }];
+    const model = buildHarbourModel(makePayloads({ coins }), T0_MS, { pieredChains: PIERED });
+    const sim = new HarbourSim(model, layout, T0_MS, null, buildPlan);
+    const plan = sim.plan.boats[0];
+    const time = (seg: number) => T0_MS + ((plan.segStart[seg] + plan.segEnd[seg]) / 2 - boatLocalTime(plan, T0_MS / 1000)) * 1000;
+    const order = [...plan.dwell.keys()].map((where) => sim.layout.pierChains.get(where) ?? null);
+    expect(order).not.toEqual(model.boats[0].circuit.map((s) => s.chain));
+    const far = order.indexOf(null), dock = 2 * far;
+    sim.poseAt(time(dock));
+    expect(sim.pose.phase[0]).toBe(PH_MOORED);
+    const calls = [...order.slice(far), ...order.slice(0, far)];
+    expect(sim.circuitOrderOf("round")).toEqual(calls);
+    sim.poseAt(time(dock + 1));
+    expect(sim.pose.slot[0]).toBe(plan.segSlot[dock + 1]);
+    expect(sim.circuitOrderOf("round")).toEqual(calls);
+    const requests: PathRequest[] = calls.map((_, k) => {
+      const s = (dock + 1 + k * 2) % plan.segKind.length;
+      return [plan.segFrom[s], plan.segSlot[s], plan.cls, plan.segLoop[s], plan.loa, plan.beam];
+    });
+    const cache = (sim as unknown as { pathCache: Map<string, unknown> }).pathCache;
+    const late = pathKey(...requests[1]);
+    cache.delete(late);
+    const a = sim.itineraryOf("round")!;
+    expect(a.legs[0].current).toBe(true);
+    expect(a.ports).toEqual(requests.map(([index]) => {
+      const { x, z } = sim.layout.slots[index];
+      return [x, z];
+    }));
+    const built = requests.map((r): PreparedPlan["paths"][number] => {
+      const p = buildPlanLegPath(sim.layout, sim.layout.slots.length, ...r);
+      return [pathKey(...r), p.path, p.bad];
+    });
+    sim.seedPaths(sim.plan, built);
+    const complete = sim.itineraryOf("round")!;
+    expect(complete).not.toBe(a);
+    expect(complete.legs.map((l) => l.current)).toEqual([true, false, false, false]);
+    expect(complete.legs.map((l) => l.pts)).toEqual(built.map(([, p]) => p.pts.subarray(0, p.n * 2)));
+    sim.setStale(true, time(dock + 1));
+    expect(sim.itineraryOf("round")).toBeNull();
+    expect(sim.circuitOrderOf("round")).toBeNull();
+    expect(sim.circuitOrderOf("unknown")).toBeNull();
   });
 
   it("holds one unsafe circuit leg on the authored harbour while every other sailing boat continues", () => {
@@ -81,6 +138,8 @@ describe("worker-only ordinary playback", () => {
     main.seedPaths(main.plan, seeded);
     main.poseAt(T0_MS);
     expect(main.routeUnavailable.has(target.id)).toBe(true);
+    expect(main.circuitOrderOf(target.id)).toBeNull();
+    expect(main.itineraryOf(target.id)).toBeNull();
     expect(main.pose.speed[targetIndex]).toBe(0);
     for (let i = 0; i < main.pose.count; i++) if (i !== targetIndex && before.phase[i] === PH_SAILING) {
       expect(main.routeUnavailable.has(main.pose.ids[i])).toBe(false);

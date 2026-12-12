@@ -23,9 +23,11 @@ export type EndpointKey = PharosVilleApiEndpointKey;
 
 // ------------------------------------------------------------------ inputs
 
-export type CoinRow = Pick<StablecoinData, "id" | "name" | "symbol" | "pegType" | "circulating" | "chainCirculating" | "chains">
-  & Partial<Pick<StablecoinData, "price" | "circulatingPrevDay" | "circulatingPrevWeek" | "circulatingPrevMonth">>
-  & { frozen?: boolean };
+type SupplyBuckets = Record<string, number | null>;
+export type CoinRow = Pick<StablecoinData, "id" | "name" | "symbol" | "pegType" | "chainCirculating" | "chains">
+  & Partial<Pick<StablecoinData, "price">>
+  & { frozen?: boolean; circulating: SupplyBuckets }
+  & Partial<Record<"circulatingPrevDay" | "circulatingPrevWeek" | "circulatingPrevMonth", SupplyBuckets | null | undefined>>;
 export interface StablecoinsPayload { peggedAssets: CoinRow[] }
 
 export type ChainRow = Pick<ChainSummary, "id" | "name" | "totalUsd"> & Partial<Pick<ChainSummary, "dominanceShare" | "healthScore" | "healthBand" | "change24hPct" | "change7dPct" | "change30dPct">>;
@@ -116,19 +118,24 @@ export interface FundMeta {
   liveAdapterBackedIds?: string[];
 }
 
-export interface VariantSummary {
+export interface ReportedSupply {
+  /** Complete reported USD value only. The hull's size is never a substitute. */
+  supply: number | null;
+  /** Some valid buckets, but no complete total. */
+  partialSupply?: boolean;
+}
+
+export interface VariantSummary extends ReportedSupply {
   id: string;
   symbol: string;
   name: string;
   kind: string;
-  supply: number;
 }
 
-export interface ReviewHoldEntry {
+export interface ReviewHoldEntry extends ReportedSupply {
   id: string;
   symbol: string;
   name: string;
-  supply: number;
 }
 
 export const isTokenizedFund = (b: { listingClass?: BoatListingClass | undefined; state?: BoatState | undefined } | null | undefined): boolean =>
@@ -143,18 +150,18 @@ export interface CircuitStop {
   where: Where;
   /** Dock-time share (quantized to CIRCUIT_SHARE_STEP, sums to 1). */
   share: number;
-  /** Unquantized supply share of this stop. */
+  /** Normalized route weight before rounding, after omitting small stops. */
   rawShare: number;
 }
 
-export interface Boat {
+export interface Boat extends ReportedSupply {
   id: string;
   symbol: string;
   name: string;
-  /** USD supply (sum of circulating buckets). */
-  supply: number;
-  /** Accepted 24-hour comparison from the same payload as this boat. */
+  /** Matched, complete comparison amounts from the same payload as this boat. */
   supplyPrevDay?: number | null;
+  supplyPrevWeek?: number | null;
+  supplyPrevMonth?: number | null;
   hullClass: HullClass;
   rig: RigFamily;
   pegType: string;
@@ -162,7 +169,7 @@ export interface Boat {
   logo: string | null;
   /** Chain supply shares (chain name → share of the boat's chain-attributed supply), descending. */
   chainShares: Array<{ chain: string; share: number; usd: number }>;
-  /** Circuit stops in sailing order. A single stop = moored at home. */
+  /** Circuit stops by weight. The simulator chooses sailing order. A single stop = moored at home. */
   circuit: CircuitStop[];
   home: Where;
   pegDeviationBps: number | null;
@@ -293,7 +300,7 @@ export interface HarbourReadings {
   stormFlags: StormFlag[];
   /** Storm cones hoisted: one per ALERT+ coin, max 5; `extra` is the "+N". null = unknown. */
   stormCones: { count: number; shown: number; extra: number } | null;
-  shoals: Array<{ id: string; bps: number | null; supply: number }>;
+  shoals: Array<{ id: string; bps: number | null; supply: number | null }>;
   /** The dead, oldest first. `family`: the cause family (model/obituary.ts) that picks the wreck's form. */
   wrecks: Array<{ id: string; name: string; symbol: string; cause: string; family: CauseFamily; deathDate: string; peakMcap: number | null }>;
 }
@@ -308,14 +315,14 @@ export interface HarbourModel {
   truth: Record<EndpointKey, EndpointTruth>;
   /** On-water vessels count (`boats.length === payloadCount`; `peggedAssets.length === boats.length + excludedCount`). */
   payloadCount: number;
-  /** Core stablecoin supply total (Policy 2.0 core-stablecoins-v2: excludes tokenized funds, variants, frozen, review-hold). */
-  supplyTotal: number;
+  /** Total of live core stablecoins only. Null when the register or any constituent supply is unavailable. */
+  supplyTotal: number | null;
   /** Count of live (non-wrecked) core stablecoin vessels on the register (excludes tokenized funds and wrecks). */
   coreCount?: number;
   /** Count of active tokenized-fund vessels anchored in Reserve Anchorage (outside core totals). */
   reserveCount?: number;
-  /** Combined AUM of active tokenized-fund vessels (strictly outside supplyTotal). */
-  reserveSupplyTotal?: number;
+  /** Combined AUM of active tokenized funds, null if incomplete. Outside supplyTotal. */
+  reserveSupplyTotal?: number | null;
   /** Live tracked stablecoin-variant children grouped by parent core stablecoin ID (excluded from boats and supplyTotal). */
   variantsByParent?: Record<string, VariantSummary[]>;
   /** Active review-hold entries (excluded from core totals and trading fleet). */

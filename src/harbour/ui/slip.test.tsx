@@ -32,6 +32,22 @@ describe("the slip (O8-I7): the visitor's own modes, one at a time", () => {
     expect(slip().dataset.shown).toBe("false");
   });
 
+  it("keeps chart mode on but clears the Names notice for foreground sheets", async () => {
+    await set({ chartMode: true });
+    for (const patch of [{ ledgerOpen: true }, { searchOpen: true }, { selected: { kind: "landmark" as const, id: "pharos" } },
+      { shipChoices: [{ kind: "boat" as const, id: "usdc-circle" }] }]) {
+      await set(patch);
+      expect(slip().dataset.shown).toBe("false");
+      expect(harness.store.getSnapshot().chartMode).toBe(true);
+      await set({ ledgerOpen: false, searchOpen: false, selected: null, shipChoices: [] });
+      expect(slip().dataset.shown).toBe("true");
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Help and controls/ }));
+    expect(slip().dataset.shown).toBe("false");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(slip().dataset.shown).toBe("true");
+  });
+
   it("shows one at a time, the most consequential mode, and the next one when it ends", async () => {
     await set({ still: true });
     await set({ chartMode: true });

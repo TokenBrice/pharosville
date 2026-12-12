@@ -23,36 +23,35 @@ Success means a visitor can first read the market's broad condition at a glance,
 then understand why it looks that way, and finally inspect the underlying facts
 without treating scenery or motion as financial truth.
 
-## Garden Observatory outcome rubric (2026-10-05)
+## The Harbour
 
-Direction A — Moss-side observatory — uses refined stylized PBR to make the
-viewing garden recognizable before the harbour, while keeping the Pharos,
-risk waters and supply leaders readable. Judge outcomes separately on a 1–5
-scale; visual richness never substitutes for analytical truth:
+The Pharos stands on one side of the entrance, the terraced town on the
+other. Ships crossing that gap are the subject of the picture. A visitor
+should recognize an inhabited Ptolemaic Mediterranean port at a glance,
+then discover how the ships and their journeys describe a market.
 
-- **Garden recognition:** an unprompted visitor recognizes an inhabited
-  Japanese viewing garden through spatial structure, not a catalogue of props.
-- **Relaxation:** the whole-frame hierarchy and quiet intervals remain pleasant
-  during a ten-minute watch, at real day and night hours.
-- **Market reading:** after a five-second aggregate/risk/leader reading, teaching
-  through the key supports the correct interpretation and inspection of the
-  exact dated record.
+Evaluate three things independently.
 
-Acceptance requires operator preference, garden recognition and relaxation
-≥4, market reading ≥3 after teaching, and zero confident false analytical
-claims. Review randomized full frames before explanation, then blur/notan and
-crops; record prefer/reject/undecided with reasons. MAE is diagnostic deviation
-evidence only, never aesthetic approval. Models do not substitute for the
-operator. Taste checkpoints are destination and CP-Final only; the
-orchestrator archives autonomous destination review for final operator review.
-The reading test and hardware evidence remain pending until actually gathered.
+- **Legibility.** Show the clean chart for five seconds. Ask where the
+  stressed ships are, whether the readings are fresh, and which vessel the
+  viewer would like to inspect. Check day, night and the smallest supported
+  viewports in both orientations.
+- **Trust.** Follow the chosen vessel. Can the viewer distinguish reported
+  supply, estimated time in port and missing coverage? Check every confident
+  claim against its dated source.
+- **Calm.** Watch for ten minutes. Notice which movements lead the eye,
+  what repeats, and whether an incident is still visible at a distance.
+
+Keep first-time comprehension and preference as human observations. Track
+camera registration, signal fidelity, frame cost and asset weight separately.
+Use [the art brief](docs/pharosville/ART_DIRECTION.md) to repeat the review.
 
 ## Brand Personality
 
-Contemplative, precise, and poetic. The experience should feel smooth and
-appeasing enough to watch, with the spatial restraint and composed attention of
-a Japanese garden, the life of a video game world, and the trustworthiness of a
-serious analytics product.
+Contemplative, precise, and poetic. The harbour should reward a long look.
+A moving patch of light, a ship turning through the gap and the rhythm of
+windows on a dark quay give the town life. The record beside it should be
+as trustworthy as a research instrument.
 
 ## Anti-references
 

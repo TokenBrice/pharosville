@@ -62,13 +62,8 @@ def export_raw_glb(objs, path):
 
 
 def run_meshopt(src, dst):
-    cmd = ['npx', '-y', '@gltf-transform/cli@4.1.1', 'meshopt', src, dst, '--level', 'medium']
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        print('MESHOPT FAILED:', r.stderr[-800:])
-        raise SystemExit(1)
-    if r.stdout.strip():
-        print(r.stdout.strip())
+    subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/meshopt.mjs'), src, dst, 'medium'],
+                   check=True, timeout=600)
 
 
 def parse_glb_summary(path, read_raw_sway=False):

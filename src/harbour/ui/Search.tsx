@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isTokenizedFund, type HarbourModel } from "../model/types";
 import { chainLogo, Logo } from "./bits";
 import { PANEL_LANDMARKS } from "./facts";
-import { money } from "./format";
+import { money, supplyFigure } from "./format";
 import { touchFirst, usePresence, useStore, useUISlice } from "./hooks";
 import { searchCoins, type Searchable } from "./search";
 import { placeName, plotFor, seaZones, ZONE_PANEL } from "./places";
@@ -28,7 +28,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
   const input = useRef<HTMLInputElement>(null);
   const items = useMemo<Item[]>(() => {
     const out: Item[] = (model?.boats ?? []).map((b) => ({
-      id: b.id, symbol: b.symbol, name: b.name, supply: b.supply, hit: { kind: "boat", id: b.id }, logo: b.logo, color: b.brandColor, note: money(b.supply),
+      id: b.id, symbol: b.symbol, name: b.name, supply: b.supply, hit: { kind: "boat", id: b.id }, logo: b.logo, color: b.brandColor, note: supplyFigure(b),
       ...(isTokenizedFund(b) ? { tag: "Fund" } : {}),
     }));
     const byId = new Map((model?.boats ?? []).map((b) => [b.id, b]));
@@ -38,7 +38,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
       for (const v of variants) {
         if (byId.has(v.id)) continue;
         out.push({
-          id: `variant:${v.id}`, symbol: v.symbol, name: `${v.name} ${parent.symbol}`, supply: Math.min(v.supply, parent.supply * 0.5),
+          id: `variant:${v.id}`, symbol: v.symbol, name: `${v.name} ${parent.symbol}`, supply: v.supply == null || parent.supply == null ? null : Math.min(v.supply, parent.supply * 0.5),
           hit: { kind: "boat", id: parent.id }, logo: parent.logo, color: parent.brandColor,
           tag: "Variant", desc: `tracked variant of ${parent.symbol}, excluded from fleet totals`, note: `→ ${parent.symbol}`,
         });
@@ -52,15 +52,15 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
     const live = new Set(out.map((o) => o.id));
     for (const c of yardCoins(store.ctx)) {
       if (live.has(c.id)) continue;
-      out.push({ id: c.id, symbol: c.symbol, name: c.name, supply: 0, hit: { kind: "yard", id: c.id }, logo: c.logo, color: "var(--fill-yard)",
+      out.push({ id: c.id, symbol: c.symbol, name: c.name, supply: null, hit: { kind: "yard", id: c.id }, logo: c.logo, color: "var(--fill-yard)",
         note: `Awaiting admission to the tracked fleet. · ${c.phase ? PHASE_NAME[c.phase].toLowerCase() : "shipyard"}` });
     }
     // the dead: each lies in Wreck Cove (a live hull in the dead list is already here as a boat); never outranks a
-    // live coin of the same name (supply 0)
+    // live coin of the same name (no supply)
     for (const w of model?.readings.wrecks ?? []) {
       if (live.has(w.id)) continue;
       const r = deadRecords().get(w.id);
-      out.push({ id: w.id, symbol: w.symbol, name: w.name, supply: 0, hit: { kind: "wreck", id: w.id }, logo: r?.logo ?? null, color: "var(--fill-wreck)",
+      out.push({ id: w.id, symbol: w.symbol, name: w.name, supply: null, hit: { kind: "wreck", id: w.id }, logo: r?.logo ?? null, color: "var(--fill-wreck)",
         note: `wreck · † ${w.deathDate.slice(0, 4)}` });
     }
     const L = getLayout(store.ctx);
@@ -70,7 +70,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
       const isReserveZone = id === "reserve-anchorage";
       if (!L?.landmarks.some((l) => l.id === id) && !plotFor(L, id) && !zoneIds.has(id) && !(isReserveZone && L?.landmarks.some((l) => l.id === "warehouse"))) continue;
       const name = placeName(L, id);
-      out.push({ id: `lm:${id}`, symbol: name, name: name.replace(/^The /, ""), supply: 0,
+      out.push({ id: `lm:${id}`, symbol: name, name: name.replace(/^The /, ""), supply: null,
         hit: { kind: "landmark", id }, logo: null, color: "var(--rule)", note: zoneIds.has(id) || isReserveZone ? "sea zone" : "landmark" });
     }
     return out;

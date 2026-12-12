@@ -3,7 +3,7 @@
  * no-JS first paint; client.test.tsx keeps the copies identical. No live readings here.
  */
 export const HARBOUR_GUIDE: ReadonlyArray<{ term: string; text: string }> = [
-  { term: "Boats", text: "One boat is one stablecoin. It sails a circuit between its chains and docks longest where it holds the most supply." },
+  { term: "Boats", text: "Each core stablecoin has a boat that docks longest where it holds the most supply. Tokenized fund boats stay in Reserve Anchorage." },
   { term: "Lighthouse", text: "The beam is the Pharos Stability Index: the market as a whole." },
   { term: "Sea and sky", text: "Rough water is supply trading off its peg, storms are stress signals, and fog means the data has gone stale." },
 ];

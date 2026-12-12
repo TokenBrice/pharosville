@@ -7,7 +7,7 @@ import { installGpuPassProfiler, type GpuPassProfiler } from "./gpu-passes";
 import { PostChain, type PostPreparation } from "./post";
 import { extraEnabled } from "./extras";
 import { prefetchHarbour } from "./prefetch";
-import { CameraRig } from "./camera-rig";
+import { CameraRig, type CameraPreset } from "./camera-rig";
 import { CameraInput } from "./input";
 import { ensureMotionService } from "../ui/services";
 import { TimeOfDay } from "./time-of-day";
@@ -41,7 +41,8 @@ declare global { interface Window { __harbourStats?: HarbourStats; __harbour?: E
  * a pmndrs post chain, and an ordered list of WorldSystems. No React here; the UI layer subscribes.
  */
 export class Engine {
-  readonly ctx: EngineContext;
+  readonly ctx: EngineContext & { rig: CameraRig };
+  private printView?: { pose: CameraPreset; aspect: number } | undefined;
   private readonly graphics = new GraphicsValidity();
   private lifecycle: HarbourLifecycle = { state: "BOOTING", code: null };
   private readonly lifecycleListeners = new Set<(state: HarbourLifecycle) => void>();
@@ -100,9 +101,7 @@ export class Engine {
   private readonly preparation: ProgramPreparation;
   private postPreparation: PostPreparation | undefined;
   private readonly qualityPreparation = new Map<string, Promise<void>>();
-  private readonly qualityPrograms = new Set<PreparedPrograms>();
-  /** Feature identities whose complete target-tier preparation is resident (governor's synchronous ready predicate). */
-  private readonly qualityReady = new Set<string>();
+  private readonly qualityPrograms = new Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>();
   private readonly backingLimits: BackingLimits;
   private resolution: MediaQueryList | undefined;
   private resolutionDpr = 0;
@@ -178,7 +177,7 @@ export class Engine {
     this.ctx.services.set("preparation", this.preparation);
     this.post.installDepthPrepass(this.ctx);
     scene.addEventListener("childadded", this.onSceneAddition);
-    this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.qualityReady.has(this.qualityIdentity(settings)));
+    this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.qualityPrograms.get(settings.tier)?.key === this.qualityIdentity(settings));
     this.governor.publish();
     this.input = new CameraInput(renderer.domElement, rig, ensureMotionService(this.ctx));
     addEventListener("resize", this.onResize);
@@ -216,12 +215,13 @@ export class Engine {
    * them while the main thread finishes the frame's CPU work). `?defer=0` boots everything first (A/B).
    */
   async init(): Promise<void> {
+    this.preparation.queue.setBooting(true);
     try { await this.initialize(); }
     catch (error) {
       if (this.aborted) return;
       this.abort(); this.transition("FAILED", failureCode(error));
       throw error;
-    }
+    } finally { this.preparation.queue.setBooting(false); }
   }
 
   private async initialize(): Promise<void> {
@@ -282,6 +282,29 @@ export class Engine {
   onRendered(cb: (state: RenderedFleetState) => void): () => void {
     this.renderedListeners.add(cb);
     return () => this.renderedListeners.delete(cb);
+  }
+
+  /** Use the composer’s camera for the whole shot, including culling, sky and depth passes.
+   * Never lend the live rig (its pan/zoom goals, breath or glide) to the print. */
+  printFrom(pose: CameraPreset, aspect: number): () => void {
+    const view = this.printView = { pose, aspect };
+    return () => { if (this.printView === view) this.printView = undefined; };
+  }
+
+  private renderPrint(now: number, view: NonNullable<Engine["printView"]>): void {
+    const { camera, rig, uniforms } = this.ctx, saved = camera.clone();
+    try {
+      this.ctx.rig = new CameraRig(camera);
+      camera.aspect = view.aspect;
+      camera.updateProjectionMatrix();
+      this.ctx.rig.applyPreset(view.pose, true);
+      camera.updateMatrixWorld();
+      this.renderFrame(now);
+    } finally {
+      this.ctx.rig = rig;
+      camera.copy(saved);
+      uniforms.uCameraPos.value.copy(camera.position);
+    }
   }
 
   /** Stop booting: init() returns before the next system's init (the caller then disposes). */
@@ -370,7 +393,8 @@ export class Engine {
     if (this.aborted || this.disposed) return;
     try {
       this.graphics.assertValid();
-      this.renderFrame(now);
+      if (this.printView) this.renderPrint(now, this.printView);
+      else this.renderFrame(now);
       this.failedFrames = 0;
     } catch (error) {
       if (this.aborted || this.disposed) return;
@@ -482,20 +506,19 @@ export class Engine {
     return `${settings.tier}:${settings.smaa}:${this.preparation.generation}:${materials.generation}:${shaderFeatureKey(materials.featureIdentity(0, settings.tier === "low"))}:${this.ctx.uniforms.uFoliage.value.y > 0.001}:${oceanId}`;
   }
 
-  /** Target world, private passes and SMAA stay resident until teardown; no live state crosses an await. */
+  /** One resident batch per tier. Share retries across invalidations and retire only after a complete replacement. */
   private prepareQuality(settings: QualitySettings, signal?: AbortSignal, priority: PreparationPriority = "visible"): Promise<void> {
     const materials = getHarbourMaterials(this.ctx);
     const identity = () => this.qualityIdentity(settings);
-    const key = identity();
-    const cached = this.qualityPreparation.get(key);
+    const preset = `${settings.tier}:${settings.smaa}`;
+    const cached = this.qualityPreparation.get(preset);
     if (cached) return preparationConsumer(cached, signal);
-    let preparedKey = key;
+    if (this.qualityPrograms.get(settings.tier)?.key === identity()) return preparationConsumer(Promise.resolve(), signal);
     const pending = (async () => {
       const prepareOcean = this.ctx.services.get("ocean")?.prepareTier?.(settings.tier);
       if (prepareOcean) await prepareOcean;
       while (!this.disposed && !this.aborted) {
-        const generation = this.preparation.generation;
-        const materialGeneration = materials.generation;
+        const key = identity();
         const post = this.post.preparationEntries(settings);
         const scope = () => {
           const restoreKit = materials.preparationScope(settings.tier === "low");
@@ -505,24 +528,18 @@ export class Engine {
         try {
           const batch = await this.preparation.prepareWorld(scope, post.entries, undefined, priority);
           if (this.disposed || this.aborted) { batch.dispose(); break; }
-          if (generation !== this.preparation.generation || materialGeneration !== materials.generation) { batch.dispose(); continue; }
+          if (key !== identity()) { batch.dispose(); continue; }
           if (batch.status !== "complete") { batch.dispose(); throw new Error("Target tier preparation timed out"); }
-          this.qualityPrograms.add(batch);
-          preparedKey = identity();
-          this.qualityReady.add(preparedKey);
+          const previous = this.qualityPrograms.get(settings.tier);
+          this.qualityPrograms.set(settings.tier, { key, batch });
+          previous?.batch.dispose();
           return;
         } catch (error) { if (!isPreparationAbort(error) || this.disposed || this.aborted) throw error; }
         finally { post.dispose(); }
       }
       throw new DOMException("Engine disposed", "AbortError");
-    })();
-    this.qualityPreparation.set(key, pending);
-    void pending.then(() => {
-      this.qualityPreparation.set(preparedKey, pending);
-      if (preparedKey !== key) this.qualityPreparation.delete(key);
-    }, () => {
-      if (this.qualityPreparation.get(key) === pending) this.qualityPreparation.delete(key);
-    });
+    })().finally(() => { this.qualityPreparation.delete(preset); });
+    this.qualityPreparation.set(preset, pending);
     return preparationConsumer(pending, signal);
   }
 
@@ -561,6 +578,7 @@ export class Engine {
       const boatless = model?.boats.length === 0 && this.rendered.boats === 0;
       const waiting = snapshot === undefined || snapshot.data === null || this.ctx.services.get("simulation-status")?.unavailable;
       this.ctx.assets.decorationsReady = !!complete || (!!boatless && !!waiting && now - this.firstRenderedAt >= 2000);
+      if (this.ctx.assets.decorationsReady) performance.mark("pv:decorations-enabled");
     }
     if (this.firstFrameMs === null) performance.mark("pv:first-frame");
     if (this.stats.firstFleetFrameMs === null && this.rendered.boats > 0) {
@@ -612,7 +630,7 @@ export class Engine {
     const canFsr = wantFsr && Boolean(this.post.isFsrReady?.());
     const changed = w !== this.width || h !== this.height || dpr !== this.pixelRatio || displayDpr !== this.displayPixelRatio || canFsr !== this.fsrScaled;
     if (changed || (forceSystems && canFsr)) {
-      if (w !== this.width || h !== this.height) this.preparation?.invalidate();
+      // The shader targets resolve at submission time. A size change leaves their formats and features intact.
       this.width = w; this.height = h; this.pixelRatio = dpr; this.displayPixelRatio = displayDpr;
       this.governor.resetTiming();
       if (canFsr && this.post.applyDisplayScaling?.(w, h, dpr, displayDpr)) {
@@ -646,10 +664,9 @@ export class Engine {
     this.lifecycleListeners.clear();
     this.stop();
     this.preparation.dispose();
-    for (const batch of this.qualityPrograms) batch.dispose();
+    for (const { batch } of this.qualityPrograms.values()) batch.dispose();
     this.qualityPrograms.clear();
     this.qualityPreparation.clear();
-    this.qualityReady.clear();
     this.input.dispose();
     removeEventListener("resize", this.onResize);
     document.removeEventListener("visibilitychange", this.onVisibility);

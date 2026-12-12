@@ -1,3 +1,4 @@
+import { boatSupply, bySupply, reportedSupply, supplyTotal } from "./supply";
 import DEAD_STABLECOINS from "virtual:pharosville-cemetery";
 import LISTING_POLICY from "virtual:pharosville-listing-policy";
 import brandColors from "../../../data/brand-colors.json";
@@ -41,19 +42,6 @@ const FROZEN_IDS = new Set(LISTING_POLICY.frozenIds);
 const PARENT_OF_VARIANT = new Map<string, { parentId: string; meta: (typeof LISTING_POLICY.variantsByParent)[string][number] }>();
 for (const [parentId, variants] of Object.entries(LISTING_POLICY.variantsByParent)) {
   for (const meta of variants) PARENT_OF_VARIANT.set(meta.id, { parentId, meta });
-}
-
-function sumBuckets(obj: Record<string, number> | null | undefined): number {
-  if (!obj) return 0;
-  let s = 0;
-  for (const v of Object.values(obj)) if (typeof v === "number" && Number.isFinite(v)) s += v;
-  return s;
-}
-
-function prevDaySupply(obj: Record<string, number> | null | undefined): number | null {
-  if (obj == null) return null;
-  const vals = Object.values(obj);
-  return vals.length > 0 && vals.every((v) => Number.isFinite(v) && v >= 0) ? sumBuckets(obj) : null;
 }
 
 function sortedChainUsd(row: CoinRow): Array<[string, number]> {
@@ -170,7 +158,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
           symbol: info.meta.symbol,
           name: info.meta.name,
           kind: info.meta.kind,
-          supply: sumBuckets(a.circulating),
+          ...reportedSupply(a),
         });
         variantsMap.set(info.parentId, list);
       }
@@ -182,7 +170,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
         id: a.id,
         symbol: a.symbol,
         name: a.name,
-        supply: sumBuckets(a.circulating),
+        ...reportedSupply(a),
       });
       continue;
     }
@@ -195,8 +183,8 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   }
 
   // Deterministic ordering for variantsByParent and reviewHold (supply desc, tie-break id asc)
-  const bySupplyDesc = <T extends { id: string; supply: number }>(x: T, y: T) =>
-    y.supply - x.supply || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+  const bySupplyDesc = <T extends { id: string; supply: number | null }>(x: T, y: T) =>
+    bySupply(x, y) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
   const variantsByParent: Record<string, VariantSummary[]> = {};
   for (const parentId of [...variantsMap.keys()].sort()) {
     variantsByParent[parentId] = variantsMap.get(parentId)!.sort(bySupplyDesc);
@@ -218,11 +206,12 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   const coinsCurrent = truth.stablecoins.state === "current";
   const gapShare = weekAgoGapShare(coreRows.filter((a) => !deadIds.has(a.id)));
 
+  // Missing totals get a skiff for layout only. Reported chain holdings still drive its circuit.
   const coreBoats: Boat[] = coreRows.map((a) => {
-    const supply = sumBuckets(a.circulating);
+    const amounts = boatSupply(a);
     const chainUsd = sortedChainUsd(a);
     const attributed = chainUsd.reduce((s, [, v]) => s + v, 0);
-    const circuit = circuitFor(chainUsd, supply, a.chains ?? [], piered);
+    const circuit = circuitFor(chainUsd, amounts.supply ?? attributed, a.chains ?? [], piered);
     const p = pegById.get(a.id);
     const sig = stress?.signals?.[a.id];
     const gradeRow = gradeById.get(a.id);
@@ -232,9 +221,8 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       id: a.id,
       symbol: a.symbol,
       name: a.name,
-      supply,
-      supplyPrevDay: prevDaySupply(a.circulatingPrevDay),
-      hullClass: hullClassFor(supply),
+      ...amounts,
+      hullClass: amounts.supply == null ? "skiff" : hullClassFor(amounts.supply),
       rig: rigFor(a.pegType),
       pegType: a.pegType,
       brandColor: brandColorOf(a.id),
@@ -259,19 +247,18 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   });
 
   const reserveBoats: Boat[] = fundRows.map((a) => {
-    const supply = sumBuckets(a.circulating);
+    const amounts = boatSupply(a);
     const chainUsd = sortedChainUsd(a);
     const attributed = chainUsd.reduce((s, [, v]) => s + v, 0);
     const gradeRow = gradeById.get(a.id);
     // Reserve Anchorage slots are authored to the `large` (18 m) envelope; cap $10B+ funds at `large` so adjacent hulls never collide.
-    const rawCls = hullClassFor(supply);
+    const rawCls = amounts.supply == null ? "skiff" : hullClassFor(amounts.supply);
     const hullClass = rawCls === "flagship" ? "large" : rawCls;
     return {
       id: a.id,
       symbol: a.symbol,
       name: a.name,
-      supply,
-      supplyPrevDay: prevDaySupply(a.circulatingPrevDay),
+      ...amounts,
       hullClass,
       rig: rigFor(a.pegType),
       pegType: a.pegType,
@@ -341,10 +328,10 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
     },
     truth,
     payloadCount: boats.length,
-    supplyTotal: coreBoats.reduce((s, b) => s + b.supply, 0),
+    supplyTotal: payloads.stablecoins?.data ? supplyTotal(liveCore) : null,
     coreCount: liveCore.length,
     reserveCount: reserveBoats.length,
-    reserveSupplyTotal: reserveBoats.reduce((s, b) => s + b.supply, 0),
+    reserveSupplyTotal: payloads.stablecoins?.data ? supplyTotal(reserveBoats) : null,
     variantsByParent,
     reviewHold,
     excludedCount,

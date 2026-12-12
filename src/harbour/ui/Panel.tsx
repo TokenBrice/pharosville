@@ -4,9 +4,9 @@ import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
 import { ChainSplit, chainLogo, Crest, DEWS_INK, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
-import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate } from "./facts";
-import { bps, causeName, MINUS, money, pctChange, pegName, share, titleCase, vesselKind } from "./format";
-import { observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth } from "./source-state";
+import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, type Whereabouts } from "./facts";
+import { bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
+import { hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth } from "./source-state";
 import { presentationCopy, usePresentation } from "./presentation";
 import { psiObservations, psiChange, psiRange, type PsiObservation } from "./charts";
 import { truthCopy } from "./truth-copy";
@@ -23,7 +23,7 @@ const STAGE_WORD = { keel: "keel", ribs: "frames", planked: "planks", painted: "
 const signed = (v: number) => (v < 0 ? MINUS : "") + Math.abs(v).toFixed(2);
 import { stormTrend } from "../weather/director";
 import { usePresence, useStore, useSticky, useUI, useUISlice } from "./hooks";
-import { getFeed, getLighthouse, type PickHit } from "./services";
+import { getFeed, getLighthouse, titanName, type PickHit } from "./services";
 import type { HarbourUIStore } from "./store";
 import { DEV_OVERRIDE_KEYS, TIDE_SLACK_PCT } from "../readings/bind";
 import { DayBook } from "./DayBook";
@@ -39,7 +39,6 @@ const raw = (store: HarbourUIStore, key: string): Raw | null => {
   const feed = getFeed(store.ctx);
   return ((feed?.payloads as Record<string, { data?: unknown } | undefined> | undefined)?.[key]?.data as Raw | undefined) ?? null;
 };
-const sumBuckets = (o: unknown) => (o && typeof o === "object" ? Object.values(o as Record<string, unknown>).reduce<number>((s, v) => s + (typeof v === "number" && Number.isFinite(v) ? v : 0), 0) : 0);
 
 /** Dev only: URL reading overrides bend the world, not the payloads this panel reads, so say so. */
 function DevOverrideNote({ store }: { store: HarbourUIStore }) {
@@ -79,8 +78,8 @@ export function SidePanel({ onClose }: { onClose: () => void }) {
   );
 }
 
-interface HeadProps { kicker: string; title: string; sub?: ReactNode; logo?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null> }
-function Head({ kicker, title, sub, logo, titleRef }: HeadProps) {
+interface HeadProps { kicker: string; title: string; sub?: ReactNode; where?: string; logo?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null> }
+function Head({ kicker, title, sub, where, logo, titleRef }: HeadProps) {
   return (
     <header className="hb-panel-head">
       <span className="hb-kicker hb-sc">{kicker}</span>
@@ -88,7 +87,7 @@ function Head({ kicker, title, sub, logo, titleRef }: HeadProps) {
         {logo}
         <div>
           <h2 id="hb-panel-title" className="hb-title" data-long={title.length > 10 ? (title.length > 13 ? "2" : "1") : undefined} tabIndex={-1} ref={titleRef}>{title}</h2>
-          {sub && <div className="hb-sub">{sub}</div>}
+          {(sub || where) && <div className="hb-sub">{sub}{sub && where && " · "}{where && <em>{where}</em>}</div>}
         </div>
       </div>
     </header>
@@ -179,24 +178,45 @@ const VARIANT_KIND_LABEL: Record<string, string> = {
 };
 const changeVal = (v: number | null) => <b className={v == null ? "" : v > 0.0005 ? "hb-up" : v < -0.0005 ? "hb-down" : ""}>{v == null ? "Comparison unavailable." : pctChange(v)}</b>;
 
+function SupplyReading({ b, model }: { b: Boat; model: HarbourModel | null }) {
+  const prev = (amount: number | null | undefined) => {
+    if (b.supply == null || amount == null || amount <= 0) return null;
+    const change = b.supply / amount - 1;
+    return Number.isFinite(change * 100) ? change : null;
+  };
+  const fund = isTokenizedFund(b);
+  const day = prev(b.supplyPrevDay), week = prev(b.supplyPrevWeek), month = prev(b.supplyPrevMonth);
+  return <>
+    {b.supply == null
+      ? <p className="hb-empty">{b.partialSupply ? "Partial reporting. Total unavailable." : "Unavailable."} Hull size is a placeholder.</p>
+      : <div className="hb-big hb-num hb-supply">{money(b.supply)}</div>}
+    <Freshness model={model} source="stablecoins" />
+    {!fund && b.supply != null && <div className="hb-caption">Supply class · {b.hullClass}</div>}
+    {!fund && day == null && week == null && month == null
+      ? <p className="hb-empty" role="note">No comparisons for 24 h, 7 d or 30 d.</p>
+      : <div className="hb-changes">
+        <div><span className="hb-sc">24 h</span>{changeVal(day)}</div>
+        {!fund && <>
+          <div><span className="hb-sc">7 d</span>{changeVal(week)}</div>
+          <div><span className="hb-sc">30 d</span>{changeVal(month)}</div>
+        </>}
+      </div>}
+  </>;
+}
+
 function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
   const store = useStore();
   useUI();
   const w = store.whereaboutsOf(b.id);
   const model = store.getSnapshot().model;
-  const coin = ((raw(store, "stablecoins")?.peggedAssets as Raw[] | undefined) ?? []).find((c) => c.id === b.id);
-  const prevDay = sumBuckets(coin?.circulatingPrevDay) || (b.supplyPrevDay ?? 0);
-  const prev24 = prevDay > 0 ? b.supply / prevDay - 1 : null;
   const meta = b.fundMeta, backedIds = meta?.backedIds ?? [], liveAdapters = new Set(meta?.liveAdapterBackedIds ?? []);
   return (
     <>
-      <Head kicker="Tokenized fund · not a stablecoin" title={b.symbol} sub={b.name !== b.symbol ? b.name : "Reserve Anchorage"} logo={<Logo src={b.logo} label={b.symbol} color={b.brandColor} />} titleRef={titleRef} />
+      <Head kicker="Tokenized fund · not a stablecoin" title={b.symbol} sub={b.name !== b.symbol ? b.name : ""} where="in Reserve Anchorage" logo={<Logo src={b.logo} label={b.symbol} color={b.brandColor} />} titleRef={titleRef} />
       <div className="hb-panel-body">
         <p className="hb-pill" role="note" style={{ marginTop: 8 }}>Not a stablecoin · outside core totals &amp; Safety Scores</p>
         <Sec title="Reserve AUM (USD)">
-          <Freshness model={model} source="stablecoins" />
-          <div className="hb-big hb-num">{money(b.supply)}</div>
-          {prev24 != null && <div className="hb-changes"><div><span className="hb-sc">24 h</span>{changeVal(prev24)}</div></div>}
+          <SupplyReading b={b} model={model} />
           <dl className="hb-dl" style={{ marginTop: 8 }}>
             <dt>NAV basis</dt><dd>{meta?.navToken === true ? "NAV-accreting fund share" : meta?.navToken === false ? "Fixed-$1 NAV fund share" : "NAV basis not stated"}</dd>
             <dt>Reference currency</dt><dd>{pegName(meta?.pegCurrency ?? b.pegType)}</dd>
@@ -217,7 +237,7 @@ function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
                 const t = model?.boats.find((x) => x.id === id), ad = liveAdapters.has(id);
                 const sub = [t && t.name !== t.symbol ? t.name : "", ad ? "live reserve adapter" : ""].filter(Boolean).join(" · ");
                 return <li key={id}>{t
-                  ? <button type="button" className="hb-row" onClick={() => store.select({ kind: "boat", id })}><span><b>{t.symbol}</b>{sub && <em> {sub}</em>}</span><span className="hb-num">{money(t.supply)}</span></button>
+                  ? <button type="button" className="hb-row" onClick={() => store.select({ kind: "boat", id })}><span><b>{t.symbol}</b>{sub && <em> {sub}</em>}</span><span className="hb-num">{supplyFigure(t)}</span></button>
                   : <div className="hb-row"><span><b>{id}</b>{ad && <em> live reserve adapter</em>}</span><span className="hb-num">—</span></div>}</li>;
               })}
             </ul>
@@ -227,7 +247,6 @@ function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
         <Sec title="Supply by chain"><ChainSplit boat={b} /></Sec>
         <CoinReadings id={b.id} model={model} mode="fund" />
         <Scenery>
-          <div className="hb-where">In Reserve Anchorage</div>
           <p className="hb-why">{whyHere(b, w)}</p>
           <p className="hb-caption">{RESERVE_RULE}</p>
           <PlaceLink id="reserve-anchorage" label="Reserve Anchorage" note="all tokenized funds" />
@@ -241,9 +260,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
   const store = useStore();
   useUI(); // re-render on tick: whereabouts change
   if (isTokenizedFund(b)) return <FundPanel b={b} titleRef={titleRef} />;
-  const w = store.whereaboutsOf(b.id);
-  const coin = ((raw(store, "stablecoins")?.peggedAssets as Raw[] | undefined) ?? []).find((c) => c.id === b.id) ?? null;
-  const prev = (k: string) => { const v = sumBuckets(coin?.[k]); return v > 0 ? b.supply / v - 1 : null; };
+  const w = store.whereaboutsOf(b.id, true);
   const peg = ((raw(store, "pegSummary")?.coins as Raw[] | undefined) ?? []).find((c) => c.id === b.id) ?? null;
   const ref = peg?.pegReference as { valueUsd?: number; source?: string; contributorCount?: number } | undefined;
   const mint = ((raw(store, "mintBurn")?.coins as Array<CoinFlow & { stablecoinId: string }> | undefined) ?? []).find((c) => c.stablecoinId === b.id) ?? null;
@@ -253,10 +270,10 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
   const net24 = mint ? coinNet(mint, 1, flowAt) : null;
   const net7 = mint ? coinNet(mint, 7, flowAt) : null;
   const model = store.getSnapshot().model;
-  const sub = `${b.name} · ${vesselKind(b.rig, b.hullClass)}`;
+  const sub = `${b.name} · ${titanName(store.ctx, b) ?? vesselKind(b.rig, b.hullClass)}`;
   const signal = stormSignalLine(b, model?.truth.stress.state === "current");
-  const backingFunds = (model?.boats ?? []).filter((f) => isTokenizedFund(f) && f.fundMeta?.backedIds.includes(b.id)).sort((x, y) => y.supply - x.supply);
-  const variants = [...(model?.variantsByParent?.[b.id] ?? [])].sort((x, y) => y.supply - x.supply);
+  const backingFunds = (model?.boats ?? []).filter((f) => isTokenizedFund(f) && f.fundMeta?.backedIds.includes(b.id));
+  const variants = model?.variantsByParent?.[b.id] ?? [];
   const pegReading = (
     <Sec title="Peg">
       <Freshness model={model} source="pegSummary" />
@@ -270,17 +287,11 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
   );
   return (
     <>
-      <Head kicker="Vessel" title={b.symbol} sub={sub} logo={<Logo src={b.logo} label={b.symbol} color={b.brandColor} />} titleRef={titleRef} />
+      <Head kicker="Vessel" title={b.symbol} sub={sub} where={whereLine(b, w)} logo={<Logo src={b.logo} label={b.symbol} color={b.brandColor} />} titleRef={titleRef} />
       <div className="hb-panel-body">
         {b.activeDepeg && pegReading}
         <Sec title="Supply (USD)">
-          <Freshness model={model} source="stablecoins" />
-          <div className="hb-big hb-num">{money(b.supply)}</div>
-          <div className="hb-changes">
-            <div><span className="hb-sc">24 h</span>{changeVal(prev("circulatingPrevDay"))}</div>
-            <div><span className="hb-sc">7 d</span>{changeVal(prev("circulatingPrevWeek"))}</div>
-            <div><span className="hb-sc">30 d</span>{changeVal(prev("circulatingPrevMonth"))}</div>
-          </div>
+          <SupplyReading b={b} model={model} />
           {b.maiden && <p className="hb-caption">Maiden voyage: {MAIDEN_LINE}, with no supply on record a week or a month ago.</p>}
         </Sec>
 
@@ -320,7 +331,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
 
         {backingFunds.length > 0 && (
           <Sec title="Reserve fund backing">
-            <BoatList rows={backingFunds.map((f) => ({ id: f.id, label: <><b>{f.symbol}</b> <em>{f.name !== f.symbol ? f.name : "tokenized fund"}</em></>, value: money(f.supply) }))} />
+            <BoatList rows={backingFunds.map((f) => ({ id: f.id, label: <><b>{f.symbol}</b> <em>{f.name !== f.symbol ? f.name : "tokenized fund"}</em></>, value: supplyFigure(f) }))} />
             <p className="hb-caption">Tokenized funds held as reserve backing lie in Reserve Anchorage, outside core stablecoin totals.</p>
           </Sec>
         )}
@@ -329,7 +340,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
           <Sec title={`Tracked variants · ${variants.length}`}>
             <ul className="hb-list">
               {variants.map((v) => (
-                <li key={v.id}><div className="hb-row"><span><b>{v.symbol}</b> <em>{VARIANT_KIND_LABEL[v.kind] ?? causeName(v.kind)}</em></span><span className="hb-num">{money(v.supply)}</span></div></li>
+                <li key={v.id}><div className="hb-row"><span><b>{v.symbol}</b> <em>{VARIANT_KIND_LABEL[v.kind] ?? causeName(v.kind)}</em></span><span className="hb-num">{supplyFigure(v)}</span></div></li>
               ))}
             </ul>
             <p className="hb-caption">Tracked variants are excluded from fleet supply totals to prevent double-counting.</p>
@@ -338,11 +349,10 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
 
         <CoinReadings id={b.id} model={model} />
         <Scenery>
-        {whereLine(b, w) && <div className="hb-where">{titleCase(whereLine(b, w).charAt(0)) + whereLine(b, w).slice(1)}</div>}
         <FollowToggle id={b.id} underWay={w.kind === "sailing" || w.kind === "casting-off" || w.kind === "outing"} />
         <p className="hb-why">{whyHere(b, w)}</p>
 
-        {b.state !== "wrecked" && <CircuitSec b={b} />}
+        <CircuitSec b={b} w={w} />
 
           <p className="hb-caption">{HULL_RULE} {SAIL_RULE}</p>
         </Scenery>
@@ -364,28 +374,34 @@ function FollowToggle({ id, underWay }: { id: string; underWay: boolean }) {
   );
 }
 
-/** The stops the boat actually calls at (the prose names the same ones), each a way into that harbour. */
-function CircuitSec({ b }: { b: Boat }) {
+/** Show one round from the current departure, with links to the corresponding harbours. */
+function CircuitSec({ b, w }: { b: Boat; w: Whereabouts }) {
   const store = useStore();
-  const stops = circuitStops(b);
-  const single = stops.length <= 1;
+  if (b.circuit.length > 1 && (w.kind === "shoals" || b.state === "shoals" || w.staleRoute)) {
+    return <p className="hb-caption">{w.staleRoute
+      ? "Circuit paused until fresh supply readings arrive."
+      : "Circuit paused while this vessel is on the Shoals."}</p>;
+  }
+  const stops = circuitStops(b, w);
+  if (!stops.length) return null;
+  const single = stops.length === 1;
+  const far = stops.some((s) => !s.chain);
   return (
-    <Sec title={single ? "Berth" : `Circuit · ${stops.length} stops`}>
+    <Sec title={single ? "Home port" : `Circuit · ${stops.length} stops`}>
+      {!single && <p className="hb-caption">{w.kind === "sailing" || w.kind === "casting-off" ? "From" : "At"} {stops[0].name} · <b>Next stop · {stops[1].name}</b></p>}
       <ul className="hb-list hb-stops">
         {stops.map((s) => (
           <li key={s.name}>
             <button type="button" className="hb-row" onClick={() => store.select(s.chain ? { kind: "harbour", id: s.chain } : { kind: "landmark", id: "far-ports" })}>
               <span><b>{s.chain ?? "Far Ports"}</b>{s.folded.length > 0 && <em>{s.folded.slice(0, 2).join(", ")}{s.folded.length > 2 ? ` + ${s.folded.length - 2} more` : ""}</em>}</span>
-              <span className="hb-num">{single ? "home berth" : share(s.supplyShare)}</span>
+              <span className="hb-num">{single ? b.chainShares.length ? "home" : "fallback" : `≈${share(s.dockShare)}`}</span>
             </button>
           </li>
         ))}
       </ul>
-      <p className="hb-caption">
-        {single ? "Its supply sits at this one harbour, so it swings at its home mooring." : "Docks at each stop for a time in proportion to its supply there. Sailing is not a bridge transfer."}
-        {stops.some((s) => s.folded.length > 0) ? " Chains without a pier, or under 5 % of its supply, fold into the Far Ports." : ""}
-      </p>
-      {!single && <p className="hb-caption hb-route-note">The dashed line on the water is her route: today’s rounds (from supply share).</p>}
+      {!single && <p className="hb-caption">Rounded supply weights give each stop an approximate share of simulated docked time. Sailing is not a bridge transfer.</p>}
+      {far && b.chainShares.length > 0 && <p className="hb-caption">{FAR_PORTS_LINE}</p>}
+      {!far && b.chainShares.length > stops.length && <p className="hb-caption">Smaller chain holdings have no separate stop.</p>}
     </Sec>
   );
 }
@@ -474,7 +490,7 @@ function ShoalsPanel({ model, titleRef }: P) {
   const sea = model?.readings.seaState;
   const bySym = new Map(model?.boats.map((b) => [b.id, b]) ?? []);
   const coverage = readingCoverage(model, "pegSummary") ?? 0;
-  const current = model?.truth.pegSummary.state === "current" && model.truth.stablecoins.state === "current" && coverage > 0;
+  const current = model?.truth.pegSummary.state === "current" && model.truth.stablecoins.state === "current" && hasObservations(model, "pegSummary");
   return (
     <>
       <Head kicker="Sea zone · the reef" title="The Shoals" sub={!current ? "Peg readings unavailable" : s.length ? `${s.length} ${s.length === 1 ? "boat" : "boats"} observed off peg` : "No observed depegs"} titleRef={titleRef} />
@@ -485,7 +501,7 @@ function ShoalsPanel({ model, titleRef }: P) {
 
         {coverage > 0 && sea?.offPegShare != null && <p className="hb-caption">{coverage < 1 ? `At least ${Math.floor(sea.offPegShare * 10_000) / 100}% of tracked supply is observed off peg.` : `${share(sea.offPegShare)} of tracked supply is observed off peg.`}</p>}
         <Sec title="Aground">
-          {s.length ? <BoatList rows={s.map((x) => ({ id: x.id, label: <><b>{bySym.get(x.id)?.symbol ?? x.id}</b> <em>{money(x.supply)}</em></>, value: <span className="hb-down">{bps(x.bps)}</span> }))} />
+          {s.length ? <BoatList rows={s.map((x) => ({ id: x.id, label: <><b>{bySym.get(x.id)?.symbol ?? x.id}</b> <em>{supplyFigure(bySym.get(x.id) ?? x)}</em></>, value: <span className="hb-down">{bps(x.bps)}</span> }))} />
             : <p className="hb-empty">{observedEmpty(model, "shoals")}</p>}
         </Sec>
         <Scenery>
@@ -553,7 +569,7 @@ function StormPanel({ model, titleRef }: P) {
         {w?.band && <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}, over {share(w.coverage)} of supply.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>}
         <p className="hb-caption">{alertCountLine(model)}</p>
         <Sec title="Alerts">
-          {alerts.length ? <BoatList rows={alerts.map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{money(b.supply)}</em></>, value: <span className="hb-band" style={{ "--band": DEWS_INK[b.dews!] } as React.CSSProperties}>{titleCase(b.dews!)} {Math.round(b.dewsScore ?? 0)}</span> }))} />
+          {alerts.length ? <BoatList rows={alerts.map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{supplyFigure(b)}</em></>, value: <span className="hb-band" style={{ "--band": DEWS_INK[b.dews!] } as React.CSSProperties}>{titleCase(b.dews!)} {Math.round(b.dewsScore ?? 0)}</span> }))} />
             : <p className="hb-empty">{observedEmpty(model, "alerts")}</p>}
         </Sec>
         <Scenery>
@@ -988,7 +1004,7 @@ function RoadsPanel({ titleRef }: { titleRef: P["titleRef"] }) {
       <div className="hb-panel-body">
 
         <Sec title={`In the Roads now · ${here.length}`}>
-          {here.length ? <BoatList rows={here.slice(0, 12).map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{whereLine(b, store.whereaboutsOf(b.id))}</em></>, value: money(b.supply) }))} />
+          {here.length ? <BoatList rows={here.slice(0, 12).map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{whereLine(b, store.whereaboutsOf(b.id))}</em></>, value: supplyFigure(b) }))} />
             : <p className="hb-empty">No boat lies in the Roads just now.</p>}
           {here.length > 12 && <p className="hb-caption">and {here.length - 12} more.</p>}
         </Sec>
@@ -1067,14 +1083,13 @@ function KeepersLogPanel({ model, titleRef }: P) {
 
 function WarehousePanel({ id, model, titleRef }: { id: string } & P) {
   const store = useStore();
-  const funds = (model?.boats ?? []).filter(isTokenizedFund).sort((a, b) => b.supply - a.supply);
-  const aum = model?.reserveSupplyTotal ?? funds.reduce((s, b) => s + b.supply, 0);
+  const funds = (model?.boats ?? []).filter(isTokenizedFund);
   const byId = new Map((model?.boats ?? []).map((b) => [b.id, b]));
   const reviewHold = model?.reviewHold ?? [];
   return (
     <>
       <Head kicker={id === "warehouse" ? "Landmark · Policy 2.0" : "Sea zone · Policy 2.0"} title={id === "warehouse" ? "Bonded Warehouse" : "Reserve Anchorage"}
-        sub={`${fundsWord(funds.length)} · ${money(aum)} reserve AUM`} titleRef={titleRef} />
+        sub={`${fundsWord(funds.length)} · ${supplyTotalLine(model, "reserve AUM")}`} titleRef={titleRef} />
       <div className="hb-panel-body">
         <Freshness model={model} source="stablecoins" />
         <p className="hb-why">Tokenized funds are investment-fund shares or NAV-priced claims retained because active stablecoins hold them as reserve backing. They lie furled under raw-linen covers with a rectangular reserve ensign and unlit lantern, outside core stablecoin totals and Safety Scores.</p>
@@ -1087,7 +1102,7 @@ function WarehousePanel({ id, model, titleRef }: { id: string } & P) {
                   <li key={f.id}>
                     <button type="button" className="hb-row" onClick={() => store.select({ kind: "boat", id: f.id })}>
                       <span className="hb-wreck-name"><Logo src={f.logo} label={f.symbol} color={f.brandColor} size={20} /><b>{f.symbol}</b><em>{f.name !== f.symbol ? f.name : ""}</em></span>
-                      <span className="hb-num">{money(f.supply)}</span>
+                      <span className="hb-num">{supplyFigure(f)}</span>
                       <span className="hb-wreck-line"><span>{backed.length ? `Backs ${backed.slice(0, 3).join(", ")}${backed.length > 3 ? ` +${backed.length - 3}` : ""}` : "Reserve backing"}</span><span className="hb-wreck-meta">{f.fundMeta?.navToken === true ? "Accruing NAV" : f.fundMeta?.navToken === false ? "Fixed $1" : "Not stated"}</span></span>
                     </button>
                   </li>
@@ -1100,7 +1115,7 @@ function WarehousePanel({ id, model, titleRef }: { id: string } & P) {
           <Sec title={`Under listing review · ${reviewHold.length}`}>
             <ul className="hb-list">
               {reviewHold.map((r) => (
-                <li key={r.id}><div className="hb-row"><span><b>{r.symbol}</b> <em>Under listing review — outside core totals</em></span><span className="hb-num">{money(r.supply)}</span></div></li>
+                <li key={r.id}><div className="hb-row"><span><b>{r.symbol}</b> <em>Under listing review — outside core totals</em></span><span className="hb-num">{supplyFigure(r)}</span></div></li>
               ))}
             </ul>
           </Sec>
@@ -1116,7 +1131,6 @@ function RegistryPanel({ model, titleRef }: P) {
   const live = (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked");
   const coreCount = model?.coreCount ?? live.length;
   const reserveCount = model?.reserveCount ?? model?.boats.filter(isTokenizedFund).length ?? 0;
-  const reserveAum = model?.reserveSupplyTotal ?? (model?.boats ?? []).filter(isTokenizedFund).reduce((s, b) => s + b.supply, 0);
   const tally = gradeTally(model?.truth.safetyGrades.state !== "unavailable" ? live : []);
   const order = ["A", "B", "C", "D", "E", "F", "—"].filter((g) => tally.has(g));
   return (
@@ -1135,7 +1149,7 @@ function RegistryPanel({ model, titleRef }: P) {
         )}
         {reserveCount > 0 && (
           <p className="hb-caption">
-            Reserve Anchorage: {fundsWord(reserveCount)} ({money(reserveAum)} AUM) — not graded under Listing Policy 2.0.{" "}
+            Reserve Anchorage: {fundsWord(reserveCount)} ({supplyTotalLine(model, "AUM")}) — not graded under Listing Policy 2.0.{" "}
             <button type="button" className="hb-textbtn" onClick={() => store.select({ kind: "landmark", id: "reserve-anchorage" })}>View Reserve Anchorage</button>
           </p>
         )}

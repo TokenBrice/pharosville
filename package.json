@@ -19,6 +19,11 @@
   "scripts": {
     "dev": "vite",
     "build": "node scripts/harbour/compress-assets.mjs && vite build",
+    "island:build": "python3 scripts/harbour/build_island.py",
+    "island:check": "python3 scripts/harbour/build_island.py --check",
+    "island:publish": "python3 scripts/harbour/build_island.py --publish",
+    "island:rollback": "python3 scripts/harbour/build_island.py --rollback",
+    "island:test": "python3 -m unittest discover -s scripts/harbour -p test_build_island.py",
     "harbour:compress": "node scripts/harbour/compress-assets.mjs",
     "serve:dist": "vite preview --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
@@ -91,6 +96,9 @@
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
     "@eslint/js": "10.0.1",
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
     "@playwright/test": "1.63.0",
     "@testing-library/react": "16.3.3",
     "@types/node": "24.12.2",

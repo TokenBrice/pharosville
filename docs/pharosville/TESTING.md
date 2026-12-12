@@ -1,12 +1,11 @@
 # PharosVille Testing and Visual Review
 
-Last updated: 2026-11-09
+Last updated: 2026-12-12
 
 Use the smallest check that proves the contract you changed. The production
 world is The Harbour (`src/harbour/`), one three.js WebGL2 Engine; if WebGL2
-cannot start, the first-paint poster and guide stay up. The Garden Observatory
-lanes, census and calibration protocols were retired with that world at the
-Harbour cutover (2026-10-14); they remain in git history.
+cannot start, the first-paint poster and guide stay up. See the [art brief](./ART_DIRECTION.md)
+for repeatable camera sweeps, day and night checks, and interpretation.
 
 ## Choose a lane
 
@@ -157,9 +156,14 @@ transport/cache checks.
 `perf:load` interleaves `--url` and optional `--compare-url` A/B arms, with
 `none|cable|fast4g|fast4g+cpu4|igpu` configurations. Cold and repeat are distinct;
 repeat seeds and revisits inside the same shared capture lock. It reports
-the first engine frame, first **fleet-bearing rendered model revision**,
-crossfade start and poster removal separately, plus completed same-origin
-wire bytes, requests, true network 304s and boot phases. JSON summaries include
+poster image load, the first engine frame, the first frame with any boats,
+and the first complete, prepared nonempty fleet matching the current revision.
+It also records the first enabled chart control after reveal, permission to
+load decorations, crossfade start, poster removal, completed same-origin
+wire bytes, requests, true network 304s and boot phases. Image load does
+not establish paint time. Control availability does not measure input delay.
+Decoration requests can start while a slow feed is pending. A missing
+milestone stays null. JSON summaries include
 medians/min/max, per-run load averages and a `contended` flag; `--baseline FILE`
 adds median deltas against reviewed summaries in `scripts/perf/baselines/`.
 Require quiet-machine n≥5 cold fast4g and n≥3 other arms before attributing wins.

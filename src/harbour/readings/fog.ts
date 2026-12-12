@@ -38,7 +38,10 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 qp = mix(cp, wp, clamp((cp.y - 6.0) / max(cp.y - wp.y, 1.0), 0.0, 1.0));
   vec2 q = qp.xz + vec2(uTime * 2.2, uTime * 0.9);
   float n = texture2D(uNoise, q * 0.0021).r * 0.7 + texture2D(uNoise, q * 0.0068 + 0.37).g * 0.45;
-  od *= 0.1 + 1.9 * smoothstep(0.32, 0.8, n);
+  // Above the bank the ray ends before it reaches the water. Fade the
+  // projected lanes there, or the sky card extrudes them into vertical bars.
+  float bank = 0.1 + 1.9 * smoothstep(0.32, 0.8, n);
+  od *= mix(bank, 1.0, smoothstep(0.0, H * 1.5, wp.y));
   // the near foreground stays crisp; the bank thickens with distance (aerial depth)
   od *= smoothstep(uFocus * 0.25, uFocus * 1.15, L) * (0.75 + 0.5 * smoothstep(uFocus, uFocus * 2.2, L));
   // a veil, never a wall: the harbour stays legible through the thickest bank

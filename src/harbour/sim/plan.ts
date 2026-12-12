@@ -4,6 +4,7 @@
  * berth allocation is a one-off circular-arc colouring at build time: no history, no per-frame
  * search, and the same answer for every viewer. Dock time at each stop = its supply share (D10).
  */
+import { bySupply } from "../model/supply";
 import { u01 } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel, type HullClass } from "../model/types";
 import { addRaftSlot, CLASS_ORDER, slotConflictsFor, slotsOverlap, type HullFootprint, type SimLayout } from "./layout-graph";
@@ -323,7 +324,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout): Plan {
   };
 
   const ordered = model.boats.map((b, i) => ({ b, i })).sort((x, y) =>
-    CLASS_ORDER.indexOf(x.b.hullClass) - CLASS_ORDER.indexOf(y.b.hullClass) || y.b.supply - x.b.supply || (x.b.id < y.b.id ? -1 : 1));
+    CLASS_ORDER.indexOf(x.b.hullClass) - CLASS_ORDER.indexOf(y.b.hullClass) || bySupply(x.b, y.b) || (x.b.id < y.b.id ? -1 : 1));
 
   const plans = new Map<string, BoatPlan>();
   const empty = (b: Boat, kind: BoatPlan["kind"]): BoatPlan => ({

@@ -79,7 +79,49 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); for (const feed of feeds.splice(0)) feed.stop(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+describe("selected vessel record", () => {
+  it("shows live whereabouts in the header and keeps a measured zero alongside unavailable periods", async () => {
+    await setup();
+    const where = vi.spyOn(store, "whereaboutsOf");
+    const ui = panel({ kind: "boat", id: TRUTH_COIN_ID });
+    expect(ui.container.querySelector("header .hb-sub")?.textContent).toContain("moored off Ethereum");
+    where.mockReturnValue({ kind: "sailing", place: "Tron" });
+    state.tick++;
+    ui.rerender(<SidePanel onClose={() => {}} />);
+    expect(ui.container.querySelector("header .hb-sub")?.textContent).toContain("sailing to Tron");
+    const supply = within(screen.getByRole("heading", { name: "Supply (USD)" }).closest("section")!);
+    expect(supply.getByText("7 d").parentElement?.textContent).toContain("0.00%");
+    expect(supply.getAllByText("Comparison unavailable.")).toHaveLength(2);
+  });
+
+  it("collapses wholly missing comparisons into one note without losing the dated supply source", async () => {
+    await setup((u) => { delete (u.stablecoins.peggedAssets as Record<string, unknown>[])[0].circulatingPrevWeek; });
+    panel({ kind: "boat", id: TRUTH_COIN_ID });
+    const supply = within(screen.getByRole("heading", { name: "Supply (USD)" }).closest("section")!);
+    expect(supply.getByRole("note").textContent).toBe("No comparisons for 24 h, 7 d or 30 d.");
+    expect(supply.queryByText("Comparison unavailable.")).toBeNull();
+    expect(supply.getByText(whole("Supply: current. Updated 2026-11-08 11:59:00 UTC."))).toBeTruthy();
+  });
+});
+
 describe("projected source sentences in hover, panel and ledger", () => {
+  it("shares the installed Titan name between hover and panel, independent of supply class", async () => {
+    await setup();
+    const hit = { kind: "boat", id: TRUTH_COIN_ID } as const;
+    let variant = "titan_usdc";
+    services.set("picking", { hullVariant: () => variant, pick: vi.fn(), screenPosition: vi.fn(), setSelected: vi.fn(), setHover: vi.fn() });
+    state.hover = hit;
+    const tag = render(<HoverTag />);
+    expect(screen.getByText("astrolabe deceres")).toBeTruthy();
+    tag.unmount();
+    const record = panel(hit);
+    expect(screen.getByText(/^USD Coin · astrolabe deceres/)).toBeTruthy();
+    expect(screen.getByText("Supply class · large")).toBeTruthy();
+    variant = "usd_merchant_large";
+    record.rerender(<SidePanel onClose={() => {}} />);
+    expect(screen.getByText(/^USD Coin · merchantman/)).toBeTruthy();
+  });
+
   it.each([
     ["Supply", { kind: "boat", id: TRUTH_COIN_ID }], ["Chain comparisons", { kind: "harbour", id: "Ethereum" }],
     ["PSI", landmark("pharos")], ["Peg readings", landmark("shoals")], ["Stress readings", landmark("storm-mast")],

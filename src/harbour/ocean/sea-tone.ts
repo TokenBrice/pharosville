@@ -94,7 +94,8 @@ vec4 hbMirrorClouds(vec3 sky, vec3 p, vec3 Rr) {
   // front's new strength behind its line over the old sky's, ~0.01 at Calm: weights of 35-60 blew a rising storm
   // out into cream banks, the stale-fog look)
   vec2 deck;
-  hbCloudShadow(q, deck);
+  // Keep the front at cloud height, but open its mirror over the sunlit patch on the water (skyBand's footprint).
+  hbCloudShadow(q, p.xz, deck);
   float cc = clamp(deck.x, 0.0, 1.0);
   float l = dot(sky, vec3(0.2126, 0.7152, 0.0722));
   vec3 cloud = max(sky * 1.25, vec3(l * 1.55)) * mix(vec3(1.0), uSunColor / max(max(uSunColor.r, uSunColor.g), 1e-3), 0.25);

@@ -5,6 +5,9 @@ import type { EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { preparationMaterial } from "../engine/prepare";
 import { TIERS, type QualitySettings } from "../engine/quality";
+import { extraEnabled } from "../engine/extras";
+import { HiZSSR } from "./hiz-ssr";
+import { PlanarMirror } from "./planar-mirror";
 import { MAX_NIGHT_GLINTS, OceanSystem } from "./ocean-system";
 import { SDF_COAST_RANGE, sdfMainlandFade } from "./sea-sdf";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
@@ -13,10 +16,10 @@ import { OCEAN_FRAG } from "./ocean-material";
 import { pointSwellCache, SEA_STATES, swellPhase, waveHeight, WAVES } from "./waves";
 import { FullscreenPass } from "./gpu-bake";
 
-vi.mock("../engine/extras", async (load) => ({ ...(await load<typeof import("../engine/extras")>()), extraEnabled: (name: string) => name !== "mirror" }));
+vi.mock("../engine/extras", async (load) => ({ ...(await load<typeof import("../engine/extras")>()), extraEnabled: vi.fn((name: string) => name !== "mirror") }));
 vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }) }));
 vi.mock("./sdf-image", () => ({ loadSdfImage: async () => ({ width: 1, height: 1, data: new Uint8Array(4), coast: new Uint8Array(1) }) }));
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.mocked(extraEnabled).mockReset(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** Evaluate top-level #ifdef/#ifndef/#else/#endif blocks for HB_LITE and count active fragment samplers. */
 function countActiveSamplers(src: string, lite: boolean): number {
@@ -275,8 +278,15 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
     expect(ctx.scene.getObjectByName("ocean-seabed")).toBeUndefined();
   });
 
-  it("guards ocean.onBeforeRender SceneCapture on camera, composer.inputBuffer, preparationScope, and DPR >= 0.8 across tiers", async () => {
+  it.each([
+    { disabled: "none", highMode: 2, mediumMode: 1 },
+    { disabled: "planar", highMode: 1, mediumMode: 1 },
+    { disabled: "mirror", highMode: 0, mediumMode: 0 },
+  ])("guards SceneCapture across tiers and requests mips only for active SSR (disabled: $disabled)", async ({ disabled, highMode, mediumMode }) => {
     vi.stubGlobal("location", { search: "", hash: "" });
+    vi.mocked(extraEnabled).mockImplementation((name) => name !== disabled);
+    const planar = vi.spyOn(PlanarMirror.prototype, "render").mockImplementation(() => {});
+    const ssr = vi.spyOn(HiZSSR.prototype, "render").mockImplementation(() => {});
     vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
     const captureSpy = vi.spyOn(SceneCapture.prototype, "capture").mockImplementation(function (this: SceneCapture) {
       this.uniforms.uCapReady.value = 1;
@@ -325,7 +335,10 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
 
     trigger(mainCamera);
     expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, false, true);
+    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, false, highMode === 1);
+    expect(mat.uniforms.uReflectMode.value).toBe(highMode);
+    expect(planar).toHaveBeenCalledTimes(highMode === 2 ? 1 : 0);
+    expect(ssr).toHaveBeenCalledTimes(highMode === 1 ? 1 : 0);
     expect(mat.uniforms.uCapReady.value).toBe(1);
     expect(mat.uniforms.uCausticMode.value).toBe(2);
 
@@ -359,7 +372,8 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
     for (const fn of listeners) fn(TIERS.medium);
     expect(ctx.scene.getObjectByName("ocean-seabed")?.visible).toBe(true);
     trigger(mainCamera);
-    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, true, true);
+    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, true, mediumMode === 1);
+    expect(mat.uniforms.uReflectMode.value).toBe(mediumMode);
     expect(mat.uniforms.uCausticMode.value).toBe(1);
 
     quality.tier = "low";

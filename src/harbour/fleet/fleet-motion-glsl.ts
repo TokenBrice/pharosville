@@ -79,7 +79,7 @@ vec3 hbOarStroke(vec3 p, inout vec3 n, vec4 mo, float node, float seed) {
   if (node < 4.5 || mo.w < 0.001) return p;
   float side = aPivot.z >= 0.0 ? 1.0 : -1.0;
   // ~0.5 Hz with fore-to-aft wave ripple, asymmetric drive/recovery, and shaft-axis blade feathering
-  float rawPh = uTime * 3.1416 + seed * 2.1 + aPivot.x * 0.18;
+  float rawPh = uTime * ${Math.PI} + seed * 2.1 + aPivot.x * 0.18;
   float ph = rawPh + 0.28 * sin(rawPh);
   float sweep = 0.3 * cos(ph) * mo.w;
   float lift = (0.12 * max(0.0, -sin(ph)) - 0.025 * max(0.0, sin(ph))) * mo.w;

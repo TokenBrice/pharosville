@@ -2,7 +2,7 @@ export const OCEAN_HORIZON = /* glsl */ `  float hz = smoothstep(uHorizonDist * 
   if (hz > 0.0) {
     float thV = degrees(wrapPi(atan(vd.x, -vd.z) - uFwdAz));
     vec3 hazeC = band(thV, -0.05, 0.0);
-    hz = pow(hz, 3.2);
+    hz = pow(hz, 4.6);
     col = mix(col, hazeC, clamp(hz, 0.0, 1.0));
   }
 

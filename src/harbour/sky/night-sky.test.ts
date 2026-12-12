@@ -1,8 +1,23 @@
 import { describe, expect, it } from "vitest";
+import { seasonalKeyHour } from "../engine/time-of-day";
+import { applySkyPalette, createSkyPaletteUniforms } from "./palette";
 import {
   meteorIntervalGain, meteorVisibleShare, METEOR_E_MIN, METEOR_MIN_SHARE, METEOR_TOP_MARGIN, milkyWayFootTh, milkyWayTiltDeg, spawnMeteor,
 } from "./night-sky";
 import { MILKY_WAY_CAP, SKY_BAND_GLSL } from "./sky-glsl";
+
+it("fades even new-moon stars out by seasonal sunrise and preserves the night sky", () => {
+  const u = createSkyPaletteUniforms();
+  for (const [rise, set] of [[5, 21], [6, 19.85], [7.5, 16.5]]) {
+    const stars = (hour: number) => {
+      applySkyPalette(seasonalKeyHour(hour, rise, set), u);
+      return u.uSkyK.value.w * 1.45;
+    };
+    expect(stars(0)).toBeGreaterThan(1);
+    expect(stars(rise - 0.5)).toBeGreaterThan(stars(rise - 0.1));
+    for (const hour of [rise, rise + 0.2, rise + 1, 12]) expect(stars(hour)).toBe(0);
+  }
+});
 
 function rng(seed: number): () => number {
   let s = seed | 0;

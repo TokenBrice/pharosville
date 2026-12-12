@@ -1,13 +1,10 @@
 # PharosVille Runtime and Analytical Contracts
 
-Last updated: 2026-11-25
+Last updated: 2026-12-12
 
 This file owns runtime, truth, access and resource limits for The Harbour.
-World meaning and art direction are the locked decisions D1-D14 in
-`agents/2026-10-13-pharosville-reboot/PLAN.md` (circuits D10, minimal UI D11,
-chart voice D12). The Garden Observatory contracts were retired with that world
-at the Harbour cutover (2026-10-14) and remain in git history. Change a
-contract only with explicit intent and matching code, tests and route docs.
+[The art brief](./ART_DIRECTION.md) records the visual language, fixed views
+and criteria for reviewing each change. Change a contract only with explicit intent and matching code, tests and route docs.
 
 ## Runtime, security and access
 

@@ -1,6 +1,6 @@
 # PharosVille Agent Onboarding
 
-Last updated: 2026-10-14
+Last updated: 2026-12-12
 
 Use this after `AGENTS.md` to route the current task. Keep startup small:
 read only the docs needed for the change in front of you.
@@ -41,7 +41,7 @@ read only the docs needed for the change in front of you.
 | Task | Read only if needed | First checks |
 | --- | --- | --- |
 | App shell, API proxy, metadata, viewport gate, first-paint poster | `docs/pharosville/CONTRACTS.md`, `docs/pharosville/ARCHITECTURE.md`, `docs/pharosville-page.md` | `npm run validate:changed` |
-| The Harbour world: meaning, art direction, circuits, minimal UI | `agents/2026-10-13-pharosville-reboot/PLAN.md` (D1-D14), `agents/2026-10-13-pharosville-reboot/p2/BRIEF.md` (engine, services, asset contracts) | `npx vitest run src/harbour` |
+| The Harbour world: meaning, art direction, circuits, minimal UI | `docs/pharosville/ART_DIRECTION.md`, `docs/pharosville/ARCHITECTURE.md` | `npx vitest run src/harbour` |
 | Engine, renderer, systems, sea/sky/beam, fleet | `docs/pharosville/ARCHITECTURE.md`, `src/harbour/systems.ts` (order = update order) | `npx vitest run src/harbour`, then `npm run preview -- --url <url>` |
 | Data feed, model, sim (boat circuits) | `docs/pharosville/ARCHITECTURE.md`, `src/harbour/data/fetch.ts` | `npx vitest run src/harbour/data src/harbour/model src/harbour/sim` |
 | Chart UI (hover tag, panel, ledger, search) | `src/harbour/ui/` | `npx vitest run src/harbour/ui` |

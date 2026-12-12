@@ -16,9 +16,61 @@ function frames() {
 }
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("post-frame preparation drain", () => {
+  it("yields between poster tasks, keeps driver polls frame-bound and cancels posted work on handover", async () => {
+    const frames: FrameRequestCallback[] = [], tasks: Array<() => void> = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    vi.stubGlobal("document", { hidden: false });
+    vi.stubGlobal("MessageChannel", class {
+      port1 = { onmessage: (_event: { data: unknown }) => {}, close() {} };
+      port2 = { postMessage: (data: unknown) => tasks.push(() => this.port1.onmessage({ data })), close() {} };
+    });
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const queue = new PreparationQueue(), order: string[] = [];
+    const run = (name: string) => () => { order.push(name); now += 2; };
+    queue.setBooting(true);
+    const jobs = [queue.submit(run("first")), queue.submit(run("poll"), { nextFrame: true }), queue.submit(run("second"))];
+    tasks.shift()!(); await Promise.resolve();
+    expect(order).toEqual(["first"]);
+    tasks.shift()!(); await Promise.resolve();
+    expect(order).toEqual(["first", "second"]);
+    expect(tasks).toHaveLength(0);
+    frames.shift()!(now); tasks.shift()!(); await Promise.all(jobs);
+    expect(order.at(-1)).toBe("poll");
+    const last = queue.submit(run("live"));
+    queue.setBooting(false);
+    tasks.shift()!(); // The stale poster task may arrive after the handover.
+    expect(order).toHaveLength(3);
+    frames.shift()!(now); tasks.shift()!(); await last;
+    expect(order.at(-1)).toBe("live");
+    queue.dispose();
+  });
+
+  it.each([0.1, 3])("runs an oversized first job even when each clock read advances by %s ms", async (step) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", undefined);
+    vi.stubGlobal("window", globalThis);
+    let cpu = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => cpu += step);
+    const queue = new PreparationQueue(), order: number[] = [];
+    const jobs = [1, 2, 3].map((n) => queue.submit(() => {
+      order.push(n);
+      cpu += 3;
+    }, { estimateMs: 3 }));
+    for (let i = 1; i <= jobs.length; i++) {
+      await vi.advanceTimersByTimeAsync(16);
+      expect(order).toHaveLength(i);
+    }
+    await Promise.all(jobs);
+    expect(order).toEqual([1, 2, 3]);
+    expect(queue.stats).toMatchObject({ submitted: 3, pending: 0, overruns: 3 });
+    queue.dispose();
+  });
+
   it("marks the frame in its callback but runs the bounded work in a task of its own, once per frame", async () => {
     const clock = frames(), queue = new PreparationQueue(), seen: boolean[] = [];
     const jobs = Array.from({ length: 3 }, () => queue.submit(() => { seen.push(clock.inFrame); }, { nextFrame: true }));

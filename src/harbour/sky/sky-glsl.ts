@@ -1,4 +1,5 @@
 import { CLOUD_COLS, CLOUD_ROWS } from "./clouds";
+import { SUNBREAK_GLSL } from "./cloud-shadow";
 
 export const MAX_BANKS = 8;
 
@@ -22,7 +23,9 @@ export const MILKY_WAY_CAP = 0.13;
  * Back to front: gradient + glow, stars, sun/moon discs, cirrus, cloud banks, shakkei hills, haze.
  */
 export const SKY_BAND_GLSL = /* glsl */ `
+${SUNBREAK_GLSL}
 uniform float uTime, uNight;
+uniform float uFwdAz, uHorizonDepr;
 uniform vec3 uZenith, uHorizon, uHaze, uSunColor;
 uniform vec3 uGlowCol, uCloudLight, uCloudMid, uCloudShade, uCloudRim, uMount, uMountLit;
 uniform vec4 uSkyK;          // glowK, rimK, snow, stars
@@ -30,7 +33,7 @@ uniform vec2 uDiscK;         // sun, moon
 uniform vec4 uSunDisc;       // th, e, radius (deg), visibility
 uniform vec4 uMoonDisc;      // th, e, radius (deg), visibility
 uniform vec4 uMoonPhase;     // W04: phase angle (rad, 0 new, pi full), lit-limb sign (+1 right), illuminated fraction, -
-uniform vec4 uLight;         // key light for clouds/hills: th (deg, true azimuth), elevation (rad), -, -
+uniform vec4 uLight;         // key th (deg), elevation (rad), W03 camera xz in shadow UV
 uniform vec4 uBanks[${MAX_BANKS}];   // th centre, e base, width, height (deg)
 uniform vec4 uBankB[${MAX_BANKS}];   // atlas cell, alpha, haze, mirror
 uniform sampler2D uCloudAtlas;
@@ -42,7 +45,7 @@ uniform vec4 uDeckK;         // E24: deck structure after the grey grading 0/1, 
 uniform vec4 uPrecipSky;     // rain, snow, lightning flash, flash azimuth (deg) — the weather director
 uniform vec4 uPrecipSkyB;    // flash elevation (deg), curtain wind slant, snow share, -
 uniform vec4 uFrontA;        // W01 front: cover from, cover to, storm from, storm to
-uniform vec4 uSquall;        // W09 squall: th (deg), strength, W03 sunbreaks 0..1, -
+uniform vec4 uSquall;        // W09 th (deg), strength, W03 sunbreaks 0..1, camera height in shadow UV (M+)
 uniform vec3 uClearZen, uClearHor;
 uniform vec4 uSeasonSky;     // W10: cirrus amount multiplier, autumn mackerel band 0..1, -, -
 uniform vec4 uTwilight;      // E22: wedge 0..1, anti-solar th (deg), Earth's-shadow top (deg), dawn rays 0..1
@@ -53,7 +56,7 @@ uniform vec4 uMeteorB;       // W06: life 0..1, length (deg), brightness, -   //
 uniform vec4 uFrontB;        // W01 front: line azimuth (deg, band space), travel sign (+1 = toward +th), rain it brings, active 0/1
 
 // this pixel's cover and storm grade: the shown weather, or under a front the weather on its side of the line
-float gCov, gStorm, gBehind;
+float gCov, gStorm, gBehind, gOpening;
 // E24: the deck's cell/roll structure here and how much of the deck covers this pixel
 float gDeckS, gDeckA;
 // W01: 1 behind the front line (the new weather has arrived), 0 ahead of it. Ragged, and leaning: the deck aloft
@@ -151,13 +154,14 @@ vec3 sbCloudBank(int i, float th, float e, float pxDeg, vec3 c, vec3 Lc, vec3 ha
   col = mix(col, mix(uCloudShade, uCloudMid, 0.52), smoothstep(0.55, 1.0, cov) * 0.46);
   float lc0 = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(col, vec3(lc0) * vec3(0.86, 0.94, 1.06) * 0.76, gStorm * 0.62);
+  col = mix(col, uCloudRim, gOpening * trans * 0.55);
   // night banks stay deep velvet indigo-slate beside the Pharos (never chalky cutouts)
   col *= mix(1.0, 0.55 + 0.20 * moonProx, nightBank);
   // aerial perspective melts far banks & cloud bottoms seamlessly into the luminous horizon haze
   col = mix(col, mix(uHorizon, hazeC, 0.62), clamp(bi.z + baseDark * 0.28, 0.0, 0.92));
   // feathery underside dissolution prevents sharp flat dark bottom edges against the night sky
   float baseFeather = smoothstep(0.0, 0.18 + 0.24 * nightBank, lc.y + (pn - 0.5) * 0.14);
-  return mix(c, col, s.a * bi.y * baseFeather * mix(1.0, 0.82, nightBank));
+  return mix(c, col, s.a * bi.y * baseFeather * mix(1.0, 0.82, nightBank) * (1.0 - 0.55 * gOpening));
 }
 
 // the night overcast (0 clear … 1 shut): closes with the cover at night (WATCH ≈ broken, ALERT+ shut); the breaks
@@ -221,6 +225,17 @@ vec3 skyBand(float th, float e, float pxDeg) {
   vec3 hazeC = uHaze + uGlowCol * (glowSun + glowMoon) * uSkyK.x * 0.40;
   hazeC = mix(hazeC, mix(uHorizon, uSunColor, 0.25) * 1.15, (1.0 - smoothstep(0.84, 0.97, gCov)) * smoothstep(0.2, 0.6, gStorm) * 0.3 * (1.0 - 0.6 * uNight));
   if (e < 0.0) return hazeC;
+  // W03: invert thR/eR at mean sea level, sharing the water's footprint with the painted sky.
+  float gap = 0.0;
+  gOpening = 0.0;
+  if (uSquall.w > 0.0) {
+    float az = uFwdAz + radians(th);
+    float d = uSquall.w / max(tan(uHorizonDepr + radians(e)), 0.001);
+    gap = hbSunbreak(uSkyNoise, uLight.zw + vec2(sin(az), -cos(az)) * d);
+    // Fade before the mirror clamps the top texel down the bay.
+    gOpening = gap * uSquall.z * (1.0 - smoothstep(9.0, 14.0, e));
+    c += uCloudRim * (0.10 * gOpening);
+  }
   c += uGlowCol * (glowSun + glowMoon) * uSkyK.x * 0.62;
   // overcast greys the sky
   float lum = dot(c, vec3(0.299, 0.587, 0.114));
@@ -391,6 +406,7 @@ vec3 skyBand(float th, float e, float pxDeg) {
     strip = smoothstep(0.15, 0.4, e) * (1.0 - smoothstep(0.75, 1.5, e)) * (1.0 - smoothstep(0.84, 0.97, gCov)) * smoothstep(0.2, 0.6, gStorm);
     float deckA = smoothstep(0.30, 0.70, dn + e * 0.05) * smoothstep(0.1, 1.4, e) * gStorm;
     deckA = max(deckA, smoothstep(0.9, 1.9, e) * smoothstep(0.55, 0.9, gStorm) * 0.92) * (1.0 - strip * 0.9);
+    deckA *= 1.0 - 0.50 * gOpening;
     vec3 deckC = mix(uCloudShade, uCloudMid, 0.18 + 0.46 * smoothstep(0.42, 0.92, dn));
     float ld = dot(deckC, vec3(0.299, 0.587, 0.114));
     // deep Prussian-slate storm cells (cold blue-grey, never warm stale-data fog #A3A09B)
@@ -452,8 +468,8 @@ vec3 skyBand(float th, float e, float pxDeg) {
     if (v.y < 0.0) {
       float r = length(v);
       float rays = smoothstep(0.5, 0.9, sbNoise1(atan(v.x, -v.y) * 9.0 + 3.0, 7.0));
-      float gap = max(smoothstep(0.4, 0.7, texture2D(uSkyNoise, vec2((th + uWeather.z * 2.0) * 0.02 + 0.4, e * 0.08 + 0.2)).g), dawnRays);
-      c += uSunColor * rays * gap * exp(-r / mix(9.0, 4.5, dawnRays)) * smoothstep(0.3, 1.5, r) * rayK * uSunDisc.w * 0.16;
+      if (uSquall.w <= 0.0) gap = smoothstep(0.4, 0.7, texture2D(uSkyNoise, vec2((th + uWeather.z * 2.0) * 0.02 + 0.4, e * 0.08 + 0.2)).g);
+      c += uSunColor * rays * max(gap, dawnRays) * exp(-r / mix(9.0, 4.5, dawnRays)) * smoothstep(0.3, 1.5, r) * rayK * uSunDisc.w * 0.16;
     }
   }
   // ---- W09 the passing squall: one darker bank with its own rain curtain, walking along the wind

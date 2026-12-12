@@ -42,10 +42,9 @@ interface EngineHarness {
   begun: Set<WorldSystem>;
   disposed: boolean;
   aborted: boolean;
-  preparation: { prepareGroup: Mock; invalidate: Mock; prepareWorld: Mock; generation: number };
+  preparation: { queue: { setBooting: Mock }; prepareGroup: Mock; invalidate: Mock; prepareWorld: Mock; generation: number };
   qualityPreparation: Map<string, Promise<void>>;
-  qualityPrograms: Set<PreparedPrograms>;
-  qualityReady: Set<QualitySettings["tier"]>;
+  qualityPrograms: Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>;
   governor: { end: Mock; pause: Mock; resume: Mock; reconcileDisplay: Mock; resetTiming: Mock; publish: Mock; dpr: number };
   booted: boolean;
   requestedRunning: boolean;
@@ -65,6 +64,7 @@ interface EngineHarness {
   init(): Promise<void>;
   frame(now: number): void;
   profiledFrame(now: number): void;
+  printFrom: Engine["printFrom"];
   onRendered(cb: (state: RenderedFleetState) => void): () => void;
   resize(forceSystems?: boolean): void;
   dispose(): void;
@@ -90,8 +90,8 @@ function frameEngine() {
     firstFrameMs: null, startMs: 0, profile: null, clock: { last: 0, elapsed: 0 },
     frameState: { elapsed: 0, delta: 0, nowMs: 0 }, rendered: { revision: 0, boats: 0 },
     renderedListeners: new Set(), systems: [], ready: new Set(), later: [], begun: new Set(),
-    disposed: false, aborted: false, preparation: { prepareGroup: vi.fn(async () => {}), invalidate: vi.fn(), prepare: vi.fn(), prepareWorld: vi.fn(), generation: 0 },
-    qualityPreparation: new Map(), qualityPrograms: new Set(), qualityReady: new Set(), warmQuality: vi.fn(),
+    disposed: false, aborted: false, preparation: { queue: { setBooting: vi.fn() }, prepareGroup: vi.fn(async () => {}), invalidate: vi.fn(), prepare: vi.fn(), prepareWorld: vi.fn(), generation: 0 },
+    qualityPreparation: new Map(), qualityPrograms: new Map(), warmQuality: vi.fn(),
     backingLimits: { width: 8192, height: 8192 }, resolutionDpr: 0,
     booted: false, requestedRunning: false, running: false, raf: 0,
     stats: { backend: "webgl2", drawCalls: 0, triangles: 0, textures: 0, programs: 0, hour: 0, systems: [], firstFrameMs: null, firstFleetFrameMs: null, renderedRevision: 0, renderedBoats: 0 },
@@ -113,11 +113,39 @@ describe("engine preparation and rendered readiness", () => {
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it.each([true, false])("scopes a postcard camera to the whole frame and restores the live rig (render fails: %s)", (fail) => {
+    const { engine, ctx, composer } = frameEngine();
+    const { camera, rig } = ctx;
+    rig.applyPreset({ target: [10, 4, -20], distance: 310, pitchDeg: 28, yawDeg: 38, fovDeg: 25 }, true);
+    rig.pan(6, 4); rig.zoom(0.8);
+    camera.updateMatrixWorld();
+    const saved = camera.clone();
+    const shot = { target: [-163, 33, -108] as [number, number, number], distance: 127, pitchDeg: 1.7, yawDeg: 40, fovDeg: 56 };
+    const cancel = engine.printFrom(shot, 1.6);
+    const rendered = vi.fn();
+    composer.render.mockImplementationOnce(() => {
+      rendered(ctx.rig.isAt(shot), camera.aspect, camera.fov, ctx.uniforms.uCameraPos.value.equals(camera.position));
+      if (fail) throw new Error("render failed");
+    });
+    engine.frame(16);
+    expect(rendered).toHaveBeenCalledWith(true, 1.6, 56, true);
+    expect(engine.failedFrames).toBe(fail ? 1 : 0);
+    expect(ctx.rig).toBe(rig); expect(ctx.camera).toBe(camera);
+    expect(camera.matrixWorld.equals(saved.matrixWorld)).toBe(true);
+    expect(camera.projectionMatrix.equals(saved.projectionMatrix)).toBe(true);
+    expect(ctx.uniforms.uCameraPos.value.equals(camera.position)).toBe(true);
+    expect(rig.pendingDistance).toBe(248);
+    cancel();
+    engine.frame(32);
+    expect(camera.fov).toBe(25); expect(rig.target.x).toBeGreaterThan(10);
+  });
+
   it("publishes terminal boot failures and cancels the lifetime before rejecting", async () => {
     const { engine } = frameEngine(), states = vi.fn(), error = new BootFailure("loading");
     Object.assign(engine, { initialize: async () => { throw error; } });
     engine.onLifecycle(states);
     await expect(engine.init()).rejects.toBe(error);
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true], [false]]);
     expect(engine.aborted).toBe(true);
     expect(states).toHaveBeenLastCalledWith({ state: "FAILED", code: "loading" });
   });
@@ -140,7 +168,7 @@ describe("engine preparation and rendered readiness", () => {
     getHarbourMaterials(engine.ctx).setLite(true);
     await engine.prepareQuality(TIERS.low);
     expect(engine.preparation.prepareWorld).toHaveBeenCalledTimes(1);
-    expect(engine.qualityPrograms.has(batch)).toBe(true);
+    expect(engine.qualityPrograms.get("low")?.batch).toBe(batch);
     expect(batch.dispose).not.toHaveBeenCalled();
     expect(dispose).toHaveBeenCalledOnce();
   });
@@ -191,8 +219,12 @@ describe("engine preparation and rendered readiness", () => {
     engine.preparation.prepareWorld.mockResolvedValueOnce(partial);
     await expect(engine.prepareQuality(TIERS.low)).rejects.toThrow("timed out");
     expect(partial.dispose).toHaveBeenCalledOnce(); expect(engine.qualityPrograms.size).toBe(0);
-    const complete = (): PreparedPrograms => ({ status: "complete", sources: new Set(), dispose: vi.fn() });
-    engine.preparation.prepareWorld.mockImplementation(async () => complete());
+    const complete: PreparedPrograms[] = [];
+    engine.preparation.prepareWorld.mockImplementation(async () => {
+      const batch: PreparedPrograms = { status: "complete", sources: new Set(), dispose: vi.fn() };
+      complete.push(batch);
+      return batch;
+    });
     await engine.prepareQuality(TIERS.low);
     const mats = getHarbourMaterials(ctx), life = chainedKitMaterial(mats, "late", { vertexHead: "", vertexPose: "", uniforms: {} });
     await engine.prepareQuality(TIERS.low);
@@ -201,9 +233,67 @@ describe("engine preparation and rendered readiness", () => {
     engine.preparation.generation++;
     await engine.prepareQuality(TIERS.low);
     expect(engine.preparation.prepareWorld).toHaveBeenCalledTimes(5);
-    expect(engine.qualityPrograms.size).toBe(4); // Adoption cannot evict a future tier's resident programs.
-    for (const batch of engine.qualityPrograms) expect(batch.dispose).not.toHaveBeenCalled();
+    expect(engine.qualityPrograms.size).toBe(1);
+    expect(engine.qualityPrograms.get("low")?.batch).toBe(complete[3]);
+    for (const batch of complete.slice(0, 3)) expect(batch.dispose).toHaveBeenCalledOnce();
+    expect(complete[3].dispose).not.toHaveBeenCalled();
     life.dispose(); mats.dispose();
+  });
+
+  it("reuses all tiers across resize and DPR changes and bounds resident batches through repeated rebuilds", async () => {
+    const { engine, ctx } = frameEngine();
+    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
+    const batches: PreparedPrograms[] = [];
+    engine.preparation.prepareWorld.mockImplementation(async () => {
+      const batch: PreparedPrograms = { status: "complete", sources: new Set(), dispose: vi.fn() };
+      batches.push(batch);
+      return batch;
+    });
+    const tiers = Object.values(TIERS);
+    for (let i = 0; i < 60; i++) {
+      const target = tiers[i % tiers.length];
+      engine.container.clientWidth += 5;
+      engine.container.clientHeight += 1;
+      engine.governor.dpr = i % 2 ? 1 : 1.5;
+      engine.resize();
+      getHarbourMaterials(ctx).setLite(target.tier === "low");
+      if (i % 12 === 0) engine.preparation.generation++;
+      await engine.prepareQuality(target);
+      expect(engine.qualityPreparation.size).toBe(0);
+      expect(engine.qualityPrograms.size).toBeLessThanOrEqual(3);
+    }
+    expect(engine.preparation.invalidate).not.toHaveBeenCalled();
+    expect(batches).toHaveLength(15);
+    for (const batch of batches.slice(0, -3)) expect(batch.dispose).toHaveBeenCalledOnce();
+    for (const [i, batch] of batches.slice(-3).entries()) {
+      expect(engine.qualityPrograms.get(tiers[i].tier)?.batch).toBe(batch);
+      expect(batch.dispose).not.toHaveBeenCalled();
+    }
+  });
+
+  it("shares a superseded tier retry and keeps the old batch until a current replacement succeeds", async () => {
+    const { engine, ctx } = frameEngine();
+    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
+    const make = (): PreparedPrograms => ({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    const old = make(), stale = make(), replacement = make(), finish = deferred<PreparedPrograms>();
+    engine.preparation.prepareWorld.mockResolvedValueOnce(old)
+      .mockResolvedValueOnce({ ...make(), status: "timed-out" })
+      .mockResolvedValueOnce(stale).mockReturnValueOnce(finish.promise);
+    await engine.prepareQuality(TIERS.high);
+    engine.preparation.generation++;
+    await expect(engine.prepareQuality(TIERS.high)).rejects.toThrow("timed out");
+    const pending = engine.prepareQuality(TIERS.high);
+    ctx.uniforms.uFoliage.value.y = 0;
+    expect(engine.prepareQuality(TIERS.high)).toBe(pending);
+    await Promise.resolve();
+    expect(stale.dispose).toHaveBeenCalledOnce();
+    expect(engine.qualityPrograms.get("high")?.batch).toBe(old);
+    expect(old.dispose).not.toHaveBeenCalled();
+    finish.resolve(replacement);
+    await pending;
+    expect(old.dispose).toHaveBeenCalledOnce();
+    expect(engine.qualityPrograms.get("high")?.batch).toBe(replacement);
+    expect(replacement.dispose).not.toHaveBeenCalled();
   });
 
   it("cancels an individual tier consumer without destroying shared preparation", async () => {
@@ -520,6 +610,7 @@ describe("engine preparation and rendered readiness", () => {
     ready.resolve({ sources: new Set(), status: "complete", dispose: vi.fn() });
     await boot;
     engine.start(); // Production also requests start after init resolves.
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true], [false]]);
     expect(engine.booted).toBe(true);
     expect(requestAnimationFrame).not.toHaveBeenCalled();
     visibility.hidden = false;

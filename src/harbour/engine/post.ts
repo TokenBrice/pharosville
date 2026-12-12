@@ -533,6 +533,15 @@ export class PostChain {
   }
 
   update(delta: number, tod: TimeOfDay, rig: CameraRig, sky?: SkyService, uniforms?: WorldUniforms, reducedMotion = false): void {
+    // EffectPass snapshots the clip planes on creation. The rig moves them
+    // with zoom and idle breathing. Refresh late-added fog and beam passes
+    // too, without copyCameraSettings() invalidating the program every frame.
+    for (const pass of this.composer.passes) {
+      if (!(pass instanceof EffectPass)) continue;
+      const { uniforms } = pass.fullscreenMaterial as THREE.ShaderMaterial;
+      uniforms.cameraNear.value = this.cam.near;
+      uniforms.cameraFar.value = this.cam.far;
+    }
     this.renderer.toneMappingExposure = Math.pow(2, tod.exposure);
     this.bloom.intensity = tod.bloomIntensity;
     this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;

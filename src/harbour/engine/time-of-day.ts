@@ -78,11 +78,11 @@ const dayAir = (hex: string, k = 1): string => `#${new THREE.Color(hex).multiply
 const NIGHT: Omit<TimeKeyframe, "hour"> = {
   sunColor: "#B6C9F0", sunIntensity: 1.65, sunAz: 50, sunEl: 26,
   fillColor: "#5C70A8", fillIntensity: 0.22, fillAz: 230, fillEl: 40,
-  hemiSky: "#1C2B4D", hemiGround: "#25304C", worldK: 1.16,
+  hemiSky: "#263959", hemiGround: "#223856", worldK: 1.16,
   ambient: "#1C2844", zenith: "#040718", horizon: "#1D2740", haze: "#151C30",
-  fogDensity: 0.0012, night: 1, windowGlow: 1, exposure: 0.42, bloom: [0.68, 1.0], lamp: 44, lens: 15,
-  windowOcc: 0.46, nightLift: 0.048,
-  grade: { lift: [0.98, 0.988, 1.035], gamma: [0.98, 1.0, 1.02], gain: [1.05, 1.0, 0.96], saturation: 1.08, contrast: 1.35, shadowSat: 0.66, blueSat: 0.86, warmSat: 1.12 },
+  fogDensity: 0.0012, night: 1, windowGlow: 1, exposure: 0.42, bloom: [0.56, 1.1], lamp: 44, lens: 15,
+  windowOcc: 0.46, nightLift: 0.071,
+  grade: { lift: [0.975, 1.002, 1.028], gamma: [0.98, 1.0, 1.02], gain: [1.05, 1.0, 0.96], saturation: 1.08, contrast: 1.30, shadowSat: 0.66, blueSat: 0.92, warmSat: 1.12 },
 };
 
 export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
@@ -112,36 +112,36 @@ export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
     ambient: "#7EA2CA", zenith: "#4E88CC", horizon: dayAir("#E6EEF0", MORNING_AIR), haze: dayAir("#C2D3DC", MORNING_AIR),
     fogDensity: 0.00055, night: 0, windowGlow: 0, exposure: 0.04, bloom: [0.32, 1.92], lamp: 0.4, lens: 3,
     grade: { lift: [0.985, 0.99, 1.005], gamma: [1, 1, 1], gain: [1.018, 1, 0.985], saturation: 1.13, contrast: 1.34, blueSat: 0.84, warmSat: 1.09 } },
-  // noon (palette.json time_of_day.noon) — crisp Aegean sun brilliance against luminous sapphire sky fill
-  { hour: 12, sunColor: "#FFF0DA", sunIntensity: 4.85, sunAz: 160, sunEl: 58,
-    fillColor: "#9ABCEB", fillIntensity: 0.36, fillAz: 30, fillEl: 40,
-    hemiSky: "#7D9EC8", hemiGround: "#CAC8BA", worldK: 0.56,
-    ambient: "#7D9EC8", zenith: "#4B84CA", horizon: dayAir("#E8F1F4"), haze: dayAir("#BCD3DF"),
+  // Near-white sun and blue skylight keep limestone and the turquoise shelf separate.
+  { hour: 12, sunColor: "#FFF7E5", sunIntensity: 5.2, sunAz: 160, sunEl: 58,
+    fillColor: "#9ABCEB", fillIntensity: 0.44, fillAz: 30, fillEl: 40,
+    hemiSky: "#93B5E5", hemiGround: "#D3C2A6", worldK: 0.68,
+    ambient: "#7D9EC8", zenith: "#337FB7", horizon: dayAir("#E8F1F4"), haze: dayAir("#BCD3DF"),
     fogDensity: 0.00045, night: 0, windowGlow: 0, exposure: 0, bloom: [0.28, 1.98], lamp: 0.4, lens: 3,
-    grade: { lift: [0.982, 0.985, 1.0], gamma: [1, 1, 1], gain: [1.015, 1, 0.988], saturation: 1.12, contrast: 1.37, blueSat: 0.84, warmSat: 1.08 } },
-  { hour: 16, sunColor: "#FFE0B4", sunIntensity: 5.0, sunAz: 240, sunEl: 30,
-    fillColor: "#88A4DF", fillIntensity: 0.34, fillAz: 80, fillEl: 38,
-    hemiSky: "#7D97C2", hemiGround: "#C8C2B8", worldK: 0.57,
+    grade: { lift: [0.99, 1.008, 1.042], gamma: [1, 1, 1.01], gain: [1.015, 1, 0.99], saturation: 1.14, contrast: 1.31, shadowSat: 0.88, blueSat: 0.91, warmSat: 1.01 } },
+  { hour: 16, sunColor: "#FFE4BB", sunIntensity: 5.0, sunAz: 240, sunEl: 30,
+    fillColor: "#88A4DF", fillIntensity: 0.46, fillAz: 80, fillEl: 38,
+    hemiSky: "#849DC8", hemiGround: "#C8C2B8", worldK: 0.65,
     ambient: "#7D97C2", zenith: "#4C78BE", horizon: dayAir("#F2E6D6"), haze: dayAir("#C9C6C8"),
     fogDensity: 0.0008, night: 0, windowGlow: 0, exposure: 0.08, bloom: [0.36, 1.75], lamp: 0.8, lens: 3.5,
-    grade: { lift: [0.982, 0.988, 1.015], gamma: [1, 1, 1], gain: [1.035, 1, 0.968], saturation: 1.15, contrast: 1.35, blueSat: 0.86, warmSat: 1.10 } },
-  // golden (palette.json time_of_day.golden) — sculpted apricot-gold key against luminous Mediterranean cerulean-indigo shadows
-  { hour: 18.5, sunColor: "#FF9D4E", sunIntensity: 5.95, sunAz: 288, sunEl: 9,
-    fillColor: "#6A88D6", fillIntensity: 0.34, fillAz: 110, fillEl: 35,
-    hemiSky: "#7288C2", hemiGround: "#B8988E", worldK: 0.58,
-    ambient: "#7288C2", zenith: "#435C9C", horizon: "#FFD8A8", haze: "#CFAFA6",
+    grade: { lift: [0.982, 0.988, 1.015], gamma: [1, 1, 1], gain: [1.035, 1, 0.968], saturation: 1.15, contrast: 1.32, blueSat: 0.89, warmSat: 1.03 } },
+  // Keep warmth on the sunlit ridges, with cool fill across shaded roofs and canvas.
+  { hour: 18.5, sunColor: "#FFAE64", sunIntensity: 5.52, sunAz: 288, sunEl: 9,
+    fillColor: "#859EE2", fillIntensity: 0.58, fillAz: 110, fillEl: 35,
+    hemiSky: "#779DCA", hemiGround: "#A69898", worldK: 0.72,
+    ambient: "#7288C2", zenith: "#385991", horizon: "#FFD8A8", haze: "#E2B3AC",
     fogDensity: 0.0009, night: 0.05, windowGlow: 0.2, exposure: 0.24, bloom: [0.50, 1.35], lamp: 4.5, lens: 5.5,
     windowOcc: 0.5,
-    grade: { lift: [0.985, 0.995, 1.045], gamma: [1, 1, 1], gain: [1.06, 1.0, 0.93], saturation: 1.22, contrast: 1.31, blueSat: 0.88, warmSat: 1.08 } },
+    grade: { lift: [0.99, 1.008, 1.048], gamma: [1, 1.02, 1.03], gain: [1.042, 1, 0.979], saturation: 1.17, contrast: 1.30, shadowSat: 0.87, blueSat: 0.93, warmSat: 1.0 } },
   // 01-A8 golden hold: the warm key lasts until ~40 min before sunset, the sun lower and deeper (real hours: see
   // seasonalKeyHour), so the most screenshot-worthy light is a window, not an instant
-  { hour: 19.2, sunColor: "#FF8D44", sunIntensity: 5.1, sunAz: 293, sunEl: 5,
-    fillColor: "#6480CE", fillIntensity: 0.34, fillAz: 115, fillEl: 35,
-    hemiSky: "#687EBA", hemiGround: "#B08E86", worldK: 0.6,
+  { hour: 19.2, sunColor: "#FF9B53", sunIntensity: 5.0, sunAz: 293, sunEl: 5,
+    fillColor: "#7590D6", fillIntensity: 0.48, fillAz: 115, fillEl: 35,
+    hemiSky: "#6B88BE", hemiGround: "#A48A8B", worldK: 0.68,
     ambient: "#687EBA", zenith: "#3C5394", horizon: "#FFCB98", haze: "#C9A59E",
     fogDensity: 0.001, night: 0.1, windowGlow: 0.32, exposure: 0.26, bloom: [0.56, 1.28], lamp: 8, lens: 6.5,
     windowOcc: 0.56,
-    grade: { lift: [0.985, 0.995, 1.045], gamma: [1, 1, 1], gain: [1.06, 1.0, 0.93], saturation: 1.20, contrast: 1.31, blueSat: 0.88, warmSat: 1.08 } },
+    grade: { lift: [0.985, 0.995, 1.045], gamma: [1, 1, 1], gain: [1.048, 1.0, 0.96], saturation: 1.17, contrast: 1.31, blueSat: 0.91, warmSat: 1.035 } },
   // dusk: sun on the horizon, windows coming on. 01-A8 warm/cool split: the lit limewash stays warm under a
   // stronger low key, the shade and sky light go cool blue rather than violet, so the frame is not one magenta
   { hour: 19.7, sunColor: "#FF6E40", sunIntensity: 2.35, sunAz: 298, sunEl: 1.5,
@@ -153,7 +153,7 @@ export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
     grade: { lift: [0.985, 0.99, 1.05], gamma: [1, 1, 1.02], gain: [1.05, 1.0, 0.95], saturation: 1.14, contrast: 1.32, shadowSat: 0.84, blueSat: 0.92, warmSat: 1.10 } },
   // blue hour: the moon takes over as key
   { hour: 20.7, ...NIGHT, sunIntensity: 1.15, hemiSky: "#20315C", hemiGround: "#2D3860", horizon: "#2B3A66", zenith: "#070E2A",
-    haze: "#1E2848", night: 0.85, windowGlow: 0.95, exposure: 0.4, bloom: [0.70, 1.0], windowOcc: 0.68 },
+    haze: "#1E2848", night: 0.85, windowGlow: 0.95, exposure: 0.4, bloom: [0.62, 1.06], windowOcc: 0.68 },
   { hour: 22, ...NIGHT },
   { hour: 24, ...NIGHT, windowOcc: 0.2 },
 ];
