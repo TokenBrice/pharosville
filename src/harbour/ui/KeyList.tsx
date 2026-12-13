@@ -8,6 +8,11 @@ export const ACTIONS = {
   ledger: { label: "Ledger and legend", keys: ["l"], cap: "L" },
   names: { label: "Names", keys: ["c"], cap: "C" },
   home: { label: "Home", keys: ["h", "Home"], cap: "H" },
+  waterline: { label: "Waterline", keys: ["1"], cap: "1" },
+  passage: { label: "Passage", keys: ["2"], cap: "2" },
+  atlas: { label: "Atlas", keys: ["3"], cap: "3" },
+  orbitLeft: { label: "Orbit left", keys: [], cap: "Q" },
+  orbitRight: { label: "Orbit right", keys: [], cap: "E" },
   help: { label: "Help and controls", keys: ["?"], cap: "?" },
   reading: { label: "How to read the harbour", keys: [], cap: "" },
   watch: { label: "Start watch", keys: ["w"], cap: "W" },
@@ -32,6 +37,9 @@ export function performAction(store: HarbourUIStore, action: HarbourAction): voi
   else if (action === "reading") store.startGuide(); // D06: the five-stop guide, on demand only
   else if (action === "names") store.set({ chartMode: !s.chartMode });
   else if (action === "home") store.goHome();
+  else if (action === "waterline" || action === "passage" || action === "atlas") store.goToView(action);
+  // Q / E themselves are read by the canvas input (engine/input.ts); these are the help sheet's buttons
+  else if (action === "orbitLeft" || action === "orbitRight") store.orbitStep(action === "orbitRight" ? 1 : -1);
   else if (action === "watch") store.toggleWatch();
   else if (action === "postcard") store.requestPostcard();
   else if (action === "previous" || action === "next") store.stepHull(action === "next" ? 1 : -1);

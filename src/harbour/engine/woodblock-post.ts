@@ -6,6 +6,8 @@
  *                           ink weight / thin / gold-rim / valid, shared FloatType DepthTexture), then blits colour and
  *                           depth into the composer's input buffer so beam shafts and other scene-linear passes keep
  *                           working unchanged. Low tier (lite) allocates RT0 + depth only.
+ *                           Right after that blit (exact opaque depth bound, before Pass B transparents) the optional
+ *                           HiddenKeylinePass prints dashed ink / gold silhouettes of tracked targets hidden by crags.
  *   WoodblockCompositePass  after the scene-linear passes and the NaN scrub: Prussian-ink keylines from an
  *                           asymmetric 5-tap depth silhouette + RT1 normal creases + object-id edges (thin/foliage
  *                           pixels never box), a 1-px sun-facing cream-gold catchlight inside gold-rim edges, and the
@@ -21,6 +23,8 @@ import * as THREE from "three";
 import { Effect, Pass } from "postprocessing";
 import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_GLSL } from "../world/shaders/woodblock";
+import type { HiddenKeylinePass } from "./hidden-keyline";
+export { HiddenKeylinePass, KeylineSignals } from "./hidden-keyline";
 
 // ------------------------------------------------------------------------------------------------ softclip
 
@@ -173,6 +177,8 @@ export class WoodblockMRTPass extends Pass {
   private readonly overlayObjs: THREE.Object3D[] = [];
   private worldScene: THREE.Scene;
   private worldCamera: THREE.Camera;
+  /** Dashed hidden-line keylines, drawn against the blitted opaque depth (PostChain.enableWoodblock installs it). */
+  keyline: { pass: HiddenKeylinePass; signals: THREE.Scene } | null = null;
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, private readonly prepass: DepthPrepassLike | null = null) {
     super("WoodblockMRTPass");
@@ -277,11 +283,13 @@ export class WoodblockMRTPass extends Pass {
       // Blit RT0 + exact scene depth into the single-attachment composer inputBuffer.
       renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
       renderer.render(this.scene, this.camera);
+      renderer.shadowMap.enabled = false;
+      // Hidden-line keylines: the input buffer holds the exact opaque depth now, before any transparent overlay.
+      this.keyline?.pass.render(renderer, this.worldCamera, this.keyline.signals);
       // Pass B: render single-output overlays / FX (fire, beam, lantern glows, wakes, contact shadows) against blitted depth.
       if (split && overlays.length > 0) {
         for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
         for (let i = 0; i < mrt.length; i++) mrt[i].visible = false;
-        renderer.shadowMap.enabled = false;
         renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
         renderer.render(this.worldScene, this.worldCamera);
       }

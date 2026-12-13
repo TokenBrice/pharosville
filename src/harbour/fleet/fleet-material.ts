@@ -8,7 +8,7 @@ import { runupUniforms } from "../world/runup";
 import * as THREE from "three";
 import type { HarbourMaterials } from "../world/materials";
 import type { WorldUniforms } from "../engine/uniforms";
-import { WOODBLOCK_FLEET_PARS, woodblockFleetLighting } from "./shaders/woodblock-fleet";
+import { FLEET_BEGIN_VERTEX, FLEET_POSE_CALL, WOODBLOCK_CLOTH, WOODBLOCK_LAMP_AMBER, WOODBLOCK_FLEET_BEGIN_VERTEX, WOODBLOCK_FLEET_PARS, WOODBLOCK_FLEET_POSE_CALL, WOODBLOCK_FLEET_VERT_PARS, woodblockFleetLighting } from "./shaders/woodblock-fleet";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
 
@@ -95,6 +95,11 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
     uWbExposure: woodblockGlobals.uWbExposure, uAizuriSat: woodblockGlobals.uAizuriSat,
     uWbRimWarm: { value: new THREE.Color(WOODBLOCK_FLEET_RIM.warm) }, uWbRimCool: { value: new THREE.Color(WOODBLOCK_FLEET_RIM.cool) },
     uWbShoalsCanvas: { value: new THREE.Color(WOODBLOCK_SHOALS_INVERSION.canvas) }, uWbShoalsHull: { value: new THREE.Color(WOODBLOCK_SHOALS_INVERSION.hull) },
+    uWbClothSun: { value: new THREE.Color(WOODBLOCK_CLOTH.sun) }, uWbClothShade: { value: new THREE.Color(WOODBLOCK_CLOTH.shade) },
+    uWbBattenInk: { value: new THREE.Color(WOODBLOCK_CLOTH.batten) }, uWbMonInk: { value: new THREE.Color(WOODBLOCK_CLOTH.mon) },
+    uWbLampAmber: { value: new THREE.Color(WOODBLOCK_LAMP_AMBER) },
+    // the Atlas sail broadening reads the press's altitude (atlas-glyph.ts; the hull swell itself rides the batch matrix)
+    uAtlasMix: woodblockGlobals.uAtlasMix,
   } : null;
   m.onBeforeCompile = (shader, renderer) => {
     baseHook(shader, renderer);
@@ -106,10 +111,10 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
     }, fleet,
       { uSunDir: u.uSunDir, uSunColor: u.uSunColor, uTime: fleet.uFleetTime, uLamp: u.uLamp, uRunup: runupUniforms.uRunup });
     if (wbUniforms) Object.assign(shader.uniforms, wbUniforms);
-    shader.vertexShader = patch(shader.vertexShader, "#include <batching_pars_vertex>", `#include <batching_pars_vertex>\nuniform float uTime;\n${VERT_PARS}`, { id: "fleet.1.batching_pars_vertex" });
-    shader.vertexShader = patch(shader.vertexShader, "#include <beginnormal_vertex>", "hbFleetPose(position, normal);\nvec3 objectNormal = hbFleetN;\n#ifdef USE_TANGENT\nvec3 objectTangent = vec3(tangent.xyz);\n#endif", { id: "fleet.2.beginnormal_vertex" });
+    shader.vertexShader = patch(shader.vertexShader, "#include <batching_pars_vertex>", `#include <batching_pars_vertex>\nuniform float uTime;\n${VERT_PARS}${wb ? WOODBLOCK_FLEET_VERT_PARS : ""}`, { id: "fleet.1.batching_pars_vertex" });
+    shader.vertexShader = patch(shader.vertexShader, "#include <beginnormal_vertex>", wb ? WOODBLOCK_FLEET_POSE_CALL : FLEET_POSE_CALL, { id: "fleet.2.beginnormal_vertex" });
     // E27: the rig's hairline floor needs the batch matrix (main's batchingMatrix) for its depth and scale
-    shader.vertexShader = patch(shader.vertexShader, "#include <begin_vertex>", "vec3 transformed = hbFleetP;\n#ifdef USE_BATCHING\n  vHullSea.x = batchingMatrix[3].y;\n  float hbRigCover = hbRigFloor(transformed, hbFleetN, batchingMatrix);\n  if (hbRigCover < 1.0) vFleetLamp = -hbRigCover;\n#endif", { id: "fleet.3.begin_vertex" });
+    shader.vertexShader = patch(shader.vertexShader, "#include <begin_vertex>", wb ? WOODBLOCK_FLEET_BEGIN_VERTEX : FLEET_BEGIN_VERTEX, { id: "fleet.3.begin_vertex" });
     // the kit port derives vHbWorld from instanceMatrix only: add the batch matrix and sample coastal wave damping at world XZ
     shader.vertexShader = patch(shader.vertexShader, "hbW = instanceMatrix * hbW;\n    #endif", "hbW = instanceMatrix * hbW;\n    #endif\n    #ifdef USE_BATCHING\n      hbW = batchingMatrix * hbW;\n    #endif\n    vHullSea.y = hbHullDamp(hbW.xz);", { id: "fleet.4.hbW-instanceMatrix-hbW-endif" });
     shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${FRAG_PARS}\n${HOVER_SHEEN}${wb ? `\n${WOODBLOCK_FLEET_PARS}` : ""}`, { id: "fleet.5.common" });
@@ -121,7 +126,7 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
     shader.fragmentShader = patch(shader.fragmentShader, "#include <opaque_fragment>", wb ? woodblockFleetLighting(FLEET_LIGHTING) : FLEET_LIGHTING, { id: "fleet.10.opaque_fragment" });
   };
   // the kit's own key carries its season and Low-tier (kitKey) switches
-  m.customProgramCacheKey = wb ? () => `hb_fleet_wb1_v16_${kit.customProgramCacheKey()}` : () => `hb_fleet_v16_${kit.customProgramCacheKey()}`;
+  m.customProgramCacheKey = wb ? () => `hb_fleet_wb2_v16_${kit.customProgramCacheKey()}` : () => `hb_fleet_v16_${kit.customProgramCacheKey()}`;
   if (wb) m.userData.wbMrt = true;
   mats.track(m);   // recompiles with the kit's Low-tier switch
 

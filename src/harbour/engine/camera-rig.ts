@@ -106,6 +106,10 @@ export class CameraRig {
   seaLevel = 0;
   get hasAltitudeCurve(): boolean { return this.knots.length > 0; }
   get atlasMix(): number { return THREE.MathUtils.smoothstep(this.pitch, 0.45, 0.86); }
+  /** Rendered yaw relative to the layout's base yaw (radians; within ±yawHalfRange): the proscenium's parallax. */
+  get yawOffset(): number { return this.yaw - this.baseYaw; }
+  /** Half the permitted orbit (radians, ±40° on v3). */
+  get yawRange(): number { return this.yawHalfRange; }
   get logDistance(): number { return Math.log(this.distance); }
   get pendingLogDistance(): number { return Math.log(this.goalDistance); }
   get pendingYaw(): number { return this.goalYaw; }

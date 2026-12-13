@@ -75,6 +75,19 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(p, 1.0);
 }`;
 
+/** The v2 distress chequer's red (linear); the v3 woodblock press prints it in the reserved One Scarlet instead. */
+export const DISTRESS_RED_GLSL = "vec3(0.62, 0.07, 0.05)";
+
+/** v3 woodblock flag options: `distress` = the sRGB hex of the distress chequer's red (the reserved One Scarlet). */
+export interface HouseFlagOptions { distress?: string }
+
+/** The flag program's fragment source: v2 verbatim, or with the distress red reprinted for the woodblock press. */
+export function houseFlagFragment(opts: HouseFlagOptions = {}): string {
+  if (!opts.distress) return FRAG;
+  const c = new THREE.Color(opts.distress);
+  return FRAG.replace(DISTRESS_RED_GLSL, `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`);
+}
+
 const FRAG = /* glsl */ `
 uniform sampler2D uEmblems;
 uniform sampler2D uHeroEmblems;
@@ -148,7 +161,7 @@ void main() {
   if (isDistress) {
     // distress: a red-and-white chequered signal flag
     vec2 k = floor(vec2(x * 4.0, vUv.y * 3.0));
-    c = mod(k.x + k.y, 2.0) < 0.5 ? vec3(0.62, 0.07, 0.05) : CLOTH;
+    c = mod(k.x + k.y, 2.0) < 0.5 ? ${DISTRESS_RED_GLSL} : CLOTH;
   } else {
     if (isReserve) {
       // reserve ensign: rectangular bonded-linen parchment field, double ochre-brass ledger bars, hoist brand stripe
@@ -227,7 +240,7 @@ export class HouseFlags {
   private readonly p = new THREE.Vector3();
 
   /** `screen`: the fleet's (CSS viewport height px, effective DPR), for the print law. */
-  constructor(u: WorldUniforms, atlas: EmblemAtlas, max = 1024, screen: THREE.IUniform<THREE.Vector2> = { value: new THREE.Vector2(1000, 1) }) {
+  constructor(u: WorldUniforms, atlas: EmblemAtlas, max = 1024, screen: THREE.IUniform<THREE.Vector2> = { value: new THREE.Vector2(1000, 1) }, opts: HouseFlagOptions = {}) {
     // a unit flag in its own xy plane, hoist on the local origin, flying along +x
     const g = new THREE.PlaneGeometry(1, 0.72, 10, 3);
     g.translate(0.5, -0.36, 0);
@@ -243,7 +256,7 @@ export class HouseFlags {
         ...aerialUniforms, uAerialDensity: u.uFogDensity ?? { value: 0 }, uAerialHaze: u.uHaze ?? { value: new THREE.Color() },
         uHorizon: u.uHorizon ?? { value: new THREE.Color() },
       },
-      vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide,
+      vertexShader: VERT, fragmentShader: houseFlagFragment(opts), side: THREE.DoubleSide,
     });
     this.mesh = new THREE.InstancedMesh(g, this.mat, max);
     this.mesh.name = "harbour-house-flags";

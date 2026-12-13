@@ -61,6 +61,21 @@ balustrades on both sides and hanging brass lanterns. Niwaki pines,
 almonds, cypresses and autumn clusters (all `_foliage`, never in the BVH)
 must shade at least half of the raw island ground (`CANOPY_MIN`).
 
+Hero niwaki (`HERO_BEARINGS`, 1.4-1.85x a common pine's spread) lean seaward
+off the Pharos crag's east and north ledges, the Stroll Garden promontories and
+each outer island's headland, tiered needle shelves reaching over the cliff
+walls, each with an almond in blossom behind it; the lattice keeps clear of
+their trunks. The Acropolis forum (`FORUM`) dresses the open upper terrace
+east of the Customs crown: three stepped ashlar courses (ochre and limestone
+bands), a sunken reflecting basin under stepped limestone coping, low garden
+parapets, a stoa, a Mint-side lawn parterre and 12 olive/cypress planters;
+`checkForum` keeps all of it at least 1 m off every civic plinth.
+
+The Shoals rim carries nine low basalt reef stacks (`REEF_STACKS`, 1.8-4.8 m)
+on its far arc only. They are land in the coast SDF (swash-lapped) and solid
+terrain in the BVH; `checkReefStacks` keeps each 6 m beyond every Shoals hull's
+swing envelope and every fairway edge, and under every passage sightline.
+
 `checkWaterline` certifies the `waterline` preset at 16:10: the whole Pharos
 (seat to statue) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.88],
 the arch crown sits in the upper-right third, the lower-right quarter is open

@@ -1,6 +1,31 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { LAMP_WAVE_GLSL, lampWaveUniforms } from "../lights/lamp-wave";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+
+/**
+ * v3 woodblock nav-light book (Laws 3 and 4). The press prints no neon: under way a hull shows one restrained
+ * warm-parchment masthead bead (decorative) and, with a peg reading, her amber stern lantern (analytical, D11); at
+ * anchor or on her mooring the amber riding lantern. No red or green sidelight dots at all (the sidelights are
+ * navigation decoration, and red would trespass on the One Scarlet). Every bead is capped on the night ladder:
+ * WOODBLOCK_NAV_CAP for the fleet's lamps, WOODBLOCK_NAV_SELECTED_CAP for the selected ship's own.
+ */
+export const WOODBLOCK_NAV_LAMPS = { masthead: "#f6e0b2", stern: "#eab26a", anchor: "#e6bb7c" } as const;
+export const WOODBLOCK_NAV_CAP: number = NIGHT_LUMINANCE_LADDER.decorativeLanternMax;
+export const WOODBLOCK_NAV_SELECTED_CAP: number = NIGHT_LUMINANCE_LADDER.selectedShip;
+/** A lamp sprite's peak over its colour: core + halo (1 + 0.35) × the warmest oil jitter (≤ 1.06) × flicker (≤ 1). */
+export const RIDING_PEAK_GAIN = 1.35 * 1.06;
+
+/** Display-referred peak luminance of a lamp of linear colour (r, g, b) under the woodblock exposure, at full glow. */
+export function lampDisplayPeak(r: number, g: number, b: number, exposure: number): number {
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) * RIDING_PEAK_GAIN * Math.max(exposure, 1e-3);
+}
+
+/** The scale that holds a lamp at or under `cap` on the night ladder (1 when it already is). */
+export function ladderScale(r: number, g: number, b: number, cap: number, exposure: number): number {
+  const peak = lampDisplayPeak(r, g, b, exposure);
+  return peak > cap ? cap / peak : 1;
+}
 
 /**
  * The fleet's own night lights, one Points draw: a small soft lamp per lit hull plus a short,
@@ -98,6 +123,8 @@ export class RidingLights {
   private readonly mat: THREE.ShaderMaterial;
   private n = 0;
   readonly max: number;
+  /** v3 woodblock: the press exposure the night ladder caps every lamp against (null: v2, uncapped). */
+  private ladderExposure: THREE.IUniform<number> | null = null;
 
   constructor(u: WorldUniforms, max = 1600) {
     this.max = max;
@@ -126,12 +153,21 @@ export class RidingLights {
 
   begin(): void { this.n = 0; }
 
+  /** v3 woodblock: cap every lamp on the night ladder against this exposure (WOODBLOCK_NAV_*); null restores v2. */
+  setLadder(exposure: THREE.IUniform<number> | null): void { this.ladderExposure = exposure; }
+  get laddered(): boolean { return this.ladderExposure !== null; }
+
   /**
    * A lamp (and its streak when `streak`) at (x,y,z) over water at height wy. `analytic`: a peg-reading stern / anchor
-   * lamp (D11), lit on the clock alone; the default is decorative (the lamp round and the arrival beat).
+   * lamp (D11), lit on the clock alone; the default is decorative (the lamp round and the arrival beat). Laddered
+   * (woodblock), the lamp is held at `cap` display luminance at its peak (WOODBLOCK_NAV_CAP by default).
    */
-  add(x: number, y: number, z: number, r: number, g: number, b: number, size: number, wy: number, streak: number, analytic = false): void {
+  add(x: number, y: number, z: number, r: number, g: number, b: number, size: number, wy: number, streak: number, analytic = false, cap: number = WOODBLOCK_NAV_CAP): void {
     if (this.n + 2 > this.max) return;
+    if (this.ladderExposure) {
+      const k = ladderScale(r, g, b, cap, this.ladderExposure.value);
+      r *= k; g *= k; b *= k;
+    }
     const a = analytic ? 1 : 0;
     let k = this.n * 3, q = this.n * 4;
     this.pos[k] = x; this.pos[k + 1] = y; this.pos[k + 2] = z;

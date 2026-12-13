@@ -4,7 +4,7 @@ import sharp from "sharp";
 import type { PolygonV3, Vec2 } from "../../../src/harbour/layout/types";
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import type { CoastGrid } from "../../../src/harbour/sim/obstacles";
-import { strip, type World } from "./world";
+import { REEF_STACKS, reefStackOutline, strip, type World } from "./world";
 
 export const SIZE = 2048, FAIR = 512;
 const span = 1536;
@@ -45,9 +45,12 @@ export function structures(w: World, solidOnly = false) {
     ...w.bridges.flatMap(b => b.piers)];
 }
 
+/** The Shoals' basalt reef stacks: land in the coast SDF, so the painted sea laps them with swash foam. */
+export const reefStacks = (): PolygonV3[] => REEF_STACKS.map((_, k) => ({ outer: reefStackOutline(k), holes: [] }));
+
 export function seaPixels(w: World) {
   const structure = raster(structures(w), SIZE);
-  const land = raster(w.islands.flatMap(i => i.land), SIZE, raster(structures(w, true), SIZE));
+  const land = raster([...w.islands.flatMap(i => i.land), ...reefStacks()], SIZE, raster(structures(w, true), SIZE));
   // The ocean's separable Felzenszwalb–Huttenlocher transform is exact O(N).
   const start = performance.now();
   const outside = distanceTransform(land, SIZE), inside = distanceTransform(land, SIZE, 0);
