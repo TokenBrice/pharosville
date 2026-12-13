@@ -12,6 +12,22 @@ export interface PharosVilleChangelogEntry {
 
 export const PHAROSVILLE_CHANGELOG: PharosVilleChangelogEntry[] = [
   {
+    id: "2026-12-13-the-woodblock-archipelago",
+    version: PHAROSVILLE_RELEASE_VERSIONS.theWoodblockArchipelago,
+    date: "2026-12-13",
+    title: "The Woodblock Archipelago",
+    summary: "PharosVille is rebuilt as a living Mediterranean woodblock archipelago: every major chain claims its own storied island port across a 1,536 m sea, printed natively in a custom shin-hanga WebGL2 press with 360-degree cartographic navigation, a 7-arch Ptolemaic Heptastadion, seven bespoke Blender hero monuments, and 2x museum print exports.",
+    bullets: [
+      "Eight Ports of the Middle Sea: the single concrete horseshoe gives way to an eight-chain archipelago compiled into three meshopt cells, an exact triangle occlusion BVH, and lossless raked-sand fairways. Each port carries its own silhouette, palette, 25 m chain banner mast, and lazily loaded Blender hero monument: Alexandria/Mouseion (Ethereum with twin harbour obelisks), Carthage Cothon (Tron), Rhodes Mandraki with three wind-turning windmills (Solana), Thera Caldera with its Prussian-blue domed tholos (Base), Canopus split twin-islet canal and internal foot-arch (Arbitrum), Zakros Minoan palace (BSC), Samothrace 34 m rose-granite obelisk (Polygon), and Ortygia bastion observatory (Hyperliquid L1).",
+      "Native shin-hanga woodblock WebGL2 press: a custom MRT ink-and-paper renderer carves dressed ashlar, cedar mokume grain, basalt cleavage, vertical bokashi, and 45-degree core-shadow hatching under pressure-modulated variable keyblock ink and fine kozo washi paper, framed by a sovereign 360-degree sky dome, Hiroshige four-band mineral sea with liquid-gold dusk ribbons, organic crescent Shoals reef, and crisp yamato-e suyari-gasumi Atlas margins.",
+      "Iconic civic core and sculpted 3D botany: a 7-arch Ptolemaic Heptastadion aqueduct arcade (preserving the certified 80 m x 40 m navigable span and Titan air-draft clearance) hung with 1.35 m brass lanterns on solid cedar corbels, a terraced Acropolis with mullioned blind arcades and overhanging cedar shoji stilt pavilions, cleaved columnar basalt Pharos Crag with airy curling woodblock smoke, honest PSI-gated daytime bronze heliograph and night embers, and sculpted 3D Mediterranean niwaki groves replacing the old DOM corner stickers.",
+      "360-degree cartographic camera and Maritime Folio HUD: zero-frame glued orbit drag, sub-pixel cursor-anchored zoom across Waterline, Passage, and Floating Atlas altitudes, a safe Waterline arch rail, wired Follow/Chase/Watch and Eight Views guide, a compact Three-Point Maritime Folio HUD with stacked Vernier/Compass/Astrolabe instruments, collision-free Atlas island cartouches, and ?coin=/?chain=/?place= deep links.",
+      "Pull a Print and DEWS storm drama: press P or click the stamp instrument to export a 2x museum woodblock plate on deckle washi with kento registration ticks, solar-accurate light mood, honest live/stale provenance colophon, and an engraved Indigo Pharos Press Seal; DEWS storms drive wind-slanted Hiroshige woodcut rain needles, crag and reef spray bursts, directional Pharos lightning back-lighting, and windward vessel heel.",
+      "Faster and lighter first arrival: first-frame Brotli drops from ~4.85 MB (v1.13.0) to ~2.96 MB with all seven port hero monuments loading lazily after the first fleet frame, whole-frame RTX 5070 Ti GPU frame times stay at 0.84–2.01 ms p50 day and night, and refreshed day/night arrival posters and the Open Graph card are drawn directly from this archipelago.",
+    ],
+    source: "Collected from `release/v2.0.0` after v1.13.0: the PharosVille 2.0 Archipelago v3 rebuild and PharosVille 2.1 Grand Elevation across navigation, Maritime Folio HUD, native shin-hanga WebGL2 press shaders, civic core & 3D niwaki botany, Eight Ports Mediterranean landforms, seven lazy-loaded Blender 5.3.0 hero monuments, 2x Pull a Print museum export, and DEWS storm drama. Verified on real GPU (RTX 5070 Ti Vulkan) across day, golden dusk, night, storm, Waterline, Passage, Floating Atlas, and all eight ports, passing full static validation, 114/114 asset-registry checks, cold Fast4G deploy gate (-5.0% first-fleet median vs baseline), and an 8-cycle GC-normalized remount soak. All core analytical market mappings and the Rule of One Scarlet remain intact.",
+  },
+  {
     id: "2026-11-25-limestone-and-groves",
     version: PHAROSVILLE_RELEASE_VERSIONS.limestoneAndGroves,
     date: "2026-11-25",
