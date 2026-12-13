@@ -21,11 +21,12 @@ import {
   type MeteorShower,
 } from "../season/calendar";
 import { meteorIntervalGain, milkyWayFootTh, milkyWayTiltDeg, spawnMeteor } from "./night-sky";
-import type { WoodblockSkyDome, WoodblockSkyState, WoodblockStarBand, WoodblockStormVeil } from "./woodblock-sky";
+import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
 import type { LinearMood } from "../world/woodblock-materials";
+import type { HarbourLayout } from "../layout/types";
 
 /**
- * SKY: a camera-attached painted backdrop (a flat card facing the camera, so the pretend horizon is a
+ * SKY (v1/v2): a camera-attached painted backdrop (a flat card facing the camera, so the pretend horizon is a
  * straight line, not a fishbowl arc), placed beyond the island so the top of the overview frame shows a
  * horizon band: paper washes, sun/moon, stars, cloud strokes and three ridges in parallax.
  * Cloud banks close over the same landscape as cover rises.
@@ -37,6 +38,10 @@ import type { LinearMood } from "../world/woodblock-materials";
  * shared uniforms the ocean uses (pretend-horizon distance, virtual glint light).
  * From the 'weather' service it also paints rain curtains / snow veils hanging from the deck, the lightning
  * flash inside the clouds (and a brief cold flash on the world light), and Danger's darkened light (gloom).
+ *
+ * v3 woodblock archipelago: the legacy card is never attached to the scene (nor its storm-veil / star-band overlays);
+ * the seamless 360° WoodblockSkyDome paints sun, moon, stars, clouds, ranges, storm and lightning natively. The card's
+ * horizon geometry still runs (horizonDistance(), the sea's pretend horizon); its cosmetic uniforms are skipped.
  */
 export interface SkyShared {
   /** forward azimuth (rad, 0 = north/-z, +pi/2 = east/+x) */
@@ -79,6 +84,46 @@ const D2R = Math.PI / 180;
  * moon takes the same eastward offset.
  */
 export const WOODBLOCK_MOON_EAST_DEG = 18;
+/** v3 dome: the hero moon (2.2×, ~2.5° across) clears the lantern by the offset plus its own disc and aureole. */
+export const DOME_MOON_CLEAR_DEG = WOODBLOCK_MOON_EAST_DEG + 4;
+/** v3 dome: the moon's slow hourly swing (deg) about its station, so the night still turns. */
+export const DOME_MOON_SWING_DEG = 3;
+
+/**
+ * v3 dome: the hero moon's world azimuth station (rad: 0 = north/-z, +π/2 = east/+x), DOME_MOON_CLEAR_DEG east of
+ * the Pharos lantern as the Waterline masthead sees it (the one frame that looks up into the moon's sky), so the
+ * moon floats clear of the lantern and its beam instead of crossing behind it. null without a Waterline preset.
+ */
+export function domeMoonStationAz(layout: HarbourLayout | undefined): number | null {
+  const wl = layout?.camera?.presets?.waterline;
+  const pharos = layout?.landmarks?.find((l) => l.id === "pharos")?.position;
+  if (!wl || !pharos) return null;
+  const p = wl.pitchDeg * D2R, y = wl.yawDeg * D2R;
+  const cx = wl.target[0] + Math.sin(y) * Math.cos(p) * wl.distance;
+  const cz = wl.target[2] + Math.cos(y) * Math.cos(p) * wl.distance;
+  return Math.atan2(pharos[0] - cx, -(pharos[2] - cz)) + DOME_MOON_CLEAR_DEG * D2R;
+}
+
+/**
+ * v3 dome: the painted solar path. The physical key light (W.uSunDir) stays true for shadows and the light clock; the
+ * painted sun disc, its sea glint / liquid-gold ribbons and the god-ray anchor all share this one art-directed world
+ * direction instead, so the low sun sets where the eye looks: in the open saddle beyond the twin peak's east flank
+ * (north-north-east of the Pharos as the Passage frames it, well inside its ±28° field), sliding east → west across the
+ * day (dawn at `dawnAzDeg`, dusk at `duskAzDeg`, world azimuth east of north) and descending through `lowEl`..`highEl`
+ * rad: strictly above the horizon and the far ranges, and below the Passage's ~3.5° sky ceiling at golden dusk.
+ * Like domeMoonStationAz it is a world-fixed station (it turns truthfully under the 360° orbit).
+ */
+export const DOME_SUN_PATH = { dawnAzDeg: 16, duskAzDeg: 12, lowEl: 0.027, highEl: 0.28, rise: 6, set: 19.85 } as const;
+
+/** The painted sun's world direction at a light (keyframe) hour, given the physical sun's height (sunDir.y). */
+export function domeSunPaintedDir(hour: number, sunY: number, out = new THREE.Vector3()): THREE.Vector3 {
+  const P = DOME_SUN_PATH;
+  const f = THREE.MathUtils.smoothstep(hour, P.rise, P.set);
+  const az = THREE.MathUtils.lerp(P.dawnAzDeg, P.duskAzDeg, f) * D2R;
+  const el = THREE.MathUtils.lerp(P.lowEl, P.highEl, THREE.MathUtils.smoothstep(sunY, 0.16, 0.38));
+  return out.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+}
+
 /** Narrow (kakemono) frames: the moon stays this far (deg) inside the card's edge, yet never nearer the lantern than half the offset. */
 const MOON_EDGE_DEG = 2.6;
 
@@ -177,6 +222,8 @@ export class SkySystem implements WorldSystem {
     uYBot: { value: -3 }, uYTop: { value: 100 }, uPxDeg: { value: 0.025 },
   };
   private readonly moonDir = new THREE.Vector3();
+  /** v3: the painted sun's world direction (domeSunPaintedDir), shared by the dome disc, the glint and the god rays */
+  private readonly paintedSun = new THREE.Vector3();
   private readonly strikeDir = new THREE.Vector3();
   private readonly twilightDir = new THREE.Vector3();
   private readonly sunProj = new THREE.Vector3();
@@ -200,11 +247,11 @@ export class SkySystem implements WorldSystem {
   private domeMood: LinearMood | null = null;
   private moodOf: typeof import("../world/woodblock-materials") | null = null;
   private domeState: WoodblockSkyState | null = null;
-  /** v3: the aizuri-e storm sky blended over the painted card under DEWS stress (null on v1/v2). */
-  private veil: WoodblockStormVeil | null = null;
-  /** v3: the bokashi star band over the painted card (null on v1/v2), and tonight's strength (0..1). */
-  private starBand: WoodblockStarBand | null = null;
+  /** v3: tonight's bokashi star band strength (0..1) and the dome clouds' accumulated world-azimuth drift (rad). */
   private bandK = 0;
+  private domeCloudDrift = 0;
+  /** v3: the dome moon's world azimuth station (rad), east of the lantern (domeMoonStationAz) */
+  private moonStationAz: number | null = null;
   /** v3: the Pharos lantern's ground point (x, z), which the painted moon keeps clear of. */
   private lantern: THREE.Vector2 | null = null;
 
@@ -230,8 +277,9 @@ export class SkySystem implements WorldSystem {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 50;             // after ordinary opaque geometry: early-z rejects hidden sky
     this.mesh.name = "sky-backdrop";
-    ctx.scene.add(this.mesh);
+    // v3: the legacy card is never attached (the dome is the only sky); v1/v2 keep it exactly as before
     if (ctx.services.get("layout")?.version === 3) await this.initWoodblockDome(ctx);
+    else ctx.scene.add(this.mesh);
 
     this.seedBanks();
     const svc: SkyService = {
@@ -255,23 +303,19 @@ export class SkySystem implements WorldSystem {
   }
 
   /**
-   * v3: the world-azimuth woodblock dome fills the sky wherever the painted card is not; the camera frame keeps the
-   * card as the composition's art-directed backdrop (it re-shows it whenever its band is in frame), so under DEWS
-   * stress the aizuri-e storm veil prints over the card's band.
+   * v3: the world-azimuth woodblock dome is the whole sky. The legacy card stays detached and hidden (the camera frame
+   * never re-shows it on v3), and no card overlay (storm veil, star band) is created: one seamless 360° sky.
    */
   private async initWoodblockDome(ctx: EngineContext): Promise<void> {
-    const [{ WoodblockSkyDome, WoodblockStarBand, WoodblockStormVeil }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
+    const [{ WoodblockSkyDome }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
     this.moodOf = mood;
     this.dome = new WoodblockSkyDome(0);
     this.dome.setLite(ctx.services.get("quality")?.tier === "low");
     this.mesh.visible = false;
     ctx.scene.add(this.dome.mesh);
-    this.veil = new WoodblockStormVeil(this.mesh.geometry, this.bd, ctx.uniforms.uHaze);
-    ctx.scene.add(this.veil.mesh);
-    this.starBand = new WoodblockStarBand(this.mesh.geometry, this.bd);
-    ctx.scene.add(this.starBand.mesh);
     const pharos = ctx.services.get("layout")?.landmarks?.find((l) => l.id === "pharos")?.position;
     this.lantern = pharos ? new THREE.Vector2(pharos[0], pharos[2]) : null;
+    this.moonStationAz = domeMoonStationAz(ctx.services.get("layout"));
     this.domeMood = mood.blendMood({ noon: 1 });
     this.domeState = {
       sunDir: new THREE.Vector3(), sunVis: 0, moonDir: new THREE.Vector3(), moonVis: 0, moonIllum: 1, waxing: true,
@@ -280,17 +324,32 @@ export class SkySystem implements WorldSystem {
     };
   }
 
+  /**
+   * v3: the dome's moon. With a Waterline preset: its world station east of the lantern (swinging slowly with the
+   * hour) at the painted moon's elevation; otherwise the painted station turned WOODBLOCK_MOON_EAST_DEG east.
+   */
+  private domeMoonDir(out: THREE.Vector3, hour: number): THREE.Vector3 {
+    if (this.moonStationAz !== null) {
+      const az = this.moonStationAz + DOME_MOON_SWING_DEG * D2R * Math.sin((hour * Math.PI) / 12);
+      const el = Math.asin(THREE.MathUtils.clamp(this.moonDir.y, -1, 1));
+      return out.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+    }
+    const east = WOODBLOCK_MOON_EAST_DEG * D2R, c = Math.cos(east), s = Math.sin(east);
+    return out.set(this.moonDir.x * c - this.moonDir.z * s, this.moonDir.y, this.moonDir.z * c + this.moonDir.x * s);
+  }
+
   /** v3: world-azimuth dome uniforms from the same sun / moon / weather state the card reads. */
   private updateWoodblockDome(ctx: EngineContext, sunVis: number, moonShown: number, storm: number): void {
     const dome = this.dome, st = this.domeState, mood = this.domeMood, lib = this.moodOf;
     if (!dome || !st || !mood || !lib) return;
     const W = ctx.uniforms, night = W.uNight.value;
     lib.blendMood(lib.moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale: ctx.services.get("readings")?.fog ?? 0 }), mood);
-    st.sunDir.copy(W.uSunDir.value);
+    // the disc rides the painted solar path; the light clock (low-sun warmth) keeps the physical sun's height
+    st.sunDir.copy(this.paintedSun);
+    st.sunY = W.uSunDir.value.y;
     st.sunVis = sunVis;
     // the dome's moon keeps the painted station's eastward offset (world azimuth: +x is east of north, -z)
-    const east = WOODBLOCK_MOON_EAST_DEG * D2R, c = Math.cos(east), s = Math.sin(east);
-    st.moonDir.set(this.moonDir.x * c - this.moonDir.z * s, this.moonDir.y, this.moonDir.z * c + this.moonDir.x * s);
+    this.domeMoonDir(st.moonDir, ctx.timeOfDay.hour);
     st.moonVis = moonShown;
     st.moonIllum = this.moonIllum;
     // waxing below half a synodic month; the lit limb mirrors in the southern hemisphere
@@ -304,16 +363,19 @@ export class SkySystem implements WorldSystem {
     const clear = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.3);
     st.stars = THREE.MathUtils.smoothstep(night, 0.55, 0.9) * clear * THREE.MathUtils.lerp(1, 0.45, this.moonIllum);
     st.band = this.bandK;
+    st.cover = this.coverS;
+    st.cloudDrift = this.domeCloudDrift;
     st.time = this.decorativeTime.value;
     st.zenith.copy(mood.skyZenith);
     st.horizon.copy(mood.skyHorizon);
     st.haze.copy(mood.skyHorizon).lerp(mood.paperHighlight, 0.35);
     st.ink = mood.inkShadow;
     st.cool = mood.coolShadow;
+    st.paper = mood.paperHighlight;
+    st.sunTint = mood.sunPlaneTint;
+    st.sea = mood.seaDeep;
     dome.setLite(ctx.services.get("quality")?.tier === "low");
     dome.update(st);
-    this.veil?.update(st, this.mesh.visible);
-    this.starBand?.update(this.bandK * (1 - THREE.MathUtils.smoothstep(storm, 0.05, 0.3)), this.mesh.visible);
   }
 
   /** W04: the real moon phase (decorative, like the clock); the lit limb mirrors in the southern hemisphere. */
@@ -356,6 +418,8 @@ export class SkySystem implements WorldSystem {
     if (legible && !this.dome) this.u.uMilkyWay.value.set(1, Math.sin(lean), milkyWayFootTh(clock), Math.cos(lean));
     else this.u.uMilkyWay.value.set(0, 0, 0, 0);
     const mb = this.u.uMeteorB.value;
+    // v3: meteors streak only on the legacy card, which never shows there
+    if (this.dome) { mb.x = 0; this.meteorAge = -1; return; }
     if (this.meteorAge >= 0) {
       this.meteorAge += dt;
       mb.x = this.meteorAge / this.meteorDur;
@@ -453,6 +517,7 @@ export class SkySystem implements WorldSystem {
 
     // Only the card/horizon geometry is cached; all hour/weather/glint/cloud work below stays live.
     this.camera.update(ctx, this.mesh, this.bd, this.u.uParallax);
+    if (this.dome) this.mesh.visible = false;
     const { fwdAz, vfov, halfH, pitch, R, depr, rightX, rightZ, lateralDeg } = this.camera.geometry;
 
     // ---- clouds: cover reveals banks, wind drifts them (near layers faster); wrap at the band edge with a fade
@@ -466,6 +531,8 @@ export class SkySystem implements WorldSystem {
     const across = Math.cos(wdA) * rightX + Math.sin(wdA) * rightZ;
     const lat = 0.75 * across + 0.25 * Math.tanh(across * 6);
     const driftDeg = (0.004 + 0.05 * this.windS) * dt * live * lat;
+    // v3 dome clouds drift eastward round the whole circle in world azimuth (rad), the wind hurrying them
+    if (this.dome) this.domeCloudDrift = (this.domeCloudDrift + (0.0006 + 0.0028 * this.windS) * dt * live) % (2 * Math.PI);
     this.cirrusDrift += driftDeg * 0.6;
     // gusts briefly hurry the near banks (and the cirrus a little): the gust share of the wind now
     const wxs = ctx.services.get("weather")?.state;
@@ -496,6 +563,7 @@ export class SkySystem implements WorldSystem {
     };
     const elev = (d: THREE.Vector3) => Math.asin(THREE.MathUtils.clamp(d.y, -1, 1));
     const sunEl = elev(sunDir), moonEl = elev(moonDir);
+    if (this.dome) domeSunPaintedDir(hour, sunDir.y, this.paintedSun);
     // Keep the discs in the open saddle. The local seasonal clock still steers the actual shadow light.
     const sunTh = Math.min(4.4 + 3.45 * Math.cos((hour - 12) * 0.31), Math.max(0, halfH / D2R - 2.1));
     const moonTh0 = -2.8 + 1.1 * Math.sin(hour * Math.PI / 12);
@@ -531,28 +599,39 @@ export class SkySystem implements WorldSystem {
     const keyLum = Math.max(0.05, W.uSunColor.value.r * 0.3 + W.uSunColor.value.g * 0.59 + W.uSunColor.value.b * 0.11);
     // the storm deck hides the moon and the sun: their glitter on the sea goes with them
     const deck = 1 - THREE.MathUtils.smoothstep(coverAt(sunTh), 0.38, 0.72);
-    const disc = moonW > sunW ? this.u.uMoonDisc.value : this.u.uSunDisc.value;
-    const az = fwdAz + disc.x * D2R;
-    const el = THREE.MathUtils.lerp(moonW > sunW ? moonEl : sunEl, depr + disc.y * D2R, bandK);
-    this.shared.uGlintDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+    if (this.dome) {
+      // v3: the glint lies under the dome's own painted sun / moon (world directions), never under a retired card
+      // station: the liquid-gold ribbons run straight down the Passage beneath the low painted sun
+      if (moonW > sunW) this.domeMoonDir(this.shared.uGlintDir.value, hour).normalize();
+      else this.shared.uGlintDir.value.copy(this.paintedSun).normalize();
+    } else {
+      const disc = moonW > sunW ? this.u.uMoonDisc.value : this.u.uSunDisc.value;
+      const az = fwdAz + disc.x * D2R;
+      const el = THREE.MathUtils.lerp(moonW > sunW ? moonEl : sunEl, depr + disc.y * D2R, bandK);
+      this.shared.uGlintDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+    }
     if (moonW > sunW) {
       // through a broken night deck the moon's path on the sea comes and goes: keep a little of it
       this.shared.uGlintCol.value.setRGB(0.78, 0.85, 1.0).multiplyScalar(0.85 * moonW * (1 - nightClosed * (1 - 0.35 * nightGaps)) * (0.1 + 0.9 * Math.pow(this.moonIllum, 0.8)));
     } else {
-      this.shared.uGlintCol.value.copy(W.uSunColor.value).multiplyScalar((1.2 / keyLum) * sunW * deck * (sunRadius / 1.86));
+      this.shared.uGlintCol.value.copy(W.uSunColor.value).multiplyScalar((1.2 / keyLum) * sunW * deck * (this.dome ? 1 : sunRadius / 1.86));
     }
     this.shared.uFwdAz.value = fwdAz;
     this.shared.uHorizonDist.value = this.dome ? Math.max(R, ctx.rig.distance * 3.0, 3600) : R;
     this.shared.uHorizonDepr.value = depr;
-    // Project painted uSunDisc (backdrop-glsl.ts geometry) onto screen UV for ¼-res dawn/dusk God Rays (§6.3)
-    const sunU = Math.tan(sunTh * D2R);
-    const sunFwdX = Math.sin(fwdAz), sunFwdZ = -Math.cos(fwdAz);
+    // Project painted uSunDisc (backdrop-glsl.ts geometry) onto screen UV for ¼-res dawn/dusk God Rays (§6.3);
+    // v3 projects the dome's world-direction sun instead
     const camPos = ctx.camera.position;
-    const sunWx = camPos.x + (sunFwdX + rightX * sunU) * R;
-    const sunWz = camPos.z + (sunFwdZ + rightZ * sunU) * R;
-    const sunWy = camPos.y + R * Math.tan(Math.atan2(-camPos.y, R) + sunE * D2R);
     ctx.camera.updateMatrixWorld();
-    this.sunProj.set(sunWx, sunWy, sunWz).project(ctx.camera);
+    if (this.dome) this.sunProj.copy(this.paintedSun).normalize().multiplyScalar(R).add(camPos).project(ctx.camera);
+    else {
+      const sunU = Math.tan(sunTh * D2R);
+      const sunFwdX = Math.sin(fwdAz), sunFwdZ = -Math.cos(fwdAz);
+      const sunWx = camPos.x + (sunFwdX + rightX * sunU) * R;
+      const sunWz = camPos.z + (sunFwdZ + rightZ * sunU) * R;
+      const sunWy = camPos.y + R * Math.tan(Math.atan2(-camPos.y, R) + sunE * D2R);
+      this.sunProj.set(sunWx, sunWy, sunWz).project(ctx.camera);
+    }
     const sunScreenVis = this.sunProj.z < 1 && Number.isFinite(this.sunProj.x) && Number.isFinite(this.sunProj.y) ? sunW * deck : 0;
     this.shared.uSunScreen.value.set(this.sunProj.x * 0.5 + 0.5, this.sunProj.y * 0.5 + 0.5, sunScreenVis, sunDir.y);
 
@@ -561,14 +640,14 @@ export class SkySystem implements WorldSystem {
     // calm (from the DEWS cover only) settles the autumn's long low banks
     const calm = Math.round((1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.5)) * 20) / 20;
     const sKey = sw ? sw.map((x) => x.toFixed(2)).join() + calm : "";
-    if (sw && sKey !== this.seasonKey) {
+    if (sw && sKey !== this.seasonKey && !this.dome) {
       this.seasonKey = sKey;
       for (const b of this.banks) { const sh = seasonBankShape({ w: b.w0, h: b.h0 }, sw, THREE.MathUtils.smoothstep(9000 - b.dist, 0, 4000), calm); b.w = sh.w; b.h = sh.h; }
       const [cirrus, mackerel] = seasonHighCloud(sw);
       this.u.uSeasonSky.value.set(cirrus, mackerel, sw[3], 0);
     }
-    // Keep the banks moving under clear skies so rising cover reveals them in the right place.
-    this.banks.forEach((b, i) => {
+    // Keep the banks moving under clear skies so rising cover reveals them in the right place (legacy card only).
+    if (!this.dome) this.banks.forEach((b, i) => {
       b.drift += driftDeg * (3000 / b.dist) * 1.6 * (1 + 1.2 * gust * THREE.MathUtils.smoothstep(9000 - b.dist, 0, 4000));
       const grow = 0.85 + 0.3 * this.coverS;
       // each bank cycles just beyond the frame edge, fading only while (mostly) out of view
@@ -693,8 +772,6 @@ export class SkySystem implements WorldSystem {
 
   dispose(ctx: EngineContext): void {
     if (this.dome) { ctx.scene.remove(this.dome.mesh); this.dome.dispose(); this.dome = null; }
-    if (this.veil) { ctx.scene.remove(this.veil.mesh); this.veil.dispose(); this.veil = null; }
-    if (this.starBand) { ctx.scene.remove(this.starBand.mesh); this.starBand.dispose(); this.starBand = null; }
     ctx.scene.remove(this.mesh);
     this.mesh.geometry.dispose();
     this.material.dispose();

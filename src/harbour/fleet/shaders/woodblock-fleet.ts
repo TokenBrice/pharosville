@@ -6,7 +6,9 @@
  *   - a 3-step mineral-linen cloth ramp on the light the sail received: a Prussian-slate shade (#28445c, a hue pull
  *     at the shade's own value, never a muddy grey) | the clean mid cloth | a sunlit warm kinari highlight;
  *   - bold curved batten ribs across the sail (sail uv), cool sumi-indigo strokes one pixel wide at any distance
- *     and gone before they alias;
+ *     and gone before they alias; close in (Passage / Waterline) each rib is hand-inked crisper, a carved ink cut
+ *     with a paper-lit lip above it, and the foot of the sail takes a warm timber accent along the boom — both fade
+ *     with distance and toward the Atlas (WB_BATTEN_CRISP);
  *   - a crisp double concentric mon-crest ring around the emblem roundel (sumi ink, or pale kinari on dark cloth);
  *   - a subtle sunlit paper-gold (#ffe7ab) rim on the leech and crest, by day under a clear sky only;
  *   - a night silhouette rim, warm paper-gold (#ffe7ab) toward the key light and cool moon-cyan (#9ad2de) away; DEWS
@@ -23,7 +25,7 @@
  *   - Waterline horizon hygiene: a parked hull's widened rig hairlines past WB_RIG_FAR m, seen from a low elevation,
  *     recede (standing rigging struck, spars thinner and fainter) instead of combing the skyline.
  */
-import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
+import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 import { ATLAS_GLYPH_RAMP, ATLAS_SAIL_BROADEN } from "../atlas-glyph";
 import { WOODBLOCK_NAV_LAMPS } from "../riding-lights";
@@ -35,6 +37,11 @@ export const MON_RINGS: readonly [number, number] = [0.53, 0.585];
 export const WOODBLOCK_CLOTH = { sun: "#fff0cf", shade: "#28445c", batten: "#6b7f99", mon: "#1b2a36" } as const;
 /** Ramp: value of the shade and mid steps over the cloth, and the shade's pull toward the Prussian-slate hue. */
 export const WOODBLOCK_CLOTH_RAMP = { shade: 0.48, shadeHue: 0.62, mid: 0.8, sun: 1.04, sunHue: 0.7 } as const;
+/**
+ * Crisper woodcut battens (2.1): the near rib's ink weight and lip, the warm timber accent along the sail foot (sRGB
+ * tint, never the One Scarlet), and the rib-derivative / uAtlasMix bands over which the crispening fades out.
+ */
+export const WB_BATTEN_CRISP = { ink: 0.8, lip: 0.18, timber: "#9a6a40", timberMix: 0.45, nearQw: [0.04, 0.12], atlas: [0.3, 0.8] } as const;
 /** Day leech / crest rim strength and the uAizuriSat over which it (and the night rim's gold) fades in. */
 export const WOODBLOCK_SAIL_RIM = 0.22;
 export const WOODBLOCK_RIM_CLEAR: readonly [number, number] = [0.7, 0.95];
@@ -65,6 +72,7 @@ export const WOODBLOCK_LAMP_AMBER: string = WOODBLOCK_NAV_LAMPS.stern;
 export const WB_LAMP_AMBER_PULL = 0.85;
 
 const f3 = (v: number) => v.toFixed(3);
+const glslColor = (hex: string) => `vec3(${linearOf(hex).map(f3).join(", ")})`;
 
 export const WOODBLOCK_FLEET_VERT_PARS = /* glsl */ `
 uniform float uAtlasMix;
@@ -103,6 +111,7 @@ uniform vec4 uWbShoals;
 uniform float uWbExposure;
 uniform vec3 uWbRimWarm, uWbRimCool, uWbShoalsCanvas, uWbShoalsHull;
 uniform vec3 uWbClothSun, uWbClothShade, uWbBattenInk, uWbMonInk, uWbLampAmber;
+uniform float uAtlasMix;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
 `;
@@ -133,7 +142,16 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       // bold curved batten ribs: cool sumi-indigo strokes
       float e = abs(fract(q + 0.5) - 0.5), w = min(qw * 1.2, 0.25) + 1e-3;
       float seam = (1.0 - smoothstep(0.045, 0.045 + w, e)) * (1.0 - smoothstep(0.15, 0.3, qw));
-      cloth = mix(cloth, cloth * uWbBattenInk, 0.62 * seam);
+      // close in, the rib is hand-inked crisper: a carved ink cut with a paper-lit lip just above it (Passage / Waterline)
+      float wbNear = (1.0 - smoothstep(${f3(WB_BATTEN_CRISP.nearQw[0])}, ${f3(WB_BATTEN_CRISP.nearQw[1])}, qw))
+        * (1.0 - smoothstep(${f3(WB_BATTEN_CRISP.atlas[0])}, ${f3(WB_BATTEN_CRISP.atlas[1])}, uAtlasMix));
+      float cut = 1.0 - smoothstep(0.03, 0.03 + w, e);
+      float ribLip = (1.0 - smoothstep(0.02, 0.02 + w, abs(fract(q + 0.5) - 0.5 + 0.075))) * (1.0 - cut);
+      cloth = mix(cloth, cloth * uWbBattenInk, mix(0.62 * seam, ${f3(WB_BATTEN_CRISP.ink)} * cut, wbNear));
+      cloth += cloth * ${f3(WB_BATTEN_CRISP.lip)} * ribLip * wbNear * (1.0 - 0.6 * uNight);
+      // a warm timber accent along the foot of the sail (the boom), close in only
+      float foot = (1.0 - smoothstep(0.0, max(0.03, 2.0 * suw.y), 1.0 - su.y)) * step(1e-5, suw.x + suw.y);
+      cloth = mix(cloth, cloth * wbHue(${glslColor(WB_BATTEN_CRISP.timber)}, 0.8), ${f3(WB_BATTEN_CRISP.timberMix)} * foot * wbNear);
       // crisp double concentric mon-crest ring around the roundel: sumi ink, pale kinari on dark cloth
       if (hbFleetSlot() >= 0.0) {
         float hw = max(0.009, 0.6 * ew);

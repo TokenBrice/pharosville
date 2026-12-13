@@ -504,3 +504,30 @@ describe("Ocean render order and wave sampling", () => {
     system.dispose(ctx);
   }, 30_000);
 });
+
+describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
+  it("starts off and follows unknown → current → banked/stale → recovery every frame", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    type Readings = { psi: { lit: boolean; score: number | null; reach: number; stale?: boolean } } | undefined;
+    const services = new Map<string, unknown>([
+      ["layout", { version: 3, bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] } }],
+    ]);
+    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: services as Services } as unknown as EngineContext;
+    const system = new OceanSystem(); await system.init(ctx);
+    const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
+    const psiOn = () => material.uniforms.uPsiOn!.value as number;
+    const step = (r: Readings) => {
+      if (r) services.set("readings", r); else services.delete("readings");
+      (system as unknown as { updateWoodblock(c: EngineContext): void }).updateWoodblock(ctx);
+      return psiOn();
+    };
+    expect(psiOn()).toBe(0);                                                                       // default: no fictitious reach
+    expect(step(undefined)).toBe(0);                                                               // unknown: no readings yet
+    expect(step({ psi: { lit: false, score: null, reach: 0 } })).toBe(0);                          // unknown reading
+    expect(step({ psi: { lit: true, score: 91, reach: 320 } })).toBe(1);                           // current
+    expect(step({ psi: { lit: false, score: null, reach: 0 } })).toBe(0);                          // stale → banked lantern
+    expect(step({ psi: { lit: true, score: 91, reach: 320, stale: true } })).toBe(0);              // flagged stale
+    expect(step({ psi: { lit: true, score: 88, reach: 300 } })).toBe(1);                           // recovery
+    system.dispose(ctx);
+  });
+});

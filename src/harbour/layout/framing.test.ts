@@ -195,7 +195,9 @@ describe("E02: the card's painted ridges are the only far land", () => {
       }
       // the ridges sit on screen, in the frame's upper part
       const horizon = new THREE.Vector3(camera.position.x + (fwd.x / fl) * R, 0, camera.position.z + (fwd.z / fl) * R).project(camera);
-      expect(card.visible).toBe(true);
+      // the band is in frame; on v3 the dome paints it and the legacy card itself never shows
+      expect(frame.geometry.bandInFrame).toBe(true);
+      expect(card.visible).toBe(false);
       expect(horizon.y).toBeGreaterThan(0.5);
       expect(horizon.y).toBeLessThan(1);
     }

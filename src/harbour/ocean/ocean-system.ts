@@ -31,6 +31,7 @@ import { woodblockGlobals } from "../world/shaders/woodblock";
 import { WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
 import type { SkyShared } from "../sky/sky-system";
+import type { SHOALS_PIGMENTS } from "./shaders/surface";
 
 export type SeaState = 0 | 1 | 2 | 3;
 
@@ -55,6 +56,80 @@ export interface OceanService {
 }
 
 export { MAX_NIGHT_GLINTS };
+
+/**
+ * Mirrored Heptastadion (v3 woodblock sea): the uniforms of the arch-reflection proxy, read from the layout's spanned
+ * bridge. uWbArch = (a.x, a.z, unit axis x, z); uWbArchSpan = (span start, span end, bridge length, on);
+ * uWbArchProf = (crown s, soffit crown y, soffit curvature, parapet crown y); uWbArchLamp = (first lamp s, lamp
+ * pitch, lamp count, parapet curvature); rail = the lamps' lateral offset from the axis (m). The soffit is the span's
+ * own conservative underside profile; the parapet follows the arch lamps (layout lights within 12 m of the axis over
+ * the span), each lamp riding 1.2 m above it. The lamps keep their real rail offsets: each rail's lamps mirror in their
+ * own vertical plane (stations shared along s), never collapsed onto the axis. No spanned bridge: all zero (off).
+ */
+export function archMirrorParams(layout: Pick<HarbourLayout, "bridges" | "lights">): { arch: THREE.Vector4; span: THREE.Vector4; prof: THREE.Vector4; lamp: THREE.Vector4; rail: number } {
+  const arch = new THREE.Vector4(0, 0, 1, 0), span = new THREE.Vector4(0, 0, 0, 0), prof = new THREE.Vector4(0, 0, 0, 0), lamp = new THREE.Vector4(0, 1, 0, 0);
+  const bridge = layout.bridges?.find((b) => b.spans.length > 0 && b.spans[0]!.underside.length >= 2);
+  if (!bridge) return { arch, span, prof, lamp, rail: 0 };
+  const sp = bridge.spans[0]!;
+  const L = Math.hypot(bridge.b[0] - bridge.a[0], bridge.b[1] - bridge.a[1]);
+  if (!(L > 1)) return { arch, span, prof, lamp, rail: 0 };
+  const ux = (bridge.b[0] - bridge.a[0]) / L, uz = (bridge.b[1] - bridge.a[1]) / L;
+  // the soffit: a parabola through the underside's crown and the lower of its two springings
+  let crown = sp.underside[0]!;
+  for (const p of sp.underside) if (p[1] > crown[1]) crown = p;
+  const first = sp.underside[0]!, last = sp.underside[sp.underside.length - 1]!;
+  const spring = first[1] < last[1] ? first : last;
+  const half = Math.max(1, Math.abs(spring[0] - crown[0]));
+  const underK = Math.max(0, (crown[1] - spring[1]) / (half * half));
+  // the parapet: the arch lamps over the span (stations along s; each rail keeps its own lateral offset)
+  const ss: number[] = [], ys: number[] = [], lats: number[] = [];
+  for (const l of layout.lights ?? []) {
+    if (l.kind !== "lamp") continue;
+    const px = l.position[0] - bridge.a[0], pz = l.position[2] - bridge.a[1];
+    const s = px * ux + pz * uz, lat = -px * uz + pz * ux;
+    if (Math.abs(lat) > 12 || s < sp.startM - 2 || s > sp.endM + 2) continue;
+    ss.push(s); ys.push(l.position[1]); lats.push(Math.abs(lat));
+  }
+  lats.sort((a, b) => a - b);
+  const rail = lats.length ? lats[lats.length >> 1]! : 0;
+  const lampS = [...new Set(ss.map((s) => Math.round(s * 10) / 10))].sort((a, b) => a - b);
+  let topCrown = crown[1] + 3, topK = underK * 0.4;
+  if (lampS.length >= 2) {
+    const yMax = Math.max(...ys), yMin = Math.min(...ys);
+    const reach = Math.max(...lampS.map((s) => Math.abs(s - crown[0])), 1);
+    topCrown = Math.max(yMax - 1.2, crown[1] + 0.8);
+    topK = Math.max(0, (yMax - yMin) / (reach * reach));
+    lamp.set(lampS[0]!, (lampS[lampS.length - 1]! - lampS[0]!) / (lampS.length - 1), lampS.length, topK);
+  } else {
+    lamp.set(0, 1, 0, topK);
+  }
+  arch.set(bridge.a[0], bridge.a[1], ux, uz);
+  span.set(sp.startM, sp.endM, L, 1);
+  prof.set(crown[0], crown[1], underK, topCrown);
+  return { arch, span, prof, lamp, rail };
+}
+
+/**
+ * The engraved PSI arc prints only for a live reading: the Pharos lit (a current stability reading, so never while
+ * unknown, stale or banked), with a finite score and a real reach. Anything else: 0 (the arc is not drawn).
+ */
+export function psiArcOn(psi: { lit: boolean; score: number | null; reach: number; stale?: boolean } | null | undefined): 0 | 1 {
+  return psi && psi.lit && psi.stale !== true && psi.score != null && Number.isFinite(psi.score) && psi.reach > 0 ? 1 : 0;
+}
+
+/**
+ * fairways.png is baked with image row 0 at +Z (sdf-gen.ts), like the sea SDF; the runtime's v runs from minZ, so the
+ * map is uploaded flipped (the SDF decoder flips its rows the same way).
+ */
+export const FAIRWAYS_FLIP_Y = true;
+
+/** The fairways.png texel (column, image row) the woodblock sea samples at world (x, z), for a size² map over bounds. */
+export function fairwayTexel(x: number, z: number, bounds: Bounds4, size: number): [number, number] {
+  const u = (x - bounds[0]) / (bounds[2] - bounds[0]), v = (z - bounds[1]) / (bounds[3] - bounds[1]);
+  const row = FAIRWAYS_FLIP_Y ? 1 - v : v;
+  const clampI = (t: number) => Math.max(0, Math.min(size - 1, Math.floor(t * size)));
+  return [clampI(u), clampI(row)];
+}
 
 const GRID_N = 192;
 const FAR_EXTENT = 7000;
@@ -167,6 +242,7 @@ export class OceanSystem implements WorldSystem {
     this.woodblock = layout.version === 3;
     const [
       { OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK, OCEAN_VERT },
+      { SHOALS_PIGMENTS: shoalsPigments },
       { WakeCollars },
       projMod,
       ribMod,
@@ -175,6 +251,7 @@ export class OceanSystem implements WorldSystem {
     ] = await abortable(
       Promise.all([
         import("./ocean-material"),
+        import("./shaders/surface"),
         import("./wake-collars"),
         needUpper ? import("./projected-grid") : Promise.resolve(null),
         needUpper ? import("./wake-ribbons") : Promise.resolve(null),
@@ -310,10 +387,10 @@ export class OceanSystem implements WorldSystem {
     this.material.uniforms.uWakeLive.value = this.wake.live;
     if (this.woodblock) {
       this.material.userData.wbMrt = true;
-      Object.assign(this.material.uniforms, this.woodblockUniforms(layout, sky));
+      Object.assign(this.material.uniforms, this.woodblockUniforms(layout, shoalsPigments, sky));
       if (layout.sea?.fairways) this.loadFairways(ctx, layout.sea.fairways);
       if (sailMod) {
-        this.sailReflections = new sailMod.SailReflectionSystem();
+        this.sailReflections = new sailMod.SailReflectionSystem(sailMod.MAX_SAIL_REFLECTIONS, this.seaTime);
         this.readSails = sailMod.readSceneFleetSails;
         ctx.scene.add(this.sailReflections.mesh);
       }
@@ -530,43 +607,51 @@ export class OceanSystem implements WorldSystem {
 
   /**
    * v3 woodblock sea uniforms: altitude, exposure, aizuri-e, fairways, PSI arc, contour/ink pigments, Shoals shelf,
-   * the dusk gold bars and the painted horizon's depression (the sea's storm mist and gold path run to the card).
+   * the dusk gold ribbons, the painted horizon's depression (the sea's storm mist and gold path run to the card) and
+   * the mirrored Heptastadion's proxy.
    */
-  private woodblockUniforms(layout: HarbourLayout, sky?: SkyShared): Record<string, THREE.IUniform> {
-    const shoals = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
+  private woodblockUniforms(layout: HarbourLayout, shoals: typeof SHOALS_PIGMENTS, sky?: SkyShared): Record<string, THREE.IUniform> {
+    const polygon = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
     let cx = -235, cz = -180, r = 44;
-    if (shoals && shoals.length >= 3) {
-      cx = shoals.reduce((a, p) => a + p[0], 0) / shoals.length;
-      cz = shoals.reduce((a, p) => a + p[1], 0) / shoals.length;
-      r = Math.max(...shoals.map((p) => Math.hypot(p[0] - cx, p[1] - cz)));
+    if (polygon && polygon.length >= 3) {
+      cx = polygon.reduce((a, p) => a + p[0], 0) / polygon.length;
+      cz = polygon.reduce((a, p) => a + p[1], 0) / polygon.length;
+      r = Math.max(...polygon.map((p) => Math.hypot(p[0] - cx, p[1] - cz)));
     }
+    const arch = archMirrorParams(layout);
     return {
       uAtlasMix: woodblockGlobals.uAtlasMix,
       uWbExposure: woodblockGlobals.uWbExposure,
       uAizuriSat: woodblockGlobals.uAizuriSat,
       uFairwaysOn: { value: 0 },
       uFairways: { value: (this.fairwaysTex = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true })) },
-      uPsiOn: { value: 1 },
+      uPsiOn: { value: 0 },
       uPsiSector: { value: new THREE.Vector2(0, Math.PI * 2) },
-      uWbShoals: { value: new THREE.Vector4(cx, cz, r, shoals ? 0 : 1) },
+      uWbShoals: { value: new THREE.Vector4(cx, cz, r, polygon ? 0 : 1) },
       uWbContourCream: { value: new THREE.Color(WOODBLOCK_MOODS.noon.contourCream) },
       uWbContourJade: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },
       uWbInk: { value: new THREE.Color(WOODBLOCK_TOKENS.inkKeyline) },
-      uWbShelfA: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefTurquoise) },
-      uWbShelfB: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefIvory) },
+      // the Shoals: pale sea-glass reef (A) and the warm sunlit ivory crescent sandbar (B)
+      uWbShelfA: { value: new THREE.Color(shoals.seaGlass) },
+      uWbShelfB: { value: new THREE.Color(shoals.sandbar) },
       uWbGoldDeep: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDuskGold) },
       uWbGoldPale: { value: new THREE.Color(WOODBLOCK_TOKENS.paperRim) },
       uHorizonDepr: sky?.uHorizonDepr ?? { value: 0.05 },
+      uWbArch: { value: arch.arch },
+      uWbArchSpan: { value: arch.span },
+      uWbArchProf: { value: arch.prof },
+      uWbArchLamp: { value: arch.lamp },
+      uWbArchRail: { value: arch.rail },
     };
   }
 
-  /** Static undirected fairway map (RG: distance to the axis, strength): optional, the sea is whole without it. */
+  /** Static undirected fairway map (R: distance to the axis, B: strength): optional, the sea is whole without it. */
   private loadFairways(ctx: EngineContext, url: string): void {
     if (!ctx.assets?.texture) return;
     void ctx.assets.texture(url, false).then((tex) => {
       if (this.disposed) return;
       tex.colorSpace = THREE.NoColorSpace;
-      tex.flipY = false;
+      tex.flipY = FAIRWAYS_FLIP_Y;
       tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       tex.needsUpdate = true;
       this.fairwaysTex?.dispose();
@@ -859,8 +944,12 @@ export class OceanSystem implements WorldSystem {
   private updateWoodblock(ctx: EngineContext): void {
     const u = this.material.uniforms, night = ctx.uniforms.uNight.value;
     (u.uWbContourCream.value as THREE.Color).set(WOODBLOCK_MOODS.noon.contourCream).lerp(this.nightCream.set(WOODBLOCK_MOODS.night.contourCream), night);
+    // the engraved PSI arc follows the live reading every frame (unknown, stale, banked: off; recovered: back on)
+    u.uPsiOn.value = psiArcOn(ctx.services.get("readings")?.psi);
     if (this.sailReflections && this.readSails && ctx.camera) {
-      this.sailReflections.update(this.readSails(ctx.scene, this.sails), ctx.camera.position, night);
+      // the mirrored cloth warms on the same solar dusk as the stone and the sea's gold ribbons
+      const dusk = this.sailReflections.solarDusk({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+      this.sailReflections.update(this.readSails(ctx.scene, this.sails), ctx.camera.position, night, dusk);
     }
   }
 

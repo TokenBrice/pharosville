@@ -1,12 +1,9 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
-import { HORIZON_FADE_DEG } from "./woodblock-sky";
 
 const BAND_FRAC = 0.232;               // pretend horizon sits this fraction of the frame below the top
 const D2R = Math.PI / 180;
-/** At and above this pitch the archipelago is the Floating Atlas: no horizon, so no sky card (strip, hills, sun) at all. */
-export const ATLAS_NO_BACKDROP_PITCH = HORIZON_FADE_DEG[1] * D2R;
 
 interface BackdropUniforms {
   uCam: THREE.IUniform<THREE.Vector3>;
@@ -21,7 +18,8 @@ export class SkyCameraFrame {
     valid: false, matrix: new THREE.Matrix4(), projection: new THREE.Matrix4(), position: new THREE.Vector3(), target: new THREE.Vector3(),
     resolution: new THREE.Vector2(), fov: 0, aspect: 0,
   };
-  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, rightX: 1, rightZ: 0, lateralDeg: 0 };
+  /** bandInFrame: the pretend horizon band's top edge shows in the frame (the legacy card would be visible on v1/v2). */
+  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, rightX: 1, rightZ: 0, lateralDeg: 0, bandInFrame: false };
   private readonly tmp = new THREE.Vector3();
 
   syncLayout(layout: HarbourLayout | undefined): void {
@@ -75,8 +73,10 @@ export class SkyCameraFrame {
     bd.uFwdAzV.value = fwdAz; bd.uR.value = R; bd.uSpan.value = span;
     bd.uYBot.value = -4; bd.uYTop.value = Math.max(yTop, 20);
     bd.uPxDeg.value = camera.fov / Math.max(1, W.uResolution.value.y);
-    // the Floating Atlas looks straight down on the chart: the legacy card must never peek in above its top edge
-    mesh.visible = yTop > 0 && !(this.layout?.version === 3 && pitch >= ATLAS_NO_BACKDROP_PITCH);
+    // v3 woodblock archipelago: the seamless world-azimuth dome is the ONLY sky. The legacy flat card (its Hinomaru
+    // sun, symmetric cone and rectangular top seam) must never come back on, at any pitch; the horizon geometry above
+    // stays live for horizonDistance() and the sea.
+    mesh.visible = yTop > 0 && this.layout?.version !== 3;
     const rightX = Math.cos(fwdAz), rightZ = Math.sin(fwdAz);
     const lateral = rig.target.x * rightX + rig.target.z * rightZ;
     parallax.value.set((lateral / 9000) * (180 / Math.PI), (lateral / 5200) * (180 / Math.PI), (lateral / 3000) * (180 / Math.PI), (lateral / 7000) * (180 / Math.PI));
@@ -84,6 +84,7 @@ export class SkyCameraFrame {
     geometry.fwdAz = fwdAz; geometry.vfov = vfov; geometry.halfH = halfH; geometry.pitch = pitch;
     geometry.R = R; geometry.depr = depr; geometry.rightX = rightX; geometry.rightZ = rightZ;
     geometry.lateralDeg = (lateral / 1) * (180 / Math.PI);
+    geometry.bandInFrame = yTop > 0;
     return true;
   }
 }

@@ -5,8 +5,9 @@ import { GUST_GLSL } from "../../weather/gust";
 import { SWASH_GLSL } from "../../world/runup";
 import { SUN_SHADOW_GLSL } from "../../world/sun-shadow";
 import { SEA_HELIO_GLSL } from "../sea-helio";
-import { wavesGLSL } from "../waves";
+import { SWELL_DIR, swellPhase, wavesGLSL } from "../waves";
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL } from "../../world/shaders/woodblock";
+import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 
 /** Suhama ring distances from the coast (m, within the SDF's ±64 m coast range): three razor-fine woodcut contours. */
 export const SUHAMA_RINGS_M = [4, 13, 26] as const;
@@ -17,10 +18,60 @@ export const SUHAMA_PIER_HUSH = 0.8;
 /** Thin-land probe (m): land a step this far across from its nearest shore is a finger pier, not an island. */
 export const SUHAMA_THIN_LAND_M = 7;
 /**
- * Woodblock night Shoals: the shelf value at full night (Law 4: ~35 % under Phase 3's 0.3 — a luminous moonlit
- * silver-celadon, never a backlit pool), still >= 3:1 against the dark distressed hulls moored on it.
+ * Atlas calligraphic sea-stream contours: past the three razor suhama rings, three more nested wave-stream lines (m
+ * from the coast, inside the SDF's 64 m range) — six continuous contours in all, jade and parchment-cream in turn —
+ * whose brush pressure swells and thins along static world-anchored strokes. They merge along the channels between
+ * islands and part at every harbour mouth (the static fairway map). Law 2: no clock, no direction, ever.
  */
-export const SHOALS_NIGHT_VALUE = 0.2;
+export const SEA_STREAM_CONTOURS_M = [37, 47, 56] as const;
+export const SEA_STREAM_WEIGHTS = [0.5, 0.4, 0.3] as const;
+/** Harbour-mouth opening: the stream contours part within this distance (m) of a fairway axis. */
+export const SEA_STREAM_MOUTH_M = 20;
+
+/**
+ * The woodblock sea's four mineral pigment bands (sRGB), offshore to shore, driven by bathymetry and the coast SDF:
+ * deep Prussian ultramarine, rich Hiroshige teal, luminous coastal jade, warm sunlit turquoise shallows. Night grades
+ * them into velvet indigo-teal (offshore … coast) and a DEWS / storm sea into aizuri slate.
+ */
+export const WB_SEA_BANDS = { deep: "#093654", teal: "#126378", jade: "#25969c", shallows: "#5cbfae" } as const;
+export const WB_SEA_NIGHT = { deep: "#06182c", coast: "#0b2e3b" } as const;
+export const WB_SEA_STORM = "#2a4452";
+/** Band edges on the shore weight (0 offshore … 1 at the waterline): teal, jade, shallows. */
+export const WB_SEA_BAND_EDGES = [0.28, 0.58, 0.84] as const;
+/**
+ * The shore weight's shelf: bathymetry, coast-distance and shallow-stone shares (they sum to 1, so the weight never
+ * saturates into a neon halo) and the reach (m) over which each fades — a coastal gradation, not an over-wide glow.
+ */
+export const WB_SHORE_WEIGHTS = { depth: 0.45, coast: 0.35, shallow: 0.2 } as const;
+export const WB_SHORE_REACH_M = { depth: 22, coast: 34 } as const;
+/**
+ * Heptastadion bridge piers (bridge frame, m): each pier standing just outside a springing is a cutwater hexagon,
+ * covered by a capsule centred this far outside the span, its axis across the bridge (±halfSpan) and this radius.
+ * The piers are land in the coast SDF (contact foam and the PSI mask keep that); the shallow-water pigment ignores
+ * them, so no turquoise bullseye rings the Passage.
+ */
+export const ARCH_PIER = { offset: 5, halfSpan: 8.5, radius: 5 } as const;
+/**
+ * Calligraphic swell strokes: two world-anchored octaves of tapered carved wave planes laid across the main swell
+ * (spacing in m along it), each a dark leading trough cut under a paper-lit lip with quiet breathing intervals. A
+ * stroke retires once its period nears STROKE_RETIRE_PX screen pixels, long before it could alias.
+ */
+export const WB_SWELL_STROKES_M = [11, 29] as const;
+export const WB_STROKE_RETIRE_PX = 6;
+
+/**
+ * Woodblock night Shoals: the shelf value at full night (Law 4: under Phase 3's 0.3 — a luminous moonlit silver-
+ * celadon, never a backlit pool). By moonlight each tier's value is first pulled SHOALS_NIGHT_PLATE of the way toward
+ * the ivory sandbar's (one moonlit plate), so the dark distressed hulls moored on it keep >= 3:1 (Law 5).
+ */
+export const SHOALS_NIGHT_VALUE = 0.22;
+export const SHOALS_NIGHT_PLATE = 0.75;
+/**
+ * Shelf coverage over the sea, by day and by night: whatever the weather (a storm dims the shelf's value, never its
+ * coverage), so dark distressed hulls keep >= 3.2:1 on the reef even in a full night storm (Law 5).
+ */
+export const SHOALS_DAY_COVER = 0.9;
+export const SHOALS_NIGHT_COVER = 0.94;
 /** The moonlit silver-celadon the night shelf settles into (at its own value). */
 export const SHOALS_MOON_SILVER = "#b9d3c9";
 /**
@@ -31,45 +82,128 @@ export const SHOALS_STORM_VALUE = 0.62;
 export const SHOALS_STORM_AQUA = "#6f9497";
 const glslVec3 = (hex: string) => `vec3(${linearOf(hex).map((v) => v.toFixed(4)).join(", ")})`;
 /**
- * Woodblock Shoals reef: the outer edge of each mineral tier as a share of the Shoals radius (pale ivory-sand core,
- * luminous turquoise reef, jade shoal lip), each hand-cut along its own scalloped suhama sandbar (`SHOALS_SCALLOP`:
- * amplitude, then bearing harmonics). The reef tier holds every anchored hull (outer slot ring + half a hull length).
+ * Woodblock Shoals pigments (sRGB): a warm sunlit ivory sandbar, the pale sea-glass reef every anchored hull sits on,
+ * the jade shoal lip and the stepped mineral jade drop-off seaward of it.
  */
-export const SHOALS_TIERS = { core: 0.56, reef: 1.14, lip: 1.29 } as const;
-export const SHOALS_SCALLOP = { core: [0.08, 2, 3], reef: [0.045, 7, 11], lip: [0.035, 9, 14] } as const;
+export const SHOALS_PIGMENTS = { sandbar: "#e6e3cc", seaGlass: "#7fc9be", lip: "#3da8a6", dropOff: "#287f82" } as const;
+/**
+ * Woodblock Shoals reef: the outer edge of the reef and lip tiers as a share of the Shoals radius, each hand-cut
+ * along its own scalloped suhama edge (`SHOALS_SCALLOP`: amplitude, then bearing harmonics), swelling into a broad
+ * north-west bulge and an elongated north-west shoal spit (`SHOALS_SPIT`, a von Mises lobe on the world bearing
+ * atan2(dz, dx): +x east, +z south) along the reef stacks' arc. The reef tier holds every anchored hull (outer slot
+ * ring + half a hull length).
+ */
+export const SHOALS_TIERS = { reef: 1.15, lip: 1.29 } as const;
+export const SHOALS_SCALLOP = { core: [0.05, 3, 5], reef: [0.045, 7, 11], lip: [0.035, 9, 14] } as const;
+export const SHOALS_SPIT = { bearing: -2.36, sharp: 10, reef: 0.24, lip: 0.42 } as const;
+export const SHOALS_BULGE = { reef: 0.06, lip: 0.1 } as const;
+/**
+ * The ivory crescent sandbar (share of the Shoals radius): an outer disc [x, z, r] less a hollow disc offset south-
+ * east, so the bar arcs round the north-west like the reef stacks and its horns open toward the anchorage (the
+ * hollow is a sea-glass lagoon). Its rim takes the core scallop.
+ */
+export const SHOALS_CRESCENT = { outer: [-0.06, -0.06, 0.64], hollow: [0.17, 0.15, 0.5] } as const;
 /** The jade shoal lip (#3da8a6) in linear RGB. */
 export const SHOALS_LIP_LINEAR = [0.0467, 0.3916, 0.3813] as const;
+/** The stepped drop-off band seaward of the lip (share of the Shoals radius). */
+export const SHOALS_DROP_OFF = 0.09;
 /** Foam-crest curls round the reef lip: count round the rim, and the second, fainter rank's offset (share of radius). */
 export const SHOALS_CURLS = 28;
 export const SHOALS_CURL_RANK = 0.075;
 
-/** Fairway map encoding: R = distance to the fairway axis over FAIRWAY_RANGE_M, G = strength. Rake line spacing (m). */
-export const FAIRWAY_RANGE_M = 64;
+/**
+ * Fairway map encoding (scripts/harbour/archipelago/sdf-gen.ts `fairways`): R = distance to the fairway axis over
+ * FAIRWAY_RANGE_M, G = a 12 m repeating phase (never a strength), B = strength (1 - d / FAIRWAY_RANGE_M)². Image row 0
+ * is +Z (the ocean uploads it flipped, like the sea SDF). Rake line spacing (m), and the strength over which the
+ * outermost rakes fade in (soft, so no polygonal kink at a lane's joints prints).
+ */
+export const FAIRWAY_RANGE_M = 48;
 export const FAIRWAY_RAKE_M = 5;
-/** PSI light-sector arc: dash length along the arc (m) and the Atlas mix at which it starts to show. */
-export const PSI_ARC_DASH_M = 12;
+export const FAIRWAY_RAKE_FADE: readonly [number, number] = [0.35, 0.85];
+/**
+ * PSI light-sector arc, engraved like a portolan chart: compass degree ticks every PSI_ARC_TICK_DEG (long every
+ * PSI_ARC_MAJOR_DEG), the Atlas mix at which it starts to show, and the coast distances (m) over which it fades in
+ * from the land, so it never crosses an island.
+ */
+export const PSI_ARC_TICK_DEG = 5;
+export const PSI_ARC_MAJOR_DEG = 30;
 export const PSI_ARC_ATLAS = 0.35;
+export const PSI_ARC_LAND_M: readonly [number, number] = [6, 26];
 
-/** v3 woodblock sea: pars (static fairways, suhama rings, PSI arc, broken oval strokes) + the ink attachment. */
+/**
+ * Mirrored Heptastadion: perpendicular reach (m) of the water that may carry the arch's reflection, and the indigo the
+ * mirrored stone darkens the sea by (a multiplier).
+ */
+export const ARCH_MIRROR_REACH_M = 260;
+export const ARCH_MIRROR_INDIGO = [0.34, 0.42, 0.6] as const;
+/**
+ * The arch lamps' water reflections: short crisp horizontal woodblock bars in warm amber (sRGB), each lamp mirrored in
+ * its own rail's vertical plane (never collapsed onto the axis). A bar stack spans ARCH_LAMP_SPAN_M of mirrored height
+ * (crisp core, soft limit) round the lamp, prints only within ARCH_LAMP_REACH_M of the bridge, shears at most
+ * ARCH_LAMP_SHEAR m on a crest, and holds a finished linear luminance of ARCH_LAMP_CAP — well inside Law 4 (<= 0.165,
+ * a quarter of the finished beacon) and under the ladder's decorative lantern.
+ */
+export const ARCH_LAMP_AMBER = "#ffc27a";
+export const ARCH_LAMP_CAP = 0.15;
+export const ARCH_LAMP_SPAN_M: readonly [number, number] = [4, 6];
+export const ARCH_LAMP_REACH_M = 48;
+export const ARCH_LAMP_SHEAR = 0.3;
+/** Arch-lamp reflections ignite with the lamps themselves: night share, then window glow (none by day or unlit dusk). */
+export const ARCH_LAMP_NIGHT: readonly [number, number] = [0.25, 0.7];
+export const ARCH_LAMP_GLOW: readonly [number, number] = [0.02, 0.6];
+/** The night ladder's decorative-lantern rung the arch-lamp water bars must sit under. */
+export const ARCH_LAMP_LADDER_MAX = NIGHT_LUMINANCE_LADDER.decorativeLanternMax;
+
+/**
+ * The press's ONE crest clock (world-anchored): the main 62 m swell the hulls ride (hbSwellPhase), warped by a slow
+ * cross train so the crests never comb. Water highlights, sail reflections and the mirrored arch all break on it, so
+ * every reflection dances in the same wave field. Needs hbSwellPhase (SWELL_PHASE_GLSL) in scope.
+ */
+export const WB_CREST_PHASE_GLSL = /* glsl */ `
+float wbCrestPhase(vec2 p, float t) { return hbSwellPhase(p, t) + 0.8 * sin(0.021 * p.x - 0.017 * p.y + 0.37 * t); }
+`;
+/** CPU twin of wbCrestPhase (sea time t). */
+export function crestPhase(x: number, z: number, t: number): number {
+  return swellPhase(x, z, t) + 0.8 * Math.sin(0.021 * x - 0.017 * z + 0.37 * t);
+}
+
+const f1 = (v: number) => v.toFixed(1);
+const f3 = (v: number) => v.toFixed(3);
+const DEG = Math.PI / 180;
+
+/** v3 woodblock sea: pars (static fairways, suhama rings, sea streams, PSI arc, brush-ribbons, arch mirror) + ink. */
 const WOODBLOCK_SEA_PARS = /* glsl */ `
 #ifndef HB_LITE
 layout(location = 1) out highp vec4 gInk;
 #endif
-uniform float uAtlasMix, uWbExposure, uFairwaysOn, uPsiOn, uHorizonDepr;
+uniform float uAtlasMix, uWbExposure, uFairwaysOn, uPsiOn, uHorizonDepr, uWbArchRail;
 uniform vec2 uPsiSector;
-uniform vec4 uWbShoals;
+uniform vec4 uWbShoals, uWbArch, uWbArchSpan, uWbArchProf, uWbArchLamp;
 uniform vec3 uWbContourCream, uWbContourJade, uWbInk, uWbShelfA, uWbShelfB, uWbGoldDeep, uWbGoldPale;
 uniform sampler2D uFairways;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
-// broken painterly horizontal ovals (sun/moon/lantern/beam strokes): one dab per cell, half the cells empty
-float wbOvals(vec2 q) {
-  vec2 cell = floor(q), f = fract(q) - 0.5;
-  float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
-  f.x += (h - 0.5) * 0.38;
-  float o = length(f * vec2(1.0, 3.2));
-  float aa = fwidth(o) + 1e-3;
-  return (1.0 - smoothstep(0.31 - aa, 0.31 + aa, o)) * step(0.38, h);
+${WB_CREST_PHASE_GLSL}
+// broad overlapping horizontal woodblock brush-ribbons (sun / moon / lantern / beam strokes): staggered rows of long
+// strokes tapered at both ends, a crisp Prussian-ink trough cut under every other one, quiet gaps between; each row
+// breathes sideways on the shared crest phase. aa = fwidth(q.y), taken by the caller in uniform control flow.
+// x: stroke, y: pigment (0 apricot gold, 1 bright parchment), z: ink trough
+vec3 wbRibbons(vec2 q, float crest, float aa) {
+  float row = floor(q.y);
+  float hr = fract(sin(row * 91.17 + 3.1) * 43758.5453);
+  q.x += hr * 7.3 + 0.16 * sin(crest + hr * 6.2832);
+  vec2 f = fract(q) - 0.5;
+  float h = fract(sin(dot(vec2(floor(q.x), row), vec2(12.9898, 78.233))) * 43758.5453);
+  float len = mix(0.3, 0.47, fract(h * 3.7));
+  float tx = clamp(abs(f.x) / len, 0.0, 1.0);
+  float thick = 0.24 * (1.0 - 0.75 * tx * tx);
+  float y = f.y + 0.07 * sin(6.2832 * f.x + h * 6.0);
+  float w = min(aa, 0.2) + 1e-3;
+  float along = (1.0 - smoothstep(len - 0.06, len, abs(f.x))) * step(0.2, h);
+  float body = (1.0 - smoothstep(thick - w, thick + w, abs(y))) * along;
+  float trough = (1.0 - smoothstep(0.035, 0.035 + w, abs(y - thick - 0.08))) * along * step(0.5, fract(h * 7.0));
+  float far = smoothstep(0.25, 0.55, aa);
+  return vec3(mix(body, 0.28, far), step(0.5, fract(h * 13.0)), trough * (1.0 - body) * (1.0 - far));
 }
 // suhama: three razor-fine feathered woodcut contour rings from the coast SDF (sub-pixel cream line, a soft jade
 // bokashi fading seaward), outer rings fainter; thin timber finger piers (pier = structure proximity) only whisper
@@ -81,34 +215,143 @@ ${SUHAMA_RINGS_M.map((r, i) => `  d = coast - ${r.toFixed(1)};
   jade = max(jade, smoothstep(-0.5 * px, 0.8 * px, d) * (1.0 - smoothstep(0.8 * px, 5.0 * px, d)) * w * 0.55);`).join("\n")}
   return vec2(cream, jade);
 }
-// the Shoals reef: a tier's scalloped suhama edge (share of the Shoals radius) at bearing a, broken by slow world grain
-float wbReefEdge(float r0, vec3 k, float a, float grain) {
-  return r0 + k.x * (0.62 * sin(k.y * a + 0.7 * k.z) + 0.38 * sin(k.z * a + 1.9)) - k.x * 0.9 * abs(sin(0.5 * k.z * a + 0.4)) + grain;
+// Atlas calligraphic sea-stream contours past the suhama rings, jade and parchment-cream in turn: continuous nested
+// lines whose brush pressure swells and thins along static world-anchored strokes, parting at the harbour mouths
+// (mouth) and hushed round the finger piers. Static and undirected (Law 2): no clock. x: cream, y: jade
+vec2 wbSeaStreams(float coast, float pier, float mouth, vec2 xz) {
+  float px = max(fwidth(coast), 1e-3), cream = 0.0, jade = 0.0, d = 0.0, w = 0.0;
+  float open = (1.0 - mouth) * (1.0 - ${SUHAMA_PIER_HUSH.toFixed(2)} * pier);
+${SEA_STREAM_CONTOURS_M.map((r, i) => `  d = coast - ${r.toFixed(1)};
+  w = 0.5 + 0.5 * sin(${(0.019 + 0.004 * i).toFixed(3)} * xz.x - ${(0.013 - 0.003 * i).toFixed(3)} * xz.y + ${(1.7 * i).toFixed(2)});
+  ${i % 2 === 0 ? "jade = max(jade" : "cream = max(cream"}, (1.0 - smoothstep(mix(0.3, 0.9, w) * px, mix(0.9, 1.7, w) * px, abs(d))) * ${SEA_STREAM_WEIGHTS[i]!.toFixed(2)} * mix(0.55, 1.0, w) * open);`).join("\n")}
+  return vec2(cream, jade);
+}
+// the harbour mouths: near a fairway axis the sea-stream contours part, opening the way in (fw: R distance, B strength)
+float wbMouth(vec2 uv) {
+  if (uFairwaysOn < 0.5) return 0.0;
+  vec2 fw = texture2D(uFairways, clamp(uv, 0.0, 1.0)).rb;
+  return smoothstep(0.0, 0.08, fw.y) * (1.0 - smoothstep(${f3((SEA_STREAM_MOUTH_M * 0.7) / FAIRWAY_RANGE_M)}, ${f3(SEA_STREAM_MOUTH_M / FAIRWAY_RANGE_M)}, fw.x));
+}
+// the Shoals reef: a tier's scalloped suhama edge (share of the Shoals radius) at bearing a, swelling into the broad
+// north-west bulge (spit.x) and the elongated north-west shoal spit (spit.y), broken by slow world grain
+float wbReefEdge(float r0, vec3 k, vec2 spit, float a, float grain) {
+  float nw = cos(a - ${SHOALS_SPIT.bearing.toFixed(3)});
+  return r0 + k.x * (0.62 * sin(k.y * a + 0.7 * k.z) + 0.38 * sin(k.z * a + 1.9)) - k.x * 0.9 * abs(sin(0.5 * k.z * a + 0.4))
+    + spit.x * max(nw, 0.0) + spit.y * exp(${SHOALS_SPIT.sharp.toFixed(1)} * (nw - 1.0)) + grain;
+}
+// the ivory crescent sandbar: the outer disc less a hollow disc offset south-east, its rim hand-cut (< 0 on the bar)
+float wbSandbar(vec2 sh, float a, float grain) {
+  float cut = wbReefEdge(0.0, vec3(${SHOALS_SCALLOP.core.map(f3).join(", ")}), vec2(0.0), a, grain);
+  float outer = length(sh - vec2(${f3(SHOALS_CRESCENT.outer[0])}, ${f3(SHOALS_CRESCENT.outer[1])})) - ${f3(SHOALS_CRESCENT.outer[2])} - cut;
+  float hollow = ${f3(SHOALS_CRESCENT.hollow[2])} - length(sh - vec2(${f3(SHOALS_CRESCENT.hollow[0])}, ${f3(SHOALS_CRESCENT.hollow[1])})) + 0.5 * cut;
+  return max(outer, hollow);
 }
 // static undirected raked-sand fairway lines: no clock, no direction, only the distance to the fairway axis
 float wbFairway(vec2 uv) {
   if (uFairwaysOn < 0.5) return 0.0;
-  vec2 fw = texture2D(uFairways, clamp(uv, 0.0, 1.0)).rg;
-  float q = fw.r * ${FAIRWAY_RANGE_M.toFixed(1)} / ${FAIRWAY_RAKE_M.toFixed(1)};
+  vec2 fw = texture2D(uFairways, clamp(uv, 0.0, 1.0)).rb;
+  float q = fw.x * ${FAIRWAY_RANGE_M.toFixed(1)} / ${FAIRWAY_RAKE_M.toFixed(1)};
   float e = abs(fract(q + 0.5) - 0.5), w = fwidth(q) * 1.2 + 0.02;
-  return (1.0 - smoothstep(0.07, 0.07 + w, e)) * fw.g * (1.0 - smoothstep(0.6, 1.0, fw.r));
+  return (1.0 - smoothstep(0.07, 0.07 + w, e)) * smoothstep(${f3(FAIRWAY_RAKE_FADE[0])}, ${f3(FAIRWAY_RAKE_FADE[1])}, fw.y);
 }
-// Atlas PSI light-sector arc: a dashed ink circle at the beam's real reach around the Pharos lantern
-float wbPsiArc(vec2 xz) {
-  float live = step(-100.0, uBeamPos.y) * uPsiOn * smoothstep(${PSI_ARC_ATLAS.toFixed(2)}, ${(PSI_ARC_ATLAS + 0.15).toFixed(2)}, uAtlasMix);
-  if (live <= 0.001) return 0.0;
+// Atlas PSI light-sector arc, engraved like a portolan chart: a fine Prussian-ink hairline at the beam's real reach
+// round the Pharos lantern, a warm-gold twin just inside it (gold) and compass degree ticks outward (every
+// ${PSI_ARC_TICK_DEG}°, long every ${PSI_ARC_MAJOR_DEG}°), fading out wherever the circle nears or crosses land (coast SDF)
+float wbPsiArc(vec2 xz, float coast, out float gold) {
   vec2 rp = xz - uBeamPos.xz;
   float rr = length(rp), wpx = max(fwidth(rr), 1e-3);
-  float ring = 1.0 - smoothstep(1.1 * wpx, 2.3 * wpx, abs(rr - uBeamShape.x));
+  gold = 0.0;
+  float live = step(-100.0, uBeamPos.y) * uPsiOn * smoothstep(${PSI_ARC_ATLAS.toFixed(2)}, ${(PSI_ARC_ATLAS + 0.15).toFixed(2)}, uAtlasMix)
+    * smoothstep(${f1(PSI_ARC_LAND_M[0])}, ${f1(PSI_ARC_LAND_M[1])}, coast);
+  if (live <= 0.001) return 0.0;
   float ang = atan(rp.x, -rp.y);
   float sector = uPsiSector.y >= 6.28 ? 1.0 : step(abs(atan(sin(ang - uPsiSector.x), cos(ang - uPsiSector.x))), uPsiSector.y * 0.5);
-  float dash = step(0.42, fract(ang * uBeamShape.x / ${PSI_ARC_DASH_M.toFixed(1)}));
-  return ring * dash * sector * live;
+  float dr = rr - uBeamShape.x;
+  float ink = 1.0 - smoothstep(0.45 * wpx, 1.15 * wpx, abs(dr));
+  gold = (1.0 - smoothstep(0.4 * wpx, 1.0 * wpx, abs(dr + max(2.4, 3.5 * wpx)))) * sector * live;
+  float st = ${(PSI_ARC_TICK_DEG * DEG).toFixed(6)}, arc = st * rr;
+  float dt = abs(fract(ang / st + 0.5) - 0.5) * arc;
+  float major = 1.0 - step(0.5 * arc, abs(fract(ang / ${(PSI_ARC_MAJOR_DEG * DEG).toFixed(6)} + 0.5) - 0.5) * ${(PSI_ARC_MAJOR_DEG / PSI_ARC_TICK_DEG).toFixed(1)} * arc);
+  float len = max(mix(4.0, 10.0, major), 4.0 * wpx);
+  float tick = (1.0 - smoothstep(0.4 * wpx, 1.1 * wpx, dt)) * step(0.0, dr) * (1.0 - smoothstep(len - wpx, len, dr))
+    * smoothstep(4.0, 9.0, arc / wpx);
+  return max(ink, 0.8 * tick) * sector * live;
+}
+// one rail's arch-lamp reflection: the eye ray reflected at this water point meets that rail's own vertical plane at
+// (s along the bridge, h above the sea), t along the ray. Under the nearest lamp station a short stack of crisp
+// horizontal woodblock bars (wbRibbons on the shared crest phase) spans ${ARCH_LAMP_SPAN_M[0]}..${ARCH_LAMP_SPAN_M[1]} m of mirrored height round the lamp:
+// anchored where the lamp's own image lies on the water, never a long wavy column. aa = fwidth(h-row), from the caller.
+#ifdef HB_LITE
+${LAMP_WAVE_GLSL}
+#endif
+float wbArchLampBar(vec2 xz, vec2 r, float t, float h, float crest, float shear, float aa, vec2 n, float railOff) {
+  if (t <= 0.0) return 0.0;
+  float s = dot(xz + r * t - uWbArch.xy, uWbArch.zw) + shear;
+  float k = clamp(floor((s - uWbArchLamp.x) / uWbArchLamp.y + 0.5), 0.0, uWbArchLamp.z - 1.0);
+  float sk = uWbArchLamp.x + k * uWbArchLamp.y, dk = sk - uWbArchProf.x;
+  float lampY = uWbArchProf.w + 1.2 - uWbArchLamp.w * dk * dk;
+  float dh = h - lampY;
+  float colW = 0.7 + 0.004 * length(r);
+  float stack = 1.0 - smoothstep(${f1(ARCH_LAMP_SPAN_M[0] / 2)}, ${f1(ARCH_LAMP_SPAN_M[1] / 2)}, abs(dh));
+  float column = 1.0 - smoothstep(colW, 1.5 * colW, abs(s - sk));
+  if (stack * column <= 0.0) return 0.0;
+  vec2 lpXZ = uWbArch.xy + uWbArch.zw * sk + n * railOff;
+  vec3 lp = vec3(lpXZ.x, lampY, lpXZ.y);
+  float lit = smoothstep(${f3(ARCH_LAMP_GLOW[0])}, ${f3(ARCH_LAMP_GLOW[1])}, hbLampGlow(uWindowGlow, hbLampRank(lp, hbLampJitter(lp.xz))));
+  return stack * column * lit * wbRibbons(vec2((s - sk) / (3.0 * colW) + 0.37 * k, dh * 0.9), crest, aa).x;
+}
+// mirrored Heptastadion: the eye ray reflected at this water point meets the bridge's vertical plane at (s along the
+// bridge, h above the sea); the arch body (spandrels and parapet over the soffit; the causeways down to the quay)
+// darkens the sea there, broken horizontally by the shared crest phase. x: arch body, y: the lamps' bars (both rails)
+vec2 wbArchMirror(vec2 xz, float crest, float ripple) {
+  vec2 n = vec2(-uWbArch.w, uWbArch.z);
+  float dp = dot(xz - uWbArch.xy, n);
+  vec2 r = xz - uCameraPos.xz;
+  float rn = dot(r, n);
+  float rnS = abs(rn) > 1e-3 ? rn : 1e-3;
+  float camY = max(uCameraPos.y, 1.0);
+  // each rail's lamps mirror in their own plane, offset +-uWbArchRail from the axis (derivatives in uniform flow)
+  float tA = -(dp - uWbArchRail) / rnS, tB = -(dp + uWbArchRail) / rnS;
+  float hA = camY * tA, hB = camY * tB;
+  float aaA = fwidth(hA * 0.9), aaB = fwidth(hB * 0.9);
+  float tt = -dp / rnS;
+  if (uWbArchSpan.w < 0.5 || abs(dp) > ${f1(ARCH_MIRROR_REACH_M)}) return vec2(0.0);
+  // every crest lifts or drops the mirror's band and nudges it sideways (at most ${ARCH_LAMP_SHEAR} m): horizontal woodblock breaks
+  float band = sin(2.0 * crest + 0.9 * ripple);
+  float shear = ${ARCH_LAMP_SHEAR.toFixed(2)} * band;
+  float body = 0.0;
+  if (tt > 0.0) {
+    float h = camY * tt * (1.0 + 0.06 * band);
+    float s = dot(xz + r * tt - uWbArch.xy, uWbArch.zw) + shear;
+    float soft = 0.5 + 0.004 * length(r);
+    float ds = s - uWbArchProf.x;
+    float topSpan = uWbArchProf.w - uWbArchLamp.w * ds * ds;
+    float underSpan = min(uWbArchProf.y - uWbArchProf.z * ds * ds, topSpan - 2.5);
+    // the causeways either side of the open arch ramp from the quay up to the span's springing
+    float e0 = uWbArchProf.x - uWbArchSpan.x, e1 = uWbArchSpan.y - uWbArchProf.x;
+    float top = s < uWbArchSpan.x ? mix(2.4, uWbArchProf.w - uWbArchLamp.w * e0 * e0, clamp(s / max(uWbArchSpan.x, 1.0), 0.0, 1.0))
+      : s > uWbArchSpan.y ? mix(2.4, uWbArchProf.w - uWbArchLamp.w * e1 * e1, clamp((uWbArchSpan.z - s) / max(uWbArchSpan.z - uWbArchSpan.y, 1.0), 0.0, 1.0))
+      : topSpan;
+    float under = (s > uWbArchSpan.x && s < uWbArchSpan.y) ? underSpan : -1.0;
+    body = (1.0 - smoothstep(top - soft, top + soft, h)) * smoothstep(under - soft, under + soft, h)
+      * smoothstep(-soft, soft, s) * (1.0 - smoothstep(uWbArchSpan.z - soft, uWbArchSpan.z + soft, s));
+  }
+  // the lamps' bars: only close under the bridge (<= ${ARCH_LAMP_REACH_M} m), near rail crisp & far rail softly attenuated
+  float lamp = 0.0;
+  if (uWbArchLamp.z > 0.5 && abs(dp) <= ${f1(ARCH_LAMP_REACH_M)}) {
+    float reachK = 1.0 - smoothstep(18.0, ${f1(ARCH_LAMP_REACH_M)}, abs(dp));
+    float barA = wbArchLampBar(xz, r, tA, hA, crest, shear, aaA, n, uWbArchRail);
+    float barB = wbArchLampBar(xz, r, tB, hB, crest, shear, aaB, n, -uWbArchRail);
+    float wA = abs(dp - uWbArchRail) <= abs(dp + uWbArchRail) ? 1.0 : 0.42;
+    float wB = abs(dp + uWbArchRail) < abs(dp - uWbArchRail) ? 1.0 : 0.42;
+    lamp = max(barA * wA, barB * wB) * reachK;
+  }
+  return vec2(body, lamp);
 }`;
 
-/** GLSL arguments (edge, vec3(amplitude, harmonics)) of one Shoals reef tier's scalloped edge. */
+/** GLSL arguments (edge, vec3(amplitude, harmonics), vec2(bulge, spit)) of one Shoals reef tier's scalloped edge. */
 const reefEdge = (tier: keyof typeof SHOALS_TIERS) =>
-  `${SHOALS_TIERS[tier].toFixed(3)}, vec3(${SHOALS_SCALLOP[tier].map((v) => v.toFixed(3)).join(", ")})`;
+  `${SHOALS_TIERS[tier].toFixed(3)}, vec3(${SHOALS_SCALLOP[tier].map(f3).join(", ")}), vec2(${f3(SHOALS_BULGE[tier])}, ${f3(SHOALS_SPIT[tier])})`;
 
 /** The painted sea. `woodblock` (v3 only) adds the woodblock sea; the legacy source is unchanged byte for byte. */
 export function oceanSurface(woodblock = false): string {
@@ -202,20 +445,28 @@ void main() {
   float distanceTint = smoothstep(0.6, 1.0, farK);
   float shallow = 1.0 - smoothstep(0.7, 22.0, stone + 1.4 * (coarse.b - 0.5));
   float clarity = 1.0 - smoothstep(2.0, 21.0, depth);${wb ? `
-  // timber finger piers stand on stilts over deep water: no shallow jade glove wrapped round every finger. At Atlas
-  // pitch the probe steps from this sea texel across its nearest land: a finger pier is crossed (sea again within a
-  // few metres), an island is not — so the suhama rings only whisper round the piers, and round whole pier combs
-  float thinK = 0.0;
-  if (uAtlasMix > 0.01) {
-    vec2 su = 1.0 / (uSdfBounds.zw - uSdfBounds.xy);
-    float c0 = (sdf.r - 0.5) * 128.0;
-    vec2 gr = vec2(texture2D(uSdf, clamp(uv + vec2(3.0, 0.0) * su, 0.0, 1.0)).r,
-                   texture2D(uSdf, clamp(uv + vec2(0.0, 3.0) * su, 0.0, 1.0)).r) * 128.0 - 64.0 - c0;
-    vec2 seaward = gr / max(length(gr), 1e-3);
-    float across = (texture2D(uSdf, clamp(uv - seaward * (max(c0, 0.0) + ${SUHAMA_THIN_LAND_M.toFixed(1)}) * su, 0.0, 1.0)).r - 0.5) * 128.0;
-    thinK = smoothstep(-3.0, 0.5, across) * step(0.0, c0) * local * smoothstep(0.01, 0.3, uAtlasMix);
-  }
+  // timber finger piers stand on stilts over deep water: no shallow jade glove wrapped round every finger. At every
+  // pitch the probe steps from this sea texel across its nearest land: a finger pier or jetty is crossed (sea again
+  // within a few metres), an island is not — so the shelf and the suhama rings only whisper round the piers
+  vec2 su = 1.0 / (uSdfBounds.zw - uSdfBounds.xy);
+  float c0 = (sdf.r - 0.5) * 128.0;
+  vec2 gr = vec2(texture2D(uSdf, clamp(uv + vec2(3.0, 0.0) * su, 0.0, 1.0)).r,
+                 texture2D(uSdf, clamp(uv + vec2(0.0, 3.0) * su, 0.0, 1.0)).r) * 128.0 - 64.0 - c0;
+  vec2 seaward = gr / max(length(gr), 1e-3);
+  float across = (texture2D(uSdf, clamp(uv - seaward * (max(c0, 0.0) + ${SUHAMA_THIN_LAND_M.toFixed(1)}) * su, 0.0, 1.0)).r - 0.5) * 128.0;
+  float thinK = smoothstep(-3.0, 0.5, across) * step(0.0, c0) * local;
   float pierK = max(1.0 - smoothstep(1.5, 10.0, sdf.b * 16.0), thinK);
+  // the Heptastadion's stone piers stand in the Passage: land for the contact foam and the PSI arc (coast), but the
+  // shallow-water pigment ignores them wherever a pier is the nearest land (no turquoise bullseye round each pier)
+  float archPierX = 0.0;
+  if (uWbArchSpan.w > 0.5) {
+    vec2 bq = xz - uWbArch.xy;
+    vec2 bl = vec2(dot(bq, uWbArch.zw), dot(bq, vec2(-uWbArch.w, uWbArch.z)));
+    float pl = max(abs(bl.y) - ${f1(ARCH_PIER.halfSpan)}, 0.0);
+    float dPier = min(length(vec2(bl.x - uWbArchSpan.x + ${f1(ARCH_PIER.offset)}, pl)), length(vec2(bl.x - uWbArchSpan.y - ${f1(ARCH_PIER.offset)}, pl))) - ${f1(ARCH_PIER.radius)};
+    archPierX = (1.0 - smoothstep(coast + 2.0, coast + 8.0, dPier)) * local;
+  }
+  float coastPig = mix(coast, 100.0, archPierX), depthPig = mix(depth, 40.0, archPierX);
   shallow *= 1.0 - 0.75 * pierK;
   clarity *= 1.0 - 0.75 * pierK;` : ""}
   vec3 jade = mix(vec3(0.009, 0.063, 0.103), vec3(0.021, 0.201, 0.196), clarity * 0.63 + shallow * 0.37);
@@ -225,14 +476,52 @@ void main() {
   jade += vec3(0.0, 0.014, 0.009) * zones.b;
   jade = mix(jade, vec3(0.17, 0.77, 0.595), smoothstep(0.06, 0.84, zones.r));
   jade = mix(jade, vec3(0.012, 0.038, 0.053), storm * 0.76);
-  jade = mix(jade, vec3(0.002, 0.009, 0.026) + vec3(0.002, 0.021, 0.024) * shallow + zones.r * vec3(0.009, 0.054, 0.069), uNight);
+  jade = mix(jade, vec3(0.002, 0.009, 0.026) + vec3(0.002, 0.021, 0.024) * shallow + zones.r * vec3(0.009, 0.054, 0.069), uNight);${wb ? `
+  // ---- woodblock: four mineral pigment bands from the bathymetry and the coast SDF (no murky noise wash): deep
+  //      Prussian ultramarine offshore, rich Hiroshige teal, luminous coastal jade, warm sunlit turquoise shallows,
+  //      each step a soft bokashi edge; night grades them into velvet indigo-teal, a storm into aizuri slate
+  float wbShore = ${f3(WB_SHORE_WEIGHTS.depth)} * (1.0 - smoothstep(1.5, ${f1(WB_SHORE_REACH_M.depth)}, depthPig))
+    + ${f3(WB_SHORE_WEIGHTS.coast)} * (1.0 - smoothstep(3.0, ${f1(WB_SHORE_REACH_M.coast)}, coastPig))
+    + ${f3(WB_SHORE_WEIGHTS.shallow)} * shallow * (1.0 - archPierX) + 0.03 * (coarse.g - 0.5);
+  wbShore = clamp(wbShore, 0.0, 1.0) * (1.0 - 0.6 * pierK);
+  float wbBw = 0.05 + fwidth(wbShore);
+  jade = mix(${glslVec3(WB_SEA_BANDS.deep)}, ${glslVec3(WB_SEA_BANDS.teal)}, smoothstep(${f3(WB_SEA_BAND_EDGES[0])} - wbBw, ${f3(WB_SEA_BAND_EDGES[0])} + wbBw, wbShore));
+  jade = mix(jade, ${glslVec3(WB_SEA_BANDS.jade)}, smoothstep(${f3(WB_SEA_BAND_EDGES[1])} - wbBw, ${f3(WB_SEA_BAND_EDGES[1])} + wbBw, wbShore));
+  jade = mix(jade, ${glslVec3(WB_SEA_BANDS.shallows)}, smoothstep(${f3(WB_SEA_BAND_EDGES[2])} - wbBw, ${f3(WB_SEA_BAND_EDGES[2])} + wbBw, wbShore));
+  // Hiroshige's bokashi toward the horizon, and a cooler body under the low sun so the gold path sings
+  jade = mix(jade, mix(jade, ${glslVec3(WB_SEA_BANDS.teal)}, 0.5) * 1.25, distanceTint * 0.45);
+  jade *= mix(vec3(1.0), vec3(0.8, 0.88, 1.06), lowSun * 0.5);
+  jade *= 1.0 - 0.09 * zones.g;
+  jade = mix(jade, ${glslVec3(SHOALS_PIGMENTS.dropOff)}, smoothstep(0.06, 0.84, zones.r) * 0.5);
+  jade = mix(jade, ${glslVec3(WB_SEA_STORM)}, storm * 0.76);
+  jade = mix(jade, mix(${glslVec3(WB_SEA_NIGHT.deep)}, ${glslVec3(WB_SEA_NIGHT.coast)}, smoothstep(0.2, 0.85, wbShore)), uNight);
+  jade /= max(uWbExposure, 1e-3);` : ""}
   float ripple = dot(N.xz, front);
   float pigment = 0.93 + 0.15 * coarse.g + 0.048 * broad + 0.72 * ripple + crest * uSea.x * 0.34 - 0.14 * gust;
   float wash = smoothstep(0.56, 0.74, dapple.g) * smoothstep(0.44, 0.78, coarse.r) * (1.0 - zones.a);
   float shade = hbSeaSunShadow(vec3(xz.x, 0.0, xz.y));
   float daylight = 1.0 - 0.84 * uNight;
-  vec3 col = jade * (pigment + 0.12 * wash) * mix(0.38, 1.0, shade) * mix(0.47, 1.0, smoothstep(0.05, 2.7, stone));
-  col += vec3(0.053, 0.144, 0.136) * stroke * (0.39 + 0.23 * shallow + 0.42 * distanceTint) * daylight;
+  vec3 col = jade * ${wb ? "(0.95 + 0.05 * coarse.g + 0.55 * ripple + crest * uSea.x * 0.3 - 0.1 * gust)" : "(pigment + 0.12 * wash)"} * mix(0.38, 1.0, shade) * mix(0.47, 1.0, smoothstep(0.05, 2.7, stone));
+  ${wb ? `// ---- woodblock: broad calligraphic swell strokes, carved wave planes laid across the main swell — a dark
+  //      leading trough cut under a paper-lit lip, tapered at both ends, quiet breathing intervals between, two
+  //      world-anchored octaves compressing toward the horizon by perspective alone; an octave retires before its
+  //      period nears ${WB_STROKE_RETIRE_PX} px. They breathe on the shared crest phase, never travel.
+  float crestPh = wbCrestPhase(xz, t);
+  float wbAl = dot(xz, vec2(${f3(SWELL_DIR[0])}, ${f3(SWELL_DIR[1])})), wbAc = dot(xz, vec2(${f3(-SWELL_DIR[1])}, ${f3(SWELL_DIR[0])}));
+  vec2 wbCarve = vec2(0.0);
+${WB_SWELL_STROKES_M.map((m, o) => `  {
+    float q = wbAl / ${f1(m)} + 0.35 * sin(wbAc / ${f1(m * 2.7)} + ${f1(1.3 * o)}) + 0.05 * sin(crestPh);
+    float qa = fwidth(q), row = floor(q), fq = fract(q);
+    float hq = fract(sin(row * 37.71 + ${f1(5.3 * o)}) * 43758.5453);
+    float seg = wbAc / (${f1(m)} * mix(3.0, 6.0, hq)) + hq * 11.0;
+    float taper = sin(3.14159 * fract(seg)) * step(0.35, fract(sin(floor(seg) * 17.13 + row) * 43758.5453));
+    float tw = 0.07 * taper, wq = min(qa, 0.08) + 1e-3;
+    float fade = (1.0 - smoothstep(${f3(0.5 / WB_STROKE_RETIRE_PX)}, ${f3(1 / WB_STROKE_RETIRE_PX)}, qa)) * ${o === 0 ? "0.65" : "1.0"};
+    wbCarve += vec2(1.0 - smoothstep(tw, tw + wq, abs(fq - 0.42)), 1.0 - smoothstep(0.6 * tw, 0.6 * tw + wq, abs(fq - 0.45 - tw - wq))) * fade;
+  }`).join("\n")}
+  float wbStrokeK = mix(1.0, 0.4, uNight) * (1.0 - 0.7 * storm) * (1.0 - 0.76 * slick) * (1.0 - 0.58 * zones.a) * (1.0 - 0.6 * smoothstep(0.3, 0.8, uAtlasMix));
+  col *= 1.0 - 0.3 * min(wbCarve.x, 1.0) * wbStrokeK;
+  col = mix(col, col * 1.35 + uWbContourCream * 0.03 * daylight / uWbExposure, min(wbCarve.y, 1.0) * 0.5 * wbStrokeK);` : "col += vec3(0.053, 0.144, 0.136) * stroke * (0.39 + 0.23 * shallow + 0.42 * distanceTint) * daylight;"}
   float cloud = hbCloudShadow(xz);
   col *= mix(1.0, cloud, 0.45 * daylight);
   col = mix(col, mix(vec3(0.36, 0.54, 0.49), vec3(0.82, 0.45, 0.26), lowSun) * daylight, smoothstep(0.942, 1.0, farK) * 0.46 * (1.0 - storm));
@@ -251,9 +540,13 @@ void main() {
   col += vec3(0.035, 0.085, 0.072) * min(1.0, live.r + trail) * daylight;
   col = mix(col, vec3(0.72, 0.91, 0.75) * (0.87 - 0.71 * uNight), clamp(foam, 0.0, 1.0));${wb ? `
   // ---- woodblock sea: suhama rings at Atlas pitch hand over to the shore swash; static raked fairways
-  vec2 suhama = wbSuhama(coast, pierK) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
+  vec2 suhama = wbSuhama(coastPig, pierK) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
   col = mix(col, uWbContourJade / uWbExposure, suhama.y * 0.45);
   col = mix(col, uWbContourCream / uWbExposure, suhama.x * 0.8);
+  // Atlas calligraphic sea-stream contours: static, undirected, parting at the harbour mouths
+  vec2 streams = wbSeaStreams(coastPig, pierK, uAtlasMix > 0.05 ? wbMouth(uv) : 0.0, xz) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
+  col = mix(col, uWbContourJade / uWbExposure, streams.y * 0.6);
+  col = mix(col, uWbContourCream / uWbExposure, streams.x * 0.7);
   float rake = wbFairway(uv) * smoothstep(0.15, 0.7, uAtlasMix) * (1.0 - zones.r);
   col = mix(col, col * 1.22 + uWbContourCream * 0.035 / uWbExposure, rake * 0.55);` : ""}
 
@@ -262,23 +555,27 @@ void main() {
   float lat = abs(dot(view / d, vec2(-ray.y, ray.x)) + 0.24 * ripple + 0.014 * (fleck.r - 0.5));
   float column = (1.0 - smoothstep(0.008, 0.085, lat)) * smoothstep(0.57, 0.83, farK) * (1.0 - zones.a);
   float sparkle = smoothstep(0.585, 0.735, 0.59 * dapple.b + 0.41 * dapple.g);
-  float flash = ${wb ? "wbOvals(vec2(p.x * 0.12, (p.y + drift) * 0.6)) * (0.8 + 0.4 * dapple.r)" : "0.64 * stroke * stroke + sparkle * (0.17 + 0.36 * dapple.r)"};
+  float flash = ${wb ? "wbRibbons(vec2(p.x * 0.045, (p.y + drift) * 0.6), crestPh, fwidth((p.y + drift) * 0.6)).x * (0.8 + 0.4 * dapple.r)" : "0.64 * stroke * stroke + sparkle * (0.17 + 0.36 * dapple.r)"};
   vec2 rel = xz - uBeamPos.xz, bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
   vec3 glint = uGlintCol * mix(vec3(0.81, 0.63, 0.41), vec3(0.46, 0.59, 0.76), uNight)
-    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm);${wb ? `
-  // ---- woodblock dusk: broken-gold horizontal reflection bars down the passage under the low painted sun, a thread
-  //      at the horizon widening softly toward the viewer; bars sized in view angle so they print alike at any range
-  float goldK = smoothstep(0.1, 0.4, lowSun) * smoothstep(0.05, 0.4, wbLuma(uGlintCol)) * (1.0 - storm) * (1.0 - zones.a);
+    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm)${wb ? " * (1.0 - smoothstep(0.25, 0.65, uAtlasMix))" : ""};${wb ? `
+  // ---- woodblock dusk: generous liquid gold down the passage under the low painted sun (aligned to LOW_SUN_TOP 0.36
+  //      and masked out in top-down Atlas so midday stays crisp sapphire sea and Atlas stays glare-free)
+  float atlasGlare = 1.0 - smoothstep(0.25, 0.65, uAtlasMix);
+  float duskLowSun = (1.0 - smoothstep(0.10, 0.36, uSunDir.y)) * (1.0 - uNight);
+  float goldK = smoothstep(0.08, 0.35, duskLowSun) * smoothstep(0.05, 0.4, wbLuma(uGlintCol)) * (1.0 - storm) * (1.0 - zones.a) * atlasGlare;
+  float goldSide = dot(view / d, vec2(-ray.y, ray.x));
+  vec2 goldQ = vec2(goldSide * 12.0 + 0.4 * ripple, max(uCameraPos.y, 1.0) / d * 150.0 + 0.55 * ripple + 0.2 * (fleck.g - 0.5));
+  float goldAa = fwidth(goldQ.y);
   if (goldK > 0.001 && dot(view, ray) > 0.0) {
-    float side = dot(view / d, vec2(-ray.y, ray.x));
-    float halfW = mix(0.18, 0.02, pow(clamp(farV, 0.0, 1.0), 0.7));
-    float path = 1.0 - smoothstep(halfW * 0.4, halfW, abs(side + 0.05 * ripple + 0.012 * (fleck.r - 0.5)));
-    float dep = max(uCameraPos.y, 1.0) / d;
-    float bars = wbOvals(vec2(side * 34.0 + 0.4 * ripple, dep * 150.0 + 0.55 * ripple + 0.2 * (fleck.g - 0.5)));
-    float brk = 0.55 + 0.45 * smoothstep(0.3, 0.7, dapple.g + 0.3 * (fleck.b - 0.5));
-    vec3 goldC = mix(uWbGoldDeep, uWbGoldPale, clamp(0.35 * dapple.r + 0.65 * smoothstep(0.5, 0.95, farV), 0.0, 1.0));
-    float g = path * bars * brk * goldK * mix(0.5, 1.0, shade) * mix(1.0, cloud, 0.6) * smoothstep(0.02, 0.12, farV);
-    col = mix(col, goldC / uWbExposure, clamp(g, 0.0, 1.0) * 0.82);
+    float halfW = mix(0.44, 0.05, pow(clamp(farV, 0.0, 1.0), 0.7));
+    float path = 1.0 - smoothstep(halfW * 0.35, halfW, abs(goldSide + 0.05 * ripple + 0.012 * (fleck.r - 0.5)));
+    vec3 rib = wbRibbons(goldQ, crestPh, goldAa);
+    float brk = 0.6 + 0.4 * smoothstep(0.3, 0.7, dapple.g + 0.3 * (fleck.b - 0.5));
+    vec3 goldC = mix(uWbGoldDeep, uWbGoldPale, clamp(0.8 * rib.y + 0.2 * smoothstep(0.5, 0.95, farV), 0.0, 1.0));
+    float gw = path * brk * goldK * mix(0.5, 1.0, shade) * mix(1.0, cloud, 0.6) * smoothstep(0.02, 0.12, farV);
+    col = mix(col, goldC / uWbExposure, clamp(rib.x * gw, 0.0, 1.0) * 0.86);
+    col = mix(col, uWbInk / uWbExposure, clamp(rib.z * gw, 0.0, 1.0) * 0.55);
   }` : ""}
 #ifndef HB_LITE
   if (uWindowGlow > 0.015) {
@@ -316,7 +613,7 @@ void main() {
       vec2 brush = vec2(dot(offset, right) * 18.0, dot(offset, front) * 4.0);
       light += uNightGlintCol[i].rgb * (1.0 - smoothstep(0.0, 1.0, dot(brush, brush)));`}
     }
-    col += ${wb ? "min(light / (1.0 + light), vec3(0.55))" : "light / (1.0 + light)"} * ${wb ? "(0.015 + 0.2 * wbOvals(vec2(p.x * 0.2, (p.y + drift) * 0.9)))" : "(0.014 + 0.17 * stroke + 0.093 * smoothstep(0.48, 0.74, dapple.g))"} * uWindowGlow;
+    col += ${wb ? "min(light / (1.0 + light), vec3(0.55))" : "light / (1.0 + light)"} * ${wb ? "(0.015 + 0.2 * wbRibbons(vec2(p.x * 0.075, (p.y + drift) * 0.9), crestPh, fwidth((p.y + drift) * 0.9)).x)" : "(0.014 + 0.17 * stroke + 0.093 * smoothstep(0.48, 0.74, dapple.g))"} * uWindowGlow;
   }
 #endif
   float along = dot(rel, bd);
@@ -325,49 +622,72 @@ void main() {
   col = max(col + beam + glint, vec3(0.0)) * (1.0 - 0.68 * contact);
   // Rain erases the distant waterline into the same air as the bottom of the sky card.
   col = mix(col, uHaze, storm * 0.93 * smoothstep(0.88, 1.0, farK));${wb ? `
+  // ---- mirrored Heptastadion: the arch and its piers darken the open water beneath the span in Prussian indigo,
+  //      clipped to the water and broken by the shared crest phase; once the arch lamps are actually lit (night and
+  //      window glow: never by day or at an unlit dusk) each hangs short crisp amber bars at a finished linear
+  //      luminance of ${ARCH_LAMP_CAP.toFixed(2)} (Law 4)
+  vec2 archM = wbArchMirror(xz, crestPh, ripple) * smoothstep(0.5, 3.0, coast) * (1.0 - smoothstep(0.35, 0.8, uAtlasMix)) * (1.0 - 0.6 * contact);
+  col = mix(col, col * vec3(${ARCH_MIRROR_INDIGO.map(f3).join(", ")}), archM.x * mix(0.55, 0.4, uNight) * (1.0 - 0.5 * storm));
+  vec3 archAmber = ${glslVec3(ARCH_LAMP_AMBER)};
+  float archLit = smoothstep(${f3(ARCH_LAMP_NIGHT[0])}, ${f3(ARCH_LAMP_NIGHT[1])}, uNight);
+  col = mix(col, archAmber * (${ARCH_LAMP_CAP.toFixed(3)} / wbLuma(archAmber)) / uWbExposure, clamp(archM.y, 0.0, 1.0) * 0.7 * archLit * (1.0 - 0.6 * storm));
   // storm: the sea dissolves into the same mist the painted storm sky starts from (no knife-edge seam)
   col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));
   // DEWS aizuri-e on the decorative sea; then the analytical layers it must never touch
   col = wbAizuri(col, uAizuriSat);
-  col = mix(col, uWbInk / uWbExposure, wbPsiArc(xz) * 0.9);
-  // the Shoals reef, cut like a woodblock: hand-cut scalloped suhama sandbars (bearing harmonics + slow world grain,
-  // never a geometric ellipse) step in crisp mineral tiers — pale ivory-sand core, luminous turquoise reef holding every
-  // anchored hull, a jade shoal lip — down to the Prussian sea, a soft jade bokashi feathering seaward and delicate
-  // foam-crest curls breaking round the lip. Luminous (L* ~80) by day; by night a moonlit celadon-ivory with a faint
-  // moonlit rim, so dark distressed hulls stay unmistakable and the shelf never outshines the PSI beam
+  // the engraved PSI compass arc: warm-gold twin hairline, then the Prussian-ink hairline and its degree ticks
+  float psiGold;
+  float psiInk = wbPsiArc(xz, coast, psiGold);
+  col = mix(col, uWbGoldDeep * mix(1.0, 0.45, uNight) / uWbExposure, psiGold * 0.7);
+  col = mix(col, uWbInk / uWbExposure, psiInk * 0.78);
+  // the Shoals reef, cut like a woodblock (never a geometric bullseye): an organic asymmetric shelf — hand-cut
+  // scalloped suhama edges swelling into a broad north-west bulge and an elongated north-west shoal spit along the
+  // reef stacks' arc — steps from a warm sunlit ivory crescent sandbar (its hollow a sea-glass lagoon) through the pale
+  // sea-glass reef holding every anchored hull and the jade lip, down a stepped mineral jade drop-off to the Prussian
+  // sea, crisp carved keylines at every step; Hokusai ivory foam-crest curls break round the lip and the reef stacks
+  // (coast SDF). By night one moonlit celadon plate, under a storm aizuri slate: >= 3:1 behind the dark hulls (Law 5)
   vec2 sh = (xz - uWbShoals.xy) / max(uWbShoals.z, 1.0);
   float shR = length(sh), shA = atan(sh.y, sh.x), grain = 0.07 * (coarse.g - 0.5) + 0.035 * (coarse.b - 0.5);
-  float dCore = shR - wbReefEdge(${reefEdge("core")}, shA, 1.6 * grain);
+  float dCore = wbSandbar(sh, shA, 1.6 * grain);
   float dReef = shR - wbReefEdge(${reefEdge("reef")}, shA, grain);
   float dLip = shR - wbReefEdge(${reefEdge("lip")}, shA, 0.7 * grain);
-  float rpx = max(fwidth(shR), 1e-4);
+  float rpx = max(fwidth(shR), 1e-4), cpx = max(fwidth(coast), 1e-3);
   float inLip = 1.0 - smoothstep(-rpx, rpx, dLip), inReef = 1.0 - smoothstep(-rpx, rpx, dReef), inCore = 1.0 - smoothstep(-rpx, rpx, dCore);
-  vec3 lipC = vec3(${SHOALS_LIP_LINEAR.map((v) => v.toFixed(4)).join(", ")});
-  // each tier grades a touch paler toward the core (bokashi within the block); the reef mottles into sand on the flats
+  vec3 lipC = vec3(${SHOALS_LIP_LINEAR.map((v) => v.toFixed(4)).join(", ")}), dropC = ${glslVec3(SHOALS_PIGMENTS.dropOff)};
+  // each tier grades a touch paler toward the sandbar (bokashi within the block); the reef mottles into sand on the flats
   vec3 shelf = lipC * (1.0 + 0.12 * (1.0 - smoothstep(0.0, 0.08, -dLip)));
   shelf = mix(shelf, mix(uWbShelfA, uWbShelfB, 0.2 * smoothstep(0.55, 0.85, fleck.g + 0.2 * reef) + 0.18 * (1.0 - smoothstep(0.0, 0.3, -dReef - 0.25))), inReef);
   shelf = mix(shelf, uWbShelfB, inCore);
-  // Law 4: by moonlight the tiers settle into silver-celadon at their own value, dimmed; under a storm deck they
-  // contract into aizuri-e slate-aqua (hue only, so the tier steps and the hulls' contrast survive), dimmed by day
+  // Law 4 / 5: by moonlight each tier's value is pulled toward the sandbar's (one moonlit plate) and settles into
+  // silver-celadon, dimmed; under a storm deck it contracts into aizuri-e slate-aqua (hue only), dimmed by day
   float shelfY = wbLuma(shelf);
+  float plateY = mix(shelfY, mix(shelfY, wbLuma(uWbShelfB), ${SHOALS_NIGHT_PLATE.toFixed(2)}), uNight);
+  shelf *= plateY / max(shelfY, 1e-4);
   vec3 moonSilver = ${glslVec3(SHOALS_MOON_SILVER)}, stormAqua = ${glslVec3(SHOALS_STORM_AQUA)};
-  shelf = mix(shelf, moonSilver * (shelfY / wbLuma(moonSilver)), 0.5 * uNight);
-  shelf = mix(shelf, wbAizuri(stormAqua * (shelfY / wbLuma(stormAqua)), 0.55), 0.7 * storm);
-  shelf *= mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight);
+  shelf = mix(shelf, moonSilver * (plateY / wbLuma(moonSilver)), 0.5 * uNight);
+  shelf = mix(shelf, wbAizuri(stormAqua * (plateY / wbLuma(stormAqua)), 0.55), 0.7 * storm);
+  float shoalsNight = mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight);
+  shelf *= shoalsNight;
   float shoalsStorm = mix(1.0, ${SHOALS_STORM_VALUE.toFixed(2)}, storm * (1.0 - uNight));
   shelf *= shoalsStorm;
-  float shelfK = inLip * (1.0 - storm * 0.3);
-  // seaward of the lip a soft jade bokashi fades into the Prussian sea
-  float halo = (1.0 - inLip) * (1.0 - smoothstep(0.0, 0.16, dLip)) * (1.0 - storm * 0.5);
-  col = mix(col, lipC * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) * shoalsStorm / uWbExposure, halo * 0.42);
-  col = mix(col, shelf / uWbExposure, shelfK * 0.9);
-  // razor-fine woodcut keylines where the tiers meet, and foam-crest curls breaking round the lip in two ranks
-  float keyline = (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dReef))) * 0.55 + (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dCore))) * 0.3;
-  col = mix(col, lipC * 0.55 * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) * shoalsStorm / uWbExposure, keyline * (1.0 - storm * 0.5));
-  float ph = fract(shA * ${(SHOALS_CURLS / (2 * 3.141592653589793)).toFixed(4)} + 0.35 * coarse.r);
+  // the shelf holds >= ${SHOALS_DAY_COVER} cover in any weather (a storm dims it, never thins it): distressed hulls keep 3.2:1
+  float shelfK = inLip;
+  // seaward of the lip: one stepped mineral jade drop-off band, then a soft bokashi into the Prussian sea
+  float inDrop = (1.0 - inLip) * (1.0 - smoothstep(${f3(SHOALS_DROP_OFF)} - rpx, ${f3(SHOALS_DROP_OFF)} + rpx, dLip));
+  float halo = (1.0 - inLip) * (1.0 - smoothstep(0.0, ${f3(SHOALS_DROP_OFF + 0.16)}, dLip)) * (1.0 - storm * 0.5);
+  col = mix(col, dropC * shoalsNight * shoalsStorm / uWbExposure, max(halo * 0.35, inDrop * 0.75 * (1.0 - storm * 0.4)));
+  col = mix(col, shelf / uWbExposure, shelfK * mix(${SHOALS_DAY_COVER.toFixed(2)}, ${SHOALS_NIGHT_COVER.toFixed(2)}, uNight));
+  // crisp carved suhama keylines where the tiers meet (and at the drop-off's foot)
+  float keyline = (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dReef))) * 0.55 + (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dCore))) * 0.4
+    + (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dLip - ${f3(SHOALS_DROP_OFF)}))) * 0.35;
+  col = mix(col, lipC * 0.5 * shoalsNight * shoalsStorm / uWbExposure, min(keyline, 1.0) * (1.0 - storm * 0.5));
+  // Hokusai foam-crest curls: two ranks breaking round the lip, and hooked arcs curling round the reef stacks
+  float ph = fract(shA * ${(SHOALS_CURLS / (2 * Math.PI)).toFixed(4)} + 0.35 * coarse.r);
   float ph2 = fract(ph + 0.5 + 0.2 * coarse.g);
   float curl = (1.0 - smoothstep(0.35 * rpx, 1.3 * rpx, abs(dLip - 0.012 - 0.05 * ph * ph))) * step(ph, 0.8);
   curl = max(curl, 0.6 * (1.0 - smoothstep(0.35 * rpx, 1.3 * rpx, abs(dLip - ${SHOALS_CURL_RANK.toFixed(3)} - 0.04 * ph2 * ph2))) * step(ph2, 0.7));
+  float sPh = fract(shA * ${((SHOALS_CURLS * 1.5) / (2 * Math.PI)).toFixed(4)} + 0.18 * coast + 0.3 * coarse.b);
+  curl = max(curl, (1.0 - smoothstep(0.4 * cpx, 1.4 * cpx, abs(coast - 1.8 - 3.0 * sPh * sPh))) * step(sPh, 0.72) * inLip * (1.0 - smoothstep(6.0, 9.0, coast)));
   col = mix(col, uWbContourCream * mix(1.0, 0.35, uNight) / uWbExposure, curl * 0.85 * (1.0 - storm * 0.6) * smoothstep(0.0, 0.35, uAtlasMix + 0.25));
   col += uWbShelfB * (1.0 - smoothstep(0.0, 2.5 * rpx, abs(dLip))) * 0.07 * uNight * (1.0 - storm) / uWbExposure;` : ""}
   if (uDebug == 1.0) col = vec3(trail, live.r, live.g);

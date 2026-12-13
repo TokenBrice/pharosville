@@ -166,7 +166,9 @@ export class LighthouseSystem implements WorldSystem {
     // the tower and its crowning statue never move (the mirror does): one draw, one shadow draw
     const still = ["tower", "statue"].map(node).filter((o): o is THREE.Mesh => !!(o as THREE.Mesh | undefined)?.isMesh);
     if (still.length === 2 && still[0].parent === still[1].parent && still[0].parent) mergeStaticMeshes(still, still[0].parent, "pharos");
-    // v3 woodblock press: move static stone/architecture parts onto hb_wb_arch (leaving fire/mirror/courtyard embers intact)
+    // v3 woodblock press: move static stone/architecture parts onto hb_wb_arch (leaving fire/mirror/courtyard embers intact).
+    // legacyColors keeps the Blender kit pattern ids (pharos_v3.py PT: ashlar, plain, boards, tiles…) in _wbpattern
+    // before COLOR_0.a becomes clean AO, so the tower carves genuine dressed ashlar courses (recoverPatternIds)
     const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
     if (wbMats) {
       const skip = new Set<THREE.Material | null>([this.ember, this.mirrorMat, this.courtyardEmberMat]);

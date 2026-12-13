@@ -219,12 +219,13 @@ export function seasonalKeyHour(hour: number, sunrise: number, sunset: number): 
 }
 
 /**
- * The Sun–Moon astrolabe's decorative light preview. "live" follows the clock (or the pinned `?t=`); the others hold
+ * The Sun–Moon astrolabe's decorative light preview. Dusk holds the true golden hour (18.8: between the golden key and
+ * the low sun, the painted apricot disc setting in the saddle and liquid gold down the Red Passage). "live" follows the clock (or the pinned `?t=`); the others hold
  * a named light. The preview hours are LIGHT (keyframe) hours: they show the named look whatever the season, and they
  * never touch live market signals; the UI must say so (LIGHT_PREVIEW_LABEL).
  */
 export type LightPreset = "live" | "dawn" | "noon" | "dusk" | "night";
-export const LIGHT_PREVIEW_HOURS: Readonly<Record<Exclude<LightPreset, "live">, number>> = { dawn: 6.33, noon: 12.0, dusk: 17.6, night: 22.0 };
+export const LIGHT_PREVIEW_HOURS: Readonly<Record<Exclude<LightPreset, "live">, number>> = { dawn: 6.33, noon: 12.0, dusk: 18.8, night: 22.0 };
 export const LIGHT_PRESETS: readonly LightPreset[] = ["live", "dawn", "noon", "dusk", "night"];
 export const LIGHT_PREVIEW_LABEL = "Decorative light preview — live market signals unchanged";
 export const isLightPreset = (v: unknown): v is LightPreset => typeof v === "string" && (LIGHT_PRESETS as readonly string[]).includes(v);

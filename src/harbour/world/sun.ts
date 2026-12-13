@@ -63,6 +63,11 @@ export class SunRig {
   private readonly casterState: CasterState = { live: false, changed: false };
   private readonly casterView: { camera: THREE.PerspectiveCamera; viewHeight: number; sun: THREE.Vector3; frustum: THREE.Frustum | null } =
     { camera: new THREE.PerspectiveCamera(), viewHeight: 1, sun: this.heldSun, frustum: null };
+  /**
+   * World metres per shadow-map texel of the current fit (the larger axis). The v3 woodblock surfaces derive their
+   * bounded receiver bias from it; the v2 kit and sea programs do not read it.
+   */
+  shadowTexelWorld = 0.2;
   /** The canvas CSS height, read once per resize (P-PERF: read each frame, it forced a style and layout pass mid-frame). */
   private viewH = 0;
 
@@ -266,7 +271,8 @@ export class SunRig {
     cam.left = -half; cam.right = half; cam.top = halfY; cam.bottom = -halfY;
     cam.near = 1; cam.far = maxZ - minZ + 28;
     cam.updateProjectionMatrix();
-    k.shadow.normalBias = Math.max(texel, texelY) * 1.15;
+    this.shadowTexelWorld = Math.max(texel, texelY);
+    k.shadow.normalBias = this.shadowTexelWorld * 1.15;
     k.target.updateMatrixWorld();
     const f = this.lastFit;
     const moved = f[0] !== half || f[1] !== cx || f[2] !== cy || Math.abs(f[3] - (maxZ - minZ)) > 1e-3 ||

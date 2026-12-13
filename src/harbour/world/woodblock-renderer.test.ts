@@ -14,7 +14,7 @@ import {
 import {
   aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, moodWeights, WoodblockMaterials,
 } from "./woodblock-materials";
-import { DEWS_AIZURI_SAT, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
+import { DEWS_AIZURI_SAT, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import {
   bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, SUYARI_CREAM, SUYARI_NOTCH, SUYARI_OPACITY, WASHI_SIZE, WoodblockCompositePass,
   WoodblockFinishEffect, WoodblockMRTPass, woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec, createWashiPaperTexture,
@@ -44,7 +44,19 @@ import { duskParchment, WB_NIGHT_VALUE, woodblockValue } from "./woodblock-mater
 import { WB_DUSK_PARCHMENT } from "./shaders/woodblock";
 import { waterfallValue, WATERFALL_NIGHT_VALUE } from "./waterfalls";
 import { STAR_BAND, skyDir, starBandOffsetDeg } from "../sky/woodblock-sky";
-import { SUYARI_FEATHER, SUYARI_TIER_STEPS, SUYARI_TIERS } from "../engine/woodblock-post";
+import {
+  KEYLINE_PX, SUYARI_CORNER, SUYARI_FEATHER_PX, SUYARI_TIER_STEPS, SUYARI_TIERS, WASHI_TOOTH, WASHI_TOOTH_NIGHT,
+} from "../engine/woodblock-post";
+import {
+  KIT_PATTERNS, WB_CARVE, WB_CARVE_GLSL, WB_CREST_IVORY, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TIDE_INDIGO,
+  woodblockDefines,
+} from "./shaders/woodblock";
+import { DUSK_PARCHMENT_TOP, LOW_SUN_TOP, recoverPatternIds, WB_PATTERN_ATTR, woodblockShadowTaps } from "./woodblock-materials";
+import { AIZURI_EASE_S, easeAizuriSat } from "./woodblock-materials";
+import {
+  EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON,
+} from "./shaders/woodblock";
+import { WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
 import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 
@@ -546,14 +558,15 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
     expect(WOODBLOCK_MOODS.dusk.coolShadow).toBe("#1e324a");
     expect(WOODBLOCK_MOODS.dusk.sunPlaneTint).toBe("#f5c17d");
     expect(WOODBLOCK_MOODS.dusk.paperHighlight).toBe("#ffe7ab");
-    expect(WOODBLOCK_MOODS.noon.sunPlaneTint).toBe("#fff3da");
+    expect(WOODBLOCK_MOODS.noon.sunPlaneTint).toBe("#faf0d7");
     expect(WB_RAMP.rim).toBe(0.48);
     expect(WOODBLOCK_FRAG).toContain(`uWbRim * rim * ${WB_RAMP.rim.toFixed(2)}`);
     const warm = new THREE.Color(WOODBLOCK_MOODS.dusk.sunPlaneTint), noon = new THREE.Color(WOODBLOCK_MOODS.noon.sunPlaneTint);
     expect(warm.r / warm.b).toBeGreaterThan(noon.r / noon.b);   // dusk sun planes are warmer than noon's
     for (const hex of [WOODBLOCK_TOKENS.seaDuskGold, WOODBLOCK_TOKENS.paperRim, SUYARI_CREAM.lit, SUYARI_CREAM.edge]) expect(isAlarmScarlet(hex), hex).toBe(false);
-    // a late-afternoon sun already prints with the dusk palette; noon stays noon
-    expect(moodWeights({ night: 0, sunY: 0.45, hour: 16.5 }).dusk).toBeGreaterThan(0.1);
+    // a low golden-hour sun prints with the dusk palette; the midday / afternoon sun (sunY > 0.45) stays crisp noon
+    expect(moodWeights({ night: 0, sunY: 0.25, hour: 16.5 }).dusk).toBeGreaterThan(0.1);
+    expect(moodWeights({ night: 0, sunY: 0.45, hour: 16.5 }).noon).toBeCloseTo(1, 6);
     expect(moodWeights({ night: 0, sunY: 0.85, hour: 12 }).noon).toBeCloseTo(1, 6);
   });
 
@@ -575,9 +588,10 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
   });
 
   it("the woodblock sea: dusk gold bars, lamp reflections hugging the lamp, a moonlit night Shoals; v2 untouched", () => {
-    // dusk broken-gold bars under the low painted sun, gated by the sun's own glint
+    // dusk broken-gold bars aligned to LOW_SUN_TOP (0.36) and masked out in Atlas; v2 untouched
     expect(OCEAN_FRAG_WOODBLOCK).toContain("uWbGoldDeep");
-    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/smoothstep\(0\.1, 0\.4, lowSun\)/);
+    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/smoothstep\(0\.08, 0\.35, duskLowSun\)/);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("atlasGlare");
     expect(OCEAN_FRAG).not.toContain("uWbGoldDeep");
     // no detached floating ovals: v3 lamp glints are columns from the lamp's foot; the pool taps sit 0.4..1.4 stepV out
     expect(OCEAN_FRAG).toContain("stepV * pos.y - pos.xz");
@@ -595,27 +609,28 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
     const suhama = OCEAN_FRAG_WOODBLOCK.slice(OCEAN_FRAG_WOODBLOCK.indexOf("vec2 wbSuhama"), OCEAN_FRAG_WOODBLOCK.indexOf("float wbFairway"));
     expect(suhama).toContain("smoothstep(0.35 * px, 1.1 * px");
     expect(suhama).toContain("pier");
-    expect(OCEAN_FRAG_WOODBLOCK).toContain("wbSuhama(coast, pierK)");
-    // the thin-land probe (Atlas only) crosses a finger pier but not an island; v2 never probes
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("wbSuhama(coastPig, pierK)");
+    // the thin-land probe runs at all pitches (crosses a finger pier but not an island); v2 never probes
     expect(SUHAMA_PIER_HUSH).toBeGreaterThanOrEqual(0.75);
     expect(OCEAN_FRAG_WOODBLOCK).toContain(`(max(c0, 0.0) + ${SUHAMA_THIN_LAND_M.toFixed(1)})`);
-    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/if \(uAtlasMix > 0\.01\) \{\s+vec2 su/);
+    expect(OCEAN_FRAG_WOODBLOCK).not.toMatch(/if \(uAtlasMix > 0\.01\)/);
     expect(OCEAN_FRAG).not.toContain("thinK");
     // the storm sea dissolves into the painted horizon's mist
     expect(OCEAN_FRAG_WOODBLOCK).toContain("uHorizonDepr");
   });
 
-  it("suyari-gasumi: translucent cream washi (≤ 0.82) with an open sky notch over the sun", () => {
-    expect(SUYARI_OPACITY).toBe(0.82);
+  it("suyari-gasumi: crisp near-opaque cut washi (0.92) with a gold-leaf lip and an open sky notch over the sun", () => {
+    expect(SUYARI_OPACITY).toBe(0.92);
     expect(SUYARI_NOTCH[0]).toBeLessThanOrEqual(0.35);
     expect(SUYARI_NOTCH[1]).toBeGreaterThanOrEqual(0.68);
     const paper = createWashiPaperTexture(16);
     const finish = new WoodblockFinishEffect(paper);
     const lit = new THREE.Color(SUYARI_CREAM.lit).convertLinearToSRGB();
     expect((finish.uniforms.get("uBandLit")!.value as THREE.Vector3).x).toBeCloseTo(lit.r, 6);
-    expect(finish.uniforms.has("uBandGold")).toBe(false);
-    expect(finish.getFragmentShader()).toContain("band * 0.82");
-    expect(finish.getFragmentShader()).not.toContain("0.92");
+    const gold = new THREE.Color(SUYARI_CREAM.gold).convertLinearToSRGB();
+    expect((finish.uniforms.get("uBandGold")!.value as THREE.Vector3).x).toBeCloseTo(gold.r, 6);
+    expect(finish.getFragmentShader()).toContain("band * 0.92");
+    for (const hex of Object.values(SUYARI_CREAM)) expect(isAlarmScarlet(hex), hex).toBe(false);
     finish.dispose(); paper.dispose();
   });
 
@@ -674,12 +689,14 @@ describe("Phase 4 night mastery (Law 4) and the retired airbrush", () => {
   });
 
   it("caps an emissive pixel's whole print (housing + glass) on its rung, and warms evening ashlar only after noon", () => {
-    expect(WOODBLOCK_FRAG).toContain("min(1.0, uWbEmissiveCap * uWbLadderRef / max(wbLuma(col), 1e-4))");
+    expect(WOODBLOCK_FRAG).toContain("float room = max(uWbEmissiveCap * uWbLadderRef - wbLuma(veil), 0.0);");
+    expect(WOODBLOCK_FRAG).toContain("min(1.0, room / max(wbLuma(body), 1e-4))");
     expect(WB_DUSK_PARCHMENT).toBe("#e8d8b8");
     expect(duskParchment({ night: 0, sunY: 0.3, hour: 9 })).toBe(0);
     expect(duskParchment({ night: 1, sunY: 0.3, hour: 19 })).toBe(0);
     expect(duskParchment({ night: 0, sunY: 0.95, hour: 13 })).toBe(0);
-    expect(duskParchment({ night: 0, sunY: 0.4, hour: 17.5 })).toBe(1);
+    expect(duskParchment({ night: 0, sunY: DUSK_PARCHMENT_TOP, hour: 15.5 })).toBe(0);
+    expect(duskParchment({ night: 0, sunY: 0.2, hour: 17.5 })).toBe(1);
   });
 
   it("dims the waterfalls at night and under storm", () => {
@@ -705,8 +722,11 @@ describe("Phase 4 night mastery (Law 4) and the retired airbrush", () => {
     expect(Math.abs(starBandOffsetDeg(skyDir(-19.8 * deg, 15.3 * deg)))).toBeGreaterThanOrEqual(2 * STAR_BAND.haloDeg);
   });
 
-  it("feathers the suyari-gasumi into three stepped tiers whose coverage sums to the full band", () => {
-    expect(SUYARI_FEATHER).toBeLessThanOrEqual(0.006);
+  it("cuts the suyari-gasumi into three crisp stepped tiers whose second tone sums to the full step", () => {
+    expect(SUYARI_FEATHER_PX).toBeGreaterThanOrEqual(1.5);
+    expect(SUYARI_FEATHER_PX).toBeLessThanOrEqual(2);
+    expect(SUYARI_CORNER.width).toBeLessThanOrEqual(0.12);
+    expect(SUYARI_CORNER.reach).toBeLessThanOrEqual(0.05);
     expect(SUYARI_TIERS).toHaveLength(3);
     expect([...SUYARI_TIERS]).toEqual([...SUYARI_TIERS].sort((a, b) => b - a));
     expect(SUYARI_TIER_STEPS.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 5);
@@ -718,5 +738,221 @@ describe("Phase 4 night mastery (Law 4) and the retired airbrush", () => {
     expect(reflectionContrast(1)).toBe(1);
     expect(reflectionOpacity(0, 0)).toBeLessThanOrEqual(REFLECTION_MAX_ALPHA);
     expect(reflectionOpacity(1, 0)).toBe(0);
+  });
+});
+
+describe("Wave 2 shin-hanga press surfaces", () => {
+  it("prints a radiant Hiroshige noon on ONE light clock, every pigment outside One Scarlet", () => {
+    expect(LOW_SUN_TOP).toBe(0.36);
+    const n = WOODBLOCK_MOODS.noon;
+    expect([n.skyZenith, n.skyHorizon, n.sunPlaneTint, n.coolShadow, n.inkShadow, n.seaDeep, n.seaMid])
+      .toEqual(["#1f6c94", "#f7ebd0", "#faf0d7", "#1b4b63", "#0c2a3a", "#0a4466", "#148f96"]);
+    for (const mood of Object.values(WOODBLOCK_MOODS)) for (const hex of Object.values(mood)) expect(isAlarmScarlet(hex), hex).toBe(false);
+    for (const hex of [WB_TIDE_INDIGO, WB_CREST_IVORY, WB_SOFFIT_TURQUOISE, WB_SOFFIT_GOLD]) expect(isAlarmScarlet(hex), hex).toBe(false);
+    // the shared clock stays continuous across the new low-sun top
+    const a = moodWeights({ night: 0, sunY: LOW_SUN_TOP - 1e-4, hour: 17 }), b = moodWeights({ night: 0, sunY: LOW_SUN_TOP + 1e-4, hour: 17 });
+    expect(Math.abs(a.noon - b.noon)).toBeLessThan(1e-3);
+  });
+
+  it("recovers the Blender kit pattern ids into _wbpattern and resets COLOR_0.a to clean AO (idempotent)", () => {
+    const g = new THREE.BufferGeometry();
+    const col = new Float32Array([0.9, 0.8, 0.7, KIT_PATTERNS.ashlar / 16, 0.4, 0.2, 0.1, KIT_PATTERNS.boards / 16, 0.1, 0.1, 0.1, KIT_PATTERNS.slate / 16]);
+    g.setAttribute("color", new THREE.BufferAttribute(col, 4));
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(9), 3));
+    expect(recoverPatternIds(g)).toBe(true);
+    expect([...(g.getAttribute(WB_PATTERN_ATTR).array as Float32Array)]).toEqual([KIT_PATTERNS.ashlar, KIT_PATTERNS.boards, KIT_PATTERNS.slate]);
+    expect([col[3], col[7], col[11]]).toEqual([1, 1, 1]);
+    expect(recoverPatternIds(g)).toBe(true);   // a shared geometry is never re-read as all-16
+    expect((g.getAttribute(WB_PATTERN_ATTR).array as Float32Array)[0]).toBe(KIT_PATTERNS.ashlar);
+    // the legacy apply path routes the mesh onto a pattern-carving arch program
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    const g2 = new THREE.BufferGeometry();
+    g2.setAttribute("position", new THREE.BufferAttribute(new Float32Array(9), 3));
+    g2.setAttribute("color", new THREE.BufferAttribute(new Uint8Array([200, 190, 170, 32, 200, 190, 170, 32, 200, 190, 170, 0]), 4, true));
+    const mesh = Object.assign(new THREE.Mesh(g2, new THREE.MeshStandardMaterial()), { name: "pharos_tower" });
+    expect(mats.apply(mesh, { legacyColors: true })).toBe(1);
+    const m = mesh.material as unknown as THREE.ShaderMaterial;
+    expect(m.defines.WB_PATTERN_ATTR).toBe("");
+    expect([...(g2.getAttribute(WB_PATTERN_ATTR).array as Float32Array)]).toEqual([2, 2, 0]);
+    expect((g2.getAttribute("color").array as Uint8Array)[3]).toBe(255);
+    expect(woodblockDefines("terrain", { patternAttr: true }).WB_PATTERN_ATTR).toBeUndefined();
+    mats.dispose();
+  });
+
+  it("carves fwidth-antialiased strata, ashlar, tile ribs, mokume, hatching and lights the soffits", () => {
+    expect(WOODBLOCK_FRAG).not.toContain("abs(fract(h) - 0.5) * 2.0 - 0.94");   // the self-erasing strata are gone
+    expect(WB_CARVE_GLSL).toContain("fwidth");
+    expect(WB_CARVE.strataM).toBeGreaterThanOrEqual(3.5);
+    expect(WB_CARVE.strataM).toBeLessThanOrEqual(5);
+    expect(WB_CARVE.courseM).toBe(1.2);
+    expect(WB_CARVE.blockVar).toBeLessThanOrEqual(0.05);
+    expect(WB_CARVE.tideTop).toBe(5);
+    for (const token of ["isStone", "isRoof", "isTimber", "hatch", "toe", "crestK", "soffit", "fan"]) expect(WOODBLOCK_FRAG).toContain(token);
+    // hatching leaves the Atlas; soffit lantern glow is a softly capped share of the (≤ 0.25) decorative pool
+    expect(WOODBLOCK_FRAG).toContain("(1.0 - uAtlasMix)");
+    expect(WB_SOFFIT_LANTERN).toBeLessThanOrEqual(1);
+    expect(WOODBLOCK_FRAG).toMatch(/max\(smoothstep\(0\.1, 0\.6, n\.y \+ 0\.4\), 0\.7 \* smoothstep\(0\.15, 0\.6, -n\.y\)\)/);
+    // the Law 4 rung still bounds the whole emissive print, after the pools
+    expect(WOODBLOCK_FRAG.indexOf("wbLanternPool(vWbWorld) * poolFace")).toBeLessThan(WOODBLOCK_FRAG.indexOf("uWbEmissiveCap * uWbLadderRef - wbLuma(veil)"));
+  });
+
+  it("filters the key shadow with a bounded receiver bias: 8 rotated Poisson taps on High, 4 elsewhere", () => {
+    expect(woodblockShadowTaps("high")).toBe(8);
+    expect(woodblockShadowTaps("high", true)).toBe(4);
+    expect(woodblockShadowTaps("medium")).toBe(4);
+    expect(woodblockShadowTaps(undefined)).toBe(4);
+    expect(WOODBLOCK_FRAG).toContain("uWbShadowK");
+    expect(WOODBLOCK_FRAG).toMatch(/clamp\(max\(uWbShadowK\.x, 0\.02\) \* \(1\.2 \+ 1\.8 \* slope\), 0\.1, 0\.6\)/);
+    expect(WOODBLOCK_FRAG.match(/texture\(uWbShadow, vec3\(c\.xy \+ R \*/g)).toHaveLength(8);
+    expect(shared().uWbShadowK).toBeDefined();
+  });
+
+  it("presses a variable-weight keyblock (0.6–2.2 px) and a silky ~4.5 % washi tooth", () => {
+    expect(KEYLINE_PX.min).toBeGreaterThanOrEqual(0.6);
+    expect(KEYLINE_PX.max).toBe(2.2);
+    expect(WASHI_TOOTH).toBeGreaterThanOrEqual(0.04);
+    expect(WASHI_TOOTH).toBeLessThanOrEqual(0.05);
+    expect(WASHI_TOOTH_NIGHT).toBeCloseTo(0.35, 6);
+    const cam = new THREE.PerspectiveCamera();
+    const mrt = new WoodblockMRTPass(new THREE.Scene(), cam);
+    const composite = new WoodblockCompositePass(mrt, cam);
+    const frag = (composite as unknown as { fullscreenMaterial: THREE.ShaderMaterial }).fullscreenMaterial.fragmentShader;
+    expect(frag).toContain("uUpView");
+    expect(frag).toContain("(1.0 - thin2) * (1.0 - thin)");   // thin rigging never swells
+    cam.lookAt(0, 0, -1); cam.updateMatrixWorld();
+    composite.sync(new THREE.Vector3(0, 1, 0), 0, 0, 0);
+    expect((composite.uniforms.uUpView!.value as THREE.Vector3).y).toBeCloseTo(1, 5);
+    mrt.dispose(); composite.dispose();
+  });
+});
+
+describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractional keyblock ring, carving, dusk blossom, aizuri easing", () => {
+  const lum = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+
+  it("prints the lantern housing at <= 0.25 × the finished beacon after haze and softclip; coffers stay gently lit", () => {
+    const lantern = EMISSIVE_CAPS[EMISSIVE_ROLES.lantern];
+    expect(lantern).toBe(WB_DECOR_RUNG.housing);
+    expect(WB_DECOR_RUNG.housing + WB_DECOR_RUNG.sprite).toBeLessThanOrEqual(WB_DECOR_RUNG.finished + 1e-12);
+    expect(WB_DECOR_RUNG.finished).toBeLessThanOrEqual(0.25 * WB_FINISHED_BEACON);
+    for (const hazeK of [0, 0.1375, 0.275, 0.55]) {
+      const lit = emissiveAfterHaze([6, 4, 2], [0.03, 0.035, 0.06], hazeK, lantern);
+      expect(lum(woodblockSoftclipRgb(lit))).toBeLessThanOrEqual(0.25 * WB_FINISHED_BEACON);
+      expect(lum(woodblockSoftclipRgb(lit))).toBeLessThanOrEqual(WB_DECOR_RUNG.housing + 1e-9);
+    }
+    // the clamp runs after the haze (and after the lantern pool), on the lamp's own body only
+    const frag = WOODBLOCK_FRAG;
+    expect(frag.indexOf("col = mix(col, hazeCol, hazeK);")).toBeGreaterThan(0);
+    expect(frag.indexOf("vec3 hazeCol")).toBeLessThan(frag.indexOf("uWbEmissiveCap * uWbLadderRef - wbLuma(veil)"));
+    expect(frag).not.toContain("min(1.0, uWbEmissiveCap * uWbLadderRef / max(wbLuma(col), 1e-4))");
+    // arch-lamp coffers: their own pool, the shared lantern-pool ceiling (0.25 × 0.55 × 0.7 steps) × the soffit share
+    expect(frag).toContain("texture(uWbArchPool, qa)");
+    const poolMax = 0.7 * 0.55 * 0.25;
+    expect(poolMax * WB_SOFFIT_LANTERN).toBeGreaterThan(0.06);
+    expect(poolMax * WB_SOFFIT_LANTERN + 0.06).toBeLessThanOrEqual(0.13);
+  });
+
+  it("bakes silky kōzo washi: no coarse octave, faint chains, both channels centred on 0.5, paper bounded to ±5 %", () => {
+    expect(Math.min(...WASHI_OCTAVES.map(([cells]) => cells))).toBeGreaterThanOrEqual(32);
+    expect(WASHI_OCTAVES.reduce((a, [, w]) => a + w, 0)).toBeCloseTo(1, 9);
+    expect(WASHI_CHAIN_GAIN).toBeLessThanOrEqual(0.12);
+    const n = 512, px = bakeWashiPaper(n);
+    for (const ch of [0, 1]) {
+      let sum = 0;
+      for (let i = 0; i < n * n; i++) sum += px[i * 2 + ch]!;
+      expect(Math.abs(sum / (n * n) - 127.5)).toBeLessThan(1);
+    }
+    // 32 px blocks: no camouflage blotches (the old 16-cell octave swung their means ~68/255 peak to peak)
+    const B = 32, means: number[] = [];
+    for (let by = 0; by < n / B; by++) for (let bx = 0; bx < n / B; bx++) {
+      let t = 0;
+      for (let y = 0; y < B; y++) for (let x = 0; x < B; x++) t += px[((by * B + y) * n + bx * B + x) * 2]!;
+      means.push(t / (B * B));
+    }
+    expect(Math.max(...means) - Math.min(...means)).toBeLessThan(36);
+    expect(WASHI_POOL).toBeLessThanOrEqual(0.012);
+    expect(WASHI_MOD_MAX).toBeGreaterThanOrEqual(0.04);
+    expect(WASHI_MOD_MAX).toBeLessThanOrEqual(0.06);
+    const finish = new WoodblockFinishEffect(createWashiPaperTexture(16));
+    expect(finish.getFragmentShader()).toContain(`clamp(paperMod, -${WASHI_MOD_MAX.toFixed(3)}, ${WASHI_MOD_MAX.toFixed(3)})`);
+    finish.dispose();
+  });
+
+  it("gives a swollen keyblock its fractional third pixel without ever boxing rigging", () => {
+    const cam = new THREE.PerspectiveCamera();
+    const mrt = new WoodblockMRTPass(new THREE.Scene(), cam);
+    const composite = new WoodblockCompositePass(mrt, cam);
+    const frag = (composite as unknown as { fullscreenMaterial: THREE.ShaderMaterial }).fullscreenMaterial.fragmentShader;
+    expect(frag).toContain("p + ivec2(3, 0)");
+    expect(frag).toContain("clamp(weight - 2.0, 0.0, 1.0) * (1.0 - thin3) * (1.0 - thin2) * (1.0 - thin)");
+    expect(frag).toContain("if (weight > 2.0 && thin < 0.5)");
+    mrt.dispose(); composite.dispose();
+  });
+
+  it("antialiases staggered courses on their continuous coordinate and fades mokume to its mean", () => {
+    expect(WB_CARVE_GLSL).toContain("float wbSeamW(float x, float fw, float w)");
+    expect(WOODBLOCK_FRAG).toContain("wbSeamW(colm, colFw, 0.016)");
+    expect(WOODBLOCK_FRAG).toContain("float colFw = fwidth(colu);");
+    expect(WOODBLOCK_FRAG).not.toContain("fwidth(colm)");
+    expect(WOODBLOCK_FRAG).toContain("wbSeamW(ju + wbHash12(vec2(floor(sh), 3.7)), fwidth(ju), 0.035)");
+    expect(WOODBLOCK_FRAG).toContain("float grain = 0.5 * sin(6.2831853 * gv) * wbCarveFade(fwidth(gv));");
+    expect(WOODBLOCK_FRAG).not.toContain("(grain - 0.5)");
+  });
+
+  it("keeps golden-dusk almond blossom pastel peach (HSL S < 0.5, never alarm scarlet)", () => {
+    expect(WB_DUSK_BLOSSOM_SAT).toBeLessThan(0.5);
+    expect(WOODBLOCK_FRAG).toContain("col = wbPastelCap(col, smoothstep(0.02, 0.2, max(duskBounce, uWbDusk * clearSky)));");
+    const hex = (c: readonly number[]) => `#${new THREE.Color(c[0], c[1], c[2]).getHexString()}`;
+    // blossom pink pushed by a warm dusk sun plane, from pale petals to the hottest bounce
+    for (const c of [[0.9, 0.35, 0.3], [0.8, 0.2, 0.12], [0.6, 0.12, 0.08], [0.35, 0.06, 0.05], [0.95, 0.55, 0.45], [0.25, 0.08, 0.1]] as [number, number, number][]) {
+      const out = pastelCap(c);
+      const hsl = hexToHsl(hex(out));
+      expect(hsl.s).toBeLessThan(0.5);
+      expect(isAlarmScarlet(hex(out))).toBe(false);
+    }
+    // greens and already-pastel petals pass untouched
+    for (const c of [[0.1, 0.3, 0.1], [0.8, 0.6, 0.55]] as [number, number, number][]) pastelCap(c).forEach((v, i) => expect(v).toBeCloseTo(c[i]!, 9));
+  });
+
+  it("eases the DEWS aizuri-e saturation (~1.5 s) instead of snapping, and snaps on the first frame and reduced motion", () => {
+    expect(AIZURI_EASE_S).toBeCloseTo(1.5, 9);
+    expect(easeAizuriSat(NaN, 0.3, 0.016)).toBe(0.3);
+    expect(easeAizuriSat(0.45, 0.3, 0)).toBe(0.3);
+    expect(easeAizuriSat(0.45, 0.3, 0.016, true)).toBe(0.3);
+    const saved = woodblockGlobals.uAizuriSat.value;
+    const weather = { band: "CALM" as string };
+    const ctx = {
+      uniforms: createWorldUniforms(), timeOfDay: { hour: 12 },
+      services: new Map<string, unknown>([["weather", weather], ["motion", { reduced: false }]]),
+    } as unknown as EngineContext;
+    const mats = new WoodblockMaterials(ctx.uniforms);
+    try {
+      mats.update(ctx);
+      const calm = woodblockGlobals.uAizuriSat.value;
+      expect(calm).toBe(aizuriSatFor("CALM"));
+      weather.band = "DANGER";
+      const danger = aizuriSatFor("DANGER");
+      expect(danger).toBeLessThan(calm);
+      const trace: number[] = [];
+      for (let i = 0; i < 90; i++) { ctx.uniforms.uTime.value += 1 / 60; mats.update(ctx); trace.push(woodblockGlobals.uAizuriSat.value); }
+      // no frame jumps more than a sliver of the step, the path is monotone, and 1.5 s covers ~63 %
+      expect(Math.abs(trace[0]! - calm)).toBeLessThan(0.02 * (calm - danger) + 1e-9);
+      for (let i = 1; i < trace.length; i++) expect(trace[i]!).toBeLessThanOrEqual(trace[i - 1]!);
+      expect((calm - trace[89]!) / (calm - danger)).toBeCloseTo(1 - Math.exp(-1.5 / AIZURI_EASE_S), 2);
+      for (let i = 0; i < 900; i++) { ctx.uniforms.uTime.value += 1 / 60; mats.update(ctx); }
+      expect(woodblockGlobals.uAizuriSat.value).toBeCloseTo(danger, 4);
+      // recovery eases back the same way; an explicit dt is honoured
+      weather.band = "CALM";
+      mats.update(ctx, 0.75);
+      const mid = woodblockGlobals.uAizuriSat.value;
+      expect(mid).toBeGreaterThan(danger);
+      expect(mid).toBeLessThan(calm);
+      // reduced motion snaps
+      (ctx.services as Map<string, unknown>).set("motion", { reduced: true });
+      mats.update(ctx, 0.016);
+      expect(woodblockGlobals.uAizuriSat.value).toBe(calm);
+    } finally {
+      mats.dispose();
+      woodblockGlobals.uAizuriSat.value = saved;
+    }
   });
 });

@@ -58,21 +58,28 @@ it("keeps the horizon beyond visible land and invalidates camera geometry only f
   expect(frame.geometry.R).toBeLessThan(1314);
 });
 
-it("never shows the legacy sky card above the Floating Atlas (v3 at or past the horizon fade), and keeps it below", () => {
+it("never shows the legacy sky card on a v3 archipelago at any pitch, and keeps v1/v2 exactly as before", () => {
   const bd = { uCam: { value: new THREE.Vector3() }, uFwdAzV: { value: 0 }, uR: { value: 0 }, uSpan: { value: 0 },
     uYBot: { value: 0 }, uYTop: { value: 0 }, uPxDeg: { value: 0 } };
-  const visibleAt = (pitchDeg: number, version?: number) => {
+  const frameAt = (pitchDeg: number, version?: number) => {
     const camera = new THREE.PerspectiveCamera(44, 1.6, 1, 20000), target = new THREE.Vector3();
     const layout = (version ? { version } : {}) as unknown as HarbourLayout;
     const ctx = { camera, uniforms: createWorldUniforms(), services: new Map<string, unknown>([["layout", layout]]), rig: { target } } as unknown as EngineContext;
     const angle = THREE.MathUtils.degToRad(pitchDeg), mesh = new THREE.Mesh();
     camera.position.set(0, 1200 * Math.sin(angle), 1200 * Math.cos(angle));
     camera.lookAt(target); camera.updateMatrixWorld();
-    new SkyCameraFrame().update(ctx, mesh, bd, { value: new THREE.Vector4() });
-    return mesh.visible;
+    const frame = new SkyCameraFrame();
+    frame.update(ctx, mesh, bd, { value: new THREE.Vector4() });
+    return { visible: mesh.visible, band: frame.geometry.bandInFrame, R: frame.geometry.R };
   };
-  for (const pitch of [62, 64, 70, 80]) expect(visibleAt(pitch, 3)).toBe(false);
-  for (const pitch of [15, 26, 40]) expect(visibleAt(pitch, 3)).toBe(true);
+  // v3: the card never comes back on — not at Waterline / Passage pitches, not at the Atlas, not looking up
+  for (const pitch of [-20, -5, 5, 15, 26, 40, 62, 64, 70, 80]) expect(frameAt(pitch, 3).visible).toBe(false);
+  // …while the horizon geometry stays live for the sea and horizonDistance()
+  for (const pitch of [15, 26, 40]) {
+    const v3 = frameAt(pitch, 3), v2 = frameAt(pitch);
+    expect(v3.band).toBe(true);
+    expect(v3.R).toBeCloseTo(v2.R, 6);
+  }
   // a legacy (v1/v2) harbour keeps its card wherever its top edge still shows
-  expect(visibleAt(64)).toBe(true);
+  for (const pitch of [15, 26, 40, 64]) expect(frameAt(pitch).visible).toBe(true);
 });

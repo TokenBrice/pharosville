@@ -93,7 +93,7 @@ describe("decorative light preview", () => {
     const tod = new TimeOfDay(), u = createWorldUniforms();
     const now = new Date(2026, 9, 19, 9, 30, 0, 0).getTime();
     expect(tod.getLightPreview()).toBe("live");
-    for (const [preset, hour] of [["dawn", 6.33], ["noon", 12], ["dusk", 17.6], ["night", 22]] as const) {
+    for (const [preset, hour] of [["dawn", 6.33], ["noon", 12], ["dusk", 18.8], ["night", 22]] as const) {
       tod.setLightPreview(preset);
       tod.update(now, 1, u);
       expect(tod.getLightPreview()).toBe(preset);

@@ -15,6 +15,7 @@ import type { WorldUniforms } from "../engine/uniforms";
 import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
+import { lampWaveUniforms } from "../lights/lamp-wave";
 import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
   createWoodblockSurface, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
@@ -30,10 +31,14 @@ const smooth = (x: number, a: number, b: number) => { const t = Math.min(1, Math
 
 /**
  * Mood weights from the light state: night closes the day; a low sun splits into dawn (morning) or dusk (evening);
- * storm cover (DEWS ALERT+) and stale fog take their share last. Weights sum to 1. The golden hours are long: the
- * dusk palette already warms a late-afternoon sun (sunY < LOW_SUN_TOP) so the press never reads as noon overcast.
+ * storm cover (DEWS ALERT+) and stale fog take their share last. Weights sum to 1. Wave 2: the dawn/dusk palettes
+ * open only below LOW_SUN_TOP (~21° of sun), so the midday and afternoon sun prints crisp Mediterranean noon instead
+ * of a muddy warm putty; the golden hours keep the whole low-sun arc.
+ *
+ * ONE light clock: the sky dome (sky/sky-system.ts) and the woodblock sea read these same weights and blendMood(), so
+ * stone, sea and sky always print in the same hour.
  */
-export const LOW_SUN_TOP = 0.62;
+export const LOW_SUN_TOP = 0.36;
 export function moodWeights(s: { night: number; sunY: number; hour: number; storm?: number; stale?: number }): MoodWeights {
   const night = Math.min(1, Math.max(0, s.night)), day = 1 - night;
   const low = (1 - smooth(s.sunY, 0.1, LOW_SUN_TOP)) * day;
@@ -48,13 +53,23 @@ export function moodWeights(s: { night: number; sunY: number; hour: number; stor
   return w;
 }
 
+/** The dusk parchment ashlar opens below DUSK_PARCHMENT_TOP (sunY) and is full at DUSK_PARCHMENT_FULL. */
+export const DUSK_PARCHMENT_TOP = 0.45;
+export const DUSK_PARCHMENT_FULL = 0.2;
+
 /**
- * The evening share for the dusk parchment ashlar (uWbDusk): 0 before noon and at night, opening from a late-afternoon
- * sun (sunY 0.9) to 1 at sunY 0.4, so the Passage's golden hours warm the stone before the low-sun bounce does.
+ * The evening share for the dusk parchment ashlar (uWbDusk): 0 before noon and at night, opening from a low afternoon
+ * sun (sunY DUSK_PARCHMENT_TOP) to 1 at DUSK_PARCHMENT_FULL, so a midday / afternoon sun keeps crisp ivory limestone
+ * and only the golden hours warm the stone toward parchment.
  */
 export function duskParchment(s: { night: number; sunY: number; hour: number }): number {
   const day = 1 - Math.min(1, Math.max(0, s.night));
-  return (s.hour >= 12 ? 1 : 0) * day * (1 - smooth(s.sunY, 0.4, 0.9));
+  return (s.hour >= 12 ? 1 : 0) * day * (1 - smooth(s.sunY, DUSK_PARCHMENT_FULL, DUSK_PARCHMENT_TOP));
+}
+
+/** Key-shadow PCF taps on the woodblock surfaces: 8 (rotated Poisson) on High, 4 on Medium / Low / Lite. */
+export function woodblockShadowTaps(tier: string | undefined, lite = false): 4 | 8 {
+  return tier === "high" && !lite ? 8 : 4;
 }
 
 /** Surface value at full night (Law 4 deep velvet night: unlit stone sinks under the lit windows, fires and beam). */
@@ -96,6 +111,18 @@ export function aizuriSatFor(band: string | null | undefined): number {
  * storm grade (0..1, eased with the cloud cover) contracts smoothly toward WARNING, so a storm sky always prints in
  * Prussian indigo even while the band is unknown or a cover override (?cloud=) runs ahead of the reading.
  */
+/** Time constant (s) of the aizuri-e saturation easing: a DEWS band change washes in like the cloud cover. */
+export const AIZURI_EASE_S = 1.5;
+
+/**
+ * One frame of the aizuri-e easing: exponential toward `target` over AIZURI_EASE_S. Snaps on the first frame
+ * (`current` not finite), on a non-positive or non-finite `dt` and under reduced motion.
+ */
+export function easeAizuriSat(current: number, target: number, dt: number, reduced = false): number {
+  if (reduced || !Number.isFinite(current) || !(dt > 0) || !Number.isFinite(dt)) return target;
+  return target + (current - target) * Math.exp(-dt / AIZURI_EASE_S);
+}
+
 export function aizuriSatForWeather(band: string | null | undefined, storm: number): number {
   const s = Math.min(1, Math.max(0, storm));
   return Math.min(aizuriSatFor(band), 1 - (1 - DEWS_AIZURI_SAT.WARNING) * s);
@@ -143,7 +170,35 @@ export interface WoodblockSurfaceOptions {
   emissive?: THREE.Color | undefined;
   side?: THREE.Side | undefined;
   objectAttr?: boolean | undefined;
+  /** The geometry carries the recovered kit pattern ids (WB_PATTERN_ATTR, see recoverPatternIds). */
+  patternAttr?: boolean | undefined;
   key?: string | undefined;
+}
+
+/** Name of the float vertex attribute that keeps a legacy kit mesh's pattern id once COLOR_0.a is reset to AO 1. */
+export const WB_PATTERN_ATTR = "_wbpattern";
+
+/**
+ * Legacy hb_opaque / hb_kit meshes (the Blender Pharos, civic kit) store patternId / 16 in COLOR_0.a, not baked AO.
+ * Moves the ids into WB_PATTERN_ATTR (so hb_wb_arch carves genuine dressed ashlar, boards, tiles…) and resets the
+ * alpha to a clean AO of 1. Idempotent: a geometry already recovered (shared by several meshes) is left alone.
+ * Returns true when the geometry carries the pattern attribute afterwards.
+ */
+export function recoverPatternIds(geometry: THREE.BufferGeometry): boolean {
+  if (geometry.getAttribute(WB_PATTERN_ATTR)) return true;
+  const col = geometry.getAttribute("color") as THREE.BufferAttribute | undefined;
+  if (!col || col.itemSize !== 4 || (col as unknown as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) return false;
+  const arr = col.array as Float32Array | Uint8Array | Uint16Array;
+  const one = col.normalized && arr instanceof Uint8Array ? 255
+    : col.normalized && arr instanceof Uint16Array ? 65535 : 1;
+  const ids = new Float32Array(col.count);
+  for (let i = 0; i < col.count; i++) {
+    ids[i] = Math.floor((arr[i * 4 + 3] / one) * 16 + 0.5);
+    arr[i * 4 + 3] = one;
+  }
+  col.needsUpdate = true;
+  geometry.setAttribute(WB_PATTERN_ATTR, new THREE.BufferAttribute(ids, 1));
+  return true;
 }
 
 interface PoolLike { uPoolTex: THREE.IUniform<THREE.Texture>; uPoolBounds: THREE.IUniform<THREE.Vector4>; uLampFar: THREE.IUniform<number> }
@@ -154,6 +209,9 @@ export class WoodblockMaterials {
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private lite = false;
   private readonly devBand = devDewsBand();
+  /** The eased aizuri-e saturation (NaN until the first frame) and the world time it was last eased at. */
+  private aizuriSat = NaN;
+  private aizuriTime = NaN;
 
   constructor(world: WorldUniforms, pool?: PoolLike) {
     const black = pool?.uPoolTex ?? { value: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }) };
@@ -177,7 +235,9 @@ export class WoodblockMaterials {
       uWbShadow: { value: NO_SHADOW },
       uWbShadowMat: { value: new THREE.Matrix4() },
       uWbShadowP: { value: new THREE.Vector4(0, 0.0005, 0, 1) },
+      uWbShadowK: { value: new THREE.Vector4(0.2, 4, 0, 0) },
       ...cloudShadowUniforms,
+      ...lampWaveUniforms,
       ...woodblockGlobals,
     };
   }
@@ -186,13 +246,13 @@ export class WoodblockMaterials {
 
   /** A woodblock program for one source material on one object (cached; per-material uniforms only differ). */
   surface(kind: WoodblockKind, opts: WoodblockSurfaceOptions = {}): THREE.ShaderMaterial {
-    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}`;
+    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}`;
     let m = this.materials.get(key);
     if (!m) {
       m = createWoodblockSurface({
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
         emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
-        lite: this.lite, side: opts.side, objectAttr: opts.objectAttr,
+        lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
       });
       this.materials.set(key, m);
     }
@@ -214,12 +274,8 @@ export class WoodblockMaterials {
           // Legacy hb_window stores (lit, warmth, paneId) in COLOR_0, not sRGB pigment.
           if (col) mesh.geometry.deleteAttribute("color");
         } else if (col && col.itemSize === 4) {
-          // Legacy hb_opaque/hb_kit stores patternId/16 in COLOR_0.a, not baked AO.
-          const arr = col.array as Float32Array | Uint8Array | Uint16Array;
-          const one = col.normalized && arr instanceof Uint8Array ? 255
-            : col.normalized && arr instanceof Uint16Array ? 65535 : 1;
-          for (let i = 0; i < col.count; i++) arr[i * 4 + 3] = one;
-          col.needsUpdate = true;
+          // Legacy hb_opaque/hb_kit stores patternId/16 in COLOR_0.a, not baked AO: keep the ids, reset the AO
+          recoverPatternIds(mesh.geometry);
         }
       }
       const objectId = woodblockObjectId(objectNameOf(mesh));
@@ -232,6 +288,7 @@ export class WoodblockMaterials {
         emissive: kind === "emissive" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
         side: kind === "foliage" ? THREE.DoubleSide : src?.side,
         objectAttr: !!mesh.geometry?.getAttribute?.("_objectid"),
+        patternAttr: kind === "arch" && !!mesh.geometry?.getAttribute?.(WB_PATTERN_ATTR),
       });
       // (the GLB's own materials stay with the AssetStore that owns the imported buffers)
       mesh.material = material;
@@ -262,8 +319,11 @@ export class WoodblockMaterials {
     return () => { this.setLite(prev); };
   }
 
-  /** Per-frame: mood blend, key shadow binding, DEWS aizuri-e, stale/storm value. */
-  update(ctx: EngineContext): void {
+  /**
+   * Per-frame: mood blend, key shadow binding, DEWS aizuri-e, stale/storm value. `dt` (s) defaults to the advance of the
+   * world clock (uTime) since the last call.
+   */
+  update(ctx: EngineContext, dt?: number): void {
     const W = ctx.uniforms;
     const sky = ctx.services.get("sky");
     const cover = sky?.shared.uWeatherSea.value.x ?? 0;
@@ -274,7 +334,13 @@ export class WoodblockMaterials {
     this.shared.uWbValue.value = woodblockValue(night, storm);
     this.shared.uWbDusk.value = duskParchment({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour });
     this.shared.uWbFog.value = Math.max(0.00012, W.uFogDensity.value * 0.55);
-    woodblockGlobals.uAizuriSat.value = aizuriSatForWeather(ctx.services.get("weather")?.band ?? this.devBand, storm);
+    // the band's saturation eases in (a DEWS change never snaps the whole print from one hour to the next)
+    const target = aizuriSatForWeather(ctx.services.get("weather")?.band ?? this.devBand, storm);
+    const now = W.uTime.value;
+    const step = dt ?? (Number.isFinite(this.aizuriTime) ? Math.min(0.1, now - this.aizuriTime) : 0);
+    this.aizuriTime = now;
+    this.aizuriSat = easeAizuriSat(this.aizuriSat, target, step, ctx.services.get("motion")?.reduced ?? false);
+    woodblockGlobals.uAizuriSat.value = this.aizuriSat;
     const sun = ctx.services.get("sun");
     const map = sun?.key.shadow.map?.depthTexture ?? null;
     const p = this.shared.uWbShadowP.value as THREE.Vector4;
@@ -282,6 +348,9 @@ export class WoodblockMaterials {
       this.shared.uWbShadow.value = map;
       (this.shared.uWbShadowMat.value as THREE.Matrix4).copy(sun.key.shadow.matrix);
       p.set(1, (sun.key.shadow.radius * 0.8) / Math.max(1, sun.key.shadow.mapSize.x), 0, sun.key.shadow.intensity);
+      // bounded receiver bias from the fit's world texel; 8-tap rotated Poisson on High, 4-tap on Medium / Lite
+      (this.shared.uWbShadowK.value as THREE.Vector4).set(
+        sun.shadowTexelWorld, woodblockShadowTaps(ctx.services.get("quality")?.settings.tier, this.lite), 0, 0);
     } else {
       this.shared.uWbShadow.value = NO_SHADOW;
       p.x = 0;

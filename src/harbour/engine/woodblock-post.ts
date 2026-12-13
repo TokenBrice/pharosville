@@ -9,13 +9,16 @@
  *                           Right after that blit (exact opaque depth bound, before Pass B transparents) the optional
  *                           HiddenKeylinePass prints dashed ink / gold silhouettes of tracked targets hidden by crags.
  *   WoodblockCompositePass  after the scene-linear passes and the NaN scrub: Prussian-ink keylines from an
- *                           asymmetric 5-tap depth silhouette + RT1 normal creases + object-id edges (thin/foliage
- *                           pixels never box), a 1-px sun-facing cream-gold catchlight inside gold-rim edges, and the
+ *                           asymmetric 1- and 2-px depth silhouette ring, pressure-modulated to a 0.6-2.2 px calligraphic
+ *                           keyblock (shadow undersides swell, sunlit crests thin or break into gilded rim) + RT1 normal
+ *                           creases + object-id edges (thin/foliage pixels never box or swell), a 1-px sun-facing
+ *                           cream-gold catchlight inside gold-rim edges, and the
  *                           stale-data sumi fog flattened into bokashi planes (Pharos and the PSI beam stay clear).
  *   WoodblockFinishEffect   in the merged bloom pass (display-referred): the hue-preserving woodblock softclip
  *                           (exactly 1:1 on [0, 0.85], smooth HDR shoulder above, replacing AgX + the 3D LUT), the
- *                           screen-locked washi tooth (512² RG8, CSS pixels) and the static translucent cream-washi
- *                           suyari-gasumi at Atlas pitch (an open sky notch over the sun), parting as the camera descends.
+ *                           screen-locked tactile washi tooth (512² RG8, CSS pixels, ~8 %) and the static crisp cut-washi
+ *                           suyari-gasumi at Atlas pitch (gold-leaf lips, an open sky notch over the sun), parting as the
+ *                           camera descends.
  *
  * GTAO, god rays and tilt-shift live in the legacy main EffectPass, which is disabled in woodblock mode.
  */
@@ -66,9 +69,15 @@ vec3 wbSoftclip3(vec3 c) {
 export const WASHI_SIZE = 512;
 
 /**
- * Tileable 512² RG8 washi: R = cellulose fibre tooth (periodic value noise + long fibres), G = laid/chain lines.
- * Deterministic and seamless across every edge so it can be sampled screen-locked with REPEAT wrapping.
+ * Tileable 512² RG8 washi: R = cellulose fibre tooth (fine kōzo harmonics + long fibres), G = laid/chain lines.
+ * Deterministic and seamless across every edge so it can be sampled screen-locked with REPEAT wrapping. No coarse
+ * macro octave (a 32 px blotch read as camouflage in the cerulean sky): the tooth is WASHI_OCTAVES of 16, 4 and 2 px
+ * cells, the chain lines are faint (WASHI_CHAIN_GAIN), and both channels are recentred to a mean of exactly 0.5 so the
+ * finish's (paper - 0.5) modulation carries no net darkening.
  */
+export const WASHI_OCTAVES: readonly (readonly [cells: number, weight: number])[] = [[32, 0.12], [128, 0.38], [256, 0.5]];
+export const WASHI_CHAIN_GAIN = 0.12;
+
 export function bakeWashiPaper(size = WASHI_SIZE, seed = 1847): Uint8Array {
   const out = new Uint8Array(size * size * 2);
   const hash = (x: number, y: number, s: number) => {
@@ -95,15 +104,24 @@ export function bakeWashiPaper(size = WASHI_SIZE, seed = 1847): Uint8Array {
       fibre[k] = Math.min(1, fibre[k] + amp * (1 - Math.abs(t / len - 0.5) * 1.6) * 0.5);
     }
   }
-  const chain = size / 8, laid = size / 128;
+  const chain = size / 8, laid = Math.max(1, size / 128);
+  const R = new Float32Array(size * size), G = new Float32Array(size * size);
+  let sumR = 0, sumG = 0;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const tooth = 0.55 * periodic(x, y, 64, 1) + 0.3 * periodic(x, y, 16, 2) + 0.15 * periodic(x, y, 128, 3);
-    const r = Math.min(1, Math.max(0, tooth * 0.8 + fibre[y * size + x] * 0.35));
+    let tooth = 0;
+    for (let o = 0; o < WASHI_OCTAVES.length; o++) tooth += WASHI_OCTAVES[o][1] * periodic(x, y, WASHI_OCTAVES[o][0], o + 1);
+    const r = tooth * 0.8 + fibre[y * size + x] * 0.35;
     const ly = 0.5 + 0.5 * Math.cos(((y % laid) / laid) * Math.PI * 2);
     const cx = Math.max(0, 1 - Math.abs(((x % chain) / chain) - 0.5) * 2 * 24);
-    const g = Math.min(1, 0.35 + 0.35 * ly + 0.3 * cx) * (0.85 + 0.15 * periodic(x, y, 32, 4));
-    out[(y * size + x) * 2] = Math.round(r * 255);
-    out[(y * size + x) * 2 + 1] = Math.round(g * 255);
+    const g = (0.35 + 0.35 * ly + WASHI_CHAIN_GAIN * cx) * (0.85 + 0.15 * periodic(x, y, 32, 4));
+    R[y * size + x] = r; G[y * size + x] = g;
+    sumR += r; sumG += g;
+  }
+  // recentre both channels on exactly 0.5 (the finish reads paper - 0.5): zero net bias, then quantise
+  const n = size * size, offR = 0.5 - sumR / n, offG = 0.5 - sumG / n;
+  for (let i = 0; i < n; i++) {
+    out[i * 2] = Math.round(Math.min(1, Math.max(0, R[i] + offR)) * 255);
+    out[i * 2 + 1] = Math.round(Math.min(1, Math.max(0, G[i] + offG)) * 255);
   }
   return out;
 }
@@ -314,6 +332,12 @@ export class WoodblockMRTPass extends Pass {
 
 // ------------------------------------------------------------------------------------------------ composite
 
+/**
+ * Pressure-modulated keyblock line width (CSS-independent device px): shadow undersides and near silhouettes swell
+ * toward max, sunlit crests thin toward min (or break open into gilded paper rim), distance tapers back to 1 px.
+ */
+export const KEYLINE_PX = { min: 0.6, base: 1.3, max: 2.2 } as const;
+
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 in vec2 vUv;
@@ -323,7 +347,7 @@ uniform highp sampler2D uDepth;
 uniform sampler2D uInk;
 #endif
 uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat;
-uniform vec3 uInkCol, uRimCol, uStaleCol, uSunView;
+uniform vec3 uInkCol, uRimCol, uStaleCol, uSunView, uUpView;
 ${WB_INK_GLSL}
 float wbDist(ivec2 p) {
   float d = texelFetch(uDepth, p, 0).r;
@@ -360,6 +384,19 @@ void main() {
   float both = max(min(rel.x, rel.y), min(rel.z, rel.w));
   float thinCut = smoothstep(0.004, 0.02, both);
   float inkW = 0.7, thin = 0.0, gold = 0.0, crease = 0.0, idEdge = 0.0, oid = 0.0;
+  // the 2-px ring: the second pixel in from an occluder's edge (the swollen keyblock stroke and the gold catchlight)
+  vec4 d2 = vec4(wbDist(clamp(p + ivec2(-2, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(2, 0), ivec2(0), hi)),
+                 wbDist(clamp(p + ivec2(0, -2), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 2), ivec2(0), hi)));
+  vec4 rel2 = (d2 - dc) / max(dc, 1.0);
+  float sil2 = dc < 1e5 ? smoothstep(0.012, 0.05, max(max(rel2.x, rel2.y), max(rel2.z, rel2.w))) : 0.0;
+  // open on both sides within 2 px: an element at most ~3 px thick keeps the single-pixel line (rigging never swells)
+  float thin2 = smoothstep(0.004, 0.02, max(min(rel2.x, rel2.y), min(rel2.z, rel2.w)));
+  float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
+  // variable-weight calligraphic keyblock (px): ${KEYLINE_PX.base} by default, swelling to ${KEYLINE_PX.max} on shadow undersides and
+  // thinning to ${KEYLINE_PX.min} on sunlit crests, carved by a low-frequency brush pressure and the paper's tooth
+  float weight = ${KEYLINE_PX.base.toFixed(2)}, sunFace = 0.0;
+  float brush = 0.5 + 0.5 * sin(float(p.x) * 0.0123 + 1.7 * sin(float(p.y) * 0.0091)) * sin(float(p.y) * 0.0157 + 1.3 + 0.8 * sin(float(p.x) * 0.007));
+  float tooth = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))));
 #ifndef HB_LITE
   vec4 c = texelFetch(uInk, p, 0);
   vec4 fc = wbFlags(c.a);
@@ -378,25 +415,40 @@ void main() {
       crease = max(crease, near2 * smoothstep(0.42, 0.76, 1.0 - dot(nc, wbOctDecode(r2.rg))));
       idEdge = max(idEdge, near2 * step(0.5, abs(floor(r2.b * 255.0 + 0.5) - oid)));
     }
+    sunFace = dot(nc, normalize(uSunView));
+    float under = smoothstep(0.0, 0.7, -dot(nc, normalize(uUpView)));
+    float lit = smoothstep(0.15, 0.75, sunFace) * clearSky * (1.0 - uNight);
+    weight += 0.75 * under + 0.45 * (1.0 - smoothstep(-0.25, 0.25, sunFace)) - 0.62 * lit
+      + 0.4 * (brush - 0.5) + 0.16 * (tooth - 0.5);
   }
 #endif
+  // distant ink tapers back to a crisp single pixel
+  weight = mix(clamp(weight, ${KEYLINE_PX.min.toFixed(2)}, ${KEYLINE_PX.max.toFixed(2)}), 1.0, smoothstep(120.0, 520.0, dc));
   // thin/foliage pixels never box: their silhouette is the shape itself, not an outline around it
   float boxing = mix(1.0, 1.0 - thinCut, max(thin, step(0.5, thinCut)));
+  float stroke = max(sil * min(weight, 1.0), sil2 * clamp(weight - 1.0, 0.0, 1.0) * (1.0 - thin2) * (1.0 - thin));
+  // the outer ring: a stroke swollen past 2 px (to ${KEYLINE_PX.max} on shadow undersides) takes its fractional third pixel; an
+  // element at most ~5 px thick (rigging, masts, needles) and every thin pixel keep their line
+  if (weight > 2.0 && thin < 0.5) {
+    vec4 d3 = vec4(wbDist(clamp(p + ivec2(-3, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(3, 0), ivec2(0), hi)),
+                   wbDist(clamp(p + ivec2(0, -3), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 3), ivec2(0), hi)));
+    vec4 rel3 = (d3 - dc) / max(dc, 1.0);
+    float sil3 = dc < 1e5 ? smoothstep(0.012, 0.05, max(max(rel3.x, rel3.y), max(rel3.z, rel3.w))) : 0.0;
+    float thin3 = smoothstep(0.004, 0.02, max(min(rel3.x, rel3.y), min(rel3.z, rel3.w)));
+    stroke = max(stroke, sil3 * clamp(weight - 2.0, 0.0, 1.0) * (1.0 - thin3) * (1.0 - thin2) * (1.0 - thin));
+  }
   // aerial ink taper: interior normal creases read crisply up close without drowning distant dense architecture
   float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
-  float edge = max(sil * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
-  vec3 ink = uInkCol / max(uWbExposure, 1e-3);
+  float edge = max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
+  // sunlit gold-rim crests break the keyblock open into gilded paper where the brush lifts
+  float breakOpen = gold * smoothstep(0.55, 0.85, sunFace) * clearSky * (1.0 - uNight) * smoothstep(0.55, 0.8, brush);
+  vec3 ink = mix(uInkCol, uRimCol, breakOpen * 0.8) / max(uWbExposure, 1e-3);
   col = mix(col, ink, clamp(edge, 0.0, 1.0));
   // 1-px sun-facing catchlight just inside gold-rim silhouettes (2-px far taps that the 1-px ring missed)
 #ifndef HB_LITE
   if (gold > 0.5 && sil < 0.5) {
-    vec4 d2 = vec4(wbDist(clamp(p + ivec2(-2, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(2, 0), ivec2(0), hi)),
-                   wbDist(clamp(p + ivec2(0, -2), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 2), ivec2(0), hi)));
-    vec4 rel2 = (d2 - dc) / max(dc, 1.0);
-    float sil2 = smoothstep(0.012, 0.05, max(max(rel2.x, rel2.y), max(rel2.z, rel2.w)));
-    float sunFace = smoothstep(0.1, 0.5, dot(wbOctDecode(c.rg), normalize(uSunView)));
-    float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
-    col = mix(col, uRimCol / max(uWbExposure, 1e-3), sil2 * sunFace * (1.0 - 0.6 * uNight) * clearSky * 0.85);
+    float sunCatch = smoothstep(0.1, 0.5, sunFace);
+    col = mix(col, uRimCol / max(uWbExposure, 1e-3), sil2 * sunCatch * (1.0 - smoothstep(0.15, 0.7, uNight)) * clearSky * 0.85);
   }
 #endif
   // stale data: sumi-grey fog flattened into bokashi planes; Pharos and the PSI beam stay legible
@@ -419,6 +471,7 @@ export class WoodblockCompositePass extends Pass {
   private readonly material: THREE.ShaderMaterial;
   private readonly cam: THREE.PerspectiveCamera;
   private readonly sunTmp = new THREE.Vector3();
+  private readonly upTmp = new THREE.Vector3();
 
   constructor(private readonly mrt: WoodblockMRTPass, camera: THREE.PerspectiveCamera) {
     super("WoodblockCompositePass");
@@ -437,6 +490,7 @@ export class WoodblockCompositePass extends Pass {
         uRimCol: { value: linear(WOODBLOCK_TOKENS.paperRim) },
         uStaleCol: { value: linear(WOODBLOCK_TOKENS.staleFogDay) },
         uSunView: { value: new THREE.Vector3(0, 1, 0) },
+        uUpView: { value: new THREE.Vector3(0, 1, 0) },
       },
       defines: {},
       depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
@@ -461,6 +515,7 @@ export class WoodblockCompositePass extends Pass {
     const u = this.material.uniforms;
     u.uNear.value = this.cam.near; u.uFar.value = this.cam.far;
     (u.uSunView.value as THREE.Vector3).copy(this.sunTmp.copy(sunWorld).transformDirection(this.cam.matrixWorldInverse));
+    (u.uUpView.value as THREE.Vector3).copy(this.upTmp.set(0, 1, 0).transformDirection(this.cam.matrixWorldInverse));
     u.uNight.value = night;
     u.uStale.value = stale;
     (u.uStaleCol.value as THREE.Color).set(WOODBLOCK_TOKENS.staleFogDay).lerp(linear(WOODBLOCK_TOKENS.staleFogNight), staleNight);
@@ -481,35 +536,46 @@ export class WoodblockCompositePass extends Pass {
 
 // ------------------------------------------------------------------------------------------------ finish
 
-/** Suyari-gasumi pigments: warm parchment washi body and its gold-dust scrolled lip (sRGB). */
-export const SUYARI_CREAM = { lit: "#f2e2bc", edge: "#e3cb98" } as const;
+/** Suyari-gasumi pigments: warm parchment washi body, its deeper stepped second tone and the gold-leaf lip (sRGB). */
+export const SUYARI_CREAM = { lit: "#f4e6c4", edge: "#e6d0a2", gold: "#d9b56c" } as const;
 /**
- * The ribbons are woodblock-cut, not fogged: each tier's edge feathers over SUYARI_FEATHER (+ one pixel of AA), in
- * three layered tiers (share of the band's height) whose coverage steps add up to an opaque body at the margin.
+ * The ribbons are woodblock-cut, not fogged: every tier's cut edge feathers over SUYARI_FEATHER_PX device pixels, in
+ * three layered tiers (share of the band's height). The outer tier prints the lit body; the inner tiers step the
+ * second, deeper parchment tone (SUYARI_TIER_STEPS: the tone share each tier adds, summing to the full step).
  */
-export const SUYARI_FEATHER = 0.0055;
+export const SUYARI_FEATHER_PX = 1.75;
 export const SUYARI_TIERS = [1, 0.7, 0.42] as const;
-export const SUYARI_TIER_STEPS = [0.78, 0.14, 0.08] as const;
-/** Peak suyari-gasumi opacity: translucent mist, never an opaque curtain. */
-export const SUYARI_OPACITY = 0.82;
+export const SUYARI_TIER_STEPS: readonly [number, number, number] = [0, 0.55, 0.45];
+/** Crisp near-opaque cut washi: the sea and the islands under the band never smear through. */
+export const SUYARI_OPACITY = 0.92;
 /** The top band's open sky notch (uv.x): the sun disc and the twin peaks always show through. */
 export const SUYARI_NOTCH = [0.35, 0.68] as const;
+/**
+ * Side-corner cloud tongues: within SUYARI_CORNER.width of the left / right frame edges the band reaches a further
+ * SUYARI_CORNER.reach of the frame height (the chain islands sit well inside the corners at Atlas pitch).
+ */
+export const SUYARI_CORNER = { width: 0.1, reach: 0.035 } as const;
+/** Peak tactile washi tooth (kōzo fibre + laid lines) in warm highlights and midtones; softened at night. */
+export const WASHI_TOOTH = 0.045;
+export const WASHI_TOOTH_NIGHT = 0.35;
+/** Pigment pooling in the washes (a darkening on the paper's low fibres) and the bound of the whole paper modulation. */
+export const WASHI_POOL = 0.012;
+export const WASHI_MOD_MAX = 0.05;
 
 const FINISH_FRAG = /* glsl */ `
 uniform sampler2D uPaper;
 uniform float uDpr, uAtlasMix, uNight, uTooth;
-uniform vec3 uBandLit, uBandEdge;
+uniform vec3 uBandLit, uBandEdge, uBandGold;
 ${WB_SOFTCLIP_GLSL}
 float wbIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
-// Static suyari-gasumi: woodblock-cut layered parchment mist ribbons hugging the top and bottom margins at Atlas pitch.
-// Lobes part toward the frame edges and withdraw as the camera descends to the Passage. The top band keeps an open
-// sky notch across uv.x ${SUYARI_NOTCH[0].toFixed(2)}..${SUYARI_NOTCH[1].toFixed(2)}, so the sun disc and the twin peaks are never amputated.
-// Returns the band coverage; lip is the gold-dust edge share (1 on a tier's cut lip and its scroll line, 0 in the body).
-float wbSuyari(vec2 uv, float k, float side, out float lip) {
-  lip = 0.0;
+// Static yamato-e suyari-gasumi: crisp woodblock-cut cloud scrolls hugging the top and bottom margins (and gentle
+// side-corner tongues) at Atlas pitch. Lobes part toward the frame edges and withdraw as the camera descends to the
+// Passage. The top band keeps an open sky notch across uv.x ${SUYARI_NOTCH[0].toFixed(2)}..${SUYARI_NOTCH[1].toFixed(2)}, so the sun disc and the twin peaks are never amputated.
+// Returns the band coverage; tone is the stepped second-tone share, lip the gold-leaf lip, etch the inner scroll line.
+float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out float etch) {
+  tone = 0.0; lip = 0.0; etch = 0.0;
   if (k <= 0.0) return 0.0;
   float part = 1.0 - k;
-  // Smooth layered woodblock cloud envelope (polynomial smin-free weighted sum + soft tongues, no harsh cusps or dark holes)
   float h = 0.0;
   for (int i = 0; i < 5; i++) {
     float fi = float(i);
@@ -520,53 +586,65 @@ float wbSuyari(vec2 uv, float k, float side, out float lip) {
     float lobe = (1.0 - u * u) * (1.0 - u * u);
     float amp = 0.044 + 0.022 * fract(fi * 0.618 + side * 0.4);
     float cand = lobe * amp;
-    // smooth maximum avoids sharp V-cusps between adjacent mist tongues
+    // smooth maximum avoids sharp V-cusps between adjacent cloud tongues
     float sm = max(0.018 - abs(h - cand), 0.0) / 0.018;
     h = max(h, cand) + sm * sm * 0.018 * 0.25;
   }
-  h = (h + 0.026) * k;
+  // side-corner tongues curl in from the frame edges
+  float corner = 1.0 - smoothstep(0.0, ${SUYARI_CORNER.width.toFixed(3)}, min(uv.x, 1.0 - uv.x));
+  h = (h + 0.026 + ${SUYARI_CORNER.reach.toFixed(3)} * corner * corner) * k;
   if (side > 0.5) {
     float notch = smoothstep(${(SUYARI_NOTCH[0] - 0.07).toFixed(2)}, ${(SUYARI_NOTCH[0] + 0.01).toFixed(2)}, uv.x)
       * (1.0 - smoothstep(${(SUYARI_NOTCH[1] - 0.01).toFixed(2)}, ${(SUYARI_NOTCH[1] + 0.07).toFixed(2)}, uv.x));
     h *= 1.0 - 0.96 * notch;
   }
   float y = side > 0.5 ? 1.0 - uv.y : uv.y;
-  float aa = fwidth(y) * 1.5;
-  // three crisp woodblock-cut ribbons, layered, each with its own gentle swell along the margin (never a fog blur)
-  float feather = ${SUYARI_FEATHER.toFixed(4)} + aa;
+  float px = max(fwidth(y), 1e-5);
+  float feather = ${SUYARI_FEATHER_PX.toFixed(2)} * px;
+  // three crisp woodblock-cut tiers, each with its own gentle swell along the margin (never a fog blur)
   float t1 = h * ${SUYARI_TIERS[0].toFixed(2)};
   float t2 = h * (${SUYARI_TIERS[1].toFixed(2)} + 0.06 * sin(uv.x * 9.0 + side * 2.0));
   float t3 = h * (${SUYARI_TIERS[2].toFixed(2)} + 0.05 * sin(uv.x * 13.0 + 1.3 + side));
-  float outer = 1.0 - smoothstep(t1 - feather, t1 + aa, y);
-  float mid = 1.0 - smoothstep(t2 - feather, t2 + aa, y);
-  float inner = 1.0 - smoothstep(t3 - feather, t3 + aa, y);
-  // stepped coverage that only ever grows toward the margin (never a dark sea hole through the paper mist)
-  float body = clamp(outer * ${SUYARI_TIER_STEPS[0].toFixed(2)} + mid * ${SUYARI_TIER_STEPS[1].toFixed(2)} + inner * ${SUYARI_TIER_STEPS[2].toFixed(2)}, 0.0, 1.0);
-  // gold dust gathers on each tier's cut lip; one fine scroll line is etched under the outer lip
-  float w = 0.01 + aa;
-  float lip1 = outer * smoothstep(t1 - w - aa, t1 - w + aa, y);
-  float lip2 = mid * smoothstep(t2 - w - aa, t2 - w + aa, y);
-  float lip3 = inner * smoothstep(t3 - w - aa, t3 - w + aa, y);
-  float scroll = (1.0 - smoothstep(0.35 * aa, aa, abs(y - (t1 - 0.024)))) * step(0.04, t1) * outer;
-  lip = clamp(max(max(lip1, lip2), lip3) + 0.6 * scroll, 0.0, 1.0);
-  return body;
+  float outer = 1.0 - smoothstep(t1 - feather, t1, y);
+  float mid = 1.0 - smoothstep(t2 - feather, t2, y);
+  float inner = 1.0 - smoothstep(t3 - feather, t3, y);
+  tone = clamp(mid * ${SUYARI_TIER_STEPS[1].toFixed(2)} + inner * ${SUYARI_TIER_STEPS[2].toFixed(2)}, 0.0, 1.0);
+  // brushed gold-leaf lip just inside each tier's cut edge (~2 px), broken where the brush runs dry
+  float brushed = 0.75 + 0.25 * sin(uv.x * 61.0 + side * 4.0) * sin(uv.x * 23.0 + 1.1);
+  float l1 = outer * smoothstep(t1 - 3.5 * px, t1 - 2.0 * px, y);
+  float l2 = mid * smoothstep(t2 - 3.0 * px, t2 - 1.8 * px, y) * step(0.004, t1 - t2);
+  float l3 = inner * smoothstep(t3 - 3.0 * px, t3 - 1.8 * px, y) * step(0.004, t2 - t3);
+  lip = clamp(max(l1, max(l2, l3) * 0.8) * brushed, 0.0, 1.0);
+  // fine inner scroll etching: a broken 1-px line curling under the outer lip
+  float sy = t1 - 0.45 * (t1 - t2) - 0.004 * sin(uv.x * 37.0 + side);
+  etch = (1.0 - smoothstep(0.3 * px, 1.0 * px, abs(y - sy))) * step(0.03, t1) * outer * step(-0.2, sin(uv.x * 19.0 + side * 3.0));
+  return outer;
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
   vec3 c = wbSoftclip3(inputColor.rgb);
   vec2 css = gl_FragCoord.xy / max(uDpr, 0.25);
   vec2 paper = texture(uPaper, css / ${WASHI_SIZE.toFixed(1)}).rg - 0.5;
   float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float mid = smoothstep(0.06, 0.3, y) * (1.0 - smoothstep(0.6, 0.95, y));
-  c += uTooth * (1.0 - 0.6 * uNight) * (mid * (0.045 * paper.x + 0.02 * paper.y) - c * 0.018 * max(paper.y, 0.0));
+  // silky kōzo washi: ~${(WASHI_TOOTH * 100).toFixed(1)} % fine fibre tooth + faint laid lines in warm highlights and midtones, a trace of
+  // pigment pooling in the washes, the whole paper bounded to ±${Math.round(WASHI_MOD_MAX * 100)} %; deep shadows stay clean and the night
+  // softens it to ${Math.round(WASHI_TOOTH_NIGHT * 100)} % so the velvet night stays deep
+  float toothK = uTooth * mix(1.0, ${WASHI_TOOTH_NIGHT.toFixed(2)}, uNight);
+  float paperLit = smoothstep(0.08, 0.35, y) * (1.0 - 0.35 * smoothstep(0.85, 1.0, y));
+  float wash = smoothstep(0.06, 0.25, y) * (1.0 - smoothstep(0.45, 0.7, y));
+  float paperMod = toothK * (paperLit * ${(WASHI_TOOTH * 1.6).toFixed(3)} * (paper.x + 0.4 * paper.y) - wash * ${WASHI_POOL.toFixed(3)} * smoothstep(0.05, 0.35, -paper.x));
+  c *= 1.0 + clamp(paperMod, -${WASHI_MOD_MAX.toFixed(3)}, ${WASHI_MOD_MAX.toFixed(3)});
   float k = smoothstep(0.2, 0.55, uAtlasMix);
-  float lipB, lipT;
-  float bandB = wbSuyari(uv, k, 0.0, lipB), bandT = wbSuyari(uv, k, 1.0, lipT);
+  float toneB, lipB, etchB, toneT, lipT, etchT;
+  float bandB = wbSuyari(uv, k, 0.0, toneB, lipB, etchB), bandT = wbSuyari(uv, k, 1.0, toneT, lipT, etchT);
   float band = max(bandB, bandT);
   if (band > 0.0) {
-    float lip = bandB >= bandT ? lipB : lipT;
-    // warm washi parchment, gold dust gathering on the cut lips and the scroll line
-    vec3 cream = mix(uBandLit, uBandEdge, lip) * (0.95 + 0.1 * paper.x) * mix(1.0, 0.42, uNight);
-    cream = mix(cream, uBandEdge * 1.06, step(0.34, paper.x) * lip * 0.35);
+    bool bottom = bandB >= bandT;
+    float tone = bottom ? toneB : toneT, lip = bottom ? lipB : lipT, etch = bottom ? etchB : etchT;
+    // stepped 2-tone warm parchment, its washi fibre, the gold-leaf lip and the etched scroll line
+    vec3 cream = mix(uBandLit, uBandEdge, tone) * (0.96 + 0.08 * paper.x);
+    cream = mix(cream, uBandGold * (0.92 + 0.16 * paper.x), lip * 0.85);
+    cream = mix(cream, uBandEdge * 0.78, etch * 0.7);
+    cream *= mix(1.0, 0.42, uNight);
     c = mix(c, cream, band * ${SUYARI_OPACITY.toFixed(2)});
   }
   float dither = wbIgn(gl_FragCoord.xy) + wbIgn(gl_FragCoord.xy + vec2(5.588, 7.31)) - 1.0;
@@ -587,6 +665,7 @@ export class WoodblockFinishEffect extends Effect {
         ["uTooth", new THREE.Uniform(1)],
         ["uBandLit", new THREE.Uniform(srgbVec(SUYARI_CREAM.lit))],
         ["uBandEdge", new THREE.Uniform(srgbVec(SUYARI_CREAM.edge))],
+        ["uBandGold", new THREE.Uniform(srgbVec(SUYARI_CREAM.gold))],
       ]),
     });
     // display-referred, like the legacy ink/dither: softclip, paper and bands act on the printed values

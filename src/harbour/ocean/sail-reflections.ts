@@ -2,9 +2,12 @@
  * Smeared sail reflections (v3 woodblock sea): ONE InstancedMesh of at most MAX_SAIL_REFLECTIONS flat water-plane
  * streaks. Each streak is anchored under its hull and runs along the horizontal camera-to-boat vector toward the
  * viewer, as long as the mirrored mast would reach on the water from this camera height (D·h / (H + h)). The press
- * prints only the hull end of that mirror: a tapered stack of 6–8 crisp horizontal woodblock ovals alternating
- * Prussian ink (#031934) and the live sail pigment, fading toward the viewer within ~1.25 masts of the hull, so a
- * boat hidden behind an island never leaves a stack floating on open water.
+ * prints the hull end of that mirror as a painterly water mirror: a tapered stack of 7–10 crisp horizontal woodblock
+ * bars alternating Prussian ink (#031934) and the live sail pigment, smeared over ~1.72 masts of the hull and fading
+ * toward the viewer, so a boat hidden behind an island never leaves a stack floating on open water. The bars break on
+ * the sea's one world-anchored crest phase (wbCrestPhase, the same clock as the water highlights and the mirrored
+ * arch): they breathe and shear sideways in place, never travel — a moored hull keeps its dark waterline contact
+ * shadow (row 0) and no fake wake.
  *
  * Camera alignment: the instance matrix keeps the hull → camera axis (z) and the hull's projected width (x) in the
  * water plane. The vertex shader lays every oval row along the camera's own horizontal right, so the rows print
@@ -19,6 +22,10 @@
 import * as THREE from "three";
 import { WB_INK_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
 import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, fleetUniformsOf } from "../fleet/fleet-material";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { duskParchment } from "../world/woodblock-materials";
+import { WB_CREST_PHASE_GLSL } from "./shaders/surface";
+import { SWELL_PHASE_GLSL } from "./waves";
 
 export const MAX_SAIL_REFLECTIONS = 160;
 /** Ink of the dark ovals between the sail-coloured ones (Prussian ink). */
@@ -26,9 +33,11 @@ export const REFLECTION_INK = "#031934";
 /** Height above mean sea level of the streak plane (m): clear of calm-harbour swell, under every hull. */
 export const REFLECTION_Y = 0.32;
 /** The printed stack ends this many mast heights from the hull (the rest of the mirror is left to the sea). */
-export const REFLECTION_PRINT_MASTS = 1.25;
-/** Ovals per stack: 6 … 8 by seed. */
-export const REFLECTION_OVALS: readonly [number, number] = [6, 8];
+export const REFLECTION_PRINT_MASTS = 1.72;
+/** Bars per stack: 7 … 10 by seed. */
+export const REFLECTION_OVALS: readonly [number, number] = [7, 10];
+/** How far a bar row breathes along the stack (share of a row) and shears across it (share of the hull width) on the crest. */
+export const REFLECTION_CREST_SWAY: readonly [number, number] = [0.12, 0.05];
 
 export interface SailReflectionInput {
   x: number;
@@ -62,8 +71,8 @@ export function printedFraction(len: number, mast: number): number {
   return Math.min(1, Math.max(0.05, (mast * REFLECTION_PRINT_MASTS) / len));
 }
 
-/** Woodblock harmony under the hero sails (Phase 3A): a gentle print at Passage and Waterline. */
-export const REFLECTION_STRENGTH = 0.72;
+/** Woodblock harmony under the hero sails: a confident print at Passage and Waterline (2.1: up from 0.72). */
+export const REFLECTION_STRENGTH = 0.84;
 /** Dusk: the mirrored cloth warms toward this parchment gold (its own value kept); night: it settles into Prussian ink. */
 export const REFLECTION_DUSK = "#efd29c";
 export const REFLECTION_NIGHT = "#28445c";
@@ -71,6 +80,17 @@ export const REFLECTION_NIGHT = "#28445c";
 export const REFLECTION_ATLAS_FADE: readonly [number, number] = [0.2, 0.8];
 /** Opacity scale at night (the reflections sit back under the night ladder's lamps and windows). */
 export const REFLECTION_NIGHT_ALPHA = 0.7;
+/** Night: a warm lamp accent on the first cloth bar under each hull (its stern lantern's mirror), under Law 4. */
+export const REFLECTION_LAMP = "#ffc27a";
+export const REFLECTION_LAMP_CAP = 0.15;
+/**
+ * Law 4 headroom: by night (REFLECTION_NIGHT_CAP_RAMP of the night share) no mirrored bar prints brighter than this
+ * finished linear luminance — a quarter of the finished beacon, under the ladder's decorative lantern.
+ */
+export const REFLECTION_NIGHT_CAP = 0.16;
+export const REFLECTION_NIGHT_CAP_RAMP: readonly [number, number] = [0.25, 0.7];
+/** The night ladder's decorative-lantern rung both caps sit under. */
+export const REFLECTION_LADDER_MAX = NIGHT_LUMINANCE_LADDER.decorativeLanternMax;
 /**
  * Phase 4 Waterline / Passage print: the stack's contrast against the sea at low altitude (×1.7: crisp Prussian ink
  * and warm sail-pigment bands), easing back to 1 over the same Atlas range the stack fades out on. The boost is split
@@ -82,8 +102,20 @@ export const REFLECTION_MAX_ALPHA = 0.96;
 export const REFLECTION_SAIL_LIFT = 0.45;
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-/** CPU twin of the shader's twilight weight: 0 by day and deep night, peaking through dusk. */
-export function reflectionDusk(night: number): number { return smooth(0.05, 0.4, night) * (1 - smooth(0.55, 0.9, night)); }
+/**
+ * The press's one solar dusk (uDuskK): the sea's liquid-gold ribbons (a low sun, surface.ts goldK's sun share) or the
+ * stone's evening parchment (duskParchment), whichever is warmer — so the mirrored cloth warms in lockstep with both,
+ * from a low golden sun, long before the night share moves.
+ */
+export function solarDusk(s: { night: number; sunY: number; hour: number }): number {
+  const day = 1 - Math.min(1, Math.max(0, s.night));
+  const lowSun = (1 - smooth(0.13, 0.68, s.sunY)) * day;
+  return Math.max(smooth(0.1, 0.4, lowSun), duskParchment(s));
+}
+/** CPU twin of the shader's dusk weight: the solar dusk, handing over to the twilight (0 by day and deep night). */
+export function reflectionDusk(night: number, solar = 0): number {
+  return Math.max(Math.min(1, Math.max(0, solar)), smooth(0.05, 0.4, night) * (1 - smooth(0.55, 0.9, night)));
+}
 /** CPU twin of the low-altitude contrast boost: REFLECTION_CONTRAST at Passage / Waterline … 1 at the Atlas. */
 export function reflectionContrast(atlasMix: number): number {
   return 1 + (REFLECTION_CONTRAST - 1) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
@@ -148,6 +180,7 @@ export function nearestReflections<T extends { x: number; z: number }>(items: re
 export const SAIL_REFLECTION_VERT = /* glsl */ `
 in vec4 aSail;   // x sail set, y seed, z printed fraction of the streak, w oval count
 out vec2 vUv;
+out vec2 vXz;
 out vec3 vSail;
 out vec4 vSet;
 void main() {
@@ -168,6 +201,7 @@ void main() {
   vec3 side = rl > 1e-4 ? right / rl : normalize(axisX);
   side *= dot(side, axisX) < 0.0 ? -1.0 : 1.0;
   vec3 world = m[3].xyz + side * (position.x * length(axisX)) + along * position.z;
+  vXz = world.xz;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }
 `;
@@ -178,25 +212,35 @@ layout(location = 0) out vec4 gColor;
 layout(location = 1) out vec4 gInk;
 #endif
 in vec2 vUv;
+in vec2 vXz;
 in vec3 vSail;
 in vec4 vSet;
-uniform vec3 uInk, uDusk, uNightInk;
-uniform float uWbExposure, uStrength, uNight, uAtlasMix;
+uniform vec3 uInk, uDusk, uNightInk, uLamp;
+uniform float uWbExposure, uStrength, uNight, uAtlasMix, uTime, uDuskK;
 ${WB_INK_GLSL}
+${SWELL_PHASE_GLSL}
+${WB_CREST_PHASE_GLSL}
 float wbHash(vec2 p) { return fract(sin(dot(p, vec2(41.37, 289.11))) * 43758.5453); }
 void main() {
+  // the sea's one crest clock at this point of the mirror: the bars breathe and shear on it, in place
+  float crest = wbCrestPhase(vXz, uTime);
   // v: 0 at the hull's waterline ... 1 where the printed stack ends
   float v = vUv.y / max(vSet.z, 1e-3);
-  if (v >= 1.0) discard;
   float u = vUv.x - 0.5;
   float n = vSet.w;
-  float k = floor(v * n), f = fract(v * n) - 0.5;
-  float t = (k + 0.5) / n;                         // the row's centre: one clean ellipse per row
-  float taper = mix(0.5, 0.15, t);                 // widest under the hull, thinning toward the viewer
-  float jitter = (wbHash(vec2(k, vSet.y)) - 0.5) * 0.05 * t;   // a hand-cut wobble, never a sideways drift
-  float o = length(vec2((u - jitter) / taper, f * 2.2));
+  float vk = v * n;
+  float k0 = floor(vk);
+  vk += ${REFLECTION_CREST_SWAY[0].toFixed(2)} * sin(crest + k0 * 1.7) * step(0.5, k0);   // row 0 (the contact shadow) holds still
+  float k = floor(vk), f = fract(vk) - 0.5;
+  float t = (k + 0.5) / n;                         // the row's centre: one clean bar per row
+  float taper = mix(0.5, 0.22, t);                 // widest under the hull, thinning toward the viewer
+  float jitter = (wbHash(vec2(k, vSet.y)) - 0.5) * 0.05 * t + ${REFLECTION_CREST_SWAY[1].toFixed(2)} * t * sin(crest + 2.3 * k);
+  // a crisp woodblock bar (superellipse): square-shouldered, its ends cut soft
+  vec2 b = abs(vec2((u - jitter) / taper, f * 2.2));
+  b *= b;
+  float o = sqrt(sqrt(dot(b, b)));
   float aa = fwidth(o) * 0.75 + 1e-3;
-  float oval = 1.0 - smoothstep(0.88 - aa, 0.88 + aa, o);
+  float oval = (1.0 - smoothstep(0.86 - aa, 0.86 + aa, o)) * step(v, 1.0) * step(0.0, k);
   float keep = k < 2.0 ? 1.0 : step(0.2, wbHash(vec2(k + 7.0, vSet.y)));
   float ink = 1.0 - mod(k, 2.0);                  // row 0 is ink: the waterline shadow that ties the stack to its hull
   // Waterline / Passage contrast boost (×${REFLECTION_CONTRAST.toFixed(1)}), easing back to 1 toward the Atlas
@@ -206,13 +250,20 @@ void main() {
   const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
   vec3 sail = vSail * mix(0.56, 0.3, uNight) * (1.0 + ${REFLECTION_SAIL_LIFT.toFixed(2)} * (boost - 1.0));
   float sl = dot(sail, LUMA);
-  float dusk = smoothstep(0.05, 0.4, uNight) * (1.0 - smoothstep(0.55, 0.9, uNight));
+  // one solar dusk with the stone and the sea's gold ribbons (uDuskK), handing over to the twilight
+  float dusk = max(uDuskK, smoothstep(0.05, 0.4, uNight) * (1.0 - smoothstep(0.55, 0.9, uNight)));
   sail = mix(sail, uDusk * (sl / max(dot(uDusk, LUMA), 1e-4)), 0.5 * dusk);
   sail = mix(sail, uNightInk * (0.7 * sl / max(dot(uNightInk, LUMA), 1e-4)), 0.55 * smoothstep(0.5, 1.0, uNight));
+  // night: the first cloth bar carries a warm lamp accent (the stern lantern's mirror), at the ladder's cap
+  float lampK = smoothstep(0.5, 1.0, uNight) * (1.0 - step(1.5, k)) * (1.0 - ink) * (1.0 - smoothstep(0.1, 0.45, abs(u - jitter) / taper));
+  sail = mix(sail, uLamp * (${REFLECTION_LAMP_CAP.toFixed(2)} / max(dot(uLamp, LUMA), 1e-4)), 0.45 * lampK);
   vec3 col = mix(sail, uInk * mix(1.0, 0.6, uNight), ink);
-  float fade = 1.0 - smoothstep(0.3, 1.0, t);
-  float a = oval * keep * fade * vSet.x * min(${REFLECTION_MAX_ALPHA.toFixed(2)}, uStrength * boost * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0))) * atlas;
-  if (a < 0.004) discard;
+  // Law 4: by night no mirrored bar prints brighter than ${REFLECTION_NIGHT_CAP.toFixed(2)} (finished linear luminance)
+  float capY = mix(16.0, ${REFLECTION_NIGHT_CAP.toFixed(2)}, smoothstep(${REFLECTION_NIGHT_CAP_RAMP[0].toFixed(2)}, ${REFLECTION_NIGHT_CAP_RAMP[1].toFixed(2)}, uNight));
+  col *= min(1.0, capY / max(dot(col, LUMA), 1e-4));
+  float fade = 1.0 - smoothstep(0.35, 1.0, t);
+  float a = oval * keep * fade * vSet.x * mix(1.0, 0.82 + 0.18 * sin(crest), step(0.5, k)) * min(${REFLECTION_MAX_ALPHA.toFixed(2)}, uStrength * boost * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0))) * atlas;
+  if (a < 0.004 || v >= 1.0) discard;
   gColor = vec4(col / max(uWbExposure, 1e-3), a);
 #ifndef HB_LITE
   // match the sea's own ink texel: blending it over itself leaves the press data intact
@@ -228,7 +279,8 @@ export class SailReflectionSystem {
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
 
-  constructor(max = MAX_SAIL_REFLECTIONS) {
+  /** `seaTime`: the ocean's sea clock (the crest phase's t); a private still clock when absent. */
+  constructor(max = MAX_SAIL_REFLECTIONS, seaTime: THREE.IUniform<number> = { value: 0 }) {
     const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
     geo.rotateX(-Math.PI / 2);      // x across, z along (from -0.5 … 0.5)
     geo.translate(0, 0, 0.5);       // z ∈ [0, 1]: from the hull toward the viewer
@@ -245,11 +297,14 @@ export class SailReflectionSystem {
         uNightInk: { value: new THREE.Color(REFLECTION_NIGHT) },
         uStrength: { value: REFLECTION_STRENGTH },
         uNight: { value: 0 },
+        uDuskK: { value: 0 },
+        uLamp: { value: new THREE.Color(REFLECTION_LAMP) },
+        uTime: seaTime,
       },
       defines: {},
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
     });
-    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v3_${this.lite ? 1 : 0}`;
+    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v4_${this.lite ? 1 : 0}`;
     // always an MRT writer: WoodblockMRTPass draws it in Pass A only (RT0 + RT1, or RT0 alone when lite)
     this.material.userData.wbMrt = true;
     this.mesh = new THREE.InstancedMesh(geo, this.material, max);
@@ -290,7 +345,11 @@ export class SailReflectionSystem {
   }
 
   /** Writes the nearest sails (≤ capacity) for this camera. Returns the instance count. */
-  update(items: readonly SailReflectionInput[], cam: THREE.Vector3, night: number): number {
+  /** Bound helper so ocean-system can keep `sail-reflections` lazy-split (type-only import). */
+  readonly solarDusk = solarDusk;
+
+  /** `dusk`: the shared solar dusk (solarDusk), 0 when absent. */
+  update(items: readonly SailReflectionInput[], cam: THREE.Vector3, night: number, dusk = 0): number {
     const chosen = nearestReflections(items.filter((s) => s.set > 0.05 && s.mast > 0.5), cam, this.capacity);
     const sail = this.sail.array as Float32Array;
     let n = 0;
@@ -308,6 +367,7 @@ export class SailReflectionSystem {
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     this.sail.needsUpdate = true;
     this.material.uniforms.uNight.value = night;
+    this.material.uniforms.uDuskK.value = Math.min(1, Math.max(0, dusk));
     return n;
   }
 
