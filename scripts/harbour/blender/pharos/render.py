@@ -29,7 +29,7 @@ RES = [int(x) for x in arg('--res', '1200x1500').split('x')]
 os.makedirs(OUT, exist_ok=True)
 
 reset_scene()
-pharos_geo = __import__('pharos_geo' if '--v1' in ARGV else 'pharos_v2')   # v2 by default, as export.py
+pharos_geo = __import__('pharos_geo' if '--v1' in ARGV else 'pharos_v3' if '--v3' in ARGV else 'pharos_v2')   # v2 by default, as export.py
 root, info = pharos_geo.build()
 scene = bpy.context.scene
 
