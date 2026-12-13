@@ -423,6 +423,29 @@ function anchorage(center: Vec2, inner: number, outer: number) {
   return [...ellipse(center, inner, inner, 7), ...ellipse(center, outer, outer, 13)].map(p => at(p));
 }
 
+/** The Shoals anchorage disc (centre, radius) and its two slot rings. */
+export const SHOALS = { center: [-235, -180] as Vec2, radius: 44, inner: 23.5, outer: 43.7 };
+/**
+ * Basalt reef stacks and jagged sea-rocks framing the Shoals' far rim: [bearing (deg about the Shoals centre, world
+ * XZ: 0 = east, 90 = south), range (m), radius (m), height (m)]. They stand only on the far (north and west) arc,
+ * clear of the eastern approach fairway, the Pharos crag and the camera-side sightline cone, at least 6 m beyond
+ * every hull envelope on the outer slot ring (`validate.ts` proves it). Land in the coast SDF, so the sea laps them
+ * with swash foam; solid terrain in the BVH.
+ */
+export const REEF_STACKS: Array<[bearing: number, range: number, radius: number, height: number]> = [
+  [118, 69, 5.4, 2.6], [131, 77, 3.4, 1.8], [158, 71, 6.8, 4.1], [184, 75, 5.6, 3.2], [203, 68, 3.9, 2.2],
+  [226, 73, 7.2, 4.8], [251, 69, 4.9, 2.9], [276, 76, 6.4, 3.9], [300, 70, 4.4, 2.4],
+];
+/** A stack's jagged plan: an angular 7-point ring, each spur pushed out or cut back by its own hash. */
+export function reefStackOutline(k: number): Vec2[] {
+  const [bearing, range, r] = REEF_STACKS[k], b = bearing * Math.PI / 180;
+  const c: Vec2 = [SHOALS.center[0] + range * Math.cos(b), SHOALS.center[1] + range * Math.sin(b)];
+  return Array.from({ length: 7 }, (_, i): Vec2 => {
+    const t = i * 2 * Math.PI / 7 + 0.9 * k, q = r * (0.78 + 0.3 * Math.abs(noise(41 + k, i))) * (1 + 0.18 * Math.cos(t - b));
+    return [+(c[0] + q * Math.cos(t)).toFixed(3), +(c[1] + q * 0.82 * Math.sin(t)).toFixed(3)];
+  });
+}
+
 /** Shipyard: 150 x 80 m quay plot facing south over the Ethereum roads; the slipway follows the kit's slip_5. */
 export const SHIPYARD = { position: [168, 2.4, 52] as Vec3, yaw: 0 };
 function zones(): Required<Pick<World["zones"], "shoals" | "farPorts" | "reserveAnchorage" | "wreckCove" | "slipway">> {
@@ -442,7 +465,7 @@ function zones(): Required<Pick<World["zones"], "shoals" | "farPorts" | "reserve
   const yard: Vec2 = [SHIPYARD.position[0], SHIPYARD.position[2]], slip = (u: number, t: number) => local(yard, SHIPYARD.yaw, [u, t]);
   return {
     farPorts: { polygon: [[-180, -625], [200, -625], [200, -375], [-180, -375]], rows },
-    shoals: { polygon: ellipse([-235, -180], 44), slots: anchorage([-235, -180], 23.5, 43.7) },
+    shoals: { polygon: ellipse(SHOALS.center, SHOALS.radius), slots: anchorage(SHOALS.center, SHOALS.inner, SHOALS.outer) },
     reserveAnchorage: { polygon: ellipse(RESERVE, 64), slots: anchorage(RESERVE, 33, 61.5) },
     wreckCove: { polygon: [[-560, -151], [-380, -151], [-380, 61], [-560, 61]],
       slots: Array.from({ length: 88 }, (_, i) => ({

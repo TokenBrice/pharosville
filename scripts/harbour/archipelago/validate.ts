@@ -19,10 +19,10 @@ import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacle
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import {
   axis, box, capacity, cells, envelope, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_TOP, ports,
-  WAREHOUSE, type World,
+  REEF_STACKS, reefStackOutline, WAREHOUSE, type World,
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
-import { GLB_BUDGET, KINDS, SLIP_NOTCH } from "./mesh-gen";
+import { FORUM, GLB_BUDGET, KINDS, SLIP_NOTCH } from "./mesh-gen";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
   validateBytes(data: Uint8Array): Promise<{ issues: { numErrors: number; messages: unknown[] } }>;
@@ -303,6 +303,64 @@ export function checkCivic(bvh: OcclusionBVH, w: World, coast: CoastGrid) {
   return samples;
 }
 
+// ------------------------------------------------------------------ the Shoals reef and the Acropolis forum
+
+/** Open water the Shoals reef stacks keep beyond every Shoals hull's swing envelope, and beyond every fairway edge (m). */
+export const REEF_CLEARANCE = 6;
+export type ReefStack = { height: number; outline: Vec2[] };
+export const reefStacks = (): ReefStack[] => REEF_STACKS.map((s, k) => ({ height: s[3], outline: reefStackOutline(k) }));
+
+/**
+ * The Shoals reef stacks frame the anchorage without touching it: 6-9 low basalt stacks (1.8-4.8 m), zero overlap with
+ * any Shoals slot (each stays REEF_CLEARANCE m beyond the slot's swinging hull envelope), REEF_CLEARANCE m outside every
+ * fairway's half width, and under every passage-camera sightline to a Shoals slot with 0.5 m of headroom (the BVH probe
+ * in `checkBVH` proves the same on the shipped triangles). Returns the least hull clearance.
+ */
+export function checkReefStacks(w: World, stacks = reefStacks()) {
+  assert(stacks.length >= 6 && stacks.length <= 9, "Reef stack count " + stacks.length);
+  const swing = 3 + envelope("medium").radius;
+  const { target: [x, y, z], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
+  const eye: Vec3 = [x, y + Math.sin(pitch) * distance, z + Math.cos(pitch) * distance];
+  let least = Infinity;
+  for (const [k, { height, outline }] of stacks.entries()) {
+    assert(height >= 1.8 && height <= 4.8, `Reef stack ${k} height ${height}`);
+    for (const p of w.zones.shoals!.slots) {
+      const gap = polygonGap(outline, [[p[0], p[2]]]) - swing;
+      assert(gap >= REEF_CLEARANCE, `Reef stack ${k} overlaps a Shoals slot (${gap.toFixed(2)} m)`);
+      least = Math.min(least, gap);
+      for (let i = 0; i <= 2048; i++) {
+        const t = i / 2048, q: Vec2 = [eye[0] + (p[0] - eye[0]) * t, eye[2] + (p[2] - eye[2]) * t];
+        if (polygonGap(outline, [q]) <= 0.5) assert(eye[1] + (p[1] - eye[1]) * t > height + 0.5, `Reef stack ${k} hides a Shoals hull`);
+      }
+    }
+    for (const e of w.lanesV3) for (let i = 1; i < e.path.length; i++)
+      assert(polygonGap(outline, [e.path[i - 1], e.path[i]]) > e.widthM / 2 + REEF_CLEARANCE, `Reef stack ${k} in fairway ${e.id}`);
+  }
+  return least;
+}
+
+/** The Acropolis forum's stonework, planters and stoa as plan rectangles. */
+export function forumRects(): Vec2[][] {
+  const r = ([x0, z0, x1, z1]: number[]): Vec2[] => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+  const { x, z0, z1 } = FORUM.stoa, h = FORUM.bed / 2;
+  return [...FORUM.steps, FORUM.parterre, ...FORUM.walls, [x - 0.8, z0 - 0.8, x + 0.8, z1 + 0.8],
+    ...FORUM.beds.map(([bx, bz]) => [bx - h, bz - h, bx + h, bz + h])].map(r);
+}
+
+/** Every forum course, wall, planter and the stoa stays at least 1 m clear of every civic plot's two-course plinth. */
+export function checkForum(w: World) {
+  let least = Infinity;
+  for (const plot of w.civic) {
+    const [px, , pz] = plot.position, plinth = box([px, pz], plot.rotationY, plot.footprint[0] + 4, plot.footprint[1] + 4);
+    for (const rect of forumRects()) {
+      const gap = polygonGap(rect, plinth);
+      assert(gap >= 1, `Acropolis forum clips the ${plot.id} plinth (${gap.toFixed(2)} m)`);
+      least = Math.min(least, gap);
+    }
+  }
+  return least;
+}
+
 // ------------------------------------------------------------------ the waterline frame
 
 /** The waterline frame is composed for 16:10. */
@@ -472,6 +530,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const bvh = deserializeOcclusionBVH(binary);
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
+  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w);
   for (const light of w.lights) if (light.color) checkColor(light.color);
   const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [];
   const bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
@@ -539,7 +598,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
     rays++;
   }
   return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays,
-    canopy: +canopy.toFixed(4), groundM2: ground, waterline };
+    canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
+    forumClearance: +forumClearance.toFixed(2) };
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */

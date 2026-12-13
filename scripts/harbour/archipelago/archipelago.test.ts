@@ -8,12 +8,12 @@ import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } f
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
-import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, TERRACE, type World } from "./world";
+import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, REEF_STACKS, TERRACE, type World } from "./world";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
-import { bakeAO, GLB_BUDGET, KINDS, LANTERN_GOLD, type AOBucket } from "./mesh-gen";
+import { bakeAO, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_GOLD, type AOBucket } from "./mesh-gen";
 import {
-  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkLinearColor, checkWaterline, hullProfiles, navigation, readCell,
-  WATERLINE_ASPECT, witness,
+  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkForum, checkLinearColor, checkReefStacks, checkWaterline, hullProfiles,
+  navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, witness,
 } from "./validate";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
 
@@ -263,6 +263,45 @@ describe("Archipelago v3 offline compiler", () => {
     const swung = structuredClone(w);
     swung.camera.presets.waterline = { ...p, yawDeg: p.yawDeg + 25 };
     expect(() => checkWaterline(bvh, swung)).toThrow();
+  });
+
+  it("frames the Shoals with basalt reef stacks clear of every slot, fairway and sightline", async () => {
+    expect(REEF_STACKS.length).toBeGreaterThanOrEqual(6);
+    expect(REEF_STACKS.length).toBeLessThanOrEqual(9);
+    expect(result.reefStacks).toBe(REEF_STACKS.length);
+    expect(result.reefClearance).toBeGreaterThanOrEqual(REEF_CLEARANCE);
+    expect(REEF_CLEARANCE).toBe(6);
+    expect(checkReefStacks(w)).toBeCloseTo(result.reefClearance, 1);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    for (const [k, { height, outline }] of reefStacks().entries()) {
+      expect(height).toBeGreaterThanOrEqual(1.8);
+      expect(height).toBeLessThanOrEqual(4.8);
+      // land in the coast SDF (the sea laps it with swash foam) and solid in the BVH at its crest
+      const c = outline.reduce((a, p) => [a[0] + p[0] / outline.length, a[1] + p[1] / outline.length], [0, 0]);
+      expect(coastDistance(coast, c[0], c[1]), "stack " + k).toBeLessThan(0);
+      const hit = raycastOcclusionBVH(bvh, c[0], 20, c[1], 0, -1, 0, 30);
+      expect(hit && 20 - hit.distance).toBeGreaterThan(height * 0.6);
+    }
+    // a stack on a Shoals slot, in a fairway, too tall, or across a sightline fails the compiler
+    const slot = w.zones.shoals!.slots[12], ring = (x: number, z: number, r: number) =>
+      Array.from({ length: 7 }, (_, i): [number, number] => [x + r * Math.cos(i * 0.9), z + r * Math.sin(i * 0.9)]);
+    expect(() => checkReefStacks(w, [...reefStacks().slice(1), { height: 2, outline: ring(slot[0] + 14, slot[2], 3) }])).toThrow(/overlaps a Shoals slot/);
+    const lane = w.lanesV3.find(e => e.id === "north-gate-in:shoals")!.path[2];
+    expect(() => checkReefStacks(w, [...reefStacks().slice(1), { height: 2, outline: ring(lane[0], lane[1], 3) }])).toThrow(/fairway|overlaps/);
+    expect(() => checkReefStacks(w, [{ ...reefStacks()[0], height: 6 }, ...reefStacks().slice(1)])).toThrow(/height/);
+    expect(() => checkReefStacks(w, reefStacks().slice(0, 5))).toThrow(/count/);
+  });
+
+  it("dresses the Acropolis forum and seats hero niwaki without touching a civic plinth", () => {
+    expect(FORUM.beds.length).toBeGreaterThanOrEqual(8);
+    expect(FORUM.beds.length).toBeLessThanOrEqual(12);
+    expect(result.forumClearance).toBeGreaterThanOrEqual(1);
+    const clash = structuredClone(w);
+    clash.civic.find(p => p.id === "registry")!.position = [195, TERRACE.upper, -96];
+    expect(() => checkForum(clash)).toThrow(/forum clips the registry/);
+    expect(HERO_SCALE[0]).toBeGreaterThanOrEqual(1.4);
+    expect(HERO_SCALE[1]).toBeLessThanOrEqual(1.9);
+    expect(HERO_BEARINGS["pharos-crag"].length + HERO_BEARINGS["stroll-garden"].length).toBeGreaterThanOrEqual(6);
   });
 
   it("plants niwaki canopy over at least half of the raw island ground", () => {

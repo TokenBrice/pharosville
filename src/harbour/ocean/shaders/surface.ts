@@ -18,6 +18,18 @@ export const SUHAMA_PIER_HUSH = 0.8;
 export const SUHAMA_THIN_LAND_M = 7;
 /** Woodblock night Shoals: the shelf value at full night (moonlit celadon-ivory, never a backlit pool). */
 export const SHOALS_NIGHT_VALUE = 0.3;
+/**
+ * Woodblock Shoals reef: the outer edge of each mineral tier as a share of the Shoals radius (pale ivory-sand core,
+ * luminous turquoise reef, jade shoal lip), each hand-cut along its own scalloped suhama sandbar (`SHOALS_SCALLOP`:
+ * amplitude, then bearing harmonics). The reef tier holds every anchored hull (outer slot ring + half a hull length).
+ */
+export const SHOALS_TIERS = { core: 0.56, reef: 1.14, lip: 1.29 } as const;
+export const SHOALS_SCALLOP = { core: [0.08, 2, 3], reef: [0.045, 7, 11], lip: [0.035, 9, 14] } as const;
+/** The jade shoal lip (#3da8a6) in linear RGB. */
+export const SHOALS_LIP_LINEAR = [0.0467, 0.3916, 0.3813] as const;
+/** Foam-crest curls round the reef lip: count round the rim, and the second, fainter rank's offset (share of radius). */
+export const SHOALS_CURLS = 28;
+export const SHOALS_CURL_RANK = 0.075;
 
 /** Fairway map encoding: R = distance to the fairway axis over FAIRWAY_RANGE_M, G = strength. Rake line spacing (m). */
 export const FAIRWAY_RANGE_M = 64;
@@ -57,6 +69,10 @@ ${SUHAMA_RINGS_M.map((r, i) => `  d = coast - ${r.toFixed(1)};
   jade = max(jade, smoothstep(-0.5 * px, 0.8 * px, d) * (1.0 - smoothstep(0.8 * px, 5.0 * px, d)) * w * 0.55);`).join("\n")}
   return vec2(cream, jade);
 }
+// the Shoals reef: a tier's scalloped suhama edge (share of the Shoals radius) at bearing a, broken by slow world grain
+float wbReefEdge(float r0, vec3 k, float a, float grain) {
+  return r0 + k.x * (0.62 * sin(k.y * a + 0.7 * k.z) + 0.38 * sin(k.z * a + 1.9)) - k.x * 0.9 * abs(sin(0.5 * k.z * a + 0.4)) + grain;
+}
 // static undirected raked-sand fairway lines: no clock, no direction, only the distance to the fairway axis
 float wbFairway(vec2 uv) {
   if (uFairwaysOn < 0.5) return 0.0;
@@ -77,6 +93,10 @@ float wbPsiArc(vec2 xz) {
   float dash = step(0.42, fract(ang * uBeamShape.x / ${PSI_ARC_DASH_M.toFixed(1)}));
   return ring * dash * sector * live;
 }`;
+
+/** GLSL arguments (edge, vec3(amplitude, harmonics)) of one Shoals reef tier's scalloped edge. */
+const reefEdge = (tier: keyof typeof SHOALS_TIERS) =>
+  `${SHOALS_TIERS[tier].toFixed(3)}, vec3(${SHOALS_SCALLOP[tier].map((v) => v.toFixed(3)).join(", ")})`;
 
 /** The painted sea. `woodblock` (v3 only) adds the woodblock sea; the legacy source is unchanged byte for byte. */
 export function oceanSurface(woodblock = false): string {
@@ -298,14 +318,38 @@ void main() {
   // DEWS aizuri-e on the decorative sea; then the analytical layers it must never touch
   col = wbAizuri(col, uAizuriSat);
   col = mix(col, uWbInk / uWbExposure, wbPsiArc(xz) * 0.9);
-  // the Shoals shelf: luminous turquoise-ivory (L* ~80) by day; by night a moonlit celadon-ivory with a faint moonlit
-  // edge ring, so dark distressed hulls stay unmistakable and the shelf never outshines the PSI beam
+  // the Shoals reef, cut like a woodblock: hand-cut scalloped suhama sandbars (bearing harmonics + slow world grain,
+  // never a geometric ellipse) step in crisp mineral tiers — pale ivory-sand core, luminous turquoise reef holding every
+  // anchored hull, a jade shoal lip — down to the Prussian sea, a soft jade bokashi feathering seaward and delicate
+  // foam-crest curls breaking round the lip. Luminous (L* ~80) by day; by night a moonlit celadon-ivory with a faint
+  // moonlit rim, so dark distressed hulls stay unmistakable and the shelf never outshines the PSI beam
   vec2 sh = (xz - uWbShoals.xy) / max(uWbShoals.z, 1.0);
-  float shelfK = max(smoothstep(0.06, 0.84, zones.r), uWbShoals.w * (1.0 - smoothstep(0.75, 1.0, length(sh)))) * (1.0 - storm * 0.3);
-  vec3 shelf = mix(uWbShelfA, uWbShelfB, smoothstep(0.35, 0.75, fleck.g + 0.25 * reef)) * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight);
-  col = mix(col, shelf / uWbExposure, shelfK * 0.88);
-  float shelfRim = smoothstep(0.12, 0.42, shelfK) * (1.0 - smoothstep(0.42, 0.78, shelfK));
-  col += uWbShelfB * shelfRim * 0.07 * uNight * (1.0 - storm) / uWbExposure;` : ""}
+  float shR = length(sh), shA = atan(sh.y, sh.x), grain = 0.07 * (coarse.g - 0.5) + 0.035 * (coarse.b - 0.5);
+  float dCore = shR - wbReefEdge(${reefEdge("core")}, shA, 1.6 * grain);
+  float dReef = shR - wbReefEdge(${reefEdge("reef")}, shA, grain);
+  float dLip = shR - wbReefEdge(${reefEdge("lip")}, shA, 0.7 * grain);
+  float rpx = max(fwidth(shR), 1e-4);
+  float inLip = 1.0 - smoothstep(-rpx, rpx, dLip), inReef = 1.0 - smoothstep(-rpx, rpx, dReef), inCore = 1.0 - smoothstep(-rpx, rpx, dCore);
+  vec3 lipC = vec3(${SHOALS_LIP_LINEAR.map((v) => v.toFixed(4)).join(", ")});
+  // each tier grades a touch paler toward the core (bokashi within the block); the reef mottles into sand on the flats
+  vec3 shelf = lipC * (1.0 + 0.12 * (1.0 - smoothstep(0.0, 0.08, -dLip)));
+  shelf = mix(shelf, mix(uWbShelfA, uWbShelfB, 0.2 * smoothstep(0.55, 0.85, fleck.g + 0.2 * reef) + 0.18 * (1.0 - smoothstep(0.0, 0.3, -dReef - 0.25))), inReef);
+  shelf = mix(shelf, uWbShelfB, inCore);
+  shelf *= mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight);
+  float shelfK = inLip * (1.0 - storm * 0.3);
+  // seaward of the lip a soft jade bokashi fades into the Prussian sea
+  float halo = (1.0 - inLip) * (1.0 - smoothstep(0.0, 0.16, dLip)) * (1.0 - storm * 0.5);
+  col = mix(col, lipC * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) / uWbExposure, halo * 0.42);
+  col = mix(col, shelf / uWbExposure, shelfK * 0.9);
+  // razor-fine woodcut keylines where the tiers meet, and foam-crest curls breaking round the lip in two ranks
+  float keyline = (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dReef))) * 0.55 + (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dCore))) * 0.3;
+  col = mix(col, lipC * 0.55 * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) / uWbExposure, keyline * (1.0 - storm * 0.5));
+  float ph = fract(shA * ${(SHOALS_CURLS / (2 * 3.141592653589793)).toFixed(4)} + 0.35 * coarse.r);
+  float ph2 = fract(ph + 0.5 + 0.2 * coarse.g);
+  float curl = (1.0 - smoothstep(0.35 * rpx, 1.3 * rpx, abs(dLip - 0.012 - 0.05 * ph * ph))) * step(ph, 0.8);
+  curl = max(curl, 0.6 * (1.0 - smoothstep(0.35 * rpx, 1.3 * rpx, abs(dLip - ${SHOALS_CURL_RANK.toFixed(3)} - 0.04 * ph2 * ph2))) * step(ph2, 0.7));
+  col = mix(col, uWbContourCream * mix(1.0, 0.35, uNight) / uWbExposure, curl * 0.85 * (1.0 - storm * 0.6) * smoothstep(0.0, 0.35, uAtlasMix + 0.25));
+  col += uWbShelfB * (1.0 - smoothstep(0.0, 2.5 * rpx, abs(dLip))) * 0.07 * uNight * (1.0 - storm) / uWbExposure;` : ""}
   if (uDebug == 1.0) col = vec3(trail, live.r, live.g);
   if (uDebug == 2.0) col = sdf;
   if (uDebug == 3.0) col = jade;

@@ -13,8 +13,8 @@ import {
 } from "../../../src/harbour/engine/bvh";
 import { WOODBLOCK_TOKENS as ink } from "../../../src/harbour/world/woodblock-palette";
 import {
-  ARCH_RIBS, axis, box, cells, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU, SHIPYARD, SLIP_INLET,
-  starRadius, TERRACE, type Landmark, type World,
+  ARCH_RIBS, axis, box, cells, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
+  REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type Landmark, type World,
 } from "./world";
 
 // ------------------------------------------------------------------ contract
@@ -56,10 +56,16 @@ const P = {
   /** niwaki umbrella-pine cloud pads: underside, waist, crown */
   pine: ["#1d3a31", "#2b5446", "#47715a"], almond: ["#c49488", "#dfa7a0", "#f5dcd0"], cypress: ["#163a33", "#24503f", "#2f5e47"],
   autumn: ["#6f4824", "#8d5c2c", "#b57a3c"],
+  /** silvery Alexandrian olive clouds: underside, waist, crown */
+  olive: ["#3f4c3b", "#5f6e55", "#8b9878"],
+  /** the Acropolis reflecting basin's glazed water tile, and the planters' tilled earth */
+  basin: "#3a7e8a", soil: "#6e5a42",
   lotusPad: "#3f6b4a", lotus: [ink.nileLotusBlue, "#e8e2d2"], papyrus: "#7d9a4f", papyrusTuft: "#a9b860",
 };
 /** Deep-slate-indigo basalt, graded by height (sea toe, cliff, sunlit crest): never alternated facet by facet. */
 const BAS = { deep: "#263642", mid: "#324450", lit: "#3f525d" };
+/** Dark charcoal reef basalt of the Shoals stacks (wave-scoured shaft, weathered crest). */
+const REEF = { shaft: "#25323b", crest: "#384852" };
 const linear = new Map<string, Color>();
 const rgb = (hex: string) => {
   let c = linear.get(hex);
@@ -566,6 +572,65 @@ function pavilion(m: Mesher, c: Vec2, yaw: number, deckY: number, size: number, 
   m.as("arch");
 }
 
+/**
+ * The Acropolis forum: the open upper terrace east of the Customs crown, between the Registry and the Mint. Plan
+ * rects [x0, z0, x1, z1] (world m) of its stepped ashlar court, reflecting basin, garden walls, stoa and planters,
+ * every one clear of the civic plinths (`validate.ts` proves it). Trees: [x, z, kind] on the planter beds.
+ */
+export const FORUM = {
+  steps: [[179, -136, 211, -56], [181.5, -133.5, 208.5, -58.5], [183.5, -131.5, 206.5, -60.5]] as Rect4[],
+  stepTops: [20.25, 20.5, 20.75],
+  coping: [[188, -113, 202, -79], [189, -112, 201, -80]] as Rect4[],
+  water: [190.2, -110.8, 199.8, -81.2] as Rect4,
+  walls: [[209.6, -134, 210.6, -101], [209.6, -91, 210.6, -58], [182, -135.4, 191, -134.4], [199, -135.4, 208, -134.4],
+    [182, -57.6, 191, -56.6], [199, -57.6, 208, -56.6]] as Rect4[],
+  stoa: { x: 181.2, z0: -130, z1: -62, n: 9 },
+  beds: [[186, -127], [204, -127], [186, -114], [204, -114], [186, -78], [204, -78], [186, -65], [204, -65],
+    [194, -28], [208, -28], [194, -2], [208, -2]] as Vec2[],
+  /** the Mint garden: a lawn parterre in an ochre-banded limestone kerb, east of the Mint's plinth */
+  parterre: [190, -34, 212, 4] as Rect4,
+  bed: 3.2,
+};
+type Rect4 = [number, number, number, number];
+const FORUM_Y = 20.75;
+
+/**
+ * Alexandrian forum stonework: three concentric stepped ashlar courses (ochre border band, limestone band, paved
+ * court), a sunken reflecting basin of glazed water tile under stepped limestone coping, low garden parapets with
+ * gateways on the processional axis, a slender stoa toward the Customs crown and stone planter beds.
+ */
+function courtyard(m: Mesher) {
+  const R = ([x0, z0, x1, z1]: Rect4) => orient(rect(x0, z0, x1, z1));
+  const [s0, s1, s2] = FORUM.steps.map(R), tops = [...FORUM.stepTops], band = [P.ochre, P.limeShade];
+  m.begin(1, "arch");
+  for (const [k, ring] of [s0, s1, s2].entries()) m.prism(ring, k ? tops[k - 1] - 0.05 : FLOOR.upper - 0.1, tops[k], k ? P.limeShade : P.ashlar, null);
+  m.cap(s0.map(p => v3(p, tops[0])), band[0], [s1.map(p => v3(p, tops[0]))]);
+  m.cap(s1.map(p => v3(p, tops[1])), band[1], [s2.map(p => v3(p, tops[1]))]);
+  const [c0, c1] = FORUM.coping.map(R), water = R(FORUM.water);
+  m.cap(s2.map(p => v3(p, FORUM_Y)), P.paving, [c0.map(p => v3(p, FORUM_Y))]);
+  // the reflecting basin: two stepped limestone copings round a sunken glazed water tile
+  m.prism(c0, FORUM_Y - 0.1, 20.95, P.limeShade, null);
+  m.cap(c0.map(p => v3(p, 20.95)), P.limeShade, [c1.map(p => v3(p, 20.95))]);
+  m.prism(c1, 20.9, 21.2, P.lime, null);
+  m.cap(c1.map(p => v3(p, 21.2)), P.lime, [water.map(p => v3(p, 21.2))]);
+  m.band(water.map(p => v3(p, 20.55)), water.map(p => v3(p, 21.2)), P.limeShade, true);
+  m.cap(water.map(p => v3(p, 20.55)), P.basin);
+  // low garden parapets with a lime coping
+  for (const r of FORUM.walls) m.prism(R(r), FORUM_Y - 0.1, 21.9, P.ashlar, P.lime, { height: 0.22, color: P.lime });
+  // the stoa: a colonnade under an architrave and an ochre frieze, facing the court
+  const { x, z0, z1, n } = FORUM.stoa;
+  for (let k = 0; k < n; k++) m.box([x, z0 + (z1 - z0) * k / (n - 1)], 0, 0.9, 0.9, FORUM_Y - 0.1, 24.2, P.lime, null);
+  m.prism(R([x - 0.75, z0 - 0.75, x + 0.75, z1 + 0.75]), 24.2, 24.75, P.limeShade, null);
+  m.prism(R([x - 0.8, z0 - 0.8, x + 0.8, z1 + 0.8]), 24.75, 25.1, P.ochre, P.lime);
+  // the Mint garden parterre: an ochre-banded kerb round a raised lawn
+  const pt = R(FORUM.parterre), [px0, pz0, px1, pz1] = FORUM.parterre, lawn = R([px0 + 1.2, pz0 + 1.2, px1 - 1.2, pz1 - 1.2]);
+  m.prism(pt, FLOOR.upper - 0.1, 20.4, P.ashlar, null);
+  m.cap(pt.map(p => v3(p, 20.4)), P.ochre, [lawn.map(p => v3(p, 20.4))]);
+  m.cap(lawn.map(p => v3(p, 20.4)), P.lawn);
+  // stone planter beds of tilled earth
+  for (const c of FORUM.beds) m.box(c, 0, FORUM.bed, FORUM.bed, FLOOR.upper - 0.1, FORUM_Y + 0.7, i => i % 2 ? P.ashlar : P.ashlarDeep, P.soil);
+}
+
 function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number]) {
   const island = w.islands.find(i => i.id === "civic-acropolis")!;
   // the mesh base widens the land inlet to the full slip notch (a wet slip apron rims the basin)
@@ -604,6 +669,7 @@ function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number])
   m.band(pool.map(p => v3(p, 21)), water.map(p => v3(p, 21)), P.lime);
   m.band(water.map(p => v3(p, 20.9)), water.map(p => v3(p, 21)), P.limeShade, true);
   m.cap(water.map(p => v3(p, 20.9)), P.jade);
+  courtyard(m);
 
   // the Ethereum district: garden terraces behind the coves, cedar piling pavilions at each cove's head
   m.begin(1, "terrain");
@@ -679,6 +745,28 @@ function islets(m: Mesher, w: World) {
     m.band(skirt(c, ring, 2.2, -3.5), toe, BAS.deep);
     m.band(toe, crest, i => noise(k + 15, i) > 0.3 ? BAS.deep : BAS.mid);
     m.cap(crest, (_i, x, z) => patch(x, z) > -0.4 ? P.mossDeep : BAS.lit);
+  }
+}
+
+/**
+ * The Shoals' reef stacks: low, angular dark-basalt sea-rocks framing the anchorage's far rim. A drowned toe, a jagged
+ * cleaved shaft leaning seaward off the reef (away from the anchored hulls) and a broken crest, graded charcoal shaft
+ * to weathered crest; the coast SDF laps every base with swash foam. Solid terrain (in the BVH), never on a sightline.
+ */
+function reefStacks(m: Mesher) {
+  for (const [k, [bearing, , , h]] of REEF_STACKS.entries()) {
+    const ring = orient(reefStackOutline(k)), c = centroid(ring), b = bearing * Math.PI / 180;
+    const lean: Vec2 = [Math.cos(b) * 0.22 * h, Math.sin(b) * 0.22 * h];
+    const at = (p: Vec2, f: number, y: number, s: number): Vec3 =>
+      [lerp(p[0], c[0], f) + lean[0] * s, y, lerp(p[1], c[1], f) + lean[1] * s];
+    m.begin(0, "terrain");
+    const toe = ring.map((p, i) => v3(p, 0.15 + 0.2 * noise(k + 61, i)));
+    const waist = ring.map((p, i) => at(p, 0.16 + 0.1 * Math.abs(noise(k + 67, i)), h * (0.5 + 0.14 * noise(k + 71, i)), 0.5));
+    const crest = ring.map((p, i) => at(p, 0.42 + 0.2 * Math.abs(noise(k + 73, i)), h * (0.84 + 0.16 * noise(k + 79, i)), 1));
+    m.band(skirt(c, ring, 1.8, -3.2), toe, BAS.deep);
+    m.band(toe, waist, i => noise(k + 83, i) > 0.35 ? BAS.deep : REEF.shaft);
+    m.band(waist, crest, i => noise(k + 89, i) > 0.1 ? REEF.crest : REEF.shaft);
+    m.cap(crest, (_i, x, z) => patch(x, z) > 0.4 ? BAS.lit : REEF.crest);
   }
 }
 
@@ -1034,7 +1122,7 @@ function towerPair(m: Mesher, p: Vec2, yaw: number, y: number) {
 
 // ------------------------------------------------------------------ foliage
 
-type Species = "pine" | "almond" | "cypress" | "autumn";
+type Species = "pine" | "almond" | "cypress" | "autumn" | "olive";
 interface Tree { kind: Species; x: number; y: number; z: number; h: number; seed: number }
 /** Projected canopy discs [x, z, r] of every planted tree (coverage bookkeeping, never shipped). */
 type Canopy = Vec3[];
@@ -1147,6 +1235,55 @@ function autumn(m: Mesher, t: Tree, canopy: Canopy) {
   }
 }
 
+/** Alexandrian olive: a short gnarled twin-forked trunk under three low silvery cloud pads. */
+function olive(m: Mesher, t: Tree, canopy: Canopy) {
+  const { x, y, z, h, seed } = t, lean = noise(seed, 7) * Math.PI;
+  const fork: Vec3 = [x + 0.4 * Math.cos(lean), y + h * 0.45, z + 0.4 * Math.sin(lean)];
+  trunk(m, [[x, y - 0.2, z], fork], [0.3, 0.2], seed);
+  for (let k = 0; k < 3; k++) {
+    const a = lean + k * 2.1 + 0.3 * noise(seed, 20 + k), r = (1.9 + 0.25 * h) * (k ? 0.78 : 1), off = k ? r * 0.9 : 0.2;
+    const center: Vec3 = [x + Math.cos(a) * off, y + h * (k ? 0.72 : 0.95), z + Math.sin(a) * off];
+    if (k) arm(m, fork, [center[0], center[1] - 0.3, center[2]], 0.12);
+    pad(m, center, r, r * 0.84, 0.7 + 0.1 * h, a, P.olive[0], P.olive[k ? 1 : 2], seed + k, 6);
+    canopy.push([center[0], center[2], r * 0.9]);
+  }
+}
+
+/** Piecewise-linear point at fraction f along a spine. */
+function along(spine: Vec3[], f: number): Vec3 {
+  const s = clamp01(f) * (spine.length - 1), i = Math.min(spine.length - 2, Math.floor(s)), k = s - i, a = spine[i], b = spine[i + 1];
+  return [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
+}
+
+/**
+ * A hero niwaki: a gnarled, wind-trained umbrella pine on a cliff ledge or headland. Its S-curved trunk kinks back,
+ * then leans out over the wall toward `dir` (seaward), and its needle clouds stack in wide, flat horizontal shelves
+ * (`scale` x a common pine's spread) alternating side to side down the trunk, the lowest reaching furthest out over the
+ * water: the woodcut's dramatic pine silhouette against the sea.
+ */
+function heroNiwaki(m: Mesher, t: Tree, dir: Vec2, scale: number, canopy: Canopy) {
+  const { x, y, z, h, seed } = t, side: Vec2 = [-dir[1], dir[0]], out = h * 0.62, heading = Math.atan2(dir[1], dir[0]);
+  const spine: Vec3[] = [0, 0.25, 0.5, 0.75, 1].map(k => {
+    const reach = out * (1.15 * k * k - 0.22 * Math.sin(Math.PI * k)), wob = 0.9 * Math.sin(2.6 * k * Math.PI + seed) * k;
+    return [x + dir[0] * reach + side[0] * wob, y - 0.4 + h * k * (1 - 0.18 * k), z + dir[1] * reach + side[1] * wob];
+  });
+  const r0 = (0.22 + 0.035 * h) * (0.85 + 0.3 * (scale - 1));
+  trunk(m, spine, [r0, r0 * 0.8, r0 * 0.64, r0 * 0.5, r0 * 0.38], seed);
+  const spread = Math.min(4.5, 2.8 + 0.14 * h) * scale, top = spine[4];
+  pad(m, [top[0], top[1] + 0.35, top[2]], spread * 0.86, spread * 0.68, 0.5 + 0.035 * h, heading, P.pine[0], P.pine[2], seed, 8);
+  canopy.push([top[0], top[2], spread * 0.7]);
+  const tiers = 4 + (h > 9.5 ? 1 : 0);
+  for (let k = 1; k < tiers; k++) {
+    const level = 0.34 + 0.46 * (k - 1) / (tiers - 2), sp = along(spine, level), sign = k % 2 ? 1 : -1;
+    const r = spread * (0.5 + 0.22 * (1 - level)) * (1 + 0.08 * noise(seed, 30 + k));
+    const seaward = spread * (0.55 - 0.3 * level), lateral = spread * (0.62 + 0.1 * noise(seed, 40 + k)) * sign;
+    const center: Vec3 = [sp[0] + dir[0] * seaward + side[0] * lateral, sp[1] + 0.6, sp[2] + dir[1] * seaward + side[1] * lateral];
+    arm(m, [sp[0], sp[1] - 0.2, sp[2]], [center[0], center[1] - 0.3, center[2]], 0.16 + 0.012 * h);
+    pad(m, center, r, r * 0.66, 0.36 + 0.03 * h, heading + sign, P.pine[0], level > 0.6 ? P.pine[2] : P.pine[1], seed + k, 7);
+    canopy.push([center[0], center[2], r * 0.85]);
+  }
+}
+
 /** Papyrus clump: tall culms crowned with pale umbels. */
 function papyrus(m: Mesher, c: Vec3, seed: number) {
   m.as("foliage");
@@ -1188,7 +1325,7 @@ const FLORA: Record<string, Array<[Species, number]>> = {
   "civic-acropolis": [["pine", 6], ["cypress", 0.9], ["almond", 1.5], ["autumn", 1.4]],
   outer: [["pine", 7.5], ["autumn", 1.4], ["almond", 1.2], ["cypress", 0.5]],
 };
-const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5, 5.5], cypress: [8, 14], autumn: [1.8, 3.4] };
+const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5, 5.5], cypress: [8, 14], autumn: [1.8, 3.4], olive: [3.5, 4.5] };
 
 /**
  * Lush planting: a jittered hex lattice over every island's bare ground (slope-limited, clear of plinths, quays, seats
@@ -1222,6 +1359,79 @@ function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => bool
     }
   }
   return { trees, canopy };
+}
+
+/**
+ * Hero niwaki bearings (deg about the island centre, world XZ: 0 = east, 90 = south). The crag's stand on its east and
+ * north cliff ledges (clear of the waterline frame to the south and of the Shoals sightlines over its low west bench);
+ * the Stroll Garden's on its promontories. Each outer chain island takes one on its headland.
+ */
+export const HERO_BEARINGS: Record<string, number[]> = {
+  "pharos-crag": [-8, -38, -66, -97],
+  "stroll-garden": [180, -145, 132, 78, -32],
+};
+/** Hero niwaki spread over a common pine's, and their height range (m). */
+export const HERO_SCALE: [number, number] = [1.4, 1.85];
+const HERO_HEIGHT: [number, number] = [7.5, 11.5];
+/** The lattice keeps this far (m) from a hero's trunk, so its silhouette reads clear of the grove. */
+const HERO_CLEAR = 7.5;
+
+/**
+ * Seat the hero pines on the first bare, gently sloping ledge 4-20 m in from the coast along each bearing (clear of
+ * every keep-out), leaning seaward over the wall, each with a spring almond in blossom tucked in behind it.
+ */
+function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, harbours: ReturnType<typeof marinas>) {
+  const canopy: Canopy = [], sites: Vec3[] = [];
+  let seed = 9001, heroes = 0;
+  for (const island of w.islands) {
+    const coast = island.land[0].outer, c = island.center, cell = cells.indexOf(island.cellIds[0]);
+    let bearings = HERO_BEARINGS[island.id]?.map(b => b * Math.PI / 180);
+    if (!bearings) {
+      const port = harbours.find(h => h.port.chain === island.chain && h.port.isle);
+      if (!port) continue;
+      const f = port.frame, side = port.port.isle!.headland;
+      const tip = coast.reduce((a, b) => side * f.toLocal(b)[0] > side * f.toLocal(a)[0] ? b : a);
+      // a little back from the very tip, toward the island's spine, so the pine stands on rock rather than the quay apron
+      bearings = [Math.atan2(tip[1] - c[1], tip[0] - c[0]) - side * 0.18];
+    }
+    for (const t of bearings) {
+      const dir: Vec2 = [Math.cos(t), Math.sin(t)], r = starRadius(coast, c, t);
+      seed += 7;
+      for (let d = 4; d <= 20; d++) {
+        const p: Vec2 = [c[0] + dir[0] * (r - d), c[1] + dir[1] * (r - d)];
+        if (keep(p) || sites.some(s => Math.hypot(s[0] - p[0], s[1] - p[1]) < 9)) continue;
+        const y = g.bare(p[0], p[1]);
+        if (!(y > 2.2)) continue;
+        const slope = Math.max(...[[1.6, 0], [-1.6, 0], [0, 1.6], [0, -1.6]].map(([u, v]) => Math.abs(g.bare(p[0] + u, p[1] + v) - y)));
+        if (!(slope < 4.5)) continue;
+        const h = lerp(HERO_HEIGHT[0], HERO_HEIGHT[1], (noise(seed, 1) + 1) / 2);
+        const scale = lerp(HERO_SCALE[0], HERO_SCALE[1], (noise(seed, 2) + 1) / 2);
+        m.begin(cell, "foliage");
+        heroNiwaki(m, { kind: "pine", x: p[0], y, z: p[1], h, seed }, dir, scale, canopy);
+        sites.push([p[0], p[1], HERO_CLEAR]);
+        heroes++;
+        // a spring almond in blossom behind the hero, on its landward flank
+        const q: Vec2 = [p[0] - dir[0] * 6 - dir[1] * 4, p[1] - dir[1] * 6 + dir[0] * 4], qy = g.bare(q[0], q[1]);
+        if (!keep(q) && qy > 1.5 && Math.abs(qy - y) < 4) {
+          m.begin(cell, "foliage");
+          almond(m, { kind: "almond", x: q[0], y: qy, z: q[1], h: 4 + noise(seed, 3) * 0.6, seed: seed + 3 }, canopy);
+          sites.push([q[0], q[1], 3.5]);
+        }
+        break;
+      }
+    }
+  }
+  return { canopy, sites, heroes };
+}
+
+/** The forum's planter beds: cypress flames on the axis and at alternate beds, silvery olives between. */
+function forumTrees(m: Mesher, canopy: Canopy) {
+  for (const [k, [x, z]] of FORUM.beds.entries()) {
+    const tree: Tree = { kind: "cypress", x, y: FORUM_Y + 0.7, z, h: 0, seed: 701 + k * 13 };
+    m.begin(1, "foliage");
+    if (k % 3 === 0) cypress(m, { ...tree, h: 7 + 1.5 * (noise(tree.seed, 1) + 1) / 2 }, canopy);
+    else olive(m, { ...tree, kind: "olive", h: 3.6 + 0.8 * (noise(tree.seed, 1) + 1) / 2 }, canopy);
+  }
 }
 
 // ------------------------------------------------------------------ AO: one shared global height grid
@@ -1327,6 +1537,7 @@ export async function generateMeshes(w: World, dir: string) {
   acropolis(m, w, harbours[0]);
   for (const h of harbours.slice(1)) outerIsland(m, w, h);
   islets(m, w);
+  reefStacks(m);
   const floorOf = (p: CivicPlot) => p.id === "keeperslog" ? 13 : p.id.startsWith("harbour-office-") && p.id !== "harbour-office-ethereum" ? 2.2
     : p.position[1] === TERRACE.crown ? FLOOR.crown : p.position[1] === TERRACE.upper ? FLOOR.upper
       : p.position[1] === TERRACE.lower ? FLOOR.lower : FLOOR.quay;
@@ -1373,7 +1584,11 @@ export async function generateMeshes(w: World, dir: string) {
     || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 1.5)
     || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
     || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7;
-  const { trees, canopy } = plantIslands(m, g, w, keep, TREE_SPACING);
+  // hero niwaki on the cliff ledges, promontories and headlands first; the lattice then plants round them
+  const hero = heroPines(m, g, w, keep, harbours);
+  const planted = plantIslands(m, g, w, q => keep(q) || hero.sites.some(s => Math.hypot(q[0] - s[0], q[1] - s[1]) < s[2]), TREE_SPACING);
+  const canopy = [...hero.canopy, ...planted.canopy], trees = planted.trees + hero.sites.length + FORUM.beds.length;
+  forumTrees(m, canopy);
   // the Koi Lagoon: blue Nile lotus on the water, tall papyrus on the banks
   m.begin(0, "foliage");
   for (let i = 0; i < 34; i++) {
@@ -1396,5 +1611,5 @@ export async function generateMeshes(w: World, dir: string) {
   bakeAO(solid, m.cells.flatMap(c => KINDS.map(({ kind }) => ({ bucket: c[kind], kind }))));
   const bytes: Record<string, number> = {};
   for (const [i, name] of cells.entries()) bytes[name] = await writeCell(name, m.cells[i], dir);
-  return { triangles: bvh.triangleCount, trees, canopy, bytes };
+  return { triangles: bvh.triangleCount, trees, heroes: hero.heroes, reefStacks: REEF_STACKS.length, canopy, bytes };
 }
