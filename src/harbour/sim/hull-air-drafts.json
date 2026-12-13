@@ -1,0 +1,226 @@
+[
+  {
+    "id": "usd_fisher_skiff",
+    "class": "skiff",
+    "loa_m": 5,
+    "beam_m": 1.9,
+    "freeboard_m": 0.65,
+    "masthead_m": 4.795
+  },
+  {
+    "id": "usd_coaster_boat",
+    "class": "boat",
+    "loa_m": 7.5,
+    "beam_m": 2.48,
+    "freeboard_m": 0.9,
+    "masthead_m": 7.245
+  },
+  {
+    "id": "usd_coaster_small",
+    "class": "small",
+    "loa_m": 10,
+    "beam_m": 3.3,
+    "freeboard_m": 1.2,
+    "masthead_m": 9.576
+  },
+  {
+    "id": "usd_corbita_medium",
+    "class": "medium",
+    "loa_m": 13,
+    "beam_m": 3.9,
+    "freeboard_m": 1.5,
+    "masthead_m": 12.777
+  },
+  {
+    "id": "usd_merchant_large",
+    "class": "large",
+    "loa_m": 18,
+    "beam_m": 5.22,
+    "freeboard_m": 2.07,
+    "masthead_m": 17.202
+  },
+  {
+    "id": "usd_grain_flagship",
+    "class": "flagship",
+    "loa_m": 26,
+    "beam_m": 7.4,
+    "freeboard_m": 3.25,
+    "masthead_m": 24.857
+  },
+  {
+    "id": "eur_greek_boat",
+    "class": "boat",
+    "loa_m": 7.5,
+    "beam_m": 2.33,
+    "freeboard_m": 0.86,
+    "masthead_m": 7.35
+  },
+  {
+    "id": "eur_greek_small",
+    "class": "small",
+    "loa_m": 10,
+    "beam_m": 3.1,
+    "freeboard_m": 1.15,
+    "masthead_m": 9.716
+  },
+  {
+    "id": "eur_greek_medium",
+    "class": "medium",
+    "loa_m": 13,
+    "beam_m": 4.03,
+    "freeboard_m": 1.5,
+    "masthead_m": 12.556
+  },
+  {
+    "id": "eur_greek_large",
+    "class": "large",
+    "loa_m": 18,
+    "beam_m": 5.58,
+    "freeboard_m": 2.07,
+    "masthead_m": 17.29
+  },
+  {
+    "id": "gold_bireme_medium",
+    "class": "medium",
+    "loa_m": 13,
+    "beam_m": 1.82,
+    "freeboard_m": 1.01,
+    "masthead_m": 7.751
+  },
+  {
+    "id": "gold_trireme_large",
+    "class": "large",
+    "loa_m": 18,
+    "beam_m": 2.52,
+    "freeboard_m": 1.4,
+    "masthead_m": 10.635
+  },
+  {
+    "id": "fiat_hippos_boat",
+    "class": "boat",
+    "loa_m": 7.5,
+    "beam_m": 2.93,
+    "freeboard_m": 0.98,
+    "masthead_m": 7.17
+  },
+  {
+    "id": "fiat_hippos_small",
+    "class": "small",
+    "loa_m": 10,
+    "beam_m": 3.9,
+    "freeboard_m": 1.3,
+    "masthead_m": 9.476
+  },
+  {
+    "id": "fiat_hippos_medium",
+    "class": "medium",
+    "loa_m": 13,
+    "beam_m": 5.07,
+    "freeboard_m": 1.69,
+    "masthead_m": 12.244
+  },
+  {
+    "id": "other_sprit_skiff",
+    "class": "skiff",
+    "loa_m": 5,
+    "beam_m": 1.55,
+    "freeboard_m": 0.53,
+    "masthead_m": 5.625
+  },
+  {
+    "id": "other_sprit_boat",
+    "class": "boat",
+    "loa_m": 7.5,
+    "beam_m": 2.33,
+    "freeboard_m": 0.79,
+    "masthead_m": 8.323
+  },
+  {
+    "id": "other_sprit_small",
+    "class": "small",
+    "loa_m": 10,
+    "beam_m": 3.1,
+    "freeboard_m": 1.05,
+    "masthead_m": 11.015
+  },
+  {
+    "id": "titan_usdt",
+    "class": "flagship",
+    "loa_m": 32,
+    "beam_m": 7.8,
+    "freeboard_m": 4.16,
+    "masthead_m": 31.137
+  },
+  {
+    "id": "titan_usdc",
+    "class": "flagship",
+    "loa_m": 28.5,
+    "beam_m": 7.6,
+    "freeboard_m": 3.82,
+    "masthead_m": 28.826
+  },
+  {
+    "id": "titan_usde",
+    "class": "large",
+    "loa_m": 22,
+    "beam_m": 5.05,
+    "freeboard_m": 2.73,
+    "masthead_m": 21.354
+  },
+  {
+    "id": "titan_dai",
+    "class": "large",
+    "loa_m": 21.2,
+    "beam_m": 6.2,
+    "freeboard_m": 3.05,
+    "masthead_m": 21.694
+  },
+  {
+    "id": "titan_usds",
+    "class": "large",
+    "loa_m": 21.8,
+    "beam_m": 6.15,
+    "freeboard_m": 2.88,
+    "masthead_m": 23.16
+  },
+  {
+    "id": "titan_rlusd",
+    "class": "large",
+    "loa_m": 22,
+    "beam_m": 3.85,
+    "freeboard_m": 2.09,
+    "masthead_m": 17.339
+  },
+  {
+    "id": "titan_usd1",
+    "class": "large",
+    "loa_m": 21.6,
+    "beam_m": 5.7,
+    "freeboard_m": 2.85,
+    "masthead_m": 21.195
+  },
+  {
+    "id": "titan_xaut",
+    "class": "large",
+    "loa_m": 22,
+    "beam_m": 4.45,
+    "freeboard_m": 2.38,
+    "masthead_m": 18.881
+  },
+  {
+    "id": "titan_usdg",
+    "class": "large",
+    "loa_m": 21.6,
+    "beam_m": 6,
+    "freeboard_m": 2.76,
+    "masthead_m": 19.79
+  },
+  {
+    "id": "titan_pyusd",
+    "class": "large",
+    "loa_m": 21,
+    "beam_m": 5.3,
+    "freeboard_m": 2.62,
+    "masthead_m": 20.882
+  }
+]

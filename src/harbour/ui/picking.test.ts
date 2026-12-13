@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AnalyticPicking, UIPicking } from "./picking";
 import { FleetSystem, type PickingService as FleetPicking } from "../fleet/fleet-system";
 import type { EngineContext } from "../engine/types";
+import { buildOcclusionBVH } from "../engine/bvh";
 import type { HarbourLayout } from "../layout/types";
 
 const disposals: Array<() => void> = [];
@@ -91,5 +92,63 @@ describe("visible candidate selection", () => {
     expect(f.analytic.hoverSphere({ kind: "landmark", id: "warehouse" })).not.toBeNull();
     expect(f.analytic.pick(...f.point(-10, 0, 0))).toEqual({ kind: "landmark", id: "reserve-anchorage" });
     expect(f.analytic.pick(...f.point(40, 6, 0))).toEqual({ kind: "landmark", id: "warehouse" });
+  });
+});
+
+type V3 = [number, number, number];
+/** Axis-aligned solid boxes as a flat triangle soup (two per face). */
+function boxes(...list: Array<[V3, V3]>): Float32Array {
+  const out: number[] = [];
+  for (const [[x0, y0, z0], [x1, y1, z1]] of list) {
+    const c: V3[] = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+    for (const [a, b, cc, d] of [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]) out.push(...c[a], ...c[b], ...c[cc], ...c[a], ...c[cc], ...c[d]);
+  }
+  return new Float32Array(out);
+}
+// The fixture's camera sits at (0, 80, 160) looking at the origin: sight lines to a hull at the origin
+// cross z = 40 at y = 20 + 0.75 h. An arch stands there: piers x −6…−3 and 3…6, deck 30…34 m.
+const ARCH = boxes([[-6, 0, 39], [-3, 40, 41]], [[3, 0, 39], [6, 40, 41]], [[-6, 30, 39], [6, 34, 41]]);
+
+describe("exact BVH occlusion (archipelago)", () => {
+  it("picks a vessel seen through the open arch and rejects one hidden behind its pier", () => {
+    const f = fixture([{ id: "open", x: 0, z: 0 }, { id: "pier", x: -6, z: 0 }]);
+    f.ctx.services.set("occlusion", buildOcclusionBVH(ARCH) as never);
+    expect(f.analytic.pick(...f.point(0, 4, 0))).toEqual({ kind: "boat", id: "open" });
+    expect(f.analytic.hidden("open")).toBe(false);
+    expect(f.analytic.pick(...f.point(-6, 4, 0))).toBeNull();
+    expect(f.analytic.boatCandidates(...f.point(-6, 4, 0), true)).toEqual([]);
+    expect(f.analytic.hidden("pier")).toBe(true);
+    // the exact test replaces the height-field march
+    expect(f.ground.heightAt).not.toHaveBeenCalled();
+  });
+
+  it("keeps a visible mast tip over a cliff pickable, and the hull behind it not", () => {
+    const f = fixture([{ id: "mast", x: 0, z: 0 }]);
+    // a cliff 24.5 m high: hides the hull body (20.45 m on the sight line) and the sail centre (23 m), not the masthead (26 m)
+    f.ctx.services.set("occlusion", buildOcclusionBVH(boxes([[-20, 0, 39], [20, 24.5, 41]])) as never);
+    expect(f.analytic.hidden("mast")).toBe(false);
+    expect(f.analytic.pick(...f.point(0, 8, 0))).toEqual({ kind: "boat", id: "mast" });
+    expect(f.analytic.pick(...f.point(0, 0.6, 0))).toBeNull();
+    f.ctx.services.set("occlusion", buildOcclusionBVH(boxes([[-20, 0, 39], [20, 30, 41]])) as never);
+    expect(f.analytic.hidden("mast")).toBe(true);
+  });
+
+  it("meets the real solids with the ground ray: water under the arch, a chain island's land is its harbour", () => {
+    const f = fixture([]);
+    const layout = f.ctx.services.get("layout") as unknown as Record<string, unknown>;
+    Object.assign(layout, {
+      version: 3,
+      piers: [{ id: "pier-ethereum", chain: "Ethereum", kind: "pontoon", gate: [0, -40], segments: [], berths: [] }],
+      islands: [{ id: "island-ethereum", chain: "Ethereum", land: [{ outer: [[-30, -60], [30, -60], [30, -20], [-30, -20]], holes: [] }], harbourIds: ["pier-ethereum"], cellIds: [], bounds: { min: [-30, 0, -60], max: [30, 3, -20] }, center: [0, -40], maxElevation: 3 }],
+      seaZones: [{ id: "roads", name: "The Roads", kind: "roads", polygon: [[-500, -500], [500, -500], [500, 500], [-500, 500]], labelAnchor: [0, 0] }],
+    });
+    f.ctx.services.set("occlusion", buildOcclusionBVH(new Float32Array([...ARCH, ...boxes([[-30, -1, -60], [30, 3, -20]])])) as never);
+    // through the opening to the water beyond
+    expect(f.analytic.pick(...f.point(0, 0, 0))).toEqual({ kind: "landmark", id: "the-roads" });
+    // the arch's pier itself: solid, not water, and no harbour
+    expect(f.analytic.pick(...f.point(-6, 0, 0))).toBeNull();
+    // the island's land, over the arch's deck
+    const hit = f.analytic.pick(...f.point(0, 3, -50));
+    expect(hit).toMatchObject({ kind: "harbour", id: "Ethereum" });
   });
 });

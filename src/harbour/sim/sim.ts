@@ -21,6 +21,7 @@ import { boatLocalTime, emptyPlan, hydratePlan, seedLegTimes, CYCLE_S, findSegme
 import { hypot } from "./math";
 import { snapshotStill, writeStill, type StillPose } from "./still-pose";
 import { slotFootprint } from "./footprint";
+import { inZone, polylineUnderBridges } from "./bridges";
 import { pathClear, buildPlanLegPath, pathKey, planPathRequests, PREFETCH_S, reservePlanHolds, sailSetAt, type PathRequest, type PreparedPlan } from "./plan-paths";
 
 export const PHASES = ["docked", "casting-off", "sailing", "approaching", "moored", "anchored"] as const;
@@ -751,7 +752,7 @@ export class HarbourSim {
       let k = free.findIndex((s) => !L.slots[s].conflicts.some((c) => used.has(c)));
       if (k < 0) k = 0;
       let s = free.splice(k, 1)[0];
-      if (s == null) s = this.ringSlot("shoals", keep.size);
+      if (s == null) s = this.ringSlot("shoals", keep.size, r);
       keep.set(r.id, s); used.add(s);
     }
     this.shoalsOf = keep;
@@ -763,7 +764,7 @@ export class HarbourSim {
     for (const r of dead) {
       const prev = this.wreckOf.get(r.id);
       let s = prev != null && prev < L.slots.length && !usedW.has(prev) ? prev : order.find((w) => !usedW.has(w));
-      if (s == null) s = this.ringSlot("wreck", wk.size);
+      if (s == null) s = this.ringSlot("wreck", wk.size, r);
       wk.set(r.id, s); usedW.add(s);
     }
     this.wreckOf = wk;
@@ -783,20 +784,21 @@ export class HarbourSim {
       let k = freeR.findIndex((s) => !L.slots[s].conflicts.some((c) => usedR.has(c)));
       if (k < 0) k = 0;
       let s = freeR.splice(k, 1)[0];
-      if (s == null) s = this.ringSlot("reserve", res.size);
+      if (s == null) s = this.ringSlot("reserve", res.size, r);
       res.set(r.id, s); usedR.add(s);
     }
     this.reserveOf = res;
   }
 
   /** Extra anchorage around a zone's centroid when its authored slots run out. */
-  private ringSlot(zone: "shoals" | "wreck" | "reserve", k: number): number {
+  private ringSlot(zone: "shoals" | "wreck" | "reserve", k: number, hull?: { loa: number; beam: number }): number {
     const L = this.layout;
     const src = zone === "shoals" ? L.shoals : zone === "reserve" ? L.reserve : L.wrecks;
     let cx = 0, cz = 0;
     for (const s of src) { cx += L.slots[s].x; cz += L.slots[s].z; }
     if (src.length) { cx /= src.length; cz /= src.length; }
     let x = cx, z = cz;
+    if (L.v3) return this.openWaterSlot(zone, k, cx, cz, hull);
     if (zone === "reserve") {
       const foot = slotFootprint("large", L), reach = foot.loa * 0.5 + 2.5, g = L.graph;
       const v = L.view;
@@ -855,6 +857,80 @@ export class HarbourSim {
     return slot.index;
   }
 
+  /**
+   * v3 overflow (replaces the centroid ring, which could land a hull on an island or under a deck): the
+   * nearest open water to the zone's centroid where the hull, swinging through every heading (or lying
+   * to the wind, beached), clears every coast, pier and bridge pier by the SDF, keeps off bridge decks,
+   * conflict zones and the other slots' swing circles, and (when it can) the lanes. Deterministic in
+   * (layout, zone, k); a hull is never placed aground.
+   */
+  private openWaterSlot(zone: "shoals" | "wreck" | "reserve", k: number, cx: number, cz: number, hull?: { loa: number; beam: number }): number {
+    const L = this.layout, g = L.graph, v = L.view;
+    const base = slotFootprint(zone === "reserve" ? "large" : "medium", L);
+    const loa = Math.max(base.loa, hull?.loa ?? 0), beam = Math.max(base.beam, hull?.beam ?? 0);
+    const swing = zone === "shoals" ? 3 : zone === "reserve" ? 2.5 : 0;
+    const reach = loa * 0.5 + swing;
+    const lanes: number[] = [];
+    for (let i = 0; i < g.n; i++) for (let j = 0; j < g.n; j++) {
+      if (i === j || g.next[i * g.n + j] !== j || !Number.isFinite(g.dist[i * g.n + j])) continue;
+      lanes.push(g.x[i], g.z[i], g.x[j], g.z[j]);
+    }
+    const laneGap = Math.max(25, reach + 8);
+    const laneClear = (px: number, pz: number): boolean => {
+      for (let i = 0; i < lanes.length; i += 4) {
+        const ax = lanes[i], az = lanes[i + 1], dx = lanes[i + 2] - ax, dz = lanes[i + 3] - az, l2 = dx * dx + dz * dz;
+        const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+        if (hypot(px - (ax + dx * u), pz - (az + dz * u)) < laneGap) return false;
+      }
+      return true;
+    };
+    const ok = (px: number, pz: number, strict: boolean): boolean => {
+      if (v && (px < v[0] + 15 || px > v[2] - 15 || pz < v[1] + 15 || pz > v[3] - 15)) return false;
+      if (L.hard(px, pz) < reach + 4) return false;
+      const turns = swing > 0 ? 8 : 1;
+      for (let d = 0; d < turns; d++) {
+        const h = L.windFrom + d * (Math.PI / 4);
+        if (hullClearance(L.hard, px + Math.sin(h) * swing, pz + Math.cos(h) * swing, h, loa, beam) <= 1.5) return false;
+      }
+      for (const s of L.slots) {
+        const other = (s.loa ?? L.loa[s.cls]) * 0.5 + s.swing;
+        if (hypot(px - s.x, pz - s.z) < reach + other + 5) return false;
+      }
+      if (L.bridges?.length && polylineUnderBridges(L.bridges, [[px, pz]], reach + 6)) return false;
+      if (L.zones?.length && L.zones.some((zn) => inZone(zn, px, pz, reach + 6))) return false;
+      return !strict || laneClear(px, pz);
+    };
+    let x = NaN, z = NaN;
+    search: for (const strict of [true, false]) {
+      for (let rad = 20; rad <= 760; rad += 12) {
+        const steps = Math.max(16, Math.round(rad * 0.6));
+        // start the turn at a per-k golden angle so consecutive extras fan out round the zone
+        const a0 = -Math.PI / 4 + k * 2.399963;
+        for (let s = 0; s < steps; s++) {
+          const off = s === 0 ? 0 : (s % 2 === 1 ? 1 : -1) * Math.ceil(s / 2);
+          const ang = a0 + (off / steps) * Math.PI * 2;
+          const px = cx + Math.cos(ang) * rad, pz = cz + Math.sin(ang) * rad;
+          if (ok(px, pz, strict)) { x = px; z = pz; break search; }
+        }
+      }
+    }
+    if (!Number.isFinite(x)) {
+      // no open water left at all (cannot happen on a charted archipelago): share the zone's first slot
+      const s0 = (zone === "shoals" ? L.shoals : zone === "reserve" ? L.reserve : L.wrecks)[0];
+      if (s0 != null) return s0;
+      x = cx; z = cz;
+    }
+    const node = nearestNode(L.graph, x, z);
+    const slot: Slot = {
+      index: L.slots.length, id: `${zone}/extra/${k + 1}`, where: zone, cls: zone === "reserve" ? "large" : "medium", kind: zone,
+      x, z, heading: L.windFrom, swing, inNode: node, outNode: node,
+      approach: node >= 0 ? [[L.graph.x[node], L.graph.z[node]], [x, z]] : [[x, z]], astern: false,
+      mode: zone === "wreck" ? "beached" : "anchor", warp: null, line: null, conflicts: [], loa, beam,
+    };
+    L.slots.push(slot);
+    return slot.index;
+  }
+
   /** No voyage: the hull is wherever its state says right now. */
   private placeStatic(i: number): void {
     const r = this.rt[i];
@@ -900,6 +976,8 @@ export class HarbourSim {
     if (from && from.swing > 0) c.pts[0] = [at.x, at.z];
     const path = buildPath(c.pts, r.loa, c.tail, L.field, r.beam, c.extras);
     path.underway = at.moving;
+    // (v3: no lane route for her between these islands: she never sails straight across one)
+    if (c.unreachable) path.unreachable = true;
     if (!pathClear(L, path, r.loa, r.beam)) {
       this.routeUnavailable.add(r.id);
       r.mode = MODE_HOLD; r.voyage = null; r.holdSlot = -1; r.safePose = at;

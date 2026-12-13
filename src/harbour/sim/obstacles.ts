@@ -5,6 +5,7 @@
  * viewer. Used to pick the open-water side of a turn and to ease paths off structures.
  */
 import type { HarbourLayout, Vec2 } from "../layout/types";
+import { buildHardEdgeIndex, hardSolids, isArchipelagoV3, landPolygons, bridgePierPolygons, navDomain, type HardEdgeIndex } from "./archipelago";
 import { hypot } from "./math";
 
 export interface ObstacleField {
@@ -13,6 +14,13 @@ export interface ObstacleField {
   dist: Float32Array;
   /** Fine signed coast distance (m, > 0 = sea) from the baked sea SDF, when the sim was given one. */
   coast: CoastGrid | null;
+  /**
+   * v3 archipelago: the exact shoreline and bridge-pier edges (every island's land, outer minus holes,
+   * and every bridge's water-level piers; never a span), for final hull clearance. Null before v3.
+   */
+  edges?: HardEdgeIndex | null;
+  /** v3: the navigable world [minX, minZ, maxX, maxZ]; nothing navigates outside it. Null before v3. */
+  domain?: [number, number, number, number] | null;
 }
 
 /**
@@ -100,7 +108,8 @@ function chamfer(mask: Uint8Array, nx: number, nz: number): Float32Array {
 
 export function buildObstacleField(layout: HarbourLayout, coast: CoastGrid | null = null): ObstacleField | null {
   const isl = layout.island;
-  const hasGeometry = coast != null || (isl?.coast?.length ?? 0) >= 3 || (layout.piers ?? []).some((p) => (p.segments ?? []).length > 0);
+  const v3 = isArchipelagoV3(layout);
+  const hasGeometry = coast != null || (isl?.coast?.length ?? 0) >= 3 || (layout.piers ?? []).some((p) => (p.segments ?? []).length > 0) || (v3 && hardSolids(layout).length > 0);
   if (!hasGeometry || !layout.bounds) return null;
   const pad = 160;
   const minX = layout.bounds.min[0] - pad, minZ = layout.bounds.min[2] - pad;
@@ -121,6 +130,7 @@ export function buildObstacleField(layout: HarbourLayout, coast: CoastGrid | nul
       for (let i = 1; i < line.length; i++) stampCapsule(mask, f, line[i - 1], line[i], 4.5);
     }
   }
+  if (v3) rasteriseArchipelago(layout, mask, f);
   // decks over water: arms, T-heads, fingers (a quay is coast when the SDF is known)
   for (const p of layout.piers ?? []) for (const s of p.segments ?? []) if (!(coast && s.kind === "quay")) stampCapsule(mask, f, s.a, s.b, Math.max(0.6, s.width / 2));
   // Far Ports pontoons
@@ -129,6 +139,34 @@ export function buildObstacleField(layout: HarbourLayout, coast: CoastGrid | nul
   for (let k = 0; k < d.length; k++) d[k] = mask[k] ? 0 : (d[k] - 0.5) * CELL;
   f.dist = d;
   return f;
+}
+
+/**
+ * v3: every island's land (outer rings minus holes, island by island) and every bridge's water-level
+ * piers into the obstacle mask (OR'd over the coast SDF's land, never clearing it); bridge spans are
+ * overhead and never rasterised. Water outside the navigable domain is an obstacle too. Also builds the
+ * exact edge index and records the domain on the field.
+ */
+function rasteriseArchipelago(layout: HarbourLayout, mask: Uint8Array, f: ObstacleField): void {
+  const { nx, nz } = f;
+  const solid = new Uint8Array(nx * nz);
+  for (const p of [...landPolygons(layout), ...bridgePierPolygons(layout)]) {
+    const one = new Uint8Array(nx * nz);
+    fillPolygon(one, nx, nz, p.outer, f, 1);
+    for (const h of p.holes) fillPolygon(one, nx, nz, h, f, 0);
+    for (let k = 0; k < one.length; k++) if (one[k]) solid[k] = 1;
+  }
+  const dom = navDomain(layout);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i;
+    if (solid[k]) { mask[k] = 1; continue; }
+    if (dom) {
+      const x = f.minX + (i + 0.5) * f.cell, z = f.minZ + (j + 0.5) * f.cell;
+      if (x < dom[0] || x > dom[2] || z < dom[1] || z > dom[3]) mask[k] = 1;
+    }
+  }
+  f.edges = buildHardEdgeIndex(hardSolids(layout));
+  f.domain = dom;
 }
 
 /** Bilinear clearance (metres) at (x, z); far outside the grid counts as open water. */
@@ -183,7 +221,7 @@ export function openWaterFactor(f: ObstacleField | null, x: number, z: number): 
  */
 export function buildKeepOffField(base: ObstacleField, disks: ReadonlyArray<[number, number, number]>, polys: ReadonlyArray<readonly Vec2[]>): ObstacleField {
   const { nx, nz } = base;
-  const f: ObstacleField = { minX: base.minX, minZ: base.minZ, cell: base.cell, nx, nz, dist: new Float32Array(0), coast: null };
+  const f: ObstacleField = { minX: base.minX, minZ: base.minZ, cell: base.cell, nx, nz, dist: new Float32Array(0), coast: null, edges: null, domain: null };
   const mask = new Uint8Array(nx * nz);
   for (const poly of polys) fillPolygon(mask, nx, nz, poly, f, 1);
   for (const [x, z, r] of disks) stampCapsule(mask, f, [x, z], [x, z], r);

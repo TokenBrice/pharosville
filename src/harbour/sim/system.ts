@@ -20,6 +20,7 @@ import type { EngineContext, FrameState, SimulationStatus, WorldSystem } from ".
 import type { HarbourLayout } from "../layout/types";
 import { HarbourFeed } from "../data/fetch";
 import { buildHarbourModel } from "../model/build";
+import { harbourChains } from "./archipelago";
 import { allTruth } from "../model/truth";
 import type { HarbourModel, HarbourPayloads } from "../model/types";
 import { HarbourSim, PH_APPROACHING, PH_DOCKED, PH_MOORED, PH_SAILING } from "./sim";
@@ -177,7 +178,7 @@ export class DataSystem implements WorldSystem {
     if (this.feed !== feed) return; // disposed meanwhile
     const now = this.simNow(Date.now());
     // AWAITING DATA: an empty, unavailable model until the first payloads land — never a fixture fleet
-    const empty = buildHarbourModel({}, now, { pieredChains: layout.piers.map((p) => p.chain) });
+    const empty = buildHarbourModel({}, now, { pieredChains: harbourChains(layout) });
     this.sim = new HarbourSim(empty, layout, this.simClock(Date.now()), coast);
     ctx.services.set("model", empty);
     ctx.services.set("sim", this.sim);
@@ -252,7 +253,7 @@ export class DataSystem implements WorldSystem {
     const payloads = this.workerFailed ? this.installedPayloads! : feed.payloads;
     const modelAt = () => {
       const now = Date.now();
-      const m = buildHarbourModel(payloads, this.simNow(now), { pieredChains: layout.piers.map((p) => p.chain), truthNowMs: now });
+      const m = buildHarbourModel(payloads, this.simNow(now), { pieredChains: harbourChains(layout), truthNowMs: now });
       return import.meta.env.DEV && this.devEvent ? this.stageDevEvent(m) : m;
     };
     let fleet: PreparedFleet | undefined;
@@ -343,7 +344,7 @@ export class DataSystem implements WorldSystem {
     if (!this.sim || !this.installedPayloads || !this.layout) return;
     const sig = Object.values(allTruth(this.installedPayloads, nowMs)).map((t) => t.state).join();
     if (sig === this.truthSig) return;
-    const model = buildHarbourModel(this.installedPayloads, this.simNow(nowMs), { pieredChains: this.layout.piers.map((p) => p.chain), truthNowMs: nowMs });
+    const model = buildHarbourModel(this.installedPayloads, this.simNow(nowMs), { pieredChains: harbourChains(this.layout), truthNowMs: nowMs });
     this.sim.model = import.meta.env.DEV && this.devEvent ? this.stageDevEvent(model) : model;
     ctx.services.set("model", this.sim.model);
     this.truthSig = sig;

@@ -1,10 +1,18 @@
 /**
- * Normalizes a HarbourLayout (v1 piers/berths, v2 + moorings) into what the sim needs:
+ * Normalizes a HarbourLayout (v1 piers/berths, v2 + moorings, v3 archipelago) into what the sim needs:
  * typed slots grouped into (where, class) pools, and an all-pairs routed one-way lane graph.
+ *
+ * v3 (`version: 3` with `islands`): directed `lanesV3` edges (authored polylines, width, bridge span,
+ * conflict zones, profile mask) replace the plain lane edges; bridge-span control points are pinned
+ * (never shortcut, smoothed or detoured); hard clearance adds the exact shoreline / bridge-pier edges
+ * and the navigable domain; bridge decks are keep-off water except under a span; routing is per hull
+ * profile (measured air draft, profile mask) and may avoid the conflict zones.
  */
 import { pierIdFor, u01 } from "../model/classify";
-import type { HarbourLayout, HullClass, Vec2 } from "../layout/types";
+import type { HarbourLayout, HullClass, LaneEdgeV3, Vec2 } from "../layout/types";
 import { buildKeepOffField, buildObstacleField, clearance, coastDistance, hullClearance, openWaterFactor, type CoastGrid, type ObstacleField } from "./obstacles";
+import { domainDistance, hardEdgeDistance, isArchipelagoV3 } from "./archipelago";
+import { axisCrossing, bridgeClearanceAt, bridgeGeoms, corridorHalf, deckPolygon, hullProfile, makeZone, MAX_HEEL_RAD, LATERAL_DRIFT_M, polylineUnderBridges, PROFILE_ALL, type BridgeGeom, type ConflictZone, type HullProfile } from "./bridges";
 import { hypot } from "./math";
 import { slotFootprint } from "./footprint";
 
@@ -61,7 +69,31 @@ export interface LaneGraph {
   /** Nodes with both an in and an out edge (the through-lanes). */
   through: number[];
   index: Map<string, number>;
+  /** v3: hop (a * n + b) → its lane edge's metadata (index into `meta`). Absent before v3. */
+  hopMeta?: Map<number, number>;
+  meta?: LaneEdgeMeta[];
+  /** v3: 1 for bridge-span control points (never shortcut, smoothed or detoured). */
+  pinned?: Uint8Array;
+  /** v3: the directed hops (to, metres) out of each node, for profile-aware routing. */
+  adj?: Array<Array<[number, number]>>;
 }
+
+/** v3 lane edge metadata, shared by every hop the edge was split into. */
+export interface LaneEdgeMeta {
+  id: string;
+  widthM: number;
+  /** The bridge span this edge passes beneath, its bridge, where along the bridge it crosses and how square. */
+  spanId: string | null;
+  bridgeId: string | null;
+  crossM: number;
+  /** |lane direction · bridge axis| where it crosses (0 = square on). */
+  crossAlong: number;
+  conflictIds: string[];
+  profileMask: number;
+}
+
+/** Straight run (m) each side of a bridge deck kept exactly on a span lane: the hull passes square under it. */
+export const SPAN_GATE_RUN = 32;
 
 /** Wind the hull lies to when it can swing: direction the wind blows FROM, as a bow heading. */
 export const PREVAILING_WIND_FROM = -2.35;
@@ -156,14 +188,74 @@ export function detourEdge(field: ObstacleField, keepOff: ObstacleField | null, 
   return out.slice(1, -1);
 }
 
+/** v3: lanesV3 edges split at their authored way points into hops, span gates pinned. */
+function expandLanesV3(layout: HarbourLayout, ids: string[], xs: number[], zs: number[], index: Map<string, number>, geoms: readonly BridgeGeom[], pinnedIds: Set<string>, metas: LaneEdgeMeta[]): Array<{ from: string; to: string; meta?: number | undefined }> {
+  const out: Array<{ from: string; to: string; meta?: number | undefined }> = [];
+  const nodeAt = (id: string, p: Vec2 | undefined): boolean => {
+    if (index.has(id)) return true;
+    if (!p) return false;
+    index.set(id, ids.length); ids.push(id); xs.push(p[0]); zs.push(p[1]);
+    return true;
+  };
+  for (const e of (layout.lanesV3 ?? []) as LaneEdgeV3[]) {
+    if (!e || typeof e.from !== "string" || typeof e.to !== "string") continue;
+    const path = (e.path ?? []).filter((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1])) as Vec2[];
+    if (!nodeAt(e.from, path[0]) || !nodeAt(e.to, path[path.length - 1])) continue;
+    const a = index.get(e.from)!, b = index.get(e.to)!;
+    const A: Vec2 = [xs[a], zs[a]], B: Vec2 = [xs[b], zs[b]];
+    let inner = path.filter((q, k) => !((k === 0 && hypot(q[0] - A[0], q[1] - A[1]) < 0.5) || (k === path.length - 1 && hypot(q[0] - B[0], q[1] - B[1]) < 0.5)));
+    const meta: LaneEdgeMeta = {
+      id: e.id ?? `${e.from}>${e.to}`, widthM: Number.isFinite(e.widthM) && e.widthM > 0 ? e.widthM : 2 * LANE_CLEARANCE,
+      spanId: e.spanId ?? null, bridgeId: null, crossM: NaN, crossAlong: 0,
+      conflictIds: Array.isArray(e.conflictIds) ? e.conflictIds.filter((c) => typeof c === "string") : [],
+      profileMask: Number.isFinite(e.profileMask) ? e.profileMask : PROFILE_ALL,
+    };
+    const pinnedK = new Set<number>();
+    if (meta.spanId) {
+      const g = geoms.find((gg) => (gg.bridge.spans ?? []).some((s) => s.id === meta.spanId));
+      if (g) {
+        meta.bridgeId = g.bridge.id;
+        const poly = [A, ...inner, B];
+        for (let k = 1; k < poly.length; k++) {
+          const m = axisCrossing(g, poly[k - 1][0], poly[k - 1][1], poly[k][0], poly[k][1]);
+          if (!Number.isFinite(m)) continue;
+          const dx = poly[k][0] - poly[k - 1][0], dz = poly[k][1] - poly[k - 1][1], dl = hypot(dx, dz) || 1, ux = dx / dl, uz = dz / dl;
+          const P: Vec2 = [g.ax + g.ux * m, g.az + g.uz * m];
+          meta.crossM = m; meta.crossAlong = Math.abs(ux * g.ux + uz * g.uz);
+          const G = g.hw + SPAN_GATE_RUN;
+          // the run beneath the span is a straight line square through the crossing: drop way points on it
+          const before = poly.slice(1, k).filter((q) => (q[0] - P[0]) * ux + (q[1] - P[1]) * uz < -G - 1);
+          const after = poly.slice(k, -1).filter((q) => (q[0] - P[0]) * ux + (q[1] - P[1]) * uz > G + 1);
+          inner = [...before, [P[0] - ux * G, P[1] - uz * G], [P[0] + ux * G, P[1] + uz * G], ...after];
+          pinnedK.add(before.length); pinnedK.add(before.length + 1);
+          break;
+        }
+      }
+    }
+    const mi = metas.push(meta) - 1;
+    let last = e.from;
+    inner.forEach((q, k) => {
+      const id = `${meta.id}#${k + 1}`;
+      if (!index.has(id)) { index.set(id, ids.length); ids.push(id); xs.push(q[0]); zs.push(q[1]); }
+      if (pinnedK.has(k)) pinnedIds.add(id);
+      out.push({ from: last, to: id, meta: mi });
+      last = id;
+    });
+    out.push({ from: last, to: e.to, meta: mi });
+  }
+  return out;
+}
+
 export function buildLaneGraph(layout: HarbourLayout, field: ObstacleField | null = null, keepOff: ObstacleField | null = null): LaneGraph {
   const srcNodes = layout.lanes?.nodes ?? [];
   const ids = srcNodes.map((nd) => nd.id);
   const xs: number[] = srcNodes.map((nd) => nd.position[0]), zs: number[] = srcNodes.map((nd) => nd.position[2]);
   const index = new Map(ids.map((id, i) => [id, i]));
+  const v3 = isArchipelagoV3(layout) && (layout.lanesV3?.length ?? 0) > 0;
+  const metas: LaneEdgeMeta[] = [], pinnedIds = new Set<string>();
   // A zone's gate (Far Ports, Shoals) is where its traffic leaves the lane, not a waypoint for
   // everyone else: through traffic bypasses it instead of sailing through the moored rows / reef.
-  let edges = [...(layout.lanes?.edges ?? [])];
+  let edges: Array<{ from: string; to: string; meta?: number | undefined }> = v3 ? expandLanesV3(layout, ids, xs, zs, index, bridgeGeoms(layout), pinnedIds, metas) : [...(layout.lanes?.edges ?? [])];
   const zoneGates = new Set(Object.values(layout.zones ?? {}).map((z) => (z as { gate?: unknown })?.gate).filter((g): g is string => typeof g === "string"));
   for (const gid of zoneGates) {
     const ins = edges.filter((e) => e.to === gid).map((e) => e.from), outs = edges.filter((e) => e.from === gid).map((e) => e.to);
@@ -174,16 +266,18 @@ export function buildLaneGraph(layout: HarbourLayout, field: ObstacleField | nul
     for (const e of edges) {
       const a = index.get(e.from), b = index.get(e.to);
       if (a == null || b == null) { split.push(e); continue; }
+      // (v3: the straight run beneath a span is authored and checked by air draft, never re-routed)
+      if (v3 && pinnedIds.has(e.from) && pinnedIds.has(e.to)) { split.push(e); continue; }
       const way = detourEdge(field, keepOff, xs[a], zs[a], xs[b], zs[b], LANE_CLEARANCE);
       if (!way || !way.length) { split.push(e); continue; }
       let last = e.from;
       way.forEach((q, k) => {
         const id = `${e.from}>${e.to}#${k + 1}`;
         if (!index.has(id)) { index.set(id, ids.length); ids.push(id); xs.push(q[0]); zs.push(q[1]); }
-        split.push({ from: last, to: id });
+        split.push(v3 ? { from: last, to: id, meta: e.meta } : { from: last, to: id });
         last = id;
       });
-      split.push({ from: last, to: e.to });
+      split.push(v3 ? { from: last, to: e.to, meta: e.meta } : { from: last, to: e.to });
     }
     edges = split;
   }
@@ -191,11 +285,13 @@ export function buildLaneGraph(layout: HarbourLayout, field: ObstacleField | nul
   const x = Float64Array.from(xs), z = Float64Array.from(zs);
   const adj: Array<Array<[number, number]>> = Array.from({ length: n }, () => []);
   const indeg = new Int32Array(n), outdeg = new Int32Array(n);
+  const hopMeta = v3 ? new Map<number, number>() : null;
   for (const e of edges) {
     const a = index.get(e.from), b = index.get(e.to);
     if (a == null || b == null) continue;
     adj[a].push([b, hypot(x[b] - x[a], z[b] - z[a])]);
     outdeg[a]++; indeg[b]++;
+    if (hopMeta && e.meta != null) { hopMeta.set(a * n + b, e.meta); continue; } // v3 lanes are directed
     if (layout.lanes.oneWay === false) { adj[b].push([a, hypot(x[b] - x[a], z[b] - z[a])]); outdeg[b]++; indeg[a]++; }
   }
   const dist = new Float64Array(n * n).fill(Infinity);
@@ -240,7 +336,90 @@ export function buildLaneGraph(layout: HarbourLayout, field: ObstacleField | nul
     if (indeg[i] > 0 && outdeg[i] > 0) through.push(i);
     tdist[i * n + i] = 0;
   }
-  return { ids, x, z, n, dist, tdist, next, through, index };
+  if (!v3) return { ids, x, z, n, dist, tdist, next, through, index };
+  const pinned = new Uint8Array(n);
+  for (const id of pinnedIds) { const k = index.get(id); if (k != null) pinned[k] = 1; }
+  return { ids, x, z, n, dist, tdist, next, through, index, hopMeta: hopMeta!, meta: metas, pinned, adj };
+}
+
+// ------------------------------------------------------------------ v3 profile-aware routing
+
+const BLOCKED = new WeakMap<LaneGraph, Map<string, Set<number>>>();
+const ROUTES = new WeakMap<LaneGraph, Map<string, Int32Array>>();
+
+/**
+ * v3: the hops a hull may not sail: lanes whose profile mask excludes her, spans whose underside does
+ * not clear her measured air draft across her corridor where the lane crosses, and (avoidZones) every
+ * lane in a conflict zone. Null when nothing is blocked (or before v3).
+ */
+export function blockedHops(L: Pick<SimLayout, "graph" | "bridges" | "seaLevel">, hull: HullProfile | null, avoidZones = false): Set<number> | null {
+  const g = L.graph;
+  if (!g.meta || !g.hopMeta || (!hull && !avoidZones)) return null;
+  const key = hull ? `${hull.bit}|${hull.airDraft}|${hull.beam}|${hull.loa}|${avoidZones ? 1 : 0}` : `-|${avoidZones ? 1 : 0}`;
+  let cache = BLOCKED.get(g);
+  if (!cache) BLOCKED.set(g, (cache = new Map()));
+  let set = cache.get(key);
+  if (set) return set.size ? set : null;
+  const bad = new Uint8Array(g.meta.length);
+  g.meta.forEach((m, k) => {
+    if (avoidZones && (m.conflictIds.length > 0 || m.spanId)) { bad[k] = 1; return; }
+    if (!hull) return;
+    if ((m.profileMask & hull.bit) === 0) { bad[k] = 1; return; }
+    if (m.spanId && !spanAdmits(L, m, hull)) bad[k] = 1;
+  });
+  set = new Set<number>();
+  for (const [hop, k] of g.hopMeta) if (bad[k]) set.add(hop);
+  cache.set(key, set);
+  return set.size ? set : null;
+}
+
+/** Air draft through a lane's span, where the lane crosses (unknown crossing: the span's centre). */
+export function spanAdmits(L: Pick<SimLayout, "bridges" | "seaLevel">, m: LaneEdgeMeta, hull: HullProfile): boolean {
+  const geom = L.bridges?.find((gg) => gg.bridge.id === m.bridgeId) ?? L.bridges?.find((gg) => (gg.bridge.spans ?? []).some((s) => s.id === m.spanId));
+  const span = geom?.bridge.spans?.find((s) => s.id === m.spanId);
+  if (!geom || !span) return false;
+  const along = m.crossAlong, across = Math.sqrt(Math.max(0, 1 - along * along));
+  const half = (hull.loa / 2) * along + (hull.beam / 2) * across + hull.airDraft * Math.sin(MAX_HEEL_RAD) + LATERAL_DRIFT_M;
+  return bridgeClearanceAt(geom.bridge, span, hull, { crossM: Number.isFinite(m.crossM) ? m.crossM : undefined, halfWidthM: Math.max(half, corridorHalf(hull)), seaLevel: L.seaLevel ?? 0 }).ok;
+}
+
+/** Node sequence a → b avoiding `blocked` hops (Dijkstra, cached per blocked set and source). Empty when unreachable. */
+export function routeNodesAvoiding(g: LaneGraph, a: number, b: number, blocked: Set<number> | null): number[] {
+  if (!blocked || !g.adj) return routeNodes(g, a, b);
+  if (a < 0 || b < 0) return [];
+  if (a === b) return [a];
+  let cache = ROUTES.get(g);
+  if (!cache) ROUTES.set(g, (cache = new Map()));
+  const tagged = blocked as Set<number> & { tag?: string };
+  tagged.tag ??= [...blocked].sort((p, q) => p - q).join(",");
+  const key = tagged.tag + ">" + a;
+  let prev = cache.get(key);
+  if (!prev) {
+    const n = g.n, adj = g.adj;
+    prev = new Int32Array(n).fill(-1);
+    const d = new Float64Array(n).fill(Infinity), done = new Uint8Array(n);
+    d[a] = 0;
+    for (;;) {
+      let u = -1, best = Infinity;
+      for (let i = 0; i < n; i++) if (!done[i] && d[i] < best) { best = d[i]; u = i; }
+      if (u < 0) break;
+      done[u] = 1;
+      for (const [v, w] of adj[u]) {
+        if (blocked.has(u * n + v)) continue;
+        if (d[u] + w < d[v]) { d[v] = d[u] + w; prev[v] = u; }
+      }
+    }
+    cache.set(key, prev);
+  }
+  if (prev[b] < 0) return [];
+  const out = [b];
+  for (let c = b, guard = 0; c !== a && guard < g.n; guard++) { c = prev[c]; if (c < 0) return []; out.push(c); }
+  return out.reverse();
+}
+
+/** v3: the measured air-draft profile of a hull of this drawn size on this layout. */
+export function profileFor(L: Pick<SimLayout, "loa" | "deckY" | "mast">, loa: number, beam: number, cls?: HullClass): HullProfile {
+  return hullProfile({ loa: L.loa, deckY: L.deckY ?? 1.2, mast: L.mast ?? L.loa }, loa, beam, cls);
 }
 
 /** Node sequence a → b (inclusive). Empty when unreachable; [a] when a === b. */
@@ -297,6 +476,16 @@ export interface SimLayout {
   pharos: Vec2 | null;
   /** The water the camera can be panned over (layout.camera.panClamp: minX, minZ, maxX, maxZ): offshore outings stay in it. */
   view: [number, number, number, number] | null;
+  /** v3: true for an archipelago layout (the fields below are set). */
+  v3?: boolean;
+  /** v3: bridge deck geometry (spans checked by air draft). */
+  bridges?: BridgeGeom[] | null;
+  /** v3: conflict zones the planner reserves atomically (lane capsules by conflict id; spans auto-zoned). */
+  zones?: ConflictZone[] | null;
+  seaLevel?: number;
+  deckY?: number;
+  /** Nominal mast above deck per class (layout.hull.mastAboveDeck). */
+  mast?: Record<HullClass, number>;
 }
 
 function mode(xs: number[]): number {
@@ -344,7 +533,25 @@ function noGoZones(layout: HarbourLayout): Vec2[][] {
   const z = layout.zones ?? {};
   if ((z.wreckCove?.polygon?.length ?? 0) >= 3) polys.push(z.wreckCove!.polygon);
   if ((z.shoals?.polygon?.length ?? 0) >= 3) polys.push(z.shoals!.polygon);
+  // v3: under a bridge deck only through a span, on its pinned lane (lanes and loops keep off the rest)
+  if (isArchipelagoV3(layout)) for (const g of bridgeGeoms(layout)) polys.push(deckPolygon(g, 2));
   return polys;
+}
+
+/** v3 conflict zones: every conflict id's lane hops as capsules (a span lane without one is zoned by its span). */
+function conflictZones(graph: LaneGraph): ConflictZone[] {
+  if (!graph.meta || !graph.hopMeta) return [];
+  const caps = new Map<string, Array<[number, number, number, number, number]>>();
+  for (const [hop, k] of graph.hopMeta) {
+    const m = graph.meta[k], a = Math.floor(hop / graph.n), b = hop % graph.n;
+    const zoneIds = m.conflictIds.length ? m.conflictIds : m.spanId ? [`span:${m.spanId}`] : [];
+    for (const id of zoneIds) {
+      let list = caps.get(id);
+      if (!list) caps.set(id, (list = []));
+      list.push([graph.x[a], graph.z[a], graph.x[b], graph.z[b], m.widthM / 2]);
+    }
+  }
+  return [...caps.keys()].sort().map((id) => makeZone(id, caps.get(id)!));
 }
 
 /** Wreck Cove boneyard size: room for every recorded dead coin. */
@@ -394,7 +601,7 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
     const dx = d.b[0] - d.a[0], dz = d.b[1] - d.a[1];
     deckSeg.set([d.a[0], d.a[1], dx, dz, dx * dx + dz * dz, d.hw], k * 6);
   });
-  const hard = (x: number, z: number): number => {
+  const hardBase = (x: number, z: number): number => {
     let c = coast ? coastDistance(coast, x, z) : field ? clearance(field, x, z) : 1e3;
     const near = deckGrid.get(dkey(Math.floor(x / DECK_CELL), Math.floor(z / DECK_CELL)));
     if (near) for (const k of near) {
@@ -409,6 +616,15 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
       const v = hypot(ex, ez) - hw;
       if (v < c) c = v;
     }
+    return c;
+  };
+  // v3: the exact shoreline / bridge-pier edges and the navigable domain bound the coarse answer
+  const v3 = isArchipelagoV3(layout);
+  const edgeIdx = v3 ? field?.edges ?? null : null, dom = v3 ? field?.domain ?? null : null;
+  const hard = !v3 ? hardBase : (x: number, z: number): number => {
+    let c = hardBase(x, z);
+    if (edgeIdx) { const e = hardEdgeDistance(edgeIdx, x, z); if (e < c) c = e; }
+    if (dom) { const d = domainDistance(dom, x, z); if (d < c) c = d; }
     return c;
   };
 
@@ -763,7 +979,16 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
   const pharos: Vec2 | null = ph ? [ph[0], ph[2]] : null;
   const pc = layout.camera?.panClamp;
   const view: SimLayout["view"] = pc ? [pc.min[0], pc.min[1], pc.max[0], pc.max[1]] : null;
-  return { graph, windFrom, field, keepOff, hard, slots, pools, shoals, reserve, wrecks, launchPath: launch && launch.length >= 2 ? launch.map((q) => [q[0], q[1]] as Vec2) : null, loa, beam, pierChains, whereOf, gates, pharos, view };
+  const out: SimLayout = { graph, windFrom, field, keepOff, hard, slots, pools, shoals, reserve, wrecks, launchPath: launch && launch.length >= 2 ? launch.map((q) => [q[0], q[1]] as Vec2) : null, loa, beam, pierChains, whereOf, gates, pharos, view };
+  if (v3) {
+    out.v3 = true;
+    out.bridges = bridgeGeoms(layout);
+    out.zones = conflictZones(graph);
+    out.seaLevel = layout.seaLevel ?? 0;
+    out.deckY = layout.deckY ?? 1.2;
+    out.mast = Object.fromEntries(CLASS_ORDER.map((c) => [c, layout.hull?.mastAboveDeck?.[c] ?? loa[c] * 0.85])) as Record<HullClass, number>;
+  }
+  return out;
 }
 
 const LANE_SEGS = new WeakMap<SimLayout, Float64Array>();
@@ -869,13 +1094,14 @@ export function addRaftSlot(L: SimLayout, where: string, k: number, loa = L.loa.
     }
     return d - (cellB + ob) / 2 - o.swing * 0.5;
   };
-  /** Reachable straight from the gate (her approach is that line): never across a headland. */
+  /** Reachable straight from the gate (her approach is that line): never across a headland (v3: nor under a bridge deck). */
   const seen = (x: number, z: number): boolean => {
     const ax = x - fx * cellL * 1.6, az = z - fz * cellL * 1.6;
     for (const [qx, qz, rx, rz] of [[nx, nz, ax, az], [ax, az, x, z]]) {
       const len = hypot(rx - qx, rz - qz);
       for (let d = 4; d < len; d += 3) if (L.hard(qx + ((rx - qx) * d) / len, qz + ((rz - qz) * d) / len) < cellB / 2 + 1.5) return false;
     }
+    if (L.bridges?.length && polylineUnderBridges(L.bridges, [[nx, nz], [ax, az], [x, z]], cellL / 2 + 2)) return false;
     return true;
   };
   const bigRaft = cellL > L.loa.large * 1.15 + 0.1;
