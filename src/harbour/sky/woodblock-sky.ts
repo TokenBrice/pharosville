@@ -110,8 +110,9 @@ vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, 
   float heavy = smoothstep(${STORM_HEAVY.toFixed(2)}, 0.95, s);
   mist = mix(mist, slate, ${STORM_MIST_SLATE.toFixed(2)} * heavy);
   float aa = fwidth(el) * 1.2 + 1e-5;
-  // the ground of the sky: mist at the horizon, slate bokashi deepening toward the Prussian zenith
-  vec3 c = mix(mist, mix(slate, ink, 0.42), smoothstep(-0.005, 0.20, el));
+  // Deepen horizon mist into slate-indigo under heavy storms so dark clouds meet the storm sea without a pale stripe
+  vec3 hMist = mix(mist, slate * 0.84, smoothstep(0.45, 0.92, s) * 0.58);
+  vec3 c = mix(hMist, mix(slate, ink, 0.48), smoothstep(-0.005, 0.18, el));
   // luminous breaks between the decks close as the storm deepens (DANGER seals them shut)
   float open = 1.0 - smoothstep(0.6, 0.97, s);
   vec3 silver = mix(mist, vec3(wbLuma(mist)) * 1.2, 0.45) * 1.12;
@@ -133,9 +134,9 @@ vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, 
     c = mix(c, silver, gap * open * 0.55);
     c = mix(c, deck, m);
   }
-  // the soft mist horizon: decks, distant peaks and sea dissolve smoothly without a flat opaque steel bar
-  float mistK = 1.0 - smoothstep(-0.006, 0.048, el);
-  c = mix(c, mix(slate, mist, 0.55), mistK * 0.58);
+  // the soft mist horizon: decks, distant peaks and sea dissolve smoothly without a pale bar
+  float mistK = 1.0 - smoothstep(-0.006, 0.042, el);
+  c = mix(c, mix(slate * 0.88, hMist, 0.45), mistK * 0.46);
   // delicate etched diagonal rain needles: razor lines, broken into dashes, falling
   float rainK = max(smoothstep(${RAIN_NEEDLES.rain.toFixed(2)}, 0.5, rain), smoothstep(${RAIN_NEEDLES.storm.toFixed(2)}, 0.85, s));
   if (rainK > 0.001) {

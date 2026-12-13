@@ -118,7 +118,7 @@ void main() {
   vWp = wp;
   vUv = position.xy;
   vLife = life;
-  vAlpha = smoothstep(0.0, 0.08, life) * (1.0 - smoothstep(0.42, 0.86, life));
+  vAlpha = smoothstep(0.04, 0.16, life) * (1.0 - smoothstep(0.42, 0.86, life));
   gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
 }`;
 

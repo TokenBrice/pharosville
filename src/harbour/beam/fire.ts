@@ -233,7 +233,7 @@ export class PharosFire {
     this.fu.uWind.value.set(s.windTo[0], s.windTo[1], s.wind, 0);
     this.fu.uPx.value = viewportH / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
     this.flames.visible = lvl > 0.01;
-    this.embers.visible = lvl > 0.01 && !s.reduced;
+    this.embers.visible = !this.woodblock && lvl > 0.01 && !s.reduced;
 
     // glow halo: constant-ish screen size, mostly a night read
     const dist = camera.position.distanceTo(this.glow.position);

@@ -142,7 +142,8 @@ export class BeamSystem implements WorldSystem {
     // Inserted at init (before the first composer.render) just ahead of the bloom/AgX pass, after the
     // stale-fog pass when present, so the shaft lights the fog it crosses.
     this.U.uNoise.value = this.fx.noise;
-    this.effect = new BeamEffect(new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>);
+    const woodblock = ctx.services.get("layout")?.version === 3;
+    this.effect = new BeamEffect(new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>, woodblock);
     this.SH.uShNoise.value = this.fx.noise;
     this.shimmer = new ShimmerEffect(new Map(Object.entries(this.SH)) as Map<string, THREE.Uniform>);
     this.pass = new EffectPass(ctx.camera, this.shimmer, this.effect);

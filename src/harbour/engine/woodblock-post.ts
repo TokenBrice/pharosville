@@ -489,7 +489,7 @@ export const SUYARI_CREAM = { lit: "#f2e2bc", edge: "#e3cb98" } as const;
  */
 export const SUYARI_FEATHER = 0.0055;
 export const SUYARI_TIERS = [1, 0.7, 0.42] as const;
-export const SUYARI_TIER_STEPS = [0.62, 0.23, 0.15] as const;
+export const SUYARI_TIER_STEPS = [0.78, 0.14, 0.08] as const;
 /** Peak suyari-gasumi opacity: translucent mist, never an opaque curtain. */
 export const SUYARI_OPACITY = 0.82;
 /** The top band's open sky notch (uv.x): the sun disc and the twin peaks always show through. */

@@ -414,6 +414,8 @@ export function checkWaterline(bvh: OcclusionBVH, w: World) {
   const headroom = (soffit - tip.y) / 2;
   assert(soffit < 1, "No arch soffit above the Pharos in the waterline frame");
   assert(headroom >= WATERLINE_HEADROOM, `Waterline finial headroom ${(100 * headroom).toFixed(1)}% under the soffit rib`);
+  const horizon = ndc([px, 0, pz - 1000]);
+  assert((horizon.y + 1) / 2 >= 0.20, `Waterline lost foreground sea: ${(50 * (horizon.y + 1)).toFixed(1)}% below horizon`);
   const clear = (q: Vec3) => !segmentOccludedByBVH(bvh, eye.x, eye.y, eye.z, ...q);
   for (let y = py + 8; y < PHAROS_TOP; y += 4) assert(clear([px, y, pz]), "The arch hides the Pharos at " + y.toFixed(0) + " m");
   assert(clear([px, PHAROS_LANTERN, pz]) && clear([px, PHAROS_TOP, pz]), "Pharos lantern hidden from the waterline");

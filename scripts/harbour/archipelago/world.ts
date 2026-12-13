@@ -599,10 +599,9 @@ export function buildWorld(): World {
   ];
   const passage = { target: [-6, 16, -56] as Vec3, distance: 410, pitchDeg: 15, yawDeg: 0, fovDeg: 37 };
   const atlas = { target: [0, 0, 15] as Vec3, distance: 1280, pitchDeg: 58, yawDeg: 0, fovDeg: 44 };
-  // A boat's-eye frame ~6.6 m above the Red Passage, ~40 m south of the main span, looking up under the coffered arch at
-  // the whole Pharos (centre left) with at least WATERLINE_HEADROOM (12% of the frame height) of open sky between the
-  // statue's zenith ray and the arch soffit rib above it, so the finial, its smoke and the PSI beam never graze the arch.
-  const waterline = { target: [-45.2, 59.7, -5.8] as Vec3, distance: 136, pitchDeg: -23, yawDeg: 19.8, fovDeg: 46 };
+  // A boat's-eye frame ~6.5 m above the Red Passage, looking under the coffered arch at the whole Pharos (centre left)
+  // with >= 12% finial headroom beneath the soffit rib AND >= 22% foreground dark sea for passing sails & reflections.
+  const waterline = { target: [-49.2, 46.26, -10.4] as Vec3, distance: 136, pitchDeg: -17, yawDeg: 21.0, fovDeg: 58 };
   const names: Record<string, [string, string]> = {
     stormstation: ["storm-mast", "Storm Station"], shipyard: ["slipway", "The Shipyard"],
     customs: ["customs-house", "Customs House"], warehouse: ["warehouse", "Bonded Warehouse"],

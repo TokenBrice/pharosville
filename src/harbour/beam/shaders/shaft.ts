@@ -129,8 +129,19 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   outputColor = vec4(inputColor.rgb + beamCol * a * uIntensity, inputColor.a);
 }`;
 
+/**
+ * v3 woodblock press: smooth radial edge-zeroing on tholosGlow well inside the Rn*3.5 cutoff sphere so no hard
+ * "glass bubble" circular aura edge ever appears behind the Pharos lantern at night or Waterline zoom.
+ */
+export const BEAM_FRAG_WOODBLOCK = BEAM_FRAG.replace(
+  "float tholosGlow = exp(-dot(q, q) / 145.0) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.26;",
+  "float tholosR2 = dot(q, q); float tholosGlow = exp(-tholosR2 / 56.0) * (1.0 - smoothstep(28.0, 104.0, tholosR2)) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.22;",
+);
+
 export class BeamEffect extends Effect {
-  constructor(uniforms: Map<string, THREE.Uniform>) {
-    super("HarbourBeamEffect", BEAM_FRAG, { blendFunction: BlendFunction.SET, attributes: EffectAttribute.DEPTH, uniforms });
+  constructor(uniforms: Map<string, THREE.Uniform>, woodblock = false) {
+    super("HarbourBeamEffect", woodblock ? BEAM_FRAG_WOODBLOCK : BEAM_FRAG, {
+      blendFunction: BlendFunction.SET, attributes: EffectAttribute.DEPTH, uniforms,
+    });
   }
 }
