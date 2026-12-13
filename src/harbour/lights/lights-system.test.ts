@@ -1,7 +1,7 @@
 import type { Services } from "../engine/services";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
-import { LightsSystem, OVERVIEW_LAMPS, POINT_BUDGET, lampFar, pointBudget } from "./lights-system";
+import { DECOR_LANTERN_CAP, LightsSystem, OVERVIEW_LAMPS, POINT_BUDGET, decorativeSpriteGain, lampFar, pointBudget } from "./lights-system";
 import { getLightsStore, KINDS } from "./lights-service";
 import { lampWaveUniforms } from "./lamp-wave";
 import { CameraRig } from "../engine/camera-rig";
@@ -406,5 +406,39 @@ describe("Phase 0 nocturnal fidelity: close pillar retirement and painted night 
 
     lights.dispose(ctx);
     expect(bindNightGlints).toHaveBeenLastCalledWith(expect.any(Array), expect.any(Array), 0);
+  });
+});
+
+describe("Law 4 decorative lantern beads (v3 woodblock press)", () => {
+  it("keeps a decorative bead under the 0.25 rung at any source peak, the beam lift included", () => {
+    expect(DECOR_LANTERN_CAP).toBeLessThanOrEqual(0.25);
+    for (const peak of [0.05, 0.3, 1, 4, 40]) {
+      for (const beam of [0, 0.5, 1]) expect(peak * decorativeSpriteGain(peak, beam)).toBeLessThanOrEqual(DECOR_LANTERN_CAP + 1e-9);
+    }
+    // a dim lamp is never brightened (the gain only ever attenuates without the beam)
+    expect(decorativeSpriteGain(0.05)).toBe(1);
+  });
+
+  it("prints v3 decorative beads in a MAX-blended pass so a bead never stacks on its lamp glass; v2 keeps one additive pass", () => {
+    for (const version of [2, 3] as const) {
+      const { ctx } = lightContext();
+      (ctx.services as Map<string, unknown>).set("layout", { version, lights: [], bounds: { min: [-500, 0, -500], max: [500, 0, 500] } });
+      const lights = new LightsSystem();
+      lights.init(ctx);
+      const sprites = ctx.scene.getObjectByName("harbour-light-sprites") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+      const beads = ctx.scene.getObjectByName("harbour-light-beads") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | undefined;
+      expect(sprites.material.uniforms.uWbDecor!.value).toBe(version === 3 ? 1 : 0);
+      expect(sprites.material.blendEquation).toBe(THREE.AddEquation);
+      if (version === 2) expect(beads).toBeUndefined();
+      else {
+        expect(beads!.geometry).toBe(sprites.geometry);
+        expect(beads!.material.blendEquation).toBe(THREE.MaxEquation);
+        expect(beads!.material.uniforms.uWbBeadPass!.value).toBe(1);
+        expect(sprites.material.uniforms.uWbBeadPass!.value).toBe(0);
+        expect(beads!.material.uniforms.uWindowGlow).toBe(sprites.material.uniforms.uWindowGlow);
+      }
+      lights.dispose(ctx);
+      expect(ctx.scene.getObjectByName("harbour-light-beads")).toBeUndefined();
+    }
   });
 });

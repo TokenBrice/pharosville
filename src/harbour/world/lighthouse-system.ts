@@ -178,7 +178,9 @@ export class LighthouseSystem implements WorldSystem {
     }
 
     this.fx = await acquireFxTextures(ctx);
-    this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light);
+    // v3 woodblock press: the smoke prints as stepped ink-wash wisps (v2 keeps its plume program)
+    this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
+      { woodblock: ctx.services.get("layout")?.version === 3 });
     this.fire.bindBeam(getBeamUniforms(ctx));
     ctx.scene.add(this.fire.group);
   }

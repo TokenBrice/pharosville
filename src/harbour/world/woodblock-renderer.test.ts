@@ -40,6 +40,13 @@ import { MIST_RISE, waterfallFrame, waterfallRibbonGeometry, Waterfalls, WATERFA
 import { archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
 import type { HarbourLayout, WaterfallAnchorV3 } from "../layout/types";
 import type { EngineContext } from "../engine/types";
+import { duskParchment, WB_NIGHT_VALUE, woodblockValue } from "./woodblock-materials";
+import { WB_DUSK_PARCHMENT } from "./shaders/woodblock";
+import { waterfallValue, WATERFALL_NIGHT_VALUE } from "./waterfalls";
+import { STAR_BAND, skyDir, starBandOffsetDeg } from "../sky/woodblock-sky";
+import { SUYARI_FEATHER, SUYARI_TIER_STEPS, SUYARI_TIERS } from "../engine/woodblock-post";
+import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
+import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 
 const D2R = Math.PI / 180;
 const hexOf = (rgbLinear: readonly number[]) => `#${new THREE.Color().setRGB(rgbLinear[0]!, rgbLinear[1]!, rgbLinear[2]!).getHexString(THREE.SRGBColorSpace)}`;
@@ -625,5 +632,62 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
     const west = moonStationClearOfLantern(-2.8, 6, 14);
     expect(west).toBeLessThanOrEqual(6 - WOODBLOCK_MOON_EAST_DEG / 2);
     expect(west).toBeGreaterThanOrEqual(-(14 - 2.6));
+  });
+});
+
+describe("Phase 4 night mastery (Law 4) and the retired airbrush", () => {
+  it("sinks night stone to the deep velvet value and keeps the storm grade", () => {
+    expect(WB_NIGHT_VALUE).toBeCloseTo(0.29, 5);
+    expect(woodblockValue(0)).toBe(1);
+    expect(woodblockValue(1)).toBeCloseTo(0.29, 5);
+    expect(woodblockValue(0, 1)).toBeCloseTo(0.68, 5);
+    expect(WOODBLOCK_MOODS.night.sunPlaneTint).toBe("#5c7c94");
+  });
+
+  it("caps an emissive pixel's whole print (housing + glass) on its rung, and warms evening ashlar only after noon", () => {
+    expect(WOODBLOCK_FRAG).toContain("min(1.0, uWbEmissiveCap * uWbLadderRef / max(wbLuma(col), 1e-4))");
+    expect(WB_DUSK_PARCHMENT).toBe("#e8d8b8");
+    expect(duskParchment({ night: 0, sunY: 0.3, hour: 9 })).toBe(0);
+    expect(duskParchment({ night: 1, sunY: 0.3, hour: 19 })).toBe(0);
+    expect(duskParchment({ night: 0, sunY: 0.95, hour: 13 })).toBe(0);
+    expect(duskParchment({ night: 0, sunY: 0.4, hour: 17.5 })).toBe(1);
+  });
+
+  it("dims the waterfalls at night and under storm", () => {
+    expect(waterfallValue(0, 0)).toBe(1);
+    expect(waterfallValue(1, 0)).toBeCloseTo(WATERFALL_NIGHT_VALUE, 5);
+    expect(WATERFALL_NIGHT_VALUE).toBeCloseTo(0.34, 5);
+    expect(waterfallValue(0, 1)).toBeLessThan(0.7);
+  });
+
+  it("keeps the Pharos smoke at or under the 0.20 rung by night", () => {
+    expect(WB_SMOKE_CAP.night).toBeLessThanOrEqual(0.2);
+    expect(smokeCap(1)).toBeLessThanOrEqual(0.2);
+    expect(smokeCap(0)).toBe(WB_SMOKE_CAP.day);
+  });
+
+  it("lowers the first storm-sky tier and lifts the Milky Way off the Waterline masthead", () => {
+    expect(STORM_TIERS[0]).toBeLessThan(0.026);
+    // Waterline (az -19.8°, pitched up 15.3°, 46° fov, 16:10): the core crosses the upper-right corner; the hero
+    // masthead top (frame px ~1480,600 → az 10.5°, el 9°) stays two core widths off it, the frame centre a halo off
+    const deg = Math.PI / 180;
+    expect(Math.abs(starBandOffsetDeg(skyDir(9.8 * deg, 26.3 * deg)))).toBeLessThan(STAR_BAND.coreDeg);
+    expect(Math.abs(starBandOffsetDeg(skyDir(10.5 * deg, 9 * deg)))).toBeGreaterThanOrEqual(2 * STAR_BAND.coreDeg);
+    expect(Math.abs(starBandOffsetDeg(skyDir(-19.8 * deg, 15.3 * deg)))).toBeGreaterThanOrEqual(2 * STAR_BAND.haloDeg);
+  });
+
+  it("feathers the suyari-gasumi into three stepped tiers whose coverage sums to the full band", () => {
+    expect(SUYARI_FEATHER).toBeLessThanOrEqual(0.006);
+    expect(SUYARI_TIERS).toHaveLength(3);
+    expect([...SUYARI_TIERS]).toEqual([...SUYARI_TIERS].sort((a, b) => b - a));
+    expect(SUYARI_TIER_STEPS.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 5);
+  });
+
+  it("boosts the Waterline / Passage sail reflections ×1.6–1.8 and fades the boost toward the Atlas", () => {
+    expect(reflectionContrast(0)).toBeGreaterThanOrEqual(1.6);
+    expect(reflectionContrast(0)).toBeLessThanOrEqual(1.8);
+    expect(reflectionContrast(1)).toBe(1);
+    expect(reflectionOpacity(0, 0)).toBeLessThanOrEqual(REFLECTION_MAX_ALPHA);
+    expect(reflectionOpacity(1, 0)).toBe(0);
   });
 });

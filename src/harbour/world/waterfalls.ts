@@ -11,7 +11,7 @@
 import * as THREE from "three";
 import type { WaterfallAnchorV3 } from "../layout/types";
 import { WOODBLOCK_TOKENS } from "./woodblock-palette";
-import { WB_INK_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "./shaders/woodblock";
+import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "./shaders/woodblock";
 
 export const WATERFALL_SEGMENTS = 24;
 /** Width gain from lip to pool (the sheet spreads as it falls). */
@@ -19,6 +19,21 @@ export const WATERFALL_SPREAD = 0.28;
 /** The mist billboard: size and rise as multiples of the fall width. */
 export const MIST_SIZE = 2.4;
 export const MIST_RISE = 0.55;
+/**
+ * Law 4 night and storm falls: the sheet's value at full night (~60 % dimmer than by day, never a neon-cyan ribbon in
+ * the dark) and under a full storm deck, where it also contracts into moody aizuri-e mist-slate.
+ */
+export const WATERFALL_NIGHT_VALUE = 0.34;
+export const WATERFALL_STORM_VALUE = 0.62;
+/** Mist-slate the falls drain toward under a storm (and the moonlit silver they settle into at night). */
+export const WATERFALL_STORM_SLATE = "#5d7480";
+export const WATERFALL_MOON_SILVER = "#9fb3bb";
+
+/** CPU twin of the falls' print value: night dims by mix(1, WATERFALL_NIGHT_VALUE, night), the storm on top. */
+export function waterfallValue(night: number, storm = 0): number {
+  const n = Math.min(1, Math.max(0, night)), s = Math.min(1, Math.max(0, storm));
+  return (1 + (WATERFALL_NIGHT_VALUE - 1) * n) * (1 + (WATERFALL_STORM_VALUE - 1) * s);
+}
 
 export interface WaterfallFrame {
   /** horizontal fall direction (unit, xz) */
@@ -97,9 +112,10 @@ layout(location = 1) out vec4 gInk;
 #endif
 in vec2 vUv;
 in vec3 vViewN;
-uniform float uTime, uSeed, uValue, uWbExposure, uAizuriSat;
-uniform vec3 uWater, uStreak, uShade;
+uniform float uTime, uSeed, uWbExposure, uNight, uStorm;
+uniform vec3 uWater, uStreak, uShade, uSlate, uMoon;
 ${WB_INK_GLSL}
+${WB_TONE_GLSL}
 float h11(float x) { return fract(sin(x * 127.1 + uSeed * 31.7) * 43758.5453); }
 void main() {
   // ragged cut edge: the sheet frays a little toward the pool
@@ -113,14 +129,18 @@ void main() {
   float aa = fwidth(v) + 1e-4;
   float streak = smoothstep(0.62 - aa, 0.62 + aa, dash) * (1.0 - smoothstep(0.9 - aa, 0.9 + aa, dash));
   float laneCentre = 1.0 - smoothstep(0.18, 0.32, abs(fract(lane) - 0.5));
-  vec3 col = mix(uWater, uStreak, streak * laneCentre);
+  vec3 col = mix(uWater, uStreak, streak * laneCentre * (1.0 - 0.4 * uNight));
   // shaded flank of the sheet and the lip's light
   col = mix(col, uShade, 0.28 * smoothstep(0.55, 1.0, abs(vUv.x - 0.5) * 2.0));
   col = mix(col, uStreak, 0.35 * (1.0 - smoothstep(0.0, 0.06, vUv.y)));
-  col *= uValue;
-  // DEWS aizuri-e: the sheet drains toward Prussian blue with the band
-  float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(l) * vec3(0.78, 0.92, 1.12), col, uAizuriSat);
+  // Law 4 night: the jade-and-ivory sheet settles into moonlit silver at its own value, dimmed ${WATERFALL_NIGHT_VALUE.toFixed(2)}x
+  col = mix(col, uMoon * (wbLuma(col) / wbLuma(uMoon)), 0.55 * uNight);
+  col *= mix(1.0, ${WATERFALL_NIGHT_VALUE.toFixed(2)}, uNight);
+  // storm: the falls contract into moody aizuri-e mist-slate and dim with the deck
+  col = mix(col, wbAizuri(uSlate * (wbLuma(col) / wbLuma(uSlate)), 0.45), 0.7 * uStorm);
+  col *= mix(1.0, ${WATERFALL_STORM_VALUE.toFixed(2)}, uStorm);
+  // DEWS aizuri-e: the sheet drains toward Prussian indigo with the band
+  col = wbAizuri(col, uAizuriSat);
   gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);
 #ifndef HB_LITE
   gInk = wbInkTexel(normalize(vViewN) * (gl_FrontFacing ? 1.0 : -1.0), ${WOODBLOCK_OBJECT_IDS.waterfall.toFixed(1)}, 0.55, 1.0, 0.0);
@@ -147,8 +167,8 @@ layout(location = 0) out vec4 gColor;
 layout(location = 1) out vec4 gInk;
 #endif
 in vec2 vUv;
-uniform float uTime, uSeed, uValue, uWbExposure, uOpacity;
-uniform vec3 uMist;
+uniform float uTime, uSeed, uValue, uWbExposure, uOpacity, uNight, uStorm;
+uniform vec3 uMist, uSlate;
 float n2(vec2 p) {
   vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   float a = fract(sin(dot(i, vec2(12.9898, 78.233)) + uSeed) * 43758.5453);
@@ -164,8 +184,11 @@ void main() {
   float body = 1.0 - smoothstep(0.25, 1.0, r);
   float tex = n2(vUv * vec2(3.0, 2.2) + vec2(0.0, -uTime * 0.12)) * 0.6 + n2(vUv * 6.0 + vec2(uTime * 0.05, -uTime * 0.2)) * 0.4;
   float a = body * smoothstep(0.25, 0.75, tex) * uOpacity * (1.0 - 0.5 * smoothstep(0.0, 1.0, p.y));
+  a *= mix(1.0, 0.6, uNight);
   if (a < 0.004) discard;
-  gColor = vec4(uMist * uValue / max(uWbExposure, 1e-3), a);
+  // night: a faint moonlit breath; storm: the spray greys into the mist-slate deck
+  vec3 mist = mix(uMist, uSlate, 0.6 * uStorm);
+  gColor = vec4(mist * uValue / max(uWbExposure, 1e-3), a);
 #ifndef HB_LITE
   gInk = vec4(0.0);   // alpha 0: the blend leaves the ink buffer exactly as the pool below wrote it
 #endif
@@ -189,10 +212,13 @@ export class Waterfalls {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly time = { value: 0 };
   private readonly value = { value: 1 };
+  private readonly night = { value: 0 };
+  private readonly storm = { value: 0 };
 
   constructor(anchors: readonly WaterfallAnchorV3[]) {
     this.group.name = "archipelago-waterfalls";
-    const common = { uTime: this.time, uValue: this.value, uWbExposure: woodblockGlobals.uWbExposure };
+    const common = { uTime: this.time, uValue: this.value, uWbExposure: woodblockGlobals.uWbExposure, uNight: this.night, uStorm: this.storm };
+    const slate = { value: new THREE.Color(WATERFALL_STORM_SLATE) };
     this.ribbon = new THREE.ShaderMaterial({
       name: "hb_wb_waterfall", glslVersion: THREE.GLSL3, vertexShader: RIBBON_VERT, fragmentShader: RIBBON_FRAG,
       uniforms: {
@@ -200,6 +226,7 @@ export class Waterfalls {
         uWater: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },
         uStreak: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefIvory) },
         uShade: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDeepDay) },
+        uSlate: slate, uMoon: { value: new THREE.Color(WATERFALL_MOON_SILVER) },
       },
       side: THREE.DoubleSide, fog: false, toneMapped: false,
     });
@@ -219,7 +246,7 @@ export class Waterfalls {
           ...common, uSeed: { value: i * 7.31 }, uOpacity: { value: 0.42 },
           uCentre: { value: new THREE.Vector3(a.mistOrigin[0], a.mistOrigin[1] + a.widthM * MIST_RISE, a.mistOrigin[2]) },
           uSize: { value: a.widthM * MIST_SIZE },
-          uMist: { value: new THREE.Color(WOODBLOCK_TOKENS.paperDay) },
+          uMist: { value: new THREE.Color(WOODBLOCK_TOKENS.paperDay) }, uSlate: slate,
         },
         transparent: true, depthWrite: false, fog: false, toneMapped: false,
       });
@@ -239,9 +266,13 @@ export class Waterfalls {
 
   setLite(on: boolean): void { for (const m of this.materials) lite(m, on); }
 
-  update(time: number, night: number): void {
+  /** Per frame: the scroll clock, the night share and the storm grade (0..1, the deck's DEWS cover eased). */
+  update(time: number, night: number, storm = 0): void {
     this.time.value = time;
-    this.value.value = 1 - 0.62 * night;
+    this.night.value = Math.min(1, Math.max(0, night));
+    this.storm.value = Math.min(1, Math.max(0, storm));
+    // the mist card keeps the night/storm value; the ribbon prints its own (waterfallValue) in the shader
+    this.value.value = waterfallValue(night, storm);
   }
 
   dispose(): void {

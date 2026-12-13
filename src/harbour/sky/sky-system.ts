@@ -21,7 +21,7 @@ import {
   type MeteorShower,
 } from "../season/calendar";
 import { meteorIntervalGain, milkyWayFootTh, milkyWayTiltDeg, spawnMeteor } from "./night-sky";
-import type { WoodblockSkyDome, WoodblockSkyState, WoodblockStormVeil } from "./woodblock-sky";
+import type { WoodblockSkyDome, WoodblockSkyState, WoodblockStarBand, WoodblockStormVeil } from "./woodblock-sky";
 import type { LinearMood } from "../world/woodblock-materials";
 
 /**
@@ -202,6 +202,9 @@ export class SkySystem implements WorldSystem {
   private domeState: WoodblockSkyState | null = null;
   /** v3: the aizuri-e storm sky blended over the painted card under DEWS stress (null on v1/v2). */
   private veil: WoodblockStormVeil | null = null;
+  /** v3: the bokashi star band over the painted card (null on v1/v2), and tonight's strength (0..1). */
+  private starBand: WoodblockStarBand | null = null;
+  private bandK = 0;
   /** v3: the Pharos lantern's ground point (x, z), which the painted moon keeps clear of. */
   private lantern: THREE.Vector2 | null = null;
 
@@ -257,7 +260,7 @@ export class SkySystem implements WorldSystem {
    * stress the aizuri-e storm veil prints over the card's band.
    */
   private async initWoodblockDome(ctx: EngineContext): Promise<void> {
-    const [{ WoodblockSkyDome, WoodblockStormVeil }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
+    const [{ WoodblockSkyDome, WoodblockStarBand, WoodblockStormVeil }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
     this.moodOf = mood;
     this.dome = new WoodblockSkyDome(0);
     this.dome.setLite(ctx.services.get("quality")?.tier === "low");
@@ -265,6 +268,8 @@ export class SkySystem implements WorldSystem {
     ctx.scene.add(this.dome.mesh);
     this.veil = new WoodblockStormVeil(this.mesh.geometry, this.bd, ctx.uniforms.uHaze);
     ctx.scene.add(this.veil.mesh);
+    this.starBand = new WoodblockStarBand(this.mesh.geometry, this.bd);
+    ctx.scene.add(this.starBand.mesh);
     const pharos = ctx.services.get("layout")?.landmarks?.find((l) => l.id === "pharos")?.position;
     this.lantern = pharos ? new THREE.Vector2(pharos[0], pharos[2]) : null;
     this.domeMood = mood.blendMood({ noon: 1 });
@@ -298,6 +303,7 @@ export class SkySystem implements WorldSystem {
     st.flashAz = ctx.services.get("weather")?.flash.azimuth ?? 0;
     const clear = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.3);
     st.stars = THREE.MathUtils.smoothstep(night, 0.55, 0.9) * clear * THREE.MathUtils.lerp(1, 0.45, this.moonIllum);
+    st.band = this.bandK;
     st.time = this.decorativeTime.value;
     st.zenith.copy(mood.skyZenith);
     st.horizon.copy(mood.skyHorizon);
@@ -307,6 +313,7 @@ export class SkySystem implements WorldSystem {
     dome.setLite(ctx.services.get("quality")?.tier === "low");
     dome.update(st);
     this.veil?.update(st, this.mesh.visible);
+    this.starBand?.update(this.bandK * (1 - THREE.MathUtils.smoothstep(storm, 0.05, 0.3)), this.mesh.visible);
   }
 
   /** W04: the real moon phase (decorative, like the clock); the lit limb mirrors in the southern hemisphere. */
@@ -339,11 +346,14 @@ export class SkySystem implements WorldSystem {
     // the band keeps its place in the world (az 200), the view moves across it
     let off = 200 - fwdAz / D2R;
     off = ((off + 180) % 360 + 360) % 360 - 180;
-    this.u.uNightSky.value.set(mw, 0, off, w[1]);
+    // v3 woodblock press: the card's narrow diagonal river retires (uniforms only: the card program is unchanged);
+    // the wide Prussian-indigo bokashi star band (woodblock-sky.ts) carries the Milky Way instead
+    this.bandK = this.dome ? mw : 0;
+    this.u.uNightSky.value.set(this.dome ? 0 : mw, 0, off, w[1]);
     // E23 (M+; Low keeps the W05 band and W06 spawns): the river leans through the band, turning with the clock
     const legible = ctx.services.get("quality")?.tier !== "low" && extraEnabled("nightsky");
     const clock = ctx.timeOfDay.clockHour, lean = milkyWayTiltDeg(clock) * D2R;
-    if (legible) this.u.uMilkyWay.value.set(1, Math.sin(lean), milkyWayFootTh(clock), Math.cos(lean));
+    if (legible && !this.dome) this.u.uMilkyWay.value.set(1, Math.sin(lean), milkyWayFootTh(clock), Math.cos(lean));
     else this.u.uMilkyWay.value.set(0, 0, 0, 0);
     const mb = this.u.uMeteorB.value;
     if (this.meteorAge >= 0) {
@@ -684,6 +694,7 @@ export class SkySystem implements WorldSystem {
   dispose(ctx: EngineContext): void {
     if (this.dome) { ctx.scene.remove(this.dome.mesh); this.dome.dispose(); this.dome = null; }
     if (this.veil) { ctx.scene.remove(this.veil.mesh); this.veil.dispose(); this.veil = null; }
+    if (this.starBand) { ctx.scene.remove(this.starBand.mesh); this.starBand.dispose(); this.starBand = null; }
     ctx.scene.remove(this.mesh);
     this.mesh.geometry.dispose();
     this.material.dispose();

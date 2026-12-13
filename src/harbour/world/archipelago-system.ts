@@ -137,7 +137,10 @@ export class ArchipelagoSystem implements WorldSystem {
     this.materials?.update(ctx);
     if (this.waterfalls) {
       this.clock ??= new MotionClock(ensureMotionService(ctx));
-      this.waterfalls.update(this.clock.step(frame.delta), ctx.uniforms.uNight.value);
+      // the storm grade the woodblock surfaces print with (the sky deck's DEWS cover, eased)
+      const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
+      const storm = THREE.MathUtils.smoothstep(cover, 0.38, 0.75);
+      this.waterfalls.update(this.clock.step(frame.delta), ctx.uniforms.uNight.value, storm);
     }
   }
 

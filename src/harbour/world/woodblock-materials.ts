@@ -48,6 +48,26 @@ export function moodWeights(s: { night: number; sunY: number; hour: number; stor
   return w;
 }
 
+/**
+ * The evening share for the dusk parchment ashlar (uWbDusk): 0 before noon and at night, opening from a late-afternoon
+ * sun (sunY 0.9) to 1 at sunY 0.4, so the Passage's golden hours warm the stone before the low-sun bounce does.
+ */
+export function duskParchment(s: { night: number; sunY: number; hour: number }): number {
+  const day = 1 - Math.min(1, Math.max(0, s.night));
+  return (s.hour >= 12 ? 1 : 0) * day * (1 - smooth(s.sunY, 0.4, 0.9));
+}
+
+/** Surface value at full night (Law 4 deep velvet night: unlit stone sinks under the lit windows, fires and beam). */
+export const WB_NIGHT_VALUE = 0.29;
+/** Surface value under a full storm deck. */
+export const WB_STORM_VALUE = 0.68;
+
+/** The surfaces' print value (uWbValue) for the night share and the storm grade. */
+export function woodblockValue(night: number, storm = 0): number {
+  const n = Math.min(1, Math.max(0, night)), s = Math.min(1, Math.max(0, storm));
+  return (1 - (1 - WB_NIGHT_VALUE) * n) * (1 - (1 - WB_STORM_VALUE) * s);
+}
+
 export type LinearMood = Record<keyof WoodblockMoodPalette, THREE.Color>;
 
 /** Linear-light blend of the mood palettes by weight (into `out` when given). */
@@ -149,6 +169,7 @@ export class WoodblockMaterials {
       uWbPaperHi: { value: this.mood.paperHighlight },
       uWbRim: { value: new THREE.Color("#ffe7ab") },
       uWbValue: { value: 1 },
+      uWbDusk: { value: 0 },
       uWbFog: { value: 0.0004 },
       uPoolTex: black,
       uPoolBounds: pool?.uPoolBounds ?? { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -250,7 +271,8 @@ export class WoodblockMaterials {
     const stale = ctx.services.get("readings")?.fog ?? 0;
     const night = W.uNight.value;
     blendMood(moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale }), this.mood);
-    this.shared.uWbValue.value = (1 - 0.58 * night) * (1 - 0.32 * storm);
+    this.shared.uWbValue.value = woodblockValue(night, storm);
+    this.shared.uWbDusk.value = duskParchment({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour });
     this.shared.uWbFog.value = Math.max(0.00012, W.uFogDensity.value * 0.55);
     woodblockGlobals.uAizuriSat.value = aizuriSatForWeather(ctx.services.get("weather")?.band ?? this.devBand, storm);
     const sun = ctx.services.get("sun");
