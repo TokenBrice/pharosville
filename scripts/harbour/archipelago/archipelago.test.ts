@@ -1,17 +1,20 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
-import { Color, LinearSRGBColorSpace } from "three";
+import { Color, LinearSRGBColorSpace, PerspectiveCamera, Vector3 } from "three";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } from "../../../src/harbour/engine/bvh";
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
-import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_Y, TERRACE, type World } from "./world";
+import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, TERRACE, type World } from "./world";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import { bakeAO, GLB_BUDGET, KINDS, LANTERN_GOLD, type AOBucket } from "./mesh-gen";
-import { cellTriangles, checkBVH, checkCivic, checkColor, checkLinearColor, hullProfiles, navigation, readCell, witness } from "./validate";
+import {
+  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkLinearColor, checkWaterline, hullProfiles, navigation, readCell,
+  WATERLINE_ASPECT, witness,
+} from "./validate";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
 
 describe("Archipelago v3 offline compiler", () => {
@@ -173,7 +176,8 @@ describe("Archipelago v3 offline compiler", () => {
     const bytes = await readFile(join(pub, "occlusion.bvh"));
     const bvh = deserializeOcclusionBVH(bytes);
     expect(bytes.equals(serializeOcclusionBVH(bvh))).toBe(true);
-    expect(bytes.byteLength).toBeLessThan(500_000);
+    expect(bytes.byteLength).toBeLessThan(BVH_BUDGET);
+    expect(BVH_BUDGET).toBe(563_200);
     expect(checkBVH(bytes, w)).toBe(result.triangles);
     expect(result.triangles).toBe(result.kinds.terrain + result.kinds.arch);
     expect(result.kinds.foliage).toBeGreaterThan(0);
@@ -199,10 +203,11 @@ describe("Archipelago v3 offline compiler", () => {
     expect(() => checkLinearColor(dark.r, dark.g, dark.b)).toThrow(/scarlet/);
   });
 
-  it("seats the Pharos flush on its 68 m platform and every civic GLB 1:1 on its own terrace", async () => {
-    expect(w.pharos.platformSize).toBe(68);
+  it("seats the Pharos flush on its 52 m crown and every civic GLB 1:1 on its own terrace", async () => {
+    expect(w.pharos.platformSize).toBe(52);
+    expect(PHAROS_PLATEAU).toBe(52);
     expect(w.pharos.position[1]).toBe(PHAROS_Y);
-    expect(PHAROS_BASE).toBeLessThanOrEqual(70);
+    expect(PHAROS_BASE).toBeLessThanOrEqual(52);
     const kinds = civicKit.kinds as unknown as Record<string, { footprint?: number[] }>;
     const expected: Record<string, [number, number]> = {
       customs: [42, 30], mint: [64, 44], burn: [30, 30], shipyard: [150, 80], registry: [26, 20], chartroom: [18, 14],
@@ -228,6 +233,43 @@ describe("Archipelago v3 offline compiler", () => {
     const wide = structuredClone(w);
     wide.civic.find(p => p.id === "burn")!.footprint = [36, 30];
     expect(() => checkCivic(bvh, wide, coast)).toThrow(/Footprint/);
+  });
+
+  it("frames the whole Pharos under the Heptastadion from the waterline with clear sightlines", async () => {
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    const frame = checkWaterline(bvh, w);
+    expect(result.waterline).toEqual(frame);
+    expect(frame.pharos.x0).toBeGreaterThanOrEqual(-0.82);
+    expect(frame.pharos.x1).toBeLessThanOrEqual(0.82);
+    expect(frame.pharos.y0).toBeGreaterThanOrEqual(-0.85);
+    expect(frame.pharos.y1).toBeLessThanOrEqual(0.88);
+    expect(frame.crown[0]).toBeGreaterThan(0.2);
+    expect(frame.crown[1]).toBeGreaterThan(1 / 3);
+    expect(frame.lowerRight).toBeLessThanOrEqual(0.15);
+    // the lantern is centred left of the crown and below it, inside the frame
+    const p = w.camera.presets.waterline!, rad = Math.PI / 180;
+    const cam = new PerspectiveCamera(p.fovDeg, WATERLINE_ASPECT, 1, 20000);
+    cam.position.fromArray(frame.eye);
+    cam.lookAt(...p.target);
+    cam.updateMatrixWorld(true);
+    const lantern = new Vector3(w.pharos.position[0], PHAROS_LANTERN, w.pharos.position[2]).project(cam);
+    expect(lantern.x).toBeLessThan(frame.crown[0]);
+    expect(Math.abs(lantern.y)).toBeLessThan(0.88);
+    expect(p.pitchDeg * rad).toBeLessThan(0);
+    // the old side-on frame crops the tower out of the top left; a 25° swing loses the arch crown
+    const old = structuredClone(w);
+    old.camera.presets.waterline = { target: [-58, 19, 8], distance: 135, pitchDeg: 7.5, yawDeg: -28, fovDeg: 42 };
+    expect(() => checkWaterline(bvh, old)).toThrow();
+    const swung = structuredClone(w);
+    swung.camera.presets.waterline = { ...p, yawDeg: p.yawDeg + 25 };
+    expect(() => checkWaterline(bvh, swung)).toThrow();
+  });
+
+  it("plants niwaki canopy over at least half of the raw island ground", () => {
+    expect(CANOPY_MIN).toBe(0.5);
+    expect(result.canopy).toBeGreaterThanOrEqual(CANOPY_MIN);
+    expect(result.groundM2).toBeGreaterThan(50_000);
+    expect(result.kinds.foliage).toBeGreaterThan(result.kinds.terrain + result.kinds.arch);
   });
 
   it("installs only verified assets and refuses rollback over edits or a corrupt backup", async () => {

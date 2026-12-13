@@ -25,8 +25,15 @@ const hull: LayoutHullTable = {
 export const kitFootprint: Record<string, [number, number]> = Object.fromEntries(
   Object.entries(civicKit.kinds as unknown as Record<string, { footprint?: number[] }>)
     .filter(([, k]) => k.footprint?.length === 2).map(([kind, k]) => [kind, [k.footprint![0], k.footprint![1]]]));
-/** The Pharos GLB's square courtyard base (m) and the summit plateau carved to seat it flush. */
-export const PHAROS_BASE = 68.6, PHAROS_PLATEAU = 72, PHAROS_Y = 26;
+/**
+ * The Pharos v3 GLB's square courtyard krepis (51.2 m incl. its corner buttresses), the stepped limestone crown
+ * carved to seat it flush (52 m square at 26 m) and the seat height.
+ */
+export const PHAROS_BASE = 51.2, PHAROS_PLATEAU = 52, PHAROS_Y = 26;
+/** The Pharos v3 lantern (88.2 m) and the tip of its statue's zenith ray (108.225 m), above the crown seat. */
+export const PHAROS_LANTERN = PHAROS_Y + 88.2, PHAROS_TOP = PHAROS_Y + 108.225;
+/** The v3 grand stair's foot lands 33.2 m (nosing 34.6 m) in front (local +Z) of the courtyard centre: a 26 m forecourt tongue receives it. */
+export const PHAROS_FORECOURT = { half: 7, from: PHAROS_PLATEAU / 2, to: 41 };
 /** Bespoke compiler-built hall (not a civic kit GLB). */
 export const WAREHOUSE: [number, number] = [46, 18];
 
@@ -84,8 +91,18 @@ export const archUnderside = (t: number) =>
   +(ARCH.spring + (ARCH.crown - ARCH.spring) * Math.max(0, 1 - Math.abs(t) ** ARCH.power) ** (1 / ARCH.power)).toFixed(4);
 /** Heptastadion deck top (m) at distance s along a 179 m axis: 12 m landings rising to 44.2 m over the crown. */
 export const heptaDeck = (s: number, length: number) => 12 + 32.2 * Math.max(0, Math.sin(Math.PI * s / length)) ** 0.7;
-/** Hanging lanterns: 1.1 m outboard of each parapet, 3.4 m below the deck, every 18 m over the central arch. */
-export const LANTERN_STATIONS = [-36, -18, 0, 18, 36];
+/** Hanging lanterns: 1.6 m outboard of each parapet, 3.4 m below the deck, under every 12 m soffit rib of the central arch. */
+export const LANTERN_STATIONS = [-36, -24, -12, 0, 12, 24, 36];
+/** Soffit ribs of the central arch (m from mid-span): they carry the certified underside; coffers recess between them. */
+export const ARCH_RIBS = [-36, -24, -12, 0, 12, 24, 36];
+/**
+ * A slender cutwater pier along the axis from s0 to s1: a 15 m shaft across the deck with pointed prows facing the
+ * north and south current (`prow` m beyond each face).
+ */
+export function cutwater(point: (s: number, side?: number) => Vec2, s0: number, s1: number, half = 7.5, prow = 6): PolygonV3 {
+  const sc = (s0 + s1) / 2;
+  return { outer: [point(s0, -half), point(sc, -half - prow), point(s1, -half), point(s1, half), point(sc, half + prow), point(s0, half)], holes: [] };
+}
 function bridges(): BridgeV3[] {
   const grand: Pick<BridgeV3, "a" | "b"> = { a: [-92, 105], b: [76, 42] };
   const { point, length } = axis(grand), mid = length / 2;
@@ -96,8 +113,8 @@ function bridges(): BridgeV3[] {
   return [{
     ...grand, id: "bridge-heptastadion", name: "Grand Heptastadion Arch",
     islands: ["stroll-garden", "civic-acropolis"], width: 12,
-    piers: [[-4, 6], [mid - 50, mid - 40], [mid + 40, mid + 50], [length - 6, length + 4]]
-      .map(([a, b]) => strip(point(a), point(b), 16)),
+    piers: [strip(point(-4), point(6), 20), cutwater(point, mid - 50, mid - 40), cutwater(point, mid + 40, mid + 50),
+      strip(point(length - 6), point(length + 4), 20)],
     spans: [{ id: "central-arch", startM: mid - 40, endM: mid + 40, clearWidthM: 80,
       underside, laneIds: ["passage-south", "south-passage"] }],
   }, {
@@ -117,31 +134,36 @@ function bridges(): BridgeV3[] {
  */
 export interface PortSpec {
   chain: string; elevation: number; target: number; flags: number;
-  facing: number; run: number;
+  /** Berth run (m) of each finger, arm 0 first (the last value repeats): staggered lengths give every cove its own silhouette. */
+  facing: number; runs: number[];
   origin?: Vec2;
   at?: Vec2; back?: number; slide?: number;
-  /** Outer island silhouette: minimum radii along u / n, harmonic seed, headland side (-1 arm-0 side, 1 far side; moorings ride off the other end), companion landmark. */
-  isle?: { ru: number; rn: number; seed: number; headland: number; landmark: Landmark };
+  /**
+   * Outer island silhouette: minimum radii along u / n, harmonic seed, headland side (-1 arm-0 side, 1 far side;
+   * moorings ride off the other end), companion landmark, an extra lobe [bearing (rad, cove frame: 0 = +u, π/2 = seaward),
+   * reach (m beyond the superellipse), width (rad)] and rocky islets [bearing, gap beyond the coast (m), radius (m)].
+   */
+  isle?: { ru: number; rn: number; seed: number; headland: number; landmark: Landmark; lobe: Vec3; islets: Vec3[] };
 }
 export type Landmark = "stoa" | "drum" | "towers" | "belvedere" | "pavilion" | "exedra" | "obelisk";
 
 const deg = Math.PI / 180;
 export const ports: PortSpec[] = [
-  { chain: "Ethereum", elevation: 36, target: 335, flags: 2, origin: [262, -128], facing: 0, run: 205 },
-  { chain: "Tron", elevation: 22, target: 16, flags: 2, at: [306, -410], facing: -42 * deg, run: 40, back: 34, slide: -6,
-    isle: { ru: 52, rn: 42, seed: 1, headland: 1, landmark: "towers" } },
-  { chain: "Hyperliquid L1", elevation: 28, target: 20, flags: 1, at: [622, -178], facing: -96 * deg, run: 52, back: 36, slide: 8,
-    isle: { ru: 56, rn: 44, seed: 2, headland: -1, landmark: "drum" } },
-  { chain: "BSC", elevation: 20, target: 40, flags: 1, at: [640, 118], facing: -116 * deg, run: 70, back: 40, slide: -6,
-    isle: { ru: 60, rn: 48, seed: 3, headland: 1, landmark: "stoa" } },
-  { chain: "Solana", elevation: 22, target: 42, flags: 1, at: [438, 390], facing: -142 * deg, run: 66, back: 40, slide: 8,
-    isle: { ru: 62, rn: 50, seed: 4, headland: -1, landmark: "pavilion" } },
-  { chain: "Base", elevation: 19, target: 53, flags: 1, at: [74, 438], facing: 176 * deg, run: 84, back: 42, slide: -4,
-    isle: { ru: 66, rn: 50, seed: 5, headland: 1, landmark: "exedra" } },
-  { chain: "Arbitrum", elevation: 21, target: 37, flags: 0, at: [-250, 400], facing: 134 * deg, run: 70, back: 40, slide: 6,
-    isle: { ru: 60, rn: 48, seed: 6, headland: -1, landmark: "belvedere" } },
-  { chain: "Polygon", elevation: 18, target: 33, flags: 0, at: [-452, 176], facing: 82 * deg, run: 64, back: 38, slide: -8,
-    isle: { ru: 58, rn: 46, seed: 7, headland: 1, landmark: "obelisk" } },
+  { chain: "Ethereum", elevation: 36, target: 335, flags: 2, origin: [262, -128], facing: 0, runs: [176, 214, 228, 204, 186] },
+  { chain: "Tron", elevation: 22, target: 16, flags: 2, at: [306, -410], facing: -42 * deg, runs: [34, 46], back: 34, slide: -6,
+    isle: { ru: 52, rn: 42, seed: 1, headland: 1, landmark: "towers", lobe: [-2.2, 16, 0.5], islets: [[-1.2, 9, 7], [-2.5, 7, 4.5]] } },
+  { chain: "Hyperliquid L1", elevation: 28, target: 20, flags: 1, at: [622, -178], facing: -96 * deg, runs: [60, 30], back: 36, slide: 8,
+    isle: { ru: 56, rn: 44, seed: 2, headland: -1, landmark: "drum", lobe: [-0.9, 20, 0.45], islets: [[-1.9, 10, 8]] } },
+  { chain: "BSC", elevation: 20, target: 40, flags: 1, at: [640, 118], facing: -116 * deg, runs: [62, 80], back: 40, slide: -6,
+    isle: { ru: 60, rn: 48, seed: 3, headland: 1, landmark: "stoa", lobe: [-2.6, 18, 0.55], islets: [[-1.5, 8, 6], [-0.7, 11, 4]] } },
+  { chain: "Solana", elevation: 22, target: 42, flags: 1, at: [438, 390], facing: -142 * deg, runs: [72, 58, 40], back: 40, slide: 8,
+    isle: { ru: 62, rn: 50, seed: 4, headland: -1, landmark: "pavilion", lobe: [-1.3, 22, 0.5], islets: [[-2.3, 9, 7.5]] } },
+  { chain: "Base", elevation: 19, target: 53, flags: 1, at: [74, 438], facing: 176 * deg, runs: [92, 74], back: 42, slide: -4,
+    isle: { ru: 66, rn: 50, seed: 5, headland: 1, landmark: "exedra", lobe: [-0.6, 18, 0.5], islets: [[-1.8, 10, 6.5], [-2.6, 6, 4]] } },
+  { chain: "Arbitrum", elevation: 21, target: 37, flags: 0, at: [-250, 400], facing: 134 * deg, runs: [62, 80], back: 40, slide: 6,
+    isle: { ru: 60, rn: 48, seed: 6, headland: -1, landmark: "belvedere", lobe: [-2.4, 20, 0.45], islets: [[-1.1, 9, 6]] } },
+  { chain: "Polygon", elevation: 18, target: 33, flags: 0, at: [-452, 176], facing: 82 * deg, runs: [72, 56], back: 38, slide: -8,
+    isle: { ru: 58, rn: 46, seed: 7, headland: 1, landmark: "obelisk", lobe: [-1.6, 17, 0.55], islets: [[-2.4, 8, 5.5], [-0.8, 12, 4.5]] } },
 ];
 
 export function frame(p: { origin: Vec2; facing: number }) {
@@ -160,8 +182,21 @@ export const keyOf = (chain: string) => pierId(chain).slice(5);
 export const gateId = (p: Pier) => "gate-" + p.id.slice(5);
 const at = ([x, z]: Vec2, y = 0): Vec3 => [x, y, z];
 
-/** Cove-frame extents of a laid-out marina (arms, aisles, gate). */
-export interface MarinaShape { arms: number[]; aLo: number; aHi: number; gate: Vec2; turn: number }
+/** Cove-frame extents of a laid-out marina (arms, finger ends, landing quays, aisles, gate). */
+export interface MarinaShape { arms: number[]; ends: number[]; landings: Vec2[]; aLo: number; aHi: number; gate: Vec2; turn: number }
+
+/**
+ * Landward recess (m) of the waterfront between two stone landings at cove-frame u: a curved little bay behind the
+ * moored hulls (they lie 5 m and more seaward of the quay line), nothing at a landing or beyond the outer ones.
+ */
+export function coveRecess(shape: Pick<MarinaShape, "landings">, u: number, max = 11) {
+  const L = shape.landings;
+  for (let k = 1; k < L.length; k++) {
+    const a0 = L[k - 1][1], a1 = L[k][0];
+    if (u > a0 && u < a1) return Math.min(max, 0.24 * (a1 - a0)) * Math.sin(Math.PI * (u - a0) / (a1 - a0)) ** 2;
+  }
+  return 0;
+}
 
 // Each double-loaded arm has one continuous turning aisle on each side.
 // Keep bows at least 2.6 m off stone, even for the longest Titan.
@@ -173,22 +208,23 @@ function marina(port: PortSpec, moorings: World["moorings"]): { pier: Pier; shap
     const slide = port.slide! - (shape.aLo + shape.aHi) / 2;
     origin = [port.at![0] + port.back! * nx + slide * nz, port.at![1] + port.back! * nz - slide * nx];
   }
-  const { chain, target, flags, run } = port, grand = chain === "Ethereum", id = pierId(chain), f = frame({ origin, facing: port.facing });
+  const { chain, target, flags, runs } = port, grand = chain === "Ethereum", id = pierId(chain), f = frame({ origin, facing: port.facing });
+  const runOf = (k: number) => runs[Math.min(k, runs.length - 1)];
   const counts = { ...capacity[id], flagship: flags };
   counts.skiff += target - Object.values(counts).reduce((a, b) => a + b) - (grand ? 0 : 3);
-  const mouth = run + 30, turn = mouth - 8;
   const pier: Pier = { id, chain, kind: grand ? "grand" : "cove", gate: [0, 0], segments: [], berths: [], berthCounts: counts };
-  const gate = gateId(pier), arms: number[] = [];
+  const gate = gateId(pier), arms: number[] = [], ends: number[] = [];
   const pending: Array<{ cls: HullClass; i: number; u: number; v: number; aisle: number; side: number }> = [];
   let arm = 0, side = 1, cursor = 0, depth = 0, end = 0, far = 0;
   const closeArm = () => {
     arms.push(arm);
+    ends.push(end);
     pier.segments.push({ kind: "finger", a: f.at(arm, 0), b: f.at(arm, end), width: 1.8 });
   };
   for (const cls of hull.classes) {
     const { length, beam } = envelope(cls), pitch = beam + 1.15;
     for (let i = 0; i < counts[cls]; i++) {
-      if (cursor + pitch > run) {
+      if (cursor + pitch > runOf(arms.length)) {
         if (side > 0) {
           closeArm();
           arm += depth + length + 22;
@@ -206,13 +242,17 @@ function marina(port: PortSpec, moorings: World["moorings"]): { pier: Pier; shap
     }
   }
   closeArm();
+  // the gate stands 25 m off the longest finger; hulls turn into their aisles 8 m inside it
+  const mouth = Math.max(...ends) + 25, turn = mouth - 8;
   const aGate = Math.round((arms[0] + arms[arms.length - 1]) / 2 + 6);
   pier.gate = f.at(aGate, mouth);
   for (const { cls, i, u, v, aisle, side } of pending)
     pier.berths.push({ id: id + "/" + cls + "/" + (i + 1), class: cls, position: at(f.at(u, v)),
       headingRad: f.heading(-side, 0), gate,
       approach: [pier.gate, f.at(aisle, turn), f.at(aisle, v), f.at(u, v)] });
-  pier.segments.push({ kind: "quay", a: f.at(-8, 0), b: f.at(arms[arms.length - 1] + 4, 0), width: 3 });
+  // a stone landing quay at every finger root (the harbour office's at arm 0); curved coves recess between them
+  const landings = arms.map((a, k): Vec2 => [k ? a - 9 : -8 - (grand ? 2 : 0), k === arms.length - 1 ? a + 7 : k ? a + 9 : a + 15]);
+  for (const [lo, hi] of landings) pier.segments.push({ kind: "quay", a: f.at(lo, 0), b: f.at(hi, 0), width: 3 });
   const aHi = Math.max(far, arms[arms.length - 1] + 4), shelter = port.isle?.headland ?? 1;
   const moor: Vec2 = grand ? [-30, mouth + 8] : shelter > 0 ? [-8 - 22 - 28, 24] : [aHi + 22, 24];
   for (let i = 0; i < 3; i++) {
@@ -221,7 +261,7 @@ function marina(port: PortSpec, moorings: World["moorings"]): { pier: Pier; shap
       boatCenter: at(f.at(u, v + 3.5)), headingRad: f.heading(0, -1), gate,
       approach: [pier.gate, f.at(u, turn), f.at(u, v + 3.5)] } as World["moorings"][number]);
   }
-  return { pier, shape: { arms, aLo: -8, aHi, gate: [aGate, mouth], turn }, origin };
+  return { pier, shape: { arms, ends, landings, aLo: -8, aHi, gate: [aGate, mouth], turn }, origin };
 }
 
 // ------------------------------------------------------------------ islands
@@ -263,19 +303,29 @@ function coveIsland(p: PortSpec, shape: MarinaShape, origin: Vec2): Outline {
   const cLo = shape.aLo - 6 - ca, cHi = shape.aHi + 10 - ca;
   const ru = Math.max(isle.ru, Math.max(-cLo, cHi) / 0.8), rn = Math.max(isle.rn, quayB / 0.86);
   const hx = isle.headland < 0 ? cLo - 14 : cHi + 14, hz = quayB + 22, dh = Math.atan2(hz, hx), hr = Math.hypot(hx, hz);
-  const tLo = Math.atan2(quayB, cLo), tHi = Math.atan2(quayB, cHi), n = 30;
+  const tLo = Math.atan2(quayB, cLo), tHi = Math.atan2(quayB, cHi), n = 26;
   const local = Array.from({ length: n }, (_, i) => -Math.PI + (i + 0.5) * 2 * Math.PI / n)
-    .filter(t => Math.abs(t - tLo) > 0.07 && Math.abs(t - tHi) > 0.07 && Math.abs(t - dh) > 0.06);
+    .filter(t => Math.abs(t - tLo) > 0.07 && Math.abs(t - tHi) > 0.07 && Math.abs(t - dh) > 0.06 && !(t > tHi && t < tLo));
   local.push(tLo - 0.015, tLo + 0.015, tHi - 0.015, tHi + 0.015, dh);
+  // the waterfront: 8 m stations along the quay line resolve the curved coves between the landing quays
+  for (let u = cLo + 8; u < cHi - 3; u += 8) local.push(Math.atan2(quayB, u));
+  const [lb, lr, lw] = isle.lobe;
   const angles: number[] = [], radii: number[] = [];
   for (const t of local) {
     const c = Math.cos(t), s = Math.sin(t);
     let r = (Math.abs(c / ru) ** 4 + Math.abs(s / rn) ** 4) ** -0.25;
-    r *= 1 + 0.08 * Math.cos(2 * t + isle.seed) + 0.05 * Math.cos(3 * t + 2.3 * isle.seed) + 0.035 * noise(isle.seed, Math.round(t * 57));
+    r *= 1 + 0.08 * Math.cos(2 * t + isle.seed) + 0.05 * Math.cos(3 * t + 2.3 * isle.seed) + 0.035 * noise(isle.seed, Math.round(t * 57))
+      + 0.03 * Math.cos(5 * t + 1.7 * isle.seed);
+    // a landward lobe (a second rocky shoulder) makes each silhouette its own
+    const wl = Math.atan2(Math.sin(t - lb), Math.cos(t - lb));
+    r += lr * Math.exp(-((wl / lw) ** 2));
     const wrap = Math.atan2(Math.sin(t - dh), Math.cos(t - dh));
     r = Math.max(r, hr * Math.exp(-((wrap / 0.22) ** 2)) * (1 - 0.2 * Math.abs(wrap)));
-    if (s > 0 && t >= tHi && t <= tLo) r = quayB / s;
-    else if (s > 0 && r * s > quayB - 1 && Math.abs(wrap) > 0.3) r = Math.min(r, (quayB - 1) / s);
+    if (s > 0 && t >= tHi && t <= tLo) {
+      // the quay line, recessed into curved coves between the landings
+      r = quayB / s;
+      for (let k = 0; k < 6; k++) r = (quayB - coveRecess(shape, ca + r * c)) / s;
+    } else if (s > 0 && r * s > quayB - 1 && Math.abs(wrap) > 0.3) r = Math.min(r, (quayB - 1) / s);
     const wx = c * f.u[0] + s * f.n[0], wz = c * f.u[1] + s * f.n[1];
     angles.push(Math.atan2(wz, wx));
     radii.push(r);
@@ -284,13 +334,27 @@ function coveIsland(p: PortSpec, shape: MarinaShape, origin: Vec2): Outline {
   return { center: centre, angles: order.map(i => angles[i]), radii: order.map(i => radii[i]) };
 }
 
+/** Rocky islets off an outer island's back shore (cove-frame bearing, gap beyond the coast, radius). */
+function isletsOf(p: PortSpec, origin: Vec2, coast: Vec2[]): Vec2[][] {
+  const f = frame({ origin, facing: p.facing }), isle = p.isle!, c = p.at!;
+  return isle.islets.map(([b, gap, rad], k) => {
+    const dx = Math.cos(b) * f.u[0] + Math.sin(b) * f.n[0], dz = Math.cos(b) * f.u[1] + Math.sin(b) * f.n[1];
+    const reach = starRadius(coast, c, Math.atan2(dz, dx)) + gap + rad;
+    const o: Vec2 = [c[0] + dx * reach, c[1] + dz * reach];
+    return Array.from({ length: 9 }, (_, i): Vec2 => {
+      const t = i * 2 * Math.PI / 9 + k, q = rad * (1 + 0.22 * noise(isle.seed * 7 + k, i)) * (1 + 0.25 * Math.cos(t - b));
+      return [+(o[0] + q * Math.cos(t)).toFixed(3), +(o[1] + q * 0.8 * Math.sin(t)).toFixed(3)];
+    });
+  });
+}
+
 function polygonOutline(center: Vec2, poly: Vec2[]): Outline {
   const angles = poly.map(([x, z]) => Math.atan2(z - center[1], x - center[0]));
   const order = angles.map((_, i) => i).sort((a, b) => angles[a] - angles[b]);
   return { center, angles: order.map(i => angles[i]), radii: order.map(i => Math.hypot(poly[i][0] - center[0], poly[i][1] - center[1])) };
 }
 
-/** Pharos Crag: steep asymmetric basalt around a 72 m limestone bastion; a lower SE shelf for the Keeper's Log. */
+/** Pharos Crag: cleaved basalt sea cliffs under a 52 m chamfered limestone crown; a lower SE ledge for the Keeper's Log. */
 export const PHAROS: Vec3 = [-108, PHAROS_Y, -86];
 export const KEEPERSLOG: { position: Vec3; yaw: number } = { position: [-104, 14, -36], yaw: 0 };
 const pharosCrag: Vec2[] = [
@@ -306,19 +370,33 @@ const strollGarden: Vec2[] = [
 export const KOI: Vec2[] = ellipse([-160, 80], 18, 12, 20);
 /** The flooded slip basin cut into the Shipyard strand under the kit's slip ramps (sea in the coast SDF). */
 export const SLIP_INLET = { x0: 96, x1: 167, z0: 57 };
-/** Civic Acropolis: Alexandrian terraced headland, the Shipyard strand to the south and the Bonded Warehouse arm north-east. */
-const acropolis: Vec2[] = [
-  [68, -150], [74, -164], [92, -176], [120, -182], [150, -184], [180, -176], [208, -168], [236, -170],
-  [262, -172], [292, -168], [300, -156], [292, -144], [264, -140], [252, -136], [252, -90], [226, -80],
-  [220, -60], [222, -24], [229, 2], [244.5, 10.5], [246, 24], [246, 92], [SLIP_INLET.x1, 92], [SLIP_INLET.x1, SLIP_INLET.z0],
-  [SLIP_INLET.x0, SLIP_INLET.z0], [SLIP_INLET.x0, 92], [90, 92],
-  [84, 72], [70, 58], [64, 34], [66, 0], [64, -40], [66, -80], [64, -116], [64, -136],
-];
+/**
+ * Civic Acropolis: Alexandrian terraced headland, the Shipyard strand to the south and the Bonded Warehouse arm
+ * north-east, which runs on into the Ethereum harbour district: a terraced waterfront along the marina's landing
+ * quays, recessed into curved coves between the fingers, closing on a rocky headland past the last finger.
+ */
+function acropolisOutline(shape: MarinaShape, origin: Vec2): Vec2[] {
+  const f = frame({ origin, facing: 0 }), east = shape.landings[shape.landings.length - 1][1];
+  const front: Vec2[] = [];
+  for (let u = east; u > -10; u -= 6) front.push(f.at(u, -1.5 - coveRecess(shape, u)));
+  const [ex, ez] = f.at(east, -1.5);
+  return [
+    [68, -150], [74, -164], [92, -176], [120, -182], [150, -184], [180, -176], [208, -168], [236, -170],
+    [262, -172], [292, -170], [318, -173], [346, -179], [374, -176], [398, -170], [418, -162],
+    [ex - 16, ez - 26], [ex - 4, ez - 19], [ex + 5, ez - 11], [ex + 6, ez - 4],
+    ...front.map(([x, z]): Vec2 => [+x.toFixed(3), +z.toFixed(3)]),
+    [252, -129.5], [252, -90], [226, -80],
+    [220, -60], [222, -24], [229, 2], [244.5, 10.5], [246, 24], [246, 92], [SLIP_INLET.x1, 92], [SLIP_INLET.x1, SLIP_INLET.z0],
+    [SLIP_INLET.x0, SLIP_INLET.z0], [SLIP_INLET.x0, 92], [90, 92],
+    [84, 72], [70, 58], [64, 34], [66, 0], [64, -40], [66, -80], [64, -116], [64, -136],
+  ];
+}
 
-function island(id: string, chain: string | null, center: Vec2, shape: Outline | Vec2[], maxElevation: number, cell: number, holes: Vec2[][] = []): IslandV3 {
+function island(id: string, chain: string | null, center: Vec2, shape: Outline | Vec2[], maxElevation: number, cell: number,
+  holes: Vec2[][] = [], islets: Vec2[][] = []): IslandV3 {
   const outer = (Array.isArray(shape) ? shape : outlinePoints(shape)).map(([x, z]): Vec2 => [+x.toFixed(3), +z.toFixed(3)]);
-  const xs = outer.map(p => p[0]), zs = outer.map(p => p[1]);
-  return { id, chain, center, maxElevation, land: [{ outer, holes }], cellIds: [cells[cell]],
+  const all = [outer, ...islets].flat(), xs = all.map(p => p[0]), zs = all.map(p => p[1]);
+  return { id, chain, center, maxElevation, land: [{ outer, holes }, ...islets.map(o => ({ outer: o, holes: [] }))], cellIds: [cells[cell]],
     harbourIds: chain ? [pierId(chain)] : [], bounds: {
       min: [Math.min(...xs), -6, Math.min(...zs)], max: [Math.max(...xs), maxElevation, Math.max(...zs)],
     } };
@@ -327,12 +405,13 @@ function island(id: string, chain: string | null, center: Vec2, shape: Outline |
 function islands(shapes: MarinaShape[], origins: Vec2[]) {
   const land = [
     island("pharos-crag", null, [PHAROS[0], PHAROS[2]], pharosCrag, PHAROS_Y, 0),
-    island("stroll-garden", null, [-160, 80], strollGarden, 14, 0, [KOI]),
-    island("civic-acropolis", "Ethereum", [150, -70], acropolis, TERRACE.crown, 1),
+    island("stroll-garden", null, [-160, 80], strollGarden, GARDEN_TIERS[3], 0, [KOI]),
+    island("civic-acropolis", "Ethereum", [150, -70], acropolisOutline(shapes[0], origins[0]), TERRACE.crown, 1),
   ];
   for (const [i, p] of ports.entries()) if (i) {
     const outline = coveIsland(p, shapes[i], origins[i]);
-    land.push(island("island-" + keyOf(p.chain), p.chain, outline.center, outline, p.elevation, 2));
+    land.push(island("island-" + keyOf(p.chain), p.chain, outline.center, outline, p.elevation, 2, [],
+      isletsOf(p, origins[i], outlinePoints(outline))));
   }
   return land;
 }
@@ -495,6 +574,9 @@ export function buildWorld(): World {
   ];
   const passage = { target: [-8, 16, -50] as Vec3, distance: 410, pitchDeg: 15, yawDeg: 0, fovDeg: 37 };
   const atlas = { target: [0, 0, 15] as Vec3, distance: 1280, pitchDeg: 58, yawDeg: 0, fovDeg: 44 };
+  // A boat's-eye frame 7 m above the Red Passage, 55 m south of the main span, looking up under the coffered arch at
+  // the whole Pharos (centre left), the crown and its lanterns across the upper right; certified by checkWaterline.
+  const waterline = { target: [-47.2, 42.5, 0.3] as Vec3, distance: 140, pitchDeg: -14.7, yawDeg: 19.5, fovDeg: 46 };
   const names: Record<string, [string, string]> = {
     stormstation: ["storm-mast", "Storm Station"], shipyard: ["slipway", "The Shipyard"],
     customs: ["customs-house", "Customs House"], warehouse: ["warehouse", "Bonded Warehouse"],
@@ -502,24 +584,23 @@ export function buildWorld(): World {
   const lantern = (b: BridgeV3) => {
     const { length, point } = axis(b), mid = length / 2;
     return LANTERN_STATIONS.flatMap(s => [-1, 1].map(side =>
-      at(point(mid + s, side * (b.width / 2 + 1.1)), +(heptaDeck(mid + s, length) - 3.4).toFixed(3))));
+      at(point(mid + s, side * (b.width / 2 + 1.6)), +(heptaDeck(mid + s, length) - 3.4).toFixed(3))));
   };
   const front = ({ position: [x, y, z], footprint: [, d], rotationY }: CivicPlot) => at(local([x, z], rotationY, [0, d / 2 + 1.5]), y + 3);
   return {
     version: 3, units: "m", axes: "Y up, +X east, +Z south", seaLevel: 0, deckY: 1.2, quayY: 2.4,
     bounds: { min: [-768, -40, -768], max: [768, 110, 768] }, wind: { bowHeadingRad: Math.PI },
     camera: {
-      presets: { heart: passage, passage, atlas, overview: atlas,
-        waterline: { target: [-58, 19, 8], distance: 135, pitchDeg: 7.5, yawDeg: -28, fovDeg: 42 } },
+      presets: { heart: passage, passage, atlas, overview: atlas, waterline },
       altitudeKnots: [{ distance: 95, pitchDeg: 6, fovDeg: 43 }, { distance: 170, pitchDeg: 10, fovDeg: 40 },
         { distance: 410, pitchDeg: 15, fovDeg: 37 }, { distance: 1280, pitchDeg: 58, fovDeg: 44 }],
       panClamp: { min: [-640, -640], max: [640, 640] }, minDistance: 95, maxDistance: 1280,
       baseYawDeg: 0, yawHalfRangeDeg: 40,
     },
     hull, islands: land, island: { coast: land[2].land[0].outer, bay, breakwater: [], mole: [],
-      islets: land.filter(i => i !== land[2]).map(i => i.land[0].outer) },
+      islets: land.filter(i => i !== land[2]).flatMap(i => i.land.map(l => l.outer)) },
     piers, moorings, bridges: bridges(), ...lanes(piers), civic, seaZones, zones: areas,
-    pharos: { position: PHAROS, rotationY: 0, platformSize: 68 },
+    pharos: { position: PHAROS, rotationY: 0, platformSize: PHAROS_PLATEAU },
     landmarks: [
       { id: "pharos", name: "The Pharos", position: PHAROS, footprint: PHAROS_BASE },
       { id: "tide-gauge", name: "Tide Gauge", position: [240, 0, 8], footprint: 3 },
@@ -534,11 +615,11 @@ export function buildWorld(): World {
       ...civic.map(p => ({ kind: "window" as const, position: front(p), color: "#ffdca2" })),
       ...piers.flatMap(p => p.segments.filter(s => s.kind === "finger").map(s =>
         ({ kind: "pierhead" as const, position: at(s.b, 3.6), color: "#ffe7ab" }))),
-      ...GARDEN_LAMPS.map(p => ({ kind: "lamp" as const, position: at(p, 4.8), color: "#ffe7ab" })),
+      ...GARDEN_LAMPS.map(position => ({ kind: "lamp" as const, position, color: "#ffe7ab" })),
       ...bridges().filter(b => b.spans.length).flatMap(lantern).map(position => ({ kind: "lamp" as const, position, color: "#ffe7ab" })),
     ],
     waterfalls: [
-      { id: "garden", top: [-160, 11.5, 55], bottom: [-160, 0, 68.5], widthM: 3.5, mistOrigin: [-160, 0.4, 71] },
+      { id: "garden", top: GARDEN_FALL.top, bottom: GARDEN_FALL.bottom, widthM: 3.5, mistOrigin: GARDEN_FALL.mist },
       { id: "acropolis", top: [160, 33.6, -48.5], bottom: [160, 21.1, -42.5], widthM: 5, mistOrigin: [160, 21.4, -41] },
     ],
     sea: { bounds: [-768, -768, 768, 768], sdf: "/harbour/sea-sdf.webp", fairways: "/harbour/fairways.png" },
@@ -546,8 +627,15 @@ export function buildWorld(): World {
   };
 }
 
-/** Stone lanterns along the Stroll Garden's Koi Lagoon walk. */
-export const GARDEN_LAMPS: Vec2[] = [[-196, 96], [-186, 62], [-128, 64], [-124, 98]];
+/** Stroll Garden tiers (m): the lagoon lawn, the first and second mossy terraces and the summit crag. */
+export const GARDEN_TIERS = [2.5, 6, 11, 15] as const;
+/** The rock-shelf notch in the second terrace's lip over the Koi Lagoon's north bank (waterfalls[0]). */
+export const GARDEN_FALL = { top: [-160, 10.6, 67.5] as Vec3, bottom: [-160, 0, 70.6] as Vec3, mist: [-160, 0.4, 72.6] as Vec3 };
+/** The terraced stone lantern walk: lawn, first and second terrace, summit (glass centres 1.9 m above each tier). */
+export const GARDEN_LAMPS: Vec3[] = [
+  [-188, 4.4, 98], [-160, 4.4, 106], [-132, 4.4, 95], [-214, 7.9, 66], [-124, 7.9, 76], [-140, 12.9, 52], [-110, 12.9, 92],
+  [-186, 16.9, 53],
+];
 
 /** The island outline (star-shaped about its centre) for terrain rings. */
 export function outlineOf(w: World, id: string): Outline {

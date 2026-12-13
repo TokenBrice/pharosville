@@ -35,14 +35,19 @@ export function raster(polygons: PolygonV3[], n: number, mask = new Uint8Array(n
   return mask;
 }
 
-export function structures(w: World) {
-  return [...w.piers.flatMap(p => p.segments.map(s => strip(s.a, s.b, s.width))),
+/**
+ * Built structures in the water. Stone (landing quays, bridge piers) is land in the coast SDF; cedar fingers stand on
+ * piles, so they stay sea with pile foam (the runtime's own convention) and appear only in the contact channel: the
+ * chart draws no coast contour around a jetty.
+ */
+export function structures(w: World, solidOnly = false) {
+  return [...w.piers.flatMap(p => p.segments.filter(s => !solidOnly || s.kind === "quay").map(s => strip(s.a, s.b, s.width))),
     ...w.bridges.flatMap(b => b.piers)];
 }
 
 export function seaPixels(w: World) {
   const structure = raster(structures(w), SIZE);
-  const land = raster(w.islands.flatMap(i => i.land), SIZE, structure.slice());
+  const land = raster(w.islands.flatMap(i => i.land), SIZE, raster(structures(w, true), SIZE));
   // The ocean's separable Felzenszwalb–Huttenlocher transform is exact O(N).
   const start = performance.now();
   const outside = distanceTransform(land, SIZE), inside = distanceTransform(land, SIZE, 0);

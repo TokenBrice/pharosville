@@ -6,10 +6,10 @@ import { gunzipSync } from "node:zlib";
 import { NodeIO, type Document } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
-import { Color, LinearSRGBColorSpace, Matrix4, Vector3 } from "three";
+import { Color, LinearSRGBColorSpace, Matrix4, PerspectiveCamera, Vector3 } from "three";
 import sharp from "sharp";
 import {
-  buildOcclusionBVH, deserializeOcclusionBVH, raycastOcclusionBVH, segmentOccludedByBVH, type OcclusionBVH,
+  buildOcclusionBVH, deserializeOcclusionBVH, raycastOcclusionBVH, segmentOccludedByBVH, sweepSphereOcclusionBVH, type OcclusionBVH,
 } from "../../../src/harbour/engine/bvh";
 import type { BridgeSpanV3, HullClass, Vec2, Vec3 } from "../../../src/harbour/layout/types";
 import { bridgeClearanceAt, pathUnderBridges, requiredClearance, type HullProfile } from "../../../src/harbour/sim/bridges";
@@ -18,7 +18,8 @@ import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, spanAdmits
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import {
-  axis, box, capacity, cells, envelope, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_PLATEAU, ports, WAREHOUSE, type World,
+  axis, box, capacity, cells, envelope, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_TOP, ports,
+  WAREHOUSE, type World,
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
 import { GLB_BUDGET, KINDS, SLIP_NOTCH } from "./mesh-gen";
@@ -263,8 +264,8 @@ export function checkBVH(bytes: Uint8Array, w: World) {
 /**
  * Every civic plot is seated flush on its own stone terrace: the first solid surface straight down at every
  * sample of its footprint is the terrace top (nothing pokes through, nothing is missing, no water), the
- * footprint is on land, and no two plots (nor the Pharos courtyard) overlap. The Pharos bastion is flat at
- * 26 m across the full 72 m plateau.
+ * footprint is on land, and no two plots (nor the Pharos courtyard) overlap. The Pharos crown is flat at
+ * 26 m across its full 52 m chamfered seat.
  */
 export function checkCivic(bvh: OcclusionBVH, w: World, coast: CoastGrid) {
   const seats: Array<{ id: string; poly: Vec2[] }> = [];
@@ -275,7 +276,7 @@ export function checkCivic(bvh: OcclusionBVH, w: World, coast: CoastGrid) {
     const y = down(bvh, x, z);
     assert(y <= py && y >= py - 0.12, `Pharos plateau not flush at ${x.toFixed(1)},${z.toFixed(1)}: ${y}`);
   }
-  assert.equal(w.pharos.platformSize, 68);
+  assert.equal(w.pharos.platformSize, PHAROS_PLATEAU);
   let samples = 0;
   for (const plot of w.civic) {
     const size = kitFootprint[plot.kind] ?? (plot.kind === "warehouse" ? WAREHOUSE : undefined);
@@ -300,6 +301,103 @@ export function checkCivic(bvh: OcclusionBVH, w: World, coast: CoastGrid) {
     }
   }
   return samples;
+}
+
+// ------------------------------------------------------------------ the waterline frame
+
+/** The waterline frame is composed for 16:10. */
+export const WATERLINE_ASPECT = 1.6;
+/** The Pharos v3 GLB's plan bounds about its origin (x, z): the courtyard krepis and its stair foot (+Z). */
+const PHAROS_PLAN = { x: [-25.6, 25.6], z: [-25.6, 34.6] };
+
+/**
+ * The waterline preset at 16:10, analytically: the whole Pharos (krepis corners at the seat up to the statue's
+ * zenith ray) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.88]; the Heptastadion's crown frames the upper
+ * right (upper third, right of centre) without blocking the tower; the lower-right quarter is open water, not a
+ * clipped bridge wall; sightlines from the eye to every metre-band of the tower, its lantern and the Red Passage
+ * water are clear of every solid triangle; and the rig's boom (a 3 m sphere swept from the target to the eye, as
+ * CameraRig.sync does) is clear, so the rig shows exactly the frame certified here.
+ */
+export function checkWaterline(bvh: OcclusionBVH, w: World) {
+  const p = w.camera.presets.waterline!, rad = Math.PI / 180, yaw = p.yawDeg * rad, pitch = p.pitchDeg * rad;
+  const cam = new PerspectiveCamera(p.fovDeg, WATERLINE_ASPECT, 1, 20000), target = new Vector3(...p.target);
+  const eye = new Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(target);
+  cam.position.copy(eye);
+  cam.lookAt(target);
+  cam.updateMatrixWorld(true);
+  const ndc = (q: Vec3) => new Vector3(...q).project(cam);
+  const [px, py, pz] = w.pharos.position;
+  const frame = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
+  for (const x of PHAROS_PLAN.x) for (const z of PHAROS_PLAN.z) for (const q of [[px + x, py, pz + z], [px + x / 6, PHAROS_TOP, pz + z / 6]] as Vec3[]) {
+    const v = ndc(q);
+    assert(v.z < 1, "Pharos behind the waterline eye");
+    frame.x0 = Math.min(frame.x0, v.x); frame.x1 = Math.max(frame.x1, v.x);
+    frame.y0 = Math.min(frame.y0, v.y); frame.y1 = Math.max(frame.y1, v.y);
+  }
+  assert(frame.x0 >= -0.82 && frame.x1 <= 0.82 && frame.y0 >= -0.85 && frame.y1 <= 0.88,
+    "Pharos outside the waterline frame " + JSON.stringify(frame));
+  const grand = w.bridges[0], { length, point } = axis(grand), [cx, cz] = point(length / 2), crown = ndc([cx, 42, cz]);
+  assert(crown.z < 1 && crown.x > 0.2 && crown.x < 0.95 && crown.y > 1 / 3 && crown.y < 0.95, `Arch crown at ${crown.x}, ${crown.y}`);
+  const clear = (q: Vec3) => !segmentOccludedByBVH(bvh, eye.x, eye.y, eye.z, ...q);
+  for (let y = py + 8; y < PHAROS_TOP; y += 4) assert(clear([px, y, pz]), "The arch hides the Pharos at " + y.toFixed(0) + " m");
+  assert(clear([px, PHAROS_LANTERN, pz]) && clear([px, PHAROS_TOP, pz]), "Pharos lantern hidden from the waterline");
+  for (const z of [-50, 0, 40, cz]) assert(clear([cx, 0.3, z]), "Red Passage water hidden at z " + z);
+  // the lower-right quarter: open water and sky; nothing strikes the Heptastadion's walls or piers there
+  const ray = new Vector3();
+  let solid = 0, rays = 0;
+  for (let i = 0; i < 16; i++) for (let j = 0; j < 10; j++) {
+    ray.set((i + 0.5) / 16, -(j + 0.5) / 10, 0.5).unproject(cam).sub(eye).normalize();
+    const hit = raycastOcclusionBVH(bvh, eye.x, eye.y, eye.z, ray.x, ray.y, ray.z, 2000);
+    rays++;
+    if (!hit) continue;
+    const hx = eye.x + ray.x * hit.distance, hy = eye.y + ray.y * hit.distance, hz = eye.z + ray.z * hit.distance;
+    const along = (hx - grand.a[0]) * (grand.b[0] - grand.a[0]) / length + (hz - grand.a[1]) * (grand.b[1] - grand.a[1]) / length;
+    const off = Math.abs((hz - grand.a[1]) * (grand.b[0] - grand.a[0]) / length - (hx - grand.a[0]) * (grand.b[1] - grand.a[1]) / length);
+    assert(!(off < grand.width / 2 + 15 && along > -10 && along < length + 10), "A clipped Heptastadion wall in the lower-right quarter");
+    if (hy > 0.5) solid++;
+  }
+  assert(solid / rays <= 0.15, "Lower-right quarter crowded: " + solid + "/" + rays);
+  // the rig's boom: the 3 m sphere sweep from 12% (at most 30 m) out of the target to the eye never strikes
+  const s0 = Math.min(p.distance * 0.12, 30) / p.distance, start = target.clone().lerp(eye, s0);
+  assert(sweepSphereOcclusionBVH(bvh, start.x, start.y, start.z, eye.x, eye.y, eye.z, 3) >= 1, "The waterline boom strikes the BVH");
+  return { pharos: frame, crown: [+crown.x.toFixed(3), +crown.y.toFixed(3)], lowerRight: solid / rays, eye: eye.toArray().map(v => +v.toFixed(2)) };
+}
+
+// ------------------------------------------------------------------ the canopy
+
+/** The niwaki canopy must shade at least half of the raw island ground. */
+/** The solid-only occlusion BVH ships under 550 KiB. */
+export const BVH_BUDGET = 550 * 1024;
+export const CANOPY_MIN = 0.5;
+
+/**
+ * Canopy share of the raw island ground: 2 m samples at least 2 m inland whose first solid surface is bare terrain above
+ * the beach line (plinths, paved terraces, quays, decks and stairs excluded), covered when the plan projection of any
+ * foliage triangle (1 m raster) falls on them.
+ */
+export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: OcclusionBVH, foliage: Float32Array) {
+  const n = 1536, o = 768, mask = new Uint8Array(n * n);
+  for (let i = 0; i < foliage.length; i += 9) {
+    const ax = foliage[i], az = foliage[i + 2], bx = foliage[i + 3], bz = foliage[i + 5], cx = foliage[i + 6], cz = foliage[i + 8];
+    const det = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+    if (Math.abs(det) < 1e-6) continue;
+    const u0 = Math.max(0, Math.floor(Math.min(ax, bx, cx) + o)), u1 = Math.min(n - 1, Math.floor(Math.max(ax, bx, cx) + o));
+    const t0 = Math.max(0, Math.floor(Math.min(az, bz, cz) + o)), t1 = Math.min(n - 1, Math.floor(Math.max(az, bz, cz) + o));
+    for (let u = u0; u <= u1; u++) for (let t = t0; t <= t1; t++) {
+      const px = u + 0.5 - o, pz = t + 0.5 - o;
+      const s = ((px - ax) * (cz - az) - (cx - ax) * (pz - az)) / det, r = ((bx - ax) * (pz - az) - (px - ax) * (bz - az)) / det;
+      if (s >= 0 && r >= 0 && s + r <= 1) mask[t * n + u] = 1;
+    }
+  }
+  let ground = 0, covered = 0;
+  for (let x = -759; x < 760; x += 2) for (let z = -759; z < 760; z += 2) {
+    if (coastDistance(coast, x, z) > -2) continue;
+    const t = down(terrain, x, z), s = down(solid, x, z);
+    if (t < 1 || s > t + 0.05) continue;
+    ground++;
+    if (mask[Math.floor(z + o) * n + Math.floor(x + o)]) covered++;
+  }
+  return { ground: ground * 4, canopy: covered / ground };
 }
 
 // ------------------------------------------------------------------ colour
@@ -370,10 +468,13 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const { airMargin, tightest } = navigation(w, coast, feet, sim);
   const binary = await readFile(file("occlusion.bvh"));
   const triangles = checkBVH(binary, w);
+  assert(binary.byteLength < BVH_BUDGET, `Occlusion BVH ${binary.byteLength} B over the ${BVH_BUDGET} B budget`);
   const bvh = deserializeOcclusionBVH(binary);
+  const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
   for (const light of w.lights) if (light.color) checkColor(light.color);
-  const solid: Float32Array[] = [], bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
+  const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [];
+  const bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
   for (const cell of cells) {
     const path = file(cell + ".glb"), glb = await readFile(path);
     bytes[cell] = glb.byteLength;
@@ -412,16 +513,23 @@ export async function checkAssets(dir: string, png: string, w: World) {
       const tris = cellTriangles(doc, kind);
       kinds[kind] = (kinds[kind] ?? 0) + tris.length / 9;
       if (kind === "terrain" || kind === "arch") solid.push(tris);
+      if (kind === "terrain") terrain.push(tris);
+      if (kind === "foliage") foliage.push(tris);
     }
   }
   const total = Object.values(bytes).reduce((a, b) => a + b, 0);
   assert(total < GLB_BUDGET, `Cell GLBs ${total} B over the ${GLB_BUDGET} B budget`);
   // The BVH holds exactly the solid (terrain + arch) triangles: foliage and lanterns never steal picks.
   assert.equal(triangles, kinds.terrain + kinds.arch, "BVH triangle count differs from the solid cells");
-  const decoded = new Float32Array(solid.reduce((n, a) => n + a.length, 0));
-  let o = 0;
-  for (const a of solid) { decoded.set(a, o); o += a.length; }
-  const rendered = buildOcclusionBVH(decoded);
+  const join9 = (parts: Float32Array[]) => {
+    const out = new Float32Array(parts.reduce((n, a) => n + a.length, 0));
+    let o = 0;
+    for (const a of parts) { out.set(a, o); o += a.length; }
+    return out;
+  };
+  const rendered = buildOcclusionBVH(join9(solid));
+  const { canopy, ground } = canopyCoverage(coast, buildOcclusionBVH(join9(terrain)), rendered, join9(foliage));
+  assert(canopy >= CANOPY_MIN, `Canopy covers ${(100 * canopy).toFixed(1)}% of the raw island ground`);
   let rays = 0;
   for (let x = -700; x <= 700; x += 7) for (let z = -700; z <= 700; z += 7) {
     const a = down(bvh, x + 0.31, z + 0.17), b = down(rendered, x + 0.31, z + 0.17);
@@ -430,7 +538,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
     assert(Math.abs(a - b) < 0.12 || near(bvh, x + 0.31, z + 0.17), `BVH / rendered mismatch at ${x},${z}: ${a} vs ${b}`);
     rays++;
   }
-  return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays };
+  return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays,
+    canopy: +canopy.toFixed(4), groundM2: ground, waterline };
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */

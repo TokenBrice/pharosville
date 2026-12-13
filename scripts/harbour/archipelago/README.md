@@ -35,7 +35,7 @@ gltf-validator with zero errors, and each `.glb.gz` round-trips exactly.
 AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
 indices clamped to [0, n - 1], so the Heptastadion shades both shores.
 `occlusion.bvh` holds only the solid terrain and arch triangles (foliage and
-lanterns never steal picks), under 500 KB. The checker compares it with the
+lanterns never steal picks), under 550 KiB. The checker compares it with the
 decoded render triangles, probes the 40 m crown, the piers, the open span and
 all 20 Shoals sightlines, and converts linear `COLOR_0` to sRGB before the
 Rule of One Scarlet test.
@@ -44,9 +44,28 @@ Civic GLBs load 1:1 with local +Z as the front. Every plot carries the exact
 `public/harbour/civic/manifest.json` footprint and sits flush on a stepped
 ashlar plinth on its Acropolis tier (crown 34, upper 21, lower 11, quay 2.4),
 its own Keeperslog shelf (14) or its outer-island office terrace (4.4); no
-footprint overlaps another or the water. The Pharos crag carries a 72 m
-limestone bastion flat at 26 m for the 68.6 m Pharos base
-(`platformSize` 68). The compiler builds no lighthouse or civic duplicates.
+footprint overlaps another or the water. The Pharos crag rises in graded
+basalt cleavage cliffs to a stepped, chamfered limestone crown flat at 26 m
+across its 52 m seat (`platformSize` 52) for the 46.4 m Pharos v3 plinth
+(51.2 m over its buttresses); a stone stair descends to the Keeper's Log
+ledge. The compiler builds no lighthouse or civic duplicates.
+
+## Landscape, flora and the waterline frame
+
+The Stroll Garden climbs in curving mossy tiers (2.5, 6, 11 and 15 m) with
+basalt overhangs around the Koi Lagoon, a rock-shelf notch feeding the
+waterfall, a curved cedar footbridge with Bengara rails, a lantern walk and
+a waterside pavilion. The Heptastadion carries cutwater piers, coffered
+soffit ribs, ablaq voussoirs, abutment pylons, continuous Bengara
+balustrades on both sides and hanging brass lanterns. Niwaki pines,
+almonds, cypresses and autumn clusters (all `_foliage`, never in the BVH)
+must shade at least half of the raw island ground (`CANOPY_MIN`).
+
+`checkWaterline` certifies the `waterline` preset at 16:10: the whole Pharos
+(seat to statue) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.88],
+the arch crown sits in the upper-right third, the lower-right quarter is open
+water, the eye sees the tower, lantern and Red Passage water unobstructed,
+and the rig's 3 m boom sweep is clear.
 
 The content digest covers the layout, simulation answers, algorithm metadata
 and all asset hashes with the digest and derived seed key blanked to avoid
