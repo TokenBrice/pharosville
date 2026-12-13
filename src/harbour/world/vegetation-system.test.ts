@@ -266,7 +266,8 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
   it("replants eight surveyed trees in one seasonal batch and clears the pond and crown footprints", async () => {
     const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
     const bin = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-    const plots = layout as unknown as HarbourLayout;
+    // the legacy (v2) replant: v3 skips this system (the archipelago bakes its woodblock flora into archipelago-*.glb)
+    const plots = { ...(layout as unknown as HarbourLayout), version: 2 } as HarbourLayout;
     const available = parseVegetationInstances(bin).buckets.flat().filter(p => !inGarden(p.x, p.z) && !inCrown(p.x, p.z, plots));
     vi.stubGlobal("fetch", vi.fn(async () => new Response(bin)));
     const assets = new AssetStore();
@@ -295,6 +296,30 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     expect(mats.staticDepth.scene.getObjectByName("veg_flowering-predepth")).toBeDefined();
     sys.dispose(ctx);
     expect(mats.staticDepth.scene.children).toHaveLength(0);
+    mats.dispose();
+    assets.dispose();
+  });
+
+  it("does not mount on the v3 archipelago: no meshes, no fetches, no glTF", async () => {
+    const fetchSpy = vi.fn(async () => new Response(new ArrayBuffer(0)));
+    vi.stubGlobal("fetch", fetchSpy);
+    const assets = new AssetStore();
+    const gltf = vi.spyOn(assets, "gltf");
+    const scene = new THREE.Scene(), uniforms = createWorldUniforms(), mats = new HarbourMaterials(uniforms);
+    const v3 = layout as unknown as HarbourLayout;
+    expect(v3.version).toBe(3);
+    const services = new Map<string, unknown>([["materials", mats], ["layout", v3]]) as unknown as Services;
+    const ctx = { scene, assets, uniforms, services } as unknown as EngineContext;
+    const sys = new VegetationSystem();
+    await sys.init(ctx);
+    let meshes = 0;
+    scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes++; });
+    expect(meshes).toBe(0);
+    expect(scene.children).toHaveLength(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(gltf).not.toHaveBeenCalled();
+    expect(mats.staticDepth.scene.children).toHaveLength(0);
+    sys.dispose(ctx);
     mats.dispose();
     assets.dispose();
   });
