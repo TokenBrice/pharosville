@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { Proscenium, type ProsceniumCorner, type ProsceniumFrame } from "../engine/proscenium";
 import { PROSCENIUM_BOUGH_SVG, PROSCENIUM_CRAG_SVG, PROSCENIUM_CRAG_VIEWBOX, PROSCENIUM_VIEWBOX, prosceniumSeason } from "../engine/proscenium-art";
-import { woodblockAtlasMix } from "../world/shaders/woodblock";
+import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import type { ScreenRect } from "./camera-moves";
 import { useStore } from "./hooks";
 import { getLayout, isArchipelago, type PickHit, type ScreenPoint } from "./services";
@@ -71,7 +71,7 @@ export class ProsceniumReader {
   private markAt = -1e9;
 
   constructor(private readonly store: HarbourUIStore) {
-    this.frame = { width: 0, height: 0, yaw: 0, atlasMix: 0, signals: [], chrome: [], hovered: null, selected: null, night: 0, storm: 0 };
+    this.frame = { width: 0, height: 0, yaw: 0, atlasMix: 0, signals: [], chrome: [], hovered: null, selected: null, night: 0, storm: 0, waterline: false };
   }
 
   read(nowMs: number): void {
@@ -79,10 +79,14 @@ export class ProsceniumReader {
     f.width = innerWidth; f.height = innerHeight;
     f.yaw = rig.yawOffset;
     f.atlasMix = woodblockAtlasMix(rig);
+    // Waterline pitch/distance: the Heptastadion Arch itself frames the view, so corner cutouts step aside completely.
+    f.waterline = rig.distance < 240 || rig.pitch < 0.07;
     f.night = ctx.uniforms.uNight.value;
     const weather = ctx.services.get("weather");
-    f.storm = weather ? Math.min(1, Math.max(weather.gloom, weather.state.precip * 0.8)) : 0;
-    if (f.atlasMix > 0.5) { f.signals.length = 0; f.hovered = f.selected = null; return; }
+    const weatherStorm = weather ? Math.min(1, Math.max(weather.gloom, weather.state.precip * 0.8)) : 0;
+    const aizuriStorm = Math.min(1, Math.max(0, (1 - woodblockGlobals.uAizuriSat.value) / 0.65));
+    f.storm = Math.max(weatherStorm, aizuriStorm);
+    if (f.atlasMix > 0.5 || f.waterline || f.width <= 720) { f.signals.length = 0; f.hovered = f.selected = null; return; }
     f.signals.length = 0;
     const lantern = ctx.services.get("lighthouse")?.lanternPosition;
     if (lantern && this.project(lantern.x, lantern.y, lantern.z)) {

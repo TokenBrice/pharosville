@@ -16,6 +16,8 @@ export interface ProsceniumFrame {
   night?: number;
   /** 0 calm … 1 storm: aizuri-e slate. */
   storm?: number;
+  /** Waterline pitch / distance: the Heptastadion Arch IS the proscenium frame, so hide corner cutouts. */
+  waterline?: boolean;
 }
 
 export type ProsceniumCorner = "tl" | "tr" | "bl" | "br";
@@ -47,28 +49,29 @@ function subtract(r: ScreenRect, hole: ScreenRect): ScreenRect[] {
  * parallax slides the art inside them), within the area budget (12 % of 1600×1000, 6 % of 720×600) and top-only on
  * a portrait window. Corners that would run under HUD chrome are dropped whole rather than notched.
  */
-export function cornerBoxes(frame: Pick<ProsceniumFrame, "width" | "height" | "chrome">): CornerBox[] {
+export function cornerBoxes(frame: Pick<ProsceniumFrame, "width" | "height" | "chrome" | "waterline">): CornerBox[] {
   const { width: w, height: h } = frame;
-  if (w <= 0 || h <= 0) return [];
+  // Compact viewports (<= 720 px) and Waterline (where the Heptastadion Arch itself frames the view) stay unobstructed.
+  if (w <= 720 || h <= 0 || frame.waterline) return [];
   const portrait = w < h;
   const budget = 0.06 + 0.06 * Math.min(1, Math.max(0, (w - 720) / 880));
-  const span = Math.min(w / 2, w * budget / (portrait ? 0.24 : 0.48));
+  const span = Math.min(w / 2, w * budget / (portrait ? 0.24 : 0.42));
   const depth = h * 0.12;
+  // Fukinsei asymmetry: top corners + single bottom-left crag (never mirrored twin triangles at the bottom).
   const boxes: CornerBox[] = [
     { corner: "tl", left: 0, right: span, top: 0, bottom: depth },
     { corner: "tr", left: w - span, right: w, top: 0, bottom: depth },
   ];
   if (!portrait) boxes.push(
-    { corner: "bl", left: 0, right: span, top: h - depth, bottom: h },
-    { corner: "br", left: w - span, right: w, top: h - depth, bottom: h },
+    { corner: "bl", left: 0, right: span * 0.92, top: h - depth, bottom: h },
   );
   const chrome = frame.chrome ?? [];
   return boxes.filter(b => !chrome.some(c => overlaps(b, { left: c.left - 12, top: c.top - 12, right: c.right + 12, bottom: c.bottom + 12 })));
 }
 
-/** The visible proscenium: the corner boxes less the expanded lamp and Shoals boxes; none at Atlas pitch. */
+/** The visible proscenium: the corner boxes less the expanded lamp and Shoals boxes; none at Atlas or Waterline. */
 export function cornerMasks(frame: ProsceniumFrame): ScreenRect[] {
-  if (frame.atlasMix > PART_TO) return [];
+  if (frame.atlasMix > PART_TO || frame.waterline) return [];
   let masks: ScreenRect[] = cornerBoxes(frame).map(({ left, right, top, bottom }) => ({ left, right, top, bottom }));
   for (const r of frame.signals) {
     const hole = { left: r.left - SIGNAL_HALO, top: r.top - SIGNAL_HALO, right: r.right + SIGNAL_HALO, bottom: r.bottom + SIGNAL_HALO };
@@ -124,9 +127,9 @@ export class Proscenium {
     this.write("shift", `${Math.round(parallaxShift(frame.yaw, span) * 10) / 10}px`, v => { style.setProperty("--hb-pros-shift", v); });
     this.write("part", String(q(part)), v => { style.setProperty("--hb-pros-part", v); });
     const night = q(frame.night ?? 0), storm = q(frame.storm ?? 0);
-    // night: Prussian-indigo ink (darker, cooler, less chroma); storm: aizuri-e slate (desaturated, a touch lighter)
+    // night: Prussian-indigo ink (darker, cooler, less chroma); storm: strong aizuri-e slate desaturation
     const filter = night || storm
-      ? `brightness(${(1 - 0.5 * night - 0.12 * storm).toFixed(3)}) saturate(${(1 - 0.35 * night - 0.45 * storm).toFixed(3)}) hue-rotate(${Math.round(-10 * night + 6 * storm)}deg)`
+      ? `brightness(${(1 - 0.5 * night - 0.24 * storm).toFixed(3)}) saturate(${(1 - 0.35 * night - 0.68 * storm).toFixed(3)}) hue-rotate(${Math.round(-10 * night + 10 * storm)}deg)`
       : "none";
     this.write("filter", filter, v => { style.filter = v; this.element.dataset.night = night > 0.5 ? "1" : "0"; this.element.dataset.storm = storm > 0.5 ? "1" : "0"; });
     if (this.pieces.size) {

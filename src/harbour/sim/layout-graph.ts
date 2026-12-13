@@ -655,7 +655,8 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
       ap[ap.length - 1] = [cx, cz];
       if (inNode >= 0 && hypot(ap[0][0] - start[0], ap[0][1] - start[1]) > 1) ap.unshift(start);
     }
-    return add({ id, where, cls, kind, x: px, z: pz, heading: h, swing, inNode, outNode, approach: ap, astern: false, mode: kind === "shoals" || kind === "reserve" ? "anchor" : "swing" });
+    const slotH = kind === "reserve" ? h + ((((slots.length + 1) * 0.6180339887) % 1) - 0.5) * 0.35 : h;
+    return add({ id, where, cls, kind, x: px, z: pz, heading: slotH, swing, inNode, outNode, approach: ap, astern: false, mode: kind === "shoals" || kind === "reserve" ? "anchor" : "swing" });
   };
 
   /**

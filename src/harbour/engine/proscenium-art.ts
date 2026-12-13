@@ -15,9 +15,9 @@ export const PROSCENIUM_CRAG_VIEWBOX = "0 -16 520 192";
 
 export const PROSCENIUM_COLORS = {
   ink: "#092032",
-  needleDeep: "#0c3035",
-  needleMid: "#1c5146",
-  needleLit: "#498859",
+  needleDeep: "#0e2b2c",
+  needleMid: "#1d4b3c",
+  needleLit: "#34694a",
   bark: "#3b3029",
   barkLit: "#5a4a3c",
   basalt: "#1f2e33",
@@ -44,28 +44,30 @@ export function padPath(cx: number, cy: number, rx: number, ry: number, lobes = 
   return `${d}Q${f(cx)} ${f(cy + ry * 1.05)} ${f(cx + rx)} ${f(cy)}Z`;
 }
 
-/** Three needle bands (keyline on the deepest), needle fans in the lit band, gouge ticks along the underside. */
+/** Organic multi-lobe stone-pine crown: single outer sumi-ink contour, overlapping unstroked woodblock masses (zero UFO rings). */
 function pad(cx: number, cy: number, rx: number, ry: number, lobes = 5): string {
   const ticks: string[] = [], fans: string[] = [];
-  const n = Math.max(3, Math.round(rx / 6));
+  const n = Math.max(4, Math.round(rx / 7));
   for (let i = 1; i < n; i++) {
-    const t = i / n, x = cx - rx + 2 * rx * t;
-    // the underside's quadratic at t (control at the pad's centre, 1.05 ry below)
-    const y = cy + 2 * (1 - t) * t * ry * 1.05 - 1;
-    ticks.push(`M${f(x)} ${f(y)}l${f(1.5 - 3 * t)} ${f(-ry * 0.34)}`);
+    const t = i / n, x = cx - rx * 0.85 + 1.7 * rx * t;
+    const y = cy + ry * 0.55 - Math.abs(t - 0.5) * ry * 0.45;
+    ticks.push(`M${f(x)} ${f(y)}l${f(2 - 4 * t)} ${f(-ry * 0.42)}`);
   }
-  // needle fans: three short strokes splayed upward from the mid band's crown, one per lit clump
-  const lx = cx - rx * 0.16, ly = cy - ry * 0.46, lrx = rx * 0.54, lry = ry * 0.44, k = Math.max(3, lobes - 2);
+  const k = Math.max(4, lobes);
   for (let i = 0; i < k; i++) {
-    const a = Math.PI * (i + 0.5) / k, bx = lx + lrx * Math.cos(a) * 0.8, by = ly - lry * Math.sin(a) * 0.55 + ry * 0.12;
-    for (const s of [-0.5, 0, 0.5]) fans.push(`M${f(bx)} ${f(by)}l${f(s * ry * 0.32 + Math.cos(a) * ry * 0.15)} ${f(-ry * 0.36)}`);
+    const t = (i + 0.5) / k;
+    const bx = cx - rx * 0.7 + rx * 1.4 * t;
+    const by = cy - ry * (0.25 + 0.45 * Math.sin(Math.PI * t));
+    for (const s of [-0.6, 0, 0.6]) fans.push(`M${f(bx)} ${f(by)}l${f(s * ry * 0.42)} ${f(-ry * 0.45)}`);
   }
+  // Asymmetric nested foliage silhouettes without interior strokes so pads read as woodblock foliage, never concentric discs
   return `<g>`
-    + `<path d="${padPath(cx, cy, rx, ry, lobes)}" fill="${C.needleDeep}" ${key()}/>`
-    + `<path d="${padPath(cx - rx * 0.06, cy - ry * 0.24, rx * 0.84, ry * 0.72, lobes)}" fill="${C.needleMid}" ${key(0.9)} stroke-opacity="0.55"/>`
-    + `<path d="${padPath(lx, ly, lrx, lry, k)}" fill="${C.needleLit}"/>`
-    + `<path d="${fans.join("")}" ${fine(C.needleMid, 0.8, 0.9)}/>`
-    + `<path d="${ticks.join("")}" ${fine(C.ink, 0.9, 0.8)}/>`
+    + `<path d="${padPath(cx, cy, rx, ry * 1.15, lobes + 2)}" fill="${C.needleDeep}" ${key(1.4)}/>`
+    + `<path d="${padPath(cx - rx * 0.14, cy - ry * 0.18, rx * 0.72, ry * 0.82, lobes + 1)}" fill="${C.needleMid}"/>`
+    + `<path d="${padPath(cx + rx * 0.24, cy - ry * 0.1, rx * 0.54, ry * 0.68, lobes)}" fill="${C.needleMid}"/>`
+    + `<path d="${padPath(cx - rx * 0.08, cy - ry * 0.34, rx * 0.52, ry * 0.52, lobes)}" fill="${C.needleLit}"/>`
+    + `<path d="${fans.join("")}" ${fine(C.needleDeep, 0.85, 0.65)}/>`
+    + `<path d="${ticks.join("")}" ${fine(C.ink, 0.85, 0.7)}/>`
     + `</g>`;
 }
 

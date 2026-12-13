@@ -5,7 +5,7 @@ import { padPath, PROSCENIUM_BOUGH_SVG, PROSCENIUM_COLORS, PROSCENIUM_CRAG_SVG, 
 import { isAlarmScarlet } from "../world/woodblock-palette";
 
 const frame = { width: 1600, height: 1000, yaw: 0, atlasMix: 0, signals: [] };
-it.each([[1600,1000,0.12],[720,600,0.06],[600,720,0.06]])("budgets masks at %i x %i", (width,height,budget) => {
+it.each([[1600,1000,0.12],[1024,768,0.09]])("budgets masks at %i x %i", (width,height,budget) => {
   for (const yaw of [-0.7,0,0.7]) {
     const masks = cornerMasks({ ...frame, width, height, yaw });
     const area = masks.reduce((sum,m) => sum + (m.right-m.left)*(m.bottom-m.top), 0);
@@ -14,6 +14,9 @@ it.each([[1600,1000,0.12],[720,600,0.06],[600,720,0.06]])("budgets masks at %i x
     for (const m of masks) expect(m.bottom <= height*0.12 || (width >= height && m.top >= height*0.88)).toBe(true);
   }
   expect(cornerMasks({ ...frame, atlasMix: 0.51 })).toHaveLength(0);
+  expect(cornerMasks({ ...frame, waterline: true })).toHaveLength(0);
+  expect(cornerMasks({ ...frame, width: 720, height: 600 })).toHaveLength(0);
+  expect(cornerMasks({ ...frame, width: 600, height: 720 })).toHaveLength(0);
 });
 
 it("clips the expanded lamp and shoals boxes, even where they overlap", () => {
@@ -42,16 +45,19 @@ it("pins the corners, drops one under HUD chrome and lays the art in with room f
   for (const c of ["tl", "tr", "bl", "br"]) { const piece = document.createElement("div"); piece.dataset.corner = c; el.append(piece); }
   const layer = new Proscenium(el);
   const chrome = [{ left: 14, top: 14, right: 214, bottom: 54 }];
-  expect(cornerBoxes({ ...frame, chrome }).map(b => b.corner)).toEqual(["tr", "bl", "br"]);
-  expect(cornerBoxes({ width: 600, height: 720, chrome }).map(b => b.corner)).toEqual(["tr"]);
+  expect(cornerBoxes({ ...frame, chrome }).map(b => b.corner)).toEqual(["tr", "bl"]);
+  expect(cornerBoxes({ width: 800, height: 1000, chrome }).map(b => b.corner)).toEqual(["tr"]);
   layer.update({ ...frame, chrome, yaw: 0.5 }, 0.016);
   const tl = el.querySelector<HTMLElement>("[data-corner=tl]")!, bl = el.querySelector<HTMLElement>("[data-corner=bl]")!;
   expect(tl.style.display).toBe("none");
   // outer-side overflow only: the root runs off-frame, the inner edge stays at the box
+  const blBox = cornerBoxes({ ...frame, chrome }).find(b => b.corner === "bl")!;
   expect(parseFloat(bl.style.left)).toBeLessThan(0);
-  expect(parseFloat(bl.style.left) + parseFloat(bl.style.width)).toBe(400);
-  expect(el.style.getPropertyValue("--hb-pros-shift")).toBe(`${parallaxShift(0.5, 400)}px`);
-  expect(Math.abs(parallaxShift(0.7, 400))).toBeLessThanOrEqual(0.75 * PARALLAX * 400);
+  expect(parseFloat(bl.style.left) + parseFloat(bl.style.width)).toBeCloseTo(blBox.right, 5);
+  const trBox = cornerBoxes({ ...frame, chrome })[0];
+  const trSpan = trBox.right - trBox.left;
+  expect(el.style.getPropertyValue("--hb-pros-shift")).toBe(`${Math.round(parallaxShift(0.5, trSpan) * 10) / 10}px`);
+  expect(Math.abs(parallaxShift(0.7, trSpan))).toBeLessThanOrEqual(0.75 * PARALLAX * trSpan);
 });
 
 it("parts and fades toward the Atlas, darkens at night and in storms", () => {

@@ -387,6 +387,14 @@ void main() {
   albedo *= 1.0 - 0.10 * strata * smoothstep(0.35, 0.8, 1.0 - abs(n.y));
 #endif
   vec3 col = wbRamp(albedo, light, uWbInkShadow, uWbCoolShadow, uWbSunTint, uWbPaperHi);
+  // Golden-dusk bounced sky-glow: backlit limestone & cliffs catch warm parchment sunset light instead of cool mint-sage
+  float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
+  float duskBounce = (1.0 - uNight) * clearSky * (1.0 - smoothstep(0.18, 0.58, uSunDir.y));
+#if defined(WB_ARCH) || defined(WB_TERRAIN)
+  float bounceW = duskBounce * smoothstep(-0.3, 0.75, n.y + 0.35) * mix(0.75, 0.35, wbStep(light, ${f(WOODBLOCK_BANDS[1])}));
+  vec3 warmStone = albedo * mix(0.84, 1.06, wbStep(light, ${f(WOODBLOCK_BANDS[0])})) * wbHue(uWbSunTint, 0.82);
+  col = mix(col, warmStone, bounceW * ${f(0.58)});
+#endif
   // baked vertex AO (COLOR_0.a): a cool woodblock tint, never a black multiply
   float ao = clamp(vWbColor.a, 0.0, 1.0);
   col *= mix(0.62 * wbHue(uWbCoolShadow, 0.5), vec3(1.0), smoothstep(0.15, 0.85, ao));
@@ -394,7 +402,6 @@ void main() {
   // sun-facing cream-gold rim on eligible crests, eaves and arches (shadowed faces & storms never catch it)
   float crest = smoothstep(0.05, 0.55, n.y + 0.35);
   float goldK = uWbGold * crest;
-  float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
   float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.3, ndl) * shadow * goldK * (1.0 - 0.7 * uNight) * clearSky;
   col += uWbRim * rim * ${f(WB_RAMP.rim)};
   col += wbLanternPool(vWbWorld) * smoothstep(0.1, 0.6, n.y + 0.4) * ao;
@@ -407,11 +414,12 @@ void main() {
   col = mix(col, col * 0.35, glow) + e * uWbExposure;
 #endif
   col = wbAizuri(col, uAizuriSat);
-  // bokashi: the air graded in flat planes toward the horizon
+  // bokashi: the air graded in flat planes toward the horizon (warm apricot air at golden dusk, never clinical mint)
   float dist = length(vWbWorld - cameraPosition);
   float air = 1.0 - exp(-dist * uWbFog);
   air = (floor(air * 4.0) + smoothstep(0.35, 0.65, fract(air * 4.0))) * 0.25;
-  col = mix(col, uWbHaze, air * 0.55);
+  vec3 hazeCol = mix(uWbHaze, uWbSunTint * 0.92, duskBounce * 0.55);
+  col = mix(col, hazeCol, air * 0.55);
   gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);
 #ifndef HB_LITE
   float oid = vWbObject >= 0.0 ? vWbObject : uWbObjectId;

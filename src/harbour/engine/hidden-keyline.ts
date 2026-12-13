@@ -167,7 +167,7 @@ export class KeylineSignals {
             const b = boats[i];
             if (b.state !== "shoals" || b.id === targets.selected || b.id === targets.hovered) continue;
             tested++;
-            if (this.ship(src, b.id, false, b.hullClass)) n++;
+            if (this.ship(src, b.id, false, b.hullClass, 280)) n++;
           }
         }
       }
@@ -178,7 +178,7 @@ export class KeylineSignals {
     return this.used;
   }
 
-  private ship(src: KeylineSources, id: string, gold: boolean, hullClass?: string): boolean {
+  private ship(src: KeylineSources, id: string, gold: boolean, hullClass?: string, maxDist = Infinity): boolean {
     const pose = src.pose!, hull = src.hull!;
     const i = pose.ids.indexOf(id);
     if (i < 0 || i >= pose.count) return false;
@@ -187,6 +187,7 @@ export class KeylineSignals {
     const loa = (cls && hull.loa[cls]) || 24, beam = (cls && hull.beam[cls]) || loa * 0.28, mast = (cls && hull.mastAboveDeck[cls]) || loa * 0.6;
     const sea = src.seaLevel ?? 0, deck = src.deckY ?? 1.2;
     const x = pose.position[i * 3], z = pose.position[i * 3 + 2], h = pose.heading[i];
+    if (maxDist < Infinity && Math.hypot(x - src.camera.position.x, z - src.camera.position.z) > maxDist) return false;
     const top = sea + deck + mast;
     if (!this.hidden(src, x, sea + deck, z, x, top * 0.9, z)) return false;
     if (this.used + 2 > this.pool.length) return false;
