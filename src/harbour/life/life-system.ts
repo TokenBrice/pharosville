@@ -3,6 +3,7 @@ import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { QualityService, QualityTier } from "../engine/quality";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials } from "../world/materials";
+import { chainedKitMaterial } from "./figure-kit";
 import { LandFlags } from "./flags";
 import { Townsfolk, type FolkGround } from "./folk";
 import { Dolphins } from "./dolphins";
@@ -16,6 +17,10 @@ import { extraEnabled } from "../engine/extras";
 import type { CivicPlot } from "../civic/assemble";
 import { cueAllowed, doveHour, parseScoreForce, Score, shelters, type ScoreGate, type ScoreSky } from "./score";
 import { cranePassage, northernDay } from "../season/calendar";
+import { Koi, lagoonFrom } from "./koi";
+import { toroCount, toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/wreck-cove";
+import { worldToday } from "../model/anniversary";
+import type { HarbourLayout } from "../layout/types";
 
 export const WALKWAYS_URL = "/harbour/walkways.json";
 
@@ -35,6 +40,36 @@ const TOWER_AXIS_Z = -3.5, ROOST_Y = 18.5;
  */
 const CRANE_OFFSET = 113, CRANE_Y = 70, CRANE_SW = -Math.PI / 4, CRANE_NE = (3 * Math.PI) / 4;
 const MURMUR_XZ: readonly [number, number] = [-195, 100], MURMUR_UP = 32;
+
+/**
+ * Phase 4 v3 ARCHIPELAGO LIFE: the archipelago has no walkways.json (v2-only), so its life is placed from the layout
+ * alone. Gulls per quality tier (high / medium / low), their wheels relative to the landmarks they ride: one beside the
+ * Pharos (offset seaward so no circle ever crosses the tower), one over the Red Passage, one over the Stroll Garden.
+ */
+export const ARCHIPELAGO_GULLS: Record<QualityTier, number> = { high: 14, medium: 10, low: 6 };
+/**
+ * Pharos wheel: its centre east (+x) and south (+z, toward the landing camera) of the tower axis, and its height (m):
+ * beside the tower, under the lantern gallery. 92 m off the axis, no wheel (≤ 48 m, ±15 m jitter) reaches the tower,
+ * and the gulls' transits west to the cove's hulks pass south of the crag.
+ */
+export const V3_PHAROS_WHEEL: readonly [number, number, number] = [60, 58, 70];
+/** The Red Passage's open water the dolphins roll in (x, z bounds; kept clear of the islands and the Heptastadion). */
+export const V3_DOLPHIN_WATER = { x0: -44, x1: 30, z0: -118, z1: 18 } as const;
+/** How often (s) the lanterns re-read today's anniversaries. */
+const TORO_RECHECK_S = 20;
+
+/** The v3 gull wheels (x, y, z) from the layout: beside the Pharos, over the Red Passage, over the Stroll Garden. */
+export function archipelagoGullCircles(layout: Pick<HarbourLayout, "pharos" | "landmarks" | "islands" | "seaZones">): THREE.Vector3[] {
+  const out: THREE.Vector3[] = [];
+  const pharos = layout.pharos?.position ?? layout.landmarks.find((l) => l.id === "pharos")?.position;
+  if (pharos) out.push(new THREE.Vector3(pharos[0] + V3_PHAROS_WHEEL[0], V3_PHAROS_WHEEL[1], pharos[2] + V3_PHAROS_WHEEL[2]));
+  const passage = layout.seaZones?.find((z) => z.id === "passage")?.labelAnchor;
+  if (passage) out.push(new THREE.Vector3(passage[0] + 2, 26, passage[1] + 10));
+  const garden = layout.islands?.find((i) => i.id === "stroll-garden");
+  if (garden) out.push(new THREE.Vector3(garden.center[0] + 48, 24, garden.center[1] + 16));
+  if (!out.length) out.push(new THREE.Vector3(0, 30, 0));
+  return out;
+}
 
 /** 'life' service: the wind the life layer is showing (read by the ambience layer). */
 export interface LifeService {
@@ -103,6 +138,13 @@ export class LifeSystem implements WorldSystem {
   private score: Score | null = null;
   private readonly sky: ScoreSky = { nDay: 180, clock: 12, sunrise: 6.5, sunset: 18.5, dolphins: false };
   private readonly gate: ScoreGate = { t: 0, moving: true, staged: false, shelter: false, allowed: (c) => cueAllowed(c, this.sky) };
+  /** Phase 4: the v3 archipelago's life (gulls, Red Passage dolphins, the lagoon's koi, the cove's lanterns) */
+  private archipelago = false;
+  private koi: Koi | null = null;
+  private toro: ToroNagashi | null = null;
+  private toroWait = 0;
+  /** dev `?toro=1`: preview the anniversary lanterns without faking a death date */
+  private readonly toroPreview = import.meta.env.DEV && new URLSearchParams(location.search).get("toro") === "1";
 
   async init(ctx: EngineContext): Promise<void> {
     this.group.name = "life";
@@ -116,7 +158,9 @@ export class LifeSystem implements WorldSystem {
     ctx.services.set("life", svc);
     if (!this.enabled) return;
     const layout = ctx.services.get("layout");
-    if (!layout || layout.version === 3) return;
+    if (!layout) return;
+    // v3: the archipelago's own life, placed from the layout alone (walkways.json is v2-only: never fetched here)
+    if (layout.version === 3) { this.initArchipelago(ctx, layout); return; }
     let walk: Walkways;
     try {
       walk = await ctx.assets.json<Walkways>(WALKWAYS_URL);
@@ -220,7 +264,85 @@ export class LifeSystem implements WorldSystem {
     ctx.scene.add(this.group);
   }
 
+  /** v3 ARCHIPELAGO LIFE (no walkways): gulls, Red Passage dolphins, the Koi Lagoon's koi and the cove's tōrō-nagashi. */
+  private initArchipelago(ctx: EngineContext, layout: HarbourLayout): void {
+    this.archipelago = true;
+    const mats = getHarbourMaterials(ctx);
+    this.motion = ensureMotionService(ctx);
+    this.quality = ctx.services.get("quality") ?? null;
+    const sea = layout.seaLevel ?? 0;
+    const ocean = ctx.services.get("ocean");
+
+    // gulls: wheeling beside the Pharos, over the Red Passage and the Stroll Garden; they settle on the pierheads
+    const perches = (layout.lights ?? []).filter((l) => l.kind === "pierhead").map((l) => new THREE.Vector3(l.position[0], l.position[1] + 0.42, l.position[2]));
+    this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches }, mats, ARCHIPELAGO_GULLS.high);
+    this.gulls.busy = new URLSearchParams(location.search).get("gulls") === "busy";
+    this.group.add(this.gulls.mesh);
+
+    // dolphins: now and then a pod rolls through the Red Passage's open water, clear of every coast and the bridge piers
+    const W = V3_DOLPHIN_WATER;
+    this.dolphins = new Dolphins({
+      x: (W.x0 + W.x1) / 2, z: (W.z0 + W.z1) / 2, r: Math.min(W.x1 - W.x0, W.z1 - W.z0) / 2,
+      clear: (x, z) => x > W.x0 && x < W.x1 && z > W.z0 && z < W.z1 && (!ocean || ocean.coastAt(x, z) > 14),
+    }, mats, new URLSearchParams(location.search).get("dolphins"));
+    this.group.add(this.dolphins.mesh);
+
+    // koi: a dozen gliding in the Stroll Garden's Koi Lagoon (the garden island's hole in the coast)
+    const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
+    const lagoon = hole ? lagoonFrom(hole, sea) : null;
+    if (lagoon) { this.koi = new Koi(lagoon, mats); this.group.add(this.koi.mesh); }
+
+    // tōrō-nagashi: lanterns adrift on Wreck Cove's water on a dead coin's anniversary (hidden, count 0, otherwise)
+    const site = toroSiteFrom(layout.zones?.wreckCove?.polygon ?? [], sea);
+    if (site) {
+      if (ocean) site.clear = (x, z) => ocean.coastAt(x, z) > 2;
+      this.toro = new ToroNagashi(site, (hooks) => chainedKitMaterial(mats, "toro", hooks));
+      this.group.add(this.toro.mesh);
+    }
+    ctx.scene.add(this.group);
+  }
+
+  private updateArchipelago(frame: FrameState, ctx: EngineContext): void {
+    const dt = frame.delta;
+    const moving = !(this.motion?.reduced ?? false);
+    const tier = this.quality?.tier ?? "high";
+    const u = ctx.uniforms;
+    const night = u.uNight.value;
+    // gulls stand on the big hulks of Wreck Cove too, once the fleet's cove kit has landed
+    if (!this.covePerched && this.gulls) {
+      const marks = ctx.services.get("cove")?.marks ?? [];
+      const pts = marks.filter((m) => m.perch).sort((a, b) => b.len - a.len).slice(0, 7).map((m) => new THREE.Vector3(...m.perch!));
+      if (pts.length) { this.gulls.addPerches(pts, 3); this.covePerched = true; }
+    }
+    const sim = ctx.services.get("sim");
+    this.gulls?.setShips(sim?.pose ?? null, ctx.services.get("mastheads") ?? null);
+    this.gulls?.update(dt, moving, ARCHIPELAGO_GULLS[tier] / ARCHIPELAGO_GULLS.high, night, 0);
+    // dolphins only in the calm bands of a fresh reading (the honest sea has none in a storm or without a reading)
+    const level = ctx.services.get("weather")?.state.level ?? null;
+    const calm = level !== null && level < 1.5 && (ctx.services.get("readings")?.fog ?? 0) < 0.05;
+    this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"));
+    this.koi?.update(dt, moving);
+    if (this.toro) {
+      // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)
+      this.toroWait -= dt;
+      if (this.toroWait <= 0) {
+        this.toroWait = TORO_RECHECK_S;
+        const model = ctx.services.get("model");
+        const live = new Set(model?.boats.map((b) => b.id) ?? []);
+        const dead = (model?.readings?.wrecks ?? []).filter((w) => !live.has(w.id));
+        this.toro.setCount(toroCount(dead, worldToday(), this.toroPreview));
+      }
+      if (this.toro.count) {
+        const ocean = ctx.services.get("ocean");
+        const keep = (ctx.services.get("cove")?.marks ?? []).map((m) => [m.x, m.z, Math.max(1.5, m.len * 0.5)] as const);
+        this.toro.update(dt, moving, Math.min(1, night), ocean ? (x, z) => ocean.heightAt(x, z) : undefined, keep);
+        if (this.toro.uniforms.uToroGlow.value > TORO_GLOW) this.toro.uniforms.uToroGlow.value = TORO_GLOW;
+      }
+    }
+  }
+
   update(frame: FrameState, ctx: EngineContext): void {
+    if (this.archipelago) { this.updateArchipelago(frame, ctx); return; }
     if (!this.folk) return;
     const dt = frame.delta;
     const moving = !(this.motion?.reduced ?? false);
@@ -301,7 +423,9 @@ export class LifeSystem implements WorldSystem {
     ctx.services.delete("life");
     this.unregisterFolk?.(); this.unregisterFolk = null;
     this.folk?.dispose(); this.gulls?.dispose(); this.smoke?.dispose(); this.flags?.dispose(); this.drift?.dispose(); this.dolphins?.dispose(); this.herds?.dispose();
+    this.koi?.dispose(); this.toro?.dispose();
     this.folk = this.gulls = this.smoke = this.flags = null;
-    this.drift = null; this.dolphins = null; this.herds = null;
+    this.drift = null; this.dolphins = null; this.herds = null; this.koi = null; this.toro = null;
+    this.archipelago = false;
   }
 }

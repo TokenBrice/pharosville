@@ -7,14 +7,20 @@
  *  - the Shoals: at least WATCH_SHOALS_MIN boats off peg (readings.shoals), from current peg readings;
  *  - depeg: the worst current depeg (activeDepeg, largest |pegDeviationBps|);
  *  - the Storm-signal Station: its shapes are hoisted (readings.weather.band Watch or worse), from current stress readings;
- *  - launch: the largest coin with the model’s qualified maiden flag.
+ *  - launch: the largest coin with the model’s qualified maiden flag;
+ *  - Wreck Cove: a dead coin's anniversary today (a full recorded death date, the panel's "anniversary today").
  * A landmark speaks its own hover tag's words (facts.ts), so the watch, the tag and the panel say the same thing, and
  * it is a stop only while its reading is current (A15); every stop also needs current fleet readings.
  * The watch is never started by idleness; the idle breath never travels.
+ *
+ * The Eight Views of PharosVille (Hakkei, Phase 4): each stop carries its print title (HAKKEI_TITLE), and only a
+ * ranked stop has one, so a title is printed exactly while the reading that makes the stop holds. Nothing here
+ * invents a view: no title without its stop, no stop without its current reading.
  */
 import { PHAROSVILLE_ENDPOINT_REGISTRY } from "@shared/lib/pharosville-endpoint-registry";
 import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
 import { isCoreBoat, type EndpointKey, type HarbourModel } from "../model/types";
+import { anniversaryToday, worldToday } from "../model/anniversary";
 import { landmarkFact, stationFact } from "./facts";
 import { money } from "./format";
 import { PLACE_NAME } from "./places";
@@ -27,19 +33,35 @@ export const WATCH_DWELL_S = 20;
 export const WATCH_SHOALS_MIN = 2;
 
 export interface WatchCoin { id: string; symbol: string; supply: number | null; activeDepeg: boolean; pegDeviationBps: number | null; prevDay: number | null; maiden: boolean }
-/** A ship (`id` = coin id) or a landmark (`id` = its landmark id, `name` = its place name). */
-export interface WatchStop { id: string; kind: "boat" | "landmark"; reason: "mover" | "depeg" | "launch" | "pharos" | "shoals" | "station"; line: string; name?: string }
+export type WatchReason = "mover" | "depeg" | "launch" | "pharos" | "shoals" | "station" | "anniversary";
+/**
+ * A ship (`id` = coin id) or a landmark (`id` = its landmark id, `name` = its place name). `hakkeiTitle`: the stop's
+ * print title among the Eight Views (HAKKEI_TITLE), present on every ranked stop since a stop exists only while its
+ * reading holds.
+ */
+export interface WatchStop { id: string; kind: "boat" | "landmark"; reason: WatchReason; line: string; name?: string; hakkeiTitle?: string }
 /** The landmark stops a reading supports now (watchLandmarks), each already in its tag's words. */
-export type WatchLandmarks = Partial<Record<"pharos" | "shoals" | "station", string>>;
+export type WatchLandmarks = Partial<Record<"pharos" | "shoals" | "station" | "anniversary", string>>;
 
-const LANDMARK_ID = { pharos: "pharos", shoals: "shoals", station: "storm-mast" } as const;
+/** The Eight Views of PharosVille: one woodblock print title per watch station, printed only at a live stop. */
+export const HAKKEI_TITLE: Readonly<Record<WatchReason, string>> = {
+  pharos: "Evening Glow at The Pharos",
+  mover: "Returning Sails at The Red Passage",
+  shoals: "Reefed Canvas on The Shoals",
+  depeg: "Distressed Keel on The Reef",
+  station: "Squall Warning at The Storm Mast",
+  launch: "Maiden Sail from The Shipyard",
+  anniversary: "Lanterns on Wreck Cove",
+};
+
+const LANDMARK_ID = { pharos: "pharos", shoals: "shoals", station: "storm-mast", anniversary: "wreck-cove" } as const;
 const landmarkStop = (reason: keyof typeof LANDMARK_ID, line: string): WatchStop =>
-  ({ id: LANDMARK_ID[reason], kind: "landmark", reason, line, name: PLACE_NAME[LANDMARK_ID[reason]] });
+  ({ id: LANDMARK_ID[reason], kind: "landmark", reason, line, name: PLACE_NAME[LANDMARK_ID[reason]], hakkeiTitle: HAKKEI_TITLE[reason] });
 
 export function rankWatch(coins: readonly WatchCoin[], current = { fleet: true, peg: true }, landmarks: WatchLandmarks = {}): WatchStop[] {
   const out: WatchStop[] = [];
   const taken = new Set<string>();
-  const add = (c: WatchCoin | undefined, reason: WatchStop["reason"], line: string) => { if (c && !taken.has(c.id)) { taken.add(c.id); out.push({ id: c.id, kind: "boat", reason, line }); } };
+  const add = (c: WatchCoin | undefined, reason: WatchReason, line: string) => { if (c && !taken.has(c.id)) { taken.add(c.id); out.push({ id: c.id, kind: "boat", reason, line, hakkeiTitle: HAKKEI_TITLE[reason] }); } };
   const place = (reason: keyof WatchLandmarks) => { const line = landmarks[reason]; if (line && current.fleet) out.push(landmarkStop(reason, line)); };
   place("pharos");
 
@@ -64,6 +86,7 @@ export function rankWatch(coins: readonly WatchCoin[], current = { fleet: true, 
   let launch: WatchCoin | undefined;
   for (const c of coins) if (current.fleet && c.maiden && c.supply != null && c.supply > (launch?.supply ?? 0)) launch = c;
   if (launch) add(launch, "launch", "new to the register this week");
+  place("anniversary");
   return out;
 }
 
@@ -77,12 +100,21 @@ export function watchSources(model: HarbourModel | null, nowMs: number): { fleet
   return { fleet: currentSource(model, "stablecoins", nowMs), peg: currentSource(model, "pegSummary", nowMs) };
 }
 
+/** Wreck Cove's line on a dead coin's anniversary, in the panel's words; null when no recorded death falls today. */
+export function anniversaryLine(model: HarbourModel | null, today: Date): string | null {
+  const dead = (model?.readings?.wrecks ?? []).filter((w) => anniversaryToday(w.deathDate, today));
+  if (!dead.length) return null;
+  if (dead.length === 1) return `${dead[0].symbol} died on this day in ${dead[0].deathDate.slice(0, 4)}: anniversary today`;
+  return `${dead.map((w) => `${w.symbol} (${w.deathDate.slice(0, 4)})`).join(", ")} died on this day: anniversaries today`;
+}
+
 /**
  * The landmarks whose current readings make them worth a stop, each in its hover tag's words (never a reason the
  * readings do not give): the Pharos while its lamp burns amber or red, the Shoals from WATCH_SHOALS_MIN boats off peg,
- * the Storm-signal Station while its shapes are hoisted. A stale, aged or missing reading is no stop.
+ * the Storm-signal Station while its shapes are hoisted, Wreck Cove on a recorded death's anniversary (the visitor's
+ * calendar, `today`). A stale, aged or missing reading is no stop.
  */
-export function watchLandmarks(model: HarbourModel | null, nowMs: number): WatchLandmarks {
+export function watchLandmarks(model: HarbourModel | null, nowMs: number, today: Date = worldToday()): WatchLandmarks {
   const r = model?.readings, out: WatchLandmarks = {};
   if (!model || !r) return out;
   const psi = r.psi;
@@ -90,11 +122,13 @@ export function watchLandmarks(model: HarbourModel | null, nowMs: number): Watch
   if (currentSource(model, "pegSummary", nowMs) && r.shoals.length >= WATCH_SHOALS_MIN) out.shoals = landmarkFact("shoals", model, null).fact;
   const line = stationFact(model);
   if (currentSource(model, "stress", nowMs) && r.weather.band != null && r.weather.band !== "CALM" && !line.endsWith("unavailable.")) out.station = line;
+  const anniversary = anniversaryLine(model, today);
+  if (anniversary) out.anniversary = anniversary;
   return out;
 }
 
-export function modelWatch(model: HarbourModel | null, nowMs: number): WatchStop[] {
-  return rankWatch((model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked").map((b) => ({ id: b.id, symbol: b.symbol, supply: b.supply, prevDay: b.supplyPrevDay ?? null, maiden: b.maiden, activeDepeg: b.activeDepeg, pegDeviationBps: b.pegDeviationBps })), watchSources(model, nowMs), watchLandmarks(model, nowMs));
+export function modelWatch(model: HarbourModel | null, nowMs: number, today: Date = worldToday()): WatchStop[] {
+  return rankWatch((model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked").map((b) => ({ id: b.id, symbol: b.symbol, supply: b.supply, prevDay: b.supplyPrevDay ?? null, maiden: b.maiden, activeDepeg: b.activeDepeg, pegDeviationBps: b.pegDeviationBps })), watchSources(model, nowMs), watchLandmarks(model, nowMs, today));
 }
 
 /** Idle breath: starts after this much stillness (s), one breath per period (s), ±3 % distance. */

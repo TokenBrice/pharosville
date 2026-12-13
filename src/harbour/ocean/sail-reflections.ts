@@ -71,13 +71,31 @@ export const REFLECTION_NIGHT = "#28445c";
 export const REFLECTION_ATLAS_FADE: readonly [number, number] = [0.2, 0.8];
 /** Opacity scale at night (the reflections sit back under the night ladder's lamps and windows). */
 export const REFLECTION_NIGHT_ALPHA = 0.7;
+/**
+ * Phase 4 Waterline / Passage print: the stack's contrast against the sea at low altitude (×1.7: crisp Prussian ink
+ * and warm sail-pigment bands), easing back to 1 over the same Atlas range the stack fades out on. The boost is split
+ * between opacity (capped at REFLECTION_MAX_ALPHA) and the sail band's pigment value.
+ */
+export const REFLECTION_CONTRAST = 1.7;
+export const REFLECTION_MAX_ALPHA = 0.96;
+/** Share of the contrast boost carried by the sail band's pigment value (the rest by opacity). */
+export const REFLECTION_SAIL_LIFT = 0.45;
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** CPU twin of the shader's twilight weight: 0 by day and deep night, peaking through dusk. */
 export function reflectionDusk(night: number): number { return smooth(0.05, 0.4, night) * (1 - smooth(0.55, 0.9, night)); }
-/** CPU twin of the stack's opacity scale (before the oval, keep and taper terms): strength × night × Atlas fade. */
+/** CPU twin of the low-altitude contrast boost: REFLECTION_CONTRAST at Passage / Waterline … 1 at the Atlas. */
+export function reflectionContrast(atlasMix: number): number {
+  return 1 + (REFLECTION_CONTRAST - 1) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
+}
+/** CPU twin of the stack's opacity scale (before the oval, keep and taper terms): strength × boost × night × Atlas fade. */
 export function reflectionOpacity(atlasMix: number, night: number, strength = REFLECTION_STRENGTH): number {
-  return strength * (1 + (REFLECTION_NIGHT_ALPHA - 1) * Math.min(1, Math.max(0, night))) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
+  const a = strength * reflectionContrast(atlasMix) * (1 + (REFLECTION_NIGHT_ALPHA - 1) * Math.min(1, Math.max(0, night)));
+  return Math.min(REFLECTION_MAX_ALPHA, a) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
+}
+/** CPU twin of the sail band's pigment value by day (before dusk / night tinting) at an Atlas mix. */
+export function reflectionSailValue(atlasMix: number): number {
+  return 0.56 * (1 + REFLECTION_SAIL_LIFT * (reflectionContrast(atlasMix) - 1));
 }
 
 /** Oval count for a seed in [0, 1). */
@@ -181,17 +199,19 @@ void main() {
   float oval = 1.0 - smoothstep(0.88 - aa, 0.88 + aa, o);
   float keep = k < 2.0 ? 1.0 : step(0.2, wbHash(vec2(k + 7.0, vSet.y)));
   float ink = 1.0 - mod(k, 2.0);                  // row 0 is ink: the waterline shadow that ties the stack to its hull
-  // the mirrored cloth at its own value: a parchment-gold warmth through dusk, Prussian ink by night
+  // Waterline / Passage contrast boost (×${REFLECTION_CONTRAST.toFixed(1)}), easing back to 1 toward the Atlas
+  float atlas = 1.0 - smoothstep(${REFLECTION_ATLAS_FADE[0].toFixed(2)}, ${REFLECTION_ATLAS_FADE[1].toFixed(2)}, uAtlasMix);
+  float boost = 1.0 + ${(REFLECTION_CONTRAST - 1).toFixed(2)} * atlas;
+  // the mirrored cloth at its own value (lifted by the boost): a parchment-gold warmth through dusk, Prussian ink by night
   const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
-  vec3 sail = vSail * mix(0.56, 0.3, uNight);
+  vec3 sail = vSail * mix(0.56, 0.3, uNight) * (1.0 + ${REFLECTION_SAIL_LIFT.toFixed(2)} * (boost - 1.0));
   float sl = dot(sail, LUMA);
   float dusk = smoothstep(0.05, 0.4, uNight) * (1.0 - smoothstep(0.55, 0.9, uNight));
   sail = mix(sail, uDusk * (sl / max(dot(uDusk, LUMA), 1e-4)), 0.5 * dusk);
   sail = mix(sail, uNightInk * (0.7 * sl / max(dot(uNightInk, LUMA), 1e-4)), 0.55 * smoothstep(0.5, 1.0, uNight));
   vec3 col = mix(sail, uInk * mix(1.0, 0.6, uNight), ink);
   float fade = 1.0 - smoothstep(0.3, 1.0, t);
-  float atlas = 1.0 - smoothstep(${REFLECTION_ATLAS_FADE[0].toFixed(2)}, ${REFLECTION_ATLAS_FADE[1].toFixed(2)}, uAtlasMix);
-  float a = oval * keep * fade * vSet.x * uStrength * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0)) * atlas;
+  float a = oval * keep * fade * vSet.x * min(${REFLECTION_MAX_ALPHA.toFixed(2)}, uStrength * boost * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0))) * atlas;
   if (a < 0.004) discard;
   gColor = vec4(col / max(uWbExposure, 1e-3), a);
 #ifndef HB_LITE

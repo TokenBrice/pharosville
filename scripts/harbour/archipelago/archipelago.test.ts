@@ -10,11 +10,12 @@ import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, REEF_STACKS, TERRACE, type World } from "./world";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
-import { bakeAO, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_GOLD, type AOBucket } from "./mesh-gen";
+import { bakeAO, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK, type AOBucket } from "./mesh-gen";
 import {
   BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkForum, checkLinearColor, checkReefStacks, checkWaterline, hullProfiles,
-  navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, witness,
+  navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
+import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
 
 describe("Archipelago v3 offline compiler", () => {
@@ -246,6 +247,17 @@ describe("Archipelago v3 offline compiler", () => {
     expect(frame.crown[0]).toBeGreaterThan(0.2);
     expect(frame.crown[1]).toBeGreaterThan(1 / 3);
     expect(frame.lowerRight).toBeLessThanOrEqual(0.15);
+    // generous open sky between the statue's zenith ray and the soffit rib; the crown frames the top of the frame
+    expect(WATERLINE_HEADROOM).toBe(0.12);
+    expect(frame.headroom).toBeGreaterThanOrEqual(WATERLINE_HEADROOM);
+    expect(frame.pharos.y1).toBeLessThanOrEqual(0.56);
+    expect(frame.crown[1]).toBeGreaterThanOrEqual(0.78);
+    expect(frame.crown[1]).toBeLessThanOrEqual(0.95);
+    expect(frame.eye[1]).toBeGreaterThan(2);
+    // the Phase 3 frame let the finial graze the soffit rib (~4% of the frame)
+    const grazing = structuredClone(w);
+    grazing.camera.presets.waterline = { target: [-47.2, 42.5, 0.3], distance: 136, pitchDeg: -15.3, yawDeg: 19.8, fovDeg: 46 };
+    expect(() => checkWaterline(bvh, grazing)).toThrow(/headroom|finial/);
     // the lantern is centred left of the crown and below it, inside the frame
     const p = w.camera.presets.waterline!, rad = Math.PI / 180;
     const cam = new PerspectiveCamera(p.fovDeg, WATERLINE_ASPECT, 1, 20000);
@@ -304,7 +316,33 @@ describe("Archipelago v3 offline compiler", () => {
     expect(HERO_BEARINGS["pharos-crag"].length + HERO_BEARINGS["stroll-garden"].length).toBeGreaterThanOrEqual(6);
   });
 
+  it("keeps the Arbitrum marina and its hulls out of the 600x720 portrait landing frame's foot", () => {
+    const aspect = 600 / 720, p = fitPresetToAspect(w.camera.presets.passage!, aspect, heroPoints(w)), rad = Math.PI / 180;
+    const cam = new PerspectiveCamera(p.fovDeg, aspect, 1, 20000), target = new Vector3(...p.target);
+    cam.position.set(Math.sin(p.yawDeg * rad) * Math.cos(p.pitchDeg * rad), Math.sin(p.pitchDeg * rad), Math.cos(p.yawDeg * rad) * Math.cos(p.pitchDeg * rad))
+      .multiplyScalar(p.distance).add(target);
+    cam.lookAt(target);
+    cam.updateMatrixWorld(true);
+    // a 2% margin past the frame's left and bottom edges
+    const inside = (x: number, y: number, z: number) => {
+      const q = new Vector3(x, y, z).project(cam);
+      return q.z < 1 && q.x > -1.02 && q.x < 1 && q.y > -1.02 && q.y < 1;
+    };
+    const pier = w.piers.find(pp => pp.chain === "Arbitrum")!;
+    expect(pier.berths.length + w.moorings.filter(m => m.chain === "Arbitrum").length).toBe(37);
+    for (const s of pier.segments) for (let t = 0; t <= 1; t += 0.05)
+      expect(inside(s.a[0] + (s.b[0] - s.a[0]) * t, 3.6, s.a[1] + (s.b[1] - s.a[1]) * t), pier.id + " " + s.kind).toBe(false);
+    for (const b of pier.berths) for (const k of [-0.5, 0, 0.5]) {
+      const L = w.hull.loa[b.class], [x, , z] = b.position;
+      expect(inside(x + Math.sin(b.headingRad) * L * k, 6, z + Math.cos(b.headingRad) * L * k), b.id).toBe(false);
+    }
+  });
+
   it("plants niwaki canopy over at least half of the raw island ground", () => {
+    expect(NIWAKI_DOME).toBe(1.6);
+    expect(NIWAKI_TRUNK).toBe(1.35);
+    expect(NIWAKI_BELLY).toBeGreaterThan(0);
+    expect(result.glbBytes).toBeLessThanOrEqual(860_000);
     expect(CANOPY_MIN).toBe(0.5);
     expect(result.canopy).toBeGreaterThanOrEqual(CANOPY_MIN);
     expect(result.groundM2).toBeGreaterThan(50_000);

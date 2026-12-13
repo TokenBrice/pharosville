@@ -6,7 +6,7 @@ import { SWASH_GLSL } from "../../world/runup";
 import { SUN_SHADOW_GLSL } from "../../world/sun-shadow";
 import { SEA_HELIO_GLSL } from "../sea-helio";
 import { wavesGLSL } from "../waves";
-import { WB_INK_GLSL, WB_TONE_GLSL } from "../../world/shaders/woodblock";
+import { linearOf, WB_INK_GLSL, WB_TONE_GLSL } from "../../world/shaders/woodblock";
 
 /** Suhama ring distances from the coast (m, within the SDF's ±64 m coast range): three razor-fine woodcut contours. */
 export const SUHAMA_RINGS_M = [4, 13, 26] as const;
@@ -16,8 +16,20 @@ export const SUHAMA_WEIGHTS = [0.9, 0.62, 0.4] as const;
 export const SUHAMA_PIER_HUSH = 0.8;
 /** Thin-land probe (m): land a step this far across from its nearest shore is a finger pier, not an island. */
 export const SUHAMA_THIN_LAND_M = 7;
-/** Woodblock night Shoals: the shelf value at full night (moonlit celadon-ivory, never a backlit pool). */
-export const SHOALS_NIGHT_VALUE = 0.3;
+/**
+ * Woodblock night Shoals: the shelf value at full night (Law 4: ~35 % under Phase 3's 0.3 — a luminous moonlit
+ * silver-celadon, never a backlit pool), still >= 3:1 against the dark distressed hulls moored on it.
+ */
+export const SHOALS_NIGHT_VALUE = 0.2;
+/** The moonlit silver-celadon the night shelf settles into (at its own value). */
+export const SHOALS_MOON_SILVER = "#b9d3c9";
+/**
+ * Storm Shoals: under a full storm deck by day the shelf contracts into moody aizuri-e slate-aqua at this value (the
+ * night is already dim: the storm takes no further value at night, so the moonlit shelf keeps its 3:1).
+ */
+export const SHOALS_STORM_VALUE = 0.62;
+export const SHOALS_STORM_AQUA = "#6f9497";
+const glslVec3 = (hex: string) => `vec3(${linearOf(hex).map((v) => v.toFixed(4)).join(", ")})`;
 /**
  * Woodblock Shoals reef: the outer edge of each mineral tier as a share of the Shoals radius (pale ivory-sand core,
  * luminous turquoise reef, jade shoal lip), each hand-cut along its own scalloped suhama sandbar (`SHOALS_SCALLOP`:
@@ -335,15 +347,23 @@ void main() {
   vec3 shelf = lipC * (1.0 + 0.12 * (1.0 - smoothstep(0.0, 0.08, -dLip)));
   shelf = mix(shelf, mix(uWbShelfA, uWbShelfB, 0.2 * smoothstep(0.55, 0.85, fleck.g + 0.2 * reef) + 0.18 * (1.0 - smoothstep(0.0, 0.3, -dReef - 0.25))), inReef);
   shelf = mix(shelf, uWbShelfB, inCore);
+  // Law 4: by moonlight the tiers settle into silver-celadon at their own value, dimmed; under a storm deck they
+  // contract into aizuri-e slate-aqua (hue only, so the tier steps and the hulls' contrast survive), dimmed by day
+  float shelfY = wbLuma(shelf);
+  vec3 moonSilver = ${glslVec3(SHOALS_MOON_SILVER)}, stormAqua = ${glslVec3(SHOALS_STORM_AQUA)};
+  shelf = mix(shelf, moonSilver * (shelfY / wbLuma(moonSilver)), 0.5 * uNight);
+  shelf = mix(shelf, wbAizuri(stormAqua * (shelfY / wbLuma(stormAqua)), 0.55), 0.7 * storm);
   shelf *= mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight);
+  float shoalsStorm = mix(1.0, ${SHOALS_STORM_VALUE.toFixed(2)}, storm * (1.0 - uNight));
+  shelf *= shoalsStorm;
   float shelfK = inLip * (1.0 - storm * 0.3);
   // seaward of the lip a soft jade bokashi fades into the Prussian sea
   float halo = (1.0 - inLip) * (1.0 - smoothstep(0.0, 0.16, dLip)) * (1.0 - storm * 0.5);
-  col = mix(col, lipC * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) / uWbExposure, halo * 0.42);
+  col = mix(col, lipC * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) * shoalsStorm / uWbExposure, halo * 0.42);
   col = mix(col, shelf / uWbExposure, shelfK * 0.9);
   // razor-fine woodcut keylines where the tiers meet, and foam-crest curls breaking round the lip in two ranks
   float keyline = (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dReef))) * 0.55 + (1.0 - smoothstep(0.35 * rpx, 1.2 * rpx, abs(dCore))) * 0.3;
-  col = mix(col, lipC * 0.55 * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) / uWbExposure, keyline * (1.0 - storm * 0.5));
+  col = mix(col, lipC * 0.55 * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight) * shoalsStorm / uWbExposure, keyline * (1.0 - storm * 0.5));
   float ph = fract(shA * ${(SHOALS_CURLS / (2 * 3.141592653589793)).toFixed(4)} + 0.35 * coarse.r);
   float ph2 = fract(ph + 0.5 + 0.2 * coarse.g);
   float curl = (1.0 - smoothstep(0.35 * rpx, 1.3 * rpx, abs(dLip - 0.012 - 0.05 * ph * ph))) * step(ph, 0.8);

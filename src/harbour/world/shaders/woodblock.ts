@@ -37,6 +37,14 @@ export const WOODBLOCK_BANDS = [0.24, 0.52, 0.86] as const;
  */
 export const WB_RAMP = { coreInk: 0.3, litGain: 0.96, paperMix: 0.3, rim: 0.48 } as const;
 
+/**
+ * Golden-dusk Alexandrian limestone (hb_wb_arch only): sunlit and sun-facing ashlar warms toward this parchment-ochre at
+ * its own value (lifted a touch), never the shadow core, which keeps the mood's cool Prussian indigo.
+ */
+export const WB_DUSK_PARCHMENT = "#e8d8b8";
+export const WB_DUSK_PARCHMENT_MIX = 0.7;
+export const WB_DUSK_PARCHMENT_LIFT = 1.06;
+
 /** Program names (material.name and customProgramCacheKey prefix). */
 export const WOODBLOCK_PROGRAMS: Record<WoodblockKind, string> = {
   arch: "hb_wb_arch",
@@ -239,7 +247,7 @@ vec3 wbAizuri(vec3 c, float sat) {
 /** Woodblock mood + world uniforms shared by every surface program. */
 export const WB_SURFACE_PARS_GLSL = /* glsl */ `
 uniform vec3 uSunDir, uWbInkShadow, uWbCoolShadow, uWbSunTint, uWbPaperHi, uWbRim, uWbHaze;
-uniform float uNight, uWindowGlow, uWbExposure, uWbValue, uWbFog, uTime;
+uniform float uNight, uWindowGlow, uWbExposure, uWbValue, uWbFog, uTime, uWbDusk;
 uniform vec4 uPoolBounds;
 uniform sampler2D uPoolTex;
 uniform float uLampFar;
@@ -262,6 +270,7 @@ float wbKeyShadow(vec3 wp, vec3 n) {
 // Quantised 2-step amber lantern pool (no point lights): the shared pool texture, gated by dusk/night,
 // capped at the decorative-lantern rung of the night ladder.
 const vec3 WB_AMBER = ${v3(linearOf("#f2b468"))};
+const vec3 WB_PARCHMENT = ${v3(linearOf(WB_DUSK_PARCHMENT))};
 vec3 wbLanternPool(vec3 wp) {
   float glow = uWindowGlow * smoothstep(0.2, 0.85, uNight);
   if (glow < 0.015) return vec3(0.0);
@@ -395,6 +404,15 @@ void main() {
   vec3 warmStone = albedo * mix(0.84, 1.06, wbStep(light, ${f(WOODBLOCK_BANDS[0])})) * wbHue(uWbSunTint, 0.82);
   col = mix(col, warmStone, bounceW * ${f(0.58)});
 #endif
+#ifdef WB_ARCH
+  // Alexandrian parchment-ochre at golden dusk: the sunlit and sun-facing ashlar (Pharos, Heptastadion, Acropolis)
+  // warms toward ${WB_DUSK_PARCHMENT} at its own value, a touch lifted; the shadow core keeps its cool indigo
+  // (uWbDusk is the long evening, from a late-afternoon sun down: the sun-height dusk bounce opens too late for it)
+  float parchK = max(duskBounce, uWbDusk * clearSky) * wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * mix(0.75, 1.0, wbStep(light, ${f(WOODBLOCK_BANDS[1])}))
+    * smoothstep(-0.1, 0.45, ndl);
+  vec3 parchment = WB_PARCHMENT * (wbLuma(col) / wbLuma(WB_PARCHMENT)) * ${f(WB_DUSK_PARCHMENT_LIFT)};
+  col = mix(col, parchment, parchK * ${f(WB_DUSK_PARCHMENT_MIX)});
+#endif
   // baked vertex AO (COLOR_0.a): a cool woodblock tint, never a black multiply
   float ao = clamp(vWbColor.a, 0.0, 1.0);
   col *= mix(0.62 * wbHue(uWbCoolShadow, 0.5), vec3(1.0), smoothstep(0.15, 0.85, ao));
@@ -412,6 +430,9 @@ void main() {
   float el = wbLuma(e) * uWbExposure;
   e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));
   col = mix(col, col * 0.35, glow) + e * uWbExposure;
+  // Law 4: the rung bounds the printed pixel, not only the glow term, so the lit housing (white body, its own
+  // lantern pool) under a lamp cannot carry it past the rung (a hanging Heptastadion lamp printed 0.48 on a 0.25 cap)
+  col *= mix(1.0, min(1.0, uWbEmissiveCap * uWbLadderRef / max(wbLuma(col), 1e-4)), glow);
 #endif
   col = wbAizuri(col, uAizuriSat);
   // bokashi: the air graded in flat planes toward the horizon (warm apricot air at golden dusk, never clinical mint)
@@ -452,6 +473,7 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
   const defines = woodblockDefines(p.kind, opts);
   if (p.lite) defines.HB_LITE = "";
   const uniforms: WoodblockUniforms = {
+    uWbDusk: { value: 0 },
     ...p.shared,
     uWbBase: { value: (p.base ?? new THREE.Color(1, 1, 1)).clone() },
     uWbObjectId: { value: p.objectId ?? WOODBLOCK_OBJECT_IDS.none },

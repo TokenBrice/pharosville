@@ -144,10 +144,12 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm
     seaMid: "#218591",
     contourCream: "#f8e7be",
   },
+  // Law 4 deep velvet night (Phase 4): unlit stone sinks ~35 % into Prussian slate (core, shade and the moonlit plane),
+  // so shoji windows (0.35), civic fires (0.45) and the PSI beam (1.0) command the frame
   night: {
-    inkShadow: "#050e29",
-    coolShadow: "#0c213b",
-    sunPlaneTint: "#8fb4c9",
+    inkShadow: "#03091b",
+    coolShadow: "#081526",
+    sunPlaneTint: "#5c7c94",
     paperHighlight: "#f7dfa5",
     skyZenith: "#050e29",
     skyHorizon: "#2175a1",

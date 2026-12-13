@@ -481,8 +481,15 @@ export class WoodblockCompositePass extends Pass {
 
 // ------------------------------------------------------------------------------------------------ finish
 
-/** Suyari-gasumi pigments: luminous warm-cream washi body and its gold-dust lip (sRGB). */
-export const SUYARI_CREAM = { lit: "#f5edd6", edge: "#e8d8b0" } as const;
+/** Suyari-gasumi pigments: warm parchment washi body and its gold-dust scrolled lip (sRGB). */
+export const SUYARI_CREAM = { lit: "#f2e2bc", edge: "#e3cb98" } as const;
+/**
+ * The ribbons are woodblock-cut, not fogged: each tier's edge feathers over SUYARI_FEATHER (+ one pixel of AA), in
+ * three layered tiers (share of the band's height) whose coverage steps add up to an opaque body at the margin.
+ */
+export const SUYARI_FEATHER = 0.0055;
+export const SUYARI_TIERS = [1, 0.7, 0.42] as const;
+export const SUYARI_TIER_STEPS = [0.62, 0.23, 0.15] as const;
 /** Peak suyari-gasumi opacity: translucent mist, never an opaque curtain. */
 export const SUYARI_OPACITY = 0.82;
 /** The top band's open sky notch (uv.x): the sun disc and the twin peaks always show through. */
@@ -494,10 +501,10 @@ uniform float uDpr, uAtlasMix, uNight, uTooth;
 uniform vec3 uBandLit, uBandEdge;
 ${WB_SOFTCLIP_GLSL}
 float wbIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
-// Static suyari-gasumi: translucent warm-cream washi mist fingers hugging the top and bottom margins at Atlas pitch.
+// Static suyari-gasumi: woodblock-cut layered parchment mist ribbons hugging the top and bottom margins at Atlas pitch.
 // Lobes part toward the frame edges and withdraw as the camera descends to the Passage. The top band keeps an open
 // sky notch across uv.x ${SUYARI_NOTCH[0].toFixed(2)}..${SUYARI_NOTCH[1].toFixed(2)}, so the sun disc and the twin peaks are never amputated.
-// Returns the band coverage; lip is the gold-dust edge share (1 at the feathered lip, 0 deep in the body).
+// Returns the band coverage; lip is the gold-dust edge share (1 on a tier's cut lip and its scroll line, 0 in the body).
 float wbSuyari(vec2 uv, float k, float side, out float lip) {
   lip = 0.0;
   if (k <= 0.0) return 0.0;
@@ -525,12 +532,23 @@ float wbSuyari(vec2 uv, float k, float side, out float lip) {
   }
   float y = side > 0.5 ? 1.0 - uv.y : uv.y;
   float aa = fwidth(y) * 1.5;
-  float feather = 0.022 + aa;
-  float outer = 1.0 - smoothstep(h - feather, h + aa * 2.0, y);
-  float inner = 1.0 - smoothstep(h * 0.56 - feather * 0.8, h * 0.56 + aa * 2.0, y);
-  // Two gently layered ivory-and-gold-dust mist strata (never punching dark sea holes through the paper mist)
-  float body = clamp(outer * 0.68 + inner * 0.32, 0.0, 1.0);
-  lip = clamp(smoothstep(h * 0.45, h * 0.94, y) * outer, 0.0, 1.0);
+  // three crisp woodblock-cut ribbons, layered, each with its own gentle swell along the margin (never a fog blur)
+  float feather = ${SUYARI_FEATHER.toFixed(4)} + aa;
+  float t1 = h * ${SUYARI_TIERS[0].toFixed(2)};
+  float t2 = h * (${SUYARI_TIERS[1].toFixed(2)} + 0.06 * sin(uv.x * 9.0 + side * 2.0));
+  float t3 = h * (${SUYARI_TIERS[2].toFixed(2)} + 0.05 * sin(uv.x * 13.0 + 1.3 + side));
+  float outer = 1.0 - smoothstep(t1 - feather, t1 + aa, y);
+  float mid = 1.0 - smoothstep(t2 - feather, t2 + aa, y);
+  float inner = 1.0 - smoothstep(t3 - feather, t3 + aa, y);
+  // stepped coverage that only ever grows toward the margin (never a dark sea hole through the paper mist)
+  float body = clamp(outer * ${SUYARI_TIER_STEPS[0].toFixed(2)} + mid * ${SUYARI_TIER_STEPS[1].toFixed(2)} + inner * ${SUYARI_TIER_STEPS[2].toFixed(2)}, 0.0, 1.0);
+  // gold dust gathers on each tier's cut lip; one fine scroll line is etched under the outer lip
+  float w = 0.01 + aa;
+  float lip1 = outer * smoothstep(t1 - w - aa, t1 - w + aa, y);
+  float lip2 = mid * smoothstep(t2 - w - aa, t2 - w + aa, y);
+  float lip3 = inner * smoothstep(t3 - w - aa, t3 - w + aa, y);
+  float scroll = (1.0 - smoothstep(0.35 * aa, aa, abs(y - (t1 - 0.024)))) * step(0.04, t1) * outer;
+  lip = clamp(max(max(lip1, lip2), lip3) + 0.6 * scroll, 0.0, 1.0);
   return body;
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
@@ -546,7 +564,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   float band = max(bandB, bandT);
   if (band > 0.0) {
     float lip = bandB >= bandT ? lipB : lipT;
-    // luminous washi parchment, gold dust gathering on the feathered lip
+    // warm washi parchment, gold dust gathering on the cut lips and the scroll line
     vec3 cream = mix(uBandLit, uBandEdge, lip) * (0.95 + 0.1 * paper.x) * mix(1.0, 0.42, uNight);
     cream = mix(cream, uBandEdge * 1.06, step(0.34, paper.x) * lip * 0.35);
     c = mix(c, cream, band * ${SUYARI_OPACITY.toFixed(2)});

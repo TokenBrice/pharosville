@@ -3,6 +3,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import type { HullClass } from "../layout/types";
 import { hash01 } from "./variants";
 import { daysSinceDeath } from "../model/obituary";
+import { anniversaryToday } from "../model/anniversary";
 
 /**
  * WRECK COVE v2 (P7 c): the pure half. The dead coins (readings.wrecks, ranked by peak market cap) become the
@@ -544,3 +545,163 @@ export function topVertex(g: THREE.BufferGeometry): THREE.Vector3 {
 }
 /** Wrecks a gull may stand on (big enough, and with a high point that is hull or spar, not rag). */
 export const PERCH_ITEMS = new Set(["wreck_great_hulk", "wreck_capsized", "wreck_stern_section", "wreck_burned", "wreck_merchant_sunk", "wreck_mast_stump"]);
+
+// ------------------------------------------------------------------ tōrō-nagashi: the anniversary lanterns
+
+/**
+ * TŌRŌ-NAGASHI (Phase 4): on the anniversary of a dead coin's death (data: its FULL `deathDate`, model/anniversary.ts,
+ * the same rule as the Wreck Cove panel's "anniversary today" and the cove's bell), square cedar-and-washi paper
+ * lanterns are set adrift on the cove's calm water, TORO_PER_COIN for each coin remembered today (at most TORO_MAX).
+ * No anniversary today: no lanterns, and the draw costs nothing (count 0, hidden). Their glow is a decorative lantern's
+ * on the night luminance ladder (Law 4): never above TORO_GLOW. Dev builds take `?toro=1` to preview TORO_PREVIEW
+ * lanterns on the real GPU without faking a death date.
+ */
+export const TORO_GLOW = 0.25;
+export const TORO_PER_COIN = 3, TORO_MAX = 24, TORO_PREVIEW = 9;
+/** Drawn a little larger than life (≈ 0.9 m square) so a lantern reads at cove zoom. */
+const TORO_SCALE = 1.8;
+/** Drift speed (m/s) along the cove's current; a lantern is set adrift and fades out over one crossing. */
+const TORO_DRIFT = 0.35;
+/** Washi paper (kinari) and cedar: never the alarm scarlet. */
+export const TORO_PIGMENTS = { washi: "#f2e8cf", cedar: "#564133", glow: "#ffe7ab" } as const;
+
+/** True when today (the visitor's calendar) is the anniversary of a full death date from an earlier year. */
+export function isWreckAnniversary(dateStr: string | null | undefined, now: Date): boolean {
+  return anniversaryToday(dateStr, now);
+}
+
+/** How many lanterns drift today: TORO_PER_COIN per coin whose anniversary it is (capped); `preview` forces some. */
+export function toroCount(dead: ReadonlyArray<{ deathDate: string }>, now: Date, preview = false): number {
+  let n = 0;
+  for (const d of dead) if (isWreckAnniversary(d.deathDate, now)) n++;
+  return Math.min(TORO_MAX, Math.max(n * TORO_PER_COIN, preview ? TORO_PREVIEW : 0));
+}
+
+/** Where the lanterns drift: the cove's calm water (centre, half-extents across and along its current), the sea level. */
+export interface ToroSite {
+  x: number; z: number; rx: number; rz: number; y: number;
+  /** open water here (no strand, no hulk): false pushes a lantern clear */
+  clear?: ((x: number, z: number) => boolean) | undefined;
+}
+
+/** The drift site from the cove's zone polygon: its middle half, the current running north (−z) across it. */
+export function toroSiteFrom(poly: ReadonlyArray<readonly [number, number]>, y = 0): ToroSite | null {
+  if (poly.length < 3) return null;
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, z] of poly) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  return { x: (x0 + x1) / 2, z: (z0 + z1) / 2, rx: (x1 - x0) * 0.25, rz: (z1 - z0) * 0.3, y };
+}
+
+/** Lantern i's drift (x, z, fade 0..1, yaw) at clock t (s): lanes across the site, each set adrift in its turn. */
+export function toroAt(site: ToroSite, i: number, n: number, t: number): [number, number, number, number] {
+  const lane = n > 1 ? (i / (n - 1)) * 2 - 1 : 0, len = 2 * site.rz;
+  const j = hash01(`toro${i}`), wob = 0.18 * Math.sin(0.05 * t + 6.28 * j);
+  const s = ((j * len + TORO_DRIFT * t) % len + len) % len, u = s / len;
+  const x = site.x + site.rx * (0.92 * lane + wob * 0.3), z = site.z + site.rz - s;
+  // set on the water at the current's head, gone at its tail
+  const fade = Math.min(1, u / 0.08, (1 - u) / 0.12);
+  return [x, z, Math.max(0, fade), 0.6 * Math.sin(0.03 * t + 9 * j) + j * 6.28];
+}
+
+const TORO_VERTEX = /* glsl */ `
+attribute float aPart;
+varying float vToroPaper;
+`;
+
+/** The lanterns: one instanced draw (hidden, count 0, when no anniversary holds today). */
+export class ToroNagashi {
+  readonly mesh: THREE.InstancedMesh;
+  readonly uniforms = { uToroGlow: { value: 0 }, uToroGold: { value: new THREE.Color(TORO_PIGMENTS.glow) } };
+  private n = 0;
+  private t = 0;
+  private readonly m4 = new THREE.Matrix4();
+  private readonly q = new THREE.Quaternion();
+  private readonly p = new THREE.Vector3();
+  private readonly s = new THREE.Vector3();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+
+  constructor(readonly site: ToroSite, material?: (hooks: { vertexHead: string; vertexPose: string; fragmentHead: string; emissive: string; uniforms: Record<string, THREE.IUniform> }) => THREE.Material) {
+    const geo = toroGeometry();
+    const hooks = {
+      vertexHead: TORO_VERTEX, vertexPose: "vToroPaper = aPart;",
+      fragmentHead: "varying float vToroPaper;\nuniform float uToroGlow;\nuniform vec3 uToroGold;",
+      // the washi walls glow warm at night, capped at the decorative lanterns' rung (Law 4)
+      emissive: `totalEmissiveRadiance += uToroGold * min(uToroGlow, ${TORO_GLOW.toFixed(2)}) * step(0.5, vToroPaper);`,
+      uniforms: this.uniforms,
+    };
+    const mat = material?.(hooks) ?? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 });
+    this.mesh = new THREE.InstancedMesh(geo, mat, TORO_MAX);
+    this.mesh.name = "cove-toro-nagashi";
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = false;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+  }
+
+  /** How many drift (0 hides the draw). */
+  setCount(n: number): void {
+    this.n = Math.max(0, Math.min(TORO_MAX, Math.floor(n)));
+    this.mesh.count = this.n;
+    this.mesh.visible = this.n > 0;
+  }
+  get count(): number { return this.n; }
+
+  /**
+   * @param moving false under reduced motion: the lanterns hold where they float
+   * @param night 0 day … 1 night: the washi glows (≤ TORO_GLOW) from dusk
+   * @param sea the water's height (x, z), when the ocean is known
+   * @param keepOff hulks and posts to keep clear of (x, z, radius)
+   */
+  update(dt: number, moving: boolean, night: number, sea?: (x: number, z: number) => number, keepOff: ReadonlyArray<readonly [number, number, number]> = []): void {
+    this.uniforms.uToroGlow.value = TORO_GLOW * THREE.MathUtils.smoothstep(night, 0.15, 0.7);
+    if (!this.n) return;
+    if (moving) this.t += dt;
+    for (let i = 0; i < this.n; i++) {
+      let [x, z, fade, yaw] = toroAt(this.site, i, this.n, this.t);
+      for (const [kx, kz, kr] of keepOff) {
+        const dx = x - kx, dz = z - kz, d = Math.hypot(dx, dz), r = kr + 1.2;
+        if (d < r && d > 1e-3) { x = kx + dx / d * r; z = kz + dz / d * r; }
+      }
+      if (this.site.clear && !this.site.clear(x, z)) fade = 0;
+      const bob = moving ? 0.03 * Math.sin(this.t * 1.3 + i * 1.7) : 0;
+      this.p.set(x, (sea?.(x, z) ?? this.site.y) + bob, z);
+      this.q.setFromAxisAngle(this.up, yaw);
+      this.s.setScalar(TORO_SCALE * fade + 1e-4);
+      this.mesh.setMatrixAt(i, this.m4.compose(this.p, this.q, this.s));
+    }
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+  }
+}
+
+/** A square floating lantern: a cedar float, four washi walls on cedar corner posts, a cedar top rim (0.5 m). */
+function toroGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], part: number[] = [];
+  const cedar = new THREE.Color(TORO_PIGMENTS.cedar), washi = new THREE.Color(TORO_PIGMENTS.washi);
+  const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, c: THREE.Color, k: number) => {
+    const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).toNonIndexed();
+    g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+    const p = g.attributes.position, n = g.attributes.normal;
+    for (let i = 0; i < p.count; i++) {
+      pos.push(p.getX(i), p.getY(i), p.getZ(i)); nor.push(n.getX(i), n.getY(i), n.getZ(i)); col.push(c.r, c.g, c.b); part.push(k);
+    }
+    g.dispose();
+  };
+  const h = 0.25, w = 0.22;
+  box(-h, 0, -h, h, 0.06, h, cedar, 0);                        // the float
+  box(-w, 0.06, -w, w, 0.44, w, washi, 1);                     // the washi walls (glowing)
+  for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) box(sx * w - 0.025, 0.06, sz * w - 0.025, sx * w + 0.025, 0.47, sz * w + 0.025, cedar, 0);
+  box(-w - 0.03, 0.44, -w - 0.03, w + 0.03, 0.48, w + 0.03, cedar, 0); // the top rim
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute("aPart", new THREE.Float32BufferAttribute(part, 1));
+  return g;
+}

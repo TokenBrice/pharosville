@@ -1,5 +1,5 @@
-/* The Harbour UI: nautical-chart voice (D12) set as the Pilot's Chart system (O8-I2). Chart paper, sepia ink,
-   brass hairlines; one serif family in eight steps, a 4 px space, one motion curve, one control family, and every
+/* The Harbour UI: nautical-chart voice (D12) set as the Pilot's Chart system (O8-I2), printed by the same press as the
+   world (Phase 4, One Press Materiality). Washi chart paper, sumi-indigo ink, slate-brass hairlines; one serif family in eight steps, a 4 px space, one motion curve, one control family, and every
    colour a token, so the night bridge palette below re-inks every surface by tokens alone. Used sparingly (D11).
    The EB Garamond faces are declared once, in public/arrival-shell.css (first paint), and shared from there.
    Type roles: cap 11.5/600 tracked caps (kickers, section and table heads, tabs) · note 13.5 (captions, axis
@@ -36,23 +36,25 @@
   --t-med:220ms;
   --t-slow:320ms;
   --t-palette:1200ms;
-  /* colour: the day chart. Contrast on --paper: ink 13.8, ink-2 8.4, ink-3 5.4, brass-ink 5.4, link 6.6, up 5.4,
-     down 5.7, stale-ink 5.4 (the word); non-text: rule 3.0, focus 5.0, live 3.6, stale 4.0 (the mark; was 2.6). Every
-     text ink also keeps 4.5:1 on --paper-2 (hover), --paper-3 (pressed) and each wash over the paper (tokens.test.ts). */
+  /* colour: the day chart, One Press Materiality (Phase 4): sumi-indigo ink on warm washi, slate-brass hairlines.
+     Contrast on --paper: ink 12.4, ink-2 8.3, ink-3 5.6, brass-ink 5.7, link 6.6, up 5.4, down 5.7, stale-ink 5.4
+     (the word); non-text: rule 3.2, focus 5.0, live 3.6, stale 4.0 (the mark), unavail 3.5; the indigo seal 8.6. Every
+     text ink also keeps 4.5:1 on --paper-2 (hover), --paper-3 (pressed) and each wash over the paper (tokens.test.ts).
+     Scarlet is the alarm alone (--down); the seal and every frame print in indigo and slate. */
   --paper:#f4ecda;
   --paper-2:#ebe0c6;
   --paper-3:#e6dabc;
-  --ink:#23201a;
-  --ink-2:#4a4236;
-  --ink-3:#6a5e4b;
-  --brass-ink:#7a5a22;
-  --rule:#a68242;
-  --neat:rgba(166,130,66,.55);
-  --edge:rgba(110,84,40,.55);
-  --dot-rule:rgba(122,90,34,.45);
-  --wash-1:rgba(166,130,66,.07);
-  --wash-2:rgba(166,130,66,.13);
-  --wash-3:rgba(166,130,66,.17);
+  --ink:#1d2a36;
+  --ink-2:#354656;
+  --ink-3:#4d5f70;
+  --brass-ink:#685a3c;
+  --rule:#8f8264;
+  --neat:rgba(143,130,100,.55);
+  --edge:rgba(84,82,70,.55);
+  --dot-rule:rgba(104,96,72,.45);
+  --wash-1:rgba(150,138,104,.07);
+  --wash-2:rgba(150,138,104,.13);
+  --wash-3:rgba(150,138,104,.17);
   --face:rgba(255,250,236,.55);
   --link:#1f5873;
   --up:#3c694e;
@@ -61,15 +63,16 @@
   --live:#3f8a5e;
   --stale:#9c6a17;
   --stale-ink:#815713;
-  --unavail:#8a7d66;
+  --unavail:#857d6c;
   --halo:rgba(244,236,218,.95);
   --sea-ink:#0f3a52;
+  --seal:#2a4268;
   --medal:#fffaf0;
   --ring:rgba(0,0,0,.2);
   --sheen-hi:rgba(255,252,240,.55);
-  --sheen-lo:rgba(150,118,64,.1);
-  --lift:0 1px 1px rgba(20,16,10,.12),0 10px 30px -6px rgba(8,14,24,.45);
-  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .36 0 0 0 0 .28 0 0 0 0 .16 0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  --sheen-lo:rgba(120,116,96,.1);
+  --lift:0 1px 1px rgba(16,22,30,.12),0 10px 30px -6px rgba(8,14,24,.45);
+  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .28 0 0 0 0 .26 0 0 0 0 .22 0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
   /* chart inks: PSI points lost take --chart-down; c1-c5 + c-other are the validated categorical chain inks
      (bits.tsx CHAIN_INKS / OTHER_INK) */
   --chart-down:#b5382b;
@@ -106,29 +109,30 @@
 }
 .hb-ui.hb-reduced { transition-duration: 0s; }
 
-/* The night bridge (O8-I1, S-52 style): dark chart, dim cream ink, brass rules, so the Pharos keeps the brightest
-   pixels after dusk. palette.ts sets data-palette="night" on the .hb-ui root at the 1 Hz tick from uNight (night
-   above 0.55, day below 0.45). Every ink stays under the night scene's brightest lights (a night frame's brightest
-   0.7 % begins near luminance 0.35-0.4; the ink is 0.335) yet reads on the paper as drawn (grain and sheen lift it
-   to about 0.02): contrast on --paper ink 6.0, ink-2 5.7, ink-3 5.4, brass-ink 5.2, link 5.6, up 5.3, down 5.3,
-   stale-ink 5.2 (4.7 or more as drawn); marks rule 5.0, focus 5.6, live 5.5, stale 5.2, unavail 4.6. The three
-   inks sit close at night (S-52 practice); size, weight and italics carry the hierarchy. The dim inks leave little
-   headroom, so the hover, pressed and selected grounds stay close to the paper (every ink keeps 4.5:1 on them). */
+/* The night bridge (O8-I1, S-52 style): deep Prussian-indigo chart, dim warm parchment ink, slate-brass rules, so the
+   Pharos keeps the brightest pixels after dusk. palette.ts sets data-palette="night" on the .hb-ui root at the 1 Hz tick
+   from uNight (night above 0.55, day below 0.45). Every ink stays under the night scene's brightest lights (a night
+   frame's brightest 0.7 % begins near luminance 0.35-0.4; the ink is 0.335) yet reads on the paper as drawn (grain and
+   sheen lift it to about 0.02): contrast on --paper ink 6.3, ink-2 6.0, ink-3 6.0, brass-ink 5.8, link 5.8, up 5.6,
+   down 5.5, stale-ink 5.5; marks rule 5.2, focus 5.9, live 5.8, stale 5.5, unavail 4.8; the seal 4.6. The three inks
+   sit close at night (S-52 practice); size, weight and italics carry the hierarchy. The dim inks leave little
+   headroom, so the hover, pressed and selected grounds stay close to the paper (every ink keeps 4.5:1 on them; a
+   lighter pressed ground would drop the alarm ink under it). */
 .hb-ui[data-palette="night"] {
-  --paper:#18212b;
-  --paper-2:#1f2a36;
-  --paper-3:#202c38;
+  --paper:#141c2a;
+  --paper-2:#1c273a;
+  --paper-3:#1e293d;
   --ink:#a39c8d;
   --ink-2:#9f988a;
   --ink-3:#9f988a;
-  --brass-ink:#ab8e5a;
-  --rule:#a88a52;
-  --neat:rgba(207,174,110,.26);
-  --edge:rgba(207,174,110,.38);
-  --dot-rule:rgba(207,174,110,.26);
-  --wash-1:rgba(207,174,110,.06);
-  --wash-2:rgba(207,174,110,.07);
-  --wash-3:rgba(207,174,110,.075);
+  --brass-ink:#a8946c;
+  --rule:#9c8c68;
+  --neat:rgba(196,180,140,.26);
+  --edge:rgba(196,180,140,.38);
+  --dot-rule:rgba(196,180,140,.26);
+  --wash-1:rgba(196,180,140,.05);
+  --wash-2:rgba(196,180,140,.06);
+  --wash-3:rgba(196,180,140,.065);
   --face:rgba(255,255,255,.05);
   --link:#719db2;
   --up:#6f9e7d;
@@ -138,11 +142,12 @@
   --stale:#b88a37;
   --stale-ink:#b88a37;
   --unavail:#8f8775;
-  --halo:rgba(12,18,26,.9);
+  --halo:rgba(14,19,30,.9);
   --sea-ink:#7299ad;
+  --seal:#6d86b0;
   --medal:#9d9585;
   --ring:rgba(255,255,255,.22);
-  --sheen-hi:rgba(207,174,110,.05);
+  --sheen-hi:rgba(196,180,140,.05);
   --sheen-lo:rgba(0,0,0,.2);
   --lift:0 0 0 1px rgba(0,0,0,.35),0 14px 34px -10px rgba(0,0,0,.65);
   --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .92 0 0 0 0 .86 0 0 0 0 .72 0 0 0 .035 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
@@ -224,14 +229,21 @@
 :is(.hb-panel-record, .hb-panel-body, .hb-ledger-body, .hb-help-body, .hb-guide-body, .hb-results) { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--neat) transparent; }
 
 /* ------------------------------------------------------------------ corner mark
-   At rest the calm wordmark and its state; hover or keyboard focus uncovers the key strip, which stays open on touch.
-   The strip is laid out at its open width and its column uncovers it, so nothing reflows mid-reveal or at rest; it
-   wraps only where the window is too narrow for one line. */
+   At rest the indigo seal, the calm wordmark and its state; hover or keyboard focus uncovers the key strip, which stays
+   open on touch. The strip is laid out at its open width and its column uncovers it, so nothing reflows mid-reveal or at
+   rest; on wide windows it wraps only where the window is too narrow for one line. Compact windows (960 px and under,
+   below) never wrap it: one row of at most 38 px, with the secondary keys in a drawer under More. */
 .hb-mark {
   position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 14px; max-width: calc(100vw - var(--s6));
   display: flex; align-items: center; border-radius: var(--r-sheet); pointer-events: auto;
 }
 .hb-mark-btn { display: flex; align-items: center; gap: 10px; padding: 5px 13px 6px 12px; }
+/* the square indigo seal (PharosSeal.tsx), the press's chop: never red (the Rule of One Scarlet) */
+.hb-seal { display: block; flex: none; color: var(--seal); }
+.hb-mark-seal { width: 14px; margin-right: -3px; transition: width var(--t-slow) var(--ease) 700ms, margin var(--t-slow) var(--ease) 700ms, opacity var(--t-slow) var(--ease) 900ms; }
+/* while the arrival plaque still stands over the corner its wordmark and this one coincide (they crossfade at the
+   reveal): the seal takes no room until the harbour is live, then is stamped in once the plaque has faded */
+:root:not([data-pv-live]):has(.pv-arrival) .hb-mark-seal { width: 0; margin-right: -10px; opacity: 0; transition: none; }
 /* the wordmark is a logotype, not text: its size is shared with the arrival mark it crossfades from */
 .hb-mark-word { font-size: var(--pv-mark); font-weight: 600; letter-spacing: 0.01em; line-height: 1; }
 .hb-mark-word i { font-weight: 400; font-style: italic; }
@@ -255,10 +267,44 @@
    at rest; the rest of the strip still waits for hover or focus */
 :is(.hb-mark:is(:hover, :has(:focus-visible)), [data-pv-live] .hb-mark[data-live="false"]) .hb-mark-more { grid-template-columns: minmax(0, 1fr); opacity: 1; }
 :is(.hb-mark:is(:hover, :has(:focus-visible)), [data-pv-live] .hb-mark[data-live="false"]) .hb-mark-btn { padding-right: 8px; }
-@media (hover: hover) { .hb-mark[data-live="false"]:not(:hover, :has(:focus-visible)) .hb-mark-more > div > :not(.hb-mark-state) { display: none; } }
+@media (hover: hover) and (min-width: 960.02px) { .hb-mark[data-live="false"]:not(:hover, :has(:focus-visible)) .hb-mark-more > div > :not(.hb-mark-state) { display: none; } }
 .hb-mark-state { font-style: italic; font-size: var(--fs-small); color: var(--ink-2); }
 .hb-mark-state[data-state="stale"] { color: var(--stale-ink); font-style: normal; font-weight: 600; }
 .hb-keys { font-size: var(--fs-note); color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 2px; margin-right: 6px; }
+/* wide windows: the drawer is no box at all, its keys sit in the strip as they always have, and More is not drawn */
+.hb-mark-drawer { display: contents; }
+.hb-mark-toggle { display: none; }
+.hb-mark-toggle svg { display: block; overflow: visible; transition: transform var(--t-fast) var(--ease); }
+.hb-mark-toggle path { fill: none; stroke: currentColor; stroke-width: 1.15; stroke-linecap: round; stroke-linejoin: round; }
+.hb-mark-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+/* compact windows (720 × 600, 600 × 720, a tablet held upright): ONE row, never wrapped, so the corner never slices the
+   sun. Seal, wordmark, the state (cut short with an ellipsis; its title and status keep the whole sentence), Search,
+   More and the sound; Ledger, Names, Home, the altitudes and Help and controls hang in a chart-paper drawer under the
+   row. More opens and closes it (aria-expanded); a pointer that rests on the mark opens it too, as the wide strip's
+   hover does, and it stays while focus is inside it. */
+@media (max-width: 960px) {
+  .hb-mark { height: 38px; flex-wrap: nowrap; white-space: nowrap; max-width: calc(100vw - 28px); }
+  .hb-mark-btn { gap: 8px; padding: 0 8px 0 10px; align-self: stretch; }
+  .hb-mark-seal { margin-right: -1px; }
+  .hb-mark-more { grid-template-columns: minmax(0, 1fr); opacity: 1; overflow: visible; flex: 0 1 auto; }
+  .hb-mark-more > div { width: auto; max-width: none; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 0 var(--s2); padding: 0 2px 0 0; }
+  .hb-mark-state { flex: 0 1 auto; min-width: 0; max-width: 11em; overflow: hidden; text-overflow: ellipsis; }
+  .hb-keys { flex: none; flex-wrap: nowrap; align-items: center; margin-right: 4px; }
+  .hb-mark-toggle { display: inline-flex; align-items: center; gap: 3px; padding-right: 4px; }
+  .hb-mark-drawer {
+    display: none; position: absolute; top: calc(100% + 6px); left: -1px; z-index: 2; min-width: 208px; padding: 5px;
+    flex-direction: column; align-items: stretch; gap: 1px; border-radius: var(--r-sheet);
+    background-color: var(--paper); background-image: var(--grain); border: 1px solid var(--edge); box-shadow: var(--lift);
+  }
+  /* the pointer's bridge across the gap, so a pointer moving from the row into the drawer keeps it open */
+  .hb-mark-drawer::before { content: ""; position: absolute; inset: auto -1px 100%; height: 8px; }
+  .hb-mark[data-drawer="true"] .hb-mark-drawer, .hb-mark:has(.hb-mark-drawer :focus-visible) .hb-mark-drawer { display: flex; }
+  .hb-mark-drawer button { display: block; width: 100%; padding: 4px 10px 4px 6px; text-align: left; }
+  .hb-mark-drawer .hb-altitudes { display: flex; flex-direction: column; gap: 1px; margin: 2px 0; padding: 2px 0; border-block: 0.5px solid var(--neat); }
+}
+@media (max-width: 960px) and (hover: hover) { .hb-mark:hover .hb-mark-drawer { display: flex; } }
+@media (max-width: 960px) and (any-pointer: coarse) { .hb-mark { height: auto; } }
 
 /* ------------------------------------------------------------------ hover tag */
 .hb-tag-anchor { position: fixed; left: 0; top: 0; width: 0; height: 0; will-change: transform; }
@@ -267,7 +313,7 @@
   position: absolute; top: 0; left: 0; transform: translateX(-50%);
   width: max-content; max-width: min(100vw - var(--s6), 30em); max-height: calc(100dvh - var(--s6));
   overflow: auto; flex-wrap: wrap; overflow-wrap: anywhere; pointer-events: auto;
-  padding: 4px 11px 5px; border-radius: var(--r-sheet);
+  padding: 6px 12px 7px; border-radius: var(--r-sheet);
   display: flex; align-items: baseline; gap: 8px;
 }
 .hb-tag-name { font-weight: 600; letter-spacing: 0.005em; }
@@ -276,10 +322,29 @@
 .hb-tag-fact, .hb-list .hb-row span.hb-num, .hb-result .hb-num, .hb-link-status, .hb-postcard [role="status"], .hb-events { font-size: var(--fs-small); color: var(--ink-2); }
 .hb-tag-fact.decorative { font-style: italic; color: var(--ink-3); }
 :is(.hb-tag-leader, .hb-tag-pin) { position: absolute; pointer-events: auto; }
-.hb-tag-leader { left: -0.5px; bottom: 3px; width: 1px; height: 12px; background: var(--rule); }
-.hb-tag-pin { left: -3px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--paper); border: 1px solid var(--brass-ink); }
+/* a sumi leader from the slip down to the object, ending in a pin (the boat labels' leader too) */
+.hb-tag-leader { left: -0.5px; bottom: 3px; width: 1px; height: 12px; background: var(--ink-2); box-shadow: 0 0 0 0.5px var(--halo); }
+.hb-tag-pin { left: -3px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--paper); border: 1px solid var(--ink-2); }
 .hb-tag-anchor[data-below="true"] .hb-tag-leader { bottom: auto; top: 3px; }
-.hb-tag-swatch { width: 9px; height: 9px; border-radius: 50%; flex: none; align-self: center; box-shadow: inset 0 0 0 1px var(--ring); }
+/* the mon-crest swatch: the subject's own pigment (inline --crest: a coin's brand through the scarlet firewall, a
+   wreck's cause ink) framed in a double sumi ring, as the hull carries its crest */
+.hb-tag-swatch {
+  width: 14px; height: 14px; border-radius: 50%; flex: none; align-self: center; background: var(--crest, var(--unavail));
+  box-shadow: inset 0 0 0 1px var(--ink), inset 0 0 0 2.5px var(--paper), inset 0 0 0 3.5px var(--ink);
+}
+
+/* ------------------------------------------------------------------ the printed cartouche
+   A title slip set like a print's cartouche: washi paper, a double hairline (the slip's edge and a neat line inside
+   it) and kento corner ticks, the registration marks of the block. Crisp at any water brightness: the contrast is the
+   paper's own, never a glow. Used by the hover tag, the chart labels and the watch's title; the slip must be positioned. */
+.hb-cartouche::before { content: ""; position: absolute; inset: 2px; border: 0.5px solid var(--neat); pointer-events: none; }
+.hb-cartouche::after, .hb-label::before {
+  content: ""; position: absolute; inset: 2px; pointer-events: none; background-repeat: no-repeat;
+  background-image: linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)),
+    linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule));
+  background-size: 5px 1px, 1px 5px, 5px 1px, 1px 5px, 5px 1px, 1px 5px, 5px 1px, 1px 5px;
+  background-position: 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%;
+}
 
 /* ------------------------------------------------------------------ side panel */
 .hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-guide {
@@ -478,29 +543,29 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 .hb-lm-glyph::before { content: ""; width: 7px; height: 7px; transform: rotate(45deg); background: var(--rule); }
 .hb-search-hint { flex: none; padding: 8px 18px 10px; font-size: var(--fs-note); color: var(--ink-3); font-style: italic; border-top: 0.5px solid var(--neat); }
 
-/* ------------------------------------------------------------------ chart labels */
+/* ------------------------------------------------------------------ chart labels
+   Printed title cartouches (Phase 4): each name on its own washi slip with a double hairline and kento corner ticks, so
+   it reads by the paper's own contrast over roofs, bright water and the night alike (the soft text-shadow glow is
+   retired). The slip takes the active palette, so by night it is the dark chart and the dim ink. */
 .hb-labels { position: fixed; inset: 0; pointer-events: none; }
 .hb-label {
   position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; transition: opacity var(--t-fast) var(--ease);
-  /* a halo of the active paper (soft, not an outline) so names read over roofs, water and night alike */
-  text-shadow: 0 0 1px var(--halo), 0 0 2px var(--halo), 0 0 3px var(--halo), 0 0 6px var(--halo), 0 0 12px color-mix(in srgb, var(--halo) 58%, transparent);
+  padding: 2px 8px; line-height: 1.25; color: var(--ink); background-color: var(--paper); border: 1px solid var(--edge); border-radius: var(--r-sheet);
+  box-shadow: inset 0 0 0 1.5px var(--paper), inset 0 0 0 2px var(--neat);
 }
-/* the dim night ink leaves the contrast to the halo: four 1 px offsets carry it to the strokes' edges, so a name over a
-   light (the Pharos over its own glow) keeps 4.5:1 there */
-.hb-ui[data-palette="night"] .hb-label {
-  text-shadow: 1px 0 2px var(--halo), -1px 0 2px var(--halo), 0 1px 2px var(--halo), 0 -1px 2px var(--halo), 0 0 3px var(--halo), 0 0 6px var(--halo), 0 0 12px color-mix(in srgb, var(--halo) 58%, transparent);
-}
-.hb-label[data-kind="landmark"] { font-size: var(--fs-note); font-weight: 600; letter-spacing: 0.15em; text-transform: uppercase; }
-.hb-label[data-kind="pier"] { font-size: var(--fs-h3); font-style: italic; font-weight: 600; color: var(--sea-ink); letter-spacing: 0.035em; }
-.hb-label[data-kind="boat"] { font-weight: 600; padding: 0 1px; }
-/* brass leader from the name down to the hull's waterline, ending in a pin */
+/* the corner ticks stand just outside the slip, as a block's kento marks do */
+.hb-label::before { inset: -3px; }
+.hb-label[data-kind="landmark"] { font-size: var(--fs-note); font-weight: 600; letter-spacing: 0.15em; text-transform: uppercase; padding-inline: 9px 8px; }
+.hb-label[data-kind="pier"] { font-size: var(--fs-h3); font-style: italic; font-weight: 600; color: var(--sea-ink); letter-spacing: 0.035em; padding: 0 10px 1px; }
+.hb-label[data-kind="boat"] { font-weight: 600; padding: 1px 7px; }
+/* a sumi leader from the slip down to the hull's waterline, ending in a pin (it starts at the slip's outer edge) */
 .hb-label-leader {
   position: absolute; left: 50%; top: 100%; width: 1px; margin-left: -0.5px; margin-top: 1px; height: 0;
-  background: var(--brass-ink); box-shadow: 0 0 0 0.5px var(--halo);
+  background: var(--ink-2); box-shadow: 0 0 0 0.5px var(--halo);
 }
 .hb-label-leader::after {
   content: ""; position: absolute; left: -2.5px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--paper); border: 1px solid var(--brass-ink);
+  background: var(--paper); border: 1px solid var(--ink-2);
 }
 
 /* ------------------------------------------------------------------ ledger */
@@ -621,6 +686,9 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 .hb-slip[data-mode="link"] { padding-right: 14px; }
 .hb-watch .hb-keys { gap: 4px; padding-left: 10px; border-left: 0.5px solid var(--neat); }
 .hb-watch button { min-height: 28px; padding: 0 8px 0 5px; border: 1px solid var(--rule); color: var(--ink); }
+/* the Eight Views (Hakkei): while a stop's own reading holds, its print title stands in a cartouche over the watch */
+.hb-watch-title { flex-basis: 100%; display: flex; justify-content: center; margin: 2px 8px 4px 0; }
+.hb-watch-title > span { position: relative; padding: 5px 15px 6px; font-style: italic; font-size: var(--fs-lead); color: var(--ink); background-color: var(--paper); border: 1px solid var(--edge); border-radius: var(--r-sheet); }
 
 /* ------------------------------------------------------------------ sheets and cards over the world */
 /* Guide and Help share a sheet. Only the reading scrolls so the guide's actions stay within reach. */
