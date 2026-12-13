@@ -23,7 +23,7 @@ import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
 import { nextPalette, registerPaletteTokens, type Palette } from "./palette";
 import { ElementMeasurements } from "./measurements";
-import { footprintBounds, frameSubject, usableSpace, type ScreenRect, type SubjectBounds } from "./camera-moves";
+import { footprintBounds, frameSubject, moveToView, usableSpace, type CameraView, type ScreenRect, type SubjectBounds } from "./camera-moves";
 import { LEDGER_PANES_MIN_PX, newLedgerContext, type LedgerContext, type LedgerTab, type LedgerView } from "./ledger-state";
 import { deadSummaries } from "../model/obituary";
 import { yardCoins } from "./yard";
@@ -253,6 +253,7 @@ export class HarbourUIStore {
   private frame(frame: FrameState): void {
     if (this.printing) return; // Never project labels or steer selections from the print rig.
     this.picking.beginFrame();
+    this.syncKeylines();
     const model = this.readModel();
     if (model !== this.state.model) this.set({ model });
     this.restoreReadingSession();
@@ -682,6 +683,34 @@ export class HarbourUIStore {
     if (settled) { rig.glideTo(p, { ms: 1600, lift: -0.04 }); return; }
     const travel = glideTravel(rig.target.x, rig.target.z, rig.distance, p.target[0], p.target[2], p.distance);
     rig.glideTo(p, { ms: Math.max(1600, glideSeconds(travel) * 1000) });
+  }
+
+  /**
+   * 1 / 2 / 3 and the strip's altitude buttons: a full-pose miegakure glide to the Waterline, Passage or Atlas
+   * (a cut under reduced motion). False when the layout has no such pose (v1/v2 have no waterline).
+   */
+  goToView(view: CameraView): boolean {
+    const layout = getLayout(this.ctx);
+    if (!layout) return false;
+    this.stopAutomation();
+    this.selectionEpoch = null;
+    return moveToView(this.ctx.rig, layout, view, this.state.reducedMotion);
+  }
+
+  /** The help sheet's orbit buttons: the same 5° step as Q / E (engine/input.ts), on altitude-curve harbours only. */
+  orbitStep(dir: 1 | -1): void {
+    if (!this.ctx.rig.hasAltitudeCurve) return;
+    this.stopAutomation();
+    this.ctx.rig.orbit(dir * Math.PI / 36);
+  }
+
+  /** Hand the hovered / selected ships to the woodblock press's hidden-line keylines (a no-op on v1/v2). */
+  private syncKeylines(): void {
+    const targets = this.ctx.services.get("post")?.keylineTargets;
+    if (!targets) return;
+    const { hover, selected } = this.state;
+    targets.selected = selected?.kind === "boat" ? selected.id : null;
+    targets.hovered = hover?.kind === "boat" ? hover.id : null;
   }
 
   /** Cached backing-arc itinerary: skips geometry rebuilds when endpoints have moved <= 0.5 m. */

@@ -115,6 +115,8 @@ export class MotionClock {
 export const getModel = (ctx: EngineContext) => ctx.services.get("model") ?? null;
 export const getSim = (ctx: EngineContext) => ctx.services.get("sim") ?? null;
 export const getLayout = (ctx: EngineContext) => ctx.services.get("layout") ?? null;
+/** v3 archipelago (continuous altitude camera, proscenium); tolerant of partial test stores. */
+export const isArchipelago = (ctx: EngineContext | undefined): boolean => ctx?.services?.get("layout")?.version === 3;
 export const getFeed = (ctx: EngineContext) => ctx.services.get("feed") ?? null;
 export const getWorldPicking = (ctx: EngineContext) => ctx.services.get("picking") ?? null;
 /** Use the installed hull when available. Before fleet installation the named roster is all we have. */

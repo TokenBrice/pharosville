@@ -27,6 +27,7 @@ import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass } from "./woodblock-post";
+import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 
 /** The lazily imported woodblock press (engine/woodblock-post.ts); v2 harbours never load it. */
 export type WoodblockPostModule = typeof import("./woodblock-post");
@@ -39,6 +40,9 @@ export interface WoodblockPostPipeline {
   /** bloom + finish: replaces the legacy GTAO/god-rays/tilt/AgX/LUT/vignette/ink main pass. */
   readonly main: EffectPass;
   readonly paper: THREE.Texture;
+  /** Dashed hidden-line keylines of occluded tracked targets (drawn inside the MRT pass). */
+  readonly keyline: HiddenKeylinePass;
+  readonly signals: KeylineSignals;
 }
 
 export interface PostPreparation {
@@ -274,10 +278,17 @@ export class PostChain {
   private wbCtx: EngineContext | null = null;
   /** Legacy scene-linear passes the woodblock composite supersedes (the stale sea-smoke bank). */
   private wbSuperseded: Pass[] = [];
+  /**
+   * The hovered and selected ship ids, written by the UI store every frame; the woodblock press keylines them
+   * (gold for the selection, ink for hover) whenever a crag or the arch hides them. Unused on v1/v2 harbours.
+   */
+  readonly keylineTargets: KeylineTargets = { selected: null, hovered: null };
+  private readonly keylineSrc: KeylineSources;
 
   constructor(readonly renderer: THREE.WebGLRenderer, readonly composer: EffectComposer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.cam = camera;
     this.worldScene = scene;
+    this.keylineSrc = { camera };
     composer.addPass(new RenderPass(scene, camera));
     composer.addPass(this.scrub);
     this.gtao = new GtaoEffect(camera);
@@ -344,7 +355,9 @@ export class PostChain {
     this.composer.addPass(composite, passes.indexOf(this.main));
     this.composer.addPass(main, passes.indexOf(this.main));
     this.main.enabled = false;
-    this.wb = { mrt, composite, finish, main, paper };
+    const keyline = new mod.HiddenKeylinePass(), signals = new mod.KeylineSignals();
+    mrt.keyline = { pass: keyline, signals: signals.scene };
+    this.wb = { mrt, composite, finish, main, paper, keyline, signals };
     this.wbCtx = ctx;
     if (this.tier) this.applyWoodblockTier(this.tier);
     this.syncScreenPass();
@@ -550,6 +563,11 @@ export class PostChain {
         { root: this.gtao.blurScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetB, scene: this.gtao.blurScene },
       );
     }
+    if (this.wb) {
+      // the hidden-line program and its proxy mask draw only when a tracked target is hidden: never compile mid-flight
+      entries.push({ root: this.wb.keyline.surface, camera: this.cam, target: () => this.composer.inputBuffer });
+      entries.push({ root: this.wb.signals.scene, camera: this.cam, target: () => this.composer.inputBuffer, scene: this.wb.signals.scene });
+    }
     if (this.godRays && !this.wb) {
       for (const entry of this.godRays.preparationEntries()) entries.push(entry);
     }
@@ -651,11 +669,28 @@ export class PostChain {
     wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night);
     wb.finish.setNight(night);
     wb.finish.setDpr(this.renderer.getPixelRatio());
+    this.trackKeylines(rig);
+  }
+
+  /** Pose the hidden-line proxies for this frame (none when nothing tracked is occluded: the pass is then skipped). */
+  private trackKeylines(rig: CameraRig): void {
+    const wb = this.wb!, ctx = this.wbCtx, src = this.keylineSrc;
+    if (!ctx) { wb.signals.track(src, this.keylineTargets); return; }
+    const layout = ctx.services.get("layout"), sim = ctx.services.get("sim");
+    src.occlusion = ctx.services.get("occlusion") ?? null;
+    src.pose = sim?.pose ?? null;
+    src.hull = layout?.hull ?? null;
+    src.deckY = layout?.deckY;
+    src.boats = ctx.services.get("model")?.boats ?? null;
+    src.lantern = ctx.services.get("lighthouse")?.lanternPosition ?? null;
+    src.seaLevel = rig.seaLevel;
+    wb.signals.track(src, this.keylineTargets);
   }
 
   dispose(): void {
     this.disposed = true;
     this.wb?.paper.dispose();
+    if (this.wb) { this.wb.mrt.keyline = null; this.wb.keyline.dispose(); this.wb.signals.dispose(); }
     this.wb = null;
     this.wbCtx = null;
     for (const unreg of this.unregFsrPrep) unreg();

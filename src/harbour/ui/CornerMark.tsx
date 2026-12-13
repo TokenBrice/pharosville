@@ -1,10 +1,14 @@
 import { SoundToggle } from "../audio/SoundToggle";
 import { presentationCopy, usePresentation } from "./presentation";
 import { truthState } from "./bits";
-import { useUISlice } from "./hooks";
+import { useStore, useUISlice } from "./hooks";
 import { useFeedHealth } from "./feed-health";
 import { ACTIONS, useHarbourAction } from "./KeyList";
 import { usePanelSpace } from "./panel-space";
+import { isArchipelago } from "./services";
+
+/** v3: the three named altitudes of the continuous camera (1 / 2 / 3). */
+const ALTITUDES = ["waterline", "passage", "atlas"] as const;
 
 
 /**
@@ -23,6 +27,7 @@ export function CornerMark() {
   const health = useFeedHealth();
   const live = t.word === "live" && !display && !health;
   const mark = usePanelSpace("mark", true); // tags keep clear of the strip (store.tagSpace)
+  const altitudes = isArchipelago(useStore().ctx);
 
 
   return (
@@ -45,6 +50,11 @@ export function CornerMark() {
               aria-expanded={id === "ledger" ? ledgerOpen : undefined} aria-pressed={id === "names" ? chartMode : undefined}>
               <kbd aria-hidden="true">{ACTIONS[id].cap}</kbd>{id === "ledger" ? "Ledger" : ACTIONS[id].label}
             </button>)}
+            {altitudes && <span className="hb-altitudes" role="group" aria-label="View altitude">
+              {ALTITUDES.map((id) => <button key={id} type="button" onClick={() => action(id)} aria-label={`${ACTIONS[id].label} view`}>
+                <kbd aria-hidden="true">{ACTIONS[id].cap}</kbd>{ACTIONS[id].label}
+              </button>)}
+            </span>}
             <button type="button" onClick={() => action("help")}><span aria-hidden="true">⋯ </span>Help and controls</button>
           </span>
         </div>
