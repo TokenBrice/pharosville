@@ -1,0 +1,244 @@
+/**
+ * WoodblockMaterials: owns the four woodblock surface programs (shaders/woodblock.ts) for the v3 archipelago.
+ *
+ * - One shared uniform map (world light, mood palette, shadow binding, lantern pool, globals) referenced by every
+ *   program, so a frame's mood/shadow update is one write regardless of how many cells are loaded.
+ * - `apply(root)` swaps every mesh of a cell GLB onto a woodblock program by classification
+ *   (userData.woodblock > material/node name), keeping the GLB's base colour, map and alpha cut.
+ * - `setLite()` flips HB_LITE (Low tier: colour attachment only) on every program.
+ * - `update()` blends WOODBLOCK_MOODS from the hour, night, storm cover and stale fog; binds the key light's real
+ *   shadow map; and sets the DEWS aizuri-e saturation from the live weather band.
+ */
+import * as THREE from "three";
+import type { EngineContext } from "../engine/types";
+import type { WorldUniforms } from "../engine/uniforms";
+import { NO_SHADOW } from "./sun-shadow";
+import { cloudShadowUniforms } from "../sky/cloud-shadow";
+import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
+import {
+  createWoodblockSurface, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
+} from "./shaders/woodblock";
+
+export type MoodKey = keyof typeof WOODBLOCK_MOODS;
+export type MoodWeights = Record<MoodKey, number>;
+
+const MOOD_KEYS = Object.keys(WOODBLOCK_MOODS) as MoodKey[];
+const PALETTE_KEYS = Object.keys(WOODBLOCK_MOODS.noon) as Array<keyof WoodblockMoodPalette>;
+
+const smooth = (x: number, a: number, b: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+/**
+ * Mood weights from the light state: night closes the day; a low sun splits into dawn (morning) or dusk (evening);
+ * storm cover (DEWS ALERT+) and stale fog take their share last. Weights sum to 1.
+ */
+export function moodWeights(s: { night: number; sunY: number; hour: number; storm?: number; stale?: number }): MoodWeights {
+  const night = Math.min(1, Math.max(0, s.night)), day = 1 - night;
+  const low = (1 - smooth(s.sunY, 0.08, 0.45)) * day;
+  const morning = s.hour < 12 ? 1 : 0;
+  const w: MoodWeights = { dawn: low * morning, dusk: low * (1 - morning), noon: day - low, night, storm: 0, stale: 0 };
+  const storm = Math.min(1, Math.max(0, s.storm ?? 0)) * 0.85, stale = Math.min(1, Math.max(0, s.stale ?? 0)) * 0.8;
+  for (const k of MOOD_KEYS) w[k] *= (1 - storm) * (1 - stale);
+  w.storm += storm * (1 - stale);
+  w.stale += stale;
+  const sum = MOOD_KEYS.reduce((a, k) => a + w[k], 0) || 1;
+  for (const k of MOOD_KEYS) w[k] /= sum;
+  return w;
+}
+
+export type LinearMood = Record<keyof WoodblockMoodPalette, THREE.Color>;
+
+/** Linear-light blend of the mood palettes by weight (into `out` when given). */
+export function blendMood(weights: Partial<MoodWeights>, out?: LinearMood): LinearMood {
+  const res = out ?? (Object.fromEntries(PALETTE_KEYS.map((k) => [k, new THREE.Color()])) as LinearMood);
+  for (const k of PALETTE_KEYS) res[k].setRGB(0, 0, 0);
+  const c = new THREE.Color();
+  let sum = 0;
+  for (const m of MOOD_KEYS) {
+    const wt = weights[m] ?? 0;
+    if (wt <= 0) continue;
+    sum += wt;
+    for (const k of PALETTE_KEYS) res[k].add(c.set(WOODBLOCK_MOODS[m][k]).multiplyScalar(wt));
+  }
+  if (sum > 0) for (const k of PALETTE_KEYS) res[k].multiplyScalar(1 / sum);
+  return res;
+}
+
+/** DEWS aizuri-e saturation for the live band (CALM when unknown). */
+export function aizuriSatFor(band: string | null | undefined): number {
+  return band && Object.hasOwn(DEWS_AIZURI_SAT, band) ? DEWS_AIZURI_SAT[band as keyof typeof DEWS_AIZURI_SAT] : DEWS_AIZURI_SAT.CALM;
+}
+
+const FOLIAGE = /foliage|tree|pine|cypress|olive|palm|leaf|leaves|canopy|crown|papyrus|lotus|reed|grass|hedge|blossom|almond|pomegranate|vine|shrub|bush|niwaki/i;
+const TERRAIN = /terrain|ground|cliff|crag|rock|sand|beach|shore|bluff|hill|land|soil|scree|terrace_ground/i;
+const EMISSIVE = /lamp|lantern|window|glow|emissive|fire|brazier|beacon_glass/i;
+
+/** Classification order: explicit userData.woodblock, then emissive, foliage, terrain names; everything else is arch. */
+export function classifyWoodblockMesh(mesh: THREE.Object3D): WoodblockKind {
+  const explicit = (mesh.userData?.woodblock ?? mesh.userData?.wb) as string | undefined;
+  if (explicit === "arch" || explicit === "terrain" || explicit === "foliage" || explicit === "emissive") return explicit;
+  const mat = (mesh as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+  const matName = Array.isArray(mat) ? mat.map((m) => m.name).join(" ") : mat?.name ?? "";
+  const label = `${mesh.name} ${matName}`;
+  const emissive = !Array.isArray(mat) && mat && (mat as THREE.MeshStandardMaterial).emissiveIntensity > 0
+    && ((mat as THREE.MeshStandardMaterial).emissive?.getHex?.() ?? 0) !== 0;
+  if (EMISSIVE.test(label) || emissive) return "emissive";
+  if (FOLIAGE.test(label)) return "foliage";
+  if (TERRAIN.test(label)) return "terrain";
+  return "arch";
+}
+
+export function emissiveRoleOf(label: string): EmissiveRole {
+  if (/window/i.test(label)) return "window";
+  if (/civic|data|fire|brazier|mint|burn/i.test(label)) return "civic";
+  return "lantern";
+}
+
+export interface WoodblockSurfaceOptions {
+  base?: THREE.Color | undefined;
+  map?: THREE.Texture | null | undefined;
+  alphaCut?: number | undefined;
+  objectId?: number | undefined;
+  role?: EmissiveRole | undefined;
+  emissive?: THREE.Color | undefined;
+  side?: THREE.Side | undefined;
+  objectAttr?: boolean | undefined;
+  key?: string | undefined;
+}
+
+interface PoolLike { uPoolTex: THREE.IUniform<THREE.Texture>; uPoolBounds: THREE.IUniform<THREE.Vector4>; uLampFar: THREE.IUniform<number> }
+
+export class WoodblockMaterials {
+  readonly shared: WoodblockUniforms;
+  private readonly mood = blendMood({ noon: 1 });
+  private readonly materials = new Map<string, THREE.ShaderMaterial>();
+  private lite = false;
+
+  constructor(world: WorldUniforms, pool?: PoolLike) {
+    const black = pool?.uPoolTex ?? { value: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }) };
+    this.shared = {
+      uSunDir: world.uSunDir,
+      uNight: world.uNight,
+      uWindowGlow: world.uWindowGlow,
+      uTime: world.uTime,
+      uWbHaze: world.uHaze,
+      uWbInkShadow: { value: this.mood.inkShadow },
+      uWbCoolShadow: { value: this.mood.coolShadow },
+      uWbSunTint: { value: this.mood.sunPlaneTint },
+      uWbPaperHi: { value: this.mood.paperHighlight },
+      uWbRim: { value: new THREE.Color("#ffe7ab") },
+      uWbValue: { value: 1 },
+      uWbFog: { value: 0.0004 },
+      uPoolTex: black,
+      uPoolBounds: pool?.uPoolBounds ?? { value: new THREE.Vector4(0, 0, 0, 0) },
+      uLampFar: pool?.uLampFar ?? { value: 1 },
+      uWbShadow: { value: NO_SHADOW },
+      uWbShadowMat: { value: new THREE.Matrix4() },
+      uWbShadowP: { value: new THREE.Vector4(0, 0.0005, 0, 1) },
+      ...cloudShadowUniforms,
+      ...woodblockGlobals,
+    };
+  }
+
+  get isLite(): boolean { return this.lite; }
+
+  /** A woodblock program for one source material on one object (cached; per-material uniforms only differ). */
+  surface(kind: WoodblockKind, opts: WoodblockSurfaceOptions = {}): THREE.ShaderMaterial {
+    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}`;
+    let m = this.materials.get(key);
+    if (!m) {
+      m = createWoodblockSurface({
+        kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
+        emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
+        lite: this.lite, side: opts.side, objectAttr: opts.objectAttr,
+      });
+      this.materials.set(key, m);
+    }
+    return m;
+  }
+
+  /** Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. */
+  apply(root: THREE.Object3D): number {
+    let n = 0;
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const kind = classifyWoodblockMesh(mesh);
+      const src = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
+      const label = `${mesh.name} ${src?.name ?? ""}`;
+      const objectId = woodblockObjectId(objectNameOf(mesh));
+      const alphaCut = src?.alphaTest ? src.alphaTest : kind === "foliage" && src?.map && src.transparent ? 0.5 : undefined;
+      const material = this.surface(kind, {
+        base: src?.color, map: src?.map ?? null, alphaCut, objectId,
+        role: kind === "emissive" ? emissiveRoleOf(label) : undefined,
+        emissive: kind === "emissive" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
+        side: kind === "foliage" ? THREE.DoubleSide : src?.side,
+        objectAttr: !!mesh.geometry?.getAttribute?.("_objectid"),
+      });
+      // (the GLB's own materials stay with the AssetStore that owns the imported buffers)
+      mesh.material = material;
+      mesh.castShadow = kind !== "emissive";
+      mesh.receiveShadow = false;   // the woodblock programs sample the key shadow themselves
+      n++;
+    });
+    return n;
+  }
+
+  /** Low tier: colour attachment only (HB_LITE), single-pass shading. True when the variant changed. */
+  setLite(lite: boolean): boolean {
+    if (this.lite === lite) return false;
+    this.lite = lite;
+    for (const m of this.materials.values()) {
+      const d = { ...m.defines };
+      if (lite) d.HB_LITE = ""; else delete d.HB_LITE;
+      m.defines = d;
+      m.needsUpdate = true;
+    }
+    return true;
+  }
+
+  /** Temporarily select a tier's variant for program preparation; returns the restore. */
+  preparationScope(lite: boolean): () => void {
+    const prev = this.lite;
+    this.setLite(lite);
+    return () => { this.setLite(prev); };
+  }
+
+  /** Per-frame: mood blend, key shadow binding, DEWS aizuri-e, stale/storm value. */
+  update(ctx: EngineContext): void {
+    const W = ctx.uniforms;
+    const sky = ctx.services.get("sky");
+    const cover = sky?.shared.uWeatherSea.value.x ?? 0;
+    const storm = smooth(cover, 0.38, 0.75);
+    const stale = ctx.services.get("readings")?.fog ?? 0;
+    const night = W.uNight.value;
+    blendMood(moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale }), this.mood);
+    this.shared.uWbValue.value = (1 - 0.58 * night) * (1 - 0.32 * storm);
+    this.shared.uWbFog.value = Math.max(0.00012, W.uFogDensity.value * 0.55);
+    woodblockGlobals.uAizuriSat.value = aizuriSatFor(ctx.services.get("weather")?.band ?? null);
+    const sun = ctx.services.get("sun");
+    const map = sun?.key.shadow.map?.depthTexture ?? null;
+    const p = this.shared.uWbShadowP.value as THREE.Vector4;
+    if (sun && map) {
+      this.shared.uWbShadow.value = map;
+      (this.shared.uWbShadowMat.value as THREE.Matrix4).copy(sun.key.shadow.matrix);
+      p.set(1, (sun.key.shadow.radius * 0.8) / Math.max(1, sun.key.shadow.mapSize.x), 0, sun.key.shadow.intensity);
+    } else {
+      this.shared.uWbShadow.value = NO_SHADOW;
+      p.x = 0;
+    }
+  }
+
+  get programs(): readonly THREE.ShaderMaterial[] { return [...this.materials.values()]; }
+
+  dispose(): void {
+    for (const m of this.materials.values()) m.dispose();
+    this.materials.clear();
+  }
+}
+
+/** The nearest named ancestor below the cell root: one ink object per authored building/crag/grove. */
+function objectNameOf(mesh: THREE.Object3D): string {
+  let o: THREE.Object3D | null = mesh;
+  while (o && o.parent && o.parent.parent && !o.userData?.objectRoot) o = o.parent;
+  return o?.name || mesh.name || mesh.uuid;
+}

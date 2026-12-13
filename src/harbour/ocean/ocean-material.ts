@@ -1,4 +1,4 @@
-export { OCEAN_SURFACE as OCEAN_FRAG } from "./shaders/surface";
+export { OCEAN_SURFACE as OCEAN_FRAG, OCEAN_SURFACE_WOODBLOCK as OCEAN_FRAG_WOODBLOCK } from "./shaders/surface";
 export { OCEAN_VERT } from "./shaders/surface-vertex";
 
 export const SEA_PALETTE = {

@@ -27,6 +27,9 @@ import type { WakeCollarService, WakeRibbonService } from "../engine/services";
 import type { QualityTier } from "../engine/quality";
 import { abortable } from "../engine/transport";
 import { MAX_NIGHT_GLINTS } from "../lights/dyn-pool";
+import { woodblockGlobals } from "../world/shaders/woodblock";
+import { WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
 
 export type SeaState = 0 | 1 | 2 | 3;
 
@@ -138,6 +141,12 @@ export class OceanSystem implements WorldSystem {
   private upperTierLoad: Promise<void> | null = null;
   private disposed = false;
   private ctxRef: EngineContext | null = null;
+  /** v3 archipelago: the woodblock sea (OCEAN_FRAG_WOODBLOCK) and its smeared sail reflections. */
+  private woodblock = false;
+  private sailReflections: SailReflectionSystem | null = null;
+  private readSails: ((scene: THREE.Scene, out: SailReflectionInput[]) => SailReflectionInput[]) | null = null;
+  private readonly sails: SailReflectionInput[] = [];
+  private fairwaysTex: THREE.Texture | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
     const layout = ctx.services.get("layout");
@@ -154,12 +163,14 @@ export class OceanSystem implements WorldSystem {
     const initTier: QualityTier = quality?.tier ?? "medium";
     const needUpper = initTier !== "low";
 
+    this.woodblock = layout.version === 3;
     const [
-      { OCEAN_FRAG, OCEAN_VERT },
+      { OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK, OCEAN_VERT },
       { WakeCollars },
       projMod,
       ribMod,
       sprayMod,
+      sailMod,
     ] = await abortable(
       Promise.all([
         import("./ocean-material"),
@@ -167,6 +178,7 @@ export class OceanSystem implements WorldSystem {
         needUpper ? import("./projected-grid") : Promise.resolve(null),
         needUpper ? import("./wake-ribbons") : Promise.resolve(null),
         needUpper && this.sprayEnabled ? import("./spray-system") : Promise.resolve(null),
+        this.woodblock ? import("./sail-reflections") : Promise.resolve(null),
       ]),
       ctx.signal,
     );
@@ -252,7 +264,7 @@ export class OceanSystem implements WorldSystem {
 
     this.material = new THREE.ShaderMaterial({
       vertexShader: OCEAN_VERT,
-      fragmentShader: OCEAN_FRAG,
+      fragmentShader: this.woodblock ? OCEAN_FRAG_WOODBLOCK : OCEAN_FRAG,
       uniforms: {
         ...shared,
         uNight: W.uNight, uHaze: W.uHaze, uCameraPos: W.uCameraPos, uSunDir: W.uSunDir, uSunColor: W.uSunColor,
@@ -295,7 +307,16 @@ export class OceanSystem implements WorldSystem {
     });
     this.material.uniforms.uWake.value = this.wake.texture;
     this.material.uniforms.uWakeLive.value = this.wake.live;
-    this.material.customProgramCacheKey = () => `hb_ocean_${Number(this.lite)}`;
+    if (this.woodblock) {
+      Object.assign(this.material.uniforms, this.woodblockUniforms(layout));
+      if (layout.sea?.fairways) this.loadFairways(ctx, layout.sea.fairways);
+      if (sailMod) {
+        this.sailReflections = new sailMod.SailReflectionSystem();
+        this.readSails = sailMod.readSceneFleetSails;
+        ctx.scene.add(this.sailReflections.mesh);
+      }
+    }
+    this.material.customProgramCacheKey = this.woodblock ? () => `hb_ocean_wb_${Number(this.lite)}` : () => `hb_ocean_${Number(this.lite)}`;
     this.material.onBeforeCompile = (shader) => {
       if (this.lite) shader.defines = { ...shader.defines, HB_LITE: "" };
     };
@@ -329,6 +350,7 @@ export class OceanSystem implements WorldSystem {
       this.tier = tier;
       if (this.lite !== low) this.material.needsUpdate = true;
       this.lite = low;
+      this.sailReflections?.setLite(low);
       this.collars.setActive(high);
 
       if (this.projectedGrid) {
@@ -361,8 +383,9 @@ export class OceanSystem implements WorldSystem {
 
     // The fleet queues live ribbons after update. Draw them only for the main colour pass.
     this.mesh.onBeforeRender = (renderer, _scene, camera) => {
+      const target = renderer.getRenderTarget();
       if (this.inPreparation || !this.wakeRibbons?.active || !ctx.rig?.target || camera !== ctx.camera ||
-          renderer.getRenderTarget() !== ctx.composer?.inputBuffer) return;
+          (target !== ctx.composer?.inputBuffer && (!this.woodblock || target !== ctx.services.get("post")?.woodblock?.mrt.target))) return;
       this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt);
       this.material.uniforms.uWakeLive.value = this.wakeRibbons.texture;
     };
@@ -501,6 +524,49 @@ export class OceanSystem implements WorldSystem {
     ctx.services.set("wakeCollars", this.collars satisfies WakeCollarService);
     ctx.services.set("wakeRibbons", ribbonSvc);
     ctx.services.set("spray", spraySvc);
+  }
+
+  /** v3 woodblock sea uniforms: altitude, exposure, aizuri-e, fairways, PSI arc, contour/ink pigments, Shoals shelf. */
+  private woodblockUniforms(layout: HarbourLayout): Record<string, THREE.IUniform> {
+    const shoals = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
+    let cx = -235, cz = -180, r = 44;
+    if (shoals && shoals.length >= 3) {
+      cx = shoals.reduce((a, p) => a + p[0], 0) / shoals.length;
+      cz = shoals.reduce((a, p) => a + p[1], 0) / shoals.length;
+      r = Math.max(...shoals.map((p) => Math.hypot(p[0] - cx, p[1] - cz)));
+    }
+    return {
+      uAtlasMix: woodblockGlobals.uAtlasMix,
+      uWbExposure: woodblockGlobals.uWbExposure,
+      uAizuriSat: woodblockGlobals.uAizuriSat,
+      uFairwaysOn: { value: 0 },
+      uFairways: { value: (this.fairwaysTex = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true })) },
+      uPsiOn: { value: 1 },
+      uPsiSector: { value: new THREE.Vector2(0, Math.PI * 2) },
+      uWbShoals: { value: new THREE.Vector4(cx, cz, r, shoals ? 0 : 1) },
+      uWbContourCream: { value: new THREE.Color(WOODBLOCK_MOODS.noon.contourCream) },
+      uWbContourJade: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },
+      uWbInk: { value: new THREE.Color(WOODBLOCK_TOKENS.inkKeyline) },
+      uWbShelfA: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefTurquoise) },
+      uWbShelfB: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefIvory) },
+    };
+  }
+
+  /** Static undirected fairway map (RG: distance to the axis, strength): optional, the sea is whole without it. */
+  private loadFairways(ctx: EngineContext, url: string): void {
+    void ctx.assets.texture(url, false).then((tex) => {
+      if (this.disposed) return;
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.flipY = false;
+      tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      this.fairwaysTex?.dispose();
+      this.fairwaysTex = null;
+      this.material.uniforms.uFairways.value = tex;
+      this.material.uniforms.uFairwaysOn.value = 1;
+    }, (error: unknown) => {
+      if (!ctx.signal?.aborted) console.warn("[harbour/ocean] fairways map unavailable; the sea carries on without raked lanes", error);
+    });
   }
 
   setSeaState(s: SeaState): void {
@@ -778,7 +844,18 @@ export class OceanSystem implements WorldSystem {
     u.uWake.value = this.wake.texture;
     u.uWakeRgba.value = this.wake.wakeMode === "rgba16f" ? 1 : 0;
     if (!this.wakeRibbons?.active) u.uWakeLive.value = this.wake.live;
+    if (this.woodblock) this.updateWoodblock(ctx);
   }
+
+  private updateWoodblock(ctx: EngineContext): void {
+    const u = this.material.uniforms, night = ctx.uniforms.uNight.value;
+    (u.uWbContourCream.value as THREE.Color).set(WOODBLOCK_MOODS.noon.contourCream).lerp(this.nightCream.set(WOODBLOCK_MOODS.night.contourCream), night);
+    if (this.sailReflections && this.readSails && ctx.camera) {
+      this.sailReflections.update(this.readSails(ctx.scene, this.sails), ctx.camera.position, night);
+    }
+  }
+
+  private readonly nightCream = new THREE.Color();
 
   dispose(ctx: EngineContext): void {
     this.disposed = true;
@@ -788,6 +865,13 @@ export class OceanSystem implements WorldSystem {
     this.unregPrep.length = 0;
     this.wakeRibbons?.dispose();
     this.wakeRibbons = null;
+    if (this.sailReflections) {
+      ctx.scene.remove(this.sailReflections.mesh);
+      this.sailReflections.dispose();
+      this.sailReflections = null;
+    }
+    this.fairwaysTex?.dispose();
+    this.fairwaysTex = null;
     if (this.spray) {
       ctx.scene.remove(this.spray.mesh);
       this.spray.dispose();
