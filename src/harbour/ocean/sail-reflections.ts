@@ -144,6 +144,7 @@ export class SailReflectionSystem {
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
     });
     this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_${"HB_LITE" in (this.material.defines ?? {}) ? 1 : 0}`;
+    this.material.userData.wbMrt = true;
     this.mesh = new THREE.InstancedMesh(geo, this.material, max);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);

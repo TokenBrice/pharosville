@@ -238,17 +238,18 @@ float wbKeyShadow(vec3 wp, vec3 n) {
     + texture(uWbShadow, vec3(c.xy + e, z)) + texture(uWbShadow, vec3(c.xy - e, z)));
   return mix(1.0, s, fade * uWbShadowP.w);
 }
-// Quantised 2-step amber lantern pool (no point lights): the shared pool texture, gated by the town's lamplighting,
+// Quantised 2-step amber lantern pool (no point lights): the shared pool texture, gated by dusk/night,
 // capped at the decorative-lantern rung of the night ladder.
 const vec3 WB_AMBER = ${v3(linearOf("#f2b468"))};
 vec3 wbLanternPool(vec3 wp) {
-  if (uWindowGlow < 0.015) return vec3(0.0);
+  float glow = uWindowGlow * smoothstep(0.2, 0.85, uNight);
+  if (glow < 0.015) return vec3(0.0);
   vec2 q = (wp.xz - uPoolBounds.xy) * uPoolBounds.zw;
   if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) return vec3(0.0);
   vec4 pool = texture(uPoolTex, q);
-  float p = wbLuma(pool.rgb) * uWindowGlow * uLampFar;
-  float steps = 0.5 * wbStep(p, 0.05) + 0.5 * wbStep(p, 0.2);
-  return WB_AMBER * steps * (${f(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} / max(wbLuma(WB_AMBER), 1e-3));
+  float p = wbLuma(pool.rgb) * glow * uLampFar;
+  float steps = 0.25 * smoothstep(0.08, 0.22, p) + 0.45 * wbStep(p, 0.36);
+  return WB_AMBER * steps * 0.55 * (${f(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} / max(wbLuma(WB_AMBER), 1e-3));
 }
 `;
 
@@ -450,5 +451,6 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     toneMapped: false,
   });
   m.customProgramCacheKey = () => `${WOODBLOCK_PROGRAMS[p.kind]}_v1_${Object.keys(m.defines ?? {}).sort().join(".")}`;
+  m.userData.wbMrt = true;
   return m;
 }

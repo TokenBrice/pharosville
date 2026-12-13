@@ -172,9 +172,10 @@ export class WoodblockMaterials {
           if (col) mesh.geometry.deleteAttribute("color");
         } else if (col && col.itemSize === 4) {
           // Legacy hb_opaque/hb_kit stores patternId/16 in COLOR_0.a, not baked AO.
-          const one = col.normalized && col.array instanceof Uint8Array ? 255
-            : col.normalized && col.array instanceof Uint16Array ? 65535 : 1;
-          for (let i = 0; i < col.count; i++) col.setW(i, one);
+          const arr = col.array as Float32Array | Uint8Array | Uint16Array;
+          const one = col.normalized && arr instanceof Uint8Array ? 255
+            : col.normalized && arr instanceof Uint16Array ? 65535 : 1;
+          for (let i = 0; i < col.count; i++) arr[i * 4 + 3] = one;
           col.needsUpdate = true;
         }
       }

@@ -169,6 +169,8 @@ export class WoodblockMRTPass extends Pass {
   private liteMode = false;
   private readonly blit: THREE.ShaderMaterial;
   private readonly clearTmp = new THREE.Color();
+  private readonly mrtObjs: THREE.Object3D[] = [];
+  private readonly overlayObjs: THREE.Object3D[] = [];
   private worldScene: THREE.Scene;
   private worldCamera: THREE.Camera;
 
@@ -226,21 +228,60 @@ export class WoodblockMRTPass extends Pass {
     }
     const target = this.targetRT;
     renderer.getClearColor(this.clearTmp);
-    const clearAlpha = renderer.getClearAlpha(), autoClear = renderer.autoClear;
+    const clearAlpha = renderer.getClearAlpha(), autoClear = renderer.autoClear, shadows = renderer.shadowMap.enabled;
     // RT1 clears to 0: "no ink, invalid" for any pixel no woodblock writer covers
     renderer.setClearColor(0x000000, 0);
+    const mrt = this.mrtObjs, overlays = this.overlayObjs;
+    mrt.length = 0; overlays.length = 0;
+    const split = !this.liteMode;
+    if (split) {
+      const walk = (o: THREE.Object3D) => {
+        if (!o.visible) return;
+        const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (mat && ((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite)) {
+          const isMrt = Array.isArray(mat) ? mat.every((m) => m.userData?.wbMrt === true) : mat.userData?.wbMrt === true;
+          if (isMrt) mrt.push(o); else overlays.push(o);
+        }
+        const ch = o.children;
+        for (let i = 0; i < ch.length; i++) walk(ch[i]);
+      };
+      walk(this.worldScene);
+    }
     try {
-      if (this.prepass) this.prepass.render(renderer, target);
-      else { renderer.setRenderTarget(target); renderer.clear(true, true, false); }
+      // Pass A: render woodblock MRT writers into RT0 + RT1 + depth (lite mode renders whole scene into RT0 + depth).
+      // Skip legacy single-output static depth prepass on 2-attachment MRT FBO to avoid WebGL2 draw-buffer mismatches.
+      if (split) {
+        for (let i = 0; i < overlays.length; i++) overlays[i].visible = false;
+        renderer.setRenderTarget(target);
+        renderer.clear(true, true, false);
+      } else if (this.prepass) {
+        this.prepass.render(renderer, target);
+      } else {
+        renderer.setRenderTarget(target);
+        renderer.clear(true, true, false);
+      }
       renderer.autoClear = false;
       renderer.setRenderTarget(target);
       renderer.render(this.worldScene, this.worldCamera);
+      // Blit RT0 + exact scene depth into the single-attachment composer inputBuffer.
+      renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
+      renderer.render(this.scene, this.camera);
+      // Pass B: render single-output overlays / FX (fire, beam, lantern glows, wakes, boards, workers) against blitted depth.
+      if (split && overlays.length > 0) {
+        for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
+        for (let i = 0; i < mrt.length; i++) mrt[i].visible = false;
+        renderer.shadowMap.enabled = false;
+        renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
+        renderer.render(this.worldScene, this.worldCamera);
+      }
     } finally {
+      for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
+      for (let i = 0; i < mrt.length; i++) mrt[i].visible = true;
+      mrt.length = 0; overlays.length = 0;
       renderer.autoClear = autoClear;
+      renderer.shadowMap.enabled = shadows;
       renderer.setClearColor(this.clearTmp, clearAlpha);
     }
-    renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
-    renderer.render(this.scene, this.camera);
   }
 
   override dispose(): void {
@@ -310,18 +351,20 @@ void main() {
     vec4 f1 = wbFlags(r1.a), f2 = wbFlags(r2.a);
     float near1 = 1.0 - smoothstep(0.01, 0.03, abs(rel.y)), near2 = 1.0 - smoothstep(0.01, 0.03, abs(rel.w));
     if (f1.x > 0.5) {
-      crease = max(crease, near1 * smoothstep(0.3, 0.6, 1.0 - dot(nc, wbOctDecode(r1.rg))));
+      crease = max(crease, near1 * smoothstep(0.42, 0.76, 1.0 - dot(nc, wbOctDecode(r1.rg))));
       idEdge = max(idEdge, near1 * step(0.5, abs(floor(r1.b * 255.0 + 0.5) - oid)));
     }
     if (f2.x > 0.5) {
-      crease = max(crease, near2 * smoothstep(0.3, 0.6, 1.0 - dot(nc, wbOctDecode(r2.rg))));
+      crease = max(crease, near2 * smoothstep(0.42, 0.76, 1.0 - dot(nc, wbOctDecode(r2.rg))));
       idEdge = max(idEdge, near2 * step(0.5, abs(floor(r2.b * 255.0 + 0.5) - oid)));
     }
   }
 #endif
   // thin/foliage pixels never box: their silhouette is the shape itself, not an outline around it
   float boxing = mix(1.0, 1.0 - thinCut, max(thin, step(0.5, thinCut)));
-  float edge = max(sil * boxing, max(crease * 0.7, idEdge * 0.85)) * inkW * uInkStrength;
+  // aerial ink taper: interior normal creases read crisply up close without drowning distant dense architecture
+  float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
+  float edge = max(sil * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
   vec3 ink = uInkCol / max(uWbExposure, 1e-3);
   col = mix(col, ink, clamp(edge, 0.0, 1.0));
   // 1-px sun-facing catchlight just inside gold-rim silhouettes (2-px far taps that the 1-px ring missed)

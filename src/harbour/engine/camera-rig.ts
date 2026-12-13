@@ -367,9 +367,14 @@ export class CameraRig {
     this.camera.position.set(this.target.x + b.dx, this.target.y, this.target.z + b.dz).add(this.offset);
     if (this.bvh) {
       const eye = this.camera.position, x = this.target.x + b.dx, y = this.target.y, z = this.target.z + b.dz;
-      const fraction = sweepSphereOcclusionBVH(this.bvh, x, y, z, eye.x, eye.y, eye.z, 3);
+      // Start the boom sweep clear of the target landmark itself so framing a cliff or crag never collapses the camera to 0.1 m.
+      const startD = Math.min(dist * 0.12, 30);
+      const sFrac = dist > 1e-4 ? startD / dist : 0;
+      const sx = x + (eye.x - x) * sFrac, sy = y + (eye.y - y) * sFrac, sz = z + (eye.z - z) * sFrac;
+      const subFrac = sweepSphereOcclusionBVH(this.bvh, sx, sy, sz, eye.x, eye.y, eye.z, 3);
+      const fraction = subFrac < 1 ? sFrac + (1 - sFrac) * subFrac : 1;
       // Hard safety limit inbound. Ease the boom back out after clearing a cliff.
-      const limit = fraction < 1 ? Math.max(0.1, dist * fraction) : dist;
+      const limit = fraction < 1 ? Math.max(Math.min(dist, 20), dist * fraction) : dist;
       if (fraction < 1 || this.clearance !== Infinity) {
         this.clearance = limit <= this.clearance ? limit : THREE.MathUtils.lerp(this.clearance, limit, -Math.expm1(-delta * 7));
         if (fraction === 1 && dist - this.clearance < 1e-4) this.clearance = Infinity;

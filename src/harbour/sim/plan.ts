@@ -7,14 +7,14 @@
 import { bySupply } from "../model/supply";
 import { u01 } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel, type HullClass } from "../model/types";
-import { addRaftSlot, CLASS_ORDER, slotConflictsFor, slotsOverlap, type HullFootprint, type SimLayout } from "./layout-graph";
+import { addRaftSlot, blockedHops, CLASS_ORDER, profileFor, routeNodesAvoiding, slotConflictsFor, slotsOverlap, type HullFootprint, type SimLayout } from "./layout-graph";
 import { ACCEL, cruiseSpeed, legTiming, newLegTiming, type LegTiming, type PathRec } from "./path";
 import { OFFSHORE_VARIANTS, outingMetres, outingTrack, outingVariants, scenicExtraMetres, trackClearOf } from "./outings";
 import { buildLegPath } from "./routes";
 import { hypot } from "./math";
 import { footprint, isTitanBoat, slotFootprint } from "./footprint";
 import { hullClearance } from "./obstacles";
-import { pathZoneRanges, polylineInZones, polylineUnderBridges } from "./bridges";
+import { inZone, pathZoneRanges, polylineInZones, polylineUnderBridges } from "./bridges";
 import { buildPlanLegPath, pathKey, ROUTE_AVOID_ZONES } from "./plan-paths";
 
 export const CYCLE_S = 6 * 3600;
@@ -327,6 +327,30 @@ export function buildPlan(model: HarbourModel, L: SimLayout): Plan {
   const baseSlots = L.slots.length;
   const legPaths = new Map<string, { path: PathRec; bad: boolean }>();
   const zoneTm = newLegTiming();
+  const slotNearZone = new Uint8Array(baseSlots);
+  if (zoned) {
+    for (let s = 0; s < baseSlots; s++) {
+      const sl = L.slots[s];
+      let near = zones.some((zn) => inZone(zn, sl.x, sl.z, 24));
+      if (!near && sl.approach?.length) near = polylineInZones(zones, sl.approach, 24);
+      if (near) slotNearZone[s] = 1;
+    }
+  }
+  const gateZoneCache = new Map<string, boolean>();
+  const gateRouteNearZone = (fi: number, ti: number, cls: HullClass, foot: HullFootprint): boolean => {
+    const key = `${fi}>${ti}|${cls}|${Math.round(foot.loa * 10)}|${Math.round(foot.beam * 10)}`;
+    const hit = gateZoneCache.get(key);
+    if (hit !== undefined) return hit;
+    const g = L.graph;
+    if (fi < 0 || ti < 0 || fi >= g.n || ti >= g.n) { gateZoneCache.set(key, true); return true; }
+    const hull = profileFor(L, foot.loa, foot.beam, cls);
+    const seq = routeNodesAvoiding(g, fi, ti, blockedHops(L, hull, false));
+    if (!seq.length) { gateZoneCache.set(key, false); return false; }
+    const pts: Array<[number, number]> = seq.map((idx) => [g.x[idx], g.z[idx]]);
+    const res = polylineInZones(zones, pts, foot.loa / 2 + 16);
+    gateZoneCache.set(key, res);
+    return res;
+  };
   const legPath = (from: number, to: number, cls: HullClass, loop: number, foot: HullFootprint) => {
     const k = pathKey(from, to, cls, loop, foot.loa, foot.beam);
     let r = legPaths.get(k);
@@ -371,6 +395,8 @@ export function buildPlan(model: HarbourModel, L: SimLayout): Plan {
     for (let i = 0; i < nS; i++) {
       const sg = segs[i];
       if (sg.kind !== SEG_LEG || sg.from < 0 || sg.slot < 0) continue;
+      if (!sg.scenic && sg.from < baseSlots && sg.slot < baseSlots && !slotNearZone[sg.from] && !slotNearZone[sg.slot]
+        && !gateRouteNearZone(L.slots[sg.from].outNode, L.slots[sg.slot].inNode, cls, foot)) continue;
       const leg = legPath(sg.from, sg.slot, cls, sg.scenic, foot);
       if (leg.bad) continue; // never sailed: the sim holds her clear (reservePlanHolds)
       let w = legWindows(segs, i, leg.path, foot.loa);

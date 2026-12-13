@@ -206,7 +206,7 @@ export class SkySystem implements WorldSystem {
       setWind: (v, now) => { this.wind = THREE.MathUtils.clamp(v, 0, 1); if (now) this.windS = this.wind; },
       setFront: (f) => { if (f && !this.front) this.frontSide = 0; this.front = f; },
       shared: this.shared,
-      horizonDistance: () => this.camera.geometry.R,
+      horizonDistance: () => this.dome ? Math.max(this.camera.geometry.R, 3600) : this.camera.geometry.R,
     };
     ctx.services.set("sky", svc);
     const q = sceneParams(location.search);
@@ -487,7 +487,7 @@ export class SkySystem implements WorldSystem {
       this.shared.uGlintCol.value.copy(W.uSunColor.value).multiplyScalar((1.2 / keyLum) * sunW * deck * (sunRadius / 1.86));
     }
     this.shared.uFwdAz.value = fwdAz;
-    this.shared.uHorizonDist.value = R;
+    this.shared.uHorizonDist.value = this.dome ? Math.max(R, ctx.rig.distance * 3.0, 3600) : R;
     this.shared.uHorizonDepr.value = depr;
     // Project painted uSunDisc (backdrop-glsl.ts geometry) onto screen UV for ¼-res dawn/dusk God Rays (§6.3)
     const sunU = Math.tan(sunTh * D2R);

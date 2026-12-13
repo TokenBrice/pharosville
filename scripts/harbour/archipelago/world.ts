@@ -400,7 +400,7 @@ function lanes(piers: Pier[]) {
         path.push(point(inset, 7), point(length - inset, 7), route[i]);
       }
       edges.push({ id: from + "-" + to, from, to, path, widthM: 11, profileMask: 0xffff,
-        conflictIds: [from, to, ...(arch ? ["central-arch"] : [])], ...(arch ? { spanId: "central-arch" } : {}) });
+        conflictIds: arch ? ["central-arch"] : [], ...(arch ? { spanId: "central-arch" } : {}) });
     }
   }
   pair("north", "passage");

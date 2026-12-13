@@ -308,6 +308,7 @@ export class OceanSystem implements WorldSystem {
     this.material.uniforms.uWake.value = this.wake.texture;
     this.material.uniforms.uWakeLive.value = this.wake.live;
     if (this.woodblock) {
+      this.material.userData.wbMrt = true;
       Object.assign(this.material.uniforms, this.woodblockUniforms(layout));
       if (layout.sea?.fairways) this.loadFairways(ctx, layout.sea.fairways);
       if (sailMod) {

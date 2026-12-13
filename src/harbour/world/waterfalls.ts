@@ -223,6 +223,7 @@ export class Waterfalls {
         },
         transparent: true, depthWrite: false, fog: false, toneMapped: false,
       });
+      mistMat.userData.wbMrt = true;
       this.mists.push(mistMat);
       const mist = new THREE.Mesh(quad, mistMat);
       mist.name = `waterfall-mist-${a.id}`;
@@ -230,6 +231,7 @@ export class Waterfalls {
       mist.renderOrder = 2;
       this.group.add(mist);
     });
+    this.ribbon.userData.wbMrt = true;
     this.ribbon.customProgramCacheKey = () => `hb_wb_waterfall_${"HB_LITE" in (this.ribbon.defines ?? {}) ? 1 : 0}`;
   }
 

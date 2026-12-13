@@ -122,6 +122,7 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
   };
   // the kit's own key carries its season and Low-tier (kitKey) switches
   m.customProgramCacheKey = wb ? () => `hb_fleet_wb1_v16_${kit.customProgramCacheKey()}` : () => `hb_fleet_v16_${kit.customProgramCacheKey()}`;
+  if (wb) m.userData.wbMrt = true;
   mats.track(m);   // recompiles with the kit's Low-tier switch
 
   const depth = new THREE.MeshDepthMaterial();

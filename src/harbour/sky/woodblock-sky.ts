@@ -262,6 +262,7 @@ export class WoodblockSkyDome {
       fog: false, toneMapped: false,
     });
     this.material.customProgramCacheKey = () => `hb_wb_sky_${"HB_LITE" in (this.material.defines ?? {}) ? 1 : 0}`;
+    this.material.userData.wbMrt = true;
     this.mesh = new THREE.Mesh(g, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 50;   // after every opaque: early-Z rejects the covered sky

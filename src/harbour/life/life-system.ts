@@ -116,7 +116,7 @@ export class LifeSystem implements WorldSystem {
     ctx.services.set("life", svc);
     if (!this.enabled) return;
     const layout = ctx.services.get("layout");
-    if (!layout) return;
+    if (!layout || layout.version === 3) return;
     let walk: Walkways;
     try {
       walk = await ctx.assets.json<Walkways>(WALKWAYS_URL);

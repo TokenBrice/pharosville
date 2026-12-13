@@ -265,7 +265,7 @@ describe("validated overflow", () => {
 
 describe("v3 seed identity", () => {
   it("keys archipelago seeds apart from v1/v2 ones (and leaves v2 keys untouched)", async () => {
-    const v2 = layoutJson as unknown as HarbourLayout;
+    const v2 = { ...(layoutJson as unknown as HarbourLayout), version: 2 } as HarbourLayout;
     expect(simSeedVersion(v2)).toBe(SIM_SEED_VERSION);
     expect(simSeedVersion(layout)).toBe(SIM_SEED_VERSION_V3);
     expect(SIM_SEED_VERSION_V3).not.toBe(SIM_SEED_VERSION);
