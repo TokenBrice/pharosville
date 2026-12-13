@@ -21,6 +21,8 @@ import {
   type MeteorShower,
 } from "../season/calendar";
 import { meteorIntervalGain, milkyWayFootTh, milkyWayTiltDeg, spawnMeteor } from "./night-sky";
+import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
+import type { LinearMood } from "../world/woodblock-materials";
 
 /**
  * SKY: a camera-attached painted backdrop (a flat card facing the camera, so the pretend horizon is a
@@ -167,6 +169,11 @@ export class SkySystem implements WorldSystem {
   private meteorDur = 0.55;
   /** W10: the season weights the bank shapes were last made for */
   private seasonKey = "";
+  /** v3 archipelago: the world-azimuth woodblock dome replaces the camera-attached card (null on v1/v2). */
+  private dome: WoodblockSkyDome | null = null;
+  private domeMood: LinearMood | null = null;
+  private moodOf: typeof import("../world/woodblock-materials") | null = null;
+  private domeState: WoodblockSkyState | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
     this.camera.syncLayout(ctx.services.get("layout"));
@@ -191,6 +198,7 @@ export class SkySystem implements WorldSystem {
     this.mesh.renderOrder = 50;             // after ordinary opaque geometry: early-z rejects hidden sky
     this.mesh.name = "sky-backdrop";
     ctx.scene.add(this.mesh);
+    if (ctx.services.get("layout")?.version === 3) await this.initWoodblockDome(ctx);
 
     this.seedBanks();
     const svc: SkyService = {
@@ -211,6 +219,53 @@ export class SkySystem implements WorldSystem {
     if (q.has("skyT0") && Number.isFinite(seed)) { this.seedBanks(seed); this.shadowDrift = seed % 5000; }
     const forced = METEOR_SHOWERS.find((m) => m.name === q.get("meteors"));
     if (forced) { this.shower = { shower: forced, strength: 1 }; this.meteorForced = true; this.meteorIn = 2; }
+  }
+
+  /** v3: the woodblock dome takes the sky; the v2 card keeps computing (the sea's shared uniforms read it) but hides. */
+  private async initWoodblockDome(ctx: EngineContext): Promise<void> {
+    const [{ WoodblockSkyDome }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
+    this.moodOf = mood;
+    this.dome = new WoodblockSkyDome(0);
+    this.dome.setLite(ctx.services.get("quality")?.tier === "low");
+    this.mesh.visible = false;
+    ctx.scene.add(this.dome.mesh);
+    this.domeMood = mood.blendMood({ noon: 1 });
+    this.domeState = {
+      sunDir: new THREE.Vector3(), sunVis: 0, moonDir: new THREE.Vector3(), moonVis: 0, moonIllum: 1, waxing: true,
+      night: 0, storm: 0, rain: 0, lightning: 0, flashAz: 0, stars: 0, time: 0,
+      zenith: new THREE.Color(), horizon: new THREE.Color(), haze: new THREE.Color(),
+    };
+  }
+
+  /** v3: world-azimuth dome uniforms from the same sun / moon / weather state the card reads. */
+  private updateWoodblockDome(ctx: EngineContext, sunVis: number, moonShown: number, storm: number): void {
+    const dome = this.dome, st = this.domeState, mood = this.domeMood, lib = this.moodOf;
+    if (!dome || !st || !mood || !lib) return;
+    const W = ctx.uniforms, night = W.uNight.value;
+    lib.blendMood(lib.moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale: ctx.services.get("readings")?.fog ?? 0 }), mood);
+    st.sunDir.copy(W.uSunDir.value);
+    st.sunVis = sunVis;
+    st.moonDir.copy(this.moonDir);
+    st.moonVis = moonShown;
+    st.moonIllum = this.moonIllum;
+    // waxing below half a synodic month; the lit limb mirrors in the southern hemisphere
+    const ph = this.u.uMoonPhase.value;
+    st.waxing = (ph.x < Math.PI) === (ph.y > 0);
+    st.night = night;
+    st.storm = storm;
+    st.rain = W.uPrecip.value.x;
+    st.lightning = W.uLightning.value;
+    st.flashAz = ctx.services.get("weather")?.flash.azimuth ?? 0;
+    const clear = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.3);
+    st.stars = THREE.MathUtils.smoothstep(night, 0.55, 0.9) * clear * THREE.MathUtils.lerp(1, 0.45, this.moonIllum);
+    st.time = this.decorativeTime.value;
+    st.zenith.copy(mood.skyZenith);
+    st.horizon.copy(mood.skyHorizon);
+    st.haze.copy(mood.skyHorizon).lerp(mood.paperHighlight, 0.35);
+    st.ink = mood.inkShadow;
+    st.cool = mood.coolShadow;
+    dome.setLite(ctx.services.get("quality")?.tier === "low");
+    dome.update(st);
   }
 
   /** W04: the real moon phase (decorative, like the clock); the lit limb mirrors in the southern hemisphere. */
@@ -480,6 +535,7 @@ export class SkySystem implements WorldSystem {
     //      Runs after TimeOfDay and the readings binder wrote the uniforms, before the island copies them.
     const storm = stormOf(this.coverS);
     this.u.uStorm.value = storm;
+    if (this.dome) this.updateWoodblockDome(ctx, sunVis, moonShown, storm);
     this.u.uClearZen.value.copy(W.uZenith.value);
     this.u.uClearHor.value.copy(W.uHorizon.value);
     if (storm > 1e-3) {
@@ -581,6 +637,7 @@ export class SkySystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    if (this.dome) { ctx.scene.remove(this.dome.mesh); this.dome.dispose(); this.dome = null; }
     ctx.scene.remove(this.mesh);
     this.mesh.geometry.dispose();
     this.material.dispose();

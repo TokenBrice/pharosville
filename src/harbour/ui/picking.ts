@@ -3,13 +3,18 @@
  * projected hull→masthead segment (from the sim pose buffer); buildings against their projected
  * base→roof segment; piers and sea areas by a ground-plane ray hit. Cost: two projections per boat
  * per pick plus bounded terrain marches for hit candidates; picks are throttled by the caller.
+ * With the archipelago's exact occlusion BVH (engine service "occlusion"), visibility is an exact
+ * eye→point segment test (5 cm tolerance) on the hull body, sail centre and masthead, and the ground
+ * ray meets the real solids (so it passes beneath the open Heptastadion arch); without one, the
+ * legacy height-field march.
  */
 import * as THREE from "three";
-import { terrainOccludes } from "./pick-visibility";
+import { raycastOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
+import { isPointOccluded, occlusionSources, vesselSampleHeights, vesselVisibility } from "./pick-visibility";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2 } from "../layout/types";
 import { pierIdFor } from "../model/classify";
-import { CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
+import { CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, islandChainAt, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
 import { getCove, getGround, getLayout, getSim, getWorldPicking, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
 import { yardCoins, yardHullPosition } from "./yard";
@@ -33,6 +38,7 @@ const hitPt = new THREE.Vector3();
 const deckPt = new THREE.Vector3();
 /** Scratch screen points for pick() (no per-pick allocation). */
 const PA: ScreenPoint = { x: 0, y: 0, visible: false }, PB: ScreenPoint = { x: 0, y: 0, visible: false };
+const PS: ScreenPoint = { x: 0, y: 0, visible: false }, SAMPLES = new Float64Array(3);
 /** Above every roof and the lantern: height-field marches start here. */
 const SKY_TOP = 80;
 
@@ -214,8 +220,8 @@ export class AnalyticPicking implements PickingService {
     const r = this.ctx.renderer.domElement.getBoundingClientRect();
     ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, this.ctx.camera);
-    const ground = getGround(this.ctx);
-    const onLand = ground ? this.surface(ray.ray, ground, L.seaLevel, hitPt) : null;
+    const ground = getGround(this.ctx), bvh = occlusionSources(this.ctx).occlusion;
+    const onLand = bvh ? this.solidSurface(ray.ray, bvh, L.seaLevel, hitPt) : ground ? this.surface(ray.ray, ground, L.seaLevel, hitPt) : null;
     const tSurface = onLand ? ray.ray.origin.distanceTo(hitPt) : Infinity;
     // pier decks are flat: meet the deck plane, and accept it when nothing solid comes first
     plane.constant = -((L as { quayY?: number }).quayY ?? 2.4);
@@ -236,6 +242,9 @@ export class AnalyticPicking implements PickingService {
           if (pier) return { kind: "harbour", id: pier.chain, at };
         }
       }
+      // (v3: a chain island's own land is that chain's harbour; the crag, the garden and the acropolis are not)
+      const chain = islandChainAt(L, hitPt.x, hitPt.z);
+      if (chain) return { kind: "harbour", id: chain, at };
       return null;
     }
     plane.constant = -L.seaLevel;
@@ -305,6 +314,24 @@ export class AnalyticPicking implements PickingService {
     return false;
   }
 
+  /**
+   * The first solid the camera ray meets (exact BVH: terrain, crags, piers, the arch deck and its
+   * piers, roofs). Returns true (land, `out` = the hit), false (open water, `out` = the sea-level point;
+   * also under the open arch) or null (the ray never comes down).
+   */
+  private solidSurface(r: THREE.Ray, bvh: OcclusionBVH, seaLevel: number, out: THREE.Vector3): boolean | null {
+    const o = r.origin, d = r.direction;
+    if (d.y > -1e-4) return null;
+    const tSea = (seaLevel - o.y) / d.y;
+    const hit = raycastOcclusionBVH(bvh, o.x, o.y, o.z, d.x, d.y, d.z, tSea);
+    if (hit) {
+      out.set(o.x + d.x * hit.distance, o.y + d.y * hit.distance, o.z + d.z * hit.distance);
+      if (out.y > seaLevel + 0.25) return true;
+    }
+    out.set(o.x + d.x * tSea, seaLevel, o.z + d.z * tSea);
+    return false;
+  }
+
   /** O(N) projections; terrain marches run only inside the pointer's small capsule shortlist. */
   boatCandidates(clientX: number, clientY: number, coarse = false): BoatCandidate[] {
     this.begin();
@@ -322,14 +349,32 @@ export class AnalyticPicking implements PickingService {
       if (distance > Math.max(coarse ? 12 : 7, radius)) continue;
       const dx = b.x - a.x, dy = b.y - a.y;
       const t = THREE.MathUtils.clamp(((clientX - a.x) * dx + (clientY - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-      if (this.occluded(x, 0.6 + t * (top - 0.6), z)) continue;
+      if (this.occluded(x, 0.6 + t * (top - 0.6), z) && !this.sampleSeen(x, z, top, clientX, clientY, Math.max(coarse ? 12 : 7, radius))) continue;
       out.push({ id: p.ids[i], direct: distance <= radius, distance, depth: this.ctx.camera.position.distanceTo(v.set(x, 0.6 + t * (top - 0.6), z)) });
     }
     return out.sort(rankCandidates);
   }
 
   private occluded(x: number, y: number, z: number): boolean {
-    return terrainOccludes(getGround(this.ctx), this.ctx.camera.position, x, y, z);
+    return isPointOccluded(occlusionSources(this.ctx), this.ctx.camera.position, x, y, z);
+  }
+
+  /**
+   * Exact BVH only: the point under the pointer is behind a solid, but one of the vessel's samples (hull
+   * body, sail centre, masthead) within the pick radius on screen is seen (a mast tip over a ridge).
+   * Without the BVH the pointer-nearest point alone decides (legacy behaviour).
+   */
+  private sampleSeen(x: number, z: number, top: number, clientX: number, clientY: number, reach: number): boolean {
+    const src = occlusionSources(this.ctx);
+    if (!src.occlusion) return false;
+    const L = this.layout, deckY = L?.deckY ?? 1.2;
+    const h = vesselSampleHeights(deckY, top - deckY, SAMPLES);
+    for (let k = 0; k < 3; k++) {
+      const p = this.project(x, h[k], z, PS);
+      if (!p.visible || Math.hypot(clientX - p.x, clientY - p.y) > reach) continue;
+      if (!isPointOccluded(src, this.ctx.camera.position, x, h[k], z)) return true;
+    }
+    return false;
   }
 
   waterline(id: string, out: ScreenPoint = { x: 0, y: 0, visible: false }): ScreenPoint | null {
@@ -343,6 +388,9 @@ export class AnalyticPicking implements PickingService {
     const i = this.boatIndex(id), sim = getSim(this.ctx), L = this.layout;
     if (i < 0 || !sim || !L) return false;
     const cls = sim.model.boats[i]?.hullClass ?? "boat";
+    const src = occlusionSources(this.ctx);
+    // exact: hidden only when the hull body, the sail centre and the masthead are all behind solids
+    if (src.occlusion) return vesselVisibility(src, this.ctx.camera.position, sim.pose.position[i * 3], sim.pose.position[i * 3 + 2], L.deckY ?? 1.2, L.hull.mastAboveDeck[cls] ?? 8) === 0;
     const y = (L.deckY ?? 1.2) + (L.hull.mastAboveDeck[cls] ?? 8) * 0.3;
     return this.occluded(sim.pose.position[i * 3], y, sim.pose.position[i * 3 + 2]);
   }

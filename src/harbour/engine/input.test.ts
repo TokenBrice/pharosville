@@ -17,12 +17,12 @@ function fixture() {
   const motion = ensureMotionService({ services: new Map() } as unknown as EngineContext);
   const input = new CameraInput(el, rig, motion); inputs.push(input);
   const pan = vi.spyOn(rig, "pan");
-  const pointer = (type: string, x: number, y = 0, id = 1, pointerType = "touch", button = 0) => {
+  const pointer = (type: string, x: number, y = 0, id = 1, pointerType = "touch", button = 0, shiftKey = false) => {
     now += 20;
-    el.dispatchEvent(Object.assign(new Event(type), { pointerId: id, pointerType, button, clientX: x, clientY: y }));
+    el.dispatchEvent(Object.assign(new Event(type), { pointerId: id, pointerType, button, shiftKey, clientX: x, clientY: y }));
   };
   const wheel = (deltaY = 10, deltaMode = 0, ctrlKey = false) => el.dispatchEvent(Object.assign(new Event("wheel", { cancelable: true }), { deltaY, deltaMode, ctrlKey, clientX: 800, clientY: 500 }));
-  return { rig, motion, input, pointer, wheel, pan };
+  return { el, rig, motion, input, pointer, wheel, pan };
 }
 beforeEach(() => { now = 0; vi.spyOn(performance, "now").mockImplementation(() => now); });
 afterEach(() => { for (const input of inputs.splice(0)) input.dispose(); vi.restoreAllMocks(); });
@@ -98,5 +98,41 @@ describe("consistent wheel and fling", () => {
       return f.pan.mock.calls.reduce((sum, [x]) => sum + x, 0);
     });
     for (const travel of travels) expect(travel).toBeCloseTo(travels[0], 9);
+  });
+});
+
+describe("sculptural orbit", () => {
+  it.each([0, 2])("orbits with %i button without panning", button => {
+    const f = fixture();
+    f.pointer("pointerdown", 300, 100, 1, "mouse", button, !button);
+    f.pointer("pointermove", 350, 100, 1, "mouse", button);
+    expect(f.rig.pendingYaw).toBeLessThan(0);
+    expect(f.pan).not.toHaveBeenCalled();
+    if (button === 2) expect(f.el.dispatchEvent(new Event("contextmenu", { cancelable: true }))).toBe(false);
+  });
+
+  it("filters pinch jitter then accumulates twist across small moves", () => {
+    const f = fixture();
+    f.pointer("pointerdown", 300, 200);
+    f.pointer("pointerdown", 600, 200, 2);
+    f.pointer("pointermove", 620, 205, 2);
+    expect(f.rig.pendingYaw).toBe(0);
+    for (let y = 210; y <= 240; y += 5) f.pointer("pointermove", 620, y, 2);
+    expect(f.rig.pendingYaw).toBeCloseTo(Math.atan2(40,320));
+    expect(f.rig.pendingDistance).toBeLessThan(300);
+    expect(f.pan).toHaveBeenCalled();
+  });
+
+  it("handles Q/E in the chart but leaves text fields alone", () => {
+    const f = fixture();
+    f.rig.configure({ altitudeKnots: [{ distance: 300, pitchDeg: 26, fovDeg: 25 }] });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "q" }));
+    expect(f.rig.pendingYaw).toBeLessThan(0);
+    const input = document.body.appendChild(document.createElement("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "e", bubbles: true }));
+    input.remove();
+    expect(f.rig.pendingYaw).toBeLessThan(0);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "E" }));
+    expect(f.rig.pendingYaw).toBeCloseTo(0);
   });
 });

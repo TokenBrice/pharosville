@@ -5,7 +5,7 @@
  * (customs → "customs-house", the storm station → "storm-mast", the shipyard → "slipway"), so search,
  * the ledger and the readings keep one id per place.
  */
-import type { HarbourLayout, Vec2, Vec3 } from "../layout/types";
+import type { HarbourLayout, IslandV3, Vec2, Vec3 } from "../layout/types";
 
 export interface CivicPlot { id: string; kind: string; position: Vec3; rotationY: number; footprint: [number, number] }
 export interface SeaZone { id: string; name: string; kind: string; chain?: string; polygon: Vec2[]; labelAnchor: Vec2 }
@@ -66,7 +66,62 @@ export function officeChain(L: HarbourLayout | null, kind: string): string | nul
   const slug = kind.slice("harbour-office:".length);
   const slugOf = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
   return L?.piers.find((p) => slugOf(p.chain) === slug || p.id === `pier-${slug}`)?.chain
-    ?? seaZones(L).find((z) => z.chain && slugOf(z.chain) === slug)?.chain ?? null;
+    ?? seaZones(L).find((z) => z.chain && slugOf(z.chain) === slug)?.chain
+    ?? chainIslands(L).find((i) => slugOf(i.chain!) === slug || i.id === slug || i.id === `island-${slug}`)?.chain ?? null;
+}
+
+// ------------------------------------------------------------------ v3 archipelago islands
+
+const islandCache = new WeakMap<object, IslandV3[]>();
+/**
+ * v3 islands, structurally validated (an older layout has none). Read from `layout.islands` alone: no
+ * assumption that the land is one island, nor that it fits any clip rectangle.
+ */
+export function archipelagoIslands(L: HarbourLayout | null): IslandV3[] {
+  if (!L || L.version !== 3) return [];
+  let out = islandCache.get(L);
+  if (out) return out;
+  const raw = (L as { islands?: unknown }).islands;
+  out = Array.isArray(raw) ? raw.filter((i): i is IslandV3 => !!i && typeof i === "object" && typeof (i as IslandV3).id === "string"
+    && Array.isArray((i as IslandV3).land) && (i as IslandV3).land.some((p) => !!p && Array.isArray(p.outer) && p.outer.length >= 3)) : [];
+  islandCache.set(L, out);
+  return out;
+}
+
+/** The v3 islands that are a chain's harbour island (a chain, and a harbour that names one of the layout's piers). */
+export function chainIslands(L: HarbourLayout | null): IslandV3[] {
+  if (!L) return [];
+  const piers = new Set(L.piers.map((p) => p.id));
+  return archipelagoIslands(L).filter((i) => typeof i.chain === "string" && i.chain.length > 0 && (i.harbourIds ?? []).some((h) => piers.has(h)));
+}
+
+/** The v3 island whose land (any polygon's outer ring minus its holes) contains (x, z), or null. Bounds first, then exact. */
+export function islandAt(L: HarbourLayout | null, x: number, z: number): IslandV3 | null {
+  for (const isl of archipelagoIslands(L)) {
+    const b = isl.bounds;
+    if (b?.min && b.max && (x < b.min[0] || x > b.max[0] || z < b.min[2] || z > b.max[2])) continue;
+    for (const p of isl.land) {
+      if (!p || !Array.isArray(p.outer) || p.outer.length < 3 || !inPoly(x, z, p.outer)) continue;
+      if ((p.holes ?? []).some((h) => Array.isArray(h) && h.length >= 3 && inPoly(x, z, h))) continue;
+      return isl;
+    }
+  }
+  return null;
+}
+
+/** The chain whose harbour island holds (x, z) (v3), or null (open water, the crag, a civic island, an older layout). */
+export function islandChainAt(L: HarbourLayout | null, x: number, z: number): string | null {
+  const isl = islandAt(L, x, z);
+  return isl && chainIslands(L).includes(isl) ? isl.chain! : null;
+}
+
+/** A chain's house colour: the eight piered chains' crest colours, else a stable hue from its name. */
+export function chainColor(chain: string): string {
+  const known = CHAIN_COLOR[chain];
+  if (known) return known;
+  let h = 2166136261;
+  for (let i = 0; i < chain.length; i++) h = Math.imul(h ^ chain.charCodeAt(i), 16777619);
+  return `hsl(${(h >>> 0) % 360} 55% 52%)`;
 }
 
 /** Point in the plot's rotated footprint, with a margin (m). Front (+z local) faces the water. */

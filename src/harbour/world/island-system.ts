@@ -10,6 +10,7 @@ import { graphicsValidity } from "../engine/graphics";
 import { buildCrown } from "./garden/crown";
 import { buildGarden } from "./garden/grove";
 import { buildQuay } from "./garden/quay";
+import { archipelagoHandoff } from "./archipelago-system";
 
 export const ISLAND_URL = "/harbour/island.glb";
 export const TERRAIN_SPLAT_URL = "/harbour/terrain-splat.webp";
@@ -47,6 +48,8 @@ export class IslandSystem implements WorldSystem {
   private readonly fallbackBg = new THREE.Color();
   private ground: GroundService | null = null;
   private terrainDetail: THREE.DataArrayTexture | null = null;
+  /** v3: the root is the archipelago's (ArchipelagoSystem owns and removes it). */
+  private borrowed = false;
 
   async init(ctx: EngineContext): Promise<void> {
     const layout = ctx.services.get("layout");
@@ -61,6 +64,7 @@ export class IslandSystem implements WorldSystem {
     ctx.services.set("sun", this.sun);
 
     const boundsXZ: [number, number, number, number] = [min[0], min[2], max[0], max[2]];
+    if (layout.version === 3) { await this.initArchipelago(ctx, boundsXZ); return; }
     const terrainReady = mats.loadTerrainShader().then((c) => {
       const h = c.prepareIslandTerrain(ctx, mats, [TERRAIN_SPLAT_URL, TERRAIN_TOPO_URL], boundsXZ, preparation);
       this.terrainDetail = h.detail;
@@ -116,6 +120,41 @@ export class IslandSystem implements WorldSystem {
     }
   }
 
+  /**
+   * v3 bypass: no horseshoe island.glb, terrain splat, garden, crown or quay. The archipelago root (woodblock cells)
+   * takes the island's place in the ground height field and its AO; the sun rig, 'sun' service and dev sea stay.
+   */
+  private async initArchipelago(ctx: EngineContext, boundsXZ: [number, number, number, number]): Promise<void> {
+    const mats = getHarbourMaterials(ctx);
+    const preparation = ctx.services.get("preparation");
+    const handoff = archipelagoHandoff(ctx);
+    this.borrowed = !!handoff;
+    this.root = handoff?.root ?? new THREE.Group();
+    if (!handoff) { this.root.name = "harbour-archipelago-empty"; ctx.scene.add(this.root); }
+    this.root.updateMatrixWorld(true);
+    const ground = await renderGround(ctx.renderer, this.root, boundsXZ, 1024, ctx.signal, preparation);
+    this.ground = ground;
+    graphicsValidity(ctx)?.assertValid();
+    ctx.services.set("ground", ground);
+    const [minX, minZ, maxX, maxZ] = boundsXZ;
+    mats.ao.uAOTex.value = aoHeightTexture(ground, 512);
+    mats.ao.uAOBounds.value.set(minX, maxZ, 1 / (maxX - minX), 1 / (maxZ - minZ));
+    this.addFallbackSea(ctx);
+  }
+
+  /**
+   * Dev scaffolding only: when no ocean system registered its wake service, show a flat style C sea
+   * so the shell can be judged on its own. Removed automatically once the ocean lands.
+   */
+  private addFallbackSea(ctx: EngineContext): void {
+    if (ctx.services.has("wake")) return;
+    this.fallbackSea = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color("#143F55") }));
+    this.fallbackSea.name = "harbour-fallback-sea";
+    this.fallbackSea.receiveShadow = false;
+    ctx.scene.add(this.fallbackSea);
+    if (!ctx.scene.background) ctx.scene.background = this.fallbackBg;
+  }
+
   resize(): void { this.sun.resize(); }
 
   update(frame: FrameState, ctx: EngineContext): void {
@@ -128,7 +167,8 @@ export class IslandSystem implements WorldSystem {
   dispose(ctx: EngineContext): void {
     this.sun.dispose();
     ctx.services.delete("sun");
-    if (this.root) ctx.scene.remove(this.root);
+    if (this.root && !this.borrowed) ctx.scene.remove(this.root);
+    this.borrowed = false;
     for (const geometry of this.generated) geometry.dispose();
     this.generated.clear();
     this.root = null;

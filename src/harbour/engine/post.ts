@@ -25,6 +25,21 @@ import { abortable } from "./transport";
 import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
+import { atlasMixFor, woodblockGlobals } from "../world/shaders/woodblock";
+import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass } from "./woodblock-post";
+
+/** The lazily imported woodblock press (engine/woodblock-post.ts); v2 harbours never load it. */
+export type WoodblockPostModule = typeof import("./woodblock-post");
+
+/** Native Woodblock Renderer v1 passes, installed by PostChain.enableWoodblock (v3 archipelago only). */
+export interface WoodblockPostPipeline {
+  readonly mrt: WoodblockMRTPass;
+  readonly composite: WoodblockCompositePass;
+  readonly finish: WoodblockFinishEffect;
+  /** bloom + finish: replaces the legacy GTAO/god-rays/tilt/AgX/LUT/vignette/ink main pass. */
+  readonly main: EffectPass;
+  readonly paper: THREE.Texture;
+}
 
 export interface PostPreparation {
   entries: PreparationEntry[];
@@ -254,9 +269,15 @@ export class PostChain {
   private readonly cam: THREE.PerspectiveCamera;
   private readonly focusV = new THREE.Vector3();
   private readonly band = { lo: 0, hi: 0 };
+  private readonly worldScene: THREE.Scene;
+  private wb: WoodblockPostPipeline | null = null;
+  private wbCtx: EngineContext | null = null;
+  /** Legacy scene-linear passes the woodblock composite supersedes (the stale sea-smoke bank). */
+  private wbSuperseded: Pass[] = [];
 
   constructor(readonly renderer: THREE.WebGLRenderer, readonly composer: EffectComposer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.cam = camera;
+    this.worldScene = scene;
     composer.addPass(new RenderPass(scene, camera));
     composer.addPass(this.scrub);
     this.gtao = new GtaoEffect(camera);
@@ -300,6 +321,43 @@ export class PostChain {
     }
   }
 
+  /** The installed woodblock press, or null on legacy (v1/v2) harbours. */
+  get woodblock(): WoodblockPostPipeline | null { return this.wb; }
+
+  /**
+   * v3 archipelago: swaps the scene render for the woodblock MRT press and the AgX/LUT main pass for bloom + the
+   * woodblock finish. Must run during system init (before seal()); idempotent. The legacy RenderPass and main pass
+   * stay in the list, disabled, so a v2 chain is byte-for-byte what it was.
+   */
+  enableWoodblock(mod: WoodblockPostModule, ctx: EngineContext): WoodblockPostPipeline {
+    if (this.wb) return this.wb;
+    if (this.sealed) throw new Error("[harbour] woodblock post must be enabled before the chain is sealed");
+    const passes = this.composer.passes as Pass[];
+    const render = passes.find((pass) => pass instanceof RenderPass) as RenderPass | undefined;
+    const mrt = new mod.WoodblockMRTPass(this.worldScene, this.cam, this.depthPrepass ?? null);
+    const composite = new mod.WoodblockCompositePass(mrt, this.cam);
+    const paper = mod.createWashiPaperTexture();
+    const finish = new mod.WoodblockFinishEffect(paper);
+    const main = new EffectPass(this.cam, this.bloom, finish);
+    this.composer.addPass(mrt, render ? passes.indexOf(render) + 1 : 0);
+    if (render) render.enabled = false;
+    this.composer.addPass(composite, passes.indexOf(this.main));
+    this.composer.addPass(main, passes.indexOf(this.main));
+    this.main.enabled = false;
+    this.wb = { mrt, composite, finish, main, paper };
+    this.wbCtx = ctx;
+    if (this.tier) this.applyWoodblockTier(this.tier);
+    this.syncScreenPass();
+    return this.wb;
+  }
+
+  private applyWoodblockTier(tier: QualitySettings["tier"]): void {
+    if (!this.wb) return;
+    this.wb.mrt.setLite(tier === "low");
+    this.wb.composite.setLite(tier === "low");
+    this.wb.finish.setTooth(tier === "high" ? 1 : tier === "medium" ? 0.7 : 0.35);
+  }
+
   installDepthPrepass(ctx: EngineContext): void {
     this.depthPrepass = new StaticDepthPass(ctx, getHarbourMaterials(ctx).staticDepth);
     const render = this.composer.passes[0] as RenderPass;
@@ -317,7 +375,13 @@ export class PostChain {
     // Add depth prepass only after those insertions, keeping it adjacent to the colour pass (StaleFog sits at index 2).
     if (this.depthPrepass) this.composer.addPass(this.depthPrepass, 0);
     passes.splice(passes.indexOf(this.scrub), 1);
-    passes.splice(passes.indexOf(this.main), 0, this.scrub);
+    passes.splice(passes.indexOf(this.wb ? this.wb.composite : this.main), 0, this.scrub);
+    if (this.wb) {
+      // the MRT press runs the static depth prepass into its own attachments
+      if (this.depthPrepass) this.depthPrepass.enabled = false;
+      this.wbSuperseded = passes.filter((pass) => pass instanceof EffectPass
+        && ((pass as unknown as { effects?: Effect[] }).effects ?? []).some((effect) => effect.name === "StaleFogEffect"));
+    }
     if (this.fsrPass && !passes.includes(this.fsrPass)) {
       this.composer.addPass(this.fsrPass);
     }
@@ -333,6 +397,7 @@ export class PostChain {
     this.godRays?.setQuality(q.tier === "low" ? "off" : q.tier);
     setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
     this.dither.uniforms.get("uTooth")!.value = q.tier === "high" ? 1 : q.tier === "medium" ? 0.6 : 0;
+    this.applyWoodblockTier(q.tier);
   }
 
   isFsrReady(): boolean { return this.fsrPass !== null && this.fsrReady && this.sealed; }
@@ -474,17 +539,18 @@ export class PostChain {
     };
     this.worldPrepared = true;
     for (const pass of this.composer.passes) {
+      if (this.wb && pass === this.main) continue;   // retired in woodblock mode (GTAO, god rays, tilt, AgX, LUT)
       if (!(pass instanceof RenderPass) && !(pass instanceof StaticDepthPass) && pass !== this.fsrPass) {
         add(pass, () => pass === this.fxaaPass || pass.renderToScreen ? null : this.composer.outputBuffer);
       }
     }
-    if (this.gtao) {
+    if (this.gtao && !this.wb) {
       entries.push(
         { root: this.gtao.aoScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetA, scene: this.gtao.aoScene },
         { root: this.gtao.blurScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetB, scene: this.gtao.blurScene },
       );
     }
-    if (this.godRays) {
+    if (this.godRays && !this.wb) {
       for (const entry of this.godRays.preparationEntries()) entries.push(entry);
     }
     if (this.fsrPass) {
@@ -499,7 +565,7 @@ export class PostChain {
     add(bloom, () => bloom.downsamplingMipmaps[0], bloom.downsamplingMaterial);
     add(bloom, () => bloom.upsamplingMipmaps[0], bloom.upsamplingMaterial);
     const tilt = this.tiltShift.blurPass as typeof this.tiltShift.blurPass & { renderTargetA: THREE.WebGLRenderTarget };
-    add(tilt, () => tilt.renderTargetA);
+    if (!this.wb) add(tilt, () => tilt.renderTargetA);
     return { entries, dispose: () => geometry.dispose() };
   }
 
@@ -516,6 +582,7 @@ export class PostChain {
     this.renderer.toneMappingExposure = Math.pow(2, tod.exposure);
     this.bloom.intensity = tod.bloomIntensity;
     this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;
+    if (this.wb) { this.updateWoodblock(tod, rig, uniforms); return; }
     this.gtao?.syncTimeOfDay(this.cam, tod);
     this.godRays?.setReducedMotion(reducedMotion);
     if (this.godRays && sky && uniforms) {
@@ -568,8 +635,28 @@ export class PostChain {
     }
   }
 
+  /** Woodblock mode: exposure (applied by the composite), altitude, stale sumi fog, night and the sun in view. */
+  private updateWoodblock(tod: TimeOfDay, rig: CameraRig, uniforms?: WorldUniforms): void {
+    const wb = this.wb!;
+    const exposure = Math.pow(2, tod.exposure);
+    woodblockGlobals.uWbExposure.value = exposure;
+    // bloom now reads exposed values: keep the same scene-linear threshold
+    this.bloom.luminanceMaterial.threshold = tod.bloomThreshold * exposure;
+    woodblockGlobals.uAtlasMix.value = atlasMixFor(rig.distance);
+    const night = uniforms?.uNight.value ?? 0;
+    const stale = this.wbCtx?.services.get("readings")?.fog ?? 0;
+    // the sumi composite carries the stale bank; the legacy sea-smoke pass would fog twice
+    for (const pass of this.wbSuperseded) pass.enabled = false;
+    wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night);
+    wb.finish.setNight(night);
+    wb.finish.setDpr(this.renderer.getPixelRatio());
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.wb?.paper.dispose();
+    this.wb = null;
+    this.wbCtx = null;
     for (const unreg of this.unregFsrPrep) unreg();
     this.unregFsrPrep.length = 0;
     this.fsrBatch?.dispose();
