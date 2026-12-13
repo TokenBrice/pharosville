@@ -33,7 +33,8 @@ describe("v3 archipelago places", () => {
   });
 
   it("leaves an older layout's places alone", () => {
-    const v2 = layoutJson as unknown as HarbourLayout;
+    // the shipped layout is the v3 archipelago since Phase 1C; read the same data as an older (v2) layout
+    const v2 = { ...(layoutJson as unknown as HarbourLayout), version: 2 } as unknown as HarbourLayout;
     expect(archipelagoIslands(v2)).toEqual([]);
     expect(islandChainAt(v2, 0, 0)).toBeNull();
     expect(officeChain(v2, "harbour-office:hyperliquid-l1")).toBe("Hyperliquid L1");

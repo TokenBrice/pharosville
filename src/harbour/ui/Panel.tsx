@@ -33,6 +33,7 @@ import { guideStopFor } from "./Guide";
 import { CoinReadings } from "./coin-readings/CoinReadings";
 import { HarbourReports } from "./harbour-report/HarbourReports";
 import { PanelActions, PanelOutbound } from "./panel-actions/PanelActions";
+import { PharosSeal } from "./PharosSeal";
 
 type Raw = Record<string, unknown>;
 const raw = (store: HarbourUIStore, key: string): Raw | null => {
@@ -419,7 +420,7 @@ function PharosPanel({ model, titleRef }: P) {
   const lh = getLighthouse(store.ctx);
   return (
     <>
-      <Head kicker="The beacon" title="The Pharos" sub="Pharos Stability Index" titleRef={titleRef} />
+      <Head kicker="The beacon" title="The Pharos" sub="Pharos Stability Index" logo={<PharosSeal size={18} className="hb-panel-seal" />} titleRef={titleRef} />
       <div className="hb-panel-body">
         <Freshness model={model} source="stability" />
         {qualificationCopy(getFeed(store.ctx)?.payloads) && <p className="hb-caption">{qualificationCopy(getFeed(store.ctx)?.payloads)}</p>}

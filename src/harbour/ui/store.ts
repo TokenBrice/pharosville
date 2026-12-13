@@ -55,6 +55,8 @@ export interface UIState {
   capturing: boolean;
   /** The harbourmaster's watch (W): the current stop's coin and why it is shown, or null. */
   watch: { symbol: string; line: string } | null;
+  /** The current watch stop's Eight Views print title (watch.ts HAKKEI_TITLE), only while that stop's reading holds. */
+  watchTitle?: string | null;
   /** The overlay palette (palette.ts): the night bridge after dusk, from the clock's night factor. Absent reads as day. */
   palette?: Palette;
   /** The visitor's own Still world (Sound options), as the motion service reports it; its slip shows while it is on. */
@@ -804,7 +806,7 @@ export class HarbourUIStore {
     this.watchRun = null;
     if (cancelMotion) this.ctx.rig.stop();
     this.setHover(null);
-    this.set({ watch: null, announce: "Watch ended." });
+    this.set({ watch: null, watchTitle: null, announce: "Watch ended." });
   }
 
   stopAutomation(): void {
@@ -872,7 +874,7 @@ export class HarbourUIStore {
       pitchDeg: THREE.MathUtils.radToDeg(rig.pitch), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
     });
     this.picking.setHover(hit);
-    this.set({ hover: hit, watch: { symbol: name, line: stop.line }, announce: `Watch: ${name}, ${stop.line}.` });
+    this.set({ hover: hit, watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null, announce: `Watch: ${name}, ${stop.line}.` });
   }
 
   private watchFrame(dt: number): void {
@@ -892,7 +894,9 @@ export class HarbourUIStore {
     }
     w.i = supported;
     const stop = stops[supported], name = this.watchName(stop);
-    if (name && (this.state.watch?.line !== stop.line || this.state.watch?.symbol !== name)) this.set({ watch: { symbol: name, line: stop.line } });
+    if (name && (this.state.watch?.line !== stop.line || this.state.watch?.symbol !== name || (this.state.watchTitle ?? null) !== (stop.hakkeiTitle ?? null))) {
+      this.set({ watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null });
+    }
     if (rig.gliding) { Object.assign(w.spring, { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0 }); return; }
     if (this.state.reducedMotion) return;
     w.dwell += dt;

@@ -14,9 +14,13 @@ export function WatchStartButton({ onStart }: { onStart?: () => void }) {
   </button>;
 }
 
-/** Replaces App's aria-hidden watch slip; all input uses the same store actions. */
+/**
+ * Replaces App's aria-hidden watch slip; all input uses the same store actions. While the stop's own reading holds, its
+ * Eight Views print title (watch.ts HAKKEI_TITLE, e.g. "Returning Sails at The Red Passage") stands in a printed title
+ * cartouche over the controls; a stop without one shows none.
+ */
 export function WatchControls() {
-  const store = useStore(), watch = useUISlice((s) => s.watch);
+  const store = useStore(), watch = useUISlice((s) => s.watch), title = useUISlice((s) => s.watchTitle ?? null);
   const active = watch != null;
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -32,6 +36,7 @@ export function WatchControls() {
   }, [active]);
   if (!watch) return null;
   return <section className="hb-watch hb-paper" aria-label="Harbourmaster’s watch">
+    {title && <p className="hb-watch-title"><span className="hb-cartouche">{title}</span></p>}
     <span><span className="hb-sc">Harbourmaster’s watch</span> <b>{watch.symbol}</b> <span>{watch.line}</span></span>
     <div className="hb-keys">
       <button type="button" ref={first} onClick={() => store.watchPrevious()}><kbd aria-hidden="true">{ACTIONS.left.cap}</kbd>Previous</button>

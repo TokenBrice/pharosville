@@ -7,7 +7,12 @@ import { devicePx, overlaps, setStyle, useMeasurements } from "./measurements";
 
 interface ChartLabel { key: string; text: string; kind: "landmark" | "pier" | "boat"; hit: PickHit }
 
-/** 'C' Chart mode: landmark names, pier names and the top-10 boats, collision-culled in priority order. */
+/**
+ * 'C' Chart mode: landmark names, pier names and the top-10 boats, collision-culled in priority order. Each name is a
+ * printed title cartouche (harbour-ui.css `.hb-label`: a washi slip, double hairline, kento corner ticks), never a glow,
+ * so it keeps the paper's contrast over any water; a boat's slip hangs a sumi leader to her waterline. The cull boxes
+ * are the slips' measured size, ticks aside (they stand inside the 6 px cull gap).
+ */
 export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBox[]>; tagBox?: RefObject<LabelBox> }) {
   const chartMode = useUISlice((s) => s.chartMode);
   const model = useUISlice((s) => s.model);
