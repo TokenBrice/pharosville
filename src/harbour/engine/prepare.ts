@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import type { EngineContext, PreparationEntry, PreparationService } from "./types";
 import { getHarbourMaterials } from "../world/materials";
-import { deferred } from "./deferred";
 import { graphicsValidity } from "./graphics";
 import { PreparationQueue, type PreparationPriority, type SubmissionOptions } from "./preparation-queue";
 import { assertShaderReady, installShaderFailureHook } from "./shader-failure";
@@ -11,6 +10,7 @@ export const isPreparationAbort = (error: unknown): boolean => error instanceof 
 type Restore = () => void;
 export interface PreparedPrograms { readonly sources: ReadonlySet<THREE.Material>; readonly status: "complete" | "timed-out"; dispose(): void }
 interface PreparedProgram { isReady(): boolean; getUniforms(): unknown; getAttributes(): unknown }
+const PREPARATION_TIMEOUT_MS = 30000;
 
 /** A cancelled consumer stops waiting without cancelling a shared warm-up. */
 export function preparationConsumer<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -74,6 +74,7 @@ export class ProgramPreparation implements PreparationService {
   private readonly pendingUploads = new WeakMap<THREE.Texture, Promise<void>>();
   private readonly uninstallShaderFailure: () => void;
   private readonly active = new Set<AbortController>();
+  private readonly retiring = new Map<THREE.Material, number>();
   private epoch = 0;
   private seasonRequest = 0;
   private disposed = false;
@@ -218,12 +219,12 @@ export class ProgramPreparation implements PreparationService {
     throw aborted();
   }
 
-  async prepareWorld(scope?: () => Restore, extra: readonly PreparationEntry[] = [], signal?: AbortSignal, priority: PreparationPriority = "visible"): Promise<PreparedPrograms> {
+  async prepareWorld(scope?: () => Restore, priority: PreparationPriority = "visible"): Promise<PreparedPrograms> {
     if (this.disposed) throw aborted();
     return this.prepare([
       { root: this.ctx.scene, camera: this.ctx.camera, target: () => this.ctx.composer.inputBuffer, scene: this.ctx.scene },
-      ...this.entries, ...extra,
-    ], scope, signal, priority);
+      ...this.entries,
+    ], scope, undefined, priority);
   }
 
   adopt(batch: PreparedPrograms): void {
@@ -234,6 +235,27 @@ export class ProgramPreparation implements PreparationService {
       for (const source of old.sources) if (!batch.sources.has(source)) { covered = false; break; }
       if (covered) old.dispose();
     }
+  }
+
+  private programs(material: THREE.Material) {
+    const properties = this.ctx.renderer.properties.get(material) as { programs?: Map<unknown, PreparedProgram> };
+    return properties.programs?.values() ?? [];
+  }
+
+  /** ANGLE may still query a cancelled link. Keep its material alive until KHR completion or teardown. */
+  private pollRetiring(): void {
+    void this.submit((deadline) => {
+      for (const [material, expires] of this.retiring) {
+        if (performance.now() >= expires || Array.from(this.programs(material)).every((p) => p.isReady())) {
+          this.retiring.delete(material);
+          material.dispose();
+        }
+        if (performance.now() >= deadline) break;
+      }
+      if (this.retiring.size) this.pollRetiring();
+    }, { priority: "background", nextFrame: true }).catch((error: unknown) => {
+      if (!isPreparationAbort(error)) console.error("[harbour] shader retirement failed", error);
+    });
   }
 
   async prepare(entries: readonly PreparationEntry[], scope?: () => Restore, signal?: AbortSignal, priority: PreparationPriority = "visible"): Promise<PreparedPrograms> {
@@ -248,17 +270,22 @@ export class ProgramPreparation implements PreparationService {
     const shadowTarget = new THREE.WebGLRenderTarget(1, 1);
     shadowTarget.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
     shadowTarget.depthTexture.compareFunction = THREE.LessEqualCompare;
-    const pending: Promise<unknown>[] = [];
+    const parallel = this.ctx.renderer.extensions.has("KHR_parallel_shader_compile");
     const observedSources = new Set<THREE.Material>();
-    let released = false;
+    let released = false, complete = false;
     const batch: PreparedPrograms & { status: PreparedPrograms["status"] } = { sources: observedSources, status: "complete", dispose: () => {
-      // Abort releases immediately, before the rejected submission reaches the catch below.
       if (released) return;
       released = true;
-      for (const material of materials) material.dispose(); materials.length = 0; shadowTarget.dispose();
+      if (parallel && !complete && !this.disposed && materials.length) {
+        const schedule = !this.retiring.size;
+        const expires = performance.now() + PREPARATION_TIMEOUT_MS;
+        for (const material of materials) this.retiring.set(material, expires);
+        if (schedule) this.pollRetiring();
+      } else for (const material of materials) material.dispose();
+      materials.length = 0; shadowTarget.dispose();
     } };
     let timedOut = false;
-    const timeout = window.setTimeout(() => { timedOut = true; cancel(); }, 30000);
+    const timeout = window.setTimeout(() => { timedOut = true; cancel(); }, PREPARATION_TIMEOUT_MS);
     const onAbort = () => { if (!timedOut) batch.dispose(); };
     controller.signal.addEventListener("abort", onAbort, { once: true });
     try {
@@ -288,10 +315,8 @@ export class ProgramPreparation implements PreparationService {
                   object.material = material;
                   object.children = [];
                   renderer.setRenderTarget(shadow ? shadowTarget : entry.target());
-                  const compile = () => {
-                    if (renderer.extensions.has("KHR_parallel_shader_compile")) pending.push(renderer.compileAsync(object, entry.camera, entry.scene));
-                    else renderer.compile(object, entry.camera, entry.scene);
-                  };
+                  // compileAsync adds an independent timer per material. Only our cancellable queue polls KHR.
+                  const compile = () => renderer.compile(object, entry.camera, entry.scene);
                   const graphics = graphicsValidity(this.ctx);
                   if (graphics) graphics.checkPreparation(compile); else compile();
                 } finally {
@@ -305,22 +330,11 @@ export class ProgramPreparation implements PreparationService {
           }
         }
       }
-      // Issue all bounded batches before waiting: KHR linking overlaps later submissions and boot I/O.
-      const cancelled = deferred<never>();
-      const stopWaiting = () => cancelled.reject(aborted());
-      controller.signal.addEventListener("abort", stopWaiting, { once: true });
-      try {
-        if (controller.signal.aborted) throw aborted();
-        // compileAsync has its own polling timers. Do not let an unresolved driver completion promise
-        // bypass our deadline or hold a disposed/superseded group hostage.
-        await Promise.race([Promise.all(pending), cancelled.promise]);
-      } finally { controller.signal.removeEventListener("abort", stopWaiting); }
       const { renderer } = this.ctx;
       for (const material of materials) {
         // Reflect only owned programs. Without KHR one indivisible driver call can exceed the allowance.
-        const properties = renderer.properties.get(material) as { programs?: Map<unknown, PreparedProgram> };
-        for (const program of properties.programs?.values() ?? []) {
-          if (renderer.extensions.has("KHR_parallel_shader_compile")) {
+        for (const program of this.programs(material)) {
+          if (parallel) {
             let ready = await this.submit(() => program.isReady(), { signal: controller.signal, priority });
             while (!ready) ready = await this.submit(() => program.isReady(), { signal: controller.signal, priority, nextFrame: true });
           }
@@ -335,6 +349,7 @@ export class ProgramPreparation implements PreparationService {
       if (controller.signal.aborted) throw aborted();
       assertShaderReady(renderer);
       graphicsValidity(this.ctx)?.assertValid();
+      complete = true;
       return batch;
     } catch (error) {
       try { assertShaderReady(this.ctx.renderer); graphicsValidity(this.ctx)?.assertValid(); } catch (failure) { batch.dispose(); throw failure; }
@@ -363,6 +378,8 @@ export class ProgramPreparation implements PreparationService {
     if (this.disposed) return;
     this.disposed = true; this.invalidate();
     this.queue.dispose(); this.uninstallShaderFailure();
+    for (const material of this.retiring.keys()) material.dispose();
+    this.retiring.clear();
     this.current?.dispose();
     for (const batch of this.held.values()) batch.dispose();
     this.held.clear(); this.entries.clear();

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { panelFixture } from "./__fixtures__/store";
 import { deadSummaries } from "../model/obituary";
 import { yardCoins } from "./yard";
+import { TRUTH_NOW } from "../__fixtures__/projection";
 
 const details = vi.hoisted(() => ({ ready: Promise.resolve({}) }));
 vi.mock("./details", () => ({ preloadDetails: vi.fn(() => details.ready) }));
@@ -94,13 +95,13 @@ describe("subject restoration and browser history", () => {
     f.frame(); expect(push).not.toHaveBeenCalled(); expect(replace).not.toHaveBeenCalled();
   });
 
-  it("never writes history for hover, follow, Watch stops/Inspect, Look, guide steps or postcard requests", () => {
+  it("never writes history for hover, follow, Watch stops, Look, guide steps or postcard requests", () => {
     const f = fixture();
     f.store.select({ kind: "landmark", id: "pharos" });
     const push = vi.spyOn(history, "pushState"), replace = vi.spyOn(history, "replaceState");
     const hit = { kind: "boat" as const, id: f.model.boats[0].id };
     f.store.hoverLedger(hit); f.store.setFollow(hit.id); f.store.setFollow(null);
-    f.store.startWatch(); f.store.watchNext(); f.store.watchPrevious(); f.store.inspectWatch();
+    f.store.startWatch(); f.store.watchNext(); f.store.watchPrevious();
     f.store.look(hit); f.store.startGuide(1); f.store.startGuide(2); f.store.closeGuide(); f.store.requestPostcard();
     expect(push).not.toHaveBeenCalled(); expect(replace).not.toHaveBeenCalled();
   });
@@ -182,5 +183,45 @@ describe("subject restoration and browser history", () => {
     await details.ready.catch(() => {}); await Promise.resolve(); f.frame();
     expect(f.store.getSnapshot()).toMatchObject({ selected: null, linkNotice: "The subject details could not load. Reload to try again." });
     expect(location.search).toBe("?sel=place.pharos");
+  });
+});
+
+describe("2.1 navigation links", () => {
+  it("Watch Inspect is a deliberate selection: it pushes, so Back returns to the watch's prior subject", () => {
+    vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW);
+    const f = fixture();
+    f.frame();
+    f.store.startWatch();
+    expect(f.store.getSnapshot().watch).toBeTruthy();
+    const push = vi.spyOn(history, "pushState");
+    f.store.inspectWatch();
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(f.store.getSnapshot().selected).not.toBeNull();
+  });
+
+  it("canonicalises ?coin / ?chain / ?place aliases with a replace, never a push", async () => {
+    for (const [tail, sel, want] of [
+      ["/?coin=usdc-circle", "?sel=ship.usdc-circle", { kind: "boat", id: "usdc-circle" }],
+      ["/?chain=ethereum", "?sel=chain.ethereum", null],
+      ["/?place=stroll-garden", "?sel=place.stroll-garden", { kind: "landmark", id: "stroll-garden" }],
+    ] as const) {
+      const push = vi.spyOn(history, "pushState"), replace = vi.spyOn(history, "replaceState");
+      const f = fixture(tail);
+      await settle(f);
+      if (want) expect(f.store.getSnapshot().selected).toEqual(want);
+      else expect(f.store.getSnapshot().selected?.kind).toBe("harbour");
+      expect(location.search).toBe(sel);
+      expect(replace).toHaveBeenCalled(); expect(push).not.toHaveBeenCalled();
+      f.dispose(); fixtures.splice(fixtures.indexOf(f), 1); push.mockRestore(); replace.mockRestore();
+    }
+  });
+
+  it("Back/Forward lets go of an in-flight swoop", async () => {
+    const f = fixture();
+    f.rig.glideTo({ target: [200, 0, 0], distance: 400, fovDeg: 30, pitchDeg: 20, yawDeg: 0 });
+    expect(f.rig.gliding).toBe(true);
+    pop("/?sel=place.pharos");
+    expect(f.rig.gliding).toBe(false);
+    await settle(f);
   });
 });

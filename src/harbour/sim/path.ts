@@ -43,6 +43,8 @@ export interface PathRec extends SubPath {
   /** Sail stays set at the start / end of the leg: the hull leaves / makes a mooring or raft, not a berth (sailSetAt). */
   setFrom?: boolean;
   setTo?: boolean;
+  /** v3: no lane route joins the ends for this hull; the path is a placeholder and is never sailed. */
+  unreachable?: boolean;
 }
 
 /** Harbour cruising speed (m/s) for a hull: ~3 m/s for a 13 m cutter, scaled by √LOA (no toy boats). */
@@ -79,13 +81,13 @@ function dedupe(points: readonly Vec2[]): Vec2[] {
  * Merge interior vertices closer than `minGap` (lane node + approach start a few metres apart make a
  * compound hairpin no single-vertex test sees). The first `head` and last `tail` points are kept.
  */
-function mergeClose(pts: Vec2[], head: number, tail: number, minGap: number): Vec2[] {
+function mergeClose(pts: Vec2[], head: number, tail: number, minGap: number, isPin?: (p: Vec2) => boolean): Vec2[] {
   const out: Vec2[] = [];
   const lastFree = pts.length - tail;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     const q = out[out.length - 1];
-    if (q && i >= head && i < lastFree && out.length > head && hypot(p[0] - q[0], p[1] - q[1]) < minGap) {
+    if (q && i >= head && i < lastFree && out.length > head && hypot(p[0] - q[0], p[1] - q[1]) < minGap && !(isPin && (isPin(p) || isPin(q)))) {
       out[out.length - 1] = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
       continue;
     }
@@ -100,7 +102,7 @@ function mergeClose(pts: Vec2[], head: number, tail: number, minGap: number): Ve
  * The first `head` segments (backing out of a slip) and the last `tail` (the slip itself) are left
  * alone: there the hull is meant to be close to the pier.
  */
-function clearSegments(pts: Vec2[], head: number, tail: number, field: ObstacleField, need: number, keepOff: ObstacleField | null = null, needK = 0): Vec2[] {
+function clearSegments(pts: Vec2[], head: number, tail: number, field: ObstacleField, need: number, keepOff: ObstacleField | null = null, needK = 0, isPin?: (p: Vec2) => boolean): Vec2[] {
   const out: Vec2[] = [pts[0]];
   const lastFree = pts.length - 1 - tail;
   // clearance in units of "need": hard structure, and (softer, interior only) still hulls / no-go zones
@@ -133,6 +135,8 @@ function clearSegments(pts: Vec2[], head: number, tail: number, field: ObstacleF
   };
   for (let i = 1; i < pts.length; i++) {
     if (i - 1 < head || i - 1 >= lastFree) { out.push(pts[i]); continue; }
+    // (v3: the straight run beneath a bridge span, between two pins, is authored and air-draft checked)
+    if (isPin && isPin(pts[i - 1]) && isPin(pts[i])) { out.push(pts[i]); continue; }
     fix(out[out.length - 1], pts[i], 0);
   }
   return out;
@@ -174,6 +178,11 @@ export interface PathExtras {
   hard?: ((x: number, z: number) => number) | null;
   /** Layout wind (bow heading into it): the speed profile follows the points of sail (07-M1, applyPolar). */
   windFrom?: number;
+  /**
+   * v3: bridge-span control points (exact coordinates from the lane graph). Never merged or moved; the
+   * run between two consecutive pins (beneath a span) is held straight through smoothing and relaxing.
+   */
+  pins?: Vec2[] | null;
 }
 
 /** Water kept between the hull's outline and land or a deck under way, by hull length (m). */
@@ -192,7 +201,7 @@ const headingAt = (x: Float64Array, z: Float64Array, n: number, i: number): numb
  * obstacle; repeated until clear. The ends (berth, cusp) stay put and the margin tapers to a hair
  * there, where the hull is meant to lie close to a quay or a finger.
  */
-function relaxClear(x: Float64Array, z: Float64Array, n: number, ds: number, hard: (x: number, z: number) => number, field: ObstacleField | null, loa: number, beam: number, margin: number, astern = false): void {
+function relaxClear(x: Float64Array, z: Float64Array, n: number, ds: number, hard: (x: number, z: number) => number, field: ObstacleField | null, loa: number, beam: number, margin: number, astern = false, held: Float64Array | null = null): void {
   if (n < 3) return;
   const span = Math.max(3, Math.round(Math.max(12, loa * 1.5) / ds));
   const total = (n - 1) * ds;
@@ -204,6 +213,7 @@ function relaxClear(x: Float64Array, z: Float64Array, n: number, ds: number, har
     const a = Math.min(1, e / loa), b = Math.min(1, Math.max(0, (e - hold) / 4));
     need[i] = 0.05 + (margin - 0.05) * a * a * (3 - 2 * a);
     mob[i] = b * b * (3 - 2 * b);
+    if (held) mob[i] *= held[i];
   }
   // samples to (re)check: all at first, then only round the last pushes
   let check = new Uint8Array(n).fill(1);
@@ -276,8 +286,10 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
   const R = Math.max(6, loa * 1.2);
   // the first segment is the hull's own heading at the start: keep it
   const headKeep = Math.max(2, Math.min(extras.headKeep ?? 2, pts.length - 1));
-  pts = mergeClose(pts, headKeep, Math.min(tailKeep, pts.length - 1), R * 0.9);
-  if (field) pts = dedupe(clearSegments(pts, headKeep - 1, Math.max(0, tailKeep - 2), field, beam / 2 + 2, extras.keepOff ?? null, beam / 2 + 2.5));
+  const pins = extras.pins?.length ? extras.pins : null;
+  const isPin = pins ? (p: Vec2) => pins.some((q) => q[0] === p[0] && q[1] === p[1]) : undefined;
+  pts = mergeClose(pts, headKeep, Math.min(tailKeep, pts.length - 1), R * 0.9, isPin);
+  if (field) pts = dedupe(clearSegments(pts, headKeep - 1, Math.max(0, tailKeep - 2), field, beam / 2 + 2, extras.keepOff ?? null, beam / 2 + 2.5, isPin));
 
   // fillet every interior vertex with a quadratic arc
   scratchX.length = 0; scratchZ.length = 0;
@@ -313,6 +325,9 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
     const sa = Math.min(1, Math.max(0, (i * ds1 - holdS) / taper)), sb = Math.min(1, Math.max(0, (r1.length - holdE - i * ds1) / taper));
     wgt[i] = sa * sa * (3 - 2 * sa) * sb * sb * (3 - 2 * sb);
   }
+  // v3: runs between consecutive pins (beneath a bridge span) are held exactly, easing in either side
+  const held = isPin ? pinHold(pts, isPin, r1.x, r1.z, n1, ds1, taper) : null;
+  if (held) for (let i = 0; i < n1; i++) wgt[i] *= held[i];
   // ~Gaussian smoothing (3 box passes, running sums: O(n) whatever the width)
   const sigma = (cornerR * 0.45) / ds1;
   const rad = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2));
@@ -345,7 +360,7 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
     const next = new Set<number>();
     for (const i of bad) {
       for (let j = Math.max(1, i - 2); j <= Math.min(n1 - 2, i + 2); j++) {
-        const w = Math.max(wgt[j], 0.15 * Math.min(1, wgt[i] * 4));
+        const w = held ? Math.max(wgt[j], 0.15 * Math.min(1, wgt[i] * 4)) * held[j] : Math.max(wgt[j], 0.15 * Math.min(1, wgt[i] * 4));
         tx[j] = x[j] + (0.25 * x[j - 1] + 0.25 * x[j + 1] - 0.5 * x[j]) * w; tz[j] = z[j] + (0.25 * z[j - 1] + 0.25 * z[j + 1] - 0.5 * z[j]) * w;
       }
       for (let j = Math.max(1, i - 2); j <= Math.min(n1 - 2, i + 2); j++) { x[j] = tx[j]; z[j] = tz[j]; }
@@ -353,7 +368,7 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
     for (const i of bad) for (let j = Math.max(1, i - 3); j <= Math.min(n1 - 2, i + 3); j++) if (wgt[j] > 0.02 && turnAt(j) > maxTurn) next.add(j);
     bad = [...next];
   }
-  if (extras.hard) relaxClear(x, z, n1, ds1, extras.hard, field, loa, beam, hullMargin(loa));
+  if (extras.hard) relaxClear(x, z, n1, ds1, extras.hard, field, loa, beam, hullMargin(loa), false, held);
   const r2 = resample(x, z, r1.n, 1.0, MAX_SAMPLES);
   const n = r2.n, ds = r2.ds, length = r2.length;
   const out = new Float32Array(n * 2);
@@ -428,6 +443,34 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
     pts: out, hdg, n, ds, length, vrel, q, Q, sOfQ, rev,
     w0: extras.w0 ? Float32Array.from(extras.w0) : null, w1: extras.w1 ? Float32Array.from(extras.w1) : null, laneA, laneB,
   };
+}
+
+/**
+ * v3: hold weights (0 = held exactly, 1 = free) over the resampled polyline: each run between two
+ * consecutive pinned control points is held, easing back over `taper` metres either side. Null when no
+ * two pins are consecutive.
+ */
+function pinHold(pts: readonly Vec2[], isPin: (p: Vec2) => boolean, x: Float64Array, z: Float64Array, n: number, ds: number, taper: number): Float64Array | null {
+  const nearest = (p: Vec2): number => {
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < n; i++) { const d = (x[i] - p[0]) ** 2 + (z[i] - p[1]) ** 2; if (d < bd) { bd = d; best = i; } }
+    return best;
+  };
+  const ranges: Array<[number, number]> = [];
+  for (let k = 1; k < pts.length; k++) {
+    if (!isPin(pts[k - 1]) || !isPin(pts[k])) continue;
+    const a = nearest(pts[k - 1]), b = nearest(pts[k]);
+    ranges.push([Math.min(a, b), Math.max(a, b)]);
+  }
+  if (!ranges.length) return null;
+  const held = new Float64Array(n).fill(1), t = Math.max(1, taper / ds);
+  for (let i = 0; i < n; i++) {
+    for (const [a, b] of ranges) {
+      const d = i < a ? a - i : i > b ? i - b : 0, u = Math.min(1, d / t), w = u * u * (3 - 2 * u);
+      if (w < held[i]) held[i] = w;
+    }
+  }
+  return held;
 }
 
 /**

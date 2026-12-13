@@ -16,11 +16,20 @@ const { values } = parseArgs({ options: {
 } });
 const shot = fileURLToPath(new URL("./shot.mjs", import.meta.url));
 const quay = { target: [-86, 5, -133], distance: 214 };
+const pond = { target: [-140, 18.2, 96], distance: 95, pitchDeg: 35, yawDeg: 48 };
 const sets = {
+  garden: [
+    [18.5, "heart"], [15.5, "heart", pond], [22, "heart", pond],
+    [12, "heart", { target: [-146, 19, 62], distance: 279, pitchDeg: 24, yawDeg: 55 }],
+    [15.5, "heart", { target: [-56, 6, -109], distance: 94, pitchDeg: 24, yawDeg: 64 }],
+    [18.5, "heart", { target: [-69, 20, -167], distance: 229, pitchDeg: 19, yawDeg: 45 }],
+    [18.5, "heart", { target: [-105, 33, -100], distance: 496, pitchDeg: 14, yawDeg: 45 }],
+    [6.5, "heart", { target: [-200, 43, -82], distance: 335, pitchDeg: 12, yawDeg: 45 }],
+  ],
   light: [[12, "heart"], [12, "overview"], [18.5, "heart", quay], [22, "heart"], [6.5, "heart"], [18.5, "heart"], [22, "heart", quay]],
   stale: [1000, 150, 650, 1000].map((distance) => [22, "heart", { distance }]),
 };
-if (values.only && !Object.hasOwn(sets, values.only)) throw Error("--only must be light or stale");
+if (values.only && !Object.hasOwn(sets, values.only)) throw Error("--only must be garden, light or stale");
 if (!["high", "medium", "low"].includes(values.quality)) throw Error("Unknown quality tier");
 if (!["spring", "summer", "autumn", "winter"].includes(values.season)) throw Error("Unknown season");
 

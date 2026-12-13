@@ -3,6 +3,7 @@ import { Search, BookOpen, House, CircleHelp, Camera, ZoomIn, ZoomOut } from "lu
 import { ACTIONS, type HarbourAction, useHarbourAction } from "./KeyList";
 import { useStore, useUISlice } from "./hooks";
 import { WatchStartButton } from "./WatchControls";
+import { isArchipelago } from "./services";
 
 export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
   onClose: () => void; shortcuts: boolean; setShortcuts: (enabled: boolean) => void;
@@ -33,6 +34,7 @@ export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
         <div className="hb-help-actions">{button("postcard", Camera)}{button("previous")}{button("next")}
           {selected?.kind === "boat" && button("follow")}</div>
         <details><summary>View controls</summary><div className="hb-help-actions">
+          {isArchipelago(store.ctx) && (["waterline", "passage", "atlas", "orbitLeft", "orbitRight"] as const).map((id) => button(id))}
           {(["up", "down", "left", "right"] as const).map((id) => button(id))}
           {button("zoomIn", ZoomIn)}{button("zoomOut", ZoomOut)}
         </div></details>

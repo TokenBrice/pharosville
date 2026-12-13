@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../world/aerial";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * Chain house flags (D17): the crest flown large over each harbour office, on a topmast stepped above the
@@ -68,6 +69,7 @@ uniform vec3 uHorizon;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform float uNight;
+uniform float uAizuriSat;
 varying vec2 vUv;
 varying vec2 vFlagUv;
 varying float vShade;
@@ -77,6 +79,11 @@ varying vec3 vWorldPos;
 ${AERIAL_GLSL}
 void main() {
   vec4 t = texture2D(uCrests, vUv);
+  // Rule of One Scarlet: tame vivid red static chain banners (e.g. Tron crimson) toward Bengara ochre (#8c4a36)
+  // so no static harbour signage intrudes on the reserved market-alarm scarlet band.
+  float redDom = smoothstep(0.18, 0.42, t.r - max(t.g, t.b)) * smoothstep(0.18, 0.45, t.r);
+  vec3 bengara = vec3(0.26, 0.068, 0.037);
+  t.rgb = mix(t.rgb, bengara * (0.75 + 0.5 * t.r), redDom * 0.78);
   vec3 N = normalize(vWorldN) * (gl_FrontFacing ? 1.0 : -1.0);
   vec3 V = normalize(cameraPosition - vWorldPos);
   // subtle woven linen cloth grain & stitched hem border (AA-faded to 1.0 at overview)
@@ -100,6 +107,10 @@ void main() {
   vec3 rim = t.rgb * uSunColor * pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 3.0) * sunFace * daySun * 0.10;
   // lit as cloth; the truck lamp at the hoist head
   vec3 c = t.rgb * clothTex * (uLight * shade + uGlow * (1.0 - smoothstep(0.0, ${CREST_GLOW_REACH.toFixed(2)}, vHoist))) + sss + rim;
+  // DEWS aizuri-e contraction toward Prussian indigo during storms (uAizuriSat == 1.0 in CALM / v2)
+  float cy = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  vec3 prussian = mix(vec3(cy), vec3(cy) * vec3(0.32, 0.96, 1.88), 0.6);
+  c = mix(prussian, c, clamp(uAizuriSat, 0.0, 1.0));
   hbAerial(c, vWorldPos, ${(1 - CREST_AIR).toFixed(2)});
   gl_FragColor = vec4(c, 1.0);
 }`;
@@ -160,6 +171,7 @@ export class CrestFlags {
         uSunDir: air?.uSunDir ?? { value: new THREE.Vector3(0.4, 0.5, 0.3).normalize() },
         uSunColor: air?.uSunColor ?? { value: new THREE.Color(0, 0, 0) },
         uNight: air?.uNight ?? { value: 0 },
+        uAizuriSat: woodblockGlobals.uAizuriSat,
       },
     });
     this.flags = new THREE.InstancedMesh(g, this.mat, max);

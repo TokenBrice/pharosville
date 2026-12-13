@@ -22,7 +22,7 @@ const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math
 // monogram is lettering inked from the cloth's own value: cream on dark cloth, a deep shade of it on light (the two
 // give the cloth equal contrast near 0.24 luminance). Far (k → 0) the ground melts into the cloth (+15 %) and the ink
 // keeps its hue at half the value contrast (a grey shift, never a mix with the cloth): a soft patch of her colours.
-// Seams, tabling, mottle and the far value law (hbFarCloth) run over the print, as over the cloth.
+// The cloth seams stop outside the device. The far value law (hbFarCloth) applies to the whole sail.
 export function printContrast(discRenderPx: number, dpr: number, highlight = 0): number {
   return Math.max(smooth(PRINT_SOFT_PX, PRINT_FULL_PX, discRenderPx / Math.max(dpr, 0.25)), smooth(PRINT_HI[0], PRINT_HI[1], highlight));
 }
@@ -63,11 +63,6 @@ float hbPrintPaper = 0.0;
 // mod / floor, or a slot on atlas column 0 (a multiple of the grid width: USDe's 320) flips per pixel between its
 // own tile and the clamped edge of the row above. Integers round to themselves, so -1 / -2 / -10 - n stay put.
 float hbFleetSlot() { return floor(vFleetBrand.a + 0.5); }
-float hbSeam(float c, float period, float w) {
-  float f = abs(fract(c / period + 0.5) - 0.5) * period;
-  float aa = fwidth(c) * 0.75 + 1e-5;
-  return 1.0 - smoothstep(w - aa, w + aa, f);
-}
 ${FLEET_FAR_FRAG}
 float hbPrintHi() { return smoothstep(${f1(PRINT_HI[0])}, ${f1(PRINT_HI[1])}, vFleetMisc.x); }
 // E04 print law: 0.98 / era = the roundel's diameter in render px
@@ -116,16 +111,13 @@ void hbFleetPaint(inout vec3 c) {
   if (mode < 1.5) return;
   float t = vPaintB.w;
   float aa = fwidth(t) + 1e-4;
-  hbFleetWaterline = 1.0 - smoothstep(0.0, 0.28 + aa, t);
+  // Pitch below the first course and a sun-bleached plank beneath the rail.
+  hbFleetWaterline = 1.0 - smoothstep(0.04 - aa, 0.22 + aa, t);
+  c *= 1.0 - 0.38 * hbFleetWaterline + 0.14 * smoothstep(0.65 - aa, 0.72 + aa, t);
   if (mode > 3.5) {
-    // LOD: the sheer stripe is painted, not modelled
-    float s = smoothstep(0.80 - aa, 0.80 + aa, t) * (1.0 - smoothstep(0.93 - aa, 0.93 + aa, t));
-    c = mix(c, vPaintB.rgb, s);
-    hbWeather(c, t, aa);
     hbFarLodHull(c, t, aa);
     return;
   }
-  hbWeather(c, t, aa);
   if (vPaintC.y > 0.5) {
     // a name board on each bow quarter: a contrasting board, a run of lettering on it
     float u = vPaintC.x, au = fwidth(u) + 1e-4;
@@ -153,14 +145,9 @@ void hbFleetColor(inout vec3 c) {
   vec2 e = vFleetUV.zw;
   vec2 ex = dFdx(e), ey = dFdy(e);
   vec2 su = vFleetUV.xy;
-  float seams = hbSeam(su.y, 0.125, 0.006);
-  float brails = hbSeam(su.x, 0.2, 0.005) * smoothstep(0.05, 0.10, min(su.x, 1.0 - su.x));
-  float tabling = max(1.0 - smoothstep(0.015, 0.032, min(su.x, 1.0 - su.x)), 1.0 - smoothstep(0.018, 0.036, min(su.y, 1.0 - su.y)));
-  float fine = 1.0 - smoothstep(0.02, 0.08, fwidth(su.y));
-  float fineX = 1.0 - smoothstep(0.02, 0.08, fwidth(su.x));
   vec2 sx2 = dFdx(su), sy2 = dFdy(su);
-  vec2 sw = fwidth(su) + 1e-4;
-  float weaveFine = 1.0 - smoothstep(0.006, 0.026, max(sw.x, sw.y));
+  vec2 sw = abs(sx2) + abs(sy2) + 1e-4;
+  float fine = 1.0 - smoothstep(0.02, 0.08, max(sw.x, sw.y));
   float er = length(e - 0.5), era = fwidth(er) + 1e-5;
   // the roundel is clamped to the sail outline with a small margin (1.5% of its size, ≥ 1 px): px to the luff,
   // leech, foot and head along the sail-space gradients
@@ -190,7 +177,7 @@ void hbFleetColor(inout vec3 c) {
     // brand sail cover (flaked low on the boom, or a square rig's brailed bundle under its yard): a pale lacing band
     // along its top, lacing ties
     float band = 1.0 - smoothstep(0.035, 0.08, abs(su.y - 0.9));
-    float ties = (1.0 - smoothstep(0.025, 0.05, abs(fract(su.x * 7.0) - 0.5))) * smoothstep(0.3, 0.6, su.y);
+    float ties = (1.0 - smoothstep(0.028 - 5.0 * sw.x, 0.028 + 5.0 * sw.x, abs(fract(su.x * 5.0) - 0.5))) * smoothstep(0.3, 0.6, su.y) * fine;
     vec3 fam = c;
     c *= mix(dyed, vec3(0.8, 0.76, 0.66), band * 0.65);
     // the coin's roundel printed on each side of the furled cover (hull-kit bakes it in the side plane, u along +x; on
@@ -216,25 +203,24 @@ void hbFleetColor(inout vec3 c) {
       } else t = textureGrad(uEmblems, uv, gx, gy);  // premultiplied
       c = hbPrint(c, fam, t, t.a * show, hbPrintK(era), slot >= uEmblemLetters);
     }
-    c *= 1.0 - ties * 0.22;                                // lacing over the print
+    c *= 1.0 - ties * 0.22 * smoothstep(0.54, 0.62 + era, er);
     #ifndef HB_LITE
       hbFleetBump = (ties * 0.009 + sin(su.x * 38.0 + su.y * 6.0) * 0.0035) * fine;
     #endif
   } else if (kind > 0.5) {
     vec4 dye = vSailDye;
     vec3 fam = c;
-    // uneven dye take-up: canvas, not plastic
-    float mott = sin(su.x * 13.0 + sin(su.y * 9.0) * 1.6) * sin(su.y * 21.0 - su.x * 4.0);
+    // Exported glTF v runs from the head (0) to the foot (1). The cover has separate baked UVs.
     bool squareSail = abs(vFleetRig.y - 1.0) < 0.5;
-    float brailMask = squareSail ? brails * fineX : 0.0;
+    float footY = squareSail ? 0.90 : 0.93;
     if (dye.w > 0.5) {
       // Brand-dyed canvas by sail-plan role (aMeta.z): the body dyed · headsails a light tint with a brand band at
       // foot and leech · upper sails lighter · a titan's head band a deeper shade. A near-white brand (mode 2)
-      // keeps the canvas and bands it. Woven flax cloth shows through (0.22). Square sails
+      // keeps the canvas and bands it. Woven flax cloth shows through. Square sails
       // (node 1: hung from _heel / the yards, both side edges alike) take the band along the foot only, a little deeper.
       float role = vFleetMisc.w;
-      vec3 cloth = fam, pig = hbDyeChroma(dye.rgb), body = mix(pig, cloth, 0.22);
-      float foot = 1.0 - smoothstep((squareSail ? 0.1 : 0.07) - sw.y, (squareSail ? 0.1 : 0.07) + sw.y, su.y);
+      vec3 cloth = fam, pig = hbDyeChroma(dye.rgb), body = mix(pig, cloth, 0.18);
+      float foot = smoothstep(footY - sw.y, footY + sw.y, su.y);
       float edge = squareSail ? foot : max(smoothstep(0.93 - sw.x, 0.93 + sw.x, su.x), foot);
       vec3 base;
       if (dye.w > 1.5) base = role > 2.5 ? pig : mix(cloth, pig, edge);
@@ -242,11 +228,21 @@ void hbFleetColor(inout vec3 c) {
       else if (role > 1.5) base = mix(cloth, body, 0.65);
       else if (role > 0.5) base = mix(mix(cloth, body, 0.32), pig, edge);
       else base = body;
-      // uneven dye take-up and a sun-faded head
-      base *= 0.97 + 0.05 * mott;
-      c = mix(base, base * 1.1 + 0.015, smoothstep(0.5, 1.0, su.y) * 0.5);
+      c = base;
     }
-    hbSailOpaque = (seams * 0.45 + tabling * 0.55 + brailMask * 0.62) * fine;  // 06-F12: they stand dark in the backlit glow
+    // Two seams and the turned hem are printed outside the device, on either tack.
+    float outside = smoothstep(0.55, 0.62 + era, er);
+    float seams = 1.0 - smoothstep(0.006 - sw.y, 0.006 + sw.y, abs(abs(su.y - 0.5) - 0.31));
+    float hem = 1.0 - smoothstep(0.017 - max(sw.x, sw.y), 0.027 + max(sw.x, sw.y), min(min(su.x, 1.0 - su.x), min(su.y, 1.0 - su.y)));
+    float stitching = (seams * 0.21 + hem * 0.36) * outside * fine;
+    float yard = squareSail ? 1.0 - smoothstep(0.025 - sw.y, 0.16 + sw.y, su.y) : 0.0;
+    float fold = smoothstep(0.29, 0.41, abs(su.x - 0.5 + 0.06 * (su.y - 0.5)));
+    c *= 1.05 - 0.23 * yard - 0.15 * fold + 0.05 * (1.0 - su.y);
+    c *= 1.0 - stitching;
+    hbSailOpaque = min(1.0, 1.7 * stitching + 0.34 * yard);
+    #ifndef HB_LITE
+      hbFleetBump = (0.012 * fold - 0.018 * stitching) * fine * (1.0 - vFleetRig.x);
+    #endif
     // furled canvas (rolled jib, square sails on their yards): weathered cloth, not a white bar
     c = mix(c, c * vec3(0.66, 0.62, 0.55), smoothstep(0.35, 0.95, vFleetRig.x));
     float slot = hbFleetSlot();
@@ -280,24 +276,9 @@ void hbFleetColor(inout vec3 c) {
       } else t = textureGrad(uEmblems, uv, gx, gy); // premultiplied
       float a = t.a * show;
       c = hbPrint(c, fam, t, a, k, letters);
-      c *= mix(1.0, 0.97 + 0.05 * mott, a);
       // ink-only backlit silhouette: unbleached linen roundel grounds glow honey-gold while ink & rings silhouette
       hbSailOpaque = max(hbSailOpaque, a * 0.72 * (1.0 - hbPrintPaper * 0.75));
     }
-    c *= 1.0 - (seams * 0.07 + tabling * 0.09) * fine;    // cloths + tabling, over the print
-    c = mix(c, vec3(0.14, 0.10, 0.065), brailMask * 0.52); // vertical dark-hemp brail cords over square sails
-    // woven linen cross-hatch micro-texture & 2D quilted billow pillowing (AA-faded at range, preserves emblem legibility)
-    float wWarp = sin(su.x * 240.0) * 0.5 + 0.5;
-    float wWeft = sin(su.y * 210.0) * 0.5 + 0.5;
-    float weave = (wWarp * 0.52 + wWeft * 0.48 - 0.5) * weaveFine;
-    float hatch = ((wWarp - 0.5) * (wWeft - 0.5)) * 2.0 * weaveFine;
-    c *= 1.0 + weave * 0.048 + hatch * 0.028;
-    #ifndef HB_LITE
-      float pV = sin(fract(su.y / 0.125) * 3.14159265);
-      float pU = squareSail ? (0.45 + 0.55 * sin(fract(su.x / 0.2) * 3.14159265)) : 1.0;
-      float panelPillow = pV * pU;
-      hbFleetBump = (panelPillow * 0.026 - seams * 0.010 - brailMask * 0.012 + tabling * 0.008 + weave * 0.005) * fine * (1.0 - vFleetRig.x * 0.65);
-    #endif
     hbFarCloth(c);                                         // far: the whole sail, print and all
   } else if (vFleetRig.z > 0.5) {
     c = dyed * 1.15;                                       // house pennant in the brand colour (no national ensign)
@@ -328,20 +309,13 @@ void hbHullWaterline(inout vec3 c, vec3 worldPos) {
   float hullOriginY = vHullSea.x;
   float afloat = 1.0 - smoothstep(0.6, 1.8, hullOriginY);
   if (afloat <= 0.001) return;
-  float u = vPaintC.x;
   float waveH = hbHullWaveY(worldPos.xz, uRunup.y, uRunup.x * vHullSea.y);
   float wlH = worldPos.y - waveH - 0.04;
   float aa = fwidth(worldPos.y) + 1e-3;
-  float wet = (1.0 - smoothstep(-0.04, 0.34 + aa, wlH)) * afloat;
-  float sub = (1.0 - smoothstep(-0.18 - aa, 0.02 + aa, wlH)) * afloat;
+  // A single dark stroke follows the actual swell. Keep the branded boot-top in its own hue.
+  float wet = (1.0 - smoothstep(0.015 - aa, 0.21 + aa, wlH)) * afloat;
   hbFleetWaterline = max(hbFleetWaterline, wet);
-  c *= (1.0 - 0.28 * wet * wet) * (1.0 - 0.14 * sub);
-  #ifndef HB_LITE
-    float algNoise = 0.65 + 0.35 * sin(u * 29.0 + sin(u * 7.0) * 2.5);
-    float algU = (wlH - 0.06) / max(0.085, aa);
-    float algae = exp(-algU * algU) * algNoise * afloat;
-    c = mix(c, vec3(0.065, 0.082, 0.042), algae * 0.34);
-  #endif
+  c = mix(c, mix(vec3(0.009, 0.031, 0.035), c * 0.62, vFleetMisc.w), 0.72 * wet);
 }
 // adjusts roughness & bump height after hbPattern for woven sails, covers, pennants & wet-varnish hull waterlines
 void hbFleetSurface(inout float rough, inout float bumpH) {
@@ -357,7 +331,7 @@ void hbFleetSurface(inout float rough, inout float bumpH) {
     bumpH = hbFleetBump;
   } else if (kind < 0.5 && vPaintA.w < 4.5) {
     if (hbFleetWaterline > 0.001) {
-      rough = mix(rough, 0.13, hbFleetWaterline * 0.88);
+      rough = mix(rough, 0.49, hbFleetWaterline);
     }
   }
 }

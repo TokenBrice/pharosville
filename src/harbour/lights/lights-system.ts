@@ -15,9 +15,11 @@ import { defaultSeaBounds, type Bounds4 } from "../ocean/sea-sdf";
 import { DynPool, dynPoolBoundsFor, GLINT_CANDIDATE_STRIDE, MAX_NIGHT_GLINTS } from "./dyn-pool";
 import type { DynPoolService } from "../engine/services";
 import type { OceanService } from "../ocean/ocean-system";
-import { enableLightReflectLayer } from "../ocean/reflect-layer";
+import { WB_DECOR_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
 
 const MAX_POINT = 16;
+/** The woodblock surfaces' "no arch pool" texture (woodblockGlobals' default), restored on dispose. */
+const ARCH_POOL_NONE = woodblockGlobals.uWbArchPool.value;
 const POOL_RES = 2048;
 
 interface NightGlintKindSpec { prom: number; reach: number; gain: number }
@@ -60,6 +62,38 @@ export function lampFar(distance: number, near: number, far: number): number {
 }
 
 /**
+ * Law 4 (v3 woodblock press only), calibrated in FINISHED linear Y against the finished beacon (WB_FINISHED_BEACON,
+ * ~0.685 after the softclip): a decorative lamp pixel never passes DECOR_LANTERN_CAP (<= 23.5 % of the beacon), split
+ * across the passes that can stack on it. Pass A prints the glass housing on WB_DECOR_RUNG.housing (hb_wb_emissive,
+ * clamped after the haze); Pass B's MAX-blended sprite bead (every non-analytical kind: the Stroll Garden's stone
+ * lanterns, pierheads, harbour lights, braziers, the waterfront lamps) peaks at DECOR_SPRITE_CAP, so housing + bead stay
+ * under the ceiling even if they added. A beam passing over a lamp lifts it by at most DECOR_BEAM_LIFT, still inside its
+ * share. A decorative pillar on the water peaks at DECOR_REFLECTION_CAP. Analytical lights (the storm signal's lanterns,
+ * the keeper's vigil) never take it.
+ */
+export const DECOR_LANTERN_CAP = WB_DECOR_RUNG.finished;
+export const DECOR_HOUSING_CAP = WB_DECOR_RUNG.housing;
+export const DECOR_SPRITE_CAP = WB_DECOR_RUNG.sprite;
+export const DECOR_REFLECTION_CAP = WB_DECOR_RUNG.reflection;
+export const DECOR_BEAM_LIFT = 0.25;
+
+/**
+ * v3: the Heptastadion's elevated arch lamps (`lamp` hung above ARCH_LAMP_MIN_Y). Their single water reflection is the
+ * sea's wbArchMirror, so they throw no night glint, no pillar and no pool into the shared (sea-sampled) pool texture:
+ * their pools bake into the woodblock surfaces' own arch pool instead (coffers and deck keep their warm light).
+ */
+export const ARCH_LAMP_MIN_Y = 18;
+export function isArchLamp(version: number | undefined, kind: string, y: number): boolean {
+  return version === 3 && kind === "lamp" && y > ARCH_LAMP_MIN_Y;
+}
+
+/** CPU twin of the sprite's v3 decorative gain: scales a peak display luminance `peak` under the sprite's share. */
+export function decorativeSpriteGain(peak: number, beam = 0, cap = DECOR_SPRITE_CAP): number {
+  const base = Math.min(1, (cap / (1 + DECOR_BEAM_LIFT)) / Math.max(peak, 1e-4));
+  return base * (1 + DECOR_BEAM_LIFT * Math.min(1, Math.max(0, beam)));
+}
+
+/**
  * All tiers keep sixteen shader slots (changing `visible` changes NUM_POINT_LIGHTS and recompiles
  * every lit program). By day and beyond the tier's promotion budget the lights sit at
  * intensity 0 (uniform colour 0). Patch three's point-light loop to skip those (a uniform branch) and to
@@ -97,6 +131,24 @@ float lhGlowAt(float kind, vec3 pos, float analytic) {
 }
 `;
 
+/**
+ * Law 4 (v3): uWbDecor = 1 on the woodblock press. lhDecor marks a decorative (non-analytical) light; lhDecorGain scales
+ * its colour so the peak display luminance (× the woodblock exposure) sits under `cap` (its pass's finished share),
+ * with DECOR_BEAM_LIFT of headroom inside it for the beam passing over (decorativeSpriteGain mirrors it).
+ */
+const GLSL_DECOR = /* glsl */ `
+uniform float uWbDecor, uWbExposure, uWbLadderRef;
+float lhDecor(float analytic) { return uWbDecor > 0.5 && analytic < 0.5 ? 1.0 : 0.0; }
+float lhDecorGain(vec3 c, float beamK, float cap) {
+  float peak = dot(c, vec3(0.2126, 0.7152, 0.0722)) * uWbExposure;
+  float base = min(1.0, cap / ${(1 + DECOR_BEAM_LIFT).toFixed(2)} * uWbLadderRef / max(peak, 1e-4));
+  return base * (1.0 + ${DECOR_BEAM_LIFT.toFixed(2)} * clamp(beamK, 0.0, 1.0));
+}
+`;
+
+/** Peak of a pillar's ripple (across × along × shimmer) that the v3 decorative gain is measured against. */
+const PILLAR_PEAK = 1.9;
+
 function quad(): THREE.InstancedBufferGeometry {
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3));
@@ -119,10 +171,19 @@ export class LightsSystem implements WorldSystem {
   private readonly spriteGeo = quad();
   private readonly pillarGeo = quad();
   private poolRT!: THREE.WebGLRenderTarget;
+  /** v3: the arch lamps' own pool (sampled by the woodblock surfaces only, never the sea); null without arch lamps. */
+  private archRT: THREE.WebGLRenderTarget | null = null;
+  private readonly archBounds = new THREE.Vector4();
+  private poolMat!: THREE.ShaderMaterial;
+  private version: number | undefined;
+  /** Per light: 1 = a v3 elevated arch lamp (isArchLamp). */
+  private iArch!: THREE.InstancedBufferAttribute;
   private readonly copy = new FullscreenPass(COPY_FRAG, { uSource: { value: null } }, { name: "hb_pool_resize" });
   private poolScene = new THREE.Scene();
   private readonly poolCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
   private sprites!: THREE.Mesh;
+  /** v3 only: the decorative beads' MAX-blended pass over the same instances (Law 4). */
+  private beads: THREE.Mesh | undefined;
   private pillars!: THREE.Mesh;
   private readonly points: THREE.PointLight[] = [];
   private pointCount = MAX_POINT;
@@ -157,6 +218,7 @@ export class LightsSystem implements WorldSystem {
     this.store = getLightsStore(ctx);
     this.ground = ctx.services.get("ground");
     const layout = ctx.services.get("layout");
+    this.version = layout?.version;
     for (const l of layout?.lights ?? []) this.store.add(l.kind, l.position, l.color);
     // the lamplighting wave (05-P3): ranked by distance from the Pharos out to the furthest layout light
     const ph = layout?.landmarks?.find((l) => l.id === "pharos")?.position ?? [0, 0, 0];
@@ -175,11 +237,13 @@ export class LightsSystem implements WorldSystem {
     const u = ctx.uniforms;
 
     // ---- pool projection (top-down, additive rgb, MAX height in alpha)
-    const poolMat = new THREE.ShaderMaterial({
-      uniforms: { uBounds: mats.pool.uPoolBounds },
+    // uArchPass 0 bakes the shared pool (every light but the v3 arch lamps); 1 bakes the arch lamps alone into archRT
+    const poolMat = this.poolMat = new THREE.ShaderMaterial({
+      uniforms: { uBounds: mats.pool.uPoolBounds, uArchBounds: { value: this.archBounds }, uArchPass: { value: 0 } },
       vertexShader: /* glsl */ `
-        uniform vec4 uBounds;
-        attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar;
+        uniform vec4 uBounds, uArchBounds;
+        uniform float uArchPass;
+        attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iArch;
         varying vec2 vQ; varying vec3 vC; varying float vH; varying float vMount; varying float vR;
         void main() {
           float R = iPar.z;
@@ -188,8 +252,10 @@ export class LightsSystem implements WorldSystem {
           vC = iCol.rgb * abs(iPar.w);
           vH = iPos.y; vMount = max(abs(iPar.y), 0.5);
           vec2 w = iPos.xz + position.xy * 2.0 * R;
-          vec2 uv = (w - uBounds.xy) * uBounds.zw;
-          gl_Position = R > 0.0 && iCol.a > 0.5 ? vec4(uv * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+          vec4 B = uArchPass > 0.5 ? uArchBounds : uBounds;
+          vec2 uv = (w - B.xy) * B.zw;
+          bool pass = (iArch > 0.5) == (uArchPass > 0.5);
+          gl_Position = R > 0.0 && iCol.a > 0.5 && pass ? vec4(uv * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
         }`,
       fragmentShader: /* glsl */ `
         varying vec2 vQ; varying vec3 vC; varying float vH; varying float vMount; varying float vR;
@@ -208,14 +274,22 @@ export class LightsSystem implements WorldSystem {
     this.poolScene.add(poolMesh);
 
     // ---- sprites
-    const spriteMat = new THREE.ShaderMaterial({
-      uniforms: { uWindowGlow: u.uWindowGlow, uNight: u.uNight, uPx: this.uPx, ...beamLightUniforms(getBeamUniforms(ctx)), ...lampWaveUniforms },
+    // Law 4 on the v3 woodblock press: decorative lanterns print as restrained amber beads (0 = v2, unchanged)
+    const wbDecor = { value: layout?.version === 3 ? 1 : 0 };
+    const ladder = { uWbDecor: wbDecor, uWbExposure: woodblockGlobals.uWbExposure, uWbLadderRef: woodblockGlobals.uWbLadderRef };
+    const spriteUniforms = { uWindowGlow: u.uWindowGlow, uNight: u.uNight, uPx: this.uPx, ...beamLightUniforms(getBeamUniforms(ctx)), ...lampWaveUniforms, ...ladder };
+    // v3 draws the sprites twice from one instance buffer: the additive pass keeps the analytical glows (and every
+    // v2 sprite, which never culls), the bead pass prints the decorative beads with MAX blending, so a bead over its
+    // lamp's own glass (already printed on the decorative rung) never stacks past the rung
+    const spriteMaterial = (beadPass: 0 | 1, blend: Partial<THREE.ShaderMaterialParameters>) => new THREE.ShaderMaterial({
+      uniforms: { ...spriteUniforms, uWbBeadPass: { value: beadPass } },
       vertexShader: /* glsl */ `
         ${GLSL_GLOW}
         ${BEAM_LIGHT_GLSL}
-        uniform float uPx;
+        ${GLSL_DECOR}
+        uniform float uPx, uWbBeadPass;
         attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iAna;
-        varying vec2 vQ; varying vec3 vC; varying float vHalo;
+        varying vec2 vQ; varying vec3 vC; varying float vHalo; varying float vBead;
         void main() {
           vQ = position.xy * 2.0;
           vec4 mv = viewMatrix * vec4(iPos, 1.0);
@@ -231,25 +305,47 @@ export class LightsSystem implements WorldSystem {
           mv.z += 0.6;
           vC = iCol.rgb * iCol.a * lhGlowAt(iPar.y, iPos, iAna) * (0.35 + 0.65 * k) * (1.0 - 0.5 * far);
           // the quay lamps answer the beam as it passes over them (05-P1)
-          vC *= 1.0 + 0.8 * dot(hbBeamLight(iPos, vec3(0.0, 1.0, 0.0)), vec3(0.3333));
-          gl_Position = iPar.x > 0.0 && iCol.a > 0.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+          float beamK = dot(hbBeamLight(iPos, vec3(0.0, 1.0, 0.0)), vec3(0.3333));
+          vBead = lhDecor(iAna);
+          if (vBead > 0.5) vC *= lhDecorGain(vC, beamK, ${DECOR_SPRITE_CAP.toFixed(4)});
+          else vC *= 1.0 + 0.8 * beamK;
+          bool other = uWbDecor > 0.5 && (vBead > 0.5) != (uWbBeadPass > 0.5);
+          gl_Position = iPar.x > 0.0 && iCol.a > 0.0 && !other ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        varying vec2 vQ; varying vec3 vC; varying float vHalo;
+        varying vec2 vQ; varying vec3 vC; varying float vHalo; varying float vBead;
         void main() {
           float r2 = dot(vQ, vQ) * 9.0;
+          if (vBead > 0.5) {
+            // v3: a crisp printed amber bead and one flat bokashi step of halo (no gaussian airbrush, no white core)
+            float r = sqrt(r2), aa = fwidth(r) + 1e-3;
+            float bead = 1.0 - smoothstep(0.36 - aa, 0.36 + aa, r);
+            float ring = (1.0 - smoothstep(0.9 - aa, 0.9 + aa, r)) * vHalo * 2.2;
+            gl_FragColor = vec4(vC * max(bead, ring), 0.0);   // MAX blend: alpha 0 keeps the target's alpha
+            return;
+          }
           float core = exp(-r2 * 6.0);
           float halo = exp(-r2 * 1.1) * vHalo;
           gl_FragColor = vec4(vC * (core + halo), 1.0);
         }`,
       transparent: true, depthWrite: false, fog: false,
+      ...blend,
+    });
+    this.sprites = new THREE.Mesh(this.spriteGeo, spriteMaterial(0, {
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    });
-    this.sprites = new THREE.Mesh(this.spriteGeo, spriteMat);
+    }));
     this.sprites.frustumCulled = false;
     this.sprites.renderOrder = 11;
     this.sprites.name = "harbour-light-sprites";
+    if (wbDecor.value) {
+      this.beads = new THREE.Mesh(this.spriteGeo, spriteMaterial(1, {
+        blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendEquationAlpha: THREE.MaxEquation,
+      }));
+      this.beads.frustumCulled = false;
+      this.beads.renderOrder = 11;
+      this.beads.name = "harbour-light-beads";
+    }
 
     // ---- water pillars
     const g = this.ground;
@@ -259,9 +355,11 @@ export class LightsSystem implements WorldSystem {
         uGround: { value: g?.texture ?? null }, uGroundB: { value: g ? new THREE.Vector4(g.bounds[0], g.bounds[3], 1 / (g.bounds[2] - g.bounds[0]), 1 / (g.bounds[3] - g.bounds[1])) : new THREE.Vector4() },
         uHasGround: { value: g ? 1 : 0 },
         uPillarCloseFade: { value: 0 },
+        ...ladder,
       },
       vertexShader: /* glsl */ `
         ${GLSL_GLOW}
+        ${GLSL_DECOR}
         uniform float uPillarCloseFade;
         attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iWet; attribute float iAna;
         varying vec2 vQ; varying vec3 vC; varying vec2 vW; varying vec2 vL;
@@ -275,10 +373,12 @@ export class LightsSystem implements WorldSystem {
           vec2 p = iPos.xz + side * position.x * wid * (1.0 + t * 0.6) + toCam * (iWet + (t - 0.04) * len);
           vQ = vec2(position.x * 2.0, t); vW = p;
           vL = vec2(position.x * wid, t * len + iPos.x * 0.37 + iPos.z * 0.61);   // pillar frame (m), per-light phase
-          // fade with distance (the overview keeps a hint); on High retire close flat quads (< 560 m) in favour of DynPool + GGX glints
+          // fade with distance (the overview keeps a hint); on High retire close flat quads (< 560 m) in favour of DynPool and glints
           float camD = distance(cameraPosition, iPos);
           float closeFade = mix(1.0, smoothstep(360.0, 560.0, camD), uPillarCloseFade);
           vC = iCol.rgb * lhGlowAt(iPar.y, iPos, iAna) * 0.85 * mix(1.0, 0.3, smoothstep(220.0, 900.0, camD)) * closeFade * (iPar.x < 0.4 ? 0.5 : 1.0);
+          // v3: a decorative lamp's ripple stays on its reflection share of the finished decorative rung
+          if (lhDecor(iAna) > 0.5) vC *= lhDecorGain(vC * ${PILLAR_PEAK.toFixed(1)}, 0.0, ${(DECOR_REFLECTION_CAP * (1 + DECOR_BEAM_LIFT)).toFixed(4)});
           bool show = iCol.a > 0.0 && iPar.w < 0.0 && closeFade > 0.001;
           gl_Position = show ? projectionMatrix * viewMatrix * vec4(p.x, 1.1, p.y, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);   // above the swell crests
         }`,
@@ -308,12 +408,12 @@ export class LightsSystem implements WorldSystem {
     this.pillars.renderOrder = 9;
     this.pillars.name = "harbour-light-pillars";
     ctx.scene.add(this.sprites, this.pillars);
+    if (this.beads) ctx.scene.add(this.beads);
 
     // ---- real point lights (fixed shader count across every tier)
     for (let i = 0; i < MAX_POINT; i++) {
       const p = new THREE.PointLight(0xffae57, 0, 18, 2);
       p.castShadow = false;
-      enableLightReflectLayer(p);
       this.points.push(p);
       ctx.scene.add(p);
     }
@@ -340,7 +440,7 @@ export class LightsSystem implements WorldSystem {
     if (!high) ctx.services.get("ocean")?.bindDynPool?.(null, 0);
     this.dynPool.setActive(high);
     (this.pillars.material as THREE.ShaderMaterial).uniforms.uPillarCloseFade.value = high ? 1 : 0;
-    this.glintBudget = settings.tier === "high" ? 16 : settings.tier === "medium" ? 8 : 4;
+    this.glintBudget = settings.tier === "high" ? 16 : settings.tier === "medium" ? 8 : 0;
     const size = settings.tier === "low" ? 1024 : POOL_RES;
     if (this.poolRT.width !== size) {
       const previous = this.poolRT, next = previous.clone(); next.setSize(size, size);
@@ -373,6 +473,8 @@ export class LightsSystem implements WorldSystem {
     this.pillarGeo.setAttribute("iWet", this.iWet);
     this.iAna = new THREE.InstancedBufferAttribute(new Float32Array(this.cap), 1).setUsage(THREE.DynamicDrawUsage);
     this.spriteGeo.setAttribute("iAna", this.iAna);
+    this.iArch = new THREE.InstancedBufferAttribute(new Float32Array(this.cap), 1).setUsage(THREE.DynamicDrawUsage);
+    this.poolGeo.setAttribute("iArch", this.iArch);
     this.pillarGeo.setAttribute("iAna", this.iAna);
     for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) {
       g.setAttribute("iPos", this.iPos); g.setAttribute("iCol", this.iCol); g.setAttribute("iPar", this.iPar);
@@ -411,7 +513,10 @@ export class LightsSystem implements WorldSystem {
       P[i * 3] = l.position.x; P[i * 3 + 1] = l.position.y; P[i * 3 + 2] = l.position.z;
       if (!full) continue;
       const on = l.alive && l.on;
-      if (on && this.nearWater[i] === 0) this.nearWater[i] = this.isNearWater(l.position.x, l.position.z, l.position.y) ? 2 : 1;
+      const arch = isArchLamp(this.version, l.kind, l.position.y);
+      (this.iArch.array as Float32Array)[i] = arch ? 1 : 0;
+      // an arch lamp throws no pillar (wbArchMirror is its one reflection on the water)
+      if (on && this.nearWater[i] === 0) this.nearWater[i] = !arch && this.isNearWater(l.position.x, l.position.z, l.position.y) ? 2 : 1;
       (this.iWet.array as Float32Array)[i] = this.nearWater[i] === 2 ? this.wetDistance(l.position.x, l.position.z) : 0;
       (this.iAna.array as Float32Array)[i] = l.spec.analytic ? 1 : 0;
       C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
@@ -430,6 +535,7 @@ export class LightsSystem implements WorldSystem {
       this.iPar.addUpdateRange(0, L.length * 4); this.iPar.needsUpdate = true;
       this.iWet.addUpdateRange(0, L.length); this.iWet.needsUpdate = true;
       this.iAna.addUpdateRange(0, L.length); this.iAna.needsUpdate = true;
+      this.iArch.addUpdateRange(0, L.length); this.iArch.needsUpdate = true;
     }
   }
 
@@ -477,6 +583,7 @@ export class LightsSystem implements WorldSystem {
     // Zero RGB under additive blending and no depth writes; post clamps the opaque scene's alpha.
     // Never threshold a small glow: dawn/dusk contributions and all other lighting stay unchanged.
     this.sprites.visible = this.pillars.visible = g !== 0;
+    if (this.beads) this.beads.visible = g !== 0;
     for (let k = 0; k < MAX_POINT; k++) {
       const p = this.points[k], l = this.store.lights[this.bestI[k]];
       // lhGlowAt on the CPU: an analytical light sees the clock itself (D11), a decorative one its lamp's moment
@@ -491,12 +598,54 @@ export class LightsSystem implements WorldSystem {
     const r = ctx.renderer;
     const prev = r.getRenderTarget();
     const prevClear = r.getClearColor(this.clearColor), prevAlpha = r.getClearAlpha();
-    r.setRenderTarget(this.poolRT);
     r.setClearColor(0x000000, 0);
-    r.clear(true, false, false);
-    r.render(this.poolScene, this.poolCam);
-    r.setRenderTarget(prev);
-    r.setClearColor(prevClear, prevAlpha);
+    const archPass = this.poolMat.uniforms.uArchPass;
+    try {
+      archPass.value = 0;
+      r.setRenderTarget(this.poolRT);
+      r.clear(true, false, false);
+      r.render(this.poolScene, this.poolCam);
+      const arch = this.fitArchPool();
+      if (arch) {
+        archPass.value = 1;
+        r.setRenderTarget(arch);
+        r.clear(true, false, false);
+        r.render(this.poolScene, this.poolCam);
+      }
+    } finally {
+      archPass.value = 0;
+      r.setRenderTarget(prev);
+      r.setClearColor(prevClear, prevAlpha);
+    }
+  }
+
+  /**
+   * v3: fit the arch pool to the arch lamps' footprint (their pool radius around them, ~1 m a texel, at most 1024 a
+   * side) and publish it to the woodblock surfaces. Null (and the surfaces' arch pool off) when there is none.
+   */
+  private fitArchPool(): THREE.WebGLRenderTarget | null {
+    const L = this.store.lights;
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < L.length; i++) {
+      const l = L[i];
+      if (!isArchLamp(this.version, l.kind, l.position.y) || l.spec.pool <= 0) continue;
+      const R = l.radius * 2 + 2;
+      minX = Math.min(minX, l.position.x - R); maxX = Math.max(maxX, l.position.x + R);
+      minZ = Math.min(minZ, l.position.z - R); maxZ = Math.max(maxZ, l.position.z + R);
+    }
+    if (!(maxX > minX && maxZ > minZ)) {
+      woodblockGlobals.uWbArchPoolB.value.set(0, 0, 0, 0);
+      return null;
+    }
+    const w = Math.min(1024, Math.max(16, Math.ceil(maxX - minX))), h = Math.min(1024, Math.max(16, Math.ceil(maxZ - minZ)));
+    if (!this.archRT) {
+      this.archRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
+      this.archRT.texture.name = "HarbourArchPool";
+    } else if (this.archRT.width !== w || this.archRT.height !== h) this.archRT.setSize(w, h);
+    this.archBounds.set(minX, minZ, 1 / (maxX - minX), 1 / (maxZ - minZ));
+    woodblockGlobals.uWbArchPool.value = this.archRT.texture;
+    woodblockGlobals.uWbArchPoolB.value.copy(this.archBounds);
+    return this.archRT;
   }
 
   /**
@@ -532,8 +681,8 @@ export class LightsSystem implements WorldSystem {
   }
 
   /**
-   * Select up to `glintBudget` (16 High / 8 Med / 4 Low) prominent waterfront, pierhead, brazier and riding lights
-   * near open water for anisotropic GGX shimmer columns in the ocean shader. Strictly allocation-free.
+   * Select up to `glintBudget` (16 High / 8 Med / none on Low) prominent waterfront, pierhead, brazier and riding lights
+   * near open water for broken ink reflections in the ocean shader. Strictly allocation-free.
    */
   private pickNightGlints(ctx: EngineContext, g: number, farScale: number, ocean: OceanService | undefined): void {
     const dynCount = this.dynPool.glintCount;
@@ -556,6 +705,8 @@ export class LightsSystem implements WorldSystem {
       const kind = l.kind;
       if (kind === "window" || kind === "hearth") continue;
       if (l.position.y <= 0.2 || l.position.y > 45) continue;
+      // v3: the arch lamps' one water reflection is the sea's wbArchMirror (no second grid of glint ovals under it)
+      if (isArchLamp(this.version, kind, l.position.y)) continue;
       if (this.ground && kind !== "brazier" && kind !== "harbourlight" && kind !== "pierhead" && this.nearWater[i] !== 2) continue;
       const rawGlow = l.spec.analytic ? g : lampGlow(g, this.store.rankAt(l.position), w.spread);
       const glow = THREE.MathUtils.smoothstep(rawGlow, 0.02, 0.55) * l.k;
@@ -612,7 +763,14 @@ export class LightsSystem implements WorldSystem {
     this.dynPool.dispose();
     ctx.services.delete("dynPool");
     ctx.scene.remove(this.sprites, this.pillars, ...this.points);
+    if (this.beads) { ctx.scene.remove(this.beads); (this.beads.material as THREE.Material).dispose(); this.beads = undefined; }
     this.poolRT.dispose();
+    if (this.archRT) {
+      if (woodblockGlobals.uWbArchPool.value === this.archRT.texture) woodblockGlobals.uWbArchPool.value = ARCH_POOL_NONE;
+      woodblockGlobals.uWbArchPoolB.value.set(0, 0, 0, 0);
+      this.archRT.dispose();
+      this.archRT = null;
+    }
     this.copy.dispose();
     for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) g.dispose();
     (this.sprites.material as THREE.Material).dispose();

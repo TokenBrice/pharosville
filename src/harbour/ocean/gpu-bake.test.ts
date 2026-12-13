@@ -34,7 +34,8 @@ describe("prepared startup bakes", () => {
     const h = harness(); let published = false;
     const pending = bakeCloudAtlas(h.ctx).then((target) => { published = true; return target; });
     expect(h.renderer.render).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(32);
+    // Without KHR, compilation and reflection finish in the same submission frame.
+    await vi.advanceTimersByTimeAsync(16);
     expect(h.renderer.compile).toHaveBeenCalledOnce(); expect(h.renderer.render).not.toHaveBeenCalled();
     for (let i = 0; i < CLOUD_CELLS - 1; i++) {
       await vi.advanceTimersByTimeAsync(16);

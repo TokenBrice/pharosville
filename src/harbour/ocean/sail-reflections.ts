@@ -1,0 +1,437 @@
+/**
+ * Smeared sail reflections (v3 woodblock sea): ONE InstancedMesh of at most MAX_SAIL_REFLECTIONS flat water-plane
+ * streaks. Each streak is anchored under its hull and runs along the horizontal camera-to-boat vector toward the
+ * viewer, as long as the mirrored mast would reach on the water from this camera height (D·h / (H + h)). The press
+ * prints the hull end of that mirror as a painterly water mirror: a tapered stack of 7–10 crisp horizontal woodblock
+ * bars alternating Prussian ink (#031934) and the live sail pigment, smeared over ~1.72 masts of the hull and fading
+ * toward the viewer, so a boat hidden behind an island never leaves a stack floating on open water. The bars break on
+ * the sea's one world-anchored crest phase (wbCrestPhase, the same clock as the water highlights and the mirrored
+ * arch): they breathe and shear sideways in place, never travel — a moored hull keeps its dark waterline contact
+ * shadow (row 0) and no fake wake.
+ *
+ * Camera alignment: the instance matrix keeps the hull → camera axis (z) and the hull's projected width (x) in the
+ * water plane. The vertex shader lays every oval row along the camera's own horizontal right, so the rows print
+ * level on screen however obliquely the boat is seen, while the stack itself follows the mirrored mast (the same
+ * nadir-converging line as the mast above it): it never shears sideways off the hull.
+ *
+ * MRT: the material is a woodblock MRT writer (userData.wbMrt) whose HB_LITE program is chosen at draw time from
+ * the bound render target (one colour attachment = WoodblockMRTPass.lite = HB_LITE; two = full RT0 + RT1), so a
+ * quality-tier change that reaches the ocean before (or after) the post chain can never draw a one-output program
+ * into the two-attachment FBO ("Active draw buffers with missing fragment shader outputs").
+ */
+import * as THREE from "three";
+import { WB_INK_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
+import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, fleetUniformsOf } from "../fleet/fleet-material";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { duskParchment } from "../world/woodblock-materials";
+import { WB_CREST_PHASE_GLSL } from "./shaders/surface";
+import { SWELL_PHASE_GLSL } from "./waves";
+
+export const MAX_SAIL_REFLECTIONS = 160;
+/** Ink of the dark ovals between the sail-coloured ones (Prussian ink). */
+export const REFLECTION_INK = "#031934";
+/** Height above mean sea level of the streak plane (m): clear of calm-harbour swell, under every hull. */
+export const REFLECTION_Y = 0.32;
+/** The printed stack ends this many mast heights from the hull (the rest of the mirror is left to the sea). */
+export const REFLECTION_PRINT_MASTS = 1.72;
+/** Bars per stack: 7 … 10 by seed. */
+export const REFLECTION_OVALS: readonly [number, number] = [7, 10];
+/** How far a bar row breathes along the stack (share of a row) and shears across it (share of the hull width) on the crest. */
+export const REFLECTION_CREST_SWAY: readonly [number, number] = [0.12, 0.05];
+
+export interface SailReflectionInput {
+  x: number;
+  z: number;
+  /** Rig height above the waterline (m). */
+  mast: number;
+  /** Sail spread across (m): the hull's fore-and-aft extent when the heading below is known. */
+  width: number;
+  /** Optional bow direction on the water (unit-ish); with `beam` the streak spans the hull's projected width. */
+  fx?: number; fz?: number;
+  /** Optional athwartships extent (m): beam or yard, whichever is wider. */
+  beam?: number;
+  /** Linear sail colour. */
+  r: number; g: number; b: number;
+  /** Sail set 0 (struck) … 1 (full). */
+  set: number;
+  seed: number;
+}
+
+type StreakShape = Pick<SailReflectionInput, "x" | "z" | "mast" | "width"> & Partial<Pick<SailReflectionInput, "fx" | "fz" | "beam">>;
+
+/** Length on the water (m) of a mast of height h mirrored at horizontal distance d from a camera at height H. */
+export function reflectionLength(h: number, d: number, camHeight: number): number {
+  const H = Math.max(1, camHeight);
+  return Math.max(0, (d * h) / (H + h));
+}
+
+/** Fraction (0, 1] of a streak of `len` that the press prints: at most REFLECTION_PRINT_MASTS masts from the hull. */
+export function printedFraction(len: number, mast: number): number {
+  if (!(len > 0)) return 1;
+  return Math.min(1, Math.max(0.05, (mast * REFLECTION_PRINT_MASTS) / len));
+}
+
+/** Woodblock harmony under the hero sails: a confident print at Passage and Waterline (2.1: up from 0.72). */
+export const REFLECTION_STRENGTH = 0.84;
+/** Dusk: the mirrored cloth warms toward this parchment gold (its own value kept); night: it settles into Prussian ink. */
+export const REFLECTION_DUSK = "#efd29c";
+export const REFLECTION_NIGHT = "#28445c";
+/** uAtlasMix over which the stack fades out (gone by the Atlas: the swollen glyphs print without a mirror). */
+export const REFLECTION_ATLAS_FADE: readonly [number, number] = [0.2, 0.8];
+/** Opacity scale at night (the reflections sit back under the night ladder's lamps and windows). */
+export const REFLECTION_NIGHT_ALPHA = 0.7;
+/** Night: a warm lamp accent on the first cloth bar under each hull (its stern lantern's mirror), under Law 4. */
+export const REFLECTION_LAMP = "#ffc27a";
+export const REFLECTION_LAMP_CAP = 0.15;
+/**
+ * Law 4 headroom: by night (REFLECTION_NIGHT_CAP_RAMP of the night share) no mirrored bar prints brighter than this
+ * finished linear luminance — a quarter of the finished beacon, under the ladder's decorative lantern.
+ */
+export const REFLECTION_NIGHT_CAP = 0.16;
+export const REFLECTION_NIGHT_CAP_RAMP: readonly [number, number] = [0.25, 0.7];
+/** The night ladder's decorative-lantern rung both caps sit under. */
+export const REFLECTION_LADDER_MAX = NIGHT_LUMINANCE_LADDER.decorativeLanternMax;
+/**
+ * Phase 4 Waterline / Passage print: the stack's contrast against the sea at low altitude (×1.7: crisp Prussian ink
+ * and warm sail-pigment bands), easing back to 1 over the same Atlas range the stack fades out on. The boost is split
+ * between opacity (capped at REFLECTION_MAX_ALPHA) and the sail band's pigment value.
+ */
+export const REFLECTION_CONTRAST = 1.7;
+export const REFLECTION_MAX_ALPHA = 0.96;
+/** Share of the contrast boost carried by the sail band's pigment value (the rest by opacity). */
+export const REFLECTION_SAIL_LIFT = 0.45;
+
+const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/**
+ * The press's one solar dusk (uDuskK): the sea's liquid-gold ribbons (a low sun, surface.ts goldK's sun share) or the
+ * stone's evening parchment (duskParchment), whichever is warmer — so the mirrored cloth warms in lockstep with both,
+ * from a low golden sun, long before the night share moves.
+ */
+export function solarDusk(s: { night: number; sunY: number; hour: number }): number {
+  const day = 1 - Math.min(1, Math.max(0, s.night));
+  const lowSun = (1 - smooth(0.13, 0.68, s.sunY)) * day;
+  return Math.max(smooth(0.1, 0.4, lowSun), duskParchment(s));
+}
+/** CPU twin of the shader's dusk weight: the solar dusk, handing over to the twilight (0 by day and deep night). */
+export function reflectionDusk(night: number, solar = 0): number {
+  return Math.max(Math.min(1, Math.max(0, solar)), smooth(0.05, 0.4, night) * (1 - smooth(0.55, 0.9, night)));
+}
+/** CPU twin of the low-altitude contrast boost: REFLECTION_CONTRAST at Passage / Waterline … 1 at the Atlas. */
+export function reflectionContrast(atlasMix: number): number {
+  return 1 + (REFLECTION_CONTRAST - 1) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
+}
+/** CPU twin of the stack's opacity scale (before the oval, keep and taper terms): strength × boost × night × Atlas fade. */
+export function reflectionOpacity(atlasMix: number, night: number, strength = REFLECTION_STRENGTH): number {
+  const a = strength * reflectionContrast(atlasMix) * (1 + (REFLECTION_NIGHT_ALPHA - 1) * Math.min(1, Math.max(0, night)));
+  return Math.min(REFLECTION_MAX_ALPHA, a) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
+}
+/** CPU twin of the sail band's pigment value by day (before dusk / night tinting) at an Atlas mix. */
+export function reflectionSailValue(atlasMix: number): number {
+  return 0.56 * (1 + REFLECTION_SAIL_LIFT * (reflectionContrast(atlasMix) - 1));
+}
+
+/** Oval count for a seed in [0, 1). */
+export function ovalCount(seed: number): number {
+  const [lo, hi] = REFLECTION_OVALS;
+  const s = seed - Math.floor(seed);
+  return Math.min(hi, lo + Math.floor(s * (hi - lo + 1)));
+}
+
+const toward = new THREE.Vector3(), across = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), origin = new THREE.Vector3();
+
+/**
+ * Instance matrix of one streak: local quad x ∈ [-0.5, 0.5] spans the hull's width across the view, local z ∈ [0, 1]
+ * runs `length` from the hull toward the camera, y is the water plane. Returns the length used.
+ */
+export function sailReflectionMatrix(out: THREE.Matrix4, s: StreakShape, cam: THREE.Vector3, y = REFLECTION_Y): number {
+  let dx = cam.x - s.x, dz = cam.z - s.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 1e-3) { dx = 0; dz = 1; } else { dx /= d; dz /= d; }
+  const len = Math.min(reflectionLength(s.mast, d, cam.y - y), s.mast * 3.2, Math.max(0, d - 2));
+  // the hull's extent across the view and along it (a bow-on hull is narrow and deep, a broadside one wide)
+  let width = s.width, depth = s.width * 0.3;
+  const fl = s.fx !== undefined && s.fz !== undefined ? Math.hypot(s.fx, s.fz) : 0;
+  if (fl > 1e-6 && s.beam !== undefined) {
+    const bx = s.fx! / fl, bz = s.fz! / fl;
+    const alongBow = Math.abs(bx * dx + bz * dz), acrossBow = Math.abs(bx * dz - bz * dx);
+    width = Math.max(1, acrossBow * s.width + alongBow * s.beam);
+    depth = alongBow * s.width + acrossBow * s.beam;
+  }
+  toward.set(dx, 0, dz);
+  across.set(dz, 0, -dx);   // right of the streak as seen from the camera
+  // start just inside the hull's near waterline, so the first (ink) oval tucks under the hull
+  const lead = depth * 0.25;
+  origin.set(s.x + dx * lead, y, s.z + dz * lead);
+  out.makeBasis(across.multiplyScalar(width), up, toward.multiplyScalar(Math.max(len, 1e-3)));
+  out.setPosition(origin);
+  return len;
+}
+
+/** Nearest-first selection of at most `max` candidates by squared horizontal distance to the camera. */
+export function nearestReflections<T extends { x: number; z: number }>(items: readonly T[], cam: THREE.Vector3, max = MAX_SAIL_REFLECTIONS): T[] {
+  if (items.length <= max) return items.slice();
+  return items
+    .map((it) => ({ it, d: (it.x - cam.x) ** 2 + (it.z - cam.z) ** 2 }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, max)
+    .map((e) => e.it);
+}
+
+export const SAIL_REFLECTION_VERT = /* glsl */ `
+in vec4 aSail;   // x sail set, y seed, z printed fraction of the streak, w oval count
+out vec2 vUv;
+out vec2 vXz;
+out vec3 vSail;
+out vec4 vSet;
+void main() {
+  vUv = vec2(position.x + 0.5, position.z);
+#ifdef USE_INSTANCING_COLOR
+  vSail = instanceColor;
+#else
+  vSail = vec3(0.8, 0.76, 0.66);
+#endif
+  vSet = aSail;
+  mat4 m = modelMatrix * instanceMatrix;
+  vec3 axisX = m[0].xyz;       // the hull's width across the view
+  vec3 along = m[2].xyz;       // hull -> camera on the water, full streak length
+  // oval rows lie along the camera's horizontal right: level on screen at every obliquity
+  vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  right.y = 0.0;
+  float rl = length(right);
+  vec3 side = rl > 1e-4 ? right / rl : normalize(axisX);
+  side *= dot(side, axisX) < 0.0 ? -1.0 : 1.0;
+  vec3 world = m[3].xyz + side * (position.x * length(axisX)) + along * position.z;
+  vXz = world.xz;
+  gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+}
+`;
+
+export const SAIL_REFLECTION_FRAG = /* glsl */ `
+layout(location = 0) out vec4 gColor;
+#ifndef HB_LITE
+layout(location = 1) out vec4 gInk;
+#endif
+in vec2 vUv;
+in vec2 vXz;
+in vec3 vSail;
+in vec4 vSet;
+uniform vec3 uInk, uDusk, uNightInk, uLamp;
+uniform float uWbExposure, uStrength, uNight, uAtlasMix, uTime, uDuskK;
+${WB_INK_GLSL}
+${SWELL_PHASE_GLSL}
+${WB_CREST_PHASE_GLSL}
+float wbHash(vec2 p) { return fract(sin(dot(p, vec2(41.37, 289.11))) * 43758.5453); }
+void main() {
+  // the sea's one crest clock at this point of the mirror: the bars breathe and shear on it, in place
+  float crest = wbCrestPhase(vXz, uTime);
+  // v: 0 at the hull's waterline ... 1 where the printed stack ends
+  float v = vUv.y / max(vSet.z, 1e-3);
+  float u = vUv.x - 0.5;
+  float n = vSet.w;
+  float vk = v * n;
+  float k0 = floor(vk);
+  vk += ${REFLECTION_CREST_SWAY[0].toFixed(2)} * sin(crest + k0 * 1.7) * step(0.5, k0);   // row 0 (the contact shadow) holds still
+  float k = floor(vk), f = fract(vk) - 0.5;
+  float t = (k + 0.5) / n;                         // the row's centre: one clean bar per row
+  float taper = mix(0.5, 0.22, t);                 // widest under the hull, thinning toward the viewer
+  float jitter = (wbHash(vec2(k, vSet.y)) - 0.5) * 0.05 * t + ${REFLECTION_CREST_SWAY[1].toFixed(2)} * t * sin(crest + 2.3 * k);
+  // a crisp woodblock bar (superellipse): square-shouldered, its ends cut soft
+  vec2 b = abs(vec2((u - jitter) / taper, f * 2.2));
+  b *= b;
+  float o = sqrt(sqrt(dot(b, b)));
+  float aa = fwidth(o) * 0.75 + 1e-3;
+  float oval = (1.0 - smoothstep(0.86 - aa, 0.86 + aa, o)) * step(v, 1.0) * step(0.0, k);
+  float keep = k < 2.0 ? 1.0 : step(0.2, wbHash(vec2(k + 7.0, vSet.y)));
+  float ink = 1.0 - mod(k, 2.0);                  // row 0 is ink: the waterline shadow that ties the stack to its hull
+  // Waterline / Passage contrast boost (×${REFLECTION_CONTRAST.toFixed(1)}), easing back to 1 toward the Atlas
+  float atlas = 1.0 - smoothstep(${REFLECTION_ATLAS_FADE[0].toFixed(2)}, ${REFLECTION_ATLAS_FADE[1].toFixed(2)}, uAtlasMix);
+  float boost = 1.0 + ${(REFLECTION_CONTRAST - 1).toFixed(2)} * atlas;
+  // the mirrored cloth at its own value (lifted by the boost): a parchment-gold warmth through dusk, Prussian ink by night
+  const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+  vec3 sail = vSail * mix(0.56, 0.3, uNight) * (1.0 + ${REFLECTION_SAIL_LIFT.toFixed(2)} * (boost - 1.0));
+  float sl = dot(sail, LUMA);
+  // one solar dusk with the stone and the sea's gold ribbons (uDuskK), handing over to the twilight
+  float dusk = max(uDuskK, smoothstep(0.05, 0.4, uNight) * (1.0 - smoothstep(0.55, 0.9, uNight)));
+  sail = mix(sail, uDusk * (sl / max(dot(uDusk, LUMA), 1e-4)), 0.5 * dusk);
+  sail = mix(sail, uNightInk * (0.7 * sl / max(dot(uNightInk, LUMA), 1e-4)), 0.55 * smoothstep(0.5, 1.0, uNight));
+  // night: the first cloth bar carries a warm lamp accent (the stern lantern's mirror), at the ladder's cap
+  float lampK = smoothstep(0.5, 1.0, uNight) * (1.0 - step(1.5, k)) * (1.0 - ink) * (1.0 - smoothstep(0.1, 0.45, abs(u - jitter) / taper));
+  sail = mix(sail, uLamp * (${REFLECTION_LAMP_CAP.toFixed(2)} / max(dot(uLamp, LUMA), 1e-4)), 0.45 * lampK);
+  vec3 col = mix(sail, uInk * mix(1.0, 0.6, uNight), ink);
+  // Law 4: by night no mirrored bar prints brighter than ${REFLECTION_NIGHT_CAP.toFixed(2)} (finished linear luminance)
+  float capY = mix(16.0, ${REFLECTION_NIGHT_CAP.toFixed(2)}, smoothstep(${REFLECTION_NIGHT_CAP_RAMP[0].toFixed(2)}, ${REFLECTION_NIGHT_CAP_RAMP[1].toFixed(2)}, uNight));
+  col *= min(1.0, capY / max(dot(col, LUMA), 1e-4));
+  float fade = 1.0 - smoothstep(0.35, 1.0, t);
+  float a = oval * keep * fade * vSet.x * mix(1.0, 0.82 + 0.18 * sin(crest), step(0.5, k)) * min(${REFLECTION_MAX_ALPHA.toFixed(2)}, uStrength * boost * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0))) * atlas;
+  if (a < 0.004 || v >= 1.0) discard;
+  gColor = vec4(col / max(uWbExposure, 1e-3), a);
+#ifndef HB_LITE
+  // match the sea's own ink texel: blending it over itself leaves the press data intact
+  gInk = wbInkTexel(mat3(viewMatrix) * vec3(0.0, 1.0, 0.0), ${WOODBLOCK_OBJECT_IDS.sea.toFixed(1)}, 0.0, 0.0, 0.0);
+#endif
+}
+`;
+
+export class SailReflectionSystem {
+  readonly mesh: THREE.InstancedMesh;
+  readonly material: THREE.ShaderMaterial;
+  private readonly sail: THREE.InstancedBufferAttribute;
+  private readonly m = new THREE.Matrix4();
+  private readonly c = new THREE.Color();
+
+  /** `seaTime`: the ocean's sea clock (the crest phase's t); a private still clock when absent. */
+  constructor(max = MAX_SAIL_REFLECTIONS, seaTime: THREE.IUniform<number> = { value: 0 }) {
+    const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
+    geo.rotateX(-Math.PI / 2);      // x across, z along (from -0.5 … 0.5)
+    geo.translate(0, 0, 0.5);       // z ∈ [0, 1]: from the hull toward the viewer
+    this.sail = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
+    this.sail.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute("aSail", this.sail);
+    this.material = new THREE.ShaderMaterial({
+      name: "hb_wb_sail_reflection", glslVersion: THREE.GLSL3, vertexShader: SAIL_REFLECTION_VERT, fragmentShader: SAIL_REFLECTION_FRAG,
+      uniforms: {
+        uInk: { value: new THREE.Color(REFLECTION_INK) },
+        uWbExposure: woodblockGlobals.uWbExposure,
+        uAtlasMix: woodblockGlobals.uAtlasMix,
+        uDusk: { value: new THREE.Color(REFLECTION_DUSK) },
+        uNightInk: { value: new THREE.Color(REFLECTION_NIGHT) },
+        uStrength: { value: REFLECTION_STRENGTH },
+        uNight: { value: 0 },
+        uDuskK: { value: 0 },
+        uLamp: { value: new THREE.Color(REFLECTION_LAMP) },
+        uTime: seaTime,
+      },
+      defines: {},
+      transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
+    });
+    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v4_${this.lite ? 1 : 0}`;
+    // always an MRT writer: WoodblockMRTPass draws it in Pass A only (RT0 + RT1, or RT0 alone when lite)
+    this.material.userData.wbMrt = true;
+    this.mesh = new THREE.InstancedMesh(geo, this.material, max);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
+    this.mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = -9;     // right after the sea (-10), before every other transparent
+    this.mesh.name = "sail-reflections";
+    this.mesh.castShadow = this.mesh.receiveShadow = false;
+    // the bound target is the truth: its colour-attachment count picks the program before the draw
+    this.mesh.onBeforeRender = (renderer) => { this.matchTarget(renderer.getRenderTarget()); };
+  }
+
+  get capacity(): number { return this.mesh.instanceMatrix.count; }
+
+  /** True while the HB_LITE (single colour output) program is selected. */
+  get lite(): boolean { return "HB_LITE" in (this.material.defines ?? {}); }
+
+  /** Tier hint (the draw-time target match below has the last word). */
+  setLite(lite: boolean): void {
+    if (this.lite === lite) return;
+    const d = { ...this.material.defines };
+    if (lite) d.HB_LITE = ""; else delete d.HB_LITE;
+    this.material.defines = d;
+    this.material.needsUpdate = true;
+  }
+
+  /**
+   * HB_LITE exactly when the bound target has fewer than two colour attachments (WoodblockMRTPass.lite, or any
+   * single-output target); two attachments always get the gInk program. Returns the lite state now selected.
+   */
+  matchTarget(target: THREE.WebGLRenderTarget | null): boolean {
+    const mrt = (target?.textures?.length ?? 0) > 1;
+    this.setLite(!mrt);
+    return !mrt;
+  }
+
+  /** Writes the nearest sails (≤ capacity) for this camera. Returns the instance count. */
+  /** Bound helper so ocean-system can keep `sail-reflections` lazy-split (type-only import). */
+  readonly solarDusk = solarDusk;
+
+  /** `dusk`: the shared solar dusk (solarDusk), 0 when absent. */
+  update(items: readonly SailReflectionInput[], cam: THREE.Vector3, night: number, dusk = 0): number {
+    const chosen = nearestReflections(items.filter((s) => s.set > 0.05 && s.mast > 0.5), cam, this.capacity);
+    const sail = this.sail.array as Float32Array;
+    let n = 0;
+    for (const s of chosen) {
+      const len = sailReflectionMatrix(this.m, s, cam);
+      if (len < 0.5) continue;
+      this.mesh.setMatrixAt(n, this.m);
+      this.mesh.setColorAt(n, this.c.setRGB(s.r, s.g, s.b));
+      sail[n * 4] = s.set; sail[n * 4 + 1] = s.seed;
+      sail[n * 4 + 2] = printedFraction(len, s.mast); sail[n * 4 + 3] = ovalCount(s.seed);
+      n++;
+    }
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.sail.needsUpdate = true;
+    this.material.uniforms.uNight.value = night;
+    this.material.uniforms.uDuskK.value = Math.min(1, Math.max(0, dusk));
+    return n;
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    this.material.dispose();
+    this.mesh.dispose();
+  }
+}
+
+/** Reads sail state off the fleet's BatchedMesh (pose matrices) and its paint/data textures (no fleet coupling). */
+export interface FleetSailTextures { paint: THREE.DataTexture; data: THREE.DataTexture; paintTexels: number; dataTexels: number }
+
+const box = new THREE.Box3(), pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3(), bow = new THREE.Vector3();
+
+const readMatrix = new THREE.Matrix4();
+
+/** Pooled: `out` entries are reused frame to frame (no per-sail allocation once the fleet is seen). */
+export function readFleetSails(mesh: THREE.BatchedMesh, tex: FleetSailTextures, out: SailReflectionInput[] = []): SailReflectionInput[] {
+  let n = 0;
+  const info = (mesh as unknown as { _instanceInfo?: Array<{ active: boolean; visible: boolean; geometryIndex: number }> })._instanceInfo ?? [];
+  const paint = tex.paint.image.data as Float32Array, data = tex.data.image.data as Float32Array;
+  const m = readMatrix;
+  for (let i = 0; i < info.length; i++) {
+    const inst = info[i];
+    if (!inst?.active || !inst.visible) continue;
+    const d0 = i * tex.dataTexels * 4, d1 = d0 + 4;
+    if (d1 + 3 >= data.length) break;
+    const slot = data[d1 + 3];
+    if (slot < -1.5) continue;                 // hulks and wreck-kit pieces carry no live sail
+    const set = 1 - Math.min(1, Math.max(0, data[d0]));
+    if (set <= 0.05) continue;
+    mesh.getMatrixAt(i, m);
+    m.decompose(pos, quat, scl);
+    mesh.getBoundingBoxAt(inst.geometryIndex, box);
+    const mast = Math.max(0, box.max.y * scl.y);
+    // hull kits sail bow-first along local +x: fore-and-aft extent, athwartships extent (beam or yard) and heading
+    const width = Math.max(1, (box.max.x - box.min.x) * Math.abs(scl.x) * 0.9);
+    const beam = Math.max(1, (box.max.z - box.min.z) * Math.abs(scl.z) * 0.9);
+    bow.set(1, 0, 0).applyQuaternion(quat);
+    const p = (i * tex.paintTexels + 4) * 4;
+    const mode = paint[p + 3];
+    const r = mode > 0.5 ? paint[p] : 0.78, g = mode > 0.5 ? paint[p + 1] : 0.72, b = mode > 0.5 ? paint[p + 2] : 0.6;
+    const e = out[n] ?? (out[n] = { x: 0, z: 0, mast: 0, width: 0, fx: 1, fz: 0, beam: 1, r: 0, g: 0, b: 0, set: 0, seed: 0 });
+    e.x = pos.x; e.z = pos.z; e.mast = mast; e.width = width; e.fx = bow.x; e.fz = bow.z; e.beam = beam;
+    e.r = r; e.g = g; e.b = b; e.set = set; e.seed = (i * 0.6180339) % 1;
+    n++;
+  }
+  out.length = n;
+  return out;
+}
+
+/** The fleet's BatchedMesh name (fleet-system.ts). */
+export const FLEET_MESH_NAME = "harbour-fleet";
+const fleetMeshes = new WeakMap<THREE.Scene, THREE.BatchedMesh>();
+
+/** Finds the live fleet (cached per scene, re-found when it leaves) and reads its sails; [] before the fleet lands. */
+export function readSceneFleetSails(scene: THREE.Scene, out: SailReflectionInput[] = []): SailReflectionInput[] {
+  let mesh = fleetMeshes.get(scene);
+  if (!mesh || !mesh.parent) {
+    mesh = scene.getObjectByName(FLEET_MESH_NAME) as THREE.BatchedMesh | undefined;
+    if (mesh) fleetMeshes.set(scene, mesh); else fleetMeshes.delete(scene);
+  }
+  const uniforms = mesh?.isBatchedMesh ? fleetUniformsOf(mesh.material) : undefined;
+  if (!mesh || !uniforms) { out.length = 0; return out; }
+  return readFleetSails(mesh, { paint: uniforms.uFleetPaint.value, data: uniforms.uFleetData.value, paintTexels: FLEET_PAINT_TEXELS, dataTexels: FLEET_DATA_TEXELS }, out);
+}

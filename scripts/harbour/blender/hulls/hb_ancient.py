@@ -49,6 +49,14 @@ ANCIENT_FORMS = {
 }
 hb_hulls.FORMS.update(ANCIENT_FORMS)
 
+# Plan shapes for the working fleet only. Wrecks and the vessel on the slip use ANCIENT_FORMS.
+WORKING_LINES = {
+    # Fuller cargo shoulders and squared fishing transom, finer ends on the open boats.
+    'fisher': (2.35, 0.44), 'coaster': (2.62, 0.30), 'corbita': (3.05, 0.29),
+    'merchant': (2.92, 0.32), 'grain': (3.20, 0.35), 'greek': (1.94, 0.14),
+    'hippos': (2.18, 0.22), 'sprit': (1.78, 0.12),
+}
+
 
 def ASCH(**kw):
     """Ancient scheme: oiled timber topsides, a painted wale, pitch bottom, brand boot-top (still _BRAND)."""
@@ -134,6 +142,9 @@ class AncientRig(Rig):
         if L:
             s.L = L; s.S = L / 13.0; s.H = Hull(L, hb_hulls.FORMS[rig])
             s.r_mast = min(0.42, max(0.085, 0.0165 * L)); s.rope = max(0.022, 0.0028 * L)
+        if rig in WORKING_LINES:
+            bow, stern = WORKING_LINES[rig]
+            s.H.F = dict(s.H.F, bow=bow, stern=stern)
         s.cover_y = MB(seed + 9)    # brailed bundle on the main yard
         s.oars = MB(seed + 10)
         s.lamp = MB(seed + 11)      # 06-F6 stern-lantern glass (hb_emissive)
@@ -235,8 +246,8 @@ class AncientRig(Rig):
             nu = 6 if big else 5
             nv = 5 if big else 4
             s.yard(mx, zy, span, s.r_mast * 0.5, paint=8.0)
-            s.square(s.main_sq, mx, zy, span, zb, span_b, emblem=emblem, belly=0.13, nu=nu, nv=nv,
-                     roach=0.07, scallop=0.015, asym=True)
+            s.square(s.main_sq, mx, zy, span, zb, span_b, emblem=emblem, belly=0.102, nu=nu, nv=nv,
+                     roach=0.045, scallop=0.007, asym=True)
             if top is not None:
                 s.yard_rigging(mx, zy, span, top, braces=True)
             s.lod['squares'].append((mx, zb, zy, span_b, span))
@@ -486,7 +497,8 @@ class AncientRig(Rig):
     def stem_post(s, col, h=0.06, pat=0):
         H, L = s.H, s.L
         bw = H.bow()
-        pts = [bw + Vector((-0.01 * L, 0, -0.02 * L)), bw + Vector((0.008 * L, 0, h * 0.6 * L)), bw + Vector((0.0, 0, h * L))]
+        pts = [bw + Vector((-0.012 * L, 0, -0.02 * L)), bw + Vector((0, 0, h * 0.32 * L)),
+               bw + Vector((0.013 * L, 0, h * 0.78 * L))]
         s.post(pts, 0.012 * L + 0.03, 0.008 * L + 0.02, col, 3 if L < 6 else 4, pat=pat, jitter=0.0 if pat else 0.03)
 
     def greek_stem(s, col, h=0.08):
@@ -498,9 +510,9 @@ class AncientRig(Rig):
             bw,
             bw + Vector((0.18 * R, 0, 0.35 * R)),
             bw + Vector((-0.08 * R, 0, 0.82 * R)),
-            bw + Vector((-0.34 * R, 0, 1.18 * R)),
-            bw + Vector((-0.04 * R, 0, 1.38 * R)),
-            bw + Vector((0.20 * R, 0, 1.20 * R)),
+            bw + Vector((-0.52 * R, 0, 1.22 * R)),
+            bw + Vector((-0.24 * R, 0, 1.58 * R)),
+            bw + Vector((0.12 * R, 0, 1.47 * R)),
         ]
         sg = 5 if L >= 13 else 4
         s.post(pts, 0.014 * L + 0.028, 0.007 * L + 0.016, col, segs=sg)
@@ -627,12 +639,14 @@ class AncientRig(Rig):
                 s.deck.face(R2, PAL['timber_dark'], 0, jitter=0.0, paint=paint)
 
     def cargo_bales(s, items, paint=0.0):
-        """Tarped cargo bales with dark-hemp cross-lashings. items: [(x, y, lx, ly, hz, col), ...]."""
-        for (x, y, lx, ly, hz, col) in items:
+        """Reed mats over cargo with a folded edge and one dark hemp binding."""
+        for x, y, lx, ly, hz, col in items:
             z = s.H.deck_at(x, y) - 0.02
-            box(s.deck, (x, y, z + hz * 0.5), (lx, ly, hz), col, PT['boards'], skip=('-z',), jitter=0.05, paint=paint)
-            box(s.deck, (x, y, z + hz * 0.52), (lx * 0.16, ly * 1.04, hz * 1.03), PAL['tar'], 0,
-                skip=('-z', '-x', '+x'), jitter=0.0, paint=paint)
+            box(s.deck, (x, y, z + hz * 0.41), (lx, ly, hz * 0.82), col, PT['boards'], skip=('-z', '+z'), paint=paint)
+            box(s.deck, (x, y, z + hz * 0.90), (lx * 1.05, ly * 1.06, hz * 0.20),
+                PAL['rope'], PT['planks_x'], skip=('-z',), paint=paint)
+            box(s.deck, (x - 0.12 * lx, y, z + hz * 0.51), (lx * 0.09, ly * 1.09, hz * 1.03),
+                PAL['tar'], skip=('-z', '-x', '+x'), jitter=0.0, paint=paint)
 
     def cedar_bundles(s, x, y, length, r_log, paint=0.0):
         """Bound Lebanese cedar-log bundle (3 stacked logs + 2 hemp binding bands) for Phoenician hippos."""
@@ -659,7 +673,7 @@ class AncientRig(Rig):
                 zb = H.deck_at(xx, sd * half_w) - 0.02
                 rod(s.deck, (xx, sd * half_w, zb), (xx, sd * half_w, z0 + h), r_st, PAL['timber_dark'], 3, smooth=False, paint=paint)
         # 3-panel arched canopy (port slope, crown, stbd slope) + double-sided underside
-        arch = [(-1.0, 0.0), (-0.42, 0.24 * h), (0.42, 0.24 * h), (1.0, 0.0)]
+        arch = [(-1.0, 0.0), (-0.56, 0.15 * h), (0.56, 0.15 * h), (1.0, 0.0)]
         r_a = [s.deck.vert((x0, yk * half_w, z0 + h + zk)) for (yk, zk) in arch]
         r_b = [s.deck.vert((x1, yk * half_w, z0 + h + zk)) for (yk, zk) in arch]
         g0 = len(s.deck.f)
@@ -686,8 +700,8 @@ class AncientRig(Rig):
                 rod(s.deck, (x1 - 0.08 * S, sd * w * 0.44, z - 0.04), (x1 - 0.08 * S, sd * w * 0.44, z + h),
                     0.065 * S + 0.025, col, 5, paint=paint)
         # Pitched terracotta tiled gable roof + tympana
-        ov = 0.06 * S + 0.04
-        rh = 0.24 * w + 0.08 * S
+        ov = 0.15 * S + 0.04
+        rh = 0.13 * w + 0.055 * S
         xa, xb = x0 - ov, x1 + ov
         ya, yb = -w / 2 - ov, w / 2 + ov
         z_e = z + h
@@ -718,7 +732,7 @@ class AncientRig(Rig):
         s.deck.extend(bt)
 
     def hoplite_shields(s, n_per_side, x0, x1, r, y_off=0.04, z_bias=-0.05):
-        """Row of domed 6-sided gilded-bronze hoplite shields along the outrigger/rail (PT['metal'])."""
+        """Pitch-dark gallery punctuated by one bronze boss per side."""
         H = s.H
         for k in range(n_per_side):
             t = 0.5 if n_per_side == 1 else k / (n_per_side - 1)
@@ -733,7 +747,8 @@ class AncientRig(Rig):
                 for j in range(6):
                     j2 = (j + 1) % 6
                     tri = (rim[j], rim[j2], boss) if sd < 0 else (rim[j2], rim[j], boss)
-                    s.hull.face(tri, PAL['gilt'], PT['metal'], smooth=True, jitter=0.0)
+                    s.hull.face(tri, PAL['bronze'] if k == n_per_side // 2 else PAL['timber_dark'],
+                                PT['metal'] if k == n_per_side // 2 else 0, smooth=True, jitter=0.0)
 
     def diversity_modules(s, x0, x1, half_w, fam='usd'):
         """Zero-draw docked diversity modules (§4.2.5): 3 mutually exclusive ~60-tri deck assemblies
@@ -1113,23 +1128,23 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
             PAL['bronze'], PT['metal'], skip=('-x',), jitter=0.0)
         R.lod['boxes'].append((Vector((xf + 0.03 * L, 0, 0.02)), (0.11 * L, 0.035 * L, 0.035 * L), PAL['bronze']))
 
-        # 5-plume fanned gilded-bronze *aphlaston* over the stern + transverse tie-bar
+        # 5-plume fanned timber *aphlaston* over the stern + transverse tie-bar
         stp = st + Vector((0.01 * L, 0, -0.01 * L))
         for j in range(5):
             pts = arc(stp, 0.034 * L * (1.0 + 0.14 * j), 212, y=(j - 2.0) * 0.0065 * L, n=5)
-            chain(R.hull, pts, 0.0055 * L + 0.012, 0.0028 * L + 0.008, PAL['gilt'], 4 if tri else 3, pat=PT['metal'], jitter=0.0)
+            chain(R.hull, pts, 0.0055 * L + 0.012, 0.0028 * L + 0.008, PAL['timber_dark'], 4 if tri else 3, jitter=0.0)
         p_tie = arc(stp, 0.042 * L, 150, n=3)[-1]
         rod(R.hull, p_tie + Vector((0, -0.016 * L, 0)), p_tie + Vector((0, 0.016 * L, 0)),
-            0.005 * L, PAL['gilt'], 4 if tri else 3, pat=PT['metal'], jitter=0.0)
-        R.lod['posts'].append((arc(stp, 0.046 * L, 210, n=5), 0.01 * L + 0.03, PAL['gilt']))
+            0.005 * L, PAL['timber_dark'], 4 if tri else 3, jitter=0.0)
+        R.lod['posts'].append((arc(stp, 0.046 * L, 210, n=5), 0.01 * L + 0.03, PAL['timber_dark']))
 
-        R.stem_post(PAL['gilt'], 0.038, pat=PT['metal'])
+        R.stem_post(PAL['timber_dark'], 0.038)
         R.eyes(0.86, 0.048 * L)
         R.steering_oars(0.92, sculpted=True)
         R.mooring_bitts(coils=1)
         R.fluked_anchor(side=1)
 
-        # Parexeiresia outrigger box + row of domed gilded-bronze hoplite shields (8/side bireme, 12/side trireme)
+        # Parexeiresia outrigger box + row of domed hoplite shields (8/side bireme, 12/side trireme)
         x_out0, x_out1 = H.x0 - 0.30 * L, H.x0 + 0.28 * L
         for sd in (-1, 1):
             wy = H.half(H.x0) + (0.032 if tri else 0.018) * L
@@ -1168,7 +1183,7 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
         mx, top = square_main(0.02, 0.80, 0.72, 0.10)
         bw2 = bw + Vector((-0.01 * L, 0, -0.01 * L))
         hk = 1.0 + 2.8 / L
-        k = 0.01 * L * hk
+        k = 0.0094 * L * hk
         neck = [bw2, bw2 + Vector((2.2 * k, 0, 6.0 * k)), bw2 + Vector((5.0 * k, 0, 11.2 * k)),
                 bw2 + Vector((6.2 * k, 0, 15.8 * k)), bw2 + Vector((5.4 * k, 0, 19.2 * k))]
         sg = 5 if L >= 12 else 4
@@ -1178,19 +1193,16 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
         skull = poll + d * 4.6 * k
         muz = poll + d * 11.2 * k
         chain(R.hull, [poll - d * 0.8 * k, skull, muz], 2.9 * k + 0.02, 1.65 * k + 0.015, sch['spar'], sg)
-        box(R.hull, muz + d * 0.4 * k, (2.4 * k, 3.3 * k, 2.2 * k), sch['spar'],
-            axes=(d, Vector((0, 1, 0)), d.cross(Vector((0, 1, 0)))), skip=('-x',))
-        dn = Vector((d.z, 0, -d.x))
-        rod(R.hull, skull + dn * 1.6 * k, muz + dn * 1.9 * k - d * 1.2 * k, 1.5 * k, sch['spar'], 3, r2=0.9 * k, cap=True)
+        # A single bound muzzle in place of the projecting jaw and boxy nose.
+        rod(R.hull, muz - d * 1.8 * k, muz - d * 0.7 * k, 2.12 * k, PAL['rope'], sg)
         for sd in (-1, 1):
             e0 = poll + Vector((0, sd * 1.4 * k, 0)) - d * 0.5 * k
             rod(R.hull, e0, e0 + Vector((-1.6 * k, sd * 0.6 * k, 4.3 * k)), 0.9 * k, sch['spar'], 3, r2=0.16 * k)
             ec = skull + Vector((0, sd * 2.95 * k, 0.6 * k))
             ids = [R.hull.vert(ec + Vector((px * 0.85 * k, 0, pz * 0.55 * k))) for px, pz in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
             R.hull.face(ids if sd < 0 else ids[::-1], PAL['eye_black'], 0, jitter=0.0)
-        for j in range(3 if L >= 10 else 2):
-            c = neck[1].lerp(neck[3], 0.14 + (0.36 if L >= 10 else 0.65) * j)
-            box(R.hull, c + Vector((-2.6 * k, 0, 0.6 * k)), (1.9 * k, 1.25 * k, 3.0 * k), PAL['ochre_red'], skip=('-z', '+x'))
+        rod(R.hull, neck[1] - Vector((2.6 * k, 0, 0)), neck[3] - Vector((2.2 * k, 0, 0)),
+            1.25 * k, PAL['timber_dark'], 4, r2=0.7 * k)
         rod(R.hull, neck[1] + Vector((0, 0, -0.6 * k)), neck[1] + Vector((0, 0, 1.1 * k)),
             3.9 * k + 0.032, PAL['bronze'], sg, pat=PT['metal'], jitter=0.0)
         R.lod['posts'].append(([poll, skull, muz], 2.6 * k + 0.03, sch['spar']))
@@ -1266,17 +1278,28 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
             xt = H.x(u_t, H.fb); wt = H.w(u_t) * 0.86; zt = dz(xt) + H.bh * 0.42
             box2(R.deck, xt - 0.12, -wt, zt - 0.04, xt + 0.12, wt, zt + 0.03, PAL['timber'], PT['planks_y'], skip=('-z', '-y', '+y'))
 
+        if cls != 'skiff':
+            # A bound pair of oars rests across the thwarts, clear of the swinging boom.
+            y = -0.28 * B
+            z = dz(H.x0) + H.bh + 0.06 * S
+            for dy in (-0.04, 0.04):
+                rod(R.deck, (H.x0 - 0.23 * L, y + dy, z), (H.x0 + 0.13 * L, y + dy, z),
+                    0.064 * S, PAL['oak'], 4, r2=0.045 * S)
+            for dx in (-0.15, 0.07):
+                box(R.deck, (H.x0 + dx * L, y, z), (0.10 * S, 0.26 * S, 0.15 * S), PAL['rope'])
         if cls == 'skiff':
             box(R.deck, (H.x0 - 0.12 * L, B * 0.08, dz(H.x0) + 0.10), (0.18 * L, B * 0.42, 0.16), PAL['door_green'], skip=('-z',))
             rod(R.deck, (H.x0 + 0.04 * L, -B * 0.16, dz(H.x0)), (H.x0 + 0.04 * L, -B * 0.16, dz(H.x0) + 0.22),
                 0.13, PAL['ochre_yel'], 4, r2=0.16, cap=False)
         elif cls == 'boat':
-            R.gable_house(mx + 0.05 * L, mx + 0.20 * L, 0.56, 0.26 * S + 0.16, col=PAL['timber_pale'], roof=PAL['timber_dark'])
-            box(R.deck, (H.x0 - 0.18 * L, -B * 0.10, dz(H.x0) + 0.14), (0.16 * L, B * 0.44, 0.22), PAL['door_green'], skip=('-z',))
+            R.hatch(mx + 0.10 * L, 0.12 * L, B * 0.40, 0.18 * S + 0.09, PAL['timber_pale'])
+            for j, cloth in enumerate(('timber_grey', 'canvas_old', 'linen')):
+                box(R.deck, (H.x0 - 0.18 * L + 0.018 * j, -B * 0.04, dz(H.x0) + 0.07 + j * 0.07),
+                    (0.15 * L, B * 0.32, 0.075), PAL[cloth], skip=('-z',))
             R.cargo_bales([(H.x0 - 0.04 * L, B * 0.14, 0.12 * L, B * 0.24, 0.24 * S + 0.12, PAL['ochre_yel'])])
         else:
             R.bulwark_knees(4)
-            R.gable_house(st.x + 0.10 * L, st.x + 0.24 * L, 0.58, 0.34 * S + 0.18, col=PAL['timber_pale'], roof=PAL['ochre_red'])
+            R.hatch(st.x + 0.18 * L, 0.12 * L, B * 0.44, 0.22 * S + 0.10, PAL['timber_pale'])
             box(R.deck, (H.x0 - 0.06 * L, -B * 0.16, dz(H.x0) + 0.16), (0.16 * L, B * 0.34, 0.24), PAL['door_green'], skip=('-z',))
             R.amphora_rack(H.x0 + 0.04 * L, H.x0 + 0.13 * L, B * 0.04, B * 0.24, 2, 2, 0.28 * S + 0.16, segs=6)
             R.cargo_bales([(H.x0 - 0.12 * L, B * 0.14, 0.10 * L, B * 0.24, 0.26 * S + 0.12, PAL['linen'])])
@@ -1431,18 +1454,20 @@ def build_ancient_lod(R, coll=None, sch=None):
             ff = [G + Vector((-0.05 * blen, sd * r, 0.05)), E + Vector((0.06 * blen, sd * r, 0.05)), E + Vector((0.06 * blen, 0, 0.05 + 2 * r)),
                   G + Vector((-0.05 * blen, 0, 0.05 + 2 * r))]
             tri2(a, ff, PAL['brand_default'], 1.0, paint=0.0)
-    for (x0, x1, b, reach) in R.lod['oars']:
+    # Two blades per bank per side in place of a continuous sheet, at the same triangle count.
+    for x0, x1, b, reach in R.lod['oars']:
+        ln = reach * (1 + 0.12 * b)
         for sd in (-1, 1):
-            zt = H.zt(0) - 0.22 * b * R.S
-            w = H.w(0) + 0.03
-            ln = reach * (1 + 0.12 * b)
-            inner = [Vector((x0, sd * H.w(H.u_at(x0)), zt)), Vector((x1, sd * H.w(H.u_at(x1)), zt))]
-            outer = [Vector((x1 - 0.02 * L, sd * (w + ln * 0.9), -0.02)), Vector((x0 - 0.02 * L, sd * (w + ln * 0.9), -0.02))]
-            outf = [Vector((x1 - 0.86 * ln, sd * (w + 0.4 * ln), zt + 0.14 * ln)), Vector((x0 - 0.86 * ln, sd * (w + 0.4 * ln), zt + 0.14 * ln))]
-            ids = [mb.vert(p) for p in inner] + [mb.vert(p, q) for p, q in zip(outer, outf)]
-            f = ids
-            nrm = (mb.v[f[1]] - mb.v[f[0]]).cross(mb.v[f[2]] - mb.v[f[0]])
-            mb.face(f if nrm.z > 0 else f[::-1], sch['spar'], 0, jitter=0.0)
+            for half in (0, 1):
+                x = x0 + (x1 - x0) * (half + (b + 0.5) / len(R.lod['oars'])) / 2
+                u = H.u_at(x)
+                z = H.zt(u) - H.bh * 0.5 - 0.22 * b * R.S + 0.04 * L * (b == 2)
+                a = Vector((x, sd * (H.w(u) + 0.03 + 0.03 * L * (b == 2)), z))
+                tip = Vector((x - 0.02 * L, sd * (H.w(u) + ln * 0.93), -0.02))
+                folded = a + Vector((-0.86 * ln, sd * 0.4 * ln, 0.14 * ln))
+                edge = Vector((sd * 0.024 * L, 0, 0))
+                mb.face((mb.vert(a), mb.vert(tip + edge, folded + edge), mb.vert(tip - edge, folded - edge)),
+                        sch['spar'], jitter=0.0)
     root = empty(R.id + '_lod', coll=coll)
     o = to_object(mb, 'lod', 'hb_opaque', parent=root, coll=coll)
     root['family'] = R.family; root['class'] = R.cls; root['rig'] = R.rig; root['loa_m'] = L; root['beam_m'] = round(H.B, 2)

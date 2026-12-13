@@ -6,18 +6,45 @@ import { describe, expect, it } from "vitest";
 import manifest from "../../../public/harbour/kit/manifest.json";
 import type { AssetStore } from "../engine/assets";
 import { loadKit, NODE_OARS } from "./hull-kit";
+import { LOGO_R } from "./sail-plan";
 import { DEPTH_VERT_PARS, VERT_PARS } from "./shaders/pose";
+
+function shippedHulls(hulls: typeof manifest.hulls) {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  return loadKit({
+    json: async () => ({ hulls, props: [] }),
+    gltf: async (path: string) => {
+      const data = readFileSync(`public${path}`);
+      return loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
+    },
+  } as unknown as AssetStore);
+}
+
+it("keeps the centre and perimeter of every ship's emblem on correctly wound cloth at both distances", async () => {
+  const kit = await shippedHulls(manifest.hulls);
+  const samples = Array.from({ length: 8 }, (_, i) =>
+    new THREE.Vector3(0.5 + LOGO_R * Math.cos(i * Math.PI / 4), 0.5 + LOGO_R * Math.sin(i * Math.PI / 4), 0));
+  samples.push(new THREE.Vector3(0.5, 0.5, 0));
+  for (const { id, full, lod } of kit.hulls.values()) {
+    for (const g of [full, lod!]) {
+      const { aMeta, aEmbUV } = g.attributes, index = g.index!;
+      const uv = (i: number) => new THREE.Vector3(aEmbUV.getX(i), aEmbUV.getY(i), 0);
+      const cloth: THREE.Triangle[] = [];
+      for (let i = 0; i < index.count; i += 3) {
+        if (aMeta.getX(index.getX(i)) !== 1) continue;
+        const triangle = new THREE.Triangle(uv(index.getX(i)), uv(index.getX(i + 1)), uv(index.getX(i + 2)));
+        // glTF v increases downward. The fragment shader reverses u on the back face.
+        if (triangle.getNormal(new THREE.Vector3()).z < 0) cloth.push(triangle);
+      }
+      expect(samples.every((p) => cloth.some((t) => t.containsPoint(p))), `${id} ${g === full ? "near" : "far"}`).toBe(true);
+      g.dispose();
+    }
+  }
+});
 
 describe("Titan galley oars", () => {
   it.each(["titan_rlusd", "titan_xaut"])("keeps five independent blades per side on the shipped %s LOD", async (id) => {
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    const kit = await loadKit({
-      json: async () => ({ hulls: manifest.hulls.filter((h) => h.id === id), props: [] }),
-      gltf: async (path: string) => {
-        const data = readFileSync(`public${path}`);
-        return loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
-      },
-    } as unknown as AssetStore);
+    const kit = await shippedHulls(manifest.hulls.filter((h) => h.id === id));
     const hull = kit.hulls.get(id)!;
     expect(hull.oars).toBe(true);
     const { position, aMeta, aPivot, aFurl } = hull.lod!.attributes;

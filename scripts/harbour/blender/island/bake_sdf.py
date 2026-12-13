@@ -145,7 +145,12 @@ if __name__ == '__main__':
     cj = json.load(open(os.path.join(ROOT, 'outputs/harbour/island/compose.json')))
     bounds = cj['sea_bounds']                 # == layout.sea.bounds (compose.py writes both)
     # layout bounds are glTF [minX, minZ, maxX, maxZ]
-    arr = bake(cj, bounds)
+    from scipy.spatial import ConvexHull
+    with open(os.path.join(HERE, 'quay.json')) as quay:
+        footings = json.load(quay)['footings']
+    # Each submerged foundation encloses several stones. Keep the gaps between lots open.
+    polygons = [[points[i] for i in ConvexHull(points).vertices] for points in footings]
+    arr = bake(cj, bounds, extra_land=polygons)
     out = os.path.join(ROOT, 'assets/harbour/sea-sdf.png')
     write_png(arr, out)
     print('sea-sdf ->', out, os.path.getsize(out) // 1024, 'KB', 'land frac', float((arr['sd'] < 0).mean()))

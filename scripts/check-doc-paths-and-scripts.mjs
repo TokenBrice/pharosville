@@ -30,9 +30,9 @@ const onboardingLintRules = [
   },
 ];
 const repoRootPathPattern =
-  /\b(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:agent|agents|data|docs|functions|public|scripts|shared|src|tests)\/[A-Za-z0-9._~!$&'()+,;=:@%/\-[\]*{}]+)(?=$|[\s`),.;])/g;
+  /\b(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/[A-Za-z0-9._~!$&'()+,;=:@%/\-[\]*{}]+)(?=$|[\s`),.;])/g;
 const repoRootPathStartPattern =
-  /^(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:agent|agents|data|docs|functions|public|scripts|shared|src|tests)\/)/;
+  /^(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/)/;
 
 // npm scripts deleted with the Garden Observatory world at the Harbour cutover
 // (2026-10-14). Dated plans under agents/ still quote them as records of how

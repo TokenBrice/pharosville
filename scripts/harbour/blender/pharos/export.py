@@ -1,9 +1,14 @@
 """The Pharos of Alexandria - build + export public/harbour/lighthouse.glb (meshopt) and its .gz twin.
 
-    blender -b --factory-startup -P scripts/harbour/blender/pharos/export.py [-- --v1] [--no-compress] [--no-ao]
+    blender -b --factory-startup -P scripts/harbour/blender/pharos/export.py [-- --v1 | --v3] [--out <path>] [--no-compress] [--no-ao]
 
 Default: the v2 tower (pharos_v2.py, E18 Pharos proportions + E15 baked AO). --v1 rebuilds the v1 tower
-(pharos_geo.py) byte for byte, so either can ship (E18 is gated on art-director approval).
+(pharos_geo.py) byte for byte, so either can ship (E18 is gated on art-director approval). --v3 builds the
+PharosVille 2.0 woodblock three-stage Pharos (pharos_v3.py: fortress bastion, square / octagon / tholos with
+dark-slate setback eaves over Bengara bracket galleries, sun-wheel finial), contract-checked like v1/v2 plus the
+braziers, the 22,000-triangle budget and the One Scarlet palette check (woodblock-palette.ts isAlarmScarlet()).
+--out <path> writes the meshopt GLB (+ .gz) to <path> (raw scratch + report beside it) and leaves
+public/harbour/lighthouse.glb untouched.
 Raw GLB -> outputs/harbour/pharos/lighthouse.raw.glb (scratch, also used by render.py --glb)
 Runtime -> public/harbour/lighthouse.glb (EXT_meshopt_compression) + lighthouse.glb.gz (gzip -9 -n). The committed .gz is
            zopfli: export with --no-compress, then `npm run harbour:compress` writes the missing sibling.
@@ -23,11 +28,19 @@ from hb_lib import reset_scene, descendants
 
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 V1 = '--v1' in ARGV
-geo = __import__('pharos_geo' if V1 else 'pharos_v2')
-RAW = os.path.join(ROOT, 'outputs', 'harbour', 'pharos')
+V3 = '--v3' in ARGV
+assert not (V1 and V3), '--v1 and --v3 are exclusive'
+VERSION = 1 if V1 else 3 if V3 else 2
+geo = __import__({1: 'pharos_geo', 2: 'pharos_v2', 3: 'pharos_v3'}[VERSION])
+OUT = None
+if '--out' in ARGV:
+    i = ARGV.index('--out')
+    assert i + 1 < len(ARGV) and not ARGV[i + 1].startswith('--'), '--out needs a path'
+    OUT = os.path.abspath(os.path.join(ROOT, ARGV[i + 1]))
+RAW = os.path.dirname(OUT) if OUT else os.path.join(ROOT, 'outputs', 'harbour', 'pharos')
 PUB = os.path.join(ROOT, 'public', 'harbour')
 os.makedirs(RAW, exist_ok=True)
-TRI_CEILING = 8179 + 14000          # v1's tower + E18's allowance (PLAN section 7: +~14k tris, one draw)
+TRI_CEILING = 22000 if V3 else 8179 + 14000   # v1's tower + E18's allowance (PLAN section 7: +~14k tris, one draw)
 
 
 def gl(v):
@@ -68,10 +81,52 @@ def contract(root, info, st):
             o = objs[part]
             zs = [(m @ (o.matrix_local @ v.co)).z for v in o.data.vertices]
             assert max(zs) < 91.6 and min(zs) > 84.75, f'{part} leaves the lantern at tilt {tilt}: {min(zs):.2f}..{max(zs):.2f}'
+    if VERSION >= 2:
+        # the courtyard braziers (lighthouse-system.ts: brazier_0..3 lights, courtyard_embers coal material)
+        for i in range(4):
+            assert f'brazier_{i}' in objs and objs[f'brazier_{i}'].type == 'EMPTY', f'missing brazier_{i}'
+        ce = objs.get('courtyard_embers')
+        assert ce is not None and ce.type == 'MESH' and ce.data.materials[0].name == 'hb_emissive', 'courtyard_embers'
     if 'triton_z' in info:
         base, shoulders, crown = info['triton_z']
         # hbPharosFire lights the tritons at 55..64 m above the foot (53.5/66 m feathers): keep the figures in it
         assert 55.0 <= shoulders and crown <= 64.0, f'tritons {info["triton_z"]} outside the flare band'
+
+
+def srgb8(lin):
+    import numpy as np
+    s = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(np.clip(lin, 0, 1), 1 / 2.4) - 0.055)
+    return np.round(np.clip(s, 0, 1) * 255) / 255
+
+
+def palette_check(objs):
+    """One Scarlet (src/harbour/world/woodblock-palette.ts isAlarmScarlet(), ALARM_SCARLET_BAND): no decorative
+    colour may print as alarm scarlet. Every COLOR_0 corner of every colour-bearing mesh (hb_window's COLOR_0 is a
+    lit/warmth/kind encoding, not a colour) is taken linear -> sRGB (8-bit, as hex) -> HSL and tested."""
+    import numpy as np
+    bad, n = [], 0
+    for o in objs:
+        if o.type != 'MESH' or o.data.materials[0].name == 'hb_window':
+            continue
+        col = o.data.color_attributes['Col']
+        c = np.zeros(len(col.data) * 4, np.float32)
+        col.data.foreach_get('color', c)
+        rgb = srgb8(c.reshape(-1, 4)[:, :3].astype(np.float64))
+        mx, mn = rgb.max(1), rgb.min(1)
+        d = mx - mn
+        l = (mx + mn) / 2
+        s = np.where(d < 1e-6, 0, d / np.maximum(1 - np.abs(2 * l - 1), 1e-9))
+        r, g, b = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+        h = np.where(mx == r, np.mod((g - b) / np.maximum(d, 1e-9), 6),
+                     np.where(mx == g, (b - r) / np.maximum(d, 1e-9) + 2, (r - g) / np.maximum(d, 1e-9) + 4))
+        h = np.mod(h * 60 + 360, 360)
+        alarm = (d >= 1e-6) & ((h >= 350) | (h <= 30)) & (s >= 0.55) & (d >= 0.30) & (l <= 0.68)
+        n += len(rgb)
+        if alarm.any():
+            k = int(np.argmax(alarm))
+            bad.append(f'{o.name}: {int(alarm.sum())} corners, e.g. #{"".join(f"{int(round(x * 255)):02X}" for x in rgb[k])}')
+    assert not bad, 'alarm scarlet in decorative colours: ' + '; '.join(bad)
+    return n
 
 
 reset_scene()
@@ -86,18 +141,21 @@ ao = {}
 if not V1 and '--no-ao' not in ARGV:
     import pharos_bake
     ao = pharos_bake.bake_ao([o for o in objs if o.name == 'tower'])     # the gilt Helios stays bright (no AO)
+palette = palette_check(objs) if V3 else None                           # after the bake: AO shade is checked too
+print('PHAROS_CONTRACT ok', json.dumps(dict(version=VERSION, tris=st['total'], ceiling=TRI_CEILING, palette_corners=palette)))
 bpy.ops.object.select_all(action='DESELECT')
 for o in objs:
     o.select_set(True)
 bpy.context.view_layer.objects.active = root
-raw = os.path.join(RAW, 'lighthouse.raw.glb')
+stem = os.path.splitext(os.path.basename(OUT))[0] if OUT else 'lighthouse'
+raw = os.path.join(RAW, stem + '.raw.glb')
 bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True, export_apply=False,
                           export_vertex_color='NAME', export_vertex_color_name='Col', export_all_vertex_colors=False,
                           export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
                           export_materials='EXPORT', export_normals=True, export_texcoords=True,
                           export_image_format='NONE', export_animations=False)
 nodes = {o.name: gl(o.matrix_world.translation) for o in objs if o.type == 'EMPTY'}
-out = os.path.join(PUB, 'lighthouse.glb')
+out = OUT or os.path.join(PUB, 'lighthouse.glb')
 r = subprocess.run(['npx', '--yes', '@gltf-transform/cli@4.1.1', 'meshopt', raw, out], capture_output=True, text=True, timeout=600, cwd=ROOT)
 if r.returncode != 0:
     print('MESHOPT failed', r.stderr[-800:])
@@ -106,8 +164,17 @@ if '--no-compress' not in ARGV:
     data = open(out, 'rb').read()
     with open(out + '.gz', 'wb') as fh:
         fh.write(gzip.compress(data, 9, mtime=0))
-report = dict(version=1 if V1 else 2, tris=st, nodes=nodes, ao=ao,
+bbox = None
+ms = [o for o in objs if o.type == 'MESH']
+if ms:
+    from mathutils import Vector
+    pts = [o.matrix_world @ v.co for o in ms for v in o.data.vertices]
+    lo = [round(min(p[i] for p in pts), 3) for i in range(3)]
+    hi = [round(max(p[i] for p in pts), 3) for i in range(3)]
+    bbox = dict(min=lo, max=hi, size=[round(b - a, 3) for a, b in zip(lo, hi)])
+report = dict(version=VERSION, tris=st, nodes=nodes, ao=ao, bbox_blender_m=bbox,
+              bytes=os.path.getsize(out), bytes_gz=os.path.getsize(out + '.gz') if os.path.exists(out + '.gz') else None,
               info={k: (round(v, 2) if isinstance(v, float) else v) for k, v in info.items()},
               kb=round(os.path.getsize(out) / 1024, 1), kb_raw=round(os.path.getsize(raw) / 1024, 1))
-json.dump(report, open(os.path.join(RAW, 'export.json'), 'w'), indent=1)
+json.dump(report, open(os.path.join(RAW, (stem + '.' if OUT else '') + 'export.json'), 'w'), indent=1)
 print('PHAROS_EXPORT', json.dumps(report))

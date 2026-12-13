@@ -78,11 +78,13 @@ describe("E02 the retired mainland leaves the sea", () => {
   });
 
   it("pins the fade on R and G only, in both ocean shaders; structures, buoys and zones keep their channels", () => {
-    expect(OCEAN_FRAG).toContain("sdf.rg = mix(sdf.rg, vec2(1.0), smoothstep(470.0, 560.0, length(xz - uSceneCenter)));");
-    expect(OCEAN_FRAG).toContain("float sdist = mix(16.0, sdf.b * 16.0, inside);");
-    expect(OCEAN_FRAG).toContain("vec4 zm = texture2D(uZones, clamp(suv, 0.0, 1.0)) * inside;");
+    expect(OCEAN_FRAG).toContain("float coast = mix(100.0, (sdf.r - 0.5) * 128.0, local);");
+    expect(OCEAN_FRAG).toContain("float depth = mix(40.0, sdf.g * 40.0, local);");
+    expect(OCEAN_FRAG).toContain("sdf.b * 16.0 + smoothstep(10.0, 22.0, coast)");
+    expect(OCEAN_FRAG).toContain("vec4 zones = texture2D(uZones, clamp(uv, 0.0, 1.0)) * inside(uv);");
     expect(OCEAN_VERT).toContain("uniform vec2 uSceneCenter;");
-    expect(OCEAN_VERT).toContain("mix(textureLod(uSdf, clamp(suv, 0.0, 1.0), 0.0).r, 1.0, smoothstep(470.0, 560.0, length(p.xz - uSceneCenter)))");
+    expect(OCEAN_VERT).toContain("mix(sd.r, 1.0, mf)");
+    expect(OCEAN_VERT).toContain("mix(sd.g, 1.0, mf)");
     // the shaders' literal radii are the CPU's (one fade everywhere)
     for (const src of [OCEAN_FRAG, OCEAN_VERT]) {
       const m = /smoothstep\(([\d.]+), ([\d.]+), length\((?:xz|p\.xz) - uSceneCenter\)\)/.exec(src)!;

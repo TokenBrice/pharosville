@@ -1,0 +1,37 @@
+import { Group, Mesh, Scene } from "three";
+import { expect, it } from "vitest";
+import layout from "../../data/layout.json";
+import { mergeStaticMeshes } from "../../engine/static-merge";
+import { createWorldUniforms } from "../../engine/uniforms";
+import type { HarbourLayout } from "../../layout/types";
+import { LightsStore } from "../../lights/lights-service";
+import { HarbourMaterials } from "../materials";
+import { PATTERN_CHERRY, PATTERN_POND, PATTERN_TILE, PATTERN_TIMBER } from "../shaders/constants";
+import { buildCrown } from "./crown";
+import { buildGarden } from "./grove";
+import { buildQuay } from "./quay";
+
+it("shares one opaque island batch and preserves the garden's floating-point material tags through the depth pass", () => {
+  const materials = new HarbourMaterials(createWorldUniforms());
+  const lamps = new LightsStore(), scene = new Scene(), root = new Group();
+  const parts = [...buildGarden(lamps), ...buildCrown(lamps, layout as unknown as HarbourLayout), ...buildQuay(lamps)];
+  expect(parts.every(m => m.name.startsWith("island_"))).toBe(true);
+  scene.add(root);
+  root.add(...parts);
+  materials.apply(root, { deferStatic: () => true });
+  mergeStaticMeshes(parts, root, "island");
+  const meshes = root.children.filter((o): o is Mesh => o instanceof Mesh);
+  const opaque = meshes.filter(m => m.material === materials.kit());
+  expect(opaque).toHaveLength(1);
+  const tags = new Set<number>();
+  const color = opaque[0].geometry.getAttribute("color");
+  for (let i = 0; i < color.count; i++) tags.add(color.getW(i) * 16);
+  for (const tag of [PATTERN_POND, PATTERN_CHERRY, PATTERN_TIMBER, PATTERN_TILE]) expect(tags.has(tag)).toBe(true);
+  for (const m of meshes) materials.staticDepth.add(m);
+  scene.updateMatrixWorld(true);
+  materials.staticDepth.sync(scene);
+  expect(materials.staticDepth.scene.children).toHaveLength(1);
+  expect((materials.staticDepth.scene.children[0] as Mesh).geometry).toBe(opaque[0].geometry);
+  for (const m of meshes) m.geometry.dispose();
+  materials.dispose();
+});

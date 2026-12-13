@@ -77,7 +77,8 @@ describe("staged chart fitting (main-thread slices, same names)", () => {
     const whole = placeLabels(labelSpecs(zones), zones, F, env);
     const staged = drain(placeLabelSteps(labelSpecs(zones), zones, F, env));
     expect(staged.value).toEqual(whole);
-    expect(whole.length).toBeGreaterThan(3);
+    // (this synthetic round coast swallows two of the five sea zones' water once names level to v3's north)
+    expect(whole.length).toBeGreaterThanOrEqual(3);
     // a row of coarse candidates or one fine judgement per step, never a whole name
     expect(staged.pauses).toBeGreaterThan(whole.length * 30);
   });

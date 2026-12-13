@@ -57,11 +57,11 @@ export async function runSoak(options) {
     try {
       if (options.mode === "mounted") {
         document.querySelector(".hb-skip")?.click();
-        await waitFor(() => !!document.querySelector('.hb-ledger:not([hidden])'), "ledger opens");
-        const row = document.querySelector('.hb-ledger .hb-textbtn');
-        if (!row) throw new Error("Missing Keeper’s Log panel control");
-        row.click();
-        await waitFor(() => !!document.querySelector('.hb-panel'), "panel opens");
+        // The lazy fallback already has the ledger class before the controls mount.
+        const logControl = '.hb-ledger:not([hidden]) #hb-tp-Legend [aria-label="Harbour now"] button';
+        await waitFor(() => !!document.querySelector(logControl), "Keeper’s Log control ready");
+        document.querySelector(logControl).click();
+        await waitFor(() => document.getElementById("hb-panel-title")?.textContent === "The Keeper’s Log", "Keeper’s Log opens");
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         document.querySelector('[aria-label="Close ledger (Esc)"]')?.click();
         scenarios.push({ cycle, kind: "panels", status: "PASS" });

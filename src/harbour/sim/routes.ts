@@ -4,7 +4,7 @@
  * last ~1.5 LOA straight along the berth axis, then warped in alongside). No pivots on the spot.
  */
 import type { HullClass, Vec2 } from "../layout/types";
-import { detourEdge, nearestNode, routeNodes, type SimLayout, type Slot } from "./layout-graph";
+import { blockedHops, detourEdge, nearestNode, profileFor, routeNodes, routeNodesAvoiding, type SimLayout, type Slot } from "./layout-graph";
 import { hullClearance } from "./obstacles";
 import { buildPath, type PathExtras, type PathRec } from "./path";
 import { hypot } from "./math";
@@ -40,11 +40,15 @@ function asternArc(L: SimLayout, start: Vec2, h: number, straight: number, loa: 
     const run = straight * sk;
     let straightOk = Infinity;
     for (let k = 1; k <= 6; k++) straightOk = Math.min(straightOk, hullClearance(L.hard, start[0] + d0x * (run * k) / 6, start[1] + d0z * (run * k) / 6, h, loa, beam) - atBerth);
+    if (best && best.rank >= 1 && straightOk - 0.3 < 0) continue;
     // widest turn that fits: a tight fairway gets a slow, tight turn (warped round on her lines)
     for (const rk of [1.25, 0.9, 0.65, 0.45]) {
       const R = Math.max(4, loa * rk);
       for (const side of [1, -1]) {
         for (const phi of [Math.PI / 2, Math.PI / 3, (2 * Math.PI) / 3, Math.PI / 6, (5 * Math.PI) / 6]) {
+          // Exact upper bound on a clear arc's score (clear=3, ahead<=0.8, align<=1)
+          const maxClearScore = 4.800001 - phi * 0.08 - (1.25 - rk) * 0.5 - (1 - sk);
+          if (best && best.rank === 2 && maxClearScore <= best.score) continue;
           let px = start[0] + d0x * run, pz = start[1] + d0z * run, m = m0;
           const rev: Vec2[] = [start, [px, pz]];
           const steps = Math.max(4, Math.ceil((phi * R) / 0.75)), stepL = (phi * R) / steps;
@@ -54,17 +58,18 @@ function asternArc(L: SimLayout, start: Vec2, h: number, straight: number, loa: 
             px += Math.sin(m) * stepL; pz += Math.cos(m) * stepL;
             rev.push([px, pz]);
             worst = Math.min(worst, hullClearance(L.hard, px, pz, m + Math.PI, loa, beam) - 0.3);
+            if (worst < 0 && best && best.rank >= 1) break;
           }
+          const clear = worst >= 0;
+          if (best && (clear ? 2 : 0) < best.rank) continue;
           const hc = m - Math.PI;
           const [hx, hz] = dirOf(hc);
           const tx = target[0] - px, tz = target[1] - pz, tl = hypot(tx, tz) || 1;
           const align = (hx * tx + hz * tz) / tl;
           // room ahead of the bow once turned
           const ahead = Math.min(L.hard(px + hx * loa * 0.6, pz + hz * loa * 0.6), L.hard(px + hx * loa * 1.2, pz + hz * loa * 1.2)) - beam / 2;
-          const clear = worst >= 0;
           const score = (clear ? 3 : Math.max(-4, worst) * 2) + (ahead >= 0.5 ? 0.8 : Math.max(-2, ahead) * 0.5) + align - phi * 0.08 - (1.25 - rk) * 0.5 - (1 - sk);
-          if (best && (clear ? 2 : 0) < best.rank) continue;
-          if (best && !clear && score <= best.score) continue;
+          if (best && (!clear || best.rank === 2) && score <= best.score) continue;
           const rank = clear ? (onward([px, pz], hc) ? 2 : 1) : 0;
           if (!best || rank > best.rank || (rank === best.rank && score > best.score)) best = { rev, cusp: [px, pz], hc, score, rank };
         }
@@ -143,14 +148,21 @@ export interface LegControl {
   pts: Vec2[];
   tail: number;
   extras: PathExtras;
+  /** v3: no lane route joins the two ends for this hull (profile, air draft, avoided zones): never sailed. */
+  unreachable?: boolean;
 }
+
+/** v3 routing options: the hull's class (for her air-draft profile) and whether the leg avoids every conflict zone. */
+export interface RouteOptions { avoidZones?: boolean }
 
 /**
  * Control polyline: leave slot A (or the current pose), lanes, arrive at slot B. `via` replaces the
  * lane route with these open-water way points (a harbour outing's loop, from and back to one slot).
  */
-export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: number; z: number; h: number } | null, to: Slot, loa: number, beam = loa * 0.32, via: readonly Vec2[] | null = null): LegControl {
+export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: number; z: number; h: number } | null, to: Slot, loa: number, beam = loa * 0.32, via: readonly Vec2[] | null = null, opts: RouteOptions = {}): LegControl {
   const g = L.graph;
+  // v3: lanes this hull may not sail (profile mask, air draft under a span, avoided conflict zones)
+  const blocked = L.v3 ? blockedHops(L, profileFor(L, loa, beam), !!opts.avoidZones) : null;
   const extras: PathExtras = { keepOff: L.keepOff, hard: L.hard, windFrom: L.windFrom };
   // ---- where the hull leaves from
   const berthLike = !!from && (from.mode === "alongside" || from.mode === "finger" || from.mode === "pontoon");
@@ -234,14 +246,21 @@ export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: numbe
     const q: Vec2 = [a[0] + dx * t, a[1] + dz * t];
     return [hypot(p[0] - q[0], p[1] - q[1]), q];
   };
+  const route = via ? null : blocked ? routeNodesAvoiding(g, startNode, to.inNode, blocked) : routeNodes(g, startNode, to.inNode);
   let rp: Vec2[] = via
     ? [...(startNode >= 0 ? [[g.x[startNode], g.z[startNode]] as Vec2] : []), ...via]
-    : routeNodes(g, startNode, to.inNode).map((k) => [g.x[k], g.z[k]] as Vec2);
+    : route!.map((k) => [g.x[k], g.z[k]] as Vec2);
+  // v3: an explicit answer when no lane joins the ends for this hull (never a straight line across islands)
+  const unreachable = !!L.v3 && !via && startNode >= 0 && to.inNode >= 0 && startNode !== to.inNode && route!.length === 0;
+  // v3: bridge-span control points on the route (never cut, skipped, detoured or smoothed)
+  const pins: Vec2[] = route && g.pinned ? route.flatMap((k, i) => (g.pinned![k] ? [rp[i]] : [])) : [];
+  const isPin = (p: Vec2) => pins.includes(p);
+  const firstPin = pins.length ? rp.indexOf(pins[0]) : Infinity, lastPin = pins.length ? rp.indexOf(pins[pins.length - 1]) : -1;
   let arr = arrive;
   if (rp.length >= 2) {
     const a0 = arr.length > 1 ? arr[1] : arr[0];
     let best = hypot(a0[0] - rp[rp.length - 1][0], a0[1] - rp[rp.length - 1][1]) - 1, cut = -1, cq: Vec2 | null = null;
-    for (let k = Math.max(0, rp.length - 4); k < rp.length - 1; k++) {
+    for (let k = Math.max(0, rp.length - 4, lastPin); k < rp.length - 1; k++) {
       const [d, q] = proj(a0, rp[k], rp[k + 1]);
       if (d < best) { best = d; cut = k; cq = q; }
     }
@@ -250,7 +269,7 @@ export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: numbe
   if (rp.length >= 2) {
     const j = rest.length ? rest[rest.length - 1] : p1;
     let bestD = hypot(j[0] - rp[0][0], j[1] - rp[0][1]) - 1, dcut = -1, dq: Vec2 | null = null;
-    for (let k = 0; k < Math.min(3, rp.length - 1); k++) {
+    for (let k = 0; k < Math.min(3, rp.length - 1, firstPin); k++) {
       const [d, q] = proj(j, rp[k], rp[k + 1]);
       if (d < bestD) { bestD = d; dcut = k; dq = q; }
     }
@@ -315,6 +334,7 @@ export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: numbe
     const ux = (e[0] - q[0]) / ul, uz = (e[1] - q[1]) / ul;
     while (head.length < nDep - 1) {
       const p = pts[head.length], d = hypot(p[0] - e[0], p[1] - e[1]);
+      if (pins.length && isPin(p)) break;
       if (d > loa * 3 || (p[0] - e[0]) * ux + (p[1] - e[1]) * uz > 0.2 * d) break;
       pts.splice(head.length, 1); nDep--;
     }
@@ -322,8 +342,9 @@ export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: numbe
   pts.push(...arr);
   // the departure arc (checked) and the final run in are kept; anything else that runs the hull over
   // land or a deck (an approach across a corner, a raft across the island) is re-routed round it
-  pts = repairBlocked(L, pts, head.length - 1, 1, beam);
-  pts = roundHairpins(L, pts, head.length - 1, loa, to.mode === "alongside" || to.mode === "finger" || to.mode === "pontoon");
+  pts = repairBlocked(L, pts, head.length - 1, 1, beam, pins.length ? isPin : null);
+  pts = roundHairpins(L, pts, head.length - 1, loa, to.mode === "alongside" || to.mode === "finger" || to.mode === "pontoon", pins.length ? isPin : null);
+  if (pins.length) extras.pins = pins;
   extras.headLen = polyLen(pts.slice(0, Math.min(nDep, head.length + rest.length + 1)));
   extras.headKeep = head.length;
   extras.tailLen = polyLen(arr);
@@ -331,14 +352,14 @@ export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: numbe
   // a swinging slot is reached through its field: only the pick-up run is kept exactly, the way in to
   // it is cleared round the other moored hulls like the rest of the leg
   const tail = to.swing > 0 && arr.length > 3 ? 3 : arr.length;
-  return { pts, tail, extras };
+  return unreachable ? { pts, tail, extras, unreachable } : { pts, tail, extras };
 }
 
 /**
  * Control segments whose line runs the hull's centre over land or a deck are re-routed by A* on the
  * clearance grid (string-pulled waypoints). The first `head` and last `tail` segments are left alone.
  */
-function repairBlocked(L: SimLayout, pts: Vec2[], head: number, tail: number, beam: number): Vec2[] {
+function repairBlocked(L: SimLayout, pts: Vec2[], head: number, tail: number, beam: number, isPin: ((p: Vec2) => boolean) | null = null): Vec2[] {
   if (!L.field) return pts;
   const blocked = (a: Vec2, b: Vec2): boolean => {
     const len = hypot(b[0] - a[0], b[1] - a[1]);
@@ -348,7 +369,7 @@ function repairBlocked(L: SimLayout, pts: Vec2[], head: number, tail: number, be
   const out: Vec2[] = [pts[0]];
   for (let i = 1; i < pts.length; i++) {
     const a = out[out.length - 1], b = pts[i];
-    if (i - 1 >= head && i - 1 < pts.length - 1 - tail && blocked(a, b)) {
+    if (i - 1 >= head && i - 1 < pts.length - 1 - tail && !(isPin && isPin(a) && isPin(b)) && blocked(a, b)) {
       // round with room to spare and clear of the still hulls; else as tight as the water allows
       const way = detourEdge(L.field, L.keepOff, a[0], a[1], b[0], b[1], beam / 2 + 2.5, 360, 4)
         ?? detourEdge(L.field, null, a[0], a[1], b[0], b[1], beam / 2 + 1.2, 360, 8);
@@ -364,13 +385,13 @@ function repairBlocked(L: SimLayout, pts: Vec2[], head: number, tail: number, be
  * turning loop out to one side, where the water is open enough: she sails round, she does not spin on
  * the spot. Points before `from` (the departure arc) are left alone.
  */
-function roundHairpins(L: SimLayout, pts: Vec2[], from: number, loa: number, axisEnd: boolean): Vec2[] {
+function roundHairpins(L: SimLayout, pts: Vec2[], from: number, loa: number, axisEnd: boolean, isPin: ((p: Vec2) => boolean) | null = null): Vec2[] {
   const R = Math.max(6, loa * 1.2);
   const out: Vec2[] = pts.slice(0, Math.max(1, from + 1));
   for (let i = out.length; i < pts.length; i++) {
     const a = out[out.length - 1], v = pts[i], b = pts[i + 1];
     // (a berth's final run in stays on its axis)
-    if (!b || (axisEnd && i === pts.length - 2)) { out.push(v); continue; }
+    if (!b || (axisEnd && i === pts.length - 2) || (isPin && isPin(v))) { out.push(v); continue; }
     const li = hypot(v[0] - a[0], v[1] - a[1]), lo = hypot(b[0] - v[0], b[1] - v[1]);
     if (li < 1 || lo < 1) { out.push(v); continue; }
     const ux = (v[0] - a[0]) / li, uz = (v[1] - a[1]) / li, wx = (b[0] - v[0]) / lo, wz = (b[1] - v[1]) / lo;
@@ -400,9 +421,11 @@ function roundHairpins(L: SimLayout, pts: Vec2[], from: number, loa: number, axi
   return out;
 }
 
-/** Smoothed path for a slot-to-slot leg of a hull class. */
-export function buildLegPath(L: SimLayout, fromSlot: number, toSlot: number, cls: HullClass, loa = L.loa[cls], beam = L.beam[cls]): PathRec {
-  const c = legControlPoints(L, L.slots[fromSlot], null, L.slots[toSlot], loa, beam);
-  return buildPath(c.pts, loa, c.tail, L.field, beam, c.extras);
+/** Smoothed path for a slot-to-slot leg of a hull class (v3: `avoidZones` routes round every conflict zone). */
+export function buildLegPath(L: SimLayout, fromSlot: number, toSlot: number, cls: HullClass, loa = L.loa[cls], beam = L.beam[cls], avoidZones = false): PathRec {
+  const c = legControlPoints(L, L.slots[fromSlot], null, L.slots[toSlot], loa, beam, null, avoidZones ? { avoidZones } : {});
+  const path = buildPath(c.pts, loa, c.tail, L.field, beam, c.extras);
+  if (c.unreachable) path.unreachable = true;
+  return path;
 }
 

@@ -3,14 +3,21 @@
  * projected hull→masthead segment (from the sim pose buffer); buildings against their projected
  * base→roof segment; piers and sea areas by a ground-plane ray hit. Cost: two projections per boat
  * per pick plus bounded terrain marches for hit candidates; picks are throttled by the caller.
+ * With the archipelago's exact occlusion BVH (engine service "occlusion"), visibility is an exact
+ * eye→point segment test (5 cm tolerance) on the hull body, sail centre and masthead, and the ground
+ * ray meets the real solids (so it passes beneath the open Heptastadion arch); without one, the
+ * legacy height-field march.
  */
 import * as THREE from "three";
-import { terrainOccludes } from "./pick-visibility";
+import { canonicalPlaceId } from "@shared/lib/selection-link";
+import { raycastOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
+import { isPointOccluded, occlusionSources, vesselSampleHeights, vesselVisibility } from "./pick-visibility";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2 } from "../layout/types";
 import { pierIdFor } from "../model/classify";
-import { CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
-import { getCove, getGround, getLayout, getSim, getWorldPicking, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
+import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
+import { acropolisSide, boundsCenter, buildPlaceIndex, inBounds, placeFor, type PlaceBounds, type PlaceEntry } from "./place-index";
+import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
 import { yardCoins, yardHullPosition } from "./yard";
 
@@ -24,6 +31,24 @@ const WRECK_MIN_PPM = 3.6;
 const YARD_TOP = 7;
 /** 07-M6: the decorative harbour tug's hover id (places.ts names it, facts.ts says it carries no data). */
 export const HARBOUR_TUG = "harbour-tug";
+/**
+ * Atlas altitude (camera distance, m) above which places (islands, harbours, set pieces, named waters) answer
+ * before ships: up there a hull is a 3 px fleck and the visitor is pointing at geography. Below it ships win, as
+ * they always have.
+ */
+export const ATLAS_PICK_M = 400;
+/** Even at Atlas, a ship hit squarely on a hull at least this many px in radius still wins over the place under it. */
+export const SHIP_PRIORITY_PX = 6;
+
+/** What the hover tag can say about a hovered island, harbour or district: its bounds, live vessels and reported share. */
+export interface PlaceHoverInfo {
+  label: string;
+  bounds: PlaceBounds;
+  /** Vessels inside the place's footprint right now (the sim pose); null without a sim. */
+  vessels: number | null;
+  /** The chain's reported share of attributed supply (model.harbours); null for a place that is no chain. */
+  supplyShare: number | null;
+}
 
 const v = new THREE.Vector3();
 const ray = new THREE.Raycaster();
@@ -33,6 +58,7 @@ const hitPt = new THREE.Vector3();
 const deckPt = new THREE.Vector3();
 /** Scratch screen points for pick() (no per-pick allocation). */
 const PA: ScreenPoint = { x: 0, y: 0, visible: false }, PB: ScreenPoint = { x: 0, y: 0, visible: false };
+const PS: ScreenPoint = { x: 0, y: 0, visible: false }, SAMPLES = new Float64Array(3);
 /** Above every roof and the lantern: height-field marches start here. */
 const SKY_TOP = 80;
 
@@ -44,7 +70,7 @@ function segDist(px: number, py: number, ax: number, ay: number, bx: number, by:
 }
 
 
-interface BoatCandidate { id: string; direct: boolean; distance: number; depth: number }
+interface BoatCandidate { id: string; direct: boolean; distance: number; depth: number; /** Hull radius on screen (px); 0 when unknown. */ radius?: number }
 const rankCandidates = (a: BoatCandidate, b: BoatCandidate) => Number(b.direct) - Number(a.direct)
   || a.distance - b.distance || a.depth - b.depth || a.id.localeCompare(b.id);
 
@@ -127,8 +153,23 @@ export class AnalyticPicking implements PickingService {
   }
 
   pick(clientX: number, clientY: number, coarse = false): PickHit | null {
-    const candidate = this.boatCandidates(clientX, clientY, coarse)[0];
-    return candidate ? { kind: "boat", id: candidate.id } : this.pickPlaces(clientX, clientY);
+    return this.resolve(this.boatCandidates(clientX, clientY, coarse)[0], clientX, clientY);
+  }
+
+  /** True at Atlas altitude (places answer before 3 px ships). */
+  get atlasAltitude(): boolean { return (this.ctx.rig?.distance ?? 0) > ATLAS_PICK_M; }
+
+  /** A ship hit squarely on a hull large enough to mean it, even at Atlas. */
+  static meant(c: BoatCandidate | undefined): boolean { return !!c && c.direct && (c.radius ?? 0) >= SHIP_PRIORITY_PX; }
+
+  /**
+   * The best ship candidate against the place under the pointer: ships first close in; at Atlas altitude the place
+   * first, unless the ship was meant (a direct hit on a hull of some size).
+   */
+  resolve(best: BoatCandidate | undefined, clientX: number, clientY: number): PickHit | null {
+    if (best && (!this.atlasAltitude || AnalyticPicking.meant(best))) return { kind: "boat", id: best.id };
+    const place = this.pickPlaces(clientX, clientY);
+    return place ?? (best ? { kind: "boat", id: best.id } : null);
   }
 
   pickPlaces(clientX: number, clientY: number): PickHit | null {
@@ -205,7 +246,8 @@ export class AnalyticPicking implements PickingService {
       this.project(x, top, z, b);
       const r = Math.max(10, lm.footprint * 0.42 * this.ppm(x, y, z));
       const score = segDist(clientX, clientY, a.x, a.y, b.x, b.y) / r;
-      if (score < lmScore) { lmScore = score; lmBest = { kind: "landmark", id: lm.id }; }
+      // one place, one id: the Red Passage's anchor ("passage") answers as the openable "the-roads"
+      if (score < lmScore) { lmScore = score; lmBest = { kind: "landmark", id: canonicalPlaceId(lm.id) }; }
     }
     if (lmBest) return lmBest;
 
@@ -214,8 +256,8 @@ export class AnalyticPicking implements PickingService {
     const r = this.ctx.renderer.domElement.getBoundingClientRect();
     ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, this.ctx.camera);
-    const ground = getGround(this.ctx);
-    const onLand = ground ? this.surface(ray.ray, ground, L.seaLevel, hitPt) : null;
+    const ground = getGround(this.ctx), bvh = occlusionSources(this.ctx).occlusion;
+    const onLand = bvh ? this.solidSurface(ray.ray, bvh, L.seaLevel, hitPt) : ground ? this.surface(ray.ray, ground, L.seaLevel, hitPt) : null;
     const tSurface = onLand ? ray.ray.origin.distanceTo(hitPt) : Infinity;
     // pier decks are flat: meet the deck plane, and accept it when nothing solid comes first
     plane.constant = -((L as { quayY?: number }).quayY ?? 2.4);
@@ -236,7 +278,7 @@ export class AnalyticPicking implements PickingService {
           if (pier) return { kind: "harbour", id: pier.chain, at };
         }
       }
-      return null;
+      return this.landHit(L, at);
     }
     plane.constant = -L.seaLevel;
     if (onLand === false || ray.ray.intersectPlane(plane, hitPt)) {
@@ -260,6 +302,24 @@ export class AnalyticPicking implements PickingService {
       }
     }
     return null;
+  }
+
+  /**
+   * Bare land (no building, pier or hamlet under the ray): the arch's deck is the Heptastadion Arch; a chain
+   * island's land is its harbour; the Civic Acropolis's hill is the Acropolis (its marina, Ethereum's harbour);
+   * the crag and the garden are places of their own. Land is never open water: it never deselects.
+   */
+  private landHit(L: HarbourLayout, at: [number, number, number]): PickHit | null {
+    const [x, , z] = at;
+    if (bridgeAt(L, x, z) && buildPlaceIndex(L).some((e) => e.id === "heptastadion-arch")) return { kind: "landmark", id: "heptastadion-arch" };
+    const isl = islandAt(L, x, z);
+    if (!isl) return null;
+    if (isl.id === "civic-acropolis") {
+      if (isl.chain && chainIslands(L).includes(isl) && acropolisSide(L, x, z) === "harbour") return { kind: "harbour", id: isl.chain, at };
+      return { kind: "landmark", id: "civic-acropolis" };
+    }
+    if (isl.chain && chainIslands(L).includes(isl)) return { kind: "harbour", id: isl.chain, at };
+    return INSPECTABLE_PLACES.has(isl.id) ? { kind: "landmark", id: isl.id } : null;
   }
 
   /** What a civic plot opens: a harbour office is its chain's harbour, the rest their panel id. */
@@ -305,6 +365,24 @@ export class AnalyticPicking implements PickingService {
     return false;
   }
 
+  /**
+   * The first solid the camera ray meets (exact BVH: terrain, crags, piers, the arch deck and its
+   * piers, roofs). Returns true (land, `out` = the hit), false (open water, `out` = the sea-level point;
+   * also under the open arch) or null (the ray never comes down).
+   */
+  private solidSurface(r: THREE.Ray, bvh: OcclusionBVH, seaLevel: number, out: THREE.Vector3): boolean | null {
+    const o = r.origin, d = r.direction;
+    if (d.y > -1e-4) return null;
+    const tSea = (seaLevel - o.y) / d.y;
+    const hit = raycastOcclusionBVH(bvh, o.x, o.y, o.z, d.x, d.y, d.z, tSea);
+    if (hit) {
+      out.set(o.x + d.x * hit.distance, o.y + d.y * hit.distance, o.z + d.z * hit.distance);
+      if (out.y > seaLevel + 0.25) return true;
+    }
+    out.set(o.x + d.x * tSea, seaLevel, o.z + d.z * tSea);
+    return false;
+  }
+
   /** O(N) projections; terrain marches run only inside the pointer's small capsule shortlist. */
   boatCandidates(clientX: number, clientY: number, coarse = false): BoatCandidate[] {
     this.begin();
@@ -322,14 +400,32 @@ export class AnalyticPicking implements PickingService {
       if (distance > Math.max(coarse ? 12 : 7, radius)) continue;
       const dx = b.x - a.x, dy = b.y - a.y;
       const t = THREE.MathUtils.clamp(((clientX - a.x) * dx + (clientY - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-      if (this.occluded(x, 0.6 + t * (top - 0.6), z)) continue;
-      out.push({ id: p.ids[i], direct: distance <= radius, distance, depth: this.ctx.camera.position.distanceTo(v.set(x, 0.6 + t * (top - 0.6), z)) });
+      if (this.occluded(x, 0.6 + t * (top - 0.6), z) && !this.sampleSeen(x, z, top, clientX, clientY, Math.max(coarse ? 12 : 7, radius))) continue;
+      out.push({ id: p.ids[i], direct: distance <= radius, distance, radius, depth: this.ctx.camera.position.distanceTo(v.set(x, 0.6 + t * (top - 0.6), z)) });
     }
     return out.sort(rankCandidates);
   }
 
   private occluded(x: number, y: number, z: number): boolean {
-    return terrainOccludes(getGround(this.ctx), this.ctx.camera.position, x, y, z);
+    return isPointOccluded(occlusionSources(this.ctx), this.ctx.camera.position, x, y, z);
+  }
+
+  /**
+   * Exact BVH only: the point under the pointer is behind a solid, but one of the vessel's samples (hull
+   * body, sail centre, masthead) within the pick radius on screen is seen (a mast tip over a ridge).
+   * Without the BVH the pointer-nearest point alone decides (legacy behaviour).
+   */
+  private sampleSeen(x: number, z: number, top: number, clientX: number, clientY: number, reach: number): boolean {
+    const src = occlusionSources(this.ctx);
+    if (!src.occlusion) return false;
+    const L = this.layout, deckY = L?.deckY ?? 1.2;
+    const h = vesselSampleHeights(deckY, top - deckY, SAMPLES);
+    for (let k = 0; k < 3; k++) {
+      const p = this.project(x, h[k], z, PS);
+      if (!p.visible || Math.hypot(clientX - p.x, clientY - p.y) > reach) continue;
+      if (!isPointOccluded(src, this.ctx.camera.position, x, h[k], z)) return true;
+    }
+    return false;
   }
 
   waterline(id: string, out: ScreenPoint = { x: 0, y: 0, visible: false }): ScreenPoint | null {
@@ -343,6 +439,9 @@ export class AnalyticPicking implements PickingService {
     const i = this.boatIndex(id), sim = getSim(this.ctx), L = this.layout;
     if (i < 0 || !sim || !L) return false;
     const cls = sim.model.boats[i]?.hullClass ?? "boat";
+    const src = occlusionSources(this.ctx);
+    // exact: hidden only when the hull body, the sail centre and the masthead are all behind solids
+    if (src.occlusion) return vesselVisibility(src, this.ctx.camera.position, sim.pose.position[i * 3], sim.pose.position[i * 3 + 2], L.deckY ?? 1.2, L.hull.mastAboveDeck[cls] ?? 8) === 0;
     const y = (L.deckY ?? 1.2) + (L.hull.mastAboveDeck[cls] ?? 8) * 0.3;
     return this.occluded(sim.pose.position[i * 3], y, sim.pose.position[i * 3 + 2]);
   }
@@ -367,8 +466,15 @@ export class AnalyticPicking implements PickingService {
    * areas on the water (zones, the Shoals, the Far Ports) which have no walls to light.
    */
   hoverSphere(hit: PickHit): [number, number, number, number] | null {
-    if (hit.kind !== "landmark") return null;
     const L = this.layout;
+    // an island, a harbour or a district answers as a whole (its walls catch the rim): the place index's bounds
+    if (hit.kind === "harbour" || (hit.kind === "landmark" && INSPECTABLE_PLACES.has(hit.id) && hit.id !== "pharos-crag")) {
+      const e = placeFor(buildPlaceIndex(L), hit);
+      if (!e) return null;
+      const [x, , z] = boundsCenter(e.bounds);
+      return [x, e.bounds.maxY * 0.5, z, e.bounds.radius];
+    }
+    if (hit.kind !== "landmark") return null;
     const pl = plotFor(L, hit.id);
     if (pl) {
       const top = civicTop(pl.kind), r = Math.max(pl.footprint[0], pl.footprint[1]) * 0.6;
@@ -377,14 +483,52 @@ export class AnalyticPicking implements PickingService {
     if (AREA_ZONE[hit.id] || seaZones(L).some((z) => z.id === hit.id)) return null;
     const lm = L?.landmarks.find((l) => l.id === hit.id);
     if (!lm || lm.footprint > 70) return null;
-    // the Pharos: the whole tower, from the island to the lantern
+    // the Pharos (and its crag): the whole tower, from the island to the lantern
     if (hit.id === "pharos") return [lm.position[0], lm.position[1] + 45, lm.position[2], 62];
     return [lm.position[0], lm.position[1] + lm.footprint * 0.35, lm.position[2], lm.footprint * 0.75 + 2];
+  }
+
+  /**
+   * Hover metadata for an island, a harbour or a district (the place index's bounds, vessels inside its footprint
+   * now, and the chain's reported supply share), or null for a ship, a building or a sea area.
+   */
+  hoverInfo(hit: PickHit): PlaceHoverInfo | null {
+    if (hit.kind !== "harbour" && !(hit.kind === "landmark" && INSPECTABLE_PLACES.has(hit.id))) return null;
+    const e = placeFor(buildPlaceIndex(this.layout), hit);
+    if (!e) return null;
+    const sim = getSim(this.ctx);
+    let vessels: number | null = null;
+    if (sim) {
+      vessels = 0;
+      for (let i = 0; i < sim.pose.count; i++) if (inBounds(e.bounds, sim.pose.position[i * 3], sim.pose.position[i * 3 + 2])) vessels++;
+    }
+    const share = e.chain ? getModel(this.ctx)?.harbours.find((h) => h.chain === e.chain)?.share : undefined;
+    return { label: e.subtitle && e.kind === "harbour" ? e.subtitle : e.label, bounds: e.bounds, vessels, supplyShare: typeof share === "number" && Number.isFinite(share) ? share : null };
+  }
+
+  /** The sea-level point under the pointer (for zooming toward open water), or null toward the sky. */
+  groundAt(clientX: number, clientY: number): [number, number, number] | null {
+    const L = this.layout;
+    this.begin();
+    const r = this.ctx.renderer.domElement.getBoundingClientRect();
+    ndc.set(((clientX - r.left) / (r.width || 1)) * 2 - 1, -((clientY - r.top) / (r.height || 1)) * 2 + 1);
+    ray.setFromCamera(ndc, this.ctx.camera);
+    plane.constant = -(L?.seaLevel ?? 0);
+    return ray.ray.intersectPlane(plane, hitPt) ? [hitPt.x, hitPt.y, hitPt.z] : null;
   }
 
   private anchorOf(landmarkId: string): [number, number, number] | null {
     const lab = this.layout?.labels?.find((l) => l.id === landmarkId);
     return lab ? lab.anchor : null;
+  }
+
+  /**
+   * The place index's entry for a landmark id the layout's landmarks do not carry (the v3 set pieces: the
+   * Heptastadion Arch, the Stroll Garden, the Civic Acropolis, the Pharos Crag), so hover tags, the watch and the focus
+   * stack can find them.
+   */
+  private placeEntryOf(id: string): PlaceEntry | null {
+    return placeFor(buildPlaceIndex(this.layout), { kind: "landmark", id });
   }
 
   worldPosition(hit: PickHit): [number, number, number] | null {
@@ -408,11 +552,14 @@ export class AnalyticPicking implements PickingService {
     }
     if (hit.kind === "landmark") {
       if (hit.id === HARBOUR_TUG) { const T = getSim(this.ctx)?.tugs; return T?.count ? [T.x[0], 0, T.z[0]] : null; }
-      const place = this.placeOf(hit.id);
+      const id = canonicalPlaceId(hit.id);
+      const place = this.placeOf(id);
       if (place) return place.ground;
-      const lm = L.landmarks.find((l) => l.id === hit.id)
-        ?? (hit.id === "reserve-anchorage" ? L.landmarks.find((l) => l.id === "warehouse") : undefined);
-      return lm ? [...lm.position] : null;
+      const lm = L.landmarks.find((l) => l.id === id)
+        ?? (id === "reserve-anchorage" ? L.landmarks.find((l) => l.id === "warehouse") : undefined);
+      if (lm) return [...lm.position];
+      const entry = this.placeEntryOf(id);
+      return entry ? [entry.anchor[0], L.seaLevel ?? 0, entry.anchor[2]] : null;
     }
     if (hit.at) return [hit.at[0], 0, hit.at[2]];
     const deck = this.deckAnchor(hit.id);
@@ -433,15 +580,19 @@ export class AnalyticPicking implements PickingService {
     }
     if (hit.kind === "landmark") {
       if (hit.id === HARBOUR_TUG) { const T = getSim(this.ctx)?.tugs; return T?.count ? this.project(T.x[0], 6, T.z[0], out) : null; }
-      const lantern = hit.id === "pharos" ? this.ctx.services.get("lighthouse")?.lanternPosition : undefined;
+      const id = canonicalPlaceId(hit.id);
+      const lantern = id === "pharos" ? this.ctx.services.get("lighthouse")?.lanternPosition : undefined;
       if (lantern) return this.project(lantern.x, lantern.y + 7, lantern.z, out);
-      const place = this.placeOf(hit.id);
+      const place = this.placeOf(id);
       if (place) return this.project(place.top[0], place.top[1], place.top[2], out);
-      const anchor = this.anchorOf(hit.id);
+      const anchor = this.anchorOf(id);
       if (anchor) return this.project(anchor[0], anchor[1], anchor[2], out);
-      const lm = L.landmarks.find((l) => l.id === hit.id)
-        ?? (hit.id === "reserve-anchorage" ? L.landmarks.find((l) => l.id === "warehouse") : undefined);
-      return lm ? this.project(lm.position[0], lm.position[1] + 10, lm.position[2], out) : null;
+      const lm = L.landmarks.find((l) => l.id === id)
+        ?? (id === "reserve-anchorage" ? L.landmarks.find((l) => l.id === "warehouse") : undefined);
+      if (lm) return this.project(lm.position[0], lm.position[1] + 10, lm.position[2], out);
+      // a set piece prints its name over its crest (the place index's anchor): the tag stands just above it
+      const entry = this.placeEntryOf(id);
+      return entry ? this.project(entry.anchor[0], entry.anchor[1] + 6, entry.anchor[2], out) : null;
     }
     if (hit.kind === "wreck") {
       const m = getCove(this.ctx)?.mark(hit.id);
@@ -486,13 +637,18 @@ export class UIPicking implements PickingService {
 
   choices(clientX: number, clientY: number): PickHit[] {
     const candidates = this.candidates(clientX, clientY, true);
-    return candidates[0]?.direct ? [] : candidates.slice(0, 5).map(({ id }) => ({ kind: "boat", id }));
+    if (candidates[0]?.direct) return [];
+    // at Atlas a place under the finger answers before a crowd of flecks (no chooser)
+    if (this.own.atlasAltitude && candidates.length && !AnalyticPicking.meant(candidates[0]) && this.own.pickPlaces(clientX, clientY)) return [];
+    return candidates.slice(0, 5).map(({ id }) => ({ kind: "boat", id }));
   }
 
   pick(clientX: number, clientY: number, coarse = false): PickHit | null {
-    const candidate = this.candidates(clientX, clientY, coarse)[0];
-    return candidate ? { kind: "boat", id: candidate.id } : this.own.pickPlaces(clientX, clientY);
+    return this.own.resolve(this.candidates(clientX, clientY, coarse)[0], clientX, clientY);
   }
+
+  hoverInfo(hit: PickHit): PlaceHoverInfo | null { return this.own.hoverInfo(hit); }
+  groundAt(clientX: number, clientY: number): [number, number, number] | null { return this.own.groundAt(clientX, clientY); }
 
   screenPosition(hit: PickHit, out: ScreenPoint = { x: 0, y: 0, visible: false }): ScreenPoint | null {
     const world = getWorldPicking(this.ctx);

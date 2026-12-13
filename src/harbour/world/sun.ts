@@ -2,10 +2,9 @@ import * as THREE from "three";
 import type { EngineContext, PreparationEntry } from "../engine/types";
 import type { QualitySettings } from "../engine/quality";
 import type { WorldUniforms } from "../engine/uniforms";
-import { NO_SHADOW, SeaShadowMask, sunShadowUniforms } from "./sun-shadow";
+import { SeaShadowMask, sunShadowUniforms } from "./sun-shadow";
 import { castFadeUniforms, contactShare, FIGURE_SHADOW_DIST, ShadowCasters, type CasterState, type CasterView } from "./shadow-casters";
 import { ContactShadows } from "./contact-shadows";
-import { enableLightReflectLayer } from "../ocean/reflect-layer";
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const UP_Z = new THREE.Vector3(0, 0, 1);
@@ -64,6 +63,11 @@ export class SunRig {
   private readonly casterState: CasterState = { live: false, changed: false };
   private readonly casterView: { camera: THREE.PerspectiveCamera; viewHeight: number; sun: THREE.Vector3; frustum: THREE.Frustum | null } =
     { camera: new THREE.PerspectiveCamera(), viewHeight: 1, sun: this.heldSun, frustum: null };
+  /**
+   * World metres per shadow-map texel of the current fit (the larger axis). The v3 woodblock surfaces derive their
+   * bounded receiver bias from it; the v2 kit and sea programs do not read it.
+   */
+  shadowTexelWorld = 0.2;
   /** The canvas CSS height, read once per resize (P-PERF: read each frame, it forced a style and layout pass mid-frame). */
   private viewH = 0;
 
@@ -77,9 +81,6 @@ export class SunRig {
     k.shadow.camera.near = 1;
     k.shadow.camera.far = 2000;
     this.fill.castShadow = false;
-    enableLightReflectLayer(k);
-    enableLightReflectLayer(this.fill);
-    enableLightReflectLayer(this.hemi);
     this.group.add(k, k.target, this.fill, this.fill.target, this.hemi, this.contacts.mesh);
     this.group.name = "harbour-sun-rig";
   }
@@ -164,16 +165,6 @@ export class SunRig {
       this.seaMaskDirty = !this.seaMaskValid;
     }
     ss.uKeyShadowP.value.x = consumer && map && this.seaMaskValid ? 1 : 0;
-    // Share the already-rendered key shadow depth map & LIVE shadow matrix with Low-tier seabed (0 extra passes,
-    // zero 1-frame pan offset because WebGLShadowMap.render mutates key.shadow.matrix in place before scene draw).
-    if (map) {
-      ss.uKeyShadowDepth.value = map;
-      ss.uKeyShadowDirect.value = this.key.shadow.matrix;
-      ss.uKeyShadowDirectOn.value = 1;
-    } else {
-      ss.uKeyShadowDepth.value = NO_SHADOW;
-      ss.uKeyShadowDirectOn.value = 0;
-    }
     const p = this.pending;
     p.force ||= force; p.moved ||= moved; p.cadence = cadence;
     this.finalized = false;
@@ -280,7 +271,8 @@ export class SunRig {
     cam.left = -half; cam.right = half; cam.top = halfY; cam.bottom = -halfY;
     cam.near = 1; cam.far = maxZ - minZ + 28;
     cam.updateProjectionMatrix();
-    k.shadow.normalBias = Math.max(texel, texelY) * 1.15;
+    this.shadowTexelWorld = Math.max(texel, texelY);
+    k.shadow.normalBias = this.shadowTexelWorld * 1.15;
     k.target.updateMatrixWorld();
     const f = this.lastFit;
     const moved = f[0] !== half || f[1] !== cx || f[2] !== cy || Math.abs(f[3] - (maxZ - minZ)) > 1e-3 ||
@@ -295,9 +287,6 @@ export class SunRig {
     this.contacts.dispose();
     this.key.shadow.dispose();
     this.seaMask.dispose();
-    sunShadowUniforms.uKeyShadowDepth.value = NO_SHADOW;
-    sunShadowUniforms.uKeyShadowDirect.value = new THREE.Matrix4();
-    sunShadowUniforms.uKeyShadowDirectOn.value = 0;
     this.group.removeFromParent();
   }
 }

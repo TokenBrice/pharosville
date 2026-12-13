@@ -7,6 +7,8 @@ import { transport } from "../engine/transport";
 import { isAbort } from "../engine/failure";
 import { drySeasonAt } from "./ground-year";
 import { getHarbourMaterials } from "./materials";
+import { inCrown } from "./garden/crown";
+import { inGarden } from "./garden/site";
 import {
   ARCHETYPE_COUNT,
   buildGroundCoverKit,
@@ -127,7 +129,7 @@ function packScaleNorm(scale: number): number {
  * Decode an `HBGC` v1 binary buffer and expand multi-instance clusters (`clusterCount ∈ {2, 3}`)
  * deterministically inside each anchor's local tangent plane `(T, B)` into 24 B/inst typed arrays.
  */
-export function decodeGroundCover(buf: ArrayBuffer): DecodedGroundCover {
+export function decodeGroundCover(buf: ArrayBuffer, exclude?: (x: number, z: number) => boolean): DecodedGroundCover {
   if (buf.byteLength < HBGC_HEADER_BYTES) {
     throw new Error(`HBGC buffer too short (${buf.byteLength} B)`);
   }
@@ -215,21 +217,13 @@ export function decodeGroundCover(buf: ArrayBuffer): DecodedGroundCover {
     const prLo = bytes.subarray(off, off + n); off += n;
     const prHi = bytes.subarray(off, off + n); off += n;
 
-    // Pass 1: exact expanded instance count per stratum so buffers allocate once with zero resizing
+    // Allocate once, then compact kept anchors in progressive order as the deltas are decoded.
     let instTotal = 0;
-    let p0 = 0, p1 = 0, p2 = 0;
     for (let i = 0; i < n; i++) {
-      if (i === c0) p0 = instTotal;
-      if (i === c1) p1 = instTotal;
-      if (i === c2) p2 = instTotal;
       const clCode = (prHi[i] >>> 6) & 0x03;
       const cl = clCode < 1 ? 1 : clCode > 3 ? 3 : clCode;
       instTotal += cl;
     }
-    if (c0 === n) p0 = instTotal;
-    if (c1 === n) p1 = instTotal;
-    if (c2 === n) p2 = instTotal;
-    const stratumPrefix: [number, number, number, number] = [p0, p1, p2, instTotal];
 
     const aInstPos = new Float32Array(instTotal * 4);
     const aInstGround = new Uint8Array(instTotal * 4);
@@ -237,7 +231,8 @@ export function decodeGroundCover(buf: ArrayBuffer): DecodedGroundCover {
 
     // Pass 2: decode deltas and expand clusters in each anchor's local tangent plane (T, B)
     let qx = 0, qz = 0, qy = 0, rgb565 = 0, nxAcc = 0, nzAcc = 0;
-    let outIdx = 0;
+    let outIdx = 0, kept = 0;
+    const stratumPrefix: [number, number, number, number] = [0, 0, 0, 0];
     const clusterRad = CLUSTER_RADIUS[ai] ?? 0.55;
     const archBits = (ai & 0x07) << 5;
 
@@ -259,6 +254,8 @@ export function decodeGroundCover(buf: ArrayBuffer): DecodedGroundCover {
       const ax = bounds.minX + qx * inv65535 * bounds.scaleX;
       const ay = bounds.minY + qy * inv65535 * bounds.scaleY;
       const az = bounds.minZ + qz * inv65535 * bounds.scaleZ;
+      if (exclude?.(ax, az)) continue;
+      kept++;
 
       const nxSigned = nxAcc >= 128 ? nxAcc - 256 : nxAcc;
       const nzSigned = nzAcc >= 128 ? nzAcc - 256 : nzAcc;
@@ -338,19 +335,24 @@ export function decodeGroundCover(buf: ArrayBuffer): DecodedGroundCover {
 
         outIdx++;
       }
+      if (i < c0) stratumPrefix[0] = outIdx;
+      if (i < c1) stratumPrefix[1] = outIdx;
+      if (i < c2) stratumPrefix[2] = outIdx;
     }
 
+    stratumPrefix[3] = outIdx;
     archetypes.push({
       archetype: GROUNDCOVER_ARCHETYPES[ai],
       archetypeIndex: ai,
-      anchorCount: n,
-      instanceCount: instTotal,
+      anchorCount: kept,
+      instanceCount: outIdx,
       stratumPrefix,
-      aInstPos,
-      aInstGround,
-      aInstMeta,
+      aInstPos: aInstPos.subarray(0, 4 * outIdx),
+      aInstGround: aInstGround.subarray(0, 4 * outIdx),
+      aInstMeta: aInstMeta.subarray(0, 4 * outIdx),
     });
-    totalInstances += instTotal;
+    totalAnchors -= n - kept;
+    totalInstances += outIdx;
   }
 
   return { version, bounds, totalAnchors, totalInstances, archetypes };
@@ -437,6 +439,7 @@ export class GroundCoverSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     if (typeof location !== "undefined" && new URLSearchParams(location.search).get("groundcover") === "0") {
       return;
     }
@@ -454,7 +457,8 @@ export class GroundCoverSystem implements WorldSystem {
 
     let decoded: DecodedGroundCover;
     try {
-      decoded = decodeGroundCover(raw);
+      const layout = ctx.services.get("layout");
+      decoded = decodeGroundCover(raw, (x, z) => inGarden(x, z) || inCrown(x, z, layout));
     } catch (err) {
       console.warn(`[harbour] groundcover asset invalid (${this.url}), skipping`, err);
       return;

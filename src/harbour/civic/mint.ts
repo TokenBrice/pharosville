@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import type { LoadedPlot } from "./assemble";
 import { pieceCentres, toWorld } from "./assemble";
-import { Glints, glowMaterial, Smoke } from "./fx";
+import { capUnderLight, civicFireLuma, Glints, glowMaterial, Smoke, woodblockCivicFireActive, woodblockGlowLevel, type CivicFxOptions } from "./fx";
 import type { WorkerSlot } from "./workers";
 
 /**
@@ -14,9 +14,15 @@ import type { WorkerSlot } from "./workers";
  *   wheel     the waterwheel's speed
  *   workers   how many hands bustle round the yard loop
  * Banked (stale / no reading): the furnaces fall to embers, the presses and the wheel stop, the chimneys go quiet.
+ *
+ * v3 woodblock press: the furnace glow and the struck-coin glints print on the Law 4 civic-fire rung (civicFireLuma,
+ * <= CIVIC_FIRE_CAP finished linear Y), still breathing with the live flow and the flicker.
  */
 
 const PRESS_DROP = 0.3, PRESS_TURN = 0.7;
+const MINT_GLOW = "#FF7A2A";
+/** v3 woodblock press forge-gold furnace & light amber (hue ~38°, safely outside ALARM_SCARLET_BAND). */
+export const MINT_GLOW_WB = "#EBB048";
 export const MINT_WORKERS = 12;
 
 interface Press { node: THREE.Object3D; base: THREE.Vector3; phase: number; glint: number; last: number }
@@ -40,12 +46,15 @@ export class MintWorks {
   private primed = false;
   private t = 0;
   private walkT = 0;
-  private readonly glowMat: THREE.MeshStandardMaterial;
+  private readonly glowMat: THREE.Material;
   private heading = 0;
   private readonly under = new THREE.Color();
   private readonly tmp = new THREE.Vector3();
+  /** v3: the Law 4 civic-fire programs and caps. */
+  readonly woodblock: boolean;
 
-  constructor(p: LoadedPlot, noise: THREE.Texture) {
+  constructor(p: LoadedPlot, noise: THREE.Texture, opts: CivicFxOptions = { woodblock: woodblockCivicFireActive() }) {
+    this.woodblock = opts.woodblock === true;
     const { root, nodes, spec } = p;
     this.heading = p.plot.rotationY;
     // chimneys: emitters a little above each mouth
@@ -54,7 +63,7 @@ export class MintWorks {
     this.smoke.mesh.name = "mint-smoke";
 
     // furnace glow: its own level (a furnace burns by day too)
-    this.glowMat = glowMaterial(this.glow, "#FF7A2A", "#2A1A12");
+    this.glowMat = glowMaterial(this.glow, this.woodblock ? MINT_GLOW_WB : MINT_GLOW, "#2A1A12", this.woodblock);
     const fg = nodes.get("furnace_glow") as THREE.Mesh | undefined;
     if (fg?.isMesh) {
       fg.material = this.glowMat;
@@ -76,7 +85,7 @@ export class MintWorks {
       glintAt.push(toWorld(root, [node.position.x + 2.2, node.position.y - 2.6, arcadeZ]));
       this.pressLamps.push(toWorld(root, [node.position.x + 1.6, node.position.y - 0.4, node.position.z + 1.2]));
     }
-    this.glints = new Glints(glintAt);
+    this.glints = new Glints(glintAt, { woodblock: this.woodblock });
     this.glints.mesh.name = "mint-glints";
     this.wheel = nodes.get("wheel") ?? null;
 
@@ -110,6 +119,12 @@ export class MintWorks {
     // furnaces: banked → a dull ember glow
     const fl = moving ? 1 + 0.12 * Math.sin(this.t * 7.1) + 0.07 * Math.sin(this.t * 12.7 + 1.1) + 0.05 * Math.sin(this.t * 3.3) : 1;
     this.glow.value = (banked ? 0.25 : 0.6 + 2.6 * L) * (0.7 + 1.1 * night) * fl;
+    // v3 Law 4: the furnace mouths leave headroom for the furnace light sprite + ambient pool so the finished mouth stays well under the 45% civic-fire ceiling
+    const fireY = this.woodblock ? civicFireLuma(Math.min(L, 1.4) / 1.4, (fl - 1) / 0.24, banked) : 0;
+    if (this.woodblock) {
+      this.glow.value = woodblockGlowLevel(MINT_GLOW_WB, 0.72 * fireY);
+      this.glints.u.uCap.value = fireY;
+    }
 
     // kiln flues (10-16 m, not 30 m stacks): slim plumes that climb steeply, so they clear the treasury's roof instead
     // of rolling over it
@@ -117,7 +132,9 @@ export class MintWorks {
     this.smoke.update(moving ? dt : 0, {
       rate: 0.05 + 0.08 * s, rise: 26 + 22 * s, size0: 1.2 + 0.4 * s, size1: 3.5 + 4 * s, drift: 16 + 10 * s,
       opacity: banked ? 0 : 0.14 + 0.3 * Math.min(1, s), darkness: 0.45 + 0.2 * Math.min(1, s),
-      under: this.under.setRGB(1.0, 0.45, 0.15).multiplyScalar(0.12 * night * Math.min(1, s)),
+      under: this.woodblock
+        ? capUnderLight(this.under.setRGB(1.0, 0.45, 0.15).multiplyScalar(0.12 * night * Math.min(1, s)), 0.35 * fireY)
+        : this.under.setRGB(1.0, 0.45, 0.15).multiplyScalar(0.12 * night * Math.min(1, s)),
     }, windTo, wind, u);
 
     // presses: tempo 0.1 … 1 Hz; banked = still, raised

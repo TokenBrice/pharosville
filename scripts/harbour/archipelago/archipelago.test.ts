@@ -1,0 +1,690 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import sharp from "sharp";
+import { Color, LinearSRGBColorSpace, PerspectiveCamera, Vector3 } from "three";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
+import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } from "../../../src/harbour/engine/bvh";
+import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
+import { requiredClearance } from "../../../src/harbour/sim/bridges";
+import civicKit from "../../../public/harbour/civic/manifest.json";
+import {
+  ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
+  marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
+} from "./world";
+import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
+import { fairways, readCoast, SIZE } from "./sdf-gen";
+import {
+  ARCADE, bakeAO, BALUSTRADE, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
+  OBELISK_HEIGHT, PORT_PALETTE, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
+} from "./mesh-gen";
+import {
+  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkForum, checkLinearColor, checkMonuments, checkPortPigments,
+  checkReefStacks, checkWaterline, FAR_OPEN_MIN, hullProfiles, MONUMENT_CONTRACT,
+  navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
+} from "./validate";
+import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
+import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
+
+describe("Archipelago v3 offline compiler", () => {
+  let tmp: string, stage: string, install: string, pub: string;
+  let w: World, coast: CoastGrid, result: Awaited<ReturnType<typeof compile>>;
+  beforeAll(async () => {
+    const outputs = join(root, "outputs");
+    await mkdir(outputs, { recursive: true });
+    tmp = await mkdtemp(join(outputs, "world-test-"));
+    stage = join(tmp, "stage");
+    install = join(tmp, "installation");
+    pub = join(stage, "public/harbour");
+    await mkdir(join(install, "src/harbour/data"), { recursive: true });
+    await writeFile(join(install, layout), "old layout");
+    result = await compile(stage, install);
+    w = JSON.parse(await readFile(join(stage, layout), "utf8"));
+    coast = await readCoast(join(stage, "assets/harbour/sea-sdf.png"), w);
+  });
+  afterAll(async () => { if (tmp) await rm(tmp, { recursive: true, force: true }); });
+
+  it("rebuilds byte-identical assets, seeds and manifests with timing outside the digest", async () => {
+    const second = join(tmp, "second");
+    const report = await compile(second, install);
+    expect(report.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(report.digest).toBe(w.archipelago.digest);
+    expect(await readFile(join(second, manifest), "utf8")).toEqual(await readFile(join(stage, manifest), "utf8"));
+    for (const cell of cells)
+      expect((await readFile(join(second, "public/harbour", cell + ".glb"))).equals(await readFile(join(pub, cell + ".glb")))).toBe(true);
+    expect(result.buildMs).toBeGreaterThan(result.edtMs);
+    expect(Math.min(result.edtMs, report.edtMs)).toBeLessThan(1000);
+    expect(result.gltfErrors).toBe(0);
+    console.log({ buildMs: result.buildMs, repeatMs: report.buildMs, edtMs: result.edtMs, bytes: result.bytes, bvh: result.bvhBytes, kinds: result.kinds });
+    await writeFile(join(second, "public/harbour/occlusion.bvh"), "tamper");
+    await expect(checkStage(second)).rejects.toThrow(/manifest/);
+  });
+
+  it("fits every simultaneous class quota including Titans, swing disks and all special zones", () => {
+    expect(result.core).toBeGreaterThanOrEqual(780);
+    expect(result.totals.far).toBeGreaterThanOrEqual(201);
+    expect(result.all).toBe(result.core + 128);
+    expect(w.zones.shoals!.slots).toHaveLength(20);
+    expect(w.zones.reserveAnchorage!.slots).toHaveLength(20);
+    expect(w.zones.wreckCove!.slots).toHaveLength(88);
+    for (const [id, counts] of Object.entries(capacity)) for (const [cls, n] of Object.entries(counts))
+      expect(result.counts[id][cls] ?? 0).toBeGreaterThanOrEqual(n);
+    const bad = buildWorld();
+    bad.piers[0].berths[1].position = bad.piers[0].berths[0].position;
+    expect(() => witness(bad, coast)).toThrow(/overlaps/);
+    const grounded = buildWorld();
+    grounded.moorings[0].position = [w.pharos.position[0], 0, w.pharos.position[2]];
+    expect(() => witness(grounded, coast)).toThrow(/swing/i);
+    const short = buildWorld();
+    short.zones.farPorts!.rows[0].slots.pop();
+    expect(() => witness(short, coast)).toThrow(/short on flagship/);
+  });
+
+  it("preserves the PNG south-first convention, the koi hole, the Red Passage and the crag", async () => {
+    const { data, info } = await sharp(join(stage, "assets/harbour/sea-sdf.png")).raw().toBuffer({ resolveWithObject: true });
+    expect([info.width, info.height, info.channels]).toEqual([SIZE, SIZE, 4]);
+    const red = (x: number, z: number) => data[4 * (Math.floor((768 - z) / 0.75) * SIZE + Math.floor((x + 768) / 0.75))];
+    expect(red(-108, -86)).toBeLessThan(128);
+    expect(red(260, 310)).toBeGreaterThan(128);
+    expect(coastDistance(coast, -108, -86)).toBeLessThan(-20);
+    expect(coastDistance(coast, -158, 78)).toBeGreaterThan(8);
+    expect(coastDistance(coast, -8, 73.5)).toBeGreaterThan(30);
+    expect(coastDistance(coast, 150, -70)).toBeLessThan(0);
+    const mask = new Uint8Array(64);
+    mask[0] = 1;
+    expect(distanceTransform(mask, 8)[8 * 3 + 4]).toBe(5);
+  });
+
+  it("keeps fairway phase independent of lane orientation", () => {
+    const reversed = buildWorld();
+    for (const lane of reversed.lanesV3) lane.path.reverse();
+    expect(fairways(reversed).equals(fairways(w))).toBe(true);
+  });
+
+  it("routes the USDT Titan under the 40 m crown and keeps bridge-free bypasses without inter-chain bridges", () => {
+    const usdt = hullProfiles(w).find(h => h.id === "titan_usdt")!;
+    expect(usdt.profile.airDraft).toBeCloseTo(31.137, 3);
+    expect(requiredClearance(usdt.profile)).toBeLessThan(40);
+    expect(result.airMargin).toBeGreaterThan(0);
+    expect(result.tightest).toBe("titan_usdt");
+    expect(w.bridges[0].spans[0].clearWidthM).toBeGreaterThanOrEqual(56);
+    const bad = buildWorld();
+    bad.bridges[0].islands = ["island-tron", "island-base"];
+    expect(() => navigation(bad, coast, [])).toThrow(/Inter-chain bridge/);
+    const low = buildWorld();
+    low.deckY = 13;
+    expect(() => navigation(low, coast, [])).toThrow(/Air draft/);
+  });
+
+  it("splits each cell into named single-primitive woodblock nodes with constant raw _OBJECTIDs and AO alpha", async () => {
+    let total = 0;
+    const seen = new Set<string>();
+    for (const cell of cells) {
+      const glb = await readFile(join(pub, cell + ".glb"));
+      total += glb.byteLength;
+      const doc = await readCell(glb), root = doc.getRoot();
+      expect(root.listExtensionsUsed().map(e => e.extensionName)).toContain("EXT_meshopt_compression");
+      const meshes = root.listMeshes(), nodes = root.listNodes();
+      expect(meshes.length).toBeLessThanOrEqual(KINDS.length);
+      expect(nodes.length).toBe(meshes.length);
+      for (const node of nodes) {
+        const mesh = node.getMesh()!, kind = (node.getExtras() as { woodblock: string }).woodblock;
+        const spec = KINDS.find(k => k.kind === kind && cell + k.suffix === node.getName())!;
+        expect(spec).toBeDefined();
+        expect(node.getName()).toBe(cell + spec.suffix);
+        expect(mesh.getName()).toBe(cell + spec.suffix);
+        expect(mesh.getExtras()).toEqual({ woodblock: kind });
+        expect(mesh.listPrimitives()).toHaveLength(1);
+        seen.add(kind);
+        const prim = mesh.listPrimitives()[0], oid = prim.getAttribute("_OBJECTID")!, rgba = prim.getAttribute("COLOR_0")!;
+        expect(oid.getType()).toBe("SCALAR");
+        expect(oid.getArray()).toBeInstanceOf(Uint8Array);
+        expect(oid.getNormalized()).toBe(false);
+        const ids = oid.getArray()!, idx = prim.getIndices()!.getArray()!, el: number[] = [];
+        expect(Math.min(...ids)).toBeGreaterThanOrEqual(8);
+        expect(Math.max(...ids)).toBeLessThanOrEqual(250);
+        // one constant id per authored object: no triangle ever mixes ids
+        for (let i = 0; i < idx.length; i += 3)
+          if (ids[idx[i]] !== ids[idx[i + 1]] || ids[idx[i]] !== ids[idx[i + 2]]) throw Error("Mixed _OBJECTID in " + mesh.getName());
+        for (let i = 0; i < rgba.getCount(); i++) {
+          rgba.getElement(i, el);
+          if (el[3] < 0.299 || el[3] > 1) throw Error("AO alpha " + el[3]);
+        }
+        if (kind === "emissive") {
+          const gold = new Color(LANTERN_GOLD);
+          expect(prim.getMaterial()!.getEmissiveFactor().map(v => +v.toFixed(4))).toEqual([gold.r, gold.g, gold.b].map(v => +v.toFixed(4)));
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(["arch", "emissive", "foliage", "terrain"]);
+    // lit window bays ride their own emissive node, named so the renderer reads them as windows, never lanterns
+    const east = (await readCell(await readFile(join(pub, "archipelago-east.glb")))).getRoot().listNodes().map(n => n.getName());
+    expect(east).toContain("archipelago-east_window_emissive");
+    expect(east).toContain("archipelago-east_ornament");
+    expect(KINDS.filter(k => k.solid).map(k => k.key)).toEqual(["terrain", "arch"]);
+    expect(total).toBe(result.glbBytes);
+    expect(total).toBeLessThan(GLB_BUDGET);
+  });
+
+  it("bakes AO on one global clamped height grid that shades across cells", () => {
+    const quad = (x0: number, z0: number, x1: number, z1: number, y: number) =>
+      [x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z0, x1, y, z1, x0, y, z1];
+    // a deck from one cell over open ground of another, and a wall straddling the far grid edge
+    const solid = Float32Array.from([...quad(-10, -10, 10, 10, 30), 760, 0, 0, 800, 0, 0, 800, 50, 0]);
+    const bucket = (pts: number[][]): AOBucket => ({
+      p: pts.flat(), c: pts.flatMap(() => [1, 1, 1, 0]), o: pts.map(() => 8), s: pts.map(() => 1),
+    });
+    const under = bucket([[0, 0, 0]]), open = bucket([[-200, 0, -200]]), edge = bucket([[790, 0, 1.5], [5000, 0, 5000]]), lamp = bucket([[0, 0, 0]]);
+    bakeAO(solid, [{ bucket: under, kind: "terrain" }, { bucket: open, kind: "terrain" }, { bucket: edge, kind: "arch" }, { bucket: lamp, kind: "emissive" }]);
+    expect(under.c[3]).toBeLessThan(0.85);
+    expect(open.c[3]).toBe(1);
+    for (const a of [edge.c[3], edge.c[7]]) {
+      expect(Number.isFinite(a)).toBe(true);
+      expect(a).toBeGreaterThanOrEqual(0.3);
+      expect(a).toBeLessThanOrEqual(1);
+    }
+    expect(edge.c[3]).toBeLessThan(1);
+    expect(lamp.c[3]).toBe(1);
+  });
+
+  it("round-trips a solid-only BVH and probes the pier, void, 40 m crown and Shoals rays", async () => {
+    const bytes = await readFile(join(pub, "occlusion.bvh"));
+    const bvh = deserializeOcclusionBVH(bytes);
+    expect(bytes.equals(serializeOcclusionBVH(bvh))).toBe(true);
+    expect(bytes.byteLength).toBeLessThan(BVH_BUDGET);
+    expect(BVH_BUDGET).toBe(563_200);
+    expect(checkBVH(bytes, w)).toBe(result.triangles);
+    expect(result.triangles).toBe(result.kinds.terrain + result.kinds.arch);
+    expect(result.kinds.foliage).toBeGreaterThan(0);
+    expect(result.kinds.emissive).toBeGreaterThan(0);
+    const solid = (await Promise.all(cells.map(async c => {
+      const doc = await readCell(await readFile(join(pub, c + ".glb")));
+      return cellTriangles(doc, c + "_terrain").length + cellTriangles(doc, c + "_arch").length;
+    }))).reduce((a, b) => a + b, 0);
+    expect(solid / 9).toBe(result.triangles);
+    expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 4);
+  });
+
+  it("reserves alarm scarlet in sRGB, encoding linear COLOR_0 first, while accepting Bengara lacquer", () => {
+    expect(() => checkColor("#8c4a36")).not.toThrow();
+    expect(() => checkColor("#c93328")).toThrow(/scarlet/);
+    expect(() => checkColor("#d93226")).toThrow(/scarlet/);
+    const lin = (hex: string) => { const c = new Color(hex); return [c.r, c.g, c.b] as const; };
+    expect(() => checkLinearColor(...lin("#8c4a36"))).not.toThrow();
+    expect(() => checkLinearColor(...lin("#c93328"))).toThrow(/scarlet/);
+    // a dark scarlet whose raw linear triple, misread as sRGB, would slip under the chroma floor
+    const dark = new Color("#8a1a14");
+    expect(() => checkColor("#" + dark.getHexString(LinearSRGBColorSpace))).not.toThrow();
+    expect(() => checkLinearColor(dark.r, dark.g, dark.b)).toThrow(/scarlet/);
+  });
+
+  it("seats the Pharos flush on its 52 m crown and every civic GLB 1:1 on its own terrace", async () => {
+    expect(w.pharos.platformSize).toBe(52);
+    expect(PHAROS_PLATEAU).toBe(52);
+    expect(w.pharos.position[1]).toBe(PHAROS_Y);
+    expect(PHAROS_BASE).toBeLessThanOrEqual(52);
+    const kinds = civicKit.kinds as unknown as Record<string, { footprint?: number[] }>;
+    const expected: Record<string, [number, number]> = {
+      customs: [42, 30], mint: [64, 44], burn: [30, 30], shipyard: [150, 80], registry: [26, 20], chartroom: [18, 14],
+      stormstation: [14, 14], harbourmaster: [20, 16], keeperslog: [12, 10],
+      ...Object.fromEntries(w.civic.filter(p => p.kind.startsWith("harbour-office:")).map(p => [p.kind, [20, 16]])),
+    };
+    for (const [kind, size] of Object.entries(expected)) {
+      expect(kinds[kind]?.footprint?.slice(0, 2)).toEqual(size);
+      expect(kitFootprint[kind]).toEqual(size);
+    }
+    const tier = (id: string) => w.civic.find(p => p.id === id)!.position[1];
+    expect(tier("customs")).toBe(TERRACE.crown);
+    for (const id of ["mint", "registry", "harbourmaster"]) expect(tier(id)).toBe(TERRACE.upper);
+    for (const id of ["burn", "stormstation", "chartroom"]) expect(tier(id)).toBe(TERRACE.lower);
+    for (const id of ["shipyard", "harbour-office-ethereum", "warehouse"]) expect(tier(id)).toBe(TERRACE.quay);
+    expect(w.civic.filter(p => p.kind.startsWith("harbour-office:")).length).toBe(8);
+    for (const plot of w.civic) expect(plot.footprint).toEqual(kitFootprint[plot.kind] ?? [46, 18]);
+    expect(result.civicSamples).toBeGreaterThan(1000);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    const clash = structuredClone(w);
+    clash.civic.find(p => p.id === "registry")!.position = [...clash.civic.find(p => p.id === "mint")!.position];
+    expect(() => checkCivic(bvh, clash, coast)).toThrow(/clips/);
+    const wide = structuredClone(w);
+    wide.civic.find(p => p.id === "burn")!.footprint = [36, 30];
+    expect(() => checkCivic(bvh, wide, coast)).toThrow(/Footprint/);
+  });
+
+  it("frames the whole Pharos under the Heptastadion from the waterline with clear sightlines", async () => {
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    const frame = checkWaterline(bvh, w);
+    expect(result.waterline).toEqual(frame);
+    expect(frame.pharos.x0).toBeGreaterThanOrEqual(-0.82);
+    expect(frame.pharos.x1).toBeLessThanOrEqual(0.82);
+    expect(frame.pharos.y0).toBeGreaterThanOrEqual(-0.85);
+    expect(frame.pharos.y1).toBeLessThanOrEqual(0.88);
+    expect(frame.crown[0]).toBeGreaterThan(0.2);
+    expect(frame.crown[1]).toBeGreaterThan(1 / 3);
+    expect(frame.lowerRight).toBeLessThanOrEqual(0.15);
+    // generous open sky between the statue's zenith ray and the soffit rib; the crown frames the top of the frame
+    expect(WATERLINE_HEADROOM).toBe(0.12);
+    expect(frame.headroom).toBeGreaterThanOrEqual(WATERLINE_HEADROOM);
+    expect(frame.pharos.y1).toBeLessThanOrEqual(0.56);
+    expect(frame.crown[1]).toBeGreaterThanOrEqual(0.78);
+    expect(frame.crown[1]).toBeLessThanOrEqual(0.95);
+    expect(frame.eye[1]).toBeGreaterThan(2);
+    // the Phase 3 frame let the finial graze the soffit rib (~4% of the frame)
+    const grazing = structuredClone(w);
+    grazing.camera.presets.waterline = { target: [-47.2, 42.5, 0.3], distance: 136, pitchDeg: -15.3, yawDeg: 19.8, fovDeg: 46 };
+    expect(() => checkWaterline(bvh, grazing)).toThrow(/headroom|finial/);
+    // the lantern is centred left of the crown and below it, inside the frame
+    const p = w.camera.presets.waterline!, rad = Math.PI / 180;
+    const cam = new PerspectiveCamera(p.fovDeg, WATERLINE_ASPECT, 1, 20000);
+    cam.position.fromArray(frame.eye);
+    cam.lookAt(...p.target);
+    cam.updateMatrixWorld(true);
+    const lantern = new Vector3(w.pharos.position[0], PHAROS_LANTERN, w.pharos.position[2]).project(cam);
+    expect(lantern.x).toBeLessThan(frame.crown[0]);
+    expect(Math.abs(lantern.y)).toBeLessThan(0.88);
+    expect(p.pitchDeg * rad).toBeLessThan(0);
+    // the old side-on frame crops the tower out of the top left; a 25° swing loses the arch crown
+    const old = structuredClone(w);
+    old.camera.presets.waterline = { target: [-58, 19, 8], distance: 135, pitchDeg: 7.5, yawDeg: -28, fovDeg: 42 };
+    expect(() => checkWaterline(bvh, old)).toThrow();
+    const swung = structuredClone(w);
+    swung.camera.presets.waterline = { ...p, yawDeg: p.yawDeg + 25 };
+    expect(() => checkWaterline(bvh, swung)).toThrow();
+  });
+
+  it("frames the Shoals with basalt reef stacks clear of every slot, fairway and sightline", async () => {
+    expect(REEF_STACKS.length).toBeGreaterThanOrEqual(6);
+    expect(REEF_STACKS.length).toBeLessThanOrEqual(9);
+    expect(result.reefStacks).toBe(REEF_STACKS.length);
+    expect(result.reefClearance).toBeGreaterThanOrEqual(REEF_CLEARANCE);
+    expect(REEF_CLEARANCE).toBe(6);
+    expect(checkReefStacks(w)).toBeCloseTo(result.reefClearance, 1);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    for (const [k, { height, outline }] of reefStacks().entries()) {
+      expect(height).toBeGreaterThanOrEqual(1.8);
+      expect(height).toBeLessThanOrEqual(4.8);
+      // land in the coast SDF (the sea laps it with swash foam) and solid in the BVH at its crest
+      const c = outline.reduce((a, p) => [a[0] + p[0] / outline.length, a[1] + p[1] / outline.length], [0, 0]);
+      expect(coastDistance(coast, c[0], c[1]), "stack " + k).toBeLessThan(0);
+      const hit = raycastOcclusionBVH(bvh, c[0], 20, c[1], 0, -1, 0, 30);
+      expect(hit && 20 - hit.distance).toBeGreaterThan(height * 0.6);
+    }
+    // a stack on a Shoals slot, in a fairway, too tall, or across a sightline fails the compiler
+    const slot = w.zones.shoals!.slots[12], ring = (x: number, z: number, r: number) =>
+      Array.from({ length: 7 }, (_, i): [number, number] => [x + r * Math.cos(i * 0.9), z + r * Math.sin(i * 0.9)]);
+    expect(() => checkReefStacks(w, [...reefStacks().slice(1), { height: 2, outline: ring(slot[0] + 14, slot[2], 3) }])).toThrow(/overlaps a Shoals slot/);
+    const lane = w.lanesV3.find(e => e.id === "north-gate-in:shoals")!.path[2];
+    expect(() => checkReefStacks(w, [...reefStacks().slice(1), { height: 2, outline: ring(lane[0], lane[1], 3) }])).toThrow(/fairway|overlaps/);
+    expect(() => checkReefStacks(w, [{ ...reefStacks()[0], height: 6 }, ...reefStacks().slice(1)])).toThrow(/height/);
+    expect(() => checkReefStacks(w, reefStacks().slice(0, 5))).toThrow(/count/);
+  });
+
+  it("dresses the Acropolis forum and seats hero niwaki without touching a civic plinth", () => {
+    expect(FORUM.beds.length).toBeGreaterThanOrEqual(8);
+    expect(FORUM.beds.length).toBeLessThanOrEqual(12);
+    expect(result.forumClearance).toBeGreaterThanOrEqual(1);
+    const clash = structuredClone(w);
+    clash.civic.find(p => p.id === "registry")!.position = [195, TERRACE.upper, -96];
+    expect(() => checkForum(clash)).toThrow(/forum clips the registry/);
+    expect(HERO_SCALE[0]).toBeGreaterThanOrEqual(1.4);
+    expect(HERO_SCALE[1]).toBeLessThanOrEqual(1.9);
+    expect(HERO_BEARINGS["pharos-crag"].length + HERO_BEARINGS["stroll-garden"].length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("keeps the Arbitrum marina and its hulls out of the 600x720 portrait landing frame's foot", () => {
+    const aspect = 600 / 720, p = fitPresetToAspect(w.camera.presets.passage!, aspect, heroPoints(w)), rad = Math.PI / 180;
+    const cam = new PerspectiveCamera(p.fovDeg, aspect, 1, 20000), target = new Vector3(...p.target);
+    cam.position.set(Math.sin(p.yawDeg * rad) * Math.cos(p.pitchDeg * rad), Math.sin(p.pitchDeg * rad), Math.cos(p.yawDeg * rad) * Math.cos(p.pitchDeg * rad))
+      .multiplyScalar(p.distance).add(target);
+    cam.lookAt(target);
+    cam.updateMatrixWorld(true);
+    // a 2% margin past the frame's left and bottom edges
+    const inside = (x: number, y: number, z: number) => {
+      const q = new Vector3(x, y, z).project(cam);
+      return q.z < 1 && q.x > -1.02 && q.x < 1 && q.y > -1.02 && q.y < 1;
+    };
+    const pier = w.piers.find(pp => pp.chain === "Arbitrum")!;
+    expect(pier.berths.length + w.moorings.filter(m => m.chain === "Arbitrum").length).toBe(37);
+    for (const s of pier.segments) for (let t = 0; t <= 1; t += 0.05)
+      expect(inside(s.a[0] + (s.b[0] - s.a[0]) * t, 3.6, s.a[1] + (s.b[1] - s.a[1]) * t), pier.id + " " + s.kind).toBe(false);
+    for (const b of pier.berths) for (const k of [-0.5, 0, 0.5]) {
+      const L = w.hull.loa[b.class], [x, , z] = b.position;
+      expect(inside(x + Math.sin(b.headingRad) * L * k, 6, z + Math.cos(b.headingRad) * L * k), b.id).toBe(false);
+    }
+  });
+
+  it("plants an open grove over at least 36% of the raw island ground, leaving GLB headroom for sculpted botany", () => {
+    expect(NIWAKI_DOME).toBe(1.6);
+    expect(NIWAKI_TRUNK).toBe(1.35);
+    expect(NIWAKI_BELLY).toBeGreaterThan(0);
+    expect(result.glbBytes).toBeLessThanOrEqual(GLB_BUDGET);
+    expect(CANOPY_MIN).toBe(0.36);
+    expect(result.canopy).toBeGreaterThanOrEqual(CANOPY_MIN);
+    expect(result.groundM2).toBeGreaterThan(50_000);
+    expect(result.kinds.foliage).toBeGreaterThan(result.kinds.terrain + result.kinds.arch);
+  });
+
+  it("raises the Heptastadion as a seven-arch arcade on the certified span, lanterns and ribs unmoved", () => {
+    expect(2 * ARCADE.bays + 1).toBe(7);
+    expect(ARCH_RIBS).toHaveLength(7);
+    expect(LANTERN_STATIONS).toEqual(ARCH_RIBS);
+    expect(BALUSTRADE).toEqual({ height: 2.2, pitch: 2.2 });
+    expect(LANTERN_CAGE).toBe(1.35);
+    // the hanging lamps stay exactly where the ocean mirror and light pools expect them: 1.6 m outboard, 3.4 m under the deck
+    const grand = w.bridges[0], { length, point } = axis(grand), lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    expect(lamps).toHaveLength(14);
+    for (const [k, s] of LANTERN_STATIONS.entries()) for (const [j, side] of [-1, 1].entries()) {
+      const [x, z] = point(length / 2 + s, side * (grand.width / 2 + 1.6)), p = lamps[2 * k + j].position;
+      expect(p[0]).toBeCloseTo(x, 6);
+      expect(p[2]).toBeCloseTo(z, 6);
+      expect(p[1]).toBeCloseTo(heptaDeck(length / 2 + s, length) - 3.4, 3);
+    }
+    expect(grand.spans[0].clearWidthM).toBe(80);
+    expect(grand.piers).toHaveLength(4);
+    // the balustrades, cages and voussoir rings render as stonework but never enter the BVH
+    expect(result.kinds.ornament).toBeGreaterThan(0);
+    expect(result.triangles).toBe(result.kinds.terrain + result.kinds.arch);
+    expect(result.kinds.window).toBeGreaterThan(0);
+    expect(STILT_PAVILIONS.length).toBeGreaterThanOrEqual(2);
+    expect(STILT_PAVILIONS.length).toBeLessThanOrEqual(3);
+  });
+
+  it("hangs every Heptastadion lantern from a solid corbel and rod, and tucks the main archivolt under the cornice", async () => {
+    const grand = w.bridges[0], { length } = axis(grand), half = grand.width / 2, mid = length / 2;
+    const dx = (grand.b[0] - grand.a[0]) / length, dz = (grand.b[1] - grand.a[1]) / length;
+    const sOff = (x: number, z: number) => [(x - grand.a[0]) * dx + (z - grand.a[1]) * dz, (z - grand.a[1]) * dx - (x - grand.a[0]) * dz];
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-west.glb"))), "archipelago-west_ornament");
+    const normalY = (i: number) => {
+      const ux = tris[i + 3] - tris[i], uy = tris[i + 4] - tris[i + 1], uz = tris[i + 5] - tris[i + 2];
+      const vx = tris[i + 6] - tris[i], vy = tris[i + 7] - tris[i + 1], vz = tris[i + 8] - tris[i + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      return ny / (Math.hypot(nx, ny, nz) || 1);
+    };
+    const lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    expect(lamps).toHaveLength(14);
+    for (const { position: [x, y, z] } of lamps) {
+      const corbel = y + 3.4 - 1.05, tip = y + LANTERN_CAGE / 2 + 0.36;
+      let soffit = false, rodLo = Infinity, rodHi = -Infinity;
+      for (let i = 0; i < tris.length; i += 9) {
+        const vs = [0, 3, 6].map(k => [tris[i + k], tris[i + k + 1], tris[i + k + 2]]);
+        const cx = (vs[0][0] + vs[1][0] + vs[2][0]) / 3, cz = (vs[0][2] + vs[1][2] + vs[2][2]) / 3;
+        // the corbel's closed soffit faces the Waterline below, right over the lantern
+        if (normalY(i) < -0.99 && vs.every(v => Math.abs(v[1] - corbel) < 0.03) && Math.hypot(cx - x, cz - z) < 1.2) soffit = true;
+        // the rod: upright faces, every corner within the 0.16 m square about the cage axis
+        if (Math.abs(normalY(i)) < 0.01 && vs.every(v => Math.hypot(v[0] - x, v[2] - z) < 0.13))
+          for (const v of vs) { rodLo = Math.min(rodLo, v[1]); rodHi = Math.max(rodHi, v[1]); }
+      }
+      expect(soffit, `corbel soffit over the lamp at ${x}, ${z}`).toBe(true);
+      expect(rodLo).toBeLessThanOrEqual(tip);
+      expect(rodHi).toBeGreaterThanOrEqual(corbel - 0.03);
+    }
+    // the main archivolt's voussoir faces (one offset plane each, proud of the spandrel, short of the cornice face)
+    // never rise into the white cornice course over the certified span
+    const rc = half + 0.42;
+    let voussoirs = 0;
+    for (let i = 0; i < tris.length; i += 9) {
+      const vs = [0, 3, 6].map(k => [...sOff(tris[i + k], tris[i + k + 2]), tris[i + k + 1]]);
+      const o = Math.abs(vs[0][1]);
+      if (!vs.every(v => Math.abs(v[0] - mid) < 40 && Math.abs(Math.abs(v[1]) - o) < 0.02) || o < half + 0.2 || o > half + 0.6 || Math.abs(o - rc) < 0.02) continue;
+      voussoirs++;
+      for (const v of vs) expect(v[2]).toBeLessThanOrEqual(heptaDeck(v[0], length) - 1.72 + 0.03);
+    }
+    expect(voussoirs).toBeGreaterThan(20);
+  });
+
+  it("grids the stilt pavilions' waterfront shoji with ~40% lit panels between dark cedar shutters", async () => {
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-east.glb"))), "archipelago-east_window_emissive");
+    const area = (i: number) => {
+      const ux = tris[i + 3] - tris[i], uy = tris[i + 4] - tris[i + 1], uz = tris[i + 5] - tris[i + 2];
+      const vx = tris[i + 6] - tris[i], vy = tris[i + 7] - tris[i + 1], vz = tris[i + 8] - tris[i + 2];
+      return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+    };
+    for (const [zc, x0, x1, depth] of STILT_PAVILIONS) {
+      const hx0 = x0 + 1.2, hx1 = x1 - 1.6, hz0 = zc - depth / 2 + 1.2, hz1 = zc + depth / 2 - 1.2;
+      let lit = 0;
+      for (let i = 0; i < tris.length; i += 9) {
+        const vs = [0, 3, 6].map(k => [tris[i + k], tris[i + k + 2]]);
+        const west = vs.every(([x, z]) => Math.abs(x - hx0) < 0.03 && z > hz0 - 0.03 && z < hz1 + 0.03);
+        const south = vs.every(([x, z]) => Math.abs(z - hz1) < 0.03 && x > hx0 - 0.03 && x < hx1 + 0.03);
+        if (west || south) lit += area(i);
+      }
+      const panels = (hz1 - hz0 + hx1 - hx0) * 2.5;
+      expect(lit / panels).toBeGreaterThan(0.33);
+      expect(lit / panels).toBeLessThan(0.48);
+    }
+  });
+
+  it("crowns the Stroll Garden summit with a windswept hero niwaki and a stepped outcrop, clear of the Passage sightlines", async () => {
+    const doc = await readCell(await readFile(join(pub, "archipelago-west.glb")));
+    const T3 = GARDEN_TIERS[3], near = (tris: Float32Array, [x, z]: number[], r: number, y: number) => {
+      for (let i = 0; i < tris.length; i += 3) if (Math.hypot(tris[i] - x, tris[i + 2] - z) < r && tris[i + 1] > y) return true;
+      return false;
+    };
+    expect(near(cellTriangles(doc, "archipelago-west_foliage"), [SUMMIT_HERO.x, SUMMIT_HERO.z], 9, T3 + 7)).toBe(true);
+    expect(near(cellTriangles(doc, "archipelago-west_terrain"), SUMMIT_OUTCROP.c, 3, T3 + 3)).toBe(true);
+    // both stay well clear of every passage-camera ray to the Pharos and to each Shoals slot: 15 m aside in plan, and
+    // the ray passes more than twice the hero's height over the summit there
+    const { target: [tx, ty, tz], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
+    const eye = [tx, ty + Math.sin(pitch) * distance, tz + Math.cos(pitch) * distance];
+    for (const q of [w.pharos.position, ...w.zones.shoals!.slots]) for (const [px, pz] of [[SUMMIT_HERO.x, SUMMIT_HERO.z], SUMMIT_OUTCROP.c]) {
+      const ex = q[0] - eye[0], ez = q[2] - eye[2], t = Math.max(0, Math.min(1, ((px - eye[0]) * ex + (pz - eye[2]) * ez) / (ex * ex + ez * ez)));
+      expect(Math.hypot(px - eye[0] - t * ex, pz - eye[2] - t * ez)).toBeGreaterThan(15);
+      expect(eye[1] + t * (q[1] - eye[1])).toBeGreaterThan(T3 + 2 * SUMMIT_HERO.h);
+    }
+  });
+
+  it("ships a lossless, maximally deflated fairways map and Wave 4 GLB headroom", async () => {
+    expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(65_000);
+    expect(await sharp(join(pub, "fairways.png")).ensureAlpha().raw().toBuffer()).toEqual(fairways(w));
+    // Wave 4 spends the reserved headroom on the eight port landforms, plazas and banner masts; the BVH keeps its seat
+    expect(result.glbBytes).toBeLessThanOrEqual(921_600);
+    expect(result.bvhBytes).toBeLessThanOrEqual(555_866);
+    expect(result.canopy).toBeGreaterThanOrEqual(0.36);
+  });
+
+  // ---------------------------------------------------------------- Wave 4: eight ports of the Middle Sea
+
+  /** An island's land in its cove frame (facing up): every polygon, local [u, n] metres about the centre. */
+  const coveLand = (chain: string) => {
+    const island = w.islands.find(i => i.chain === chain)!, port = ports.find(p => p.chain === chain)!;
+    const u: [number, number] = [Math.cos(port.facing), -Math.sin(port.facing)], n: [number, number] = [Math.sin(port.facing), Math.cos(port.facing)];
+    return island.land.map(l => l.outer.map(([x, z]): [number, number] => {
+      const dx = x - island.center[0], dz = z - island.center[1];
+      return [dx * u[0] + dz * u[1], dx * n[0] + dz * n[1]];
+    }));
+  };
+  const inPoly = (poly: Array<[number, number]>, x: number, z: number) => {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, zi] = poly[i], [xj, zj] = poly[j];
+      if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+    }
+    return c;
+  };
+  /** 64-px grayscale Atlas silhouette (4x4 supersampled, square bbox) and shape descriptors of an island. */
+  const silhouette = (chain: string) => {
+    const polys = coveLand(chain), pts = polys.flat(), xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
+    const x0 = Math.min(...xs), z0 = Math.min(...zs), span = Math.max(Math.max(...xs) - x0, Math.max(...zs) - z0), N = 64, SS = 4;
+    const gray = new Float32Array(N * N), filled: Array<[number, number]> = [];
+    for (let j = 0; j < N * SS; j++) for (let i = 0; i < N * SS; i++) {
+      const x = x0 + (i + 0.5) / (N * SS) * span, z = z0 + (j + 0.5) / (N * SS) * span;
+      if (!polys.some(p => inPoly(p, x, z))) continue;
+      gray[Math.floor(j / SS) * N + Math.floor(i / SS)] += 1 / (SS * SS);
+      filled.push([x, z]);
+    }
+    const cell = (span / (N * SS)) ** 2, area = filled.length * cell;
+    const mx = filled.reduce((a, p) => a + p[0], 0) / filled.length, mz = filled.reduce((a, p) => a + p[1], 0) / filled.length;
+    let sxx = 0, szz = 0, sxz = 0;
+    for (const [x, z] of filled) { sxx += (x - mx) ** 2; szz += (z - mz) ** 2; sxz += (x - mx) * (z - mz); }
+    const tr = (sxx + szz) / 2, det = Math.sqrt(((sxx - szz) / 2) ** 2 + sxz ** 2), aspect = Math.sqrt((tr - det) / (tr + det));
+    // convex hull area (monotone chain) for solidity: coves, horns, canals and notches all hollow the hull
+    const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cross = (o: number[], a: number[], b: number[]) =>
+      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const half = (list: Array<[number, number]>) => {
+      const out: Array<[number, number]> = [];
+      for (const q of list) { while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], q) <= 0) out.pop(); out.push(q); }
+      return out.slice(0, -1);
+    };
+    const hull = [...half(sorted), ...half([...sorted].reverse())];
+    let hullArea = 0;
+    for (let i = 0; i < hull.length; i++) hullArea += hull[i][0] * hull[(i + 1) % hull.length][1] - hull[(i + 1) % hull.length][0] * hull[i][1];
+    const solidity = area / (Math.abs(hullArea) / 2);
+    // lobes: separate land bodies plus salient radial peaks of the main outline (prominent by >= 6 m over both flanks)
+    const main = polys[0], r = main.map(([x, z]) => Math.hypot(x, z));
+    let peaks = 0;
+    for (let i = 0; i < r.length; i++) {
+      const lo = (k: number) => Math.min(...Array.from({ length: 4 }, (_, d) => r[(i + k * (d + 1) + r.length) % r.length]));
+      if (r[i] >= Math.max(r[(i + 1) % r.length], r[(i - 1 + r.length) % r.length]) && r[i] - lo(1) > 6 && r[i] - lo(-1) > 6) peaks++;
+    }
+    const elevation = w.islands.find(i => i.chain === chain)!.maxElevation;
+    // rectilinearity: share of the main outline's perimeter running within 4 degrees of the cove axes
+    let straight = 0, perimeter = 0;
+    for (let i = 0; i < main.length; i++) {
+      const [ax, az] = main[i], [bx, bz] = main[(i + 1) % main.length], l = Math.hypot(bx - ax, bz - az), t = Math.abs(Math.atan2(bz - az, bx - ax)) % (Math.PI / 2);
+      perimeter += l;
+      if (Math.min(t, Math.PI / 2 - t) < 4 * Math.PI / 180) straight += l;
+    }
+    return { gray, area, aspect, solidity, lobes: polys.length + peaks, elevation, rectilinear: straight / perimeter };
+  };
+
+  it("sculpts eight unmistakable Mediterranean port landforms, distinct even as 64-px grayscale Atlas silhouettes", () => {
+    const chains = ports.map(p => p.chain);
+    expect(chains).toHaveLength(8);
+    expect(new Set(ports.map(p => p.isle?.archetype ?? "alexandria-mouseion")).size).toBe(8);
+    const s = Object.fromEntries(chains.map(c => [c, silhouette(c)]));
+    console.log(Object.fromEntries(chains.map(c => [c, { area: Math.round(s[c].area), aspect: +s[c].aspect.toFixed(3),
+      solidity: +s[c].solidity.toFixed(3), lobes: s[c].lobes, elevation: s[c].elevation, rectilinear: +s[c].rectilinear.toFixed(3) }])));
+    for (let i = 0; i < chains.length; i++) for (let j = i + 1; j < chains.length; j++) {
+      const a = s[chains[i]], b = s[chains[j]], pair = chains[i] + " / " + chains[j];
+      // the two 64-px prints differ over at least 10% of the plate
+      let diff = 0;
+      for (let k = 0; k < a.gray.length; k++) diff += Math.abs(a.gray[k] - b.gray[k]);
+      expect(diff / a.gray.length, pair).toBeGreaterThan(0.1);
+      // and at least one descriptor (area, aspect, concavity, lobes, elevation) sets them clearly apart
+      const apart = Math.abs(Math.log(a.area / b.area)) > 0.12 || Math.abs(a.aspect - b.aspect) > 0.08 || Math.abs(a.solidity - b.solidity) > 0.06
+        || a.lobes !== b.lobes || Math.abs(a.elevation - b.elevation) >= 4;
+      expect(apart, pair).toBe(true);
+    }
+    // the signatures: Carthage's cothon moles and Thera's horns hollow their hulls; Zakros stays a boxy plateau;
+    // Samothrace is the highest outer peak; Canopus is split by its canal; Ortygia bristles with bastions
+    expect(s.Tron.solidity).toBeLessThan(0.6);
+    expect(s.Base.solidity).toBeLessThan(0.65);
+    expect(s.Solana.solidity).toBeLessThan(0.8);
+    expect(s.BSC.rectilinear).toBeGreaterThan(0.6);
+    for (const c of chains) if (c !== "BSC" && c !== "Ethereum") expect(s.BSC.rectilinear - s[c].rectilinear, c).toBeGreaterThan(0.4);
+    expect(s.Polygon.elevation).toBeGreaterThanOrEqual(26);
+    expect(Math.max(...chains.filter(c => c !== "Polygon" && c !== "Ethereum").map(c => s[c].elevation))).toBeLessThan(s.Polygon.elevation);
+    expect(s["Hyperliquid L1"].lobes).toBeGreaterThanOrEqual(s.Polygon.lobes);
+    // Canopus: two land bodies across a seawater canal (and only ever one chain on either side)
+    const arb = w.islands.find(i => i.chain === "Arbitrum")!;
+    expect(arb.land.length).toBeGreaterThanOrEqual(3);
+    expect(w.bridges.every(b => b.islands.every(id => !w.islands.find(i => i.id === id)?.chain || id === "civic-acropolis"))).toBe(true);
+  });
+
+  it("emits the seven port monument plazas: contract footprints, levelled on land, clear of offices, berths and fairways", async () => {
+    const list = w.archipelago.portMonuments!;
+    expect(list.map(m => m.slug)).toEqual(["arbitrum", "bsc", "base", "hyperliquid", "polygon", "solana", "tron"]);
+    expect(list.map(m => m.chain)).toEqual(["Arbitrum", "BSC", "Base", "Hyperliquid L1", "Polygon", "Solana", "Tron"]);
+    for (const m of list) {
+      expect(MONUMENT_CONTRACT[m.slug]).toEqual({ chain: m.chain, archetype: m.archetype, footprint: m.footprint });
+      expect(m.url).toBe(`/harbour/ports/${m.slug}.glb`);
+      expect(m.id).toBe("monument-" + m.slug);
+      expect(m.position[1]).toBeGreaterThanOrEqual(2);
+      expect(m.yawRad).toBeCloseTo(ports.find(p => p.chain === m.chain)!.facing, 5);
+      expect(PORT_STYLE[m.chain].footprint).toEqual(m.footprint);
+    }
+    // the Samothrace plaza crowns the peak; Zakros' sits on its upper palace plateau
+    expect(list.find(m => m.slug === "polygon")!.position[1]).toBeGreaterThanOrEqual(26);
+    expect(list.find(m => m.slug === "bsc")!.position[1]).toBeGreaterThanOrEqual(15);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    expect(checkMonuments(bvh, w, coast)).toBeGreaterThanOrEqual(13);
+    expect(result.portMonuments).toBe(7);
+    // a plaza dropped on a harbour office, slid into the sea, or mis-sized is refused
+    const onOffice = structuredClone(w), office = w.civic.find(c => c.id === "harbour-office-tron")!;
+    onOffice.archipelago.portMonuments!.find(m => m.slug === "tron")!.position = [office.position[0], 4.8, office.position[2]];
+    expect(() => checkMonuments(bvh, onOffice, coast)).toThrow(/clips|within|flush/);
+    const wet = structuredClone(w), tron = wet.archipelago.portMonuments!.find(m => m.slug === "tron")!;
+    tron.position = [tron.position[0] + 160 * Math.sin(tron.yawRad), tron.position[1], tron.position[2] + 160 * Math.cos(tron.yawRad)];
+    expect(() => checkMonuments(bvh, wet, coast)).toThrow();
+    const wide = structuredClone(w);
+    wide.archipelago.portMonuments![0].footprint = [40, 40];
+    expect(() => checkMonuments(bvh, wide, coast)).toThrow(/footprint/i);
+  });
+
+  it("raises eight 25 m Chain Banner Masts with non-scarlet cloth and a single amber masthead lantern each", async () => {
+    const masts = bannerMasts(w), bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    expect(masts.map(m => m.chain).sort()).toEqual(ports.map(p => p.chain).sort());
+    expect(MAST_HEIGHT).toBe(25);
+    const ornament: Float32Array[] = [], emissive: Float32Array[] = [];
+    for (const cell of ["archipelago-east", "archipelago-outer"]) {
+      const doc = await readCell(await readFile(join(pub, cell + ".glb")));
+      ornament.push(cellTriangles(doc, cell + "_ornament"));
+      emissive.push(cellTriangles(doc, cell + "_lantern_emissive"));
+    }
+    const near = (parts: Float32Array[], [x, z]: [number, number], r: number) => {
+      let top = -Infinity, count = 0;
+      for (const t of parts) for (let i = 0; i < t.length; i += 3) if (Math.hypot(t[i] - x, t[i + 2] - z) < r) { top = Math.max(top, t[i + 1]); count++; }
+      return { top, count };
+    };
+    for (const m of masts) {
+      expect(isAlarmScarlet(m.cloth), m.chain).toBe(false);
+      expect(coastDistance(coast, ...m.position)).toBeLessThan(-3);
+      const ground = raycastOcclusionBVH(bvh, m.position[0], 200, m.position[1], 0, -1, 0, 260)!;
+      const y = 200 - ground.distance, mast = near(ornament, m.position, 1.2), lamp = near(emissive, m.position, 0.5);
+      expect(mast.top - y, m.chain).toBeGreaterThanOrEqual(MAST_HEIGHT);
+      // exactly one tiny lantern box (5 faces, 10 triangles) above the masthead
+      expect(lamp.count, m.chain).toBe(30);
+      expect(lamp.top - y).toBeGreaterThan(MAST_HEIGHT);
+    }
+    expect(result.bannerMasts).toBe(8);
+    // Alexandria's twin 16 m limestone-and-gilt obelisks frame the grand marina's arm-0 mouth
+    const eth = marinas()[0];
+    for (const u of [-8.5, 8.5]) {
+      const p = eth.frame.at(u, -5.5), ground = 200 - raycastOcclusionBVH(bvh, p[0], 200, p[1], 0, -1, 0, 260)!.distance;
+      expect(near(ornament, p, 1.5).top - ground).toBeCloseTo(OBELISK_HEIGHT, 1);
+    }
+  });
+
+  it("keeps every port palette, mineral stone and banner cloth outside the One Scarlet alarm band", () => {
+    const pigments = [...Object.values(PORT_PALETTE).flatMap(p => Object.values(p)), ...Object.values(BANNER_CLOTH)];
+    expect(Object.keys(PORT_PALETTE)).toHaveLength(8);
+    for (const c of pigments) expect(isAlarmScarlet(c), c).toBe(false);
+    // the named mineral signatures of the brief
+    const named = { "carthage-cothon": ["#9e6b58", "#7d4d3f"], "rhodes-mandraki": ["#d9be8c", "#b89862"], "thera-caldera": ["#efeae0", "#224d73"],
+      "canopus-canal": ["#cfc8be"], "zakros-minoan": ["#d4b06a", "#a68246"], "samothrace-obelisk": ["#7a7888", "#555566"],
+      "ortygia-bastion": ["#2e3740", "#dfd5c0"] } as const;
+    for (const [arch, hexes] of Object.entries(named))
+      for (const hex of hexes) expect(Object.values(PORT_PALETTE[arch as keyof typeof PORT_PALETTE]), arch).toContain(hex);
+    expect(checkPortPigments()).toBe(pigments.length);
+    expect(() => checkColor(ALARM_SCARLET_BAND.canonicalHex)).toThrow(/scarlet/i);
+  });
+
+  it("stages the Far Ports as three staggered anchorages with open water between them", () => {
+    const far = checkFarPorts(w);
+    expect(result.farPorts).toEqual(far);
+    expect(far.open).toBeGreaterThanOrEqual(FAR_OPEN_MIN);
+    expect(far.coves).toHaveLength(3);
+    expect(far.coves.reduce((a, b) => a + b, 0)).toBe(result.totals.far);
+    // the old ruler-straight ticker-tape fails
+    const tape = structuredClone(w), slots = tape.zones.farPorts!.rows.flatMap(r => r.slots);
+    slots.forEach((p, i) => { p[0] = -180 + 380 * i / (slots.length - 1); p[2] = -500 - 12 * (i % 3); });
+    expect(() => checkFarPorts(tape)).toThrow(/Far Ports/);
+  });
+
+  it("installs only verified assets and refuses rollback over edits or a corrupt backup", async () => {
+    await installStage(stage, false, install);
+    const path = join(install, layout), backup = join(stage, "previous", layout);
+    const published = await readFile(path);
+    expect(published.equals(await readFile(join(stage, layout)))).toBe(true);
+    expect(await readFile(backup, "utf8")).toBe("old layout");
+    await writeFile(path, "intervening edit");
+    await expect(installStage(stage, true, install)).rejects.toThrow(/Installed files changed/);
+    await writeFile(path, published);
+    await writeFile(backup, "corrupt backup");
+    await expect(installStage(stage, true, install)).rejects.toThrow(/Source changed/);
+    await writeFile(backup, "old layout");
+    await installStage(stage, true, install);
+    expect(await readFile(path, "utf8")).toBe("old layout");
+    await expect(readFile(join(install, manifest))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(join(install, "assets/harbour/sea-sdf.png"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});

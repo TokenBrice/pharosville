@@ -120,13 +120,13 @@ class Hull:
         if wales:
             ov = max(0.024, 0.0040 * s.L)
             wk = 1.0 - 0.55 * smoothstep(0.78, 1.0, abs(u))
-            wo = max(0.036, 0.0058 * s.L) * wk
+            wo = max(0.024, 0.0042 * s.L) * wk
             w_in = max(w - s.th, 0.0)
             z_cap_b = zt - s.cap
-            z_w1_b = z_cap_b - s.stripe * 1.15
+            z_w1_b = z_cap_b - s.stripe * 0.72
             z_w1_m = 0.5 * (z_cap_b + z_w1_b)
-            z_w2_t = z_w1_b - (z_w1_b - zbt) * 0.40
-            z_w2_b = z_w1_b - (z_w1_b - zbt) * 0.62
+            z_w2_t = z_w1_b - (z_w1_b - zbt) * 0.28
+            z_w2_b = z_w1_b - (z_w1_b - zbt) * 0.37
             z_w2_m = 0.5 * (z_w2_t + z_w2_b)
             pts = []
             if s.bh > 0:
@@ -148,9 +148,9 @@ class Hull:
                 ]
             pts += [
                 ('wale_l', w * 0.984, z_w2_t),
-                ('wale_l', w * 0.984 + wo * 1.15, z_w2_m),
+                ('wale_l', w * 0.984 + wo * 0.62, z_w2_m),
                 ('top', w * 0.974, z_w2_b),
-                ('boot', w * kw, zbt),
+                ('boot', w * (kw - 0.045), zbt),
                 ('bottom', w * (kw - 0.05), -0.07 * fb),
             ]
             if not simple_bottom:

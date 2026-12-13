@@ -11,7 +11,7 @@ import math
 from mathutils import Vector
 from hb_lib import PAL, PT, rod, line, box, box2
 from hb_hulls import SCH
-from hb_ancient import arc
+from hb_ancient import arc, chain
 from tt_common import (
     TP, PT_EVERGREEN, TitanRig, gable, hip_roof, dome, torus_ring, column,
     quad_oriented, poly_oriented, face_oriented,
@@ -31,7 +31,7 @@ def build_usdt(coll=None):
 
     L = 32.0
     form = dict(
-        br=7.80 / L, fb=0.130, dr=0.088, bow=2.3, stern=0.26, sheer=(0.34, 0.48),
+        br=7.80 / L, fb=0.130, dr=0.088, bow=3.12, stern=0.33, sheer=(0.34, 0.48),
         rb=0.052, rs=0.078, bul=0.028, rpow=1.3,
         fore_step=(0.62, 0.52), aft_step=(-0.48, 0.72), tumblehome=0.04, wale_out=0.10,
     )
@@ -49,8 +49,8 @@ def build_usdt(coll=None):
 
     # Twin sweeping gilt crane-necks (cheniskoi) flanking the stern
     for sd in (-1, 1):
-        R.crane_neck(st + Vector((0.012 * L, 0, -0.015 * L)), 0.062 * L, TP['gilt'],
-                     y=sd * 0.032 * L, segs=5, head_scale=1.05)
+        R.crane_neck(st + Vector((0.012 * L, 0, -0.015 * L)), 0.060 * L, TP['gilt'],
+                     y=sd * 0.036 * L, segs=5, head_scale=0.92)
 
     # 3 masts + artemon + 3 gilt carchesia
     green = TP['emerald_lt']
@@ -107,11 +107,11 @@ def build_usdt(coll=None):
 
     # Gilt entablature, frieze, pitched gilt tile roof (PT['tiles']), emerald tympana & gilt acroteria
     box2(R.deck, x0 - 0.10, -w * 0.51, zc1, x1 + 0.10, w * 0.51, zc1 + 0.30 * S, g, PT['metal'], skip=(), jitter=0.0)
-    gable(R.deck, x0 - 0.18, x1 + 0.18, -w * 0.53, w * 0.53, zc1 + 0.30 * S, 0.64 * S, g, TP['emerald'], roof_pat=PT['tiles'], ridge_col=g)
+    gable(R.deck, x0 - 0.31, x1 + 0.31, -w * 0.60, w * 0.60, zc1 + 0.30 * S, 0.64 * S, g, TP['emerald'], roof_pat=PT['tiles'], ridge_col=g)
     for ax in (x0 - 0.12, xm, x1 + 0.12):
         rod(R.deck, (ax, 0, zc1 + 0.94 * S), (ax, 0, zc1 + (1.32 if ax == xm else 1.18) * S), 0.10 * S, g, 5, r2=0.02, cap=True, pat=PT['metal'])
     R.lod['boxes'].append((Vector((xm, 0, (z + zc1) * 0.5)), (x1 - x0, w, zc1 - z), m))
-    R.lod['boxes'].append((Vector((xm, 0, zc1 + 0.45 * S)), (x1 - x0 + 0.3, w + 0.25, 0.90 * S), g))
+    R.lod['boxes'].append((Vector((xm, 0, zc1 + 0.45 * S)), (x1 - x0 + 0.62, w * 1.20, 0.90 * S), g))
 
     # Waist cargo house, framed hatch & terracotta amphora rack
     R.titan_house(H.x0 - 0.11 * L, H.x0 - 0.04 * L, 0.44, 0.68 * S, TP['marble'], TP['terracotta'], hip=True, pat=PT['ashlar'])
@@ -137,7 +137,7 @@ def build_usdc(coll=None):
 
     L = 28.5
     form = dict(
-        br=7.60 / L, fb=0.134, dr=0.088, bow=2.25, stern=0.28, sheer=(0.36, 0.56),
+        br=7.60 / L, fb=0.134, dr=0.088, bow=2.62, stern=0.34, sheer=(0.36, 0.56),
         rb=0.055, rs=0.075, bul=0.028, rpow=1.25,
         fore_step=(0.44, 0.64), aft_step=(-0.54, 0.80), tumblehome=0.035, wale_out=0.095,
     )
@@ -191,7 +191,7 @@ def build_usdc(coll=None):
         quad_oriented(R.win, (p0, p1, p2, p3), (math.cos(am), math.sin(am), 0), TP['win_gold'])
     # Circular gilded entablature + ribbed dome
     rod(R.deck, (rx, 0, zc1), (rx, 0, zc1 + 0.24 * S), rr * 1.08, g, 10, cap=True, pat=PT['metal'], smooth=False)
-    dome(R.deck, rx, 0, zc1 + 0.24 * S, rr * 0.94, 0.72 * S, blue, segs=8, rings=3, pat=PT['tiles'])
+    dome(R.deck, rx, 0, zc1 + 0.24 * S, rr * 1.11, 0.68 * S, blue, segs=10, rings=3, pat=PT['tiles'])
     # 3D intersecting brass/gilt armillary sphere rings crowning the dome!
     arm_c = Vector((rx, 0, zc1 + 1.48 * S))
     arm_r = rr * 0.56
@@ -253,7 +253,7 @@ def build_usdc(coll=None):
         gx = sx0 + 0.18 * S + (sx1 - sx0 - 0.36 * S) * k / 3.0
         for sd in (-1, 1):
             column(R.deck, gx, sd * sw * 0.48, sz + 0.95 * S, sz + 1.62 * S, 0.07 * S, white, cap_col=g, segs=5)
-    hip_roof(R.deck, sx0 - 0.12, sx1 + 0.12, -sw * 0.54, sw * 0.54, sz + 1.62 * S, 0.48 * S, TP['navy'], pat=PT['tiles'])
+    hip_roof(R.deck, sx0 - 0.24, sx1 + 0.24, -sw * 0.61, sw * 0.61, sz + 1.62 * S, 0.38 * S, TP['navy'], pat=PT['tiles'])
     # Upper gallery glowing core panes
     for sd in (-1, 1):
         R.glow_pane((sxm, sd * sw * 0.34, sz + 1.28 * S), ((sx1 - sx0) * 0.76, 0, 0), (0, 0, 0.44 * S), (0, sd, 0), col=TP['win_amber'])
@@ -278,7 +278,7 @@ def build_usde(coll=None):
 
     L = 22.0
     form = dict(
-        br=5.05 / L, fb=0.124, dr=0.078, bow=2.55, stern=0.22, sheer=(0.44, 0.68),
+        br=5.05 / L, fb=0.124, dr=0.078, bow=1.88, stern=0.19, sheer=(0.44, 0.68),
         rb=0.078, rs=0.075, bul=0.022, rpow=1.55,
         aft_step=(-0.46, 0.42), tumblehome=-0.02, wale_out=0.075,
     )
@@ -348,11 +348,15 @@ def build_usde(coll=None):
 
     def umbrella_pine(x, y, h, r):
         z = planter(x - 0.38 * S, x + 0.38 * S, y - 0.38 * S, y + 0.38 * S)
-        top = Vector((x - 0.018 * L, y, z + h))
-        rod(R.deck, (x, y, z), top, 0.08 * S, PAL['timber_dark'], 5, r2=0.055 * S)
-        # Wide layered Mediterranean stone-pine umbrella crown (evergreen pid=14!)
-        rod(R.deck, top - Vector((0, 0, 0.24 * S)), top + Vector((0, 0, 0.14 * S)), r, TP['pine'], 7, r2=r * 0.88, cap=True, pat=PT_EVERGREEN)
-        rod(R.deck, top + Vector((0.06 * r, 0, 0.12 * S)), top + Vector((0.06 * r, 0, 0.42 * S)), r * 0.72, TP['pine_lt'], 7, r2=r * 0.28, cap=True, pat=PT_EVERGREEN)
+        elbow = Vector((x + 0.24 * r, y, z + 0.52 * h))
+        top = Vector((x - 0.26 * r, y * 0.94, z + h))
+        chain(R.deck, [(x, y, z), elbow, top], 0.09 * S, 0.04 * S, PAL['timber_dark'], segs=4)
+        # Two offset pads on the lee side of the trunk leave air beneath the crown.
+        branch = top + Vector((0.64 * r, 0, -0.44 * S))
+        rod(R.deck, elbow, branch, 0.05 * S, PAL['timber_dark'], 4, r2=0.025 * S)
+        for c, radius, col in ((branch, r * 0.55, TP['pine']), (top, r * 0.78, TP['pine_lt'])):
+            rod(R.deck, c - Vector((0, 0, 0.12 * S)), c + Vector((0, 0, 0.18 * S)),
+                radius, col, 7, r2=radius * 0.58, cap=True, pat=PT_EVERGREEN)
         R.lod['boxes'].append((top, (2.0 * r, 2.0 * r, 0.75 * S), TP['pine']))
 
     def cypress(x, y, h):
@@ -363,7 +367,7 @@ def build_usde(coll=None):
     # Fore umbrella pines framing the bow garden
     xf_p = H.x0 + 0.29 * L
     for sd in (-1, 1):
-        umbrella_pine(xf_p + 0.015 * L * sd, sd * 0.21 * B, 0.165 * L, 0.080 * L)
+        umbrella_pine(xf_p + 0.015 * L * sd, sd * 0.21 * B, (0.15 + sd * 0.015) * L, 0.080 * L)
 
     # Terraced peristyle pergola over the quarterdeck walk with glowing recessed slit windows!
     px0, px1 = H.x0 - 0.19 * L, H.x0 - 0.04 * L
@@ -408,7 +412,7 @@ def build_dai(coll=None):
 
     L = 21.2
     form = dict(
-        br=6.20 / L, fb=0.144, dr=0.092, bow=2.55, stern=0.30, sheer=(0.38, 0.54),
+        br=6.20 / L, fb=0.144, dr=0.092, bow=3.20, stern=0.35, sheer=(0.38, 0.54),
         rb=0.038, rs=0.068, bul=0.030, rpow=1.1,
         aft_step=(-0.40, 0.76), tumblehome=0.055, wale_out=0.105,
     )
@@ -469,7 +473,7 @@ def build_dai(coll=None):
     for cy in (-fw * 0.32, 0.0, fw * 0.32):
         box(R.deck, (fx1 - 0.08, cy, fz + h1 + 0.38 * S), (0.24 * S, 0.38 * S, 0.38 * S), sand, PT['ashlar'], skip=('-z',), jitter=0.0)
     # Terracotta hip roof crowning the Doric fortress keep
-    hip_roof(R.deck, ux0 - 0.16, ux1 + 0.16, -uw * 0.54, uw * 0.54, fz + h1 + h2, 0.65 * S, terr, inset=0.24, pat=PT['tiles'])
+    hip_roof(R.deck, ux0 - 0.32, ux1 + 0.32, -uw * 0.63, uw * 0.63, fz + h1 + h2, 0.50 * S, terr, inset=0.14, pat=PT['tiles'])
     R.lod['boxes'].append((Vector((fxm, 0, fz + h1 * 0.5)), (fx1 - fx0, fw, h1), sand))
     R.lod['boxes'].append((Vector((fxm, 0, fz + h1 + h2 * 0.75)), (ux1 - ux0 + 0.2, uw + 0.2, h2 + 0.5 * S), terr))
 
@@ -516,7 +520,7 @@ def build_usds(coll=None):
 
     L = 21.8
     form = dict(
-        br=6.15 / L, fb=0.132, dr=0.084, bow=2.25, stern=0.28, sheer=(0.48, 0.66),
+        br=6.15 / L, fb=0.132, dr=0.084, bow=2.74, stern=0.30, sheer=(0.48, 0.66),
         rb=0.052, rs=0.072, bul=0.025, rpow=1.25,
         aft_step=(-0.50, 0.50), tumblehome=0.02, wale_out=0.085,
     )
@@ -590,18 +594,21 @@ def build_usds(coll=None):
         R.glow_pane((pxm, sd * (pw * 0.24), z2 + 0.16 * S + h_t2 * 0.50), ((px1 - px0) * 0.58, 0, 0), (0, 0, h_t2 * 0.56), (0, sd, 0), col=TP['win_amber'])
     # Scalloped Sunset-Terracotta & Sky-Cerulean Silk Velarium canopy (6 alternating scalloped stripes!)
     n_vel = 6
-    vy_w = pw * 0.54
+    vy_w = pw * 0.61
     for i in range(n_vel):
         vx0 = px0 - 0.14 + (px1 - px0 + 0.28) * i / n_vel
         vx1 = px0 - 0.14 + (px1 - px0 + 0.28) * (i + 1) / n_vel
         vcol = suns if i % 2 == 0 else cer
-        sag = 0.08 * S if i % 2 == 0 else 0.02 * S
-        ridge = z3 + 0.46 * S - sag
-        eave = z3 + 0.04 * S - sag * 0.5
+        ridge = z3 + 0.42 * S
+        eave = z3 + 0.04 * S
+        for sd in (-1, 1):
+            y = sd * vy_w
+            poly_oriented(R.deck, ((vx0, y, eave), (vx1, y, eave),
+                                  ((vx0 + vx1) / 2, y, eave - 0.17 * S)), (0, sd, 0), vcol)
         quad_oriented(R.deck, ((vx0, -vy_w, eave), (vx1, -vy_w, eave), (vx1, 0, ridge), (vx0, 0, ridge)), (0, -1, 1), vcol, pat=0, jitter=0.0)
         quad_oriented(R.deck, ((vx1, vy_w, eave), (vx0, vy_w, eave), (vx0, 0, ridge), (vx1, 0, ridge)), (0, 1, 1), vcol, pat=0, jitter=0.0)
     R.lod['boxes'].append((Vector((pxm, 0, (z1 + z3) * 0.5)), (px1 - px0, pw, z3 - z1), alab))
-    R.lod['boxes'].append((Vector((pxm, 0, z3 + 0.22 * S)), (px1 - px0 + 0.2, pw + 0.15, 0.42 * S), suns))
+    R.lod['boxes'].append((Vector((pxm, 0, z3 + 0.22 * S)), (px1 - px0 + 0.2, pw * 1.22, 0.42 * S), suns))
 
     # Octagonal Stone-and-Bronze Brazier Tower aft (with flame cones on hb_fleet_window for W3's living amber brazier!)
     tx = st.x + 0.165 * L

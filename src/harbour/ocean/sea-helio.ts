@@ -20,10 +20,4 @@ float hbHelioCoin(vec2 rel) {
   // the gain relative to the sun itself (HELIO_GAIN 0.2 at full reach): 0..1
   return coin * clamp(g / max(dot(uSunColor, vec3(0.3333)) * 0.2, 1e-4), 0.0, 1.0);
 }
-// the coin's glitter: the sun's own facets packed denser (a broader facet lobe) and brighter, still capped points
-vec3 hbHelioGlint(vec3 glint, float k, float nh, float nBa, float sparkMask, float far01, float spread) {
-  if (k < 0.002) return glint;
-  float dense = hbLobe(nh, 380.0, spread) * smoothstep(0.35, 0.75, nBa) * sparkMask * (1.0 - far01 * 0.85);
-  return glint * (1.0 + 0.9 * k) + uSunColor * min(dense, 1.0) * 0.35 * k;
-}
 `;

@@ -22,8 +22,9 @@ WALKWAYS = Path('src/harbour/life/tools/export_walkways.py')
 CIVIC = Path('public/harbour/civic/manifest.json')
 SEED_BUILD = Path('scripts/harbour/build-sim-seeds.mjs')
 SEEDS = Path('src/harbour/data/sim-seeds.json')
+QUAY = ISLAND / 'quay.json'
 INPUTS = [
-    CIVIC, WALKWAYS, SEED_BUILD, ISLAND / 'capacity.json', ISLAND / 'reserve-anchorage.json',
+    CIVIC, WALKWAYS, SEED_BUILD, QUAY, ISLAND / 'capacity.json', ISLAND / 'reserve-anchorage.json',
     Path('package-lock.json'), Path('scripts/harbour/meshopt.mjs'),
     Path('scripts/harbour/compress-assets.mjs'), Path('scripts/harbour/build_island.py'), Path('scripts/harbour/check-island-models.mjs'),
     *(ISLAND / f'{name}.py' for name in (
@@ -118,6 +119,19 @@ def validate_groundcover(root):
     return total
 
 
+def check_navigation(stage):
+    # Changes to scenery can invalidate the seed key, but not reroute the fleet or carts.
+    for path, fields in (
+        (LAYOUT, ('piers', 'moorings', 'lanes', 'zones', 'labels', 'civic')),
+        (SEEDS, ('legs', 'outings')),
+        (PUB / 'walkways.json', ('paths', 'causeway', 'cartway')),
+    ):
+        if (ROOT / path).exists():
+            before, after = read(ROOT / path), read(stage / path)
+            for field in fields:
+                require(before[field] == after[field], f'Navigation changed: {path} {field}')
+
+
 def validate(root):
     from PIL import Image
 
@@ -166,6 +180,14 @@ def intermediates(stage):
     paths += [Path('outputs/harbour/wrecks/raw') / f'{kit}.glb' for kit in kits]
     paths += [Path('outputs/terrain-veg-overhaul') / f for f in ('vegetation.raw.glb', 'vegetation-stats.json')]
     layout = read(stage / LAYOUT)
+    check_navigation(stage)
+    reserved = {f"{lot['style']}_{lot['seed']:03d}" for lot in composition['lots'] if 'street' in lot}
+    require(len(reserved) == 12 and not any(l.get('building') in reserved for l in layout['lights']),
+            'Quay parcel count or baked windows changed')
+    quay = read(stage / QUAY)
+    walks = read(stage / PUB / 'walkways.json')
+    for chimney in quay['chimneys']:
+        require(any(math.dist(chimney, p) < 0.01 for p in walks['chimneys']), 'Missing quay chimney')
     require(layout['sea']['bounds'] == composition['sea_bounds'], 'Sea bounds drift')
     require([l for l in layout['lights'] if l['kind'] != 'harbourlight'] == read(stage / SCRATCH / 'window_lights.json'),
             'Window lights do not match Blender export')

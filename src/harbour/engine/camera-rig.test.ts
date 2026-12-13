@@ -1,6 +1,15 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { buildOcclusionBVH, deserializeOcclusionBVH } from "./bvh";
 import * as THREE from "three";
+import layoutJson from "../data/layout.json";
+import { waterlineRail } from "../layout/framing";
+import type { HarbourLayout } from "../layout/types";
 import { describe, expect, it, vi } from "vitest";
-import { CameraRig, craneLift, glidePose, glideSeconds, minJerk } from "./camera-rig";
+import {
+  altitudeAt, CameraRig, CHASE_BEARING, craneLift, criticalSpring, flightSeconds, glidePose, glideSeconds, minJerk, shortestArc,
+  TILT_DECAY, vanWijkPath, wrapAngle, type ChaseSample, type WaterlineRailSpec,
+} from "./camera-rig";
 
 const preset = (x: number, z: number, d: number) => ({ target: [x, 0, z] as [number, number, number], distance: d, fovDeg: 30, pitchDeg: 35, yawDeg: 45 });
 
@@ -139,5 +148,685 @@ describe("ground-anchored zoom", () => {
     rig.zoomAt(0.001, 0, -100000, 1000); rig.update(10);
     expect(rig.distance).toBe(rig.minDistance);
     expect(rig.target.toArray().every(Number.isFinite)).toBe(true);
+  });
+});
+
+const altitudeKnots = [
+  { distance: 95, pitchDeg: 6, fovDeg: 43 }, { distance: 170, pitchDeg: 10, fovDeg: 40 },
+  { distance: 410, pitchDeg: 15, fovDeg: 37 }, { distance: 1280, pitchDeg: 58, fovDeg: 44 },
+];
+const passage = { ...preset(0, 0, 410), ...altitudeKnots[2], yawDeg: 0 };
+const rad = THREE.MathUtils.degToRad;
+function archipelago() {
+  const rig = new CameraRig(new THREE.PerspectiveCamera(37, 1.6), { altitudeKnots });
+  rig.applyPreset(passage, true);
+  return rig;
+}
+
+describe("continuous altitude", () => {
+  it("interpolates each log interval without overshoot through the FOV minimum", () => {
+    for (let i = 1; i < altitudeKnots.length; i++) {
+      const a = altitudeKnots[i-1], b = altitudeKnots[i];
+      let prev = a;
+      for (let j = 1; j <= 100; j++) {
+        const next = altitudeAt(altitudeKnots, a.distance * (b.distance / a.distance) ** (j / 100));
+        expect(next.pitchDeg).toBeGreaterThanOrEqual(prev.pitchDeg);
+        expect((next.fovDeg - prev.fovDeg) * (b.fovDeg - a.fovDeg)).toBeGreaterThanOrEqual(0);
+        prev = next;
+      }
+      expect(prev.pitchDeg).toBeCloseTo(b.pitchDeg, 10);
+      expect(prev.fovDeg).toBeCloseTo(b.fovDeg, 10);
+    }
+  });
+
+  it("decouples zoom on request and resumes at the clamped knot, 3° per input at most", () => {
+    const r = archipelago();
+    r.setAltitudeCoupling(false);
+    r.zoom(2, 6, true);
+    expect(r.pitch).toBe(rad(15));
+    r.setAltitudeCoupling(true);
+    let prev = r.pendingPitch;
+    for (let i = 0; i < 40; i++) {
+      r.zoom(2, 6, true);
+      if (i) expect(Math.abs(r.pendingPitch - prev)).toBeLessThanOrEqual(rad(3) + 1e-9);
+      prev = r.pendingPitch;
+    }
+    expect(r.pitch).toBeCloseTo(rad(58), 12);
+    expect(r.camera.fov).toBeCloseTo(44, 12);
+    expect(r.atlasMix).toBe(1);
+    for (let i = 0; i < 80; i++) r.zoom(0.01, 6, true);
+    expect(r.atlasMix).toBe(0);
+    expect(r.pitch).toBeCloseTo(rad(6), 12);
+  });
+
+  it.each([-1,1])("bounded (legacy) rigs resist the last six degrees and release immediately (%i)", sign => {
+    const r = new CameraRig(new THREE.PerspectiveCamera(37, 1.6), { altitudeKnots, freeOrbit: false });
+    r.applyPreset(passage, true);
+    r.orbit(sign * rad(34));
+    expect(r.pendingYaw).toBeCloseTo(sign * rad(34));
+    r.orbit(sign * rad(6));
+    expect(Math.abs(r.pendingYaw)).toBeLessThan(rad(40));
+    expect(Math.abs(r.pendingYaw)).toBeGreaterThan(rad(34));
+    r.orbit(sign * 10);
+    expect(r.pendingYaw).toBeCloseTo(sign * rad(40));
+    r.orbit(-sign * rad(4));
+    expect(r.pendingYaw).toBeCloseTo(sign * rad(36));
+  });
+
+  it("glides all channels without changing the first frame and cuts for reduced motion", () => {
+    const r = archipelago(), before = r.camera.position.clone();
+    const end = { ...passage, ...altitudeKnots[3], yawDeg: -28 };
+    r.glideTo(end, { ms: 1000, lift: 0, arc: [32, 20, 0] });
+    r.update(0);
+    expect(r.camera.position.equals(before)).toBe(true);
+    expect([r.camera.fov, r.pitch, r.yaw]).toEqual([37, rad(15), 0]);
+    r.update(0.5);
+    expect(r.target.toArray()).toEqual([16,10,0]);
+    expect(r.pitch).toBeCloseTo(rad(36.5));
+    expect(r.yaw).toBeCloseTo(rad(-14));
+    expect(r.camera.fov).toBeCloseTo(40.5);
+    expect(r.distance).toBeCloseTo(Math.sqrt(410*1280));
+    r.update(0.5);
+    expect(r.isAt(end)).toBe(true);
+    r.glideTo(passage, { reducedMotion: true });
+    expect(r.gliding).toBe(false);
+    expect(r.camera.position.equals(before)).toBe(true);
+  });
+
+  it("keeps the swept eye clear of a cliff, then extends gradually", () => {
+    const r = archipelago();
+    const wall = buildOcclusionBVH(new Float32Array([-30,0,80, 30,0,80, 0,100,80]));
+    r.setOcclusionBVH(wall);
+    expect(r.camera.position.z).toBeLessThan(78);
+    expect(r.camera.position.z).toBeGreaterThan(70);
+    r.orbit(10);
+    r.update(0.2);
+    expect(r.camera.position.length()).toBeLessThan(410);
+    r.update(3);
+    expect(r.camera.position.length()).toBeCloseTo(410);
+    expect(r.distance).toBe(410);
+  });
+
+  it("anchors the drawn point under the cursor through a pending orbit and zoom over a raised sea, avoiding sky-ray jumps", () => {
+    const r = archipelago();
+    r.seaLevel = 4;
+    r.orbit(rad(10));
+    // the anchor is what the visitor sees under the cursor: the drawn pose (the orbit is still pending)
+    const reference = archipelago();
+    reference.camera.updateMatrixWorld();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(0.15, -0.2), reference.camera);
+    const a = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0), -4), new THREE.Vector3())!;
+    r.zoomAt(1.1, 120, 100, 1000);
+    r.update(10);
+    r.camera.updateMatrixWorld();
+    a.project(r.camera);
+    expect(a.x).toBeCloseTo(0.15);
+    expect(a.y).toBeCloseTo(-0.2);
+    expect(r.yaw).toBeCloseTo(rad(10));
+    // the Waterline's low pitch: a vertical drag no longer dies on the sky ray, it moves along the heading
+    r.applyPreset({ ...passage, pitchDeg: 2 }, true);
+    const [mx, mz] = r.dragToWorld(0, -400, 1000);
+    expect(mx).toBeCloseTo(0);
+    expect(mz).toBeGreaterThan(0);
+    expect(Number.isFinite(mz)).toBe(true);
+  });
+});
+
+it("keeps unobstructed zoom exact with a BVH and bounds the sky-ray anchor", () => {
+  const r = archipelago();
+  r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([100,0,80, 130,0,80, 110,100,80])));
+  r.zoomAt(1.25, 1e6, -1e6, 1000);
+  r.update(10);
+  expect(r.camera.position.distanceTo(r.target)).toBeCloseTo(r.distance);
+  expect(r.target.z).toBe(0);
+  expect(Math.abs(r.target.x)).toBeLessThan(100);
+  expect(r.target.x).toBeLessThan(0);
+});
+
+// ------------------------------------------------------------------------------------------ Wave 1 · camera director
+
+const deg = THREE.MathUtils.radToDeg;
+/** Project a world point with the rig's camera into px from the centre of a 1600 × 1000 viewport. */
+function screenPx(r: CameraRig, p: THREE.Vector3): [number, number] {
+  r.camera.updateMatrixWorld();
+  const v = p.clone().project(r.camera);
+  return [v.x * 800, -v.y * 500];
+}
+function groundUnder(r: CameraRig, x: number, y: number, sea = 0): THREE.Vector3 {
+  r.camera.updateMatrixWorld();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(x / 800, -y / 500), r.camera);
+  return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -sea), new THREE.Vector3())!;
+}
+
+describe("360° free orbit and shortest-arc yaw", () => {
+  it("archipelago rigs orbit through every harbour bearing; legacy rigs stay bounded", () => {
+    const r = archipelago();
+    expect(r.freeOrbit).toBe(true);
+    expect(r.yawRange).toBe(Math.PI);
+    r.orbit(rad(177));
+    expect(deg(r.pendingYaw)).toBeCloseTo(177);
+    r.orbit(rad(20));
+    expect(deg(r.pendingYaw)).toBeCloseTo(-163);
+    for (const bearing of [177, -135, 139, -116, -89, 82, 47, -41]) {
+      r.applyPreset({ ...passage, yawDeg: bearing }, true);
+      expect(deg(r.yaw)).toBeCloseTo(bearing);
+      expect(r.isAt({ ...passage, yawDeg: bearing + 360 })).toBe(true);
+    }
+    const legacy = new CameraRig(new THREE.PerspectiveCamera(37, 1.6));
+    expect(legacy.freeOrbit).toBe(false);
+  });
+
+  it("chases a goal across ±π by the short way round, never through the home heading", () => {
+    const r = archipelago();
+    r.applyPreset({ ...passage, yawDeg: 170 }, true);
+    r.orbit(rad(20));
+    for (let i = 0; i < 120; i++) {
+      r.update(1 / 60);
+      expect(Math.abs(r.yaw)).toBeGreaterThanOrEqual(rad(170) - 1e-9);
+    }
+    expect(deg(r.yaw)).toBeCloseTo(-170, 3);
+    expect(Math.abs(wrapAngle(3 * Math.PI))).toBeCloseTo(Math.PI);
+    expect(shortestArc(rad(170), rad(-170))).toBeCloseTo(rad(20));
+  });
+
+  it("wraps the yaw offset from the home heading to ±π", () => {
+    const r = archipelago();
+    r.applyPreset({ ...passage, yawDeg: 30 }, true);
+    expect(deg(r.yawOffset)).toBeCloseTo(30);
+    r.applyPreset({ ...passage, yawDeg: 177 }, true);
+    expect(deg(r.yawOffset)).toBeCloseTo(177);
+    r.applyPreset({ ...passage, yawDeg: 190 }, true);
+    expect(deg(r.yawOffset)).toBeCloseTo(-170);
+  });
+});
+
+describe("glued manipulation", () => {
+  it("has zero frames of drag lag while grabbed, and the usual chase once released", () => {
+    const r = archipelago();
+    r.setGrab(true);
+    r.pan(12, -7);
+    expect(r.target.x).toBe(12);
+    expect(r.target.z).toBe(-7);
+    r.update(1 / 60);
+    expect(r.target.toArray()).toEqual([12, 0, -7]);
+    r.setGrab(false);
+    r.pan(10, 0);
+    r.update(1 / 60);
+    expect(r.target.x).toBeLessThan(22);
+    expect(r.target.x).toBeGreaterThan(12);
+  });
+
+  it("casts grabbed drags from the drawn pose, so the ground under the cursor stays under it", () => {
+    const r = archipelago();
+    r.zoom(1.2);   // the goal is ahead of the drawn pose
+    r.update(1 / 60);
+    r.setGrab(true);
+    const before = groundUnder(r, 100, 120);
+    const [wx, wz] = r.dragToWorld(40, 25, 1000, 100, 120);
+    r.pan(wx, wz);
+    r.update(0);
+    const [sx, sy] = screenPx(r, before);
+    expect(Math.hypot(sx - 140, sy - 145)).toBeLessThan(1);
+  });
+
+  it("re-pivots an orbit on the point pressed without moving the eye, keeping it under the pointer", () => {
+    const r = archipelago();
+    r.update(0);
+    const eye = r.camera.position.clone();
+    r.setGrab(true);
+    expect(r.setOrbitPivot(200, 150, 1000)).toBe(true);
+    const pivot = groundUnder(r, 200, 150);
+    r.orbit(0);
+    r.update(0);
+    expect(r.camera.position.distanceTo(eye)).toBeLessThan(1e-9);
+    r.orbit(rad(30));
+    r.update(0);
+    const [sx, sy] = screenPx(r, pivot);
+    expect(Math.hypot(sx - 200, sy - 150)).toBeLessThan(1);
+    expect(deg(r.yaw)).toBeCloseTo(30);
+  });
+});
+
+describe("every-frame cursor-anchored zoom", () => {
+  it.each([30, 60, 144])("holds the ground under the cursor within 1 px on every frame while the curve swings pitch (%sHz)", (hz) => {
+    const r = archipelago();
+    r.update(0);
+    const x = 300, y = 200, anchor = groundUnder(r, x, y);
+    let worst = 0, notches = 0;
+    for (let i = 0; i < hz * 4; i++) {
+      if (i % Math.round(hz / 10) === 0 && notches < 20) { r.zoomAt(1.12, x, y, 1000); notches++; }
+      r.update(1 / hz);
+      const [sx, sy] = screenPx(r, anchor);
+      worst = Math.max(worst, Math.hypot(sx - x, sy - y));
+    }
+    expect(r.distance).toBeGreaterThan(600);
+    expect(deg(r.pitch)).toBeGreaterThan(25);
+    expect(worst).toBeLessThan(1);
+  });
+});
+
+describe("soft user tilt δ and the 3° input law", () => {
+  it("keeps δ within [−6°, +20°], at most 3° per input, and decays it on zoom", () => {
+    const r = archipelago();
+    r.tilt(rad(10));
+    expect(r.tiltDeg).toBeCloseTo(3);
+    for (let i = 0; i < 20; i++) r.tilt(rad(3));
+    expect(r.tiltDeg).toBeCloseTo(20);
+    for (let i = 0; i < 20; i++) r.tilt(rad(-3));
+    expect(r.tiltDeg).toBeCloseTo(-6);
+    r.tilt(rad(12));
+    expect(r.tiltDeg).toBeCloseTo(-3);
+    const before = r.tiltDeg, d0 = r.pendingDistance;
+    r.zoom(0.95);
+    expect(r.tiltDeg).toBeCloseTo(before * Math.exp(-Math.abs(Math.log(r.pendingDistance / d0)) / TILT_DECAY));
+  });
+
+  it("never swings pitch or lens more than 3° on one wheel notch, even from an off-curve landing", () => {
+    for (const start of [
+      { ...passage },                                                  // on the curve
+      { ...passage, distance: 210, pitchDeg: 58, fovDeg: 44 },        // a selection made from the Atlas
+      { target: [-49.2, 46.26, -10.4] as [number, number, number], distance: 136, pitchDeg: -17, yawDeg: 21, fovDeg: 58 }, // the Waterline
+    ]) {
+      const r = archipelago();
+      r.applyPreset(start, true);
+      for (const f of [1.25, 1.25, 0.8, 1.25, 1.25, 1.25, 0.8, 0.8]) {
+        const p = r.pendingPitch, fov = r.pendingFov;
+        r.zoom(f);
+        expect(Math.abs(r.pendingPitch - p)).toBeLessThanOrEqual(rad(3) + 1e-9);
+        expect(Math.abs(r.pendingFov - fov)).toBeLessThanOrEqual(3 + 1e-9);
+      }
+    }
+  });
+
+  it("returns every programmatic landing toward the curve gradually instead of snapping", () => {
+    const r = archipelago();
+    r.applyPreset({ ...passage, distance: 210, pitchDeg: 58, fovDeg: 44 }, true);
+    const onCurve = r.curvePose({ ...passage, distance: 210, pitchDeg: 58, fovDeg: 44 }, 4);
+    expect(onCurve.pitchDeg).toBeCloseTo(altitudeAt(altitudeKnots, 210).pitchDeg + 4);
+    for (let i = 0; i < 60; i++) r.zoom(i % 2 ? 1.1 : 1 / 1.1);
+    expect(Math.abs(r.tiltDeg)).toBeLessThan(25);
+  });
+});
+
+describe("Van Wijk–Nuij flights", () => {
+  it("solves the optimal path: exact ends, a rise between distant poses, a pure zoom without travel", () => {
+    const o = { u: 0, w: 0 };
+    const p = vanWijkPath(300, 300, 900);
+    expect(p.at(0, o)).toEqual({ u: 0, w: 300 });
+    p.at(p.S, o);
+    expect(o.u).toBeCloseTo(900, 6);
+    expect(o.w).toBeCloseTo(300, 6);
+    p.at(p.S / 2, o);
+    expect(o.w).toBeGreaterThan(300);
+    const z = vanWijkPath(200, 800, 0);
+    expect(z.S).toBeCloseTo(Math.log(4) / 1.3);
+    expect(z.at(z.S, o).w).toBeCloseTo(800);
+    expect(flightSeconds(0)).toBe(1.1);
+    expect(flightSeconds(100)).toBe(2.6);
+  });
+
+  it("swoops up toward the Atlas between distant harbours and lands exactly, yaw the short way, mostly early", () => {
+    const r = archipelago();
+    r.applyPreset({ ...passage, yawDeg: 170 }, true);
+    const end = { ...passage, target: [438, 16, 390] as [number, number, number], yawDeg: -135 };
+    r.flyTo(end);
+    expect(r.mode).toBe("fly");
+    expect(r.isAt(end)).toBe(true);
+    let peak = 0, frames = 0;
+    const total = shortestArc(rad(170), rad(-135));
+    while (r.gliding && frames < 600) {
+      r.update(1 / 60); frames++;
+      peak = Math.max(peak, r.distance);
+      expect(Math.abs(shortestArc(rad(170), r.yaw))).toBeLessThanOrEqual(Math.abs(total) + 1e-9);
+    }
+    expect(frames / 60).toBeGreaterThanOrEqual(1.1 - 1 / 60);
+    expect(frames / 60).toBeLessThanOrEqual(2.6 + 1 / 60);
+    expect(peak).toBeGreaterThan(600);
+    expect(r.target.toArray()).toEqual([438, 16, 390]);
+    expect(deg(r.yaw)).toBeCloseTo(-135);
+    expect(deg(r.pitch)).toBeCloseTo(15);
+    // yaw: most of the turn is done by 40 % of the flight
+    const s = archipelago();
+    s.applyPreset({ ...passage, yawDeg: 170 }, true);
+    s.flyTo(end, { ms: 1000 });
+    for (let i = 0; i < 24; i++) s.update(1 / 60);
+    const yawAt40 = shortestArc(rad(170), s.yaw) / total;
+    expect(yawAt40).toBeGreaterThan(0.75);
+  });
+
+  it("tracks the altitude curve in flight (the pitch rises with the swoop) and cuts under reduced motion", () => {
+    const r = archipelago();
+    r.flyTo({ ...passage, target: [600, 16, 300] });
+    let maxPitch = 0;
+    while (r.gliding) { r.update(1 / 60); maxPitch = Math.max(maxPitch, r.pitch); }
+    expect(deg(maxPitch)).toBeGreaterThan(25);
+    const c = archipelago(), before = c.camera.position.clone();
+    c.flyTo({ ...passage, target: [600, 16, 300] }, { reducedMotion: true });
+    expect(c.gliding).toBe(false);
+    expect(c.target.x).toBe(600);
+    expect(c.camera.position.equals(before)).toBe(false);
+    const still = archipelago();
+    still.reducedMotion = true;
+    expect(still.mode).toBe("still");
+    still.glideTo({ ...passage, target: [100, 16, 0] });
+    expect(still.gliding).toBe(false);
+  });
+
+  it("lifts the flight's pitch smoothly over stone on the path instead of dollying through it", () => {
+    const r = archipelago();
+    // a 60 m sea wall across the boom's path, south of the route between the two harbours
+    r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([150, 0, 60, 280, 0, 60, 280, 60, 60, 150, 0, 60, 280, 60, 60, 150, 60, 60])));
+    r.flyTo({ ...passage, target: [420, 16, -60] });
+    let maxLift = 0;
+    let last = r.pitch;
+    let worstStep = 0;
+    while (r.gliding) { r.update(1 / 60); maxLift = Math.max(maxLift, r.pitch - altitudeAt(altitudeKnots, r.distance).pitchDeg * Math.PI / 180); worstStep = Math.max(worstStep, Math.abs(r.pitch - last)); last = r.pitch; }
+    expect(deg(maxLift)).toBeGreaterThan(2);
+    expect(deg(maxLift)).toBeLessThanOrEqual(15 + 1e-6);
+    expect(worstStep).toBeLessThan(rad(3));
+    expect(deg(r.pitch)).toBeCloseTo(15);
+  });
+
+  it("routes free-orbit glides without explicit timing through flyTo, and keeps legacy glides legacy", () => {
+    const r = archipelago();
+    r.glideTo({ ...passage, target: [300, 16, 0] });
+    r.update(0.5);
+    expect(r.gliding).toBe(true);
+    const legacy = new CameraRig(new THREE.PerspectiveCamera(30, 1.6, 1, 10000));
+    legacy.applyPreset(preset(0, 0, 300), true);
+    legacy.glideTo(preset(200, 50, 250));
+    for (let i = 0; i < 300; i++) legacy.update(1 / 60);
+    expect(legacy.target.x).toBeCloseTo(200);
+  });
+});
+
+describe("collision: a smooth pitch lift before any retraction", () => {
+  it("lifts the boom over a low wall and extends it again, leaving the semantic pitch alone", () => {
+    const r = archipelago();
+    r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([-60, 0, 80, 60, 0, 80, 0, 30, 80])));
+    expect(r.camera.position.z).toBeLessThan(80);
+    let prev = r.camera.position.clone(), worst = 0;
+    for (let i = 0; i < 180; i++) { r.update(1 / 60); worst = Math.max(worst, r.camera.position.distanceTo(prev)); prev = r.camera.position.clone(); }
+    expect(r.collisionLift).toBeGreaterThan(0);
+    expect(r.collisionLift).toBeLessThanOrEqual(rad(15) + 1e-9);
+    expect(r.camera.position.length()).toBeCloseTo(410, 0);
+    expect(r.pitch).toBe(rad(15));
+    expect(worst).toBeLessThan(40);
+  });
+});
+
+describe("Waterline rail", () => {
+  const spec: WaterlineRailSpec = {
+    points: [[-2.6, 6.5, 111], [-3.8, 6, 84.7], [-16.8, 5.5, 50.1], [-32.6, 5, 8]],
+    fovDeg: 58, handoffDistance: 136, lookYawDeg: 21, lookPitchDeg: -17,
+  };
+
+  it("rides the spline under the arch, looks about the eye within its limits, and hands off to FREE without a jump", () => {
+    const r = archipelago();
+    r.enterWaterlineRail(spec, { reducedMotion: true });
+    expect(r.mode).toBe("rail");
+    expect(r.camera.position.distanceTo(new THREE.Vector3(-2.6, 6.5, 111))).toBeLessThan(1e-6);
+    expect(deg(r.pitch)).toBeCloseTo(-17);
+    expect(r.camera.fov).toBe(58);
+    r.setGrab(true);
+    r.orbit(rad(200));
+    r.tilt(rad(-90));
+    r.setGrab(false);
+    r.update(1);
+    expect(deg(r.pitch)).toBeCloseTo(-25);
+    r.orbit(rad(-400));
+    r.tilt(rad(90));
+    for (let i = 0; i < 60; i++) r.update(1 / 60);
+    expect(deg(r.pitch)).toBeCloseTo(12, 0);
+    r.zoom(0.7);
+    for (let i = 0; i < 240; i++) r.update(1 / 60);
+    expect(r.railProgress!).toBeGreaterThan(0.2);
+    expect(r.camera.position.y).toBeLessThan(7);
+    // out along the rail: the first step back, then one that would pass s = 0 stops there
+    for (let i = 0; i < 2; i++) { r.zoom(1.3); for (let j = 0; j < 240; j++) r.update(1 / 60); }
+    expect(r.mode).toBe("rail");
+    expect(r.railProgress).toBe(0);
+    r.update(0);
+    const eye = r.camera.position.clone(), pitch = r.pitch, fov = r.camera.fov;
+    r.zoom(1.3);
+    expect(r.mode).toBe("free");
+    r.update(0);
+    expect(r.camera.position.distanceTo(eye)).toBeLessThan(1e-6);
+    expect(r.pitch).toBe(pitch);
+    expect(r.camera.fov).toBe(fov);
+    r.update(1 / 60);
+    expect(r.camera.position.distanceTo(eye)).toBeLessThan(1);
+    expect(Math.abs(r.pendingPitch - pitch)).toBeLessThanOrEqual(rad(3) + 1e-9);
+    expect(Math.abs(r.pendingFov - fov)).toBeLessThanOrEqual(3 + 1e-9);
+  });
+
+  it("blends into the rail from the current view, and a pan leaves it", () => {
+    const r = archipelago();
+    r.update(0);
+    const from = r.camera.position.clone();
+    r.enterWaterlineRail(spec);
+    expect(r.camera.position.distanceTo(from)).toBeLessThan(1e-6);
+    for (let i = 0; i < 90; i++) r.update(1 / 60);
+    expect(r.camera.position.distanceTo(new THREE.Vector3(-2.6, 6.5, 111))).toBeLessThan(1e-3);
+    r.pan(5, 0);
+    expect(r.mode).toBe("free");
+  });
+});
+
+describe("spring-damped chase", () => {
+  const ship = (t: number, berthed = false): ChaseSample => berthed
+    ? { x: 100, y: 2, z: 50, vx: 0, vz: 0, heading: 0, berthed: true }
+    : { x: 100 + 6 * t, y: 2, z: 50, vx: 6, vz: 0, heading: Math.PI / 2, berthed: false };
+
+  it("settles on the ship's look-ahead and a three-quarter stern bearing, keeping the user's orbit and zoom", () => {
+    const r = archipelago();
+    let t = 0;
+    r.setChaseTarget(() => ship(t));
+    expect(r.mode).toBe("chase");
+    for (let i = 0; i < 60 * 12; i++) { t += 1 / 60; r.update(1 / 60); }
+    const s = ship(t);
+    // the 0.6 s look-ahead cancels most of the critically damped spring's 2v/ω ramp lag: the hull stays centred
+    expect(Math.abs(r.target.x - s.x)).toBeLessThan(1);
+    expect(r.target.z).toBeCloseTo(50, 1);
+    expect(Math.abs(shortestArc(r.yaw, s.heading + CHASE_BEARING))).toBeLessThan(rad(2));
+    r.orbit(rad(30));
+    r.zoom(0.5);
+    for (let i = 0; i < 60 * 12; i++) { t += 1 / 60; r.update(1 / 60); }
+    expect(r.mode).toBe("chase");
+    expect(Math.abs(shortestArc(r.yaw, ship(t).heading + CHASE_BEARING + rad(30)))).toBeLessThan(rad(2));
+    expect(r.pendingDistance).toBeGreaterThanOrEqual(40);
+    const epoch = r.chaseDetachEpoch;
+    r.pan(10, 0);
+    expect(r.mode).toBe("free");
+    expect(r.chaseDetachEpoch).toBe(epoch + 1);
+  });
+
+  it("idles round a berthed ship at 2°/s, never under reduced motion", () => {
+    for (const reduced of [false, true]) {
+      const r = archipelago();
+      r.reducedMotion = reduced;
+      r.setChaseTarget(() => ship(0, true));
+      for (let i = 0; i < 60 * 20; i++) r.update(1 / 60);
+      const y0 = r.yaw;
+      for (let i = 0; i < 60 * 10; i++) r.update(1 / 60);
+      const turned = deg(shortestArc(y0, r.yaw));
+      if (reduced) expect(Math.abs(turned)).toBeLessThan(0.05);
+      else expect(turned).toBeCloseTo(20, 0);
+    }
+  });
+
+  it("damps critically: no overshoot of a step", () => {
+    const s = { x: 0, v: 0 };
+    let max = 0;
+    for (let i = 0; i < 600; i++) { criticalSpring(s, 1, 3, 1 / 60); max = Math.max(max, s.x); }
+    expect(max).toBeLessThanOrEqual(1);
+    expect(s.x).toBeCloseTo(1, 6);
+  });
+});
+
+describe("director modes", () => {
+  it("labels free, focus, watch and still, with focus clamping zoom and letting go on a long pan", () => {
+    const r = archipelago();
+    expect(r.mode).toBe("free");
+    r.focusOn({ center: [0, 16, -56], radius: 100, fitDistance: 300 });
+    expect(r.mode).toBe("focus");
+    for (let i = 0; i < 40; i++) r.zoom(0.5);
+    expect(r.pendingDistance).toBeGreaterThanOrEqual(120 - 1e-9);
+    r.setWatch(true);
+    expect(r.mode).toBe("watch");
+    r.setWatch(false);
+    r.pan(80, 0);
+    expect(r.mode).toBe("free");
+  });
+});
+
+// ------------------------------------------------------------------------------------------ Wave 1 review gate
+
+describe("Wave 1 gate: the Waterline rail hand-off over the shipped archipelago", () => {
+  const L = layoutJson as unknown as HarbourLayout;
+  const occlusion = deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url)))));
+  const shipped = () => {
+    const camera = new THREE.PerspectiveCamera(40, 1.6, 1, 20000), r = new CameraRig(camera, L.camera);
+    r.seaLevel = L.seaLevel;
+    r.bounds.min.set(...L.camera.panClamp.min); r.bounds.max.set(...L.camera.panClamp.max);
+    r.setOcclusionBVH(occlusion);
+    r.enterWaterlineRail(waterlineRail(L)!, { reducedMotion: true });
+    return r;
+  };
+
+  // Astra's case is (+60°, +12° absolute look pitch): the eye fell 65 m, to y = −5.87, on the first 60 Hz frame
+  it.each([[60, 12], [0, 12], [-60, 12], [60, -5], [-60, -25]])("turn %s°, pitch %s°, zoom out ×1.1: never under the sea, no jump", (turn, pitch) => {
+    const r = shipped();
+    r.setGrab(true);
+    r.orbit(rad(turn));
+    r.tilt(rad(pitch) - rad(L.camera.presets.waterline.pitchDeg));
+    r.setGrab(false);
+    r.update(1 / 60);
+    expect(r.mode).toBe("rail");
+    expect(deg(r.pitch)).toBeCloseTo(pitch, 6);
+    const eye = r.camera.position.clone();
+    expect(eye.y).toBeCloseTo(6.5, 1);
+    r.zoom(1.1);
+    expect(r.mode).toBe("free");
+    // the free pivot is on (or above) the water, ahead of the drawn eye
+    expect(r.target.y).toBeGreaterThanOrEqual(L.seaLevel - 1e-9);
+    let prev = eye.clone();
+    for (let k = 0; k < 8; k++) {
+      if (k) r.zoom(1.25);
+      for (let i = 0; i < 60; i++) {
+        r.update(1 / 60);
+        const p = r.camera.position;
+        expect(p.y).toBeGreaterThan(2);
+        if (k === 0 && i === 0) expect(p.distanceTo(eye)).toBeLessThan(2);
+        // a zoom moves the eye smoothly: no frame jumps more than a few percent of the boom
+        expect(p.distanceTo(prev)).toBeLessThan(0.05 * Math.max(20, r.distance));
+        prev = p.clone();
+      }
+    }
+  });
+});
+
+describe("Wave 1 gate: a flight or a chase leaving the rail keeps the drawn eye", () => {
+  const L = layoutJson as unknown as HarbourLayout;
+  const occlusion = deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url)))));
+  it.each([[60, 29], [-60, 10]])("from a look turned %s° and tilted %s°: no first-frame jump, never under the sea", (turn, tilt) => {
+    for (const leave of ["glide", "fly", "chase"] as const) {
+      const camera = new THREE.PerspectiveCamera(40, 1.6, 1, 20000), r = new CameraRig(camera, L.camera);
+      r.seaLevel = L.seaLevel;
+      r.bounds.min.set(...L.camera.panClamp.min); r.bounds.max.set(...L.camera.panClamp.max);
+      r.setOcclusionBVH(occlusion);
+      r.enterWaterlineRail(waterlineRail(L)!, { reducedMotion: true });
+      r.setGrab(true); r.orbit(rad(turn)); r.tilt(rad(tilt)); r.setGrab(false);
+      r.update(1 / 60);
+      const eye = camera.position.clone();
+      const passagePose = { ...L.camera.presets.passage!, target: [...L.camera.presets.passage!.target] as [number, number, number] };
+      if (leave === "glide") r.glideTo(passagePose, { ms: 1500 });
+      else if (leave === "fly") r.flyTo(passagePose);
+      else r.setChaseTarget(() => ({ x: -40, y: 2, z: 60, vx: 0, vz: 0, heading: 0, berthed: false }));
+      expect(r.mode).not.toBe("rail");
+      for (let i = 0; i < 90; i++) {
+        r.update(1 / 60);
+        if (i === 0) expect(camera.position.distanceTo(eye)).toBeLessThan(2);
+        expect(camera.position.y).toBeGreaterThan(2);
+      }
+    }
+  });
+});
+
+describe("Wave 1 gate: the director's counters and modes", () => {
+  it("counts pans apart from orbit, tilt and zoom (even a zoom held at its clamp)", () => {
+    const r = archipelago();
+    const pans = r.panEpoch, inputs = r.inputEpoch;
+    r.orbit(rad(20)); r.tilt(rad(2)); r.zoom(0.8); r.zoomAt(1.2, 100, 50, 1000);
+    for (let i = 0; i < 40; i++) r.zoom(4);
+    expect(r.pendingDistance).toBe(r.maxDistance);
+    r.zoom(4);
+    expect(r.panEpoch).toBe(pans);
+    expect(r.inputEpoch).toBeGreaterThan(inputs);
+    r.pan(5, 0);
+    expect(r.panEpoch).toBe(pans + 1);
+    r.setGrab(true); r.pan(1, 1); r.setGrab(false);
+    expect(r.panEpoch).toBe(pans + 2);
+  });
+
+  it("chases within a bounded (v1/v2) rig's orbit, and only idles round a berth under free orbit", () => {
+    const bounded = new CameraRig(new THREE.PerspectiveCamera(30, 1.6));
+    bounded.applyPreset(preset(0, 0, 300), true);
+    const base = bounded.yaw - bounded.yawOffset;
+    // her stern view would sit 150° round from her bow: far outside ±40°
+    bounded.setChaseTarget(() => ({ x: 20, y: 2, z: 10, vx: 0, vz: 0, heading: Math.PI, berthed: true }));
+    for (let i = 0; i < 60 * 20; i++) bounded.update(1 / 60);
+    expect(Math.abs(shortestArc(base, bounded.yaw))).toBeLessThanOrEqual(bounded.yawRange + 1e-6);
+    const y0 = bounded.yaw;
+    for (let i = 0; i < 60 * 5; i++) bounded.update(1 / 60);
+    expect(bounded.yaw).toBeCloseTo(y0, 4);
+    expect(bounded.mode).toBe("chase");
+  });
+
+  it("lets a focus go when the zoom pulls well out past its framing, and keeps an area's own closest zoom", () => {
+    const r = archipelago();
+    r.focusOn({ center: [0, 16, -56], radius: 100, fitDistance: 300, minDistance: 95 });
+    for (let i = 0; i < 40; i++) r.zoom(0.5);
+    expect(r.pendingDistance).toBeCloseTo(95, 6);
+    expect(r.mode).toBe("focus");
+    // each notch is pitch-limited on the curve, so it takes a few to stand back past 3 × the framing
+    for (let i = 0; i < 40 && r.focus; i++) r.zoom(1.6);
+    expect(r.pendingDistance).toBeGreaterThan(300 * 1.6);
+    expect(r.mode).toBe("free");
+    expect(r.focus).toBeNull();
+  });
+});
+
+describe("Wave 1 gate: the cursor anchor holds on the drawn, collision-lifted pose", () => {
+  /** A broad wall across the boom at −120° orbit, just tall enough to hold the boom up 12.5°. */
+  const lifted = () => {
+    const r = archipelago();
+    r.orbit(rad(-120));
+    r.update(10);
+    const ux = Math.sin(r.yaw), uz = Math.cos(r.yaw), vx = uz, vz = -ux, cx = 200 * ux, cz = 200 * uz, H = 96, W = 150;
+    const a = [cx - W * vx, 0, cz - W * vz], b = [cx + W * vx, 0, cz + W * vz], c = [cx + W * vx, H, cz + W * vz], d = [cx - W * vx, H, cz - W * vz];
+    r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([...a, ...b, ...c, ...a, ...c, ...d])));
+    for (let i = 0; i < 300; i++) r.update(1 / 60);
+    return r;
+  };
+
+  it("keeps the ground under the cursor within 1 px on every frame of a ×0.88 wheel zoom at −120° with 12.5° of lift", () => {
+    for (const [x, y] of [[300, 150], [-400, 250], [-150, -60]]) {
+      const r = lifted();
+      expect(deg(r.collisionLift)).toBeCloseTo(12.5, 6);
+      const A = groundUnder(r, x, y);
+      r.zoomAt(0.88, x, y, 1000);
+      for (let i = 0; i < 240; i++) {
+        r.update(1 / 60);
+        const [px, py] = screenPx(r, A);
+        expect(Math.hypot(px - x, py - y)).toBeLessThan(1);
+      }
+      // and it stays put once the zoom (and the boom's lift) has settled
+      r.update(1);
+      const [px, py] = screenPx(r, A);
+      expect(Math.hypot(px - x, py - y)).toBeLessThan(1);
+    }
   });
 });

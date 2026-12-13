@@ -4,22 +4,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import { TIERS, type QualityService, type QualitySettings } from "../engine/quality";
-import { BEAM_FRAG, BeamSystem, beamPassActive, shimmerAmount } from "./beam-system";
+import { BEAM_FRAG, BeamSystem, beamPassActive, HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, heliographPulse, shimmerAmount } from "./beam-system";
+import {
+  emberStrength, EMBER_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, PharosFire, PLUME_FRAG_WOODBLOCK, PLUME_VERT_WOODBLOCK, WB_EMBER, WB_EMBER_CAP, WB_EMBER_COUNT,
+  WB_PUFFS, WB_SMOKE,
+} from "./fire";
+import { isAlarmScarlet } from "../world/woodblock-palette";
 
 interface BeamHarness { SH: { uShAmt: THREE.Uniform<number> }; U: { uIntensity: THREE.Uniform<number> }; pass: { enabled: boolean } }
 
 const LANTERN = new THREE.Vector3(0, 90, 0);
 
 /** A beam over a fake engine: no renderer, the shared noise texture pre-seeded, a lighthouse service and a motion flag. */
-async function beamWorld(opts: { lit?: boolean; reduced?: boolean; night?: number } = {}) {
+async function beamWorld(opts: { lit?: boolean; reduced?: boolean; night?: number; v3?: boolean; psiLit?: boolean | null } = {}) {
   const camera = new THREE.PerspectiveCamera(25, 1.6, 1, 5000);
   const uniforms = createWorldUniforms();
   uniforms.uNight.value = opts.night ?? 0;
   const lighthouse = { lanternPosition: LANTERN.clone(), sweepAngle: () => 0.4, period: 12, lit: opts.lit ?? true, flicker: 1 };
+  // the readings' PSI (null: no readings service yet, the boot state); default a lit reading
+  const readings = { psi: { lit: opts.psiLit ?? true } };
   const services = new Map<string, unknown>([
-    ["fx:textures", { refs: 1, noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }],
+    ["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }],
     ["lighthouse", lighthouse],
     ["motion", { reduced: opts.reduced ?? false }],
+    ...(opts.v3 ? [["layout", { version: 3 }] as [string, unknown]] : []),
+    ...(opts.psiLit === null ? [] : [["readings", readings] as [string, unknown]]),
   ]) as Services;
   const composer = { passes: [{}, {}, {}], addPass: vi.fn(), removePass: vi.fn() };
   const ctx = { camera, scene: new THREE.Scene(), uniforms, services, composer } as unknown as EngineContext;
@@ -33,7 +42,7 @@ async function beamWorld(opts: { lit?: boolean; reduced?: boolean; night?: numbe
     const h = beam as unknown as BeamHarness;
     return { shimmer: h.SH.uShAmt.value, intensity: h.U.uIntensity.value, pass: h.pass.enabled };
   };
-  return { look, ctx, beam };
+  return { look, ctx, beam, lighthouse, readings };
 }
 /** A camera `d` metres from the lantern, a little above it, facing it. */
 const at = (d: number): [number, number, number] => [0, 90 + d * 0.3, d * Math.sqrt(1 - 0.09)];
@@ -159,4 +168,136 @@ it("wires uPrecip rain/snow moisture scatter into the Pharos beam shaft while pr
 
     f.beam.dispose(f.ctx);
   } finally { vi.unstubAllGlobals(); }
+});
+
+describe("v3 bronze-mirror heliograph", () => {
+  beforeEach(() => vi.stubGlobal("location", { search: "" }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("pulses only by day, facing the viewer, and is dark whenever the PSI lamp is unlit", () => {
+    expect(heliographPulse(1, 1, true, 0)).toBeCloseTo(1, 6);
+    expect(heliographPulse(0.9, 1, true, 0)).toBeLessThan(0.1);         // a crisp pulse, not a lingering glow
+    expect(heliographPulse(0.8, 1, true, 0)).toBeLessThan(0.01);
+    expect(heliographPulse(0.97, 1, true, 0)).toBeGreaterThan(0.45);     // a lobe wide enough to catch on a live sweep
+    expect(heliographPulse(-1, 1, true, 0)).toBe(0);
+    expect(heliographPulse(1, 0, true, 0)).toBe(0);                     // night: the shaft carries the rhythm
+    expect(heliographPulse(1, 1, false, 0)).toBe(0);                    // banked / unknown PSI: dark
+    expect(heliographPulse(1, 1, true, 1)).toBeGreaterThan(0.3);        // overcast dims, never erases the reading
+    expect(isAlarmScarlet(HELIO_BRONZE)).toBe(false);
+    expect(HELIO_FRAG_WOODBLOCK).toContain("fwidth");
+  });
+
+  it("mounts the heliograph glint on v3 only, in lockstep with the sweep", async () => {
+    const v2 = await beamWorld();
+    expect(v2.ctx.scene.getObjectByName("beam-heliograph")).toBeUndefined();
+    v2.beam.dispose(v2.ctx);
+    const v3 = await beamWorld({ v3: true });
+    const helio = v3.ctx.scene.getObjectByName("beam-heliograph")!;
+    expect(helio).toBeTruthy();
+    // sweepAngle 0.4 (layout heading): the mirror faces along (sin h, 0, cos h)
+    const face: [number, number, number] = [Math.sin(0.4) * 400, 90, Math.cos(0.4) * 400];
+    v3.look(face);
+    expect(helio.visible).toBe(true);
+    v3.look([-face[0], 90, -face[2]]);
+    expect(helio.visible).toBe(false);
+    v3.beam.dispose(v3.ctx);
+    expect(v3.ctx.scene.getObjectByName("beam-heliograph")).toBeUndefined();
+    const dark = await beamWorld({ v3: true, lit: false });
+    dark.look(face);
+    expect(dark.ctx.scene.getObjectByName("beam-heliograph")!.visible).toBe(false);
+    const night = await beamWorld({ v3: true, night: 1 });
+    night.look(face);
+    expect(night.ctx.scene.getObjectByName("beam-heliograph")!.visible).toBe(false);
+  });
+
+  it("never flashes or lights the sea heliograph on an unknown startup PSI or on the first stale frame (honest PSI gating)", async () => {
+    const face: [number, number, number] = [Math.sin(0.4) * 400, 90, Math.cos(0.4) * 400];
+    const beamSun = (w: Awaited<ReturnType<typeof beamWorld>>) =>
+      (w.beam as unknown as { bu: { uBeamSun: THREE.IUniform<THREE.Vector4> } }).bu.uBeamSun.value;
+    // boot: the lantern's level still eases down from lit, but no reading has said lit: neither star nor sea glint fires
+    for (const psiLit of [null, false] as const) {
+      const boot = await beamWorld({ v3: true, lit: true, psiLit });
+      boot.look(face);
+      expect(boot.ctx.scene.getObjectByName("beam-heliograph")!.visible, String(psiLit)).toBe(false);
+      const sun = beamSun(boot);
+      expect(sun.x + sun.y + sun.z, `uBeamSun when psiLit=${String(psiLit)}`).toBe(0);
+      boot.beam.dispose(boot.ctx);
+    }
+    // a live reading glints; the very first frame its PSI goes stale (lit: false) both star and uBeamSun drop to zero
+    const live = await beamWorld({ v3: true, psiLit: true });
+    const helio = live.ctx.scene.getObjectByName("beam-heliograph")!;
+    live.look(face);
+    expect(helio.visible).toBe(true);
+    expect(beamSun(live).x).toBeGreaterThan(0);
+    live.readings.psi.lit = false;
+    live.look(face);
+    expect(live.lighthouse.lit).toBe(true);
+    expect(helio.visible).toBe(false);
+    const sunOff = beamSun(live);
+    expect(sunOff.x + sunOff.y + sunOff.z).toBe(0);
+    live.beam.dispose(live.ctx);
+  });
+});
+
+describe("v3 curling smoke and night embers", () => {
+  it("prints the smoke scrolls and embers in non-scarlet pigments, the embers under the civic-fire rung", () => {
+    // airy parchment-and-celadon by day, never a heavy dark ribbed column
+    expect(WB_SMOKE.day.lit).toBe("#f2ead6");
+    expect(WB_SMOKE.day.shade).toBe("#aebcc4");
+    expect(WB_SMOKE.day.ink).toBe("#6c7e8c");
+    expect(WB_PUFFS).toBeLessThanOrEqual(16);
+    expect(PLUME_FRAG_WOODBLOCK).toContain("contour * 0.22");
+    expect(PLUME_VERT_WOODBLOCK).toContain("float rise = (26.0 - 8.0 * w)");
+    expect(PLUME_VERT_WOODBLOCK).toContain("vec2(0.6, 0.0)");      // the eastward crosswind arc
+    for (const tone of Object.values(WB_SMOKE)) for (const hex of Object.values(tone)) expect(isAlarmScarlet(hex), hex).toBe(false);
+    for (const hex of Object.values(WB_EMBER)) expect(isAlarmScarlet(hex), hex).toBe(false);
+    // Law 4: the Pharos sparks under the 0.294 civic-fire allowance (~40 % of the ~0.654 finished beacon)
+    expect(WB_EMBER_CAP).toBeLessThanOrEqual(0.26);
+    expect(WB_EMBER_COUNT).toBeGreaterThanOrEqual(18);
+    expect(WB_EMBER_COUNT).toBeLessThanOrEqual(28);
+    expect(EMBER_FRAG_WOODBLOCK).toContain("uEmberCap / max(dot(c, vec3(0.2126, 0.7152, 0.0722))");
+    expect(EMBER_VERT_WOODBLOCK).toContain("uEmberK");
+    // a carved scroll stroke and a sumi contour, both fading as the smoke rises
+    for (const token of ["scroll", "contour", "inkK", "fwidth", "uSmokeCap"]) expect(PLUME_FRAG_WOODBLOCK).toContain(token);
+  });
+
+  it("lights the embers at dusk and night only, never by day, banked or under reduced motion", () => {
+    expect(emberStrength(1, 0, false)).toBe(0);
+    expect(emberStrength(1, 0.4, false)).toBeGreaterThan(0);
+    expect(emberStrength(1, 1, false)).toBe(1);
+    expect(emberStrength(0, 1, false)).toBe(0);
+    expect(emberStrength(1, 1, true)).toBe(0);
+  });
+
+  it("adds the ember stream to the v3 fire only", () => {
+    const make = (woodblock: boolean) => new PharosFire(new THREE.Vector3(0, 87, 0), new THREE.Vector3(0, 96, 0), new THREE.Vector3(0, 90, 0),
+      new THREE.Texture(), new THREE.PointLight(), { woodblock });
+    const v2 = make(false), v3 = make(true);
+    expect(v2.group.getObjectByName("pharos-embers-wb")).toBeUndefined();
+    const embers = v3.group.getObjectByName("pharos-embers-wb") as THREE.Points;
+    expect(embers).toBeTruthy();
+    expect((embers.geometry.getAttribute("aSeed") as THREE.BufferAttribute).count).toBe(WB_EMBER_COUNT);
+    const u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
+    const state = { level: 1, lamp: new THREE.Color(1, 0.86, 0.62), windTo: [1, 0] as const, wind: 0.3, reduced: false, psiLit: true };
+    u.uNight.value = 0; v3.update(1 / 60, state, u, cam, 900);
+    expect(embers.visible).toBe(false);
+    u.uNight.value = 1; v3.update(1 / 60, state, u, cam, 900);
+    expect(embers.visible).toBe(true);
+    v3.update(1 / 60, { ...state, level: 0, banked: 1 }, u, cam, 900);
+    expect(embers.visible).toBe(false);
+    // honest PSI: the boot level (1, easing down) with an unknown or stale reading never sparks
+    v3.update(1 / 60, { ...state, psiLit: false }, u, cam, 900);
+    expect(embers.visible).toBe(false);
+    const { psiLit: _unknown, ...boot } = state;
+    v3.update(1 / 60, boot, u, cam, 900);
+    expect(embers.visible).toBe(false);
+    // the banked smoke still rises without a lit reading
+    v3.update(1 / 60, { ...state, level: 0, banked: 1, psiLit: false }, u, cam, 900);
+    expect(v3.group.children.find((o) => (o as THREE.Mesh).material && ((o as THREE.Mesh).material as THREE.Material).name === "hb_pharos_plume_wb")!.visible).toBe(true);
+    // v3 thins the scrolls to a sparse train; v2 keeps its 40-puff column
+    const plume = (f: PharosFire) => f.group.children.find((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.name?.startsWith("hb_pharos_plume")) as THREE.Mesh;
+    expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(WB_PUFFS);
+    expect((plume(v2).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(40);
+    v2.dispose(); v3.dispose();
+  });
 });

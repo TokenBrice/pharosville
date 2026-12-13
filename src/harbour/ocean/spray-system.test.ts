@@ -33,7 +33,7 @@ function glslCalls(source: string, name: string): { line: number; args: string[]
 }
 
 describe("SpraySystem (Phase 3 Workstream 3-B)", () => {
-  it("configures 1-draw instanced mesh, alpha-preserving blending, uCapDepth soft-fade, and B07/C04 GLSL", () => {
+  it("configures 1-draw instanced mesh, alpha-preserving blending, waterline soft-fade, and B07/C04 GLSL", () => {
     const spray = new SpraySystem();
     const mat = spray.mesh.material;
 
@@ -53,13 +53,8 @@ describe("SpraySystem (Phase 3 Workstream 3-B)", () => {
     expect(mat.blendSrcAlpha).toBe(THREE.ZeroFactor);
     expect(mat.blendDstAlpha).toBe(THREE.OneFactor);
 
-    // M12 zero depth feedback: soft-fades only against standalone SceneCapture uCapDepth
-    expect(SPRAY_FRAG).toContain("uniform highp sampler2D uCapDepth;");
-    expect(SPRAY_FRAG).toContain("uCapNearFar");
-    expect(SPRAY_FRAG).toContain("uCapSize");
-    expect(SPRAY_FRAG).toContain("uCapReady");
-    expect(SPRAY_FRAG).toContain("textureLod(uCapDepth, capUv, 0.0).r");
-    expect(SPRAY_FRAG).toContain("smoothstep(0.0, 1.4, sceneLinZ - fragLinZ)");
+    expect(SPRAY_FRAG).toContain("smoothstep(-0.32, 0.22, vWorld.y - vWaterY)");
+    expect(SPRAY_FRAG).not.toContain("sampler");
     expect(SPRAY_FRAG).not.toContain("tDepth");
     expect(SPRAY_FRAG).not.toContain("depthBuffer");
 
@@ -83,17 +78,8 @@ describe("SpraySystem (Phase 3 Workstream 3-B)", () => {
     spray.dispose();
   });
 
-  it("enforces tier budgets (1800 / 600 / 0), disables cleanly via setEnabled, and shares SceneCapture uniforms", () => {
-    const capDepth = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
-    const capture = {
-      uCapDepth: { value: capDepth as THREE.Texture },
-      uCapNearFar: { value: new THREE.Vector2(1, 5000) },
-      uCapSize: { value: new THREE.Vector2(1600, 1000) },
-      uCapReady: { value: 1 },
-    };
-    const spray = new SpraySystem({ capture });
-    expect(spray.mesh.material.uniforms.uCapDepth).toBe(capture.uCapDepth);
-    expect(spray.mesh.material.uniforms.uCapReady.value).toBe(1);
+  it("enforces tier budgets (1800 / 600 / 0) and disables cleanly via setEnabled", () => {
+    const spray = new SpraySystem();
 
     // High tier caps at 1800
     spray.setTier("high");
@@ -147,7 +133,6 @@ describe("SpraySystem (Phase 3 Workstream 3-B)", () => {
     expect(spray.mesh.visible).toBe(false);
 
     spray.dispose();
-    capDepth.dispose();
   });
 
   it("selects only the top 32 nearest moving bows relative to focus and ignores stationary hulls", () => {

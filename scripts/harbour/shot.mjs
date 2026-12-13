@@ -68,7 +68,7 @@
  */
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
 import { createHash } from "node:crypto";
-import { classifyGpu } from "./capture-provenance.mjs";
+import { classifyGpu, drainGovernor } from "./capture-provenance.mjs";
 import { observeLongTasks } from "./long-tasks.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { captureLock, connectShared } from "./shared-browser.mjs";
@@ -364,17 +364,27 @@ const timing = await page.evaluate((secs) => new Promise((done, fail) => {
   window.__gpuPasses?.reset();
   window.__harbourProf?.reset();
   const deltas = [], rafDeltas = [], states = new Set();
-  let start, last, lastRaf, governorFrameStart;
+  let start, last, lastRaf, governorFrameStart, disjointStart;
+  const governor = engine.governor;
   function tick(now) {
     if (window.__harbour !== engine) { fail(new Error("Navigation/remount replaced the engine during measurement")); return; }
     const actual = performance.now();
     states.add(`${window.__harbourStats?.quality}|${window.__harbourStats?.dpr}`);
     if (start === undefined) {
-      start = last = actual; lastRaf = now; governorFrameStart = window.__harbour.governor.frameId;
+      start = last = actual; lastRaf = now; governorFrameStart = governor.frameId;
+      disjointStart = governor.gpuDisjointSamples;
       if (secs <= 0) { window.__gpuPasses?.pause(); done({ deltas, rafDeltas, states: [...states], startMs: actual, endMs: actual, elapsedMs: 0, governorFrameStart, governorFrameEnd: governorFrameStart }); return; }
     } else { deltas.push(actual - last); rafDeltas.push(now - lastRaf); last = actual; lastRaf = now; }
     if (actual - start < secs * 1000) requestAnimationFrame(tick);
-    else { window.__gpuPasses?.pause(); done({ deltas, rafDeltas, states: [...states], startMs: start, endMs: actual, elapsedMs: actual - start, governorFrameStart, governorFrameEnd: window.__harbour.governor.frameId }); }
+    else {
+      window.__gpuPasses?.pause();
+      const { gpuCompletedSamples, gpuDisjointSamples, gpuPendingQueries } = governor;
+      done({
+        deltas, rafDeltas, states: [...states], startMs: start, endMs: actual, elapsedMs: actual - start,
+        governorFrameStart, governorFrameEnd: governor.frameId,
+        governorTail: { gpuCompletedSamples, gpuDisjointSamples, gpuPendingQueries, disjointStart },
+      });
+    }
   }
   requestAnimationFrame(tick);
 }), seconds);
@@ -402,6 +412,7 @@ if (args["heap-sample"]) {
   await mkdir(dirname(resolve(args["heap-sample"])), { recursive: true });
   await writeFile(resolve(args["heap-sample"]), JSON.stringify(profile));
 }
+const drainTimeout = Number(args["gpu-drain-timeout"] ?? 15000);
 const gpuPasses = await page.evaluate(async (timeout) => {
   const p = window.__gpuPasses;
   if (!p) return null;
@@ -413,7 +424,10 @@ const gpuPasses = await page.evaluate(async (timeout) => {
     snapshot = p.snapshot();
   }
   return snapshot;
-}, Number(args["gpu-drain-timeout"] ?? 15000));
+}, drainTimeout);
+const governorDrain = !gpuPasses && timing.governorTail
+  ? await page.evaluate(drainGovernor, { ...timing.governorTail, frame: timing.governorFrameEnd, timeout: drainTimeout })
+  : null;
 const sorted = [...timing.deltas].sort((a, b) => a - b);
 const pct = (p) => sorted.length ? +sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(2) : null;
 const { stats, marks, gpuSamples, cpuProfile, longTasks } = await page.evaluate((range) => {
@@ -498,7 +512,7 @@ const report = {
   frames: timing.deltas.length, fps: timing.elapsedMs > 0 ? +(timing.deltas.length * 1000 / timing.elapsedMs).toFixed(2) : null,
   p50: pct(0.5), p95: pct(0.95), max: sorted.at(-1) ?? null,
   gpuSampleDistribution,
-  timing, gpuPasses, gpuSamples, cpuProfile, longTasks, provenance, capabilities: identity, paced: !!args.paced, navigations, stats, consoleErrors: consoleErrors.slice(0, 20), browserNotices: browserNotices.slice(0, 20),
+  timing, gpuPasses, governorDrain, gpuSamples, cpuProfile, longTasks, provenance, capabilities: identity, paced: !!args.paced, navigations, stats, consoleErrors: consoleErrors.slice(0, 20), browserNotices: browserNotices.slice(0, 20),
   load: { apiLatency: args.snapshot ? "replayed (no live API latency)" : "live", firstFrameNavMs: Math.round(firstFrameNavMs), firstFrameMs: stats?.firstFrameMs ?? null, firstFleetFrameMs: stats?.firstFleetFrameMs ?? null, marks, ...navTiming, wireBytesAtFirstFrame, wireBytes,
     ...(throttle ? { throttle: args.throttle } : {}), ...(args["cpu-throttle"] ? { cpuThrottle: Number(args["cpu-throttle"]) } : {}), ...(args.cold ? { cold: true } : {}) },
   ...(evalResult === undefined ? {} : { evalResult }),

@@ -20,7 +20,7 @@ const SRC = resolve(__dirname, "..");
 const read = (path: string) => {
   const source = readFileSync(resolve(SRC, path), "utf8");
   const shaders = path === "world/materials.ts" ? "world/shaders" : path === "ocean/ocean-material.ts" ? "ocean/shaders" : null;
-  return shaders ? source + readdirSync(resolve(SRC, shaders)).filter((name) => name.endsWith(".ts")).map((name) => readFileSync(resolve(SRC, shaders, name), "utf8")).join("\n") : source;
+  return shaders ? source + readdirSync(resolve(SRC, shaders)).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).map((name) => readFileSync(resolve(SRC, shaders, name), "utf8")).join("\n") : source;
 };
 
 /** Every GLSL-side call `name(...)` in a module (THREE.MathUtils / Math calls are JavaScript), with its arguments. */
@@ -45,22 +45,18 @@ function calls(source: string, name: string): { line: number; args: string[] }[]
 
 const C04_MODULES = [
   "ocean/ocean-material.ts",
-  "ocean/caustics-pass.ts",
-  "ocean/seabed.ts",
   "ocean/wake.ts",
   "ocean/wake-collars.ts",
   "ocean/wake-ribbons.ts",
   "ocean/spray-system.ts",
-  "ocean/hiz-ssr.ts",
   "ocean/projected-grid.ts",
-  "ocean/fft/spectrum.ts",
-  "ocean/fft/butterfly.ts",
-  "ocean/fft/pack.ts",
+  "engine/shaders/dither.ts",
   "engine/shaders/fsr1.ts",
   "engine/shaders/god-rays.ts",
   "beam/shaders/shaft.ts",
   ...readdirSync(resolve(SRC, "fleet/shaders")).filter((file) => file.endsWith(".ts")).map((file) => `fleet/shaders/${file}`),
   "sky/sky-glsl.ts",
+  "sky/backdrop-glsl.ts",
   "world/materials.ts",
   "world/runup.ts",
   "world/aerial.ts",
@@ -72,9 +68,9 @@ describe("B07 defined shader arithmetic: reference math", () => {
   const xs = [-12, -3, -1, -0.9, -0.5, -1e-6, 0, 1e-6, 0.1, 0.7, 1.5, 1.6, 2.5, 5, 7, 9.5, 12];
 
   it("complements an ascending ramp to the descending shape it replaces, at every edge and sign", () => {
-    // the sites' former (lo, hi) pairs, written descending: ocean coast trains / swell troughs, the sky's shelf lip
-    for (const [hi, lo] of [[9.5, 5.0], [7.0, 1.5], [0.1, -0.9], [2.5, -0.5]]) {
-      for (const x of [...xs, lo, hi]) expect(1 - smoothstep(lo, hi, x)).toBeCloseTo(smoothstep(hi, lo, x), 12);
+    // Coast shoaling, distant swell, the sky's shelf lip and the ink contour.
+    for (const [hi, lo] of [[56, 18], [5000, 2500], [2.5, -0.5], [0.012, 0.003]]) {
+      for (const x of [...xs, lo, (lo + hi) / 2, hi]) expect(1 - smoothstep(lo, hi, x)).toBeCloseTo(smoothstep(hi, lo, x), 12);
       expect(1 - smoothstep(lo, hi, lo)).toBe(1);
       expect(1 - smoothstep(lo, hi, hi)).toBe(0);
     }
@@ -111,9 +107,8 @@ describe("B07 defined shader arithmetic: source guards", () => {
   });
 
   it("writes the expression-valued and literal descending sites as complements", () => {
-    const ocean = read("ocean/ocean-material.ts"), wake = read("ocean/wake.ts"), sky = read("sky/sky-glsl.ts"), kit = read("world/materials.ts");
-    expect(ocean).toContain("(1.0 - smoothstep(5.0, 9.5, dnC)) * smoothstep(0.7, 1.6, dnC) * (0.45 + 0.55 * (1.0 - smoothstep(1.5, 7.0, dnC)))");
-    expect(ocean).not.toContain("smoothstep(0.1, -0.9");
+    const wake = read("ocean/wake.ts"), sky = read("sky/sky-glsl.ts"), kit = read("world/materials.ts");
+    expect(read("ocean/ocean-material.ts")).toContain("1.0 - smoothstep(0.067 - width, 0.083 + width, ink)");
     expect(sky).toContain("float lip = (1.0 - smoothstep(-0.5, 2.5, sd)) * smoothstep(-14.0, -4.0, sd)");
     expect(kit).toContain("float below = 1.0 - smoothstep(p.a - 0.4, p.a + 0.6, worldPos.y);");
     expect(kit).not.toContain("smoothstep(p.a + 0.6, p.a - 0.4");
@@ -128,11 +123,8 @@ describe("B07 defined shader arithmetic: source guards", () => {
       const squares = calls(read(path), "pow").filter(({ args }) => /^2(\.0*)?$/.test(args[1] ?? ""));
       expect(squares.map(({ args }) => args[0]), path).toEqual(allowed[path] ?? []);
     }
-    const ocean = read("ocean/ocean-material.ts"), kit = read("world/materials.ts"), rain = read("weather/precip.ts");
-    expect(ocean).toContain("float dr = (r - rad) / 0.095;");
-    expect(ocean).toContain("exp(-dr * dr)");
-    expect(ocean).toContain("float lw = lat / w;");
-    expect(ocean).toContain("exp(-lw * lw * 1.4)");
+    const kit = read("world/materials.ts"), rain = read("weather/precip.ts");
+    expect(read("ocean/ocean-material.ts")).toContain("exp(-spread * spread -");
     expect(kit).toContain("float dy = (worldPos.y - p.a) / 2.6;");
     expect(kit).toContain("float band = exp(-dy * dy);");
     expect(rain).toContain("float rd1 = (d - 0.84) / rw;");

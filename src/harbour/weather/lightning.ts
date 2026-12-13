@@ -45,6 +45,20 @@ export function strikeTh(u: number, span: number, avoid: number | null, clear = 
   return gap > 0 && t >= lo ? t + gap : t;
 }
 
+/**
+ * v3 DEWS DANGER back-light: the strike stands just beside the Pharos (clear of its ±4° — it never seems to hit the
+ * hero), BACKLIGHT_REACH_DEG at most beyond the clear edge, so its flash breaks in the deck right behind the tower.
+ */
+export const BACKLIGHT_REACH_DEG = 5;
+/** v3 night: the back-light's flash share, so the deck's glow never lifts the decorative lamps past Law 4. */
+export const BACKLIGHT_NIGHT_FLASH = 0.8;
+export function backlitTh(u: number, side: number, behind: number, span: number, clear = PHAROS_CLEAR_DEG): number {
+  const s = side < 0 ? -1 : 1;
+  const th = behind + s * (clear + 0.5 + u * BACKLIGHT_REACH_DEG);
+  // keep it on the card: if that side runs out of view, stand on the other side of the tower
+  return Math.abs(th) <= span ? th : behind - s * (clear + 0.5 + u * BACKLIGHT_REACH_DEG);
+}
+
 /** E24: fold any bolt point that strays toward the hero back across the clear edge on the strike's side. */
 export function fenceBolts(bolts: Bolt[], avoid: number, th: number, clear = PHAROS_CLEAR_DEG): void {
   const side = th >= avoid ? 1 : -1, edge = avoid + side * clear;
@@ -157,6 +171,11 @@ export interface LightningFrame {
   night: number;
   /** E24: the projected Pharos (deg, view-relative) the strikes keep clear of, or null. */
   avoidTh?: number | null;
+  /**
+   * v3 DEWS DANGER: the view-relative bearing (deg) behind the Pharos and its crag where the flash breaks, back-lighting
+   * the tower's silhouette and the storm veil; null (v2, lesser bands, the tower out of view) keeps the E24 spread.
+   */
+  backlightTh?: number | null;
 }
 
 export class Lightning {
@@ -180,6 +199,8 @@ export class Lightning {
   flashTh = 0;
   flashE = 2;
   forced = false;
+  /** The last strike back-lit the Pharos (v3 DEWS DANGER). */
+  backlit = false;
 
   constructor() {
     this.attr = new THREE.BufferAttribute(new Float32Array(MAX_SEG * 6 * 3), 3);
@@ -211,14 +232,17 @@ export class Lightning {
   private strike(f: LightningFrame): void {
     const R = this.R;
     const span = Math.max(4, f.halfFovDeg * 0.85);
-    this.th = strikeTh(R(), span, f.avoidTh ?? null);
+    const behind = f.backlightTh ?? null;
+    this.backlit = behind !== null && Number.isFinite(behind) && Math.abs(behind) <= span;
+    this.th = this.backlit ? backlitTh(R(), R() - 0.5, behind!, span) : strikeTh(R(), span, f.avoidTh ?? null);
     this.az = f.fwdAz + THREE.MathUtils.degToRad(this.th);
     const km = f.strikeKm[0] + (f.strikeKm[1] - f.strikeKm[0]) * R();
     // nearer strikes are brighter and taller (they reach higher into the visible band)
     const near = 1 - THREE.MathUtils.clamp((km - 2) / 16, 0, 1);
     this.strength = 0.45 + 0.55 * near;
     const top = Math.min(Math.max(1.6, f.bandTopDeg * (0.55 + 0.4 * near)), 9);
-    this.flashTh = this.th; this.flashE = top * 0.82;
+    // v3 back-light: the deck flashes right behind the tower (low in the band, where its silhouette stands)
+    this.flashTh = this.backlit ? behind! : this.th; this.flashE = this.backlit ? top * 0.6 : top * 0.82;
     this.mat.uniforms.uTopE.value = top;
     this.restrike = R() < 0.65 ? 0.08 + R() * 0.07 : -1;
     const bolts = buildBolt(0, this.th, top, R);
@@ -267,7 +291,7 @@ export class Lightning {
     const after = Math.exp(-t / 0.48) * 0.18;
     if (f.suppressed) env = 0;
     // luminous cloud-interior rumble glow lingers briefly after the crisp bolt core fades
-    this.flash = Math.min(1, (env * 1.05 + after) * this.strength);
+    this.flash = Math.min(1, (env * 1.05 + after) * this.strength * (this.backlit ? 1 - (1 - BACKLIGHT_NIGHT_FLASH) * f.night : 1));
     const boltK = (env * 1.0 + after * 0.45) * this.strength;
     this.mesh.visible = boltK > 0.01 && !f.suppressed;
     const u = this.mat.uniforms;

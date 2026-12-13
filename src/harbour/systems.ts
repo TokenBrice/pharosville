@@ -6,6 +6,7 @@ import { SkySystem } from "./sky/sky-system";
 import { OceanSystem } from "./ocean/ocean-system";
 import { BeamSystem } from "./beam/beam-system";
 import { IslandSystem } from "./world/island-system";
+import { ArchipelagoSystem } from "./world/archipelago-system";
 import { LighthouseSystem } from "./world/lighthouse-system";
 import { LightsSystem } from "./lights/lights-system";
 import { FleetSystem } from "./fleet/fleet-system";
@@ -25,6 +26,7 @@ class LazyVegetationSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     const { VegetationSystem } = await abortable(import("./world/vegetation-system"), ctx.signal);
     ctx.signal?.throwIfAborted();
     this.system = new VegetationSystem();
@@ -43,6 +45,7 @@ export class LazyGroundCoverSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     const { GroundCoverSystem } = await abortable(import("./world/groundcover-system"), ctx.signal);
     ctx.signal?.throwIfAborted();
     this.system = new GroundCoverSystem();
@@ -66,6 +69,7 @@ export const SYSTEMS: Array<() => WorldSystem> = [
   () => new WeatherSystem(),
   () => new SkySystem(),
   () => new OceanSystem(),
+  () => new ArchipelagoSystem(), // v3 only (no-op on v2): woodblock press + cells + occlusion BVH, handed to IslandSystem
   () => new IslandSystem(),
   () => new LazyVegetationSystem(), // right after IslandSystem so renderGround() finishes before canopy meshes join the scene
   () => new LazyGroundCoverSystem(), // Frame-1 instanced grass/ferns/maquis/flowers/scree, lazy-chunked outside harbour-app

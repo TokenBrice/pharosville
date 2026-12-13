@@ -12,10 +12,24 @@ import { isTokenizedFund, type EndpointKey } from "../model/types";
 import { supplyFigure } from "./format";
 import { Freshness } from "./bits";
 import { observedEmpty, qualificationCopy } from "./source-state";
+import { scarletSafe } from "../fleet/livery";
+import { crestInk, SET_PIECES, shortPort } from "./PortolanStrip";
+import { money } from "./format";
+
+/** What each civic set-piece's folio opens on. */
+const SET_PIECE_HOVER: Record<string, string> = {
+  "stroll-garden": "the garden island · open its folio", "pharos-crag": "the beacon's rock · open its folio",
+  "civic-acropolis": "the civic terraces · open its folio", heptastadion: "the arch over the Red Passage · open its folio",
+};
+
+/** A coin's crest pigment: its brand through the One Scarlet firewall (a red brand prints as red ochre, never alarm). */
+const crestOf = (hex: string | null | undefined): string | null => !hex ? null : /^#[0-9a-f]{6}$/i.test(hex) ? scarletSafe(hex) : hex;
 
 /**
- * The chart-paper tag: name + one fact, hung from a brass leader at the object's anchor. Follows the
- * object every engine frame (no lag). The selected subject has its own record, so only tag other hits.
+ * The chart-paper tag: a printed cartouche (washi slip, double hairline, kento corner ticks) with the name, one fact
+ * and, for a ship or a wreck, its mon-crest swatch (the subject's pigment in a double sumi ring), hung from a sumi
+ * leader at the object's anchor. Follows the object every engine frame (no lag). The selected subject has its own
+ * record, so only tag other hits.
  */
 export function HoverTag({ overlayRef }: { overlayRef?: RefObject<LabelBox> | undefined }) {
   const { hover, selected, tick } = useUI();
@@ -84,7 +98,7 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
         if (!b.maiden && store.ctx.services.get("bunting")?.isDressed?.(b.id)) fact += ` · ${LAUNCH_HOVER}`;
         decorative = w.kind === "outing";
       }
-      swatch = b.brandColor;
+      swatch = crestOf(b.brandColor);
     }
   } else if (hit.kind === "wreck") {
     const r = deadSummaries().get(hit.id);
@@ -99,6 +113,11 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
       name = c.symbol;
       fact = `on the slips · ${c.phase ? PHASE_NAME[c.phase].toLowerCase() : "phase not stated"}${c.expected ? ` · ${expectedLabel(c.expected)}` : ""}`;
     }
+  } else if (hit.kind === "landmark" && SET_PIECES[hit.id]) {
+    // a civic set-piece: its chart name and what its folio opens on (decorative: the stage, not a reading)
+    name = SET_PIECES[hit.id].name;
+    fact = SET_PIECE_HOVER[hit.id] ?? "";
+    decorative = true;
   } else if (hit.kind === "landmark") {
     name = placeName(getLayout(store.ctx), hit.id);
     const f = landmarkFact(hit.id, model, store.underWay(), {
@@ -107,11 +126,15 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
     });
     fact = f.fact; decorative = !!f.decorative;
   } else {
-    name = `${hit.id} harbour`;
-    // T6: the office's month (readings.offices; the 30-day figure from the same /api/chains row the panel prints)
+    // an island's cartouche: `Solana Harbour · $X.XB · N vessels`, then the office's month (T6: readings.offices; the
+    // 30-day figure from the same /api/chains row the panel prints) and the chain's crest pigment
+    const h = model?.harbours.find((x) => x.chain === hit.id);
+    name = `${h?.piered ? shortPort(hit.id) : hit.id} Harbour`;
     const office = store.ctx.services.get("readings")?.offices?.[hit.id];
     const row = (getFeed(store.ctx)?.payloads.chains?.data?.chains ?? []).find((c) => c.name === hit.id);
-    fact = harbourFact(hit.id, model, office, row?.change30dPct);
+    const rest = harbourFact(hit.id, model, office, row?.change30dPct).split(" · ").slice(2).join(" · ");
+    fact = h ? [`${money(h.supplyUsd)} · ${h.visitors} ${h.visitors === 1 ? "vessel" : "vessels"}`, rest].filter(Boolean).join(" · ") : "harbour";
+    if (h?.piered) swatch = crestInk(hit.id);
   }
   useLayoutEffect(() => () => { store.holdHover(false); if (overlayRef) overlayRef.current.visible = false; }, [store, overlayRef]);
   useLayoutEffect(() => {
@@ -126,8 +149,8 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
 
   return (
     <div ref={ref} onPointerEnter={() => store.holdHover(true)} onPointerLeave={() => store.holdHover(false)} className="hb-tag-anchor hb-fade" data-shown={shown} aria-hidden="true">
-      <div className="hb-tag hb-paper" >
-        {swatch && <span className="hb-tag-swatch" style={{ background: swatch }} />}
+      <div className="hb-tag hb-paper hb-cartouche">
+        {swatch && <span className="hb-tag-swatch" style={{ "--crest": swatch } as React.CSSProperties} />}
         <span className="hb-tag-name">{name}</span>
         {badge && <span className="hb-pill hb-sc">{badge}</span>}
         {fact && <span className={`hb-tag-fact hb-num${decorative ? " decorative" : ""}`}>{fact}</span>}

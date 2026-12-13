@@ -6,10 +6,12 @@
 @font-face { font-family: "EB Garamond"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/eb-garamond-600-latin.woff2") format("woff2"); }
 
 :root {
-  --pv-night: #0d1b2a;
+  /* One-press chart-paper palette (2.0): woodblock sumi-indigo ink on warm washi; the deep indigo bridge at night.
+     Contrast on paper: ink 12.4:1, ink-2 6.4:1; night ink 13.0:1, ink-2 9.5:1 (all >= 4.5:1). */
+  --pv-night: #141c2a;
   --pv-paper: #f4ecda;
-  --pv-ink: #23201a;
-  --pv-ink-2: #4a4236;
+  --pv-ink: #1d2a36;
+  --pv-ink-2: #4a5568;
   --pv-brass: #a68242;
   --pv-serif: "EB Garamond", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --pv-mark: 19px; /* the wordmark, shared with the live corner mark */
@@ -123,9 +125,9 @@ button, input, select, textarea { font: inherit; }
 /* ---- the night key art: its ground while the image loads, and the arrival card on the night bridge palette
    (harbour-ui.css), so the card it crossfades into is the same dark chart and the fire keeps the brightest pixels ---- */
 :root[data-pv-hour="night"] {
-  --pv-paper: #18212b;
-  --pv-ink: #a39c8d;
-  --pv-ink-2: #9f988a;
+  --pv-paper: #141c2a;
+  --pv-ink: #e8e0cf;
+  --pv-ink-2: #b8c2d0;
   --pv-brass: #a88a52;
 }
 :root[data-pv-hour="night"] .pv-poster { background: linear-gradient(#282b3c, #182238 30%, #1e2633 55%, #122337); }
@@ -151,13 +153,13 @@ button, input, select, textarea { font: inherit; }
 /* ---- the welcome (O8-I5): screens or windows too small to chart, in the harbour's own voice — one chart-paper sheet,
    EB Garamond only, the reason and the action first; the night bridge palette when the edge opens on the night key art ---- */
 .pv-welcome, .pharosville-gate {
-  --w-paper: #f4ecda; --w-paper-2: #ebe0c6; --w-ink: #23201a; --w-ink-2: #4a4236; --w-ink-3: #6a5e4b;
+  --w-paper: #f4ecda; --w-paper-2: #ebe0c6; --w-ink: #1d2a36; --w-ink-2: #4a5568; --w-ink-3: #6a5e4b;
   --w-brass: #7a5a22; --w-rule: #a68242; --w-link: #1f5873; --w-focus: #1668a3; --w-up: #3f6e52;
   box-sizing: border-box; min-height: 100svh; padding: 16px 12px 40px;
   background: linear-gradient(#0d1b2a, #16222f 45%);
 }
 :root[data-pv-hour="night"] :is(.pv-welcome, .pharosville-gate) {
-  --w-paper: #18212b; --w-paper-2: #1f2a36; --w-ink: #e6dcc6; --w-ink-2: #c8bda5; --w-ink-3: #aba18c;
+  --w-paper: #141c2a; --w-paper-2: #1f2a36; --w-ink: #e8e0cf; --w-ink-2: #b8c2d0; --w-ink-3: #aba18c;
   --w-brass: #cfae6e; --w-rule: #a88a52; --w-link: #8ec1d9; --w-focus: #7fb8ea; --w-up: #8fc7a0;
   background: linear-gradient(#070d14, #0d1621 45%);
 }

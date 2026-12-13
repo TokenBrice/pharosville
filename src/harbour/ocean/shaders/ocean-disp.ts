@@ -1,32 +1,8 @@
 import { WAVES, wavesGLSL } from "../waves";
 
-/**
- * Shared water-riding wave displacement & bathymetric shoaling GLSL (`ocean-disp.ts`, Phase 2 §5.1 / §5.2 / H11).
- *
- * Included by `OCEAN_VERT`, `WakeCollars`, `ChartLettering`, and `CausticsPass` so every water-riding surface
- * tracks the exact same hybrid displacement:
- * - On High/Medium (`uFftOn > 0.5`, `#ifndef HB_LITE`): phase-locked `WAVES[0]` swell + 3-cascade WebGL2 FFT
- *   displacement from `uFftAtlas` layers `0..2`, with shallow-water dispersion shoaling (`c_ratio = sqrt(tanh(k*d))`),
- *   wavelength compression along `-shoreN`, Snell wave-front wrapping around the Pharos islet / Wreck Cove / Shoals,
- *   and crest steepening that damps cleanly to 0 before dry beach/quays.
- * - On Low (`#ifdef HB_LITE`) or `&extras=-fft` (`uFftOn <= 0.5`): falls back seamlessly to full 5-wave `gerstnerDisp`.
- *
- * Strictly B07 / C04 compliant: ascending `smoothstep` edges only, squaring by multiplication.
- */
-
+/** Coastal compression and wavefront wrapping, shared by buoyancy and all water riders. */
 const w0 = WAVES[0]!;
 const f = (v: number) => v.toFixed(6);
-const QA0 = (w0.steep / (w0.k * WAVES.length)).toFixed(6);
-
-/** Uniform declarations shared by every shader that reads `uFftAtlas`. */
-export const FFT_UNIFORMS_GLSL = /* glsl */ `
-#ifndef HB_LITE
-uniform highp sampler2DArray uFftAtlas;
-#endif
-uniform float uFftOn;
-uniform vec4 uFftScales;
-uniform vec4 uFftWeights;
-`;
 
 export function shoalCoordsCpu(
   x: number,
@@ -65,15 +41,13 @@ export function shoalCoordsCpu(
   return out;
 }
 
-/** Bathymetric shoaling + hybrid FFT/WAVES[0]/Gerstner displacement helpers. */
 export const OCEAN_DISP_GLSL = /* glsl */ `
+uniform float uTime;
+uniform vec4 uSea;
+uniform vec4 uSdfBounds;
+uniform sampler2D uSdf;
+uniform vec2 uSceneCenter;
 ${wavesGLSL()}
-${FFT_UNIFORMS_GLSL}
-vec3 hbSwell0Disp(vec2 p, float t, float amp) {
-  float ph = ${f(w0.k)} * dot(vec2(${f(w0.dirX)}, ${f(w0.dirZ)}), p) - ${f(w0.w)} * t;
-  float c = cos(ph), s = sin(ph);
-  return vec3(${QA0} * ${f(w0.dirX)} * c * amp, ${f(w0.amp)} * s * amp, ${QA0} * ${f(w0.dirZ)} * c * amp);
-}
 float hbTanhPos(float x) {
   float e2 = exp(-2.0 * min(max(x, 0.0), 10.0));
   return (1.0 - e2) / (1.0 + e2);
@@ -103,28 +77,19 @@ void hbShoalCoords(vec2 xz, float depth, float coast, vec2 shoreN, out vec2 xzSh
     xzShoal = xz + snDir * (-0.28 * uShift) + refrPull * (0.20 * uShift);
   }
 }
-vec3 hbOceanDisp(vec2 xz, float t, float amp, float damp, float camD, float depth, float coast, vec2 shoreN) {
-  #ifndef HB_LITE
-  if (uFftOn > 0.5) {
-    vec2 xzS;
-    float shoalK;
-    hbShoalCoords(xz, depth, coast, shoreN, xzS, shoalK);
-    float farFade = 1.0 - smoothstep(2400.0, 5200.0, camD);
-    float c1Fade = 1.0 - smoothstep(420.0, 1450.0, camD);
-    float c2Fade = 1.0 - smoothstep(120.0, 360.0, camD);
-    float vLod = clamp(log2(max(camD / 280.0, 1.0)), 0.0, 3.0);
-    float shoreDamp = damp * smoothstep(0.0, 2.8, max(coast, 0.0));
-    float steepBoost = mix(1.0, 1.32, shoalK);
-    vec3 d0 = textureLod(uFftAtlas, vec3(xzS * uFftScales.x, 0.0), vLod).xyz * uFftWeights.x * farFade;
-    vec3 d1 = c1Fade > 0.002 ? textureLod(uFftAtlas, vec3(xzS * uFftScales.y, 1.0), vLod).xyz * uFftWeights.y * c1Fade : vec3(0.0);
-    vec3 d2 = c2Fade > 0.002 ? textureLod(uFftAtlas, vec3(xz * uFftScales.z, 2.0), 0.0).xyz * uFftWeights.z * c2Fade : vec3(0.0);
-    vec3 fftD = (d0 + d1 + d2) * shoreDamp;
-    fftD.y *= steepBoost;
-    vec3 sw0 = hbSwell0Disp(xzS, t, amp * uFftWeights.w);
-    sw0.y *= mix(1.0, 1.24, shoalK);
-    return sw0 + fftD;
+float hbOceanDisp(vec2 xz, float camD, out float coast, out float damp) {
+  vec2 suv = (xz - uSdfBounds.xy) / max(uSdfBounds.zw - uSdfBounds.xy, vec2(1.0));
+  float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
+  float mf = smoothstep(470.0, 560.0, length(xz - uSceneCenter));
+  vec2 sd = textureLod(uSdf, clamp(suv, 0.0, 1.0), 0.0).rg;
+  coast = mix(200.0, (mix(sd.r, 1.0, mf) - 0.5) * 128.0, inside);
+  damp = smoothstep(0.0, 34.0, coast) * 0.9 + 0.1 * smoothstep(-2.0, 2.0, coast);
+  vec2 p = xz;
+  float shoalK = 0.0;
+  if (coast < 56.0) {
+    vec2 sn = hbShoreNormal(uSdf, suv, coast, inside);
+    hbShoalCoords(xz, mix(sd.g, 1.0, mf) * 40.0, coast, sn, p, shoalK);
   }
-  #endif
-  return gerstnerDisp(xz, t, amp);
+  return gerstnerHeight(p, uTime) * uSea.x * damp * (1.0 + 0.24 * shoalK) * (1.0 - smoothstep(2500.0, 5000.0, camD));
 }
 `;

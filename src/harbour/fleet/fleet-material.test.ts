@@ -242,7 +242,7 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
     const kit = materials.kit();
     const fleet = (new FleetSystem() as unknown as FleetHarness).uniforms;
     const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, createWorldUniforms(), fleet);
-    expect(material.customProgramCacheKey()).toMatch(/^hb_fleet_v15_/);
+    expect(material.customProgramCacheKey()).toMatch(/^hb_fleet_v16_/);
     expect(depth.customProgramCacheKey()).toBe("hb_fleet_depth_v7");
     const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
     material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);

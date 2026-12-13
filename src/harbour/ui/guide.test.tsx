@@ -178,3 +178,24 @@ it("Home ends the watch from its own controls (D14)", () => {
   expect(home).toHaveBeenCalledOnce();
   expect(f.store.getSnapshot().watch).toBeNull();
 });
+
+it("each guide stop glides the camera to its subject (the Keeper's Log rises to the Atlas)", () => {
+  const goals: number[] = [];
+  for (let stop = 0; stop < 5; stop++) {
+    f.rig.applyPreset({ target: [0, 0, 0], distance: 300, fovDeg: 25, pitchDeg: 26, yawDeg: 0 }, true);
+    f.store.startGuide(stop);
+    expect(f.store.getSnapshot().guideStop).toBe(stop);
+    expect(f.rig.gliding).toBe(true);
+    goals.push(f.rig.pendingDistance);
+  }
+  // the Atlas is the highest of the five vantages
+  expect(goals[4]).toBe(Math.max(...goals));
+  f.store.closeGuide();
+});
+
+it("leaves a subject the visitor is reading where it is", () => {
+  f.store.select({ kind: "landmark", id: "shoals" }, { fly: false });
+  f.rig.applyPreset({ target: [0, 0, 0], distance: 300, fovDeg: 25, pitchDeg: 26, yawDeg: 0 }, true);
+  f.store.startGuide(2);
+  expect(f.rig.gliding).toBe(false);
+});

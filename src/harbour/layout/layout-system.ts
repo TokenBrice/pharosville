@@ -2,7 +2,7 @@ import * as THREE from "three";
 import layoutUrl from "../data/layout.json?url";
 import type { CameraPreset } from "../engine/camera-rig";
 import type { EngineContext, WorldSystem } from "../engine/types";
-import { fitPresetToAspect, footPoints, heroPoints } from "./framing";
+import { fitPresetToAspect, footPoints, heroPoints, waterlineRail } from "./framing";
 import { dockedRows } from "./docked-rows";
 import type { HarbourLayout, LayoutCameraPreset, Vec3 } from "./types";
 
@@ -52,6 +52,10 @@ export class LayoutSystem implements WorldSystem {
 
     const { presets, panClamp } = layout.camera;
     const rig = ctx.rig;
+    if (layout.version === 3) {
+      rig.configure(layout.camera);
+      rig.seaLevel = layout.seaLevel;
+    }
     rig.bounds.min.set(panClamp.min[0], panClamp.min[1]);
     rig.bounds.max.set(panClamp.max[0], panClamp.max[1]);
     const dists = Object.values(presets).map((p) => p.distance);
@@ -84,6 +88,11 @@ export class LayoutSystem implements WorldSystem {
     ctx.services.set("home-view", () => (this.applied = this.home(ctx)));
     this.applied = this.home(ctx);
     rig.applyPreset(this.applied, true);
+    // `?view=waterline` on the archipelago is the skiff's-eye rail itself (a cut onto it), never a free copy of its pose
+    if (layout.version === 3 && name === "waterline" && !cam) {
+      const rail = waterlineRail(layout);
+      if (rail) rig.enterWaterlineRail(rail, { reducedMotion: true });
+    }
   }
 
   /** The landing framing for the current aspect; also keeps the zoom limit and the tilt-shift range in step. */
@@ -106,6 +115,8 @@ export class LayoutSystem implements WorldSystem {
   update(): void {}
 
   resize(_w: number, _h: number, ctx: EngineContext): void {
+    // the rail owns its own framing at every aspect: a resize never knocks the skiff off it
+    if (ctx.rig.mode === "rail") return;
     if (!this.applied || !ctx.rig.isAt(this.applied)) return;
     const next = this.home(ctx);
     if (ctx.rig.isAt(next)) return;

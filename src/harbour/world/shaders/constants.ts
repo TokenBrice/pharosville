@@ -5,6 +5,14 @@ export const PATTERN_LEAF_EVERGREEN = 14;
 /** 08-T11: arable fields (hay, plough) whose colour follows the farm year (hbCrop). Decorative (calendar only). */
 export const PATTERN_CROP = 15;
 
+// Garden geometry uses float colour attributes. Leave 16 free for meshes with default alpha = 1.
+export const PATTERN_CHERRY = 17;
+export const PATTERN_MAPLE = 18;
+export const PATTERN_TIMBER = 19;
+export const PATTERN_STONE = 20;
+export const PATTERN_TILE = 21;
+export const PATTERN_POND = 22;
+
 /**
  * Snow on a surface by its slope (mirrors hbWeather's upm): up = world normal y. Ground and roofs; leaves
  * (patterns 8 and 14) are dusted on gentler thresholds. Flat terraces (up = 1) and low-pitch tiled roofs

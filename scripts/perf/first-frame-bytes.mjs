@@ -141,7 +141,7 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   files.sort((a, b) => a.url.localeCompare(b.url));
   const media = [];
   for (const file of await walk(resolve(publicDir, "harbour"))) {
-    if (!/\.(?:glb(?:\.(?:gz|br))?|webp|avif|png|jpe?g|ktx2|bin|pack)$/.test(file)) continue;
+    if (!/\.(?:glb(?:\.(?:gz|br))?|webp|avif|png|jpe?g|ktx2|bin|bvh|pack)$/.test(file)) continue;
     media.push({ url: "/" + relative(publicDir, file).split(sep).join("/"), storedBytes: (await stat(file)).size });
   }
   media.sort((a, b) => a.url.localeCompare(b.url));

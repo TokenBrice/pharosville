@@ -55,7 +55,7 @@ describe("the print law", () => {
     }
   });
 
-  it("prints every set sail, cover and bundle through one law, under the far shading and the cloth", () => {
+  it("prints every set sail, cover and bundle through one law, with clear space around the print", () => {
     const { shader, dispose } = fleetShader();
     const frag = shader.fragmentShader;
     expect(frag).toContain("float hbPrintK(float era) {");
@@ -70,10 +70,12 @@ describe("the print law", () => {
     // paper becomes canvas (paper again when highlighted); far, the ground melts into the cloth
     expect(frag).toContain("ground = mix(canvas, vec3(0.92), hi);");
     expect(frag).toContain("vec3 ink = t.rgb / max(t.a, 1e-4), ground = c, soft = c * 1.15;");
-    // seams, tabling and the far value law run over the print, not under it
-    const sail = frag.slice(frag.indexOf("c = hbPrint(c, fam, t, a, k, letters);"));
-    expect(sail.indexOf("c *= 1.0 - (seams * 0.07 + tabling * 0.09) * fine;")).toBeGreaterThan(0);
-    expect(sail.indexOf("hbFarCloth(c);")).toBeGreaterThan(sail.indexOf("c *= 1.0 - (seams * 0.07"));
+    // Both faces keep a clear field inside the 0.535 outer ring. Distance affects ink and canvas together.
+    expect(frag).toContain("float outside = smoothstep(0.55, 0.62 + era, er);");
+    expect(frag).toContain("float stitching = (seams * 0.21 + hem * 0.36) * outside * fine;");
+    const print = frag.indexOf("c = hbPrint(c, fam, t, a, k, letters);");
+    expect(frag.slice(0, print)).toContain("c *= 1.0 - stitching;");
+    expect(frag.indexOf("hbFarCloth(c);")).toBeGreaterThan(print);
     expect(frag).not.toContain("t.rgb * 0.92");   // no paper-white pin over the cloth
     // a monogram is lettering (no ring round a disc that is not there)
     expect(frag).toContain("if (slot >= 0.0 && !letters && show > 0.0 && er < 0.56) {");

@@ -5,6 +5,10 @@ import { isAbort } from "../engine/failure";
 import { consumeBinary, VEGETATION_INSTANCES_URL, VEGETATION_URL } from "../engine/prefetch";
 import { decodeInto, setBounds } from "../engine/static-merge";
 import { getHarbourMaterials } from "./materials";
+import { inCrown } from "./garden/crown";
+import { inGarden } from "./garden/site";
+import { Kit } from "./garden/kit";
+import { floweringTree, pinePrototypes } from "./garden/trees";
 
 export { VEGETATION_INSTANCES_URL, VEGETATION_URL };
 
@@ -299,10 +303,11 @@ export function buildVegetationPools(
       continue;
     }
 
-    const baseLod0 = dequantizePrototypeGeometry(protoMesh);
-    baseGeometries.push(baseLod0);
     const lod1Proto = prototypes.get(`${protoName}_lod`);
-    const baseLod1 = lod1Proto ? dequantizePrototypeGeometry(lod1Proto) : null;
+    const [baseLod0, baseLod1] = protoName.startsWith("pine_")
+      ? pinePrototypes(protoId)
+      : [dequantizePrototypeGeometry(protoMesh), lod1Proto ? dequantizePrototypeGeometry(lod1Proto) : null] as const;
+    baseGeometries.push(baseLod0);
     if (baseLod1) baseGeometries.push(baseLod1);
 
     // Conservative local envelope covering both LOD0 and LOD1 for tight, invariant cell bounds
@@ -420,6 +425,18 @@ export function buildVegetationMeshes(
   return buildVegetationPools(gltfRoot, parsed, material, depthMaterial, opts).pools.map((p) => p.mesh);
 }
 
+// Each pair identifies a single surveyed HBVG tree. Preserve its ground contact, yaw and silhouette scale.
+const turns = [
+  { species: "olive_young", seed: 172, height: 9.8, maple: false }, // upper town
+  { species: "olive_terrace", seed: 170, height: 10.6, maple: false },
+  { species: "plane_broad", seed: 102, height: 11.6, maple: false }, // western gate
+  { species: "olive_terrace", seed: 243, height: 9, maple: true },
+  { species: "almond_spread", seed: 18, height: 10, maple: false }, // west road
+  { species: "almond_young", seed: 184, height: 7, maple: true },
+  { species: "pine_broad", seed: 207, height: 11, maple: true }, // outer bank
+  { species: "pine_tiered", seed: 143, height: 11, maple: true }, // eastern slope
+];
+
 /**
  * Instanced Mediterranean trees & vineyard rows loaded from `vegetation.glb` + `vegetation-instances.bin`.
  * Initializes immediately after `IslandSystem` (after `renderGround()` completes so canopy crowns never
@@ -439,6 +456,7 @@ export class VegetationSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     const binPromise = consumeBinary(ctx.assets, VEGETATION_INSTANCES_URL);
     const gltfPromise = ctx.assets.gltf(VEGETATION_URL).catch((err: unknown) => {
       if (isAbort(err) || ctx.signal?.aborted) throw err;
@@ -462,15 +480,31 @@ export class VegetationSystem implements WorldSystem {
     const mats = getHarbourMaterials(ctx);
     const vegMat = mats.vegSolid();
     const vegDepth = mats.vegDepth();
-    const built = buildVegetationPools(gltf.scene, parsed, vegMat, vegDepth);
-    if (built.pools.length === 0) return;
+    const kit = new Kit(), layout = ctx.services.get("layout");
+    const buckets = parsed.buckets.map(bucket => bucket.filter(({ x, y, z, protoId, seed, yaw, scaleY }) => {
+      if (inGarden(x, z) || inCrown(x, z, layout)) return false;
+      const turn = turns.find(t => t.species === VEG_PROTOTYPE_NAMES[protoId] && t.seed === Math.round(seed * 255));
+      if (!turn) return true;
+      floweringTree(kit, x, y, z, turn.height * scaleY, yaw, turn.seed, turn.maple);
+      return false;
+    }));
+    const built = buildVegetationPools(gltf.scene, { ...parsed, buckets }, vegMat, vegDepth);
+    if (!built.pools.length && !kit.ix.length) return;
 
     const group = new THREE.Group();
     group.name = "harbour-vegetation";
     for (const pool of built.pools) group.add(pool.mesh);
+    if (kit.ix.length) {
+      const trees = new THREE.Mesh(kit.geometry(), mats.kit());
+      trees.name = "veg_flowering";
+      trees.castShadow = trees.receiveShadow = true;
+      trees.customDepthMaterial = mats.kitDepth();
+      built.baseGeometries.push(trees.geometry);
+      group.add(trees);
+    }
     ctx.scene.add(group);
     group.updateMatrixWorld(true);
-    for (const pool of built.pools) mats.staticDepth.add(pool.mesh);
+    for (const mesh of group.children) mats.staticDepth.add(mesh as THREE.Mesh);
 
     this.root = group;
     this.pools = built.pools;
@@ -511,8 +545,8 @@ export class VegetationSystem implements WorldSystem {
     this.unsubQuality?.();
     this.unsubQuality = null;
     const mats = ctx.services.get("materials");
+    for (const mesh of this.root?.children ?? []) mats?.staticDepth.remove(mesh as THREE.Mesh);
     for (const pool of this.pools) {
-      mats?.staticDepth.remove(pool.mesh);
       pool.lod0Geometry.dispose();
       pool.lod1Geometry?.dispose();
       pool.mesh.dispose();

@@ -2,11 +2,28 @@
 
 Last updated: 2026-12-12
 
-The scene is a working Ptolemaic port seen in miniature. From the opening
+The Tide Garden is a working Alexandrian port composed as a Japanese stroll garden. From the opening
 view a ship should pass between two recognizable silhouettes, the Pharos
 and the terraced town. Keep the curved piers, the gap and the open water
 that tells the eye where to follow a vessel. Inspecting a ship should feel
 like placing a finger on a chart and opening its paper record.
+
+## Compose for discovery
+
+Keep the Pharos tall and pale against the distant ridges. Opposite the
+tower, break the town into long, low eaves around a single copper crown.
+Leave space behind the mast signals and dark water behind the smallest
+sails. The green sail at the bend must be easy to follow into the gap.
+At the minimum viewport, let the pond leave the crop before sacrificing
+the fleet, Shoals or tower.
+
+A leaning pine frames the bridge on the west bank. Visitors who approach
+can see the koi, the verandah behind the tree and a path curving back to
+the three stone lanterns. A turn at the market reveals the pine court.
+Use uneven intervals of light, repeated materials and these partial views
+to connect the two shores. Blossom, turning leaves, the mountain washes,
+the garden lights and the fish are decorative. The winding shoreline
+belongs to the garden. The readings belong to the harbour.
 
 ## What the picture promises
 
@@ -53,16 +70,19 @@ motion and verifies the postprocessing camera range at every viewpoint.
 
 ```bash
 node scripts/harbour/review-scenes.mjs --out outputs/review-summer
+node scripts/harbour/review-scenes.mjs --only garden --season spring --out outputs/review-spring
 node scripts/harbour/review-scenes.mjs --quality low --season winter --out outputs/review-winter
 ```
 
 For a controlled comparison pass the same local golden API recording with
 `--snapshot FILE` to both runs. A live fleet can change between captures.
-Use `--only light` or `--only stale` to isolate one sweep. Review full frames
+Use `--only garden`, `--only light` or `--only stale` to isolate one sweep. Review full frames
 first, then the same scale crops. Keep captures and provenance in `outputs/`.
 
 | Files in capture order | View |
 | --- | --- |
+| garden, garden-00, garden-01, garden-02 | 18:30 heart, 15:30 and 22:00 pond, noon hillside |
+| garden-03, garden-04, garden-05, garden-06 | 15:30 market, 18:30 upper town and passage, 06:30 Pharos |
 | light, light-00 | Summer or winter noon, heart and overview |
 | light-01, light-02 | 18:30 quay below the colonnade at 214 m, 22:00 heart |
 | light-03, light-04, light-05 | 06:30 heart, 18:30 heart, 22:00 quay |
@@ -76,19 +96,24 @@ questions and [CONTRACTS.md](./CONTRACTS.md) for the limits.
 
 ## Authorship
 
-Keep the architecture, individually designed ships, terrain and contact
-shading in the offline generators. Bake placement, paths and lamp anchors
-together. Keep light, changing water, atmospheric depth and the fleet's
-response to live readings in the browser. Check a single street at the
-opening distance before extending a treatment to the whole town.
+The island build owns the shore, terrain, walkways, vegetation placements,
+civic anchors and remaining town. The fleet generators own near and distant
+hulls, rigs and emblem placement. Preserve their manifests and the authored
+collision envelopes. In the browser, the kit in `src/harbour/world/garden/`
+constructs the west bank, planted court, twelve waterfront parcels below
+the Ethereum colonnade and upper town. Merge them before ground sampling
+so illumination, contact, depth and shadows agree.
 
-The first 12 parcels sit below the Ethereum colonnade. Keep both the
-foreground awnings and the view through the roofs to the pine court.
-Check that the walls meet the water, the stair stays clear and window
-light lands on occupied buildings. The next district should have its own
-roofline. Avoid repeating this court along the quay. Use the
-[staged island build](../../scripts/harbour/blender/island/BUILD.md)
-to check the meshes and regenerate the matching simulation cache.
+The quay uses one placement plan for the street and its offline bake.
+Run `npm run quay:bake` when changing the parcel recipe, shared court pine
+or Python placement inputs. Review both the visibility and shade data in
+`src/harbour/world/garden/quay-shade.json` and the foundations and chimney
+anchors in `scripts/harbour/blender/island/quay.json`. The normal build
+runs `npm run check:quay` to reject a stale pair. If the island inputs
+change, follow the [staged island build](../../scripts/harbour/blender/island/BUILD.md)
+and regenerate the matching simulation cache. At 214 m inspect the arcades,
+lane clearance and view through the awnings to the court. Inspect window
+and lantern anchors again at night.
 
 The registered day and night references are [the golden-hour poster](../../public/harbour/poster-1600.webp)
 and [the night poster](../../public/harbour/poster-night-1600.webp). Both use

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compareCaptures } from "../perf/compare.mjs";
 import sharp from "sharp";
-import { classifyGpu, compareProvenance } from "./capture-provenance.mjs";
+import { classifyGpu, compareProvenance, drainGovernor } from "./capture-provenance.mjs";
 import { captureMatrix, captureUrl, assertEffective, composeSheet } from "./contact-sheet.mjs";
 
 const receipt = () => ({ gpu: "ANGLE (NVIDIA GeForce RTX 5090, Vulkan)", browser: "Chrome/140", backend: "Vulkan", driver: null,
@@ -60,4 +60,29 @@ test("missing provenance cannot PASS even identical pixels; verified receipts al
     await composeSheet([{ id: "test<&>", label: "1600×1000", path: resolve(dir, "before/still.png") }], resolve(dir, "sheet.jpg"));
     assert.equal((await sharp(await readFile(resolve(dir, "sheet.jpg"))).metadata()).format, "jpeg");
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("drains the measured governor queries without counting newer submissions", async (t) => {
+  const initial = { gpuPendingQueries: 2, gpuCompletedSamples: 20, gpuDisjointSamples: 3, disjointStart: 3, frame: 28 };
+  const governor = { ...initial, frameId: 28 };
+  const old = { window: globalThis.window, requestAnimationFrame: globalThis.requestAnimationFrame };
+  t.after(() => {
+    for (const [k, v] of Object.entries(old)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+  globalThis.window = { __harbour: { governor } };
+  globalThis.requestAnimationFrame = (cb) => {
+    governor.frameId++;
+    if (governor.frameId === 29) governor.gpuCompletedSamples++;
+    else governor.gpuDisjointSamples++;
+    cb();
+  };
+  assert.deepEqual(await drainGovernor({ ...initial, timeout: 0 }), { pendingQueries: 2, disjointSamples: 0 });
+  assert.deepEqual(await drainGovernor({ ...initial, timeout: 500 }), { pendingQueries: 0, disjointSamples: 1 });
+  assert.equal(governor.frameId, 30);
+  assert.equal(governor.gpuPendingQueries, 2);
+  governor.frameId = 1;
+  await assert.rejects(drainGovernor(initial), /Governor replaced/);
 });

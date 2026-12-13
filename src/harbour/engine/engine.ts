@@ -71,6 +71,8 @@ export class Engine {
     this.abort();
     this.transition("RECOVERING", "context-lost");
     this.restorationTimer = window.setTimeout(() => this.transition("FAILED", "context-lost"), 30000);
+    // Retire old handles while the context is lost. The canvas still owns the restoration listener.
+    if (this.booted) this.releaseWorld();
   }
   private onContextRestored(): void {
     if (this.disposed || this.lifecycle.state !== "RECOVERING") return;
@@ -83,6 +85,7 @@ export class Engine {
   private readonly ready = new Set<WorldSystem>();
   private readonly later: WorldSystem[] = [];
   private disposed = false;
+  private worldReleased = false;
   private readonly lifetime = new AbortController();
   /** abort(): init stops before the next system (a mount torn down mid-boot, e.g. React's dev double-mount). */
   private aborted = false;
@@ -100,7 +103,7 @@ export class Engine {
   private gpuPasses: GpuPassProfiler | null = null;
   private readonly preparation: ProgramPreparation;
   private postPreparation: PostPreparation | undefined;
-  private readonly qualityPreparation = new Map<string, Promise<void>>();
+  private readonly qualityPreparation = new Map<QualitySettings["tier"], Promise<void>>();
   private readonly qualityPrograms = new Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>();
   private readonly backingLimits: BackingLimits;
   private resolution: MediaQueryList | undefined;
@@ -221,7 +224,11 @@ export class Engine {
       if (this.aborted) return;
       this.abort(); this.transition("FAILED", failureCode(error));
       throw error;
-    } finally { this.preparation.queue.setBooting(false); }
+    } finally {
+      this.preparation.queue.setBooting(false);
+      // A system that was loading when the context was lost must settle before teardown.
+      if (this.lifecycle.state === "RECOVERING" && this.lifecycle.code === "context-lost") this.releaseWorld();
+    }
   }
 
   private async initialize(): Promise<void> {
@@ -499,19 +506,17 @@ export class Engine {
       dpr: this.governor.dpr, cpuMs: end - start, rafGapMs });
   }
 
-  /** One tier's complete feature identity: tier, SMAA preset, preparation/material generations and compile features. */
+  /** One tier's complete feature identity: tier, preparation/material generations and compile features. */
   private qualityIdentity(settings: QualitySettings): string {
     const materials = getHarbourMaterials(this.ctx);
-    const oceanId = this.ctx.services.get("ocean")?.featureIdentity?.(settings.tier) ?? "";
-    return `${settings.tier}:${settings.smaa}:${this.preparation.generation}:${materials.generation}:${shaderFeatureKey(materials.featureIdentity(0, settings.tier === "low"))}:${this.ctx.uniforms.uFoliage.value.y > 0.001}:${oceanId}`;
+    return `${settings.tier}:${this.preparation.generation}:${materials.generation}:${shaderFeatureKey(materials.featureIdentity(0, settings.tier === "low"))}`;
   }
 
   /** One resident batch per tier. Share retries across invalidations and retire only after a complete replacement. */
   private prepareQuality(settings: QualitySettings, signal?: AbortSignal, priority: PreparationPriority = "visible"): Promise<void> {
     const materials = getHarbourMaterials(this.ctx);
     const identity = () => this.qualityIdentity(settings);
-    const preset = `${settings.tier}:${settings.smaa}`;
-    const cached = this.qualityPreparation.get(preset);
+    const cached = this.qualityPreparation.get(settings.tier);
     if (cached) return preparationConsumer(cached, signal);
     if (this.qualityPrograms.get(settings.tier)?.key === identity()) return preparationConsumer(Promise.resolve(), signal);
     const pending = (async () => {
@@ -519,14 +524,13 @@ export class Engine {
       if (prepareOcean) await prepareOcean;
       while (!this.disposed && !this.aborted) {
         const key = identity();
-        const post = this.post.preparationEntries(settings);
         const scope = () => {
           const restoreKit = materials.preparationScope(settings.tier === "low");
           const restoreOcean = this.ctx.services.get("ocean")?.preparationScope(settings.tier);
           return () => { restoreOcean?.(); restoreKit(); };
         };
         try {
-          const batch = await this.preparation.prepareWorld(scope, post.entries, undefined, priority);
+          const batch = await this.preparation.prepareWorld(scope, priority);
           if (this.disposed || this.aborted) { batch.dispose(); break; }
           if (key !== identity()) { batch.dispose(); continue; }
           if (batch.status !== "complete") { batch.dispose(); throw new Error("Target tier preparation timed out"); }
@@ -535,17 +539,16 @@ export class Engine {
           previous?.batch.dispose();
           return;
         } catch (error) { if (!isPreparationAbort(error) || this.disposed || this.aborted) throw error; }
-        finally { post.dispose(); }
       }
       throw new DOMException("Engine disposed", "AbortError");
-    })().finally(() => { this.qualityPreparation.delete(preset); });
-    this.qualityPreparation.set(preset, pending);
+    })().finally(() => { this.qualityPreparation.delete(settings.tier); });
+    this.qualityPreparation.set(settings.tier, pending);
     return preparationConsumer(pending, signal);
   }
 
   private warmQuality(): void {
     // The first fleet frame can reveal immediately; submissions yield to bounded idle tasks.
-    // Retain every preset at or below the starting tier until teardown; never eagerly construct upper-tier systems on Low.
+    // Retain every tier at or below the starting tier until teardown; never eagerly construct upper-tier systems on Low.
     const rankOf = (t: QualitySettings["tier"]) => (t === "high" ? 2 : t === "medium" ? 1 : 0);
     const startRank = rankOf(this.governor.tier);
     const targets = this.governor.auto
@@ -662,6 +665,13 @@ export class Engine {
     this.ctx.renderer.domElement.removeEventListener("webglcontextlost", this.onContextLost);
     this.ctx.renderer.domElement.removeEventListener("webglcontextrestored", this.onContextRestored);
     this.lifecycleListeners.clear();
+    this.releaseWorld();
+    this.ctx.renderer.domElement.remove();
+  }
+
+  private releaseWorld(): void {
+    if (this.worldReleased) return;
+    this.worldReleased = true;
     this.stop();
     this.preparation.dispose();
     for (const { batch } of this.qualityPrograms.values()) batch.dispose();
@@ -707,6 +717,5 @@ export class Engine {
     this.post.dispose();
     this.ctx.composer.dispose();
     this.ctx.renderer.dispose();
-    this.ctx.renderer.domElement.remove();
   }
 }

@@ -11,7 +11,7 @@ import math
 from mathutils import Vector
 from hb_lib import PAL, PT, rod, line, box, box2
 from hb_hulls import SCH
-from hb_ancient import arc
+from hb_ancient import arc, chain
 from tt_common import (
     TP, TitanRig, gable, hip_roof, torus_ring, column, quad_oriented, poly_oriented,
 )
@@ -106,13 +106,13 @@ def build_rlusd(coll=None):
         for sd in (-1, 1):
             rod(R.deck, (xx, sd * tw * 0.44, tz - 0.04), (xx, sd * tw * 0.44, tz + th), 0.055 * S, brz, 4, pat=PT['metal'])
     # Arched seafoam & cobalt silk canopy
-    gable(R.deck, tx0 - 0.08, tx1 + 0.08, -tw * 0.50, tw * 0.50, tz + th, 0.34 * S, sf, cob, roof_pat=0, ridge_col=g)
+    gable(R.deck, tx0 - 0.18, tx1 + 0.18, -tw * 0.61, tw * 0.61, tz + th, 0.22 * S, sf, cob, roof_pat=0, ridge_col=g)
     # Recessed glowing trierarch canopy niches
     box2(R.deck, tx0 + 0.14, -tw * 0.30, tz, tx1 - 0.14, tw * 0.30, tz + th * 0.72, cob, PT['boards'], skip=('-z',), jitter=0.0)
     for sd in (-1, 1):
         R.glow_pane((txm, sd * (tw * 0.30 + 0.03), tz + th * 0.40), ((tx1 - tx0) * 0.62, 0, 0), (0, 0, th * 0.44), (0, sd, 0), col=TP['win_gold'])
     R.glow_pane((tx1 - 0.11, 0, tz + th * 0.40), (0, tw * 0.46, 0), (0, 0, th * 0.44), (1, 0, 0), col=TP['win_amber'])
-    R.lod['boxes'].append((Vector((txm, 0, tz + th * 0.6)), (tx1 - tx0, tw, th * 1.1), sf))
+    R.lod['boxes'].append((Vector((txm, 0, tz + th * 0.6)), (tx1 - tx0 + 0.36, tw * 1.22, th * 1.1), sf))
 
     R.stern_gallery_windows(n=3, u_start=-0.82, u_step=0.055, z_drop=0.38)
     return R
@@ -131,7 +131,7 @@ def build_usd1(coll=None):
 
     L = 21.6
     form = dict(
-        br=5.70 / L, fb=0.132, dr=0.082, bow=2.35, stern=0.26, sheer=(0.44, 0.56),
+        br=5.70 / L, fb=0.132, dr=0.082, bow=2.14, stern=0.31, sheer=(0.44, 0.56),
         rb=0.068, rs=0.072, bul=0.025, rpow=1.35,
         aft_step=(-0.44, 0.64), tumblehome=0.025, wale_out=0.085,
     )
@@ -189,7 +189,7 @@ def build_usd1(coll=None):
             column(R.deck, xx, sd * bw_b * 0.44, bz + 0.18 * S, bz + bh, 0.06 * S, g, cap_col=g, segs=5, pat=PT['metal'])
     # Crimson velvet hipped canopy with burnished gold valence fringe
     box2(R.deck, bx0 - 0.06, -bw_b * 0.52, bz + bh - 0.06, bx1 + 0.06, bw_b * 0.52, bz + bh + 0.10 * S, g, PT['metal'], skip=(), jitter=0.0)
-    hip_roof(R.deck, bx0 - 0.08, bx1 + 0.08, -bw_b * 0.53, bw_b * 0.53, bz + bh + 0.10 * S, 0.42 * S, crim, inset=0.22, pat=0)
+    hip_roof(R.deck, bx0 - 0.17, bx1 + 0.17, -bw_b * 0.60, bw_b * 0.60, bz + bh + 0.10 * S, 0.30 * S, crim, inset=0.16, pat=0)
     R.lod['boxes'].append((Vector((bxm, 0, bz + bh * 0.75)), (bx1 - bx0, bw_b, bh), crim))
 
     # White Marble Pedimented Quarterdeck Temple-Loggia aft with Royal Crimson Tympanum & recessed amber colonnade!
@@ -215,7 +215,7 @@ def build_usd1(coll=None):
     R.glow_pane((lx1 - 0.25 * S, 0, zc0 + ch * 0.48), (0, lw * 0.42, 0), (0, 0, ch * 0.62), (1, 0, 0), col=TP['win_amber'])
     # Gilded cornice + pedimented marble roof with Royal Crimson tympanum!
     box2(R.deck, lx0 - 0.08, -lw * 0.52, zc1, lx1 + 0.08, lw * 0.52, zc1 + 0.22 * S, g, PT['metal'], skip=(), jitter=0.0)
-    gable(R.deck, lx0 - 0.14, lx1 + 0.14, -lw * 0.54, lw * 0.54, zc1 + 0.22 * S, 0.56 * S, iv, crim, roof_pat=PT['tiles'], ridge_col=g)
+    gable(R.deck, lx0 - 0.24, lx1 + 0.24, -lw * 0.60, lw * 0.60, zc1 + 0.22 * S, 0.44 * S, iv, crim, roof_pat=PT['tiles'], ridge_col=g)
     rod(R.deck, (lxm, 0, zc1 + 0.78 * S), (lxm, 0, zc1 + 1.12 * S), 0.09 * S, g, 5, r2=0.02, cap=True, pat=PT['metal'])
     R.lod['boxes'].append((Vector((lxm, 0, (lz + zc1) * 0.5)), (lx1 - lx0, lw, zc1 - lz), iv))
     R.lod['boxes'].append((Vector((lxm, 0, zc1 + 0.42 * S)), (lx1 - lx0 + 0.2, lw + 0.2, 0.72 * S), crim))
@@ -295,8 +295,8 @@ def build_xaut(coll=None):
         for sd in (-1, 1):
             column(R.deck, xx, sd * vw * 0.46, vz + 0.36 * S, vz + vh, 0.085 * S, g, cap_col=brz, segs=5, pat=PT['metal'])
         # Open gilded arch overhead framing the bullion stack
-        rod(R.deck, (xx, -vw * 0.46, vz + vh), (xx, 0, vz + vh + 0.26 * S), 0.075 * S, g, 5, pat=PT['metal'])
-        rod(R.deck, (xx, 0, vz + vh + 0.26 * S), (xx, vw * 0.46, vz + vh), 0.075 * S, g, 5, pat=PT['metal'])
+        bow = [(xx, vw * 0.46 * t, vz + vh + 0.26 * S * (1 - t * t)) for t in (-1, -0.5, 0, 0.5, 1)]
+        chain(R.deck, bow, 0.07 * S, 0.07 * S, g, segs=4, pat=PT['metal'])
     rod(R.deck, (vx0 + 0.12, 0, vz + vh + 0.26 * S), (vx1 - 0.12, 0, vz + vh + 0.26 * S), 0.08 * S, g, 5, pat=PT['metal'])
     # Recessed dark ebony vault floor bed under the bullion pyramid (vertical coaming grilles carry the night uplight)
     box2(R.deck, vx0 + 0.08, -vw * 0.44, vz + 0.36 * S, vx1 - 0.08, vw * 0.44, vz + 0.41 * S, eb, PT['ashlar'], skip=('-z',), jitter=0.0)
@@ -354,7 +354,7 @@ def build_usdg(coll=None):
 
     L = 21.6
     form = dict(
-        br=6.00 / L, fb=0.128, dr=0.086, bow=2.3, stern=0.28, sheer=(0.36, 0.36),
+        br=6.00 / L, fb=0.128, dr=0.086, bow=2.74, stern=0.36, sheer=(0.36, 0.36),
         rb=0.048, rs=0.052, bul=0.025, rpow=1.25,
         # Symmetric raised forecastle AND sterncastle hull steps!
         fore_step=(0.46, 0.62), aft_step=(-0.46, 0.62), tumblehome=0.035, wale_out=0.088,
@@ -389,7 +389,7 @@ def build_usdg(coll=None):
         # Copper-bronze frieze cornice
         box2(R.deck, cx0 - 0.07, -cw * 0.53, cz + ch, cx1 + 0.07, cw * 0.53, cz + ch + 0.14 * S, cop, PT['metal'], skip=(), jitter=0.0)
         # Pitched terracotta tiled hip roof
-        hip_roof(R.deck, cx0 - 0.14, cx1 + 0.14, -cw * 0.55, cw * 0.55, cz + ch + 0.14 * S, 0.54 * S, terr, inset=0.22, pat=PT['tiles'])
+        hip_roof(R.deck, cx0 - 0.24, cx1 + 0.24, -cw * 0.61, cw * 0.61, cz + ch + 0.14 * S, 0.39 * S, terr, inset=0.17, pat=PT['tiles'])
         # Deep laurel-olive shutters + glowing arched castle windows on both sides + waist face!
         for sd in (-1, 1):
             for k in range(2):
@@ -462,7 +462,7 @@ def build_pyusd(coll=None):
 
     L = 21.0
     form = dict(
-        br=5.30 / L, fb=0.125, dr=0.080, bow=2.45, stern=0.25, sheer=(0.52, 0.64),
+        br=5.30 / L, fb=0.125, dr=0.080, bow=1.86, stern=0.21, sheer=(0.52, 0.64),
         rb=0.085, rs=0.072, bul=0.022, rpow=1.70,
         aft_step=(-0.48, 0.46), tumblehome=-0.015, wale_out=0.075,
     )
@@ -521,8 +521,8 @@ def build_pyusd(coll=None):
                 rod(R.deck, (xx, sd * cw * 0.44, cz - 0.04), (xx, sd * cw * 0.44, cz + ch), 0.052 * S, sil, 4, pat=PT['metal'])
         # Curved arched vault (4 arch facets across y) in Prussian sapphire with silver edge ribs!
         ny = 4
-        ys = [-cw * 0.50 + cw * j / ny for j in range(ny + 1)]
-        zs = [cz + ch + 0.38 * S * math.sin(math.pi * j / ny) for j in range(ny + 1)]
+        ys = [cw * t for t in (-0.55, -0.34, 0, 0.34, 0.55)]
+        zs = [cz + ch + t * S for t in (-0.12, 0.20, 0.34, 0.20, -0.12)]
         for j in range(ny):
             quad_oriented(R.deck, ((cx0, ys[j], zs[j]), (cx1, ys[j], zs[j]), (cx1, ys[j + 1], zs[j + 1]), (cx0, ys[j + 1], zs[j + 1])),
                           (0, (ys[j] + ys[j + 1]) * 0.3, 1.0), sap if j in (0, 3) else sap_lt, pat=0, jitter=0.0)

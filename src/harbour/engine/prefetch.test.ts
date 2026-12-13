@@ -26,16 +26,17 @@ function fixture() {
 }
 
 describe("arrival request frontier", () => {
-  it("shares layout JSON, stages terrain/flora/civic/kit payloads behind island bytes, and leaves later owners alone", async () => {
+  it("shares layout JSON, stages v2 terrain/flora/civic/kit payloads behind island bytes, and leaves later owners alone", async () => {
     const f = fixture();
     prefetchHarbour(f.assets);
     const consumer = f.assets.json(layoutUrl);
-    // Before island bytes land, only island + lighthouse GLBs race for bandwidth (no terrain/flora contention)
-    expect(f.prefetch.mock.calls.flat()).toEqual([ISLAND_URL, LIGHTHOUSE_URL]);
+    // Before layout settles, only lighthouse GLB starts (never eagerly fetching dead v2 island.glb on v3)
+    expect(f.prefetch.mock.calls.flat()).toEqual([LIGHTHOUSE_URL]);
     expect(f.texture.mock.calls).toEqual([]);
-    f.layout.resolve(Response.json({ civic: [{ kind: "mint" }, { kind: "duplicate" }, { kind: "missing" }] }));
+    f.layout.resolve(Response.json({ version: 2, civic: [{ kind: "mint" }, { kind: "duplicate" }, { kind: "missing" }] }));
     await consumer;
-    expect(f.prefetch.mock.calls.flat()).toEqual([ISLAND_URL, LIGHTHOUSE_URL]);
+    await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(ISLAND_URL));
+    expect(f.prefetch.mock.calls.flat()).toEqual([LIGHTHOUSE_URL, ISLAND_URL]);
     f.island.resolve();
     await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(CIVIC_BASE + "mint.glb"));
     expect(f.texture.mock.calls).toEqual([[TERRAIN_SPLAT_URL, false], [TERRAIN_TOPO_URL, false]]);
@@ -51,48 +52,58 @@ describe("arrival request frontier", () => {
     f.assets.dispose();
   });
 
-  it("does not hold the hull kit behind a waiting civic layout", async () => {
+  it("on v3 archipelago layouts, prefetches cells + civic + kit directly and never fetches retired v2 island/terrain/flora assets", async () => {
     const f = fixture();
-    prefetchHarbour(f.assets); f.island.resolve();
+    prefetchHarbour(f.assets);
+    f.layout.resolve(Response.json({
+      version: 3,
+      civic: [{ kind: "mint" }, { kind: "warehouse" }],
+      archipelago: { cells: ["/harbour/archipelago-west.glb", "/harbour/archipelago-east.glb"], occlusionBvh: "/harbour/occlusion.bvh" },
+    }));
     await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(KIT_BASE + "hull.glb"));
-    expect(f.prefetch.mock.calls.flat().some((url) => url.startsWith(CIVIC_BASE))).toBe(false);
+    await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(CIVIC_BASE + "mint.glb"));
+    const prefetched = f.prefetch.mock.calls.flat();
+    expect(prefetched).toEqual(expect.arrayContaining([
+      LIGHTHOUSE_URL, "/harbour/archipelago-west.glb", "/harbour/archipelago-east.glb", CIVIC_BASE + "mint.glb", KIT_BASE + "hull.glb",
+    ]));
+    expect(prefetched).not.toContain(ISLAND_URL);
+    expect(prefetched).not.toContain(VEGETATION_URL);
+    expect(f.texture).not.toHaveBeenCalled();
+    expect(f.fetcher.mock.calls.map(([u]) => u)).not.toContain(VEGETATION_INSTANCES_URL);
+    expect(f.fetcher.mock.calls.map(([u]) => u)).not.toContain(GROUNDCOVER_URL);
     f.assets.dispose();
   });
 
   it("checks cancellation after manifest/layout awaits and never starts an obsolete frontier", async () => {
     const f = fixture();
     prefetchHarbour(f.assets); f.island.resolve(); f.assets.dispose();
-    f.layout.resolve(Response.json({ civic: [{ kind: "mint" }] }));
+    f.layout.resolve(Response.json({ version: 2, civic: [{ kind: "mint" }] }));
     await vi.waitFor(() => expect(f.fetcher).toHaveBeenCalledTimes(3));
     await Promise.resolve();
-    expect(f.prefetch.mock.calls.flat()).toEqual([ISLAND_URL, LIGHTHOUSE_URL]);
+    expect(f.prefetch.mock.calls.flat()).toEqual([LIGHTHOUSE_URL]);
     expect(f.texture).not.toHaveBeenCalled();
     prefetchHarbour(f.assets);
-    expect(f.prefetch).toHaveBeenCalledTimes(2);
+    expect(f.prefetch).toHaveBeenCalledTimes(1);
     expect(f.texture).toHaveBeenCalledTimes(0);
   });
 
-  it("skips prefetching seabed and caustics-pass chunks when &extras=-refract disables refraction", async () => {
+  it("only prefetches spray on tiers that draw it (v2)", async () => {
     vi.resetModules();
-    let seabedLoaded = false;
-    let causticsLoaded = false;
-    vi.doMock("./extras", () => ({ extraEnabled: (name: string) => name !== "refract" }));
-    vi.doMock("../ocean/seabed", () => { seabedLoaded = true; return {}; });
-    vi.doMock("../ocean/caustics-pass", () => { causticsLoaded = true; return {}; });
+    const spray = vi.fn(() => ({}));
+    vi.doMock("../ocean/spray-system", spray);
     try {
-      const { prefetchHarbour: freshPrefetch } = await import("./prefetch");
       const f = fixture();
-      freshPrefetch(f.assets);
+      f.layout.resolve(Response.json({ version: 2, civic: [] }));
       f.island.resolve();
-      await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(VEGETATION_URL));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(seabedLoaded).toBe(false);
-      expect(causticsLoaded).toBe(false);
+      prefetchHarbour(f.assets, "low");
+      await vi.dynamicImportSettled();
+      expect(spray).not.toHaveBeenCalled();
+      prefetchHarbour(f.assets, "medium");
+      await vi.dynamicImportSettled();
+      expect(spray).toHaveBeenCalledOnce();
       f.assets.dispose();
     } finally {
-      vi.doUnmock("./extras");
-      vi.doUnmock("../ocean/seabed");
-      vi.doUnmock("../ocean/caustics-pass");
+      vi.doUnmock("../ocean/spray-system");
       vi.resetModules();
     }
   });

@@ -1,5 +1,6 @@
 /** Small shared pieces: logo medallion, chart glyphs (sparkline, tide bars, chain split), freshness. */
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { CHAIN_COLOR } from "./places";
 import type { Boat, DewsBand, EndpointKey, Freshness, HarbourModel } from "../model/types";
 import { age, money, share } from "./format";
 import { runtimeLogoPath } from "../../lib/logos";
@@ -45,25 +46,62 @@ export const OTHER_INK = "var(--c-other)";
 export const DEWS_INK: Record<DewsBand, string> = { CALM: "#3f8a5e", WATCH: "#b0912e", ALERT: "#c0702a", WARNING: "#b5382b", DANGER: "#7e1f2a" };
 export const PSI_INK: Record<string, string> = { BEDROCK: "#3f8a5e", STEADY: "#6f9a4a", TREMOR: "#b0912e", FRACTURE: "#c0702a", CRISIS: "#b5382b", MELTDOWN: "#7e1f2a" };
 
-export function ChainSplit({ boat }: { boat: Boat }) {
+/** A chain segment this wide (share of the ribbon) or wider is a press target of its own (WCAG 2.5.8: ≥ 24 px). */
+const SEGMENT_TARGET = 0.08;
+
+/**
+ * Supply by chain: a proportional ribbon and its legend. With `onChain`, every piered chain in the legend (and each
+ * segment wide enough to be a fair target) is a button that sails to that chain's island.
+ */
+export function ChainSplit({ boat, onChain }: { boat: Boat; onChain?: ((chain: string) => void) | undefined }) {
   const top = boat.chainShares.slice(0, 5);
   const rest = boat.chainShares.slice(5);
   const restShare = rest.reduce((s, c) => s + c.share, 0);
   const restUsd = rest.reduce((s, c) => s + c.usd, 0);
   const rows = [...top.map((c, i) => ({ ...c, ink: CHAIN_INKS[i] })), ...(restShare > 0 ? [{ chain: `${rest.length} other ${rest.length === 1 ? "chain" : "chains"}`, share: restShare, usd: restUsd, ink: OTHER_INK }] : [])];
   if (!rows.length) return <><p className="hb-empty">No chain breakdown reported.</p><p className="hb-caption">{allocationLine([boat])}</p></>;
+  const port = (chain: string) => !!onChain && !!CHAIN_COLOR[chain];
+  const said = rows.map((r) => `${r.chain} ${share(r.share)}`).join(", ");
   return (
     <>
-      <div className="hb-split" role="img" aria-label={rows.map((r) => `${r.chain} ${share(r.share)}`).join(", ")}>
-        {rows.map((r) => <span key={r.chain} title={`${r.chain} · ${share(r.share)} · ${money(r.usd)}`} style={{ flexGrow: Math.max(r.share, 0.004), background: r.ink }} />)}
+      <div className="hb-split" role={onChain ? "group" : "img"} aria-label={onChain ? `Supply by chain: ${said}` : said} data-ports={onChain ? "true" : undefined}>
+        {rows.map((r) => port(r.chain) && r.share >= SEGMENT_TARGET
+          ? <button type="button" key={r.chain} aria-label={`${r.chain} ${share(r.share)}: sail to ${r.chain} harbour`} title={`${r.chain} · ${share(r.share)} · ${money(r.usd)}`}
+            style={{ flexGrow: Math.max(r.share, 0.004), "--ink": r.ink } as CSSProperties} onClick={() => onChain!(r.chain)} />
+          : <span key={r.chain} title={`${r.chain} · ${share(r.share)} · ${money(r.usd)}`} style={{ flexGrow: Math.max(r.share, 0.004), background: r.ink }} />)}
       </div>
       <ul className="hb-split-legend">
         {rows.map((r) => (
-          <li key={r.chain}><i style={{ background: r.ink }} /><span>{r.chain}</span><span className="hb-num">{money(r.usd)}</span><span className="hb-num hb-pct">{share(r.share)}</span></li>
+          <li key={r.chain}><i style={{ background: r.ink }} />{port(r.chain)
+            ? <button type="button" className="hb-textbtn" onClick={() => onChain!(r.chain)}>{r.chain}</button>
+            : <span>{r.chain}</span>}<span className="hb-num">{money(r.usd)}</span><span className="hb-num hb-pct">{share(r.share)}</span></li>
         ))}
       </ul>
       <p className="hb-caption">Percentages are shares of reported chain-attributed holdings.</p>
       <p className="hb-caption">{allocationLine([boat])}</p>
+    </>
+  );
+}
+
+/**
+ * The Harbour Fleet Composition Strip: a chain's largest reported holders as one proportional ribbon (the validated
+ * categorical inks, the rest in the quiet other ink), each named holder one press from her vessel.
+ */
+export function FleetStrip({ rows, total, onBoat }: { rows: Array<{ id: string; symbol: string; usd: number }>; total: number; onBoat: (id: string) => void }) {
+  if (!rows.length || !(total > 0)) return null;
+  const top = rows.slice(0, 5), restUsd = Math.max(0, total - top.reduce((s, r) => s + r.usd, 0));
+  return (
+    <>
+      <div className="hb-split hb-fleet-strip" role="img" aria-label={`Fleet composition: ${top.map((r) => `${r.symbol} ${share(r.usd / total)}`).join(", ")}${restUsd > 0 ? `, others ${share(restUsd / total)}` : ""}`}>
+        {top.map((r, i) => <span key={r.id} title={`${r.symbol} · ${share(r.usd / total)} · ${money(r.usd)}`} style={{ flexGrow: Math.max(r.usd / total, 0.004), background: CHAIN_INKS[i] }} />)}
+        {restUsd > 0 && <span title={`Others · ${share(restUsd / total)}`} style={{ flexGrow: restUsd / total, background: OTHER_INK }} />}
+      </div>
+      <ul className="hb-split-legend">
+        {top.map((r, i) => (
+          <li key={r.id}><i style={{ background: CHAIN_INKS[i] }} /><button type="button" className="hb-textbtn" onClick={() => onBoat(r.id)}>{r.symbol}</button>
+            <span className="hb-num">{money(r.usd)}</span><span className="hb-num hb-pct">{share(r.usd / total)}</span></li>
+        ))}
+      </ul>
     </>
   );
 }

@@ -16,21 +16,16 @@ describe("liveryFor", () => {
     }
   });
 
-  it("spreads the usd fleet across the Classical Mediterranean paint pot, weighted toward timber with rare limewash", () => {
-    const n = new Map<string, number>();
-    for (const id of ids) { const k = liveryFor(id, "usd").topside; n.set(k, (n.get(k) ?? 0) + 1); }
-    expect(n.size).toBe(Object.keys(TOPSIDE).length);
-    for (const c of n.values()) expect(c / ids.length).toBeLessThan(0.28);
-    const timber = ((n.get("cedar") ?? 0) + (n.get("oak") ?? 0) + (n.get("pine") ?? 0)) / ids.length;
-    expect(timber).toBeGreaterThan(0.45);
-    expect((n.get("limewash") ?? 0) / ids.length).toBeLessThan(0.08);
-  });
-
-  it("keeps gold hulls dark and never paints a stripe the topside's own colour", () => {
-    for (const id of ids) {
-      expect(["pitch", "oak", "oxblood", "egyptBlue"]).toContain(liveryFor(id, "gold").topside);
-      const l = liveryFor(id, "fiat");
-      expect(l.stripe).not.toBe(l.topside);
+  it("keeps the family silhouettes legible across decorative variations", () => {
+    expect(new Set(ids.map((id) => liveryFor(id, "usd").topside))).toEqual(new Set(["cedar", "oak", "pitch"]));
+    for (const id of ids.slice(0, 50)) {
+      expect(liveryFor(id, "gold")).toMatchObject({ topside: "pitch", stripe: "brass" });
+      expect(liveryFor(id, "other")).toMatchObject({ topside: "lightOak", stripe: "pitch" });
+      for (const family of ["usd", "eur", "fiat"]) {
+        const { topside, stripe } = liveryFor(id, family);
+        expect(stripe).toBe("cream");
+        expect(linear(TRIM[stripe])[1]).toBeGreaterThan(4 * linear(TOPSIDE[topside])[1]);
+      }
     }
   });
 

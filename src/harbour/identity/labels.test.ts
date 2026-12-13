@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 import font from "../../../public/harbour/chart-lettering.json";
 import layout from "../data/layout.json";
-import { fitLabel, footprintsOverlap, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
+import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
+import { VERT_NIGHT_INK } from "./lettering";
 
 const F = font as unknown as ChartFont;
 const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
 
 const square = (cx: number, cz: number, h: number): Array<[number, number]> => [[cx - h, cz - h], [cx + h, cz - h], [cx + h, cz + h], [cx - h, cz + h]];
+const inside = ([x, z]: readonly [number, number], poly: ReadonlyArray<readonly [number, number]>): boolean => {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
+  }
+  return hit;
+};
 const zone = (id: string, name: string, kind: SeaZoneKind, polygon: Array<[number, number]>, anchor: [number, number]): SeaZone =>
   ({ id, name, kind, polygon, labelAnchor: anchor, labelAngle: Math.PI / 4 });
 
@@ -29,12 +38,65 @@ describe("chart lettering", () => {
     expect(lineWidth("SHOALS", "italic", 10, 0.3, F)).toBeGreaterThan(40);
   });
 
-  it("keeps names near level to the default camera and inside their water", () => {
+  it("keeps names near level to canonical north (v3) and inside their water", () => {
+    // v2 levels to its default camera (π/4); the v3 archipelago to canonical north (0)
     expect(readableAngle(Math.PI / 4 + 1)).toBeCloseTo(Math.PI / 4 + 0.35);
-    const spec = labelSpecs(zones).find((s) => s.id === "the-roads")!;
-    const z = zones.find((x) => x.id === "the-roads")!;
+    expect(readableAngle(1, ARCHIPELAGO_NORTH)).toBeCloseTo(0.35);
+    expect(readableAngle(-0.2, ARCHIPELAGO_NORTH)).toBeCloseTo(-0.2);
+    // v3: the Roads are The Red Passage, the channel through the archipelago's heart
+    const spec = labelSpecs(zones).find((s) => s.id === "passage")!;
+    const z = zones.find((x) => x.id === "passage")!;
+    expect(z.kind).toBe("roads");
+    expect(spec.lines.map((l) => l.text)).toEqual(["THE", "RED PASSAGE"]);
     const fit = fitLabel(spec, z, F);
+    expect(Math.abs(fit.angle - readableAngle(z.labelAngle, ARCHIPELAGO_NORTH))).toBeLessThan(1e-9);
+    expect(Math.abs(fit.angle - ARCHIPELAGO_NORTH)).toBeLessThanOrEqual(0.35 + 1e-9);
     expect(Math.hypot(fit.anchor[0] - spec.anchor[0], fit.anchor[1] - spec.anchor[1])).toBeLessThan(200);
+    expect(inside(fit.anchor, z.polygon)).toBe(true);
+  });
+});
+
+describe("chart lettering: v3 Atlas depth and north", () => {
+  /** The shader's fade: in over [x, y], out over [z, w] (smoothstep both ways). */
+  const alpha = (f: readonly number[], d: number) => {
+    const s = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    return s(f[0], f[1], d) * (1 - s(f[2], f[3], d));
+  };
+
+  it("keeps every engraved sea name crisp at the 1,280 m Atlas and through the fitted Atlas's distance", () => {
+    expect(isArchipelagoZones(zones)).toBe(true);
+    const specs = labelSpecs(zones);
+    expect(specs.map((s) => s.id).sort()).toEqual(["far-ports", "passage", "reserve-anchorage", "shoals", "wreck-cove"]);
+    for (const spec of specs) {
+      expect(spec.fade).toEqual(ARCHIPELAGO_ZONE_FADE);
+      expect(spec.north).toBe(ARCHIPELAGO_NORTH);
+      expect(alpha(spec.fade, 1280)).toBe(1);
+      expect(alpha(spec.fade, 1500)).toBe(1);
+      expect(alpha(spec.fade, 410)).toBe(1);
+    }
+  });
+
+  it("keeps v2 lettering on its own fade and bearing, and honours an explicit choice", () => {
+    const legacy = [zone("the-roads", "The Roads", "roads", square(0, 0, 200), [0, 0])];
+    expect(isArchipelagoZones(legacy)).toBe(false);
+    const [spec] = labelSpecs(legacy);
+    expect(spec.fade).toEqual([240, 360, 1100, 1220]);
+    expect(spec.north).toBeUndefined();
+    expect(fitLabel(spec, legacy[0], F).angle).toBeCloseTo(Math.PI / 4);
+    const [forced] = labelSpecs(legacy, { archipelago: true });
+    expect(forced.north).toBe(ARCHIPELAGO_NORTH);
+    expect(fitLabel(forced, legacy[0], F).angle).toBeCloseTo(0.35);
+  });
+
+  it("prints the v3 sea names as subtle moonlit ink by night (~45 % less), v2 unchanged", () => {
+    expect(ARCHIPELAGO_NIGHT_INK).toBeCloseTo(0.55, 6);
+    const specs = labelSpecs(zones);
+    expect(specs.find((s) => s.id === "passage")?.nightInk).toBe(ARCHIPELAGO_NIGHT_INK);   // THE RED PASSAGE
+    for (const s of specs) expect(s.nightInk).toBe(ARCHIPELAGO_NIGHT_INK);
+    expect(labelSpecs([zone("the-roads", "The Roads", "roads", square(0, 0, 200), [0, 0])])[0].nightInk).toBeUndefined();
+    // the lettering takes it after the silver turn, from a program derived from the v2 one (left byte-identical)
+    expect(VERT_NIGHT_INK).toContain("attribute float aNightInk;");
+    expect(VERT_NIGHT_INK).toContain("vA *= mix(1.0, aNightInk, smoothstep(0.5, 0.65, uNight));");
   });
 });
 
@@ -114,8 +176,8 @@ describe("chart lettering: collision solver", () => {
     const gap = the - (word + main.cap);
     expect(gap).toBeGreaterThanOrEqual(shoals.lines[0].cap * 0.34);
     expect(gap).toBeLessThanOrEqual(shoals.lines[0].cap * 0.45);
-    // THE SHOALS is lifted over the turquoise reef glare; THE ROADS keeps full zone ink (it vanished on the darker golden-hour sea)
-    const roads = labelSpecs(zones).find((s) => s.id === "the-roads")!;
+    // THE SHOALS is lifted over the turquoise reef glare; THE RED PASSAGE (the Roads) keeps full zone ink (it vanished on the darker golden-hour sea)
+    const roads = labelSpecs(zones).find((s) => s.id === "passage")!;
     expect(roads.ink).toBeGreaterThanOrEqual(0.95);
     expect(shoals.ink).toBeGreaterThan(1.0);
   });
@@ -126,25 +188,31 @@ describe("chart lettering: collision solver", () => {
     })));
     const specs = labelSpecs(zones);
     const out = placeLabels(specs, zones, F, { obstacles });
+    // v3's five sea features (the eight harbours are never lettered), each at its authored anchor and inside its water;
+    // the Red Passage steps its caps down (9.5/19 -> 7.22/14.44) to fit the channel between the Pharos crag and the acropolis.
+    const tilt = readableAngle(0, ARCHIPELAGO_NORTH);
     expect(out.map((s) => ({ id: s.id, anchor: s.anchor, angle: s.angle, caps: s.lines.map((l) => l.cap) }))).toEqual([
-      { id: "shoals", anchor: [-349.4988816784387, -43.651957838681305], angle: 0.7854, caps: [7.5, 15] },
-      { id: "far-ports", anchor: [3.54, -420.73], angle: 0.7854, caps: [9, 18] },
-      { id: "wreck-cove", anchor: [-216.3751899236537, 188.09474254529215], angle: 0.7854, caps: [14] },
-      { id: "the-roads", anchor: [-133.930925075738, -269.6909941652011], angle: 0.7854, caps: [9.5, 19] },
-      { id: "reserve-anchorage", anchor: [278.2248100763463, -263.34525745470785], angle: 0.7854, caps: [10.64] },
-      { id: "outer-passage", anchor: [-283.4089288596718, -339.9788488613461], angle: 0.7854, caps: [11, 22] },
-      { id: "western-reach", anchor: [-487.9, 176.78], angle: 0.7854, caps: [8.36, 16.72] },
-      { id: "southern-sea", anchor: [269.2689288596718, 269.2688488613461], angle: 0.7854, caps: [11, 22] },
+      { id: "shoals", anchor: [-235, -180], angle: tilt, caps: [7.5, 15] },
+      { id: "far-ports", anchor: [10, -500], angle: tilt, caps: [9, 18] },
+      { id: "wreck-cove", anchor: [-470, -45], angle: tilt, caps: [14] },
+      { id: "reserve-anchorage", anchor: [482, -334], angle: tilt, caps: [10.64] },
+      { id: "passage", anchor: [-8, -50], angle: tilt, caps: [7.22, 14.44] },
     ]);
+    for (const s of out) expect(inside(s.anchor, zones.find((z) => z.id === s.id)!.polygon), s.id).toBe(true);
+    // deterministic: a second solve repeats the first exactly
+    expect(placeLabels(labelSpecs(zones), zones, F, { obstacles })).toEqual(out);
     const shoals = specs.find((s) => s.id === "shoals")!;
     const ranked = rankPlacements(shoals, zones.find((z) => z.id === shoals.id)!, F, { obstacles });
     const first = Array.from({ length: 4 }, () => ranked.next().value!);
     expect(first.map((c) => ({ anchor: c.spec.anchor, score: c.score, fit: c.fit }))).toEqual([
-      { anchor: [-349.4988816784387, -43.651957838681305], score: 0.9538092334894448, fit: 0.967854505683529 },
-      { anchor: [-334.4603798473074, -58.690514909415704], score: 0.9455031108779878, fit: 0.9585031108779878 },
-      { anchor: [-349.4988816784387, -43.651957838681305], score: 0.9301338781821323, fit: 0.9861791503762166 },
-      { anchor: [-334.4603798473074, -58.690514909415704], score: 0.9164471356804664, fit: 0.9714471356804665 },
+      // v3 names level to canonical north, so the solver slides them east–west along their own baseline
+      { anchor: [-235, -180], score: 0.9404298109342668, fit: 0.9404298109342668 },
+      { anchor: [-235, -180], score: 0.9201354936466705, fit: 0.9621354936466705 },
+      { anchor: [-256.2676923076923, -180], score: 0.9192698776098448, fit: 0.9245868006867679 },
+      { anchor: [-213.7323076923077, -180], score: 0.9030616759429659, fit: 0.908378599019889 },
     ]);
+    // ranked best-first: scores never rise down the list
+    for (let i = 1; i < first.length; i++) expect(first[i].score).toBeLessThanOrEqual(first[i - 1].score);
   });
 
   it("sets Reserve Anchorage with reserveAnchorage typography and keeps it inside its polygon", () => {

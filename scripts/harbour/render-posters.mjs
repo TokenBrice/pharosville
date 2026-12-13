@@ -25,7 +25,7 @@
  *   day    ?t=18.5&season=summer&dews=CALM&psi=STEADY&offpeg=0  golden hour, a calm steady harbour
  *   night  ?t=22&season=summer&dews=CALM&psi=STEADY&offpeg=0    the arrival beat's first state (E29): the decorative
  *          lamps dark (lamp-wave.ts uLampArrive = 0), so the poster crossfades into a live night with no lamp popping
- *          out and in; the fire, the moon and the ships' own lanterns lit; the beam held at 200° (out over the sea)
+ *          out and in; the fire, the moon and the ships' own lanterns lit; the beam held at 95° (sweeping right across the open night sky)
  * Both are illustrations, not readings: the readings are pinned (dev overrides), and no text is added.
  */
 import { execFileSync, spawn } from "node:child_process";
@@ -46,11 +46,11 @@ const snapshot = values["record-snapshot"] ?? values.snapshot;
 const QUERY = "season=summer&dews=CALM&psi=STEADY&offpeg=0&quality=high&skyT0=0";
 const HIDE_UI = "for (const el of document.querySelectorAll('.hb-ui, #pv-poster, .pv-arrival')) el.style.visibility = 'hidden';";
 const VARIANTS = {
-  day: { name: "poster", hour: 18.5, setup: HIDE_UI },
+  day: { name: "poster", hour: 18.85, setup: HIDE_UI },
   night: {
     name: "poster-night", hour: 22,
     setup: `const m = await import('/src/harbour/lights/lamp-wave.ts'); m.lampWaveUniforms.uLampArrive.value = 0;
-      window.__harbour.ctx.services.get('lighthouse').hold(${(200 * Math.PI / 180).toFixed(4)}); ${HIDE_UI}`,
+      window.__harbour.ctx.services.get('lighthouse').hold(${(95 * Math.PI / 180).toFixed(4)}); ${HIDE_UI}`,
   },
 };
 /** Encoder settings: inside the v1.2 day poster's byte budgets (scripts/perf/budgets.json) at about 0.5 bit per pixel. */

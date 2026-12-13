@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import { fleetPreparation, type PreparedFleet } from "./preparation";
 import type { PreparedPlan } from "../sim/plan-paths";
-import { terrainOccludes } from "../ui/pick-visibility";
-import { getGround } from "../ui/services";
+import { isPointOccluded, occlusionSources } from "../ui/pick-visibility";
 import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
@@ -20,7 +19,10 @@ import { loadKit, loadWreckKit, type HullVariant, type Kit, type WreckItem } fro
 import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PERCH_ITEMS, topVertex, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
-import { RidingLights } from "./riding-lights";
+import { RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP } from "./riding-lights";
+import { atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, GlyphSpacing } from "./atlas-glyph";
+import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
+import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
 import { FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { MastSignals } from "./storm-cones-mast";
@@ -38,7 +40,6 @@ import { castFadeUniforms, contactShare } from "../world/shadow-casters";
 import { lampGlow, lampJitter, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
 import type { DynPoolService, WakeCollarService, WakeRibbonService } from "../engine/services";
 import type { WakeService } from "../ocean/wake";
-import { enableReflectLayer } from "../ocean/reflect-layer";
 
 /**
  * FleetSystem: every stablecoin's hull, in ONE BatchedMesh multi-draw (+ its shadow pass), consuming
@@ -80,6 +81,10 @@ const RIDING_GLOW = 0.3;
 const LAMP_WARM = new THREE.Color("#FFD28E");
 const LAMP_RED = new THREE.Color("#FF3A24");
 const LAMP_GREEN = new THREE.Color("#3DFF7A");
+/** v3 woodblock nav beads (riding-lights.ts WOODBLOCK_NAV_LAMPS): parchment masthead, amber stern and riding lanterns. */
+const WB_LAMP_MAST = new THREE.Color(WOODBLOCK_NAV_LAMPS.masthead);
+const WB_LAMP_STERN = new THREE.Color(WOODBLOCK_NAV_LAMPS.stern);
+const WB_LAMP_ANCHOR = new THREE.Color(WOODBLOCK_NAV_LAMPS.anchor);
 /** Calm raw bonded-linen parchment tint for reserve vessel furled sail covers (linear from sRGB). */
 const RESERVE_LINEN = new THREE.Color("#D8CCB4");
 
@@ -117,6 +122,19 @@ export function contactStrength(storm: number): number {
  * D11 07-M7 aground-on-Shoals surf stamp strength: always strictly > 1.0 and > max contactStrength(1) = 0.9 so
  * wake.ts never degrades a stranded off-peg hull into a calm mooring ring.
  */
+/**
+ * v3 storm heel: under heavy DEWS wind (the fleet's storm past STORM_HEEL_FROM) a sailing vessel under way lies
+ * further over on the side her sail already heels her, up to STORM_HEEL_ADD — never past STORM_HEEL_MAX in all, so a
+ * keel never clips the sea floor's stamp and a masthead keeps the Heptastadion's certified clearance. Pure (tests).
+ */
+export const STORM_HEEL_FROM = 0.35, STORM_HEEL_ADD = 0.12, STORM_HEEL_MAX = 0.24;
+export function stormHeel(baseHeel: number, storm: number, sail: number): number {
+  const mag = Math.abs(baseHeel);
+  if (!(storm > STORM_HEEL_FROM) || !(sail > 0.05) || !(mag > 1e-4)) return 0;
+  const want = STORM_HEEL_ADD * THREE.MathUtils.smoothstep(storm, STORM_HEEL_FROM, 0.95) * Math.min(1, sail) * Math.min(1, mag / 0.04);
+  return Math.sign(baseHeel) * Math.min(want, Math.max(0, STORM_HEEL_MAX - mag));
+}
+
 export function agroundSurfStrength(surge: number): number {
   return 1.08 + 0.42 * THREE.MathUtils.clamp(surge, 0, 1);
 }
@@ -191,6 +209,8 @@ interface BoatRec {
   dead: boolean;
   swing: number;
   heel: number;
+  /** v3: the storm heel over and above `heel` (stormHeel), eased; 0 on v2. */
+  stormHeel: number;
   hi: number;
   px: number; pz: number; vx: number; vz: number; seen: boolean;
   phi: number;
@@ -233,6 +253,8 @@ interface BoatRec {
   sheer?: number;
   /** Previous-frame bow wave elevation (m) for Phase 3 bow-impact spray emission. */
   prevHBow?: number;
+  /** v3 Atlas glyph swell this frame (atlas-glyph.ts; 1 / unset = her true size, always 1 with the press off). */
+  glyph?: number;
 }
 
 export class FleetSystem implements WorldSystem {
@@ -326,6 +348,17 @@ export class FleetSystem implements WorldSystem {
   private readonly frustum = new THREE.Frustum();
   private readonly pv = new THREE.Matrix4();
   private readonly sphere = new THREE.Sphere();
+  /** v3: the harbour's fleet prints with the woodblock press (its material was built with enableWoodblockFleet). */
+  private woodblock = false;
+  /** v3 Atlas glyph spacing clamp (atlas-glyph.ts), per boat in this.boats order; reused frame to frame. */
+  private readonly spacing = new GlyphSpacing();
+  private glyphX = new Float32Array(0);
+  private glyphZ = new Float32Array(0);
+  private glyphH = new Float32Array(0);
+  private glyphLoa = new Float32Array(0);
+  private glyphBeam = new Float32Array(0);
+  private glyphSkip = new Uint8Array(0);
+  private glyphCap = new Float32Array(0);
   private ctx: EngineContext | null = null;
   private failed = false;
   private logosAsked = false;
@@ -403,14 +436,19 @@ export class FleetSystem implements WorldSystem {
     }
     const { material, depth } = createFleetMaterials(getHarbourMaterials(ctx), ctx.uniforms, this.uniforms);
     this.material = material; this.depth = depth;
+    this.woodblock = material.userData.wbMrt === true;
     this.buildMesh(ctx, 1500);
     this.lines = new MooringLines(ctx.uniforms.uResolution, 700);
     ctx.scene.add(this.lines.object);
     this.riding = new RidingLights({ ...ctx.uniforms, uTime: this.uniforms.uFleetTime });
+    // v3: every riding light is held on the night ladder (Law 4) against the press's exposure
+    if (this.woodblock) this.riding.setLadder(woodblockGlobals.uWbExposure);
     ctx.scene.add(this.riding.object);
     this.fenders = new Fenders(getHarbourMaterials(ctx).kit());
     ctx.scene.add(this.fenders.mesh);
-    this.flags = new HouseFlags({ ...ctx.uniforms, uTime: this.uniforms.uFleetTime }, this.atlas, 1024, this.uniforms.uFleetScreen);
+    // v3: the Shoals distress chequer prints in the reserved One Scarlet (Law 3); v2 keeps its own red
+    this.flags = new HouseFlags({ ...ctx.uniforms, uTime: this.uniforms.uFleetTime }, this.atlas, 1024, this.uniforms.uFleetScreen,
+      this.woodblock ? { distress: ALARM_SCARLET_BAND.distressFlagHex } : {});
     ctx.scene.add(this.flags.mesh);
     this.mastSignals = new MastSignals(getHarbourMaterials(ctx).kit());
     ctx.scene.add(this.mastSignals.mesh);
@@ -462,7 +500,6 @@ export class FleetSystem implements WorldSystem {
     // posed, so that sphere culled the whole fleet from every close view that does not see the origin
     mesh.frustumCulled = false;
     mesh.sortObjects = false;
-    enableReflectLayer(mesh);
     for (const [id, g] of geos) this.geomIds.set(id, mesh.addGeometry(g));
     this.mesh = mesh;
     this.ensureData(maxInstances);
@@ -504,6 +541,26 @@ export class FleetSystem implements WorldSystem {
       this.ensureData(n);
     }
     return mesh.addInstance(geom);
+  }
+
+  /** v3 Atlas glyph spacing clamp: the boats' poses in this.boats order (mirrors update()'s id walk), then their caps. */
+  private glyphSpacing(pose: NonNullable<HarbourSim["pose"]>, n: number): void {
+    const m = this.boats.length;
+    if (this.glyphX.length < m) {
+      const k = Math.ceil(m * 1.5);
+      this.glyphX = new Float32Array(k); this.glyphZ = new Float32Array(k); this.glyphH = new Float32Array(k);
+      this.glyphLoa = new Float32Array(k); this.glyphBeam = new Float32Array(k); this.glyphSkip = new Uint8Array(k); this.glyphCap = new Float32Array(k);
+    }
+    let count = 0;
+    for (let i = 0; i < n && count < m; i++) {
+      const b = this.boats[count];
+      if (b.id !== pose.ids[i]) continue;
+      this.glyphX[count] = pose.position[i * 3]; this.glyphZ[count] = pose.position[i * 3 + 2]; this.glyphH[count] = pose.heading[i];
+      this.glyphLoa[count] = b.loa; this.glyphBeam[count] = b.beam; this.glyphSkip[count] = b.wrecked ? 1 : 0;
+      count++;
+    }
+    this.glyphCap.fill(Infinity, count);
+    this.spacing.caps(count, this.glyphX, this.glyphZ, this.glyphH, this.glyphLoa, this.glyphBeam, this.glyphCap, this.glyphSkip);
   }
 
   private writeData(inst: number, furl: number, swing: number, hi: number, r: number, g: number, b: number, slot: number, flag = 1, far = 0, struck = false): void {
@@ -552,7 +609,7 @@ export class FleetSystem implements WorldSystem {
 
   private paintFor(id: string | null, family: string, brandColor: string | null): Float32Array {
     const p = new Float32Array(PAINT_TEXELS * 4), o = 0;
-    if (brandColor) { const d = sailDye(brandColor); p.set(d.rgb, o + 16); p[o + 19] = d.mode; }
+    if (brandColor) { const d = sailDye(brandColor, family); p.set(d.rgb, o + 16); p[o + 19] = d.mode; }
     if (id) {
       const lv = liveryFor(id, family);
       p.set(linear(TOPSIDE[lv.topside]), o); p[o + 3] = lv.nameBoard ? 1 : 0;
@@ -728,12 +785,12 @@ export class FleetSystem implements WorldSystem {
     const rec: BoatRec = {
       id: boat.id, source: boat, inst: this.addInstance(geomCur), variant, scale, loa, beam: variant.beam * scale,
       geomFull, geomLod, geomWreck, geomCur, wrecked, dead: wrecked,
-      swing: 0, heel: 0, hi: 0, px: 0, pz: 0, vx: 0, vz: 0, seen: false,
+      swing: 0, heel: 0, stormHeel: 0, hi: 0, px: 0, pz: 0, vx: 0, vz: 0, seen: false,
       phi: hash01(boat.id + "#bob") * Math.PI * 2, slot: -1, brand: new THREE.Color(boat.brandColor), flagBrand: flagPigment(boat.brandColor),
       bollardSlot: null, bow: null, med: false, stern: null, visible: false, dist: 0,
       reading: sternLampLit(boat, "under-way"), lit: sternLampLit(boat, "moored"), flag: 1, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0, struck: false,
       mastK: titan ? 2 : hash01(boat.id + "#mast"), titan, reserve, cx: 0, cy: 0, cz: 0, r: loa * 0.5, top: variant.top * scale,
-      swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id),
+      swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
     if (staging) { staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false); rec.posed = false; }
     this.writePaint(rec.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor);
@@ -1179,8 +1236,7 @@ export class FleetSystem implements WorldSystem {
     const wakeCollars = ctx.services.get("wakeCollars");
     const wakeRibbons = ctx.services.get("wakeRibbons");
     const spray = ctx.services.get("spray");
-    const dynPool: DynPoolService | undefined = ctx.services.get("dynPool");
-    const mirrorFrustum = this.ocean?.mirrorFrustum?.() ?? null;
+    const dynPool: DynPoolService | undefined = this.tier === FLEET_TIERS.low ? undefined : ctx.services.get("dynPool");
     const revision = sim?.resumeRevision ?? 0;
     const reconciled = revision !== this.resumeRevision;
     if (reconciled) {
@@ -1259,6 +1315,13 @@ export class FleetSystem implements WorldSystem {
     }
     if (sigReadings && sigReadings.version > 0) this.bunting?.sync(sigReadings.maidens, frame.nowMs, dt, reducedMotion, cam.position);
 
+    // v3 Atlas glyph floor (atlas-glyph.ts): with the press on, every live hull swells about her waterline origin as
+    // the camera climbs to the Atlas, clamped by her neighbours; her flags, signals, lamps and picking follow
+    const glyphMix = this.woodblock ? woodblockAtlasMix(ctx.rig) : 0;
+    const glyphOn = atlasGlyphK(glyphMix) > 0;
+    if (glyphOn) this.glyphSpacing(pose!, n);
+    const glyphEase = 1 - Math.exp(-dt * 6);
+
     this.mastheads.begin(pose?.ids ?? [], n);
     let posed = 0;
     for (let i = 0, bi = 0; i < n && bi < this.boats.length; i++) {
@@ -1293,18 +1356,29 @@ export class FleetSystem implements WorldSystem {
       const heelT = pose!.heel[i] * brail * (moving ? 1 + 1.3 * storm : 1) + mo.heel;
       if (reconciled) b.heel = heelT;
       else b.heel += (heelT - b.heel) * ease.heel;
+      // v3: heavy DEWS wind lays her further over, eased in and out; reduced motion holds her where she lies
+      if (this.woodblock && !reducedMotion) {
+        const stormT = moving && !b.wrecked ? stormHeel(b.heel, storm, sail) : 0;
+        const was = b.stormHeel || 0;
+        b.stormHeel = reconciled ? stormT : was + (stormT - was) * ease.heel;
+      }
       const hiT = b.id === this.hover ? 1 : b.id === this.selected ? 0.5 : 0;
       b.hi += (hiT - b.hi) * hiK;
+      // v3 Atlas glyph: her swell, eased so a passing neighbour's clamp never pops her (1 with the press off)
+      const glyphT = glyphOn && !b.wrecked && pose!.position[i * 3 + 1] <= 0.5
+        ? atlasGlyphScale(glyphMix, atlasGlyphPeak(b.source.hullClass, b.loa, b.dist > 0 ? pxPerM / b.dist : Infinity), this.glyphCap[bi - 1])
+        : 1;
+      const glyphWas = b.glyph ?? 1;
+      const glyph = b.glyph = reconciled || Math.abs(glyphT - glyphWas) < 1e-3 ? glyphT : glyphWas + (glyphT - glyphWas) * glyphEase;
 
       // Reject against the whole swell/rig envelope before the five-point sea sample.
       // Launch/wreck ground heights and interaction/debug always take the exact path.
-      this.sphere.center.set(x, b.top * 0.4, z);
-      this.sphere.radius = Math.max(b.loa * 0.55, b.top * 0.55, b.visualRadius + b.top * 0.4)
+      this.sphere.center.set(x, b.top * 0.4 * glyph, z);
+      this.sphere.radius = Math.max(b.loa * 0.55, b.top * 0.55, b.visualRadius + b.top * 0.4) * glyph
         + SWELL_ENVELOPE + Math.abs(mo.surge) + 1.35 * (0.25 + 0.012 * b.loa) + 0.05 + windReach;
       const poseHull = this.needsFullPose || b.wrecked || pose!.position[i * 3 + 1] > 0.5
         || b.id === this.selected || b.id === this.hover || b.hi > 0.05 || this.debug !== null
         || this.frustum.intersectsSphere(this.sphere)
-        || (mirrorFrustum !== null && mirrorFrustum.intersectsSphere(this.sphere))
         || (mesh.castShadow && (!shadowFrustum || shadowFrustum.intersectsSphere(this.sphere)));
 
       // swell: bob, pitch, roll from the sea surface under the hull (big hulls average more)
@@ -1329,8 +1403,8 @@ export class FleetSystem implements WorldSystem {
       const onWays = pose!.position[i * 3 + 1] > 0.5 && !!ground;
 
       // Keep exact picking / screenPosition bounds, swell cache, velocity and rig history even offscreen.
-      const cy = bob + b.top * 0.4;
-      this.sphere.center.set(x, cy, z); this.sphere.radius = Math.max(b.loa * 0.55, b.top * 0.55);
+      const cy = bob + b.top * 0.4 * glyph;
+      this.sphere.center.set(x, cy, z); this.sphere.radius = Math.max(b.loa * 0.55, b.top * 0.55) * glyph;
       b.cx = x; b.cy = cy; b.cz = z; b.r = this.sphere.radius;
       b.visible = poseHull && this.frustum.intersectsSphere(this.sphere);
       if (contacts && b.visible && !b.wrecked && !onWays) contacts.hull(x, h0, z, h, b.loa * 0.42, b.beam * 0.42, b.variant.bowCleat.y * b.scale, handover);
@@ -1372,11 +1446,13 @@ export class FleetSystem implements WorldSystem {
           this.e.set(b.heel, h - Math.PI / 2, 0.05, "YZX");
           this.v.set(x, (ground ? ground.heightAt(x, z) : 0) - b.beam * 0.22, z);
         } else {
-          this.e.set(b.heel + roll, sh - Math.PI / 2, pitch, "YZX");
+          // (the eased storm heel re-clamped to the room her own heel leaves under STORM_HEEL_MAX)
+          const wbHeel = b.stormHeel || 0, room = wbHeel === 0 ? 0 : Math.max(0, STORM_HEEL_MAX - Math.abs(b.heel));
+          this.e.set(b.heel + THREE.MathUtils.clamp(wbHeel, -room, room) + roll, sh - Math.PI / 2, pitch, "YZX");
           this.v.set(sx, bob, sz);
         }
         this.q.setFromEuler(this.e);
-        this.m4.compose(this.v, this.q, this.s.setScalar(b.scale));
+        this.m4.compose(this.v, this.q, this.s.setScalar(b.scale * glyph));
         mesh.setMatrixAt(b.inst, this.m4);
       }
 
@@ -1392,7 +1468,7 @@ export class FleetSystem implements WorldSystem {
       b.flag = b.loa >= 12 ? 1 : b.flag ? (px > 55 ? 1 : 0) : (px > 72 ? 1 : 0);
       const far = b.hi > 0.05 || b.wrecked ? 0 : 1 - THREE.MathUtils.smoothstep(px, SPAR_FAR, SPAR_NEAR);
       // Analytical shapes and their supporting mast survive decorative flag range and rig culling.
-      const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale, b.loa, pxPerM / b.dist);
+      const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale * glyph, b.loa, pxPerM / b.dist);
       b.struck = !signalling && !moving && sail < 0.1 && b.mastK < far * STRIKE_SHARE;
       if (!moving && !b.wrecked && !b.struck && !b.titan && b.visible) this.mastheads.set(i, this.lampAt(b.variant.masthead.x, b.variant.masthead.y, b.variant.masthead.z));
 
@@ -1453,7 +1529,7 @@ export class FleetSystem implements WorldSystem {
         if (b.wrecked) this.writeMotion(b.inst, 0, 0, 0, 0); else this.writeMotion(b.inst, mo.fill, mo.shake, lantern, b.row);
       }
 
-      // S-3 dynamic boat-to-water night pools + hero GGX glint candidates (all tiers): Titan galleries/temples/rotundas/vaults/USDS brazier
+      // Decorative glints and reflections only. The riding and analytical lamps below survive on Low.
       if (dynPool && glow > 0.02 && b.titan && !b.wrecked && !onWays && (b.visible || b.dist < 1600)) {
         const tk = decorLampK(x, h0 + 2.5, z, glow);
         if (tk > 0.02) {
@@ -1492,29 +1568,37 @@ export class FleetSystem implements WorldSystem {
       // night: under way, masthead + red/green sidelights (+ the stern light); anchored, an anchor light;
       // moored, only some hulls show a dim one. Stern / anchor lamps are lit only with a peg reading: analytical (D11),
       // they show at once (as their lantern glass does), never held back by the lamp round or the arrival beat; the
-      // masthead and sidelights are navigation decoration and keep both.
+      // masthead and sidelights are navigation decoration and keep both. v3 woodblock (Laws 3 and 4): no red / green
+      // dots and no star glints; a parchment masthead bead and the amber stern / riding lanterns, every one held on the
+      // night ladder (riding-lights.ts setLadder): decorative lanterns, the selected or hovered ship one rung up.
       if (glowK > 0.001 && b.visible && !b.wrecked && (moving || (pegLive && ((ph === PH_ANCHORED && b.reading) || b.lit)))) {
         const v = b.variant, rl = this.riding;
         const lampAt = this.lampAt;
+        const wb = this.woodblock;
+        const cap = b.hi > 0.05 ? WOODBLOCK_NAV_SELECTED_CAP : WOODBLOCK_NAV_CAP;
         if (moving) {
           const dk = dynPool && glow > 0.02 ? decorLampK(x, h0 + 2, z, glow) : 0;
           const mh = lampAt(v.masthead.x, v.masthead.y, v.masthead.z);
-          rl.add(mh.x, mh.y, mh.z, LAMP_WARM.r * 5, LAMP_WARM.g * 5, LAMP_WARM.b * 5, 0.42, h0, 0.6);
+          const mc = wb ? WB_LAMP_MAST : LAMP_WARM;
+          rl.add(mh.x, mh.y, mh.z, mc.r * 5, mc.g * 5, mc.b * 5, wb ? 0.34 : 0.42, h0, 0.6, false, cap);
           if (dk > 0.02) {
-            dynPool!.light(mh.x, mh.z, mh.y, 4.5, LAMP_WARM.r * 0.75 * dk, LAMP_WARM.g * 0.75 * dk, LAMP_WARM.b * 0.75 * dk);
-            if (b.dist < 700) dynPool!.glint?.(mh.x, mh.y, mh.z, LAMP_WARM.r * 0.95 * dk, LAMP_WARM.g * 0.95 * dk, LAMP_WARM.b * 0.95 * dk, 58, b.titan ? 1.7 : 1.35);
+            dynPool!.light(mh.x, mh.z, mh.y, 4.5, mc.r * 0.75 * dk, mc.g * 0.75 * dk, mc.b * 0.75 * dk);
+            if (b.dist < 700 && !wb) dynPool!.glint?.(mh.x, mh.y, mh.z, LAMP_WARM.r * 0.95 * dk, LAMP_WARM.g * 0.95 * dk, LAMP_WARM.b * 0.95 * dk, 58, b.titan ? 1.7 : 1.35);
           }
-          const bx = v.bowCleat.x * 0.7, by = v.bowCleat.y + 0.55, bz = v.beam * 0.42;
-          const pl = lampAt(bx, by, -bz);
-          rl.add(pl.x, pl.y, pl.z, LAMP_RED.r * 3.2, LAMP_RED.g * 3.2, LAMP_RED.b * 3.2, 0.3, h0, 0.7);
-          if (dk > 0.02) dynPool!.light(pl.x, pl.z, pl.y, 3.8, LAMP_RED.r * 0.65 * dk, LAMP_RED.g * 0.65 * dk, LAMP_RED.b * 0.65 * dk);
-          const sl = lampAt(bx, by, bz);
-          rl.add(sl.x, sl.y, sl.z, LAMP_GREEN.r * 2.8, LAMP_GREEN.g * 2.8, LAMP_GREEN.b * 2.8, 0.3, h0, 0.7);
-          if (dk > 0.02) dynPool!.light(sl.x, sl.z, sl.y, 3.8, LAMP_GREEN.r * 0.55 * dk, LAMP_GREEN.g * 0.55 * dk, LAMP_GREEN.b * 0.55 * dk);
+          if (!wb) {
+            const bx = v.bowCleat.x * 0.7, by = v.bowCleat.y + 0.55, bz = v.beam * 0.42;
+            const pl = lampAt(bx, by, -bz);
+            rl.add(pl.x, pl.y, pl.z, LAMP_RED.r * 3.2, LAMP_RED.g * 3.2, LAMP_RED.b * 3.2, 0.3, h0, 0.7);
+            if (dk > 0.02) dynPool!.light(pl.x, pl.z, pl.y, 3.8, LAMP_RED.r * 0.65 * dk, LAMP_RED.g * 0.65 * dk, LAMP_RED.b * 0.65 * dk);
+            const sl = lampAt(bx, by, bz);
+            rl.add(sl.x, sl.y, sl.z, LAMP_GREEN.r * 2.8, LAMP_GREEN.g * 2.8, LAMP_GREEN.b * 2.8, 0.3, h0, 0.7);
+            if (dk > 0.02) dynPool!.light(sl.x, sl.z, sl.y, 3.8, LAMP_GREEN.r * 0.55 * dk, LAMP_GREEN.g * 0.55 * dk, LAMP_GREEN.b * 0.55 * dk);
+          }
           if (b.reading && pegLive) {
             const sp = lampAt(v.sternLantern.x, v.sternLantern.y, v.sternLantern.z);
-            rl.add(sp.x, sp.y, sp.z, LAMP_WARM.r * 2.2, LAMP_WARM.g * 2.2, LAMP_WARM.b * 2.2, 0.26, h0, 0.8, true);
-            if (dynPool && glow > 0.02) dynPool.light(sp.x, sp.z, sp.y, 4.0, LAMP_WARM.r * 0.60 * glowK, LAMP_WARM.g * 0.60 * glowK, LAMP_WARM.b * 0.60 * glowK);
+            const sc = wb ? WB_LAMP_STERN : LAMP_WARM;
+            rl.add(sp.x, sp.y, sp.z, sc.r * 2.2, sc.g * 2.2, sc.b * 2.2, 0.26, h0, 0.8, true, cap);
+            if (dynPool && glow > 0.02) dynPool.light(sp.x, sp.z, sp.y, 4.0, sc.r * 0.60 * glowK, sc.g * 0.60 * glowK, sc.b * 0.60 * glowK);
           }
         } else {
           const k = ph === PH_ANCHORED ? 1.3 : 0.65;
@@ -1522,10 +1606,11 @@ export class FleetSystem implements WorldSystem {
           // light is her stern lantern (06-F6)
           const mh = ph !== PH_ANCHORED ? lampAt(v.sternLantern.x, v.sternLantern.y, v.sternLantern.z)
             : b.struck ? lampAt(v.bowCleat.x * 0.8, v.bowCleat.y + 1.2, 0) : lampAt(v.masthead.x, v.masthead.y, v.masthead.z);
-          rl.add(mh.x, mh.y, mh.z, LAMP_WARM.r * k, LAMP_WARM.g * k, LAMP_WARM.b * k, ph === PH_ANCHORED ? 0.26 : 0.17, h0, 0.5, true);
+          const ac = wb ? WB_LAMP_ANCHOR : LAMP_WARM;
+          rl.add(mh.x, mh.y, mh.z, ac.r * k, ac.g * k, ac.b * k, ph === PH_ANCHORED ? 0.26 : 0.17, h0, 0.5, true, cap);
           if (dynPool && glow > 0.02) {
-            dynPool.light(mh.x, mh.z, mh.y, 4.0, LAMP_WARM.r * 0.48 * glowK, LAMP_WARM.g * 0.48 * glowK, LAMP_WARM.b * 0.48 * glowK);
-            if (b.dist < 460 && (b.titan || ph === PH_ANCHORED)) {
+            dynPool.light(mh.x, mh.z, mh.y, 4.0, ac.r * 0.48 * glowK, ac.g * 0.48 * glowK, ac.b * 0.48 * glowK);
+            if (b.dist < 460 && (b.titan || ph === PH_ANCHORED) && !wb) {
               dynPool.glint?.(mh.x, mh.y, mh.z, LAMP_WARM.r * 0.72 * glowK, LAMP_WARM.g * 0.72 * glowK, LAMP_WARM.b * 0.72 * glowK, 52, b.titan ? 1.45 : 1.15);
             }
           }
@@ -1878,12 +1963,15 @@ export class FleetSystem implements WorldSystem {
         ray.origin.copy(cam.position);
         ray.direction.copy(ndc).unproject(cam).sub(cam.position).normalize();
         let best: PickHit | null = null, bestT = Infinity, bestProximity = Infinity;
+        // The archipelago's exact BVH (arch piers, crags, roofs) when present, else the height field: a hull hidden
+        // behind Heptastadion stone is never picked through it, and the height field can never overrule the BVH.
+        const occluders = occlusionSources(ctx);
         for (const b of this.boats) {
           if (!b.visible) continue;
           // a slim capsule-ish test: the hull sphere, shrunk toward the mast line for long hulls
           sph.center.set(b.cx, b.cy, b.cz); sph.radius = Math.max(b.r * 0.75, 3);
           const hit = ray.intersectSphere(sph, tmp);
-          if (!hit || terrainOccludes(getGround(ctx), cam.position, tmp.x, tmp.y, tmp.z)) continue;
+          if (!hit || isPointOccluded(occluders, cam.position, tmp.x, tmp.y, tmp.z)) continue;
           const t = tmp.distanceTo(ray.origin);
           const proximity = Math.sqrt(ray.distanceSqToPoint(sph.center)) / Math.max(1, cam.position.distanceTo(sph.center));
           if (proximity < bestProximity || (proximity === bestProximity && (t < bestT || (t === bestT && b.id < (best?.id ?? ""))))) {
@@ -1910,7 +1998,8 @@ export class FleetSystem implements WorldSystem {
         if (kind === "boat") {
           const b = this.byId.get(id);
           if (!b) return { x: 0, y: 0, visible: false };
-          tmp.set(b.cx, b.cy - b.top * 0.4 + b.top, b.cz);
+          const g = b.glyph ?? 1;
+          tmp.set(b.cx, b.cy - b.top * 0.4 * g + b.top * g, b.cz);
         } else {
           const lm = this.layout?.landmarks.find((l) => l.id === id);
           if (!lm) return { x: 0, y: 0, visible: false };

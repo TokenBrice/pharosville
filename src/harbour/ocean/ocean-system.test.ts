@@ -5,21 +5,18 @@ import type { EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { preparationMaterial } from "../engine/prepare";
 import { TIERS, type QualitySettings } from "../engine/quality";
-import { extraEnabled } from "../engine/extras";
-import { HiZSSR } from "./hiz-ssr";
-import { PlanarMirror } from "./planar-mirror";
+import { WakeRibbons } from "./wake-ribbons";
 import { MAX_NIGHT_GLINTS, OceanSystem } from "./ocean-system";
 import { SDF_COAST_RANGE, sdfMainlandFade } from "./sea-sdf";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
-import { SceneCapture } from "./scene-capture";
 import { OCEAN_FRAG } from "./ocean-material";
-import { pointSwellCache, SEA_STATES, swellPhase, waveHeight, WAVES } from "./waves";
+import { hullSwellCache, pointSwellCache, SEA_STATES, waveHeight } from "./waves";
+import { lampWaveUniforms } from "../lights/lamp-wave";
 import { FullscreenPass } from "./gpu-bake";
 
-vi.mock("../engine/extras", async (load) => ({ ...(await load<typeof import("../engine/extras")>()), extraEnabled: vi.fn((name: string) => name !== "mirror") }));
-vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }) }));
+vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), release() {} }) }));
 vi.mock("./sdf-image", () => ({ loadSdfImage: async () => ({ width: 1, height: 1, data: new Uint8Array(4), coast: new Uint8Array(1) }) }));
-afterEach(() => { vi.mocked(extraEnabled).mockReset(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** Evaluate top-level #ifdef/#ifndef/#else/#endif blocks for HB_LITE and count active fragment samplers. */
 function countActiveSamplers(src: string, lite: boolean): number {
@@ -46,7 +43,7 @@ function countActiveSamplers(src: string, lite: boolean): number {
 }
 
 describe("ocean feature preparation", () => {
-  it("prepares explicit biolum/lite recipes without changing live defines, and compiles zero variants between High and Medium", async () => {
+  it("prepares full/lite recipes without changing live defines, and compiles zero variants between High and Medium", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const listeners = new Set<(q: QualitySettings) => void>();
     const quality = { tier: "medium", onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
@@ -57,20 +54,16 @@ describe("ocean feature preparation", () => {
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const ocean = ctx.services.get("ocean")!, defines = { ...material.defines };
     const keys = new Set<string>(), version = material.version;
-    for (const biolum of [false, true]) for (const tier of ["high", "medium", "low"] as const) {
-      ctx.uniforms.uFoliage.value.y = biolum ? 1 : 0;
+    for (const season of [0, 1]) for (const tier of ["high", "medium", "low"] as const) {
+      ctx.uniforms.uFoliage.value.y = season;
       const liveKey = material.customProgramCacheKey(), restore = ocean.preparationScope(tier);
       const owned = preparationMaterial(material), shader = { ...THREE.ShaderLib.basic, uniforms: {}, defines: {} } as THREE.WebGLProgramParametersWithUniforms;
       owned.onBeforeCompile(shader, {} as THREE.WebGLRenderer); keys.add(owned.customProgramCacheKey()); restore();
       expect("HB_LITE" in shader.defines!).toBe(tier === "low");
-      expect("HB_BIOLUM" in shader.defines!).toBe(biolum);
       expect(material.customProgramCacheKey()).toBe(liveKey); expect(material.defines).toEqual(defines); expect(material.version).toBe(version);
       owned.dispose();
     }
-    // High & Medium share one HB_OCEAN_FULL shader -> only 4 total recipes (2 tiers × 2 seasonal bits)
-    expect(keys.size).toBe(4);
-    expect(ocean.featureIdentity?.("high")).toBe(ocean.featureIdentity?.("medium"));
-    expect(ocean.featureIdentity?.("low")).not.toBe(ocean.featureIdentity?.("high"));
+    expect(keys).toEqual(new Set(["hb_ocean_0", "hb_ocean_1"]));
 
     // High <-> Medium triggers ZERO material recompiles
     quality.tier = "high";
@@ -132,7 +125,7 @@ describe("E02 the retired mainland in the CPU sea", () => {
     const mid = ocean.coastAt(515, 0);
     expect(mid).toBeGreaterThan(-64); expect(mid).toBeLessThan(64);
     const s = THREE.MathUtils.smoothstep, damp = s(mid, 0, 34) * 0.9 + 0.1 * s(mid, -2, 2);
-    expect(ocean.heightAt(515, 0)).toBe(waveHeight(515, 0, 0, SEA_STATES[1].amp) * damp);
+    expect(ocean.dampAt(515, 0)).toBeCloseTo(damp, 12);
     expect(ocean.heightAt(0, 100)).toBe(0);
     expect(ocean.heightAt(0, 600)).toBeCloseTo(waveHeight(0, 600, 0, SEA_STATES[1].amp), 12);
     system.dispose(ctx);
@@ -147,12 +140,12 @@ describe("a fixed point's kept swell (P-PERF)", () => {
     ]) as Services } as unknown as EngineContext;
     const system = new OceanSystem(); await system.init(ctx);
     const ocean = ctx.services.get("ocean")!;
-    const internals = system as unknown as { coastR: Uint8Array; sdfVersion: number; time: number };
+    const internals = system as unknown as { coastR: Uint8Array; time: number };
     const point = pointSwellCache();
     const steps = [[505, 12], [505, 12], [520, -8], [100, 0], "sdf", [100, 0], [505, 12]] as const;
     let worst = 0, water = 0;
     for (const step of steps) {
-      if (step === "sdf") { internals.coastR[0] = 255; internals.sdfVersion++; continue; }
+      if (step === "sdf") { internals.coastR[0] = 255; continue; }
       for (const t of [0, 0.016, 1, 3600.5, 86400.25]) {
         internals.time = t;
         const want = ocean.heightAt(step[0], step[1]);
@@ -166,10 +159,10 @@ describe("a fixed point's kept swell (P-PERF)", () => {
   });
 });
 
-describe("Phase 0–2 ocean contracts (15/16 sampler cap, uDynPoolBounds, hero night glints, FFT & ProjectedGrid)", () => {
+describe("Painted sea, wake and light fields", () => {
   it("stays strictly within the WebGL2 15/16 fragment sampler budget in both Full (High/Med) and Lite (Low) variants", () => {
-    expect(countActiveSamplers(OCEAN_FRAG, false)).toBe(15);
-    expect(countActiveSamplers(OCEAN_FRAG, true)).toBe(13);
+    expect(countActiveSamplers(OCEAN_FRAG, false)).toBe(9);
+    expect(countActiveSamplers(OCEAN_FRAG, true)).toBe(7);
   });
 
   it("toggles wakeCollars.enabled on High, exposes dampAt, decouples uDynPoolBounds from uWakeBounds, and binds hero night glints", async () => {
@@ -186,6 +179,10 @@ describe("Phase 0–2 ocean contracts (15/16 sampler cap, uDynPoolBounds, hero n
     const collars = ctx.services.get("wakeCollars")!;
     const ribbons = ctx.services.get("wakeRibbons")!;
 
+    expect(mat.uniforms.uHaze).toBe(ctx.uniforms.uHaze);
+    // Reflected decorative pools must follow the same live arrival and dusk controls as their lamps.
+    for (const [key, binding] of Object.entries(lampWaveUniforms)) expect(mat.uniforms[key]).toBe(binding);
+    expect(OCEAN_FRAG).toContain("hbLampGlow(uWindowGlow, rank)");
     expect(collars.enabled).toBe(false);
     expect(ribbons.active).toBe(true);
     expect(mat.uniforms.uProjGridOn.value).toBe(1);
@@ -242,8 +239,8 @@ describe("Phase 0–2 ocean contracts (15/16 sampler cap, uDynPoolBounds, hero n
   });
 });
 
-describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustics & Tiered Reflections", () => {
-  it("configures ocean as first transparent draw (renderOrder -10, depthWrite true, NoBlending) with texelFetch refraction", async () => {
+describe("Ocean render order and wave sampling", () => {
+  it("configures ocean as first transparent draw (renderOrder -10, depthWrite true, NoBlending)", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const ctx = {
       scene: new THREE.Scene(),
@@ -262,58 +259,29 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
     expect(mat.depthWrite).toBe(true);
     expect(mat.depthTest).toBe(true);
     expect(mat.blending).toBe(THREE.NoBlending);
-    expect(mat.uniforms.uCapColor).toBeDefined();
-    expect(mat.uniforms.uCapDepth).toBeDefined();
-    expect(mat.uniforms.uCapReady.value).toBe(0);
-    expect(mat.uniforms.uCapSize).toBeDefined();
-    expect(mat.uniforms.uCausticMap).toBeDefined();
-    expect(mat.uniforms.uCausticBounds).toBeDefined();
-    expect(mat.uniforms.uCausticMode.value).toBe(1);
-    expect(mat.uniforms.uFftAtlas).toBeDefined();
-    expect(mat.uniforms.uMirrorTex).toBeDefined();
-    expect(ctx.scene.getObjectByName("ocean-seabed")).toBeDefined();
-    expect(OCEAN_FRAG).toContain("texelFetch(uCapColor,");
-
-    system.dispose(ctx);
     expect(ctx.scene.getObjectByName("ocean-seabed")).toBeUndefined();
+    expect(Object.keys(mat.uniforms).join(" ")).not.toMatch(/u(Cap|Caustic|Fft|Mirror|Planar|Reflect)/);
+    system.dispose(ctx);
+    expect(ctx.scene.children).toHaveLength(0);
   });
 
-  it.each([
-    { disabled: "none", highMode: 2, mediumMode: 1 },
-    { disabled: "planar", highMode: 1, mediumMode: 1 },
-    { disabled: "mirror", highMode: 0, mediumMode: 0 },
-  ])("guards SceneCapture across tiers and requests mips only for active SSR (disabled: $disabled)", async ({ disabled, highMode, mediumMode }) => {
+  it("renders live ribbons only for the main colour draw, and releases preparation registrations", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
-    vi.mocked(extraEnabled).mockImplementation((name) => name !== disabled);
-    const planar = vi.spyOn(PlanarMirror.prototype, "render").mockImplementation(() => {});
-    const ssr = vi.spyOn(HiZSSR.prototype, "render").mockImplementation(() => {});
-    vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
-    const captureSpy = vi.spyOn(SceneCapture.prototype, "capture").mockImplementation(function (this: SceneCapture) {
-      this.uniforms.uCapReady.value = 1;
-    });
-
-    const listeners = new Set<(q: QualitySettings) => void>();
-    const quality = {
-      tier: "high" as "high" | "medium" | "low",
-      dpr: 1.5,
-      onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
-    };
+    const render = vi.spyOn(WakeRibbons.prototype, "render").mockImplementation(() => {});
+    const quality = { tier: "high", onChange: () => () => {} };
     const mainCamera = new THREE.PerspectiveCamera();
     const otherCamera = new THREE.PerspectiveCamera();
     const inputBuffer = new THREE.WebGLRenderTarget(800, 600, { depthBuffer: true });
     const otherTarget = new THREE.WebGLRenderTarget(400, 300, { depthBuffer: true });
     let activeTarget: THREE.WebGLRenderTarget | null = inputBuffer;
-    const renderer = {
-      getRenderTarget: () => activeTarget,
-      setRenderTarget: (rt: THREE.WebGLRenderTarget | null) => { activeTarget = rt; },
-      state: { bindFramebuffer: vi.fn(), setScissorTest: vi.fn() },
-    } as unknown as THREE.WebGLRenderer;
+    const renderer = { getRenderTarget: () => activeTarget } as THREE.WebGLRenderer;
     const registeredPrep: unknown[] = [];
     const preparation = { register: (entry: unknown) => { registeredPrep.push(entry); return () => { registeredPrep.pop(); }; } };
 
     const ctx = {
       scene: new THREE.Scene(),
       camera: mainCamera,
+      rig: { target: new THREE.Vector3(), distance: 400 },
       composer: { inputBuffer },
       renderer,
       uniforms: createWorldUniforms(),
@@ -334,116 +302,28 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
     const trigger = (cam: THREE.Camera) => mesh.onBeforeRender(renderer, ctx.scene, cam, mesh.geometry, mat, null as unknown as THREE.Group);
 
     trigger(mainCamera);
-    expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, false, highMode === 1);
-    expect(mat.uniforms.uReflectMode.value).toBe(highMode);
-    expect(planar).toHaveBeenCalledTimes(highMode === 2 ? 1 : 0);
-    expect(ssr).toHaveBeenCalledTimes(highMode === 1 ? 1 : 0);
-    expect(mat.uniforms.uCapReady.value).toBe(1);
-    expect(mat.uniforms.uCausticMode.value).toBe(2);
-
     trigger(otherCamera);
-    expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(mat.uniforms.uCapReady.value).toBe(0);
-
     activeTarget = otherTarget;
     trigger(mainCamera);
-    expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(mat.uniforms.uCapReady.value).toBe(0);
     activeTarget = inputBuffer;
-
-    const restorePrep = ocean.preparationScope("high");
+    const restore = ocean.preparationScope("high");
     trigger(mainCamera);
-    restorePrep();
-    expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(mat.uniforms.uCapReady.value).toBe(0);
-
-    const releaseSpy = vi.spyOn(SceneCapture.prototype, "release");
-    quality.dpr = 0.67;
-    for (const fn of listeners) fn(TIERS.low);
-    expect(ctx.scene.getObjectByName("ocean-seabed")?.visible).toBe(false);
-    expect(releaseSpy).toHaveBeenCalled();
+    restore();
+    expect(render).toHaveBeenCalledTimes(1);
     trigger(mainCamera);
-    expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(mat.uniforms.uCapReady.value).toBe(0);
-    quality.dpr = 1.25;
-
-    quality.tier = "medium";
-    for (const fn of listeners) fn(TIERS.medium);
-    expect(ctx.scene.getObjectByName("ocean-seabed")?.visible).toBe(true);
-    trigger(mainCamera);
-    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, true, mediumMode === 1);
-    expect(mat.uniforms.uReflectMode.value).toBe(mediumMode);
-    expect(mat.uniforms.uCausticMode.value).toBe(1);
-
-    quality.tier = "low";
-    for (const fn of listeners) fn(TIERS.low);
-    trigger(mainCamera);
-    expect(captureSpy).toHaveBeenLastCalledWith(renderer, inputBuffer, mainCamera, true, false);
-    expect(mat.uniforms.uCausticMode.value).toBe(0);
-
+    expect(render).toHaveBeenCalledTimes(2);
     system.dispose(ctx);
-    expect(registeredPrep.length).toBe(0);
+    expect(registeredPrep).toHaveLength(0);
     inputBuffer.dispose();
     otherTarget.dispose();
   });
 
-  it("skips disabled optional chunks (&extras=-refract,-fft,-planar) completely even if those chunks reject", async () => {
-    vi.resetModules();
-    vi.stubGlobal("location", { search: "?extras=-refract,-fft,-planar", hash: "" });
-    vi.doMock("../engine/extras", () => ({ extraEnabled: (name: string) => name === "mirror" }));
-    vi.doMock("./seabed", () => { throw new Error("seabed chunk failed"); });
-    vi.doMock("./caustics-pass", () => { throw new Error("caustics chunk failed"); });
-    vi.doMock("./fft/fft-system", () => { throw new Error("fft chunk failed"); });
-    vi.doMock("./planar-mirror", () => { throw new Error("planar chunk failed"); });
-    try {
-      const { FullscreenPass: FP } = await import("./gpu-bake");
-      vi.spyOn(FP.prototype, "render").mockImplementation(() => {});
-      const { OceanSystem: FreshOceanSystem } = await import("./ocean-system");
-      const listeners = new Set<(q: QualitySettings) => void>();
-      const quality = { tier: "high" as const, dpr: 1.5, onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
-      const ctx = {
-        scene: new THREE.Scene(),
-        camera: new THREE.PerspectiveCamera(),
-        composer: { addPass: vi.fn(), removePass: vi.fn(), inputBuffer: new THREE.WebGLRenderTarget(16, 16) },
-        renderer: {} as THREE.WebGLRenderer,
-        uniforms: createWorldUniforms(),
-        services: new Map<string, unknown>([
-          ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-500, -500, 500, 500] } }],
-          ["quality", quality],
-        ]) as Services,
-      } as unknown as EngineContext;
-
-      const system = new FreshOceanSystem();
-      await system.init(ctx);
-      expect(ctx.scene.getObjectByName("ocean-seabed")).toBeUndefined();
-      const mat = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
-      expect(mat.uniforms.uCapReady.value).toBe(0);
-      expect(mat.uniforms.uFftOn.value).toBe(0);
-      // With -planar on High, falls back to same-frame Hi-Z SSR (uReflectMode = 1)
-      expect(mat.uniforms.uReflectMode.value).toBe(1);
-
-      system.dispose(ctx);
-      ctx.composer.inputBuffer.dispose();
-    } finally {
-      vi.doUnmock("../engine/extras");
-      vi.doUnmock("./seabed");
-      vi.doUnmock("./caustics-pass");
-      vi.doUnmock("./fft/fft-system");
-      vi.doUnmock("./planar-mirror");
-      vi.resetModules();
-    }
-  });
-
-  it("defers importing/constructing upper-tier FFT, ProjectedGrid, WakeRibbons, PlanarMirror, and HiZSSR on Low startup", async () => {
+  it("defers the projected grid, ribbons and spray on Low startup", async () => {
     vi.resetModules();
     vi.stubGlobal("location", { search: "", hash: "" });
     vi.doMock("../engine/extras", () => ({ extraEnabled: () => true }));
     vi.doMock("./projected-grid", () => { throw new Error("projected-grid loaded on low"); });
     vi.doMock("./wake-ribbons", () => { throw new Error("wake-ribbons loaded on low"); });
-    vi.doMock("./fft/fft-system", () => { throw new Error("fft loaded on low"); });
-    vi.doMock("./planar-mirror", () => { throw new Error("planar-mirror loaded on low"); });
-    vi.doMock("./hiz-ssr", () => { throw new Error("hiz-ssr loaded on low"); });
     vi.doMock("./spray-system", () => { throw new Error("spray-system loaded on low"); });
     try {
       const { OceanSystem: FreshOceanSystem } = await import("./ocean-system");
@@ -459,78 +339,24 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
       const system = new FreshOceanSystem();
       await system.init(ctx);
       const mat = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
-      expect(mat.uniforms.uFftOn.value).toBe(0);
       expect(mat.uniforms.uProjGridOn.value).toBe(0);
       expect(mat.uniforms.uRibbonsOn.value).toBe(0);
-      expect(mat.uniforms.uReflectMode.value).toBe(0);
       system.dispose(ctx);
     } finally {
       vi.doUnmock("../engine/extras");
       vi.doUnmock("./projected-grid");
       vi.doUnmock("./wake-ribbons");
-      vi.doUnmock("./fft/fft-system");
-      vi.doUnmock("./planar-mirror");
-      vi.doUnmock("./hiz-ssr");
       vi.doUnmock("./spray-system");
       vi.resetModules();
     }
   });
 
-  it("inverts combined WAVES[0] + C0 FFT horizontal displacement in storm seas (< 0.025 m parity)", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const ctx = {
-      scene: new THREE.Scene(),
-      uniforms: createWorldUniforms(),
-      services: new Map<string, unknown>([
-        ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-1000, -1000, 1000, 1000] } }],
-        ["quality", { tier: "high", dpr: 1.5, onChange: () => () => {} }],
-      ]) as Services,
-    } as unknown as EngineContext;
-    const system = new OceanSystem();
-    await system.init(ctx);
-    const ocean = ctx.services.get("ocean")!;
-    const priv = system as unknown as {
-      fft: { setTier: (t: "high") => void; cpuMirror: { update: (t: number, ws: number, wx: number, wz: number, a: number, c: number) => void; sampleRawDisplacement: (x: number, z: number, out: [number, number, number]) => void } };
-      fftUpdated: boolean;
-      time: number;
-      seaU: { value: THREE.Vector4 };
-      coastR: Uint8Array;
-      sdfData: Uint8Array;
-    };
-    priv.coastR.fill(255); // open sea (coast = +64 m, damp = 1, shoreDamp = 1, shoalK = 0)
-    for (let i = 0; i < priv.sdfData.length; i += 4) { priv.sdfData[i] = 255; priv.sdfData[i + 1] = 255; }
-    priv.time = 12.0;
-    priv.seaU.value.set(0.85, 0.9, 1, 1);
-    priv.fft.setTier("high");
-    priv.fft.cpuMirror.update(12.0, 23, 0.8, -0.6, 0.85, 0.9);
-    priv.fftUpdated = true;
-
-    const w0 = WAVES[0]!;
-    const qa0 = w0.steep / (w0.k * WAVES.length);
-    const raw: [number, number, number] = [0, 0, 0];
-    let maxErr = 0;
-    for (let i = 0; i < 20; i++) {
-      const x0 = -320 + i * 37;
-      const z0 = 260 - i * 29;
-      const ph = swellPhase(x0, z0, 12.0);
-      priv.fft.cpuMirror.sampleRawDisplacement(x0, z0, raw);
-      const dx = qa0 * w0.dirX * Math.cos(ph) * 0.85 + raw[0];
-      const dy = w0.amp * Math.sin(ph) * 0.85 + raw[1];
-      const dz = qa0 * w0.dirZ * Math.cos(ph) * 0.85 + raw[2];
-      const hCpu = ocean.heightAt(x0 + dx, z0 + dz);
-      maxErr = Math.max(maxErr, Math.abs(hCpu - dy));
-    }
-    expect(maxErr).toBeLessThan(0.025);
-    system.dispose(ctx);
-  });
-
   it("keeps CPU buoyancy shoaling continuous across shipped shoreline texel boundaries (bilinear + mip2 parity)", async () => {
-    let sharp: typeof import("sharp").default | null = null;
-    try { sharp = (await import("sharp")).default; } catch { /* sharp unavailable */ }
-    if (!sharp) return;
+    const { default: sharp } = await import("sharp");
 
     vi.stubGlobal("location", { search: "", hash: "" });
     const layout = (await import("../data/layout.json")).default as unknown as {
+      version?: number;
       bounds: { min: [number, number, number]; max: [number, number, number] };
       sea: { bounds: [number, number, number, number] };
     };
@@ -560,8 +386,6 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
       sdfSize: number;
       buildSdfMipmaps: () => void;
       evalShoalAt: (x: number, z: number, out: [number, number, number]) => number;
-      fft: { setTier: (t: "high") => void; cpuMirror: { update: (t: number, ws: number, wx: number, wz: number, a: number, c: number) => void } };
-      fftUpdated: boolean;
       time: number;
       seaU: { value: THREE.Vector4 };
     };
@@ -571,9 +395,6 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
     priv.buildSdfMipmaps();
     priv.time = 12.0;
     priv.seaU.value.set(0.85, 0.9, 1, 1);
-    priv.fft.setTier("high");
-    priv.fft.cpuMirror.update(12.0, 23, 0.8, -0.6, 0.85, 0.9);
-    priv.fftUpdated = true;
 
     // GPU uSdf uses the exact CPU-built RGBA8 mipmap chain (generateMipmaps = false) so mip-2 bytes match 1:1
     const mips = priv.sdfTex.mipmaps as unknown as Array<{ data: Uint8Array; width: number; height: number }>;
@@ -607,7 +428,8 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
     const scz = (layout.bounds.min[2] + layout.bounds.max[2]) / 2;
     const gpuShoalRef = (x: number, z: number): [number, number, number] => {
       const u = (x - bx0) / bw, v = (z - bz0) / bh;
-      const mf = sdfMainlandFade(x, z, scx, scz);
+      // v3 has no retired mainland: the woodblock sea shader drops the 470..560 m radial fade (surface.ts `local`)
+      const mf = layout.version === 3 ? 0 : sdfMainlandFade(x, z, scx, scz);
       const r0 = sampleGpuRgba8(mips[0]!, u, v, 0);
       const g0 = sampleGpuRgba8(mips[0]!, u, v, 1);
       const coast = ((r0 + (1 - r0) * mf) - 0.5) * SDF_COAST_RANGE;
@@ -623,25 +445,54 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
       return shoalCoordsCpu(x, z, depth, coast, snx, snz, out);
     };
 
-    // Exact reported near-saddle shoreline point (-331.26738, -84.06113): CPU matches GPU-uploaded RGBA8 mip-2
-    const cpuPt: [number, number, number] = [0, 0, 0];
-    priv.evalShoalAt(-331.26738, -84.06113, cpuPt);
-    const gpuPt = gpuShoalRef(-331.26738, -84.06113);
-    expect(Math.hypot(cpuPt[0] - gpuPt[0], cpuPt[1] - gpuPt[1])).toBeLessThan(1e-3);
+    // Shipped v3 shorelines across the archipelago (the Shoals shelf first: the strongest shoaling on the chart).
+    // Each must genuinely shoal (inside the 0..28 m coastal band with a live shoalK) so the parity is not vacuous,
+    // and the CPU buoyancy must match the GPU-uploaded RGBA8 mip-0 / mip-2 reference.
+    expect(layout.version).toBe(3);
+    const shorePts: Array<[number, number]> = [[-282, -200], [-260, -134], [296, -178], [392, 364], [-518, 152], [-252, 356], [262, -398], [-44, -94], [572, -124]];
+    for (const [px, pz] of shorePts) {
+      const cpuPt: [number, number, number] = [0, 0, 0];
+      const coast = priv.evalShoalAt(px, pz, cpuPt);
+      expect(coast, `coast at ${px},${pz}`).toBeGreaterThan(0);
+      expect(coast, `coast at ${px},${pz}`).toBeLessThan(28);
+      expect(cpuPt[2], `shoalK at ${px},${pz}`).toBeGreaterThan(0.02);
+      const gpuPt = gpuShoalRef(px, pz);
+      expect(Math.hypot(cpuPt[0] - gpuPt[0], cpuPt[1] - gpuPt[1]), `parity at ${px},${pz}`).toBeLessThan(1e-3);
+      expect(cpuPt[2]).toBeCloseTo(gpuPt[2], 4);
+    }
 
-    // Exact reported shoreline texel-boundary crossing at z = -81.570898 m
-    const zCross = -81.570898;
+    // Shoals shoreline crossing of a mip-2 texel centre / mip-0 texel edge at x = -280.5 m (0.75 m texels from -768)
+    const zCross = -201.13;
+    const xEdge = -280.5;
     const a: [number, number, number] = [0, 0, 0];
     const b: [number, number, number] = [0, 0, 0];
-    priv.evalShoalAt(-318.572188, zCross, a);
-    priv.evalShoalAt(-318.562188, zCross, b);
+    const crossCoast = priv.evalShoalAt(xEdge - 0.005, zCross, a);
+    expect(crossCoast).toBeGreaterThan(0);
+    expect(crossCoast).toBeLessThan(28);
+    expect(a[2]).toBeGreaterThan(0.2);
+    priv.evalShoalAt(xEdge + 0.005, zCross, b);
     expect(b[0]).toBeGreaterThan(a[0]);
     expect(Math.hypot(b[0] - a[0], b[1] - a[1])).toBeLessThan(0.05);
 
-    // Fine 0.01 m sweep across [-319.0, -318.0] verifying monotonic shoal X and smooth buoyancy height
-    let prevH = ocean.heightAt(-319.0, zCross);
-    priv.evalShoalAt(-319.0, zCross, a);
-    for (let x = -318.99; x <= -318.0001; x += 0.01) {
+    const cache = hullSwellCache(), heights = new Float64Array(5);
+    for (const sea of SEA_STATES) {
+      priv.seaU.value.x = sea.amp;
+      for (const x of [xEdge, -282, 50, 750]) {
+        ocean.hullHeights(x, zCross, 8, 3, -1, 2, heights, cache);
+        const samples = [[x, zCross], [x + 8, zCross + 3], [x - 8, zCross - 3], [x - 1, zCross + 2], [x + 1, zCross - 2]];
+        samples.forEach(([sx, sz], i) => {
+          const [wx, wz, shoalK] = gpuShoalRef(sx, sz);
+          const expected = waveHeight(wx, wz, priv.time, sea.amp) * ocean.dampAt(sx, sz) * (1 + 0.24 * shoalK);
+          expect(heights[i]).toBeCloseTo(expected, 4);
+          expect(heights[i]).toBeCloseTo(ocean.heightAt(sx, sz), 8);
+        });
+      }
+    }
+
+    // Fine 0.01 m sweep across [-281.5, -279.5] (two mip-0 edges, one mip-2 centre) verifying monotonic shoal X and smooth buoyancy height
+    let prevH = ocean.heightAt(xEdge - 1, zCross);
+    priv.evalShoalAt(xEdge - 1, zCross, a);
+    for (let x = xEdge - 0.99; x <= xEdge + 0.9999; x += 0.01) {
       priv.evalShoalAt(x, zCross, b);
       expect(b[0] - a[0], `x=${x.toFixed(2)}`).toBeGreaterThan(0.002);
       const hNow = ocean.heightAt(x, zCross);
@@ -652,4 +503,31 @@ describe("Phase 1–2 render-order boundary, SceneCapture guard, Seabed, Caustic
 
     system.dispose(ctx);
   }, 30_000);
+});
+
+describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
+  it("starts off and follows unknown → current → banked/stale → recovery every frame", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    type Readings = { psi: { lit: boolean; score: number | null; reach: number; stale?: boolean } } | undefined;
+    const services = new Map<string, unknown>([
+      ["layout", { version: 3, bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] } }],
+    ]);
+    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: services as Services } as unknown as EngineContext;
+    const system = new OceanSystem(); await system.init(ctx);
+    const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
+    const psiOn = () => material.uniforms.uPsiOn!.value as number;
+    const step = (r: Readings) => {
+      if (r) services.set("readings", r); else services.delete("readings");
+      (system as unknown as { updateWoodblock(c: EngineContext): void }).updateWoodblock(ctx);
+      return psiOn();
+    };
+    expect(psiOn()).toBe(0);                                                                       // default: no fictitious reach
+    expect(step(undefined)).toBe(0);                                                               // unknown: no readings yet
+    expect(step({ psi: { lit: false, score: null, reach: 0 } })).toBe(0);                          // unknown reading
+    expect(step({ psi: { lit: true, score: 91, reach: 320 } })).toBe(1);                           // current
+    expect(step({ psi: { lit: false, score: null, reach: 0 } })).toBe(0);                          // stale → banked lantern
+    expect(step({ psi: { lit: true, score: 91, reach: 320, stale: true } })).toBe(0);              // flagged stale
+    expect(step({ psi: { lit: true, score: 88, reach: 300 } })).toBe(1);                           // recovery
+    system.dispose(ctx);
+  });
 });

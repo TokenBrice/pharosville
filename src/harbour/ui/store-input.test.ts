@@ -135,3 +135,269 @@ it("keeps a pointer-hovered tag and suppresses Escape until its world trigger is
   f.pick.mockReturnValue(f.hit); f.pointer("pointermove", 150, 1, "mouse"); f.frame();
   expect(f.store.getSnapshot().hover).toEqual(f.hit);
 });
+
+import { panelFixture } from "./__fixtures__/store";
+import { buildPlaceIndex } from "./place-index";
+import { VESSEL_DISTANCE, WATER_ZOOM } from "./store";
+import { PH_DOCKED } from "../sim/sim";
+import prodLayout from "../data/layout.json";
+import type { HarbourLayout } from "../layout/types";
+import type { CameraPreset } from "../engine/camera-rig";
+
+describe("2.1 navigation: place keys, the focus stack and landings", () => {
+  const nav = () => {
+    const f = panelFixture();
+    cleanups.push(f.dispose);
+    const canvas = f.ctx.renderer.domElement;
+    const press = (key: string, extra: KeyboardEventInit = {}) => dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+    const touch = () => canvas.dispatchEvent(Object.assign(new Event("pointerdown"), { pointerId: 9, pointerType: "mouse", button: 0, isPrimary: true, clientX: 10, clientY: 10 }));
+    const pose = (hit: Parameters<typeof f.store.select>[0]) => (f.store as unknown as { selectionPose(h: unknown, d?: number): CameraPreset | null }).selectionPose(hit);
+    return { ...f, canvas, press, touch, pose };
+  };
+  const index = buildPlaceIndex(prodLayout as unknown as HarbourLayout);
+
+  it("Tab cycles the archipelago's places round the arc once the world has focus; Shift+Tab goes back", () => {
+    const f = nav();
+    f.press("Tab");
+    expect(f.store.getSnapshot().selected).toBeNull(); // the overlay keeps Tab until the canvas is pressed
+    f.touch(); f.press("Tab");
+    expect(f.store.getSnapshot().selected).toEqual(index[0].subject);
+    expect(f.store.getSnapshot().announce).toBe(`${index[0].subtitle}, 1 of ${index.length}.`);
+    f.press("Tab");
+    expect(f.store.getSnapshot().selected).toEqual(index[1].subject);
+    f.press("Tab", { shiftKey: true }); f.press("Tab", { shiftKey: true });
+    expect(f.store.getSnapshot().selected).toEqual(index[index.length - 1].subject);
+  });
+
+  it("Backspace and Escape climb the focus stack to the archipelago; 0 rises to it from anywhere", () => {
+    const f = nav();
+    f.store.select(index[0].subject);
+    expect(f.store.getSnapshot().focusTrail?.map((c) => c.level)).toEqual(["archipelago", "island"]);
+    f.touch(); f.press("Backspace");
+    expect(f.store.getSnapshot().selected).toBeNull();
+    f.store.select({ kind: "landmark", id: "stroll-garden" });
+    f.press("Escape");
+    expect(f.store.getSnapshot().selected).toBeNull();
+    f.store.select({ kind: "landmark", id: "shoals" });
+    f.press("0");
+    expect(f.store.getSnapshot().selected).toBeNull();
+    expect(f.rig.gliding || f.rig.distance > 1000).toBe(true);
+  });
+
+  it("N turns back to the layout's north by the short way, keeping the zoom", () => {
+    const f = nav();
+    f.rig.orbit(0.5); f.frame(2);
+    const base = f.rig.yaw - f.rig.yawOffset, d = f.rig.pendingDistance;
+    f.press("n");
+    for (let i = 0; i < 240; i++) f.frame();
+    expect(f.rig.yaw).toBeCloseTo(base, 3);
+    expect(f.rig.distance).toBeCloseTo(d, 0);
+    expect(f.store.getSnapshot().announce).toBe("Facing north.");
+  });
+
+  it("lands a harbour on its island at the harbour-facing heading the rig allows (free orbit: the true heading)", () => {
+    const f = nav(), base = index.find((e) => e.chain === "Base")!;
+    const clamped = f.pose(base.subject)!;
+    expect(Math.abs(clamped.yawDeg)).toBeCloseTo(f.rig.yawRange * 180 / Math.PI, 3);
+    Object.defineProperty(f.rig, "yawRange", { get: () => Math.PI });
+    const free = f.pose(base.subject)!;
+    expect(free.yawDeg).toBeCloseTo(base.harbourFacingYawRad * 180 / Math.PI, 3);
+    expect(free.distance).toBeGreaterThanOrEqual(Math.min(base.focusDistance, f.rig.maxDistance) - 1);
+  });
+
+  it("frames a vessel close in, by hull class", () => {
+    const f = nav(), b = f.model.boats[0];
+    const p = f.pose({ kind: "boat", id: b.id })!;
+    expect(p.distance).toBeGreaterThanOrEqual(Math.max(f.rig.minDistance, VESSEL_DISTANCE.skiff) - 1);
+    expect(p.distance).toBeLessThanOrEqual(160);
+  });
+
+  it("double-click on open water zooms ×2.2 toward the point (Shift: out); on a subject it opens it", () => {
+    const f = nav();
+    vi.spyOn(f.store.picking, "pick").mockReturnValue(null);
+    (f.store.picking as unknown as { groundAt: () => [number, number, number] }).groundAt = () => [40, 0, 40];
+    const d0 = f.rig.distance;
+    f.canvas.dispatchEvent(Object.assign(new MouseEvent("dblclick", { clientX: 900, clientY: 400 })));
+    expect(f.rig.pendingDistance).toBeCloseTo(Math.max(f.rig.minDistance, d0 / WATER_ZOOM), 3);
+    f.rig.applyPreset({ target: [0, 0, 0], distance: 300, fovDeg: 25, pitchDeg: 26, yawDeg: 0 }, true);
+    f.canvas.dispatchEvent(Object.assign(new MouseEvent("dblclick", { clientX: 900, clientY: 400, shiftKey: true })));
+    expect(f.rig.pendingDistance).toBeCloseTo(300 * WATER_ZOOM, 3);
+    vi.mocked(f.store.picking.pick).mockReturnValue({ kind: "landmark", id: "shoals" });
+    f.canvas.dispatchEvent(new MouseEvent("dblclick", { clientX: 900, clientY: 400 }));
+    expect(f.store.getSnapshot().selected).toEqual({ kind: "landmark", id: "shoals" });
+  });
+
+  it("Follow holds a berthed vessel through zoom and orbit, and only a pan lets go", () => {
+    const f = nav(), id = f.model.boats[0].id;
+    f.ctx.services.set("sim", { pose: { count: 1, ids: [id], phase: new Uint8Array([PH_DOCKED]), slot: new Int32Array([0]), position: new Float32Array(3) }, layout: { slots: [], pierChains: new Map() } } as never);
+    f.store.select({ kind: "boat", id }, { fly: false });
+    f.store.setFollow(id);
+    for (let i = 0; i < 200; i++) f.frame();
+    expect(f.store.getSnapshot().follow).toBe(id); // docked: no 2 s release
+    f.store.keyZoom(1); f.frame();
+    f.rig.orbit(0.1); f.frame();
+    expect(f.store.getSnapshot().follow).toBe(id);
+    f.rig.pan(20, 0); f.frame();
+    expect(f.store.getSnapshot().follow).toBeNull();
+  });
+
+  it("Show voyage frames the vessel's whole circuit and says how many ports", () => {
+    const f = nav(), b = f.model.boats.find((x) => x.circuit.length > 0) ?? f.model.boats[0];
+    expect(f.store.showVesselVoyage(b.id)).toBe(true);
+    expect(f.store.getSnapshot()).toMatchObject({ selected: { kind: "boat", id: b.id }, voyage: b.id });
+    expect(f.store.getSnapshot().announce).toMatch(/voyage: \d+ ports?\./);
+    expect(f.store.showVesselVoyage("no-such-coin")).toBe(false);
+  });
+});
+
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { toCameraPreset } from "../layout/layout-system";
+import { HARBOUR_FOCUS_RANGE } from "./place-index";
+import { VANTAGES, type WatchStop } from "./watch";
+
+describe("Wave 1 gate: the director, the Eight Views, double-click and the Red Passage", () => {
+  const L = prodLayout as unknown as HarbourLayout;
+  const gate = () => {
+    const f = panelFixture();
+    cleanups.push(f.dispose);
+    const canvas = f.ctx.renderer.domElement;
+    const pose = (hit: Parameters<typeof f.store.select>[0]) => (f.store as unknown as { selectionPose(h: unknown, d?: number): CameraPreset | null }).selectionPose(hit);
+    /** The rig as the shipped v3 layout configures it (LayoutSystem). */
+    const archipelago = () => {
+      f.rig.configure(L.camera); f.rig.seaLevel = L.seaLevel;
+      f.rig.bounds.min.set(...L.camera.panClamp.min); f.rig.bounds.max.set(...L.camera.panClamp.max);
+    };
+    return { ...f, canvas, pose, archipelago };
+  };
+  const dockedSim = (id: string, heading = 0.4) => ({
+    pose: { count: 1, ids: [id], phase: new Uint8Array([PH_DOCKED]), slot: new Int32Array([0]), position: new Float32Array([30, 0, -20]),
+      heading: new Float32Array([heading]), speed: new Float32Array([0]) },
+    layout: { slots: [], pierChains: new Map() }, model: { boats: [] }, tugs: { count: 0 },
+  });
+
+  it("Follow is the rig's CHASE: it survives orbit, tilt and a zoom held at its clamp, and lets go on a pan drag", () => {
+    const f = gate(), id = f.model.boats[0].id;
+    f.ctx.services.set("sim", dockedSim(id) as never);
+    f.store.select({ kind: "boat", id }, { fly: false });
+    f.store.setFollow(id);
+    expect(f.rig.mode).toBe("chase");
+    const pans = f.rig.panEpoch;
+    for (let i = 0; i < 120; i++) { f.rig.update(1 / 60); f.frame(); }
+    f.rig.orbit(0.3); f.rig.tilt(0.04); f.frame();
+    // zoom out until the chase's 400 m clamp holds, then once more against it
+    for (let i = 0; i < 12; i++) { f.store.keyZoom(-1); f.frame(); }
+    expect(f.rig.pendingDistance).toBe(400);
+    f.store.keyZoom(-1); f.frame();
+    for (let i = 0; i < 60; i++) { f.rig.update(1 / 60); f.frame(); }
+    expect(f.rig.panEpoch).toBe(pans);
+    expect(f.store.getSnapshot().follow).toBe(id);
+    expect(f.rig.mode).toBe("chase");
+    // a real pointer drag pans: Follow lets go at once
+    const input = new CameraInput(f.canvas, f.rig, f.store.motion);
+    cleanups.push(() => input.dispose());
+    const ev = (type: string, x: number) => f.canvas.dispatchEvent(Object.assign(new Event(type), { pointerId: 4, pointerType: "mouse", button: 0, isPrimary: true, clientX: x, clientY: 500 }));
+    ev("pointerdown", 800); ev("pointermove", 840); ev("pointermove", 880); ev("pointerup", 880);
+    f.frame();
+    expect(f.rig.panEpoch).toBeGreaterThan(pans);
+    expect(f.store.getSnapshot().follow).toBeNull();
+    expect(f.rig.mode).not.toBe("chase");
+  });
+
+  it("an arrow-key pan lets Follow go too (orbit, tilt and zoom never bump the pan counter)", () => {
+    const f = gate(), id = f.model.boats[0].id;
+    f.ctx.services.set("sim", dockedSim(id) as never);
+    f.store.select({ kind: "boat", id }, { fly: false });
+    f.store.setFollow(id);
+    const pans = f.rig.panEpoch;
+    f.rig.orbit(-0.2); f.rig.tilt(-0.03); f.rig.zoom(0.8); f.rig.zoomAt(1.2, 100, 50, 1000);
+    expect(f.rig.panEpoch).toBe(pans);
+    f.store.keyPan("left", true); f.frame(); f.store.keyPan("left", false);
+    expect(f.store.getSnapshot().follow).toBeNull();
+  });
+
+  it("walks every stop of the Eight Views (named views and the v3 set pieces), passing by one it cannot frame", () => {
+    const f = gate();
+    vi.mocked(f.store.picking.worldPosition).mockRestore();
+    const stops = VANTAGES.slice(0, 8).map((v) => ({ ...v.stop, reason: "vantage", line: `${v.stop.id} today`, hakkeiTitle: v.title })) as WatchStop[];
+    const tour = [...stops.slice(0, 4), { id: "no-such-place", kind: "landmark", reason: "vantage", line: "gone", name: "Nowhere" } as WatchStop, ...stops.slice(4)];
+    (f.store as unknown as { watchStops(): WatchStop[] }).watchStops = () => tour;
+    f.store.startWatch();
+    expect(f.rig.mode === "watch" || f.rig.mode === "fly" || f.rig.mode === "rail").toBe(true);
+    const seen = [f.store.getSnapshot().watch?.symbol];
+    for (let k = 1; k < stops.length; k++) { f.store.watchNext(); seen.push(f.store.getSnapshot().watch?.symbol); }
+    expect(seen).toEqual(stops.map((s) => s.name));
+    expect(seen).toContain("Heptastadion Arch");
+    expect(seen).toContain("Stroll Garden");
+    // round again to the first
+    f.store.watchNext();
+    expect(f.store.getSnapshot().watch?.symbol).toBe(stops[0].name);
+    f.store.stopWatch();
+    expect(f.rig.mode).not.toBe("watch");
+  });
+
+  it("double-click in the Atlas keeps the clicked water under the pointer once landed, though pitch and lens change", () => {
+    const f = gate();
+    f.archipelago();
+    f.rig.applyPreset(fitPresetToAspect(toCameraPreset(L.camera.presets.atlas), 1.6, heroPoints(L), footPoints(L)), true);
+    vi.spyOn(f.store.picking, "pick").mockReturnValue(null);
+    const ray = new THREE.Raycaster(), sea = new THREE.Plane(new THREE.Vector3(0, 1, 0), -L.seaLevel);
+    const ground = (x: number, y: number) => {
+      f.ctx.camera.updateMatrixWorld();
+      ray.setFromCamera(new THREE.Vector2(x / 800 - 1, 1 - y / 500), f.ctx.camera);
+      const p = ray.ray.intersectPlane(sea, new THREE.Vector3());
+      return p ? [p.x, p.y, p.z] as [number, number, number] : null;
+    };
+    (f.store.picking as unknown as { groundAt: typeof ground }).groundAt = ground;
+    const P = new THREE.Vector3(...ground(1200, 650)!), pitch0 = f.rig.pitch, fov0 = f.ctx.camera.fov;
+    f.canvas.dispatchEvent(new MouseEvent("dblclick", { clientX: 1200, clientY: 650 }));
+    for (let i = 0; i < 120; i++) f.rig.update(1 / 60);
+    expect(f.rig.gliding).toBe(false);
+    expect(Math.abs(f.rig.pitch - pitch0)).toBeGreaterThan(0.05);
+    expect(Math.abs(f.ctx.camera.fov - fov0)).toBeGreaterThan(0.5);
+    f.ctx.camera.updateMatrixWorld();
+    const s = P.clone().project(f.ctx.camera);
+    expect(Math.hypot((s.x + 1) * 800 - 1200, (1 - s.y) * 500 - 650)).toBeLessThan(1);
+  });
+
+  it("lands every chain harbour as an intimate harbour view: 22–28° down, never in the Atlas tier", () => {
+    const f = gate();
+    f.archipelago();
+    const harbours = buildPlaceIndex(L).filter((e) => e.kind === "harbour");
+    expect(harbours).toHaveLength(8);
+    for (const e of harbours) {
+      const p = f.pose(e.subject)!;
+      expect(p.distance).toBeLessThanOrEqual(HARBOUR_FOCUS_RANGE[1] + 1e-6);
+      expect(p.pitchDeg).toBeGreaterThanOrEqual(22);
+      expect(p.pitchDeg).toBeLessThanOrEqual(28);
+      const landed = new CameraRig(new THREE.PerspectiveCamera(p.fovDeg, 1.6), L.camera);
+      landed.applyPreset(p, true);
+      expect(landed.atlasMix).toBeLessThan(0.15);
+    }
+  });
+
+  it("a selection flight takes up FOCUS on a place (never on a ship), and deselecting lets it go", () => {
+    const f = gate();
+    f.store.select({ kind: "landmark", id: "stroll-garden" });
+    expect(f.rig.focus?.fitDistance).toBeGreaterThan(0);
+    f.store.select({ kind: "boat", id: f.model.boats[0].id });
+    expect(f.rig.focus).toBeNull();
+    f.store.select({ kind: "harbour", id: "Solana" });
+    expect(f.rig.focus?.minDistance).toBe(f.rig.minDistance);
+    f.store.select(null);
+    expect(f.rig.focus).toBeNull();
+  });
+
+  it("opens the Red Passage's anchor as the-roads, and a ?place=passage link resolves to it", async () => {
+    vi.useRealTimers();
+    const f = gate();
+    f.store.select({ kind: "landmark", id: "passage" });
+    expect(f.store.getSnapshot().selected).toEqual({ kind: "landmark", id: "the-roads" });
+    expect(f.store.isOpenable({ kind: "landmark", id: "passage" })).toBe(true);
+    expect(new URL(location.href).searchParams.get("sel")).toBe("place.the-roads");
+    history.replaceState(null, "", "/?place=passage");
+    const linked = panelFixture(1600, 1000, { restore: true });
+    cleanups.push(linked.dispose);
+    await vi.waitFor(() => { linked.frame(); expect(linked.store.getSnapshot().selected).toEqual({ kind: "landmark", id: "the-roads" }); }, { timeout: 5000 });
+    expect(linked.store.getSnapshot().linkNotice ?? null).toBeNull();
+  });
+});

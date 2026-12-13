@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 
-const BAND_FRAC = 0.2;               // pretend horizon sits this fraction of the frame below the top
+const BAND_FRAC = 0.232;               // pretend horizon sits this fraction of the frame below the top
 const D2R = Math.PI / 180;
 
 interface BackdropUniforms {
@@ -18,7 +18,8 @@ export class SkyCameraFrame {
     valid: false, matrix: new THREE.Matrix4(), projection: new THREE.Matrix4(), position: new THREE.Vector3(), target: new THREE.Vector3(),
     resolution: new THREE.Vector2(), fov: 0, aspect: 0,
   };
-  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, rightX: 1, rightZ: 0, lateralDeg: 0 };
+  /** bandInFrame: the pretend horizon band's top edge shows in the frame (the legacy card would be visible on v1/v2). */
+  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, rightX: 1, rightZ: 0, lateralDeg: 0, bandInFrame: false };
   private readonly tmp = new THREE.Vector3();
 
   syncLayout(layout: HarbourLayout | undefined): void {
@@ -58,14 +59,13 @@ export class SkyCameraFrame {
     const cx = camera.position.x, cz = camera.position.z;
     const span = halfH + 0.25;
     const fl = Math.hypot(fwd.x, fwd.z) || 1;
-    let far = 0;
+    // Ease distant headlands out beyond the card's overscan so a pan never snaps the horizon.
+    const inside = Math.cos(span), outside = Math.cos(span + 0.12);
     for (const [px, pz] of this.landPts) {
       const dx = px - cx, dz = pz - cz, d = Math.hypot(dx, dz);
       const df = (dx * fwd.x + dz * fwd.z) / fl;
-      if (df / d < Math.cos(span)) continue;
-      far = Math.max(far, df);
+      if (df > 0) R = Math.max(R, (df + 14) * THREE.MathUtils.smoothstep(df / d, outside, inside));
     }
-    if (far > 0) R = Math.max(R, far + 14);
     const depr = Math.atan(camY / R);
     // The top ray can point above horizontal in a low camera. Keep its signed angle and the usual overscan.
     const yTop = camY - R * Math.tan(pitch - vfov / 2 - 0.06);
@@ -73,7 +73,10 @@ export class SkyCameraFrame {
     bd.uFwdAzV.value = fwdAz; bd.uR.value = R; bd.uSpan.value = span;
     bd.uYBot.value = -4; bd.uYTop.value = Math.max(yTop, 20);
     bd.uPxDeg.value = camera.fov / Math.max(1, W.uResolution.value.y);
-    mesh.visible = yTop > 0;
+    // v3 woodblock archipelago: the seamless world-azimuth dome is the ONLY sky. The legacy flat card (its Hinomaru
+    // sun, symmetric cone and rectangular top seam) must never come back on, at any pitch; the horizon geometry above
+    // stays live for horizonDistance() and the sea.
+    mesh.visible = yTop > 0 && this.layout?.version !== 3;
     const rightX = Math.cos(fwdAz), rightZ = Math.sin(fwdAz);
     const lateral = rig.target.x * rightX + rig.target.z * rightZ;
     parallax.value.set((lateral / 9000) * (180 / Math.PI), (lateral / 5200) * (180 / Math.PI), (lateral / 3000) * (180 / Math.PI), (lateral / 7000) * (180 / Math.PI));
@@ -81,6 +84,7 @@ export class SkyCameraFrame {
     geometry.fwdAz = fwdAz; geometry.vfov = vfov; geometry.halfH = halfH; geometry.pitch = pitch;
     geometry.R = R; geometry.depr = depr; geometry.rightX = rightX; geometry.rightZ = rightZ;
     geometry.lateralDeg = (lateral / 1) * (180 / Math.PI);
+    geometry.bandInFrame = yTop > 0;
     return true;
   }
 }

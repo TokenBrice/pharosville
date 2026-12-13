@@ -20,6 +20,7 @@ import { defaultPresetName, toCameraPreset } from "../layout/layout-system";
 import type { Vec3 } from "../layout/types";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import type { PosterFade, PosterRegistration } from "./poster";
+import { hasDeepLink } from "../ui/place-index";
 
 /**
  * How much further out the drift starts (distance share), about the Pharos's lantern. 8 % rather than v1.6's 12 %: a
@@ -63,22 +64,38 @@ export function beatAt(t: number): number {
   return Math.min(1, Math.max(0, (t - BEAT_FROM_S) / (BEAT_TO_S - BEAT_FROM_S)));
 }
 
-/** Start the wake now (call just before the poster crossfade). Returns a cleanup that leaves the true state. */
-export function startWake(engine: Engine): () => void {
+/**
+ * Arrival arbitration: a pending subject link (`?sel=`, or the `?coin=` / `?ship=` / `?chain=` / `?place=` aliases)
+ * owns the camera at the reveal. The poster then crossfades straight into the subject's swoop; the drift would only
+ * fight it (whichever glide started second would win). The lamp beat is light, not camera, and still plays.
+ */
+export function wakeDrifts(loc: { search: string; hash: string } = location): boolean {
+  return !hasDeepLink(loc);
+}
+
+/**
+ * Start the wake now (call just before the poster crossfade). Returns a cleanup that leaves the true state.
+ * `drift: false` (a deep link is pending, or the camera is already flying to a subject) keeps the beat only.
+ */
+export function startWake(engine: Engine, wake: { drift?: boolean } = {}): () => void {
   const { rig, services, renderer } = engine.ctx;
-  const home: CameraPreset = {
-    target: [rig.target.x, rig.target.y, rig.target.z], distance: rig.distance,
-    fovDeg: rig.camera.fov, pitchDeg: (rig.pitch * 180) / Math.PI, yawDeg: (rig.yaw * 180) / Math.PI,
-  };
-  rig.applyPreset(wakeStart(home, wakePivot(engine)), true);
-  rig.glideTo(home, { ms: WAKE_MS, lift: 0 });
+  // a subject flight already under way (the link resolved before the reveal) keeps the camera as well
+  const drift = (wake.drift ?? wakeDrifts()) && !rig.gliding;
+  if (drift) {
+    const home: CameraPreset = {
+      target: [rig.target.x, rig.target.y, rig.target.z], distance: rig.distance,
+      fovDeg: rig.camera.fov, pitchDeg: (rig.pitch * 180) / Math.PI, yawDeg: (rig.yaw * 180) / Math.PI,
+    };
+    rig.applyPreset(wakeStart(home, wakePivot(engine)), true);
+    rig.glideTo(home, { ms: WAKE_MS, lift: 0 });
+  }
   const arrive = lampWaveUniforms.uLampArrive;
   arrive.value = 0;
 
-  const epoch = rig.inputEpoch;
+  const epoch = rig.inputEpoch, stops = rig.stopEpoch;
   const t0 = performance.now();
   let raf = 0;
-  let drifting = true;
+  let drifting = drift;
   let done = false;
   let settle: { at: number; from: number } | null = null;
   const canvas = renderer.domElement;
@@ -104,7 +121,8 @@ export function startWake(engine: Engine): () => void {
   const offMotion = services.get("motion")?.subscribe((reduced) => { if (reduced) { if (drifting) rig.cancelGlide(); drifting = false; finish(); } }) ?? (() => undefined);
   const step = () => {
     const now = performance.now();
-    if (drifting && rig.inputEpoch !== epoch) interrupt(false);
+    // camera input, or any other owner stopping the camera (Back / Forward, Stop), lets go of the drift
+    if (drifting && (rig.inputEpoch !== epoch || rig.stopEpoch !== stops)) interrupt(false);
     if (drifting && now - t0 >= WAKE_MS) drifting = false;
     arrive.value = settle ? Math.min(1, settle.from + ((1 - settle.from) * (now - settle.at)) / (BEAT_SETTLE_S * 1000)) : beatAt((now - t0) / 1000);
     if (!drifting && arrive.value >= 1) { finish(); return; }

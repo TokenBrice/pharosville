@@ -13,7 +13,7 @@ export const EXTRA_STATES = [
   { id: "dusk", hour: 17.6, weather: "CALM", season: "summer", extras: ["crowns", "twilight"] },
   { id: "night", hour: 22, weather: "CALM", season: "summer", extras: ["nightsky"] },
   { id: "storm", hour: 12.5, weather: "DANGER", season: "winter", extras: ["storm", "precip"] },
-  { id: "mirror", hour: 12.5, weather: "CALM", season: "summer", extras: ["mirror"] },
+  { id: "noon", hour: 12.5, weather: "CALM", season: "summer", extras: [] },
   ...["cranes", "murmuration", "splash", "doves"].map((stage) => ({ id: `score-${stage}`, hour: stage === "murmuration" ? 17 : 12.5,
     weather: "CALM", season: stage === "cranes" ? "autumn" : stage === "murmuration" ? "winter" : "summer", extras: ["score"],
     stage: stage === "doves" ? "doves=now" : `score=${stage}` })),
@@ -26,11 +26,10 @@ export function extrasMatrix() {
     const rows = [capture("yardstick", "low", "none"), capture("low-all", "low", "all,-supersample"), capture("high-none", "high", "none")];
     if (!state.stage) {
       rows.push(capture("medium-off", "medium", "none"), capture("medium-on", "medium", M_PLUS));
-      rows.push(capture("high-off", "high", "all,-mirror,-supersample"), capture("high-on", "high", "all,-supersample"));
+      rows.push(capture("high-on", "high", "all,-supersample"));
     }
     for (const name of state.extras) {
-      if (name === "mirror") rows.push(capture(name, "high", "none,+mirror"));
-      else if (["storm", "precip", "score"].includes(name)) {
+      if (["storm", "precip", "score"].includes(name)) {
         rows.push(capture(`${name}-low`, "low", `none,+${name}`));
         rows.push(capture(name, "medium", `none,+${name}`));
         if (name === "score") rows.push(capture("medium-off", "medium", "none"), capture("score-high", "high", "none,+score"));
@@ -123,7 +122,7 @@ export function evaluateExtras(input) {
     compare("low-nonregression", "yardstick", "low-all", 0, y?.noiseMs);
     if (!state.stage) {
       compare("class-medium", "medium-off", "medium-on", 0.1);
-      compare("class-high", "high-off", "high-on", 0.2);
+      compare("class-high", "high-none", "high-on", 0.2);
     }
     for (const name of state.extras) {
       if (["storm", "precip", "score"].includes(name)) compare(`${name}-noise`, "yardstick", `${name}-low`, 0, y?.noiseMs);
@@ -131,7 +130,7 @@ export function evaluateExtras(input) {
         compare("score-medium-noise", "medium-off", "score", 0, get("medium-off")?.noiseMs);
         compare("score-high-noise", "high-none", "score-high", 0, get("high-none")?.noiseMs);
       }
-      if (name !== "score") compare(`${name}-budget`, name === "mirror" ? "high-none" : "medium-off", name, name === "mirror" ? 0.2 : 0.1);
+      if (name !== "score") compare(`${name}-budget`, "medium-off", name, 0.1);
     }
     // Fixture/backing identity must match within a state, even across tier arms.
     const p = y?.provenance;

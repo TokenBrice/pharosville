@@ -3,10 +3,10 @@ import { CAUSE_META } from "@shared/lib/cause-of-death";
 import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/obituary";
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
-import { ChainSplit, chainLogo, Crest, DEWS_INK, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
+import { ChainSplit, chainLogo, Crest, DEWS_INK, FleetStrip, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
 import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, type Whereabouts } from "./facts";
-import { bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
-import { hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth } from "./source-state";
+import { age, bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
+import { coveragePercent, hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
 import { presentationCopy, usePresentation } from "./presentation";
 import { psiObservations, psiChange, psiRange, type PsiObservation } from "./charts";
 import { truthCopy } from "./truth-copy";
@@ -23,7 +23,10 @@ const STAGE_WORD = { keel: "keel", ribs: "frames", planked: "planks", painted: "
 const signed = (v: number) => (v < 0 ? MINUS : "") + Math.abs(v).toFixed(2);
 import { stormTrend } from "../weather/director";
 import { usePresence, useStore, useSticky, useUI, useUISlice } from "./hooks";
-import { getFeed, getLighthouse, titanName, type PickHit } from "./services";
+import { getFeed, getLayout, getLighthouse, titanName, type PickHit } from "./services";
+import { footprintBounds, frameSubject, usableSpace } from "./camera-moves";
+import { nextPort, selectPlace, SET_PIECES, shortPort } from "./PortolanStrip";
+import * as THREE from "three";
 import type { HarbourUIStore } from "./store";
 import { DEV_OVERRIDE_KEYS, TIDE_SLACK_PCT } from "../readings/bind";
 import { DayBook } from "./DayBook";
@@ -33,6 +36,7 @@ import { guideStopFor } from "./Guide";
 import { CoinReadings } from "./coin-readings/CoinReadings";
 import { HarbourReports } from "./harbour-report/HarbourReports";
 import { PanelActions, PanelOutbound } from "./panel-actions/PanelActions";
+import { PharosSeal } from "./PharosSeal";
 
 type Raw = Record<string, unknown>;
 const raw = (store: HarbourUIStore, key: string): Raw | null => {
@@ -78,11 +82,16 @@ export function SidePanel({ onClose }: { onClose: () => void }) {
   );
 }
 
-interface HeadProps { kicker: string; title: string; sub?: ReactNode; where?: string; logo?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null> }
-function Head({ kicker, title, sub, where, logo, titleRef }: HeadProps) {
+interface HeadProps { kicker: string; title: string; sub?: ReactNode; where?: string; logo?: ReactNode; actions?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null> }
+/**
+ * The top folio plate (above the fold): an engraved double neatline with kento registration corners (harbour-ui.css
+ * `.hb-panel-head`), the indigo seal at the kicker, the subject's crest, a monumental title and, promoted out of any
+ * disclosure, the subject's spatial actions (Follow her, Show voyage, Prev / Next; Next port, View fleet).
+ */
+function Head({ kicker, title, sub, where, logo, actions, titleRef }: HeadProps) {
   return (
     <header className="hb-panel-head">
-      <span className="hb-kicker hb-sc">{kicker}</span>
+      <span className="hb-kicker hb-sc"><PharosSeal className="hb-folio-seal" />{kicker}</span>
       <div className="hb-title-row">
         {logo}
         <div>
@@ -90,6 +99,7 @@ function Head({ kicker, title, sub, where, logo, titleRef }: HeadProps) {
           {(sub || where) && <div className="hb-sub">{sub}{sub && where && " · "}{where && <em>{where}</em>}</div>}
         </div>
       </div>
+      {actions && <div className="hb-folio-actions" role="group" aria-label={`${title}: actions`}>{actions}</div>}
     </header>
   );
 }
@@ -98,8 +108,8 @@ function Scenery({ children }: { children: ReactNode }) {
   return <details className="hb-scenery hb-sec"><summary>How this appears in the harbour</summary>{children}</details>;
 }
 
-function PanelSources({ hit }: { hit: PickHit }) {
-  const store = useStore();
+/** The sources a record reads, in the order the folio prints them. */
+function panelSources(store: HarbourUIStore, hit: PickHit): EndpointKey[] {
   const boat = hit.kind === "boat" ? (store.boat?.(hit.id) ?? store.getSnapshot().model?.boats.find((x) => x.id === hit.id)) : null;
   const sources: EndpointKey[] = hit.kind === "boat" && boat?.state === "wrecked" ? []
     : hit.kind === "boat" && isTokenizedFund(boat) ? ["stablecoins"]
@@ -109,9 +119,48 @@ function PanelSources({ hit }: { hit: PickHit }) {
             : hit.id === "shoals" ? ["stablecoins", "pegSummary"] : hit.id === "storm-mast" ? ["stablecoins", "stress"]
               : hit.id === "mint" || hit.id === "burn" || hit.id === "customs-house" || hit.id === "tide-board" ? ["mintBurn"]
                 : hit.id === "tide-gauge" ? ["chains"] : hit.id === "registry" ? ["stablecoins", "safetyGrades"]
-                  : hit.id === "warehouse" || hit.id === "reserve-anchorage" ? ["stablecoins"] : [];
+                  : hit.id === "warehouse" || hit.id === "reserve-anchorage" ? ["stablecoins"]
+                    : hit.id === "pharos-crag" ? ["stability"] : [];
+  return sources;
+}
+
+/** A source's foot printed in place only when that reading is not current: the honesty flag stays beside its figures. */
+function InlineFreshness({ model, source }: { model: HarbourModel | null; source: EndpointKey }) {
+  return sourceTruth(model, source).state === "current" ? null : <Freshness model={model} source={source} />;
+}
+
+/**
+ * The single verification footer (replacing a wall of repeated feet): one inline bar, `● All 5 feeds current ·
+ * Observed 2 min ago · Sources & timestamps`, that opens on every source's full dated sentence (a vessel's five feet
+ * live here; a reading that is not current also flags itself in place) and the Keeper's Log for each.
+ */
+function PanelSources({ hit }: { hit: PickHit }) {
+  const store = useStore();
+  const now = useReadingNow();
+  const model = useUISlice((s) => s.model);
+  const sources = panelSources(store, hit);
   if (!sources.length) return null;
-  return <details className="hb-sources"><summary>Sources</summary>{sources.map((source) => <p key={source}><button type="button" className="hb-textbtn" onClick={() => store.select({ kind: "landmark", id: "keeperslog" }, { fly: false })}>{READING_NAMES[source]} · source state and observation time</button></p>)}</details>;
+  // a vessel's five feet and a harbour's two (supply, chain comparisons) print here, once, not in the record's body
+  const feet = hit.kind === "boat" || hit.kind === "harbour";
+  const truths = sources.map((k) => sourceTruth(model, k));
+  const lagging = truths.filter((t) => t.state !== "current").length;
+  const stamps = truths.map((t) => t.sourceUpdatedAtMs).filter((v): v is number => v != null && Number.isFinite(v) && v >= 0);
+  const oldest = stamps.length ? Math.max(0, (now - Math.min(...stamps)) / 1000) : null;
+  const worst = truths.find((t) => t.state === "unavailable" || t.state === "unknown")?.state ?? truths.find((t) => t.state === "stale")?.state ?? "current";
+  const n = sources.length;
+  const head = lagging === 0 ? (n === 1 ? "Feed current" : `All ${n} feeds current`) : `${lagging} of ${n} ${n === 1 ? "feed" : "feeds"} not current`;
+  return (
+    <details className="hb-sources hb-provenance">
+      <summary>
+        <span className="hb-dot" data-state={worst} aria-hidden="true" />
+        <span>{head}</span>
+        {oldest != null && <span>{oldest < 90 ? "Observed just now" : `Observed ${age(oldest)} ago`}</span>}
+        <span className="hb-provenance-open">Sources &amp; timestamps</span>
+      </summary>
+      {feet && sources.map((source) => <Freshness key={source} model={model} source={source} />)}
+      <ul className="hb-provenance-log">{sources.map((source) => <li key={source}><button type="button" className="hb-textbtn" onClick={() => store.select({ kind: "landmark", id: "keeperslog" }, { fly: false })}>{READING_NAMES[source]} · source state and observation time</button></li>)}</ul>
+    </details>
+  );
 }
 
 function Sec({ title, children }: { title: string; children: ReactNode }) {
@@ -159,6 +208,7 @@ function PanelContent({ hit, titleRef }: { hit: PickHit; titleRef: React.RefObje
     case "keeperslog": return <KeepersLogPanel model={model} titleRef={titleRef} />;
     case "registry": return <RegistryPanel model={model} titleRef={titleRef} />;
     case "warehouse": case "reserve-anchorage": return <WarehousePanel id={hit.id} model={model} titleRef={titleRef} />;
+    case "stroll-garden": case "pharos-crag": case "civic-acropolis": case "heptastadion-arch": case "heptastadion": return <SetPiecePanel id={hit.id} model={model} titleRef={titleRef} />;
     default: return <Head kicker="Landmark" title={name} titleRef={titleRef} />;
   }
 }
@@ -190,7 +240,7 @@ function SupplyReading({ b, model }: { b: Boat; model: HarbourModel | null }) {
     {b.supply == null
       ? <p className="hb-empty">{b.partialSupply ? "Partial reporting. Total unavailable." : "Unavailable."} Hull size is a placeholder.</p>
       : <div className="hb-big hb-num hb-supply">{money(b.supply)}</div>}
-    <Freshness model={model} source="stablecoins" />
+    <InlineFreshness model={model} source="stablecoins" />
     {!fund && b.supply != null && <div className="hb-caption">Supply class · {b.hullClass}</div>}
     {!fund && day == null && week == null && month == null
       ? <p className="hb-empty" role="note">No comparisons for 24 h, 7 d or 30 d.</p>
@@ -276,7 +326,8 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
   const variants = model?.variantsByParent?.[b.id] ?? [];
   const pegReading = (
     <Sec title="Peg">
-      <Freshness model={model} source="pegSummary" />
+      <InlineFreshness model={model} source="pegSummary" />
+      {!b.nullPeg && b.pegDeviationBps != null && Number.isFinite(b.pegDeviationBps) && <PegGauge bps={b.pegDeviationBps} off={b.activeDepeg} peg={pegName(b.pegType)} />}
       <dl className="hb-dl">
         <dt>Pegged to</dt><dd>{pegName(b.pegType)}</dd>
         <dt>Deviation</dt><dd className={b.activeDepeg ? "hb-down" : ""}>{b.nullPeg ? <em>{truthCopy({ kind: "absent-row", reading: "peg" })}</em> : bps(b.pegDeviationBps)}{b.activeDepeg ? " · off peg" : ""}</dd>
@@ -287,7 +338,8 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
   );
   return (
     <>
-      <Head kicker="Vessel" title={b.symbol} sub={sub} where={whereLine(b, w)} logo={<Logo src={b.logo} label={b.symbol} color={b.brandColor} />} titleRef={titleRef} />
+      <Head kicker="Vessel" title={b.symbol} sub={sub} where={whereLine(b, w)} logo={<Logo src={b.logo} label={b.symbol} color={b.brandColor} />} titleRef={titleRef}
+        actions={<VesselActions b={b} w={w} />} />
       <div className="hb-panel-body">
         {b.activeDepeg && pegReading}
         <Sec title="Supply (USD)">
@@ -297,12 +349,14 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
 
         {!b.activeDepeg && pegReading}
         <Sec title="Supply by chain">
-          <ChainSplit boat={b} />
+          <ChainSplit boat={b} onChain={(chain) => selectPlace(store, { kind: "harbour", id: chain })} />
         </Sec>
 
+        <CircuitSec b={b} w={w} />
+
         <Sec title="Signals">
-          <Freshness model={model} source="stress" />
-          <Freshness model={model} source="safetyGrades" />
+          <InlineFreshness model={model} source="stress" />
+          <InlineFreshness model={model} source="safetyGrades" />
           <dl className="hb-dl">
             <dt>Early warning</dt>
             <dd>{b.dews ? <span className="hb-band" style={{ "--band": DEWS_INK[b.dews] } as React.CSSProperties}>{titleCase(b.dews)}{b.dewsScore != null ? <em>&nbsp;{Math.round(b.dewsScore)}</em> : null}</span> : <em>{truthCopy({ kind: "absent-row", reading: "stress" })}</em>}</dd>
@@ -312,7 +366,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
         </Sec>
 
         <Sec title="Mint & burn">
-          <Freshness model={model} source="mintBurn" />
+          <InlineFreshness model={model} source="mintBurn" />
           {mint ? <>
             {flowCoverage && <p className="hb-caption">{flowCoverage}</p>}
             {flowAvailable && <>
@@ -349,11 +403,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
 
         <CoinReadings id={b.id} model={model} />
         <Scenery>
-        <FollowToggle id={b.id} underWay={w.kind === "sailing" || w.kind === "casting-off" || w.kind === "outing"} />
-        <p className="hb-why">{whyHere(b, w)}</p>
-
-        <CircuitSec b={b} w={w} />
-
+          <p className="hb-why">{whyHere(b, w)}</p>
           <p className="hb-caption">{HULL_RULE} {SAIL_RULE}</p>
         </Scenery>
       </div>
@@ -361,16 +411,73 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
   );
 }
 
-/** Follow her (F): a quiet toggle while she is under way; hidden under reduced motion (the world is still). */
-function FollowToggle({ id, underWay }: { id: string; underWay: boolean }) {
+/**
+ * The vessel's spatial actions, above the fold: Follow her (F; at a berth too, the chase waits for her to sail; hidden
+ * under reduced motion, where the world is still), Show voyage (frames her and every port of call she keeps, a cut
+ * under reduced motion) and Previous / Next ship ([ / ]).
+ */
+function VesselActions({ b, w }: { b: Boat; w: Whereabouts }) {
   const store = useStore();
-  const following = useUISlice((s) => s.follow) === id;
+  const following = useUISlice((s) => s.follow) === b.id;
+  const voyageActive = useUISlice((s) => s.voyage) === b.id;
   const reduced = useUISlice((s) => s.reducedMotion);
-  if (reduced || (!underWay && !following)) return null;
+  const voyage = circuitStops(b, w).length > 1 && !w.staleRoute && w.kind !== "shoals";
+  return <>
+    {!reduced && <button type="button" className="hb-folio-act" aria-pressed={following} aria-label={following ? "Following her" : "Follow her"} onClick={() => store.setFollow(following ? null : b.id)}>
+      <kbd aria-hidden="true">F</kbd>{following ? "Following" : "Follow her"}
+    </button>}
+    {voyage && <button type="button" className="hb-folio-act" aria-pressed={voyageActive} onClick={() => { if (typeof store.showVesselVoyage === "function") store.showVesselVoyage(b.id); else showVoyage(store, b, w); }}>Show voyage</button>}
+    <span className="hb-folio-step">
+      <button type="button" className="hb-folio-act" aria-label="Previous ship" onClick={() => store.stepHull(-1)}><kbd aria-hidden="true">[</kbd>Prev</button>
+      <button type="button" className="hb-folio-act" aria-label="Next ship" onClick={() => store.stepHull(1)}>Next<kbd aria-hidden="true">]</kbd></button>
+    </span>
+  </>;
+}
+
+/**
+ * Show voyage: one framing that holds the vessel and the harbours of her simulated circuit, beside the open folio
+ * (its measured rectangle is kept clear). Ports of call are reported supply by chain, not observed transfers.
+ */
+function showVoyage(store: HarbourUIStore, b: Boat, w: Whereabouts): void {
+  const L = getLayout(store.ctx);
+  const pts: Array<[number, number]> = [];
+  const at = store.picking.worldPosition({ kind: "boat", id: b.id });
+  if (at) pts.push([at[0], at[2]]);
+  for (const stop of circuitStops(b, w)) {
+    const pier = stop.chain ? L?.piers.find((p) => p.chain === stop.chain) : null;
+    for (const s of pier?.segments ?? []) pts.push(s.a, s.b);
+  }
+  const bounds = footprintBounds(pts, 30);
+  if (!bounds) return;
+  const { rig, camera, renderer } = store.ctx;
+  const width = renderer.domElement.clientWidth || innerWidth, height = renderer.domElement.clientHeight || innerHeight;
+  const sheet = document.querySelector(".hb-panel")?.getBoundingClientRect();
+  const space = usableSpace(width, height, sheet && sheet.width ? [{ left: sheet.left, right: sheet.right, top: sheet.top, bottom: sheet.bottom }] : []);
+  store.stopAutomation();
+  store.moveTo(frameSubject(bounds, space, width, height, {
+    target: bounds.center, distance: Math.max(rig.distance, 300), fovDeg: camera.fov,
+    pitchDeg: Math.max(THREE.MathUtils.radToDeg(rig.pitch), 24), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
+  }));
+}
+
+/**
+ * The Peg Equilibrium Gauge: an engraved hairline centred on par, ticks at ±25 and ±50 bps, and a diamond at the live
+ * deviation (brass on peg; the One Scarlet only while the coin is actually off peg). Beyond the scale the diamond rests
+ * against the end stop, its figure printed beside.
+ */
+function PegGauge({ bps: dev, off, peg }: { bps: number; off: boolean; peg: string }) {
+  const span = Math.abs(dev) > 50 ? Math.min(500, Math.ceil(Math.abs(dev) / 50) * 50) : 50;
+  const x = 100 + Math.max(-1, Math.min(1, dev / span)) * 92;
+  const label = `${bps(dev)} from par (${peg})${off ? ", off peg" : ""}`;
   return (
-    <button type="button" className="hb-follow" aria-pressed={following} onClick={() => store.setFollow(following ? null : id)}>
-      <kbd>F</kbd>{following ? "following" : "follow her"}
-    </button>
+    <figure className="hb-peg" data-off={off}>
+      <svg viewBox="0 0 200 26" role="img" aria-label={`Peg gauge: ${label}`}>
+        <path className="hb-peg-rule" d="M8 13H192" />
+        <path className="hb-peg-ticks" d={`M8 9v8M192 9v8M100 6v14M54 10v6M146 10v6`} />
+        <path className="hb-peg-mark" d={`M${x.toFixed(1)} 6.5l6.5 6.5-6.5 6.5-6.5-6.5z`} />
+      </svg>
+      <figcaption className="hb-axis-note" aria-hidden="true"><span>{MINUS}{span} bps</span><span>par</span><span>+{span} bps</span></figcaption>
+    </figure>
   );
 }
 
@@ -419,7 +526,7 @@ function PharosPanel({ model, titleRef }: P) {
   const lh = getLighthouse(store.ctx);
   return (
     <>
-      <Head kicker="The beacon" title="The Pharos" sub="Pharos Stability Index" titleRef={titleRef} />
+      <Head kicker="The beacon" title="The Pharos" sub="Pharos Stability Index" logo={<PharosSeal size={18} className="hb-panel-seal" />} titleRef={titleRef} />
       <div className="hb-panel-body">
         <Freshness model={model} source="stability" />
         {qualificationCopy(getFeed(store.ctx)?.payloads) && <p className="hb-caption">{qualificationCopy(getFeed(store.ctx)?.payloads)}</p>}
@@ -566,7 +673,7 @@ function StormPanel({ model, titleRef }: P) {
         <Freshness model={model} source="stress" />
         <Freshness model={model} source="stablecoins" />
 
-        {w?.band && <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}, over {share(w.coverage)} of supply.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>}
+        {w?.band && <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}{w.coverage != null && `, covering ${coveragePercent(w.coverage)}% of tracked supply`}.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>}
         <p className="hb-caption">{alertCountLine(model)}</p>
         <Sec title="Alerts">
           {alerts.length ? <BoatList rows={alerts.map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{supplyFigure(b)}</em></>, value: <span className="hb-band" style={{ "--band": DEWS_INK[b.dews!] } as React.CSSProperties}>{titleCase(b.dews!)} {Math.round(b.dewsScore ?? 0)}</span> }))} />
@@ -772,6 +879,9 @@ function TidePanel({ model, titleRef }: P) {
   );
 }
 
+/** The Fleet composition strip names the five largest holders; "Other holdings" lists ranks 6–12 beneath it. */
+const FLEET_TOP = 5, OTHER_HOLDINGS_END = 12;
+
 function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
   const store = useStore();
   const h = model?.harbours.find((x) => x.chain === chain);
@@ -780,16 +890,22 @@ function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
   const chainRow = ((raw(store, "chains")?.chains as Raw[] | undefined) ?? []).find((c) => c.name === chain);
   const officeState = store.ctx.services.get("readings")?.offices?.[chain];
   const office = officeLine(officeState, chainRow?.change30dPct as number | undefined);
+  const port = nextPort(model, chain);
   return (
     <>
       <Head kicker={h?.piered === false ? "Far port" : CHAIN_COLOR[chain] ? `${chain} harbour · harbour office` : "Harbour"} title={chain} sub={h ? `${share(h.share)} of reported chain-attributed supply` : undefined}
-        logo={CHAIN_COLOR[chain] ? <Crest chain={chain} color={CHAIN_COLOR[chain]} /> : <Logo src={chainLogo(chain)} label={chain} color="var(--fill-chain)" />} titleRef={titleRef} />
+        logo={CHAIN_COLOR[chain] ? <Crest chain={chain} color={CHAIN_COLOR[chain]} /> : <Logo src={chainLogo(chain)} label={chain} color="var(--fill-chain)" />} titleRef={titleRef}
+        actions={h && <>
+          {h.piered && port && port !== chain && <button type="button" className="hb-folio-act" onClick={() => selectPlace(store, { kind: "harbour", id: port })}>Next port · {shortPort(port)} <span aria-hidden="true">→</span></button>}
+          <button type="button" className="hb-folio-act" onClick={() => store.coinsOnChain(chain)}>View fleet in Ledger</button>
+        </>} />
       <div className="hb-panel-body">
-        <Freshness model={model} source="stablecoins" />
+        {/* the feet live in the one sources footer; only a reading that is not current flags itself in place */}
+        <InlineFreshness model={model} source="stablecoins" />
         {h && (
           <>
             <div className="hb-big hb-num">{money(h.supplyUsd)}</div>
-            <Freshness model={model} source="chains" />
+            <InlineFreshness model={model} source="chains" />
             <div className="hb-changes">
               <div><span className="hb-sc">24 h</span><b>{chainRow?.change24hPct == null ? "Comparison unavailable." : pctChange(chainRow.change24hPct as number)}</b></div>
               <div><span className="hb-sc">7 d</span><b>{chainRow?.change7dPct == null ? "Comparison unavailable." : pctChange(chainRow.change7dPct as number)}</b></div>
@@ -800,9 +916,15 @@ function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
             {model && <p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p>}
             {/* the health score is a chain comparison too: it reads the foot above the 24 h · 7 d · 30 d, printed once */}
             <Sec title="Chain health">{h.healthScore != null ? <dl className="hb-dl"><dt>Health score</dt><dd>{Math.round(h.healthScore)}</dd></dl> : <p className="hb-caption">Chain health unavailable.</p>}</Sec>
-            <Sec title="Largest reported holdings">
-              <BoatList rows={visitors.slice(0, 10).map(({ b, usd }) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{share(usd / h.supplyUsd)}</em></>, value: money(usd) }))} />
+            {/* the ribbon and its legend name the five largest holders; the list below carries on from the sixth, never
+                repeating them */}
+            <Sec title="Fleet composition">
+              <FleetStrip rows={visitors.map(({ b, usd }) => ({ id: b.id, symbol: b.symbol, usd }))} total={h.supplyUsd} onBoat={(id) => store.select({ kind: "boat", id })} />
             </Sec>
+            {visitors.length > FLEET_TOP && <Sec title="Other holdings">
+              <BoatList rows={visitors.slice(FLEET_TOP, OTHER_HOLDINGS_END).map(({ b, usd }) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{share(usd / h.supplyUsd)}</em></>, value: money(usd) }))} />
+              {visitors.length > OTHER_HOLDINGS_END && <p className="hb-caption">and {visitors.length - OTHER_HOLDINGS_END} more.</p>}
+            </Sec>}
             <button type="button" className="hb-textbtn" onClick={() => store.coinsOnChain(chain)}>All coins on this chain</button>
           </>
         )}
@@ -998,6 +1120,24 @@ function RoadsPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
   useUI(); // re-render on tick: boats come and go
   const here = store.boatsInZone("the-roads") ?? [];
+  // the v3 archipelago's "roads" polygon is the Red Passage strait; older harbours keep Ethereum's outer mooring field
+  if (getLayout(store.ctx)?.version === 3) return (
+    <>
+      <Head kicker="Sea zone · strait" title="The Red Passage" sub="the central shipping strait" titleRef={titleRef} />
+      <div className="hb-panel-body">
+
+        <Sec title={`In the Passage now · ${here.length}`}>
+          {here.length ? <BoatList rows={here.slice(0, 12).map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{whereLine(b, store.whereaboutsOf(b.id))}</em></>, value: supplyFigure(b) }))} />
+            : <p className="hb-empty">No boat is in the Passage just now.</p>}
+          {here.length > 12 && <p className="hb-caption">and {here.length - 12} more.</p>}
+        </Sec>
+        <Scenery>
+        <p className="hb-why">The Red Passage is the central shipping strait beneath the Heptastadion Arch, linking Grand Harbour and the archipelago. A boat listed here is crossing it on her simulated course; the strait holds no reading of its own.</p>
+        <p className="hb-caption">Know it by the open water under the arch’s lantern-hung central span.</p>
+        </Scenery>
+      </div>
+    </>
+  );
   return (
     <>
       <Head kicker="Sea zone · anchorage" title="The Roads" sub="the outer mooring field" titleRef={titleRef} />
@@ -1161,4 +1301,76 @@ function RegistryPanel({ model, titleRef }: P) {
       </div>
     </>
   );
+}
+
+// ------------------------------------------------------------------ the civic set-pieces (Phase W1)
+
+/** A set-piece's link: its folio, with a direct framing where picking has no anchor yet (PortolanStrip.selectPlace). */
+function PieceLink({ hit, label, note }: { hit: PickHit; label: string; note: string }) {
+  const store = useStore();
+  return <li><button type="button" className="hb-row" onClick={() => selectPlace(store, hit)}><span><b>{label}</b><em>{note}</em></span><span className="hb-num" aria-hidden="true">→</span></button></li>;
+}
+
+/**
+ * Stroll Garden, Pharos Crag, Civic Acropolis and the Heptastadion Arch: short folio cards for the archipelago's
+ * civic stage. Their words describe the stage (decorative, italic); every figure is a reading or the installed
+ * layout's own measure, dated by its source where it is a reading, and the simulated fleet is called simulated.
+ */
+function SetPiecePanel({ id, model, titleRef }: { id: string } & P) {
+  const store = useStore();
+  const name = SET_PIECES[id]?.name ?? id;
+  const underWay = store.underWay();
+  const fleet = underWay != null && <dl className="hb-dl"><dt>Vessels under way</dt><dd>{underWay}<em> simulated</em></dd></dl>;
+  if (id === "pharos-crag") {
+    const p = model?.readings.psi;
+    return <>
+      <Head kicker="Civic set-piece · the beacon’s rock" title={name} sub="The basalt crag the Pharos stands on" titleRef={titleRef} />
+      <div className="hb-panel-body">
+        <p className="hb-why hb-poem">Sea-worn columns lift the tower clear of the swell; its beam is the harbour’s one stability reading.</p>
+        <Sec title="The beacon it carries">
+          <InlineFreshness model={model} source="stability" />
+          <dl className="hb-dl"><dt>Pharos Stability Index</dt><dd>{p?.lit && p.score != null ? <>{p.score.toFixed(1)}{p.band && <em> {titleCase(p.band)}</em>}</> : <em>Unlit: no current reading.</em>}</dd></dl>
+        </Sec>
+        <ul className="hb-list hb-stops"><PieceLink hit={{ kind: "landmark", id: "pharos" }} label="The Pharos" note="the beacon’s record" /><PieceLink hit={{ kind: "landmark", id: "keeperslog" }} label="The Keeper’s Log" note="every source, dated" /></ul>
+      </div>
+    </>;
+  }
+  if (id === "civic-acropolis") {
+    const eth = model?.harbours.find((h) => h.chain === "Ethereum");
+    const rows: Array<[string, string]> = [["customs-house", "the exact books"], ["mint", "supply created"], ["burn", "supply destroyed"], ["registry", "safety grades"],
+      ["harbourmaster", "chain comparisons"], ["storm-mast", "early warnings"], ["chartroom", "the PSI’s chart"]];
+    return <>
+      <Head kicker="Civic set-piece · Ethereum’s island" title={name} sub="The terraced civic core of the archipelago" titleRef={titleRef}
+        actions={eth && <button type="button" className="hb-folio-act" onClick={() => selectPlace(store, { kind: "harbour", id: "Ethereum" })}>Ethereum harbour · {money(eth.supplyUsd)}</button>} />
+      <div className="hb-panel-body">
+        <p className="hb-why hb-poem">Stair upon stair of limestone, where the harbour keeps its books: every building here reads one live source.</p>
+        <Sec title="The terraces"><ul className="hb-list hb-stops">{rows.map(([pid, note]) => <PieceLink key={pid} hit={{ kind: "landmark", id: pid }} label={placeName(getLayout(store.ctx), pid)} note={note} />)}</ul></Sec>
+      </div>
+    </>;
+  }
+  if (id === "heptastadion-arch" || id === "heptastadion") {
+    const L = getLayout(store.ctx) as { bridges?: Array<{ id: string; a: [number, number]; b: [number, number] }> } | null;
+    const bridge = L?.bridges?.find((x) => x.id === "bridge-heptastadion");
+    const span = bridge ? Math.hypot(bridge.b[0] - bridge.a[0], bridge.b[1] - bridge.a[1]) : null;
+    return <>
+      <Head kicker="Civic set-piece · the arch" title={name} sub="Stroll Garden to the Civic Acropolis, over the Red Passage" titleRef={titleRef} />
+      <div className="hb-panel-body">
+        <p className="hb-why hb-poem">Named for Alexandria’s seven-stadia causeway; its lantern-hung central span frames the Red Passage.</p>
+        <Sec title="The crossing">
+          <dl className="hb-dl">{span != null && <><dt>Deck length</dt><dd>≈{Math.round(span)} m<em> chart measure</em></dd></>}</dl>
+          {fleet}
+        </Sec>
+        <ul className="hb-list hb-stops"><PieceLink hit={{ kind: "landmark", id: "the-roads" }} label="The Red Passage" note="the water beneath" />
+          <PieceLink hit={{ kind: "landmark", id: "stroll-garden" }} label="Stroll Garden" note="the western landfall" /><PieceLink hit={{ kind: "landmark", id: "civic-acropolis" }} label="Civic Acropolis" note="the eastern landfall" /></ul>
+      </div>
+    </>;
+  }
+  return <>
+    <Head kicker="Civic set-piece · the garden island" title={name} sub="Paths, pines and still water, west of the arch" titleRef={titleRef} />
+    <div className="hb-panel-body">
+      <p className="hb-why hb-poem">Kept for walking, not for trade: from its bluff the Red Passage opens between the Pharos and the arch.</p>
+      <Sec title="From the bluff">{fleet || <p className="hb-caption">The fleet is not yet sailing.</p>}</Sec>
+      <ul className="hb-list hb-stops"><PieceLink hit={{ kind: "landmark", id: "heptastadion-arch" }} label="Heptastadion Arch" note="the way across" /><PieceLink hit={{ kind: "landmark", id: "pharos" }} label="The Pharos" note="the beacon" /></ul>
+    </div>
+  </>;
 }

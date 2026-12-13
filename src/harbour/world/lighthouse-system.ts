@@ -5,10 +5,10 @@ import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { PharosFire } from "../beam/fire";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { getHarbourMaterials } from "./materials";
+import { archipelagoHandoff } from "./archipelago-system";
 import { limewash } from "./limewash";
 import { getLightsStore } from "../lights/lights-service";
 import { LAMP_WAVE_SPREAD, lampGlow, lampWaveUniforms } from "../lights/lamp-wave";
-import { enableLightReflectLayer, enableReflectLayer } from "../ocean/reflect-layer";
 
 export const LIGHTHOUSE_URL = "/harbour/lighthouse.glb";
 
@@ -76,6 +76,8 @@ export class LighthouseSystem implements WorldSystem {
   private vigilOn = false;
   private brazierIds: number[] = [];
   private emberT = 0;
+  /** v3 woodblock press: sparks and the mirror's sun glint follow the readings' PSI honestly (lit === true only). */
+  private woodblock = false;
 
   async init(ctx: EngineContext): Promise<void> {
     // the fire's light joins the scene before the first frame, so no material recompiles when the tower lands
@@ -83,8 +85,6 @@ export class LighthouseSystem implements WorldSystem {
     this.light.name = "pharos-fire-light";
     this.upLight.castShadow = false;
     this.upLight.name = "pharos-statue-light";
-    enableLightReflectLayer(this.light);
-    enableLightReflectLayer(this.upLight);
     ctx.scene.add(this.light, this.upLight);
     // deterministic start phase from the wall clock, so every viewer sees the same sweep
     this.phase = ((Date.now() / 1000) % this.period) / this.period;
@@ -165,14 +165,27 @@ export class LighthouseSystem implements WorldSystem {
     // E03a: the hero's stone prints +6 % (limewash.ts), before the merge copies the colours
     const tower = node("tower") as THREE.Mesh | undefined;
     if (tower?.isMesh) limewash(tower.geometry);
-    // Enable LAYER_REFLECT before static-merge so merged Pharos meshes reflect in High PlanarMirror (M7).
-    enableReflectLayer(root);
     // the tower and its crowning statue never move (the mirror does): one draw, one shadow draw
     const still = ["tower", "statue"].map(node).filter((o): o is THREE.Mesh => !!(o as THREE.Mesh | undefined)?.isMesh);
     if (still.length === 2 && still[0].parent === still[1].parent && still[0].parent) mergeStaticMeshes(still, still[0].parent, "pharos");
+    // v3 woodblock press: move static stone/architecture parts onto hb_wb_arch (leaving fire/mirror/courtyard embers intact).
+    // legacyColors keeps the Blender kit pattern ids (pharos_v3.py PT: ashlar, plain, boards, tiles…) in _wbpattern
+    // before COLOR_0.a becomes clean AO, so the tower carves genuine dressed ashlar courses (recoverPatternIds)
+    const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    if (wbMats) {
+      const skip = new Set<THREE.Material | null>([this.ember, this.mirrorMat, this.courtyardEmberMat]);
+      root.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh || Array.isArray(mesh.material) || skip.has(mesh.material)) return;
+        wbMats.apply(mesh, { legacyColors: true });
+      });
+    }
 
     this.fx = await acquireFxTextures(ctx);
-    this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light);
+    // v3 woodblock press: the smoke prints as stepped ink-wash wisps (v2 keeps its plume program)
+    this.woodblock = ctx.services.get("layout")?.version === 3;
+    this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
+      { woodblock: this.woodblock });
     this.fire.bindBeam(getBeamUniforms(ctx));
     ctx.scene.add(this.fire.group);
   }
@@ -219,10 +232,13 @@ export class LighthouseSystem implements WorldSystem {
     // arrival kindling (camera lane, via the beam service): the fire grows to its true level
     const intro = ctx.services.get("beam")?.introScale ?? 1;
     const level = this.level * intro;
+    // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark
+    // or glint on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
+    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
     if (this.fire) {
       const resY = ctx.uniforms.uResolution?.value?.y ?? 0;
       const vh = (resY > 1 ? resY : ctx.renderer.domElement.height) || 1000;
-      this.fire.update(frame.delta, { level, banked, lamp: this.lampCol, windTo: life?.windTo ?? [0.84, -0.54], wind: life?.wind ?? 0.35, reduced }, ctx.uniforms, ctx.camera, vh);
+      this.fire.update(frame.delta, { level, banked, lamp: this.lampCol, windTo: life?.windTo ?? [0.84, -0.54], wind: life?.wind ?? 0.35, reduced, psiLit }, ctx.uniforms, ctx.camera, vh);
     }
     const fl = this.fire?.flicker ?? 1;
     const tint = this.tmp.set(this.lampCol.r / STEADY_LAMP.r, this.lampCol.g / STEADY_LAMP.g, this.lampCol.b / STEADY_LAMP.b);
@@ -268,7 +284,7 @@ export class LighthouseSystem implements WorldSystem {
       const tx = cam.x - this.lantern.x, tz = cam.z - this.lantern.z;
       const l = Math.hypot(tx, tz) || 1;
       const facing = Math.max(0, (Math.sin(h) * tx + Math.cos(h) * tz) / l);
-      const glint = Math.pow(facing, 24);
+      const glint = this.woodblock && !psiLit ? 0 : Math.pow(facing, 24);
       this.mirrorMat.emissive.setRGB(1.0, 0.45 * tint.y, 0.14 * tint.z);
       // polished bronze catching the fire (warm, flickering), not a lit white disc
       this.mirrorMat.emissiveIntensity = level * (fl * fl * (0.15 + 0.5 * night) + glint * (6 + 6 * (1 - night)));

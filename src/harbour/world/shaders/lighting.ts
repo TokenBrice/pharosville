@@ -157,3 +157,33 @@ vec3 hbSmoothGrassNormal(vec3 W, vec3 worldN) {
 }
 #endif
 `;
+
+/** The same mineral washes over the lit kit and the island terrain, before landmark rims and aerial haze. */
+export const GLSL_INK = /* glsl */ `
+#ifndef HB_FLEET
+vec3 hbInk(vec3 lit, vec3 alb, float snow, float pigment) {
+  float value = hbLuma(lit);
+  float paper = hbLuma(alb);
+  float exposure = value / max(0.055, paper);
+  float light = smoothstep(0.34, 0.55, exposure);
+  float stripe = smoothstep(0.78, 0.95, exposure);
+  float glimmer = smoothstep(1.16, 1.35, exposure);
+  float chroma = clamp((alb.r - alb.g) * 6.0 - 0.52, 0.0, 1.0);
+  float leaf = smoothstep(0.002, 0.052, alb.g - alb.r * 0.983);
+  float pale = smoothstep(0.10, 0.75, paper);
+  vec3 colour = mix(vec3(0.40, 0.28, 0.144), vec3(1.26, 1.12, 0.849), pale);
+  colour = mix(colour, mix(vec3(0.31, 0.049, 0.032), vec3(0.88, 0.224, 0.119), pale), chroma);
+  colour = mix(colour, mix(vec3(0.005, 0.154, 0.146), vec3(0.054, 0.43, 0.243), min(1.0, pale * 1.83)), leaf);
+  colour = mix(colour, vec3(0.011, 0.258, 0.307), smoothstep(0.009, 0.07, alb.b - alb.r) * 0.81);
+  vec3 blue = mix(vec3(0.009, 0.029, 0.033), vec3(0.098, 0.168, 0.182), pale);
+  blue = mix(blue, vec3(0.119, 0.066, 0.066), chroma * 0.7);
+  blue = mix(blue, vec3(0.007, 0.06, 0.064), leaf * 0.86);
+  // Hold the authored cedar, tile and blossom hues and the deep ink of the eaves.
+  colour = mix(colour, alb * 1.16, max(pigment, 1.0 - smoothstep(0.025, 0.115, paper)));
+  vec3 cut = mix(blue, colour * (0.63 + 0.27 * stripe + 0.29 * glimmer), light);
+  cut = mix(vec3(0.005, 0.013, 0.032), cut, smoothstep(0.007, 0.064, value));
+  cut *= mix(vec3(1.0), vec3(1.05, 0.92, 0.78), 1.0 - smoothstep(0.11, 0.63, uHbSunDir.y));
+  return mix(lit, cut, 0.56 * (1.0 - max(smoothstep(0.02, 0.69, uNight), snow * 0.92)));
+}
+#endif
+`;

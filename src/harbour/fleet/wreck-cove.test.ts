@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { HullClass } from "../layout/types";
-import { composeCove, CoveService, formFor, freshDeath, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, type CoveDead, type CoveSlot } from "./wreck-cove";
+import { isAlarmScarlet } from "../world/woodblock-palette";
+import {
+  composeCove, CoveService, formFor, freshDeath, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
+  TORO_PIGMENTS, TORO_PREVIEW, toroAt, toroCount, ToroNagashi, toroSiteFrom, type CoveDead, type CoveSlot,
+} from "./wreck-cove";
 
 const dead: CoveDead[] = Array.from({ length: 88 }, (_, i) => ({ id: `dead-${i}`, name: `Dead ${i}`, symbol: `D${i}`, deathDate: "2022-05", peakMcap: 10 ** (10.5 - i * 0.05) }));
 const CLS: HullClass[] = ["large", "large", "large", "medium", "medium", "medium", "medium", "medium", ...Array<HullClass>(16).fill("small"), ...Array<HullClass>(26).fill("boat"), ...Array<HullClass>(38).fill("skiff")];
@@ -133,5 +137,71 @@ describe("Wreck Cove stories", () => {
     svc.focus(null, null);
     expect(lamp).toBeNull();
     expect(writes.slice(-3).every((w) => w[2] === 0)).toBe(true);
+  });
+});
+
+describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () => {
+  const now = new Date(2026, 11, 13, 12);
+  const site = toroSiteFrom([[-560, -151], [-380, -151], [-380, 61], [-560, 61]])!;
+
+  it("holds an anniversary only for a full death date from an earlier year, on its month and day", () => {
+    expect(isWreckAnniversary("2022-12-13", now)).toBe(true);
+    expect(isWreckAnniversary("2026-12-13", now)).toBe(false);
+    expect(isWreckAnniversary("2022-12", now)).toBe(false);
+    expect(isWreckAnniversary("2022-12-14", now)).toBe(false);
+    expect(isWreckAnniversary(null, now)).toBe(false);
+  });
+
+  it("drifts three per remembered coin (capped), none without an anniversary, a few on the dev preview", () => {
+    expect(toroCount([{ deathDate: "2022-05" }, { deathDate: "2021-01-02" }], now)).toBe(0);
+    expect(toroCount([{ deathDate: "2022-12-13" }], now)).toBe(TORO_PER_COIN);
+    expect(toroCount(Array.from({ length: 20 }, () => ({ deathDate: "2020-12-13" })), now)).toBe(TORO_MAX);
+    expect(toroCount([], now, true)).toBe(TORO_PREVIEW);
+    expect(toroCount([{ deathDate: "2022-12-13" }], now, true)).toBe(Math.max(TORO_PER_COIN, TORO_PREVIEW));
+  });
+
+  it("costs no draw with no lanterns out, and glows no brighter than a decorative lantern (Law 4)", () => {
+    const toro = new ToroNagashi(site);
+    expect(toro.mesh.count).toBe(0);
+    expect(toro.mesh.visible).toBe(false);
+    toro.update(1, true, 1);
+    expect(toro.mesh.visible).toBe(false);
+    toro.setCount(6);
+    expect(toro.mesh.count).toBe(6);
+    expect(toro.mesh.visible).toBe(true);
+    for (const night of [0, 0.5, 1, 4]) {
+      toro.update(1 / 60, true, night);
+      expect(toro.uniforms.uToroGlow.value).toBeLessThanOrEqual(TORO_GLOW);
+    }
+    expect(TORO_GLOW).toBeLessThanOrEqual(0.25);
+    expect(toro.uniforms.uToroGlow.value).toBe(TORO_GLOW);
+    toro.update(1 / 60, true, 0);
+    expect(toro.uniforms.uToroGlow.value).toBe(0);
+    toro.setCount(0);
+    expect(toro.mesh.visible).toBe(false);
+    toro.dispose();
+  });
+
+  it("drifts inside the cove, clear of its hulks, and holds still under reduced motion", () => {
+    for (let i = 0; i < 9; i++) for (let t = 0; t < 2000; t += 13) {
+      const [x, z, fade] = toroAt(site, i, 9, t);
+      expect(x).toBeGreaterThan(-560); expect(x).toBeLessThan(-380);
+      expect(z).toBeGreaterThan(-151); expect(z).toBeLessThan(61);
+      expect(fade).toBeGreaterThanOrEqual(0); expect(fade).toBeLessThanOrEqual(1);
+    }
+    const toro = new ToroNagashi(site);
+    toro.setCount(9);
+    const hulk: [number, number, number] = [site.x, site.z, 6];
+    toro.update(40, true, 1, undefined, [hulk]);
+    const e = Float32Array.from(toro.mesh.instanceMatrix.array as Float32Array);
+    for (let i = 0; i < 9; i++) expect(Math.hypot(e[i * 16 + 12] - hulk[0], e[i * 16 + 14] - hulk[1])).toBeGreaterThanOrEqual(hulk[2]);
+    toro.update(30, false, 1, undefined, [hulk]);
+    const held = toro.mesh.instanceMatrix.array as Float32Array;
+    for (let i = 0; i < 9; i++) { expect(held[i * 16 + 12]).toBeCloseTo(e[i * 16 + 12], 5); expect(held[i * 16 + 14]).toBeCloseTo(e[i * 16 + 14], 5); }
+    toro.dispose();
+  });
+
+  it("is cedar and kinari washi: never the alarm scarlet", () => {
+    for (const hex of Object.values(TORO_PIGMENTS)) expect(isAlarmScarlet(hex)).toBe(false);
   });
 });

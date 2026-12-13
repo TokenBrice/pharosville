@@ -9,13 +9,13 @@ PharosVille turns live Pharos stablecoin signals into a desktop-only maritime ob
 
 [Open PharosVille](https://pharosville.pharos.watch/) | [Changelog](./CHANGELOG.md) | [Roadmap](./ROADMAP.md) | [Architecture](./docs/pharosville/ARCHITECTURE.md) | [Contributing](./CONTRIBUTING.md) | [Security](./SECURITY.md)
 
-![PharosVille social preview](./public/og-card.png)
+![The Pharos and the Tide Garden at golden hour](./public/og-card.png)
 
 ![PharosVille desktop shell](./docs/pharosville/media/pharosville-desktop-shell.png)
 
 ## What It Shows
 
-PharosVille renders a living maritime observatory of Pharos stablecoin market signals:
+The Tide Garden frames a working Alexandrian harbour with the paths, planted courts and borrowed scenery of a Japanese garden. Follow a ship through the entrance or open its record to inspect the underlying Pharos readings.
 
 - stablecoin supply, presence, and identity as ships
 - chain presence as harbors and docks

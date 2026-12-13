@@ -1,5 +1,6 @@
 import type { HullClass } from "../layout/types";
-import { addRaftSlot, AnchorageUnavailable, type SimLayout, type Slot } from "./layout-graph";
+import { addRaftSlot, AnchorageUnavailable, profileFor, type SimLayout, type Slot } from "./layout-graph";
+import { pathUnderBridges, pathZoneRanges, polylineUnderBridges } from "./bridges";
 import { clearance, hullClearance } from "./obstacles";
 import { buildOutingPath, buildScenicPath, scenicClearOf } from "./outings";
 import type { PathRec } from "./path";
@@ -7,6 +8,11 @@ import { boatLocalTime, findSegment, CYCLE_S, RAFT_CLEAR, SEG_DOCK, type BoatPla
 import { buildLegPath } from "./routes";
 
 export const PREFETCH_S = 240;
+/**
+ * v3: plan.segLoop flag for a plain leg the planner routed round every conflict zone (its reserved
+ * window there was taken). Never set on a loop (scenic/outing) leg.
+ */
+export const ROUTE_AVOID_ZONES = 0x80;
 /** Endpoint/class/loop identity, with the rendered length and beam when owned by a boat. */
 export function pathKey(fromSlot: number, toSlot: number, cls: HullClass, loop: number, loa?: number, beam?: number): string {
   return fromSlot + ">" + toSlot + ">" + cls + (loop ? ">s" + loop : "") + (loa === undefined ? "" : `>h${loa},${beam}`);
@@ -51,8 +57,19 @@ export function pathBuffers(paths: PreparedPlan["paths"]): Set<ArrayBufferLike> 
   return buffers;
 }
 
-/** The whole hull stays clear of land and decks all along a path (and its astern prefix). */
+/**
+ * The whole hull stays clear of land and decks all along a path (and its astern prefix). v3: the
+ * route exists for her at all, and wherever she reaches under a bridge deck she is beneath a span that
+ * clears her measured air draft across her corridor (checked on the final, smoothed path).
+ */
 export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): boolean {
+  if (L.v3) {
+    if (p.unreachable) return false;
+    if (L.bridges?.length) {
+      const hull = profileFor(L, loa, beam);
+      for (const part of [p, p.rev]) if (part && !pathUnderBridges(L.bridges, part.pts, part.n, hull, L.seaLevel ?? 0, part === p ? p.hdg : undefined).ok) return false;
+    }
+  }
   const clear = (x: number, z: number, h: number) => {
     if (L.field && clearance(L.field, x, z) > loa / 2 + 4 || hullClearance(L.hard, x, z, h, loa, beam) >= -0.15) return true;
     return false;
@@ -82,16 +99,36 @@ export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): 
  * any route whose hull would touch land or a deck after repair is rejected. A pure function of (layout, rafts, leg): sim/warm-legs workers build the same.
  */
 export function buildPlanLegPath(L: SimLayout, baseSlots: number, fromSlot: number, toSlot: number, cls: HullClass, loop: number, loa = L.loa[cls], beam = L.beam[cls]): { path: PathRec; bad: boolean } {
+  // v3: a plain leg the planner sent round the conflict zones
+  const avoidZones = !!L.v3 && (loop & ROUTE_AVOID_ZONES) !== 0;
+  if (avoidZones) loop &= ~ROUTE_AVOID_ZONES;
   // from a slot back to itself: a harbour outing's loop
   const out = fromSlot === toSlot && loop ? buildOutingPath(L, fromSlot, cls, loop - 1, loa, beam) : null;
   // a scenic leg by the departure gate's offshore loop (one that would touch land or a deck sails the plain leg)
   // (nor one whose loop runs through the plan's overflow rafts)
   const scenic = loop > 0 && fromSlot !== toSlot && scenicClearOf(L, fromSlot, toSlot, loop - 1, L.slots.slice(baseSlots).filter((s) => s.kind === "raft"), RAFT_CLEAR);
   let sc = scenic ? buildScenicPath(L, fromSlot, toSlot, cls, loop - 1, loa, beam) : null;
-  if (sc && !pathClear(L, sc, loa, beam)) sc = null;
-  const path = out ?? sc ?? buildLegPath(L, fromSlot, toSlot, cls, loa, beam);
+  if (sc && (!pathClear(L, sc, loa, beam) || unreservedCrossing(L, sc, loa))) sc = null;
+  const path = out ?? sc ?? buildLegPath(L, fromSlot, toSlot, cls, loa, beam, avoidZones);
   path.setFrom = sailSetAt(L.slots[fromSlot]); path.setTo = sailSetAt(L.slots[toSlot]);
-  return { path, bad: !pathClear(L, path, loa, beam) };
+  // v3: an outing's loop is never reserved through a conflict zone or under a bridge: it is not sailed
+  return { path, bad: !pathClear(L, path, loa, beam) || (!!out && unreservedCrossing(L, out, loa)) || (avoidZones && unreservedCrossing(L, path, loa)) };
+}
+
+/**
+ * v3: a loop (scenic/outing) leg or a zone-avoiding leg is not in the planner's conflict reservations, so
+ * it may neither enter a conflict zone nor pass under a bridge deck.
+ */
+export function unreservedCrossing(L: SimLayout, p: PathRec, loa: number): boolean {
+  if (!L.v3) return false;
+  if (L.zones?.length && pathZoneRanges(L.zones, p.pts, p.n, loa / 2).length) return true;
+  if (L.bridges?.length) {
+    const pts: Array<[number, number]> = [];
+    for (let i = 0; i < p.n; i += 2) pts.push([p.pts[i * 2], p.pts[i * 2 + 1]]);
+    pts.push([p.pts[(p.n - 1) * 2], p.pts[(p.n - 1) * 2 + 1]]);
+    if (polylineUnderBridges(L.bridges, pts, loa / 2)) return true;
+  }
+  return false;
 }
 
 /** Sails are furled only when docked (berth, pontoon): at a swinging mooring or in a raft she lies with them set. */

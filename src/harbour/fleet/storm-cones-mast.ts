@@ -24,7 +24,7 @@ const SIZE_K = 0.11, SIZE_MIN = 0.9, SIZE_MAX = 2.8;
 /** Matte black canvas (linear albedo, plain kit pattern 0): a silhouette against sky, sail and brand flag. */
 const BLACK = 0.03;
 /** Each shape's height never drops below this many px on screen (it grows with distance, capped at MAX_LOA_K × LOA). */
-export const MIN_PX = 9;
+export const MIN_PX = 11;
 const MAX_LOA_K = 0.45;
 /** Gap between the truck and the shape, and between a cone and the drum under it (× shape height). */
 const GAP_K = 0.12;

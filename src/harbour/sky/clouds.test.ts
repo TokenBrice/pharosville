@@ -28,9 +28,10 @@ describe("Mediterranean painterly cloud atlas", () => {
     }
   });
 
-  it("wires Henyey-Greenstein Mie scattering and smooth archipelago profiles in SKY_BAND_GLSL", () => {
+  it("keeps rising cover and rain around the same three parallax ridges", () => {
     expect(SKY_BAND_GLSL).toContain("float sbHG(float cosT, float g)");
-    expect(SKY_BAND_GLSL).toContain("float sbIsland(float x, float seed)");
-    expect(SKY_BAND_GLSL).not.toContain("float sbRidge(");
+    expect(SKY_BAND_GLSL).toContain("float x = th + uParallax[i]");
+    expect(SKY_BAND_GLSL.indexOf("sbRidge(x, i)")).toBeGreaterThan(SKY_BAND_GLSL.indexOf("skyNightDeck(th, e)"));
+    expect(SKY_BAND_GLSL.indexOf("vec3 rainC")).toBeGreaterThan(SKY_BAND_GLSL.indexOf("sbRidge(x, i)"));
   });
 });

@@ -179,8 +179,8 @@ describe("E14 one swell phase", () => {
 
   it("wires every consumer to hbSwellPhase on the sea clock, and leaves the declared sea-state amplitudes alone", () => {
     expect(OCEAN_FRAG).toContain("float swPhase = hbSwellPhase(xz, t);");
-    expect(OCEAN_FRAG).toContain("coast * shoalW + 1.5707963 - swPhase");
-    expect(OCEAN_FRAG).toContain("float sPh = swPhase + (nA.b - 0.5) * 5.0 * offshore;");
+    expect(OCEAN_FRAG).toContain("cos(swPhase + 0.37 * coast)");
+    expect(OCEAN_FRAG).toContain("0.43 * (sw - 0.5)");
     expect(OCEAN_FRAG).toContain(SWASH_GLSL);
     expect(SHORE_RUNUP_GLSL).toContain(SWASH_GLSL);
     expect(SHORE_RUNUP_GLSL).toContain("float swPhase = hbSwellPhase(xz, uRunup.y);");
@@ -208,8 +208,8 @@ describe("E14 one swell phase", () => {
     const glsl = wavesGLSL();
     expect(glsl).toContain("void gerstnerSums(vec2 p, float t, out vec3 g, out float crest)");
     expect(glsl).toContain("vec3 gerstnerNormalOf(vec3 g, float amp) { return normalize(vec3(-g.x * amp, 1.0 - g.y * amp, -g.z * amp)); }");
-    expect(OCEAN_FRAG).toContain("gerstnerSums(xzw, t, gS, crestH);\n  vec3 gN = gerstnerNormalOf(gS, ampShade * groups);");
-    expect(OCEAN_FRAG).toContain("vec3 gT = gerstnerNormalOf(gS, amp * groups);");
+    expect(OCEAN_FRAG.match(/gerstnerSums\(xz, t, g, crest\);/g)).toHaveLength(1);
+    expect(OCEAN_FRAG).toContain("gerstnerNormalOf(g, uSea.x * vDamp)");
     expect(OCEAN_FRAG).not.toMatch(/gerstnerNormal\(|gerstnerCrest\(/);
     // CPU twin: the sums scaled by amp are the former per-wave normal accumulation, for any amplitude
     const n = WAVES.length, r = rng(13);

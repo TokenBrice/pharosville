@@ -7,23 +7,25 @@
 import { bySupply } from "../model/supply";
 import * as THREE from "three";
 import { CHAIN_META, resolveChainId } from "@shared/lib/chains";
-import { formatSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectLink } from "@shared/lib/selection-link";
+import { canonicalPlaceId, formatSubject, pickToSubject, subjectToPick, type SubjectLink } from "@shared/lib/selection-link";
 import { primaryPointer, TOUCH_COMMIT_PX } from "../engine/input";
-import { glideSeconds, glideTravel, type CameraPreset } from "../engine/camera-rig";
+import { altitudeAt, glideSeconds, glideTravel, screenGroundOffset, type CameraPreset, type ChaseSample } from "../engine/camera-rig";
 import type { Engine } from "../engine/engine";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { isCoreBoat, isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import { PANEL_LANDMARKS, whereabouts, type Whereabouts } from "./facts";
 import { terrainOccludes } from "./pick-visibility";
 import { UIPicking } from "./picking";
-import { civicTop, inPoly, plotFor, seaZones } from "./places";
-import { idleBreath, modelWatch, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
+import { civicTop, inPoly, INSPECTABLE_PLACES, islandAt, placeName, plotFor, seaZones, zoneFor } from "./places";
+import { boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, inBounds, parseSubjectAliases, placeFor, SUBJECT_ALIAS_PARAMS, type PlaceEntry } from "./place-index";
+import { eightViews, idleBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
 import { truthCopy } from "./truth-copy";
 import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
 import { nextPalette, registerPaletteTokens, type Palette } from "./palette";
 import { ElementMeasurements } from "./measurements";
-import { footprintBounds, frameSubject, usableSpace, type ScreenRect, type SubjectBounds } from "./camera-moves";
+import { footprintBounds, moveToView, onCurvePose, releaseKeyOrbit, shortestYaw, stepKeyOrbit, usableSpace, type CameraView, type ScreenRect, type SubjectBounds } from "./camera-moves";
+import { readShortcuts } from "./shortcuts";
 import { LEDGER_PANES_MIN_PX, newLedgerContext, type LedgerContext, type LedgerTab, type LedgerView } from "./ledger-state";
 import { deadSummaries } from "../model/obituary";
 import { yardCoins } from "./yard";
@@ -55,13 +57,46 @@ export interface UIState {
   capturing: boolean;
   /** The harbourmaster's watch (W): the current stop's coin and why it is shown, or null. */
   watch: { symbol: string; line: string } | null;
+  /** The current watch stop's Eight Views print title (watch.ts HAKKEI_TITLE), only while that stop's reading holds. */
+  watchTitle?: string | null;
   /** The overlay palette (palette.ts): the night bridge after dusk, from the clock's night factor. Absent reads as day. */
   palette?: Palette;
   /** The visitor's own Still world (Sound options), as the motion service reports it; its slip shows while it is on. */
   still?: boolean;
   /** A failed subject link answers once in the polite, transient slip. */
   linkNotice?: string | null;
+  /** The focus stack, outermost first: Archipelago › Island › Harbour | Ship (the breadcrumb; Backspace climbs). */
+  focusTrail?: FocusCrumb[];
+  /** The vessel whose whole voyage is framed (Show voyage), or null. */
+  voyage?: string | null;
 }
+
+export type FocusLevel = "archipelago" | "island" | "harbour" | "ship" | "place";
+/** One level of the focus stack: what it is called and what selecting it opens (null: the whole archipelago). */
+export interface FocusCrumb { level: FocusLevel; label: string; subject: PickHit | null }
+const ARCHIPELAGO: FocusCrumb = { level: "archipelago", label: "Archipelago", subject: null };
+
+/** Guide stop (0…4) → where its glide lands: the Pharos, Ethereum Harbour, the Shoals, the Storm Station, the Atlas. */
+export const GUIDE_FLIGHTS: ReadonlyArray<PickHit | "atlas"> = [
+  { kind: "landmark", id: "pharos" }, { kind: "harbour", id: "Ethereum" }, { kind: "landmark", id: "shoals" }, { kind: "landmark", id: "storm-mast" }, "atlas",
+];
+
+/** The guide stop that explains a selection (the panel's "How to read this"), or null. */
+export function guideStopFor(hit: PickHit): number | null {
+  if (hit.kind === "boat" || hit.kind === "harbour") return 1;
+  if (hit.kind !== "landmark") return null;
+  return hit.id === "pharos" || hit.id === "chartroom" ? 0
+    : hit.id === "far-ports" || hit.id === "the-roads" || hit.id === "registry" || hit.id === "warehouse" || hit.id === "reserve-anchorage" ? 1
+      : hit.id === "shoals" ? 2 : hit.id === "storm-mast" ? 3 : hit.id === "keeperslog" ? 4 : null;
+}
+
+/**
+ * Close framing for a vessel (m) by hull class: the sail stands tall beside the panel, bigger hulls a little further
+ * out (the rig's minimum distance still holds).
+ */
+export const VESSEL_DISTANCE: Readonly<Record<string, number>> = { flagship: 145, large: 130, medium: 118, small: 108, boat: 98, skiff: 90 };
+/** Double-click / double-tap on open water: zoom toward the point by this factor (Shift: away). */
+export const WATER_ZOOM = 2.2;
 
 // Identifiers and research intent survive size-gate teardown; no readings or runtime are retained.
 let readingSession: { selected: PickHit | null; ledger: LedgerContext; ledgerOpen: boolean; origin: boolean; fly: boolean; url: string; pending: SubjectLink | null } | null = null;
@@ -85,13 +120,22 @@ export const SHEET_FRACTION = 0.5;
 /** Arrow / WASD pan speed (screen px/s) and the +/− zoom step. */
 const KEY_PAN_PX_S = 520;
 const KEY_ZOOM = 1.25;
-/** Follow spring stiffness (1/s): a critically damped spring lags about 2/ω ≈ 1.2 s behind a steady sail. */
+/**
+ * The watch's ship-keeping spring (1/s): a critically damped spring lags about 2/ω ≈ 1.2 s behind a steady sail. (Follow
+ * itself is the rig's CHASE director mode: a three-quarter stern chase with velocity look-ahead.)
+ */
 export const FOLLOW_OMEGA = 1.7;
+/** A chain harbour lands with this soft tilt δ above the altitude curve (degrees): a heroic look down into the basin. */
+export const HARBOUR_TILT_DEG = 4;
 /** The watch frames each subject from this far (m). */
 const WATCH_DIST = 260;
 
-/** The pick a watch stop frames and pins: its ship, or its landmark. */
-const watchHit = (stop: WatchStop): PickHit => ({ kind: stop.kind === "landmark" ? "landmark" : "boat", id: stop.id });
+/** One place, one id: a landmark pick under an alias id (the Red Passage's "passage") answers as its canonical place. */
+export const canonicalHit = <T extends PickHit | null>(hit: T): T =>
+  hit?.kind === "landmark" && canonicalPlaceId(hit.id) !== hit.id ? { ...hit, id: canonicalPlaceId(hit.id) } : hit;
+
+/** The pick a watch stop frames and pins: its ship, landmark or harbour (a view of the whole archipelago pins none). */
+const watchHit = (stop: WatchStop): PickHit | null => stop.kind === "view" ? null : { kind: stop.kind, id: stop.id };
 
 /** Exact critically damped spring step toward (gx, gz), independent of frame duration. */
 export function springStep(p: { x: number; z: number; vx: number; vz: number }, gx: number, gz: number, omega: number, dt: number): void {
@@ -167,7 +211,7 @@ export class HarbourUIStore {
   private readonly devStale = import.meta.env.DEV ? new URLSearchParams(location.search).get("stale") : null;
   private staleSrc: HarbourModel | null = null;
   private staleOut: HarbourModel | null = null;
-  private pendingSubject: SubjectLink | null = parseSubjectUrl(location);
+  private pendingSubject: SubjectLink | null = parseSubjectAliases(location);
   private detailsReady = false;
   private detailsStarted = false;
   private disposed = false;
@@ -195,8 +239,10 @@ export class HarbourUIStore {
     this.writeSubject(this.pendingSubject?.subject ? subjectToPick(this.pendingSubject.subject) : readingSession?.selected ?? null, "replace");
     const pop = () => {
       readingSession = null;
-      const intent = parseSubjectUrl(location);
+      const intent = parseSubjectAliases(location);
       this.set({ chartMode: intent.chart, linkNotice: null });
+      // Back / Forward supersede a flight still under way: the camera rests where it stands until the subject resolves
+      if (this.ctx.rig.gliding) this.ctx.rig.stop();
       this.select(null, { history: "none" });
       this.pendingSubject = intent;
       this.normalizeSubject = false;
@@ -206,6 +252,7 @@ export class HarbourUIStore {
     this.cleanups.push(() => { removeEventListener("popstate", pop); clearTimeout(this.linkNoticeTimer); });
     this.cleanups.push(this.motion.subscribe((reduced) => { this.set({ reducedMotion: reduced, still: this.motion.still }); if (reduced) { this.setFollow(null); this.ctx.rig.stop(); this.keyVel.x = this.keyVel.y = 0; } }));
     this.attachPointer(ctx.renderer.domElement);
+    this.attachKeys(ctx.renderer.domElement);
     this.route = new RouteLine(ctx, (id) => {
       const sim = getSim(this.ctx);
       if (!sim) return null;
@@ -253,6 +300,7 @@ export class HarbourUIStore {
   private frame(frame: FrameState): void {
     if (this.printing) return; // Never project labels or steer selections from the print rig.
     this.picking.beginFrame();
+    this.syncKeylines();
     const model = this.readModel();
     if (model !== this.state.model) this.set({ model });
     this.restoreReadingSession();
@@ -276,7 +324,8 @@ export class HarbourUIStore {
       this.breathFrame(frame.delta);
       this.routeFrame(frame.delta);
       this.keyPanFrame(frame.delta);
-      this.followFrame(frame.delta);
+      stepKeyOrbit(this.ctx.rig, frame.delta, this.state.reducedMotion);
+      this.followFrame();
       for (const fn of this.frameFns) fn(frame);
       // All overlay reads/projections finish before the first style write.
       for (const fn of this.frameWrites) fn(frame);
@@ -341,6 +390,8 @@ export class HarbourUIStore {
       }
     };
     const down = (e: PointerEvent) => {
+      // the canvas now owns the keyboard's place keys (Tab cycles places, Backspace climbs the focus stack)
+      this.canvasFocused = true;
       if (!primaryPointer(e)) return;
       this.lastPointerType = e.pointerType;
       this.noteInput();
@@ -378,8 +429,13 @@ export class HarbourUIStore {
       if (e.relatedTarget instanceof Element && e.relatedTarget.closest(".hb-tag-anchor")) { this.hoverHeld = true; return; }
       this.setHover(null);
     };
-    // double-click on open water: back to the landing framing (touch has its own double tap)
-    const dbl = (e: MouseEvent) => { if (this.lastPointerType !== "touch" && !this.picking.pick(e.clientX, e.clientY)) this.goHome(); };
+    // double-click: swoop to the subject under the pointer; on open water zoom ×2.2 toward it (Shift: out)
+    const dbl = (e: MouseEvent) => {
+      if (this.lastPointerType === "touch") return; // touch has its own double tap
+      const hit = this.picking.pick(e.clientX, e.clientY);
+      if (hit && this.isOpenable(hit)) { if (!sameHit(hit, this.state.selected)) this.select(hit); else this.flyTo(hit); return; }
+      if (!hit) this.zoomToward(e.clientX, e.clientY, e.shiftKey ? WATER_ZOOM : 1 / WATER_ZOOM);
+    };
     el.addEventListener("dblclick", dbl);
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerdown", down);
@@ -397,6 +453,43 @@ export class HarbourUIStore {
       el.removeEventListener("pointerleave", leave);
       el.removeEventListener("dblclick", dbl);
     });
+  }
+
+  // ------------------------------------------------------------------ keyboard: places, the focus stack, north
+
+  /** The visitor last pointed at the world (a press on the canvas), and has not since moved focus into the overlay. */
+  private canvasFocused = false;
+
+  /**
+   * Keys the world owns (App.tsx keeps the strip's inventory): once the visitor has pressed on the canvas, Tab /
+   * Shift+Tab cycle the archipelago's places, Backspace (and Escape with a subject open and no sheet or dialog
+   * above it) climbs the focus stack. N faces north and 0 rises to the archipelago (character shortcuts: they honour
+   * the visitor's shortcut setting). Typing, dialogs and consumed events are left alone.
+   */
+  private attachKeys(canvas: HTMLCanvasElement): void {
+    const typing = (t: EventTarget | null) => t instanceof Element && !!t.closest("input,textarea,select,[contenteditable]");
+    const worldFocus = () => this.canvasFocused && (document.activeElement === document.body || document.activeElement === canvas || document.activeElement === null);
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+      // a modal, the help sheet or the guide keeps its own keys
+      if (document.querySelector("dialog[open], .hb-help, .hb-guide")) return;
+      const s = this.state;
+      if ((e.key === "Tab" || e.key === "Backspace" || e.key === "Escape") && !worldFocus()) return;
+      if (e.key === "Tab") { e.preventDefault(); this.noteInput(); this.cyclePlace(e.shiftKey ? -1 : 1); return; }
+      if (e.key === "Backspace") { e.preventDefault(); this.noteInput(); this.focusUp(); return; }
+      if (e.key === "Escape") {
+        if (!s.selected || s.searchOpen || s.ledgerOpen || s.shipChoices.length || s.watch || s.guideStop != null) return;
+        e.preventDefault(); e.stopImmediatePropagation(); this.noteInput(); this.focusUp(); return;
+      }
+      if (e.repeat || e.shiftKey || !readShortcuts()) return;
+      if (e.key === "n" || e.key === "N") { e.preventDefault(); this.faceNorth(); }
+      else if (e.key === "0") { e.preventDefault(); this.goToArchipelago(); }
+    };
+    // focus moving into the overlay hands the keys back to it
+    const focusIn = (e: FocusEvent) => { if (e.target instanceof Element && e.target !== canvas && e.target !== document.body) this.canvasFocused = false; };
+    addEventListener("keydown", key, true);
+    document.addEventListener("focusin", focusIn);
+    this.cleanups.push(() => { removeEventListener("keydown", key, true); document.removeEventListener("focusin", focusIn); });
   }
 
   // ------------------------------------------------------------------ touch: tap, long press, double tap
@@ -442,7 +535,7 @@ export class HarbourUIStore {
     t.lastTap = hit ? null : { x: e.clientX, y: e.clientY, at: now };
     if (!hit && prev && t.at - prev.at < DOUBLE_TAP_MS && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < DOUBLE_TAP_SLOP_PX) {
       t.lastTap = null;
-      this.goHome();
+      this.zoomToward(e.clientX, e.clientY, 1 / WATER_ZOOM);
       return;
     }
     if (!hit) { this.select(null); return; }
@@ -460,10 +553,12 @@ export class HarbourUIStore {
   // ------------------------------------------------------------------ actions
 
   isOpenable(hit: PickHit): boolean {
-    return hit.kind !== "landmark" || PANEL_LANDMARKS.has(hit.id);
+    const id = hit.kind === "landmark" ? canonicalPlaceId(hit.id) : hit.id;
+    return hit.kind !== "landmark" || PANEL_LANDMARKS.has(id) || INSPECTABLE_PLACES.has(id);
   }
 
-  select(hit: PickHit | null, opts: { fly?: boolean; history?: "push" | "replace" | "none" } = {}): void {
+  select(target: PickHit | null, opts: { fly?: boolean; history?: "push" | "replace" | "none" } = {}): void {
+    const hit = canonicalHit(target);
     this.pendingSubject = null;
     if (opts.history !== "none") readingSession = null;
     this.writeSubject(hit, opts.history ?? "push");
@@ -472,8 +567,10 @@ export class HarbourUIStore {
     this.picking.setSelected(hit);
     if (hit?.kind !== "boat" || hit.id !== this.backingCache?.id) this.backingCache = null;
     this.route.show(hit?.kind === "boat" ? hit.id : null);
-    this.set({ selected: hit, searchOpen: false, guideStop: null, shipChoices: [], linkNotice: null, ...(hit && opts.fly !== false ? { ledgerOpen: false } : {}) });
+    this.set({ selected: hit, searchOpen: false, guideStop: null, shipChoices: [], linkNotice: null, focusTrail: this.trailFor(hit), voyage: null, ...(hit && opts.fly !== false ? { ledgerOpen: false } : {}) });
     this.selectionEpoch = hit && opts.fly !== false ? this.ctx.rig.inputEpoch : null;
+    // the director's FOCUS follows the selection: the old subject is let go, a flown-to one is taken up (flyTo)
+    this.ctx.rig.focusOn(null);
     if (hit && opts.fly !== false) this.flyTo(hit);
   }
 
@@ -483,6 +580,8 @@ export class HarbourUIStore {
     if (subject?.kind === "chain") subject.id = resolveChainId(subject.id) ?? subject.id;
     const raw = subject && formatSubject(subject), url = new URL(location.href);
     if (raw) url.searchParams.set("sel", raw); else url.searchParams.delete("sel");
+    // a friendly alias (?coin=, ?chain=, …) is canonicalized once into sel; unrelated parameters stay
+    for (const alias of SUBJECT_ALIAS_PARAMS) url.searchParams.delete(alias);
     if (this.state.chartMode) url.searchParams.set("chart", "1"); else url.searchParams.delete("chart");
     if (new URLSearchParams(url.hash.slice(1)).has("sel")) url.hash = "";
     if (url.href !== location.href) history[mode === "push" ? "pushState" : "replaceState"](null, "", url);
@@ -531,10 +630,60 @@ export class HarbourUIStore {
     this.tagSpace = usableSpace(width, height, mark ? [...overlays, mark] : overlays, 12);
     if (key === this.spaceKey) return;
     this.spaceKey = key;
-    if (reframe && this.state.selected && this.selectionEpoch === this.ctx.rig.inputEpoch) this.flyTo(this.state.selected);
+    if (reframe && this.state.selected && !this.state.follow && this.selectionEpoch === this.ctx.rig.inputEpoch) {
+      const sel = this.state.selected;
+      if (sel.kind === "boat" && sel.id === this.state.voyage) this.frameVoyage(sel.id);
+      else this.flyTo(sel);
+    }
+  }
+
+  /** The place-index entry a selection lands on (harbours, the set pieces, the named waters); the Pharos keeps its tower. */
+  private placeEntry(hit: PickHit): PlaceEntry | null {
+    if ((hit.kind !== "harbour" && hit.kind !== "landmark") || (hit.kind === "landmark" && hit.id === "pharos")) return null;
+    return placeFor(buildPlaceIndex(getLayout(this.ctx)), hit);
+  }
+
+  /**
+   * The heading a landing takes: the wanted yaw by the shortest arc when the rig orbits freely; otherwise the nearest
+   * heading the rig permits (its ±range about its base), so the first orbit after landing never snaps.
+   */
+  private landingYaw(want: number): number {
+    const rig = this.ctx.rig;
+    if (rig.yawRange >= Math.PI - 1e-6) return shortestYaw(rig.yaw, want);
+    const base = rig.yaw - rig.yawOffset, rel = Math.atan2(Math.sin(want - base), Math.cos(want - base));
+    return base + THREE.MathUtils.clamp(rel, -rig.yawRange, rig.yawRange);
+  }
+
+  /**
+   * A framing of `subject` in the measured free rectangle, landing on the altitude curve at (at least) `distance`; `max`
+   * caps how far the fit may stand back and `tiltDeg` is a soft tilt δ above the curve (curve rigs only).
+   */
+  private landing(subject: SubjectBounds, distance: number, yawRad: number, opts: { max?: number; tiltDeg?: number } = {}): CameraPreset {
+    const { rig, camera, renderer } = this.ctx;
+    const width = renderer.domElement.clientWidth || innerWidth, height = renderer.domElement.clientHeight || innerHeight;
+    const knots = rig.hasAltitudeCurve ? getLayout(this.ctx)?.camera.altitudeKnots : null;
+    return onCurvePose(subject, this.space ?? usableSpace(width, height, []), width, height,
+      { distance, yawDeg: THREE.MathUtils.radToDeg(yawRad), pitchDeg: THREE.MathUtils.radToDeg(rig.pitch), fovDeg: camera.fov },
+      knots, { min: rig.minDistance, max: Math.max(rig.minDistance, Math.min(rig.maxDistance, opts.max ?? Infinity)) }, opts.tiltDeg ?? 0);
+  }
+
+  /** A pose with the altitude curve's pitch and fov at its distance (unchanged without a curve). */
+  private onCurve(p: CameraPreset): CameraPreset {
+    const knots = this.ctx.rig.hasAltitudeCurve ? getLayout(this.ctx)?.camera.altitudeKnots : null;
+    if (!knots?.length) return p;
+    const a = altitudeAt(knots, p.distance);
+    return { ...p, pitchDeg: a.pitchDeg, fovDeg: a.fovDeg };
+  }
+
+  /** The close framing distance for a vessel (m), by hull class. */
+  private vesselDistance(id: string): number {
+    return VESSEL_DISTANCE[this.boat(id)?.hullClass ?? ""] ?? 110;
   }
 
   private subjectBounds(hit: PickHit): SubjectBounds | null {
+    // an island, a harbour (island + marina), a set piece or a named water: the place index's bounds
+    const entry = this.placeEntry(hit);
+    if (entry) return { center: boundsCenter(entry.bounds), radius: entry.bounds.radius };
     const w = this.picking.worldPosition(hit);
     if (!w) return null;
     const layout = getLayout(this.ctx);
@@ -566,26 +715,91 @@ export class HarbourUIStore {
     return { center: [w[0], w[1] + 8, w[2]], radius: landmark?.footprint ?? (hit.kind === "harbour" ? 24 : 16) };
   }
 
-  /** Selection and Follow use the same measured free rectangle. */
+  /**
+   * Selection and Follow use the same measured free rectangle, and every landing is ON the altitude curve (its pitch
+   * and fov at the landing distance). A chain harbour lands on its island + marina at its harbour-facing heading; a
+   * set piece or a named water on its place-index bounds; a vessel close in (VESSEL_DISTANCE by hull class), its sail
+   * standing beside the panel; anything else at its usual distance. `distance` overrides (Follow keeps the zoom).
+   */
   private selectionPose(hit: PickHit, distance?: number): CameraPreset | null {
     const subject = this.subjectBounds(hit);
     if (!subject) return null;
-    const { rig, camera, renderer } = this.ctx;
-    const width = renderer.domElement.clientWidth || innerWidth, height = renderer.domElement.clientHeight || innerHeight;
-    const close = hit.kind === "boat" ? 210 : hit.kind === "yard" ? 170 : hit.kind === "wreck" ? 160 : hit.kind === "harbour" ? 300
-      : hit.id === "far-ports" || hit.id === "wreck-cove" || hit.id === "the-roads" ? 420
+    const rig = this.ctx.rig, entry = this.placeEntry(hit);
+    const facing = entry && (entry.kind === "harbour" || entry.id === "heptastadion-arch");
+    const yaw = facing ? this.landingYaw(entry.harbourFacingYawRad) : rig.yaw;
+    const close = hit.kind === "yard" ? 170 : hit.kind === "wreck" ? 160 : hit.kind === "harbour" ? 300
       : hit.id === "reserve-anchorage" ? 320 : hit.id === "warehouse" ? 280
-      : hit.id === "slipway" ? 340 : hit.id === "pharos" ? 440 : 300;
-    return frameSubject(subject, this.space ?? usableSpace(width, height, []), width, height, {
-      target: subject.center, distance: distance ?? Math.min(Math.max(rig.distance, close * 0.75), close), fovDeg: camera.fov,
-      pitchDeg: THREE.MathUtils.radToDeg(rig.pitch), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
-    });
+        : hit.id === "slipway" ? 340 : hit.id === "pharos" ? 440 : 300;
+    const d = distance ?? (entry ? entry.focusDistance : hit.kind === "boat" ? this.vesselDistance(hit.id) : Math.min(Math.max(rig.distance, close * 0.75), close));
+    // a chain harbour is an intimate, heroic harbour view: never so far out that the Atlas tier shows inside it
+    if (entry?.kind === "harbour" && distance === undefined) return this.landing(subject, d, yaw, { max: HARBOUR_FOCUS_RANGE[1], tiltDeg: HARBOUR_TILT_DEG });
+    return this.landing(subject, d, yaw);
   }
 
-  flyTo(hit: PickHit): void {
+  /** The vessel's whole static voyage: her position, then each circuit stop's harbour (the Far Ports for a chain without a pier). */
+  private voyagePoints(b: Boat): Array<[number, number]> {
+    const L = getLayout(this.ctx), pts: Array<[number, number]> = [];
+    const here = this.picking.worldPosition({ kind: "boat", id: b.id });
+    if (here) pts.push([here[0], here[2]]);
+    for (const stop of b.circuit) {
+      const pier = stop.chain ? L?.piers.find((p) => p.chain === stop.chain) : null;
+      if (pier) { pts.push([pier.gate[0], pier.gate[1]]); continue; }
+      const far = L?.landmarks.find((l) => l.id === "far-ports");
+      if (far) pts.push([far.position[0], far.position[2]]);
+    }
+    for (const [x, z] of getSim(this.ctx)?.itineraryOf?.(b.id)?.ports ?? []) pts.push([x, z]);
+    return pts;
+  }
+
+  private frameVoyage(id: string): boolean {
+    const b = this.boat(id);
+    const bounds = b ? footprintBounds(this.voyagePoints(b), 16) : null;
+    if (!b || !bounds) return false;
+    this.moveTo(this.landing({ center: bounds.center, radius: bounds.radius + 30 }, this.ctx.rig.minDistance, this.ctx.rig.yaw));
+    return true;
+  }
+
+  /**
+   * Show voyage: pull back just far enough to fit the vessel's whole static circuit (her position and every port she
+   * calls at, the route's port ticks) beside the folio panel. The ports are the chains holding her reported supply,
+   * never an observed transfer. Selects her first when she is not the subject.
+   */
+  showVesselVoyage(id: string): boolean {
+    if (!this.boat(id)) return false;
+    if (!(this.state.selected?.kind === "boat" && this.state.selected.id === id)) this.select({ kind: "boat", id }, { fly: false });
+    this.stopWatch(); this.setFollow(null);
+    this.refreshPanelSpace(false);
+    if (!this.frameVoyage(id)) return false;
+    this.selectionEpoch = this.ctx.rig.inputEpoch;
+    const b = this.boat(id)!, ports = new Set(b.circuit.map((c) => c.chain ?? "far")).size;
+    this.set({ voyage: id, announce: `${b.symbol}’s voyage: ${ports} ${ports === 1 ? "port" : "ports"}.` });
+    return true;
+  }
+
+  flyTo(target: PickHit): void {
+    const hit = canonicalHit(target);
+    // a followed vessel is framed by the chase itself: a flight would only take the camera from it
+    if (hit.kind === "boat" && hit.id === this.state.follow) return;
     this.refreshPanelSpace(false);
     const pose = this.selectionPose(hit);
-    if (pose) this.moveTo(pose);
+    if (!pose) return;
+    this.moveTo(pose);
+    this.focusSubject(hit, pose);
+  }
+
+  /**
+   * FOCUS (the director mode) on a subject just flown to: orbit pivots on it, zoom-in stops short of it, and a long pan
+   * (or zooming out well past its framing) lets it go. Ships are never a focus: they sail away from any fixed pivot
+   * (Follow is their mode). Large areas (a harbour, a named water, a district) keep the rig's own closest zoom.
+   */
+  private focusSubject(hit: PickHit, pose: CameraPreset): void {
+    const rig = this.ctx.rig;
+    if (hit.kind === "boat") { rig.focusOn(null); return; }
+    const subject = this.subjectBounds(hit);
+    if (!subject) { rig.focusOn(null); return; }
+    const kind = this.placeEntry(hit)?.kind;
+    const area = kind === "harbour" || kind === "zone" || kind === "district" || kind === "island";
+    rig.focusOn({ center: subject.center, radius: subject.radius, fitDistance: pose.distance, ...(area ? { minDistance: rig.minDistance } : {}) });
   }
 
   updateLedger(patch: Partial<LedgerContext>): void { this.set({ ledger: { ...this.state.ledger!, ...patch } }); }
@@ -612,8 +826,124 @@ export class HarbourUIStore {
     this.set({ ledgerOpen: true, ledgerOrigin: false });
   }
   hoverLedger(hit: PickHit | null): void { this.ledgerHover = !!hit; this.setHover(hit); }
-  startGuide(stop = 0): void { this.stopAutomation(); this.set({ guideStop: Math.max(0, Math.min(4, stop)) }); }
+  /**
+   * The five-stop guide, on request only. Each stop glides the camera to its subject (the Pharos, Ethereum Harbour,
+   * the Shoals, the Storm-signal Station, then the Atlas; a cut under reduced motion); a subject the visitor is
+   * reading from its panel ("How to read this") stays where it is.
+   */
+  startGuide(stop = 0): void {
+    this.stopAutomation();
+    const at = Math.max(0, Math.min(GUIDE_FLIGHTS.length - 1, stop));
+    this.set({ guideStop: at });
+    this.guideFlight(at);
+  }
   closeGuide(): void { this.set({ guideStop: null }); }
+
+  private guideFlight(stop: number): void {
+    const sel = this.state.selected, to = GUIDE_FLIGHTS[stop], layout = getLayout(this.ctx);
+    if (!to || !layout || (sel && guideStopFor(sel) === stop)) return;
+    this.selectionEpoch = null;
+    if (to === "atlas") { this.ctx.rig.focusOn(null); moveToView(this.ctx.rig, layout, "atlas", this.state.reducedMotion); return; }
+    const pose = this.selectionPose(to);
+    if (!pose) return;
+    this.moveTo(pose);
+    this.focusSubject(to, pose);
+  }
+
+  // ------------------------------------------------------------------ the focus stack and the place keys
+
+  /** The focus stack for a selection: Archipelago › Island › Harbour | Ship (or › Place). */
+  private trailFor(hit: PickHit | null): FocusCrumb[] {
+    if (!hit) return [ARCHIPELAGO];
+    const L = getLayout(this.ctx), index = buildPlaceIndex(L), out: FocusCrumb[] = [ARCHIPELAGO];
+    const hostAt = (x: number, z: number) => index.find((e) => e.kind === "district" && inBounds(e.bounds, x, z, 10))
+      ?? index.find((e) => e.kind === "harbour" && inBounds(e.bounds, x, z, 10)) ?? null;
+    if (hit.kind === "boat") {
+      const p = this.picking.worldPosition(hit), host = p ? index.find((e) => e.kind === "harbour" && inBounds(e.bounds, p[0], p[2], 10)) : null;
+      if (host) out.push({ level: "island", label: host.label, subject: host.subject });
+      out.push({ level: "ship", label: this.boat(hit.id)?.symbol ?? hit.id, subject: hit });
+      return out;
+    }
+    const entry = placeFor(index, hit);
+    if (hit.kind === "harbour") {
+      out.push({ level: "island", label: entry?.label ?? hit.id, subject: { kind: "harbour", id: hit.id } });
+      // pointed at the marina (a pier deck or the harbour's water): one level deeper than the island
+      if (hit.at && !islandAt(L, hit.at[0], hit.at[2])) out.push({ level: "harbour", label: entry?.subtitle ?? `${hit.id} Harbour`, subject: hit });
+      return out;
+    }
+    if (entry) { out.push({ level: entry.kind === "zone" ? "place" : "island", label: hit.id === "pharos-crag" ? placeName(L, hit.id) : entry.label, subject: hit }); return out; }
+    const p = hit.kind === "landmark" && hit.id !== "pharos" ? this.picking.worldPosition(hit) : null, host = p ? hostAt(p[0], p[2]) : null;
+    if (host) out.push({ level: "island", label: host.label, subject: host.subject });
+    out.push({ level: "place", label: hit.kind === "landmark" ? placeName(L, hit.id) : hit.id, subject: hit });
+    return out;
+  }
+
+  /** Backspace / Escape on the world: up one level of the focus stack (a ship → her island → the archipelago). */
+  focusUp(): void {
+    const trail = this.state.focusTrail ?? this.trailFor(this.state.selected);
+    const parent = trail.length > 1 ? trail[trail.length - 2] : null;
+    // (a marina climbs to its own island: the same harbour, framed whole)
+    if (parent?.subject) this.select(parent.subject);
+    else this.goToArchipelago();
+  }
+
+  /** 0: the whole archipelago (the Atlas, nothing selected). */
+  goToArchipelago(): void {
+    if (this.state.selected) this.select(null);
+    this.goToView("atlas");
+  }
+
+  private cycled: PlaceEntry | null = null;
+  /** Tab / Shift+Tab on the world: the next / previous place round the arc, selected and swooped to. */
+  cyclePlace(dir: 1 | -1): void {
+    const index = buildPlaceIndex(getLayout(this.ctx));
+    const current = placeFor(index, this.state.selected) ?? (this.cycled && index.includes(this.cycled) ? this.cycled : null);
+    const next = cycleEntry(index, current, dir);
+    if (!next) return;
+    this.cycled = next;
+    this.select(next.subject, { history: "replace" });
+    this.set({ announce: `${next.kind === "harbour" ? next.subtitle ?? next.label : next.label}, ${next.order + 1} of ${index.length}.` });
+  }
+
+  /** N: turn to face canonical north (the layout's base heading), keeping the zoom and the point looked at. */
+  faceNorth(): void {
+    const rig = this.ctx.rig, base = rig.yaw - rig.yawOffset;
+    this.stopWatch();
+    this.moveTo({ target: [rig.target.x, rig.target.y, rig.target.z], distance: rig.pendingDistance, fovDeg: rig.pendingFov,
+      pitchDeg: THREE.MathUtils.radToDeg(rig.pendingPitch), yawDeg: THREE.MathUtils.radToDeg(shortestYaw(rig.yaw, base)) });
+    this.set({ announce: "Facing north." });
+  }
+
+  /**
+   * Zoom by `factor` toward the sea point under (clientX, clientY): a homothety about that point (it stays under the
+   * pointer), landing on the altitude curve; a cut under reduced motion. Falls back to the rig's cursor zoom.
+   */
+  zoomToward(clientX: number, clientY: number, factor: number): void {
+    const rig = this.ctx.rig;
+    this.stopWatch();
+    this.selectionEpoch = null;
+    const p = (this.picking as Partial<UIPicking>).groundAt?.(clientX, clientY) ?? null;
+    if (!p) {
+      const el = this.ctx.renderer.domElement, r = el.getBoundingClientRect(), h = el.clientHeight || innerHeight;
+      rig.zoomAt(factor, clientX - r.left - (el.clientWidth || innerWidth) / 2, clientY - r.top - h / 2, h);
+      return;
+    }
+    const d0 = rig.distance, d1 = THREE.MathUtils.clamp(d0 * factor, rig.minDistance, rig.maxDistance), k = d1 / d0;
+    const t = rig.target;
+    const pose = this.onCurve({ target: [p[0] + (t.x - p[0]) * k, p[1] + (t.y - p[1]) * k, p[2] + (t.z - p[2]) * k], distance: d1,
+      fovDeg: rig.pendingFov, pitchDeg: THREE.MathUtils.radToDeg(rig.pendingPitch), yawDeg: THREE.MathUtils.radToDeg(rig.yaw) });
+    // the homothety above is exact only while pitch and lens hold; on the altitude curve both change with the distance,
+    // so solve the target from the LANDED pose's own ray (d1, pitch1, fov1): the clicked point ends under the pointer
+    const el = this.ctx.renderer.domElement, r = el.getBoundingClientRect();
+    const w = el.clientWidth || innerWidth, h = el.clientHeight || innerHeight;
+    const off = screenGroundOffset(clientX - r.left - w / 2, clientY - r.top - h / 2, h, THREE.MathUtils.degToRad(pose.pitchDeg),
+      THREE.MathUtils.degToRad(pose.yawDeg), pose.distance, pose.target[1], pose.fovDeg, getLayout(this.ctx)?.seaLevel ?? 0);
+    if (off) {
+      const b = rig.bounds;
+      pose.target = [THREE.MathUtils.clamp(p[0] - off.x, b.min.x, b.max.x), pose.target[1], THREE.MathUtils.clamp(p[2] - off.z, b.min.y, b.max.y)];
+    }
+    this.moveTo(pose, { ms: 700 });
+  }
 
   private restoreReadingSession(): void {
     const saved = readingSession, model = this.state.model;
@@ -645,10 +975,11 @@ export class HarbourUIStore {
     const valid = !target ? false : target.kind === "boat" ? model.boats.some((b) => b.id === target.id)
       : target.kind === "wreck" ? deadSummaries().has(target.id) || model.readings.wrecks.some((w) => w.id === target.id)
         : target.kind === "yard" ? yardCoins(this.ctx).some((c) => c.id === target.id)
-          : target.kind === "harbour" ? Object.hasOwn(CHAIN_META, target.id) && model.harbours.some((h) => resolveChainId(h.chain) === target.id) : PANEL_LANDMARKS.has(target.id);
+          : target.kind === "harbour" ? Object.hasOwn(CHAIN_META, target.id) && model.harbours.some((h) => resolveChainId(h.chain) === target.id)
+            : PANEL_LANDMARKS.has(target.id) || INSPECTABLE_PLACES.has(target.id);
     if (saved) this.set({ ledgerOpen: saved.ledgerOpen, ledgerOrigin: valid && saved.origin });
     const resolved = target?.kind === "harbour" && valid ? { ...target, id: model.harbours.find((h) => resolveChainId(h.chain) === target.id)!.chain } : target;
-    if (valid) this.select(resolved, { fly: saved?.fly ?? true, history: target !== hit && this.normalizeSubject ? "replace" : "none" });
+    if (valid) this.select(resolved, { fly: saved?.fly ?? true, history: (target !== hit || intent?.alias) && this.normalizeSubject ? "replace" : "none" });
     else if (hit || intent?.obsolete || intent?.invalid) {
       this.select(null, { history: "none" });
       if (this.normalizeSubject) history.replaceState(null, "", "/");
@@ -682,6 +1013,35 @@ export class HarbourUIStore {
     if (settled) { rig.glideTo(p, { ms: 1600, lift: -0.04 }); return; }
     const travel = glideTravel(rig.target.x, rig.target.z, rig.distance, p.target[0], p.target[2], p.distance);
     rig.glideTo(p, { ms: Math.max(1600, glideSeconds(travel) * 1000) });
+  }
+
+  /**
+   * 1 / 2 / 3 and the strip's altitude buttons: a full-pose miegakure glide to the Waterline, Passage or Atlas
+   * (a cut under reduced motion). False when the layout has no such pose (v1/v2 have no waterline).
+   */
+  goToView(view: CameraView): boolean {
+    const layout = getLayout(this.ctx);
+    if (!layout) return false;
+    this.stopAutomation();
+    this.selectionEpoch = null;
+    return moveToView(this.ctx.rig, layout, view, this.state.reducedMotion);
+  }
+
+  /** The help sheet's orbit buttons: the same 5° step as Q / E (engine/input.ts), on altitude-curve harbours only. */
+  orbitStep(dir: 1 | -1): void {
+    if (!this.ctx.rig.hasAltitudeCurve) return;
+    // orbiting keeps a Follow (only a pan or Escape lets go)
+    this.stopWatch();
+    this.ctx.rig.orbit(dir * Math.PI / 36);
+  }
+
+  /** Hand the hovered / selected ships to the woodblock press's hidden-line keylines (a no-op on v1/v2). */
+  private syncKeylines(): void {
+    const targets = this.ctx.services.get("post")?.keylineTargets;
+    if (!targets) return;
+    const { hover, selected } = this.state;
+    targets.selected = selected?.kind === "boat" ? selected.id : null;
+    targets.hovered = hover?.kind === "boat" ? hover.id : null;
   }
 
   /** Cached backing-arc itinerary: skips geometry rebuilds when endpoints have moved <= 0.5 m. */
@@ -744,7 +1104,7 @@ export class HarbourUIStore {
   private watchRanked: { model: HarbourModel | null; second: number; stops: WatchStop[] } | null = null;
   private watchStops(): WatchStop[] {
     const model = this.state.model, second = Math.floor(Date.now() / 1000);
-    if (this.watchRanked?.model !== model || this.watchRanked.second !== second) this.watchRanked = { model, second, stops: modelWatch(model, Date.now()) };
+    if (this.watchRanked?.model !== model || this.watchRanked.second !== second) this.watchRanked = { model, second, stops: eightViews(model, Date.now()) };
     return this.watchRanked.stops;
   }
 
@@ -767,20 +1127,24 @@ export class HarbourUIStore {
     this.set({ ledgerOpen: false, searchOpen: false, guideStop: null });
     const rig = this.ctx.rig;
     this.watchRun = { stops, i: -1, dwell: 0, epoch: rig.inputEpoch, spring: { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0 } };
+    // the director labels the camera WATCH: an outside automation steers it
+    rig.setWatch(true);
     this.watchNext();
   }
 
   stopWatch(cancelMotion = true): void {
     if (!this.watchRun && !this.state.watch) return;
     this.watchRun = null;
+    this.ctx.rig.setWatch(false);
     if (cancelMotion) this.ctx.rig.stop();
     this.setHover(null);
-    this.set({ watch: null, announce: "Watch ended." });
+    this.set({ watch: null, watchTitle: null, announce: "Watch ended." });
   }
 
   stopAutomation(): void {
     this.stopWatch(); this.setFollow(null); this.ctx.rig.stop();
     this.keyVel.x = this.keyVel.y = 0;
+    releaseKeyOrbit(this.ctx.rig);
   }
 
   dismissHover(): boolean {
@@ -792,9 +1156,10 @@ export class HarbourUIStore {
 
   watchPrevious(): void { this.watchNext(-1); }
 
+  /** Inspect the current stop: a deliberate subject change, so it takes a history entry (Back returns to the watch's harbour). */
   inspectWatch(): void {
-    const stop = this.watchRun?.stops[this.watchRun.i];
-    if (stop && this.watchStops().some((s) => s.id === stop.id && s.reason === stop.reason)) this.select(watchHit(stop), { history: "none" });
+    const stop = this.watchRun?.stops[this.watchRun.i], hit = stop && watchHit(stop);
+    if (hit && this.watchStops().some((s) => s.id === stop.id && s.reason === stop.reason)) this.select(hit, { history: "push" });
   }
 
   /**
@@ -820,7 +1185,7 @@ export class HarbourUIStore {
 
   /** What a stop is called on the watch's controls: a ship's symbol, a landmark's place name. */
   private watchName(stop: WatchStop): string | null {
-    return stop.kind === "landmark" ? stop.name ?? null : this.boat(stop.id)?.symbol ?? null;
+    return stop.kind === "boat" ? this.boat(stop.id)?.symbol ?? null : stop.name ?? null;
   }
 
   watchNext(direction: 1 | -1 = 1): void {
@@ -829,21 +1194,44 @@ export class HarbourUIStore {
     const previous = w.stops[w.i];
     w.stops = this.watchStops();
     if (!w.stops.length) { this.stopWatch(); this.set({ announce: this.watchEmpty() }); return; }
+    const n = w.stops.length, step = direction === 1 ? 1 : n - 1;
     const at = previous ? w.stops.findIndex((s) => s.id === previous.id && s.reason === previous.reason) : -1;
-    w.i = at < 0 ? (direction === 1 ? 0 : w.stops.length - 1) : (at + direction + w.stops.length) % w.stops.length;
-    w.dwell = 0;
-    const stop = w.stops[w.i], name = this.watchName(stop), hit = watchHit(stop);
-    const pos = this.picking.worldPosition(hit);
-    if (!name || !pos) { this.stopWatch(); return; }
+    let i = at < 0 ? (direction === 1 ? 0 : n - 1) : (at + step) % n;
+    // every stop is tried once: a destination this layout cannot frame is passed by, never the end of the tour
+    for (let tries = 0; tries < n; tries++, i = (i + step) % n) {
+      if (!this.watchGo(w.stops[i])) continue;
+      w.i = i;
+      w.dwell = 0;
+      return;
+    }
+    this.stopWatch();
+  }
+
+  /** Frame one watch stop and pin its tag; false when this layout has no way to frame it. */
+  private watchGo(stop: WatchStop): boolean {
+    const name = this.watchName(stop), hit = watchHit(stop), layout = getLayout(this.ctx);
+    if (!name) return false;
     const { rig, camera } = this.ctx;
-    // a ship is framed from WATCH_DIST and followed; a landmark is framed as its selection would be, and holds still
-    const pose = stop.kind === "landmark" ? this.selectionPose(hit) : null;
-    this.moveTo(pose ?? {
-      target: [pos[0], 0, pos[2]], distance: THREE.MathUtils.clamp(WATCH_DIST, rig.minDistance, rig.maxDistance), fovDeg: camera.fov,
-      pitchDeg: THREE.MathUtils.radToDeg(rig.pitch), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
-    });
+    // a vantage seen from a named view glides to that view first (the arch from the Waterline, the archipelago from the
+    // Atlas); its subject's own anchor is not needed for that
+    const viewed = !!stop.view && !!layout && moveToView(rig, layout, stop.view, this.state.reducedMotion);
+    if (!viewed) {
+      if (!hit) return false;
+      // a ship is framed from WATCH_DIST and kept in view; a place is framed as its selection would be, and holds still
+      let pose = stop.kind !== "boat" ? this.selectionPose(hit) : null;
+      if (!pose) {
+        const pos = this.picking.worldPosition(hit);
+        if (!pos) return false;
+        pose = this.onCurve({
+          target: [pos[0], 0, pos[2]], distance: THREE.MathUtils.clamp(WATCH_DIST, rig.minDistance, rig.maxDistance), fovDeg: camera.fov,
+          pitchDeg: THREE.MathUtils.radToDeg(rig.pitch), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
+        });
+      }
+      this.moveTo(pose);
+    }
     this.picking.setHover(hit);
-    this.set({ hover: hit, watch: { symbol: name, line: stop.line }, announce: `Watch: ${name}, ${stop.line}.` });
+    this.set({ hover: hit, watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null, announce: `Watch: ${name}, ${stop.line}.` });
+    return true;
   }
 
   private watchFrame(dt: number): void {
@@ -863,13 +1251,15 @@ export class HarbourUIStore {
     }
     w.i = supported;
     const stop = stops[supported], name = this.watchName(stop);
-    if (name && (this.state.watch?.line !== stop.line || this.state.watch?.symbol !== name)) this.set({ watch: { symbol: name, line: stop.line } });
+    if (name && (this.state.watch?.line !== stop.line || this.state.watch?.symbol !== name || (this.state.watchTitle ?? null) !== (stop.hakkeiTitle ?? null))) {
+      this.set({ watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null });
+    }
     if (rig.gliding) { Object.assign(w.spring, { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0 }); return; }
     if (this.state.reducedMotion) return;
     w.dwell += dt;
     if (w.dwell >= WATCH_DWELL_S) { this.watchNext(); return; }
     // keep her in view while she sails (the follow spring, no panel to clear); a landmark stays where it was framed
-    if (this.state.reducedMotion || stop.kind === "landmark") return;
+    if (this.state.reducedMotion || stop.kind !== "boat") return;
     const p = this.picking.worldPosition({ kind: "boat", id: w.stops[w.i].id });
     if (!p) return;
     springStep(w.spring, p[0], p[2], FOLLOW_OMEGA, dt);
@@ -882,6 +1272,16 @@ export class HarbourUIStore {
   private readonly postcardFns = new Set<() => void>();
   onPostcard(fn: () => void): () => void { this.postcardFns.add(fn); return () => this.postcardFns.delete(fn); }
   requestPostcard(): void { for (const fn of this.postcardFns) fn(); }
+
+  /** The print's title: the selected ship or place (the focus trail's last crumb), else the altitude's own name. */
+  private printViewLabel(): string {
+    try {
+      const crumb = this.state.selected ? (this.state.focusTrail ?? this.trailFor(this.state.selected)).at(-1) : null;
+      if (crumb?.label && crumb.subject) return crumb.label;
+    } catch { /* a layout still arriving: fall back to the altitude */ }
+    const mix = (this.ctx?.rig as { atlasMix?: number } | undefined)?.atlasMix;
+    return typeof mix === "number" && mix > 0.5 ? "Floating Atlas" : "The Red Passage";
+  }
 
   /** Copy pixels and provenance inside the same successful composer render, at display resolution. */
   async captureFrame(low = false, cancel?: AbortSignal): Promise<PostcardFrame> {
@@ -924,7 +1324,7 @@ export class HarbourUIStore {
             }
             const receipt = postcardReceipt(this.readModel(), this.ctx.timeOfDay.clockHour, Date.now(),
               renderedPresentation(rendered, this.ctx.services.get("readiness"), this.ctx.services.get("simulation-status")?.unavailable === true),
-              this.state.selected, this.state.chartMode);
+              this.state.selected, this.state.chartMode, low ? "Low Harbour View" : this.printViewLabel(), this.ctx.timeOfDay.hour);
             const frame = document.createElement("canvas");
             if (low) {
               // The lens is always 16:10. Resolve back to that ratio without enlarging either axis.
@@ -974,7 +1374,7 @@ export class HarbourUIStore {
   /** + / −: accumulate steps on the pending distance with a 150 ms chase (a cut under reduction). */
   keyZoom(dir: 1 | -1): void {
     const rig = this.ctx.rig;
-    this.setFollow(null);
+    // zooming keeps a Follow (only a pan or Escape lets go)
     if (this.state.watch) this.stopWatch();
     rig.zoom(dir > 0 ? 1 / KEY_ZOOM : KEY_ZOOM, 1 / 0.15, this.state.reducedMotion);
   }
@@ -1019,26 +1419,57 @@ export class HarbourUIStore {
     return out.sort((a, b) => b.s - a.s).map((o) => o.id);
   }
 
-  // ------------------------------------------------------------------ follow (F)
+  // ------------------------------------------------------------------ follow (F): the rig's CHASE
 
-  private readonly fol = { x: 0, z: 0, vx: 0, vz: 0, epoch: 0, still: 0 };
+  /** The rig's pan counter when the chase began: only a pan (never an orbit, a tilt or a zoom) lets Follow go. */
+  private readonly fol = { pan: 0 };
 
-  /** Start or stop following a boat. Hidden under reduced motion (the world is still). */
+  /**
+   * The chased vessel as the rig samples her each frame: her position (offset as her selection frames her, beside the
+   * folio panel), her velocity under way (the chase's look-ahead), her heading (its three-quarter stern bearing) and
+   * whether she lies at a berth (the chase then turns slowly round her). Null once she has left the water.
+   */
+  private chaseSource(id: string): () => ChaseSample | null {
+    return () => {
+      const sim = getSim(this.ctx);
+      const i = sim ? sim.pose.ids.indexOf(id) : -1;
+      if (!sim || i < 0) return null;
+      const p = sim.pose, x = p.position[i * 3], z = p.position[i * 3 + 2];
+      const headings = p.heading as Float32Array | undefined, speeds = p.speed as Float32Array | undefined;
+      const heading = headings ? headings[i] : 0, speed = speeds ? speeds[i] : 0, ph = p.phase[i];
+      const underWay = ph === PH_SAILING || ph === PH_CASTING_OFF || ph === PH_APPROACHING;
+      const pose = this.selectionPose({ kind: "boat", id }, this.ctx.rig.pendingDistance);
+      const w = this.picking.worldPosition({ kind: "boat", id });
+      const ox = pose && w ? pose.target[0] - w[0] : 0, oz = pose && w ? pose.target[2] - w[2] : 0;
+      return {
+        x: x + ox, y: pose ? pose.target[1] : 0, z: z + oz,
+        vx: underWay ? speed * Math.sin(heading) : 0, vz: underWay ? speed * Math.cos(heading) : 0,
+        heading, berthed: !underWay,
+      };
+    };
+  }
+
+  /**
+   * Start or stop following a boat: the rig's CHASE director mode (a critically damped three-quarter stern chase with
+   * velocity look-ahead). Hidden under reduced motion (the world is still). A docked vessel can be followed too: the
+   * chase settles on her and turns gently round her berth until she casts off.
+   */
   setFollow(id: string | null): void {
     if (id && this.state.reducedMotion) return;
     if (id === this.state.follow) return;
+    const rig = this.ctx.rig;
     if (id) {
-      const rig = this.ctx.rig;
       this.selectionEpoch = rig.inputEpoch;
       this.set({ ledgerOpen: false });
-      const pose = this.selectionPose({ kind: "boat", id }, rig.distance);
-      if (pose) this.moveTo(pose);
-      Object.assign(this.fol, { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0, epoch: rig.inputEpoch, still: 0 });
-    }
+      rig.focusOn(null);
+      rig.setChaseTarget(this.chaseSource(id));
+      this.fol.pan = rig.panEpoch;
+    } else if (this.state.follow && rig.mode === "chase") rig.setChaseTarget(null);
     const b = id ? this.boat(id) : null;
     this.set({ follow: id, announce: b ? `Following ${b.symbol}.` : this.state.follow ? "Stopped following." : this.state.announce });
   }
 
+  /** F: follow the selected vessel (sailing or docked), or let go. */
   toggleFollow(): void {
     const sel = this.state.selected;
     if (this.state.follow) this.setFollow(null);
@@ -1046,28 +1477,14 @@ export class HarbourUIStore {
   }
 
   /**
-   * A critically damped spring (ω = FOLLOW_OMEGA, ~1.2 s lag) toward the boat's framed point, so heel
-   * and bob never shake the view. Any pan or zoom lets go; so does a boat that has lain still at a
-   * berth for 2 s (the view settles there).
+   * Orbiting, tilting and zooming keep following (the visitor inspects her while she sails; a zoom stopped at its clamp
+   * is still a zoom); only a pan lets go (the rig's panEpoch), or anything that took the camera from the chase (a new
+   * flight, the rail, Home, a vessel gone from the water).
    */
-  private followFrame(dt: number): void {
-    const id = this.state.follow;
-    if (!id || dt <= 0) return;
-    const rig = this.ctx.rig, f = this.fol;
-    if (rig.inputEpoch !== f.epoch) { this.setFollow(null); return; }
-    const sim = getSim(this.ctx);
-    const i = sim ? sim.pose.ids.indexOf(id) : -1;
-    if (!sim || i < 0) { this.setFollow(null); return; }
-    const ph = sim.pose.phase[i];
-    f.still = ph === PH_SAILING || ph === PH_CASTING_OFF || ph === PH_APPROACHING ? 0 : f.still + dt;
-    if (f.still > 2) { this.setFollow(null); return; }
-    // let a fly-to land first; the spring picks up from wherever the camera is
-    if (rig.gliding) { Object.assign(f, { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0 }); return; }
-    const pose = this.selectionPose({ kind: "boat", id }, rig.distance);
-    if (!pose) return;
-    const [gx, , gz] = pose.target;
-    springStep(f, gx, gz, FOLLOW_OMEGA, dt);
-    rig.steer(f.x, f.z);
+  private followFrame(): void {
+    if (!this.state.follow) return;
+    const rig = this.ctx.rig;
+    if (rig.panEpoch !== this.fol.pan || rig.mode !== "chase") this.setFollow(null);
   }
 
   // ------------------------------------------------------------------ reads
@@ -1096,7 +1513,7 @@ export class HarbourUIStore {
 
   /** Boats lying in a sea zone right now (by the sim pose), biggest first; null without a sim or zone. */
   boatsInZone(zoneId: string): Boat[] | null {
-    const sim = getSim(this.ctx), zone = seaZones(getLayout(this.ctx)).find((z) => z.id === zoneId);
+    const sim = getSim(this.ctx), zone = zoneFor(getLayout(this.ctx), zoneId);
     if (!sim || !zone) return null;
     const out: Boat[] = [];
     for (let i = 0; i < sim.pose.count; i++) {

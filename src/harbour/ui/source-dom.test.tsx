@@ -100,7 +100,10 @@ describe("selected vessel record", () => {
     const supply = within(screen.getByRole("heading", { name: "Supply (USD)" }).closest("section")!);
     expect(supply.getByRole("note").textContent).toBe("No comparisons for 24 h, 7 d or 30 d.");
     expect(supply.queryByText("Comparison unavailable.")).toBeNull();
-    expect(supply.getByText(whole("Supply: current. Updated 2026-11-08 11:59:00 UTC."))).toBeTruthy();
+    // a current source keeps its dated sentence once, in the folio's one verification footer
+    expect(supply.queryByText(whole("Supply: current. Updated 2026-11-08 11:59:00 UTC."))).toBeNull();
+    const provenance = document.querySelector<HTMLElement>(".hb-provenance")!;
+    expect(within(provenance).getByText(whole("Supply: current. Updated 2026-11-08 11:59:00 UTC."))).toBeTruthy();
   });
 });
 
@@ -188,6 +191,16 @@ describe("projected source sentences in hover, panel and ledger", () => {
     expect(screen.getByText("At least 60% of tracked supply is observed off peg.")).toBeTruthy();
   });
 
+  it("keeps the weather caption and the stress disclosure in agreement for nearly complete supply", async () => {
+    await setup((u) => {
+      const first = (u.stablecoins.peggedAssets as Array<Record<string, unknown>>)[0];
+      (u.stablecoins.peggedAssets as unknown[]).push({ ...first, id: "unread", circulating: { peggedUSD: 1 }, chainCirculating: {} });
+    });
+    panel(landmark("storm-mast"));
+    expect(screen.getByText(/Stress readings: partial. Observed across 99.99%/)).toBeTruthy();
+    expect(screen.getByText(/covering 99.99% of tracked supply/)).toBeTruthy();
+  });
+
   it("stale partial coverage retains both qualifications and never rounds into full coverage", async () => {
     await setup((u) => {
       u.pegSummary._meta = { updatedAt: TRUTH_NOW / 1000 - 7200, ageSeconds: 7200, status: "stale" };
@@ -227,14 +240,18 @@ describe("projected source sentences in hover, panel and ledger", () => {
     expect(within(screen.getByRole("heading", { name: "Supply (USD)" }).closest("section")!).getByText("$1.00B")).toBeTruthy();
   });
 
-  it("the ship panel prints each source's foot once: Supply by chain reads the Supply (USD) foot, Signals heads its two", async () => {
+  it("the ship panel prints each source's foot once, all in one verification footer while every feed is current", async () => {
     await setup();
     panel({ kind: "boat", id: TRUTH_COIN_ID });
     const section = (name: string) => screen.getByRole("heading", { name }).closest("section")!;
     expect(screen.getAllByText(whole(readingSentence(state.model, "stablecoins")))).toHaveLength(1);
-    expect(section("Supply by chain").querySelector(".hb-foot")).toBeNull();
-    expect(section("Signals").querySelectorAll(":scope > .hb-foot")).toHaveLength(2);
-    expect(section("Signals").querySelector("dd .hb-foot")).toBeNull();
+    for (const name of ["Supply (USD)", "Supply by chain", "Signals"]) expect(section(name).querySelector(".hb-foot")).toBeNull();
+    const provenance = document.querySelector<HTMLElement>(".hb-provenance")!;
+    const feet = [...provenance.querySelectorAll(":scope > .hb-foot")];
+    expect(feet.length).toBeGreaterThan(1);
+    expect(new Set(feet.map((f) => f.textContent)).size).toBe(feet.length);
+    expect(within(provenance).getByText(whole(readingSentence(state.model, "stablecoins")))).toBeTruthy();
+    expect(provenance.querySelector("summary")!.textContent).toMatch(/^All \d+ feeds current/);
   });
 
   it("the harbour panel prints the chains foot once: Chain health reads the comparisons' foot", async () => {

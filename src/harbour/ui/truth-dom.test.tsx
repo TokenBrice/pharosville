@@ -231,7 +231,7 @@ describe("reported allocation and Registry reconciliation", () => {
     expect(m.boats[1].circuit.some((s) => s.chain === "Ethereum")).toBe(false);
     panel("Ethereum", "harbour");
     expect(screen.getByText(/of reported chain-attributed supply/)).toBeTruthy();
-    expect(section("Largest reported holdings").getByText("B")).toBeTruthy();
+    expect(section("Fleet composition").getByText("B")).toBeTruthy();
     expect(screen.getByText("1 boat calls here.", { exact: false })).toBeTruthy();
   });
 

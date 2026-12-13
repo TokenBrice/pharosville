@@ -8,7 +8,7 @@ import { WAKE_COLLAR_FRAG, WAKE_COLLAR_VERT, WakeCollars } from "./wake-collars"
 import { OceanSystem } from "./ocean-system";
 
 vi.mock("../engine/extras", () => ({ extraEnabled: () => false }));
-vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }) }));
+vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), release() {} }) }));
 vi.mock("./sdf-image", () => ({ loadSdfImage: async () => ({ width: 1, height: 1, data: new Uint8Array(4), coast: new Uint8Array(1) }) }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -44,7 +44,7 @@ describe("WakeCollars (§6.2.2, High-only D-7)", () => {
     expect(mat.blendSrcAlpha).toBe(THREE.ZeroFactor);
     expect(mat.blendDstAlpha).toBe(THREE.OneFactor);
     expect(WAKE_COLLAR_VERT).toContain("hbShoreNormal(uSdf, suv, coast, inside)");
-    expect(WAKE_COLLAR_VERT).toContain("hbOceanDisp(xz, uTime, amp, damp, camD, depth, coast, shoreN)");
+    expect(WAKE_COLLAR_VERT).toContain("hbOceanDisp(xz, camD, coast, damp)");
     expect(WAKE_COLLAR_VERT).toContain("textureLod(uSdf, clamp(suv, 0.0, 1.0), 0.0)");
     expect(WAKE_COLLAR_FRAG).toContain("hbSwellPhase(vWorld.xz, uTime)");
     expect(WAKE_COLLAR_FRAG).toContain("vOarPhase + xOar * 0.18");

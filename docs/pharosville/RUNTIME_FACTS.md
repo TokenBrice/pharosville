@@ -10,8 +10,8 @@ Regenerate with `npm run docs:runtime-facts`; verify with `npm run check:runtime
 - World: The Harbour, one three.js WebGL2 Engine (`src/harbour/engine/`) mounted by `src/harbour/app/harbour-app.tsx`
 - Renderer failure fallback: the first-paint poster stays up with the arrival guide and Pharos links; no alternate renderer
 - Runtime media namespace: `/harbour/`
-- Latest app version: `v1.13.0` (`limestoneAndGroves`)
-- Latest changelog entry: `2026-11-25-limestone-and-groves` / `v1.13.0` / 2026-11-25 / Limestone and Groves
+- Latest app version: `v2.0.0` (`theWoodblockArchipelago`)
+- Latest changelog entry: `2026-12-13-the-woodblock-archipelago` / `v2.0.0` / 2026-12-13 / The Woodblock Archipelago
 
 ## Viewport Gate
 
@@ -41,22 +41,29 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 
 - Stablecoin emblems: one atlas, `/harbour/emblems.avif` (`/harbour/emblems.webp` when AVIF fails) + `/harbour/emblems.json`; panel and search medallions load same-origin `/logos/` and `/chains/` marks.
 - Chain crests: one atlas, `/harbour/crests.webp` (lossless) + `/harbour/crests.json`, decoded once for the office crests and the movers' flags.
-- Static world GLB: `/harbour/island.glb`
+- Harbour layout: v3 (`src/harbour/data/layout.json`)
+- Archipelago cell GLB (`ArchipelagoSystem`): `/harbour/archipelago-west.glb`
+- Archipelago cell GLB (`ArchipelagoSystem`): `/harbour/archipelago-east.glb`
+- Archipelago cell GLB (`ArchipelagoSystem`): `/harbour/archipelago-outer.glb`
+- Occlusion BVH (picking/camera occlusion): `/harbour/occlusion.bvh` (production: Brotli `.bvh.bin.br` under `/harbour/_immutable/`)
+- Sea fairways map: `/harbour/fairways.png`
+- v3 first-frame preloads: sea SDF and the civic/kit manifests first; fairways, archipelago cells, occlusion BVH and the Pharos at `fetchpriority=low`. The v2 island, terrain maps, vegetation and groundcover are not first-frame preloads.
+- Legacy v2 world GLB (v2 layouts only): `/harbour/island.glb`
 - Static world GLB: `/harbour/lighthouse.glb`
 - Boat hull kit: `/harbour/kit/manifest.json` and its GLBs; sea mask: `/harbour/sea-sdf.webp` (lossless, shipped as an exact planar-delta transport). Production builds publish first-view media under content-hashed `/harbour/_immutable/` paths (`scripts/harbour/build-asset-registry.mjs`): eager kit and civic GLBs in two indexed packs, Brotli-encoded over HTTP, cached immutable, with the previous release's files retained.
 - First paint: `/harbour/poster-{960,1600}.{avif,webp}` (an illustration, no live numbers), crossfaded into the first live frame.
 
 ## World Systems
 
-- Registration (= update) order: `SeasonSystem` → `LayoutSystem` → `DataSystem` → `ReadingsSystem` → `WeatherSystem` → `SkySystem` → `OceanSystem` → `IslandSystem` → `LazyVegetationSystem` → `LazyGroundCoverSystem` → `LighthouseSystem` → `CivicSystem` → `FleetSystem` → `LazyLifeSystem` → `LazyIdentitySystem` → `OfficeWorksSystem` → `MomentsStage` → `LightsSystem` → `BeamSystem`
+- Registration (= update) order: `SeasonSystem` → `LayoutSystem` → `DataSystem` → `ReadingsSystem` → `WeatherSystem` → `SkySystem` → `OceanSystem` → `ArchipelagoSystem` → `IslandSystem` → `LazyVegetationSystem` → `LazyGroundCoverSystem` → `LighthouseSystem` → `CivicSystem` → `FleetSystem` → `LazyLifeSystem` → `LazyIdentitySystem` → `OfficeWorksSystem` → `MomentsStage` → `LightsSystem` → `BeamSystem`
 
 ## Bundle Budgets
 
 - entry chunk: raw <= 10 KiB, gzip <= 4 KiB
-- Harbour lazy chunk: raw <= 1,316 KiB, gzip <= 439 KiB
-- Detail panels lazy chunk: raw <= 171 KiB, gzip <= 53 KiB
+- Harbour lazy chunk: raw <= 1,519 KiB, gzip <= 497 KiB
+- Detail panels lazy chunk: raw <= 189 KiB, gzip <= 58 KiB
 - Three.js renderer chunk: raw <= 960 KiB, gzip <= 276 KiB
-- Harbour CSS: raw <= 36 KiB, gzip <= 9 KiB
+- Harbour CSS: raw <= 53 KiB, gzip <= 12 KiB
 - Total JS: raw <= 3,391 KiB, gzip <= 1,090 KiB
 
 ## Workflow Gates

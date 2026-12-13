@@ -17,6 +17,10 @@ function setup() {
 }
 it("keeps empty arrows valid, clamps replaced results, and selects on click or Enter only", () => {
   const { input, select } = setup();
+  // an empty field browses the archipelago's destinations; a query that finds nothing leaves the arrows inert
+  expect(screen.getByRole("status").textContent).toMatch(/^\d+ archipelago destinations\.$/);
+  expect(screen.getByRole("listbox").getAttribute("aria-label")).toMatch(/destinations/i);
+  fireEvent.change(input, { target: { value: "zzzzqx" } });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(input.hasAttribute("aria-activedescendant")).toBe(false);
   expect(screen.getByRole("status").textContent).toBe("No matches.");

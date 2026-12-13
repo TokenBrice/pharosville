@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import type { QualityTier } from "../engine/quality";
-import { FFT_PATCH_SIZES } from "./fft/spectrum";
 
 /**
  * Camera-centered Projected Grid for the WebGL2 ocean surface (Phase 2 Workstream A, §5.3).
@@ -16,7 +15,7 @@ import { FFT_PATCH_SIZES } from "./fft/spectrum";
  * Winding `(a, b, c), (b, d, c)` yields `+Y` upward-facing front normals for any camera yaw.
  * Projective depth interpolation (`hbProjectedGridXZ`) weights near/far edges harmonically in `1 / depth`
  * (`wNear = dNear`, `wFar = dFar`) for uniform screen-space vertex density from near foreground to horizon,
- * while snapping the grid anchor along the camera XZ basis to `L0 / 256 ≈ 1.988 m` texel increments to
+ * while snapping the grid anchor along the camera XZ basis to approximately two-metre increments to
  * eliminate vertex swimming during pans.
  */
 
@@ -25,8 +24,8 @@ export const PROJECTED_GRID_DIMS = {
   medium: [216, 200] as const,
 } as const;
 
-/** World-XZ origin snap step aligned to C0 (509 m) 256² texel spacing (~1.988 m). */
-export const PROJECTED_GRID_SNAP = FFT_PATCH_SIZES[0] / 256;
+/** Retain the calibrated world-XZ snap step (~1.988 m) across tier changes. */
+export const PROJECTED_GRID_SNAP = 509 / 256;
 
 const NDC_PAD = 1.08;
 const MIN_DEPTH_WEIGHT = 5.0;

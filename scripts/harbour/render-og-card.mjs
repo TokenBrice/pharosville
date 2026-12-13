@@ -34,7 +34,7 @@ const COMPOSE = `(async () => {
   Object.assign(frame.style, { position: "fixed", left: "0", top: "0", width: "1200px", height: "630px", overflow: "hidden", zIndex: "99", background: "#0d1b2a" });
   const art = new Image();
   art.src = "/harbour/poster-1600.webp";
-  Object.assign(art.style, { position: "absolute", left: "0", top: "-30px", width: "1200px", height: "750px", maxWidth: "none" });
+  Object.assign(art.style, { position: "absolute", left: "0", top: "-10px", width: "1200px", height: "750px", maxWidth: "none" });
   await art.decode();
   const mark = document.createElement("div");
   mark.className = "pv-arrival__mark";

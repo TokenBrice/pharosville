@@ -1,3 +1,4 @@
+import { sceneParams } from "./scene-params";
 import * as THREE from "three";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
@@ -81,7 +82,7 @@ export class ReadingsSystem implements WorldSystem {
   private targets: WorldTargets | null = null;
   private version = 0;
   private readonly listeners = new Set<() => void>();
-  private readonly q = new URLSearchParams(location.search);
+  private readonly q = sceneParams(location.search);
   private readonly dev = import.meta.env.DEV && DEV_OVERRIDE_KEYS.some((k) => this.q.has(k));
   private fx: FxTextures | null = null;
   private fog: StaleFog | null = null;

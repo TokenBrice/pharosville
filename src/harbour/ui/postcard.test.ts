@@ -7,7 +7,8 @@ import type { HarbourPayloads } from "../model/types";
 import { projectedFixtures, TRUTH_NOW, upstreamFixtures } from "../__fixtures__/projection";
 import { TimeOfDay } from "../engine/time-of-day";
 import { createWorldUniforms } from "../engine/uniforms";
-import { composePostcard, postcardCaption, postcardReceipt } from "./postcard";
+import { composePostcard, headlineFigures, lightMood, marketLine, postcardCaption, postcardReceipt, printScale, PRINT_INKS, PRINT_MAX_PX, PRINT_MIN_PX } from "./postcard";
+import { isAlarmScarlet } from "../world/woodblock-palette";
 import { readingSentence } from "./source-state";
 
 const NOW = Date.UTC(2026, 9, 24, 17, 10, 9);
@@ -98,22 +99,70 @@ describe("postcard receipt", () => {
     expect(receipt().sourceUrl).not.toContain("hour");
   });
 
-  it.each([[1600, 1000], [834 * 2, 1112 * 2], [720, 600]])("wraps every printed receipt line at drawing resolution %s×%s and expands the paper", async (width, height) => {
-    const text = vi.fn();
-    const context = { beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, drawImage: vi.fn(), strokeRect() {},
-      createRadialGradient: () => ({ addColorStop() {} }), measureText: (line: string) => ({ width: line.length * 14 }), fillText: text,
-    } as unknown as CanvasRenderingContext2D;
+  it.each([[1600, 1000], [834 * 2, 1112 * 2], [720, 600], [3840, 2160]])("pulls a museum plate from %s×%s: scaled, wrapped, the paper expanded and every printed word the caption", async (width, height) => {
+    const text = vi.fn(), drawImage = vi.fn();
+    const known: Record<string, unknown> = { measureText: (line: string) => ({ width: line.length * 14 }), fillText: text, drawImage,
+      createRadialGradient: () => ({ addColorStop() {} }) };
+    const context = new Proxy(known, { get: (t, k: string) => k in t ? t[k] : () => {}, set: (t, k: string, v) => { t[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
     const frame = document.createElement("canvas"); frame.width = width; frame.height = height;
-    const cap = postcardCaption(postcardReceipt(model(), 12, NOW, COMPLETE, { kind: "boat", id: "a".repeat(120) }, false));
+    const cap = postcardCaption(postcardReceipt(model(), 12, NOW, COMPLETE, { kind: "boat", id: "a".repeat(120) }, false, "USDC"));
     const out = await composePostcard(frame, cap);
+    const plateW = Math.round(width * printScale(width));
+    expect(plateW).toBeGreaterThanOrEqual(Math.min(PRINT_MIN_PX, width * 2));
+    expect(plateW).toBeLessThanOrEqual(PRINT_MAX_PX);
     const printed = text.mock.calls.map(([line]) => line as string);
     expect(printed.length).toBeGreaterThan(cap.lines.length + 1);
-    expect(printed.every((line) => context.measureText(line).width <= width)).toBe(true);
+    expect(printed.every((line) => context.measureText(line).width <= plateW)).toBe(true);
     expect(printed.join("").replace(/\s/g, "")).toBe(cap.text.replace(/\s/g, ""));
     const lastY = text.mock.calls.at(-1)![2] as number;
     expect(lastY).toBeLessThan(out.height - 20);
-    expect(out.height).toBeGreaterThan(height + 300);
-    expect(context.drawImage).toHaveBeenCalledWith(frame, expect.any(Number), expect.any(Number));
+    expect(out.width).toBeGreaterThan(plateW);
+    expect(out.height).toBeGreaterThan(Math.round(height * plateW / width) + 300);
+    expect(drawImage).toHaveBeenCalledWith(frame, expect.any(Number), expect.any(Number), plateW, Math.round(height * plateW / width));
+  });
+
+  it("sizes the print at 2400 px from a 1× frame, keeps a 2× frame's pixels, and never passes 3200 px", () => {
+    expect(720 * printScale(720)).toBe(1440);
+    expect(1200 * printScale(1200)).toBe(2400);
+    expect(1600 * printScale(1600)).toBe(2400);
+    expect(2560 * printScale(2560)).toBe(2560);
+    expect(3840 * printScale(3840)).toBe(3200);
+  });
+
+  it("titles the plate with the view, names the decorative light from the scene clock and carries honest headline figures", () => {
+    expect([lightMood(6), lightMood(12), lightMood(17.5), lightMood(22), lightMood(-1), lightMood(NaN)])
+      .toEqual(["Dawn", "Noon", "Golden Dusk", "Night", "Night", "Noon"]);
+    const m = model(), r = postcardReceipt(m, 17, NOW, COMPLETE, null, false, "The Red Passage"), cap = postcardCaption(r);
+    expect(cap.title).toBe("PharosVille — The Red Passage");
+    expect(r.lightMood).toBe("Golden Dusk"); expect(cap.night).toBe(false);
+    expect(cap.lines).toContain("Light: Golden Dusk (decorative, not a reading).");
+    expect(r.trackedSupplyUsd).toBe(m.supplyTotal);
+    expect(r.activeAlerts).toBeTypeOf("number"); expect(r.offPegCount).toBeTypeOf("number");
+    expect(cap.lines[3]).toBe(marketLine(r));
+    expect(cap.lines[3]).toMatch(/^Harbour readings: \d+ active DEWS alerts? · \d+ coins? off peg · \$[\d.]+[KMBT]? tracked supply\.$/);
+    expect(postcardReceipt(m, 23, NOW, COMPLETE, null, false).viewLabel).toBe("The Harbour");
+    expect(postcardCaption(postcardReceipt(m, 23, NOW, COMPLETE, null, false)).night).toBe(true);
+  });
+
+  it("never prints a stale or missing feed's figure: the gap is named instead", () => {
+    const m = model();
+    m.truth.stress = { state: "stale", ageSec: 7200, sourceUpdatedAtMs: TRUTH_NOW - 7200000, serverStatus: null };
+    m.truth.pegSummary = { state: "unavailable", ageSec: null, reason: "no-observation", serverStatus: null };
+    const r = postcardReceipt(m, 12, NOW, COMPLETE, null, false);
+    expect(r.activeAlerts).toBeNull(); expect(r.offPegCount).toBeNull(); expect(r.trackedSupplyUsd).toBe(m.supplyTotal);
+    expect(marketLine(r)).toMatch(/^Harbour readings: DEWS alerts stale · off-peg count unavailable · \$[\d.]+[KMBT]? tracked supply\.$/);
+    m.truth.stablecoins = { state: "stale", ageSec: 7200, sourceUpdatedAtMs: TRUTH_NOW - 7200000, serverStatus: null };
+    expect(headlineFigures(m)).toEqual({ activeAlerts: null, offPegCount: null, trackedSupplyUsd: null });
+    expect(marketLine(postcardReceipt(m, 12, NOW, COMPLETE, null, false))).toBe("Harbour readings: DEWS alerts stale · off-peg count stale · tracked supply stale.");
+    expect(marketLine(postcardReceipt(null, 12, NOW, COMPLETE, null, false))).toBe("Harbour readings: DEWS alerts unavailable · off-peg count unavailable · tracked supply unavailable.");
+    const frozen = postcardReceipt(model(), 12, NOW, COMPLETE, null, false);
+    expect(Object.isFrozen(frozen)).toBe(true);
+  });
+
+  it("keeps every print ink, the Indigo Pharos Press seal included, off the alarm scarlet", () => {
+    for (const inks of Object.values(PRINT_INKS)) for (const hex of Object.values(inks)) expect(isAlarmScarlet(hex)).toBe(false);
+    expect(PRINT_INKS.day).toMatchObject({ paper: "#f4ecda", ink: "#1d2a36", seal: "#1d3b5c" });
+    expect(PRINT_INKS.night).toMatchObject({ paper: "#141c2a", ink: "#e8e0cf", seal: "#c8b88a" });
   });
 });

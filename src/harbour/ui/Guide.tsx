@@ -4,6 +4,7 @@ import { useStore, useUISlice } from "./hooks";
 import { qualificationCopy, readingSentence } from "./source-state";
 import { isCoreBoat, isTokenizedFund, type EndpointKey } from "../model/types";
 import { getFeed, type PickHit } from "./services";
+import { guideStopFor } from "./store";
 
 const STOPS: Array<{ title: string; body: string; target: string; sources: EndpointKey[] }> = [
   { title: "The Pharos: market-wide stability", body: PHAROS_GUIDE, target: "pharos", sources: ["stability"] },
@@ -12,15 +13,10 @@ const STOPS: Array<{ title: string; body: string; target: string; sources: Endpo
   { title: "Weather: early warning", body: `${STATION_RULE} ${BOAT_SIGNALS_RULE}`, target: "storm-mast", sources: ["stablecoins", "stress"] },
   { title: "The Keeper’s Log: freshness", body: `Fog means stale data. ${FOG_GUIDE}`, target: "keeperslog", sources: [] },
 ];
-export function guideStopFor(hit: PickHit): number | null {
-  if (hit.kind === "boat" || hit.kind === "harbour") return 1;
-  if (hit.kind !== "landmark") return null;
-  return hit.id === "pharos" || hit.id === "chartroom" ? 0
-    : hit.id === "far-ports" || hit.id === "the-roads" || hit.id === "registry" || hit.id === "warehouse" || hit.id === "reserve-anchorage" ? 1
-      : hit.id === "shoals" ? 2 : hit.id === "storm-mast" ? 3 : hit.id === "keeperslog" ? 4 : null;
-}
+/** The stop that explains a selection: one rule, shared with the store (which glides the camera to each stop). */
+export { guideStopFor };
 
-/** Mount beside the help sheet; it remains silent until startGuide() is explicitly called. */
+/** Mount beside the help sheet; it remains silent until startGuide() is explicitly called (each stop then glides there). */
 export function Guide() {
   const stop = useUISlice((s) => s.guideStop);
   return stop == null ? null : <GuideReading stop={stop} />;

@@ -6,16 +6,17 @@ import type { HarbourModel } from "../model/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
+import { archipelagoHandoff } from "../world/archipelago-system";
 import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
-import { BurnFurnace, plumeLee } from "./burn";
+import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
 import { applyFlowOverrides, civicFlows, workLevels, type CivicFlows, type FlowSide } from "./flows";
-import { MINT_WORKERS, MintWorks } from "./mint";
+import { woodblockCivicFireActive } from "./fx";
+import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
 import { Shipyard } from "./shipyard";
 import { Workers, type WorkerSlot } from "./workers";
 import { gradeTally, launchedIds, topMovers, type ChainMove, type HullStage, type PrelaunchBook, type PrelaunchCoin } from "./yard";
 import { paintCrestFlag, paintFrieze, paintGradeBoard, paintRegisterFlag, paintWeatherBoard } from "./paint";
-import { enableReflectLayer } from "../ocean/reflect-layer";
 
 /**
  * CIVIC: the P6 utility quarter (D19–D21). Loads public/harbour/civic/<kind>.glb at every layout.civic plot
@@ -175,11 +176,12 @@ export class CivicSystem implements WorldSystem {
     }
 
     const byKind = (k: string) => this.plots.find((p) => p.plot.kind === k) ?? null;
+    const wbFire = woodblockCivicFireActive();
     const mp = byKind("mint");
     if (mp) {
       this.mint = new MintWorks(mp, noise);
       this.group.add(this.mint.group);
-      for (const f of this.mint.furnaces) this.lightIds.push(lights.add("lamp", f, "#FF7A2E", 7));
+      for (const f of this.mint.furnaces) this.lightIds.push(lights.add("lamp", f, wbFire ? MINT_GLOW_WB : "#FF7A2E", wbFire ? 5.5 : 7));
       // the press hall's working lamps: the arcade reads lit and busy at night
       for (const g of this.mint.pressLamps) this.lightIds.push(lights.add("lamp", g, "#FFB15A", 6));
     }
@@ -187,7 +189,7 @@ export class CivicSystem implements WorldSystem {
     if (bp) {
       this.burn = new BurnFurnace(bp, noise);
       this.group.add(this.burn.group);
-      this.lightIds.push(lights.add("lamp", this.burn.bowl.clone().setY(this.burn.bowl.y + 2), "#FF6A22", 12));
+      this.lightIds.push(lights.add("lamp", this.burn.bowl.clone().setY(this.burn.bowl.y + 2), wbFire ? BURN_GLOW_WB : "#FF6A22", wbFire ? 10 : 12));
     }
     // the Burn's plume must never drift across the Pharos face from the default (heart) camera
     const pharos = (layout as { pharos?: { position?: number[] } }).pharos?.position;
@@ -200,10 +202,20 @@ export class CivicSystem implements WorldSystem {
     // includes the yard cranes' treadwheels, whose turning kept the still shadow map re-rendering (world/shadow-casters.ts)
     for (const p of this.plots) p.nodes.forEach((o, name) => { if (/^(press_\d+|wheel|crane_\d+_wheel)$/.test(name)) o.castShadow = false; });
 
-    // Enable LAYER_REFLECT before mergeStatic so merged civic plots inherit identical layer masks (M7).
-    for (const p of this.plots) enableReflectLayer(p.root);
     // one draw per material for every still part of every building
-    for (const m of mergeStatic(this.plots.map((p) => p.root))) this.group.add(m);
+    const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    for (const m of mergeStatic(this.plots.map((p) => p.root))) {
+      if (wbMats) wbMats.apply(m, { legacyColors: true });
+      this.group.add(m);
+    }
+    if (wbMats) {
+      // Also skin remaining moving architectural parts (presses, waterwheel, cranes) onto woodblock programs
+      for (const p of this.plots) {
+        p.nodes.forEach((o, name) => {
+          if (/^(press_\d+|wheel|crane_\d+|crane_\d+_wheel)$/.test(name)) wbMats.apply(o, { legacyColors: true });
+        });
+      }
+    }
     ctx.scene.add(this.group);
 
     this.workers = new Workers(mats, WORKERS, 17);
@@ -214,7 +226,6 @@ export class CivicSystem implements WorldSystem {
 
     // the painted boards and flags (one atlas, one draw)
     this.boards = new CivicBoards(2048, ctx.renderer, ctx.services.get("preparation"), ctx.signal);
-    enableReflectLayer(this.boards.mesh);
     this.group.add(this.boards.mesh);
     this.placeBoards(byKind, ctx);
     await this.boards.stage();
@@ -239,7 +250,6 @@ export class CivicSystem implements WorldSystem {
       try { await this.boards.stage(); } catch (error) { yard.dispose(); throw error; }
       if (this.disposed) { yard.dispose(); return; }
       this.yard = yard;
-      enableReflectLayer(yard.group);
       this.group.add(yard.group);
       if (this.model) yard.setLaunched(launchedIds(this.book, this.model.boats));
       this.buildPickables();

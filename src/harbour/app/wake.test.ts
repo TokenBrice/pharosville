@@ -6,12 +6,13 @@ import type { Engine } from "../engine/engine";
 import type { EngineContext } from "../engine/types";
 import layout from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { ensureMotionService } from "../ui/services";
 import {
-  arrivalFade, beatAt, BEAT_FROM_S, BEAT_SETTLE_S, BEAT_TO_S, fitSimilarity, posterRegistration, startWake, wakeStart, wantsWake,
-  WAKE_MS, WAKE_PULLBACK,
+  arrivalFade, beatAt, BEAT_FROM_S, BEAT_SETTLE_S, BEAT_TO_S, fitSimilarity, posterRegistration, startWake, wakePivot, wakeStart, wantsWake,
+  WAKE_MS, WAKE_PULLBACK, wakeDrifts,
 } from "./wake";
 
 const arrive = lampWaveUniforms.uLampArrive;
@@ -28,8 +29,12 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); arrive.value = 1; document.documentElement.removeAttribute("data-pv-hour"); document.body.innerHTML = ""; });
 
-const HOME: CameraPreset = toCameraPreset((layout as unknown as HarbourLayout).camera.presets.heart);
-const LANTERN = new THREE.Vector3(-257.39, 94, -107.48);
+const LAYOUT = layout as unknown as HarbourLayout;
+const HOME: CameraPreset = toCameraPreset(LAYOUT.camera.presets.heart);
+/** The v3 Pharos's 'lantern' node stands 88.2 m over its foot (public/harbour/lighthouse.glb; wake.ts falls back to +88). */
+const LANTERN_ABOVE_FOOT = 88.2;
+const PHAROS = LAYOUT.landmarks.find((l) => l.id === "pharos")!.position;
+const LANTERN = new THREE.Vector3(PHAROS[0], PHAROS[1] + LANTERN_ABOVE_FOOT, PHAROS[2]);
 
 function harness(opts: { lantern?: THREE.Vector3; motion?: boolean } = {}) {
   const camera = new THREE.PerspectiveCamera(HOME.fovDeg, 1.6, 1, 20000);
@@ -69,8 +74,9 @@ describe("the harbour wakes", () => {
     const a = ndc(HOME, LANTERN), b = ndc(start, LANTERN);
     expect(b.x).toBeCloseTo(a.x, 9);
     expect(b.y).toBeCloseTo(a.y, 9);
-    // the harbour round it recedes: the mouth of the harbour moves toward the lantern
-    const mouth = new THREE.Vector3(-137.89, 3, -153.44);
+    // the harbour round it recedes: the mouth of the Red Passage moves toward the lantern
+    const passage = LAYOUT.seaZones!.find((z) => z.id === "passage")!.labelAnchor;
+    const mouth = new THREE.Vector3(passage[0], 0, passage[1]);
     expect(ndc(start, mouth).distanceTo(b)).toBeLessThan(ndc(HOME, mouth).distanceTo(a));
     // without a pivot it is the plain pull-back along the line of sight
     expect(wakeStart(HOME, null)).toEqual({ ...HOME, distance: HOME.distance * (1 + WAKE_PULLBACK) });
@@ -83,6 +89,15 @@ describe("the harbour wakes", () => {
       expect(Math.abs(m.x - a.x) * 800).toBeLessThan(1);
       expect(Math.abs(m.y - a.y) * 500).toBeLessThan(1);
     }
+  });
+
+  it("pivots on the v3 lantern, and its layout fallback lands within 0.5 m of the GLB's fire", () => {
+    expect(wakePivot(harness().engine)).toEqual([LANTERN.x, LANTERN.y, LANTERN.z]);
+    const bare = { ctx: { services: new Map<string, unknown>([["layout", layout]]) } } as unknown as Engine;
+    const [x, y, z] = wakePivot(bare)!;
+    expect(Math.hypot(x - LANTERN.x, y - LANTERN.y, z - LANTERN.z)).toBeLessThan(0.5);
+    const none = { ctx: { services: new Map<string, unknown>() } } as unknown as Engine;
+    expect(wakePivot(none)).toBeNull();
   });
 
   it("drifts home over the wake and never touches the beam, the fire or the sweep (A16)", () => {
@@ -230,7 +245,9 @@ describe("E28 poster registration", () => {
     const h = harness();
     h.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 834, height: 1112, right: 834, bottom: 1112, x: 0, y: 0, toJSON: () => ({}) });
     h.camera.aspect = 834 / 1112; h.camera.updateProjectionMatrix();
-    h.rig.applyPreset({ ...HOME, target: [-84.8, 20, -124.5], distance: 1089 }, true);
+    const portrait = fitPresetToAspect(HOME, 834 / 1112, heroPoints(LAYOUT), footPoints(LAYOUT));
+    expect(portrait.distance).toBeGreaterThan(HOME.distance); // the refit stands further back than the 16:10 home
+    h.rig.applyPreset(portrait, true);
     const fit = posterRegistration(h.engine, { left: -32, top: -32, width: 898, height: 1176 })!;
     expect(fit.s).toBeGreaterThan(0.4);
     expect(fit.s).toBeLessThan(0.8);
@@ -248,5 +265,39 @@ describe("E28 poster registration", () => {
     expect(arrivalFade(h.engine).dip).toBe(0);
     h.motion!.setStill(true);
     expect(arrivalFade(h.engine)).toEqual({ reduced: true });
+  });
+});
+
+describe("2.1 a deep link owns the arrival", () => {
+  it("drifts only when no subject link is pending", () => {
+    expect(wakeDrifts({ search: "", hash: "" })).toBe(true);
+    expect(wakeDrifts({ search: "?wake=1", hash: "" })).toBe(true);
+    for (const search of ["?sel=ship.usdc-circle", "?coin=usdc-circle", "?chain=base", "?place=shoals"]) expect(wakeDrifts({ search, hash: "" })).toBe(false);
+    expect(wakeDrifts({ search: "", hash: "#sel=lighthouse" })).toBe(false);
+  });
+
+  it("drift: false leaves the camera to the subject's swoop and keeps the lamp beat", () => {
+    const h = harness();
+    const glideTo = vi.spyOn(h.rig, "glideTo"), apply = vi.spyOn(h.rig, "applyPreset");
+    arrive.value = 1;
+    const stop = startWake(h.engine, { drift: false });
+    expect(glideTo).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(h.rig.distance).toBeCloseTo(HOME.distance, 6);
+    expect(arrive.value).toBe(0); // the lamps still start dark and catch on the beat
+    stop();
+  });
+
+  it("a programmatic stop (Back, a new subject) lets go of the drift", () => {
+    const h = harness();
+    startWake(h.engine, { drift: true });
+    expect(h.rig.gliding).toBe(true);
+    frame(50);
+    h.rig.stop();
+    // the drift is over: the beat settles over 0.4 s (never a cut) and the loop ends long before WAKE_MS
+    for (let t = 0; t < 600; t += 50) frame(50);
+    expect(arrive.value).toBe(1);
+    expect(frames).toHaveLength(0);
+    expect(h.rig.gliding).toBe(false);
   });
 });

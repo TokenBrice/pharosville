@@ -1,10 +1,11 @@
 import { GLSL_BUMP, GLSL_NOISE, GLSL_PATTERNS } from "./shaders/patterns";
 import type { TerrainShaderPatcher } from "./shaders/terrain";
 import type { EngineContext, PreparationService } from "../engine/types";
-import { GLSL_ENV, GLSL_POOL, GLSL_AO, skyIblUniforms } from "./shaders/lighting";
+import { GLSL_POND } from "./shaders/pond";
+import { GLSL_INK, GLSL_ENV, GLSL_POOL, GLSL_AO, skyIblUniforms } from "./shaders/lighting";
 import { liteShadow } from "./shaders/shadow";
 import { GLSL_LEAF_FALL, GLSL_SEASON } from "./shaders/season";
-import { PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP } from "./shaders/constants";
+import { PATTERN_POND, PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP } from "./shaders/constants";
 export { PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, PATTERN_CROP, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP, ICICLE_WALL_PATTERNS } from "./shaders/constants";
 import { prepareWindowGeometry } from "./shaders/window-geometry";
 export { prepareWindowGeometry } from "./shaders/window-geometry";
@@ -64,12 +65,16 @@ export function patternIdOf(alpha: number): number {
 /** 1 = keeps its leaves all year (mirrors hbEvergreen): pattern 14 always, pattern 8 by colour (hbConifer). */
 export function evergreenOf(pid: number, [, g, b]: readonly [number, number, number]): number {
   if (Math.abs(pid - PATTERN_LEAF_EVERGREEN) <= 0.25) return 1;
+  if (Math.abs(pid - PATTERN_LEAF) > 0.25) return 0;
   const ss = THREE.MathUtils.smoothstep;
   return Math.max(1 - ss(g, 0.045, 0.075), ss(b / Math.max(g, 1e-3), 0.26, 0.33));
 }
-/** Leaf-fall share of a fragment (mirrors hbFoliage's bare): only deciduous leaf (pattern 8) drops. */
+function deciduousPattern(pid: number): boolean {
+  return Math.abs(pid - PATTERN_LEAF) <= 0.25 || Math.abs(pid - PATTERN_CHERRY) <= 0.25 || Math.abs(pid - PATTERN_MAPLE) <= 0.25;
+}
+/** Calendar loss before the legacy leaf retention factor. */
 export function bareOf(pid: number, vc: readonly [number, number, number], fall: number): number {
-  return Math.abs(pid - PATTERN_LEAF) <= 0.25 ? fall * (1 - evergreenOf(pid, vc)) : 0;
+  return deciduousPattern(pid) ? fall * (1 - evergreenOf(pid, vc)) : 0;
 }
 export function snowSlopeOf(up: number, snowCover: number, leaf: boolean): number {
   const s = SNOW_SLOPE;
@@ -77,7 +82,7 @@ export function snowSlopeOf(up: number, snowCover: number, leaf: boolean): numbe
   return THREE.MathUtils.smoothstep(up, lo, hi);
 }
 export function leafSnowKeepOf(pid: number): number {
-  const leaf = Math.abs(pid - PATTERN_LEAF) <= 0.25 || Math.abs(pid - PATTERN_LEAF_EVERGREEN) <= 0.25;
+  const leaf = deciduousPattern(pid) || Math.abs(pid - PATTERN_LEAF_EVERGREEN) <= 0.25;
   if (!leaf) return 1;
   return SNOW_LEAF_KEEP * (Math.abs(pid - PATTERN_LEAF_EVERGREEN) <= 0.25 ? SNOW_CROWN_KEEP : 1);
 }
@@ -403,7 +408,7 @@ export class HarbourMaterials {
       // winter / late-autumn bare crowns discard: compiled in only when the calendar can need it
       shader.defines = { ...shader.defines, ...shaderFeatureDefines(features) };
       if (features.lite) shader.fragmentShader = patch(shader.fragmentShader, "#include <shadowmap_pars_fragment>", liteShadow(), { id: "world.lite-shadow" });
-      shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${GLSL_NOISE}\n${GLSL_PATTERNS}\n${GLSL_BUMP}\n${GLSL_ENV}\n${GLSL_POOL}\n${GLSL_AO}\n${CLOUD_SHADOW_GLSL}\n${GLSL_SEASON}\n${AERIAL_GLSL}\n${RUNUP_GLSL}\n${BEAM_LIGHT_GLSL}\n${LANDMARK_HOVER_GLSL}\n${METAL_GLSL}`, { id: "world.10.common" });
+      shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${GLSL_NOISE}\n${GLSL_LEAF_FALL}\n${GLSL_PATTERNS}\n${GLSL_BUMP}\n${GLSL_ENV}\n${GLSL_POOL}\n${GLSL_AO}\n${CLOUD_SHADOW_GLSL}\n${GLSL_SEASON}\n${AERIAL_GLSL}\n${RUNUP_GLSL}\n${BEAM_LIGHT_GLSL}\n${LANDMARK_HOVER_GLSL}\n${METAL_GLSL}\n${GLSL_INK}\n${GLSL_POND}`, { id: "world.10.common" });
       shader.fragmentShader = patch(shader.fragmentShader, "#include <color_fragment>", `
   vec3 hbVc = vec3(1.0);
   #if defined( USE_COLOR_ALPHA )
@@ -416,24 +421,34 @@ export class HarbourMaterials {
     float hbPid = ${fallbackPid};
   #endif
   float hbSdW = fwidth(vHbWorld.x) + fwidth(vHbWorld.z);
-  float hbBareNoise = hbNoise(vHbWorld * 1.7);
   float hbRough;
   float hbBumpH = 0.0;
   diffuseColor.rgb *= hbPattern(hbPid, hbRough, hbBumpH);
   {
-    float hbBare;
-    diffuseColor.rgb = hbFoliage(diffuseColor.rgb, hbVc, hbPid, vHbWorld, hbSdW, hbBare);
+    diffuseColor.rgb = hbFoliage(diffuseColor.rgb, hbVc, hbPid, vHbWorld, hbSdW);
     #ifdef HB_VEG_INSTANCED
       diffuseColor.rgb *= vVegMeta.y;
     #endif
     #ifdef HB_BARE
       #ifdef HB_VEG_INSTANCED
+        float hbBare = hbLeafPid(hbPid) * hbLeafFall() * (1.0 - hbEvergreen(hbPid, hbVc));
+        float hbBareNoise = hbNoise(vHbWorld * 1.7);
         if (hbBareNoise < hbBare * 0.97) discard;
       #else
-        if (hbBareNoise < hbBare * 0.84) discard;
+        if (hbDropLeaf(hbPid, hbVc, vHbWorld)) discard;
       #endif
     #endif
   }
+  float hbReflection = 0.0;
+  #if !defined(HB_FLEET) && !defined(HB_VEG_INSTANCED)
+    if (hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) > 0.5) {
+      diffuseColor.rgb = hbPond(vHbWorld, hbSdW, hbReflection);
+    } else if (hbIs(hbPid, 7.0) > 0.5 && hbMetalKind(hbPid, hbVc) < 0.5) {
+      // Leave the upper terraces in clay. Retain the lower roofs' baked occlusion in the blue-grey tile.
+      vec3 slate = vec3(0.33, 0.52, 0.57) * hbLuma(diffuseColor.rgb);
+      diffuseColor.rgb = mix(slate, diffuseColor.rgb, smoothstep(16.0, 31.0, vHbWorld.y));
+    }
+  #endif
   diffuseColor.a = 1.0;`, { id: "world.11.color_fragment" });
       shader.fragmentShader = patch(shader.fragmentShader, "#include <roughnessmap_fragment>", "float roughnessFactor = hbRough;", { id: "world.12.roughnessmap_fragment" });
       // gilt, silver and bronze as metals (world/metal.ts; classified on pre-pattern hbVc so tiled/AO gilt stays metallic); snow on them is snow
@@ -489,7 +504,7 @@ export class HarbourMaterials {
     if (hbLeafPid(hbPid) > 0.5) {
       outgoingLight += hbFoliageSSS(diffuseColor.rgb, hbNw, hbVw, uHbSunDir, uHbSunColor, hbOcc, hbCs, hbSnow, uNight);
     }
-    outgoingLight += diffuseColor.rgb * hbPool(vHbWorld, hbNw);
+    outgoingLight += diffuseColor.rgb * hbPool(vHbWorld, hbNw) + vec3(1.0, 0.36, 0.068) * hbReflection;
     vec3 hbFire = hbPharosFire(vHbWorld, hbNw);
     outgoingLight += diffuseColor.rgb * (hbBeamLight(vHbWorld, hbNw) * hbOcc + hbFire);
     outgoingLight += max(diffuseColor.rgb, vec3(0.12)) * uNightLift * hbOcc * (0.6 + 0.4 * max(hbNw.y, 0.0)) * (1.0 - metalnessFactor * 0.72);
@@ -500,6 +515,12 @@ export class HarbourMaterials {
       outgoingLight += uHbSunColor * g * spec * hbSnow * hbCs * 0.5;
     }
     outgoingLight += uHbSunColor * hbDewGlint(hbPid, vHbWorld, hbNw, hbVw, uHbSunDir, hbSdW) * hbCs * 0.6;
+    #ifndef HB_FLEET
+      if (hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) < 0.5) {
+        float pigment = max(step(${PATTERN_CHERRY.toFixed(1)}, hbPid), max(hbIs(hbPid, 7.0), metalnessFactor));
+        outgoingLight = hbInk(outgoingLight, diffuseColor.rgb, hbSnow, pigment);
+      }
+    #endif
     outgoingLight += hbLmHoverRim(vHbWorld, hbNw, hbVw, outgoingLight);
     outgoingLight += hbMetalLight(metalnessFactor, diffuseColor.rgb, hbNw, hbVw, roughnessFactor, reflectedLight.directSpecular, hbFire) * hbOcc;
     #ifdef HB_FLEET
@@ -557,11 +578,10 @@ export class HarbourMaterials {
   {
     float pid = floor(vHbCol.a * 16.0 + 0.5);
     #ifdef HB_VEG_INSTANCED
-      float bare = hbIs(pid, ${PATTERN_LEAF.toFixed(1)}) * hbLeafFall() * (1.0 - hbEvergreen(pid, vHbCol.rgb));
+      float bare = hbLeafPid(pid) * hbLeafFall() * (1.0 - hbEvergreen(pid, vHbCol.rgb));
       if (hbNoise(vHbWorld * 1.7) < bare * 0.97) discard;
     #else
-      float bare = hbIs(pid, ${PATTERN_LEAF.toFixed(1)}) * hbLeafFall() * (1.0 - hbConifer(vHbCol.rgb));
-      if (hbNoise(vHbWorld * 1.7) < bare * 0.84) discard;
+      if (hbDropLeaf(pid, vHbCol.rgb, vHbWorld)) discard;
     #endif
   }
   #endif`, { id: "world.23.clipping_planes_fragment" });
@@ -791,7 +811,10 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
       if (k === "kit") return this.kit();
       if (k === "terrain") return this.terrain();
       if (k === "window") return this.window();
-      if (k === "emissive") return this.emissive(mat.name.toLowerCase().startsWith("beacon") ? "#FF5A3C" : "#FFAE57", src.color ? `#${src.color.getHexString()}` : "#3B3A33", true);
+      if (k === "emissive") {
+        const glow = mat.name === "hb_emissive_paper" ? "#995522" : mat.name.toLowerCase().startsWith("beacon") ? "#FF5A3C" : "#FFAE57";
+        return this.emissive(glow, src.color ? `#${src.color.getHexString()}` : "#3B3A33", true);
+      }
       if (k === "lens") return this.lens(lensLit);
       return k === "glass" ? this.glass() : mat;
     };

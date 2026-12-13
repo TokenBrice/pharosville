@@ -552,6 +552,16 @@ describe("Reserve Anchorage simulation", () => {
     const coast = await realCoast();
     const L = buildSimLayout(realLayout, coast);
     expect(L.reserve).toHaveLength(20);
+    const reservePoly = realLayout.seaZones!.find((z) => z.id === "reserve-anchorage")!.polygon;
+    expect(reservePoly.length).toBeGreaterThanOrEqual(3);
+    const insidePolygon = (x: number, z: number, poly: ReadonlyArray<readonly [number, number]>): boolean => {
+      let hit = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, zi] = poly[i], [xj, zj] = poly[j];
+        if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
+      }
+      return hit;
+    };
     // Reserve Anchorage slots never enter core pools
     const poolSlots = new Set([...L.pools.values()].flatMap((m) => [...m.values()].flat()));
     const largeFoot = slotFootprint("large", L);
@@ -562,10 +572,8 @@ describe("Reserve Anchorage simulation", () => {
       expect(s.swing).toBe(2.5);
       expect(poolSlots.has(idx)).toBe(false);
       expect(s.conflicts).toEqual([]);
-      expect(s.x).toBeGreaterThanOrEqual(195);
-      expect(s.x).toBeLessThanOrEqual(315);
-      expect(s.z).toBeGreaterThanOrEqual(-335);
-      expect(s.z).toBeLessThanOrEqual(-210);
+      // inside v3's Reserve Anchorage (the NE outer quadrant), its authored sea-zone polygon, not a hard-coded box
+      expect(insidePolygon(s.x, s.z, reservePoly), `reserve slot ${idx} at ${s.x.toFixed(1)}, ${s.z.toFixed(1)}`).toBe(true);
     }
     for (let i = 0; i < L.reserve.length; i++) {
       for (let j = i + 1; j < L.reserve.length; j++) {
