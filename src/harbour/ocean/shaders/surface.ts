@@ -222,7 +222,7 @@ void main() {
   vec2 suhama = wbSuhama(coast, pierK) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
   col = mix(col, uWbContourJade / uWbExposure, suhama.y * 0.45);
   col = mix(col, uWbContourCream / uWbExposure, suhama.x * 0.8);
-  float rake = wbFairway(uv) * (0.35 + 0.65 * uAtlasMix) * (1.0 - zones.r);
+  float rake = wbFairway(uv) * smoothstep(0.15, 0.7, uAtlasMix) * (1.0 - zones.r);
   col = mix(col, col * 1.22 + uWbContourCream * 0.035 / uWbExposure, rake * 0.55);` : ""}
 
   // Broken glint follows the painted disc. The beacon has its own reach and extinction.

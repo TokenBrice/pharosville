@@ -234,24 +234,34 @@ export class WoodblockMRTPass extends Pass {
     const mrt = this.mrtObjs, overlays = this.overlayObjs;
     mrt.length = 0; overlays.length = 0;
     const split = !this.liteMode;
-    if (split) {
-      const walk = (o: THREE.Object3D) => {
-        if (!o.visible) return;
-        const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-        if (mat && ((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite)) {
-          const isMrt = Array.isArray(mat) ? mat.every((m) => m.userData?.wbMrt === true) : mat.userData?.wbMrt === true;
-          if (isMrt) mrt.push(o); else overlays.push(o);
-        }
-        const ch = o.children;
-        for (let i = 0; i < ch.length; i++) walk(ch[i]);
-      };
+    const walk = (o: THREE.Object3D) => {
+      if (!o.visible) return;
+      const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (mat && ((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite)) {
+        const isMrt = Array.isArray(mat) ? mat.every((m) => m.userData?.wbMrt === true) : mat.userData?.wbMrt === true;
+        if (isMrt) mrt.push(o); else overlays.push(o);
+      }
+      const ch = o.children;
+      for (let i = 0; i < ch.length; i++) walk(ch[i]);
+    };
+    const partition = () => {
+      mrt.length = 0; overlays.length = 0;
       walk(this.worldScene);
-    }
+      for (let i = 0; i < overlays.length; i++) overlays[i].visible = false;
+    };
+    const origBeforeRender = this.worldScene.onBeforeRender;
     try {
       // Pass A: render woodblock MRT writers into RT0 + RT1 + depth (lite mode renders whole scene into RT0 + depth).
       // Skip legacy single-output static depth prepass on 2-attachment MRT FBO to avoid WebGL2 draw-buffer mismatches.
       if (split) {
-        for (let i = 0; i < overlays.length; i++) overlays[i].visible = false;
+        partition();
+        // SunRig.finalize() runs inside scene.onBeforeRender and may flip single-output overlays (e.g. ContactShadows)
+        // visible right before Three.js builds render lists. Re-partition immediately after so they wait for Pass B.
+        this.worldScene.onBeforeRender = (...args) => {
+          for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
+          origBeforeRender.apply(this.worldScene, args);
+          partition();
+        };
         renderer.setRenderTarget(target);
         renderer.clear(true, true, false);
       } else if (this.prepass) {
@@ -263,10 +273,11 @@ export class WoodblockMRTPass extends Pass {
       renderer.autoClear = false;
       renderer.setRenderTarget(target);
       renderer.render(this.worldScene, this.worldCamera);
+      if (split) this.worldScene.onBeforeRender = origBeforeRender;
       // Blit RT0 + exact scene depth into the single-attachment composer inputBuffer.
       renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
       renderer.render(this.scene, this.camera);
-      // Pass B: render single-output overlays / FX (fire, beam, lantern glows, wakes, boards, workers) against blitted depth.
+      // Pass B: render single-output overlays / FX (fire, beam, lantern glows, wakes, contact shadows) against blitted depth.
       if (split && overlays.length > 0) {
         for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
         for (let i = 0; i < mrt.length; i++) mrt[i].visible = false;
@@ -275,6 +286,7 @@ export class WoodblockMRTPass extends Pass {
         renderer.render(this.worldScene, this.worldCamera);
       }
     } finally {
+      this.worldScene.onBeforeRender = origBeforeRender;
       for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
       for (let i = 0; i < mrt.length; i++) mrt[i].visible = true;
       mrt.length = 0; overlays.length = 0;
@@ -302,7 +314,7 @@ uniform highp sampler2D uDepth;
 #ifndef HB_LITE
 uniform sampler2D uInk;
 #endif
-uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength;
+uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat;
 uniform vec3 uInkCol, uRimCol, uStaleCol, uSunView;
 ${WB_INK_GLSL}
 float wbDist(ivec2 p) {
@@ -375,7 +387,8 @@ void main() {
     vec4 rel2 = (d2 - dc) / max(dc, 1.0);
     float sil2 = smoothstep(0.012, 0.05, max(max(rel2.x, rel2.y), max(rel2.z, rel2.w)));
     float sunFace = smoothstep(0.1, 0.5, dot(wbOctDecode(c.rg), normalize(uSunView)));
-    col = mix(col, uRimCol / max(uWbExposure, 1e-3), sil2 * sunFace * (1.0 - 0.6 * uNight) * 0.85);
+    float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
+    col = mix(col, uRimCol / max(uWbExposure, 1e-3), sil2 * sunFace * (1.0 - 0.6 * uNight) * clearSky * 0.85);
   }
 #endif
   // stale data: sumi-grey fog flattened into bokashi planes; Pharos and the PSI beam stay legible
@@ -411,6 +424,7 @@ export class WoodblockCompositePass extends Pass {
         uNear: { value: camera.near }, uFar: { value: camera.far },
         uWbExposure: woodblockGlobals.uWbExposure,
         uStale: { value: 0 }, uNight: { value: 0 }, uInkStrength: { value: 1 },
+        uAizuriSat: woodblockGlobals.uAizuriSat,
         uInkCol: { value: linear(WOODBLOCK_TOKENS.inkKeyline) },
         uRimCol: { value: linear(WOODBLOCK_TOKENS.paperRim) },
         uStaleCol: { value: linear(WOODBLOCK_TOKENS.staleFogDay) },
@@ -480,29 +494,35 @@ float wbSuyari(vec2 uv, float k, float side, out float lip) {
   lip = 0.0;
   if (k <= 0.0) return 0.0;
   float part = 1.0 - k;
+  // Smooth layered woodblock cloud envelope (polynomial smin-free weighted sum + soft tongues, no harsh cusps or dark holes)
   float h = 0.0;
   for (int i = 0; i < 5; i++) {
     float fi = float(i);
     float home = fract(0.137 + fi * 0.2618 + side * 0.31);
     float cx = mix(home, home < 0.5 ? -0.25 : 1.25, part * part);
-    float w = 0.16 + 0.05 * sin(fi * 2.3 + side);
-    float lobe = max(0.0, 1.0 - pow((uv.x - cx) / w, 2.0));
-    h = max(h, lobe * (0.055 + 0.03 * fract(fi * 0.618 + side * 0.4)));
+    float w = 0.20 + 0.05 * sin(fi * 2.3 + side);
+    float u = clamp((uv.x - cx) / w, -1.0, 1.0);
+    float lobe = (1.0 - u * u) * (1.0 - u * u);
+    float amp = 0.044 + 0.022 * fract(fi * 0.618 + side * 0.4);
+    float cand = lobe * amp;
+    // smooth maximum avoids sharp V-cusps between adjacent mist tongues
+    float sm = max(0.018 - abs(h - cand), 0.0) / 0.018;
+    h = max(h, cand) + sm * sm * 0.018 * 0.25;
   }
-  h = (h + 0.03) * k;
+  h = (h + 0.026) * k;
   if (side > 0.5) {
-    float notch = smoothstep(${(SUYARI_NOTCH[0] - 0.06).toFixed(2)}, ${SUYARI_NOTCH[0].toFixed(2)}, uv.x) * (1.0 - smoothstep(${SUYARI_NOTCH[1].toFixed(2)}, ${(SUYARI_NOTCH[1] + 0.06).toFixed(2)}, uv.x));
+    float notch = smoothstep(${(SUYARI_NOTCH[0] - 0.07).toFixed(2)}, ${(SUYARI_NOTCH[0] + 0.01).toFixed(2)}, uv.x)
+      * (1.0 - smoothstep(${(SUYARI_NOTCH[1] - 0.01).toFixed(2)}, ${(SUYARI_NOTCH[1] + 0.07).toFixed(2)}, uv.x));
     h *= 1.0 - 0.96 * notch;
   }
   float y = side > 0.5 ? 1.0 - uv.y : uv.y;
   float aa = fwidth(y) * 1.5;
-  float feather = 0.014 + aa;
-  float body = 1.0 - smoothstep(h - feather, h + aa, y);
-  // two thin paper gaps part the band into long horizontal fingers (broken along x, never a solid curtain)
-  float g1 = (1.0 - smoothstep(0.0012, 0.0012 + aa + 0.0026, abs(y - h * 0.58))) * step(0.42, fract(uv.x * 2.7 + side * 0.37));
-  float g2 = (1.0 - smoothstep(0.0010, 0.0010 + aa + 0.0022, abs(y - h * 0.8))) * step(0.55, fract(uv.x * 3.9 + 0.21 + side * 0.53));
-  body *= 1.0 - 0.7 * max(g1, g2);
-  lip = smoothstep(h - 0.03, h - 0.004, y);
+  float feather = 0.022 + aa;
+  float outer = 1.0 - smoothstep(h - feather, h + aa * 2.0, y);
+  float inner = 1.0 - smoothstep(h * 0.56 - feather * 0.8, h * 0.56 + aa * 2.0, y);
+  // Two gently layered ivory-and-gold-dust mist strata (never punching dark sea holes through the paper mist)
+  float body = clamp(outer * 0.68 + inner * 0.32, 0.0, 1.0);
+  lip = clamp(smoothstep(h * 0.45, h * 0.94, y) * outer, 0.0, 1.0);
   return body;
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {

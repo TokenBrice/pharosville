@@ -223,8 +223,8 @@ vec3 wbRamp(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, vec3 sunT
   float b3 = wbStep(light, ${f(WOODBLOCK_BANDS[2])});
   vec3 core = mix(albedo * 0.26 * wbHue(coolShadow, 0.7), inkShadow, ${f(WB_RAMP.coreInk)});
   vec3 shade = albedo * 0.54 * wbHue(coolShadow, 0.48);
-  vec3 lit = albedo * ${f(WB_RAMP.litGain)} * wbHue(sunTint, 0.62);
-  vec3 hi = mix(albedo * 1.04 * wbHue(sunTint, 0.7), paperHi, ${f(WB_RAMP.paperMix)});
+  vec3 lit = albedo * 1.04 * wbHue(sunTint, 0.72);
+  vec3 hi = mix(albedo * 1.08 * wbHue(sunTint, 0.74), paperHi, ${f(WB_RAMP.paperMix)});
   return mix(mix(mix(core, shade, b1), lit, b2), hi, b3);
 }
 uniform float uAizuriSat;
@@ -391,10 +391,11 @@ void main() {
   float ao = clamp(vWbColor.a, 0.0, 1.0);
   col *= mix(0.62 * wbHue(uWbCoolShadow, 0.5), vec3(1.0), smoothstep(0.15, 0.85, ao));
   col *= uWbValue;
-  // sun-facing cream-gold rim on eligible crests, eaves and arches (shadowed faces never catch it)
+  // sun-facing cream-gold rim on eligible crests, eaves and arches (shadowed faces & storms never catch it)
   float crest = smoothstep(0.05, 0.55, n.y + 0.35);
   float goldK = uWbGold * crest;
-  float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.3, ndl) * shadow * goldK * (1.0 - 0.7 * uNight);
+  float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
+  float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.3, ndl) * shadow * goldK * (1.0 - 0.7 * uNight) * clearSky;
   col += uWbRim * rim * ${f(WB_RAMP.rim)};
   col += wbLanternPool(vWbWorld) * smoothstep(0.1, 0.6, n.y + 0.4) * ao;
 #ifdef WB_EMISSIVE

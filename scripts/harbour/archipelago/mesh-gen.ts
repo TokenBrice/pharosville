@@ -774,22 +774,22 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
       if (kind === "side") m.quad(at(s0, -half, y0), at(s1, -half, y1), at(s1, half, y1), at(s0, half, y0), P.limeShade, [0, -1, 0]);
       for (const sd of [-1, 1]) {
         const o = sd * half;
-        m.quad(at(s0, o, y0), at(s1, o, y1), at(s1, o, d1 - 0.9), at(s0, o, d0 - 0.9), kind === "main" ? P.lime : P.limeShade, out(sd));
+        m.quad(at(s0, o, y0), at(s1, o, y1), at(s1, o, d1 - 1.65), at(s0, o, d0 - 1.65), kind === "main" ? P.lime : P.limeShade, out(sd));
         if (kind !== "pier") {
-          // the projecting ablaq voussoir ring (never below the certified soffit); a deeper keystone at the crown
-          const ro = sd * (half + 0.45), key = kind === "main" && Math.abs((s0 + s1) / 2 - mid) < 4;
-          const depth = key ? 3.2 : kind === "main" ? 2.4 : 1.6, col = key || i % 2 ? P.ochre : P.lime;
+          // the projecting ablaq voussoir ring (never below the certified soffit); alternating Bengara & limestone with deeper keystone
+          const ro = sd * (half + 0.48), key = kind === "main" && Math.abs((s0 + s1) / 2 - mid) < 4;
+          const depth = key ? 3.4 : kind === "main" ? 2.6 : 1.7, col = key || i % 2 ? P.bengara : P.lime;
           const n0 = normal(i - 1), n1 = normal(i);
           const e0: Vec2 = [s0 + n0[0] * depth, y0 + n0[1] * depth], e1: Vec2 = [s1 + n1[0] * depth, y1 + n1[1] * depth];
           m.quad(at(s0, ro, y0), at(s1, ro, y1), at(e1[0], ro, e1[1]), at(e0[0], ro, e0[1]), col, out(sd));
           m.quad(at(e0[0], o, e0[1]), at(e1[0], o, e1[1]), at(e1[0], ro, e1[1]), at(e0[0], ro, e0[1]), col, [0, 1, 0]);
         }
-        // the carved Bengara cornice under the parapet, and the balustrade's top rail along the full length
-        const rc = sd * (half + 0.35), ri = sd * (half - 0.5), rr = sd * (half - 0.05);
-        m.quad(at(s0, rc, d0 - 0.9), at(s1, rc, d1 - 0.9), at(s1, rc, d1 + 0.05), at(s0, rc, d0 + 0.05), P.bengara, out(sd));
-        m.quad(at(s0, o, d0 - 0.9), at(s1, o, d1 - 0.9), at(s1, rc, d1 - 0.9), at(s0, rc, d0 - 0.9), P.bengaraDark, [0, -1, 0]);
-        m.quad(at(s0, ri, d0 + 1.25), at(s1, ri, d1 + 1.25), at(s1, rr, d1 + 1.25), at(s0, rr, d0 + 1.25), P.bengaraLit, [0, 1, 0]);
-        m.quad(at(s0, rr, d0 + 0.9), at(s1, rr, d1 + 0.9), at(s1, rr, d1 + 1.25), at(s0, rr, d0 + 1.25), P.bengara, out(sd));
+        // deep carved Bengara frieze cornice under the parapet, and bold Bengara balustrade rail along the full length
+        const rc = sd * (half + 0.42), ri = sd * (half - 0.55), rr = sd * (half - 0.02);
+        m.quad(at(s0, rc, d0 - 1.65), at(s1, rc, d1 - 1.65), at(s1, rc, d1 + 0.12), at(s0, rc, d0 + 0.12), P.bengara, out(sd));
+        m.quad(at(s0, o, d0 - 1.65), at(s1, o, d1 - 1.65), at(s1, rc, d1 - 1.65), at(s0, rc, d0 - 1.65), P.bengaraDark, [0, -1, 0]);
+        m.quad(at(s0, ri, d0 + 1.32), at(s1, ri, d1 + 1.32), at(s1, rr, d1 + 1.32), at(s0, rr, d0 + 1.32), P.bengaraLit, [0, 1, 0]);
+        m.quad(at(s0, rr, d0 + 0.78), at(s1, rr, d1 + 0.78), at(s1, rr, d1 + 1.32), at(s0, rr, d0 + 1.32), P.bengara, out(sd));
         // carved balustrade posts on every other station: outboard and inboard faces
         if (post % 2 === 0) for (const f of [1, -1]) {
           const q = sd * (half - 0.28 + f * 0.2);

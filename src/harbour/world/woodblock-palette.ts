@@ -135,8 +135,8 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm
   },
   dusk: {
     inkShadow: "#092032",
-    coolShadow: "#173c47",
-    sunPlaneTint: "#f2be82",
+    coolShadow: "#1e324a",
+    sunPlaneTint: "#f5c17d",
     paperHighlight: "#ffe7ab",
     skyZenith: "#2e617c",
     skyHorizon: "#f3cd9c",

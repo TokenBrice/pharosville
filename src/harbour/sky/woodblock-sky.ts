@@ -97,7 +97,7 @@ vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, 
   float s = clamp(storm, 0.0, 1.0);
   float aa = fwidth(el) * 1.2 + 1e-5;
   // the ground of the sky: mist at the horizon, slate bokashi deepening toward the Prussian zenith
-  vec3 c = mix(mist, mix(slate, ink, 0.35), smoothstep(0.0, 0.22, el));
+  vec3 c = mix(mist, mix(slate, ink, 0.42), smoothstep(-0.005, 0.20, el));
   // luminous breaks between the decks close as the storm deepens (DANGER seals them shut)
   float open = 1.0 - smoothstep(0.6, 0.97, s);
   vec3 silver = mix(mist, vec3(wbLuma(mist)) * 1.2, 0.45) * 1.12;
@@ -108,19 +108,20 @@ vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, 
     float a = az + t * (0.0016 + 0.0007 * fi);
     // a calligraphic lower lip: swelling and thinning with azimuth (integer harmonics, seamless round the circle)
     float lip = tiers[i] + (0.008 + 0.005 * fi) * (0.55 * sin(3.0 * a + fi * 1.9) + 0.3 * sin(7.0 * a + fi * 4.1) + 0.15 * sin(17.0 * a + fi * 2.3));
-    float m = smoothstep(lip - aa, lip + aa, el);
+    float lipBlur = i == 0 ? max(aa * 4.0, 0.011) : aa * 1.5;
+    float m = smoothstep(lip - lipBlur, lip + lipBlur, el);
     // bokashi inside each deck: pale slate at the lip, deepening into Prussian ink above
     float within = clamp((el - lip) / (0.045 + 0.03 * fi), 0.0, 1.0);
-    vec3 deck = mix(mix(slate * 1.3, slate, fi / 3.0), mix(slate, ink, 0.45 + 0.17 * fi), pow(within, 0.7));
+    vec3 deck = mix(mix(slate * 1.18, slate, fi / 3.0), mix(slate, ink, 0.48 + 0.17 * fi), pow(within, 0.7));
     // a thin luminous break just under the lip, broken along the azimuth
     float under = lip - el;
     float gap = step(0.0, under) * (1.0 - smoothstep(aa, aa + 0.0045, under)) * step(0.38, fract(a * (1.0 + fi) * 0.4775 + fi * 0.37));
-    c = mix(c, silver, gap * open * 0.6);
+    c = mix(c, silver, gap * open * 0.55);
     c = mix(c, deck, m);
   }
-  // the soft mist horizon: decks and sea dissolve into one air (no knife-edge seam)
-  float mistK = 1.0 - smoothstep(-0.004, 0.034, el);
-  c = mix(c, mist, mistK * 0.92);
+  // the soft mist horizon: decks, distant peaks and sea dissolve smoothly without a flat opaque steel bar
+  float mistK = 1.0 - smoothstep(-0.006, 0.048, el);
+  c = mix(c, mix(slate, mist, 0.55), mistK * 0.58);
   // delicate etched diagonal rain needles: razor lines, broken into dashes, falling
   float rainK = max(smoothstep(${RAIN_NEEDLES.rain.toFixed(2)}, 0.5, rain), smoothstep(${RAIN_NEEDLES.storm.toFixed(2)}, 0.85, s));
   if (rainK > 0.001) {
@@ -239,6 +240,13 @@ void main() {
       col = mix(col, mix(dark, uMoonCol, lit), disc * uMoon.x);
     }
   }
+  // DEWS aizuri-e storm sky: tiered Prussian-indigo / slate bokashi decks, mist horizon, etched rain needles
+  // Painted BEFORE the distant mountain washes so silhouettes loom gently through the storm mist instead of disappearing behind a flat stripe
+  if (uWeather.x > 0.001 || uWeather.y > 0.001) {
+    vec3 sInk = mix(uInkShadow, uStormZen, 0.5), sSlate = mix(uCoolShadow, uStormHor, 0.45), sMist = mix(uStormHor, uHaze, 0.55);
+    vec4 st = wbStormSky(az, el, uWeather.x, uWeather.y, uTime, sInk, sSlate, sMist);
+    col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, uWeather.y) * 0.35));
+  }
   // three parallax mountain washes, then the twin sanctuary peak in the Passage saddle
   vec3 ridgeCol[3];
   ridgeCol[0] = mix(uCoolShadow, hor, ${f(WASHES[0].air)});
@@ -257,13 +265,9 @@ void main() {
     float m = wash(elI, top, body);
     vec3 c = mix(ridgeCol[i], mix(hor, uHaze, 0.5), (1.0 - body) * 0.45);
     if (i == 0) c = mix(c, mix(uCoolShadow, uInkShadow, 0.2), 0.35 * smoothstep(0.03, 0.06, top) * body);
-    col = mix(col, c, m);
-  }
-  // DEWS aizuri-e storm sky: tiered Prussian-indigo / slate bokashi decks, mist horizon, etched rain needles
-  if (uWeather.x > 0.001 || uWeather.y > 0.001) {
-    vec3 sInk = mix(uInkShadow, uStormZen, 0.5), sSlate = mix(uCoolShadow, uStormHor, 0.45), sMist = mix(uStormHor, uHaze, 0.55);
-    vec4 st = wbStormSky(az, el, uWeather.x, uWeather.y, uTime, sInk, sSlate, sMist);
-    col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, uWeather.y) * 0.35));
+    // In storms the ridges recede into soft indigo mist silhouettes rather than vanishing behind a hard horizontal bar
+    float ridgeAlpha = m * (1.0 - 0.52 * uWeather.x);
+    col = mix(col, c, ridgeAlpha);
   }
   // lightning fissures from the strike's azimuth
   if (uWeather.z > 0.001) {
@@ -400,7 +404,9 @@ void main() {
     c += vec3(0.85, 0.9, 1.0) * 0.3 * uWeather.z * exp(-abs(da) * 5.0) * smoothstep(0.0, 0.06, el);
   }
   c = wbAizuri(c, uAizuriSat);
-  float a = st.a * uVeil;
+  // Soften the horizon skirt of the storm veil so distant painted mountains and sea haze merge smoothly
+  float horizonFade = mix(0.45, 1.0, smoothstep(-0.004, 0.038, el));
+  float a = st.a * uVeil * horizonFade;
   if (a < 0.003) discard;
   gl_FragColor = vec4(c / max(uWbExposure, 1e-3), a);
 }`;

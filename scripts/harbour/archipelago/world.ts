@@ -572,11 +572,11 @@ export function buildWorld(): World {
     zone("reserve-anchorage", "Reserve Anchorage", "reserveAnchorage", areas.reserveAnchorage.polygon, RESERVE),
     zone("passage", "The Red Passage", "roads", [[-50, -138], [60, -138], [60, 135], [-50, 135]], [-8, -50]),
   ];
-  const passage = { target: [-8, 16, -50] as Vec3, distance: 410, pitchDeg: 15, yawDeg: 0, fovDeg: 37 };
+  const passage = { target: [-6, 16, -56] as Vec3, distance: 410, pitchDeg: 15, yawDeg: 0, fovDeg: 37 };
   const atlas = { target: [0, 0, 15] as Vec3, distance: 1280, pitchDeg: 58, yawDeg: 0, fovDeg: 44 };
-  // A boat's-eye frame 7 m above the Red Passage, 55 m south of the main span, looking up under the coffered arch at
-  // the whole Pharos (centre left), the crown and its lanterns across the upper right; certified by checkWaterline.
-  const waterline = { target: [-47.2, 42.5, 0.3] as Vec3, distance: 140, pitchDeg: -14.7, yawDeg: 19.5, fovDeg: 46 };
+  // A boat's-eye frame ~7.5 m above the Red Passage, ~62 m south of the main span, looking up under the coffered arch at
+  // the whole Pharos (centre left) with generous headroom under the arch soffit rib for the finial and PSI beam.
+  const waterline = { target: [-47.2, 42.5, 0.3] as Vec3, distance: 136, pitchDeg: -15.3, yawDeg: 19.8, fovDeg: 46 };
   const names: Record<string, [string, string]> = {
     stormstation: ["storm-mast", "Storm Station"], shipyard: ["slipway", "The Shipyard"],
     customs: ["customs-house", "Customs House"], warehouse: ["warehouse", "Bonded Warehouse"],
