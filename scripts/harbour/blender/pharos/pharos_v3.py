@@ -9,9 +9,10 @@ between). Built for the woodblock press: big clean planes, crisp creases and dee
                         corner turrets carrying stone tripod braziers (brazier_0..3, courtyard_embers), a 20-step
                         grand stair up the front (causeway_gate at its foot) through a pylon gate onto the deck
     tier 1    8..48 m   battered square 24 -> 18 m: alternating quoins, two string courses, deeply recessed lancets,
-                        lancet portal (door); stone cornice + Bengara bracket gallery + square slate eave (47..50 m)
+                        lancet portal (door); stone cornice + Bengara bracket gallery + square slate eave (47..50 m,
+                        apothem 13.95: a bold upturned woodblock flare with a warm #FFE7AB ridge trim)
     tier 2    50..76 m  octagonal drum (circumradius 8.4 -> 8.0): corner ribs, string course, two lancet rows;
-                        stone cornice + Bengara bracket gallery + octagonal slate eave (75..78 m)
+                        stone cornice + Bengara bracket gallery + octagonal slate eave (75..78 m, 4 m reach, trimmed)
     tier 3    78..94 m  cylindrical tholos: lancet podium (78..85), gallery floor + parapet at Z_GAL 85.0, eight
                         fluted limestone columns at r 5.4 framing the fire, brazier and turning bronze mirror
     cupola    94..101 m slate eave collar, a dark vent ring (smoke_emitter 96.35 m sits in it), ribbed slate dome
@@ -33,13 +34,15 @@ from pharos_geo import ngon_frustum, quad, face_frame, PT, TAU, FIRE_Z, MIRROR_Z
 
 VERSION = 3
 HEX3 = {
-    # Alexandrian limestone ladder (lit / mid / shade / dark ashlar)
-    'lime_lit': '#EBE2CF', 'lime': '#D9CDB4', 'lime_mid': '#C7BB9E', 'lime_shade': '#B8AB92', 'ashlar_dark': '#7F7668',
-    'paving': '#D2C6AD', 'paving_band': '#BFB398', 'reveal': '#A99C83',
-    # dark slate eaves & cupola
-    'slate_dark': '#212B3A', 'slate': '#3E4C5D', 'slate_mid': '#2E3A4B',
-    # Bengara ochre timber (non-scarlet lacquer) & cedar
-    'bengara': '#8C4A36', 'bengara_dark': '#6E3B2D', 'cedar': '#564133',
+    # warm Alexandrian limestone ladder in Mediterranean sun (lit faces / mid / trim / shade / recessed courses)
+    'lime_lit': '#F2E5C6', 'lime': '#E4D6B6', 'lime_mid': '#D4C5A3', 'lime_shade': '#C4B391', 'ashlar_dark': '#968A74',
+    'paving': '#DDCEAE', 'paving_band': '#C9B793', 'reveal': '#A99A7D',
+    # dark slate eaves & cupola (Prussian-night slate)
+    'slate_dark': '#182736', 'slate': '#334558', 'slate_mid': '#253547',
+    # Bengara red-ochre timber (non-scarlet lacquer), its deep shadow course & cedar
+    'bengara': '#8C4A36', 'bengara_dark': '#6A3628', 'bengara_deep': '#4E281F', 'cedar': '#564133',
+    # warm paper-gold ridge trim along every eave edge (dielectric: too bright for metal.ts gilt)
+    'eave_trim': '#FFE7AB',
     # metals: gilt ribs, finial gilt (tuned to classify as gilt in metal.ts), highlight, bronze
     'gilt_rib': '#C9A056', 'gilt': '#D9AB4A', 'gilt_hi': '#FFE7AB', 'gilt_deep': '#A77D38',
     'bronze': '#8A6234', 'bronze_dark': '#4A3826',
@@ -65,6 +68,10 @@ T1_WALL_TOP = 46.6
 T1_STRINGS = (21.0, 34.0)
 T2_Z0, T2_Z1, T2_WALL_TOP = 50.0, 76.0, 75.0
 T2_R0, T2_R1 = 8.4, 8.0                            # octagon circumradius
+# setback eaves: v3.0 projected 3.6 m (tier 1, to apothem 12.7) and 3.0 m (tier 2) past the cornice; v3.1 reaches
+# ~30-35 % further so the three-stage silhouette steps read at the 410 m Passage and the 1,280 m Atlas
+T1_EAVE_OUT, T1_GAL_OUT = 13.95, 12.6              # apothems of the tier-1 eave fascia / bracket heads
+T2_EAVE_REACH, T2_GAL_REACH = 4.0, 3.15            # tier-2 eave / bracket reach past the cornice apothem
 T3_Z0 = 78.0
 T3_R = 6.1                                         # tholos podium (16-gon circumradius)
 Z_GAL = 85.0                                       # gallery / lantern floor (contract)
@@ -175,10 +182,15 @@ def lancet(S, W, pt, uc, hw, z0, zs, peak, depth, rng, sill=True, pane=True, bac
         quad(S, D1, c1, c2, D2, sc, PT['plain'])
 
 
-def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.07, ridges=True, tips=True):
+def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.07, ridges=True, tips=True,
+         trim=0.0, flare=3.0):
     """A dark-slate setback eave on a regular n-gon (apothems a_*): a pitched slate skirt from the wall (z_in) down to
-    a fascia (z_out) whose corners sweep up by `lift` and out by `ext` (the subtle upturn), a dark fascia, a flat
-    soffit back to the bracket gallery (z_sof, a_sof), raised hip ridges on every corner and small gilt tips."""
+    a fascia (z_out) whose corners sweep up by `lift` and out by `ext` (the woodblock upturn; `flare` is the sweep's
+    exponent - lower spreads the lift further along each side), a dark fascia, a flat soffit back to the bracket
+    gallery (z_sof, a_sof), raised hip ridges on every corner and small gilt tips. trim > 0 runs a crisp warm
+    #FFE7AB ridge strip along the whole eave edge: a band `trim` deep down the fascia's face (at most 60 % of it) and
+    a ~2.5 x trim drip-edge band on the skirt's lip, so the silhouette step reads (>= 2 px at the 410 m Passage)
+    against both an apricot dusk and a starry night."""
     kc = 1.0 / math.cos(math.pi / n)
     rot = math.pi / n
 
@@ -190,7 +202,7 @@ def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.0
     for k in range(n):
         for j in range(m):
             s = j / m
-            w = abs(2 * s - 1) ** 3
+            w = abs(2 * s - 1) ** flare
             pi_ = corner(k, a_in).lerp(corner(k + 1, a_in), s)
             po = corner(k, a_out).lerp(corner(k + 1, a_out), s) * (1 + ext * w)
             ps = corner(k, a_sof).lerp(corner(k + 1, a_sof), s)
@@ -201,10 +213,23 @@ def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.0
             sofs.append(S.vert((ps.x, ps.y, z_sof)))
             ws.append(w)
     N = len(ins)
+    if trim > 0.0:
+        # the trim splits the fascia (lip -> trim foot) and the skirt (lip -> drip band's inner edge)
+        mids, lips = [], []
+        for i in range(N):
+            po, pi_ = S.v[outs[i]], S.v[ins[i]]
+            mids.append(S.vert((po.x, po.y, po.z - min(trim, thick * 0.6))))
+            lips.append(S.vert(tuple(po.lerp(pi_, min(0.35, 2.5 * trim / max((po - pi_).length, 1e-3))))))
     for i in range(N):
         i2 = (i + 1) % N
-        S.face((outs[i], outs[i2], ins[i2], ins[i]), C['slate'], PT['slate'])
-        S.face((bots[i], bots[i2], outs[i2], outs[i]), C['slate_dark'], PT['plain'])
+        if trim > 0.0:
+            S.face((lips[i], lips[i2], ins[i2], ins[i]), C['slate'], PT['slate'])
+            S.face((outs[i], outs[i2], lips[i2], lips[i]), C['eave_trim'], PT['plain'])
+            S.face((mids[i], mids[i2], outs[i2], outs[i]), C['eave_trim'], PT['plain'])
+            S.face((bots[i], bots[i2], mids[i2], mids[i]), C['slate_dark'], PT['plain'])
+        else:
+            S.face((outs[i], outs[i2], ins[i2], ins[i]), C['slate'], PT['slate'])
+            S.face((bots[i], bots[i2], outs[i2], outs[i]), C['slate_dark'], PT['plain'])
         S.face((sofs[i], sofs[i2], bots[i2], bots[i]), C['slate_dark'], PT['plain'])
     for k in range(n):
         i = k * m
@@ -220,8 +245,11 @@ def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.0
 
 
 def bracket_gallery(S, n, z0, z1, a_wall, a_band, a_out, per_side, half_fn):
-    """Bengara-ochre timber frieze band (z0..z1) with stepped corbel brackets carrying the eave soffit at z1."""
-    ngf(S, n, z0, z1, a_band, a_band, C['bengara'], PT['boards'], top=False)
+    """Bengara red-ochre timber frieze band (z0..z1) over a deep Bengara shadow course, with stepped corbel brackets
+    (dark lower block, lacquered upper arm) carrying the eave soffit at z1."""
+    zd = z0 + 0.3 * (z1 - z0)
+    ngf(S, n, z0, zd, a_band, a_band, C['bengara_deep'], PT['boards'], top=False)
+    ngf(S, n, zd, z1, a_band, a_band, C['bengara'], PT['boards'], top=False)
     zm = z0 + 0.45 * (z1 - z0)
     for k in range(n):
         a = TAU * k / n
@@ -434,9 +462,9 @@ def tier1(S, W, rng):
     hc = h1(T1_WALL_TOP)
     sqf(S, T1_WALL_TOP, T1_WALL_TOP + 0.3, hc + 0.2, hc + 0.55, lit, PT['plain'], top=False, bot=True)
     sqf(S, T1_WALL_TOP + 0.3, 47.25, hc + 0.55, hc + 0.55, lit, PT['plain'], top=True)
-    bracket_gallery(S, 4, 47.25, 48.1, hc, hc + 0.1, 11.7, 7, hc + 0.1)
+    bracket_gallery(S, 4, 47.25, 48.1, hc, hc + 0.1, T1_GAL_OUT, 7, hc + 0.1)
     sqf(S, 48.1, 49.5, T1_H1 + 0.05, T1_H1 + 0.05, C['slate_dark'], PT['plain'], top=True)
-    eave(S, 4, 49.5, T1_H1 + 0.05, 48.55, 12.7, 0.95, 0.42, 48.1, hc + 0.1, m=6, ext=0.07)
+    eave(S, 4, 49.5, T1_H1 + 0.05, 48.45, T1_EAVE_OUT, 1.45, 0.55, 48.1, hc + 0.1, m=6, ext=0.1, trim=0.26, flare=2.4)
 
 
 # ------------------------------------------------------------------ tier 2: the octagonal drum
@@ -477,9 +505,9 @@ def tier2(S, W, rng):
     ac = apo(T2_WALL_TOP)
     ngf(S, 8, T2_WALL_TOP, T2_WALL_TOP + 0.25, ac + 0.15, ac + 0.5, lit, PT['plain'], top=False, bot=True)
     ngf(S, 8, T2_WALL_TOP + 0.25, 75.5, ac + 0.5, ac + 0.5, lit, PT['plain'], top=True)
-    bracket_gallery(S, 8, 75.5, 76.3, ac, ac + 0.05, ac + 2.35, 3, (ac + 0.05) * tan8)
+    bracket_gallery(S, 8, 75.5, 76.3, ac, ac + 0.05, ac + T2_GAL_REACH, 3, (ac + 0.05) * tan8)
     ngf(S, 8, 76.3, 77.6, 6.55, 6.55, C['slate_dark'], PT['plain'], top=True)
-    eave(S, 8, 77.6, 6.55, 76.75, ac + 3.0, 0.8, 0.36, 76.3, ac + 0.05, m=3, ext=0.06)
+    eave(S, 8, 77.6, 6.55, 76.65, ac + T2_EAVE_REACH, 1.15, 0.48, 76.3, ac + 0.05, m=3, ext=0.09, trim=0.22, flare=2.4)
 
 
 # ------------------------------------------------------------------ tier 3: the tholos lantern, cupola
@@ -525,7 +553,7 @@ def tier3(S, W, rng):
     disc_down(S, n, LAN_TOP + 0.02, 4.75, C['slate_dark'])
     # cupola: slate eave collar, dark vent ring (smoke_emitter), ribbed slate dome with gilt ribs
     ngf(S, 8, 94.1, 95.3, 4.55, 4.55, C['slate_dark'], PT['plain'], top=True)
-    eave(S, 8, 95.3, 4.55, 94.6, 6.75, 0.5, 0.28, 94.1, 5.95, m=3, ext=0.06)
+    eave(S, 8, 95.3, 4.55, 94.6, 6.75, 0.5, 0.28, 94.1, 5.95, m=3, ext=0.06, trim=0.12)
     v2.ngon_ring(S, n, 95.3, 96.95, 3.15, 3.05, C['slate_dark'], PT['plain'], bot=False)
     for k in range(8):
         a = TAU * (k + 0.5) / 8
