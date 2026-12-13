@@ -550,7 +550,7 @@ export class FleetSystem implements WorldSystem {
 
   private paintFor(id: string | null, family: string, brandColor: string | null): Float32Array {
     const p = new Float32Array(PAINT_TEXELS * 4), o = 0;
-    if (brandColor) { const d = sailDye(brandColor); p.set(d.rgb, o + 16); p[o + 19] = d.mode; }
+    if (brandColor) { const d = sailDye(brandColor, family); p.set(d.rgb, o + 16); p[o + 19] = d.mode; }
     if (id) {
       const lv = liveryFor(id, family);
       p.set(linear(TOPSIDE[lv.topside]), o); p[o + 3] = lv.nameBoard ? 1 : 0;

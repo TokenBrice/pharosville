@@ -62,7 +62,11 @@ export function orbitKey(rig: CameraRig, e: KeyboardEvent): void {
   if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
       (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],[role=dialog]"))) return;
   const key = e.key.toLowerCase();
-  const dir = key === "q" ? -1 : key === "e" ? 1 : 0;
+  const dir = key === "q" || (e.shiftKey && e.key === "ArrowLeft")
+    ? -1
+    : key === "e" || (e.shiftKey && e.key === "ArrowRight")
+      ? 1
+      : 0;
   if (!dir) return;
   e.preventDefault();
   rig.orbit(dir * Math.PI / 36);

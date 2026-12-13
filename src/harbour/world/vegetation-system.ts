@@ -456,6 +456,7 @@ export class VegetationSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     const binPromise = consumeBinary(ctx.assets, VEGETATION_INSTANCES_URL);
     const gltfPromise = ctx.assets.gltf(VEGETATION_URL).catch((err: unknown) => {
       if (isAbort(err) || ctx.signal?.aborted) throw err;

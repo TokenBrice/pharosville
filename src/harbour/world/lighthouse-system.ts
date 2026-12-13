@@ -5,6 +5,7 @@ import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { PharosFire } from "../beam/fire";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { getHarbourMaterials } from "./materials";
+import { archipelagoHandoff } from "./archipelago-system";
 import { limewash } from "./limewash";
 import { getLightsStore } from "../lights/lights-service";
 import { LAMP_WAVE_SPREAD, lampGlow, lampWaveUniforms } from "../lights/lamp-wave";
@@ -165,6 +166,16 @@ export class LighthouseSystem implements WorldSystem {
     // the tower and its crowning statue never move (the mirror does): one draw, one shadow draw
     const still = ["tower", "statue"].map(node).filter((o): o is THREE.Mesh => !!(o as THREE.Mesh | undefined)?.isMesh);
     if (still.length === 2 && still[0].parent === still[1].parent && still[0].parent) mergeStaticMeshes(still, still[0].parent, "pharos");
+    // v3 woodblock press: move static stone/architecture parts onto hb_wb_arch (leaving fire/mirror/courtyard embers intact)
+    const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    if (wbMats) {
+      const skip = new Set<THREE.Material | null>([this.ember, this.mirrorMat, this.courtyardEmberMat]);
+      root.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh || Array.isArray(mesh.material) || skip.has(mesh.material)) return;
+        wbMats.apply(mesh, { legacyColors: true });
+      });
+    }
 
     this.fx = await acquireFxTextures(ctx);
     this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light);

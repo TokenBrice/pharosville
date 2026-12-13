@@ -190,10 +190,7 @@ export function hexToHsl(hex: string): { hDeg: number; s: number; l: number; chr
   const d = max - min;
   if (d < 1e-6) return { hDeg: 0, s: 0, l, chroma: 0 };
   const s = d / (1 - Math.abs(2 * l - 1));
-  let h = 0;
-  if (max === r) h = ((g - b) / d) % 6;
-  else if (max === g) h = (b - r) / d + 2;
-  else h = (r - g) / d + 4;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   const hDeg = (h * 60 + 360) % 360;
   return { hDeg, s, l, chroma: d };
 }

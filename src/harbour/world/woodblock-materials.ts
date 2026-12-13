@@ -157,7 +157,7 @@ export class WoodblockMaterials {
   }
 
   /** Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. */
-  apply(root: THREE.Object3D): number {
+  apply(root: THREE.Object3D, opts?: { legacyColors?: boolean }): number {
     let n = 0;
     root.traverse((o) => {
       const mesh = o as THREE.Mesh;
@@ -165,10 +165,25 @@ export class WoodblockMaterials {
       const kind = classifyWoodblockMesh(mesh);
       const src = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
       const label = `${mesh.name} ${src?.name ?? ""}`;
+      if (opts?.legacyColors && mesh.geometry) {
+        const col = mesh.geometry.getAttribute("color") as THREE.BufferAttribute | undefined;
+        if (src?.name === "hb_window" || (kind === "emissive" && /window/i.test(label))) {
+          // Legacy hb_window stores (lit, warmth, paneId) in COLOR_0, not sRGB pigment.
+          if (col) mesh.geometry.deleteAttribute("color");
+        } else if (col && col.itemSize === 4) {
+          // Legacy hb_opaque/hb_kit stores patternId/16 in COLOR_0.a, not baked AO.
+          const one = col.normalized && col.array instanceof Uint8Array ? 255
+            : col.normalized && col.array instanceof Uint16Array ? 65535 : 1;
+          for (let i = 0; i < col.count; i++) col.setW(i, one);
+          col.needsUpdate = true;
+        }
+      }
       const objectId = woodblockObjectId(objectNameOf(mesh));
       const alphaCut = src?.alphaTest ? src.alphaTest : kind === "foliage" && src?.map && src.transparent ? 0.5 : undefined;
+      const windowBase = opts?.legacyColors && (src?.name === "hb_window" || (kind === "emissive" && /window/i.test(label)))
+        ? new THREE.Color("#2a3a4c") : src?.color;
       const material = this.surface(kind, {
-        base: src?.color, map: src?.map ?? null, alphaCut, objectId,
+        base: windowBase, map: src?.map ?? null, alphaCut, objectId,
         role: kind === "emissive" ? emissiveRoleOf(label) : undefined,
         emissive: kind === "emissive" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
         side: kind === "foliage" ? THREE.DoubleSide : src?.side,

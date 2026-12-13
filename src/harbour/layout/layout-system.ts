@@ -52,6 +52,10 @@ export class LayoutSystem implements WorldSystem {
 
     const { presets, panClamp } = layout.camera;
     const rig = ctx.rig;
+    if (layout.version === 3) {
+      rig.configure(layout.camera);
+      rig.seaLevel = layout.seaLevel;
+    }
     rig.bounds.min.set(panClamp.min[0], panClamp.min[1]);
     rig.bounds.max.set(panClamp.max[0], panClamp.max[1]);
     const dists = Object.values(presets).map((p) => p.distance);

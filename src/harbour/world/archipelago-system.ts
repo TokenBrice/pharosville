@@ -31,6 +31,8 @@ export const SHOALS_DEFAULT: [number, number, number] = [-235, -180, 44];
 export interface ArchipelagoHandoff {
   /** Static archipelago geometry (woodblock programs applied), already in the scene. */
   readonly root: THREE.Object3D;
+  /** Shared woodblock surface programs for skinning v3 Pharos & civic static meshes. */
+  readonly materials: WoodblockMaterials;
 }
 
 const handoffs = new WeakMap<EngineContext, ArchipelagoHandoff>();
@@ -104,7 +106,7 @@ export class ArchipelagoSystem implements WorldSystem {
     signal?.throwIfAborted();
     ctx.scene.add(root);
     root.updateMatrixWorld(true);
-    handoffs.set(ctx, { root });
+    handoffs.set(ctx, { root, materials: this.materials });
 
     // 4. waterfalls (outside the static root: they never enter the ground height field)
     const anchors = layout.waterfalls ?? [];
@@ -122,6 +124,7 @@ export class ArchipelagoSystem implements WorldSystem {
       const bvh = deserializeOcclusionBVH(new Uint8Array(await res.arrayBuffer()));
       if (ctx.signal?.aborted) return;
       ctx.services.set("occlusion", bvh);
+      ctx.rig.setOcclusionBVH(bvh);
       this.occlusionSet = true;
     } catch (error) {
       if (ctx.signal?.aborted) return;
@@ -150,7 +153,10 @@ export class ArchipelagoSystem implements WorldSystem {
     this.materials?.dispose();
     this.materials = null;
     handoffs.delete(ctx);
-    if (this.occlusionSet) ctx.services.delete("occlusion");
+    if (this.occlusionSet) {
+      ctx.services.delete("occlusion");
+      ctx.rig.setOcclusionBVH(null);
+    }
     this.occlusionSet = false;
     const harbour = ctx.services.get("materials");
     if (harbour) disableWoodblockFleet(harbour);

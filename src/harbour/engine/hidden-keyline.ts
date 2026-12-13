@@ -12,6 +12,7 @@ export class HiddenKeylinePass {
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
   });
   readonly material = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
     depthTest: true, depthFunc: THREE.GreaterDepth, depthWrite: false, transparent: true,
     toneMapped: false,
     uniforms: {
@@ -22,10 +23,17 @@ export class HiddenKeylinePass {
       void main() { gl_Position = vec4(position.xy, 0., 1.); }
     `,
     fragmentShader: `
+      precision highp float;
       uniform sampler2D uDepth, uSignal;
       uniform vec3 uInk, uGold;
+      out vec4 fragColor;
       float depthAt(ivec2 p) {
         return texelFetch(uDepth, clamp(p, ivec2(0), textureSize(uDepth, 0)-1), 0).r;
+      }
+      vec3 linearToSrgb(vec3 c) {
+        vec3 lo = c * 12.92;
+        vec3 hi = pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) * 1.055 - 0.055;
+        return mix(lo, hi, step(vec3(0.0031308), c));
       }
       void main() {
         ivec2 p = ivec2(gl_FragCoord.xy);
@@ -38,8 +46,8 @@ export class HiddenKeylinePass {
         float phase = mod(gl_FragCoord.x + 0.65 * gl_FragCoord.y, 10.);
         if (phase > 6.) discard;
         gl_FragDepth = z - 0.000001;
-        gl_FragColor = vec4(mix(uInk, uGold, step(0.5, texelFetch(uSignal,p,0).r)), 1.);
-        #include <colorspace_fragment>
+        vec3 col = mix(uInk, uGold, step(0.5, texelFetch(uSignal,p,0).r));
+        fragColor = vec4(linearToSrgb(col), 1.);
       }
     `,
   });

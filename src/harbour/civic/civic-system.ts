@@ -6,6 +6,7 @@ import type { HarbourModel } from "../model/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
+import { archipelagoHandoff } from "../world/archipelago-system";
 import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
 import { BurnFurnace, plumeLee } from "./burn";
@@ -200,7 +201,19 @@ export class CivicSystem implements WorldSystem {
     for (const p of this.plots) p.nodes.forEach((o, name) => { if (/^(press_\d+|wheel|crane_\d+_wheel)$/.test(name)) o.castShadow = false; });
 
     // one draw per material for every still part of every building
-    for (const m of mergeStatic(this.plots.map((p) => p.root))) this.group.add(m);
+    const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    for (const m of mergeStatic(this.plots.map((p) => p.root))) {
+      if (wbMats) wbMats.apply(m, { legacyColors: true });
+      this.group.add(m);
+    }
+    if (wbMats) {
+      // Also skin remaining moving architectural parts (presses, waterwheel, cranes) onto woodblock programs
+      for (const p of this.plots) {
+        p.nodes.forEach((o, name) => {
+          if (/^(press_\d+|wheel|crane_\d+|crane_\d+_wheel)$/.test(name)) wbMats.apply(o, { legacyColors: true });
+        });
+      }
+    }
     ctx.scene.add(this.group);
 
     this.workers = new Workers(mats, WORKERS, 17);

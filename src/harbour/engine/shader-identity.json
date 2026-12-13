@@ -2137,7 +2137,7 @@
   },
   "sky/dome": {
     "vertex": "29dd42bc4793c56c760a2ff0d2847e6fd6b4f71685b54932bd1286b192fdc67b",
-    "fragment": "0ea4a5e35a76b3b6b4757aa5a7e7626918f67e0d585062e112fcc3c08a69b41e",
+    "fragment": "40f447e070cc6f2829efb8d9df3cad93c171bcdbda0c56ab08a5b204b9bc5d88",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },

@@ -439,6 +439,7 @@ export class GroundCoverSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     if (typeof location !== "undefined" && new URLSearchParams(location.search).get("groundcover") === "0") {
       return;
     }
