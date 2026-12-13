@@ -1,4 +1,6 @@
-import type { CameraPreset } from "../engine/camera-rig";
+import type { CameraPreset, CameraRig } from "../engine/camera-rig";
+import type { HarbourLayout } from "../layout/types";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 
 export interface ScreenRect { left: number; top: number; right: number; bottom: number }
 export interface SubjectBounds { center: [number, number, number]; radius: number }
@@ -38,4 +40,30 @@ export function frameSubject(subject: SubjectBounds, space: ScreenRect, width: n
   const [x, y, z] = subject.center;
   return { ...pose, distance, target: [x + Math.cos(yaw) * dx - Math.sin(yaw) * Math.sin(pitch) * dy,
     y + Math.cos(pitch) * dy, z - Math.sin(yaw) * dx - Math.cos(yaw) * Math.sin(pitch) * dy] };
+}
+
+export type CameraView = "passage" | "heart" | "atlas" | "overview" | "waterline";
+
+/** Bind directly to the preset buttons. Legacy layouts can lack a waterline pose. */
+export function moveToView(rig: CameraRig, layout: HarbourLayout, view: CameraView, reducedMotion = false): boolean {
+  const presets = layout.camera.presets;
+  const p = view === "waterline" ? presets.waterline : view === "atlas" || view === "overview"
+    ? presets.atlas ?? presets.overview : presets.passage ?? presets.heart;
+  if (!p) return false;
+  const pose = fitPresetToAspect(p, rig.camera.aspect, heroPoints(layout), footPoints(layout));
+  if (layout.version === 3 && rig.atlasMix > 0.5 && (view === "heart" || view === "passage")) {
+    const [x,y,z] = pose.target;
+    rig.glideTo(pose, { reducedMotion, arc: [x - 32, y + 12, z + 24] });
+  } else rig.glideTo(pose, { reducedMotion });
+  return true;
+}
+
+export function orbitKey(rig: CameraRig, e: KeyboardEvent): void {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
+      (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],[role=dialog]"))) return;
+  const key = e.key.toLowerCase();
+  const dir = key === "q" ? -1 : key === "e" ? 1 : 0;
+  if (!dir) return;
+  e.preventDefault();
+  rig.orbit(dir * Math.PI / 36);
 }

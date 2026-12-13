@@ -39,7 +39,8 @@ it("keeps a sailing follow endpoint within 1 CSS pixel across refresh rates", ()
 
 import * as THREE from "three";
 import { CameraRig } from "../engine/camera-rig";
-import { footprintBounds, frameSubject, usableSpace } from "./camera-moves";
+import type { HarbourLayout } from "../layout/types";
+import { moveToView, footprintBounds, frameSubject, usableSpace } from "./camera-moves";
 
 describe("measured selection framing", () => {
   it.each([[1600, 1000], [900, 720], [834, 1112], [1112, 834], [720, 600]])("fits the full Pharos with 24px padding at %s×%s", (width, height) => {
@@ -66,4 +67,18 @@ describe("measured selection framing", () => {
 it("fits the whole selected pier footprint and ignores an absent footprint", () => {
   expect(footprintBounds([], 16)).toBeNull();
   expect(footprintBounds([[-80, -20], [120, 60]], 16)).toEqual({ center: [20, 8, 20], radius: Math.hypot(100, 8, 40) });
+});
+
+it("resolves both preset vocabularies and cuts directly to waterline", () => {
+  const passage = { target: [-8,16,-50], pitchDeg: 15, yawDeg: 0, distance: 410, fovDeg: 37 };
+  const atlas = { ...passage, pitchDeg: 58, distance: 1280, fovDeg: 44 };
+  const waterline = { ...passage, pitchDeg: 7.5, yawDeg: -28, distance: 135, fovDeg: 42 };
+  const layout = { version: 3, camera: { presets: { passage, atlas, waterline } }, landmarks: [], seaLevel: 0 } as unknown as HarbourLayout;
+  const r = new CameraRig(new THREE.PerspectiveCamera(37,1.6));
+  for (const view of ["overview","heart","atlas","passage","waterline"] as const) {
+    expect(moveToView(r, layout, view, true)).toBe(true);
+    expect(r.gliding).toBe(false);
+    expect(THREE.MathUtils.radToDeg(r.pitch)).toBeCloseTo(
+      view === "waterline" ? 7.5 : view === "overview" || view === "atlas" ? 58 : 15);
+  }
 });

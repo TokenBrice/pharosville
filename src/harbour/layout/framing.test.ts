@@ -4,7 +4,7 @@ import layout from "../data/layout.json";
 import { CameraRig, type CameraPreset } from "../engine/camera-rig";
 import type { EngineContext } from "../engine/types";
 import { SkyCameraFrame } from "../sky/camera-frame";
-import { FIT_BELOW_ASPECT, fitPresetToAspect, footLevel, footPoints, heroPoints } from "./framing";
+import { compositionGuide, kakemonoStack, FIT_BELOW_ASPECT, fitPresetToAspect, footLevel, footPoints, heroPoints } from "./framing";
 import { toCameraPreset } from "./layout-system";
 import type { HarbourLayout, Vec3 } from "./types";
 
@@ -135,5 +135,42 @@ describe("E02: the card's painted ridges are the only far land", () => {
       expect(horizon.y).toBeLessThan(1);
     }
     expect(seen).toBeGreaterThan(0);
+  });
+});
+
+describe("v3 passage safe frame", () => {
+  const passage: CameraPreset = { target: [-8,16,-50], pitchDeg: 15, yawDeg: 0, distance: 410, fovDeg: 37 };
+  const archipelago: HarbourLayout = {
+    ...L, version: 3, landmarks: [], seaLevel: 0,
+    camera: { ...L.camera, minDistance: 95, maxDistance: 1280, altitudeKnots: [
+      { distance: 410, pitchDeg: 15, fovDeg: 37 }, { distance: 1280, pitchDeg: 58, fovDeg: 44 },
+    ] },
+  };
+  it.each([[720,600,15,"byobu"], [600,720,21,"kakemono"]] as const)("fits every signal at %i x %i", (w,h,pitch,mode) => {
+    const aspect = w/h;
+    const points = heroPoints(archipelago);
+    const p = fitPresetToAspect(passage, aspect, points);
+    expect(compositionGuide(aspect).mode).toBe(mode);
+    expect(p.pitchDeg).toBe(pitch);
+    const b = ndc(p, aspect, points);
+    expect(b.x).toBeLessThanOrEqual(0.800001);
+    expect(b.y).toBeLessThanOrEqual(0.760001);
+    expect(p.distance).toBeGreaterThan(410);
+    const r = new CameraRig(new THREE.PerspectiveCamera(37, aspect));
+    r.applyPreset(p, true);
+    if (mode === "kakemono") {
+      const guide = compositionGuide(aspect);
+      expect(guide.horizon).toBe(0.22);
+      expect(guide.waterStart).toBe(0.4);
+      const stack = kakemonoStack(r.camera, points[1])!;
+      expect(stack.disc.x).toBe(stack.lamp.x);
+      expect(stack.twinPeak.x).toBe(stack.lamp.x);
+      expect(stack.disc.y).toBeLessThan(stack.twinPeak.y);
+      expect(stack.twinPeak.y).toBeLessThan(stack.horizon);
+      expect(stack.lamp.y).toBeGreaterThan(guide.horizon);
+    }
+    r.zoom(1.001, 6, true);
+    expect(THREE.MathUtils.radToDeg(r.pitch)).toBeCloseTo(pitch, 1);
+    expect(r.atlasMix).toBe(0);
   });
 });

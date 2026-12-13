@@ -31,6 +31,14 @@ const FOOT_STRIDE = 4;
 
 /** The hero composition's anchor points, from the layout. */
 export function heroPoints(layout: HarbourLayout): Vec3[] {
+  if (layout.version === 3) {
+    // The enclosing square contains every point of the 44 m Shoals disc even in perspective.
+    const [x,,z] = layout.landmarks.find(l => l.id === "pharos")?.position ?? [-118, 0, -72];
+    const [sx,,sz] = layout.landmarks.find(l => l.id === "shoals")?.position ?? [-235, 0, -180];
+    const pts: Vec3[] = [[x, layout.seaLevel, z], [x, 110, z], [-8, 0, -50], [-92, 9, 105], [76, 11, 42]];
+    for (const dx of [-44, 44]) for (const dz of [-44, 44]) pts.push([sx+dx, layout.seaLevel, sz+dz]);
+    return Object.assign(pts, { archipelago: layout });
+  }
   const lm = (id: string) => layout.landmarks.find((l) => l.id === id)?.position;
   const civic = (layout as { civic?: Array<{ kind: string; position: Vec3 }> }).civic ?? [];
   const pts: Vec3[] = [];
@@ -98,6 +106,8 @@ function bounds(p: CameraPreset, aspect: number, pts: readonly Vec3[]): { x0: nu
  * (footPoints) adds D12's foot constraint; without it only the hero is fitted.
  */
 export function fitPresetToAspect(p: CameraPreset, aspect: number, pts: readonly Vec3[], foot: readonly Vec3[] = []): CameraPreset {
+  const layout = (pts as readonly Vec3[] & { archipelago?: HarbourLayout }).archipelago;
+  if (layout && aspect > 0) return fitArchipelago(p, aspect, pts, layout);
   if (!(aspect > 0) || aspect >= FIT_BELOW_ASPECT || pts.length < 2) return p;
   const ref = bounds(p, FIT_BELOW_ASPECT, pts);
   const centre = THREE.MathUtils.clamp((FIT_BELOW_ASPECT - aspect) / (FIT_BELOW_ASPECT - CENTRE_AT_ASPECT), 0, 1);
@@ -166,4 +176,59 @@ export function fitPresetToAspect(p: CameraPreset, aspect: number, pts: readonly
   const fitted = at(out.distance + (d - out.distance) * centre).preset;
   fitted.distance = Math.round(fitted.distance);
   return fitted;
+}
+
+/** Normalized screen coordinates shared with the painted backdrop. */
+export function compositionGuide(aspect: number) {
+  return aspect < 1
+    ? { mode: "kakemono", pitchOffsetDeg: 6, horizon: 0.22, waterStart: 0.4, peak: 0.16, disc: 0.08 } as const
+    : { mode: "byobu", pitchOffsetDeg: 0, horizon: 0.232, waterStart: 0.4, peak: 0.16, disc: 0.08 } as const;
+}
+
+/** Project the portrait stack in viewport fractions so the sky can follow the actual lamp. */
+export function kakemonoStack(camera: THREE.PerspectiveCamera, lamp: Vec3) {
+  if (camera.aspect >= 1) return null;
+  const guide = compositionGuide(camera.aspect);
+  camera.updateMatrixWorld();
+  const projected = new THREE.Vector3(...lamp).project(camera);
+  const x = (1 + projected.x) / 2;
+  return {
+    horizon: guide.horizon, waterStart: guide.waterStart,
+    disc: { x, y: guide.disc }, twinPeak: { x, y: guide.peak },
+    lamp: { x, y: (1 - projected.y) / 2 },
+  };
+}
+
+function fitArchipelago(p: CameraPreset, aspect: number, pts: readonly Vec3[], layout: HarbourLayout): CameraPreset {
+  const { pitchOffsetDeg } = compositionGuide(aspect);
+  const q: CameraPreset = {
+    ...p, target: [...p.target], pitchDeg: p.pitchDeg + pitchOffsetDeg,
+    composition: { pitchOffsetDeg, camera: layout.camera, seaLevel: layout.seaLevel, semanticDistance: p.distance },
+  };
+  // Waterline deliberately frames only the arch. Atlas backs up to keep its original width.
+  if (p.distance < 200) return q;
+  if (p.pitchDeg >= 45) {
+    q.distance *= Math.max(1, 1.2 / aspect);
+    return q;
+  }
+  // Each point gives an interval for a screen-parallel crane shift. Intersect all
+  // intervals, choosing the smallest change from the authored target that fits.
+  place(q, aspect);
+  const points = pts.map(point => new THREE.Vector3(...point).applyMatrix4(cam.matrixWorldInverse));
+  const tan = Math.tan(THREE.MathUtils.degToRad(q.fovDeg) / 2);
+  const top = aspect < 1 ? 0.48 : 0.76;
+  let left = -Infinity, right = Infinity, low = -Infinity, high = Infinity;
+  for (const point of points) {
+    left = Math.max(left, point.x + point.z * tan * aspect * 0.8);
+    right = Math.min(right, point.x - point.z * tan * aspect * 0.8);
+    low = Math.max(low, point.y + point.z * tan * top);
+    high = Math.min(high, point.y - point.z * tan * 0.76);
+  }
+  const extra = Math.max(0, (left-right)/(1.6*aspect*tan), (low-high)/((top+0.76)*tan));
+  const dx = THREE.MathUtils.clamp(0, left-extra*tan*aspect*0.8, right+extra*tan*aspect*0.8);
+  const dy = THREE.MathUtils.clamp(0, low-extra*tan*top, high+extra*tan*0.76);
+  const shift = new THREE.Vector3(dx, dy, 0).applyQuaternion(cam.quaternion);
+  q.target = shift.add(new THREE.Vector3(...q.target)).toArray();
+  q.distance += extra;
+  return q;
 }
