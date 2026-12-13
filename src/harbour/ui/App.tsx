@@ -10,7 +10,9 @@ import { DetailFallback } from "./DetailFallback";
 import { SectionErrorBoundary } from "@/components/section-error-boundary";
 import { OverlayFailure } from "./OverlayFailure";
 import { PALETTE_FADE } from "./palette";
-import { Slip } from "./Slip";
+import { Slip, Whisper } from "./Slip";
+import { PortolanStrip } from "./PortolanStrip";
+import { NauticalInstruments } from "./NauticalInstruments";
 import { Guide } from "./Guide";
 import { WatchControls } from "./WatchControls";
 import { ProsceniumLayer } from "./ProsceniumLayer";
@@ -27,7 +29,11 @@ const PAN_KEYS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "u
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], .hb-panel, .hb-ledger, .hb-search, .hb-help');
 
-export function HarbourUI() {
+/**
+ * The overlay. `onLightPreview` receives the Sun–Moon Astrolabe's decorative hour (null = the live clock); without it
+ * the astrolabe pins the engine's decorative clock itself (NauticalInstruments.applyLightPreview).
+ */
+export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number | null) => void) | undefined } = {}) {
   const store = useStore();
   useEffect(() => recordReading(store), [store]);
   const searchOpen = useUISlice((s) => s.searchOpen);
@@ -157,6 +163,8 @@ export function HarbourUI() {
         }} />}><Suspense fallback={<DetailFallback closeLedger={closeLedger} closePanel={closePanel} closeSearch={closeSearch} />}>
         <DetailPanels closeLedger={closeLedger} closePanel={closePanel} closeSearch={closeSearch} />
       </Suspense></SectionErrorBoundary>}
+      <PortolanStrip />
+      <NauticalInstruments onLightPreview={onLightPreview} />
       {(ledgerOpen || selected || searchOpen || helpOpen) && <button type="button" className="hb-back-controls hb-control hb-paper" onClick={backToControls}>Back to harbour controls</button>}
       {helpOpen && <HelpSheet onClose={closeHelp} shortcuts={shortcuts} setShortcuts={(enabled) => { setShortcuts(enabled); saveShortcuts(enabled); }} />}
       <Postcard />
@@ -164,6 +172,7 @@ export function HarbourUI() {
       <Guide />
       <WatchControls />
       <Slip helpOpen={helpOpen} />
+      <Whisper />
       <div className="hb-sr" aria-live="polite">{chartMode ? "Chart mode on: names shown." : ""}{searchOpen ? "Search open." : ""}{announce}</div>
     </div></ActionContext.Provider>
   );

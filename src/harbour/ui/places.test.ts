@@ -48,3 +48,28 @@ describe("v3 archipelago places", () => {
     expect(chainColor("Avalanche")).toMatch(/^hsl\(\d+ 55% 52%\)$/);
   });
 });
+
+import prodLayout from "../data/layout.json";
+import { bridgeAt, INSPECTABLE_PLACES, PLACE_NAME, placeName, zoneFor } from "./places";
+
+describe("v3 place lookups (production layout)", () => {
+  const L = prodLayout as unknown as HarbourLayout;
+
+  it("finds the Red Passage by its panel id (the v3 zone is 'passage')", () => {
+    expect(zoneFor(L, "the-roads")?.id).toBe("passage");
+    expect(zoneFor(L, "passage")?.id).toBe("passage");
+    expect(zoneFor(L, "shoals")?.kind).toBe("shoals");
+    expect(zoneFor(L, "nowhere")).toBeNull();
+  });
+
+  it("names the inspectable set pieces", () => {
+    for (const id of INSPECTABLE_PLACES) expect(PLACE_NAME[id]).toBeTruthy();
+    expect(placeName(L, "heptastadion-arch")).toMatch(/Heptastadion/);
+  });
+
+  it("finds the Heptastadion deck under a point on its span, and nothing off it", () => {
+    expect(bridgeAt(L, (-92 + 76) / 2, (105 + 42) / 2)?.id).toBe("bridge-heptastadion");
+    expect(bridgeAt(L, -92, 105)?.id).toBe("bridge-heptastadion");
+    expect(bridgeAt(L, 0, -300)).toBeNull();
+  });
+});

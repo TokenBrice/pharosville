@@ -18,6 +18,8 @@ export interface ProsceniumFrame {
   storm?: number;
   /** Waterline pitch / distance: the Heptastadion Arch IS the proscenium frame, so hide corner cutouts. */
   waterline?: boolean;
+  /** 1 within ±40° of canonical North, 0 past 60° (from rig.homeYawMix): dissolves corner framing during free 360° orbit. */
+  homeYawMix?: number;
 }
 
 export type ProsceniumCorner = "tl" | "tr" | "bl" | "br";
@@ -117,9 +119,10 @@ export class Proscenium {
     const target = hit ? 0.3 : 1;
     this.opacity += (target - this.opacity) * -Math.expm1(-Math.max(0, dt) * 10);
     const part = smooth(PART_FROM, PART_TO, frame.atlasMix);
+    const home = frame.homeYawMix ?? 1;
     const style = this.element.style;
-    this.write("vis", masks.length ? "" : "hidden", v => { style.visibility = v; });
-    this.write("op", String(Math.round(this.opacity * (1 - part) * 1000) / 1000), v => { style.opacity = v; });
+    this.write("vis", masks.length && home > 0.01 ? "" : "hidden", v => { style.visibility = v; });
+    this.write("op", String(Math.round(this.opacity * (1 - part) * home * 1000) / 1000), v => { style.opacity = v; });
     const path = masks.map(r => `M${r.left} ${r.top}H${r.right}V${r.bottom}H${r.left}Z`).join("");
     this.write("clip", path ? `path("${path}")` : "none", v => { style.clipPath = v; });
     const boxes = cornerBoxes(frame);

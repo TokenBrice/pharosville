@@ -55,10 +55,39 @@ export const PLACE_NAME: Record<string, string> = {
   chartroom: "The Chart Room", "storm-mast": "Storm-signal Station", harbourmaster: "Harbourmaster’s Office", keeperslog: "The Keeper’s Log",
   pharos: "The Pharos", "harbour-tug": "Harbour tug", shoals: "The Shoals", "far-ports": "The Far Ports", "wreck-cove": "Wreck Cove", "the-roads": "The Roads",
   warehouse: "Bonded Warehouse", "reserve-anchorage": "Reserve Anchorage",
+  "stroll-garden": "Stroll Garden", "pharos-crag": "Pharos Crag", "civic-acropolis": "Civic Acropolis", "heptastadion-arch": "Heptastadion Arch",
 };
+
+/**
+ * The archipelago's set pieces that open as places of their own (v3): the garden islet, the Pharos's crag, the civic
+ * acropolis and the arch. They have no reading of their own, so the panel names them (facts.ts PANEL_LANDMARKS keeps
+ * the places that carry one); the store opens either set.
+ */
+export const INSPECTABLE_PLACES: ReadonlySet<string> = new Set(["stroll-garden", "pharos-crag", "civic-acropolis", "heptastadion-arch"]);
 
 /** A sea zone that opens a panel (as a landmark id), or null (open water and harbour water are handled apart). */
 export const ZONE_PANEL: Record<string, string> = { shoals: "shoals", farPorts: "far-ports", wreckCove: "wreck-cove", roads: "the-roads", reserveAnchorage: "reserve-anchorage" };
+
+/**
+ * The sea zone behind a place id: by the zone's own id, else by the panel id its kind answers to (ZONE_PANEL). The
+ * v3 Red Passage is polygon "passage" of kind "roads" and opens the "the-roads" panel, so a lookup by either id
+ * finds it (a lookup by the panel id alone found nothing and claimed an empty passage).
+ */
+export function zoneFor(L: HarbourLayout | null, id: string): SeaZone | null {
+  const zones = seaZones(L);
+  return zones.find((z) => z.id === id) ?? zones.find((z) => z.kind !== "harbour" && ZONE_PANEL[z.kind] === id) ?? null;
+}
+
+/** The bridge (v3) whose deck footprint holds (x, z) within a margin (m), or null. */
+export function bridgeAt(L: HarbourLayout | null, x: number, z: number, margin = 1.5): { id: string; name: string } | null {
+  for (const b of (L as { bridges?: Array<{ id: string; name: string; a: Vec2; b: Vec2; width: number }> } | null)?.bridges ?? []) {
+    if (!b || !isVec(b.a, 2) || !isVec(b.b, 2) || !Number.isFinite(b.width)) continue;
+    const dx = b.b[0] - b.a[0], dz = b.b[1] - b.a[1], l2 = dx * dx + dz * dz;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - b.a[0]) * dx + (z - b.a[1]) * dz) / l2)) : 0;
+    if (Math.hypot(x - (b.a[0] + t * dx), z - (b.a[1] + t * dz)) <= b.width / 2 + margin) return { id: b.id, name: b.name };
+  }
+  return null;
+}
 
 /** The chain a harbour office stands for ("harbour-office:hyperliquid-l1" → "Hyperliquid L1"), by the layout's piers. */
 export function officeChain(L: HarbourLayout | null, kind: string): string | null {

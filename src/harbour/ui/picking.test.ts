@@ -6,6 +6,9 @@ import { FleetSystem, type PickingService as FleetPicking } from "../fleet/fleet
 import type { EngineContext } from "../engine/types";
 import { buildOcclusionBVH } from "../engine/bvh";
 import type { HarbourLayout } from "../layout/types";
+import layoutJson from "../data/layout.json";
+import { islandAt } from "./places";
+import { acropolisSide } from "./place-index";
 
 const disposals: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposals.splice(0)) dispose(); });
@@ -150,5 +153,130 @@ describe("exact BVH occlusion (archipelago)", () => {
     // the island's land, over the arch's deck
     const hit = f.analytic.pick(...f.point(0, 3, -50));
     expect(hit).toMatchObject({ kind: "harbour", id: "Ethereum" });
+  });
+});
+
+describe("altitude-aware priority: places before 3 px ships at Atlas", () => {
+  const harbourWater = (f: ReturnType<typeof fixture>) => {
+    const layout = f.ctx.services.get("layout") as unknown as Record<string, unknown>;
+    layout.seaZones = [{ id: "harbour-x", name: "X Harbour", kind: "harbour", chain: "X", polygon: [[-200, -200], [200, -200], [200, 200], [-200, 200]], labelAnchor: [0, 0] }];
+  };
+  it("lets a tiny ship lose to the harbour under it above 400 m, and win below it", () => {
+    const f = fixture([{ id: "fleck", x: 0, z: 0 }]);
+    harbourWater(f);
+    const [x, y] = f.point(0, 4, 0);
+    Object.assign(f.ctx, { rig: { distance: 300 } });
+    expect(f.ui.pick(x, y)).toEqual({ kind: "boat", id: "fleck" });
+    expect(f.analytic.pick(x, y)).toEqual({ kind: "boat", id: "fleck" });
+    Object.assign(f.ctx, { rig: { distance: 1280 } });
+    expect(f.ui.pick(x, y)).toMatchObject({ kind: "harbour", id: "X" });
+    expect(f.analytic.pick(x, y)).toMatchObject({ kind: "harbour", id: "X" });
+    // and no chooser of flecks either
+    expect(f.ui.choices(x + 9, y)).toEqual([]);
+  });
+
+  it("still gives a ship hit squarely on a hull of some size to the ship, and a ship on open water to the ship", () => {
+    const big = fixture([{ id: "galleon", x: 0, z: 0 }], undefined, 8, 12);
+    harbourWater(big);
+    Object.assign(big.ctx, { rig: { distance: 1280 } });
+    expect(big.ui.pick(...big.point(0, 4, 0))).toEqual({ kind: "boat", id: "galleon" });
+    const open = fixture([{ id: "fleck", x: 0, z: 0 }]);
+    Object.assign(open.ctx, { rig: { distance: 1280 } });
+    expect(open.ui.pick(...open.point(0, 4, 0))).toEqual({ kind: "boat", id: "fleck" });
+  });
+});
+
+describe("the archipelago's set pieces answer the pointer (production layout)", () => {
+  function prod() {
+    const camera = new THREE.PerspectiveCamera(40, 1.6, 1, 8000);
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1600, height: 1000 }) as DOMRect;
+    const L = structuredClone(layoutJson) as unknown as HarbourLayout;
+    const ground = { heightAt: (x: number, z: number) => (islandAt(L, x, z) ? 6 : -10) };
+    const ctx = { camera, renderer: { domElement: canvas }, services: new Map<string, unknown>([["layout", L], ["ground", ground]]) } as unknown as EngineContext;
+    const analytic = new AnalyticPicking(ctx);
+    disposals.push(() => analytic.dispose());
+    // an oblique look (the height-field march steps by the ray's horizontal run)
+    const look = (x: number, z: number) => { camera.position.set(x, 180, z + 180); camera.lookAt(x, 0, z); camera.updateMatrixWorld(); return [800, 500] as const; };
+    const land = (hit: [number, number, number]) => (analytic as unknown as { landHit(l: HarbourLayout, at: [number, number, number]): unknown }).landHit(L, hit);
+    return { L, ctx, analytic, look, land };
+  }
+  it("opens the Stroll Garden from its ground instead of falling through to open water", () => {
+    const f = prod();
+    // a point of the garden's own ground (its centre is a pond: a hole in its land)
+    let at: [number, number] | null = null;
+    for (let r = 0; r < 60 && !at; r += 3) for (let k = 0; k < 16 && !at; k++) {
+      const x = -160 + r * Math.cos(k * Math.PI / 8), z = 80 + r * Math.sin(k * Math.PI / 8);
+      if (islandAt(f.L, x, z)?.id === "stroll-garden" && islandAt(f.L, x, z + 4)?.id === "stroll-garden") at = [x, z];
+    }
+    expect(at).not.toBeNull();
+    expect(f.analytic.pick(...f.look(at![0], at![1]))).toEqual({ kind: "landmark", id: "stroll-garden" });
+  });
+  it("resolves crag, acropolis, marina and arch ground to their own subjects", () => {
+    const f = prod();
+    const crag = f.L.islands!.find((i) => i.id === "pharos-crag")!.land[0].outer;
+    const cragPt = crag.reduce((a, b) => [a[0] + b[0] / crag.length, a[1] + b[1] / crag.length] as [number, number], [0, 0]);
+    expect(f.land([cragPt[0], 6, cragPt[1]])).toEqual({ kind: "landmark", id: "pharos-crag" });
+    expect(f.land([130, 20, -60])).toEqual({ kind: "landmark", id: "civic-acropolis" });
+    // the marina's own ground on the shared island is Ethereum's harbour
+    let marina: [number, number] | null = null;
+    for (let x = 250; x < 460 && !marina; x += 4) for (let z = -180; z < 100 && !marina; z += 4) if (islandAt(f.L, x, z)?.id === "civic-acropolis" && acropolisSide(f.L, x, z) === "harbour") marina = [x, z];
+    expect(marina).not.toBeNull();
+    expect(f.land([marina![0], 3, marina![1]])).toMatchObject({ kind: "harbour", id: "Ethereum" });
+    expect(f.land([-8, 40, 73.5])).toEqual({ kind: "landmark", id: "heptastadion-arch" });
+    expect(f.land([0, 0, -300])).toBeNull();
+    const base = f.L.islands!.find((i) => i.id === "island-base")!;
+    expect(f.land([base.center[0], 10, base.center[1]])).toMatchObject({ kind: "harbour", id: "Base" });
+  });
+  it("gives hovered islands and districts a sphere and live hover metadata", () => {
+    const f = prod();
+    const base = f.L.islands!.find((i) => i.id === "island-base")!;
+    f.ctx.services.set("sim", { pose: { count: 2, ids: ["in", "out"], position: new Float32Array([base.center[0], 0, base.center[1], 0, 0, -500]) } } as never);
+    f.ctx.services.set("model", { harbours: [{ chain: "Base", share: 0.12 }] } as never);
+    const sphere = f.analytic.hoverSphere({ kind: "harbour", id: "Base" })!;
+    expect(sphere).toHaveLength(4);
+    expect(sphere[3]).toBeGreaterThan(100);
+    expect(f.analytic.hoverSphere({ kind: "landmark", id: "civic-acropolis" })).not.toBeNull();
+    expect(f.analytic.hoverSphere({ kind: "landmark", id: "stroll-garden" })).not.toBeNull();
+    expect(f.analytic.hoverInfo({ kind: "harbour", id: "Base" })).toMatchObject({ label: "Base Harbour", vessels: 1, supplyShare: 0.12 });
+    expect(f.analytic.hoverInfo({ kind: "landmark", id: "stroll-garden" })).toMatchObject({ label: "Stroll Garden", vessels: 0, supplyShare: null });
+    expect(f.analytic.hoverInfo({ kind: "boat", id: "in" })).toBeNull();
+    const g = f.analytic.groundAt(...f.look(100, 100))!;
+    expect(g[0]).toBeCloseTo(100, 0); expect(g[2]).toBeCloseTo(100, 0);
+  });
+});
+
+describe("v3 set pieces and the Red Passage on the shipped layout", () => {
+  const prod = layoutJson as unknown as HarbourLayout;
+  const shipped = (eye: THREE.Vector3, at: THREE.Vector3) => {
+    const camera = new THREE.PerspectiveCamera(37, 1.6, 1, 20000);
+    camera.position.copy(eye); camera.lookAt(at); camera.updateMatrixWorld();
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1600, height: 1000 }) as DOMRect;
+    const ctx = { camera, renderer: { domElement: canvas }, services: new Map<string, unknown>([["layout", prod]]) } as unknown as EngineContext;
+    const analytic = new AnalyticPicking(ctx);
+    disposals.push(() => analytic.dispose());
+    const point = (p: THREE.Vector3) => { const v = p.clone().project(camera); return [(v.x + 1) * 800, (1 - v.y) * 500] as const; };
+    return { analytic, point };
+  };
+
+  it.each(["heptastadion-arch", "stroll-garden", "civic-acropolis", "pharos-crag"])("resolves %s's world and screen anchors", (id) => {
+    const { analytic } = shipped(new THREE.Vector3(0, 1100, 900), new THREE.Vector3(0, 0, 0));
+    const w = analytic.worldPosition({ kind: "landmark", id });
+    expect(w).not.toBeNull();
+    expect(w!.every(Number.isFinite)).toBe(true);
+    const s = analytic.screenPosition({ kind: "landmark", id });
+    expect(s).not.toBeNull();
+    expect(Number.isFinite(s!.x) && Number.isFinite(s!.y)).toBe(true);
+    expect(s!.visible).toBe(true);
+  });
+
+  it("opens the Red Passage's anchor as the-roads, never the unopenable passage", () => {
+    const lm = prod.landmarks.find((l) => l.id === "passage")!;
+    const at = new THREE.Vector3(...lm.position);
+    const { analytic, point } = shipped(at.clone().add(new THREE.Vector3(0, 90, 120)), at);
+    const [x, y] = point(at.clone().add(new THREE.Vector3(0, 3, 0)));
+    expect(analytic.pick(x, y)).toEqual({ kind: "landmark", id: "the-roads" });
+    expect(analytic.worldPosition({ kind: "landmark", id: "passage" })).toEqual(analytic.worldPosition({ kind: "landmark", id: "the-roads" }));
   });
 });

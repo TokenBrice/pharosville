@@ -9,6 +9,10 @@ import { placeName, plotFor, seaZones, ZONE_PANEL } from "./places";
 import { getLayout, type PickHit } from "./services";
 import { PHASE_NAME, yardCoins } from "./yard";
 import { deadRecords } from "../model/obituary";
+import { crestInk, portolanPorts, shortPort } from "./PortolanStrip";
+
+/** The civic and sea destinations after the eight ports in the empty Search (each a panel id). */
+const DESTINATION_PLACES = ["pharos", "shoals", "storm-mast", "wreck-cove"] as const;
 
 interface Item extends Searchable { hit: PickHit; logo: string | null; color: string; note: string; tag?: string; desc?: string }
 
@@ -75,8 +79,24 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
     }
     return out;
   }, [model, store]);
+  // the empty field's curated list: the eight chain harbours round the arc (live vessels and supply), then the civic
+  // marks, so a visitor can sail anywhere in one press without typing
+  const destinations = useMemo<Item[]>(() => {
+    const L = getLayout(store.ctx);
+    const out: Item[] = portolanPorts(model).map((p) => ({
+      id: `dest:${p.chain}`, symbol: shortPort(p.chain), name: `${p.chain} harbour`, supply: p.supplyUsd, hit: { kind: "harbour", id: p.chain },
+      logo: chainLogo(p.chain), color: crestInk(p.chain), desc: `${p.visitors} ${p.visitors === 1 ? "vessel" : "vessels"}`, note: money(p.supplyUsd),
+    }));
+    for (const id of DESTINATION_PLACES) {
+      if (!L || !(L.landmarks.some((l) => l.id === id) || plotFor(L, id) || seaZones(L).some((z) => ZONE_PANEL[z.kind] === id))) continue;
+      out.push({ id: `dest:${id}`, symbol: placeName(L, id), name: placeName(L, id), supply: null, hit: { kind: "landmark", id }, logo: null, color: "var(--rule)",
+        desc: "", note: id === "shoals" || id === "wreck-cove" ? "sea zone" : "landmark" });
+    }
+    return out;
+  }, [model, store]);
   const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight }));
-  const results = useMemo(() => searchCoins(q, items, 7), [q, items]);
+  const browsing = !q.trim();
+  const results = useMemo(() => (browsing ? destinations : searchCoins(q, items, 7)), [browsing, destinations, q, items]);
   const activeIndex = Math.max(0, Math.min(active, results.length - 1));
   useEffect(() => { if (shown) input.current?.focus(); }, [shown]);
   useEffect(() => {
@@ -116,9 +136,10 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
         />
         <button type="button" className="hb-control" onClick={onClose}>Close search</button>
       </div>
-      <div className="hb-sr" role="status">{results.length ? `${results.length} matches.` : "No matches."}</div>
+      <div className="hb-sr" role="status">{browsing ? `${results.length} archipelago destinations.` : results.length ? `${results.length} matches.` : "No matches."}</div>
+      {browsing && results.length > 0 && <div className="hb-search-caption hb-sc" aria-hidden="true">Archipelago destinations</div>}
       {results.length > 0 && (
-        <ul className="hb-results" id="hb-search-results" role="listbox" aria-label="Matches">
+        <ul className="hb-results" id="hb-search-results" role="listbox" aria-label={browsing ? "Archipelago destinations" : "Matches"} data-browse={browsing || undefined}>
           {results.map((r, i) => (
             <li key={r.id} id={`hb-sr-${i}`} role="option" aria-selected={i === activeIndex} className="hb-result" data-kind={r.hit.kind}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => choose(i)}>

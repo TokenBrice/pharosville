@@ -25,6 +25,28 @@ export interface LabelSpec {
   ink: number;
   /** A thin rule under the name with a compass star at its centre. */
   rule: boolean;
+  /** The bearing names are levelled to (readableAngle): v2's default camera π/4, v3's canonical north 0. */
+  north?: number;
+}
+
+/** v3 letters the sea to canonical north (yaw 0, the Passage heading); v2 to its default camera's π/4. */
+export const ARCHIPELAGO_NORTH = 0;
+export const LEGACY_NORTH = Math.PI / 4;
+/**
+ * v3 fade band (camera distance, m): in over [260, 380], out over [1520, 1750], so the engraved sea names stay crisp
+ * at the 1,280 m Atlas (v2's ceiling, [1100, 1220], blanked them just short of it).
+ */
+export const ARCHIPELAGO_ZONE_FADE: [number, number, number, number] = [260, 380, 1520, 1750];
+export const ARCHIPELAGO_OPEN_FADE: [number, number, number, number] = [600, 760, 1520, 1750];
+
+/** The v3 archipelago's sea zones (its Roads are "passage", the Red Passage); v2 named them "the-roads". */
+export function isArchipelagoZones(zones: readonly SeaZone[]): boolean {
+  return zones.some((z) => z.id === "passage" && z.kind === "roads");
+}
+
+export interface LabelSpecOptions {
+  /** v3 archipelago lettering (north-levelled, Atlas-deep fade). Default: inferred from the zones. */
+  archipelago?: boolean;
 }
 
 /**
@@ -49,8 +71,9 @@ export function lineWidth(text: string, face: Face, cap: number, track: number, 
 const ZONE_CAP: Record<string, number> = { shoals: 15, farPorts: 18, wreckCove: 14, roads: 19, reserveAnchorage: 14 };
 const ZONE_INK: Record<string, number> = { shoals: 1.08, farPorts: 0.9, wreckCove: 0.92, roads: 0.95, reserveAnchorage: 0.92 };
 
-export function labelSpecs(zones: readonly SeaZone[]): LabelSpec[] {
+export function labelSpecs(zones: readonly SeaZone[], opts: LabelSpecOptions = {}): LabelSpec[] {
   const out: LabelSpec[] = [];
+  const v3 = opts.archipelago ?? isArchipelagoZones(zones);
   for (const z of zones) {
     const name = displayName(z);
     if (!name) continue;
@@ -66,8 +89,9 @@ export function labelSpecs(zones: readonly SeaZone[]): LabelSpec[] {
     out.push({
       id: z.id, cls: open ? "open" : "zone", lines, anchor: z.labelAnchor, angle: z.labelAngle,
       bend: open ? 0.05 : 0.07,
-      fade: open ? [600, 760, 1150, 1260] : [240, 360, 1100, 1220],
+      fade: v3 ? [...(open ? ARCHIPELAGO_OPEN_FADE : ARCHIPELAGO_ZONE_FADE)] : open ? [600, 760, 1150, 1260] : [240, 360, 1100, 1220],
       ink: open ? 0.6 : ZONE_INK[z.kind] ?? 0.95, rule: false,
+      ...(v3 ? { north: ARCHIPELAGO_NORTH } : {}),
     });
   }
   return out;
@@ -207,10 +231,13 @@ function segDist(x: number, z: number, o: FitObstacle): number {
   return Math.hypot(x - (o.a[0] + dx * t), z - (o.a[1] + dz * t));
 }
 
-/** Level to the default camera (π/4) within ±0.35 rad: a chart may follow its water, but must read at a glance. */
-export function readableAngle(a: number): number {
-  const d = Math.atan2(Math.sin(a - Math.PI / 4), Math.cos(a - Math.PI / 4));
-  return Math.PI / 4 + Math.max(-0.35, Math.min(0.35, d));
+/**
+ * Level to `north` within ±0.35 rad: a chart may follow its water, but must read at a glance. v2 levels to its
+ * default camera (π/4); the v3 archipelago to canonical north (0), the Passage and Atlas heading.
+ */
+export function readableAngle(a: number, north = LEGACY_NORTH): number {
+  const d = Math.atan2(Math.sin(a - north), Math.cos(a - north));
+  return north + Math.max(-0.35, Math.min(0.35, d));
 }
 
 /** A convex quad on the water, (x, z) corners in order. */
@@ -374,7 +401,7 @@ export function* rankPlacements(spec: LabelSpec, zone: SeaZone, font: ChartFont,
  * work (a row of coarse candidates, one fine judgement), so a caller may yield the main thread there.
  */
 function* rankSteps(spec: LabelSpec, zone: SeaZone, font: ChartFont, env: PlaceEnv = {}): Generator<Candidate | undefined> {
-  const base = { ...spec, angle: readableAngle(spec.angle) };
+  const base = { ...spec, angle: readableAngle(spec.angle, spec.north) };
   const rx = Math.cos(base.angle), rz = -Math.sin(base.angle), ux = -Math.sin(base.angle), uz = -Math.cos(base.angle);
   const main = spec.lines[spec.lines.length - 1];
   const W = lineWidth(main.text, main.face, main.cap, main.track, font);

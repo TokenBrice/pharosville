@@ -33,8 +33,8 @@ import { OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { MON_RINGS, woodblockFleetLighting } from "../fleet/shaders/woodblock-fleet";
 import { FLEET_LIGHTING } from "../fleet/shaders/lighting";
 import {
-  moonLit, rayAzEl, RAIN_NEEDLES, stormSkyCover, STORM_TIERS, twinPeakProfile, TWIN_PEAK, WB_STORM_SKY_GLSL, WoodblockSkyDome, WoodblockStormVeil,
-  WOODBLOCK_SKY_FRAG, WOODBLOCK_STORM_VEIL_FRAG, worldRayFromNdc,
+  COASTAL_RIDGE, horizonFade, moonLit, rayAzEl, RAIN_NEEDLES, ridgeEnvelope, stormSkyCover, STORM_TIERS, twinPeakProfile, TWIN_PEAK, WASHES,
+  WB_STORM_SKY_GLSL, WoodblockSkyDome, WoodblockStormVeil, WOODBLOCK_SKY_FRAG, WOODBLOCK_STORM_VEIL_FRAG, worldRayFromNdc,
 } from "../sky/woodblock-sky";
 import { MIST_RISE, waterfallFrame, waterfallRibbonGeometry, Waterfalls, WATERFALL_SEGMENTS } from "./waterfalls";
 import { archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
@@ -389,6 +389,35 @@ describe("world-azimuth woodblock sky dome", () => {
     expect(rayOf(waterline, 0, 1).el).toBeGreaterThan(0);
     expect(rayOf(atlas, 0, 1).el).toBeLessThan(-0.3);
     expect(rayOf(atlas, 1, 1).el).toBeLessThan(0);
+  });
+
+  it("wraps the mountain washes round the whole horizon: tall in the north, soft coastal ridges elsewhere, no seam", () => {
+    expect(ridgeEnvelope(0)).toBe(1);
+    expect(ridgeEnvelope(Math.PI)).toBeCloseTo(COASTAL_RIDGE);
+    expect(ridgeEnvelope(-Math.PI + 1e-9)).toBeCloseTo(ridgeEnvelope(Math.PI - 1e-9), 6);
+    let worst = 0;
+    for (let i = 0; i < 3600; i++) {
+      const a = -Math.PI + (i * 2 * Math.PI) / 3600, b = a + (2 * Math.PI) / 3600;
+      worst = Math.max(worst, Math.abs(ridgeEnvelope(b) - ridgeEnvelope(a)));
+      // every bearing keeps a visible ridge (no blank sea-line behind any harbour)
+      expect(WASHES[0].h * ridgeEnvelope(a)).toBeGreaterThan(0.009);
+    }
+    expect(worst).toBeLessThan(0.001);
+    expect(WOODBLOCK_SKY_FRAG).toContain("ridgeEnvelope(az + shift)");
+    // the twin peak stays one asymmetric pair in the saddle: no cone anywhere else round the circle
+    expect(twinPeakProfile(Math.PI / 2)).toBeLessThan(1e-6);
+    expect(twinPeakProfile(-Math.PI / 2)).toBeLessThan(1e-6);
+  });
+
+  it("fades the horizon band and washes out as the camera pitches toward the Atlas", () => {
+    const deg = THREE.MathUtils.degToRad;
+    expect(horizonFade(deg(15))).toBe(1);
+    expect(horizonFade(deg(-17))).toBe(1);
+    expect(horizonFade(deg(56))).toBeGreaterThan(0);
+    expect(horizonFade(deg(56))).toBeLessThan(1);
+    expect(horizonFade(deg(64))).toBe(0);
+    expect(WOODBLOCK_SKY_FRAG).toMatch(/ridgeAlpha = m \* \(1\.0 - 0\.52 \* uWeather\.x\) \* horizonK/);
+    expect(WOODBLOCK_SKY_FRAG).toContain("0.55 * horizonK");
   });
 
   it("the sanctuary peak is an asymmetric twin, never a cone", () => {

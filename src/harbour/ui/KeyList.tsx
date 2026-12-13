@@ -62,6 +62,10 @@ export function KeyList() {
   return <section className="hb-keylist" aria-label="Keyboard">
     <h3 className="hb-sc">Keyboard</h3>
     <dl>{Object.entries(ACTIONS).filter(([, a]) => a.cap).map(([id, a]) => <div key={id}><dt><kbd>{a.cap}</kbd></dt><dd>{a.label}</dd></div>)}
+      <div><dt><kbd>N</kbd></dt><dd>Face north</dd></div>
+      <div><dt><kbd>0</kbd></dt><dd>Whole archipelago</dd></div>
+      <div><dt><kbd>Tab</kbd></dt><dd>Next place</dd></div>
+      <div><dt><kbd>Backspace</kbd></dt><dd>Up one focus level</dd></div>
       <div><dt><kbd>Esc</kbd></dt><dd>Close, or let go</dd></div>
     </dl>
   </section>;

@@ -218,6 +218,17 @@ export function seasonalKeyHour(hour: number, sunrise: number, sunset: number): 
   return (r[i] + f * (r[i + 1] - r[i])) % 24;
 }
 
+/**
+ * The Sun–Moon astrolabe's decorative light preview. "live" follows the clock (or the pinned `?t=`); the others hold
+ * a named light. The preview hours are LIGHT (keyframe) hours: they show the named look whatever the season, and they
+ * never touch live market signals; the UI must say so (LIGHT_PREVIEW_LABEL).
+ */
+export type LightPreset = "live" | "dawn" | "noon" | "dusk" | "night";
+export const LIGHT_PREVIEW_HOURS: Readonly<Record<Exclude<LightPreset, "live">, number>> = { dawn: 6.33, noon: 12.0, dusk: 17.6, night: 22.0 };
+export const LIGHT_PRESETS: readonly LightPreset[] = ["live", "dawn", "noon", "dusk", "night"];
+export const LIGHT_PREVIEW_LABEL = "Decorative light preview — live market signals unchanged";
+export const isLightPreset = (v: unknown): v is LightPreset => typeof v === "string" && (LIGHT_PRESETS as readonly string[]).includes(v);
+
 /** Night moon-fill colour (slate blue, desaturated so night reads blue-teal, not "blue filter"). */
 const NIGHT_LIFT = new THREE.Color("#93A6CF");
 
@@ -243,6 +254,7 @@ export class TimeOfDay {
   private readonly localDate = new Date();
   private localSecond = NaN;
   private localHour = 12;
+  private preview: LightPreset = "live";
   constructor() {
     const t = Number.parseFloat(readParam("t") ?? "");
     this.pinned = Number.isFinite(t) ? ((t % 24) + 24) % 24 : null;
@@ -253,7 +265,23 @@ export class TimeOfDay {
   /** Dev/gate control: pin an hour (null = follow the clock). */
   setHour(hour: number | null): void { this.pinned = hour === null ? null : ((hour % 24) + 24) % 24; }
 
+  /**
+   * Decorative light preview (the astrolabe): hold dawn / noon / dusk / night, or "live" to return to the clock (or the
+   * pinned `?t=`, which a preview never clears). Unknown values are ignored. Lighting only: no market signal reads it.
+   */
+  setLightPreview(preset: LightPreset): void { if (isLightPreset(preset)) this.preview = preset; }
+  getLightPreview(): LightPreset { return this.preview; }
+  /** The held light hour, or null when live. */
+  get previewHour(): number | null { return this.preview === "live" ? null : LIGHT_PREVIEW_HOURS[this.preview]; }
+
   update(nowMs: number, elapsed: number, u: WorldUniforms): void {
+    const held = this.previewHour;
+    if (held !== null) {
+      // a named light: its own keyframe hour, the same in every season
+      this.clockHour = this.hour = held;
+      this.apply(u);
+      return;
+    }
     if (this.pinned !== null) {
       this.clockHour = this.speed !== 1 ? (this.pinned + (elapsed * this.speed) / 3600) % 24 : this.pinned;
     } else {

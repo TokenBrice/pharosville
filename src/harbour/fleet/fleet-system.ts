@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import { fleetPreparation, type PreparedFleet } from "./preparation";
 import type { PreparedPlan } from "../sim/plan-paths";
-import { terrainOccludes } from "../ui/pick-visibility";
-import { getGround } from "../ui/services";
+import { isPointOccluded, occlusionSources } from "../ui/pick-visibility";
 import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
@@ -1941,12 +1940,15 @@ export class FleetSystem implements WorldSystem {
         ray.origin.copy(cam.position);
         ray.direction.copy(ndc).unproject(cam).sub(cam.position).normalize();
         let best: PickHit | null = null, bestT = Infinity, bestProximity = Infinity;
+        // The archipelago's exact BVH (arch piers, crags, roofs) when present, else the height field: a hull hidden
+        // behind Heptastadion stone is never picked through it, and the height field can never overrule the BVH.
+        const occluders = occlusionSources(ctx);
         for (const b of this.boats) {
           if (!b.visible) continue;
           // a slim capsule-ish test: the hull sphere, shrunk toward the mast line for long hulls
           sph.center.set(b.cx, b.cy, b.cz); sph.radius = Math.max(b.r * 0.75, 3);
           const hit = ray.intersectSphere(sph, tmp);
-          if (!hit || terrainOccludes(getGround(ctx), cam.position, tmp.x, tmp.y, tmp.z)) continue;
+          if (!hit || isPointOccluded(occluders, cam.position, tmp.x, tmp.y, tmp.z)) continue;
           const t = tmp.distanceTo(ray.origin);
           const proximity = Math.sqrt(ray.distanceSqToPoint(sph.center)) / Math.max(1, cam.position.distanceTo(sph.center));
           if (proximity < bestProximity || (proximity === bestProximity && (t < bestT || (t === bestT && b.id < (best?.id ?? ""))))) {

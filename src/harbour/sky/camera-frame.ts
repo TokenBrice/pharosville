@@ -1,9 +1,12 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
+import { HORIZON_FADE_DEG } from "./woodblock-sky";
 
 const BAND_FRAC = 0.232;               // pretend horizon sits this fraction of the frame below the top
 const D2R = Math.PI / 180;
+/** At and above this pitch the archipelago is the Floating Atlas: no horizon, so no sky card (strip, hills, sun) at all. */
+export const ATLAS_NO_BACKDROP_PITCH = HORIZON_FADE_DEG[1] * D2R;
 
 interface BackdropUniforms {
   uCam: THREE.IUniform<THREE.Vector3>;
@@ -72,7 +75,8 @@ export class SkyCameraFrame {
     bd.uFwdAzV.value = fwdAz; bd.uR.value = R; bd.uSpan.value = span;
     bd.uYBot.value = -4; bd.uYTop.value = Math.max(yTop, 20);
     bd.uPxDeg.value = camera.fov / Math.max(1, W.uResolution.value.y);
-    mesh.visible = yTop > 0;
+    // the Floating Atlas looks straight down on the chart: the legacy card must never peek in above its top edge
+    mesh.visible = yTop > 0 && !(this.layout?.version === 3 && pitch >= ATLAS_NO_BACKDROP_PITCH);
     const rightX = Math.cos(fwdAz), rightZ = Math.sin(fwdAz);
     const lateral = rig.target.x * rightX + rig.target.z * rightZ;
     parallax.value.set((lateral / 9000) * (180 / Math.PI), (lateral / 5200) * (180 / Math.PI), (lateral / 3000) * (180 / Math.PI), (lateral / 7000) * (180 / Math.PI));

@@ -4,11 +4,12 @@
  * One fullscreen triangle at the far plane (renderOrder 50, depthFunc LessEqual, no depth write): every pixel the
  * islands or the sea already covered is rejected by early-Z. Its fragment recovers the world ray through
  * inverse(projection) and the camera's world matrix, so the sky is a function of WORLD azimuth and elevation:
- * it turns truthfully under the ±40° yaw orbit, stars never swim, and at Atlas pitch the horizon simply leaves the
- * top of the frame.
+ * it turns truthfully under the free 360° orbit, stars never swim, and as the camera pitches toward the Atlas the
+ * horizon band and the mountain washes fade out (HORIZON_FADE_DEG), so the top-down Atlas carries no horizon bar.
  *
- * Painted content: the bokashi zenith→horizon grade; three parallax mountain washes; the asymmetric twin sanctuary
- * peak in the Passage saddle (two unequal rounded summits on unequal flanks, never a cone); a rayless graded apricot
+ * Painted content: the bokashi zenith→horizon grade; three parallax mountain washes wrapping the whole horizon (full
+ * height in the north behind the Passage, settling into softer, lower coastal ridges east, south and west, so a 360°
+ * orbit never meets a seam or a blank sea-line); the asymmetric twin sanctuary peak in the Passage saddle (two unequal rounded summits on unequal flanks, never a cone); a rayless graded apricot
  * sun disc (#f7dcb0 → #f0b78a); the real calendar moon with its phase; a crisp world-locked starfield; and under
  * DEWS stress the aizuri-e storm sky (WB_STORM_SKY_GLSL): tiered calligraphic Prussian-indigo and slate bokashi
  * decks with luminous breaks, a soft mist horizon and delicate etched diagonal rain needles, plus lightning fissures.
@@ -79,6 +80,24 @@ export const WASHES = [
 ] as const;
 
 const f = (v: number) => v.toFixed(4);
+
+/**
+ * The washes' azimuth envelope: full height toward the saddle (the north, behind the Passage), easing to the soft
+ * coastal ridges' share opposite it. A single cosine harmonic: seamless around the whole horizon.
+ */
+export const COASTAL_RIDGE = 0.55;
+export function ridgeEnvelope(az: number, saddleAz = 0): number {
+  return COASTAL_RIDGE + (1 - COASTAL_RIDGE) * (0.5 + 0.5 * Math.cos(az - saddleAz));
+}
+
+/** The horizon band and the washes fade out as the camera pitches down toward the Atlas (degrees below level). */
+export const HORIZON_FADE_DEG = [50, 62] as const;
+/** CPU mirror of the dome's fade: 1 at Passage pitch, 0 by the Atlas (pitch in radians, positive looking down). */
+export function horizonFade(pitchRad: number): number {
+  const a = (HORIZON_FADE_DEG[0] * Math.PI) / 180, b = (HORIZON_FADE_DEG[1] * Math.PI) / 180;
+  const t = Math.min(1, Math.max(0, (pitchRad - a) / (b - a)));
+  return 1 - t * t * (3 - 2 * t);
+}
 
 /**
  * Storm decks: lower-lip elevation (rad above the painted horizon) of the four tiers, bottom to top. The first deck
@@ -275,6 +294,8 @@ float twinPeak(float a) {
   float saddle = ${f(TWIN_PEAK.saddle.h)} * (${f(1 - TWIN_PEAK.saddle.rise)} + ${f(TWIN_PEAK.saddle.rise)} * (2.0 * u - 1.0) * (2.0 * u - 1.0)) * exp(-outside * outside);
   return max(max(west, east), saddle) + 0.0016 * ridge(a * 9.0, 2.3);
 }
+// full height toward the saddle, the soft coastal ridges' share opposite it (seamless: one cosine harmonic)
+float ridgeEnvelope(float az) { return ${f(COASTAL_RIDGE)} + ${f(1 - COASTAL_RIDGE)} * (0.5 + 0.5 * cos(az - uSaddleAz)); }
 // a hard-edged print silhouette with a bokashi fade toward its foot
 float wash(float el, float top, out float body) {
   float aa = fwidth(el) * 1.2 + 1e-5;
@@ -287,11 +308,15 @@ void main() {
   vec3 dir = normalize(mat3(uCamWorld) * (v.xyz / v.w));
   float az = atan(dir.x, -dir.z);
   float el = asin(clamp(dir.y, -1.0, 1.0));
+  // the camera's own pitch (positive looking down): the horizon band and washes fade out toward the Atlas
+  vec3 camFwd = -normalize(uCamWorld[2].xyz);
+  float camPitch = asin(clamp(-camFwd.y, -1.0, 1.0));
+  float horizonK = 1.0 - smoothstep(radians(${HORIZON_FADE_DEG[0].toFixed(1)}), radians(${HORIZON_FADE_DEG[1].toFixed(1)}), camPitch);
   // bokashi grade: horizon paper → zenith pigment, storm slate under DEWS stress
   float t = clamp(el / 0.65, 0.0, 1.0);
   vec3 zen = mix(uZenith, uStormZen, uWeather.x), hor = mix(uHorizon, uStormHor, uWeather.x);
   vec3 col = mix(hor, zen, pow(t, 0.62));
-  col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, 0.05, el)) * 0.55);
+  col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, 0.05, el)) * 0.55 * horizonK);
   // the bokashi star band: a wide soft Prussian-indigo arch on clear dark nights (world-locked, up and east)
   vec2 band = vec2(0.0);
   if (uBand > 0.001) {
@@ -342,7 +367,7 @@ void main() {
     vec4 st = wbStormSky(az, el, uWeather.x, uWeather.y, uTime, sInk, sSlate, sMist);
     col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, uWeather.y) * 0.35));
   }
-  // three parallax mountain washes, then the twin sanctuary peak in the Passage saddle
+  // three parallax mountain washes round the whole horizon, then the twin sanctuary peak in the Passage saddle
   vec3 ridgeCol[3];
   ridgeCol[0] = mix(uCoolShadow, hor, ${f(WASHES[0].air)});
   ridgeCol[1] = mix(uCoolShadow, hor, ${f(WASHES[1].air)});
@@ -354,14 +379,14 @@ void main() {
   for (int i = 0; i < 3; i++) {
     float shift = dot(uCam.xz, lateral) / dists[i];
     float elI = el + uCam.y / dists[i];
-    float top = hs[i] + amps[i] * ridge(az + shift, float(i) * 2.7 + 1.0);
+    float top = (hs[i] + amps[i] * ridge(az + shift, float(i) * 2.7 + 1.0)) * ridgeEnvelope(az + shift);
     if (i == 0) top = max(top, twinPeak(wrapA(az + shift - uSaddleAz)));
     float body;
     float m = wash(elI, top, body);
     vec3 c = mix(ridgeCol[i], mix(hor, uHaze, 0.5), (1.0 - body) * 0.45);
     if (i == 0) c = mix(c, mix(uCoolShadow, uInkShadow, 0.2), 0.35 * smoothstep(0.03, 0.06, top) * body);
     // In storms the ridges recede into soft indigo mist silhouettes rather than vanishing behind a hard horizontal bar
-    float ridgeAlpha = m * (1.0 - 0.52 * uWeather.x);
+    float ridgeAlpha = m * (1.0 - 0.52 * uWeather.x) * horizonK;
     col = mix(col, c, ridgeAlpha);
   }
   // lightning fissures from the strike's azimuth

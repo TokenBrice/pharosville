@@ -10,7 +10,7 @@ import { publishPresentation, renderedPresentation } from "../ui/presentation";
 import { mountHarbourUI } from "../ui/mount";
 import type { RenderedFleetState } from "../engine/types";
 import { dismissPoster, resetPosterState } from "./poster";
-import { arrivalFade, startWake, wantsWake } from "./wake";
+import { arrivalFade, startWake, wakeDrifts, wantsWake } from "./wake";
 import "./harbour-app.css";
 
 /** Pending-only hold, measured from this mount's first composer-completed frame, not navigation/init. */
@@ -122,9 +122,11 @@ export function HarbourApp() {
         setStage(next);
         if (revealed) return;
         revealed = true;
-        // the harbour wakes (wake.ts): the live camera starts pulled back about the Pharos and the lamps dark
+        // the harbour wakes (wake.ts): the live camera starts pulled back about the Pharos and the lamps dark. A pending
+        // subject link (?sel=, ?coin=, ?chain=, ?place=) owns the camera instead: no drift, the poster crossfades
+        // straight into the subject's swoop (the lamp beat still plays).
         const wake = !!engine && wantsWake(engine);
-        if (wake && engine) stopWake = startWake(engine);
+        if (wake && engine) stopWake = startWake(engine, { drift: wakeDrifts() });
         const arrival = document.querySelector<HTMLElement>(".pv-arrival");
         if (arrival?.contains(document.activeElement)) (ui.querySelector<HTMLElement>(".hb-mark-btn") ?? document.querySelector<HTMLElement>("main"))?.focus({ preventScroll: true });
         if (arrival) arrival.inert = true;

@@ -83,7 +83,7 @@ it("puts qualified facts and full caveats before scenery and source links", () =
   mount(); act(() => f.store.select({ kind: "boat", id: f.model.boats[0].id }, { fly: false }));
   const record = screen.getByRole("complementary"), headings = within(record).getAllByRole("heading");
   expect(headings[1].textContent).toBe("Supply (USD)");
-  const scenery = within(record).getByText("How this appears in the harbour"), sources = within(record).getByText("Sources");
+  const scenery = within(record).getByText("How this appears in the harbour"), sources = within(record).getByText("Sources & timestamps");
   expect(headings[1].compareDocumentPosition(scenery) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(scenery.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   act(() => { f.model.boats[0].activeDepeg = true; f.store.set({ model: { ...f.model } }); });

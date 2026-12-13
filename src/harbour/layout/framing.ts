@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import type { CameraPreset } from "../engine/camera-rig";
-import type { HarbourLayout, Vec3 } from "./types";
+import type { CameraPreset, WaterlineRailSpec } from "../engine/camera-rig";
+import type { HarbourLayout, Vec2, Vec3 } from "./types";
 
 /**
  * Aspect-aware framing for squarer and portrait screens (unfolded foldables, tablets).
@@ -205,9 +205,12 @@ function fitArchipelago(p: CameraPreset, aspect: number, pts: readonly Vec3[], l
     ...p, target: [...p.target], pitchDeg: p.pitchDeg + pitchOffsetDeg,
     composition: { pitchOffsetDeg, camera: layout.camera, seaLevel: layout.seaLevel, semanticDistance: p.distance },
   };
-  // Waterline deliberately frames only the arch. Atlas backs up to keep its original width.
+  // Waterline deliberately frames only the arch.
   if (p.distance < 200) return q;
   if (p.pitchDeg >= 45) {
+    // The Floating Atlas: every island fitted and centred, no horizon. Without islands, back up to keep the width.
+    const outline = archipelagoOutline(layout);
+    if (outline.length >= 3) return fitAtlas(q, aspect, outline);
     q.distance *= Math.max(1, 1.2 / aspect);
     return q;
   }
@@ -231,4 +234,106 @@ function fitArchipelago(p: CameraPreset, aspect: number, pts: readonly Vec3[], l
   q.target = shift.add(new THREE.Vector3(...q.target)).toArray();
   q.distance += extra;
   return q;
+}
+
+// ------------------------------------------------------------------------------------------ the Floating Atlas
+
+/** The Atlas looks down on the chart at this pitch (at least): the horizon and the world's edge leave the frame. */
+export const ATLAS_PITCH_DEG = 64;
+/**
+ * Share of the frame (NDC half-extent) the archipelago's outline fills, on its binding axis: 0.85 keeps the outermost
+ * islands (Tron, Base, Arbitrum) clear of the suyari scroll margins at the top and bottom of the Atlas.
+ */
+export const ATLAS_FILL = 0.85;
+/** Every n-th land vertex is enough to bound an island. */
+const OUTLINE_STRIDE = 2;
+
+/** The v3 islands' land outlines at the waterline, plus each island's crest (x, z at its maxElevation). */
+export function archipelagoOutline(layout: HarbourLayout): Vec3[] {
+  const pts: Vec3[] = [];
+  const sea = layout.seaLevel ?? 0;
+  for (const island of layout.islands ?? []) {
+    for (const poly of island.land) {
+      const outer: readonly Vec2[] = poly.outer;
+      for (let i = 0; i < outer.length; i += OUTLINE_STRIDE) pts.push([outer[i][0], sea, outer[i][1]]);
+    }
+    pts.push([island.center[0], sea + island.maxElevation, island.center[1]]);
+  }
+  return pts;
+}
+
+/** Ground centroid (x, z) of the outline's bounding box: where the Atlas starts its fit. */
+export function archipelagoCentre(outline: readonly Vec3[]): Vec2 {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const [x, , z] of outline) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  return [(x0 + x1) / 2, (z0 + z1) / 2];
+}
+
+/**
+ * The Floating Atlas: pitch at least ATLAS_PITCH_DEG (the horizon leaves the frame), yaw as authored (north up), the
+ * target moved so the islands' projected outline is centred in the frame, and the distance chosen so the outline
+ * fills ATLAS_FILL of the frame on its binding axis. The composition keeps the authored distance as its semantic
+ * distance, so the fitted Atlas stays the far end of the zoom.
+ */
+function fitAtlas(q: CameraPreset, aspect: number, outline: readonly Vec3[]): CameraPreset {
+  const pitchDeg = Math.max(q.pitchDeg, ATLAS_PITCH_DEG);
+  const [cx, cz] = archipelagoCentre(outline);
+  const yaw = THREE.MathUtils.degToRad(q.yawDeg), pitch = THREE.MathUtils.degToRad(pitchDeg);
+  const tan = Math.tan(THREE.MathUtils.degToRad(q.fovDeg) / 2);
+  // right (screen x) and forward (screen y, on the ground) directions at this yaw
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw), fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const at = (d: number): { pose: CameraPreset; extent: number } => {
+    const pose: CameraPreset = { ...q, pitchDeg, distance: d, target: [cx, q.target[1], cz] };
+    let b = bounds(pose, aspect, outline);
+    for (let i = 0; i < 6; i++) {
+      // centre the projected outline: screen x moves the target along screen-right, screen y along the ground forward
+      const sx = ((b.x0 + b.x1) / 2) * d * tan * aspect, sy = ((b.y0 + b.y1) / 2) * d * tan / Math.max(0.2, Math.sin(pitch));
+      if (Math.abs(sx) < 1e-3 && Math.abs(sy) < 1e-3) break;
+      pose.target = [pose.target[0] + rx * sx + fx * sy, pose.target[1], pose.target[2] + rz * sx + fz * sy];
+      b = bounds(pose, aspect, outline);
+    }
+    return { pose, extent: Math.max(Math.abs(b.x0), Math.abs(b.x1), Math.abs(b.y0), Math.abs(b.y1)) };
+  };
+  let lo = q.distance * 0.3, hi = q.distance * 4;
+  if (at(hi).extent > ATLAS_FILL) return at(hi).pose;
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) / 2;
+    if (at(mid).extent <= ATLAS_FILL) hi = mid; else lo = mid;
+  }
+  const out = at(hi).pose;
+  out.distance = Math.round(out.distance);
+  out.target = out.target.map((v) => Math.round(v * 10) / 10) as Vec3;
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------ the Waterline rail
+
+/**
+ * The skiff's-eye rail under the Grand Heptastadion: from the Waterline framing's own eye, in through the central
+ * arch (low over the water, far under its 26 m+ soffit) and out into the Red Passage beyond. At s = 0 the rail's look,
+ * lens and hand-off distance are the Waterline preset's, so entering from it and leaving to FREE are seamless.
+ */
+export function waterlineRail(layout: HarbourLayout): WaterlineRailSpec | null {
+  const p = layout.camera.presets.waterline;
+  const bridge = layout.bridges?.find((b) => b.id === "bridge-heptastadion") ?? layout.bridges?.find((b) => b.spans.length > 0);
+  const span = bridge?.spans[0];
+  if (!p || !bridge || !span) return null;
+  const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg);
+  const eye: Vec3 = [
+    p.target[0] + Math.sin(yaw) * Math.cos(pitch) * p.distance,
+    p.target[1] + Math.sin(pitch) * p.distance,
+    p.target[2] + Math.cos(yaw) * Math.cos(pitch) * p.distance,
+  ];
+  const ax = bridge.b[0] - bridge.a[0], az = bridge.b[1] - bridge.a[1], len = Math.hypot(ax, az) || 1;
+  const ux = ax / len, uz = az / len, along = (span.startM + span.endM) / 2;
+  const mx = bridge.a[0] + ux * along, mz = bridge.a[1] + uz * along;
+  // the arch's normal on the eye's side
+  let nx = -uz, nz = ux;
+  if ((eye[0] - mx) * nx + (eye[2] - mz) * nz < 0) { nx = -nx; nz = -nz; }
+  const sea = layout.seaLevel ?? 0, low = sea + 5.5;
+  const at = (k: number, y: number): Vec3 => [mx + nx * k, y, mz + nz * k];
+  return {
+    points: [eye, at(12, Math.max(low, (eye[1] + low) / 2)), at(0, low), at(-45, low), at(-95, sea + 5)],
+    fovDeg: p.fovDeg, handoffDistance: p.distance, lookYawDeg: p.yawDeg, lookPitchDeg: p.pitchDeg,
+  };
 }

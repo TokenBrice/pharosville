@@ -49,3 +49,32 @@ describe("the Eight Views (Hakkei) of PharosVille", () => {
     expect(modelWatch(lit, NOW, TODAY)).toEqual([]);
   });
 });
+
+import { eightViews, HAKKEI_COUNT } from "./watch";
+
+describe("2.1: the Eight Views are always eight", () => {
+  it("fills a calm day with the timeless vantages, each with its own print and a sourced line", () => {
+    const m = model([]);
+    const views = eightViews(m, NOW, TODAY);
+    expect(views).toHaveLength(HAKKEI_COUNT);
+    expect(new Set(views.map((v) => v.hakkeiTitle)).size).toBe(HAKKEI_COUNT);
+    expect(views.every((v) => v.line && v.line.length > 0)).toBe(true);
+    expect(views.some((v) => v.kind === "view" && v.id === "atlas")).toBe(true);
+  });
+
+  it("prints nothing when the fleet readings are not current", () => {
+    const m = model([]);
+    m.truth.stablecoins.state = "stale";
+    expect(eightViews(m, NOW, TODAY)).toEqual([]);
+  });
+
+  it("adds a single DEWS pennant even under a calm aggregate sky", () => {
+    const stops = rankWatch([
+      coin("hchf", { dews: "WARNING", dewsScore: 75 }), coin("x", { dews: "ALERT", dewsScore: 40 }), coin("y", { dews: "CALM", dewsScore: 2 }),
+    ], { fleet: true, peg: true, stress: true }, {});
+    const alert = stops.find((s) => s.reason === "alert");
+    expect(alert).toMatchObject({ kind: "boat", id: "hchf", hakkeiTitle: "Storm Pennant under a Clear Sky" });
+    expect(alert?.line).toMatch(/DEWS Warning 75/);
+    expect(rankWatch([coin("hchf", { dews: "WARNING", dewsScore: 75 })], { fleet: true, peg: true }, {}).some((s) => s.reason === "alert")).toBe(false);
+  });
+});

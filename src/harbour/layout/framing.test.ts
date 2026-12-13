@@ -4,7 +4,7 @@ import layout from "../data/layout.json";
 import { CameraRig, type CameraPreset } from "../engine/camera-rig";
 import type { EngineContext } from "../engine/types";
 import { SkyCameraFrame } from "../sky/camera-frame";
-import { compositionGuide, kakemonoStack, FIT_BELOW_ASPECT, fitPresetToAspect, footLevel, footPoints, heroPoints } from "./framing";
+import { archipelagoOutline, ATLAS_FILL, ATLAS_PITCH_DEG, compositionGuide, kakemonoStack, FIT_BELOW_ASPECT, fitPresetToAspect, footLevel, footPoints, heroPoints, waterlineRail } from "./framing";
 import { toCameraPreset } from "./layout-system";
 import type { HarbourLayout, Vec3 } from "./types";
 
@@ -237,5 +237,100 @@ describe("v3 passage safe frame", () => {
     r.zoom(1.001, 6, true);
     expect(THREE.MathUtils.radToDeg(r.pitch)).toBeCloseTo(pitch, 1);
     expect(r.atlasMix).toBe(0);
+  });
+});
+
+describe("the Floating Atlas (v3)", () => {
+  const atlas = toCameraPreset(L.camera.presets.atlas);
+  const outline = archipelagoOutline(L);
+  const ndcOf = (p: CameraPreset, aspect: number) => {
+    const cam = new THREE.PerspectiveCamera(p.fovDeg, aspect, 1, 20000);
+    const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg);
+    const t = new THREE.Vector3(...p.target);
+    cam.position.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(t);
+    cam.lookAt(t); cam.updateMatrixWorld(true);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const q of outline) { const v = new THREE.Vector3(...q).project(cam); x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y); }
+    return { x0, x1, y0, y1 };
+  };
+
+  it("bounds every island", () => {
+    expect(outline.length).toBeGreaterThan(100);
+    expect(L.islands!.every((i) => outline.some(([x, , z]) => x >= i.bounds.min[0] && x <= i.bounds.max[0] && z >= i.bounds.min[2] && z <= i.bounds.max[2]))).toBe(true);
+  });
+
+  it.each([[1600, 1000], [1280, 720], [720, 600], [600, 720]])("centres all islands to %i × %i, filling 85 % with no horizon", (w, h) => {
+    const aspect = w / h;
+    const p = fitPresetToAspect(atlas, aspect, hero, foot);
+    expect(p.pitchDeg).toBeGreaterThanOrEqual(ATLAS_PITCH_DEG);
+    expect(p.yawDeg).toBe(0);
+    // the horizon is above the frame's top edge
+    expect(p.pitchDeg - p.fovDeg / 2).toBeGreaterThan(20);
+    const b = ndcOf(p, aspect);
+    expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeLessThanOrEqual(ATLAS_FILL + 0.01);
+    expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeGreaterThan(ATLAS_FILL - 0.02);
+    expect(Math.abs(b.x0 + b.x1)).toBeLessThan(0.02);
+    expect(Math.abs(b.y0 + b.y1)).toBeLessThan(0.02);
+    // the authored target (0, 0, 15) sat ~100 m west of the islands; the fitted one is near their middle
+    expect(p.target[0]).toBeGreaterThan(40);
+    expect(p.target[0]).toBeLessThan(160);
+    expect(Math.abs(p.target[2])).toBeLessThan(120);
+    expect(p.composition?.semanticDistance).toBe(atlas.distance);
+  });
+
+  it.each([[1600, 1000], [1280, 720], [720, 600], [600, 720]])("keeps Tron, Base and Arbitrum clear of the suyari scroll margins at %i × %i", (w, h) => {
+    expect(ATLAS_FILL).toBeGreaterThanOrEqual(0.84);
+    expect(ATLAS_FILL).toBeLessThanOrEqual(0.86);
+    const aspect = w / h, p = fitPresetToAspect(atlas, aspect, hero, foot);
+    const cam = new THREE.PerspectiveCamera(p.fovDeg, aspect, 1, 20000);
+    const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg), t = new THREE.Vector3(...p.target);
+    cam.position.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(t);
+    cam.lookAt(t); cam.updateMatrixWorld(true);
+    for (const chain of ["Tron", "Base", "Arbitrum"]) {
+      const isl = L.islands!.find((i) => i.chain === chain)!;
+      for (const poly of isl.land) for (const [x, z] of poly.outer) {
+        const v = new THREE.Vector3(x, L.seaLevel, z).project(cam);
+        // the scroll margins are the outer ~10 % of the frame's height
+        expect(Math.abs(v.y)).toBeLessThanOrEqual(0.87);
+        expect(Math.abs(v.x)).toBeLessThanOrEqual(0.87);
+      }
+    }
+  });
+
+  it("lands the rig on the fitted Atlas with its pitch as a soft tilt over the curve, so zooming in eases it out", () => {
+    const p = fitPresetToAspect(atlas, 1.6, hero, foot);
+    const r = new CameraRig(new THREE.PerspectiveCamera(44, 1.6));
+    r.applyPreset(p, true);
+    expect(r.tiltDeg).toBeCloseTo(p.pitchDeg - 58);
+    expect(r.pendingDistance).toBe(p.distance);
+    const before = r.pendingPitch;
+    r.zoom(0.8);
+    expect(Math.abs(r.pendingPitch - before)).toBeLessThanOrEqual(THREE.MathUtils.degToRad(3) + 1e-9);
+  });
+});
+
+describe("the Waterline rail (v3)", () => {
+  it("starts at the Waterline eye with its look and lens, and runs low under the Heptastadion's central arch", () => {
+    const rail = waterlineRail(L)!;
+    const w = L.camera.presets.waterline;
+    expect(rail).not.toBeNull();
+    const r = new CameraRig(new THREE.PerspectiveCamera(58, 1.6));
+    r.applyPreset(fitPresetToAspect(toCameraPreset(w), 1.6, hero, foot), true);
+    expect(new THREE.Vector3(...rail.points[0]).distanceTo(r.camera.position)).toBeLessThan(1e-6);
+    expect(rail.fovDeg).toBe(w.fovDeg);
+    expect(rail.lookPitchDeg).toBe(w.pitchDeg);
+    const bridge = L.bridges!.find((b) => b.id === "bridge-heptastadion")!;
+    const soffit = Math.min(...bridge.spans[0].underside.map(([, y]) => y));
+    for (const [, y] of rail.points) expect(y).toBeLessThan(soffit - 10);
+    // entering the rail from the Waterline pose changes nothing on screen
+    const eye = r.camera.position.clone();
+    r.enterWaterlineRail(rail, { reducedMotion: true });
+    expect(r.camera.position.distanceTo(eye)).toBeLessThan(1e-6);
+    expect(THREE.MathUtils.radToDeg(r.pitch)).toBeCloseTo(w.pitchDeg);
+    expect(THREE.MathUtils.radToDeg(r.yaw)).toBeCloseTo(w.yawDeg);
+  });
+
+  it("is absent without a waterline preset or a bridge", () => {
+    expect(waterlineRail({ ...L, bridges: [] })).toBeNull();
   });
 });

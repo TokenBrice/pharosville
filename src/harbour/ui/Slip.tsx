@@ -88,3 +88,69 @@ export function Slip({ helpOpen }: { helpOpen?: boolean }) {
     </div>
   );
 }
+
+/** How long the first-visit whisper stays before it fades by itself. */
+export const WHISPER_MS = 9000;
+export const WHISPER_LINE = "Drag to explore · Scroll to climb to the 8-island Atlas · Click any sail, island, or beacon — or press W for Eight Views.";
+const WHISPER_TOUCH = "Drag to explore · Pinch to climb to the 8-island Atlas · Tap any sail, island, or beacon — or open Eight Views.";
+/** Once a page: a dismissed whisper never returns (a size-gate remount included). */
+let whispered = false;
+
+const markWhispered = () => { whispered = true; };
+/** The harbour is revealed (the arrival plaque has given way): `data-pv-live` on the document root. */
+function subscribeLive(fn: () => void): () => void {
+  if (typeof MutationObserver === "undefined") return () => {};
+  const o = new MutationObserver(fn);
+  o.observe(document.documentElement, { attributes: true, attributeFilter: ["data-pv-live"] });
+  return () => o.disconnect();
+}
+const isLive = () => document.documentElement.hasAttribute("data-pv-live");
+
+/** Not for automated captures (gate frames, the correctness lanes), deep links (`?sel=`) or a skipped intro. */
+function whisperEligible(): boolean {
+  if (whispered || typeof location === "undefined") return false;
+  if (typeof navigator !== "undefined" && navigator.webdriver) return false;
+  const q = new URLSearchParams(location.search);
+  return !q.has("sel") && q.get("intro") !== "0";
+}
+
+/**
+ * The first-sixty-seconds whisper: one quiet line at bottom-centre for 9 s once the arrival plaque has given way to
+ * the live harbour (`[data-pv-live]`). Never a dialog, never in the way (it takes no pointer), never a second time:
+ * the first drag, zoom, press, wheel or Escape dismisses it, as does any sheet, Names, the watch or a slip taking the
+ * stage. Reduced motion cuts its fade like every other.
+ */
+export function Whisper() {
+  const store = useStore();
+  const live = useSyncExternalStore(subscribeLive, isLive, () => false);
+  const busy = useUISlice((s) => !!(s.selected || s.ledgerOpen || s.searchOpen || s.watch || s.chartMode || s.capturing || s.linkNotice
+    || s.still || s.guideStop != null || s.shipChoices?.length));
+  const [phase, setPhase] = useState<"wait" | "on" | "fading" | "off">(() => (whisperEligible() ? "wait" : "off"));
+  if (phase === "wait" && live) setPhase(busy ? "off" : "on");
+  else if (phase === "on" && busy) setPhase("fading");
+  useEffect(() => {
+    if (phase !== "fading") return;
+    const t = setTimeout(() => setPhase("off"), 320);
+    return () => clearTimeout(t);
+  }, [phase]);
+  useEffect(() => {
+    if (phase !== "on") return;
+    markWhispered();
+    const off = () => setPhase((p) => (p === "on" ? "fading" : p));
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") off(); };
+    const timer = setTimeout(off, WHISPER_MS);
+    const epoch = store.ctx.rig?.inputEpoch;
+    // a drag or zoom on the canvas bumps the rig's input epoch: let go on the next frame (never set state in it)
+    const stopFrames = store.onFrame(() => { if (store.ctx.rig?.inputEpoch !== epoch) queueMicrotask(off); });
+    addEventListener("pointerdown", off, true);
+    addEventListener("wheel", off, { capture: true, passive: true });
+    addEventListener("keydown", key, true);
+    return () => {
+      clearTimeout(timer); stopFrames();
+      removeEventListener("pointerdown", off, true); removeEventListener("wheel", off, true); removeEventListener("keydown", key, true);
+    };
+  }, [phase, store]);
+  if (phase !== "on" && phase !== "fading") return null;
+  const touch = typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches;
+  return <p className="hb-whisper hb-paper hb-fade" data-shown={phase === "on"} role="note">{touch ? WHISPER_TOUCH : WHISPER_LINE}</p>;
+}

@@ -36,9 +36,14 @@ export interface LayoutCamera {
   maxDistance?: number;
   /** v3: monotone cubic zoom→pitch/FOV altitude curve knots sorted by ascending distance. */
   altitudeKnots?: CameraAltitudeKnot[];
-  /** v3: canonical passage heading (deg) and bounded orbit ±half-range (deg). */
+  /**
+   * v3: canonical passage heading (deg, 0 = north/home) and the half-range (deg) within which the home framing and
+   * the proscenium hold. Archipelago rigs orbit freely through 360° (see `freeOrbit`); legacy rigs are clamped to it.
+   */
   baseYawDeg?: number;
   yawHalfRangeDeg?: number;
+  /** Free 360° orbit. Default: true when the camera has an altitude curve (v3 archipelago), else bounded. */
+  freeOrbit?: boolean;
 }
 
 export interface LayoutHullTable {
@@ -144,11 +149,23 @@ export interface LayoutSea {
   fairways?: string;
 }
 
+/**
+ * Every label kind a layout may carry. A strict union so a renamed kind fails to compile instead of silently
+ * filtering every name off the chart (v2 "landmark"/"pier"; v3 "harbour" and the sea zones, including the compiler's
+ * open-water "open"; island/district names).
+ */
+export type LayoutLabelKind =
+  | "landmark" | "pier" | "harbour" | "shoals" | "farPorts" | "wreckCove" | "reserveAnchorage" | "roads" | "open" | "island" | "district";
+
+export const LAYOUT_LABEL_KINDS: readonly LayoutLabelKind[] = [
+  "landmark", "pier", "harbour", "shoals", "farPorts", "wreckCove", "reserveAnchorage", "roads", "open", "island", "district",
+];
+
 export interface LayoutLabel {
   id: string;
   text: string;
   anchor: Vec3;
-  kind: string;
+  kind: LayoutLabelKind;
   /** v3: optional open-water curved lettering centerline computed from sea-sdf. */
   curve?: Vec2[];
 }

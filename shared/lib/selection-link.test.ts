@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canonicalSubjectUrl, formatSubject, parseSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectKind } from "./selection-link";
+import { canonicalSubjectUrl, canonicalizeSubjectSearch, formatSubject, parseSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectKind } from "./selection-link";
 
 describe("durable subject codec", () => {
   for (const kind of ["ship", "chain", "yard", "wreck", "place"] as SubjectKind[]) {
@@ -46,5 +46,55 @@ describe("durable subject codec", () => {
     const link = parseSubjectUrl(new URL("https://evil.example/?sel=ship.usdc-circle&chart=1&cam=bad&t=22&quality=low&view=all#other"));
     expect(canonicalSubjectUrl(link.subject, link.chart)).toBe("https://pharosville.pharos.watch/?sel=ship.usdc-circle&chart=1");
     expect(canonicalSubjectUrl(null)).toBe("https://pharosville.pharos.watch/");
+  });
+});
+
+describe("friendly share-link aliases", () => {
+  const read = (tail: string) => parseSubjectUrl(new URL(`https://example.org/${tail}`));
+  it.each([
+    ["?coin=usdc-circle", { kind: "ship", id: "usdc-circle" }, "coin"],
+    ["?ship=USDT-Tether", { kind: "ship", id: "usdt-tether" }, "ship"],
+    ["?ship=ship.usdc-circle", { kind: "ship", id: "usdc-circle" }, "ship"],
+    ["?chain=ethereum", { kind: "chain", id: "ethereum" }, "chain"],
+    ["?place=pharos", { kind: "place", id: "pharos" }, "place"],
+    ["?place=lighthouse", { kind: "place", id: "pharos" }, "place"],
+  ])("normalises %s to the canonical subject", (tail, subject, alias) => {
+    expect(read(tail)).toEqual({ subject, chart: false, obsolete: false, invalid: false, alias });
+  });
+  it("lets a canonical sel win, marks bad aliases invalid, and reads chart beside an alias", () => {
+    expect(read("?sel=chain.base&coin=usdc-circle")).toEqual({ subject: { kind: "chain", id: "base" }, chart: false, obsolete: false, invalid: false });
+    expect(read("?coin=not a coin")).toMatchObject({ subject: null, invalid: true, alias: "coin" });
+    expect(read("?coin=usdc-circle&chain=base")).toMatchObject({ subject: { kind: "ship", id: "usdc-circle" }, alias: "coin" });
+    expect(read("?coin=usdc-circle&chart=1#sel=chain.base")).toMatchObject({ subject: { kind: "ship", id: "usdc-circle" }, chart: true });
+    expect(read("?place=pigeonnier")).toMatchObject({ subject: { kind: "place", id: "pigeonnier" } });
+  });
+  it("canonicalises once without clobbering unrelated params", () => {
+    expect(canonicalizeSubjectSearch("?t=6.5&coin=usdc-circle&chart=1")).toBe("?t=6.5&chart=1&sel=ship.usdc-circle");
+    expect(canonicalizeSubjectSearch("?chain=Ethereum&debug")).toBe("?debug=&sel=chain.ethereum");
+    expect(canonicalizeSubjectSearch("?chain=ethereum&ship=x&debug")).toBe("?debug=&sel=ship.x"); // alias precedence; all aliases dropped
+    expect(canonicalizeSubjectSearch("?place=lighthouse")).toBe("?sel=place.pharos");
+    const once = canonicalizeSubjectSearch("?coin=usdc-circle&t=12")!;
+    expect(canonicalizeSubjectSearch(once)).toBeNull(); // idempotent
+    expect(read(once)).toEqual({ subject: { kind: "ship", id: "usdc-circle" }, chart: false, obsolete: false, invalid: false });
+    expect(canonicalizeSubjectSearch("?sel=chain.base&coin=usdc-circle")).toBeNull();
+    expect(canonicalizeSubjectSearch("?t=6")).toBeNull();
+    expect(canonicalizeSubjectSearch("?coin=%%%")).toBeNull();
+    expect(canonicalizeSubjectSearch("")).toBeNull();
+  });
+});
+
+describe("the Red Passage's one identity", () => {
+  it("reads passage (sel, alias, legacy fragment) as the-roads, and writes only the-roads", () => {
+    const roads = { kind: "place", id: "the-roads" };
+    expect(parseSubject("place.passage")).toEqual(roads);
+    expect(parseSubjectUrl(new URL("https://example.org/?place=passage"))).toMatchObject({ subject: roads, invalid: false, alias: "place" });
+    expect(parseSubjectUrl(new URL("https://example.org/?sel=place.passage"))).toMatchObject({ subject: roads, invalid: false });
+    expect(parseSubjectUrl(new URL("https://example.org/#sel=place.passage"))).toMatchObject({ subject: roads, invalid: false });
+    expect(formatSubject({ kind: "place", id: "passage" })).toBe("place.the-roads");
+    expect(canonicalizeSubjectSearch("?place=passage&t=6")).toBe("?t=6&sel=place.the-roads");
+    expect(pickToSubject({ kind: "landmark", id: "passage" })).toEqual(roads);
+    expect(subjectToPick({ kind: "place", id: "passage" })).toEqual({ kind: "landmark", id: "the-roads" });
+    // other kinds keep their ids as given
+    expect(parseSubject("ship.passage")).toEqual({ kind: "ship", id: "passage" });
   });
 });

@@ -8,7 +8,7 @@ import { HarbourUI } from "./App";
 import { StoreContext } from "./hooks";
 import { accessFixture } from "./access-test-support";
 
-/** Phase 4 print-press chrome: the one-row corner with its drawer, the indigo seal, the cartouches, the Hakkei title. */
+/** Phase 4 print-press chrome (v2.1 three-point HUD): the colophon, the instruments, the ports drawer, the indigo seal, the cartouches, the Hakkei title. */
 const css = readFileSync(resolve(process.cwd(), "src/harbour/ui/harbour-ui.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const block = (selector: string) => { const at = css.indexOf(`${selector} {`); return css.slice(at, css.indexOf("\n}", at) + 2); };
 const token = (b: string, name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(b)?.[1].trim() ?? "";
@@ -33,19 +33,21 @@ describe("the print-press tokens and sheet", () => {
     expect(block(".hb-label")).toMatch(/background-color: var\(--paper\);[^}]*border: 1px solid var\(--edge\);/);
   });
 
-  it("keeps the compact corner one row of 38 px, the secondary keys in its drawer", () => {
+  it("keeps each compact corner one unwrapped row, the words aside and the ports folded into one drawer", () => {
     const at = css.indexOf("@media (max-width: 960px) {"), compact = css.slice(at, css.indexOf("\n}", at));
-    expect(compact).toMatch(/\.hb-mark \{ height: 38px; flex-wrap: nowrap; white-space: nowrap;/);
-    expect(compact).toMatch(/\.hb-mark-more > div \{[^}]*flex-wrap: nowrap;/);
-    expect(compact).toMatch(/\.hb-keys \{[^}]*flex-wrap: nowrap;/);
-    expect(compact).toMatch(/\.hb-mark-drawer \{\s*display: none; position: absolute; top: calc\(100% \+ 6px\);/);
-    // wide windows lay the drawer's keys straight into the strip and draw no More
-    expect(css).toContain(".hb-mark-drawer { display: contents; }");
-    expect(css).toContain(".hb-mark-toggle { display: none; }");
+    expect(css).toMatch(/\.hb-mark-row \{ display: flex; align-items: center; height: 38px;[^}]*white-space: nowrap;/);
+    expect(compact).toMatch(/\.hb-mark-row \{ height: 36px; \}/);
+    expect(compact).toContain(".hb-key-word, .hb-instr-word { display: none; }");
+    expect(compact).toMatch(/\.hb-portolan-toggle \{ display: inline-flex;[^}]*white-space: nowrap;/);
+    expect(compact).toContain('.hb-portolan[data-open="true"] .hb-portolan-ports { display: flex; }');
+    // wide windows print the 30 px rail itself and draw no drawer toggle
+    expect(css).toContain(".hb-portolan-toggle { display: none; }");
+    // the sound menu opens upward from the instruments
+    expect(css).toMatch(/\.hb-instruments \.hb-sound-wrap > \.hb-sound-menu \{ top: auto; bottom: calc\(100% \+ 10px\);/);
   });
 });
 
-describe("the corner mark's drawer and the watch's title", () => {
+describe("the colophon, the instruments and the watch's title", () => {
   let f: ReturnType<typeof accessFixture>;
   beforeEach(() => { localStorage.clear(); history.replaceState({}, "", "/?intro=0"); });
   afterEach(() => { cleanup(); f?.dispose(); vi.restoreAllMocks(); });
@@ -61,35 +63,45 @@ describe("the corner mark's drawer and the watch's title", () => {
     await act(async () => {});
   });
 
-  it("keeps the strip's order, with More (aria-expanded) disclosing the drawer and closing on Escape, an action or a press away", async () => {
+  it("keeps the colophon and the instruments in order, with the ports drawer closing on Escape, a port or a press away", async () => {
     const { container } = setup();
     const mark = container.querySelector<HTMLElement>(".hb-mark")!;
-    const more = screen.getByRole("button", { name: "More controls" });
-    const drawer = document.getElementById(more.getAttribute("aria-controls")!)!;
-    expect(drawer.classList.contains("hb-mark-drawer")).toBe(true);
-    const keys = [...mark.querySelectorAll(".hb-keys button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
-    expect(keys).toEqual(["Search", "More controls", "Ledger and legend", "Names", "Home", "Waterline view", "Passage view", "Atlas view", "⋯ Help and controls"]);
-    expect(within(drawer).queryByRole("button", { name: "Search" })).toBeNull();
+    const keys = [...mark.querySelectorAll(".hb-keys button")].map((b) => b.getAttribute("aria-label"));
+    expect(keys).toEqual(["Search", "Ledger and legend", "Help and controls"]);
+    const instruments = screen.getByRole("group", { name: "Chart instruments" });
+    const names = within(instruments).getByRole("button", { name: "Names" });
+    expect(names.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(names);
+    expect(f.store.getSnapshot().chartMode).toBe(true);
+    expect(names.getAttribute("aria-pressed")).toBe("true");
+    for (const name of ["Eight Views", "Home", "Light preview", "Compass: return to North"]) expect(within(instruments).getByRole("button", { name })).toBeTruthy();
+    for (const name of ["Waterline view", "Passage view", "Atlas view"]) expect(within(instruments).getByRole("button", { name }).getAttribute("aria-pressed")).toMatch(/true|false/);
+    expect(within(instruments).getByRole("slider", { name: "Altitude" })).toBeTruthy();
 
-    expect(more.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(more);
-    expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(mark.dataset.drawer).toBe("true");
-    const names = within(drawer).getByRole("button", { name: "Names" }); names.focus();
-    fireEvent.keyDown(names, { key: "Escape" });
-    expect(more.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(more);
-    expect(f.store.getSnapshot().chartMode).toBe(false); // Escape closed the drawer and nothing else
+    const ports = screen.getByRole("navigation", { name: "Archipelago ports" });
+    const toggle = within(ports).getByRole("button", { name: /Ports/ });
+    const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    const order = [...list.querySelectorAll<HTMLElement>(".hb-port:not(.hb-port-place) .hb-port-name")].map((n) => n.textContent);
+    expect(order.length).toBeGreaterThan(0);
+    expect(order).toEqual(["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Hyperliquid", "Tron"].filter((c) => order.includes(c)));
+    expect([...list.querySelectorAll<HTMLElement>(".hb-port-place")].map((n) => n.dataset.place)).toEqual(["pharos", "shoals", "wreck-cove"]);
 
-    fireEvent.click(more);
-    fireEvent.click(within(drawer).getByRole("button", { name: "Ledger and legend" }));
-    expect(mark.dataset.drawer).toBe("false");
-    expect(f.store.getSnapshot().ledgerOpen).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(ports.dataset.open).toBe("true");
+    const first = list.querySelector<HTMLElement>(".hb-port")!; first.focus();
+    fireEvent.keyDown(first, { key: "Escape" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
 
-    act(() => f.store.set({ ledgerOpen: false }));
-    fireEvent.click(more); expect(mark.dataset.drawer).toBe("true");
+    fireEvent.click(toggle);
+    fireEvent.click(first);
+    expect(ports.dataset.open).toBe("false");
+    expect(f.store.getSnapshot().selected?.kind).toBe("harbour");
+
+    fireEvent.click(toggle); expect(ports.dataset.open).toBe("true");
     fireEvent.pointerDown(document.body);
-    expect(mark.dataset.drawer).toBe("false");
+    expect(ports.dataset.open).toBe("false");
     await act(async () => {});
   });
 

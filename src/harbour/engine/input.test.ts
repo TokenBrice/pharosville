@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
-import { CameraInput } from "./input";
+import { CameraInput, classifyWheel, PINCH_GAIN, WHEEL_GAIN } from "./input";
 import { CameraRig } from "./camera-rig";
 import { ensureMotionService } from "../ui/services";
 import type { EngineContext } from "./types";
@@ -21,7 +21,8 @@ function fixture() {
     now += 20;
     el.dispatchEvent(Object.assign(new Event(type), { pointerId: id, pointerType, button, shiftKey, clientX: x, clientY: y }));
   };
-  const wheel = (deltaY = 10, deltaMode = 0, ctrlKey = false) => el.dispatchEvent(Object.assign(new Event("wheel", { cancelable: true }), { deltaY, deltaMode, ctrlKey, clientX: 800, clientY: 500 }));
+  const wheel = (deltaY = 100, deltaMode = 0, ctrlKey = false, deltaX = 0, altKey = false) =>
+    el.dispatchEvent(Object.assign(new Event("wheel", { cancelable: true }), { deltaX, deltaY, deltaMode, ctrlKey, altKey, clientX: 800, clientY: 500 }));
   return { el, rig, motion, input, pointer, wheel, pan };
 }
 beforeEach(() => { now = 0; vi.spyOn(performance, "now").mockImplementation(() => now); });
@@ -68,12 +69,12 @@ describe("shared touch commitment", () => {
     f.pan.mockClear(); f.input.update(1); expect(f.pan).not.toHaveBeenCalled();
   });
 
-  it("accepts primary mouse/pen only and never flings them or reduced touches", () => {
+  it("accepts primary mouse/pen only, flings them like a finger, and never flings reduced touches", () => {
     for (const type of ["mouse", "pen"]) {
       const f = fixture(); f.pointer("pointerdown", 0, 0, 1, type, 2); f.pointer("pointermove", 50, 0, 1, type, 2);
       expect(f.pan).not.toHaveBeenCalled();
       f.pointer("pointerdown", 0, 0, 2, type); f.pointer("pointermove", 50, 0, 2, type); f.pointer("pointerup", 50, 0, 2, type);
-      expect(f.pan).toHaveBeenCalledTimes(1); f.pan.mockClear(); f.input.update(1); expect(f.pan).not.toHaveBeenCalled();
+      expect(f.pan).toHaveBeenCalledTimes(1); f.pan.mockClear(); f.input.update(1 / 60); expect(f.pan).toHaveBeenCalled();
     }
     const f = fixture(); f.motion.setStill(true); f.pointer("pointerdown", 0); f.pointer("pointermove", 50); f.pointer("pointerup", 50);
     f.pan.mockClear(); f.input.update(1); expect(f.pan).not.toHaveBeenCalled();
@@ -81,12 +82,13 @@ describe("shared touch commitment", () => {
 });
 
 describe("consistent wheel and fling", () => {
-  it("normalizes lines/pages, keeps ctrl-pinch policy, and caps each event", () => {
-    const px = fixture(), line = fixture(), page = fixture(), pinch = fixture();
-    px.wheel(48); line.wheel(3, 1); page.wheel(0.048, 2); pinch.wheel(48, 0, true);
-    for (const f of [line, page, pinch]) expect(f.rig.pendingDistance).toBeCloseTo(px.rig.pendingDistance);
-    const repeated = fixture(); repeated.wheel(10); repeated.wheel(10);
-    expect(repeated.rig.pendingDistance).toBeCloseTo(300 * Math.exp(20 * 0.0012));
+  it("normalizes mouse lines/pages to pixels and caps each event", () => {
+    const px = fixture(), line = fixture(), page = fixture();
+    px.wheel(96); line.wheel(6, 1); page.wheel(0.096, 2);
+    expect(px.rig.pendingDistance).toBeCloseTo(300 * Math.exp(96 * WHEEL_GAIN));
+    for (const f of [line, page]) expect(f.rig.pendingDistance).toBeCloseTo(px.rig.pendingDistance);
+    const repeated = fixture(); repeated.wheel(100); repeated.wheel(100);
+    expect(repeated.rig.pendingDistance).toBeCloseTo(300 * Math.exp(200 * WHEEL_GAIN));
     const f = fixture(); f.wheel(1e6); expect(f.rig.pendingDistance).toBe(375);
     f.wheel(-1e6); expect(f.rig.pendingDistance).toBe(300);
   });
@@ -134,5 +136,111 @@ describe("sculptural orbit", () => {
     expect(f.rig.pendingYaw).toBeLessThan(0);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "E" }));
     expect(f.rig.pendingYaw).toBeCloseTo(0);
+  });
+});
+
+describe("device-correct sticky wheel", () => {
+  it("classifies pinch, mouse notch and trackpad scroll", () => {
+    expect(classifyWheel({ ctrlKey: true, deltaMode: 0, deltaY: 3.5 })).toBe("pinch");
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 1, deltaY: 3 })).toBe("wheel");
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 0, deltaY: 100, deltaX: 0 })).toBe("wheel");
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 0, deltaY: -120 })).toBe("wheel");
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 0, deltaY: 100, deltaX: 3 })).toBe("pan");
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 0, deltaY: 12.5, deltaX: 0 })).toBe("pan");
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 0, deltaY: 30, deltaX: 0 })).toBe("pan");
+    // sticky: a scroll's notch-like peak stays a pan; a pinch always wins
+    expect(classifyWheel({ ctrlKey: false, deltaMode: 0, deltaY: 100, deltaX: 0 }, "pan")).toBe("pan");
+    expect(classifyWheel({ ctrlKey: true, deltaMode: 0, deltaY: 2 }, "pan")).toBe("pinch");
+  });
+
+  it("pans on a two-finger scroll with both axes, glued, and never zooms", () => {
+    const f = fixture();
+    f.wheel(-30, 0, false, 40);
+    expect(f.rig.pendingDistance).toBe(300);
+    expect(f.pan).toHaveBeenCalledTimes(1);
+    const [wx, wz] = f.pan.mock.calls[0];
+    const [ex, ez] = f.rig.dragToWorld(-40, 30, 1000);
+    expect(wx).toBeCloseTo(ex); expect(wz).toBeCloseTo(ez);
+    expect(f.rig.target.x).toBe(wx);
+  });
+
+  it("keeps a gesture's class for 300 ms and re-classifies after a pause", () => {
+    const f = fixture();
+    f.wheel(12.5); now += 16; f.wheel(100); // still the scroll: pans
+    expect(f.rig.pendingDistance).toBe(300);
+    expect(f.pan).toHaveBeenCalledTimes(2);
+    now += 400; f.wheel(100);               // a fresh notch after a pause: zooms
+    expect(f.rig.pendingDistance).toBeCloseTo(300 * Math.exp(100 * WHEEL_GAIN));
+  });
+
+  it("gears a trackpad pinch ~8× above the old gain", () => {
+    const f = fixture();
+    f.wheel(6, 0, true);
+    expect(f.rig.pendingDistance).toBeCloseTo(300 * Math.exp(6 * PINCH_GAIN));
+    expect(PINCH_GAIN / 0.0012).toBeGreaterThan(8);
+  });
+
+  it("orbits and tilts with Alt + scroll", () => {
+    const f = fixture();
+    f.rig.configure({ altitudeKnots: [{ distance: 100, pitchDeg: 10, fovDeg: 25 }, { distance: 600, pitchDeg: 40, fovDeg: 25 }] });
+    f.rig.applyPreset({ target: [0, 0, 0], distance: 300, fovDeg: 25, pitchDeg: 26, yawDeg: 0 }, true);
+    const pitch = f.rig.pendingPitch;
+    f.wheel(20, 0, false, 30, true);
+    expect(f.rig.pendingYaw).toBeLessThan(0);
+    expect(f.rig.pendingPitch).toBeGreaterThan(pitch);
+    expect(f.rig.pendingPitch - pitch).toBeLessThanOrEqual(Math.PI / 60 + 1e-9);
+    expect(f.pan).not.toHaveBeenCalled();
+  });
+
+  it("orbits with Safari's rotate gesture", () => {
+    const f = fixture();
+    const g = (type: string, rotation: number, scale = 1) => f.el.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { rotation, scale, clientX: 800, clientY: 500 }));
+    g("gesturestart", 0); g("gesturechange", 10); g("gestureend", 10);
+    expect(f.rig.pendingYaw).toBeCloseTo(THREE.MathUtils.degToRad(10));
+  });
+});
+
+describe("glued drag, tilt keys and the rail", () => {
+  it("moves the drawn target with the cursor in the same frame (0-frame lag)", () => {
+    const f = fixture();
+    f.pointer("pointerdown", 0, 0, 1, "mouse");
+    f.pointer("pointermove", 40, 0, 1, "mouse");
+    const [wx] = f.pan.mock.calls[0];
+    expect(f.rig.target.x).toBe(wx);
+    f.pointer("pointermove", 80, 0, 1, "mouse");
+    expect(f.rig.target.x).toBeCloseTo(2 * wx);
+    f.rig.update(1 / 60);
+    expect(f.rig.target.x).toBeCloseTo(2 * wx);
+  });
+
+  it("tilts with PgUp / PgDn but leaves text fields alone", () => {
+    const f = fixture();
+    f.rig.configure({ altitudeKnots: [{ distance: 100, pitchDeg: 10, fovDeg: 25 }, { distance: 600, pitchDeg: 40, fovDeg: 25 }] });
+    f.rig.applyPreset({ target: [0, 0, 0], distance: 300, fovDeg: 25, pitchDeg: 26, yawDeg: 0 }, true);
+    const p = f.rig.pendingPitch;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
+    expect(f.rig.pendingPitch).toBeCloseTo(p + Math.PI / 60);
+    const input = document.body.appendChild(document.createElement("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    input.remove();
+    expect(f.rig.pendingPitch).toBeCloseTo(p + Math.PI / 60);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
+    expect(f.rig.pendingPitch).toBeCloseTo(p);
+  });
+
+  it("looks about the rail eye on a drag, without panning or flinging", () => {
+    const f = fixture();
+    f.rig.configure({ altitudeKnots: [{ distance: 100, pitchDeg: 10, fovDeg: 25 }, { distance: 600, pitchDeg: 40, fovDeg: 25 }] });
+    f.rig.enterWaterlineRail({ points: [[0, 6, 100], [0, 6, 0]], fovDeg: 58, handoffDistance: 136 }, { reducedMotion: true });
+    const yaw = f.rig.yaw;
+    f.pointer("pointerdown", 0, 0, 1, "mouse");
+    f.pointer("pointermove", 60, 0, 1, "mouse");
+    f.pointer("pointerup", 60, 0, 1, "mouse");
+    f.rig.update(0);
+    expect(f.pan).not.toHaveBeenCalled();
+    expect(f.rig.mode).toBe("rail");
+    expect(f.rig.yaw).toBeGreaterThan(yaw);
+    f.input.update(1);
+    expect(f.pan).not.toHaveBeenCalled();
   });
 });

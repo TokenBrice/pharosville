@@ -12,7 +12,7 @@ import { lampWaveUniforms } from "../lights/lamp-wave";
 import { ensureMotionService } from "../ui/services";
 import {
   arrivalFade, beatAt, BEAT_FROM_S, BEAT_SETTLE_S, BEAT_TO_S, fitSimilarity, posterRegistration, startWake, wakePivot, wakeStart, wantsWake,
-  WAKE_MS, WAKE_PULLBACK,
+  WAKE_MS, WAKE_PULLBACK, wakeDrifts,
 } from "./wake";
 
 const arrive = lampWaveUniforms.uLampArrive;
@@ -265,5 +265,39 @@ describe("E28 poster registration", () => {
     expect(arrivalFade(h.engine).dip).toBe(0);
     h.motion!.setStill(true);
     expect(arrivalFade(h.engine)).toEqual({ reduced: true });
+  });
+});
+
+describe("2.1 a deep link owns the arrival", () => {
+  it("drifts only when no subject link is pending", () => {
+    expect(wakeDrifts({ search: "", hash: "" })).toBe(true);
+    expect(wakeDrifts({ search: "?wake=1", hash: "" })).toBe(true);
+    for (const search of ["?sel=ship.usdc-circle", "?coin=usdc-circle", "?chain=base", "?place=shoals"]) expect(wakeDrifts({ search, hash: "" })).toBe(false);
+    expect(wakeDrifts({ search: "", hash: "#sel=lighthouse" })).toBe(false);
+  });
+
+  it("drift: false leaves the camera to the subject's swoop and keeps the lamp beat", () => {
+    const h = harness();
+    const glideTo = vi.spyOn(h.rig, "glideTo"), apply = vi.spyOn(h.rig, "applyPreset");
+    arrive.value = 1;
+    const stop = startWake(h.engine, { drift: false });
+    expect(glideTo).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(h.rig.distance).toBeCloseTo(HOME.distance, 6);
+    expect(arrive.value).toBe(0); // the lamps still start dark and catch on the beat
+    stop();
+  });
+
+  it("a programmatic stop (Back, a new subject) lets go of the drift", () => {
+    const h = harness();
+    startWake(h.engine, { drift: true });
+    expect(h.rig.gliding).toBe(true);
+    frame(50);
+    h.rig.stop();
+    // the drift is over: the beat settles over 0.4 s (never a cut) and the loop ends long before WAKE_MS
+    for (let t = 0; t < 600; t += 50) frame(50);
+    expect(arrive.value).toBe(1);
+    expect(frames).toHaveLength(0);
+    expect(h.rig.gliding).toBe(false);
   });
 });

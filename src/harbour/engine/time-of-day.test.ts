@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DAY_AIR, DEFAULT_KEYFRAMES, MORNING_AIR, TimeOfDay } from "./time-of-day";
+import { DAY_AIR, DEFAULT_KEYFRAMES, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay, type LightPreset } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
 import { SKY_BAND_GLSL, SKY_GRADIENT_DEG, SKY_LIFT, SKY_LIFT_DEG } from "../sky/sky-glsl";
 
@@ -82,5 +82,46 @@ describe("E03a hero value lock", () => {
     expect(SKY_BAND_GLSL).toContain(`clamp(e / ${SKY_GRADIENT_DEG.toFixed(2)}, 0.0, 1.0)`);
     expect(SKY_BAND_GLSL).toContain(`smoothstep(0.0, ${SKY_LIFT_DEG.toFixed(2)}, e)`);
     expect(SKY_BAND_GLSL).not.toContain("e / 6.5");
+  });
+});
+
+describe("decorative light preview", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("holds dawn / noon / dusk / night and returns to the clock on live", () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const tod = new TimeOfDay(), u = createWorldUniforms();
+    const now = new Date(2026, 9, 19, 9, 30, 0, 0).getTime();
+    expect(tod.getLightPreview()).toBe("live");
+    for (const [preset, hour] of [["dawn", 6.33], ["noon", 12], ["dusk", 17.6], ["night", 22]] as const) {
+      tod.setLightPreview(preset);
+      tod.update(now, 1, u);
+      expect(tod.getLightPreview()).toBe(preset);
+      expect(tod.hour).toBe(hour);
+      expect(tod.clockHour).toBe(hour);
+      expect(LIGHT_PREVIEW_HOURS[preset]).toBe(hour);
+    }
+    expect(u.uNight.value).toBe(1);
+    tod.setLightPreview("live");
+    tod.update(now, 2, u);
+    expect(tod.clockHour).toBeCloseTo(9.5);
+    expect(u.uNight.value).toBe(0);
+    tod.setLightPreview("sunrise" as LightPreset);
+    expect(tod.getLightPreview()).toBe("live");
+    expect(LIGHT_PREVIEW_LABEL).toBe("Decorative light preview — live market signals unchanged");
+  });
+
+  it("keeps the pinned ?t= underneath a preview, and ignores the season remap while previewing", () => {
+    vi.stubGlobal("location", { search: "?t=20.7", hash: "" });
+    const tod = new TimeOfDay(), u = createWorldUniforms();
+    tod.season = { sunrise: 8.5, sunset: 16.9, noonElevation: 20, sunTint: new THREE.Color(1, 1, 1), saturation: 1, skyPale: 0 };
+    tod.setLightPreview("noon");
+    tod.update(0, 0, u);
+    expect(tod.hour).toBe(12);
+    expect(tod.pinned).toBeCloseTo(20.7, 9);
+    tod.setLightPreview("live");
+    tod.update(0, 0, u);
+    expect(tod.clockHour).toBeCloseTo(20.7, 9);
+    expect(Math.abs(tod.hour - 20.7)).toBeGreaterThan(0.01); // the season remaps the live (pinned) hour as before
   });
 });

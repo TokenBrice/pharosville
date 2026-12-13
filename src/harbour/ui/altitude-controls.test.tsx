@@ -3,9 +3,11 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HarbourUI } from "./App";
 import { StoreContext } from "./hooks";
+import { KEY_ORBIT_NUDGE, stepKeyOrbit } from "./camera-moves";
 import { accessFixture } from "./access-test-support";
 import * as moves from "./camera-moves";
 import { CameraInput } from "../engine/input";
+import { shortestArc } from "../engine/camera-rig";
 
 let f: ReturnType<typeof accessFixture>;
 beforeEach(() => { localStorage.clear(); history.replaceState({}, "", "/?intro=0"); });
@@ -65,7 +67,7 @@ it("hands the hovered and selected ships to the hidden-line keylines each frame"
   await act(async () => {});
 });
 
-it("Shift+Arrows and Q / E orbit within ±40° on v3 without the arrow also panning", async () => {
+it("Shift+Arrows and Q / E orbit freely through 360° on v3 without the arrow also panning", async () => {
   f = accessFixture();
   f.store.ctx.rig.configure(f.store.ctx.services.get("layout")!.camera);
   const input = new CameraInput(f.canvas, f.store.ctx.rig);
@@ -76,9 +78,15 @@ it("Shift+Arrows and Q / E orbit within ±40° on v3 without the arrow also pann
   expect(pan).not.toHaveBeenCalledWith("left", true);
   fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
   expect(rig.pendingYaw).toBeCloseTo(start);
-  for (let i = 0; i < 40; i++) fireEvent.keyDown(window, { key: "e" });
-  expect(rig.pendingYaw - start).toBeLessThanOrEqual(rig.yawRange + 1e-9);
-  expect(rig.pendingYaw - start).toBeGreaterThan(rig.yawRange * 0.9);
+  // the v3 rig orbits freely: holding E past south wraps cleanly via stepKeyOrbit with no ±40° wall
+  expect(rig.freeOrbit).toBe(true);
+  fireEvent.keyDown(window, { key: "e" });
+  expect(shortestArc(start, rig.pendingYaw)).toBeCloseTo(KEY_ORBIT_NUDGE, 4);
+  for (let i = 0; i < 40; i++) stepKeyOrbit(rig, 0.1);
+  fireEvent.keyUp(window, { key: "e" });
+  // > 180° turns past south, so the shortest arc from start is now negative (wrapped across +π)
+  expect(shortestArc(start, rig.pendingYaw)).toBeLessThan(0);
+  expect(Math.abs(shortestArc(start, rig.pendingYaw))).toBeGreaterThan(Math.PI / 2);
   input.dispose();
   await act(async () => {});
 });

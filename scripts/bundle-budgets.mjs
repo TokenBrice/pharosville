@@ -47,8 +47,12 @@ export const bundleBudgets = {
     // night luminance, woodblock smoke and Milky Way, Waterline sea/headroom, storm horizon, suyari-gasumi, and the
     // print-press chart-paper UI (compact header, indigo seal, cartouches, Eight Views watch). Measured 1,411,130 B raw /
     // 463,726 B gzip (was over the v1.8.0 cap by 63,061 / 13,791 B). Cap = measured + 5%, rounded up.
-    maxRawBytes: 1_481_687,
-    maxGzipBytes: 486_913,
+    // Re-baselined 2026-12-13 for PharosVille 2.1 Wave 1 (Grand Elevation: 360° Camera Director, Van Wijk–Nuij
+    // swoops, Waterline Rail, Chase mode, sticky wheel classifier, place-index, live Harbour Dispatch, Three-Point
+    // Maritime Folio HUD, Atlas island cartouches, Eight Views, flying Guide): measured 1,481,283 B raw / 484,561 B
+    // gzip. Cap = measured + 5%, rounded up.
+    maxRawBytes: 1_555_348,
+    maxGzipBytes: 508_790,
     required: true,
   },
   detailPanels: {
@@ -57,8 +61,12 @@ export const bundleBudgets = {
     // 2026-11-09 v1.8.0: client active IDs now come from a generated ID-only registry cut.
     // Removing full coin metadata reduced 607,352 B raw / 157,807 B gzip to 159,215 / 49,488 B.
     // Cap = measured + 10%, rounded up; guards against metadata returning to the panel path.
-    maxRawBytes: 175_137,
-    maxGzipBytes: 54_437,
+    // Re-baselined 2026-12-13 for PharosVille 2.1 Wave 1 (Illuminated Two-Register Folio Cards: promoted Follow/Voyage
+    // actions, Peg Equilibrium Gauge, Chain Split & Fleet Composition strips, single consolidated verification footer,
+    // and civic set-piece folio cards for Stroll Garden, Pharos Crag, Civic Acropolis & Heptastadion Arch): measured
+    // 184,510 B raw / 56,995 B gzip. Cap = measured + 5%, rounded up.
+    maxRawBytes: 193_736,
+    maxGzipBytes: 59_845,
     required: true,
   },
   renderer: {
@@ -97,8 +105,12 @@ export const bundleBudgets = {
     // Re-baselined 2026-12-13 for PharosVille 2.0 Archipelago v3 (Phase 4B print-press chart-paper UI: one-row
     // compact header, indigo seal, cartouches, Eight Views watch, woodblock night bridge): measured 40,151 B raw /
     // 9,648 B gzip. Cap = measured + 5%, rounded up.
-    maxRawBytes: 42_159,
-    maxGzipBytes: 10_131,
+    // Re-baselined 2026-12-13 for PharosVille 2.1 Wave 1 (Three-Point Nautical HUD: Colophon + Live Dispatch Slip,
+    // Archipelago Portolan Strip, Brass Altitude Vernier, 360° Compass Rose, Sun–Moon Astrolabe, interactive Atlas
+    // island cartouches, and illuminated folio double-neatline framing): measured 51,521 B raw / 11,559 B gzip.
+    // Cap = measured + 5%, rounded up.
+    maxRawBytes: 54_098,
+    maxGzipBytes: 12_137,
     required: true,
   },
 };
