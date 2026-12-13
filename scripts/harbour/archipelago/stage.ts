@@ -52,7 +52,10 @@ async function sourceHash() {
   const inputs = (await readdir(dir)).filter(p => p.endsWith(".ts") && !p.endsWith(".test.ts")).sort();
   const h = createHash("sha256");
   for (const file of [...inputs, "../blender/island/capacity.json", "../build-sim-seeds.mjs",
+    "../../../public/harbour/civic/manifest.json",
     "../../../src/harbour/engine/bvh.ts", "../../../src/harbour/ocean/sea-sdf.ts",
+    "../../../src/harbour/sim/bridges.ts", "../../../src/harbour/sim/footprint.ts", "../../../src/harbour/sim/layout-graph.ts",
+    "../../../src/harbour/sim/obstacles.ts", "../../../src/harbour/sim/hull-air-drafts.json", "../../../src/harbour/sim/hull-footprints.json",
     "../../../src/harbour/world/woodblock-palette.ts", "../../../src/harbour/ocean/waves.ts", "../../../package-lock.json"])
     h.update(file).update(await readFile(join(dir, file)));
   return h.digest("hex");

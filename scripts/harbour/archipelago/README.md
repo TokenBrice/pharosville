@@ -19,6 +19,35 @@ PNG row zero faces south. The simulator reads flipped rows from the north.
 Fairways store distance divided by 48 m, contour phase repeating every
 12 m, squared falloff and harbour coverage. Preserve RGB at zero alpha.
 
+## Cells, BVH and civic seats
+
+Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to four
+single-primitive meshes, one node each, named `${cell}_terrain`, `_arch`,
+`_foliage` and `_lantern_emissive`; mesh and node extras carry
+`{ woodblock: kind }` for `classifyWoodblockMesh`. Attributes are POSITION,
+NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
+unnormalized UNSIGNED_BYTE constant per authored object in [8, 250]. The
+lantern primitive's emissive factor is `#ffe7ab`. The pipeline is `weld()`,
+`quantize()` (16-bit positions, 10-bit colour) and `meshopt()` with every
+extension registered; the three GLBs together stay under 900 KiB and pass
+gltf-validator with zero errors, and each `.glb.gz` round-trips exactly.
+
+AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
+indices clamped to [0, n - 1], so the Heptastadion shades both shores.
+`occlusion.bvh` holds only the solid terrain and arch triangles (foliage and
+lanterns never steal picks), under 500 KB. The checker compares it with the
+decoded render triangles, probes the 40 m crown, the piers, the open span and
+all 20 Shoals sightlines, and converts linear `COLOR_0` to sRGB before the
+Rule of One Scarlet test.
+
+Civic GLBs load 1:1 with local +Z as the front. Every plot carries the exact
+`public/harbour/civic/manifest.json` footprint and sits flush on a stepped
+ashlar plinth on its Acropolis tier (crown 34, upper 21, lower 11, quay 2.4),
+its own Keeperslog shelf (14) or its outer-island office terrace (4.4); no
+footprint overlaps another or the water. The Pharos crag carries a 72 m
+limestone bastion flat at 26 m for the 68.6 m Pharos base
+(`platformSize` 68). The compiler builds no lighthouse or civic duplicates.
+
 The content digest covers the layout, simulation answers, algorithm metadata
 and all asset hashes with the digest and derived seed key blanked to avoid
 recursion. The install manifest also hashes the final serialized files.

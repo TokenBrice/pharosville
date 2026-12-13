@@ -1,13 +1,17 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
+import { Color, LinearSRGBColorSpace } from "three";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } from "../../../src/harbour/engine/bvh";
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
-import { buildWorld, capacity, type World } from "./world";
+import { requiredClearance } from "../../../src/harbour/sim/bridges";
+import civicKit from "../../../public/harbour/civic/manifest.json";
+import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_Y, TERRACE, type World } from "./world";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
-import { checkBVH, checkColor, navigation, witness } from "./validate";
+import { bakeAO, GLB_BUDGET, KINDS, LANTERN_GOLD, type AOBucket } from "./mesh-gen";
+import { cellTriangles, checkBVH, checkCivic, checkColor, checkLinearColor, hullProfiles, navigation, readCell, witness } from "./validate";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
 
 describe("Archipelago v3 offline compiler", () => {
@@ -34,11 +38,12 @@ describe("Archipelago v3 offline compiler", () => {
     expect(report.digest).toMatch(/^[0-9a-f]{64}$/);
     expect(report.digest).toBe(w.archipelago.digest);
     expect(await readFile(join(second, manifest), "utf8")).toEqual(await readFile(join(stage, manifest), "utf8"));
+    for (const cell of cells)
+      expect((await readFile(join(second, "public/harbour", cell + ".glb"))).equals(await readFile(join(pub, cell + ".glb")))).toBe(true);
     expect(result.buildMs).toBeGreaterThan(result.edtMs);
     expect(Math.min(result.edtMs, report.edtMs)).toBeLessThan(1000);
     expect(result.gltfErrors).toBe(0);
-    expect(result.triangles).toBeGreaterThan(10_000);
-    console.log({ buildMs: result.buildMs, repeatMs: report.buildMs, edtMs: result.edtMs, digest: report.digest });
+    console.log({ buildMs: result.buildMs, repeatMs: report.buildMs, edtMs: result.edtMs, bytes: result.bytes, bvh: result.bvhBytes, kinds: result.kinds });
     await writeFile(join(second, "public/harbour/occlusion.bvh"), "tamper");
     await expect(checkStage(second)).rejects.toThrow(/manifest/);
   });
@@ -46,30 +51,32 @@ describe("Archipelago v3 offline compiler", () => {
   it("fits every simultaneous class quota including Titans, swing disks and all special zones", () => {
     expect(result.core).toBeGreaterThanOrEqual(731);
     expect(result.all).toBe(result.core + 128);
-    expect(w.piers[0].berths.length).toBeGreaterThanOrEqual(335);
+    expect(w.zones.shoals!.slots).toHaveLength(20);
+    expect(w.zones.reserveAnchorage!.slots).toHaveLength(20);
+    expect(w.zones.wreckCove!.slots).toHaveLength(88);
     for (const [id, counts] of Object.entries(capacity)) for (const [cls, n] of Object.entries(counts))
       expect(result.counts[id][cls] ?? 0).toBeGreaterThanOrEqual(n);
     const bad = buildWorld();
     bad.piers[0].berths[1].position = bad.piers[0].berths[0].position;
     expect(() => witness(bad, coast)).toThrow(/overlaps/);
     const grounded = buildWorld();
-    grounded.moorings[0].position = [-118, 0, -72];
+    grounded.moorings[0].position = [w.pharos.position[0], 0, w.pharos.position[2]];
     expect(() => witness(grounded, coast)).toThrow(/swing/i);
     const short = buildWorld();
     short.zones.farPorts!.rows[0].slots.pop();
     expect(() => witness(short, coast)).toThrow(/short on flagship/);
   });
 
-  it("preserves the PNG south-first convention, the koi hole, piers and open span", async () => {
+  it("preserves the PNG south-first convention, the koi hole, the Red Passage and the crag", async () => {
     const { data, info } = await sharp(join(stage, "assets/harbour/sea-sdf.png")).raw().toBuffer({ resolveWithObject: true });
     expect([info.width, info.height, info.channels]).toEqual([SIZE, SIZE, 4]);
     const red = (x: number, z: number) => data[4 * (Math.floor((768 - z) / 0.75) * SIZE + Math.floor((x + 768) / 0.75))];
-    expect(red(260, -310)).toBeLessThan(128);
+    expect(red(-108, -86)).toBeLessThan(128);
     expect(red(260, 310)).toBeGreaterThan(128);
-    expect(coastDistance(coast, 260, -310)).toBeLessThan(-20);
+    expect(coastDistance(coast, -108, -86)).toBeLessThan(-20);
     expect(coastDistance(coast, -158, 78)).toBeGreaterThan(8);
     expect(coastDistance(coast, -8, 73.5)).toBeGreaterThan(30);
-    expect(coastDistance(coast, 183, 0)).toBeLessThan(0);
+    expect(coastDistance(coast, 150, -70)).toBeLessThan(0);
     const mask = new Uint8Array(64);
     mask[0] = 1;
     expect(distanceTransform(mask, 8)[8 * 3 + 4]).toBe(5);
@@ -81,8 +88,13 @@ describe("Archipelago v3 offline compiler", () => {
     expect(fairways(reversed).equals(fairways(w))).toBe(true);
   });
 
-  it("keeps paired fairways navigable without a bridge and rejects false clearance", () => {
+  it("routes the USDT Titan under the 40 m crown and keeps bridge-free bypasses without inter-chain bridges", () => {
+    const usdt = hullProfiles(w).find(h => h.id === "titan_usdt")!;
+    expect(usdt.profile.airDraft).toBeCloseTo(31.137, 3);
+    expect(requiredClearance(usdt.profile)).toBeLessThan(40);
     expect(result.airMargin).toBeGreaterThan(0);
+    expect(result.tightest).toBe("titan_usdt");
+    expect(w.bridges[0].spans[0].clearWidthM).toBeGreaterThanOrEqual(56);
     const bad = buildWorld();
     bad.bridges[0].islands = ["island-tron", "island-base"];
     expect(() => navigation(bad, coast, [])).toThrow(/Inter-chain bridge/);
@@ -91,18 +103,131 @@ describe("Archipelago v3 offline compiler", () => {
     expect(() => navigation(low, coast, [])).toThrow(/Air draft/);
   });
 
-  it("round-trips every BVH byte and probes the pier, void, 40 m crown and Shoals rays", async () => {
+  it("splits each cell into at most four woodblock primitives with constant raw _OBJECTIDs and AO alpha", async () => {
+    let total = 0;
+    const seen = new Set<string>();
+    for (const cell of cells) {
+      const glb = await readFile(join(pub, cell + ".glb"));
+      total += glb.byteLength;
+      const doc = await readCell(glb), root = doc.getRoot();
+      expect(root.listExtensionsUsed().map(e => e.extensionName)).toContain("EXT_meshopt_compression");
+      const meshes = root.listMeshes(), nodes = root.listNodes();
+      expect(meshes.length).toBeLessThanOrEqual(4);
+      expect(nodes.length).toBe(meshes.length);
+      for (const node of nodes) {
+        const mesh = node.getMesh()!, kind = (node.getExtras() as { woodblock: string }).woodblock;
+        const spec = KINDS.find(k => k.kind === kind)!;
+        expect(spec).toBeDefined();
+        expect(node.getName()).toBe(cell + spec.suffix);
+        expect(mesh.getName()).toBe(cell + spec.suffix);
+        expect(mesh.getExtras()).toEqual({ woodblock: kind });
+        expect(mesh.listPrimitives()).toHaveLength(1);
+        seen.add(kind);
+        const prim = mesh.listPrimitives()[0], oid = prim.getAttribute("_OBJECTID")!, rgba = prim.getAttribute("COLOR_0")!;
+        expect(oid.getType()).toBe("SCALAR");
+        expect(oid.getArray()).toBeInstanceOf(Uint8Array);
+        expect(oid.getNormalized()).toBe(false);
+        const ids = oid.getArray()!, idx = prim.getIndices()!.getArray()!, el: number[] = [];
+        expect(Math.min(...ids)).toBeGreaterThanOrEqual(8);
+        expect(Math.max(...ids)).toBeLessThanOrEqual(250);
+        // one constant id per authored object: no triangle ever mixes ids
+        for (let i = 0; i < idx.length; i += 3)
+          if (ids[idx[i]] !== ids[idx[i + 1]] || ids[idx[i]] !== ids[idx[i + 2]]) throw Error("Mixed _OBJECTID in " + mesh.getName());
+        for (let i = 0; i < rgba.getCount(); i++) {
+          rgba.getElement(i, el);
+          if (el[3] < 0.299 || el[3] > 1) throw Error("AO alpha " + el[3]);
+        }
+        if (kind === "emissive") {
+          const gold = new Color(LANTERN_GOLD);
+          expect(prim.getMaterial()!.getEmissiveFactor().map(v => +v.toFixed(4))).toEqual([gold.r, gold.g, gold.b].map(v => +v.toFixed(4)));
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(["arch", "emissive", "foliage", "terrain"]);
+    expect(total).toBe(result.glbBytes);
+    expect(total).toBeLessThan(GLB_BUDGET);
+  });
+
+  it("bakes AO on one global clamped height grid that shades across cells", () => {
+    const quad = (x0: number, z0: number, x1: number, z1: number, y: number) =>
+      [x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z0, x1, y, z1, x0, y, z1];
+    // a deck from one cell over open ground of another, and a wall straddling the far grid edge
+    const solid = Float32Array.from([...quad(-10, -10, 10, 10, 30), 760, 0, 0, 800, 0, 0, 800, 50, 0]);
+    const bucket = (pts: number[][]): AOBucket => ({
+      p: pts.flat(), c: pts.flatMap(() => [1, 1, 1, 0]), o: pts.map(() => 8), s: pts.map(() => 1),
+    });
+    const under = bucket([[0, 0, 0]]), open = bucket([[-200, 0, -200]]), edge = bucket([[790, 0, 1.5], [5000, 0, 5000]]), lamp = bucket([[0, 0, 0]]);
+    bakeAO(solid, [{ bucket: under, kind: "terrain" }, { bucket: open, kind: "terrain" }, { bucket: edge, kind: "arch" }, { bucket: lamp, kind: "emissive" }]);
+    expect(under.c[3]).toBeLessThan(0.85);
+    expect(open.c[3]).toBe(1);
+    for (const a of [edge.c[3], edge.c[7]]) {
+      expect(Number.isFinite(a)).toBe(true);
+      expect(a).toBeGreaterThanOrEqual(0.3);
+      expect(a).toBeLessThanOrEqual(1);
+    }
+    expect(edge.c[3]).toBeLessThan(1);
+    expect(lamp.c[3]).toBe(1);
+  });
+
+  it("round-trips a solid-only BVH and probes the pier, void, 40 m crown and Shoals rays", async () => {
     const bytes = await readFile(join(pub, "occlusion.bvh"));
     const bvh = deserializeOcclusionBVH(bytes);
     expect(bytes.equals(serializeOcclusionBVH(bvh))).toBe(true);
+    expect(bytes.byteLength).toBeLessThan(500_000);
     expect(checkBVH(bytes, w)).toBe(result.triangles);
+    expect(result.triangles).toBe(result.kinds.terrain + result.kinds.arch);
+    expect(result.kinds.foliage).toBeGreaterThan(0);
+    expect(result.kinds.emissive).toBeGreaterThan(0);
+    const solid = (await Promise.all(cells.map(async c => {
+      const doc = await readCell(await readFile(join(pub, c + ".glb")));
+      return cellTriangles(doc, "terrain").length + cellTriangles(doc, "arch").length;
+    }))).reduce((a, b) => a + b, 0);
+    expect(solid / 9).toBe(result.triangles);
     expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 4);
   });
 
-  it("reserves alarm scarlet while accepting Bengara lacquer", () => {
+  it("reserves alarm scarlet in sRGB, encoding linear COLOR_0 first, while accepting Bengara lacquer", () => {
     expect(() => checkColor("#8c4a36")).not.toThrow();
     expect(() => checkColor("#c93328")).toThrow(/scarlet/);
     expect(() => checkColor("#d93226")).toThrow(/scarlet/);
+    const lin = (hex: string) => { const c = new Color(hex); return [c.r, c.g, c.b] as const; };
+    expect(() => checkLinearColor(...lin("#8c4a36"))).not.toThrow();
+    expect(() => checkLinearColor(...lin("#c93328"))).toThrow(/scarlet/);
+    // a dark scarlet whose raw linear triple, misread as sRGB, would slip under the chroma floor
+    const dark = new Color("#8a1a14");
+    expect(() => checkColor("#" + dark.getHexString(LinearSRGBColorSpace))).not.toThrow();
+    expect(() => checkLinearColor(dark.r, dark.g, dark.b)).toThrow(/scarlet/);
+  });
+
+  it("seats the Pharos flush on its 68 m platform and every civic GLB 1:1 on its own terrace", async () => {
+    expect(w.pharos.platformSize).toBe(68);
+    expect(w.pharos.position[1]).toBe(PHAROS_Y);
+    expect(PHAROS_BASE).toBeLessThanOrEqual(70);
+    const kinds = civicKit.kinds as unknown as Record<string, { footprint?: number[] }>;
+    const expected: Record<string, [number, number]> = {
+      customs: [42, 30], mint: [64, 44], burn: [30, 30], shipyard: [150, 80], registry: [26, 20], chartroom: [18, 14],
+      stormstation: [14, 14], harbourmaster: [20, 16], keeperslog: [12, 10],
+      ...Object.fromEntries(w.civic.filter(p => p.kind.startsWith("harbour-office:")).map(p => [p.kind, [20, 16]])),
+    };
+    for (const [kind, size] of Object.entries(expected)) {
+      expect(kinds[kind]?.footprint?.slice(0, 2)).toEqual(size);
+      expect(kitFootprint[kind]).toEqual(size);
+    }
+    const tier = (id: string) => w.civic.find(p => p.id === id)!.position[1];
+    expect(tier("customs")).toBe(TERRACE.crown);
+    for (const id of ["mint", "registry", "harbourmaster"]) expect(tier(id)).toBe(TERRACE.upper);
+    for (const id of ["burn", "stormstation", "chartroom"]) expect(tier(id)).toBe(TERRACE.lower);
+    for (const id of ["shipyard", "harbour-office-ethereum", "warehouse"]) expect(tier(id)).toBe(TERRACE.quay);
+    expect(w.civic.filter(p => p.kind.startsWith("harbour-office:")).length).toBe(8);
+    for (const plot of w.civic) expect(plot.footprint).toEqual(kitFootprint[plot.kind] ?? [46, 18]);
+    expect(result.civicSamples).toBeGreaterThan(1000);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    const clash = structuredClone(w);
+    clash.civic.find(p => p.id === "registry")!.position = [...clash.civic.find(p => p.id === "mint")!.position];
+    expect(() => checkCivic(bvh, clash, coast)).toThrow(/clips/);
+    const wide = structuredClone(w);
+    wide.civic.find(p => p.id === "burn")!.footprint = [36, 30];
+    expect(() => checkCivic(bvh, wide, coast)).toThrow(/Footprint/);
   });
 
   it("installs only verified assets and refuses rollback over edits or a corrupt backup", async () => {
