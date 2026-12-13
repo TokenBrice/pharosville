@@ -8,15 +8,23 @@ import { describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import {
   atlasMixFor, aizuri, createWoodblockSurface, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags, unpackInkFlags,
-  WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_FRAG, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockBand, woodblockGlobals,
-  woodblockObjectId,
+  WB_RAMP, WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_FRAG, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockAtlasMix,
+  woodblockBand, woodblockGlobals, woodblockObjectId,
 } from "./shaders/woodblock";
-import { aizuriSatFor, blendMood, classifyWoodblockMesh, moodWeights, WoodblockMaterials } from "./woodblock-materials";
-import { DEWS_AIZURI_SAT, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import {
-  bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, WASHI_SIZE, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass,
-  woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec, createWashiPaperTexture,
+  aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, moodWeights, WoodblockMaterials,
+} from "./woodblock-materials";
+import { DEWS_AIZURI_SAT, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
+import {
+  bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, SUYARI_CREAM, SUYARI_NOTCH, SUYARI_OPACITY, WASHI_SIZE, WoodblockCompositePass,
+  WoodblockFinishEffect, WoodblockMRTPass, woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec, createWashiPaperTexture,
 } from "../engine/woodblock-post";
+import { CameraRig } from "../engine/camera-rig";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { toCameraPreset } from "../layout/layout-system";
+import layoutJson from "../data/layout.json";
+import { SHOALS_NIGHT_VALUE, SUHAMA_PIER_HUSH, SUHAMA_RINGS_M, SUHAMA_THIN_LAND_M, SUHAMA_WEIGHTS } from "../ocean/shaders/surface";
+import { WOODBLOCK_MOON_EAST_DEG, moonStationClearOfLantern } from "../sky/sky-system";
 import {
   decorativeLiveryHexes, pegClothFor, sailDye, scarletSafe, setWoodblockLivery, TITAN_MINERAL_LIVERY, woodblockSailDye,
 } from "../fleet/livery";
@@ -24,7 +32,10 @@ import { MAX_SAIL_REFLECTIONS, nearestReflections, reflectionLength, sailReflect
 import { OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { MON_RINGS, woodblockFleetLighting } from "../fleet/shaders/woodblock-fleet";
 import { FLEET_LIGHTING } from "../fleet/shaders/lighting";
-import { moonLit, rayAzEl, twinPeakProfile, TWIN_PEAK, WoodblockSkyDome, WOODBLOCK_SKY_FRAG, worldRayFromNdc } from "../sky/woodblock-sky";
+import {
+  moonLit, rayAzEl, RAIN_NEEDLES, stormSkyCover, STORM_TIERS, twinPeakProfile, TWIN_PEAK, WB_STORM_SKY_GLSL, WoodblockSkyDome, WoodblockStormVeil,
+  WOODBLOCK_SKY_FRAG, WOODBLOCK_STORM_VEIL_FRAG, worldRayFromNdc,
+} from "../sky/woodblock-sky";
 import { MIST_RISE, waterfallFrame, waterfallRibbonGeometry, Waterfalls, WATERFALL_SEGMENTS } from "./waterfalls";
 import { archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
 import type { HarbourLayout, WaterfallAnchorV3 } from "../layout/types";
@@ -463,5 +474,156 @@ describe("archipelago waterfalls and system", () => {
     expect(cx).toBeCloseTo(-235, 6);
     expect(cz).toBeCloseTo(-180, 6);
     expect(r).toBeCloseTo(Math.hypot(10, 10), 6);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ phase 2B press
+
+describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi and the aizuri-e storm sky", () => {
+  const v3 = layoutJson as unknown as HarbourLayout;
+
+  it("a portrait 600×720 kakemono backed out in the Passage keeps uAtlasMix at 0 (no Atlas leakage)", () => {
+    expect(v3.version).toBe(3);
+    const passage = toCameraPreset(v3.camera.presets.passage!);
+    const atlas = toCameraPreset(v3.camera.presets.atlas!);
+    for (const [w, h] of [[600, 720], [720, 600], [1600, 1000]] as const) {
+      const aspect = w / h;
+      const rig = new CameraRig(new THREE.PerspectiveCamera(passage.fovDeg, aspect), v3.camera);
+      const p = fitPresetToAspect(passage, aspect, heroPoints(v3), footPoints(v3));
+      rig.applyPreset(p, true);
+      rig.zoom(1.0005, 6, true);   // a user nudge re-derives pitch from the semantic distance
+      expect(woodblockAtlasMix(rig)).toBe(0);
+      if (aspect < 1) {
+        // the raw distance is backed out past the Passage: the old ramp would have leaked suhama / PSI arc / gasumi
+        expect(rig.distance).toBeGreaterThan(410);
+        expect(atlasMixFor(rig.distance)).toBeGreaterThan(0);
+      }
+      rig.applyPreset(fitPresetToAspect(atlas, aspect, heroPoints(v3), footPoints(v3)), true);
+      expect(woodblockAtlasMix(rig)).toBe(1);
+    }
+    // knot-less rigs keep the distance ramp
+    expect(woodblockAtlasMix({ hasAltitudeCurve: false, atlasMix: 0, distance: 1280 })).toBe(1);
+  });
+
+  it("opens the 4-band ramp: Prussian core, warm apricot dusk sun plane, stronger gold rim — all outside One Scarlet", () => {
+    expect(WOODBLOCK_MOODS.dusk.inkShadow).toBe("#092032");
+    expect(WOODBLOCK_MOODS.dusk.coolShadow).toBe("#173c47");
+    expect(WOODBLOCK_MOODS.dusk.sunPlaneTint).toBe("#f2be82");
+    expect(WOODBLOCK_MOODS.dusk.paperHighlight).toBe("#ffe7ab");
+    expect(WOODBLOCK_MOODS.noon.sunPlaneTint).toBe("#fff3da");
+    expect(WB_RAMP.rim).toBe(0.48);
+    expect(WOODBLOCK_FRAG).toContain(`uWbRim * rim * ${WB_RAMP.rim.toFixed(2)}`);
+    const warm = new THREE.Color(WOODBLOCK_MOODS.dusk.sunPlaneTint), noon = new THREE.Color(WOODBLOCK_MOODS.noon.sunPlaneTint);
+    expect(warm.r / warm.b).toBeGreaterThan(noon.r / noon.b);   // dusk sun planes are warmer than noon's
+    for (const hex of [WOODBLOCK_TOKENS.seaDuskGold, WOODBLOCK_TOKENS.paperRim, SUYARI_CREAM.lit, SUYARI_CREAM.edge]) expect(isAlarmScarlet(hex), hex).toBe(false);
+    // a late-afternoon sun already prints with the dusk palette; noon stays noon
+    expect(moodWeights({ night: 0, sunY: 0.45, hour: 16.5 }).dusk).toBeGreaterThan(0.1);
+    expect(moodWeights({ night: 0, sunY: 0.85, hour: 12 }).noon).toBeCloseTo(1, 6);
+  });
+
+  it("ties the aizuri-e contraction to the storm deck and reads the dev ?dews= band", () => {
+    expect(aizuriSatForWeather(null, 0)).toBe(DEWS_AIZURI_SAT.CALM);
+    expect(aizuriSatForWeather("DANGER", 0)).toBe(DEWS_AIZURI_SAT.DANGER);
+    expect(aizuriSatForWeather(null, 1)).toBeCloseTo(DEWS_AIZURI_SAT.WARNING, 9);
+    let prev = 2;
+    for (let s = 0; s <= 1.0001; s += 0.1) {
+      const v = aizuriSatForWeather("CALM", s);
+      expect(v).toBeLessThanOrEqual(prev);
+      prev = v;
+    }
+    expect(aizuriSatForWeather("DANGER", 1)).toBe(DEWS_AIZURI_SAT.DANGER);
+    expect(devDewsBand("?dews=warning")).toBe("WARNING");
+    expect(devDewsBand("?weather=ALERT")).toBe("ALERT");
+    expect(devDewsBand("?dews=STORMY")).toBeNull();
+    expect(devDewsBand(null)).toBeNull();
+  });
+
+  it("the woodblock sea: dusk gold bars, lamp reflections hugging the lamp, a moonlit night Shoals; v2 untouched", () => {
+    // dusk broken-gold bars under the low painted sun, gated by the sun's own glint
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("uWbGoldDeep");
+    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/smoothstep\(0\.1, 0\.4, lowSun\)/);
+    expect(OCEAN_FRAG).not.toContain("uWbGoldDeep");
+    // no detached floating ovals: v3 lamp glints are columns from the lamp's foot; the pool taps sit 0.4..1.4 stepV out
+    expect(OCEAN_FRAG).toContain("stepV * pos.y - pos.xz");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("stepV * pos.y - pos.xz");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("stepV * (0.4 + float(j) * 0.5)");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("min(light / (1.0 + light), vec3(0.55))");
+    expect(OCEAN_FRAG).toContain("stepV * (0.76 + float(j) * 2.3)");
+    // the night Shoals: moonlit celadon-ivory, never a neon pool
+    expect(SHOALS_NIGHT_VALUE).toBeLessThanOrEqual(0.3);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain(`mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight)`);
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("mix(1.0, 0.55, uNight)");
+    // three razor-fine feathered suhama rings, fainter outward, quiet round the timber finger piers
+    expect(SUHAMA_RINGS_M).toHaveLength(3);
+    expect([...SUHAMA_WEIGHTS]).toEqual([...SUHAMA_WEIGHTS].sort((a, b) => b - a));
+    const suhama = OCEAN_FRAG_WOODBLOCK.slice(OCEAN_FRAG_WOODBLOCK.indexOf("vec2 wbSuhama"), OCEAN_FRAG_WOODBLOCK.indexOf("float wbFairway"));
+    expect(suhama).toContain("smoothstep(0.35 * px, 1.1 * px");
+    expect(suhama).toContain("pier");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("wbSuhama(coast, pierK)");
+    // the thin-land probe (Atlas only) crosses a finger pier but not an island; v2 never probes
+    expect(SUHAMA_PIER_HUSH).toBeGreaterThanOrEqual(0.75);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain(`(max(c0, 0.0) + ${SUHAMA_THIN_LAND_M.toFixed(1)})`);
+    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/if \(uAtlasMix > 0\.01\) \{\s+vec2 su/);
+    expect(OCEAN_FRAG).not.toContain("thinK");
+    // the storm sea dissolves into the painted horizon's mist
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("uHorizonDepr");
+  });
+
+  it("suyari-gasumi: translucent cream washi (≤ 0.82) with an open sky notch over the sun", () => {
+    expect(SUYARI_OPACITY).toBe(0.82);
+    expect(SUYARI_NOTCH[0]).toBeLessThanOrEqual(0.35);
+    expect(SUYARI_NOTCH[1]).toBeGreaterThanOrEqual(0.68);
+    const paper = createWashiPaperTexture(16);
+    const finish = new WoodblockFinishEffect(paper);
+    const lit = new THREE.Color(SUYARI_CREAM.lit).convertLinearToSRGB();
+    expect((finish.uniforms.get("uBandLit")!.value as THREE.Vector3).x).toBeCloseTo(lit.r, 6);
+    expect(finish.uniforms.has("uBandGold")).toBe(false);
+    expect(finish.getFragmentShader()).toContain("band * 0.82");
+    expect(finish.getFragmentShader()).not.toContain("0.92");
+    finish.dispose(); paper.dispose();
+  });
+
+  it("the aizuri-e storm sky: tiered decks, mist horizon, needles; the veil rides the card only under a storm", () => {
+    expect([...STORM_TIERS]).toEqual([...STORM_TIERS].sort((a, b) => a - b));
+    expect(WOODBLOCK_SKY_FRAG).toContain("wbStormSky(");
+    expect(WOODBLOCK_SKY_FRAG).not.toMatch(/gl_FragCoord/);
+    expect(WB_STORM_SKY_GLSL).not.toMatch(/gl_FragCoord|vNdc/);
+    expect(WB_STORM_SKY_GLSL).toContain(RAIN_NEEDLES.rain.toFixed(2));
+    expect(WOODBLOCK_STORM_VEIL_FRAG).toContain("wbAizuri(");
+    expect(stormSkyCover(0)).toBe(0);
+    expect(stormSkyCover(1)).toBe(1);
+    const card = { uCam: { value: new THREE.Vector3() }, uFwdAzV: { value: 0 }, uR: { value: 1500 }, uSpan: { value: 0.5 }, uYBot: { value: -3 }, uYTop: { value: 100 } };
+    const geo = new THREE.PlaneGeometry(1, 1, 4, 1);
+    const veil = new WoodblockStormVeil(geo, card, { value: new THREE.Color(0.5, 0.55, 0.6) });
+    expect(veil.mesh.renderOrder).toBeGreaterThan(50);
+    expect(veil.material.depthWrite).toBe(false);
+    expect(veil.material.userData.wbMrt).toBeUndefined();   // a single-output overlay, drawn after the card
+    expect(veil.material.uniforms.uR).toBe(card.uR);
+    veil.update({ storm: 0, rain: 0, lightning: 0, flashAz: 0, time: 0 }, true);
+    expect(veil.mesh.visible).toBe(false);
+    veil.update({ storm: 0.9, rain: 0.6, lightning: 0, flashAz: 0, time: 1 }, true);
+    expect(veil.mesh.visible).toBe(true);
+    veil.update({ storm: 0.9, rain: 0.6, lightning: 0, flashAz: 0, time: 1 }, false);
+    expect(veil.mesh.visible).toBe(false);
+    veil.dispose(); geo.dispose();
+    expect(WOODBLOCK_MOON_EAST_DEG).toBe(18);
+  });
+
+  it("keeps the painted moon 18° east of the Pharos lantern, inside the card", () => {
+    // Passage: lantern just west of centre, the moon's station kisses it → 18° east of the lantern
+    expect(moonStationClearOfLantern(-2.8, -5.5, 30)).toBeCloseTo(12.5, 6);
+    // a station already clear of the lantern (Waterline over the channel) is kept
+    expect(moonStationClearOfLantern(-2.8, -24, 30)).toBe(-2.8);
+    expect(moonStationClearOfLantern(-2.8, 21, 30)).toBe(-2.8);
+    // lantern outside the frame → untouched
+    expect(moonStationClearOfLantern(-2.8, -40, 30)).toBe(-2.8);
+    // narrow kakemono: as far east as the card allows if it still clears half the offset…
+    const narrow = moonStationClearOfLantern(-2.8, 0, 14);
+    expect(narrow).toBeCloseTo(14 - 2.6, 6);
+    expect(narrow).toBeGreaterThanOrEqual(WOODBLOCK_MOON_EAST_DEG / 2);
+    // …else west of the lantern, still inside the card
+    const west = moonStationClearOfLantern(-2.8, 6, 14);
+    expect(west).toBeLessThanOrEqual(6 - WOODBLOCK_MOON_EAST_DEG / 2);
+    expect(west).toBeGreaterThanOrEqual(-(14 - 2.6));
   });
 });

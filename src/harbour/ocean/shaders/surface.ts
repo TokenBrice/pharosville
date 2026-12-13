@@ -8,8 +8,17 @@ import { SEA_HELIO_GLSL } from "../sea-helio";
 import { wavesGLSL } from "../waves";
 import { WB_INK_GLSL, WB_TONE_GLSL } from "../../world/shaders/woodblock";
 
-/** Suhama ring distances from the coast (m, within the SDF's ±64 m coast range): cream, jade, cream, jade, cream. */
-export const SUHAMA_RINGS_M = [3, 9, 17, 28, 44] as const;
+/** Suhama ring distances from the coast (m, within the SDF's ±64 m coast range): three razor-fine woodcut contours. */
+export const SUHAMA_RINGS_M = [4, 13, 26] as const;
+/** Suhama line weight per ring (outer rings fainter) and the feathered jade bokashi each casts seaward. */
+export const SUHAMA_WEIGHTS = [0.9, 0.62, 0.4] as const;
+/** How far the suhama rings fade round thin finger piers (1 = gone). */
+export const SUHAMA_PIER_HUSH = 0.8;
+/** Thin-land probe (m): land a step this far across from its nearest shore is a finger pier, not an island. */
+export const SUHAMA_THIN_LAND_M = 7;
+/** Woodblock night Shoals: the shelf value at full night (moonlit celadon-ivory, never a backlit pool). */
+export const SHOALS_NIGHT_VALUE = 0.3;
+
 /** Fairway map encoding: R = distance to the fairway axis over FAIRWAY_RANGE_M, G = strength. Rake line spacing (m). */
 export const FAIRWAY_RANGE_M = 64;
 export const FAIRWAY_RAKE_M = 5;
@@ -22,10 +31,10 @@ const WOODBLOCK_SEA_PARS = /* glsl */ `
 #ifndef HB_LITE
 layout(location = 1) out highp vec4 gInk;
 #endif
-uniform float uAtlasMix, uWbExposure, uFairwaysOn, uPsiOn;
+uniform float uAtlasMix, uWbExposure, uFairwaysOn, uPsiOn, uHorizonDepr;
 uniform vec2 uPsiSector;
 uniform vec4 uWbShoals;
-uniform vec3 uWbContourCream, uWbContourJade, uWbInk, uWbShelfA, uWbShelfB;
+uniform vec3 uWbContourCream, uWbContourJade, uWbInk, uWbShelfA, uWbShelfB, uWbGoldDeep, uWbGoldPale;
 uniform sampler2D uFairways;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
@@ -38,10 +47,14 @@ float wbOvals(vec2 q) {
   float aa = fwidth(o) + 1e-3;
   return (1.0 - smoothstep(0.31 - aa, 0.31 + aa, o)) * step(0.38, h);
 }
-// suhama: five crisp bathymetric contour rings from the coast SDF (cream, jade alternating), one pixel at any range
-vec2 wbSuhama(float coast) {
-  float px = max(fwidth(coast), 1e-3), cream = 0.0, jade = 0.0;
-${SUHAMA_RINGS_M.map((r, i) => `  ${i % 2 === 0 ? "cream" : "jade"} = max(${i % 2 === 0 ? "cream" : "jade"}, (1.0 - smoothstep(0.6 * px, 1.6 * px, abs(coast - ${r.toFixed(1)}))) * ${(1 - 0.1 * i).toFixed(2)});`).join("\n")}
+// suhama: three razor-fine feathered woodcut contour rings from the coast SDF (sub-pixel cream line, a soft jade
+// bokashi fading seaward), outer rings fainter; thin timber finger piers (pier = structure proximity) only whisper
+vec2 wbSuhama(float coast, float pier) {
+  float px = max(fwidth(coast), 1e-3), cream = 0.0, jade = 0.0, d = 0.0, w = 0.0;
+${SUHAMA_RINGS_M.map((r, i) => `  d = coast - ${r.toFixed(1)};
+  w = ${SUHAMA_WEIGHTS[i]!.toFixed(2)} * (1.0 - ${SUHAMA_PIER_HUSH.toFixed(2)} * pier);
+  cream = max(cream, (1.0 - smoothstep(0.35 * px, 1.1 * px, abs(d))) * w);
+  jade = max(jade, smoothstep(-0.5 * px, 0.8 * px, d) * (1.0 - smoothstep(0.8 * px, 5.0 * px, d)) * w * 0.55);`).join("\n")}
   return vec2(cream, jade);
 }
 // static undirected raked-sand fairway lines: no clock, no direction, only the distance to the fairway axis
@@ -115,7 +128,9 @@ void main() {
   float d = max(length(view), 1.0);
   vec2 front = vec2(sin(uFwdAz), -cos(uFwdAz)), right = vec2(-front.y, front.x);
   vec2 p = vec2(dot(right, xz), dot(front, xz));
-  float farK = dot(front, view) / uHorizonDist;
+  float farK = dot(front, view) / uHorizonDist;${wb ? `
+  // the share of the way to the painted horizon card (R = camY / tan(depression)): the edge the eye actually sees
+  float farV = clamp(dot(front, view) * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);` : ""}
   float t = uTime;
   float fp = length(fwidth(xz));
   vec2 uv = (xz - uSdfBounds.xy) / (uSdfBounds.zw - uSdfBounds.xy);
@@ -154,7 +169,23 @@ void main() {
   // Quiet the wash behind chart lettering without changing the reef colour.
   float distanceTint = smoothstep(0.6, 1.0, farK);
   float shallow = 1.0 - smoothstep(0.7, 22.0, stone + 1.4 * (coarse.b - 0.5));
-  float clarity = 1.0 - smoothstep(2.0, 21.0, depth);
+  float clarity = 1.0 - smoothstep(2.0, 21.0, depth);${wb ? `
+  // timber finger piers stand on stilts over deep water: no shallow jade glove wrapped round every finger. At Atlas
+  // pitch the probe steps from this sea texel across its nearest land: a finger pier is crossed (sea again within a
+  // few metres), an island is not — so the suhama rings only whisper round the piers, and round whole pier combs
+  float thinK = 0.0;
+  if (uAtlasMix > 0.01) {
+    vec2 su = 1.0 / (uSdfBounds.zw - uSdfBounds.xy);
+    float c0 = (sdf.r - 0.5) * 128.0;
+    vec2 gr = vec2(texture2D(uSdf, clamp(uv + vec2(3.0, 0.0) * su, 0.0, 1.0)).r,
+                   texture2D(uSdf, clamp(uv + vec2(0.0, 3.0) * su, 0.0, 1.0)).r) * 128.0 - 64.0 - c0;
+    vec2 seaward = gr / max(length(gr), 1e-3);
+    float across = (texture2D(uSdf, clamp(uv - seaward * (max(c0, 0.0) + ${SUHAMA_THIN_LAND_M.toFixed(1)}) * su, 0.0, 1.0)).r - 0.5) * 128.0;
+    thinK = smoothstep(-3.0, 0.5, across) * step(0.0, c0) * local * smoothstep(0.01, 0.3, uAtlasMix);
+  }
+  float pierK = max(1.0 - smoothstep(1.5, 10.0, sdf.b * 16.0), thinK);
+  shallow *= 1.0 - 0.75 * pierK;
+  clarity *= 1.0 - 0.75 * pierK;` : ""}
   vec3 jade = mix(vec3(0.009, 0.063, 0.103), vec3(0.021, 0.201, 0.196), clarity * 0.63 + shallow * 0.37);
   jade = mix(jade, vec3(0.096, 0.276, 0.273), distanceTint);
   jade = mix(jade, vec3(0.033, 0.080, 0.138) + vec3(0.012, 0.072, 0.053) * shallow, lowSun * 0.71);
@@ -188,9 +219,9 @@ void main() {
   col += vec3(0.035, 0.085, 0.072) * min(1.0, live.r + trail) * daylight;
   col = mix(col, vec3(0.72, 0.91, 0.75) * (0.87 - 0.71 * uNight), clamp(foam, 0.0, 1.0));${wb ? `
   // ---- woodblock sea: suhama rings at Atlas pitch hand over to the shore swash; static raked fairways
-  vec2 suhama = wbSuhama(coast) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight;
-  col = mix(col, uWbContourCream / uWbExposure, suhama.x * 0.85);
-  col = mix(col, uWbContourJade / uWbExposure, suhama.y * 0.6);
+  vec2 suhama = wbSuhama(coast, pierK) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
+  col = mix(col, uWbContourJade / uWbExposure, suhama.y * 0.45);
+  col = mix(col, uWbContourCream / uWbExposure, suhama.x * 0.8);
   float rake = wbFairway(uv) * (0.35 + 0.65 * uAtlasMix) * (1.0 - zones.r);
   col = mix(col, col * 1.22 + uWbContourCream * 0.035 / uWbExposure, rake * 0.55);` : ""}
 
@@ -202,33 +233,58 @@ void main() {
   float flash = ${wb ? "wbOvals(vec2(p.x * 0.12, (p.y + drift) * 0.6)) * (0.8 + 0.4 * dapple.r)" : "0.64 * stroke * stroke + sparkle * (0.17 + 0.36 * dapple.r)"};
   vec2 rel = xz - uBeamPos.xz, bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
   vec3 glint = uGlintCol * mix(vec3(0.81, 0.63, 0.41), vec3(0.46, 0.59, 0.76), uNight)
-    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm);
+    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm);${wb ? `
+  // ---- woodblock dusk: broken-gold horizontal reflection bars down the passage under the low painted sun, a thread
+  //      at the horizon widening softly toward the viewer; bars sized in view angle so they print alike at any range
+  float goldK = smoothstep(0.1, 0.4, lowSun) * smoothstep(0.05, 0.4, wbLuma(uGlintCol)) * (1.0 - storm) * (1.0 - zones.a);
+  if (goldK > 0.001 && dot(view, ray) > 0.0) {
+    float side = dot(view / d, vec2(-ray.y, ray.x));
+    float halfW = mix(0.18, 0.02, pow(clamp(farV, 0.0, 1.0), 0.7));
+    float path = 1.0 - smoothstep(halfW * 0.4, halfW, abs(side + 0.05 * ripple + 0.012 * (fleck.r - 0.5)));
+    float dep = max(uCameraPos.y, 1.0) / d;
+    float bars = wbOvals(vec2(side * 34.0 + 0.4 * ripple, dep * 150.0 + 0.55 * ripple + 0.2 * (fleck.g - 0.5)));
+    float brk = 0.55 + 0.45 * smoothstep(0.3, 0.7, dapple.g + 0.3 * (fleck.b - 0.5));
+    vec3 goldC = mix(uWbGoldDeep, uWbGoldPale, clamp(0.35 * dapple.r + 0.65 * smoothstep(0.5, 0.95, farV), 0.0, 1.0));
+    float g = path * bars * brk * goldK * mix(0.5, 1.0, shade) * mix(1.0, cloud, 0.6) * smoothstep(0.02, 0.12, farV);
+    col = mix(col, goldC / uWbExposure, clamp(g, 0.0, 1.0) * 0.82);
+  }` : ""}
 #ifndef HB_LITE
   if (uWindowGlow > 0.015) {
     vec2 stepV = view / max(20.0, uCameraPos.y);
     vec2 bend = right * ((fleck.b - 0.5) * 0.91 + 1.8 * ripple);
     vec3 light = vec3(0.0);
     for (int j = 0; j < 3; j++) {
-      vec2 hit = xz + stepV * (0.76 + float(j) * 2.3) + bend;
+      vec2 hit = xz + stepV * ${wb ? "(0.4 + float(j) * 0.5) + bend * 0.5" : "(0.76 + float(j) * 2.3) + bend"};
       vec2 q = (hit - uPoolBounds.xy) * uPoolBounds.zw;
       // The pool texture holds daytime anchors too. Use the same ignition as the receiving stone.
       vec4 pool = texture2D(uPoolTex, clamp(q, 0.0, 1.0));
       float rank = hbLampRank(vec3(hit.x, pool.a, hit.y), 0.5);
       float lit = smoothstep(0.02, 0.55, hbLampGlow(uWindowGlow, rank));
-      light += pool.rgb * inside(q) * lit * uLampFar;
+      light += pool.rgb * inside(q) * lit * uLampFar${wb ? " * (1.0 - 0.3 * float(j))" : ""};
       if (uDynPool.x > 0.001) {
-        vec2 v = (xz + stepV * (0.66 + float(j) * 1.22) + bend - uDynPoolBounds.xy) / (uDynPoolBounds.zw - uDynPoolBounds.xy);
+        vec2 v = (xz + stepV * ${wb ? "(0.35 + float(j) * 0.45) + bend * 0.5" : "(0.66 + float(j) * 1.22) + bend"} - uDynPoolBounds.xy) / (uDynPoolBounds.zw - uDynPoolBounds.xy);
         light += texture2D(uDynPoolTex, clamp(v, 0.0, 1.0)).rgb * inside(v) * uDynPool.x;
       }
     }
     for (int i = 0; i < ${MAX_NIGHT_GLINTS}; i++) {
       if (float(i) >= uNightGlintCount) break;
-      vec4 pos = uNightGlintPos[i];
+      vec4 pos = uNightGlintPos[i];${wb ? `
+      // woodblock: a short column of bars hugging the water right below the lamp, running toward the viewer (a
+      // screen-vertical line through the lamp's foot), fading fast with distance from it: never a detached oval
+      vec2 toCam = uCameraPos.xz - pos.xz;
+      vec2 cdir = toCam / max(length(toCam), 1.0);
+      vec2 rl = xz + bend * 0.35 - pos.xz;
+      float along = dot(rl, cdir), across = dot(rl, vec2(-cdir.y, cdir.x));
+      float reach = min(pos.w * 0.3, 3.0 + min(pos.y, 10.0) * length(stepV) * 0.6);
+      float halfW = pos.w / 18.0 * (0.75 + 0.35 * clamp(along / max(reach, 1.0), 0.0, 1.0));
+      float colK = (1.0 - smoothstep(0.5, 1.0, abs(across) / max(halfW, 0.5)))
+        * smoothstep(-2.5, 0.5, along) * (1.0 - smoothstep(0.3 * reach, reach, along));
+      light += uNightGlintCol[i].rgb * colK;` : `
       vec2 offset = (xz + bend + stepV * pos.y - pos.xz) / max(pos.w, 1.0);
       vec2 brush = vec2(dot(offset, right) * 18.0, dot(offset, front) * 4.0);
-      light += uNightGlintCol[i].rgb * (1.0 - smoothstep(0.0, 1.0, dot(brush, brush)));
+      light += uNightGlintCol[i].rgb * (1.0 - smoothstep(0.0, 1.0, dot(brush, brush)));`}
     }
-    col += light / (1.0 + light) * ${wb ? "(0.02 + 0.26 * wbOvals(vec2(p.x * 0.2, (p.y + drift) * 0.9)))" : "(0.014 + 0.17 * stroke + 0.093 * smoothstep(0.48, 0.74, dapple.g))"} * uWindowGlow;
+    col += ${wb ? "min(light / (1.0 + light), vec3(0.55))" : "light / (1.0 + light)"} * ${wb ? "(0.015 + 0.2 * wbOvals(vec2(p.x * 0.2, (p.y + drift) * 0.9)))" : "(0.014 + 0.17 * stroke + 0.093 * smoothstep(0.48, 0.74, dapple.g))"} * uWindowGlow;
   }
 #endif
   float along = dot(rel, bd);
@@ -237,14 +293,19 @@ void main() {
   col = max(col + beam + glint, vec3(0.0)) * (1.0 - 0.68 * contact);
   // Rain erases the distant waterline into the same air as the bottom of the sky card.
   col = mix(col, uHaze, storm * 0.93 * smoothstep(0.88, 1.0, farK));${wb ? `
+  // storm: the sea dissolves into the same mist the painted storm sky starts from (no knife-edge seam)
+  col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));
   // DEWS aizuri-e on the decorative sea; then the analytical layers it must never touch
   col = wbAizuri(col, uAizuriSat);
   col = mix(col, uWbInk / uWbExposure, wbPsiArc(xz) * 0.9);
-  // the Shoals shelf: luminous turquoise-ivory (L* ~80) at every altitude, quieter only by night
+  // the Shoals shelf: luminous turquoise-ivory (L* ~80) by day; by night a moonlit celadon-ivory with a faint moonlit
+  // edge ring, so dark distressed hulls stay unmistakable and the shelf never outshines the PSI beam
   vec2 sh = (xz - uWbShoals.xy) / max(uWbShoals.z, 1.0);
   float shelfK = max(smoothstep(0.06, 0.84, zones.r), uWbShoals.w * (1.0 - smoothstep(0.75, 1.0, length(sh)))) * (1.0 - storm * 0.3);
-  vec3 shelf = mix(uWbShelfA, uWbShelfB, smoothstep(0.35, 0.75, fleck.g + 0.25 * reef)) * mix(1.0, 0.55, uNight);
-  col = mix(col, shelf / uWbExposure, shelfK * 0.88);` : ""}
+  vec3 shelf = mix(uWbShelfA, uWbShelfB, smoothstep(0.35, 0.75, fleck.g + 0.25 * reef)) * mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight);
+  col = mix(col, shelf / uWbExposure, shelfK * 0.88);
+  float shelfRim = smoothstep(0.12, 0.42, shelfK) * (1.0 - smoothstep(0.42, 0.78, shelfK));
+  col += uWbShelfB * shelfRim * 0.07 * uNight * (1.0 - storm) / uWbExposure;` : ""}
   if (uDebug == 1.0) col = vec3(trail, live.r, live.g);
   if (uDebug == 2.0) col = sdf;
   if (uDebug == 3.0) col = jade;

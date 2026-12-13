@@ -60,6 +60,8 @@ export const WOODBLOCK_TOKENS = {
   seaMidNight: "#143e61",
   shoalsReefTurquoise: "#8ce8d8",
   shoalsReefIvory: "#d9f7ee",
+  /** Dusk broken-gold reflection bars on the sea (their pale crest is paperRim). */
+  seaDuskGold: "#f4c278",
   staleFogDay: "#8d99a0",
   staleFogNight: "#253240",
 } as const;
@@ -123,7 +125,7 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm
   noon: {
     inkShadow: "#103435",
     coolShadow: "#245458",
-    sunPlaneTint: "#fff6e0",
+    sunPlaneTint: "#fff3da",
     paperHighlight: "#fff2c9",
     skyZenith: "#3c839e",
     skyHorizon: "#f1e4c3",
@@ -134,7 +136,7 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm
   dusk: {
     inkShadow: "#092032",
     coolShadow: "#173c47",
-    sunPlaneTint: "#f7d7aa",
+    sunPlaneTint: "#f2be82",
     paperHighlight: "#ffe7ab",
     skyZenith: "#2e617c",
     skyHorizon: "#f3cd9c",

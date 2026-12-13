@@ -10,10 +10,15 @@
  * Painted content: the bokashi zenith→horizon grade; three parallax mountain washes; the asymmetric twin sanctuary
  * peak in the Passage saddle (two unequal rounded summits on unequal flanks, never a cone); a rayless graded apricot
  * sun disc (#f7dcb0 → #f0b78a); the real calendar moon with its phase; a crisp world-locked starfield; and under
- * DEWS stress the aizuri-e storm sky with diagonal etched rain curtains and lightning fissures.
+ * DEWS stress the aizuri-e storm sky (WB_STORM_SKY_GLSL): tiered calligraphic Prussian-indigo and slate bokashi
+ * decks with luminous breaks, a soft mist horizon and delicate etched diagonal rain needles, plus lightning fissures.
+ *
+ * WoodblockStormVeil paints the same storm sky over the art-directed painted horizon card (the card the camera frame
+ * keeps as the composition's backdrop), blended in with the storm grade, so DEWS stress prints as Law 3 aizuri-e.
  */
 import * as THREE from "three";
-import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { BACKDROP_VERT } from "./backdrop-glsl";
+import { WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
 
 // ------------------------------------------------------------------------------------------------ CPU mirrors
@@ -71,6 +76,68 @@ export const WASHES = [
 
 const f = (v: number) => v.toFixed(4);
 
+/** Storm decks: lower-lip elevation (rad above the painted horizon) of the four tiers, bottom to top. */
+export const STORM_TIERS = [0.026, 0.058, 0.104, 0.17] as const;
+/** Rain needles show above this rain share, or above this storm grade (DEWS WARNING+ squalls). */
+export const RAIN_NEEDLES = { rain: 0.15, storm: 0.55 } as const;
+
+/** CPU mirror of the storm sky's coverage: 0 in fair weather, rising with the storm grade (the veil's alpha). */
+export function stormSkyCover(storm: number): number {
+  const t = Math.min(1, Math.max(0, (storm - 0.08) / 0.42));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Shared GLSL (needs WB_TONE_GLSL): the aizuri-e storm sky. az = world azimuth (rad), el = elevation above the
+ * horizon (rad). Returns the pigment and its coverage. No screen coordinates: decks and needles are world-locked.
+ */
+export const WB_STORM_SKY_GLSL = /* glsl */ `
+float wbStormHash(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
+vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, vec3 slate, vec3 mist) {
+  float s = clamp(storm, 0.0, 1.0);
+  float aa = fwidth(el) * 1.2 + 1e-5;
+  // the ground of the sky: mist at the horizon, slate bokashi deepening toward the Prussian zenith
+  vec3 c = mix(mist, mix(slate, ink, 0.35), smoothstep(0.0, 0.22, el));
+  // luminous breaks between the decks close as the storm deepens (DANGER seals them shut)
+  float open = 1.0 - smoothstep(0.6, 0.97, s);
+  vec3 silver = mix(mist, vec3(wbLuma(mist)) * 1.2, 0.45) * 1.12;
+  float tiers[4];
+  tiers[0] = ${f(STORM_TIERS[0])}; tiers[1] = ${f(STORM_TIERS[1])}; tiers[2] = ${f(STORM_TIERS[2])}; tiers[3] = ${f(STORM_TIERS[3])};
+  for (int i = 0; i < 4; i++) {
+    float fi = float(i);
+    float a = az + t * (0.0016 + 0.0007 * fi);
+    // a calligraphic lower lip: swelling and thinning with azimuth (integer harmonics, seamless round the circle)
+    float lip = tiers[i] + (0.008 + 0.005 * fi) * (0.55 * sin(3.0 * a + fi * 1.9) + 0.3 * sin(7.0 * a + fi * 4.1) + 0.15 * sin(17.0 * a + fi * 2.3));
+    float m = smoothstep(lip - aa, lip + aa, el);
+    // bokashi inside each deck: pale slate at the lip, deepening into Prussian ink above
+    float within = clamp((el - lip) / (0.045 + 0.03 * fi), 0.0, 1.0);
+    vec3 deck = mix(mix(slate * 1.3, slate, fi / 3.0), mix(slate, ink, 0.45 + 0.17 * fi), pow(within, 0.7));
+    // a thin luminous break just under the lip, broken along the azimuth
+    float under = lip - el;
+    float gap = step(0.0, under) * (1.0 - smoothstep(aa, aa + 0.0045, under)) * step(0.38, fract(a * (1.0 + fi) * 0.4775 + fi * 0.37));
+    c = mix(c, silver, gap * open * 0.6);
+    c = mix(c, deck, m);
+  }
+  // the soft mist horizon: decks and sea dissolve into one air (no knife-edge seam)
+  float mistK = 1.0 - smoothstep(-0.004, 0.034, el);
+  c = mix(c, mist, mistK * 0.92);
+  // delicate etched diagonal rain needles: razor lines, broken into dashes, falling
+  float rainK = max(smoothstep(${RAIN_NEEDLES.rain.toFixed(2)}, 0.5, rain), smoothstep(${RAIN_NEEDLES.storm.toFixed(2)}, 0.85, s));
+  if (rainK > 0.001) {
+    float qd = az * 260.0 + el * 95.0 + t * 2.2;
+    float w = fwidth(qd) + 1e-4;
+    float needle = 1.0 - smoothstep(0.3 * w, 1.05 * w, abs(fract(qd) - 0.5));
+    float cell = floor(qd);
+    float dash = step(0.5, wbStormHash(cell + floor(el * 70.0 + wbStormHash(cell) * 5.0) * 0.37));
+    float ground = smoothstep(0.35, 0.85, wbLuma(c) / max(wbLuma(mist), 1e-4));
+    vec3 needleCol = mix(silver, mix(ink, slate, 0.3), ground);
+    c = mix(c, needleCol, needle * dash * rainK * 0.42 * (1.0 - 0.6 * mistK));
+  }
+  float cover = smoothstep(0.08, 0.5, s);
+  return vec4(c, cover);
+}
+`;
+
 // ------------------------------------------------------------------------------------------------ shader
 
 export const WOODBLOCK_SKY_VERT = /* glsl */ `
@@ -94,6 +161,7 @@ uniform float uNight, uTime, uSaddleAz, uWbExposure, uStars;
 uniform vec3 uZenith, uHorizon, uHaze, uInkShadow, uCoolShadow, uSunCore, uSunEdge, uMoonCol, uStormZen, uStormHor;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
+${WB_STORM_SKY_GLSL}
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 vec3 hash33(vec3 p) {
   p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -191,14 +259,13 @@ void main() {
     if (i == 0) c = mix(c, mix(uCoolShadow, uInkShadow, 0.2), 0.35 * smoothstep(0.03, 0.06, top) * body);
     col = mix(col, c, m);
   }
-  // DEWS rain: diagonal etched curtains in lobes of the band, lightning fissures from the strike's azimuth
-  if (uWeather.y > 0.001) {
-    float lobes = smoothstep(0.2, 0.7, 0.5 + 0.5 * sin(az * 5.0 + 1.3)) * (1.0 - smoothstep(0.05, 0.4, el));
-    float qd = az * 150.0 + el * 420.0 + uTime * 6.0;
-    float line = 1.0 - smoothstep(0.0, fwidth(qd) * 1.5 + 0.05, abs(fract(qd) - 0.5) - 0.42);
-    float broken = step(0.35, fract(sin(floor(qd) * 12.9898) * 43758.5453 + floor(el * 80.0) * 0.37));
-    col = mix(col, mix(uInkShadow, hor, 0.45), line * broken * lobes * uWeather.y * 0.5);
+  // DEWS aizuri-e storm sky: tiered Prussian-indigo / slate bokashi decks, mist horizon, etched rain needles
+  if (uWeather.x > 0.001 || uWeather.y > 0.001) {
+    vec3 sInk = mix(uInkShadow, uStormZen, 0.5), sSlate = mix(uCoolShadow, uStormHor, 0.45), sMist = mix(uStormHor, uHaze, 0.55);
+    vec4 st = wbStormSky(az, el, uWeather.x, uWeather.y, uTime, sInk, sSlate, sMist);
+    col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, uWeather.y) * 0.35));
   }
+  // lightning fissures from the strike's azimuth
   if (uWeather.z > 0.001) {
     float da = wrapA(az - uWeather.w);
     float jag = 0.012 * sin(el * 140.0 + 1.3) + 0.006 * sin(el * 410.0 + 0.4) + 0.003 * sin(el * 1100.0);
@@ -308,4 +375,78 @@ export class WoodblockSkyDome {
     this.mesh.geometry.dispose();
     this.material.dispose();
   }
+}
+
+// ------------------------------------------------------------------------------------------------ storm veil
+
+/** The storm veil's fragment: the card's own (azimuth, elevation above the painted horizon) through the storm sky. */
+export const WOODBLOCK_STORM_VEIL_FRAG = /* glsl */ `
+uniform vec3 uCam, uHaze, uStormInk, uStormSlate;
+uniform float uR, uFwdAzV, uTime, uWbExposure, uVeil;
+uniform vec4 uWeather;  // storm, rain, lightning, flash azimuth (rad)
+varying float vTh;
+varying float vY;
+${WB_TONE_GLSL}
+${WB_STORM_SKY_GLSL}
+void main() {
+  float el = atan((vY - uCam.y) / uR) - atan(-uCam.y / uR);
+  float az = uFwdAzV + radians(vTh);
+  // the mist is the sea's own storm haze (scene-linear), lifted into pigment space with the decks
+  vec3 mist = uHaze * uWbExposure;
+  vec4 st = wbStormSky(az, el, uWeather.x, uWeather.y, uTime, uStormInk, uStormSlate, mist);
+  vec3 c = st.rgb;
+  if (uWeather.z > 0.001) {
+    float da = atan(sin(az - uWeather.w), cos(az - uWeather.w));
+    c += vec3(0.85, 0.9, 1.0) * 0.3 * uWeather.z * exp(-abs(da) * 5.0) * smoothstep(0.0, 0.06, el);
+  }
+  c = wbAizuri(c, uAizuriSat);
+  float a = st.a * uVeil;
+  if (a < 0.003) discard;
+  gl_FragColor = vec4(c / max(uWbExposure, 1e-3), a);
+}`;
+
+/** The card uniforms the veil shares (same objects, so it rides exactly on the card the camera frame placed). */
+export type StormVeilCardUniforms = Record<"uCam" | "uFwdAzV" | "uR" | "uSpan" | "uYBot" | "uYTop", THREE.IUniform>;
+
+/**
+ * The aizuri-e storm sky over the painted horizon card (v3): the card's geometry and vertex placement pulled a hair
+ * toward the camera, blended over the card's band with the storm grade, never over the sea or the islands in front.
+ * A single-output overlay (no MRT ink), drawn after the card.
+ */
+export class WoodblockStormVeil {
+  readonly mesh: THREE.Mesh;
+  readonly material: THREE.ShaderMaterial;
+
+  constructor(geometry: THREE.BufferGeometry, card: StormVeilCardUniforms, haze: THREE.IUniform<THREE.Color>, maxAlpha = 0.96) {
+    this.material = new THREE.ShaderMaterial({
+      name: "hb_wb_storm_veil", vertexShader: BACKDROP_VERT, fragmentShader: WOODBLOCK_STORM_VEIL_FRAG,
+      uniforms: {
+        uCam: card.uCam, uFwdAzV: card.uFwdAzV, uR: card.uR, uSpan: card.uSpan, uYBot: card.uYBot, uYTop: card.uYTop,
+        uHaze: haze,
+        uWeather: { value: new THREE.Vector4() }, uTime: { value: 0 }, uVeil: { value: maxAlpha },
+        uStormInk: { value: new THREE.Color(WOODBLOCK_MOODS.storm.skyZenith).lerp(new THREE.Color("#264863"), 0.35) },
+        uStormSlate: { value: new THREE.Color(WOODBLOCK_MOODS.storm.skyHorizon).lerp(new THREE.Color(WOODBLOCK_MOODS.storm.coolShadow), 0.3) },
+        uWbExposure: woodblockGlobals.uWbExposure, uAizuriSat: woodblockGlobals.uAizuriSat,
+      },
+      transparent: true, depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+      side: THREE.DoubleSide, fog: false, toneMapped: false,
+    });
+    this.mesh = new THREE.Mesh(geometry, this.material);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 51;   // right after the card (renderOrder 50)
+    this.mesh.name = "sky-storm-veil";
+    this.mesh.castShadow = this.mesh.receiveShadow = false;
+    this.mesh.visible = false;
+  }
+
+  /** Storm grade, rain share, lightning flash and its azimuth; shown only over a visible card and under a storm. */
+  update(s: { storm: number; rain: number; lightning: number; flashAz: number; time: number }, cardVisible: boolean): void {
+    const u = this.material.uniforms;
+    (u.uWeather.value as THREE.Vector4).set(s.storm, s.rain, s.lightning, s.flashAz);
+    u.uTime.value = s.time;
+    this.mesh.visible = cardVisible && stormSkyCover(s.storm) * (u.uVeil.value as number) > 0.003;
+  }
+
+  dispose(): void { this.material.dispose(); }
 }

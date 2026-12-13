@@ -30,6 +30,7 @@ import { MAX_NIGHT_GLINTS } from "../lights/dyn-pool";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
+import type { SkyShared } from "../sky/sky-system";
 
 export type SeaState = 0 | 1 | 2 | 3;
 
@@ -309,7 +310,7 @@ export class OceanSystem implements WorldSystem {
     this.material.uniforms.uWakeLive.value = this.wake.live;
     if (this.woodblock) {
       this.material.userData.wbMrt = true;
-      Object.assign(this.material.uniforms, this.woodblockUniforms(layout));
+      Object.assign(this.material.uniforms, this.woodblockUniforms(layout, sky));
       if (layout.sea?.fairways) this.loadFairways(ctx, layout.sea.fairways);
       if (sailMod) {
         this.sailReflections = new sailMod.SailReflectionSystem();
@@ -527,8 +528,11 @@ export class OceanSystem implements WorldSystem {
     ctx.services.set("spray", spraySvc);
   }
 
-  /** v3 woodblock sea uniforms: altitude, exposure, aizuri-e, fairways, PSI arc, contour/ink pigments, Shoals shelf. */
-  private woodblockUniforms(layout: HarbourLayout): Record<string, THREE.IUniform> {
+  /**
+   * v3 woodblock sea uniforms: altitude, exposure, aizuri-e, fairways, PSI arc, contour/ink pigments, Shoals shelf,
+   * the dusk gold bars and the painted horizon's depression (the sea's storm mist and gold path run to the card).
+   */
+  private woodblockUniforms(layout: HarbourLayout, sky?: SkyShared): Record<string, THREE.IUniform> {
     const shoals = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
     let cx = -235, cz = -180, r = 44;
     if (shoals && shoals.length >= 3) {
@@ -550,6 +554,9 @@ export class OceanSystem implements WorldSystem {
       uWbInk: { value: new THREE.Color(WOODBLOCK_TOKENS.inkKeyline) },
       uWbShelfA: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefTurquoise) },
       uWbShelfB: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefIvory) },
+      uWbGoldDeep: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDuskGold) },
+      uWbGoldPale: { value: new THREE.Color(WOODBLOCK_TOKENS.paperRim) },
+      uHorizonDepr: sky?.uHorizonDepr ?? { value: 0.05 },
     };
   }
 

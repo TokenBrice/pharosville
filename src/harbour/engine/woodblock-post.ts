@@ -12,8 +12,8 @@
  *                           stale-data sumi fog flattened into bokashi planes (Pharos and the PSI beam stay clear).
  *   WoodblockFinishEffect   in the merged bloom pass (display-referred): the hue-preserving woodblock softclip
  *                           (exactly 1:1 on [0, 0.85], smooth HDR shoulder above, replacing AgX + the 3D LUT), the
- *                           screen-locked washi tooth (512² RG8, CSS pixels) and the static suyari-gasumi gold bands
- *                           at Atlas pitch, parting as the camera descends.
+ *                           screen-locked washi tooth (512² RG8, CSS pixels) and the static translucent cream-washi
+ *                           suyari-gasumi at Atlas pitch (an open sky notch over the sun), parting as the camera descends.
  *
  * GTAO, god rays and tilt-shift live in the legacy main EffectPass, which is disabled in woodblock mode.
  */
@@ -459,15 +459,25 @@ export class WoodblockCompositePass extends Pass {
 
 // ------------------------------------------------------------------------------------------------ finish
 
+/** Suyari-gasumi pigments: luminous warm-cream washi body and its gold-dust lip (sRGB). */
+export const SUYARI_CREAM = { lit: "#f5edd6", edge: "#e8d8b0" } as const;
+/** Peak suyari-gasumi opacity: translucent mist, never an opaque curtain. */
+export const SUYARI_OPACITY = 0.82;
+/** The top band's open sky notch (uv.x): the sun disc and the twin peaks always show through. */
+export const SUYARI_NOTCH = [0.35, 0.68] as const;
+
 const FINISH_FRAG = /* glsl */ `
 uniform sampler2D uPaper;
 uniform float uDpr, uAtlasMix, uNight, uTooth;
-uniform vec3 uBandGold, uBandInk;
+uniform vec3 uBandLit, uBandEdge;
 ${WB_SOFTCLIP_GLSL}
 float wbIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
-// Static suyari-gasumi: lobed gold cloud bands hugging the top and bottom margins at Atlas pitch. Lobes part
-// toward the frame edges and the bands withdraw as the camera descends to the Passage.
-float wbSuyari(vec2 uv, float k, float side) {
+// Static suyari-gasumi: translucent warm-cream washi mist fingers hugging the top and bottom margins at Atlas pitch.
+// Lobes part toward the frame edges and withdraw as the camera descends to the Passage. The top band keeps an open
+// sky notch across uv.x ${SUYARI_NOTCH[0].toFixed(2)}..${SUYARI_NOTCH[1].toFixed(2)}, so the sun disc and the twin peaks are never amputated.
+// Returns the band coverage; lip is the gold-dust edge share (1 at the feathered lip, 0 deep in the body).
+float wbSuyari(vec2 uv, float k, float side, out float lip) {
+  lip = 0.0;
   if (k <= 0.0) return 0.0;
   float part = 1.0 - k;
   float h = 0.0;
@@ -480,9 +490,20 @@ float wbSuyari(vec2 uv, float k, float side) {
     h = max(h, lobe * (0.055 + 0.03 * fract(fi * 0.618 + side * 0.4)));
   }
   h = (h + 0.03) * k;
+  if (side > 0.5) {
+    float notch = smoothstep(${(SUYARI_NOTCH[0] - 0.06).toFixed(2)}, ${SUYARI_NOTCH[0].toFixed(2)}, uv.x) * (1.0 - smoothstep(${SUYARI_NOTCH[1].toFixed(2)}, ${(SUYARI_NOTCH[1] + 0.06).toFixed(2)}, uv.x));
+    h *= 1.0 - 0.96 * notch;
+  }
   float y = side > 0.5 ? 1.0 - uv.y : uv.y;
   float aa = fwidth(y) * 1.5;
-  return 1.0 - smoothstep(h - aa, h + aa, y);
+  float feather = 0.014 + aa;
+  float body = 1.0 - smoothstep(h - feather, h + aa, y);
+  // two thin paper gaps part the band into long horizontal fingers (broken along x, never a solid curtain)
+  float g1 = (1.0 - smoothstep(0.0012, 0.0012 + aa + 0.0026, abs(y - h * 0.58))) * step(0.42, fract(uv.x * 2.7 + side * 0.37));
+  float g2 = (1.0 - smoothstep(0.0010, 0.0010 + aa + 0.0022, abs(y - h * 0.8))) * step(0.55, fract(uv.x * 3.9 + 0.21 + side * 0.53));
+  body *= 1.0 - 0.7 * max(g1, g2);
+  lip = smoothstep(h - 0.03, h - 0.004, y);
+  return body;
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
   vec3 c = wbSoftclip3(inputColor.rgb);
@@ -492,14 +513,15 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   float mid = smoothstep(0.06, 0.3, y) * (1.0 - smoothstep(0.6, 0.95, y));
   c += uTooth * (1.0 - 0.6 * uNight) * (mid * (0.045 * paper.x + 0.02 * paper.y) - c * 0.018 * max(paper.y, 0.0));
   float k = smoothstep(0.2, 0.55, uAtlasMix);
-  float band = max(wbSuyari(uv, k, 0.0), wbSuyari(uv, k, 1.0));
+  float lipB, lipT;
+  float bandB = wbSuyari(uv, k, 0.0, lipB), bandT = wbSuyari(uv, k, 1.0, lipT);
+  float band = max(bandB, bandT);
   if (band > 0.0) {
-    vec3 gold = uBandGold * (0.9 + 0.2 * paper.x) * mix(1.0, 0.42, uNight);
-    float speck = step(0.36, paper.x) * 0.12;
-    gold = mix(gold, gold * 1.18, speck);
-    float rimLine = band * (1.0 - smoothstep(0.0, 0.5, band - 0.5));
-    c = mix(c, gold, band * 0.92);
-    c = mix(c, uBandInk, clamp(rimLine * 0.35, 0.0, 1.0));
+    float lip = bandB >= bandT ? lipB : lipT;
+    // luminous washi parchment, gold dust gathering on the feathered lip
+    vec3 cream = mix(uBandLit, uBandEdge, lip) * (0.95 + 0.1 * paper.x) * mix(1.0, 0.42, uNight);
+    cream = mix(cream, uBandEdge * 1.06, step(0.34, paper.x) * lip * 0.35);
+    c = mix(c, cream, band * ${SUYARI_OPACITY.toFixed(2)});
   }
   float dither = wbIgn(gl_FragCoord.xy) + wbIgn(gl_FragCoord.xy + vec2(5.588, 7.31)) - 1.0;
   outputColor = vec4(c + dither / 255.0, inputColor.a);
@@ -517,8 +539,8 @@ export class WoodblockFinishEffect extends Effect {
         ["uAtlasMix", woodblockGlobals.uAtlasMix as THREE.Uniform],
         ["uNight", new THREE.Uniform(0)],
         ["uTooth", new THREE.Uniform(1)],
-        ["uBandGold", new THREE.Uniform(srgbVec("#e2c27a"))],
-        ["uBandInk", new THREE.Uniform(srgbVec(WOODBLOCK_TOKENS.inkKeyline))],
+        ["uBandLit", new THREE.Uniform(srgbVec(SUYARI_CREAM.lit))],
+        ["uBandEdge", new THREE.Uniform(srgbVec(SUYARI_CREAM.edge))],
       ]),
     });
     // display-referred, like the legacy ink/dither: softclip, paper and bands act on the printed values

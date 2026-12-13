@@ -21,7 +21,7 @@ import {
   type MeteorShower,
 } from "../season/calendar";
 import { meteorIntervalGain, milkyWayFootTh, milkyWayTiltDeg, spawnMeteor } from "./night-sky";
-import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
+import type { WoodblockSkyDome, WoodblockSkyState, WoodblockStormVeil } from "./woodblock-sky";
 import type { LinearMood } from "../world/woodblock-materials";
 
 /**
@@ -71,6 +71,31 @@ export interface SkyFront { coverFrom: number; coverTo: number; rainTo: number; 
 const stormOf = (cover: number) => THREE.MathUtils.smoothstep(cover, 0.38, 0.75);
 
 const D2R = Math.PI / 180;
+
+/**
+ * v3: the crescent floats over the starry Red Passage east of the Pharos lantern, never kissing its gallery: the
+ * painted moon's station keeps at least this many degrees east of the lantern's azimuth in the frame (the Passage
+ * moves it 18° east; a view whose station already clears the lantern, like the Waterline, keeps it), and the dome's
+ * moon takes the same eastward offset.
+ */
+export const WOODBLOCK_MOON_EAST_DEG = 18;
+/** Narrow (kakemono) frames: the moon stays this far (deg) inside the card's edge, yet never nearer the lantern than half the offset. */
+const MOON_EDGE_DEG = 2.6;
+
+/**
+ * The painted moon's station (deg from the forward azimuth, + = east/right) clear of the Pharos lantern's (v3).
+ * A station already WOODBLOCK_MOON_EAST_DEG clear (or a lantern outside the frame) is kept; otherwise the moon moves
+ * that far east of the lantern, or — on a frame too narrow for it — to the card's east edge if that still clears
+ * half the offset, else as far west of the lantern.
+ */
+export function moonStationClearOfLantern(moonDeg: number, lanternDeg: number, halfWidthDeg: number): number {
+  const clear = WOODBLOCK_MOON_EAST_DEG;
+  if (Math.abs(moonDeg - lanternDeg) >= clear || Math.abs(lanternDeg) > halfWidthDeg) return moonDeg;
+  const edge = halfWidthDeg - MOON_EDGE_DEG;
+  if (lanternDeg + clear <= edge) return lanternDeg + clear;
+  if (lanternDeg + clear / 2 <= edge) return edge;
+  return Math.max(-edge, Math.min(moonDeg, lanternDeg - clear / 2));
+}
 
 interface Bank { th: number; e: number; h: number; w: number; h0: number; w0: number; cell: number; mirror: number; slot: number; drift: number; dist: number; haze: number }
 
@@ -155,6 +180,7 @@ export class SkySystem implements WorldSystem {
   private readonly strikeDir = new THREE.Vector3();
   private readonly twilightDir = new THREE.Vector3();
   private readonly sunProj = new THREE.Vector3();
+  private readonly lanternDir = new THREE.Vector3();
   private readonly tmpC = new THREE.Color();
   private shadowDrift = (Date.now() / 1000) % 5000;
   /** W04: tonight's moon (age days, illuminated fraction); recomputed once a minute */
@@ -174,6 +200,10 @@ export class SkySystem implements WorldSystem {
   private domeMood: LinearMood | null = null;
   private moodOf: typeof import("../world/woodblock-materials") | null = null;
   private domeState: WoodblockSkyState | null = null;
+  /** v3: the aizuri-e storm sky blended over the painted card under DEWS stress (null on v1/v2). */
+  private veil: WoodblockStormVeil | null = null;
+  /** v3: the Pharos lantern's ground point (x, z), which the painted moon keeps clear of. */
+  private lantern: THREE.Vector2 | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
     this.camera.syncLayout(ctx.services.get("layout"));
@@ -221,14 +251,22 @@ export class SkySystem implements WorldSystem {
     if (forced) { this.shower = { shower: forced, strength: 1 }; this.meteorForced = true; this.meteorIn = 2; }
   }
 
-  /** v3: the woodblock dome takes the sky; the v2 card keeps computing (the sea's shared uniforms read it) but hides. */
+  /**
+   * v3: the world-azimuth woodblock dome fills the sky wherever the painted card is not; the camera frame keeps the
+   * card as the composition's art-directed backdrop (it re-shows it whenever its band is in frame), so under DEWS
+   * stress the aizuri-e storm veil prints over the card's band.
+   */
   private async initWoodblockDome(ctx: EngineContext): Promise<void> {
-    const [{ WoodblockSkyDome }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
+    const [{ WoodblockSkyDome, WoodblockStormVeil }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
     this.moodOf = mood;
     this.dome = new WoodblockSkyDome(0);
     this.dome.setLite(ctx.services.get("quality")?.tier === "low");
     this.mesh.visible = false;
     ctx.scene.add(this.dome.mesh);
+    this.veil = new WoodblockStormVeil(this.mesh.geometry, this.bd, ctx.uniforms.uHaze);
+    ctx.scene.add(this.veil.mesh);
+    const pharos = ctx.services.get("layout")?.landmarks?.find((l) => l.id === "pharos")?.position;
+    this.lantern = pharos ? new THREE.Vector2(pharos[0], pharos[2]) : null;
     this.domeMood = mood.blendMood({ noon: 1 });
     this.domeState = {
       sunDir: new THREE.Vector3(), sunVis: 0, moonDir: new THREE.Vector3(), moonVis: 0, moonIllum: 1, waxing: true,
@@ -245,7 +283,9 @@ export class SkySystem implements WorldSystem {
     lib.blendMood(lib.moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale: ctx.services.get("readings")?.fog ?? 0 }), mood);
     st.sunDir.copy(W.uSunDir.value);
     st.sunVis = sunVis;
-    st.moonDir.copy(this.moonDir);
+    // the dome's moon keeps the painted station's eastward offset (world azimuth: +x is east of north, -z)
+    const east = WOODBLOCK_MOON_EAST_DEG * D2R, c = Math.cos(east), s = Math.sin(east);
+    st.moonDir.set(this.moonDir.x * c - this.moonDir.z * s, this.moonDir.y, this.moonDir.z * c + this.moonDir.x * s);
     st.moonVis = moonShown;
     st.moonIllum = this.moonIllum;
     // waxing below half a synodic month; the lit limb mirrors in the southern hemisphere
@@ -266,6 +306,7 @@ export class SkySystem implements WorldSystem {
     st.cool = mood.coolShadow;
     dome.setLite(ctx.services.get("quality")?.tier === "low");
     dome.update(st);
+    this.veil?.update(st, this.mesh.visible);
   }
 
   /** W04: the real moon phase (decorative, like the clock); the lit limb mirrors in the southern hemisphere. */
@@ -447,7 +488,11 @@ export class SkySystem implements WorldSystem {
     const sunEl = elev(sunDir), moonEl = elev(moonDir);
     // Keep the discs in the open saddle. The local seasonal clock still steers the actual shadow light.
     const sunTh = Math.min(4.4 + 3.45 * Math.cos((hour - 12) * 0.31), Math.max(0, halfH / D2R - 2.1));
-    const moonTh = -2.8 + 1.1 * Math.sin(hour * Math.PI / 12);
+    const moonTh0 = -2.8 + 1.1 * Math.sin(hour * Math.PI / 12);
+    const lantern = this.dome ? this.lantern : null;
+    const moonTh = lantern
+      ? moonStationClearOfLantern(moonTh0, relAz(this.lanternDir.set(lantern.x - ctx.camera.position.x, 0, lantern.y - ctx.camera.position.z)), halfH / D2R)
+      : moonTh0;
     const visTop = Math.max(0.3, (depr - (pitch - vfov / 2)) / D2R);   // visible band height above the horizon (deg)
     // Keep the stamped disc clear of the compact toolbar without displacing the horizon.
     const openSky = Math.max(1.5, visTop - this.chartInset * vfov / D2R);
@@ -638,6 +683,7 @@ export class SkySystem implements WorldSystem {
 
   dispose(ctx: EngineContext): void {
     if (this.dome) { ctx.scene.remove(this.dome.mesh); this.dome.dispose(); this.dome = null; }
+    if (this.veil) { ctx.scene.remove(this.veil.mesh); this.veil.dispose(); this.veil = null; }
     ctx.scene.remove(this.mesh);
     this.mesh.geometry.dispose();
     this.material.dispose();

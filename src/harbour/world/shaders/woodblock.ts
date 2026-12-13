@@ -31,6 +31,12 @@ export const WOODBLOCK_KINDS: readonly WoodblockKind[] = ["arch", "terrain", "fo
 /** The 4-band mineral ramp's light thresholds (shadow core | shade | lit | paper highlight). */
 export const WOODBLOCK_BANDS = [0.24, 0.52, 0.86] as const;
 
+/**
+ * Tonal drama of the ramp: how much of the mood's Prussian ink pools into the shadow core, the sun plane's gain,
+ * how much paper the highlight band takes, and the sun-facing #ffe7ab gold-rim catchlight on crests, eaves, arches.
+ */
+export const WB_RAMP = { coreInk: 0.3, litGain: 0.96, paperMix: 0.3, rim: 0.48 } as const;
+
 /** Program names (material.name and customProgramCacheKey prefix). */
 export const WOODBLOCK_PROGRAMS: Record<WoodblockKind, string> = {
   arch: "hb_wb_arch",
@@ -88,6 +94,19 @@ export const woodblockGlobals = {
 export function atlasMixFor(distance: number, passage = 410, atlas = 1280): number {
   const t = Math.min(1, Math.max(0, (distance - passage) / Math.max(1, atlas - passage)));
   return t * t * (3 - 2 * t);
+}
+
+/** The rig fields the Atlas mix reads (CameraRig satisfies it). */
+export interface AtlasMixRig { readonly hasAltitudeCurve: boolean; readonly atlasMix: number; readonly distance: number }
+
+/**
+ * uAtlasMix for the live rig. With altitude knots (v3) it is the rig's own semantic altitude (its pitch, which the
+ * knots drive from distance / fitScale): a portrait kakemono backs the camera out (fitScale > 1) while staying in
+ * the Passage, so the raw distance would leak the Atlas suhama, PSI arc and suyari-gasumi into the Passage.
+ * Knot-less rigs keep the distance ramp.
+ */
+export function woodblockAtlasMix(rig: AtlasMixRig): number {
+  return rig.hasAltitudeCurve ? rig.atlasMix : atlasMixFor(rig.distance);
 }
 
 /** sRGB hex → linear RGB triple. */
@@ -196,14 +215,16 @@ vec3 wbHue(vec3 c, float k) { return mix(vec3(1.0), min(c / max(wbLuma(c), 1e-3)
 // A band edge stays one pixel wide however far the surface lies: the step widens with the screen derivative.
 float wbStep(float x, float t) { float w = max(fwidth(x) * 0.75, 1e-3); return smoothstep(t - w, t + w, x); }
 // 4-band mineral ramp: shadow core | cool shade | sun plane | paper highlight (thresholds ${WOODBLOCK_BANDS.join(" / ")}).
+// The press prints with drama: a deep Prussian-indigo core, a crisp blue-slate shade, a luminous warm limestone /
+// ochre sun plane and a crisp warm-cream paper highlight (never a timid overcast putty grey).
 vec3 wbRamp(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, vec3 sunTint, vec3 paperHi) {
   float b1 = wbStep(light, ${f(WOODBLOCK_BANDS[0])});
   float b2 = wbStep(light, ${f(WOODBLOCK_BANDS[1])});
   float b3 = wbStep(light, ${f(WOODBLOCK_BANDS[2])});
-  vec3 core = mix(albedo * 0.30 * wbHue(coolShadow, 0.55), inkShadow, 0.16);
-  vec3 shade = albedo * 0.56 * wbHue(coolShadow, 0.32);
-  vec3 lit = albedo * 0.9 * wbHue(sunTint, 0.45);
-  vec3 hi = mix(albedo * wbHue(sunTint, 0.6), paperHi, 0.22);
+  vec3 core = mix(albedo * 0.26 * wbHue(coolShadow, 0.7), inkShadow, ${f(WB_RAMP.coreInk)});
+  vec3 shade = albedo * 0.54 * wbHue(coolShadow, 0.48);
+  vec3 lit = albedo * ${f(WB_RAMP.litGain)} * wbHue(sunTint, 0.62);
+  vec3 hi = mix(albedo * 1.04 * wbHue(sunTint, 0.7), paperHi, ${f(WB_RAMP.paperMix)});
   return mix(mix(mix(core, shade, b1), lit, b2), hi, b3);
 }
 uniform float uAizuriSat;
@@ -374,7 +395,7 @@ void main() {
   float crest = smoothstep(0.05, 0.55, n.y + 0.35);
   float goldK = uWbGold * crest;
   float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.3, ndl) * shadow * goldK * (1.0 - 0.7 * uNight);
-  col += uWbRim * rim * 0.32;
+  col += uWbRim * rim * ${f(WB_RAMP.rim)};
   col += wbLanternPool(vWbWorld) * smoothstep(0.1, 0.6, n.y + 0.4) * ao;
 #ifdef WB_EMISSIVE
   // windows, lanterns, civic fires: lit with the town, capped on the night ladder (display-referred)

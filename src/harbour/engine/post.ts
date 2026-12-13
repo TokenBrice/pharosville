@@ -25,7 +25,7 @@ import { abortable } from "./transport";
 import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
-import { atlasMixFor, woodblockGlobals } from "../world/shaders/woodblock";
+import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass } from "./woodblock-post";
 
 /** The lazily imported woodblock press (engine/woodblock-post.ts); v2 harbours never load it. */
@@ -642,7 +642,8 @@ export class PostChain {
     woodblockGlobals.uWbExposure.value = exposure;
     // bloom now reads exposed values: keep the same scene-linear threshold
     this.bloom.luminanceMaterial.threshold = tod.bloomThreshold * exposure;
-    woodblockGlobals.uAtlasMix.value = atlasMixFor(rig.distance);
+    // semantic altitude (v3 knots: distance / fitScale), so a portrait kakemono backed out in the Passage stays Passage
+    woodblockGlobals.uAtlasMix.value = woodblockAtlasMix(rig);
     const night = uniforms?.uNight.value ?? 0;
     const stale = this.wbCtx?.services.get("readings")?.fog ?? 0;
     // the sumi composite carries the stale bank; the legacy sea-smoke pass would fog twice
