@@ -887,25 +887,26 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
       post++;
     }
   }
-  // the main soffit: ribs on the certified underside, coffers recessed between them, framed by longitudinal ribs
+  // the main soffit: warm limestone ribs on the certified underside, cedar coffers recessed between them, the whole
+  // grid framed by carved Bengara trim bands (the longitudinal margins and the coffer reveals in the deeper Bengara)
   const ribEdges = ARCH_RIBS.flatMap(r => [mid + r - 0.8, mid + r + 0.8]);
   const cuts = [...new Set([...span.underside.map(p => p[0]), ...ribEdges].map(s => +s.toFixed(4)))].sort((a, c) => a - c);
   const inRib = (s: number) => ARCH_RIBS.some(r => Math.abs(s - mid - r) <= 0.8 + 1e-6) || Math.abs(s - mid) > ARCH_RIBS[ARCH_RIBS.length - 1] + 0.8;
   const ci = half - 1.3, deep = 0.9;
   for (let i = 1; i < cuts.length; i++) {
     const s0 = cuts[i - 1], s1 = cuts[i], u0 = U(s0), u1 = U(s1);
+    // the Bengara trim band along both margins runs the full soffit, ribs and coffers alike
+    for (const sd of [-1, 1]) m.quad(at(s0, sd * ci, u0), at(s1, sd * ci, u1), at(s1, sd * half, u1), at(s0, sd * half, u0), P.bengara, [0, -1, 0]);
     if (inRib((s0 + s1) / 2)) {
-      m.quad(at(s0, -half, u0), at(s1, -half, u1), at(s1, half, u1), at(s0, half, u0), P.limeShade, [0, -1, 0]);
+      m.quad(at(s0, -ci, u0), at(s1, -ci, u1), at(s1, ci, u1), at(s0, ci, u0), P.lime, [0, -1, 0]);
       continue;
     }
     m.quad(at(s0, -ci, u0 + deep), at(s1, -ci, u1 + deep), at(s1, ci, u1 + deep), at(s0, ci, u0 + deep), P.cedar, [0, -1, 0]);
-    for (const sd of [-1, 1]) {
-      m.quad(at(s0, sd * ci, u0), at(s1, sd * ci, u1), at(s1, sd * half, u1), at(s0, sd * half, u0), P.limeShade, [0, -1, 0]);
-      m.quad(at(s0, sd * ci, u0), at(s1, sd * ci, u1), at(s1, sd * ci, u1 + deep), at(s0, sd * ci, u0 + deep), P.ashlarDeep, out(-sd));
-    }
-    // rib flanks facing into the coffer
+    for (const sd of [-1, 1])
+      m.quad(at(s0, sd * ci, u0), at(s1, sd * ci, u1), at(s1, sd * ci, u1 + deep), at(s0, sd * ci, u0 + deep), P.bengaraDark, out(-sd));
+    // rib flanks facing into the coffer: carved Bengara reveals
     for (const [e, u, f] of [[s0, u0, 1], [s1, u1, -1]] as Vec3[]) if (inRib(e - f * 0.01))
-      m.quad(at(e, -ci, u), at(e, ci, u), at(e, ci, u + deep), at(e, -ci, u + deep), P.ashlar, along(f));
+      m.quad(at(e, -ci, u), at(e, ci, u), at(e, ci, u + deep), at(e, -ci, u + deep), P.bengaraDark, along(f));
   }
   // slender cutwater piers and the abutments: stepped plinths, ashlar course trims, an impost under the springing
   for (const [i, pier] of b.piers.entries()) {
@@ -1149,8 +1150,11 @@ function arm(m: Mesher, a: Vec3, b: Vec3, w: number) {
 /**
  * An undulating cloud pad: a 6-7 point lens whose waist rises and dips around its rim; a domed crown fan and a flat
  * underside share every rim vertex (the crown colour grades into the rim tone), all with outward dome-projected normals.
+ * `belly` > 0 rounds the underside into a shaded dome hanging that share of `thick` below the waist (niwaki clouds):
+ * from low eyes the pad then reads as a plump sculpted cloud, not a plate.
  */
-function pad(m: Mesher, c: Vec3, rx: number, rz: number, thick: number, phase: number, rim: string, crown: string, seed: number, n = 7) {
+function pad(m: Mesher, c: Vec3, rx: number, rz: number, thick: number, phase: number, rim: string, crown: string, seed: number, n = 7,
+  belly = 0) {
   const o: Vec3 = [c[0], c[1] - Math.max(rx, rz) * 0.85, c[2]];
   const norm = (p: Vec3): Vec3 => {
     const d: Vec3 = [p[0] - o[0], p[1] - o[1], p[2] - o[2]], l = Math.hypot(...d);
@@ -1163,26 +1167,51 @@ function pad(m: Mesher, c: Vec3, rx: number, rz: number, thick: number, phase: n
   const top: Vec3 = [c[0], c[1] + thick * 0.65, c[2]], wn = waist.map(norm), tn = norm(top), S = 0.86;
   m.as("foliage");
   for (let i = 0; i < n; i++) m.tri(top, waist[(i + 1) % n], waist[i], [crown, rim, rim], [tn, wn[(i + 1) % n], wn[i]], [1, S, S]);
+  if (belly > 0) {
+    // the hanging belly: a fan to a low centre sharing the crown's rim vertices (they weld), its AO deepening toward the
+    // shadowed core and its normal tipped down
+    const low: Vec3 = [c[0], c[1] - thick * belly, c[2]], ln: Vec3 = [0, -1, 0], B = 0.6;
+    for (let i = 0; i < n; i++) m.tri(low, waist[i], waist[(i + 1) % n], rim, [ln, wn[i], wn[(i + 1) % n]], [B, S, S]);
+    return;
+  }
   for (let i = 1; i < n - 1; i++) m.tri(waist[0], waist[i], waist[i + 1], rim, [wn[0], wn[i], wn[i + 1]], [S, S, S]);
 }
 
-/** Niwaki umbrella pine (6-15 m): a curving cedar trunk and 3-6 broad (6-9 m) undulating cloud pads on branch arms. */
+/** Niwaki cloud volume: pad dome depth over the Phase 3 plates, hanging belly (share of the pad's depth), trunk girth. */
+export const NIWAKI_DOME = 1.6, NIWAKI_BELLY = 0.42, NIWAKI_TRUNK = 1.35;
+
+/**
+ * Niwaki umbrella pine (6-15 m): a sturdy tapered curving cedar trunk and 3-6 broad (6-9 m) plump cloud pads on branch
+ * arms, each domed NIWAKI_DOME deep with a shaded hanging belly; taller pines add an overlapping lower skirt tier tucked
+ * in against the trunk, so from the Passage and the waterline the tree reads as stacked sculpted clouds, not plates on wires.
+ */
 function niwaki(m: Mesher, t: Tree, canopy: Canopy) {
   const { x, y, z, h, seed } = t, lean = noise(seed, 1) * Math.PI, bend = 0.4 + 0.09 * h * (0.6 + 0.4 * noise(seed, 2));
   const spine: Vec3[] = [0, 0.55, 1].map(k => [
     x + Math.cos(lean) * bend * (k * 2.2 - 1.5 * k * k), y - 0.4 + k * h * 0.9, z + Math.sin(lean) * bend * (k * 2.2 - 1.5 * k * k)]);
-  const r0 = 0.18 + 0.03 * h;
+  const r0 = (0.18 + 0.03 * h) * NIWAKI_TRUNK;
   trunk(m, spine, [r0, r0 * 0.62, r0 * 0.4], seed);
   const pads = 3 + (h > 8.5 ? 1 : 0) + (h > 12.5 ? 1 : 0) + (h > 14 && noise(seed, 3) > 0 ? 1 : 0);
   const crownR = Math.min(4.5, 2.8 + 0.14 * h), top = spine[2];
-  pad(m, [top[0], y + h, top[2]], crownR, crownR * (0.82 + 0.1 * noise(seed, 40)), 0.6 + 0.05 * h, lean, P.pine[0], P.pine[2], seed, 7);
+  pad(m, [top[0], y + h, top[2]], crownR, crownR * (0.82 + 0.1 * noise(seed, 40)), (0.6 + 0.05 * h) * NIWAKI_DOME, lean, P.pine[0], P.pine[2], seed, 7,
+    NIWAKI_BELLY);
   canopy.push([top[0], top[2], crownR * 0.9]);
+  const sp = spine[1];
   for (let k = 1; k < pads; k++) {
     const level = 0.5 + 0.32 * (k - 1) / Math.max(1, pads - 2), a = lean + 0.9 + k * 2 * Math.PI / (pads - 1) + 0.5 * noise(seed, 10 + k);
     const r = crownR * (0.68 + 0.16 * level) * (1 + 0.1 * noise(seed, 30 + k)), reach = crownR * (1.42 - 0.3 * level) * (0.92 + 0.16 * noise(seed, 20 + k));
-    const sp = spine[1], center: Vec3 = [sp[0] + Math.cos(a) * reach, y + h * level, sp[2] + Math.sin(a) * reach];
+    const center: Vec3 = [sp[0] + Math.cos(a) * reach, y + h * level, sp[2] + Math.sin(a) * reach];
     arm(m, [lerp(sp[0], top[0], level - 0.5), center[1] - 0.8, lerp(sp[2], top[2], level - 0.5)], [center[0], center[1] - 0.25, center[2]], 0.14 + 0.012 * h);
-    pad(m, center, r, r * (0.76 + 0.1 * noise(seed, 50 + k)), 0.5 + 0.04 * h, a, P.pine[0], level > 0.68 ? P.pine[2] : P.pine[1], seed + k, 6);
+    pad(m, center, r, r * (0.76 + 0.1 * noise(seed, 50 + k)), (0.5 + 0.04 * h) * NIWAKI_DOME, a, P.pine[0], level > 0.68 ? P.pine[2] : P.pine[1], seed + k, 6,
+      NIWAKI_BELLY);
+    canopy.push([center[0], center[2], r * 0.9]);
+  }
+  if (h > 8.5) {
+    // the lower skirt tier: a smaller cloud low on the trunk, half under the first arm's pad, overlapping it
+    const a = lean + 0.9 + Math.PI / (pads - 1) + 0.4 * noise(seed, 60), r = crownR * 0.62, reach = crownR * 0.72;
+    const center: Vec3 = [sp[0] + Math.cos(a) * reach, y + h * 0.36, sp[2] + Math.sin(a) * reach];
+    arm(m, [sp[0], center[1] - 0.6, sp[2]], [center[0], center[1] - 0.2, center[2]], 0.13 + 0.01 * h);
+    pad(m, center, r, r * 0.8, (0.45 + 0.035 * h) * NIWAKI_DOME, a, P.pine[0], P.pine[1], seed + 17, 6, NIWAKI_BELLY);
     canopy.push([center[0], center[2], r * 0.9]);
   }
 }
@@ -1267,10 +1296,11 @@ function heroNiwaki(m: Mesher, t: Tree, dir: Vec2, scale: number, canopy: Canopy
     const reach = out * (1.15 * k * k - 0.22 * Math.sin(Math.PI * k)), wob = 0.9 * Math.sin(2.6 * k * Math.PI + seed) * k;
     return [x + dir[0] * reach + side[0] * wob, y - 0.4 + h * k * (1 - 0.18 * k), z + dir[1] * reach + side[1] * wob];
   });
-  const r0 = (0.22 + 0.035 * h) * (0.85 + 0.3 * (scale - 1));
+  const r0 = (0.22 + 0.035 * h) * (0.85 + 0.3 * (scale - 1)) * NIWAKI_TRUNK;
   trunk(m, spine, [r0, r0 * 0.8, r0 * 0.64, r0 * 0.5, r0 * 0.38], seed);
   const spread = Math.min(4.5, 2.8 + 0.14 * h) * scale, top = spine[4];
-  pad(m, [top[0], top[1] + 0.35, top[2]], spread * 0.86, spread * 0.68, 0.5 + 0.035 * h, heading, P.pine[0], P.pine[2], seed, 8);
+  pad(m, [top[0], top[1] + 0.35, top[2]], spread * 0.86, spread * 0.68, (0.5 + 0.035 * h) * NIWAKI_DOME, heading, P.pine[0], P.pine[2], seed, 8,
+    NIWAKI_BELLY);
   canopy.push([top[0], top[2], spread * 0.7]);
   const tiers = 4 + (h > 9.5 ? 1 : 0);
   for (let k = 1; k < tiers; k++) {
@@ -1279,7 +1309,8 @@ function heroNiwaki(m: Mesher, t: Tree, dir: Vec2, scale: number, canopy: Canopy
     const seaward = spread * (0.55 - 0.3 * level), lateral = spread * (0.62 + 0.1 * noise(seed, 40 + k)) * sign;
     const center: Vec3 = [sp[0] + dir[0] * seaward + side[0] * lateral, sp[1] + 0.6, sp[2] + dir[1] * seaward + side[1] * lateral];
     arm(m, [sp[0], sp[1] - 0.2, sp[2]], [center[0], center[1] - 0.3, center[2]], 0.16 + 0.012 * h);
-    pad(m, center, r, r * 0.66, 0.36 + 0.03 * h, heading + sign, P.pine[0], level > 0.6 ? P.pine[2] : P.pine[1], seed + k, 7);
+    pad(m, center, r, r * 0.66, (0.36 + 0.03 * h) * NIWAKI_DOME, heading + sign, P.pine[0], level > 0.6 ? P.pine[2] : P.pine[1], seed + k, 7,
+      NIWAKI_BELLY);
     canopy.push([center[0], center[2], r * 0.85]);
   }
 }

@@ -160,7 +160,9 @@ export const ports: PortSpec[] = [
     isle: { ru: 62, rn: 50, seed: 4, headland: -1, landmark: "pavilion", lobe: [-1.3, 22, 0.5], islets: [[-2.3, 9, 7.5]] } },
   { chain: "Base", elevation: 19, target: 53, flags: 1, at: [74, 438], facing: 176 * deg, runs: [92, 74], back: 42, slide: -4,
     isle: { ru: 66, rn: 50, seed: 5, headland: 1, landmark: "exedra", lobe: [-0.6, 18, 0.5], islets: [[-1.8, 10, 6.5], [-2.6, 6, 4]] } },
-  { chain: "Arbitrum", elevation: 21, target: 37, flags: 0, at: [-250, 400], facing: 134 * deg, runs: [62, 80], back: 40, slide: 6,
+  // Arbitrum's inner (north-west) finger is kept short (46 m run) and the cove sits 12 m further south-west, so that
+  // neither the finger nor its moored hulls reach the bottom-left corner of the 600x720 portrait landing frame.
+  { chain: "Arbitrum", elevation: 21, target: 37, flags: 0, at: [-262, 412], facing: 134 * deg, runs: [62, 46], back: 40, slide: 6,
     isle: { ru: 60, rn: 48, seed: 6, headland: -1, landmark: "belvedere", lobe: [-2.4, 20, 0.45], islets: [[-1.1, 9, 6]] } },
   { chain: "Polygon", elevation: 18, target: 33, flags: 0, at: [-452, 176], facing: 82 * deg, runs: [72, 56], back: 38, slide: -8,
     isle: { ru: 58, rn: 46, seed: 7, headland: 1, landmark: "obelisk", lobe: [-1.6, 17, 0.55], islets: [[-2.4, 8, 5.5], [-0.8, 12, 4.5]] } },
@@ -597,9 +599,10 @@ export function buildWorld(): World {
   ];
   const passage = { target: [-6, 16, -56] as Vec3, distance: 410, pitchDeg: 15, yawDeg: 0, fovDeg: 37 };
   const atlas = { target: [0, 0, 15] as Vec3, distance: 1280, pitchDeg: 58, yawDeg: 0, fovDeg: 44 };
-  // A boat's-eye frame ~7.5 m above the Red Passage, ~62 m south of the main span, looking up under the coffered arch at
-  // the whole Pharos (centre left) with generous headroom under the arch soffit rib for the finial and PSI beam.
-  const waterline = { target: [-47.2, 42.5, 0.3] as Vec3, distance: 136, pitchDeg: -15.3, yawDeg: 19.8, fovDeg: 46 };
+  // A boat's-eye frame ~6.6 m above the Red Passage, ~40 m south of the main span, looking up under the coffered arch at
+  // the whole Pharos (centre left) with at least WATERLINE_HEADROOM (12% of the frame height) of open sky between the
+  // statue's zenith ray and the arch soffit rib above it, so the finial, its smoke and the PSI beam never graze the arch.
+  const waterline = { target: [-45.2, 59.7, -5.8] as Vec3, distance: 136, pitchDeg: -23, yawDeg: 19.8, fovDeg: 46 };
   const names: Record<string, [string, string]> = {
     stormstation: ["storm-mast", "Storm Station"], shipyard: ["slipway", "The Shipyard"],
     customs: ["customs-house", "Customs House"], warehouse: ["warehouse", "Bonded Warehouse"],

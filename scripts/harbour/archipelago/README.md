@@ -77,10 +77,23 @@ terrain in the BVH; `checkReefStacks` keeps each 6 m beyond every Shoals hull's
 swing envelope and every fairway edge, and under every passage sightline.
 
 `checkWaterline` certifies the `waterline` preset at 16:10: the whole Pharos
-(seat to statue) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.88],
-the arch crown sits in the upper-right third, the lower-right quarter is open
-water, the eye sees the tower, lantern and Red Passage water unobstructed,
-and the rig's 3 m boom sweep is clear.
+(seat to statue) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.56]
+from a boat's eye 2-12 m above the water, the arch crown frames the top of the
+frame right of centre (NDC y 0.78-0.95), the soffit rib keeps at least
+`WATERLINE_HEADROOM` (12% of the frame height) of open sky above the statue's
+zenith ray, the lower-right quarter is open water, the eye sees the tower,
+lantern and Red Passage water unobstructed, and the rig's 3 m boom sweep is
+clear. The arch soffit's limestone ribs and cedar coffers are framed by carved
+Bengara trim bands (margins and coffer reveals).
+
+Niwaki pads are domed `NIWAKI_DOME` (1.6x) deep with a shaded hanging belly
+(`NIWAKI_BELLY`) that shares the crown's rim vertices, on trunks `NIWAKI_TRUNK`
+(1.35x) sturdier; pines over 8.5 m add an overlapping lower skirt tier. The
+cell GLBs stay at or under 860,000 B.
+
+Arbitrum's inner finger keeps a 46 m run and its cove sits 12 m further
+south-west, so neither the finger nor its hulls reach the 600x720 portrait
+landing frame (the offline suite checks it).
 
 The content digest covers the layout, simulation answers, algorithm metadata
 and all asset hashes with the digest and derived seed key blanked to avoid

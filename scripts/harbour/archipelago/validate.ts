@@ -367,11 +367,17 @@ export function checkForum(w: World) {
 export const WATERLINE_ASPECT = 1.6;
 /** The Pharos v3 GLB's plan bounds about its origin (x, z): the courtyard krepis and its stair foot (+Z). */
 const PHAROS_PLAN = { x: [-25.6, 25.6], z: [-25.6, 34.6] };
+/**
+ * Open night sky (share of the frame height) the waterline frame keeps between the Pharos statue's zenith ray and the
+ * first solid (the Heptastadion's soffit rib) straight above it, so the finial, its smoke and the PSI beam never graze.
+ */
+export const WATERLINE_HEADROOM = 0.12;
 
 /**
  * The waterline preset at 16:10, analytically: the whole Pharos (krepis corners at the seat up to the statue's
- * zenith ray) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.88]; the Heptastadion's crown frames the upper
- * right (upper third, right of centre) without blocking the tower; the lower-right quarter is open water, not a
+ * zenith ray) projects inside NDC x in [-0.82, 0.82], y in [-0.85, 0.56] from a boat's eye above the water; the
+ * Heptastadion's crown frames the top of the frame (NDC y 0.78-0.95, right of centre) without blocking the tower, and
+ * its soffit rib keeps WATERLINE_HEADROOM of open sky over the statue's zenith ray; the lower-right quarter is open water, not a
  * clipped bridge wall; sightlines from the eye to every metre-band of the tower, its lantern and the Red Passage
  * water are clear of every solid triangle; and the rig's boom (a 3 m sphere swept from the target to the eye, as
  * CameraRig.sync does) is clear, so the rig shows exactly the frame certified here.
@@ -380,6 +386,7 @@ export function checkWaterline(bvh: OcclusionBVH, w: World) {
   const p = w.camera.presets.waterline!, rad = Math.PI / 180, yaw = p.yawDeg * rad, pitch = p.pitchDeg * rad;
   const cam = new PerspectiveCamera(p.fovDeg, WATERLINE_ASPECT, 1, 20000), target = new Vector3(...p.target);
   const eye = new Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(target);
+  assert(eye.y > 2 && eye.y < 12, "The waterline eye is not a boat's eye above the water: " + eye.y.toFixed(2));
   cam.position.copy(eye);
   cam.lookAt(target);
   cam.updateMatrixWorld(true);
@@ -395,7 +402,18 @@ export function checkWaterline(bvh: OcclusionBVH, w: World) {
   assert(frame.x0 >= -0.82 && frame.x1 <= 0.82 && frame.y0 >= -0.85 && frame.y1 <= 0.88,
     "Pharos outside the waterline frame " + JSON.stringify(frame));
   const grand = w.bridges[0], { length, point } = axis(grand), [cx, cz] = point(length / 2), crown = ndc([cx, 42, cz]);
-  assert(crown.z < 1 && crown.x > 0.2 && crown.x < 0.95 && crown.y > 1 / 3 && crown.y < 0.95, `Arch crown at ${crown.x}, ${crown.y}`);
+  assert(crown.z < 1 && crown.x > 0.2 && crown.x < 0.95 && crown.y >= 0.78 && crown.y <= 0.95, `Arch crown at ${crown.x}, ${crown.y}`);
+  assert(frame.y1 <= 0.56, "Pharos finial too high in the waterline frame: " + frame.y1);
+  // headroom: march up the screen column of the statue's zenith ray (and 3% either side) to the first solid triangle
+  const tip = ndc([px, PHAROS_TOP, pz]), up = new Vector3();
+  let soffit = 1;
+  for (let y = tip.y; y <= 1 && soffit === 1; y += 0.002) for (const dx of [-0.03, 0, 0.03]) {
+    up.set(tip.x + dx, y, 0.5).unproject(cam).sub(eye).normalize();
+    if (raycastOcclusionBVH(bvh, eye.x, eye.y, eye.z, up.x, up.y, up.z, 2000)) { soffit = y; break; }
+  }
+  const headroom = (soffit - tip.y) / 2;
+  assert(soffit < 1, "No arch soffit above the Pharos in the waterline frame");
+  assert(headroom >= WATERLINE_HEADROOM, `Waterline finial headroom ${(100 * headroom).toFixed(1)}% under the soffit rib`);
   const clear = (q: Vec3) => !segmentOccludedByBVH(bvh, eye.x, eye.y, eye.z, ...q);
   for (let y = py + 8; y < PHAROS_TOP; y += 4) assert(clear([px, y, pz]), "The arch hides the Pharos at " + y.toFixed(0) + " m");
   assert(clear([px, PHAROS_LANTERN, pz]) && clear([px, PHAROS_TOP, pz]), "Pharos lantern hidden from the waterline");
@@ -418,7 +436,8 @@ export function checkWaterline(bvh: OcclusionBVH, w: World) {
   // the rig's boom: the 3 m sphere sweep from 12% (at most 30 m) out of the target to the eye never strikes
   const s0 = Math.min(p.distance * 0.12, 30) / p.distance, start = target.clone().lerp(eye, s0);
   assert(sweepSphereOcclusionBVH(bvh, start.x, start.y, start.z, eye.x, eye.y, eye.z, 3) >= 1, "The waterline boom strikes the BVH");
-  return { pharos: frame, crown: [+crown.x.toFixed(3), +crown.y.toFixed(3)], lowerRight: solid / rays, eye: eye.toArray().map(v => +v.toFixed(2)) };
+  return { pharos: frame, crown: [+crown.x.toFixed(3), +crown.y.toFixed(3)], headroom: +headroom.toFixed(4), lowerRight: solid / rays,
+    eye: eye.toArray().map(v => +v.toFixed(2)) };
 }
 
 // ------------------------------------------------------------------ the canopy
