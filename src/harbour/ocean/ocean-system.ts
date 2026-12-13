@@ -562,6 +562,7 @@ export class OceanSystem implements WorldSystem {
 
   /** Static undirected fairway map (RG: distance to the axis, strength): optional, the sea is whole without it. */
   private loadFairways(ctx: EngineContext, url: string): void {
+    if (!ctx.assets?.texture) return;
     void ctx.assets.texture(url, false).then((tex) => {
       if (this.disposed) return;
       tex.colorSpace = THREE.NoColorSpace;
@@ -717,7 +718,7 @@ export class OceanSystem implements WorldSystem {
   private coastAt(x: number, z: number): number {
     const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
     if (u < 0 || u > 1 || v < 0 || v > 1) return 200;
-    const k = sdfMainlandFade(x, z, this.scx, this.scz);
+    const k = this.woodblock ? 0 : sdfMainlandFade(x, z, this.scx, this.scz);
     const r = this.sampleCoastLinear(u, v);
     return (r + (1 - r) * k - 0.5) * SDF_COAST_RANGE;
   }
@@ -726,7 +727,7 @@ export class OceanSystem implements WorldSystem {
     const coast = this.coastAt(x, z);
     if (coast < 56) {
       const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
-      const k = sdfMainlandFade(x, z, this.scx, this.scz);
+      const k = this.woodblock ? 0 : sdfMainlandFade(x, z, this.scx, this.scz);
       const g = this.sampleDepthLinear(u, v);
       const depth = (k > 0 ? g + (1 - g) * k : g) * 40;
       const eS = 0.004;

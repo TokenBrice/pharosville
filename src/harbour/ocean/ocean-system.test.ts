@@ -356,6 +356,7 @@ describe("Ocean render order and wave sampling", () => {
 
     vi.stubGlobal("location", { search: "", hash: "" });
     const layout = (await import("../data/layout.json")).default as unknown as {
+      version?: number;
       bounds: { min: [number, number, number]; max: [number, number, number] };
       sea: { bounds: [number, number, number, number] };
     };
@@ -427,7 +428,8 @@ describe("Ocean render order and wave sampling", () => {
     const scz = (layout.bounds.min[2] + layout.bounds.max[2]) / 2;
     const gpuShoalRef = (x: number, z: number): [number, number, number] => {
       const u = (x - bx0) / bw, v = (z - bz0) / bh;
-      const mf = sdfMainlandFade(x, z, scx, scz);
+      // v3 has no retired mainland: the woodblock sea shader drops the 470..560 m radial fade (surface.ts `local`)
+      const mf = layout.version === 3 ? 0 : sdfMainlandFade(x, z, scx, scz);
       const r0 = sampleGpuRgba8(mips[0]!, u, v, 0);
       const g0 = sampleGpuRgba8(mips[0]!, u, v, 1);
       const coast = ((r0 + (1 - r0) * mf) - 0.5) * SDF_COAST_RANGE;
@@ -443,25 +445,39 @@ describe("Ocean render order and wave sampling", () => {
       return shoalCoordsCpu(x, z, depth, coast, snx, snz, out);
     };
 
-    // Exact reported near-saddle shoreline point (-331.26738, -84.06113): CPU matches GPU-uploaded RGBA8 mip-2
-    const cpuPt: [number, number, number] = [0, 0, 0];
-    priv.evalShoalAt(-331.26738, -84.06113, cpuPt);
-    const gpuPt = gpuShoalRef(-331.26738, -84.06113);
-    expect(Math.hypot(cpuPt[0] - gpuPt[0], cpuPt[1] - gpuPt[1])).toBeLessThan(1e-3);
+    // Shipped v3 shorelines across the archipelago (the Shoals shelf first: the strongest shoaling on the chart).
+    // Each must genuinely shoal (inside the 0..28 m coastal band with a live shoalK) so the parity is not vacuous,
+    // and the CPU buoyancy must match the GPU-uploaded RGBA8 mip-0 / mip-2 reference.
+    expect(layout.version).toBe(3);
+    const shorePts: Array<[number, number]> = [[-282, -200], [-260, -134], [296, -178], [392, 364], [-518, 152], [-252, 356], [262, -398], [-44, -94], [572, -124]];
+    for (const [px, pz] of shorePts) {
+      const cpuPt: [number, number, number] = [0, 0, 0];
+      const coast = priv.evalShoalAt(px, pz, cpuPt);
+      expect(coast, `coast at ${px},${pz}`).toBeGreaterThan(0);
+      expect(coast, `coast at ${px},${pz}`).toBeLessThan(28);
+      expect(cpuPt[2], `shoalK at ${px},${pz}`).toBeGreaterThan(0.02);
+      const gpuPt = gpuShoalRef(px, pz);
+      expect(Math.hypot(cpuPt[0] - gpuPt[0], cpuPt[1] - gpuPt[1]), `parity at ${px},${pz}`).toBeLessThan(1e-3);
+      expect(cpuPt[2]).toBeCloseTo(gpuPt[2], 4);
+    }
 
-    // Exact reported shoreline texel-boundary crossing at z = -81.570898 m
-    const zCross = -81.570898;
+    // Shoals shoreline crossing of a mip-2 texel centre / mip-0 texel edge at x = -280.5 m (0.75 m texels from -768)
+    const zCross = -201.13;
+    const xEdge = -280.5;
     const a: [number, number, number] = [0, 0, 0];
     const b: [number, number, number] = [0, 0, 0];
-    priv.evalShoalAt(-318.572188, zCross, a);
-    priv.evalShoalAt(-318.562188, zCross, b);
+    const crossCoast = priv.evalShoalAt(xEdge - 0.005, zCross, a);
+    expect(crossCoast).toBeGreaterThan(0);
+    expect(crossCoast).toBeLessThan(28);
+    expect(a[2]).toBeGreaterThan(0.2);
+    priv.evalShoalAt(xEdge + 0.005, zCross, b);
     expect(b[0]).toBeGreaterThan(a[0]);
     expect(Math.hypot(b[0] - a[0], b[1] - a[1])).toBeLessThan(0.05);
 
     const cache = hullSwellCache(), heights = new Float64Array(5);
     for (const sea of SEA_STATES) {
       priv.seaU.value.x = sea.amp;
-      for (const x of [-318.57, -331.27, 50, 750]) {
+      for (const x of [xEdge, -282, 50, 750]) {
         ocean.hullHeights(x, zCross, 8, 3, -1, 2, heights, cache);
         const samples = [[x, zCross], [x + 8, zCross + 3], [x - 8, zCross - 3], [x - 1, zCross + 2], [x + 1, zCross - 2]];
         samples.forEach(([sx, sz], i) => {
@@ -473,10 +489,10 @@ describe("Ocean render order and wave sampling", () => {
       }
     }
 
-    // Fine 0.01 m sweep across [-319.0, -318.0] verifying monotonic shoal X and smooth buoyancy height
-    let prevH = ocean.heightAt(-319.0, zCross);
-    priv.evalShoalAt(-319.0, zCross, a);
-    for (let x = -318.99; x <= -318.0001; x += 0.01) {
+    // Fine 0.01 m sweep across [-281.5, -279.5] (two mip-0 edges, one mip-2 centre) verifying monotonic shoal X and smooth buoyancy height
+    let prevH = ocean.heightAt(xEdge - 1, zCross);
+    priv.evalShoalAt(xEdge - 1, zCross, a);
+    for (let x = xEdge - 0.99; x <= xEdge + 0.9999; x += 0.01) {
       priv.evalShoalAt(x, zCross, b);
       expect(b[0] - a[0], `x=${x.toFixed(2)}`).toBeGreaterThan(0.002);
       const hNow = ocean.heightAt(x, zCross);

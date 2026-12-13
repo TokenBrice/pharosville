@@ -659,7 +659,9 @@ export class ToroNagashi {
     if (!this.n) return;
     if (moving) this.t += dt;
     for (let i = 0; i < this.n; i++) {
-      let [x, z, fade, yaw] = toroAt(this.site, i, this.n, this.t);
+      const at = toroAt(this.site, i, this.n, this.t);
+      const yaw = at[3];
+      let [x, z, fade] = at;
       for (const [kx, kz, kr] of keepOff) {
         const dx = x - kx, dz = z - kz, d = Math.hypot(dx, dz), r = kr + 1.2;
         if (d < r && d > 1e-3) { x = kx + dx / d * r; z = kz + dz / d * r; }
