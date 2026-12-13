@@ -62,6 +62,24 @@ export function printedFraction(len: number, mast: number): number {
   return Math.min(1, Math.max(0.05, (mast * REFLECTION_PRINT_MASTS) / len));
 }
 
+/** Woodblock harmony under the hero sails (Phase 3A): a gentle print at Passage and Waterline. */
+export const REFLECTION_STRENGTH = 0.72;
+/** Dusk: the mirrored cloth warms toward this parchment gold (its own value kept); night: it settles into Prussian ink. */
+export const REFLECTION_DUSK = "#efd29c";
+export const REFLECTION_NIGHT = "#28445c";
+/** uAtlasMix over which the stack fades out (gone by the Atlas: the swollen glyphs print without a mirror). */
+export const REFLECTION_ATLAS_FADE: readonly [number, number] = [0.2, 0.8];
+/** Opacity scale at night (the reflections sit back under the night ladder's lamps and windows). */
+export const REFLECTION_NIGHT_ALPHA = 0.7;
+
+const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/** CPU twin of the shader's twilight weight: 0 by day and deep night, peaking through dusk. */
+export function reflectionDusk(night: number): number { return smooth(0.05, 0.4, night) * (1 - smooth(0.55, 0.9, night)); }
+/** CPU twin of the stack's opacity scale (before the oval, keep and taper terms): strength × night × Atlas fade. */
+export function reflectionOpacity(atlasMix: number, night: number, strength = REFLECTION_STRENGTH): number {
+  return strength * (1 + (REFLECTION_NIGHT_ALPHA - 1) * Math.min(1, Math.max(0, night))) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
+}
+
 /** Oval count for a seed in [0, 1). */
 export function ovalCount(seed: number): number {
   const [lo, hi] = REFLECTION_OVALS;
@@ -144,7 +162,7 @@ layout(location = 1) out vec4 gInk;
 in vec2 vUv;
 in vec3 vSail;
 in vec4 vSet;
-uniform vec3 uInk;
+uniform vec3 uInk, uDusk, uNightInk;
 uniform float uWbExposure, uStrength, uNight, uAtlasMix;
 ${WB_INK_GLSL}
 float wbHash(vec2 p) { return fract(sin(dot(p, vec2(41.37, 289.11))) * 43758.5453); }
@@ -163,10 +181,17 @@ void main() {
   float oval = 1.0 - smoothstep(0.88 - aa, 0.88 + aa, o);
   float keep = k < 2.0 ? 1.0 : step(0.2, wbHash(vec2(k + 7.0, vSet.y)));
   float ink = 1.0 - mod(k, 2.0);                  // row 0 is ink: the waterline shadow that ties the stack to its hull
-  vec3 sail = vSail * mix(0.58, 0.32, uNight);
+  // the mirrored cloth at its own value: a parchment-gold warmth through dusk, Prussian ink by night
+  const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+  vec3 sail = vSail * mix(0.56, 0.3, uNight);
+  float sl = dot(sail, LUMA);
+  float dusk = smoothstep(0.05, 0.4, uNight) * (1.0 - smoothstep(0.55, 0.9, uNight));
+  sail = mix(sail, uDusk * (sl / max(dot(uDusk, LUMA), 1e-4)), 0.5 * dusk);
+  sail = mix(sail, uNightInk * (0.7 * sl / max(dot(uNightInk, LUMA), 1e-4)), 0.55 * smoothstep(0.5, 1.0, uNight));
   vec3 col = mix(sail, uInk * mix(1.0, 0.6, uNight), ink);
   float fade = 1.0 - smoothstep(0.3, 1.0, t);
-  float a = oval * keep * fade * vSet.x * uStrength * (1.0 - 0.65 * uAtlasMix);
+  float atlas = 1.0 - smoothstep(${REFLECTION_ATLAS_FADE[0].toFixed(2)}, ${REFLECTION_ATLAS_FADE[1].toFixed(2)}, uAtlasMix);
+  float a = oval * keep * fade * vSet.x * uStrength * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0)) * atlas;
   if (a < 0.004) discard;
   gColor = vec4(col / max(uWbExposure, 1e-3), a);
 #ifndef HB_LITE
@@ -196,13 +221,15 @@ export class SailReflectionSystem {
         uInk: { value: new THREE.Color(REFLECTION_INK) },
         uWbExposure: woodblockGlobals.uWbExposure,
         uAtlasMix: woodblockGlobals.uAtlasMix,
-        uStrength: { value: 0.85 },
+        uDusk: { value: new THREE.Color(REFLECTION_DUSK) },
+        uNightInk: { value: new THREE.Color(REFLECTION_NIGHT) },
+        uStrength: { value: REFLECTION_STRENGTH },
         uNight: { value: 0 },
       },
       defines: {},
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
     });
-    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v2_${this.lite ? 1 : 0}`;
+    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v3_${this.lite ? 1 : 0}`;
     // always an MRT writer: WoodblockMRTPass draws it in Pass A only (RT0 + RT1, or RT0 alone when lite)
     this.material.userData.wbMrt = true;
     this.mesh = new THREE.InstancedMesh(geo, this.material, max);
