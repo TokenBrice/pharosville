@@ -57,6 +57,15 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`;
 
+/**
+ * v3 lettering (any spec with a nightInk): the same program, plus the name's own night share of its ink, eased in with
+ * the silver turn after sunset. Derived from VERT so the v2 program stays byte-identical.
+ */
+const INK_LINE = "  vA = f * aInk * mix(0.6, 1.0, smoothstep(160.0, 460.0, uCamDist));\n";
+export const VERT_NIGHT_INK = VERT
+  .replace("attribute float aInk;\n", "attribute float aInk;\nattribute float aNightInk;\nuniform float uNight;\n")
+  .replace(INK_LINE, `${INK_LINE}  vA *= mix(1.0, aNightInk, smoothstep(0.5, 0.65, uNight));\n`);
+
 const FRAG = /* glsl */ `
 uniform sampler2D uAtlas;
 uniform float uNight, uCamDist;
@@ -126,6 +135,7 @@ export class ChartLettering {
 
   constructor(specs: readonly LabelSpec[], font: ChartFont, atlas: THREE.Texture, u: WorldUniforms, ocean: OceanService | undefined, seaLevel: number) {
     const pos: number[] = [], uv: number[] = [], fade: number[] = [], ink: number[] = [], slot: number[] = [], idx: number[] = [], boxA: number[] = [], boxB: number[] = [];
+    const nightInk: number[] = [], night = specs.some((s) => s.nightInk !== undefined);
     const [AW, AH] = font.atlas;
     for (const spec of specs) {
       // the main (widest) line's box: its corners decide whether the frame edge would cut the name
@@ -153,6 +163,7 @@ export class ChartLettering {
           uv.push(w[0], w[1]);
           fade.push(...spec.fade);
           ink.push(spec.ink);
+          if (night) nightInk.push(spec.nightInk ?? 1);
           slot.push(q.slot);
           boxA.push(box[0][0], box[0][1], box[1][0], box[1][1]);
           boxB.push(box[2][0], box[2][1], box[3][0], box[3][1]);
@@ -168,6 +179,7 @@ export class ChartLettering {
     g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
     g.setAttribute("aFade", new THREE.Float32BufferAttribute(fade, 4));
     g.setAttribute("aInk", new THREE.Float32BufferAttribute(ink, 1));
+    if (night) g.setAttribute("aNightInk", new THREE.Float32BufferAttribute(nightInk, 1));
     g.setAttribute("aSlot", new THREE.Float32BufferAttribute(slot, 1));
     g.setAttribute("aBoxA", new THREE.Float32BufferAttribute(boxA, 4));
     g.setAttribute("aBoxB", new THREE.Float32BufferAttribute(boxB, 4));
@@ -184,7 +196,7 @@ export class ChartLettering {
     atlas.needsUpdate = true;
     const sh = ocean?.shared;
     this.mat = new THREE.ShaderMaterial({
-      vertexShader: VERT, fragmentShader: FRAG,
+      vertexShader: night ? VERT_NIGHT_INK : VERT, fragmentShader: FRAG,
       uniforms: {
         uTime: sh?.uTime ?? { value: 0 },
         uSea: sh?.uSea ?? { value: new THREE.Vector4(0, 0, 0, 0) },

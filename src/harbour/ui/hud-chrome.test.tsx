@@ -2,17 +2,15 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as THREE from "three";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cornerBoxes } from "../engine/proscenium";
+import { describe, expect, it, vi } from "vitest";
 import layout from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
 import { highestOnScreen, ISLAND_LIFT, islandRim, marinaShore } from "./ChartLabels";
 import { chainIslands } from "./places";
 import { toArchipelago } from "./PortolanStrip";
-import { PROSCENIUM_CHROME, ProsceniumReader } from "./ProsceniumLayer";
 import type { HarbourUIStore } from "./store";
 
-/** Wave 1 gate: the Atlas cartouches' anchors, the Portolan Strip's crumb and tick, the proscenium's chrome. */
+/** Wave 1 gate: the Atlas cartouches' anchors, the Portolan Strip's crumb and tick. */
 const L = layout as unknown as HarbourLayout;
 const css = readFileSync(resolve(process.cwd(), "src/harbour/ui/harbour-ui.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -84,41 +82,5 @@ describe("the Portolan Strip", () => {
     const [left, base, span] = m!.slice(1).map(Number);
     expect(css).toContain('.hb-portolan:not(:hover, :focus-within, [data-open="true"]) .hb-port { width: 24px; }');
     expect(left + base + span).toBeLessThanOrEqual(22); // --k = 1, the largest harbour
-  });
-});
-
-describe("the proscenium's chrome", () => {
-  afterEach(() => { document.body.innerHTML = ""; vi.unstubAllGlobals(); });
-  const at = (el: Element, r: { left: number; top: number; right: number; bottom: number }) => {
-    el.getBoundingClientRect = () => ({ ...r, x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, toJSON: () => r }) as DOMRect;
-  };
-  const reader = () => new ProsceniumReader({
-    ctx: { rig: { yawOffset: 0, homeYawMix: 1, distance: 1280, pitch: 1, hasAltitudeCurve: true, atlasMix: 1 }, uniforms: { uNight: { value: 0 } }, services: new Map(), camera: new THREE.PerspectiveCamera() },
-    getSnapshot: () => ({ hover: null, selected: null }),
-  } as unknown as HarbourUIStore);
-
-  it("measures the mark, the Portolan Strip and the instruments, at every altitude, keeping an opened one's resting box", () => {
-    vi.stubGlobal("innerWidth", 1600); vi.stubGlobal("innerHeight", 1000);
-    expect(PROSCENIUM_CHROME).toEqual([".hb-mark", ".hb-portolan", ".hb-instruments"]);
-    const mark = document.createElement("div"), ports = document.createElement("nav"), instruments = document.createElement("div");
-    mark.className = "hb-mark"; ports.className = "hb-portolan"; instruments.className = "hb-instruments";
-    document.body.append(mark, ports, instruments);
-    at(mark, { left: 14, top: 14, right: 320, bottom: 52 });
-    at(ports, { left: 14, top: 600, right: 46, bottom: 986 });
-    at(instruments, { left: 1400, top: 760, right: 1586, bottom: 986 });
-    const r = reader();
-    r.read(1000);
-    expect(r.frame.chrome.map((c) => [c.left, c.bottom])).toEqual([[14, 52], [14, 986], [1400, 986]]);
-    // the crag would run under the Portolan Strip: it is left bare
-    expect(cornerBoxes(r.frame).map((b) => b.corner)).not.toContain("bl");
-    expect(cornerBoxes({ ...r.frame, chrome: [r.frame.chrome[0]] }).map((b) => b.corner)).toContain("bl");
-    // the strip unrolls its names on a press: it keeps its resting box, so the corner does not pop in and out
-    ports.dataset.open = "true"; at(ports, { left: 14, top: 300, right: 260, bottom: 986 });
-    r.read(1600);
-    expect(r.frame.chrome[1].right).toBe(46);
-    // gone (a sheet took the corner): no longer measured
-    instruments.remove();
-    r.read(2200);
-    expect(r.frame.chrome).toHaveLength(2);
   });
 });

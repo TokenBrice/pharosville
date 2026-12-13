@@ -12,7 +12,7 @@ import {
   woodblockBand, woodblockGlobals, woodblockObjectId,
 } from "./shaders/woodblock";
 import {
-  aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, moodWeights, WoodblockMaterials,
+  aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, emissiveRoleOf, moodWeights, WoodblockMaterials,
 } from "./woodblock-materials";
 import { DEWS_AIZURI_SAT, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import {
@@ -37,7 +37,7 @@ import {
   WB_STORM_SKY_GLSL, WoodblockSkyDome, WoodblockStormVeil, WOODBLOCK_SKY_FRAG, WOODBLOCK_STORM_VEIL_FRAG, worldRayFromNdc,
 } from "../sky/woodblock-sky";
 import { MIST_RISE, waterfallFrame, waterfallRibbonGeometry, Waterfalls, WATERFALL_SEGMENTS } from "./waterfalls";
-import { archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
+import { ARCH_MIST, ArchMist, archMistFrame, archMistPresence, archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
 import type { HarbourLayout, WaterfallAnchorV3 } from "../layout/types";
 import type { EngineContext } from "../engine/types";
 import { duskParchment, WB_NIGHT_VALUE, woodblockValue } from "./woodblock-materials";
@@ -48,13 +48,13 @@ import {
   KEYLINE_PX, SUYARI_CORNER, SUYARI_FEATHER_PX, SUYARI_TIER_STEPS, SUYARI_TIERS, WASHI_TOOTH, WASHI_TOOTH_NIGHT,
 } from "../engine/woodblock-post";
 import {
-  KIT_PATTERNS, WB_CARVE, WB_CARVE_GLSL, WB_CREST_IVORY, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TIDE_INDIGO,
+  KIT_PATTERNS, WB_CARVE, WB_CARVE_GLSL, WB_CAUSTIC, WB_CREST_IVORY, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TIDE_INDIGO,
   woodblockDefines,
 } from "./shaders/woodblock";
 import { DUSK_PARCHMENT_TOP, LOW_SUN_TOP, recoverPatternIds, WB_PATTERN_ATTR, woodblockShadowTaps } from "./woodblock-materials";
 import { AIZURI_EASE_S, easeAizuriSat } from "./woodblock-materials";
 import {
-  EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON,
+  EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_WINDOW_TINT,
 } from "./shaders/woodblock";
 import { WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
 import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
@@ -118,6 +118,35 @@ describe("woodblock surface programs (GLSL3)", () => {
     const lan = createWoodblockSurface({ kind: "emissive", shared: sh, emissive: { color: new THREE.Color(1, 0.8, 0.5), role: "lantern" } });
     expect(win.uniforms.uWbEmissiveCap!.value).toBeLessThanOrEqual(0.35);
     expect(lan.uniforms.uWbEmissiveCap!.value).toBeLessThanOrEqual(0.25);
+  });
+
+  it("calibrates inhabited windows and civic glass against the finished beacon, on an explicit lantern flag", () => {
+    // Law 4 against the ~0.654 finished beacon (not the ladder's nominal 1.0): windows <= 33 %, civic fire <= 42 %
+    const BEACON = 0.654;
+    expect(EMISSIVE_CAPS[EMISSIVE_ROLES.window]).toBe(WB_LIVED_RUNG.window);
+    expect(WB_LIVED_RUNG.window / BEACON).toBeLessThanOrEqual(0.33);
+    expect(WB_LIVED_RUNG.window).toBeGreaterThan(EMISSIVE_CAPS[EMISSIVE_ROLES.lantern]);
+    expect(EMISSIVE_CAPS[EMISSIVE_ROLES.civic]).toBe(WB_LIVED_RUNG.civic);
+    expect(WB_LIVED_RUNG.civic / BEACON).toBeLessThanOrEqual(0.42);
+    expect(WB_LIVED_RUNG.civic).toBeGreaterThan(WB_LIVED_RUNG.window);
+    // after haze and softclip the window body never prints past its rung
+    for (const hazeK of [0, 0.275, 0.55]) {
+      const lit = emissiveAfterHaze([6, 4, 2], [0.03, 0.035, 0.06], hazeK, WB_LIVED_RUNG.window);
+      expect(0.2126 * lit[0] + 0.7152 * lit[1] + 0.0722 * lit[2]).toBeLessThanOrEqual(WB_LIVED_RUNG.window + 1e-9);
+    }
+    // the lamp-wave role is an explicit flag: a window cap under the old 0.251 threshold never joins the lantern wave
+    const sh = shared();
+    const win = createWoodblockSurface({ kind: "emissive", shared: sh, emissive: { color: new THREE.Color(1, 0.8, 0.5), role: "window" } });
+    const lan = createWoodblockSurface({ kind: "emissive", shared: sh, emissive: { color: new THREE.Color(1, 0.8, 0.5), role: "lantern" } });
+    const civ = createWoodblockSurface({ kind: "emissive", shared: sh, emissive: { color: new THREE.Color(1, 0.8, 0.5), role: "civic" } });
+    expect([win, lan, civ].map((m) => m.uniforms.uWbIsLantern!.value)).toEqual([0, 1, 0]);
+    expect(WOODBLOCK_FRAG).toContain("uWbIsLantern > 0.5 ? waveG : uWindowGlow");
+    expect(WOODBLOCK_FRAG).not.toContain("uWbEmissiveCap <= 0.251");
+    // a warm lamplit amber window, not the cold paper-rim cream
+    const plain = createWoodblockSurface({ kind: "emissive", shared: sh });
+    expect((plain.uniforms.uWbEmissive!.value as THREE.Color).getHexString()).toBe(WB_WINDOW_TINT.slice(1));
+    expect(isAlarmScarlet(WB_WINDOW_TINT)).toBe(false);
+    for (const m of [win, lan, civ, plain]) m.dispose();
   });
 
   it("packs ink flags (valid bit, gold, thin, 5-bit weight) and octahedral normals losslessly enough", () => {
@@ -954,5 +983,93 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
       mats.dispose();
       woodblockGlobals.uAizuriSat.value = saved;
     }
+  });
+});
+
+describe("Waterline soffit caustics and the arch sea-mist (Wave 3)", () => {
+  it("dances crisp, texture-free caustics on soffits and the lower piers by clear day only", () => {
+    expect(WB_CARVE_GLSL).toContain("vec2 wbCaustic(vec2 p, float t)");
+    expect(WB_CARVE_GLSL).toMatch(/wbCaustic[\s\S]*fwidth\(s\)/);
+    expect(WOODBLOCK_FRAG).toContain("wbCaustic(");
+    // gated on the day share (0 at full night: Law 4), the clear sky and the Atlas, in a uniform branch
+    expect(WOODBLOCK_FRAG).toContain("float causticK = max(softC, wallC) * dayK * clearSky * (1.0 - uAtlasMix);");
+    expect(WOODBLOCK_FRAG).toContain("if (dayK * clearSky * (1.0 - uAtlasMix) > 0.002)");
+    expect(WOODBLOCK_FRAG).toContain("float dayK = (1.0 - uNight) *");
+    const caustic = WB_CARVE_GLSL.slice(WB_CARVE_GLSL.indexOf("vec2 wbCaustic"));
+    expect(caustic.slice(0, caustic.indexOf("\n}\n"))).not.toMatch(/texture/);
+    // delicate splash-zone filaments: a fine pitch and a hairline width, hugging the wet piers below 14 m (soffit ribs
+    // overhead still catch them), never thick stripes up the whole pier
+    expect(WB_CAUSTIC.pitchM).toBeLessThanOrEqual(1.6);
+    expect(WB_CAUSTIC.wallTopM).toBe(14);
+    expect(WB_CAUSTIC.wallFoldM).toBeLessThanOrEqual(4.5);
+    expect(WB_CAUSTIC.softHeightM).toBe(44);
+    expect(WB_CAUSTIC.gain).toBeLessThanOrEqual(0.34);
+    expect(WB_CAUSTIC.lineW).toBeLessThanOrEqual(0.14);
+    expect(WB_CARVE_GLSL).toContain("smoothstep(0.14 - fw, 0.14 + fw, abs(s))");
+    expect(WOODBLOCK_FRAG).toContain("(1.0 - smoothstep(6.0, 14.0, wp.y))");
+  });
+
+  const L = layoutJson as unknown as HarbourLayout;
+  it("hangs the mist strictly inside the Heptastadion central arch span, under the Waterline's 6.5 m eye", () => {
+    const bridge = L.bridges![0], span = bridge.spans[0];
+    const frame = archMistFrame(bridge, L.seaLevel)!;
+    expect(frame.top - L.seaLevel).toBe(5.5);
+    expect(frame.top - L.seaLevel).toBeLessThan(6.5);
+    expect(frame.halfWidth).toBeLessThanOrEqual(bridge.width / 2);
+    const len = Math.hypot(bridge.b[0] - bridge.a[0], bridge.b[1] - bridge.a[1]);
+    const along = ((frame.center[0] - bridge.a[0]) * (bridge.b[0] - bridge.a[0]) + (frame.center[1] - bridge.a[1]) * (bridge.b[1] - bridge.a[1])) / len;
+    expect(along - frame.halfLength).toBeGreaterThan(span.startM);
+    expect(along + frame.halfLength).toBeLessThan(span.endM);
+    // the arch underside stays far above the mist everywhere along it (no mist through the cedar)
+    for (const [d, y] of span.underside) if (Math.abs(d - along) <= frame.halfLength) expect(y).toBeGreaterThan(frame.top + 10);
+    expect(archMistFrame(L.bridges![1])).toBeNull();     // the koi-garden footbridge has no arch
+    expect(archMistFrame(undefined)).toBeNull();
+  });
+
+  it("fades out by the Atlas, holds Law 4 at night and stays out of the scarlet band", () => {
+    expect(archMistPresence(0)).toBe(1);
+    expect(archMistPresence(ARCH_MIST.atlasOff)).toBe(0);
+    expect(archMistPresence(0.6)).toBe(0);
+    expect(ARCH_MIST.nightCap).toBeLessThan(0.1);
+    // a subtle translucent sea-celadon breath, never an opaque milky smudge
+    expect(ARCH_MIST.maxAlpha).toBeLessThanOrEqual(0.16);
+    expect(ARCH_MIST.dayK).toBeLessThanOrEqual(0.55);
+    expect(ARCH_MIST.day).toBe("#b8d4d6");
+    for (const hex of [ARCH_MIST.day, ARCH_MIST.dusk, ARCH_MIST.night, ARCH_MIST.ember]) expect(isAlarmScarlet(hex), hex).toBe(false);
+    const mist = new ArchMist(archMistFrame(L.bridges![0], L.seaLevel)!, L.seaLevel);
+    const u = (mist.materials[0].uniforms) as Record<string, THREE.IUniform>;
+    const far = new THREE.Vector3(0, 400, 900);
+    mist.update(0, 1, 0, far);
+    expect(mist.mesh.visible).toBe(true);
+    expect(u.uMistCap.value).toBeCloseTo(ARCH_MIST.nightCap, 6);
+    expect(mist.mesh.material).toBe(mist.materials[0]);
+    // the Waterline rail's 6.5 m eye stays above the mist (front faces: it looks down onto thin streaks, never through
+    // a wash); a camera down in the spray sees the volume from within (back faces)
+    const eye = mist.mesh.position.clone().setY(6.5);
+    mist.update(0, 0, 0, eye);
+    expect(mist.mesh.material).toBe(mist.materials[0]);
+    expect(u.uMistK.value).toBeCloseTo(ARCH_MIST.dayK, 6);
+    const inside = mist.mesh.position.clone().setY(3);
+    mist.update(0, 0, 0, inside);
+    expect(mist.mesh.material).toBe(mist.materials[1]);
+    expect(u.uMistCap.value).toBeCloseTo(ARCH_MIST.dayCap, 6);
+    // wispy pier-hugging streaks: the density leaves the middle of the span clear
+    const frag = mist.materials[0].fragmentShader;
+    expect(frag).toContain("smoothstep(0.12, 0.6, ax)");
+    expect(frag).toContain("float streak =");
+    expect(frag).toContain("min(a, 0.16)");
+    mist.update(0, 0, 0.5, far);
+    expect(mist.mesh.visible).toBe(false);
+    expect(mist.materials[0].fragmentShader).not.toMatch(/texture/);
+    mist.dispose();
+  });
+
+  it("classifies static merged civic decorative lamps onto the <=25% lantern rung (Law 4)", () => {
+    expect(emissiveRoleOf("civic-merged-hb_emissive hb_emissive")).toBe("lantern");
+    expect(emissiveRoleOf("burn_lamps hb_emissive")).toBe("lantern");
+    expect(emissiveRoleOf("mint_lamps hb_emissive")).toBe("lantern");
+    expect(emissiveRoleOf("acropolis_window_emissive hb_window")).toBe("window");
+    expect(emissiveRoleOf("fire_core hb_civic_glow")).toBe("civic");
+    expect(emissiveRoleOf("furnace_glow hb_civic_glow")).toBe("civic");
   });
 });

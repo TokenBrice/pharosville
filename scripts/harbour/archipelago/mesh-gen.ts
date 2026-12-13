@@ -13,19 +13,31 @@ import {
 } from "../../../src/harbour/engine/bvh";
 import { WOODBLOCK_TOKENS as ink } from "../../../src/harbour/world/woodblock-palette";
 import {
-  ARCH_RIBS, axis, box, cells, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
+  ARCH_RIBS, axis, box, cells, strip, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
   REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type Landmark, type World,
 } from "./world";
+import {
+  buildHeroNiwaki, buildTree, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree,
+} from "./botany";
 
 // ------------------------------------------------------------------ contract
 
 export type WoodblockKind = "terrain" | "arch" | "foliage" | "emissive";
-/** One named node + mesh per woodblock kind per cell (`${cell}${suffix}`, extras `{ woodblock: kind }`). */
-export const KINDS: Array<{ kind: WoodblockKind; suffix: string }> = [
-  { kind: "terrain", suffix: "_terrain" },
-  { kind: "arch", suffix: "_arch" },
-  { kind: "foliage", suffix: "_foliage" },
-  { kind: "emissive", suffix: "_lantern_emissive" },
+/**
+ * Mesher buckets. Beyond the four woodblock kinds: `ornament` is arch-shaded carved detail (balustrades, lantern cages,
+ * voussoir rings, medallions, colonnades) kept out of the occlusion BVH like foliage and lanterns, and `window` is the
+ * lit window bays, emissive but on their own node so the renderer's `emissiveRoleOf` reads them as inhabited windows
+ * (Law 4's 0.35 rung), never as decorative lanterns.
+ */
+export type BucketKey = WoodblockKind | "ornament" | "window";
+/** One named node + mesh per bucket per cell (`${cell}${suffix}`, extras `{ woodblock: kind }`); `solid` buckets form the BVH. */
+export const KINDS: Array<{ key: BucketKey; kind: WoodblockKind; suffix: string; solid: boolean }> = [
+  { key: "terrain", kind: "terrain", suffix: "_terrain", solid: true },
+  { key: "arch", kind: "arch", suffix: "_arch", solid: true },
+  { key: "foliage", kind: "foliage", suffix: "_foliage", solid: false },
+  { key: "emissive", kind: "emissive", suffix: "_lantern_emissive", solid: false },
+  { key: "ornament", kind: "arch", suffix: "_ornament", solid: false },
+  { key: "window", kind: "emissive", suffix: "_window_emissive", solid: false },
 ];
 /** The three cell GLBs together (meshopt-compressed, uncompressed .glb bytes). */
 export const GLB_BUDGET = 900 * 1024;
@@ -48,7 +60,7 @@ const P = {
   plaster: ink.plasterWarm, slate: "#212b3a", slateLit: "#3e4c5d", cedar: "#564133", cedarLit: ink.cedarTimber,
   bengara: ink.bengaraOchre, bengaraLit: ink.bengaraOchreLit, bengaraDark: "#6e3b2d", gold: LANTERN_GOLD,
   /** warm ochre voussoirs alternating with the limestone (ablaq) and the lanterns' brass */
-  ochre: "#c39a5e", brass: "#c9a056",
+  ochre: "#c39a5e", ochreSoft: "#cfae78", brass: "#c9a056", brassLit: "#d8b36a",
   /** mossy garden-terrace stone */
   mossStone: "#8d8c6c",
   sand: "#d8bd8b", sandWet: "#b9a172", earth: "#9a8462", moss: "#829261", mossDeep: "#6c7d50", lawn: "#77905a",
@@ -131,22 +143,22 @@ const paint = (c: Color3, i: number, x = 0, z = 0) => typeof c === "string" ? c 
  * Flat-faceted woodblock triangle soup per cell and kind. Every authored object gets one constant `_OBJECTID`
  * in [8, 250] (a stride permutation keeps neighbouring objects far apart in the ink-wobble hash).
  */
-class Mesher {
-  readonly cells = cells.map(() => Object.fromEntries(KINDS.map(k => [k.kind, new Bucket()])) as Record<WoodblockKind, Bucket>);
+export class Mesher {
+  readonly cells = cells.map(() => Object.fromEntries(KINDS.map(k => [k.key, new Bucket()])) as Record<BucketKey, Bucket>);
   private serial = 0;
   cell = 0;
-  kind: WoodblockKind = "terrain";
+  kind: BucketKey = "terrain";
   id = 8;
   shade = 1;
 
-  begin(cell: number, kind: WoodblockKind) {
+  begin(cell: number, kind: BucketKey) {
     this.cell = cell;
     this.kind = kind;
     this.id = 8 + (this.serial++ * 89) % 243;
     return this;
   }
 
-  as(kind: WoodblockKind) {
+  as(kind: BucketKey) {
     this.kind = kind;
     return this;
   }
@@ -234,7 +246,7 @@ class Mesher {
   }
 
   /** Solid triangles (terrain + arch) of every cell, in authoring order. */
-  solids(kinds: WoodblockKind[] = ["terrain", "arch"]) {
+  solids(kinds: BucketKey[] = KINDS.filter(k => k.solid).map(k => k.key)) {
     const parts = this.cells.flatMap(c => kinds.map(k => c[k].p));
     const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
     let o = 0;
@@ -245,7 +257,7 @@ class Mesher {
 
 // ------------------------------------------------------------------ ground queries
 
-class Ground {
+export class Ground {
   constructor(private readonly terrain: OcclusionBVH, private readonly solid: OcclusionBVH) {}
   static from(m: Mesher) {
     return new Ground(buildOcclusionBVH(m.solids(["terrain"])), buildOcclusionBVH(m.solids()));
@@ -295,55 +307,90 @@ const KEEPER_LEDGE: Vec2[] = [
 ];
 const LEDGE_Y = 13;
 
+/** Columnar basalt cliff benches of the crag, per compass face: [toe, first cliff, bench 1, second cliff, bench 2, third cliff, crown foot]. */
+export const CRAG_BENCHES = {
+  E: [0.3, 8.6, 9.2, 13.8, 14.4, 18.2, 19.2], N: [0.3, 7.4, 8, 12, 12.6, 16.6, 17.8],
+  W: [0.3, 2.4, 2.8, 4.4, 4.8, 6.6, 8], S: [0.3, 5, 5.6, 8.4, 9, 11.2, 12.2],
+};
+/** The dark sea-notch cave at the waterline of the south-west face: bearing (rad about the Pharos), half-width (rad), depth (m), lintel (m). */
+export const SEA_NOTCH = { bearing: 2.2, width: 0.16, depth: 3.6, lintel: 2.2 };
+/** The stepped limestone landing jetty off the crag's east face toward the Red Passage: centre z, root x, three treads. */
+export const CRAG_JETTY = { z: -106, x: -57.5, treads: [[4.5, 2.1], [8.5, 1.5], [12, 0.9]] as Vec2[], width: 7 };
+
 /**
- * The Pharos Crag: vertical dark-basalt cleavage sea cliffs (columnar flutes, graded deep-slate-indigo by height, mossy
- * benches in sheltered runs), rising on the east and north toward the Red Passage and kept low on the west under the
- * Shoals sightlines, into a tight stepped, octagon-chamfered warm limestone crown: two chamfered courses gripped by
- * battered limestone buttresses, and the 52 m square seat flat at 26 m. A forecourt tongue receives the Pharos v3
- * grand stair (foot at +33.2 m); a stone flight runs down the crown's south wall to the Keeper's Log rock shelf.
+ * The Pharos Crag: three irregular stepped columnar-basalt cliff benches (rising on the east and north toward the Red
+ * Passage, kept low on the west under the Shoals sightlines), each cliff a run of vertical faceted columns stepping
+ * back on a ~7 m vertex rhythm with buttress spurs, each bench a narrow ledge (mossy in sheltered runs), graded
+ * deep-slate-indigo by height; a dark recessed sea-notch at the south-west waterline and a stepped limestone landing
+ * jetty on the east face. The cliffs close on a tight stepped, octagon-chamfered warm limestone crown: two chamfered
+ * courses gripped by battered limestone buttresses, and the 52 m square seat flat at 26 m. A forecourt tongue receives
+ * the Pharos v3 grand stair (foot at +33.2 m); a stone flight runs down the crown's south wall to the Keeper's Log shelf.
  */
 function pharosCrag(m: Mesher, w: World) {
   const island = w.islands.find(i => i.id === "pharos-crag")!, c: Vec2 = [PHAROS[0], PHAROS[2]];
-  const coast = densify(byAngle(island.land[0].outer, c), 13);
+  const coast = densify(byAngle(island.land[0].outer, c), 7.5);
   const foot = chamfered(c, CROWN[0].h + 0.4, CROWN[0].k);
   const inner = (t: number) => starRadius(foot, c, t);
-  // [toe, sea-cliff top, bench lip, upper-cliff foot, upper-cliff top, crown foot]: sheer east/north, a low west bench
-  const profile = {
-    E: [0.3, 14.5, 15.6, 16, 18.6, 19.2], N: [0.3, 12.5, 13.8, 14.2, 17.2, 17.8],
-    W: [0.3, 3.2, 4.4, 4.8, 7.2, 8], S: [0.3, 8.2, 9.4, 9.8, 11.6, 12.2],
-  };
+  const profile = CRAG_BENCHES;
   const height = (k: number) => (t: number) => {
     const wE = Math.max(0, Math.cos(t)) ** 2, wW = Math.max(0, -Math.cos(t)) ** 2;
     const wS = Math.max(0, Math.sin(t)) ** 2, wN = Math.max(0, -Math.sin(t)) ** 2;
     const h = wE * profile.E[k] + wW * profile.W[k] + wS * profile.S[k] + wN * profile.N[k];
-    // broad spurs and gullies (low frequency: whole buttresses of rock, never facet-by-facet)
-    return k ? h + (1.3 * Math.sin(3 * t + 0.8) + 0.6 * Math.sin(7 * t + 2.1)) * (1 - wW) * Math.min(1, k / 2) : h;
+    // broad spurs and gullies (whole buttresses of rock), never on the low west bench
+    return k ? h + (0.9 * Math.sin(3 * t + 0.8) + 0.4 * Math.sin(7 * t + 2.1)) * (1 - wW) * Math.min(1, k / 3) : h;
   };
-  // columnar cleavage: every other cliff station steps 0.8 m back; the walls stay vertical (planar quads)
-  const ring = (f: number, k: number, flute: number) => coast.map((q, i): Vec3 => {
-    const dx = q[0] - c[0], dz = q[1] - c[1], t = Math.atan2(dz, dx), r0 = Math.hypot(dx, dz);
-    const r = lerp(r0, inner(t), f) - (i % 2 ? flute : 0);
-    return [c[0] + r * Math.cos(t), height(k)(t), c[1] + r * Math.sin(t)];
+  const notch = (t: number) => Math.max(0, 1 - Math.abs(Math.atan2(Math.sin(t - SEA_NOTCH.bearing), Math.cos(t - SEA_NOTCH.bearing))) / SEA_NOTCH.width);
+  // columnar cleavage: each cliff's stations step back irregularly (0, 0.8 or 1.6 m) and every fifth juts as a buttress;
+  // a cliff's foot and top share their plan point, so every column face is a vertical planar quad
+  const plan = (f: number, i: number, jitter: number): Vec2 => {
+    const q = coast[i], dx = q[0] - c[0], dz = q[1] - c[1], t = Math.atan2(dz, dx), r0 = Math.hypot(dx, dz);
+    const step = i % 5 === 0 ? -0.9 : [0, 0.8, 0.3, 1.6][i % 4];
+    const r = lerp(r0, inner(t), f) + (f > 0 ? jitter * noise(23 + Math.round(f * 50), i) : 0) - step;
+    return [c[0] + r * Math.cos(t), c[1] + r * Math.sin(t)];
+  };
+  const ring = (xz: Vec2[], k: number) => xz.map((p): Vec3 => {
+    const t = Math.atan2(p[1] - c[1], p[0] - c[0]);
+    return [p[0], height(k)(t), p[1]];
   });
+  const sea = coast.map((_, i) => plan(0, i, 0)), b1 = coast.map((_, i) => plan(0.13, i, 1.4)), b2 = coast.map((_, i) => plan(0.36, i, 2.2));
+  const crownFoot = coast.map((q): Vec2 => {
+    const t = Math.atan2(q[1] - c[1], q[0] - c[0]);
+    return [c[0] + inner(t) * Math.cos(t), c[1] + inner(t) * Math.sin(t)];
+  });
+  // the sea notch: the toe and its lintel recess inward under an overhang
+  const recess = (p: Vec2, d: number): Vec2 => {
+    const t = Math.atan2(p[1] - c[1], p[0] - c[0]), k = notch(t) * d;
+    return [p[0] - k * Math.cos(t), p[1] - k * Math.sin(t)];
+  };
   m.begin(0, "terrain");
-  const toe = ring(0, 0, 0), mid = toe.map(([x, , z]): Vec3 => [x, 0.45 * height(1)(Math.atan2(z - c[1], x - c[0])), z]);
-  const r1 = ring(0, 1, 0), r2 = ring(0.16, 2, 0.8), r3 = ring(0.27, 3, 0.8), r4 = ring(0.29, 4, 0.8), r5 = ring(1, 5, 0);
-  for (const r of [toe, mid, r1]) for (const [i, p] of r.entries()) if (i % 2) {
-    // flute the sea cliff itself: the same xz all the way up keeps every wall quad planar
-    const t = Math.atan2(p[2] - c[1], p[0] - c[0]);
-    p[0] -= 0.7 * Math.cos(t); p[2] -= 0.7 * Math.sin(t);
-  }
+  const toe = ring(sea.map(p => recess(p, SEA_NOTCH.depth)), 0);
+  // outside the notch the lintel ring is the sea-cliff top itself (its overhang band then has no area)
+  const lintel = sea.map(p => recess(p, SEA_NOTCH.depth)).map((p): Vec3 => {
+    const t = Math.atan2(p[1] - c[1], p[0] - c[0]), top = height(1)(t);
+    return [p[0], notch(t) > 0 ? Math.min(top, SEA_NOTCH.lintel) : top, p[1]];
+  });
+  const c1 = ring(sea, 1), l1 = ring(b1, 2), c2 = ring(b1, 3), l2 = ring(b2, 4), c3 = ring(b2, 5), top = ring(crownFoot, 6);
   const mossy = (i: number) => {
     const q = coast[i % coast.length], t = Math.atan2(q[1] - c[1], q[0] - c[0]);
-    return Math.sin(2.3 * t + 0.6) + 0.5 * Math.sin(5 * t) > 0.55;
+    return Math.sin(2.3 * t + 0.6) + 0.5 * Math.sin(5 * t) > 0.45;
   };
+  const dark = (i: number) => notch(Math.atan2(coast[i][1] - c[1], coast[i][0] - c[0])) > 0 || notch(Math.atan2(coast[(i + 1) % coast.length][1] - c[1], coast[(i + 1) % coast.length][0] - c[0])) > 0;
   m.band(skirt(c, coast, 3, -5), toe, BAS.deep);
-  m.band(toe, mid, BAS.deep);
-  m.band(mid, r1, BAS.mid);
-  m.band(r1, r2, i => mossy(i) ? P.mossDeep : BAS.lit);
-  m.band(r2, r3, BAS.mid);
-  m.band(r3, r4, BAS.mid);
-  m.band(r4, r5, i => mossy(i + 3) ? P.moss : BAS.lit);
+  m.band(toe, lintel, i => dark(i) ? REEF.shaft : BAS.deep);
+  m.band(lintel, c1, i => dark(i) ? REEF.shaft : BAS.mid);
+  m.band(c1, l1, i => mossy(i) ? P.mossDeep : BAS.lit);
+  m.band(l1, c2, i => i % 3 ? BAS.mid : BAS.deep);
+  m.band(c2, l2, i => mossy(i + 2) ? P.moss : BAS.lit);
+  m.band(l2, c3, i => i % 3 === 1 ? BAS.lit : BAS.mid);
+  m.band(c3, top, i => mossy(i + 5) ? P.moss : BAS.lit);
+  // the stepped limestone landing jetty off the east face, three treads stepping down to the Red Passage
+  m.begin(0, "arch");
+  const J = CRAG_JETTY;
+  for (const [k, [reach, y]] of J.treads.entries()) {
+    const x0 = J.x - (k ? J.treads[k - 1][0] : -6), x1 = J.x - reach;
+    m.prism(rect(x1, J.z - J.width / 2 + k * 0.4, x0, J.z + J.width / 2 - k * 0.4), -2, y, k % 2 ? P.limeShade : P.ashlar, k % 2 ? P.paving : P.lime);
+  }
+  m.box([J.x - J.treads[2][0] + 0.9, J.z - J.width / 2 + 1.2], 0, 0.7, 0.7, 0.9, 1.9, BAS.deep, P.brass);
 
   // the crown: two chamfered courses and the 52 m seat, warm limestone stepping in
   m.begin(0, "arch");
@@ -430,9 +477,47 @@ const T2_RIM: Vec2[] = [
 ];
 /** The summit crag (15 m) in the north-west. */
 const T3_RIM: Vec2[] = [[-201, 60], [-200, 52], [-191, 47.5], [-179, 45.5], [-170, 47], [-168, 53.5], [-175, 58.5], [-188, 61]];
+/**
+ * The summit's curated set: a windswept hero niwaki on the west shoulder leaning out north-west over the cliff, and a
+ * stepped basalt-and-limestone boulder outcrop east of it (well west of the summit flight's landing). Both sit far
+ * south-west of every passage-camera sightline to the Pharos and the Shoals.
+ */
+export const SUMMIT_HERO = { x: -193, z: 55, h: 10.6, dir: -2.45, scale: 1.8, seed: 9371 };
+export const SUMMIT_OUTCROP = { c: [-181.5, 51.5] as Vec2, clear: 4.6 };
 /** Stair landings kept clear of planting, and the lagoon pavilion's seat on the south-east bank. */
 const GARDEN_STAIRS: Vec2[][] = [rect(-207, 78, -201, 86), rect(-198, 63, -190, 73), rect(-170, 46, -162, 55)];
 const PAVILION = koiAt(1.0, 1.1);
+/** The lawn flight up to the Heptastadion's west abutment (12 m), along the bridge axis: foot and direction. */
+const GARDEN_BRIDGE_STAIR = { foot: [-110.3, 111.9] as Vec2, dir: [0.936, -0.351] as Vec2 };
+/**
+ * The winding pale-gravel stroll path on the lawn (2.5 m): from the koi footbridge's west landing round the south
+ * shore past the water pavilion to its east landing, then on to the foot of the abutment flight.
+ */
+export const GARDEN_PATHS: Vec2[][] = [
+  [[-184, 81], [-187.5, 90], [-182, 100.5], [-170, 106.5], [-158, 104.5], [-149, 100], [-140.5, 98], [-135, 91.5], [-135.5, 83], [-136.6, 81]],
+  [[-135, 91.5], [-129, 103], [-120, 111], [-111.5, 112.6]],
+];
+const GRAVEL = "#d3c9ae", PATH_WIDTH = 2.2;
+
+/** Drape the gravel paths on the bare lawn (2 m stations, a mitred strip); a station off bare lawn breaks the strip. */
+function gardenPaths(m: Mesher, g: Ground) {
+  m.begin(0, "terrain");
+  for (const path of GARDEN_PATHS) {
+    const pts: Vec2[] = [];
+    for (let i = 1; i < path.length; i++) {
+      const [a, b] = [path[i - 1], path[i]], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2));
+      for (let k = i > 1 ? 1 : 0; k <= n; k++) pts.push([lerp(a[0], b[0], k / n), lerp(a[1], b[1], k / n)]);
+    }
+    const side = pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = -(b[1] - a[1]) / l * PATH_WIDTH / 2, nz = (b[0] - a[0]) / l * PATH_WIDTH / 2, y = Math.max(g.bare(p[0] - nx, p[1] - nz), g.bare(p[0] + nx, p[1] + nz));
+      return { l: [p[0] - nx, y + 0.07, p[1] - nz] as Vec3, r: [p[0] + nx, y + 0.07, p[1] + nz] as Vec3, ok: Math.abs(y - LAWN) < 0.4 };
+    });
+    for (let i = 1; i < side.length; i++) if (side[i - 1].ok && side[i].ok)
+      m.quad(side[i - 1].l, side[i - 1].r, side[i].r, side[i].l, (i >> 2) % 3 ? GRAVEL : P.paving, [0, 1, 0]);
+  }
+}
+
 /** Low-frequency moss / lawn / earth patches (never facet-by-facet). */
 const patch = (x: number, z: number) => Math.sin(x * 0.11 + 1.3 * Math.sin(z * 0.07)) + Math.sin(z * 0.13 - 0.8 * Math.sin(x * 0.05));
 const sward = (_i: number, x: number, z: number) => { const v = patch(x, z); return v > 0.7 ? P.moss : v < -0.9 ? P.mossDeep : P.lawn; };
@@ -451,7 +536,7 @@ function segDist([px, pz]: Vec2, poly: Vec2[]) {
  * rings may differ for overhangs), and a flat cap at each lip vertex's own height.
  */
 function tier(m: Mesher, foot: Vec2[], lip: Vec2[], top: number[], lo: number, split: number,
-  course: (a: Vec2, b: Vec2) => [string, string], cap: Color3) {
+  course: (a: Vec2, b: Vec2) => [string, string], cap: Color3, coping?: (a: Vec2, b: Vec2) => string | null) {
   let F = foot, L = lip, Y = top;
   if (signedArea(lip) < 0) { F = [...foot].reverse(); L = [...lip].reverse(); Y = [...top].reverse(); }
   const n = L.length, at = (i: number, y: number): Vec3 => {
@@ -459,10 +544,13 @@ function tier(m: Mesher, foot: Vec2[], lip: Vec2[], top: number[], lo: number, s
     return [lerp(F[i][0], L[i][0], f), y, lerp(F[i][1], L[i][1], f)];
   };
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n, [lower, upper] = course(L[i], L[j]);
-    if (lower === upper) { m.quad(at(i, lo), at(i, Y[i]), at(j, Y[j]), at(j, lo), upper); continue; }
+    const j = (i + 1) % n, [lower, upper] = course(L[i], L[j]), cop = coping?.(L[i], L[j]);
+    // a dressed limestone curb: the top 0.5 m of the wall in a lighter coping course
+    const yi = cop ? Y[i] - 0.5 : Y[i], yj = cop ? Y[j] - 0.5 : Y[j];
+    if (cop) m.quad(at(i, yi), at(i, Y[i]), at(j, Y[j]), at(j, yj), cop);
+    if (lower === upper) { m.quad(at(i, lo), at(i, yi), at(j, yj), at(j, lo), upper); continue; }
     m.quad(at(i, lo), at(i, split), at(j, split), at(j, lo), lower);
-    m.quad(at(i, split), at(i, Y[i]), at(j, Y[j]), at(j, split), upper);
+    m.quad(at(i, split), at(i, yi), at(j, yj), at(j, split), upper);
   }
   m.cap(L.map((p, i) => v3(p, Y[i])), cap);
 }
@@ -490,10 +578,13 @@ function strollGarden(m: Mesher, w: World) {
   });
   const bankTop = koi(bankScale, LAWN), edge = koi(() => 1, 0.3), under = koi(() => 0.88, -2.5);
   m.cap(r[1], sward, [bankTop]);
-  m.band(edge, bankTop, i => {
-    const s = Math.sin(-Math.PI + (i + 1) * Math.PI / 14);
-    return s < -0.3 ? BAS.mid : s < 0 ? P.earth : P.sand;
-  }, true);
+  // the stepped stone basin rim: two dressed courses round the lagoon (natural basalt under the north cliffs)
+  const mid = (t: number) => lerp(1, bankScale(t), 0.45), riser = koi(() => 1, 1.4), tread = koi(mid, 1.4), upper = koi(mid, LAWN);
+  const north = (i: number) => Math.sin(-Math.PI + (i + 1) * Math.PI / 14) < -0.3;
+  m.band(edge, riser, i => north(i) ? BAS.mid : P.limeShade, true);
+  m.band(riser, tread, i => north(i) ? BAS.lit : P.lime, true);
+  m.band(tread, upper, i => north(i) ? BAS.mid : P.ashlar, true);
+  m.band(upper, bankTop, i => north(i) ? BAS.lit : P.paving, true);
   m.band(under, edge, P.sandWet, true);
 
   // the terraces: T1 crescent, T2 ridges, T3 summit crag; the north arc is one rugged cliff from the lagoon to 11 m
@@ -504,12 +595,13 @@ function strollGarden(m: Mesher, w: World) {
   const arc = (y: number, from = 0, to = GARDEN_ARC.length - 1) =>
     Array.from({ length: to - from + 1 }, (_, k) => arcAt(from + k, y));
   const t1Foot = [...arc(-3), ...T1_RIM], t1Lip = [...arc(T1), ...T1_RIM];
+  const curb = (a: Vec2, b: Vec2) => near(a, b, 10) ? null : P.lime;
   tier(m, t1Foot, t1Lip, t1Lip.map(() => T1), -3, LAWN + 0.2,
-    (a, b) => near(a, b, 10) ? [BAS.deep, BAS.mid] : [P.mossStone, P.mossStone], sward);
+    (a, b) => near(a, b, 10) ? [BAS.deep, BAS.mid] : [P.ashlarDeep, P.ashlar], sward, curb);
   const t2Foot = [...arc(T1, 3, 7), ...T2_RIM], t2Lip = [...arc(T2, 3, 7), ...T2_RIM];
   // the waterfall notch: the lip dips 0.4 m where the stream leaves the second terrace
   tier(m, t2Foot, t2Lip, t2Lip.map((_, i) => i === FALL_STATION - 3 ? GARDEN_FALL.top[1] : T2), T1, T1 + 2.4,
-    (a, b) => near(a, b, 10) ? [BAS.mid, BAS.lit] : [P.mossStone, P.mossStone], sward);
+    (a, b) => near(a, b, 10) ? [BAS.mid, BAS.lit] : [P.ashlar, P.limeShade], sward, curb);
   tier(m, T3_RIM, T3_RIM, T3_RIM.map(() => T3), T2, T2 + 2,
     () => [BAS.mid, BAS.lit], (_i, x, z) => patch(x, z) > 0.1 ? P.mossDeep : P.moss);
 
@@ -526,11 +618,33 @@ function strollGarden(m: Mesher, w: World) {
     m.cap(hi, BAS.lit);
   }
 
+  // the summit outcrop: three stepped, irregular stones (two dark basalt courses, a pale limestone cap stone)
+  for (const [k, [ox, oz, rr, lo, hi, side, top]] of ([
+    [0, 0, 3.4, T3 - 0.4, T3 + 1.3, BAS.mid, BAS.lit], [-0.9, 0.5, 2.3, T3 + 1.1, T3 + 2.7, BAS.deep, BAS.lit],
+    [0.5, -0.2, 1.3, T3 + 2.5, T3 + 3.6, P.limeShade, P.lime],
+  ] as Array<[number, number, number, number, number, string, string]>).entries()) {
+    const [x, z] = [SUMMIT_OUTCROP.c[0] + ox, SUMMIT_OUTCROP.c[1] + oz];
+    const ring = Array.from({ length: 6 }, (_, i): Vec2 => {
+      const a = i * Math.PI / 3 + 0.4 * k, q = rr * (1 + 0.18 * noise(121 + k, i));
+      return [x + q * Math.cos(a), z + q * 0.78 * Math.sin(a)];
+    });
+    const base = ring.map(p => v3(p, lo)), crown = ring.map((p, i) => v3([lerp(p[0], x, 0.22), lerp(p[1], z, 0.22)], hi + 0.25 * noise(131 + k, i)));
+    m.band(base, crown, side);
+    m.cap(crown, top);
+  }
+
   // stone flights between the tiers: lawn -> T1 (west), T1 -> T2 (north-west), T2 -> summit (east face)
   m.begin(0, "arch");
   flight(m, [-204, 80.4], [0, 1], 3, 4, (T1 - LAWN) / 4, 1.05, LAWN - 0.2);
   flight(m, [-194, 65.6], [0.124, 0.992], 3, 5, (T2 - T1) / 5, 1.1, T1 - 0.2);
   flight(m, [-168.8, 50.3], [0.956, -0.294], 2.6, 4, (T3 - T2) / 4, 1, T2 - 0.2);
+
+  // the carved dark-basalt waterfall ledge: a sill flush with the notch behind the sheet, and two cleft cheek stones
+  const [fx, fy, fz] = GARDEN_FALL.top;
+  m.box([fx, fz - 0.9], 0, 4.4, 1.8, fy - 0.9, fy, BAS.deep, REEF.shaft);
+  for (const f of [-1, 1]) m.box([fx + f * 3.3, fz - 0.4], 0.2 * f, 1.7, 1.9, fy - 3.2, fy + 1.1, REEF.shaft, BAS.mid);
+  // the stone flight from the lawn up the Heptastadion's west abutment
+  stair(m, GARDEN_BRIDGE_STAIR.foot, GARDEN_BRIDGE_STAIR.dir, 3.2, 12, (12 - LAWN) / 12, 1.3, LAWN - 0.2);
 
   // the waterside cedar viewing pavilion, on piles over the south-east bank, facing the lagoon
   pavilion(m, PAVILION, Math.atan2(c[0] - PAVILION[0], c[1] - PAVILION[1]), LAWN + 0.6, 6.4);
@@ -631,6 +745,119 @@ function courtyard(m: Mesher) {
   for (const c of FORUM.beds) m.box(c, 0, FORUM.bed, FORUM.bed, FLOOR.upper - 0.1, FORUM_Y + 0.7, i => i % 2 ? P.ashlar : P.ashlarDeep, P.soil);
 }
 
+/** Warm shoji paper of the lit window bays (window emissive bucket). */
+const SHOJI = "#f4d9a6";
+/** Overhanging cedar stilt pavilions off the lower terrace over the Red Passage's eastern quay: [centre z, deck x0, x1, depth]. */
+export const STILT_PAVILIONS: Array<[number, number, number, number]> = [[-121, 57.5, 68.5, 9], [-74, 55.5, 69, 12], [-6, 56.5, 69, 11]];
+/** The papyrus-capital stoa against the upper terrace's west wall, on the lower terrace: x0, x1, z0, z1. */
+export const STOA: Rect4 = [96.6, 103, -18.5, 8];
+/** The Graeco-Egyptian pylon gateway on the upper terrace before the grand stair: twin battered towers and a cedar lintel. */
+export const PYLON = { x: 106, z: -78, gap: 7, tower: [7, 6] as Vec2, top: 31 };
+
+/**
+ * A blind arcade of window bays on a retaining-wall face from `a` to `b` (outward normal `n`) between `y0` and `y1`:
+ * proud limestone pilasters, a carved archivolt over each bay (limestone and soft-ochre voussoirs, ochre keystone) and a
+ * tall timber-mullioned shoji window, lit warm (window emissive) or a dark cedar-and-slate bay, chosen organically.
+ */
+function blindArcade(m: Mesher, a: Vec2, b: Vec2, n: Vec2, y0: number, y1: number, seed: number, skip: (p: Vec2) => boolean, pitch = 8) {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]), u: Vec2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len], count = Math.floor(len / pitch);
+  if (count < 1) return 0;
+  const P2 = (s: number, o: number, y: number): Vec3 => [a[0] + u[0] * s + n[0] * o, y, a[1] + u[1] * s + n[1] * o];
+  const nv: Vec3 = [n[0], 0, n[1]], uv = (f: number): Vec3 => [u[0] * f, 0, u[1] * f];
+  const step = len / count, pw = 1.1, bw = step - pw, h = y1 - y0, r = Math.min(bw / 2 - 0.3, h * 0.28), spring = y1 - 0.6 - r - 0.7;
+  const keep = Array.from({ length: count }, (_, k) => !skip([a[0] + u[0] * (k + 0.5) * step, a[1] + u[1] * (k + 0.5) * step]));
+  let lit = 0;
+  m.as("ornament");
+  for (let k = 0; k <= count; k++) {
+    if (!keep[k - 1] && !keep[k]) continue;
+    const s = Math.min(len - pw / 2 - 0.05, Math.max(pw / 2 + 0.05, k * step)), o = 0.45, top = y1 - 0.3;
+    m.quad(P2(s - pw / 2, o, y0), P2(s + pw / 2, o, y0), P2(s + pw / 2, o, top), P2(s - pw / 2, o, top), P.lime, nv);
+    for (const f of [-1, 1]) m.quad(P2(s + f * pw / 2, 0, y0), P2(s + f * pw / 2, o, y0), P2(s + f * pw / 2, o, top), P2(s + f * pw / 2, 0, top), P.limeShade, uv(f));
+  }
+  for (let k = 0; k < count; k++) {
+    if (!keep[k]) continue;
+    const c = (k + 0.5) * step, ww = Math.min(0.58 * bw, 4.2), w0 = y0 + Math.max(1.2, 0.16 * h), w1 = spring + 0.2;
+    m.as("ornament");
+    for (let i = 0; i < 3; i++) {
+      const t0 = Math.PI * (1 - i / 3), t1 = Math.PI * (1 - (i + 1) / 3), rr = (t: number, q: number): Vec3 => P2(c + q * Math.cos(t), 0.3, spring + q * Math.sin(t));
+      m.quad(rr(t0, r), rr(t1, r), rr(t1, r + (i === 1 ? 1.1 : 0.75)), rr(t0, r + (i === 1 ? 1.1 : 0.75)), i === 1 ? P.ochre : i ? P.ochreSoft : P.lime, nv);
+    }
+    const on = noise(seed, k) + 0.35 * Math.sin(k * 1.7 + seed) > 0.26;
+    m.as(on ? "window" : "ornament");
+    m.quad(P2(c - ww / 2, 0.12, w0), P2(c + ww / 2, 0.12, w0), P2(c + ww / 2, 0.12, w1), P2(c - ww / 2, 0.12, w1), on ? SHOJI : P.slate, nv);
+    lit += on ? 1 : 0;
+    // stout 0.28 m timber mullions and a transom over the paper (or the dark slate shutters)
+    m.as("ornament");
+    for (const f of [-1 / 6, 1 / 6]) m.quad(P2(c + f * ww - 0.14, 0.18, w0), P2(c + f * ww + 0.14, 0.18, w0), P2(c + f * ww + 0.14, 0.18, w1), P2(c + f * ww - 0.14, 0.18, w1), P.cedar, nv);
+    const tm = (w0 + w1) / 2;
+    m.quad(P2(c - ww / 2, 0.18, tm - 0.14), P2(c + ww / 2, 0.18, tm - 0.14), P2(c + ww / 2, 0.18, tm + 0.14), P2(c - ww / 2, 0.18, tm + 0.14), P.cedar, nv);
+  }
+  m.as("arch");
+  return lit;
+}
+
+/**
+ * An overhanging cedar stilt pavilion off the lower terrace's lip over the Red Passage: tall cedar piles braced by nuki
+ * tie-beams, a deck flush with the terrace, a hall of cedar posts and shoji screens (lit toward the water), a Bengara
+ * frieze and a dark-slate hipped roof whose eaves turn up at the corners.
+ */
+function stiltPavilion(m: Mesher, [zc, x0, x1, depth]: [number, number, number, number], deckY: number, edge: number) {
+  const z0 = zc - depth / 2, z1 = zc + depth / 2;
+  m.begin(1, "arch");
+  m.prism(rect(x0, z0, x1, z1), deckY - 0.45, deckY + 0.05, P.cedar, P.cedarLit);
+  const xs = [x0 + 0.6, (x0 + Math.min(edge, x1)) / 2, Math.min(edge - 1.2, x1 - 0.6)], zs = [z0 + 0.6, z1 - 0.6];
+  for (const x of xs) for (const z of zs) m.box([x, z], 0, 0.62, 0.62, -1.6, deckY - 0.45, P.cedar, null);
+  m.as("ornament");
+  for (const y of [3.6, 7.2]) for (const z of zs) m.box([(xs[0] + xs[2]) / 2, z], Math.PI / 2, xs[2] - xs[0] + 1.2, 0.3, y, y + 0.42, P.cedarLit, P.cedarLit);
+  // the hall: posts, shoji screens (lit toward the Passage and the south), a Bengara frieze
+  const hx0 = x0 + 1.2, hx1 = x1 - 1.6, hz0 = z0 + 1.2, hz1 = z1 - 1.2, top = deckY + 3.4;
+  for (const [x, z] of [[hx0, hz0], [hx1, hz0], [hx1, hz1], [hx0, hz1]]) m.box([x, z], 0, 0.34, 0.34, deckY + 0.05, top, P.cedar, null);
+  // each wall is a shoji grid: 0.24 m cedar posts every ~1.8 m and a mid transom; on the waterfront walls the panels
+  // alternate warm lit paper with dark cedar shutters (~40% lit), the landward walls stay shuttered
+  const sy0 = deckY + 0.5, sy1 = top - 0.4, sym = (sy0 + sy1) / 2;
+  const screen = (p0: Vec2, p1: Vec2, n: Vec3, waterfront: boolean, phase: number) => {
+    const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), count = Math.max(1, Math.round(len / 1.8));
+    const P2 = (f: number, y: number): Vec3 => v3([lerp(p0[0], p1[0], f), lerp(p0[1], p1[1], f)], y);
+    const push = (f: number, y: number, by: number): Vec3 => [lerp(p0[0], p1[0], f) + n[0] * by, y, lerp(p0[1], p1[1], f) + n[2] * by];
+    m.as("ornament");
+    if (!waterfront) m.quad(P2(0, sy0), P2(1, sy0), P2(1, sy1), P2(0, sy1), P.cedar, n);
+    else for (let k = 0; k < count; k++) for (const [y0, y1, r] of [[sy0, sym, 0], [sym, sy1, 1]]) {
+      const on = (k + 2 * r + phase) % 5 < 2;
+      m.as(on ? "window" : "ornament");
+      m.quad(P2(k / count, y0), P2((k + 1) / count, y0), P2((k + 1) / count, y1), P2(k / count, y1), on ? SHOJI : P.cedar, n);
+    }
+    m.as("ornament");
+    const hw = 0.12 / len;
+    for (let k = 1; k < count; k++) {
+      const f = k / count;
+      m.quad(push(f - hw, sy0, 0.06), push(f + hw, sy0, 0.06), push(f + hw, sy1, 0.06), push(f - hw, sy1, 0.06), P.cedarLit, n);
+    }
+    m.quad(push(0, sym - 0.12, 0.06), push(1, sym - 0.12, 0.06), push(1, sym + 0.12, 0.06), push(0, sym + 0.12, 0.06), P.cedarLit, n);
+  };
+  screen([hx0, hz0], [hx0, hz1], [-1, 0, 0], true, 0);
+  screen([hx0, hz1], [hx1, hz1], [0, 0, 1], true, 3);
+  screen([hx1, hz0], [hx1, hz1], [1, 0, 0], false, 0);
+  screen([hx0, hz0], [hx1, hz0], [0, 0, -1], false, 0);
+  m.as("ornament").prism(rect(hx0 - 0.15, hz0 - 0.15, hx1 + 0.15, hz1 + 0.15), top - 0.4, top, P.bengara, null);
+  // the hipped slate roof: upturned eave corners over a broad skirt, then a steep hip to the ridge point
+  m.as("arch");
+  const cx = (hx0 + hx1) / 2, eave = orient(rect(hx0 - 2, hz0 - 2, hx1 + 2, hz1 + 2)), mid = orient(rect(hx0 - 0.4, hz0 - 0.4, hx1 + 0.4, hz1 + 0.4));
+  const lo = eave.map((q): Vec3 => [q[0], top + 0.7, q[1]]), hi = mid.map(q => v3(q, top + 1.5));
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4, e0 = lo[i], e1 = lo[j], m0: Vec3 = [(e0[0] + e1[0]) / 2, top + 0.15, (e0[2] + e1[2]) / 2];
+    m.triH(e0, m0, hi[i], P.slate, [0, 1, 0]);
+    m.triH(m0, e1, hi[j], P.slate, [0, 1, 0]);
+    m.triH(m0, hi[j], hi[i], P.slateLit, [0, 1, 0]);
+    m.triH(e0, e1, m0, P.cedar, [0, -1, 0]);
+  }
+  const apex: Vec3 = [cx, top + 4.2, (hz0 + hz1) / 2];
+  for (let i = 0; i < 4; i++) m.triH(hi[i], hi[(i + 1) % 4], apex, i % 2 ? P.slate : P.slateLit, [0, 1, 0]);
+  m.quad(hi[0], hi[1], hi[2], hi[3], P.cedar, [0, -1, 0]);
+  m.as("emissive").box([cx, z1 - 0.3], 0, 0.45, 0.45, top - 1.1, top - 0.5, P.gold);
+  m.as("arch");
+}
+
+/** Returns the number of lit window bays. */
 function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number]) {
   const island = w.islands.find(i => i.id === "civic-acropolis")!;
   // the mesh base widens the land inlet to the full slip notch (a wet slip apron rims the basin)
@@ -654,7 +881,11 @@ function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number])
 
   const L = orient(L_TERRACE), U = orient(U_TERRACE), C = orient(C_TERRACE);
   // terrace gardens on the lower rim; the paved upper terrace and the limestone crown are built masonry
-  m.prism(L, FLOOR.quay, FLOOR.lower, rocky(L, P.ashlar), sward, { height: 0.8, color: P.lime });
+  const north = (p: Vec2[]) => (i: number) => {
+    const a = p[i], b = p[(i + 1) % p.length];
+    return -(b[0] - a[0]) / Math.hypot(b[0] - a[0], b[1] - a[1]) < -0.55 ? BAS.mid : P.ashlar;
+  };
+  m.prism(L, FLOOR.quay, FLOOR.lower, north(L), sward, { height: 0.8, color: P.lime });
   m.begin(1, "arch");
   m.prism(U, FLOOR.lower, FLOOR.upper, P.ashlar, P.paving, { height: 0.8, color: P.lime });
   m.prism(C, FLOOR.upper, FLOOR.crown - 1.4, P.ashlar, null);
@@ -671,6 +902,44 @@ function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number])
   m.cap(water.map(p => v3(p, 20.9)), P.jade);
   courtyard(m);
 
+  // the pylon gateway before the grand stair: twin battered limestone towers, cavetto cornices, a warm cedar lintel
+  const { x: gx, z: gz, gap, tower: [tw, td], top } = PYLON;
+  for (const f of [-1, 1]) {
+    const c: Vec2 = [gx, gz + f * (gap + td / 2)], sq = (w: number, d: number, y: number) => orient(box(c, 0, w, d)).map(q => v3(q, y));
+    m.band(sq(tw, td, FLOOR.upper - 0.1), sq(tw - 1.6, td - 1.4, top - 1.4), i => i % 2 ? P.lime : P.limeShade);
+    m.band(sq(tw - 1.6, td - 1.4, top - 1.4), sq(tw - 1.6, td - 1.4, top - 0.9), P.bengara);
+    m.band(sq(tw - 1.6, td - 1.4, top - 0.9), sq(tw - 0.4, td - 0.2, top), P.limeShade);
+    m.cap(sq(tw - 0.4, td - 0.2, top), P.lime);
+  }
+  m.box([gx, gz], 0, 3.4, 2 * gap + 2.4, top - 4.4, top - 2.9, P.cedarLit, P.cedar);
+  m.box([gx, gz], 0, 3.8, 2 * gap + 3, top - 2.9, top - 2.5, P.bengara, P.limeShade);
+
+  // the papyrus-capital stoa on the lower terrace against the upper terrace's west wall
+  const [sx0, sx1, sz0, sz1] = STOA, ncol = 9;
+  m.as("ornament");
+  for (let k = 0; k < ncol; k++) {
+    const c: Vec2 = [sx0 + 0.9, sz0 + 0.8 + (sz1 - sz0 - 1.6) * k / (ncol - 1)], sq = (w: number, y: number) => orient(box(c, 0, w, w)).map(q => v3(q, y));
+    m.box(c, 0, 1.2, 1.2, FLOOR.lower - 0.1, FLOOR.lower + 0.5, P.ashlar, P.limeShade);
+    m.band(sq(0.85, FLOOR.lower + 0.5), sq(0.7, 16.6), P.lime);
+    m.band(sq(0.7, 16.6), sq(1.5, 17.5), i => i % 2 ? P.ochreSoft : P.ochre);
+  }
+  m.as("arch");
+  m.prism(rect(sx0, sz0, sx1, sz1), 17.5, 18.4, i => i === 3 ? P.bengara : P.limeShade, null);
+  m.quad(v3([sx0 - 0.6, sz0 - 0.4], 18.4), v3([sx0 - 0.6, sz1 + 0.4], 18.4), v3([sx1, sz1 + 0.4], 19.4), v3([sx1, sz0 - 0.4], 19.4), P.slate, [-0.3, 1, 0]);
+  m.quad(v3([sx0 - 0.6, sz0 - 0.4], 18.4), v3([sx0 - 0.6, sz1 + 0.4], 18.4), v3([sx1, sz1 + 0.4], 18.4), v3([sx1, sz0 - 0.4], 18.4), P.cedar, [0, -1, 0]);
+
+  // blind arcades and shoji window bays on every west- and south-facing retaining wall of the three stories
+  const skips = [rect(79, -92, 94, -80), rect(108, -87, 128, -69), rect(150, -54, 170, -40), rect(94, -20, 104.5, 9.5),
+    ...STILT_PAVILIONS.map(([zc, , , d]) => rect(60, zc - d / 2 - 2, 72, zc + d / 2 + 2))];
+  let lit = 0;
+  for (const [k, [ring, y0, y1]] of ([[L, FLOOR.quay, FLOOR.lower - 0.8], [U, FLOOR.lower, FLOOR.upper - 0.8], [C, FLOOR.upper, FLOOR.crown - 1.4]] as Array<[Vec2[], number, number]>).entries())
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]), n: Vec2 = [(b[1] - a[1]) / l, -(b[0] - a[0]) / l];
+      if (l >= 7 && (n[0] < -0.6 || n[1] > 0.6)) lit += blindArcade(m, a, b, n, y0, y1, 50 + 17 * k + i, p => skips.some(r => inside(r, p)));
+    }
+  for (const pav of STILT_PAVILIONS) stiltPavilion(m, pav, FLOOR.lower + 0.2, 66);
+  m.begin(1, "arch");
+
   // the Ethereum district: garden terraces behind the coves, cedar piling pavilions at each cove's head
   m.begin(1, "terrain");
   tier(m, DISTRICT_A, DISTRICT_A, DISTRICT_A.map(() => 4.4), FLOOR.quay - 0.5, 3.8, () => [P.ashlar, P.ashlar], sward);
@@ -681,6 +950,7 @@ function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number])
     m.begin(1, "arch");
     pavilion(m, f.at(u, b0 + 1.6), 0, 2.7, 6.2);
   }
+  return lit;
 }
 
 // ------------------------------------------------------------------ outer chain islands
@@ -812,90 +1082,171 @@ function warehouse(m: Mesher, plot: CivicPlot) {
 
 // ------------------------------------------------------------------ the Heptastadion
 
+/** Shore arcade: arches per approach, intermediate pier width, and the half-piers against the abutment and cutwater (m). */
+export const ARCADE = { bays: 3, pier: 2.6, edge: 1.2, base: -1.5, course: [13, 13.6] as Vec2, sill: 14.2 };
+/** The colonnaded balustrade: height over the cornice, post pitch (m). */
+export const BALUSTRADE = { height: 2.2, pitch: 2.2 };
+/** Hanging brass lantern cage height (m). */
+export const LANTERN_CAGE = 1.35;
+/** Points along a round arch from its left springing over the crown to its right springing, in the (s, y) plane. */
+const arcPts = (c: number, spring: number, r: number, n: number): Vec2[] =>
+  Array.from({ length: n + 1 }, (_, k) => [c + r * Math.cos(Math.PI * (1 - k / n)), spring + r * Math.sin(Math.PI * (1 - k / n))]);
+
 /**
- * The Grand Heptastadion Arch: a basket-handle main arch whose soffit is carried by coffered stone ribs set exactly on
- * the certified underside (coffers recess 0.9 m between them), ablaq voussoirs alternating warm limestone and ochre,
- * slender chamfered cutwater piers (pointed prows to the north and south current, stepped plinths, ashlar course
- * trims), battered abutment pylons anchoring the deck into the Stroll Garden and the Acropolis, a continuous carved
- * Bengara cornice, balustrade and posts along the full length of both parapets, and cedar-and-brass lanterns hanging
- * outboard under every rib.
+ * The Grand Heptastadion: a two-tier Ptolemaic aqueduct arcade of seven arches. The certified basket-handle main arch
+ * (coffered limestone ribs set exactly on the certified underside, deep cedar coffers between them) springs from two
+ * battered, faceted cutwater piers (pointed prows to the north and south current, salt-darkened stepped plinth toes,
+ * ashlar string-courses and a flared lotus capital under each springing, with carved corbels); each shore approach
+ * carries three smaller round arches whose springings step up toward the span, a string-course, and an upper tier of
+ * openings stepping with the deck. Archivolts alternate warm limestone and soft ochre voussoirs; roundel medallions
+ * sit in the spandrels over the cutwater piers. A 2.2 m open colonnaded Bengara balustrade (double handrails, timber
+ * posts every 2.2 m under gilded brass caps) runs the full length of both parapets between proud entrance pylons, and
+ * scalloped brass lantern cages hang outboard under every rib.
  */
 function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
   m.begin(0, "arch");
   const { length: len, point } = axis(b), mid = len / 2, half = b.width / 2, span = b.spans[0];
-  const dx = (b.b[0] - b.a[0]) / len, dz = (b.b[1] - b.a[1]) / len, perp: Vec3 = [-dz, 0, dx], yaw = Math.atan2(dx, dz);
+  const dx = (b.b[0] - b.a[0]) / len, dz = (b.b[1] - b.a[1]) / len, yaw = Math.atan2(dx, dz);
   const deck = (s: number) => heptaDeck(s, len);
-  const out = (side: number): Vec3 => [perp[0] * side, 0, perp[2] * side];
+  const out = (side: number): Vec3 => [-dz * side, 0, dx * side];
   const at = (s: number, off: number, y: number) => v3(point(s, off), y);
   const along = (k: number): Vec3 => [dx * k, 0, dz * k];
-  const side = (s0: number, s1: number) => {
-    const cc = (s0 + s1) / 2, r = (s1 - s0) / 2;
-    return (s: number) => 7 + Math.sqrt(Math.max(0, r * r - (s - cc) ** 2));
-  };
-  const sample = (s0: number, s1: number, n: number, y: (s: number) => number): Vec2[] =>
-    Array.from({ length: n + 1 }, (_, i) => [s0 + (s1 - s0) * i / n, y(s0 + (s1 - s0) * i / n)]);
+  const toward = (s: number, y: number, cs: number, cy: number): Vec3 => [dx * (cs - s), cy - y, dz * (cs - s)];
   const U = (s: number) => {
     const u = span.underside;
     for (let i = 1; i < u.length; i++) if (s <= u[i][0]) return lerp(u[i - 1][1], u[i][1], (s - u[i - 1][0]) / (u[i][0] - u[i - 1][0]));
     return u[u.length - 1][1];
   };
-  type Region = { kind: "pier" | "side" | "main"; st: Vec2[] };
-  const regions: Region[] = [
-    { kind: "pier", st: [[0, 12], [6, 12]] },
-    { kind: "side", st: sample(6, mid - 50, 5, side(6, mid - 50)) },
-    { kind: "pier", st: [[mid - 50, 26], [mid - 40, 26]] },
-    { kind: "main", st: span.underside.map(([s, y]) => [s, y] as Vec2) },
-    { kind: "pier", st: [[mid + 40, 26], [mid + 50, 26]] },
-    { kind: "side", st: sample(mid + 50, len - 6, 5, side(mid + 50, len - 6)) },
-    { kind: "pier", st: [[len - 6, 12], [len, 12]] },
-  ];
-  let post = 0;
-  for (const { kind, st } of regions) {
-    // radial voussoir joints: the extrados leaves the soffit along its normal
-    const normal = (i: number): Vec2 => {
-      const a = st[Math.max(0, i - 1)], c = st[Math.min(st.length - 1, i + 1)], ts = c[0] - a[0], ty = c[1] - a[1], l = Math.hypot(ts, ty);
+  const range = (s0: number, s1: number, n: number) => Array.from({ length: n + 1 }, (_, i) => s0 + (s1 - s0) * i / n);
+  /** A vertical face in the bridge's (s, y) plane at offset `off` (earcut, holes allowed), facing `hint`. */
+  const face = (outline: Vec2[], holes: Vec2[][], off: number, color: string, hint: Vec3) => {
+    const all = [outline, ...holes].flat(), v = (p: Vec2[]) => p.map(([s, y]) => new Vector2(s, y));
+    for (const [i, j, k] of ShapeUtils.triangulateShape(v(outline), holes.map(v)))
+      m.triH(at(all[i][0], off, all[i][1]), at(all[j][0], off, all[j][1]), at(all[k][0], off, all[k][1]), color, hint);
+  };
+  // a continuous projecting ring of voussoirs round an arch on both faces (ornament): alternating limestone and soft ochre
+  const archivolt = (pts: Vec2[], c: number, spring: number, depth: number, proud: number) => {
+    m.as("ornament");
+    const n = pts.length - 1;
+    for (const sd of [-1, 1]) for (let i = 0; i < n; i++) {
+      const key = i === (n - 1) / 2, dep = key ? depth + 0.6 : depth, col = key || i % 2 ? P.ochreSoft : P.lime;
+      const [p0, p1] = [pts[i], pts[i + 1]], e = (p: Vec2): Vec2 => {
+        const l = Math.hypot(p[0] - c, p[1] - spring) || 1;
+        return [p[0] + (p[0] - c) / l * dep, p[1] + (p[1] - spring) / l * dep];
+      };
+      const [e0, e1] = [e(p0), e(p1)], o = sd * (half + proud);
+      m.quad(at(p0[0], o, p0[1]), at(p1[0], o, p1[1]), at(e1[0], o, e1[1]), at(e0[0], o, e0[1]), col, out(sd));
+      m.quad(at(e0[0], sd * half, e0[1]), at(e1[0], sd * half, e1[1]), at(e1[0], o, e1[1]), at(e0[0], o, e0[1]), col, toward(c, spring, e0[0], e0[1]));
+      m.quad(at(p0[0], sd * half, p0[1]), at(p1[0], sd * half, p1[1]), at(p1[0], o, p1[1]), at(p0[0], o, p0[1]), P.limeShade, toward(p0[0], p0[1], c, spring));
+    }
+    m.as("arch");
+  };
+
+  // stations: abutments, shore arcades, cutwater piers and the certified main span
+  const W0 = 6, W1 = mid - 50, E0 = mid + 50, E1 = len - 6;
+  const main = span.underside.map(p => p[0]);
+  const stations = [0, ...range(W0, W1, 6), mid - 40, ...main.slice(1), mid + 50, ...range(E0, E1, 6).slice(1), len];
+  // the deck: warm paving along every station
+  for (let i = 1; i < stations.length; i++) {
+    const s0 = stations[i - 1], s1 = stations[i];
+    m.quad(at(s0, -half, deck(s0)), at(s1, -half, deck(s1)), at(s1, half, deck(s1)), at(s0, half, deck(s0)), P.paving, [0, 1, 0]);
+  }
+  // spandrel walls over the abutments (from 12 m), the cutwater piers (from the 26 m springing) and the main arch
+  const spandrel = (s0: number, s1: number, y0: (s: number) => number, color: string, n = 1) => {
+    const ss = range(s0, s1, n);
+    for (const sd of [-1, 1]) for (let i = 1; i < ss.length; i++) {
+      const a = ss[i - 1], c = ss[i];
+      m.quad(at(a, sd * half, y0(a)), at(c, sd * half, y0(c)), at(c, sd * half, deck(c) - 1.65), at(a, sd * half, deck(a) - 1.65), color, out(sd));
+    }
+  };
+  spandrel(0, W0, () => 12, P.limeShade);
+  spandrel(E1, len, () => 12, P.limeShade);
+  spandrel(W1, mid - 40, () => 26, P.limeShade);
+  spandrel(mid + 40, E0, () => 26, P.limeShade);
+  for (let i = 1; i < main.length; i++) spandrel(main[i - 1], main[i], U, P.lime);
+  // the main archivolt on the certified soffit: deep alternating limestone and soft-ochre voussoirs, ochre keystone
+  const mainPts = span.underside.map(([s, y]): Vec2 => [s, y]);
+  m.as("ornament");
+  for (const sd of [-1, 1]) for (let i = 1; i < mainPts.length; i++) {
+    const [s0, y0] = mainPts[i - 1], [s1, y1] = mainPts[i], ro = sd * (half + 0.32), key = Math.abs((s0 + s1) / 2 - mid) < 4;
+    const depth = key ? 2.2 : 1.8, col = key ? P.ochre : i % 2 ? P.ochreSoft : P.lime;
+    const nrm = (k: number): Vec2 => {
+      const a = mainPts[Math.max(0, k - 1)], c = mainPts[Math.min(mainPts.length - 1, k + 1)], ts = c[0] - a[0], ty = c[1] - a[1], l = Math.hypot(ts, ty);
       return [-ty / l, ts / l];
     };
-    for (let i = 1; i < st.length; i++) {
-      const [s0, y0] = st[i - 1], [s1, y1] = st[i], d0 = deck(s0), d1 = deck(s1);
-      m.quad(at(s0, -half, d0), at(s1, -half, d1), at(s1, half, d1), at(s0, half, d0), P.paving, [0, 1, 0]);
-      if (kind === "side") m.quad(at(s0, -half, y0), at(s1, -half, y1), at(s1, half, y1), at(s0, half, y0), P.limeShade, [0, -1, 0]);
-      for (const sd of [-1, 1]) {
-        const o = sd * half;
-        m.quad(at(s0, o, y0), at(s1, o, y1), at(s1, o, d1 - 1.65), at(s0, o, d0 - 1.65), kind === "main" ? P.lime : P.limeShade, out(sd));
-        if (kind !== "pier") {
-          // the projecting ablaq voussoir ring (never below the certified soffit); alternating Bengara & limestone with deeper keystone
-          const ro = sd * (half + 0.48), key = kind === "main" && Math.abs((s0 + s1) / 2 - mid) < 4;
-          const depth = key ? 3.4 : kind === "main" ? 2.6 : 1.7, col = key || i % 2 ? P.bengara : P.lime;
-          const n0 = normal(i - 1), n1 = normal(i);
-          const e0: Vec2 = [s0 + n0[0] * depth, y0 + n0[1] * depth], e1: Vec2 = [s1 + n1[0] * depth, y1 + n1[1] * depth];
-          m.quad(at(s0, ro, y0), at(s1, ro, y1), at(e1[0], ro, e1[1]), at(e0[0], ro, e0[1]), col, out(sd));
-          m.quad(at(e0[0], o, e0[1]), at(e1[0], o, e1[1]), at(e1[0], ro, e1[1]), at(e0[0], ro, e0[1]), col, [0, 1, 0]);
-        }
-        // deep carved Bengara frieze cornice under the parapet, and bold Bengara balustrade rail along the full length
-        const rc = sd * (half + 0.42), ri = sd * (half - 0.55), rr = sd * (half - 0.02);
-        m.quad(at(s0, rc, d0 - 1.65), at(s1, rc, d1 - 1.65), at(s1, rc, d1 + 0.12), at(s0, rc, d0 + 0.12), P.bengara, out(sd));
-        m.quad(at(s0, o, d0 - 1.65), at(s1, o, d1 - 1.65), at(s1, rc, d1 - 1.65), at(s0, rc, d0 - 1.65), P.bengaraDark, [0, -1, 0]);
-        m.quad(at(s0, ri, d0 + 1.32), at(s1, ri, d1 + 1.32), at(s1, rr, d1 + 1.32), at(s0, rr, d0 + 1.32), P.bengaraLit, [0, 1, 0]);
-        m.quad(at(s0, rr, d0 + 0.78), at(s1, rr, d1 + 0.78), at(s1, rr, d1 + 1.32), at(s0, rr, d0 + 1.32), P.bengara, out(sd));
-        // carved balustrade posts on every other station: outboard and inboard faces
-        if (post % 2 === 0) for (const f of [1, -1]) {
-          const q = sd * (half - 0.28 + f * 0.2);
-          m.quad(at(s0 - 0.22, q, d0), at(s0 + 0.22, q, d0), at(s0 + 0.22, q, d0 + 0.9), at(s0 - 0.22, q, d0 + 0.9), P.bengara, out(sd * f));
+    // the extrados tucks under the cornice (bottom deck - 1.65) so the white limestone runs unbroken over the crown
+    const n0 = nrm(i - 1), n1 = nrm(i), cap = (s: number, y: number) => Math.min(y, deck(s) - 1.72);
+    const e0: Vec2 = [s0 + n0[0] * depth, 0], e1: Vec2 = [s1 + n1[0] * depth, 0];
+    e0[1] = cap(e0[0], y0 + n0[1] * depth);
+    e1[1] = cap(e1[0], y1 + n1[1] * depth);
+    m.quad(at(s0, ro, y0), at(s1, ro, y1), at(e1[0], ro, e1[1]), at(e0[0], ro, e0[1]), col, out(sd));
+    m.quad(at(e0[0], sd * half, e0[1]), at(e1[0], sd * half, e1[1]), at(e1[0], ro, e1[1]), at(e0[0], ro, e0[1]), col, [0, 1, 0]);
+  }
+  m.as("arch");
+
+  // the shore arcades: three round arches per approach, stepping up toward the span, an ashlar string-course and an
+  // upper tier of arched openings stepping with the deck
+  for (const west of [true, false]) {
+    const s0 = west ? W0 : E0, s1 = west ? W1 : E1, A = ARCADE;
+    const bw = (s1 - s0 - 2 * A.edge - (A.bays - 1) * A.pier) / A.bays, r = bw / 2;
+    const bays = Array.from({ length: A.bays }, (_, k) => {
+      const d0 = A.edge + k * (bw + A.pier), c = west ? s0 + d0 + r : s1 - d0 - r, springL = 4.4 + 1.1 * k;
+      const ru = Math.min(2.9, r - 1.2), springU = deck(c) - 1.65 - 2.2 - ru, sill = Math.max(A.sill, springU - 2.2 * ru);
+      return { c, a: c - r, b: c + r, springL, ru, springU, sill, lower: arcPts(c, springL, r, 7), upper: arcPts(c, springU, ru, 5) };
+    }).sort((p, q) => p.c - q.c);
+    const tops = range(s0, s1, 6);
+    const outline: Vec2[] = [[s0, A.base]];
+    for (const bay of bays) outline.push([bay.a, A.base], ...bay.lower, [bay.b, A.base]);
+    outline.push([s1, A.base], ...tops.map((s): Vec2 => [s, deck(s) - 1.65]).reverse());
+    const holes = bays.filter(bay => bay.springU - bay.sill > 0.8)
+      .map(bay => [[bay.c - bay.ru, bay.sill], [bay.c + bay.ru, bay.sill], ...[...bay.upper].reverse()] as Vec2[]);
+    for (const sd of [-1, 1]) face(outline, holes, sd * half, P.limeShade, out(sd));
+    for (const bay of bays) {
+      // jambs, then the intrados across the full width of the deck
+      for (const [s, f] of [[bay.a, 1], [bay.b, -1]]) {
+        m.quad(at(s, -half, A.base), at(s, half, A.base), at(s, half, bay.springL), at(s, -half, bay.springL), P.ashlar, along(f));
+        if (bay.springU - bay.sill > 0.8) {
+          const u = bay.c - f * bay.ru;
+          m.quad(at(u, -half, bay.sill), at(u, half, bay.sill), at(u, half, bay.springU), at(u, -half, bay.springU), P.limeShade, along(f));
         }
       }
-      post++;
+      for (const [pts, spring] of [[bay.lower, bay.springL], [bay.upper, bay.springU]] as Array<[Vec2[], number]>) {
+        if (pts === bay.upper && bay.springU - bay.sill <= 0.8) continue;
+        for (let i = 1; i < pts.length; i++) {
+          const [p0, p1] = [pts[i - 1], pts[i]];
+          m.quad(at(p0[0], -half, p0[1]), at(p1[0], -half, p1[1]), at(p1[0], half, p1[1]), at(p0[0], half, p0[1]), P.limeShade,
+            toward((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, bay.c, spring));
+        }
+      }
+      if (bay.springU - bay.sill > 0.8) {
+        const a = bay.c - bay.ru, c = bay.c + bay.ru;
+        m.quad(at(a, -half, bay.sill), at(c, -half, bay.sill), at(c, half, bay.sill), at(a, half, bay.sill), P.paving, [0, 1, 0]);
+      }
+      archivolt(bay.lower, bay.c, bay.springL, 1.1, 0.32);
+    }
+    // the ashlar string-course between the tiers, and salt-darkened cutwater toes under the intermediate piers
+    const [c0, c1] = A.course;
+    for (const sd of [-1, 1]) {
+      const o = sd * (half + 0.4);
+      m.quad(at(s0, o, c0), at(s1, o, c0), at(s1, o, c1), at(s0, o, c1), P.lime, out(sd));
+      m.quad(at(s0, sd * half, c1), at(s1, sd * half, c1), at(s1, o, c1), at(s0, o, c1), P.limeShade, [0, 1, 0]);
+      m.quad(at(s0, sd * half, c0), at(s1, sd * half, c0), at(s1, o, c0), at(s0, o, c0), P.ashlarDeep, [0, -1, 0]);
+    }
+    for (let k = 1; k < bays.length; k++) {
+      const pa = bays[k - 1].b - 0.4, pb = bays[k].a + 0.4, pc = (pa + pb) / 2, w = half + 0.4;
+      const toe = [point(pa, -w), point(pc, -w - 2.6), point(pb, -w), point(pb, w), point(pc, w + 2.6), point(pa, w)];
+      m.prism(toe, -4, 3, BAS.deep, P.limeShade, { height: 0.8, color: P.ashlarDeep });
     }
   }
-  // the main soffit: warm limestone ribs on the certified underside, cedar coffers recessed between them, the whole
+
+  // the main soffit: warm limestone ribs on the certified underside, deep cedar coffers recessed between them, the whole
   // grid framed by carved Bengara trim bands (the longitudinal margins and the coffer reveals in the deeper Bengara)
   const ribEdges = ARCH_RIBS.flatMap(r => [mid + r - 0.8, mid + r + 0.8]);
   const cuts = [...new Set([...span.underside.map(p => p[0]), ...ribEdges].map(s => +s.toFixed(4)))].sort((a, c) => a - c);
   const inRib = (s: number) => ARCH_RIBS.some(r => Math.abs(s - mid - r) <= 0.8 + 1e-6) || Math.abs(s - mid) > ARCH_RIBS[ARCH_RIBS.length - 1] + 0.8;
-  const ci = half - 1.3, deep = 0.9;
+  const ci = half - 1.3, deep = 1.25;
   for (let i = 1; i < cuts.length; i++) {
     const s0 = cuts[i - 1], s1 = cuts[i], u0 = U(s0), u1 = U(s1);
-    // the Bengara trim band along both margins runs the full soffit, ribs and coffers alike
     for (const sd of [-1, 1]) m.quad(at(s0, sd * ci, u0), at(s1, sd * ci, u1), at(s1, sd * half, u1), at(s0, sd * half, u0), P.bengara, [0, -1, 0]);
     if (inRib((s0 + s1) / 2)) {
       m.quad(at(s0, -ci, u0), at(s1, -ci, u1), at(s1, ci, u1), at(s0, ci, u0), P.lime, [0, -1, 0]);
@@ -904,11 +1255,12 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
     m.quad(at(s0, -ci, u0 + deep), at(s1, -ci, u1 + deep), at(s1, ci, u1 + deep), at(s0, ci, u0 + deep), P.cedar, [0, -1, 0]);
     for (const sd of [-1, 1])
       m.quad(at(s0, sd * ci, u0), at(s1, sd * ci, u1), at(s1, sd * ci, u1 + deep), at(s0, sd * ci, u0 + deep), P.bengaraDark, out(-sd));
-    // rib flanks facing into the coffer: carved Bengara reveals
     for (const [e, u, f] of [[s0, u0, 1], [s1, u1, -1]] as Vec3[]) if (inRib(e - f * 0.01))
       m.quad(at(e, -ci, u), at(e, ci, u), at(e, ci, u + deep), at(e, -ci, u + deep), P.bengaraDark, along(f));
   }
-  // slender cutwater piers and the abutments: stepped plinths, ashlar course trims, an impost under the springing
+
+  // the cutwater piers: salt-darkened stepped plinth toes, a battered faceted shaft, an ashlar string-course and a flared
+  // lotus capital under the 26 m springing; the abutments: stepped plinths and an ashlar block up to the 12 m landing
   for (const [i, pier] of b.piers.entries()) {
     const big = i === 1 || i === 2, p = orient(pier.outer);
     const [cx, cz] = p.reduce((a, q) => [a[0] + q[0] / p.length, a[1] + q[1] / p.length], [0, 0]);
@@ -917,12 +1269,14 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
       return [x + (x - cx) / l * d, z + (z - cz) / l * d];
     });
     if (big) {
-      m.prism(grow(2.2), -4, 2, BAS.deep, P.ashlarDeep);
-      m.prism(grow(1.1), 2, 4, P.ashlarDeep, P.limeShade);
-      m.prism(p, 4, 15, P.ashlar, null);
+      const ring = (d: number, y: number) => grow(d).map(q => v3(q, y));
+      m.prism(grow(2.4), -4, 1.2, BAS.deep, P.ashlarDeep);
+      m.prism(grow(1.5), 1.2, 2.6, BAS.mid, P.limeShade);
+      m.band(ring(0.9, 2.6), ring(0, 15), P.ashlar);
       m.prism(grow(0.35), 15, 15.8, P.lime, P.limeShade);
-      m.prism(p, 15.8, 25.2, P.limeShade, null);
-      m.prism(grow(0.5), 25.2, 26, P.lime, P.paving);
+      m.band(ring(0, 15.8), ring(0, 23.4), P.limeShade);
+      m.band(ring(0, 23.4), ring(0.75, 25.2), P.ochreSoft);
+      m.prism(grow(0.75), 25.2, 26, P.lime, P.paving);
     } else {
       m.prism(grow(1.6), -4, 2.5, BAS.deep, P.ashlarDeep);
       m.prism(grow(0.6), 2.5, 11.4, P.ashlar, null, { height: 0.6, color: P.lime });
@@ -930,30 +1284,94 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
       m.prism(p, 11.4, 12, P.limeShade, null);
     }
   }
-  // battered entrance pylons on both abutments: cavetto cornice, Bengara band, a brass lantern finial
-  for (const s of [-1.6, len + 1.6]) for (const sd of [-1, 1]) {
-    const c = point(s, sd * (half + 2.2)), y = 12, lo = orient(box(c, yaw, 3.4, 3.4)), hi = orient(box(c, yaw, 2.5, 2.5));
-    m.band(lo.map(q => v3(q, y - 0.4)), hi.map(q => v3(q, y + 8.6)), P.lime);
-    m.box(c, yaw, 2.9, 2.9, y + 8.6, y + 9.2, P.bengara, null);
-    m.box(c, yaw, 3.6, 3.6, y + 9.2, y + 9.9, P.limeShade, P.lime);
-    m.as("emissive").box(c, yaw, 0.8, 0.8, y + 9.9, y + 10.9, P.gold);
-    m.as("arch").pyramid(c, yaw, 1.3, 1.3, y + 10.9, y + 11.8, P.brass);
+  // carved lotus corbels under the main archivolt's springings, and roundel medallions in the spandrels over the piers
+  m.as("ornament");
+  for (const [sc, f] of [[mid - 40, -1], [mid + 40, 1]]) for (const sd of [-1, 1]) {
+    const lo = orient(box(point(sc + f * 0.9, sd * (half + 0.3)), yaw, 0.7, 1.6)).map(q => v3(q, 23.6));
+    const hi = orient(box(point(sc + f * 0.9, sd * (half + 0.55)), yaw, 1.9, 2.4)).map(q => v3(q, 26));
+    m.band(lo, hi, P.ochreSoft);
+    m.quad(lo[0], lo[1], lo[2], lo[3], P.ochre, [0, -1, 0]);
+    const med = mid + f * 45, mc = 30.8, ring = (r: number, o: number) => Array.from({ length: 9 }, (_, k): Vec3 =>
+      at(med + r * Math.cos(k * Math.PI / 4), sd * o, mc + r * Math.sin(k * Math.PI / 4)));
+    const outer = ring(2.7, half + 0.3), inner = ring(1.9, half + 0.3), disc = ring(1.9, half + 0.08);
+    const centre = at(med, sd * (half + 0.08), mc);
+    for (let k = 0; k < 8; k++) {
+      const t = (k + 0.5) * Math.PI / 4;
+      m.quad(inner[k], outer[k], outer[k + 1], inner[k + 1], k % 2 ? P.ochreSoft : P.lime, out(sd));
+      m.quad(disc[k], inner[k], inner[k + 1], disc[k + 1], P.limeShade, toward(med + Math.cos(t), mc + Math.sin(t), med, mc));
+      m.triH(centre, disc[k], disc[k + 1], P.bengaraDark, out(sd));
+    }
   }
-  // hanging lanterns: cedar bracket off the cornice, brass rod and cap, warm glass, brass finial
+  m.as("arch");
+  // proud entrance pylons on both abutments: battered limestone, a Bengara band, a flared cavetto cornice, a brass finial
+  for (const s of [-1.8, len + 1.8]) for (const sd of [-1, 1]) {
+    const c = point(s, sd * (half + 2.2)), y = 12, sq = (w: number, h: number) => orient(box(c, yaw, w, w)).map(q => v3(q, h));
+    m.band(sq(3.9, y - 0.4), sq(2.9, y + 9.4), P.lime);
+    m.band(sq(2.9, y + 9.4), sq(2.9, y + 10.1), P.bengara);
+    m.band(sq(2.9, y + 10.1), sq(4.0, y + 10.9), P.limeShade);
+    m.cap(sq(4.0, y + 10.9), P.lime);
+    m.as("emissive").box(c, yaw, 0.85, 0.85, y + 10.9, y + 11.9, P.gold);
+    m.as("arch").pyramid(c, yaw, 1.4, 1.4, y + 11.9, y + 12.9, P.brassLit);
+  }
+
+  // the cornice and the 2.2 m open colonnaded Bengara balustrade on both parapets (ornament): a limestone cornice
+  // course, double continuous Bengara handrails, timber posts every 2.2 m under gilded brass caps
+  m.as("ornament");
+  const rails = [0, ...range(W0, W1, 6), mid - 40, ...main.filter((_, k) => k % 2 === 0).slice(1), mid + 50, ...range(E0, E1, 6).slice(1), len];
+  const rc = half + 0.42, H = BALUSTRADE.height, rail = (y0: number, y1: number, o0: number, o1: number, sd: number, col: string, lit: string) => {
+    for (let i = 1; i < rails.length; i++) {
+      const a = rails[i - 1], c = rails[i], da = deck(a), dc = deck(c);
+      m.quad(at(a, sd * o1, da + y0), at(c, sd * o1, dc + y0), at(c, sd * o1, dc + y1), at(a, sd * o1, da + y1), col, out(sd));
+      m.quad(at(a, sd * o0, da + y0), at(c, sd * o0, dc + y0), at(c, sd * o0, dc + y1), at(a, sd * o0, da + y1), col, out(-sd));
+      m.quad(at(a, sd * o0, da + y1), at(c, sd * o0, dc + y1), at(c, sd * o1, dc + y1), at(a, sd * o1, da + y1), lit, [0, 1, 0]);
+    }
+  };
+  for (const sd of [-1, 1]) {
+    for (let i = 1; i < rails.length; i++) {
+      const a = rails[i - 1], c = rails[i], da = deck(a), dc = deck(c);
+      m.quad(at(a, sd * rc, da - 1.65), at(c, sd * rc, dc - 1.65), at(c, sd * rc, dc + 0.12), at(a, sd * rc, da + 0.12), P.lime, out(sd));
+      m.quad(at(a, sd * half, da - 1.65), at(c, sd * half, dc - 1.65), at(c, sd * rc, dc - 1.65), at(a, sd * rc, da - 1.65), P.limeShade, [0, -1, 0]);
+      m.quad(at(a, sd * (half - 0.4), da + 0.12), at(c, sd * (half - 0.4), dc + 0.12), at(c, sd * rc, dc + 0.12), at(a, sd * rc, da + 0.12), P.limeShade, [0, 1, 0]);
+    }
+    rail(0.95, 1.15, half - 0.2, half + 0.12, sd, P.bengara, P.bengaraLit);
+    rail(H - 0.24, H, half - 0.26, half + 0.18, sd, P.bengara, P.bengaraLit);
+    const n = Math.round(len / BALUSTRADE.pitch);
+    for (let k = 0; k <= n; k++) {
+      const s = len * k / n, d = deck(s), o0 = sd * (half - 0.16), o1 = sd * (half + 0.08);
+      for (const [o, f] of [[o1, sd], [o0, -sd]]) m.quad(at(s - 0.13, o, d + 0.12), at(s + 0.13, o, d + 0.12), at(s + 0.13, o, d + H), at(s - 0.13, o, d + H), P.bengara, out(f));
+      m.quad(at(s - 0.2, o0 - sd * 0.04, d + H + 0.08), at(s + 0.2, o0 - sd * 0.04, d + H + 0.08), at(s + 0.2, o1 + sd * 0.04, d + H + 0.08),
+        at(s - 0.2, o1 + sd * 0.04, d + H + 0.08), P.brassLit, [0, 1, 0]);
+    }
+  }
+
+  // scalloped Alexandrian brass lantern cages, 1.35 m, hanging outboard under every rib: a cedar bracket off the cornice,
+  // a brass rod, a flared scalloped crown and finial, corner bars and a pointed foot round a warm glass core
   for (const L of lanterns) {
     const s = (L[0] - b.a[0]) * dx + (L[2] - b.a[1]) * dz, off = (L[2] - b.a[1]) * dx - (L[0] - b.a[0]) * dz;
-    const sd = Math.sign(off), d = deck(s), c = point(s, off), dir = out(sd);
+    const sd = Math.sign(off), d = deck(s), c = point(s, off), y = L[1], g = LANTERN_CAGE / 2;
+    const sq = (w: number, h: number) => orient(box(c, yaw, w, w)).map(q => v3(q, h));
+    m.as("ornament");
+    // a solid 0.32 x 0.28 m cedar corbel from the parapet face out over the lantern (closed soffit: it reads from the
+    // Waterline below), and a solid 0.16 m square brass rod from its soffit down into the scalloped crown
+    const reach = Math.abs(off - sd * half), arm = point(s, (off + sd * half) / 2);
+    m.box(arm, yaw, reach + 0.16, 0.32, d - 1.05, d - 0.77, P.cedar, P.cedarLit);
+    const soffit = orient(box(arm, yaw, reach + 0.16, 0.32)).map(q => v3(q, d - 1.05));
+    m.quad(soffit[0], soffit[1], soffit[2], soffit[3], P.cedar, [0, -1, 0]);
+    m.box(c, yaw, 0.16, 0.16, y + g + 0.2, d - 1.05, P.brass, null);
+    m.band(sq(1.2, y + g - 0.2), sq(0.86, y + g), i => i % 2 ? P.brass : P.brassLit);
+    const crown = sq(0.86, y + g), tip = v3(c, y + g + 0.36);
+    for (let k = 0; k < 4; k++) m.tri(crown[k], tip, crown[(k + 1) % 4], k % 2 ? P.brassLit : P.brass);
+    const foot = sq(0.96, y - g + 0.2), toe = v3(c, y - g - 0.25);
+    for (let k = 0; k < 4; k++) m.tri(foot[k], foot[(k + 1) % 4], toe, P.brass);
+    for (const q of orient(box(c, yaw, 0.84, 0.84))) {
+      const r: Vec3 = [q[0] - c[0], 0, q[1] - c[1]], l = Math.hypot(r[0], r[2]), t: Vec2 = [-r[2] / l * 0.06, r[0] / l * 0.06];
+      m.quad(v3([q[0] - t[0], q[1] - t[1]], y - g + 0.2), v3([q[0] + t[0], q[1] + t[1]], y - g + 0.2), v3([q[0] + t[0], q[1] + t[1]], y + g - 0.2),
+        v3([q[0] - t[0], q[1] - t[1]], y + g - 0.2), P.brassLit, r);
+    }
+    m.as("emissive").box(c, yaw, 0.74, 0.74, y - g + 0.2, y + g - 0.2, P.gold);
+    const gbot = sq(0.74, y - g + 0.2);
+    m.quad(gbot[0], gbot[1], gbot[2], gbot[3], P.gold, [0, -1, 0]);
     m.as("arch");
-    m.quad(at(s - 0.14, sd * (half + 0.35), d - 1.05), at(s + 0.14, sd * (half + 0.35), d - 1.05), at(s + 0.14, off, d - 1.05),
-      at(s - 0.14, off, d - 1.05), P.cedar, [0, -1, 0]);
-    m.quad(at(s, off - 0.07 * sd, L[1] + 0.85), at(s, off - 0.07 * sd, d - 1.05), at(s, off + 0.07 * sd, d - 1.05),
-      at(s, off + 0.07 * sd, L[1] + 0.85), P.brass, along(1));
-    m.pyramid(c, yaw, 1.15, 1.15, L[1] + 0.42, L[1] + 0.9, P.brass);
-    m.as("emissive").box(c, yaw, 0.72, 0.72, L[1] - 0.45, L[1] + 0.42, P.gold);
-    m.as("arch");
-    const ring = orient(box(c, yaw, 0.9, 0.9)).map(q => v3(q, L[1] - 0.45)), tip = v3(c, L[1] - 1.05);
-    for (let k = 0; k < 4; k++) m.tri(ring[(k + 1) % 4], ring[k], tip, P.brass);
-    void dir;
   }
 }
 
@@ -1121,199 +1539,16 @@ function towerPair(m: Mesher, p: Vec2, yaw: number, y: number) {
   }
 }
 
-// ------------------------------------------------------------------ foliage
+// ------------------------------------------------------------------ foliage (wired to sculpted botany.ts)
 
-type Species = "pine" | "almond" | "cypress" | "autumn" | "olive";
-interface Tree { kind: Species; x: number; y: number; z: number; h: number; seed: number }
+type Species = "pine" | "almond" | "cypress" | "autumn" | "olive" | "palm";
+type BotanyKind = BotanyTree["kind"];
+const toBotanyKind = (k: Species): BotanyKind => (k === "pine" ? "niwaki" : k);
 /** Projected canopy discs [x, z, r] of every planted tree (coverage bookkeeping, never shipped). */
 type Canopy = Vec3[];
 
-/** A curving cedar trunk: 3-sided rings along a spine, smooth radial normals (rings shared between segments). */
-function trunk(m: Mesher, spine: Vec3[], radii: number[], seed: number) {
-  m.as("foliage");
-  const dirs = Array.from({ length: 3 }, (_, k): Vec3 => [Math.cos((k + 0.5) * 2 * Math.PI / 3 + seed), 0, Math.sin((k + 0.5) * 2 * Math.PI / 3 + seed)]);
-  const rings = spine.map((p, i) => dirs.map((d): Vec3 => [p[0] + radii[i] * d[0], p[1], p[2] + radii[i] * d[2]]));
-  for (let i = 1; i < rings.length; i++) for (let k = 0; k < 3; k++) {
-    const j = (k + 1) % 3, lo = rings[i - 1], hi = rings[i];
-    m.tri(lo[k], hi[k], hi[j], P.cedar, [dirs[k], dirs[k], dirs[j]]);
-    m.tri(lo[k], hi[j], lo[j], P.cedar, [dirs[k], dirs[j], dirs[j]]);
-  }
-}
-
-/** A cedar branch arm: one double-sided spike from the trunk out to a pad. */
-function arm(m: Mesher, a: Vec3, b: Vec3, w: number) {
-  m.as("foliage");
-  const dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1, px = -dz / l * w, pz = dx / l * w;
-  m.tri([a[0] - px, a[1], a[2] - pz], b, [a[0] + px, a[1], a[2] + pz], P.cedar, [[0, 1, 0], [0, 1, 0], [0, 1, 0]]);
-}
-
-/**
- * An undulating cloud pad: a 6-7 point lens whose waist rises and dips around its rim; a domed crown fan and a flat
- * underside share every rim vertex (the crown colour grades into the rim tone), all with outward dome-projected normals.
- * `belly` > 0 rounds the underside into a shaded dome hanging that share of `thick` below the waist (niwaki clouds):
- * from low eyes the pad then reads as a plump sculpted cloud, not a plate.
- */
-function pad(m: Mesher, c: Vec3, rx: number, rz: number, thick: number, phase: number, rim: string, crown: string, seed: number, n = 7,
-  belly = 0) {
-  const o: Vec3 = [c[0], c[1] - Math.max(rx, rz) * 0.85, c[2]];
-  const norm = (p: Vec3): Vec3 => {
-    const d: Vec3 = [p[0] - o[0], p[1] - o[1], p[2] - o[2]], l = Math.hypot(...d);
-    return [d[0] / l, d[1] / l, d[2] / l];
-  };
-  const waist = Array.from({ length: n }, (_, i): Vec3 => {
-    const a = phase + i * 2 * Math.PI / n, k = 1 + 0.16 * noise(seed, i);
-    return [c[0] + rx * k * Math.cos(a), c[1] + thick * 0.26 * (i % 2 ? 1 : -1) * (0.6 + 0.4 * noise(seed, i + 9)), c[2] + rz * k * Math.sin(a)];
-  });
-  const top: Vec3 = [c[0], c[1] + thick * 0.65, c[2]], wn = waist.map(norm), tn = norm(top), S = 0.86;
-  m.as("foliage");
-  for (let i = 0; i < n; i++) m.tri(top, waist[(i + 1) % n], waist[i], [crown, rim, rim], [tn, wn[(i + 1) % n], wn[i]], [1, S, S]);
-  if (belly > 0) {
-    // the hanging belly: a fan to a low centre sharing the crown's rim vertices (they weld), its AO deepening toward the
-    // shadowed core and its normal tipped down
-    const low: Vec3 = [c[0], c[1] - thick * belly, c[2]], ln: Vec3 = [0, -1, 0], B = 0.6;
-    for (let i = 0; i < n; i++) m.tri(low, waist[i], waist[(i + 1) % n], rim, [ln, wn[i], wn[(i + 1) % n]], [B, S, S]);
-    return;
-  }
-  for (let i = 1; i < n - 1; i++) m.tri(waist[0], waist[i], waist[i + 1], rim, [wn[0], wn[i], wn[i + 1]], [S, S, S]);
-}
-
-/** Niwaki cloud volume: pad dome depth over the Phase 3 plates, hanging belly (share of the pad's depth), trunk girth. */
+/** Niwaki cloud volume constants (kept exported for compiler test parity; sculpted geometry lives in botany.ts). */
 export const NIWAKI_DOME = 1.6, NIWAKI_BELLY = 0.42, NIWAKI_TRUNK = 1.35;
-
-/**
- * Niwaki umbrella pine (6-15 m): a sturdy tapered curving cedar trunk and 3-6 broad (6-9 m) plump cloud pads on branch
- * arms, each domed NIWAKI_DOME deep with a shaded hanging belly; taller pines add an overlapping lower skirt tier tucked
- * in against the trunk, so from the Passage and the waterline the tree reads as stacked sculpted clouds, not plates on wires.
- */
-function niwaki(m: Mesher, t: Tree, canopy: Canopy) {
-  const { x, y, z, h, seed } = t, lean = noise(seed, 1) * Math.PI, bend = 0.4 + 0.09 * h * (0.6 + 0.4 * noise(seed, 2));
-  const spine: Vec3[] = [0, 0.55, 1].map(k => [
-    x + Math.cos(lean) * bend * (k * 2.2 - 1.5 * k * k), y - 0.4 + k * h * 0.9, z + Math.sin(lean) * bend * (k * 2.2 - 1.5 * k * k)]);
-  const r0 = (0.18 + 0.03 * h) * NIWAKI_TRUNK;
-  trunk(m, spine, [r0, r0 * 0.62, r0 * 0.4], seed);
-  const pads = 3 + (h > 8.5 ? 1 : 0) + (h > 12.5 ? 1 : 0) + (h > 14 && noise(seed, 3) > 0 ? 1 : 0);
-  const crownR = Math.min(4.5, 2.8 + 0.14 * h), top = spine[2];
-  pad(m, [top[0], y + h, top[2]], crownR, crownR * (0.82 + 0.1 * noise(seed, 40)), (0.6 + 0.05 * h) * NIWAKI_DOME, lean, P.pine[0], P.pine[2], seed, 7,
-    NIWAKI_BELLY);
-  canopy.push([top[0], top[2], crownR * 0.9]);
-  const sp = spine[1];
-  for (let k = 1; k < pads; k++) {
-    const level = 0.5 + 0.32 * (k - 1) / Math.max(1, pads - 2), a = lean + 0.9 + k * 2 * Math.PI / (pads - 1) + 0.5 * noise(seed, 10 + k);
-    const r = crownR * (0.68 + 0.16 * level) * (1 + 0.1 * noise(seed, 30 + k)), reach = crownR * (1.42 - 0.3 * level) * (0.92 + 0.16 * noise(seed, 20 + k));
-    const center: Vec3 = [sp[0] + Math.cos(a) * reach, y + h * level, sp[2] + Math.sin(a) * reach];
-    arm(m, [lerp(sp[0], top[0], level - 0.5), center[1] - 0.8, lerp(sp[2], top[2], level - 0.5)], [center[0], center[1] - 0.25, center[2]], 0.14 + 0.012 * h);
-    pad(m, center, r, r * (0.76 + 0.1 * noise(seed, 50 + k)), (0.5 + 0.04 * h) * NIWAKI_DOME, a, P.pine[0], level > 0.68 ? P.pine[2] : P.pine[1], seed + k, 6,
-      NIWAKI_BELLY);
-    canopy.push([center[0], center[2], r * 0.9]);
-  }
-  if (h > 8.5) {
-    // the lower skirt tier: a smaller cloud low on the trunk, half under the first arm's pad, overlapping it
-    const a = lean + 0.9 + Math.PI / (pads - 1) + 0.4 * noise(seed, 60), r = crownR * 0.62, reach = crownR * 0.72;
-    const center: Vec3 = [sp[0] + Math.cos(a) * reach, y + h * 0.36, sp[2] + Math.sin(a) * reach];
-    arm(m, [sp[0], center[1] - 0.6, sp[2]], [center[0], center[1] - 0.2, center[2]], 0.13 + 0.01 * h);
-    pad(m, center, r, r * 0.8, (0.45 + 0.035 * h) * NIWAKI_DOME, a, P.pine[0], P.pine[1], seed + 17, 6, NIWAKI_BELLY);
-    canopy.push([center[0], center[2], r * 0.9]);
-  }
-}
-
-/** Almond in blossom: a short crooked trunk under a rounded cloud of pale pink pads. */
-function almond(m: Mesher, t: Tree, canopy: Canopy) {
-  const { x, y, z, h, seed } = t, lean = noise(seed, 4) * Math.PI;
-  trunk(m, [[x, y - 0.3, z], [x + 0.6 * Math.cos(lean), y + h * 0.7, z + 0.6 * Math.sin(lean)]], [0.26, 0.12], seed);
-  const r0 = 2.4 + 0.3 * h;
-  for (let k = 0; k < 2; k++) {
-    const a = lean + k * 2.8, r = r0 * (k ? 0.82 : 1) * (1 + 0.12 * noise(seed, 40 + k)), off = k ? r0 * 0.8 : 0.3;
-    const center: Vec3 = [x + Math.cos(a) * off, y + h * (k ? 0.74 : 0.95), z + Math.sin(a) * off];
-    pad(m, center, r, r * 0.86, 1 + 0.1 * h, a, P.almond[k ? 0 : 1], P.almond[k ? 1 : 2], seed + k, 7);
-    canopy.push([center[0], center[2], r * 0.9]);
-  }
-}
-
-/** Tall Mediterranean cypress: a slender faceted flame. */
-function cypress(m: Mesher, t: Tree, canopy: Canopy) {
-  const { x, y, z, h, seed } = t, n = 6;
-  const ring = (r: number, dy: number) => Array.from({ length: n }, (_, i): Vec3 => {
-    const a = i * Math.PI * 2 / n + seed;
-    return [x + r * Math.cos(a), y + dy, z + r * Math.sin(a)];
-  });
-  const rw = 0.9 + 0.06 * h + 0.15 * noise(seed, 1);
-  const base = ring(rw * 0.5, -0.2), waist = ring(rw, h * 0.3), apex: Vec3 = [x + 0.15 * noise(seed, 2), y + h, z];
-  const norm = (p: Vec3): Vec3 => {
-    const d: Vec3 = [p[0] - x, 0.5 * (p[1] - y - h * 0.3), p[2] - z], l = Math.hypot(...d) || 1;
-    return [d[0] / l, d[1] / l, d[2] / l];
-  };
-  m.as("foliage");
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    m.tri(base[i], waist[j], waist[i], P.cypress[0], [norm(base[i]), norm(waist[j]), norm(waist[i])], [0.75, 0.9, 0.9]);
-    m.tri(base[i], base[j], waist[j], P.cypress[0], [norm(base[i]), norm(base[j]), norm(waist[j])], [0.75, 0.75, 0.9]);
-    m.tri(waist[i], waist[j], apex, i % 2 ? P.cypress[1] : P.cypress[2], [norm(waist[i]), norm(waist[j]), [0, 1, 0]]);
-  }
-  canopy.push([x, z, rw * 0.8]);
-}
-
-/** Autumn pomegranate and vine thicket: two low ochre cloud clusters. */
-function autumn(m: Mesher, t: Tree, canopy: Canopy) {
-  const { x, y, z, h, seed } = t, lean = noise(seed, 6) * Math.PI;
-  trunk(m, [[x, y - 0.2, z], [x + 0.3 * Math.cos(lean), y + h * 0.6, z + 0.3 * Math.sin(lean)]], [0.16, 0.1], seed);
-  for (let k = 0; k < 2; k++) {
-    const a = lean + k * 2.6, r = (2 + 0.4 * h) * (k ? 0.8 : 1), off = k ? r * 1.05 : 0.3;
-    const center: Vec3 = [x + Math.cos(a) * off, y + h * (k ? 0.62 : 0.85), z + Math.sin(a) * off];
-    pad(m, center, r, r * 0.8, 0.8 + 0.12 * h, a, P.autumn[0], P.autumn[k ? 1 : 2], seed + k, 6);
-    canopy.push([center[0], center[2], r * 0.9]);
-  }
-}
-
-/** Alexandrian olive: a short gnarled twin-forked trunk under three low silvery cloud pads. */
-function olive(m: Mesher, t: Tree, canopy: Canopy) {
-  const { x, y, z, h, seed } = t, lean = noise(seed, 7) * Math.PI;
-  const fork: Vec3 = [x + 0.4 * Math.cos(lean), y + h * 0.45, z + 0.4 * Math.sin(lean)];
-  trunk(m, [[x, y - 0.2, z], fork], [0.3, 0.2], seed);
-  for (let k = 0; k < 3; k++) {
-    const a = lean + k * 2.1 + 0.3 * noise(seed, 20 + k), r = (1.9 + 0.25 * h) * (k ? 0.78 : 1), off = k ? r * 0.9 : 0.2;
-    const center: Vec3 = [x + Math.cos(a) * off, y + h * (k ? 0.72 : 0.95), z + Math.sin(a) * off];
-    if (k) arm(m, fork, [center[0], center[1] - 0.3, center[2]], 0.12);
-    pad(m, center, r, r * 0.84, 0.7 + 0.1 * h, a, P.olive[0], P.olive[k ? 1 : 2], seed + k, 6);
-    canopy.push([center[0], center[2], r * 0.9]);
-  }
-}
-
-/** Piecewise-linear point at fraction f along a spine. */
-function along(spine: Vec3[], f: number): Vec3 {
-  const s = clamp01(f) * (spine.length - 1), i = Math.min(spine.length - 2, Math.floor(s)), k = s - i, a = spine[i], b = spine[i + 1];
-  return [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
-}
-
-/**
- * A hero niwaki: a gnarled, wind-trained umbrella pine on a cliff ledge or headland. Its S-curved trunk kinks back,
- * then leans out over the wall toward `dir` (seaward), and its needle clouds stack in wide, flat horizontal shelves
- * (`scale` x a common pine's spread) alternating side to side down the trunk, the lowest reaching furthest out over the
- * water: the woodcut's dramatic pine silhouette against the sea.
- */
-function heroNiwaki(m: Mesher, t: Tree, dir: Vec2, scale: number, canopy: Canopy) {
-  const { x, y, z, h, seed } = t, side: Vec2 = [-dir[1], dir[0]], out = h * 0.62, heading = Math.atan2(dir[1], dir[0]);
-  const spine: Vec3[] = [0, 0.25, 0.5, 0.75, 1].map(k => {
-    const reach = out * (1.15 * k * k - 0.22 * Math.sin(Math.PI * k)), wob = 0.9 * Math.sin(2.6 * k * Math.PI + seed) * k;
-    return [x + dir[0] * reach + side[0] * wob, y - 0.4 + h * k * (1 - 0.18 * k), z + dir[1] * reach + side[1] * wob];
-  });
-  const r0 = (0.22 + 0.035 * h) * (0.85 + 0.3 * (scale - 1)) * NIWAKI_TRUNK;
-  trunk(m, spine, [r0, r0 * 0.8, r0 * 0.64, r0 * 0.5, r0 * 0.38], seed);
-  const spread = Math.min(4.5, 2.8 + 0.14 * h) * scale, top = spine[4];
-  pad(m, [top[0], top[1] + 0.35, top[2]], spread * 0.86, spread * 0.68, (0.5 + 0.035 * h) * NIWAKI_DOME, heading, P.pine[0], P.pine[2], seed, 8,
-    NIWAKI_BELLY);
-  canopy.push([top[0], top[2], spread * 0.7]);
-  const tiers = 4 + (h > 9.5 ? 1 : 0);
-  for (let k = 1; k < tiers; k++) {
-    const level = 0.34 + 0.46 * (k - 1) / (tiers - 2), sp = along(spine, level), sign = k % 2 ? 1 : -1;
-    const r = spread * (0.5 + 0.22 * (1 - level)) * (1 + 0.08 * noise(seed, 30 + k));
-    const seaward = spread * (0.55 - 0.3 * level), lateral = spread * (0.62 + 0.1 * noise(seed, 40 + k)) * sign;
-    const center: Vec3 = [sp[0] + dir[0] * seaward + side[0] * lateral, sp[1] + 0.6, sp[2] + dir[1] * seaward + side[1] * lateral];
-    arm(m, [sp[0], sp[1] - 0.2, sp[2]], [center[0], center[1] - 0.3, center[2]], 0.16 + 0.012 * h);
-    pad(m, center, r, r * 0.66, (0.36 + 0.03 * h) * NIWAKI_DOME, heading + sign, P.pine[0], level > 0.6 ? P.pine[2] : P.pine[1], seed + k, 7,
-      NIWAKI_BELLY);
-    canopy.push([center[0], center[2], r * 0.85]);
-  }
-}
 
 /** Papyrus clump: tall culms crowned with pale umbels. */
 function papyrus(m: Mesher, c: Vec3, seed: number) {
@@ -1356,19 +1591,22 @@ const FLORA: Record<string, Array<[Species, number]>> = {
   "civic-acropolis": [["pine", 6], ["cypress", 0.9], ["almond", 1.5], ["autumn", 1.4]],
   outer: [["pine", 7.5], ["autumn", 1.4], ["almond", 1.2], ["cypress", 0.5]],
 };
-const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5, 5.5], cypress: [8, 14], autumn: [1.8, 3.4], olive: [3.5, 4.5] };
+const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5, 5.5], cypress: [8, 14], autumn: [1.8, 3.4], olive: [3.5, 4.5], palm: [7.5, 11] };
 
 /**
- * Lush planting: a jittered hex lattice over every island's bare ground (slope-limited, clear of plinths, quays, seats
- * and the waterline), species drawn from slow noise so pines mass into groves with blossom, cypress and ochre drifts.
+ * Asymmetric fukinsei grove planting: builds a jittered candidate lattice over bare island ground, groups candidates
+ * into overlapping cliff-hugging groves via `selectFukinseiGrove` (leaving breathing architectural ma clearings), and
+ * emits sculpted 3D botanical kits via `botany.ts`.
  */
 function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => boolean, spacing: number) {
   const canopy: Canopy = [];
   let seed = 11, trees = 0;
-  for (const island of w.islands) {
+  for (let idx = 0; idx < w.islands.length; idx++) {
+    const island = w.islands[idx], coast = island.land[0].outer, c = island.center;
     const cell = cells.indexOf(island.cellIds[0]), mix = FLORA[island.id] ?? FLORA.outer;
     const total = mix.reduce((s, [, k]) => s + k, 0), { min, max } = island.bounds;
-    const S = island.id === "pharos-crag" ? spacing * 0.85 : spacing, row = S * 0.866;
+    const S = island.id === "pharos-crag" ? spacing * 0.85 : island.cellIds[0] === "archipelago-outer" ? spacing * 1.11 : spacing, row = S * 0.866;
+    const cands: Array<{ x: number; y: number; z: number; h: number; kind: Species; seed: number; rim: number }> = [];
     for (let j = 0, z = min[2]; z <= max[2]; z += row, j++) for (let x = min[0] + (j % 2) * S / 2; x <= max[0]; x += S) {
       seed++;
       const p: Vec2 = [x + 0.3 * S * noise(seed, 1), z + 0.3 * S * noise(seed, 2)];
@@ -1377,15 +1615,17 @@ function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => bool
       if (!(y > 0.9)) continue;
       const slope = Math.max(...[[1.6, 0], [-1.6, 0], [0, 1.6], [0, -1.6]].map(([u, t]) => Math.abs(g.bare(p[0] + u, p[1] + t) - y)));
       if (!(slope < 3.4)) continue;
-      // slow noise masses the species into groves
       let pickv = ((patch(p[0] * 1.9 + 31, p[1] * 1.9 - 17) + 2) / 4 * 0.75 + 0.25 * (noise(seed, 3) + 1) / 2) * total, kind = mix[0][0];
       for (const [k, wgt] of mix) { if (pickv < wgt) { kind = k; break; } pickv -= wgt; }
-      const [h0, h1] = HEIGHT[kind], tree: Tree = { kind, x: p[0], y, z: p[1], h: lerp(h0, h1, (noise(seed, 5) + 1) / 2), seed };
+      const [h0, h1] = HEIGHT[kind];
+      const ang = Math.atan2(p[1] - c[1], p[0] - c[0]), rEdge = Math.max(8, starRadius(coast, c, ang));
+      const rim = clamp01(Math.hypot(p[0] - c[0], p[1] - c[1]) / rEdge);
+      cands.push({ kind, x: p[0], y, z: p[1], h: lerp(h0, h1, (noise(seed, 5) + 1) / 2), seed, rim });
+    }
+    const kept = selectFukinseiGrove(cands, { keep: 0.7, seed: 7 + idx * 17 });
+    for (const t of kept) {
       m.begin(cell, "foliage");
-      if (kind === "pine") niwaki(m, tree, canopy);
-      else if (kind === "almond") almond(m, tree, canopy);
-      else if (kind === "cypress") cypress(m, tree, canopy);
-      else autumn(m, tree, canopy);
+      buildTree(m, { kind: toBotanyKind(t.kind), x: t.x, y: t.y, z: t.z, h: t.h, seed: t.seed }, canopy);
       trees++;
     }
   }
@@ -1438,19 +1678,37 @@ function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, h
         const h = lerp(HERO_HEIGHT[0], HERO_HEIGHT[1], (noise(seed, 1) + 1) / 2);
         const scale = lerp(HERO_SCALE[0], HERO_SCALE[1], (noise(seed, 2) + 1) / 2);
         m.begin(cell, "foliage");
-        heroNiwaki(m, { kind: "pine", x: p[0], y, z: p[1], h, seed }, dir, scale, canopy);
+        buildHeroNiwaki(m, { x: p[0], y, z: p[1], h, dir: Math.atan2(dir[1], dir[0]), scale, seed }, canopy);
         sites.push([p[0], p[1], HERO_CLEAR]);
         heroes++;
         // a spring almond in blossom behind the hero, on its landward flank
         const q: Vec2 = [p[0] - dir[0] * 6 - dir[1] * 4, p[1] - dir[1] * 6 + dir[0] * 4], qy = g.bare(q[0], q[1]);
         if (!keep(q) && qy > 1.5 && Math.abs(qy - y) < 4) {
           m.begin(cell, "foliage");
-          almond(m, { kind: "almond", x: q[0], y: qy, z: q[1], h: 4 + noise(seed, 3) * 0.6, seed: seed + 3 }, canopy);
+          buildTree(m, { kind: "almond", x: q[0], y: qy, z: q[1], h: 4 + noise(seed, 3) * 0.6, seed: seed + 3 }, canopy);
           sites.push([q[0], q[1], 3.5]);
         }
         break;
       }
     }
+  }
+  // the Stroll Garden summit's windswept hero, beside its boulder outcrop
+  const sy = g.bare(SUMMIT_HERO.x, SUMMIT_HERO.z);
+  if (sy > T3 - 0.5 && !keep([SUMMIT_HERO.x, SUMMIT_HERO.z])) {
+    m.begin(0, "foliage");
+    buildHeroNiwaki(m, { ...SUMMIT_HERO, y: sy }, canopy);
+    sites.push([SUMMIT_HERO.x, SUMMIT_HERO.z, HERO_CLEAR]);
+    heroes++;
+  }
+  sites.push([SUMMIT_OUTCROP.c[0], SUMMIT_OUTCROP.c[1], SUMMIT_OUTCROP.clear]);
+  // 3D miegakure Passage-framing hero pines (real parallax, rain-in-front, night lighting — replaces deleted DOM SVG stickers)
+  for (const fp of PASSAGE_FRAMING_HERO_PINES) {
+    const fy = g.bare(fp.x, fp.z);
+    if (!(fy > 0.5)) continue;
+    m.begin(fp.x < 0 ? 0 : 1, "foliage");
+    buildHeroNiwaki(m, { ...fp, y: fy }, canopy);
+    sites.push([fp.x, fp.z, HERO_CLEAR]);
+    heroes++;
   }
   return { canopy, sites, heroes };
 }
@@ -1458,11 +1716,42 @@ function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, h
 /** The forum's planter beds: cypress flames on the axis and at alternate beds, silvery olives between. */
 function forumTrees(m: Mesher, canopy: Canopy) {
   for (const [k, [x, z]] of FORUM.beds.entries()) {
-    const tree: Tree = { kind: "cypress", x, y: FORUM_Y + 0.7, z, h: 0, seed: 701 + k * 13 };
+    const seed = 701 + k * 13;
     m.begin(1, "foliage");
-    if (k % 3 === 0) cypress(m, { ...tree, h: 7 + 1.5 * (noise(tree.seed, 1) + 1) / 2 }, canopy);
-    else olive(m, { ...tree, kind: "olive", h: 3.6 + 0.8 * (noise(tree.seed, 1) + 1) / 2 }, canopy);
+    if (k % 3 === 0) buildTree(m, { kind: "cypress", x, y: FORUM_Y + 0.7, z, h: 7 + 1.5 * (noise(seed, 1) + 1) / 2, seed }, canopy);
+    else buildTree(m, { kind: "olive", x, y: FORUM_Y + 0.7, z, h: 3.6 + 0.8 * (noise(seed, 1) + 1) / 2, seed }, canopy);
   }
+}
+
+/**
+ * The foliage hook: every `_foliage` triangle of the archipelago is planted here and nowhere else, on bare ground only
+ * (`keep` holds the plinths, the Pharos crown and forecourt, quays, landmark seats, lamps, stairs, paths, the civic
+ * dressing, the lagoon and the bridges). Hero niwaki first on the cliff ledges, promontories and headlands, then the
+ * lattice round them, the forum's planters and the Koi Lagoon's lotus and papyrus. Returns the planted tree count, the
+ * hero count and the projected canopy discs. A botany module replaces this body without touching the rest of the compiler.
+ */
+export function emitFoliage(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, harbours: ReturnType<typeof marinas>) {
+  // hero niwaki on the cliff ledges, promontories and headlands first; the lattice then plants round them
+  const hero = heroPines(m, g, w, keep, harbours);
+  const planted = plantIslands(m, g, w, q => keep(q) || hero.sites.some(s => Math.hypot(q[0] - s[0], q[1] - s[1]) < s[2]), TREE_SPACING);
+  const canopy = [...hero.canopy, ...planted.canopy], trees = planted.trees + hero.sites.length + FORUM.beds.length;
+  forumTrees(m, canopy);
+  // the Koi Lagoon: blue Nile lotus on the water, tall papyrus on the banks
+  m.begin(0, "foliage");
+  for (let i = 0; i < 34; i++) {
+    const a = i * 2.39996, r = Math.sqrt((i + 0.5) / 34) * 0.88, p: Vec2 = [KOI_C[0] + 18 * r * Math.cos(a), KOI_C[1] + 12 * r * Math.sin(a)];
+    if (Math.abs(p[1] - 80 - 2.6 * Math.sin(Math.PI * (p[0] + 183.6) / 47.2)) < 3.2 || (Math.abs(p[0] + 160) < 4 && p[1] < 74)) continue;
+    lotus(m, p, 3 + i * 0.77);
+  }
+  for (let i = 0; i < 18; i++) {
+    const t = i * Math.PI / 9 + 0.17;
+    if (Math.abs(Math.cos(t)) > 0.9 || Math.hypot(...koiAt(t, 1.1).map((v, k) => v - PAVILION[k]) as [number, number]) < 6) continue;
+    const [x, z] = koiAt(t, Math.sin(t) < 0 ? 1.04 : 1.12);
+    m.begin(0, "foliage");
+    papyrus(m, [x, Math.max(0.3, g.bare(x, z)), z], 7 + i);
+  }
+
+  return { trees, heroes: hero.heroes, canopy };
 }
 
 // ------------------------------------------------------------------ AO: one shared global height grid
@@ -1523,11 +1812,11 @@ export function bakeAO(solid: Float32Array, buckets: Array<{ bucket: AOBucket; k
 
 // ------------------------------------------------------------------ GLB output
 
-async function writeCell(name: string, buckets: Record<WoodblockKind, Bucket>, dir: string) {
+async function writeCell(name: string, buckets: Record<BucketKey, Bucket>, dir: string) {
   const doc = new Document().setLogger(new Logger(Logger.Verbosity.WARN)), buffer = doc.createBuffer(), scene = doc.createScene(name);
   const gold = rgb(LANTERN_GOLD);
-  for (const { kind, suffix } of KINDS) {
-    const b = buckets[kind];
+  for (const { key, kind, suffix } of KINDS) {
+    const b = buckets[key];
     if (!b.o.length) continue;
     const accessor = (type: "VEC3" | "VEC4", array: Float32Array<ArrayBuffer>) => doc.createAccessor().setType(type).setArray(array).setBuffer(buffer);
     const material = doc.createMaterial(name + suffix).setBaseColorFactor([1, 1, 1, 1]).setMetallicFactor(0).setRoughnessFactor(1)
@@ -1557,15 +1846,18 @@ async function writeCell(name: string, buckets: Record<WoodblockKind, Bucket>, d
 
 // ------------------------------------------------------------------ the archipelago
 
-/** Planting lattice pitch (m): sized so the canopy covers at least half the raw island ground within the GLB budget. */
-const TREE_SPACING = 11.5;
+/**
+ * Planting lattice pitch (m): an open grove with architectural ma clearings (canopy over at least `CANOPY_MIN` of the raw
+ * island ground) that leaves the three cell GLBs ~120 KB under their budget for sculpted botany.
+ */
+const TREE_SPACING = 12.8;
 
 export async function generateMeshes(w: World, dir: string) {
   const m = new Mesher(), harbours = marinas();
   // 1. ground, terraces, plinths, bridges, piers
   pharosCrag(m, w);
   strollGarden(m, w);
-  acropolis(m, w, harbours[0]);
+  const windows = acropolis(m, w, harbours[0]);
   for (const h of harbours.slice(1)) outerIsland(m, w, h);
   islets(m, w);
   reefStacks(m);
@@ -1589,9 +1881,10 @@ export async function generateMeshes(w: World, dir: string) {
 
   // 2. seat the garden lantern walk and the outer landmarks on the built ground
   let g = Ground.from(m);
+  gardenPaths(m, g);
   for (const l of w.lights.filter(l => l.kind === "lamp" && l.position[1] < 20)) {
     const [x, y, z] = l.position, c: Vec2 = [x, z], ground = g.bare(x, z);
-    m.begin(0, "arch");
+    m.begin(0, "ornament");
     m.box(c, 0.3, 1.3, 1.3, ground - 0.6, ground + 0.35, P.ashlar, P.limeShade);
     m.box(c, 0.3, 0.5, 0.5, ground + 0.35, y - 0.5, P.lime, null);
     m.pyramid(c, 0.3, 1.35, 1.35, y + 0.5, y + 1.2, P.slateLit);
@@ -1609,38 +1902,24 @@ export async function generateMeshes(w: World, dir: string) {
     ...w.piers.flatMap(p => p.segments).map(s => box([(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2],
       Math.atan2(s.b[0] - s.a[0], s.b[1] - s.a[1]), s.width + (s.kind === "quay" ? 12 : 6), Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) + 8)),
     ...w.bridges.flatMap(b => b.piers.map(p => box(centroid(p.outer), Math.atan2(b.b[0] - b.a[0], b.b[1] - b.a[1]), 26, 16))),
-    rect(-188, 76, -132, 86), ...GARDEN_STAIRS,
+    rect(-188, 76, -132, 86), ...GARDEN_STAIRS, ...GARDEN_PATHS.flatMap(path => path.slice(1).map((b, i) => strip(path[i], b, PATH_WIDTH + 3).outer)),
+    strip(GARDEN_BRIDGE_STAIR.foot, [GARDEN_BRIDGE_STAIR.foot[0] + 16 * GARDEN_BRIDGE_STAIR.dir[0], GARDEN_BRIDGE_STAIR.foot[1] + 16 * GARDEN_BRIDGE_STAIR.dir[1]], 6).outer,
+    // the civic dressing: the stoa, the pylon gateway and the stilt pavilions
+    rect(STOA[0] - 2, STOA[2] - 2, STOA[1] + 1, STOA[3] + 2), rect(PYLON.x - 6, PYLON.z - 18, PYLON.x + 6, PYLON.z + 18),
+    ...STILT_PAVILIONS.map(([zc, x0, x1, d]) => rect(x0 - 2, zc - d / 2 - 3, x1 + 4, zc + d / 2 + 3)),
   ];
   const keep = (q: Vec2) => polys.some(p => inside(p, q))
     || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 1.5)
     || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
     || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7;
-  // hero niwaki on the cliff ledges, promontories and headlands first; the lattice then plants round them
-  const hero = heroPines(m, g, w, keep, harbours);
-  const planted = plantIslands(m, g, w, q => keep(q) || hero.sites.some(s => Math.hypot(q[0] - s[0], q[1] - s[1]) < s[2]), TREE_SPACING);
-  const canopy = [...hero.canopy, ...planted.canopy], trees = planted.trees + hero.sites.length + FORUM.beds.length;
-  forumTrees(m, canopy);
-  // the Koi Lagoon: blue Nile lotus on the water, tall papyrus on the banks
-  m.begin(0, "foliage");
-  for (let i = 0; i < 34; i++) {
-    const a = i * 2.39996, r = Math.sqrt((i + 0.5) / 34) * 0.88, p: Vec2 = [KOI_C[0] + 18 * r * Math.cos(a), KOI_C[1] + 12 * r * Math.sin(a)];
-    if (Math.abs(p[1] - 80 - 2.6 * Math.sin(Math.PI * (p[0] + 183.6) / 47.2)) < 3.2 || (Math.abs(p[0] + 160) < 4 && p[1] < 74)) continue;
-    lotus(m, p, 3 + i * 0.77);
-  }
-  for (let i = 0; i < 18; i++) {
-    const t = i * Math.PI / 9 + 0.17;
-    if (Math.abs(Math.cos(t)) > 0.9 || Math.hypot(...koiAt(t, 1.1).map((v, k) => v - PAVILION[k]) as [number, number]) < 6) continue;
-    const [x, z] = koiAt(t, Math.sin(t) < 0 ? 1.04 : 1.12);
-    m.begin(0, "foliage");
-    papyrus(m, [x, Math.max(0.3, g.bare(x, z)), z], 7 + i);
-  }
+  const { trees, heroes, canopy } = emitFoliage(m, g, w, keep, harbours);
 
   // 4. occlusion BVH from solid triangles only, then the shared AO bake, then the cells
   const solid = m.solids();
   const bvh = buildOcclusionBVH(solid);
   await writeFile(join(dir, "occlusion.bvh"), serializeOcclusionBVH(bvh));
-  bakeAO(solid, m.cells.flatMap(c => KINDS.map(({ kind }) => ({ bucket: c[kind], kind }))));
+  bakeAO(solid, m.cells.flatMap(c => KINDS.map(({ key, kind }) => ({ bucket: c[key], kind }))));
   const bytes: Record<string, number> = {};
   for (const [i, name] of cells.entries()) bytes[name] = await writeCell(name, m.cells[i], dir);
-  return { triangles: bvh.triangleCount, trees, heroes: hero.heroes, reefStacks: REEF_STACKS.length, canopy, bytes };
+  return { triangles: bvh.triangleCount, trees, heroes, windows, reefStacks: REEF_STACKS.length, canopy, bytes };
 }

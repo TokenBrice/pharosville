@@ -138,6 +138,16 @@ describe("four seamless receding ink-wash ranges", () => {
 });
 
 describe("calligraphic cloud planes", () => {
+  it("feathers every cloud's endpoints: no hairline of lip prints along a bare cell (waterline-day, behind the Pharos)", () => {
+    // where the crown thins under a few pixels the cloud melts away, so the lip's antialiasing band never survives alone
+    expect(WOODBLOCK_SKY_FRAG).toContain("float tip = smoothstep(1.5 * aaY, 5.0 * aaY, crown);");
+    expect(WOODBLOCK_SKY_FRAG).toContain("float m = smoothstep(-aaY, aaY, y) * smoothstep(-aaD, aaD, d) * fade * tip;");
+    // CPU check: between and beyond the scallops the crown is 0, so the tip mask is 0 there (no lip-only coverage)
+    const aa = 0.0004, smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    for (const u of [0.0, 0.02, 0.98, 1.0]) expect(smooth(1.5 * aa, 5 * aa, cloudCrown(u, 0.048, 0.5, 0.5))).toBe(0);
+    expect(smooth(1.5 * aa, 5 * aa, cloudCrown(0.45, 0.048, 0.5, 0.5))).toBe(1);
+  });
+
   it("drift in world azimuth on whole cells, so the wrap at ±π never cuts a cloud", () => {
     for (const l of CLOUD_LAYERS) {
       expect(Number.isInteger(l.cells)).toBe(true);

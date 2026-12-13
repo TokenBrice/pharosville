@@ -9,9 +9,10 @@ import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
 import { archipelagoHandoff } from "../world/archipelago-system";
 import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
-import { BurnFurnace, plumeLee } from "./burn";
+import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
 import { applyFlowOverrides, civicFlows, workLevels, type CivicFlows, type FlowSide } from "./flows";
-import { MINT_WORKERS, MintWorks } from "./mint";
+import { woodblockCivicFireActive } from "./fx";
+import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
 import { Shipyard } from "./shipyard";
 import { Workers, type WorkerSlot } from "./workers";
 import { gradeTally, launchedIds, topMovers, type ChainMove, type HullStage, type PrelaunchBook, type PrelaunchCoin } from "./yard";
@@ -175,11 +176,12 @@ export class CivicSystem implements WorldSystem {
     }
 
     const byKind = (k: string) => this.plots.find((p) => p.plot.kind === k) ?? null;
+    const wbFire = woodblockCivicFireActive();
     const mp = byKind("mint");
     if (mp) {
       this.mint = new MintWorks(mp, noise);
       this.group.add(this.mint.group);
-      for (const f of this.mint.furnaces) this.lightIds.push(lights.add("lamp", f, "#FF7A2E", 7));
+      for (const f of this.mint.furnaces) this.lightIds.push(lights.add("lamp", f, wbFire ? MINT_GLOW_WB : "#FF7A2E", wbFire ? 5.5 : 7));
       // the press hall's working lamps: the arcade reads lit and busy at night
       for (const g of this.mint.pressLamps) this.lightIds.push(lights.add("lamp", g, "#FFB15A", 6));
     }
@@ -187,7 +189,7 @@ export class CivicSystem implements WorldSystem {
     if (bp) {
       this.burn = new BurnFurnace(bp, noise);
       this.group.add(this.burn.group);
-      this.lightIds.push(lights.add("lamp", this.burn.bowl.clone().setY(this.burn.bowl.y + 2), "#FF6A22", 12));
+      this.lightIds.push(lights.add("lamp", this.burn.bowl.clone().setY(this.burn.bowl.y + 2), wbFire ? BURN_GLOW_WB : "#FF6A22", wbFire ? 10 : 12));
     }
     // the Burn's plume must never drift across the Pharos face from the default (heart) camera
     const pharos = (layout as { pharos?: { position?: number[] } }).pharos?.position;

@@ -496,7 +496,10 @@ vec3 wbCloudLayer(float az, float el, float cells, float drift, float base, floa
   float d = crown - y;
   // by night the lip and crown soften into mist edges
   float aaY = fwidth(el) + 1e-5 + uNight * 0.0025, aaD = fwidth(d) + 1e-5 + uNight * 0.004;
-  float m = smoothstep(-aaY, aaY, y) * smoothstep(-aaD, aaD, d) * fade;
+  // feathered endpoints: where the crown thins under a few pixels (each end of the cloud, and between scallops where
+  // it falls to 0) the cloud melts away, so no faint hairline of lip ever prints along the bare cell
+  float tip = smoothstep(1.5 * aaY, 5.0 * aaY, crown);
+  float m = smoothstep(-aaY, aaY, y) * smoothstep(-aaD, aaD, d) * fade * tip;
   return vec3(m, clamp(y / max(crown, 1e-4), 0.0, 1.0), 1.0 - smoothstep(aaD, 2.5 * aaD, d));
 }
 void main() {

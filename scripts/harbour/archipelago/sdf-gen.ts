@@ -114,7 +114,7 @@ export async function bakeMaps(w: World, dir: string, pngPath: string) {
   await Promise.all([
     image(rgba, SIZE).png().toFile(pngPath),
     image(rgba, SIZE).webp({ lossless: true, effort: 2 }).toFile(join(dir, "sea-sdf.webp")),
-    image(fairways(w), FAIR).png().toFile(join(dir, "fairways.png")),
+    image(fairways(w), FAIR).png({ compressionLevel: 9, adaptiveFiltering: true }).toFile(join(dir, "fairways.png")),
     writeFile(join(dir, "light-pools.json"), JSON.stringify(pools) + "\n"),
   ]);
   return edtMs;

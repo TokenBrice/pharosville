@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
+import { WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * Civic effects, all motion in the shaders (the CPU sets a handful of uniforms per frame):
@@ -8,7 +9,54 @@ import type { WorldUniforms } from "../engine/uniforms";
  *  - Embers: points spat up from a fire, curling downwind
  *  - Glints: additive sprites that flash and decay (the coin struck by a press)
  *  - glowMaterial: furnace mouths / fire beds, emissive × an own level (not the lamp clock: a furnace burns by day)
+ *
+ * v3 woodblock press (`woodblock` option; the v2 programs below are untouched): the flames, embers and glints print on
+ * the Law 4 civic-fire rung. Every layer is a bounded (premultiplied-over / alpha) blend of a colour whose finished
+ * linear Y is capped, so however the coal bed, the flame cards and the sparks stack, the composited fire never rises
+ * above the cap (a convex mix of the cap and what lies behind it).
  */
+
+// ------------------------------------------------------------------ v3 Law 4 civic fire
+
+/** Live press mode (set by the v3 archipelago before CivicSystem builds the Burn and the Mint). */
+let woodblockCivicFire = false;
+export function setWoodblockCivicFire(on: boolean): void { woodblockCivicFire = on; }
+export function woodblockCivicFireActive(): boolean { return woodblockCivicFire; }
+
+/** Law 4: the composited civic fire's finished linear Y ceiling on v3 (~40 % of the ~0.654 finished beacon). */
+export const CIVIC_FIRE_CAP = WB_LIVED_RUNG.civic;
+/** v3 civic fire pigments: amber-gold firelight, every one outside the One Scarlet band (Law 3). */
+export const CIVIC_FIRE_WB = {
+  soot: "#4a3020", tip: "#e39432", body: "#f0aa48", gold: "#f6cc72", white: "#fff0c8",
+  emberHot: "#f4c26a", emberCool: "#b9803a", glint: "#f2c66a",
+} as const;
+const LUMA_W = [0.2126, 0.7152, 0.0722] as const;
+const lumaOf = (c: THREE.Color) => c.r * LUMA_W[0] + c.g * LUMA_W[1] + c.b * LUMA_W[2];
+
+/**
+ * The v3 working fire's peak finished linear Y: lively with the live flow (`flow01` 0..1) and the flicker (−1..1),
+ * always above the inhabited-window rung while it works, never above CIVIC_FIRE_CAP. Banked: a dull bed under the
+ * decorative lanterns.
+ */
+export function civicFireLuma(flow01: number, flickerN: number, banked: boolean): number {
+  const f = THREE.MathUtils.clamp(flickerN, -1, 1);
+  if (banked) return 0.05 + 0.008 * f;
+  return Math.min(CIVIC_FIRE_CAP, 0.222 + 0.03 * THREE.MathUtils.clamp(flow01, 0, 1) + 0.012 * f);
+}
+
+/** v3: the coal bed / furnace glow level whose emissive prints at `finishedY` (MeshStandard emissive × level × exposure). */
+export function woodblockGlowLevel(emissiveHex: THREE.ColorRepresentation, finishedY: number, exposure = woodblockGlobals.uWbExposure.value): number {
+  return finishedY / Math.max(lumaOf(new THREE.Color(emissiveHex)) * Math.max(exposure, 1e-3), 1e-4);
+}
+
+/** v3: scale a smoke under-light so its finished Y stays within `maxY` (Law 4: the smoke never outshines the fire). */
+export function capUnderLight(under: THREE.Color, maxY: number, exposure = woodblockGlobals.uWbExposure.value): THREE.Color {
+  const y = lumaOf(under) * Math.max(exposure, 1e-3);
+  return y > maxY ? under.multiplyScalar(maxY / y) : under;
+}
+
+const glslRgb = (hex: string) => { const c = new THREE.Color(hex); return `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`; };
+const LUMA_GLSL = "vec3(0.2126, 0.7152, 0.0722)";
 
 const QUAD = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0];
 
@@ -228,16 +276,62 @@ void main() {
   gl_FragColor = vec4(col * k * uGain * (0.65 + 0.95 * heat), k * 0.76);
 }`;
 
+// v3: the same tongues in amber-gold pigments, each fragment's finished Y capped at uCap (the white-hot core prints at
+// it), premultiplied-over so stacked cards stay a convex mix of the cap and what is behind them
+export const FLAME_FRAG_WOODBLOCK = /* glsl */ `
+uniform sampler2D uNoise;
+uniform float uFireT;
+uniform float uLevel;
+uniform float uCap;
+uniform float uWbExposure;
+varying vec2 vUv;
+varying vec3 vSeed;
+void main() {
+  float u = vUv.x - 0.5, v = vUv.y;
+  float sp = 0.56 + 0.34 * vSeed.y;
+  float wob = texture2D(uNoise, vec2(v * 0.38 + vSeed.x, uFireT * 0.25 * sp + vSeed.y)).r - 0.5;
+  float hw = mix(0.47, 0.05, pow(max(v, 0.0), 0.74));
+  float uShift = u - wob * 0.32 * v;
+  float env = 1.0 - smoothstep(hw * 0.45, hw, abs(uShift));
+  vec2 nuv = vec2(uShift * 1.05 + vSeed.x, v * 0.38 - uFireT * (0.58 * sp + 0.18));
+  float n = texture2D(uNoise, nuv).g * 0.58 + texture2D(uNoise, nuv * 2.2 + vec2(0.37, -uFireT * 0.18)).b * 0.44;
+  float a = env * smoothstep(v * 1.06 - 0.07, v * 1.06 + 0.16, n * 1.28 + 0.14) * smoothstep(0.0, 0.06, v);
+  if (a < 0.01) discard;
+  float core = (1.0 - smoothstep(0.0, 0.42, abs(uShift) / max(hw, 0.05))) * (1.0 - smoothstep(0.05, 0.56, v));
+  float heat = clamp(a * pow(clamp(1.0 - v, 0.0, 1.0), 0.78) * 0.8 + core * 0.58 - 0.05, 0.0, 1.0);
+  vec3 soot = ${glslRgb(CIVIC_FIRE_WB.soot)}, tip = ${glslRgb(CIVIC_FIRE_WB.tip)}, body2 = ${glslRgb(CIVIC_FIRE_WB.body)};
+  vec3 gold = ${glslRgb(CIVIC_FIRE_WB.gold)}, white = ${glslRgb(CIVIC_FIRE_WB.white)};
+  vec3 col = heat < 0.25 ? mix(soot, tip, heat / 0.25)
+    : heat < 0.55 ? mix(tip, body2, (heat - 0.25) / 0.3)
+    : heat < 0.8 ? mix(body2, gold, (heat - 0.55) / 0.25)
+    : mix(gold, white, (heat - 0.8) / 0.2);
+  // the hierarchy inside the fire: the white-hot core at the cap, the body and tips stepping down from it
+  col *= uCap * (0.5 + 0.5 * heat) / max(dot(white, ${LUMA_GLSL}), 1e-4);
+  // Law 4: no fragment's finished Y above the civic-fire rung
+  col *= min(1.0, uCap / max(dot(col, ${LUMA_GLSL}), 1e-4));
+  float k = a * min(uLevel, 1.0) * 0.9;
+  gl_FragColor = vec4(col / max(uWbExposure, 1e-3) * k, k);
+}`;
+
+export interface CivicFxOptions {
+  /** v3 woodblock press: the Law 4 civic-fire programs (bounded blending, capped colour). */
+  woodblock?: boolean;
+}
+
 export class Flames {
   readonly mesh: THREE.Mesh;
   readonly u = {
     uOrigin: { value: new THREE.Vector3() }, uFireT: { value: 0 }, uLevel: { value: 1 }, uGain: { value: 3 },
     uScale: { value: 1 }, uNoise: { value: null as THREE.Texture | null },
+    // v3 only (the v2 program never reads them): the finished-Y cap and the press exposure
+    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure,
   };
+  readonly woodblock: boolean;
   private t = 0;
 
   /** Cards sized for a ~1 m-radius fire at scale 1. */
-  constructor(origin: THREE.Vector3, noise: THREE.Texture, cards = 7, seed = 41) {
+  constructor(origin: THREE.Vector3, noise: THREE.Texture, cards = 7, seed = 41, opts: CivicFxOptions = {}) {
+    this.woodblock = opts.woodblock === true;
     this.u.uNoise.value = noise;
     this.u.uOrigin.value.copy(origin);
     const r = rng(seed);
@@ -256,12 +350,12 @@ export class Flames {
     g.setAttribute("aSeed", new THREE.InstancedBufferAttribute(sa, 3));
     g.instanceCount = cards;
     const m = new THREE.ShaderMaterial({
-      vertexShader: FLAME_VERT, fragmentShader: FLAME_FRAG, uniforms: this.u,
+      vertexShader: FLAME_VERT, fragmentShader: this.woodblock ? FLAME_FRAG_WOODBLOCK : FLAME_FRAG, uniforms: this.u,
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
-    m.name = "hb_civic_flames";
+    m.name = this.woodblock ? "hb_civic_flames_wb" : "hb_civic_flames";
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 11;
@@ -325,16 +419,37 @@ void main() {
   gl_FragColor = vec4(c * glow * vA * uGain * 1.35, 1.0);
 }`;
 
+// v3: crisp round seeds (no additive gaussian), amber-gold cooling to ochre, alpha-blended under the civic-fire cap
+export const EMBER_FRAG_WOODBLOCK = /* glsl */ `
+uniform float uCap;
+uniform float uWbExposure;
+varying float vA;
+varying float vLife;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float d = dot(q, q);
+  float aa = fwidth(d) + 1e-3;
+  float al = (1.0 - smoothstep(0.62 - aa, 0.62 + aa, d)) * clamp(vA, 0.0, 1.0);
+  if (al < 0.004) discard;
+  vec3 c = mix(${glslRgb(CIVIC_FIRE_WB.emberHot)}, ${glslRgb(CIVIC_FIRE_WB.emberCool)}, smoothstep(0.0, 0.72, vLife));
+  c *= uCap / max(dot(${glslRgb(CIVIC_FIRE_WB.emberHot)}, ${LUMA_GLSL}), 1e-4);
+  c *= min(1.0, uCap / max(dot(c, ${LUMA_GLSL}), 1e-4));
+  gl_FragColor = vec4(c / max(uWbExposure, 1e-3), al);
+}`;
+
 export class Embers {
   readonly points: THREE.Points;
   readonly u = {
     uOrigin: { value: new THREE.Vector3() }, uT: { value: 0 }, uLevel: { value: 1 }, uRadius: { value: 1 }, uHeight: { value: 10 },
     uWind: { value: new THREE.Vector4(0.8, -0.5, 0.3, 0) }, uPx: { value: 800 }, uGain: { value: 4 },
     uColor: { value: new THREE.Color(1.0, 0.42, 0.09) },
+    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure,
   };
+  readonly woodblock: boolean;
   private t = 0;
 
-  constructor(origin: THREE.Vector3, count: number, seed = 73) {
+  constructor(origin: THREE.Vector3, count: number, seed = 73, opts: CivicFxOptions = {}) {
+    this.woodblock = opts.woodblock === true;
     this.u.uOrigin.value.copy(origin);
     const r = rng(seed);
     const g = new THREE.BufferGeometry();
@@ -343,11 +458,11 @@ export class Embers {
     g.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3));
     g.setAttribute("aSeed", new THREE.Float32BufferAttribute(s, 4));
     const m = new THREE.ShaderMaterial({
-      vertexShader: EMBER_VERT, fragmentShader: EMBER_FRAG, uniforms: this.u, transparent: true, depthWrite: false,
-      blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+      vertexShader: EMBER_VERT, fragmentShader: this.woodblock ? EMBER_FRAG_WOODBLOCK : EMBER_FRAG, uniforms: this.u, transparent: true, depthWrite: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: this.woodblock ? THREE.OneMinusSrcAlphaFactor : THREE.OneFactor,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
-    m.name = "hb_civic_embers";
+    m.name = this.woodblock ? "hb_civic_embers_wb" : "hb_civic_embers";
     this.points = new THREE.Points(g, m);
     this.points.frustumCulled = false;
     this.points.renderOrder = 11;
@@ -395,12 +510,34 @@ void main() {
   gl_FragColor = vec4(uCol * g * vK * (1.0 - smoothstep(0.6, 1.0, r2)), 1.0);
 }`;
 
+// v3: a hand-cut struck-gold star (disc + four tapering blades, fwidth-antialiased), alpha-blended under the cap
+export const GLINT_FRAG_WOODBLOCK = /* glsl */ `
+uniform float uCap;
+uniform float uWbExposure;
+varying vec2 vQ;
+varying float vK;
+void main() {
+  float ax = abs(vQ.x), ay = abs(vQ.y), r = length(vQ);
+  float d = max(0.2 - r, max(0.06 * (1.0 - ax / 0.9) - ay, 0.06 * (1.0 - ay / 0.9) - ax));
+  float aa = fwidth(d) + 1e-4;
+  float al = smoothstep(-aa, aa, d) * clamp(vK, 0.0, 1.0);
+  if (al < 0.004) discard;
+  vec3 c = ${glslRgb(CIVIC_FIRE_WB.glint)};
+  c *= uCap / max(dot(c, ${LUMA_GLSL}), 1e-4);
+  gl_FragColor = vec4(c / max(uWbExposure, 1e-3), al);
+}`;
+
 export class Glints {
   readonly mesh: THREE.Mesh;
   private readonly k: THREE.InstancedBufferAttribute;
-  readonly u = { uSize: { value: 1.6 }, uCol: { value: new THREE.Color(1.0, 0.72, 0.28) } };
+  readonly u = {
+    uSize: { value: 1.6 }, uCol: { value: new THREE.Color(1.0, 0.72, 0.28) },
+    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure,
+  };
+  readonly woodblock: boolean;
 
-  constructor(at: readonly THREE.Vector3[]) {
+  constructor(at: readonly THREE.Vector3[], opts: CivicFxOptions = {}) {
+    this.woodblock = opts.woodblock === true;
     const g = new THREE.InstancedBufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(QUAD, 3));
     g.setIndex([0, 1, 2, 0, 2, 3]);
@@ -412,11 +549,11 @@ export class Glints {
     g.setAttribute("aK", this.k);
     g.instanceCount = at.length;
     const m = new THREE.ShaderMaterial({
-      vertexShader: GLINT_VERT, fragmentShader: GLINT_FRAG, uniforms: this.u, transparent: true, depthWrite: false, depthTest: true,
-      blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+      vertexShader: GLINT_VERT, fragmentShader: this.woodblock ? GLINT_FRAG_WOODBLOCK : GLINT_FRAG, uniforms: this.u, transparent: true, depthWrite: false, depthTest: true,
+      blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: this.woodblock ? THREE.OneMinusSrcAlphaFactor : THREE.OneFactor,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
-    m.name = "hb_civic_glints";
+    m.name = this.woodblock ? "hb_civic_glints_wb" : "hb_civic_glints";
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 12;
@@ -430,8 +567,24 @@ export class Glints {
 
 // ------------------------------------------------------------------ glow material
 
-/** Furnace mouths, coal beds, the fire bowl: emissive × level (own uniform; a furnace burns by day too). */
-export function glowMaterial(level: THREE.IUniform<number>, glowHex = "#FF8A3A", baseHex = "#2A1A12"): THREE.MeshStandardMaterial {
+/**
+ * Furnace mouths, coal beds, the fire bowl: emissive × level (own uniform; a furnace burns by day too).
+ * On v3 (`woodblock: true`), uses an unlit MeshBasicMaterial so a nearby real PointLight (1/d² decay) never throws
+ * an unclamped specular spike onto a kiln mouth or coal bed; v2 keeps MeshStandardMaterial unchanged.
+ */
+export function glowMaterial(level: THREE.IUniform<number>, glowHex = "#FF8A3A", baseHex = "#2A1A12", woodblock = false): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
+  if (woodblock) {
+    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(glowHex), fog: false });
+    m.name = "hb_civic_glow_wb";
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uGlowLevel = level;
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform float uGlowLevel;")
+        .replace("vec4 diffuseColor = vec4( diffuse, opacity );", "vec4 diffuseColor = vec4( diffuse * uGlowLevel, opacity );");
+    };
+    m.customProgramCacheKey = () => "hb_civic_glow_wb";
+    return m;
+  }
   const m = new THREE.MeshStandardMaterial({ color: new THREE.Color(baseHex), roughness: 0.6, metalness: 0, emissive: new THREE.Color(glowHex) });
   m.name = "hb_civic_glow";
   m.onBeforeCompile = (shader) => {

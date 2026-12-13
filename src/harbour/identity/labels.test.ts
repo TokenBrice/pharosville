@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import font from "../../../public/harbour/chart-lettering.json";
 import layout from "../data/layout.json";
-import { ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
+import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
+import { VERT_NIGHT_INK } from "./lettering";
 
 const F = font as unknown as ChartFont;
 const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
@@ -85,6 +86,17 @@ describe("chart lettering: v3 Atlas depth and north", () => {
     const [forced] = labelSpecs(legacy, { archipelago: true });
     expect(forced.north).toBe(ARCHIPELAGO_NORTH);
     expect(fitLabel(forced, legacy[0], F).angle).toBeCloseTo(0.35);
+  });
+
+  it("prints the v3 sea names as subtle moonlit ink by night (~45 % less), v2 unchanged", () => {
+    expect(ARCHIPELAGO_NIGHT_INK).toBeCloseTo(0.55, 6);
+    const specs = labelSpecs(zones);
+    expect(specs.find((s) => s.id === "passage")?.nightInk).toBe(ARCHIPELAGO_NIGHT_INK);   // THE RED PASSAGE
+    for (const s of specs) expect(s.nightInk).toBe(ARCHIPELAGO_NIGHT_INK);
+    expect(labelSpecs([zone("the-roads", "The Roads", "roads", square(0, 0, 200), [0, 0])])[0].nightInk).toBeUndefined();
+    // the lettering takes it after the silver turn, from a program derived from the v2 one (left byte-identical)
+    expect(VERT_NIGHT_INK).toContain("attribute float aNightInk;");
+    expect(VERT_NIGHT_INK).toContain("vA *= mix(1.0, aNightInk, smoothstep(0.5, 0.65, uNight));");
   });
 });
 

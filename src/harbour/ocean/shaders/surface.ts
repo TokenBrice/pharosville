@@ -64,8 +64,8 @@ export const WB_STROKE_RETIRE_PX = 6;
  * celadon, never a backlit pool). By moonlight each tier's value is first pulled SHOALS_NIGHT_PLATE of the way toward
  * the ivory sandbar's (one moonlit plate), so the dark distressed hulls moored on it keep >= 3:1 (Law 5).
  */
-export const SHOALS_NIGHT_VALUE = 0.22;
-export const SHOALS_NIGHT_PLATE = 0.75;
+export const SHOALS_NIGHT_VALUE = 0.20;
+export const SHOALS_NIGHT_PLATE = 0.90;
 /**
  * Shelf coverage over the sea, by day and by night: whatever the weather (a storm dims the shelf's value, never its
  * coverage), so dark distressed hulls keep >= 3.2:1 on the reef even in a full night storm (Law 5).

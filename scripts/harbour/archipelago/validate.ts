@@ -18,7 +18,7 @@ import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, spanAdmits
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import {
-  axis, box, capacity, cells, envelope, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_TOP, ports,
+  axis, box, capacity, cells, envelope, FAR_COVES, farRadius, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_TOP, ports,
   REEF_STACKS, reefStackOutline, WAREHOUSE, type World,
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
@@ -361,6 +361,43 @@ export function checkForum(w: World) {
   return least;
 }
 
+// ------------------------------------------------------------------ the Far Ports horizon
+
+/** Share of the Far Ports' horizon arc, seen from the passage camera, left as open water between the anchored hulls. */
+export const FAR_OPEN_MIN = 0.35;
+
+/**
+ * The Far Ports are three staggered offshore anchorages, not a ticker-tape: every slot belongs to its nearest cove, each
+ * cove holds at least a fifth of the hulls, the coves stagger in depth (north-south: 25 m between neighbours, 80 m over
+ * all three), and from the
+ * passage camera's eye at least FAR_OPEN_MIN of the zone's horizon arc (bearing-wise) shows open water between the
+ * hulls' swing envelopes.
+ */
+export function checkFarPorts(w: World) {
+  const rows = w.zones.farPorts!.rows, total = rows.reduce((n, r) => n + r.slots.length, 0), counts = FAR_COVES.map(() => 0);
+  for (const row of rows) for (const [x, , z] of row.slots) {
+    const d = FAR_COVES.map(c => Math.hypot(c.at[0] - x, c.at[1] - z));
+    counts[d.indexOf(Math.min(...d))]++;
+  }
+  assert(FAR_COVES.length === 3 && counts.every(n => n >= total / 5), "Far Ports coves unbalanced " + counts.join("/"));
+  const depths = FAR_COVES.map(c => c.at[1]).sort((a, b) => a - b);
+  assert(depths[2] - depths[0] >= 80 && depths.every((z, i) => !i || z - depths[i - 1] >= 25), "Far Ports coves not staggered in depth");
+  const { target: [x, , z], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
+  const eye: Vec2 = [x, z + Math.cos(pitch) * distance], bearing = ([px, pz]: Vec2) => Math.atan2(px - eye[0], eye[1] - pz);
+  const spans = rows.flatMap(row => row.slots.map(([sx, , sz]): Vec2 => {
+    const b = bearing([sx, sz]), h = Math.asin(farRadius(row.cls) / Math.hypot(sx - eye[0], sz - eye[1]));
+    return [b - h, b + h];
+  }));
+  const arc = w.zones.farPorts!.polygon.map(bearing), lo = Math.min(...arc), hi = Math.max(...arc), N = 4000;
+  let open = 0;
+  for (let i = 0; i < N; i++) {
+    const b = lo + (hi - lo) * (i + 0.5) / N;
+    if (!spans.some(([a, c]) => b >= a && b <= c)) open++;
+  }
+  assert(open / N >= FAR_OPEN_MIN, `Far Ports horizon only ${(100 * open / N).toFixed(1)}% open water`);
+  return { open: +(open / N).toFixed(4), coves: counts };
+}
+
 // ------------------------------------------------------------------ the waterline frame
 
 /** The waterline frame is composed for 16:10. */
@@ -444,10 +481,13 @@ export function checkWaterline(bvh: OcclusionBVH, w: World) {
 
 // ------------------------------------------------------------------ the canopy
 
-/** The niwaki canopy must shade at least half of the raw island ground. */
 /** The solid-only occlusion BVH ships under 550 KiB. */
 export const BVH_BUDGET = 550 * 1024;
-export const CANOPY_MIN = 0.5;
+/**
+ * The groves must shade at least 36% of the raw island ground: asymmetric (fukinsei) planting keeps architectural ma
+ * clearings round the civic core, the crag benches and the garden paths, so 36-52% is the intended range.
+ */
+export const CANOPY_MIN = 0.36;
 
 /**
  * Canopy share of the raw island ground: 2 m samples at least 2 m inland whose first solid surface is bare terrain above
@@ -500,12 +540,15 @@ export async function readCell(bytes: Uint8Array): Promise<Document> {
   return new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ "meshopt.decoder": MeshoptDecoder }).readBinary(bytes);
 }
 
-/** World-space triangles of one woodblock kind in a decoded cell (node transforms applied). */
-export function cellTriangles(doc: Document, kind: string) {
+/**
+ * World-space triangles of a decoded cell (node transforms applied): every mesh of one woodblock kind, or the one node
+ * named exactly `name` (e.g. `archipelago-west_arch`: the solid stonework without its `_ornament` sibling).
+ */
+export function cellTriangles(doc: Document, name: string) {
   const out: number[] = [], v = new Vector3(), m = new Matrix4();
   for (const node of doc.getRoot().listNodes()) {
     const mesh = node.getMesh();
-    if (!mesh || (mesh.getExtras() as { woodblock?: string }).woodblock !== kind) continue;
+    if (!mesh || ((mesh.getExtras() as { woodblock?: string }).woodblock !== name && node.getName() !== name)) continue;
     m.fromArray(node.getWorldMatrix());
     for (const prim of mesh.listPrimitives()) {
       const pos = prim.getAttribute("POSITION")!, idx = prim.getIndices(), el: number[] = [];
@@ -551,7 +594,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const bvh = deserializeOcclusionBVH(binary);
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
-  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w);
+  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w);
   for (const light of w.lights) if (light.color) checkColor(light.color);
   const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [];
   const bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
@@ -566,8 +609,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
     for (const mesh of doc.getRoot().listMeshes()) {
       const kind = (mesh.getExtras() as { woodblock?: string }).woodblock!;
       assert(KINDS.some(k => k.kind === kind), "Unclassified mesh " + mesh.getName());
-      const suffix = KINDS.find(k => k.kind === kind)!.suffix;
-      assert(mesh.getName() === cell + suffix && names.includes(cell + suffix), "Mesh name " + mesh.getName());
+      const spec = KINDS.find(k => k.kind === kind && mesh.getName() === cell + k.suffix);
+      assert(spec && names.includes(cell + spec.suffix), "Mesh name " + mesh.getName());
       for (const prim of mesh.listPrimitives()) {
         const oid = prim.getAttribute("_OBJECTID")!, rgba = prim.getAttribute("COLOR_0")!, normal = prim.getAttribute("NORMAL")!;
         assert(oid.getType() === "SCALAR" && oid.getArray() instanceof Uint8Array && !oid.getNormalized(), "_OBJECTID layout");
@@ -589,17 +632,17 @@ export async function checkAssets(dir: string, png: string, w: World) {
         }
       }
     }
-    for (const { kind } of KINDS) {
-      const tris = cellTriangles(doc, kind);
-      kinds[kind] = (kinds[kind] ?? 0) + tris.length / 9;
-      if (kind === "terrain" || kind === "arch") solid.push(tris);
-      if (kind === "terrain") terrain.push(tris);
-      if (kind === "foliage") foliage.push(tris);
+    for (const { key, suffix, solid: isSolid } of KINDS) {
+      const tris = cellTriangles(doc, cell + suffix);
+      kinds[key] = (kinds[key] ?? 0) + tris.length / 9;
+      if (isSolid) solid.push(tris);
+      if (key === "terrain") terrain.push(tris);
+      if (key === "foliage") foliage.push(tris);
     }
   }
   const total = Object.values(bytes).reduce((a, b) => a + b, 0);
   assert(total < GLB_BUDGET, `Cell GLBs ${total} B over the ${GLB_BUDGET} B budget`);
-  // The BVH holds exactly the solid (terrain + arch) triangles: foliage and lanterns never steal picks.
+  // The BVH holds exactly the solid (terrain + arch) triangles: ornament, foliage, lanterns and windows never steal picks.
   assert.equal(triangles, kinds.terrain + kinds.arch, "BVH triangle count differs from the solid cells");
   const join9 = (parts: Float32Array[]) => {
     const out = new Float32Array(parts.reduce((n, a) => n + a.length, 0));
@@ -620,7 +663,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   }
   return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays,
     canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
-    forumClearance: +forumClearance.toFixed(2) };
+    forumClearance: +forumClearance.toFixed(2), farPorts };
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */

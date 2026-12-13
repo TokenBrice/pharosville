@@ -57,9 +57,6 @@ export const RAIL_ZOOM_GAIN = 0.8;
 /** Rail exit: the free pivot stands at least this far down the look (m), and this far short of the stone it meets. */
 const RAIL_PIVOT_MIN = 12;
 const RAIL_PIVOT_STANDOFF = 4;
-/** The proscenium (and the home framing) holds within ±40° of the home heading and dissolves by ±60°. */
-export const HOME_YAW_HOLD = rad(40);
-export const HOME_YAW_GONE = rad(60);
 
 /** Wrap an angle into [−π, π). */
 export const wrapAngle = (a: number): number => a - TAU * Math.floor((a + Math.PI) / TAU);
@@ -315,12 +312,10 @@ export class CameraRig {
   get atlasMix(): number { return THREE.MathUtils.smoothstep(this.pitch, 0.45, 0.86); }
   /** True on archipelago (v3) rigs: the camera may orbit the full 360°. */
   get freeOrbit(): boolean { return this.free; }
-  /** Rendered yaw relative to the layout's base yaw (radians, wrapped to ±π): the proscenium's parallax. */
+  /** Rendered yaw relative to the layout's base yaw (radians, wrapped to ±π). */
   get yawOffset(): number { return wrapAngle(this.yaw - this.baseYaw); }
   /** Half the permitted orbit (radians): ±40° on bounded rigs, π under free orbit. */
   get yawRange(): number { return this.free ? Math.PI : this.yawHalfRange; }
-  /** 1 within ±40° of the home heading, dissolving to 0 by ±60° (the proscenium's presence). */
-  get homeYawMix(): number { return 1 - THREE.MathUtils.smoothstep(Math.abs(this.yawOffset), HOME_YAW_HOLD, HOME_YAW_GONE); }
   get logDistance(): number { return Math.log(this.distance); }
   get pendingLogDistance(): number { return Math.log(this.goalDistance); }
   get pendingYaw(): number { return this.goalYaw; }

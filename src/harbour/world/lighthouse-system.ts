@@ -76,6 +76,8 @@ export class LighthouseSystem implements WorldSystem {
   private vigilOn = false;
   private brazierIds: number[] = [];
   private emberT = 0;
+  /** v3 woodblock press: sparks and the mirror's sun glint follow the readings' PSI honestly (lit === true only). */
+  private woodblock = false;
 
   async init(ctx: EngineContext): Promise<void> {
     // the fire's light joins the scene before the first frame, so no material recompiles when the tower lands
@@ -181,8 +183,9 @@ export class LighthouseSystem implements WorldSystem {
 
     this.fx = await acquireFxTextures(ctx);
     // v3 woodblock press: the smoke prints as stepped ink-wash wisps (v2 keeps its plume program)
+    this.woodblock = ctx.services.get("layout")?.version === 3;
     this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
-      { woodblock: ctx.services.get("layout")?.version === 3 });
+      { woodblock: this.woodblock });
     this.fire.bindBeam(getBeamUniforms(ctx));
     ctx.scene.add(this.fire.group);
   }
@@ -229,10 +232,13 @@ export class LighthouseSystem implements WorldSystem {
     // arrival kindling (camera lane, via the beam service): the fire grows to its true level
     const intro = ctx.services.get("beam")?.introScale ?? 1;
     const level = this.level * intro;
+    // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark
+    // or glint on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
+    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
     if (this.fire) {
       const resY = ctx.uniforms.uResolution?.value?.y ?? 0;
       const vh = (resY > 1 ? resY : ctx.renderer.domElement.height) || 1000;
-      this.fire.update(frame.delta, { level, banked, lamp: this.lampCol, windTo: life?.windTo ?? [0.84, -0.54], wind: life?.wind ?? 0.35, reduced }, ctx.uniforms, ctx.camera, vh);
+      this.fire.update(frame.delta, { level, banked, lamp: this.lampCol, windTo: life?.windTo ?? [0.84, -0.54], wind: life?.wind ?? 0.35, reduced, psiLit }, ctx.uniforms, ctx.camera, vh);
     }
     const fl = this.fire?.flicker ?? 1;
     const tint = this.tmp.set(this.lampCol.r / STEADY_LAMP.r, this.lampCol.g / STEADY_LAMP.g, this.lampCol.b / STEADY_LAMP.b);
@@ -278,7 +284,7 @@ export class LighthouseSystem implements WorldSystem {
       const tx = cam.x - this.lantern.x, tz = cam.z - this.lantern.z;
       const l = Math.hypot(tx, tz) || 1;
       const facing = Math.max(0, (Math.sin(h) * tx + Math.cos(h) * tz) / l);
-      const glint = Math.pow(facing, 24);
+      const glint = this.woodblock && !psiLit ? 0 : Math.pow(facing, 24);
       this.mirrorMat.emissive.setRGB(1.0, 0.45 * tint.y, 0.14 * tint.z);
       // polished bronze catching the fire (warm, flickering), not a lit white disc
       this.mirrorMat.emissiveIntensity = level * (fl * fl * (0.15 + 0.5 * night) + glint * (6 + 6 * (1 - night)));

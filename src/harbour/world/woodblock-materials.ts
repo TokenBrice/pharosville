@@ -157,6 +157,9 @@ export function classifyWoodblockMesh(mesh: THREE.Object3D): WoodblockKind {
 
 export function emissiveRoleOf(label: string): EmissiveRole {
   if (/window/i.test(label)) return "window";
+  // Static merged civic lamps (incl. Burn corner torch-stands) ride the decorative lantern rung (<= 25% Law 4);
+  // flow-driven Burn fire_core / grate_glow and Mint furnace_glow stay unmerged on glowMaterial.
+  if (/lamp|lantern|civic-merged-hb_emissive/i.test(label)) return "lantern";
   if (/civic|data|fire|brazier|mint|burn/i.test(label)) return "civic";
   return "lantern";
 }

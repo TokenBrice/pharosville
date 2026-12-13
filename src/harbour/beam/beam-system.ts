@@ -12,6 +12,7 @@ import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { QualitySettings } from "../engine/quality";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { getBeamUniforms, type BeamUniforms } from "./uniforms";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * BEAM: the Pharos's mirror-thrown firelight (D16). A depth-aware post effect (scene-linear, before bloom /
@@ -75,6 +76,51 @@ export function shimmerAmount(dCam: number, lit: boolean, onScreen: boolean, bre
   return (1 - THREE.MathUtils.smoothstep(dCam, 140, 520)) * (0.7 + 0.3 * breath);
 }
 
+/**
+ * v3 bronze-mirror heliograph (woodblock press only): by day the Pharos's bronze mirror throws one crisp warm
+ * golden-bronze glint each time it swings to face the viewer, in lockstep with the live PSI sweep. Data-driven: dark
+ * whenever the lantern is unlit (PSI banked or unknown) and gone by night, when the shaft carries the rhythm. The
+ * system also requires the readings to report `psi.lit === true`: the lantern's boot level eases down from lit, so an
+ * untried or stale PSI must never flash on it.
+ */
+export const HELIO_BRONZE = "#e9b763";
+/** Heliograph pulse 0..1: `facing` is cos(sweep → viewer azimuth), `day` 1 − night share, `cloud` the DEWS cover. */
+export function heliographPulse(facing: number, day: number, lit: boolean, cloud: number): number {
+  if (!lit || facing <= 0) return 0;
+  const sun = THREE.MathUtils.smoothstep(day, 0.35, 0.9);
+  // a lobe broad enough that a live sweep reads across the standard views, still a crisp once-per-revolution pulse
+  return Math.pow(facing, 24) * sun * (0.4 + 0.6 * THREE.MathUtils.clamp(1 - 1.1 * cloud, 0, 1));
+}
+export const HELIO_VERT_WOODBLOCK = /* glsl */ `
+uniform float uSize;
+varying vec2 vQ;
+void main() {
+  vQ = position.xy;
+  vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  mv.xyz += normalize(-mv.xyz) * 6.0;
+  mv.xy += position.xy * uSize;
+  gl_Position = projectionMatrix * mv;
+}`;
+// a hand-cut heliograph star: a crisp bronze-gold disc and four tapering blades (fwidth-antialiased, no gaussian bloom)
+export const HELIO_FRAG_WOODBLOCK = /* glsl */ `
+uniform vec3 uColor;
+uniform float uPulse;
+uniform float uWbExposure;
+varying vec2 vQ;
+void main() {
+  float ax = abs(vQ.x), ay = abs(vQ.y), r = length(vQ);
+  float disc = 0.16 - r;
+  float blade = max(0.05 * (1.0 - ax / 0.95) - ay, 0.05 * (1.0 - ay / 0.95) - ax);
+  float diag = 0.03 * (1.0 - r / 0.55) - abs(vQ.x - vQ.y) * 0.7071;
+  diag = max(diag, 0.03 * (1.0 - r / 0.55) - abs(vQ.x + vQ.y) * 0.7071);
+  float d = max(max(disc, blade), diag);
+  float aa = fwidth(d) + 1e-4;
+  float a = smoothstep(-aa, aa, d) * uPulse;
+  if (a < 0.003) discard;
+  vec3 col = mix(uColor, vec3(1.0, 0.95, 0.82), smoothstep(0.02, 0.12, disc));
+  gl_FragColor = vec4(col / max(uWbExposure, 1e-3), a);
+}`;
+
 /** The shared effect pass (shimmer + shaft) runs only while either has something to draw. */
 export const beamPassActive = (intensity: number, shimmer: number): boolean => intensity > 0.002 || shimmer > 0.001;
 
@@ -130,6 +176,10 @@ export class BeamSystem implements WorldSystem {
   private qualified = 0;
   private shutterS = 0;
   private shown = 0;
+  /** v3 bronze-mirror heliograph glint (null on v1/v2). */
+  private helio: THREE.Mesh | null = null;
+  private helioMat: THREE.ShaderMaterial | null = null;
+  private woodblock = false;
 
   async init(ctx: EngineContext): Promise<void> {
     this.fx = await acquireFxTextures(ctx);
@@ -143,6 +193,7 @@ export class BeamSystem implements WorldSystem {
     // stale-fog pass when present, so the shaft lights the fog it crosses.
     this.U.uNoise.value = this.fx.noise;
     const woodblock = ctx.services.get("layout")?.version === 3;
+    this.woodblock = woodblock;
     this.effect = new BeamEffect(new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>, woodblock);
     this.SH.uShNoise.value = this.fx.noise;
     this.shimmer = new ShimmerEffect(new Map(Object.entries(this.SH)) as Map<string, THREE.Uniform>);
@@ -164,6 +215,22 @@ export class BeamSystem implements WorldSystem {
     this.halo.renderOrder = 21;
     this.halo.name = "beam-halo";
     ctx.scene.add(this.halo);
+    if (woodblock) {
+      this.helioMat = new THREE.ShaderMaterial({
+        vertexShader: HELIO_VERT_WOODBLOCK, fragmentShader: HELIO_FRAG_WOODBLOCK,
+        uniforms: { uColor: { value: new THREE.Color(HELIO_BRONZE) }, uSize: { value: 10 }, uPulse: { value: 0 }, uWbExposure: woodblockGlobals.uWbExposure },
+        transparent: true, depthWrite: false, fog: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+        blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      });
+      this.helioMat.name = "hb_beam_heliograph_wb";
+      this.helio = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.helioMat);
+      this.helio.frustumCulled = false;
+      this.helio.renderOrder = 22;
+      this.helio.name = "beam-heliograph";
+      this.helio.visible = false;
+      ctx.scene.add(this.helio);
+    }
 
     const svc: BeamService = {
       setReach: (v) => { this.reach = THREE.MathUtils.clamp(v, 0, 1); },
@@ -267,12 +334,14 @@ export class BeamSystem implements WorldSystem {
     const dist = this.lantern.distanceTo(cam);
     this.halo.position.copy(this.lantern);
     const hu = this.haloMat.uniforms;
+    // v3: the woodblock heliograph takes the day glint, so the soft halo star keeps only its night flash
+    const haloFlash = this.woodblock ? flash * nightK : flash;
     hu.uColor.value.copy(this.colorS);
-    hu.uSize.value = dist * (0.04 + 0.05 * flash);
+    hu.uSize.value = dist * (0.04 + 0.05 * haloFlash);
     const near = THREE.MathUtils.smoothstep(dist, 60, 220);       // close-up: let the colonnade read
-    hu.uCore.value = (0.1 * nightK + (3.0 + 5 * day) * flash + 3.0 * dayAlert) * (0.35 + 0.65 * near) * breath;
-    hu.uGlow.value = (0.12 * nightK + (1.4 + 1.5 * day) * flash + 7.0 * dayAlert) * (0.3 + 0.7 * near);
-    hu.uStreak.value = ((1.1 + 0.6 * day) * flash) * (0.5 + 0.5 * near);
+    hu.uCore.value = (0.1 * nightK + (3.0 + 5 * day) * haloFlash + 3.0 * dayAlert) * (0.35 + 0.65 * near) * breath;
+    hu.uGlow.value = (0.12 * nightK + (1.4 + 1.5 * day) * haloFlash + 7.0 * dayAlert) * (0.3 + 0.7 * near);
+    hu.uStreak.value = ((1.1 + 0.6 * day) * haloFlash) * (0.5 + 0.5 * near);
     this.halo.visible = lit;
 
     // shared with the sea (one beam: no back foot)
@@ -286,7 +355,18 @@ export class BeamSystem implements WorldSystem {
     this.bu.uBeamLight.value.copy(this.colorS).multiplyScalar(BEAM_LIGHT_GAIN * nightK * (0.4 + 0.6 * this.reachS) * litK);
     // 05-P2: by day the mirror throws the sun, dimmed by the DEWS cloud (no sun, no heliograph)
     const cloud = sky?.shared?.uWeatherSea.value.x ?? 0.3;
-    const sunK = HELIO_GAIN * day * (0.5 + 0.5 * this.reachS) * litK * THREE.MathUtils.clamp(1 - 1.1 * cloud, 0, 1);
+    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
+    const v3PsiOk = !this.helio || psiLit;
+    if (this.helio && this.helioMat) {
+      // the bronze mirror's day heliograph: once per PSI sweep, as it swings to face the viewer
+      const pulse = heliographPulse(c0, day, lit && psiLit, cloud) * breath;
+      this.helio.position.copy(this.lantern);
+      this.helioMat.uniforms.uSize.value = dist * (0.03 + 0.05 * pulse);
+      this.helioMat.uniforms.uPulse.value = pulse;
+      this.helio.visible = pulse > 0.004;
+    }
+    const sunLitK = (v3PsiOk ? 1 : 0) * litK;
+    const sunK = HELIO_GAIN * day * (0.5 + 0.5 * this.reachS) * sunLitK * THREE.MathUtils.clamp(1 - 1.1 * cloud, 0, 1);
     const sc = ctx.uniforms.uSunColor.value;
     this.bu.uBeamSun.value.set(sc.r * sunK, sc.g * 0.88 * sunK, sc.b * 0.66 * sunK, L * 0.35);
   }
@@ -298,6 +378,12 @@ export class BeamSystem implements WorldSystem {
     ctx.scene.remove(this.halo);
     this.halo.geometry.dispose();
     this.haloMat.dispose();
+    if (this.helio) {
+      ctx.scene.remove(this.helio);
+      this.helio.geometry.dispose();
+      this.helioMat?.dispose();
+      this.helio = this.helioMat = null;
+    }
     this.fx.release();
     ctx.services.delete("beam");
   }

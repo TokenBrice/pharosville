@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { Color, LinearSRGBColorSpace, PerspectiveCamera, Vector3 } from "three";
@@ -8,11 +8,18 @@ import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } f
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
-import { buildWorld, capacity, cells, kitFootprint, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, REEF_STACKS, TERRACE, type World } from "./world";
-import { fairways, readCoast, SIZE } from "./sdf-gen";
-import { bakeAO, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK, type AOBucket } from "./mesh-gen";
 import {
-  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkForum, checkLinearColor, checkReefStacks, checkWaterline, hullProfiles,
+  ARCH_RIBS, axis, buildWorld, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y,
+  REEF_STACKS, TERRACE, type World,
+} from "./world";
+import { fairways, readCoast, SIZE } from "./sdf-gen";
+import {
+  ARCADE, bakeAO, BALUSTRADE, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
+  STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
+} from "./mesh-gen";
+import {
+  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkForum, checkLinearColor, checkReefStacks, checkWaterline,
+  FAR_OPEN_MIN, hullProfiles,
   navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
@@ -53,7 +60,8 @@ describe("Archipelago v3 offline compiler", () => {
   });
 
   it("fits every simultaneous class quota including Titans, swing disks and all special zones", () => {
-    expect(result.core).toBeGreaterThanOrEqual(731);
+    expect(result.core).toBeGreaterThanOrEqual(780);
+    expect(result.totals.far).toBeGreaterThanOrEqual(201);
     expect(result.all).toBe(result.core + 128);
     expect(w.zones.shoals!.slots).toHaveLength(20);
     expect(w.zones.reserveAnchorage!.slots).toHaveLength(20);
@@ -107,7 +115,7 @@ describe("Archipelago v3 offline compiler", () => {
     expect(() => navigation(low, coast, [])).toThrow(/Air draft/);
   });
 
-  it("splits each cell into at most four woodblock primitives with constant raw _OBJECTIDs and AO alpha", async () => {
+  it("splits each cell into named single-primitive woodblock nodes with constant raw _OBJECTIDs and AO alpha", async () => {
     let total = 0;
     const seen = new Set<string>();
     for (const cell of cells) {
@@ -116,11 +124,11 @@ describe("Archipelago v3 offline compiler", () => {
       const doc = await readCell(glb), root = doc.getRoot();
       expect(root.listExtensionsUsed().map(e => e.extensionName)).toContain("EXT_meshopt_compression");
       const meshes = root.listMeshes(), nodes = root.listNodes();
-      expect(meshes.length).toBeLessThanOrEqual(4);
+      expect(meshes.length).toBeLessThanOrEqual(KINDS.length);
       expect(nodes.length).toBe(meshes.length);
       for (const node of nodes) {
         const mesh = node.getMesh()!, kind = (node.getExtras() as { woodblock: string }).woodblock;
-        const spec = KINDS.find(k => k.kind === kind)!;
+        const spec = KINDS.find(k => k.kind === kind && cell + k.suffix === node.getName())!;
         expect(spec).toBeDefined();
         expect(node.getName()).toBe(cell + spec.suffix);
         expect(mesh.getName()).toBe(cell + spec.suffix);
@@ -148,6 +156,11 @@ describe("Archipelago v3 offline compiler", () => {
       }
     }
     expect([...seen].sort()).toEqual(["arch", "emissive", "foliage", "terrain"]);
+    // lit window bays ride their own emissive node, named so the renderer reads them as windows, never lanterns
+    const east = (await readCell(await readFile(join(pub, "archipelago-east.glb")))).getRoot().listNodes().map(n => n.getName());
+    expect(east).toContain("archipelago-east_window_emissive");
+    expect(east).toContain("archipelago-east_ornament");
+    expect(KINDS.filter(k => k.solid).map(k => k.key)).toEqual(["terrain", "arch"]);
     expect(total).toBe(result.glbBytes);
     expect(total).toBeLessThan(GLB_BUDGET);
   });
@@ -185,7 +198,7 @@ describe("Archipelago v3 offline compiler", () => {
     expect(result.kinds.emissive).toBeGreaterThan(0);
     const solid = (await Promise.all(cells.map(async c => {
       const doc = await readCell(await readFile(join(pub, c + ".glb")));
-      return cellTriangles(doc, "terrain").length + cellTriangles(doc, "arch").length;
+      return cellTriangles(doc, c + "_terrain").length + cellTriangles(doc, c + "_arch").length;
     }))).reduce((a, b) => a + b, 0);
     expect(solid / 9).toBe(result.triangles);
     expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 4);
@@ -338,15 +351,143 @@ describe("Archipelago v3 offline compiler", () => {
     }
   });
 
-  it("plants niwaki canopy over at least half of the raw island ground", () => {
+  it("plants an open grove over at least 36% of the raw island ground, leaving GLB headroom for sculpted botany", () => {
     expect(NIWAKI_DOME).toBe(1.6);
     expect(NIWAKI_TRUNK).toBe(1.35);
     expect(NIWAKI_BELLY).toBeGreaterThan(0);
-    expect(result.glbBytes).toBeLessThanOrEqual(860_000);
-    expect(CANOPY_MIN).toBe(0.5);
+    expect(result.glbBytes).toBeLessThanOrEqual(GLB_BUDGET);
+    expect(CANOPY_MIN).toBe(0.36);
     expect(result.canopy).toBeGreaterThanOrEqual(CANOPY_MIN);
     expect(result.groundM2).toBeGreaterThan(50_000);
     expect(result.kinds.foliage).toBeGreaterThan(result.kinds.terrain + result.kinds.arch);
+  });
+
+  it("raises the Heptastadion as a seven-arch arcade on the certified span, lanterns and ribs unmoved", () => {
+    expect(2 * ARCADE.bays + 1).toBe(7);
+    expect(ARCH_RIBS).toHaveLength(7);
+    expect(LANTERN_STATIONS).toEqual(ARCH_RIBS);
+    expect(BALUSTRADE).toEqual({ height: 2.2, pitch: 2.2 });
+    expect(LANTERN_CAGE).toBe(1.35);
+    // the hanging lamps stay exactly where the ocean mirror and light pools expect them: 1.6 m outboard, 3.4 m under the deck
+    const grand = w.bridges[0], { length, point } = axis(grand), lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    expect(lamps).toHaveLength(14);
+    for (const [k, s] of LANTERN_STATIONS.entries()) for (const [j, side] of [-1, 1].entries()) {
+      const [x, z] = point(length / 2 + s, side * (grand.width / 2 + 1.6)), p = lamps[2 * k + j].position;
+      expect(p[0]).toBeCloseTo(x, 6);
+      expect(p[2]).toBeCloseTo(z, 6);
+      expect(p[1]).toBeCloseTo(heptaDeck(length / 2 + s, length) - 3.4, 3);
+    }
+    expect(grand.spans[0].clearWidthM).toBe(80);
+    expect(grand.piers).toHaveLength(4);
+    // the balustrades, cages and voussoir rings render as stonework but never enter the BVH
+    expect(result.kinds.ornament).toBeGreaterThan(0);
+    expect(result.triangles).toBe(result.kinds.terrain + result.kinds.arch);
+    expect(result.kinds.window).toBeGreaterThan(0);
+    expect(STILT_PAVILIONS.length).toBeGreaterThanOrEqual(2);
+    expect(STILT_PAVILIONS.length).toBeLessThanOrEqual(3);
+  });
+
+  it("hangs every Heptastadion lantern from a solid corbel and rod, and tucks the main archivolt under the cornice", async () => {
+    const grand = w.bridges[0], { length } = axis(grand), half = grand.width / 2, mid = length / 2;
+    const dx = (grand.b[0] - grand.a[0]) / length, dz = (grand.b[1] - grand.a[1]) / length;
+    const sOff = (x: number, z: number) => [(x - grand.a[0]) * dx + (z - grand.a[1]) * dz, (z - grand.a[1]) * dx - (x - grand.a[0]) * dz];
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-west.glb"))), "archipelago-west_ornament");
+    const normalY = (i: number) => {
+      const ux = tris[i + 3] - tris[i], uy = tris[i + 4] - tris[i + 1], uz = tris[i + 5] - tris[i + 2];
+      const vx = tris[i + 6] - tris[i], vy = tris[i + 7] - tris[i + 1], vz = tris[i + 8] - tris[i + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      return ny / (Math.hypot(nx, ny, nz) || 1);
+    };
+    const lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    expect(lamps).toHaveLength(14);
+    for (const { position: [x, y, z] } of lamps) {
+      const corbel = y + 3.4 - 1.05, tip = y + LANTERN_CAGE / 2 + 0.36;
+      let soffit = false, rodLo = Infinity, rodHi = -Infinity;
+      for (let i = 0; i < tris.length; i += 9) {
+        const vs = [0, 3, 6].map(k => [tris[i + k], tris[i + k + 1], tris[i + k + 2]]);
+        const cx = (vs[0][0] + vs[1][0] + vs[2][0]) / 3, cz = (vs[0][2] + vs[1][2] + vs[2][2]) / 3;
+        // the corbel's closed soffit faces the Waterline below, right over the lantern
+        if (normalY(i) < -0.99 && vs.every(v => Math.abs(v[1] - corbel) < 0.03) && Math.hypot(cx - x, cz - z) < 1.2) soffit = true;
+        // the rod: upright faces, every corner within the 0.16 m square about the cage axis
+        if (Math.abs(normalY(i)) < 0.01 && vs.every(v => Math.hypot(v[0] - x, v[2] - z) < 0.13))
+          for (const v of vs) { rodLo = Math.min(rodLo, v[1]); rodHi = Math.max(rodHi, v[1]); }
+      }
+      expect(soffit, `corbel soffit over the lamp at ${x}, ${z}`).toBe(true);
+      expect(rodLo).toBeLessThanOrEqual(tip);
+      expect(rodHi).toBeGreaterThanOrEqual(corbel - 0.03);
+    }
+    // the main archivolt's voussoir faces (one offset plane each, proud of the spandrel, short of the cornice face)
+    // never rise into the white cornice course over the certified span
+    const rc = half + 0.42;
+    let voussoirs = 0;
+    for (let i = 0; i < tris.length; i += 9) {
+      const vs = [0, 3, 6].map(k => [...sOff(tris[i + k], tris[i + k + 2]), tris[i + k + 1]]);
+      const o = Math.abs(vs[0][1]);
+      if (!vs.every(v => Math.abs(v[0] - mid) < 40 && Math.abs(Math.abs(v[1]) - o) < 0.02) || o < half + 0.2 || o > half + 0.6 || Math.abs(o - rc) < 0.02) continue;
+      voussoirs++;
+      for (const v of vs) expect(v[2]).toBeLessThanOrEqual(heptaDeck(v[0], length) - 1.72 + 0.03);
+    }
+    expect(voussoirs).toBeGreaterThan(20);
+  });
+
+  it("grids the stilt pavilions' waterfront shoji with ~40% lit panels between dark cedar shutters", async () => {
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-east.glb"))), "archipelago-east_window_emissive");
+    const area = (i: number) => {
+      const ux = tris[i + 3] - tris[i], uy = tris[i + 4] - tris[i + 1], uz = tris[i + 5] - tris[i + 2];
+      const vx = tris[i + 6] - tris[i], vy = tris[i + 7] - tris[i + 1], vz = tris[i + 8] - tris[i + 2];
+      return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+    };
+    for (const [zc, x0, x1, depth] of STILT_PAVILIONS) {
+      const hx0 = x0 + 1.2, hx1 = x1 - 1.6, hz0 = zc - depth / 2 + 1.2, hz1 = zc + depth / 2 - 1.2;
+      let lit = 0;
+      for (let i = 0; i < tris.length; i += 9) {
+        const vs = [0, 3, 6].map(k => [tris[i + k], tris[i + k + 2]]);
+        const west = vs.every(([x, z]) => Math.abs(x - hx0) < 0.03 && z > hz0 - 0.03 && z < hz1 + 0.03);
+        const south = vs.every(([x, z]) => Math.abs(z - hz1) < 0.03 && x > hx0 - 0.03 && x < hx1 + 0.03);
+        if (west || south) lit += area(i);
+      }
+      const panels = (hz1 - hz0 + hx1 - hx0) * 2.5;
+      expect(lit / panels).toBeGreaterThan(0.33);
+      expect(lit / panels).toBeLessThan(0.48);
+    }
+  });
+
+  it("crowns the Stroll Garden summit with a windswept hero niwaki and a stepped outcrop, clear of the Passage sightlines", async () => {
+    const doc = await readCell(await readFile(join(pub, "archipelago-west.glb")));
+    const T3 = GARDEN_TIERS[3], near = (tris: Float32Array, [x, z]: number[], r: number, y: number) => {
+      for (let i = 0; i < tris.length; i += 3) if (Math.hypot(tris[i] - x, tris[i + 2] - z) < r && tris[i + 1] > y) return true;
+      return false;
+    };
+    expect(near(cellTriangles(doc, "archipelago-west_foliage"), [SUMMIT_HERO.x, SUMMIT_HERO.z], 9, T3 + 7)).toBe(true);
+    expect(near(cellTriangles(doc, "archipelago-west_terrain"), SUMMIT_OUTCROP.c, 3, T3 + 3)).toBe(true);
+    // both stay well clear of every passage-camera ray to the Pharos and to each Shoals slot: 15 m aside in plan, and
+    // the ray passes more than twice the hero's height over the summit there
+    const { target: [tx, ty, tz], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
+    const eye = [tx, ty + Math.sin(pitch) * distance, tz + Math.cos(pitch) * distance];
+    for (const q of [w.pharos.position, ...w.zones.shoals!.slots]) for (const [px, pz] of [[SUMMIT_HERO.x, SUMMIT_HERO.z], SUMMIT_OUTCROP.c]) {
+      const ex = q[0] - eye[0], ez = q[2] - eye[2], t = Math.max(0, Math.min(1, ((px - eye[0]) * ex + (pz - eye[2]) * ez) / (ex * ex + ez * ez)));
+      expect(Math.hypot(px - eye[0] - t * ex, pz - eye[2] - t * ez)).toBeGreaterThan(15);
+      expect(eye[1] + t * (q[1] - eye[1])).toBeGreaterThan(T3 + 2 * SUMMIT_HERO.h);
+    }
+  });
+
+  it("ships a lossless, maximally deflated fairways map and Wave 4 GLB headroom", async () => {
+    expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(65_000);
+    expect(await sharp(join(pub, "fairways.png")).ensureAlpha().raw().toBuffer()).toEqual(fairways(w));
+    expect(result.glbBytes).toBeLessThanOrEqual(865_000);
+    expect(result.canopy).toBeGreaterThanOrEqual(0.38);
+  });
+
+  it("stages the Far Ports as three staggered anchorages with open water between them", () => {
+    const far = checkFarPorts(w);
+    expect(result.farPorts).toEqual(far);
+    expect(far.open).toBeGreaterThanOrEqual(FAR_OPEN_MIN);
+    expect(far.coves).toHaveLength(3);
+    expect(far.coves.reduce((a, b) => a + b, 0)).toBe(result.totals.far);
+    // the old ruler-straight ticker-tape fails
+    const tape = structuredClone(w), slots = tape.zones.farPorts!.rows.flatMap(r => r.slots);
+    slots.forEach((p, i) => { p[0] = -180 + 380 * i / (slots.length - 1); p[2] = -500 - 12 * (i % 3); });
+    expect(() => checkFarPorts(tape)).toThrow(/Far Ports/);
   });
 
   it("installs only verified assets and refuses rollback over edits or a corrupt backup", async () => {

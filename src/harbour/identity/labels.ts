@@ -23,6 +23,8 @@ export interface LabelSpec {
   fade: [number, number, number, number];
   /** Ink density 0..1. */
   ink: number;
+  /** v3: the share of its ink the name keeps by night (subtle moonlit sea typography); absent = 1 (v2). */
+  nightInk?: number;
   /** A thin rule under the name with a compass star at its centre. */
   rule: boolean;
   /** The bearing names are levelled to (readableAngle): v2's default camera π/4, v3's canonical north 0. */
@@ -38,6 +40,11 @@ export const LEGACY_NORTH = Math.PI / 4;
  */
 export const ARCHIPELAGO_ZONE_FADE: [number, number, number, number] = [260, 380, 1520, 1750];
 export const ARCHIPELAGO_OPEN_FADE: [number, number, number, number] = [600, 760, 1520, 1750];
+/**
+ * v3 night ink: the sea names (THE RED PASSAGE…) keep ~55 % of their ink after sunset, so on the dark night water
+ * they read as faint moonlit engraving instead of popping off it.
+ */
+export const ARCHIPELAGO_NIGHT_INK = 0.55;
 
 /** The v3 archipelago's sea zones (its Roads are "passage", the Red Passage); v2 named them "the-roads". */
 export function isArchipelagoZones(zones: readonly SeaZone[]): boolean {
@@ -91,7 +98,7 @@ export function labelSpecs(zones: readonly SeaZone[], opts: LabelSpecOptions = {
       bend: open ? 0.05 : 0.07,
       fade: v3 ? [...(open ? ARCHIPELAGO_OPEN_FADE : ARCHIPELAGO_ZONE_FADE)] : open ? [600, 760, 1150, 1260] : [240, 360, 1100, 1220],
       ink: open ? 0.6 : ZONE_INK[z.kind] ?? 0.95, rule: false,
-      ...(v3 ? { north: ARCHIPELAGO_NORTH } : {}),
+      ...(v3 ? { north: ARCHIPELAGO_NORTH, nightInk: ARCHIPELAGO_NIGHT_INK } : {}),
     });
   }
   return out;

@@ -1,5 +1,5 @@
-import { PLUME_VERT, PLUME_FRAG, PLUME_VERT_WOODBLOCK, PLUME_FRAG_WOODBLOCK } from "./shaders/plume";
-export { PLUME_VERT, PLUME_FRAG, PLUME_VERT_WOODBLOCK, PLUME_FRAG_WOODBLOCK } from "./shaders/plume";
+import { PLUME_VERT, PLUME_FRAG, PLUME_VERT_WOODBLOCK, PLUME_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, EMBER_FRAG_WOODBLOCK } from "./shaders/plume";
+export { PLUME_VERT, PLUME_FRAG, PLUME_VERT_WOODBLOCK, PLUME_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, EMBER_FRAG_WOODBLOCK } from "./shaders/plume";
 import { GLOW_VERT, GLOW_FRAG } from "./shaders/glow";
 export { GLOW_VERT, GLOW_FRAG } from "./shaders/glow";
 import { EMBER_VERT, EMBER_FRAG } from "./shaders/ember";
@@ -26,18 +26,36 @@ import { woodblockGlobals } from "../world/shaders/woodblock";
  */
 
 /**
- * v3 woodblock smoke (PharosFire `woodblock`): stepped 2-tone ink-wash wisps. Day prints translucent slate-ivory, dusk a
- * warm ivory over slate-violet, night a faint dim indigo-ash; each tone triple is lit upper lobe, shaded belly, curl ink.
+ * v3 woodblock smoke (PharosFire `woodblock`): airy curling cloud scrolls in two flat tones. Day prints sunlit
+ * parchment-cream curls over pale celadon-grey undersides with a soft grey-blue contour, dusk a warm cream over slate-violet,
+ * night cool moonlit indigo wisps; each tone triple is lit outer curl, shaded underside, contour / scroll ink.
  */
 export const WB_SMOKE = {
-  day: { lit: "#ece6d6", shade: "#9aa6ad", ink: "#5f6d79" },
-  dusk: { lit: "#efdcc2", shade: "#8e8c9c", ink: "#4d4f66" },
-  night: { lit: "#3a4663", shade: "#252e44", ink: "#161d33" },
+  day: { lit: "#f2ead6", shade: "#aebcc4", ink: "#6c7e8c" },
+  dusk: { lit: "#f0dcc0", shade: "#4c5672", ink: "#2a2c40" },
+  night: { lit: "#3a4663", shade: "#222b42", ink: "#121829" },
 } as const;
 /** Law 4: the smoke's peak display luminance by day and at full night (never near the PSI beam's 1.0). */
 export const WB_SMOKE_CAP = { day: 0.85, night: 0.2 } as const;
 
+/**
+ * v3 night embers: a sparse stream of warm amber-gold sparks (hot at the cupola, cooling to dull ochre as they climb),
+ * every one under the civic-fire rung (finished display luminance, Law 4) and outside the One Scarlet band.
+ */
+export const WB_EMBER = { hot: "#f6c870", cool: "#b8823c" } as const;
+/** Finished linear Y of the hottest spark: under the 0.275 civic-fire / Pharos-ember rung (~40 % of the beacon). */
+export const WB_EMBER_CAP = 0.26;
+export const WB_EMBER_COUNT = 24;
+
 const smoothK = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
+/**
+ * The v3 ember stream's strength: dusk and night only (dark by day), with the lantern lit (an unlit / banked PSI has
+ * no sparks), never under reduced motion.
+ */
+export function emberStrength(level: number, night: number, reduced: boolean): number {
+  if (reduced) return 0;
+  return THREE.MathUtils.clamp(level, 0, 1) * smoothK(0.18, 0.62, night);
+}
 /** Day / dusk / night weights (sum 1) the woodblock smoke tones blend by. */
 export function smokeMoodWeights(night: number): { day: number; dusk: number; night: number } {
   const n = smoothK(0.5, 0.9, night), dusk = smoothK(0.05, 0.4, night) * (1 - n);
@@ -51,6 +69,8 @@ export function smokeCap(night: number): number {
 const FLAMES = 24;
 const EMBERS = 240;
 const PUFFS = 40;
+/** v3: a sparse train of airy curls (the v2 column keeps its 40 puffs). */
+export const WB_PUFFS = 16;
 
 export interface FireState {
   /** 0..1 the lantern level (PSI lit, eased). */
@@ -64,6 +84,8 @@ export interface FireState {
   reduced: boolean;
   /** 0..1 the PSI is unlit (05-P4): the fire is banked, not erased: a thin grey wisp still rises. */
   banked?: number;
+  /** v3: the readings report a lit PSI (`readings.psi.lit === true`). Unknown / untried / stale PSI: no sparks. */
+  psiLit?: boolean;
 }
 
 export interface PharosFireOptions {
@@ -102,6 +124,9 @@ export class PharosFire {
   /** v3 woodblock smoke (stepped ink-wash wisps) instead of the v2 cotton-ball column. */
   readonly woodblock: boolean;
   private readonly smokeTone = { lit: new THREE.Color(), shade: new THREE.Color(), ink: new THREE.Color() };
+  /** v3 night embers (null on v2: the v2 ember program is untouched). */
+  private readonly wbEmbers: THREE.Points | null = null;
+  private readonly eu: Record<string, THREE.IUniform> = {};
 
   /** `light` is created by the caller before the first frame (a light added later recompiles every material). */
   constructor(emitter: THREE.Vector3, smoke: THREE.Vector3, glowAt: THREE.Vector3, noise: THREE.Texture, light: THREE.PointLight, opts: PharosFireOptions = {}) {
@@ -160,6 +185,32 @@ export class PharosFire {
     this.embers.frustumCulled = false;
     this.embers.renderOrder = 11;
 
+    if (this.woodblock) {
+      // ---- v3 night embers: a sparse amber-gold stream out of the cupola into the smoke (alpha-blended under its cap)
+      const wg = new THREE.BufferGeometry();
+      const wSeed = new Float32Array(WB_EMBER_COUNT * 4);
+      for (let i = 0; i < WB_EMBER_COUNT; i++) wSeed.set([i / WB_EMBER_COUNT, rnd(), rnd(), rnd()], i * 4);
+      wg.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(WB_EMBER_COUNT * 3), 3));
+      wg.setAttribute("aSeed", new THREE.Float32BufferAttribute(wSeed, 4));
+      Object.assign(this.eu, {
+        uVent: this.fu.uVent, uFireT: this.fu.uFireT, uWind: this.fu.uWind, uPx: this.fu.uPx, uEmberK: { value: 0 },
+        uEmberHot: { value: new THREE.Color(WB_EMBER.hot) }, uEmberCool: { value: new THREE.Color(WB_EMBER.cool) },
+        uEmberCap: { value: WB_EMBER_CAP }, uWbExposure: woodblockGlobals.uWbExposure,
+      });
+      const wMat = new THREE.ShaderMaterial({
+        vertexShader: EMBER_VERT_WOODBLOCK, fragmentShader: EMBER_FRAG_WOODBLOCK, uniforms: this.eu,
+        transparent: true, depthWrite: false, fog: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+        blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      });
+      wMat.name = "hb_pharos_embers_wb";
+      this.wbEmbers = new THREE.Points(wg, wMat);
+      this.wbEmbers.name = "pharos-embers-wb";
+      this.wbEmbers.frustumCulled = false;
+      this.wbEmbers.renderOrder = 4;
+      this.wbEmbers.visible = false;
+    }
+
     // ---- glow halo
     const glowMat = new THREE.ShaderMaterial({
       vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG, uniforms: this.gu,
@@ -177,10 +228,11 @@ export class PharosFire {
     const pg = new THREE.InstancedBufferGeometry();
     pg.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
     pg.setIndex([0, 1, 2, 0, 2, 3]);
-    const ps = new Float32Array(PUFFS * 4);
-    for (let i = 0; i < PUFFS; i++) ps.set([i / PUFFS, rnd(), rnd(), rnd()], i * 4);
+    const puffs = this.woodblock ? WB_PUFFS : PUFFS;
+    const ps = new Float32Array(puffs * 4);
+    for (let i = 0; i < puffs; i++) ps.set([i / puffs, rnd(), rnd(), rnd()], i * 4);
     pg.setAttribute("aSeed", new THREE.InstancedBufferAttribute(ps, 4));
-    pg.instanceCount = PUFFS;
+    pg.instanceCount = puffs;
     if (this.woodblock) {
       // the woodblock wisps read these too (added to the same map so bindBeam's shared uniforms still reach them)
       Object.assign(this.pu, {
@@ -207,6 +259,7 @@ export class PharosFire {
 
     this.group.name = "pharos-fire";
     this.group.add(this.flames, this.embers, this.glow, this.plume);
+    if (this.wbEmbers) this.group.add(this.wbEmbers);
   }
 
   /** Share the beam's uniforms with the plume (05-P7a): the shaft lights the smoke it passes under. */
@@ -265,10 +318,16 @@ export class PharosFire {
     this.pu.uOpacity.value = lvl * (0.48 - 0.18 * night) + banked * 0.16;
     this.pu.uPlumeScale.value = THREE.MathUtils.lerp(1, 0.5, banked / Math.max(banked + lvl, 1e-3));
     if (this.woodblock) this.updateWoodblockSmoke(night, lvl, fl, banked, duskNight);
+    if (this.wbEmbers) {
+      // honest PSI: only a lit reading sparks (the boot level eases from 1, so it alone would flash unknown PSI)
+      const k = s.psiLit === true ? emberStrength(lvl, night, s.reduced) : 0;
+      this.eu.uEmberK.value = k;
+      this.wbEmbers.visible = k > 0.01;
+    }
     this.plume.visible = lvl > 0.01 || banked > 0.01;
   }
 
-  /** v3: the ink-wash wisps' tones (day slate-ivory → dusk → night indigo-ash), Law 4 cap, restrained fire breath. */
+  /** v3: the curling scrolls' tones (day cream / slate-indigo → dusk → night moonlit indigo), Law 4 cap, fire breath. */
   private updateWoodblockSmoke(night: number, lvl: number, fl: number, banked: number, duskNight: number): void {
     const w = smokeMoodWeights(night), t = this.smokeTone, c = this.tmp;
     for (const key of ["lit", "shade", "ink"] as const) {
@@ -280,14 +339,14 @@ export class PharosFire {
     (this.pu.uWbSmokeShade.value as THREE.Color).copy(t.shade);
     (this.pu.uWbSmokeInk.value as THREE.Color).copy(t.ink);
     this.pu.uSmokeCap.value = smokeCap(night);
-    // crisp and fairly opaque by day (flat printed tones), a faint breath by night
-    this.pu.uOpacity.value = lvl * THREE.MathUtils.lerp(0.82, 0.46, night) + banked * 0.3;
-    // the fire only warms the youngest wisps' bellies a little (the cap keeps it on its rung)
+    // airy translucent parchment by day, a faint breath by night
+    this.pu.uOpacity.value = lvl * THREE.MathUtils.lerp(0.5, 0.42, night) + banked * 0.3;
+    // the firelight warms the youngest billows' bellies at the brazier foot at dusk / night (the cap keeps its rung)
     this.pu.uFireUnder.value.setRGB(1.0, 0.55, 0.25).multiply(this.tint).multiplyScalar(lvl * fl * (0.02 + 0.22 * duskNight));
   }
 
   dispose(): void {
-    for (const o of [this.flames, this.embers, this.glow, this.plume]) {
+    for (const o of [this.flames, this.embers, this.glow, this.plume, ...(this.wbEmbers ? [this.wbEmbers] : [])]) {
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     }

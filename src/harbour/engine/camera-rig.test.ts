@@ -331,16 +331,14 @@ describe("360° free orbit and shortest-arc yaw", () => {
     expect(shortestArc(rad(170), rad(-170))).toBeCloseTo(rad(20));
   });
 
-  it("wraps the proscenium's yaw offset and dissolves it beyond ±40° of home", () => {
+  it("wraps the yaw offset from the home heading to ±π", () => {
     const r = archipelago();
     r.applyPreset({ ...passage, yawDeg: 30 }, true);
-    expect(r.homeYawMix).toBe(1);
-    r.applyPreset({ ...passage, yawDeg: 50 }, true);
-    expect(r.homeYawMix).toBeGreaterThan(0);
-    expect(r.homeYawMix).toBeLessThan(1);
+    expect(deg(r.yawOffset)).toBeCloseTo(30);
     r.applyPreset({ ...passage, yawDeg: 177 }, true);
-    expect(r.homeYawMix).toBe(0);
     expect(deg(r.yawOffset)).toBeCloseTo(177);
+    r.applyPreset({ ...passage, yawDeg: 190 }, true);
+    expect(deg(r.yawOffset)).toBeCloseTo(-170);
   });
 });
 

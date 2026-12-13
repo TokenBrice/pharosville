@@ -37,8 +37,8 @@ export interface LayoutCamera {
   /** v3: monotone cubic zoom→pitch/FOV altitude curve knots sorted by ascending distance. */
   altitudeKnots?: CameraAltitudeKnot[];
   /**
-   * v3: canonical passage heading (deg, 0 = north/home) and the half-range (deg) within which the home framing and
-   * the proscenium hold. Archipelago rigs orbit freely through 360° (see `freeOrbit`); legacy rigs are clamped to it.
+   * v3: canonical passage heading (deg, 0 = north/home) and the half-range (deg) within which the home framing holds.
+   * Archipelago rigs orbit freely through 360° (see `freeOrbit`); legacy rigs are clamped to it.
    */
   baseYawDeg?: number;
   yawHalfRangeDeg?: number;

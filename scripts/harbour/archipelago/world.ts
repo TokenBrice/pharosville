@@ -450,23 +450,65 @@ export function reefStackOutline(k: number): Vec2[] {
 
 /** Shipyard: 150 x 80 m quay plot facing south over the Ethereum roads; the slipway follows the kit's slip_5. */
 export const SHIPYARD = { position: [168, 2.4, 52] as Vec3, yaw: 0 };
-function zones(): Required<Pick<World["zones"], "shoals" | "farPorts" | "reserveAnchorage" | "wreckCove" | "slipway">> {
-  const rows: NonNullable<World["zones"]["farPorts"]>["rows"] = [];
-  let z = 0;
+/**
+ * The Far Ports: three staggered offshore anchorages behind the Pharos and along the north horizon (west, deep centre,
+ * east), open serene water (ma) between them. Each is an organic crescent of swinging hulls packed from its anchor `at`
+ * outward: an ellipse `across` x `deep` m about the bow direction `back` (world XZ, away from the Far Ports gate), its
+ * tips curling back by `bow` (1/m), taking `share` of every class.
+ */
+export const FAR_COVES: Array<{ at: Vec2; back: Vec2; across: number; deep: number; bow: number; share: number }> = [
+  { at: [-172, -404], back: [-0.42, -0.91], across: 26, deep: 56, bow: 0.012, share: 0.3 },
+  { at: [12, -505], back: [0.04, -1], across: 30, deep: 66, bow: 0.01, share: 0.4 },
+  { at: [150, -472], back: [0.3, -0.95], across: 26, deep: 56, bow: 0.012, share: 0.3 },
+];
+/** The Far Ports gate and its fairway from `north`: every anchored hull keeps clear of it. */
+const FAR_GATE: Vec2[] = [[-8, -262], [3.8, -286.2], [11.9, -328.1], [10, -355], [-1.8, -330.8], [-9.9, -288.9]];
+/** Swing envelope (m) of a Far Ports hull: the class envelope plus its rode's play (`validate.ts` witnesses it). */
+export const farRadius = (cls: HullClass) => envelope(cls).radius + hull.loa[cls] * 0.15;
+
+/** `avoid`: [x, z, r] disks (moored and berthed hulls, island shore stations) the anchorages keep 6 m clear of. */
+function farPorts(avoid: Vec3[]): NonNullable<World["zones"]["farPorts"]>["rows"] {
+  const rows: NonNullable<World["zones"]["farPorts"]>["rows"] = [], placed: Vec3[] = avoid.map(([x, z, r]): Vec3 => [x, z, r + 4.5]);
+  const clear = ([x, z]: Vec2, r: number) => placed.every(([px, pz, pr]) => Math.hypot(px - x, pz - z) >= r + pr + 1.5)
+    && FAR_GATE.every((a, i) => {
+      const b = FAR_GATE[(i + 1) % FAR_GATE.length], dx = b[0] - a[0], dz = b[1] - a[1], l = dx * dx + dz * dz;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / l));
+      return Math.hypot(a[0] + t * dx - x, a[1] + t * dz - z) > r + 5.5 + 4;
+    });
+  // each cove's candidate anchor points, nearest its heart first (a 1.5 m lattice in the cove frame, slowly wobbled)
+  const lattice = FAR_COVES.map((cove, k) => {
+    const [bx, bz] = cove.back, pts: Array<[number, Vec2]> = [];
+    for (let u = -3 * cove.across; u <= 3 * cove.across; u += 1.5) for (let v = -2 * cove.deep; v <= 4 * cove.deep; v += 1.5) {
+      const w = v - cove.bow * u * u, q = (u / cove.across) ** 2 + (w / cove.deep) ** 2 + 0.04 * noise(31 + k, Math.round(u * 7 + v * 13));
+      pts.push([q, [cove.at[0] + u * -bz + v * bx, cove.at[1] + u * bx + v * bz]]);
+    }
+    return pts.sort((a, b) => a[0] - b[0]).map(p => p[1]);
+  });
   for (const cls of hull.classes) {
-    const { radius, length } = envelope(cls), pitch = 2 * (radius + length * 0.15) + 1.5;
-    const n = capacity.far[cls], count = Math.ceil(n / Math.floor(345 / pitch));
-    for (let j = 0; j < count; j++) {
-      const size = Math.floor((n + j) / count);
-      rows.push({ cls, line: [], slots: Array.from({ length: size }, (_, i) =>
-        at([10 + (i - (size - 1) / 2) * pitch, z + pitch / 2])) });
-      z += pitch;
+    const r = farRadius(cls), n = capacity.far[cls];
+    // largest-remainder split of the class across the coves
+    const raw = FAR_COVES.map(c => c.share * n), quota = raw.map(Math.floor);
+    for (const k of raw.map((_, k) => k).sort((a, b) => (raw[b] - quota[b]) - (raw[a] - quota[a])).slice(0, n - quota.reduce((a, b) => a + b, 0))) quota[k]++;
+    for (const [k, pts] of lattice.entries()) {
+      const slots: Vec3[] = [];
+      for (const p of pts) {
+        if (slots.length >= quota[k]) break;
+        if (!clear(p, r)) continue;
+        placed.push([p[0], p[1], r]);
+        slots.push(at([+p[0].toFixed(3), +p[1].toFixed(3)]));
+      }
+      if (slots.length < quota[k]) throw Error("Far Ports cove " + k + " short on " + cls);
+      if (slots.length) rows.push({ cls, line: [], slots });
     }
   }
-  for (const row of rows) for (const p of row.slots) p[2] -= 500 + z / 2;
+  return rows;
+}
+
+function zones(avoid: Vec3[]): Required<Pick<World["zones"], "shoals" | "farPorts" | "reserveAnchorage" | "wreckCove" | "slipway">> {
+  const rows = farPorts(avoid), disks = rows.flatMap(row => row.slots.map(p => ellipse([p[0], p[2]], farRadius(row.cls) + 12, farRadius(row.cls) + 12, 8)));
   const yard: Vec2 = [SHIPYARD.position[0], SHIPYARD.position[2]], slip = (u: number, t: number) => local(yard, SHIPYARD.yaw, [u, t]);
   return {
-    farPorts: { polygon: [[-180, -625], [200, -625], [200, -375], [-180, -375]], rows },
+    farPorts: { polygon: hullOf(disks.flat()), rows },
     shoals: { polygon: ellipse(SHOALS.center, SHOALS.radius), slots: anchorage(SHOALS.center, SHOALS.inner, SHOALS.outer) },
     reserveAnchorage: { polygon: ellipse(RESERVE, 64), slots: anchorage(RESERVE, 33, 61.5) },
     wreckCove: { polygon: [[-560, -151], [-380, -151], [-380, 61], [-560, 61]],
@@ -478,6 +520,21 @@ function zones(): Required<Pick<World["zones"], "shoals" | "farPorts" | "reserve
     slipway: { polygon: [slip(-9.5, 4), slip(-0.5, 4), slip(-0.5, 47), slip(-9.5, 47)],
       slots: [at(slip(-5, 15), 2.4)], launchPath: [slip(-5, 4), slip(-5, 47), slip(-5, 70), slip(-20, 96)] },
   };
+}
+
+/** Convex hull (positive orientation, rounded to cm) of a point set. */
+function hullOf(points: Vec2[]): Vec2[] {
+  const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cross = (o: Vec2, a: Vec2, b: Vec2) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (list: Vec2[]) => {
+    const out: Vec2[] = [];
+    for (const q of list) {
+      while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], q) <= 0) out.pop();
+      out.push(q);
+    }
+    return out.slice(0, -1);
+  };
+  return [...half(p), ...half([...p].reverse())].map(([x, z]): Vec2 => [+x.toFixed(2), +z.toFixed(2)]);
 }
 
 // ------------------------------------------------------------------ fairways
@@ -577,7 +634,11 @@ export function marinas() {
 export function buildWorld(): World {
   const moorings: World["moorings"] = [], built = ports.map(p => marina(p, moorings));
   const piers = built.map(b => b.pier), shapes = built.map(b => b.shape), origins = built.map(b => b.origin);
-  const land = islands(shapes, origins), civic = plots(shapes, origins), areas = zones();
+  const land = islands(shapes, origins), civic = plots(shapes, origins);
+  // the Far Ports anchorages keep clear of every moored and berthed hull and every island shore
+  const areas = zones([...moorings.map(m => [m.position[0], m.position[2], m.swingRadius] as Vec3),
+    ...piers.flatMap(p => p.berths.map(b => [b.position[0], b.position[2], envelope(b.class).radius] as Vec3)),
+    ...land.flatMap(i => i.land.flatMap(l => l.outer.map(([x, z]) => [x, z, 4] as Vec3)))]);
   const frameOf = (i: number) => frame({ origin: origins[i], facing: ports[i].facing });
   const zone = (id: string, name: string, kind: SeaZone["kind"], polygon: Vec2[], labelAnchor: Vec2): SeaZone =>
     ({ id, name, kind, polygon, labelAnchor, labelAngle: 0 });

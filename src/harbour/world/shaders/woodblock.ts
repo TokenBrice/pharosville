@@ -65,6 +65,13 @@ export const WB_CREST_IVORY = "#faf0d7";
 /** Daytime water-bounce skylight on downward-facing soffits: warm turquoise sea light and gold glints. */
 export const WB_SOFFIT_TURQUOISE = "#7fc9c0";
 export const WB_SOFFIT_GOLD = "#f2cf8a";
+/**
+ * Waterline sun caustics on soffits and the lower piers (day only, 0 at night: Law 4): the light the Red Passage throws
+ * up as fine shimmering turquoise-and-gold filaments. Soffits overhead catch them to softHeightM; walls and piers only
+ * in the wet splash zone (e-folding wallFoldM, gone by wallTopM, faded from wallTopM − 8 m); pitchM is the ripple pitch,
+ * gain the share over the soffit bounce, lineW the filament half-width in the summed wave field.
+ */
+export const WB_CAUSTIC = { pitchM: 1.6, softHeightM: 44, wallTopM: 14, wallFoldM: 4.5, gain: 0.24, lineW: 0.14 } as const;
 /** Soffit lantern glow share at night (of the decorative pool, itself capped under the 0.25 lantern rung). */
 export const WB_SOFFIT_LANTERN = 0.7;
 /** Kit pattern ids (scripts/harbour/blender/hulls/hb_lib.py PATTERN) the recovered WB_PATTERN_ATTR carries. */
@@ -110,14 +117,23 @@ export const WOODBLOCK_KIND_FLAGS: Record<WoodblockKind, { ink: number; thin: 0 
  */
 export const WB_FINISHED_BEACON = 0.685;
 export const WB_DECOR_RUNG = { finished: 0.16, housing: 0.11, sprite: 0.05, reflection: 0.09 } as const;
+/**
+ * Law 4 inhabited and civic rungs, in finished linear Y against the calibrated finished beacon (~0.654 measured on the
+ * Passage / Waterline / Acropolis nights) with post-process headroom, NOT the ladder's nominal 1.0:
+ *   window  inhabited windows (~31 % of the beacon; Law 4 allows <= 33 %)
+ *   civic   civic data fires: the Burn & Mint coal beds, flame cards and sparks, civic emissive glass (~40 %; <= 42 %)
+ */
+export const WB_LIVED_RUNG = { window: 0.205, civic: 0.265 } as const;
+/** Inhabited windows print a warm lamplit amber (not the paper-rim cream, which read as a cold white bulb). */
+export const WB_WINDOW_TINT = "#e6a452";
 
 /** Emissive roles and their display-referred caps (the night ladder; the lantern role on the finished Law 4 rung). */
 export const EMISSIVE_ROLES = { window: 0, lantern: 1, civic: 2 } as const;
 export type EmissiveRole = keyof typeof EMISSIVE_ROLES;
 export const EMISSIVE_CAPS: readonly [number, number, number] = [
-  NIGHT_LUMINANCE_LADDER.inhabitedWindow,
+  WB_LIVED_RUNG.window,
   WB_DECOR_RUNG.housing,
-  NIGHT_LUMINANCE_LADDER.civicDataFire,
+  WB_LIVED_RUNG.civic,
 ];
 
 /**
@@ -407,6 +423,20 @@ float wbSeamW(float x, float fw, float w) {
   return mix(min(2.0 * w, 1.0), l, wbCarveFade(fw));
 }
 float wbSeam(float x, float w) { return wbSeamW(x, fwidth(x), w); }
+// Woodblock water caustics: three drifting wave trains interfere; their summed field's zero crossings are the bright
+// ripple lines, cut crisp (fwidth-antialiased) and fading to a faint mean as the pitch drops under a few pixels.
+// x: line mask 0..1, y: a slow turquoise→gold tone selector. Zero textures.
+vec2 wbCaustic(vec2 p, float t) {
+  p /= ${f(WB_CAUSTIC.pitchM)};
+  float a = sin(dot(p, vec2(0.94, 0.34)) * 2.1 + t * 1.15);
+  float b = sin(dot(p, vec2(-0.41, 0.91)) * 2.5 - t * 0.95);
+  float c = sin(dot(p, vec2(0.28, -0.96)) * 1.7 + t * 0.7 + 1.3 * a);
+  float s = a + b + c;
+  float fw = fwidth(s) + 1e-3;
+  float line = 1.0 - smoothstep(${f(WB_CAUSTIC.lineW)} - fw, ${f(WB_CAUSTIC.lineW)} + fw, abs(s));
+  float fade = wbCarveFade(fwidth(p.x) * 0.5);
+  return vec2(mix(0.18, line, fade), 0.5 + 0.5 * sin(p.x * 0.6 - p.y * 0.4 + t * 0.3));
+}
 // A face's in-plane coordinates: u runs along the dominant horizontal axis (stable on boxes, a joint on round towers),
 // v is world height (walls). Horizontal surfaces use world xz.
 vec2 wbFaceUv(vec3 wp, vec3 n) {
@@ -501,6 +531,7 @@ uniform float uWbAlphaCut;
 #ifdef WB_EMISSIVE
 uniform vec3 uWbEmissive;
 uniform float uWbEmissiveCap;
+uniform float uWbIsLantern;
 #endif
 uniform float uWbLadderRef;
 #ifdef WB_PATTERN_ATTR
@@ -650,6 +681,17 @@ void main() {
   float glint = 0.5 + 0.5 * sin(wp.x * 0.8 + uTime * 1.3) * sin(wp.z * 0.7 - uTime * 1.1);
   vec3 bounce = albedo * 0.6 * wbHue(mix(WB_SOFFIT_TURQ, WB_SOFFIT_GOLD, glint * 0.6), 0.65);
   col = mix(col, bounce, soffit * dayK * mix(0.45, 0.8, 1.0 - smoothstep(4.0, 24.0, wp.y)));
+  // animated Waterline caustics dancing on the cedar coffers and the lower fluted piers (day only, clear sky; Law 4:
+  // exactly 0 at night), the soffit's to its height cap, the walls' close above the water
+  float wallC = steep * exp(-max(wp.y, 0.0) / ${f(WB_CAUSTIC.wallFoldM)}) * (1.0 - smoothstep(${f(WB_CAUSTIC.wallTopM - 8)}, ${f(WB_CAUSTIC.wallTopM)}, wp.y));
+  float softC = soffit * (1.0 - smoothstep(${f(WB_CAUSTIC.softHeightM - 10)}, ${f(WB_CAUSTIC.softHeightM)}, wp.y)) * mix(1.0, 0.68, smoothstep(10.0, 22.0, wp.y));
+  float causticK = max(softC, wallC) * dayK * clearSky * (1.0 - uAtlasMix);
+  // a uniform branch (sun, night, sky and altitude only): dark nights and the Atlas skip it; fwidth stays defined
+  if (dayK * clearSky * (1.0 - uAtlasMix) > 0.002) {
+    vec2 cq = wbCaustic(abs(n.y) > 0.5 ? wp.xz : fuv, uTime);
+    vec3 cTint = mix(WB_SOFFIT_TURQ, WB_SOFFIT_GOLD, smoothstep(0.35, 0.65, cq.y));
+    col += albedo * wbHue(cTint, 0.7) * cq.x * causticK * ${f(WB_CAUSTIC.gain)};
+  }
 #endif
   // baked vertex AO (COLOR_0.a): a cool woodblock tint, never a black multiply
   float ao = clamp(vWbColor.a, 0.0, 1.0);
@@ -671,7 +713,7 @@ void main() {
   // windows, lanterns, civic fires: decorative lanterns follow the lamp wave (uLampArrive / hbLampGlow) so housings,
   // sprites and water bars ignite together; capped on the night ladder (display-referred)
   float waveG = hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, hbLampJitter(vWbWorld.xz)));
-  float glow = smoothstep(0.02, 0.6, uWbEmissiveCap <= 0.251 ? waveG : uWindowGlow);
+  float glow = smoothstep(0.02, 0.6, uWbIsLantern > 0.5 ? waveG : uWindowGlow);
   vec3 e = uWbEmissive * glow;
   float el = wbLuma(e) * uWbExposure;
   e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));
@@ -747,8 +789,11 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
   if (p.alphaCut !== undefined) uniforms.uWbAlphaCut = { value: p.alphaCut };
   if (p.kind === "emissive") {
     const role = p.emissive?.role ?? "window";
-    uniforms.uWbEmissive = { value: (p.emissive?.color ?? new THREE.Color(WOODBLOCK_TOKENS.paperRim)).clone() };
+    const fallback = role === "window" ? WB_WINDOW_TINT : WOODBLOCK_TOKENS.paperRim;
+    uniforms.uWbEmissive = { value: (p.emissive?.color ?? new THREE.Color(fallback)).clone() };
     uniforms.uWbEmissiveCap = { value: EMISSIVE_CAPS[EMISSIVE_ROLES[role]] };
+    // the lamp-wave role is explicit: a calibrated window cap must never be mistaken for a lantern's
+    uniforms.uWbIsLantern = { value: role === "lantern" ? 1 : 0 };
     uniforms.uWbLadderRef ??= { value: 1 };
   }
   const m = new THREE.ShaderMaterial({

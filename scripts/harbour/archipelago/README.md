@@ -21,10 +21,13 @@ Fairways store distance divided by 48 m, contour phase repeating every
 
 ## Cells, BVH and civic seats
 
-Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to four
+Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to six
 single-primitive meshes, one node each, named `${cell}_terrain`, `_arch`,
-`_foliage` and `_lantern_emissive`; mesh and node extras carry
-`{ woodblock: kind }` for `classifyWoodblockMesh`. Attributes are POSITION,
+`_foliage`, `_lantern_emissive`, `_ornament` and `_window_emissive`; mesh and
+node extras carry `{ woodblock: kind }` for `classifyWoodblockMesh`
+(`_ornament` is kind `arch`, `_window_emissive` kind `emissive`, which the
+renderer's name match gives the "window" role, at most 0.35 on the Night
+Luminance Ladder). Attributes are POSITION,
 NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
 unnormalized UNSIGNED_BYTE constant per authored object in [8, 250]. The
 lantern primitive's emissive factor is `#ffe7ab`. The pipeline is `weld()`,
@@ -34,8 +37,10 @@ gltf-validator with zero errors, and each `.glb.gz` round-trips exactly.
 
 AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
 indices clamped to [0, n - 1], so the Heptastadion shades both shores.
-`occlusion.bvh` holds only the solid terrain and arch triangles (foliage and
-lanterns never steal picks), under 550 KiB. The checker compares it with the
+`occlusion.bvh` holds only the solid `_terrain` and `_arch` triangles
+(foliage, lanterns, ornament and windows never steal picks), under 550 KiB.
+Fine carving (balustrades, voussoirs, corbels, cages, mullions) goes to
+`_ornament` so it renders as stone and lacquer without paying BVH bytes. The checker compares it with the
 decoded render triangles, probes the 40 m crown, the piers, the open span and
 all 20 Shoals sightlines, and converts linear `COLOR_0` to sRGB before the
 Rule of One Scarlet test.
@@ -48,18 +53,37 @@ footprint overlaps another or the water. The Pharos crag rises in graded
 basalt cleavage cliffs to a stepped, chamfered limestone crown flat at 26 m
 across its 52 m seat (`platformSize` 52) for the 46.4 m Pharos v3 plinth
 (51.2 m over its buttresses); a stone stair descends to the Keeper's Log
-ledge. The compiler builds no lighthouse or civic duplicates.
+ledge. Below the unchanged plateau and coast perimeter the crag steps down in
+three columnar basalt benches (`CRAG_BENCHES`, 6-8 m apart on the tall faces)
+with fluted step-backs and buttresses, a dark sea-notch on the south-west face
+(`SEA_NOTCH`) and a stepped limestone jetty with a bollard (`CRAG_JETTY`).
+
+The Acropolis reads as inhabited: a battered, banded pylon gateway (`PYLON`)
+before the grand stair, blind arcades with cedar shoji bays on every long west-
+and south-facing cliff (some lit on `_window_emissive`, the rest dark slate),
+a papyrus-capital stoa (`STOA`) and 2-3 cedar stilt pavilions
+(`STILT_PAVILIONS`) over the Red Passage's eastern quay. The compiler builds no lighthouse or civic duplicates.
 
 ## Landscape, flora and the waterline frame
 
 The Stroll Garden climbs in curving mossy tiers (2.5, 6, 11 and 15 m) with
-basalt overhangs around the Koi Lagoon, a rock-shelf notch feeding the
-waterfall, a curved cedar footbridge with Bengara rails, a lantern walk and
-a waterside pavilion. The Heptastadion carries cutwater piers, coffered
-soffit ribs, ablaq voussoirs, abutment pylons, continuous Bengara
-balustrades on both sides and hanging brass lanterns. Niwaki pines,
-almonds, cypresses and autumn clusters (all `_foliage`, never in the BVH)
-must shade at least half of the raw island ground (`CANOPY_MIN`).
+limestone curbs on their open edges, basalt overhangs around the Koi Lagoon,
+a stepped basin rim, a dark basalt waterfall ledge, gravel paths
+(`GARDEN_PATHS`: pavilion to pond to the bridge stair), a curved cedar
+footbridge with Bengara rails, a lantern walk and a waterside pavilion.
+
+The Heptastadion is a two-tier Ptolemaic aqueduct arcade of seven arches:
+three shore bays (`ARCADE`) each side of the certified 80 m main span (40 m
+crown, `ARCH_RIBS` and the seven `LANTERN_STATIONS` unchanged) with upper-tier
+openings, limestone and ochre voussoirs, spandrel medallions, battered
+faceted cutwater piers on salt-dark stepped toes, string courses and lotus
+corbels, deeper cedar coffers, entrance pylons, a 2.2 m Bengara balustrade
+(`BALUSTRADE`: double handrails, posts every ~2.2 m, brass caps) on both
+sides and 1.35 m scalloped brass lantern cages (`LANTERN_CAGE`) around
+emissive glass. Niwaki pines, almonds, cypresses and autumn clusters (all
+`_foliage`, never in the BVH, planted by `emitFoliage`, the hook later seats
+replace) must shade at least 36% of the raw island ground (`CANOPY_MIN`):
+open lawns, paths and courts are left bare on purpose.
 
 Hero niwaki (`HERO_BEARINGS`, 1.4-1.85x a common pine's spread) lean seaward
 off the Pharos crag's east and north ledges, the Stroll Garden promontories and
@@ -89,7 +113,14 @@ Bengara trim bands (margins and coffer reveals).
 Niwaki pads are domed `NIWAKI_DOME` (1.6x) deep with a shaded hanging belly
 (`NIWAKI_BELLY`) that shares the crown's rim vertices, on trunks `NIWAKI_TRUNK`
 (1.35x) sturdier; pines over 8.5 m add an overlapping lower skirt tier. The
-cell GLBs stay at or under 860,000 B.
+cell GLBs stay at least 120,000 B under `GLB_BUDGET` (900 KiB), headroom
+reserved for the botany seat.
+
+The Far Ports anchor in three coves (`FAR_COVES`: west, centre and east,
+staggered in depth) packed centre-out on swing disks (`farRadius`), with a
+gated approach and convex-hull zones. `checkFarPorts` requires each cove to
+hold at least a fifth of the hulls and at least 35% of the horizon arc seen
+from the passage to stay open water (`FAR_OPEN_MIN`).
 
 Arbitrum's inner finger keeps a 46 m run and its cove sits 12 m further
 south-west, so neither the finger nor its hulls reach the 600x720 portrait

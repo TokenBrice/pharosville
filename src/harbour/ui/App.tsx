@@ -15,7 +15,6 @@ import { PortolanStrip } from "./PortolanStrip";
 import { NauticalInstruments } from "./NauticalInstruments";
 import { Guide } from "./Guide";
 import { WatchControls } from "./WatchControls";
-import { ProsceniumLayer } from "./ProsceniumLayer";
 import { HelpSheet } from "./HelpSheet";
 import { ACTIONS, ActionContext, performAction, type HarbourAction } from "./KeyList";
 import { readShortcuts, saveShortcuts } from "./shortcuts";
@@ -150,7 +149,6 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
 
   return (
     <ActionContext.Provider value={action}><div ref={root} className={`hb-ui${reducedMotion ? " hb-reduced" : ""}${capturing ? " hb-capturing" : ""}`} data-palette={palette ?? "day"} style={PALETTE_FADE}>
-      <ProsceniumLayer />
       <a className="hb-skip hb-control hb-paper" href="#hb-ledger-title" onClick={(e) => { e.preventDefault(); store.set({ ledgerOpen: true }); requestAnimationFrame(() => document.querySelector<HTMLElement>("#hb-ledger-title, #hb-loading-ledger")?.focus()); }}>Skip to harbour readings</a>
       <ChartLabels overlays={overlays} tagBox={tagBox} />
       <HoverTag overlayRef={tagBox} />

@@ -39,20 +39,12 @@ it("reduced motion cuts straight to the pose", async () => {
   await act(async () => {});
 });
 
-it("mounts the v3 proscenium beneath the chrome: decorative, inert, never in the way", async () => {
+it("mounts no DOM proscenium stickers: the woodblock world frames itself", async () => {
   const { container } = setup();
-  const layer = container.querySelector<HTMLElement>(".hb-proscenium")!;
-  expect(layer).toBeTruthy();
-  expect(layer.parentElement!.firstElementChild).toBe(layer);
-  expect(layer.getAttribute("aria-hidden")).toBe("true");
-  expect(layer.inert).toBe(true);
-  expect(layer.style.pointerEvents).toBe("none");
-  expect(layer.querySelectorAll("[data-corner] svg")).toHaveLength(4);
-  expect(layer.querySelector("button, a, [tabindex]")).toBeNull();
-  // the frame hook lays the corners, inherits parent visibility (so capture hides it), and respects the Atlas parting
   act(() => f.frame());
-  expect(layer.style.visibility).toMatch(/^$|hidden/);
-  expect(Number(layer.style.opacity)).toBeGreaterThan(0);
+  expect(container.querySelector(".hb-proscenium, [data-corner]")).toBeNull();
+  // the skip link leads the overlay again: nothing decorative sits beneath the chrome
+  expect(container.querySelector(".hb-ui")!.firstElementChild!.classList.contains("hb-skip")).toBe(true);
   await act(async () => {});
 });
 
