@@ -29,6 +29,16 @@ describe("aspect-aware framing", () => {
     expect(hero.length).toBeGreaterThanOrEqual(6);
   });
 
+  it("holds the centre of the Shoals inside both minimum layouts and tall windows", () => {
+    const shoals = L.landmarks.find(l => l.id === "shoals")!;
+    for (const a of [720 / 600, 600 / 720, 780 / 1200]) {
+      const fit = fitPresetToAspect(heart, a, hero, foot);
+      const reef = ndc(fit, a, [shoals.position]);
+      expect(reef.x).toBeLessThan(0.9);
+      expect(reef.y).toBeLessThan(0.9);
+    }
+  });
+
   it("leaves the 16:10 framing (and anything at or above the threshold) untouched", () => {
     expect(fitPresetToAspect(heart, 1.6, hero)).toBe(heart);
     expect(fitPresetToAspect(heart, FIT_BELOW_ASPECT, hero)).toBe(heart);

@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
-import { FFT_PATCH_SIZES } from "./fft/spectrum";
 import {
   computeProjectedGrid,
   evalProjectedGridXZ,
@@ -38,7 +37,7 @@ describe("ProjectedGrid (Phase 2 Workstream A, §5.3)", () => {
     const grid = new ProjectedGrid();
     expect(PROJECTED_GRID_DIMS.high).toEqual([320, 300]);
     expect(PROJECTED_GRID_DIMS.medium).toEqual([216, 200]);
-    expect(PROJECTED_GRID_SNAP).toBeCloseTo(FFT_PATCH_SIZES[0] / 256, 10);
+    expect(PROJECTED_GRID_SNAP).toBeCloseTo(509 / 256, 10);
     expect(grid.uniforms.uProjGridOn.value).toBe(0);
     expect(grid.geometryFor("low")).toBeNull();
 

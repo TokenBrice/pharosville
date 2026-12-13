@@ -1,66 +1,31 @@
-/**
- * Hull livery: the oiled timber topsides, mineral-pigment sheer stripe, deck tone and coachroof of each hull, chosen
- * deterministically from the coin id (a hash). DECORATIVE ONLY: no colour here carries data. The brand
- * colour stays on the boot-top, pennant, sail covers and the sails' dye (sailDye, fleet-material); this is the
- * harbour's paint pot, a curated Classical Mediterranean timber and earth-pigment range that sits inside style C's
- * restraint (oiled cedar, dark oak, honey pine, pitch and mineral earth hues; no bright plastic hulls).
- */
 import * as THREE from "three";
 import type { Family } from "./variants";
 
-/** Topside oiled timbers & Classical Mediterranean mineral pigments (sRGB). */
+// Decorative sRGB paint shared by the fleet and shipyard. Brand dye stays on the cloth and boot-top.
 export const TOPSIDE = {
-  cedar: "#865A38",
-  oak: "#6B4A30",
-  pine: "#A47E52",
-  pitch: "#282421",
-  oxblood: "#7D3428",
-  egyptBlue: "#304A63",
-  ochre: "#B0833A",
-  limewash: "#DDD4C0",
+  cedar: "#85543B",
+  oak: "#634634",
+  pitch: "#262C2B",
+  lightOak: "#AC8059",
 } as const;
 export type Topside = keyof typeof TOPSIDE;
 
-/** Trim (sheer stripe, inside bulwarks, name-board letters, coachroofs) paints (sRGB). */
 export const TRIM = {
-  cream: "#E0D4B8",
-  ochre: "#C49540",
-  gilt: "#C99A3E",
-  pitch: "#24201D",
-  oxblood: "#8A382A",
-  egyptBlue: "#365470",
-  cedar: "#7B5030",
-  terracotta: "#A45338",
+  cream: "#E6D4AC",
+  brass: "#B08F54",
+  pitch: "#222F31",
+  cedar: "#78503B",
 } as const;
 export type Trim = keyof typeof TRIM;
+export const DECK = ["#B3946B", "#A18059", "#947458"] as const;
 
-/** Deck tones (sRGB): deepened weathered and oiled Mediterranean timber (#7A5D3E–#B09268). */
-export const DECK = ["#A1835B", "#B09268", "#8F785B", "#7A5D3E", "#A68A62", "#87765E"] as const;
-const DECK_W = [24, 16, 20, 18, 12, 10];
-
-/** Topside odds by peg family: heavily weighted toward oiled timber, with rare 4% aged limewash. */
-const TOPSIDE_W: Record<Family, Partial<Record<Topside, number>>> = {
-  usd: { cedar: 22, oak: 18, pine: 14, pitch: 12, oxblood: 12, egyptBlue: 10, ochre: 8, limewash: 4 },
-  eur: { cedar: 18, oak: 18, pitch: 16, oxblood: 16, egyptBlue: 14, pine: 8, ochre: 6, limewash: 4 },
-  gold: { pitch: 38, oak: 26, oxblood: 22, egyptBlue: 14 },
-  fiat: { pitch: 22, cedar: 20, oxblood: 18, oak: 16, egyptBlue: 12, ochre: 8, limewash: 4 },
-  other: { cedar: 22, oak: 18, pine: 16, pitch: 12, oxblood: 12, egyptBlue: 8, ochre: 8, limewash: 4 },
+const TIMBERS: Record<Family, readonly Topside[]> = {
+  usd: ["cedar", "cedar", "oak", "pitch"],
+  eur: ["pitch", "oak"],
+  gold: ["pitch"],
+  fiat: ["cedar", "pitch", "oak"],
+  other: ["lightOak"],
 };
-
-/** The stripe that reads against each topside (light/warm on dark, dark or mineral on light). */
-const STRIPE: Record<Topside, Trim[]> = {
-  cedar: ["cream", "ochre", "pitch", "egyptBlue"],
-  oak: ["cream", "ochre", "gilt", "oxblood"],
-  pine: ["pitch", "oxblood", "egyptBlue", "cedar"],
-  pitch: ["cream", "gilt", "oxblood", "ochre"],
-  oxblood: ["cream", "ochre", "pitch", "gilt"],
-  egyptBlue: ["cream", "ochre", "gilt", "terracotta"],
-  ochre: ["pitch", "oxblood", "egyptBlue", "cream"],
-  limewash: ["egyptBlue", "oxblood", "pitch", "cedar", "gilt"],
-};
-
-/** The coachroof: warm aged cream, terracotta, oiled cedar or mineral trim (no stark white). */
-const ROOF: Trim[] = ["cream", "terracotta", "cedar", "ochre", "egyptBlue"];
 
 export interface Livery {
   topside: Topside;
@@ -81,25 +46,15 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-function weighted<T>(items: readonly T[], weights: readonly number[], r: number): T {
-  const total = weights.reduce((a, b) => a + b, 0);
-  let x = r * total;
-  for (let i = 0; i < items.length; i++) { x -= weights[i]; if (x < 0) return items[i]; }
-  return items[items.length - 1];
-}
-
 /** The livery of one coin's hull: stable across sessions and reloads, independent of its data. */
 export function liveryFor(id: string, family: string): Livery {
   const r = (salt: string) => hash(`${id}#${salt}`) / 4294967296;
-  const fam = (family in TOPSIDE_W ? family : "usd") as Family;
-  const w = TOPSIDE_W[fam];
-  const keys = Object.keys(w) as Topside[];
-  const topside = weighted(keys, keys.map((k) => w[k]!), r("top"));
-  const stripes = STRIPE[topside];
-  const stripe = stripes[Math.floor(r("stripe") * stripes.length)];
-  const deck = weighted(DECK.map((_, i) => i), DECK_W, r("deck"));
+  const timbers = Object.hasOwn(TIMBERS, family) ? TIMBERS[family as Family] : TIMBERS.usd;
+  const topside = timbers[Math.floor(r("top") * timbers.length)];
+  const stripe = family === "gold" ? "brass" : topside === "lightOak" ? "pitch" : "cream";
+  const deck = Math.floor(r("deck") * DECK.length);
   const rr = r("roof");
-  const roof = rr < 0.3 ? null : rr < 0.5 ? stripe : ROOF[Math.floor(r("roofc") * ROOF.length)];
+  const roof = rr < 0.3 ? null : rr < 0.7 ? "cedar" : "cream";
   return { topside, stripe, deck, roof, nameBoard: r("board") < 0.85 };
 }
 
@@ -110,7 +65,6 @@ export function linear(hex: string): [number, number, number] {
   return [f((n >> 16) & 255), f((n >> 8) & 255), f(n & 255)];
 }
 
-/**
 /**
  * Earth pigments (01-A3, decorative): the dye's chroma is capped against the built palette (limewash, terracotta,
  * olive), so the fleet and the town read as one painting; the hue is kept, so the brand stays the brand. The

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 
-const BAND_FRAC = 0.2;               // pretend horizon sits this fraction of the frame below the top
+const BAND_FRAC = 0.232;               // pretend horizon sits this fraction of the frame below the top
 const D2R = Math.PI / 180;
 
 interface BackdropUniforms {
@@ -58,14 +58,13 @@ export class SkyCameraFrame {
     const cx = camera.position.x, cz = camera.position.z;
     const span = halfH + 0.25;
     const fl = Math.hypot(fwd.x, fwd.z) || 1;
-    let far = 0;
+    // Ease distant headlands out beyond the card's overscan so a pan never snaps the horizon.
+    const inside = Math.cos(span), outside = Math.cos(span + 0.12);
     for (const [px, pz] of this.landPts) {
       const dx = px - cx, dz = pz - cz, d = Math.hypot(dx, dz);
       const df = (dx * fwd.x + dz * fwd.z) / fl;
-      if (df / d < Math.cos(span)) continue;
-      far = Math.max(far, df);
+      if (df > 0) R = Math.max(R, (df + 14) * THREE.MathUtils.smoothstep(df / d, outside, inside));
     }
-    if (far > 0) R = Math.max(R, far + 14);
     const depr = Math.atan(camY / R);
     // The top ray can point above horizontal in a low camera. Keep its signed angle and the usual overscan.
     const yTop = camY - R * Math.tan(pitch - vfov / 2 - 0.06);

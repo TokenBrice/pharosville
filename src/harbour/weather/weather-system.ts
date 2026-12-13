@@ -1,3 +1,4 @@
+import { sceneParams } from "../readings/scene-params";
 import * as THREE from "three";
 import { getBeamUniforms } from "../beam/uniforms";
 import { abortable } from "../engine/transport";
@@ -67,7 +68,7 @@ function calendarSeason(q: URLSearchParams): Season {
 export class WeatherSystem implements WorldSystem {
   readonly name = "weather";
   private readonly director = new WeatherDirector();
-  private readonly q = new URLSearchParams(location.search);
+  private readonly q = sceneParams(location.search);
   private precip: Precipitation | null = null;
   private precipBudget!: Record<"high" | "medium" | "low", PrecipBudget>;
   private maxSpray = 0;

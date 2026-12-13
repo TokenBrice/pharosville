@@ -15,3 +15,24 @@ export function compareProvenance(before, after) {
     .filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
   return { status: incompatible.length ? "INCOMPATIBLE" : "VERIFIED", incompatible };
 }
+
+/** Runs in the capture page. The governor retires queries in FIFO order while continuing to
+ * submit new frames. Stop at the last measured submission. The live queue may never be empty. */
+export async function drainGovernor(tail) {
+  const g = window.__harbour?.governor;
+  const retired = () => g.gpuCompletedSamples + g.gpuDisjointSamples;
+  const before = tail.gpuCompletedSamples + tail.gpuDisjointSamples;
+  const target = before + tail.gpuPendingQueries;
+  if (!Number.isSafeInteger(target) || !Number.isSafeInteger(tail.disjointStart)) return null;
+  const deadline = performance.now() + tail.timeout;
+  for (;;) {
+    if (!g || window.__harbour?.governor !== g || g.frameId < tail.frame || retired() < before) {
+      throw Error("Governor replaced during GPU measurement");
+    }
+    const pendingQueries = Math.max(0, target - retired());
+    if (!pendingQueries || performance.now() >= deadline) {
+      return { pendingQueries, disjointSamples: g.gpuDisjointSamples - tail.disjointStart };
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}

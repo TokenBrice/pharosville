@@ -38,7 +38,6 @@ import { castFadeUniforms, contactShare } from "../world/shadow-casters";
 import { lampGlow, lampJitter, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
 import type { DynPoolService, WakeCollarService, WakeRibbonService } from "../engine/services";
 import type { WakeService } from "../ocean/wake";
-import { enableReflectLayer } from "../ocean/reflect-layer";
 
 /**
  * FleetSystem: every stablecoin's hull, in ONE BatchedMesh multi-draw (+ its shadow pass), consuming
@@ -462,7 +461,6 @@ export class FleetSystem implements WorldSystem {
     // posed, so that sphere culled the whole fleet from every close view that does not see the origin
     mesh.frustumCulled = false;
     mesh.sortObjects = false;
-    enableReflectLayer(mesh);
     for (const [id, g] of geos) this.geomIds.set(id, mesh.addGeometry(g));
     this.mesh = mesh;
     this.ensureData(maxInstances);
@@ -1179,8 +1177,7 @@ export class FleetSystem implements WorldSystem {
     const wakeCollars = ctx.services.get("wakeCollars");
     const wakeRibbons = ctx.services.get("wakeRibbons");
     const spray = ctx.services.get("spray");
-    const dynPool: DynPoolService | undefined = ctx.services.get("dynPool");
-    const mirrorFrustum = this.ocean?.mirrorFrustum?.() ?? null;
+    const dynPool: DynPoolService | undefined = this.tier === FLEET_TIERS.low ? undefined : ctx.services.get("dynPool");
     const revision = sim?.resumeRevision ?? 0;
     const reconciled = revision !== this.resumeRevision;
     if (reconciled) {
@@ -1304,7 +1301,6 @@ export class FleetSystem implements WorldSystem {
       const poseHull = this.needsFullPose || b.wrecked || pose!.position[i * 3 + 1] > 0.5
         || b.id === this.selected || b.id === this.hover || b.hi > 0.05 || this.debug !== null
         || this.frustum.intersectsSphere(this.sphere)
-        || (mirrorFrustum !== null && mirrorFrustum.intersectsSphere(this.sphere))
         || (mesh.castShadow && (!shadowFrustum || shadowFrustum.intersectsSphere(this.sphere)));
 
       // swell: bob, pitch, roll from the sea surface under the hull (big hulls average more)
@@ -1453,7 +1449,7 @@ export class FleetSystem implements WorldSystem {
         if (b.wrecked) this.writeMotion(b.inst, 0, 0, 0, 0); else this.writeMotion(b.inst, mo.fill, mo.shake, lantern, b.row);
       }
 
-      // S-3 dynamic boat-to-water night pools + hero GGX glint candidates (all tiers): Titan galleries/temples/rotundas/vaults/USDS brazier
+      // Decorative glints and reflections only. The riding and analytical lamps below survive on Low.
       if (dynPool && glow > 0.02 && b.titan && !b.wrecked && !onWays && (b.visible || b.dist < 1600)) {
         const tk = decorLampK(x, h0 + 2.5, z, glow);
         if (tk > 0.02) {

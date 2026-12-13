@@ -4,8 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProgramPreparation, preparationDepth, preparationMaterial } from "./prepare";
 import { createWorldUniforms } from "./uniforms";
 import type { EngineContext } from "./types";
-import { deferred } from "./deferred";
-import { EdgeDetectionMaterial, SMAAWeightsMaterial } from "postprocessing";
+import { EffectMaterial, LuminanceMaterial } from "postprocessing";
 import { GraphicsValidity } from "./graphics";
 import { PreparationQueue } from "./preparation-queue";
 import { getHarbourMaterials } from "../world/materials";
@@ -19,23 +18,23 @@ function harness(parallel: boolean) {
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
   const input = new THREE.WebGLRenderTarget(), previous = new THREE.WebGLRenderTarget();
   let target: THREE.WebGLRenderTarget | null = previous;
-  const completion = deferred();
-  const programs = new WeakMap<THREE.Material, { programs: Map<number, { isReady(): boolean; getUniforms(): void; getAttributes(): void }> }>();
+  const ready = vi.fn(() => !parallel);
+  const programs = new WeakMap<THREE.Material, Map<number, { isReady(): boolean; getUniforms(): void; getAttributes(): void }>>();
   const reflected = vi.fn();
   const compile = vi.fn((object: THREE.Object3D) => {
     const material = (object as THREE.Mesh).material as THREE.Material;
     expect(target).toBe(input);
-    programs.set(material, { programs: new Map([[0, { isReady: () => true, getUniforms: reflected, getAttributes: reflected }]]) });
+    programs.set(material, new Map([[0, { isReady: ready, getUniforms: reflected, getAttributes: reflected }]]));
   });
   const renderer = {
     debug: { checkShaderErrors: true, onShaderError: null as THREE.WebGLRenderer["debug"]["onShaderError"] },
     getRenderTarget: () => target, getActiveCubeFace: () => 2, getActiveMipmapLevel: () => 3,
     setRenderTarget: vi.fn((next: THREE.WebGLRenderTarget | null) => { target = next; }),
-    extensions: { has: () => parallel }, properties: { get: (material: THREE.Material) => programs.get(material) ?? {} },
-    compile, compileAsync: vi.fn((object: THREE.Object3D) => { compile(object); return completion.promise; }), initTexture: vi.fn(),
+    extensions: { has: () => parallel }, properties: { get: vi.fn((material: THREE.Material) => ({ programs: programs.get(material) })) },
+    compile, compileAsync: vi.fn(), initTexture: vi.fn(),
   };
   const ctx = { scene, camera, renderer, composer: { inputBuffer: input }, uniforms: createWorldUniforms(), services: new Map() as Services } as unknown as EngineContext;
-  return { ctx, scene, camera, renderer, input, previous, completion, reflected, preparation: new ProgramPreparation(ctx), target: () => target };
+  return { ctx, scene, camera, renderer, input, previous, ready, reflected, preparation: new ProgramPreparation(ctx), target: () => target };
 }
 
 beforeEach(() => {
@@ -64,7 +63,9 @@ describe("owned program preparation", () => {
     const child = new THREE.Object3D(); mesh.add(child); h.scene.add(mesh);
     const light = new THREE.PointLight(); h.scene.add(light);
     let owned: THREE.Material | undefined;
+    const compile = h.renderer.compile.getMockImplementation()!;
     h.renderer.compile.mockImplementation((object) => {
+      compile(object);
       expect(h.target()).toBe(h.input);
       expect(light.visible).toBe(false);
       expect(object).toBe(mesh);
@@ -81,9 +82,10 @@ describe("owned program preparation", () => {
     expect(mesh.material).toBe(material); expect(mesh.children).toEqual([child]);
     expect(light.visible).toBe(true); expect(h.target()).toBe(h.previous);
     expect(h.renderer.setRenderTarget).toHaveBeenLastCalledWith(h.previous, 2, 3);
-    // A live currentProgram mutation cannot affect compileAsync's owned material.
+    expect(h.ready).toHaveBeenCalled();
+    expect(h.reflected).not.toHaveBeenCalled();
     expect(owned).toBeDefined();
-    h.completion.resolve();
+    h.ready.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(100);
     const batch = await pending;
     expect(batch.status).toBe("complete");
@@ -126,13 +128,62 @@ describe("owned program preparation", () => {
     const pending = h.preparation.prepareGroup(mesh);
     const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     await vi.advanceTimersByTimeAsync(100);
-    expect(h.renderer.compileAsync).toHaveBeenCalledOnce();
+    expect(h.renderer.compile).toHaveBeenCalledOnce();
     material.dispose(); // No compiler completion is needed to cancel an owned batch.
     await cancelled;
     expect(mesh.material).toBe(material);
     expect(h.target()).toBe(h.previous);
     expect(releaseTarget).toHaveBeenCalledOnce();
     h.preparation.dispose(); mesh.geometry.dispose();
+  });
+
+  it("cancels immediately but retains every linking variant until ready, even across repeated invalidation", async () => {
+    const h = harness(true);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    h.scene.add(mesh);
+    const pending = h.preparation.prepareWorld();
+    const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.ready).toHaveBeenCalled();
+    const disposed = vi.fn();
+    const owned = h.renderer.properties.get.mock.calls[0][0];
+    owned.addEventListener("dispose", disposed);
+    // A transparent two-sided material can own two programs, finishing at different times.
+    const backReady = vi.fn(() => false);
+    h.renderer.properties.get(owned).programs!.set(1, { isReady: backReady, getUniforms: h.reflected, getAttributes: h.reflected });
+    h.preparation.invalidate();
+    await cancelled;
+    h.preparation.invalidate();
+    h.ready.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(backReady).toHaveBeenCalled();
+    expect(disposed).not.toHaveBeenCalled();
+    backReady.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(disposed).toHaveBeenCalledOnce();
+    expect(h.reflected).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    h.preparation.dispose();
+    expect(disposed).toHaveBeenCalledOnce();
+  });
+
+  it.each(["deadline", "teardown"])("releases a cancelled KHR link that never finishes on %s", async (end) => {
+    const h = harness(true);
+    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    const cancelled = expect(h.preparation.prepareWorld()).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(100);
+    const disposed = vi.fn();
+    h.renderer.properties.get.mock.calls[0][0].addEventListener("dispose", disposed);
+    h.preparation.invalidate();
+    await cancelled;
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(disposed).not.toHaveBeenCalled();
+    if (end === "deadline") await vi.advanceTimersByTimeAsync(16);
+    else h.preparation.dispose();
+    expect(disposed).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    h.preparation.dispose();
+    expect(disposed).toHaveBeenCalledOnce();
   });
 
   it("stages each final texture version in idle, excluding render-target attachments", async () => {
@@ -184,7 +235,7 @@ describe("owned program preparation", () => {
     const target = new THREE.WebGLRenderTarget();
     const textureClone = vi.spyOn(target.texture, "clone");
     const warn = vi.spyOn(console, "warn");
-    for (const source of [new THREE.ShaderMaterial(), new THREE.RawShaderMaterial(), new EdgeDetectionMaterial(), new SMAAWeightsMaterial()]) {
+    for (const source of [new THREE.ShaderMaterial(), new THREE.RawShaderMaterial(), new EffectMaterial(), new LuminanceMaterial()]) {
       source.uniforms.renderTarget = { value: target.texture };
       const uniforms = source.uniforms;
       const owned = preparationMaterial(source);
@@ -206,9 +257,10 @@ describe("owned program preparation", () => {
     for (let i = 0; i < 3; i++) h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
     const pending = h.preparation.prepareWorld();
     await vi.advanceTimersByTimeAsync(100);
-    expect(h.renderer.compileAsync).toHaveBeenCalledTimes(3);
+    expect(h.renderer.compile).toHaveBeenCalledTimes(3);
+    expect(h.renderer.compileAsync).not.toHaveBeenCalled();
     expect(h.reflected).not.toHaveBeenCalled();
-    h.completion.resolve();
+    h.ready.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(100);
     const batch = await pending;
     expect(h.reflected).toHaveBeenCalledTimes(6);
@@ -233,7 +285,7 @@ describe("owned program preparation", () => {
   });
 
   it("does not spend a presentation frame per already-ready KHR program", async () => {
-    const h = harness(true); h.completion.resolve();
+    const h = harness(true); h.ready.mockReturnValue(true);
     for (let i = 0; i < 400; i++) h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
     let complete = false;
     const pending = h.preparation.prepareWorld().then((batch) => { complete = true; return batch; });
@@ -250,12 +302,14 @@ describe("owned program preparation", () => {
     const source = new THREE.MeshBasicMaterial(), mesh = new THREE.Mesh(new THREE.BoxGeometry(), source);
     h.scene.add(mesh);
     const ownedDispose = vi.fn();
+    const compile = h.renderer.compile.getMockImplementation()!;
     h.renderer.compile.mockImplementation((object) => {
+      compile(object);
       ((object as THREE.Mesh).material as THREE.Material).addEventListener("dispose", ownedDispose);
     });
     const pending = h.preparation.prepareWorld();
     await vi.advanceTimersByTimeAsync(100);
-    // compileAsync never resolves; the preparation deadline must still settle.
+    // KHR never signals completion. The preparation deadline must still settle.
     await vi.advanceTimersByTimeAsync(30000);
     const batch = await pending;
     expect(batch.status).toBe("timed-out");

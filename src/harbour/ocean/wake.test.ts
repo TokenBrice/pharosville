@@ -164,7 +164,7 @@ describe("E12 feathered wakes", () => {
     expect(live.fragmentShader).toContain("kel = exp(-(arm * arm) / (w * w)) * fall * (0.4 + 0.6 * ech);");
     expect(live.fragmentShader).toContain("kel += inside * pow(0.5 + 0.5 * cos(u * 6.2831 / max(2.0, hl * 0.9)), 6.0) * fall * 0.18;");
     expect(live.fragmentShader).toContain("kel = (kel + bow * 0.45) * sp;");
-    expect(OCEAN_FRAG).toContain("float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * nC.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));");
+    expect(OCEAN_FRAG).toContain("float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * fleck.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));");
     expect(OCEAN_FRAG).toContain("float fp = length(fwidth(xz));");
     // every hull and tug stamp in the fleet passes its own stable seed (optional ringScale allowed for collar-backed moored hulls)
     const fleet = readFileSync(resolve(__dirname, "../fleet/fleet-system.ts"), "utf8");
@@ -258,7 +258,7 @@ it("clears both history buffers and queued stamps at a resume boundary, restorin
   field.dispose();
 });
 
-describe("Phase 2 WS-B WakeField v2 (RGBA16F persistent Jacobian foam + stationary channels)", () => {
+describe("WakeField RGBA16F persistent foam and stationary channels", () => {
   const internals = (wake: WakeField) => wake as unknown as {
     hist: THREE.WebGLRenderTarget[];
     liveRT: THREE.WebGLRenderTarget | null;
@@ -306,8 +306,7 @@ describe("Phase 2 WS-B WakeField v2 (RGBA16F persistent Jacobian foam + stationa
     expect(state.stationaryMat.blendEquation).toBe(THREE.MaxEquation);
     expect(state.stationaryMat.blendEquationAlpha).toBe(THREE.MaxEquation);
     expect(state.trailMat.fragmentShader).toContain("uDt * 0.85, 0.0, 0.0, 0.0);");
-    expect(WAKE_DECAY_RGBA_FRAG).toContain("uniform highp sampler2DArray uFftAtlas;");
-    expect(WAKE_DECAY_RGBA_FRAG).toContain("1.0 - smoothstep(foldLo, foldHi, jMin)");
+    expect(WAKE_DECAY_RGBA_FRAG).toContain("texture2D(uPrev, vUv).a * uDecayOcc");
     expect(WAKE_STATIONARY_FRAG).toContain("gl_FragColor = vec4(0.0, contactFoam, slick, hullOcc);");
 
     // Preparation entries resolve cleanly to valid targets in RGBA16F mode (liveCompileRT for inactive liveMat)
@@ -374,14 +373,10 @@ describe("Phase 2 WS-B WakeField v2 (RGBA16F persistent Jacobian foam + stationa
     wake.dispose();
   });
 
-  it("runs RGBA16F decay with FFT Jacobian params, downwind advection, and stationary stamping without touching liveRT", () => {
+  it("runs RGBA16F decay with downwind advection, and stationary stamping without touching liveRT", () => {
     const wake = new WakeField([-500, -500, 500, 500], 1024, 1024, "rgba16f");
     const state = internals(wake);
-    const atlas = new THREE.DataArrayTexture(new Uint8Array(6 * 4), 1, 1, 6);
-    const scales = new THREE.Vector4(1 / 509, 1 / 97, 1 / 17.3, 0);
-    const sdf = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
-    wake.bindFft(atlas, scales, 1, 0.55, 0.8);
-    wake.bindSdf(sdf, [-500, -500, 500, 500]);
+    wake.storm = 0.8;
     wake.lee.set(1, 0);
 
     const decaySpy = vi.spyOn(state.decayRgba, "render").mockImplementation(() => {});
@@ -408,10 +403,6 @@ describe("Phase 2 WS-B WakeField v2 (RGBA16F persistent Jacobian foam + stationa
     wake.update(r as unknown as THREE.WebGLRenderer, 0.016);
     expect(decaySpy).toHaveBeenCalledOnce();
     const u = state.decayRgba.material.uniforms;
-    expect(u.uFftAtlas.value).toBe(atlas);
-    expect((u.uFftScales.value as THREE.Vector4).toArray()).toEqual(scales.toArray());
-    expect((u.uFftParams.value as THREE.Vector4).toArray()).toEqual([1, 0.55, 0.8, 0]);
-    expect(u.uSdfOn.value).toBe(1);
     expect(u.uDecayFoam.value).toBeCloseTo(Math.exp(-0.032 / 4.4), 6);
     expect(u.uDecaySlick.value).toBeCloseTo(Math.exp(-0.032 / 0.35), 6);
     expect(u.uDecayOcc.value).toBeCloseTo(Math.exp(-0.032 / 0.25), 6);
@@ -427,8 +418,6 @@ describe("Phase 2 WS-B WakeField v2 (RGBA16F persistent Jacobian foam + stationa
 
     decaySpy.mockRestore();
     prev.dispose();
-    atlas.dispose();
-    sdf.dispose();
     wake.dispose();
   });
 });

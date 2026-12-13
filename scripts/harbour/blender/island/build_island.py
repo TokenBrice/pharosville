@@ -74,9 +74,7 @@ for stage in ('land', 'town', 'dress', 'boats'):
         exec(open(os.path.join(HERE_, f'hb_{stage}.py')).read())
         if stage == 'town' and '--verify-contacts' in ARGV:
             from check_waterfront import check_mesh
-            street_lots = [lot for lot in CJ['lots'] if 'street' in lot]
-            street_court, = [lot for lot in street_lots if lot['street']['roof'] == 'court']
-            check_mesh(street_lots, street_court)
+            check_mesh([lot for lot in CJ['lots'] if 'street' in lot])
         if stage == 'land':
             CIRCLES_EXTRA += CIRCLES
 print('BUILD', round(time.monotonic() - island_started, 1), 's')

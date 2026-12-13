@@ -1,13 +1,11 @@
 import * as THREE from "three";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
-import type { FullscreenPass } from "../ocean/gpu-bake";
 import { createWorldUniforms } from "../engine/uniforms";
 import { SkyCameraFrame } from "./camera-frame";
-import { SkyBandCache } from "./band-cache";
 
-it("covers the upper frame even above horizontal, keeping the original overview and heart framing", () => {
+it("covers the upper frame even above horizontal, keeping the overview and heart sky near 23%", () => {
   const camera = new THREE.PerspectiveCamera(25, 1.6, 1, 10000);
   const target = new THREE.Vector3(), mesh = new THREE.Mesh(), frame = new SkyCameraFrame();
   const ctx = { camera, uniforms: createWorldUniforms(), services: new Map(), rig: { target } } as unknown as EngineContext;
@@ -23,6 +21,8 @@ it("covers the upper frame even above horizontal, keeping the original overview 
     expect(top.y).toBeGreaterThan(1);
     expect(top.z).toBeLessThan(1);
     if (pitch >= 26) {
+      const horizon = new THREE.Vector3(0, 0, camera.position.z - bd.uR.value).project(camera);
+      expect((1 - horizon.y) / 2).toBeCloseTo(0.23, 1);
       const oldTop = camera.position.y - bd.uR.value * Math.tan(Math.max(0.02, angle - frame.geometry.vfov / 2 - 0.06));
       expect(bd.uYTop.value).toBeCloseTo(oldTop, 8);
     }
@@ -48,26 +48,12 @@ it("keeps the horizon beyond visible land and invalidates camera geometry only f
   expect(parallax.value.x).toBeCloseTo(50 / 9000 * 180 / Math.PI);
   uniforms.uResolution.value.y = 700; expect(frame.update(ctx, mesh, bd, parallax)).toBe(true);
   expect(bd.uPxDeg.value).toBe(40 / 700);
+  const edge = 1300 * Math.tan(bd.uSpan.value);
+  for (const dx of [-0.1, 0.1]) {
+    camera.position.x = target.x = edge + dx;
+    frame.update(ctx, mesh, bd, parallax);
+    expect(frame.geometry.R).toBeCloseTo(1314, 2);
+  }
   services.set("layout", undefined); expect(frame.update(ctx, mesh, bd, parallax)).toBe(true);
   expect(frame.geometry.R).toBeLessThan(1314);
-});
-
-it("reuses only identical band inputs, preserving animated deck/rain cadence and failed-render retries", () => {
-  const cache = new SkyBandCache(), uniforms = createWorldUniforms();
-  const ctx = { uniforms, renderer: {} } as EngineContext;
-  const u = { uWeather: { value: new THREE.Vector3(0.1, 0.3, 0) }, uPrecipSky: { value: new THREE.Vector4() },
-    uStorm: { value: 0 }, uSkyNoise: { value: new THREE.Texture() } };
-  const color = { value: new THREE.Color(0.1, 0.2, 0.3) }, storm = u.uStorm;
-  cache.setInputs([color, storm]);
-  const render = vi.fn(), pass = { render } as unknown as FullscreenPass, rt = new THREE.WebGLRenderTarget(1, 1);
-  const draw = () => cache.render(ctx, u, pass, rt, uniforms.uTime.value);
-  draw(); draw(); expect(render).toHaveBeenCalledTimes(1);
-  uniforms.uTime.value++; u.uWeather.value.z++; draw(); expect(render).toHaveBeenCalledTimes(1);
-  color.value.r++; draw(); expect(render).toHaveBeenCalledTimes(2);
-  u.uPrecipSky.value.x = 0.01; draw(); uniforms.uTime.value++; draw(); expect(render).toHaveBeenCalledTimes(4);
-  u.uPrecipSky.value.x = 0; draw(); storm.value = 0.1; draw(); u.uWeather.value.z++; draw(); expect(render).toHaveBeenCalledTimes(7);
-  u.uSkyNoise.value.needsUpdate = true; draw(); expect(render).toHaveBeenCalledTimes(8);
-  cache.dirty = true; render.mockImplementationOnce(() => { throw new Error("driver"); });
-  expect(draw).toThrow("driver"); draw(); expect(render).toHaveBeenCalledTimes(10);
-  u.uSkyNoise.value.dispose(); rt.dispose();
 });

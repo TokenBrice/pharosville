@@ -257,7 +257,7 @@ void main() {
 /**
  * Two-stage AMD FSR 1.0 upscaling pass (`EASU` -> `RCAS`) for sub-native DPR rungs.
  *
- * Reads the post-SMAA render-resolution `inputBuffer`, upsamples into an internal
+ * Reads the post-FXAA render-resolution `inputBuffer`, upsamples into an internal
  * display-sized `HalfFloatType` intermediate target (`easuTarget`), and applies
  * anti-ringing RCAS directly to the display framebuffer (or `outputBuffer`).
  */

@@ -18,7 +18,9 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/harbour/compress-assets.mjs && vite build",
+    "build": "npm run check:quay && node scripts/harbour/compress-assets.mjs && vite build",
+    "check:quay": "node --import tsx scripts/harbour/bake-quay.ts",
+    "quay:bake": "node --import tsx scripts/harbour/bake-quay.ts --write",
     "island:build": "python3 scripts/harbour/build_island.py",
     "island:check": "python3 scripts/harbour/build_island.py --check",
     "island:publish": "python3 scripts/harbour/build_island.py --publish",

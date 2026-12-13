@@ -73,18 +73,9 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
     void import("../world/vegetation-system").catch(() => {});
     void import("../world/groundcover-system").catch(() => {});
     void import("../ocean/wake-collars").catch(() => {});
-    if (extraEnabled("refract")) {
-      void import("../ocean/seabed").catch(() => {});
-      void import("../ocean/caustics-pass").catch(() => {});
-    }
     if (initialTier !== "low") {
       void import("../ocean/projected-grid").catch(() => {});
       void import("../ocean/wake-ribbons").catch(() => {});
-      if (extraEnabled("fft")) void import("../ocean/fft/fft-system").catch(() => {});
-      if (extraEnabled("mirror")) {
-        if (initialTier === "high" && extraEnabled("planar")) void import("../ocean/planar-mirror").catch(() => {});
-        else void import("../ocean/hiz-ssr").catch(() => {});
-      }
       if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
     }
     void import("../weather/precip").catch(() => {});

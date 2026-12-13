@@ -10,6 +10,11 @@ import type { Services } from "../engine/services";
 import type { EngineContext, FrameState } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { HarbourMaterials } from "./materials";
+import layout from "../data/layout.json";
+import type { HarbourLayout } from "../layout/types";
+import { inGarden } from "./garden/site";
+import { inCrown } from "./garden/crown";
+import { PATTERN_CHERRY, PATTERN_MAPLE } from "./shaders/constants";
 import {
   buildVegetationMeshes,
   buildVegetationPools,
@@ -258,6 +263,42 @@ describe("prototype dequantization to true metres", () => {
 });
 
 describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallback", () => {
+  it("replants eight surveyed trees in one seasonal batch and clears the pond and crown footprints", async () => {
+    const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
+    const bin = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    const plots = layout as unknown as HarbourLayout;
+    const available = parseVegetationInstances(bin).buckets.flat().filter(p => !inGarden(p.x, p.z) && !inCrown(p.x, p.z, plots));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(bin)));
+    const assets = new AssetStore();
+    vi.spyOn(assets, "gltf").mockResolvedValue(await loadVegetation());
+    const scene = new THREE.Scene(), uniforms = createWorldUniforms(), mats = new HarbourMaterials(uniforms);
+    const services = new Map<string, unknown>([["materials", mats], ["layout", plots]]) as unknown as Services;
+    const ctx = { scene, assets, uniforms, services } as unknown as EngineContext;
+    const sys = new VegetationSystem();
+    await sys.init(ctx);
+    let count = 0;
+    scene.traverse(o => {
+      if (!(o instanceof THREE.InstancedMesh)) return;
+      count += o.count;
+      const m = new THREE.Matrix4();
+      for (let i = 0; i < o.count; i++) {
+        o.getMatrixAt(i, m);
+        const { x, z } = new THREE.Vector3().setFromMatrixPosition(m);
+        expect(inGarden(x, z) || inCrown(x, z, plots)).toBe(false);
+      }
+    });
+    expect(count).toBe(available.length - 8);
+    const batch = scene.getObjectByName("veg_flowering") as THREE.Mesh;
+    const color = batch.geometry.attributes.color;
+    expect(new Set(Array.from({ length: color.count }, (_, i) => color.getW(i) * 16))).toEqual(new Set([0, PATTERN_CHERRY, PATTERN_MAPLE]));
+    expect(batch.customDepthMaterial).toBe(mats.kitDepth());
+    expect(mats.staticDepth.scene.getObjectByName("veg_flowering-predepth")).toBeDefined();
+    sys.dispose(ctx);
+    expect(mats.staticDepth.scene.children).toHaveLength(0);
+    mats.dispose();
+    assets.dispose();
+  });
+
   it("keeps all shipped seeds and species distinct across LODs, including the 34 formerly flowering vine rows", async () => {
     const gltf = await loadVegetation();
     const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
@@ -434,9 +475,6 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     const gltfScene = new THREE.Group();
     const lod0 = makeQuantizedPrototype("pine_broad", [0, 4.5, 0], 4.5);
     const lod1 = makeQuantizedPrototype("pine_broad_lod", [0, 4.5, 0], 4.5);
-    // Give LOD1 distinct vertex count to assert exact LOD0 <-> LOD1 swaps
-    lod1.geometry.setIndex([0, 1, 2]);
-    lod0.geometry.setIndex([0, 1, 2, 0, 1, 2]);
     gltfScene.add(lod0, lod1);
 
     const parsed = parseVegetationInstances(bin);
@@ -491,8 +529,8 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     const farMesh = group.getObjectByName("veg_pine_broad_1_0") as THREE.InstancedMesh;
     expect(nearMesh.count).toBe(20);
     expect(farMesh.count).toBe(5);
-    expect(nearMesh.geometry.index!.count).toBe(6); // LOD0
-    expect(farMesh.geometry.index!.count).toBe(3);  // LOD1 (distance > 185 m)
+    const full = nearMesh.geometry.index, distant = farMesh.geometry.index;
+    expect(full!.count).toBeGreaterThan(distant!.count);
 
     // StaticDepthRegistry proxies match each quadrant's active LOD geometry and tight bounds
     mats.staticDepth.sync(scene);
@@ -505,21 +543,21 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
 
     // Switching to Low tier moves ALL quadrants (including near) onto LOD1
     quality.set("low");
-    expect(nearMesh.geometry.index!.count).toBe(3);
-    expect(farMesh.geometry.index!.count).toBe(3);
+    expect(nearMesh.geometry.index).toBe(distant);
+    expect(farMesh.geometry.index).toBe(distant);
     mats.staticDepth.sync(scene);
     expect(nearProxy.geometry).toBe(nearMesh.geometry);
 
     // Returning to High restores LOD0 for near quadrant while keeping far quadrant on LOD1
     quality.set("high");
-    expect(nearMesh.geometry.index!.count).toBe(6);
-    expect(farMesh.geometry.index!.count).toBe(3);
+    expect(nearMesh.geometry.index).toBe(full);
+    expect(farMesh.geometry.index).toBe(distant);
 
     // Moving camera toward far quadrant during update() promotes it to LOD0 and demotes old near quadrant to LOD1
     camera.position.set(225, 14, -190);
     sys.update({} as FrameState, ctx);
-    expect(farMesh.geometry.index!.count).toBe(6);
-    expect(nearMesh.geometry.index!.count).toBe(3);
+    expect(farMesh.geometry.index).toBe(full);
+    expect(nearMesh.geometry.index).toBe(distant);
 
     sys.dispose(ctx);
     expect(listeners.size).toBe(0);

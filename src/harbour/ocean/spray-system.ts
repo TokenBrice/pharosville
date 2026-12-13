@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import type { PreparationEntry } from "../engine/types";
-import type { SceneCaptureUniforms } from "./scene-capture";
 import { SWELL_DIR, swellPhase } from "./waves";
 
 /**
@@ -13,11 +12,6 @@ import { SWELL_DIR, swellPhase } from "./waves";
  *  2. Windward Shoals / breakwater crest mist plumes (`kind = 1`), phase-locked to `swellPhase(x, z, time)`
  *     and gated to `seaAmp > 0.14`.
  *  3. Close galley oar-catch splash droplets (`kind = 2`), strictly gated to `camDist < 140 m`.
- *
- * M12 zero-depth-feedback contract: soft-fades particle contacts exclusively against `SceneCapture`'s
- * standalone `uCapDepth` (`uCapDepth`, `uCapNearFar`, `uCapSize`, `uCapReady`) using
- * `gl_FragCoord.xy / max(uCapSize, vec2(1.0))` (exact on both High full-res and Medium half-res captures)
- * and never samples the live composer depth attachment.
  *
  * B07/C04 arithmetic contract: strictly ascending `smoothstep(lo, hi, x)` and squaring by multiplication.
  */
@@ -41,19 +35,6 @@ const GRAVITY = 9.8;
 const KILL_Y = -0.35;
 const MIN_BOW_SPEED = 0.25;
 const MIN_OAR_SPEED_SQ = 0.04;
-
-export interface SprayCaptureUniforms {
-  uCapDepth: THREE.IUniform<THREE.Texture>;
-  uCapNearFar: THREE.IUniform<THREE.Vector2>;
-  uCapSize: THREE.IUniform<THREE.Vector2>;
-  uCapReady: THREE.IUniform<number>;
-}
-
-export interface SpraySystemOptions {
-  capture?: Partial<SprayCaptureUniforms> | undefined;
-}
-
-export type SpraySystemInit = SpraySystemOptions | Partial<SprayCaptureUniforms> | SceneCaptureUniforms;
 
 export interface SprayService {
   readonly enabled: boolean;
@@ -122,10 +103,6 @@ void main() {
 `;
 
 export const SPRAY_FRAG = /* glsl */ `
-uniform highp sampler2D uCapDepth;
-uniform vec2 uCapNearFar;
-uniform vec2 uCapSize;
-uniform float uCapReady;
 uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform float uNight;
@@ -134,10 +111,6 @@ varying vec2 vUv;
 varying vec4 vMeta;
 varying vec3 vWorld;
 varying float vWaterY;
-
-float spLinearDepth(float d, vec2 nf) {
-  return (2.0 * nf.x * nf.y) / max(nf.y + nf.x - (d * 2.0 - 1.0) * (nf.y - nf.x), 1e-4);
-}
 
 float spHash(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -165,18 +138,6 @@ void main() {
   float baseAlpha = vMeta.y;
   float kind = vMeta.z;
   float seed = vMeta.w;
-
-  // M12: soft-fade against standalone SceneCapture depth (never samples live composer depth)
-  float softFade = 1.0;
-  if (uCapReady > 0.5) {
-    vec2 capUv = clamp(gl_FragCoord.xy / max(uCapSize, vec2(1.0)), vec2(0.001), vec2(0.999));
-    float sceneRawD = textureLod(uCapDepth, capUv, 0.0).r;
-    if (sceneRawD < 0.9999) {
-      float sceneLinZ = spLinearDepth(sceneRawD, uCapNearFar);
-      float fragLinZ = spLinearDepth(gl_FragCoord.z, uCapNearFar);
-      softFade = smoothstep(0.0, 1.4, sceneLinZ - fragLinZ);
-    }
-  }
 
   // Feather cleanly relative to the local displaced wave surface so falling droplets match moving crests/troughs
   float waterFade = smoothstep(-0.32, 0.22, vWorld.y - vWaterY);
@@ -208,7 +169,7 @@ void main() {
     shape = clamp(halo * (1.0 - crispMix * 0.35) + beads * crispMix, 0.0, 1.0) * edgeMask;
   }
 
-  float alpha = clamp(shape * baseAlpha * softFade * waterFade, 0.0, 0.76);
+  float alpha = clamp(shape * baseAlpha * waterFade, 0.0, 0.76);
   if (alpha < 0.003) discard;
 
   // Soft marine foam/mist palette: crisp day white, natural golden dusk from uSunColor, cool silver-blue at night
@@ -231,15 +192,6 @@ function smooth01(lo: number, hi: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function resolveCapture(init?: SpraySystemInit): Partial<SprayCaptureUniforms> | undefined {
-  if (!init) return undefined;
-  if ("capture" in init) return init.capture;
-  if ("uCapDepth" in init || "uCapReady" in init || "uCapNearFar" in init || "uCapSize" in init) {
-    return init as Partial<SprayCaptureUniforms>;
-  }
-  return undefined;
-}
-
 export class SpraySystem implements SprayService {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   private readonly geo: THREE.InstancedBufferGeometry;
@@ -253,7 +205,6 @@ export class SpraySystem implements SprayService {
   private readonly posRange = { start: 0, count: 0 };
   private readonly metaRange = { start: 0, count: 0 };
   private readonly waterRange = { start: 0, count: 0 };
-  private readonly fallbackDepth: THREE.DataTexture;
   private readonly prepCamera = new THREE.PerspectiveCamera();
 
   // Pre-allocated SoA CPU particle pool (capacity = 1800, zero per-frame allocations)
@@ -313,12 +264,7 @@ export class SpraySystem implements SprayService {
   private oarSideCursor = 0;
   private rngState = 0x51a7c39d;
 
-  constructor(init?: SpraySystemInit) {
-    const capture = resolveCapture(init);
-
-    this.fallbackDepth = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    this.fallbackDepth.needsUpdate = true;
-
+  constructor() {
     this.geo = new THREE.InstancedBufferGeometry();
     this.geo.setAttribute(
       "position",
@@ -342,10 +288,6 @@ export class SpraySystem implements SprayService {
       vertexShader: SPRAY_VERT,
       fragmentShader: SPRAY_FRAG,
       uniforms: {
-        uCapDepth: capture?.uCapDepth ?? { value: this.fallbackDepth },
-        uCapNearFar: capture?.uCapNearFar ?? { value: new THREE.Vector2(1, 10000) },
-        uCapSize: capture?.uCapSize ?? { value: new THREE.Vector2(1, 1) },
-        uCapReady: capture?.uCapReady ?? { value: 0 },
         uSunColor: { value: new THREE.Color(1, 0.95, 0.85) },
         uAmbient: { value: new THREE.Color(0.35, 0.4, 0.5) },
         uNight: { value: 0 },
@@ -408,16 +350,6 @@ export class SpraySystem implements SprayService {
   /** Read buffered bow slot distance squared (diagnostics/tests). */
   getQueuedBowDistSq(index: number): number {
     return index >= 0 && index < this.bowCount ? this.bowDistSq[index] : NaN;
-  }
-
-  /** Bind standalone SceneCapture depth uniforms lazily (zero live composer depth feedback). */
-  bindCapture(capture: Partial<SprayCaptureUniforms>): void {
-    if (this.disposed) return;
-    const u = this.mat.uniforms;
-    if (capture.uCapDepth) u.uCapDepth = capture.uCapDepth;
-    if (capture.uCapNearFar) u.uCapNearFar = capture.uCapNearFar;
-    if (capture.uCapSize) u.uCapSize = capture.uCapSize;
-    if (capture.uCapReady) u.uCapReady = capture.uCapReady;
   }
 
   setTier(tier: SprayTier): void {
@@ -646,7 +578,6 @@ export class SpraySystem implements SprayService {
     this.mesh.removeFromParent();
     this.geo.dispose();
     this.mat.dispose();
-    this.fallbackDepth.dispose();
   }
 
   private clearLive(): void {

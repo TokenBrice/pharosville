@@ -2,10 +2,9 @@ import * as THREE from "three";
 import type { EngineContext, PreparationEntry } from "../engine/types";
 import type { QualitySettings } from "../engine/quality";
 import type { WorldUniforms } from "../engine/uniforms";
-import { NO_SHADOW, SeaShadowMask, sunShadowUniforms } from "./sun-shadow";
+import { SeaShadowMask, sunShadowUniforms } from "./sun-shadow";
 import { castFadeUniforms, contactShare, FIGURE_SHADOW_DIST, ShadowCasters, type CasterState, type CasterView } from "./shadow-casters";
 import { ContactShadows } from "./contact-shadows";
-import { enableLightReflectLayer } from "../ocean/reflect-layer";
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const UP_Z = new THREE.Vector3(0, 0, 1);
@@ -77,9 +76,6 @@ export class SunRig {
     k.shadow.camera.near = 1;
     k.shadow.camera.far = 2000;
     this.fill.castShadow = false;
-    enableLightReflectLayer(k);
-    enableLightReflectLayer(this.fill);
-    enableLightReflectLayer(this.hemi);
     this.group.add(k, k.target, this.fill, this.fill.target, this.hemi, this.contacts.mesh);
     this.group.name = "harbour-sun-rig";
   }
@@ -164,16 +160,6 @@ export class SunRig {
       this.seaMaskDirty = !this.seaMaskValid;
     }
     ss.uKeyShadowP.value.x = consumer && map && this.seaMaskValid ? 1 : 0;
-    // Share the already-rendered key shadow depth map & LIVE shadow matrix with Low-tier seabed (0 extra passes,
-    // zero 1-frame pan offset because WebGLShadowMap.render mutates key.shadow.matrix in place before scene draw).
-    if (map) {
-      ss.uKeyShadowDepth.value = map;
-      ss.uKeyShadowDirect.value = this.key.shadow.matrix;
-      ss.uKeyShadowDirectOn.value = 1;
-    } else {
-      ss.uKeyShadowDepth.value = NO_SHADOW;
-      ss.uKeyShadowDirectOn.value = 0;
-    }
     const p = this.pending;
     p.force ||= force; p.moved ||= moved; p.cadence = cadence;
     this.finalized = false;
@@ -295,9 +281,6 @@ export class SunRig {
     this.contacts.dispose();
     this.key.shadow.dispose();
     this.seaMask.dispose();
-    sunShadowUniforms.uKeyShadowDepth.value = NO_SHADOW;
-    sunShadowUniforms.uKeyShadowDirect.value = new THREE.Matrix4();
-    sunShadowUniforms.uKeyShadowDirectOn.value = 0;
     this.group.removeFromParent();
   }
 }

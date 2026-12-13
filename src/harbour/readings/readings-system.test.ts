@@ -11,7 +11,7 @@ import type { HarbourPayloads } from "../model/types";
 it("holds fog/cone decoration while source ages and installed readings keep updating", async () => {
   const now = 1_790_000_000_000, camera = new THREE.PerspectiveCamera();
   camera.position.set(0, 100, 200); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
-  const services = new Map<string, unknown>([["fx:textures", { refs: 1, noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }]]);
+  const services = new Map<string, unknown>([["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }]]);
   const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
   const motion = ensureMotionService(ctx); motion.setStill(true);
   const readings = new ReadingsSystem(); await readings.init(ctx);
@@ -40,7 +40,7 @@ it("flies the storm signal's first installed reading at once, on a fresh load an
   const rig = { slots: [[0, 12, 0], [0, 9, 0], [0, 6, 0], [0, 3, 0]], foot: [0, 1, 0], masthead: [0, 14, 0] };
   const station = { kind: "stormstation", root: new THREE.Group(), anchors: { signal: rig } };
   const services = new Map<string, unknown>([
-    ["fx:textures", { refs: 1, noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }],
+    ["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }],
     ["civic", { plots: new Map([["stormstation", station]]) }],
   ]);
   const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;

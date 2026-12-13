@@ -284,7 +284,8 @@ export class LifeSystem implements WorldSystem {
     // 09-L7: summer fireflies, 21–24 h, on calm nights only
     const fireHours = THREE.MathUtils.smoothstep(hour, 20.8, 21.4) * (1 - THREE.MathUtils.smoothstep(hour, 23.4, 23.95));
     const fire = THREE.MathUtils.smoothstep(summer, 0.3, 0.8) * fireHours * u.uNight.value * (this.wind < 0.5 ? 1 : 0);
-    this.drift?.update(dt, moving, autumn, spring, share, ctx.camera, ctx.rig.target, ctx.rig.distance, u, fire);
+    const shed = this.quality?.tier !== "low" && !shelters(level);
+    this.drift?.update(dt, moving, shed ? autumn : 0, shed ? spring : 0, share, ctx.camera, ctx.rig.target, ctx.rig.distance, u, fire);
     this.flags?.update(dt, moving, this.windTo, this.wind);
     // 08-T5 / 09-L9: the hay cart is out by day (the carter's hours), off the road at night
     this.herds?.update(dt, u.uNight.value, share * stormShare(this.wind), moving, roleDensity("carter", hour) > 0);

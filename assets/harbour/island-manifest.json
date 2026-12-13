@@ -7,7 +7,7 @@
       "hearth": 9,
       "lamp": 83,
       "pierhead": 28,
-      "window": 55
+      "window": 43
     },
     "models": {
       "flora/vegetation": {
@@ -16,7 +16,7 @@
       },
       "island": {
         "meshes": 18,
-        "triangles": 232002
+        "triangles": 219974
       }
     },
     "moorings": 469,
@@ -27,7 +27,7 @@
       "bunting": 19,
       "cartway": 59,
       "causeway": 14,
-      "chimneys": 38,
+      "chimneys": 29,
       "flagpoles": 0,
       "pastures": 3,
       "paths": 40,
@@ -67,36 +67,36 @@
       "sha256": "f2b9c6b5238245aa2851f15ba0eaf35df277f985aab1ce173e975b79a6bf360c"
     },
     "scripts/harbour/blender/hulls/hb_ancient.py": {
-      "bytes": 85675,
-      "sha256": "e53f1e8f7766b00d45a0f34996ed8ecb010e1530d6e2a6e09d8b058ecf9114dc"
+      "bytes": 86754,
+      "sha256": "7762918c492c02764194f48763e383bf22fe710e379deb97416628f4ad6f2bc4"
     },
     "scripts/harbour/blender/hulls/hb_hulls.py": {
-      "bytes": 67223,
-      "sha256": "23dc20defc97e46c52aef52ef524e8fc2418b2e5702f12d64d88083956094ef7"
+      "bytes": 67233,
+      "sha256": "500c8b703897802c7270dffce2495f56c04360774428392a5db529b398e1787b"
     },
     "scripts/harbour/blender/hulls/hb_lib.py": {
       "bytes": 13893,
       "sha256": "905b1dac37650d53059dad46781b3ce004f8a1218f37d856940a911489a29733"
     },
     "scripts/harbour/blender/island/bake_sdf.py": {
-      "bytes": 7910,
-      "sha256": "789c678305c0d5ab00315b5242badb1f4744bc515355a6b2a8533ab9540fbbf2"
+      "bytes": 8254,
+      "sha256": "a7d139e4f416979596730c902fa0f7332185fcd0d54501f105021421aa2e45d4"
     },
     "scripts/harbour/blender/island/bake_terrain.py": {
-      "bytes": 90261,
-      "sha256": "3eb155483dfad7e934044f2da8996ca72b8d98b0fdc950b9a0e4e20609831252"
+      "bytes": 90388,
+      "sha256": "c7cb68527c8805f09c3f83215bfa7b19c8f65f0d2c3d371b5a8dece531863b30"
     },
     "scripts/harbour/blender/island/build_island.py": {
-      "bytes": 4493,
-      "sha256": "339dca611ca7ac6e19e59408aa18d43cc81b078c55bfea9314e3a5ba8abd5930"
+      "bytes": 4348,
+      "sha256": "bd520321a28d82800ee86a74489b5e0b4892ef84d1c9739c38b04d0c986e8844"
     },
     "scripts/harbour/blender/island/capacity.json": {
       "bytes": 863,
       "sha256": "8069adaa7b580cd7a118796e4d57464d1c94c9e40b8ca321d2b96b9bb542090a"
     },
     "scripts/harbour/blender/island/check_waterfront.py": {
-      "bytes": 5400,
-      "sha256": "c351a437702ad2446ee8defdf79d0fa7f7617ab361273f000ac893c482689018"
+      "bytes": 4612,
+      "sha256": "8c64615d9f1c9a8a830209055d01706cb390e5bdc81970c706e69f0ec82753f0"
     },
     "scripts/harbour/blender/island/compose.py": {
       "bytes": 145378,
@@ -127,8 +127,8 @@
       "sha256": "c3104917e04484ae10172aa3b6fe079c6d83c10e218e7569041e919fc7a61b99"
     },
     "scripts/harbour/blender/island/hb_town.py": {
-      "bytes": 56815,
-      "sha256": "0b3cb56b2c283dddcec2dd83ba3fc6769df0267a9f4a6aa8ff292e178890faaf"
+      "bytes": 51032,
+      "sha256": "04dc90966e086da3d7247720400aa3d95d3181390f1d678ec38ec961bda19b31"
     },
     "scripts/harbour/blender/island/nl_classical.py": {
       "bytes": 2412,
@@ -142,6 +142,10 @@
       "bytes": 60475,
       "sha256": "1c8701a7a7df751410e32312f7fa637144386e8f507862aa4929a31a7518a765"
     },
+    "scripts/harbour/blender/island/quay.json": {
+      "bytes": 1671,
+      "sha256": "01aac56c85ff39574cede29e4594179c13799eea070fa1f1e2a099d52330a071"
+    },
     "scripts/harbour/blender/island/reserve-anchorage.json": {
       "bytes": 770,
       "sha256": "72add1c87a5eac239ce5409eaf7413931ceb32ffcd239c45207de90f3a8b01f3"
@@ -151,8 +155,8 @@
       "sha256": "42f77ac7f7c6ad1cd3fd587bc055444169eac69d41822067978de24fe54f8500"
     },
     "scripts/harbour/blender/island/waterfront.py": {
-      "bytes": 2218,
-      "sha256": "99aab82e73c394a30f60d5e8c2d82d3553e8805b2695def7921a2a957b354879"
+      "bytes": 2190,
+      "sha256": "e2a16fa901e4b5f226defe2e92de79dd5bdab5b997dc31e132f2befd4d645c83"
     },
     "scripts/harbour/blender/vegetation/export.py": {
       "bytes": 13548,
@@ -183,8 +187,8 @@
       "sha256": "32b8f85feef926882e41f2020e196e28341a63897ddfdc660e8289a51950747f"
     },
     "scripts/harbour/build_island.py": {
-      "bytes": 16225,
-      "sha256": "7c1e246c912c82e8f6d6417534beba7e42cf686f9065db10f7a4a31830d6504a"
+      "bytes": 17332,
+      "sha256": "88610090a065f4781fa05df5bda6684d77f81c3b025ff1b99003cf6da6bccd70"
     },
     "scripts/harbour/check-island-models.mjs": {
       "bytes": 2155,
@@ -210,20 +214,20 @@
         "sha256": "918f7cc2de328cf82a574a0642975c3f920949a9d6888bf301a45d9a8b44f320"
       },
       "outputs/harbour/island/export-stats.json": {
-        "bytes": 1772,
-        "sha256": "bd3acd03fd83f53b0105a1c6cba5f1e63d6b3a0789a2360059373054d242d74f"
+        "bytes": 1771,
+        "sha256": "4f8e64fb4073a2b440e6caa97e224b7ec034a8a49bfc0a406b27476e7dc1c300"
       },
       "outputs/harbour/island/island.raw.glb": {
-        "bytes": 17329532,
-        "sha256": "9aeac54343fb87d150dd357028f4ec6218dd186205dd568d91625984b3028190"
+        "bytes": 16367732,
+        "sha256": "1505d9447521f54ba2bfeaff561cb5627b93eb3c957fb113ffc96077f9f1dbfd"
       },
       "outputs/harbour/island/outcrops_placed.json": {
         "bytes": 2403,
         "sha256": "7c660b67f66a52d24ed9ba3f38b26c6c9083d778f96342fb28e6c2abd625f9d2"
       },
       "outputs/harbour/island/window_lights.json": {
-        "bytes": 15410,
-        "sha256": "a33277bfac10dae78c0dd8ad257a1198ef5e59d18c388a4135fa66bed4a92e6a"
+        "bytes": 13994,
+        "sha256": "64cedc3e9a1be79b3b76181bc8f01d8754f87ae1743608b62836d3dd34f09fa4"
       },
       "outputs/harbour/wrecks/raw/wreck_cove_anchor.glb": {
         "bytes": 14220,
@@ -281,12 +285,12 @@
   },
   "outputs": {
     "assets/harbour/sea-sdf.png": {
-      "bytes": 1405275,
-      "sha256": "d39bd8f2652443894f5439722b9789ce1ce3c16188e843dd373ea5c6577f3d7c"
+      "bytes": 1405626,
+      "sha256": "a95e512fade3d4f48fc7f6233c3a7d8942e511330e0a3f388dec73ebaa9b4acd"
     },
     "assets/harbour/terrain-splat.png": {
-      "bytes": 149464,
-      "sha256": "0071ebf55d5933697398c7d17fd294a771746fc92d136f2f6601b5803a75c3b5"
+      "bytes": 148348,
+      "sha256": "afdbcfdfa7ce6344d0014d86ba04bb6cbd0c16c0936d33efacd54f69517942b3"
     },
     "assets/harbour/terrain-topo.png": {
       "bytes": 87191,
@@ -309,34 +313,34 @@
       "sha256": "96e3ea6ac1f65670c3d22ee32af11bae0c73e18d784738cabf4238dd077d7840"
     },
     "public/harbour/island.glb": {
-      "bytes": 3212864,
-      "sha256": "ea0765136c66ee2bd9a2aee589881976b11acb722c49658435058bc50e0cc679"
+      "bytes": 3039652,
+      "sha256": "df2ed7ecd51243f489d91e7340ba5dcaf9c22a563e1e071e998dd4c3336f0be6"
     },
     "public/harbour/island.glb.gz": {
-      "bytes": 1860382,
-      "sha256": "b2d59dc1c905562b97f35b38f5588595aaebb998967efbc22a5ffeb1efbf2b33"
+      "bytes": 1757474,
+      "sha256": "68d8d22be4440fd75d960891d83f3c7aa151d8ebcbdbf56b447f378932c9aa1a"
     },
     "public/harbour/sea-sdf.webp": {
-      "bytes": 823078,
-      "sha256": "668e71f0bd3978e46859bbd962df64d3414c971e9b317ff751e5bf3543194bdb"
+      "bytes": 823850,
+      "sha256": "f16d10e310d200bf50214ba560c75f91120d1bc6f0b938a17e728daf34578063"
     },
     "public/harbour/terrain-splat.webp": {
-      "bytes": 91626,
-      "sha256": "9c31c37a14ba82abd5c3e6ca0cc6e70e5558c5cc606f71410a365aabbd588824"
+      "bytes": 91168,
+      "sha256": "a07e462346f1418714220ef81c46574295eb438934294c74e429b6b6c746c8e0"
     },
     "public/harbour/terrain-topo.webp": {
       "bytes": 54694,
       "sha256": "fb8c475c9c54462e2a629a062987cfa9f5947205814a7ee4f2d071363b7bf929"
     },
     "public/harbour/walkways.json": {
-      "bytes": 41342,
-      "sha256": "57eb43d903afd378ae2cb4e68586a0fc6771757ee297a8f81874166244df395d"
+      "bytes": 41141,
+      "sha256": "8f4e768b38d388216dea8c93d67fb50cde079f089e5080c41cad64e54a6aaffd"
     },
     "src/harbour/data/layout.json": {
-      "bytes": 290512,
-      "sha256": "95df9dc595d82d0ca5bbf7a8122ef953188c6dcab84e46c5b28df6577804fd57"
+      "bytes": 289240,
+      "sha256": "c771914c75382124775d208dae3cfd9af0f730729a84200a7af09d17de60b8c9"
     }
   },
-  "threads": 3,
+  "threads": 4,
   "version": 1
 }

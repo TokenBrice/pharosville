@@ -1,6 +1,6 @@
 import { DEW_GLSL } from "../../weather/dew";
 import { DRY_SEASON_GLSL, SLOPE_TAP_M, SPRING_TURF_GLSL, STRAW_GLSL } from "../ground-year";
-import { PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, PATTERN_CROP, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP, ICICLE_WALL_PATTERNS } from "./constants";
+import { PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_POND, PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, PATTERN_CROP, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP, ICICLE_WALL_PATTERNS } from "./constants";
 
 /**
  * Shared by the kit, instanced vegetation, and their depth twins: calendar leaf fall (`uFoliage` spring/summer/autumn/winter,
@@ -17,14 +17,23 @@ float hbLeafFall() {
 float hbConifer(vec3 vc) {
   return max(1.0 - smoothstep(0.045, 0.075, vc.g), smoothstep(0.26, 0.33, vc.b / max(vc.g, 1e-3)));
 }
-float hbLeafPid(float pid) { return hbIs(pid, ${PATTERN_LEAF.toFixed(1)}) + hbIs(pid, ${PATTERN_LEAF_EVERGREEN.toFixed(1)}); }
+float hbGardenLeaf(float pid) { return hbIs(pid, ${PATTERN_CHERRY.toFixed(1)}) + hbIs(pid, ${PATTERN_MAPLE.toFixed(1)}); }
+float hbLeafPid(float pid) { return hbIs(pid, ${PATTERN_LEAF.toFixed(1)}) + hbIs(pid, ${PATTERN_LEAF_EVERGREEN.toFixed(1)}) + hbGardenLeaf(pid); }
 float hbEvergreen(float pid, vec3 vc) {
   #ifdef HB_VEG_INSTANCED
   return hbIs(pid, ${PATTERN_LEAF_EVERGREEN.toFixed(1)});
   #else
-  return max(hbIs(pid, ${PATTERN_LEAF_EVERGREEN.toFixed(1)}), hbConifer(vc));
+  return hbIs(pid, ${PATTERN_LEAF_EVERGREEN.toFixed(1)}) + hbIs(pid, ${PATTERN_LEAF.toFixed(1)}) * hbConifer(vc);
   #endif
 }
+#ifdef HB_BARE
+// Authored garden trees have a complete branch skeleton. Legacy crowns keep a scattering of leaves.
+bool hbDropLeaf(float pid, vec3 vc, vec3 W) {
+  if (hbLeafPid(pid) < 0.5) return false;
+  float loss = hbLeafFall() * (1.0 - hbEvergreen(pid, vc));
+  return hbNoise(W * 1.7) < loss * mix(0.84, 1.0, hbGardenLeaf(pid));
+}
+#endif
 `;
 
 /**
@@ -101,7 +110,6 @@ export const GLSL_CROP = /* glsl */ `vec3 hbCrop(vec3 col, vec3 vc, vec3 W, floa
 }`;
 
 export const GLSL_SEASON = /* glsl */ `
-${GLSL_LEAF_FALL}
 uniform float uSnowCover;
 uniform float uWetness;
 uniform vec3 uHbSunDir;
@@ -149,8 +157,7 @@ vec3 hbVine(vec3 col, float tree, float shade, float dW) {
 }
 #endif
 
-vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW, out float bare) {
-  bare = 0.0;
+vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW) {
   float leaf = hbLeafPid(pid), grass = hbIs(pid, 6.0);
   if (hbIs(pid, ${PATTERN_CROP.toFixed(1)}) > 0.5) return hbCrop(col, vc, W, dW);
   if (leaf + grass < 0.5) return col;
@@ -183,10 +190,29 @@ vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW, out float bare) {
     straw = mix(straw, summer, hbLush * 0.85);
     return mix(wet, straw, hbDrySeason());
   }
+  #if !defined(HB_VEG_INSTANCED) && !defined(HB_FLEET)
+    if (hbGardenLeaf(pid) > 0.5) {
+      float cherry = hbIs(pid, ${PATTERN_CHERRY.toFixed(1)});
+      float cluster = hbNoise(vHbLocal * 0.72);
+      #ifndef HB_LITE
+        float fine = hbFine(dW, 0.44);
+        if (fine > 0.0) cluster += (hbNoise(vHbLocal * 4.3) - 0.5) * 0.58 * fine;
+      #endif
+      float edge = smoothstep(0.30, 0.70, cluster);
+      vec3 blossom = mix(vec3(0.73, 0.205, 0.24), vec3(1.21, 0.81, 0.72), edge);
+      vec3 rust = mix(vec3(0.37, 0.047, 0.016), vec3(0.76, 0.20, 0.025), edge);
+      vec3 bud = vec3(0.12, 0.265, 0.063);
+      float bloom = cherry * (1.0 - smoothstep(0.30, 0.38, uSeasonPhase));
+      float turn = smoothstep(0.60, 0.68, uSeasonPhase) * (1.0 - cherry);
+      vec3 leafColour = mix(bud, blossom, bloom) * sp + mix(vec3(0.039, 0.178, 0.081), rust, turn) * su
+                      + mix(rust, vec3(0.49, 0.24, 0.062), cherry * 0.72) * au + vec3(0.17, 0.085, 0.038) * wi;
+      float shade = clamp(hbLuma(col) / mix(0.25, 0.55, cherry), 0.38, 1.42);
+      return leafColour * (0.35 + 0.65 * shade);
+    }
+  #endif
   float conifer = hbEvergreen(pid, vc);
   vec3 needles = col * (vec3(1.08, 1.16, 0.78) * sp + vec3(0.84, 0.96, 0.78) * su + vec3(0.92, 0.95, 0.88) * au + vec3(0.8, 0.86, 0.86) * wi);
   float fall = hbLeafFall();
-  bare = fall * (1.0 - conifer);
   vec3 twig = vec3(0.12, 0.1, 0.085) * (0.7 + 0.6 * patShade);
   vec3 lime = col * vec3(1.1, 1.24, 0.38) + vec3(0.008, 0.012, 0.0);
   #ifdef HB_VEG_INSTANCED
@@ -236,6 +262,7 @@ vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW, out float bare) {
 ${DEW_GLSL}
 void hbWeather(inout vec3 alb, inout float rough, vec3 N, float pid, vec3 W, float dW, out float snow, out float puddle) {
   snow = 0.0; puddle = 0.0;
+  if (hbIs(pid, ${PATTERN_POND.toFixed(1)}) > 0.5) return;
   float up = N.y;
   float dry = smoothstep(0.2, 0.75, W.y);
   float leaf = hbLeafPid(pid);

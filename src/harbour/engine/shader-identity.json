@@ -1,1959 +1,1959 @@
 {
   "kit/0.0_bare_c11111/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "b0aeccb3cbb99fccb866cc9bf89cab33a4523e655198c49806f0b7330baba8be",
     "cacheKey": "hb_kit_0.0_bare_c11111"
   },
   "kit/0.0_bare_c11111/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c11111"
   },
   "kit/0.0_bare_c11111/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "b0aeccb3cbb99fccb866cc9bf89cab33a4523e655198c49806f0b7330baba8be",
     "cacheKey": "hb_kit_0.0_bare_c11111"
   },
   "kit/0.0_bare_c11111/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c11111"
   },
   "kit/0.0_bare_c11111/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c11111"
   },
   "kit/0.0_bare_c11111/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c11111"
   },
   "veg/0.0_bare_c11111/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "6d5a5e588697337ba19da4f1e902e9b7b10ad84c42905ec04ec47f895a4a4de4",
     "cacheKey": "hb_veg-instanced_0.0_bare_c11111"
   },
   "veg/0.0_bare_c11111/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c11111"
   },
   "veg/0.0_bare_c11111/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c11111"
   },
   "fleet/0.0_bare_c11111/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "f3521f1aff5f3b5adc1478c53f9561a0d096cebb8cf344c2ff87bd4a49680160",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c11111"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c11111"
   },
   "terrain/c11111/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "8598fdab04bce003f353529c418d7127864e3070fa664c9de7e9300e52eae992",
     "cacheKey": "hb_terrain_c11111"
   },
   "kit/0.0_bare_c11111_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "07056f7e859ec73650e5ef084b673974779ee2b9da867134453f1813f175393e",
     "cacheKey": "hb_kit_0.0_bare_c11111_lite"
   },
   "kit/0.0_bare_c11111_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c11111_lite"
   },
   "kit/0.0_bare_c11111_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "07056f7e859ec73650e5ef084b673974779ee2b9da867134453f1813f175393e",
     "cacheKey": "hb_kit_0.0_bare_c11111_lite"
   },
   "kit/0.0_bare_c11111_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c11111_lite"
   },
   "kit/0.0_bare_c11111_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c11111_lite"
   },
   "kit/0.0_bare_c11111_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c11111_lite"
   },
   "veg/0.0_bare_c11111_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "cbde08aebbc021f6a7a2bbe69b7e263a4e7ba1bf977dec25242782314b212413",
     "cacheKey": "hb_veg-instanced_0.0_bare_c11111_lite"
   },
   "veg/0.0_bare_c11111_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c11111_lite"
   },
   "veg/0.0_bare_c11111_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "ca5fbf5d279ea23f509e3578d58ab3142ada63d97b712fa237d62502ff682009",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c11111_lite"
   },
   "fleet/0.0_bare_c11111_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "19e11f7077dd410bc72cc6c9f964fe0e8bccb0b76789ec4b5c962f23f252b8f3",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c11111_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c11111_lite"
   },
   "terrain/c11111_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "f48cf6994afc37c50cfe9c169d4909a1c80248417825e8e33473685afed5b5fc",
     "cacheKey": "hb_terrain_c11111_lite"
   },
   "kit/0.0_bare_c00000/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "56e9c17e238d1829b0086fe445b2c2945faa12cba1e6ba3a8c6fecb1328c0240",
     "cacheKey": "hb_kit_0.0_bare_c00000"
   },
   "kit/0.0_bare_c00000/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c00000"
   },
   "kit/0.0_bare_c00000/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "56e9c17e238d1829b0086fe445b2c2945faa12cba1e6ba3a8c6fecb1328c0240",
     "cacheKey": "hb_kit_0.0_bare_c00000"
   },
   "kit/0.0_bare_c00000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c00000"
   },
   "kit/0.0_bare_c00000/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c00000"
   },
   "kit/0.0_bare_c00000/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c00000"
   },
   "veg/0.0_bare_c00000/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "fb4055e010b76f8a1bbdb003056c5ffd76655cbde033a3bee98a4783d1133c4a",
     "cacheKey": "hb_veg-instanced_0.0_bare_c00000"
   },
   "veg/0.0_bare_c00000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c00000"
   },
   "veg/0.0_bare_c00000/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c00000"
   },
   "fleet/0.0_bare_c00000/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "19b89d24f958bf281823cf17d31aee493fb46b312cfd90676c11046760d4c2e9",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c00000"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c00000"
   },
   "terrain/c00000/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "ec5c5a1b4f945a3f63a5da54abef95c6aee3f8091a2cfb93676f3c33912dcf94",
     "cacheKey": "hb_terrain_c00000"
   },
   "kit/0.0_bare_c00000_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "92a9ba8798931e3e8e864a0e9d94214edceb4d287725dde0015a827be5653336",
     "cacheKey": "hb_kit_0.0_bare_c00000_lite"
   },
   "kit/0.0_bare_c00000_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c00000_lite"
   },
   "kit/0.0_bare_c00000_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "92a9ba8798931e3e8e864a0e9d94214edceb4d287725dde0015a827be5653336",
     "cacheKey": "hb_kit_0.0_bare_c00000_lite"
   },
   "kit/0.0_bare_c00000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c00000_lite"
   },
   "kit/0.0_bare_c00000_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c00000_lite"
   },
   "kit/0.0_bare_c00000_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c00000_lite"
   },
   "veg/0.0_bare_c00000_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "c920cfb92524f12e770cd9ad2f7ddf4d5cfb0c0e6f9754785b63d6a5c508f32e",
     "cacheKey": "hb_veg-instanced_0.0_bare_c00000_lite"
   },
   "veg/0.0_bare_c00000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c00000_lite"
   },
   "veg/0.0_bare_c00000_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "ca5fbf5d279ea23f509e3578d58ab3142ada63d97b712fa237d62502ff682009",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c00000_lite"
   },
   "fleet/0.0_bare_c00000_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "0d89943cef0d4696429e39c8a80e1c29fd6f57d5afc2c5962f8d28873ff5013f",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c00000_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c00000_lite"
   },
   "terrain/c00000_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "83e5c83485a408fc1b519c505a31d1a4147b940d73620e197c69d94db7b0322f",
     "cacheKey": "hb_terrain_c00000_lite"
   },
   "kit/0.0_bare_c10000/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "33717384f4706662587de2dbe04404c02ff461cc5ac33880b145c1f651fa140c",
     "cacheKey": "hb_kit_0.0_bare_c10000"
   },
   "kit/0.0_bare_c10000/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c10000"
   },
   "kit/0.0_bare_c10000/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "33717384f4706662587de2dbe04404c02ff461cc5ac33880b145c1f651fa140c",
     "cacheKey": "hb_kit_0.0_bare_c10000"
   },
   "kit/0.0_bare_c10000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c10000"
   },
   "kit/0.0_bare_c10000/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c10000"
   },
   "kit/0.0_bare_c10000/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c10000"
   },
   "veg/0.0_bare_c10000/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "8f852ca38330254f51bf671cd28517fb9fe09abfa9010d9e70e7d843fc2bc7ba",
     "cacheKey": "hb_veg-instanced_0.0_bare_c10000"
   },
   "veg/0.0_bare_c10000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c10000"
   },
   "veg/0.0_bare_c10000/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c10000"
   },
   "fleet/0.0_bare_c10000/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "c12e714b75c7c9d7064c3eb311d9c442483d3f10d32a5de776ca87d58f6e42ad",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c10000"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c10000"
   },
   "terrain/c10000/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "31416c3815339a51282b187645be4ccbd9eb0aae27076b832b8e81ebf0d9fd4f",
     "cacheKey": "hb_terrain_c10000"
   },
   "kit/0.0_bare_c10000_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "8ab06da3f3108985268d0b813fe1f6246034038ec5444490aa9957287f1e08b9",
     "cacheKey": "hb_kit_0.0_bare_c10000_lite"
   },
   "kit/0.0_bare_c10000_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c10000_lite"
   },
   "kit/0.0_bare_c10000_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "8ab06da3f3108985268d0b813fe1f6246034038ec5444490aa9957287f1e08b9",
     "cacheKey": "hb_kit_0.0_bare_c10000_lite"
   },
   "kit/0.0_bare_c10000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c10000_lite"
   },
   "kit/0.0_bare_c10000_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c10000_lite"
   },
   "kit/0.0_bare_c10000_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c10000_lite"
   },
   "veg/0.0_bare_c10000_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b08b0619cdd8cde354aedb59c71f2bc95abf975d727fb0d2f1dcb66bce5e8265",
     "cacheKey": "hb_veg-instanced_0.0_bare_c10000_lite"
   },
   "veg/0.0_bare_c10000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c10000_lite"
   },
   "veg/0.0_bare_c10000_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "ca5fbf5d279ea23f509e3578d58ab3142ada63d97b712fa237d62502ff682009",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c10000_lite"
   },
   "fleet/0.0_bare_c10000_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "ae528cd766ed95fb042301676553476a43d549be44ed714b768fff1a69920759",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c10000_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c10000_lite"
   },
   "terrain/c10000_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "68f59d0675003500a8cd0299ae7698bf06c402c8882db8e58ff0b6dabaa4ba5c",
     "cacheKey": "hb_terrain_c10000_lite"
   },
   "kit/0.0_leaf_c10000/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "31416c3815339a51282b187645be4ccbd9eb0aae27076b832b8e81ebf0d9fd4f",
     "cacheKey": "hb_kit_0.0_leaf_c10000"
   },
   "kit/0.0_leaf_c10000/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c10000"
   },
   "kit/0.0_leaf_c10000/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "31416c3815339a51282b187645be4ccbd9eb0aae27076b832b8e81ebf0d9fd4f",
     "cacheKey": "hb_kit_0.0_leaf_c10000"
   },
   "kit/0.0_leaf_c10000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c10000"
   },
   "kit/0.0_leaf_c10000/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c10000"
   },
   "kit/0.0_leaf_c10000/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c10000"
   },
   "veg/0.0_leaf_c10000/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "3e5bbc7a0db22beb6b90e4a68f9292885f4a42a945adbbedfefc550e1c724aa9",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c10000"
   },
   "veg/0.0_leaf_c10000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c10000"
   },
   "veg/0.0_leaf_c10000/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c10000"
   },
   "fleet/0.0_leaf_c10000/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "400e40a53aa52e7e25573a0a69a607a58a86fd1fe57a32fe6a86f5b878179247",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c10000"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c10000"
   },
   "kit/0.0_leaf_c10000_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "cca66d065b834f74155130f54132e30050688ecdd64dfccb3d711e292f8d1a74",
     "cacheKey": "hb_kit_0.0_leaf_c10000_lite"
   },
   "kit/0.0_leaf_c10000_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c10000_lite"
   },
   "kit/0.0_leaf_c10000_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "cca66d065b834f74155130f54132e30050688ecdd64dfccb3d711e292f8d1a74",
     "cacheKey": "hb_kit_0.0_leaf_c10000_lite"
   },
   "kit/0.0_leaf_c10000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c10000_lite"
   },
   "kit/0.0_leaf_c10000_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c10000_lite"
   },
   "kit/0.0_leaf_c10000_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c10000_lite"
   },
   "veg/0.0_leaf_c10000_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "bb6d032b392e5fb7471bfef262d848cc05b9ddb66d7e5db94a2862474800e0cd",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c10000_lite"
   },
   "veg/0.0_leaf_c10000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c10000_lite"
   },
   "veg/0.0_leaf_c10000_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c10000_lite"
   },
   "fleet/0.0_leaf_c10000_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "28aa978f382ab2ea7dace783b6b7a8b57a794bc21dd661a0abd640dd679d3970",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c10000_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c10000_lite"
   },
   "kit/0.0_leaf_c11000/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "b8c977409f5c79dce79c7a86df673a225f3ad0797aabfb0b7b85f994d6a7b06f",
     "cacheKey": "hb_kit_0.0_leaf_c11000"
   },
   "kit/0.0_leaf_c11000/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c11000"
   },
   "kit/0.0_leaf_c11000/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "b8c977409f5c79dce79c7a86df673a225f3ad0797aabfb0b7b85f994d6a7b06f",
     "cacheKey": "hb_kit_0.0_leaf_c11000"
   },
   "kit/0.0_leaf_c11000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c11000"
   },
   "kit/0.0_leaf_c11000/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c11000"
   },
   "kit/0.0_leaf_c11000/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c11000"
   },
   "veg/0.0_leaf_c11000/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "6ea709bbf36c729735c4f3b1f1afbec4ae47094e5b7cd4f9fa9986d86ca5ed8c",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c11000"
   },
   "veg/0.0_leaf_c11000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c11000"
   },
   "veg/0.0_leaf_c11000/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c11000"
   },
   "fleet/0.0_leaf_c11000/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "941a3d169246d330dcf80a1f7bfdf6a9ef46c76192480cef70fdf06eb7c44d48",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c11000"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c11000"
   },
   "terrain/c11000/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "b8c977409f5c79dce79c7a86df673a225f3ad0797aabfb0b7b85f994d6a7b06f",
     "cacheKey": "hb_terrain_c11000"
   },
   "kit/0.0_leaf_c11000_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "e976978774631f1c5a5cb3f45698cbf9733a8beb883e3762658a2830e4f4ef6b",
     "cacheKey": "hb_kit_0.0_leaf_c11000_lite"
   },
   "kit/0.0_leaf_c11000_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c11000_lite"
   },
   "kit/0.0_leaf_c11000_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "e976978774631f1c5a5cb3f45698cbf9733a8beb883e3762658a2830e4f4ef6b",
     "cacheKey": "hb_kit_0.0_leaf_c11000_lite"
   },
   "kit/0.0_leaf_c11000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c11000_lite"
   },
   "kit/0.0_leaf_c11000_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c11000_lite"
   },
   "kit/0.0_leaf_c11000_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c11000_lite"
   },
   "veg/0.0_leaf_c11000_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b5874f059ab5bdb23cb888db67ca20b1c6492a75c5168af6d4f7d68432f87fea",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c11000_lite"
   },
   "veg/0.0_leaf_c11000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c11000_lite"
   },
   "veg/0.0_leaf_c11000_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c11000_lite"
   },
   "fleet/0.0_leaf_c11000_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "31615fc19d10aef142b1f632a0c553d460beb6102b7db3de7478c2108e42a03e",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c11000_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c11000_lite"
   },
   "terrain/c11000_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "aad3f7c58a0f7a000401263f41f899651303c7b4d1bdb9dccf7af326514da270",
     "cacheKey": "hb_terrain_c11000_lite"
   },
   "kit/0.0_leaf_c21000/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "8a9d0fc0b035189e1d6e5d49999522984abf81d0d6b7a24d12336af888f65c26",
     "cacheKey": "hb_kit_0.0_leaf_c21000"
   },
   "kit/0.0_leaf_c21000/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21000"
   },
   "kit/0.0_leaf_c21000/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "8a9d0fc0b035189e1d6e5d49999522984abf81d0d6b7a24d12336af888f65c26",
     "cacheKey": "hb_kit_0.0_leaf_c21000"
   },
   "kit/0.0_leaf_c21000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21000"
   },
   "kit/0.0_leaf_c21000/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21000"
   },
   "kit/0.0_leaf_c21000/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21000"
   },
   "veg/0.0_leaf_c21000/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "f8d7260cc8a4ff13291e0f1c34545ec3deed390c8ec6260e662e9ba7d370d9c5",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c21000"
   },
   "veg/0.0_leaf_c21000/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c21000"
   },
   "veg/0.0_leaf_c21000/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c21000"
   },
   "fleet/0.0_leaf_c21000/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "ea5bd94fb9aba5dbcb996a5c8942b1390ec53e63f58feda2a6b0045a1dee7fc7",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c21000"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c21000"
   },
   "terrain/c21000/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "8a9d0fc0b035189e1d6e5d49999522984abf81d0d6b7a24d12336af888f65c26",
     "cacheKey": "hb_terrain_c21000"
   },
   "kit/0.0_leaf_c21000_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "da0126d3df1189982124e757256398c5f4a3eb6bc022b64c22a0529bc73d25b4",
     "cacheKey": "hb_kit_0.0_leaf_c21000_lite"
   },
   "kit/0.0_leaf_c21000_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21000_lite"
   },
   "kit/0.0_leaf_c21000_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "da0126d3df1189982124e757256398c5f4a3eb6bc022b64c22a0529bc73d25b4",
     "cacheKey": "hb_kit_0.0_leaf_c21000_lite"
   },
   "kit/0.0_leaf_c21000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21000_lite"
   },
   "kit/0.0_leaf_c21000_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21000_lite"
   },
   "kit/0.0_leaf_c21000_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21000_lite"
   },
   "veg/0.0_leaf_c21000_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "773fed52314d8350ed5533da93c3bb1dc37dd2a659dcdda8fad5025c986a9b66",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c21000_lite"
   },
   "veg/0.0_leaf_c21000_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c21000_lite"
   },
   "veg/0.0_leaf_c21000_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c21000_lite"
   },
   "fleet/0.0_leaf_c21000_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "c6440122f10201179f30649e6f5c427306162607106a7e7803b1dd3dfd593f14",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c21000_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c21000_lite"
   },
   "terrain/c21000_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "8c0e880253ea32d826d95eff1b38fb2e2ad607cd8468ea47d833b5942ae90ef8",
     "cacheKey": "hb_terrain_c21000_lite"
   },
   "kit/0.0_leaf_c21100/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "bd97e53f8a4f14b263f17f6050dec9e43291db9d8aa4c6196452ab00a202986f",
     "cacheKey": "hb_kit_0.0_leaf_c21100"
   },
   "kit/0.0_leaf_c21100/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21100"
   },
   "kit/0.0_leaf_c21100/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "bd97e53f8a4f14b263f17f6050dec9e43291db9d8aa4c6196452ab00a202986f",
     "cacheKey": "hb_kit_0.0_leaf_c21100"
   },
   "kit/0.0_leaf_c21100/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21100"
   },
   "kit/0.0_leaf_c21100/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21100"
   },
   "kit/0.0_leaf_c21100/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21100"
   },
   "veg/0.0_leaf_c21100/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "b352acf4fb8b01699689377f0d0aca551e6e97a664ee1bdaf69a01aa892c270f",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c21100"
   },
   "veg/0.0_leaf_c21100/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c21100"
   },
   "veg/0.0_leaf_c21100/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c21100"
   },
   "fleet/0.0_leaf_c21100/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "f7f793a2c8ee09f6bd3d16124b42f917cb8c07d03be490e3070fa985007cf3ee",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c21100"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c21100"
   },
   "terrain/c21100/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "bd97e53f8a4f14b263f17f6050dec9e43291db9d8aa4c6196452ab00a202986f",
     "cacheKey": "hb_terrain_c21100"
   },
   "kit/0.0_leaf_c21100_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b290f03084e9458c77ba1ac253713c6fd31ff1a93d9fb081c91d866a1e94f68d",
     "cacheKey": "hb_kit_0.0_leaf_c21100_lite"
   },
   "kit/0.0_leaf_c21100_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21100_lite"
   },
   "kit/0.0_leaf_c21100_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b290f03084e9458c77ba1ac253713c6fd31ff1a93d9fb081c91d866a1e94f68d",
     "cacheKey": "hb_kit_0.0_leaf_c21100_lite"
   },
   "kit/0.0_leaf_c21100_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c21100_lite"
   },
   "kit/0.0_leaf_c21100_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21100_lite"
   },
   "kit/0.0_leaf_c21100_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c21100_lite"
   },
   "veg/0.0_leaf_c21100_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "ce43cd3b29f42cbf9b4abb6b58db1c064f3c81bf1fd6fd9946dcdf7bd415be75",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c21100_lite"
   },
   "veg/0.0_leaf_c21100_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c21100_lite"
   },
   "veg/0.0_leaf_c21100_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c21100_lite"
   },
   "fleet/0.0_leaf_c21100_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "6e0feea0a2de74ebb306aff7ac9df26fbb29ce3fb52c7220cf1a804df5dc3271",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c21100_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c21100_lite"
   },
   "terrain/c21100_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "684b18eabafeaaff33abf3a931c0efd38ec7d2c8595b7609a2ee2a59cdbcd0ba",
     "cacheKey": "hb_terrain_c21100_lite"
   },
   "kit/0.0_leaf_c22100/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "eb1bc143493331981b7b61e9f3749ee8e98e3f9f02be31a1637d430d86b7226f",
     "cacheKey": "hb_kit_0.0_leaf_c22100"
   },
   "kit/0.0_leaf_c22100/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22100"
   },
   "kit/0.0_leaf_c22100/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "eb1bc143493331981b7b61e9f3749ee8e98e3f9f02be31a1637d430d86b7226f",
     "cacheKey": "hb_kit_0.0_leaf_c22100"
   },
   "kit/0.0_leaf_c22100/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22100"
   },
   "kit/0.0_leaf_c22100/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22100"
   },
   "kit/0.0_leaf_c22100/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22100"
   },
   "veg/0.0_leaf_c22100/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "54ca8636c2f7b41952019ea176aa34651c653b478bb24d72af04a19e3e173168",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c22100"
   },
   "veg/0.0_leaf_c22100/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c22100"
   },
   "veg/0.0_leaf_c22100/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c22100"
   },
   "fleet/0.0_leaf_c22100/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "0aee9b21ab01d211c04a3f738df32e0f917c3c608e1c87f5351062f48a4f9c04",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c22100"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c22100"
   },
   "terrain/c22100/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "eb1bc143493331981b7b61e9f3749ee8e98e3f9f02be31a1637d430d86b7226f",
     "cacheKey": "hb_terrain_c22100"
   },
   "kit/0.0_leaf_c22100_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b722b0db5347d3149ea61ed083acdc2cbdd8707335e3e665ece6b527d5b7bd5f",
     "cacheKey": "hb_kit_0.0_leaf_c22100_lite"
   },
   "kit/0.0_leaf_c22100_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22100_lite"
   },
   "kit/0.0_leaf_c22100_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b722b0db5347d3149ea61ed083acdc2cbdd8707335e3e665ece6b527d5b7bd5f",
     "cacheKey": "hb_kit_0.0_leaf_c22100_lite"
   },
   "kit/0.0_leaf_c22100_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22100_lite"
   },
   "kit/0.0_leaf_c22100_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22100_lite"
   },
   "kit/0.0_leaf_c22100_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22100_lite"
   },
   "veg/0.0_leaf_c22100_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "60f8cd2378842f461158a465c4ca4a860b48ec3c3139d2cb8a476d25b880e6be",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c22100_lite"
   },
   "veg/0.0_leaf_c22100_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c22100_lite"
   },
   "veg/0.0_leaf_c22100_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c22100_lite"
   },
   "fleet/0.0_leaf_c22100_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "663b5244f4b915dc495bf244ee48beef10ed3a7e1b521ec523f1aa1edb6b5b8c",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c22100_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c22100_lite"
   },
   "terrain/c22100_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "2f6ecdfee72f617f99343e56766b7f46cee3f60087aa5ab240be428b9487aa3e",
     "cacheKey": "hb_terrain_c22100_lite"
   },
   "kit/0.0_leaf_st_c22110/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "997d037258ab61906273549f5a8ab31d0db488a132f1098552a5a2e634f72671",
     "cacheKey": "hb_kit_0.0_leaf_st_c22110"
   },
   "kit/0.0_leaf_st_c22110/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22110"
   },
   "kit/0.0_leaf_st_c22110/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "997d037258ab61906273549f5a8ab31d0db488a132f1098552a5a2e634f72671",
     "cacheKey": "hb_kit_0.0_leaf_st_c22110"
   },
   "kit/0.0_leaf_st_c22110/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22110"
   },
   "kit/0.0_leaf_st_c22110/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22110"
   },
   "kit/0.0_leaf_st_c22110/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22110"
   },
   "veg/0.0_leaf_st_c22110/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "06e16ddee416bf5eac70a24f2206c02d0ba58b7695beb21d6a7c234bf2a94731",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22110"
   },
   "veg/0.0_leaf_st_c22110/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22110"
   },
   "veg/0.0_leaf_st_c22110/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22110"
   },
   "fleet/0.0_leaf_st_c22110/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "dfbb03b8e8a834b920daee30710b667213f871d38a3cfe184ff9f299402863f6",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22110"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22110"
   },
   "terrain/st_c22110/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "997d037258ab61906273549f5a8ab31d0db488a132f1098552a5a2e634f72671",
     "cacheKey": "hb_terrain_st_c22110"
   },
   "kit/0.0_leaf_st_c22110_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b02ed1608f1ef6305091ba706d30cfbb07cb56e3a1c9040546235bc70e467dc8",
     "cacheKey": "hb_kit_0.0_leaf_st_c22110_lite"
   },
   "kit/0.0_leaf_st_c22110_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22110_lite"
   },
   "kit/0.0_leaf_st_c22110_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "b02ed1608f1ef6305091ba706d30cfbb07cb56e3a1c9040546235bc70e467dc8",
     "cacheKey": "hb_kit_0.0_leaf_st_c22110_lite"
   },
   "kit/0.0_leaf_st_c22110_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22110_lite"
   },
   "kit/0.0_leaf_st_c22110_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22110_lite"
   },
   "kit/0.0_leaf_st_c22110_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22110_lite"
   },
   "veg/0.0_leaf_st_c22110_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "de632cd078858b86d56a374d89d2b23fc7abd2336ee4e7599cafd4ddd9c04e7e",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22110_lite"
   },
   "veg/0.0_leaf_st_c22110_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22110_lite"
   },
   "veg/0.0_leaf_st_c22110_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22110_lite"
   },
   "fleet/0.0_leaf_st_c22110_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "958201eb1c418984333aa1cc4b5ba62998819f855438ac1ef3ba3066c0686ca4",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22110_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22110_lite"
   },
   "terrain/st_c22110_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "363d8d16fa22ebed360c0064147fd3212dc786eebede6a72df0697b258a0d727",
     "cacheKey": "hb_terrain_st_c22110_lite"
   },
   "kit/0.0_leaf_st_c22210/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "cd8cd84409e2028b287a2d05e2ec6901681b18889e867b6d653241c3d5cf2cf1",
     "cacheKey": "hb_kit_0.0_leaf_st_c22210"
   },
   "kit/0.0_leaf_st_c22210/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22210"
   },
   "kit/0.0_leaf_st_c22210/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "cd8cd84409e2028b287a2d05e2ec6901681b18889e867b6d653241c3d5cf2cf1",
     "cacheKey": "hb_kit_0.0_leaf_st_c22210"
   },
   "kit/0.0_leaf_st_c22210/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22210"
   },
   "kit/0.0_leaf_st_c22210/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22210"
   },
   "kit/0.0_leaf_st_c22210/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22210"
   },
   "veg/0.0_leaf_st_c22210/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "0289d3eecab8ce4a5785bf40d50d6284dcd9e034861756cdaeca0a0047425aac",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22210"
   },
   "veg/0.0_leaf_st_c22210/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22210"
   },
   "veg/0.0_leaf_st_c22210/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22210"
   },
   "fleet/0.0_leaf_st_c22210/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "6c03f5c06b4d4456c3729ff13b80ee9a1ee094e2746b38d9e6328772090a72f0",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22210"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22210"
   },
   "terrain/st_c22210/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "cd8cd84409e2028b287a2d05e2ec6901681b18889e867b6d653241c3d5cf2cf1",
     "cacheKey": "hb_terrain_st_c22210"
   },
   "kit/0.0_leaf_st_c22210_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "0c3d2835453467509eeba2e4d3ae51171d18b0fa7e21ccc2d7f2151229b53dc2",
     "cacheKey": "hb_kit_0.0_leaf_st_c22210_lite"
   },
   "kit/0.0_leaf_st_c22210_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22210_lite"
   },
   "kit/0.0_leaf_st_c22210_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "0c3d2835453467509eeba2e4d3ae51171d18b0fa7e21ccc2d7f2151229b53dc2",
     "cacheKey": "hb_kit_0.0_leaf_st_c22210_lite"
   },
   "kit/0.0_leaf_st_c22210_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22210_lite"
   },
   "kit/0.0_leaf_st_c22210_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22210_lite"
   },
   "kit/0.0_leaf_st_c22210_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22210_lite"
   },
   "veg/0.0_leaf_st_c22210_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "c166058084ccb2dc6b303b96f89a947150b4c4ca63ed9efde0d01f6d5b739150",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22210_lite"
   },
   "veg/0.0_leaf_st_c22210_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22210_lite"
   },
   "veg/0.0_leaf_st_c22210_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22210_lite"
   },
   "fleet/0.0_leaf_st_c22210_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "4a8cea498bb3e6ae13f55b61a5a856a9ff453ddc703f926a17bee761de48aa14",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22210_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22210_lite"
   },
   "terrain/st_c22210_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "767cab0d7c2187d2796d63e7977a52c2131d7e4ec6dfb3fe39305652146ed596",
     "cacheKey": "hb_terrain_st_c22210_lite"
   },
   "kit/0.0_leaf_st_c22220/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "d53827d06b298d593b074c171899a5b13df1aa3cfe23ca51fa6fc3e6b558d52c",
     "cacheKey": "hb_kit_0.0_leaf_st_c22220"
   },
   "kit/0.0_leaf_st_c22220/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22220"
   },
   "kit/0.0_leaf_st_c22220/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "d53827d06b298d593b074c171899a5b13df1aa3cfe23ca51fa6fc3e6b558d52c",
     "cacheKey": "hb_kit_0.0_leaf_st_c22220"
   },
   "kit/0.0_leaf_st_c22220/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22220"
   },
   "kit/0.0_leaf_st_c22220/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22220"
   },
   "kit/0.0_leaf_st_c22220/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22220"
   },
   "veg/0.0_leaf_st_c22220/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "6b76291c8d2be1bb5be7b12f501909c810cfd14c1a3db12faef5b4dd52c76cb9",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22220"
   },
   "veg/0.0_leaf_st_c22220/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22220"
   },
   "veg/0.0_leaf_st_c22220/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22220"
   },
   "fleet/0.0_leaf_st_c22220/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "f3a0695ccc8ca8efbc043b30b1bee70417f32bb1b8d6d2fcd66ca1cff9d6bd2f",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22220"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22220"
   },
   "terrain/st_c22220/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "d53827d06b298d593b074c171899a5b13df1aa3cfe23ca51fa6fc3e6b558d52c",
     "cacheKey": "hb_terrain_st_c22220"
   },
   "kit/0.0_leaf_st_c22220_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "70538dc0fcf3fae59745d4f27fa89d1a0f8c9fa1b87860c3bad5290960a4e288",
     "cacheKey": "hb_kit_0.0_leaf_st_c22220_lite"
   },
   "kit/0.0_leaf_st_c22220_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22220_lite"
   },
   "kit/0.0_leaf_st_c22220_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "70538dc0fcf3fae59745d4f27fa89d1a0f8c9fa1b87860c3bad5290960a4e288",
     "cacheKey": "hb_kit_0.0_leaf_st_c22220_lite"
   },
   "kit/0.0_leaf_st_c22220_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22220_lite"
   },
   "kit/0.0_leaf_st_c22220_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22220_lite"
   },
   "kit/0.0_leaf_st_c22220_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22220_lite"
   },
   "veg/0.0_leaf_st_c22220_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "734b1dae2d6e2ba65820d756f5f1e367736522c0dc55879c32f4579ac24a90b9",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22220_lite"
   },
   "veg/0.0_leaf_st_c22220_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22220_lite"
   },
   "veg/0.0_leaf_st_c22220_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22220_lite"
   },
   "fleet/0.0_leaf_st_c22220_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "1740305c12a8891b702bf8d123cf51dcf336a4fb2204c8d1342909bb5d681a29",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22220_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22220_lite"
   },
   "terrain/st_c22220_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "b5fb2350cfc99f055aef39cbcb76793cdb56a40e30070f74504bdc44092b2916",
     "cacheKey": "hb_terrain_st_c22220_lite"
   },
   "kit/0.0_leaf_st_c22221/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "c09494d9660adbd637079ec7e24f6b6a007eda2e672fc6f59109886609f8aa80",
     "cacheKey": "hb_kit_0.0_leaf_st_c22221"
   },
   "kit/0.0_leaf_st_c22221/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22221"
   },
   "kit/0.0_leaf_st_c22221/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "c09494d9660adbd637079ec7e24f6b6a007eda2e672fc6f59109886609f8aa80",
     "cacheKey": "hb_kit_0.0_leaf_st_c22221"
   },
   "kit/0.0_leaf_st_c22221/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22221"
   },
   "kit/0.0_leaf_st_c22221/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22221"
   },
   "kit/0.0_leaf_st_c22221/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22221"
   },
   "veg/0.0_leaf_st_c22221/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "02e272a0501c06f6787e15da426632c8d9ada8a3c4e712db45d82e7eeacad93b",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22221"
   },
   "veg/0.0_leaf_st_c22221/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22221"
   },
   "veg/0.0_leaf_st_c22221/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22221"
   },
   "fleet/0.0_leaf_st_c22221/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "b55575889d3d83e7f8468e50389470155cf7d70b664eca8270a85800ebc1eaf8",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22221"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22221"
   },
   "terrain/st_c22221/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "c09494d9660adbd637079ec7e24f6b6a007eda2e672fc6f59109886609f8aa80",
     "cacheKey": "hb_terrain_st_c22221"
   },
   "kit/0.0_leaf_st_c22221_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "f2c147e26148b51cced9dfa8cb1556bc92d6b8cd9caf689db8a669e2d7ee140a",
     "cacheKey": "hb_kit_0.0_leaf_st_c22221_lite"
   },
   "kit/0.0_leaf_st_c22221_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22221_lite"
   },
   "kit/0.0_leaf_st_c22221_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "f2c147e26148b51cced9dfa8cb1556bc92d6b8cd9caf689db8a669e2d7ee140a",
     "cacheKey": "hb_kit_0.0_leaf_st_c22221_lite"
   },
   "kit/0.0_leaf_st_c22221_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_st_c22221_lite"
   },
   "kit/0.0_leaf_st_c22221_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22221_lite"
   },
   "kit/0.0_leaf_st_c22221_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_st_c22221_lite"
   },
   "veg/0.0_leaf_st_c22221_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "f0de8d8e9c738ab0fd3c4ec7f83e4b460da997ad2f30b21db5374c54e2ff90e2",
     "cacheKey": "hb_veg-instanced_0.0_leaf_st_c22221_lite"
   },
   "veg/0.0_leaf_st_c22221_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_st_c22221_lite"
   },
   "veg/0.0_leaf_st_c22221_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_st_c22221_lite"
   },
   "fleet/0.0_leaf_st_c22221_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "614ad30f8a4a2de4897930a80d6adc52c47c1b35a89c3490bb456d9833e215d6",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_st_c22221_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_st_c22221_lite"
   },
   "terrain/st_c22221_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "1cf7a6742d864293faffab439265af995bc2d0b21495b35432d05c6bb7598bf9",
     "cacheKey": "hb_terrain_st_c22221_lite"
   },
   "kit/0.0_leaf_c22221/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "c4afd1e6803e13f144a5bc375e482f6acfc53b7db4712aaeb4cb590452f34f29",
     "cacheKey": "hb_kit_0.0_leaf_c22221"
   },
   "kit/0.0_leaf_c22221/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22221"
   },
   "kit/0.0_leaf_c22221/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "c4afd1e6803e13f144a5bc375e482f6acfc53b7db4712aaeb4cb590452f34f29",
     "cacheKey": "hb_kit_0.0_leaf_c22221"
   },
   "kit/0.0_leaf_c22221/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22221"
   },
   "kit/0.0_leaf_c22221/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22221"
   },
   "kit/0.0_leaf_c22221/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22221"
   },
   "veg/0.0_leaf_c22221/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "7e3761dc372474aa13c781e2146f791c2c6d197bc1f373e33d40a2b4a7623b85",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c22221"
   },
   "veg/0.0_leaf_c22221/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c22221"
   },
   "veg/0.0_leaf_c22221/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c22221"
   },
   "fleet/0.0_leaf_c22221/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "9d5f3abd56b1a9008d71d990f62c752a0ac8d654e86ef610ab0cbc69f04cc387",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c22221"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c22221"
   },
   "terrain/c22221/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "c4afd1e6803e13f144a5bc375e482f6acfc53b7db4712aaeb4cb590452f34f29",
     "cacheKey": "hb_terrain_c22221"
   },
   "kit/0.0_leaf_c22221_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "ce8ceb937f624e73986f8136a57a81e27fb86242381e1a8ca94bb830373bd53c",
     "cacheKey": "hb_kit_0.0_leaf_c22221_lite"
   },
   "kit/0.0_leaf_c22221_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22221_lite"
   },
   "kit/0.0_leaf_c22221_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "ce8ceb937f624e73986f8136a57a81e27fb86242381e1a8ca94bb830373bd53c",
     "cacheKey": "hb_kit_0.0_leaf_c22221_lite"
   },
   "kit/0.0_leaf_c22221_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22221_lite"
   },
   "kit/0.0_leaf_c22221_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22221_lite"
   },
   "kit/0.0_leaf_c22221_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22221_lite"
   },
   "veg/0.0_leaf_c22221_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "3c9a8803aec07013f88fcf0f32db7aeade8cf144984be399116aa142e4a0998f",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c22221_lite"
   },
   "veg/0.0_leaf_c22221_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c22221_lite"
   },
   "veg/0.0_leaf_c22221_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c22221_lite"
   },
   "fleet/0.0_leaf_c22221_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "c3b081b970c71d1c9207726d8254eb1a49d0cee64b0dc328eb978ad9c6c327e5",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c22221_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c22221_lite"
   },
   "terrain/c22221_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "f8885e9cad1b61e7ff8dd2e26877828534f43128cec28e97fce6ab1108501f86",
     "cacheKey": "hb_terrain_c22221_lite"
   },
   "kit/0.0_leaf_c22222/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "61053117de59f16bce9f5643e600fdab2d819c306bcc8366cebcf41ef14cefaf",
     "cacheKey": "hb_kit_0.0_leaf_c22222"
   },
   "kit/0.0_leaf_c22222/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22222"
   },
   "kit/0.0_leaf_c22222/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "61053117de59f16bce9f5643e600fdab2d819c306bcc8366cebcf41ef14cefaf",
     "cacheKey": "hb_kit_0.0_leaf_c22222"
   },
   "kit/0.0_leaf_c22222/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22222"
   },
   "kit/0.0_leaf_c22222/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22222"
   },
   "kit/0.0_leaf_c22222/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22222"
   },
   "veg/0.0_leaf_c22222/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "72293959fbb8320afe7b6733b80a37417d1922eb873f3ff7b6fdf755d4f8d8bc",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c22222"
   },
   "veg/0.0_leaf_c22222/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c22222"
   },
   "veg/0.0_leaf_c22222/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c22222"
   },
   "fleet/0.0_leaf_c22222/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "211994b6fce12b8768592a5f12903c039ab1021575c769ee60adb326657e7b74",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c22222"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c22222"
   },
   "terrain/c22222/static/colour": {
     "vertex": "d182f39050debc607a32292cde15bc5f37813ad2bd33dadf74540db2fff1352d",
-    "fragment": "65e8eb43c24216b2330804a527aa57d31a4cb7a1b77f0189a096b04763cd1bf8",
+    "fragment": "d2aa67d3da00adab8f980916a0ddca763b2ce6713524d4facde73b5faf9f1e45",
     "defines": "61053117de59f16bce9f5643e600fdab2d819c306bcc8366cebcf41ef14cefaf",
     "cacheKey": "hb_terrain_c22222"
   },
   "kit/0.0_leaf_c22222_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "8dbfa0ffb5059c0ed76811429650fe545cce125ea0536043ae795caf049f64fe",
     "cacheKey": "hb_kit_0.0_leaf_c22222_lite"
   },
   "kit/0.0_leaf_c22222_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22222_lite"
   },
   "kit/0.0_leaf_c22222_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "8dbfa0ffb5059c0ed76811429650fe545cce125ea0536043ae795caf049f64fe",
     "cacheKey": "hb_kit_0.0_leaf_c22222_lite"
   },
   "kit/0.0_leaf_c22222_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_kit_depth_v3_0.0_leaf_c22222_lite"
   },
   "kit/0.0_leaf_c22222_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22222_lite"
   },
   "kit/0.0_leaf_c22222_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_leaf_c22222_lite"
   },
   "veg/0.0_leaf_c22222_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "3758d699844d57ff1e0d9040242dd8b8606cb2e012043f9ad9b5d4984441c643",
     "cacheKey": "hb_veg-instanced_0.0_leaf_c22222_lite"
   },
   "veg/0.0_leaf_c22222_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "62cb5cf3d1d1f670cbde0a675aa849d9689b39b6a7075d1b336cdca301f01596",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_leaf_c22222_lite"
   },
   "veg/0.0_leaf_c22222_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "0bd33e47c07551a4d4181d28d8ecf3480dfebed0078de6343770da8ce084abc9",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_leaf_c22222_lite"
   },
   "fleet/0.0_leaf_c22222_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "80a4ce793d74841938aebadb3241260f2f7ee5e123f0756b7760ea958975a36d",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_leaf_c22222_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_leaf_c22222_lite"
   },
   "terrain/c22222_lite/static/colour": {
     "vertex": "492ddffcd175b015b82c2af05fb656922fe2a35b3c118a07cd163e9399d051ca",
-    "fragment": "77bafec02716a7b3f6a3b8fff1d416dc13c4a497cf291cb1190bbebaae0bd3d7",
+    "fragment": "f5e338c7d9e485bdf5483f16b26b5196f4ea4bf7dbba876840f779e3e2947445",
     "defines": "d7db2b7c441f6328d7abb733169bc64d5690b020df9b8debec2e9ef65e94da0d",
     "cacheKey": "hb_terrain_c22222_lite"
   },
   "kit/0.0_bare_c22222/static/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "064508ab05204a2252b4962d7350968b918c6d1842a94b13a6413fa5ada2cb16",
     "cacheKey": "hb_kit_0.0_bare_c22222"
   },
   "kit/0.0_bare_c22222/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c22222"
   },
   "kit/0.0_bare_c22222/instanced/colour": {
     "vertex": "f1773ed7ec0b943323ca7a51e254fdd6f27bc1396a9779b445fd4b3b5bc14e61",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "064508ab05204a2252b4962d7350968b918c6d1842a94b13a6413fa5ada2cb16",
     "cacheKey": "hb_kit_0.0_bare_c22222"
   },
   "kit/0.0_bare_c22222/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c22222"
   },
   "kit/0.0_bare_c22222/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c22222"
   },
   "kit/0.0_bare_c22222/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c22222"
   },
   "veg/0.0_bare_c22222/instanced/colour": {
     "vertex": "29e91dc54f35f805af08f76acabdb8aba30608315dabac1d9e05f95d11cdd721",
-    "fragment": "b3fc1ab44a5aec2e62199519d495d5da9a380ca1ddad79a3b37f71638c2402cd",
+    "fragment": "5d0d6bc429afbfbbe352e5b595cd2b3ca7591d5052ebcf7315ae12f5c1e775da",
     "defines": "467523b6e049bc81f9ff84c06a4ec24f7a9e58ac71dec393a1fb14a484b660a7",
     "cacheKey": "hb_veg-instanced_0.0_bare_c22222"
   },
   "veg/0.0_bare_c22222/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c22222"
   },
   "veg/0.0_bare_c22222/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c22222"
   },
   "fleet/0.0_bare_c22222/batched/colour": {
     "vertex": "2ab6373a41a873b364a80d10cbdb63d04f4d39037c77578d1a5128b18b8bd383",
-    "fragment": "8ccbc981aaf41971f45188d86c0459aaf0a0e6f6066b8932a3ac3a7870b05d94",
+    "fragment": "7d279aa8c1bb666ec30a240d7e1acd91c8b04ab85e676e6a5109c20110cc8c35",
     "defines": "d52662e34066e4837eb508cf8825db4d09408ba2ecd20de0e68c6f6cf5c00928",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c22222"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c22222"
   },
   "kit/0.0_bare_c22222_lite/static/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "940bb560dac3df28a4004ab352b2c859ccdfb2111540dd614b4f3a0bdd52a022",
     "cacheKey": "hb_kit_0.0_bare_c22222_lite"
   },
   "kit/0.0_bare_c22222_lite/static/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c22222_lite"
   },
   "kit/0.0_bare_c22222_lite/instanced/colour": {
     "vertex": "61f408e52c719504d6348cd1e8c08cde590c9089c9340d2b1ada2c68ab25f138",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "940bb560dac3df28a4004ab352b2c859ccdfb2111540dd614b4f3a0bdd52a022",
     "cacheKey": "hb_kit_0.0_bare_c22222_lite"
   },
   "kit/0.0_bare_c22222_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "421efd807630cce6e1c68eeb95aa2f39db086d8c6ca53fd29453799daaff458c",
     "cacheKey": "hb_kit_depth_v3_0.0_bare_c22222_lite"
   },
   "kit/0.0_bare_c22222_lite/static/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c22222_lite"
   },
   "kit/0.0_bare_c22222_lite/instanced/predepth": {
     "vertex": "61a0b81a428b48fee8d5c74a930d8729d671daf9537a5a525234f450fe993dc6",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "7e03660221bcb7616bbd1640ca787395ecf44e9bedd5ddb98a7c703086d440e8",
     "cacheKey": "hb_kit_predepth_v4_sw_0.0_bare_c22222_lite"
   },
   "veg/0.0_bare_c22222_lite/instanced/colour": {
     "vertex": "1f71cc9b039325636f9f7a1a73e1ccc251afeb73dc291cc218fb7e68b9dfecfa",
-    "fragment": "f3b7936ca92126cd86ccf114ccdb08965857c6d1ad63c80e61a2acd53a898c14",
+    "fragment": "c2861ddb25c9ded56dcba9d34e390ade6b80e3f1599a4f9943e9b0270190c806",
     "defines": "5f6cae9ae7ebc0e51473c1a652ce86ba9459344583cde715f4068c921cb5e0c0",
     "cacheKey": "hb_veg-instanced_0.0_bare_c22222_lite"
   },
   "veg/0.0_bare_c22222_lite/instanced/depth": {
     "vertex": "65e5a204afdc2e52b823c0efab2bb38835c573edd515a769ecb015df6ea7d5be",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "3fb188379ed74ac8681da1829625746d9cac4bb646bf2c2cfd936b06c7ab8cbb",
     "cacheKey": "hb_veg-instanced_depth_v1_0.0_bare_c22222_lite"
   },
   "veg/0.0_bare_c22222_lite/instanced/predepth": {
     "vertex": "b200f7f02d451b67291b3f631ded46506773433ed67af20c11ccf95646617aeb",
-    "fragment": "49bdf0583749dd563439058de5c6985fccfda55bc4a38a06869184d6e693cf48",
+    "fragment": "199c04e39fb415ebde46f61dc1b0d6c1b7344d870a1da11cd13d4d8acc3a62e5",
     "defines": "ca5fbf5d279ea23f509e3578d58ab3142ada63d97b712fa237d62502ff682009",
     "cacheKey": "hb_veg-instanced_predepth_v1_sw_0.0_bare_c22222_lite"
   },
   "fleet/0.0_bare_c22222_lite/batched/colour": {
     "vertex": "9cc127bdf5760ccc7b9e085e25883c5441cb004b3d8be4bb6d820e0d6a1fd5f0",
-    "fragment": "12bfb4924369bfdaa7b84d234dc124133fd8376bb80718c7367edf7b0d1c4ce6",
+    "fragment": "fb2f6a0527640683e833011abd0f31ce9bfa7224a1954a5678ed90afad9a4fab",
     "defines": "196569dca65e9ce3043f44893c68ebe4c8df6c42b959263d0e517afc47b3b741",
-    "cacheKey": "hb_fleet_v15_hb_kit_0.0_bare_c22222_lite"
+    "cacheKey": "hb_fleet_v16_hb_kit_0.0_bare_c22222_lite"
   },
   "terrain/static/depth": {
     "vertex": "d94173e2e50c360adf1301599b305bc1c9ff52b5821ee5ca53841e63460a82ba",
@@ -1999,7 +1999,7 @@
   },
   "life/colour": {
     "vertex": "055ea2c0b1c5d6723b4f89c3d7b0b2067b0065ec14f03bf693b8bc4d37326e2a",
-    "fragment": "ca3e0478d479cd549227b5a95ebd1ccdb1e0235f07da6f48fee5f5ebe1286220",
+    "fragment": "26627052199db09d4192064c24ec85d624c1b4fa6fefb131ba79e0cbff74d3f1",
     "defines": "940bb560dac3df28a4004ab352b2c859ccdfb2111540dd614b4f3a0bdd52a022",
     "cacheKey": "hb_life_identity_hb_kit_0.0_bare_c22222_lite"
   },
@@ -2033,81 +2033,33 @@
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
-  "ocean/other/full": {
-    "vertex": "f996f1da97fa84fac16178003e7d3c826b441c2ffcc8418076c40b374a8e2443",
-    "fragment": "b96f8ab00c3b0d1bbb7b76f6601a25d0c1a556b1600578b7873a455b9024f89a",
+  "ocean/full": {
+    "vertex": "9c59a26cb56c0d2dadf65d8372704dd65a52e870ceda5168d345065b8ef59437",
+    "fragment": "70103086da19e5f2fd2f2d096c1967f4208ab6b91839cb66af1da436eea72466",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "hb_ocean_0_0"
+    "cacheKey": "hb_ocean_0"
   },
-  "ocean/other/low": {
-    "vertex": "f996f1da97fa84fac16178003e7d3c826b441c2ffcc8418076c40b374a8e2443",
-    "fragment": "b96f8ab00c3b0d1bbb7b76f6601a25d0c1a556b1600578b7873a455b9024f89a",
+  "ocean/low": {
+    "vertex": "9c59a26cb56c0d2dadf65d8372704dd65a52e870ceda5168d345065b8ef59437",
+    "fragment": "70103086da19e5f2fd2f2d096c1967f4208ab6b91839cb66af1da436eea72466",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
-    "cacheKey": "hb_ocean_0_1"
-  },
-  "ocean/summer/full": {
-    "vertex": "f996f1da97fa84fac16178003e7d3c826b441c2ffcc8418076c40b374a8e2443",
-    "fragment": "b96f8ab00c3b0d1bbb7b76f6601a25d0c1a556b1600578b7873a455b9024f89a",
-    "defines": "06eef0b8d439c3b1871505c70ad3e8bbd91a744954bd20a8d8037451f270b7e5",
-    "cacheKey": "hb_ocean_1_0"
-  },
-  "ocean/summer/low": {
-    "vertex": "f996f1da97fa84fac16178003e7d3c826b441c2ffcc8418076c40b374a8e2443",
-    "fragment": "b96f8ab00c3b0d1bbb7b76f6601a25d0c1a556b1600578b7873a455b9024f89a",
-    "defines": "bfe2b2702ed6edcde69cac16c5e4a295d4b957096ed927c50269b2e90c64e2d3",
-    "cacheKey": "hb_ocean_1_1"
-  },
-  "ocean/seabed": {
-    "vertex": "5c0ae2fcb99379ec5cd4f53f09b39fa06eb6655cb2040371125f9dbc455fe03a",
-    "fragment": "1332ca318b99351e31887bff0ed25e45f2e277a359f98640f5b43ca4d68f8abe",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/caustics": {
-    "vertex": "735e8ba64c3d1c4e31664e5c054efbcaef433afe23954508a823c3cb57bf9c7a",
-    "fragment": "88622dd8fff9d0d74d119975c7bf25dc658b1103888d620f9121c013aa1cabec",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/fft-h0": {
-    "vertex": "a34abe995235dffdab7455aa9f92cb7330fb2799b22a9086d8b742853477d7c2",
-    "fragment": "15dfbb2755d83f7f47f7eb0aabb215ada0588f9ebce07f5c419a1c6cde1f31fe",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/fft-spec": {
-    "vertex": "a34abe995235dffdab7455aa9f92cb7330fb2799b22a9086d8b742853477d7c2",
-    "fragment": "c24b69e69dca2b421d5ede0053ddd31742cdd2467623fbfc6a409623f45825c7",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/fft-bfly": {
-    "vertex": "a34abe995235dffdab7455aa9f92cb7330fb2799b22a9086d8b742853477d7c2",
-    "fragment": "807d8ff8de0fb11a53711a9b5d63196b5726fb7c60b81f49862f9f7e7448aab7",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/fft-pack-disp": {
-    "vertex": "a34abe995235dffdab7455aa9f92cb7330fb2799b22a9086d8b742853477d7c2",
-    "fragment": "67559a8c47e461c804f862be9699818ecdec3bfcbc0c28a68ae823609b4a7278",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/fft-pack-slope": {
-    "vertex": "a34abe995235dffdab7455aa9f92cb7330fb2799b22a9086d8b742853477d7c2",
-    "fragment": "14f704c794ea4e1967d2b24350615e1b0a7df2a7445aa1c2d7beebe6fa99a8e0",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+    "cacheKey": "hb_ocean_1"
   },
   "ocean/wake-decay-rgba": {
     "vertex": "9ab5768fc1c4c41da8e062d0edf15bc8f1a361e6b23c98ca5699b1c98c07f376",
-    "fragment": "cc54ecdb646d12d055263fcaef351b65eebc065ed218422c60a124e9d160c6a5",
+    "fragment": "bef979bd7eea45102f06a7bc480b2cfc1e5693633ec7b2e70a8136d746152164",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
   "ocean/wake-stationary": {
     "vertex": "b7b57d42e9f42fd4b69fc17902e0879879b54650a4206712e962217d7c53ba30",
     "fragment": "c703d32ff2c378b1224ab8e19b9203d77c0e80836d32cc3ed31e7ba2ac05eea4",
+    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+  },
+  "ocean/wake-collar": {
+    "vertex": "0664718f0eff976cdcf9b1579d1baea9f3d22f8e8e944ce49a3ab96d744ad659",
+    "fragment": "538e644e4b1f70ba54c85b1dc046bee968747ad8d2d752ecbd8eb168d1d0dc85",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
@@ -2119,37 +2071,13 @@
   },
   "ocean/spray": {
     "vertex": "88e769e278fe74651db3190048a5a6ceb3e733810bb98f3c3cf9e6d92a4cbb56",
-    "fragment": "67d063ac2fc7eacfa6c43c0a53c42e3d05b8808e4d36aeff3762903364ce5728",
+    "fragment": "055bbae769a23fbfcb90f16b6baf07e95ef3c544aad922c0c7c4f88b66848f9b",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
   "weather/squall": {
     "vertex": "5f0b4ac5d304bc24dcd49ac0413d08e2cf1f3bc2239b844b11cfe28483baf4d0",
     "fragment": "a157bb47800145f029d54b364caebb78ee768cc03b1bb9b83cd335bfe5facd0d",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/hiz-init": {
-    "vertex": "24acda274cf09099cff5a5e7825a96586d98616c7dafef2e59ed066d3069a7be",
-    "fragment": "f53bf804f75199dc0c86c26f00b65d14aced349ad35d79dfb9da265dd830cf3e",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/hiz-mip": {
-    "vertex": "24acda274cf09099cff5a5e7825a96586d98616c7dafef2e59ed066d3069a7be",
-    "fragment": "4e4cdf9dd96108e29aea14ab0bb5dcb5453529f13042ec7c020864fc8065ae10",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/ssr-trace": {
-    "vertex": "24acda274cf09099cff5a5e7825a96586d98616c7dafef2e59ed066d3069a7be",
-    "fragment": "deed52f9288ace0f9d8eb25f26695dd001962678af86747a89d39cfcc2376cdc",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "ocean/ssr-denoise": {
-    "vertex": "24acda274cf09099cff5a5e7825a96586d98616c7dafef2e59ed066d3069a7be",
-    "fragment": "8915713c04a88aa1bc82706b43ea547db13f73fc12c03e29d80ad150c62fe77b",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
@@ -2209,13 +2137,7 @@
   },
   "sky/dome": {
     "vertex": "29dd42bc4793c56c760a2ff0d2847e6fd6b4f71685b54932bd1286b192fdc67b",
-    "fragment": "73169236c82159d9284c10865d81e7486496f4f8b566fa07aab08035e565698f",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
-  "sky/band": {
-    "vertex": "9ab5768fc1c4c41da8e062d0edf15bc8f1a361e6b23c98ca5699b1c98c07f376",
-    "fragment": "643250bc38e63017f660d28a350b9aa76de50dfbffb77d3d34bd5e736d65e37d",
+    "fragment": "0ea4a5e35a76b3b6b4757aa5a7e7626918f67e0d585062e112fcc3c08a69b41e",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
@@ -2239,8 +2161,14 @@
   },
   "post/grade-dither": {
     "vertex": "f40394ec13e54858c38390a6ab01ee898aae5a1e1766855a94e72e39541db5bd",
-    "fragment": "063c117b28525a7393a9c8a3cad8b528d99f3f0ba2c6836837d825a5821bd6c1",
+    "fragment": "a318575b8c0411000ce72245e54465d9e04b6473996cbd13108b768603109e88",
     "defines": "03820784dbc2798e080a201287bbd4cdd92f46e0a48a1e556d0b5f1f6b517486",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+  },
+  "post/fxaa": {
+    "vertex": "79d1fbcdf2b6e7f2a096187253947be6c799095b7e3de8676dcef5317d56eba9",
+    "fragment": "9ed61dcab0309dbe8f842f7cbc62b460a6470a3fae5640d0e7ef1e0e0cf7270f",
+    "defines": "d6e3b91310f9f96c33b01c0f2ccf24593f01ca0fa5b2b69438cbc70e83fd0bd3",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   }
 }

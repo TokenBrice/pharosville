@@ -44,31 +44,25 @@ export function swellPhase(x: number, z: number, t: number): number {
   return wv.k * (wv.dirX * x + wv.dirZ * z) - wv.w * t;
 }
 
-/**
- * gerstnerDisp (vertex) and, for shading, gerstnerSums: the five phases evaluated once into the unit-amplitude slope
- * sums g (x, z), the vertical term (y) and the crest, so the shading normal, the glitter normal (gerstnerNormalOf at
- * their own amplitudes) and the crest share one evaluation; the per-wave products of separate normal functions did not
- * share (≈ 48 fewer SPIR-V instructions per sea pixel). gerstnerNormalOf(g, amp) is the former gerstnerNormal(p, t, amp).
- */
+/** Keep vertices at chart xz for exact CPU hull samples. The same five phases drive the drawn slopes. */
 export function wavesGLSL(): string {
   let disp = "", sums = "";
   const n = WAVES.length;
   for (const wv of WAVES) {
-    const QA = wv.steep / (wv.k * n);
     const ph = phaseGLSL(wv);
-    disp += `  { float ph = ${ph}; float c = cos(ph), s = sin(ph); d.xz += ${f(QA)} * vec2(${f(wv.dirX)}, ${f(wv.dirZ)}) * c * amp; d.y += ${f(wv.amp)} * s * amp; }\n`;
+    disp += `  h += ${f(wv.amp)} * sin(${ph});\n`;
     sums += `  { float ph = ${ph}; float c = cos(ph), s = sin(ph); g += vec3(${f(wv.dirX * wv.k * wv.amp)} * c, ${f(wv.steep / n)} * s, ${f(wv.dirZ * wv.k * wv.amp)} * c); h += ${f(wv.amp)} * s; }\n`;
   }
   return `${SWELL_PHASE_GLSL}
-vec3 gerstnerDisp(vec2 p, float t, float amp) { vec3 d = vec3(0.0);
-${disp}  return d; }
+float gerstnerHeight(vec2 p, float t) { float h = 0.0;
+${disp}  return h; }
 void gerstnerSums(vec2 p, float t, out vec3 g, out float crest) { g = vec3(0.0); float h = 0.0;
 ${sums}  crest = h / ${f(WAVES.reduce((s, w) => s + w.amp, 0))}; }
 vec3 gerstnerNormalOf(vec3 g, float amp) { return normalize(vec3(-g.x * amp, 1.0 - g.y * amp, -g.z * amp)); }
 `;
 }
 
-/** CPU height (m) at (x, z), time t, amplitude scale amp (ignores the small horizontal drift). */
+/** CPU height (m) at (x, z), time t, amplitude scale amp. */
 export function waveHeight(x: number, z: number, t: number, amp: number): number {
   let h = 0;
   for (const wv of WAVES) h += wv.amp * Math.sin(wv.k * (wv.dirX * x + wv.dirZ * z) - wv.w * t);
@@ -95,10 +89,8 @@ function waveClock(t: number): void {
   for (let i = 0; i < WAVES.length; i++) { const wt = WAVES[i].w * t; clockSin[i] = Math.sin(wt); clockCos[i] = Math.cos(wt); }
 }
 
-/** Where a pointSwell cache keeps the point's coast damping for the ocean (ocean-system heightAt): SDF version, damping. */
-export const POINT_DAMP_AT = 2 + WAVES.length * 2;
-/** A fixed point's pointSwell cache (a buoy's): x, z, per wave sin / cos of its spatial phase, then POINT_DAMP_AT (NaN: none yet). */
-export const pointSwellCache = (): Float64Array => new Float64Array(POINT_DAMP_AT + 2).fill(NaN);
+/** A fixed buoy caches its shoaled coordinates and per-wave spatial phases. */
+export const pointSwellCache = (): Float64Array => new Float64Array(2 + WAVES.length * 2).fill(NaN);
 
 /**
  * waveHeight at a point that does not move (a buoy), with its spatial phases kept in `cache`: no trig per frame beyond the

@@ -15,7 +15,6 @@ import { defaultSeaBounds, type Bounds4 } from "../ocean/sea-sdf";
 import { DynPool, dynPoolBoundsFor, GLINT_CANDIDATE_STRIDE, MAX_NIGHT_GLINTS } from "./dyn-pool";
 import type { DynPoolService } from "../engine/services";
 import type { OceanService } from "../ocean/ocean-system";
-import { enableLightReflectLayer } from "../ocean/reflect-layer";
 
 const MAX_POINT = 16;
 const POOL_RES = 2048;
@@ -275,7 +274,7 @@ export class LightsSystem implements WorldSystem {
           vec2 p = iPos.xz + side * position.x * wid * (1.0 + t * 0.6) + toCam * (iWet + (t - 0.04) * len);
           vQ = vec2(position.x * 2.0, t); vW = p;
           vL = vec2(position.x * wid, t * len + iPos.x * 0.37 + iPos.z * 0.61);   // pillar frame (m), per-light phase
-          // fade with distance (the overview keeps a hint); on High retire close flat quads (< 560 m) in favour of DynPool + GGX glints
+          // fade with distance (the overview keeps a hint); on High retire close flat quads (< 560 m) in favour of DynPool and glints
           float camD = distance(cameraPosition, iPos);
           float closeFade = mix(1.0, smoothstep(360.0, 560.0, camD), uPillarCloseFade);
           vC = iCol.rgb * lhGlowAt(iPar.y, iPos, iAna) * 0.85 * mix(1.0, 0.3, smoothstep(220.0, 900.0, camD)) * closeFade * (iPar.x < 0.4 ? 0.5 : 1.0);
@@ -313,7 +312,6 @@ export class LightsSystem implements WorldSystem {
     for (let i = 0; i < MAX_POINT; i++) {
       const p = new THREE.PointLight(0xffae57, 0, 18, 2);
       p.castShadow = false;
-      enableLightReflectLayer(p);
       this.points.push(p);
       ctx.scene.add(p);
     }
@@ -340,7 +338,7 @@ export class LightsSystem implements WorldSystem {
     if (!high) ctx.services.get("ocean")?.bindDynPool?.(null, 0);
     this.dynPool.setActive(high);
     (this.pillars.material as THREE.ShaderMaterial).uniforms.uPillarCloseFade.value = high ? 1 : 0;
-    this.glintBudget = settings.tier === "high" ? 16 : settings.tier === "medium" ? 8 : 4;
+    this.glintBudget = settings.tier === "high" ? 16 : settings.tier === "medium" ? 8 : 0;
     const size = settings.tier === "low" ? 1024 : POOL_RES;
     if (this.poolRT.width !== size) {
       const previous = this.poolRT, next = previous.clone(); next.setSize(size, size);
@@ -532,8 +530,8 @@ export class LightsSystem implements WorldSystem {
   }
 
   /**
-   * Select up to `glintBudget` (16 High / 8 Med / 4 Low) prominent waterfront, pierhead, brazier and riding lights
-   * near open water for anisotropic GGX shimmer columns in the ocean shader. Strictly allocation-free.
+   * Select up to `glintBudget` (16 High / 8 Med / none on Low) prominent waterfront, pierhead, brazier and riding lights
+   * near open water for broken ink reflections in the ocean shader. Strictly allocation-free.
    */
   private pickNightGlints(ctx: EngineContext, g: number, farScale: number, ocean: OceanService | undefined): void {
     const dynCount = this.dynPool.glintCount;

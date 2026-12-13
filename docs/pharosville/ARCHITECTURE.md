@@ -10,7 +10,7 @@ in Reserve Anchorage off the Bonded Warehouse (excluded from core supply, sea
 state, weather and safety-grade totals); the lighthouse beam is the Pharos Stability
 Index; sea state, weather and fog carry off-peg share, stress signals and stale data. The world carries
 the meaning; text appears only on demand (hover tag, side panel, ledger).
-The town, civic buildings and fleet share the era of the Pharos. See
+The Tide Garden places the working Alexandrian port in a landscape inspired by Japanese gardens. See
 [the art brief](./ART_DIRECTION.md) for the visual language and reference
 scenes of this Ptolemaic Mediterranean harbour. The civic and hull GLB node names the runtime relies on are checked by
 `npm run check:harbour-contracts`.
@@ -92,8 +92,8 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
 ```
 
 - `engine/`: `Engine` (renderer, scene, perspective camera on the bounded
-  `CameraRig`, `TimeOfDay`, `AssetStore`, pmndrs `PostChain` with bloom, AgX
-  and SMAA, `QualityGovernor` for resolution and effect tier), shared
+  `CameraRig`, `TimeOfDay`, `AssetStore`, pmndrs `PostChain` with bloom, AgX,
+  paper grain, depth contours and a final FXAA pass, `QualityGovernor` for resolution and effect tier), shared
   `WorldUniforms`, and the preparation service (`engine/prepare.ts`). Systems
   implement `WorldSystem` and expose services through `ctx.services`.
 - `systems.ts`: the ordered registry. Season, layout, data, readings, weather,
@@ -119,6 +119,14 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
 - `sky/`, `ocean/`, `world/`, `fleet/`, `lights/`, `beam/`: the picture, from
   `public/harbour/` assets (island and lighthouse GLBs, boat kit, sea SDF,
   emblem atlas).
+- The illustrated sea shares five wave phases, coastal damping and shallow
+  water deformation with the hulls. The fragment shader paints foam, wakes,
+  short sun and moon strokes, beam and light marks directly onto this surface.
+  On Low the water skips lamp projections and keeps the separate pier lights.
+  The garden pond uses a different material pattern and has no role in routing.
+- The island shell excludes the twelve procedural parcels. The shared TypeScript
+  kit applies their baked visibility and shade before the static merge. See
+  [authorship](./ART_DIRECTION.md#authorship) for bake and placement checks.
 - `ui/`: the chart-paper overlay (corner mark, hover tag, side panel, ledger,
   search, chart labels) on its own React root, mounted by `ui/mount.tsx`.
 - `app/`: the production mount and the poster crossfade. `harbour.html` +

@@ -1,9 +1,9 @@
+import { sceneParams } from "../readings/scene-params";
 import { ensureGustService } from "../weather/gust";
 import * as THREE from "three";
 import { getBeamUniforms } from "../beam/uniforms";
 import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
-import type { SkyShared } from "../sky/sky-system";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { sunShadowUniforms } from "../world/sun-shadow";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
@@ -12,47 +12,27 @@ import { acquireFxTextures, type FxTextures } from "./textures";
 import { WakeField, type WakeMode, type WakeService } from "./wake";
 import { updateAerial } from "../world/aerial";
 import { runupUniforms } from "../world/runup";
-import { hullSwell, POINT_DAMP_AT, pointSwell, SEA_STATES, swellPhase, waveHeight, WAVES } from "./waves";
+import { hullSwell, pointSwell, SEA_STATES, waveHeight } from "./waves";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import { buildZoneMask, type SeaZoneLike } from "./zone-mask";
 import { loadSdfImage } from "./sdf-image";
 import { getHarbourMaterials } from "../world/materials";
 import { lampWaveUniforms } from "../lights/lamp-wave";
-import { TimeOfDay } from "../engine/time-of-day";
-import { createWorldUniforms } from "../engine/uniforms";
-import { seaHour } from "./sea-tone";
 import { extraEnabled } from "../engine/extras";
-import { SceneCapture } from "./scene-capture";
-import type { Seabed } from "./seabed";
-import type { CausticsPass } from "./caustics-pass";
 import type { WakeCollars } from "./wake-collars";
 import type { WakeRibbons } from "./wake-ribbons";
-import type { FftWaveSystem } from "./fft/fft-system";
 import type { ProjectedGrid } from "./projected-grid";
-import type { PlanarMirror } from "./planar-mirror";
-import type { HiZSSR } from "./hiz-ssr";
 import type { SprayService, SpraySystem } from "./spray-system";
 import type { WakeCollarService, WakeRibbonService } from "../engine/services";
-import type { QualitySettings, QualityTier } from "../engine/quality";
+import type { QualityTier } from "../engine/quality";
 import { abortable } from "../engine/transport";
 import { MAX_NIGHT_GLINTS } from "../lights/dyn-pool";
 
-/**
- * OCEAN: adaptive camera-centered Projected Grid (High/Med) / static grid (Low), 3-cascade WebGL2 FFT + phase-locked
- * `WAVES[0]` swell with bathymetric shoaling & shore wrapping (Low keeps Gerstner + `uRipple`), zero-lag `SceneCapture`
- * depth refraction over a continuous runtime seabed, 3-tier shadow-occluded caustics, High half-res `PlanarMirror` /
- * Medium same-frame `R32F` Hi-Z SSR / Low `uSkyBand` IBL, persistent `RGBA16F` `WakeField` + target-centered curved
- * `RGBA16F` `WakeRibbons`, and nocturnal pools + hero anisotropic GGX glints.
- *
- * Services: 'wake' (WakeService), 'wakeCollars' (WakeCollarService), 'wakeRibbons' (WakeRibbonService), and 'ocean' (OceanService).
- */
 export type SeaState = 0 | 1 | 2 | 3;
 
 export interface OceanService {
   preparationScope(tierOrLite: QualityTier | boolean): () => void;
   prepareTier?(tier: QualityTier): Promise<void> | void;
-  featureIdentity?(tier: QualityTier): string;
-  mirrorFrustum?(): THREE.Frustum | null;
   setSeaState(state: SeaState): void;
   readonly seaState: SeaState;
   heightAt(x: number, z: number, point?: Float64Array): number;
@@ -67,10 +47,6 @@ export interface OceanService {
     uSdf: THREE.IUniform<THREE.Texture>;
     uSdfBounds: THREE.IUniform<THREE.Vector4>;
     uSceneCenter: THREE.IUniform<THREE.Vector2>;
-    uFftAtlas: THREE.IUniform<THREE.DataArrayTexture>;
-    uFftOn: THREE.IUniform<number>;
-    uFftScales: THREE.IUniform<THREE.Vector4>;
-    uFftWeights: THREE.IUniform<THREE.Vector4>;
   };
 }
 
@@ -78,12 +54,8 @@ export { MAX_NIGHT_GLINTS };
 
 const GRID_N = 192;
 const FAR_EXTENT = 7000;
-const W0 = WAVES[0]!;
-const W0_QA = W0.steep / (W0.k * WAVES.length);
 
-const coastOf = (r: number) => (r / 255 - 0.5) * SDF_COAST_RANGE;
 const dampOf = (coast: number) => THREE.MathUtils.smoothstep(coast, 0, 34) * 0.9 + 0.1 * THREE.MathUtils.smoothstep(coast, -2, 2);
-const DAMP_BY_BYTE = Float64Array.from({ length: 256 }, (_, r) => dampOf(coastOf(r)));
 
 function oceanGeometry(bounds: Bounds4): THREE.BufferGeometry {
   const cx = (bounds[0] + bounds[2]) / 2, cz = (bounds[1] + bounds[3]) / 2;
@@ -109,19 +81,7 @@ function oceanGeometry(bounds: Bounds4): THREE.BufferGeometry {
   return g;
 }
 
-function makeFftFallback(): THREE.DataArrayTexture {
-  const data = new Uint8Array(6 * 4);
-  for (let l = 0; l < 3; l++) data[l * 4 + 3] = 255; // J_det = 1 on layers 0..2
-  const tex = new THREE.DataArrayTexture(data, 1, 1, 6);
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-async function loadSdf(ctx: EngineContext, url: string): Promise<{ tex: THREE.DataTexture; data: Uint8Array; coast: Uint8Array; size: number } | null> {
+async function loadSdf(ctx: EngineContext, url: string) {
   const img = await loadSdfImage(ctx, url);
   if (!img) return null;
   const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
@@ -139,7 +99,6 @@ export class OceanSystem implements WorldSystem {
   private unsubQuality: (() => void) | null = null;
   private lite = false;
   private tier: QualityTier = "medium";
-  private featureKey = "";
   private sdfTex!: THREE.DataTexture;
   private sdfData!: Uint8Array;
   private coastR!: Uint8Array;
@@ -159,55 +118,26 @@ export class OceanSystem implements WorldSystem {
   private readonly seaGoal = new THREE.Vector4().copy(this.seaU.value);
   private time = 0;
   private lastDt = 1 / 60;
-  private sdfVersion = 0;
   private readonly seaTime = { value: 0 };
   private clock: MotionClock | null = null;
   private layout: HarbourLayout | null = null;
   private awaitGround = false;
-  private seabedAwaitingGround = false;
   private zoneTex: THREE.DataTexture | null = null;
   private dynPoolFallback: THREE.DataTexture | null = null;
-  private causticFallback: THREE.DataTexture | null = null;
-  private mirrorFallback: THREE.DataTexture | null = null;
-  private fftFallback: THREE.DataArrayTexture | null = null;
   private debugMovers: Array<{ cx: number; cz: number; r: number; w: number; ph: number; hw: number }> = [];
-  private hourTod: TimeOfDay | null = null;
-  private readonly hourU = createWorldUniforms();
-  private readonly noonU = createWorldUniforms();
   private collars!: WakeCollars;
-  private refractEnabled = false;
-  private fftEnabled = false;
-  private mirrorEnabled = false;
-  private planarEnabled = false;
   private sprayEnabled = false;
-  private reflectMode: 0 | 1 | 2 = 0;
-  private captureHalfRes = true;
   private inPreparation = false;
-  private fftUpdated = false;
-  private sceneCapture: SceneCapture | null = null;
-  private seabed: Seabed | null = null;
-  private caustics: CausticsPass | null = null;
-  private fft: FftWaveSystem | null = null;
   private projectedGrid: ProjectedGrid | null = null;
   private wakeRibbons: WakeRibbons | null = null;
-  private planarMirror: PlanarMirror | null = null;
-  private hizSsr: HiZSSR | null = null;
   private spray: SpraySystem | null = null;
   private reefAnchors: Array<[number, number, number, number]> = [];
   private lastWindDir: [number, number] = [0.8, -0.6];
   private readonly unregPrep: Array<() => void> = [];
-  private cachedMirrorFrustum: THREE.Frustum | null = null;
   private readonly shoalScratch: [number, number, number] = [0, 0, 0];
-  private readonly fftDispScratch: [number, number, number] = [0, 0, 0];
-  private readonly hybridScratch: [number, number, number] = [0, 0, 0];
   private upperTierLoad: Promise<void> | null = null;
-  private planarLoad: Promise<void> | null = null;
-  private fftU!: OceanService["shared"] & { uFftAtlas: THREE.IUniform<THREE.DataArrayTexture> };
   private disposed = false;
-  private lastQualitySettings: Partial<QualitySettings> | undefined;
-  private lastDpr = 1;
   private ctxRef: EngineContext | null = null;
-  private applyQualityFn: ((tier: QualityTier, settings?: Partial<QualitySettings>, dpr?: number, allowResize?: boolean) => void) | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
     const layout = ctx.services.get("layout");
@@ -218,39 +148,24 @@ export class OceanSystem implements WorldSystem {
     this.bw = this.bounds[2] - this.bounds[0]; this.bh = this.bounds[3] - this.bounds[1];
 
     this.ctxRef = ctx;
-    this.refractEnabled = extraEnabled("refract");
-    this.fftEnabled = extraEnabled("fft");
-    this.mirrorEnabled = extraEnabled("mirror");
-    this.planarEnabled = this.mirrorEnabled && extraEnabled("planar");
     this.sprayEnabled = extraEnabled("spray");
 
     const quality = ctx.services.get("quality");
     const initTier: QualityTier = quality?.tier ?? "medium";
     const needUpper = initTier !== "low";
-    const needPlanar = initTier === "high" && this.planarEnabled;
 
     const [
-      { OCEAN_FRAG, OCEAN_VERT, SEA_PALETTE },
+      { OCEAN_FRAG, OCEAN_VERT },
       { WakeCollars },
-      seabedMod,
-      causticsMod,
       projMod,
       ribMod,
-      fftMod,
-      planarMod,
-      ssrMod,
       sprayMod,
     ] = await abortable(
       Promise.all([
         import("./ocean-material"),
         import("./wake-collars"),
-        this.refractEnabled ? import("./seabed") : Promise.resolve(null),
-        this.refractEnabled ? import("./caustics-pass") : Promise.resolve(null),
         needUpper ? import("./projected-grid") : Promise.resolve(null),
         needUpper ? import("./wake-ribbons") : Promise.resolve(null),
-        needUpper && this.fftEnabled ? import("./fft/fft-system") : Promise.resolve(null),
-        needPlanar ? import("./planar-mirror") : Promise.resolve(null),
-        needUpper && this.mirrorEnabled ? import("./hiz-ssr") : Promise.resolve(null),
         needUpper && this.sprayEnabled ? import("./spray-system") : Promise.resolve(null),
       ]),
       ctx.signal,
@@ -261,7 +176,7 @@ export class OceanSystem implements WorldSystem {
     this.fx = fx;
 
     const loaded = await loadSdf(ctx, layout.sea?.sdf ?? "/harbour/sea-sdf.webp");
-    if (ctx.signal?.aborted) { this.fx.release(); this.fx = null; ctx.signal.throwIfAborted(); }
+    if (ctx.signal?.aborted) { loaded?.tex.dispose(); this.fx.release(); this.fx = null; ctx.signal.throwIfAborted(); }
     if (loaded) {
       this.sdfTex = loaded.tex; this.sdfData = loaded.data; this.coastR = loaded.coast; this.sdfSize = loaded.size;
     } else {
@@ -286,31 +201,19 @@ export class OceanSystem implements WorldSystem {
     const initWakeMode: WakeMode = initTier === "low" ? "r16f" : "rgba16f";
     const initWakeRes = initTier === "high" ? wakeRes : Math.min(1024, wakeRes);
     this.wake = new WakeField(this.bounds, initWakeRes, initWakeRes, initWakeMode);
-    this.wake.bindSdf(this.sdfTex, this.bounds, this.scx, this.scz);
 
     if (projMod) this.projectedGrid = new projMod.ProjectedGrid();
     if (ribMod) this.wakeRibbons = new ribMod.WakeRibbons();
-    if (fftMod) this.fft = new fftMod.FftWaveSystem();
-    if (planarMod) this.planarMirror = new planarMod.PlanarMirror();
-    if (ssrMod) this.hizSsr = new ssrMod.HiZSSR();
 
     const prep = ctx.services.get("preparation");
     const registerPrep = (entries: PreparationEntry[]) => {
       if (!prep) return;
       for (const entry of entries) this.unregPrep.push(prep.register(entry));
     };
-    if (this.fft) registerPrep(this.fft.preparationEntries());
     if (this.wakeRibbons) registerPrep(this.wakeRibbons.preparationEntries());
-    if (this.hizSsr) registerPrep(this.hizSsr.preparationEntries());
 
-    const sky = ctx.services.get("sky");
-    const skyShared: SkyShared | Record<string, THREE.IUniform> = sky?.shared ?? {
-      uSkyBand: { value: null }, uSkyBandRange: { value: new THREE.Vector4(-48, 48, -1.5, 14) }, uFwdAz: { value: 0 },
-      uHorizonDist: { value: 2500 }, uHorizonDepr: { value: 0.4 }, uGlintDir: { value: new THREE.Vector3(0, 0.6, -0.8) },
-      uGlintCol: { value: new THREE.Color(0, 0, 0) }, uWeatherSea: { value: new THREE.Vector4(0.4, 0.3, 0.8, -0.6) },
-    };
+    const sky = ctx.services.get("sky")?.shared;
     const W = ctx.uniforms;
-    const col = (h: string) => ({ value: new THREE.Color(h) });
 
     const uSdf = { value: this.sdfTex };
     const uSdfBounds = { value: new THREE.Vector4(...this.bounds) };
@@ -318,20 +221,12 @@ export class OceanSystem implements WorldSystem {
     const uNoise = { value: fx.noise };
     const uSceneCenter = { value: new THREE.Vector2(this.scx, this.scz) };
 
-    this.fftFallback = makeFftFallback();
-    const fftUniforms = {
-      uFftAtlas: { value: this.fft?.uniforms.uFftAtlas.value ?? this.fftFallback },
-      uFftOn: { value: this.fft?.uniforms.uFftOn.value ?? 0 },
-      uFftScales: { value: this.fft ? this.fft.uniforms.uFftScales.value.clone() : new THREE.Vector4(1 / 509, 1 / 97, 1 / 17.3, 0.55) },
-      uFftWeights: { value: this.fft ? this.fft.uniforms.uFftWeights.value.clone() : new THREE.Vector4(1, 1, 1, 1) },
-    };
-    this.fftU = {
+    const shared = {
       uTime: this.seaTime,
       uSea: this.seaU,
       uSdf,
       uSdfBounds,
       uSceneCenter,
-      ...fftUniforms,
     };
 
     const gridUniforms = this.projectedGrid?.uniforms ?? {
@@ -347,64 +242,20 @@ export class OceanSystem implements WorldSystem {
       uRibbonsOn: { value: 0 },
     };
 
-    this.sceneCapture = new SceneCapture();
     this.reefAnchors = this.buildReefSprayAnchors(layout);
     if (sprayMod) {
-      this.spray = new sprayMod.SpraySystem({ capture: this.sceneCapture.uniforms });
+      this.spray = new sprayMod.SpraySystem();
       this.spray.setReefAnchors(this.reefAnchors);
       this.spray.setEnabled(this.sprayEnabled);
       registerPrep(this.spray.preparationEntries());
     }
-    if (this.refractEnabled && causticsMod && seabedMod) {
-      this.caustics = new causticsMod.CausticsPass({
-        uTime: this.seaTime,
-        uSea: this.seaU,
-        uSdf,
-        uSdfBounds,
-        uSceneCenter,
-        uSunDir: W.uSunDir,
-        uCameraPos: W.uCameraPos,
-        uFftAtlas: fftUniforms.uFftAtlas,
-        uFftOn: fftUniforms.uFftOn,
-        uFftScales: fftUniforms.uFftScales,
-        uFftWeights: fftUniforms.uFftWeights,
-      });
-      registerPrep(this.caustics.preparationEntries());
-      const existingGround = ctx.services.get("ground");
-      const initialGround = existingGround?.heights ? existingGround : null;
-      this.seabed = new seabedMod.Seabed({
-        bounds: this.bounds,
-        sdfData: this.sdfData,
-        sdfSize: this.sdfSize,
-        sceneCenter: [this.scx, this.scz],
-        ground: initialGround,
-        uSdf,
-        uSdfBounds,
-        uZones,
-        uNoise,
-        uniforms: W,
-      });
-      this.seabedAwaitingGround = !initialGround;
-    }
-
-    const causticUniforms = this.caustics?.uniforms ?? {
-      uCausticMap: { value: (this.causticFallback = Object.assign(new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1), { needsUpdate: true })) },
-      uCausticBounds: { value: new THREE.Vector4(...this.bounds) },
-      uCausticMode: { value: 0 },
-    };
-
-    this.mirrorFallback = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
-    this.mirrorFallback.needsUpdate = true;
 
     this.material = new THREE.ShaderMaterial({
       vertexShader: OCEAN_VERT,
       fragmentShader: OCEAN_FRAG,
       uniforms: {
-        uTime: this.seaTime, uNight: W.uNight, uCameraPos: W.uCameraPos, uSunDir: W.uSunDir, uSunColor: W.uSunColor,
-        uAmbient: W.uAmbient, uZenith: W.uZenith,
-        uSea: this.seaU,
-        uSdfBounds,
-        uSdf,
+        ...shared,
+        uNight: W.uNight, uHaze: W.uHaze, uCameraPos: W.uCameraPos, uSunDir: W.uSunDir, uSunColor: W.uSunColor,
         uZones,
         uWake: { value: null },
         uWakeLive: { value: null },
@@ -412,20 +263,15 @@ export class OceanSystem implements WorldSystem {
         uWakeRgba: { value: initWakeMode === "rgba16f" ? 1 : 0 },
         ...ribbonUniforms,
         ...gridUniforms,
-        ...fftUniforms,
-        uFftAtlas: { value: null },
-        uNoise, uRipple: { value: fx.ripple },
-        uMirrorTex: { value: this.mirrorFallback },
-        uPlanarVP: this.planarMirror?.uniforms.uPlanarVP ?? { value: new THREE.Matrix4() },
-        uMirror: { value: new THREE.Vector4(0, 0.032, 0, 0) },
-        uReflectMode: { value: 0 },
-        uAbyss: col(SEA_PALETTE.abyss), uDeep: col(SEA_PALETTE.deep), uMid: col(SEA_PALETTE.mid), uShallow: col(SEA_PALETTE.shallow),
-        uShoal: col(SEA_PALETTE.shoal), uSunlitShoal: col(SEA_PALETTE.sunlitShoal), uFoamCol: col(SEA_PALETTE.foam), uFoamNight: col(SEA_PALETTE.foamNight),
-        ...skyShared,
+        uNoise,
+        uFwdAz: sky?.uFwdAz ?? { value: 0 },
+        uHorizonDist: sky?.uHorizonDist ?? { value: 2500 },
+        uGlintDir: sky?.uGlintDir ?? { value: new THREE.Vector3(0, 0.6, -0.8) },
+        uGlintCol: sky?.uGlintCol ?? { value: new THREE.Color(0, 0, 0) },
+        uWeatherSea: sky?.uWeatherSea ?? { value: new THREE.Vector4(0.4, 0.3, 0.8, -0.6) },
         ...getBeamUniforms(ctx),
         ...cloudShadowUniforms,
         ...sunShadowUniforms,
-        uFoliage: W.uFoliage,
         uDebug: { value: 0 },
         uGust: ensureGustService(ctx).uniform,
         uPoolTex: getHarbourMaterials(ctx).pool.uPoolTex, uPoolBounds: getHarbourMaterials(ctx).pool.uPoolBounds,
@@ -436,52 +282,32 @@ export class OceanSystem implements WorldSystem {
         uNightGlintCol: { value: Array.from({ length: MAX_NIGHT_GLINTS }, () => new THREE.Vector4()) },
         uNightGlintCount: { value: 0 },
         uWindowGlow: W.uWindowGlow,
-        uLampArrive: lampWaveUniforms.uLampArrive,
+        ...lampWaveUniforms,
+        uLampFar: getHarbourMaterials(ctx).pool.uLampFar,
         uPrecip: W.uPrecip,
-        uSceneCenter,
         uSceneRadius: { value: Math.hypot(layout.bounds.max[0] - layout.bounds.min[0], layout.bounds.max[2] - layout.bounds.min[2]) / 2 },
-        uSeaHour: { value: new THREE.Vector4(1, 1, 1, 1) }, uSeaLow: { value: new THREE.Vector2(1, 0) }, uBloomT: { value: 1.5 },
-        ...this.sceneCapture.uniforms,
-        ...causticUniforms,
       },
       transparent: true,
       depthWrite: true,
       depthTest: true,
       blending: THREE.NoBlending,
       fog: false,
-      defines: W.uFoliage.value.y > 0.001 ? { HB_BIOLUM: "" } : {},
     });
     this.material.uniforms.uWake.value = this.wake.texture;
     this.material.uniforms.uWakeLive.value = this.wake.live;
-    this.material.uniforms.uFftAtlas = fftUniforms.uFftAtlas;
-
-    // At most 2 ocean variants (HB_OCEAN_FULL shared by High & Medium, HB_LITE on Low) × 2 seasonal bits: zero compile on High↔Medium.
-    const features = () => Object.freeze({ biolum: W.uFoliage.value.y > 0.001, lite: this.lite });
-    this.material.customProgramCacheKey = () => { const f = features(); return `hb_ocean_${Number(f.biolum)}_${Number(f.lite)}`; };
+    this.material.customProgramCacheKey = () => `hb_ocean_${Number(this.lite)}`;
     this.material.onBeforeCompile = (shader) => {
-      const f = features();
-      shader.defines = { ...shader.defines };
-      delete shader.defines.HB_BIOLUM; delete shader.defines.HB_LITE;
-      if (f.biolum) shader.defines.HB_BIOLUM = "";
-      if (f.lite) shader.defines.HB_LITE = "";
+      if (this.lite) shader.defines = { ...shader.defines, HB_LITE: "" };
     };
 
     this.collars = new WakeCollars({
-      uTime: this.seaTime,
+      ...shared,
       uCameraPos: W.uCameraPos,
-      uSea: this.seaU,
-      uSdfBounds: this.material.uniforms.uSdfBounds,
-      uSdf: this.material.uniforms.uSdf,
-      uSceneCenter: this.material.uniforms.uSceneCenter,
-      uNoise: this.material.uniforms.uNoise,
+      uNoise,
       uSunDir: W.uSunDir,
       uSunColor: W.uSunColor,
       uAmbient: W.uAmbient,
       uNight: W.uNight,
-      uFftAtlas: fftUniforms.uFftAtlas,
-      uFftOn: fftUniforms.uFftOn,
-      uFftScales: fftUniforms.uFftScales,
-      uFftWeights: fftUniforms.uFftWeights,
     });
 
     this.staticGeo = oceanGeometry(this.bounds);
@@ -496,31 +322,14 @@ export class OceanSystem implements WorldSystem {
       this.material.uniforms.uWakeLive.value = this.wakeRibbons?.active ? this.wakeRibbons.texture : this.wake.live;
     };
 
-    const applyQuality = (
-      tier: QualityTier,
-      settings?: Partial<QualitySettings>,
-      dpr = quality?.dpr ?? 1,
-      allowResize = false,
-    ) => {
+    const needsUpper = () => !this.projectedGrid || !this.wakeRibbons || (this.sprayEnabled && !this.spray);
+    const applyQuality = (tier: QualityTier, allowResize = false) => {
       const high = tier === "high";
       const low = tier === "low";
       this.tier = tier;
-      this.lastQualitySettings = settings;
-      this.lastDpr = dpr;
+      if (this.lite !== low) this.material.needsUpdate = true;
       this.lite = low;
-      this.captureHalfRes = settings?.captureHalfRes ?? !high;
-
-      const causticMode: 0 | 1 | 2 = settings?.oceanCaustics
-        ? (settings.oceanCaustics === "lightspace" ? 2 : settings.oceanCaustics === "hessian" ? 1 : 0)
-        : (high ? 2 : tier === "medium" ? 1 : 0);
       this.collars.setActive(high);
-      this.caustics?.setActive(causticMode === 2);
-      this.caustics?.setMode(causticMode);
-
-      const fftTier: QualityTier = this.fftEnabled ? tier : "low";
-      this.fft?.setTier(fftTier);
-      this.syncFftUniforms();
-      if (low) this.fftUpdated = false;
 
       if (this.projectedGrid) {
         this.projectedGrid.setTier(tier);
@@ -540,141 +349,45 @@ export class OceanSystem implements WorldSystem {
         rebindWakeTextures();
       }
 
-      // Tiered reflections: High = PlanarMirror (fallback to Hi-Z SSR if &extras=-planar); Med = Hi-Z SSR; Low = sky IBL.
-      const wantRefl = settings?.oceanReflection ?? (high ? "planar" : tier === "medium" ? "ssr" : "ibl");
-      const usePlanar = this.mirrorEnabled && this.planarEnabled && !low && wantRefl === "planar" && this.planarMirror !== null;
-      const useSsr = this.mirrorEnabled && !low && !usePlanar && (wantRefl === "ssr" || wantRefl === "planar") && this.hizSsr !== null;
-      this.reflectMode = usePlanar ? 2 : useSsr ? 1 : 0;
-      this.material.uniforms.uReflectMode.value = this.reflectMode;
-      this.planarMirror?.setActive(usePlanar, low || useSsr);
-      this.hizSsr?.setActive(useSsr, low || usePlanar);
-      if (!usePlanar && !useSsr) {
-        this.material.uniforms.uMirrorTex.value = this.mirrorFallback;
-        (this.material.uniforms.uMirror.value as THREE.Vector4).x = 0;
-      }
-
-      const refractActive = this.refractEnabled && dpr >= 0.8;
-      this.seabed?.setVisible(refractActive);
-      if (!refractActive) this.sceneCapture?.release();
       this.spray?.setTier(tier);
-      this.spray?.setEnabled(this.sprayEnabled);
-      this.syncFeatures();
-      if (!low && (!this.projectedGrid || !this.wakeRibbons || (this.sprayEnabled && !this.spray) || (high && this.planarEnabled && !this.planarMirror))) {
-        void this.ensureTierModules(tier, registerPrep).then(() => {
-          if (!this.disposed && this.tier !== "low") this.applyQualityFn?.(this.tier, this.lastQualitySettings, this.lastDpr, false);
+      if (!low && needsUpper()) {
+        void this.ensureTierModules(registerPrep).then(() => {
+          if (!this.disposed && this.tier !== "low") applyQuality(this.tier);
         });
       }
     };
-    this.applyQualityFn = applyQuality;
+    applyQuality(initTier);
+    if (quality) this.unsubQuality = quality.onChange((q) => applyQuality(q.tier, true));
 
-    if (quality) {
-      applyQuality(quality.tier, quality.settings, quality.dpr, false);
-      this.unsubQuality = quality.onChange((q) => {
-        applyQuality(q.tier, q, quality.dpr, true);
-      });
-    } else {
-      applyQuality("medium", undefined, 1, false);
-    }
-
+    // The fleet queues live ribbons after update. Draw them only for the main colour pass.
     this.mesh.onBeforeRender = (renderer, _scene, camera) => {
-      const capture = this.sceneCapture;
-      if (!capture) return;
-      const source = ctx.composer?.inputBuffer;
-      const dpr = ctx.services.get("quality")?.dpr ?? 1;
-      const validPass = Boolean(
-        source &&
-        camera === ctx.camera &&
-        renderer.getRenderTarget() === source &&
-        !this.inPreparation,
-      );
-      if (!validPass) {
-        if (dpr < 0.8) capture.release();
-        else capture.uniforms.uCapReady.value = 0;
-        return;
-      }
-      const gl = typeof renderer.getContext === "function" ? (renderer.getContext() as WebGL2RenderingContext | null) : null;
-      const wasScissor = gl && typeof gl.isEnabled === "function" ? gl.isEnabled(gl.SCISSOR_TEST) : false;
-      try {
-        // Only SSR samples roughness mips. Refraction fetches level 0 and planar has its own mipped target.
-        const ssr = !this.lite && this.reflectMode === 1 && this.hizSsr?.enabled ? this.hizSsr : null;
-        if (this.refractEnabled && dpr >= 0.8) {
-          capture.capture(renderer, source!, ctx.camera, this.captureHalfRes, ssr !== null);
-        } else {
-          if (dpr < 0.8) capture.release();
-          else capture.uniforms.uCapReady.value = 0;
-        }
-        // Zero-latency frame-N curved moving wake ribbons (pushed during FleetSystem.update)
-        if (!this.lite && this.wakeRibbons?.active && ctx.rig?.target) {
-          this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt);
-          this.material.uniforms.uWakeLive.value = this.wakeRibbons.texture;
-        }
-        // High PlanarMirror or Medium same-frame Hi-Z SSR inside ocean.onBeforeRender (C1/C4 safe)
-        if (!this.lite && this.reflectMode === 2 && this.planarMirror?.enabled) {
-          this.planarMirror.render(renderer, ctx.scene, ctx.camera, ctx.rig?.target, this.lastDt);
-          this.material.uniforms.uMirrorTex.value = this.planarMirror.uniforms.uMirrorTex.value;
-          (this.material.uniforms.uMirror.value as THREE.Vector4).copy(this.planarMirror.uniforms.uMirror.value);
-        } else if (ssr && capture.uniforms.uCapReady.value > 0.5) {
-          ssr.render(renderer, capture.uniforms.uCapColor.value, capture.uniforms.uCapDepth.value, ctx.camera, this.seaU.value.x, this.lastDt);
-          this.material.uniforms.uMirrorTex.value = ssr.texture;
-          (this.material.uniforms.uMirror.value as THREE.Vector4).copy(ssr.uniforms.uMirror.value);
-        } else {
-          this.material.uniforms.uMirrorTex.value = this.mirrorFallback;
-          (this.material.uniforms.uMirror.value as THREE.Vector4).x = 0;
-        }
-      } finally {
-        renderer.setRenderTarget(source!);
-        if (gl) {
-          if ((renderer.state?.bindFramebuffer?.(gl.READ_FRAMEBUFFER, null) as unknown as boolean | undefined) === false) {
-            gl.bindFramebuffer?.(gl.READ_FRAMEBUFFER, null);
-          }
-        }
-        renderer.state?.setScissorTest?.(wasScissor);
-      }
+      if (this.inPreparation || !this.wakeRibbons?.active || !ctx.rig?.target || camera !== ctx.camera ||
+          renderer.getRenderTarget() !== ctx.composer?.inputBuffer) return;
+      this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt);
+      this.material.uniforms.uWakeLive.value = this.wakeRibbons.texture;
     };
 
     ctx.scene.add(this.mesh, this.collars.mesh);
-    if (this.seabed) ctx.scene.add(this.seabed.mesh);
     if (this.spray) ctx.scene.add(this.spray.mesh);
 
-    const q = new URLSearchParams(location.search);
-    const dbg = q.get("debugWake");
-    if (dbg) {
-      this.material.uniforms.uDebug.value = dbg === "2" ? 2 : dbg === "view" ? 1 : 0;
-      this.seedDebugMovers(layout);
-    }
-    if (q.has("debugSea")) this.material.uniforms.uDebug.value = Number(q.get("debugSea"));
-    if (q.has("sea")) this.setSeaState(Number(q.get("sea")) as SeaState);
-    if (q.has("mirrorK")) {
-      const k = THREE.MathUtils.clamp(Number(q.get("mirrorK")) || 0, 0, 1);
-      if (this.planarMirror) this.planarMirror.strength = k;
-      if (this.hizSsr) this.hizSsr.strength = k;
+    if (import.meta.env.DEV) {
+      const q = sceneParams(location.search);
+      const dbg = q.get("debugWake");
+      if (dbg) {
+        this.material.uniforms.uDebug.value = dbg === "2" ? 2 : dbg === "view" ? 1 : 0;
+        this.seedDebugMovers(layout);
+      }
+      if (q.has("debugSea")) this.material.uniforms.uDebug.value = Number(q.get("debugSea"));
+      if (q.has("sea")) this.setSeaState(Number(q.get("sea")) as SeaState);
     }
     this.seaU.value.copy(this.seaGoal);
 
     const getState = () => this.state;
-    const evalHybridDisp = (x: number, z: number, out: [number, number, number]): void => {
+    const heightAt = (x: number, z: number, point?: Float64Array): number => {
       const coast = this.evalShoalAt(x, z, this.shoalScratch);
-      const sx = this.shoalScratch[0], sz = this.shoalScratch[1], shoalK = this.shoalScratch[2];
-      const damp = dampOf(coast);
-      const shoreDamp = damp * THREE.MathUtils.smoothstep(Math.max(coast, 0), 0, 2.8);
-      const ph = swellPhase(sx, sz, this.time);
-      const swAmp = this.seaU.value.x * damp * this.fftU.uFftWeights.value.w;
-      const cPh = Math.cos(ph) * W0_QA * swAmp;
-      const swY = W0.amp * Math.sin(ph) * swAmp * (1 + 0.24 * shoalK);
-      this.fft!.sampleRawDisplacement(sx, sz, this.fftDispScratch);
-      out[0] = cPh * W0.dirX + this.fftDispScratch[0] * shoreDamp;
-      out[1] = swY + this.fftDispScratch[1] * shoreDamp * (1 + 0.32 * shoalK);
-      out[2] = cPh * W0.dirZ + this.fftDispScratch[2] * shoreDamp;
-    };
-    const heightAtHybrid = (x: number, z: number): number => {
-      let xEst = x, zEst = z;
-      for (let it = 0; it < 2; it++) {
-        evalHybridDisp(xEst, zEst, this.hybridScratch);
-        xEst = x - this.hybridScratch[0];
-        zEst = z - this.hybridScratch[2];
-      }
-      evalHybridDisp(xEst, zEst, this.hybridScratch);
-      return this.hybridScratch[1];
+      const [sx, sz, shoal] = this.shoalScratch;
+      const amp = this.seaU.value.x * dampOf(coast) * (1 + 0.24 * shoal);
+      return point ? pointSwell(sx, sz, this.time, amp, point) : waveHeight(sx, sz, this.time, amp);
     };
 
     const svc: OceanService = {
@@ -687,42 +400,27 @@ export class OceanSystem implements WorldSystem {
         return () => { this.lite = previous; this.inPreparation = prevPrep; };
       },
       prepareTier: (tier) => {
-        if (tier === "low") return;
-        const needUpper = !this.projectedGrid || !this.wakeRibbons || (this.fftEnabled && !this.fft) || (this.mirrorEnabled && !this.hizSsr) || (this.sprayEnabled && !this.spray);
-        const needPlanar = tier === "high" && this.planarEnabled && !this.planarMirror;
-        if (!needUpper && !needPlanar) return;
-        return this.ensureTierModules(tier, registerPrep);
+        return tier !== "low" && needsUpper() ? this.ensureTierModules(registerPrep) : undefined;
       },
-      featureIdentity: (tier) =>
-        `${tier === "low" ? "lite" : "full"}:${this.fftEnabled ? 1 : 0}:${this.refractEnabled ? 1 : 0}:${this.mirrorEnabled ? 1 : 0}:${this.planarEnabled ? 1 : 0}`,
-      mirrorFrustum: () => this.cachedMirrorFrustum,
       setSeaState: (s) => this.setSeaState(s),
       get seaState() { return getState(); },
-      heightAt: (x, z, point) => {
-        if (this.fft && this.fftUpdated && this.fft.uniforms.uFftOn.value > 0.5) {
-          return heightAtHybrid(x, z);
-        }
-        if (!point) return waveHeight(x, z, this.time, this.seaU.value.x) * this.dampAt(x, z);
-        const D = POINT_DAMP_AT;
-        if (!(point[0] === x && point[1] === z && point[D] === this.sdfVersion)) { point[D] = this.sdfVersion; point[D + 1] = this.dampAt(x, z); }
-        return pointSwell(x, z, this.time, this.seaU.value.x, point) * point[D + 1];
-      },
+      heightAt,
       hullHeights: (x, z, bx, bz, px, pz, out, cache) => {
-        if (this.fft && this.fftUpdated && this.fft.uniforms.uFftOn.value > 0.5) {
-          out[0] = heightAtHybrid(x, z);
-          out[1] = heightAtHybrid(x + bx, z + bz);
-          out[2] = heightAtHybrid(x - bx, z - bz);
-          out[3] = heightAtHybrid(x + px, z + pz);
-          out[4] = heightAtHybrid(x - px, z - pz);
+        // The cached phase offsets hold in open water. Each coastal sample bends independently.
+        if (this.coastAt(x, z) >= 56 &&
+            this.coastAt(x + bx, z + bz) >= 56 && this.coastAt(x - bx, z - bz) >= 56 &&
+            this.coastAt(x + px, z + pz) >= 56 && this.coastAt(x - px, z - pz) >= 56) {
+          hullSwell(x, z, bx, bz, px, pz, this.time, this.seaU.value.x, out, cache);
           return;
         }
-        hullSwell(x, z, bx, bz, px, pz, this.time, this.seaU.value.x, out, cache);
-        out[0] *= this.dampAt(x, z);
-        out[1] *= this.dampAt(x + bx, z + bz); out[2] *= this.dampAt(x - bx, z - bz);
-        out[3] *= this.dampAt(x + px, z + pz); out[4] *= this.dampAt(x - px, z - pz);
+        out[0] = heightAt(x, z);
+        out[1] = heightAt(x + bx, z + bz);
+        out[2] = heightAt(x - bx, z - bz);
+        out[3] = heightAt(x + px, z + pz);
+        out[4] = heightAt(x - px, z - pz);
       },
       coastAt: (x, z) => this.coastAt(x, z),
-      dampAt: (x, z) => this.dampAt(x, z),
+      dampAt: (x, z) => dampOf(this.coastAt(x, z)),
       bindDynPool: (tex, intensity, bounds) => {
         this.material.uniforms.uDynPoolTex.value = tex ?? this.dynPoolFallback;
         (this.material.uniforms.uDynPool.value as THREE.Vector4).x = tex ? intensity : 0;
@@ -738,7 +436,7 @@ export class OceanSystem implements WorldSystem {
         }
         this.material.uniforms.uNightGlintCount.value = n;
       },
-      shared: this.fftU,
+      shared,
     };
 
     const wakeSvc: WakeService = {
@@ -805,11 +503,6 @@ export class OceanSystem implements WorldSystem {
     ctx.services.set("spray", spraySvc);
   }
 
-  resize(width: number, height: number): void {
-    this.planarMirror?.resize(width, height);
-    this.hizSsr?.resize(width, height);
-  }
-
   setSeaState(s: SeaState): void {
     const st = Math.max(0, Math.min(3, Math.round(s))) as SeaState;
     this.state = st;
@@ -817,30 +510,15 @@ export class OceanSystem implements WorldSystem {
     this.seaGoal.set(p.amp, p.chop, p.caps, p.bands);
   }
 
-  private syncFftUniforms(): void {
-    if (!this.fftU) return;
-    if (this.fft) {
-      this.fftU.uFftAtlas.value = this.fft.uniforms.uFftAtlas.value;
-      this.fftU.uFftOn.value = this.fft.uniforms.uFftOn.value;
-      this.fftU.uFftScales.value.copy(this.fft.uniforms.uFftScales.value);
-      this.fftU.uFftWeights.value.copy(this.fft.uniforms.uFftWeights.value);
-    } else {
-      this.fftU.uFftAtlas.value = this.fftFallback!;
-      this.fftU.uFftOn.value = 0;
-    }
-  }
-
-  private async ensureTierModules(tier: QualityTier, registerPrep: (entries: PreparationEntry[]) => void): Promise<void> {
-    if (tier === "low" || this.disposed) return;
+  private async ensureTierModules(registerPrep: (entries: PreparationEntry[]) => void): Promise<void> {
+    if (this.disposed) return;
     const sig = this.ctxRef?.signal;
     if (!this.upperTierLoad) {
       this.upperTierLoad = (async () => {
-        const [projMod, ribMod, fftMod, ssrMod, sprayMod] = await abortable(
+        const [projMod, ribMod, sprayMod] = await abortable(
           Promise.all([
             this.projectedGrid ? Promise.resolve(null) : import("./projected-grid"),
             this.wakeRibbons ? Promise.resolve(null) : import("./wake-ribbons"),
-            !this.fft && this.fftEnabled ? import("./fft/fft-system") : Promise.resolve(null),
-            !this.hizSsr && this.mirrorEnabled ? import("./hiz-ssr") : Promise.resolve(null),
             !this.spray && this.sprayEnabled ? import("./spray-system") : Promise.resolve(null),
           ]),
           sig,
@@ -855,17 +533,8 @@ export class OceanSystem implements WorldSystem {
           Object.assign(this.material.uniforms, this.wakeRibbons.uniforms);
           registerPrep(this.wakeRibbons.preparationEntries());
         }
-        if (fftMod && !this.fft) {
-          this.fft = new fftMod.FftWaveSystem();
-          registerPrep(this.fft.preparationEntries());
-          this.syncFftUniforms();
-        }
-        if (ssrMod && !this.hizSsr) {
-          this.hizSsr = new ssrMod.HiZSSR();
-          registerPrep(this.hizSsr.preparationEntries());
-        }
-        if (sprayMod && !this.spray && this.sceneCapture) {
-          this.spray = new sprayMod.SpraySystem({ capture: this.sceneCapture.uniforms });
+        if (sprayMod && !this.spray) {
+          this.spray = new sprayMod.SpraySystem();
           this.spray.setTier(this.tier);
           this.spray.setReefAnchors(this.reefAnchors);
           this.spray.setEnabled(this.sprayEnabled);
@@ -874,30 +543,8 @@ export class OceanSystem implements WorldSystem {
         }
       })();
     }
-    await this.upperTierLoad;
-    if (tier === "high" && this.planarEnabled && !this.planarMirror && !this.disposed) {
-      if (!this.planarLoad) {
-        this.planarLoad = (async () => {
-          const planarMod = await abortable(import("./planar-mirror"), sig);
-          if (this.disposed || this.planarMirror) return;
-          this.planarMirror = new planarMod.PlanarMirror();
-          this.material.uniforms.uPlanarVP = this.planarMirror.uniforms.uPlanarVP;
-        })();
-      }
-      await this.planarLoad;
-    }
-  }
-
-  private syncFeatures(): void {
-    const key = this.material.customProgramCacheKey();
-    if (key !== this.featureKey) { this.featureKey = key; this.material.needsUpdate = true; }
-  }
-
-  private texel(x: number, z: number): number {
-    const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
-    if (u < 0 || u > 1 || v < 0 || v > 1) return -1;
-    const n = this.sdfSize;
-    return Math.min(n - 1, Math.floor(v * n)) * n + Math.min(n - 1, Math.floor(u * n));
+    try { await this.upperTierLoad; }
+    finally { this.upperTierLoad = null; }
   }
 
   /**
@@ -993,16 +640,19 @@ export class OceanSystem implements WorldSystem {
     return (top + (bot - top) * tz) / 255;
   }
 
-  private evalShoalAt(x: number, z: number, out: [number, number, number]): number {
+  private coastAt(x: number, z: number): number {
     const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
-    if (u < 0 || u > 1 || v < 0 || v > 1) {
-      out[0] = x; out[1] = z; out[2] = 0;
-      return 200;
-    }
+    if (u < 0 || u > 1 || v < 0 || v > 1) return 200;
     const k = sdfMainlandFade(x, z, this.scx, this.scz);
     const r = this.sampleCoastLinear(u, v);
-    const coast = ((k > 0 ? r + (1 - r) * k : r) - 0.5) * SDF_COAST_RANGE;
+    return (r + (1 - r) * k - 0.5) * SDF_COAST_RANGE;
+  }
+
+  private evalShoalAt(x: number, z: number, out: [number, number, number]): number {
+    const coast = this.coastAt(x, z);
     if (coast < 56) {
+      const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
+      const k = sdfMainlandFade(x, z, this.scx, this.scz);
       const g = this.sampleDepthLinear(u, v);
       const depth = (k > 0 ? g + (1 - g) * k : g) * 40;
       const eS = 0.004;
@@ -1017,22 +667,6 @@ export class OceanSystem implements WorldSystem {
       out[0] = x; out[1] = z; out[2] = 0;
     }
     return coast;
-  }
-
-  private coastAt(x: number, z: number): number {
-    const i = this.texel(x, z);
-    if (i < 0) return 200;
-    const c = coastOf(this.coastR[i]), k = sdfMainlandFade(x, z, this.scx, this.scz);
-    return k > 0 ? c + (SDF_COAST_RANGE / 2 - c) * k : c;
-  }
-
-  private dampAt(x: number, z: number): number {
-    const i = this.texel(x, z);
-    if (i < 0) return 1;
-    const k = sdfMainlandFade(x, z, this.scx, this.scz);
-    if (!(k > 0)) return DAMP_BY_BYTE[this.coastR[i]];
-    const c = coastOf(this.coastR[i]);
-    return dampOf(c + (SDF_COAST_RANGE / 2 - c) * k);
   }
 
   private seedDebugMovers(layout: HarbourLayout): void {
@@ -1058,7 +692,6 @@ export class OceanSystem implements WorldSystem {
     for (let i = 0; i < n * n; i++) this.coastR[i] = data[i * 4];
     this.buildSdfMipmaps();
     tex.needsUpdate = true;
-    this.sdfVersion++;
   }
 
   private buildReefSprayAnchors(layout: HarbourLayout): Array<[number, number, number, number]> {
@@ -1093,30 +726,15 @@ export class OceanSystem implements WorldSystem {
     this.collars.beginFrame();
     this.wakeRibbons?.beginFrame();
     this.spray?.beginFrame();
-    this.syncFeatures();
 
-    const fogAmt = THREE.MathUtils.smoothstep(ctx.services.get("readings")?.fog ?? 0, 0, 1);
-    const precipAmt = Math.max(ctx.uniforms.uPrecip.value.x, ctx.uniforms.uPrecip.value.y);
-    this.planarMirror?.setConditions(fogAmt, precipAmt);
-    this.hizSsr?.setConditions(fogAmt, precipAmt);
-    // H12: compute High PlanarMirror frustum before FleetSystem.update poses vessels
-    this.cachedMirrorFrustum = this.reflectMode === 2 && this.planarMirror?.enabled && ctx.camera
-      ? this.planarMirror.updateFrustum(ctx.camera, ctx.rig?.target)
-      : null;
-
-    if (this.awaitGround || this.seabedAwaitingGround) {
+    if (this.awaitGround) {
       const ground = ctx.services.get("ground");
       if (ground?.heights) {
-        if (this.awaitGround) {
-          this.awaitGround = false;
-          this.rebuildFromGround(ground);
-        }
-        if (this.seabedAwaitingGround) {
-          this.seabedAwaitingGround = false;
-          this.seabed?.rebuild(this.sdfData, this.sdfSize, ground);
-        }
+        this.awaitGround = false;
+        this.rebuildFromGround(ground);
       }
     }
+
     this.clock ??= new MotionClock(ensureMotionService(ctx));
     this.time = this.seaTime.value = this.clock.step(frame.delta);
     ensureGustService(ctx).tick(ctx, frame);
@@ -1131,17 +749,7 @@ export class OceanSystem implements WorldSystem {
     this.lastWindDir[0] = wdx;
     this.lastWindDir[1] = wdz;
 
-    // 3-cascade WebGL2 FFT + 64^2 CPU buoyancy mirror (High & Medium only)
-    const storm = THREE.MathUtils.smoothstep(this.seaU.value.x, 0.3, 0.85);
-    if (this.fft && !this.lite && ctx.renderer) {
-      const windSpeed = 4.5 + ws.y * 12.5 + storm * 6.0;
-      this.fft.update(ctx.renderer, this.time, windSpeed, wdx, wdz, this.seaU.value.x, this.seaU.value.y);
-      this.fftUpdated = true;
-      this.syncFftUniforms();
-      this.wake.bindFft(this.fft.uniforms.uFftAtlas.value, this.fft.uniforms.uFftScales.value, 1, this.seaU.value.x, storm);
-    } else {
-      this.wake.bindFft(null, null, 0, this.seaU.value.x, storm);
-    }
+    this.wake.storm = THREE.MathUtils.smoothstep(this.seaU.value.x, 0.3, 0.85);
 
     // Update camera-centered Projected Grid corners for this frame
     if (this.projectedGrid && !this.lite && ctx.camera && ctx.rig?.target) {
@@ -1170,23 +778,6 @@ export class OceanSystem implements WorldSystem {
     u.uWake.value = this.wake.texture;
     u.uWakeRgba.value = this.wake.wakeMode === "rgba16f" ? 1 : 0;
     if (!this.wakeRibbons?.active) u.uWakeLive.value = this.wake.live;
-
-    if (this.caustics && this.tier === "high" && ctx.rig?.target) {
-      const sunUp = THREE.MathUtils.clamp(ctx.uniforms.uSunDir.value.y * 3, 0, 1) * (1 - ctx.uniforms.uNight.value);
-      this.caustics.render(ctx.renderer, ctx.rig.target.x, ctx.rig.target.z, sunUp);
-    }
-    this.hourLight(ctx);
-  }
-
-  private hourLight(ctx: EngineContext): void {
-    const tod = ctx.timeOfDay, u = this.material.uniforms;
-    if (!tod) return;
-    u.uBloomT.value = tod.bloomThreshold;
-    const s = (this.hourTod ??= new TimeOfDay());
-    s.keyframes = tod.keyframes; s.season = tod.season;
-    s.hour = 12; s.apply(this.noonU);
-    s.hour = tod.hour; s.apply(this.hourU);
-    seaHour(this.hourU, this.noonU, u.uSeaHour.value as THREE.Vector4, u.uSeaLow.value as THREE.Vector2);
   }
 
   dispose(ctx: EngineContext): void {
@@ -1195,36 +786,13 @@ export class OceanSystem implements WorldSystem {
     this.unsubQuality = null;
     for (const unreg of this.unregPrep) unreg();
     this.unregPrep.length = 0;
-    this.cachedMirrorFrustum = null;
-    this.planarMirror?.dispose();
-    this.planarMirror = null;
-    this.hizSsr?.dispose();
-    this.hizSsr = null;
-    this.fft?.dispose();
-    this.fft = null;
-    this.fftUpdated = false;
     this.wakeRibbons?.dispose();
     this.wakeRibbons = null;
-    this.sceneCapture?.dispose();
-    this.sceneCapture = null;
     if (this.spray) {
       ctx.scene.remove(this.spray.mesh);
       this.spray.dispose();
       this.spray = null;
     }
-    if (this.seabed) {
-      ctx.scene.remove(this.seabed.mesh);
-      this.seabed.dispose();
-      this.seabed = null;
-    }
-    this.caustics?.dispose();
-    this.caustics = null;
-    this.causticFallback?.dispose();
-    this.causticFallback = null;
-    this.mirrorFallback?.dispose();
-    this.mirrorFallback = null;
-    this.fftFallback?.dispose();
-    this.fftFallback = null;
     if (this.collars) {
       ctx.scene.remove(this.collars.mesh);
       this.collars.dispose();

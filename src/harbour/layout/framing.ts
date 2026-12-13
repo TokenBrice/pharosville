@@ -6,14 +6,14 @@ import type { HarbourLayout, Vec3 } from "./types";
  * Aspect-aware framing for squarer and portrait screens (unfolded foldables, tablets).
  *
  * The layout's camera presets are composed for ~16:10. Narrower than FIT_BELOW_ASPECT the preset is
- * refitted so the hero composition (the Pharos with its statue, the harbour mouth, the Customs House
- * and the Mint) keeps the horizontal room it has at FIT_BELOW_ASPECT: the camera backs off along its
+ * refitted so the hero composition (the Pharos with its statue, the harbour mouth, the Customs House,
+ * the Mint and the Shoals) keeps the horizontal room it has at FIT_BELOW_ASPECT: the camera backs off along its
  * own line of sight and, the narrower the screen, the more the hero is centred. At or above
  * FIT_BELOW_ASPECT the preset is returned untouched, so the 16:10 framing never changes, and the fit
  * is continuous at the threshold.
  *
  * D12 (portrait composition). With the 3D mainland retired (E02) the far land is the sky card's painted ridges,
- * which the sky keeps a fixed fifth below the frame's top and always beyond the island: the horizon composes
+ * which the sky keeps just under a quarter of the way down the frame and always beyond the island: the horizon composes
  * itself at every aspect, pan and zoom. What the fit owns is the frame's foot. Given the island's foot outline
  * (footPoints), a framing that would leave open sea under the island and its harbours comes in along its line of
  * sight, never past the hero's margin, until they reach the bottom edge: squarer screens frame the island's
@@ -41,6 +41,8 @@ export function heroPoints(layout: HarbourLayout): Vec3[] {
   if (pharos && mouth) pts.push([(pharos[0] + mouth[0]) / 2, 0, (pharos[2] + mouth[2]) / 2]);
   if (customs) pts.push([customs[0], customs[1] + 20, customs[2]]);
   if (mint) pts.push([mint[0], mint[1] + 12, mint[2]]);
+  const reef = lm("shoals");
+  if (reef) pts.push([...reef]);
   return pts;
 }
 
@@ -101,7 +103,10 @@ export function fitPresetToAspect(p: CameraPreset, aspect: number, pts: readonly
   const centre = THREE.MathUtils.clamp((FIT_BELOW_ASPECT - aspect) / (FIT_BELOW_ASPECT - CENTRE_AT_ASPECT), 0, 1);
   // the hero's horizontal room at the threshold, eased toward a margin as it is centred
   const refX = Math.max(Math.abs(ref.x0), Math.abs(ref.x1));
-  const roomX = refX + (Math.min(refX, MARGIN_X) - refX) * centre;
+  // For the closer landing the reef and Mint sit on the margins. The overview retains
+  // the original tighter limit so its lower coast stays in the frame.
+  const framed = refX > MARGIN_X ? 0.87 : refX;
+  const roomX = refX + (framed - refX) * centre;
   const roomY = Math.max(0.9, Math.abs(ref.y0), Math.abs(ref.y1));
   const yaw = THREE.MathUtils.degToRad(p.yawDeg);
   const tanHalf = Math.tan(THREE.MathUtils.degToRad(p.fovDeg) / 2);

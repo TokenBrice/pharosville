@@ -188,6 +188,16 @@ describe("projected source sentences in hover, panel and ledger", () => {
     expect(screen.getByText("At least 60% of tracked supply is observed off peg.")).toBeTruthy();
   });
 
+  it("keeps the weather caption and the stress disclosure in agreement for nearly complete supply", async () => {
+    await setup((u) => {
+      const first = (u.stablecoins.peggedAssets as Array<Record<string, unknown>>)[0];
+      (u.stablecoins.peggedAssets as unknown[]).push({ ...first, id: "unread", circulating: { peggedUSD: 1 }, chainCirculating: {} });
+    });
+    panel(landmark("storm-mast"));
+    expect(screen.getByText(/Stress readings: partial. Observed across 99.99%/)).toBeTruthy();
+    expect(screen.getByText(/covering 99.99% of tracked supply/)).toBeTruthy();
+  });
+
   it("stale partial coverage retains both qualifications and never rounds into full coverage", async () => {
     await setup((u) => {
       u.pegSummary._meta = { updatedAt: TRUTH_NOW / 1000 - 7200, ageSeconds: 7200, status: "stale" };

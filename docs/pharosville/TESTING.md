@@ -189,9 +189,16 @@ Inspect every image/filmstrip pair: a numerical pass cannot approve scenery
 or motion changes. Record GPU/driver/browser, viewport/DPR, quality,
 thermal/battery state and contention alongside evidence.
 
-Use `?prof=gpu` for completed, frame/state-tagged per-pass GPU queries; query
-submission or the latest available result is not the cost of the current
-frame. Exercise the timer-unavailable lane separately. Tier/weather/seasonal
+Use `?prof=gpu` for completed, frame/state-tagged per-pass GPU queries.
+For ordinary governor measurements, `timing.governorTail` records the queue
+at the end of the window. The harness waits for those submissions to retire
+and reports the remaining count in `governorDrain.pendingQueries`. Later
+frames keep drawing and can have their own outstanding queries. A disjoint
+sample, a timeout or a missing GPU timer leaves the GPU cost unverified.
+Report the browser's frame timestamps and callback intervals separately
+from GPU time. Neither measures physical display scanout.
+
+Exercise the timer-unavailable lane separately. Tier/weather/seasonal
 preparation needs both KHR-present and KHR-absent runs: the latter remains
 correct but synchronous driver compilation can block, so report observed
 transition maxima rather than claiming a non-blocking guarantee.

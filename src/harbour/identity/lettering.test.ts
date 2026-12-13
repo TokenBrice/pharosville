@@ -21,19 +21,19 @@ const smoothstep = (e0: number, e1: number, x: number) => {
 };
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const silver = (night: number) => smoothstep(0.5, 0.65, night);
-const density = (night: number) => mix(mix(0.86, 0.55, smoothstep(0.0, 0.15, night)), 0.13, silver(night));
+const density = (night: number) => mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, night)), 0.13, silver(night));
 const halo = (night: number) => 1 - smoothstep(0.0, 0.12, night);
 
 describe("chart lettering tone by the hour", () => {
-  it("keeps the day print and the night silver exactly as they were", () => {
-    expect([density(0), silver(0), halo(0)]).toEqual([0.86, 0, 1]);           // noon: dark ink .86, the full pale halo
+  it("prints dark strokes over jade water and keeps the night silver faint", () => {
+    expect([density(0), silver(0), halo(0)]).toEqual([0.8, 0, 1]);           // noon: dark ink .80, the full pale halo
     expect([density(1), silver(1), halo(1)]).toEqual([0.13, 1, 0]);           // night: faint silver .13, no halo
   });
 
   it("holds a thinner dark print through dawn, the golden hour and sunset, and turns silver only after sunset", () => {
     for (let n = 0.12; n <= 0.5; n += 0.01) {
       expect(silver(n)).toBe(0);                                              // dark ink, never a mid-grey glow
-      expect(density(n)).toBeGreaterThanOrEqual(0.55 - 1e-9);                 // still a legible print
+      expect(density(n)).toBeGreaterThanOrEqual(0.52 - 1e-9);                 // still a legible print
       expect(halo(n)).toBe(0);                                                // the pale knock-out is gone by sunset
     }
     for (let n = 0.65; n <= 1; n += 0.05) expect(silver(n)).toBe(1);
@@ -43,8 +43,9 @@ describe("chart lettering tone by the hour", () => {
 
   it("is the shader's law", () => {
     const src = readFileSync(resolve(__dirname, "lettering.ts"), "utf8");
+    expect(src).toContain("float d = texture2D(uAtlas, vUv).r;");
     expect(src).toContain("float silver = smoothstep(0.5, 0.65, uNight);");
-    expect(src).toContain("float dens = mix(mix(0.86, 0.55, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;");
+    expect(src).toContain("float dens = mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;");
     expect(src).toContain("vec3 ink = mix(uInkDay, uInkNight, silver);");
     expect(src).toContain("gl_FragColor = vec4(uHaloCol, halo * uHalo * (1.0 - smoothstep(0.0, 0.12, uNight)) * vA);");
     // the day knock-out is a faint wash (.12 printed a pale rim round the names on the deeper v1.6.0 sea)

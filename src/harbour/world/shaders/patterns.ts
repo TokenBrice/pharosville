@@ -1,4 +1,4 @@
-import { PATTERN_LEAF_EVERGREEN } from "./constants";
+import { PATTERN_LEAF_EVERGREEN, PATTERN_STONE, PATTERN_TILE, PATTERN_TIMBER, PATTERN_POND } from "./constants";
 
 // ------------------------------------------------------------------ GLSL
 
@@ -80,7 +80,7 @@ float hbLeafCell(vec3 p) {
   vec3 b = floor(p - 0.5); float md = 4.0;
   for (int k = 0; k < 2; k++) for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
     vec3 c = b + vec3(float(i), float(j), float(k));
-    vec3 r = c + 0.5 + (fract(hbWhite(c + 23.0) * vec3(1.0, 17.31, 53.71)) - 0.5) * 0.22 - p;
+    vec3 r = c + 0.5 + (fract(hbWhite(c + 23.0) * vec3(1.0, 17.31, 53.71)) - 0.5) * 0.63 - p;
     md = min(md, dot(r, r));
   }
   return sqrt(md);
@@ -100,6 +100,12 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
   float dPxyz = dPxy + dP.z;
   vec3 W = vec3(vHbWorld.x, -vHbWorld.z, vHbWorld.y);
   float dW = fwidth(W.x) + fwidth(W.y);
+  #ifdef HB_FLEET
+    // Three strakes follow the sheer. Unpainted Titans keep their authored colour and metre scale.
+    bool topside = abs(vPaintA.w - 2.0) < 0.5 || abs(vPaintA.w - 4.0) < 0.5;
+    float sz = topside ? vPaintB.w * 3.0 : (P.z - 0.065 * P.x * clamp(vPaintC.x, -1.2, 1.2)) / 0.64;
+    float ds = fwidth(sz) + 1e-4;
+  #endif
   float f = 1.0;
   vec3 hue = vec3(0.0);
   rough = 0.78;
@@ -255,7 +261,9 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
       bumpH = (pow(rib, 0.78) - 0.5) * 0.044 * hbBumpFade(du, 0.34)
             + (courseStep - 0.45) * 0.024 * hbBumpFade(dP.z, 0.36);
     #endif
-  } else if (pid < 8.5 || abs(pid - ${PATTERN_LEAF_EVERGREEN.toFixed(1)}) < 0.25) {
+  } else if (hbLeafPid(pid) > 0.5) {
+    // The garden's small, painted pads already carry the broad light and dark clumps.
+    if (hbGardenLeaf(pid) > 0.5) return vec3(0.98 + 0.14 * N.z);
     float dPleaf = max(dP.x, max(dP.y, dP.z));
     #ifdef HB_VEG_INSTANCED
       vec3 Pl = P + vVegMeta.w * 17.0;
@@ -278,6 +286,13 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
         + vec3(0.018, 0.010, -0.014) * (tuft - 0.5) * fineLeaf;
     float upCrown = smoothstep(0.22, 0.84, N.z);
     rough = mix(0.78, 0.50, upCrown * smoothstep(0.30, 0.72, macroClump * 0.5 + clump * 0.5));
+    if (hbIs(pid, ${PATTERN_LEAF_EVERGREEN.toFixed(1)}) > 0.5) {
+      // Broken yellow-green tips, with a broad blue shadow beneath each pad.
+      float tips = smoothstep(0.49, 0.68, clump * 0.41 + tuft * 0.59 + sprig * 0.15) * fineLeaf * upCrown;
+      f *= 1.0 + 0.24 * tips - 0.09 * fineLeaf;
+      hue += vec3(0.36, 0.10, -0.16) * tips + vec3(-0.08, -0.035, 0.12) * (1.0 - upCrown);
+      rough = mix(rough, 0.78, 0.60);
+    }
     #ifndef HB_LITE
       bumpH = (macroClump - 0.5) * 0.18 * hbBumpFade(dPleaf, 2.0)
             + (clump - 0.5) * 0.13 * hbBumpFade(dPleaf, 1.0)
@@ -289,20 +304,19 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
         float rosette = 1.0 - smoothstep(0.14, 0.66, dCell);
         float cavity = smoothstep(0.42, 0.76, dCell);
         f *= mix(1.0, 1.04 - 0.22 * cavity, cellFade);
-        bumpH += (rosette - 0.45) * 0.048 * cellFade;
+        bumpH += (rosette - 0.45) * 0.024 * cellFade;
       }
     #endif
   } else if (pid < 9.5) {
     #ifdef HB_FLEET
-      float ux = clamp(vPaintC.x, -1.2, 1.2);
-      float sz = P.z - 0.065 * P.x * ux;
-      float sp = 0.28;
-      float dS = dP.z + dP.x * 0.14;
+      float seam = 1.0 - smoothstep(0.024 - ds, 0.024 + ds, abs(fract(sz + 0.5) - 0.5));
+      float grain = hbNoise(vec3(P.x * 0.55, P.y * 0.55, sz * 5.0)) - 0.5;
+      f = 1.0 + (0.08 * grain - 0.28 * seam) * hbFine(ds, 0.52);
+      rough = 0.68;
     #else
       float sz = P.z;
       float sp = 0.36;
       float dS = dP.z;
-    #endif
     float fineS = hbFine(dS, sp);
     float si = floor(sz / sp);
     float stRnd = hbWhite(vec3(si, 4.0, 9.0)) - 0.5;
@@ -316,6 +330,7 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
       float crest = sin(lap * 3.14159265);
       float caulk = hbGroove(sz, sp, 0.065, dS) - 0.88;
       bumpH = (caulk * 0.024 + (crest - 0.5) * 0.008 + grain * 0.004) * hbBumpFade(dS, sp);
+    #endif
     #endif
   } else if (pid < 10.5) {
     float st1 = hbFbm(P * vec3(0.6, 0.6, 0.14));
@@ -366,6 +381,36 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
       bumpH = (sCourse - 0.5) * 0.018 * hbBumpFade(dP.z, 0.26)
             + (hbGroove(u + srow * 0.2, 0.4, 0.06, du) - 0.85) * 0.012 * hbBumpFade(du, 0.4);
     #endif
+  #if !defined(HB_FLEET) && !defined(HB_VEG_INSTANCED)
+  } else if (hbIs(pid, ${PATTERN_TIMBER.toFixed(1)}) > 0.5) {
+    // Long split fibres on cedar posts, broken transverse marks on the tops.
+    float fine = hbFine(dPxyz, 0.55);
+    if (fine > 0.0) {
+      float grain = hbNoise(P * vec3(5.8, 5.8, 0.67));
+      float split = smoothstep(0.64, 0.83, grain);
+      f = 1.0 + (0.13 - grain * 0.25 - split * 0.19) * fine;
+      hue = vec3(0.075, 0.0, -0.07) * (grain - 0.5) * fine;
+      bumpH = -split * 0.012 * fine;
+    }
+  } else if (hbIs(pid, ${PATTERN_STONE.toFixed(1)}) > 0.5) {
+    float stratum = hbNoise(P * vec3(0.62, 0.75, 2.9));
+    float vein = smoothstep(0.57, 0.68, stratum) * hbFine(dPxyz, 1.3);
+    f = 0.96 + 0.16 * vein;
+    hue = vec3(-0.08, 0.018, 0.055) * (stratum - 0.5);
+    rough = 0.86;
+    bumpH = vein * 0.018;
+  } else if (hbIs(pid, ${PATTERN_TILE.toFixed(1)}) > 0.5) {
+    float fine = hbFine(dP.z, 0.32);
+    float row = floor(P.z / 0.32);
+    float ridge = hbLine(P.z, 0.32, 0.13, dP.z);
+    float seam = hbLine(u + 0.28 * row, 0.56, 0.06, du) * hbFine(du, 0.56);
+    f = 1.0 - ridge * 0.22 + fine * (0.13 * (hbWhite(vec3(row, 0.0, 2.0)) - 0.5) - 0.12 * seam);
+    rough = 0.71;
+    bumpH = -ridge * 0.016 * fine;
+  } else if (hbIs(pid, ${PATTERN_POND.toFixed(1)}) > 0.5) {
+    rough = 0.62;
+    return vec3(1.0);
+  #endif
   } else {
     rough = 0.88;
     #ifndef HB_LITE
@@ -383,8 +428,7 @@ vec3 hbPattern(float pid, out float rough, out float bumpH) {
   #if defined(HB_FLEET) || defined(HB_VEG_INSTANCED)
     float facet = 0.0;
   #else
-    float organic = step(abs(pid - 5.0), 0.25) + step(abs(pid - 6.0), 0.25) + step(abs(pid - 8.0), 0.25)
-                  + step(abs(pid - ${PATTERN_LEAF_EVERGREEN.toFixed(1)}), 0.25) + step(abs(pid - 15.0), 0.25);
+    float organic = step(abs(pid - 5.0), 0.25) + step(abs(pid - 6.0), 0.25) + hbLeafPid(pid) + step(abs(pid - 15.0), 0.25);
     float facet = (hbWhite(floor(vHbLocalN * 23.0) + 3.0) - 0.5) * (1.0 - min(organic, 1.0));
   #endif
   return f * fworld * (1.0 + facet * 0.05) * (1.0 + hue);

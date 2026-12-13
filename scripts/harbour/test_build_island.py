@@ -29,6 +29,34 @@ class IslandTest(unittest.TestCase):
         self.assertTrue(set(build.INPUTS).isdisjoint(build.OUTPUTS))
         self.assertFalse(any(p.parts[0] in ('agents', 'outputs') for p in build.INPUTS))
 
+    def test_quay_footings_within_half_a_coast_texel(self):
+        import numpy as np
+        from PIL import Image
+        from scipy.ndimage import map_coordinates
+
+        x0, z0, x1, z1 = build.read(build.ROOT / build.LAYOUT)['sea']['bounds']
+        with Image.open(build.ROOT / build.PUB / 'sea-sdf.webp') as sea:
+            red = np.array(sea.getchannel('R'), dtype=float)
+        points = np.concatenate(build.read(build.ROOT / build.QUAY)['footings'])
+        # Same bilinear texel centres as coastDistance, with Blender y = -z.
+        dx, dz = (x1 - x0) / sea.width, (z1 - z0) / sea.height
+        rows, cols = (points[:, 1] + z1) / dz - 0.5, (points[:, 0] - x0) / dx - 0.5
+        samples = map_coordinates(red, [rows, cols], order=1, cval=255)
+        self.assertLessEqual((samples.max() / 255 - 0.5) * 128, dx / 2)
+
+    def test_scenery_cannot_change_navigation(self):
+        for path in (build.LAYOUT, build.SEEDS, build.PUB / 'walkways.json'):
+            (self.stage / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(build.ROOT / path, self.stage / path)
+        build.check_navigation(self.stage)
+        for path, key in ((build.LAYOUT, 'piers'), (build.SEEDS, 'legs'), (build.PUB / 'walkways.json', 'cartway')):
+            original = build.read(build.ROOT / path)
+            original[key].pop()
+            (self.stage / path).write_text(json.dumps(original))
+            with self.assertRaisesRegex(ValueError, 'Navigation changed: .* ' + key):
+                build.check_navigation(self.stage)
+            shutil.copyfile(build.ROOT / path, self.stage / path)
+
     def test_staged_seed_matches_layout_without_touching_the_installed_cache(self):
         self.assertIn(build.SEEDS, build.TARGETS)
         original = build.inventory(build.ROOT, [build.SEEDS])

@@ -7,13 +7,13 @@ import { createWorldUniforms } from "./uniforms";
 import { HarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { formatShaderVerdicts, matrixExitCode } from "../../../scripts/harbour/shader-matrix-core.mjs";
 
-it("enumerates actual calendar identities once, keeping correlated bare/stooks/crop/biolum switches", () => {
-  const recipes = calendarRecipes(), seen = new Set(recipes.map((r) => `${r.key}:${r.biolum}`));
+it("enumerates actual calendar identities once, keeping correlated bare/stooks/crop switches", () => {
+  const recipes = calendarRecipes(), seen = new Set(recipes.map((r) => r.key));
   expect(seen.size).toBe(recipes.length);
   const u = createWorldUniforms(), materials = new HarbourMaterials(u);
   for (let day = 1; day <= 365; day++) {
     u.uSeasonPhase.value = (day - 1) / 365; u.uFoliage.value.set(...seasonWeights(day));
-    expect(seen.has(`${shaderFeatureKey(materials.featureIdentity())}:${u.uFoliage.value.y > 0.001}`)).toBe(true);
+    expect(seen.has(shaderFeatureKey(materials.featureIdentity()))).toBe(true);
   }
   const ids: string[] = [];
   visitShaderRecipes(({ id, material, geometry }) => {
@@ -22,6 +22,10 @@ it("enumerates actual calendar identities once, keeping correlated bare/stooks/c
     if (id.includes("/predepth")) expect(material).toBeInstanceOf(THREE.MeshDepthMaterial);
   });
   expect(ids.length).toBe(new Set(ids).size);
+  expect(ids.filter((id) => id.startsWith("ocean/"))).toEqual([
+    "ocean/full", "ocean/low", "ocean/wake-decay-rgba", "ocean/wake-stationary", "ocean/wake-collar", "ocean/wake-ribbon", "ocean/spray",
+  ]);
+  expect(ids).toEqual(expect.arrayContaining(["sky/dome", "post/grade-dither", "post/fxaa"]));
   for (const recipe of recipes) for (const lite of [false, true]) {
     const signature = recipe.key + (lite ? "_lite" : "");
     for (const mode of ["static", "instanced"]) for (const pass of ["colour", "depth", "predepth"]) expect(ids).toContain(`kit/${signature}/${mode}/${pass}`);

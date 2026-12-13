@@ -24,19 +24,10 @@ def build_titan_lod(R, coll=None):
     secs = []
     for i in range(n + 1):
         u = -1.0 + 2.0 * i / n
-        w = H.w(u)
-        zt = H.zt(u)
+        # Keep the painted frieze and waterline on the same stations as the near hull.
+        profile = H.titan_profile(u)
         zk = H.zk(u)
-        fb = H.fb
-        # 4-segment hull profile per side (keeps hull at ~72 tris so hero boxes/oars/sails fit cleanly <= 220/240!)
-        pr = [
-            ('stripe', w, zt),
-            ('top', w * 0.99, zt - 0.22 * fb),
-            ('band', w * 0.985, zt - 0.54 * fb),
-            ('boot', w * 0.94, H.boot * 1.15),
-            ('bottom', w * 0.80, -0.05 * fb),
-            (None, 0.0, zk),
-        ]
+        pr = [('stripe', profile[2][1], H.zt(u)), *profile[4:9], profile[-1]]
         port = [mb.vert((H.x(u, z), y, z)) for _, y, z in pr[:-1]]
         stb = [mb.vert((H.x(u, z), -y, z)) for _, y, z in pr[:-1]]
         k = mb.vert((H.x(u, zk), 0.0, zk))

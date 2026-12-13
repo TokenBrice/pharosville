@@ -7,7 +7,9 @@ import { SunRig } from "./sun";
 import { mergeStaticMeshes } from "../engine/static-merge";
 import { updateSway } from "./sway";
 import { graphicsValidity } from "../engine/graphics";
-import { enableReflectLayer } from "../ocean/reflect-layer";
+import { buildCrown } from "./garden/crown";
+import { buildGarden } from "./garden/grove";
+import { buildQuay } from "./garden/quay";
 
 export const ISLAND_URL = "/harbour/island.glb";
 export const TERRAIN_SPLAT_URL = "/harbour/terrain-splat.webp";
@@ -40,6 +42,7 @@ export class IslandSystem implements WorldSystem {
   readonly name = "island";
   readonly sun = new SunRig(4096);
   private root: THREE.Object3D | null = null;
+  private readonly generated = new Set<THREE.BufferGeometry>();
   private fallbackSea: THREE.Mesh | null = null;
   private readonly fallbackBg = new THREE.Color();
   private ground: GroundService | null = null;
@@ -50,7 +53,7 @@ export class IslandSystem implements WorldSystem {
     if (!layout) throw new Error("[harbour] island needs the layout service");
     const mats = getHarbourMaterials(ctx);
     const preparation = ctx.services.get("preparation");
-    getLightsStore(ctx); // register 'lights' early so the fleet can add riding lights in its own init
+    const lamps = getLightsStore(ctx);
     const { min, max } = layout.bounds;
     this.sun.bounds.set(min[0], min[2], max[0], max[2]);
     this.sun.topY = Math.min(60, max[1]);
@@ -64,9 +67,13 @@ export class IslandSystem implements WorldSystem {
       return h.bindMaps;
     });
 
+    const additions: THREE.Mesh[] = [];
     try {
       const [gltf] = await Promise.all([ctx.assets.gltf(ISLAND_URL), terrainReady]);
       retireMainland(gltf.scene);
+      // Include the new ground and roofs in the same depth, shadow, light and height fields as the island.
+      additions.push(...buildGarden(lamps), ...buildCrown(lamps, layout), ...buildQuay(lamps));
+      gltf.scene.add(...additions);
       mats.apply(gltf.scene, { deferStatic: (mesh) => mesh.name.startsWith("island_") });
       this.root = gltf.scene;
     } catch (e) {
@@ -78,12 +85,12 @@ export class IslandSystem implements WorldSystem {
       this.root = s.group;
     }
     this.root.name = this.root.name || "harbour-island";
-    // Enable LAYER_REFLECT before static-merge so merged island chunks inherit identical layer masks (M7).
-    enableReflectLayer(this.root);
-    // the island's four chunks never move: one draw per material (main pass and shadow pass) instead of four
+    // Static island and garden chunks share a draw per compatible material.
     const chunks: THREE.Mesh[] = [];
     this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.name.startsWith("island_")) chunks.push(o as THREE.Mesh); });
-    mergeStaticMeshes(chunks, this.root, "island");
+    for (const mesh of mergeStaticMeshes(chunks, this.root, "island")) this.generated.add(mesh.geometry);
+    // AssetStore owns the imported buffers, but a singleton generated mesh may survive the merge.
+    for (const mesh of additions) if (mesh.parent === this.root) this.generated.add(mesh.geometry);
     // A source rejected by the merger (for example a singleton fallback chunk) still needs its bake.
     this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) dequantizeForPatterns(o as THREE.Mesh); });
     ctx.scene.add(this.root);
@@ -122,6 +129,9 @@ export class IslandSystem implements WorldSystem {
     this.sun.dispose();
     ctx.services.delete("sun");
     if (this.root) ctx.scene.remove(this.root);
+    for (const geometry of this.generated) geometry.dispose();
+    this.generated.clear();
+    this.root = null;
     if (this.fallbackSea) { ctx.scene.remove(this.fallbackSea); this.fallbackSea.geometry.dispose(); }
     // Engine disposes systems in reverse registration order: lights has released its pillar sampler.
     this.ground?.dispose();
@@ -129,5 +139,6 @@ export class IslandSystem implements WorldSystem {
     this.terrainDetail?.dispose();
     this.terrainDetail = null;
     ctx.services.delete("ground");
+    ctx.services.delete("lights");
   }
 }

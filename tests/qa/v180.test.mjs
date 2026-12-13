@@ -11,13 +11,13 @@ const capture = (input, id) => input.captures.find((c) => c.id === id);
 const samples = (input, id, ms) => capture(input, id).data.scenarios[0].runs.forEach((r) => r.rawGpuSamples.forEach((s) => s.ms = ms));
 
 describe("Q2 extras matrix and budget", () => {
-  it("covers both low suns, night, DANGER, calm mirror and every staged score on Low", () => {
+  it("covers both low suns, night, DANGER, calm noon and every staged score on Low", () => {
     const matrix = extrasMatrix();
     expect(new Set(matrix.map((s) => s.id)).size).toBe(matrix.length);
     expect(EXTRA_STATES.filter((s) => s.extras.includes("twilight")).map((s) => s.hour)).toEqual([6.9, 17.6]);
     expect(EXTRA_STATES.find((s) => s.extras.includes("nightsky")).hour).toBe(22);
     expect(EXTRA_STATES.find((s) => s.extras.includes("storm")).weather).toBe("DANGER");
-    expect(EXTRA_STATES.find((s) => s.extras.includes("mirror"))).toMatchObject({ hour: 12.5, weather: "CALM" });
+    expect(EXTRA_STATES.find((s) => s.id === "noon")).toMatchObject({ hour: 12.5, weather: "CALM" });
     expect(EXTRA_STATES.filter((s) => s.stage).map((s) => s.stage)).toEqual(["score=cranes", "score=murmuration", "score=splash", "doves=now"]);
     for (const state of EXTRA_STATES) {
       expect(matrix.find((s) => s.id === `${state.id}/yardstick`)).toMatchObject({ quality: "low", extras: "none" });
@@ -42,6 +42,10 @@ describe("Q2 extras matrix and budget", () => {
     const data = extrasEvidence(); samples(data, "dawn/medium-on", 4.401);
     expect(evaluateExtras(data)).toMatchObject({ status: "FAIL", exitCode: 1 });
     samples(data, "dawn/medium-on", 4.4);
+    expect(evaluateExtras(data).exitCode).toBe(0);
+    samples(data, "noon/high-on", 4.801);
+    expect(evaluateExtras(data).exitCode).toBe(1);
+    samples(data, "noon/high-on", 4.8);
     expect(evaluateExtras(data).exitCode).toBe(0);
     samples(data, "storm/precip-low", 4.021);
     expect(evaluateExtras(data).exitCode).toBe(1);

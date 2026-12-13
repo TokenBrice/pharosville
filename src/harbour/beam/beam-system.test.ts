@@ -17,7 +17,7 @@ async function beamWorld(opts: { lit?: boolean; reduced?: boolean; night?: numbe
   uniforms.uNight.value = opts.night ?? 0;
   const lighthouse = { lanternPosition: LANTERN.clone(), sweepAngle: () => 0.4, period: 12, lit: opts.lit ?? true, flicker: 1 };
   const services = new Map<string, unknown>([
-    ["fx:textures", { refs: 1, noise: new THREE.Texture(), ripple: new THREE.Texture(), release() {} }],
+    ["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }],
     ["lighthouse", lighthouse],
     ["motion", { reduced: opts.reduced ?? false }],
   ]) as Services;

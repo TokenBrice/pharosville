@@ -5,7 +5,7 @@
   "axes": "glTF: +x bow, +y up, +z starboard, origin midships on the waterline (sea level y = 0); metres",
   "materials": {
     "hb_opaque": "COLOR_0.rgb = albedo, COLOR_0.a = pattern id / 16 (style C table). Optional float attribute _BRAND (per corner): 1 = replace rgb with the instance brand colour (boot-top stripe, pennants, ship's-boat bottom). COLOR_0 holds a fallback red there.",
-    "hb_sail": "Double-sided. COLOR_0.rgb = cloth colour. TEXCOORD_0 = sail space (u luff->leech, v foot->head; seams/tabling). TEXCOORD_1 = emblem space: the emblem square is exactly [0,1]^2 (outside = plain cloth). It reads correctly on the FRONT face (fore-and-aft sails: starboard face; square sails: forward face); flip u on back faces For mirrored nodes (port tack, det < 0) the rule generalises to: if (gl_FrontFacing == isMirrored) uv1.x = 1.0 - uv1.x. Only sail_main has emblem UVs inside [0,1].",
+    "hb_sail": "Double-sided. COLOR_0.rgb = cloth colour. TEXCOORD_0 = sail space (u luff->leech, v head->foot; seams/tabling). TEXCOORD_1 = emblem space: the emblem square is exactly [0,1]^2 (outside = plain cloth). It reads correctly on the FRONT face (fore-and-aft sails: starboard face; square sails: forward face); flip u on back faces For mirrored nodes (port tack, det < 0) the rule generalises to: if (gl_FrontFacing == isMirrored) uv1.x = 1.0 - uv1.x. Only sail_main has emblem UVs inside [0,1].",
     "hb_cover": "COLOR_0.rgb = shade (near white, darker underneath); final colour = instance brand colour * COLOR_0.rgb. Under a boom group: the sail cover on the boom. Child of _heel (square rigs): the BRAILED-SAIL bundle on the main yard (furl 0 = inside the yard, 1 = festoons hanging from it), braced with the yard."
   },
   "morphs": {
@@ -232,7 +232,7 @@
       ],
       "class": "skiff",
       "lod": "hull_usd_fisher_skiff_lod.glb",
-      "kb": 40.4
+      "kb": 40.3
     },
     {
       "id": "usd_coaster_boat",
@@ -243,7 +243,7 @@
       "loa_m": 7.5,
       "beam_m": 2.48,
       "freeboard_m": 0.9,
-      "tris": 1184,
+      "tris": 1192,
       "budget": 1250,
       "emblem": {
         "node": "sail_main",
@@ -292,7 +292,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 270,
+          "tris": 278,
           "ao_attr": true
         },
         {
@@ -436,7 +436,7 @@
       ],
       "class": "boat",
       "lod": "hull_usd_coaster_boat_lod.glb",
-      "kb": 49
+      "kb": 49.1
     },
     {
       "id": "usd_coaster_small",
@@ -447,7 +447,7 @@
       "loa_m": 10,
       "beam_m": 3.3,
       "freeboard_m": 1.2,
-      "tris": 1362,
+      "tris": 1378,
       "budget": 1450,
       "emblem": {
         "node": "sail_main",
@@ -496,7 +496,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 366,
+          "tris": 382,
           "ao_attr": true
         },
         {
@@ -640,7 +640,7 @@
       ],
       "class": "small",
       "lod": "hull_usd_coaster_small_lod.glb",
-      "kb": 53.3
+      "kb": 53.5
     },
     {
       "id": "usd_corbita_medium",
@@ -651,7 +651,7 @@
       "loa_m": 13,
       "beam_m": 3.9,
       "freeboard_m": 1.5,
-      "tris": 1696,
+      "tris": 1720,
       "budget": 1800,
       "emblem": {
         "node": "sail_main",
@@ -700,7 +700,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 460,
+          "tris": 484,
           "ao_attr": true
         },
         {
@@ -844,7 +844,7 @@
       ],
       "class": "medium",
       "lod": "hull_usd_corbita_medium_lod.glb",
-      "kb": 61.1
+      "kb": 61.4
     },
     {
       "id": "usd_merchant_large",
@@ -855,7 +855,7 @@
       "loa_m": 18,
       "beam_m": 5.22,
       "freeboard_m": 2.07,
-      "tris": 2150,
+      "tris": 2182,
       "budget": 2400,
       "emblem": {
         "node": "sail_main",
@@ -904,7 +904,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 728,
+          "tris": 760,
           "ao_attr": true
         },
         {
@@ -1062,7 +1062,7 @@
       ],
       "class": "large",
       "lod": "hull_usd_merchant_large_lod.glb",
-      "kb": 74.4
+      "kb": 74.7
     },
     {
       "id": "usd_grain_flagship",
@@ -1073,7 +1073,7 @@
       "loa_m": 26,
       "beam_m": 7.4,
       "freeboard_m": 3.25,
-      "tris": 2690,
+      "tris": 2722,
       "budget": 3000,
       "emblem": {
         "node": "sail_main",
@@ -1122,7 +1122,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 1278,
+          "tris": 1310,
           "brand_attr": true,
           "ao_attr": true
         },
@@ -1281,7 +1281,7 @@
       ],
       "class": "flagship",
       "lod": "hull_usd_grain_flagship_lod.glb",
-      "kb": 85.9
+      "kb": 86.3
     },
     {
       "id": "eur_greek_boat",
@@ -1292,7 +1292,7 @@
       "loa_m": 7.5,
       "beam_m": 2.33,
       "freeboard_m": 0.86,
-      "tris": 1180,
+      "tris": 1188,
       "budget": 1250,
       "emblem": {
         "node": "sail_main",
@@ -1341,7 +1341,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 258,
+          "tris": 266,
           "ao_attr": true
         },
         {
@@ -1485,7 +1485,7 @@
       ],
       "class": "boat",
       "lod": "hull_eur_greek_boat_lod.glb",
-      "kb": 48.3
+      "kb": 48.6
     },
     {
       "id": "eur_greek_small",
@@ -1496,7 +1496,7 @@
       "loa_m": 10,
       "beam_m": 3.1,
       "freeboard_m": 1.15,
-      "tris": 1398,
+      "tris": 1414,
       "budget": 1450,
       "emblem": {
         "node": "sail_main",
@@ -1545,7 +1545,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 398,
+          "tris": 414,
           "ao_attr": true
         },
         {
@@ -1689,7 +1689,7 @@
       ],
       "class": "small",
       "lod": "hull_eur_greek_small_lod.glb",
-      "kb": 54.3
+      "kb": 54.6
     },
     {
       "id": "eur_greek_medium",
@@ -1700,7 +1700,7 @@
       "loa_m": 13,
       "beam_m": 4.03,
       "freeboard_m": 1.5,
-      "tris": 1730,
+      "tris": 1754,
       "budget": 1800,
       "emblem": {
         "node": "sail_main",
@@ -1749,7 +1749,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 574,
+          "tris": 598,
           "ao_attr": true
         },
         {
@@ -1893,7 +1893,7 @@
       ],
       "class": "medium",
       "lod": "hull_eur_greek_medium_lod.glb",
-      "kb": 62
+      "kb": 62.3
     },
     {
       "id": "eur_greek_large",
@@ -1904,7 +1904,7 @@
       "loa_m": 18,
       "beam_m": 5.58,
       "freeboard_m": 2.07,
-      "tris": 2148,
+      "tris": 2164,
       "budget": 2400,
       "emblem": {
         "node": "sail_main",
@@ -1953,7 +1953,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 732,
+          "tris": 748,
           "ao_attr": true
         },
         {
@@ -2111,7 +2111,7 @@
       ],
       "class": "large",
       "lod": "hull_eur_greek_large_lod.glb",
-      "kb": 75.2
+      "kb": 75.4
     },
     {
       "id": "gold_bireme_medium",
@@ -2329,7 +2329,7 @@
       ],
       "class": "medium",
       "lod": "hull_gold_bireme_medium_lod.glb",
-      "kb": 61.9
+      "kb": 62.2
     },
     {
       "id": "gold_trireme_large",
@@ -2547,7 +2547,7 @@
       ],
       "class": "large",
       "lod": "hull_gold_trireme_large_lod.glb",
-      "kb": 73.1
+      "kb": 73.4
     },
     {
       "id": "fiat_hippos_boat",
@@ -2558,7 +2558,7 @@
       "loa_m": 7.5,
       "beam_m": 2.93,
       "freeboard_m": 0.98,
-      "tris": 1202,
+      "tris": 1192,
       "budget": 1250,
       "emblem": {
         "node": "sail_main",
@@ -2607,7 +2607,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 206,
+          "tris": 214,
           "ao_attr": true
         },
         {
@@ -2631,7 +2631,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 724,
+          "tris": 706,
           "brand_attr": true,
           "ao_attr": true
         },
@@ -2751,7 +2751,7 @@
       ],
       "class": "boat",
       "lod": "hull_fiat_hippos_boat_lod.glb",
-      "kb": 49.3
+      "kb": 49.1
     },
     {
       "id": "fiat_hippos_small",
@@ -2762,7 +2762,7 @@
       "loa_m": 10,
       "beam_m": 3.9,
       "freeboard_m": 1.3,
-      "tris": 1388,
+      "tris": 1370,
       "budget": 1450,
       "emblem": {
         "node": "sail_main",
@@ -2811,7 +2811,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 306,
+          "tris": 314,
           "ao_attr": true
         },
         {
@@ -2835,7 +2835,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 780,
+          "tris": 754,
           "brand_attr": true,
           "ao_attr": true
         },
@@ -2955,7 +2955,7 @@
       ],
       "class": "small",
       "lod": "hull_fiat_hippos_small_lod.glb",
-      "kb": 54.3
+      "kb": 54.1
     },
     {
       "id": "fiat_hippos_medium",
@@ -2966,7 +2966,7 @@
       "loa_m": 13,
       "beam_m": 5.07,
       "freeboard_m": 1.69,
-      "tris": 1738,
+      "tris": 1722,
       "budget": 1800,
       "emblem": {
         "node": "sail_main",
@@ -3015,7 +3015,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 498,
+          "tris": 506,
           "ao_attr": true
         },
         {
@@ -3039,7 +3039,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 846,
+          "tris": 822,
           "brand_attr": true,
           "ao_attr": true
         },
@@ -3159,7 +3159,7 @@
       ],
       "class": "medium",
       "lod": "hull_fiat_hippos_medium_lod.glb",
-      "kb": 62.4
+      "kb": 62.2
     },
     {
       "id": "other_sprit_skiff",
@@ -3398,7 +3398,7 @@
       "loa_m": 7.5,
       "beam_m": 2.33,
       "freeboard_m": 0.79,
-      "tris": 1064,
+      "tris": 1120,
       "budget": 1250,
       "emblem": {
         "node": "sail_main",
@@ -3510,7 +3510,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 244,
+          "tris": 300,
           "ao_attr": true
         },
         {
@@ -3615,7 +3615,7 @@
       ],
       "class": "boat",
       "lod": "hull_other_sprit_boat_lod.glb",
-      "kb": 48.1
+      "kb": 48.7
     },
     {
       "id": "other_sprit_small",
@@ -3626,7 +3626,7 @@
       "loa_m": 10,
       "beam_m": 3.1,
       "freeboard_m": 1.05,
-      "tris": 1306,
+      "tris": 1342,
       "budget": 1450,
       "emblem": {
         "node": "sail_main",
@@ -3738,7 +3738,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 428,
+          "tris": 464,
           "ao_attr": true
         },
         {
@@ -3843,7 +3843,7 @@
       ],
       "class": "small",
       "lod": "hull_other_sprit_small_lod.glb",
-      "kb": 53.2
+      "kb": 53.5
     },
     {
       "id": "titan_usdt",
@@ -4082,7 +4082,7 @@
       "loa_m": 28.5,
       "beam_m": 7.6,
       "freeboard_m": 3.82,
-      "tris": 2986,
+      "tris": 2996,
       "budget": 3600,
       "emblem": {
         "node": "sail_main",
@@ -4131,7 +4131,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 1260,
+          "tris": 1270,
           "ao_attr": true
         },
         {
@@ -4301,7 +4301,7 @@
       "look": "Imperial Deceres astrolabe flagship: 2 masts + artemon, circular 8-column gilded Tholos with 3D armillary rings, Archimedes catapult",
       "class": "flagship",
       "lod": "titan_usdc_lod.glb",
-      "kb": 80.2
+      "kb": 80.6
     },
     {
       "id": "titan_usde",
@@ -4311,7 +4311,7 @@
       "loa_m": 22,
       "beam_m": 5.05,
       "freeboard_m": 2.73,
-      "tris": 2180,
+      "tris": 2216,
       "budget": 3000,
       "emblem": {
         "node": "sail_main",
@@ -4409,7 +4409,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 558,
+          "tris": 594,
           "ao_attr": true
         },
         {
@@ -4579,7 +4579,7 @@
       "look": "Obsidian & silver Hellenistic pentere: hybrid split rig + sprit mizzen, razor silver beakhead prow, hanging pine/cypress deck-garden, balance-scales gantry",
       "class": "large",
       "lod": "titan_usde_lod.glb",
-      "kb": 73.3
+      "kb": 74.1
     },
     {
       "id": "titan_dai",
@@ -4808,7 +4808,7 @@
       "look": "Golden-ochre Doric corbita citadel: monumental broad-yard central mast + artemon, stepped crenellated stone fortress, bronze collateral vault, gilt solar-disc prow",
       "class": "large",
       "lod": "titan_dai_lod.glb",
-      "kb": 62.4
+      "kb": 62.3
     },
     {
       "id": "titan_usds",
@@ -4818,7 +4818,7 @@
       "loa_m": 21.8,
       "beam_m": 6.15,
       "freeboard_m": 2.88,
-      "tris": 2310,
+      "tris": 2322,
       "budget": 3000,
       "emblem": {
         "node": "sail_main",
@@ -4867,7 +4867,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 814,
+          "tris": 826,
           "ao_attr": true
         },
         {
@@ -5037,7 +5037,7 @@
       "look": "Ptolemaic Thalamegos sky-palace: soaring forward mast, twin white-and-gilt swan prows + sun-arch, 2-tier Ionic pavilion with sunset/cerulean velarium, octagonal brazier tower",
       "class": "large",
       "lod": "titan_usds_lod.glb",
-      "kb": 67.7
+      "kb": 68.1
     },
     {
       "id": "titan_rlusd",
@@ -5505,7 +5505,7 @@
       "loa_m": 22,
       "beam_m": 4.45,
       "freeboard_m": 2.38,
-      "tris": 2252,
+      "tris": 2284,
       "budget": 3000,
       "emblem": {
         "node": "sail_main",
@@ -5554,7 +5554,7 @@
             0
           ],
           "material": "hb_opaque",
-          "tris": 576,
+          "tris": 608,
           "ao_attr": true
         },
         {
@@ -5738,7 +5738,7 @@
       "look": "Sun-forged golden bullion cataphract galley: battle-mast + 40 live animated gilded oars, open gilded vault with stacked solid-gold ingot pyramid, 5-plume golden aphlaston",
       "class": "large",
       "lod": "titan_xaut_lod.glb",
-      "kb": 69.8
+      "kb": 70.4
     },
     {
       "id": "titan_usdg",
@@ -5967,7 +5967,7 @@
       "look": "Twin-castled global consortium naus: 2 equal twin square masts + artemon, symmetric forecastle & sterncastle joined by arched gangway over amphorae/bales, brass armillary globe",
       "class": "large",
       "lod": "titan_usdg_lod.glb",
-      "kb": 75.4
+      "kb": 75.5
     },
     {
       "id": "titan_pyusd",
@@ -6245,7 +6245,7 @@
       "look": "Sapphire & silver commerce lembos packet: hybrid split rig + sprit mizzen, scalloped silver clipper bow + twin bronze lantern davits, twin arched sapphire canopies, counting-house stern",
       "class": "large",
       "lod": "titan_pyusd_lod.glb",
-      "kb": 72.4
+      "kb": 72.3
     }
   ],
   "lods": [
@@ -6303,7 +6303,7 @@
       "file": "hull_eur_greek_small_lod.glb",
       "tris": 135,
       "budget": 150,
-      "kb": 7.1
+      "kb": 7
     },
     {
       "id": "eur_greek_medium",
@@ -6324,14 +6324,14 @@
       "file": "hull_gold_bireme_medium_lod.glb",
       "tris": 145,
       "budget": 150,
-      "kb": 7.4
+      "kb": 7.6
     },
     {
       "id": "gold_trireme_large",
       "file": "hull_gold_trireme_large_lod.glb",
       "tris": 149,
       "budget": 150,
-      "kb": 7.5
+      "kb": 7.7
     },
     {
       "id": "fiat_hippos_boat",
@@ -6378,72 +6378,72 @@
     {
       "id": "titan_usdt",
       "file": "titan_usdt_lod.glb",
-      "tris": 208,
+      "tris": 224,
       "budget": 240,
-      "kb": 8.3
+      "kb": 8.7
     },
     {
       "id": "titan_usdc",
       "file": "titan_usdc_lod.glb",
-      "tris": 208,
+      "tris": 224,
       "budget": 240,
-      "kb": 8.3
+      "kb": 8.7
     },
     {
       "id": "titan_usde",
       "file": "titan_usde_lod.glb",
-      "tris": 184,
+      "tris": 200,
       "budget": 220,
-      "kb": 7.8
+      "kb": 8.1
     },
     {
       "id": "titan_dai",
       "file": "titan_dai_lod.glb",
-      "tris": 170,
-      "budget": 220,
-      "kb": 7.4
-    },
-    {
-      "id": "titan_usds",
-      "file": "titan_usds_lod.glb",
-      "tris": 164,
-      "budget": 220,
-      "kb": 7.3
-    },
-    {
-      "id": "titan_rlusd",
-      "file": "titan_rlusd_lod.glb",
-      "tris": 180,
-      "budget": 220,
-      "kb": 7.8
-    },
-    {
-      "id": "titan_usd1",
-      "file": "titan_usd1_lod.glb",
-      "tris": 184,
+      "tris": 186,
       "budget": 220,
       "kb": 7.7
     },
     {
+      "id": "titan_usds",
+      "file": "titan_usds_lod.glb",
+      "tris": 180,
+      "budget": 220,
+      "kb": 7.6
+    },
+    {
+      "id": "titan_rlusd",
+      "file": "titan_rlusd_lod.glb",
+      "tris": 196,
+      "budget": 220,
+      "kb": 8.1
+    },
+    {
+      "id": "titan_usd1",
+      "file": "titan_usd1_lod.glb",
+      "tris": 200,
+      "budget": 220,
+      "kb": 8
+    },
+    {
       "id": "titan_usdg",
       "file": "titan_usdg_lod.glb",
+      "tris": 206,
+      "budget": 220,
+      "kb": 8.1
+    },
+    {
+      "id": "titan_pyusd",
+      "file": "titan_pyusd_lod.glb",
       "tris": 190,
       "budget": 220,
       "kb": 7.8
     },
     {
-      "id": "titan_pyusd",
-      "file": "titan_pyusd_lod.glb",
-      "tris": 174,
-      "budget": 220,
-      "kb": 7.5
-    },
-    {
       "id": "titan_xaut",
       "file": "titan_xaut_lod.glb",
-      "tris": 180,
+      "tris": 196,
       "budget": 220,
-      "kb": 7.7
+      "kb": 8.1
     }
   ],
   "props": [

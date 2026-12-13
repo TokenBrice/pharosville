@@ -1790,7 +1790,9 @@ def bake(cj, bounds_xz, use_blender_bvh=True, glb_path=None):
     ch_g = np.clip((humus + maquis_drift) * (0.78 + 0.40 * drip_noise) * _sstep_np(0.5, 4.0, sd_s), 0.0, 1.0)
 
     # --- Channel B: High-Res Contact AO & Grounding Skirt (full 8-bit) ---
-    bldg_polys = [_plot_rect(cv, 0.0) for cv in cj.get('civic', [])] + [_lot_rect(l, 0.0, 0.0) for l in cj.get('lots', [])]
+    # Quay setbacks and the open court receive the procedural kit's own contact shade.
+    bldg_polys = [_plot_rect(cv, 0.0) for cv in cj.get('civic', [])]
+    bldg_polys.extend(_lot_rect(l, 0.0, 0.0) for l in cj.get('lots', []) if 'street' not in l)
     bldg_circles = [(scx, scy, 3.6)]  # Sanctuary tholos base
     for k, lm in cj.get('landmarks', {}).items():
         if k in ('shoals', 'wreck_cove', 'far_ports', 'breakwater') or k.startswith('hamlet'):

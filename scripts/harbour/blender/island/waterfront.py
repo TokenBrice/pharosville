@@ -8,7 +8,6 @@ from geom import add, from_uv, mul
 
 # Existing terrace IDs, angle, radius, frontage, depth, floors, roof, plaster, awning dye.
 # Leave the two freestanding market stalls (144 and 128 degrees) flanking the last pair.
-EXPOSED_RETURNS = (0, 4, 7)
 SHOPS = (
     (0, 166.8, 71.0, 5.5, 8.3, 2, 'hip',   'cream', 'ochre'),
     (1, 161.0, 71.1, 5.7, 8.5, 3, 'gable', 'ochre', 'madder'),

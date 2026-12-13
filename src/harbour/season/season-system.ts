@@ -122,9 +122,9 @@ export class SeasonSystem implements WorldSystem {
     const u = ctx.uniforms;
     const foliage = new THREE.Vector4(...this.weights), phase = (this.nDay - 1) / 365;
     const previousFoliage = u.uFoliage.value.clone(), previousPhase = u.uSeasonPhase.value;
-    const materials = getHarbourMaterials(ctx), previousSignature = `${materials.kitKey()}:${u.uFoliage.value.y > 0.001}`;
+    const materials = getHarbourMaterials(ctx), previousSignature = materials.kitKey();
     u.uFoliage.value.copy(foliage); u.uSeasonPhase.value = phase;
-    const signature = `${materials.kitKey()}:${u.uFoliage.value.y > 0.001}`;
+    const signature = materials.kitKey();
     const preparation = ctx.services.get("preparation");
     if (this.resolved && (previousSignature !== signature || this.pendingSeason) && preparation) {
       this.pendingSeason = true;

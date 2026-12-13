@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { BloomEffect, EdgeDetectionMaterial, EffectPass, type Pass, RenderPass, SMAAEffect, SMAAPreset, SMAAWeightsMaterial, TiltShiftEffect, VignetteEffect } from "postprocessing";
+import { BloomEffect, EffectComposer, EffectPass, FXAAEffect, type Pass, RenderPass, TiltShiftEffect, VignetteEffect } from "postprocessing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fillGradeLUT, gradePixel, GtaoEffect, gtaoDirsFor, gtaoStepsFor, HarbourBloomEffect, LUT_SIZE, PostChain, SlicedGradeLUT, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
+import { DitherEffect, fillGradeLUT, gradePixel, GtaoEffect, gtaoDirsFor, gtaoStepsFor, HarbourBloomEffect, LUT_SIZE, PostChain, SlicedGradeLUT, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
 import { PreparationQueue } from "./preparation-queue";
 import type { PreparationService } from "./types";
 import { DEFAULT_KEYFRAMES, styleCDirection, TimeOfDay } from "./time-of-day";
@@ -122,7 +122,7 @@ describe("bloom mip ownership", () => {
     up.addEventListener("dispose", disposed);
     bloom.setSize(1600, 1000);
     const chain = Object.assign(Object.create(PostChain.prototype) as PostChain, {
-      bloom, smaa: { applyPreset: vi.fn() },
+      bloom, dither: new DitherEffect(1),
     });
     const output = pass.texture;
     for (const tier of ["low", "high", "medium", "high"] as const) {
@@ -171,39 +171,6 @@ describe("bloom mip ownership", () => {
       }
     }
     bloom.dispose();
-  });
-});
-
-describe("quality preset preparation", () => {
-  it("prepares only the two changing SMAA surfaces, preserving live defines and per-tier presets", () => {
-    const edge = new EdgeDetectionMaterial(), weights = new SMAAWeightsMaterial();
-    const scene = new THREE.Scene(), camera = new THREE.Camera();
-    const smaa = {
-      edgeDetectionMaterial: edge, weightsMaterial: weights,
-      edgeDetectionPass: { scene, camera }, weightsPass: { scene, camera },
-      renderTargetEdges: new THREE.WebGLRenderTarget(), renderTargetWeights: new THREE.WebGLRenderTarget(),
-    };
-    const chain = Object.assign(Object.create(PostChain.prototype) as PostChain, { smaa });
-    const liveEdge = { ...edge.defines }, liveWeights = { ...weights.defines };
-    for (const tier of ["low", "medium", "high"] as const) {
-      const prepared = chain.preparationEntries(TIERS[tier]);
-      expect(prepared.entries).toHaveLength(2);
-      const expectedEdge = new EdgeDetectionMaterial(), expectedWeights = new SMAAWeightsMaterial();
-      SMAAEffect.prototype.applyPreset.call({ edgeDetectionMaterial: expectedEdge, weightsMaterial: expectedWeights } as SMAAEffect,
-        tier === "low" ? SMAAPreset.LOW : tier === "medium" ? SMAAPreset.MEDIUM : SMAAPreset.HIGH);
-      const materials = prepared.entries.map((entry) => (entry.root as THREE.Mesh).material as THREE.ShaderMaterial);
-      expect(materials[0].defines).toEqual(expectedEdge.defines);
-      expect(materials[1].defines).toEqual(expectedWeights.defines);
-      expect(edge.defines).toEqual(liveEdge);
-      expect(weights.defines).toEqual(liveWeights);
-      expect(prepared.entries.map((entry) => entry.target())).toEqual([smaa.renderTargetEdges, smaa.renderTargetWeights]);
-      const disposed = vi.fn();
-      for (const material of materials) material.addEventListener("dispose", disposed);
-      prepared.dispose();
-      expect(disposed).toHaveBeenCalledTimes(2);
-      expectedEdge.dispose(); expectedWeights.dispose();
-    }
-    edge.dispose(); weights.dispose(); smaa.renderTargetEdges.dispose(); smaa.renderTargetWeights.dispose();
   });
 });
 
@@ -274,7 +241,7 @@ describe("E08 overview focus", () => {
   });
 });
 
-describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
+describe("PostChain pass order", () => {
   it("reconstructs the rig's actual depth after zoom, breathing and late pass insertion without recompiling", () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const camera = new THREE.PerspectiveCamera(25, 1.6, 5, 9000);
@@ -312,19 +279,19 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     chain.bloom.dispose(); chain.tiltShift.dispose(); chain.vignette.dispose();
   });
 
-  it("seals depth prepass at index 0, RenderPass at index 1, StaleFog at index 2, beam, scrub, main, and SMAA", () => {
+  it("seals depth prepass at index 0, RenderPass at index 1, StaleFog at index 2, beam, scrub, main, and FXAA", () => {
     const camera = new THREE.PerspectiveCamera();
     const render = new RenderPass(new THREE.Scene(), camera);
     const named = (name: string) => ({ name }) as unknown as Pass;
-    const fog = named("fog"), beam = named("beam"), scrub = named("scrub"), main = named("main"), smaa = named("smaa"), depth = named("depth");
-    const passes: Pass[] = [render, fog, scrub, beam, main, smaa];
+    const fog = named("fog"), beam = named("beam"), scrub = named("scrub"), main = named("main"), fxaa = named("fxaa"), depth = named("depth");
+    const passes: Pass[] = [render, fog, scrub, beam, main, fxaa];
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
       composer: { passes, addPass: (pass: Pass, index: number) => { passes.splice(index, 0, pass); } },
-      scrub, main, depthPrepass: depth,
+      scrub, main, fxaaPass: fxaa, depthPrepass: depth,
     });
     chain.seal();
-    expect(passes.map((pass) => pass.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "smaa"]);
+    expect(passes.map((pass) => pass.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "fxaa"]);
     expect(passes.findIndex((pass) => pass.name === "fog")).toBe(2);
   });
 
@@ -334,62 +301,72 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     expect(beamPassActive(0, 0.01)).toBe(true);
   });
 
-  it("decouples render vs display DPR via manual composer sizing and atomic SMAA/FSR1 renderToScreen handoff", async () => {
-    const { Fsr1Pass } = await import("./shaders/fsr1");
-    const renderer = { setDrawingBufferSize: vi.fn() } as unknown as THREE.WebGLRenderer;
-    const inputBuffer = { setSize: vi.fn() };
-    const outputBuffer = { setSize: vi.fn() };
-    const depthRenderTarget = { setSize: vi.fn() };
-    const mainPass = { setSize: vi.fn(), renderToScreen: false };
-    const smaaPass = { setSize: vi.fn(), renderToScreen: true };
-    const fsrPass = new Fsr1Pass();
-    const setResSpy = vi.spyOn(fsrPass, "setResolutions");
-    const composer = { inputBuffer, outputBuffer, depthRenderTarget, passes: [mainPass, smaaPass, fsrPass] };
-    const chain = Object.create(PostChain.prototype) as PostChain;
-    Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer, composer, smaaPass, fsrPass, fsrReady: true, sealed: true, fsrActive: false,
-    });
+  async function scaledComposer() {
+    const size = (v: THREE.Vector2) => v.set(1600, 1000);
+    const screen: THREE.Scene[] = [];
+    let target: THREE.WebGLRenderTarget | null = null;
+    const gl = { getContextAttributes: () => ({ alpha: false }), bindFramebuffer: vi.fn(), blitFramebuffer: vi.fn() };
+    const renderer = {
+      getSize: size, getDrawingBufferSize: size, setDrawingBufferSize: vi.fn(),
+      getContext: () => gl, properties: { get: () => ({}) }, shadowMap: {}, getClearAlpha: () => 1, clear: vi.fn(),
+      getRenderTarget: () => target, setRenderTarget: (next: THREE.WebGLRenderTarget | null) => { target = next; },
+      render: (scene: THREE.Scene) => { if (!target) screen.push(scene); },
+    } as unknown as THREE.WebGLRenderer;
+    const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
+    const chain = new PostChain(renderer, composer, new THREE.Scene(), new THREE.PerspectiveCamera());
+    expect(await chain.ensureFsr()).toBe(true);
+    chain.seal();
+    const [, , main, fxaa, fsr] = composer.passes;
+    const fxaaScene = (fxaa as unknown as { scene: THREE.Scene }).scene;
+    return { renderer, composer, chain, main, fxaa, fxaaScene, fsr: fsr as import("./shaders/fsr1").Fsr1Pass, gl, screen };
+  }
 
-    // Sub-native render DPR (0.8) on 1.5 display DPR: manual composer sizing + atomic handoff to FSR1
+  it("blits stable depth at render resolution and draws once to screen across FXAA and FSR1 handoffs", async () => {
+    const { renderer, composer, chain, main, fxaa, fxaaScene, fsr, gl, screen } = await scaledComposer();
+    const frame = (w: number, h: number, owner: THREE.Scene) => {
+      gl.blitFramebuffer.mockClear();
+      screen.length = 0;
+      composer.render(1 / 60);
+      expect(gl.blitFramebuffer).toHaveBeenCalledOnce();
+      expect(gl.blitFramebuffer.mock.calls[0].slice(0, 8)).toEqual([0, 0, w, h, 0, 0, w, h]);
+      expect(screen).toHaveLength(1);
+      expect(screen[0]).toBe(owner);
+      expect(main.getDepthTexture()).toBe(chain.gtao.aoMat.uniforms.tDepth.value);
+      expect(main.getDepthTexture()).toBe(chain.godRays.maskMat.uniforms.tDepth.value);
+      expect(main.getDepthTexture()).not.toBe(composer.inputBuffer.depthTexture);
+      expect(main.getDepthTexture()).not.toBe(composer.outputBuffer.depthTexture);
+      for (const pass of [main, fxaa]) {
+        const { uniforms } = pass.fullscreenMaterial as THREE.ShaderMaterial;
+        expect(uniforms.texelSize.value.toArray()).toEqual([1 / w, 1 / h]);
+      }
+    };
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.5)).toBe(true);
-    expect(renderer.setDrawingBufferSize).toHaveBeenCalledWith(1600, 1000, 1.5);
-    expect(inputBuffer.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(outputBuffer.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(depthRenderTarget.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(mainPass.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(smaaPass.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(setResSpy).toHaveBeenCalledWith(1280, 800, 2400, 1500);
-    expect(smaaPass.renderToScreen).toBe(false);
-    expect(fsrPass.enabled).toBe(true);
-    expect(fsrPass.renderToScreen).toBe(true);
     expect(chain.isFsrActive()).toBe(true);
-
-    // Marginal upscale (1.5 vs 1.58, ratio >= 0.92): bypasses FSR cleanly
+    expect(renderer.setDrawingBufferSize).toHaveBeenCalledWith(1600, 1000, 1.5);
+    frame(1280, 800, fsr.rcasScene);
+    expect(fsr.easuMat.uniforms.uInput.value).toBe(composer.outputBuffer.texture);
+    expect([fsr.easuTarget.width, fsr.easuTarget.height]).toEqual([2400, 1500]);
+    chain.setQuality(TIERS.low);
+    expect(chain.applyDisplayScaling(1600, 1000, 0.5, 1)).toBe(true);
+    frame(800, 500, fsr.rcasScene);
     expect(chain.applyDisplayScaling(1600, 1000, 1.5, 1.58)).toBe(false);
+    expect(chain.applyDisplayScaling(1600, 1000, 1, 1)).toBe(false);
+    composer.setSize(1600, 1000);
+    frame(1600, 1000, fxaaScene);
     expect(chain.isFsrActive()).toBe(false);
-
-    // Native DPR bypass (1.5 >= 1.5): atomically hands screen output back to SMAA and keeps easuTarget at 1×1 across composer.setSize()
-    expect(chain.applyDisplayScaling(1600, 1000, 1.5, 1.5)).toBe(false);
-    expect(smaaPass.renderToScreen).toBe(true);
-    expect(fsrPass.enabled).toBe(false);
-    expect(fsrPass.renderToScreen).toBe(false);
-    expect(chain.isFsrActive()).toBe(false);
-    expect([fsrPass.easuTarget.width, fsrPass.easuTarget.height]).toEqual([1, 1]);
-
-    // Subsequent composer.setSize() (which invokes pass.setSize() on disabled passes too) must NOT re-grow easuTarget
-    for (const p of composer.passes) p.setSize(2400, 1500);
-    expect([fsrPass.easuTarget.width, fsrPass.easuTarget.height]).toEqual([1, 1]);
-
-    fsrPass.dispose();
+    expect(fsr.enabled).toBe(false);
+    expect([fsr.easuTarget.width, fsr.easuTarget.height]).toEqual([1, 1]);
+    chain.dispose();
+    composer.dispose();
   });
 
   it("keeps BeamPass before NanScrub/Main regardless of FSR1 load order, sizes all internal passes to render res, and owns renderToScreen", async () => {
     const camera = new THREE.PerspectiveCamera();
     const render = new RenderPass(new THREE.Scene(), camera);
     const makePass = (name: string) => ({ name, renderToScreen: false, enabled: true, setSize: vi.fn() }) as unknown as Pass & { setSize: ReturnType<typeof vi.fn> };
-    const fog = makePass("fog"), beam = makePass("beam"), scrub = makePass("scrub"), main = makePass("main"), smaa = makePass("smaa"), depth = makePass("depth");
-    smaa.renderToScreen = true;
-    const passes: Pass[] = [render, scrub, main, smaa];
+    const fog = makePass("fog"), beam = makePass("beam"), scrub = makePass("scrub"), main = makePass("main"), fxaa = makePass("fxaa"), depth = makePass("depth");
+    fxaa.renderToScreen = true;
+    const passes: Pass[] = [render, scrub, main, fxaa];
     const inputBuffer = { setSize: vi.fn() };
     const outputBuffer = { setSize: vi.fn() };
     const renderer = { setDrawingBufferSize: vi.fn() } as unknown as THREE.WebGLRenderer;
@@ -405,7 +382,7 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     };
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer, composer, scrub, main, smaaPass: smaa, depthPrepass: depth,
+      renderer, composer, scrub, main, fxaaPass: fxaa, depthPrepass: depth,
       fsrPass: null, fsrLoad: null, fsrReady: false, fsrActive: false, fsrBatch: null,
       sealed: false, worldPrepared: false, disposed: false, unregFsrPrep: [],
     });
@@ -414,18 +391,18 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     expect(await chain.ensureFsr(undefined, false)).toBe(true);
     // Not sealed yet -> FSR is held back from composer.passes and isFsrReady() is false until seal()
     expect(chain.isFsrReady()).toBe(false);
-    expect(passes.map((p) => p.name)).toEqual(["RenderPass", "scrub", "main", "smaa"]);
+    expect(passes.map((p) => p.name)).toEqual(["RenderPass", "scrub", "main", "fxaa"]);
 
     // Systems insert StaleFog at index 1 and BeamPass via insertBeforeMain
     composer.addPass(fog, 1);
     chain.insertBeforeMain(beam);
     chain.seal();
 
-    expect(passes.map((p) => p.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "smaa", "Fsr1Pass"]);
+    expect(passes.map((p) => p.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "fxaa", "Fsr1Pass"]);
     expect(passes.indexOf(beam)).toBeLessThan(passes.indexOf(scrub));
     expect(passes.indexOf(scrub)).toBeLessThan(passes.indexOf(main));
     expect(passes[passes.length - 1]!.name).toBe("Fsr1Pass");
-    expect(smaa.renderToScreen).toBe(true);
+    expect(fxaa.renderToScreen).toBe(true);
     expect(passes[passes.length - 1]!.renderToScreen).toBe(false);
 
     // applyDisplayScaling after seal sizes ALL internal passes (including fog & beam) to render resolution
@@ -434,8 +411,8 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     expect(fog.setSize).toHaveBeenCalledWith(1280, 800);
     expect(beam.setSize).toHaveBeenCalledWith(1280, 800);
     expect(main.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(smaa.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(smaa.renderToScreen).toBe(false);
+    expect(fxaa.setSize).toHaveBeenCalledWith(1280, 800);
+    expect(fxaa.renderToScreen).toBe(false);
     expect(passes[passes.length - 1]!.renderToScreen).toBe(true);
 
     // Order B: BeamPass inserted when FSR is already appended after seal
@@ -447,15 +424,15 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     (passes[passes.length - 1] as unknown as { dispose(): void }).dispose();
   });
 
-  it("precompiles EASU, RCAS, and offscreen SMAA variant on post-boot transition, retries supersession aborts, and rejects timed-out batches", async () => {
+  it("precompiles EASU, RCAS, and offscreen FXAA variant on post-boot transition, retries supersession aborts, and rejects timed-out batches", async () => {
     let resolvePrep!: (batch: { status: string; dispose: ReturnType<typeof vi.fn> }) => void;
     const prepPromise = new Promise<{ status: string; dispose: ReturnType<typeof vi.fn> }>((r) => { resolvePrep = r; });
     const register = vi.fn(() => () => {});
-    const smaaScene = new THREE.Scene();
-    const smaaCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const fxaaScene = new THREE.Scene();
+    const fxaaCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const outputBuffer = { setSize: vi.fn() };
-    const smaa = { name: "smaa", renderToScreen: true, setSize: vi.fn(), scene: smaaScene, camera: smaaCam } as unknown as Pass;
-    const passes: Pass[] = [smaa];
+    const fxaa = { name: "fxaa", renderToScreen: true, setSize: vi.fn(), scene: fxaaScene, camera: fxaaCam } as unknown as Pass;
+    const passes: Pass[] = [fxaa];
     const composer = {
       inputBuffer: { setSize: vi.fn() },
       outputBuffer,
@@ -477,7 +454,7 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer: { setDrawingBufferSize: vi.fn() },
-      composer, smaaPass: smaa, preparation: { register, prepare },
+      composer, fxaaPass: fxaa, preparation: { register, prepare },
       fsrPass: null, fsrLoad: null, fsrReady: false, fsrActive: false, fsrPrepRegistered: false, fsrBatch: null,
       sealed: true, worldPrepared: true, disposed: false, unregFsrPrep: [],
     });
@@ -489,10 +466,10 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     expect(chain.isFsrReady()).toBe(false);
     expect(chain.isFsrLoadingOrLoaded()).toBe(false);
 
-    // Prepare entries must include EASU, RCAS, AND offscreen linear SMAA composite targeting composer.outputBuffer
+    // Prepare entries must include EASU, RCAS, AND offscreen linear FXAA composite targeting composer.outputBuffer
     const preparedEntries = prepare.mock.calls[0]![0] as Array<{ root: unknown; target: () => unknown }>;
     expect(preparedEntries).toHaveLength(3);
-    expect(preparedEntries[2]!.root).toBe(smaaScene);
+    expect(preparedEntries[2]!.root).toBe(fxaaScene);
     expect(preparedEntries[2]!.target()).toBe(outputBuffer);
 
     // Attempt 2: retry succeeds cleanly; while in-flight FSR stays inactive, and on complete it enables
@@ -501,7 +478,7 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     expect(chain.isFsrReady()).toBe(false);
     expect(chain.isFsrLoadingOrLoaded()).toBe(true);
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.5)).toBe(false);
-    expect(smaa.renderToScreen).toBe(true);
+    expect(fxaa.renderToScreen).toBe(true);
 
     resolvePrep(completeBatch);
     expect(await loadPromise).toBe(true);
@@ -511,62 +488,38 @@ describe("PostChain pass order (Phase 2: legacy MirrorPass retired)", () => {
     expect([addedFsr.easuTarget.width, addedFsr.easuTarget.height]).toEqual([1, 1]);
 
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.5)).toBe(true);
-    expect(smaa.renderToScreen).toBe(false);
+    expect(fxaa.renderToScreen).toBe(false);
     expect(passes[passes.length - 1]!.renderToScreen).toBe(true);
 
     completeBatch.dispose();
     addedFsr.dispose();
   });
 
-  it("prepares both on-screen (null) and offscreen (outputBuffer) SMAA variants when FSR1 is active at boot", async () => {
-    const { Fsr1Pass } = await import("./shaders/fsr1");
-    const smaaScene = new THREE.Scene();
-    const smaaCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    const mainScene = new THREE.Scene();
-    const outputBuffer = new THREE.WebGLRenderTarget(1280, 800);
-    const mainPass = { name: "main", renderToScreen: false, scene: mainScene, camera: smaaCam } as unknown as Pass;
-    const smaaPass = { name: "smaa", renderToScreen: false, scene: smaaScene, camera: smaaCam } as unknown as Pass;
-    const fsrPass = new Fsr1Pass();
-    fsrPass.enabled = true;
-    fsrPass.renderToScreen = true;
-
-    const dummyRt = new THREE.WebGLRenderTarget(1, 1);
-    const dummyMat = new THREE.ShaderMaterial();
-    const passStub = (rt: THREE.WebGLRenderTarget) => ({ scene: new THREE.Scene(), camera: smaaCam, renderTarget: rt, renderTargetA: rt });
-    const bloom = {
-      luminancePass: passStub(dummyRt),
-      mipmapBlurPass: {
-        scene: new THREE.Scene(), camera: smaaCam,
-        downsamplingMaterial: dummyMat, upsamplingMaterial: dummyMat,
-        downsamplingMipmaps: [dummyRt], upsamplingMipmaps: [dummyRt],
-      },
-    };
-    const smaa = {
-      edgeDetectionPass: passStub(dummyRt), weightsPass: passStub(dummyRt),
-      edgeDetectionMaterial: dummyMat, weightsMaterial: dummyMat,
-      renderTargetEdges: dummyRt, renderTargetWeights: dummyRt,
-    };
-
-    const chain = Object.create(PostChain.prototype) as PostChain;
-    Object.assign(chain as unknown as Record<string, unknown>, {
-      composer: { passes: [mainPass, smaaPass, fsrPass], outputBuffer },
-      smaaPass, fsrPass, fsrActive: true, fsrReady: true, sealed: true,
-      bloom, tiltShift: { blurPass: passStub(dummyRt) }, smaa,
-    });
-
+  it("shares post-grade depth ink and one FXAA pass across tiers and prepares both FXAA outputs at boot", async () => {
+    const { composer, chain, main, fxaa, fxaaScene, fsr } = await scaledComposer();
+    expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1)).toBe(true);
+    const effects = (pass: Pass) => (pass as unknown as { effects: unknown[] }).effects;
+    expect(effects(main).at(-1)).toBe(chain.dither);
+    expect(main.getDepthTexture()).toBeInstanceOf(THREE.DepthTexture);
+    const shader = (main.fullscreenMaterial as THREE.ShaderMaterial).fragmentShader;
+    expect(shader.match(/MainImage\(color0, UV, [^)]+\)/g)?.at(-1)).toBe("MainImage(color0, UV, depth, color1)");
+    expect(effects(fxaa)).toEqual([expect.any(FXAAEffect)]);
     const prep = chain.preparationEntries();
-    const smaaTargets = prep.entries.filter((e) => e.root === smaaScene).map((e) => e.target());
-    expect(smaaTargets).toContain(null);
-    expect(smaaTargets).toContain(outputBuffer);
-    // Ensure generic loop skipped Fsr1Pass's empty inherited scene while fsrPreparationEntries included EASU & RCAS
-    expect(prep.entries.some((e) => e.root === fsrPass.easuScene)).toBe(true);
-    expect(prep.entries.some((e) => e.root === fsrPass.rcasScene)).toBe(true);
-
+    expect(prep.entries.filter((e) => e.root === fxaaScene).map((e) => e.target())).toEqual([null, composer.outputBuffer]);
+    expect(prep.entries.some((e) => e.root === fsr.easuScene)).toBe(true);
+    expect(prep.entries.some((e) => e.root === fsr.rcasScene)).toBe(true);
+    const version = fxaa.fullscreenMaterial.version;
+    for (const tier of ["low", "medium", "high"] as const) {
+      chain.setQuality(TIERS[tier]);
+      expect(chain.dither.uniforms.get("uTooth")!.value === 0).toBe(tier === "low");
+      expect(fxaa.fullscreenMaterial.version).toBe(version);
+      expect(composer.passes.filter((p) => p.renderToScreen)).toEqual([fsr]);
+    }
+    chain.disableFsr();
+    expect(composer.passes.filter((p) => p.renderToScreen)).toEqual([fxaa]);
     prep.dispose();
-    fsrPass.dispose();
-    outputBuffer.dispose();
-    dummyRt.dispose();
-    dummyMat.dispose();
+    chain.dispose();
+    composer.dispose();
   });
 });
 

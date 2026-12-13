@@ -129,7 +129,7 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   } finally { clocks.forEach((clock, i) => { clock.step = steps[i]; clock.time = elapsed; }); }
   // Canonical initial wake history (zero trail at a held instant); live hull contact is rebuilt below.
   const renderer = e.ctx.renderer, wake = e.ctx.services.get("wake"), target = renderer.getRenderTarget();
-  const clear = renderer.getClearColor(ocean.material.uniforms.uDeep.value.clone()), alpha = renderer.getClearAlpha();
+  const clear = renderer.getClearColor(e.ctx.uniforms.uSunColor.value.clone()), alpha = renderer.getClearAlpha();
   renderer.setClearColor(0x000000, 0);
   for (const rt of [...wake.hist, wake.liveRT]) { renderer.setRenderTarget(rt); renderer.clear(true, false, false); }
   renderer.setRenderTarget(target); renderer.setClearColor(clear, alpha);

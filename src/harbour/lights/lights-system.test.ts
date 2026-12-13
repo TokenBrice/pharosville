@@ -338,7 +338,7 @@ describe("D11 analytical lights skip the lamp round and the arrival beat", () =>
   });
 });
 
-describe("Phase 0 nocturnal fidelity: close pillar retirement and hero GGX night glints", () => {
+describe("Phase 0 nocturnal fidelity: close pillar retirement and painted night glints", () => {
   it("retires flat y=1.1 pillar quads inside camD < 560 m on High while preserving them on Medium and Low", () => {
     const { ctx, publish } = lightContext("high");
     const lights = new LightsSystem();
@@ -354,7 +354,7 @@ describe("Phase 0 nocturnal fidelity: close pillar retirement and hero GGX night
     lights.dispose(ctx);
   });
 
-  it("selects up to 16 (High) / 8 (Med) / 4 (Low) waterfront, beacon and dynamic fleet/Titan hero glints, excludes inland riding lamps, and clears by day", () => {
+  it("selects up to 16 (High) / 8 (Med) / 0 (Low) waterfront, beacon and dynamic fleet/Titan hero glints, excludes inland riding lamps, and clears by day", () => {
     const { ctx, publish } = lightContext("high");
     const bindNightGlints = vi.fn();
     ctx.services.set("ocean", { bindNightGlints } as never);
@@ -384,9 +384,9 @@ describe("Phase 0 nocturnal fidelity: close pillar retirement and hero GGX night
     lights.update({ elapsed: 0, delta: 0.016, nowMs: 16 }, ctx);
     expect(bindNightGlints).toHaveBeenLastCalledWith(expect.any(Array), expect.any(Array), 0);
 
-    // Night across tiers: High=16, Medium=8, Low=4; a prominent fleet Titan submitted via dynPool.glint wins a slot even on Medium/Low
+    // Night across tiers: High=16, Medium=8, Low omits the glint loop and keeps its pillar quads
     ctx.uniforms.uWindowGlow.value = 1;
-    for (const [tier, expected] of [["high", 16], ["medium", 8], ["low", 4]] as const) {
+    for (const [tier, expected] of [["high", 16], ["medium", 8], ["low", 0]] as const) {
       publish(TIERS[tier]);
       bindNightGlints.mockClear();
       dynPool.glint?.(2, 3.2, -2, 1.35, 0.56, 0.11, 88, 2.5);
@@ -401,7 +401,7 @@ describe("Phase 0 nocturnal fidelity: close pillar retirement and hero GGX night
         expect(colArr[i].x + colArr[i].y + colArr[i].z).toBeGreaterThan(0);
         if (Math.abs(posArr[i].x - 2) < 1e-4 && Math.abs(posArr[i].z + 2) < 1e-4) sawTitan = true;
       }
-      expect(sawTitan).toBe(true);
+      expect(sawTitan).toBe(tier !== "low");
     }
 
     lights.dispose(ctx);

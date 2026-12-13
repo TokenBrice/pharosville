@@ -220,10 +220,10 @@ class TitanHull(Hull):
         w_top = w * top_k
         z_cap_bot = zt - s.cap
         z_stripe = z_cap_bot - s.stripe
-        z_band_hi = z_stripe - (z_stripe - zbt) * 0.15
-        z_band_lo = z_stripe - (z_stripe - zbt) * 0.54
+        z_band_hi = z_stripe - (z_stripe - zbt) * 0.19
+        z_band_lo = z_stripe - (z_stripe - zbt) * 0.47
         w_mid = w * (0.995 - 0.02 * bowk)
-        kw = 0.94 - 0.12 * bowk
+        kw = 0.90 - 0.16 * bowk
         pts = []
         if s.bh > 0.0:
             pts.append(('deck_in', max(w_top - th, 0.02), zt - s.bh))
@@ -412,7 +412,7 @@ class TitanRig(AncientRig):
 
     # -------------------------------------------------- sculpted sails & rigging
     def course_t(s, mb, mx, zy, span, zb, span_b, foot=None, emblem=False, cover=False,
-                 nu=6, nv=5, belly=0.115, yard_finial=None, lifts=True):
+                 nu=6, nv=5, belly=0.10, yard_finial=None, lifts=True):
         """Sculpted classical brailed square course with arched foot roach, asymmetric belly,
         subtle brail-pocket scalloping, coin-dyed foot band, optional yard finials and lifts."""
         yr = s.r_mast * (0.50 if emblem else 0.42)
@@ -435,7 +435,7 @@ class TitanRig(AncientRig):
             su = math.sin(math.pi * u)
             sv = math.sin(math.pi * (0.16 + 0.70 * (1.0 - v)))
             # Subtle brail-cord scalloping along the sail cloth
-            brail = -0.014 * span * abs(math.sin(4.0 * math.pi * u)) * (1.0 - v) * su
+            brail = -0.007 * span * abs(math.sin(4.0 * math.pi * u)) * (1.0 - v) * su
             return base + fwd * (belly * span * su * sv + brail)
 
         def Pf(u, v):
@@ -602,7 +602,7 @@ class TitanRig(AncientRig):
         rod(s.mast, (top.x, 0, z0 + h * 0.88), (top.x, 0, z0 + h * 1.04), r * 1.12, col, 6, r2=r * 1.12, pat=pat, smooth=False)
 
     def mast_course(s, kx, kh, kspan, kfoot, foot, main=False, siparum=False, r=1.0,
-                    rake=0.0, carchesion_col=None, finial=None, nu=6, nv=5, belly=0.115):
+                    rake=0.0, carchesion_col=None, finial=None, nu=6, nv=5, belly=0.10):
         H, L = s.H, s.L
         x = H.x0 + kx * L
         _, top = s.mast_at(x, kh * L, s.r_mast * r, rake=rake)

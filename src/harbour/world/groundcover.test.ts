@@ -10,6 +10,7 @@ import type { EngineContext, FrameState, PreparationService } from "../engine/ty
 import type { SeasonService } from "../season/season-system";
 import { LazyGroundCoverSystem, SYSTEMS } from "../systems";
 import { HarbourMaterials } from "./materials";
+import { inGarden, POND_CENTER } from "./garden/site";
 import { swayUniforms } from "./sway";
 import {
   ARCHETYPE_COUNT,
@@ -372,6 +373,25 @@ describe("Phase 4A — 7 opaque procedural ground-cover archetypes", () => {
 });
 
 describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expansion", () => {
+  it("removes entire clusters over the pool without shifting later deltas or quality bands", () => {
+    const [x, y, z] = POND_CENTER;
+    const input = makeTestAnchors();
+    input[0] = [
+      makeAnchor({ x, y, z, clusterCount: 3, stratum: 0 }),
+      makeAnchor({ x: x + 35, y, z, clusterCount: 2, stratum: 1 }),
+      makeAnchor({ x, y, z, clusterCount: 1, stratum: 2 }),
+      makeAnchor({ x: x - 35, y, z, clusterCount: 3, stratum: 3 }),
+    ];
+    const buf = encodeGroundCover(input);
+    const full = decodeGroundCover(buf).archetypes[0];
+    const kept = decodeGroundCover(buf, inGarden).archetypes[0];
+    expect(kept.anchorCount).toBe(2);
+    expect(kept.stratumPrefix).toEqual([0, 2, 2, 5]);
+    for (const attr of ["aInstPos", "aInstGround", "aInstMeta"] as const) {
+      expect([...kept[attr]]).toEqual([...full[attr].slice(12, 20), ...full[attr].slice(24)]);
+    }
+  });
+
   it("round-trips header, AABB, Morton-sorted delta streams, RGB565, normals, and props accurately", () => {
     const input = makeTestAnchors();
     const buf = encodeGroundCover(input);
@@ -598,7 +618,7 @@ describe("Phase 4A — GroundCoverSystem runtime, O(1) strata scaling, seasonal 
   it("initializes 7 instanced meshes, prepares group, scales O(1) on quality changes, and culls grass/flowers > 860 m", async () => {
     const input = makeTestAnchors();
     const buf = encodeGroundCover(input);
-    const decoded = decodeGroundCover(buf);
+    const decoded = decodeGroundCover(buf, inGarden);
 
     const u = createWorldUniforms();
     const scene = new THREE.Scene();

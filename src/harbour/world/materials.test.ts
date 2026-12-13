@@ -3,6 +3,10 @@ import * as THREE from "three";
 import { createWorldUniforms } from "../engine/uniforms";
 import { chainedKitMaterial } from "../life/figure-kit";
 import { assembleShader } from "../engine/shader-recipes";
+import { PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_POND, PATTERN_STONE, PATTERN_TILE, PATTERN_TIMBER } from "./shaders/constants";
+import { GLSL_LEAF_FALL } from "./shaders/season";
+import { STONE_LAMP_HEIGHT, STONE_LAMPS } from "./garden/site";
+import { runupUniforms } from "./runup";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import {
   bareOf, evergreenOf, HarbourMaterials, ICICLE_WALL_PATTERNS, leafSnowKeepOf, materialKindFor,
@@ -43,8 +47,49 @@ describe("evergreen classifier", () => {
     expect(bareOf(PATTERN_LEAF, DECIDUOUS, 1)).toBe(1);
     expect(bareOf(PATTERN_LEAF, SPRUCE, 1)).toBe(0);
   });
+  it("drops garden leaves independently of vertex tint, in colour, prepass and shadow", () => {
+    for (const pid of [PATTERN_CHERRY, PATTERN_MAPLE]) {
+      expect(patternIdOf(Math.fround(pid / 16))).toBe(pid);
+      for (const vc of [SPRUCE, DECIDUOUS, BRIGHT]) {
+        expect(bareOf(pid, vc, 0.6)).toBe(0.6);
+        expect(bareOf(pid, vc, 1)).toBe(1);
+      }
+      expect(leafSnowKeepOf(pid)).toBe(leafSnowKeepOf(PATTERN_LEAF));
+    }
+    const u = createWorldUniforms(), mats = new HarbourMaterials(u);
+    u.uFoliage.value.set(0, 0, 0, 1);
+    const colour = assembleShader(mats.kit());
+    expect(colour.fragmentShader).toContain("if (hbDropLeaf(hbPid, hbVc, vHbWorld)) discard;");
+    for (const shader of [colour, assembleShader(mats.kitDepth(true)), assembleShader(mats.kitDepth())]) {
+      expect(shader.defines).toHaveProperty("HB_BARE");
+      expect(shader.fragmentShader).toContain(GLSL_LEAF_FALL);
+    }
+    expect(GLSL_LEAF_FALL).toContain("hbNoise(W * 1.7) < loss * mix(0.84, 1.0, hbGardenLeaf(pid))");
+    mats.dispose();
+  });
   it("only leaf patterns lose anything to the leaf fall", () => {
-    for (const pid of [0, 6, 7, 10, 13]) expect(bareOf(pid, DECIDUOUS, 1)).toBe(0);
+    for (const pid of [0, 6, 7, 10, 13, PATTERN_POND, PATTERN_STONE, PATTERN_TIMBER, PATTERN_TILE]) expect(bareOf(pid, DECIDUOUS, 1)).toBe(0);
+  });
+});
+
+describe("pond", () => {
+  it("keeps the pond on the reduced-motion sea clock and fades the fish before overview", () => {
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const shader = assembleShader(mats.kit());
+    expect(shader.uniforms.uRunup).toBe(runupUniforms.uRunup);
+    expect(shader.fragmentShader).toContain(`hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) > 0.5`);
+    expect(shader.fragmentShader).toMatch(/#ifndef HB_LITE\s+float detail = 1.0 - smoothstep\(.+dW\);\s+if \(detail > 0.0\) \{\s+float t = uRunup.y;\s+hbKoi/);
+    mats.dispose();
+  });
+  it("reflects the authored lamp positions and shares the dusk arrival wave", () => {
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const shader = assembleShader(mats.kit());
+    const lamps = shader.fragmentShader.split("const vec3 lamps[")[1].split(");")[0];
+    const positions = Array.from(lamps.matchAll(/vec3\(([^)]+)\)/g), m => m[1].split(",").map(Number));
+    expect(positions).toEqual(STONE_LAMPS.map(([x, y, z]) => [x, Number((y + STONE_LAMP_HEIGHT).toFixed(4)), z]));
+    expect(shader.uniforms.uLampArrive).toBe(lampWaveUniforms.uLampArrive);
+    expect(shader.fragmentShader).toContain("hbLampGlow(uWindowGlow, hbLampRank(lamp, hbLampJitter(lamp.xz)))");
+    mats.dispose();
   });
 });
 

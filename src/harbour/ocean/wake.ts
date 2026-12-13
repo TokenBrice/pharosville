@@ -19,8 +19,7 @@ import type { PreparationEntry } from "../engine/types";
  *  - `"rgba16f"` (Phase 2 High `2048²` / Medium `1024²`):
  *    - `texture` (history, RGBA16F ping-pong):
  *      - R = persistent moving wake trail (advected downwind + slow decay ~7.5 s + diffusion)
- *      - G = persistent FFT Jacobian breaking foam (injected from `uFftAtlas` `J_det`, advected downwind +
- *            exponential decay τ ≈ 2.8 s calm → 4.8 s storm) + stationary hull contact/Shoals reef-surf foam
+ *      - G = stationary hull contact foam, carried downwind (decay 2.8 s calm to 4.8 s storm)
  *      - B = advected lee slick behind moored/anchored hulls (τ ≈ 0.35 s)
  *      - A = stationary hull contact occlusion + dark waterline meniscus (τ ≈ 0.25 s; vanishes cleanly on departure)
  *    - `liveRT` is disposed (0 MB extra VRAM; `live` returns a 1×1 zero fallback while `WakeRibbons` owns slot 3).
@@ -212,20 +211,12 @@ void main() {
 }`;
 
 /**
- * 4-channel RGBA16F decay, downwind advection, and FFT Jacobian breaking-foam injection pass (`hb_wake_decay_rgba`).
- * R = moving wake trail; G = persistent FFT Jacobian breaking foam + stationary surf; B = lee slick; A = stationary hullOcc.
+ * Downwind advection of wake trail, contact foam, slick and hull occlusion.
  */
 export const WAKE_DECAY_RGBA_FRAG = /* glsl */ `
 uniform sampler2D uPrev;
-uniform vec4 uBounds;
 uniform vec2 uTexel, uAdvect;
-uniform float uDt, uDecayTrail, uDecayFoam, uDecaySlick, uDecayOcc, uSpread;
-uniform highp sampler2DArray uFftAtlas;
-uniform vec4 uFftScales, uFftParams;
-uniform sampler2D uSdf;
-uniform vec4 uSdfBounds;
-uniform vec2 uSceneCenter;
-uniform float uSdfOn;
+uniform float uDecayTrail, uDecayFoam, uDecaySlick, uDecayOcc, uSpread;
 varying vec2 vUv;
 void main() {
   vec2 tUvRaw = vUv - uAdvect * 0.35;
@@ -246,27 +237,6 @@ void main() {
            + texture2D(uPrev, clamp(fUv + vec2(0.0, uTexel.y), vec2(0.001), vec2(0.999))).g
            + texture2D(uPrev, clamp(fUv - vec2(0.0, uTexel.y), vec2(0.001), vec2(0.999))).g;
   float foam = mix(prevF, fN * 0.25 * fIn, uSpread * 0.65) * uDecayFoam;
-  if (uFftParams.x > 0.5) {
-    vec2 xz = mix(uBounds.xy, uBounds.zw, vUv);
-    float openMask = 1.0;
-    if (uSdfOn > 0.5) {
-      vec2 suv = (xz - uSdfBounds.xy) / (uSdfBounds.zw - uSdfBounds.xy);
-      float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
-      float r = mix(texture2D(uSdf, clamp(suv, 0.0, 1.0)).r, 1.0, smoothstep(470.0, 560.0, length(xz - uSceneCenter)));
-      float coast = mix(200.0, (r - 0.5) * 128.0, inside);
-      openMask = smoothstep(3.0, 22.0, coast);
-    }
-    float j0 = textureLod(uFftAtlas, vec3(xz * uFftScales.x, 0.0), 0.0).w;
-    float j1 = textureLod(uFftAtlas, vec3(xz * uFftScales.y, 1.0), 0.0).w;
-    float j2 = textureLod(uFftAtlas, vec3(xz * uFftScales.z, 2.0), 1.5).w;
-    float jMin = min(j0, min(j1, j2));
-    float storm = clamp(uFftParams.z, 0.0, 1.0);
-    float foldLo = mix(0.05, 0.10, storm);
-    float foldHi = mix(0.45, 0.62, storm);
-    float energy = smoothstep(0.10, 0.48, uFftParams.y) * (0.45 + 0.55 * storm);
-    float inject = (1.0 - smoothstep(foldLo, foldHi, jMin)) * energy * openMask;
-    foam = min(max(foam, inject) + inject * clamp(uDt * 1.4, 0.0, 0.5), 2.5);
-  }
   float slick = clamp(prevT.b * uDecaySlick, 0.0, 1.0);
   float occ = clamp(texture2D(uPrev, vUv).a * uDecayOcc, 0.0, 2.0);
   gl_FragColor = vec4(trail, min(foam, 2.5), slick, occ);
@@ -292,24 +262,6 @@ function rtOpts(type: THREE.TextureDataType, format: THREE.PixelFormat): THREE.R
   };
 }
 
-function makeNeutralFftArray(): THREE.DataArrayTexture {
-  const data = new Uint8Array(6 * 4);
-  for (let i = 0; i < 6; i++) {
-    data[i * 4] = 128;
-    data[i * 4 + 1] = 128;
-    data[i * 4 + 2] = 128;
-    data[i * 4 + 3] = 255; // J_det = 1.0 (no breaking)
-  }
-  const tex = new THREE.DataArrayTexture(data, 1, 1, 6);
-  tex.format = THREE.RGBAFormat;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 export class WakeField implements WakeService {
   readonly bounds: Bounds4;
   private mode: WakeMode;
@@ -320,7 +272,7 @@ export class WakeField implements WakeService {
   /** PERF: the history decays/diffuses every other frame (on the summed dt); stamps still land every frame */
   private decayDt = 0;
   private frameN = 0;
-  private storm = 0;
+  storm = 0;
   private readonly spanX: number;
   private readonly spanZ: number;
   private readonly prevClear = new THREE.Color();
@@ -338,8 +290,6 @@ export class WakeField implements WakeService {
   private readonly decayRgba: FullscreenPass;
   private readonly copy: FullscreenPass;
   private readonly liveFallback: THREE.DataTexture;
-  private readonly fftFallback: THREE.DataArrayTexture;
-  private readonly sdfFallback: THREE.DataTexture;
   private readonly rgbaCompileRT: THREE.WebGLRenderTarget;
   private readonly liveCompileRT: THREE.WebGLRenderTarget;
   private readonly bufA: Float32Array;
@@ -375,14 +325,6 @@ export class WakeField implements WakeService {
     this.liveFallback.wrapS = THREE.ClampToEdgeWrapping;
     this.liveFallback.wrapT = THREE.ClampToEdgeWrapping;
     this.liveFallback.needsUpdate = true;
-
-    this.fftFallback = makeNeutralFftArray();
-    this.sdfFallback = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
-    this.sdfFallback.minFilter = THREE.LinearFilter;
-    this.sdfFallback.magFilter = THREE.LinearFilter;
-    this.sdfFallback.wrapS = THREE.ClampToEdgeWrapping;
-    this.sdfFallback.wrapT = THREE.ClampToEdgeWrapping;
-    this.sdfFallback.needsUpdate = true;
 
     this.rgbaCompileRT = new THREE.WebGLRenderTarget(1, 1, rtOpts(THREE.HalfFloatType, THREE.RGBAFormat));
     this.rgbaCompileRT.texture.name = "WakeField.RgbaCompile";
@@ -454,22 +396,13 @@ export class WakeField implements WakeService {
       WAKE_DECAY_RGBA_FRAG,
       {
         uPrev: { value: null },
-        uBounds,
         uTexel: { value: new THREE.Vector2(1 / histRes, 1 / histRes) },
         uAdvect: { value: new THREE.Vector2(0, 0) },
-        uDt: { value: 0.016 },
         uDecayTrail: { value: 1 },
         uDecayFoam: { value: 1 },
         uDecaySlick: { value: 1 },
         uDecayOcc: { value: 1 },
         uSpread: { value: 0 },
-        uFftAtlas: { value: this.fftFallback },
-        uFftScales: { value: new THREE.Vector4(1 / 509, 1 / 97, 1 / 17.3, 0) },
-        uFftParams: { value: new THREE.Vector4(0, 0.24, 0, 0) },
-        uSdf: { value: this.sdfFallback },
-        uSdfBounds: { value: new THREE.Vector4(...bounds) },
-        uSceneCenter: { value: new THREE.Vector2(0, 0) },
-        uSdfOn: { value: 0 },
       },
       { name: "hb_wake_decay_rgba" },
     );
@@ -496,24 +429,6 @@ export class WakeField implements WakeService {
   get wakeMode(): WakeMode { return this.mode; }
   get texture(): THREE.Texture { return this.hist[this.idx].texture; }
   get live(): THREE.Texture { return this.liveRT ? this.liveRT.texture : this.liveFallback; }
-
-  /** Bind live 3-cascade FFT displacement/Jacobian atlas for persistent breaking-foam injection in RGBA16F mode. */
-  bindFft(atlas: THREE.DataArrayTexture | null, scales: THREE.Vector4 | null, on: number, seaAmp: number, storm: number): void {
-    const u = this.decayRgba.material.uniforms;
-    u.uFftAtlas.value = atlas ?? this.fftFallback;
-    if (scales) (u.uFftScales.value as THREE.Vector4).copy(scales);
-    this.storm = Math.max(0, Math.min(1, storm));
-    (u.uFftParams.value as THREE.Vector4).set(atlas && on > 0.5 ? 1 : 0, seaAmp, this.storm, 0);
-  }
-
-  /** Optional coast SDF binding so persistent FFT breaking foam masks cleanly to open water. */
-  bindSdf(sdf: THREE.Texture | null, bounds?: Bounds4, scx?: number, scz?: number): void {
-    const u = this.decayRgba.material.uniforms;
-    u.uSdf.value = sdf ?? this.sdfFallback;
-    if (bounds) (u.uSdfBounds.value as THREE.Vector4).set(bounds[0], bounds[1], bounds[2], bounds[3]);
-    if (scx !== undefined && scz !== undefined) (u.uSceneCenter.value as THREE.Vector2).set(scx, scz);
-    u.uSdfOn.value = sdf ? 1 : 0;
-  }
 
   /**
    * Switch storage mode (`"r16f"` ↔ `"rgba16f"`) and/or resolution atomically, resampling existing history
@@ -602,7 +517,6 @@ export class WakeField implements WakeService {
         const tauFoam = 2.8 + 2.0 * this.storm;
         const drift = this.windSpeed * (1 + 1.4 * this.storm) * ddt;
         u.uPrev.value = src.texture;
-        u.uDt.value = ddt;
         u.uDecayTrail.value = Math.exp(-ddt / 7.5);
         u.uDecayFoam.value = Math.exp(-ddt / tauFoam);
         u.uDecaySlick.value = Math.exp(-ddt / 0.35);
@@ -680,8 +594,6 @@ export class WakeField implements WakeService {
     this.liveRT?.dispose();
     this.liveRT = null;
     this.liveFallback.dispose();
-    this.fftFallback.dispose();
-    this.sdfFallback.dispose();
     this.rgbaCompileRT.dispose();
     this.liveCompileRT.dispose();
     this.geo.dispose();

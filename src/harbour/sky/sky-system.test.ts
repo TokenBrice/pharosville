@@ -1,3 +1,4 @@
+import { chartClearance } from "./sky-system";
 import { describe, expect, it } from "vitest";
 import { NOMINAL_LATITUDE, solarDay } from "../season/calendar";
 import { antiSolarTh, isDusk, sunElevationDeg, twilightSunAzimuth, twilightWindow } from "./twilight";
@@ -55,4 +56,12 @@ describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", (
     expect(twilightSunAzimuth(true, 6.8, 17.2)).toBeLessThan(298);
     expect(twilightSunAzimuth(false, 6.8, 17.2)).toBeGreaterThan(60);
   });
+});
+
+
+it("leaves space above the disc for both chart layouts and keeps the full desktop sky", () => {
+  expect(chartClearance(600, 720) * 720).toBeCloseTo(80);
+  expect(chartClearance(720, 600) * 600).toBeCloseTo(56);
+  expect(chartClearance(1600, 1000)).toBe(0);
+  expect(chartClearance(780, 1200)).toBeLessThan(chartClearance(720, 600));
 });

@@ -23,13 +23,3 @@ void main() {
   c += (sbHash(gl_FragCoord.xy) - 0.5) / 255.0;       // de-band
   gl_FragColor = vec4(c, 1.0);
 }`;
-
-export const BAND_FRAG = /* glsl */ `
-#define SKY_REFLECTION
-${SKY_BAND_GLSL}
-uniform vec4 uRange;
-varying vec2 vUv;
-void main() {
-  float th = mix(uRange.x, uRange.y, vUv.x), e = mix(uRange.z, uRange.w, vUv.y);
-  gl_FragColor = vec4(skyBand(th, e, 0.25), 1.0);
-}`;

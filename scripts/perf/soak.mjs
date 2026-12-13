@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Refresh/remount resource soak in ONE tab; no navigation between cycles. */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runShot } from "./frame.mjs";
@@ -59,7 +59,22 @@ async function main() {
   const fixture = a.snapshot ? await readFile(resolve(a.snapshot), "utf8") : null;
   const fixtureHash = fixture ? createHash("sha256").update(fixture).digest("hex") : null;
   const replay = fixture ? replayInitScript(JSON.parse(fixture)) : "";
-  const report = await runShot(["--url", url.href, ...(options.reducedMotion ? ["--reduced-motion"] : []), ...(fixtureHash ? ["--fixture-hash", fixtureHash] : []), "--cdp", "--init-script", `${replay}\n(${trackResources.toString()})();`, "--eval", `(${runSoak.toString()})(${JSON.stringify(options)})`, "--eval-wait", "0", "--seconds", "0", "--wait", "0", "--width", a.width, "--height", a.height, "--dpr", a.dpr, "--ready-timeout", a["ready-timeout"], "--timeout", String(Math.max(240, (mounted ? minutes * 60 : 0) + cycles * (options.readyTimeoutMs / 1000 + refreshes * 30 + options.settle / 500))), ...(a.profile === "igpu" ? ["--igpu"] : [])], resolve(out, "capture"));
+  // A seven-endpoint replay exceeds Linux's per-argument limit. Keep it out of process listings too.
+  const initFile = resolve(out, `capture-init-${process.pid}.js`);
+  await writeFile(initFile, `${replay}\n(${trackResources.toString()})();`, { mode: 0o600, flag: "wx" });
+  let report;
+  try {
+    report = await runShot([
+      "--url", url.href, ...(options.reducedMotion ? ["--reduced-motion"] : []),
+      ...(fixtureHash ? ["--fixture-hash", fixtureHash] : []), "--cdp", "--init-script-file", initFile,
+      "--eval", `(${runSoak.toString()})(${JSON.stringify(options)})`, "--eval-wait", "0", "--seconds", "0", "--wait", "0",
+      "--width", a.width, "--height", a.height, "--dpr", a.dpr, "--ready-timeout", a["ready-timeout"],
+      "--timeout", String(Math.max(240, (mounted ? minutes * 60 : 0) + cycles * (options.readyTimeoutMs / 1000 + refreshes * 30 + options.settle / 500))),
+      ...(a.profile === "igpu" ? ["--igpu"] : []),
+    ], resolve(out, "capture"));
+  } finally {
+    await rm(initFile, { force: true });
+  }
   const samples = report.evalResult.samples;
   const result = summarizeSoak(samples, { warmup, phases: mounted ? ["mounted"] : ["mounted", "disposed"], failures: report.evalResult.failures });
   const summary = { meta: { tool: "soak", date: new Date().toISOString(), origin: a.origin, machine: a.machine, profile: a.profile, gpu: report.gpu, provenance: report.provenance, diagnostic: !!a.diagnostic, elapsedMs: report.evalResult.elapsedMs, ...options, notes: "Late-half post-warmup trends; heap without forced GC includes garbage. Logical renderer counters are not resident VRAM or proof of no leaks. Listener count is CDP page DOM listeners, not worker/browser-global listeners." }, samples, ...result, scenarios: report.evalResult.scenarios, consoleErrors: report.consoleErrors };

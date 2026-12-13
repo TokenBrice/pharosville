@@ -115,8 +115,7 @@ describe("atmospheric rain, splashes and storm lightning", () => {
   it("binds ocean shared wave uniforms lazily when WeatherSystem initializes before OceanSystem (systems.ts order)", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const tex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-    const fftTex = new THREE.DataArrayTexture(new Uint8Array(24), 1, 1, 6);
-    vi.spyOn(oceanTextures, "acquireFxTextures").mockResolvedValue({ noise: tex, ripple: tex, release() {} });
+    vi.spyOn(oceanTextures, "acquireFxTextures").mockResolvedValue({ noise: tex, release() {} });
     const services = new Map<string, unknown>();
     const ctx = {
       scene: new THREE.Scene(),
@@ -143,22 +142,16 @@ describe("atmospheric rain, splashes and storm lightning", () => {
         uSdf: { value: tex },
         uSdfBounds: { value: new THREE.Vector4(-500, -500, 500, 500) },
         uSceneCenter: { value: new THREE.Vector2(10, -20) },
-        uFftAtlas: { value: fftTex },
-        uFftOn: { value: 1 },
-        uFftScales: { value: new THREE.Vector4(1 / 509, 1 / 97, 1 / 17.3, 0.55) },
-        uFftWeights: { value: new THREE.Vector4(1, 1, 1, 1) },
       };
       services.set("ocean", { shared, coastAt: () => 200, setSeaState: () => {} });
 
       weather.update({ elapsed: 1, delta: 0.016, nowMs: 1000 }, ctx);
       expect(groundMat.uniforms.uOceanOn.value).toBe(1);
-      expect(groundMat.uniforms.uFftAtlas).toBe(shared.uFftAtlas);
       expect(groundMat.uniforms.uSdf).toBe(shared.uSdf);
       expect(groundMat.uniforms.uSceneCenter).toBe(shared.uSceneCenter);
     } finally {
       weather.dispose(ctx);
       tex.dispose();
-      fftTex.dispose();
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     }

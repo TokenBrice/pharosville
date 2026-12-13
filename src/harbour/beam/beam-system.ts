@@ -1,3 +1,4 @@
+import { sceneParams } from "../readings/scene-params";
 import { HALO_VERT, HALO_FRAG } from "./shaders/halo";
 export { HALO_VERT, HALO_FRAG } from "./shaders/halo";
 import { ShimmerEffect } from "./shaders/shimmer";
@@ -172,7 +173,7 @@ export class BeamSystem implements WorldSystem {
       reach: () => this.shown,
     };
     ctx.services.set("beam", svc);
-    const p = new URLSearchParams(location.search);
+    const p = sceneParams(location.search);
     if (p.has("reach")) svc.setReach(Number(p.get("reach")));
     if (p.has("lamp")) svc.setColor(Number(p.get("lamp")) as 0 | 1 | 2);
     else svc.setColor(0);

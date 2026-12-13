@@ -84,7 +84,7 @@ MANIFEST = dict(
         hb_opaque='COLOR_0.rgb = albedo, COLOR_0.a = pattern id / 16 (style C table). Optional float attribute _BRAND '
                   '(per corner): 1 = replace rgb with the instance brand colour (boot-top stripe, pennants, ship\'s-boat bottom). '
                   'COLOR_0 holds a fallback red there.',
-        hb_sail='Double-sided. COLOR_0.rgb = cloth colour. TEXCOORD_0 = sail space (u luff->leech, v foot->head; seams/tabling). '
+        hb_sail='Double-sided. COLOR_0.rgb = cloth colour. TEXCOORD_0 = sail space (u luff->leech, v head->foot; seams/tabling). '
                 'TEXCOORD_1 = emblem space: the emblem square is exactly [0,1]^2 (outside = plain cloth). It reads correctly on the '
                 'FRONT face (fore-and-aft sails: starboard face; square sails: forward face); flip u on back faces '
                 'For mirrored nodes (port tack, det < 0) the rule generalises to: if (gl_FrontFacing == isMirrored) uv1.x = 1.0 - uv1.x. '

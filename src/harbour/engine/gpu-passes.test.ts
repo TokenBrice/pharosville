@@ -4,6 +4,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GpuPassProfiler } from "./gpu-passes";
 
 afterEach(() => vi.unstubAllGlobals());
+it("leaves rendering alone without timer queries and reports no samples", () => {
+  const draw = vi.fn(), render = vi.fn();
+  const gl = { getExtension: () => null, getParameter: () => "", getSupportedExtensions: () => [], drawElements: draw };
+  const composer = { render };
+  vi.stubGlobal("window", {});
+  const profile = new GpuPassProfiler({ getContext: () => gl } as unknown as THREE.WebGLRenderer, composer as unknown as EffectComposer);
+  expect(gl.drawElements).toBe(draw);
+  expect(composer.render).toBe(render);
+  expect(profile.snapshot()).toMatchObject({ available: false, sampledFrames: 0, totalMedianMs: null });
+  profile.dispose();
+});
+
 it("records material and caster submissions, target sizes and capability metadata; restores hooks", () => {
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
@@ -40,6 +52,7 @@ it("records material and caster submissions, target sizes and capability metadat
   expect(snapshot.capabilities.extensions).toEqual(["EXT_disjoint_timer_query_webgl2"]);
   expect(Object.values(snapshot.targets)).toContainEqual({ width: 400, height: 250 });
   expect(snapshot.samples.some((s) => Object.keys(s.submissions).some((key) => key.includes("caster:test-hull")))).toBe(true);
+  expect(snapshot.passes["scene/test-hull"].activeSamples).toBe(snapshot.sampledFrames);
   profile.reset();
   expect(profile.snapshot().samples).toEqual([]);
   profile.dispose();

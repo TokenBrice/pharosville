@@ -3,12 +3,7 @@ import { SUNBREAK_GLSL } from "./cloud-shadow";
 
 export const MAX_BANKS = 8;
 
-/**
- * E03a hero value lock (O1-I1 at the O10 full strength): the visible band is only ~5° tall, so the gradient reaches
- * mid-blue behind the lantern within SKY_GRADIENT_DEG (was 6.5°), and the warm lift on the horizon stays below
- * SKY_LIFT_DEG (was 1.6°, weight .35). Together with the darker day air (time-of-day DAY_AIR) the band sits a step
- * below the Pharos' lit limewash by day; at night the darker band behind the lantern only helps the fire lead.
- */
+/** Keep a quicker value falloff under the cloud deck than on the paper wash. */
 export const SKY_GRADIENT_DEG = 3.5;
 export const SKY_LIFT_DEG = 1.0;
 export const SKY_LIFT = 0.2;
@@ -18,8 +13,7 @@ export const MILKY_WAY_CAP = 0.13;
 
 /**
  * The painted sky band, evaluated in band space: th = azimuth (deg) relative to the view's forward
- * azimuth, e = elevation (deg) above the backdrop's base line (the pretend horizon). Shared by the
- * camera-attached backdrop (full res) and the low-res band render target the sea reflects/hazes from.
+ * azimuth, e = elevation (deg) above the backdrop's base line (the pretend horizon).
  * Back to front: gradient + glow, stars, sun/moon discs, cirrus, cloud banks, shakkei hills, haze.
  */
 export const SKY_BAND_GLSL = /* glsl */ `
@@ -47,9 +41,9 @@ uniform vec4 uPrecipSkyB;    // flash elevation (deg), curtain wind slant, snow 
 uniform vec4 uFrontA;        // W01 front: cover from, cover to, storm from, storm to
 uniform vec4 uSquall;        // W09 th (deg), strength, W03 sunbreaks 0..1, camera height in shadow UV (M+)
 uniform vec3 uClearZen, uClearHor;
-uniform vec4 uSeasonSky;     // W10: cirrus amount multiplier, autumn mackerel band 0..1, -, -
+uniform vec4 uSeasonSky;     // W10: cirrus amount multiplier, autumn mackerel band 0..1, winter, -
 uniform vec4 uTwilight;      // E22: wedge 0..1, anti-solar th (deg), Earth's-shadow top (deg), dawn rays 0..1
-uniform vec4 uNightSky;      // W05: Milky Way 0..1, star clock (s, stills with reduced motion), band azimuth offset (deg), summer core 0..1
+uniform vec4 uNightSky;      // W05: Milky Way 0..1, -, band azimuth offset (deg), summer core 0..1
 uniform vec4 uMeteor;        // W06: streak start th, e (deg), direction (unit, deg space)
 uniform vec4 uMilkyWay;      // E23: tilted 0/1, sin(lean), foot th (deg, view-relative), cos(lean)
 uniform vec4 uMeteorB;       // W06: life 0..1, length (deg), brightness, -   // W01: the hour's zenith and horizon before the storm grade (the clearing's sky)
@@ -70,21 +64,26 @@ float sbFrontSide(float th, float e) {
 
 float sbHash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float sbNoise1(float x, float seed) { float i = floor(x), f = fract(x); float u = f * f * (3.0 - 2.0 * f); return mix(sbHash(vec2(i, seed)), sbHash(vec2(i + 1.0, seed)), u); }
-// smooth sculpted Aegean coastal headland / island massif profile (zero paper-cutout sawtooth V-teeth)
-float sbIsland(float x, float seed) {
-  float n1 = sbNoise1(x, seed);
-  float n2 = sbNoise1(x * 2.1 + 1.7, seed + 4.3);
-  float n3 = sbNoise1(x * 4.4 + 5.1, seed + 11.7);
-  float smoothM = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
-  // sculpted Cycladic island massif: smooth volcanic dome & secondary shoulder sloping gracefully to the sea
-  return smoothstep(0.16, 0.90, smoothM) * (0.42 + 0.58 * smoothM);
+// Distant peak west of the lantern. The second range descends towards the pass, the third curls
+// back up towards the eastern shore. Only the small broken edges use noise, so the gap stays open.
+float sbRidge(float x, int layer) {
+  float j = float(layer);
+  float shoulder = smoothstep(2.0, 12.0, abs(x - 1.0));
+  float h = (0.44 + 1.09 * shoulder) * (0.57 + 0.43 * sbNoise1(x * 0.29 + j * 8.2, 23.0));
+  h += 0.27 * sbNoise1(x * 0.91, 32.0 + j * 5.0) + 0.10 * sbNoise1(x * 3.7, 7.0 + j);
+  if (layer == 0) return h + 2.12 * exp(-abs(x + 12.1) * 0.38) + 1.38 * exp(-abs(x - 15.7) * 0.31);
+  if (layer == 1) return 0.75 * h + 1.54 * exp(-abs(x + 10.4) * 0.49) + 0.72 * exp(-abs(x - 13.3) * 0.24);
+  return 0.42 * h + 0.48 * exp(-abs(x + 8.6) * 0.36) + 0.38 * exp(-abs(x - 10.7) * 0.29);
 }
-// Aegean archipelago silhouette height (deg) at azimuth th: 2-3 distinct softly separated Cycladic island groups
-float sbHill(float th, float seed, float hmax, float freq) {
-  float group = sbNoise1(th * 0.072 + seed * 1.3, seed + 9.0) * 0.72 + sbNoise1(th * 0.15 + seed * 2.1, seed + 19.0) * 0.28;
-  float env = smoothstep(0.32, 0.72, group);
-  float h = sbIsland(th * freq, seed);
-  return hmax * (0.18 + 0.82 * h) * env;
+
+// A tapered cloud stroke with a broken second edge. Coordinates in degrees on the sky card.
+float sbStroke(float x, float y, float width, float aa) {
+  if (abs(x) >= 1.0) return 0.0;
+  float taper = 1.0 - x * x;
+  float d = abs(y + 0.065 * x + 0.045 * sbNoise1(x * 9.0, 8.0));
+  float body = 1.0 - smoothstep(-aa, aa + width * 0.55, d - width * taper);
+  float edge = 1.0 - smoothstep(0.0, aa + 0.036, abs(d - width * taper - 0.08));
+  return taper * (body + 0.33 * edge);
 }
 
 // Henyey-Greenstein Mie forward-scattering phase (silver/gold sunlit cloud linings)
@@ -170,7 +169,7 @@ float skyNightDeck(float th, float e) {
   float cov = gCov;
   float closed = smoothstep(0.2, 0.36, cov) * smoothstep(0.25, 0.75, uNight);
   if (closed < 0.002) return 0.0;
-  float thd = th + uWeather.z * 2.0;
+  float thd = th - uWeather.z * 2.0;
   float bn = texture2D(uSkyNoise, vec2(thd * 0.016 + 0.47, e * 0.07 + 0.29)).g * 0.75 + texture2D(uSkyNoise, vec2(thd * 0.05 + 0.13, e * 0.19 + 0.71)).r * 0.35;
   float gap = smoothstep(0.7, 0.82, bn) * (1.0 - smoothstep(0.42, 0.58, cov));
   return closed * (1.0 - gap);
@@ -181,19 +180,18 @@ vec3 skyBand(float th, float e, float pxDeg) {
   gCov = uFrontB.w > 0.5 ? mix(uFrontA.x, uFrontA.y, gBehind) : uWeather.x;
   gStorm = uFrontB.w > 0.5 ? mix(uFrontA.z, uFrontA.w, gBehind) : uStorm;
   gDeckS = 1.0; gDeckA = 0.0;
-  // ---- Rayleigh-Mie gradient: compressed so the narrow visible band spans luminous horizon -> cerulean zenith
+  // Warm paper at the waterline, cooler mineral colour above. A front replaces it locally.
+  float weather = smoothstep(0.21, 0.61, gCov);
+  float warm = 1.0 - smoothstep(0.08, 0.74, uLight.y);
+  vec3 paper = mix(vec3(1.21, 1.19, 0.91), vec3(1.49, 0.884, 0.512), warm);
+  vec3 high = mix(vec3(0.136, 0.48, 0.56), vec3(0.504, 0.272, 0.28), warm);
+  float h = smoothstep(-0.14, 7.2, e);
+  vec3 wash = mix(paper, high, 0.76 * h + 0.09 * smoothstep(3.4, 4.0, e));
+  wash = mix(wash, mix(vec3(0.085, 0.179, 0.202), vec3(0.002, 0.013, 0.045), h), uNight);
   float t = clamp(e / ${SKY_GRADIENT_DEG.toFixed(2)}, 0.0, 1.0);
   float lift = (1.0 - smoothstep(0.0, ${SKY_LIFT_DEG.toFixed(2)}, e)) * ${SKY_LIFT.toFixed(2)};
   float tg = pow(t, 0.62);
   vec3 c = mix(uHorizon, uZenith, tg);
-  // clean Chappuis/Rayleigh mid-sky bridge during golden hour, dawn & dusk (eliminates muddy grey mid-sky band)
-  float warmBridge = smoothstep(0.18, 0.75, uSkyK.x) * (1.0 - smoothstep(0.58, 0.92, uNight)) * (1.0 - gStorm * 0.85);
-  float midArch = sin(3.14159 * pow(t, 0.72));
-  vec3 bridgeHue = mix(uHorizon * vec3(1.04, 0.82, 0.78), uZenith * vec3(1.02, 1.08, 1.24), smoothstep(0.25, 0.85, t));
-  c = mix(c, max(c, bridgeHue * 0.94), midArch * warmBridge * 0.42);
-  // crisp Mediterranean azure clarity in the upper daytime band (hero value lock preserved near horizon)
-  float dayAzure = (1.0 - uNight) * (1.0 - gStorm * 0.8) * smoothstep(0.35, 1.0, t);
-  c *= mix(vec3(1.0), vec3(0.95, 1.01, 1.08), dayAzure * 0.45);
   c = mix(c, uHorizon * 1.08, lift);
   if (gStorm < uStorm - 0.002) {
     // W01 clearing: behind the line the sky is the hour's own again
@@ -201,9 +199,10 @@ vec3 skyBand(float th, float e, float pxDeg) {
     cc = mix(cc, uClearHor * 1.08, lift);
     c = mix(cc, c, gStorm / max(uStorm, 1e-3));
   }
+  c = mix(wash, c, weather);
   // ---- E22 twilight (calendar): the Earth's shadow, blue-grey on the horizon opposite the sun, under the pink belt
   //      of Venus; it rises as the sun sinks and fades through the blue hour. Hue, not value: the belt keeps the
-  //      sky's own luminance (sub-bloom, below the Pharos), the shadow sits a step darker. Mirrored by the sea.
+  //      sky's own luminance (sub-bloom, below the Pharos), the shadow sits a step darker.
   if (uTwilight.x > 0.002) {
     float tk = uTwilight.x * smoothstep(-0.2, 1.0, cos(radians(th - uTwilight.y))) * (1.0 - smoothstep(0.35, 0.7, gCov));
     float tl = dot(c, vec3(0.299, 0.587, 0.114));
@@ -212,15 +211,12 @@ vec3 skyBand(float th, float e, float pxDeg) {
     c = mix(c, vec3(1.30, 0.80, 0.86) * tl * 1.05, exp(-bd * bd) * tk * 0.35);
   }
   // ---- atmospheric Mie horizon bloom toward sun / moon (broad warm aureole + tight luminous solar scatter)
+  float sunThrough = uSunDisc.w * (1.0 - smoothstep(0.38, 0.72, gCov));
   float dg = abs(th - uSunDisc.x);
-  float glowSun = (exp(-dg / 34.0) * exp(-max(e, 0.0) / 4.2) * 0.68 + exp(-dg / 12.0) * exp(-max(e, 0.0) / 2.5) * 0.52) * uSunDisc.w;
+  float glowSun = (exp(-dg / 34.0) * exp(-max(e, 0.0) / 4.2) * 0.68 + exp(-dg / 12.0) * exp(-max(e, 0.0) / 2.5) * 0.52) * sunThrough;
   float dm = abs(th - uMoonDisc.x);
   // focused nocturnal moon aureole (keeps night sea horizon deep velvet indigo instead of a broad milky sheet)
-  #ifdef SKY_REFLECTION
-  float glowMoon = exp(-dm / 6.5) * exp(-max(e, 0.0) / 2.0) * uMoonDisc.w * 0.09;
-  #else
   float glowMoon = exp(-dm / 14.0) * exp(-max(e, 0.0) / 3.4) * uMoonDisc.w * 0.48;
-  #endif
   // Below the strict horizon boundary the final result is always exactly hazeC; no hidden layer contributes.
   vec3 hazeC = uHaze + uGlowCol * (glowSun + glowMoon) * uSkyK.x * 0.40;
   hazeC = mix(hazeC, mix(uHorizon, uSunColor, 0.25) * 1.15, (1.0 - smoothstep(0.84, 0.97, gCov)) * smoothstep(0.2, 0.6, gStorm) * 0.3 * (1.0 - 0.6 * uNight));
@@ -232,46 +228,26 @@ vec3 skyBand(float th, float e, float pxDeg) {
     float az = uFwdAz + radians(th);
     float d = uSquall.w / max(tan(uHorizonDepr + radians(e)), 0.001);
     gap = hbSunbreak(uSkyNoise, uLight.zw + vec2(sin(az), -cos(az)) * d);
-    // Fade before the mirror clamps the top texel down the bay.
     gOpening = gap * uSquall.z * (1.0 - smoothstep(9.0, 14.0, e));
     c += uCloudRim * (0.10 * gOpening);
   }
-  c += uGlowCol * (glowSun + glowMoon) * uSkyK.x * 0.62;
+  c += uGlowCol * (glowSun + glowMoon) * uSkyK.x * 0.62 * weather;
   // overcast greys the sky
   float lum = dot(c, vec3(0.299, 0.587, 0.114));
   c = mix(c, vec3(lum) * vec3(0.96, 0.98, 1.02), smoothstep(0.4, 1.0, gCov) * 0.5);
 
-#ifndef SKY_REFLECTION
-  // ---- stars (W05): crisp varied-magnitude navigational starfield + micro-star dust with authentic colour temperatures
+  // Sparse fixed pinpricks. Fade before the mountains and soften the smallest on compact screens.
   if (uSkyK.w > 0.01 && e > 0.22) {
-    float clear = 1.0 - gCov * 0.72;
+    float clear = 1.0 - smoothstep(0.18, 0.56, gCov);
     float fadeE = smoothstep(0.22, 1.35, e);
-    float twA = mix(0.32, 0.08, smoothstep(0.8, 5.2, e));
-    for (int L = 0; L < 3; L++) {
-      float cellDeg = L == 0 ? 0.28 : (L == 1 ? 0.56 : 1.35);
-      vec2 sp = vec2(th, e) / cellDeg;
-      vec2 cid = floor(sp) + float(L) * 71.0, f = fract(sp) - 0.5;
-      float h = sbHash(cid + 17.0);
-      float thresh = L == 0 ? 0.11 : (L == 1 ? 0.17 : 0.20);
-      if (h < thresh) {
-        vec2 jit = vec2(sbHash(cid + 3.1), sbHash(cid + 8.4)) - 0.5;
-        float d = length((f - jit * 0.72) * cellDeg) / max(pxDeg, 1e-4);
-        float m = sbHash(cid + 5.5);
-        // authentic power-law magnitude distribution: many faint pinpoints, rare jewel-like 1st-magnitude stars
-        float bright = L == 0 ? pow(m, 3.2) * 0.85 + 0.16 : (L == 1 ? pow(m, 2.8) * 1.9 + 0.35 : pow(m, 2.2) * 3.4 + 0.95);
-        float tw = 1.0 - twA + twA * sin(uNightSky.y * (1.2 + 14.0 * h) + h * 43.0);
-        float temp = sbHash(cid + 9.7);
-        vec3 sc = temp < 0.16 ? vec3(1.0, 0.79, 0.56)
-          : temp < 0.38 ? vec3(1.0, 0.94, 0.84)
-          : temp > 0.84 ? vec3(0.70, 0.84, 1.18)
-          : vec3(0.89, 0.93, 1.0);
-        float coreR = L == 0 ? 0.78 : (L == 1 ? 0.95 : 1.15);
-        float psf = exp(-d * d / (coreR * coreR * 0.45));
-        // subtle airy glow only on brightest 1st-magnitude stars
-        float halo = L == 2 ? exp(-d * 0.55) * 0.22 * smoothstep(0.65, 1.0, m) : 0.0;
-        c += sc * (psf + halo) * bright * tw * uSkyK.w * fadeE * clear;
-      }
-    }
+    vec2 sp = vec2(th * 1.2, e * 1.4);
+    vec2 cell = floor(sp);
+    float star = sbHash(cell);
+    vec2 offset = fract(sp) - 0.2 - 0.6 * vec2(sbHash(cell + 3.1), sbHash(cell + 8.4));
+    float size = 0.018 + 0.018 * sbHash(cell + 5.5);
+    float footprint = max(size, pxDeg);
+    float point = 1.0 - smoothstep(0.0, footprint + size, length(offset));
+    c += vec3(0.88, 0.82, 0.66) * step(0.78, star) * point * (size / footprint) * uSkyK.w * clear * fadeE;
     // W05 the Milky Way on clear nights: serene painterly celestial arch with dark obscuring dust rifts
     if (uNightSky.x > 0.01) {
       float mth = th + uNightSky.z;
@@ -313,89 +289,55 @@ vec3 skyBand(float th, float e, float pxDeg) {
       c += vec3(1.0, 0.93, 0.8) * line * tail * tail * life * uMeteorB.z * clear;
     }
   }
-#endif
-#ifndef SKY_REFLECTION
-  // ---- sun disc + halo (the sea gets its own glitter path; discs are not mirrored)
-  if (uSunDisc.w > 0.001) {
-    float d = length(vec2(th - uSunDisc.x, e - uSunDisc.y));
+  // Keep the sea glint separate. The storm deck takes both discs out before the rain arrives.
+  if (sunThrough > 0.001) {
+    float d = length(vec2((th - uSunDisc.x) * 0.953, e - uSunDisc.y));
     float disc = 1.0 - smoothstep(uSunDisc.z - pxDeg, uSunDisc.z + pxDeg, d);
-    c += uSunColor * (exp(-d / 1.1) * 0.35 + exp(-d / 0.35) * 0.6) * uSunDisc.w * uDiscK.x;
-    c = mix(c, uSunColor * 3.2 + vec3(1.2, 1.0, 0.8), disc * uSunDisc.w * uDiscK.x);
+    vec3 vermilion = mix(vec3(1.62, 0.92, 0.45), vec3(1.51, 0.106, 0.042), warm);
+    float visible = sunThrough * uDiscK.x;
+    c += vec3(0.265, 0.107, 0.041) * exp(-d * 0.42) * visible;
+    c = mix(c, vermilion, disc * visible);
   }
-  // ---- moon disc + halo (large, stylised, softly cratered)
   if (uMoonDisc.w > 0.001) {
-    vec2 md = vec2(th - uMoonDisc.x, e - uMoonDisc.y);
+    vec2 md = vec2((th - uMoonDisc.x) * 0.956, e - uMoonDisc.y);
     float d = length(md);
     float r = uMoonDisc.z;
-    float disc = 1.0 - smoothstep(r - pxDeg * 1.2, r + pxDeg * 1.2, d);
+    float disc = 1.0 - smoothstep(r - pxDeg, r + pxDeg, d);
     vec2 mu = md / r;
-    float maria = texture2D(uSkyNoise, mu * 0.22 + 0.31).g;
-    float shade = 0.82 + 0.18 * smoothstep(0.35, 0.65, maria) - 0.06 * dot(mu, vec2(0.6, -0.4));
     // W04 tonight's phase: a soft terminator (the lit limb mirrors south of the equator) and faint earthshine
     vec3 mN = vec3(mu, sqrt(max(0.0, 1.0 - dot(mu, mu))));
     float lit = smoothstep(-0.06, 0.12, dot(mN, vec3(sin(uMoonPhase.x) * uMoonPhase.y, 0.0, -cos(uMoonPhase.x))));
     float illum = uMoonPhase.z;
-    c += vec3(0.62, 0.7, 0.95) * (exp(-d / (r * 1.6)) * 0.4 + exp(-d / (r * 5.0)) * 0.2 + exp(-d / 2.6) * 0.1) * uMoonDisc.w * uDiscK.y * (1.0 - 0.7 * gStorm) * (0.12 + 0.88 * illum);
-    vec3 dark = c * 0.82 + vec3(0.2, 0.23, 0.3) * 0.2 * (1.0 - illum) * shade;
-    c = mix(c, mix(dark, vec3(1.55, 1.6, 1.7) * shade, lit), disc * uMoonDisc.w * uDiscK.y * (1.0 - 0.85 * gStorm));
+    float visible = uMoonDisc.w * uDiscK.y * (1.0 - gStorm);
+    c += vec3(0.11, 0.17, 0.19) * exp(-0.91 * d) * visible * (0.12 + 0.88 * illum);
+    c = mix(c, mix(vec3(0.024, 0.053, 0.094), vec3(1.38, 1.25, 0.87), lit), disc * visible);
   }
-#endif
-  // ---- high-altitude wispy cirrus mare's-tail streaks catching golden-hour peach/gold & crisp noon sun
-  float cir = 0.0;
-#ifndef SKY_REFLECTION
-  {
-    // graceful sweeping mare's-tail cirrus streaks arcing softly across the upper sky (quiet at night: no bright grey loops)
-    float thc = th + uParallax.w * 0.55 + uWeather.z * 1.6;
-    float pres = smoothstep(0.40, 0.74, texture2D(uSkyNoise, vec2(thc * 0.0086 + 0.21, e * 0.032 + 0.6)).r);
-    float sweep = sin(thc * 0.052 + 1.1) * 0.52;
-    vec2 q = vec2(thc * 0.024, (e + sweep) * 0.18);
-    float warp = texture2D(uSkyNoise, q * vec2(0.55, 1.35) + 0.17).g - 0.5;
-    float n1 = texture2D(uSkyNoise, vec2(q.x * 0.95, q.y * 2.8 + warp * 0.9)).r;
-    float n2 = texture2D(uSkyNoise, vec2(q.x * 3.2 + 0.31, q.y * 9.8 + warp * 1.9)).b;
-    float fil = smoothstep(0.45, 0.80, n1 * 0.64 + n2 * 0.48);
-    float band = smoothstep(1.25, 2.75, e) * (1.0 - smoothstep(8.5, 14.0, e));
-    float nightCir = 1.0 - 0.86 * smoothstep(0.25, 0.75, uNight);
-    cir = fil * pres * band * (0.52 + 0.48 * gCov) * (1.0 - gStorm * 0.80) * 0.54 * nightCir * uSeasonSky.x;
-    float sunNear = exp(-abs(th - uSunDisc.x) / 42.0) * (1.0 - uNight);
-    float moonNear = exp(-abs(th - uMoonDisc.x) / 24.0) * uNight;
-    vec3 cirCol = mix(uCloudLight, uCloudRim * 1.16, 0.42 + 0.44 * sunNear) * mix(1.0, 0.32 + 0.30 * moonNear, uNight);
-    c = mix(c, cirCol, cir);
-    // W10 autumn: a mackerel (altocumulus) band, small rippled cells in rows, as thin as the cirrus
-    if (uSeasonSky.y > 0.01) {
-      vec2 mq = vec2(thc * 0.9, e * 2.6 + sin(thc * 0.35) * 0.6);
-      float mrow = floor(mq.y);
-      mq.x += sbHash(vec2(mrow, 4.1)) * 7.0;
-      vec2 mid = floor(mq);
-      vec2 mf = fract(mq) - 0.5 - (vec2(sbHash(mid + 1.3), sbHash(mid + 2.7)) - 0.5) * 0.3;
-      float mwarp = texture2D(uSkyNoise, mq * 0.31 + 0.47).b - 0.5;
-      float cell = 1.0 - length(mf * vec2(1.0, 1.25)) / (0.32 + 0.16 * sbHash(mid + 4.9)) + mwarp * 0.6;
-      cell *= step(0.3, sbHash(mid + 6.1));
-      float mpres = smoothstep(0.5, 0.75, texture2D(uSkyNoise, vec2(thc * 0.012 + 0.71, e * 0.03 + 0.2)).g) * smoothstep(3.5, 5.0, e) * (1.0 - smoothstep(7.5, 9.5, e));
-      // a lit daytime texture: at night the thin sheet goes unseen against the dark (no grey dot field)
-      float mk = smoothstep(0.1, 0.55, cell) * mpres * uSeasonSky.y * 0.2 * (1.0 - uNight);
-      c = mix(c, cirCol, mk);
+  // Open sky between the strokes over the lantern and the passage. Drift follows the shared wind.
+  if (weather < 1.0 && e > 1.15) {
+    float x = mod(th + uParallax.w - uWeather.z + 30.0, 60.0) - 30.0;
+    float stroke = sbStroke((x + 12.4) / 8.8, e - 4.5, 0.14, pxDeg)
+      + sbStroke((x - 3.6) / 10.5, e - 5.04, 0.085, pxDeg)
+      + sbStroke((x - 14.8) / 7.5, e - 3.76, 0.21, pxDeg)
+      + sbStroke((x - 7.4) / 6.2, e - 1.86, 0.11, pxDeg);
+    stroke *= mix(1.0, 0.5 + sbNoise1(x * 1.4 + e, 14.0), uSeasonSky.y);
+    float light = stroke * (0.49 - 0.41 * uNight) * uSeasonSky.x * (1.0 - weather);
+    c = mix(c, mix(paper, vec3(0.18, 0.24, 0.29), uNight), light);
+  }
+  // The bank atlas is for rising cover. Calm skies do no per-bank sampling.
+  if (weather > 0.001) {
+    float cosL = cos(uLight.y);
+    for (int i = 0; i < ${MAX_BANKS}; i++) {
+      float dl = radians(uLight.x - uBanks[i].x);
+      vec3 Lc = vec3(sin(dl) * cosL, sin(uLight.y), -cos(dl) * cosL);
+      c = mix(c, sbCloudBank(i, th, e, pxDeg, c, Lc, hazeC), weather);
     }
   }
-#endif
-  // ---- painted cumulus banks (array order = far to near)
-  float cosL = cos(uLight.y);
-#ifndef SKY_REFLECTION
-  // (the band is compressed in elevation, so mirrored clouds would smear down the whole bay: not reflected)
-  for (int i = 0; i < ${MAX_BANKS}; i++) {
-    float bth = uBanks[i].x;
-    float dl = radians(uLight.x - bth);
-    vec3 Lc = normalize(vec3(sin(dl) * cosL, sin(uLight.y), -cos(dl) * cosL));
-    c = sbCloudBank(i, th, e, pxDeg, c, Lc, hazeC);
-  }
-#endif
   // ---- storm deck: a low brooding slate overcast rolling over the band, with rain veils hanging to the horizon.
-  //      At night the deck closes (no moonlit cumulus under a starry sky while it rains): broken at WATCH, the
-  //      stars and the moon showing only through a few breaks, shut from ALERT up.
   float nightDeck = skyNightDeck(th, e);
   float strip = 0.0;
   float deckSeam = 0.5, deckDn = 0.5;
   if (gStorm > 0.002 || nightDeck > 0.002) {
-    float thd = th + uWeather.z * 2.0;
+    float thd = th - uWeather.z * 2.0;
     float dn = texture2D(uSkyNoise, vec2(thd * 0.011, e * 0.05 + 0.13)).r * 0.7 + texture2D(uSkyNoise, vec2(thd * 0.034, e * 0.13) + 0.31).g * 0.4;
     // W02 structure: brooding thunderhead cells with darker bellies, luminous seams, and low wind-aligned rolls
     float cn = texture2D(uSkyNoise, vec2(thd * 0.055 + 0.37, e * 0.42 + 0.11)).g;
@@ -468,7 +410,7 @@ vec3 skyBand(float th, float e, float pxDeg) {
     if (v.y < 0.0) {
       float r = length(v);
       float rays = smoothstep(0.5, 0.9, sbNoise1(atan(v.x, -v.y) * 9.0 + 3.0, 7.0));
-      if (uSquall.w <= 0.0) gap = smoothstep(0.4, 0.7, texture2D(uSkyNoise, vec2((th + uWeather.z * 2.0) * 0.02 + 0.4, e * 0.08 + 0.2)).g);
+      if (uSquall.w <= 0.0) gap = smoothstep(0.4, 0.7, texture2D(uSkyNoise, vec2((th - uWeather.z * 2.0) * 0.02 + 0.4, e * 0.08 + 0.2)).g);
       c += uSunColor * rays * max(gap, dawnRays) * exp(-r / mix(9.0, 4.5, dawnRays)) * smoothstep(0.3, 1.5, r) * rayK * uSunDisc.w * 0.16;
     }
   }
@@ -485,36 +427,21 @@ vec3 skyBand(float th, float e, float pxDeg) {
       c = mix(c, sqC * 0.95, sqm * hang * (0.4 + 0.3 * streak));
     }
   }
-  // ---- distant Aegean archipelago: 3 softly recessed Cycladic ridge silhouettes reading at 12-22% atmospheric contrast
-  float dlh = sign(uLight.x - th + 1e-3);
-  float islandCov = 0.0;
-  for (int k = 0; k < 3; k++) {
-    float fk = float(k);
-    float sh = k == 0 ? uParallax.x : (k == 1 ? uParallax.y : uParallax.z);
-    float tth = th + sh;
-    float hmax = k == 0 ? 1.95 : (k == 1 ? 1.28 : 0.72);
-    // Island profile and envelope are in [0, 1], so H <= hmax; coverage above this AA bound is exactly zero.
-    float aaW = pxDeg * (k == 0 ? 1.65 : (k == 1 ? 1.30 : 1.05));
-    if (e > hmax + aaW) continue;
-    float fr = k == 0 ? 0.068 : (k == 1 ? 0.095 : 0.135);
-    float seed = 2.0 + fk * 13.0;
-    float H = sbHill(tth, seed, hmax, fr);
-    if (H < 0.015) continue;
-    float cov = 1.0 - smoothstep(-aaW, aaW, e - H);
-    if (cov <= 0.0) continue;
-    islandCov = max(islandCov, cov);
-    float dH = (sbHill(tth + 0.18, seed, hmax, fr) - sbHill(tth - 0.18, seed, hmax, fr)) / 0.36;
-    float lit = smoothstep(-0.12, 0.42, -dH * dlh) * clamp(sin(uLight.y) * 2.0 + 0.35, 0.0, 1.0);
-    vec3 mc = mix(uMount, uMountLit, lit * 0.72);
-    // subtle winter/distant high-peak mist highlight on the farthest massif
-    if (k == 0) mc = mix(mc, mix(vec3(0.92, 0.94, 1.0), uMountLit, 0.3), uSkyK.z * smoothstep(0.66, 0.92, e / max(hmax, 1e-3)) * smoothstep(0.72, 1.0, H / hmax) * 0.6);
-    // balanced aerial perspective: 12-22% readable Cycladic atmospheric contrast with softly misted waterline foot
-    float hz = k == 0 ? 0.48 : (k == 1 ? 0.32 : 0.18);
-    float baseFade = (1.0 - smoothstep(0.0, H * 0.56 + 0.06, e)) * 0.28;
-    float sunMelt = glowSun * uSkyK.x * (k == 0 ? 0.16 : (k == 1 ? 0.10 : 0.05));
-    // under a storm deck the far shore drowns in the murk (visibility, not fog)
-    mc = mix(mc, hazeC, clamp(hz + baseFade + sunMelt + gStorm * 0.35, 0.0, 0.74 + 0.16 * gStorm));
-    c = mix(c, mc, cov);
+  // Three overlapping washes. Rain veils and stale-data fog remain in front of every ridge.
+  if (e < 4.7) {
+    float feet = smoothstep(0.0, 0.72, e);
+    vec3 ink = mix(vec3(0.042, 0.166, 0.18), vec3(0.136, 0.147, 0.166), warm);
+    ink = mix(ink, vec3(0.004, 0.015, 0.044), uNight);
+    ink = mix(ink, mix(uMount, uMountLit, 0.25), 0.55 * weather);
+    for (int i = 0; i < 3; i++) {
+      float x = th + uParallax[i];
+      float ridge = sbRidge(x, i);
+      float softness = pxDeg + 0.13 * (1.0 - feet);
+      float cover = 1.0 - smoothstep(-softness, softness, e - ridge);
+      float density = 0.18 + 0.20 * float(i) + 0.22 * feet;
+      float frost = smoothstep(2.75, 3.5, e + 0.28 * sbNoise1(x * 1.1, 17.0)) * uSkyK.z * uSeasonSky.z;
+      c = mix(c, mix(ink, uCloudLight, 0.72 * frost), cover * density * (1.0 - 0.84 * gStorm));
+    }
   }
   // ---- precipitation hanging from the deck: grey rain shafts slanting with the wind, soft white snow veils
   {
@@ -527,7 +454,7 @@ vec3 skyBand(float th, float e, float pxDeg) {
       pr = mix(pr, uFrontB.z * (1.0 - snowF), fb); ps = mix(ps, uFrontB.z * snowF, fb);
     }
     if (pr + ps > 0.01) {
-      float thd = th + uWeather.z * 2.0;
+      float thd = th - uWeather.z * 2.0;
       float slant = uPrecipSkyB.y;
       float shaftX = thd * 0.045 + e * slant * 0.08;
       float cells = texture2D(uSkyNoise, vec2(shaftX, 0.71)).r * 0.75 + texture2D(uSkyNoise, vec2(shaftX * 2.7, 0.29)).g * 0.4;
@@ -557,10 +484,8 @@ vec3 skyBand(float th, float e, float pxDeg) {
   }
   // ---- E24: the deck's cells and rolls land after the grey grading (W02 was crushed into a slab), ±25 % at most
   if (uDeckK.x > 0.5) c *= 1.0 + clamp((gDeckS - 1.0) * uDeckK.y, -0.25, 0.25) * gDeckA;
-  // ---- horizon haze band (softly mists island foot into sea haze & stale sea-smoke while preserving upper Cycladic crests)
-  float hzb = 1.0 - smoothstep(-0.04, 0.52, e);
-  float islandPreserve = 1.0 - islandCov * 0.55 * smoothstep(0.28, 0.62, e);
-  c = mix(c, hazeC, hzb * 0.84 * islandPreserve);
+  // Soften the waterline without a horizontal cloud bank (reserved for stale data).
+  c = mix(c, hazeC, (1.0 - smoothstep(-0.04, 0.42, e)) * 0.68);
   return c;
 }
 `;

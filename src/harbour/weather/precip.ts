@@ -92,7 +92,7 @@ float groundAt(vec2 xz) {
  * E25 precipitation depth: past FAR_FADE[0]·D of view depth the drops fade toward FAR_FLOOR and draw FAR_STREAK of
  * their streak (D = the rig distance); the near fade and the DEWS instance count are untouched. TS twins for tests.
  */
-export const FAR_FADE = [0.75, 1.35] as const, FAR_FLOOR = 0.45, FAR_STREAK = 0.55;
+export const FAR_FADE = [0.75, 1.35] as const, FAR_FLOOR = 0.34, FAR_STREAK = 0.42;
 const smooth01 = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 export function farDepthAlpha(depth: number, D: number): number { return 1 - smooth01(FAR_FADE[0] * D, FAR_FADE[1] * D, depth) * (1 - FAR_FLOOR); }
 export function farStreakShare(depth: number, D: number): number { return 1 + (FAR_STREAK - 1) * smooth01(FAR_FADE[0] * D, FAR_FADE[1] * D, depth); }
@@ -238,11 +238,6 @@ uniform vec2 uWindV;
 uniform float uSprayScale;     // plume size (m)
 uniform vec3 uCam;
 uniform float uOceanOn;
-uniform float uTime;
-uniform vec4 uSea;
-uniform vec4 uSdfBounds;
-uniform sampler2D uSdf;
-uniform vec2 uSceneCenter;
 varying vec2 vUv;
 varying float vA;
 varying float vKind;
@@ -299,17 +294,8 @@ void main() {
     float gH = groundAt(xz);
     float y = gH + 0.05;
     if (gH <= 0.02 && uOceanOn > 0.5) {
-      vec2 suv = (xz - uSdfBounds.xy) / max(uSdfBounds.zw - uSdfBounds.xy, vec2(1.0));
-      float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
-      float mf = smoothstep(470.0, 560.0, length(xz - uSceneCenter));
-      vec4 sd = textureLod(uSdf, clamp(suv, 0.0, 1.0), 0.0);
-      float coast = mix(200.0, (mix(sd.r, 1.0, mf) - 0.5) * 128.0, inside);
-      float depth = mix(40.0, mix(sd.g, 1.0, mf) * 40.0, inside);
-      float damp = smoothstep(0.0, 34.0, coast) * 0.9 + 0.1 * smoothstep(-2.0, 2.0, coast);
-      float camD0 = length(xz - uCam.xz);
-      float amp = uSea.x * damp * (1.0 - smoothstep(2500.0, 5000.0, camD0));
-      vec2 sn = uFftOn > 0.5 ? hbShoreNormal(uSdf, suv, coast, inside) : vec2(0.0);
-      y += hbOceanDisp(xz, uTime, amp, damp, camD0, depth, coast, sn).y;
+      float coast, damp;
+      y += hbOceanDisp(xz, length(xz - uCam.xz), coast, damp);
     }
     float r = min(uSplashSize * (0.20 + 0.88 * life) * (0.76 + 0.44 * aSeed.w), 0.24);
     vec3 wp = vec3(xz.x + corner.x * r, y, xz.y + corner.y * r);
@@ -499,7 +485,6 @@ export class Precipitation {
   private readonly groundMat: THREE.ShaderMaterial;
   private readonly squallMat: THREE.ShaderMaterial;
   private readonly common: Record<string, THREE.IUniform>;
-  private fallbackFft: THREE.DataArrayTexture | null = null;
   private fallbackSdf: THREE.DataTexture | null = null;
   private sprayCount = 0;
   private boxScale = 0;
@@ -555,9 +540,6 @@ export class Precipitation {
     this.groundGeo.instanceCount = 0;
     const oc = shared.ocean;
     if (!oc) {
-      const fd = new Uint8Array(6 * 4);
-      for (let i = 0; i < 3; i++) fd[i * 4 + 3] = 255;
-      this.fallbackFft = Object.assign(new THREE.DataArrayTexture(fd, 1, 1, 6), { needsUpdate: true });
       this.fallbackSdf = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { needsUpdate: true });
     }
     this.groundMat = new THREE.ShaderMaterial({
@@ -572,16 +554,11 @@ export class Precipitation {
         uSdfBounds: oc?.uSdfBounds ?? { value: new THREE.Vector4(-1, -1, 1, 1) },
         uSdf: oc?.uSdf ?? { value: this.fallbackSdf },
         uSceneCenter: oc?.uSceneCenter ?? { value: new THREE.Vector2() },
-        uFftAtlas: { value: null },
-        uFftOn: oc?.uFftOn ?? { value: 0 },
-        uFftScales: oc?.uFftScales ?? { value: new THREE.Vector4(1 / 509, 1 / 97, 1 / 17.3, 0.55) },
-        uFftWeights: oc?.uFftWeights ?? { value: new THREE.Vector4(1, 1, 1, 1) },
       },
       transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
-    this.groundMat.uniforms.uFftAtlas = oc?.uFftAtlas ?? { value: this.fallbackFft };
     this.ground = new THREE.Mesh(this.groundGeo, this.groundMat);
     this.ground.frustumCulled = false;
     this.ground.renderOrder = 79;
@@ -647,10 +624,6 @@ export class Precipitation {
     u.uSdfBounds = oc.uSdfBounds;
     u.uSdf = oc.uSdf;
     u.uSceneCenter = oc.uSceneCenter;
-    u.uFftAtlas = oc.uFftAtlas;
-    u.uFftOn = oc.uFftOn;
-    u.uFftScales = oc.uFftScales;
-    u.uFftWeights = oc.uFftWeights;
     this.squallMat.uniforms.uSquallCenter = oc.uSceneCenter;
   }
 
@@ -745,7 +718,6 @@ export class Precipitation {
     this.fallMat.dispose();
     this.groundMat.dispose();
     this.squallMat.dispose();
-    this.fallbackFft?.dispose();
     this.fallbackSdf?.dispose();
   }
 }

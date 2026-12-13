@@ -72,27 +72,22 @@ describe("arrival request frontier", () => {
     expect(f.texture).toHaveBeenCalledTimes(0);
   });
 
-  it("skips prefetching seabed and caustics-pass chunks when &extras=-refract disables refraction", async () => {
+  it("only prefetches spray on tiers that draw it", async () => {
     vi.resetModules();
-    let seabedLoaded = false;
-    let causticsLoaded = false;
-    vi.doMock("./extras", () => ({ extraEnabled: (name: string) => name !== "refract" }));
-    vi.doMock("../ocean/seabed", () => { seabedLoaded = true; return {}; });
-    vi.doMock("../ocean/caustics-pass", () => { causticsLoaded = true; return {}; });
+    const spray = vi.fn(() => ({}));
+    vi.doMock("../ocean/spray-system", spray);
     try {
-      const { prefetchHarbour: freshPrefetch } = await import("./prefetch");
       const f = fixture();
-      freshPrefetch(f.assets);
       f.island.resolve();
-      await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(VEGETATION_URL));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(seabedLoaded).toBe(false);
-      expect(causticsLoaded).toBe(false);
+      prefetchHarbour(f.assets, "low");
+      await vi.dynamicImportSettled();
+      expect(spray).not.toHaveBeenCalled();
+      prefetchHarbour(f.assets, "medium");
+      await vi.dynamicImportSettled();
+      expect(spray).toHaveBeenCalledOnce();
       f.assets.dispose();
     } finally {
-      vi.doUnmock("./extras");
-      vi.doUnmock("../ocean/seabed");
-      vi.doUnmock("../ocean/caustics-pass");
+      vi.doUnmock("../ocean/spray-system");
       vi.resetModules();
     }
   });

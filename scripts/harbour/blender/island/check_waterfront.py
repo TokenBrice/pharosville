@@ -66,29 +66,16 @@ def check_plan(cj=None):
             q = add(court['c'], add(mul(perp(court['face']), x), mul(court['face'], -y0)))
             assert z0 < ground(q) - court['z'] < z1
     print('Waterfront parcels, walkways and contacts OK')
-    return lots, court
+    return lots
 
 
-def check_mesh(lots, court):
+def check_mesh(lots):
     import bpy
     from mathutils import Vector
     objects = bpy.data.objects
-    # Each lit pane counted by collect_windows must survive the exporter view cull.
-    view = Vector((0.594, -0.594, 0.545))
-    for lot in lots:
-        glass = objects[f"terrace_{lot['seed']:03d}_glass"]
-        assert glass.data.materials[0].name == 'M_window'
-        colors = glass.data.color_attributes['Col'].data
-        lit = [p for p in glass.data.polygons if colors[p.loop_start].color[0] > 0.3]
-        assert lit and all((glass.matrix_world.to_3x3() @ p.normal).dot(view) > -0.45 for p in lit)
-    paving = objects[f"terrace_{court['seed']:03d}_kit"]
-    for _, y0, _, _, y1, z in street.court_steps(-court['d'] / 2):
-        hit, pt, _, _ = paving.ray_cast((street.STAIR_X, (y0 + y1) / 2, 2), (0, 0, -1))
-        assert hit and abs(pt.z - z) < 0.001
-    # Nothing breaks the walk from the stair head across the paving to the door.
-    for y in (-3.8, -2.3, -0.8, 0.7, 1.3):
-        hit, pt, _, _ = paving.ray_cast((street.STAIR_X, y, 3.5), (0, 0, -1))
-        assert hit and abs(pt.z - street.COURT_Z) < 0.001
+    # Replaced buildings must also be absent from the AO, shadow and picking meshes.
+    reserved = tuple(f"{lot['style']}_{lot['seed']:03d}" for lot in lots)
+    assert not any(ob.name.startswith(reserved) for ob in objects), 'Baked a procedural quay parcel'
     supports = objects['waterfront_supports_kit']
     for name in ('terrace_walls', 'town_lanes'):
         for face in objects[name].data.polygons:
@@ -97,12 +84,12 @@ def check_mesh(lots, court):
             if face.normal.z < -0.99 and 120 < angle < 156 and c.z - terrain.height(c.x, c.y) > 0.2:
                 hit, pt, _, _ = supports.ray_cast(c + Vector((0, 0, 0.15)), (0, 0, -1))
                 assert hit and pt.z >= c.z, (name, c)
-    print('Waterfront panes, treads and retaining spans OK')
+    print('Waterfront shell and retaining spans OK')
 
 
 if __name__ == '__main__':
     if 'bpy' in sys.modules:
         path = Path(__file__).resolve().parents[4] / 'outputs/harbour/island/compose.json'
-        check_mesh(*check_plan(json.loads(path.read_text())))
+        check_mesh(check_plan(json.loads(path.read_text())))
     else:
         check_plan(json.loads(Path(sys.argv[1]).read_text()) if len(sys.argv) > 1 else None)

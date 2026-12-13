@@ -8,7 +8,7 @@ import type { AOUniforms } from "../world/materials";
  * every flake (fall, flutter, wind carry, land, respawn) runs in the vertex shader, so the CPU only sets a
  * handful of uniforms. The field is fixed in the world and wraps round the camera target, sized to the
  * view, and only falls over land (the island height field). Reduced motion hides it (a still leaf in mid-air
- * is wrong); Low tier draws fewer.
+ * is wrong). Low keeps the canopy silhouettes and omits loose leaves and petals.
  *
  * 09-L7 summer fireflies share the draw: a few dozen tiny yellow-green sparks drifting a metre or two over the
  * hillsides and gardens (land above the quays), each blinking now and then, 21–24 h in June–August. Faint and small
@@ -25,6 +25,7 @@ uniform vec3 uCenter;            // field centre (camera target)
 uniform float uBox;              // field width, metres
 uniform float uPxWorld;          // metres per pixel at distance 1
 uniform vec2 uShare;             // x: share of flakes that are autumn leaves, y: spring petals
+uniform float uShed;             // spring and autumn fall in short, staggered groups
 uniform float uFire;             // summer fireflies 0..1 (the hour, the season, the night)
 uniform float uCount;            // share drawn (quality tier)
 uniform sampler2D uAOTex;
@@ -41,6 +42,7 @@ void main() {
   // fireflies: a thin band of the field (r 0.5 … 0.5 + 0.04 × uFire, clear of the leaves and the petals)
   float fire = step(0.5, r) * step(r, 0.5 + 0.04 * uFire);
   float on = max(max(leaf, petal), fire) * step(fract(r * 7.13 + aSeed.y), uCount);
+  if (on < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   float k1 = h1(aSeed.x * 91.7 + aSeed.z), k2 = h1(aSeed.z * 53.3 + aSeed.y);
   // petals float longer and lighter than leaves
   float fallH = mix(7.0 + 6.0 * k1, 5.0 + 4.0 * k1, petal);
@@ -73,7 +75,8 @@ void main() {
   vec3 c = vec3(p.x, y, p.y);
   float dist = length(cameraPosition - c);
   // a leaf is ~0.25 m; never smaller than ~2.4 px so the drift still reads from the heart view
-  float size = max(mix(0.28, 0.2, petal), dist * uPxWorld * 2.4) * on * land;
+  float size = max(mix(0.28, 0.2, petal), dist * uPxWorld * 2.4) * land;
+  size *= smoothstep(0.0, 0.38, uShed - 0.62 * k1);
   // REVIEW #10: ~4 px (twice the old spark) so a summer night reads at a 160 m close-up; still a speck, never a lamp
   if (fire > 0.5) size = max(0.26, dist * uPxWorld * 4.0) * on * land * step(0.02, blink);
   size *= smoothstep(0.0, 0.04, life) * (1.0 - smoothstep(0.93, 1.0, life));
@@ -129,6 +132,7 @@ export class SeasonalDrift {
     uBox: { value: 300 },
     uPxWorld: { value: 0.0005 },
     uShare: { value: new THREE.Vector2(0, 0) },
+    uShed: { value: 0 },
     uFire: { value: 0 },
     uCount: { value: 1 },
     uDriftLit: { value: new THREE.Color(1, 1, 1) },
@@ -165,12 +169,18 @@ export class SeasonalDrift {
    */
   update(dt: number, moving: boolean, autumn: number, spring: number, share: number, camera: THREE.PerspectiveCamera,
     target: THREE.Vector3, distance: number, u: WorldUniforms, fire = 0): void {
-    const leaves = THREE.MathUtils.smoothstep(autumn, 0.15, 0.7) * 0.28;
-    const petals = THREE.MathUtils.smoothstep(spring, 0.15, 0.7) * 0.24;
-    this.mesh.visible = moving && leaves + petals + fire > 0.01;
-    if (!this.mesh.visible) return;
     const U = this.uniforms;
+    this.mesh.visible = false;
+    if (!moving) return;
     U.uDriftT.value += dt;
+    // Unequal periods leave still intervals. Keep the wind and the fall clock running through them.
+    const elapsed = U.uDriftT.value;
+    const breeze = Math.sin(elapsed * 0.19) + 0.32 * Math.sin(elapsed * 0.47);
+    U.uShed.value = THREE.MathUtils.smoothstep(breeze, 0.3, 1);
+    const leaves = THREE.MathUtils.smoothstep(autumn, 0.15, 0.7) * 0.045;
+    const petals = THREE.MathUtils.smoothstep(spring, 0.15, 0.7) * 0.032;
+    this.mesh.visible = (leaves + petals > 0 && U.uShed.value > 0) || fire > 0.01;
+    if (!this.mesh.visible) return;
     U.uShare.value.set(leaves, petals);
     U.uFire.value = fire;
     U.uCount.value = share;

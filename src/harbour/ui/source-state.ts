@@ -35,13 +35,18 @@ export function sourceTruth(model: HarbourModel | null, key: EndpointKey): Endpo
   return model?.truth[key] ?? ABSENT;
 }
 
+/** Partial observations must stay distinguishable from complete coverage after rounding. */
+export function coveragePercent(share: number): number {
+  return share === 1 ? 100 : Math.min(99.99, Number((share * 100).toFixed(2)));
+}
+
 export function readingSentence(model: HarbourModel | null, key: EndpointKey): string {
   const observed = coverage(model, key);
   const share = observed?.share;
   const truth = sourceTruth(model, key);
   const sentence = truthCopy({ kind: "reading", reading: READING_NAMES[key],
     truth: observed?.count === 0 && truth.state === "current" ? ABSENT : truth,
-    ...(observed?.count && share != null && share < 1 ? { coveragePct: Math.min(99.99, Number((share * 100).toFixed(2))) } : {}),
+    ...(observed?.count && share != null && share < 1 ? { coveragePct: coveragePercent(share) } : {}),
   });
   return observed?.count && share == null ? `${sentence} Supply coverage unavailable.` : sentence;
 }

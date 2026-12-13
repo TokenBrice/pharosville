@@ -8,7 +8,7 @@ import { CLOUD_SHADOW_GLSL, cloudShadowUniforms } from "../../sky/cloud-shadow";
 import { LANDMARK_HOVER_GLSL } from "../landmark-hover";
 import { runupUniforms, SHORE_RUNUP_GLSL } from "../runup";
 import { dewUniforms } from "../../weather/dew";
-import { GLSL_ENV, GLSL_POOL, GLSL_AO } from "./lighting";
+import { GLSL_INK, GLSL_ENV, GLSL_POOL, GLSL_AO } from "./lighting";
 import { GLSL_NOISE, GLSL_VORONOI } from "./patterns";
 import { GLSL_CROP } from "./season";
 import { liteShadow } from "./shadow";
@@ -268,7 +268,7 @@ export const patchTerrainShader: TerrainShaderPatcher = (shader, ctx) => {
   shader.fragmentShader = patch(
     shader.fragmentShader,
     "#include <common>",
-    `#include <common>\n${GLSL_NOISE}\n${GLSL_ENV}\n${GLSL_POOL}\n${GLSL_AO}\n${CLOUD_SHADOW_GLSL}\n${AERIAL_GLSL}\n${BEAM_LIGHT_GLSL}\n${LANDMARK_HOVER_GLSL}\n${GLSL_TERRAIN}`,
+    `#include <common>\n${GLSL_NOISE}\n${GLSL_ENV}\n${GLSL_POOL}\n${GLSL_AO}\n${CLOUD_SHADOW_GLSL}\n${AERIAL_GLSL}\n${BEAM_LIGHT_GLSL}\n${LANDMARK_HOVER_GLSL}\n${GLSL_TERRAIN}\n${GLSL_INK}`,
     { id: "terrain.5.common" },
   );
   shader.fragmentShader = patch(shader.fragmentShader, "#include <color_fragment>", `vec3 hbVc=vec3(1.0);
@@ -301,6 +301,7 @@ if(hbSnow>0.01)outgoingLight+=uHbSunColor*step(0.992,hbWhite(floor(vHbWorld*4.5)
 #ifndef HB_LITE
 if(uHbDew.x>0.002&&hbWGrass>0.05)outgoingLight+=uHbSunColor*uHbDew.x*hbWGrass*step(0.985,hbWhite(floor(vHbWorld*6.0)+37.0))*hbTFine(hbSdW,0.17)*pow(max(dot(reflect(-hbVw,hbShadeN),uHbSunDir),0.0),6.0)*hbCs*0.6;
 #endif
+outgoingLight=hbInk(outgoingLight,diffuseColor.rgb,hbSnow,0.0);
 outgoingLight+=hbLmHoverRim(vHbWorld,hbShadeN,hbVw,outgoingLight);
 }
 hbAerial(outgoingLight,vHbWorld,0.0);

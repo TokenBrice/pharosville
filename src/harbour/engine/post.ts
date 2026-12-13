@@ -11,7 +11,7 @@ export { GodRaysEffect, GOD_RAYS_MASK_FRAG, GOD_RAYS_BLUR_FRAG, GOD_RAYS_COMPOSI
 import type { Fsr1Pass } from "./shaders/fsr1";
 import * as THREE from "three";
 import {
-  BloomEffect, Effect, EffectComposer, EffectPass, KernelSize, LUT3DEffect, type MipmapBlurPass, Pass, RenderPass, SMAAEffect, SMAAPreset,
+  BloomEffect, Effect, EffectComposer, EffectPass, KernelSize, LUT3DEffect, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
   TiltShiftEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect,
 } from "postprocessing";
 import type { CameraRig } from "./camera-rig";
@@ -22,7 +22,7 @@ import type { SkyService } from "../sky/sky-system";
 import type { WorldUniforms } from "./uniforms";
 import { extraEnabled } from "./extras";
 import { abortable } from "./transport";
-import { isPreparationAbort, preparationMaterial } from "./prepare";
+import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
 
@@ -32,8 +32,8 @@ export interface PostPreparation {
 }
 
 /**
- * The WebGL2 post chain (NaN scrub, one merged EffectPass + SMAA):
- *   scrub → half-res GTAO → tilt-shift (overview only) → bloom → AgX → per-hour 3D LUT grade → vignette → dither (+ paper tooth) → SMAA.
+ * The WebGL2 post chain (NaN scrub, one merged EffectPass + FXAA):
+ *   scrub → half-res GTAO → god rays → tilt-shift → bloom → AgX → LUT grade → vignette → ink, paper and dither → FXAA.
  * The LUT is generated on the CPU from style C's grade (lift/gamma/gain + saturation + AgX look contrast)
  * and regenerated only when the interpolated grade actually changes.
  */
@@ -126,18 +126,11 @@ export class NanScrubPass extends Pass {
   dispose(): void { this.mat.dispose(); super.dispose(); }
 }
 
-/**
- * Dither + paper tooth (02-L4 / 01-A11, decorative), in display space after the grade: ±0.5/255 triangular dither from
- * interleaved-gradient noise (no banding in the night sky and bloom halos), and an optional static paper tooth: a
- * screen-fixed 2-octave luminance grain (~1.5 %, strongest in mid-tones, zero toward the screen edges where the UI
- * sits). Never animated (reduced-motion safe). The tooth ships off unless PAPER_TOOTH (art review D-6); `?tooth=1|0`.
- */
-const PAPER_TOOTH = 0;
-
+/** The merged GTAO and god-ray effects bind depth. Declaring DEPTH again would sort ink ahead of the grade. */
 export class DitherEffect extends Effect {
   constructor(tooth: number) {
     super("HbDitherEffect", DITHER_FRAG, { uniforms: new Map([["uTooth", new THREE.Uniform(tooth)]]) });
-    this.inputColorSpace = THREE.SRGBColorSpace;   // ±0.5/255 means display steps
+    this.inputColorSpace = THREE.SRGBColorSpace;
   }
 }
 
@@ -226,11 +219,10 @@ export class PostChain {
   readonly tiltShift: TiltShiftEffect;
   readonly vignette: VignetteEffect;
   readonly lut: LUT3DEffect;
-  readonly smaa: SMAAEffect;
   readonly dither: DitherEffect;
   private readonly scrub = new NanScrubPass();
   private readonly main: EffectPass;
-  private readonly smaaPass: EffectPass;
+  private readonly fxaaPass: EffectPass;
   private fsrPass: Fsr1Pass | null = null;
   private fsrLoad: Promise<boolean> | null = null;
   private fsrReady = false;
@@ -279,16 +271,14 @@ export class PostChain {
     // the tilt-shift blur pass runs even at opacity 0: skip it while the effect is faded out (heart/close)
     const tiltUpdate = this.tiltShift.update.bind(this.tiltShift);
     this.tiltShift.update = (r, input, dt) => { if (this.tiltShift.blendMode.opacity.value > 0.002) tiltUpdate(r, input, dt); };
-    const toothQ = typeof location !== "undefined" ? new URLSearchParams(location.search).get("tooth") : null;
-    this.dither = new DitherEffect(toothQ === null ? PAPER_TOOTH * 0.015 : toothQ === "0" ? 0 : 0.015);
+    this.dither = new DitherEffect(1);
     this.main = new EffectPass(camera, this.gtao, this.godRays, this.tiltShift, this.bloom, this.toneMapping, this.lut, this.vignette, this.dither);
     composer.addPass(this.main);
-    this.smaa = new SMAAEffect({ preset: SMAAPreset.HIGH });
-    this.smaaPass = new EffectPass(camera, this.smaa);
-    composer.addPass(this.smaaPass);
+    this.fxaaPass = new EffectPass(camera, new FXAAEffect());
+    composer.addPass(this.fxaaPass);
     // Explicit renderToScreen ownership prevents late addPass() calls from handing screen output to an inert FSR pass.
     composer.autoRenderToScreen = false;
-    this.smaaPass.renderToScreen = true;
+    this.fxaaPass.renderToScreen = true;
   }
 
   /** Inserts a scene-linear effect pass (e.g. BeamPass) strictly before NanScrubPass and Main (Bloom/AgX/LUT). */
@@ -303,7 +293,7 @@ export class PostChain {
   }
 
   private syncScreenPass(): void {
-    if (this.smaaPass) this.smaaPass.renderToScreen = !this.fsrActive;
+    this.fxaaPass.renderToScreen = !this.fsrActive;
     if (this.fsrPass) {
       this.fsrPass.enabled = this.fsrActive;
       this.fsrPass.renderToScreen = this.fsrActive;
@@ -342,7 +332,7 @@ export class PostChain {
     this.gtao?.setQuality(q.gtao);
     this.godRays?.setQuality(q.tier === "low" ? "off" : q.tier);
     setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
-    this.smaa.applyPreset(q.smaa === "high" ? SMAAPreset.HIGH : q.smaa === "medium" ? SMAAPreset.MEDIUM : SMAAPreset.LOW);
+    this.dither.uniforms.get("uTooth")!.value = q.tier === "high" ? 1 : q.tier === "medium" ? 0.6 : 0;
   }
 
   isFsrReady(): boolean { return this.fsrPass !== null && this.fsrReady && this.sealed; }
@@ -350,13 +340,11 @@ export class PostChain {
   /** True while FSR1 is in flight or already ready (clears on abort/failure so interrupted prep stays retryable). */
   isFsrLoadingOrLoaded(): boolean { return this.fsrReady || this.fsrLoad !== null; }
 
-  /** Preparation entries needed before live FSR1 handoff: EASU, RCAS, and offscreen linear SMAA composite variant. */
+  /** Preparation entries needed before live FSR1 handoff: EASU, RCAS, and offscreen linear FXAA composite variant. */
   private fsrPreparationEntries(pass: Fsr1Pass): PreparationEntry[] {
     const entries = pass.preparationEntries();
-    const smaa = this.smaaPass as unknown as { scene?: THREE.Scene; camera?: THREE.Camera } | undefined;
-    if (smaa?.scene && smaa.camera && this.composer?.outputBuffer) {
-      entries.push({ root: smaa.scene, camera: smaa.camera, target: () => this.composer.outputBuffer, scene: smaa.scene });
-    }
+    const { scene, camera } = this.fxaaPass as unknown as { scene: THREE.Scene; camera: THREE.Camera };
+    entries.push({ root: scene, camera, target: () => this.composer.outputBuffer, scene });
     return entries;
   }
 
@@ -364,7 +352,7 @@ export class PostChain {
    * Lazily loads AMD FSR 1.0 (EASU + RCAS) only when rendering below display DPR (H15).
    * During boot (`precompileNow = false`), attaches inside `seal()` so scene-linear passes
    * always land before `Main` and `Engine.initialize()` compiles EASU+RCAS inside `prepareWorld()`.
-   * On a live post-boot transition (`precompileNow = true`), precompiles EASU, RCAS, and SMAA's
+   * On a live post-boot transition (`precompileNow = true`), precompiles EASU, RCAS, and FXAA's
    * offscreen linear output variant via `ProgramPreparation` (retrying supersession aborts and
    * requiring `batch.status === "complete"`) before marking FSR ready so no visible frame stalls.
    */
@@ -434,7 +422,7 @@ export class PostChain {
 
   /**
    * Decouples internal render DPR from native display DPR using manual composer sizing + atomic
-   * `smaaPass.renderToScreen` / `fsrPass.renderToScreen` handoff (§2.3 / H15). Returns true if FSR1 is active.
+   * `fxaaPass.renderToScreen` / `fsrPass.renderToScreen` handoff (§2.3 / H15). Returns true if FSR1 is active.
    */
   applyDisplayScaling(width: number, height: number, renderDpr: number, displayDpr: number): boolean {
     if (!this.fsrPass || !this.fsrReady || !this.sealed || renderDpr >= displayDpr * 0.92) {
@@ -459,7 +447,7 @@ export class PostChain {
     return true;
   }
 
-  /** 0.00 ms bypass at native DPR or `-fsr`: hands screen output cleanly back to SMAA and releases EASU target VRAM. */
+  /** 0.00 ms bypass at native DPR or `-fsr`: hands screen output cleanly back to FXAA and releases EASU target VRAM. */
   disableFsr(): void {
     this.fsrActive = false;
     this.fsrPass?.resetResolutions();
@@ -474,10 +462,9 @@ export class PostChain {
     this.lutAge = 0;
   }
 
-  /** Boot covers all private passes; tier changes affect only the two SMAA preset materials. */
-  preparationEntries(next?: QualitySettings): PostPreparation {
+  /** Register once at boot. All tiers share the same post programs. */
+  preparationEntries(): PostPreparation {
     const entries: PreparationEntry[] = [];
-    const owned: THREE.Material[] = [];
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
     const add = (pass: Pass, target: () => THREE.WebGLRenderTarget | null, material?: THREE.Material) => {
@@ -485,51 +472,35 @@ export class PostChain {
       const root = material ? new THREE.Mesh(geometry, material) : surface.scene;
       entries.push({ root, camera: surface.camera, target, scene: surface.scene });
     };
-    if (!next) {
-      this.worldPrepared = true;
-      for (const pass of this.composer.passes) {
-        if (!(pass instanceof RenderPass) && !(pass instanceof StaticDepthPass) && pass !== this.fsrPass) {
-          add(pass, pass === this.smaaPass ? () => null : () => pass.renderToScreen ? null : this.composer.outputBuffer);
-        }
+    this.worldPrepared = true;
+    for (const pass of this.composer.passes) {
+      if (!(pass instanceof RenderPass) && !(pass instanceof StaticDepthPass) && pass !== this.fsrPass) {
+        add(pass, () => pass === this.fxaaPass || pass.renderToScreen ? null : this.composer.outputBuffer);
       }
-      if (this.gtao) {
-        entries.push(
-          { root: this.gtao.aoScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetA, scene: this.gtao.aoScene },
-          { root: this.gtao.blurScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetB, scene: this.gtao.blurScene },
-        );
-      }
-      if (this.godRays) {
-        for (const entry of this.godRays.preparationEntries()) entries.push(entry);
-      }
-      if (this.fsrPass) {
-        for (const entry of this.fsrPreparationEntries(this.fsrPass)) entries.push(entry);
-      }
-      const bloom = this.bloom.mipmapBlurPass as MipmapBlurPass & {
-        downsamplingMaterial: THREE.Material; upsamplingMaterial: THREE.Material;
-        downsamplingMipmaps: THREE.WebGLRenderTarget[]; upsamplingMipmaps: THREE.WebGLRenderTarget[];
-      };
-      const luminance = this.bloom.luminancePass as typeof this.bloom.luminancePass & { renderTarget: THREE.WebGLRenderTarget };
-      add(luminance, () => luminance.renderTarget);
-      add(bloom, () => bloom.downsamplingMipmaps[0], bloom.downsamplingMaterial);
-      add(bloom, () => bloom.upsamplingMipmaps[0], bloom.upsamplingMaterial);
-      const tilt = this.tiltShift.blurPass as typeof this.tiltShift.blurPass & { renderTargetA: THREE.WebGLRenderTarget };
-      add(tilt, () => tilt.renderTargetA);
     }
-    const smaa = this.smaa as SMAAEffect & {
-      edgeDetectionPass: Pass; weightsPass: Pass;
-      renderTargetEdges: THREE.WebGLRenderTarget; renderTargetWeights: THREE.WebGLRenderTarget;
+    if (this.gtao) {
+      entries.push(
+        { root: this.gtao.aoScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetA, scene: this.gtao.aoScene },
+        { root: this.gtao.blurScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetB, scene: this.gtao.blurScene },
+      );
+    }
+    if (this.godRays) {
+      for (const entry of this.godRays.preparationEntries()) entries.push(entry);
+    }
+    if (this.fsrPass) {
+      for (const entry of this.fsrPreparationEntries(this.fsrPass)) entries.push(entry);
+    }
+    const bloom = this.bloom.mipmapBlurPass as MipmapBlurPass & {
+      downsamplingMaterial: THREE.Material; upsamplingMaterial: THREE.Material;
+      downsamplingMipmaps: THREE.WebGLRenderTarget[]; upsamplingMipmaps: THREE.WebGLRenderTarget[];
     };
-    let edge = smaa.edgeDetectionMaterial, weights = smaa.weightsMaterial;
-    if (next) {
-      edge = preparationMaterial(edge); weights = preparationMaterial(weights);
-      owned.push(edge, weights);
-      // Invoke the dependency's preset on owned materials, never mutate live defines while awaiting.
-      SMAAEffect.prototype.applyPreset.call({ edgeDetectionMaterial: edge, weightsMaterial: weights } as SMAAEffect,
-        next.smaa === "high" ? SMAAPreset.HIGH : next.smaa === "medium" ? SMAAPreset.MEDIUM : SMAAPreset.LOW);
-    }
-    add(smaa.edgeDetectionPass, () => smaa.renderTargetEdges, edge);
-    add(smaa.weightsPass, () => smaa.renderTargetWeights, weights);
-    return { entries, dispose: () => { geometry.dispose(); for (const material of owned) material.dispose(); } };
+    const luminance = this.bloom.luminancePass as typeof this.bloom.luminancePass & { renderTarget: THREE.WebGLRenderTarget };
+    add(luminance, () => luminance.renderTarget);
+    add(bloom, () => bloom.downsamplingMipmaps[0], bloom.downsamplingMaterial);
+    add(bloom, () => bloom.upsamplingMipmaps[0], bloom.upsamplingMaterial);
+    const tilt = this.tiltShift.blurPass as typeof this.tiltShift.blurPass & { renderTargetA: THREE.WebGLRenderTarget };
+    add(tilt, () => tilt.renderTargetA);
+    return { entries, dispose: () => geometry.dispose() };
   }
 
   update(delta: number, tod: TimeOfDay, rig: CameraRig, sky?: SkyService, uniforms?: WorldUniforms, reducedMotion = false): void {

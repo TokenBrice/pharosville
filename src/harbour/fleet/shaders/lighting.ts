@@ -64,7 +64,7 @@ export const FLEET_LIGHTING = /* glsl */ `
       // opaque. The moon term follows illumination, even at the lowest tier.
       float cloth = (1.0 - vFleetRig.x) * (0.32 + 0.68 * abs(dot(fN, fV)))
                   * (1.0 - 0.7 * vHbAerial) * (1.0 - 0.55 * hbSailOpaque);
-      vec3 fill = mix(vec3(0.28, 0.255, 0.22), 5.7 * uNightLift, uNight);
+      vec3 fill = mix(vec3(0.78, 0.70, 0.59), 6.3 * uNightLift, uNight);
       outgoingLight += diffuseColor.rgb * fill * (cloth * hbCs * (1.0 - 0.45 * uWetness));
       #ifndef HB_LITE
         float billowRim = pow(1.0 - clamp(abs(dot(fN, fV)), 0.0, 1.0), 2.8);

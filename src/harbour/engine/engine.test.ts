@@ -43,7 +43,7 @@ interface EngineHarness {
   disposed: boolean;
   aborted: boolean;
   preparation: { queue: { setBooting: Mock }; prepareGroup: Mock; invalidate: Mock; prepareWorld: Mock; generation: number };
-  qualityPreparation: Map<string, Promise<void>>;
+  qualityPreparation: Map<QualitySettings["tier"], Promise<void>>;
   qualityPrograms: Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>;
   governor: { end: Mock; pause: Mock; resume: Mock; reconcileDisplay: Mock; resetTiming: Mock; publish: Mock; dpr: number };
   booted: boolean;
@@ -152,30 +152,29 @@ describe("engine preparation and rendered readiness", () => {
 
   it("prepares the complete target tier once, sharing idle and explicit requests and retaining their programs", async () => {
     const { engine } = frameEngine();
-    const entries: unknown[] = [], dispose = vi.fn();
-    engine.post.preparationEntries = vi.fn(() => ({ entries, dispose }));
+    engine.post.preparationEntries = vi.fn();
     const completion = deferred<PreparedPrograms>();
     const batch: PreparedPrograms = { status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() };
     engine.preparation.prepareWorld.mockReturnValue(completion.promise);
     const first = engine.prepareQuality(TIERS.low);
     expect(engine.prepareQuality(TIERS.low)).toBe(first);
-    expect(engine.preparation.prepareWorld).toHaveBeenCalledExactlyOnceWith(expect.any(Function), entries, undefined, "visible");
+    expect(engine.preparation.prepareWorld).toHaveBeenCalledExactlyOnceWith(expect.any(Function), "visible");
     expect(engine.preparation.invalidate).not.toHaveBeenCalled();
     completion.resolve(batch);
     await first;
     await engine.prepareQuality(TIERS.low);
     expect(engine.preparation.prepareWorld).toHaveBeenCalledTimes(1);
     getHarbourMaterials(engine.ctx).setLite(true);
+    engine.ctx.uniforms.uFoliage.value.set(1, 0, 0, 0); // No shader change when only spring/summer weights change.
     await engine.prepareQuality(TIERS.low);
     expect(engine.preparation.prepareWorld).toHaveBeenCalledTimes(1);
     expect(engine.qualityPrograms.get("low")?.batch).toBe(batch);
     expect(batch.dispose).not.toHaveBeenCalled();
-    expect(dispose).toHaveBeenCalledOnce();
+    expect(engine.post.preparationEntries).not.toHaveBeenCalled();
   });
 
   it("does not eagerly warm upper-tier ocean modules on first fleet frame when auto mode starts on Low", async () => {
     const { engine } = frameEngine();
-    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
     engine.preparation.prepareWorld.mockResolvedValue({ status: "complete", sources: new Set(), dispose: vi.fn() });
     const prepareTier = vi.fn();
     engine.ctx.services.set("ocean", { prepareTier, preparationScope: () => () => {} } as never);
@@ -193,8 +192,6 @@ describe("engine preparation and rendered readiness", () => {
 
   it("retries superseded world preparations but releases late completion after teardown", async () => {
     const { engine } = frameEngine();
-    const dispose = vi.fn();
-    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose }));
     const completion = deferred<PreparedPrograms>();
     const batch: PreparedPrograms = { status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() };
     engine.preparation.prepareWorld
@@ -206,7 +203,6 @@ describe("engine preparation and rendered readiness", () => {
     engine.disposed = true;
     completion.resolve(batch);
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    expect(dispose).toHaveBeenCalledTimes(2);
     expect(batch.dispose).toHaveBeenCalledOnce();
     expect(engine.qualityPrograms.size).toBe(0);
     expect(engine.qualityPreparation.size).toBe(0);
@@ -214,7 +210,6 @@ describe("engine preparation and rendered readiness", () => {
 
   it("rejects timed-out tiers and rebuilds readiness for late materials and season generations", async () => {
     const { engine, ctx } = frameEngine();
-    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
     const partial: PreparedPrograms = { status: "timed-out", sources: new Set(), dispose: vi.fn() };
     engine.preparation.prepareWorld.mockResolvedValueOnce(partial);
     await expect(engine.prepareQuality(TIERS.low)).rejects.toThrow("timed out");
@@ -242,7 +237,6 @@ describe("engine preparation and rendered readiness", () => {
 
   it("reuses all tiers across resize and DPR changes and bounds resident batches through repeated rebuilds", async () => {
     const { engine, ctx } = frameEngine();
-    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
     const batches: PreparedPrograms[] = [];
     engine.preparation.prepareWorld.mockImplementation(async () => {
       const batch: PreparedPrograms = { status: "complete", sources: new Set(), dispose: vi.fn() };
@@ -273,7 +267,6 @@ describe("engine preparation and rendered readiness", () => {
 
   it("shares a superseded tier retry and keeps the old batch until a current replacement succeeds", async () => {
     const { engine, ctx } = frameEngine();
-    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
     const make = (): PreparedPrograms => ({ status: "complete", sources: new Set(), dispose: vi.fn() });
     const old = make(), stale = make(), replacement = make(), finish = deferred<PreparedPrograms>();
     engine.preparation.prepareWorld.mockResolvedValueOnce(old)
@@ -283,7 +276,7 @@ describe("engine preparation and rendered readiness", () => {
     engine.preparation.generation++;
     await expect(engine.prepareQuality(TIERS.high)).rejects.toThrow("timed out");
     const pending = engine.prepareQuality(TIERS.high);
-    ctx.uniforms.uFoliage.value.y = 0;
+    ctx.uniforms.uFoliage.value.set(0, 0, 0, 1);
     expect(engine.prepareQuality(TIERS.high)).toBe(pending);
     await Promise.resolve();
     expect(stale.dispose).toHaveBeenCalledOnce();
@@ -298,7 +291,6 @@ describe("engine preparation and rendered readiness", () => {
 
   it("cancels an individual tier consumer without destroying shared preparation", async () => {
     const { engine } = frameEngine();
-    engine.post.preparationEntries = vi.fn(() => ({ entries: [], dispose() {} }));
     const completion = deferred<PreparedPrograms>(), controller = new AbortController();
     const batch: PreparedPrograms = { status: "complete", sources: new Set(), dispose: vi.fn() };
     engine.preparation.prepareWorld.mockReturnValue(completion.promise);
@@ -473,6 +465,48 @@ describe("engine preparation and rendered readiness", () => {
     expect(terminal).toHaveBeenLastCalledWith({ state: "FAILED", code: "context-lost" });
     exhausted.onContextRestored();
     expect(terminal).toHaveBeenCalledTimes(3);
+  });
+
+  it("waits for the interrupted system to settle when the context is lost during boot", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    const { engine } = frameEngine(), releaseWorld = vi.fn();
+    let finish!: () => void;
+    Object.assign(engine, { releaseWorld, initialize: () => new Promise<void>((resolve) => { finish = resolve; }) });
+    const boot = engine.init();
+    engine.onContextLost(new Event("webglcontextlost"));
+    expect(releaseWorld).not.toHaveBeenCalled();
+    finish();
+    await boot;
+    expect(releaseWorld).toHaveBeenCalledOnce();
+    engine.onContextRestored();
+  });
+
+  it("releases live GPU handles before restoration but retains the canvas until the remount", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("removeEventListener", vi.fn());
+    const { engine, ctx, renderer, composer } = frameEngine();
+    const canvas = { remove: vi.fn(), removeEventListener: vi.fn() };
+    const release = vi.fn(), states = vi.fn();
+    Object.assign(renderer, { domElement: canvas, dispose: release });
+    Object.assign(composer, { dispose: vi.fn() });
+    Object.assign(ctx.assets, { dispose: vi.fn() });
+    Object.assign(engine, { input: { dispose: vi.fn() } });
+    for (const owner of [engine.post, engine.governor, engine.preparation]) {
+      Object.assign(owner, { dispose: vi.fn() });
+    }
+    engine.booted = true;
+    engine.onLifecycle(states);
+    engine.onContextLost(new Event("webglcontextlost", { cancelable: true }));
+    expect(release).toHaveBeenCalledOnce();
+    expect(canvas.remove).not.toHaveBeenCalled();
+    expect(canvas.removeEventListener).not.toHaveBeenCalled();
+    engine.onContextRestored();
+    expect(states).toHaveBeenLastCalledWith({ state: "BOOTING", code: "context-lost" });
+    engine.dispose();
+    expect(release).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
   });
 
   it("skips unchanged resize fanout but initializes newly ready systems on the boot resize", () => {
@@ -717,11 +751,11 @@ describe("engine preparation and rendered readiness", () => {
     vi.stubGlobal("requestIdleCallback", undefined);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { engine, ctx, renderer } = frameEngine();
-    const completion = deferred();
     Object.assign(renderer, {
       getRenderTarget: () => null, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
       setRenderTarget: vi.fn(), extensions: { has: () => true },
-      compileAsync: vi.fn(() => completion.promise), initTexture: vi.fn(),
+      compile: vi.fn(), initTexture: vi.fn(),
+      properties: { get: () => ({ programs: new Map([[0, { isReady: () => false }]]) }) },
     });
     const preparation = new ProgramPreparation(ctx);
     engine.preparation.prepareGroup.mockImplementation((root: THREE.Object3D) => preparation.prepareGroup(root));
