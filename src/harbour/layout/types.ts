@@ -20,14 +20,25 @@ export interface LayoutCameraPreset {
   yawDeg: number;
 }
 
+export interface CameraAltitudeKnot {
+  distance: number;
+  pitchDeg: number;
+  fovDeg: number;
+}
+
 export interface LayoutCamera {
-  /** Named presets. "heart" (v2, default framing) and "overview" are the canonical ones. */
+  /** Named presets. "heart" (v2) / "passage" (v3), "overview" / "atlas", and "waterline" (v3). */
   presets: Record<string, LayoutCameraPreset>;
   /** Ground-plane (x, z) pan clamp. */
   panClamp: { min: Vec2; max: Vec2 };
-  /** v2: zoom distance limits. */
+  /** v2+: zoom distance limits. */
   minDistance?: number;
   maxDistance?: number;
+  /** v3: monotone cubic zoom→pitch/FOV altitude curve knots sorted by ascending distance. */
+  altitudeKnots?: CameraAltitudeKnot[];
+  /** v3: canonical passage heading (deg) and bounded orbit ±half-range (deg). */
+  baseYawDeg?: number;
+  yawHalfRangeDeg?: number;
 }
 
 export interface LayoutHullTable {
@@ -129,6 +140,8 @@ export interface LayoutSea {
   sdf: string;
   /** [minX, minZ, maxX, maxZ] covered by the SDF. */
   bounds: [number, number, number, number];
+  /** v3: static undirected raked-sand fairway contour map URL. */
+  fairways?: string;
 }
 
 export interface LayoutLabel {
@@ -136,14 +149,96 @@ export interface LayoutLabel {
   text: string;
   anchor: Vec3;
   kind: string;
+  /** v3: optional open-water curved lettering centerline computed from sea-sdf. */
+  curve?: Vec2[];
+}
+
+// ------------------------------------------------------------------ v3 archipelago additions
+
+export interface PolygonV3 {
+  outer: Vec2[];
+  holes: Vec2[][];
+}
+
+export interface IslandV3 {
+  id: string;
+  /** Chain name for primary chain islands, or null for non-chain civic/garden islets (Pharos Crag, Stroll Garden). */
+  chain: string | null;
+  land: PolygonV3[];
+  harbourIds: string[];
+  cellIds: string[];
+  bounds: { min: Vec3; max: Vec3 };
+  /** Center anchor in world XZ for framing, labels, and camera targets. */
+  center: Vec2;
+  maxElevation: number;
+}
+
+export interface BridgeSpanV3 {
+  id: string;
+  /** Distance along the bridge axis from endpoint a (m). */
+  startM: number;
+  endM: number;
+  /** Conservative arch underside profile across full deck width: [distAlongBridgeM, worldY]. */
+  underside: Vec2[];
+  /** Clear horizontal navigable span width (m). */
+  clearWidthM: number;
+  /** Navigable lane edge IDs passing beneath this span. */
+  laneIds: string[];
+}
+
+export interface BridgeV3 {
+  id: string;
+  name: string;
+  /** Connected non-chain district IDs (Rule: never join two chain islands). */
+  islands: [string, string];
+  a: Vec2;
+  b: Vec2;
+  width: number;
+  /** Water-level solid pier/abutment polygons (rasterized into SDF & obstacle clearance). */
+  piers: PolygonV3[];
+  /** Overhead navigable arch spans (never rasterized into water SDF; validated via air-draft). */
+  spans: BridgeSpanV3[];
+}
+
+export interface LaneEdgeV3 {
+  id: string;
+  from: string;
+  to: string;
+  path: Vec2[];
+  widthM: number;
+  /** Optional bridge span crossed by this lane edge; protects control points from shortcutting. */
+  spanId?: string;
+  /** Conflict zone IDs reserved atomically during transit. */
+  conflictIds: string[];
+  /** Bitmask of permitted hull-class/Titan profiles (air draft + beam verified). */
+  profileMask: number;
+}
+
+export interface WaterfallAnchorV3 {
+  id: string;
+  top: Vec3;
+  bottom: Vec3;
+  widthM: number;
+  /** Inland pool center where soft mist gathers (no open-sea breaker foam). */
+  mistOrigin: Vec3;
+}
+
+export interface ArchipelagoAssetsV3 {
+  /** Cell GLB URLs for static terrain/architecture/bridges. */
+  cells: string[];
+  /** Exact static triangle BVH binary URL for picking & camera collision. */
+  occlusionBvh: string;
+  /** SHA-256 content manifest digest tying geometry, SDF, fairways, lights & sim seeds. */
+  digest: string;
 }
 
 export interface HarbourLayout extends IdentityLayout {
-  version?: 1 | 2;
+  version?: 1 | 2 | 3;
   units: "m";
   axes?: string;
   seaLevel: number;
   deckY: number;
+  quayY?: number;
   bounds: { min: Vec3; max: Vec3 };
   camera: LayoutCamera;
   hull: LayoutHullTable;
@@ -157,8 +252,14 @@ export interface HarbourLayout extends IdentityLayout {
   lights?: LayoutLight[];
   sea?: LayoutSea;
   labels?: LayoutLabel[];
-  pharos?: { position: Vec3; rotationY: number };
+  pharos?: { position: Vec3; rotationY: number; platformSize?: number; causeway?: Vec2[]; causewayWidth?: number; causewayDeckY?: Vec2 };
   wind?: { bowHeadingRad?: number };
+  // v3 archipelago (optional while v2 fixtures remain valid during migration)
+  islands?: IslandV3[];
+  bridges?: BridgeV3[];
+  lanesV3?: LaneEdgeV3[];
+  waterfalls?: WaterfallAnchorV3[];
+  archipelago?: ArchipelagoAssetsV3;
 }
 
 /** The 'layout' service value (ctx.services.get("layout")). */

@@ -400,18 +400,16 @@ vec3 skyBand(float th, float e, float pxDeg) {
     vec3 scatterCol = vec3(0.58, 0.70, 1.0);
     c += (coreCol * coreGlow * 1.65 * body + scatterCol * (sheetGlow * 0.85 * body + seaBounce + 0.10)) * uPrecipSky.z;
   }
-  // ---- W03 sunbreaks: faint crepuscular shafts fanning down from the sun through the gaps in the cloud
-  //      (E22: on a clear dawn the low sun throws them up through the bank beside it instead)
-  float rayK = max(uSquall.z, uTwilight.w);
+  // ---- W03 sunbreaks: faint crepuscular shafts fanning down from the sun through cloud gaps only
+  //      (No clear-sky upward ray-burst around the disc: avoids Rising Sun flag imagery.)
+  float rayK = uSquall.z;
   if (rayK > 0.002 && uSunDisc.w > 0.01) {
     vec2 v = vec2(th - uSunDisc.x, e - uSunDisc.y);
-    float dawnRays = step(uSquall.z, uTwilight.w - 0.002);
-    v.y *= 1.0 - 2.0 * dawnRays;
     if (v.y < 0.0) {
       float r = length(v);
       float rays = smoothstep(0.5, 0.9, sbNoise1(atan(v.x, -v.y) * 9.0 + 3.0, 7.0));
       if (uSquall.w <= 0.0) gap = smoothstep(0.4, 0.7, texture2D(uSkyNoise, vec2((th - uWeather.z * 2.0) * 0.02 + 0.4, e * 0.08 + 0.2)).g);
-      c += uSunColor * rays * max(gap, dawnRays) * exp(-r / mix(9.0, 4.5, dawnRays)) * smoothstep(0.3, 1.5, r) * rayK * uSunDisc.w * 0.16;
+      c += uSunColor * rays * gap * exp(-r / 9.0) * smoothstep(0.3, 1.5, r) * rayK * uSunDisc.w * 0.16;
     }
   }
   // ---- W09 the passing squall: one darker bank with its own rain curtain, walking along the wind

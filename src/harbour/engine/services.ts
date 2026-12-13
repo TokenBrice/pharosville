@@ -32,6 +32,7 @@ import type { LighthouseService } from "../world/lighthouse-system";
 import type { HarbourMaterials } from "../world/materials";
 import type { SunRig } from "../world/sun";
 import type { CameraPreset } from "./camera-rig";
+import type { OcclusionBVH } from "./bvh";
 import type { GraphicsValidity } from "./graphics";
 import type { PostChain } from "./post";
 import type { QualityService } from "./quality";
@@ -83,6 +84,7 @@ export interface ServiceMap {
   materials: HarbourMaterials;
   model: HarbourModel;
   motion: MotionService;
+  occlusion: OcclusionBVH;
   ocean: OceanService;
   picking: PickingService;
   post: PostChain;
