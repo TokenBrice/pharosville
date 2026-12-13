@@ -18,11 +18,11 @@ import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, spanAdmits
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import {
-  axis, box, capacity, cells, envelope, FAR_COVES, farRadius, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_TOP, ports,
-  REEF_STACKS, reefStackOutline, WAREHOUSE, type World,
+  axis, BANNER_CLOTH, bannerMasts, box, capacity, cells, envelope, FAR_COVES, farRadius, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN,
+  PHAROS_PLATEAU, PHAROS_TOP, plazaCourse, ports, REEF_STACKS, reefStackOutline, strip, WAREHOUSE, type World,
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
-import { FORUM, GLB_BUDGET, KINDS, SLIP_NOTCH } from "./mesh-gen";
+import { FORUM, GLB_BUDGET, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
   validateBytes(data: Uint8Array): Promise<{ issues: { numErrors: number; messages: unknown[] } }>;
@@ -479,6 +479,87 @@ export function checkWaterline(bvh: OcclusionBVH, w: World) {
     eye: eye.toArray().map(v => +v.toFixed(2)) };
 }
 
+// ------------------------------------------------------------------ the eight ports: monument plazas and banner masts
+
+/** Seat 4A/4B shared contract: each outer island's monument plaza (slug -> chain, archetype, [W, D] seat in m). */
+export const MONUMENT_CONTRACT: Record<string, { chain: string; archetype: string; footprint: [number, number] }> = {
+  tron: { chain: "Tron", archetype: "carthage-cothon", footprint: [22, 16] },
+  solana: { chain: "Solana", archetype: "rhodes-mandraki", footprint: [26, 12] },
+  base: { chain: "Base", archetype: "thera-caldera", footprint: [24, 18] },
+  arbitrum: { chain: "Arbitrum", archetype: "canopus-canal", footprint: [18, 16] },
+  bsc: { chain: "BSC", archetype: "zakros-minoan", footprint: [32, 16] },
+  polygon: { chain: "Polygon", archetype: "samothrace-obelisk", footprint: [16, 16] },
+  hyperliquid: { chain: "Hyperliquid L1", archetype: "ortygia-bastion", footprint: [20, 18] },
+};
+/** Open water / ground a plaza's outermost course keeps from berthed hulls, moorings, piers and fairway edges (m). */
+/** Minimum gap (m) from a monument plaza's outermost stepped course to every civic plot (office), pier, berth, mooring and fairway. */
+export const MONUMENT_CLEARANCE = 13;
+
+/**
+ * The seven `layout.archipelago.portMonuments`: exactly the contract's slugs, sorted by chain, each above sea level
+ * (y >= 2), its [W, D] seat wholly on land and seated flush (the first solid hit is the paved top, within 12 cm under
+ * the GLB origin), its stepped course clear of every civic plot, the other plazas, every pier segment, berthed hull,
+ * swinging mooring and fairway. Returns the least clearance (m) to a hull, pier or fairway edge.
+ */
+export function checkMonuments(bvh: OcclusionBVH, w: World, coast: CoastGrid) {
+  const list = w.archipelago.portMonuments ?? [];
+  assert.deepEqual(list.map(m => m.slug).sort(), Object.keys(MONUMENT_CONTRACT).sort(), "Port monument slugs");
+  assert.deepEqual(list.map(m => m.chain), [...list.map(m => m.chain)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0), "Port monuments unsorted");
+  let least = Infinity;
+  const courses: Vec2[][] = [];
+  for (const m of list) {
+    const spec = MONUMENT_CONTRACT[m.slug];
+    assert.equal(m.id, "monument-" + m.slug);
+    assert.equal(m.url, "/harbour/ports/" + m.slug + ".glb");
+    assert(m.chain === spec.chain && m.archetype === spec.archetype, "Monument contract " + m.slug);
+    assert.deepEqual(m.footprint, spec.footprint, "Monument footprint " + m.slug);
+    assert(w.islands.some(i => i.chain === m.chain && i.cellIds[0] === "archipelago-outer"), "Monument off its island " + m.slug);
+    const [x, y, z] = m.position;
+    assert(Number.isFinite(m.yawRad) && [x, y, z].every(Number.isFinite) && y >= 2, "Monument below the sea " + m.slug);
+    const course = plazaCourse(m), [W, D] = m.footprint;
+    const near = (gap: number, what: string, need = MONUMENT_CLEARANCE) => {
+      assert(gap >= need, `${m.slug} plaza within ${gap.toFixed(2)} m of ${what} (need >= ${need} m)`);
+      least = Math.min(least, gap);
+    };
+    for (const c of w.civic) near(polygonGap(course, box([c.position[0], c.position[2]], c.rotationY, c.footprint[0], c.footprint[1])), c.id);
+    for (const other of courses) assert(polygonGap(course, other) > 0.5, m.slug + " plaza clips another plaza");
+    courses.push(course);
+    for (const p of w.piers) {
+      for (const s of p.segments) near(polygonGap(course, strip(s.a, s.b, s.width).outer), p.id + " " + s.kind);
+      for (const b of p.berths) {
+        const e = envelope(b.class);
+        near(polygonGap(course, box([b.position[0], b.position[2]], b.headingRad, e.beam, e.length)), b.id);
+      }
+    }
+    for (const mo of w.moorings) near(polygonGap(course, [[mo.position[0], mo.position[2]]]) - mo.swingRadius, mo.id);
+    for (const e of w.lanesV3) for (let i = 1; i < e.path.length; i++) near(polygonGap(course, [e.path[i - 1], e.path[i]]) - e.widthM / 2, e.id);
+    for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) {
+      const [sx, sz] = local([x, z], m.yawRad, [(W - 0.5) * (i / 8 - 0.5), (D - 0.5) * (j / 8 - 0.5)]), top = down(bvh, sx, sz);
+      assert(top <= y && top >= y - 0.12, `${m.slug} plaza not flush at ${sx.toFixed(1)},${sz.toFixed(1)}: ${top} vs ${y}`);
+      assert(coastDistance(coast, sx, sz) < -0.5, `${m.slug} plaza over water at ${sx.toFixed(1)},${sz.toFixed(1)}`);
+    }
+  }
+  return least;
+}
+
+/** One Chain Banner Mast per chain port (eight), each footing at least 3 m inland, its banner cloth outside One Scarlet. */
+export function checkBannerMasts(w: World, coast: CoastGrid) {
+  const masts = bannerMasts(w);
+  assert.deepEqual(masts.map(b => b.chain).sort(), ports.map(p => p.chain).sort(), "Banner mast per chain");
+  for (const b of masts) {
+    checkColor(b.cloth);
+    assert(coastDistance(coast, ...b.position) < -3, "Banner mast at the water's edge on " + b.chain);
+  }
+  return masts.length;
+}
+
+/** Every port archetype pigment (stone, slopes, risers, trim) and banner cloth passes `!isAlarmScarlet()`. */
+export function checkPortPigments() {
+  const all = [...Object.values(PORT_PALETTE).flatMap(p => Object.values(p)), ...Object.values(BANNER_CLOTH)];
+  for (const c of all) checkColor(c);
+  return all.length;
+}
+
 // ------------------------------------------------------------------ the canopy
 
 /** The solid-only occlusion BVH ships under 550 KiB. */
@@ -595,6 +676,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
   const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w);
+  const monumentClearance = checkMonuments(bvh, w, coast), bannerMastCount = checkBannerMasts(w, coast), portPigments = checkPortPigments();
   for (const light of w.lights) if (light.color) checkColor(light.color);
   const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [];
   const bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
@@ -663,7 +745,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
   }
   return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays,
     canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
-    forumClearance: +forumClearance.toFixed(2), farPorts };
+    forumClearance: +forumClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
+    monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments };
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */

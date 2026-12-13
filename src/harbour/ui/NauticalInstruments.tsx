@@ -80,7 +80,8 @@ function nearestStop(at: Partial<Record<Stop, number>>, d: number): Stop | null 
  *  - Compass Rose (36 px): turns with the camera's bearing every frame; dragging it orbits, a press (or N) brings
  *    North back, ←/→ step the orbit.
  *    Vernier and rose both end an Eight Views tour but keep an active Follow: steering round her is not leaving her.
- *  - Names (C), Eight Views (W), Home, Sound and the 28 px Sun–Moon Astrolabe, whose popover previews the decorative
+ *  - Names (C), Eight Views (W), Home, Pull a print (P: the museum woodblock plate, an icon-only stamp so the compact
+ *    720 × 600 pill never grows), Sound and the 28 px Sun–Moon Astrolabe, whose popover previews the decorative
  *    light only, and says so.
  * Reduced motion: every move is the store's own (a cut), and nothing here animates.
  */
@@ -107,6 +108,9 @@ export function NauticalInstruments({ onLightPreview }: { onLightPreview?: ((hou
         </button>
         <button type="button" className="hb-instr-btn" aria-label={ACTIONS.home.label} title="Home (H)" onClick={() => action("home")}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 8L8 3l5.5 5M4.5 6.5v6.5h7V6.5" /></svg>
+        </button>
+        <button type="button" className="hb-instr-btn hb-instr-print" aria-label="Pull a print" title="Pull a print (P)" onClick={() => store.requestPostcard()}>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 2.5h10a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5z" /><path d="M7 11.5l.45-5h1.1l.45 5M6.6 6.5h2.8M8 4.2v2.3M5 11.5h6" /></svg>
         </button>
         <SoundToggle />
         <Astrolabe store={store} onLightPreview={onLightPreview} />

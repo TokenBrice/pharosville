@@ -7,14 +7,15 @@ import { meshopt, quantize, weld } from "@gltf-transform/functions";
 import { MeshoptEncoder } from "meshoptimizer";
 import { Color, ShapeUtils, Vector2 } from "three";
 import type { CivicPlot } from "../../../src/harbour/identity/types";
-import type { BridgeV3, Vec2, Vec3 } from "../../../src/harbour/layout/types";
+import type { BridgeV3, PortMonumentAnchorV3, Vec2, Vec3 } from "../../../src/harbour/layout/types";
 import {
   buildOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH, type OcclusionBVH,
 } from "../../../src/harbour/engine/bvh";
 import { WOODBLOCK_TOKENS as ink } from "../../../src/harbour/world/woodblock-palette";
 import {
   ARCH_RIBS, axis, box, cells, strip, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
-  REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type Landmark, type World,
+  REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type World,
+  bannerMasts, CANOPUS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
 } from "./world";
 import {
   buildHeroNiwaki, buildTree, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree,
@@ -955,58 +956,313 @@ function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number])
 
 // ------------------------------------------------------------------ outer chain islands
 
+/** Seaward feature polygons (moles, horns, Canopus' rear islet) that follow an outer island's main outline in `land`. */
+function featureCount(chain: string | null) {
+  const h = chain ? marinas().find(x => x.port.chain === chain && x.port.isle) : undefined;
+  return h ? outerLand(h.port, h.shape, h.origin).features.length : 0;
+}
+
+/**
+ * Mineral and botanical signature of each Mediterranean port archetype (sRGB): beach, sea cliff (toe), mid slope,
+ * upper slope / riser, crest, moss and lawn, plus its built stone (`wall`, `top`, `trim`) for moles, plazas and
+ * parapets. Every pigment passes `!isAlarmScarlet()` (`validate.ts` and the tests prove it).
+ */
+export interface PortPalette { beach: string; toe: string; mid: string; upper: string; crest: string; moss: string; lawn: string;
+  wall: string; wallShade: string; top: string; trim: string }
+export const PORT_PALETTE: Record<Archetype, PortPalette> = {
+  "alexandria-mouseion": { beach: P.sand, toe: BAS.deep, mid: BAS.mid, upper: P.moss, crest: P.lawn, moss: P.mossDeep, lawn: P.lawn,
+    wall: P.lime, wallShade: P.limeShade, top: P.paving, trim: P.brassLit },
+  "carthage-cothon": { beach: P.sand, toe: "#7d4d3f", mid: "#9e6b58", upper: "#8a6a4e", crest: P.lawn, moss: P.mossDeep, lawn: P.moss,
+    wall: "#9e6b58", wallShade: "#7d4d3f", top: "#b98d74", trim: ink.bengaraOchre },
+  "rhodes-mandraki": { beach: "#e2cb9c", toe: "#b89862", mid: "#d9be8c", upper: "#c4a774", crest: P.lawn, moss: P.moss, lawn: "#8a9a5e",
+    wall: "#d9be8c", wallShade: "#b89862", top: "#e6d2a6", trim: P.brass },
+  "thera-caldera": { beach: "#4a4a50", toe: "#2a2b31", mid: "#3b3a41", upper: "#efeae0", crest: "#5b5148", moss: "#56603f", lawn: "#6c7347",
+    wall: "#efeae0", wallShade: "#d6cfc1", top: "#e6e0d4", trim: "#224d73" },
+  "canopus-canal": { beach: "#ddd6c8", toe: "#a9a399", mid: "#cfc8be", upper: "#b9b2a7", crest: "#4f8a5c", moss: "#3f7a52", lawn: "#5d9461",
+    wall: "#cfc8be", wallShade: "#a9a399", top: "#e2dcd2", trim: P.cedarLit },
+  "zakros-minoan": { beach: "#dcc391", toe: "#a68246", mid: "#d4b06a", upper: "#c2a06a", crest: "#b8a072", moss: "#7f8a5a", lawn: "#949a63",
+    wall: "#d4b06a", wallShade: "#a68246", top: "#dcc28c", trim: P.cedar },
+  "samothrace-obelisk": { beach: "#8e8b94", toe: "#555566", mid: "#7a7888", upper: "#6a6878", crest: "#5d6650", moss: "#3e4f3c", lawn: "#55664a",
+    wall: "#7a7888", wallShade: "#555566", top: "#9b98a6", trim: P.brassLit },
+  "ortygia-bastion": { beach: "#3a4249", toe: "#2e3740", mid: "#3a444e", upper: "#46525b", crest: P.moss, moss: P.mossDeep, lawn: P.lawn,
+    wall: "#dfd5c0", wallShade: "#c4b9a2", top: "#e8dfcc", trim: ink.seaJadeDay },
+};
+
+/**
+ * Cove-frame waterfront lines (b, m) every archetype's terrain rings land on (quay -1.5 implied): the apron's back
+ * (-6), the office terrace back (-25.5) and the archetype's own risers (pairs 0.6-0.7 m apart stand as vertical walls).
+ */
+const FRONTS: Partial<Record<Archetype, number[]>> = {
+  "thera-caldera": [-6, -25.5, -26.2, -33, -33.7, -40.5, -41.2],
+  "zakros-minoan": [-6, -25.5, -26.2, -31.3, -32],
+  "samothrace-obelisk": [-6, -25.5, -26.2],
+};
+/** Extra inner ring scales (toward the ring centre) after the waterfront lines. */
+const INNER: Partial<Record<Archetype, number[]>> = {
+  "samothrace-obelisk": [0.6, 0.42, 0.26],
+  "ortygia-bastion": [0.86],
+  "canopus-canal": [],
+};
+/** Thera's caldera terraces and Zakros' palace benches: waterfront height (m) behind cove-frame line b. */
+function terraceFront(arch: Archetype, b: number, E: number) {
+  if (arch === "thera-caldera") return b > -26.1 ? 2.2 : b > -33.35 ? 8.6 : b > -40.85 ? 15.4 : E;
+  if (arch === "zakros-minoan") return b > -26.1 ? 2.2 : b > -31.65 ? 9.6 : E;
+  return null;
+}
+
+/** Outer-island terrain clamps: the harbour office terrace, and the monument plaza levelled into the hill. */
+function plazaClamp(plaza: PortMonumentAnchorV3, [x, z]: Vec2) {
+  const c = Math.cos(plaza.yawRad), s = Math.sin(plaza.yawRad), dx = x - plaza.position[0], dz = z - plaza.position[2];
+  const u = dx * c - dz * s, t = dx * s + dz * c, [W, D] = plaza.footprint;
+  const d = Math.hypot(Math.max(0, Math.abs(u) - W / 2 - PLAZA_STEP), Math.max(0, Math.abs(t) - D / 2 - PLAZA_STEP));
+  return plaza.position[1] - 2 + Math.max(0, d - 10) * 0.9;
+}
+
 function outerIsland(m: Mesher, w: World, port: ReturnType<typeof marinas>[number]) {
-  const { port: spec, shape, frame: f } = port, isle = spec.isle!, E = spec.elevation;
-  const island = w.islands.find(i => i.chain === spec.chain)!;
+  const { port: spec, shape, frame: f } = port, isle = spec.isle!, E = spec.elevation, arch = isle.archetype, pal = PORT_PALETTE[arch];
+  const island = w.islands.find(i => i.chain === spec.chain)!, plaza = w.archipelago.portMonuments!.find(p => p.chain === spec.chain)!;
   const coast = byAngle(island.land[0].outer, island.center);
   // Scale rings about a point set back from the island centre: the crown peaks inland, the waterfront stays a terrace.
+  // Samothrace's cone rises about its summit plaza instead.
   const [ca, cb] = f.toLocal(island.center), back = 0.24 * isle.rn;
-  let c = f.at(ca - isle.headland * 0.08 * isle.ru, cb - back);
+  let c = arch === "samothrace-obelisk" ? [plaza.position[0], plaza.position[2]] as Vec2 : f.at(ca - isle.headland * 0.08 * isle.ru, cb - back);
   const sweep = coast.map(q => Math.atan2(q[1] - c[1], q[0] - c[0]));
   if (sweep.some((t, i) => i && t < sweep[i - 1])) c = island.center;
   const cbb = f.toLocal(c)[1];
-  // rings land on exact cove-frame lines along the waterfront: quay, -6 (apron), -25.5 (terrace back)
-  const scales = [-6, -25.5].map(b => (b - cbb) / (-1.5 - cbb));
+  // rings land on exact cove-frame lines along the waterfront: quay, -6 (apron), -25.5 (terrace back), archetype risers
+  const fronts = FRONTS[arch] ?? [-6, -25.5], scales = [1, 0.97, ...fronts.map(b => (b - cbb) / (-1.5 - cbb)), ...(INNER[arch] ?? []), 0.14];
   const office = w.civic.find(p => p.kind === "harbour-office:" + island.id.slice(7))!;
   const [ox, , oz] = office.position, oc = Math.cos(office.rotationY), os = Math.sin(office.rotationY);
   const front = (p: Vec2) => {
     const [a, b] = f.toLocal(p);
     return { a, b, wA: clamp01((a - (shape.aLo - 26)) / 8) * clamp01((shape.aHi + 26 - a) / 8) * (b > -40 ? 1 : 0) };
   };
-  const H = (p: Vec2, s: number, i: number) => {
-    const { b, wA } = front(p), t = Math.atan2(p[1] - c[1], p[0] - c[0]);
-    // multi-ridge crown: two or three spurs and saddles about the peak, rising inland
-    const ridge = 0.55 + 0.25 * Math.cos(2 * t + 1.3 * isle.seed) + 0.2 * Math.cos(3 * t + 2.1 * isle.seed);
+  /** Natural (non-waterfront) height of ring k at scale s. */
+  const natural = (p: Vec2, s: number, k: number, i: number) => {
+    const t = Math.atan2(p[1] - c[1], p[0] - c[0]);
+    if (arch === "thera-caldera") {
+      // a steep dark volcanic outer rim to the caldera crest, the crown dipping a little behind it
+      return 0.7 + (E - 0.7) * smooth((1 - s) / 0.2) ** 0.7 * (s < 0.3 ? 0.94 : 1);
+    }
+    if (arch === "zakros-minoan") return [0.7, 1.25, 4.8, 4.8, 9.6, 9.6, E, E][Math.min(k, 7)];
+    if (arch === "samothrace-obelisk") {
+      // polygonal-masonry cone: straight facets to the summit, alternate courses kicked out into zig-zag retaining steps
+      const f0 = clamp01((1 - s) / 0.8);
+      return 0.7 + (E - 0.6 - 0.7) * f0 ** 1.05 * (k % 2 ? 1.04 : 0.97);
+    }
+    if (arch === "ortygia-bastion") return 0.7 + (E - 0.7) * smooth((1 - s) / 0.13) ** 0.55 * (0.92 + 0.08 * (1 - s));
+    // multi-ridge crown: two or three spurs and saddles about the peak, rising inland (Carthage's rounder dome)
+    const amp = arch === "carthage-cothon" ? 0.4 : 1;
+    const ridge = 0.55 + amp * (0.25 * Math.cos(2 * t + 1.3 * isle.seed) + 0.2 * Math.cos(3 * t + 2.1 * isle.seed)) + (1 - amp) * 0.25;
     const crown = E * Math.min(1, 0.45 + 0.55 * (1 - s) ** 0.6 * (0.6 + 0.4 * ridge)) * (1 + 0.05 * noise(isle.seed * 13, i));
-    const nat = 0.7 + (Math.min(E, crown) - 0.7) * smooth((1 - s) / 0.3) ** 0.8;
-    const cap = b > -26 ? 2.2 : lerp(2.2, E, clamp01((-26 - b) / 7));
+    return 0.7 + (Math.min(E, crown) - 0.7) * smooth((1 - s) / 0.3) ** 0.8;
+  };
+  const H = (p: Vec2, s: number, k: number, i: number) => {
+    const { b, wA } = front(p), nat = natural(p, s, k, i);
+    const stepped = terraceFront(arch, b, E);
+    const cap = stepped ?? (arch === "samothrace-obelisk" ? (b > -26.1 ? 2.2 : nat) : b > -26 ? 2.2 : lerp(2.2, E, clamp01((-26 - b) / 7)));
     const h = lerp(nat, cap, wA);
     // the harbour office terrace: ground within reach of its plinth stays on the quay apron
     const dx = p[0] - ox, dz = p[1] - oz, u = dx * oc - dz * os, tt = dx * os + dz * oc;
     const d = Math.hypot(Math.max(0, Math.abs(u) - office.footprint[0] / 2), Math.max(0, Math.abs(tt) - office.footprint[1] / 2));
-    return Math.min(h, 2.2 + Math.max(0, d - 17) * 1.2);
+    return Math.min(h, 2.2 + Math.max(0, d - (stepped === null ? 17 : 10)) * 1.2, plazaClamp(plaza, p));
   };
-  const ring = (s: number) => coast.map((q, i): Vec3 => {
-    const j = s < 0.99 && s > 0.2 ? 1 + 0.03 * noise(isle.seed * 5 + s * 9, i) : 1;
-    const p: Vec2 = [c[0] + (q[0] - c[0]) * s * j, c[1] + (q[1] - c[1]) * s * j];
-    return v3(p, s === 0.97 ? Math.max(1.25, H(p, s, i)) : H(p, s, i));
+  // Samothrace's facets: alternate courses turn a few degrees about the summit (zig-zag retaining facets)
+  const twist = (k: number) => arch === "samothrace-obelisk" && k >= 4 ? (k % 2 ? 0.07 : -0.07) : 0;
+  const ring = (s: number, k: number) => coast.map((q, i): Vec3 => {
+    const j = s < 0.99 && s > 0.2 && arch !== "zakros-minoan" ? 1 + 0.03 * noise(isle.seed * 5 + s * 9, i) : 1;
+    let dx = (q[0] - c[0]) * s * j, dz = (q[1] - c[1]) * s * j;
+    const r = twist(k);
+    if (r) [dx, dz] = [dx * Math.cos(r) - dz * Math.sin(r), dx * Math.sin(r) + dz * Math.cos(r)];
+    const p: Vec2 = [c[0] + dx, c[1] + dz];
+    return v3(p, s === 0.97 ? Math.max(1.25, H(p, s, k, i)) : H(p, s, k, i));
   });
   m.begin(2, "terrain");
-  const rs = [1, 0.97, ...scales, 0.14].map(ring);
-  // waterfront bands are quay apron paving; elsewhere suhama sand coves under basalt graded by height and mossy crowns
+  const rs = scales.map(ring);
+  // waterfront bands are quay apron paving; elsewhere the archetype's beach, sea cliff, slopes, risers and crown
   const quay = (r: Vec3[]) => (i: number) => front([r[i][0], r[i][2]]).wA > 0.5 && r[i][1] < 2.3;
   const mossy = (x: number, z: number, k: number) => patch(x + 37 * isle.seed, z) > k;
-  m.band(skirt(c, coast, 2.6, -4.5), rs[0], P.sandWet);
-  m.band(rs[0], rs[1], (i, x, z) => quay(rs[1])(i) ? P.limeShade : patch(x, z) > 0.5 ? P.sandWet : P.sand);
-  m.band(rs[1], rs[2], i => quay(rs[2])(i) ? P.paving : BAS.deep);
-  m.band(rs[2], rs[3], (i, x, z) => quay(rs[3])(i) ? P.limeShade : mossy(x, z, 0.9) ? P.earth : BAS.mid);
-  m.band(rs[3], rs[4], (_i, x, z) => mossy(x, z, -0.3) ? P.mossDeep : mossy(x, z, -1.2) ? BAS.lit : P.moss);
-  m.cap(rs[4], (_i, x, z) => mossy(x, z, 0.3) ? P.lawn : P.moss);
+  m.band(skirt(c, coast, 2.6, -4.5), rs[0], arch === "thera-caldera" || arch === "ortygia-bastion" ? pal.toe : P.sandWet);
+  m.band(rs[0], rs[1], i => quay(rs[1])(i) ? P.limeShade : patch(rs[0][i][0], rs[0][i][2]) > 0.5 ? P.sandWet : pal.beach);
+  for (let k = 1; k < rs.length - 1; k++) {
+    const lo = rs[k], hi = rs[k + 1], last = k === rs.length - 2;
+    m.band(lo, hi, i => {
+      const x = lo[i][0], z = lo[i][2], j = (i + 1) % lo.length, rise = (hi[i][1] + hi[j][1] - lo[i][1] - lo[j][1]) / 2, run = Math.hypot(hi[i][0] - lo[i][0], hi[i][2] - lo[i][2]);
+      const y = (lo[i][1] + hi[i][1]) / 2, isQuay = quay(hi)(i);
+      if (isQuay) return k === 1 ? P.paving : P.limeShade;
+      if (arch === "thera-caldera") {
+        // whitewashed Cycladic terrace walls with Prussian-blue doors, dark volcanic rim and treads of pumice earth
+        if (rise > 2.4 && run < 4 && y > 3) return i % 7 === 3 ? pal.trim : pal.upper;
+        return k <= 2 ? pal.toe : y > E - 3 ? (mossy(x, z, 0.2) ? pal.moss : pal.crest) : rise > 3 ? pal.mid : (mossy(x, z, -0.2) ? pal.lawn : pal.wallShade);
+      }
+      if (arch === "zakros-minoan") {
+        if (rise > 2.4) return i % 2 ? pal.wallShade : pal.mid;
+        return mossy(x, z, 0.1) ? pal.lawn : pal.crest;
+      }
+      if (arch === "samothrace-obelisk") {
+        if (k <= 2) return pal.toe;
+        if (rise / Math.max(0.5, run) > 1.1) return (i + k) % 2 ? pal.mid : pal.toe;
+        return mossy(x, z, 0.3) ? pal.moss : pal.upper;
+      }
+      if (arch === "ortygia-bastion") {
+        if (k <= 2 || rise / Math.max(0.5, run) > 1.3) return noise(isle.seed + k, i) > 0.4 ? pal.mid : pal.toe;
+        return mossy(x, z, -0.3) ? pal.moss : mossy(x, z, -1.2) ? pal.upper : pal.lawn;
+      }
+      // organic crags: archetype sea cliff, mineral mid slope (earth patches), upper slopes under moss
+      if (k === 1) return pal.toe;
+      if (k === 2) return mossy(x, z, 0.9) ? P.earth : pal.mid;
+      if (last) return mossy(x, z, 0.3) ? pal.lawn : pal.moss;
+      return mossy(x, z, -0.3) ? pal.moss : mossy(x, z, -1.2) ? pal.upper : pal.lawn;
+    });
+  }
+  m.cap(rs[rs.length - 1], (_i, x, z) => mossy(x, z, 0.3) ? pal.lawn : pal.moss);
+  if (arch === "ortygia-bastion") {
+    // pale limestone bastion parapets crowning the obsidian cliff tops, a jade trim along their copings (ornament)
+    const r = rs[2], mid = (q: Vec3, o: Vec3): Vec2 => [(q[0] + o[0]) / 2, (q[2] + o[2]) / 2];
+    m.as("ornament");
+    for (let i = 0; i < r.length; i++) {
+      const a = r[i], b = r[(i + 1) % r.length];
+      if (quay(r)(i) || quay(r)((i + 1) % r.length) || Math.min(a[1], b[1]) < 8 || front(mid(a, b)).wA > 0.2) continue;
+      const out: Vec3 = [mid(a, b)[0] - c[0], 0, mid(a, b)[1] - c[1]];
+      m.quad([a[0], a[1] - 0.6, a[2]], [b[0], b[1] - 0.6, b[2]], [b[0], b[1] + 1.2, b[2]], [a[0], a[1] + 1.2, a[2]], i % 2 ? pal.wall : pal.wallShade, out);
+      m.quad([a[0], a[1] + 1.2, a[2]], [b[0], b[1] + 1.2, b[2]], [b[0], b[1] + 1.5, b[2]], [a[0], a[1] + 1.5, a[2]], pal.trim, out);
+    }
+    m.as("terrain");
+  }
+}
+
+/**
+ * Thera's cascading Cycladic village: whitewashed cube houses on the caldera terraces above the quay, Prussian-blue
+ * doors and a few blue domes (ornament), seated on the built ground and clear of the plaza and the office terrace.
+ */
+function cycladicHouses(m: Mesher, g: Ground, port: ReturnType<typeof marinas>[number], keep: (q: Vec2) => boolean) {
+  const { port: spec, shape, frame: f } = port, pal = PORT_PALETTE["thera-caldera"], out: Array<{ p: Vec2; r: number }> = [];
+  m.begin(2, "ornament");
+  let k = 0;
+  for (const b of [-29.6, -37.1, -44.5]) for (let a = shape.aLo - 16; a <= shape.aHi + 16; a += 7.5) {
+    const p = f.at(a + 2 * noise(31, k), b), y = g.bare(p[0], p[1]);
+    k++;
+    if (!(y > 4) || keep(p)) continue;
+    const ys = [[-2.6, -2.2], [2.6, -2.2], [2.6, 2.2], [-2.6, 2.2]].map(([u, t]) => g.bare(...local(p, spec.facing, [u, t]))).concat(y);
+    if (Math.max(...ys) - Math.min(...ys) > 0.9) continue;
+    const wd = 4.2 + 1.2 * ((k * 7) % 3) / 2, h = 3 + 0.8 * ((k * 5) % 3) / 2, y0 = Math.min(...ys) - 0.4;
+    m.box(p, spec.facing, wd, 4, y0, y0 + 0.4 + h, k % 3 ? pal.wall : pal.wallShade, pal.top);
+    const door = (u: number, t: number, hh: number) => v3(local(p, spec.facing, [u, t]), y0 + 0.4 + hh);
+    m.quad(door(-0.55, 2.03, 0), door(0.55, 2.03, 0), door(0.55, 2.03, 2), door(-0.55, 2.03, 2), pal.trim, [Math.sin(spec.facing), 0, Math.cos(spec.facing)]);
+    if (k % 4 === 1) {
+      const top = y0 + 0.4 + h, ring = octagon(p, 1.5, spec.facing).map(q => v3(q, top)), apex = v3(p, top + 1.4);
+      for (let i = 0; i < 8; i++) m.tri(ring[i], apex, ring[(i + 1) % 8], i % 2 ? pal.trim : "#2b5b85");
+    }
+    out.push({ p, r: Math.hypot(wd, 4) / 2 + 1 });
+  }
+  return out;
+}
+
+/** Cross-section ribbon along a spine: `profile` rows of [offset across (-1 left .. 1 right, of the half width), y]. */
+function ribbonMesh(m: Mesher, f: ReturnType<typeof marinas>[number]["frame"], spine: Vec2[], widths: number[],
+  profile: (i: number) => Vec2[], color: (band: number, i: number) => string) {
+  const pts = spine.map(([a, b]) => f.at(a, b)), rows: Vec3[][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[Math.min(pts.length - 1, i + 1)];
+    const dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz), h = widths[i] / 2;
+    rows.push(profile(i).map(([o, y]): Vec3 => [pts[i][0] - dz / l * h * o, y, pts[i][1] + dx / l * h * o]));
+  }
+  for (let i = 0; i + 1 < rows.length; i++) for (let j = 0; j + 1 < rows[i].length; j++)
+    m.quad(rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j], color(j, i), [0, 1, 0]);
+  // the seaward tip: a fan from the last row to its point
+  const k = pts.length - 1, a = pts[k - 1], b = pts[k], l = Math.hypot(b[0] - a[0], b[1] - a[1]), reach = widths[k] * 0.55;
+  const last = rows[k], tip = last.reduce((t, q) => Math.max(t, q[1]), -9) * 0.5;
+  const apex: Vec3 = [b[0] + (b[0] - a[0]) / l * reach, Math.max(-3.5, Math.min(tip, last[0][1])), b[1] + (b[1] - a[1]) / l * reach];
+  for (let j = 0; j + 1 < last.length; j++) m.triH(last[j], last[j + 1], apex, color(j, k), [b[0] - a[0], 1, b[1] - a[1]]);
+  return rows;
+}
+
+/**
+ * The outer islands' seaward landforms: cothon and Mandraki moles (dressed stone, arch bucket, tops at quay height) and
+ * Thera's volcanic caldera horns (terrain ridges, the crest stepping down to the sea); Canopus' rear islet over its
+ * canal with an intra-island marble foot-arch (never a bridge to another chain).
+ */
+function outerFeatures(m: Mesher, port: ReturnType<typeof marinas>[number]) {
+  const { port: spec, shape, origin, frame: f } = port, arch = spec.isle!.archetype, pal = PORT_PALETTE[arch];
+  const { features } = outerLand(spec, shape, origin);
+  for (const x of features) {
+    if (x.kind === "mole") {
+      const top = arch === "carthage-cothon" ? 2.6 : 3;
+      m.begin(2, "arch");
+      ribbonMesh(m, f, x.spine, x.widths, () => [[-1, -3.5], [-1, top], [1, top], [1, -3.5]],
+        (band, i) => band === 1 ? pal.top : (band + i) % 2 ? pal.wall : pal.wallShade);
+    } else if (x.kind === "horn") {
+      const n = x.spine.length, crest = (i: number) => lerp(spec.elevation * 0.82, 4.2, (i / (n - 1)) ** 1.3);
+      m.begin(2, "terrain");
+      ribbonMesh(m, f, x.spine, x.widths, i => [[-1.25, -3.5], [-1, 0.6], [-0.45, crest(i) * 0.62], [0, crest(i)], [0.5, crest(i) * 0.55], [1, 0.6], [1.25, -3.5]],
+        (band, i) => band === 0 || band === 5 ? pal.toe : band === 2 || band === 3 ? (i % 2 ? pal.crest : pal.mid) : pal.toe);
+    } else {
+      // Canopus' rear islet: pale marble sea cliffs under an emerald mossy crown of umbrella pines
+      const ring0 = orient(x.outer), cc = centroid(ring0), seed = spec.isle!.seed;
+      const at = (s: number, y: (i: number) => number) => ring0.map((p, i) => v3([lerp(cc[0], p[0], s), lerp(cc[1], p[1], s)], y(i)));
+      m.begin(2, "terrain");
+      const toe = at(1, () => 0.7), cliff = at(0.86, i => 7.5 + 0.8 * noise(seed + 3, i)), shoulder = at(0.55, i => 12.5 + noise(seed + 5, i)), top = at(0.22, () => 14.5);
+      m.band(skirt(cc, ring0, 2.4, -4), toe, pal.beach);
+      m.band(toe, cliff, i => i % 3 ? pal.mid : pal.toe);
+      m.band(cliff, shoulder, i => patch(cliff[i][0], cliff[i][2]) > 0.2 ? pal.moss : pal.upper);
+      m.band(shoulder, top, i => patch(top[i][0], top[i][2]) > -0.4 ? pal.lawn : pal.moss);
+      m.cap(top, pal.crest);
+    }
+  }
+}
+
+/** The Canopus foot-arch: a pale marble span across the canal between the island's own two halves (ornament). */
+function canopusArch(m: Mesher, g: Ground, port: ReturnType<typeof marinas>[number]) {
+  const { port: spec, frame: f } = port, pal = PORT_PALETTE["canopus-canal"];
+  {
+    const a0 = f.toLocal(spec.at!)[0] + CANOPUS.arch, lineB = CANOPUS.b0 + CANOPUS.slope * CANOPUS.arch;
+    const feet = [f.at(a0, lineB + CANOPUS.half + 3.5), f.at(a0, lineB - CANOPUS.half - 3.5)];
+    const ys = feet.map(([x, z]) => g.bare(x, z));
+    if (!(ys[0] > 0.5 && ys[1] > 0.5)) throw Error("Canopus foot-arch has no footing: " + ys.join(", "));
+    const yaw = Math.atan2(feet[1][0] - feet[0][0], feet[1][1] - feet[0][1]), crown = Math.max(...ys) + 2.6, n = 8;
+    m.begin(2, "ornament");
+    const pt = (k: number): Vec3 => {
+      const t = k / n, q: Vec2 = [lerp(feet[0][0], feet[1][0], t), lerp(feet[0][1], feet[1][1], t)];
+      return v3(q, lerp(ys[0], ys[1], t) + (crown - lerp(ys[0], ys[1], 0.5)) * Math.sin(Math.PI * t) + 0.6);
+    };
+    for (let k = 0; k < n; k++) {
+      const a = pt(k), b = pt(k + 1), side = (p: Vec3, o: number): Vec3 => [p[0] + Math.cos(yaw) * o, p[1], p[2] - Math.sin(yaw) * o];
+      m.quad(side(a, -1.6), side(b, -1.6), side(b, 1.6), side(a, 1.6), pal.top, [0, 1, 0]);
+      for (const o of [-1.6, 1.6]) {
+        m.quad(side(a, o), side(b, o), [side(b, o)[0], b[1] - 1.1, side(b, o)[2]], [side(a, o)[0], a[1] - 1.1, side(a, o)[2]], pal.wallShade, [Math.cos(yaw) * o, 0, -Math.sin(yaw) * o]);
+        m.quad(side(a, o), side(b, o), [side(b, o)[0], b[1] + 0.9, side(b, o)[2]], [side(a, o)[0], a[1] + 0.9, side(a, o)[2]], k % 2 ? pal.wall : pal.trim, [Math.cos(yaw) * o, 0, -Math.sin(yaw) * o]);
+      }
+    }
+  }
+}
+
+/**
+ * Carthage's vaulted ship-sheds on the cothon moles' inner faces: a sloping slip apron under a barrel-vaulted roof per
+ * bay, open to the basin (ornament: never in the BVH).
+ */
+function shipSheds(m: Mesher, port: ReturnType<typeof marinas>[number]) {
+  const { port: spec, shape, origin, frame: f } = port, pal = PORT_PALETTE["carthage-cothon"];
+  const { features } = outerLand(spec, shape, origin);
+  m.begin(2, "ornament");
+  for (const [k, x] of features.entries()) for (let i = 2; i + 1 < x.spine.length - (k ? 0 : 1); i++) {
+    const [a0, b0] = x.spine[i], [a1, b1] = x.spine[i + 1], mid: Vec2 = [(a0 + a1) / 2, (b0 + b1) / 2];
+    const c = f.at(mid[0], mid[1]), e0 = f.at(a0, b0), e1 = f.at(a1, b1), yaw = Math.atan2(e1[0] - e0[0], e1[1] - e0[1]);
+    // the inner (basin) side of the spine
+    const basin = f.at(30, 40), side = Math.sign((basin[0] - c[0]) * Math.cos(yaw) - (basin[1] - c[1]) * Math.sin(yaw)) || 1;
+    const shed = local(c, yaw, [side * (x.widths[i] / 2 - 2.2), 0]), len = Math.hypot(e1[0] - e0[0], e1[1] - e0[1]) * 0.7;
+    const at = (u: number, t: number, y: number): Vec3 => v3(local(shed, yaw, [u, t]), y);
+    const arc = [[-2.2, 2.6], [-1.6, 4.2], [0, 4.9], [1.6, 4.2], [2.2, 2.6]] as Vec2[];
+    for (let j = 0; j + 1 < arc.length; j++)
+      m.quad(at(arc[j][0], -len / 2, arc[j][1]), at(arc[j + 1][0], -len / 2, arc[j + 1][1]), at(arc[j + 1][0], len / 2, arc[j + 1][1]),
+        at(arc[j][0], len / 2, arc[j][1]), j % 2 ? pal.wallShade : ink.slateRoofRidge, [0, 1, 0]);
+    for (const u of [-2.2, 2.2]) m.box(local(shed, yaw, [u, 0]), yaw, 0.5, len, 2.5, 2.7, pal.wall, null);
+    m.quad(at(-1.9, -len / 2, 2.62), at(1.9, -len / 2, 2.62), at(1.9, len / 2, 2.62), at(-1.9, len / 2, 2.62), pal.top, [0, 1, 0]);
+  }
 }
 
 /** Rocky islets off the outer islands' back shores: basalt skerries graded by height under mossy crowns. */
 function islets(m: Mesher, w: World) {
-  for (const island of w.islands) for (const [k, l] of island.land.slice(1).entries()) {
+  for (const island of w.islands) for (const [k, l] of island.land.slice(1 + featureCount(island.chain)).entries()) {
     const ring = orient(l.outer), c = centroid(ring), r = Math.max(...ring.map(p => Math.hypot(p[0] - c[0], p[1] - c[1])));
     const h = (1.8 + 0.45 * r) * (0.85 + 0.15 * noise(k + 5, Math.round(c[0])));
     m.begin(2, "terrain");
@@ -1417,13 +1673,13 @@ function piers(m: Mesher, w: World) {
   }
 }
 
-// ------------------------------------------------------------------ outer landmarks
+// ------------------------------------------------------------------ monument plazas, banner masts, Alexandria's obelisks
 
-/** Seat an object of radius r on the ground: [min, max] ground under it, or null if any sample is off land. */
+/** Ground under an oriented footprint (with 1 m to spare): [min, max] bare ground, or null if any sample is off land. */
 function footing(g: Ground, c: Vec2, yaw: number, w: number, d: number) {
   let lo = Infinity, hi = -Infinity;
-  for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) {
-    const [x, z] = local(c, yaw, [(w + 2) * (i / 4 - 0.5), (d + 2) * (j / 4 - 0.5)]), y = g.bare(x, z);
+  for (let i = 0; i <= 6; i++) for (let j = 0; j <= 6; j++) {
+    const [x, z] = local(c, yaw, [(w + 2) * (i / 6 - 0.5), (d + 2) * (j / 6 - 0.5)]), y = g.bare(x, z);
     if (y < 0.5) return null;
     lo = Math.min(lo, y);
     hi = Math.max(hi, y);
@@ -1431,112 +1687,83 @@ function footing(g: Ground, c: Vec2, yaw: number, w: number, d: number) {
   return { lo, hi };
 }
 
-function landmark(m: Mesher, g: Ground, w: World, port: ReturnType<typeof marinas>[number], keepOut: Vec2[][]) {
-  const { port: spec, shape, frame: f } = port, isle = spec.isle!, kind: Landmark = isle.landmark;
-  const c = w.islands.find(i => i.chain === spec.chain)!.center, [ca, cb] = f.toLocal(c), yaw = spec.facing;
-  // waterside landmarks stand on the far waterfront shoulder, well clear of the harbour office at the arm-0 end
-  const tip = f.at(shape.aHi + 7, -10);
-  const crown = f.at(ca + isle.headland * 0.22 * isle.ru, cb - 0.22 * isle.rn);
-  const size: Record<Landmark, Vec2> = {
-    towers: [6, 6], drum: [12, 12], stoa: [32, 10], belvedere: [8, 8], pavilion: [11, 11], exedra: [20, 12], obelisk: [8, 8],
-  };
-  const [sw, sd] = size[kind], waterside = kind === "towers" || kind === "pavilion" || kind === "belvedere";
-  const along = (fr: number): Vec2 => waterside ? [lerp(c[0], tip[0], fr), lerp(c[1], tip[1], fr)] : [lerp(crown[0], c[0], 1 - fr), lerp(crown[1], c[1], 1 - fr)];
-  let seat: { p: Vec2; lo: number; hi: number } | null = null;
-  for (let fr = 1; fr >= 0.3 && !seat; fr -= 0.03) {
-    const p = along(fr), foot = footing(g, p, yaw, sw, sd);
-    if (foot && !keepOut.some(k => inside(k, p))) seat = { p, ...foot };
-  }
-  if (!seat) throw Error("No seat for the " + kind + " on " + spec.chain);
-  const { p, lo, hi } = seat, at = (u: number, t: number) => local(p, yaw, [u, t]);
+/**
+ * A levelled monument plaza: three stepped ashlar courses in the archetype's stone (the outermost PLAZA_STEP m beyond
+ * the [W, D] seat, down to the ground), the paved top 1 cm under the monument GLB's origin.
+ */
+function monumentPlaza(m: Mesher, g: Ground, plaza: PortMonumentAnchorV3) {
+  const c: Vec2 = [plaza.position[0], plaza.position[2]], yaw = plaza.yawRad, [W, D] = plaza.footprint, y = plaza.position[1];
+  const foot = footing(g, c, yaw, W + 2 * PLAZA_STEP, D + 2 * PLAZA_STEP);
+  if (!foot) throw Error("Monument plaza off land on " + plaza.chain);
+  // the outer courses may bed into the cut hillside; the paved seat itself stands clear of the ground
+  const seat = footing(g, c, yaw, W, D)!;
+  if (seat.hi > y - 0.45) throw Error(`Monument plaza on ${plaza.chain} buried: ground ${seat.hi.toFixed(2)} vs top ${y}`);
+  const pal = PORT_PALETTE[plaza.archetype as Archetype];
   m.begin(2, "arch");
-  const y = hi + 0.4;
-  if (kind !== "pavilion") {
-    m.box(p, yaw, sw + 2, sd + 2, lo - 1, y - 0.5, i => i % 2 ? P.ashlar : P.ashlarDeep, P.limeShade);
-    m.box(p, yaw, sw + 1, sd + 1, y - 0.5, y, P.lime, P.paving);
-  }
-  if (kind === "towers") towerPair(m, p, yaw, y); else if (kind === "drum") {
-    const ring = (r: number) => octagon(p, r, yaw);
-    m.prism(ring(5.2), y, y + 11, i => i % 2 ? P.lime : P.limeShade, null, { height: 0.6, color: P.bengara });
-    m.prism(ring(5.9), y + 11, y + 11.8, P.limeShade, P.slateLit);
-    const cone = ring(5.6).map(q => v3(q, y + 11.8)), apex = v3(p, y + 16.2);
-    for (let i = 0; i < 8; i++) m.tri(cone[i], apex, cone[(i + 1) % 8], i % 2 ? P.slate : P.slateLit);
-    m.box(p, yaw, 0.7, 0.7, y + 15.6, y + 17.4, P.gold);
-  } else if (kind === "stoa") {
-    m.box(at(0, -3.4), yaw, 30, 1.2, y, y + 6.8, P.plaster, null);
-    for (let k = 0; k < 9; k++) m.box(at(-14 + 3.5 * k, 3), yaw, 0.85, 0.85, y, y + 6.2, P.lime, null);
-    m.box(at(0, 0), yaw, 30.8, 8.6, y + 6.2, y + 7.2, P.limeShade, P.slateLit);
-    m.box(at(0, 3.9), yaw, 30.8, 0.4, y + 6.4, y + 7.0, P.bengara, null);
-    const r0 = [at(-15.6, 4.6), at(15.6, 4.6)].map(q => v3(q, y + 7.2)), r1 = [at(-15.6, -4.6), at(15.6, -4.6)].map(q => v3(q, y + 9.6));
-    m.quad(r0[0], r0[1], r1[1], r1[0], P.slate, [0, 1, 0]);
-    const dir = (u: number): Vec3 => { const q = at(u, 0); return [q[0] - p[0], 0, q[1] - p[1]]; };
-    m.triH(r0[0], r1[0], v3(at(-15.6, -4.6), y + 7.2), P.limeShade, dir(-1));
-    m.triH(r0[1], v3(at(15.6, -4.6), y + 7.2), r1[1], P.limeShade, dir(1));
-  } else if (kind === "pavilion") {
-    // waterside piling pavilion: cedar piles to the rock, deck, four posts, hipped slate roof, four warm lanterns
-    const deckY = Math.max(lo + 2.2, 2.6);
-    for (const u of [-4.4, 0, 4.4]) for (const t of [-4.4, 0, 4.4]) m.box(at(u, t), yaw, 0.55, 0.55, lo - 1.5, deckY - 0.4, P.cedar, null);
-    m.box(p, yaw, 10.4, 10.4, deckY - 0.4, deckY, P.cedar, P.cedarLit);
-    for (const [u, t] of [[-4.6, -4.6], [4.6, -4.6], [4.6, 4.6], [-4.6, 4.6]]) m.box(at(u, t), yaw, 0.5, 0.5, deckY, deckY + 3.6, P.cedar, null);
-    m.box(p, yaw, 10.6, 10.6, deckY + 3.6, deckY + 4.0, P.bengara, null);
-    m.pyramid(p, yaw, 12.4, 12.4, deckY + 4.0, deckY + 7.2, i => i % 2 ? P.slate : P.slateLit);
-    m.box(p, yaw, 0.5, 0.5, deckY + 7.0, deckY + 7.8, P.gold);
-    for (const [u, t] of [[-4.6, -4.6], [4.6, -4.6], [4.6, 4.6], [-4.6, 4.6]]) {
-      m.as("arch").box(at(u * 1.08, t * 1.08), yaw, 0.12, 0.12, deckY + 2.9, deckY + 3.6, P.cedar, null);
-      m.as("emissive").box(at(u * 1.08, t * 1.08), yaw, 0.5, 0.5, deckY + 2.3, deckY + 2.9, P.gold);
-    }
-    m.as("arch");
-  } else if (kind === "exedra") {
-    // semicircular colonnaded exedra opening to the sea
-    const arc = (r: number) => Array.from({ length: 9 }, (_, i) => local(p, yaw, [r * Math.cos(Math.PI * i / 8), -r * Math.sin(Math.PI * i / 8) + 4]));
-    const outer = arc(9.6), innerA = arc(8.6), o = local(p, yaw, [0, 4]);
-    const away = (q: Vec2, k = 1): Vec3 => [(q[0] - o[0]) * k, 0, (q[1] - o[1]) * k];
-    for (let i = 0; i < 8; i++) {
-      m.quad(v3(outer[i], y), v3(outer[i + 1], y), v3(outer[i + 1], y + 5.6), v3(outer[i], y + 5.6), i % 2 ? P.plaster : P.lime, away(outer[i]));
-      m.quad(v3(innerA[i + 1], y), v3(innerA[i], y), v3(innerA[i], y + 5.6), v3(innerA[i + 1], y + 5.6), P.limeShade, away(innerA[i], -1));
-      m.quad(v3(outer[i], y + 5.6), v3(outer[i + 1], y + 5.6), v3(innerA[i + 1], y + 5.6), v3(innerA[i], y + 5.6), P.limeShade, [0, 1, 0]);
-    }
-    const cols = arc(6.6);
-    for (const q of cols) m.box(q, yaw, 0.8, 0.8, y, y + 5.2, P.lime, null);
-    const ent = arc(7.4), entIn = arc(5.8);
-    for (let i = 0; i < 8; i++) {
-      m.quad(v3(ent[i], y + 6.2), v3(ent[i + 1], y + 6.2), v3(entIn[i + 1], y + 6.2), v3(entIn[i], y + 6.2), P.slateLit, [0, 1, 0]);
-      m.quad(v3(ent[i], y + 5.2), v3(ent[i + 1], y + 5.2), v3(ent[i + 1], y + 6.2), v3(ent[i], y + 6.2), i % 2 ? P.bengara : P.limeShade, away(ent[i]));
-      m.quad(v3(entIn[i], y + 5.2), v3(entIn[i + 1], y + 5.2), v3(ent[i + 1], y + 5.2), v3(ent[i], y + 5.2), P.cedar, [0, -1, 0]);
-    }
-  } else if (kind === "belvedere") {
-    // cedar signal belvedere and mast with a Bengara pennant
-    m.box(p, yaw, 6, 6, y, y + 3, P.ashlar, P.limeShade);
-    for (const [u, t] of [[-2.6, -2.6], [2.6, -2.6], [2.6, 2.6], [-2.6, 2.6]]) m.box(at(u, t), yaw, 0.45, 0.45, y + 3, y + 8.6, P.cedar, null);
-    m.box(p, yaw, 6.6, 6.6, y + 6, y + 6.4, P.cedarLit);
-    m.pyramid(p, yaw, 7.4, 7.4, y + 8.6, y + 10.6, i => i % 2 ? P.slate : P.slateLit);
-    m.box(p, yaw, 0.5, 0.5, y + 10.4, y + 22, P.cedar);
-    m.box(p, yaw + Math.PI / 2, 0.3, 7.2, y + 19, y + 19.3, P.cedarLit);
-    const q0 = v3(p, y + 21.6), q1 = v3(p, y + 20.2), q2 = v3(at(3.2, 0), y + 20.9);
-    m.tri(q0, q1, q2, P.bengaraLit);
-    m.tri(q0, q2, q1, P.bengara);
-  } else {
-    // a granite obelisk with an electrum pyramidion
-    m.box(p, yaw, 6.2, 6.2, y, y + 0.8, P.ashlar, P.limeShade);
-    m.box(p, yaw, 4.6, 4.6, y + 0.8, y + 1.6, P.lime, P.limeShade);
-    const b0 = orient(box(p, yaw, 2.4, 2.4)).map(q => v3(q, y + 1.6)), b1 = orient(box(p, yaw, 1.5, 1.5)).map(q => v3(q, y + 17));
-    m.band(b0, b1, i => i % 2 ? "#8a7a68" : "#a08f7b");
-    const apex = v3(p, y + 19);
-    for (let i = 0; i < 4; i++) m.tri(b1[i], apex, b1[(i + 1) % 4], P.gold);
-  }
-  return { p, r: Math.hypot(sw, sd) / 2 + 2 };
+  m.box(c, yaw, W + 2 * PLAZA_STEP, D + 2 * PLAZA_STEP, foot.lo - 1.2, y - 1.1, i => i % 2 ? pal.wall : pal.wallShade, pal.wallShade);
+  m.box(c, yaw, W + 2 * PLAZA_STEP - 3, D + 2 * PLAZA_STEP - 3, y - 1.1, y - 0.42, i => i % 2 ? P.ashlar : P.ashlarDeep, P.limeShade);
+  m.box(c, yaw, W + 2, D + 2, y - 0.42, y - 0.01, P.lime, P.paving);
+  return { ...foot, seat };
 }
 
-/** Twin breakwater towers on a shared plinth, flanking the headland neck. */
-function towerPair(m: Mesher, p: Vec2, yaw: number, y: number) {
-  for (const u of [-1.9, 1.9]) {
-    const q = local(p, yaw, [u, 0]);
-    const s = 2.4;
-    m.box(q, yaw, s, s, y, y + 9.5, P.ashlar, null);
-    m.box(q, yaw, s, s, y + 9.5, y + 15.2, P.lime, null);
-    m.box(q, yaw, s + 0.5, s + 0.5, y + 15.2, y + 15.9, P.bengara, P.slateLit);
-    m.pyramid(q, yaw, s + 0.6, s + 0.6, y + 15.9, y + 18.6, i => i % 2 ? P.slate : P.slateLit);
+/**
+ * A 25 m cedar-and-brass Chain Banner Mast: an ashlar footing, a tapered cedar mast bound in brass, a horizontal
+ * cross-yard across the facing, a swallow-tailed banner of the chain's mineral cloth hanging from it (both faces), a
+ * brass finial and one tiny amber masthead lantern (emissive: Law 4's decorative-lantern rung).
+ */
+function bannerMast(m: Mesher, g: Ground, cell: number, at: Vec2, yaw: number, cloth: string) {
+  const y = g.top(at[0], at[1]);
+  if (!(y > 0.5)) throw Error("Banner mast off land at " + at.join(","));
+  const top = y + MAST_HEIGHT, X = (u: number, h: number): Vec3 => v3(local(at, yaw, [u, 0]), h);
+  m.begin(cell, "ornament");
+  m.box(at, yaw, 2.6, 2.6, y - 0.8, y + 0.7, i => i % 2 ? P.ashlar : P.ashlarDeep, P.limeShade);
+  m.box(at, yaw, 1.7, 1.7, y + 0.7, y + 1.5, P.lime, P.paving);
+  const lo = orient(box(at, yaw, 0.8, 0.8)).map(q => v3(q, y + 1.5)), hi = orient(box(at, yaw, 0.34, 0.34)).map(q => v3(q, top - 0.4));
+  m.band(lo, hi, i => i % 2 ? P.cedar : P.cedarLit);
+  for (const h of [y + 1.5, y + 9, y + 16]) m.box(at, yaw, 0.86 - (h - y) * 0.018, 0.86 - (h - y) * 0.018, h, h + 0.35, P.brass, null);
+  // the cross-yard across the facing, then the banner hanging from it toward the sea
+  const yard = top - 3.6;
+  m.box(at, yaw + Math.PI / 2, 0.28, 7.4, yard - 0.14, yard + 0.14, P.cedarLit, P.brassLit);
+  const t0 = yard - 0.2, t1 = yard - 7.6;
+  const banner: Vec3[] = [X(-2.7, t0), X(2.7, t0), X(2.7, t1), X(0, t1 + 1.6), X(-2.7, t1)];
+  const front = local([0, 0], yaw, [0, 1]), n: Vec3 = [front[0], 0, front[1]], back: Vec3 = [-front[0], 0, -front[1]];
+  const shade = rgbShade(cloth);
+  for (const [a, b, c] of [[0, 1, 2], [0, 2, 3], [0, 3, 4]]) {
+    const A = banner[a], B = banner[b], C = banner[c], off = (p: Vec3, k: number): Vec3 => [p[0] + front[0] * k, p[1], p[2] + front[1] * k];
+    m.triH(off(A, 0.25), off(B, 0.25), off(C, 0.25), cloth, n);
+    m.triH(off(A, 0.18), off(B, 0.18), off(C, 0.18), shade, back);
   }
+  m.box(at, yaw, 0.5, 0.5, top - 0.4, top + 0.5, P.brassLit, P.brass);
+  m.as("emissive").box(at, yaw, 0.42, 0.42, top + 0.5, top + 0.95, P.gold);
+  m.as("ornament");
+  return { p: at, r: 3.5 };
+}
+/** The banner's back face: the same cloth a shade deeper. */
+function rgbShade(hex: string) {
+  const c = new Color(hex);
+  return "#" + c.multiplyScalar(0.78).getHexString();
+}
+
+/**
+ * Alexandria's twin 16 m limestone-and-gilt harbour obelisks framing the grand marina's arm-0 mouth: a two-step
+ * pedestal, a tapering limestone shaft and a gilded pyramidion (ornament: never in the BVH).
+ */
+export const OBELISK_HEIGHT = 16;
+function harbourObelisks(m: Mesher, g: Ground, eth: ReturnType<typeof marinas>[number]) {
+  const out: Array<{ p: Vec2; r: number }> = [];
+  for (const u of [-8.5, 8.5]) {
+    const p = eth.frame.at(u, -5.5), y = g.top(p[0], p[1]);
+    if (!(y > 1.5)) throw Error("Obelisk off the quay at " + p.join(","));
+    m.begin(1, "ornament");
+    m.box(p, 0, 3.4, 3.4, y - 0.5, y + 0.8, i => i % 2 ? P.ashlar : P.ashlarDeep, P.limeShade);
+    m.box(p, 0, 2.5, 2.5, y + 0.8, y + 1.8, P.lime, P.paving);
+    const b0 = orient(box(p, 0, 1.7, 1.7)).map(q => v3(q, y + 1.8)), b1 = orient(box(p, 0, 1.05, 1.05)).map(q => v3(q, y + OBELISK_HEIGHT - 1.4));
+    m.band(b0, b1, i => i % 2 ? P.lime : P.limeShade);
+    const apex = v3(p, y + OBELISK_HEIGHT);
+    for (let i = 0; i < 4; i++) m.tri(b1[i], apex, b1[(i + 1) % 4], i % 2 ? P.brassLit : P.brass);
+    out.push({ p, r: 3 });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ foliage (wired to sculpted botany.ts)
@@ -1590,6 +1817,16 @@ const FLORA: Record<string, Array<[Species, number]>> = {
   "stroll-garden": [["pine", 6], ["almond", 2.2], ["autumn", 1.4], ["cypress", 0.5]],
   "civic-acropolis": [["pine", 6], ["cypress", 0.9], ["almond", 1.5], ["autumn", 1.4]],
   outer: [["pine", 7.5], ["autumn", 1.4], ["almond", 1.2], ["cypress", 0.5]],
+  // the eight ports' botanical signatures: cypress and autumn-ochre pomegranate at Carthage, leaning palms and almond
+  // blossom at Rhodes, dark cypress on Thera, umbrella pines over Canopus' moss, silver olive terraces at Zakros, holm
+  // oak and cypress on Samothrace, coastal pines on Ortygia
+  "island-tron": [["pine", 6], ["cypress", 1.6], ["autumn", 2]],
+  "island-solana": [["pine", 6.5], ["palm", 1.2], ["almond", 2]],
+  "island-base": [["pine", 6], ["cypress", 2.2]],
+  "island-arbitrum": [["pine", 8.5], ["almond", 0.8], ["cypress", 0.4]],
+  "island-bsc": [["olive", 4.2], ["pine", 4.8], ["cypress", 0.5]],
+  "island-polygon": [["pine", 5.6], ["cypress", 2.4]],
+  "island-hyperliquid-l1": [["pine", 8], ["cypress", 0.8]],
 };
 const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5, 5.5], cypress: [8, 14], autumn: [1.8, 3.4], olive: [3.5, 4.5], palm: [7.5, 11] };
 
@@ -1605,7 +1842,7 @@ function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => bool
     const island = w.islands[idx], coast = island.land[0].outer, c = island.center;
     const cell = cells.indexOf(island.cellIds[0]), mix = FLORA[island.id] ?? FLORA.outer;
     const total = mix.reduce((s, [, k]) => s + k, 0), { min, max } = island.bounds;
-    const S = island.id === "pharos-crag" ? spacing * 0.85 : island.cellIds[0] === "archipelago-outer" ? spacing * 1.11 : spacing, row = S * 0.866;
+    const S = island.id === "pharos-crag" ? spacing * 0.85 : island.cellIds[0] === "archipelago-outer" ? spacing * 1.0 : spacing, row = S * 0.866;
     const cands: Array<{ x: number; y: number; z: number; h: number; kind: Species; seed: number; rim: number }> = [];
     for (let j = 0, z = min[2]; z <= max[2]; z += row, j++) for (let x = min[0] + (j % 2) * S / 2; x <= max[0]; x += S) {
       seed++;
@@ -1858,7 +2095,10 @@ export async function generateMeshes(w: World, dir: string) {
   pharosCrag(m, w);
   strollGarden(m, w);
   const windows = acropolis(m, w, harbours[0]);
-  for (const h of harbours.slice(1)) outerIsland(m, w, h);
+  for (const h of harbours.slice(1)) {
+    outerIsland(m, w, h);
+    outerFeatures(m, h);
+  }
   islets(m, w);
   reefStacks(m);
   const floorOf = (p: CivicPlot) => p.id === "keeperslog" ? 13 : p.id.startsWith("harbour-office-") && p.id !== "harbour-office-ethereum" ? 2.2
@@ -1879,7 +2119,7 @@ export async function generateMeshes(w: World, dir: string) {
   koiBridge(m, koi);
   piers(m, w);
 
-  // 2. seat the garden lantern walk and the outer landmarks on the built ground
+  // 2. seat the garden lantern walk, the monument plazas, the banner masts and the obelisks on the built ground
   let g = Ground.from(m);
   gardenPaths(m, g);
   for (const l of w.lights.filter(l => l.kind === "lamp" && l.position[1] < 20)) {
@@ -1890,8 +2130,21 @@ export async function generateMeshes(w: World, dir: string) {
     m.pyramid(c, 0.3, 1.35, 1.35, y + 0.5, y + 1.2, P.slateLit);
     m.as("emissive").box(c, 0.3, 0.7, 0.7, y - 0.5, y + 0.5, P.gold);
   }
-  const officeBoxes = w.civic.map(p => box([p.position[0], p.position[2]], p.rotationY, p.footprint[0] + 8, p.footprint[1] + 8));
-  const seats = harbours.slice(1).map(h => landmark(m, g, w, h, officeBoxes));
+  const plazas = w.archipelago.portMonuments!.map(p => {
+    monumentPlaza(m, g, p);
+    return plazaCourse(p, 3);
+  });
+  for (const h of harbours.slice(1)) {
+    if (h.port.isle!.archetype === "carthage-cothon") shipSheds(m, h);
+    if (h.port.isle!.archetype === "canopus-canal") canopusArch(m, g, h);
+  }
+  const seats = [
+    ...bannerMasts(w).map(b => bannerMast(m, g, b.chain === "Ethereum" ? 1 : 2, b.position, harbours.find(h => h.port.chain === b.chain)!.port.facing, b.cloth)),
+    ...harbourObelisks(m, g, harbours[0]),
+  ];
+  const nearBuilt = (q: Vec2) => plazas.some(p => inside(p, q)) || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 3)
+    || w.civic.some(p => inside(box([p.position[0], p.position[2]], p.rotationY, p.footprint[0] + 10, p.footprint[1] + 10), q));
+  for (const h of harbours.slice(1)) if (h.port.isle!.archetype === "thera-caldera") seats.push(...cycladicHouses(m, g, h, nearBuilt));
 
   // 3. lush planting on bare ground only: clear of plinths, the crown, quays, seats, stairs, the lagoon and the bridges
   g = Ground.from(m);
@@ -1907,11 +2160,22 @@ export async function generateMeshes(w: World, dir: string) {
     // the civic dressing: the stoa, the pylon gateway and the stilt pavilions
     rect(STOA[0] - 2, STOA[2] - 2, STOA[1] + 1, STOA[3] + 2), rect(PYLON.x - 6, PYLON.z - 18, PYLON.x + 6, PYLON.z + 18),
     ...STILT_PAVILIONS.map(([zc, x0, x1, d]) => rect(x0 - 2, zc - d / 2 - 3, x1 + 4, zc + d / 2 + 3)),
+    // the monument plazas (with 3 m of ma round their stepped courses)
+    ...plazas,
   ];
   const keep = (q: Vec2) => polys.some(p => inside(p, q))
     || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 1.5)
     || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
     || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7;
+  // date palms along Alexandria's quay terrace, behind every landing quay of the grand marina
+  const eth = harbours[0];
+  for (const [k, [lo, hi]] of eth.shape.landings.entries()) for (const a of [lo + 4, hi - 4]) {
+    const q = eth.frame.at(a, -11.5), y = g.bare(q[0], q[1]);
+    if (keep(q) || !(y > 1.5) || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 3)) continue;
+    m.begin(1, "foliage");
+    buildTree(m, { kind: "palm", x: q[0], y, z: q[1], h: 8.5 + 1.5 * noise(77 + k, a), seed: 4001 + k * 7 + Math.round(a) }, []);
+    seats.push({ p: q, r: 3 });
+  }
   const { trees, heroes, canopy } = emitFoliage(m, g, w, keep, harbours);
 
   // 4. occlusion BVH from solid triangles only, then the shared AO bake, then the cells

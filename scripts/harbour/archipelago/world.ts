@@ -1,6 +1,6 @@
 import type {
   BridgeV3, HarbourLayout, HullClass, IslandV3, LaneEdgeV3, LayoutHullTable,
-  Pier, PolygonV3, Vec2, Vec3,
+  Pier, PolygonV3, PortMonumentAnchorV3, Vec2, Vec3,
 } from "../../../src/harbour/layout/types";
 import type { CivicPlot, SeaZone } from "../../../src/harbour/identity/types";
 import { slotFootprint } from "../../../src/harbour/sim/footprint";
@@ -140,33 +140,58 @@ export interface PortSpec {
   at?: Vec2; back?: number; slide?: number;
   /**
    * Outer island silhouette: minimum radii along u / n, harmonic seed, headland side (-1 arm-0 side, 1 far side;
-   * moorings ride off the other end), companion landmark, an extra lobe [bearing (rad, cove frame: 0 = +u, π/2 = seaward),
-   * reach (m beyond the superellipse), width (rad)] and rocky islets [bearing, gap beyond the coast (m), radius (m)].
+   * moorings ride off the other end), Mediterranean port archetype, an extra lobe [bearing (rad, cove frame: 0 = +u,
+   * π/2 = seaward), reach (m beyond the superellipse), width (rad)] and rocky islets [bearing, gap beyond the coast (m), radius (m)].
    */
-  isle?: { ru: number; rn: number; seed: number; headland: number; landmark: Landmark; lobe: Vec3; islets: Vec3[] };
+  isle?: { ru: number; rn: number; seed: number; headland: number; archetype: Archetype; lobe: Vec3; islets: Vec3[] };
 }
-export type Landmark = "stoa" | "drum" | "towers" | "belvedere" | "pavilion" | "exedra" | "obelisk";
+/** The eight Mediterranean port archetypes: one unmistakable landform per chain (Ethereum keeps the Acropolis). */
+export type Archetype = "alexandria-mouseion" | "carthage-cothon" | "rhodes-mandraki" | "thera-caldera" | "canopus-canal"
+  | "zakros-minoan" | "samothrace-obelisk" | "ortygia-bastion";
 
 const deg = Math.PI / 180;
 export const ports: PortSpec[] = [
   { chain: "Ethereum", elevation: 36, target: 335, flags: 2, origin: [262, -128], facing: 0, runs: [176, 214, 228, 204, 186] },
   { chain: "Tron", elevation: 22, target: 16, flags: 2, at: [306, -410], facing: -42 * deg, runs: [34, 46], back: 34, slide: -6,
-    isle: { ru: 52, rn: 42, seed: 1, headland: 1, landmark: "towers", lobe: [-2.2, 16, 0.5], islets: [[-1.2, 9, 7], [-2.5, 7, 4.5]] } },
-  { chain: "Hyperliquid L1", elevation: 28, target: 20, flags: 1, at: [622, -178], facing: -96 * deg, runs: [60, 30], back: 36, slide: 8,
-    isle: { ru: 56, rn: 44, seed: 2, headland: -1, landmark: "drum", lobe: [-0.9, 20, 0.45], islets: [[-1.9, 10, 8]] } },
-  { chain: "BSC", elevation: 20, target: 40, flags: 1, at: [640, 118], facing: -116 * deg, runs: [62, 80], back: 40, slide: -6,
-    isle: { ru: 60, rn: 48, seed: 3, headland: 1, landmark: "stoa", lobe: [-2.6, 18, 0.55], islets: [[-1.5, 8, 6], [-0.7, 11, 4]] } },
+    isle: { ru: 52, rn: 42, seed: 1, headland: 1, archetype: "carthage-cothon", lobe: [-2.2, 10, 0.5], islets: [[-1.2, 9, 7], [-2.5, 7, 4.5]] } },
+  { chain: "Hyperliquid L1", elevation: 26, target: 20, flags: 1, at: [622, -178], facing: -96 * deg, runs: [60, 30], back: 36, slide: 8,
+    isle: { ru: 54, rn: 42, seed: 2, headland: -1, archetype: "ortygia-bastion", lobe: [-0.9, 0, 0.45], islets: [[-1.9, 10, 8]] } },
+  { chain: "BSC", elevation: 16, target: 40, flags: 1, at: [640, 118], facing: -116 * deg, runs: [62, 80], back: 40, slide: -6,
+    isle: { ru: 60, rn: 48, seed: 3, headland: 1, archetype: "zakros-minoan", lobe: [-2.6, 0, 0.55], islets: [[-1.5, 8, 6], [-0.7, 11, 4]] } },
   { chain: "Solana", elevation: 22, target: 42, flags: 1, at: [438, 390], facing: -142 * deg, runs: [72, 58, 40], back: 40, slide: 8,
-    isle: { ru: 62, rn: 50, seed: 4, headland: -1, landmark: "pavilion", lobe: [-1.3, 22, 0.5], islets: [[-2.3, 9, 7.5]] } },
-  { chain: "Base", elevation: 19, target: 53, flags: 1, at: [74, 438], facing: 176 * deg, runs: [92, 74], back: 42, slide: -4,
-    isle: { ru: 66, rn: 50, seed: 5, headland: 1, landmark: "exedra", lobe: [-0.6, 18, 0.5], islets: [[-1.8, 10, 6.5], [-2.6, 6, 4]] } },
+    isle: { ru: 62, rn: 50, seed: 4, headland: -1, archetype: "rhodes-mandraki", lobe: [-1.3, 22, 0.5], islets: [[-2.3, 9, 7.5]] } },
+  { chain: "Base", elevation: 24, target: 53, flags: 1, at: [74, 438], facing: 176 * deg, runs: [92, 74], back: 42, slide: -4,
+    isle: { ru: 66, rn: 50, seed: 5, headland: 1, archetype: "thera-caldera", lobe: [-1.6, 14, 0.6], islets: [[-1.8, 10, 6.5], [-2.6, 6, 4]] } },
   // Arbitrum's inner (north-west) finger is kept short (46 m run) and the cove sits 12 m further south-west, so that
   // neither the finger nor its moored hulls reach the bottom-left corner of the 600x720 portrait landing frame.
   { chain: "Arbitrum", elevation: 21, target: 37, flags: 0, at: [-262, 412], facing: 134 * deg, runs: [62, 46], back: 40, slide: 6,
-    isle: { ru: 60, rn: 48, seed: 6, headland: -1, landmark: "belvedere", lobe: [-2.4, 20, 0.45], islets: [[-1.1, 9, 6]] } },
-  { chain: "Polygon", elevation: 18, target: 33, flags: 0, at: [-452, 176], facing: 82 * deg, runs: [72, 56], back: 38, slide: -8,
-    isle: { ru: 58, rn: 46, seed: 7, headland: 1, landmark: "obelisk", lobe: [-1.6, 17, 0.55], islets: [[-2.4, 8, 5.5], [-0.8, 12, 4.5]] } },
+    isle: { ru: 60, rn: 48, seed: 6, headland: -1, archetype: "canopus-canal", lobe: [-2.4, 12, 0.45], islets: [[-1.1, 9, 6]] } },
+  { chain: "Polygon", elevation: 27, target: 33, flags: 0, at: [-452, 176], facing: 82 * deg, runs: [72, 56], back: 38, slide: -8,
+    isle: { ru: 58, rn: 46, seed: 7, headland: 1, archetype: "samothrace-obelisk", lobe: [-1.6, 0, 0.55], islets: [[-2.4, 8, 5.5], [-0.8, 12, 4.5]] } },
 ];
+
+/**
+ * Seat 4A/4B contract: every outer chain island's levelled ashlar monument plaza. `footprint` [W, D] (m) is the seat the
+ * lazily loaded port monument GLB fits inside (local X / Z, front +Z seaward along the cove facing); `plaza` is the
+ * preferred cove-frame centre (a, b) and `y` the plaza top (the GLB origin). The compiler slides the plaza toward the
+ * island centre until it stands wholly on land, clear of the harbour office; the terrain is levelled beneath it.
+ */
+export interface PortStyle {
+  slug: string; archetype: Archetype; footprint: [number, number]; plaza: Vec2; y: number;
+}
+export const PORT_STYLE: Record<string, PortStyle> = {
+  Tron: { slug: "tron", archetype: "carthage-cothon", footprint: [22, 16], plaza: [50, -18], y: 4.8 },
+  Solana: { slug: "solana", archetype: "rhodes-mandraki", footprint: [26, 12], plaza: [24, -64], y: 12 },
+  Base: { slug: "base", archetype: "thera-caldera", footprint: [24, 18], plaza: [52, -60], y: 25 },
+  Arbitrum: { slug: "arbitrum", archetype: "canopus-canal", footprint: [18, 16], plaza: [46, -34], y: 11 },
+  BSC: { slug: "bsc", archetype: "zakros-minoan", footprint: [32, 16], plaza: [41, -52], y: 16.2 },
+  Polygon: { slug: "polygon", archetype: "samothrace-obelisk", footprint: [16, 16], plaza: [30, -54], y: 27 },
+  "Hyperliquid L1": { slug: "hyperliquid", archetype: "ortygia-bastion", footprint: [20, 18], plaza: [-24, -52], y: 19 },
+};
+/** A plaza's stepped ashlar courses step out this far (m) beyond the [W, D] seat on every side (outermost course). */
+export const PLAZA_STEP = 3.5;
+/** The Chain Banner Masts stand this tall (m) above their footing. */
+export const MAST_HEIGHT = 25;
 
 export function frame(p: { origin: Vec2; facing: number }) {
   const n: Vec2 = [Math.sin(p.facing), Math.cos(p.facing)], u: Vec2 = [Math.cos(p.facing), -Math.sin(p.facing)];
@@ -295,34 +320,81 @@ export function starRadius(poly: Vec2[], [cx, cz]: Vec2, t: number) {
   return best;
 }
 
+/** Wrap an angle into (-π, π]. */
+const wrapAngle = (t: number) => Math.atan2(Math.sin(t), Math.cos(t));
+
 /**
- * Outer chain island: a faceted asymmetric superellipse crag whose straight waterfront takes the quay. A headland knob
- * grows on the `headland` side wherever it clears the quay sector (the quay line clips it otherwise).
+ * Archetype plan polygons about the island centre in cove-frame (u, n) metres: the Zakros palace plateau's notched
+ * rectangle (stepped back corners, never an organic dome) and the Samothrace peak's angular heptagon.
+ */
+export function archetypePlan(arch: Archetype, ru: number, rn: number, seed: number): Vec2[] | null {
+  if (arch === "zakros-minoan") {
+    const A = ru, B = rn, N1 = 18, N2 = 9;
+    return [[A, B], [-A, B], [-A, -B + N1], [-A + N2, -B + N1], [-A + N2, -B + N2], [-A + N1, -B + N2], [-A + N1, -B],
+      [A - N1, -B], [A - N1, -B + N2], [A - N2, -B + N2], [A - N2, -B + N1], [A, -B + N1]];
+  }
+  if (arch === "samothrace-obelisk") {
+    const R = 0.56 * (ru + rn) + 4;
+    return Array.from({ length: 7 }, (_, k): Vec2 => {
+      const t = -Math.PI / 2 + 0.21 + k * 2 * Math.PI / 7, q = R * (1 + 0.07 * noise(seed * 3, k));
+      return [q * Math.cos(t), q * Math.sin(t)];
+    });
+  }
+  return null;
+}
+/** Ortygia's faceted bastion salients [cove-frame bearing (rad), reach beyond the curtain (m), half width (rad)]. */
+export const BASTIONS: Vec3[] = [[2.98, 19, 0.17], [-2.62, 22, 0.18], [-1.72, 20, 0.17], [-0.78, 22, 0.18], [0.18, 15, 0.16]];
+
+/** Cove-frame headland knob of an outer island: (hx, hz) relative to the island centre, its bearing and reach. */
+export function headlandOf(p: PortSpec, shape: MarinaShape, origin: Vec2) {
+  const f = frame({ origin, facing: p.facing }), isle = p.isle!;
+  const [ca, cb] = f.toLocal(p.at!), quayB = -1.5 - cb;
+  const cLo = shape.aLo - 6 - ca, cHi = shape.aHi + 10 - ca;
+  const hx = isle.headland < 0 ? cLo - 14 : cHi + 14, hz = quayB + 22;
+  return { hx, hz, dh: Math.atan2(hz, hx), hr: Math.hypot(hx, hz), ca, cb, quayB, cLo, cHi };
+}
+
+/**
+ * Outer chain island: an archetype-shaped crag whose straight waterfront takes the quay. Carthage's cothon body is
+ * round, Zakros a stepped rectilinear plateau, Samothrace an angular heptagonal peak, Ortygia a curtain bristling with
+ * pointed bastion salients, the others faceted asymmetric superellipses. A headland knob grows on the `headland` side
+ * wherever it clears the quay sector (the quay line clips it otherwise).
  */
 function coveIsland(p: PortSpec, shape: MarinaShape, origin: Vec2): Outline {
-  const f = frame({ origin, facing: p.facing }), isle = p.isle!, centre = p.at!;
-  const [ca, cb] = f.toLocal(centre), quayB = -1.5 - cb;
-  const cLo = shape.aLo - 6 - ca, cHi = shape.aHi + 10 - ca;
+  const f = frame({ origin, facing: p.facing }), isle = p.isle!, centre = p.at!, arch = isle.archetype;
+  const { hx, hz, dh, hr, ca, quayB, cLo, cHi } = headlandOf(p, shape, origin);
   const ru = Math.max(isle.ru, Math.max(-cLo, cHi) / 0.8), rn = Math.max(isle.rn, quayB / 0.86);
-  const hx = isle.headland < 0 ? cLo - 14 : cHi + 14, hz = quayB + 22, dh = Math.atan2(hz, hx), hr = Math.hypot(hx, hz);
-  const tLo = Math.atan2(quayB, cLo), tHi = Math.atan2(quayB, cHi), n = 26;
+  const plan = archetypePlan(arch, ru, rn, isle.seed), bastion = arch === "ortygia-bastion";
+  // plan polygons need only their corners; bastion curtains run straight between salients
+  const tLo = Math.atan2(quayB, cLo), tHi = Math.atan2(quayB, cHi), n = arch === "zakros-minoan" ? 0 : plan ? 6 : bastion ? 14 : 22;
+  const quaySector = (t: number) => t > tHi - 0.03 && t < tLo + 0.03;
   const local = Array.from({ length: n }, (_, i) => -Math.PI + (i + 0.5) * 2 * Math.PI / n)
     .filter(t => Math.abs(t - tLo) > 0.07 && Math.abs(t - tHi) > 0.07 && Math.abs(t - dh) > 0.06 && !(t > tHi && t < tLo));
   local.push(tLo - 0.015, tLo + 0.015, tHi - 0.015, tHi + 0.015, dh);
+  if (bastion) local.push(dh - 0.3, dh + 0.3);
+  // exact corners: the palace plateau's notches, the peak's facets, every bastion's point and shoulders
+  const exact = [...(plan ?? []).map(([x, z]) => Math.atan2(z, x)), ...(bastion ? BASTIONS.flatMap(([b, , w]) => [b - w, b, b + w]) : [])];
+  for (const t of exact.map(wrapAngle)) if (!quaySector(t) && local.every(q => Math.abs(q - t) > 0.012)) local.push(t);
   // the waterfront: 8 m stations along the quay line resolve the curved coves between the landing quays
   for (let u = cLo + 8; u < cHi - 3; u += 8) local.push(Math.atan2(quayB, u));
   const [lb, lr, lw] = isle.lobe;
   const angles: number[] = [], radii: number[] = [];
   for (const t of local) {
     const c = Math.cos(t), s = Math.sin(t);
-    let r = (Math.abs(c / ru) ** 4 + Math.abs(s / rn) ** 4) ** -0.25;
-    r *= 1 + 0.08 * Math.cos(2 * t + isle.seed) + 0.05 * Math.cos(3 * t + 2.3 * isle.seed) + 0.035 * noise(isle.seed, Math.round(t * 57))
-      + 0.03 * Math.cos(5 * t + 1.7 * isle.seed);
-    // a landward lobe (a second rocky shoulder) makes each silhouette its own
-    const wl = Math.atan2(Math.sin(t - lb), Math.cos(t - lb));
-    r += lr * Math.exp(-((wl / lw) ** 2));
-    const wrap = Math.atan2(Math.sin(t - dh), Math.cos(t - dh));
-    r = Math.max(r, hr * Math.exp(-((wrap / 0.22) ** 2)) * (1 - 0.2 * Math.abs(wrap)));
+    let r: number;
+    if (plan) r = starRadius(plan, [0, 0], t);
+    else {
+      const power = arch === "carthage-cothon" ? 2.4 : bastion ? 3 : 4, rough = arch === "carthage-cothon" ? 0.5 : 1;
+      r = (Math.abs(c / ru) ** power + Math.abs(s / rn) ** power) ** (-1 / power) * (bastion ? 0.94 : 1);
+      r *= 1 + rough * (0.08 * Math.cos(2 * t + isle.seed) + 0.05 * Math.cos(3 * t + 2.3 * isle.seed)
+        + 0.035 * noise(isle.seed, Math.round(t * 57)) + 0.03 * Math.cos(5 * t + 1.7 * isle.seed));
+    }
+    // a landward lobe (a second rocky shoulder) makes each organic silhouette its own
+    const wl = wrapAngle(t - lb);
+    if (lr) r += lr * Math.exp(-((wl / lw) ** 2));
+    if (bastion) for (const [b, reach, w] of BASTIONS) r += reach * Math.max(0, 1 - Math.abs(wrapAngle(t - b)) / w);
+    const wrap = wrapAngle(t - dh);
+    r = Math.max(r, bastion ? hr * Math.max(0, 1 - Math.abs(wrap) / 0.3) : hr * Math.exp(-((wrap / 0.22) ** 2)) * (1 - 0.2 * Math.abs(wrap)));
     if (s > 0 && t >= tHi && t <= tLo) {
       // the quay line, recessed into curved coves between the landings
       r = quayB / s;
@@ -333,7 +405,76 @@ function coveIsland(p: PortSpec, shape: MarinaShape, origin: Vec2): Outline {
     radii.push(r);
   }
   const order = angles.map((_, i) => i).sort((a, b) => angles[a] - angles[b]);
+  void hx; void hz;
   return { center: centre, angles: order.map(i => angles[i]), radii: order.map(i => radii[i]) };
+}
+
+/**
+ * Seaward landforms beyond an outer island's main outline (land in the coast SDF, meshed by `mesh-gen.ts`): Carthage's
+ * twin curving red-tuff cothon moles embracing the basin, Rhodes' sweeping Mandraki crescent breakwater hooking round
+ * on the headland side, and Thera's two dark volcanic caldera horns. Each is a ribbon along a cove-frame spine (a, b)
+ * with a width per station; its root is buried in the island. Arbitrum's Canopus canal splits the island instead.
+ */
+export interface IsleFeature { kind: "mole" | "horn" | "rear"; spine: Vec2[]; widths: number[]; outer: Vec2[] }
+const FEATURES: Partial<Record<Archetype, Array<{ kind: "mole" | "horn"; spine: Vec2[]; widths: number[] }>>> = {
+  "carthage-cothon": [
+    { kind: "mole", spine: [[-24, -16], [-50, -7], [-74, 9], [-87, 34], [-85, 60], [-70, 82], [-48, 96], [-22, 103], [6, 105]],
+      widths: [18, 14, 10, 9, 9, 9, 9, 8.5, 8] },
+    { kind: "mole", spine: [[90, -8], [106, 14], [113, 38], [108, 58], [96, 74]], widths: [16, 11, 9, 9, 8] },
+  ],
+  "rhodes-mandraki": [
+    { kind: "mole", spine: [[-34, -10], [-48, 12], [-60, 38], [-62, 62], [-55, 79], [-41, 89], [-27, 93]],
+      widths: [16, 11, 8.5, 8, 8, 8, 7.5] },
+  ],
+  "thera-caldera": [
+    { kind: "horn", spine: [[-22, -20], [-50, -11], [-79, 7], [-94, 33], [-93, 58], [-82, 78]], widths: [26, 22, 17, 13, 9, 5] },
+    { kind: "horn", spine: [[86, -14], [104, 9], [115, 35], [113, 59], [103, 78]], widths: [24, 18, 14, 10, 5] },
+  ],
+};
+/** The Canopus canal across Arbitrum's rear island: cove-frame line b = b0 + slope * (a - a0), half width (m). */
+export const CANOPUS = { b0: -66, slope: 0.1, half: 3.5, arch: 12 };
+
+/** A ribbon polygon (world XZ) along a cove-frame spine: left bank out, a rounded seaward tip, right bank home. */
+export function ribbon(f: ReturnType<typeof frame>, spine: Vec2[], widths: number[]): Vec2[] {
+  const pts = spine.map(([a, b]) => f.at(a, b)), left: Vec2[] = [], right: Vec2[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[Math.min(pts.length - 1, i + 1)];
+    const dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz), h = widths[i] / 2;
+    left.push([pts[i][0] - dz / l * h, pts[i][1] + dx / l * h]);
+    right.push([pts[i][0] + dz / l * h, pts[i][1] - dx / l * h]);
+  }
+  const k = pts.length - 1, a = pts[k - 1], b = pts[k], l = Math.hypot(b[0] - a[0], b[1] - a[1]), tip = widths[k] * 0.55;
+  return [...left, [b[0] + (b[0] - a[0]) / l * tip, b[1] + (b[1] - a[1]) / l * tip], ...right.reverse()];
+}
+
+/** Sutherland-Hodgman clip of a polygon to g(p) >= 0. */
+function clipHalf(poly: Vec2[], g: (p: Vec2) => number): Vec2[] {
+  const out: Vec2[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], ga = g(a), gb = g(b);
+    if (ga >= 0) out.push(a);
+    if ((ga >= 0) !== (gb >= 0)) {
+      const t = ga / (ga - gb);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+  }
+  return out;
+}
+
+/**
+ * An outer island's land: the main outline (clipped at Canopus' canal), its seaward features (and Canopus' rear
+ * islet), and its rocky islets, all in world XZ. `mesh-gen.ts` rebuilds the same land deterministically.
+ */
+export function outerLand(p: PortSpec, shape: MarinaShape, origin: Vec2) {
+  const f = frame({ origin, facing: p.facing }), outline = coveIsland(p, shape, origin), full = outlinePoints(outline);
+  const features: IsleFeature[] = (FEATURES[p.isle!.archetype] ?? []).map(x => ({ ...x, outer: ribbon(f, x.spine, x.widths) }));
+  let main = full;
+  if (p.isle!.archetype === "canopus-canal") {
+    const a0 = f.toLocal(p.at!)[0], g = (q: Vec2) => { const [a, b] = f.toLocal(q); return b - (CANOPUS.b0 + CANOPUS.slope * (a - a0)); };
+    main = clipHalf(full, q => g(q) - CANOPUS.half);
+    features.push({ kind: "rear", spine: [], widths: [], outer: clipHalf(full, q => -g(q) - CANOPUS.half) });
+  }
+  return { outline, main, features, islets: isletsOf(p, origin, full) };
 }
 
 /** Rocky islets off an outer island's back shore (cove-frame bearing, gap beyond the coast, radius). */
@@ -411,11 +552,116 @@ function islands(shapes: MarinaShape[], origins: Vec2[]) {
     island("civic-acropolis", "Ethereum", [150, -70], acropolisOutline(shapes[0], origins[0]), TERRACE.crown, 1),
   ];
   for (const [i, p] of ports.entries()) if (i) {
-    const outline = coveIsland(p, shapes[i], origins[i]);
-    land.push(island("island-" + keyOf(p.chain), p.chain, outline.center, outline, p.elevation, 2, [],
-      isletsOf(p, origins[i], outlinePoints(outline))));
+    const { main, features, islets } = outerLand(p, shapes[i], origins[i]);
+    land.push(island("island-" + keyOf(p.chain), p.chain, p.at!, main, p.elevation, 2, [], [...features.map(x => x.outer), ...islets]));
   }
   return land;
+}
+
+// ------------------------------------------------------------------ monument plazas and chain banner masts
+
+/** Shore stations [x, z, 4] along a land outline: every vertex, and every 6 m along the long straight mole and horn banks. */
+function shoreStations(outer: Vec2[]): Vec3[] {
+  return outer.flatMap((a, i) => {
+    const b = outer[(i + 1) % outer.length], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 6));
+    return Array.from({ length: n }, (_, k): Vec3 => [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n, 4]);
+  });
+}
+
+/** Even-odd point in polygon. */
+export function pointIn(poly: Vec2[], [x, z]: Vec2) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+  }
+  return c;
+}
+/** On solid island ground (main outline or a seaward feature, never a skerry) with `margin` m to spare all round. */
+function onLand(polys: Vec2[][], [x, z]: Vec2, margin: number) {
+  return [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]
+    .every(([u, v]) => polys.some(p => pointIn(p, [x + u * margin, z + v * margin])));
+}
+/** The plaza's outermost stepped course (world XZ corners). */
+export const plazaCourse = (m: Pick<PortMonumentAnchorV3, "position" | "yawRad" | "footprint">, pad = 0) =>
+  box([m.position[0], m.position[2]], m.yawRad, m.footprint[0] + 2 * PLAZA_STEP, m.footprint[1] + 2 * PLAZA_STEP, pad);
+
+/**
+ * Seat every outer island's monument plaza: from its preferred cove-frame centre, slide toward the island centre until
+ * the whole stepped course (plus 2 m) stands on the island's own land, clear of the harbour office's 8 m keep-out.
+ * Sorted by chain, so the layout order never depends on port order.
+ */
+function portMonuments(land: IslandV3[], civic: CivicPlot[], origins: Vec2[]): PortMonumentAnchorV3[] {
+  const out: PortMonumentAnchorV3[] = [];
+  for (const [i, p] of ports.entries()) if (i) {
+    const style = PORT_STYLE[p.chain], f = frame({ origin: origins[i], facing: p.facing }), [W, D] = style.footprint;
+    const island = land.find(x => x.chain === p.chain)!, polys = island.land.slice(0, 1 + (FEATURES[style.archetype]?.length ?? 0)).map(l => l.outer);
+    const office = civic.find(c => c.id === "harbour-office-" + keyOf(p.chain))!;
+    // Keep at least 13.2 m clear between the plaza's outermost stepped course and the harbour office footprint.
+    const officePad = 26.8;
+    const keep = box([office.position[0], office.position[2]], office.rotationY, office.footprint[0] + officePad, office.footprint[1] + officePad);
+    const [ca, cb] = f.toLocal(p.at!), [pa, pb] = style.plaza;
+    let seat: Vec2 | null = null;
+    for (let k = 0; k <= 40 && !seat; k++) {
+      const c = f.at(lerp(pa, ca, k / 40), lerp(pb, cb, k / 40));
+      const samples: Vec2[] = [];
+      for (let u = 0; u <= 8; u++) for (let v = 0; v <= 8; v++)
+        samples.push(local(c, p.facing, [(W + 2 * PLAZA_STEP + 4) * (u / 8 - 0.5), (D + 2 * PLAZA_STEP + 4) * (v / 8 - 0.5)]));
+      const edgeSamples: Vec2[] = [];
+      for (let u = 0; u <= 6; u++) for (let v = 0; v <= 6; v++)
+        edgeSamples.push(local(c, p.facing, [(W + 2 * PLAZA_STEP) * (u / 6 - 0.5), (D + 2 * PLAZA_STEP) * (v / 6 - 0.5)]));
+      const courseEdge = box(c, p.facing, W + 2 * PLAZA_STEP, D + 2 * PLAZA_STEP);
+      if (samples.every(q => onLand(polys, q, 0.5))
+        && edgeSamples.every(q => !pointIn(keep, q))
+        && keep.every(q => !pointIn(courseEdge, q))) seat = c;
+    }
+    if (!seat) throw Error("No monument plaza on " + p.chain);
+    out.push({ id: "monument-" + style.slug, slug: style.slug, chain: p.chain, archetype: style.archetype,
+      url: "/harbour/ports/" + style.slug + ".glb", position: [+seat[0].toFixed(3), style.y, +seat[1].toFixed(3)],
+      yawRad: +p.facing.toFixed(6), footprint: [W, D] });
+  }
+  return out.sort((a, b) => a.chain < b.chain ? -1 : a.chain > b.chain ? 1 : 0);
+}
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/**
+ * Banner cloth per chain: a non-scarlet mineral hue of each chain's colour (lapis, Bengara ochre, gamboge, amethyst,
+ * Prussian blue, azure, violet, jade). `validate.ts` proves every one outside the One Scarlet band.
+ */
+export const BANNER_CLOTH: Record<string, string> = {
+  Ethereum: "#5b6aa8", Tron: "#9a4c3a", BSC: "#c9a23c", Solana: "#7b5aa6", Base: "#2f5f9e", Arbitrum: "#3f86b8",
+  Polygon: "#6e56a8", "Hyperliquid L1": "#3f9c8c",
+};
+
+/**
+ * One 25 m cedar-and-brass Chain Banner Mast per chain port: on each outer island's headland knob (walked inland from
+ * its tip until the footing stands 4 m clear of the coast and of the monument plaza), and on the Acropolis' quay
+ * headland past Ethereum's last finger.
+ */
+export function bannerMasts(w: Pick<World, "islands" | "archipelago">): Array<{ chain: string; position: Vec2; cloth: string }> {
+  const out: Array<{ chain: string; position: Vec2; cloth: string }> = [];
+  for (const { port: p, shape, origin, frame: f } of marinas()) {
+    const island = w.islands.find(x => x.chain === p.chain)!;
+    let from: Vec2, to: Vec2, polys: Vec2[][];
+    if (!p.isle) {
+      const [ex, ez] = f.at(shape.landings[shape.landings.length - 1][1], -1.5);
+      [from, to, polys] = [[ex - 2, ez - 5], [ex - 34, ez - 14], [island.land[0].outer]];
+    } else {
+      const { hx, hz, ca, cb } = headlandOf(p, shape, origin);
+      [from, to] = [f.at(ca + hx, cb + hz), f.at(ca, cb)];
+      polys = island.land.slice(0, 1 + (FEATURES[p.isle.archetype]?.length ?? 0)).map(l => l.outer);
+    }
+    const plaza = w.archipelago.portMonuments?.find(m => m.chain === p.chain);
+    const keep = plaza ? plazaCourse(plaza, 3) : [];
+    let seat: Vec2 | null = null;
+    for (let d = 9; d < 60 && !seat; d += 0.5) {
+      const l = Math.hypot(to[0] - from[0], to[1] - from[1]), q: Vec2 = [from[0] + (to[0] - from[0]) * d / l, from[1] + (to[1] - from[1]) * d / l];
+      if (onLand(polys, q, 4) && !(keep.length && pointIn(keep, q))) seat = [+q[0].toFixed(3), +q[1].toFixed(3)];
+    }
+    if (!seat) throw Error("No banner mast seat on " + p.chain);
+    out.push({ chain: p.chain, position: seat, cloth: BANNER_CLOTH[p.chain] });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ zones
@@ -634,11 +880,11 @@ export function marinas() {
 export function buildWorld(): World {
   const moorings: World["moorings"] = [], built = ports.map(p => marina(p, moorings));
   const piers = built.map(b => b.pier), shapes = built.map(b => b.shape), origins = built.map(b => b.origin);
-  const land = islands(shapes, origins), civic = plots(shapes, origins);
+  const land = islands(shapes, origins), civic = plots(shapes, origins), monuments = portMonuments(land, civic, origins);
   // the Far Ports anchorages keep clear of every moored and berthed hull and every island shore
   const areas = zones([...moorings.map(m => [m.position[0], m.position[2], m.swingRadius] as Vec3),
     ...piers.flatMap(p => p.berths.map(b => [b.position[0], b.position[2], envelope(b.class).radius] as Vec3)),
-    ...land.flatMap(i => i.land.flatMap(l => l.outer.map(([x, z]) => [x, z, 4] as Vec3)))]);
+    ...land.flatMap(i => i.land.flatMap(l => shoreStations(l.outer)))]);
   const frameOf = (i: number) => frame({ origin: origins[i], facing: ports[i].facing });
   const zone = (id: string, name: string, kind: SeaZone["kind"], polygon: Vec2[], labelAnchor: Vec2): SeaZone =>
     ({ id, name, kind, polygon, labelAnchor, labelAngle: 0 });
@@ -709,7 +955,7 @@ export function buildWorld(): World {
       { id: "acropolis", top: [160, 33.6, -48.5], bottom: [160, 21.1, -42.5], widthM: 5, mistOrigin: [160, 21.4, -41] },
     ],
     sea: { bounds: [-768, -768, 768, 768], sdf: "/harbour/sea-sdf.webp", fairways: "/harbour/fairways.png" },
-    archipelago: { cells: cells.map(id => "/harbour/" + id + ".glb"), occlusionBvh: "/harbour/occlusion.bvh", digest: "" },
+    archipelago: { cells: cells.map(id => "/harbour/" + id + ".glb"), occlusionBvh: "/harbour/occlusion.bvh", digest: "", portMonuments: monuments },
   };
 }
 

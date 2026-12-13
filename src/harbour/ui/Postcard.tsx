@@ -108,14 +108,16 @@ export function Postcard() {
   };
 
   if (phase === "closed") return null;
+  // "Pull a Print": the museum woodblock plate (postcard.ts). The dialog keeps its accessible name, Postcard (P).
   return <dialog ref={dialog} className="hb-postcard hb-paper" aria-label="Postcard"
     onCancel={(e) => { e.preventDefault(); close(); }} onClose={() => { if (open.current) close(); }}>
-    {phase === "creating" && !card && <p role="status">Creating postcard…</p>}
+    <h2 className="hb-postcard-title">Pull a Print</h2>
+    {phase === "creating" && !card && <p role="status">Pulling a print…</p>}
     {phase === "failed" && <><p role="alert">The postcard could not be created.</p><button type="button" className="hb-control" onClick={() => take.current()}>Try again</button></>}
     {card && <>
-      <img src={card.url} alt={view === "low" ? "Low view across the harbour" : "Postcard of the harbour"} />
+      <img src={card.url} alt={view === "low" ? "Woodblock print of the low view across the harbour" : "Woodblock print of the harbour"} />
       <p className="hb-caption" tabIndex={0} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>{card.caption}</p>
-      <div role="status" aria-live="polite">{phase === "creating" ? "Creating low harbour view…" : copy === "copied" && "Caption copied."}</div>
+      <div role="status" aria-live="polite">{phase === "creating" ? "Pulling the low harbour view…" : copy === "copied" && "Caption copied."}</div>
       {copy === "fallback" && <label>Copy this caption:
         <textarea aria-label="Copy this caption:" readOnly value={card.caption} rows={8}
           ref={(el) => { if (el) { el.focus({ preventScroll: true }); el.select(); } }}

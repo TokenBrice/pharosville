@@ -122,6 +122,19 @@ export function contactStrength(storm: number): number {
  * D11 07-M7 aground-on-Shoals surf stamp strength: always strictly > 1.0 and > max contactStrength(1) = 0.9 so
  * wake.ts never degrades a stranded off-peg hull into a calm mooring ring.
  */
+/**
+ * v3 storm heel: under heavy DEWS wind (the fleet's storm past STORM_HEEL_FROM) a sailing vessel under way lies
+ * further over on the side her sail already heels her, up to STORM_HEEL_ADD — never past STORM_HEEL_MAX in all, so a
+ * keel never clips the sea floor's stamp and a masthead keeps the Heptastadion's certified clearance. Pure (tests).
+ */
+export const STORM_HEEL_FROM = 0.35, STORM_HEEL_ADD = 0.12, STORM_HEEL_MAX = 0.24;
+export function stormHeel(baseHeel: number, storm: number, sail: number): number {
+  const mag = Math.abs(baseHeel);
+  if (!(storm > STORM_HEEL_FROM) || !(sail > 0.05) || !(mag > 1e-4)) return 0;
+  const want = STORM_HEEL_ADD * THREE.MathUtils.smoothstep(storm, STORM_HEEL_FROM, 0.95) * Math.min(1, sail) * Math.min(1, mag / 0.04);
+  return Math.sign(baseHeel) * Math.min(want, Math.max(0, STORM_HEEL_MAX - mag));
+}
+
 export function agroundSurfStrength(surge: number): number {
   return 1.08 + 0.42 * THREE.MathUtils.clamp(surge, 0, 1);
 }
@@ -196,6 +209,8 @@ interface BoatRec {
   dead: boolean;
   swing: number;
   heel: number;
+  /** v3: the storm heel over and above `heel` (stormHeel), eased; 0 on v2. */
+  stormHeel: number;
   hi: number;
   px: number; pz: number; vx: number; vz: number; seen: boolean;
   phi: number;
@@ -770,7 +785,7 @@ export class FleetSystem implements WorldSystem {
     const rec: BoatRec = {
       id: boat.id, source: boat, inst: this.addInstance(geomCur), variant, scale, loa, beam: variant.beam * scale,
       geomFull, geomLod, geomWreck, geomCur, wrecked, dead: wrecked,
-      swing: 0, heel: 0, hi: 0, px: 0, pz: 0, vx: 0, vz: 0, seen: false,
+      swing: 0, heel: 0, stormHeel: 0, hi: 0, px: 0, pz: 0, vx: 0, vz: 0, seen: false,
       phi: hash01(boat.id + "#bob") * Math.PI * 2, slot: -1, brand: new THREE.Color(boat.brandColor), flagBrand: flagPigment(boat.brandColor),
       bollardSlot: null, bow: null, med: false, stern: null, visible: false, dist: 0,
       reading: sternLampLit(boat, "under-way"), lit: sternLampLit(boat, "moored"), flag: 1, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0, struck: false,
@@ -1341,6 +1356,12 @@ export class FleetSystem implements WorldSystem {
       const heelT = pose!.heel[i] * brail * (moving ? 1 + 1.3 * storm : 1) + mo.heel;
       if (reconciled) b.heel = heelT;
       else b.heel += (heelT - b.heel) * ease.heel;
+      // v3: heavy DEWS wind lays her further over, eased in and out; reduced motion holds her where she lies
+      if (this.woodblock && !reducedMotion) {
+        const stormT = moving && !b.wrecked ? stormHeel(b.heel, storm, sail) : 0;
+        const was = b.stormHeel || 0;
+        b.stormHeel = reconciled ? stormT : was + (stormT - was) * ease.heel;
+      }
       const hiT = b.id === this.hover ? 1 : b.id === this.selected ? 0.5 : 0;
       b.hi += (hiT - b.hi) * hiK;
       // v3 Atlas glyph: her swell, eased so a passing neighbour's clamp never pops her (1 with the press off)
@@ -1425,7 +1446,9 @@ export class FleetSystem implements WorldSystem {
           this.e.set(b.heel, h - Math.PI / 2, 0.05, "YZX");
           this.v.set(x, (ground ? ground.heightAt(x, z) : 0) - b.beam * 0.22, z);
         } else {
-          this.e.set(b.heel + roll, sh - Math.PI / 2, pitch, "YZX");
+          // (the eased storm heel re-clamped to the room her own heel leaves under STORM_HEEL_MAX)
+          const wbHeel = b.stormHeel || 0, room = wbHeel === 0 ? 0 : Math.max(0, STORM_HEEL_MAX - Math.abs(b.heel));
+          this.e.set(b.heel + THREE.MathUtils.clamp(wbHeel, -room, room) + roll, sh - Math.PI / 2, pitch, "YZX");
           this.v.set(sx, bob, sz);
         }
         this.q.setFromEuler(this.e);

@@ -6,13 +6,13 @@
     "firstFrameStoredBytes": 5162103,
     "firstFrameGzipBodyBytes": 3123260,
     "firstFrameBrotliBodyBytes": 2973010,
-    "harbourMediaStoredBytes": 24175462
+    "harbourMediaStoredBytes": 25425014
   },
   "totals": {
     "firstFrameStoredBytes": 5420209,
     "firstFrameGzipBodyBytes": 3279423,
     "firstFrameBrotliBodyBytes": 3121661,
-    "harbourMediaStoredBytes": 25384236
+    "harbourMediaStoredBytes": 26696265
   },
   "categories": {
     "shell": 186806,
@@ -22,8 +22,8 @@
     "metadata": 5865
   },
   "media": {
-    "/harbour/archipelago-east.glb": 180143,
-    "/harbour/archipelago-east.glb.gz": 96322,
+    "/harbour/archipelago-east.glb": 191533,
+    "/harbour/archipelago-east.glb.gz": 103774,
     "/harbour/archipelago-outer.glb": 523001,
     "/harbour/archipelago-outer.glb.gz": 314801,
     "/harbour/archipelago-west.glb": 299771,
@@ -246,6 +246,20 @@
     "/harbour/lighthouse.glb": 235343,
     "/harbour/lighthouse.glb.gz": 122944,
     "/harbour/occlusion.bvh": 555866,
+    "/harbour/ports/arbitrum.glb": 28254,
+    "/harbour/ports/arbitrum.glb.gz": 14699,
+    "/harbour/ports/base.glb": 33449,
+    "/harbour/ports/base.glb.gz": 18491,
+    "/harbour/ports/bsc.glb": 35259,
+    "/harbour/ports/bsc.glb.gz": 16182,
+    "/harbour/ports/hyperliquid.glb": 27817,
+    "/harbour/ports/hyperliquid.glb.gz": 14956,
+    "/harbour/ports/polygon.glb": 10752,
+    "/harbour/ports/polygon.glb.gz": 5045,
+    "/harbour/ports/solana.glb": 32063,
+    "/harbour/ports/solana.glb.gz": 16000,
+    "/harbour/ports/tron.glb": 26981,
+    "/harbour/ports/tron.glb.gz": 12687,
     "/harbour/poster-1600.avif": 126489,
     "/harbour/poster-1600.webp": 191802,
     "/harbour/poster-960.avif": 53876,

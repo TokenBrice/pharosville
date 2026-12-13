@@ -1273,6 +1273,16 @@ export class HarbourUIStore {
   onPostcard(fn: () => void): () => void { this.postcardFns.add(fn); return () => this.postcardFns.delete(fn); }
   requestPostcard(): void { for (const fn of this.postcardFns) fn(); }
 
+  /** The print's title: the selected ship or place (the focus trail's last crumb), else the altitude's own name. */
+  private printViewLabel(): string {
+    try {
+      const crumb = this.state.selected ? (this.state.focusTrail ?? this.trailFor(this.state.selected)).at(-1) : null;
+      if (crumb?.label && crumb.subject) return crumb.label;
+    } catch { /* a layout still arriving: fall back to the altitude */ }
+    const mix = (this.ctx?.rig as { atlasMix?: number } | undefined)?.atlasMix;
+    return typeof mix === "number" && mix > 0.5 ? "Floating Atlas" : "The Red Passage";
+  }
+
   /** Copy pixels and provenance inside the same successful composer render, at display resolution. */
   async captureFrame(low = false, cancel?: AbortSignal): Promise<PostcardFrame> {
     this.setHover(null);
@@ -1314,7 +1324,7 @@ export class HarbourUIStore {
             }
             const receipt = postcardReceipt(this.readModel(), this.ctx.timeOfDay.clockHour, Date.now(),
               renderedPresentation(rendered, this.ctx.services.get("readiness"), this.ctx.services.get("simulation-status")?.unavailable === true),
-              this.state.selected, this.state.chartMode);
+              this.state.selected, this.state.chartMode, low ? "Low Harbour View" : this.printViewLabel(), this.ctx.timeOfDay.hour);
             const frame = document.createElement("canvas");
             if (low) {
               // The lens is always 16:10. Resolve back to that ratio without enlarging either axis.

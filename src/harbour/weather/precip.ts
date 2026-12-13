@@ -224,6 +224,48 @@ void main() {
   gl_FragColor = vec4(c, a);
 }`;
 
+/**
+ * v3 woodblock rain (Hiroshige's Ōhashi needles): the FALL program's fragment for the archipelago only, leaving the
+ * v2 FALL_VERT / FALL_FRAG strings byte-identical. A drop is a crisp diagonal woodcut needle — a hard-edged silver core
+ * (#cfdce3) tapering to an ink-thin tail, its slant the live wind's (the CPU slants the fall harder, WOODBLOCK_RAIN) —
+ * never a soft white blotch, however heavy the storm. Snow keeps the v2 flake.
+ */
+export const RAIN_NEEDLE_HEX = "#cfdce3";
+export const FALL_FRAG_WOODBLOCK = /* glsl */ `
+uniform float uDownpour;
+uniform vec3 uNeedleCol;
+varying vec2 vUv;
+varying float vSnow;
+varying float vA;
+varying vec3 vLight;
+varying float vSeed;
+void main() {
+  float a;
+  vec3 c;
+  if (vSnow > 0.5) {
+    float ang = atan(vUv.y, vUv.x);
+    float lob = 1.0 + 0.2 * sin(ang * 5.0 + vSeed * 37.0) + 0.12 * sin(ang * 3.0 - vSeed * 23.0);
+    float d = length(vUv) * 1.1 / lob;
+    float body = 1.0 - smoothstep(0.0, 1.0, d);
+    a = pow(body, 1.4) * vA;
+    c = vLight * 1.3 + 0.05;
+  } else {
+    // a cut needle: full width at the head, a hair at the tail; a hard edge, not a gaussian bloom
+    float hw = mix(0.22, 0.95, vUv.y);
+    float across = 1.0 - smoothstep(hw * 0.55, hw, abs(vUv.x));
+    float along = smoothstep(0.0, 0.22, vUv.y) * (1.0 - smoothstep(0.94, 1.0, vUv.y));
+    a = across * along * vA * mix(1.15, 1.0, uDownpour);
+    // silver core, ink-dark edges: the print's two inks, lit by the sky, the lamps, the beam and the flash
+    float core = 1.0 - smoothstep(0.0, hw * 0.6, abs(vUv.x));
+    vec3 softL = vLight / (1.0 + vLight * 0.42);
+    c = uNeedleCol * mix(0.55, 1.0, core) * (0.62 + 0.55 * softL) * (0.86 + 0.14 * vSeed);
+  }
+  if (a < 0.002) discard;
+  gl_FragColor = vec4(c, a);
+}`;
+/** v3 woodblock rain: how much harder the live wind slants the needles, and how much longer each needle is cut. */
+export const WOODBLOCK_RAIN = { slant: 1.55, exposure: 1.35 } as const;
+
 const GROUND_VERT = /* glsl */ `
 ${COMMON}
 ${OCEAN_DISP_GLSL}
@@ -447,6 +489,8 @@ export interface PrecipShared {
   beam: BeamUniforms;
   noise: THREE.Texture;
   ocean?: OceanService["shared"] | undefined;
+  /** v3 archipelago: the woodblock needle rain (FALL_FRAG_WOODBLOCK); v2 keeps FALL_FRAG. */
+  woodblock?: boolean | undefined;
 }
 
 export interface PrecipFrame {
@@ -488,6 +532,9 @@ export class Precipitation {
   private fallbackSdf: THREE.DataTexture | null = null;
   private sprayCount = 0;
   private boxScale = 0;
+  /** v3: the needle rain's own drift (the slant), apart from the splashes' and squalls' shared wind. */
+  private readonly needleWind: THREE.IUniform<THREE.Vector2> | null;
+  readonly woodblock: boolean;
 
   constructor(shared: PrecipShared) {
     const quad = (y0: number) => {
@@ -512,10 +559,14 @@ export class Precipitation {
     this.fallGeo = quad(0);
     this.fallGeo.setAttribute("aSeed", new THREE.InstancedBufferAttribute(seeds, 4));
     this.fallGeo.instanceCount = 0;
+    this.woodblock = shared.woodblock === true;
+    this.needleWind = this.woodblock ? { value: new THREE.Vector2() } : null;
     this.fallMat = new THREE.ShaderMaterial({
-      name: "hb_weather_fall", vertexShader: FALL_VERT, fragmentShader: FALL_FRAG,
+      name: this.woodblock ? "hb_weather_fall_wb" : "hb_weather_fall", vertexShader: FALL_VERT,
+      fragmentShader: this.woodblock ? FALL_FRAG_WOODBLOCK : FALL_FRAG,
       uniforms: {
         ...this.common,
+        ...(this.needleWind ? { uWindV: this.needleWind, uNeedleCol: { value: new THREE.Color(RAIN_NEEDLE_HEX) } } : {}),
         uSnowFrac: { value: 0 }, uFall: { value: new THREE.Vector3(60, 6, 0.036) }, uSize: { value: new THREE.Vector2(0.7, 0.6) },
         uViewport: { value: new THREE.Vector2(800, 500) }, uNearFade: { value: 100 },
         uRainAlpha: { value: 0.16 }, uSnowDrive: { value: 0 },
@@ -669,7 +720,11 @@ export class Precipitation {
     this.fallGeo.instanceCount = nFall;
     this.fall.visible = nFall > 0;
     fu.uSnowFrac.value = precip > 1e-4 ? f.snow / precip : 0;
-    fu.uFall.value.set(0.13 * S, 0.016 * S, 0.029 + 0.015 * rain01);
+    fu.uFall.value.set(0.13 * S, 0.016 * S, (0.029 + 0.015 * rain01) * (this.woodblock ? WOODBLOCK_RAIN.exposure : 1));
+    // v3: the needles lean with the live wind, harder than the drift the splashes and squalls share
+    // (snow shares the draw: its flakes keep the common drift)
+    const slant = 1 + (WOODBLOCK_RAIN.slant - 1) * (1 - fu.uSnowFrac.value);
+    this.needleWind?.value.set(f.wind.x * windSpeed * slant, f.wind.y * windSpeed * slant);
     fu.uSize.value.set(0.56 + 0.44 * rain01, 0.0006 * S);
     fu.uSnowDrive.value = Math.min(1, Math.max(0, (f.wind.length() - 0.5) / 0.5));
     fu.uViewport.value.set(f.viewport.x / 2, f.viewport.y / 2);

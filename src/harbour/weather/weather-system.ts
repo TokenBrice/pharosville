@@ -13,6 +13,7 @@ import {
 import type { Lightning, StrikeEvent } from "./lightning";
 import type { PrecipBudget, Precipitation } from "./precip";
 import type { Rainbow } from "./rainbow";
+import type { StormSprayTarget } from "../ocean/spray-system";
 import { ensureGustService } from "./gust";
 import { dewRime, dewUniforms } from "./dew";
 import { moonAge, moonIllumination, parseMoonOverride } from "../season/calendar";
@@ -65,6 +66,18 @@ function calendarSeason(q: URLSearchParams): Season {
   return seasonForMonth(m >= 1 && m <= 12 ? m : now.getMonth() + 1, southern);
 }
 
+/** spray-system.ts STORM_SPRAY_KEY: the registered symbol its mesh carries its storm hook under (no static import). */
+const STORM_SPRAY_KEY = Symbol.for("hb.stormSpray");
+
+/**
+ * v3 DEWS DANGER back-light: the view-relative bearing (deg) behind the Pharos for the lightning's flash, or null
+ * (v2, a lesser band, no tower, or the tower outside the strike span). Pure (tests).
+ */
+export function backlightBearing(woodblock: boolean, band: string | null | undefined, pharosTh: number | null, halfFovDeg: number): number | null {
+  if (!woodblock || band !== "DANGER" || pharosTh === null || !Number.isFinite(pharosTh)) return null;
+  return Math.abs(pharosTh) <= Math.max(4, halfFovDeg * 0.85) ? pharosTh : null;
+}
+
 export class WeatherSystem implements WorldSystem {
   readonly name = "weather";
   private readonly director = new WeatherDirector();
@@ -91,6 +104,10 @@ export class WeatherSystem implements WorldSystem {
   private moonAt = -1;
   private moonIllum = 1;
   private readonly input: DirectorInput = { level: null, band: null, snowShare: 0, sunUp: 0, time: 0 };
+  /** v3 archipelago: woodblock needle rain, DANGER back-lighting and the storm stacks' spray. */
+  private woodblock = false;
+  private stormSpray: { mesh: THREE.Object3D; target: StormSprayTarget } | null = null;
+  private stormSprayAt = -1;
 
   async init(ctx: EngineContext): Promise<void> {
     const [precipMod, lightningMod, rainbowMod] = await abortable(
@@ -104,7 +121,9 @@ export class WeatherSystem implements WorldSystem {
     this.precipBudget = precipMod.PRECIP_BUDGET;
     this.maxSpray = precipMod.MAX_SPRAY;
     const mats = getHarbourMaterials(ctx);
+    this.woodblock = ctx.services.get("layout")?.version === 3;
     this.precip = new precipMod.Precipitation({
+      woodblock: this.woodblock,
       uAOTex: mats.ao.uAOTex, uAOBounds: mats.ao.uAOBounds, uPoolTex: mats.pool.uPoolTex, uPoolBounds: mats.pool.uPoolBounds,
       uWindowGlow: ctx.uniforms.uWindowGlow, beam: getBeamUniforms(ctx), noise: this.fx.noise,
       ocean: ctx.services.get("ocean")?.shared,
@@ -290,12 +309,15 @@ export class WeatherSystem implements WorldSystem {
     const depr = Math.atan(cam.position.y / horizon);
     const bandTop = Math.max(0.5, THREE.MathUtils.radToDeg(depr - (pitch - THREE.MathUtils.degToRad(vfov / 2))));
     // E24: strikes keep clear of the projected Pharos (±4°)
-    const pharos = extraEnabled("storm") ? ctx.services.get("layout")?.landmarks.find((l) => l.id === "pharos")?.position : undefined;
+    //      (v3 always: its DANGER strikes back-light the tower from behind the crag)
+    const pharos = extraEnabled("storm") || this.woodblock ? ctx.services.get("layout")?.landmarks.find((l) => l.id === "pharos")?.position : undefined;
     const pharosAz = pharos ? Math.atan2(pharos[0] - cam.position.x, -(pharos[2] - cam.position.z)) - fwdAz : 0;
+    const pharosTh = pharos ? THREE.MathUtils.radToDeg(Math.atan2(Math.sin(pharosAz), Math.cos(pharosAz))) : null;
     this.lightning.update({
       dt, rate: s.strikesPerMin, strikeKm: s.strikeKm, suppressed: reduced, camera: cam, horizon,
       halfFovDeg: halfH, bandTopDeg: bandTop, fwdAz, night: U.uNight.value,
-      avoidTh: pharos ? THREE.MathUtils.radToDeg(Math.atan2(Math.sin(pharosAz), Math.cos(pharosAz))) : null,
+      avoidTh: pharosTh,
+      ...(this.woodblock ? { backlightTh: backlightBearing(true, s.band, pharosTh, halfH) } : {}),
     });
     U.uLightning.value = this.lightning.flash;
     this.flash.azimuth = fwdAz + THREE.MathUtils.degToRad(this.lightning.flashTh);
@@ -321,6 +343,7 @@ export class WeatherSystem implements WorldSystem {
       THREE.MathUtils.smoothstep(seaAmp, 0.3, 0.85),
       THREE.MathUtils.smoothstep(s.windNow, 0.6, 1.0),
     ) * precipGate;
+    if (this.woodblock) this.driveStormSpray(ctx, Math.max(spray, stormSea));
     this.precip.update({
       camera: cam, distance: rig.distance, target: this.target, rain: s.rain, snow: s.snow, wind: this.windVec,
       spray, stormSea, flash: this.lightning.flash, ambient: this.amb, time: ptime, viewport: this.viewport, budget: this.precipBudget[tier],
@@ -329,6 +352,26 @@ export class WeatherSystem implements WorldSystem {
 
     // ---- the recovery rainbow
     this.rainbow.update(s.rainbow, cam, U.uSunDir.value, U.uSunColor.value, rig.distance, horizon, sunUp > 0.15 ? 0 : 1);
+  }
+
+  /**
+   * v3: hand the storm sea to the spray pool's crag and reef stacks (spray-system.ts). The hook is found on the spray
+   * mesh (re-found, at most every 2 s, after the ocean rebuilds it) and its stacks are laid once per mesh.
+   */
+  private driveStormSpray(ctx: EngineContext, storm: number): void {
+    let hook = this.stormSpray;
+    if (!hook?.mesh.parent && this.elapsed - this.stormSprayAt >= 2) {
+      this.stormSprayAt = this.elapsed;
+      const mesh = ctx.scene.getObjectByName("ocean-spray") as (THREE.Object3D & { [STORM_SPRAY_KEY]?: StormSprayTarget }) | undefined;
+      const target = mesh?.[STORM_SPRAY_KEY];
+      hook = this.stormSpray = mesh && target ? { mesh, target } : null;
+      if (hook && hook.target.stormStackCount === 0) {
+        const layout = ctx.services.get("layout");
+        const crag = layout?.islands?.find((i) => i.id === "pharos-crag")?.land[0]?.outer;
+        hook.target.setStormOutlines(crag, layout?.zones?.shoals?.polygon);
+      }
+    }
+    hook?.target.setStorm(storm);
   }
 
   /** E25 (M+; Low draws no sheets): rain in sheets along the shared gust field, scaled by the DEWS wind it already reads. */

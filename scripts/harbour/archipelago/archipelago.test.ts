@@ -9,17 +9,18 @@ import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import {
-  ARCH_RIBS, axis, buildWorld, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y,
-  REEF_STACKS, TERRACE, type World,
+  ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
+  marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
 } from "./world";
+import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import {
   ARCADE, bakeAO, BALUSTRADE, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
-  STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
+  OBELISK_HEIGHT, PORT_PALETTE, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
 } from "./mesh-gen";
 import {
-  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkForum, checkLinearColor, checkReefStacks, checkWaterline,
-  FAR_OPEN_MIN, hullProfiles,
+  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkForum, checkLinearColor, checkMonuments, checkPortPigments,
+  checkReefStacks, checkWaterline, FAR_OPEN_MIN, hullProfiles, MONUMENT_CONTRACT,
   navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
@@ -474,8 +475,187 @@ describe("Archipelago v3 offline compiler", () => {
   it("ships a lossless, maximally deflated fairways map and Wave 4 GLB headroom", async () => {
     expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(65_000);
     expect(await sharp(join(pub, "fairways.png")).ensureAlpha().raw().toBuffer()).toEqual(fairways(w));
-    expect(result.glbBytes).toBeLessThanOrEqual(865_000);
-    expect(result.canopy).toBeGreaterThanOrEqual(0.38);
+    // Wave 4 spends the reserved headroom on the eight port landforms, plazas and banner masts; the BVH keeps its seat
+    expect(result.glbBytes).toBeLessThanOrEqual(921_600);
+    expect(result.bvhBytes).toBeLessThanOrEqual(555_866);
+    expect(result.canopy).toBeGreaterThanOrEqual(0.36);
+  });
+
+  // ---------------------------------------------------------------- Wave 4: eight ports of the Middle Sea
+
+  /** An island's land in its cove frame (facing up): every polygon, local [u, n] metres about the centre. */
+  const coveLand = (chain: string) => {
+    const island = w.islands.find(i => i.chain === chain)!, port = ports.find(p => p.chain === chain)!;
+    const u: [number, number] = [Math.cos(port.facing), -Math.sin(port.facing)], n: [number, number] = [Math.sin(port.facing), Math.cos(port.facing)];
+    return island.land.map(l => l.outer.map(([x, z]): [number, number] => {
+      const dx = x - island.center[0], dz = z - island.center[1];
+      return [dx * u[0] + dz * u[1], dx * n[0] + dz * n[1]];
+    }));
+  };
+  const inPoly = (poly: Array<[number, number]>, x: number, z: number) => {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, zi] = poly[i], [xj, zj] = poly[j];
+      if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+    }
+    return c;
+  };
+  /** 64-px grayscale Atlas silhouette (4x4 supersampled, square bbox) and shape descriptors of an island. */
+  const silhouette = (chain: string) => {
+    const polys = coveLand(chain), pts = polys.flat(), xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
+    const x0 = Math.min(...xs), z0 = Math.min(...zs), span = Math.max(Math.max(...xs) - x0, Math.max(...zs) - z0), N = 64, SS = 4;
+    const gray = new Float32Array(N * N), filled: Array<[number, number]> = [];
+    for (let j = 0; j < N * SS; j++) for (let i = 0; i < N * SS; i++) {
+      const x = x0 + (i + 0.5) / (N * SS) * span, z = z0 + (j + 0.5) / (N * SS) * span;
+      if (!polys.some(p => inPoly(p, x, z))) continue;
+      gray[Math.floor(j / SS) * N + Math.floor(i / SS)] += 1 / (SS * SS);
+      filled.push([x, z]);
+    }
+    const cell = (span / (N * SS)) ** 2, area = filled.length * cell;
+    const mx = filled.reduce((a, p) => a + p[0], 0) / filled.length, mz = filled.reduce((a, p) => a + p[1], 0) / filled.length;
+    let sxx = 0, szz = 0, sxz = 0;
+    for (const [x, z] of filled) { sxx += (x - mx) ** 2; szz += (z - mz) ** 2; sxz += (x - mx) * (z - mz); }
+    const tr = (sxx + szz) / 2, det = Math.sqrt(((sxx - szz) / 2) ** 2 + sxz ** 2), aspect = Math.sqrt((tr - det) / (tr + det));
+    // convex hull area (monotone chain) for solidity: coves, horns, canals and notches all hollow the hull
+    const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cross = (o: number[], a: number[], b: number[]) =>
+      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const half = (list: Array<[number, number]>) => {
+      const out: Array<[number, number]> = [];
+      for (const q of list) { while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], q) <= 0) out.pop(); out.push(q); }
+      return out.slice(0, -1);
+    };
+    const hull = [...half(sorted), ...half([...sorted].reverse())];
+    let hullArea = 0;
+    for (let i = 0; i < hull.length; i++) hullArea += hull[i][0] * hull[(i + 1) % hull.length][1] - hull[(i + 1) % hull.length][0] * hull[i][1];
+    const solidity = area / (Math.abs(hullArea) / 2);
+    // lobes: separate land bodies plus salient radial peaks of the main outline (prominent by >= 6 m over both flanks)
+    const main = polys[0], r = main.map(([x, z]) => Math.hypot(x, z));
+    let peaks = 0;
+    for (let i = 0; i < r.length; i++) {
+      const lo = (k: number) => Math.min(...Array.from({ length: 4 }, (_, d) => r[(i + k * (d + 1) + r.length) % r.length]));
+      if (r[i] >= Math.max(r[(i + 1) % r.length], r[(i - 1 + r.length) % r.length]) && r[i] - lo(1) > 6 && r[i] - lo(-1) > 6) peaks++;
+    }
+    const elevation = w.islands.find(i => i.chain === chain)!.maxElevation;
+    // rectilinearity: share of the main outline's perimeter running within 4 degrees of the cove axes
+    let straight = 0, perimeter = 0;
+    for (let i = 0; i < main.length; i++) {
+      const [ax, az] = main[i], [bx, bz] = main[(i + 1) % main.length], l = Math.hypot(bx - ax, bz - az), t = Math.abs(Math.atan2(bz - az, bx - ax)) % (Math.PI / 2);
+      perimeter += l;
+      if (Math.min(t, Math.PI / 2 - t) < 4 * Math.PI / 180) straight += l;
+    }
+    return { gray, area, aspect, solidity, lobes: polys.length + peaks, elevation, rectilinear: straight / perimeter };
+  };
+
+  it("sculpts eight unmistakable Mediterranean port landforms, distinct even as 64-px grayscale Atlas silhouettes", () => {
+    const chains = ports.map(p => p.chain);
+    expect(chains).toHaveLength(8);
+    expect(new Set(ports.map(p => p.isle?.archetype ?? "alexandria-mouseion")).size).toBe(8);
+    const s = Object.fromEntries(chains.map(c => [c, silhouette(c)]));
+    console.log(Object.fromEntries(chains.map(c => [c, { area: Math.round(s[c].area), aspect: +s[c].aspect.toFixed(3),
+      solidity: +s[c].solidity.toFixed(3), lobes: s[c].lobes, elevation: s[c].elevation, rectilinear: +s[c].rectilinear.toFixed(3) }])));
+    for (let i = 0; i < chains.length; i++) for (let j = i + 1; j < chains.length; j++) {
+      const a = s[chains[i]], b = s[chains[j]], pair = chains[i] + " / " + chains[j];
+      // the two 64-px prints differ over at least 10% of the plate
+      let diff = 0;
+      for (let k = 0; k < a.gray.length; k++) diff += Math.abs(a.gray[k] - b.gray[k]);
+      expect(diff / a.gray.length, pair).toBeGreaterThan(0.1);
+      // and at least one descriptor (area, aspect, concavity, lobes, elevation) sets them clearly apart
+      const apart = Math.abs(Math.log(a.area / b.area)) > 0.12 || Math.abs(a.aspect - b.aspect) > 0.08 || Math.abs(a.solidity - b.solidity) > 0.06
+        || a.lobes !== b.lobes || Math.abs(a.elevation - b.elevation) >= 4;
+      expect(apart, pair).toBe(true);
+    }
+    // the signatures: Carthage's cothon moles and Thera's horns hollow their hulls; Zakros stays a boxy plateau;
+    // Samothrace is the highest outer peak; Canopus is split by its canal; Ortygia bristles with bastions
+    expect(s.Tron.solidity).toBeLessThan(0.6);
+    expect(s.Base.solidity).toBeLessThan(0.65);
+    expect(s.Solana.solidity).toBeLessThan(0.8);
+    expect(s.BSC.rectilinear).toBeGreaterThan(0.6);
+    for (const c of chains) if (c !== "BSC" && c !== "Ethereum") expect(s.BSC.rectilinear - s[c].rectilinear, c).toBeGreaterThan(0.4);
+    expect(s.Polygon.elevation).toBeGreaterThanOrEqual(26);
+    expect(Math.max(...chains.filter(c => c !== "Polygon" && c !== "Ethereum").map(c => s[c].elevation))).toBeLessThan(s.Polygon.elevation);
+    expect(s["Hyperliquid L1"].lobes).toBeGreaterThanOrEqual(s.Polygon.lobes);
+    // Canopus: two land bodies across a seawater canal (and only ever one chain on either side)
+    const arb = w.islands.find(i => i.chain === "Arbitrum")!;
+    expect(arb.land.length).toBeGreaterThanOrEqual(3);
+    expect(w.bridges.every(b => b.islands.every(id => !w.islands.find(i => i.id === id)?.chain || id === "civic-acropolis"))).toBe(true);
+  });
+
+  it("emits the seven port monument plazas: contract footprints, levelled on land, clear of offices, berths and fairways", async () => {
+    const list = w.archipelago.portMonuments!;
+    expect(list.map(m => m.slug)).toEqual(["arbitrum", "bsc", "base", "hyperliquid", "polygon", "solana", "tron"]);
+    expect(list.map(m => m.chain)).toEqual(["Arbitrum", "BSC", "Base", "Hyperliquid L1", "Polygon", "Solana", "Tron"]);
+    for (const m of list) {
+      expect(MONUMENT_CONTRACT[m.slug]).toEqual({ chain: m.chain, archetype: m.archetype, footprint: m.footprint });
+      expect(m.url).toBe(`/harbour/ports/${m.slug}.glb`);
+      expect(m.id).toBe("monument-" + m.slug);
+      expect(m.position[1]).toBeGreaterThanOrEqual(2);
+      expect(m.yawRad).toBeCloseTo(ports.find(p => p.chain === m.chain)!.facing, 5);
+      expect(PORT_STYLE[m.chain].footprint).toEqual(m.footprint);
+    }
+    // the Samothrace plaza crowns the peak; Zakros' sits on its upper palace plateau
+    expect(list.find(m => m.slug === "polygon")!.position[1]).toBeGreaterThanOrEqual(26);
+    expect(list.find(m => m.slug === "bsc")!.position[1]).toBeGreaterThanOrEqual(15);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    expect(checkMonuments(bvh, w, coast)).toBeGreaterThanOrEqual(13);
+    expect(result.portMonuments).toBe(7);
+    // a plaza dropped on a harbour office, slid into the sea, or mis-sized is refused
+    const onOffice = structuredClone(w), office = w.civic.find(c => c.id === "harbour-office-tron")!;
+    onOffice.archipelago.portMonuments!.find(m => m.slug === "tron")!.position = [office.position[0], 4.8, office.position[2]];
+    expect(() => checkMonuments(bvh, onOffice, coast)).toThrow(/clips|within|flush/);
+    const wet = structuredClone(w), tron = wet.archipelago.portMonuments!.find(m => m.slug === "tron")!;
+    tron.position = [tron.position[0] + 160 * Math.sin(tron.yawRad), tron.position[1], tron.position[2] + 160 * Math.cos(tron.yawRad)];
+    expect(() => checkMonuments(bvh, wet, coast)).toThrow();
+    const wide = structuredClone(w);
+    wide.archipelago.portMonuments![0].footprint = [40, 40];
+    expect(() => checkMonuments(bvh, wide, coast)).toThrow(/footprint/i);
+  });
+
+  it("raises eight 25 m Chain Banner Masts with non-scarlet cloth and a single amber masthead lantern each", async () => {
+    const masts = bannerMasts(w), bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    expect(masts.map(m => m.chain).sort()).toEqual(ports.map(p => p.chain).sort());
+    expect(MAST_HEIGHT).toBe(25);
+    const ornament: Float32Array[] = [], emissive: Float32Array[] = [];
+    for (const cell of ["archipelago-east", "archipelago-outer"]) {
+      const doc = await readCell(await readFile(join(pub, cell + ".glb")));
+      ornament.push(cellTriangles(doc, cell + "_ornament"));
+      emissive.push(cellTriangles(doc, cell + "_lantern_emissive"));
+    }
+    const near = (parts: Float32Array[], [x, z]: [number, number], r: number) => {
+      let top = -Infinity, count = 0;
+      for (const t of parts) for (let i = 0; i < t.length; i += 3) if (Math.hypot(t[i] - x, t[i + 2] - z) < r) { top = Math.max(top, t[i + 1]); count++; }
+      return { top, count };
+    };
+    for (const m of masts) {
+      expect(isAlarmScarlet(m.cloth), m.chain).toBe(false);
+      expect(coastDistance(coast, ...m.position)).toBeLessThan(-3);
+      const ground = raycastOcclusionBVH(bvh, m.position[0], 200, m.position[1], 0, -1, 0, 260)!;
+      const y = 200 - ground.distance, mast = near(ornament, m.position, 1.2), lamp = near(emissive, m.position, 0.5);
+      expect(mast.top - y, m.chain).toBeGreaterThanOrEqual(MAST_HEIGHT);
+      // exactly one tiny lantern box (5 faces, 10 triangles) above the masthead
+      expect(lamp.count, m.chain).toBe(30);
+      expect(lamp.top - y).toBeGreaterThan(MAST_HEIGHT);
+    }
+    expect(result.bannerMasts).toBe(8);
+    // Alexandria's twin 16 m limestone-and-gilt obelisks frame the grand marina's arm-0 mouth
+    const eth = marinas()[0];
+    for (const u of [-8.5, 8.5]) {
+      const p = eth.frame.at(u, -5.5), ground = 200 - raycastOcclusionBVH(bvh, p[0], 200, p[1], 0, -1, 0, 260)!.distance;
+      expect(near(ornament, p, 1.5).top - ground).toBeCloseTo(OBELISK_HEIGHT, 1);
+    }
+  });
+
+  it("keeps every port palette, mineral stone and banner cloth outside the One Scarlet alarm band", () => {
+    const pigments = [...Object.values(PORT_PALETTE).flatMap(p => Object.values(p)), ...Object.values(BANNER_CLOTH)];
+    expect(Object.keys(PORT_PALETTE)).toHaveLength(8);
+    for (const c of pigments) expect(isAlarmScarlet(c), c).toBe(false);
+    // the named mineral signatures of the brief
+    const named = { "carthage-cothon": ["#9e6b58", "#7d4d3f"], "rhodes-mandraki": ["#d9be8c", "#b89862"], "thera-caldera": ["#efeae0", "#224d73"],
+      "canopus-canal": ["#cfc8be"], "zakros-minoan": ["#d4b06a", "#a68246"], "samothrace-obelisk": ["#7a7888", "#555566"],
+      "ortygia-bastion": ["#2e3740", "#dfd5c0"] } as const;
+    for (const [arch, hexes] of Object.entries(named))
+      for (const hex of hexes) expect(Object.values(PORT_PALETTE[arch as keyof typeof PORT_PALETTE]), arch).toContain(hex);
+    expect(checkPortPigments()).toBe(pigments.length);
+    expect(() => checkColor(ALARM_SCARLET_BAND.canonicalHex)).toThrow(/scarlet/i);
   });
 
   it("stages the Far Ports as three staggered anchorages with open water between them", () => {

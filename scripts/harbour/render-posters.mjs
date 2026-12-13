@@ -46,7 +46,7 @@ const snapshot = values["record-snapshot"] ?? values.snapshot;
 const QUERY = "season=summer&dews=CALM&psi=STEADY&offpeg=0&quality=high&skyT0=0";
 const HIDE_UI = "for (const el of document.querySelectorAll('.hb-ui, #pv-poster, .pv-arrival')) el.style.visibility = 'hidden';";
 const VARIANTS = {
-  day: { name: "poster", hour: 18.5, setup: HIDE_UI },
+  day: { name: "poster", hour: 18.85, setup: HIDE_UI },
   night: {
     name: "poster-night", hour: 22,
     setup: `const m = await import('/src/harbour/lights/lamp-wave.ts'); m.lampWaveUniforms.uLampArrive.value = 0;

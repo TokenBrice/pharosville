@@ -39,7 +39,8 @@ it("opens a native modal immediately, blocks duplicates, focuses Save and revoke
   let resolve!: (frame: PostcardFrame) => void;
   capture.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
   fireEvent.click(opener);
-  expect(screen.getByRole("status").textContent).toBe("Creating postcard…");
+  expect(screen.getByRole("status").textContent).toBe("Pulling a print…");
+  expect(screen.getByRole("heading", { name: "Pull a Print" })).toBeTruthy();
   expect((screen.getByRole("dialog") as HTMLDialogElement).open).toBe(true); await scanDialog();
   act(() => f.store.requestPostcard()); expect(capture).toHaveBeenCalledOnce();
   await act(async () => resolve(captured()));
@@ -289,4 +290,21 @@ it.each(["obstruction", "close"])("releases the low view on %s", async (why) => 
   expect(restore).toHaveBeenCalledOnce();
   expect(frames.unsubscribe).toHaveBeenCalledOnce();
   expect(f.store.getSnapshot().capturing).toBe(false);
+});
+
+it("pulls a print from the instrument pill's stamp, returning focus to it on close", async () => {
+  f = accessFixture();
+  vi.spyOn(f.store, "captureFrame").mockResolvedValue(captured());
+  render(<StoreContext.Provider value={f.store}><HarbourUI /></StoreContext.Provider>);
+  const instruments = screen.getByRole("group", { name: "Chart instruments" });
+  const stamp = within(instruments).getByRole("button", { name: "Pull a print" });
+  expect(stamp.getAttribute("title")).toBe("Pull a print (P)");
+  expect(stamp.querySelector(".hb-instr-word, kbd")).toBeNull(); // icon only: the compact pill never grows
+  stamp.focus(); fireEvent.click(stamp);
+  await screen.findByRole("link", { name: "Save" });
+  const dialog = screen.getByRole("dialog", { name: "Postcard" });
+  expect(within(dialog).getByRole("heading", { name: "Pull a Print" })).toBeTruthy();
+  expect(within(dialog).getByRole("img").getAttribute("alt")).toBe("Woodblock print of the harbour");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(document.activeElement).toBe(stamp);
 });

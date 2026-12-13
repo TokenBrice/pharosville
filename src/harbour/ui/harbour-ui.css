@@ -856,6 +856,10 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 .hb-postcard .hb-caption { overflow: auto; min-height: 3em; }
 .hb-postcard-actions select { margin-inline-end: auto; background-color: var(--paper); }
 .hb-postcard-actions { display: flex; flex-shrink: 0; justify-content: flex-end; gap: var(--s2); margin-top: 6px; }
+/* "Pull a Print": the dialog's visible title (its accessible name stays Postcard) and the pill's icon-only stamp */
+.hb-postcard-title { margin: 0; font-family: var(--serif); font-size: var(--fs-h3); font-weight: 400; letter-spacing: 0.02em; color: var(--ink); }
+.hb-instr-print svg { width: 16px; height: 16px; }
+@media (max-width: 640px) { .hb-instr-print { padding: 0 4px; } }
 .hb-ui.hb-capturing > :not(.hb-postcard) { visibility: hidden; }
 
 /* ------------------------------------------------------------------ touch and smaller screens

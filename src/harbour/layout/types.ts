@@ -240,6 +240,30 @@ export interface WaterfallAnchorV3 {
   mistOrigin: Vec3;
 }
 
+/**
+ * A levelled ashlar monument plaza on an outer chain island, authored by the archipelago compiler and populated at
+ * runtime by a lazily loaded port monument GLB (origin flush at the plaza top, y = 0; front facing local +Z, seaward
+ * along `yawRad`; the model fits strictly inside `footprint`).
+ */
+export interface PortMonumentAnchorV3 {
+  /** e.g. "monument-tron" */
+  id: string;
+  /** "tron" | "solana" | "base" | "arbitrum" | "bsc" | "polygon" | "hyperliquid" */
+  slug: string;
+  /** Exact layout chain name, e.g. "Hyperliquid L1". */
+  chain: string;
+  /** Mediterranean port archetype, e.g. "carthage-cothon". */
+  archetype: string;
+  /** "/harbour/ports/<slug>.glb" */
+  url: string;
+  /** Plaza top centre (world metres): the GLB origin. */
+  position: [number, number, number];
+  /** Local +Z -> world (sin yawRad, cos yawRad). */
+  yawRad: number;
+  /** Plaza seat [W, D] (m) along local X / Z. */
+  footprint: [number, number];
+}
+
 export interface ArchipelagoAssetsV3 {
   /** Cell GLB URLs for static terrain/architecture/bridges. */
   cells: string[];
@@ -247,6 +271,8 @@ export interface ArchipelagoAssetsV3 {
   occlusionBvh: string;
   /** SHA-256 content manifest digest tying geometry, SDF, fairways, lights & sim seeds. */
   digest: string;
+  /** The seven outer-island monument plazas, sorted by chain. */
+  portMonuments?: PortMonumentAnchorV3[];
 }
 
 export interface HarbourLayout extends IdentityLayout {

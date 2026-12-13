@@ -31,6 +31,72 @@ export const MAX_SPRAY_OARS = 64;
 export const OAR_SPRAY_MAX_DIST = 140;
 export const REEF_SPRAY_MIN_AMP = 0.14;
 
+/**
+ * v3 DEWS storm stacks: the windward basalt ledges of the Pharos Crag and the Shoals reef stacks throw tall plumes
+ * arching downwind in a v3 storm (kind 1 in the same pool and draw: zero extra draw calls, zero allocations). Only the
+ * v3 weather sets a storm level (setStorm); at 0 — every v2 frame — nothing here runs and nothing is tinted.
+ */
+export const MAX_STORM_STACKS = 48;
+/** The storm plumes' pale slate-foam (sRGB), reached by the spray's light uniforms only (SPRAY_FRAG unchanged). */
+export const STORM_FOAM_HEX = "#c8dce0";
+/** The spray's nominal day foam tint (SPRAY_FRAG), the white the slate-foam is measured against. */
+const FOAM_WHITE = [0.92, 0.96, 0.99] as const;
+
+type XZ = readonly [number, number] | readonly number[];
+/** The storm-stack hook the v3 weather drives: ocean-system's SprayService stays as it is. */
+export interface StormSprayTarget {
+  setStormStacks(points: ReadonlyArray<readonly [number, number, number, number]>): void;
+  /** The crag's coastline and the Shoals outline, sampled into stacks here (stormStackAnchors). */
+  setStormOutlines(crag: readonly XZ[] | null | undefined, shoals: readonly XZ[] | null | undefined): void;
+  /** 0 fair … 1 full v3 storm sea. */
+  setStorm(level: number): void;
+  readonly stormStackCount: number;
+}
+/**
+ * The hook rides the spray mesh ("ocean-spray") under a registered symbol — non-enumerable, so clones and JSON never
+ * carry it — and the weather (main bundle) finds it without importing this lazily loaded module.
+ */
+export const STORM_SPRAY_KEY: unique symbol = Symbol.for("hb.stormSpray");
+/** The live spray system's storm hook in this scene, or null. */
+export function stormSprayOf(root: THREE.Object3D): { mesh: THREE.Object3D; target: StormSprayTarget } | null {
+  const mesh = root.getObjectByName("ocean-spray") as (THREE.Object3D & { [STORM_SPRAY_KEY]?: StormSprayTarget }) | undefined;
+  const target = mesh?.[STORM_SPRAY_KEY];
+  return mesh && target ? { mesh, target } : null;
+}
+
+/**
+ * Storm-stack anchors `[x, z, nx, nz]` (outward normals from each outline's centre): the crag's coastline every
+ * `cragStep` m (its basalt ledges), then the Shoals reef outline thinned to its stacks — at most MAX_STORM_STACKS.
+ */
+export function stormStackAnchors(crag: readonly XZ[] | null | undefined, shoals: readonly XZ[] | null | undefined, cragStep = 7):
+  Array<[number, number, number, number]> {
+  const out: Array<[number, number, number, number]> = [];
+  const ring = (pts: readonly XZ[], step: number, cap: number) => {
+    if (pts.length < 3 || cap <= 0) return;
+    let cx = 0, cz = 0;
+    for (const p of pts) { cx += Number(p[0]); cz += Number(p[1]); }
+    cx /= pts.length; cz /= pts.length;
+    const picked: Array<[number, number, number, number]> = [];
+    let carry = step;
+    for (let i = 0; i < pts.length; i++) {
+      const ax = Number(pts[i][0]), az = Number(pts[i][1]);
+      const b = pts[(i + 1) % pts.length], bx = Number(b[0]), bz = Number(b[1]);
+      const len = Math.hypot(bx - ax, bz - az);
+      for (let t = step - carry; t < len; t += step) {
+        const x = ax + (bx - ax) * (t / len), z = az + (bz - az) * (t / len);
+        const nl = Math.hypot(x - cx, z - cz) || 1;
+        picked.push([x, z, (x - cx) / nl, (z - cz) / nl]);
+      }
+      carry = len > 0 ? (carry + len) % step : carry;
+    }
+    const n = Math.min(cap, picked.length, MAX_STORM_STACKS - out.length);
+    for (let j = 0; j < n; j++) out.push(picked[Math.floor((j * picked.length) / n)]);
+  };
+  if (crag?.length) ring(crag, cragStep, 32);
+  if (shoals?.length) ring(shoals, cragStep * 3, MAX_STORM_STACKS - out.length);
+  return out;
+}
+
 const GRAVITY = 9.8;
 const KILL_Y = -0.35;
 const MIN_BOW_SPEED = 0.25;
@@ -192,7 +258,7 @@ function smooth01(lo: number, hi: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export class SpraySystem implements SprayService {
+export class SpraySystem implements SprayService, StormSprayTarget {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   private readonly geo: THREE.InstancedBufferGeometry;
   private readonly mat: THREE.ShaderMaterial;
@@ -251,6 +317,17 @@ export class SpraySystem implements SprayService {
   private readonly oarCamDist = new Float32Array(MAX_SPRAY_OARS);
   private readonly oarPhase = new Float32Array(MAX_SPRAY_OARS);
   private oarCount = 0;
+
+  // Pre-allocated v3 storm stacks (crag ledges, Shoals reef stacks) and the storm level the v3 weather sets
+  private readonly stackX = new Float32Array(MAX_STORM_STACKS);
+  private readonly stackZ = new Float32Array(MAX_STORM_STACKS);
+  private readonly stackNx = new Float32Array(MAX_STORM_STACKS);
+  private readonly stackNz = new Float32Array(MAX_STORM_STACKS);
+  private stackCount = 0;
+  private storm = 0;
+  private stormEmitCarry = 0.5;
+  private readonly foamTint = new THREE.Color();
+  private readonly tmpTint = new THREE.Color();
 
   private tier: SprayTier = "high";
   private maxParticlesCount = SPRAY_BUDGET.high;
@@ -314,6 +391,41 @@ export class SpraySystem implements SprayService {
     this.mesh.receiveShadow = false;
     this.mesh.visible = false;
     this.mesh.raycast = () => {};
+    Object.defineProperty(this.mesh, STORM_SPRAY_KEY, { value: this, enumerable: false, configurable: true });
+    // slate-foam over the nominal foam white, in linear light (the spray's uniforms are linear)
+    const foam = new THREE.Color(STORM_FOAM_HEX);
+    this.foamTint.setRGB(foam.r / FOAM_WHITE[0], foam.g / FOAM_WHITE[1], foam.b / FOAM_WHITE[2]);
+  }
+
+  /** v3: the crag ledges and Shoals reef stacks that throw storm plumes `[x, z, nx, nz]` (stormStackAnchors). */
+  setStormStacks(points: ReadonlyArray<readonly [number, number, number, number]>): void {
+    const n = Math.min(MAX_STORM_STACKS, points.length);
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      const nl = Math.hypot(p[2], p[3]);
+      this.stackX[i] = p[0];
+      this.stackZ[i] = p[1];
+      this.stackNx[i] = nl > 1e-4 ? p[2] / nl : 0;
+      this.stackNz[i] = nl > 1e-4 ? p[3] / nl : 1;
+    }
+    this.stackCount = n;
+  }
+
+  setStormOutlines(crag: readonly XZ[] | null | undefined, shoals: readonly XZ[] | null | undefined): void {
+    this.setStormStacks(stormStackAnchors(crag, shoals));
+  }
+
+  /** v3 storm sea 0..1 (the v3 weather only; v2 never calls it and stays at 0). */
+  setStorm(level: number): void {
+    this.storm = Number.isFinite(level) ? clamp01(level) : 0;
+  }
+
+  get stormStackCount(): number {
+    return this.stackCount;
+  }
+
+  get stormLevel(): number {
+    return this.storm;
   }
 
   get enabled(): boolean {
@@ -496,6 +608,12 @@ export class SpraySystem implements SprayService {
     (u.uSunColor.value as THREE.Color).copy(sunColor);
     (u.uAmbient.value as THREE.Color).copy(ambient);
     u.uNight.value = clamp01(night);
+    if (this.storm > 1e-3) {
+      // v3 storm: the foam reads pale slate (#c8dce0), by the light uniforms alone (zero shader change)
+      const k = 0.6 * this.storm, t = this.foamTint;
+      (u.uSunColor.value as THREE.Color).multiply(this.tmpTint.setRGB(1 + (t.r - 1) * k, 1 + (t.g - 1) * k, 1 + (t.b - 1) * k));
+      (u.uAmbient.value as THREE.Color).multiply(this.tmpTint);
+    }
 
     if (!this.enabled) {
       this.clearLive();
@@ -561,6 +679,7 @@ export class SpraySystem implements SprayService {
       this.emitBows(stepDt, seaAmp, budgetScale, heightAt);
       this.emitReefs(stepDt, time, seaAmp, windX, windZ, budgetScale, heightAt);
       this.emitOars(stepDt, budgetScale, heightAt);
+      if (this.storm > 0.05) this.emitStormStacks(stepDt, time, windX, windZ, budgetScale, heightAt);
     }
 
     this.beginFrame();
@@ -733,7 +852,7 @@ export class SpraySystem implements SprayService {
       const exposure = 0.45 + 0.55 * clamp01((Math.max(swDot, wdDot) + 0.35) / 1.2);
       const crestK = (crest - 0.52) / 0.48;
 
-      this.reefEmitCarry += crestK * crestK * ampK * exposure * dt * 6.5 * budgetScale;
+      this.reefEmitCarry += crestK * crestK * ampK * exposure * dt * 6.5 * budgetScale * (1 + 1.6 * this.storm);
       const count = Math.min(4, Math.floor(this.reefEmitCarry));
       if (count <= 0) continue;
       this.reefEmitCarry -= count;
@@ -754,9 +873,63 @@ export class SpraySystem implements SprayService {
         const seaward = 1.2 + rB * 2.1;
         const pvx = nx * seaward + windX * (2.6 + rA * 3.4);
         const pvz = nz * seaward + windZ * (2.6 + rA * 3.4);
-        const pvy = (3.1 + rC * 4.2) * (0.55 + 0.65 * ampK);
+        const pvy = (3.1 + rC * 4.2) * (0.55 + 0.65 * ampK) * (1 + 0.5 * this.storm);
         const pLife = 0.9 + rA * 0.9;
         const pSize = (0.95 + rB * 1.2) * (0.7 + 0.55 * ampK);
+        this.spawn(px, py, pz, pvx, pvy, pvz, pLife, pSize, 1, alpha, wy);
+      }
+    }
+  }
+
+  /**
+   * v3 storm stacks: on each swell crest the windward crag ledges and reef stacks burst into tall plumes (6–13 m/s up)
+   * that the wind drag (step 1) arches downwind. Kind 1 (the reef mist's shape): the same pool, the same draw.
+   */
+  private emitStormStacks(
+    dt: number,
+    time: number,
+    windX: number,
+    windZ: number,
+    budgetScale: number,
+    heightAt?: (x: number, z: number) => number,
+  ): void {
+    const storm = this.storm;
+    const windLen = Math.hypot(windX, windZ);
+    const wdx = windLen > 1e-4 ? windX / windLen : SWELL_DIR[0];
+    const wdz = windLen > 1e-4 ? windZ / windLen : SWELL_DIR[1];
+    for (let r = 0; r < this.stackCount; r++) {
+      const nx = this.stackNx[r];
+      const nz = this.stackNz[r];
+      // windward: the ledge faces the weather (its outward normal points up-wind or into the swell)
+      const facing = Math.max(-(nx * wdx + nz * wdz), -(nx * SWELL_DIR[0] + nz * SWELL_DIR[1]));
+      if (facing < 0.15) continue;
+      const ax = this.stackX[r];
+      const az = this.stackZ[r];
+      const crest = Math.sin(swellPhase(ax, az, time));
+      if (crest <= 0.35) continue;
+      const crestK = (crest - 0.35) / 0.65;
+      const k = crestK * crestK * storm * smooth01(0.15, 0.85, facing);
+
+      this.stormEmitCarry += k * dt * 9 * budgetScale;
+      const count = Math.min(3, Math.floor(this.stormEmitCarry));
+      if (count <= 0) continue;
+      this.stormEmitCarry -= count;
+
+      const alpha = Math.min(0.6, 0.26 + 0.34 * storm);
+      for (let j = 0; j < count; j++) {
+        const rA = this.nextRand();
+        const rB = this.nextRand();
+        const rC = this.nextRand();
+        const spread = (rA - 0.5) * 3.2;
+        const px = ax + nx * (0.8 + rB * 1.2) - nz * spread;
+        const pz = az + nz * (0.8 + rB * 1.2) + nx * spread;
+        const wy = heightAt ? heightAt(px, pz) : 0;
+        const py = Math.max(0, wy) + 0.5 + rC * 0.9;
+        const pvx = nx * (0.6 + rB) + windX * (3.2 + rA * 3.6);
+        const pvz = nz * (0.6 + rB) + windZ * (3.2 + rA * 3.6);
+        const pvy = (6 + rC * 7) * (0.6 + 0.4 * storm);
+        const pLife = 1.4 + rA * 1.0;
+        const pSize = (1.4 + rB * 1.6) * (0.75 + 0.35 * storm);
         this.spawn(px, py, pz, pvx, pvy, pvz, pLife, pSize, 1, alpha, wy);
       }
     }

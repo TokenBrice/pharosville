@@ -26,6 +26,7 @@ import { setWoodblockLivery } from "../fleet/livery";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import type { WoodblockMaterials } from "./woodblock-materials";
 import type { Waterfalls } from "./waterfalls";
+import type { PortMonuments } from "./port-monuments";
 import { woodblockGlobals } from "./shaders/woodblock";
 import { setWoodblockCivicFire } from "../civic/fx";
 
@@ -227,6 +228,7 @@ export class ArchipelagoSystem implements WorldSystem {
   private materials: WoodblockMaterials | null = null;
   private waterfalls: Waterfalls | null = null;
   private archMist: ArchMist | null = null;
+  private portMonuments: PortMonuments | null = null;
   private offQuality: (() => void) | null = null;
   private clock: MotionClock | null = null;
   private occlusionSet = false;
@@ -239,8 +241,8 @@ export class ArchipelagoSystem implements WorldSystem {
 
     // 1. the press: post chain first (it must precede seal()), then the fleet / livery opt-in
     const post = ctx.services.get("post");
-    const [postMod, matsMod, fallsMod] = await abortable(Promise.all([
-      import("../engine/woodblock-post"), import("./woodblock-materials"), import("./waterfalls"),
+    const [postMod, matsMod, fallsMod, portsMod] = await abortable(Promise.all([
+      import("../engine/woodblock-post"), import("./woodblock-materials"), import("./waterfalls"), import("./port-monuments"),
     ]), signal);
     signal?.throwIfAborted();
     post?.enableWoodblock(postMod, ctx);
@@ -294,6 +296,13 @@ export class ArchipelagoSystem implements WorldSystem {
       this.archMist = new ArchMist(mistFrame, layout.seaLevel ?? 0);
       ctx.scene.add(this.archMist.mesh);
     }
+
+    // 7. the 7 outer Mediterranean port hero monuments (lazy-loaded AFTER pv:first-fleet-frame: 0 first-frame bytes)
+    const monuments = assets?.portMonuments ?? [];
+    if (monuments.length) {
+      this.portMonuments = new portsMod.PortMonuments();
+      this.portMonuments.init(ctx, monuments, this.materials);
+    }
   }
 
   private async loadOcclusion(ctx: EngineContext, url: string): Promise<void> {
@@ -319,6 +328,10 @@ export class ArchipelagoSystem implements WorldSystem {
   update(frame: FrameState, ctx: EngineContext): void {
     if (!this.active) return;
     this.materials?.update(ctx);
+    if (this.portMonuments) {
+      const wind = ctx.services.get("life")?.wind ?? 0.35;
+      this.portMonuments.update(frame.delta, wind, ensureMotionService(ctx).reduced);
+    }
     if (!this.waterfalls && !this.archMist) return;
     this.clock ??= new MotionClock(ensureMotionService(ctx));
     const time = this.clock.step(frame.delta), night = ctx.uniforms.uNight.value;
@@ -338,6 +351,8 @@ export class ArchipelagoSystem implements WorldSystem {
     this.offQuality = null;
     this.waterfalls?.dispose();
     this.waterfalls = null;
+    this.portMonuments?.dispose();
+    this.portMonuments = null;
     if (this.archMist) {
       ctx.scene.remove(this.archMist.mesh);
       this.archMist.dispose();
