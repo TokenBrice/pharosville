@@ -777,3 +777,5 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
   .hb-control { border-color: ButtonText; }
 }
 .hb-stamp { white-space: nowrap; }
+.hb-proscenium:not([data-season="spring"]) .hb-pros-spring,
+.hb-proscenium:not([data-season="autumn"]) .hb-pros-autumn { display: none; }

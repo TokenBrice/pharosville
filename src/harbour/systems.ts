@@ -26,6 +26,7 @@ class LazyVegetationSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     const { VegetationSystem } = await abortable(import("./world/vegetation-system"), ctx.signal);
     ctx.signal?.throwIfAborted();
     this.system = new VegetationSystem();
@@ -44,6 +45,7 @@ export class LazyGroundCoverSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
+    if (ctx.services.get("layout")?.version === 3) return;
     const { GroundCoverSystem } = await abortable(import("./world/groundcover-system"), ctx.signal);
     ctx.signal?.throwIfAborted();
     this.system = new GroundCoverSystem();

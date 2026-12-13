@@ -57,42 +57,66 @@ export async function consumeBinary(assets: AssetStore, url: string): Promise<Ar
  */
 export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "high"): void {
   if (assets.signal.aborted) return;
-  const island = assets.prefetch(ISLAND_URL);
   void assets.prefetch(LIGHTHOUSE_URL);
   const civic = assets.json<CivicManifest>(`${CIVIC_BASE}manifest.json`).catch(() => null);
   const kit = assets.json<KitManifest>(`${KIT_BASE}manifest.json`).catch(() => null);
-  const layout = assets.json<HarbourLayout>(layoutUrl).catch(() => null);
-  void island.then(() => {
+  const layoutP = assets.json<HarbourLayout>(layoutUrl).catch(() => null);
+  const prefetchCivicAndKit = (gate: Promise<unknown>, layout: HarbourLayout | null) => {
+    void Promise.all([gate, civic]).then(([, manifest]) => {
+      if (assets.signal.aborted) return;
+      const files = new Set(layout?.civic?.map((plot) => manifest?.kinds[plot.kind]?.file));
+      for (const file of files) if (file) void assets.prefetch(CIVIC_BASE + file);
+    });
+    void Promise.all([gate, kit]).then(([, manifest]) => {
+      if (assets.signal.aborted) return;
+      for (const h of manifest?.hulls ?? []) {
+        void assets.prefetch(KIT_BASE + h.file);
+        if (h.lod) void assets.prefetch(KIT_BASE + h.lod);
+      }
+      for (const p of manifest?.props ?? []) void assets.prefetch(KIT_BASE + p.file);
+    });
+  };
+  void layoutP.then((layout) => {
     if (assets.signal.aborted) return;
-    for (const u of [TERRAIN_SPLAT_URL, TERRAIN_TOPO_URL]) void assets.texture(u, false).catch(() => {});
-    void assets.prefetch(VEGETATION_URL);
-    void prefetchBinary(assets, VEGETATION_INSTANCES_URL).catch(() => {});
-    void prefetchBinary(assets, GROUNDCOVER_URL).catch(() => {});
-    void import("../world/shaders/terrain").catch(() => {});
-    void import("../ocean/ocean-material").catch(() => {});
-    void import("../world/vegetation-system").catch(() => {});
-    void import("../world/groundcover-system").catch(() => {});
-    void import("../ocean/wake-collars").catch(() => {});
-    if (initialTier !== "low") {
-      void import("../ocean/projected-grid").catch(() => {});
-      void import("../ocean/wake-ribbons").catch(() => {});
-      if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
+    if (layout?.version === 3) {
+      const cells = layout.archipelago?.cells ?? [];
+      const worldReady = Promise.all(cells.map((url) => assets.prefetch(url)));
+      if (layout.archipelago?.occlusionBvh) void prefetchBinary(assets, layout.archipelago.occlusionBvh).catch(() => {});
+      void import("../engine/woodblock-post").catch(() => {});
+      void import("../world/woodblock-materials").catch(() => {});
+      void import("../world/waterfalls").catch(() => {});
+      void import("../sky/woodblock-sky").catch(() => {});
+      void import("../ocean/ocean-material").catch(() => {});
+      void import("../ocean/sail-reflections").catch(() => {});
+      void import("../weather/precip").catch(() => {});
+      void import("../weather/lightning").catch(() => {});
+      void import("../weather/rainbow").catch(() => {});
+      // On v3 the cell GLBs are ~550 KB total (vs 1.63 MB v2 island), so civic/kit packs can start immediately.
+      prefetchCivicAndKit(Promise.resolve(), layout);
+      void worldReady;
+      return;
     }
-    void import("../weather/precip").catch(() => {});
-    void import("../weather/lightning").catch(() => {});
-    void import("../weather/rainbow").catch(() => {});
-  });
-  void Promise.all([island, civic, layout]).then(([, manifest, layout]) => {
-    if (assets.signal.aborted) return;
-    const files = new Set(layout?.civic?.map((plot) => manifest?.kinds[plot.kind]?.file));
-    for (const file of files) if (file) void assets.prefetch(CIVIC_BASE + file);
-  });
-  void Promise.all([island, kit]).then(([, manifest]) => {
-    if (assets.signal.aborted) return;
-    for (const h of manifest?.hulls ?? []) {
-      void assets.prefetch(KIT_BASE + h.file);
-      if (h.lod) void assets.prefetch(KIT_BASE + h.lod);
-    }
-    for (const p of manifest?.props ?? []) void assets.prefetch(KIT_BASE + p.file);
+    const island = assets.prefetch(ISLAND_URL);
+    void island.then(() => {
+      if (assets.signal.aborted) return;
+      for (const u of [TERRAIN_SPLAT_URL, TERRAIN_TOPO_URL]) void assets.texture(u, false).catch(() => {});
+      void assets.prefetch(VEGETATION_URL);
+      void prefetchBinary(assets, VEGETATION_INSTANCES_URL).catch(() => {});
+      void prefetchBinary(assets, GROUNDCOVER_URL).catch(() => {});
+      void import("../world/shaders/terrain").catch(() => {});
+      void import("../ocean/ocean-material").catch(() => {});
+      void import("../world/vegetation-system").catch(() => {});
+      void import("../world/groundcover-system").catch(() => {});
+      void import("../ocean/wake-collars").catch(() => {});
+      if (initialTier !== "low") {
+        void import("../ocean/projected-grid").catch(() => {});
+        void import("../ocean/wake-ribbons").catch(() => {});
+        if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
+      }
+      void import("../weather/precip").catch(() => {});
+      void import("../weather/lightning").catch(() => {});
+      void import("../weather/rainbow").catch(() => {});
+    });
+    prefetchCivicAndKit(island, layout);
   });
 }

@@ -47,9 +47,10 @@ it("mounts the v3 proscenium beneath the chrome: decorative, inert, never in the
   expect(layer.style.pointerEvents).toBe("none");
   expect(layer.querySelectorAll("[data-corner] svg")).toHaveLength(4);
   expect(layer.querySelector("button, a, [tabindex]")).toBeNull();
-  // the frame hook lays the corners and respects the Atlas parting
+  // the frame hook lays the corners, inherits parent visibility (so capture hides it), and respects the Atlas parting
   act(() => f.frame());
-  expect(layer.style.visibility).toMatch(/visible|hidden/);
+  expect(layer.style.visibility).toMatch(/^$|hidden/);
+  expect(Number(layer.style.opacity)).toBeGreaterThan(0);
   await act(async () => {});
 });
 

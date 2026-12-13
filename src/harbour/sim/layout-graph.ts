@@ -538,17 +538,46 @@ function noGoZones(layout: HarbourLayout): Vec2[][] {
   return polys;
 }
 
-/** v3 conflict zones: every conflict id's lane hops as capsules (a span lane without one is zoned by its span). */
+/**
+ * v3 conflict zones: every conflict id's lane hops as capsules (a span lane without one is zoned by its span).
+ * When a conflict edge terminates at a shared non-conflict through-junction (≥2 distinct non-conflict
+ * neighbours, so unrelated traffic passes through that node), restrict the zone to the edge's pinned
+ * span-gate hops (when present) or interior hops clear of the shared junction so through-traffic outside
+ * the bottleneck does not falsely collide with it.
+ */
 function conflictZones(graph: LaneGraph): ConflictZone[] {
   if (!graph.meta || !graph.hopMeta) return [];
-  const caps = new Map<string, Array<[number, number, number, number, number]>>();
+  const nonConflictNbrs = Array.from({ length: graph.n }, () => new Set<number>());
+  const byEdge = Array.from({ length: graph.meta.length }, () => [] as Array<[number, number]>);
   for (const [hop, k] of graph.hopMeta) {
     const m = graph.meta[k], a = Math.floor(hop / graph.n), b = hop % graph.n;
+    byEdge[k].push([a, b]);
+    if (!m.conflictIds.length && !m.spanId) { nonConflictNbrs[a].add(b); nonConflictNbrs[b].add(a); }
+  }
+  const shared = new Uint8Array(graph.n);
+  for (let i = 0; i < graph.n; i++) if (nonConflictNbrs[i].size >= 2) shared[i] = 1;
+  const caps = new Map<string, Array<[number, number, number, number, number]>>();
+  for (let k = 0; k < graph.meta.length; k++) {
+    const m = graph.meta[k], hops = byEdge[k];
+    if (!hops.length) continue;
     const zoneIds = m.conflictIds.length ? m.conflictIds : m.spanId ? [`span:${m.spanId}`] : [];
-    for (const id of zoneIds) {
-      let list = caps.get(id);
-      if (!list) caps.set(id, (list = []));
-      list.push([graph.x[a], graph.z[a], graph.x[b], graph.z[b], m.widthM / 2]);
+    if (!zoneIds.length) continue;
+    const touchesShared = hops.some(([a, b]) => shared[a] || shared[b]);
+    let kept = hops;
+    if (touchesShared) {
+      const pinnedHops = m.spanId && graph.pinned ? hops.filter(([a, b]) => graph.pinned![a] && graph.pinned![b]) : [];
+      if (pinnedHops.length) kept = pinnedHops;
+      else {
+        const interior = hops.filter(([a, b]) => !shared[a] && !shared[b]);
+        if (interior.length) kept = interior;
+      }
+    }
+    for (const [a, b] of kept) {
+      for (const id of zoneIds) {
+        let list = caps.get(id);
+        if (!list) caps.set(id, (list = []));
+        list.push([graph.x[a], graph.z[a], graph.x[b], graph.z[b], m.widthM / 2]);
+      }
     }
   }
   return [...caps.keys()].sort().map((id) => makeZone(id, caps.get(id)!));

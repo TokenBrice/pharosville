@@ -19,7 +19,6 @@ const TRANSFORM: Record<ProsceniumCorner, string> = {
   bl: "translate(calc(var(--hb-pros-shift, 0px) - var(--hb-pros-part, 0) * 30%), calc(var(--hb-pros-part, 0) * 80%))",
   br: "translate(calc(var(--hb-pros-shift, 0px) + var(--hb-pros-part, 0) * 30%), calc(var(--hb-pros-part, 0) * 80%)) scaleX(-1)",
 };
-const SEASON_CSS = ".hb-proscenium:not([data-season=spring]) .hb-pros-spring,.hb-proscenium:not([data-season=autumn]) .hb-pros-autumn{display:none}";
 
 /**
  * The v3 camera proscenium (MASTER_PLAN §5.3): woodblock pine boughs and crag lips in the frame corners, above the
@@ -45,7 +44,6 @@ function ProsceniumV3({ store }: { store: HarbourUIStore }) {
   }, [store]);
   return <div ref={ref} className="hb-proscenium" data-season={season} aria-hidden="true"
     style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none", contain: "strict", willChange: "opacity" }}>
-    <style>{SEASON_CSS}</style>
     {CORNERS.map((corner) => <div key={corner} data-corner={corner}
       style={{ position: "absolute", display: "none", transform: TRANSFORM[corner] }}>
       <svg viewBox={corner[0] === "t" ? PROSCENIUM_VIEWBOX : PROSCENIUM_CRAG_VIEWBOX} width="100%" height="100%" overflow="visible" focusable="false"

@@ -56,7 +56,8 @@ scope.onmessage = ({ data: m }) => {
     L.slots.length = base;
     layoutKey = m.model.planKey;
     // Allocate directly: playback, separation and one-off voyages belong only to the main sim.
-    const plan = buildPlan(m.model, L);
+    const plannedPaths = new Map<string, ReturnType<typeof buildPlanLegPath>>();
+    const plan = buildPlan(m.model, L, plannedPaths);
     const known = new Set(m.knownPlainPaths);
     const sailing = plan.boats.filter((_, i) => m.model.boats[i].state !== "shoals" && m.model.boats[i].state !== "wrecked");
     const requests = planPathRequests(sailing, m.nowMs, (key) => known.has(key));
@@ -67,7 +68,9 @@ scope.onmessage = ({ data: m }) => {
     };
     for (const request of [...requests.now, ...requests.soon]) {
       const key = pathKey(...request);
-      const { path, bad } = buildPlanLegPath(L, base, ...request);
+      // Plain & zone-avoiding legs never depend on later overflow rafts; reuse paths already built during zone reservation.
+      const reuse = (request[3] & 0x7f) === 0 ? plannedPaths.get(key) : undefined;
+      const { path, bad } = reuse ?? buildPlanLegPath(L, base, ...request);
       // One unsafe leg must never fail the whole fleet: the flag travels with the path and the main
       // sim handles it per boat (badOuting / route-unavailable hold), as before S16-I6.
       prepared.paths.push([key, path, bad]);

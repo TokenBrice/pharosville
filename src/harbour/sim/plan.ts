@@ -265,7 +265,7 @@ function ladder(cls: HullClass): HullClass[] {
   return [cls, ...CLASS_ORDER.slice(Math.max(0, i - 2), i).reverse()];
 }
 
-export function buildPlan(model: HarbourModel, L: SimLayout): Plan {
+export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<string, { path: PathRec; bad: boolean }>): Plan {
   const timelines: Timeline[] = [];
   const titanBlocks: Timeline[] = [];
   const titanBookings = new Map<string, { slot: number; foot: HullFootprint; tl: Timeline }>();
@@ -325,7 +325,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout): Plan {
   const zoneLog: ZoneReservation[] = [];
   let zoneHolds = 0, zoneAvoided = 0, zoneConflicts = 0;
   const baseSlots = L.slots.length;
-  const legPaths = new Map<string, { path: PathRec; bad: boolean }>();
+  const legPaths = outPaths ?? new Map<string, { path: PathRec; bad: boolean }>();
   const zoneTm = newLegTiming();
   const slotNearZone = new Uint8Array(baseSlots);
   if (zoned) {

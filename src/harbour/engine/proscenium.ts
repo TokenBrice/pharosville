@@ -118,7 +118,7 @@ export class Proscenium {
     this.opacity += (target - this.opacity) * -Math.expm1(-Math.max(0, dt) * 10);
     const part = smooth(PART_FROM, PART_TO, frame.atlasMix);
     const style = this.element.style;
-    this.write("vis", masks.length ? "visible" : "hidden", v => { style.visibility = v; });
+    this.write("vis", masks.length ? "" : "hidden", v => { style.visibility = v; });
     this.write("op", String(Math.round(this.opacity * (1 - part) * 1000) / 1000), v => { style.opacity = v; });
     const path = masks.map(r => `M${r.left} ${r.top}H${r.right}V${r.bottom}H${r.left}Z`).join("");
     this.write("clip", path ? `path("${path}")` : "none", v => { style.clipPath = v; });

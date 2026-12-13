@@ -40,11 +40,15 @@ function asternArc(L: SimLayout, start: Vec2, h: number, straight: number, loa: 
     const run = straight * sk;
     let straightOk = Infinity;
     for (let k = 1; k <= 6; k++) straightOk = Math.min(straightOk, hullClearance(L.hard, start[0] + d0x * (run * k) / 6, start[1] + d0z * (run * k) / 6, h, loa, beam) - atBerth);
+    if (best && best.rank >= 1 && straightOk - 0.3 < 0) continue;
     // widest turn that fits: a tight fairway gets a slow, tight turn (warped round on her lines)
     for (const rk of [1.25, 0.9, 0.65, 0.45]) {
       const R = Math.max(4, loa * rk);
       for (const side of [1, -1]) {
         for (const phi of [Math.PI / 2, Math.PI / 3, (2 * Math.PI) / 3, Math.PI / 6, (5 * Math.PI) / 6]) {
+          // Exact upper bound on a clear arc's score (clear=3, ahead<=0.8, align<=1)
+          const maxClearScore = 4.800001 - phi * 0.08 - (1.25 - rk) * 0.5 - (1 - sk);
+          if (best && best.rank === 2 && maxClearScore <= best.score) continue;
           let px = start[0] + d0x * run, pz = start[1] + d0z * run, m = m0;
           const rev: Vec2[] = [start, [px, pz]];
           const steps = Math.max(4, Math.ceil((phi * R) / 0.75)), stepL = (phi * R) / steps;
@@ -54,17 +58,18 @@ function asternArc(L: SimLayout, start: Vec2, h: number, straight: number, loa: 
             px += Math.sin(m) * stepL; pz += Math.cos(m) * stepL;
             rev.push([px, pz]);
             worst = Math.min(worst, hullClearance(L.hard, px, pz, m + Math.PI, loa, beam) - 0.3);
+            if (worst < 0 && best && best.rank >= 1) break;
           }
+          const clear = worst >= 0;
+          if (best && (clear ? 2 : 0) < best.rank) continue;
           const hc = m - Math.PI;
           const [hx, hz] = dirOf(hc);
           const tx = target[0] - px, tz = target[1] - pz, tl = hypot(tx, tz) || 1;
           const align = (hx * tx + hz * tz) / tl;
           // room ahead of the bow once turned
           const ahead = Math.min(L.hard(px + hx * loa * 0.6, pz + hz * loa * 0.6), L.hard(px + hx * loa * 1.2, pz + hz * loa * 1.2)) - beam / 2;
-          const clear = worst >= 0;
           const score = (clear ? 3 : Math.max(-4, worst) * 2) + (ahead >= 0.5 ? 0.8 : Math.max(-2, ahead) * 0.5) + align - phi * 0.08 - (1.25 - rk) * 0.5 - (1 - sk);
-          if (best && (clear ? 2 : 0) < best.rank) continue;
-          if (best && !clear && score <= best.score) continue;
+          if (best && (!clear || best.rank === 2) && score <= best.score) continue;
           const rank = clear ? (onward([px, pz], hc) ? 2 : 1) : 0;
           if (!best || rank > best.rank || (rank === best.rank && score > best.score)) best = { rev, cusp: [px, pz], hc, score, rank };
         }
