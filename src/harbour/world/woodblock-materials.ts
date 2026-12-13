@@ -12,6 +12,7 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import type { WorldUniforms } from "../engine/uniforms";
+import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
@@ -29,11 +30,13 @@ const smooth = (x: number, a: number, b: number) => { const t = Math.min(1, Math
 
 /**
  * Mood weights from the light state: night closes the day; a low sun splits into dawn (morning) or dusk (evening);
- * storm cover (DEWS ALERT+) and stale fog take their share last. Weights sum to 1.
+ * storm cover (DEWS ALERT+) and stale fog take their share last. Weights sum to 1. The golden hours are long: the
+ * dusk palette already warms a late-afternoon sun (sunY < LOW_SUN_TOP) so the press never reads as noon overcast.
  */
+export const LOW_SUN_TOP = 0.62;
 export function moodWeights(s: { night: number; sunY: number; hour: number; storm?: number; stale?: number }): MoodWeights {
   const night = Math.min(1, Math.max(0, s.night)), day = 1 - night;
-  const low = (1 - smooth(s.sunY, 0.08, 0.45)) * day;
+  const low = (1 - smooth(s.sunY, 0.1, LOW_SUN_TOP)) * day;
   const morning = s.hour < 12 ? 1 : 0;
   const w: MoodWeights = { dawn: low * morning, dusk: low * (1 - morning), noon: day - low, night, storm: 0, stale: 0 };
   const storm = Math.min(1, Math.max(0, s.storm ?? 0)) * 0.85, stale = Math.min(1, Math.max(0, s.stale ?? 0)) * 0.8;
@@ -66,6 +69,24 @@ export function blendMood(weights: Partial<MoodWeights>, out?: LinearMood): Line
 /** DEWS aizuri-e saturation for the live band (CALM when unknown). */
 export function aizuriSatFor(band: string | null | undefined): number {
   return band && Object.hasOwn(DEWS_AIZURI_SAT, band) ? DEWS_AIZURI_SAT[band as keyof typeof DEWS_AIZURI_SAT] : DEWS_AIZURI_SAT.CALM;
+}
+
+/**
+ * Law 3 aizuri-e for the shown weather: the band's saturation, never above what the storm deck itself implies. The
+ * storm grade (0..1, eased with the cloud cover) contracts smoothly toward WARNING, so a storm sky always prints in
+ * Prussian indigo even while the band is unknown or a cover override (?cloud=) runs ahead of the reading.
+ */
+export function aizuriSatForWeather(band: string | null | undefined, storm: number): number {
+  const s = Math.min(1, Math.max(0, storm));
+  return Math.min(aizuriSatFor(band), 1 - (1 - DEWS_AIZURI_SAT.WARNING) * s);
+}
+
+/** Dev only: ?dews= / ?weather=CALM|WATCH|ALERT|WARNING|DANGER pins the band before (or without) the weather service. */
+export function devDewsBand(search: string | null = typeof location === "undefined" ? null : location.search): string | null {
+  if (!import.meta.env.DEV || search === null) return null;
+  const q = sceneParams(search);
+  const band = (q.get("dews") ?? q.get("weather") ?? "").trim().toUpperCase();
+  return Object.hasOwn(DEWS_AIZURI_SAT, band) ? band : null;
 }
 
 const FOLIAGE = /foliage|tree|pine|cypress|olive|palm|leaf|leaves|canopy|crown|papyrus|lotus|reed|grass|hedge|blossom|almond|pomegranate|vine|shrub|bush|niwaki/i;
@@ -112,6 +133,7 @@ export class WoodblockMaterials {
   private readonly mood = blendMood({ noon: 1 });
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private lite = false;
+  private readonly devBand = devDewsBand();
 
   constructor(world: WorldUniforms, pool?: PoolLike) {
     const black = pool?.uPoolTex ?? { value: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }) };
@@ -230,7 +252,7 @@ export class WoodblockMaterials {
     blendMood(moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale }), this.mood);
     this.shared.uWbValue.value = (1 - 0.58 * night) * (1 - 0.32 * storm);
     this.shared.uWbFog.value = Math.max(0.00012, W.uFogDensity.value * 0.55);
-    woodblockGlobals.uAizuriSat.value = aizuriSatFor(ctx.services.get("weather")?.band ?? null);
+    woodblockGlobals.uAizuriSat.value = aizuriSatForWeather(ctx.services.get("weather")?.band ?? this.devBand, storm);
     const sun = ctx.services.get("sun");
     const map = sun?.key.shadow.map?.depthTexture ?? null;
     const p = this.shared.uWbShadowP.value as THREE.Vector4;
