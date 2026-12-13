@@ -36,7 +36,9 @@ export async function buildAssetRegistry(output) {
   const layout = JSON.parse(await readFile(resolve(root, "src/harbour/data/layout.json"), "utf8"));
   const kitFiles = [...kit.hulls.flatMap((h) => [h.file, h.lod].filter(Boolean)), ...kit.props.map((p) => p.file)]
     .map((file) => `/harbour/kit/${file}`);
-  const civicFiles = [...new Set(layout.civic.map((p) => `/harbour/civic/${civic.kinds[p.kind].file}`))];
+  // v3 civic includes compiler-built kinds (the Alexandrian warehouse hall lives inside archipelago-*.glb),
+  // so only kinds the civic kit manifest ships enter the eager civic pack.
+  const civicFiles = [...new Set(layout.civic.filter((p) => civic.kinds[p.kind]).map((p) => `/harbour/civic/${civic.kinds[p.kind].file}`))];
   if (kitFiles.length !== 61 || new Set(kitFiles).size !== 61 || civicFiles.length !== 17) throw new Error("Unexpected eager pack membership");
   for (const [name, files] of [["kit.pack", kitFiles], ["civic.pack", civicFiles]]) {
     const parts = [], rows = []; let offset = 0;
@@ -64,6 +66,9 @@ export async function buildAssetRegistry(output) {
       if (!registry.models[original]) registry.models[original] = { url: await emitBr(original.slice(1), await readFile(file), "model/gltf-binary") };
     } else if (original.endsWith(".bin")) {
       registry.urls[original] = await emitBr(original.slice(1), await readFile(file), "application/octet-stream");
+    } else if (original.endsWith(".bvh")) {
+      // Ride the existing `/harbour/_immutable/:hash/*.bin.br` header rule (octet-stream + Content-Encoding: br).
+      registry.urls[original] = await emitBr(original.slice(1) + ".bin", await readFile(file), "application/octet-stream");
     } else registry.urls[original] = await emit(original.slice(1), await readFile(file));
   }
   const { data: rgba, info } = await sharp(resolve(root, "assets/harbour/sea-sdf.png")).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -113,7 +118,15 @@ export async function buildAssetRegistry(output) {
   let css = await readFile(resolve(root, "public/arrival-shell.css"), "utf8");
   for (const [from, to] of Object.entries(registry.urls)) css = css.replaceAll(from, to);
   registry.urls["/arrival-shell.css"] = await emit("arrival-shell.css", Buffer.from(css));
-  const LOW_PRIORITY_PRELOADS = new Set([
+  const v3 = layout.version === 3;
+  // v3 (Archipelago): sea + manifests first; cells, lighthouse, occlusion BVH and fairways trail at low priority.
+  // The legacy v2 island/terrain/vegetation/groundcover set is not on the v3 first frame.
+  const LOW_PRIORITY_PRELOADS = new Set(v3 ? [
+    ...(layout.archipelago?.cells ?? []),
+    "/harbour/lighthouse.glb",
+    ...(layout.archipelago?.occlusionBvh ? [layout.archipelago.occlusionBvh] : []),
+    ...(layout.sea.fairways ? [layout.sea.fairways] : []),
+  ] : [
     "/harbour/island.glb",
     "/harbour/lighthouse.glb",
     "/harbour/terrain-splat.webp",
@@ -122,7 +135,15 @@ export async function buildAssetRegistry(output) {
     "/harbour/flora/vegetation-instances.bin",
     "/harbour/groundcover.bin",
   ]);
-  registry.preloads = [
+  registry.preloads = (v3 ? [
+    layout.sea.sdf,
+    ...(layout.sea.fairways ? [layout.sea.fairways] : []),
+    "/harbour/civic/manifest.json",
+    "/harbour/kit/manifest.json",
+    ...(layout.archipelago?.cells ?? []),
+    ...(layout.archipelago?.occlusionBvh ? [layout.archipelago.occlusionBvh] : []),
+    "/harbour/lighthouse.glb",
+  ] : [
     layout.sea.sdf,
     "/harbour/civic/manifest.json",
     "/harbour/kit/manifest.json",
@@ -133,7 +154,7 @@ export async function buildAssetRegistry(output) {
     "/harbour/flora/vegetation.glb",
     ...(registry.urls["/harbour/flora/vegetation-instances.bin"] ? ["/harbour/flora/vegetation-instances.bin"] : []),
     ...(registry.urls["/harbour/groundcover.bin"] ? ["/harbour/groundcover.bin"] : []),
-  ].map((original) => ({
+  ]).map((original) => ({
     url: registry.models[original]?.url ?? registry.urls[original],
     ...(LOW_PRIORITY_PRELOADS.has(original) ? { fetchpriority: "low" } : {}),
   }));

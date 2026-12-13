@@ -17,6 +17,7 @@ import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import { deserializeOcclusionBVH } from "../engine/bvh";
 import { abortable } from "../engine/transport";
+import { assetUrl } from "../engine/assets";
 import { getHarbourMaterials } from "./materials";
 import { disableWoodblockFleet, enableWoodblockFleet } from "../fleet/fleet-material";
 import { setWoodblockLivery } from "../fleet/livery";
@@ -119,7 +120,8 @@ export class ArchipelagoSystem implements WorldSystem {
 
   private async loadOcclusion(ctx: EngineContext, url: string): Promise<void> {
     try {
-      const res = await fetch(url, ctx.signal ? { signal: ctx.signal } : undefined);
+      // production: the hashed Brotli `.bin.br` transport (HTTP decodes it); dev/tests pass through
+      const res = await fetch(assetUrl(url), ctx.signal ? { signal: ctx.signal } : undefined);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const bvh = deserializeOcclusionBVH(new Uint8Array(await res.arrayBuffer()));
       if (ctx.signal?.aborted) return;

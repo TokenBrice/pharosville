@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import sharp from "sharp";
@@ -31,7 +31,18 @@ for (const file of registry.files) {
   }
 }
 assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 61]);
-assert.equal(Object.keys(registry.models).length, 103);
+// Every GLB shipped under public/harbour (kit, civic, v2 legacy and the v3 archipelago cells) has exactly one transport.
+const walk = async (dir) => (await Promise.all((await readdir(dir, { withFileTypes: true }))
+  .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
+const shippedGlbs = (await walk(resolve(root, "public/harbour"))).filter((file) => file.endsWith(".glb"))
+  .map((file) => "/" + relative(resolve(root, "public"), file).split("\\").join("/")).sort();
+assert.deepEqual(Object.keys(registry.models).sort(), shippedGlbs);
+// Occlusion BVH rides the `*.bin.br` header rule; its Brotli body must decode to the exact source bytes.
+for (const original of Object.keys(registry.urls).filter((url) => url.endsWith(".bvh"))) {
+  assert.ok(registry.urls[original].endsWith(".bvh.bin.br"), original);
+  const stored = brotliDecompressSync(await readFile(resolve(dist, `.${registry.urls[original]}`)));
+  assert.ok(stored.equals(await readFile(resolve(root, "public" + original))), original);
+}
 let parsed = 0;
 for (const [original, transport] of Object.entries(registry.models)) {
   let bytes;
@@ -96,4 +107,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed} exact GLBs with shipped parser, 61/17 pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 61/17 pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);

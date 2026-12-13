@@ -41,8 +41,14 @@ export const bundleBudgets = {
     // (e-sky), harbour mirror (e-mirror), decorative score (e-score), live welcome HTML/OG card (u-welcome).
     // After the compact active-id fix: 1,225,517 B raw / 409,031 B gzip (hash-only gzip change).
     // Cap = measured + 10%, rounded up to whole bytes.
-    maxRawBytes: 1_348_069,
-    maxGzipBytes: 449_935,
+    // Re-baselined 2026-12-13 for PharosVille 2.0 Archipelago v3 (Phases 1-4, feat/woodblock-archipelago): the
+    // woodblock material set and press shaders, ArchipelagoSystem (v3 cell GLBs, occlusion-BVH picking, waterfalls),
+    // the woodblock hero fleet, Atlas >=9 px vessel glyphs and liveries, proscenium and hidden keylines, Shoals reef,
+    // night luminance, woodblock smoke and Milky Way, Waterline sea/headroom, storm horizon, suyari-gasumi, and the
+    // print-press chart-paper UI (compact header, indigo seal, cartouches, Eight Views watch). Measured 1,411,130 B raw /
+    // 463,726 B gzip (was over the v1.8.0 cap by 63,061 / 13,791 B). Cap = measured + 5%, rounded up.
+    maxRawBytes: 1_481_687,
+    maxGzipBytes: 486_913,
     required: true,
   },
   detailPanels: {
@@ -88,8 +94,11 @@ export const bundleBudgets = {
     // token values (custom properties keep their text verbatim).
     // 2026-11-09 UI art director fixes (B1 guide placement, B2 night washes and the active row, N1-N7): 34,323 B raw /
     // 8,348 B gzip (33.5 / 8.2 KiB), inside the same cap.
-    maxRawBytes: 36 * 1024,
-    maxGzipBytes: 9.1 * 1024,
+    // Re-baselined 2026-12-13 for PharosVille 2.0 Archipelago v3 (Phase 4B print-press chart-paper UI: one-row
+    // compact header, indigo seal, cartouches, Eight Views watch, woodblock night bridge): measured 40,151 B raw /
+    // 9,648 B gzip. Cap = measured + 5%, rounded up.
+    maxRawBytes: 42_159,
+    maxGzipBytes: 10_131,
     required: true,
   },
 };
