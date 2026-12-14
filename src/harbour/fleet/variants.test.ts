@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import airDrafts from "../sim/hull-air-drafts.json";
+import { HULL_PROPORTION_VARIANCE, hullProportions } from "./proportions";
 import { approach, indexVariants, MOORED_LIT, pegLampsLive, pickVariant, sternLampLit, targetSwing, wreckScale } from "./variants";
 
 const HULLS = [
@@ -87,5 +89,39 @@ describe("pegLampsLive (D11 neutral pose)", () => {
     }
     expect(pegLampsLive(undefined)).toBe(false);
     expect(pegLampsLive({ stablecoins: { state: "current" } })).toBe(false);
+  });
+});
+
+describe("hullProportions (v3 per-coin mast / beam variance)", () => {
+  const ids = Array.from({ length: 600 }, (_, i) => `coin-${i}`);
+  it("only ever trims (≤ 5 %), so the planned air draft and beam envelopes hold", () => {
+    expect(HULL_PROPORTION_VARIANCE).toBe(0.05);
+    for (const id of ids) {
+      const p = hullProportions(id);
+      for (const k of [p.mast, p.beam]) {
+        expect(k).toBeLessThanOrEqual(1);
+        expect(k).toBeGreaterThanOrEqual(1 - HULL_PROPORTION_VARIANCE);
+      }
+      expect(hullProportions(id)).toEqual(p);
+    }
+    // spread over the whole band, mast and beam independent
+    const masts = ids.map((id) => hullProportions(id).mast), beams = ids.map((id) => hullProportions(id).beam);
+    expect(Math.max(...masts) - Math.min(...masts)).toBeGreaterThan(0.04);
+    expect(Math.max(...beams) - Math.min(...beams)).toBeGreaterThan(0.04);
+    expect(masts.filter((m, i) => Math.abs(m - beams[i]) < 1e-9).length).toBeLessThan(ids.length / 10);
+  });
+
+  it("keeps the size ladder: a trimmed mast still out-tops the full mast of the class below, family by family", () => {
+    const order = ["skiff", "boat", "small", "medium", "large", "flagship"];
+    const byFamily = new Map<string, Array<{ cls: number; mast: number }>>();
+    for (const h of airDrafts as Array<{ id: string; class: string; masthead_m: number }>) {
+      if (h.id.startsWith("titan_")) continue;   // titans keep their own proportions
+      const fam = h.id.split("_")[0];
+      (byFamily.get(fam) ?? byFamily.set(fam, []).get(fam)!).push({ cls: order.indexOf(h.class), mast: h.masthead_m });
+    }
+    for (const [fam, hulls] of byFamily) {
+      hulls.sort((a, b) => a.cls - b.cls);
+      for (let i = 1; i < hulls.length; i++) expect(hulls[i].mast * (1 - HULL_PROPORTION_VARIANCE), fam).toBeGreaterThan(hulls[i - 1].mast);
+    }
   });
 });

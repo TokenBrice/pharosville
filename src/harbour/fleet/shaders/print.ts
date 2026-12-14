@@ -1,6 +1,8 @@
 import { FLEET_FAR_FRAG } from "../fleet-far";
 import { SAIL_LIGHT_GLSL } from "../sail-light-glsl";
 import { WAVES } from "../../ocean/waves";
+import { PEG_CLOTH_PALETTE } from "../../world/woodblock-palette";
+import { linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM, SAIL_MOTIF_GEOMETRY } from "../livery";
 
 /**
  * E04 coins as print (O5-I1/I2/I6, O1-I2; operator ruling V1, a promise amendment of v1.4.1's full-contrast emblems):
@@ -28,7 +30,55 @@ export function printContrast(discRenderPx: number, dpr: number, highlight = 0):
 }
 
 const f1 = (x: number) => x.toFixed(2);
+const f3 = (x: number) => x.toFixed(3);
 const f6 = (x: number) => x.toFixed(6);
+const lin = (hex: string) => `vec3(${linear(hex).map((v) => v.toFixed(4)).join(", ")})`;
+
+/**
+ * v3 brand cloth (Wave 1A, livery.woodblockSailDye mode 3): the field in the brand, one of six bold motifs in the
+ * secondary (SAIL_MOTIFS, each ≥ 33 % of the cloth, never a checker: checks are the Shoals' distress), a peg-currency
+ * header band for non-USD coins and a thin cream border edge so dark cloth silhouettes against the sea and sky.
+ */
+export const SAIL_BORDER = { min: 0.022, max: 0.09, px: 1.25 } as const;
+const MG = SAIL_MOTIF_GEOMETRY;
+export const BRAND_CLOTH_GLSL = /* glsl */ `
+const vec3 HB_PEG_HEAD[5] = vec3[5](vec3(0.0), ${PEG_HEADER_FAMILIES.map((f) => lin(PEG_CLOTH_PALETTE[f])).join(", ")});
+const vec3 HB_SAIL_CREAM = ${lin(SAIL_CREAM)};
+// 1 where the secondary prints (sail uv: u luff → leech, v head → foot): head band · foot band · two panels ·
+// three panels (the middle one) · diagonal half · bold border frame
+float hbSailMotif(float id, vec2 su, vec2 sw) {
+  vec2 a = sw + 1e-4;
+  if (id < 0.5) return 1.0 - smoothstep(${f3(MG.band)} - a.y, ${f3(MG.band)} + a.y, su.y);
+  if (id < 1.5) return smoothstep(${f3(1 - MG.band)} - a.y, ${f3(1 - MG.band)} + a.y, su.y);
+  if (id < 2.5) return smoothstep(0.5 - a.x, 0.5 + a.x, su.x);
+  if (id < 3.5) return smoothstep(${f3(MG.panel[0])} - a.x, ${f3(MG.panel[0])} + a.x, su.x) * (1.0 - smoothstep(${f3(MG.panel[1])} - a.x, ${f3(MG.panel[1])} + a.x, su.x));
+  if (id < 4.5) { float ad = a.x + a.y; return smoothstep(-ad, ad, su.x + su.y - 1.0); }
+  float am = max(a.x, a.y);
+  return 1.0 - smoothstep(${f3(MG.frame)} - am, ${f3(MG.frame)} + am, min(min(su.x, 1.0 - su.x), min(su.y, 1.0 - su.y)));
+}
+// texel 5 bits (livery.packSailBits): motif + 8 × header + 64 × dark night floor + 128 × far chroma lift
+float hbSailBit(float bits, float unit, float span) { return mod(floor(bits / unit), span); }
+vec3 hbBrandCloth(vec3 field, vec4 trimBits, vec2 su, vec2 sw, float role) {
+  float bits = floor(trimBits.w + 0.5);
+  vec3 trim = hbDyeChroma(trimBits.rgb);
+  vec3 c = mix(field, trim, hbSailMotif(hbSailBit(bits, 1.0, 8.0), su, sw));
+  if (role > 2.5) c = trim;                                  // a titan's head band: the trim
+  else if (role > 1.5) c = mix(c, HB_SAIL_CREAM, 0.12);      // upper sails a breath lighter
+  float header = hbSailBit(bits, 8.0, 8.0);
+  if (header > 0.5) {
+    // the peg-currency header band (non-USD), ruled off from the cloth by a sumi keyline
+    float aa = sw.y + 1e-4;
+    float head = 1.0 - smoothstep(${f3(PEG_HEADER.depth)} - aa, ${f3(PEG_HEADER.depth)} + aa, su.y);
+    float rule = 1.0 - smoothstep(${f3(PEG_HEADER.keyline)} - aa, ${f3(PEG_HEADER.keyline)} + aa, abs(su.y - ${f3(PEG_HEADER.depth + PEG_HEADER.keyline)}));
+    c = mix(c, HB_PEG_HEAD[int(clamp(header, 1.0, 4.0))], head);
+    c = mix(c, vec3(0.018, 0.024, 0.032), rule * 0.85);
+  }
+  // a thin pale cream border edge round the dyed sail (≥ ~1 px, never more than a hem's width)
+  float e = min(min(su.x, 1.0 - su.x), min(su.y, 1.0 - su.y)), am = max(sw.x, sw.y);
+  float bw = clamp(${f3(SAIL_BORDER.px)} * am, ${f3(SAIL_BORDER.min)}, ${f3(SAIL_BORDER.max)});
+  return mix(c, HB_SAIL_CREAM, 1.0 - smoothstep(bw, bw + am + 1e-4, e));
+}
+`;
 const HULL_WAVE_SUM = WAVES.map(
   (wv) => `${f6(wv.amp)} * sin(${f6(wv.k)} * dot(vec2(${f6(wv.dirX)}, ${f6(wv.dirZ)}), p) - ${f6(wv.w)} * t)`,
 ).join(" + ");
@@ -64,6 +114,7 @@ float hbPrintPaper = 0.0;
 // own tile and the clamped edge of the row above. Integers round to themselves, so -1 / -2 / -10 - n stay put.
 float hbFleetSlot() { return floor(vFleetBrand.a + 0.5); }
 ${FLEET_FAR_FRAG}
+${BRAND_CLOTH_GLSL}
 float hbPrintHi() { return smoothstep(${f1(PRINT_HI[0])}, ${f1(PRINT_HI[1])}, vFleetMisc.x); }
 // E04 print law: 0.98 / era = the roundel's diameter in render px
 float hbPrintK(float era) {
@@ -223,7 +274,8 @@ void hbFleetColor(inout vec3 c) {
       float foot = smoothstep(footY - sw.y, footY + sw.y, su.y);
       float edge = squareSail ? foot : max(smoothstep(0.93 - sw.x, 0.93 + sw.x, su.x), foot);
       vec3 base;
-      if (dye.w > 1.5) base = role > 2.5 ? pig : mix(cloth, pig, edge);
+      if (dye.w > 2.5) base = hbBrandCloth(pig, vPaintB, su, sw, role);
+      else if (dye.w > 1.5) base = role > 2.5 ? pig : mix(cloth, pig, edge);
       else if (role > 2.5) base = pig * 0.5;
       else if (role > 1.5) base = mix(cloth, body, 0.65);
       else if (role > 0.5) base = mix(mix(cloth, body, 0.32), pig, edge);
@@ -252,7 +304,7 @@ void hbFleetColor(inout vec3 c) {
     float show = (1.0 - smoothstep(0.2, 0.6, vFleetRig.x)) * clampR;
     if (slot >= 0.0 && !letters && show > 0.0 && er < 0.56) {
       // a thin brand ring round the roundel: a deeper shade on a dyed sail, so it frames it
-      vec3 ringCol = dye.w > 1.5 ? dye.rgb : dye.w > 0.5 ? dye.rgb * 0.42 : vFleetBrand.rgb;
+      vec3 ringCol = dye.w > 2.5 ? vPaintB.rgb : dye.w > 1.5 ? dye.rgb : dye.w > 0.5 ? dye.rgb * 0.42 : vFleetBrand.rgb;
       float ring = smoothstep(0.482 - era, 0.482 + era, er) * (1.0 - smoothstep(0.535 - era, 0.535 + era, er));
       c = mix(c, ringCol, ring * show * mix(0.4, 1.0, k));
       hbSailOpaque = max(hbSailOpaque, ring * show * 0.5);

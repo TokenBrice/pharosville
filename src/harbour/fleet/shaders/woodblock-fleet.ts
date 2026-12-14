@@ -28,6 +28,7 @@
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 import { ATLAS_GLYPH_RAMP, ATLAS_SAIL_BROADEN } from "../atlas-glyph";
+import { WB_NIGHT_CLOTH } from "../livery";
 import { WOODBLOCK_NAV_LAMPS } from "../riding-lights";
 
 /** Batten seams per sail height and the mon-crest ring radii in emblem uv (roundel radius 0.5). */
@@ -138,7 +139,9 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       vec3 shade = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.shade)} * wbHue(uWbClothShade, ${f3(WOODBLOCK_CLOTH_RAMP.shadeHue)});
       vec3 mid = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.mid)};
       vec3 sun = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.sun)} * wbHue(uWbClothSun, ${f3(WOODBLOCK_CLOTH_RAMP.sunHue)});
-      vec3 cloth = mix(mix(shade, mid, wbMid), sun, wbSun) * mix(1.0, 0.36, uNight);
+      // Law 4 (non-emissive): dark v3 brand cloth (texel 5 bit 64) keeps a higher night floor so it still reads
+      float wbDark = vSailDye.w > 2.5 ? mod(floor(floor(vPaintB.w + 0.5) / 64.0), 2.0) : 0.0;
+      vec3 cloth = mix(mix(shade, mid, wbMid), sun, wbSun) * mix(1.0, mix(${f3(WB_NIGHT_CLOTH.floor)}, ${f3(WB_NIGHT_CLOTH.dark)}, wbDark), uNight);
       // bold curved batten ribs: cool sumi-indigo strokes
       float e = abs(fract(q + 0.5) - 0.5), w = min(qw * 1.2, 0.25) + 1e-3;
       float seam = (1.0 - smoothstep(0.045, 0.045 + w, e)) * (1.0 - smoothstep(0.15, 0.3, qw));

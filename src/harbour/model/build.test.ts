@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import LISTING_POLICY from "virtual:pharosville-listing-policy";
 import { makeCoins, makePayloads, PIERED, T0_MS } from "../sim/test-fixtures";
-import { buildHarbourModel, quantizeShares } from "./build";
+import brandColors from "../../../data/brand-colors.json";
+import { brandSecondaryOf, buildHarbourModel, quantizeShares } from "./build";
 import { hullClassFor, rigFor } from "./classify";
 import { isCoreBoat, isTokenizedFund, type CoinRow, type HarbourPayloads } from "./types";
 
@@ -22,7 +23,26 @@ describe("buildHarbourModel", () => {
     const unknown = buildHarbourModel(makePayloads({ coins: [{ id: "never-heard-of-it", name: "X", symbol: "X", pegType: "peggedUSD", circulating: { peggedUSD: 5e6 }, chainCirculating: { Ethereum: { current: 5e6 } }, chains: ["Ethereum"] }] }), T0_MS, opts);
     expect(unknown.boats.map((b) => b.id)).toEqual(["never-heard-of-it"]);
     expect(unknown.boats[0].brandColor).toMatch(/^#[0-9a-f]{6}$/);
+    // a hashed fallback colour has no secondary (the sail derives its own trim)
+    expect(unknown.boats[0].brandSecondary).toBeNull();
     expect(unknown.boats[0].logo).toBeNull();
+  });
+
+  it("carries both brand colours (\"#primary|#secondary\") to the fleet, secondary null when absent", () => {
+    const coin = (id: string) => ({ id, name: id, symbol: id, pegType: "peggedUSD", circulating: { peggedUSD: 5e6 }, chainCirculating: { Ethereum: { current: 5e6 } }, chains: ["Ethereum"] });
+    const m = buildHarbourModel(makePayloads({ coins: [coin("usdt-tether"), coin("usde-ethena"), coin("never-heard-of-it")] }), T0_MS, opts);
+    expect(m.boats.map((b) => b.id).sort()).toEqual(["never-heard-of-it", "usde-ethena", "usdt-tether"]);
+    const brand = brandColors as Record<string, string>;
+    let both = 0;
+    for (const b of m.boats) {
+      const [p, sec] = brand[b.id]?.split("|") ?? [];
+      if (p && /^#[0-9a-f]{6}$/i.test(p)) expect(b.brandColor).toBe(p.toLowerCase());
+      if (p && sec && /^#[0-9a-f]{6}$/i.test(p) && /^#[0-9a-f]{6}$/i.test(sec)) { expect(b.brandSecondary).toBe(sec.toLowerCase()); both++; }
+      else expect(b.brandSecondary).toBeNull();
+    }
+    expect(both).toBe(2);
+    expect(brandSecondaryOf("usdt-tether")).toBe("#57b299");
+    expect(brandSecondaryOf("never-heard-of-it")).toBeNull();
   });
 
   it("is pure and deterministic", () => {

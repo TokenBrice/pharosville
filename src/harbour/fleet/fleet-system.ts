@@ -20,7 +20,9 @@ import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PERCH
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
 import { RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP } from "./riding-lights";
-import { atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, GlyphSpacing } from "./atlas-glyph";
+import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, GlyphSpacing } from "./atlas-glyph";
+import { FLEET_PAINT_TEXELS } from "./shaders/pose";
+import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
@@ -160,8 +162,8 @@ export function buoyScale(dist: number, pxPerM: number, size: number): number {
 }
 const DATA_W = 256;
 const SWELL_ENVELOPE = WAVES.reduce((sum, wave) => sum + wave.amp, 0) + 0.035;
-/** Livery texels per instance (uFleetPaint): topside, trim, deck, coachroof, sail dye. */
-const PAINT_TEXELS = 5;
+/** Livery texels per instance (uFleetPaint): topside, trim, deck, coachroof, sail dye, v3 sail trim (shaders/pose.ts). */
+const PAINT_TEXELS = FLEET_PAINT_TEXELS;
 /**
  * Far away the rig recedes (fleet-material STRUCK): spars weather to slate and rigging drops as a hull shrinks
  * from SPAR_NEAR to SPAR_FAR px LOA, and up to STRIKE_SHARE of the furled hulls (hash-picked) strike theirs, so
@@ -188,6 +190,10 @@ const CLASS_LOA_FALLBACK: Record<HullClass, number> = { flagship: 26, large: 18,
 interface WreckPose { inst: number; x: number; z: number; h: number; scale: number; heel: number; y: number; pitch: number; phi: number }
 interface WreckStaging { instances: WreckPose[]; boards: EpitaphBoards | null; pieces: CovePiece[]; marks: CoveMark[]; lamps: Array<[number, number, number]> }
 interface FleetStaging { commits: Array<() => void>; allocated: number[] }
+
+/** The sail's own paint inputs (paintFor): titan hull key, secondary brand colour, the coin (its motif). */
+interface SailPaintOptions { titan?: string | null; secondary?: string | null; coinId?: string | null }
+const sailPaintOf = (boat: Boat, titan: string | null): SailPaintOptions => ({ titan, secondary: boat.brandSecondary ?? null, coinId: boat.id });
 
 /** A moored hull's cat's-paw sheer side, fixed by her id. */
 const sheerOf = (id: string): number => (hash01(id + "#sheer") < 0.5 ? 1 : -1);
@@ -601,15 +607,23 @@ export class FleetSystem implements WorldSystem {
    * The hull's livery (decorative, hash-picked per coin) into uFleetPaint; 0 texels = the kit's own paint. The
    * sails' dye (texel 4) comes from the brand colour, titans included; none (canvas) for a wreck.
    */
-  private writePaint(inst: number, id: string | null, family: string, brandColor: string | null): void {
+  private writePaint(inst: number, id: string | null, family: string, brandColor: string | null, sail: SailPaintOptions = {}): void {
     const p = this.paint, o = inst * PAINT_TEXELS * 4;
-    p.set(this.paintFor(id, family, brandColor), o);
+    p.set(this.paintFor(id, family, brandColor, sail), o);
     this.uniforms.uFleetPaint.value.needsUpdate = true;
   }
 
-  private paintFor(id: string | null, family: string, brandColor: string | null): Float32Array {
+  /**
+   * `id` = the hull livery's coin (null: the kit's own paint, a titan or a wreck); `sail` carries the sail's own
+   * inputs: the titan hull key (titan_*: her brand-forward livery), the secondary brand colour and the coin id (motif).
+   */
+  private paintFor(id: string | null, family: string, brandColor: string | null, sail: SailPaintOptions = {}): Float32Array {
     const p = new Float32Array(PAINT_TEXELS * 4), o = 0;
-    if (brandColor) { const d = sailDye(brandColor, family); p.set(d.rgb, o + 16); p[o + 19] = d.mode; }
+    if (brandColor) {
+      const d = sailDye(brandColor, family, { titan: sail.titan ?? null, secondary: sail.secondary ?? null, id: sail.coinId ?? id });
+      p.set(d.rgb, o + 16); p[o + 19] = d.mode;
+      if (d.ext) p.set(d.ext, o + 20);
+    }
     if (id) {
       const lv = liveryFor(id, family);
       p.set(linear(TOPSIDE[lv.topside]), o); p[o + 3] = lv.nameBoard ? 1 : 0;
@@ -708,7 +722,7 @@ export class FleetSystem implements WorldSystem {
   private reconcileBoat(boat: Boat, prev: BoatRec | undefined, staging?: FleetStaging): BoatRec | undefined {
     const reserve = isTokenizedFund(boat);
     if (prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass &&
-      prev.source.brandColor === boat.brandColor && prev.dead === (boat.state === "wrecked") &&
+      prev.source.brandColor === boat.brandColor && prev.source.brandSecondary === boat.brandSecondary && prev.dead === (boat.state === "wrecked") &&
       prev.source.nullPeg === boat.nullPeg && prev.reserve === reserve) {
       // pose/sim owns every other reading; no geometry, colour, paint or atlas work. Staged (the common refresh),
       // her new reading lands at commit, with no staged copy of the record.
@@ -726,9 +740,9 @@ export class FleetSystem implements WorldSystem {
       staging.commits.push(() => Object.assign(original, patch));
       return original;
     };
-    const paint = (inst: number, id: string | null, family: string, color: string | null) => {
-      if (!staging || !original) { this.writePaint(inst, id, family, color); return; }
-      const values = this.paintFor(id, family, color);
+    const paint = (inst: number, id: string | null, family: string, color: string | null, sail: SailPaintOptions) => {
+      if (!staging || !original) { this.writePaint(inst, id, family, color, sail); return; }
+      const values = this.paintFor(id, family, color, sail);
       staging.commits.push(() => { this.paint.set(values, inst * PAINT_TEXELS * 4); this.uniforms.uFleetPaint.value.needsUpdate = true; });
     };
     const kit = this.kit!, layout = this.layout!, mesh = this.mesh!;
@@ -744,7 +758,7 @@ export class FleetSystem implements WorldSystem {
     if (prev) {
       // `dead` is the coin's state; `wrecked` is how she is drawn this frame (a dead coin under tow is afloat, 07-M6)
       const reserveChanged = prev.reserve !== reserve;
-      const paintChanged = prev.source.brandColor !== boat.brandColor || prev.variant.family !== variant.family || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
+      const paintChanged = prev.source.brandColor !== boat.brandColor || prev.source.brandSecondary !== boat.brandSecondary || prev.variant.family !== variant.family || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
       if (prev.variant !== variant || prev.scale !== scale || prev.dead !== wrecked) {
         const geomFull = this.geomIds.get(variant.id)!;
         const geomLod = this.geomIds.get(`${variant.id}#lod`) ?? geomFull;
@@ -764,7 +778,7 @@ export class FleetSystem implements WorldSystem {
           geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: radius * scale, bollardSlot: null });
       }
       if (prev.source.brandColor !== boat.brandColor) { prev.brand.set(boat.brandColor); flagPigment(boat.brandColor, prev.flagBrand); }
-      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor);
+      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null));
       if (prev.source.nullPeg !== boat.nullPeg || reserveChanged) {
         prev.reading = sternLampLit(boat, "under-way"); prev.lit = sternLampLit(boat, "moored");
       }
@@ -793,7 +807,7 @@ export class FleetSystem implements WorldSystem {
       swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
     if (staging) { staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false); rec.posed = false; }
-    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor);
+    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null));
     return rec;
   }
 
@@ -1452,7 +1466,12 @@ export class FleetSystem implements WorldSystem {
           this.v.set(sx, bob, sz);
         }
         this.q.setFromEuler(this.e);
-        this.m4.compose(this.v, this.q, this.s.setScalar(b.scale * glyph));
+        // v3: a per-coin mast / beam proportion (proportions.ts: only ever trimmed, so the air draft and
+        // footprint envelopes hold); titans, wrecks and the v2 fleet keep the kit's own proportions
+        const sc = b.scale * glyph;
+        if (this.woodblock && !b.titan && !b.wrecked) { const pr = hullProportions(b.id); this.s.set(sc, sc * pr.mast, sc * pr.beam); }
+        else this.s.setScalar(sc);
+        this.m4.compose(this.v, this.q, this.s);
         mesh.setMatrixAt(b.inst, this.m4);
       }
 
@@ -1466,6 +1485,8 @@ export class FleetSystem implements WorldSystem {
       if (b.visible) { st.visible++; if (g === b.geomFull) st.full++; else st.lod++; }
       // pennants: small hulls strike theirs when small on screen (no speckle across the bay)
       b.flag = b.loa >= 12 ? 1 : b.flag ? (px > 55 ? 1 : 0) : (px > 72 ? 1 : 0);
+      // v3 Atlas: a swollen glyph under way keeps her brand pennant flying (the kit pennant: no extra draw)
+      if (moving && glyph > ATLAS_PENNANT_GLYPH) b.flag = 1;
       const far = b.hi > 0.05 || b.wrecked ? 0 : 1 - THREE.MathUtils.smoothstep(px, SPAR_FAR, SPAR_NEAR);
       // Analytical shapes and their supporting mast survive decorative flag range and rig culling.
       const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale * glyph, b.loa, pxPerM / b.dist);
@@ -1521,7 +1542,8 @@ export class FleetSystem implements WorldSystem {
         b.flag = 0;
       }
       if (poseHull) {
-        const cover = b.reserve ? RESERVE_LINEN : b.brand;
+        // (v3: the cover, pennant and boot-top take her colours in the earth pigment, outside the One Scarlet band)
+        const cover = b.reserve ? RESERVE_LINEN : this.woodblock ? b.flagBrand : b.brand;
         this.writeData(b.inst, b.wrecked ? 0 : 1 - sail, b.wrecked ? 0 : b.swing, b.hi, cover.r, cover.g, cover.b, b.wrecked ? -2 : b.slot, b.wrecked ? 0 : b.flag, far, b.struck);
         // 06-F6: the stern lantern's glass is lit exactly when her stern / riding lamp is (sternLampLit: a peg reading;
         // moored, the hash-picked minority) — the same flag as the riding light below, by day too (dimmed by uLamp)

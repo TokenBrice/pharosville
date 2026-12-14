@@ -7,8 +7,9 @@ import type { EmblemAtlas } from "./emblems";
 import { createFleetMaterials, type FleetUniforms } from "./fleet-material";
 import { BUOY_EASE, BUOY_FAR_SCALE, BUOY_HIDE_PX, buoyScale, FleetSystem } from "./fleet-system";
 import { FLAG_AIR, FLAG_BURGEE, FLAG_DISTRESS, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
-import { DYE_MAX_SAT, flagPigment } from "./livery";
-import { PRINT_FULL_PX, PRINT_HI, PRINT_SOFT_PX, printContrast } from "./shaders/print";
+import { isAlarmScarlet, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
+import { DYE_MAX_SAT, flagPigment, linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM } from "./livery";
+import { BRAND_CLOTH_GLSL, PRINT_FULL_PX, PRINT_HI, PRINT_SOFT_PX, printContrast, SAIL_BORDER } from "./shaders/print";
 
 interface FleetHarness { uniforms: FleetUniforms }
 
@@ -92,6 +93,37 @@ describe("the print law", () => {
 
   it("names the amendment in the ledger's own words", () => {
     expect(PRINT_RULE).toBe("Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.");
+  });
+});
+
+describe("v3 brand cloth on the print (Wave 1A)", () => {
+  it("frames the roundel in the trim on brand cloth and keeps the v2 dye paths as they were", () => {
+    const { shader, dispose } = fleetShader();
+    const fs = shader.fragmentShader;
+    expect(fs).toContain("vec3 ringCol = dye.w > 2.5 ? vPaintB.rgb : dye.w > 1.5 ? dye.rgb : dye.w > 0.5 ? dye.rgb * 0.42 : vFleetBrand.rgb;");
+    // brand cloth first, then the v2 near-white bands and dyed canvas, untouched
+    const brand = fs.indexOf("if (dye.w > 2.5) base = hbBrandCloth("), bands = fs.indexOf("else if (dye.w > 1.5) base = role > 2.5 ? pig : mix(cloth, pig, edge);");
+    expect(brand).toBeGreaterThan(0);
+    expect(bands).toBeGreaterThan(brand);
+    expect(fs).toContain("else if (role > 0.5) base = mix(mix(cloth, body, 0.32), pig, edge);");
+    // the print still lands on top of the motif, and the far law runs last
+    expect(fs.indexOf("c = hbPrint(c, fam, t, a, k, letters);")).toBeGreaterThan(brand);
+    expect(fs.lastIndexOf("hbFarCloth(c);")).toBeGreaterThan(fs.indexOf("c = hbPrint(c, fam, t, a, k, letters);"));
+    dispose();
+  });
+
+  it("draws a thin cream border (≥ ~1 px, capped) and a ruled peg header from the CPU's tables", () => {
+    expect(SAIL_BORDER.min).toBeGreaterThan(0);
+    expect(SAIL_BORDER.max).toBeLessThanOrEqual(0.1);
+    expect(BRAND_CLOTH_GLSL).toContain(`clamp(${SAIL_BORDER.px.toFixed(3)} * am, ${SAIL_BORDER.min.toFixed(3)}, ${SAIL_BORDER.max.toFixed(3)})`);
+    const cream = linear(SAIL_CREAM).map((v) => v.toFixed(4)).join(", ");
+    expect(BRAND_CLOTH_GLSL).toContain(`const vec3 HB_SAIL_CREAM = vec3(${cream});`);
+    for (const fam of PEG_HEADER_FAMILIES) expect(BRAND_CLOTH_GLSL).toContain(`vec3(${linear(PEG_CLOTH_PALETTE[fam]).map((v) => v.toFixed(4)).join(", ")})`);
+    expect(BRAND_CLOTH_GLSL).toContain(`${PEG_HEADER.depth.toFixed(3)} - aa`);
+    // header index 0 (USD) prints no band
+    expect(BRAND_CLOTH_GLSL).toContain("if (header > 0.5) {");
+    // the cream border and header never enter the alarm band
+    expect(isAlarmScarlet(SAIL_CREAM)).toBe(false);
   });
 });
 

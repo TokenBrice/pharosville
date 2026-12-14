@@ -44,6 +44,11 @@ void hbDockedYardJitter(inout vec3 p, inout vec3 n, float node, float furl, floa
 /** uFleetData texels per batch instance (F-fleet3: texel 2 = motion, see FleetUniforms). */
 export const FLEET_DATA_TEXELS = 3;
 /**
+ * Static livery texels per instance in uFleetPaint: topside, trim, deck, coachroof, sail dye (field), and (v3 brand
+ * cloth, Wave 1A) texel 5 = the sail trim: secondary rgb + packed motif / peg header / night floor / far lift bits.
+ */
+export const FLEET_PAINT_TEXELS = 6;
+/**
  * E27 (O2-I4, O7-I9): rig as hairlines. A spar or stay narrower than RIG_FLOOR_PX CSS px is drawn at that width
  * (pushed out along its radial normal: hull-kit bakes the tube's radius into aPaint.y and radial normals on rig
  * corners) and fades by true / drawn width, so the energy is kept: a widened stay reads faint, not heavy, and is a
@@ -79,7 +84,7 @@ uniform vec2 uHullSceneCenter;
 uniform float uWind;
 uniform vec2 uFleetScreen;
 varying vec4 vPaintA;       // livery rgb, mode (0 keep · 1 paint · 2 topsides · 3 deck (keeps the grain) · 4 LOD topsides · 5 spar)
-varying vec4 vPaintB;       // trim rgb, topside height t
+varying vec4 vPaintB;       // trim rgb, topside height t · sails: the v3 brand-cloth trim (uFleetPaint texel 5: rgb, bits)
 varying vec4 vPaintC;       // x / half loa, name board, far (0 near … 1 a few px: spars recede, margins widen), E15 _AO
 varying vec4 vFleetBrand;   // rgb, slot
 varying vec4 vFleetMisc;    // highlight, flip (mirrored node now), kind, brand mask | sail role
@@ -109,7 +114,7 @@ mat3 hbRotAxis(vec3 a, float ang) {
 }
 vec4 hbPaintTexel(int idx, int k) {
   int size = textureSize(uFleetPaint, 0).x;
-  int j = idx * 5 + k;
+  int j = idx * ${FLEET_PAINT_TEXELS} + k;
   return texelFetch(uFleetPaint, ivec2(j % size, j / size), 0);
 }
 // the instance's livery for this corner's kit region (decorative: hash-picked per coin, never data)
@@ -195,7 +200,10 @@ void hbFleetPose(vec3 p, vec3 n) {
   hbFleetLivery(idx, hbFleetFar(a.w).x);
   hbFleetP = p; hbFleetN = n;
   vFleetBrand = b;
-  vSailDye = aMeta.x > 0.5 && aMeta.x < 1.5 ? hbPaintTexel(idx, 4) : vec4(0.0);
+  bool hbSail = aMeta.x > 0.5 && aMeta.x < 1.5;
+  vSailDye = hbSail ? hbPaintTexel(idx, 4) : vec4(0.0);
+  // sails paint no livery region (aPaint.x < 0), so vPaintB carries their v3 brand-cloth trim (texel 5)
+  if (hbSail) vPaintB = hbPaintTexel(idx, 5);
   vFleetMisc = vec4(a.z, flip, aMeta.x, aMeta.z);
   vFleetUV = vec4(aSailUV, aEmbUV);
   // E04 (O5-F8): a LOD sail furls through its own morph: furled, no print
@@ -232,7 +240,7 @@ vec4 hbFleetTexel(int idx, int k) {
 }
 float hbFleetPhase(int idx) {
   int size = textureSize(uFleetPaint, 0).x;
-  int j = idx * 5 + 2;
+  int j = idx * ${FLEET_PAINT_TEXELS} + 2;
   return texelFetch(uFleetPaint, ivec2(j % size, j / size), 0).w;
 }
 mat3 hbRotAxis(vec3 a, float ang) {

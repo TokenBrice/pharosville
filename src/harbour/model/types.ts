@@ -166,6 +166,8 @@ export interface Boat extends ReportedSupply {
   rig: RigFamily;
   pegType: string;
   brandColor: string;
+  /** The secondary brand colour (data/brand-colors.json "#primary|#secondary"), or null (single hex / hashed fallback). */
+  brandSecondary?: string | null;
   logo: string | null;
   /** Chain supply shares (chain name → share of the boat's chain-attributed supply), descending. */
   chainShares: Array<{ chain: string; share: number; usd: number }>;

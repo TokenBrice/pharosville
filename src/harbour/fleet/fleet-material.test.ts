@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createWorldUniforms, type WorldUniforms } from "../engine/uniforms";
 import { HarbourMaterials } from "../world/materials";
 import type { EmblemAtlas } from "./emblems";
-import { createFleetMaterials, type FleetUniforms } from "./fleet-material";
+import { createFleetMaterials, FLEET_PAINT_TEXELS, type FleetUniforms } from "./fleet-material";
+import { linear, setWoodblockLivery, TITAN_MINERAL_LIVERY } from "./livery";
 import { agroundSurfStrength, contactStrength, FleetSystem } from "./fleet-system";
 import { HouseFlags } from "./house-flags";
 import { bakeGltf, tubeRadii } from "./hull-kit";
@@ -242,8 +243,8 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
     const kit = materials.kit();
     const fleet = (new FleetSystem() as unknown as FleetHarness).uniforms;
     const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, createWorldUniforms(), fleet);
-    expect(material.customProgramCacheKey()).toMatch(/^hb_fleet_v16_/);
-    expect(depth.customProgramCacheKey()).toBe("hb_fleet_depth_v7");
+    expect(material.customProgramCacheKey()).toMatch(/^hb_fleet_v17_/);
+    expect(depth.customProgramCacheKey()).toBe("hb_fleet_depth_v8");
     const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
     material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
     expect(shader.vertexShader).toContain("attribute vec3 aPaint;");
@@ -290,5 +291,39 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
       expect(titanFor(coin, (id) => id === variant)).toBe(variant);
       expect(titanFor(coin, () => false)).toBeNull();
     }
+  });
+
+  it("paintFor binds every titan's brand-forward livery into texels 4 and 5 (v3), and sizes uFleetPaint at 6 texels", () => {
+    expect(FLEET_PAINT_TEXELS).toBe(6);
+    const system = new FleetSystem() as unknown as {
+      paintFor(id: string | null, family: string, brand: string | null, sail?: { titan?: string | null; secondary?: string | null; coinId?: string | null }): Float32Array;
+      ensureData(n: number): void; paint: Float32Array; uniforms: FleetUniforms;
+    };
+    system.ensureData(100);
+    expect(system.paint.length).toBeGreaterThanOrEqual(100 * FLEET_PAINT_TEXELS * 4);
+    setWoodblockLivery(true);
+    try {
+      for (const titan of Object.values(TITANS)) {
+        const p = system.paintFor(null, "usd", "#c93328", { titan, secondary: "#ff0000", coinId: titan });
+        expect(p.length).toBe(FLEET_PAINT_TEXELS * 4);
+        const l = TITAN_MINERAL_LIVERY[titan];
+        linear(l.cloth).forEach((v, i) => expect(p[16 + i], `${titan} cloth`).toBeCloseTo(v, 6));
+        expect(p[19]).toBe(3);
+        linear(l.accent).forEach((v, i) => expect(p[20 + i], `${titan} trim`).toBeCloseTo(v, 6));
+        expect(p[23] % 8).toBe(l.motif);
+        // a titan keeps the kit's own hull paint (no per-coin livery texels)
+        expect(Array.from(p.slice(0, 16)).every((v) => v === 0)).toBe(true);
+      }
+      // without the titan key the same brand prints its own (firewalled) cloth, not the titan's
+      const plain = system.paintFor("usdt-tether", "usd", "#33705f", { secondary: "#57b299", coinId: "usdt-tether" });
+      expect(Array.from(plain.slice(16, 19))).not.toEqual(linear(TITAN_MINERAL_LIVERY.titan_usdt.cloth).map(Math.fround));
+    } finally {
+      setWoodblockLivery(false);
+    }
+    // v2 (press off): the titan key changes nothing, no texel 5
+    const v2 = system.paintFor(null, "usd", "#2775ca", { titan: "titan_usdc" });
+    expect(Array.from(v2.slice(20, 24))).toEqual([0, 0, 0, 0]);
+    expect(v2[19]).toBe(1);
+    system.uniforms.uFleetPaint.value.dispose(); system.uniforms.uFleetData.value.dispose();
   });
 });

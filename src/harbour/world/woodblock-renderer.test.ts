@@ -216,7 +216,11 @@ describe("One Scarlet firewall across the livery book", () => {
     expect(pegClothFor("chf")).toBe("other");
     expect(pegClothFor("usd", true)).toBe("reserve");
     expect(Object.keys(TITAN_MINERAL_LIVERY)).toHaveLength(10);
-    for (const [titan, l] of Object.entries(TITAN_MINERAL_LIVERY)) expect(woodblockSailDye("#c93328", "usd", { titan }).cloth).toBe(l.cloth);
+    for (const [titan, l] of Object.entries(TITAN_MINERAL_LIVERY)) {
+      const w = woodblockSailDye("#c93328", "usd", { titan });
+      expect([w.cloth, w.accent, w.motif]).toEqual([l.cloth, l.accent, l.motif]);
+      expect(hexToHsl(l.cloth).l, titan).toBeLessThanOrEqual(0.8);   // brand-forward cloth, not an ivory field
+    }
   });
 
   it("a full hue sweep of brand colours never prints a scarlet sail field (woodblock press on and off)", () => {
@@ -231,6 +235,9 @@ describe("One Scarlet firewall across the livery book", () => {
           for (const fam of families) {
             const w = woodblockSailDye(hex, fam);
             expect(isAlarmScarlet(w.cloth) || isAlarmScarlet(w.accent) || isAlarmScarlet(hexOf(w.rgb)), `${fam} ${hex}`).toBe(false);
+            // the secondary brand colour is firewalled too (the trim texel 5 rgb)
+            const w2 = woodblockSailDye("#2775ca", fam, { secondary: hex });
+            expect(isAlarmScarlet(w2.accent) || isAlarmScarlet(hexOf(w2.ext!.slice(0, 3) as [number, number, number])), `secondary ${fam} ${hex}`).toBe(false);
             expect(isAlarmScarlet(hexOf(sailDye(hex, fam).rgb)), `sailDye ${fam} ${hex}`).toBe(false);
           }
         }
