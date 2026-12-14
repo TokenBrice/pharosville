@@ -23,7 +23,7 @@ export const GC_STRATA: ReadonlyArray<readonly [number, number, number, number]>
   [0, 0.30, 0.62, 1], [0, 0.35, 0.66, 1], [0.22, 0.45, 0.72, 1], [0, 0.25, 0.60, 1], [0.45, 0.65, 0.82, 1], [0, 0.35, 0.68, 1], [0.38, 0.58, 0.78, 1],
 ];
 /** Anchor caps per archetype (≈ 6,000 anchors, ≈ 10,000 instances once the clusters expand). */
-export const GC_CAPS: Record<GcArchetype, number> = { grass: 2300, understory: 820, maquis: 1050, flowers: 520, rocks: 640, coastal: 620, urban: 0 };
+export const GC_CAPS: Record<GcArchetype, number> = { grass: 2560, understory: 820, maquis: 1050, flowers: 520, rocks: 640, coastal: 620, urban: 0 };
 /**
  * Flower variants that never draw the runtime's poppy cup (`instVar < 0.28`, variant ≤ 4): broom, rockrose and thyme
  * only — the Rule of One Scarlet. Each entry is [variant, clusterCount]; cluster sub-instances step variant by +5 mod 16.
@@ -183,9 +183,12 @@ export function classify(r: number, g: number, b: number): GroundClass {
   if (d > 1e-4) hue = mx === R ? 60 * (((G - B) / d) % 6) : mx === G ? 60 * ((B - R) / d + 2) : 60 * ((R - G) / d + 4);
   if (hue < 0) hue += 360;
   if (l > 0.68 && sat < 0.45) return "stone";
-  if (l < 0.3) return sat > 0.18 && hue > 55 && hue < 160 ? "sward" : "basalt";
+  // dark ground: moss (a green hue even at low chroma, e.g. Polygon's #3e4f3c) is sward, the blue-grey rock basalt
+  if (l < 0.3) return (sat > 0.18 && hue > 55 && hue < 160) || (sat > 0.1 && hue > 75 && hue < 150) ? "sward" : "basalt";
   if (sat > 0.1 && hue >= 58 && hue < 170) return "sward";
   if (sat > 0.28 && hue >= 25 && hue < 58 && l > 0.5) return "sand";
+  // a mid-grey shingle strand (Polygon's lilac #8e8b94) is a beach, not dressed stone: coastal tufts take it
+  if (sat < 0.1 && l > 0.53 && l < 0.6) return "sand";
   if (sat < 0.1) return l > 0.55 ? "stone" : "basalt";
   return "earth";
 }
@@ -209,6 +212,8 @@ export interface ScatterInput {
   weight: (q: Vec2) => number;
   /** the fill's jittered lattice pitch (m) */
   pitch?: number;
+  /** a per-place veto on an archetype (no wildflowers in the cove's graveyard, the garden's strand tufts on the turf verge) */
+  allow?: (arch: GcArchetype, q: Vec2, cls: GroundClass) => boolean;
 }
 
 export interface ScatterResult {
@@ -261,7 +266,7 @@ export function scatterGroundCover(input: ScatterInput, seed = 0x5eed3a): Scatte
     const y = skin(x, z);
     if (!Number.isFinite(y) || y < 0.55 || Math.abs(y - s.y) > 0.35 || (opts.below !== undefined && y > opts.below)) return null;
     const cls = classify(s.r, s.g, s.b);
-    if (cls === "stone" || (opts.classes && !opts.classes.includes(cls))) return null;
+    if (cls === "stone" || (opts.classes && !opts.classes.includes(cls)) || (input.allow && !input.allow(arch, q, cls))) return null;
     if (crowded(x, z, ai)) return null;
     const ao = 0.55 + 0.45 * s.ao;
     let variant = Math.floor(rnd() * 16), cluster: 1 | 2 | 3 = 1;

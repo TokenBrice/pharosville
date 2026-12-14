@@ -744,8 +744,13 @@ export function checkPortPigments() {
 
 /** The solid-only occlusion BVH ships under 550 KiB. */
 export const BVH_BUDGET = 550 * 1024;
-/** The quantised (v2) BVH keeps at least this much of BVH_BUDGET free (Wave 2-3 headroom for new solid land). */
-export const BVH_HEADROOM = 240_000;
+/**
+ * The quantised (v2) BVH keeps at least this much of BVH_BUDGET free. Gate 3 restored the coarse solid shore under
+ * every outer island's toe, the Stroll Garden beach and lagoon rim and the cove's adaptive core, which took the soup past
+ * 12,288 triangles and so onto the 8,191-node tree (+81,920 B of fixed node table): ~16k triangles leave ~115 KB, of
+ * which this keeps 100 KB (about 5,500 more solid triangles) for later waves.
+ */
+export const BVH_HEADROOM = 100_000;
 /**
  * The groves must shade at least 36% of the raw island ground: asymmetric (fukinsei) planting keeps architectural ma
  * clearings round the civic core, the crag benches and the garden paths, so 36-52% is the intended range. Wreck Cove
@@ -787,8 +792,12 @@ export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: O
 // ------------------------------------------------------------------ the instanced flora
 
 export const VEGETATION_GLB = fileURLToPath(new URL("../../../public/harbour/flora/vegetation.glb", import.meta.url));
-/** A flora seat sits on the first solid surface straight down within this (m): the lattice's bare ground, a forum bed. */
-export const FLORA_SEAT = 0.75;
+/**
+ * A flora seat sits on the first VISIBLE surface straight down (terrain + relief skin + arch: the rolling lawn, the
+ * slope skin, a forum bed) within this (m). Trees are seated on the skin, never on the coarse core under it, so a
+ * trunk sunk into the lawn or hovering over it fails here.
+ */
+export const FLORA_SEAT = 0.3;
 
 /** `archipelago-flora.bin` through the runtime's own HBVG v1 parser (every record kept: nothing silently dropped). */
 export function readFlora(bytes: Uint8Array): ParsedVegetationInstances {
@@ -802,9 +811,9 @@ export function readFlora(bytes: Uint8Array): ParsedVegetationInstances {
 }
 
 /**
- * Every instanced tree stands on land (the coast SDF, ground above the beach line), seated within FLORA_SEAT of the first solid
- * surface straight down, outside every civic footprint and monument plaza, with HBVG scales in range. Returns the
- * record count and the worst seat error.
+ * Every instanced tree stands on land (the coast SDF, ground above the beach line), seated within FLORA_SEAT of the first
+ * visible surface straight down (`bvh` is the visible ground: terrain + relief + arch, see `visibleBVH`), outside every
+ * civic footprint and monument plaza, with HBVG scales in range. Returns the record count and the worst seat error.
  */
 export function checkFlora(parsed: ParsedVegetationInstances, bvh: OcclusionBVH, w: World, coast: CoastGrid) {
   assert(parsed.count > 0, "No instanced flora");
@@ -968,13 +977,12 @@ export async function checkAssets(dir: string, png: string, w: World) {
   assert(binary.byteLength + BVH_HEADROOM <= BVH_BUDGET, `Occlusion BVH ${binary.byteLength} B leaves under ${BVH_HEADROOM} B of headroom`);
   const bvh = deserializeOcclusionBVH(binary);
   const flora = readFlora(await readFile(file(FLORA_FILE)));
-  const floraSeats = checkFlora(flora, bvh, w, coast);
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
   const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w), wreckCove = checkWreckCove(w);
   const monumentClearance = checkMonuments(bvh, w, coast), bannerMastCount = checkBannerMasts(w, coast), portPigments = checkPortPigments();
   for (const light of w.lights) if (light.color) checkColor(light.color);
-  const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [], skin: Float32Array[] = [];
+  const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [], skin: Float32Array[] = [], visible: Float32Array[] = [];
   const bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
   for (const cell of cells) {
     const path = file(cell + ".glb"), glb = await readFile(path);
@@ -1016,6 +1024,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
       if (isSolid) solid.push(tris);
       if (key === "terrain") terrain.push(tris);
       if (key === "terrain" || key === "relief") skin.push(tris);
+      if (isSolid || key === "relief") visible.push(tris);
       if (key === "foliage") foliage.push(tris);
     }
   }
@@ -1025,13 +1034,9 @@ export async function checkAssets(dir: string, png: string, w: World) {
   assert(total + GLB_HEADROOM <= GLB_BUDGET, `Cell GLBs ${total} B leave under ${GLB_HEADROOM} B of headroom`);
   // The BVH holds exactly the solid (terrain + arch) triangles: ornament, foliage, lanterns and windows never steal picks.
   assert.equal(triangles, kinds.terrain + kinds.arch, "BVH triangle count differs from the solid cells");
-  const join9 = (parts: Float32Array[]) => {
-    const out = new Float32Array(parts.reduce((n, a) => n + a.length, 0));
-    let o = 0;
-    for (const a of parts) { out.set(a, o); o += a.length; }
-    return out;
-  };
-  const rendered = buildOcclusionBVH(join9(solid));
+  const rendered = buildOcclusionBVH(join9(solid)), seen = buildOcclusionBVH(join9(visible));
+  const floraSeats = checkFlora(flora, seen, w, coast);
+  const parity = checkSkinParity(bvh, seen, w);
   foliage.push(floraCanopy(flora, await floraLeaves()));
   const { canopy, ground } = canopyCoverage(coast, buildOcclusionBVH(join9(terrain)), rendered, join9(foliage),
     w.islands.filter(i => i.id === "wreck-cove").map(i => i.land[0].outer));
@@ -1051,7 +1056,85 @@ export async function checkAssets(dir: string, png: string, w: World) {
     forumClearance: +forumClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
     flora: floraSeats.count, floraSeat: floraSeats.seat, floraBytes: (await readFile(file(FLORA_FILE))).byteLength,
     groundcover: { ...groundcover, bytes: coverBytes.byteLength },
-    monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments, wreckCove };
+    monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments, wreckCove, parity };
+}
+
+function join9(parts: Float32Array[]) {
+  const out = new Float32Array(parts.reduce((n, a) => n + a.length, 0));
+  let o = 0;
+  for (const a of parts) { out.set(a, o); o += a.length; }
+  return out;
+}
+
+/** The visible ground of a staged world (terrain + relief skin + arch triangles of every cell), as one BVH. */
+export async function visibleBVH(dir: string) {
+  const parts: Float32Array[] = [];
+  for (const cell of cells) {
+    const doc = await readCell(await readFile(join(dir, cell + ".glb")));
+    for (const { key, suffix, solid } of KINDS) if (solid || key === "relief") parts.push(cellTriangles(doc, cell + suffix));
+  }
+  return buildOcclusionBVH(join9(parts));
+}
+
+/** Skin / core parity: visible ground above this (m) must have solid (BVH) ground under it. */
+export const PARITY_WATER = 0.8;
+/** The solid core may sit at most this far (m) under the visible skin straight down (the skin's drop + bump). */
+export const PARITY_SINK = 0.9;
+/** ...and may poke at most this far (m) through it (a cove boulder or a seawall is visible AND solid: zero). */
+export const PARITY_POKE = 0.25;
+/** An oblique ray that meets visible land must meet solid land within this (m) further along it. */
+export const PARITY_OBLIQUE = 1.6;
+
+/**
+ * The relief skin and the solid core agree, separately from the quantisation check above: on a 1.9 m grid every
+ * vertical ray that sees land above the beach line finds the BVH under it (no above-water misses: the Hyperliquid
+ * cliffs, the Stroll Garden beach, the lagoon rim, the cove horns), the core never lies more than PARITY_SINK under the
+ * skin nor pokes more than PARITY_POKE through it; and oblique rays aimed down at every island's coast from the sea
+ * (35 degrees down, from 8 bearings) hit solid ground within PARITY_OBLIQUE of the visible hit. Rays within 6 cm of a
+ * wall or a mesh edge are exempt (either face is right), as in the quantisation check.
+ */
+export function checkSkinParity(bvh: OcclusionBVH, seen: OcclusionBVH, w: World) {
+  let rays = 0, sink = 0, poke = 0, oblique = 0, obliqueRays = 0;
+  for (let x = -700; x <= 700; x += 1.9) for (let z = -700; z <= 700; z += 1.9) {
+    const px = x + 0.23, pz = z + 0.41, v = down(seen, px, pz);
+    if (!(v > PARITY_WATER)) continue;
+    rays++;
+    const b = down(bvh, px, pz);
+    if (near(seen, px, pz) || near(bvh, px, pz)) continue;
+    assert(b > -Infinity, `Visible land at ${px.toFixed(2)},${pz.toFixed(2)} (y ${v.toFixed(2)}) has no solid ground under it`);
+    sink = Math.max(sink, v - b);
+    poke = Math.max(poke, b - v);
+    assert(v - b <= PARITY_SINK, `Solid core ${(v - b).toFixed(2)} m under the skin at ${px.toFixed(2)},${pz.toFixed(2)}`);
+    assert(b - v <= PARITY_POKE, `Solid core pokes ${(b - v).toFixed(2)} m through the skin at ${px.toFixed(2)},${pz.toFixed(2)}`);
+  }
+  const ray = (tree: OcclusionBVH, o: Vec3, d: Vec3) => raycastOcclusionBVH(tree, o[0], o[1], o[2], d[0], d[1], d[2], 200)?.distance ?? Infinity;
+  for (const island of w.islands) for (const outline of island.land.map(l => l.outer)) {
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i], b = outline[(i + 1) % outline.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      for (let s = 1.7; s < l; s += 6) for (let k = 0; k < 8; k++) {
+        const t = s / l, p: Vec2 = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        const th = k * Math.PI / 4 + 0.13, c = Math.cos(0.61), d: Vec3 = [-Math.cos(th) * c, -Math.sin(0.61), -Math.sin(th) * c];
+        const o: Vec3 = [p[0] - d[0] * 60, 4 - d[1] * 60, p[1] - d[2] * 60];
+        const tv = ray(seen, o, d);
+        if (!Number.isFinite(tv) || o[1] + d[1] * tv <= PARITY_WATER) continue;
+        obliqueRays++;
+        const tb = ray(bvh, o, d), hx = o[0] + d[0] * tv, hy = o[1] + d[1] * tv, hz = o[2] + d[2] * tv;
+        if (tb - tv > PARITY_OBLIQUE) {
+          // exempt: a wall or mesh edge within 6 cm; a ray that threads a crease or a crack (one 10 cm aside meets the
+          // core); a sight line grazing a slope as steep as itself (the hit is on top of the ground and the solid core
+          // lies within PARITY_SINK straight under it, which the vertical grid holds everywhere)
+          if (near(seen, hx, hz) || near(bvh, hx, hz)) continue;
+          if (([[0.1, 0, 0], [-0.1, 0, 0], [0, 0, 0.1], [0, 0, -0.1], [0, 0.1, 0]] as Vec3[])
+            .some(([a, b, e]) => ray(bvh, [o[0] + a, o[1] + b, o[2] + e], d) - tv <= PARITY_OBLIQUE)) continue;
+          const under = down(bvh, hx, hz);
+          if (down(seen, hx, hz) - hy < 0.05 && hy - under <= PARITY_SINK && under - hy <= PARITY_POKE) continue;
+        }
+        oblique = Math.max(oblique, Math.min(tb - tv, 99));
+        assert(tb - tv <= PARITY_OBLIQUE, `Oblique ray at ${island.id} ${hx.toFixed(2)},${hy.toFixed(2)},${hz.toFixed(2)} sees land the BVH misses (${(tb - tv).toFixed(2)} m on)`);
+      }
+    }
+  }
+  return { rays, sink: +sink.toFixed(3), poke: +poke.toFixed(3), obliqueRays, oblique: +oblique.toFixed(3) };
 }
 
 /** Ground-cover anchors (HBGC v1, archipelago-groundcover.bin) and the instances they expand to. */

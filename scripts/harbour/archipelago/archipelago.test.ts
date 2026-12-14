@@ -15,13 +15,13 @@ import {
 import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import {
-  ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
+  ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, Mesher, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
   OBELISK_HEIGHT, PORT_PALETTE, smoothNormals, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
 } from "./mesh-gen";
 import { classify, encodeHBGC, FLOWER_VARIANTS, flowerVariantsOf, GC_ARCHETYPES, GC_CAPS, GROUNDCOVER_FILE, type GcAnchor } from "./groundcover";
 import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import {
-  BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, checkLinearColor,
+  BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, visibleBVH, checkLinearColor,
   checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
   navigation, near, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
@@ -493,8 +493,13 @@ describe("Archipelago v3 offline compiler", () => {
       expect(t.luma).toBeLessThanOrEqual(1.14 + 1e-9);
       expect(t.swayGain).toBeGreaterThan(0.6);
     }
-    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    // trees are seated on the visible ground (the relief skin over the solid core), never on the core under it
+    const bvh = await visibleBVH(pub);
     expect(checkFlora(parsed, bvh, w, coast).count).toBe(result.flora);
+    // a record sunk 0.5 m into the lawn fails
+    const sunk = Uint8Array.from(bytes), sv = new DataView(sunk.buffer);
+    sv.setFloat32(20, sv.getFloat32(20, true) - 0.5, true);
+    expect(() => checkFlora(readFlora(sunk), bvh, w, coast)).toThrow(/floats or sinks|terrace edge/);
     // a record dropped on a civic plinth, or out at sea, fails
     const tamper = (x: number, z: number) => {
       const copy = Uint8Array.from(bytes), view = new DataView(copy.buffer);
@@ -1065,5 +1070,30 @@ describe("Wreck Cove (Wave 2)", () => {
       expect(plan, it.id).toBeDefined();
       for (const [k, v] of [min[0], max[0], min[2], max[2]].entries()) expect(Math.abs(v - plan[k]), `${it.id}[${k}]`).toBeLessThan(0.02);
     }
+  });
+});
+
+describe("Mesher.bandStrided", () => {
+  /** n stations (a multiple of 4) round a 12 m square, corners first, at height y, shifted dx along x. */
+  const square = (n: number, y: number, dx = 0) => Array.from({ length: n }, (_, i): [number, number, number] => {
+    const side = Math.floor(i / (n / 4)), f = (i % (n / 4)) / (n / 4);
+    const c = [[-6, -6], [6, -6], [6, 6], [-6, 6]], [ax, az] = c[side], [bx, bz] = c[(side + 1) % 4];
+    return [ax + (bx - ax) * f + dx, y, az + (bz - az) * f];
+  });
+  // lo at 0 m, hi 3 m up and 4 m along x: every (loI, loJ, hiI, hiJ) quad has a 3 m rise over a 4 m run
+  for (const [nLo, nHi] of [[4, 4], [8, 8], [12, 4], [4, 12]]) it(`passes (loI, loJ, hiI, hiJ) for ${nLo}:${nHi} stations`, () => {
+    const m = new Mesher().begin(0, "terrain"), lo = square(nLo, 0), hi = square(nHi, 3, 4), seen: number[] = [];
+    m.bandStrided(lo, hi, (loI, loJ, hiI, hiJ, i) => {
+      const rise = (hiI[1] + hiJ[1] - loI[1] - loJ[1]) / 2, run = Math.hypot(hiI[0] - loI[0], hiI[2] - loI[2]);
+      expect([loI[1], loJ[1], hiI[1], hiJ[1]]).toEqual([0, 0, 3, 3]);
+      expect(rise).toBeCloseTo(3, 9);
+      expect(run).toBeCloseTo(4, 9);
+      // the J stations follow the I stations round the ring (one dense station on)
+      expect(Math.hypot(loJ[0] - loI[0], loJ[2] - loI[2])).toBeCloseTo(48 / Math.max(nLo, nHi), 9);
+      expect(Math.hypot(hiJ[0] - hiI[0], hiJ[2] - hiI[2])).toBeCloseTo(48 / Math.max(nLo, nHi), 9);
+      seen.push(i);
+      return "#808080";
+    });
+    expect(new Set(seen).size).toBe(Math.max(nLo, nHi));
   });
 });
