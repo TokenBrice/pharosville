@@ -27,6 +27,7 @@ export interface WakeCollarUniforms {
   uSdfBounds: THREE.IUniform<THREE.Vector4>;
   uSdf: THREE.IUniform<THREE.Texture>;
   uSceneCenter: THREE.IUniform<THREE.Vector2>;
+  uMainlandFade: THREE.IUniform<number>;
   uNoise: THREE.IUniform<THREE.Texture>;
   uSunDir: THREE.IUniform<THREE.Vector3>;
   uSunColor: THREE.IUniform<THREE.Color>;

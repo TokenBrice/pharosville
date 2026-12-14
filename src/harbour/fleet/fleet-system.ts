@@ -145,7 +145,10 @@ const WRECK_KITS = ["wreck_a", "wreck_b", "wreck_c"];
 const DETAILED_WRECKS = 16;
 /** Wreck kit v2 (manifest `wreck_kit`): Wreck Cove's wrecks and its memorial furniture (wreck-cove.ts). */
 const COVE_ITEMS = ["wreck_great_hulk", "wreck_merchant_sunk", "wreck_stern_section", "wreck_capsized", "wreck_burned", "wreck_rib_cage",
-  "wreck_mast_stump", "wreck_skiff", "wreck_dinghy", "wreck_cove_epitaph", "wreck_cove_bell", "wreck_cove_pennants"];
+  "wreck_mast_stump", "wreck_skiff", "wreck_dinghy", "wreck_cove_epitaph", "wreck_cove_bell", "wreck_cove_pennants",
+  // the island's authored props (layout zones.wreckCove.props)
+  "wreck_cove_driftwood", "wreck_cove_lobster_pots", "wreck_cove_warden_hut", "wreck_cove_lifeboat_station", "wreck_cove_tidepool",
+  "wreck_cove_anchor", "wreck_cove_flotsam", "wreck_cove_gull_perches"];
 const COVE_LAMP = new THREE.Color("#FFB36B");
 const BUOY_KIT = "mooring_buoy";
 /**
@@ -433,6 +436,7 @@ export class FleetSystem implements WorldSystem {
     if (oceanShared) {
       this.uniforms.uHullSdf = oceanShared.uSdf;
       this.uniforms.uHullSdfBounds = oceanShared.uSdfBounds;
+      this.uniforms.uHullMainlandFade = oceanShared.uMainlandFade;
     }
     const initLayout = ctx.services.get("layout");
     if (initLayout) {
@@ -1077,7 +1081,8 @@ export class FleetSystem implements WorldSystem {
     // the island's authored cove (P7: every slot carries its rank and wreck kit, plus the memorial arc) when it has
     // one; else the sim's wreck slots, composed here
     type AuthoredSlot = { id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank?: number; kit?: string; scale?: number; sits?: "sand" | "water" };
-    const zone = this.layout?.zones.wreckCove as { slots?: AuthoredSlot[]; memorialArc?: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }> } | undefined;
+    const zone = this.layout?.zones.wreckCove as { slots?: AuthoredSlot[]; memorialArc?: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
+      props?: Array<{ kind: string; position: [number, number, number]; headingRad: number; scale?: number; lit?: boolean }> } | undefined;
     const takenIds = new Set([...taken].map((w) => L?.slots[w]?.id));
     const authored = (zone?.slots ?? []).filter((s) => s.rank != null && s.kit && !takenIds.has(s.id));
     const slots: CoveSlot[] = authored.length
@@ -1095,6 +1100,11 @@ export class FleetSystem implements WorldSystem {
       inside: (x: number, z: number) => poly.length < 3 || inPolygon(poly, x, z), toViewer: [Math.sin(yaw), Math.cos(yaw)] as const,
     } : null;
     const pieces = staging.pieces = composeCove(dead, slots, env, arc);
+    // the island's own props (bell, pennants, the warden's hut and lifeboat station, wrack clutter): furniture, no coin
+    if (authored.length) for (const p of zone?.props ?? []) {
+      if (!items.has(p.kind)) continue;
+      pieces.push({ item: p.kind, x: p.position[0], z: p.position[2], h: p.headingRad, scale: p.scale ?? 1, water: false, coin: null, board: false, lit: p.lit === true, rank: -1 });
+    }
     staging.boards = yield* EpitaphBoards.stages(dead);
     const boards = staging.boards;
     const gy = (x: number, z: number) => (ground ? ground.heightAt(x, z) : 0.5);

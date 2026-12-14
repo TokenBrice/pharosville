@@ -17,6 +17,7 @@ import {
   REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type World,
   bannerMasts, CANOPUS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
 } from "./world";
+import { COVE_STACKS, coveMesh, coveStackOutline } from "./cove";
 import {
   buildHeroNiwaki, buildTree, encodeFlora, floraInstance, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree, type FloraInstance,
 } from "./botany";
@@ -28,9 +29,10 @@ export type WoodblockKind = "terrain" | "arch" | "foliage" | "emissive";
  * Mesher buckets. Beyond the four woodblock kinds: `ornament` is arch-shaded carved detail (balustrades, lantern cages,
  * voussoir rings, medallions, colonnades) kept out of the occlusion BVH like foliage and lanterns, and `window` is the
  * lit window bays, emissive but on their own node so the renderer's `emissiveRoleOf` reads them as inhabited windows
- * (Law 4's 0.35 rung), never as decorative lanterns.
+ * (Law 4's 0.35 rung), never as decorative lanterns. `relief` is terrain-shaded ground outside the occlusion BVH
+ * (underwater shelves and drowned skirts nobody picks or collides with); the runtime ground service still reads it.
  */
-export type BucketKey = WoodblockKind | "ornament" | "window";
+export type BucketKey = WoodblockKind | "ornament" | "window" | "relief";
 /** One named node + mesh per bucket per cell (`${cell}${suffix}`, extras `{ woodblock: kind }`); `solid` buckets form the BVH. */
 export const KINDS: Array<{ key: BucketKey; kind: WoodblockKind; suffix: string; solid: boolean }> = [
   { key: "terrain", kind: "terrain", suffix: "_terrain", solid: true },
@@ -39,6 +41,8 @@ export const KINDS: Array<{ key: BucketKey; kind: WoodblockKind; suffix: string;
   { key: "emissive", kind: "emissive", suffix: "_lantern_emissive", solid: false },
   { key: "ornament", kind: "arch", suffix: "_ornament", solid: false },
   { key: "window", kind: "emissive", suffix: "_window_emissive", solid: false },
+  // terrain-shaded relief kept out of the BVH (its budget): Wreck Cove's submerged shelf and drowned skirts
+  { key: "relief", kind: "terrain", suffix: "_relief", solid: false },
 ];
 /** The three cell GLBs together (meshopt-compressed, uncompressed .glb bytes). */
 export const GLB_BUDGET = 900 * 1024;
@@ -1266,7 +1270,7 @@ function shipSheds(m: Mesher, port: ReturnType<typeof marinas>[number]) {
 
 /** Rocky islets off the outer islands' back shores: basalt skerries graded by height under mossy crowns. */
 function islets(m: Mesher, w: World) {
-  for (const island of w.islands) for (const [k, l] of island.land.slice(1 + featureCount(island.chain)).entries()) {
+  for (const island of w.islands.filter(i => i.id !== "wreck-cove")) for (const [k, l] of island.land.slice(1 + featureCount(island.chain)).entries()) {
     const ring = orient(l.outer), c = centroid(ring), r = Math.max(...ring.map(p => Math.hypot(p[0] - c[0], p[1] - c[1])));
     const h = (1.8 + 0.45 * r) * (0.85 + 0.15 * noise(k + 5, Math.round(c[0])));
     m.begin(2, "terrain");
@@ -1296,6 +1300,29 @@ function reefStacks(m: Mesher) {
     m.band(skirt(c, ring, 1.8, -3.2), toe, BAS.deep);
     m.band(toe, waist, i => noise(k + 83, i) > 0.35 ? BAS.deep : REEF.shaft);
     m.band(waist, crest, i => noise(k + 89, i) > 0.1 ? REEF.crest : REEF.shaft);
+    m.cap(crest, (_i, x, z) => patch(x, z) > 0.4 ? BAS.lit : REEF.crest);
+  }
+}
+
+/**
+ * Wreck Cove (cove.ts): the basalt horseshoe as one coarse solid heightfield (strand, wrack, memorial ridge, crest,
+ * outer cliffs), its submerged shelf and drowned skirts as relief, and its sea stacks: the Shoals' reef-stack form,
+ * taller (7-13 m), relief too (the occlusion BVH budget goes to the headland; nothing is picked or framed through
+ * a stack at the chart's edge).
+ */
+function wreckCove(m: Mesher) {
+  m.begin(0, "terrain");
+  coveMesh((bucket, a, b, c, color) => m.as(bucket === "solid" ? "terrain" : "relief").tri(a, b, c, color));
+  for (const [k, [, , , h]] of COVE_STACKS.entries()) {
+    const ring = orient(coveStackOutline(k)), c = centroid(ring), lean: Vec2 = [0.08 * h * noise(97, k), 0.08 * h * noise(101, k)];
+    const at = (p: Vec2, f: number, y: number, s: number): Vec3 => [lerp(p[0], c[0], f) + lean[0] * s, y, lerp(p[1], c[1], f) + lean[1] * s];
+    m.begin(0, "relief");
+    const toe = ring.map((p, i) => v3(p, 0.2 + 0.25 * noise(k + 131, i)));
+    m.band(skirt(c, ring, 2.4, -3.5), toe, BAS.deep);
+    const waist = ring.map((p, i) => at(p, 0.12 + 0.1 * Math.abs(noise(k + 137, i)), h * (0.55 + 0.12 * noise(k + 139, i)), 0.5));
+    const crest = ring.map((p, i) => at(p, 0.36 + 0.2 * Math.abs(noise(k + 149, i)), h * (0.86 + 0.14 * noise(k + 151, i)), 1));
+    m.band(toe, waist, i => noise(k + 157, i) > 0.3 ? BAS.deep : REEF.shaft);
+    m.band(waist, crest, i => noise(k + 163, i) > 0.1 ? REEF.crest : REEF.shaft);
     m.cap(crest, (_i, x, z) => patch(x, z) > 0.4 ? BAS.lit : REEF.crest);
   }
 }
@@ -1831,6 +1858,7 @@ const FLORA: Record<string, Array<[Species, number]>> = {
   "island-bsc": [["olive", 4.2], ["pine", 4.8], ["cypress", 0.5]],
   "island-polygon": [["pine", 5.6], ["cypress", 2.4]],
   "island-hyperliquid-l1": [["pine", 8], ["cypress", 0.8]],
+  "wreck-cove": [["pine", 5], ["cypress", 2.5]],
 };
 const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5, 5.5], cypress: [8, 14], autumn: [1.8, 3.4], olive: [3.5, 4.5], palm: [7.5, 11] };
 
@@ -1855,6 +1883,8 @@ function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => bool
       if (!island.land.some(l => inside(l.outer, p) && !l.holes.some(h => inside(h, p))) || keepOut(p)) continue;
       const y = g.bare(p[0], p[1]);
       if (!(y > 0.9)) continue;
+      // Wreck Cove: a few wind-bent trees on the basalt crest only (the strand, the wrack and the memorial stay bare)
+      if (island.id === "wreck-cove" && !(y > 5)) continue;
       const slope = Math.max(...[[1.6, 0], [-1.6, 0], [0, 1.6], [0, -1.6]].map(([u, t]) => Math.abs(g.bare(p[0] + u, p[1] + t) - y)));
       if (!(slope < 3.4)) continue;
       let pickv = ((patch(p[0] * 1.9 + 31, p[1] * 1.9 - 17) + 2) / 4 * 0.75 + 0.25 * (noise(seed, 3) + 1) / 2) * total, kind = mix[0][0];
@@ -2113,6 +2143,7 @@ export async function generateMeshes(w: World, dir: string) {
   }
   islets(m, w);
   reefStacks(m);
+  wreckCove(m);
   const floorOf = (p: CivicPlot) => p.id === "keeperslog" ? 13 : p.id.startsWith("harbour-office-") && p.id !== "harbour-office-ethereum" ? 2.2
     : p.position[1] === TERRACE.crown ? FLOOR.crown : p.position[1] === TERRACE.upper ? FLOOR.upper
       : p.position[1] === TERRACE.lower ? FLOOR.lower : FLOOR.quay;

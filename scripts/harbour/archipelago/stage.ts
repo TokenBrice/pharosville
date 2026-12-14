@@ -56,7 +56,8 @@ async function sourceHash() {
     "../../../src/harbour/engine/bvh.ts", "../../../src/harbour/ocean/sea-sdf.ts",
     "../../../src/harbour/sim/bridges.ts", "../../../src/harbour/sim/footprint.ts", "../../../src/harbour/sim/layout-graph.ts",
     "../../../src/harbour/sim/obstacles.ts", "../../../src/harbour/sim/hull-air-drafts.json", "../../../src/harbour/sim/hull-footprints.json",
-    "../../../src/harbour/world/woodblock-palette.ts", "../../../src/harbour/ocean/waves.ts", "../../../package-lock.json"])
+    "../../../src/harbour/world/woodblock-palette.ts", "../../../src/harbour/ocean/waves.ts", "../../../src/harbour/fleet/wreck-forms.ts",
+    "../../../package-lock.json"])
     h.update(file).update(await readFile(join(dir, file)));
   return h.digest("hex");
 }

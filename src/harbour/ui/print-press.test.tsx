@@ -83,7 +83,7 @@ describe("the colophon, the instruments and the watch's title", () => {
     const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
     const order = [...list.querySelectorAll<HTMLElement>(".hb-port:not(.hb-port-place) .hb-port-name")].map((n) => n.textContent);
     expect(order.length).toBeGreaterThan(0);
-    expect(order).toEqual(["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Hyperliquid", "Tron"].filter((c) => order.includes(c)));
+    expect(order).toEqual(["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Tron", "Hyperliquid"].filter((c) => order.includes(c)));
     expect([...list.querySelectorAll<HTMLElement>(".hb-port-place")].map((n) => n.dataset.place)).toEqual(["pharos", "shoals", "wreck-cove"]);
 
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

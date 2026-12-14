@@ -50,7 +50,7 @@ export interface PlaceEntry {
 }
 
 /** The eight chain harbours round the arc, west to east, then the civic set pieces and the named waters. */
-export const ARC_ORDER = ["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Hyperliquid L1", "Tron"] as const;
+export const ARC_ORDER = ["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Tron", "Hyperliquid L1"] as const;
 export const PLACE_ORDER = ["pharos", "civic-acropolis", "stroll-garden", "heptastadion-arch", "shoals", "far-ports", "wreck-cove", "reserve-anchorage", "the-roads"] as const;
 
 /** Share of the view's shorter half-extent a landing fills with the place's bounding sphere. */

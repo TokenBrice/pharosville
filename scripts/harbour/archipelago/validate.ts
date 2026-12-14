@@ -27,6 +27,13 @@ import {
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
 import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
+import {
+  COVE_GAP, COVE_POSTS, COVE_STACKS, CoveGround, coveStackOutline, familiesFor, HERO_SLOTS, propFootprint, restY, slotEnvelope, slotFootprint,
+  TAIL_RANK, type CoveProp, type CoveSlotSpec,
+} from "./cove";
+import deadRegister from "../../../shared/data/dead-stablecoins.json";
+import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
+import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
   validateBytes(data: Uint8Array): Promise<{ issues: { numErrors: number; messages: unknown[] } }>;
@@ -129,8 +136,10 @@ export function witness(w: World, coast: CoastGrid) {
   assert(core >= 731);
   for (const p of w.zones.shoals!.slots) add("shoals", "shoal/" + feet.length, "medium", p, 0, 3 + envelope("medium").radius);
   for (const p of w.zones.reserveAnchorage!.slots) add("reserve", "reserve/" + feet.length, "large", p, 0, 2.5 + envelope("large").radius);
-  for (const s of w.zones.wreckCove!.slots) add("wreck", s.id, s.class, s.position, s.headingRad);
-  assert(totals.shoals === 20 && totals.reserve === 20 && totals.wreck === 88);
+  // Wreck Cove's slots lie on its strand and shelf, kept apart by their own footprints (checkWreckCove): counted here
+  totals.wreck = w.zones.wreckCove!.slots.length;
+  assert(totals.shoals === 20 && totals.reserve === 20 && totals.wreck >= deadRegister.length,
+    `Wreck Cove holds ${totals.wreck} slots for ${deadRegister.length} dead`);
   return { core, all: feet.length, totals, counts, feet };
 }
 
@@ -342,6 +351,114 @@ export function checkReefStacks(w: World, stacks = reefStacks()) {
   }
   return least;
 }
+
+// ------------------------------------------------------------------ Wreck Cove
+
+/** Nearest approach (m) between two polylines / rings (vertex-to-edge both ways). */
+function ringGap(a: Vec2[], b: Vec2[], closedA = true, closedB = true) {
+  const edges = (p: Vec2[], closed: boolean) => p.slice(0, closed ? p.length : p.length - 1).map((q, i) => [q, p[(i + 1) % p.length]] as [Vec2, Vec2]);
+  let d = Infinity;
+  for (const [p, q] of edges(a, closedA)) for (const t of b) d = Math.min(d, segmentDistance(p, q, t));
+  for (const [p, q] of edges(b, closedB)) for (const t of a) d = Math.min(d, segmentDistance(p, q, t));
+  return d;
+}
+
+/**
+ * Wreck Cove (cove.ts): every slot ranked once and apart from every other by COVE_GAP across every form its coin may
+ * take (cause family, hero rule, spread); sand wrecks rest on the strand (never sunk below -1 m), water wrecks on the
+ * shelf; 20 memorial posts up on the ridge; the props on the cove (the lifeboat slip running into the sea); the
+ * register within what the layout was sized for (heroes, no tail decree); and the headland, its stacks and every
+ * slot clear of the fairways, the other islands and the Shoals' sightlines.
+ */
+export function checkWreckCove(w: World) {
+  const cove = w.zones.wreckCove! as NonNullable<World["zones"]["wreckCove"]> & { memorialArc: Array<{ rank: number; position: Vec3; headingRad: number; scale?: number }>; props: CoveProp[] };
+  const slots = cove.slots as CoveSlotSpec[], ground = new CoveGround();
+  const g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
+  // the register: ranked by peak cap as the runtime ranks it
+  const ranked = [...deadRegister].sort((a, b) => ((b as { peakMcap?: number }).peakMcap ?? 0) - ((a as { peakMcap?: number }).peakMcap ?? 0));
+  const heroes = ranked.filter(d => isHero((d as { peakMcap?: number }).peakMcap)).length;
+  assert(heroes <= HERO_SLOTS, `${heroes} heroes ($1B+) for ${HERO_SLOTS} hero slots`);
+  for (const [i, d] of ranked.entries()) if (i + 1 > TAIL_RANK)
+    assert(causeFamily(d as Parameters<typeof causeFamily>[0]) !== "decree", `Decree coin ${d.id} at tail rank ${i + 1}`);
+  assert(slots.length >= deadRegister.length, `Wreck Cove holds ${slots.length} slots for ${deadRegister.length} dead`);
+  assert.deepEqual(slots.map(s => s.rank).sort((a, b) => a - b), slots.map((_, i) => i + 1), "Wreck ranks 1..n once each");
+  assert.equal(new Set(slots.map(s => s.id)).size, slots.length, "Wreck slot ids unique");
+  const feet = slots.map(s => slotFootprint(s, 0));
+  let tightest = Infinity, sandLow = Infinity;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i], [x, y, z] = s.position;
+    assert(KIT_PLAN[s.kit] && s.scale > 0, "Wreck kit " + s.id);
+    assert(familiesFor(s.rank).length >= 5, "Families " + s.id);
+    for (let j = i + 1; j < slots.length; j++) {
+      const gap = polygonGap(feet[i], feet[j]);
+      assert(gap >= COVE_GAP - 0.02, `${s.id} lies on ${slots[j].id} (${gap.toFixed(2)} m)`);
+      tightest = Math.min(tightest, gap);
+    }
+    if (s.sits === "sand") {
+      // the runtime's resting height for every form the slot may take
+      for (const L of slotEnvelope(s).lengths) {
+        const rest = restY(g, x, z, s.headingRad, L);
+        assert(rest >= -1, `${s.id} sunk to ${rest.toFixed(2)} m`);
+        sandLow = Math.min(sandLow, rest);
+      }
+      assert(y >= -1, `${s.id} authored at ${y} m`);
+    } else assert(g(x, z) <= -0.5 && feet[i].every(([px, pz]) => g(px, pz) <= -0.3), `${s.id} is not on the shelf`);
+  }
+  const posts = cove.memorialArc;
+  assert.equal(posts.length, COVE_POSTS, "Memorial posts");
+  assert.deepEqual(posts.map(p => p.rank).sort((a, b) => a - b), posts.map((_, i) => i + 1), "Memorial ranks");
+  for (const p of posts) {
+    assert(p.position[1] >= 1.2 && g(p.position[0], p.position[2]) >= 0.8, `Memorial post ${p.rank} at ${p.position[1]} m`);
+    const foot = propFootprint({ kind: "wreck_cove_epitaph", position: p.position, headingRad: p.headingRad, scale: p.scale ?? 2.2 }, 0);
+    for (const [i, f] of feet.entries()) assert(polygonGap(foot, f) > 0.3, `Memorial post ${p.rank} on ${slots[i].id}`);
+  }
+  for (const p of cove.props) {
+    assert(p.kind.startsWith("wreck_cove_") && KIT_PLAN[p.kind], "Cove prop " + p.kind);
+    assert(g(p.position[0], p.position[2]) > 0, `${p.kind} off the cove's land`);
+    const foot = propFootprint(p, 0);
+    for (const [i, f] of feet.entries()) assert(polygonGap(foot, f) > 0.3, `${p.kind} on ${slots[i].id}`);
+    if (p.kind === "wreck_cove_lifeboat_station") {
+      // its slip foot (kit +z 15 m, 1.7 m down) reaches the sea
+      const h = p.headingRad, fx = p.position[0] - 15 * Math.cos(h), fz = p.position[2] + 15 * Math.sin(h);
+      assert(p.position[1] - 1.7 <= 0 && g(fx, fz) < 0, "Lifeboat slip ends ashore");
+    }
+  }
+  // clear of the fairways, the other islands and the Shoals' sightlines
+  const island = w.islands.find(i => i.id === "wreck-cove")!, rings = island.land.map(l => l.outer);
+  let fairway = Infinity;
+  for (const e of w.lanesV3) for (let i = 1; i < e.path.length; i++) {
+    const seg = [e.path[i - 1], e.path[i]] as Vec2[];
+    for (const r of [...rings, ...feet]) {
+      const gap = ringGap(r, seg, true, false) - e.widthM / 2;
+      assert(gap > 6 && !pointInRing(r, seg[0]), `Wreck Cove in fairway ${e.id} (${gap.toFixed(1)} m)`);
+      fairway = Math.min(fairway, gap);
+    }
+  }
+  for (const other of w.islands) if (other !== island) for (const l of other.land)
+    assert(ringGap(rings[0], l.outer) > 20 && !pointInRing(l.outer, rings[0][0]) && !pointInRing(rings[0], l.outer[0]), "Wreck Cove crowds " + other.id);
+  for (const f of feet) assert(pointInRing(cove.polygon, [(f[0][0] + f[2][0]) / 2, (f[0][1] + f[2][1]) / 2]), "Wreck outside the cove's zone");
+  const { target: [tx, ty, tz], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
+  const eye: Vec3 = [tx, ty + Math.sin(pitch) * distance, tz + Math.cos(pitch) * distance];
+  for (const p of w.zones.shoals!.slots) for (let i = 0; i <= 512; i++) {
+    const t = i / 512, q: Vec2 = [eye[0] + (p[0] - eye[0]) * t, eye[2] + (p[2] - eye[2]) * t];
+    if (rings.some(r => pointInRing(r, q))) assert(eye[1] + (p[1] - eye[1]) * t > island.maxElevation + 0.5, "Wreck Cove hides a Shoals hull");
+  }
+  return {
+    slots: slots.length, sand: slots.filter(s => s.sits === "sand").length, water: slots.filter(s => s.sits === "water").length,
+    heroes, posts: posts.length, props: cove.props.length, stacks: COVE_STACKS.length, tightest: +tightest.toFixed(2),
+    sandLow: +sandLow.toFixed(2), fairway: +fairway.toFixed(1),
+  };
+}
+function pointInRing(poly: Vec2[], [x, z]: Vec2) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+  }
+  return c;
+}
+/** The cove's stack outlines (for the reef-stack style checks). */
+export const coveStacks = () => COVE_STACKS.map((_, k) => coveStackOutline(k));
 
 /** The Acropolis forum's stonework, planters and stoa as plan rectangles. */
 export function forumRects(): Vec2[][] {
@@ -572,7 +689,8 @@ export const BVH_BUDGET = 550 * 1024;
 export const BVH_HEADROOM = 240_000;
 /**
  * The groves must shade at least 36% of the raw island ground: asymmetric (fukinsei) planting keeps architectural ma
- * clearings round the civic core, the crag benches and the garden paths, so 36-52% is the intended range.
+ * clearings round the civic core, the crag benches and the garden paths, so 36-52% is the intended range. Wreck Cove
+ * is not grove ground: its strand, wrack and memorial ridge are bare by design (a few pines hold its crest).
  */
 export const CANOPY_MIN = 0.36;
 
@@ -582,7 +700,7 @@ export const CANOPY_MIN = 0.36;
  * foliage triangle (1 m raster) falls on them: the baked hero / palm / aquatic `_foliage` plus every instanced
  * archipelago-flora.bin tree's prototype leaves (`floraCanopy`).
  */
-export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: OcclusionBVH, foliage: Float32Array) {
+export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: OcclusionBVH, foliage: Float32Array, skip: Vec2[][] = []) {
   const n = 1536, o = 768, mask = new Uint8Array(n * n);
   for (let i = 0; i < foliage.length; i += 9) {
     const ax = foliage[i], az = foliage[i + 2], bx = foliage[i + 3], bz = foliage[i + 5], cx = foliage[i + 6], cz = foliage[i + 8];
@@ -598,7 +716,7 @@ export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: O
   }
   let ground = 0, covered = 0;
   for (let x = -759; x < 760; x += 2) for (let z = -759; z < 760; z += 2) {
-    if (coastDistance(coast, x, z) > -2) continue;
+    if (coastDistance(coast, x, z) > -2 || skip.some(r => pointInRing(r, [x, z]))) continue;
     const t = down(terrain, x, z), s = down(solid, x, z);
     if (t < 1 || s > t + 0.05) continue;
     ground++;
@@ -794,7 +912,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const floraSeats = checkFlora(flora, bvh, w, coast);
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
-  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w);
+  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w), wreckCove = checkWreckCove(w);
   const monumentClearance = checkMonuments(bvh, w, coast), bannerMastCount = checkBannerMasts(w, coast), portPigments = checkPortPigments();
   for (const light of w.lights) if (light.color) checkColor(light.color);
   const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [];
@@ -855,7 +973,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
   };
   const rendered = buildOcclusionBVH(join9(solid));
   foliage.push(floraCanopy(flora, await floraLeaves()));
-  const { canopy, ground } = canopyCoverage(coast, buildOcclusionBVH(join9(terrain)), rendered, join9(foliage));
+  const { canopy, ground } = canopyCoverage(coast, buildOcclusionBVH(join9(terrain)), rendered, join9(foliage),
+    w.islands.filter(i => i.id === "wreck-cove").map(i => i.land[0].outer));
   assert(canopy >= CANOPY_MIN, `Canopy covers ${(100 * canopy).toFixed(1)}% of the raw island ground`);
   let rays = 0;
   for (let x = -700; x <= 700; x += 7) for (let z = -700; z <= 700; z += 7) {
@@ -869,7 +988,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
     canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
     forumClearance: +forumClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
     flora: floraSeats.count, floraSeat: floraSeats.seat, floraBytes: (await readFile(file(FLORA_FILE))).byteLength,
-    monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments };
+    monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments, wreckCove };
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */

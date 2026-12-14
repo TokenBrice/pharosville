@@ -21,11 +21,13 @@ Fairways store distance divided by 48 m, contour phase repeating every
 
 ## Cells, BVH and civic seats
 
-Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to six
+Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to seven
 single-primitive meshes, one node each, named `${cell}_terrain`, `_arch`,
-`_foliage`, `_lantern_emissive`, `_ornament` and `_window_emissive`; mesh and
-node extras carry `{ woodblock: kind }` for `classifyWoodblockMesh`
-(`_ornament` is kind `arch`, `_window_emissive` kind `emissive`, which the
+`_foliage`, `_lantern_emissive`, `_ornament`, `_window_emissive` and `_relief`;
+mesh and node extras carry `{ woodblock: kind }` for `classifyWoodblockMesh`
+(`_ornament` is kind `arch`, `_relief` kind `terrain` but outside the BVH (Wreck
+Cove's submerged shelf, drowned skirts and sea stacks: the runtime ground
+service still reads it), `_window_emissive` kind `emissive`, which the
 renderer's name match gives the "window" role, at most 0.35 on the Night
 Luminance Ladder). Attributes are POSITION,
 NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
@@ -39,7 +41,7 @@ errors, and each `.glb.gz` round-trips exactly.
 AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
 indices clamped to [0, n - 1], so the Heptastadion shades both shores.
 `occlusion.bvh` holds only the solid `_terrain` and `_arch` triangles
-(foliage, lanterns, ornament and windows never steal picks), at least
+(foliage, lanterns, ornament, windows and relief never steal picks), at least
 `BVH_HEADROOM` (240,000 B) under its 550 KiB budget. It is the quantised v2
 layout (`src/harbour/engine/bvh.ts`, FORMAT_VERSION 2): a 40 B header (magic,
 version, node and triangle counts, float32 frame origin and per-axis step,
@@ -76,6 +78,46 @@ before the grand stair, blind arcades with cedar shoji bays on every long west-
 and south-facing cliff (some lit on `_window_emissive`, the rest dark slate),
 a papyrus-capital stoa (`STOA`) and 2-3 cedar stilt pavilions
 (`STILT_PAVILIONS`) over the Red Passage's eastern quay. The compiler builds no lighthouse or civic duplicates.
+
+## Wreck Cove
+
+`cove.ts` authors Wreck Cove as pure geometry the mesher and the layout share.
+It is a dark-basalt horseshoe headland in archipelago-west, centred on
+(-480, -55), with its bay (100 m waterline radius) opening east. The
+headland's coarse heightfield is solid `_terrain`, 40 columns by 10 rings,
+running from the waterline through the strand, the wrack line, the memorial
+ridge (2.3-2.65 m) and the ~9.5 m crest down to the outer cliff toe. The
+submerged sand shelf (-1.5 m) under the bay, the drowned skirts and the six sea
+stacks are `_relief`. `CoveGround` reads that same triangle soup, so the
+layout's heights are the mesh's.
+
+`composeCove` lays out the cove's contents:
+
+- `COVE_SLOTS` (110) ranked wreck slots, ranks 1-4 being the register's $1B+
+  heroes as great hulks, two on the strand and two in the shallows.
+- The mid ranks on the strand and the inner shelf.
+- The tail in four boneyards: the north and south strand ends, the drowned bar
+  on the south shelf, and a ring of six rib cages half-sunk mid-shelf.
+- The 20-post memorial arc on the ridge.
+- Twelve `wreck_cove_*` props, including the warden's hut and the lifeboat
+  station, both lit.
+
+Every slot keeps `COVE_GAP` (0.6 m) clear of every other across every form its
+coin may take: cause family, the hero rule and the largest spread, using the
+measured kit plans `KIT_PLAN` in `src/harbour/fleet/wreck-forms.ts`.
+`checkWreckCove` proves the rest:
+
+- the gaps between slots;
+- every sand wreck's runtime resting height is at least -1 m;
+- the posts stand at 1.2 m or higher;
+- the lifeboat slip reaches the sea;
+- the register fits the layout's assumptions (at most `HERO_SLOTS` heroes, no
+  decree coin in the tail);
+- the headland, its stacks and every slot stay clear of the fairways, the
+  other islands and the Shoals' sightlines.
+
+The cove is not grove ground: canopy coverage skips it, and a few pines hold
+its crest.
 
 ## Landscape, flora and the waterline frame
 

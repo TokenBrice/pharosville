@@ -81,6 +81,7 @@ uniform highp sampler2D uFleetPaint;
 uniform sampler2D uHullSdf;
 uniform vec4 uHullSdfBounds;
 uniform vec2 uHullSceneCenter;
+uniform float uHullMainlandFade;
 uniform float uWind;
 uniform vec2 uFleetScreen;
 varying vec4 vPaintA;       // livery rgb, mode (0 keep · 1 paint · 2 topsides · 3 deck (keeps the grain) · 4 LOD topsides · 5 spar)
@@ -98,7 +99,7 @@ float hbHullDamp(vec2 xz) {
   if (span.x <= 1.0 || span.y <= 1.0) return 1.0;
   vec2 suv = (xz - uHullSdfBounds.xy) / span;
   float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
-  float coast = mix(200.0, (mix(textureLod(uHullSdf, clamp(suv, 0.0, 1.0), 0.0).r, 1.0, smoothstep(470.0, 560.0, length(xz - uHullSceneCenter))) - 0.5) * 128.0, inside);
+  float coast = mix(200.0, (mix(textureLod(uHullSdf, clamp(suv, 0.0, 1.0), 0.0).r, 1.0, uHullMainlandFade * smoothstep(470.0, 560.0, length(xz - uHullSceneCenter))) - 0.5) * 128.0, inside);
   return smoothstep(0.0, 34.0, coast) * 0.9 + 0.1 * smoothstep(-2.0, 2.0, coast);
 }
 vec4 hbFleetTexel(int idx, int k) {

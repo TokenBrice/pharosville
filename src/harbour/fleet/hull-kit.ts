@@ -740,14 +740,15 @@ export function validateWreckCapacity(item: ManifestWreckItem, full: THREE.Buffe
   }
 }
 
-/** The wreck kit v2 (manifest `wreck_kit`): the wrecks and the memorial furniture (epitaph post, bell, pennants). */
+/** The wreck kit v2 (manifest `wreck_kit`): the wrecks, the memorial furniture and the cove's props. */
 export async function loadWreckKit(assets: AssetStore, manifest: KitManifest, ids: ReadonlySet<string>, preparation?: PreparationService): Promise<Map<string, WreckItem>> {
   const out = new Map<string, WreckItem>();
   const items = (manifest.wreck_kit?.items ?? []).filter((it) => ids.has(it.id));
   const loaded = await Promise.allSettled(items.map(async (it) => {
     const g = await assets.gltf(KIT_BASE + it.file);
     g.scene.updateMatrixWorld(true);
-    const lightObj = g.scene.getObjectByName("epitaph_light");
+    // an epitaph's lantern; a cove building's own lamp (the warden's hut, the lifeboat station)
+    const lightObj = g.scene.getObjectByName("epitaph_light") ?? g.scene.getObjectByName("lamp_light");
     const light = lightObj ? lightObj.getWorldPosition(new THREE.Vector3()) : null;
     const hasPost = it.nodes.some((n) => n.name === "epitaph") && it.kind === "wreck";
     const bake = (bare = false) => bakeGltf(g, it.nodes, { wreck: true, loa: it.loa_m ?? 2, ...(bare ? { skip: new Set(["epitaph"]) } : {}) });

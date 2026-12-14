@@ -4,6 +4,7 @@ import type { HullClass } from "../layout/types";
 import { hash01 } from "./variants";
 import { daysSinceDeath } from "../model/obituary";
 import { anniversaryToday } from "../model/anniversary";
+import { formFor, heroForm, heroSpread, isHero, ITEM_LOA, TIER_SPREAD } from "./wreck-forms";
 
 /**
  * WRECK COVE v2 (P7 c): the pure half. The dead coins (readings.wrecks, ranked by peak market cap) become the
@@ -61,46 +62,11 @@ export const MEMORIAL_N = 20;
 export const MEMORIAL_SCALE = 2.2;
 const MEMORIAL_GAP = 5.2;
 
-/** The kit's lengths (m, manifest loa_m): footprints for keeping the memorial clear of the wrecks. */
-const ITEM_LOA: Record<string, number> = { wreck_great_hulk: 26, wreck_merchant_sunk: 18, wreck_stern_section: 8.5, wreck_capsized: 13, wreck_burned: 15, wreck_rib_cage: 16, wreck_mast_stump: 14, wreck_skiff: 5, wreck_dinghy: 3.4 };
 const SIZE_RANK: Record<string, number> = { flagship: 0, large: 1, medium: 2, small: 3, boat: 4, skiff: 5 };
 
-/**
- * WRECK FORM = CAUSE FAMILY (research/04 §3). Each family has one form, at every size: a death spiral lies
- * capsized, an exploit burned to her bilges, a counterparty failure broken in two, a coin drained of its liquidity
- * swallowed by the sand to her mast, a wind-down left to rot to her ribs, and a coin killed by decree laid up whole
- * (the great hulk). Where the slot is a small boat's (the long tail), the turned-over and the left-to-rot forms
- * take the small boats' own models (the dinghy keel-up, the skiff stove in and sanded up); in the shallows a
- * drained coin is the merchantman gone down there. The size stays the slot's (the peak-cap rank).
- */
-export const FAMILY_KIT: Record<string, string> = {
-  spiral: "wreck_capsized", exploit: "wreck_burned", counterparty: "wreck_stern_section",
-  run: "wreck_mast_stump", "wind-down": "wreck_rib_cage", decree: "wreck_great_hulk",
-};
-const SMALL_KIT: Record<string, string> = { spiral: "wreck_dinghy", "wind-down": "wreck_skiff" };
-/** A slot whose authored wreck is shorter than this (m) is a small boat's. */
-const SMALL_SLOT_M = 3.5;
-/** The least scale a form may shrink to (its nameboard and its shape still read). */
-const FORM_FLOOR: Record<string, number> = {
-  wreck_great_hulk: 0.3, wreck_merchant_sunk: 0.4, wreck_stern_section: 0.36, wreck_capsized: 0.22, wreck_burned: 0.26,
-  wreck_rib_cage: 0.2, wreck_mast_stump: 0.3, wreck_skiff: 0.3, wreck_dinghy: 0.3,
-};
+// WRECK FORM = CAUSE FAMILY, and the hero multi-billion rule: wreck-forms.ts (shared with the world compiler)
+export { FAMILY_KIT, formFor, HERO_CAP, heroForm, heroSpread, isHero } from "./wreck-forms";
 
-/** …and the most it may grow to (a stern section stood on end looms like a house past this). */
-const FORM_CEIL: Record<string, number> = { wreck_stern_section: 1.3, wreck_mast_stump: 1.4 };
-
-/**
- * The form a dead coin takes in a slot authored for `kit` at `scale`: [kit, scale], the slot's footprint (its
- * authored length) kept. An unknown family keeps the authored wreck.
- */
-export function formFor(family: string | undefined, kit: string, scale: number, water: boolean): [string, number] {
-  const want = family && FAMILY_KIT[family];
-  if (!want || !ITEM_LOA[kit]) return [kit, scale];
-  const len = ITEM_LOA[kit] * scale;
-  const item = water && family === "run" ? "wreck_merchant_sunk" : (len < SMALL_SLOT_M && SMALL_KIT[family!]) || want;
-  if (item === kit) return [kit, scale];
-  return [item, Math.min(FORM_CEIL[item] ?? 2.2, Math.max(FORM_FLOOR[item] ?? 0.2, len / ITEM_LOA[item]))];
-}
 const MID = ["wreck_capsized", "wreck_burned", "wreck_rib_cage"];
 
 interface Tier { items: string[]; lo: number; hi: number }
@@ -155,11 +121,12 @@ export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveS
     const c = dead[i], s = slots[i];
     const [a, b] = span.get(p.tier)!;
     const t = b > a ? (logCap(c) - a) / (b - a) : 0.5;
-    const scale = p.lo + (p.hi - p.lo) * t;
+    const hero = isHero(c.peakMcap) && p.item !== "wreck_great_hulk";
+    const [item, scale] = hero ? heroForm(p.item, p.lo + (p.hi - p.lo) * t) : [p.item, p.lo + (p.hi - p.lo) * t];
     let x = s.x, z = s.z, h = s.h, water = false;
-    if (p.item === "wreck_great_hulk" && i === 1) h += 2.4; // the second lies the other way round
-    if (p.item === "wreck_stern_section") h = up(x, z, h) + (hash01(c.id + "#h") - 0.5) * 0.5; // transom to the sea
-    if (p.item === "wreck_merchant_sunk" && env) {
+    if (item === "wreck_great_hulk" && i === 1) h += 2.4; // the second lies the other way round
+    if (item === "wreck_stern_section") h = up(x, z, h) + (hash01(c.id + "#h") - 0.5) * 0.5; // transom to the sea
+    if (item === "wreck_merchant_sunk" && env) {
       // sunk in the shallows: walk down the beach from her slot into 2-6 m of water
       const hu = up(x, z, h), dx = -Math.sin(hu), dz = -Math.cos(hu);
       for (let d = 0; d < 60; d += 1.5) {
@@ -170,8 +137,8 @@ export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveS
     }
     // her epitaph post stands on her +z side: lie her the other way round when that side faces away from the viewer
     const board = i >= MEMORIAL_N;
-    if (board && env?.toViewer && p.item !== "wreck_stern_section" && -Math.cos(h) * env.toViewer[0] + Math.sin(h) * env.toViewer[1] < -0.15) h += Math.PI;
-    out.push({ item: p.item, x, z, h, scale, water, coin: c, board, lit: false, rank: i });
+    if (board && env?.toViewer && item !== "wreck_stern_section" && -Math.cos(h) * env.toViewer[0] + Math.sin(h) * env.toViewer[1] < -0.15) h += Math.PI;
+    out.push({ item, x, z, h, scale, water, coin: c, board, lit: false, rank: i });
   });
   if (env) out.push(...memorial(dead.slice(0, Math.min(MEMORIAL_N, out.length)), out, hx, hz, env));
   return out;
@@ -180,7 +147,7 @@ export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveS
 /**
  * The island's own composition (layout zones.wreckCove, P7): slot rank r holds the r-th dead coin by peak cap, in
  * the authored kit at its tier scale × the 0.8-1.15 log-peak-cap spread within the tier; the memorial posts stand
- * where the island put them (its bell, pennants and props are baked into island.glb).
+ * where the island put them (its bell, pennants and props are the layout's zones.wreckCove.props, staged beside).
  */
 function authoredCove(dead: readonly CoveDead[], slotsIn: readonly CoveSlot[], arc: readonly CoveMemorialPost[]): CovePiece[] {
   const slots = [...slotsIn].sort((a, b) => a.rank! - b.rank!);
@@ -203,8 +170,11 @@ function authoredCove(dead: readonly CoveDead[], slotsIn: readonly CoveSlot[], a
     const [a, b] = span.get(tierOf(i))!;
     const t = b > a ? (logCap(c) - a) / (b - a) : 0.5;
     const water = sl.sits === "water";
-    const [item, scale] = formFor(c.family, sl.kit!, sl.scale ?? 1, water);
-    out.push({ item, x: sl.x, z: sl.z, h: sl.h, scale: scale * (0.8 + 0.35 * t), water, coin: c, board: i >= Math.min(MEMORIAL_N, arc.length), lit: false, rank: i });
+    // the hero multi-billion rule: a $1B+ collapse is a great hulk on one fixed log scale; else her cause's form
+    const hero = isHero(c.peakMcap);
+    const [item, scale] = hero ? heroForm(sl.kit!, sl.scale ?? 1) : formFor(c.family, sl.kit!, sl.scale ?? 1, water);
+    const spread = hero ? heroSpread(c.peakMcap) : TIER_SPREAD[0] + (TIER_SPREAD[1] - TIER_SPREAD[0]) * t;
+    out.push({ item, x: sl.x, z: sl.z, h: sl.h, scale: scale * spread, water, coin: c, board: i >= Math.min(MEMORIAL_N, arc.length), lit: false, rank: i });
   }
   for (const m of [...arc].sort((p, q) => p.rank - q.rank)) {
     const c = dead[m.rank - 1];

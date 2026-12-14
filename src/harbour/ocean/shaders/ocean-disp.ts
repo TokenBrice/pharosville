@@ -47,6 +47,8 @@ uniform vec4 uSea;
 uniform vec4 uSdfBounds;
 uniform sampler2D uSdf;
 uniform vec2 uSceneCenter;
+// 1: the v2 sea fades its mainland SDF out 470..560 m from the scene centre; 0: the v3 archipelago SDF covers the whole chart
+uniform float uMainlandFade;
 ${wavesGLSL()}
 float hbTanhPos(float x) {
   float e2 = exp(-2.0 * min(max(x, 0.0), 10.0));
@@ -80,7 +82,7 @@ void hbShoalCoords(vec2 xz, float depth, float coast, vec2 shoreN, out vec2 xzSh
 float hbOceanDisp(vec2 xz, float camD, out float coast, out float damp) {
   vec2 suv = (xz - uSdfBounds.xy) / max(uSdfBounds.zw - uSdfBounds.xy, vec2(1.0));
   float inside = step(0.0, suv.x) * step(suv.x, 1.0) * step(0.0, suv.y) * step(suv.y, 1.0);
-  float mf = smoothstep(470.0, 560.0, length(xz - uSceneCenter));
+  float mf = uMainlandFade * smoothstep(470.0, 560.0, length(xz - uSceneCenter));
   vec2 sd = textureLod(uSdf, clamp(suv, 0.0, 1.0), 0.0).rg;
   coast = mix(200.0, (mix(sd.r, 1.0, mf) - 0.5) * 128.0, inside);
   damp = smoothstep(0.0, 34.0, coast) * 0.9 + 0.1 * smoothstep(-2.0, 2.0, coast);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
 import { buildSeaSdf, distanceTransform, landMaskFromHeights, SDF_COAST_RANGE, SDF_ISLAND_RADII, sdfMainlandFade, type SeaSdfInput } from "./sea-sdf";
 import { waveHeight } from "./waves";
+import { VERT_PARS as FLEET_VERT_PARS } from "../fleet/shaders/pose";
 
 const square = (c: number, h: number): [number, number][] => [[c - h, c - h], [c + h, c - h], [c + h, c + h], [c - h, c + h]];
 
@@ -90,5 +91,13 @@ describe("E02 the retired mainland leaves the sea", () => {
       const m = /smoothstep\(([\d.]+), ([\d.]+), length\((?:xz|p\.xz) - uSceneCenter\)\)/.exec(src)!;
       expect([Number(m[1]), Number(m[2])]).toEqual([...SDF_ISLAND_RADII]);
     }
+  });
+
+  it("gates the vertex swell's mainland fade (ocean and moored hulls alike) on the v2 sea only", () => {
+    // v3's archipelago SDF spans the chart: the outer ports' coves damp the swell (and their moored hulls) like any other
+    expect(OCEAN_VERT).toContain("uniform float uMainlandFade;");
+    expect(OCEAN_VERT).toContain("float mf = uMainlandFade * smoothstep(470.0, 560.0, length(xz - uSceneCenter));");
+    expect(FLEET_VERT_PARS).toContain("uniform float uHullMainlandFade;");
+    expect(FLEET_VERT_PARS).toContain("uHullMainlandFade * smoothstep(470.0, 560.0, length(xz - uHullSceneCenter))");
   });
 });

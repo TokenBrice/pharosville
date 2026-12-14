@@ -449,7 +449,7 @@ describe("Ocean render order and wave sampling", () => {
     // Each must genuinely shoal (inside the 0..28 m coastal band with a live shoalK) so the parity is not vacuous,
     // and the CPU buoyancy must match the GPU-uploaded RGBA8 mip-0 / mip-2 reference.
     expect(layout.version).toBe(3);
-    const shorePts: Array<[number, number]> = [[-282, -200], [-260, -134], [296, -178], [392, 364], [-518, 152], [-252, 356], [262, -398], [-44, -94], [572, -124]];
+    const shorePts: Array<[number, number]> = [[-282, -200], [-260, -134], [296, -178], [326, 364], [-518, 152], [-252, 356], [262, -398], [-44, -94], [572, 24]];
     for (const [px, pz] of shorePts) {
       const cpuPt: [number, number, number] = [0, 0, 0];
       const coast = priv.evalShoalAt(px, pz, cpuPt);

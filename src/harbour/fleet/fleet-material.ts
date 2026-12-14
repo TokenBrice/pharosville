@@ -79,6 +79,8 @@ export interface FleetUniforms {
   uHullSdf?: THREE.IUniform<THREE.Texture>;
   uHullSdfBounds?: THREE.IUniform<THREE.Vector4>;
   uHullSceneCenter?: THREE.IUniform<THREE.Vector2>;
+  /** 1 on the v2 sea (its 470..560 m mainland fade), 0 on v3: moored outer-port hulls stay as calm as their coves. */
+  uHullMainlandFade?: THREE.IUniform<number>;
 }
 
 const FALLBACK_HULL_SDF = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true });
@@ -107,7 +109,7 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
     // (the print and rig uniforms default to a 1000 px DPR-1 screen and no lettering until the fleet binds its own)
     Object.assign(shader.uniforms, {
       uFleetScreen: { value: new THREE.Vector2(1000, 1) }, uEmblemLetters: { value: 1e9 }, uHeroEmblems: fleet.uEmblems, uHeroSlots: { value: new THREE.Vector2(-1, -1) },
-      uHullSdf: { value: FALLBACK_HULL_SDF }, uHullSdfBounds: { value: new THREE.Vector4(0, 0, 0, 0) }, uHullSceneCenter: { value: new THREE.Vector2(0, 0) },
+      uHullSdf: { value: FALLBACK_HULL_SDF }, uHullSdfBounds: { value: new THREE.Vector4(0, 0, 0, 0) }, uHullSceneCenter: { value: new THREE.Vector2(0, 0) }, uHullMainlandFade: { value: 0 },
     }, fleet,
       { uSunDir: u.uSunDir, uSunColor: u.uSunColor, uTime: fleet.uFleetTime, uLamp: u.uLamp, uRunup: runupUniforms.uRunup });
     if (wbUniforms) Object.assign(shader.uniforms, wbUniforms);

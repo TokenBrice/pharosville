@@ -29,6 +29,16 @@ import {
   BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
 import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
+import deadRegister from "../../../shared/data/dead-stablecoins.json";
+import kitManifest from "../../../public/harbour/kit/manifest.json";
+import { getBounds, NodeIO } from "@gltf-transform/core";
+import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import { MeshoptDecoder } from "meshoptimizer";
+import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
+import {
+  COVE, COVE_GAP, COVE_POSTS, COVE_SLOTS, CoveGround, coveOutline, propFootprint, slotFootprint, type CoveProp, type CoveSlotSpec,
+} from "./cove";
+import { checkWreckCove } from "./validate";
 
 describe("Archipelago v3 offline compiler", () => {
   let tmp: string, stage: string, install: string, pub: string;
@@ -67,10 +77,12 @@ describe("Archipelago v3 offline compiler", () => {
   it("fits every simultaneous class quota including Titans, swing disks and all special zones", () => {
     expect(result.core).toBeGreaterThanOrEqual(780);
     expect(result.totals.far).toBeGreaterThanOrEqual(201);
-    expect(result.all).toBe(result.core + 128);
+    // the Shoals and the Reserve as swing disks; Wreck Cove's slots are kept apart by their own footprints (below)
+    expect(result.all).toBe(result.core + 40);
     expect(w.zones.shoals!.slots).toHaveLength(20);
     expect(w.zones.reserveAnchorage!.slots).toHaveLength(20);
-    expect(w.zones.wreckCove!.slots).toHaveLength(88);
+    expect(w.zones.wreckCove!.slots.length).toBeGreaterThanOrEqual(deadRegister.length);
+    expect(result.totals.wreck).toBe(w.zones.wreckCove!.slots.length);
     for (const [id, counts] of Object.entries(capacity)) for (const [cls, n] of Object.entries(counts))
       expect(result.counts[id][cls] ?? 0).toBeGreaterThanOrEqual(n);
     const bad = buildWorld();
@@ -569,7 +581,9 @@ describe("Archipelago v3 offline compiler", () => {
   });
 
   it("ships a lossless, maximally deflated fairways map and Wave 4 GLB headroom", async () => {
-    expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(65_000);
+    // (Wave 2's 360° ring rewires the west to Hyperliquid L1 with its own fairway pair: 60,456 -> 65,187 B; the media
+    // budget, scripts/perf/budgets.json, holds it at 102,332 B)
+    expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(68_000);
     expect(await sharp(join(pub, "fairways.png")).ensureAlpha().raw().toBuffer()).toEqual(fairways(w));
     // Wave 4 spends the reserved headroom on the eight port landforms, plazas and banner masts; the BVH keeps its seat
     expect(result.glbBytes).toBeLessThanOrEqual(921_600);
@@ -811,3 +825,67 @@ function findTerraceEdge(bvh: OcclusionBVH, w: World, coast: CoastGrid): [number
   }
   return null;
 }
+
+describe("Wreck Cove (Wave 2)", () => {
+  const w = buildWorld();
+  const cove = w.zones.wreckCove! as NonNullable<World["zones"]["wreckCove"]> & { memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number }>; props: CoveProp[]; bay: Array<[number, number]> };
+  const slots = cove.slots as CoveSlotSpec[];
+
+  it("raises a basalt horseshoe headland in archipelago-west, its bay opening east", () => {
+    const island = w.islands.find((i) => i.id === "wreck-cove")!;
+    expect(island.cellIds).toEqual(["archipelago-west"]);
+    expect(island.chain).toBeNull();
+    expect(island.land[0].outer).toEqual(coveOutline());
+    // the mouth (due east of the centre) is open water; the back of the bay (west) is land
+    expect(island.land[0].outer.length).toBeGreaterThan(60);
+    expect(island.land.length).toBeGreaterThanOrEqual(5); // its sea stacks
+    const g = new CoveGround();
+    expect(g.at(COVE.center[0] + COVE.rIn + 30, COVE.center[1])).toBeLessThan(-3); // the mouth
+    expect(g.at(COVE.center[0] - COVE.rIn - 5, COVE.center[1])).toBeGreaterThan(0.3); // the strand
+    expect(g.at(COVE.center[0] - COVE.rIn + 20, COVE.center[1])).toBeCloseTo(-1.5, 1); // the shelf
+    expect(w.labels.find((l) => l.id === "wreck-cove")!.anchor[0]).toBeGreaterThan(COVE.center[0] + COVE.rIn * 0.5);
+  });
+
+  it("authors 110+ ranked slots, the 20-post memorial and the cove's props, every one apart", () => {
+    expect(slots.length).toBe(COVE_SLOTS);
+    expect(slots.length).toBeGreaterThanOrEqual(110);
+    expect(slots.filter((s) => s.kit === "wreck_great_hulk").map((s) => s.rank)).toEqual([1, 2, 3, 4]);
+    expect(deadRegister.filter((d) => isHero((d as { peakMcap?: number }).peakMcap))).toHaveLength(4);
+    expect(cove.memorialArc).toHaveLength(COVE_POSTS);
+    expect(cove.props.map((p) => p.kind).sort()).toEqual([
+      "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_gull_perches",
+      "wreck_cove_lifeboat_station", "wreck_cove_lobster_pots", "wreck_cove_pennants", "wreck_cove_pennants", "wreck_cove_tidepool", "wreck_cove_warden_hut",
+    ]);
+    const report = checkWreckCove(w);
+    expect(report.slots).toBe(slots.length);
+    expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
+    expect(report.sandLow).toBeGreaterThanOrEqual(-1);
+    expect(report.fairway).toBeGreaterThan(6);
+  });
+
+  it("rejects a sunk sand wreck, a low memorial post and two wrecks on each other", () => {
+    const sunk = buildWorld(), s = sunk.zones.wreckCove!.slots.find((q) => (q as CoveSlotSpec).sits === "sand")!;
+    s.position = [COVE.center[0], 0, COVE.center[1]]; // the deep middle of the bay
+    expect(() => checkWreckCove(sunk)).toThrow();
+    const low = buildWorld();
+    (low.zones.wreckCove as typeof cove).memorialArc[0].position[1] = 0.4;
+    expect(() => checkWreckCove(low)).toThrow(/Memorial post/);
+    const piled = buildWorld(), [a, b] = piled.zones.wreckCove!.slots;
+    b.position = [...a.position];
+    expect(() => checkWreckCove(piled)).toThrow(/lies on/);
+    expect(slotFootprint(slots[0]).length).toBe(4);
+    expect(propFootprint(cove.props[0]).length).toBe(4);
+  });
+
+  it("measures every wreck kit's plan bounds as the shipped GLBs have them (KIT_PLAN is current)", async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ "meshopt.decoder": MeshoptDecoder });
+    for (const it of kitManifest.wreck_kit.items) {
+      const doc = await io.read(join(root, "public/harbour/kit", it.file));
+      const { min, max } = getBounds(doc.getRoot().listScenes()[0]);
+      const plan = KIT_PLAN[it.id];
+      expect(plan, it.id).toBeDefined();
+      for (const [k, v] of [min[0], max[0], min[2], max[2]].entries()) expect(Math.abs(v - plan[k]), `${it.id}[${k}]`).toBeLessThan(0.02);
+    }
+  });
+});

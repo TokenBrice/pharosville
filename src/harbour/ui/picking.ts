@@ -307,7 +307,8 @@ export class AnalyticPicking implements PickingService {
   /**
    * Bare land (no building, pier or hamlet under the ray): the arch's deck is the Heptastadion Arch; a chain
    * island's land is its harbour; the Civic Acropolis's hill is the Acropolis (its marina, Ethereum's harbour);
-   * the crag and the garden are places of their own. Land is never open water: it never deselects.
+   * the crag and the garden are places of their own; Wreck Cove's headland is the cove. Land is never open water: it
+ * never deselects.
    */
   private landHit(L: HarbourLayout, at: [number, number, number]): PickHit | null {
     const [x, , z] = at;
@@ -319,6 +320,8 @@ export class AnalyticPicking implements PickingService {
       return { kind: "landmark", id: "civic-acropolis" };
     }
     if (isl.chain && chainIslands(L).includes(isl)) return { kind: "harbour", id: isl.chain, at };
+    // Wreck Cove's headland is the cove: its strand, memorial ridge and crest open the cove's panel
+    if (isl.id === "wreck-cove") return { kind: "landmark", id: "wreck-cove" };
     return INSPECTABLE_PLACES.has(isl.id) ? { kind: "landmark", id: isl.id } : null;
   }
 

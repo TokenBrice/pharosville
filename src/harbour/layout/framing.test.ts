@@ -273,8 +273,9 @@ describe("the Floating Atlas (v3)", () => {
     expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeGreaterThan(ATLAS_FILL - 0.02);
     expect(Math.abs(b.x0 + b.x1)).toBeLessThan(0.02);
     expect(Math.abs(b.y0 + b.y1)).toBeLessThan(0.02);
-    // the authored target (0, 0, 15) sat ~100 m west of the islands; the fitted one is near their middle
-    expect(p.target[0]).toBeGreaterThan(40);
+    // the fitted target sits near the islands' middle: the 360° ring (Wave 2: Wreck Cove's headland in the west, BSC
+    // pulled in from the east) balances it to ~20-50 m east of the authored (0, 0, 15)
+    expect(p.target[0]).toBeGreaterThan(10);
     expect(p.target[0]).toBeLessThan(160);
     expect(Math.abs(p.target[2])).toBeLessThan(120);
     expect(p.composition?.semanticDistance).toBe(atlas.distance);

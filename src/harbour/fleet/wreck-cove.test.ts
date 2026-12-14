@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { HullClass } from "../layout/types";
 import { isAlarmScarlet } from "../world/woodblock-palette";
+import register from "@shared/data/dead-stablecoins.json";
+import kitManifest from "../../../public/harbour/kit/manifest.json";
+import layout from "../data/layout.json";
+import { causeFamily } from "../ui/cemetery-classify";
 import {
-  composeCove, CoveService, formFor, freshDeath, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
+  composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
   TORO_PIGMENTS, TORO_PREVIEW, toroAt, toroCount, ToroNagashi, toroSiteFrom, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
 
-const dead: CoveDead[] = Array.from({ length: 88 }, (_, i) => ({ id: `dead-${i}`, name: `Dead ${i}`, symbol: `D${i}`, deathDate: "2022-05", peakMcap: 10 ** (10.5 - i * 0.05) }));
+// peak caps under the $1B hero line (the hero rule has its own tests below)
+const dead: CoveDead[] = Array.from({ length: 88 }, (_, i) => ({ id: `dead-${i}`, name: `Dead ${i}`, symbol: `D${i}`, deathDate: "2022-05", peakMcap: 10 ** (8.9 - i * 0.05) }));
 const CLS: HullClass[] = ["large", "large", "large", "medium", "medium", "medium", "medium", "medium", ...Array<HullClass>(16).fill("small"), ...Array<HullClass>(26).fill("boat"), ...Array<HullClass>(38).fill("skiff")];
 // a straight beach: the sea at z > 0, dry sand at z < 0, the slots strung along just above the tide line
 const slots: CoveSlot[] = CLS.map((cls, i) => ({ id: `wreck-${i}`, cls, x: (i - 44) * 4, z: -3 - (i % 3), h: Math.PI / 2 }));
@@ -75,7 +80,7 @@ describe("Wreck Cove v2 composition", () => {
     const posts = pieces.filter((p) => p.item === "wreck_cove_epitaph");
     expect(posts.map((p) => p.coin!.id)).toEqual(dead.slice(0, MEMORIAL_N).map((d) => d.id));
     expect(posts.every((p) => p.lit && p.h === 1.9)).toBe(true);
-    // no bell or pennants of ours: the island bakes them
+    // no bell or pennants of ours: the island authors them (layout zones.wreckCove.props, staged by the fleet)
     expect(pieces.some((p) => p.item === "wreck_cove_bell" || p.item === "wreck_cove_pennants")).toBe(false);
   });
 });
@@ -87,7 +92,7 @@ describe("Wreck Cove stories", () => {
     { id: "s2", cls: "large", x: 40, z: 0, h: 0, rank: 2, kit: "wreck_merchant_sunk", scale: 1, sits: "water" },
     ...Array.from({ length: 24 }, (_, i): CoveSlot => ({ id: `t${i}`, cls: "boat", x: 80 + i * 6, z: 0, h: 0, rank: 3 + i, kit: "wreck_skiff", scale: 0.45, sits: "sand" })),
   ];
-  const fam = (family: string, i: number): CoveDead => ({ id: `${family}-${i}`, name: family, symbol: family, deathDate: "2023-01", peakMcap: 10 ** (10 - i * 0.1), family });
+  const fam = (family: string, i: number): CoveDead => ({ id: `${family}-${i}`, name: family, symbol: family, deathDate: "2023-01", peakMcap: 10 ** (8.9 - i * 0.1), family });
 
   it("gives each cause family its own form, keeping the slot's footprint", () => {
     expect(formFor("spiral", "wreck_rib_cage", 1, false)).toEqual(["wreck_capsized", 16 / 13]);
@@ -115,6 +120,62 @@ describe("Wreck Cove stories", () => {
     expect(r("decree-0")).toMatchObject({ item: "wreck_great_hulk", x: 0 });
     expect(r("spiral-1")).toMatchObject({ item: "wreck_capsized", x: 40, water: true });
     expect(r("wind-down-2").item).toBe("wreck_skiff");
+  });
+
+  it("lays every $1B+ collapse as a great hulk whatever its cause, sized by peak cap on one fixed log scale", () => {
+    expect(HERO_CAP).toBe(1e9);
+    expect(isHero(1e9)).toBe(true);
+    expect(isHero(999e6)).toBe(false);
+    expect(isHero(null)).toBe(false);
+    expect(heroSpread(1e9)).toBeCloseTo(0.9, 9);
+    expect(heroSpread(3e10)).toBeCloseTo(1.2, 9);
+    expect(heroSpread(2.3e10)).toBeGreaterThan(heroSpread(1.9e10));
+    const big = (family: string, peak: number, i: number): CoveDead => ({ id: `${family}-${i}`, name: family, symbol: family, deathDate: "2022-05", peakMcap: peak, family });
+    const heroes = [big("decree", 2.3e10, 0), big("spiral", 1.9e10, 1), big("wind-down", 2.3e9, 2), big("spiral", 1.02e9, 3), big("spiral", 8e8, 4)];
+    const pieces = composeCove(heroes, authored, null).filter((p) => p.coin);
+    const of = (id: string) => pieces.find((p) => p.coin!.id === id)!;
+    for (const id of ["decree-0", "spiral-1", "wind-down-2", "spiral-3"]) expect(of(id).item).toBe("wreck_great_hulk");
+    // under the line: her cause's form again (a spiral keel-up: the dinghy, on a small boat's slot)
+    expect(of("spiral-4").item).toBe("wreck_dinghy");
+    // a hero on a great hulk's slot: the slot's scale × her place on the fixed $1B-$30B log scale
+    expect(of("decree-0").scale).toBeCloseTo(heroSpread(2.3e10), 9);
+  });
+
+  it("stages the whole register on the island's cove: every dead coin a wreck, the four heroes great hulks", () => {
+    const cove = (layout as unknown as { zones: { wreckCove: {
+      slots: Array<{ id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank: number; kit: string; scale: number; sits: "sand" | "water" }>;
+      memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
+      props: Array<{ kind: string; position: [number, number, number]; headingRad: number; scale?: number; lit?: boolean }>;
+    } } }).zones.wreckCove;
+    const deadAll: CoveDead[] = register.map((d) => ({ id: d.id, name: d.name, symbol: d.symbol, deathDate: d.deathDate,
+      peakMcap: (d as { peakMcap?: number }).peakMcap ?? null, family: causeFamily(d as Parameters<typeof causeFamily>[0]) }));
+    expect(cove.slots.length).toBeGreaterThanOrEqual(110);
+    expect(cove.slots.length).toBeGreaterThanOrEqual(deadAll.length);
+    const slotsIn: CoveSlot[] = cove.slots.map((s) => ({ id: s.id, cls: s.class, x: s.position[0], z: s.position[2], h: s.headingRad, rank: s.rank, kit: s.kit, scale: s.scale, sits: s.sits }));
+    const arc = cove.memorialArc.map((m) => ({ rank: m.rank, x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? MEMORIAL_SCALE }));
+    const pieces = composeCove(deadAll, slotsIn, null, arc);
+    const wrecks = pieces.filter((p) => p.coin && p.item !== "wreck_cove_epitaph");
+    expect(wrecks.length).toBe(deadAll.length);
+    expect(new Set(wrecks.map((p) => p.coin!.id)).size).toBe(deadAll.length);
+    const heroes = deadAll.filter((d) => isHero(d.peakMcap)).map((d) => d.symbol).sort();
+    expect(heroes).toEqual(["BUSD", "FEI", "USDN", "UST"]);
+    for (const w of wrecks) expect(w.item === "wreck_great_hulk", w.coin!.symbol).toBe(isHero(w.coin!.peakMcap) || w.coin!.family === "decree");
+    // the heroes take the first four slots (the biggest), on the strand and in the shallows
+    expect(wrecks.filter((w) => w.rank < 4).map((w) => w.coin!.symbol).sort()).toEqual(heroes);
+    // no sand wreck below -1 m: authored resting heights (validate.ts proves them against the cove's mesh)
+    for (const s of cove.slots.filter((s) => s.sits === "sand")) expect(s.position[1], s.id).toBeGreaterThanOrEqual(-1);
+    // the memorial: 20 lit posts on the ridge for the top 20
+    const posts = pieces.filter((p) => p.item === "wreck_cove_epitaph");
+    expect(posts.length).toBe(MEMORIAL_N);
+    expect(posts.every((p) => p.lit && p.board)).toBe(true);
+    for (const m of cove.memorialArc) expect(m.position[1]).toBeGreaterThanOrEqual(1.2);
+    // the props: every one a cove item of the wreck kit, the hut and the lifeboat station lit
+    const kit = new Set(kitManifest.wreck_kit.items.map((it) => it.id));
+    expect(cove.props.length).toBeGreaterThanOrEqual(10);
+    for (const p of cove.props) expect(kit.has(p.kind) && p.kind.startsWith("wreck_cove_"), p.kind).toBe(true);
+    expect(cove.props.filter((p) => p.lit).map((p) => p.kind).sort()).toEqual(["wreck_cove_lifeboat_station", "wreck_cove_warden_hut"]);
+    expect(cove.props.filter((p) => p.kind === "wreck_cove_bell")).toHaveLength(1);
+    expect(cove.props.filter((p) => p.kind === "wreck_cove_pennants")).toHaveLength(2);
   });
 
   it("lays a fresh wreath only for a death within 90 days", () => {
