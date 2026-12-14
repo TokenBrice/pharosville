@@ -4,6 +4,10 @@ import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// v3: the woodblock flora borrows the archipelago's press (archipelagoHandoff); tests hand one in or none.
+const handoff = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.current }));
 import { AssetStore } from "../engine/assets";
 import { assembleShader } from "../engine/shader-recipes";
 import type { Services } from "../engine/services";
@@ -33,7 +37,17 @@ import {
   VEGETATION_INSTANCES_URL,
   VEGETATION_URL,
   VegetationSystem,
+  ARCHIPELAGO_FLORA_URL,
+  paintWoodblockFlora,
+  WOODBLOCK_FLORA_CANOPY,
+  WOODBLOCK_FLORA_PIGMENTS,
 } from "./vegetation-system";
+import { WoodblockMaterials } from "./woodblock-materials";
+import { isAlarmScarlet } from "./woodblock-palette";
+import { swayUniforms } from "./sway";
+import { WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
+import { BOTANY_PIGMENTS } from "../../../scripts/harbour/archipelago/botany";
+import { LazyVegetationSystem } from "../systems";
 import type { QualityService, QualitySettings, QualityTier } from "../engine/quality";
 
 afterEach(() => {
@@ -266,7 +280,7 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
   it("replants eight surveyed trees in one seasonal batch and clears the pond and crown footprints", async () => {
     const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
     const bin = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-    // the legacy (v2) replant: v3 skips this system (the archipelago bakes its woodblock flora into archipelago-*.glb)
+    // the legacy (v2) replant: v3 instances the archipelago's own flora table (archipelago-flora.bin) on the woodblock press
     const plots = { ...(layout as unknown as HarbourLayout), version: 2 } as HarbourLayout;
     const available = parseVegetationInstances(bin).buckets.flat().filter(p => !inGarden(p.x, p.z) && !inCrown(p.x, p.z, plots));
     vi.stubGlobal("fetch", vi.fn(async () => new Response(bin)));
@@ -300,7 +314,7 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     assets.dispose();
   });
 
-  it("does not mount on the v3 archipelago: no meshes, no fetches, no glTF", async () => {
+  it("mounts nothing on the v3 archipelago without its woodblock press: no meshes, no fetches, no glTF", async () => {
     const fetchSpy = vi.fn(async () => new Response(new ArrayBuffer(0)));
     vi.stubGlobal("fetch", fetchSpy);
     const assets = new AssetStore();
@@ -664,5 +678,183 @@ describe("HB_VEG_INSTANCED shader contracts", () => {
     expect("HB_VEG_INSTANCED" in (summerPre.defines ?? {})).toBe(true);
 
     mats.dispose();
+  });
+});
+
+function floraBytes(): ArrayBuffer {
+  const raw = readFileSync(resolve(process.cwd(), "public/harbour/archipelago-flora.bin"));
+  return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+}
+
+const srgbHex = (c: THREE.Color) => `#${c.clone().getHexString()}`;
+
+describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.glb)", () => {
+  it("ships a valid HBVG v1 table of lattice trees for the 18 shared prototypes", () => {
+    const parsed = parseVegetationInstances(floraBytes());
+    expect(parsed.version).toBe(HBVG_VERSION);
+    expect(parsed.protoCount).toBe(VEG_PROTOTYPE_NAMES.length);
+    expect(parsed.count).toBeGreaterThanOrEqual(600);
+    expect(floraBytes().byteLength).toBe(HBVG_HEADER_BYTES + parsed.count * HBVG_RECORD_BYTES);
+    expect(ARCHIPELAGO_FLORA_URL).toBe("/harbour/archipelago-flora.bin");
+    for (const name of ["pine_broad", "cypress_tall", "olive_ancient", "almond_spread"]) {
+      expect(parsed.buckets[VEG_PROTOTYPE_NAMES.indexOf(name as never)]!.length, name).toBeGreaterThan(0);
+    }
+  });
+
+  it("prints with the compiler's botany pigments, and no flora pigment or season is the alarm scarlet", () => {
+    for (const k of Object.keys(BOTANY_PIGMENTS) as Array<keyof typeof BOTANY_PIGMENTS>) {
+      if (k in WOODBLOCK_FLORA_PIGMENTS) expect(WOODBLOCK_FLORA_PIGMENTS[k as keyof typeof WOODBLOCK_FLORA_PIGMENTS], k).toEqual(BOTANY_PIGMENTS[k]);
+    }
+    expect(WOODBLOCK_FLORA_CANOPY).toHaveLength(VEG_PROTOTYPE_NAMES.length);
+    const lin = (h: string) => new THREE.Color(h);
+    const seasonal = [WB_VEG_SEASON.autumn, WB_VEG_SEASON.blossom];
+    for (const hex of [...Object.values(WOODBLOCK_FLORA_PIGMENTS).flat(), ...seasonal]) expect(isAlarmScarlet(hex), hex).toBe(false);
+    // the shader's autumn turn and spring blossom mixes (at the pigment's own value) never cross into the scarlet band
+    const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    for (const hex of [...WOODBLOCK_FLORA_PIGMENTS.almond, ...WOODBLOCK_FLORA_PIGMENTS.autumn, ...WOODBLOCK_FLORA_PIGMENTS.plane]) {
+      const c = lin(hex);
+      for (const target of seasonal) {
+        const t = lin(target), scaled = t.clone().multiplyScalar(luma(c) / luma(t) * 1.15);
+        for (let k = 0.05; k <= 1.0001; k += 0.05) {
+          const mix = c.clone().lerp(scaled, k);
+          mix.r = Math.min(mix.r, 1); mix.g = Math.min(mix.g, 1); mix.b = Math.min(mix.b, 1);
+          expect(isAlarmScarlet(srgbHex(mix)), `${hex}→${target}@${k}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("re-inks every prototype: woodblock pigment + height AO in COLOR_0, leaf class in _wbleaf, bark kept apart", async () => {
+    const gltf = await loadVegetation();
+    const parsed = parseVegetationInstances(floraBytes());
+    const all = { ...parsed, buckets: VEG_PROTOTYPE_NAMES.map((_, id) => [{ ...parsed.buckets.flat()[0]!, protoId: id }]) };
+    const built = buildVegetationPools(gltf.scene, all, new THREE.MeshBasicMaterial(), null, { paint: paintWoodblockFlora });
+    expect(built.pools).toHaveLength(VEG_PROTOTYPE_NAMES.length);
+    const linear = (pal: readonly string[]) => pal.map((h) => new THREE.Color(h));
+    for (const pool of built.pools) {
+      const g = pool.lod0Geometry;
+      const col = g.getAttribute("color"), leaf = g.getAttribute("_wbleaf");
+      expect(col.itemSize).toBe(4);
+      expect(leaf.count).toBe(col.count);
+      expect(g.getAttribute("_sway")).toBeDefined();
+      expect(g.getAttribute("aVegMeta")).toBeDefined();
+      expect(pool.mesh.instanceColor).toBeNull();
+      expect(pool.mesh.customDepthMaterial).toBeUndefined();
+      const classes = new Set<number>();
+      const canopy = WOODBLOCK_FLORA_CANOPY[pool.protoId]!;
+      const pal = { [WB_VEG_LEAF.bark]: linear(WOODBLOCK_FLORA_PIGMENTS.bark), leaf: linear(WOODBLOCK_FLORA_PIGMENTS[canopy]) };
+      for (let i = 0; i < col.count; i++) {
+        const k = leaf.getX(i);
+        classes.add(k);
+        const stops = k === WB_VEG_LEAF.bark ? pal[WB_VEG_LEAF.bark]! : pal.leaf;
+        // inside the palette's per-channel envelope (the stops are lerped)
+        for (const ch of ["r", "g", "b"] as const) {
+          const v = [col.getX(i), col.getY(i), col.getZ(i)][["r", "g", "b"].indexOf(ch)]!;
+          expect(v).toBeGreaterThanOrEqual(Math.min(...stops.map((c) => c[ch])) - 1e-6);
+          expect(v).toBeLessThanOrEqual(Math.max(...stops.map((c) => c[ch])) + 1e-6);
+        }
+        expect(col.getW(i)).toBeGreaterThanOrEqual(0.5);
+        expect(col.getW(i)).toBeLessThanOrEqual(1);
+      }
+      const expected = pool.protoName.startsWith("pine_") || pool.protoName.startsWith("cypress_") || pool.protoName.startsWith("olive_")
+        ? WB_VEG_LEAF.evergreen : pool.protoName.startsWith("almond_") ? WB_VEG_LEAF.blossom : WB_VEG_LEAF.deciduous;
+      expect([...classes].sort(), pool.protoName).toEqual([WB_VEG_LEAF.bark, expected].sort());
+    }
+    for (const g of built.baseGeometries) g.dispose();
+  });
+
+  it("compiles the WB_VEG variant on hb_wb_foliage only, with world sway, seasons and per-tree ink ids", () => {
+    expect(woodblockDefines("foliage", { veg: true })).toHaveProperty("WB_VEG");
+    expect(woodblockDefines("arch", { veg: true })).not.toHaveProperty("WB_VEG");
+    const vert = WOODBLOCK_VERT.split("#ifdef WB_VEG")[1]!;
+    expect(vert).toContain("in vec4 aVegMeta;");
+    expect(vert).toContain("in float _wbleaf;");
+    expect(WOODBLOCK_VERT).toContain("world.xyz += hbSway(world.xyz, _sway * 0.01 * aVegMeta.z);");
+    expect(WOODBLOCK_VERT).toContain("vWbObject = 8.0 + mod(floor(aVegMeta.x * 256.0) * 7.0, 243.0);");
+    expect(WOODBLOCK_FRAG).toContain("uniform vec4 uFoliage;");
+    expect(WOODBLOCK_FRAG).toContain("discard;");
+    expect(WOODBLOCK_FRAG).toContain("albedo *= vWbVeg.y");
+  });
+
+  it("mounts the lattice on the woodblock press: instanced MRT foliage, thin ink, shared sway & season uniforms", async () => {
+    const bin = floraBytes();
+    const fetchSpy = vi.fn(async (url: string) => {
+      expect(String(url)).toContain(ARCHIPELAGO_FLORA_URL);
+      return new Response(bin.slice(0));
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const assets = new AssetStore();
+    const gltfSpy = vi.spyOn(assets, "gltf").mockResolvedValue(await loadVegetation());
+    const scene = new THREE.Scene(), uniforms = createWorldUniforms();
+    const materials = new WoodblockMaterials(uniforms);
+    handoff.current = { root: new THREE.Group(), materials };
+    const prepareGroup = vi.fn(async () => {});
+    const v3 = layout as unknown as HarbourLayout;
+    expect(v3.version).toBe(3);
+    const services = new Map<string, unknown>([["layout", v3], ["preparation", { prepareGroup }]]) as unknown as Services;
+    const ctx = { scene, assets, uniforms, services, camera: new THREE.PerspectiveCamera() } as unknown as EngineContext;
+    const sys = new VegetationSystem();
+    try {
+      await sys.init(ctx);
+      expect(gltfSpy).toHaveBeenCalledWith(VEGETATION_URL);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(prepareGroup).toHaveBeenCalledTimes(1);
+      const group = scene.getObjectByName("harbour-vegetation")!;
+      expect(group).toBeDefined();
+      const parsed = parseVegetationInstances(bin);
+      let count = 0;
+      const material = materials.surface("foliage", { veg: true, key: "flora", side: THREE.DoubleSide });
+      group.traverse((o) => {
+        if (!(o instanceof THREE.InstancedMesh)) return;
+        count += o.count;
+        expect(o.material).toBe(material);
+        expect(o.castShadow).toBe(true);
+        expect(o.receiveShadow).toBe(false);
+        expect(o.geometry.getAttribute("_wbleaf")).toBeDefined();
+      });
+      expect(count).toBe(parsed.count);
+      expect(material.name).toBe("hb_wb_foliage");
+      expect(material.userData.wbMrt).toBe(true);
+      expect(material.defines).toHaveProperty("WB_VEG");
+      expect(material.defines).toHaveProperty("WB_FOLIAGE");
+      expect(material.uniforms.uWbThin!.value).toBe(1);
+      expect(WOODBLOCK_KIND_FLAGS.foliage.thin).toBe(1);
+      expect(material.uniforms.uFoliage).toBe(uniforms.uFoliage);
+      expect(material.uniforms.uSeasonPhase).toBe(uniforms.uSeasonPhase);
+      expect(material.uniforms.uSwayWind).toBe(uniforms.uWindVec);
+      expect(material.uniforms.uSwayK).toBe(swayUniforms.uSwayK);
+      expect(material.uniforms.uWbValue).toBe(materials.shared.uWbValue); // Law 4: the night value ladder
+      // the plain foliage program (baked cells) stays a separate, non-instanced variant
+      expect(materials.surface("foliage").defines).not.toHaveProperty("WB_VEG");
+      materials.setLite(true);
+      expect(material.defines).toHaveProperty("HB_LITE");
+      sys.dispose(ctx);
+      expect(scene.getObjectByName("harbour-vegetation")).toBeUndefined();
+    } finally {
+      handoff.current = null;
+      materials.dispose();
+      assets.dispose();
+    }
+  });
+
+  it("LazyVegetationSystem defers v3 flora until the decorations frontier: no chunk, glTF or bytes before it", async () => {
+    const fetchSpy = vi.fn(async () => new Response(new ArrayBuffer(0)));
+    vi.stubGlobal("fetch", fetchSpy);
+    const assets = new AssetStore();
+    const gltfSpy = vi.spyOn(assets, "gltf");
+    const services = new Map<string, unknown>([["layout", layout]]) as unknown as Services;
+    const ctx = { scene: new THREE.Scene(), assets, uniforms: createWorldUniforms(), services, camera: new THREE.PerspectiveCamera() } as unknown as EngineContext;
+    const lazy = new LazyVegetationSystem();
+    await lazy.init(ctx);
+    const frame = { delta: 0.016, time: 0 } as unknown as FrameState;
+    lazy.update(frame, ctx);
+    expect(lazy.requested).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(gltfSpy).not.toHaveBeenCalled();
+    assets.decorationsReady = true;
+    lazy.update(frame, ctx);
+    expect(lazy.requested).toBe(true);
+    lazy.dispose(ctx);
+    assets.dispose();
   });
 });

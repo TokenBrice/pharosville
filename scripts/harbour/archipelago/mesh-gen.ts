@@ -18,7 +18,7 @@ import {
   bannerMasts, CANOPUS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
 } from "./world";
 import {
-  buildHeroNiwaki, buildTree, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree,
+  buildHeroNiwaki, buildTree, encodeFlora, floraInstance, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree, type FloraInstance,
 } from "./botany";
 
 // ------------------------------------------------------------------ contract
@@ -42,6 +42,10 @@ export const KINDS: Array<{ key: BucketKey; kind: WoodblockKind; suffix: string;
 ];
 /** The three cell GLBs together (meshopt-compressed, uncompressed .glb bytes). */
 export const GLB_BUDGET = 900 * 1024;
+/** The cell GLBs keep at least this much of GLB_BUDGET free (Wave 2-3 headroom for new land and sculpted terrain). */
+export const GLB_HEADROOM = 120_000;
+/** Instanced archipelago flora (HBVG v1 over vegetation.glb's 18 prototypes), staged beside the cells. */
+export const FLORA_FILE = "archipelago-flora.bin";
 /** Shipyard plot-local slip notch: u in [notch[0], notch[1]], t >= notch[2] (open basin under the kit's slip ramps). */
 export const SLIP_NOTCH: [number, number, number] = [-73, 0, 2];
 /** Lantern glass emissive factor (paper-rim gold). */
@@ -1833,9 +1837,10 @@ const HEIGHT: Record<Species, [number, number]> = { pine: [6, 15], almond: [3.5,
 /**
  * Asymmetric fukinsei grove planting: builds a jittered candidate lattice over bare island ground, groups candidates
  * into overlapping cliff-hugging groves via `selectFukinseiGrove` (leaving breathing architectural ma clearings), and
- * emits sculpted 3D botanical kits via `botany.ts`.
+ * fits every kept tree to an instanced `vegetation.glb` prototype (`floraInstance`, shipped in archipelago-flora.bin);
+ * only date palms are still sculpted into `_foliage` via `botany.ts`.
  */
-function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => boolean, spacing: number) {
+function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => boolean, spacing: number, flora: FloraInstance[]) {
   const canopy: Canopy = [];
   let seed = 11, trees = 0;
   for (let idx = 0; idx < w.islands.length; idx++) {
@@ -1861,9 +1866,13 @@ function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => bool
     }
     const kept = selectFukinseiGrove(cands, { keep: 0.7, seed: 7 + idx * 17 });
     for (const t of kept) {
-      m.begin(cell, "foliage");
-      buildTree(m, { kind: toBotanyKind(t.kind), x: t.x, y: t.y, z: t.z, h: t.h, seed: t.seed }, canopy);
+      const tree = { kind: toBotanyKind(t.kind), x: t.x, y: t.y, z: t.z, h: t.h, seed: t.seed };
       trees++;
+      // date palms have no sculpted prototype: they stay baked; everything else joins the instanced flora
+      if (tree.kind === "palm") {
+        m.begin(cell, "foliage");
+        buildTree(m, tree, canopy);
+      } else flora.push(floraInstance({ ...tree, kind: tree.kind }));
     }
   }
   return { trees, canopy };
@@ -1886,9 +1895,9 @@ const HERO_CLEAR = 7.5;
 
 /**
  * Seat the hero pines on the first bare, gently sloping ledge 4-20 m in from the coast along each bearing (clear of
- * every keep-out), leaning seaward over the wall, each with a spring almond in blossom tucked in behind it.
+ * every keep-out), leaning seaward over the wall, each with a spring almond in blossom (instanced flora) tucked in behind it.
  */
-function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, harbours: ReturnType<typeof marinas>) {
+function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, harbours: ReturnType<typeof marinas>, flora: FloraInstance[]) {
   const canopy: Canopy = [], sites: Vec3[] = [];
   let seed = 9001, heroes = 0;
   for (const island of w.islands) {
@@ -1921,8 +1930,7 @@ function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, h
         // a spring almond in blossom behind the hero, on its landward flank
         const q: Vec2 = [p[0] - dir[0] * 6 - dir[1] * 4, p[1] - dir[1] * 6 + dir[0] * 4], qy = g.bare(q[0], q[1]);
         if (!keep(q) && qy > 1.5 && Math.abs(qy - y) < 4) {
-          m.begin(cell, "foliage");
-          buildTree(m, { kind: "almond", x: q[0], y: qy, z: q[1], h: 4 + noise(seed, 3) * 0.6, seed: seed + 3 }, canopy);
+          flora.push(floraInstance({ kind: "almond", x: q[0], y: qy, z: q[1], h: 4 + noise(seed, 3) * 0.6, seed: seed + 3 }));
           sites.push([q[0], q[1], 3.5]);
         }
         break;
@@ -1950,29 +1958,32 @@ function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, h
   return { canopy, sites, heroes };
 }
 
-/** The forum's planter beds: cypress flames on the axis and at alternate beds, silvery olives between. */
-function forumTrees(m: Mesher, canopy: Canopy) {
+/** The forum's planter beds: sanctuary cypress flames on the axis and at alternate beds, terrace olives between (instanced). */
+function forumTrees(flora: FloraInstance[]) {
   for (const [k, [x, z]] of FORUM.beds.entries()) {
     const seed = 701 + k * 13;
-    m.begin(1, "foliage");
-    if (k % 3 === 0) buildTree(m, { kind: "cypress", x, y: FORUM_Y + 0.7, z, h: 7 + 1.5 * (noise(seed, 1) + 1) / 2, seed }, canopy);
-    else buildTree(m, { kind: "olive", x, y: FORUM_Y + 0.7, z, h: 3.6 + 0.8 * (noise(seed, 1) + 1) / 2, seed }, canopy);
+    if (k % 3 === 0) flora.push(floraInstance({ kind: "cypress", x, y: FORUM_Y + 0.7, z, h: 7 + 1.5 * (noise(seed, 1) + 1) / 2, seed }, ["cypress_sanctuary"]));
+    else flora.push(floraInstance({ kind: "olive", x, y: FORUM_Y + 0.7, z, h: 3.6 + 0.8 * (noise(seed, 1) + 1) / 2, seed }, ["olive_terrace"]));
   }
 }
 
 /**
- * The foliage hook: every `_foliage` triangle of the archipelago is planted here and nowhere else, on bare ground only
+ * The foliage hook: every `_foliage` triangle and every instanced flora record of the archipelago is planted here and
+ * nowhere else, on bare ground only
  * (`keep` holds the plinths, the Pharos crown and forecourt, quays, landmark seats, lamps, stairs, paths, the civic
  * dressing, the lagoon and the bridges). Hero niwaki first on the cliff ledges, promontories and headlands, then the
- * lattice round them, the forum's planters and the Koi Lagoon's lotus and papyrus. Returns the planted tree count, the
- * hero count and the projected canopy discs. A botany module replaces this body without touching the rest of the compiler.
+ * lattice round them, the forum's planters and the Koi Lagoon's lotus and papyrus. The bespoke hero niwaki, date palms,
+ * lotus and papyrus are baked into `_foliage`; the lattice, the forum planters and the heroes' almonds are fitted to the
+ * sculpted `vegetation.glb` prototypes and returned as `flora` (archipelago-flora.bin). Returns the planted tree count,
+ * the hero count, the projected canopy discs of the baked heroes and the flora records.
  */
 export function emitFoliage(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, harbours: ReturnType<typeof marinas>) {
   // hero niwaki on the cliff ledges, promontories and headlands first; the lattice then plants round them
-  const hero = heroPines(m, g, w, keep, harbours);
-  const planted = plantIslands(m, g, w, q => keep(q) || hero.sites.some(s => Math.hypot(q[0] - s[0], q[1] - s[1]) < s[2]), TREE_SPACING);
+  const flora: FloraInstance[] = [];
+  const hero = heroPines(m, g, w, keep, harbours, flora);
+  const planted = plantIslands(m, g, w, q => keep(q) || hero.sites.some(s => Math.hypot(q[0] - s[0], q[1] - s[1]) < s[2]), TREE_SPACING, flora);
   const canopy = [...hero.canopy, ...planted.canopy], trees = planted.trees + hero.sites.length + FORUM.beds.length;
-  forumTrees(m, canopy);
+  forumTrees(flora);
   // the Koi Lagoon: blue Nile lotus on the water, tall papyrus on the banks
   m.begin(0, "foliage");
   for (let i = 0; i < 34; i++) {
@@ -1988,7 +1999,7 @@ export function emitFoliage(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => b
     papyrus(m, [x, Math.max(0.3, g.bare(x, z)), z], 7 + i);
   }
 
-  return { trees, heroes: hero.heroes, canopy };
+  return { trees, heroes: hero.heroes, canopy, flora };
 }
 
 // ------------------------------------------------------------------ AO: one shared global height grid
@@ -2085,9 +2096,10 @@ async function writeCell(name: string, buckets: Record<BucketKey, Bucket>, dir: 
 
 /**
  * Planting lattice pitch (m): an open grove with architectural ma clearings (canopy over at least `CANOPY_MIN` of the raw
- * island ground) that leaves the three cell GLBs ~120 KB under their budget for sculpted botany.
+ * island ground). The lattice ships as 20-byte instanced flora records, not cell triangles, so the pitch is set by the
+ * canopy the sculpted prototypes throw (a trained pine at full HBVG scale shades about half a baked v3 umbrella pine).
  */
-const TREE_SPACING = 12.8;
+export const TREE_SPACING = 10;
 
 export async function generateMeshes(w: World, dir: string) {
   const m = new Mesher(), harbours = marinas();
@@ -2176,14 +2188,17 @@ export async function generateMeshes(w: World, dir: string) {
     buildTree(m, { kind: "palm", x: q[0], y, z: q[1], h: 8.5 + 1.5 * noise(77 + k, a), seed: 4001 + k * 7 + Math.round(a) }, []);
     seats.push({ p: q, r: 3 });
   }
-  const { trees, heroes, canopy } = emitFoliage(m, g, w, keep, harbours);
+  const { trees, heroes, canopy, flora } = emitFoliage(m, g, w, keep, harbours);
 
-  // 4. occlusion BVH from solid triangles only, then the shared AO bake, then the cells
+  // 4. occlusion BVH from solid triangles only, then the shared AO bake (cells and the flora seats), then the cells
   const solid = m.solids();
   const bvh = buildOcclusionBVH(solid);
   await writeFile(join(dir, "occlusion.bvh"), serializeOcclusionBVH(bvh));
-  bakeAO(solid, m.cells.flatMap(c => KINDS.map(({ key, kind }) => ({ bucket: c[key], kind }))));
+  const floraSeats: AOBucket = { p: flora.flatMap(f => [f.x, f.y, f.z]), c: flora.flatMap(() => [1, 1, 1, 1]), o: flora.map(() => 8), s: flora.map(() => 1) };
+  bakeAO(solid, [...m.cells.flatMap(c => KINDS.map(({ key, kind }) => ({ bucket: c[key], kind }))), { bucket: floraSeats, kind: "foliage" }]);
+  for (const [i, f] of flora.entries()) f.ao = floraSeats.c[4 * i + 3];
+  await writeFile(join(dir, FLORA_FILE), encodeFlora(flora));
   const bytes: Record<string, number> = {};
   for (const [i, name] of cells.entries()) bytes[name] = await writeCell(name, m.cells[i], dir);
-  return { triangles: bvh.triangleCount, trees, heroes, windows, reefStacks: REEF_STACKS.length, canopy, bytes };
+  return { triangles: bvh.triangleCount, trees, heroes, windows, reefStacks: REEF_STACKS.length, canopy, bytes, flora: flora.length };
 }

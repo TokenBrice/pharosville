@@ -17,7 +17,7 @@ const seeds = data + "/sim-seeds.json";
 const png = assets + "/sea-sdf.png";
 const payload = [
   ...cells.flatMap(id => [id + ".glb", id + ".glb.gz"]),
-  "occlusion.bvh", "sea-sdf.webp", "fairways.png", "light-pools.json",
+  "occlusion.bvh", "archipelago-flora.bin", "sea-sdf.webp", "fairways.png", "light-pools.json",
 ].map(p => pub + "/" + p).concat(png);
 const files = [...payload, seeds, layout];
 const targets = [...files, manifest];

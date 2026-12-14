@@ -13,8 +13,8 @@ Use a new, empty directory for each build. The local Vitest config includes
 this offline suite because the application projects exclude scripts.
 The preview mirrors the install paths. The PNG source lives under
 `assets/harbour/` for the existing compression check. The lossless WebP,
-three GLBs and gzip siblings, light pools, fairways and BVH live under
-`public/harbour/`. Layout and simulation seeds live under `src/harbour/data/`.
+three GLBs and gzip siblings, the instanced flora table, light pools, fairways
+and BVH live under `public/harbour/`. Layout and simulation seeds live under `src/harbour/data/`.
 PNG row zero faces south. The simulator reads flipped rows from the north.
 Fairways store distance divided by 48 m, contour phase repeating every
 12 m, squared falloff and harbour coverage. Preserve RGB at zero alpha.
@@ -32,13 +32,21 @@ NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
 unnormalized UNSIGNED_BYTE constant per authored object in [8, 250]. The
 lantern primitive's emissive factor is `#ffe7ab`. The pipeline is `weld()`,
 `quantize()` (16-bit positions, 10-bit colour) and `meshopt()` with every
-extension registered; the three GLBs together stay under 900 KiB and pass
-gltf-validator with zero errors, and each `.glb.gz` round-trips exactly.
+extension registered; the three GLBs together stay at least `GLB_HEADROOM`
+(120,000 B) under `GLB_BUDGET` (900 KiB) and pass gltf-validator with zero
+errors, and each `.glb.gz` round-trips exactly.
 
 AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
 indices clamped to [0, n - 1], so the Heptastadion shades both shores.
 `occlusion.bvh` holds only the solid `_terrain` and `_arch` triangles
-(foliage, lanterns, ornament and windows never steal picks), under 550 KiB.
+(foliage, lanterns, ornament and windows never steal picks), at least
+`BVH_HEADROOM` (240,000 B) under its 550 KiB budget. It is the quantised v2
+layout (`src/harbour/engine/bvh.ts`, FORMAT_VERSION 2): a 40 B header (magic,
+version, node and triangle counts, float32 frame origin and per-axis step,
+step = span / 65535), 20 B nodes (u16 min floored and max ceiled, so every
+node box contains its exact box; i32 child-or-first, u16 count) and 18 B
+triangles (9 rounded u16). The frame snaps to a 0.05-step grid, so a decoded
+v2 BVH re-encodes to identical bytes; v1 (float32) files still decode.
 Fine carving (balustrades, voussoirs, corbels, cages, mullions) goes to
 `_ornament` so it renders as stone and lacquer without paying BVH bytes. The checker compares it with the
 decoded render triangles, probes the 40 m crown, the piers, the open span and
@@ -80,10 +88,23 @@ faceted cutwater piers on salt-dark stepped toes, string courses and lotus
 corbels, deeper cedar coffers, entrance pylons, a 2.2 m Bengara balustrade
 (`BALUSTRADE`: double handrails, posts every ~2.2 m, brass caps) on both
 sides and 1.35 m scalloped brass lantern cages (`LANTERN_CAGE`) around
-emissive glass. Niwaki pines, almonds, cypresses and autumn clusters (all
-`_foliage`, never in the BVH, planted by `emitFoliage`, the hook later seats
-replace) must shade at least 36% of the raw island ground (`CANOPY_MIN`):
-open lawns, paths and courts are left bare on purpose.
+emissive glass. The lattice of niwaki pines, almonds, cypresses, olives and
+autumn fig/pomegranate (`TREE_SPACING` 10 m, planted by `emitFoliage`) is NOT
+baked: each tree becomes one HBVG v1 record in `archipelago-flora.bin` (16 B
+header + 20 B records, the runtime's `parseVegetationInstances` format) over
+the 18 shared `public/harbour/flora/vegetation.glb` prototypes. `floraInstance`
+picks, per species (`FLORA_SPECIES`), the prototype whose height and crown reach
+(`FLORA_PROTOTYPE_DIMS`) need the least stretching, and stores its exact ground
+Y, byte-quantised scaleXZ / scaleY, yaw, seed, sway gain (`FLORA_SWAY`) and the
+horizon-baked ground AO in its luma byte. `checkFlora` parses the file with the
+runtime parser and keeps every record on land, seated within `FLORA_SEAT` of
+the first solid surface (a terrace edge's quantised wall at most 1% of records)
+and off every civic footprint and monument plaza. The runtime prints them on
+the woodblock press (hb_wb_foliage WB_VEG) once the decorations frontier opens.
+Palms, the Koi Lagoon lotus and papyrus and the hero niwaki stay baked in
+`_foliage` (never in the BVH). Baked and instanced canopies together must shade
+at least 36% of the raw island ground (`CANOPY_MIN`): open lawns, paths and
+courts are left bare on purpose.
 
 Hero niwaki (`HERO_BEARINGS`, 1.4-1.85x a common pine's spread) lean seaward
 off the Pharos crag's east and north ledges, the Stroll Garden promontories and
@@ -112,9 +133,12 @@ Bengara trim bands (margins and coffer reveals).
 
 Niwaki pads are domed `NIWAKI_DOME` (1.6x) deep with a shaded hanging belly
 (`NIWAKI_BELLY`) that shares the crown's rim vertices, on trunks `NIWAKI_TRUNK`
-(1.35x) sturdier; pines over 8.5 m add an overlapping lower skirt tier. The
-cell GLBs stay at least 120,000 B under `GLB_BUDGET` (900 KiB), headroom
-reserved for the botany seat.
+(1.35x) sturdier; pines over 8.5 m add an overlapping lower skirt tier. Hero
+niwaki are billowing scalloped cloud pads (`scallopedPad`: 8-10 drooping rim
+vertices, an offset shoulder ring and a crown, ruffled skirt and belly; normals
+blend each lobe's own radial with the pad's macro dome by `DOME_BLEND`) on
+6-sided S-curved trunks with a forked secondary limb, 300-460 triangles each
+(`HERO_TRIANGLES`).
 
 The Far Ports anchor in three coves (`FAR_COVES`: west, centre and east,
 staggered in depth) packed centre-out on swing disks (`farRadius`), with a
@@ -142,6 +166,11 @@ npm run world:publish -- --stage outputs/archipelago-preview
 # To revert that publication before making subsequent edits
 npm run world:rollback -- --stage outputs/archipelago-preview
 ```
+
+The publication set is the three cell GLBs and their gzip siblings,
+`occlusion.bvh`, `archipelago-flora.bin`, `sea-sdf.webp`, `fairways.png`,
+`light-pools.json`, the layout and the simulation seeds; all are hashed into
+the manifest and switched (and rolled back) together.
 
 Publication revalidates the build, verifies the original installed hashes,
 and preserves prior bytes in `previous/`. Rollback verifies the backup and

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { NodeIO, type Document } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
@@ -17,12 +18,15 @@ import airDrafts from "../../../src/harbour/sim/hull-air-drafts.json";
 import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, spanAdmits, type SimLayout } from "../../../src/harbour/sim/layout-graph";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
+import { pinePrototypes } from "../../../src/harbour/world/garden/trees";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES, type ParsedVegetationInstances } from "../../../src/harbour/world/vegetation-system";
 import {
   axis, BANNER_CLOTH, bannerMasts, box, capacity, cells, envelope, FAR_COVES, farRadius, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN,
   PHAROS_PLATEAU, PHAROS_TOP, plazaCourse, ports, REEF_STACKS, reefStackOutline, strip, WAREHOUSE, type World,
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
-import { FORUM, GLB_BUDGET, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
+import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
+import { FLORA_PROTOTYPES } from "./botany";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
   validateBytes(data: Uint8Array): Promise<{ issues: { numErrors: number; messages: unknown[] } }>;
@@ -564,6 +568,8 @@ export function checkPortPigments() {
 
 /** The solid-only occlusion BVH ships under 550 KiB. */
 export const BVH_BUDGET = 550 * 1024;
+/** The quantised (v2) BVH keeps at least this much of BVH_BUDGET free (Wave 2-3 headroom for new solid land). */
+export const BVH_HEADROOM = 240_000;
 /**
  * The groves must shade at least 36% of the raw island ground: asymmetric (fukinsei) planting keeps architectural ma
  * clearings round the civic core, the crag benches and the garden paths, so 36-52% is the intended range.
@@ -573,7 +579,8 @@ export const CANOPY_MIN = 0.36;
 /**
  * Canopy share of the raw island ground: 2 m samples at least 2 m inland whose first solid surface is bare terrain above
  * the beach line (plinths, paved terraces, quays, decks and stairs excluded), covered when the plan projection of any
- * foliage triangle (1 m raster) falls on them.
+ * foliage triangle (1 m raster) falls on them: the baked hero / palm / aquatic `_foliage` plus every instanced
+ * archipelago-flora.bin tree's prototype leaves (`floraCanopy`).
  */
 export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: OcclusionBVH, foliage: Float32Array) {
   const n = 1536, o = 768, mask = new Uint8Array(n * n);
@@ -598,6 +605,105 @@ export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: O
     if (mask[Math.floor(z + o) * n + Math.floor(x + o)]) covered++;
   }
   return { ground: ground * 4, canopy: covered / ground };
+}
+
+// ------------------------------------------------------------------ the instanced flora
+
+export const VEGETATION_GLB = fileURLToPath(new URL("../../../public/harbour/flora/vegetation.glb", import.meta.url));
+/** A flora seat sits on the first solid surface straight down within this (m): the lattice's bare ground, a forum bed. */
+export const FLORA_SEAT = 0.75;
+
+/** `archipelago-flora.bin` through the runtime's own HBVG v1 parser (every record kept: nothing silently dropped). */
+export function readFlora(bytes: Uint8Array): ParsedVegetationInstances {
+  const parsed = parseVegetationInstances(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(parsed.version, 1);
+  assert.equal(parsed.protoCount, VEG_PROTOTYPE_NAMES.length);
+  assert.equal(parsed.count, view.getUint32(8, true), "Flora records rejected by the runtime parser");
+  assert.deepEqual([...VEG_PROTOTYPE_NAMES], [...FLORA_PROTOTYPES], "Flora prototype table drifted from the runtime");
+  return parsed;
+}
+
+/**
+ * Every instanced tree stands on land (the coast SDF, ground above the beach line), seated within FLORA_SEAT of the first solid
+ * surface straight down, outside every civic footprint and monument plaza, with HBVG scales in range. Returns the
+ * record count and the worst seat error.
+ */
+export function checkFlora(parsed: ParsedVegetationInstances, bvh: OcclusionBVH, w: World, coast: CoastGrid) {
+  assert(parsed.count > 0, "No instanced flora");
+  const civic = w.civic.map(p => ({ id: p.id, poly: box([p.position[0], p.position[2]], p.rotationY, p.footprint[0], p.footprint[1]) }));
+  const plazas = (w.archipelago.portMonuments ?? []).map(m => ({ id: m.slug, poly: plazaCourse(m) }));
+  let seat = 0, edges = 0;
+  for (const bucket of parsed.buckets) for (const t of bucket) {
+    const at = `${VEG_PROTOTYPE_NAMES[t.protoId]} at ${t.x.toFixed(1)},${t.z.toFixed(1)}`;
+    assert(Number.isFinite(t.x) && Number.isFinite(t.y) && Number.isFinite(t.z), "Non-finite flora " + at);
+    assert(t.scaleXZ >= 0.35 && t.scaleXZ <= 1.8 && t.scaleY >= 0.35 && t.scaleY <= 1.8, "Flora scale " + at);
+    // on land in the coast SDF (inside its ~0.75 m texel at the shore) and on ground above the beach line
+    const shore = coastDistance(coast, t.x, t.z);
+    assert(shore < 0.75 && t.y > 0.8, `Flora off the land (${shore.toFixed(2)} m, y ${t.y.toFixed(2)}) ${at}`);
+    const ground = down(bvh, t.x, t.z);
+    // a trunk within 6 cm of a terrace edge can land on either side of the quantised wall (as in the BVH / render check)
+    if (Math.abs(ground - t.y) >= FLORA_SEAT && near(bvh, t.x, t.z)) { edges++; continue; }
+    seat = Math.max(seat, Math.abs(ground - t.y));
+    assert(Math.abs(ground - t.y) < FLORA_SEAT, `Flora floats or sinks ${(t.y - ground).toFixed(2)} m: ${at}`);
+    for (const { id, poly } of [...civic, ...plazas]) assert(!inside(poly, [t.x, t.z]), `Flora on ${id}: ${at}`);
+  }
+  assert(edges <= parsed.count * 0.01, `${edges} flora seats on terrace edges`);
+  return { count: parsed.count, seat: +seat.toFixed(3), edges };
+}
+
+/**
+ * Leaf triangles (pattern id > 0: needles, leaves, blossom; never trunks) of each prototype in its own frame at scale 1:
+ * the trained pines from `pinePrototypes`, the others from vegetation.glb's LOD0 nodes.
+ */
+export async function floraLeaves(glbPath = VEGETATION_GLB): Promise<Float32Array[]> {
+  const doc = await readCell(await readFile(glbPath));
+  const nodes = new Map(doc.getRoot().listNodes().map(n => [n.getName(), n]));
+  const v = new Vector3(), m = new Matrix4();
+  return VEG_PROTOTYPE_NAMES.map((name, id) => {
+    const out: number[] = [];
+    if (name.startsWith("pine_")) {
+      const g = pinePrototypes(id)[0], pos = g.getAttribute("position"), col = g.getAttribute("color"), idx = g.getIndex()!;
+      for (let i = 0; i + 2 < idx.count; i += 3) {
+        const k = [idx.getX(i), idx.getX(i + 1), idx.getX(i + 2)];
+        if (Math.floor(col.getW(k[0]) * 16 + 0.5) === 0) continue;
+        for (const j of k) out.push(pos.getX(j), pos.getY(j), pos.getZ(j));
+      }
+      return Float32Array.from(out);
+    }
+    const node = nodes.get(name)!;
+    m.fromArray(node.getWorldMatrix());
+    for (const prim of node.getMesh()!.listPrimitives()) {
+      const pos = prim.getAttribute("POSITION")!, col = prim.getAttribute("COLOR_0")!, idx = prim.getIndices()!, el: number[] = [], c: number[] = [];
+      for (let i = 0; i + 2 < idx.getCount(); i += 3) {
+        const k = [idx.getScalar(i), idx.getScalar(i + 1), idx.getScalar(i + 2)];
+        col.getElement(k[0], c);
+        if (Math.floor(c[3] * 16 + 0.5) === 0) continue;
+        for (const j of k) {
+          pos.getElement(j, el);
+          v.set(el[0], el[1], el[2]).applyMatrix4(m);
+          out.push(v.x, v.y, v.z);
+        }
+      }
+    }
+    return Float32Array.from(out);
+  });
+}
+
+/** World-space leaf triangles of every instance (T * R_y(yaw) * S(scaleXZ, scaleY, scaleXZ), as the runtime composes it). */
+export function floraCanopy(parsed: ParsedVegetationInstances, leaves: Float32Array[]): Float32Array {
+  const total = parsed.buckets.reduce((n, b, id) => n + b.length * leaves[id].length, 0), out = new Float32Array(total);
+  let o = 0;
+  for (const [id, bucket] of parsed.buckets.entries()) for (const t of bucket) {
+    const c = Math.cos(t.yaw), s = Math.sin(t.yaw), src = leaves[id];
+    for (let i = 0; i < src.length; i += 3) {
+      const x = src[i] * t.scaleXZ, z = src[i + 2] * t.scaleXZ;
+      out[o++] = t.x + x * c + z * s;
+      out[o++] = t.y + src[i + 1] * t.scaleY;
+      out[o++] = t.z - x * s + z * c;
+    }
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ colour
@@ -672,7 +778,10 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const binary = await readFile(file("occlusion.bvh"));
   const triangles = checkBVH(binary, w);
   assert(binary.byteLength < BVH_BUDGET, `Occlusion BVH ${binary.byteLength} B over the ${BVH_BUDGET} B budget`);
+  assert(binary.byteLength + BVH_HEADROOM <= BVH_BUDGET, `Occlusion BVH ${binary.byteLength} B leaves under ${BVH_HEADROOM} B of headroom`);
   const bvh = deserializeOcclusionBVH(binary);
+  const flora = readFlora(await readFile(file(FLORA_FILE)));
+  const floraSeats = checkFlora(flora, bvh, w, coast);
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
   const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w);
@@ -724,6 +833,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
   }
   const total = Object.values(bytes).reduce((a, b) => a + b, 0);
   assert(total < GLB_BUDGET, `Cell GLBs ${total} B over the ${GLB_BUDGET} B budget`);
+  // the README's promise: the botany seat moved to archipelago-flora.bin, so the cells keep GLB_HEADROOM free
+  assert(total + GLB_HEADROOM <= GLB_BUDGET, `Cell GLBs ${total} B leave under ${GLB_HEADROOM} B of headroom`);
   // The BVH holds exactly the solid (terrain + arch) triangles: ornament, foliage, lanterns and windows never steal picks.
   assert.equal(triangles, kinds.terrain + kinds.arch, "BVH triangle count differs from the solid cells");
   const join9 = (parts: Float32Array[]) => {
@@ -733,6 +844,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
     return out;
   };
   const rendered = buildOcclusionBVH(join9(solid));
+  foliage.push(floraCanopy(flora, await floraLeaves()));
   const { canopy, ground } = canopyCoverage(coast, buildOcclusionBVH(join9(terrain)), rendered, join9(foliage));
   assert(canopy >= CANOPY_MIN, `Canopy covers ${(100 * canopy).toFixed(1)}% of the raw island ground`);
   let rays = 0;
@@ -746,6 +858,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays,
     canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
     forumClearance: +forumClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
+    flora: floraSeats.count, floraSeat: floraSeats.seat, floraBytes: (await readFile(file(FLORA_FILE))).byteLength,
     monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments };
 }
 

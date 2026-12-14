@@ -19,23 +19,52 @@ import { MomentsStage } from "./life/moments-stage";
 import { WeatherSystem } from "./weather/weather-system";
 import { SeasonSystem } from "./season/season-system";
 
-/** Keeps vegetation-system.ts out of harbour-app while awaiting it before Frame 1, right after IslandSystem.renderGround(). */
-class LazyVegetationSystem implements WorldSystem {
+/**
+ * Keeps vegetation-system.ts out of harbour-app. v2: awaited before Frame 1, right after IslandSystem.renderGround().
+ * v3: the archipelago lattice trees are decoration — nothing (chunk, vegetation.glb, archipelago-flora.bin) is requested
+ * until the engine opens the decorations frontier (AssetStore.decorationsReady, after the first fleet frame); the
+ * woodblock VegetationSystem then loads, compiles detached and joins the scene.
+ */
+export class LazyVegetationSystem implements WorldSystem {
   readonly name = "vegetation";
   private system: WorldSystem | undefined;
+  private deferred = false;
+  private started = false;
+  private disposed = false;
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
-    if (ctx.services.get("layout")?.version === 3) return;
+    if (ctx.services.get("layout")?.version === 3) { this.deferred = true; return; }
     const { VegetationSystem } = await abortable(import("./world/vegetation-system"), ctx.signal);
     ctx.signal?.throwIfAborted();
     this.system = new VegetationSystem();
     await this.system.init(ctx);
   }
 
-  update(frame: FrameState, ctx: EngineContext): void { this.system?.update(frame, ctx); }
+  /** v3: true once the deferred woodblock flora has been asked for (tests read it). */
+  get requested(): boolean { return this.started; }
+
+  private async start(ctx: EngineContext): Promise<void> {
+    try {
+      const { VegetationSystem } = await abortable(import("./world/vegetation-system"), ctx.signal);
+      if (this.disposed || ctx.signal?.aborted) return;
+      const system = new VegetationSystem();
+      this.system = system;
+      await system.init(ctx);
+    } catch (err) {
+      if (!ctx.signal?.aborted && !this.disposed) console.warn("[harbour] archipelago flora unavailable", err);
+    }
+  }
+
+  update(frame: FrameState, ctx: EngineContext): void {
+    if (this.deferred && !this.started && ctx.assets.decorationsReady) {
+      this.started = true;
+      void this.start(ctx);
+    }
+    this.system?.update(frame, ctx);
+  }
   resize(width: number, height: number, ctx: EngineContext): void { this.system?.resize?.(width, height, ctx); }
-  dispose(ctx: EngineContext): void { this.system?.dispose(ctx); this.system = undefined; }
+  dispose(ctx: EngineContext): void { this.disposed = true; this.system?.dispose(ctx); this.system = undefined; }
 }
 
 /** Keeps groundcover-system.ts (and its procedural kit + shader) out of harbour-app while awaiting it before Frame 1, right after IslandSystem.renderGround(). */

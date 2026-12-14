@@ -16,6 +16,7 @@ import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
+import { swayUniforms } from "./sway";
 import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
   createWoodblockSurface, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
@@ -175,6 +176,8 @@ export interface WoodblockSurfaceOptions {
   objectAttr?: boolean | undefined;
   /** The geometry carries the recovered kit pattern ids (WB_PATTERN_ATTR, see recoverPatternIds). */
   patternAttr?: boolean | undefined;
+  /** Instanced HBVG flora (WB_VEG, hb_wb_foliage only): gust sway, seasons, per-instance tint and ink id. */
+  veg?: boolean | undefined;
   key?: string | undefined;
 }
 
@@ -208,6 +211,8 @@ interface PoolLike { uPoolTex: THREE.IUniform<THREE.Texture>; uPoolBounds: THREE
 
 export class WoodblockMaterials {
   readonly shared: WoodblockUniforms;
+  /** The world uniforms only the WB_VEG flora reads (wind sway and the season), same objects as the kit's. */
+  readonly vegUniforms: WoodblockUniforms;
   private readonly mood = blendMood({ noon: 1 });
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private lite = false;
@@ -243,19 +248,23 @@ export class WoodblockMaterials {
       ...lampWaveUniforms,
       ...woodblockGlobals,
     };
+    this.vegUniforms = {
+      uSwayWind: world.uWindVec, uSwayTime: world.uTime, uFoliage: world.uFoliage, uSeasonPhase: world.uSeasonPhase, ...swayUniforms,
+    };
   }
 
   get isLite(): boolean { return this.lite; }
 
   /** A woodblock program for one source material on one object (cached; per-material uniforms only differ). */
   surface(kind: WoodblockKind, opts: WoodblockSurfaceOptions = {}): THREE.ShaderMaterial {
-    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}`;
+    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}|${opts.veg ? 1 : 0}`;
     let m = this.materials.get(key);
     if (!m) {
       m = createWoodblockSurface({
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
         emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
         lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
+        veg: opts.veg ? this.vegUniforms : undefined,
       });
       this.materials.set(key, m);
     }
