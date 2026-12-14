@@ -45,6 +45,13 @@ export const WB_SEA_BAND_EDGES = [0.28, 0.58, 0.84] as const;
 export const WB_SHORE_WEIGHTS = { depth: 0.45, coast: 0.35, shallow: 0.2 } as const;
 export const WB_SHORE_REACH_M = { depth: 22, coast: 34 } as const;
 /**
+ * Wave 3B: midday sun-glint damping in shallow sheltered water (woodblock sea only). Where the coastal pigment weight
+ * wbShore runs high (Wreck Cove, the sheltered shallows) the wbRibbons glint column loses up to `damp` of its contrast
+ * under a high sun (sunY `sunLo`..`sunHi`), so half-submerged wrecks and ribs stay crystal clear; open water keeps its
+ * full wave sparkle and the low-sun gold path is untouched.
+ */
+export const WB_COVE_GLINT = { damp: 0.7, shoreLo: 0.6, shoreHi: 0.88, sunLo: 0.3, sunHi: 0.6 } as const;
+/**
  * Heptastadion bridge piers (bridge frame, m): each pier standing just outside a springing is a cutwater hexagon,
  * covered by a capsule centred this far outside the span, its axis across the bridge (±halfSpan) and this radius.
  * The piers are land in the coast SDF (contact foam and the PSI mask keep that); the shallow-water pigment ignores
@@ -558,7 +565,9 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   float flash = ${wb ? "wbRibbons(vec2(p.x * 0.045, (p.y + drift) * 0.6), crestPh, fwidth((p.y + drift) * 0.6)).x * (0.8 + 0.4 * dapple.r)" : "0.64 * stroke * stroke + sparkle * (0.17 + 0.36 * dapple.r)"};
   vec2 rel = xz - uBeamPos.xz, bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
   vec3 glint = uGlintCol * mix(vec3(0.81, 0.63, 0.41), vec3(0.46, 0.59, 0.76), uNight)
-    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm)${wb ? " * (1.0 - smoothstep(0.25, 0.65, uAtlasMix))" : ""};${wb ? `
+    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm)${wb ? ` * (1.0 - smoothstep(0.25, 0.65, uAtlasMix))
+    // sheltered shallows (Wreck Cove): the midday glint hushes so the wrecks and ribs read through clear water
+    * (1.0 - ${f3(WB_COVE_GLINT.damp)} * smoothstep(${f3(WB_COVE_GLINT.shoreLo)}, ${f3(WB_COVE_GLINT.shoreHi)}, wbShore) * smoothstep(${f3(WB_COVE_GLINT.sunLo)}, ${f3(WB_COVE_GLINT.sunHi)}, uSunDir.y) * (1.0 - uNight))` : ""};${wb ? `
   // ---- woodblock dusk: generous liquid gold down the passage under the low painted sun (aligned to LOW_SUN_TOP 0.36
   //      and masked out in top-down Atlas so midday stays crisp sapphire sea and Atlas stays glare-free)
   float atlasGlare = 1.0 - smoothstep(0.25, 0.65, uAtlasMix);

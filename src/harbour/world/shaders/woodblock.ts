@@ -94,6 +94,8 @@ export const WOODBLOCK_OBJECT_IDS = {
   sky: 2,
   fleet: 3,
   waterfall: 4,
+  /** Every woodblock ground-cover tuft shares one id: neighbouring tufts never ink against each other. */
+  groundcover: 5,
   pharos: 254,
 } as const;
 export const OBJECT_ID_FIRST = 8;
@@ -456,6 +458,8 @@ export interface WoodblockProgramOptions {
   patternAttr?: boolean | undefined;
   /** Instanced HBVG flora (`aVegMeta`, `_sway`, `_wbleaf`); hb_wb_foliage only. */
   veg?: boolean | undefined;
+  /** Instanced HBGC ground cover (`aInstPos`, `aInstGround`, `aInstMeta`): hb_wb_groundcover, a foliage variant. */
+  gc?: boolean | undefined;
 }
 
 /**
@@ -473,6 +477,203 @@ export interface WoodblockProgramOptions {
 export const WB_VEG_LEAF = { bark: 0, deciduous: 1, evergreen: 2, blossom: 3 } as const;
 export const WB_VEG_SEASON = { autumn: "#b8862f", blossom: "#f4e1d8", winter: "#7d6a50", frost: "#a9b29b", winterCool: 0.14, dormant: 0.72 } as const;
 
+/**
+ * Wave 3B shin-hanga terrain craft (hb_wb_terrain):
+ *   washM / washValue / washHue   a low-frequency world-XZ bokashi tonal wash on up-facing lawns (n.y > 0.7): ±7 % value
+ *                                 and a warm/cool hue drift, so rolling lawns print as hand-laid ink washes
+ *   stippleM / stipple            fine dry-brush moss/grass stipple (mean-preserving, fwidth-faded with its period)
+ *   mossAo / moss                 damp moss darkening where baked AO drops (terrace / boulder / tree feet, ao < 0.75)
+ *   aoRamp / aoFloor              the terrain AO ramp (smoothstep) and its cool Prussian floor
+ *   courseM / blockM / mortar     staggered stone courses on steep limestone (battered garden walls) + per-block relief
+ *   wrap                          diffuse wrap: smooth normals glide across the 4-band ramp without snapping
+ */
+export const WB_TERRAIN_CRAFT = {
+  washM: 46, washValue: 0.07, washHue: 0.045, stippleM: 0.38, stipple: 0.06,
+  mossAo: 0.75, moss: "#3b4a30", mossMix: 0.42,
+  aoRamp: [0.25, 0.92] as const, aoFloor: 0.56,
+  courseM: 0.9, blockM: 1.55, mortar: 0.3, relief: 0.07, wrap: 0.12,
+} as const;
+
+/**
+ * Wave 3B woodblock ground cover (hb_wb_groundcover: the WB_GC variant of hb_wb_foliage over groundcover-kit.ts ×
+ * archipelago-groundcover.bin). Shin-hanga pigments per archetype (sRGB; index = GROUNDCOVER_ARCHETYPES order), every
+ * one — and every seasonal blend of them — outside ALARM_SCARLET_BAND:
+ *   grass       painterly sward olive-moss (root → sunlit tip)
+ *   understory  shaded fern moss over a warm pine-duff collar (part 0)
+ *   maquis      clipped karikomi deep pine / moss green
+ *   flowers     green stems (part 0) under soft spring cherry / plum blossom pastel cups (part 1)
+ *   rocks       warm Alexandrian limestone ↔ cool basalt grey-ochre, chosen per instance (rigid: no sway)
+ *   coastal     lagoon reed / iris blue-green
+ *   urban       muted terracotta pot or curb stone (part 0) under a rosemary puff with soft plum bougainvillea
+ */
+export const WB_GC_PIGMENTS = {
+  grass: { root: "#4a5a2e", tip: "#8f9a55" },
+  understory: { root: "#33452c", tip: "#5f7a4a", duff: "#6a5640" },
+  maquis: { root: "#1f3a2a", tip: "#3e6441" },
+  flowers: { root: "#40552f", tip: "#5f7a44", cherry: "#f0d2dc", plum: "#e0c4dc" },
+  rocks: { root: "#c2b59a", tip: "#7f7c72" },
+  coastal: { root: "#2f5550", tip: "#6f958a" },
+  urban: { root: "#3c5a3e", tip: "#b48aa8", pot: "#9a7058", curb: "#a89c84" },
+} as const;
+/** Seasonal shifts (luminance-preserving, plants only): autumn ochre, winter umber roots → frost-sage tips. */
+export const WB_GC_SEASON = { autumn: "#a08a48", umber: "#6a5a46", frost: "#9aa592", autumnMix: 0.45, winterMix: 0.6, springLift: 0.06 } as const;
+/** Per-archetype wind stiffness (0 rigid), terrain tilt follow and camera fade [start, end] m (GROUNDCOVER_FADE twin). */
+export const WB_GC_STIFFNESS = [1.0, 0.65, 0.28, 0.95, 0.0, 0.12, 0.0] as const;
+export const WB_GC_FOLLOW = [0.15, 0.6, 0.35, 0.15, 0.85, 0.35, 0.0] as const;
+export const WB_GC_FADE = [[290, 520], [330, 580], [440, 790], [240, 440], [480, 880], [400, 720], [420, 780]] as const;
+/** Ink weight of ground-cover silhouettes (thin: the composite never boxes them). */
+export const WB_GC_INK = 0.4;
+/** Law 4: the unlit ground cover never prints above this finished linear Y at full night (lantern pools aside). */
+export const WB_GC_NIGHT_Y = 0.15;
+export const WB_GC_PROGRAM = "hb_wb_groundcover";
+
+const GC_ORDER = ["grass", "understory", "maquis", "flowers", "rocks", "coastal", "urban"] as const;
+const smoothstep = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const lumaOf = (c: readonly number[]) => c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
+const mix3 = (a: readonly number[], b: readonly number[], t: number): [number, number, number] => [0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * t) as [number, number, number];
+const atLuma = (hex: string, y: number) => { const c = linearOf(hex), k = Math.max(y, 0.02) / lumaOf(c); return c.map((v) => v * k); };
+
+/**
+ * CPU mirror of wbGcPigment (linear RGB): archetype index, part (0 stem/pot/duff, 1 foliage/petal), bladeT, the
+ * per-instance variation (0..1) and the season weights uFoliage (spring, summer, autumn, winter).
+ */
+export function groundCoverPigment(
+  arch: number, part: number, bladeT: number, instVar: number, foliage: readonly [number, number, number, number],
+): [number, number, number] {
+  const P = WB_GC_PIGMENTS;
+  const key = GC_ORDER[Math.min(6, Math.max(0, Math.round(arch)))];
+  const t = smoothstep(0.05, 0.95, bladeT);
+  let c: [number, number, number];
+  let plant = 1;
+  if (key === "rocks") { c = mix3(linearOf(P.rocks.root), linearOf(P.rocks.tip), smoothstep(0.35, 0.75, instVar)); plant = 0; }
+  else if (key === "understory" && part < 0.5) c = linearOf(P.understory.duff);
+  else if (key === "flowers" && part > 0.5) c = mix3(linearOf(P.flowers.cherry), linearOf(P.flowers.plum), smoothstep(0.3, 0.7, instVar));
+  else if (key === "urban" && part < 0.5) { c = instVar > 0.78 ? linearOf(P.urban.curb) : linearOf(P.urban.pot); plant = 0; }
+  else if (key === "urban") c = mix3(linearOf(P.urban.root), linearOf(P.urban.tip), step(0.46, instVar) * smoothstep(0.52, 0.9, bladeT));
+  else c = mix3(linearOf(P[key].root), linearOf(P[key].tip), t);
+  const [sp, , au, wi] = foliage;
+  if (plant > 0) {
+    c = c.map((v) => v * (1 + WB_GC_SEASON.springLift * sp)) as [number, number, number];
+    const y0 = lumaOf(c);
+    c = mix3(c, atLuma(WB_GC_SEASON.autumn, y0), au * WB_GC_SEASON.autumnMix);
+    c = mix3(c, mix3(atLuma(WB_GC_SEASON.umber, y0), atLuma(WB_GC_SEASON.frost, y0), t), wi * WB_GC_SEASON.winterMix);
+  }
+  return c.map((v) => v * (0.92 + 0.16 * instVar)) as [number, number, number];
+}
+function step(edge: number, x: number): number { return x < edge ? 0 : 1; }
+
+/** CPU mirror of the WB_GC night clamp: above WB_GC_NIGHT_Y the unlit body is scaled down as the night closes. */
+export function groundCoverNight(rgb: readonly [number, number, number], night: number): [number, number, number] {
+  const k = smoothstep(0.3, 0.9, night), y = lumaOf(rgb);
+  const f = 1 + (Math.min(1, WB_GC_NIGHT_Y / Math.max(y, 1e-4)) - 1) * k;
+  return rgb.map((v) => v * f) as [number, number, number];
+}
+
+const gcVec3s = (keyOf: (i: number) => string) => GC_ORDER.map((_, i) => v3(linearOf(keyOf(i)))).join(", ");
+
+/**
+ * WB_GC instance frame (shared by hb_wb_groundcover and its rock depth twin): HBGC aInstPos (x, y, z, yaw), aInstGround
+ * (rgb, scaleNorm) and aInstMeta (normal xz, variant, arch | phase) → an orthogonal TRS whose rotation tilts up toward
+ * the terrain normal by the archetype's follow. Normals use the exact inverse-transpose of that orthogonal TRS (never
+ * mat3 of a matrix applied raw to a normal).
+ */
+export const WB_GC_POSE_GLSL = /* glsl */ `
+const float WB_GC_FOLLOW[7] = float[7](${WB_GC_FOLLOW.map(f).join(", ")});
+float wbGcArch(vec4 meta) { return floor(floor(meta.w * 255.0 + 0.5) * 0.03125); }
+vec3 wbGcTerrainN(vec4 meta) {
+  vec2 t = meta.xy * 2.0 - 1.0;
+  float l2 = dot(t, t);
+  if (l2 > 0.99) t *= inversesqrt(l2) * 0.995;
+  return normalize(vec3(t.x, sqrt(max(0.0, 1.0 - dot(t, t))), t.y));
+}
+// Rodrigues rotation taking +Y onto b (b.y > 0), composed with the yaw spin and a uniform scale: columns stay orthogonal
+mat3 wbGcFrame(float yaw, float scale, vec3 tn, float follow) {
+  vec3 b = normalize(mix(vec3(0.0, 1.0, 0.0), tn, follow));
+  float k = 1.0 / (1.0 + b.y);
+  mat3 tilt = mat3(vec3(1.0 - b.x * b.x * k, -b.x, -b.x * b.z * k), b, vec3(-b.x * b.z * k, -b.z, 1.0 - b.z * b.z * k));
+  float cy = cos(yaw), sy = sin(yaw);
+  mat3 spin = mat3(vec3(cy, 0.0, -sy), vec3(0.0, 1.0, 0.0), vec3(sy, 0.0, cy));
+  return tilt * spin * scale;
+}
+// exact inverse-transpose of an orthogonal TRS: each column divided by its squared length
+vec3 wbGcNormal(mat3 m, vec3 n) {
+  vec3 c0 = m[0], c1 = m[1], c2 = m[2];
+  return normalize(c0 * (n.x / max(dot(c0, c0), 1e-6)) + c1 * (n.y / max(dot(c1, c1), 1e-6)) + c2 * (n.z / max(dot(c2, c2), 1e-6)));
+}
+`;
+
+/** WB_GC vertex declarations: instance attributes, pigments, seasons, fade and the flower scale. */
+const WB_GC_VERT_DECL = /* glsl */ `
+in float aBladeT;
+in float aPart;
+in vec4 aInstPos;
+in vec4 aInstGround;
+in vec4 aInstMeta;
+uniform vec4 uFoliage;
+uniform float uWbFlowerScale;
+out vec3 vWbGc;
+${WB_GC_POSE_GLSL}
+const vec2 WB_GC_FADE[7] = vec2[7](${WB_GC_FADE.map((d) => `vec2(${f(d[0])}, ${f(d[1])})`).join(", ")});
+const float WB_GC_STIFF[7] = float[7](${WB_GC_STIFFNESS.map(f).join(", ")});
+const vec3 WB_GC_ROOT[7] = vec3[7](${gcVec3s((i) => WB_GC_PIGMENTS[GC_ORDER[i]].root)});
+const vec3 WB_GC_TIP[7] = vec3[7](${gcVec3s((i) => WB_GC_PIGMENTS[GC_ORDER[i]].tip)});
+const vec3 WB_GC_DUFF = ${v3(linearOf(WB_GC_PIGMENTS.understory.duff))};
+const vec3 WB_GC_CHERRY = ${v3(linearOf(WB_GC_PIGMENTS.flowers.cherry))};
+const vec3 WB_GC_PLUM = ${v3(linearOf(WB_GC_PIGMENTS.flowers.plum))};
+const vec3 WB_GC_POT = ${v3(linearOf(WB_GC_PIGMENTS.urban.pot))};
+const vec3 WB_GC_CURB = ${v3(linearOf(WB_GC_PIGMENTS.urban.curb))};
+const vec3 WB_GC_AUTUMN = ${v3(linearOf(WB_GC_SEASON.autumn))};
+const vec3 WB_GC_UMBER = ${v3(linearOf(WB_GC_SEASON.umber))};
+const vec3 WB_GC_FROST = ${v3(linearOf(WB_GC_SEASON.frost))};
+float wbGcLuma(vec3 c) { return dot(c, ${v3(LUMA)}); }
+vec3 wbGcAt(vec3 c, float y) { return c * (max(y, 0.02) / wbGcLuma(c)); }
+// groundCoverPigment twin: shin-hanga pigment by archetype / part / height, cohesive luminance-preserving seasons
+vec3 wbGcPigment(int a, float part, float bt, float v) {
+  float t = smoothstep(0.05, 0.95, bt);
+  vec3 c = mix(WB_GC_ROOT[a], WB_GC_TIP[a], t);
+  float plant = 1.0;
+  if (a == 4) { c = mix(WB_GC_ROOT[4], WB_GC_TIP[4], smoothstep(0.35, 0.75, v)); plant = 0.0; }
+  else if (a == 1 && part < 0.5) c = WB_GC_DUFF;
+  else if (a == 3 && part > 0.5) c = mix(WB_GC_CHERRY, WB_GC_PLUM, smoothstep(0.3, 0.7, v));
+  else if (a == 6 && part < 0.5) { c = v > 0.78 ? WB_GC_CURB : WB_GC_POT; plant = 0.0; }
+  else if (a == 6) c = mix(WB_GC_ROOT[6], WB_GC_TIP[6], step(0.46, v) * smoothstep(0.52, 0.9, bt));
+  if (plant > 0.5) {
+    c *= 1.0 + ${f(WB_GC_SEASON.springLift)} * uFoliage.x;
+    float y0 = wbGcLuma(c);
+    c = mix(c, wbGcAt(WB_GC_AUTUMN, y0), uFoliage.z * ${f(WB_GC_SEASON.autumnMix)});
+    c = mix(c, mix(wbGcAt(WB_GC_UMBER, y0), wbGcAt(WB_GC_FROST, y0), t), uFoliage.w * ${f(WB_GC_SEASON.winterMix)});
+  }
+  return c * (0.92 + 0.16 * v);
+}
+`;
+
+/** WB_GC vertex body: replaces the instanced/local transform with the HBGC instance frame, gust sway and fade. */
+const WB_GC_VERT_MAIN = /* glsl */ `
+  float gcArchF = wbGcArch(aInstMeta);
+  int gcA = int(clamp(gcArchF, 0.0, 6.0));
+  float gcVar = aInstMeta.z;
+  float gcPhase = fract(floor(aInstMeta.w * 255.0 + 0.5) * 0.03125);
+  vec3 gcTn = wbGcTerrainN(aInstMeta);
+  float gcDist = length(cameraPosition - aInstPos.xyz);
+  float gcVis = (1.0 - smoothstep(WB_GC_FADE[gcA].x, WB_GC_FADE[gcA].y, gcDist)) * (gcA == 3 ? uWbFlowerScale : 1.0);
+  mat3 gcM = wbGcFrame(aInstPos.w, (0.4 + aInstGround.w * 1.2) * max(gcVis, 1e-3), gcTn, WB_GC_FOLLOW[gcA]);
+  vec4 world = modelMatrix * vec4(aInstPos.xyz + gcM * position - vec3(0.0, (1.0 - gcVis) * 0.14, 0.0), 1.0);
+  // gust sway on the plant archetypes only (rocks, pots and curbs stay rigid), tip-weighted, each tuft on its own phase
+  float gcSway = WB_GC_STIFF[gcA] * aBladeT * aBladeT * (0.75 + 0.5 * gcPhase);
+  if (gcSway > 1e-3) world.xyz += hbSway(world.xyz, gcSway);
+  // roots inherit the terrain normal (no crease ink where a tuft meets its lawn); tips tilt toward their own geometry
+  vec3 gcGeomN = wbGcNormal(gcM, n);
+  float gcNormMix = (gcA == 0 || gcA == 3) ? smoothstep(0.12, 0.95, aBladeT) * 0.62
+    : gcA == 1 ? (aPart < 0.5 ? 0.25 : smoothstep(0.08, 0.92, aBladeT) * 0.68)
+    : (gcA == 2 || gcA == 5) ? mix(0.18, 0.85, smoothstep(0.0, 0.75, aBladeT)) : 0.92;
+  n = normalize(mix(gcTn, gcGeomN, gcNormMix));
+  float gcRigid = (gcA == 4 || (gcA == 6 && aPart < 0.5)) ? 1.0 : 0.0;
+  // ground AO: tuft roots and rock feet sink into the lawn's cool shade
+  float gcAo = gcRigid > 0.5 ? mix(0.6, 1.0, smoothstep(-0.08, 0.12, position.y)) : mix(0.55, 1.0, smoothstep(0.0, 0.7, aBladeT));
+  vWbColor = vec4(wbGcPigment(gcA, aPart, aBladeT, gcVar), gcAo);
+  vWbGc = vec3(aBladeT, gcRigid, gcVar);
+`;
+
 /** Defines that select a kind's branch; HB_LITE is added by the material owner per tier. */
 export function woodblockDefines(kind: WoodblockKind, opts: WoodblockProgramOptions = {}): Record<string, string> {
   const d: Record<string, string> = { [`WB_${kind.toUpperCase()}`]: "" };
@@ -480,7 +681,8 @@ export function woodblockDefines(kind: WoodblockKind, opts: WoodblockProgramOpti
   if (opts.map) d.WB_MAP = "";
   if (opts.alphaCut) d.WB_ALPHA_CUT = "";
   if (opts.patternAttr && kind === "arch") d.WB_PATTERN_ATTR = "";
-  if (opts.veg && kind === "foliage") d.WB_VEG = "";
+  if (opts.gc && kind === "foliage") d.WB_GC = "";
+  else if (opts.veg && kind === "foliage") d.WB_VEG = "";
   return d;
 }
 
@@ -502,11 +704,19 @@ out float vWbPattern;
 in vec4 aVegMeta;
 in float _wbleaf;
 out vec3 vWbVeg;
+#endif
+#if defined(WB_VEG) || defined(WB_GC)
 ${SWAY_VERTEX_DECL}
+#endif
+#ifdef WB_GC
+${WB_GC_VERT_DECL}
 #endif
 void main() {
   vec4 local = vec4(position, 1.0);
   vec3 n = normal;
+#ifdef WB_GC
+${WB_GC_VERT_MAIN}
+#else
 #ifdef USE_INSTANCING
   local = instanceMatrix * local;
   // exact inverse-transpose of an orthogonal TRS (sway.ts twin): a non-uniform scaleXZ / scaleY never bends the normal
@@ -514,6 +724,7 @@ void main() {
   n = normalize(ic0 * (n.x / max(dot(ic0, ic0), 1e-6)) + ic1 * (n.y / max(dot(ic1, ic1), 1e-6)) + ic2 * (n.z / max(dot(ic2, ic2), 1e-6)));
 #endif
   vec4 world = modelMatrix * local;
+#endif
 #ifdef WB_VEG
   // the gust sway bends the crown downwind (the default depth pass casts it still, by contract)
   if (_sway > 0.5) world.xyz += hbSway(world.xyz, _sway * 0.01 * aVegMeta.z);
@@ -522,7 +733,9 @@ void main() {
   vWbWorld = world.xyz;
   vWbNormal = normalize(mat3(modelMatrix) * n);
   vWbViewNormal = normalize(mat3(viewMatrix) * vWbNormal);
-#if defined(USE_COLOR_ALPHA)
+#if defined(WB_GC)
+  // (vWbColor: the pigment and ground AO written by the instance frame above)
+#elif defined(USE_COLOR_ALPHA)
   vWbColor = color;
 #elif defined(USE_COLOR)
   vWbColor = vec4(color, 1.0);
@@ -584,6 +797,9 @@ const vec3 WB_VEG_FROST = ${v3(linearOf(WB_VEG_SEASON.frost))};
 // the kit's hbLeafFall: full winter, and the last weeks of autumn
 float wbVegFall() { return clamp(uFoliage.w + uFoliage.z * smoothstep(0.84, 0.93, uSeasonPhase) * 0.55, 0.0, 1.0); }
 #endif
+#ifdef WB_GC
+in vec3 vWbGc;   // x bladeT, y rigid (rock / pot / curb), z per-instance variation
+#endif
 uniform float uAtlasMix;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
@@ -623,6 +839,13 @@ void main() {
 #ifdef WB_FOLIAGE
   // massed crowns read as one silhouette: half-Lambert wrap, a little light through the canopy
   float lambert = clamp(ndl * 0.5 + 0.5, 0.0, 1.0) * 0.92;
+#ifdef WB_GC
+  // ground-cover rocks, pots and curbs are solid: a near-Lambert with a touch of wrap
+  lambert = mix(lambert, clamp((ndl + 0.1) / 1.1, 0.0, 1.0), vWbGc.y);
+#endif
+#elif defined(WB_TERRAIN)
+  // a soft diffuse wrap: smooth spline-sculpted normals glide across the 4-band ramp instead of snapping band to band
+  float lambert = clamp((ndl + ${f(WB_TERRAIN_CRAFT.wrap)}) / ${f(1 + WB_TERRAIN_CRAFT.wrap)}, 0.0, 1.0);
 #else
   float lambert = max(ndl, 0.0);
 #endif
@@ -656,6 +879,9 @@ void main() {
   vec3 tq = wp * vec3(0.9, 1.15, 0.9);
   float fan = sin(tq.x * 2.1 + 1.7 * sin(tq.z * 1.3)) * sin(tq.z * 1.9 + 1.4 * sin(tq.y * 1.6)) * sin(tq.y * 2.6 + 0.8 * tq.x);
   float tuftFade = wbCarveFade(fwidth(tq.x * 0.33) + fwidth(tq.y * 0.42));
+#ifdef WB_GC
+  tuftFade *= 1.0 - vWbGc.y;
+#endif
   light = clamp(light + 0.09 * fan * tuftFade * smoothstep(0.22, 0.5, light), 0.0, 1.0);
 #endif
 #if defined(WB_TERRAIN) || defined(WB_ARCH)
@@ -672,6 +898,33 @@ void main() {
   float ju = fuv.x / ${f(WB_CARVE.jointM)};
   float joint = wbSeamW(ju + wbHash12(vec2(floor(sh), 3.7)), fwidth(ju), 0.035);
   albedo *= 1.0 - steep * (0.2 * strata + 0.14 * joint * basalt);
+  // shin-hanga bokashi on the up-facing lawns: a low-frequency world-XZ tonal wash (±${Math.round(WB_TERRAIN_CRAFT.washValue * 100)} % value and a warm/cool
+  // hue drift) laid like a hand-wiped block, then a fine dry-brush moss stipple that fades to its mean with its period
+  float lawn = smoothstep(0.7, 0.85, n.y);
+  vec2 wq = wp.xz / ${f(WB_TERRAIN_CRAFT.washM)};
+  float wash = sin(wq.x * 1.7 + 1.3 * sin(wq.y * 1.1)) * sin(wq.y * 1.4 - 0.9 * sin(wq.x * 0.8 + 0.6));
+  albedo *= 1.0 + ${f(WB_TERRAIN_CRAFT.washValue)} * wash * lawn;
+  albedo *= mix(vec3(1.0), vec3(1.0 + ${f(WB_TERRAIN_CRAFT.washHue)} * wash, 1.0, 1.0 - ${f(WB_TERRAIN_CRAFT.washHue)} * wash), lawn);
+  vec2 sq = wp.xz / ${f(WB_TERRAIN_CRAFT.stippleM)};
+  float brushS = sin(sq.x * 6.2831853 + 2.1 * sin(sq.y * 2.3)) * sin(sq.y * 10.681415 + 1.6 * sin(sq.x * 1.3));
+  float stipple = brushS * (0.75 + 0.5 * sin(sq.x * 0.37 + 1.9 * sin(sq.y * 0.29)));
+  albedo *= 1.0 + ${f(WB_TERRAIN_CRAFT.stipple)} * stipple * lawn * wbCarveFade(fwidth(sq.x) + fwidth(sq.y));
+  // damp moss at terrace, boulder and tree feet (baked AO < ${f(WB_TERRAIN_CRAFT.mossAo)}): darker, cooler, greener
+  const vec3 WB_MOSS = ${v3(linearOf(WB_TERRAIN_CRAFT.moss))};
+  float damp = 1.0 - smoothstep(0.4, ${f(WB_TERRAIN_CRAFT.mossAo)}, clamp(vWbColor.a, 0.0, 1.0));
+  albedo = mix(albedo, albedo * 0.8 * wbHue(WB_MOSS, 0.55), damp * ${f(WB_TERRAIN_CRAFT.mossMix)} * (1.0 - steep));
+  // battered garden walls / dressed limestone: staggered ${f(WB_TERRAIN_CRAFT.courseM)} m stone courses with faint mortar and a per-block
+  // pillowed relief on the face (wbFaceUv), only on steep light stone (never the dark basalt cleavage)
+  float masonry = smoothstep(0.55, 0.85, 1.0 - abs(n.y)) * (1.0 - basalt) * smoothstep(0.12, 0.22, wbLuma(albedo));
+  float crow = fuv.y / ${f(WB_TERRAIN_CRAFT.courseM)};
+  float ccol = fuv.x / ${f(WB_TERRAIN_CRAFT.blockM)} + 0.5 * mod(floor(crow), 2.0);
+  float cFw = fwidth(fuv.x / ${f(WB_TERRAIN_CRAFT.blockM)});
+  float cFade = wbCarveFade(cFw) * masonry;
+  float cMortar = max(wbSeam(crow, 0.035), wbSeamW(ccol, cFw, 0.02));
+  vec2 cell = fract(vec2(ccol, crow)) - 0.5;
+  float pillow = 1.0 - 4.0 * max(cell.x * cell.x, cell.y * cell.y);
+  albedo *= 1.0 + ${f(WB_TERRAIN_CRAFT.relief)} * (pillow - 0.5 + 0.6 * (wbHash12(floor(vec2(ccol, crow))) - 0.5)) * cFade;
+  albedo = mix(albedo, albedo * 0.55 * wbHue(uWbInkShadow, 0.6), cMortar * masonry * ${f(WB_TERRAIN_CRAFT.mortar)});
 #endif
 #ifdef WB_ARCH
   // procedural architectural carving, by recovered kit pattern (Blender Pharos / civic kit) or by pigment + attitude
@@ -762,8 +1015,17 @@ void main() {
 #endif
   // baked vertex AO (COLOR_0.a): a cool woodblock tint, never a black multiply
   float ao = clamp(vWbColor.a, 0.0, 1.0);
+#ifdef WB_TERRAIN
+  // terrain: a firmer ramp, so wall bases and tree feet ground in cool Prussian shadow
+  col *= mix(${f(WB_TERRAIN_CRAFT.aoFloor)} * wbHue(mix(uWbCoolShadow, WB_TIDE, 0.35), 0.6), vec3(1.0), smoothstep(${f(WB_TERRAIN_CRAFT.aoRamp[0])}, ${f(WB_TERRAIN_CRAFT.aoRamp[1])}, ao));
+#else
   col *= mix(0.62 * wbHue(uWbCoolShadow, 0.5), vec3(1.0), smoothstep(0.15, 0.85, ao));
+#endif
   col *= uWbValue;
+#ifdef WB_GC
+  // Law 4: the unlit ground cover sinks under ${f(WB_GC_NIGHT_Y)} finished linear Y at night (groundCoverNight mirrors it)
+  col *= mix(1.0, min(1.0, ${f(WB_GC_NIGHT_Y)} / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight));
+#endif
   // sun-facing cream-gold rim on eligible crests, eaves and arches (shadowed faces & storms never catch it)
   float crest = smoothstep(0.05, 0.55, n.y + 0.35);
   float goldK = uWbGold * crest;
@@ -834,14 +1096,21 @@ export interface WoodblockSurfaceParams {
   patternAttr?: boolean | undefined;
   /** WB_VEG instanced flora: the world uniforms it adds (uSwayWind, uSwayTime, uSwayK, uSwayGust, uFoliage, uSeasonPhase). */
   veg?: WoodblockUniforms | undefined;
+  /**
+   * WB_GC instanced ground cover (foliage kind only, with `veg` for the sway / season uniforms): its own uniforms
+   * (uWbFlowerScale). The program is hb_wb_groundcover: thin silhouette ink at WB_GC_INK under one shared object id.
+   */
+  gc?: WoodblockUniforms | undefined;
 }
 
 /** Builds one woodblock surface program (GLSL3). Per-material uniforms are fresh; world/mood uniforms are shared. */
 export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderMaterial {
   const flags = WOODBLOCK_KIND_FLAGS[p.kind];
+  const gc = !!p.gc && p.kind === "foliage";
   const opts: WoodblockProgramOptions = {
-    objectAttr: p.objectAttr, map: !!p.map, alphaCut: p.alphaCut !== undefined, patternAttr: p.patternAttr, veg: !!p.veg && p.kind === "foliage",
+    objectAttr: p.objectAttr, map: !!p.map, alphaCut: p.alphaCut !== undefined, patternAttr: p.patternAttr, veg: !!p.veg && p.kind === "foliage", gc,
   };
+  const name = gc ? WB_GC_PROGRAM : WOODBLOCK_PROGRAMS[p.kind];
   const defines = woodblockDefines(p.kind, opts);
   if (p.lite) defines.HB_LITE = "";
   const uniforms: WoodblockUniforms = {
@@ -850,10 +1119,11 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uAtlasMix: woodblockGlobals.uAtlasMix,
     uWbLadderRef: woodblockGlobals.uWbLadderRef,
     ...p.shared,
-    ...(opts.veg ? p.veg : {}),
+    ...(opts.veg || gc ? p.veg : {}),
+    ...(gc ? p.gc : {}),
     uWbBase: { value: (p.base ?? new THREE.Color(1, 1, 1)).clone() },
-    uWbObjectId: { value: p.objectId ?? WOODBLOCK_OBJECT_IDS.none },
-    uWbInk: { value: flags.ink },
+    uWbObjectId: { value: p.objectId ?? (gc ? WOODBLOCK_OBJECT_IDS.groundcover : WOODBLOCK_OBJECT_IDS.none) },
+    uWbInk: { value: gc ? WB_GC_INK : flags.ink },
     uWbThin: { value: flags.thin },
     uWbGold: { value: flags.gold },
   };
@@ -869,19 +1139,20 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uniforms.uWbLadderRef ??= { value: 1 };
   }
   const m = new THREE.ShaderMaterial({
-    name: WOODBLOCK_PROGRAMS[p.kind],
+    name,
     glslVersion: THREE.GLSL3,
     vertexShader: WOODBLOCK_VERT,
     fragmentShader: WOODBLOCK_FRAG,
     uniforms,
     defines,
-    vertexColors: true,
+    // WB_GC writes its own pigment and ground AO (the HBGC geometry carries no COLOR_0)
+    vertexColors: !gc,
     side: p.side ?? (p.kind === "foliage" ? THREE.DoubleSide : THREE.FrontSide),
     fog: false,
     lights: false,
     toneMapped: false,
   });
-  m.customProgramCacheKey = () => `${WOODBLOCK_PROGRAMS[p.kind]}_v1_${Object.keys(m.defines ?? {}).sort().join(".")}`;
+  m.customProgramCacheKey = () => `${name}_v1_${Object.keys(m.defines ?? {}).sort().join(".")}`;
   m.userData.wbMrt = true;
   return m;
 }
