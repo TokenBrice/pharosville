@@ -17,7 +17,7 @@ import {
   REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type World,
   bannerMasts, CANOPUS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
 } from "./world";
-import { COVE_STACKS, coveMesh, coveStackOutline } from "./cove";
+import { coveMesh } from "./cove";
 import {
   buildHeroNiwaki, buildTree, encodeFlora, floraInstance, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree, type FloraInstance,
 } from "./botany";
@@ -1306,25 +1306,17 @@ function reefStacks(m: Mesher) {
 
 /**
  * Wreck Cove (cove.ts): the basalt horseshoe as one coarse solid heightfield (strand, wrack, memorial ridge, crest,
- * outer cliffs), its submerged shelf and drowned skirts as relief, and its sea stacks: the Shoals' reef-stack form,
- * taller (7-13 m), relief too (the occlusion BVH budget goes to the headland; nothing is picked or framed through
- * a stack at the chart's edge).
+ * outer cliffs) and its sea stacks (the Shoals' reef-stack form, taller: 7-13 m) solid from the toe up, so camera
+ * collision and picking meet them; the submerged shelf and every drowned skirt are relief. cove.ts emits the exact
+ * triangles (CoveGround reads the same ones).
  */
 function wreckCove(m: Mesher) {
-  m.begin(0, "terrain");
-  coveMesh((bucket, a, b, c, color) => m.as(bucket === "solid" ? "terrain" : "relief").tri(a, b, c, color));
-  for (const [k, [, , , h]] of COVE_STACKS.entries()) {
-    const ring = orient(coveStackOutline(k)), c = centroid(ring), lean: Vec2 = [0.08 * h * noise(97, k), 0.08 * h * noise(101, k)];
-    const at = (p: Vec2, f: number, y: number, s: number): Vec3 => [lerp(p[0], c[0], f) + lean[0] * s, y, lerp(p[1], c[1], f) + lean[1] * s];
-    m.begin(0, "relief");
-    const toe = ring.map((p, i) => v3(p, 0.2 + 0.25 * noise(k + 131, i)));
-    m.band(skirt(c, ring, 2.4, -3.5), toe, BAS.deep);
-    const waist = ring.map((p, i) => at(p, 0.12 + 0.1 * Math.abs(noise(k + 137, i)), h * (0.55 + 0.12 * noise(k + 139, i)), 0.5));
-    const crest = ring.map((p, i) => at(p, 0.36 + 0.2 * Math.abs(noise(k + 149, i)), h * (0.86 + 0.14 * noise(k + 151, i)), 1));
-    m.band(toe, waist, i => noise(k + 157, i) > 0.3 ? BAS.deep : REEF.shaft);
-    m.band(waist, crest, i => noise(k + 163, i) > 0.1 ? REEF.crest : REEF.shaft);
-    m.cap(crest, (_i, x, z) => patch(x, z) > 0.4 ? BAS.lit : REEF.crest);
-  }
+  let at = -1;
+  coveMesh((bucket, a, b, c, color, part = 0) => {
+    const kind = bucket === "solid" ? "terrain" : "relief";
+    if (part !== at) { m.begin(0, kind); at = part; }
+    m.as(kind).tri(a, b, c, color);
+  });
 }
 
 // ------------------------------------------------------------------ civic plinths

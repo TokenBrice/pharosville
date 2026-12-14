@@ -28,12 +28,12 @@ import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
 import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 import {
-  COVE_GAP, COVE_POSTS, COVE_STACKS, CoveGround, coveStackOutline, familiesFor, HERO_SLOTS, propFootprint, restY, slotEnvelope, slotFootprint,
-  TAIL_RANK, type CoveProp, type CoveSlotSpec,
+  BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_STACKS, CoveGround, coveStackOutline, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
+  propFootprint, restY, SHELF_FLOOR, slotEnvelope, slotFootprint, slotPostMargin, TAIL_RANK, type CoveProp, type CoveSlotSpec,
 } from "./cove";
 import deadRegister from "../../../shared/data/dead-stablecoins.json";
 import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
-import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
+import { formFor, heroForm, heroSpread, isHero, KIT_PLAN, TIER_SPREAD } from "../../../src/harbour/fleet/wreck-forms";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
   validateBytes(data: Uint8Array): Promise<{ issues: { numErrors: number; messages: unknown[] } }>;
@@ -354,13 +354,32 @@ export function checkReefStacks(w: World, stacks = reefStacks()) {
 
 // ------------------------------------------------------------------ Wreck Cove
 
-/** Nearest approach (m) between two polylines / rings (vertex-to-edge both ways). */
-function ringGap(a: Vec2[], b: Vec2[], closedA = true, closedB = true) {
+/** Do segments pq and st cross (or touch)? */
+function segmentsCross(p: Vec2, q: Vec2, s: Vec2, t: Vec2) {
+  const o = (a: Vec2, b: Vec2, c: Vec2) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+  const d1 = o(p, q, s), d2 = o(p, q, t), d3 = o(s, t, p), d4 = o(s, t, q);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+}
+/**
+ * Nearest approach (m) between two polylines / rings: 0 where any two edges cross (an X with every endpoint outside
+ * the other's reach still meets), else vertex-to-edge both ways (which is exact for non-crossing segments).
+ */
+export function ringGap(a: Vec2[], b: Vec2[], closedA = true, closedB = true) {
   const edges = (p: Vec2[], closed: boolean) => p.slice(0, closed ? p.length : p.length - 1).map((q, i) => [q, p[(i + 1) % p.length]] as [Vec2, Vec2]);
+  const ea = edges(a, closedA), eb = edges(b, closedB);
+  for (const [p, q] of ea) for (const [s, t] of eb) if (segmentsCross(p, q, s, t)) return 0;
   let d = Infinity;
-  for (const [p, q] of edges(a, closedA)) for (const t of b) d = Math.min(d, segmentDistance(p, q, t));
-  for (const [p, q] of edges(b, closedB)) for (const t of a) d = Math.min(d, segmentDistance(p, q, t));
+  for (const [p, q] of ea) for (const t of b) d = Math.min(d, segmentDistance(p, q, t));
+  for (const [p, q] of eb) for (const t of a) d = Math.min(d, segmentDistance(p, q, t));
   return d;
+}
+/**
+ * A water wreck lies on the shelf: its centre at least 0.5 m down and every footprint corner 0.3 m down, every sample
+ * on the cove's mesh (never off it: -Infinity) and above SHELF_FLOOR (the generator's own bound).
+ */
+export function onShelf(ground: (x: number, z: number) => number, [x, , z]: Vec3, foot: Vec2[]) {
+  const ok = (y: number, top: number) => Number.isFinite(y) && y > SHELF_FLOOR && y <= top;
+  return ok(ground(x, z), -0.5) && foot.every(([px, pz]) => ok(ground(px, pz), -0.3));
 }
 
 /**
@@ -402,8 +421,20 @@ export function checkWreckCove(w: World) {
         sandLow = Math.min(sandLow, rest);
       }
       assert(y >= -1, `${s.id} authored at ${y} m`);
-    } else assert(g(x, z) <= -0.5 && feet[i].every(([px, pz]) => g(px, pz) <= -0.3), `${s.id} is not on the shelf`);
+    } else assert(onShelf((px, pz) => ground.at(px, pz), s.position, feet[i]), `${s.id} is not on the shelf`);
+    // its own epitaph post, whatever form the slot takes
+    const post = slotPostMargin(g, s);
+    assert(post >= 0, `${s.id} buries its epitaph post (${post.toFixed(2)} m)`);
   }
+  // the shipped register as the runtime stages it (fleet-system stageCove): every board and lantern above the ground
+  let boardLow = Infinity, lampLow = Infinity, boards = 0;
+  for (const p of registerPosts(slots, cove.memorialArc)) {
+    const c = postClearance(g, p.item, p.scale, p.x, pieceY(g, p.item, p.x, p.z, p.h, p.scale, p.water), p.z, p.h);
+    if (c.board === Infinity) continue;
+    assert(c.board >= BOARD_CLEAR && c.lamp >= LAMP_CLEAR, `${p.id} (rank ${p.rank}, ${p.item}) epitaph board ${c.board.toFixed(2)} m / lamp ${c.lamp.toFixed(2)} m over the ground`);
+    boardLow = Math.min(boardLow, c.board); lampLow = Math.min(lampLow, c.lamp); boards++;
+  }
+  assert.equal(boards, deadRegister.length, "Every dead coin has one epitaph board staged");
   const posts = cove.memorialArc;
   assert.equal(posts.length, COVE_POSTS, "Memorial posts");
   assert.deepEqual(posts.map(p => p.rank).sort((a, b) => a - b), posts.map((_, i) => i + 1), "Memorial ranks");
@@ -446,8 +477,34 @@ export function checkWreckCove(w: World) {
   return {
     slots: slots.length, sand: slots.filter(s => s.sits === "sand").length, water: slots.filter(s => s.sits === "water").length,
     heroes, posts: posts.length, props: cove.props.length, stacks: COVE_STACKS.length, tightest: +tightest.toFixed(2),
-    sandLow: +sandLow.toFixed(2), fairway: +fairway.toFixed(1),
+    sandLow: +sandLow.toFixed(2), fairway: +fairway.toFixed(1), boards, boardLow: +boardLow.toFixed(2), lampLow: +lampLow.toFixed(2),
   };
+}
+/**
+ * Every piece of the shipped register that wears an epitaph post, as the runtime stages it (wreck-cove.ts
+ * authoredCove, mirrored: it needs the browser's data modules): the r-th dead coin by peak cap (ties by id) in slot
+ * rank r, in her hero / cause form at the tier's log-peak-cap spread, a post of her own past the memorial ranks;
+ * the memorial ranks' posts on the arc.
+ */
+export function registerPosts(slots: CoveSlotSpec[], arc: ReadonlyArray<{ rank: number; position: Vec3; headingRad: number; scale?: number }>) {
+  type Dead = { id: string; peakMcap?: number | null };
+  const dead = [...deadRegister as Dead[]].sort((a, b) => (b.peakMcap ?? 0) - (a.peakMcap ?? 0) || (a.id < b.id ? -1 : 1));
+  const bySlot = [...slots].sort((a, b) => a.rank - b.rank), n = Math.min(dead.length, bySlot.length);
+  const logCap = (d: Dead) => Math.log10(Math.max(1e5, d.peakMcap ?? 1e5));
+  const tierOf = (i: number) => (i < 2 ? 0 : i < 4 ? 1 : i < 10 ? 2 : i < 22 ? 3 : 4);
+  const span = new Map<number, [number, number]>();
+  for (let i = 0; i < n; i++) { const v = logCap(dead[i]), k = tierOf(i), q = span.get(k) ?? [v, v]; span.set(k, [Math.min(q[0], v), Math.max(q[1], v)]); }
+  const out: Array<{ id: string; rank: number; item: string; x: number; z: number; h: number; scale: number; water: boolean }> = [];
+  for (let i = Math.min(COVE_POSTS, arc.length); i < n; i++) {
+    const sl = bySlot[i], d = dead[i], [a, b] = span.get(tierOf(i))!, t = b > a ? (logCap(d) - a) / (b - a) : 0.5, water = sl.sits === "water";
+    const hero = isHero(d.peakMcap);
+    const [item, scale] = hero ? heroForm(sl.kit, sl.scale) : formFor(causeFamily(d as Parameters<typeof causeFamily>[0]), sl.kit, sl.scale, water);
+    const spread = hero ? heroSpread(d.peakMcap) : TIER_SPREAD[0] + (TIER_SPREAD[1] - TIER_SPREAD[0]) * t;
+    out.push({ id: d.id, rank: i + 1, item, x: sl.position[0], z: sl.position[2], h: sl.headingRad, scale: scale * spread, water });
+  }
+  for (const m of arc) if (m.rank <= n)
+    out.push({ id: dead[m.rank - 1].id, rank: m.rank, item: "wreck_cove_epitaph", x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? 2.2, water: false });
+  return out;
 }
 function pointInRing(poly: Vec2[], [x, z]: Vec2) {
   let c = false;
