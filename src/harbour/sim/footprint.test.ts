@@ -17,7 +17,7 @@ describe("rendered planning footprints", () => {
   it("uses the renderer's fallback and scaled beam for every family and class", () => {
     const index = indexVariants(hulls);
     for (const rig of ["usd", "eur", "gold", "fiat", "other", "missing"]) for (const cls of Object.keys(L.loa) as HullClass[]) {
-      const h = hulls.find((h) => h.id === pickVariant(index, rig, cls))!;
+      const h = hulls.find((h) => h.id === pickVariant(index, rig, cls, "ordinary"))!;
       const f = footprint({ id: "ordinary", rig: rig as "usd", hullClass: cls }, L);
       expect(f).toEqual({ loa: L.loa[cls], beam: h.beam_m * (L.loa[cls] / h.loa_m) });
       expect(slotFootprint(cls, L).loa).toBeGreaterThanOrEqual(f.loa);

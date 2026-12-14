@@ -39,7 +39,7 @@ export async function buildAssetRegistry(output) {
   // v3 civic includes compiler-built kinds (the Alexandrian warehouse hall lives inside archipelago-*.glb),
   // so only kinds the civic kit manifest ships enter the eager civic pack.
   const civicFiles = [...new Set(layout.civic.filter((p) => civic.kinds[p.kind]).map((p) => `/harbour/civic/${civic.kinds[p.kind].file}`))];
-  if (kitFiles.length !== 61 || new Set(kitFiles).size !== 61 || civicFiles.length !== 17) throw new Error("Unexpected eager pack membership");
+  if (kitFiles.length !== 73 || new Set(kitFiles).size !== 73 || civicFiles.length !== 17) throw new Error("Unexpected eager pack membership");
   for (const [name, files] of [["kit.pack", kitFiles], ["civic.pack", civicFiles]]) {
     const parts = [], rows = []; let offset = 0;
     for (const url of files) {
@@ -169,5 +169,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!process.argv.includes("--output") || !output) throw new Error("Usage: node scripts/harbour/build-asset-registry.mjs --output DIR");
   await mkdir(resolve(output), { recursive: true });
   const registry = await buildAssetRegistry(resolve(output));
-  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 61/17 packs and sea RGBA/coast verified`);
+  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 73/17 packs and sea RGBA/coast verified`);
 }

@@ -8,34 +8,50 @@ export type Family = "usd" | "eur" | "gold" | "fiat" | "other";
 
 const CLASS_ORDER: readonly HullClass[] = ["skiff", "boat", "small", "medium", "large", "flagship"];
 
-/** Kit variants available per family, by class (public/harbour/kit/manifest.json). */
-export interface VariantIndex { [family: string]: Partial<Record<HullClass, string>> }
+/**
+ * Kit variants available per family, by class (public/harbour/kit/manifest.json), in manifest order: a bucket can hold
+ * several hulls (Wave 4A: the crowded USD boat / small / medium / large classes carry Mediterranean alternates after
+ * their original), and a coin picks one by its id.
+ */
+export interface VariantIndex { [family: string]: Partial<Record<HullClass, readonly string[]>> }
 
 export function indexVariants(hulls: ReadonlyArray<{ id: string; family: string; class: string }>): VariantIndex {
-  const out: VariantIndex = {};
-  for (const h of hulls) (out[h.family] ??= {})[h.class as HullClass] = h.id;
+  const out: Record<string, Partial<Record<HullClass, string[]>>> = {};
+  for (const h of hulls) ((out[h.family] ??= {})[h.class as HullClass] ??= []).push(h.id);
   return out;
+}
+
+/**
+ * One hull of a bucket for a coin: deterministic by its id (an id-less caller, and every single-hull bucket, gets the
+ * bucket's first, original hull). Decorative: the variants of a class share its LOA, beam and air-draft envelope.
+ */
+export function pickInBucket(bucket: readonly string[], id?: string): string {
+  if (bucket.length < 2 || !id) return bucket[0];
+  return bucket[Math.min(bucket.length - 1, Math.floor(hash01(`${id}#hull`) * bucket.length))];
 }
 
 /**
  * The kit hull for (family, class): the family's own variant of that class, else the family's nearest
  * class (scaled to the class LOA by the caller), else the USD rig of that class. The silhouette keeps the
- * peg currency; the size keeps the supply class.
+ * peg currency; the size keeps the supply class. With a coin `id`, a bucket holding several hulls picks one by id.
  */
-export function pickVariant(index: VariantIndex, family: string, cls: HullClass): string | null {
+export function pickVariant(index: VariantIndex, family: string, cls: HullClass, id?: string): string | null {
   const fam = index[family] ?? index.other ?? index.usd;
   const own = fam?.[cls];
-  if (own) return own;
+  if (own?.length) return pickInBucket(own, id);
   const ci = CLASS_ORDER.indexOf(cls);
   if (fam) {
     for (let d = 1; d < CLASS_ORDER.length; d++) {
       for (const j of [ci - d, ci + d]) {
         const c = CLASS_ORDER[j];
-        if (c && fam[c]) return fam[c]!;
+        const b = c ? fam[c] : undefined;
+        if (b?.length) return pickInBucket(b, id);
       }
     }
   }
-  return index.usd?.[cls] ?? Object.values(index.usd ?? {})[0] ?? null;
+  const usd = index.usd?.[cls];
+  if (usd?.length) return pickInBucket(usd, id);
+  return Object.values(index.usd ?? {}).find((b) => b?.length)?.[0] ?? null;
 }
 
 export function wrapAngle(a: number): number {

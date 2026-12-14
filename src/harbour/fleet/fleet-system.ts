@@ -776,7 +776,7 @@ export class FleetSystem implements WorldSystem {
     const sameHull = prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass && prev.reserve === reserve;
     const hero = sameHull || reserve ? null : titanFor(boat.id, (v) => kit.hulls.has(v));
     const titan = reserve ? false : sameHull ? prev!.titan : !!hero;
-    const vid = sameHull ? prev!.variant.id : hero ?? pickVariant(this.index, boat.rig, boat.hullClass);
+    const vid = sameHull ? prev!.variant.id : hero ?? pickVariant(this.index, boat.rig, boat.hullClass, boat.id);
     const variant = vid ? kit.hulls.get(vid) : undefined;
     if (!variant) return;
     const loa = titan ? variant.loa : layout.hull?.loa?.[boat.hullClass] ?? CLASS_LOA_FALLBACK[boat.hullClass];

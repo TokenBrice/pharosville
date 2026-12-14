@@ -1,7 +1,12 @@
+import { readFileSync } from "node:fs";
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { describe, expect, it } from "vitest";
+import manifestJson from "../../../public/harbour/kit/manifest.json";
 import airDrafts from "../sim/hull-air-drafts.json";
 import { HULL_PROPORTION_VARIANCE, hullProportions } from "./proportions";
-import { approach, indexVariants, MOORED_LIT, pegLampsLive, pickVariant, sternLampLit, targetSwing, wreckScale } from "./variants";
+import { approach, indexVariants, MOORED_LIT, pegLampsLive, pickInBucket, pickVariant, sternLampLit, targetSwing, wreckScale } from "./variants";
 
 const HULLS = [
   { id: "usd_fisher_skiff", family: "usd", class: "skiff" },
@@ -119,9 +124,121 @@ describe("hullProportions (v3 per-coin mast / beam variance)", () => {
       const fam = h.id.split("_")[0];
       (byFamily.get(fam) ?? byFamily.set(fam, []).get(fam)!).push({ cls: order.indexOf(h.class), mast: h.masthead_m });
     }
+    // a class can hold several hulls (Wave 4A alternates): its LOWEST mast, trimmed, out-tops the class below's TALLEST
     for (const [fam, hulls] of byFamily) {
-      hulls.sort((a, b) => a.cls - b.cls);
-      for (let i = 1; i < hulls.length; i++) expect(hulls[i].mast * (1 - HULL_PROPORTION_VARIANCE), fam).toBeGreaterThan(hulls[i - 1].mast);
+      const classes = [...new Set(hulls.map((h) => h.cls))].sort((a, b) => a - b);
+      for (let i = 1; i < classes.length; i++) {
+        const lowest = Math.min(...hulls.filter((h) => h.cls === classes[i]).map((h) => h.mast));
+        const tallestBelow = Math.max(...hulls.filter((h) => h.cls === classes[i - 1]).map((h) => h.mast));
+        expect(lowest * (1 - HULL_PROPORTION_VARIANCE), `${fam} ${order[classes[i]]}`).toBeGreaterThan(tallestBelow);
+      }
     }
   });
+});
+
+/** Wave 4A: the Mediterranean USD alternates and the per-coin pick among a class's hulls. */
+const WAVE_4A: Readonly<Record<string, string>> = {
+  usd_akatos_boat: "boat", usd_lembos_small: "small", usd_ponto_small: "small",
+  usd_myoparo_medium: "medium", usd_gaulos_medium: "medium", usd_artemon_large: "large",
+};
+interface KitHull { id: string; file: string; family: string; class: string; loa_m: number; beam_m: number; lod?: string; nodes: Array<{ name: string; origin: number[] }> }
+const KIT = (manifestJson as unknown as { hulls: KitHull[] }).hulls;
+
+describe("per-coin hull pick (Wave 4A)", () => {
+  const idx = indexVariants(KIT);
+  const ids = Array.from({ length: 3000 }, (_, i) => `coin-${i}`);
+  it("lists every crowded USD class's original first, then its alternates", () => {
+    expect(idx.usd?.boat).toEqual(["usd_coaster_boat", "usd_akatos_boat"]);
+    expect(idx.usd?.small).toEqual(["usd_coaster_small", "usd_lembos_small", "usd_ponto_small"]);
+    expect(idx.usd?.medium).toEqual(["usd_corbita_medium", "usd_myoparo_medium", "usd_gaulos_medium"]);
+    expect(idx.usd?.large).toEqual(["usd_merchant_large", "usd_artemon_large"]);
+    expect(idx.usd?.skiff).toEqual(["usd_fisher_skiff"]);
+    expect(idx.usd?.flagship).toEqual(["usd_grain_flagship"]);
+  });
+  it("spreads coins evenly and deterministically over every variant of a multi-variant USD class", () => {
+    for (const cls of ["boat", "small", "medium", "large"] as const) {
+      const bucket = idx.usd![cls]!;
+      const counts = new Map<string, number>();
+      for (const id of ids) {
+        const v = pickVariant(idx, "usd", cls, id)!;
+        expect(pickVariant(idx, "usd", cls, id)).toBe(v);
+        counts.set(v, (counts.get(v) ?? 0) + 1);
+      }
+      expect([...counts.keys()].sort()).toEqual([...bucket].sort());
+      for (const n of counts.values()) expect(Math.abs(n / ids.length - 1 / bucket.length), cls).toBeLessThan(0.04);
+    }
+  });
+  it("falls back to the original without an id, and leaves single-hull families and titans untouched", () => {
+    for (const cls of ["boat", "small", "medium", "large"] as const) expect(pickVariant(idx, "usd", cls)).toBe(idx.usd![cls]![0]);
+    expect(pickVariant(idx, "usd", "small", "")).toBe("usd_coaster_small");
+    expect(pickInBucket(["only"], "coin-1")).toBe("only");
+    for (const id of ids.slice(0, 200)) {
+      expect(pickVariant(idx, "eur", "medium", id)).toBe("eur_greek_medium");
+      expect(pickVariant(idx, "gold", "skiff", id)).toBe("gold_bireme_medium");
+      expect(pickVariant(idx, "other", "small", id)).toBe("other_sprit_small");
+      expect(pickVariant(idx, "usd", "skiff", id)).toBe("usd_fisher_skiff");
+      expect(pickVariant(idx, "usd", "flagship", id)).toBe("usd_grain_flagship");
+    }
+    for (const bucket of Object.values(idx.usd ?? {})) for (const v of bucket ?? []) expect(v.startsWith("titan_")).toBe(false);
+  });
+});
+
+describe("Wave 4A hulls stay inside their class envelopes", () => {
+  const originals = (cls: string) => KIT.filter((h) => h.class === cls && h.family !== "titan" && !(h.id in WAVE_4A));
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  /** Hull-frame bounds of a kit GLB over its set AND furled shapes (boom groups unswung). */
+  const bounds = async (file: string) => {
+    const data = readFileSync(`public/harbour/kit/${file}`);
+    const gltf = await loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
+    gltf.scene.updateMatrixWorld(true);
+    const bb = new THREE.Box3(), v = new THREE.Vector3(), d = new THREE.Vector3();
+    gltf.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const pos = m.geometry.attributes.position, furl = m.morphTargetDictionary?.furl;
+      const mp = furl != null ? m.geometry.morphAttributes.position?.[furl] : undefined;
+      for (let i = 0; i < pos.count; i++) {
+        bb.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
+        if (mp) {
+          d.fromBufferAttribute(mp, i);
+          if (!m.geometry.morphTargetsRelative) d.sub(v.fromBufferAttribute(pos, i));
+          bb.expandByPoint(v.fromBufferAttribute(pos, i).add(d).applyMatrix4(m.matrixWorld));
+        }
+      }
+      m.geometry.dispose();
+    });
+    return bb;
+  };
+  const masthead = (id: string) => (airDrafts as Array<{ id: string; masthead_m: number }>).find((h) => h.id === id)!.masthead_m;
+
+  it("ships all six, each with its LOD, in the crowded USD classes", () => {
+    for (const [id, cls] of Object.entries(WAVE_4A)) {
+      const h = KIT.find((k) => k.id === id)!;
+      expect(h, id).toBeTruthy();
+      expect([h.family, h.class, h.file, h.lod]).toEqual(["usd", cls, `hull_${id}.glb`, `hull_${id}_lod.glb`]);
+      for (const n of ["sail_main", "sail_cover", "bow_cleat", "stern_cleat", "masthead_light", "stern_lantern", "_heel", "flag"]) {
+        expect(h.nodes.some((x) => x.name === n), `${id} ${n}`).toBe(true);
+      }
+    }
+  });
+
+  it("keeps the class LOA, the class's published beam and air draft, and the class's overhangs", async () => {
+    for (const [id, cls] of Object.entries(WAVE_4A)) {
+      const h = KIT.find((k) => k.id === id)!, ref = originals(cls);
+      expect(ref.length, cls).toBeGreaterThan(0);
+      expect(h.loa_m, id).toBe(ref[0].loa_m);
+      expect(h.beam_m, id).toBeLessThanOrEqual(Math.max(...ref.map((r) => r.beam_m)));
+      // the bridge planner's air draft for the class is its tallest measured masthead (sim/bridges.ts hullProfile)
+      const airDraft = Math.max(...ref.map((r) => masthead(r.id)));
+      expect(masthead(id), id).toBeLessThanOrEqual(airDraft);
+      const own = await bounds(h.file);
+      expect(own.max.y, `${id} rig top`).toBeLessThanOrEqual(airDraft);
+      const env = new THREE.Box3();
+      for (const r of ref) env.union(await bounds(r.file));
+      expect(own.min.x, `${id} stern overhang`).toBeGreaterThanOrEqual(env.min.x - 1e-3);
+      expect(own.max.x, `${id} bow overhang`).toBeLessThanOrEqual(env.max.x + 1e-3);
+      const lod = await bounds(h.lod!);
+      expect(lod.max.y, `${id} LOD top`).toBeLessThanOrEqual(airDraft);
+    }
+  }, 60_000);
 });
