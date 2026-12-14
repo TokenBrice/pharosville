@@ -24,7 +24,8 @@ import { HarbourMaterials } from "./materials";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
 import {
-  groundCoverNight, groundCoverPigment, WB_GC_FADE, WB_GC_INK, WB_GC_NIGHT_Y, WB_GC_PIGMENTS, WB_GC_PROGRAM, WB_GC_SEASON,
+  groundCoverNight, groundCoverPigment, WB_GC_EVERGREEN, WB_GC_FADE, WB_GC_GROUND, WB_GC_INK, WB_GC_NIGHT_Y, WB_GC_PIGMENTS,
+  WB_GC_PROGRAM, WB_GC_ROOT_AO, WB_GC_SEASON,
   WB_GC_STIFFNESS, WOODBLOCK_FRAG, WOODBLOCK_OBJECT_IDS, WOODBLOCK_VERT,
 } from "./shaders/woodblock";
 import { inGarden, POND_CENTER } from "./garden/site";
@@ -37,15 +38,20 @@ import {
 } from "./groundcover-kit";
 import {
   createGroundCoverMaterial,
+  createWoodblockRockDepthMaterial,
   GROUNDCOVER_FADE,
   GROUNDCOVER_STIFFNESS,
 } from "./groundcover-shader";
 import {
   ARCHIPELAGO_GROUNDCOVER_URL,
   decodeGroundCover,
+  farCulled,
   flowerScaleForSeason,
+  groundCoverFarLevel,
   GROUNDCOVER_URL,
   GroundCoverSystem,
+  HBGC_FAR_CULL_ALL_DISTANCE,
+  HBGC_FAR_CULL_DISTANCE,
   HBGC_HEADER_BYTES,
   HBGC_MAX_SCALE,
   HBGC_MIN_SCALE,
@@ -740,19 +746,32 @@ describe("Phase 4A — GroundCoverSystem runtime, O(1) strata scaling, seasonal 
     expect(rocksMesh.castShadow).toBe(true);
 
     const frame: FrameState = { elapsed: 1, delta: 0.016, nowMs: Date.now() };
-    rig.distance = 900;
+    rig.distance = 870;
     seasonWeights = [0, 0, 0, 1];
     u.uSeasonPhase.value = 0.03;
+    const invalidatedBefore = invalidated;
     sys.update(frame, ctx);
     expect(grassMesh.visible).toBe(false);
     expect(flowersMesh.visible).toBe(false);
     expect(rocksMesh.visible).toBe(true);
     expect(maquisMesh.visible).toBe(true);
+    expect(invalidated).toBe(invalidatedBefore);
+
+    // past 890 m EVERY archetype is hidden on the CPU (rocks re-render the key shadow casters as they leave)
+    rig.distance = 900;
+    sys.update(frame, ctx);
+    for (const m of sys.meshes) expect(m.visible, m.name).toBe(false);
+    expect(invalidated).toBe(invalidatedBefore + 1);
+    // a quality change while far keeps them all hidden
+    stepTier("high", 1.5, 3);
+    for (const m of sys.meshes) expect(m.visible, m.name).toBe(false);
 
     rig.distance = 400;
     sys.update(frame, ctx);
     expect(grassMesh.visible).toBe(true);
     expect(flowersMesh.visible).toBe(true);
+    expect(rocksMesh.visible).toBe(true);
+    expect(maquisMesh.visible).toBe(true);
 
     const listenersAfterInit = listeners.length;
     expect(listenersAfterInit).toBeGreaterThanOrEqual(1);
@@ -812,6 +831,10 @@ describe("Phase 4B — Frame-1 runtime wiring, LazyGroundCoverSystem, consumeBin
 
     // update / resize / dispose delegate cleanly through LazyGroundCoverSystem
     rig.distance = 900;
+    lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
+    expect(root!.getObjectByName("gc-grass")?.visible).toBe(false);
+    expect(root!.getObjectByName("gc-rocks")?.visible).toBe(false); // past HBGC_FAR_CULL_ALL_DISTANCE
+    rig.distance = 870;
     lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
     expect(root!.getObjectByName("gc-grass")?.visible).toBe(false);
     expect(root!.getObjectByName("gc-rocks")?.visible).toBe(true);
@@ -1039,7 +1062,7 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
     expect(Math.abs(luma(groundCoverPigment(maquis, 1, 0.6, 0.5, [0, 0, 0, 1])) / ySum - 1)).toBeLessThan(0.12);
     // the GLSL twin carries the same pigments
     const vs = WOODBLOCK_VERT;
-    expect(vs).toContain("vec3 wbGcPigment(int a, float part, float bt, float v)");
+    expect(vs).toContain("vec3 wbGcPigment(int a, float part, float bt, float v, vec3 g)");
     const cherry = new THREE.Color(WB_GC_PIGMENTS.flowers.cherry);
     expect(vs).toContain(`WB_GC_CHERRY = vec3(${cherry.r.toPrecision(6).replace(/0+$/, "")}`);
   });
@@ -1057,5 +1080,105 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
       expect(dusk).toBeLessThanOrEqual(luma(hi) + 1e-6);
     }
     expect(WOODBLOCK_FRAG).toContain("col *= mix(1.0, min(1.0, 0.15 / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight));");
+  });
+});
+
+describe("Gate 3 fixes (B): ground tint, evergreen winter, painterly ink, rock pose parity and the full far cull", () => {
+  const lum = (c: readonly number[]) => c[0]! * 0.2126 + c[1]! * 0.7152 + c[2]! * 0.0722;
+  const dist = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+  const maquis = GROUNDCOVER_ARCHETYPES.indexOf("maquis"), coastal = GROUNDCOVER_ARCHETYPES.indexOf("coastal");
+  const grass = GROUNDCOVER_ARCHETYPES.indexOf("grass"), rocks = GROUNDCOVER_ARCHETYPES.indexOf("rocks");
+  const flowers = GROUNDCOVER_ARCHETYPES.indexOf("flowers");
+  const basalt: [number, number, number] = [0.032, 0.03, 0.028];      // Wreck Cove dark basalt (linear, AO folded)
+  const limestone: [number, number, number] = [0.42, 0.37, 0.28];     // pale island limestone (linear)
+  const lawn: [number, number, number] = [0.09, 0.14, 0.04];          // sward (linear)
+  const toHex = (c: readonly number[]) => `#${new THREE.Color().setRGB(...(c.map((v) => Math.min(1, Math.max(0, v))) as [number, number, number])).getHexString()}`;
+
+  it("keeps the evergreen karikomi hedges and coastal reeds rich in winter (a subtle cool wash, not the 60 % umber)", () => {
+    expect(WB_GC_EVERGREEN).toEqual([maquis, coastal]);
+    expect(WB_GC_SEASON.evergreenWinterMix).toBeGreaterThan(0.05);
+    expect(WB_GC_SEASON.evergreenWinterMix).toBeLessThanOrEqual(0.2);
+    for (const a of [maquis, coastal]) for (const t of [0, 0.5, 1]) {
+      const summer = groundCoverPigment(a, 1, t, 0.5, [0, 1, 0, 0]);
+      const winter = groundCoverPigment(a, 1, t, 0.5, [0, 0, 0, 1]);
+      // hue barely moves; the deciduous grass moves far more under the same winter
+      const g0 = groundCoverPigment(grass, 1, t, 0.5, [0, 1, 0, 0]), g1 = groundCoverPigment(grass, 1, t, 0.5, [0, 0, 0, 1]);
+      expect(dist(summer, winter) / lum(summer)).toBeLessThan(0.5 * dist(g0, g1) / lum(g0));
+      // still green-led: the evergreen never turns umber (red over green)
+      expect(winter[1]).toBeGreaterThan(winter[0]);
+      expect(Math.abs(lum(winter) / lum(summer) - 1)).toBeLessThan(0.05);
+    }
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("bool evergreen = a == 2 || a == 5;");
+    expect(vs).toContain("uFoliage.w * (evergreen ? 0.14 : 0.6)");
+  });
+
+  it("tints rocks by the ground (dark on Wreck Cove basalt, pale on limestone) and grounds plant roots in the lawn", () => {
+    expect(WB_GC_GROUND.rock).toBeGreaterThan(WB_GC_GROUND.root);
+    expect(WB_GC_GROUND.root).toBeLessThanOrEqual(0.4); // bounded
+    for (const v of [0, 0.5, 1]) {
+      const onBasalt = groundCoverPigment(rocks, 0, 0.5, v, [0, 1, 0, 0], basalt);
+      const onLime = groundCoverPigment(rocks, 0, 0.5, v, [0, 1, 0, 0], limestone);
+      const bare = groundCoverPigment(rocks, 0, 0.5, v, [0, 1, 0, 0]);
+      expect(lum(onBasalt)).toBeLessThan(0.55 * lum(bare));       // no white confetti on dark basalt
+      expect(lum(onLime)).toBeGreaterThan(0.85 * lum(bare));      // limestone stones stay warm pale stone
+      expect(onLime[0]).toBeGreaterThan(onLime[2]);               // warm
+      for (const k of [1, 0.54, 0.26]) expect(isAlarmScarlet(toHex(onBasalt.map((x) => x * k)))).toBe(false);
+    }
+    // roots carry a bounded share of the ground, fading out by the tip; petals never take it
+    const root = groundCoverPigment(grass, 0, 0, 0.5, [0, 1, 0, 0], limestone);
+    const rootBare = groundCoverPigment(grass, 0, 0, 0.5, [0, 1, 0, 0]);
+    expect(dist(root, rootBare)).toBeGreaterThan(0);
+    expect(lum(root)).toBeGreaterThanOrEqual(lum(rootBare) - 1e-9);           // lighter, never a darker speck
+    expect(lum(root)).toBeLessThanOrEqual(lum(rootBare) * 1.35 + 1e-9);
+    expect(groundCoverPigment(grass, 0, 1, 0.5, [0, 1, 0, 0], limestone)).toEqual(groundCoverPigment(grass, 0, 1, 0.5, [0, 1, 0, 0]));
+    expect(groundCoverPigment(flowers, 1, 0, 0.3, [1, 0, 0, 0], lawn)).toEqual(groundCoverPigment(flowers, 1, 0, 0.3, [1, 0, 0, 0]));
+    // a missing ground (all zero) is no tint
+    expect(groundCoverPigment(rocks, 0, 0.5, 0.3, [0, 1, 0, 0], [0, 0, 0])).toEqual(groundCoverPigment(rocks, 0, 0.5, 0.3, [0, 1, 0, 0]));
+    // the GLSL twin reads aInstGround.rgb
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("vWbColor = vec4(wbGcPigment(gcA, aPart, aBladeT, gcVar, aInstGround.rgb), gcAo);");
+    expect(vs).toContain("if (a == 4) c = wbGcGround(c, g, 0.55, true);");
+    expect(vs).toContain("else if (plant > 0.5 && !(a == 3 && part > 0.5)) c = wbGcGround(c, g, 0.35 * (1.0 - t), false);");
+    expect(vs).toContain("clamp(gy, 0.03, 0.5)");
+  });
+
+  it("prints grass tufts painterly: lighter root AO and a thinner silhouette ink (0.22)", () => {
+    expect(WB_GC_INK).toBeCloseTo(0.22, 6);
+    expect(WB_GC_ROOT_AO).toBeGreaterThan(0.55);
+    expect(WOODBLOCK_VERT).toContain("mix(0.68, 1.0, smoothstep(0.0, 0.7, aBladeT))");
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    expect(mats.groundCover().uniforms.uWbInk!.value).toBe(0.22);
+    mats.dispose();
+  });
+
+  it("poses the woodblock rocks statically, exactly as their key-shadow depth twin does", () => {
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("if (gcA == 4) gcVis = 1.0;");
+    // the colour pose (gcVis = 1): aInstPos.xyz + wbGcFrame(yaw, 0.4 + scaleNorm * 1.2, tn, follow) * position, no sink
+    expect(vs).toContain("mat3 gcM = wbGcFrame(aInstPos.w, (0.4 + aInstGround.w * 1.2) * max(gcVis, 1e-3), gcTn, WB_GC_FOLLOW[gcA]);");
+    expect(vs).toContain("aInstPos.xyz + gcM * position - vec3(0.0, (1.0 - gcVis) * 0.14, 0.0)");
+    expect(vs.indexOf("if (gcA == 4) gcVis = 1.0;")).toBeLessThan(vs.indexOf("mat3 gcM = wbGcFrame("));
+    const depth = createWoodblockRockDepthMaterial();
+    const d = assembleShader(depth).vertexShader;
+    expect(d).toContain("mat3 wbM = wbGcFrame(aInstPos.w, 0.4 + aInstGround.w * 1.2, wbGcTerrainN(aInstMeta), WB_GC_FOLLOW[int(wbA)]);");
+    expect(d).toContain("transformed = aInstPos.xyz + wbM * transformed;");
+    expect(d).not.toContain("cameraPosition - aInstPos");
+    depth.dispose();
+  });
+
+  it("hides every archetype past 890 m (grass & flowers from 860 m)", () => {
+    expect(HBGC_FAR_CULL_DISTANCE).toBe(860);
+    expect(HBGC_FAR_CULL_ALL_DISTANCE).toBe(890);
+    // past the longest camera fade (rocks end at 880 m)
+    expect(HBGC_FAR_CULL_ALL_DISTANCE).toBeGreaterThan(Math.max(...WB_GC_FADE.map((f) => f[1])));
+    expect(groundCoverFarLevel(400)).toBe(0);
+    expect(groundCoverFarLevel(870)).toBe(1);
+    expect(groundCoverFarLevel(891)).toBe(2);
+    for (const a of GROUNDCOVER_ARCHETYPES) {
+      expect(farCulled(0, a)).toBe(false);
+      expect(farCulled(1, a)).toBe(a === "grass" || a === "flowers");
+      expect(farCulled(2, a)).toBe(true);
+    }
   });
 });

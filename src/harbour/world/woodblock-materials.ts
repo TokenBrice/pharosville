@@ -268,7 +268,8 @@ export class WoodblockMaterials {
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
         emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
         lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
-        veg: opts.veg || opts.gc ? this.vegUniforms : undefined,
+        // hb_wb_terrain shares the world season (uFoliage) for its winter lawns
+        veg: opts.veg || opts.gc || kind === "terrain" ? this.vegUniforms : undefined,
         gc: opts.gc ? this.gcUniforms : undefined,
       });
       this.materials.set(key, m);

@@ -45,7 +45,23 @@ export const HBGC_VERSION = 1;
 export const HBGC_HEADER_BYTES = 32;
 export const HBGC_MIN_SCALE = 0.65;
 export const HBGC_MAX_SCALE = 1.45;
+/** Past this rig distance the fine archetypes (grass, flowers) are hidden on the CPU. */
 export const HBGC_FAR_CULL_DISTANCE = 860;
+/**
+ * Past this rig distance EVERY archetype is hidden (rocks, maquis, coastal, urban too): beyond the longest camera fade
+ * (rocks, 880 m) and the static-pose rocks' only far cut, so the woodblock rocks and their depth twin agree.
+ */
+export const HBGC_FAR_CULL_ALL_DISTANCE = 890;
+
+/** Far-cull level for a rig distance: 0 all drawn, 1 grass & flowers hidden, 2 every archetype hidden. */
+export function groundCoverFarLevel(distance: number): 0 | 1 | 2 {
+  return distance > HBGC_FAR_CULL_ALL_DISTANCE ? 2 : distance > HBGC_FAR_CULL_DISTANCE ? 1 : 0;
+}
+
+/** True when the far-cull level hides an archetype. */
+export function farCulled(level: 0 | 1 | 2, archetype: string): boolean {
+  return level >= 2 || (level === 1 && (archetype === "grass" || archetype === "flowers"));
+}
 
 /** Progressive importance stratum index: 0=rescue, 1=low, 2=medium, 3=high. */
 export type StratumBand = 0 | 1 | 2 | 3;
@@ -443,7 +459,7 @@ export class GroundCoverSystem implements WorldSystem {
   private rockDepthMat: THREE.MeshDepthMaterial | null = null;
   private unsubQuality: (() => void) | null = null;
   private currentBand: StratumBand = 3;
-  private lastFarCull = false;
+  private lastFarCull: 0 | 1 | 2 = 0;
   /** v3: drawn by the shared hb_wb_groundcover program (owned by WoodblockMaterials, never disposed here). */
   private woodblock = false;
   private disposed = false;
@@ -658,7 +674,7 @@ export class GroundCoverSystem implements WorldSystem {
         if (slot.mesh.castShadow !== nextCast || countChanged) rockShadowChanged = true;
         slot.mesh.castShadow = nextCast;
       }
-      const farHidden = this.lastFarCull && (slot.archetype === "grass" || slot.archetype === "flowers");
+      const farHidden = farCulled(this.lastFarCull, slot.archetype);
       slot.mesh.visible = !farHidden && nextCount > 0;
     }
     if (invalidateShadows && rockShadowChanged) {
@@ -683,14 +699,13 @@ export class GroundCoverSystem implements WorldSystem {
   update(_frame: FrameState, ctx: EngineContext): void {
     if (this.slots.length === 0) return;
     this.syncFlowerScale(ctx);
-    const far = ctx.rig.distance > HBGC_FAR_CULL_DISTANCE;
+    const far = groundCoverFarLevel(ctx.rig.distance);
     if (far !== this.lastFarCull) {
+      // the rocks cast key shadow: their casters re-render when they leave or rejoin the frame
+      const rocksChanged = (far === 2) !== (this.lastFarCull === 2);
       this.lastFarCull = far;
-      for (const slot of this.slots) {
-        if (slot.archetype === "grass" || slot.archetype === "flowers") {
-          slot.mesh.visible = !far && slot.geom.instanceCount > 0;
-        }
-      }
+      for (const slot of this.slots) slot.mesh.visible = !farCulled(far, slot.archetype) && slot.geom.instanceCount > 0;
+      if (rocksChanged) ctx.services.get("sun")?.casters.invalidate();
     }
   }
 
@@ -711,6 +726,6 @@ export class GroundCoverSystem implements WorldSystem {
     this.rockDepthMat?.dispose();
     this.rockDepthMat = null;
     this.currentBand = 3;
-    this.lastFarCull = false;
+    this.lastFarCull = 0;
   }
 }
