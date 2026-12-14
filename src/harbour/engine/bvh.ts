@@ -307,8 +307,6 @@ export const BVH_V2_NODE_BYTES = 20;
 /** v2 triangle: 9x u16 positions rounded inside the global frame. */
 export const BVH_V2_TRI_BYTES = 18;
 const Q = 65535;
-/** Grid-line snap (in quantisation steps) for v2 box bounds; well above float32 decode noise, far below a step. */
-const SNAP = 0.05;
 
 /**
  * The v2 quantisation frame: a float32 origin at or below every coordinate and a float32 step per axis such that
@@ -346,9 +344,11 @@ export function quantizationFrame(bvh: OcclusionBVH): QuantizationFrame {
  * Compact deterministic binary encoding for offline compiler → browser asset loading.
  *
  * Version 2 (default, ~48% smaller than v1): a 40-byte header carries a global float32 frame (origin + step per axis);
- * node AABBs are u16 floored (min) / ceiled (max) inside it, so every decoded box still contains its decoded triangles
- * and raycasts never false-miss; triangle corners are u16 rounded (<= half a step: ~1.2 cm XZ over a 1.5 km world).
- * A decoded v2 BVH carries its frame, so re-serialising it reproduces its source bytes exactly.
+ * node AABBs are u16 floored (min) / ceiled (max) inside it from the UNSNAPPED source bounds: a min takes the highest
+ * grid line whose float32 decode is still <= the source value, a max the lowest whose decode is >= it, so every decoded
+ * box contains its exact source box (no inward shrink, not even sub-millimetre) and its decoded triangles, and raycasts
+ * never false-miss; triangle corners are u16 rounded (<= half a step: ~1.2 cm XZ over a 1.5 km world). A decoded line
+ * is its own floor and ceiling, so a decoded v2 BVH (which carries its frame) re-serialises to its source bytes exactly.
  * `version: 1` keeps the raw float32 layout (16-byte header, 32-byte nodes, 36-byte triangles).
  */
 export function serializeOcclusionBVH(bvh: OcclusionBVH, version: 1 | 2 = 2): Uint8Array {
@@ -390,11 +390,23 @@ export function serializeOcclusionBVH(bvh: OcclusionBVH, version: 1 | 2 = 2): Ui
     view.setFloat32(28 + a * 4, scale[a], true);
   }
   const clampQ = (q: number) => (q < 0 ? 0 : q > Q ? Q : q);
-  // A bound within SNAP of a grid line takes that line, so a decoded (float32-rounded) box re-encodes to its own
-  // integers. Triangles round to the nearest line, so every decoded corner still lies inside its decoded boxes.
-  const grid = (v: number, a: number) => { const q = (v - min[a]) / scale[a], r = Math.round(q); return Math.abs(q - r) < SNAP ? r : q; };
-  const lo = (v: number, a: number) => clampQ(Math.floor(grid(v, a)));
-  const hi = (v: number, a: number) => clampQ(Math.ceil(grid(v, a)));
+  // decoded grid line q on axis a, exactly as deserializeOcclusionBVH reads it back
+  const line = (q: number, a: number) => Math.fround(min[a] + q * scale[a]);
+  // floor / ceil in decoded space: the highest line at or below v, the lowest at or above it (lines are strictly
+  // increasing in q, so these are unique; a value already on a line maps to that line, keeping re-emission exact).
+  // Triangles round to the nearest line, which (by monotonicity) always lies between their boxes' floor and ceiling.
+  const lo = (v: number, a: number) => {
+    let q = clampQ(Math.floor((v - min[a]) / scale[a]));
+    while (q < Q && line(q + 1, a) <= v) q++;
+    while (q > 0 && line(q, a) > v) q--;
+    return q;
+  };
+  const hi = (v: number, a: number) => {
+    let q = clampQ(Math.ceil((v - min[a]) / scale[a]));
+    while (q > 0 && line(q - 1, a) >= v) q--;
+    while (q < Q && line(q, a) < v) q++;
+    return q;
+  };
   const near = (v: number, a: number) => clampQ(Math.round((v - min[a]) / scale[a]));
   let off = BVH_V2_HEADER_BYTES;
   for (const n of bvh.nodes) {
@@ -446,11 +458,14 @@ export function deserializeOcclusionBVH(bytes: Uint8Array): OcclusionBVH {
       off += 32;
     }
     for (let i = 0; i < triCount * 9; i++) triangles[i] = view.getFloat32(off + i * 4, true);
+    validateOcclusionBVH(nodes, triangles, triCount);
     return { triangles, nodes, triangleCount: triCount };
   }
 
   const mx = view.getFloat32(16, true), my = view.getFloat32(20, true), mz = view.getFloat32(24, true);
   const sx = view.getFloat32(28, true), sy = view.getFloat32(32, true), sz = view.getFloat32(36, true);
+  for (const o of [mx, my, mz]) if (!Number.isFinite(o)) throw new Error("Invalid OcclusionBVH v2 frame origin");
+  for (const st of [sx, sy, sz]) if (!Number.isFinite(st) || !(st > 0)) throw new Error("Invalid OcclusionBVH v2 frame step");
   // Node bounds and triangle corners decode through the same float32 rounding, so floor <= round <= ceil survives
   // decoding and every box still contains its triangles exactly.
   const f = Math.fround;
@@ -473,5 +488,50 @@ export function deserializeOcclusionBVH(bytes: Uint8Array): OcclusionBVH {
     triangles[i + 1] = my + view.getUint16(o + 2, true) * sy;
     triangles[i + 2] = mz + view.getUint16(o + 4, true) * sz;
   }
+  validateOcclusionBVH(nodes, triangles, triCount);
   return { triangles, nodes, triangleCount: triCount, quantization: { min: [mx, my, mz], scale: [sx, sy, sz] } };
+}
+
+/**
+ * Rejects a decoded BVH whose traversal could misbehave: non-finite or inverted boxes, non-finite triangle corners,
+ * internal nodes whose child pair runs past the node array (or points back at the root), leaf triangle ranges past the
+ * triangle array, and any topology other than a tree (a node reached twice, i.e. a cycle or a shared child, or a node
+ * never reached from the root). Throws; never returns a structure the raycasts could loop on or read past.
+ */
+function validateOcclusionBVH(nodes: readonly BVHNode[], triangles: Float32Array, triCount: number): void {
+  const nodeCount = nodes.length;
+  for (let i = 0; i < triangles.length; i++) {
+    if (!Number.isFinite(triangles[i])) throw new Error(`Invalid OcclusionBVH triangle corner (triangle ${Math.floor(i / 9)})`);
+  }
+  if (nodeCount === 0) {
+    if (triCount !== 0) throw new Error("Invalid OcclusionBVH: triangles without nodes");
+    return;
+  }
+  for (let i = 0; i < nodeCount; i++) {
+    const n = nodes[i];
+    const b = [n.minX, n.minY, n.minZ, n.maxX, n.maxY, n.maxZ];
+    if (!b.every(Number.isFinite) || n.minX > n.maxX || n.minY > n.maxY || n.minZ > n.maxZ) {
+      throw new Error(`Invalid OcclusionBVH node ${i}: non-finite or inverted box`);
+    }
+    if (!Number.isInteger(n.count) || !Number.isInteger(n.leftOrFirst) || n.count < 0) throw new Error(`Invalid OcclusionBVH node ${i}: count`);
+    if (n.count > 0) {
+      const first = -(n.leftOrFirst + 1);
+      if (n.leftOrFirst >= 0 || first + n.count > triCount) throw new Error(`Invalid OcclusionBVH leaf ${i}: triangle range`);
+    } else if (n.leftOrFirst < 1 || n.leftOrFirst + 1 >= nodeCount) {
+      throw new Error(`Invalid OcclusionBVH node ${i}: child pair out of range`);
+    }
+  }
+  // single-parent, acyclic, fully reachable from the root
+  const seen = new Uint8Array(nodeCount);
+  const stack = [0];
+  let reached = 0;
+  while (stack.length > 0) {
+    const i = stack.pop()!;
+    if (seen[i]) throw new Error(`Invalid OcclusionBVH topology: node ${i} reached twice`);
+    seen[i] = 1;
+    reached++;
+    const n = nodes[i];
+    if (n.count === 0) stack.push(n.leftOrFirst, n.leftOrFirst + 1);
+  }
+  if (reached !== nodeCount) throw new Error(`Invalid OcclusionBVH topology: ${nodeCount - reached} unreachable node(s)`);
 }

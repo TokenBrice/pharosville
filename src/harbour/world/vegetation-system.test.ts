@@ -41,12 +41,16 @@ import {
   paintWoodblockFlora,
   WOODBLOCK_FLORA_CANOPY,
   WOODBLOCK_FLORA_PIGMENTS,
+  domeWeldFoliage,
+  VEG_DOME_BLEND,
+  VEG_LEAF_RANK,
 } from "./vegetation-system";
+import { pinePrototypes } from "./garden/trees";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { isAlarmScarlet } from "./woodblock-palette";
 import { swayUniforms } from "./sway";
 import { WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
-import { BOTANY_PIGMENTS } from "../../../scripts/harbour/archipelago/botany";
+import { BOTANY_PIGMENTS, DOME_BLEND } from "../../../scripts/harbour/archipelago/botany";
 import { LazyVegetationSystem } from "../systems";
 import type { QualityService, QualitySettings, QualityTier } from "../engine/quality";
 
@@ -707,7 +711,7 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
     }
     expect(WOODBLOCK_FLORA_CANOPY).toHaveLength(VEG_PROTOTYPE_NAMES.length);
     const lin = (h: string) => new THREE.Color(h);
-    const seasonal = [WB_VEG_SEASON.autumn, WB_VEG_SEASON.blossom];
+    const seasonal = [WB_VEG_SEASON.autumn, WB_VEG_SEASON.blossom, WB_VEG_SEASON.winter, WB_VEG_SEASON.frost];
     for (const hex of [...Object.values(WOODBLOCK_FLORA_PIGMENTS).flat(), ...seasonal]) expect(isAlarmScarlet(hex), hex).toBe(false);
     // the shader's autumn turn and spring blossom mixes (at the pigment's own value) never cross into the scarlet band
     const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -772,8 +776,105 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
     expect(WOODBLOCK_VERT).toContain("world.xyz += hbSway(world.xyz, _sway * 0.01 * aVegMeta.z);");
     expect(WOODBLOCK_VERT).toContain("vWbObject = 8.0 + mod(floor(aVegMeta.x * 256.0) * 7.0, 243.0);");
     expect(WOODBLOCK_FRAG).toContain("uniform vec4 uFoliage;");
-    expect(WOODBLOCK_FRAG).toContain("discard;");
     expect(WOODBLOCK_FRAG).toContain("albedo *= vWbVeg.y");
+  });
+
+  it("transforms instanced normals by the exact TRS inverse-transpose (no mat3(instanceMatrix) skew)", () => {
+    expect(WOODBLOCK_VERT).not.toContain("mat3(instanceMatrix)");
+    expect(WOODBLOCK_VERT).toContain("n = normalize(ic0 * (n.x / max(dot(ic0, ic0), 1e-6)) + ic1 * (n.y / max(dot(ic1, ic1), 1e-6)) + ic2 * (n.z / max(dot(ic2, ic2), 1e-6)));");
+    // the shader's formula, in JS: under a strongly non-uniform HBVG scale the normal stays perpendicular to the surface
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(3, 1, -2), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.9), new THREE.Vector3(1.7, 0.6, 1.7));
+    const e = m.elements, c0 = new THREE.Vector3(e[0], e[1], e[2]), c1 = new THREE.Vector3(e[4], e[5], e[6]), c2 = new THREE.Vector3(e[8], e[9], e[10]);
+    const nrm = new THREE.Vector3(0.6, 0.7, -0.38).normalize();
+    const tangent = new THREE.Vector3(0.7, -0.6, 0).normalize(); // ⟂ nrm in the plane z = 0 … made exact below
+    tangent.sub(nrm.clone().multiplyScalar(tangent.dot(nrm))).normalize();
+    const n2 = c0.clone().multiplyScalar(nrm.x / c0.lengthSq()).add(c1.clone().multiplyScalar(nrm.y / c1.lengthSq())).add(c2.clone().multiplyScalar(nrm.z / c2.lengthSq())).normalize();
+    const t2 = tangent.clone().transformDirection(m);
+    expect(Math.abs(n2.dot(t2))).toBeLessThan(1e-6);
+    const naive = nrm.clone().applyMatrix3(new THREE.Matrix3().setFromMatrix4(m)).normalize();
+    expect(Math.abs(naive.dot(t2))).toBeGreaterThan(0.05); // the old mat3() path visibly bent it
+  });
+
+  it("winter never discards a crown: no veg fragment discard, almond blossom included, so colour matches its depth shadow", () => {
+    const veg = WOODBLOCK_FRAG.slice(WOODBLOCK_FRAG.indexOf("float leafK"), WOODBLOCK_FRAG.indexOf("// carved needle-fan"));
+    expect(veg.length).toBeGreaterThan(100);
+    expect(veg).not.toContain("discard");
+    expect(WOODBLOCK_FRAG).not.toContain("wbVegNoise");
+    expect(veg).toContain("WB_VEG_WINTER");
+    expect(veg).toContain("WB_VEG_FROST");
+    // the dormant re-print at each pigment's own value, swept 0..dormant, stays out of the alarm scarlet band
+    const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    const cases: Array<[readonly string[], string]> = [
+      [WOODBLOCK_FLORA_PIGMENTS.almond, WB_VEG_SEASON.frost], [WOODBLOCK_FLORA_PIGMENTS.autumn, WB_VEG_SEASON.winter],
+      [WOODBLOCK_FLORA_PIGMENTS.plane, WB_VEG_SEASON.winter],
+    ];
+    const autumn = new THREE.Color(WB_VEG_SEASON.autumn);
+    for (const [pal, target] of cases) for (const hex of pal) {
+      const c0 = new THREE.Color(hex), t = new THREE.Color(target);
+      for (const pre of [0, 1]) {
+        // the autumn turn may already have run (uFoliage.z) before the dormant mix
+        const c = pre ? c0.clone().lerp(autumn.clone().multiplyScalar(luma(c0) / luma(autumn) * 1.08), 0.95) : c0;
+        const dormant = t.clone().multiplyScalar(luma(c0) / luma(t));
+        for (let k = 0; k <= WB_VEG_SEASON.dormant + 1e-9; k += 0.04) {
+          const mix = c.clone().lerp(dormant, k);
+          mix.r = Math.min(mix.r, 1); mix.g = Math.min(mix.g, 1); mix.b = Math.min(mix.b, 1);
+          expect(isAlarmScarlet(srgbHex(mix)), `${hex}→${target}@${k}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("dome-welds the procedural pines (LOD0 and LOD1): one smooth block per pad, crisp split bark, no flat patchwork", () => {
+    expect(VEG_DOME_BLEND).toBe(DOME_BLEND);
+    expect(VEG_LEAF_RANK).toBeLessThanOrEqual(0.25);
+    for (let id = 0; id < 4; id++) {
+      for (const raw of pinePrototypes(id)) {
+        const before = raw.getAttribute("position").count;
+        const rawCol = raw.getAttribute("color");
+        const barkBefore = Array.from({ length: before }, (_, i) => i).filter((i) => Math.floor(rawCol.getW(i) * 16 + 0.5) === 0).length;
+        const box = raw.boundingBox!.clone();
+        const g = domeWeldFoliage(raw);
+        const pos = g.getAttribute("position"), col = g.getAttribute("color"), nor = g.getAttribute("normal"), idx = g.getIndex()!;
+        expect(pos.count).toBeLessThan(before);
+        expect(g.boundingBox!.min.distanceTo(box.min)).toBeLessThan(1e-5);
+        expect(g.boundingBox!.max.distanceTo(box.max)).toBeLessThan(1e-5);
+        expect(g.getAttribute("_sway").count).toBe(pos.count);
+        const leaf = (i: number) => Math.floor(col.getW(i) * 16 + 0.5) !== 0;
+        // no duplicated foliage position (every pad seam is welded)
+        const seen = new Set<string>();
+        for (let i = 0; i < pos.count; i++) {
+          if (!leaf(i)) continue;
+          const key = [pos.getX(i), pos.getY(i), pos.getZ(i)].map((v) => Math.round(v * 1e4)).join();
+          expect(seen.has(key)).toBe(false);
+          seen.add(key);
+        }
+        // smooth shading: no foliage triangle is flat-shaded (three identical normals); the normal varies across each
+        // triangle as a dome would (shared, welded vertices make it continuous from triangle to triangle)
+        let flat = 0, tris = 0;
+        const dots: number[] = [];
+        const a = new THREE.Vector3(), b = new THREE.Vector3();
+        for (let t = 0; t < idx.count; t += 3) {
+          const v = [idx.getX(t), idx.getX(t + 1), idx.getX(t + 2)];
+          if (!v.every(leaf)) continue;
+          tris++;
+          let mn = 1;
+          for (let k = 0; k < 3; k++) {
+            a.fromBufferAttribute(nor, v[k]!); b.fromBufferAttribute(nor, v[(k + 1) % 3]!);
+            expect(Math.abs(a.length() - 1)).toBeLessThan(1e-4);
+            mn = Math.min(mn, a.dot(b));
+          }
+          if (mn > 0.9999) flat++;
+          dots.push(mn);
+        }
+        expect(tris).toBeGreaterThan(50);
+        expect(flat, `pine ${id}`).toBe(0);
+        dots.sort((x, y) => x - y);
+        expect(dots[dots.length >> 1], `pine ${id}`).toBeGreaterThan(0.5);
+        // bark is never welded: every bark vertex (and its crisp Kit normal) survives, one for one
+        expect(Array.from({ length: pos.count }, (_, i) => i).filter((i) => !leaf(i)).length).toBe(barkBefore);
+        g.dispose();
+      }
+    }
   });
 
   it("mounts the lattice on the woodblock press: instanced MRT foliage, thin ink, shared sway & season uniforms", async () => {
@@ -804,15 +905,30 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
       const parsed = parseVegetationInstances(bin);
       let count = 0;
       const material = materials.surface("foliage", { veg: true, key: "flora", side: THREE.DoubleSide });
+      const cells = new Map<string, Set<string>>();
       group.traverse((o) => {
         if (!(o instanceof THREE.InstancedMesh)) return;
         count += o.count;
+        // per-island VEG_CELL_SIZE cells: every instance sits in its pool's 220 m cell
+        const m = /^veg_(.+)_(-?\d+)_(-?\d+)$/.exec(o.name);
+        if (m) {
+          const [cx, cz] = [Number(m[2]), Number(m[3])];
+          const mat = new THREE.Matrix4(), p = new THREE.Vector3();
+          for (let i = 0; i < o.count; i++) {
+            o.getMatrixAt(i, mat);
+            p.setFromMatrixPosition(mat);
+            expect(Math.floor(p.x / VEG_CELL_SIZE)).toBe(cx);
+            expect(Math.floor(p.z / VEG_CELL_SIZE)).toBe(cz);
+          }
+          cells.set(m[1]!, (cells.get(m[1]!) ?? new Set()).add(`${cx},${cz}`));
+        }
         expect(o.material).toBe(material);
         expect(o.castShadow).toBe(true);
         expect(o.receiveShadow).toBe(false);
         expect(o.geometry.getAttribute("_wbleaf")).toBeDefined();
       });
       expect(count).toBe(parsed.count);
+      expect(Math.max(...[...cells.values()].map((c) => c.size))).toBeGreaterThan(1);
       expect(material.name).toBe("hb_wb_foliage");
       expect(material.userData.wbMrt).toBe(true);
       expect(material.defines).toHaveProperty("WB_VEG");

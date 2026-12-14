@@ -26,7 +26,7 @@ import {
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
 import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
-import { FLORA_PROTOTYPES } from "./botany";
+import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
   validateBytes(data: Uint8Array): Promise<{ issues: { numErrors: number; messages: unknown[] } }>;
@@ -638,15 +638,25 @@ export function checkFlora(parsed: ParsedVegetationInstances, bvh: OcclusionBVH,
     const at = `${VEG_PROTOTYPE_NAMES[t.protoId]} at ${t.x.toFixed(1)},${t.z.toFixed(1)}`;
     assert(Number.isFinite(t.x) && Number.isFinite(t.y) && Number.isFinite(t.z), "Non-finite flora " + at);
     assert(t.scaleXZ >= 0.35 && t.scaleXZ <= 1.8 && t.scaleY >= 0.35 && t.scaleY <= 1.8, "Flora scale " + at);
+    const aspect = t.scaleXZ / t.scaleY;
+    assert(aspect >= FLORA_ASPECT[0] - 1e-6 && aspect <= FLORA_ASPECT[1] + 1e-6, `Flora aspect ${aspect.toFixed(2)} squashes the crown: ${at}`);
     // on land in the coast SDF (inside its ~0.75 m texel at the shore) and on ground above the beach line
     const shore = coastDistance(coast, t.x, t.z);
     assert(shore < 0.75 && t.y > 0.8, `Flora off the land (${shore.toFixed(2)} m, y ${t.y.toFixed(2)}) ${at}`);
+    // footprints first: no terrace-edge allowance ever excuses a tree on a civic plinth or a monument plaza
+    for (const { id, poly } of [...civic, ...plazas]) assert(!inside(poly, [t.x, t.z]), `Flora on ${id}: ${at}`);
     const ground = down(bvh, t.x, t.z);
-    // a trunk within 6 cm of a terrace edge can land on either side of the quantised wall (as in the BVH / render check)
-    if (Math.abs(ground - t.y) >= FLORA_SEAT && near(bvh, t.x, t.z)) { edges++; continue; }
+    // a trunk within 6 cm of a terrace edge can land on either side of the quantised wall (as in the BVH / render
+    // check), but it must still be seated on one of them: some ground sample beside it within FLORA_SEAT
+    if (Math.abs(ground - t.y) >= FLORA_SEAT && near(bvh, t.x, t.z)) {
+      const side = edgeSamples(bvh, t.x, t.z).reduce((best, y) => Math.min(best, Math.abs(y - t.y)), Infinity);
+      assert(side < FLORA_SEAT, `Flora on a terrace edge seated on neither side (${side.toFixed(2)} m off): ${at}`);
+      seat = Math.max(seat, side);
+      edges++;
+      continue;
+    }
     seat = Math.max(seat, Math.abs(ground - t.y));
     assert(Math.abs(ground - t.y) < FLORA_SEAT, `Flora floats or sinks ${(t.y - ground).toFixed(2)} m: ${at}`);
-    for (const { id, poly } of [...civic, ...plazas]) assert(!inside(poly, [t.x, t.z]), `Flora on ${id}: ${at}`);
   }
   assert(edges <= parsed.count * 0.01, `${edges} flora seats on terrace edges`);
   return { count: parsed.count, seat: +seat.toFixed(3), edges };
@@ -863,7 +873,12 @@ export async function checkAssets(dir: string, png: string, w: World) {
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */
-function near(bvh: OcclusionBVH, x: number, z: number) {
-  const ys = [-0.06, 0.06].flatMap(d => [down(bvh, x + d, z), down(bvh, x, z + d)]);
+/** Ground heights 6 cm either side of (x, z) along both axes (the two faces of a terrace edge). */
+function edgeSamples(bvh: OcclusionBVH, x: number, z: number) {
+  return [-0.06, 0.06].flatMap(d => [down(bvh, x + d, z), down(bvh, x, z + d)]);
+}
+/** True on a terrace edge: the ground 6 cm around (x, z) spans more than half a metre. */
+export function near(bvh: OcclusionBVH, x: number, z: number) {
+  const ys = edgeSamples(bvh, x, z);
   return Math.max(...ys) - Math.min(...ys) > 0.5;
 }
