@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import type { CameraAltitudeKnot, LayoutCamera } from "../layout/types";
-import { raycastOcclusionBVH, sweepSphereOcclusionBVH, type OcclusionBVH } from "./bvh";
+import {
+  pointInsideOcclusionBVH, raycastOcclusionBVH, sphereIntersectsOcclusionBVH, sweepSphereOcclusionBVH, type OcclusionBVH,
+} from "./bvh";
 
 const rad = THREE.MathUtils.degToRad;
 const clamp = THREE.MathUtils.clamp;
@@ -32,10 +34,17 @@ export const TILT_DECAY = 0.35;
 export const MAX_PITCH_STEP = rad(3);
 /** ... nor the lens further than this many degrees. */
 export const MAX_FOV_STEP_DEG = 3;
-/** The camera boom lifts its pitch by at most this much to clear stone before it retracts. */
+/** The camera eye lifts its pitch by at most this much for low obstacles; climbs further only to clear tall stone at the eye. */
 export const COLLISION_LIFT_MAX = rad(15);
+const EYE_ESCAPE_LIFT_MAX = rad(35);
 const LIFT_STEP = rad(2.5);
-/** Metres the retracting boom may lag its swept-safe length (inside the 3 m sweep radius) while it eases in. */
+/** Hard minimum clearance (m) the camera eye keeps from solid terrain, buildings and bridge masonry. */
+const EYE_CLEARANCE_RADIUS = 3.5;
+/** Soft anticipatory radius (m) that starts smooth pitch lift before the eye touches stone. */
+const EYE_LIFT_CUSHION = 7.0;
+/** Extra cushion (m) required before lowering collision pitch lift, preventing boundary chatter. */
+const EYE_HYSTERESIS_RADIUS = 8.5;
+/** Metres the retracting boom may lag its swept-safe length (inside the eye clearance radius) while it eases in. */
 const RETRACT_SLACK = 2.5;
 /** The drawn eye never sinks lower than this above the sea (m): a render-only pitch floor, like the collision lift. */
 export const EYE_ABOVE_SEA = 2.5;
@@ -1171,6 +1180,41 @@ export class CameraRig {
     return subFrac < 1 ? sFrac + (1 - sFrac) * subFrac : 1;
   }
 
+  /** True when the camera eye at `(ex, ey, ez)` stands clear of solid geometry (neither grazing nor inside stone). */
+  private eyeClearAt(ex: number, ey: number, ez: number, radius = EYE_CLEARANCE_RADIUS): boolean {
+    const bvh = this.bvh;
+    if (!bvh || !bvh.nodes.length) return true;
+    return !sphereIntersectsOcclusionBVH(bvh, ex, ey, ez, radius) && pointInsideOcclusionBVH(bvh, ex, ey, ez) === null;
+  }
+
+  /** True when the eye along `(yaw, pitch)` at `dist` from `(x, y, z)` stands clear of solid geometry. */
+  private eyeClear(x: number, y: number, z: number, dist: number, yaw: number, pitch: number, radius = EYE_CLEARANCE_RADIUS): boolean {
+    const cp = Math.cos(pitch);
+    return this.eyeClearAt(x + Math.sin(yaw) * cp * dist, y + Math.sin(pitch) * dist, z + Math.cos(yaw) * cp * dist, radius);
+  }
+
+  /**
+   * Largest distance `<= dist` (down to `min(dist, 20)`) where the camera eye stands clear of solid geometry.
+   * Walks inward from `dist` rather than outward from `target`, so a mid-boom arch or pier far ahead of a sky-high
+   * eye never yanks the camera forward across the span.
+   */
+  private clearEyeDistance(x: number, y: number, z: number, dist: number, yaw: number, pitch: number): number {
+    const minD = Math.min(dist, 20);
+    if (this.eyeClear(x, y, z, dist, yaw, pitch)) return dist;
+    const step = 2.0;
+    let lo = minD, hi = dist, found = false;
+    for (let d = dist - step; d >= minD; d -= step) {
+      if (this.eyeClear(x, y, z, d, yaw, pitch)) { lo = d; hi = Math.min(dist, d + step); found = true; break; }
+    }
+    if (!found) return minD;
+    for (let i = 0; i < 6; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (this.eyeClear(x, y, z, mid, yaw, pitch)) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  }
+
   /**
    * The pitch the camera is DRAWN at for a target `y` high and a boom `d` long: the semantic pitch plus the collision
    * lift, raised further only if the eye would otherwise sink within EYE_ABOVE_SEA of the water (a look up from the
@@ -1183,20 +1227,44 @@ export class CameraRig {
     return need > -1 && need < 1 ? Math.max(pitch, Math.asin(need)) : pitch;
   }
 
-  /** Collision pitch lift: rise (≤ 15°, in 2.5° steps) until the boom clears, ease back down once it would. */
+  /**
+   * Collision pitch lift: begin lifting smoothly (≤ 15°, in 2.5° steps) as the camera eye enters a soft cushion
+   * around solid geometry, and relax back down once a wider cushion is clear. If the eye would breach its hard
+   * clearance radius while a valid lift within COLLISION_LIFT_MAX already clears it at full distance, raise `lift`
+   * immediately to the minimum clearing angle so the eye rides smoothly up the slope instead of snapping backward.
+   */
   private updateLift(delta: number, x: number, y: number, z: number, dist: number): void {
-    const at = (l: number) => this.boomFraction(x, y, z, dist, this.yaw, Math.min(rad(89), this.pitch + l));
-    if (at(this.liftGoal) < 1) {
+    const clear = (l: number, r = EYE_CLEARANCE_RADIUS) => this.eyeClear(x, y, z, dist, this.yaw, Math.min(rad(89), this.pitch + l), r);
+    const cushion = Math.min(EYE_LIFT_CUSHION, Math.max(EYE_CLEARANCE_RADIUS, dist * 0.12));
+    const hyst = cushion + (EYE_HYSTERESIS_RADIUS - EYE_LIFT_CUSHION);
+    if (!clear(this.liftGoal, cushion)) {
       let l = this.liftGoal;
-      while (l < COLLISION_LIFT_MAX - 1e-9) { l = Math.min(COLLISION_LIFT_MAX, l + LIFT_STEP); if (at(l) >= 1) break; }
+      while (l < COLLISION_LIFT_MAX - 1e-9) { l = Math.min(COLLISION_LIFT_MAX, l + LIFT_STEP); if (clear(l, cushion)) break; }
+      // If a close-in eye still hits tall stone (e.g. a bridge abutment) at +15°, climb further before retracting.
+      if (!clear(l, EYE_CLEARANCE_RADIUS)) {
+        while (l < EYE_ESCAPE_LIFT_MAX - 1e-9) { l = Math.min(EYE_ESCAPE_LIFT_MAX, l + LIFT_STEP); if (clear(l, cushion)) break; }
+      }
       this.liftGoal = l;
     } else if (this.liftGoal > 0) {
       const l = Math.max(0, this.liftGoal - LIFT_STEP);
-      if (at(l) >= 1) this.liftGoal = l;
+      if (clear(l, hyst)) this.liftGoal = l;
     }
     if (delta > 0) {
-      this.lift += (this.liftGoal - this.lift) * (1 - Math.exp(-delta * 4));
+      const rate = this.liftGoal > this.lift ? 10 : 4;
+      this.lift += (this.liftGoal - this.lift) * (1 - Math.exp(-delta * rate));
       if (Math.abs(this.lift - this.liftGoal) < 1e-5) this.lift = this.liftGoal;
+      // Hard safety floor on lift: if lifting up to EYE_ESCAPE_LIFT_MAX clears the eye at full distance, ride up the
+      // slope to the minimum clearing angle rather than letting `clearance` snap horizontally across a ramp or wall.
+      if (!clear(this.lift, EYE_CLEARANCE_RADIUS) && clear(EYE_ESCAPE_LIFT_MAX, EYE_CLEARANCE_RADIUS)) {
+        let lo = this.lift, hi = EYE_ESCAPE_LIFT_MAX;
+        for (let i = 0; i < 8; i++) {
+          const mid = (lo + hi) * 0.5;
+          if (clear(mid, EYE_CLEARANCE_RADIUS)) hi = mid;
+          else lo = mid;
+        }
+        this.lift = hi;
+        if (this.liftGoal < hi) this.liftGoal = Math.min(EYE_ESCAPE_LIFT_MAX, Math.ceil(hi / LIFT_STEP) * LIFT_STEP);
+      }
     }
   }
 
@@ -1221,15 +1289,17 @@ export class CameraRig {
     this.camera.position.set(x, y, z).add(this.offset);
     if (collide) {
       const eye = this.camera.position;
-      const fraction = this.boomFraction(x, y, z, dist, this.yaw, pitch);
-      // Hard safety limit inbound (eased within the sweep's own margin), then ease the boom back out after clearing a cliff.
-      const limit = fraction < 1 ? Math.max(Math.min(dist, 20), dist * fraction) : dist;
-      if (fraction < 1 || this.clearance !== Infinity) {
+      const limit = this.clearEyeDistance(x, y, z, dist, this.yaw, pitch);
+      const blocked = limit < dist;
+      if (blocked || this.clearance !== Infinity) {
         const cur = Math.min(this.clearance, dist);
         if (limit < cur) {
           this.clearance = delta > 0 ? Math.min(cur + (limit - cur) * (1 - Math.exp(-delta * 14)), limit + RETRACT_SLACK) : limit;
-        } else this.clearance = THREE.MathUtils.lerp(cur, limit, -Math.expm1(-delta * 7));
-        if (fraction === 1 && dist - this.clearance < 1e-4) this.clearance = Infinity;
+        } else {
+          const next = THREE.MathUtils.lerp(cur, limit, -Math.expm1(-delta * 7));
+          this.clearance = this.eyeClear(x, y, z, next, this.yaw, pitch) ? next : cur;
+        }
+        if (!blocked && dist - this.clearance < 1e-4) this.clearance = Infinity;
         else eye.set(x, y, z).addScaledVector(this.offset, this.clearance / dist);
       }
     }

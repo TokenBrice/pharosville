@@ -298,6 +298,120 @@ export function sweepSphereOcclusionBVH(
   return minT;
 }
 
+/** Squared distance from point P to triangle ABC (Ericson, Real-Time Collision Detection §5.1.5). */
+function sqDistPointTriangle(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const dx = apx - v * abx, dy = apy - v * aby, dz = apz - v * abz;
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const dx = apx - w * acx, dy = apy - w * acy, dz = apz - w * acz;
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    const dx = bpx - w * (cx - bx), dy = bpy - w * (cy - by), dz = bpz - w * (cz - bz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const sum = va + vb + vc;
+  if (sum <= 0) return apx * apx + apy * apy + apz * apz;
+  const denom = 1 / sum;
+  const v = vb * denom, w = vc * denom;
+  const dx = apx - abx * v - acx * w, dy = apy - aby * v - acy * w, dz = apz - abz * v - acz * w;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function sphereHitsAabb(cx: number, cy: number, cz: number, r2: number, node: BVHNode): boolean {
+  let d2 = 0;
+  if (cx < node.minX) { const t = node.minX - cx; d2 += t * t; } else if (cx > node.maxX) { const t = cx - node.maxX; d2 += t * t; }
+  if (cy < node.minY) { const t = node.minY - cy; d2 += t * t; } else if (cy > node.maxY) { const t = cy - node.maxY; d2 += t * t; }
+  if (cz < node.minZ) { const t = node.minZ - cz; d2 += t * t; } else if (cz > node.maxZ) { const t = cz - node.maxZ; d2 += t * t; }
+  return d2 <= r2;
+}
+
+/** True when any solid triangle in the BVH comes within `radius` metres of `(cx, cy, cz)`. */
+export function sphereIntersectsOcclusionBVH(
+  bvh: OcclusionBVH,
+  cx: number, cy: number, cz: number,
+  radius: number,
+): boolean {
+  if (!bvh.nodes.length || !(radius >= 0)) return false;
+  const r2 = radius * radius;
+  const tris = bvh.triangles;
+  const stack: number[] = [0];
+  while (stack.length > 0) {
+    const node = bvh.nodes[stack.pop()!];
+    if (!sphereHitsAabb(cx, cy, cz, r2, node)) continue;
+    if (node.count > 0) {
+      const first = -(node.leftOrFirst + 1);
+      for (let i = 0; i < node.count; i++) {
+        const o = (first + i) * 9;
+        if (sqDistPointTriangle(
+          cx, cy, cz,
+          tris[o], tris[o + 1], tris[o + 2],
+          tris[o + 3], tris[o + 4], tris[o + 5],
+          tris[o + 6], tris[o + 7], tris[o + 8],
+        ) <= r2) return true;
+      }
+    } else {
+      stack.push(node.leftOrFirst, node.leftOrFirst + 1);
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the roof Y above `(x, y, z)` when the point lies inside a closed outward-wound solid shell
+ * (closest upward ray hit is an upward-facing roof triangle seen from beneath), or null in open air
+ * (including cleanly beneath an arch soffit whose outward normal faces downward).
+ */
+export function pointInsideOcclusionBVH(
+  bvh: OcclusionBVH,
+  x: number, y: number, z: number,
+  maxHeight = 250,
+): number | null {
+  const hit = raycastOcclusionBVH(bvh, x, y, z, 0, 1, 0, maxHeight);
+  if (!hit) return null;
+  const o = hit.triangleIndex * 9, t = bvh.triangles;
+  const e1x = t[o + 3] - t[o], e1y = t[o + 4] - t[o + 1], e1z = t[o + 5] - t[o + 2];
+  const e2x = t[o + 6] - t[o], e2y = t[o + 7] - t[o + 1], e2z = t[o + 8] - t[o + 2];
+  const nx = e1y * e2z - e1z * e2y;
+  const ny = e1z * e2x - e1x * e2z;
+  const nz = e1x * e2y - e1y * e2x;
+  const len = Math.hypot(nx, ny, nz);
+  return len > EPS && ny > len * 0.01 ? y + hit.distance : null;
+}
+
 /** Binary header bytes of format v1 (magic, version, nodeCount, triCount). */
 const V1_HEADER = 16;
 /** v2 header: v1's 16 bytes + the global quantisation frame (minX, minY, minZ, scaleX, scaleY, scaleZ as float32). */

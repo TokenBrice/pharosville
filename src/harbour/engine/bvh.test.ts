@@ -5,9 +5,11 @@ import {
   BVH_V2_TRI_BYTES,
   buildOcclusionBVH,
   deserializeOcclusionBVH,
+  pointInsideOcclusionBVH,
   raycastOcclusionBVH,
   segmentOccludedByBVH,
   serializeOcclusionBVH,
+  sphereIntersectsOcclusionBVH,
   sweepSphereOcclusionBVH,
 } from "./bvh";
 
@@ -257,5 +259,28 @@ describe("OcclusionBVH", () => {
         });
       }
     }
+  });
+
+  describe("sphereIntersectsOcclusionBVH & pointInsideOcclusionBVH", () => {
+    it("measures exact point-to-triangle distance (face, edge, vertex) and distinguishes inside-solid vs under-arch", () => {
+      // A horizontal slab roof at y = 20 (outward normal +Y) and soffit at y = 16 (outward normal -Y) spanning x/z in [-10, 10]
+      const roof = quad(-10, 20, 10, 10, 20, 10, 10, 20, -10, -10, 20, -10);
+      const soffit = quad(-10, 16, -10, 10, 16, -10, 10, 16, 10, -10, 16, 10);
+      const bvh = buildOcclusionBVH(new Float32Array([...roof, ...soffit]));
+      // Face proximity
+      expect(sphereIntersectsOcclusionBVH(bvh, 0, 22, 0, 2.5)).toBe(true);
+      expect(sphereIntersectsOcclusionBVH(bvh, 0, 23, 0, 2.5)).toBe(false);
+      // Edge & corner proximity
+      expect(sphereIntersectsOcclusionBVH(bvh, 12, 20, 0, 2.1)).toBe(true);
+      expect(sphereIntersectsOcclusionBVH(bvh, 12, 20, 0, 1.9)).toBe(false);
+      expect(sphereIntersectsOcclusionBVH(bvh, 12, 20, 12, 2.9)).toBe(true);
+      expect(sphereIntersectsOcclusionBVH(bvh, 12, 20, 12, 2.8)).toBe(false);
+      // Inside the slab (y = 18): upward ray hits +Y roof from beneath -> returns roofY = 20
+      expect(pointInsideOcclusionBVH(bvh, 0, 18, 0)).toBeCloseTo(20, 5);
+      // Under the arch soffit (y = 8): upward ray hits -Y soffit -> open air (null)
+      expect(pointInsideOcclusionBVH(bvh, 0, 8, 0)).toBeNull();
+      // Above the roof (y = 25): open sky (null)
+      expect(pointInsideOcclusionBVH(bvh, 0, 25, 0)).toBeNull();
+    });
   });
 });
