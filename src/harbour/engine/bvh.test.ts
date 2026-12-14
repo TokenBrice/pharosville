@@ -122,10 +122,11 @@ describe("OcclusionBVH", () => {
       let bad = 0;
       const contain = (idx: number): number => {
         const n = q.nodes[idx], e = exact.nodes[idx];
-        // a bound may snap onto a grid line it misses by under 0.05 of a step, plus float32 decode noise; never more
-        const t = (a: number) => 0.07 * step[a];
-        if (n.minX > e.minX + t(0) || n.minY > e.minY + t(1) || n.minZ > e.minZ + t(2)
-          || n.maxX < e.maxX - t(0) || n.maxY < e.maxY - t(1) || n.maxZ < e.maxZ - t(2)) bad++;
+        // exact: floor / ceil of the unsnapped source bounds, so not even a sub-millimetre inward shrink
+        if (n.minX > e.minX || n.minY > e.minY || n.minZ > e.minZ || n.maxX < e.maxX || n.maxY < e.maxY || n.maxZ < e.maxZ) bad++;
+        // and never looser than one step past the source
+        if (e.minX - n.minX > step[0] || n.maxX - e.maxX > step[0] || e.minY - n.minY > step[1] || n.maxY - e.maxY > step[1]
+          || e.minZ - n.minZ > step[2] || n.maxZ - e.maxZ > step[2]) bad++;
         if (n.count > 0) {
           const first = -(n.leftOrFirst + 1);
           for (let o = first * 9; o < (first + n.count) * 9; o += 3) {
@@ -166,5 +167,95 @@ describe("OcclusionBVH", () => {
       }
       expect(agree).toBeGreaterThanOrEqual(297);
     });
+  });
+
+  describe("v2 exact containment on translated small-span soups", () => {
+    // tiny spans far from the origin: steps of micrometres whose float32 decode noise rivals the step itself
+    const cases: Array<[number, number, number, number]> = [
+      [1234.567, -87.25, 9876.5, 0.75], [-5000.125, 3.3, 7000.9, 0.05], [0.1, 0.2, 0.3, 0.01], [812.4, 41.7, -633.2, 2.5],
+    ];
+    for (const [ox, oy, oz, span] of cases) {
+      it(`origin (${ox}, ${oy}, ${oz}) span ${span}`, () => {
+        let s = Math.round(ox * 7 + oz * 3 + span * 1000) >>> 0;
+        const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+        const soup: number[] = [];
+        for (let i = 0; i < 160; i++) for (let k = 0; k < 3; k++) soup.push(ox + span * rnd(), oy + span * rnd(), oz + span * rnd());
+        const exact = buildOcclusionBVH(new Float32Array(soup));
+        const bytes = serializeOcclusionBVH(exact);
+        const q = deserializeOcclusionBVH(bytes);
+        // deterministic re-emission, from the source and from the decoded structure
+        expect(Buffer.from(serializeOcclusionBVH(exact)).equals(Buffer.from(bytes))).toBe(true);
+        expect(Buffer.from(serializeOcclusionBVH(q)).equals(Buffer.from(bytes))).toBe(true);
+        let bad = 0;
+        q.nodes.forEach((n, i) => {
+          const e = exact.nodes[i];
+          if (n.minX > e.minX || n.minY > e.minY || n.minZ > e.minZ || n.maxX < e.maxX || n.maxY < e.maxY || n.maxZ < e.maxZ) bad++;
+          if (n.count > 0) {
+            const first = -(n.leftOrFirst + 1);
+            for (let o = first * 9; o < (first + n.count) * 9; o += 3) {
+              if (q.triangles[o] < n.minX || q.triangles[o] > n.maxX || q.triangles[o + 1] < n.minY || q.triangles[o + 1] > n.maxY
+                || q.triangles[o + 2] < n.minZ || q.triangles[o + 2] > n.maxZ) bad++;
+            }
+          } else {
+            for (const c of [q.nodes[n.leftOrFirst], q.nodes[n.leftOrFirst + 1]]) {
+              if (c.minX < n.minX || c.maxX > n.maxX || c.minY < n.minY || c.maxY > n.maxY || c.minZ < n.minZ || c.maxZ > n.maxZ) bad++;
+            }
+          }
+        });
+        expect(bad).toBe(0);
+      });
+    }
+  });
+
+  describe("rejects malformed buffers before returning them (v1 and v2)", () => {
+    const base = buildOcclusionBVH(new Float32Array(Array.from({ length: 16 }, (_, k) => quad(-10, 0, 3 * k, 10, 0, 3 * k, 10, 20, 3 * k, -10, 20, 3 * k)).flat()));
+    expect(base.nodes[0].count).toBe(0);
+    expect(base.nodes.some((n, i) => i > 0 && n.count === 0)).toBe(true);
+    const leaf = base.nodes.findIndex((n) => n.count > 0);
+    for (const version of [1, 2] as const) {
+      const nodeBytes = version === 1 ? 32 : BVH_V2_NODE_BYTES, header = version === 1 ? 16 : BVH_V2_HEADER_BYTES;
+      const triOff = header + base.nodes.length * nodeBytes;
+      const mutate = (fn: (v: DataView) => void) => {
+        const b = serializeOcclusionBVH(base, version).slice();
+        fn(new DataView(b.buffer));
+        return b;
+      };
+      const at = (i: number) => header + i * nodeBytes;
+      const left = version === 1 ? 24 : 12, cnt = version === 1 ? 28 : 16;
+      const setCount = (v: DataView, i: number, c: number) => (version === 1 ? v.setInt32(at(i) + cnt, c, true) : v.setUint16(at(i) + cnt, c, true));
+      it(`v${version}: accepts the well-formed buffer`, () => {
+        expect(deserializeOcclusionBVH(serializeOcclusionBVH(base, version)).nodes).toHaveLength(base.nodes.length);
+      });
+      it(`v${version}: self-referencing root (count 0, leftOrFirst 0)`, () => {
+        expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(0) + left, 0, true)))).toThrow(/child pair|topology/);
+      });
+      it(`v${version}: child pair past the node array`, () => {
+        expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(0) + left, base.nodes.length - 1, true)))).toThrow(/child pair/);
+      });
+      it(`v${version}: cycle / shared child`, () => {
+        // point the root's right subtree back at the root's own child pair → a node reached twice
+        const inner = base.nodes.findIndex((n, i) => i > 0 && n.count === 0);
+        expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(inner) + left, base.nodes[0].leftOrFirst, true)))).toThrow(/topology/);
+      });
+      it(`v${version}: leaf triangle range past the triangle array`, () => {
+        expect(() => deserializeOcclusionBVH(mutate((v) => setCount(v, leaf, base.triangleCount + 1)))).toThrow(/triangle range/);
+      });
+      it(`v${version}: inverted box`, () => {
+        expect(() => deserializeOcclusionBVH(mutate((v) => {
+          if (version === 1) { v.setFloat32(at(0), 100, true); v.setFloat32(at(0) + 12, -100, true); } else { v.setUint16(at(0), 60000, true); v.setUint16(at(0) + 6, 10, true); }
+        }))).toThrow(/inverted/);
+      });
+      if (version === 1) {
+        it("v1: non-finite box and triangle corner", () => {
+          expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(at(1) + 4, NaN, true)))).toThrow(/non-finite/);
+          expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(triOff + 8, Infinity, true)))).toThrow(/triangle corner/);
+        });
+      } else {
+        it("v2: non-positive or non-finite frame steps and origins", () => {
+          for (const bad of [0, -0.01, NaN, Infinity]) expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(32, bad, true)))).toThrow(/frame step/);
+          expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(16, NaN, true)))).toThrow(/frame origin/);
+        });
+      }
+    }
   });
 });

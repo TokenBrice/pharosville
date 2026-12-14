@@ -43,10 +43,15 @@ indices clamped to [0, n - 1], so the Heptastadion shades both shores.
 `BVH_HEADROOM` (240,000 B) under its 550 KiB budget. It is the quantised v2
 layout (`src/harbour/engine/bvh.ts`, FORMAT_VERSION 2): a 40 B header (magic,
 version, node and triangle counts, float32 frame origin and per-axis step,
-step = span / 65535), 20 B nodes (u16 min floored and max ceiled, so every
-node box contains its exact box; i32 child-or-first, u16 count) and 18 B
-triangles (9 rounded u16). The frame snaps to a 0.05-step grid, so a decoded
-v2 BVH re-encodes to identical bytes; v1 (float32) files still decode.
+step = span / 65535), 20 B nodes (u16 min floored and max ceiled from the
+unsnapped source bounds in decoded float32 space, so every decoded node box
+contains its exact source box with no inward shrink; i32 child-or-first, u16
+count) and 18 B triangles (9 rounded u16). A decoded grid line is its own floor
+and ceiling, so a decoded v2 BVH re-encodes to identical bytes; v1 (float32)
+files still decode. `deserializeOcclusionBVH` validates both versions before
+returning: finite ordered boxes and triangle corners, positive finite v2 steps,
+in-range child pairs and leaf triangle ranges, and a single-parent acyclic tree
+reaching every node.
 Fine carving (balustrades, voussoirs, corbels, cages, mullions) goes to
 `_ornament` so it renders as stone and lacquer without paying BVH bytes. The checker compares it with the
 decoded render triangles, probes the 40 m crown, the piers, the open span and
@@ -95,11 +100,16 @@ header + 20 B records, the runtime's `parseVegetationInstances` format) over
 the 18 shared `public/harbour/flora/vegetation.glb` prototypes. `floraInstance`
 picks, per species (`FLORA_SPECIES`), the prototype whose height and crown reach
 (`FLORA_PROTOTYPE_DIMS`) need the least stretching, and stores its exact ground
-Y, byte-quantised scaleXZ / scaleY, yaw, seed, sway gain (`FLORA_SWAY`) and the
-horizon-baked ground AO in its luma byte. `checkFlora` parses the file with the
-runtime parser and keeps every record on land, seated within `FLORA_SEAT` of
-the first solid surface (a terrace edge's quantised wall at most 1% of records)
-and off every civic footprint and monument plaza. The runtime prints them on
+Y, byte-quantised scaleXZ / scaleY (`floraScales`: the aspect scaleXZ / scaleY
+held in `FLORA_ASPECT` 0.75..1.35 by growing the short side, never shrinking the
+plan reach, and almonds, olives and autumn trees at least `FLORA_MIN_SCALE_Y`
+0.9 tall), yaw, seed, sway gain (`FLORA_SWAY`) and the horizon-baked ground AO
+in its luma byte. `checkFlora` parses the file with the runtime parser and
+keeps every record on land, off every civic footprint and monument plaza
+(checked first, before any edge allowance), inside `FLORA_ASPECT`, and seated
+within `FLORA_SEAT` of the first solid surface; a record on a terrace edge's
+quantised wall (at most 1% of records) must still sit within `FLORA_SEAT` of a
+ground sample on one face of the edge. The runtime prints them on
 the woodblock press (hb_wb_foliage WB_VEG) once the decorations frontier opens.
 Palms, the Koi Lagoon lotus and papyrus and the hero niwaki stay baked in
 `_foliage` (never in the BVH). Baked and instanced canopies together must shade

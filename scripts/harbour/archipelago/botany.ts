@@ -560,6 +560,13 @@ export const FLORA_SPECIES: Record<FloraKind, readonly FloraPrototype[]> = {
 export const FLORA_SWAY: Record<FloraKind, number> = { niwaki: 0.9, cypress: 0.72, almond: 1.05, olive: 0.95, autumn: 1.1 };
 /** A prototype's plan reach relative to the sculpted v3 tree it stands in for (its canopy discs' outer reach). */
 export const FLORA_SPREAD = 1;
+/**
+ * Allowed scaleXZ / scaleY aspect of an instance: beyond it the prototype's sculpted crown reads squashed or stretched
+ * (and its shading with it). A tree wider than the cap keeps its plan reach (its canopy and shade) and grows taller.
+ */
+export const FLORA_ASPECT = [0.75, 1.35] as const;
+/** Minimum scaleY per archetype: the garden trees (almond, olive, autumn) keep a full stature, never a shrub. */
+export const FLORA_MIN_SCALE_Y: Partial<Record<FloraKind, number>> = { almond: 0.9, olive: 0.9, autumn: 0.9 };
 
 /** One instanced tree, already snapped to what HBVG v1 stores (the validator and the runtime read the same values). */
 export interface FloraInstance {
@@ -611,14 +618,30 @@ export function floraInstance(t: BotanyTree & { kind: FloraKind }, protos: reado
     const score = Math.abs(Math.log(sxz)) + Math.abs(Math.log(sy)) + 0.25 * hash01(t.seed, 60 + k);
     if (!best || score < best.score) best = { proto, sxz: clamp(sxz, 0.35, 1.8), sy: clamp(sy, 0.35, 1.8), score };
   }
-  const { proto, sxz, sy } = best!;
+  const { proto } = best!;
+  const { scaleXZ, scaleY } = floraScales(t.kind, best!.sxz, best!.sy);
   return {
     x: Math.fround(t.x), y: Math.fround(t.y), z: Math.fround(t.z),
     yaw: hbvg.unyaw(hbvg.yaw(hash01(t.seed, 77) * 2 * Math.PI)),
-    scaleXZ: hbvg.unscale(hbvg.scale(sxz)), scaleY: hbvg.unscale(hbvg.scale(sy)),
+    scaleXZ, scaleY,
     proto: FLORA_PROTOTYPES.indexOf(proto), seed: ((t.seed % 256) + 256) % 256, ao: 1,
     swayGain: hbvg.unsway(hbvg.sway(FLORA_SWAY[t.kind] + 0.08 * noise(t.seed, 78))), kind: t.kind, h: t.h, reach,
   };
+}
+
+/**
+ * HBVG-exact (byte-snapped) scales for a fitted tree: scaleY lifted to its archetype's floor and to scaleXZ / 1.35, then
+ * scaleXZ lifted to 0.75 x scaleY, so the stored aspect always lies in FLORA_ASPECT (the plan reach never shrinks).
+ */
+export function floraScales(kind: FloraKind, sxz: number, sy: number): { scaleXZ: number; scaleY: number } {
+  const [lo, hi] = FLORA_ASPECT;
+  const up = (v: number) => { let b = hbvg.scale(v); while (b < 255 && hbvg.unscale(b) < v) b++; return b; };
+  let byY = up(clamp(Math.max(sy, FLORA_MIN_SCALE_Y[kind] ?? 0.35, sxz / hi), 0.35, 1.8));
+  let byXZ = hbvg.scale(clamp(sxz, 0.35, 1.8));
+  // byte rounding can nudge either end over the cap: step the short side up until the aspect holds
+  while (byY < 255 && hbvg.unscale(byXZ) > hi * hbvg.unscale(byY)) byY++;
+  while (byXZ < 255 && hbvg.unscale(byXZ) < lo * hbvg.unscale(byY)) byXZ++;
+  return { scaleXZ: hbvg.unscale(byXZ), scaleY: hbvg.unscale(byY) };
 }
 
 /** HBVG v1: "HBVG", u16 version 1, u16 protoCount 18, u32 count, u32 flags, then 20-byte little-endian records. */

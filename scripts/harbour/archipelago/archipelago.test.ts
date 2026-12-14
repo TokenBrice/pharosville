@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { Color, LinearSRGBColorSpace, PerspectiveCamera, Vector3 } from "three";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
-import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } from "../../../src/harbour/engine/bvh";
+import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH, type OcclusionBVH } from "../../../src/harbour/engine/bvh";
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
@@ -21,12 +21,12 @@ import {
 import {
   BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, checkLinearColor,
   checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
-  navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
+  navigation, near, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
 import {
-  BOTANY_PIGMENTS, encodeFlora, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
+  BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
 import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
 
@@ -399,6 +399,21 @@ describe("Archipelago v3 offline compiler", () => {
     const customs = w.civic.find(p => p.id === "customs")!;
     expect(() => checkFlora(tamper(customs.position[0], customs.position[2]), bvh, w, coast)).toThrow();
     expect(() => checkFlora(tamper(-8, 73.5), bvh, w, coast)).toThrow(/off the land|floats/);
+    // a record on a terrace edge must still be seated on one face of it: hovering 3 m over both, it fails
+    const edge = findTerraceEdge(bvh, w, coast);
+    expect(edge, "a terrace edge on open land").not.toBeNull();
+    const [ex, ez, face, top] = edge!;
+    const hover = (y: number) => {
+      const copy = Uint8Array.from(bytes), view = new DataView(copy.buffer);
+      view.setFloat32(16, ex, true);
+      view.setFloat32(20, y, true);
+      view.setFloat32(24, ez, true);
+      return readFlora(copy);
+    };
+    expect(near(bvh, Math.fround(ex), Math.fround(ez))).toBe(true);
+    expect(() => checkFlora(hover(top + 3), bvh, w, coast)).toThrow(/terrace edge seated on neither side/);
+    // seated on the face its own centre sample misses, it is an accepted edge record
+    expect(checkFlora(hover(face), bvh, w, coast).edges).toBeGreaterThanOrEqual(1);
   });
 
   it("fits each archetype to a sculpted prototype with HBVG-exact fields, and measures the prototypes it trusts", async () => {
@@ -413,10 +428,23 @@ describe("Archipelago v3 offline compiler", () => {
       expect(Math.abs(top - t) / t, name + " top").toBeLessThan(0.03);
       expect(Math.abs(reach - r) / r, name + " reach").toBeLessThan(0.05);
     }
+    // the aspect clamp holds across the whole HBVG scale range, byte-exact
+    for (const kind of Object.keys(FLORA_SPECIES) as FloraInstance["kind"][]) for (let a = 0.35; a <= 1.8; a += 0.0731) for (let b = 0.35; b <= 1.8; b += 0.0687) {
+      const { scaleXZ, scaleY } = floraScales(kind, a, b);
+      expect(scaleXZ / scaleY, `${kind} ${a} ${b}`).toBeGreaterThanOrEqual(FLORA_ASPECT[0]);
+      expect(scaleXZ / scaleY, `${kind} ${a} ${b}`).toBeLessThanOrEqual(FLORA_ASPECT[1]);
+      expect(scaleXZ).toBeGreaterThanOrEqual(Math.min(a, 1.8) - 0.003); // plan reach never shrinks (beyond a byte)
+      expect(scaleY).toBeGreaterThanOrEqual(FLORA_MIN_SCALE_Y[kind] ?? 0.35);
+    }
     for (const [kind, protos] of Object.entries(FLORA_SPECIES)) for (const seed of [3, 41, 977]) {
       const f = floraInstance({ kind: kind as FloraInstance["kind"], x: 12.3, y: 4.5, z: -6.7, h: kind === "cypress" ? 11 : kind === "niwaki" ? 10 : 4, seed });
       expect(protos).toContain(FLORA_PROTOTYPES[f.proto]);
       expect(hbvg.unscale(hbvg.scale(f.scaleXZ))).toBe(f.scaleXZ);
+      expect(hbvg.unscale(hbvg.scale(f.scaleY))).toBe(f.scaleY);
+      // the stored aspect never squashes or stretches the sculpted crown, and garden trees keep a full stature
+      expect(f.scaleXZ / f.scaleY).toBeGreaterThanOrEqual(FLORA_ASPECT[0]);
+      expect(f.scaleXZ / f.scaleY).toBeLessThanOrEqual(FLORA_ASPECT[1]);
+      expect(f.scaleY).toBeGreaterThanOrEqual(FLORA_MIN_SCALE_Y[kind as FloraInstance["kind"]] ?? 0.35);
       expect(hbvg.unyaw(hbvg.yaw(f.yaw))).toBe(f.yaw);
       const parsed = parseVegetationInstances(encodeFlora([{ ...f, ao: 0.8 }]).buffer as ArrayBuffer);
       const t = parsed.buckets[f.proto][0];
@@ -760,3 +788,26 @@ describe("Archipelago v3 offline compiler", () => {
     await expect(readFile(join(install, "assets/harbour/sea-sdf.png"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
+
+/**
+ * First open-land terrace edge (outside civic footprints and plazas) on a coarse scan: [x, z, a face height its centre
+ * ground sample misses by >= FLORA_SEAT, the upper face height].
+ */
+function findTerraceEdge(bvh: OcclusionBVH, w: World, coast: CoastGrid): [number, number, number, number] | null {
+  const ground = (x: number, z: number) => { const h = raycastOcclusionBVH(bvh, x, 300, z, 0, -1, 0, 320); return h ? 300 - h.distance : -Infinity; };
+  const civic = w.civic.map(p => [p.position[0], p.position[2], Math.hypot(p.footprint[0], p.footprint[1]) + 4] as const);
+  for (let x = -400.37; x < 400; x += 1.13) for (let z = -400.61; z < 400; z += 1.13) {
+    const fx = Math.fround(x), fz = Math.fround(z);
+    if (coastDistance(coast, fx, fz) > -3) continue;
+    if (civic.some(([cx, cz, r]) => Math.hypot(fx - cx, fz - cz) < r)) continue;
+    if ((w.archipelago.portMonuments ?? []).some(m => Math.hypot(fx - m.position[0], fz - m.position[2]) < 40)) continue;
+    if (!near(bvh, fx, fz)) continue;
+    const ys = [-0.06, 0.06].flatMap(d => [ground(fx + d, fz), ground(fx, fz + d)]);
+    if (ys.some(y => !Number.isFinite(y) || y < 1.5)) continue;
+    const top = Math.max(...ys), centre = ground(fx, fz);
+    const face = ys.find(y => Math.abs(centre - y) >= 0.8 && Math.abs(Math.fround(y) - y) < 1e-3);
+    if (face === undefined) continue;
+    return [fx, fz, Math.fround(face), top];
+  }
+  return null;
+}
