@@ -194,7 +194,7 @@ describe("chart lettering: collision solver", () => {
     expect(out.map((s) => ({ id: s.id, anchor: s.anchor, angle: s.angle, caps: s.lines.map((l) => l.cap) }))).toEqual([
       { id: "shoals", anchor: [-235, -180], angle: tilt, caps: [7.5, 15] },
       { id: "far-ports", anchor: [10, -500], angle: tilt, caps: [9, 18] },
-      { id: "wreck-cove", anchor: [-470, -45], angle: tilt, caps: [14] },
+      { id: "wreck-cove", anchor: [-421, -50], angle: tilt, caps: [14] },
       { id: "reserve-anchorage", anchor: [482, -334], angle: tilt, caps: [10.64] },
       { id: "passage", anchor: [-8, -50], angle: tilt, caps: [7.22, 14.44] },
     ]);

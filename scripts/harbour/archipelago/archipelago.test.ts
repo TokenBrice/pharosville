@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { Color, LinearSRGBColorSpace, PerspectiveCamera, Vector3 } from "three";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
-import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH } from "../../../src/harbour/engine/bvh";
+import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH, type OcclusionBVH } from "../../../src/harbour/engine/bvh";
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
@@ -15,16 +15,33 @@ import {
 import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import {
-  ARCADE, bakeAO, BALUSTRADE, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
-  OBELISK_HEIGHT, PORT_PALETTE, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
+  ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, Mesher, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
+  OBELISK_HEIGHT, PORT_PALETTE, smoothNormals, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
 } from "./mesh-gen";
+import { classify, encodeHBGC, FLOWER_VARIANTS, flowerVariantsOf, GC_ARCHETYPES, GC_CAPS, GROUNDCOVER_FILE, type GcAnchor } from "./groundcover";
+import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import {
-  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkForum, checkLinearColor, checkMonuments, checkPortPigments,
-  checkReefStacks, checkWaterline, FAR_OPEN_MIN, hullProfiles, MONUMENT_CONTRACT,
-  navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
+  BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, visibleBVH, checkLinearColor,
+  checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
+  navigation, near, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
+import {
+  BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
+} from "./botany";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
+import deadRegister from "../../../shared/data/dead-stablecoins.json";
+import kitManifest from "../../../public/harbour/kit/manifest.json";
+import { getBounds, NodeIO } from "@gltf-transform/core";
+import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import { MeshoptDecoder } from "meshoptimizer";
+import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
+import {
+  BOARD_CLEAR, COVE, COVE_GAP, COVE_POSTS, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveMesh, coveOutline, coveStackRings, epitaphPose, LAMP_CLEAR,
+  pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
+} from "./cove";
+import { checkWreckCove, onShelf, registerPosts, ringGap } from "./validate";
 
 describe("Archipelago v3 offline compiler", () => {
   let tmp: string, stage: string, install: string, pub: string;
@@ -63,10 +80,12 @@ describe("Archipelago v3 offline compiler", () => {
   it("fits every simultaneous class quota including Titans, swing disks and all special zones", () => {
     expect(result.core).toBeGreaterThanOrEqual(780);
     expect(result.totals.far).toBeGreaterThanOrEqual(201);
-    expect(result.all).toBe(result.core + 128);
+    // the Shoals and the Reserve as swing disks; Wreck Cove's slots are kept apart by their own footprints (below)
+    expect(result.all).toBe(result.core + 40);
     expect(w.zones.shoals!.slots).toHaveLength(20);
     expect(w.zones.reserveAnchorage!.slots).toHaveLength(20);
-    expect(w.zones.wreckCove!.slots).toHaveLength(88);
+    expect(w.zones.wreckCove!.slots.length).toBeGreaterThanOrEqual(deadRegister.length);
+    expect(result.totals.wreck).toBe(w.zones.wreckCove!.slots.length);
     for (const [id, counts] of Object.entries(capacity)) for (const [cls, n] of Object.entries(counts))
       expect(result.counts[id][cls] ?? 0).toBeGreaterThanOrEqual(n);
     const bad = buildWorld();
@@ -185,6 +204,17 @@ describe("Archipelago v3 offline compiler", () => {
     }
     expect(edge.c[3]).toBeLessThan(1);
     expect(lamp.c[3]).toBe(1);
+    // the short-range contact pass: a 2.5 m wall darkens the turf at its foot, not the open lawn 6 m off, and a trunk
+    // disc shades the ground round it
+    const ground = quad(-30, -30, 30, 30, 0), wall = [0, 0, -5, 0, 2.5, -5, 0, 2.5, 5, 0, 0, -5, 0, 2.5, 5, 0, 0, 5];
+    const near = Float32Array.from([...ground, ...wall]);
+    const foot = bucket([[0.6, 0, 0]]), lawn = bucket([[-6, 0, 0]]), trunk = bucket([[10.9, 0, 10]]), lantern = bucket([[0.6, 0, 1]]);
+    bakeAO(Float32Array.from(ground), [{ bucket: foot, kind: "terrain" }, { bucket: lawn, kind: "terrain" }, { bucket: trunk, kind: "terrain" },
+      { bucket: lantern, kind: "emissive" }], near, [[10, 10, 0.5, 3]]);
+    expect(foot.c[3]).toBeLessThan(0.9);
+    expect(lawn.c[3]).toBe(1);
+    expect(trunk.c[3]).toBeLessThan(1);
+    expect(lantern.c[3]).toBe(1);
   });
 
   it("round-trips a solid-only BVH and probes the pier, void, 40 m crown and Shoals rays", async () => {
@@ -202,7 +232,8 @@ describe("Archipelago v3 offline compiler", () => {
       return cellTriangles(doc, c + "_terrain").length + cellTriangles(doc, c + "_arch").length;
     }))).reduce((a, b) => a + b, 0);
     expect(solid / 9).toBe(result.triangles);
-    expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 4);
+    // the quantised v2 BVH holds the 40 m crown within its sub-millimetre Y step
+    expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 3);
   });
 
   it("reserves alarm scarlet in sRGB, encoding linear COLOR_0 first, while accepting Bengara lacquer", () => {
@@ -360,7 +391,183 @@ describe("Archipelago v3 offline compiler", () => {
     expect(CANOPY_MIN).toBe(0.36);
     expect(result.canopy).toBeGreaterThanOrEqual(CANOPY_MIN);
     expect(result.groundM2).toBeGreaterThan(50_000);
-    expect(result.kinds.foliage).toBeGreaterThan(result.kinds.terrain + result.kinds.arch);
+    // the lattice ships as instanced flora: the cells keep only the bespoke heroes, palms, lotus and papyrus
+    expect(result.flora).toBeGreaterThanOrEqual(600);
+    expect(result.kinds.foliage).toBeGreaterThan(0);
+    expect(result.kinds.foliage).toBeLessThan(result.kinds.terrain + result.kinds.arch);
+    expect(result.glbBytes + GLB_HEADROOM).toBeLessThanOrEqual(GLB_BUDGET);
+  });
+
+  it("ships HBGC v1 ground cover the runtime decodes, across the Stroll Garden, the Crag, the Acropolis, the Cove and every outer island", async () => {
+    const bytes = await readFile(join(pub, GROUNDCOVER_FILE));
+    const decoded = decodeGroundCover(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    expect(result.groundcover.bytes).toBe(bytes.byteLength);
+    expect(decoded.totalAnchors).toBe(result.groundcover.totalAnchors);
+    expect(bytes.byteLength).toBe(32 + 56 + 12 * decoded.totalAnchors);
+    expect(decoded.totalAnchors).toBeGreaterThanOrEqual(5000);
+    expect(decoded.totalAnchors).toBeLessThanOrEqual(6800);
+    expect(decoded.totalInstances).toBeGreaterThanOrEqual(8000);
+    expect(decoded.totalInstances).toBeLessThanOrEqual(12000);
+    for (const a of decoded.archetypes) expect(a.anchorCount).toBeLessThanOrEqual(GC_CAPS[a.archetype]);
+    const inIsland = (id: string, x: number, z: number) => w.islands.find(i => i.id === id)!.land.some(l => {
+      let c = false;
+      for (let i = 0, j = l.outer.length - 1; i < l.outer.length; j = i++) {
+        const [xi, zi] = l.outer[i], [xj, zj] = l.outer[j];
+        if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+      }
+      return c;
+    });
+    const ids = ["stroll-garden", "pharos-crag", "civic-acropolis", "wreck-cove", ...w.islands.filter(i => i.id.startsWith("island-")).map(i => i.id)];
+    expect(ids.length).toBe(11);
+    const per: Record<string, number> = {};
+    for (const a of decoded.archetypes) for (let i = 0; i < a.instanceCount; i++) {
+      const x = a.aInstPos[4 * i], z = a.aInstPos[4 * i + 2], id = ids.find(d => inIsland(d, x, z));
+      expect(id, `${a.archetype} at ${x.toFixed(1)},${z.toFixed(1)} off every island`).toBeTruthy();
+      per[id!] = (per[id!] ?? 0) + 1;
+      // the Rule of One Scarlet: no flower cup in the runtime's poppy band (instVar < 0.28)
+      if (a.archetype === "flowers") expect(a.aInstMeta[4 * i + 2] / 255).toBeGreaterThanOrEqual(0.3);
+    }
+    for (const id of ids) expect(per[id] ?? 0, id).toBeGreaterThan(id.startsWith("island-") ? 80 : 300);
+    // the hero garden carries the densest cover; the karikomi hug the battered wall feet
+    expect(per["stroll-garden"]).toBeGreaterThan(per["civic-acropolis"]!);
+    expect(result.groundcover.anchors.maquis).toBeGreaterThan(600);
+    expect(result.groundcover.anchors.coastal).toBeGreaterThan(200);
+  });
+
+  it("encodes HBGC v1 strata, Morton order and props the runtime decodes back", () => {
+    const anchors: GcAnchor[][] = GC_ARCHETYPES.map(() => []);
+    for (let i = 0; i < 40; i++) anchors[i % 6].push({
+      x: -100 + 7.3 * i, y: 2 + 0.25 * i, z: 50 - 3.1 * i, r: 0.2, g: 0.35, b: 0.12, nx: 0.1, nz: -0.2, yaw: i * 0.4, scale: 0.7 + 0.015 * i,
+      variant: i % 6 === 3 ? FLOWER_VARIANTS[i % FLOWER_VARIANTS.length][0] : i % 16, cluster: 1, score: i,
+    });
+    const bytes = encodeHBGC(anchors), decoded = decodeGroundCover(bytes.buffer as ArrayBuffer);
+    expect(decoded.totalAnchors).toBe(40);
+    expect(decoded.totalInstances).toBe(40);
+    for (const [ai, list] of anchors.entries()) {
+      const a = decoded.archetypes[ai];
+      expect(a.anchorCount).toBe(list.length);
+      for (const p of list) {
+        // every source anchor comes back within the 16-bit quantisation of the bounds
+        let best = Infinity;
+        for (let i = 0; i < a.instanceCount; i++)
+          best = Math.min(best, Math.hypot(a.aInstPos[4 * i] - p.x, a.aInstPos[4 * i + 1] - p.y, a.aInstPos[4 * i + 2] - p.z));
+        expect(best).toBeLessThan(0.02);
+      }
+    }
+    // strata: the maquis rescue band holds the top 22% by score
+    expect(decoded.archetypes[2].stratumPrefix[0]).toBe(Math.round(anchors[2].length * 0.22));
+    for (const [v, cl] of FLOWER_VARIANTS) for (const u of flowerVariantsOf(v, cl)) expect(u / 15).toBeGreaterThanOrEqual(0.3);
+    expect(classify(0.18, 0.28, 0.1)).toBe("sward");
+    expect(classify(0.8, 0.76, 0.62)).toBe("stone");
+  });
+
+  it("smooths normals across gentle folds and keeps the crisp creases and unflagged facets", () => {
+    // a shallow ridge (two faces 20 degrees apart) and a wall (90 degrees) on one object
+    const tri = (a: number[], b: number[], c: number[]) => [...a, ...b, ...c];
+    const p = [...tri([0, 0, 0], [0, 0, 1], [1, 0.36, 0.5]), ...tri([0, 0, 0], [-1, 0.36, 0.5], [0, 0, 1]),
+      ...tri([0, 0, 0], [0, 1, 0], [0, 0, 1])];
+    const b = { p, n: Array(27).fill(0), o: Array(9).fill(8), f: [1, 1, 1, 1, 1, 1, 1, 1, 1] };
+    smoothNormals(b);
+    const n = (v: number) => b.n.slice(3 * v, 3 * v + 3);
+    // the ridge's shared vertex (0,0,0) on face 0 and face 1 agree; the wall keeps its own (x) normal
+    expect(n(0)[0]).toBeCloseTo(n(3)[0], 5);
+    expect(Math.abs(n(6)[0])).toBeGreaterThan(0.99);
+    // unflagged triangles keep the facet normals they were emitted with
+    const facets = Array.from({ length: 27 }, (_, i) => (i % 7) / 7), flat = { p, n: facets.slice(), o: Array(9).fill(8), f: Array(9).fill(0) };
+    smoothNormals(flat);
+    expect(flat.n).toEqual(facets);
+  });
+
+  it("ships the lattice as HBVG v1 instanced flora the runtime parses, seated on land clear of civic plots", async () => {
+    const bytes = await readFile(join(pub, FLORA_FILE));
+    expect(bytes.byteLength).toBe(16 + 20 * result.flora);
+    expect([...VEG_PROTOTYPE_NAMES]).toEqual([...FLORA_PROTOTYPES]);
+    const parsed = parseVegetationInstances(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    expect(parsed.count).toBe(result.flora);
+    expect(readFlora(bytes).count).toBe(result.flora);
+    // pines, cypresses, almonds, olives and autumn trees all ride the instanced prototypes
+    const used = new Set(parsed.buckets.flatMap((b, id) => b.length ? [VEG_PROTOTYPE_NAMES[id]] : []));
+    for (const kind of ["pine_", "cypress_", "almond_", "olive_"]) expect([...used].some(n => n.startsWith(kind)), kind).toBe(true);
+    for (const b of parsed.buckets) for (const t of b) {
+      expect(t.luma).toBeGreaterThanOrEqual(0.86);
+      expect(t.luma).toBeLessThanOrEqual(1.14 + 1e-9);
+      expect(t.swayGain).toBeGreaterThan(0.6);
+    }
+    // trees are seated on the visible ground (the relief skin over the solid core), never on the core under it
+    const bvh = await visibleBVH(pub);
+    expect(checkFlora(parsed, bvh, w, coast).count).toBe(result.flora);
+    // a record sunk 0.5 m into the lawn fails
+    const sunk = Uint8Array.from(bytes), sv = new DataView(sunk.buffer);
+    sv.setFloat32(20, sv.getFloat32(20, true) - 0.5, true);
+    expect(() => checkFlora(readFlora(sunk), bvh, w, coast)).toThrow(/floats or sinks|terrace edge/);
+    // a record dropped on a civic plinth, or out at sea, fails
+    const tamper = (x: number, z: number) => {
+      const copy = Uint8Array.from(bytes), view = new DataView(copy.buffer);
+      view.setFloat32(16, x, true);
+      view.setFloat32(24, z, true);
+      return readFlora(copy);
+    };
+    const customs = w.civic.find(p => p.id === "customs")!;
+    expect(() => checkFlora(tamper(customs.position[0], customs.position[2]), bvh, w, coast)).toThrow();
+    expect(() => checkFlora(tamper(-8, 73.5), bvh, w, coast)).toThrow(/off the land|floats/);
+    // a record on a terrace edge must still be seated on one face of it: hovering 3 m over both, it fails
+    const edge = findTerraceEdge(bvh, w, coast);
+    expect(edge, "a terrace edge on open land").not.toBeNull();
+    const [ex, ez, face, top] = edge!;
+    const hover = (y: number) => {
+      const copy = Uint8Array.from(bytes), view = new DataView(copy.buffer);
+      view.setFloat32(16, ex, true);
+      view.setFloat32(20, y, true);
+      view.setFloat32(24, ez, true);
+      return readFlora(copy);
+    };
+    expect(near(bvh, Math.fround(ex), Math.fround(ez))).toBe(true);
+    expect(() => checkFlora(hover(top + 3), bvh, w, coast)).toThrow(/terrace edge seated on neither side/);
+    // seated on the face its own centre sample misses, it is an accepted edge record
+    expect(checkFlora(hover(face), bvh, w, coast).edges).toBeGreaterThanOrEqual(1);
+  });
+
+  it("fits each archetype to a sculpted prototype with HBVG-exact fields, and measures the prototypes it trusts", async () => {
+    const leaves = await floraLeaves();
+    for (const [id, name] of FLORA_PROTOTYPES.entries()) {
+      // every prototype carries leaves (needles, blossom) apart from its trunk
+      expect(leaves[id].length, name).toBeGreaterThan(9 * 100);
+      // the recorded natural top and reach match the shipped geometry (leaves reach the full canopy) within 3%
+      let top = 0, reach = 0;
+      for (let i = 0; i < leaves[id].length; i += 3) { top = Math.max(top, leaves[id][i + 1]); reach = Math.max(reach, Math.hypot(leaves[id][i], leaves[id][i + 2])); }
+      const [t, r] = FLORA_PROTOTYPE_DIMS[name];
+      expect(Math.abs(top - t) / t, name + " top").toBeLessThan(0.03);
+      expect(Math.abs(reach - r) / r, name + " reach").toBeLessThan(0.05);
+    }
+    // the aspect clamp holds across the whole HBVG scale range, byte-exact
+    for (const kind of Object.keys(FLORA_SPECIES) as FloraInstance["kind"][]) for (let a = 0.35; a <= 1.8; a += 0.0731) for (let b = 0.35; b <= 1.8; b += 0.0687) {
+      const { scaleXZ, scaleY } = floraScales(kind, a, b);
+      expect(scaleXZ / scaleY, `${kind} ${a} ${b}`).toBeGreaterThanOrEqual(FLORA_ASPECT[0]);
+      expect(scaleXZ / scaleY, `${kind} ${a} ${b}`).toBeLessThanOrEqual(FLORA_ASPECT[1]);
+      expect(scaleXZ).toBeGreaterThanOrEqual(Math.min(a, 1.8) - 0.003); // plan reach never shrinks (beyond a byte)
+      expect(scaleY).toBeGreaterThanOrEqual(FLORA_MIN_SCALE_Y[kind] ?? 0.35);
+    }
+    for (const [kind, protos] of Object.entries(FLORA_SPECIES)) for (const seed of [3, 41, 977]) {
+      const f = floraInstance({ kind: kind as FloraInstance["kind"], x: 12.3, y: 4.5, z: -6.7, h: kind === "cypress" ? 11 : kind === "niwaki" ? 10 : 4, seed });
+      expect(protos).toContain(FLORA_PROTOTYPES[f.proto]);
+      expect(hbvg.unscale(hbvg.scale(f.scaleXZ))).toBe(f.scaleXZ);
+      expect(hbvg.unscale(hbvg.scale(f.scaleY))).toBe(f.scaleY);
+      // the stored aspect never squashes or stretches the sculpted crown, and garden trees keep a full stature
+      expect(f.scaleXZ / f.scaleY).toBeGreaterThanOrEqual(FLORA_ASPECT[0]);
+      expect(f.scaleXZ / f.scaleY).toBeLessThanOrEqual(FLORA_ASPECT[1]);
+      expect(f.scaleY).toBeGreaterThanOrEqual(FLORA_MIN_SCALE_Y[kind as FloraInstance["kind"]] ?? 0.35);
+      expect(hbvg.unyaw(hbvg.yaw(f.yaw))).toBe(f.yaw);
+      const parsed = parseVegetationInstances(encodeFlora([{ ...f, ao: 0.8 }]).buffer as ArrayBuffer);
+      const t = parsed.buckets[f.proto][0];
+      expect([t.x, t.y, t.z]).toEqual([Math.fround(12.3), Math.fround(4.5), Math.fround(-6.7)]);
+      expect(t.scaleXZ).toBeCloseTo(f.scaleXZ, 12);
+      expect(t.scaleY).toBeCloseTo(f.scaleY, 12);
+      expect(t.yaw).toBeCloseTo(f.yaw, 12);
+      expect(t.swayGain).toBeCloseTo(f.swayGain, 12);
+      expect(t.luma).toBeCloseTo(0.86 + 0.28 * Math.round((0.8 - 0.55) / 0.45 * 255) / 255, 12);
+      expect(Math.round(t.seed * 255)).toBe(seed % 256);
+    }
+    for (const ramp of Object.values(BOTANY_PIGMENTS)) for (const c of ramp) checkColor(c);
   });
 
   it("raises the Heptastadion as a seven-arch arcade on the certified span, lanterns and ribs unmoved", () => {
@@ -460,7 +667,8 @@ describe("Archipelago v3 offline compiler", () => {
       return false;
     };
     expect(near(cellTriangles(doc, "archipelago-west_foliage"), [SUMMIT_HERO.x, SUMMIT_HERO.z], 9, T3 + 7)).toBe(true);
-    expect(near(cellTriangles(doc, "archipelago-west_terrain"), SUMMIT_OUTCROP.c, 3, T3 + 3)).toBe(true);
+    // the outcrop is carved stone (ornament: no BVH cost) since Wave 3A
+    expect(near(cellTriangles(doc, "archipelago-west_ornament"), SUMMIT_OUTCROP.c, 3, T3 + 3)).toBe(true);
     // both stay well clear of every passage-camera ray to the Pharos and to each Shoals slot: 15 m aside in plan, and
     // the ray passes more than twice the hero's height over the summit there
     const { target: [tx, ty, tz], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
@@ -473,12 +681,18 @@ describe("Archipelago v3 offline compiler", () => {
   });
 
   it("ships a lossless, maximally deflated fairways map and Wave 4 GLB headroom", async () => {
-    expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(65_000);
+    // (Wave 2's 360° ring rewires the west to Hyperliquid L1 with its own fairway pair: 60,456 -> 65,187 B; the media
+    // budget, scripts/perf/budgets.json, holds it at 102,332 B)
+    expect((await stat(join(pub, "fairways.png"))).size).toBeLessThanOrEqual(68_000);
     expect(await sharp(join(pub, "fairways.png")).ensureAlpha().raw().toBuffer()).toEqual(fairways(w));
     // Wave 4 spends the reserved headroom on the eight port landforms, plazas and banner masts; the BVH keeps its seat
     expect(result.glbBytes).toBeLessThanOrEqual(921_600);
     expect(result.bvhBytes).toBeLessThanOrEqual(555_866);
     expect(result.canopy).toBeGreaterThanOrEqual(0.36);
+    // Wave 1B: instanced flora + the quantised v2 BVH reopen 120 KB of cell and 240 KB of BVH headroom for Waves 2-3
+    expect(result.glbBytes + GLB_HEADROOM).toBeLessThanOrEqual(GLB_BUDGET);
+    expect(result.bvhBytes + BVH_HEADROOM).toBeLessThanOrEqual(BVH_BUDGET);
+    expect(new DataView((await readFile(join(pub, "occlusion.bvh"))).buffer).getUint32(4, true)).toBe(2);
   });
 
   // ---------------------------------------------------------------- Wave 4: eight ports of the Middle Sea
@@ -686,5 +900,200 @@ describe("Archipelago v3 offline compiler", () => {
     expect(await readFile(path, "utf8")).toBe("old layout");
     await expect(readFile(join(install, manifest))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(join(install, "assets/harbour/sea-sdf.png"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+function pointInZone(poly: Array<[number, number]>, [x, z]: [number, number]) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+  }
+  return c;
+}
+
+/**
+ * First open-land terrace edge (outside civic footprints and plazas) on a coarse scan: [x, z, a face height its centre
+ * ground sample misses by >= FLORA_SEAT, the upper face height].
+ */
+function findTerraceEdge(bvh: OcclusionBVH, w: World, coast: CoastGrid): [number, number, number, number] | null {
+  const ground = (x: number, z: number) => { const h = raycastOcclusionBVH(bvh, x, 300, z, 0, -1, 0, 320); return h ? 300 - h.distance : -Infinity; };
+  const civic = w.civic.map(p => [p.position[0], p.position[2], Math.hypot(p.footprint[0], p.footprint[1]) + 4] as const);
+  for (let x = -400.37; x < 400; x += 1.13) for (let z = -400.61; z < 400; z += 1.13) {
+    const fx = Math.fround(x), fz = Math.fround(z);
+    if (coastDistance(coast, fx, fz) > -3) continue;
+    if (civic.some(([cx, cz, r]) => Math.hypot(fx - cx, fz - cz) < r)) continue;
+    if ((w.archipelago.portMonuments ?? []).some(m => Math.hypot(fx - m.position[0], fz - m.position[2]) < 40)) continue;
+    if (!near(bvh, fx, fz)) continue;
+    const ys = [-0.06, 0.06].flatMap(d => [ground(fx + d, fz), ground(fx, fz + d)]);
+    if (ys.some(y => !Number.isFinite(y) || y < 1.5)) continue;
+    const top = Math.max(...ys), centre = ground(fx, fz);
+    const face = ys.find(y => Math.abs(centre - y) >= 0.8 && Math.abs(Math.fround(y) - y) < 1e-3);
+    if (face === undefined) continue;
+    return [fx, fz, Math.fround(face), top];
+  }
+  return null;
+}
+
+describe("Wreck Cove (Wave 2)", () => {
+  const w = buildWorld();
+  const cove = w.zones.wreckCove! as NonNullable<World["zones"]["wreckCove"]> & { memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number }>; props: CoveProp[]; bay: Array<[number, number]> };
+  const slots = cove.slots as CoveSlotSpec[];
+
+  it("raises a basalt horseshoe headland in archipelago-west, its bay opening east", () => {
+    const island = w.islands.find((i) => i.id === "wreck-cove")!;
+    expect(island.cellIds).toEqual(["archipelago-west"]);
+    expect(island.chain).toBeNull();
+    expect(island.land[0].outer).toEqual(coveOutline());
+    // the mouth (due east of the centre) is open water; the back of the bay (west) is land
+    expect(island.land[0].outer.length).toBeGreaterThan(60);
+    expect(island.land.length).toBeGreaterThanOrEqual(5); // its sea stacks
+    const g = new CoveGround();
+    expect(g.at(COVE.center[0] + COVE.rIn + 30, COVE.center[1])).toBeLessThan(-3); // the mouth
+    expect(g.at(COVE.center[0] - COVE.rIn - 5, COVE.center[1])).toBeGreaterThan(0.3); // the strand
+    expect(g.at(COVE.center[0] - COVE.rIn + 20, COVE.center[1])).toBeCloseTo(-1.5, 1); // the shelf
+    expect(w.labels.find((l) => l.id === "wreck-cove")!.anchor[0]).toBeGreaterThan(COVE.center[0] + COVE.rIn * 0.5);
+  });
+
+  it("authors 110+ ranked slots, the 20-post memorial and the cove's props, every one apart", () => {
+    expect(slots.length).toBe(COVE_SLOTS);
+    expect(slots.length).toBeGreaterThanOrEqual(110);
+    expect(slots.filter((s) => s.kit === "wreck_great_hulk").map((s) => s.rank)).toEqual([1, 2, 3, 4]);
+    expect(deadRegister.filter((d) => isHero((d as { peakMcap?: number }).peakMcap))).toHaveLength(4);
+    expect(cove.memorialArc).toHaveLength(COVE_POSTS);
+    expect(cove.props.map((p) => p.kind).sort()).toEqual([
+      "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_gull_perches",
+      "wreck_cove_lifeboat_station", "wreck_cove_lobster_pots", "wreck_cove_pennants", "wreck_cove_pennants", "wreck_cove_tidepool", "wreck_cove_warden_hut",
+    ]);
+    const report = checkWreckCove(w);
+    expect(report.slots).toBe(slots.length);
+    expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
+    expect(report.sandLow).toBeGreaterThanOrEqual(-1);
+    expect(report.fairway).toBeGreaterThan(6);
+  });
+
+  it("rejects a sunk sand wreck, a low memorial post and two wrecks on each other", () => {
+    const sunk = buildWorld(), s = sunk.zones.wreckCove!.slots.find((q) => (q as CoveSlotSpec).sits === "sand")!;
+    s.position = [COVE.center[0], 0, COVE.center[1]]; // the deep middle of the bay
+    expect(() => checkWreckCove(sunk)).toThrow();
+    const low = buildWorld();
+    (low.zones.wreckCove as typeof cove).memorialArc[0].position[1] = 0.4;
+    expect(() => checkWreckCove(low)).toThrow(/Memorial post/);
+    const piled = buildWorld(), [a, b] = piled.zones.wreckCove!.slots;
+    b.position = [...a.position];
+    expect(() => checkWreckCove(piled)).toThrow(/lies on/);
+    expect(slotFootprint(slots[0]).length).toBe(4);
+    expect(propFootprint(cove.props[0]).length).toBe(4);
+  });
+
+  it("stands every wreck's own epitaph board and lantern above the ground (Gate 2: the buried BEAN board)", () => {
+    const ground = new CoveGround(), g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
+    // Wave 2 shipped rank 41 (BEAN) here: her keel rested, but her post stood into the strand's rise, its board
+    // centre ~0.5 m and its lantern under the ground
+    const bean: CoveSlotSpec = { id: "wreck-41", class: "boat", position: [-473.65, -0.71, -155.66], headingRad: -3.1, rank: 41, kit: "wreck_skiff", scale: 0.58, sits: "sand" };
+    expect(slotPostMargin(g, bean)).toBeLessThan(-1);
+    const sc = 0.58 * 1.15, y = pieceY(g, "wreck_skiff", -473.65, -155.66, -3.1, sc, false), pose = epitaphPose("wreck_skiff", sc, -473.65, y, -155.66, -3.1)!;
+    expect(pose.lamp[1]).toBeLessThan(g(pose.lamp[0], pose.lamp[2]));
+    expect(pose.board.filter(([x, by, z]) => by < g(x, z)).length).toBeGreaterThanOrEqual(3);
+    // the post is the kit's: its lantern where the manifest puts it (glTF +x along the heading, +z to its front)
+    const skiff = kitManifest.wreck_kit.items.find((i) => i.id === "wreck_skiff")!, light = skiff.nodes!.find((n) => n.name === "epitaph_light")!.origin;
+    const post = skiff.nodes!.find((n) => n.name === "epitaph")!.origin, at = epitaphPose("wreck_skiff", 1, 0, 0, 0, Math.PI / 2)!; // kit +x -> world +x, +z -> +z
+    expect(at.lamp[0]).toBeCloseTo(post[0] + light[0], 5);
+    expect(at.lamp[1]).toBeCloseTo(light[1], 5);
+    expect(at.lamp[2]).toBeCloseTo(post[2] + light[2], 5);
+    // the composer kept every slot's posts clear, and the validator holds the whole shipped register to it
+    for (const s of slots) expect(slotPostMargin(g, s), s.id).toBeGreaterThanOrEqual(0);
+    const posts = registerPosts(slots, cove.memorialArc);
+    expect(posts).toHaveLength(deadRegister.length);
+    expect(posts.find((p) => p.id === "bean-bean-2024-05")).toBeDefined();
+    const report = checkWreckCove(w);
+    expect(report.boards).toBe(deadRegister.length);
+    expect(report.boardLow).toBeGreaterThanOrEqual(BOARD_CLEAR);
+    expect(report.lampLow).toBeGreaterThanOrEqual(LAMP_CLEAR);
+    // put the Wave 2 BEAN slot back: the validator refuses it
+    const buried = buildWorld(), list = buried.zones.wreckCove!.slots as CoveSlotSpec[];
+    list[list.findIndex((s) => s.rank === 41)] = bean;
+    expect(() => checkWreckCove(buried)).toThrow(/wreck-41 buries its epitaph post/);
+  });
+
+  it("makes the sea stacks solid (BVH, CoveGround) and keeps them inside the cove's zone", async () => {
+    const bvh = deserializeOcclusionBVH(await readFile(join(root, "public/harbour/occlusion.bvh"))), ground = new CoveGround();
+    const solid: number[] = [], relief: number[] = [];
+    coveMesh((b, a, q, c) => (b === "solid" ? solid : relief).push(...a, ...q, ...c));
+    // the western pair off the outer cliffs, where Wave 2's camera and picks went through 8 m of rock
+    for (const [x, z] of [[-612, -149], [-629, 4]] as Array<[number, number]>) {
+      const k = COVE_STACKS.findIndex(([psi, d]) => Math.hypot(coveAt(psi, d)[0] - x, coveAt(psi, d)[1] - z) < 3);
+      expect(k, `stack at ${x},${z}`).toBeGreaterThanOrEqual(0);
+      const hit = raycastOcclusionBVH(bvh, x, 60, z, 0, -1, 0, 80);
+      expect(hit, `BVH at ${x},${z}`).toBeTruthy();
+      expect(60 - hit!.distance).toBeGreaterThan(0.75 * COVE_STACKS[k][3]);
+      expect(ground.at(x, z)).toBeCloseTo(60 - hit!.distance, 1);
+      // a sideways camera sweep at half height meets the rock
+      const side = raycastOcclusionBVH(bvh, x - 40, COVE_STACKS[k][3] / 2, z, 1, 0, 0, 80);
+      expect(side && side.distance < 40).toBe(true);
+      expect(pointInZone(cove.polygon, [x, z]), `zone at ${x},${z}`).toBe(true);
+    }
+    for (let k = 0; k < COVE_STACKS.length; k++) {
+      const { toe, crest, apex } = coveStackRings(k);
+      for (const p of [...toe, ...crest, apex]) expect(pointInZone(cove.polygon, [p[0], p[2]]), `stack ${k}`).toBe(true);
+      expect(Math.min(...toe.map((p) => p[1]))).toBeGreaterThanOrEqual(-0.05); // the toe at the waterline
+    }
+    // the drowned skirts stay relief: nothing solid under the sea
+    for (let i = 1; i < solid.length; i += 3) expect(solid[i]).toBeGreaterThan(-0.1);
+    expect(relief.some((_, i) => i % 3 === 1 && relief[i] === -3.5)).toBe(true);
+  });
+
+  it("refuses an X-crossing fairway and an off-shelf water slot (ringGap, onShelf)", () => {
+    // two segments crossing in an X, every endpoint 7 m from the other segment
+    expect(ringGap([[-10, 0], [10, 0]], [[0, -10], [0, 10]], false, false)).toBe(0);
+    expect(ringGap([[-10, 0], [10, 0]], [[0, 3], [0, 10]], false, false)).toBeCloseTo(3, 6);
+    const ring: Array<[number, number]> = [[0, 0], [20, 0], [20, 20], [0, 20]];
+    expect(ringGap(ring, [[-30, 10], [50, 10]], true, false)).toBe(0);
+    const foot: Array<[number, number]> = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    expect(onShelf(() => -1.5, [0.5, 0, 0.5], foot)).toBe(true);
+    expect(onShelf(() => -Infinity, [0.5, 0, 0.5], foot)).toBe(false); // off the cove's mesh
+    expect(onShelf(() => SHELF_FLOOR - 2, [0.5, 0, 0.5], foot)).toBe(false); // the old -8 stand-in
+    expect(onShelf((x) => (x > 0.9 ? -Infinity : -1.5), [0.5, 0, 0.5], foot)).toBe(false); // a corner off it
+    // in the world: a water slot moved off the cove's mesh, out into the open sea west of the cliffs
+    const off = buildWorld(), s = (off.zones.wreckCove!.slots as CoveSlotSpec[]).find((q) => q.sits === "water")!;
+    s.position = [-900, 0, -55];
+    expect(() => checkWreckCove(off)).toThrow();
+  });
+
+  it("measures every wreck kit's plan bounds as the shipped GLBs have them (KIT_PLAN is current)", async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ "meshopt.decoder": MeshoptDecoder });
+    for (const it of kitManifest.wreck_kit.items) {
+      const doc = await io.read(join(root, "public/harbour/kit", it.file));
+      const { min, max } = getBounds(doc.getRoot().listScenes()[0]);
+      const plan = KIT_PLAN[it.id];
+      expect(plan, it.id).toBeDefined();
+      for (const [k, v] of [min[0], max[0], min[2], max[2]].entries()) expect(Math.abs(v - plan[k]), `${it.id}[${k}]`).toBeLessThan(0.02);
+    }
+  });
+});
+
+describe("Mesher.bandStrided", () => {
+  /** n stations (a multiple of 4) round a 12 m square, corners first, at height y, shifted dx along x. */
+  const square = (n: number, y: number, dx = 0) => Array.from({ length: n }, (_, i): [number, number, number] => {
+    const side = Math.floor(i / (n / 4)), f = (i % (n / 4)) / (n / 4);
+    const c = [[-6, -6], [6, -6], [6, 6], [-6, 6]], [ax, az] = c[side], [bx, bz] = c[(side + 1) % 4];
+    return [ax + (bx - ax) * f + dx, y, az + (bz - az) * f];
+  });
+  // lo at 0 m, hi 3 m up and 4 m along x: every (loI, loJ, hiI, hiJ) quad has a 3 m rise over a 4 m run
+  for (const [nLo, nHi] of [[4, 4], [8, 8], [12, 4], [4, 12]]) it(`passes (loI, loJ, hiI, hiJ) for ${nLo}:${nHi} stations`, () => {
+    const m = new Mesher().begin(0, "terrain"), lo = square(nLo, 0), hi = square(nHi, 3, 4), seen: number[] = [];
+    m.bandStrided(lo, hi, (loI, loJ, hiI, hiJ, i) => {
+      const rise = (hiI[1] + hiJ[1] - loI[1] - loJ[1]) / 2, run = Math.hypot(hiI[0] - loI[0], hiI[2] - loI[2]);
+      expect([loI[1], loJ[1], hiI[1], hiJ[1]]).toEqual([0, 0, 3, 3]);
+      expect(rise).toBeCloseTo(3, 9);
+      expect(run).toBeCloseTo(4, 9);
+      // the J stations follow the I stations round the ring (one dense station on)
+      expect(Math.hypot(loJ[0] - loI[0], loJ[2] - loI[2])).toBeCloseTo(48 / Math.max(nLo, nHi), 9);
+      expect(Math.hypot(hiJ[0] - hiI[0], hiJ[2] - hiI[2])).toBeCloseTo(48 / Math.max(nLo, nHi), 9);
+      seen.push(i);
+      return "#808080";
+    });
+    expect(new Set(seen).size).toBe(Math.max(nLo, nHi));
   });
 });

@@ -21,6 +21,7 @@ function makeCollars(): WakeCollars {
     uSdfBounds: { value: new THREE.Vector4(-500, -500, 500, 500) },
     uSdf: { value: tex },
     uSceneCenter: { value: new THREE.Vector2(0, 0) },
+    uMainlandFade: { value: 0 },
     uNoise: { value: tex },
     uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
     uSunColor: { value: new THREE.Color(1, 0.95, 0.85) },

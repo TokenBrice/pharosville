@@ -20,9 +20,11 @@ import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PERCH
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
 import { RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP } from "./riding-lights";
-import { atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, GlyphSpacing } from "./atlas-glyph";
+import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, GlyphSpacing } from "./atlas-glyph";
+import { FLEET_PAINT_TEXELS } from "./shaders/pose";
+import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
 import { FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { MastSignals } from "./storm-cones-mast";
@@ -33,7 +35,7 @@ import { approach, hash01, indexVariants, pickVariant, pegLampsLive, sternLampLi
 import { ensureGustService } from "../weather/gust";
 import { inPoly, seaZones } from "../ui/places";
 import { titanFor } from "./titans";
-import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM } from "./livery";
+import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM, woodblockLiveryActive } from "./livery";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import { fleetShadowFrustum, rigRadius } from "./visibility";
 import { castFadeUniforms, contactShare } from "../world/shadow-casters";
@@ -135,6 +137,24 @@ export function stormHeel(baseHeel: number, storm: number, sail: number): number
   return Math.sign(baseHeel) * Math.min(want, Math.max(0, STORM_HEEL_MAX - mag));
 }
 
+/**
+ * How far a water-staged sand wreck settles below the sea (m): 0.8 m at scale 1, but never more than a third of her own
+ * hull height above her origin (`hullTop`, unscaled), so a dinghy or skiff keeps an unmistakable broken hull above
+ * the water while the big hulks still sit dramatically awash.
+ */
+export function waterDraft(hullTop: number, scale: number): number {
+  return Math.min(0.8, Math.max(0, hullTop) * 0.32) * scale;
+}
+
+/**
+ * The fresh wreath's height on its post: half its size above the footing, the footing never below the sea (a water
+ * slot's post stands in the shallows, its wreath above the waterline, never on the seabed), and never above the lamp.
+ */
+export function wreathHeight(ground: number, sea: number, k: number, lampY: number): number {
+  const y = Math.max(ground + 0.5 * k, sea + 0.35);
+  return Math.max(sea + 0.35, Math.min(y, lampY - 0.1 * k));
+}
+
 export function agroundSurfStrength(surge: number): number {
   return 1.08 + 0.42 * THREE.MathUtils.clamp(surge, 0, 1);
 }
@@ -143,7 +163,10 @@ const WRECK_KITS = ["wreck_a", "wreck_b", "wreck_c"];
 const DETAILED_WRECKS = 16;
 /** Wreck kit v2 (manifest `wreck_kit`): Wreck Cove's wrecks and its memorial furniture (wreck-cove.ts). */
 const COVE_ITEMS = ["wreck_great_hulk", "wreck_merchant_sunk", "wreck_stern_section", "wreck_capsized", "wreck_burned", "wreck_rib_cage",
-  "wreck_mast_stump", "wreck_skiff", "wreck_dinghy", "wreck_cove_epitaph", "wreck_cove_bell", "wreck_cove_pennants"];
+  "wreck_mast_stump", "wreck_skiff", "wreck_dinghy", "wreck_cove_epitaph", "wreck_cove_bell", "wreck_cove_pennants",
+  // the island's authored props (layout zones.wreckCove.props)
+  "wreck_cove_driftwood", "wreck_cove_lobster_pots", "wreck_cove_warden_hut", "wreck_cove_lifeboat_station", "wreck_cove_tidepool",
+  "wreck_cove_anchor", "wreck_cove_flotsam", "wreck_cove_gull_perches"];
 const COVE_LAMP = new THREE.Color("#FFB36B");
 const BUOY_KIT = "mooring_buoy";
 /**
@@ -160,8 +183,8 @@ export function buoyScale(dist: number, pxPerM: number, size: number): number {
 }
 const DATA_W = 256;
 const SWELL_ENVELOPE = WAVES.reduce((sum, wave) => sum + wave.amp, 0) + 0.035;
-/** Livery texels per instance (uFleetPaint): topside, trim, deck, coachroof, sail dye. */
-const PAINT_TEXELS = 5;
+/** Livery texels per instance (uFleetPaint): topside, trim, deck, coachroof, sail dye, v3 sail trim (shaders/pose.ts). */
+const PAINT_TEXELS = FLEET_PAINT_TEXELS;
 /**
  * Far away the rig recedes (fleet-material STRUCK): spars weather to slate and rigging drops as a hull shrinks
  * from SPAR_NEAR to SPAR_FAR px LOA, and up to STRIKE_SHARE of the furled hulls (hash-picked) strike theirs, so
@@ -188,6 +211,13 @@ const CLASS_LOA_FALLBACK: Record<HullClass, number> = { flagship: 26, large: 18,
 interface WreckPose { inst: number; x: number; z: number; h: number; scale: number; heel: number; y: number; pitch: number; phi: number }
 interface WreckStaging { instances: WreckPose[]; boards: EpitaphBoards | null; pieces: CovePiece[]; marks: CoveMark[]; lamps: Array<[number, number, number]> }
 interface FleetStaging { commits: Array<() => void>; allocated: number[] }
+
+/**
+ * The sail's own paint inputs (paintFor): titan hull key, secondary brand colour, the coin (its motif), and whether
+ * she rides in Reserve Anchorage (the v3 press then prints RESERVE_LINEN, mode 1, never the kit canvas).
+ */
+interface SailPaintOptions { titan?: string | null; secondary?: string | null; coinId?: string | null; reserve?: boolean }
+const sailPaintOf = (boat: Boat, titan: string | null, reserve: boolean): SailPaintOptions => ({ titan, secondary: boat.brandSecondary ?? null, coinId: boat.id, reserve });
 
 /** A moored hull's cat's-paw sheer side, fixed by her id. */
 const sheerOf = (id: string): number => (hash01(id + "#sheer") < 0.5 ? 1 : -1);
@@ -424,6 +454,7 @@ export class FleetSystem implements WorldSystem {
     if (oceanShared) {
       this.uniforms.uHullSdf = oceanShared.uSdf;
       this.uniforms.uHullSdfBounds = oceanShared.uSdfBounds;
+      this.uniforms.uHullMainlandFade = oceanShared.uMainlandFade;
     }
     const initLayout = ctx.services.get("layout");
     if (initLayout) {
@@ -601,15 +632,25 @@ export class FleetSystem implements WorldSystem {
    * The hull's livery (decorative, hash-picked per coin) into uFleetPaint; 0 texels = the kit's own paint. The
    * sails' dye (texel 4) comes from the brand colour, titans included; none (canvas) for a wreck.
    */
-  private writePaint(inst: number, id: string | null, family: string, brandColor: string | null): void {
+  private writePaint(inst: number, id: string | null, family: string, brandColor: string | null, sail: SailPaintOptions = {}): void {
     const p = this.paint, o = inst * PAINT_TEXELS * 4;
-    p.set(this.paintFor(id, family, brandColor), o);
+    p.set(this.paintFor(id, family, brandColor, sail), o);
     this.uniforms.uFleetPaint.value.needsUpdate = true;
   }
 
-  private paintFor(id: string | null, family: string, brandColor: string | null): Float32Array {
+  /**
+   * `id` = the hull livery's coin (null: the kit's own paint, a titan or a wreck); `sail` carries the sail's own
+   * inputs: the titan hull key (titan_*: her brand-forward livery), the secondary brand colour and the coin id (motif).
+   */
+  private paintFor(id: string | null, family: string, brandColor: string | null, sail: SailPaintOptions = {}): Float32Array {
     const p = new Float32Array(PAINT_TEXELS * 4), o = 0;
-    if (brandColor) { const d = sailDye(brandColor, family); p.set(d.rgb, o + 16); p[o + 19] = d.mode; }
+    // Reserve Anchorage under the v3 press: RESERVE_LINEN (mode 1), zero brand tint; the v2 press keeps the kit canvas
+    const reserveLinen = !!sail.reserve && woodblockLiveryActive();
+    if (brandColor || reserveLinen) {
+      const d = sailDye(brandColor ?? PEG_CLOTH_PALETTE.reserve, family, { titan: sail.titan ?? null, secondary: sail.secondary ?? null, id: sail.coinId ?? id, reserve: reserveLinen });
+      p.set(d.rgb, o + 16); p[o + 19] = d.mode;
+      if (d.ext) p.set(d.ext, o + 20);
+    }
     if (id) {
       const lv = liveryFor(id, family);
       p.set(linear(TOPSIDE[lv.topside]), o); p[o + 3] = lv.nameBoard ? 1 : 0;
@@ -708,7 +749,7 @@ export class FleetSystem implements WorldSystem {
   private reconcileBoat(boat: Boat, prev: BoatRec | undefined, staging?: FleetStaging): BoatRec | undefined {
     const reserve = isTokenizedFund(boat);
     if (prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass &&
-      prev.source.brandColor === boat.brandColor && prev.dead === (boat.state === "wrecked") &&
+      prev.source.brandColor === boat.brandColor && prev.source.brandSecondary === boat.brandSecondary && prev.dead === (boat.state === "wrecked") &&
       prev.source.nullPeg === boat.nullPeg && prev.reserve === reserve) {
       // pose/sim owns every other reading; no geometry, colour, paint or atlas work. Staged (the common refresh),
       // her new reading lands at commit, with no staged copy of the record.
@@ -726,16 +767,16 @@ export class FleetSystem implements WorldSystem {
       staging.commits.push(() => Object.assign(original, patch));
       return original;
     };
-    const paint = (inst: number, id: string | null, family: string, color: string | null) => {
-      if (!staging || !original) { this.writePaint(inst, id, family, color); return; }
-      const values = this.paintFor(id, family, color);
+    const paint = (inst: number, id: string | null, family: string, color: string | null, sail: SailPaintOptions) => {
+      if (!staging || !original) { this.writePaint(inst, id, family, color, sail); return; }
+      const values = this.paintFor(id, family, color, sail);
       staging.commits.push(() => { this.paint.set(values, inst * PAINT_TEXELS * 4); this.uniforms.uFleetPaint.value.needsUpdate = true; });
     };
     const kit = this.kit!, layout = this.layout!, mesh = this.mesh!;
     const sameHull = prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass && prev.reserve === reserve;
     const hero = sameHull || reserve ? null : titanFor(boat.id, (v) => kit.hulls.has(v));
     const titan = reserve ? false : sameHull ? prev!.titan : !!hero;
-    const vid = sameHull ? prev!.variant.id : hero ?? pickVariant(this.index, boat.rig, boat.hullClass);
+    const vid = sameHull ? prev!.variant.id : hero ?? pickVariant(this.index, boat.rig, boat.hullClass, boat.id);
     const variant = vid ? kit.hulls.get(vid) : undefined;
     if (!variant) return;
     const loa = titan ? variant.loa : layout.hull?.loa?.[boat.hullClass] ?? CLASS_LOA_FALLBACK[boat.hullClass];
@@ -744,7 +785,7 @@ export class FleetSystem implements WorldSystem {
     if (prev) {
       // `dead` is the coin's state; `wrecked` is how she is drawn this frame (a dead coin under tow is afloat, 07-M6)
       const reserveChanged = prev.reserve !== reserve;
-      const paintChanged = prev.source.brandColor !== boat.brandColor || prev.variant.family !== variant.family || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
+      const paintChanged = prev.source.brandColor !== boat.brandColor || prev.source.brandSecondary !== boat.brandSecondary || prev.variant.family !== variant.family || prev.source.rig !== boat.rig || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
       if (prev.variant !== variant || prev.scale !== scale || prev.dead !== wrecked) {
         const geomFull = this.geomIds.get(variant.id)!;
         const geomLod = this.geomIds.get(`${variant.id}#lod`) ?? geomFull;
@@ -764,7 +805,8 @@ export class FleetSystem implements WorldSystem {
           geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: radius * scale, bollardSlot: null });
       }
       if (prev.source.brandColor !== boat.brandColor) { prev.brand.set(boat.brandColor); flagPigment(boat.brandColor, prev.flagBrand); }
-      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor);
+      // the peg family is the coin's rig (a Titan's kit family is "titan"); the Titan hull key still picks her dye
+      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
       if (prev.source.nullPeg !== boat.nullPeg || reserveChanged) {
         prev.reading = sternLampLit(boat, "under-way"); prev.lit = sternLampLit(boat, "moored");
       }
@@ -793,7 +835,7 @@ export class FleetSystem implements WorldSystem {
       swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
     if (staging) { staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false); rec.posed = false; }
-    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor);
+    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
     return rec;
   }
 
@@ -1057,7 +1099,8 @@ export class FleetSystem implements WorldSystem {
     // the island's authored cove (P7: every slot carries its rank and wreck kit, plus the memorial arc) when it has
     // one; else the sim's wreck slots, composed here
     type AuthoredSlot = { id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank?: number; kit?: string; scale?: number; sits?: "sand" | "water" };
-    const zone = this.layout?.zones.wreckCove as { slots?: AuthoredSlot[]; memorialArc?: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }> } | undefined;
+    const zone = this.layout?.zones.wreckCove as { slots?: AuthoredSlot[]; memorialArc?: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
+      props?: Array<{ kind: string; position: [number, number, number]; headingRad: number; scale?: number; lit?: boolean }> } | undefined;
     const takenIds = new Set([...taken].map((w) => L?.slots[w]?.id));
     const authored = (zone?.slots ?? []).filter((s) => s.rank != null && s.kit && !takenIds.has(s.id));
     const slots: CoveSlot[] = authored.length
@@ -1075,6 +1118,11 @@ export class FleetSystem implements WorldSystem {
       inside: (x: number, z: number) => poly.length < 3 || inPolygon(poly, x, z), toViewer: [Math.sin(yaw), Math.cos(yaw)] as const,
     } : null;
     const pieces = staging.pieces = composeCove(dead, slots, env, arc);
+    // the island's own props (bell, pennants, the warden's hut and lifeboat station, wrack clutter): furniture, no coin
+    if (authored.length) for (const p of zone?.props ?? []) {
+      if (!items.has(p.kind)) continue;
+      pieces.push({ item: p.kind, x: p.position[0], z: p.position[2], h: p.headingRad, scale: p.scale ?? 1, water: false, coin: null, board: false, lit: p.lit === true, rank: -1 });
+    }
     staging.boards = yield* EpitaphBoards.stages(dead);
     const boards = staging.boards;
     const gy = (x: number, z: number) => (ground ? ground.heightAt(x, z) : 0.5);
@@ -1089,7 +1137,8 @@ export class FleetSystem implements WorldSystem {
       // baked pose (heel, burial): set on the sand under her (the lowest of her ends and middle), or on the sea
       const half = it.loa * p.scale * 0.32, fx = Math.sin(p.h) * half, fz = Math.cos(p.h) * half;
       // (a sand wreck in the shallows lies awash: her drifted sand and burial under the water)
-      const y = it.sits === "water" ? sea : p.water ? sea - 0.8 * p.scale : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
+      const hullTop = (it.full.boundingBox ?? (it.full.computeBoundingBox(), it.full.boundingBox))?.max.y ?? 3;
+      const y = it.sits === "water" ? sea : p.water ? sea - waterDraft(hullTop, p.scale) : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
       const inst = this.addInstance(geom);
       this.writePaint(inst, null, "", null);
       const board = p.coin && p.board ? boards.slotOf(p.coin.id) : -1;
@@ -1133,7 +1182,8 @@ export class FleetSystem implements WorldSystem {
     if (!m?.lamp || !ctx) { remove(); return; }
     // Same death and placement retains the prepared wreath, including during an in-flight refresh.
     const f = m.h - Math.PI / 2, fx = Math.sin(f), fz = Math.cos(f), k = m.scale * 0.7;
-    const x = m.lamp[0] + fx * 0.3 * k, z = m.lamp[2] + fz * 0.3 * k, y = gy(x, z) + 0.5 * k;
+    const x = m.lamp[0] + fx * 0.3 * k, z = m.lamp[2] + fz * 0.3 * k;
+    const y = wreathHeight(gy(x, z), this.layout?.seaLevel ?? 0, k, m.lamp[1]);
     const key = `${fresh!.id}:${x}:${y}:${z}:${f}:${k}`;
     if (this.wreath?.userData.preparationKey === key) return;
     remove();
@@ -1452,7 +1502,12 @@ export class FleetSystem implements WorldSystem {
           this.v.set(sx, bob, sz);
         }
         this.q.setFromEuler(this.e);
-        this.m4.compose(this.v, this.q, this.s.setScalar(b.scale * glyph));
+        // v3: a per-coin mast / beam proportion (proportions.ts: only ever trimmed, so the air draft and
+        // footprint envelopes hold); titans, wrecks and the v2 fleet keep the kit's own proportions
+        const sc = b.scale * glyph;
+        if (this.woodblock && !b.titan && !b.wrecked) { const pr = hullProportions(b.id); this.s.set(sc, sc * pr.mast, sc * pr.beam); }
+        else this.s.setScalar(sc);
+        this.m4.compose(this.v, this.q, this.s);
         mesh.setMatrixAt(b.inst, this.m4);
       }
 
@@ -1466,6 +1521,8 @@ export class FleetSystem implements WorldSystem {
       if (b.visible) { st.visible++; if (g === b.geomFull) st.full++; else st.lod++; }
       // pennants: small hulls strike theirs when small on screen (no speckle across the bay)
       b.flag = b.loa >= 12 ? 1 : b.flag ? (px > 55 ? 1 : 0) : (px > 72 ? 1 : 0);
+      // v3 Atlas: a swollen glyph under way keeps her brand pennant flying (the kit pennant: no extra draw)
+      if (moving && glyph > ATLAS_PENNANT_GLYPH) b.flag = 1;
       const far = b.hi > 0.05 || b.wrecked ? 0 : 1 - THREE.MathUtils.smoothstep(px, SPAR_FAR, SPAR_NEAR);
       // Analytical shapes and their supporting mast survive decorative flag range and rig culling.
       const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale * glyph, b.loa, pxPerM / b.dist);
@@ -1521,7 +1578,8 @@ export class FleetSystem implements WorldSystem {
         b.flag = 0;
       }
       if (poseHull) {
-        const cover = b.reserve ? RESERVE_LINEN : b.brand;
+        // (v3: the cover, pennant and boot-top take her colours in the earth pigment, outside the One Scarlet band)
+        const cover = b.reserve ? RESERVE_LINEN : this.woodblock ? b.flagBrand : b.brand;
         this.writeData(b.inst, b.wrecked ? 0 : 1 - sail, b.wrecked ? 0 : b.swing, b.hi, cover.r, cover.g, cover.b, b.wrecked ? -2 : b.slot, b.wrecked ? 0 : b.flag, far, b.struck);
         // 06-F6: the stern lantern's glass is lit exactly when her stern / riding lamp is (sternLampLit: a peg reading;
         // moored, the hash-picked minority) — the same flag as the riding light below, by day too (dimmed by uLamp)

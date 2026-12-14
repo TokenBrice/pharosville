@@ -145,7 +145,12 @@ export const aggregateBudgets = {
   // vendor-rendering, CSS, and every first-frame byte cap in scripts/perf/budgets.json inside existing
   // ceilings while moving aggregate Total JS to 3,307,376 B raw / 1,063,272 B gzip. Re-baselined to
   // measured + 5%, rounded up.
-  maxJsRawBytes: 3_472_745,
+  // Re-baselined 2026-12-14 for PharosVille v2.1 Wave 1 (Brand-colored woodblock sails, 6 sail motifs, Titan livery
+  // fix, Law 4 night cloth cap, instanced woodblock dome-welded flora on v3, quantized OcclusionBVH v2 with validation):
+  // entry, harbour-app, DetailPanels, vendor-rendering, CSS, Total JS gzip (1,093,608 B vs 1,116,436 B cap), and all
+  // first-frame byte caps pass inside existing ceilings while aggregate Total JS raw reached 3,473,998 B (+1,253 B over
+  // the 2026-11-26 ceiling). Re-baselined maxJsRawBytes to measured + 5%, rounded up; maxJsGzipBytes unchanged.
+  maxJsRawBytes: 3_647_698,
   maxJsGzipBytes: 1_116_436,
 };
 

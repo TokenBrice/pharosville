@@ -142,6 +142,7 @@ describe("atmospheric rain, splashes and storm lightning", () => {
         uSdf: { value: tex },
         uSdfBounds: { value: new THREE.Vector4(-500, -500, 500, 500) },
         uSceneCenter: { value: new THREE.Vector2(10, -20) },
+        uMainlandFade: { value: 0 },
       };
       services.set("ocean", { shared, coastAt: () => 200, setSeaState: () => {} });
 
@@ -149,6 +150,7 @@ describe("atmospheric rain, splashes and storm lightning", () => {
       expect(groundMat.uniforms.uOceanOn.value).toBe(1);
       expect(groundMat.uniforms.uSdf).toBe(shared.uSdf);
       expect(groundMat.uniforms.uSceneCenter).toBe(shared.uSceneCenter);
+      expect(groundMat.uniforms.uMainlandFade).toBe(shared.uMainlandFade);
     } finally {
       weather.dispose(ctx);
       tex.dispose();

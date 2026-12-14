@@ -570,21 +570,21 @@ export class Engine {
     this.rendered.boats = fleet?.boats ?? 0;
     this.rendered.drawn = fleet?.drawn ?? this.rendered.boats;
     this.stats.renderedRevision = this.rendered.revision;
-    this.stats.renderedBoats = this.rendered.boats;
+    this.stats.renderedBoats = this.rendered.drawn;
     if (!this.ctx.assets.decorationsReady) {
       const now = performance.now();
       this.firstRenderedAt ??= now;
       const readiness = this.ctx.services.get("readiness"), model = this.ctx.services.get("model");
       const complete = model?.hasFleet && readiness?.prepared && readiness.revision > 0
-        && this.rendered.revision === readiness.revision && this.rendered.boats === readiness.boats;
+        && this.rendered.revision === readiness.revision && this.rendered.drawn === readiness.boats;
       const snapshot = this.ctx.services.get("feed")?.payloads.stablecoins;
-      const boatless = model?.boats.length === 0 && this.rendered.boats === 0;
+      const boatless = model?.boats.length === 0 && this.rendered.drawn === 0;
       const waiting = snapshot === undefined || snapshot.data === null || this.ctx.services.get("simulation-status")?.unavailable;
       this.ctx.assets.decorationsReady = !!complete || (!!boatless && !!waiting && now - this.firstRenderedAt >= 2000);
       if (this.ctx.assets.decorationsReady) performance.mark("pv:decorations-enabled");
     }
     if (this.firstFrameMs === null) performance.mark("pv:first-frame");
-    if (this.stats.firstFleetFrameMs === null && this.rendered.boats > 0) {
+    if (this.stats.firstFleetFrameMs === null && this.rendered.drawn > 0) {
       this.stats.firstFleetFrameMs = Math.round(performance.now() - this.startMs);
       performance.mark("pv:first-fleet-frame");
       this.warmQuality();

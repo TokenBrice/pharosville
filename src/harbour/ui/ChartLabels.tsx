@@ -77,6 +77,69 @@ export function highestOnScreen(points: ReadonlyArray<ScreenPoint | null>, out: 
   return found ? out : null;
 }
 
+/** Where an outer island's cartouche stands this frame: its box's top-left, the shore pin it hangs from, and the side. */
+export interface CartoucheSpot { x: number; y: number; pinX: number; pinY: number; /** Hung below the coast, its leader running up. */ below: boolean }
+
+/** The cartouche stays this far (px) inside the viewport (as the cull does) and this far from occupied overlays. */
+const EDGE = 4, CLEAR = 6;
+
+/**
+ * An outer island's cartouche spot (box w × h) against its projected rim. By default it hangs `lift` px over the coast
+ * point standing highest on screen (clear of the summit). Where that box meets an occupied overlay (the corner mark,
+ * an open sheet, the hover tag) or the viewport's edge, it is never simply culled: it slides aside along the same pin
+ * on an angled leader; else it hangs over the highest rim point that does clear; else it flips below the coast's lowest
+ * point on screen, its leader running up. Only when every spot is blocked does it keep the default (and the cull drops
+ * it). Null when no rim point is on screen.
+ */
+export function placeCartouche(rim: ReadonlyArray<ScreenPoint | null>, w: number, h: number, vp: { w: number; h: number },
+  occupied: readonly LabelBox[], out: CartoucheSpot, peakY: number | null = null, lift = ISLAND_LIFT): CartoucheSpot | null {
+  const liftAt = (y: number) => (peakY == null ? lift : Math.min(MAX_LIFT, Math.max(lift, y - peakY + PEAK_CLEAR)));
+  const fits = (x: number, y: number) => x >= EDGE && y >= EDGE && x + w <= vp.w - EDGE && y + h <= vp.h - EDGE
+    && !occupied.some((o) => o.visible && x < o.x + o.w + CLEAR && x + w + CLEAR > o.x && y < o.y + o.h + CLEAR && y + h + CLEAR > o.y);
+  const set = (x: number, y: number, pin: ScreenPoint, below: boolean) => { out.x = x; out.y = y; out.pinX = pin.x; out.pinY = pin.y; out.below = below; return out; };
+  let top: ScreenPoint | null = null, low: ScreenPoint | null = null;
+  for (const q of rim) {
+    if (!q?.visible) continue;
+    if (!top || q.y < top.y) top = q;
+    if (!low || q.y > low.y) low = q;
+  }
+  if (!top || !low) return null;
+  // 1. over the highest coast point, then slid aside on the same pin (an angled leader)
+  const y0 = top.y - h - liftAt(top.y);
+  for (const dx of [0, w / 2 + 12, -(w / 2 + 12), w, -w]) {
+    const x = top.x - w / 2 + dx;
+    if (fits(x, y0)) return set(x, y0, top, false);
+  }
+  // 2. over the highest coast point whose own spot clears
+  let best: ScreenPoint | null = null;
+  for (const q of rim) {
+    if (!q?.visible || (best && q.y >= best.y)) continue;
+    if (fits(q.x - w / 2, q.y - h - liftAt(q.y))) best = q;
+  }
+  if (best) return set(best.x - w / 2, best.y - h - liftAt(best.y), best, false);
+  // 3. flipped below the coast's lowest point on screen, the leader running up to it
+  const yb = low.y + lift;
+  for (const dx of [0, w / 2 + 12, -(w / 2 + 12)]) {
+    const x = low.x - w / 2 + dx;
+    if (fits(x, yb)) return set(x, yb, low, true);
+  }
+  return set(top.x - w / 2, y0, top, false);
+}
+
+/**
+ * The leader's CSS transform and length from the slip to its pin: it leaves the slip's bottom centre (CSS: top 100%,
+ * 1 px down), or its top centre when the slip hangs below, and runs straight to the pin, rotated about that end.
+ */
+export function leaderGeometry(box: Pick<LabelBox, "x" | "y" | "w" | "h">, pinX: number, pinY: number, below: boolean): { length: number; transform: string } {
+  const ox = box.x + box.w / 2, oy = below ? box.y : box.y + box.h + 1;
+  const dx = pinX - ox, dy = pinY - oy, length = Math.max(0, Math.hypot(dx, dy) - 1);
+  if (!below && Math.abs(dx) < 0.5) return { length: Math.max(0, dy - 1), transform: "none" };
+  // rotated about its own centre (the CSS default), then moved so its top end sits on the slip's edge
+  const th = Math.atan2(-dx, dy), half = length / 2;
+  const tx = -half * Math.sin(th), ty = (below ? -(box.h + 1) : 0) - half + half * Math.cos(th);
+  return { length, transform: `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) rotate(${th.toFixed(4)}rad)` };
+}
+
 /** The tier the camera stands in: the Atlas letters its islands, the Passage keeps its ma, the Waterline is cinema. */
 function tierOf(store: HarbourUIStore, waterlineCut: number): "atlas" | "passage" | "waterline" {
   const rig = store.ctx.rig;
@@ -113,7 +176,7 @@ export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBo
   const leaders = useRef<Array<HTMLElement | null>>([]);
   const pts = useRef<ScreenPoint[]>([]);
   const rimPts = useRef<ScreenPoint[]>([]);
-  const rimTop = useRef<ScreenPoint>({ x: 0, y: 0, visible: false });
+  const spots = useRef<CartoucheSpot[]>([]);
   const peakPt = useRef<ScreenPoint>({ x: 0, y: 0, visible: false });
   const feet = useRef<ScreenPoint[]>([]);
   const boxes = useRef<LabelBox[]>([]);
@@ -126,6 +189,7 @@ export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBo
     const { hover, selected, chartMode: names } = store.getSnapshot();
     const tier = tierOf(store, waterlineCut);
     const lettered = store.ctx.services.get("identity")?.labels, distance = store.ctx.rig.distance;
+    const occupied = [...(overlays?.current ?? []), ...(tagBox ? [tagBox.current] : [])];
     for (let i = 0; i < labels.length; i++) {
       const l = labels[i], el = refs.current[i];
       const pt = (pts.current[i] ??= { x: 0, y: 0, visible: false });
@@ -133,18 +197,18 @@ export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBo
       const wanted = tier === "waterline" ? false : tier === "atlas" ? l.kind === "island" || names : names;
       if (!wanted) { box.visible = false; continue; }
       let p = l.at ? project(store, l.at, pt) : store.picking.screenPosition(l.hit, pt);
-      let lift = l.kind === "boat" ? 10 : l.kind === "island" ? ISLAND_LIFT : 0;
-      if (l.rim?.length) {
-        // pin to the coast's highest point on screen, the slip hanging over the water beyond it (clear of the summit)
-        const shots = l.rim.map((v, k) => project(store, v, (rimPts.current[k] ??= { x: 0, y: 0, visible: false })));
-        const shore = highestOnScreen(shots, rimTop.current);
-        if (shore) {
-          pt.x = shore.x; pt.y = shore.y; pt.visible = true; p = pt;
-          const top = l.peak ? project(store, l.peak, peakPt.current) : null;
-          if (top?.visible) lift = Math.min(MAX_LIFT, Math.max(lift, shore.y - top.y + PEAK_CLEAR));
-        }
-      }
+      const lift = l.kind === "boat" ? 10 : l.kind === "island" ? ISLAND_LIFT : 0;
       const { w, h } = measurements.get(el);
+      const spot = (spots.current[i] ??= { x: 0, y: 0, pinX: 0, pinY: 0, below: false });
+      let placed: CartoucheSpot | null = null;
+      if (l.rim?.length) {
+        // pin to the coast's highest point on screen, the slip hanging over the water beyond it (clear of the summit),
+        // else to a spot clear of the chrome and the viewport's edge (placeCartouche), never simply culled
+        const shots = l.rim.map((v, k) => project(store, v, (rimPts.current[k] ??= { x: 0, y: 0, visible: false })));
+        const top = l.peak ? project(store, l.peak, peakPt.current) : null;
+        placed = placeCartouche(shots, w, h, vp, occupied, spot, top?.visible ? top.y : null);
+        if (placed) { pt.x = placed.pinX; pt.y = placed.pinY; pt.visible = true; p = pt; }
+      }
       // the hover tag already names this target: one name per object
       let visible = !!p?.visible && w > 0 && !sameHit(l.hit, hover) && !sameHit(l.hit, selected);
       // so does the sea's own lettering (D18), the chart's convention for its zones: while the print is past half ink
@@ -157,10 +221,10 @@ export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBo
         visible = !!foot?.visible && !store.picking.hidden(l.hit.id);
       }
       box.w = w; box.h = h; box.visible = visible;
-      box.x = (p?.x ?? 0) - w / 2; box.y = (p?.y ?? 0) - h - lift;
+      if (placed) { box.x = placed.x; box.y = placed.y; }
+      else { box.x = (p?.x ?? 0) - w / 2; box.y = (p?.y ?? 0) - h - lift; spot.below = false; }
       if (l.kind === "island") { const foot = (feet.current[i] ??= { x: 0, y: 0, visible: false }); foot.x = p?.x ?? 0; foot.y = p?.y ?? 0; foot.visible = visible; }
     }
-    const occupied = [...(overlays?.current ?? []), ...(tagBox ? [tagBox.current] : [])];
     for (const box of boxes.current.slice(0, labels.length)) {
       if (box.visible && occupied.some((overlay) => overlay.visible && overlaps(box, overlay, 6))) box.visible = false;
     }
@@ -178,7 +242,13 @@ export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBo
       if (!keep[i]) continue;
       setStyle(el, "transform", `translate3d(${devicePx(b.x)}px, ${devicePx(b.y)}px, 0)`);
       const lead = leaders.current[i], foot = feet.current[i];
-      if (lead && foot && (labels[i].kind === "boat" || labels[i].kind === "island")) setStyle(lead, "height", `${Math.max(0, foot.y - (b.y + b.h) - 1).toFixed(1)}px`);
+      if (lead && foot && labels[i].kind === "boat") setStyle(lead, "height", `${Math.max(0, foot.y - (b.y + b.h) - 1).toFixed(1)}px`);
+      else if (lead && foot && labels[i].kind === "island") {
+        // straight to the pin: plumb under the slip by default, angled when it slid aside, running up when it hangs below
+        const g = leaderGeometry(b, foot.x, foot.y, spots.current[i]?.below ?? false);
+        setStyle(lead, "height", `${g.length.toFixed(1)}px`);
+        setStyle(lead, "transform", g.transform);
+      }
     }
   });
 

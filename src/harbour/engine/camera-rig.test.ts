@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { buildOcclusionBVH, deserializeOcclusionBVH } from "./bvh";
+import { buildOcclusionBVH, deserializeOcclusionBVH, pointInsideOcclusionBVH, sphereIntersectsOcclusionBVH } from "./bvh";
 import * as THREE from "three";
 import layoutJson from "../data/layout.json";
 import { waterlineRail } from "../layout/framing";
@@ -233,14 +233,16 @@ describe("continuous altitude", () => {
     expect(r.camera.position.equals(before)).toBe(true);
   });
 
-  it("keeps the swept eye clear of a cliff, then extends gradually", () => {
+  it("keeps the camera eye clear of a cliff it touches, then extends gradually once clear", () => {
     const r = archipelago();
-    const wall = buildOcclusionBVH(new Float32Array([-30,0,80, 30,0,80, 0,100,80]));
+    // Sheer cliff taller than the eye escape lift directly at the eye's z ≈ 396
+    const wall = buildOcclusionBVH(new Float32Array([-40, 0, 396, 40, 0, 396, 40, 340, 396, -40, 0, 396, 40, 340, 396, -40, 340, 396]));
     r.setOcclusionBVH(wall);
-    expect(r.camera.position.z).toBeLessThan(78);
-    expect(r.camera.position.z).toBeGreaterThan(70);
-    r.orbit(10);
-    r.update(0.2);
+    expect(r.camera.position.z).toBeLessThan(393);
+    expect(r.camera.position.z).toBeGreaterThan(386);
+    expect(sphereIntersectsOcclusionBVH(wall, r.camera.position.x, r.camera.position.y, r.camera.position.z, 3.4)).toBe(false);
+    r.orbit(rad(45));
+    r.update(0.1);
     expect(r.camera.position.length()).toBeLessThan(410);
     r.update(3);
     expect(r.camera.position.length()).toBeCloseTo(410);
@@ -543,17 +545,19 @@ describe("Van Wijk–Nuij flights", () => {
 });
 
 describe("collision: a smooth pitch lift before any retraction", () => {
-  it("lifts the boom over a low wall and extends it again, leaving the semantic pitch alone", () => {
+  it("lifts the eye over a low wall and extends it again, leaving the semantic pitch alone", () => {
     const r = archipelago();
-    r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([-60, 0, 80, 60, 0, 80, 0, 30, 80])));
-    expect(r.camera.position.z).toBeLessThan(80);
+    // A ledge right where the eye stands (z ≈ 396, y ≈ 106), rising to y = 122 so a small pitch lift clears it
+    const wall = buildOcclusionBVH(new Float32Array([-60, 0, 396, 60, 0, 396, 60, 122, 396, -60, 0, 396, 60, 122, 396, -60, 122, 396]));
+    r.setOcclusionBVH(wall);
+    expect(r.camera.position.z).toBeLessThan(394);
     let prev = r.camera.position.clone(), worst = 0;
     for (let i = 0; i < 180; i++) { r.update(1 / 60); worst = Math.max(worst, r.camera.position.distanceTo(prev)); prev = r.camera.position.clone(); }
     expect(r.collisionLift).toBeGreaterThan(0);
     expect(r.collisionLift).toBeLessThanOrEqual(rad(15) + 1e-9);
     expect(r.camera.position.length()).toBeCloseTo(410, 0);
     expect(r.pitch).toBe(rad(15));
-    expect(worst).toBeLessThan(40);
+    expect(worst).toBeLessThan(15);
   });
 });
 
@@ -800,14 +804,17 @@ describe("Wave 1 gate: the director's counters and modes", () => {
 });
 
 describe("Wave 1 gate: the cursor anchor holds on the drawn, collision-lifted pose", () => {
-  /** A broad wall across the boom at −120° orbit, just tall enough to hold the boom up 12.5°. */
+  /** A broad plateau under the eye at −120° orbit, just tall enough to hold the eye up 12.5°. */
   const lifted = () => {
     const r = archipelago();
     r.orbit(rad(-120));
     r.update(10);
-    const ux = Math.sin(r.yaw), uz = Math.cos(r.yaw), vx = uz, vz = -ux, cx = 200 * ux, cz = 200 * uz, H = 96, W = 150;
-    const a = [cx - W * vx, 0, cz - W * vz], b = [cx + W * vx, 0, cz + W * vz], c = [cx + W * vx, H, cz + W * vz], d = [cx - W * vx, H, cz - W * vz];
-    r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([...a, ...b, ...c, ...a, ...c, ...d])));
+    const ux = Math.sin(r.yaw), uz = Math.cos(r.yaw), vx = uz, vz = -ux, H = 176, W = 200;
+    const d0 = 300, d1 = 430;
+    // Outward +Y plateau roof from d = 300..430 along the -120 deg orbit ray (eye sits over d ≈ 364..396)
+    const a = [d0 * ux - W * vx, H, d0 * uz - W * vz], b = [d0 * ux + W * vx, H, d0 * uz + W * vz];
+    const c = [d1 * ux + W * vx, H, d1 * uz + W * vz], d = [d1 * ux - W * vx, H, d1 * uz - W * vz];
+    r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([...a, ...c, ...b, ...a, ...d, ...c])));
     for (let i = 0; i < 300; i++) r.update(1 / 60);
     return r;
   };
@@ -827,6 +834,60 @@ describe("Wave 1 gate: the cursor anchor holds on the drawn, collision-lifted po
       r.update(1);
       const [px, py] = screenPx(r, A);
       expect(Math.hypot(px - x, py - y)).toBeLessThan(1);
+    }
+  });
+});
+
+describe("Heptastadion Arch & landmark smoothness (shipped occlusion BVH)", () => {
+  const L = layoutJson as unknown as HarbourLayout;
+  const occlusion = deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url)))));
+  const br = L.bridges![0];
+  const archCenter: [number, number, number] = [(br.a[0] + br.b[0]) / 2, 12, (br.a[1] + br.b[1]) / 2];
+
+  function runPath(start: Parameters<CameraRig["applyPreset"]>[0], step: (r: CameraRig, i: number) => void, steps: number) {
+    const cam = new THREE.PerspectiveCamera(40, 1.6, 1, 20000);
+    const rig = new CameraRig(cam, L.camera);
+    rig.seaLevel = L.seaLevel;
+    rig.bounds.min.set(...L.camera.panClamp.min);
+    rig.bounds.max.set(...L.camera.panClamp.max);
+    rig.setOcclusionBVH(occlusion);
+    rig.applyPreset(start, true);
+    rig.update(1 / 60);
+    let prev = cam.position.clone(), worst = 0, clips = 0;
+    for (let i = 0; i < steps; i++) {
+      step(rig, i);
+      rig.update(1 / 60);
+      worst = Math.max(worst, cam.position.distanceTo(prev));
+      if (sphereIntersectsOcclusionBVH(occlusion, cam.position.x, cam.position.y, cam.position.z, 0.8)
+        || pointInsideOcclusionBVH(occlusion, cam.position.x, cam.position.y, cam.position.z) !== null) clips++;
+      prev = cam.position.clone();
+    }
+    return { worst, clips };
+  }
+
+  it("never jumps when panning south, east-west, or wheel-zooming across the Heptastadion Arch from Heart", () => {
+    const heart = { ...L.camera.presets.heart!, target: [...L.camera.presets.heart!.target] as [number, number, number] };
+    expect(runPath(heart, (r) => { r.setGrab(true); r.pan(0, 2); }, 180)).toEqual({ worst: expect.any(Number), clips: 0 });
+    expect(runPath(heart, (r) => { r.setGrab(true); r.pan(0, 2); }, 180).worst).toBeLessThan(5);
+    expect(runPath({ target: [-120, 12, 20], distance: 220, pitchDeg: 16, yawDeg: 0, fovDeg: 40 }, (r) => { r.setGrab(true); r.pan(2, 0); }, 160).worst).toBeLessThan(5);
+    const zoomRes = runPath(heart, (r, i) => { if (i % 6 === 0 && i < 90) r.zoomAt(0.88, 100, 150, 1000); }, 120);
+    expect(zoomRes.clips).toBe(0);
+    expect(zoomRes.worst).toBeLessThan(10);
+  });
+
+  it("orbits smoothly 360° around the Heptastadion Arch, Acropolis, and Pharos without jumps or stone clipping", () => {
+    const cases: Array<[Parameters<CameraRig["applyPreset"]>[0], number]> = [
+      [{ target: archCenter, distance: 180, pitchDeg: 18, yawDeg: 0, fovDeg: 40 }, 8],
+      [{ target: archCenter, distance: 90, pitchDeg: 8, yawDeg: 0, fovDeg: 44 }, 8],
+      [{ target: [130, 16, -70], distance: 220, pitchDeg: 16, yawDeg: 0, fovDeg: 40 }, 8],
+      [{ target: [130, 14, -70], distance: 95, pitchDeg: 8, yawDeg: 0, fovDeg: 44 }, 8],
+      [{ target: [-125, 16, -120], distance: 220, pitchDeg: 15, yawDeg: 0, fovDeg: 40 }, 8],
+      [{ target: [-125, 16, -120], distance: 80, pitchDeg: 8, yawDeg: 0, fovDeg: 44 }, 8],
+    ];
+    for (const [start, cap] of cases) {
+      const { worst, clips } = runPath(start, (r) => { r.setGrab(true); r.orbit(rad(1.5)); }, 240);
+      expect(clips).toBe(0);
+      expect(worst).toBeLessThan(cap);
     }
   });
 });

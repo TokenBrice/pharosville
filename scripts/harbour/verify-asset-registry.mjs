@@ -30,7 +30,7 @@ for (const file of registry.files) {
     assert.throws(() => readAssetPack(invalid), /directory/);
   }
 }
-assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 61]);
+assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 73]);
 // Every GLB shipped under public/harbour (kit, civic, v2 legacy and the v3 archipelago cells) has exactly one transport.
 const walk = async (dir) => (await Promise.all((await readdir(dir, { withFileTypes: true }))
   .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
@@ -107,4 +107,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 61/17 pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 73/17 pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);

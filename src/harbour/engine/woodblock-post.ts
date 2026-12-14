@@ -25,7 +25,7 @@
 import * as THREE from "three";
 import { Effect, Pass } from "postprocessing";
 import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
-import { WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_GLSL } from "../world/shaders/woodblock";
+import { WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_GLSL } from "../world/shaders/woodblock";
 import type { HiddenKeylinePass } from "./hidden-keyline";
 export { HiddenKeylinePass, KeylineSignals } from "./hidden-keyline";
 
@@ -338,6 +338,15 @@ export class WoodblockMRTPass extends Pass {
  */
 export const KEYLINE_PX = { min: 0.6, base: 1.3, max: 2.2 } as const;
 
+/**
+ * Normal-crease ink (1 − dot of neighbouring view normals): the stroke opens at `lo` and is full at `hi`. Wave 3B raised
+ * it from 0.42 (~55°) to 0.62 (~68°), so the sumi line traces graceful island profiles, coping lips and stone courses
+ * instead of the polygonal seams of smooth spline-sculpted terrain; silhouettes, `_objectid` edges and depth steps are
+ * untouched. Terrain-weighted pixels (ink weight inside the `terrainInk` band) and thin pixels attenuate their remaining interior creases further.
+ * Gate 3 narrowed the band to [0.68, 0.78): it brackets hb_wb_terrain's packed 0.72 and leaves the fleet sails (0.613) out.
+ */
+export const KEYLINE_CREASE = { lo: 0.62, hi: 0.86, terrainInk: [0.68, 0.78] as const, terrainK: 0.6 } as const;
+
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 in vec2 vUv;
@@ -408,13 +417,16 @@ void main() {
     vec4 f1 = wbFlags(r1.a), f2 = wbFlags(r2.a);
     float near1 = 1.0 - smoothstep(0.01, 0.03, abs(rel.y)), near2 = 1.0 - smoothstep(0.01, 0.03, abs(rel.w));
     if (f1.x > 0.5) {
-      crease = max(crease, near1 * smoothstep(0.42, 0.76, 1.0 - dot(nc, wbOctDecode(r1.rg))));
+      crease = max(crease, near1 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, wbOctDecode(r1.rg))));
       idEdge = max(idEdge, near1 * step(0.5, abs(floor(r1.b * 255.0 + 0.5) - oid)));
     }
     if (f2.x > 0.5) {
-      crease = max(crease, near2 * smoothstep(0.42, 0.76, 1.0 - dot(nc, wbOctDecode(r2.rg))));
+      crease = max(crease, near2 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, wbOctDecode(r2.rg))));
       idEdge = max(idEdge, near2 * step(0.5, abs(floor(r2.b * 255.0 + 0.5) - oid)));
     }
+    // terrain (ink weight ${WOODBLOCK_KIND_FLAGS.terrain.ink}) and thin foliage / ground cover: interior facet creases soften further
+    float terrainInk = step(${KEYLINE_CREASE.terrainInk[0].toFixed(2)}, inkW) * (1.0 - step(${KEYLINE_CREASE.terrainInk[1].toFixed(2)}, inkW));
+    crease *= mix(1.0, ${KEYLINE_CREASE.terrainK.toFixed(2)}, max(terrainInk, thin));
     sunFace = dot(nc, normalize(uSunView));
     float under = smoothstep(0.0, 0.7, -dot(nc, normalize(uUpView)));
     float lit = smoothstep(0.15, 0.75, sunFace) * clearSky * (1.0 - uNight);

@@ -12,6 +12,22 @@ export interface PharosVilleChangelogEntry {
 
 export const PHAROSVILLE_CHANGELOG: PharosVilleChangelogEntry[] = [
   {
+    id: "2026-12-14-sails-and-shores",
+    version: PHAROSVILLE_RELEASE_VERSIONS.sailsAndShores,
+    date: "2026-12-14",
+    title: "Sails and Shores",
+    summary: "The archipelago opens into a full 360-degree ring of ports, Wreck Cove gains a basalt headland cradling all 92 dead stablecoins, the islands shed their boxy facets for curved terraces, instanced groves and living groundcover, and the USD fleet unfurls brand-coloured sails across six new Mediterranean hull rigs with jump-free camera motion around the Heptastadion Arch.",
+    bullets: [
+      "Full 360-degree harbour ring: Hyperliquid L1 moves onto the north-west arc with its own western approach lane, BSC and Solana tuck comfortably inside the pan clamp, moored outer-port hulls stay calm in swell, and Atlas cartouches adapt cleanly so all eight chain labels stay clear of the HUD.",
+      "Wreck Cove for all 92 dead stablecoins: a dark-basalt crescent headland, curving sand strand, submerged shelf and six solid sea stacks replace the three-wreck open-water stub. Every historical failure is staged and individually pickable, the four billion-dollar collapses (BUSD, UST, FEI, USDN) rest as monumental great hulks, twenty memorial posts line the ridge foot, and the warden hut and lifeboat station glow warmly after dusk.",
+      "Sculpted terraces, instanced botany and woodblock groundcover: flat-shaded polygon steps give way to curved Catmull-Rom contours, battered ishigaki masonry, 29 iwakura boulder outcrops, smooth Koi Lagoon and Stroll Garden paths, 753 GPU-instanced woodblock trees over a compact 16-bit occlusion BVH, nearly ten thousand ground-tinted grass, shrub and rock tufts, and shin-hanga bokashi washes tuned across summer, winter and Law 4 night lighting.",
+      "Brand-coloured sails and six new Mediterranean USD rigs: sails now carry each coin's harmonized brand colours across six woodblock motifs with cream hems, non-USD currency header bands, repaired Titan liveries, full LOD sail motifs, and a strict One Scarlet firewall. Six new Blender hulls and rigs (akatos, lembos, ponto, myoparo, gaulos and artemon, plus LODs) break up USD hull uniformity with flush furled yards and deterministic per-coin selection.",
+      "Smooth eye-clearance camera around the Heptastadion Arch: interactive collision now checks the camera eye's own clearance and solid interior rather than snapping along the full target-to-eye boom, eliminating sudden view jumps when panning, zooming or orbiting around the bridge, Acropolis or Pharos while keeping the camera clear of stone and free beneath the central arch.",
+      "Refreshed arrival artwork: day and night arrival posters and the Open Graph card are re-rendered directly from this archipelago on a real GPU while holding static first-frame and media byte budgets.",
+    ],
+    source: "Collected from `release/v2.1.0` after v2.0.0: a four-theme refinement pass covering 360-degree harbour distribution, the complete 92-wreck basalt Wreck Cove, smooth spline terrain with instanced woodblock flora and MRT groundcover, brand-coloured sails with six new Blender Mediterranean USD rigs, and eye-clearance camera collision around the Heptastadion Arch. Verified on real GPU (RTX 5070 Ti Vulkan) at ~60 fps (1.12–1.29 ms GPU p50, 0 console errors), passing full static validation, 126/126 GLB asset-registry and rig air-draft checks, and all bundle and first-frame byte budgets (~3.14 MB Brotli). All core analytical market mappings, the desktop viewport gate, and the Rule of One Scarlet remain intact.",
+  },
+  {
     id: "2026-12-13-the-woodblock-archipelago",
     version: PHAROSVILLE_RELEASE_VERSIONS.theWoodblockArchipelago,
     date: "2026-12-13",

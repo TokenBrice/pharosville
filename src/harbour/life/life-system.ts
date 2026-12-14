@@ -292,8 +292,10 @@ export class LifeSystem implements WorldSystem {
     const lagoon = hole ? lagoonFrom(hole, sea) : null;
     if (lagoon) { this.koi = new Koi(lagoon, mats); this.group.add(this.koi.mesh); }
 
-    // tōrō-nagashi: lanterns adrift on Wreck Cove's water on a dead coin's anniversary (hidden, count 0, otherwise)
-    const site = toroSiteFrom(layout.zones?.wreckCove?.polygon ?? [], sea);
+    // tōrō-nagashi: lanterns adrift on Wreck Cove's water (its bay inside the horns) on a dead coin's anniversary
+    // (hidden, count 0, otherwise)
+    const cove = layout.zones?.wreckCove;
+    const site = toroSiteFrom(cove?.bay ?? cove?.polygon ?? [], sea);
     if (site) {
       if (ocean) site.clear = (x, z) => ocean.coastAt(x, z) > 2;
       this.toro = new ToroNagashi(site, (hooks) => chainedKitMaterial(mats, "toro", hooks));

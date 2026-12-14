@@ -10,8 +10,8 @@ Regenerate with `npm run docs:runtime-facts`; verify with `npm run check:runtime
 - World: The Harbour, one three.js WebGL2 Engine (`src/harbour/engine/`) mounted by `src/harbour/app/harbour-app.tsx`
 - Renderer failure fallback: the first-paint poster stays up with the arrival guide and Pharos links; no alternate renderer
 - Runtime media namespace: `/harbour/`
-- Latest app version: `v2.0.0` (`theWoodblockArchipelago`)
-- Latest changelog entry: `2026-12-13-the-woodblock-archipelago` / `v2.0.0` / 2026-12-13 / The Woodblock Archipelago
+- Latest app version: `v2.1.0` (`sailsAndShores`)
+- Latest changelog entry: `2026-12-14-sails-and-shores` / `v2.1.0` / 2026-12-14 / Sails and Shores
 
 ## Viewport Gate
 
@@ -64,7 +64,7 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Detail panels lazy chunk: raw <= 189 KiB, gzip <= 58 KiB
 - Three.js renderer chunk: raw <= 960 KiB, gzip <= 276 KiB
 - Harbour CSS: raw <= 53 KiB, gzip <= 12 KiB
-- Total JS: raw <= 3,391 KiB, gzip <= 1,090 KiB
+- Total JS: raw <= 3,562 KiB, gzip <= 1,090 KiB
 
 ## Workflow Gates
 

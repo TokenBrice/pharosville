@@ -30,7 +30,14 @@ export const ATLAS_GLYPH_GAP = 0.9;
 /** Neighbour reach (m) of the spacing clamp: past it two hulls cannot meet at ATLAS_GLYPH_MAX. */
 export const ATLAS_GLYPH_REACH = 40;
 /** Extra horizontal broadening of the sail cloth about its mast at full Atlas (shaders/woodblock-fleet.ts). */
-export const ATLAS_SAIL_BROADEN = 0.16;
+export const ATLAS_SAIL_BROADEN = 0.2;
+/**
+ * Share of the distance haze (world/aerial.ts) an Atlas-enlarged sail is exempt from at full Atlas (woodblock program
+ * only; eased in with ATLAS_GLYPH_RAMP), so the brand cloth is not washed out to the haze at altitude.
+ */
+export const ATLAS_SAIL_HAZE_KEEP = 0.45;
+/** A hull under way whose glyph swell exceeds this keeps her brand pennant flying at the Atlas (fleet-system). */
+export const ATLAS_PENNANT_GLYPH = 1.05;
 
 const smooth = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));

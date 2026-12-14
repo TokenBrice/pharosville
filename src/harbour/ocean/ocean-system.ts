@@ -52,6 +52,8 @@ export interface OceanService {
     uSdf: THREE.IUniform<THREE.Texture>;
     uSdfBounds: THREE.IUniform<THREE.Vector4>;
     uSceneCenter: THREE.IUniform<THREE.Vector2>;
+    /** 1: v2 (the retired mainland SDF fades out 470..560 m from the scene centre); 0: v3 (the archipelago SDF spans the chart). */
+    uMainlandFade: THREE.IUniform<number>;
   };
 }
 
@@ -317,6 +319,7 @@ export class OceanSystem implements WorldSystem {
       uSdf,
       uSdfBounds,
       uSceneCenter,
+      uMainlandFade: { value: this.woodblock ? 0 : 1 },
     };
 
     const gridUniforms = this.projectedGrid?.uniforms ?? {

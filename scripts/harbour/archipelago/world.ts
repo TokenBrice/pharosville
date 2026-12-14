@@ -7,6 +7,7 @@ import { slotFootprint } from "../../../src/harbour/sim/footprint";
 import fleet from "../../../src/harbour/sim/hull-footprints.json";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import requirements from "../blender/island/capacity.json";
+import { composeCove, COVE_LABEL, COVE_STACKS, CoveGround, coveGrid, coveOutline, coveStackOutline, coveZone } from "./cove";
 
 export type World = HarbourLayout & Required<Pick<HarbourLayout,
   "islands" | "bridges" | "lanesV3" | "waterfalls" | "archipelago" | "moorings" |
@@ -154,11 +155,11 @@ export const ports: PortSpec[] = [
   { chain: "Ethereum", elevation: 36, target: 335, flags: 2, origin: [262, -128], facing: 0, runs: [176, 214, 228, 204, 186] },
   { chain: "Tron", elevation: 22, target: 16, flags: 2, at: [306, -410], facing: -42 * deg, runs: [34, 46], back: 34, slide: -6,
     isle: { ru: 52, rn: 42, seed: 1, headland: 1, archetype: "carthage-cothon", lobe: [-2.2, 10, 0.5], islets: [[-1.2, 9, 7], [-2.5, 7, 4.5]] } },
-  { chain: "Hyperliquid L1", elevation: 26, target: 20, flags: 1, at: [622, -178], facing: -96 * deg, runs: [60, 30], back: 36, slide: 8,
+  { chain: "Hyperliquid L1", elevation: 26, target: 20, flags: 1, at: [-500, -313], facing: 45 * deg, runs: [60, 30], back: 36, slide: 8,
     isle: { ru: 54, rn: 42, seed: 2, headland: -1, archetype: "ortygia-bastion", lobe: [-0.9, 0, 0.45], islets: [[-1.9, 10, 8]] } },
-  { chain: "BSC", elevation: 16, target: 40, flags: 1, at: [640, 118], facing: -116 * deg, runs: [62, 80], back: 40, slide: -6,
+  { chain: "BSC", elevation: 16, target: 40, flags: 1, at: [590, 74], facing: -140 * deg, runs: [62, 80], back: 40, slide: -6,
     isle: { ru: 60, rn: 48, seed: 3, headland: 1, archetype: "zakros-minoan", lobe: [-2.6, 0, 0.55], islets: [[-1.5, 8, 6], [-0.7, 11, 4]] } },
-  { chain: "Solana", elevation: 22, target: 42, flags: 1, at: [438, 390], facing: -142 * deg, runs: [72, 58, 40], back: 40, slide: 8,
+  { chain: "Solana", elevation: 22, target: 42, flags: 1, at: [415, 360], facing: -142 * deg, runs: [72, 58, 40], back: 40, slide: 8,
     isle: { ru: 62, rn: 50, seed: 4, headland: -1, archetype: "rhodes-mandraki", lobe: [-1.3, 22, 0.5], islets: [[-2.3, 9, 7.5]] } },
   { chain: "Base", elevation: 24, target: 53, flags: 1, at: [74, 438], facing: 176 * deg, runs: [92, 74], back: 42, slide: -4,
     isle: { ru: 66, rn: 50, seed: 5, headland: 1, archetype: "thera-caldera", lobe: [-1.6, 14, 0.6], islets: [[-1.8, 10, 6.5], [-2.6, 6, 4]] } },
@@ -555,6 +556,10 @@ function islands(shapes: MarinaShape[], origins: Vec2[]) {
     const { main, features, islets } = outerLand(p, shapes[i], origins[i]);
     land.push(island("island-" + keyOf(p.chain), p.chain, p.at!, main, p.elevation, 2, [], [...features.map(x => x.outer), ...islets]));
   }
+  // Wreck Cove's basalt horseshoe (cove.ts), its sea stacks as islets; centred on its crest behind the strand
+  const grid = coveGrid(), crest = grid[grid.length >> 1][7];
+  land.push(island("wreck-cove", null, [crest[0], crest[2]], coveOutline(grid),
+    Math.max(...grid.flat().map(v => v[1]), ...COVE_STACKS.map(s => s[3])), 0, [], COVE_STACKS.map((_, k) => coveStackOutline(k))));
   return land;
 }
 
@@ -757,15 +762,21 @@ function zones(avoid: Vec3[]): Required<Pick<World["zones"], "shoals" | "farPort
     farPorts: { polygon: hullOf(disks.flat()), rows },
     shoals: { polygon: ellipse(SHOALS.center, SHOALS.radius), slots: anchorage(SHOALS.center, SHOALS.inner, SHOALS.outer) },
     reserveAnchorage: { polygon: ellipse(RESERVE, 64), slots: anchorage(RESERVE, 33, 61.5) },
-    wreckCove: { polygon: [[-560, -151], [-380, -151], [-380, 61], [-560, 61]],
-      slots: Array.from({ length: 88 }, (_, i) => ({
-        id: "wreck-" + (i + 1), class: i < 2 ? "flagship" : i < 11 ? "large" : i < 28 ? "medium" : "small",
-        position: at([-470 + (i % 11 - 5) * 15, -132 + (i < 11 ? 0 : 11 + 24 * Math.floor(i / 11))]),
-        headingRad: 0.14 * Math.sin(4.3 * i),
-      })) },
+    wreckCove: wreckCove(),
     slipway: { polygon: [slip(-9.5, 4), slip(-0.5, 4), slip(-0.5, 47), slip(-9.5, 47)],
       slots: [at(slip(-5, 15), 2.4)], launchPath: [slip(-5, 4), slip(-5, 47), slip(-5, 70), slip(-20, 96)] },
   };
+}
+
+/**
+ * Wreck Cove (cove.ts): the envelope (land, bay and stacks: a sim no-go zone), the open bay inside the horns, every
+ * authored wreck slot (rank, kit, scale, sand or water: the dead coins by peak cap, with room to grow), the memorial
+ * arc's 20 posts and the cove's props (bell, pennants, warden's hut, lifeboat station, wrack and tide-line clutter).
+ */
+function wreckCove() {
+  const { polygon, bay } = coveZone(), { slots, memorialArc, props, missing } = composeCove(new CoveGround());
+  if (missing.length) throw new Error("Wreck Cove has no room for ranks " + missing.join(", "));
+  return { polygon, bay, slots, memorialArc, props };
 }
 
 /** Convex hull (positive orientation, rounded to cm) of a point set. */
@@ -790,7 +801,7 @@ function lanes(piers: Pier[]) {
   const points: Record<string, Vec2> = {
     north: [-8, -262], passage: [-8, -50], south: [-8, 190], west: [-262, -60],
     narrows: [-288, 120], sound: [-108, 246], roadstead: [246, 172], bight: [452, 176],
-    east: [496, -46], ne: [246, -252], "gate-in:far": [10, -355],
+    east: [492, -46], ne: [246, -252], "gate-in:far": [10, -355],
     "gate-in:shoals": [-174, -186], "gate-in:reserve": [432, -250],
   };
   for (const p of piers) points[gateId(p)] = p.gate;
@@ -814,6 +825,7 @@ function lanes(piers: Pier[]) {
   pair("passage", "south", [], true);
   pair("passage", "west", [[-48, 4], [-200, 6]]);
   pair("west", "narrows", [[-302, 30]]);
+  pair("west", "gate-hyperliquid-l1", [[-318, -118]]);
   pair("narrows", "gate-polygon");
   pair("narrows", "sound", [[-232, 214]]);
   pair("sound", "gate-arbitrum");
@@ -822,10 +834,9 @@ function lanes(piers: Pier[]) {
   pair("south", "roadstead", [[96, 160]]);
   pair("roadstead", "gate-ethereum");
   pair("roadstead", "bight");
-  pair("bight", "gate-solana");
-  pair("bight", "east", [[468, 64]]);
+  pair("bight", "gate-solana", [[365, 183]]);
+  pair("bight", "east", [[464, 64]]);
   pair("east", "gate-bsc");
-  pair("east", "gate-hyperliquid-l1");
   pair("east", "ne", [[472, -212]]);
   pair("north", "ne");
   pair("ne", "gate-tron");
@@ -900,7 +911,7 @@ export function buildWorld(): World {
     }),
     zone("shoals", "The Shoals", "shoals", areas.shoals.polygon, [-235, -180]),
     zone("far-ports", "The Far Ports", "farPorts", areas.farPorts.polygon, [10, -500]),
-    zone("wreck-cove", "Wreck Cove", "wreckCove", areas.wreckCove.polygon, [-470, -45]),
+    zone("wreck-cove", "Wreck Cove", "wreckCove", areas.wreckCove.polygon, COVE_LABEL),
     zone("reserve-anchorage", "Reserve Anchorage", "reserveAnchorage", areas.reserveAnchorage.polygon, RESERVE),
     zone("passage", "The Red Passage", "roads", [[-50, -138], [60, -138], [60, 135], [-50, 135]], [-8, -50]),
   ];

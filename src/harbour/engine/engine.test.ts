@@ -399,9 +399,13 @@ describe("engine preparation and rendered readiness", () => {
     expect(mark.mock.calls.filter(([name]) => name === "pv:first-frame")).toHaveLength(1);
     expect(mark.mock.calls.filter(([name]) => name === "pv:first-fleet-frame")).toHaveLength(1);
     expect(engine.warmQuality).toHaveBeenCalledOnce();
+    // View culling on later frames lowers fleet-frame.boats but drawn retains the revision's full proven count.
+    Object.assign(posed, { revision: 1, boats: 5, drawn: 12 });
+    engine.frame(60);
+    expect(engine.stats.renderedBoats).toBe(12);
     off();
     engine.profiledFrame(64);
-    expect(completed).toHaveLength(3);
+    expect(completed).toHaveLength(4);
   });
 
   it("never publishes a failed composer draw", () => {

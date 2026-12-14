@@ -56,6 +56,14 @@ function brandColorOf(id: string): string {
   return brand && /^#[0-9a-f]{6}$/i.test(brand) ? brand.toLowerCase() : hashColor(id);
 }
 
+/** The secondary brand colour ("#primary|#secondary"), or null when the coin has a single hex or a hashed fallback. */
+export function brandSecondaryOf(id: string): string | null {
+  const parts = BRAND[id]?.split("|");
+  const primary = parts?.[0], secondary = parts?.[1];
+  if (!primary || !/^#[0-9a-f]{6}$/i.test(primary)) return null;
+  return secondary && /^#[0-9a-f]{6}$/i.test(secondary) ? secondary.toLowerCase() : null;
+}
+
 /** Largest-remainder quantization to `step`, every stop keeping at least one step. */
 export function quantizeShares(shares: number[], step = CIRCUIT_SHARE_STEP): number[] {
   const units = Math.round(1 / step);
@@ -226,6 +234,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       rig: rigFor(a.pegType),
       pegType: a.pegType,
       brandColor: brandColorOf(a.id),
+      brandSecondary: brandSecondaryOf(a.id),
       logo: logosById[a.id] ?? null,
       chainShares: chainUsd.map(([chain, usd]) => ({ chain, usd, share: attributed > 0 ? usd / attributed : 0 })),
       circuit,
@@ -263,6 +272,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       rig: rigFor(a.pegType),
       pegType: a.pegType,
       brandColor: brandColorOf(a.id),
+      brandSecondary: brandSecondaryOf(a.id),
       logo: logosById[a.id] ?? null,
       chainShares: chainUsd.map(([chain, usd]) => ({ chain, usd, share: attributed > 0 ? usd / attributed : 0 })),
       circuit: [{ chain: null, where: RESERVE, share: 1, rawShare: 1 }],

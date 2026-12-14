@@ -140,7 +140,7 @@ for (vid, fam, rig, cls, sch) in ANCIENT_VARIANTS:
     if R.emblem:
         c, sz = R.emblem
         em = dict(node='sail_main', uv='TEXCOORD_1', rect=[0, 0, 1, 1], centre_m=gl(c), size_m=round(sz, 3),
-                  reads_from='starboard' if rig == 'sprit' else 'ahead')
+                  reads_from='starboard' if rig in hb_ancient.FORE_AFT_RIGS else 'ahead')
     e = dict(id=vid, file=fname, hull_sections=n_sec, family=fam, rig=rig, cls=cls, loa_m=R.L, beam_m=round(R.H.B, 2),
              freeboard_m=round(R.H.fb, 2), tris=tris, budget=budget, emblem=em, nodes=node_info(root))
     e['class'] = e.pop('cls')

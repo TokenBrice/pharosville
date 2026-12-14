@@ -16,10 +16,15 @@ import { planSails, printFill, ROLE_BODY, type EmblemFrame, type SailMeshOut } f
  *     printed on each side of it, in the hull's side plane (u along +x: the shader flips it on the -z side); on a square
  *     rig's brailed bundle (sail_cover under _heel) the roundel on its faces, u along the yard (yardBundle))
  *   aFurl / aFurlN: the "furl" morph deltas (0 = set … 1 = furled / cover on)
- *   aMeta = (kind 0 opaque | 1 sail | 2 cover, node, brand 0..1 (opaque) | sail role (sail-plan ROLE_*), flag 0..1)
+ *   aMeta = (kind 0 opaque | 1 sail | 2 cover, node, brand 0..1 (opaque) | sail role (sail-plan ROLE_*),
+ *     flag: 1 pennant | -1 aloft rig cloth (a lateen group, extras hb_aloft: struck with the spars) | 0)
  *     LOD sails (hb_opaque in the kit: rig paint 8 in the full hull's cloth colour) bake as kind 1 so they take the dye,
- *     and carry the full hull's main roundel (its EmblemFrame, projected), so a small far hull still shows her coin.
- *     node: 0 rigid · 1 rigid + mirrored on port tack · 2 boom · 3 boom_2 · 4 jib · 5 rowing oar
+ *     with spanning sail-space UVs (lodSailCloth: u luff → leech, v head → foot, like the full sails, so the v3 brand
+ *     cloth's hem, motif and peg header print at range), and the LOD main sail alone carries the full hull's main
+ *     roundel (its EmblemFrame, projected), so a small far hull still shows her coin.
+ *     node: 0 rigid · 1 rigid + mirrored on port tack · 2 boom · 3 boom_2 · 4 jib · 5 rowing oar (LOD: 1, but a
+ *     lateen group's corners, _PAINT + LOD_GROUP_PAINT × 1 | 2, take 2 / 3 about the full hull's boom pivots, so they
+ *     swing alike, and are aloft rig)
  *   aPivot / aAxis: rotation pivot + axis of the node's group (boom: gooseneck, +y; jib: tack, stay axis)
  *   aPaint = (livery region, x / (loa / 2) | tube radius, _AO ?? 1): the kit's _PAINT corner attribute (0 keep ·
  *     1 + 0.98 t topsides, t boot-top 0 .. sheer 1 · 3 sheer stripe / band · 4 deck · 5 rail cap · 6 inside bulwarks ·
@@ -87,6 +92,8 @@ export const NODE_OARS = 5;
 const HEEL_MIRROR = new Set(["sail_main", "sail_cover"]);
 const SPAR_NODES = new Set(["mast", "yards", "boom_spar", "boom_2_spar", "gaff", "gaff_2"]);
 const PAINT_SPAR = 8, PAINT_RIGGING = 10;
+/** LOD _PAINT offset of a lateen boom group's corners (hb_ancient.LOD_GROUP_PAINT): + 100 boom, + 200 boom_2. */
+export const LOD_GROUP_PAINT = 100;
 const tmpV = new THREE.Vector3();
 const tmpP = new THREE.Vector3();
 const tmpN = new THREE.Matrix3();
@@ -108,7 +115,12 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
   const M: number[] = [], PV: number[] = [], AX: number[] = [], PA: number[] = [], I: number[] = [];
   gltf.scene.updateMatrixWorld(true);
   const sails = opts.lod || opts.wreck ? new Map<THREE.Mesh, SailMeshOut>() : planHullSails(gltf, opts.fill);
-  const yardHinges = !opts.lod && !opts.wreck ? extractYardHinges(gltf) : [];
+  const titan = gltf.scene.children.some((root) => root.userData.family === "titan");
+  const yards = !opts.lod && !opts.wreck ? extractYards(gltf) : [];
+  const yardHinges = yards.map((y) => y.c);
+  // Gate 4: furled square rolls are seated on their yards (titans keep their bespoke rigs as authored)
+  const seat = !opts.lod && !opts.wreck && !titan && yards.length > 0;
+  const bundle = seat ? coveredYardSpan(gltf, yards, opts.beam ?? halfLoa * 0.6) : null;
   const cloth = opts.lod ? opts.cloth ?? null : null;
   const frame = opts.lod ? opts.emblem ?? null : null;
   const lodSailVerts: number[] = [];
@@ -133,9 +145,12 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
     else if (mesh.name === "sail_jib") { node = 4; pivot = jib; axis = jibAxis; }
     else if (mesh.name === "oars") node = NODE_OARS;
     else if (MIRROR_RIGID.has(mesh.name) || (HEEL_MIRROR.has(mesh.name) && parentName === "_heel")) node = 1;
-    const flag = mesh.name === "flag" ? 1 : 0;
+    const flag = mesh.name === "flag" ? 1 : mesh.userData.hb_aloft ? -1 : 0;
     const pos = geo.attributes.position, nrm = geo.attributes.normal, col = geo.attributes.color;
-    const uv0 = geo.attributes.uv, uv1 = geo.attributes.uv1, brand = geo.attributes._brand, paint = geo.attributes._paint;
+    const uv0 = geo.attributes.uv, uv1 = geo.attributes.uv1, brand = geo.attributes._brand, paintAttr = geo.attributes._paint;
+    // a LOD lateen group's corners carry it in _PAINT (+ LOD_GROUP_PAINT): the group (0 none, 1 boom, 2 boom_2) and the code
+    const lodGroup = (vi: number) => opts.lod && paintAttr ? Math.min(2, Math.floor((paintAttr.getX(vi) + 0.5) / LOD_GROUP_PAINT)) : 0;
+    const paint = paintAttr && opts.lod ? { getX: (vi: number) => paintAttr.getX(vi) - LOD_GROUP_PAINT * lodGroup(vi) } : paintAttr;
     const aoAttr = geo.attributes._ao ?? geo.attributes._AO;
     const plan = sails.get(mesh);
     if (mesh.name === "sail_main" && col && plan) { const i = Math.max(0, plan.role.indexOf(ROLE_BODY)); clothOut = [col.getX(i), col.getY(i), col.getZ(i)]; }
@@ -160,9 +175,10 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
     const yardCover = isCover && parentName === "_heel";
     const isJib = mesh.name === "sail_jib";
     const isSquareMain = !isCover && !isJib && mesh.name === "sail_main" && parentName === "_heel";
+    const isSquareExtra = seat && !isCover && mesh.name === "sail_extra";
     let furlAdj: Float32Array | null = null, coverUV: Float32Array | null = null, coverEmb: Float32Array | null = null;
-    let furledWorld: Float32Array | null = null;
-    if (mp && (isCover || isJib || isSquareMain) && !opts.lod) {
+    let furledWorld: Float32Array | null = null, furledBase: Float32Array | null = null;
+    if (mp && (isCover || isJib || isSquareMain || isSquareExtra) && !opts.lod) {
       const nv = pos.count;
       const B = new Float32Array(nv * 3), Pf = new Float32Array(nv * 3);
       for (let vi = 0; vi < nv; vi++) {
@@ -173,9 +189,10 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
         tmpV.applyMatrix4(linear);
         Pf[vi * 3] = B[vi * 3] + tmpV.x; Pf[vi * 3 + 1] = B[vi * 3 + 1] + tmpV.y; Pf[vi * 3 + 2] = B[vi * 3 + 2] + tmpV.z;
       }
-      furledWorld = Pf;
-      if (isSquareMain) {
-        furlAdj = slimArtemonRolls(geo, B, Pf, plan);
+      furledWorld = Pf; furledBase = B;
+      if (isSquareMain || isSquareExtra) {
+        furlAdj = isSquareMain ? slimArtemonRolls(geo, B, Pf, plan) : null;
+        if (seat) seatRolls(geo, B, Pf, furlAdj ??= furlDeltas(B, Pf), yards, bundle);
       } else {
         furlAdj = new Float32Array(nv * 3);
         if (yardCover) yardBundle(nv, B, Pf, furlAdj, coverUV = new Float32Array(nv * 2), coverEmb = new Float32Array(nv * 2), opts.beam ?? halfLoa * 0.6);
@@ -198,14 +215,24 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
           let lo = Infinity, hi = -Infinity;
           for (let vi = 0; vi < nv; vi++) { const ry = Pf[vi * 3 + 1] - (ay + by * Pf[vi * 3]); lo = Math.min(lo, ry); hi = Math.max(hi, ry); }
           // (the upper 70 %: the top and the flat side, what the camera sees from above; the underside faces the water)
-          const D = Math.max(1e-3, (hi - lo) * COVER_TALL * 0.7), xm = (x0 + x1) / 2, ym = (hi - 0.35 * (hi - lo)) * COVER_TALL;
+          // Gate 4: the roundel is laid out on the line's own orthonormal frame in the side plane (unit tangent
+          // (1, by) / h, unit normal (-by, 1) / h): a raked lateen yard's bag (by ≈ -1.28) printed it sheared > 2.5:1
+          const h = Math.hypot(1, by), xm = (x0 + x1) / 2, ym = (hi - 0.35 * (hi - lo)) * COVER_TALL;
+          const D = Math.max(1e-3, (hi - lo) * COVER_TALL * 0.7) / h;
+          // tangent coordinate of a furled corner (side plane, relative to the line at xm; q = its offset off the line)
+          const along = (x: number, q: number) => (x - xm) * h + (by * q) / h;
+          let s0 = Infinity, s1 = -Infinity;
+          for (let vi = 0; vi < nv; vi++) {
+            const x = Pf[vi * 3], t = along(x, (Pf[vi * 3 + 1] - (ay + by * x)) * COVER_TALL);
+            s0 = Math.min(s0, t); s1 = Math.max(s1, t);
+          }
           for (let vi = 0; vi < nv; vi++) {
             const x = Pf[vi * 3], cy = ay + by * x - rm * (0.85 - COVER_TALL), cz = az + bz * x;
             const ry = Pf[vi * 3 + 1] - (ay + by * x), rz = Pf[vi * 3 + 2] - cz;
-            const ny = cy + ry * COVER_TALL, nz = cz + rz * 0.42;
+            const ny = cy + ry * COVER_TALL, nz = cz + rz * 0.42, t = along(x, ry * COVER_TALL);
             furlAdj[vi * 3] = Pf[vi * 3] - B[vi * 3]; furlAdj[vi * 3 + 1] = ny - B[vi * 3 + 1]; furlAdj[vi * 3 + 2] = nz - B[vi * 3 + 2];
-            coverUV[vi * 2] = (x - x0) / Math.max(1e-3, x1 - x0); coverUV[vi * 2 + 1] = ry / rm;
-            coverEmb[vi * 2] = (x - xm) / D + 0.5; coverEmb[vi * 2 + 1] = 0.5 - (ry * COVER_TALL - ym) / D;
+            coverUV[vi * 2] = (t - s0) / Math.max(1e-3, s1 - s0); coverUV[vi * 2 + 1] = ry / rm;
+            coverEmb[vi * 2] = t / D + 0.5; coverEmb[vi * 2 + 1] = 0.5 - (ry * COVER_TALL - ym) / h / D;
           }
         } else {
           const ax = jibAxis;
@@ -218,12 +245,17 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
         }
       }
     }
+    // (the hinge of a furled part is found from where it really lies: rolls seated, bundles gathered)
+    if (furledBase && furlAdj) { const adj = furlAdj; furledWorld = furledBase.map((b, i) => b + adj[i]); }
     // Docked square-rig yard diversity: store each yard's mast-hinge in unused aPivot on node=1 yards/covers/square sails
     const isSquareRigPart = node === 1 && !opts.lod && yardHinges.length > 0 && mesh.name !== "steering_oar";
     const yardPivots = isSquareRigPart ? assignYardHinges(geo, mw, linear, mp, relative, furledWorld, yardHinges) : null;
     for (const g of groups) {
       const mat = mats[g.materialIndex ?? 0];
-      const gk = mat.name === "hb_emissive" ? KIND_LAMP : !opts.wreck && mat.name === "hb_fleet_window" ? KIND_WINDOW
+      // (a cove building's glazing, hb_window on the warden's hut and the lifeboat station, is a window too: a dark
+      // pane by day and a warm lit window at night, never the raw window-encoding colour printed as opaque paint)
+      const gk = mat.name === "hb_emissive" ? KIND_LAMP
+        : (!opts.wreck && mat.name === "hb_fleet_window") || mat.name === "hb_window" ? KIND_WINDOW
         : epitaph && (KIND[mat.name] ?? 0) === 0 ? KIND_BOARD : KIND[mat.name] ?? 0;
       const used = new Map<number, number>();
       const end = g.start + g.count;
@@ -250,15 +282,11 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
           else C.push(1, 1, 1, 0);
           if (coverUV && kind === 2) SU.push(coverUV[vi * 2], coverUV[vi * 2 + 1]);
           else if (kind === KIND_BOARD) SU.push(uv0 ? uv0.getX(vi) : -4, uv0 ? uv0.getY(vi) : -4);
-          else if (lodSail) SU.push(0.5, 0.5625); // plain cloth: between seams, clear of the tabling
+          else if (lodSail) SU.push(0.5, 0.5625); // replaced by lodSailCloth: the quad's own sail space
           else SU.push(uv0 && kind === 1 ? uv0.getX(vi) : 0, uv0 && kind === 1 ? uv0.getY(vi) : 0);
           if (plan && kind === 1) EU.push(plan.emb[vi * 2], plan.emb[vi * 2 + 1]);
           else if (coverEmb && kind === 2) EU.push(coverEmb[vi * 2], coverEmb[vi * 2 + 1]);
-          else if (lodSail && frame) {
-            EU.push((tmpV.set(P[P.length - 3], P[P.length - 2], P[P.length - 1]).dot(tmpP.set(...frame.du)) - frame.cx) / frame.D + 0.5,
-              (tmpV.dot(tmpP.set(...frame.dv)) - frame.cy) / frame.D + 0.5);
-            lodSailVerts.push(base + out);
-          }
+          else if (lodSail) { EU.push(-1, -1); lodSailVerts.push(base + out); } // lodSailCloth: the main's roundel
           else EU.push(uv1 && kind === 1 ? uv1.getX(vi) : -1, uv1 && kind === 1 ? uv1.getY(vi) : -1);
           if (furlAdj) F.push(furlAdj[vi * 3], furlAdj[vi * 3 + 1], furlAdj[vi * 3 + 2]);
           else if (mp) {
@@ -269,7 +297,9 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
             F.push(tmpV.x, tmpV.y, tmpV.z);
           } else F.push(0, 0, 0);
           if (mn) { tmpV.fromBufferAttribute(mn, vi); if (!relative && nrm) tmpV.sub(tmpP.fromBufferAttribute(nrm, vi)); FN.push(tmpV.x, tmpV.y, tmpV.z); } else FN.push(0, 0, 0);
-          M.push(kind, node, kind === 1 ? plan?.role[vi] ?? ROLE_BODY : brand ? brand.getX(vi) : 0, flag);
+          // a LOD lateen group swings about the full hull's boom pivot (node 2 / 3) and is aloft rig (struck far away)
+          const grp = lodGroup(vi), vnode = grp ? 1 + grp : node, vpivot = grp === 2 ? boom2 : grp === 1 ? boom : pivot;
+          M.push(kind, vnode, kind === 1 ? plan?.role[vi] ?? ROLE_BODY : brand ? brand.getX(vi) : 0, grp && !flag ? -1 : flag);
           let pc = kind === 0 ? (paint ? paint.getX(vi) : nodePaint) : kind === 1 ? -sailSize : 0;
           if (opts.lod && pc >= 1 && pc < 2.5) pc += 10; // LOD topsides: the stripe is painted in the shader
           else if (opts.lod && pc > 7.5 && pc < 8.5) pc = 9; // LOD rig: may be struck far away when furled
@@ -277,14 +307,14 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
           PA.push(pc, rigR > 0 && pc > 7.5 && pc < 10.5 ? rigR : P[P.length - 3] / halfLoa, ao);
           if (tholes) PV.push(tholes[vi * 3], tholes[vi * 3 + 1], tholes[vi * 3 + 2]);
           else if (yardPivots) PV.push(yardPivots[vi * 3], yardPivots[vi * 3 + 1], yardPivots[vi * 3 + 2]);
-          else PV.push(pivot.x, pivot.y, pivot.z);
+          else PV.push(vpivot.x, vpivot.y, vpivot.z);
           AX.push(axis.x, axis.y, axis.z);
         }
         I.push(base + out);
       }
     }
   });
-  if (frame && lodSailVerts.length) mirrorLodEmblem(P, I, EU, lodSailVerts, frame);
+  if (lodSailVerts.length) lodSailCloth(P, I, SU, EU, lodSailVerts, frame);
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3));
   g.setAttribute("normal", new THREE.Float32BufferAttribute(N, 3));
@@ -308,6 +338,81 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
   bb.min.z = Math.min(bb.min.z, -span * 0.45); bb.max.z = Math.max(bb.max.z, span * 0.45);
   g.computeBoundingSphere();
   return g;
+}
+
+/**
+ * Gate 4: the LOD sails' cloth. Each LOD sail (a quad: hb_ancient / tt_lod tri2, its front and back faces) gets its own
+ * sail space, as the full sails have: u luff → leech (fore-and-aft: the forward edge; square: the +z arm, as the full
+ * square sails' u = 0), v head → foot (glTF: the head at v = 0), spanning [0,1]² so the v3 brand cloth's cream hem,
+ * motif and the non-USD peg header (at the head) print at range instead of one constant texel of cloth. Only the LOD
+ * main sail (the biggest, as on every rig) prints the full hull's main roundel (its EmblemFrame, projected): the
+ * others carry the no-emblem sentinel (-1), as their full sails print none.
+ */
+export function lodSailCloth(P: number[], I: number[], SU: number[], EU: number[], verts: readonly number[], frame: EmblemFrame | null): void {
+  const on = new Set(verts), parent = new Map<number, number>();
+  for (const v of verts) parent.set(v, v);
+  const find = (a: number): number => { let r = a; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(a, r); return r; };
+  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  const key = (v: number) => `${Math.round(P[v * 3] * 200)},${Math.round(P[v * 3 + 1] * 200)},${Math.round(P[v * 3 + 2] * 200)}`;
+  const area = new Map<number, number>(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let k = 0; k + 2 < I.length; k += 3) {
+    const i0 = I[k], i1 = I[k + 1], i2 = I[k + 2];
+    if (on.has(i0) && on.has(i1) && on.has(i2)) { join(i0, i1); join(i1, i2); }
+  }
+  const seen = new Map<string, number>();
+  for (const v of verts) { const kk = key(v), o = seen.get(kk); if (o != null) join(v, o); else seen.set(kk, v); }
+  for (let k = 0; k + 2 < I.length; k += 3) {
+    const i0 = I[k], i1 = I[k + 1], i2 = I[k + 2];
+    if (!on.has(i0) || !on.has(i1) || !on.has(i2)) continue;
+    a.fromArray(P, i0 * 3); b.fromArray(P, i1 * 3).sub(a); c.fromArray(P, i2 * 3).sub(a);
+    const r = find(i0);
+    area.set(r, (area.get(r) ?? 0) + b.cross(c).length() / 2);
+  }
+  const comps = new Map<number, number[]>();
+  for (const v of verts) { const r = find(v), l = comps.get(r); if (l) l.push(v); else comps.set(r, [v]); }
+  let main: number[] | null = null, best = -1;
+  for (const [root, list] of comps) {
+    const ar = area.get(root) ?? 0;
+    if (ar > best) { best = ar; main = list; }
+    const corners = new Map<string, THREE.Vector3>();
+    for (const v of list) if (!corners.has(key(v))) corners.set(key(v), new THREE.Vector3().fromArray(P, v * 3));
+    const uv = sailSpace([...corners.values()]);
+    for (const v of list) { const [u, w] = uv(new THREE.Vector3().fromArray(P, v * 3)); SU[v * 2] = u; SU[v * 2 + 1] = w; }
+  }
+  if (!frame || !main) return;
+  const du = new THREE.Vector3(...frame.du), dv = new THREE.Vector3(...frame.dv);
+  for (const v of main) {
+    a.fromArray(P, v * 3);
+    EU[v * 2] = (a.dot(du) - frame.cx) / frame.D + 0.5;
+    EU[v * 2 + 1] = (a.dot(dv) - frame.cy) / frame.D + 0.5;
+  }
+  mirrorLodEmblem(P, I, EU, main, frame);
+}
+
+/** A LOD sail's sail space from its corners: bilinear over a quad (head = the two highest), else a planar fallback. */
+function sailSpace(pts: THREE.Vector3[]): (p: THREE.Vector3) => [number, number] {
+  const byY = [...pts].sort((p, q) => q.y - p.y);
+  if (pts.length === 4) {
+    let [h0, h1] = byY;
+    const e = tmpV.copy(h1).sub(h0);
+    // the luff end of the head: the forward one on a fore-and-aft sail, the +z arm on a square sail
+    const square = Math.abs(e.z) > Math.abs(e.x);
+    if (square ? h1.z > h0.z : h1.x > h0.x) [h0, h1] = [h1, h0];
+    let [f0, f1] = [byY[2], byY[3]];
+    if (f1.distanceTo(h0) + f0.distanceTo(h1) < f0.distanceTo(h0) + f1.distanceTo(h1)) [f0, f1] = [f1, f0];
+    const at = new Map<THREE.Vector3, [number, number]>([[h0, [0, 0]], [h1, [1, 0]], [f0, [0, 1]], [f1, [1, 1]]]);
+    return (p) => {
+      let bestK: [number, number] = [0.5, 0.5], bd = Infinity;
+      for (const [q, uv] of at) { const dd = q.distanceToSquared(p); if (dd < bd) { bd = dd; bestK = uv; } }
+      return bestK;
+    };
+  }
+  // planar fallback: u along the sail's horizontal reach (luff end first), v head → foot
+  const y0 = byY[byY.length - 1].y, y1 = byY[0].y;
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+  const square = z1 - z0 > x1 - x0;
+  return (p) => [square ? (z1 - p.z) / Math.max(1e-3, z1 - z0) : (x1 - p.x) / Math.max(1e-3, x1 - x0), (y1 - p.y) / Math.max(1e-3, y1 - y0)];
 }
 
 /**
@@ -381,20 +486,29 @@ function assignTitanLodOars(geo: THREE.BufferGeometry): void {
   }
 }
 
-/** Extract each square-rig yard's mast-hinge centroid (kit frame) from `yards` / `yard_artemon` meshes. */
-function extractYardHinges(gltf: GLTF): THREE.Vector3[] {
-  const hinges: THREE.Vector3[] = [];
+/** A square yard spar (kit frame): its slings (the mast hinge), unit axis, radius at the slings and half length. */
+export interface YardLine { c: THREE.Vector3; a: THREE.Vector3; r: number; half: number }
+
+/**
+ * The square-rig yard spars of `yards` / `yard_artemon`. Gate 4: corners painted rigging (_PAINT 10: the 3-sided lifts
+ * and braces that share the mesh) are not spars: a lift or brace on its own made a spurious yardarm-tip hinge that
+ * hbDockedYardJitter turned the port lifts about. They inherit their yard's mast hinge (assignYardHinges).
+ */
+export function extractYards(gltf: GLTF): YardLine[] {
+  const out: YardLine[] = [];
   gltf.scene.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || (mesh.name !== "yards" && mesh.name !== "yard_artemon")) return;
-    const pos = mesh.geometry.attributes.position, nv = pos.count, mw = mesh.matrixWorld;
+    const pos = mesh.geometry.attributes.position, nv = pos.count, mw = mesh.matrixWorld, paint = mesh.geometry.attributes._paint;
     const W = new Float32Array(nv * 3);
     for (let vi = 0; vi < nv; vi++) {
       tmpV.fromBufferAttribute(pos, vi).applyMatrix4(mw);
       W[vi * 3] = tmpV.x; W[vi * 3 + 1] = tmpV.y; W[vi * 3 + 2] = tmpV.z;
     }
-    for (const verts of meshComponents(mesh.geometry, W).values()) {
-      // median y isolates the horizontal yard spar even if diagonal lifts/braces share the mesh
+    for (const comp of meshComponents(mesh.geometry, W).values()) {
+      const verts = paint ? comp.filter((v) => paint.getX(v) < PAINT_RIGGING - 0.5) : comp;
+      if (!verts.length) continue;
+      // median y isolates the horizontal yard spar
       const ys = verts.map((v) => W[v * 3 + 1]).sort((a, b) => a - b);
       const medY = ys[ys.length >> 1];
       let cx = 0, cy = 0, cz = 0, count = 0;
@@ -405,10 +519,142 @@ function extractYardHinges(gltf: GLTF): THREE.Vector3[] {
         for (const v of verts) { cx += W[v * 3]; cy += W[v * 3 + 1]; cz += W[v * 3 + 2]; }
         count = verts.length;
       }
-      if (count > 0 && cy / count > 0.25) hinges.push(new THREE.Vector3(cx / count, cy / count, cz / count));
+      if (!(count > 0 && cy / count > 0.25)) continue;
+      const c = new THREE.Vector3(cx / count, cy / count, cz / count);
+      const f = fitTube(W, verts), a = new THREE.Vector3(f.ax, f.ay, f.az);
+      let half = 0, r = 0, rAll = 0;
+      for (const v of verts) half = Math.max(half, Math.abs(tmpV.fromArray(W, v * 3).sub(c).dot(a)));
+      for (const v of verts) {
+        tmpV.fromArray(W, v * 3).sub(c);
+        const t = tmpV.dot(a), rad = tmpV.addScaledVector(a, -t).length();
+        rAll = Math.max(rAll, rad);
+        if (Math.abs(t) <= 0.15 * half) r = Math.max(r, rad);
+      }
+      out.push({ c, a, r: r || rAll, half: Math.max(half, 1e-3) });
     }
   });
-  return hinges;
+  return out;
+}
+
+/** Each square-rig yard's mast-hinge centroid (kit frame): the slings of its spar, never a lift's or brace's end. */
+export function extractYardHinges(gltf: GLTF): THREE.Vector3[] {
+  gltf.scene.updateMatrixWorld(true);
+  return extractYards(gltf).map((y) => y.c);
+}
+
+/** A yard's brailed bundle (sail_cover under _heel) as the runtime gathers it: its extent along the yard (s0..s1). */
+interface YardSpan { yard: YardLine; s0: number; s1: number }
+
+function coveredYardSpan(gltf: GLTF, yards: readonly YardLine[], beam: number): YardSpan | null {
+  let out: YardSpan | null = null;
+  gltf.scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (out || !mesh.isMesh || mesh.parent?.name !== "_heel") return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const mi = mesh.morphTargetDictionary?.furl;
+    const mp = mi != null ? mesh.geometry.morphAttributes.position?.[mi] : undefined;
+    if (!mp || !mats.some((m) => m.name === "hb_cover")) return;
+    const geo = mesh.geometry, pos = geo.attributes.position, nv = pos.count, mw = mesh.matrixWorld;
+    const linear = new THREE.Matrix4().copy(mw).setPosition(0, 0, 0);
+    const B = new Float32Array(nv * 3), Pf = new Float32Array(nv * 3);
+    const set = new THREE.Vector3();
+    for (let vi = 0; vi < nv; vi++) {
+      tmpV.fromBufferAttribute(pos, vi).applyMatrix4(mw);
+      B[vi * 3] = tmpV.x; B[vi * 3 + 1] = tmpV.y; B[vi * 3 + 2] = tmpV.z; set.add(tmpV);
+      tmpV.fromBufferAttribute(mp, vi);
+      if (!geo.morphTargetsRelative) tmpV.sub(tmpP.fromBufferAttribute(pos, vi));
+      tmpV.applyMatrix4(linear);
+      Pf[vi * 3] = B[vi * 3] + tmpV.x; Pf[vi * 3 + 1] = B[vi * 3 + 1] + tmpV.y; Pf[vi * 3 + 2] = B[vi * 3 + 2] + tmpV.z;
+    }
+    // set (furl 0), the bundle is collapsed inside its yard: the nearest yard to it is the one it hangs from
+    set.divideScalar(nv || 1);
+    let yard: YardLine | null = null, best = Infinity;
+    for (const y of yards) {
+      const d = tmpV.copy(set).sub(y.c), t = d.dot(y.a), dist = d.addScaledVector(y.a, -t).length();
+      if (Math.abs(t) <= y.half * 1.1 && dist < best) { best = dist; yard = y; }
+    }
+    if (!yard) return;
+    const adj = new Float32Array(nv * 3);
+    yardBundle(nv, B, Pf, adj, new Float32Array(nv * 2), new Float32Array(nv * 2), beam);
+    let s0 = Infinity, s1 = -Infinity;
+    for (let vi = 0; vi < nv; vi++) {
+      const t = tmpV.set(B[vi * 3] + adj[vi * 3], B[vi * 3 + 1] + adj[vi * 3 + 1], B[vi * 3 + 2] + adj[vi * 3 + 2]).sub(yard.c).dot(yard.a);
+      s0 = Math.min(s0, t); s1 = Math.max(s1, t);
+    }
+    out = { yard, s0, s1 };
+  });
+  return out;
+}
+
+/** The furl morph as world deltas (furled − set). */
+function furlDeltas(B: Float32Array, Pf: Float32Array): Float32Array {
+  return Pf.map((p, i) => p - B[i]);
+}
+
+/**
+ * Gate 4: furled square rolls seated on their yards. Each roll (a connected component of sail_main / sail_extra) goes
+ * to its nearest yard. On the yard of a brailed bundle (the course, and a siparum rolled down onto it) it collapses
+ * inside the spar, as the bundle itself does when set, and is gathered along the yard inside the bundle's span
+ * (BUNDLE_BEAM): the bundle IS the brailed course, and the roll had floated 12-16 cm above the yard as a second bar,
+ * overhanging the bundle by 0.8-3 m. Any other roll (an artemon's) lies flush on top of its spar: its underside, at
+ * every station, sits inside it (no air under it). Cross-sections are kept about their own stations (bins along the
+ * yard), so a GLB already seated by hb_ancient.seat_roll comes out where it was.
+ */
+function seatRolls(geo: THREE.BufferGeometry, B: Float32Array, Pf: Float32Array, adj: Float32Array, yards: readonly YardLine[],
+  bundle: YardSpan | null): void {
+  const W = B.map((b, i) => b + adj[i]);
+  const c = new THREE.Vector3(), d = new THREE.Vector3(), q = new THREE.Vector3();
+  for (const verts of meshComponents(geo, Pf).values()) {
+    c.set(0, 0, 0);
+    for (const v of verts) c.add(tmpV.fromArray(W, v * 3));
+    c.divideScalar(verts.length);
+    let yard: YardLine | null = null, best = Infinity;
+    for (const y of yards) {
+      d.copy(c).sub(y.c);
+      const t = d.dot(y.a), dist = d.addScaledVector(y.a, -t).length();
+      if (Math.abs(t) <= y.half * 1.1 && dist < best) { best = dist; yard = y; }
+    }
+    if (!yard || best > 1.5) continue;
+    const a = yard.a, span = bundle?.yard === yard ? bundle : null;
+    // stations along the yard: a roll's cross-section is measured about its own local centre
+    const S = verts.map((v) => tmpV.fromArray(W, v * 3).sub(yard!.c).dot(a));
+    let rs0 = Infinity, rs1 = -Infinity;
+    for (const t of S) { rs0 = Math.min(rs0, t); rs1 = Math.max(rs1, t); }
+    const len = Math.max(1e-3, rs1 - rs0), nb = 8, bin = (t: number) => Math.min(nb - 1, Math.floor(((t - rs0) / len) * nb));
+    const cen = new Float32Array(nb * 3), cnt = new Float32Array(nb);
+    verts.forEach((v, k) => { const b = bin(S[k]); cen[b * 3] += W[v * 3]; cen[b * 3 + 1] += W[v * 3 + 1]; cen[b * 3 + 2] += W[v * 3 + 2]; cnt[b]++; });
+    for (let b = 0; b < nb; b++) if (cnt[b]) { cen[b * 3] /= cnt[b]; cen[b * 3 + 1] /= cnt[b]; cen[b * 3 + 2] /= cnt[b]; }
+    const radial = (v: number, k: number) => {
+      const b = bin(S[k]);
+      q.fromArray(W, v * 3).sub(d.fromArray(cen, b * 3));
+      return q.addScaledVector(a, -q.dot(a));
+    };
+    // each station's underside (its lowest corner below the station's centre): a seated roll rests it inside the spar
+    const low = new Float32Array(nb);
+    let rr = 0;
+    verts.forEach((v, k) => { const r = radial(v, k), b = bin(S[k]); low[b] = Math.min(low[b], r.y); rr = Math.max(rr, r.length()); });
+    rr = rr || 1e-3;
+    // gathered inside the bundle (3 % clear of each end), centred on its own middle where it already fits
+    const mid = (rs0 + rs1) / 2;
+    let g = 1, to = mid;
+    if (span) {
+      const m = 0.03 * (span.s1 - span.s0), lo = span.s0 + m, hi = span.s1 - m;
+      g = Math.min(1, Math.max(1e-3, hi - lo) / len);
+      const hw = (len * g) / 2;
+      to = Math.min(Math.max(mid, lo + hw), Math.max(lo + hw, hi - hw));
+    }
+    verts.forEach((v, k) => {
+      const r = radial(v, k), t = to + (S[k] - mid) * g;
+      const p = tmpP.copy(yard!.c).addScaledVector(a, t);
+      if (span) p.addScaledVector(r, Math.min(1, (0.3 * yard!.r) / rr));
+      else {
+        const rl = yard!.r * (1 - 0.45 * Math.min(1, Math.abs(t) / yard!.half));
+        p.y += 0.6 * rl - low[bin(S[k])];
+        p.add(r);
+      }
+      adj[v * 3] = p.x - B[v * 3]; adj[v * 3 + 1] = p.y - B[v * 3 + 1]; adj[v * 3 + 2] = p.z - B[v * 3 + 2];
+    });
+  }
 }
 
 /** Assign each connected component of a square-rig yard/sail/cover mesh to its nearest yard mast-hinge. */
@@ -699,7 +945,7 @@ export async function loadKit(assets: AssetStore): Promise<Kit> {
         h.lod ? assets.gltf(KIT_BASE + h.lod).catch(() => null) : Promise.resolve(null),
       ]);
       const fg = bakeGltf(full, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
-      const lg = lod ? bakeGltf(lod, [], { lod: true, loa: h.loa_m, cloth: fg.userData.cloth as [number, number, number] | null, emblem: fg.userData.emblem as EmblemFrame | null }) : null;
+      const lg = lod ? bakeGltf(lod, h.nodes, { lod: true, loa: h.loa_m, cloth: fg.userData.cloth as [number, number, number] | null, emblem: fg.userData.emblem as EmblemFrame | null }) : null;
       const anchor = (name: string, fb: [number, number, number]) => nodeOrigin(h.nodes, name) ?? new THREE.Vector3(...fb);
       hulls.set(h.id, {
         id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m, full: fg, lod: lg,
@@ -740,14 +986,15 @@ export function validateWreckCapacity(item: ManifestWreckItem, full: THREE.Buffe
   }
 }
 
-/** The wreck kit v2 (manifest `wreck_kit`): the wrecks and the memorial furniture (epitaph post, bell, pennants). */
+/** The wreck kit v2 (manifest `wreck_kit`): the wrecks, the memorial furniture and the cove's props. */
 export async function loadWreckKit(assets: AssetStore, manifest: KitManifest, ids: ReadonlySet<string>, preparation?: PreparationService): Promise<Map<string, WreckItem>> {
   const out = new Map<string, WreckItem>();
   const items = (manifest.wreck_kit?.items ?? []).filter((it) => ids.has(it.id));
   const loaded = await Promise.allSettled(items.map(async (it) => {
     const g = await assets.gltf(KIT_BASE + it.file);
     g.scene.updateMatrixWorld(true);
-    const lightObj = g.scene.getObjectByName("epitaph_light");
+    // an epitaph's lantern; a cove building's own lamp (the warden's hut, the lifeboat station)
+    const lightObj = g.scene.getObjectByName("epitaph_light") ?? g.scene.getObjectByName("lamp_light");
     const light = lightObj ? lightObj.getWorldPosition(new THREE.Vector3()) : null;
     const hasPost = it.nodes.some((n) => n.name === "epitaph") && it.kind === "wreck";
     const bake = (bare = false) => bakeGltf(g, it.nodes, { wreck: true, loa: it.loa_m ?? 2, ...(bare ? { skip: new Set(["epitaph"]) } : {}) });

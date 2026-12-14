@@ -1,7 +1,18 @@
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// v3: the woodblock ground cover borrows the archipelago's press (archipelagoHandoff); tests hand one in or none.
+const handoff = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("./archipelago-system", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./archipelago-system")>()),
+  archipelagoHandoff: () => handoff.current,
+}));
 import { AssetStore } from "../engine/assets";
-import { GROUNDCOVER_URL as PREFETCH_GROUNDCOVER_URL, prefetchBinary } from "../engine/prefetch";
+import {
+  ARCHIPELAGO_GROUNDCOVER_URL as PREFETCH_ARCHIPELAGO_GROUNDCOVER_URL,
+  GROUNDCOVER_URL as PREFETCH_GROUNDCOVER_URL,
+  prefetchBinary,
+} from "../engine/prefetch";
 import { assembleShader } from "../engine/shader-recipes";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { QualityService, QualitySettings, QualityTier } from "../engine/quality";
@@ -10,6 +21,13 @@ import type { EngineContext, FrameState, PreparationService } from "../engine/ty
 import type { SeasonService } from "../season/season-system";
 import { LazyGroundCoverSystem, SYSTEMS } from "../systems";
 import { HarbourMaterials } from "./materials";
+import { WoodblockMaterials } from "./woodblock-materials";
+import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
+import {
+  groundCoverNight, groundCoverPigment, WB_GC_EVERGREEN, WB_GC_FADE, WB_GC_GROUND, WB_GC_INK, WB_GC_NIGHT_Y, WB_GC_PIGMENTS,
+  WB_GC_PROGRAM, WB_GC_ROOT_AO, WB_GC_SEASON,
+  WB_GC_STIFFNESS, WOODBLOCK_FRAG, WOODBLOCK_OBJECT_IDS, WOODBLOCK_VERT,
+} from "./shaders/woodblock";
 import { inGarden, POND_CENTER } from "./garden/site";
 import { swayUniforms } from "./sway";
 import {
@@ -20,14 +38,20 @@ import {
 } from "./groundcover-kit";
 import {
   createGroundCoverMaterial,
+  createWoodblockRockDepthMaterial,
   GROUNDCOVER_FADE,
   GROUNDCOVER_STIFFNESS,
 } from "./groundcover-shader";
 import {
+  ARCHIPELAGO_GROUNDCOVER_URL,
   decodeGroundCover,
+  farCulled,
   flowerScaleForSeason,
+  groundCoverFarLevel,
   GROUNDCOVER_URL,
   GroundCoverSystem,
+  HBGC_FAR_CULL_ALL_DISTANCE,
+  HBGC_FAR_CULL_DISTANCE,
   HBGC_HEADER_BYTES,
   HBGC_MAX_SCALE,
   HBGC_MIN_SCALE,
@@ -722,19 +746,32 @@ describe("Phase 4A — GroundCoverSystem runtime, O(1) strata scaling, seasonal 
     expect(rocksMesh.castShadow).toBe(true);
 
     const frame: FrameState = { elapsed: 1, delta: 0.016, nowMs: Date.now() };
-    rig.distance = 900;
+    rig.distance = 870;
     seasonWeights = [0, 0, 0, 1];
     u.uSeasonPhase.value = 0.03;
+    const invalidatedBefore = invalidated;
     sys.update(frame, ctx);
     expect(grassMesh.visible).toBe(false);
     expect(flowersMesh.visible).toBe(false);
     expect(rocksMesh.visible).toBe(true);
     expect(maquisMesh.visible).toBe(true);
+    expect(invalidated).toBe(invalidatedBefore);
+
+    // past 890 m EVERY archetype is hidden on the CPU (rocks re-render the key shadow casters as they leave)
+    rig.distance = 900;
+    sys.update(frame, ctx);
+    for (const m of sys.meshes) expect(m.visible, m.name).toBe(false);
+    expect(invalidated).toBe(invalidatedBefore + 1);
+    // a quality change while far keeps them all hidden
+    stepTier("high", 1.5, 3);
+    for (const m of sys.meshes) expect(m.visible, m.name).toBe(false);
 
     rig.distance = 400;
     sys.update(frame, ctx);
     expect(grassMesh.visible).toBe(true);
     expect(flowersMesh.visible).toBe(true);
+    expect(rocksMesh.visible).toBe(true);
+    expect(maquisMesh.visible).toBe(true);
 
     const listenersAfterInit = listeners.length;
     expect(listenersAfterInit).toBeGreaterThanOrEqual(1);
@@ -796,6 +833,10 @@ describe("Phase 4B — Frame-1 runtime wiring, LazyGroundCoverSystem, consumeBin
     rig.distance = 900;
     lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
     expect(root!.getObjectByName("gc-grass")?.visible).toBe(false);
+    expect(root!.getObjectByName("gc-rocks")?.visible).toBe(false); // past HBGC_FAR_CULL_ALL_DISTANCE
+    rig.distance = 870;
+    lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
+    expect(root!.getObjectByName("gc-grass")?.visible).toBe(false);
     expect(root!.getObjectByName("gc-rocks")?.visible).toBe(true);
     lazy.resize(1280, 720, ctx);
 
@@ -830,5 +871,314 @@ describe("Phase 4B — Frame-1 runtime wiring, LazyGroundCoverSystem, consumeBin
       assets.dispose();
     }
     expect(warn).toHaveBeenCalledTimes(1); // corrupted buffer warns once
+  });
+});
+
+describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
+  const frame: FrameState = { elapsed: 1, delta: 0.016, nowMs: 0 };
+  const toHex = (c: readonly number[]) => `#${new THREE.Color().setRGB(...(c.map((v) => Math.min(1, Math.max(0, v))) as [number, number, number])).getHexString()}`;
+  const luma = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+
+  function v3Ctx(fetchImpl: (url: string) => Response, opts: { handoff?: boolean; decorations?: boolean } = {}) {
+    const fetcher = vi.fn(async (url: string) => fetchImpl(url));
+    vi.stubGlobal("fetch", fetcher);
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const u = createWorldUniforms();
+    const materials = new WoodblockMaterials(u);
+    handoff.current = opts.handoff === false ? null : { root: new THREE.Group(), materials };
+    const assets = new AssetStore();
+    assets.decorationsReady = opts.decorations ?? false;
+    const scene = new THREE.Scene();
+    const services = new Map<string, unknown>([["layout", { version: 3 }]]);
+    const rig = { distance: 320 };
+    const ctx = { scene, uniforms: u, services, rig, assets } as unknown as EngineContext;
+    return { ctx, fetcher, materials, assets, scene, rig, u };
+  }
+  const okBin = () => new Response(encodeGroundCover(makeTestAnchors()), { status: 200, headers: { "content-type": "application/octet-stream" } });
+
+  it("publishes the archipelago bin URL and keeps it off the first frame: the lazy wrapper defers v3 to the decorations frontier", async () => {
+    expect(ARCHIPELAGO_GROUNDCOVER_URL).toBe("/harbour/archipelago-groundcover.bin");
+    expect(PREFETCH_ARCHIPELAGO_GROUNDCOVER_URL).toBe(ARCHIPELAGO_GROUNDCOVER_URL);
+    const { ctx, fetcher, assets, scene, materials } = v3Ctx((url) => (url === ARCHIPELAGO_GROUNDCOVER_URL ? okBin() : new Response(null, { status: 404 })));
+    const lazy = new LazyGroundCoverSystem();
+    await lazy.init(ctx);
+    lazy.update(frame, ctx);
+    expect(lazy.requested).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(scene.children).toHaveLength(0);
+
+    assets.decorationsReady = true; // the first fleet frame has landed
+    lazy.update(frame, ctx);
+    expect(lazy.requested).toBe(true);
+    await vi.waitFor(() => expect(scene.getObjectByName("harbour-groundcover")).toBeDefined());
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(ARCHIPELAGO_GROUNDCOVER_URL, expect.anything());
+    expect(fetcher).not.toHaveBeenCalledWith(GROUNDCOVER_URL, expect.anything());
+    lazy.dispose(ctx);
+    expect(scene.getObjectByName("harbour-groundcover")).toBeUndefined();
+    materials.dispose();
+    assets.dispose();
+  });
+
+  it("skips a missing / 404 / HTML / empty / corrupted archipelago bin (or a missing press) quietly, mounting nothing", async () => {
+    const cases: Array<() => Response> = [
+      () => new Response(null, { status: 404 }),
+      () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } }),
+      () => new Response(new Uint8Array(0), { status: 200, headers: { "content-type": "application/octet-stream" } }),
+      () => new Response(new Uint8Array([0x00, 0x01, 0x02, 0x03]), { status: 200, headers: { "content-type": "application/octet-stream" } }),
+    ];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const make of cases) {
+      const { ctx, scene, materials, assets } = v3Ctx(make, { decorations: true });
+      const sys = new GroundCoverSystem();
+      await expect(sys.init(ctx)).resolves.toBeUndefined();
+      expect(scene.children).toHaveLength(0);
+      expect(sys.isWoodblock).toBe(false);
+      sys.update(frame, ctx);
+      sys.dispose(ctx);
+      materials.dispose();
+      assets.dispose();
+    }
+    expect(warn).toHaveBeenCalledTimes(1); // only the corrupted buffer warns
+    // no archipelago press handed over: nothing is fetched at all
+    const noPress = v3Ctx(okBin, { handoff: false });
+    const sys = new GroundCoverSystem();
+    await sys.init(noPress.ctx);
+    expect(noPress.fetcher).not.toHaveBeenCalled();
+    expect(noPress.scene.children).toHaveLength(0);
+    noPress.materials.dispose();
+    noPress.assets.dispose();
+  });
+
+  it("draws all 7 archetypes with ONE shared woodblock MRT program: gColor + gInk, thin silhouette ink, exact TRS normals", async () => {
+    const { ctx, scene, materials, rig, assets } = v3Ctx(okBin);
+    const sys = new GroundCoverSystem({ buffer: encodeGroundCover(makeTestAnchors()) });
+    await sys.init(ctx);
+    expect(sys.isWoodblock).toBe(true);
+    expect(scene.children).toContain(sys.root);
+    expect(sys.meshes.map((m) => m.name)).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => `gc-${a}`));
+    const mat = sys.meshes[0]!.material as THREE.ShaderMaterial;
+    for (const m of sys.meshes) expect(m.material).toBe(mat);
+    expect(mat).toBe(materials.groundCover());
+    expect(mat.name).toBe(WB_GC_PROGRAM);
+    expect(mat.glslVersion).toBe(THREE.GLSL3);
+    expect(mat.vertexColors).toBe(false);
+    expect(mat.defines).toHaveProperty("WB_GC");
+    expect(mat.defines).toHaveProperty("WB_FOLIAGE");
+    expect(mat.defines).not.toHaveProperty("WB_VEG");
+    expect(mat.customProgramCacheKey()).toContain(WB_GC_PROGRAM);
+    expect(mat.userData.wbMrt).toBe(true);
+    // thin, silhouette-only ink under one shared object id (neighbouring tufts never box each other)
+    expect(mat.uniforms.uWbThin!.value).toBe(1);
+    expect(mat.uniforms.uWbInk!.value).toBe(WB_GC_INK);
+    expect(mat.uniforms.uWbObjectId!.value).toBe(WOODBLOCK_OBJECT_IDS.groundcover);
+    expect(mat.uniforms.uWbGold!.value).toBe(0);
+    expect(mat.uniforms.uWbFlowerScale).toBe(materials.gcUniforms.uWbFlowerScale);
+    expect(mat.uniforms.uFoliage).toBe(ctx.uniforms.uFoliage);
+    expect(mat.uniforms.uSwayGust).toBeDefined();
+    expect(mat.fragmentShader).toContain("layout(location = 0) out vec4 gColor;");
+    expect(mat.fragmentShader).toContain("layout(location = 1) out vec4 gInk;");
+    expect(mat.fragmentShader).toContain("gInk = wbInkTexel(vn, oid, uWbInk, uWbThin");
+    // the instance frame: an orthogonal TRS whose normals use the exact inverse-transpose, never mat3(instanceMatrix)
+    expect(mat.vertexShader).toContain("vec3 gcGeomN = wbGcNormal(gcM, n);");
+    expect(mat.vertexShader).toContain("c0 * (n.x / max(dot(c0, c0), 1e-6)) + c1 * (n.y / max(dot(c1, c1), 1e-6)) + c2 * (n.z / max(dot(c2, c2), 1e-6))");
+    const gcMain = WOODBLOCK_VERT.slice(WOODBLOCK_VERT.indexOf("float gcArchF"), WOODBLOCK_VERT.indexOf("#ifdef USE_INSTANCING"));
+    expect(gcMain).toContain("wbGcFrame(aInstPos.w");
+    expect(gcMain).not.toContain("mat3(instanceMatrix)");
+    expect(gcMain).toContain("hbSway(world.xyz, gcSway)");
+    expect(WB_GC_STIFFNESS[GROUNDCOVER_ARCHETYPES.indexOf("rocks")]).toBe(0);
+    expect(WB_GC_STIFFNESS[GROUNDCOVER_ARCHETYPES.indexOf("urban")]).toBe(0);
+    expect(WB_GC_FADE).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => GROUNDCOVER_FADE[a]));
+    expect([...WB_GC_STIFFNESS]).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => GROUNDCOVER_STIFFNESS[a]));
+    // no noisy winter discard: whole tufts re-print in their winter pigment
+    expect(mat.defines).not.toHaveProperty("WB_ALPHA_CUT"); // the press's only discard is the alpha cut
+    expect(WOODBLOCK_FRAG.match(/discard/g)).toHaveLength(1);
+    expect(WOODBLOCK_FRAG).toContain("#ifdef WB_ALPHA_CUT\n  if (base.a < uWbAlphaCut) discard;");
+
+    // rocks cast the key shadow through a posed depth twin; nothing else does, and only off the Low tier
+    const rocks = sys.meshes.find((m) => m.name === "gc-rocks")!;
+    expect(rocks.castShadow).toBe(true);
+    expect(rocks.customDepthMaterial?.name).toBe("hb_wb_groundcover_rock_depth");
+    expect(sys.meshes.filter((m) => m.castShadow)).toHaveLength(1);
+    for (const m of sys.meshes) expect(m.receiveShadow).toBe(false);
+    sys.applyQuality("low", 0.67);
+    expect(rocks.castShadow).toBe(false);
+    sys.applyQuality("high", 1.5);
+
+    // seasonal wildflowers and far culling work as on v2
+    ctx.uniforms.uFoliage.value.set(0, 0, 0, 1);
+    ctx.uniforms.uSeasonPhase.value = 0.03;
+    sys.update(frame, ctx);
+    expect(materials.gcUniforms.uWbFlowerScale.value).toBeLessThan(0.1);
+    rig.distance = 900;
+    sys.update(frame, ctx);
+    expect(sys.meshes.find((m) => m.name === "gc-grass")!.visible).toBe(false);
+
+    // HB_LITE follows the woodblock press like every other program
+    materials.setLite(true);
+    expect(mat.defines).toHaveProperty("HB_LITE");
+    materials.setLite(false);
+
+    // the shared program belongs to WoodblockMaterials: disposing the system never disposes it
+    const disposeSpy = vi.spyOn(mat, "dispose");
+    sys.dispose(ctx);
+    expect(disposeSpy).not.toHaveBeenCalled();
+    expect(scene.children).not.toContain(sys.root);
+    materials.dispose();
+    assets.dispose();
+  });
+
+  it("prints shin-hanga pigments outside ALARM_SCARLET_BAND in every season, archetype, part and shade", () => {
+    for (const group of Object.values(WB_GC_PIGMENTS)) for (const hex of Object.values(group)) expect(isAlarmScarlet(hex), hex).toBe(false);
+    for (const hex of [WB_GC_SEASON.autumn, WB_GC_SEASON.umber, WB_GC_SEASON.frost]) expect(isAlarmScarlet(hex)).toBe(false);
+    const seasons: Array<[number, number, number, number]> = [
+      [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0.5, 0.5, 0, 0], [0, 0.5, 0.5, 0], [0, 0, 0.5, 0.5], [0.5, 0, 0, 0.5],
+    ];
+    let n = 0;
+    for (let arch = 0; arch < ARCHETYPE_COUNT; arch++) {
+      for (const part of [0, 1]) for (const bladeT of [0, 0.25, 0.5, 0.75, 1]) for (const v of [0, 0.2, 0.45, 0.6, 0.8, 1]) {
+        for (const season of seasons) {
+          const c = groundCoverPigment(arch, part, bladeT, v, season);
+          // the pigment itself, its shade and core bands, and its night value
+          for (const k of [1, 0.54, 0.26, 0.29]) {
+            const hex = toHex(c.map((x) => x * k));
+            expect(isAlarmScarlet(hex), `${GROUNDCOVER_ARCHETYPES[arch]} part ${part} t ${bladeT} v ${v} ${season.join("/")} ×${k} ${hex}`).toBe(false);
+            n++;
+          }
+        }
+      }
+    }
+    expect(n).toBeGreaterThan(5000);
+    // flowers: soft spring blossom, softened (desaturated) in winter, never scarlet; rocks never shift with the season
+    const flowers = GROUNDCOVER_ARCHETYPES.indexOf("flowers"), rocks = GROUNDCOVER_ARCHETYPES.indexOf("rocks");
+    const spring = hexToHsl(toHex(groundCoverPigment(flowers, 1, 1, 0.2, [1, 0, 0, 0])));
+    const winter = hexToHsl(toHex(groundCoverPigment(flowers, 1, 1, 0.2, [0, 0, 0, 1])));
+    expect(spring.l).toBeGreaterThan(0.7);
+    expect(winter.s).toBeLessThan(spring.s);
+    expect(groundCoverPigment(rocks, 0, 0.5, 0.3, [0, 0, 0, 1])).toEqual(groundCoverPigment(rocks, 0, 0.5, 0.3, [1, 0, 0, 0]));
+    // seasons are luminance-preserving shifts (no winter punch-through): the maquis keeps its value within 12 %
+    const maquis = GROUNDCOVER_ARCHETYPES.indexOf("maquis");
+    const ySum = luma(groundCoverPigment(maquis, 1, 0.6, 0.5, [0, 1, 0, 0]));
+    expect(Math.abs(luma(groundCoverPigment(maquis, 1, 0.6, 0.5, [0, 0, 0, 1])) / ySum - 1)).toBeLessThan(0.12);
+    // the GLSL twin carries the same pigments
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("vec3 wbGcPigment(int a, float part, float bt, float v, vec3 g)");
+    const cherry = new THREE.Color(WB_GC_PIGMENTS.flowers.cherry);
+    expect(vs).toContain(`WB_GC_CHERRY = vec3(${cherry.r.toPrecision(6).replace(/0+$/, "")}`);
+  });
+
+  it("holds the Law 4 night ladder: unlit ground cover never prints above 0.15 finished linear Y at full night", () => {
+    expect(WB_GC_NIGHT_Y).toBeLessThanOrEqual(0.15);
+    const paperHi = new THREE.Color("#fff6e4");
+    for (let arch = 0; arch < ARCHETYPE_COUNT; arch++) for (const part of [0, 1]) for (const v of [0, 1]) {
+      const c = groundCoverPigment(arch, part, 1, v, [1, 0, 0, 0]);
+      // the brightest band the ramp can print (paper highlight), before and after the night value
+      const hi = c.map((x, i) => x * 1.08 * 0.7 + [paperHi.r, paperHi.g, paperHi.b][i]! * 0.3) as [number, number, number];
+      expect(luma(groundCoverNight(hi, 1))).toBeLessThanOrEqual(WB_GC_NIGHT_Y + 1e-6);
+      expect(groundCoverNight(hi, 0)).toEqual(hi); // daylight untouched
+      const dusk = luma(groundCoverNight(hi, 0.6));
+      expect(dusk).toBeLessThanOrEqual(luma(hi) + 1e-6);
+    }
+    expect(WOODBLOCK_FRAG).toContain("col *= mix(1.0, min(1.0, 0.15 / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight));");
+  });
+});
+
+describe("Gate 3 fixes (B): ground tint, evergreen winter, painterly ink, rock pose parity and the full far cull", () => {
+  const lum = (c: readonly number[]) => c[0]! * 0.2126 + c[1]! * 0.7152 + c[2]! * 0.0722;
+  const dist = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+  const maquis = GROUNDCOVER_ARCHETYPES.indexOf("maquis"), coastal = GROUNDCOVER_ARCHETYPES.indexOf("coastal");
+  const grass = GROUNDCOVER_ARCHETYPES.indexOf("grass"), rocks = GROUNDCOVER_ARCHETYPES.indexOf("rocks");
+  const flowers = GROUNDCOVER_ARCHETYPES.indexOf("flowers");
+  const basalt: [number, number, number] = [0.032, 0.03, 0.028];      // Wreck Cove dark basalt (linear, AO folded)
+  const limestone: [number, number, number] = [0.42, 0.37, 0.28];     // pale island limestone (linear)
+  const lawn: [number, number, number] = [0.09, 0.14, 0.04];          // sward (linear)
+  const toHex = (c: readonly number[]) => `#${new THREE.Color().setRGB(...(c.map((v) => Math.min(1, Math.max(0, v))) as [number, number, number])).getHexString()}`;
+
+  it("keeps the evergreen karikomi hedges and coastal reeds rich in winter (a subtle cool wash, not the 60 % umber)", () => {
+    expect(WB_GC_EVERGREEN).toEqual([maquis, coastal]);
+    expect(WB_GC_SEASON.evergreenWinterMix).toBeGreaterThan(0.05);
+    expect(WB_GC_SEASON.evergreenWinterMix).toBeLessThanOrEqual(0.2);
+    for (const a of [maquis, coastal]) for (const t of [0, 0.5, 1]) {
+      const summer = groundCoverPigment(a, 1, t, 0.5, [0, 1, 0, 0]);
+      const winter = groundCoverPigment(a, 1, t, 0.5, [0, 0, 0, 1]);
+      // hue barely moves; the deciduous grass moves far more under the same winter
+      const g0 = groundCoverPigment(grass, 1, t, 0.5, [0, 1, 0, 0]), g1 = groundCoverPigment(grass, 1, t, 0.5, [0, 0, 0, 1]);
+      expect(dist(summer, winter) / lum(summer)).toBeLessThan(0.5 * dist(g0, g1) / lum(g0));
+      // still green-led: the evergreen never turns umber (red over green)
+      expect(winter[1]).toBeGreaterThan(winter[0]);
+      expect(Math.abs(lum(winter) / lum(summer) - 1)).toBeLessThan(0.05);
+    }
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("bool evergreen = a == 2 || a == 5;");
+    expect(vs).toContain("uFoliage.w * (evergreen ? 0.14 : 0.6)");
+  });
+
+  it("tints rocks by the ground (dark on Wreck Cove basalt, pale on limestone) and grounds plant roots in the lawn", () => {
+    expect(WB_GC_GROUND.rock).toBeGreaterThan(WB_GC_GROUND.root);
+    expect(WB_GC_GROUND.root).toBeLessThanOrEqual(0.4); // bounded
+    for (const v of [0, 0.5, 1]) {
+      const onBasalt = groundCoverPigment(rocks, 0, 0.5, v, [0, 1, 0, 0], basalt);
+      const onLime = groundCoverPigment(rocks, 0, 0.5, v, [0, 1, 0, 0], limestone);
+      const bare = groundCoverPigment(rocks, 0, 0.5, v, [0, 1, 0, 0]);
+      expect(lum(onBasalt)).toBeLessThan(0.55 * lum(bare));       // no white confetti on dark basalt
+      expect(lum(onLime)).toBeGreaterThan(0.85 * lum(bare));      // limestone stones stay warm pale stone
+      expect(onLime[0]).toBeGreaterThan(onLime[2]);               // warm
+      for (const k of [1, 0.54, 0.26]) expect(isAlarmScarlet(toHex(onBasalt.map((x) => x * k)))).toBe(false);
+    }
+    // roots carry a bounded share of the ground, fading out by the tip; petals never take it
+    const root = groundCoverPigment(grass, 0, 0, 0.5, [0, 1, 0, 0], limestone);
+    const rootBare = groundCoverPigment(grass, 0, 0, 0.5, [0, 1, 0, 0]);
+    expect(dist(root, rootBare)).toBeGreaterThan(0);
+    expect(lum(root)).toBeGreaterThanOrEqual(lum(rootBare) - 1e-9);           // lighter, never a darker speck
+    expect(lum(root)).toBeLessThanOrEqual(lum(rootBare) * 1.35 + 1e-9);
+    expect(groundCoverPigment(grass, 0, 1, 0.5, [0, 1, 0, 0], limestone)).toEqual(groundCoverPigment(grass, 0, 1, 0.5, [0, 1, 0, 0]));
+    expect(groundCoverPigment(flowers, 1, 0, 0.3, [1, 0, 0, 0], lawn)).toEqual(groundCoverPigment(flowers, 1, 0, 0.3, [1, 0, 0, 0]));
+    // a missing ground (all zero) is no tint
+    expect(groundCoverPigment(rocks, 0, 0.5, 0.3, [0, 1, 0, 0], [0, 0, 0])).toEqual(groundCoverPigment(rocks, 0, 0.5, 0.3, [0, 1, 0, 0]));
+    // the GLSL twin reads aInstGround.rgb
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("vWbColor = vec4(wbGcPigment(gcA, aPart, aBladeT, gcVar, aInstGround.rgb), gcAo);");
+    expect(vs).toContain("if (a == 4) c = wbGcGround(c, g, 0.55, true);");
+    expect(vs).toContain("else if (plant > 0.5 && !(a == 3 && part > 0.5)) c = wbGcGround(c, g, 0.35 * (1.0 - t), false);");
+    expect(vs).toContain("clamp(gy, 0.03, 0.5)");
+  });
+
+  it("prints grass tufts painterly: lighter root AO and a thinner silhouette ink (0.22)", () => {
+    expect(WB_GC_INK).toBeCloseTo(0.22, 6);
+    expect(WB_GC_ROOT_AO).toBeGreaterThan(0.55);
+    expect(WOODBLOCK_VERT).toContain("mix(0.68, 1.0, smoothstep(0.0, 0.7, aBladeT))");
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    expect(mats.groundCover().uniforms.uWbInk!.value).toBe(0.22);
+    mats.dispose();
+  });
+
+  it("poses the woodblock rocks statically, exactly as their key-shadow depth twin does", () => {
+    const vs = WOODBLOCK_VERT;
+    expect(vs).toContain("if (gcA == 4) gcVis = 1.0;");
+    // the colour pose (gcVis = 1): aInstPos.xyz + wbGcFrame(yaw, 0.4 + scaleNorm * 1.2, tn, follow) * position, no sink
+    expect(vs).toContain("mat3 gcM = wbGcFrame(aInstPos.w, (0.4 + aInstGround.w * 1.2) * max(gcVis, 1e-3), gcTn, WB_GC_FOLLOW[gcA]);");
+    expect(vs).toContain("aInstPos.xyz + gcM * position - vec3(0.0, (1.0 - gcVis) * 0.14, 0.0)");
+    expect(vs.indexOf("if (gcA == 4) gcVis = 1.0;")).toBeLessThan(vs.indexOf("mat3 gcM = wbGcFrame("));
+    const depth = createWoodblockRockDepthMaterial();
+    const d = assembleShader(depth).vertexShader;
+    expect(d).toContain("mat3 wbM = wbGcFrame(aInstPos.w, 0.4 + aInstGround.w * 1.2, wbGcTerrainN(aInstMeta), WB_GC_FOLLOW[int(wbA)]);");
+    expect(d).toContain("transformed = aInstPos.xyz + wbM * transformed;");
+    expect(d).not.toContain("cameraPosition - aInstPos");
+    depth.dispose();
+  });
+
+  it("hides every archetype past 890 m (grass & flowers from 860 m)", () => {
+    expect(HBGC_FAR_CULL_DISTANCE).toBe(860);
+    expect(HBGC_FAR_CULL_ALL_DISTANCE).toBe(890);
+    // past the longest camera fade (rocks end at 880 m)
+    expect(HBGC_FAR_CULL_ALL_DISTANCE).toBeGreaterThan(Math.max(...WB_GC_FADE.map((f) => f[1])));
+    expect(groundCoverFarLevel(400)).toBe(0);
+    expect(groundCoverFarLevel(870)).toBe(1);
+    expect(groundCoverFarLevel(891)).toBe(2);
+    for (const a of GROUNDCOVER_ARCHETYPES) {
+      expect(farCulled(0, a)).toBe(false);
+      expect(farCulled(1, a)).toBe(a === "grass" || a === "flowers");
+      expect(farCulled(2, a)).toBe(true);
+    }
   });
 });

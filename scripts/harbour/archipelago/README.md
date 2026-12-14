@@ -13,37 +13,99 @@ Use a new, empty directory for each build. The local Vitest config includes
 this offline suite because the application projects exclude scripts.
 The preview mirrors the install paths. The PNG source lives under
 `assets/harbour/` for the existing compression check. The lossless WebP,
-three GLBs and gzip siblings, light pools, fairways and BVH live under
-`public/harbour/`. Layout and simulation seeds live under `src/harbour/data/`.
+three GLBs and gzip siblings, the instanced flora table, light pools, fairways
+and BVH live under `public/harbour/`. Layout and simulation seeds live under `src/harbour/data/`.
 PNG row zero faces south. The simulator reads flipped rows from the north.
 Fairways store distance divided by 48 m, contour phase repeating every
 12 m, squared falloff and harbour coverage. Preserve RGB at zero alpha.
 
 ## Cells, BVH and civic seats
 
-Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to six
+Each cell GLB (`archipelago-west`, `-east`, `-outer`) holds up to seven
 single-primitive meshes, one node each, named `${cell}_terrain`, `_arch`,
-`_foliage`, `_lantern_emissive`, `_ornament` and `_window_emissive`; mesh and
-node extras carry `{ woodblock: kind }` for `classifyWoodblockMesh`
-(`_ornament` is kind `arch`, `_window_emissive` kind `emissive`, which the
+`_foliage`, `_lantern_emissive`, `_ornament`, `_window_emissive` and `_relief`;
+mesh and node extras carry `{ woodblock: kind }` for `classifyWoodblockMesh`
+(`_ornament` is kind `arch`, `_relief` kind `terrain` but outside the BVH (Wreck
+Cove's submerged shelf and drowned skirts: the runtime ground service still
+reads it), `_window_emissive` kind `emissive`, which the
 renderer's name match gives the "window" role, at most 0.35 on the Night
 Luminance Ladder). Attributes are POSITION,
 NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
 unnormalized UNSIGNED_BYTE constant per authored object in [8, 250]. The
 lantern primitive's emissive factor is `#ffe7ab`. The pipeline is `weld()`,
 `quantize()` (16-bit positions, 10-bit colour) and `meshopt()` with every
-extension registered; the three GLBs together stay under 900 KiB and pass
-gltf-validator with zero errors, and each `.glb.gz` round-trips exactly.
+extension registered; the three GLBs together stay at least `GLB_HEADROOM`
+(120,000 B) under `GLB_BUDGET` (900 KiB) and pass gltf-validator with zero
+errors, and each `.glb.gz` round-trips exactly.
 
 AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
-indices clamped to [0, n - 1], so the Heptastadion shades both shores.
+indices clamped to [0, n - 1], so the Heptastadion shades both shores, times a
+short-range contact pass (`bakeAO`'s `near` soup and `AOContact` discs): a 0.5 m
+grid of the terrain, arch, relief and ornament surfaces plus every flora trunk
+darkens a vertex by up to 34% where stone, a wall, a stair or a trunk rises
+0.5-2.5 m beside it (wall feet, inner stair corners, boulder crevices, the turf
+round trunks); a 0.45 m rise allowance keeps gentle slopes and open lawns at 1.
+
+Smooth skin, coarse core. Coasts, terrace rims, the Crag's skirts and the outer
+islands' crowns are resampled on chord-scaled Hermite splines (`splineRings`,
+~4.2-4.4 m stations, the Stroll Garden's summit octagon included) and the
+mesher averages vertex normals across folds under `SMOOTH_CREASE` (0.92 rad)
+per `_OBJECTID` (`smoothNormals`), so coping lips, risers and treads stay
+crisp. The visible fine surface goes to `_relief` (outside the BVH): the rolling
+Steiner lawns (`Mesher.lawn`, `LAWN_PITCH` 5.6 m, 0.25-0.6 m mounds and swales
+faded level 0.8-8 m from paths, curbs, stairs, lamps, boulders, the pavilion
+and the waterfall), the outer islands' beaches, skirts and slopes, the Koi
+Lagoon's feathered moss/gravel rim and Wreck Cove's dense skin, each over a
+flat or coarse collision core in `_terrain` a few centimetres below. Each outer
+island's slope skin is the barycentric subdivision (`subdivide`, 1-3 cuts by
+band width) of its own core triangles with per-vertex archetype tone (green,
+stone or toe by steepness and shore distance, never per-triangle flips), its
+interior heights clamped to `OUTER_DROP` (0.12 m, the core's drop) below and
+`OUTER_BUMP` (0.55 m) above the core plane and its straight edges on it, so no
+crack opens and no core pokes through; masonry, risers and quay paving keep
+crisp per-face pigments. Under every toe the solid shore is the beach fan 0.12 m
+lower and, where the toe stands a metre or more over the sea, the skirt's face
+above the sea (`Mesher.clipTri`); the Stroll Garden's beach and lagoon rim
+carry their own solid courses under the skin. Each monument plaza steps into
+its hillside in up to three battered 1.1 m courses over a battered glacis
+(`plazaFill` grades the slope rings up to it). `Ground.seat` (the visible skin
+over bare, unbuilt terrain) seats trees, houses, lanterns and contact AO;
+`Ground.bare` only gates. The BVH keeps only the core: 15,799 solid triangles,
+448,242 B, past the median-split BVH's 12,288-triangle node step (8,191 nodes).
+The Stroll Garden's retaining walls are
+battered ishigaki (`tierPlan`/`tierDraw`: the dressed foot stands 0.6-1.1 m
+proud of the lip, natural runs lean less) under a bevelled moss shoulder and a
+projecting limestone coping curb (`_ornament`), clipped clear of every flight
+landing and closed by end caps; its flights vary tread widths and stones with
+stone cheeks capped at the top. 37 stratified `iwakura` outcrops (2-3 split
+slabs, `_ornament`, after `slab()` in world/garden/grove.ts) anchor the terrace
+corners, flight cheeks, waterfall flanks, the dressed-to-basalt wall
+transitions, the Koi Lagoon's north bank and each outer island's headland.
 `occlusion.bvh` holds only the solid `_terrain` and `_arch` triangles
-(foliage, lanterns, ornament and windows never steal picks), under 550 KiB.
+(foliage, lanterns, ornament, windows and relief never steal picks), at least
+`BVH_HEADROOM` (100,000 B) under its 550 KiB budget. It is the quantised v2
+layout (`src/harbour/engine/bvh.ts`, FORMAT_VERSION 2): a 40 B header (magic,
+version, node and triangle counts, float32 frame origin and per-axis step,
+step = span / 65535), 20 B nodes (u16 min floored and max ceiled from the
+unsnapped source bounds in decoded float32 space, so every decoded node box
+contains its exact source box with no inward shrink; i32 child-or-first, u16
+count) and 18 B triangles (9 rounded u16). A decoded grid line is its own floor
+and ceiling, so a decoded v2 BVH re-encodes to identical bytes; v1 (float32)
+files still decode. `deserializeOcclusionBVH` validates both versions before
+returning: finite ordered boxes and triangle corners, positive finite v2 steps,
+in-range child pairs and leaf triangle ranges, and a single-parent acyclic tree
+reaching every node.
 Fine carving (balustrades, voussoirs, corbels, cages, mullions) goes to
 `_ornament` so it renders as stone and lacquer without paying BVH bytes. The checker compares it with the
 decoded render triangles, probes the 40 m crown, the piers, the open span and
 all 20 Shoals sightlines, and converts linear `COLOR_0` to sRGB before the
-Rule of One Scarlet test.
+Rule of One Scarlet test. Separately, `checkSkinParity` holds the visible
+ground (terrain + relief + arch) against the BVH: on a 1.9 m grid every land
+point above `PARITY_WATER` (0.8 m) has solid ground under it, at most
+`PARITY_SINK` (0.9 m) below the skin and at most `PARITY_POKE` (0.25 m) through
+it, and oblique rays aimed at every island's coast from 8 bearings meet solid
+ground within `PARITY_OBLIQUE` (1.6 m) of the visible hit (wall edges, creases
+and slope-grazing sight lines exempt).
 
 Civic GLBs load 1:1 with local +Z as the front. Every plot carries the exact
 `public/harbour/civic/manifest.json` footprint and sits flush on a stepped
@@ -64,12 +126,106 @@ and south-facing cliff (some lit on `_window_emissive`, the rest dark slate),
 a papyrus-capital stoa (`STOA`) and 2-3 cedar stilt pavilions
 (`STILT_PAVILIONS`) over the Red Passage's eastern quay. The compiler builds no lighthouse or civic duplicates.
 
+## Wreck Cove
+
+`cove.ts` authors Wreck Cove as pure geometry the mesher and the layout share.
+It is a dark-basalt horseshoe headland in archipelago-west, centred on
+(-480, -55), with its bay (100 m waterline radius) opening east. The
+headland's visible skin is a dense `_relief` heightfield (`skinGrid`, 118
+columns by 11 rings with a crag line between the memorial ridge and the crest,
+horn tips rounded, sand grading to basalt per vertex) over a coarse solid
+`_terrain` core (`coreColumns`: every third column and the horn tips, plus any
+column whose absence lets the core poke through the skin or sink more than
+`CORE_SINK` (0.8 m) under it, ~68 of 118; `CORE_DROP` 0.4 m under the skin and
+never below the waterline), running from the waterline through the strand, the
+wrack line, the memorial ridge (2.3-2.65 m), the irregular crag breaks and the
+~9.5 m crest down to the outer cliff toe. Ten solid basalt outcrops
+(`COVE_BOULDERS`) break the crag line. The
+six sea stacks (`COVE_STACKS`, 7-13 m) are solid `_terrain` from the toe at the
+waterline up (one two-tone wall band and a fanned crest cap each, ~126
+triangles, ~7 KB of BVH), so camera collision and picking meet them; the
+submerged sand shelf (-1.5 m) under the bay and every drowned skirt (headland
+and stacks) are `_relief`. `CoveGround` reads that same triangle soup (solid and
+relief), so the layout's heights are the mesh's. The zone polygon (`coveZone`)
+runs 10 m off the outer cliff toe and swells round the two stacks off the
+western cliffs, (-612, -149) and (-629, 4), so every stack lies in it.
+
+`composeCove` lays out the cove's contents:
+
+- `COVE_SLOTS` (110) ranked wreck slots, ranks 1-4 being the register's $1B+
+  heroes as great hulks, two on the strand and two in the shallows.
+- The mid ranks on the strand and the inner shelf.
+- The tail in four boneyards: the north and south strand ends, the drowned bar
+  on the south shelf, and a ring of six rib cages half-sunk mid-shelf; the
+  overflow anywhere on the shelf out to the jaws.
+- The 20-post memorial arc on the ridge.
+- Twelve `wreck_cove_*` props, including the warden's hut and the lifeboat
+  station, both lit.
+
+Every slot keeps `COVE_GAP` (0.6 m) clear of every other across every form its
+coin may take: cause family, the hero rule and the largest spread, using the
+measured kit plans `KIT_PLAN` in `src/harbour/fleet/wreck-forms.ts`. Past the
+memorial ranks every wreck wears its own epitaph post (the kit's `epitaph`
+node, origin per kit in `public/harbour/kit/manifest.json`; its 1.1 x 0.34 m
+board at 1.12-1.52 m and its lantern at `epitaph_light`). The composer poses
+that post as the runtime does (`pieceY`, `epitaphPose`: rest height, kit +x
+along the heading, scaled) for every form and spread and refuses a candidate
+whose board edges come within `BOARD_CLEAR` (0.05 m) or lantern within
+`LAMP_CLEAR` (0.15 m) of the ground; a sand position may try the post turned
+square to the bay before it moves on. `checkWreckCove` proves the rest:
+
+- the gaps between slots;
+- every sand wreck's runtime resting height is at least -1 m;
+- every water wreck lies on the shelf: centre and footprint corners all on the
+  cove's mesh (never `-Infinity`), at most -0.5 / -0.3 m and above
+  `SHELF_FLOOR` (-6 m, the composer's own bound);
+- every slot's own post clears the ground in every form, and the shipped
+  register as the runtime stages it (`registerPosts`, mirroring
+  `wreck-cove.ts` `authoredCove`: rank, hero / cause form, tier spread) has all
+  92 boards and lanterns above it (reported as `boardLow` / `lampLow`);
+- the posts stand at 1.2 m or higher;
+- the lifeboat slip reaches the sea;
+- the register fits the layout's assumptions (at most `HERO_SLOTS` heroes, no
+  decree coin in the tail);
+- the headland, its stacks and every slot stay clear of the fairways, the
+  other islands and the Shoals' sightlines (`ringGap` returns 0 for any two
+  crossing edges, so an X with every endpoint far off still fails).
+
+The cove is not grove ground: canopy coverage skips it, and a few pines hold
+its crest.
+
+## Ground cover
+
+`groundcover.ts` writes `archipelago-groundcover.bin` (HBGC v1, the runtime's
+`decodeGroundCover` format and the Blender `encode_hbgc_v1` layout: 32 B header,
+7 x 4 u16 cumulative strata, 12 B/anchor planar delta streams, Morton order per
+stratum). It reads the finished ground: a 0.5 m top-surface grid of every
+terrain and relief triangle (height, smooth normal, `COLOR_0` and its baked AO;
+built and carved buckets stamped as blockers). Features first: karikomi maquis
+mounds along the battered wall feet (the build fails under 50% of wall-foot
+stations hugged) and round every boulder and iwakura, fern pockets round trunks
+and stair cheeks, scree at wall corners and path edges, iris/reeds round the
+Koi Lagoon; then a jittered 2.1 m fill classed by the ground's colour (sward,
+moss included: grass and sparse flowers; earth: maquis, scree, grass; sand, a
+mid-grey shingle and the first 6 m above every strand: coastal rosettes;
+basalt: scree), weighted towards the Stroll Garden and capped per archetype
+(`GC_CAPS`). No wildflowers grow in Wreck Cove, and the Stroll Garden's strands
+stay raked sand: their coastal tufts only on the turf verge above them. Clusters only spread where
+the ground stays on the anchor's tangent plane. Flowers use only the broom,
+rockrose and thyme variants (`FLOWER_VARIANTS`, never the runtime's poppy band:
+Rule of One Scarlet). `checkGroundCover` parses the file with the runtime
+decoder and keeps every expanded instance on land, off civic plots and
+monument plazas, within `GROUNDCOVER_SEAT` of the visible ground and free of
+scarlet. Today: 6,210 anchors (9,982 instances), 74,608 B.
+
 ## Landscape, flora and the waterline frame
 
 The Stroll Garden climbs in curving mossy tiers (2.5, 6, 11 and 15 m) with
 limestone curbs on their open edges, basalt overhangs around the Koi Lagoon,
-a stepped basin rim, a dark basalt waterfall ledge, gravel paths
-(`GARDEN_PATHS`: pavilion to pond to the bridge stair), a curved cedar
+a stepped basin rim on 56 segments (`KOI_SEGMENTS`), a dark basalt waterfall
+ledge, gravel paths (`GARDEN_PATHS`: the main walk resampled on a Catmull-Rom
+spline from pavilion to pond to the bridge stair, `openSpline`, and a branch
+leaving it tangent with its corners blended into the main strip), a curved cedar
 footbridge with Bengara rails, a lantern walk and a waterside pavilion.
 
 The Heptastadion is a two-tier Ptolemaic aqueduct arcade of seven arches:
@@ -80,10 +236,29 @@ faceted cutwater piers on salt-dark stepped toes, string courses and lotus
 corbels, deeper cedar coffers, entrance pylons, a 2.2 m Bengara balustrade
 (`BALUSTRADE`: double handrails, posts every ~2.2 m, brass caps) on both
 sides and 1.35 m scalloped brass lantern cages (`LANTERN_CAGE`) around
-emissive glass. Niwaki pines, almonds, cypresses and autumn clusters (all
-`_foliage`, never in the BVH, planted by `emitFoliage`, the hook later seats
-replace) must shade at least 36% of the raw island ground (`CANOPY_MIN`):
-open lawns, paths and courts are left bare on purpose.
+emissive glass. The lattice of niwaki pines, almonds, cypresses, olives and
+autumn fig/pomegranate (`TREE_SPACING` 10 m, planted by `emitFoliage`) is NOT
+baked: each tree becomes one HBVG v1 record in `archipelago-flora.bin` (16 B
+header + 20 B records, the runtime's `parseVegetationInstances` format) over
+the 18 shared `public/harbour/flora/vegetation.glb` prototypes. `floraInstance`
+picks, per species (`FLORA_SPECIES`), the prototype whose height and crown reach
+(`FLORA_PROTOTYPE_DIMS`) need the least stretching, and stores its exact ground
+Y, byte-quantised scaleXZ / scaleY (`floraScales`: the aspect scaleXZ / scaleY
+held in `FLORA_ASPECT` 0.75..1.35 by growing the short side, never shrinking the
+plan reach, and almonds, olives and autumn trees at least `FLORA_MIN_SCALE_Y`
+0.9 tall), yaw, seed, sway gain (`FLORA_SWAY`) and the horizon-baked ground AO
+in its luma byte. `checkFlora` parses the file with the runtime parser and
+keeps every record on land, off every civic footprint and monument plaza
+(checked first, before any edge allowance), inside `FLORA_ASPECT`, and seated
+within `FLORA_SEAT` (0.3 m) of the first visible surface (terrain + relief +
+arch, `visibleBVH`: a trunk sunk into the lawn fails); a record on a terrace edge's
+quantised wall (at most 1% of records) must still sit within `FLORA_SEAT` of a
+ground sample on one face of the edge. The runtime prints them on
+the woodblock press (hb_wb_foliage WB_VEG) once the decorations frontier opens.
+Palms, the Koi Lagoon lotus and papyrus and the hero niwaki stay baked in
+`_foliage` (never in the BVH). Baked and instanced canopies together must shade
+at least 36% of the raw island ground (`CANOPY_MIN`): open lawns, paths and
+courts are left bare on purpose.
 
 Hero niwaki (`HERO_BEARINGS`, 1.4-1.85x a common pine's spread) lean seaward
 off the Pharos crag's east and north ledges, the Stroll Garden promontories and
@@ -112,9 +287,12 @@ Bengara trim bands (margins and coffer reveals).
 
 Niwaki pads are domed `NIWAKI_DOME` (1.6x) deep with a shaded hanging belly
 (`NIWAKI_BELLY`) that shares the crown's rim vertices, on trunks `NIWAKI_TRUNK`
-(1.35x) sturdier; pines over 8.5 m add an overlapping lower skirt tier. The
-cell GLBs stay at least 120,000 B under `GLB_BUDGET` (900 KiB), headroom
-reserved for the botany seat.
+(1.35x) sturdier; pines over 8.5 m add an overlapping lower skirt tier. Hero
+niwaki are billowing scalloped cloud pads (`scallopedPad`: 8-10 drooping rim
+vertices, an offset shoulder ring and a crown, ruffled skirt and belly; normals
+blend each lobe's own radial with the pad's macro dome by `DOME_BLEND`) on
+6-sided S-curved trunks with a forked secondary limb, 300-460 triangles each
+(`HERO_TRIANGLES`).
 
 The Far Ports anchor in three coves (`FAR_COVES`: west, centre and east,
 staggered in depth) packed centre-out on swing disks (`farRadius`), with a
@@ -142,6 +320,11 @@ npm run world:publish -- --stage outputs/archipelago-preview
 # To revert that publication before making subsequent edits
 npm run world:rollback -- --stage outputs/archipelago-preview
 ```
+
+The publication set is the three cell GLBs and their gzip siblings,
+`occlusion.bvh`, `archipelago-flora.bin`, `archipelago-groundcover.bin`, `sea-sdf.webp`, `fairways.png`,
+`light-pools.json`, the layout and the simulation seeds; all are hashed into
+the manifest and switched (and rolled back) together.
 
 Publication revalidates the build, verifies the original installed hashes,
 and preserves prior bytes in `previous/`. Rollback verifies the backup and

@@ -141,6 +141,7 @@ export class RouteLine {
         uSdfBounds: oc?.uSdfBounds ?? { value: new THREE.Vector4(-1, -1, 1, 1) },
         uSdf: oc?.uSdf ?? { value: this.fallbackSdf },
         uSceneCenter: oc?.uSceneCenter ?? { value: new THREE.Vector2() },
+        uMainlandFade: oc?.uMainlandFade ?? { value: 0 },
       },
       transparent: true, depthWrite: false, depthTest: true, fog: false,
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,

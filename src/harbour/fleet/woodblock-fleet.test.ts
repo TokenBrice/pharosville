@@ -13,7 +13,7 @@ import { HarbourMaterials } from "../world/materials";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import {
-  ATLAS_GLYPH_MAX, ATLAS_GLYPH_MIN_PX, ATLAS_GLYPH_PEAK, ATLAS_GLYPH_GAP, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale,
+  ATLAS_GLYPH_MAX, ATLAS_GLYPH_MIN_PX, ATLAS_GLYPH_PEAK, ATLAS_GLYPH_GAP, ATLAS_SAIL_BROADEN, ATLAS_SAIL_HAZE_KEEP, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale,
   footprintHalf, GlyphSpacing,
 } from "./atlas-glyph";
 import { createFleetMaterials, enableWoodblockFleet, type FleetUniforms } from "./fleet-material";
@@ -24,6 +24,11 @@ import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
 import { WOODBLOCK_CLOTH } from "./shaders/woodblock-fleet";
+import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
+import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH } from "./livery";
+import { BRAND_CLOTH_GLSL } from "./shaders/print";
+import { FLEET_PAINT_TEXELS } from "./shaders/pose";
+import { hullProportions } from "./proportions";
 
 const frame: FrameState = { delta: 1 / 60, elapsed: 2, nowMs: 0 };
 const CLASSES = Object.keys(ATLAS_GLYPH_PEAK);
@@ -144,6 +149,119 @@ describe("Atlas glyph floor (atlas-glyph.ts)", () => {
   });
 });
 
+// ------------------------------------------------------------------------------------------------ brand sails (Wave 1A)
+
+describe("v3 brand sails in the fleet program (Wave 1A)", () => {
+  const compile = (woodblock: boolean) => {
+    const materials = new HarbourMaterials(createWorldUniforms());
+    const mats = { kit: () => materials.kit(), kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials;
+    if (woodblock) enableWoodblockFleet(mats, { shoals: [0, 0, 60] });
+    const fleet = (new FleetSystem() as unknown as { uniforms: FleetUniforms }).uniforms;
+    const { material, depth } = createFleetMaterials(mats, createWorldUniforms(), fleet);
+    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
+    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    const depthShader = { ...THREE.ShaderLib.depth, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
+    depth.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
+    material.dispose(); depth.dispose(); materials.dispose();
+    return { shader, depthShader };
+  };
+
+  it("reads six paint texels per instance and hands the sails their trim texel (no new varying)", () => {
+    expect(FLEET_PAINT_TEXELS).toBe(6);
+    for (const wb of [false, true]) {
+      const { shader, depthShader } = compile(wb);
+      expect(shader.vertexShader).toContain("int j = idx * 6 + k;");
+      expect(shader.vertexShader).not.toContain("idx * 5");
+      expect(depthShader.vertexShader).toContain("int j = idx * 6 + 2;");
+      expect(shader.vertexShader).toContain("if (hbSail) vPaintB = hbPaintTexel(idx, 5);");
+      expect(shader.fragmentShader).toContain("if (dye.w > 2.5) base = hbBrandCloth(pig, vPaintB, su, sw, role);");
+      expect(shader.fragmentShader).toContain("float hbSailMotif(float id, vec2 su, vec2 sw)");
+      expect(shader.fragmentShader).toContain(BRAND_CLOTH_GLSL.trim().split("\n")[0]);
+    }
+  });
+
+  it("lifts far brand cloth chroma instead of only dimming it, firewalled by the CPU's lift bit", () => {
+    expect(FAR_BRAND_CHROMA).toBeCloseTo(0.15, 9);
+    expect(FAR_BRAND_DIM).toBeLessThan(0.2);
+    expect(FLEET_FAR_FRAG).toContain("if (vSailDye.w > 2.5)");
+    // Law 4: the far lift is gated by (1 − uNight), so a night sail never boosts its chroma
+    expect(FLEET_FAR_FRAG).toContain(`1.0 + ${FAR_BRAND_CHROMA.toFixed(3)} * k * hbSailLift() * (1.0 - uNight)`);
+    expect(FLEET_FAR_FRAG).toContain("mod(floor(floor(vPaintB.w + 0.5) / 128.0), 2.0)");
+    // the hover / selected lift takes the same firewall bit on brand cloth (One Scarlet through hover)
+    expect(FLEET_FAR_FRAG).toContain(`1.0 + ${HOVER_DYE_CHROMA.toFixed(3)} * smoothstep(0.05, 0.5, vFleetMisc.x) * hbSailLift()`);
+    // uNight is declared once, guarded, ahead of its first use in the fleet program
+    const fs = compile(true).shader.fragmentShader;
+    expect(fs.indexOf("uniform float uNight;")).toBeGreaterThan(-1);
+    expect(fs.indexOf("uniform float uNight;")).toBeLessThan(fs.indexOf("void hbFarCloth("));
+    // the v2 law is kept for every other sail
+    expect(FLEET_FAR_FRAG).toContain("c *= 1.0 - 0.2 * k;");
+  });
+
+  it("Law 4 night cloth in the woodblock program only: a lower floor, moonlit tint, indigo pull and a luminance cap (non-emissive)", () => {
+    expect(WB_NIGHT_CLOTH).toMatchObject({ floor: 0.2, dark: 0.26, darkL: 0.45, maxY: 0.15 });
+    const v3 = compile(true).shader.fragmentShader, v2 = compile(false).shader.fragmentShader;
+    const floor = `mix(1.0, mix(${WB_NIGHT_CLOTH.floor.toFixed(3)}, ${WB_NIGHT_CLOTH.dark.toFixed(3)}, wbDark), uNight)`;
+    expect(v3).toContain(floor);
+    expect(v3).toContain("float wbDark = vSailDye.w > 2.5 ? mod(floor(floor(vPaintB.w + 0.5) / 64.0), 2.0) : 0.0;");
+    // the sunlit step takes the cool moon by night; the cloth's chroma is pulled toward moonlit indigo
+    expect(v3).toContain("vec3 wbClothSun = mix(uWbClothSun, ");
+    expect(v3).toContain(`cloth = wbAizuri(cloth, 1.0 - ${WB_NIGHT_CLOTH.indigo.toFixed(3)} * uNight);`);
+    // an unselected sail's display luminance is capped by night, after the rim, before the aizuri-e / Shoals
+    const cap = v3.indexOf(`min(1.0, ${WB_NIGHT_CLOTH.maxY.toFixed(3)} / max(wbSailY, 1e-4))`);
+    expect(cap).toBeGreaterThan(v3.indexOf("outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;"));
+    expect(cap).toBeLessThan(v3.indexOf("if (uWbShoals.w > 0.5) {"));
+    expect(v3).toContain("float wbCapK = uNight * (1.0 - smoothstep(0.05, 0.25, vFleetMisc.x));");
+    expect(v2).not.toContain("wbDark");
+    expect(v2).not.toContain("wbSailY");
+  });
+
+  it("partly exempts Atlas-enlarged sails from the haze on v3; v2 keeps its own exemption", () => {
+    expect(ATLAS_SAIL_HAZE_KEEP).toBeGreaterThan(0);
+    expect(ATLAS_SAIL_HAZE_KEEP).toBeLessThan(1);
+    expect(ATLAS_SAIL_BROADEN).toBeCloseTo(0.2, 9);
+    const v3 = compile(true).shader, v2 = compile(false).shader;
+    expect(v3.fragmentShader).toContain(`${ATLAS_SAIL_HAZE_KEEP.toFixed(3)} * smoothstep(`);
+    expect(v2.fragmentShader).toContain("hbAerial(outgoingLight, vHbWorld, max(smoothstep(0.05, 0.5, vFleetMisc.x), step(0.5, vFleetRig.z) * step(vFleetMisc.z, 0.5)));");
+    expect(v3.vertexShader).toContain(`(1.0 + ${ATLAS_SAIL_BROADEN.toFixed(3)} * k)`);
+  });
+
+  it("flies the brand pennant under way at the Atlas on v3 (the kit pennant: no extra draw); v2 strikes it", () => {
+    const pennant = (woodblock: boolean) => {
+      const f = fleetHarness({ woodblock, phase: PH_SAILING, rig: { distance: 1280, hasAltitudeCurve: true, atlasMix: 1 } });
+      f.context.camera.position.set(0, 1100, 700); f.context.camera.lookAt(0, 0, 0); f.context.camera.updateMatrixWorld(true);
+      for (let i = 0; i < 120; i++) f.system.update(frame, f.context);
+      const w = (f.system as unknown as { data: Float32Array }).data[3];
+      f.riding.dispose();
+      return w;
+    };
+    expect(pennant(true)).toBeGreaterThan(0);
+    expect(pennant(false)).toBeLessThan(0);
+  });
+
+  it("v3 trims mast and beam per coin (never grows them) and tints covers in the firewalled earth pigment", () => {
+    const run = (woodblock: boolean) => {
+      const f = fleetHarness({ woodblock, phase: PH_ANCHORED });
+      const b = (f.system as unknown as { boats: Array<{ brand: THREE.Color; flagBrand: THREE.Color }> }).boats[0];
+      b.brand.set("#e0301e"); flagPigment("#e0301e", b.flagBrand);
+      for (let i = 0; i < 30; i++) f.system.update(frame, f.context);
+      const m = f.mesh.setMatrixAt.mock.calls.at(-1)![1] as THREE.Matrix4;
+      const s = new THREE.Vector3().setFromMatrixScale(m);
+      const data = (f.system as unknown as { data: Float32Array }).data;
+      f.riding.dispose();
+      return { s, cover: new THREE.Color(data[4], data[5], data[6]), b };
+    };
+    const v3 = run(true), v2 = run(false), pr = hullProportions("coin");
+    expect(v3.s.y / v3.s.x).toBeCloseTo(pr.mast, 5);
+    expect(v3.s.z / v3.s.x).toBeCloseTo(pr.beam, 5);
+    expect(v2.s.y / v2.s.x).toBeCloseTo(1, 9);
+    expect(v2.s.z / v2.s.x).toBeCloseTo(1, 9);
+    const near = (a: THREE.Color, b: THREE.Color) => [a.r - b.r, a.g - b.g, a.b - b.b].every((d) => Math.abs(d) < 1e-6);
+    expect(near(v3.cover, v3.b.flagBrand)).toBe(true);
+    expect(isAlarmScarlet(`#${v3.cover.getHexString(THREE.SRGBColorSpace)}`)).toBe(false);
+    expect(near(v2.cover, v2.b.brand)).toBe(true);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------ nav lights
 
 describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
@@ -243,7 +361,7 @@ function fleetHarness(opts: { woodblock: boolean; phase: number; hi?: number; ri
   const boat = {
     id: "coin", source: { id: "coin", hullClass: "small" }, inst: 0, variant, scale: 1, loa: 10, beam: 2, geomFull: 0, geomLod: 0, geomWreck: 0, geomCur: 0,
     wrecked: false, swing: 0, heel: 0, hi: opts.hi ?? 0, px: 0, pz: 0, vx: 0, vz: 0, seen: true, phi: 0.5, slot: -1,
-    brand: new THREE.Color("#5588AA"), visible: false, posed: false, visualRadius: 6, dist: 0, reading: true, lit: false,
+    brand: new THREE.Color("#5588AA"), flagBrand: new THREE.Color("#5588AA"), visible: false, posed: false, visualRadius: 6, dist: 0, reading: true, lit: false,
     flag: 1, struck: false, mastK: 0, titan: false, cx: 0, cy: 0, cz: 0, r: 5, top: 10, swell: new Float64Array(30),
     dead: false, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0,
   };

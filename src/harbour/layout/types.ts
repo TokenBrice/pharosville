@@ -110,10 +110,21 @@ export interface Landmark {
 }
 
 export interface HeadedSlot { id: string; class: HullClass; position: Vec3; headingRad: number }
+/** A Wreck Cove slot: v3 islands author its rank (1 = biggest peak cap), wreck kit, scale and footing. */
+export interface CoveHeadedSlot extends HeadedSlot { rank?: number; kit?: string; scale?: number; sits?: "sand" | "water" }
 
 export interface LayoutZones {
   shoals?: { polygon: Vec2[]; slots: Vec3[]; rocks?: number[][] };
-  wreckCove?: { polygon: Vec2[]; slots: HeadedSlot[] };
+  wreckCove?: {
+    polygon: Vec2[];
+    slots: CoveHeadedSlot[];
+    /** v3 (Wave 2): the open bay inside the horns (the tōrō drift there). */
+    bay?: Vec2[];
+    /** v3: the memorial arc's posts, rank 1..20 (the top 20 dead by peak cap). */
+    memorialArc?: Array<{ rank: number; position: Vec3; headingRad: number; scale?: number }>;
+    /** v3: the cove's props from the wreck kit (`wreck_cove_*`): memorial furniture and working clutter. */
+    props?: Array<{ kind: string; position: Vec3; headingRad: number; scale?: number; lit?: boolean }>;
+  };
   slipway?: { polygon: Vec2[]; slots: Vec3[]; launchPath: Vec2[] };
   farPorts?: { polygon: Vec2[]; rows: Array<{ cls: HullClass; line: Vec2[]; slots: Vec3[] }> };
   reserveAnchorage?: { polygon: Vec2[]; slots: Vec3[] };

@@ -6246,6 +6246,1367 @@
       "class": "large",
       "lod": "titan_pyusd_lod.glb",
       "kb": 72.3
+    },
+    {
+      "id": "usd_akatos_boat",
+      "file": "hull_usd_akatos_boat.glb",
+      "hull_sections": 10,
+      "family": "usd",
+      "rig": "akatos",
+      "loa_m": 7.5,
+      "beam_m": 2.1,
+      "freeboard_m": 0.82,
+      "tris": 972,
+      "budget": 1250,
+      "emblem": {
+        "node": "sail_main",
+        "uv": "TEXCOORD_1",
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "centre_m": [
+          0.078,
+          3.55,
+          -0.278
+        ],
+        "size_m": 2.672,
+        "reads_from": "starboard"
+      },
+      "nodes": [
+        {
+          "name": "_heel",
+          "parent": "usd_akatos_boat",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom",
+          "parent": "_heel",
+          "origin": [
+            1.455,
+            1.642,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom_spar",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 6
+        },
+        {
+          "name": "gaff",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 10
+        },
+        {
+          "name": "sail_cover",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 46,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_main",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 32,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "bow_cleat",
+          "parent": "_heel",
+          "origin": [
+            2.881,
+            1.213,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "deck",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 164,
+          "ao_attr": true
+        },
+        {
+          "name": "flag",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 34,
+          "brand_attr": true
+        },
+        {
+          "name": "hull",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 614,
+          "brand_attr": true,
+          "ao_attr": true
+        },
+        {
+          "name": "mast",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 40,
+          "ao_attr": true
+        },
+        {
+          "name": "masthead_light",
+          "parent": "_heel",
+          "origin": [
+            1.52,
+            6.274,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "rigging",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 18
+        },
+        {
+          "name": "stern_cleat",
+          "parent": "_heel",
+          "origin": [
+            -3.071,
+            1.344,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern",
+          "parent": "_heel",
+          "origin": [
+            -3.42,
+            2.388,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern_glass",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_emissive",
+          "tris": 8
+        },
+        {
+          "name": "wake_origin",
+          "parent": "usd_akatos_boat",
+          "origin": [
+            -3.75,
+            0,
+            0
+          ],
+          "empty": true
+        }
+      ],
+      "class": "boat",
+      "lod": "hull_usd_akatos_boat_lod.glb",
+      "kb": 45.1
+    },
+    {
+      "id": "usd_lembos_small",
+      "file": "hull_usd_lembos_small.glb",
+      "hull_sections": 11,
+      "family": "usd",
+      "rig": "lembos",
+      "loa_m": 10,
+      "beam_m": 2.6,
+      "freeboard_m": 0.85,
+      "tris": 1170,
+      "budget": 1450,
+      "emblem": {
+        "node": "sail_main",
+        "uv": "TEXCOORD_1",
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "centre_m": [
+          -0.114,
+          4.338,
+          -0.371
+        ],
+        "size_m": 4.006,
+        "reads_from": "starboard"
+      },
+      "nodes": [
+        {
+          "name": "_heel",
+          "parent": "usd_lembos_small",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom",
+          "parent": "_heel",
+          "origin": [
+            1.611,
+            1.469,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom_spar",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 6
+        },
+        {
+          "name": "gaff",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 10
+        },
+        {
+          "name": "sail_cover",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 56,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_main",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 40,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "bow_cleat",
+          "parent": "_heel",
+          "origin": [
+            3.841,
+            1.164,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "deck",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 272,
+          "ao_attr": true
+        },
+        {
+          "name": "flag",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 34,
+          "brand_attr": true
+        },
+        {
+          "name": "hull",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 686,
+          "brand_attr": true,
+          "ao_attr": true
+        },
+        {
+          "name": "mast",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 40,
+          "ao_attr": true
+        },
+        {
+          "name": "masthead_light",
+          "parent": "_heel",
+          "origin": [
+            1.712,
+            8.415,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "rigging",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 18
+        },
+        {
+          "name": "stern_cleat",
+          "parent": "_heel",
+          "origin": [
+            -4.094,
+            1.447,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern",
+          "parent": "_heel",
+          "origin": [
+            -4.56,
+            2.611,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern_glass",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_emissive",
+          "tris": 8
+        },
+        {
+          "name": "wake_origin",
+          "parent": "usd_lembos_small",
+          "origin": [
+            -5,
+            0,
+            0
+          ],
+          "empty": true
+        }
+      ],
+      "class": "small",
+      "lod": "hull_usd_lembos_small_lod.glb",
+      "kb": 49
+    },
+    {
+      "id": "usd_ponto_small",
+      "file": "hull_usd_ponto_small.glb",
+      "hull_sections": 10,
+      "family": "usd",
+      "rig": "ponto",
+      "loa_m": 10,
+      "beam_m": 3.7,
+      "freeboard_m": 1.3,
+      "tris": 1435,
+      "budget": 1450,
+      "emblem": {
+        "node": "sail_main",
+        "uv": "TEXCOORD_1",
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "centre_m": [
+          -0.121,
+          5.074,
+          -0.074
+        ],
+        "size_m": 5.446,
+        "reads_from": "ahead"
+      },
+      "nodes": [
+        {
+          "name": "_heel",
+          "parent": "usd_ponto_small",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "bow_cleat",
+          "parent": "_heel",
+          "origin": [
+            3.913,
+            1.606,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "deck",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 415,
+          "ao_attr": true
+        },
+        {
+          "name": "flag",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 34,
+          "brand_attr": true
+        },
+        {
+          "name": "hull",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 634,
+          "brand_attr": true,
+          "ao_attr": true
+        },
+        {
+          "name": "mast",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 72,
+          "ao_attr": true
+        },
+        {
+          "name": "masthead_light",
+          "parent": "_heel",
+          "origin": [
+            -0.25,
+            9.239,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "rigging",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 24
+        },
+        {
+          "name": "sail_cover",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 116,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_main",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 64,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "stern_cleat",
+          "parent": "_heel",
+          "origin": [
+            -4.068,
+            1.733,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern",
+          "parent": "_heel",
+          "origin": [
+            -4.56,
+            2.749,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern_glass",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_emissive",
+          "tris": 8
+        },
+        {
+          "name": "yards",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 68
+        },
+        {
+          "name": "wake_origin",
+          "parent": "usd_ponto_small",
+          "origin": [
+            -5,
+            0,
+            0
+          ],
+          "empty": true
+        }
+      ],
+      "class": "small",
+      "lod": "hull_usd_ponto_small_lod.glb",
+      "kb": 54.8
+    },
+    {
+      "id": "usd_myoparo_medium",
+      "file": "hull_usd_myoparo_medium.glb",
+      "hull_sections": 12,
+      "family": "usd",
+      "rig": "myoparo",
+      "loa_m": 13,
+      "beam_m": 3.51,
+      "freeboard_m": 1.3,
+      "tris": 1626,
+      "budget": 1800,
+      "emblem": {
+        "node": "sail_main",
+        "uv": "TEXCOORD_1",
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "centre_m": [
+          -0.529,
+          5.993,
+          -0.483
+        ],
+        "size_m": 4.376,
+        "reads_from": "starboard"
+      },
+      "nodes": [
+        {
+          "name": "_heel",
+          "parent": "usd_myoparo_medium",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom",
+          "parent": "_heel",
+          "origin": [
+            0.314,
+            2.094,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom_spar",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 6
+        },
+        {
+          "name": "gaff",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 10
+        },
+        {
+          "name": "sail_cover",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 56,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_main",
+          "parent": "boom",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 40,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "boom_2",
+          "parent": "_heel",
+          "origin": [
+            5.281,
+            2.429,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "boom_2_spar",
+          "parent": "boom_2",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 6
+        },
+        {
+          "name": "gaff_2",
+          "parent": "boom_2",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 10
+        },
+        {
+          "name": "sail_2",
+          "parent": "boom_2",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 18,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_cover_2",
+          "parent": "boom_2",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 56,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "bow_cleat",
+          "parent": "_heel",
+          "origin": [
+            5.047,
+            1.781,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "deck",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 522,
+          "ao_attr": true
+        },
+        {
+          "name": "flag",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 34,
+          "brand_attr": true
+        },
+        {
+          "name": "hull",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 758,
+          "brand_attr": true,
+          "ao_attr": true
+        },
+        {
+          "name": "mast",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 72,
+          "ao_attr": true
+        },
+        {
+          "name": "masthead_light",
+          "parent": "_heel",
+          "origin": [
+            0.387,
+            11.365,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "rigging",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 30
+        },
+        {
+          "name": "stern_cleat",
+          "parent": "_heel",
+          "origin": [
+            -5.292,
+            2.069,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern",
+          "parent": "_heel",
+          "origin": [
+            -5.928,
+            3.316,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern_glass",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_emissive",
+          "tris": 8
+        },
+        {
+          "name": "wake_origin",
+          "parent": "usd_myoparo_medium",
+          "origin": [
+            -6.5,
+            0,
+            0
+          ],
+          "empty": true
+        }
+      ],
+      "class": "medium",
+      "lod": "hull_usd_myoparo_medium_lod.glb",
+      "kb": 65.9
+    },
+    {
+      "id": "usd_gaulos_medium",
+      "file": "hull_usd_gaulos_medium.glb",
+      "hull_sections": 11,
+      "family": "usd",
+      "rig": "gaulos",
+      "loa_m": 13,
+      "beam_m": 4.68,
+      "freeboard_m": 1.62,
+      "tris": 1768,
+      "budget": 1800,
+      "emblem": {
+        "node": "sail_main",
+        "uv": "TEXCOORD_1",
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "centre_m": [
+          0.976,
+          6.786,
+          1.191
+        ],
+        "size_m": 7.08,
+        "reads_from": "ahead"
+      },
+      "nodes": [
+        {
+          "name": "_heel",
+          "parent": "usd_gaulos_medium",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "bow_cleat",
+          "parent": "_heel",
+          "origin": [
+            5.054,
+            2.663,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "deck",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 656,
+          "ao_attr": true
+        },
+        {
+          "name": "flag",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 34,
+          "brand_attr": true
+        },
+        {
+          "name": "hull",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 698,
+          "brand_attr": true,
+          "ao_attr": true
+        },
+        {
+          "name": "mast",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 40,
+          "ao_attr": true
+        },
+        {
+          "name": "masthead_light",
+          "parent": "_heel",
+          "origin": [
+            0.065,
+            12.126,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "rigging",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 36
+        },
+        {
+          "name": "sail_cover",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 176,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_extra",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 20,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_main",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 60,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "stern_cleat",
+          "parent": "_heel",
+          "origin": [
+            -5.31,
+            2.767,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern",
+          "parent": "_heel",
+          "origin": [
+            -5.928,
+            4.034,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern_glass",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_emissive",
+          "tris": 8
+        },
+        {
+          "name": "yards",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 40
+        },
+        {
+          "name": "wake_origin",
+          "parent": "usd_gaulos_medium",
+          "origin": [
+            -6.5,
+            0,
+            0
+          ],
+          "empty": true
+        }
+      ],
+      "class": "medium",
+      "lod": "hull_usd_gaulos_medium_lod.glb",
+      "kb": 65.7
+    },
+    {
+      "id": "usd_artemon_large",
+      "file": "hull_usd_artemon_large.glb",
+      "hull_sections": 14,
+      "family": "usd",
+      "rig": "artemon",
+      "loa_m": 18,
+      "beam_m": 5.22,
+      "freeboard_m": 2.07,
+      "tris": 2154,
+      "budget": 2400,
+      "emblem": {
+        "node": "sail_main",
+        "uv": "TEXCOORD_1",
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "centre_m": [
+          0.649,
+          9.562,
+          1.447
+        ],
+        "size_m": 9.161,
+        "reads_from": "ahead"
+      },
+      "nodes": [
+        {
+          "name": "_heel",
+          "parent": "usd_artemon_large",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "bow_cleat",
+          "parent": "_heel",
+          "origin": [
+            7.035,
+            2.836,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "deck",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 762,
+          "ao_attr": true
+        },
+        {
+          "name": "flag",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 34,
+          "brand_attr": true
+        },
+        {
+          "name": "hull",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 914,
+          "brand_attr": true,
+          "ao_attr": true
+        },
+        {
+          "name": "mast",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 72,
+          "ao_attr": true
+        },
+        {
+          "name": "masthead_light",
+          "parent": "_heel",
+          "origin": [
+            -0.495,
+            16.499,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "rigging",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 36
+        },
+        {
+          "name": "sail_cover",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_cover",
+          "tris": 176,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "sail_main",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_sail",
+          "tris": 84,
+          "morphs": [
+            "furl"
+          ]
+        },
+        {
+          "name": "stern_cleat",
+          "parent": "_heel",
+          "origin": [
+            -7.289,
+            3.295,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern",
+          "parent": "_heel",
+          "origin": [
+            -8.208,
+            4.695,
+            0
+          ],
+          "empty": true
+        },
+        {
+          "name": "stern_lantern_glass",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_emissive",
+          "tris": 8
+        },
+        {
+          "name": "yards",
+          "parent": "_heel",
+          "origin": [
+            0,
+            0,
+            0
+          ],
+          "material": "hb_opaque",
+          "tris": 68
+        },
+        {
+          "name": "wake_origin",
+          "parent": "usd_artemon_large",
+          "origin": [
+            -9,
+            0,
+            0
+          ],
+          "empty": true
+        }
+      ],
+      "class": "large",
+      "lod": "hull_usd_artemon_large_lod.glb",
+      "kb": 70.1
     }
   ],
   "lods": [
@@ -6444,6 +7805,48 @@
       "tris": 196,
       "budget": 220,
       "kb": 8.1
+    },
+    {
+      "id": "usd_akatos_boat",
+      "file": "hull_usd_akatos_boat_lod.glb",
+      "tris": 123,
+      "budget": 150,
+      "kb": 6.9
+    },
+    {
+      "id": "usd_lembos_small",
+      "file": "hull_usd_lembos_small_lod.glb",
+      "tris": 133,
+      "budget": 150,
+      "kb": 7.1
+    },
+    {
+      "id": "usd_ponto_small",
+      "file": "hull_usd_ponto_small_lod.glb",
+      "tris": 145,
+      "budget": 150,
+      "kb": 7.3
+    },
+    {
+      "id": "usd_myoparo_medium",
+      "file": "hull_usd_myoparo_medium_lod.glb",
+      "tris": 139,
+      "budget": 150,
+      "kb": 7.3
+    },
+    {
+      "id": "usd_gaulos_medium",
+      "file": "hull_usd_gaulos_medium_lod.glb",
+      "tris": 139,
+      "budget": 150,
+      "kb": 7.2
+    },
+    {
+      "id": "usd_artemon_large",
+      "file": "hull_usd_artemon_large_lod.glb",
+      "tris": 145,
+      "budget": 150,
+      "kb": 7.3
     }
   ],
   "props": [

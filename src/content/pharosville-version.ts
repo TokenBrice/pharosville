@@ -52,6 +52,7 @@ export const PHAROSVILLE_RELEASE_VERSIONS = {
   reserveAnchorage: "v1.12.0",
   limestoneAndGroves: "v1.13.0",
   theWoodblockArchipelago: "v2.0.0",
+  sailsAndShores: "v2.1.0",
 } as const;
 
-export const PHAROSVILLE_LATEST_VERSION = PHAROSVILLE_RELEASE_VERSIONS.theWoodblockArchipelago;
+export const PHAROSVILLE_LATEST_VERSION = PHAROSVILLE_RELEASE_VERSIONS.sailsAndShores;

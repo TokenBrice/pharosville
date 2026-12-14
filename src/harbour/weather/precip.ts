@@ -605,6 +605,7 @@ export class Precipitation {
         uSdfBounds: oc?.uSdfBounds ?? { value: new THREE.Vector4(-1, -1, 1, 1) },
         uSdf: oc?.uSdf ?? { value: this.fallbackSdf },
         uSceneCenter: oc?.uSceneCenter ?? { value: new THREE.Vector2() },
+        uMainlandFade: oc?.uMainlandFade ?? { value: 0 },
       },
       transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -675,6 +676,7 @@ export class Precipitation {
     u.uSdfBounds = oc.uSdfBounds;
     u.uSdf = oc.uSdf;
     u.uSceneCenter = oc.uSceneCenter;
+    u.uMainlandFade = oc.uMainlandFade;
     this.squallMat.uniforms.uSquallCenter = oc.uSceneCenter;
   }
 

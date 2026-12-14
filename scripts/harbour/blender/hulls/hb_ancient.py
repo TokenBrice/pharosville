@@ -46,7 +46,16 @@ ANCIENT_FORMS = {
     'hippos':    dict(br=0.39, fb=0.13, dr=0.07, bow=1.8, stern=0.30, sheer=(0.60, 0.50), rb=0.02, rs=0.04, bul=0.024, rpow=1.0),
     'sprit':     dict(br=0.31, fb=0.105, dr=0.05, bow=2.2, stern=0.20, sheer=(0.88, 0.98), rb=0.08, rs=0.08, bul=0.016, rpow=0.8),
     'syracusia': dict(br=0.27, fb=0.14, dr=0.09, bow=2.3, stern=0.26, sheer=(0.4, 0.6), rb=0.05, rs=0.08, bul=0.03, rpow=1.3),
+    # Wave 4A - Mediterranean USD alternates (beam and air draft held inside each class's published envelope)
+    'akatos':    dict(br=0.28, fb=0.11, dr=0.06, bow=2.5, stern=0.18, sheer=(0.70, 0.85), rb=0.07, rs=0.06, bul=0.018, rpow=1.4),
+    'lembos':    dict(br=0.26, fb=0.085, dr=0.055, bow=2.7, stern=0.16, sheer=(0.55, 0.95), rb=0.07, rs=0.06, bul=0.016, rpow=0.9),
+    'ponto':     dict(br=0.37, fb=0.13, dr=0.075, bow=1.5, stern=0.42, sheer=(0.35, 0.45), rb=0.02, rs=0.05, bul=0.028, rpow=1.0),
+    'myoparo':   dict(br=0.27, fb=0.10, dr=0.065, bow=2.4, stern=0.22, sheer=(0.55, 0.80), rb=0.05, rs=0.07, bul=0.022, rpow=1.2),
+    'gaulos':    dict(br=0.36, fb=0.125, dr=0.085, bow=1.45, stern=0.30, sheer=(0.95, 0.95), rb=0.03, rs=0.04, bul=0.028, rpow=0.6),
+    'artemon':   dict(br=0.29, fb=0.115, dr=0.085, bow=2.2, stern=0.24, sheer=(0.55, 0.80), rb=0.045, rs=0.09, bul=0.030, rpow=1.3),
 }
+# fore-and-aft (lateen) rigs: sail_main swings in the boom group and its emblem reads from starboard (export.py)
+FORE_AFT_RIGS = {'sprit', 'akatos', 'lembos', 'myoparo'}
 hb_hulls.FORMS.update(ANCIENT_FORMS)
 
 # Plan shapes for the working fleet only. Wrecks and the vessel on the slip use ANCIENT_FORMS.
@@ -55,6 +64,8 @@ WORKING_LINES = {
     'fisher': (2.35, 0.44), 'coaster': (2.62, 0.30), 'corbita': (3.05, 0.29),
     'merchant': (2.92, 0.32), 'grain': (3.20, 0.35), 'greek': (1.94, 0.14),
     'hippos': (2.18, 0.22), 'sprit': (1.78, 0.12),
+    'akatos': (2.05, 0.14), 'lembos': (2.30, 0.12), 'ponto': (1.55, 0.42), 'myoparo': (2.20, 0.20),
+    'gaulos': (1.50, 0.30), 'artemon': (2.70, 0.30),
 }
 
 
@@ -95,6 +106,16 @@ ANCIENT_VARIANTS = [
     ('other_sprit_skiff', 'other', 'sprit', 'skiff', ASCH(top='timber_pale', band='timber_grey', stripe='ochre_red', cap='timber_dark', cloth='canvas_old')),
     ('other_sprit_boat', 'other', 'sprit', 'boat', ASCH(top='timber_pale', band='timber_grey', stripe='ochre_red', cap='timber_dark', cloth='canvas_old')),
     ('other_sprit_small', 'other', 'sprit', 'small', ASCH(top='timber_pale', band='timber_grey', stripe='ochre_red', cap='timber_dark', cloth='canvas_old')),
+    # Wave 4A: six USD alternates (per-coin deterministic pick in src/harbour/fleet/variants.ts), linen cloth so the
+    # brand dye, motifs, cream hem and peg header take exactly as on the six originals
+    ('usd_akatos_boat', 'usd', 'akatos', 'boat', ASCH(top='timber_pale', band='egypt_blue', stripe='ochre_red', cap='timber_dark')),
+    ('usd_lembos_small', 'usd', 'lembos', 'small', ASCH(top='pitch', band='ochre_yel', stripe='ochre_yel', transom='pitch', cap='timber_dark')),
+    ('usd_ponto_small', 'usd', 'ponto', 'small', ASCH(top='timber_warm', band='egypt_blue', stripe='linen', cap='timber_dark', roof='terracotta')),
+    ('usd_myoparo_medium', 'usd', 'myoparo', 'medium', ASCH(top='timber_pale', band='ochre_red', stripe='egypt_blue', cap='timber_dark',
+                                                            house='whitewash', roof='egypt_blue')),
+    ('usd_gaulos_medium', 'usd', 'gaulos', 'medium', ASCH(top='timber_warm', band='tyrian', stripe='ochre_yel', cap='timber_dark')),
+    ('usd_artemon_large', 'usd', 'artemon', 'large', ASCH(top='timber_dark', band='egypt_blue', stripe='gilt', cap='gilt', transom='timber_dark',
+                                                          house='whitewash', roof='terracotta')),
 ]
 REPLACES = {v[0]: o[0] for v in ANCIENT_VARIANTS for o in hb_hulls.VARIANTS if (o[1], o[3]) == (v[1], v[3])}
 
@@ -118,6 +139,12 @@ VARIANT_SECTIONS = {
     'eur_greek_large': 14,
     'gold_trireme_large': 13,
     'usd_grain_flagship': 14,
+    'usd_akatos_boat': 10,
+    'usd_lembos_small': 11,
+    'usd_ponto_small': 11,
+    'usd_myoparo_medium': 12,
+    'usd_gaulos_medium': 12,
+    'usd_artemon_large': 14,
 }
 
 
@@ -149,7 +176,7 @@ class AncientRig(Rig):
         s.oars = MB(seed + 10)
         s.lamp = MB(seed + 11)      # 06-F6 stern-lantern glass (hb_emissive)
         s.win = MB(seed + 12)       # 06-F7 titan stern-gallery windows (hb_fleet_window)
-        s.lod = dict(masts=[], squares=[], cover=None, gaff=None, posts=[], oars=[], boxes=[])
+        s.lod = dict(masts=[], squares=[], cover=None, gaff=None, posts=[], oars=[], boxes=[], lateens=[])
 
     # -------------------------------------------------- spars + square sails
     def mast_at(s, x, h, r=None, rake=0.0, parts=1, calcet=False):
@@ -191,9 +218,11 @@ class AncientRig(Rig):
     ROLL_SLIM = 0.22
 
     def square(s, mb, mx, zy, span, zb, span_b, emblem=False, belly=0.06, nu=3, nv=2,
-               roach=0.0, scallop=0.0, asym=False):
+               roach=0.0, scallop=0.0, asym=False, yard_r=None, cover=False):
         """Square sail hung from a braced yard, its furled roll slimmed to ROLL_SLIM (0.22).
-        Optional sculpted parameters (roach, scallop, asym) default off for Seam S-4 compatibility."""
+        Optional sculpted parameters (roach, scallop, asym) default off for Seam S-4 compatibility.
+        yard_r (Gate 4): the yard's radius at its slings; the furled roll is then seated on the yard (seat_roll):
+        collapsed inside it under a brailed bundle (cover=True), else lying flush on top of it, never floating."""
         n0 = len(mb.v)
         if roach == 0.0 and scallop == 0.0 and not asym:
             super().square(mb, mx, zy, span, zb, span_b, emblem=emblem, belly=belly, nu=nu, nv=nv)
@@ -237,6 +266,36 @@ class AncientRig(Rig):
             d = mb.vf[i] - c
             al = d.dot(ax)
             mb.vf[i] = c + ax * al + (d - ax * al) * s.ROLL_SLIM
+        if yard_r is not None:
+            s.seat_roll(mb, n0, mx, zy, span, yard_r, collapse=cover)
+
+    def seat_roll(s, mb, n0, mx, zy, span, yard_r, collapse=False):
+        """Gate 4: put a furled roll (mb.vf[n0:]) on its braced yard (axis through mx + r_mast * 0.6 at zy, tapering
+        to 0.55 of yard_r at the arms): collapsed inside the yard when a brailed bundle hangs from it (the bundle is
+        the furled course; a second bar above it read as a floating double spar), else lying flush on top of it
+        (its underside inside the spar: no air gap). hull-kit.ts does the same at bake time (and gathers a roll on a
+        bundle's yard inside the bundle's span) for every GLB."""
+        br = s._brace(mx)
+        ax = Matrix.Rotation(s.BRACE, 3, 'Z') @ Vector((0, 1, 0))
+        up = Vector((0, 0, 1))
+        pts = mb.vf[n0:]
+        if not pts:
+            return
+        yc = br(Vector((mx + s.r_mast * 0.6, 0, zy)))
+        c = sum(pts, Vector()) / len(pts)
+        rr = max(((p - c) - ax * (p - c).dot(ax)).length for p in pts) or 1e-3
+        low = min(((p - c) - ax * (p - c).dot(ax)).z for p in pts)
+        half = max(1e-3, span / 2)
+        for i in range(n0, len(mb.vf)):
+            d = mb.vf[i] - c
+            al = d.dot(ax)
+            radial = d - ax * al
+            a = (c - yc).dot(ax) + al
+            if collapse:
+                mb.vf[i] = yc + ax * a + radial * min(1.0, 0.3 * yard_r / rr)
+            else:
+                r_loc = yard_r * (1.0 - 0.45 * min(1.0, abs(a) / half))
+                mb.vf[i] = yc + ax * a + up * (0.6 * r_loc - low) + radial
 
     def course(s, mx, zy, span, zb, span_b, emblem=True, belly=0.06, nu=3, nv=3, cover=True,
                top=None, sculpted=False):
@@ -247,7 +306,7 @@ class AncientRig(Rig):
             nv = 5 if big else 4
             s.yard(mx, zy, span, s.r_mast * 0.5, paint=8.0)
             s.square(s.main_sq, mx, zy, span, zb, span_b, emblem=emblem, belly=0.102, nu=nu, nv=nv,
-                     roach=0.045, scallop=0.007, asym=True)
+                     roach=0.045, scallop=0.007, asym=True, yard_r=s.r_mast * 0.5, cover=cover)
             if top is not None:
                 s.yard_rigging(mx, zy, span, top, braces=True)
             s.lod['squares'].append((mx, zb, zy, span_b, span))
@@ -359,21 +418,23 @@ class AncientRig(Rig):
         s.cover_y.face([v for v, _ in rings[-1][0]][::-1], (0.78, 0.76, 0.72), jitter=0.0)
         s.lod['cover'] = (mx, zy, span, rf)
 
-    def artemon(s, rake_deg=40.0, h=None, span=None, nu=2, nv=2, sculpted=False):
-        """Raked bow mast + small square sail: a second component of sail_main WITHOUT emblem UVs."""
+    def artemon(s, rake_deg=40.0, h=None, span=None, nu=2, nv=2, sculpted=False, x_back=0.07, sh_k=0.55, r_k=0.6):
+        """Raked bow mast + small square sail: a second component of sail_main WITHOUT emblem UVs.
+        x_back / sh_k / r_k (Wave 4A, defaults = the original artemon): foot of the mast aft of the stem (share of LOA),
+        sail drop (share of the yard's height above deck), mast radius (share of the main's)."""
         H, L = s.H, s.L
         bw = H.bow()
-        x = bw.x - 0.07 * L
+        x = bw.x - x_back * L
         h = h or 0.34 * L
-        _, top = s.mast_at(x, h, s.r_mast * 0.6, rake=-math.radians(rake_deg), calcet=sculpted)
+        _, top = s.mast_at(x, h, s.r_mast * r_k, rake=-math.radians(rake_deg), calcet=sculpted)
         span = span or 0.3 * L
         zy = top.z - 0.05 * L
-        sh = 0.55 * (zy - H.deck(x))
+        sh = sh_k * (zy - H.deck(x))
         mxy = top.x - 0.02 * L
         s.yard(mxy, zy, span, s.r_mast * 0.35, paint=8.0 if sculpted else None)
         if sculpted:
             s.square(s.main_sq, mxy, zy, span, zy - sh, span * 0.95, emblem=False,
-                     belly=0.12, nu=nu, nv=nv, roach=0.06, scallop=0.01, asym=True)
+                     belly=0.12, nu=nu, nv=nv, roach=0.06, scallop=0.01, asym=True, yard_r=s.r_mast * 0.35)
             s.yard_rigging(mxy, zy, span, top, braces=False)
         else:
             s.square(s.main_sq, mxy, zy, span, zy - sh, span * 0.95, emblem=False, nu=nu, nv=nv)
@@ -398,8 +459,96 @@ class AncientRig(Rig):
             r = 0.08 + 0.022 * s.L * (1 - v)
             th = math.pi * (0.2 + 1.4 * v)
             return br(Vector((x0 + 0.05, (-span / 2 + span * u) * 0.8 * (1 - 0.5 * v), zy + 0.18))) + r * (math.cos(th) * fwd + math.sin(th) * up) * 0.55
+        n0 = len(s.extra.vf)
         hb_hulls.patch(s.extra, nu, nv, P, Pf, s.sch['cloth'], uv=lambda u, v: (u, v), uv2=lambda u, v: (-4.0, -4.0), smooth=True, tri_head=True)
+        # Gate 4: rolled down into the main yard with the brailed course (it sat a clear 3-20 cm above it)
+        s.seat_roll(s.extra, n0, mx, zy, span / 0.62, s.r_mast * 0.5, collapse=True)
         s.lod['squares'].append((mx, zy + 0.12, zh, span, 0.05))
+
+    # -------------------------------------------------- Wave 4A: lateen / settee sail as a swinging boom group
+    def lateen(s, name, base, top, F, Pk, z_tack, x_clew, z_clew, settee=0.10, emblem=False, belly=0.085,
+               nu=4, nv=4, sail_name=None, yard_r=None):
+        """Lateen (settee) sail on a long raked yard, as ONE swinging group with the old boom contract (empty pivot
+        'boom' / 'boom_2' on the mast axis: node 2 / 3, mirrored on port tack). The yard runs from its forward-low end F
+        up through the mast to the aft-high peak Pk; the sail's head is laced along it, a short settee luff drops to the
+        tack forward of the mast and the loose foot runs aft to the clew (no boom: the group's 'boom_spar' is only the
+        halyard tie at the masthead). Sail and yard hang on the lee (port, +y) side of the mast; port tack mirrors them
+        to starboard. furl 0 = set, 1 = brailed up along the yard, which stays aloft (the lateen's harbour look), with
+        the brand cover lashed along it as a bag (hb_cover, collapsed inside the yard when set).
+        Corners follow fore_aft: T tack, C clew, Th throat, Pk peak; UVs (u luff->leech, v foot->head) and the emblem
+        fit (emblem_uv, reads from starboard) are the same, so brandSailCloth, motifs, hem and peg header take as on
+        every fore-and-aft sail."""
+        S, L = s.S, s.L
+        r = s.r_mast
+        ry = yard_r or r * 0.55
+        yo = r * 1.7 + ry
+        side = Vector((0, 1, 0)); up = Vector((0, 0, 1))
+        F = Vector(F) + side * yo; Pk = Vector(Pk) + side * yo
+        d = (Pk - F).normalized(); ylen = (Pk - F).length
+        nd = Vector((-d.z, 0, d.x))                     # perpendicular to the yard, pointing down (aft-down)
+        if nd.z > 0:
+            nd = -nd
+        # pivot: where the yard crosses the mast (x-z plane)
+        mdir = (top - base)
+        den = d.x * mdir.z - d.z * mdir.x
+        tt = ((base.x - F.x) * mdir.z - (base.z - F.z) * mdir.x) / den if abs(den) > 1e-6 else 0.5 * ylen
+        X = F + d * tt                                   # yard / mast crossing
+        G = Vector((X.x - r * 0.15, 0, z_tack))
+        Th = F + d * (ylen * settee)
+        Pk_s = F + d * (ylen * 0.965)
+        T = Vector((Th.x - 0.012 * L, yo, z_tack))
+        C = Vector((x_clew, yo, z_clew))
+        boom, gaff, sail, cover = MB(), MB(), MB(), MB()
+        # the yard (a 'gaff' node: spar paint 8, a clean tube for the E27 hairline)
+        rod(gaff, F - d * (0.02 * L), Pk + d * (0.015 * L), ry, s.sch['spar'], 5, r2=ry * 0.55)
+        # halyard tie: masthead to the yard at the crossing (rides with the group)
+        line(boom, top - up * 0.08, X + nd * ry, s.rope * 0.9)
+        rf = max(0.08, 0.034 * ylen)
+
+        def flat(u, v):
+            return T.lerp(Th, v).lerp(C.lerp(Pk_s, v), u)
+
+        def P(u, v):
+            return flat(u, v) + side * (belly * ylen * 0.62 * math.sin(math.pi * u) * (0.4 + 0.6 * math.sin(math.pi * (0.15 + 0.7 * (1 - v)))))
+
+        def axis_f(t):
+            return Th.lerp(Pk_s, 0.02 + 0.96 * t) + nd * (ry + rf * 0.95)
+
+        def Pf(u, v):
+            k = 0.45 + 0.55 * math.sin(math.pi * (0.08 + 0.84 * u))
+            th = math.pi * (0.1 + 1.6 * v)
+            return axis_f(u) + rf * k * (0.55 + 0.45 * v) * (math.cos(th) * nd + math.sin(th) * side)
+        uv2f = s.emblem_uv(T, C, Th, Pk_s) if emblem else None
+        patch(sail, nu, nv, P, Pf, s.sch['cloth'], uv=lambda u, v: (u, v),
+              uv2=(lambda u, v: uv2f(flat(u, v))) if uv2f else (lambda u, v: (-4.0, -4.0)), smooth=True)
+        hb_hulls._flip(sail)
+        # brand cover: collapsed inside the yard when set, a bag lashed under the yard when furled
+        ts = [0.0, 0.06, 0.5, 0.88, 0.96]
+        ks = [0.55, 1.0, 1.05, 0.95, 0.5]
+        segs = 6 if L >= 10 else 5
+        rings = []
+        for t, kk in zip(ts, ks):
+            c_set = Th.lerp(Pk_s, 0.02 + 0.94 * t)
+            c_f = axis_f(min(1.0, t * 1.02))
+            rc = (rf * 1.45 + 0.04) * kk
+            ring = []
+            for j in range(segs):
+                a = 2 * math.pi * j / segs
+                dd = -math.cos(a) * nd + math.sin(a) * side
+                ring.append((cover.vert(c_set + dd * ry * 0.4, c_f + dd * rc + (-nd) * (0.15 * rc if math.cos(a) > 0 else 0)), math.cos(a)))
+            rings.append(ring)
+        for r0, r1 in zip(rings, rings[1:]):
+            for j in range(segs):
+                j2 = (j + 1) % segs
+                shade = 0.80 + 0.2 * max(0.0, (r0[j][1] + r0[j2][1]) / 2)
+                cover.face((r0[j][0], r0[j2][0], r1[j2][0], r1[j][0]), (shade, shade, shade), 0, smooth=True, jitter=0.0)
+        cover.face([v for v, _ in rings[-1]], (0.85, 0.85, 0.85), jitter=0.0)
+        cover.face([v for v, _ in rings[0]][::-1], (0.85, 0.85, 0.85), jitter=0.0)
+        s.groups.append(dict(name=name, G=G, boom=boom, gaff=gaff, sail=sail, cover=cover, lateen=True,
+                             sail_name=sail_name or ('sail_main' if emblem else 'sail' + name[4:]), E=C, Pk=Pk_s, Th=Th))
+        s.lod['lateens'].append(dict(name=name, F=F.copy(), Pk=Pk.copy(), T=T.copy(), C=C.copy(), Th=Th.copy(), Ps=Pk_s.copy(),
+                                     nd=nd.copy(), rf=rf))
+        return T, C, Th, Pk_s
 
     # -------------------------------------------------- hull dress & classical fittings
     def steering_oars(s, k=1.0, sculpted=False):
@@ -682,10 +831,11 @@ class AncientRig(Rig):
             s.deck.face((r_a[k], r_b[k], r_b[k + 1], r_a[k + 1]), c_use, 0, smooth=True, jitter=0.01, paint=paint)
         s.deck.backface(g0, dark=0.72)
 
-    def gable_house(s, x0, x1, wfrac, h, col=None, roof=None, porch=False, paint=0.0):
-        """Classical Mediterranean deckhouse with pitched tiled gable roof and optional colonnaded porch."""
+    def gable_house(s, x0, x1, wfrac, h, col=None, roof=None, porch=False, paint=0.0, z_base=None):
+        """Classical Mediterranean deckhouse with pitched tiled gable roof and optional colonnaded porch.
+        z_base: the floor it stands on (default the deck at its middle; an upper storey passes its lower room's top)."""
         H, S = s.H, s.S
-        z = H.deck((x0 + x1) * 0.5)
+        z = H.deck((x0 + x1) * 0.5) if z_base is None else z_base
         w = min(H.half(x0), H.half(x1)) * 2 * wfrac
         col = col or s.sch['house']
         roof = roof or s.sch['roof']
@@ -903,6 +1053,14 @@ class AncientRig(Rig):
     def build_nodes(s, coll=None):
         root, objs = super().build_nodes(coll)
         heel = [c for c in root.children if c.name.split('.')[0] == '_heel'][0]
+        # Gate 4: a lateen group is ALOFT rig (its furled cloth and cover hang from the yard, metres above the deck):
+        # extras hb_aloft = 1 so the runtime strikes them with the spars (hull-kit.ts aMeta.w = -1, shaders/pose.ts)
+        for g in s.groups:
+            if g.get('lateen'):
+                sfx = g['name'][4:]
+                for nm in (g['name'] + '_spar', 'gaff' + sfx, g['sail_name'], 'sail_cover' + sfx):
+                    if nm in objs:
+                        objs[nm]['hb_aloft'] = 1
         for mb, nm, mat in ((s.cover_y, 'sail_cover', 'hb_cover'), (s.oars, 'oars', 'hb_opaque'),
                             (s.lamp, 'stern_lantern_glass', 'hb_emissive'), (s.win, 'stern_windows', 'hb_fleet_window')):
             if mb.f:
@@ -927,7 +1085,7 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
     pennants = []
     B = H.B
 
-    def square_main(mxk, hk, spk, foot, artemon=False, siparum=False):
+    def square_main(mxk, hk, spk, foot, artemon=False, siparum=False, stay=True):
         mx = H.x0 + mxk * L
         _, top = R.mast_at(mx, hk * L, calcet=True)
         zy = top.z - 0.07 * L
@@ -940,9 +1098,30 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
             R.siparum(mx, zy, span * 0.62, top, nu=4, nv=3)
         if artemon:
             R.artemon(nu=4, nv=3, sculpted=True)
-        else:
+        elif stay:
             line(R.rigging, top - Vector((0, 0, 0.1)), bw + Vector((-0.02 * L, 0, 0)), R.rope)
         pennants.append((top, 1.15 + 0.12 * L))
+        return mx, top
+
+    def lateen_mast(name, mxk, top_z, rake_deg, cross_drop, yard_deg, fwd_dx, peak_z, tack_dz, clew_xk, clew_dz,
+                    settee=0.10, emblem=False, sail_name=None, r=None, nu=4, nv=4, pennant=True, belly=0.085):
+        """Wave 4A: a lateen mast. The yard crosses the (forward-raked) mast cross_drop below its truck, rises aft at
+        yard_deg to peak_z and reaches fwd_dx ahead of the crossing; settee luff down to tack_dz above the deck, loose
+        foot aft to the clew. Every vertex stays inside the class's published air-draft envelope (variants.test.ts)."""
+        mx = H.x0 + mxk * L
+        rk = math.radians(rake_deg)
+        base, top = R.mast_at(mx, top_z - dz(mx), r, rake=-rk, calcet=True)
+        zc = top_z - cross_drop
+        xc = mx + math.tan(rk) * (zc - dz(mx))
+        tn = math.tan(math.radians(yard_deg))
+        F = Vector((xc + fwd_dx, 0, zc - fwd_dx * tn))
+        Pk = Vector((xc - (peak_z - zc) / tn, 0, peak_z))
+        th_x = F.x + (Pk.x - F.x) * settee
+        x_cl = H.x0 + clew_xk * L
+        R.lateen(name, base, top, F, Pk, dz(th_x) + tack_dz, x_cl, dz(x_cl) + clew_dz, settee=settee, emblem=emblem,
+                 sail_name=sail_name, nu=nu, nv=nv, belly=belly)
+        if pennant:
+            pennants.append((top, 0.9 + 0.10 * L))
         return mx, top
 
     # -------------------------------------------------- USD family progression
@@ -1068,6 +1247,179 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
             ])
             for xc_w in (H.x0 + 0.37 * L, st.x + 0.28 * L):
                 rod(R.deck, (xc_w, 0, dz(xc_w)), (xc_w, 0, dz(xc_w) + 0.50 * S), 0.14 * S, PAL['timber_dark'], 5, cap=True)
+
+    # -------------------------------------------------- Wave 4A: Mediterranean USD alternates
+    elif rig == 'akatos':
+        # usd_akatos_boat (7.5 m): sleek Alexandrian dispatch akatos, one steeply raked lateen on a forward mast
+        mx, top = lateen_mast('boom', 0.16, 5.9, 4.0, 0.7, 52.0, 0.21 * L, 7.85, 0.55, -0.36, 0.95,
+                              settee=0.10, emblem=True, nu=4, nv=4)
+        R.shrouds(top, mx - 0.05 * L, 1, 0.80)
+        line(R.rigging, top - Vector((0, 0, 0.1)), st + Vector((0.05 * L, 0, 0.05 * S)), R.rope)
+        R.stem_post(sch['spar'], 0.075)
+        R.stern_curl(sch['cap'], 0.060 * L, 215)
+        R.eyes(0.80, 0.050 * L)
+        R.steering_oars(0.9, sculpted=True)
+        R.mooring_bitts(coils=0)
+        # open dispatch boat: two thwarts, a low stern bench under the sail's sweep, a lashed dispatch chest
+        for u_t in (-0.30, 0.30):
+            xt = H.x(u_t, H.fb); wt = H.w(u_t) * 0.86; zt = dz(xt) + H.bh * 0.45
+            box2(R.deck, xt - 0.10, -wt, zt - 0.04, xt + 0.10, wt, zt + 0.03, PAL['timber'], PT['planks_y'], skip=('-z', '-y', '+y'))
+        R.hatch(st.x + 0.16 * L, 0.10 * L, B * 0.46, 0.14 * S + 0.08, PAL['timber_dark'])
+        R.cargo_bales([(H.x0 - 0.08 * L, -B * 0.12, 0.09 * L, 0.20 * B, 0.18 * S + 0.10, PAL['ochre_yel'])])
+
+    elif rig == 'lembos':
+        # usd_lembos_small (10 m): low, fast lembos coastal runner under one great settee-lateen; ram-like cutwater
+        mx, top = lateen_mast('boom', 0.10, 8.0, 6.0, 0.75, 52.0, 0.22 * L, 10.55, 0.50, -0.40, 1.05,
+                              settee=0.11, emblem=True, nu=5, nv=4, belly=0.09)
+        R.shrouds(top, mx - 0.05 * L, 1, 0.82)
+        line(R.rigging, top - Vector((0, 0, 0.1)), st + Vector((0.05 * L, 0, 0.05 * S)), R.rope)
+        # projecting timber cutwater (a lembos is a light warship's hull put to trade): low beak + bronze cap
+        xf = H.x(1.0, 0.0)
+        rod(R.hull, (xf - 0.03 * L, 0, 0.05), (xf + 0.055 * L, 0, 0.10), 0.016 * L, sch['cap'], 4, r2=0.008 * L, cap=True)
+        rod(R.hull, (xf + 0.045 * L, 0, 0.098), (xf + 0.062 * L, 0, 0.104), 0.010 * L, PAL['bronze'], 4, r2=0.006 * L,
+            cap=True, pat=PT['metal'], jitter=0.0)
+        R.lod['boxes'].append((Vector((xf + 0.02 * L, 0, 0.08)), (0.09 * L, 0.025 * L, 0.025 * L), sch['cap']))
+        R.stem_post(sch['cap'], 0.06)
+        R.stern_curl(sch['cap'], 0.058 * L, 225)
+        R.eyes(0.82, 0.045 * L)
+        R.steering_oars(1.0, sculpted=True)
+        R.mooring_bitts(coils=1)
+        R.bulwark_knees(3)
+        # low aft awning (clear of the clew) + a row of thwarts and a bound bundle of sweeps
+        R.arched_awning(st.x + 0.08 * L, st.x + 0.20 * L, B * 0.30, 0.42 * S + 0.22, col=PAL['linen'], stripe=PAL['ochre_yel'])
+        for u_t in (-0.30, -0.05, 0.20, 0.45):
+            xt = H.x(u_t, H.fb); wt = H.w(u_t) * 0.84; zt = dz(xt) + H.bh * 0.40
+            box2(R.deck, xt - 0.09, -wt, zt - 0.03, xt + 0.09, wt, zt + 0.03, PAL['timber'], PT['planks_y'], skip=('-z', '-y', '+y'))
+        y = -0.30 * B; z = dz(H.x0) + H.bh + 0.05 * S
+        for dy in (-0.05, 0.05):
+            rod(R.deck, (H.x0 - 0.26 * L, y + dy, z), (H.x0 + 0.24 * L, y + dy, z), 0.05 * S, PAL['oak'], 4, r2=0.035 * S)
+        R.cargo_bales([(H.x0 + 0.02 * L, B * 0.18, 0.08 * L, 0.18 * B, 0.18 * S + 0.10, PAL['linen'])])
+
+    elif rig == 'ponto':
+        # usd_ponto_small (10 m): broad-beamed ponto trader, square main + an upright foremast with a small foresail
+        mx, top = square_main(-0.04, 0.78, 0.66, 0.10, stay=False)
+        R.artemon(rake_deg=9.0, h=0.50 * L, span=0.36 * L, nu=4, nv=3, sculpted=True, x_back=0.15, sh_k=0.66, r_k=0.75)
+        R.stem_post(sch['spar'], 0.085)
+        R.cheniskos(sch['spar'], 0.050 * L)
+        R.steering_oars(1.0, sculpted=True)
+        R.mooring_bitts(coils=1)
+        R.bulwark_knees(4)
+        R.fluked_anchor(side=-1)
+        # aft tiled cuddy, midships cargo well heaped with bales, amphora rack abaft the foremast
+        R.gable_house(st.x + 0.09 * L, st.x + 0.22 * L, 0.56, 0.36 * S + 0.24, col=PAL['whitewash'], roof=PAL['terracotta'])
+        R.hatch(H.x0 + 0.10 * L, 0.10 * L, B * 0.44, 0.18 * S + 0.08, PAL['timber'])
+        R.cargo_bales([
+            (H.x0 - 0.14 * L, B * 0.20, 0.09 * L, 0.26 * B, 0.30 * S + 0.14, PAL['linen']),
+            (H.x0 - 0.14 * L, -B * 0.20, 0.09 * L, 0.26 * B, 0.28 * S + 0.14, PAL['ochre_yel']),
+            (H.x0 - 0.25 * L, 0.0, 0.07 * L, 0.30 * B, 0.24 * S + 0.12, PAL['ochre_yel']),
+        ])
+        R.amphora_rack(H.x0 + 0.20 * L, H.x0 + 0.26 * L, -B * 0.18, B * 0.18, 1, 3, 0.28 * S + 0.16, segs=5)
+
+    elif rig == 'myoparo':
+        # usd_myoparo_medium (13 m): twin-sail myoparo, a tall raked lateen-lug main + a steep fore lateen, and her
+        # distinctive two-storey stern deckhouse
+        mx, top = lateen_mast('boom', -0.02, 10.9, 3.0, 0.8, 48.0, 0.22 * L, 12.35, 0.95, -0.30, 2.65,
+                              settee=0.13, emblem=True, nu=5, nv=4)
+        R.shrouds(top, mx - 0.05 * L, 1, 0.82)
+        line(R.rigging, top - Vector((0, 0, 0.1)), st + Vector((0.05 * L, 0, 0.1 * S)), R.rope)
+        fx, ftop = lateen_mast('boom_2', 0.34, 7.4, 8.0, 0.5, 50.0, 0.075 * L, 8.6, 0.70, 0.215, 1.10,
+                               settee=0.12, emblem=False, sail_name='sail_2', r=R.r_mast * 0.75, nu=3, nv=3, pennant=False)
+        line(R.rigging, ftop - Vector((0, 0, 0.08)), Vector((fx - 0.02 * L, H.half(fx) + 0.02, H.zt(H.u_at(fx)) - 0.02)), R.rope)
+        line(R.rigging, ftop - Vector((0, 0, 0.08)), Vector((fx - 0.02 * L, -H.half(fx) - 0.02, H.zt(H.u_at(fx)) - 0.02)), R.rope)
+        R.stem_post(sch['spar'], 0.07)
+        R.cheniskos(sch['spar'], 0.064 * L)
+        R.eyes(0.82, 0.048 * L)
+        R.steering_oars(1.0, sculpted=True)
+        R.mooring_bitts(coils=2)
+        R.bulwark_knees(5)
+        R.fluked_anchor(side=1)
+        # two-storey stern deckhouse: whitewashed lower cabin, a timber upper room with a blue tiled gable, a gallery rail
+        x0h, x1h = st.x + 0.07 * L, st.x + 0.21 * L
+        zh = dz(0.5 * (x0h + x1h))
+        wh = min(H.half(x0h), H.half(x1h)) * 1.30
+        box2(R.deck, x0h, -wh / 2, zh - 0.08, x1h, wh / 2, zh + 0.62 * S, PAL['whitewash'], PT['render'], skip=('-z',))
+        box2(R.deck, x1h - 0.01, -wh * 0.15, zh + 0.04, x1h + 0.04, wh * 0.15, zh + 0.48 * S, PAL['timber_dark'], PT['boards'], skip=('-x', '-z'))
+        # Gate 4: the upper room stands ON the lower cabin (it was buried inside it); a low timber room (0.34 S walls)
+        # so its blue ridge stays > 1.3 m under the main clew
+        R.gable_house(x0h + 0.015 * L, x1h - 0.03 * L, 0.48, 0.34 * S, col=PAL['timber_pale'], roof=sch['roof'], z_base=zh + 0.62 * S)
+        for sd in (-1, 1):
+            box2(R.deck, x0h, sd * wh * 0.5 - 0.03 * S, zh + 0.62 * S, x1h, sd * wh * 0.5 + 0.03 * S, zh + 0.80 * S,
+                 PAL['timber_dark'], PT['boards'], skip=('-z',))
+        R.hatch(H.x0 + 0.14 * L, 0.08 * L, B * 0.40, 0.22 * S, PAL['timber'])
+        R.diversity_modules(H.x0 - 0.20 * L, H.x0 - 0.05 * L, B * 0.32, fam='usd')
+
+    elif rig == 'gaulos':
+        # usd_gaulos_medium (13 m): round Phoenician gaulos, tall rounded stem and sternposts, a wide square main with
+        # a triangular siparum topsail, wicker wash-screens along the rail and an amphora hold
+        mx, top = square_main(0.0, 0.80, 0.88, 0.12, siparum=True)
+        # tall rounded stempost crowned by a disc, a tall inward-curling sternpost
+        bw2 = bw + Vector((-0.012 * L, 0, -0.015 * L))
+        stem = [bw2, bw2 + Vector((0.022 * L, 0, 0.05 * L)), bw2 + Vector((0.030 * L, 0, 0.10 * L)), bw2 + Vector((0.018 * L, 0, 0.145 * L))]
+        R.post(stem, 0.016 * L + 0.03, 0.010 * L + 0.02, sch['cap'], 5)
+        rod(R.hull, stem[-1] + Vector((0, -0.016 * L, 0.012 * L)), stem[-1] + Vector((0, 0.016 * L, 0.012 * L)),
+            0.017 * L, PAL['gilt'], 6, cap=True, pat=PT['metal'], jitter=0.0)
+        R.stern_curl(sch['cap'], 0.060 * L, 230)
+        R.eyes(0.80, 0.050 * L)
+        R.steering_oars(1.0, sculpted=True)
+        R.mooring_bitts(coils=2)
+        R.bulwark_knees(5)
+        R.fluked_anchor(side=-1)
+        # wicker wash-screens (pale reed fence over the rail, both sides, amidships)
+        for sd in (-1, 1):
+            g0 = len(R.deck.f)
+            xs = [H.x0 - 0.28 * L + 0.56 * L * k / 4 for k in range(5)]
+            bot = [R.deck.vert((x, sd * (H.w(H.u_at(x)) - 0.02), H.zt(H.u_at(x)) - 0.02)) for x in xs]
+            topv = [R.deck.vert((x, sd * (H.w(H.u_at(x)) + 0.01), H.zt(H.u_at(x)) + 0.34 * S)) for x in xs]
+            for k in range(4):
+                q = (bot[k], bot[k + 1], topv[k + 1], topv[k])
+                R.deck.face(q if sd < 0 else q[::-1], PAL['ochre_yel'], PT['planks_x'], jitter=0.04)
+            R.deck.backface(g0, dark=0.75)
+        R.gable_house(st.x + 0.09 * L, st.x + 0.22 * L, 0.60, 0.46 * S + 0.18, col=PAL['whitewash'], roof=PAL['tyrian'])
+        R.amphora_rack(H.x0 + 0.10 * L, H.x0 + 0.24 * L, -B * 0.24, B * 0.24, 3, 2, 0.32 * S + 0.12, segs=5)
+        R.diversity_modules(H.x0 - 0.21 * L, H.x0 - 0.06 * L, B * 0.32, fam='usd')
+
+    elif rig == 'artemon':
+        # usd_artemon_large (18 m): two-masted Alexandrian merchantman, a square main and a big raked artemon on its
+        # own tall foremast (no topsail), stern gallery house, double hatches
+        mx, top = square_main(-0.05, 0.80, 0.78, 0.16, stay=False)
+        R.artemon(rake_deg=24.0, h=0.50 * L, span=0.42 * L, nu=4, nv=3, sculpted=True, x_back=0.12, sh_k=0.64, r_k=0.72)
+        R.cheniskos(PAL['gilt'], R=0.070 * L)
+        R.stem_post(PAL['gilt'], 0.05, pat=PT['metal'])
+        R.eyes(0.84, 0.042 * L)
+        R.steering_oars(1.0, sculpted=True)
+        R.mooring_bitts(coils=2)
+        R.bulwark_knees(6)
+        R.fluked_anchor(side=1)
+        R.fluked_anchor(side=-1)
+        # stern gallery house: whitewashed cabin under a gilt-trimmed timber gallery and a tiled roof
+        x_c0, x_c1 = st.x + 0.08 * L, st.x + 0.24 * L
+        zc = dz(0.5 * (x_c0 + x_c1))
+        wc = min(H.half(x_c0), H.half(x_c1)) * 1.40
+        box2(R.deck, x_c0, -wc / 2, zc - 0.1, x_c1, wc / 2, zc + 0.80 * S, PAL['whitewash'], PT['render'], skip=('-z',))
+        for k in range(4):
+            xp = x_c0 + 0.012 * L + k * (x_c1 - x_c0 - 0.024 * L) / 3
+            for sd in (-1, 1):
+                rod(R.deck, (xp, sd * wc * 0.44, zc + 0.80 * S), (xp, sd * wc * 0.44, zc + 1.30 * S), 0.05 * S, PAL['whitewash'], 4)
+        box2(R.deck, x_c0 - 0.04 * S, -wc / 2 - 0.04 * S, zc + 1.28 * S, x_c1 + 0.04 * S, wc / 2 + 0.04 * S, zc + 1.38 * S,
+             PAL['gilt'], PT['metal'], jitter=0.0)
+        ov = 0.08 * S; rh = 0.30 * S; z_e = zc + 1.38 * S
+        va = R.deck.vert((x_c0 - ov, -wc / 2 - ov, z_e)); vb = R.deck.vert((x_c1 + ov, -wc / 2 - ov, z_e))
+        vc = R.deck.vert((x_c1 + ov, wc / 2 + ov, z_e)); vd = R.deck.vert((x_c0 - ov, wc / 2 + ov, z_e))
+        vr0 = R.deck.vert((x_c0 - ov, 0.0, z_e + rh)); vr1 = R.deck.vert((x_c1 + ov, 0.0, z_e + rh))
+        R.deck.face((va, vb, vr1, vr0), sch['roof'], PT['tiles'], jitter=0.02, paint=7.0)
+        R.deck.face((vc, vd, vr0, vr1), sch['roof'], PT['tiles'], jitter=0.02, paint=7.0)
+        R.deck.face((vd, va, vr0), PAL['whitewash'], 0, jitter=0.01)
+        R.deck.face((vb, vc, vr1), PAL['whitewash'], 0, jitter=0.01)
+        R.hatch(H.x0 - 0.13 * L, 0.08 * L, B * 0.42, 0.30 * S, PAL['timber'])
+        R.hatch(H.x0 + 0.12 * L, 0.07 * L, B * 0.40, 0.28 * S, PAL['timber'])
+        R.amphora_rack(H.x0 - 0.02 * L, H.x0 + 0.06 * L, -B * 0.26, -B * 0.06, 2, 2, 0.34 * S, segs=6)
+        R.amphora_rack(H.x0 - 0.02 * L, H.x0 + 0.06 * L, B * 0.06, B * 0.26, 2, 2, 0.34 * S, segs=6)
+        R.cargo_bales([
+            (H.x0 - 0.24 * L, B * 0.24, 0.07 * L, 0.22 * B, 0.28 * S, PAL['linen']),
+            (H.x0 - 0.24 * L, -B * 0.24, 0.07 * L, 0.22 * B, 0.26 * S, PAL['ochre_yel']),
+        ])
+        xc_w = H.x0 + 0.24 * L
+        rod(R.deck, (xc_w, 0, dz(xc_w)), (xc_w, 0, dz(xc_w) + 0.46 * S), 0.13 * S, PAL['timber_dark'], 6, cap=True)
 
     # -------------------------------------------------- EUR family progression (distinct wine-merchant decks!)
     elif rig == 'greek':
@@ -1378,6 +1730,10 @@ def build_ancient_budget(vid, family, rig, cls, sch, coll=None, seed=0, budget=N
 
 
 # =================================================================== low LOD (single mesh, <= 150 tris), from the recorded rig
+# Gate 4: a lateen boom group's LOD corners: _PAINT + this (hull-kit.ts LOD_GROUP_PAINT decodes it to node 2 / 3)
+LOD_GROUP_PAINT = {'boom': 100.0, 'boom_2': 200.0}
+
+
 def build_ancient_lod(R, coll=None, sch=None):
     H, L = R.H, R.L
     sch = sch or R.sch
@@ -1429,7 +1785,24 @@ def build_ancient_lod(R, coll=None, sch=None):
         G = Vector((x, 0, zb)); E = G + Vector((-blen, 0, 0))
         Th = Vector((x, 0, thz)); Pk = Th + Vector((-math.cos(math.radians(deg)) * glen, 0, math.sin(math.radians(deg)) * glen))
         tri2([G, E, Pk, Th], [G + Vector((0, 0, 0.15)), E + Vector((0, 0, 0.15)), G.lerp(E, 0.6) + Vector((0, 0, 0.2)), G + Vector((0, 0, 0.2))], cloth)
+    # Wave 4A lateens: the yard (rig paint) and the settee quad, brailed up along the yard when furled. Gate 4: a
+    # lateen group's corners carry its group in _PAINT (LOD_GROUP_PAINT: + 100 boom, + 200 boom_2; no extra mesh or
+    # attribute, so the LOD's bytes stay flat): hull-kit.ts gives them the full rig's boom node (2 / 3, pivot = the
+    # manifest's boom empty), so yard, sail and cover swing like the full hull's, and strikes them with the rig far
+    # away (aloft cloth) instead of leaving them hanging in mid-air
+    for lt in R.lod['lateens']:
+        F_, Pk_, T_, C_, Th_, Ps_, nd_ = lt['F'], lt['Pk'], lt['T'], lt['C'], lt['Th'], lt['Ps'], lt['nd']
+        mb.paint = 8.0 + LOD_GROUP_PAINT[lt['name']]
+        rod(mb, F_, Pk_, max(0.07, 0.006 * L + 0.03), sch['spar'], 3, r2=max(0.05, 0.004 * L + 0.02), smooth=False)
+        fr = max(0.18, lt['rf'] * 1.6)
+        tri2([T_, C_, Ps_, Th_], [Th_ + nd_ * fr, Ps_.lerp(Th_, 0.12) + nd_ * fr, Ps_, Th_], cloth)
     mb.paint = 0.0
+    for lt in R.lod['lateens'][:1]:
+        Th_, Ps_, nd_ = lt['Th'], lt['Ps'], lt['nd']
+        h = max(0.25, lt['rf'] * 2.6 + 0.12)
+        a0, a1 = Th_.lerp(Ps_, 0.06), Th_.lerp(Ps_, 0.92)
+        tri2([a0, a1, a1, a0], [a0 + nd_ * 0.05, a1 + nd_ * 0.05, a1 + nd_ * h, a0 + nd_ * h], PAL['brand_default'], 1.0,
+             paint=LOD_GROUP_PAINT[lt['name']])
     if R.lod['cover']:
         x, zy, span, rf = R.lod['cover']
         b_ = lambda p: Vector((x, 0, 0)) + Rb @ (p - Vector((x, 0, 0)))

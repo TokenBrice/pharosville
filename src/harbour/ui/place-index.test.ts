@@ -25,7 +25,7 @@ describe("the place index over the production layout", () => {
   it("resolves all eight chain harbours with valid coordinates, names and harbour-facing headings", () => {
     const harbours = index.filter((e) => e.kind === "harbour");
     expect(harbours).toHaveLength(8);
-    const expected: Record<string, number> = { Base: 177, Solana: -135, Arbitrum: 139, Polygon: 82, Ethereum: 47, Tron: -41, "Hyperliquid L1": -89, BSC: -116 };
+    const expected: Record<string, number> = { Base: 177, Solana: -135, Arbitrum: 139, Polygon: 82, Ethereum: 47, Tron: -41, "Hyperliquid L1": 52.5, BSC: -140 };
     for (const h of harbours) {
       expect(h.label.length).toBeGreaterThan(0);
       expect(h.subtitle).toBe(`${h.chain} Harbour`);

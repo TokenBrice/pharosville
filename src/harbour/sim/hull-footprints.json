@@ -194,5 +194,47 @@
     "class": "large",
     "loa_m": 21,
     "beam_m": 5.3
+  },
+  {
+    "id": "usd_akatos_boat",
+    "family": "usd",
+    "class": "boat",
+    "loa_m": 7.5,
+    "beam_m": 2.1
+  },
+  {
+    "id": "usd_lembos_small",
+    "family": "usd",
+    "class": "small",
+    "loa_m": 10,
+    "beam_m": 2.6
+  },
+  {
+    "id": "usd_ponto_small",
+    "family": "usd",
+    "class": "small",
+    "loa_m": 10,
+    "beam_m": 3.7
+  },
+  {
+    "id": "usd_myoparo_medium",
+    "family": "usd",
+    "class": "medium",
+    "loa_m": 13,
+    "beam_m": 3.51
+  },
+  {
+    "id": "usd_gaulos_medium",
+    "family": "usd",
+    "class": "medium",
+    "loa_m": 13,
+    "beam_m": 4.68
+  },
+  {
+    "id": "usd_artemon_large",
+    "family": "usd",
+    "class": "large",
+    "loa_m": 18,
+    "beam_m": 5.22
   }
 ]

@@ -8,10 +8,10 @@ import { getLayout, isArchipelago, type PickHit } from "./services";
 import type { HarbourUIStore } from "./store";
 
 /**
- * The eight chain islands in their true geographic arc, west → south → east → north round the civic core
- * (Polygon · Arbitrum · Base · Ethereum · Solana · BSC · Hyperliquid · Tron). Any other piered harbour follows.
+ * The eight chain islands in their true geographic arc, west → south → east → north → north-west round the civic core
+ * (Polygon · Arbitrum · Base · Ethereum · Solana · BSC · Tron · Hyperliquid). Any other piered harbour follows.
  */
-export const PORTOLAN_ORDER = ["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Hyperliquid L1", "Tron"] as const;
+export const PORTOLAN_ORDER = ["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Tron", "Hyperliquid L1"] as const;
 
 /** The civic set-pieces and sea zones after the divider: each a panel id and its chart name. */
 export const PORTOLAN_PLACES = [

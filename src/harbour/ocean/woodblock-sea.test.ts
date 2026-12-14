@@ -18,7 +18,7 @@ import {
   ARCH_LAMP_AMBER, ARCH_LAMP_CAP, ARCH_LAMP_GLOW, ARCH_LAMP_LADDER_MAX, ARCH_LAMP_NIGHT, ARCH_LAMP_REACH_M, ARCH_LAMP_SHEAR, ARCH_LAMP_SPAN_M,
   ARCH_PIER, crestPhase, FAIRWAY_RAKE_FADE, FAIRWAY_RANGE_M, OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG,
   PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM,
-  WB_SHORE_REACH_M, WB_SHORE_WEIGHTS, WB_SWELL_STROKES_M,
+  WB_COVE_GLINT, WB_SHORE_REACH_M, WB_SHORE_WEIGHTS, WB_SWELL_STROKES_M,
 } from "./shaders/surface";
 import { swellPhase } from "./waves";
 
@@ -283,5 +283,20 @@ describe("woodblock sea: engraved PSI arc and the sail mirror", () => {
     const sys = new SailReflectionSystem(4, clock);
     expect(sys.material.uniforms.uTime).toBe(clock);
     sys.dispose();
+  });
+});
+
+describe("woodblock sea: sheltered-cove glint (Wave 3B)", () => {
+  it("hushes the midday wbRibbons glint over the sheltered shallows only, keeping open-water sparkle and the dusk gold", () => {
+    expect(WB_COVE_GLINT.damp).toBeGreaterThan(0.4);
+    expect(WB_COVE_GLINT.damp).toBeLessThan(1); // a hush, never a black hole in the shallows
+    // only the coastal band (wbShore past the jade edge) and only under a high sun
+    expect(WB_COVE_GLINT.shoreLo).toBeGreaterThanOrEqual(WB_SEA_BAND_EDGES[1]);
+    expect(WB_COVE_GLINT.sunLo).toBeGreaterThanOrEqual(0.3);
+    const glint = slice(OCEAN_SURFACE_WOODBLOCK, "vec3 glint = uGlintCol", "float atlasGlare");
+    expect(glint).toContain("* (1.0 - 0.700 * smoothstep(0.600, 0.880, wbShore) * smoothstep(0.300, 0.600, uSunDir.y) * (1.0 - uNight))");
+    // the low-sun gold path below is untouched, and the v2 sea never sees it (pinned byte for byte elsewhere)
+    expect(slice(OCEAN_SURFACE_WOODBLOCK, "float atlasGlare", "#ifndef HB_LITE")).not.toContain("0.600, 0.880");
+    expect(OCEAN_SURFACE).not.toContain("smoothstep(0.600, 0.880, wbShore)");
   });
 });

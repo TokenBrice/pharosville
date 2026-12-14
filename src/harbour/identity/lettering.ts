@@ -203,6 +203,8 @@ export class ChartLettering {
         uSdf: sh?.uSdf ?? { value: new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1) },
         uSdfBounds: sh?.uSdfBounds ?? { value: new THREE.Vector4(-1e4, -1e4, 1e4, 1e4) },
         uSceneCenter: sh?.uSceneCenter ?? { value: new THREE.Vector2() },
+        // v2 swell parity: the sea's displacement fades past the mainland ring exactly as the ocean's does
+        uMainlandFade: sh?.uMainlandFade ?? { value: 0 },
         uSeaLevel: { value: seaLevel },
         uCamDist: this.camDist,
         uAtlas: { value: atlas },
