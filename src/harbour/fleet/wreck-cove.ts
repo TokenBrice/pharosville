@@ -101,7 +101,7 @@ const logCap = (c: CoveDead) => Math.log10(Math.max(1e5, c.peakMcap ?? 1e5));
 export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveSlot[], env: CoveEnv | null, arc: readonly CoveMemorialPost[] = []): CovePiece[] {
   const dead = [...deadIn].sort((a, b) => (b.peakMcap ?? 0) - (a.peakMcap ?? 0) || (a.id < b.id ? -1 : 1));
   if (!dead.length || !slotsIn.length) return [];
-  if (slotsIn.every((sl) => sl.rank != null && sl.kit)) return authoredCove(dead, slotsIn, arc);
+  if (slotsIn.every((sl) => sl.rank != null && sl.kit)) return authoredCove(dead, slotsIn, arc, env);
   // the heart: the centroid of the biggest slots
   const big = slotsIn.filter((s) => SIZE_RANK[s.cls] <= 2);
   const hs = big.length ? big : slotsIn;
@@ -149,16 +149,14 @@ export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveS
  * the authored kit at its tier scale × the 0.8-1.15 log-peak-cap spread within the tier; the memorial posts stand
  * where the island put them (its bell, pennants and props are the layout's zones.wreckCove.props, staged beside).
  */
-function authoredCove(dead: readonly CoveDead[], slotsIn: readonly CoveSlot[], arc: readonly CoveMemorialPost[]): CovePiece[] {
+function authoredCove(dead: readonly CoveDead[], slotsIn: readonly CoveSlot[], arc: readonly CoveMemorialPost[], env: CoveEnv | null = null): CovePiece[] {
   const slots = [...slotsIn].sort((a, b) => a.rank! - b.rank!);
-  // more dead than the island has slots for (the register grows between island bakes): every one still gets its
-  // wreck, beside one of the long tail's small boats, a boat's length along her keel line
-  const tail0 = Math.min(22, slots.length - 1), have = slots.length, bases = have - tail0 - 1;
-  for (let i = have; i < dead.length && bases > 0; i++) {
-    const k = i - have, b = slots[tail0 + 1 + (k * 7) % bases];
-    const d = ((ITEM_LOA[b.kit!] ?? 5) * (b.scale ?? 1) + 1.8) * (1 + Math.floor(k / bases));
-    slots.push({ ...b, id: `${b.id}+${i}`, rank: i + 1, x: b.x + Math.sin(b.h) * d, z: b.z + Math.cos(b.h) * d, h: b.h + 0.6, sits: "sand" });
-  }
+  // more dead than the island has slots for (the register grows between island bakes): each overflow coin takes a
+  // spot beside one of the long tail's small sand boats (a boat's length along or across her keel line), but only one
+  // clear of every hull already staged and, with the island's ground, dry sand inside the cove. A coin with no such
+  // spot is left off the strand rather than laid across a neighbour or sunk: the Ledger still lists her.
+  const have = slots.length;
+  if (dead.length > have) slots.push(...overflowSlots(slots, dead.length - have, env));
   const n = Math.min(dead.length, slots.length);
   // tiers: runs of the same tier scale (the guide's bands), spread by log peak cap within each
   const tierOf = (i: number) => (i < 2 ? 0 : i < 4 ? 1 : i < 10 ? 2 : i < 22 ? 3 : 4);
@@ -180,6 +178,54 @@ function authoredCove(dead: readonly CoveDead[], slotsIn: readonly CoveSlot[], a
     const c = dead[m.rank - 1];
     if (!c || m.rank > n) continue;
     out.push({ item: "wreck_cove_epitaph", x: m.x, z: m.z, h: m.h, scale: m.scale, water: false, coin: c, board: true, lit: true, rank: m.rank - 1 });
+  }
+  return out;
+}
+
+/** A slot's keel line (its kit's length × scale, along its heading). */
+const keelOf = (sl: CoveSlot): [number, number, number, number, number] => {
+  const L = (ITEM_LOA[sl.kit ?? ""] ?? 5) * (sl.scale ?? 1) * TIER_SPREAD[1], ax = Math.sin(sl.h) * L / 2, az = Math.cos(sl.h) * L / 2;
+  return [sl.x - ax, sl.z - az, sl.x + ax, sl.z + az, L];
+};
+const segSeg = (a: readonly number[], b: readonly number[]): number => {
+  let best = Infinity;
+  for (let k = 0; k <= 8; k++) {
+    const t = k / 8, px = a[0] + (a[2] - a[0]) * t, pz = a[1] + (a[3] - a[1]) * t;
+    const dx = b[2] - b[0], dz = b[3] - b[1], l2 = dx * dx + dz * dz;
+    const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - b[0]) * dx + (pz - b[1]) * dz) / l2)) : 0;
+    best = Math.min(best, Math.hypot(px - (b[0] + dx * u), pz - (b[1] + dz * u)));
+  }
+  return best;
+};
+/** True when two slots' hulls stand apart: keel lines a beam (a quarter of the longer hull) plus a metre clear. */
+export function slotsClear(a: CoveSlot, b: CoveSlot): boolean {
+  const ka = keelOf(a), kb = keelOf(b);
+  return segSeg(ka, kb) > Math.max(ka[4], kb[4]) * 0.25 + 1;
+}
+
+/**
+ * Up to `want` overflow slots beside the long tail's small sand boats (ranks past the 22 named tiers), each clear of
+ * every slot staged before it and (given the island's ground) on dry sand inside the cove. Fewer when the strand
+ * has no clear spot left: the coins past them stay off the strand, never on a neighbour or under the sea.
+ */
+export function overflowSlots(slots: readonly CoveSlot[], want: number, env: CoveEnv | null): CoveSlot[] {
+  const tail0 = Math.min(22, slots.length - 1);
+  const bases = slots.slice(tail0 + 1).filter((b) => b.sits !== "water");
+  const out: CoveSlot[] = [];
+  if (!bases.length) return out;
+  const placed = [...slots];
+  const footing = (x: number, z: number) => !env || ((env.inside?.(x, z) ?? true) && env.ground(x, z) >= 0.2 && env.coast(x, z) < 0);
+  for (let k = 0; out.length < want && k < bases.length * 2; k++) {
+    const b = bases[(k * 7) % bases.length], rank = slots.length + out.length + 1;
+    const step = (ITEM_LOA[b.kit!] ?? 5) * (b.scale ?? 1) + 1.8;
+    // along her keel line either way, then abeam either way, then two lengths out
+    for (const [along, abeam] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      const x = b.x + (Math.sin(b.h) * along + Math.cos(b.h) * abeam) * step, z = b.z + (Math.cos(b.h) * along - Math.sin(b.h) * abeam) * step;
+      const sl: CoveSlot = { ...b, id: `${b.id}+${rank}`, rank, x, z, h: b.h + 0.6, sits: "sand" };
+      if (!footing(x, z) || !placed.every((p) => slotsClear(sl, p))) continue;
+      placed.push(sl); out.push(sl);
+      break;
+    }
   }
   return out;
 }

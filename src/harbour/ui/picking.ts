@@ -17,7 +17,7 @@ import type { HarbourLayout, Vec2 } from "../layout/types";
 import { pierIdFor } from "../model/classify";
 import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
 import { acropolisSide, boundsCenter, buildPlaceIndex, inBounds, placeFor, type PlaceBounds, type PlaceEntry } from "./place-index";
-import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
+import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
 import { yardCoins, yardHullPosition } from "./yard";
 
@@ -27,6 +27,10 @@ const AREA_ZONE: Record<string, string> = { shoals: "shoals", "wreck-cove": "wre
 const SKIP = new Set(["breakwater"]);
 /** Wrecks answer the pointer only from this close (px per m at the cove): further out, the cove zone does. */
 const WRECK_MIN_PPM = 3.6;
+/** A post's reach below its lantern (m): the nameboard hangs on it, between the lantern and the sand. */
+const POST_REACH = 2.4;
+/** Scratch list of the cove's screen hits for one pick (no per-pick allocation). */
+const coveHits: Array<{ m: CoveMarkLike; score: number }> = [];
 /** A yard hull's tag height above its cradle (m): small keels, no rig yet. */
 const YARD_TOP = 7;
 /** 07-M6: the decorative harbour tug's hover id (places.ts names it, facts.ts says it carries no data). */
@@ -209,17 +213,30 @@ export class AnalyticPicking implements PickingService {
     // Wreck Cove: each dead coin's wreck and memorial post (once the cove is near enough to point at one)
     const cove = getCove(this.ctx);
     if (cove) {
-      let wBest: string | null = null, wScore = 1;
+      const hits = coveHits;
+      hits.length = 0;
       for (const m of cove.marks) {
-        this.project(m.x, m.y + m.top * 0.45, m.z, a);
-        if (!a.visible) continue;
         const ppm = this.ppm(m.x, m.y, m.z);
         if (ppm < WRECK_MIN_PPM) continue; // that far out, the cove itself answers
-        const r = Math.max(7, (m.memorial ? Math.max(1.4, m.top * 0.4) : Math.max(m.len * 0.42, m.top * 0.6)) * ppm);
-        const score = Math.hypot(clientX - a.x, clientY - a.y) / r;
-        if (score < wScore) { wScore = score; wBest = m.id; }
+        let score = Infinity;
+        this.project(m.x, m.y + m.top * 0.45, m.z, a);
+        if (a.visible) {
+          const r = Math.max(7, (m.memorial ? Math.max(1.4, m.top * 0.4) : Math.max(m.len * 0.42, m.top * 0.6)) * ppm);
+          score = Math.hypot(clientX - a.x, clientY - a.y) / r;
+        }
+        // her post (its nameboard, often metres off the hull origin): a vertical segment from its foot to its lantern
+        if (m.lamp) {
+          const [lx, ly, lz] = m.lamp;
+          this.project(lx, Math.min(m.y, ly - POST_REACH), lz, a);
+          this.project(lx, ly + 0.4, lz, b);
+          if (a.visible || b.visible) score = Math.min(score, segDist(clientX, clientY, a.x, a.y, b.x, b.y) / Math.max(7, 1.2 * ppm));
+        }
+        if (score < 1) hits.push({ m, score });
       }
-      if (wBest) return { kind: "wreck", id: wBest };
+      // nearest on screen first, but only a wreck the camera can see: one behind the cove's ridge steals no pick
+      hits.sort((p, q) => p.score - q.score || p.m.id.localeCompare(q.m.id));
+      for (const h of hits) if (this.coveSeen(h.m)) { hits.length = 0; return { kind: "wreck", id: h.m.id }; }
+      hits.length = 0;
     }
 
     // buildings: projected base→roof segment
@@ -302,6 +319,14 @@ export class AnalyticPicking implements PickingService {
       }
     }
     return null;
+  }
+
+  /** A cove mark the camera sees: its hull body, its top or its lantern clear of the solids (exact BVH, else terrain). */
+  private coveSeen(m: CoveMarkLike): boolean {
+    const src = occlusionSources(this.ctx), eye = this.ctx.camera.position;
+    if (!isPointOccluded(src, eye, m.x, m.y + m.top * 0.45, m.z)) return true;
+    if (!isPointOccluded(src, eye, m.x, m.y + m.top * 0.9, m.z)) return true;
+    return !!m.lamp && !isPointOccluded(src, eye, m.lamp[0], m.lamp[1], m.lamp[2]);
   }
 
   /**

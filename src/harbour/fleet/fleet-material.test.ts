@@ -259,7 +259,7 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
     // coastal-damped 5-wave waterline runs on Low tier (HB_LITE) too, not only High/Medium
     expect(shader.fragmentShader).not.toMatch(/#ifdef HB_LITE\s+float wlH/);
     expect(shader.fragmentShader).toContain("hbMetal(hbPid, diffuseColor.rgb, hbVc, roughnessFactor)");
-    expect(shader.fragmentShader).toContain("hbLampGlow(uWindowGlow, hbLampRank(vHbWorld, wJitter))");
+    expect(shader.fragmentShader).toContain("hbLampGlow(uWindowGlow, wWreck ? 0.35 : hbLampRank(vHbWorld, wJitter))");
     // D11 07-M7: Shoals aground surf strength always stays strictly > 1.0 and > max storm-moored contactStrength
     expect(agroundSurfStrength(0)).toBeGreaterThanOrEqual(1.05);
     expect(agroundSurfStrength(0)).toBeGreaterThan(contactStrength(1));

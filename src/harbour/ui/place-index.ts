@@ -203,12 +203,13 @@ export function buildPlaceIndex(L: HarbourLayout | null): PlaceEntry[] {
     if (z.kind === "harbour" || z.kind === "open") continue;
     const panel = ZONE_PANEL[z.kind];
     if (!panel) continue;
-    const bounds = boundsOf(z.polygon, 16, 40);
+    const cove = panel === "wreck-cove" ? coveFraming(L, islands) : null;
+    const bounds = cove?.bounds ?? boundsOf(z.polygon, 16, 40);
     if (!bounds) continue;
     push({
       id: panel, kind: "zone", subject: { kind: "landmark", id: panel }, label: z.name || placeName(L, panel),
-      anchor: [z.labelAnchor[0], L.seaLevel ?? 0, z.labelAnchor[1]], bounds, harbourFacingYawRad: baseYaw, atlasPriority: 3,
-    });
+      anchor: [z.labelAnchor[0], L.seaLevel ?? 0, z.labelAnchor[1]], bounds, harbourFacingYawRad: cove?.yaw ?? baseYaw, atlasPriority: 3,
+    }, cove ? COVE_FOCUS_RANGE : undefined);
   }
 
   // arc order: the eight harbours as the arc runs, any other chain after them by bearing round the hub, then the places
@@ -226,6 +227,24 @@ export function buildPlaceIndex(L: HarbourLayout | null): PlaceEntry[] {
   indexCache.set(L, out);
   return out;
 }
+
+/**
+ * Wreck Cove's landing: its bay and strand (the authored wreck slots and the memorial arc), not the whole cove water
+ * (that framed it from ~930 m, out in the Atlas tier). The camera stands off the horseshoe's mouth, beyond the wrecks
+ * as seen from the headland's centre, and looks back into the bay. Null without authored slots.
+ */
+function coveFraming(L: HarbourLayout, islands: readonly IslandV3[]): { bounds: PlaceBounds; yaw: number } | null {
+  const zone = (L.zones as { wreckCove?: { slots?: Array<{ position: number[] }>; memorialArc?: Array<{ position: number[] }> } }).wreckCove;
+  const pts: Vec2[] = [...(zone?.slots ?? []), ...(zone?.memorialArc ?? [])].map((s) => [s.position[0], s.position[2]] as Vec2);
+  const bounds = boundsOf(pts, 16, 40);
+  if (!bounds) return null;
+  const c = boundsCenter(bounds), head = islands.find((i) => i.id === "wreck-cove")?.center;
+  const yaw = head && Math.hypot(c[0] - head[0], c[2] - head[1]) > 1 ? Math.atan2(c[0] - head[0], c[2] - head[1]) : rad(L.camera?.baseYawDeg ?? 0);
+  return { bounds, yaw };
+}
+
+/** Wreck Cove lands this close (m): the bay and its strand fill the view, the wrecks and their posts readable. */
+export const COVE_FOCUS_RANGE: readonly [number, number] = [260, 340];
 
 /** The archipelago's centre: the mean of the harbour anchors (or the origin). */
 function hubOf(entries: readonly PlaceEntry[]): Vec2 {

@@ -137,6 +137,24 @@ export function stormHeel(baseHeel: number, storm: number, sail: number): number
   return Math.sign(baseHeel) * Math.min(want, Math.max(0, STORM_HEEL_MAX - mag));
 }
 
+/**
+ * How far a water-staged sand wreck settles below the sea (m): 0.8 m at scale 1, but never more than a third of her own
+ * hull height above her origin (`hullTop`, unscaled), so a dinghy or skiff keeps an unmistakable broken hull above
+ * the water while the big hulks still sit dramatically awash.
+ */
+export function waterDraft(hullTop: number, scale: number): number {
+  return Math.min(0.8, Math.max(0, hullTop) * 0.32) * scale;
+}
+
+/**
+ * The fresh wreath's height on its post: half its size above the footing, the footing never below the sea (a water
+ * slot's post stands in the shallows, its wreath above the waterline, never on the seabed), and never above the lamp.
+ */
+export function wreathHeight(ground: number, sea: number, k: number, lampY: number): number {
+  const y = Math.max(ground + 0.5 * k, sea + 0.35);
+  return Math.max(sea + 0.35, Math.min(y, lampY - 0.1 * k));
+}
+
 export function agroundSurfStrength(surge: number): number {
   return 1.08 + 0.42 * THREE.MathUtils.clamp(surge, 0, 1);
 }
@@ -1119,7 +1137,8 @@ export class FleetSystem implements WorldSystem {
       // baked pose (heel, burial): set on the sand under her (the lowest of her ends and middle), or on the sea
       const half = it.loa * p.scale * 0.32, fx = Math.sin(p.h) * half, fz = Math.cos(p.h) * half;
       // (a sand wreck in the shallows lies awash: her drifted sand and burial under the water)
-      const y = it.sits === "water" ? sea : p.water ? sea - 0.8 * p.scale : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
+      const hullTop = (it.full.boundingBox ?? (it.full.computeBoundingBox(), it.full.boundingBox))?.max.y ?? 3;
+      const y = it.sits === "water" ? sea : p.water ? sea - waterDraft(hullTop, p.scale) : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
       const inst = this.addInstance(geom);
       this.writePaint(inst, null, "", null);
       const board = p.coin && p.board ? boards.slotOf(p.coin.id) : -1;
@@ -1163,7 +1182,8 @@ export class FleetSystem implements WorldSystem {
     if (!m?.lamp || !ctx) { remove(); return; }
     // Same death and placement retains the prepared wreath, including during an in-flight refresh.
     const f = m.h - Math.PI / 2, fx = Math.sin(f), fz = Math.cos(f), k = m.scale * 0.7;
-    const x = m.lamp[0] + fx * 0.3 * k, z = m.lamp[2] + fz * 0.3 * k, y = gy(x, z) + 0.5 * k;
+    const x = m.lamp[0] + fx * 0.3 * k, z = m.lamp[2] + fz * 0.3 * k;
+    const y = wreathHeight(gy(x, z), this.layout?.seaLevel ?? 0, k, m.lamp[1]);
     const key = `${fresh!.id}:${x}:${y}:${z}:${f}:${k}`;
     if (this.wreath?.userData.preparationKey === key) return;
     remove();

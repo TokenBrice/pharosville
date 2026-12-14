@@ -5,6 +5,8 @@
 import { isCoreBoat, isTokenizedFund, type Boat, type DewsBand, type HarbourModel, type StormSignalShape } from "../model/types";
 import { mastForBand, type OfficeState } from "../readings/bind";
 import { deadSummaries, FAMILIES } from "../model/obituary";
+import { HERO_CAP, isHero } from "../fleet/wreck-forms";
+import type { CauseFamily } from "./cemetery-classify";
 import { bps, money, monthYear, pctChange, share, supplyFigure, titleCase } from "./format";
 import { flowValued, flowWindow, grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN } from "./flow-copy";
 import { hasObservations, observedEmpty, readingCoverage, readingSentence, sourceTruth } from "./source-state";
@@ -328,7 +330,17 @@ export const FLOW_RULE = "Mint and Burn activity uses 60% of the 24-hour mean an
 export const TIDE_RULE = "The tide gauge shows seven-day global supply change on a signed square-root scale, full at ±2%; changes smaller than 0.01% are slack.";
 export const HULL_RULE = "Hull supply classes begin at $1M, $10M, $100M, $1B and $10B. The ten named Titans keep their own silhouettes across supply classes.";
 export const PRINT_RULE = "Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.";
-export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank.";
+export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank. A coin whose peak cap reached $1B or more lies as a monumental great hulk whatever its cause, sized by that peak.";
+
+/**
+ * D11 truth in copy: the silhouette Wreck Cove actually draws for a dead coin. A $1B+ peak (wreck-forms HERO_CAP) lies
+ * as the monumental great hulk whatever its cause, so the copy names the great hulk and the threshold, never the
+ * cause family's own form (the cause itself is printed apart, as the cause of death); below it, the family's form.
+ */
+export function wreckFormLine(family: CauseFamily, peakMcap: number | null | undefined): string {
+  if (isHero(peakMcap)) return `a monumental great hulk, the form of every coin whose peak cap reached $${HERO_CAP / 1e9}B or more, whatever its cause`;
+  return FAMILIES[family].form;
+}
 export const WREATH_RULE = "A fresh wreath marks the newest recorded death within 90 days; month-only dates count from month end.";
 export const ANNIVERSARY_RULE = "An anniversary requires a recorded full date from an earlier year; month-only dates have no anniversary day.";
 export const CEREMONY_RULE = "Confirmed visit events may stage brief ceremonies; the Day book also records events that receive no ceremony. Night and seasons follow the calendar and carry no market reading.";

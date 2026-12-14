@@ -52,3 +52,20 @@ describe("chart lettering tone by the hour", () => {
     expect(src).toContain("uHalo: { value: 0.04 },");
   });
 });
+
+describe("ChartLettering v2 swell parity", () => {
+  it("binds the ocean's own uMainlandFade (else a zero), as the sea's displacement reads it", async () => {
+    const THREE = await import("three");
+    const { ChartLettering } = await import("./lettering");
+    const { createWorldUniforms } = await import("../engine/uniforms");
+    const fade = { value: 1 };
+    const shared = { uMainlandFade: fade } as unknown;
+    const lit = new ChartLettering([], font as never, new THREE.Texture(), createWorldUniforms(), { shared } as never, 0);
+    const mat = (lit.mesh.children[1] as InstanceType<typeof THREE.Mesh>).material as InstanceType<typeof THREE.ShaderMaterial>;
+    expect(mat.uniforms.uMainlandFade).toBe(fade);
+    lit.dispose();
+    const bare = new ChartLettering([], font as never, new THREE.Texture(), createWorldUniforms(), undefined, 0);
+    expect(((bare.mesh.children[1] as InstanceType<typeof THREE.Mesh>).material as InstanceType<typeof THREE.ShaderMaterial>).uniforms.uMainlandFade.value).toBe(0);
+    bare.dispose();
+  });
+});

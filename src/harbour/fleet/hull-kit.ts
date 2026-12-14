@@ -223,7 +223,10 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
     const yardPivots = isSquareRigPart ? assignYardHinges(geo, mw, linear, mp, relative, furledWorld, yardHinges) : null;
     for (const g of groups) {
       const mat = mats[g.materialIndex ?? 0];
-      const gk = mat.name === "hb_emissive" ? KIND_LAMP : !opts.wreck && mat.name === "hb_fleet_window" ? KIND_WINDOW
+      // (a cove building's glazing, hb_window on the warden's hut and the lifeboat station, is a window too: a dark
+      // pane by day and a warm lit window at night, never the raw window-encoding colour printed as opaque paint)
+      const gk = mat.name === "hb_emissive" ? KIND_LAMP
+        : (!opts.wreck && mat.name === "hb_fleet_window") || mat.name === "hb_window" ? KIND_WINDOW
         : epitaph && (KIND[mat.name] ?? 0) === 0 ? KIND_BOARD : KIND[mat.name] ?? 0;
       const used = new Map<number, number>();
       const end = g.start + g.count;

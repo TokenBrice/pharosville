@@ -19,19 +19,22 @@ export const FLEET_LIGHTING = /* glsl */ `
   {
     vec3 fN = inverseTransformDirection(normal, viewMatrix);
     vec3 fV = normalize(cameraPosition - vHbWorld);
-    // wreck lanterns, hull stern lanterns & Titan gallery/sanctuary windows
+    // wreck lanterns, hull stern lanterns, Titan gallery/sanctuary windows & the cove buildings' windows
     if (vFleetMisc.z > 3.5) {
       float fl = 0.86 + 0.08 * sin(uTime * 5.3 + vHbWorld.x * 1.7) + 0.06 * sin(uTime * 11.9 + vHbWorld.z * 2.3);
+      // (KIND_WINDOW is routed first: a cove building's window on the wreck kit is a window, never a lantern flicker)
+      bool wWreck = vFleetBrand.a < -8.5;
       // (a selected wreck's lantern, 'cove' focus hi = 1, burns bright day or night: her memorial light)
-      if (vFleetBrand.a < -8.5) outgoingLight += vec3(1.0, 0.42, 0.095) * (uLamp * vFleetRig.x + smoothstep(0.7, 1.0, vFleetMisc.x) * (1.6 + 1.4 * uLamp)) * fl;
+      if (vFleetMisc.z < 4.5 && wWreck) outgoingLight += vec3(1.0, 0.42, 0.095) * (uLamp * vFleetRig.x + smoothstep(0.7, 1.0, vFleetMisc.x) * (1.6 + 1.4 * uLamp)) * fl;
       // 06-F6 a hull's stern lantern: lit exactly when her stern lamp is (sternLampLit, texel 2.z), else a dark lantern
       else if (vFleetMisc.z < 4.5) outgoingLight += vec3(1.0, 0.42, 0.095) * uLamp * 0.55 * vFleetLamp * fl;
       // 06-F7b Titan stern-gallery / sanctuary / temple / vault windows: warm candle-to-oil variety,
-      // gated by hbLampGlow (05-P3 lamplighting wave & E29 uLampArrive = 0 compliance)
+      // gated by hbLampGlow (05-P3 lamplighting wave & E29 uLampArrive = 0 compliance); the cove's warden hut and
+      // lifeboat station light theirs on the 0.35 rung of the wave, a steady keeper's window
       else {
         vec3 wCell = floor(vHbLocal * 1.6);
         float wJitter = hbWhite(wCell + 19.0);
-        float wGlow = hbLampGlow(uWindowGlow, hbLampRank(vHbWorld, wJitter));
+        float wGlow = hbLampGlow(uWindowGlow, wWreck ? 0.35 : hbLampRank(vHbWorld, wJitter));
         float wTone = hbWhite(wCell + 37.0);
         vec3 wCandle = vec3(1.0, 0.34, 0.06);
         vec3 wOil = vec3(1.0, 0.54, 0.18);

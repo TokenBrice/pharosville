@@ -4,7 +4,7 @@ import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
 import { ChainSplit, chainLogo, Crest, DEWS_INK, FleetStrip, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
-import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, type Whereabouts } from "./facts";
+import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, wreckFormLine, type Whereabouts } from "./facts";
 import { age, bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
 import { coveragePercent, hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
 import { presentationCopy, usePresentation } from "./presentation";
@@ -759,7 +759,7 @@ function WreckPanel({ model, titleRef }: P) {
 }
 
 /** One dead coin's obituary, in the chart-paper voice: its lived dates, peak, cause, epitaph, story and sources. */
-function ObituaryPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }) {
+export function ObituaryPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }) {
   const r = deadRecords().get(id);
   if (!r) return <Head kicker="In memoriam" title={id} sub="not in the register of the dead" titleRef={titleRef} />;
   const fam = FAMILIES[r.family];
@@ -770,7 +770,7 @@ function ObituaryPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }
         logo={<Logo src={r.logo} label={r.symbol} color="var(--fill-wreck)" />} titleRef={titleRef} />
       <div className="hb-panel-body">
         {r.epitaph && <p className="hb-obit-epitaph">{quoted(r.epitaph)}</p>}
-        <div className="hb-where">Lies in Wreck Cove, {fam.form}</div>
+        <div className="hb-where">Lies in Wreck Cove, {wreckFormLine(r.family, r.peakMcap)}</div>
         <dl className="hb-dl hb-obit-dl" style={{ marginTop: 12 }}>
           <dt>Lived</dt><dd>{r.born ? <>{r.born} – {wreckDate(r.deathDate)}</> : <>† {wreckDate(r.deathDate)}<em> · launch not recorded</em></>}</dd>
           <dt>Peak market cap</dt><dd>{r.peakMcap ? money(r.peakMcap) : <em>not recorded</em>}</dd>
