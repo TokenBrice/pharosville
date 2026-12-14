@@ -36,9 +36,10 @@ import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
 import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 import {
-  COVE, COVE_GAP, COVE_POSTS, COVE_SLOTS, CoveGround, coveOutline, propFootprint, slotFootprint, type CoveProp, type CoveSlotSpec,
+  BOARD_CLEAR, COVE, COVE_GAP, COVE_POSTS, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveMesh, coveOutline, coveStackRings, epitaphPose, LAMP_CLEAR,
+  pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
 } from "./cove";
-import { checkWreckCove } from "./validate";
+import { checkWreckCove, onShelf, registerPosts, ringGap } from "./validate";
 
 describe("Archipelago v3 offline compiler", () => {
   let tmp: string, stage: string, install: string, pub: string;
@@ -803,6 +804,15 @@ describe("Archipelago v3 offline compiler", () => {
   });
 });
 
+function pointInZone(poly: Array<[number, number]>, [x, z]: [number, number]) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, zi] = poly[i], [xj, zj] = poly[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+  }
+  return c;
+}
+
 /**
  * First open-land terrace edge (outside civic footprints and plazas) on a coarse scan: [x, z, a face height its centre
  * ground sample misses by >= FLORA_SEAT, the upper face height].
@@ -875,6 +885,80 @@ describe("Wreck Cove (Wave 2)", () => {
     expect(() => checkWreckCove(piled)).toThrow(/lies on/);
     expect(slotFootprint(slots[0]).length).toBe(4);
     expect(propFootprint(cove.props[0]).length).toBe(4);
+  });
+
+  it("stands every wreck's own epitaph board and lantern above the ground (Gate 2: the buried BEAN board)", () => {
+    const ground = new CoveGround(), g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
+    // Wave 2 shipped rank 41 (BEAN) here: her keel rested, but her post stood into the strand's rise, its board
+    // centre ~0.5 m and its lantern under the ground
+    const bean: CoveSlotSpec = { id: "wreck-41", class: "boat", position: [-473.65, -0.71, -155.66], headingRad: -3.1, rank: 41, kit: "wreck_skiff", scale: 0.58, sits: "sand" };
+    expect(slotPostMargin(g, bean)).toBeLessThan(-1);
+    const sc = 0.58 * 1.15, y = pieceY(g, "wreck_skiff", -473.65, -155.66, -3.1, sc, false), pose = epitaphPose("wreck_skiff", sc, -473.65, y, -155.66, -3.1)!;
+    expect(pose.lamp[1]).toBeLessThan(g(pose.lamp[0], pose.lamp[2]));
+    expect(pose.board.filter(([x, by, z]) => by < g(x, z)).length).toBeGreaterThanOrEqual(3);
+    // the post is the kit's: its lantern where the manifest puts it (glTF +x along the heading, +z to its front)
+    const skiff = kitManifest.wreck_kit.items.find((i) => i.id === "wreck_skiff")!, light = skiff.nodes!.find((n) => n.name === "epitaph_light")!.origin;
+    const post = skiff.nodes!.find((n) => n.name === "epitaph")!.origin, at = epitaphPose("wreck_skiff", 1, 0, 0, 0, Math.PI / 2)!; // kit +x -> world +x, +z -> +z
+    expect(at.lamp[0]).toBeCloseTo(post[0] + light[0], 5);
+    expect(at.lamp[1]).toBeCloseTo(light[1], 5);
+    expect(at.lamp[2]).toBeCloseTo(post[2] + light[2], 5);
+    // the composer kept every slot's posts clear, and the validator holds the whole shipped register to it
+    for (const s of slots) expect(slotPostMargin(g, s), s.id).toBeGreaterThanOrEqual(0);
+    const posts = registerPosts(slots, cove.memorialArc);
+    expect(posts).toHaveLength(deadRegister.length);
+    expect(posts.find((p) => p.id === "bean-bean-2024-05")).toBeDefined();
+    const report = checkWreckCove(w);
+    expect(report.boards).toBe(deadRegister.length);
+    expect(report.boardLow).toBeGreaterThanOrEqual(BOARD_CLEAR);
+    expect(report.lampLow).toBeGreaterThanOrEqual(LAMP_CLEAR);
+    // put the Wave 2 BEAN slot back: the validator refuses it
+    const buried = buildWorld(), list = buried.zones.wreckCove!.slots as CoveSlotSpec[];
+    list[list.findIndex((s) => s.rank === 41)] = bean;
+    expect(() => checkWreckCove(buried)).toThrow(/wreck-41 buries its epitaph post/);
+  });
+
+  it("makes the sea stacks solid (BVH, CoveGround) and keeps them inside the cove's zone", async () => {
+    const bvh = deserializeOcclusionBVH(await readFile(join(root, "public/harbour/occlusion.bvh"))), ground = new CoveGround();
+    const solid: number[] = [], relief: number[] = [];
+    coveMesh((b, a, q, c) => (b === "solid" ? solid : relief).push(...a, ...q, ...c));
+    // the western pair off the outer cliffs, where Wave 2's camera and picks went through 8 m of rock
+    for (const [x, z] of [[-612, -149], [-629, 4]] as Array<[number, number]>) {
+      const k = COVE_STACKS.findIndex(([psi, d]) => Math.hypot(coveAt(psi, d)[0] - x, coveAt(psi, d)[1] - z) < 3);
+      expect(k, `stack at ${x},${z}`).toBeGreaterThanOrEqual(0);
+      const hit = raycastOcclusionBVH(bvh, x, 60, z, 0, -1, 0, 80);
+      expect(hit, `BVH at ${x},${z}`).toBeTruthy();
+      expect(60 - hit!.distance).toBeGreaterThan(0.75 * COVE_STACKS[k][3]);
+      expect(ground.at(x, z)).toBeCloseTo(60 - hit!.distance, 1);
+      // a sideways camera sweep at half height meets the rock
+      const side = raycastOcclusionBVH(bvh, x - 40, COVE_STACKS[k][3] / 2, z, 1, 0, 0, 80);
+      expect(side && side.distance < 40).toBe(true);
+      expect(pointInZone(cove.polygon, [x, z]), `zone at ${x},${z}`).toBe(true);
+    }
+    for (let k = 0; k < COVE_STACKS.length; k++) {
+      const { toe, crest, apex } = coveStackRings(k);
+      for (const p of [...toe, ...crest, apex]) expect(pointInZone(cove.polygon, [p[0], p[2]]), `stack ${k}`).toBe(true);
+      expect(Math.min(...toe.map((p) => p[1]))).toBeGreaterThanOrEqual(-0.05); // the toe at the waterline
+    }
+    // the drowned skirts stay relief: nothing solid under the sea
+    for (let i = 1; i < solid.length; i += 3) expect(solid[i]).toBeGreaterThan(-0.1);
+    expect(relief.some((_, i) => i % 3 === 1 && relief[i] === -3.5)).toBe(true);
+  });
+
+  it("refuses an X-crossing fairway and an off-shelf water slot (ringGap, onShelf)", () => {
+    // two segments crossing in an X, every endpoint 7 m from the other segment
+    expect(ringGap([[-10, 0], [10, 0]], [[0, -10], [0, 10]], false, false)).toBe(0);
+    expect(ringGap([[-10, 0], [10, 0]], [[0, 3], [0, 10]], false, false)).toBeCloseTo(3, 6);
+    const ring: Array<[number, number]> = [[0, 0], [20, 0], [20, 20], [0, 20]];
+    expect(ringGap(ring, [[-30, 10], [50, 10]], true, false)).toBe(0);
+    const foot: Array<[number, number]> = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    expect(onShelf(() => -1.5, [0.5, 0, 0.5], foot)).toBe(true);
+    expect(onShelf(() => -Infinity, [0.5, 0, 0.5], foot)).toBe(false); // off the cove's mesh
+    expect(onShelf(() => SHELF_FLOOR - 2, [0.5, 0, 0.5], foot)).toBe(false); // the old -8 stand-in
+    expect(onShelf((x) => (x > 0.9 ? -Infinity : -1.5), [0.5, 0, 0.5], foot)).toBe(false); // a corner off it
+    // in the world: a water slot moved off the cove's mesh, out into the open sea west of the cliffs
+    const off = buildWorld(), s = (off.zones.wreckCove!.slots as CoveSlotSpec[]).find((q) => q.sits === "water")!;
+    s.position = [-900, 0, -55];
+    expect(() => checkWreckCove(off)).toThrow();
   });
 
   it("measures every wreck kit's plan bounds as the shipped GLBs have them (KIT_PLAN is current)", async () => {

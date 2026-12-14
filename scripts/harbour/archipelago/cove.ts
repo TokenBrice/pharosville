@@ -1,8 +1,9 @@
 import type { HullClass, Vec2, Vec3 } from "../../../src/harbour/layout/types";
 import { buildOcclusionBVH, raycastOcclusionBVH, type OcclusionBVH } from "../../../src/harbour/engine/bvh";
 import {
-  CAUSE_FAMILIES, formsPlan, HERO_SPREAD, ITEM_LOA, KIT_PLAN, planCorners, slotForms,
+  CAUSE_FAMILIES, formsPlan, HERO_SPREAD, ITEM_LOA, KIT_PLAN, planCorners, slotForms, TIER_SPREAD,
 } from "../../../src/harbour/fleet/wreck-forms";
+import kitManifest from "../../../public/harbour/kit/manifest.json";
 
 /**
  * WRECK COVE (Wave 2): a dark-basalt horseshoe headland in archipelago-west, its bay opening east toward the Shoals.
@@ -100,7 +101,8 @@ export function coveOutline(grid = coveGrid()): Vec2[] {
 /**
  * Basalt sea stacks round the cove: [psi, d (m from the waterline; beyond the horns or off the outer cliffs),
  * radius (m), height (m)]. Two bluff jaws flank the mouth, two lesser stacks stand inside it and two off the
- * western cliffs. Land in the coast SDF (the sea laps them); relief (outside the BVH budget).
+ * western cliffs. Land in the coast SDF (the sea laps them); their rock above the toe is solid terrain (the BVH:
+ * camera collision, picking and CoveGround all meet it), their drowned skirt relief.
  */
 export const COVE_STACKS: Array<[psi: number, d: number, radius: number, height: number]> = [
   [2.27, 4, 6.2, 12.5], [-2.29, 3, 6.8, 13], [2.0, -17, 4.2, 7.4], [-1.93, -15, 3.8, 7],
@@ -114,27 +116,60 @@ export function coveStackOutline(k: number): Vec2[] {
   });
 }
 
+const signedArea = (p: Vec2[]) => p.reduce((s, [ax, az], i) => { const [bx, bz] = p[(i + 1) % p.length]; return s + ax * bz - bx * az; }, 0) / 2;
+/**
+ * A sea stack's rings (world): the drowned skirt (-3.5 m, 2.4 m out), the toe at the waterline, the leaning crest,
+ * and the crest cap's apex. Positive orientation: wall quads (lo_i, hi_i, hi_j, lo_j) face outward.
+ */
+export function coveStackRings(k: number) {
+  const h = COVE_STACKS[k][3], o = coveStackOutline(k), ring = signedArea(o) < 0 ? [...o].reverse() : o;
+  const c: Vec2 = [ring.reduce((s, q) => s + q[0], 0) / ring.length, ring.reduce((s, q) => s + q[1], 0) / ring.length];
+  const lean: Vec2 = [0.08 * h * hash(97, k), 0.08 * h * hash(101, k)];
+  const at = (p: Vec2, f: number, y: number, s: number): Vec3 => [lerp(p[0], c[0], f) + lean[0] * s, y, lerp(p[1], c[1], f) + lean[1] * s];
+  const skirt = ring.map((q): Vec3 => { const dx = q[0] - c[0], dz = q[1] - c[1], l = Math.hypot(dx, dz); return [q[0] + dx / l * 2.4, -3.5, q[1] + dz / l * 2.4]; });
+  const toe = ring.map((p, i): Vec3 => [p[0], 0.2 + 0.25 * hash(k + 131, i), p[1]]);
+  const crest = ring.map((p, i) => at(p, 0.36 + 0.2 * Math.abs(hash(k + 149, i)), h * (0.86 + 0.14 * hash(k + 151, i)), 1));
+  const apex: Vec3 = [c[0] + lean[0], crest.reduce((s, q) => s + q[1], 0) / crest.length, c[1] + lean[1]];
+  return { skirt, toe, crest, apex };
+}
+
 // ------------------------------------------------------------------ the mesh (pure triangles)
 
 /** Cove pigments (sRGB): dark basalt graded by height, the pale strand, its wrack and the dry ridge turf. */
 export const COVE_INK = {
   sandWet: "#a8956c", sand: "#cdb68a", wrack: "#a99674", ridge: "#7c7a5e", turf: "#6c704f",
   toe: "#1f2a33", cliff: "#28343e", upper: "#34424c", crest: "#3e4c55", shelf: "#9c8b66", deep: "#4c5a58",
+  // the sea stacks (the Shoals' reef-stack basalt)
+  stackDeep: "#263642", stackShaft: "#25323b", stackCrest: "#384852", stackLit: "#3f525d",
 };
-export type CoveEmit = (bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string) => void;
+const patch = (x: number, z: number) => Math.sin(x * 0.11 + 1.3 * Math.sin(z * 0.07)) + Math.sin(z * 0.13 - 0.8 * Math.sin(x * 0.05));
+/** `part`: 0 the headland and shelf, k + 1 sea stack k (each its own object for the ink outlines). */
+export type CoveEmit = (bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string, part?: number) => void;
 
 /** Emit a triangle wound upward (heightfield faces). */
-function up(emit: CoveEmit, bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string) {
+function up(emit: CoveEmit, bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string, part = 0) {
   const n = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
-  if (n >= 0) emit(bucket, a, b, c, color);
-  else emit(bucket, a, c, b, color);
+  if (n >= 0) emit(bucket, a, b, c, color, part);
+  else emit(bucket, a, c, b, color, part);
 }
 function quad(emit: CoveEmit, bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: string) {
   up(emit, bucket, a, b, c, color);
   up(emit, bucket, a, c, d, color);
 }
 
-/** Solid headland (coarse: it is BVH budget), the submerged shelf, the outer and horn skirts (relief, non-solid). */
+/** An outward wall between two rings (positive orientation). */
+function wall(emit: CoveEmit, bucket: "solid" | "relief", lo: Vec3[], hi: Vec3[], color: (i: number) => string, part: number) {
+  for (let i = 0; i < lo.length; i++) {
+    const j = (i + 1) % lo.length, c = color(i);
+    emit(bucket, lo[i], hi[i], hi[j], c, part);
+    emit(bucket, lo[i], hi[j], lo[j], c, part);
+  }
+}
+
+/**
+ * Solid headland (coarse: it is BVH budget) and the sea stacks' rock above their toes (solid); the submerged shelf,
+ * the outer and horn skirts and the stacks' drowned skirts (relief, non-solid).
+ */
 export function coveMesh(emit: CoveEmit) {
   const grid = coveGrid(), n = grid.length, R = COVE_RINGS.length;
   for (let j = 0; j + 1 < n; j++) for (let k = 0; k + 1 < R; k++) {
@@ -180,6 +215,21 @@ export function coveMesh(emit: CoveEmit) {
   }
   const last = rings[rings.length - 1];
   for (let j = 0; j < cols.length; j++) up(emit, "relief", last[j], last[(j + 1) % cols.length], mid, COVE_INK.deep);
+  // the sea stacks: drowned skirt (relief), then solid rock from the toe to the crest cap
+  for (let k = 0; k < COVE_STACKS.length; k++) {
+    const { skirt, toe, crest, apex } = coveStackRings(k);
+    wall(emit, "relief", skirt, toe, () => COVE_INK.stackDeep, k + 1);
+    // one solid band toe to crest (it is BVH budget), inked two-tone: dark basalt low, the lit crest high
+    for (let i = 0; i < toe.length; i++) {
+      const j = (i + 1) % toe.length;
+      emit("solid", toe[i], crest[i], crest[j], hash(k + 163, i) > 0.1 ? COVE_INK.stackCrest : COVE_INK.stackShaft, k + 1);
+      emit("solid", toe[i], crest[j], toe[j], hash(k + 157, i) > 0.3 ? COVE_INK.stackDeep : COVE_INK.stackShaft, k + 1);
+    }
+    for (let i = 0; i < crest.length; i++) {
+      const a = crest[i], b = crest[(i + 1) % crest.length];
+      up(emit, "solid", a, b, apex, patch((a[0] + b[0] + apex[0]) / 3, (a[2] + b[2] + apex[2]) / 3) > 0.4 ? COVE_INK.stackLit : COVE_INK.stackCrest, k + 1);
+    }
+  }
 }
 
 /** Exact ground heights of the cove mesh (solid + relief): -Infinity off it. */
@@ -205,6 +255,8 @@ export interface CoveSlotSpec {
 export interface CovePost { rank: number; position: Vec3; headingRad: number; scale: number }
 export interface CoveProp { kind: string; position: Vec3; headingRad: number; scale: number; lit?: boolean }
 
+/** The deepest ground (m) a water wreck's footprint may lie over: the shelf and its fall to the floor, never off the mesh. */
+export const SHELF_FLOOR = -6;
 /** Slots the cove authors: the register (92 dead today) plus room to grow. */
 export const COVE_SLOTS = 110;
 export const COVE_POSTS = 20;
@@ -267,6 +319,75 @@ export function propFootprint(p: CoveProp, pad = 0.6): Vec2[] {
 export function restY(g: (x: number, z: number) => number, x: number, z: number, h: number, L: number) {
   const fx = Math.sin(h) * L * 0.32, fz = Math.cos(h) * L * 0.32;
   return Math.min(g(x, z), (g(x + fx, z + fz) + g(x - fx, z - fz)) / 2) - 0.05;
+}
+
+// ------------------------------------------------------------------ the wrecks' own epitaph posts
+
+type KitItem = { id: string; loa_m?: number; sits?: string; nodes?: Array<{ name: string; origin: number[] }> };
+const KIT = new Map((kitManifest.wreck_kit.items as KitItem[]).map(it => [it.id, it]));
+/**
+ * The nameboard on every epitaph post (post-local, scale 1; measured from public/harbour/kit/*.glb, every post the
+ * same 1.1 x 0.34 m board): x across it, y its bottom and top edges, z its face.
+ */
+export const EPITAPH_BOARD = { x: [-0.55, 0.56], y: [1.12, 1.52], z: 0.125 } as const;
+/** Least clearance (m) of the board's edges and of the lantern's centre over the cove's ground. */
+export const BOARD_CLEAR = 0.05, LAMP_CLEAR = 0.15;
+
+/**
+ * The runtime's height for a cove piece (fleet-system stageCove): a water kit on the sea, a sand kit in the shallows
+ * awash (0.8 x scale down), a sand kit on the sand at restY.
+ */
+export function pieceY(g: (x: number, z: number) => number, item: string, x: number, z: number, h: number, scale: number, water: boolean) {
+  const it = KIT.get(item);
+  if (it?.sits === "water") return 0;
+  if (water) return -0.8 * scale;
+  return restY(g, x, z, h, (it?.loa_m ?? ITEM_LOA[item] ?? 2) * scale);
+}
+/**
+ * A piece's own epitaph post at its runtime pose (kit +x along (sin h, cos h), +z along (-cos h, sin h); scaled):
+ * the board's corners (bottom pair, then top pair) and bottom-edge middle, and the lantern's centre. Null: no post.
+ */
+export function epitaphPose(item: string, scale: number, x: number, y: number, z: number, h: number) {
+  const nodes = KIT.get(item)?.nodes ?? [], post = nodes.find(n => n.name === "epitaph")?.origin, light = nodes.find(n => n.name === "epitaph_light")?.origin;
+  if (!post || !light) return null;
+  const ax = Math.sin(h), az = Math.cos(h), bx = -Math.cos(h), bz = Math.sin(h);
+  const at = (u: number, v: number, w: number): Vec3 => {
+    const U = (post[0] + u) * scale, W = (post[2] + w) * scale;
+    return [x + U * ax + W * bx, y + (post[1] + v) * scale, z + U * az + W * bz];
+  };
+  const { x: [x0, x1], y: [y0, y1], z: bz0 } = EPITAPH_BOARD;
+  return {
+    board: [at(x0, y0, bz0), at(x1, y0, bz0), at(x1, y1, bz0), at(x0, y1, bz0), at((x0 + x1) / 2, y0, bz0)],
+    lamp: at(light[0], light[1], light[2]),
+  };
+}
+/** Least clearances (m) over the ground of a post's board and lantern ({ Infinity, Infinity }: no post). */
+export function postClearance(g: (x: number, z: number) => number, item: string, scale: number, x: number, y: number, z: number, h: number) {
+  const pose = epitaphPose(item, scale, x, y, z, h);
+  if (!pose) return { board: Infinity, lamp: Infinity };
+  return {
+    board: Math.min(...pose.board.map(p => p[1] - g(p[0], p[2]))),
+    lamp: pose.lamp[1] - g(pose.lamp[0], pose.lamp[2]),
+  };
+}
+/** The spreads a slot's forms are sampled at (x the largest): the tier's smallest to its biggest. */
+const SPREADS = [TIER_SPREAD[0] / TIER_SPREAD[1], 0.85, 1];
+/**
+ * Every form a slot past the memorial may take (cause family, hero, spread) keeps its own post's board and lantern
+ * clear of the ground; a memorial rank (<= COVE_POSTS) wears no post. Returns the least margin over BOARD_CLEAR /
+ * LAMP_CLEAR (>= 0: clear).
+ */
+export function slotPostMargin(g: (x: number, z: number) => number, s: Pick<CoveSlotSpec, "rank" | "kit" | "scale" | "sits" | "position" | "headingRad">) {
+  if (s.rank <= COVE_POSTS) return Infinity;
+  const forms = slotForms(s.kit, s.scale, s.sits === "water", familiesFor(s.rank), s.rank <= HERO_SLOTS);
+  forms.push([s.kit, s.scale * (s.rank <= 4 ? HERO_SPREAD[1] : TIER_SPREAD[1])]);
+  const [x, , z] = s.position, h = s.headingRad;
+  let m = Infinity;
+  for (const [item, top] of forms) for (const f of SPREADS) {
+    const sc = top * f, y = pieceY(g, item, x, z, h, sc, s.sits === "water"), c = postClearance(g, item, sc, x, y, z, h);
+    m = Math.min(m, c.board - BOARD_CLEAR, c.lamp - LAMP_CLEAR);
+  }
+  return m;
 }
 
 /** The drowned ring of ribs out on the shelf: centre and radius. */
@@ -339,8 +460,8 @@ export function composeCove(ground = new CoveGround()) {
     north: { psi: [0.45, 1.8], d: [-1.5, 19], sits: "sand", seed: coveAt(1.1, 5) },
     south: { psi: [-1.8, -0.45], d: [-1.5, 19], sits: "sand", seed: coveAt(-1.1, 5) },
     bar: { psi: [-1.95, -0.5], d: [-40, -4], sits: "water", seed: coveAt(-1.35, -12) },
-    // overflow: anywhere on the shelf inside the horns
-    shelf: { psi: [-2, 2], d: [-90, -4], sits: "water", seed: coveAt(0.9, -30) },
+    // overflow: anywhere on the shelf, out to the jaws
+    shelf: { psi: [-2.3, 2.3], d: [-90, -4], sits: "water", seed: coveAt(0.9, -30) },
     ring: { psi: [-0.6, 0.6], d: [-76, -34], sits: "water", seed: RING_C, ring: { c: RING_C, r: RING_R } },
   };
   /** Ring members: the first RING_N of every third tail rank. */
@@ -357,9 +478,14 @@ export function composeCove(ground = new CoveGround()) {
   const slots: CoveSlotSpec[] = [], missing: number[] = [];
   const fits = (s: CoveSlotSpec, poly: Poly, lengths: number[]) => {
     const ys = poly.map(([x, z]) => g(x, z));
-    if (s.sits === "water") return ys.every(y => y <= -0.35 && y > -6) && g(s.position[0], s.position[2]) <= -0.6;
-    if (Math.max(...ys) > 3.1 || Math.min(...ys) < -2.2) return false;
-    return lengths.every(L => restY(g, s.position[0], s.position[2], s.headingRad, L) >= -0.9);
+    if (s.sits === "water") {
+      if (!ys.every(y => y <= -0.35 && y > SHELF_FLOOR) || g(s.position[0], s.position[2]) > -0.6) return false;
+    } else {
+      if (Math.max(...ys) > 3.1 || Math.min(...ys) < -2.2) return false;
+      if (!lengths.every(L => restY(g, s.position[0], s.position[2], s.headingRad, L) >= -0.9)) return false;
+    }
+    // its own epitaph post (every form, every spread) stands with its board and lantern above the ground
+    return slotPostMargin(g, s) >= 0;
   };
   for (let rank = 1; rank <= COVE_SLOTS; rank++) {
     let placed: CoveSlotSpec | null = null;
@@ -386,7 +512,8 @@ export function composeCove(ground = new CoveGround()) {
           const t = alongShore(psi), j = hash(rank + 83, i);
           const hs = rank <= 4 ? [t + 0.22 * j + (rank % 2 ? 0 : Math.PI), t + 0.4 + 0.2 * j, t - 0.4 + 0.2 * j]
             : reg.sits === "water" ? [0, 1, 2, 3].map(q => Math.PI * (hash(rank + 89 + q, i) + 1))
-              : [t + 0.45 * j + (j > 0 ? Math.PI : 0), t + 0.7 + 0.3 * j, t - 0.7 + 0.3 * j, alongShore(psi) + Math.PI / 2 + 0.5 * j];
+              // (the last: her own post (+z) turned square to the bay, off a rising strand)
+              : [t + 0.45 * j + (j > 0 ? Math.PI : 0), t + 0.7 + 0.3 * j, t - 0.7 + 0.3 * j, alongShore(psi) + Math.PI / 2 + 0.5 * j, t + 0.15 * j];
           for (const [m, h] of hs.entries()) cands.push({ x, z, h, score: score + 0.6 * m });
         }
       }
@@ -415,7 +542,9 @@ export function composeCove(ground = new CoveGround()) {
 
 /** The cove's zone envelope (land, bay, stacks) and its bay (open water inside the horns), world XZ. */
 export function coveZone() {
-  const n = 28, rOut = (psi: number) => shoreAt(psi) + widthAt(psi) + 10;
+  // 10 m off the outer cliff toe, swelling round the stacks off the western cliffs (each enclosed by 8 m of sea)
+  const n = 28, stackOut = (psi: number) => Math.max(0, ...COVE_STACKS.map(([p, d, r]) => (d + r + 8) * (1 - smooth(0.2, 0.35, Math.abs(psi - p)))));
+  const rOut = (psi: number) => shoreAt(psi) + Math.max(widthAt(psi) + 10, stackOut(psi));
   const polygon: Vec2[] = Array.from({ length: n }, (_, i) => {
     const psi = -COVE.psiMax - 0.25 + (2 * COVE.psiMax + 0.5) * i / (n - 1), [x, z] = coveAt(psi, rOut(psi) - shoreAt(psi));
     return [+x.toFixed(1), +z.toFixed(1)] as Vec2;

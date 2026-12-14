@@ -26,8 +26,8 @@ single-primitive meshes, one node each, named `${cell}_terrain`, `_arch`,
 `_foliage`, `_lantern_emissive`, `_ornament`, `_window_emissive` and `_relief`;
 mesh and node extras carry `{ woodblock: kind }` for `classifyWoodblockMesh`
 (`_ornament` is kind `arch`, `_relief` kind `terrain` but outside the BVH (Wreck
-Cove's submerged shelf, drowned skirts and sea stacks: the runtime ground
-service still reads it), `_window_emissive` kind `emissive`, which the
+Cove's submerged shelf and drowned skirts: the runtime ground service still
+reads it), `_window_emissive` kind `emissive`, which the
 renderer's name match gives the "window" role, at most 0.35 on the Night
 Luminance Ladder). Attributes are POSITION,
 NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
@@ -87,9 +87,14 @@ It is a dark-basalt horseshoe headland in archipelago-west, centred on
 headland's coarse heightfield is solid `_terrain`, 40 columns by 10 rings,
 running from the waterline through the strand, the wrack line, the memorial
 ridge (2.3-2.65 m) and the ~9.5 m crest down to the outer cliff toe. The
-submerged sand shelf (-1.5 m) under the bay, the drowned skirts and the six sea
-stacks are `_relief`. `CoveGround` reads that same triangle soup, so the
-layout's heights are the mesh's.
+six sea stacks (`COVE_STACKS`, 7-13 m) are solid `_terrain` from the toe at the
+waterline up (one two-tone wall band and a fanned crest cap each, ~126
+triangles, ~7 KB of BVH), so camera collision and picking meet them; the
+submerged sand shelf (-1.5 m) under the bay and every drowned skirt (headland
+and stacks) are `_relief`. `CoveGround` reads that same triangle soup (solid and
+relief), so the layout's heights are the mesh's. The zone polygon (`coveZone`)
+runs 10 m off the outer cliff toe and swells round the two stacks off the
+western cliffs, (-612, -149) and (-629, 4), so every stack lies in it.
 
 `composeCove` lays out the cove's contents:
 
@@ -97,24 +102,40 @@ layout's heights are the mesh's.
   heroes as great hulks, two on the strand and two in the shallows.
 - The mid ranks on the strand and the inner shelf.
 - The tail in four boneyards: the north and south strand ends, the drowned bar
-  on the south shelf, and a ring of six rib cages half-sunk mid-shelf.
+  on the south shelf, and a ring of six rib cages half-sunk mid-shelf; the
+  overflow anywhere on the shelf out to the jaws.
 - The 20-post memorial arc on the ridge.
 - Twelve `wreck_cove_*` props, including the warden's hut and the lifeboat
   station, both lit.
 
 Every slot keeps `COVE_GAP` (0.6 m) clear of every other across every form its
 coin may take: cause family, the hero rule and the largest spread, using the
-measured kit plans `KIT_PLAN` in `src/harbour/fleet/wreck-forms.ts`.
-`checkWreckCove` proves the rest:
+measured kit plans `KIT_PLAN` in `src/harbour/fleet/wreck-forms.ts`. Past the
+memorial ranks every wreck wears its own epitaph post (the kit's `epitaph`
+node, origin per kit in `public/harbour/kit/manifest.json`; its 1.1 x 0.34 m
+board at 1.12-1.52 m and its lantern at `epitaph_light`). The composer poses
+that post as the runtime does (`pieceY`, `epitaphPose`: rest height, kit +x
+along the heading, scaled) for every form and spread and refuses a candidate
+whose board edges come within `BOARD_CLEAR` (0.05 m) or lantern within
+`LAMP_CLEAR` (0.15 m) of the ground; a sand position may try the post turned
+square to the bay before it moves on. `checkWreckCove` proves the rest:
 
 - the gaps between slots;
 - every sand wreck's runtime resting height is at least -1 m;
+- every water wreck lies on the shelf: centre and footprint corners all on the
+  cove's mesh (never `-Infinity`), at most -0.5 / -0.3 m and above
+  `SHELF_FLOOR` (-6 m, the composer's own bound);
+- every slot's own post clears the ground in every form, and the shipped
+  register as the runtime stages it (`registerPosts`, mirroring
+  `wreck-cove.ts` `authoredCove`: rank, hero / cause form, tier spread) has all
+  92 boards and lanterns above it (reported as `boardLow` / `lampLow`);
 - the posts stand at 1.2 m or higher;
 - the lifeboat slip reaches the sea;
 - the register fits the layout's assumptions (at most `HERO_SLOTS` heroes, no
   decree coin in the tail);
 - the headland, its stacks and every slot stay clear of the fairways, the
-  other islands and the Shoals' sightlines.
+  other islands and the Shoals' sightlines (`ringGap` returns 0 for any two
+  crossing edges, so an X with every endpoint far off still fails).
 
 The cove is not grove ground: canopy coverage skips it, and a few pines hold
 its crest.
