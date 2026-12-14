@@ -3,6 +3,10 @@
  * firewall across the livery book, the MRT / tier-fallback layout, softclip and washi, the sail-reflection matrix
  * math, the world-azimuth sky projection and the twin sanctuary peak, the woodblock sea, moods and waterfalls.
  */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
@@ -57,7 +61,7 @@ import {
   EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_WINDOW_TINT,
 } from "./shaders/woodblock";
 import { KEYLINE_CREASE, WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
-import { WB_TERRAIN_CRAFT, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
+import { paleNightCeiling, terrainLambert, WB_NIGHT_PALE, WB_TERRAIN_CRAFT, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
 import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 
@@ -1118,7 +1122,7 @@ describe("Wave 3B: shin-hanga terrain craft and the clean keyline crease", () =>
     expect(t).toContain("wbSeamW(ccol, cFw, 0.02)");     // fwidth of the continuous coordinate (no tick at each joint)
     expect(WB_TERRAIN_CRAFT.wrap).toBeGreaterThan(0);
     expect(WB_TERRAIN_CRAFT.wrap).toBeLessThanOrEqual(0.2);
-    expect(WOODBLOCK_FRAG).toContain("float lambert = clamp((ndl + 0.12) / 1.12, 0.0, 1.0);");
+    expect(WOODBLOCK_FRAG).toContain("float tWrap = 0.12 * smoothstep(0.25, 0.6, 1.0 - abs(n.y));");
   });
 
   it("raises the normal-crease keyline to ~68° and softens interior terrain / thin creases; silhouettes and ids untouched", () => {
@@ -1143,4 +1147,183 @@ describe("Wave 3B: shin-hanga terrain craft and the clean keyline crease", () =>
     expect(frag).toContain("max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85))");
     composite.dispose();
   });
+});
+
+describe("Gate 3 fixes (B): noon lawns, winter, night pale ceiling, curved walls, crease band", () => {
+  const terrainBlock = (src: string) => src.slice(src.indexOf("#ifdef WB_TERRAIN\n  // limestone / basalt strata"), src.indexOf("#ifdef WB_ARCH\n  // procedural architectural carving"));
+
+  it("keeps the 12:00 flat lawns under band 3 (no chalky wrap) while the steep faces keep their soft wrap", () => {
+    expect(WB_TERRAIN_CRAFT.lawnCap).toBeLessThanOrEqual(0.85);
+    expect(WB_TERRAIN_CRAFT.lawnCap).toBeLessThan(WOODBLOCK_BANDS[2]);
+    // a flat lawn under a noon sun (ndl → 1) never reaches the paper-highlight band
+    for (const ndl of [0.8, 0.9, 0.95, 1]) {
+      expect(terrainLambert(ndl, 1)).toBeLessThan(WOODBLOCK_BANDS[2]);
+      expect(woodblockBand(terrainLambert(ndl, 1))).toBe(2);
+    }
+    // the flat lawn takes no wrap: a plain Lambert below the cap
+    expect(terrainLambert(0.5, 1)).toBeCloseTo(0.5, 6);
+    expect(terrainLambert(-0.05, 1)).toBe(0);
+    // steep faces keep the full wrap (smooth slopes glide across the bands)
+    const w = WB_TERRAIN_CRAFT.wrap;
+    expect(terrainLambert(0.3, 0)).toBeCloseTo((0.3 + w) / (1 + w), 6);
+    expect(terrainLambert(-0.05, 0)).toBeGreaterThan(0);
+    // the GLSL twin
+    expect(WOODBLOCK_FRAG).toContain("min(clamp((ndl + tWrap) / (1.0 + tWrap), 0.0, 1.0), mix(1.0, 0.84, smoothstep(0.7, 0.85, n.y)));");
+  });
+
+  it("cools winter lawns toward a muted frost-olive (green lawns only), wired to the world's uFoliage", () => {
+    expect(isAlarmScarlet(WB_TERRAIN_CRAFT.winterLawn)).toBe(false);
+    const hsl = hexToHsl(WB_TERRAIN_CRAFT.winterLawn);
+    expect(hsl.s).toBeLessThan(0.2);   // muted
+    expect(hsl.hDeg).toBeGreaterThan(60); // olive / sage, never the warm band
+    expect(hsl.hDeg).toBeLessThan(140);
+    expect(WB_TERRAIN_CRAFT.winterLawnMix).toBeGreaterThan(0.1);
+    expect(WB_TERRAIN_CRAFT.winterLawnMix).toBeLessThanOrEqual(0.35); // subtle
+    const t = terrainBlock(WOODBLOCK_FRAG);
+    expect(t).toContain("float green = smoothstep(0.005, 0.04, albedo.g - max(albedo.r, albedo.b));");
+    expect(t).toContain("lawn * green * uFoliage.w * 0.28");
+    expect(WOODBLOCK_FRAG).toMatch(/#ifdef WB_TERRAIN\nuniform vec4 uFoliage;/);
+    // terrain programs share the world's season; a bare terrain program defaults to summer
+    const u = createWorldUniforms();
+    const mats = new WoodblockMaterials(u);
+    const terrain = mats.surface("terrain");
+    expect(terrain.uniforms.uFoliage).toBe(u.uFoliage);
+    expect(mats.surface("arch").uniforms.uFoliage).toBeUndefined();
+    const bare = createWoodblockSurface({ kind: "terrain", shared: {} });
+    expect((bare.uniforms.uFoliage!.value as THREE.Vector4).toArray()).toEqual([0, 1, 0, 0]);
+    bare.dispose();
+    mats.dispose();
+  });
+
+  it("gates the strata seams off dressed ashlar and blends wbFaceUv smoothly across 45° curved walls", () => {
+    const t = terrainBlock(WOODBLOCK_FRAG);
+    expect(t).toContain("albedo *= 1.0 - steep * (0.2 * strata * (1.0 - masonry) + 0.14 * joint * basalt);");
+    // masonry is computed before the strata use it, once
+    expect(t.indexOf("float masonry =")).toBeLessThan(t.indexOf("strata * (1.0 - masonry)"));
+    expect(t.match(/float masonry =/g)).toHaveLength(1);
+    expect(WOODBLOCK_FRAG).toContain("float s = smoothstep(-0.12, 0.12, abs(n.x) - abs(n.z));");
+    // CPU model of the blend: continuous across the 45° switch, exact single-axis picks on boxes
+    const ss = (a: number, b: number, x: number) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+    const faceU = (wp: THREE.Vector3, n: THREE.Vector3) => {
+      const s = ss(-0.12, 0.12, Math.abs(n.x) - Math.abs(n.z));
+      return ((n.z < 0 ? 1 : -1) * wp.x) * (1 - s) + ((n.x < 0 ? -1 : 1) * wp.z) * s;
+    };
+    // a round tower of radius 12: sample around the 45° normal, u never jumps between neighbouring samples
+    let prev = NaN;
+    for (let a = 40; a <= 50; a += 0.05) {
+      const r = (a * Math.PI) / 180, n = new THREE.Vector3(Math.cos(r), 0, Math.sin(r));
+      const u = faceU(n.clone().multiplyScalar(12), n);
+      if (Number.isFinite(prev)) expect(Math.abs(u - prev)).toBeLessThan(0.15);
+      prev = u;
+    }
+    expect(faceU(new THREE.Vector3(3, 0, 7), new THREE.Vector3(1, 0, 0))).toBe(7);
+    expect(faceU(new THREE.Vector3(3, 0, 7), new THREE.Vector3(0, 0, -1))).toBe(3);
+  });
+
+  it("holds a Law 4 pale ceiling on unlit pale albedos (ornament curbs, pale terrain, blossom crowns) at night", () => {
+    expect(WB_NIGHT_PALE.y).toBeGreaterThanOrEqual(0.15);
+    expect(WB_NIGHT_PALE.y).toBeLessThanOrEqual(0.16);
+    const limestone = new THREE.Color("#d8ccb0");
+    const curb: [number, number, number] = [limestone.r * 1.2, limestone.g * 1.2, limestone.b * 1.2];
+    const y = (c: readonly number[]) => c[0]! * 0.2126 + c[1]! * 0.7152 + c[2]! * 0.0722;
+    expect(y(paleNightCeiling(curb, y([limestone.r, limestone.g, limestone.b]), 1))).toBeLessThanOrEqual(WB_NIGHT_PALE.y + 1e-6);
+    // daylight untouched; dark albedos (basalt, pine) untouched at night; blossom crowns always capped
+    expect(paleNightCeiling(curb, 0.6, 0)).toEqual(curb);
+    expect(paleNightCeiling([0.4, 0.4, 0.4], 0.05, 1)).toEqual([0.4, 0.4, 0.4]);
+    expect(y(paleNightCeiling([0.4, 0.35, 0.36], 0.05, 1, 1))).toBeLessThanOrEqual(WB_NIGHT_PALE.y + 1e-6);
+    // the ceiling sits under the decorative lantern rung, so the amber garden lanterns lead
+    expect(WB_NIGHT_PALE.y).toBeLessThan(0.25);
+    // GLSL: every non-emissive, non-ground-cover program (arch, terrain, foliage / WB_VEG), with the blossom override
+    expect(WOODBLOCK_FRAG).toContain("#elif !defined(WB_EMISSIVE)\n  // Law 4 pale ceiling");
+    expect(WOODBLOCK_FRAG).toContain("float paleK = smoothstep(0.16, 0.34, wbLuma(albedo));");
+    expect(WOODBLOCK_FRAG).toContain("paleK = max(paleK, blossom);");
+    expect(WOODBLOCK_FRAG).toContain("col *= mix(1.0, min(1.0, 0.15 / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight) * paleK);");
+    // the lantern pools add AFTER the ceiling (pool-lit stone still glows)
+    expect(WOODBLOCK_FRAG.indexOf("smoothstep(0.3, 0.9, uNight) * paleK)")).toBeLessThan(WOODBLOCK_FRAG.indexOf("vec3 poolAdd = wbLanternPool"));
+  });
+
+  it("narrows the terrain crease band to [0.68, 0.78): terrain inside, fleet sails (0.613) and ground cover outside", () => {
+    expect(KEYLINE_CREASE.terrainInk).toEqual([0.68, 0.78]);
+    const packed = (ink: number) => Math.floor(ink * 31 + 0.5) / 31;
+    const inBand = (ink: number) => packed(ink) >= KEYLINE_CREASE.terrainInk[0] && packed(ink) < KEYLINE_CREASE.terrainInk[1];
+    expect(inBand(WOODBLOCK_KIND_FLAGS.terrain.ink)).toBe(true);
+    expect(inBand(0.613)).toBe(false);
+    expect(0.613 >= KEYLINE_CREASE.terrainInk[0]).toBe(false);
+    const cam = new THREE.PerspectiveCamera();
+    const composite = new WoodblockCompositePass(new WoodblockMRTPass(new THREE.Scene(), cam), cam);
+    const frag = (composite as unknown as { fullscreenMaterial: THREE.ShaderMaterial }).fullscreenMaterial.fragmentShader;
+    expect(frag).toContain("step(0.68, inkW) * (1.0 - step(0.78, inkW))");
+    composite.dispose();
+  });
+});
+
+/**
+ * glslangValidator compile check of every woodblock program variant (GLSL ES 3.00, three's GLSL3 prefix emulated).
+ * Skipped where the validator is not installed (CI images without it).
+ */
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("woodblock programs compile under glslangValidator (GLSL ES 3.00)", () => {
+  const defs = (d: Record<string, string>) => Object.entries(d).map(([k, v]) => `#define ${k} ${v}`).join("\n");
+  const VERT_PREFIX = `
+#define attribute in
+#define varying out
+#define texture2D texture
+precision highp float;
+precision highp int;
+precision highp sampler2DShadow;
+uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
+uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#ifdef USE_INSTANCING
+attribute mat4 instanceMatrix;
+#endif
+#if defined(USE_COLOR_ALPHA)
+attribute vec4 color;
+#elif defined(USE_COLOR)
+attribute vec3 color;
+#endif
+attribute vec3 position; attribute vec3 normal; attribute vec2 uv;
+`;
+  const FRAG_PREFIX = `
+#define varying in
+#define texture2D texture
+precision highp float;
+precision highp int;
+precision highp sampler2DShadow;
+uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+`;
+  const compile = (dir: string, name: string, src: string) => {
+    const file = join(dir, name);
+    writeFileSync(file, src);
+    try {
+      execFileSync("glslangValidator", [file], { stdio: "pipe" });
+      return "";
+    } catch (err) {
+      return String((err as { stdout?: Buffer }).stdout ?? err);
+    }
+  };
+  const variants: Array<[string, Parameters<typeof createWoodblockSurface>[0], Record<string, string>]> = [
+    ["arch", { kind: "arch", shared: {}, patternAttr: true }, { USE_COLOR_ALPHA: "" }],
+    ["arch-inst", { kind: "arch", shared: {}, objectAttr: true }, { USE_INSTANCING: "", USE_COLOR: "" }],
+    ["terrain", { kind: "terrain", shared: {} }, { USE_COLOR_ALPHA: "" }],
+    ["foliage", { kind: "foliage", shared: {}, alphaCut: 0.5, map: new THREE.Texture() }, { USE_COLOR: "" }],
+    ["veg", { kind: "foliage", shared: {}, veg: {} }, { USE_INSTANCING: "", USE_COLOR_ALPHA: "" }],
+    ["groundcover", { kind: "foliage", shared: {}, veg: {}, gc: {} }, {}],
+    ["emissive", { kind: "emissive", shared: {}, emissive: { color: new THREE.Color("#ffd9a0"), role: "lantern" } }, { USE_COLOR: "" }],
+  ];
+  for (const [id, params, three] of variants) for (const lite of [false, true]) {
+    it(`${id}${lite ? " (HB_LITE)" : ""}`, () => {
+      const m = createWoodblockSurface({ ...params, lite });
+      const d = defs({ ...three, ...(m.defines as Record<string, string>) });
+      const dir = mkdtempSync(join(tmpdir(), "wb-glsl-"));
+      try {
+        expect(compile(dir, `${id}.vert`, `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}`)).toBe("");
+        expect(compile(dir, `${id}.frag`, `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}`)).toBe("");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        m.dispose();
+      }
+    });
+  }
 });

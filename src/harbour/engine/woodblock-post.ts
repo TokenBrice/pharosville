@@ -343,8 +343,9 @@ export const KEYLINE_PX = { min: 0.6, base: 1.3, max: 2.2 } as const;
  * it from 0.42 (~55°) to 0.62 (~68°), so the sumi line traces graceful island profiles, coping lips and stone courses
  * instead of the polygonal seams of smooth spline-sculpted terrain; silhouettes, `_objectid` edges and depth steps are
  * untouched. Terrain-weighted pixels (ink weight inside the `terrainInk` band) and thin pixels attenuate their remaining interior creases further.
+ * Gate 3 narrowed the band to [0.68, 0.78): it brackets hb_wb_terrain's packed 0.72 and leaves the fleet sails (0.613) out.
  */
-export const KEYLINE_CREASE = { lo: 0.62, hi: 0.86, terrainInk: [0.6, 0.8] as const, terrainK: 0.6 } as const;
+export const KEYLINE_CREASE = { lo: 0.62, hi: 0.86, terrainInk: [0.68, 0.78] as const, terrainK: 0.6 } as const;
 
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
