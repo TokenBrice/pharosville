@@ -12,6 +12,11 @@ import { transport } from "./transport";
 
 export const VEGETATION_URL = "/harbour/flora/vegetation.glb";
 export const VEGETATION_INSTANCES_URL = "/harbour/flora/vegetation-instances.bin";
+/**
+ * v3 archipelago lattice trees (HBVG v1 over vegetation.glb's 18 prototypes, compiled by scripts/harbour/archipelago).
+ * Never part of the first-frame preload: the woodblock VegetationSystem fetches it once the decorations frontier opens.
+ */
+export const ARCHIPELAGO_FLORA_URL = "/harbour/archipelago-flora.bin";
 export const GROUNDCOVER_URL = "/harbour/groundcover.bin";
 
 const prefetchedBins = new WeakMap<AssetStore, Map<string, Promise<ArrayBuffer | null>>>();

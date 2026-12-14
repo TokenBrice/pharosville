@@ -15,16 +15,20 @@ import {
 import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import {
-  ARCADE, bakeAO, BALUSTRADE, FORUM, GLB_BUDGET, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
+  ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
   OBELISK_HEIGHT, PORT_PALETTE, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
 } from "./mesh-gen";
 import {
-  BVH_BUDGET, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkForum, checkLinearColor, checkMonuments, checkPortPigments,
-  checkReefStacks, checkWaterline, FAR_OPEN_MIN, hullProfiles, MONUMENT_CONTRACT,
+  BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, checkLinearColor,
+  checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
   navigation, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
+import {
+  BOTANY_PIGMENTS, encodeFlora, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
+} from "./botany";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
 
 describe("Archipelago v3 offline compiler", () => {
   let tmp: string, stage: string, install: string, pub: string;
@@ -202,7 +206,8 @@ describe("Archipelago v3 offline compiler", () => {
       return cellTriangles(doc, c + "_terrain").length + cellTriangles(doc, c + "_arch").length;
     }))).reduce((a, b) => a + b, 0);
     expect(solid / 9).toBe(result.triangles);
-    expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 4);
+    // the quantised v2 BVH holds the 40 m crown within its sub-millimetre Y step
+    expect(raycastOcclusionBVH(bvh, -8, 0, 73.5, 0, 1, 0, 45)?.distance).toBeCloseTo(40, 3);
   });
 
   it("reserves alarm scarlet in sRGB, encoding linear COLOR_0 first, while accepting Bengara lacquer", () => {
@@ -360,7 +365,70 @@ describe("Archipelago v3 offline compiler", () => {
     expect(CANOPY_MIN).toBe(0.36);
     expect(result.canopy).toBeGreaterThanOrEqual(CANOPY_MIN);
     expect(result.groundM2).toBeGreaterThan(50_000);
-    expect(result.kinds.foliage).toBeGreaterThan(result.kinds.terrain + result.kinds.arch);
+    // the lattice ships as instanced flora: the cells keep only the bespoke heroes, palms, lotus and papyrus
+    expect(result.flora).toBeGreaterThanOrEqual(600);
+    expect(result.kinds.foliage).toBeGreaterThan(0);
+    expect(result.kinds.foliage).toBeLessThan(result.kinds.terrain + result.kinds.arch);
+    expect(result.glbBytes + GLB_HEADROOM).toBeLessThanOrEqual(GLB_BUDGET);
+  });
+
+  it("ships the lattice as HBVG v1 instanced flora the runtime parses, seated on land clear of civic plots", async () => {
+    const bytes = await readFile(join(pub, FLORA_FILE));
+    expect(bytes.byteLength).toBe(16 + 20 * result.flora);
+    expect([...VEG_PROTOTYPE_NAMES]).toEqual([...FLORA_PROTOTYPES]);
+    const parsed = parseVegetationInstances(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    expect(parsed.count).toBe(result.flora);
+    expect(readFlora(bytes).count).toBe(result.flora);
+    // pines, cypresses, almonds, olives and autumn trees all ride the instanced prototypes
+    const used = new Set(parsed.buckets.flatMap((b, id) => b.length ? [VEG_PROTOTYPE_NAMES[id]] : []));
+    for (const kind of ["pine_", "cypress_", "almond_", "olive_"]) expect([...used].some(n => n.startsWith(kind)), kind).toBe(true);
+    for (const b of parsed.buckets) for (const t of b) {
+      expect(t.luma).toBeGreaterThanOrEqual(0.86);
+      expect(t.luma).toBeLessThanOrEqual(1.14 + 1e-9);
+      expect(t.swayGain).toBeGreaterThan(0.6);
+    }
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    expect(checkFlora(parsed, bvh, w, coast).count).toBe(result.flora);
+    // a record dropped on a civic plinth, or out at sea, fails
+    const tamper = (x: number, z: number) => {
+      const copy = Uint8Array.from(bytes), view = new DataView(copy.buffer);
+      view.setFloat32(16, x, true);
+      view.setFloat32(24, z, true);
+      return readFlora(copy);
+    };
+    const customs = w.civic.find(p => p.id === "customs")!;
+    expect(() => checkFlora(tamper(customs.position[0], customs.position[2]), bvh, w, coast)).toThrow();
+    expect(() => checkFlora(tamper(-8, 73.5), bvh, w, coast)).toThrow(/off the land|floats/);
+  });
+
+  it("fits each archetype to a sculpted prototype with HBVG-exact fields, and measures the prototypes it trusts", async () => {
+    const leaves = await floraLeaves();
+    for (const [id, name] of FLORA_PROTOTYPES.entries()) {
+      // every prototype carries leaves (needles, blossom) apart from its trunk
+      expect(leaves[id].length, name).toBeGreaterThan(9 * 100);
+      // the recorded natural top and reach match the shipped geometry (leaves reach the full canopy) within 3%
+      let top = 0, reach = 0;
+      for (let i = 0; i < leaves[id].length; i += 3) { top = Math.max(top, leaves[id][i + 1]); reach = Math.max(reach, Math.hypot(leaves[id][i], leaves[id][i + 2])); }
+      const [t, r] = FLORA_PROTOTYPE_DIMS[name];
+      expect(Math.abs(top - t) / t, name + " top").toBeLessThan(0.03);
+      expect(Math.abs(reach - r) / r, name + " reach").toBeLessThan(0.05);
+    }
+    for (const [kind, protos] of Object.entries(FLORA_SPECIES)) for (const seed of [3, 41, 977]) {
+      const f = floraInstance({ kind: kind as FloraInstance["kind"], x: 12.3, y: 4.5, z: -6.7, h: kind === "cypress" ? 11 : kind === "niwaki" ? 10 : 4, seed });
+      expect(protos).toContain(FLORA_PROTOTYPES[f.proto]);
+      expect(hbvg.unscale(hbvg.scale(f.scaleXZ))).toBe(f.scaleXZ);
+      expect(hbvg.unyaw(hbvg.yaw(f.yaw))).toBe(f.yaw);
+      const parsed = parseVegetationInstances(encodeFlora([{ ...f, ao: 0.8 }]).buffer as ArrayBuffer);
+      const t = parsed.buckets[f.proto][0];
+      expect([t.x, t.y, t.z]).toEqual([Math.fround(12.3), Math.fround(4.5), Math.fround(-6.7)]);
+      expect(t.scaleXZ).toBeCloseTo(f.scaleXZ, 12);
+      expect(t.scaleY).toBeCloseTo(f.scaleY, 12);
+      expect(t.yaw).toBeCloseTo(f.yaw, 12);
+      expect(t.swayGain).toBeCloseTo(f.swayGain, 12);
+      expect(t.luma).toBeCloseTo(0.86 + 0.28 * Math.round((0.8 - 0.55) / 0.45 * 255) / 255, 12);
+      expect(Math.round(t.seed * 255)).toBe(seed % 256);
+    }
+    for (const ramp of Object.values(BOTANY_PIGMENTS)) for (const c of ramp) checkColor(c);
   });
 
   it("raises the Heptastadion as a seven-arch arcade on the certified span, lanterns and ribs unmoved", () => {
@@ -479,6 +547,10 @@ describe("Archipelago v3 offline compiler", () => {
     expect(result.glbBytes).toBeLessThanOrEqual(921_600);
     expect(result.bvhBytes).toBeLessThanOrEqual(555_866);
     expect(result.canopy).toBeGreaterThanOrEqual(0.36);
+    // Wave 1B: instanced flora + the quantised v2 BVH reopen 120 KB of cell and 240 KB of BVH headroom for Waves 2-3
+    expect(result.glbBytes + GLB_HEADROOM).toBeLessThanOrEqual(GLB_BUDGET);
+    expect(result.bvhBytes + BVH_HEADROOM).toBeLessThanOrEqual(BVH_BUDGET);
+    expect(new DataView((await readFile(join(pub, "occlusion.bvh"))).buffer).getUint32(4, true)).toBe(2);
   });
 
   // ---------------------------------------------------------------- Wave 4: eight ports of the Middle Sea

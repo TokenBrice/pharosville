@@ -30,7 +30,7 @@ export interface HeroNiwakiSpec { x: number; y: number; z: number; h: number; di
 export const AO_MIN = 0.55;
 /** Triangle budget per standard tree and per hero niwaki (rich silhouettes inside the 900 KB cell GLB budget). */
 export const TREE_TRIANGLES: [number, number] = [45, 95];
-export const HERO_TRIANGLES: [number, number] = [120, 160];
+export const HERO_TRIANGLES: [number, number] = [300, 460];
 /** Share of raw lattice candidates `selectFukinseiGrove` keeps, and the canopy share of raw island ground it targets. */
 export const GROVE_KEEP: [number, number] = [0.6, 0.72];
 export const CANOPY_TARGET: [number, number] = [0.38, 0.46];
@@ -78,21 +78,23 @@ function along(spine: Vec3[], f: number): Vec3 {
 // ------------------------------------------------------------------ primitives
 
 /**
- * A gnarled cedar trunk: 4-sided rings along a spine, twisting a little ring to ring, with smooth radial normals shared
- * between segments. A last radius of 0 closes the trunk in an apex (hidden in the crown). Dark root flare, lit crown.
+ * A gnarled cedar trunk: `sides`-sided rings (4 by default, 6 on hero niwaki) along a spine, twisting a little ring to
+ * ring, with smooth radial normals shared between segments. A last radius of 0 closes the trunk in an apex (hidden in
+ * the crown). Dark root flare, lit crown.
  */
-export function trunk(m: BotanyMesher, spine: Vec3[], radii: number[], seed: number, colors: readonly string[] = BOTANY_PIGMENTS.bark) {
+export function trunk(m: BotanyMesher, spine: Vec3[], radii: number[], seed: number, colors: readonly string[] = BOTANY_PIGMENTS.bark,
+  sides = 4) {
   m.as("foliage");
-  const ring = (i: number) => Array.from({ length: 4 }, (_, k): Vec3 => {
-    const a = (k + 0.5) * Math.PI / 2 + seed + 0.35 * i;
+  const ring = (i: number) => Array.from({ length: sides }, (_, k): Vec3 => {
+    const a = (k + 0.5) * 2 * Math.PI / sides + seed + 0.35 * i;
     return [Math.cos(a), 0, Math.sin(a)];
   });
   const dirs = spine.map((_, i) => ring(i));
   const pts = spine.map((p, i) => dirs[i].map((d): Vec3 => [p[0] + radii[i] * d[0], p[1], p[2] + radii[i] * d[2]]));
   const col = (i: number) => i === 0 ? colors[0] : i === spine.length - 1 ? colors[2] ?? colors[1] : colors[1];
   const shade = (i: number) => ao(0.62 + 0.38 * i / (spine.length - 1));
-  for (let i = 1; i < spine.length; i++) for (let k = 0; k < 4; k++) {
-    const j = (k + 1) % 4, lo = pts[i - 1], hi = pts[i], dl = dirs[i - 1], dh = dirs[i];
+  for (let i = 1; i < spine.length; i++) for (let k = 0; k < sides; k++) {
+    const j = (k + 1) % sides, lo = pts[i - 1], hi = pts[i], dl = dirs[i - 1], dh = dirs[i];
     const cl = col(i - 1), ch = col(i), sl = shade(i - 1), sh = shade(i);
     if (radii[i] <= 0) {
       m.tri(lo[k], spine[i], lo[j], [cl, ch, cl], [dl[k], unit([0, 1, 0]), dl[j]], [sl, sh, sl]);
@@ -169,6 +171,63 @@ export function sculptedCloud(m: BotanyMesher, c: Vec3, rx: number, rz: number, 
   return { tris, yMin, yMax };
 }
 
+export interface PadOptions {
+  /** rim (skirt) vertex count: 8-10 */
+  rim?: number;
+  /** canopy depth: scales the pad's AO (inner and lower pads sit in shade) */
+  depth?: number;
+  /** crown colour: the lit crown (true) or the mid tone (false) */
+  lit?: boolean;
+  /** macro dome centre: normals blend toward the whole tree's billowing silhouette (DOME_BLEND) */
+  dome?: Vec3;
+}
+/** Share of the macro dome normal in a scalloped pad's blended normals. */
+export const DOME_BLEND = 0.45;
+
+/**
+ * A billowing scalloped cloud pad (hero niwaki): a ruffled skirt rim of 8-10 vertices whose scallops alternately droop
+ * into shade, a shoulder latitude ring offset half a scallop and raised to 42% of the pad, a crowned apex, and a hanging
+ * belly foot under the skirt (4 x rim triangles). Normals blend the pad's own radial dome with the tree's macro dome,
+ * so the whole crown shades as one billowing mass while each pad keeps its rounded shoulder.
+ */
+export function scallopedPad(m: BotanyMesher, c: Vec3, rx: number, rz: number, height: number, heading: number, palette: Palette,
+  seed: number, opts: PadOptions = {}) {
+  m.as("foliage");
+  const n = clamp(Math.round(opts.rim ?? 9), 8, 10), depth = opts.depth ?? 1, lit = opts.lit ?? true;
+  const ch = Math.cos(heading), sh = Math.sin(heading);
+  const at = (t: number, r: number, y: number): Vec3 => {
+    const u = rx * r * Math.cos(t), v = rz * r * Math.sin(t);
+    return [c[0] + u * ch - v * sh, c[1] + y, c[2] + u * sh + v * ch];
+  };
+  const rim = Array.from({ length: n }, (_, i): Vec3 => {
+    const t = (i + 0.22 * noise(seed, i)) * 2 * Math.PI / n, droop = i % 2 ? -0.13 : 0.03;
+    return at(t, (1 + 0.14 * noise(seed, 10 + i)) * (i % 2 ? 0.94 : 1.04), height * (droop + 0.05 * noise(seed, 20 + i)));
+  });
+  const shoulder = Array.from({ length: n }, (_, i): Vec3 =>
+    at((i + 0.5 + 0.15 * noise(seed, 30 + i)) * 2 * Math.PI / n, 0.64 + 0.08 * noise(seed, 40 + i), height * (0.42 + 0.06 * noise(seed, 50 + i))));
+  const crown: Vec3 = [c[0] + 0.1 * rx * noise(seed, 60), c[1] + height * 0.72, c[2] + 0.1 * rz * noise(seed, 61)];
+  const foot: Vec3 = [c[0], c[1] - height * 0.34, c[2]];
+  const o: Vec3 = [c[0], c[1] - Math.max(rx, rz) * 0.7, c[2]];
+  const nrm = (p: Vec3) => {
+    const local = unit(sub(p, o));
+    if (!opts.dome) return local;
+    const macro = unit(sub(p, opts.dome));
+    return unit([lerp(local[0], macro[0], DOME_BLEND), lerp(local[1], macro[1], DOME_BLEND), lerp(local[2], macro[2], DOME_BLEND)]);
+  };
+  const rn = rim.map(nrm), sn = shoulder.map(nrm), cn = nrm(crown), fn = unit([0, -1, 0]);
+  const sCrown = ao(depth), sShoulder = ao(0.94 * depth), sRim = (i: number) => ao((i % 2 ? 0.78 : 0.86) * depth), sFoot = ao(0.6 * depth);
+  const top = lit ? palette[2] : palette[1], skirt = (i: number) => i % 2 ? palette[0] : palette[1];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    m.tri(foot, rim[i], rim[j], [palette[0], skirt(i), skirt(j)], [fn, rn[i], rn[j]], [sFoot, sRim(i), sRim(j)]);
+    m.tri(rim[i], shoulder[i], rim[j], [skirt(i), palette[1], skirt(j)], [rn[i], sn[i], rn[j]], [sRim(i), sShoulder, sRim(j)]);
+    m.tri(rim[j], shoulder[i], shoulder[j], [skirt(j), palette[1], palette[1]], [rn[j], sn[i], sn[j]], [sRim(j), sShoulder, sShoulder]);
+    m.tri(shoulder[i], crown, shoulder[j], [palette[1], top, palette[1]], [sn[i], cn, sn[j]], [sShoulder, sCrown, sShoulder]);
+  }
+  const ys = [...rim, ...shoulder, crown, foot].map(p => p[1]);
+  return { tris: 4 * n, yMin: Math.min(...ys), yMax: Math.max(...ys) };
+}
+
 // ------------------------------------------------------------------ the archetypes
 
 /**
@@ -205,9 +264,12 @@ export function buildNiwaki(m: BotanyMesher, t: BotanyTree, canopy: BotanyCanopy
 }
 
 /**
- * A hero niwaki: a grand wind-trained cliff pine. Its S-curved trunk kinks back, then reaches out over the rock edge
- * toward `dir`, and its needle clouds stack in wide windswept shelves alternating left and right down the trunk (the
- * lowest reaching furthest out), with crisp sky holes between them. Framing pines reach further out. 130-149 triangles.
+ * A hero niwaki: a grand wind-trained cliff pine. Its 6-sided S-curved trunk kinks back, then reaches out over the rock
+ * edge toward `dir`, forking a second 6-sided leader into its second shelf; its needle clouds are billowing scalloped
+ * pads (`scallopedPad`: ruffled 8-10 vertex skirt, shoulder ring, crown, hanging belly) stacked in wide windswept shelves
+ * alternating left and right down the trunk (the lowest reaching furthest out, the two lowest with a second smaller
+ * pad), with crisp sky holes between them. Every pad's normals blend toward one macro dome, so the crown shades as a
+ * single billowing mass. Framing pines reach further out. 300-460 triangles.
  */
 export function buildHeroNiwaki(m: BotanyMesher, hero: HeroNiwakiSpec, canopy: BotanyCanopy) {
   const { x, y, z, h, dir, scale, seed, framing = false } = hero;
@@ -217,9 +279,13 @@ export function buildHeroNiwaki(m: BotanyMesher, hero: HeroNiwakiSpec, canopy: B
     return [x + d[0] * reach + side[0] * wob, y - 0.4 + h * k * (1 - 0.18 * k), z + d[1] * reach + side[1] * wob];
   });
   const r0 = (0.3 + 0.045 * h) * (0.85 + 0.3 * (scale - 1));
-  trunk(m, spine, [r0, r0 * 0.8, r0 * 0.62, r0 * 0.46, 0], seed);
+  trunk(m, spine, [r0, r0 * 0.8, r0 * 0.62, r0 * 0.46, 0], seed, BOTANY_PIGMENTS.bark, 6);
   const P = BOTANY_PIGMENTS.niwaki, spread = Math.min(4.6, 2.6 + 0.15 * h) * scale, top = spine[4];
-  sculptedCloud(m, [top[0], top[1] + 0.4, top[2]], spread * 0.85, spread * 0.66, 1.4 + 0.05 * h, dir, P, seed, { lobes: [5, 4, 4] });
+  const dome: Vec3 = [spine[2][0], y + h * 0.3, spine[2][2]];
+  // the crown: a broad billowing pad over a smaller offset one
+  scallopedPad(m, [top[0], top[1] + 0.4, top[2]], spread * 0.85, spread * 0.66, 1.4 + 0.05 * h, dir, P, seed, { rim: 10, dome });
+  const lean = 0.42 * spread, back: Vec3 = [top[0] - d[0] * lean + side[0] * 0.3 * spread, top[1] + 0.15, top[2] - d[1] * lean + side[1] * 0.3 * spread];
+  scallopedPad(m, back, spread * 0.55, spread * 0.45, 1.1 + 0.04 * h, dir + 0.5, P, seed + 3, { rim: 9, depth: 0.94, dome });
   canopy.push([top[0], top[2], spread * 0.95]);
   const shelves = h >= 9.5 ? 5 : 4;
   for (let k = 0; k < shelves; k++) {
@@ -227,9 +293,19 @@ export function buildHeroNiwaki(m: BotanyMesher, hero: HeroNiwakiSpec, canopy: B
     const r = spread * (0.5 + 0.22 * (1 - level)) * (1 + 0.08 * noise(seed, 30 + k));
     const seaward = spread * (0.62 - 0.36 * level), lateral = spread * (0.6 + 0.1 * noise(seed, 40 + k)) * sign;
     const center: Vec3 = [sp[0] + d[0] * seaward + side[0] * lateral, sp[1] + 0.6, sp[2] + d[1] * seaward + side[1] * lateral];
-    limb(m, [sp[0], sp[1] - 0.2, sp[2]], [center[0], center[1] - 0.35, center[2]], 0.16 + 0.014 * h, seed + k);
-    sculptedCloud(m, center, r, r * 0.64, 1.0 + 0.04 * h, dir + 0.6 * sign, P, seed + 11 * (k + 1),
-      { lobes: [4, 4], depth: 0.8 + 0.18 * level, lit: level > 0.55 });
+    if (k === 1) {
+      // the fork: a second S-curved 6-sided leader sweeping out into this shelf
+      const from = along(spine, 0.42), mid: Vec3 = [lerp(from[0], center[0], 0.5) - d[0] * 0.4, lerp(from[1], center[1], 0.5) + 0.5,
+        lerp(from[2], center[2], 0.5) - d[1] * 0.4];
+      trunk(m, [from, mid, [center[0], center[1] - 0.3, center[2]]], [r0 * 0.5, r0 * 0.34, 0], seed + 17, BOTANY_PIGMENTS.bark, 6);
+    } else limb(m, [sp[0], sp[1] - 0.2, sp[2]], [center[0], center[1] - 0.35, center[2]], 0.16 + 0.014 * h, seed + k);
+    const opts: PadOptions = { rim: level < 0.5 ? 10 : 9, depth: 0.8 + 0.18 * level, lit: level > 0.55, dome };
+    scallopedPad(m, center, r, r * 0.64, 1.0 + 0.04 * h, dir + 0.6 * sign, P, seed + 11 * (k + 1), opts);
+    if (k < 2) {
+      // the lowest shelves billow out in a second, smaller pad toward the sea
+      const q: Vec3 = [center[0] + d[0] * 0.42 * r - side[0] * 0.2 * r * sign, center[1] - 0.2, center[2] + d[1] * 0.42 * r - side[1] * 0.2 * r * sign];
+      scallopedPad(m, q, r * 0.62, r * 0.46, 0.8 + 0.03 * h, dir - 0.4 * sign, P, seed + 13 * (k + 1), { rim: 8, depth: 0.82, lit: false, dome });
+    }
     canopy.push([center[0], center[2], r * 0.95]);
   }
 }
@@ -442,4 +518,129 @@ export function selectFukinseiGrove<T extends GroveCandidate>(candidates: readon
   });
   const kept = new Set([...score.keys()].sort((a, b) => score[b] - score[a] || a - b).slice(0, Math.round(keep * n)));
   return candidates.filter((_, i) => kept.has(i));
+}
+
+// ------------------------------------------------------------------ instanced flora (archipelago-flora.bin)
+
+/**
+ * The 18 sculpted prototypes of `public/harbour/flora/vegetation.glb`, in HBVG `protoId` order (mirrors
+ * `VEG_PROTOTYPE_NAMES` in src/harbour/world/vegetation-system.ts; the offline suite proves the two agree).
+ */
+export const FLORA_PROTOTYPES = [
+  "pine_broad", "pine_tiered", "pine_sheared", "pine_young", "cypress_tall", "cypress_column", "cypress_sanctuary",
+  "olive_ancient", "olive_terrace", "olive_young", "plane_tall", "plane_broad", "almond_spread", "almond_young",
+  "fig_broad", "pomegranate_multi", "vine_row_short", "vine_row_long",
+] as const;
+export type FloraPrototype = (typeof FLORA_PROTOTYPES)[number];
+
+/**
+ * Each prototype's natural crown top (m above its seat) and canopy reach (m from its trunk axis) at scale 1. The pines
+ * are the procedural trained niwaki (`pinePrototypes` in src/harbour/world/garden/trees.ts), the rest the GLB nodes;
+ * the offline suite re-measures both.
+ */
+export const FLORA_PROTOTYPE_DIMS: Record<FloraPrototype, [number, number]> = {
+  pine_broad: [10.6, 5.98], pine_tiered: [11.2, 5.77], pine_sheared: [9.2, 5.2], pine_young: [6.5, 3.75],
+  cypress_tall: [11.8, 1.48], cypress_column: [9.6, 1.29], cypress_sanctuary: [12.4, 1.39],
+  olive_ancient: [5.17, 4.18], olive_terrace: [4.2, 3.47], olive_young: [3.5, 2.23],
+  plane_tall: [12.71, 4.56], plane_broad: [10.35, 5.1], almond_spread: [6.55, 3.82], almond_young: [4.81, 2.7],
+  fig_broad: [5.1, 4.29], pomegranate_multi: [4.24, 1.87], vine_row_short: [1.62, 1.28], vine_row_long: [1.61, 2.44],
+};
+
+/** Archetypes the instanced flora carries (date palms have no sculpted prototype and stay baked in `_foliage`). */
+export type FloraKind = Exclude<BotanyTree["kind"], "palm">;
+/** Candidate prototypes per v3 archetype; `floraInstance` picks the one whose natural aspect best fits the tree. */
+export const FLORA_SPECIES: Record<FloraKind, readonly FloraPrototype[]> = {
+  niwaki: ["pine_broad", "pine_tiered", "pine_sheared", "pine_young"],
+  cypress: ["cypress_tall", "cypress_column"],
+  almond: ["almond_spread", "almond_young"],
+  olive: ["olive_ancient", "olive_young"],
+  autumn: ["pomegranate_multi", "fig_broad"],
+};
+/** Wind response per archetype (HBVG swayGain, before a ±0.08 per-tree jitter). */
+export const FLORA_SWAY: Record<FloraKind, number> = { niwaki: 0.9, cypress: 0.72, almond: 1.05, olive: 0.95, autumn: 1.1 };
+/** A prototype's plan reach relative to the sculpted v3 tree it stands in for (its canopy discs' outer reach). */
+export const FLORA_SPREAD = 1;
+
+/** One instanced tree, already snapped to what HBVG v1 stores (the validator and the runtime read the same values). */
+export interface FloraInstance {
+  x: number; y: number; z: number;
+  yaw: number;
+  scaleXZ: number;
+  scaleY: number;
+  proto: number;
+  /** seed byte 0..255 */
+  seed: number;
+  /** baked ground AO in [0.3, 1] (stored as HBVG luma) */
+  ao: number;
+  swayGain: number;
+  kind: FloraKind;
+  /** the authored v3 height and plan reach the prototype was fitted to */
+  h: number;
+  reach: number;
+}
+
+const NULL_MESHER: BotanyMesher = { as: () => NULL_MESHER, tri: () => {} };
+const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+/** HBVG v1 field codecs (inverse of decodeScaleByte / decodeYawU16 / decodeLumaByte / decodeSwayGainByte). */
+export const hbvg = {
+  scale: (s: number) => byte((s - 0.35) / 1.45 * 255),
+  unscale: (b: number) => 0.35 + (b / 255) * 1.45,
+  yaw: (r: number) => Math.round(((r % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / (2 * Math.PI) * 65536) & 0xffff,
+  unyaw: (v: number) => (v / 65536) * Math.PI * 2,
+  /** ground AO 0.55..1 → luma 0.86..1.14 (AO below 0.55 clamps to the darkest luma) */
+  luma: (a: number) => byte((a - 0.55) / 0.45 * 255),
+  sway: (g: number) => byte((g - 0.5) * 255),
+  unsway: (b: number) => 0.5 + b / 255,
+};
+
+/**
+ * Fit an archetype tree to its best instanced prototype: the v3 builder plants the tree into a throwaway mesher to read
+ * its canopy discs (the plan reach), then each candidate's scaleY (authored height / natural top) and scaleXZ (reach x
+ * FLORA_SPREAD / natural reach) are compared and the least distorted candidate (scales nearest 1; a little seeded jitter
+ * keeps groves mixed) wins. Scales are clamped to HBVG's [0.35, 1.8] and snapped to its bytes.
+ */
+export function floraInstance(t: BotanyTree & { kind: FloraKind }, protos: readonly FloraPrototype[] = FLORA_SPECIES[t.kind]): FloraInstance {
+  const discs: BotanyCanopy = [];
+  buildTree(NULL_MESHER, t, discs);
+  const reach = Math.max(...discs.map(([cx, cz, r]) => Math.hypot(cx - t.x, cz - t.z) + r));
+  let best: { proto: FloraPrototype; sxz: number; sy: number; score: number } | null = null;
+  for (const [k, proto] of protos.entries()) {
+    const [top, r] = FLORA_PROTOTYPE_DIMS[proto];
+    const sy = t.h / top, sxz = reach * FLORA_SPREAD / r;
+    // least distortion (scales nearest 1, the prototype's own sculpted proportions) plus a little seeded variety
+    const score = Math.abs(Math.log(sxz)) + Math.abs(Math.log(sy)) + 0.25 * hash01(t.seed, 60 + k);
+    if (!best || score < best.score) best = { proto, sxz: clamp(sxz, 0.35, 1.8), sy: clamp(sy, 0.35, 1.8), score };
+  }
+  const { proto, sxz, sy } = best!;
+  return {
+    x: Math.fround(t.x), y: Math.fround(t.y), z: Math.fround(t.z),
+    yaw: hbvg.unyaw(hbvg.yaw(hash01(t.seed, 77) * 2 * Math.PI)),
+    scaleXZ: hbvg.unscale(hbvg.scale(sxz)), scaleY: hbvg.unscale(hbvg.scale(sy)),
+    proto: FLORA_PROTOTYPES.indexOf(proto), seed: ((t.seed % 256) + 256) % 256, ao: 1,
+    swayGain: hbvg.unsway(hbvg.sway(FLORA_SWAY[t.kind] + 0.08 * noise(t.seed, 78))), kind: t.kind, h: t.h, reach,
+  };
+}
+
+/** HBVG v1: "HBVG", u16 version 1, u16 protoCount 18, u32 count, u32 flags, then 20-byte little-endian records. */
+export function encodeFlora(list: readonly FloraInstance[]): Uint8Array {
+  const out = new Uint8Array(16 + list.length * 20), view = new DataView(out.buffer);
+  out.set([0x48, 0x42, 0x56, 0x47]);
+  view.setUint16(4, 1, true);
+  view.setUint16(6, FLORA_PROTOTYPES.length, true);
+  view.setUint32(8, list.length, true);
+  view.setUint32(12, 0, true);
+  for (const [i, f] of list.entries()) {
+    const o = 16 + i * 20;
+    view.setFloat32(o, f.x, true);
+    view.setFloat32(o + 4, f.y, true);
+    view.setFloat32(o + 8, f.z, true);
+    view.setUint16(o + 12, hbvg.yaw(f.yaw), true);
+    view.setUint8(o + 14, hbvg.scale(f.scaleXZ));
+    view.setUint8(o + 15, hbvg.scale(f.scaleY));
+    view.setUint8(o + 16, f.proto);
+    view.setUint8(o + 17, f.seed);
+    view.setUint8(o + 18, hbvg.luma(f.ao));
+    view.setUint8(o + 19, hbvg.sway(f.swayGain));
+  }
+  return out;
 }

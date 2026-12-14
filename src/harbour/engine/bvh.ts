@@ -20,7 +20,12 @@ export interface OcclusionBVH {
   /** Flat node array packed as 8 floats/ints per node (6 AABB floats + leftOrFirst + count). */
   readonly nodes: readonly BVHNode[];
   readonly triangleCount: number;
+  /** v2 binaries only: the quantisation frame they were decoded from (re-serialising reuses it, byte-identically). */
+  readonly quantization?: QuantizationFrame;
 }
+
+/** The v2 global quantisation frame: float32 origin and float32 step per axis. */
+export interface QuantizationFrame { readonly min: readonly [number, number, number]; readonly scale: readonly [number, number, number] }
 
 export interface RayHit {
   distance: number;
@@ -30,7 +35,8 @@ export interface RayHit {
 const EPS = 1e-6;
 const MAX_LEAF_TRIS = 6;
 const MAGIC = 0x48564250; // "PBVH"
-const FORMAT_VERSION = 1;
+/** Current serialized format: 2 (quantised). `deserializeOcclusionBVH` also reads 1 (raw float32). */
+export const FORMAT_VERSION = 2;
 
 /** Build a median-split longest-axis BVH from a flat non-indexed triangle array (length = 9 * N). */
 export function buildOcclusionBVH(rawTriangles: Float32Array): OcclusionBVH {
@@ -292,64 +298,180 @@ export function sweepSphereOcclusionBVH(
   return minT;
 }
 
-/** Compact deterministic binary encoding for offline compiler → browser asset loading. */
-export function serializeOcclusionBVH(bvh: OcclusionBVH): Uint8Array {
+/** Binary header bytes of format v1 (magic, version, nodeCount, triCount). */
+const V1_HEADER = 16;
+/** v2 header: v1's 16 bytes + the global quantisation frame (minX, minY, minZ, scaleX, scaleY, scaleZ as float32). */
+export const BVH_V2_HEADER_BYTES = 40;
+/** v2 node: 3x u16 floored min, 3x u16 ceiled max, i32 leftOrFirst, u16 count, u16 pad. */
+export const BVH_V2_NODE_BYTES = 20;
+/** v2 triangle: 9x u16 positions rounded inside the global frame. */
+export const BVH_V2_TRI_BYTES = 18;
+const Q = 65535;
+/** Grid-line snap (in quantisation steps) for v2 box bounds; well above float32 decode noise, far below a step. */
+const SNAP = 0.05;
+
+/**
+ * The v2 quantisation frame: a float32 origin at or below every coordinate and a float32 step per axis such that
+ * origin + 65535 * step reaches every coordinate (so floor / ceil / round in [0, 65535] never clamp a real value).
+ * A zero span keeps a tiny positive step.
+ */
+export function quantizationFrame(bvh: OcclusionBVH): QuantizationFrame {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const t = bvh.triangles;
+  for (let i = 0; i < bvh.triangleCount * 9; i++) {
+    const a = i % 3, v = t[i];
+    if (v < lo[a]) lo[a] = v;
+    if (v > hi[a]) hi[a] = v;
+  }
+  for (const n of bvh.nodes) {
+    lo[0] = Math.min(lo[0], n.minX); lo[1] = Math.min(lo[1], n.minY); lo[2] = Math.min(lo[2], n.minZ);
+    hi[0] = Math.max(hi[0], n.maxX); hi[1] = Math.max(hi[1], n.maxY); hi[2] = Math.max(hi[2], n.maxZ);
+  }
+  const min: [number, number, number] = [0, 0, 0], scale: [number, number, number] = [0, 0, 0];
+  for (let a = 0; a < 3; a++) {
+    if (!Number.isFinite(lo[a])) { lo[a] = 0; hi[a] = 0; }
+    // float32 origin at or below the true minimum
+    let o = Math.fround(lo[a]);
+    while (o > lo[a]) o = Math.fround(o - Math.max(Math.abs(o) * 1.2e-7, 1e-30));
+    const span = Math.max(hi[a] - o, 1e-6);
+    let s = Math.fround(span / Q);
+    while (o + Q * s < hi[a]) s = Math.fround(s * (1 + 1.2e-7) + 1e-30);
+    min[a] = o;
+    scale[a] = s;
+  }
+  return { min, scale };
+}
+
+/**
+ * Compact deterministic binary encoding for offline compiler → browser asset loading.
+ *
+ * Version 2 (default, ~48% smaller than v1): a 40-byte header carries a global float32 frame (origin + step per axis);
+ * node AABBs are u16 floored (min) / ceiled (max) inside it, so every decoded box still contains its decoded triangles
+ * and raycasts never false-miss; triangle corners are u16 rounded (<= half a step: ~1.2 cm XZ over a 1.5 km world).
+ * A decoded v2 BVH carries its frame, so re-serialising it reproduces its source bytes exactly.
+ * `version: 1` keeps the raw float32 layout (16-byte header, 32-byte nodes, 36-byte triangles).
+ */
+export function serializeOcclusionBVH(bvh: OcclusionBVH, version: 1 | 2 = 2): Uint8Array {
   const nodeCount = bvh.nodes.length;
   const triCount = bvh.triangleCount;
-  const headerBytes = 16;
-  const nodeBytes = nodeCount * 32; // 6 float32 + 2 int32
-  const triBytes = triCount * 36;   // 9 float32
-  const buf = new ArrayBuffer(headerBytes + nodeBytes + triBytes);
+  if (version === 1) {
+    const buf = new ArrayBuffer(V1_HEADER + nodeCount * 32 + triCount * 36);
+    const view = new DataView(buf);
+    view.setUint32(0, MAGIC, true);
+    view.setUint32(4, 1, true);
+    view.setUint32(8, nodeCount, true);
+    view.setUint32(12, triCount, true);
+    let off = V1_HEADER;
+    for (const n of bvh.nodes) {
+      view.setFloat32(off, n.minX, true);
+      view.setFloat32(off + 4, n.minY, true);
+      view.setFloat32(off + 8, n.minZ, true);
+      view.setFloat32(off + 12, n.maxX, true);
+      view.setFloat32(off + 16, n.maxY, true);
+      view.setFloat32(off + 20, n.maxZ, true);
+      view.setInt32(off + 24, n.leftOrFirst, true);
+      view.setInt32(off + 28, n.count, true);
+      off += 32;
+    }
+    const tris = new DataView(buf, off, triCount * 36);
+    for (let i = 0; i < triCount * 9; i++) tris.setFloat32(i * 4, bvh.triangles[i], true);
+    return new Uint8Array(buf);
+  }
+
+  const { min, scale } = bvh.quantization ?? quantizationFrame(bvh);
+  const buf = new ArrayBuffer(BVH_V2_HEADER_BYTES + nodeCount * BVH_V2_NODE_BYTES + triCount * BVH_V2_TRI_BYTES);
   const view = new DataView(buf);
   view.setUint32(0, MAGIC, true);
   view.setUint32(4, FORMAT_VERSION, true);
   view.setUint32(8, nodeCount, true);
   view.setUint32(12, triCount, true);
-
-  let off = headerBytes;
-  for (const n of bvh.nodes) {
-    view.setFloat32(off, n.minX, true);
-    view.setFloat32(off + 4, n.minY, true);
-    view.setFloat32(off + 8, n.minZ, true);
-    view.setFloat32(off + 12, n.maxX, true);
-    view.setFloat32(off + 16, n.maxY, true);
-    view.setFloat32(off + 20, n.maxZ, true);
-    view.setInt32(off + 24, n.leftOrFirst, true);
-    view.setInt32(off + 28, n.count, true);
-    off += 32;
+  for (let a = 0; a < 3; a++) {
+    view.setFloat32(16 + a * 4, min[a], true);
+    view.setFloat32(28 + a * 4, scale[a], true);
   }
-  new Float32Array(buf, off, triCount * 9).set(bvh.triangles);
+  const clampQ = (q: number) => (q < 0 ? 0 : q > Q ? Q : q);
+  // A bound within SNAP of a grid line takes that line, so a decoded (float32-rounded) box re-encodes to its own
+  // integers. Triangles round to the nearest line, so every decoded corner still lies inside its decoded boxes.
+  const grid = (v: number, a: number) => { const q = (v - min[a]) / scale[a], r = Math.round(q); return Math.abs(q - r) < SNAP ? r : q; };
+  const lo = (v: number, a: number) => clampQ(Math.floor(grid(v, a)));
+  const hi = (v: number, a: number) => clampQ(Math.ceil(grid(v, a)));
+  const near = (v: number, a: number) => clampQ(Math.round((v - min[a]) / scale[a]));
+  let off = BVH_V2_HEADER_BYTES;
+  for (const n of bvh.nodes) {
+    if (n.count < 0 || n.count > 0xffff) throw new Error(`OcclusionBVH v2 leaf count out of range: ${n.count}`);
+    view.setUint16(off, lo(n.minX, 0), true);
+    view.setUint16(off + 2, lo(n.minY, 1), true);
+    view.setUint16(off + 4, lo(n.minZ, 2), true);
+    view.setUint16(off + 6, hi(n.maxX, 0), true);
+    view.setUint16(off + 8, hi(n.maxY, 1), true);
+    view.setUint16(off + 10, hi(n.maxZ, 2), true);
+    view.setInt32(off + 12, n.leftOrFirst, true);
+    view.setUint16(off + 16, n.count, true);
+    view.setUint16(off + 18, 0, true);
+    off += BVH_V2_NODE_BYTES;
+  }
+  const t = bvh.triangles;
+  for (let i = 0; i < triCount * 9; i++) view.setUint16(off + i * 2, near(t[i], i % 3), true);
   return new Uint8Array(buf);
 }
 
+/** Decodes format v1 (raw float32) and v2 (quantised) into the same in-memory structure. */
 export function deserializeOcclusionBVH(bytes: Uint8Array): OcclusionBVH {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes.byteLength < 16 || view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== FORMAT_VERSION) {
-    throw new Error("Invalid OcclusionBVH binary header");
-  }
+  if (bytes.byteLength < V1_HEADER || view.getUint32(0, true) !== MAGIC) throw new Error("Invalid OcclusionBVH binary header");
+  const version = view.getUint32(4, true);
+  if (version !== 1 && version !== 2) throw new Error("Invalid OcclusionBVH binary header");
   const nodeCount = view.getUint32(8, true);
   const triCount = view.getUint32(12, true);
-  const expected = 16 + nodeCount * 32 + triCount * 36;
+  const v2 = version === 2;
+  const header = v2 ? BVH_V2_HEADER_BYTES : V1_HEADER;
+  const expected = header + nodeCount * (v2 ? BVH_V2_NODE_BYTES : 32) + triCount * (v2 ? BVH_V2_TRI_BYTES : 36);
   if (bytes.byteLength < expected) throw new Error(`Truncated OcclusionBVH buffer (${bytes.byteLength} < ${expected})`);
 
   const nodes: BVHNode[] = new Array(nodeCount);
-  let off = 16;
+  const triangles = new Float32Array(triCount * 9);
+  let off = header;
+  if (!v2) {
+    for (let i = 0; i < nodeCount; i++) {
+      nodes[i] = {
+        minX: view.getFloat32(off, true),
+        minY: view.getFloat32(off + 4, true),
+        minZ: view.getFloat32(off + 8, true),
+        maxX: view.getFloat32(off + 12, true),
+        maxY: view.getFloat32(off + 16, true),
+        maxZ: view.getFloat32(off + 20, true),
+        leftOrFirst: view.getInt32(off + 24, true),
+        count: view.getInt32(off + 28, true),
+      };
+      off += 32;
+    }
+    for (let i = 0; i < triCount * 9; i++) triangles[i] = view.getFloat32(off + i * 4, true);
+    return { triangles, nodes, triangleCount: triCount };
+  }
+
+  const mx = view.getFloat32(16, true), my = view.getFloat32(20, true), mz = view.getFloat32(24, true);
+  const sx = view.getFloat32(28, true), sy = view.getFloat32(32, true), sz = view.getFloat32(36, true);
+  // Node bounds and triangle corners decode through the same float32 rounding, so floor <= round <= ceil survives
+  // decoding and every box still contains its triangles exactly.
+  const f = Math.fround;
   for (let i = 0; i < nodeCount; i++) {
     nodes[i] = {
-      minX: view.getFloat32(off, true),
-      minY: view.getFloat32(off + 4, true),
-      minZ: view.getFloat32(off + 8, true),
-      maxX: view.getFloat32(off + 12, true),
-      maxY: view.getFloat32(off + 16, true),
-      maxZ: view.getFloat32(off + 20, true),
-      leftOrFirst: view.getInt32(off + 24, true),
-      count: view.getInt32(off + 28, true),
+      minX: f(mx + view.getUint16(off, true) * sx),
+      minY: f(my + view.getUint16(off + 2, true) * sy),
+      minZ: f(mz + view.getUint16(off + 4, true) * sz),
+      maxX: f(mx + view.getUint16(off + 6, true) * sx),
+      maxY: f(my + view.getUint16(off + 8, true) * sy),
+      maxZ: f(mz + view.getUint16(off + 10, true) * sz),
+      leftOrFirst: view.getInt32(off + 12, true),
+      count: view.getUint16(off + 16, true),
     };
-    off += 32;
+    off += BVH_V2_NODE_BYTES;
   }
-  const triangles = new Float32Array(triCount * 9);
-  for (let i = 0; i < triCount * 9; i++) {
-    triangles[i] = view.getFloat32(off + i * 4, true);
+  for (let i = 0; i < triCount * 9; i += 3) {
+    const o = off + i * 2;
+    triangles[i] = mx + view.getUint16(o, true) * sx;
+    triangles[i + 1] = my + view.getUint16(o + 2, true) * sy;
+    triangles[i + 2] = mz + view.getUint16(o + 4, true) * sz;
   }
-  return { triangles, nodes, triangleCount: triCount };
+  return { triangles, nodes, triangleCount: triCount, quantization: { min: [mx, my, mz], scale: [sx, sy, sz] } };
 }

@@ -4,7 +4,8 @@
  * Four standalone `ShaderMaterial` programs replace the PBR kit port on the archipelago cells:
  *   hb_wb_arch      Alexandrian stone, plaster, slate and cedar (crest/eave gold rim eligible)
  *   hb_wb_terrain   cliffs, terraces, beaches (strata hatching, no rim)
- *   hb_wb_foliage   umbrella pines, almond blossom, lotus/papyrus massing (thin: no double-sided ink boxing)
+ *   hb_wb_foliage   umbrella pines, almond blossom, lotus/papyrus massing (thin: no double-sided ink boxing); its
+ *                   WB_VEG variant prints the instanced lattice flora (vegetation.glb × archipelago-flora.bin)
  *   hb_wb_emissive  windows, lanterns and civic data fires, capped by NIGHT_LUMINANCE_LADDER
  *
  * No MeshStandardMaterial, no Cook-Torrance/GGX and no biplanar splatting: a 4-band mineral tonal ramp
@@ -24,6 +25,7 @@ import * as THREE from "three";
 import { CLOUD_SHADOW_GLSL } from "../../sky/cloud-shadow";
 import { LAMP_WAVE_GLSL } from "../../lights/lamp-wave";
 import { WOODBLOCK_TOKENS, NIGHT_LUMINANCE_LADDER } from "../woodblock-palette";
+import { SWAY_VERTEX_DECL } from "../sway";
 
 export type WoodblockKind = "arch" | "terrain" | "foliage" | "emissive";
 
@@ -452,7 +454,22 @@ export interface WoodblockProgramOptions {
   alphaCut?: boolean | undefined;
   /** The geometry carries recovered kit pattern ids (`_wbpattern`); hb_wb_arch only. */
   patternAttr?: boolean | undefined;
+  /** Instanced HBVG flora (`aVegMeta`, `_sway`, `_wbleaf`); hb_wb_foliage only. */
+  veg?: boolean | undefined;
 }
+
+/**
+ * WB_VEG — the instanced woodblock flora (hb_wb_foliage over vegetation.glb prototypes × archipelago-flora.bin):
+ *   leaf     `_wbleaf` per vertex: bark (warm cedar, never leafless), deciduous, evergreen, blossom (the almonds)
+ *   season   uFoliage / uSeasonPhase: almond blossom pales toward WB_VEG_SEASON.blossom in spring, deciduous crowns turn
+ *            toward the ochre WB_VEG_SEASON.autumn (never the alarm scarlet), evergreens cool a touch in winter, and
+ *            deciduous crowns drop all but WB_VEG_SEASON.keep of their leaves in late autumn / winter (hbLeafFall twin)
+ *   sway     the kit's gust sway (sway.ts hbSway) in world space, scaled by the record's swayGain (aVegMeta.z)
+ *   tint     the record's luma (aVegMeta.y: ground AO × ±14 % individuality) and a small per-seed hue drift
+ *   ink      one object id per tree (protoId × seed) so neighbouring crowns ink their silhouettes; thin like all foliage
+ */
+export const WB_VEG_LEAF = { bark: 0, deciduous: 1, evergreen: 2, blossom: 3 } as const;
+export const WB_VEG_SEASON = { autumn: "#b8862f", blossom: "#f4e1d8", winterCool: 0.14, keep: 0.16 } as const;
 
 /** Defines that select a kind's branch; HB_LITE is added by the material owner per tier. */
 export function woodblockDefines(kind: WoodblockKind, opts: WoodblockProgramOptions = {}): Record<string, string> {
@@ -461,6 +478,7 @@ export function woodblockDefines(kind: WoodblockKind, opts: WoodblockProgramOpti
   if (opts.map) d.WB_MAP = "";
   if (opts.alphaCut) d.WB_ALPHA_CUT = "";
   if (opts.patternAttr && kind === "arch") d.WB_PATTERN_ATTR = "";
+  if (opts.veg && kind === "foliage") d.WB_VEG = "";
   return d;
 }
 
@@ -478,6 +496,13 @@ in float _objectid;
 in float _wbpattern;
 out float vWbPattern;
 #endif
+#ifdef WB_VEG
+in vec4 aVegMeta;
+in float _wbleaf;
+out vec3 vWbVeg;
+out vec3 vWbVegRest;
+${SWAY_VERTEX_DECL}
+#endif
 void main() {
   vec4 local = vec4(position, 1.0);
   vec3 n = normal;
@@ -486,6 +511,12 @@ void main() {
   n = mat3(instanceMatrix) * n;
 #endif
   vec4 world = modelMatrix * local;
+#ifdef WB_VEG
+  // leaf fall reads the tree at rest (a swaying crown never shimmers its bare twigs); the sway bends it downwind
+  vWbVegRest = world.xyz;
+  if (_sway > 0.5) world.xyz += hbSway(world.xyz, _sway * 0.01 * aVegMeta.z);
+  vWbVeg = vec3(_wbleaf, aVegMeta.y, fract(aVegMeta.x));
+#endif
   vWbWorld = world.xyz;
   vWbNormal = normalize(mat3(modelMatrix) * n);
   vWbViewNormal = normalize(mat3(viewMatrix) * vWbNormal);
@@ -497,7 +528,10 @@ void main() {
   vWbColor = vec4(1.0);
 #endif
   vWbUv = uv;
-#ifdef WB_OBJECT_ATTR
+#if defined(WB_VEG)
+  // one ink object per tree: protoId × seed byte hashed into the cell id range
+  vWbObject = ${f(OBJECT_ID_FIRST)} + mod(floor(aVegMeta.x * 256.0) * 7.0, ${f(OBJECT_ID_LAST - OBJECT_ID_FIRST + 1)});
+#elif defined(WB_OBJECT_ATTR)
   vWbObject = _objectid;
 #else
   vWbObject = -1.0;
@@ -536,6 +570,23 @@ uniform float uWbIsLantern;
 uniform float uWbLadderRef;
 #ifdef WB_PATTERN_ATTR
 in float vWbPattern;
+#endif
+#ifdef WB_VEG
+in vec3 vWbVeg;
+in vec3 vWbVegRest;
+uniform vec4 uFoliage;
+uniform float uSeasonPhase;
+const vec3 WB_VEG_AUTUMN = ${v3(linearOf(WB_VEG_SEASON.autumn))};
+const vec3 WB_VEG_BLOSSOM = ${v3(linearOf(WB_VEG_SEASON.blossom))};
+float wbVegHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float wbVegNoise(vec3 x) {
+  vec3 i = floor(x), u = fract(x);
+  u = u * u * (3.0 - 2.0 * u);
+  return mix(mix(mix(wbVegHash(i), wbVegHash(i + vec3(1, 0, 0)), u.x), mix(wbVegHash(i + vec3(0, 1, 0)), wbVegHash(i + vec3(1, 1, 0)), u.x), u.y),
+             mix(mix(wbVegHash(i + vec3(0, 0, 1)), wbVegHash(i + vec3(1, 0, 1)), u.x), mix(wbVegHash(i + vec3(0, 1, 1)), wbVegHash(i + vec3(1)), u.x), u.y), u.z);
+}
+// the kit's hbLeafFall: full winter, and the last weeks of autumn
+float wbVegFall() { return clamp(uFoliage.w + uFoliage.z * smoothstep(0.84, 0.93, uSeasonPhase) * 0.55, 0.0, 1.0); }
 #endif
 uniform float uAtlasMix;
 ${WB_INK_GLSL}
@@ -583,6 +634,23 @@ void main() {
   float light = lambert * shadow;
   vec3 albedo = base.rgb;
   vec3 wp = vWbWorld;
+#ifdef WB_VEG
+  float leafK = floor(vWbVeg.x + 0.5);
+  float leaf = step(0.5, leafK);
+  float deciduous = leaf * (1.0 - step(abs(leafK - ${f(WB_VEG_LEAF.evergreen)}), 0.25));
+  float fall = wbVegFall() * deciduous;
+  if (fall > 0.0 && wbVegNoise(vWbVegRest * 1.7) < fall * ${f(1 - WB_VEG_SEASON.keep)}) discard;
+  float seed = vWbVeg.z;
+  albedo *= vWbVeg.y * mix(vec3(1.0), vec3(1.0) + 0.07 * (seed - 0.5) * vec3(1.0, 0.35, -0.7), leaf);
+  float lum0 = wbLuma(albedo);
+  // spring: the almond blossom pales toward a warm paper white
+  float blossom = step(abs(leafK - ${f(WB_VEG_LEAF.blossom)}), 0.25);
+  albedo = mix(albedo, WB_VEG_BLOSSOM * max(lum0, 0.02) / wbLuma(WB_VEG_BLOSSOM) * 1.15, blossom * uFoliage.x * 0.55);
+  // autumn: deciduous crowns turn ochre-amber at their own value, each tree at its own pace
+  albedo = mix(albedo, WB_VEG_AUTUMN * max(lum0, 0.02) / wbLuma(WB_VEG_AUTUMN) * 1.08, deciduous * uFoliage.z * (0.45 + 0.5 * seed));
+  // winter: evergreen needles cool a touch toward the mood's shade
+  albedo = mix(albedo, albedo * wbHue(uWbCoolShadow, 0.6), leaf * (1.0 - deciduous) * uFoliage.w * ${f(WB_VEG_SEASON.winterCool)});
+#endif
 #ifdef WB_FOLIAGE
   // carved needle-fan tufts: the mid / lit band edges are cut into clustered fans (light nudged ±0.09), so a crown
   // reads as a hand-cut foliage block, never a smooth blob; fades with its period
@@ -765,12 +833,16 @@ export interface WoodblockSurfaceParams {
   lite?: boolean | undefined;
   side?: THREE.Side | undefined;
   patternAttr?: boolean | undefined;
+  /** WB_VEG instanced flora: the world uniforms it adds (uSwayWind, uSwayTime, uSwayK, uSwayGust, uFoliage, uSeasonPhase). */
+  veg?: WoodblockUniforms | undefined;
 }
 
 /** Builds one woodblock surface program (GLSL3). Per-material uniforms are fresh; world/mood uniforms are shared. */
 export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderMaterial {
   const flags = WOODBLOCK_KIND_FLAGS[p.kind];
-  const opts: WoodblockProgramOptions = { objectAttr: p.objectAttr, map: !!p.map, alphaCut: p.alphaCut !== undefined, patternAttr: p.patternAttr };
+  const opts: WoodblockProgramOptions = {
+    objectAttr: p.objectAttr, map: !!p.map, alphaCut: p.alphaCut !== undefined, patternAttr: p.patternAttr, veg: !!p.veg && p.kind === "foliage",
+  };
   const defines = woodblockDefines(p.kind, opts);
   if (p.lite) defines.HB_LITE = "";
   const uniforms: WoodblockUniforms = {
@@ -779,6 +851,7 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uAtlasMix: woodblockGlobals.uAtlasMix,
     uWbLadderRef: woodblockGlobals.uWbLadderRef,
     ...p.shared,
+    ...(opts.veg ? p.veg : {}),
     uWbBase: { value: (p.base ?? new THREE.Color(1, 1, 1)).clone() },
     uWbObjectId: { value: p.objectId ?? WOODBLOCK_OBJECT_IDS.none },
     uWbInk: { value: flags.ink },
