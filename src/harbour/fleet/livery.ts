@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { Family } from "./variants";
-import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { aizuri } from "../world/shaders/woodblock";
+import { hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 
 // Decorative sRGB paint shared by the fleet and shipyard. Brand dye stays on the cloth and boot-top.
 export const TOPSIDE = {
@@ -121,7 +122,7 @@ export const BRAND_SAIL = {
   /** Trim (secondary motif) lightness range, and the least sRGB distance it keeps from the field. */
   trimL: [0.22, 0.9] as readonly [number, number],
   trimMinDist: 64,
-  /** Far chroma lift (fleet-far.ts) applied to brand cloth when it keeps both colours outside the One Scarlet band. */
+  /** Far chroma lift (fleet-far.ts) applied to brand cloth when every lift keeps both colours outside the One Scarlet band (chromaLiftSafe). */
   farChroma: 0.15,
   /** The least sRGB distance a brand field keeps from the indigo seas (INDIGO_SEAS) and from RESERVE_LINEN. */
   seaMinDist: 56, reserveMinDist: 52,
@@ -136,8 +137,19 @@ export const PALE_CANVAS = "#f2eee3";
 export const SUMI_CLOTH = "#46423d";
 /** Bright cream: the motif on sumi cloth and the thin border edge round every dyed sail. */
 export const SAIL_CREAM = "#efe4c6";
-/** The dark-cloth night floor (shaders/woodblock-fleet.ts): dye lightness under `darkL` keeps `dark` of its day value. */
-export const WB_NIGHT_CLOTH = { floor: 0.36, dark: 0.45, darkL: 0.45 } as const;
+/**
+ * Law 4 night cloth (shaders/woodblock-fleet.ts), strictly non-emissive: at uNight = 1 the cloth keeps `floor` of its
+ * day value (`dark` for dye lightness under `darkL`), its sunlit step takes the cool `moon` light instead of the
+ * warm kinari sun, its chroma is pulled `indigo` of the way to moonlit Prussian indigo (wbAizuri at constant
+ * luminance), and an unselected sail's display luminance is capped at `maxY` (linear Y), under the inhabited windows.
+ */
+export const WB_NIGHT_CLOTH = { floor: 0.2, dark: 0.26, darkL: 0.45, maxY: 0.15, indigo: 0.6, moon: "#c6d3e6" } as const;
+/** The woodblock cloth book: sunlit kinari tint, Prussian-slate shade, batten rib ink, mon-crest ink (sRGB). */
+export const WOODBLOCK_CLOTH = { sun: "#fff0cf", shade: "#28445c", batten: "#6b7f99", mon: "#1b2a36" } as const;
+/** Ramp: value of the shade and mid steps over the cloth, and the shade's pull toward the Prussian-slate hue. */
+export const WOODBLOCK_CLOTH_RAMP = { shade: 0.48, shadeHue: 0.62, mid: 0.8, sun: 1.04, sunHue: 0.7 } as const;
+/** Hover / selected chroma lift on the dye (fleet-far.ts hbDyeChroma): 1 + `HOVER_DYE_CHROMA` at full highlight. */
+export const HOVER_DYE_CHROMA = 0.45;
 
 /**
  * The six bold geometric sail motifs (shaders/print.ts hbSailMotif), each covering ≥ 33 % of the cloth so it
@@ -146,7 +158,7 @@ export const WB_NIGHT_CLOTH = { floor: 0.36, dark: 0.45, darkL: 0.45 } as const;
 export const SAIL_MOTIFS = ["head-band", "foot-band", "two-panels", "three-panels", "diagonal", "frame"] as const;
 export type SailMotif = (typeof SAIL_MOTIFS)[number];
 /** Motif geometry in sail uv (u luff → leech, v head → foot). */
-export const SAIL_MOTIF_GEOMETRY = { band: 0.36, panel: [0.32, 0.68] as readonly [number, number], frame: 0.11 } as const;
+export const SAIL_MOTIF_GEOMETRY = { band: 0.36, panel: [0.32, 0.68] as readonly [number, number], frame: 0.14 } as const;
 /** CPU twin of hbSailMotif: 1 where the secondary prints at sail uv (u, v). */
 export function sailMotifAt(motif: number, u: number, v: number): number {
   const g = SAIL_MOTIF_GEOMETRY;
@@ -187,19 +199,58 @@ export const WOODBLOCK_FLEET_RIM = { warm: "#ffe7ab", cool: "#9ad2de" } as const
 export const WOODBLOCK_SHOALS_INVERSION = { canvas: "#2b3238", hull: "#14191d" } as const;
 
 /**
- * The One Scarlet firewall for any decorative colour: inside the alarm band the saturation is lowered (hue and
- * lightness kept) until it sits at Bengara-ochre chroma, so a red-branded coin prints as red ochre, never as alarm.
+ * The One Scarlet guard band (Gate 1): the alarm band (ALARM_SCARLET_BAND, 350°–30°, S ≥ 0.55) widened by a hue
+ * buffer either side, [345°..360°) ∪ [0°..35°], and held at Bengara-ochre chroma (HSL S ≤ 0.44) at any lightness, so
+ * the warm sun tint (WOODBLOCK_CLOTH.sun), the far lift (FAR_BRAND_CHROMA) and the shade / night value steps can
+ * never carry a decorative colour into the alarm band. The Shoals distress flags print the reserved One Scarlet
+ * itself and never pass through here.
+ */
+export const SCARLET_GUARD = { minHueDeg: 345, maxHueDeg: 35, maxSaturation: 0.44 } as const;
+/** True when a decorative colour sits inside the guard hue band above Bengara-ochre chroma. */
+export function inScarletGuard(hex: string): boolean {
+  const { hDeg, s, chroma } = hexToHsl(hex);
+  if (chroma < 0.02) return false;
+  const inHue = hDeg >= SCARLET_GUARD.minHueDeg || hDeg <= SCARLET_GUARD.maxHueDeg;
+  return inHue && s > SCARLET_GUARD.maxSaturation;
+}
+
+/**
+ * The One Scarlet firewall for any decorative colour: inside the guard band (SCARLET_GUARD, a buffered alarm band)
+ * the saturation is lowered (hue and lightness kept) to Bengara-ochre chroma, so a red-branded coin prints as red
+ * ochre, never as alarm, near, far, hovered or sunlit.
  */
 export function scarletSafe(hex: string): string {
-  if (!isAlarmScarlet(hex)) return hex.toLowerCase();
-  const { hDeg, l } = hexToHsl(hex);
+  if (!inScarletGuard(hex) && clothScarletSafe(hex)) return hex.toLowerCase();
+  const { hDeg, s: s0, l } = hexToHsl(hex);
   const c = new THREE.Color();
-  for (let s = ALARM_SCARLET_BAND.minSaturation - 0.02; s >= 0; s -= 0.02) {
+  for (let s = Math.min(s0, SCARLET_GUARD.maxSaturation); s >= 0; s -= 0.01) {
     c.setHSL(hDeg / 360, s, l, THREE.SRGBColorSpace);
     const out = `#${c.getHexString(THREE.SRGBColorSpace)}`;
-    if (!isAlarmScarlet(out)) return out;
+    if (!inScarletGuard(out) && clothScarletSafe(out)) return out;
   }
   return WOODBLOCK_TOKENS.bengaraOchre;
+}
+/** The light a printed cloth can receive (composedClothHex): value scales, sunlit or not. */
+const CLOTH_LIGHT_SCALES: readonly number[] = Array.from({ length: 18 }, (_, i) => 1 - 0.05 * i);
+/**
+ * The firewall's own test band: the alarm band (ALARM_SCARLET_BAND) with a margin all round (hue, saturation,
+ * chroma and lightness), so a colour cleared on the sampled light steps stays clear between them.
+ */
+function nearAlarmScarlet(hex: string): boolean {
+  const { hDeg, s, l, chroma } = hexToHsl(hex);
+  return (hDeg >= SCARLET_GUARD.minHueDeg || hDeg <= SCARLET_GUARD.maxHueDeg) && s >= 0.5 && chroma >= 0.26 && l <= 0.72;
+}
+/**
+ * True when a decorative colour stays outside the One Scarlet band however the woodblock cloth prints it: as is and
+ * under every lift given, sunlit (the warm kinari tint) or not, over the value steps. (By night the moonlit tint and
+ * the indigo pull only take chroma out of a red.)
+ */
+export function clothScarletSafe(hex: string, lifts: readonly number[] = [0]): boolean {
+  if (isAlarmScarlet(hex)) return false;
+  for (const lift of lifts) for (const sun of [false, true]) for (const scale of CLOTH_LIGHT_SCALES) {
+    if (nearAlarmScarlet(composedClothHex(hex, { lift, sun, scale }))) return false;
+  }
+  return true;
 }
 
 /** Live press mode (set by the v3 archipelago): sailDye() then prints brand cloth when it is given a family. */
@@ -212,7 +263,7 @@ export interface SailPaint { rgb: [number, number, number]; mode: 1 | 2 | 3; ext
 export interface WoodblockSailDye extends SailPaint {
   /** The field cloth and the trim (motif) accent, sRGB. */
   cloth: string; accent: string;
-  /** SAIL_MOTIFS index, peg header (0 none · 1 eur · 2 gold · 3 fiat · 4 other), dark-cloth night floor, far chroma lift. */
+  /** SAIL_MOTIFS index, peg header (0 none · 1 eur · 2 gold · 3 fiat · 4 other), dark-cloth night floor, chroma lift (far + hover) allowed. */
   motif: number; header: number; dark: boolean; farLift: boolean;
 }
 export interface SailDyeOptions { reserve?: boolean; titan?: string | null; secondary?: string | null; id?: string | null }
@@ -256,9 +307,64 @@ function contrastShade(field: string): string {
 }
 /** CPU twin of the far chroma lift (linear luma mix, fleet-far.ts): the hex it prints. */
 export function farChromaLift(hex: string, k = BRAND_SAIL.farChroma): string {
-  const [r, g, b] = linear(hex), y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const c = new THREE.Color(...[r, g, b].map((v) => Math.min(1, Math.max(0, y + (v - y) * (1 + k)))) as [number, number, number]);
-  return `#${c.getHexString(THREE.SRGBColorSpace)}`;
+  return composedClothHex(hex, { lift: k });
+}
+
+const lumaOf = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+/** CPU twin of wbHue: a tint normalised to unit luminance (capped at 3), mixed `k` of the way from white. */
+function hueOf(hex: string, k: number): [number, number, number] {
+  const t = linear(hex), y = Math.max(lumaOf(t), 1e-3);
+  return t.map((v) => 1 + (Math.min(v / y, 3) - 1) * k) as [number, number, number];
+}
+export interface ClothComposite {
+  /** Chroma lift (linear luma mix): hover (HOVER_DYE_CHROMA) and far (FAR_BRAND_CHROMA) compose as (1 + h)(1 + f) − 1. */
+  lift?: number;
+  /** The sunlit ramp step: × WOODBLOCK_CLOTH_RAMP.sun and the sun tint (the moon's at night). */
+  sun?: boolean;
+  /** uNight: the night floor, the moonlit tint and the pull toward moonlit indigo. */
+  night?: number;
+  /** A uniform value scale (the shade / mid steps, the light received), applied in linear. */
+  scale?: number;
+  /** A hovered / selected hull: exempt from the night luminance cap. */
+  selected?: boolean;
+}
+/**
+ * CPU twin of the composed woodblock cloth (print.ts hbDyeChroma → hbFarCloth → woodblock-fleet.ts ramp / night),
+ * sRGB hex in and out: what a dye prints as near, far, hovered, sunlit and by night. Values clamp to [0, 1].
+ */
+export function composedClothHex(hex: string, o: ClothComposite = {}): string {
+  let c: number[] = linear(hex);
+  const k = o.lift ?? 0, night = o.night ?? 0;
+  if (k) { const y = lumaOf(c); c = c.map((v) => Math.max(0, y + (v - y) * (1 + k))); }
+  if (o.sun) {
+    const day = hueOf(WOODBLOCK_CLOTH.sun, WOODBLOCK_CLOTH_RAMP.sunHue), moon = hueOf(WB_NIGHT_CLOTH.moon, WOODBLOCK_CLOTH_RAMP.sunHue);
+    c = c.map((v, i) => v * WOODBLOCK_CLOTH_RAMP.sun * (day[i] + (moon[i] - day[i]) * night));
+  }
+  if (night) {
+    const dark = hexToHsl(hex).l < WB_NIGHT_CLOTH.darkL ? WB_NIGHT_CLOTH.dark : WB_NIGHT_CLOTH.floor;
+    c = c.map((v) => v * (1 + (dark - 1) * night));
+    c = wbNightIndigo(c as [number, number, number], night);
+  }
+  const s = o.scale ?? 1;
+  c = c.map((v) => Math.min(1, Math.max(0, v * s)));
+  if (night && !o.selected) {
+    // Law 4: the unselected night sail's display luminance cap (WB_NIGHT_CLOTH.maxY)
+    const y = lumaOf(c), cap = 1 + (Math.min(1, WB_NIGHT_CLOTH.maxY / Math.max(y, 1e-4)) - 1) * night;
+    c = c.map((v) => v * cap);
+  }
+  const out = new THREE.Color(...c as [number, number, number]);
+  return `#${out.getHexString(THREE.SRGBColorSpace)}`;
+}
+/** CPU twin of the night cloth's pull toward moonlit indigo: wbAizuri(c, 1 − WB_NIGHT_CLOTH.indigo × night). */
+export function wbNightIndigo(c: readonly [number, number, number], night: number): [number, number, number] {
+  return aizuri(c, 1 - WB_NIGHT_CLOTH.indigo * night);
+}
+/**
+ * The chroma lifts a brand cloth may take (texel 5 bit 128): the far lift and the hover / selected lift, alone or
+ * composed, sunlit or not, must leave the colour outside the One Scarlet band, else the cloth takes no lift at all.
+ */
+export function chromaLiftSafe(hex: string): boolean {
+  return clothScarletSafe(hex, [BRAND_SAIL.farChroma, HOVER_DYE_CHROMA, (1 + BRAND_SAIL.farChroma) * (1 + HOVER_DYE_CHROMA) - 1]);
 }
 
 /**
@@ -312,7 +418,7 @@ export function woodblockSailDye(brandHex: string | null, family: string, opts: 
   const motif = titan?.motif ?? hash(`${opts.id ?? brandHex ?? family}#motif`) % SAIL_MOTIFS.length;
   const header = pegHeaderFor(family);
   const dark = hexToHsl(cloth).l < WB_NIGHT_CLOTH.darkL;
-  const farLift = !isAlarmScarlet(farChromaLift(cloth)) && !isAlarmScarlet(farChromaLift(accent));
+  const farLift = chromaLiftSafe(cloth) && chromaLiftSafe(accent);
   const [r, g, b] = linear(accent);
   return { rgb: linear(cloth), mode: 3, ext: [r, g, b, packSailBits(motif, header, dark, farLift)], cloth, accent, motif, header, dark, farLift };
 }

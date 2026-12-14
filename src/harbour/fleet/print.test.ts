@@ -8,8 +8,8 @@ import { createFleetMaterials, type FleetUniforms } from "./fleet-material";
 import { BUOY_EASE, BUOY_FAR_SCALE, BUOY_HIDE_PX, buoyScale, FleetSystem } from "./fleet-system";
 import { FLAG_AIR, FLAG_BURGEE, FLAG_DISTRESS, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { isAlarmScarlet, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
-import { DYE_MAX_SAT, flagPigment, linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM } from "./livery";
-import { BRAND_CLOTH_GLSL, PRINT_FULL_PX, PRINT_HI, PRINT_SOFT_PX, printContrast, SAIL_BORDER } from "./shaders/print";
+import { DYE_MAX_SAT, flagPigment, linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM, SAIL_MOTIF_GEOMETRY } from "./livery";
+import { BRAND_CLOTH_GLSL, brandClothTrimShare, PRINT_FULL_PX, PRINT_HI, PRINT_SOFT_PX, printContrast, SAIL_BORDER, SAIL_HEADER_END } from "./shaders/print";
 
 interface FleetHarness { uniforms: FleetUniforms }
 
@@ -124,6 +124,41 @@ describe("v3 brand cloth on the print (Wave 1A)", () => {
     expect(BRAND_CLOTH_GLSL).toContain("if (header > 0.5) {");
     // the cream border and header never enter the alarm band
     expect(isAlarmScarlet(SAIL_CREAM)).toBe(false);
+  });
+});
+
+describe("the frame motif survives the cream hem and the peg header (Gate 1)", () => {
+  // uv per pixel on a sail: Passage close-up, mid range, and the ~12 px Atlas sail
+  const NEAR = 1 / 250, MID = 1 / 40, ATLAS = 1 / 12;
+  /** The pre-fix frame: an outer border band the cream hem and header printed over. */
+  const legacyShare = (am: number, header: boolean, n = 160) => {
+    const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const a = am + 1e-4, bw = Math.min(Math.max(SAIL_BORDER.px * am, SAIL_BORDER.min), SAIL_BORDER.max);
+    let sum = 0;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const u = (i + 0.5) / n, v = (j + 0.5) / n, e = Math.min(u, 1 - u, v, 1 - v);
+      let m = 1 - ss(0.11 - a, 0.11 + a, e);
+      if (header) m *= ss(PEG_HEADER.depth - a, PEG_HEADER.depth + a, v);
+      sum += m * ss(bw, bw + a, e);
+    }
+    return sum / (n * n);
+  };
+
+  it("insets the frame inside the hem and below the header, keeping a readable trim area near and at the Atlas", () => {
+    expect(BRAND_CLOTH_GLSL).toContain("float hbSailFrame(vec2 su, float am, float bw, float top)");
+    expect(BRAND_CLOTH_GLSL).toContain(`hbSailFrame(su, am, bw, header > 0.5 ? ${SAIL_HEADER_END.toFixed(3)} : 0.0)`);
+    expect(SAIL_HEADER_END).toBeCloseTo(PEG_HEADER.depth + 2 * PEG_HEADER.keyline, 9);
+    for (const header of [false, true]) {
+      const near = brandClothTrimShare(5, NEAR, header), mid = brandClothTrimShare(5, MID, header), atlas = brandClothTrimShare(5, ATLAS, header);
+      expect(near, `near header ${header}`).toBeGreaterThanOrEqual(0.33);
+      expect(mid, `mid header ${header}`).toBeGreaterThanOrEqual(0.3);
+      expect(atlas, `atlas header ${header}`).toBeGreaterThanOrEqual(0.2);
+      // far better than the outer band the hem erased at the Atlas
+      expect(atlas, `atlas header ${header}`).toBeGreaterThan(2.5 * legacyShare(ATLAS, header));
+    }
+    // the frame never covers more than two thirds of the cloth close in
+    expect(brandClothTrimShare(5, NEAR, false)).toBeLessThanOrEqual(0.67);
+    expect(SAIL_MOTIF_GEOMETRY.frame).toBeGreaterThan(SAIL_BORDER.max);
   });
 });
 

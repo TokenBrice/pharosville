@@ -3,6 +3,8 @@
  * for the harbour's materials, so the v2 fleet program is unchanged).
  *
  * On top of the shared fleet lighting:
+ *   - Law 4 night cloth (livery WB_NIGHT_CLOTH): a lower night floor, a cool moonlit sun step, chroma pulled toward
+ *     moonlit indigo, and an unselected sail's display luminance capped under the inhabited windows (non-emissive);
  *   - a 3-step mineral-linen cloth ramp on the light the sail received: a Prussian-slate shade (#28445c, a hue pull
  *     at the shade's own value, never a muddy grey) | the clean mid cloth | a sunlit warm kinari highlight;
  *   - bold curved batten ribs across the sail (sail uv), cool sumi-indigo strokes one pixel wide at any distance
@@ -28,16 +30,14 @@
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 import { ATLAS_GLYPH_RAMP, ATLAS_SAIL_BROADEN } from "../atlas-glyph";
-import { WB_NIGHT_CLOTH } from "../livery";
+import { WB_NIGHT_CLOTH, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP } from "../livery";
 import { WOODBLOCK_NAV_LAMPS } from "../riding-lights";
 
 /** Batten seams per sail height and the mon-crest ring radii in emblem uv (roundel radius 0.5). */
 export const WOODBLOCK_BATTENS = 5;
 export const MON_RINGS: readonly [number, number] = [0.53, 0.585];
-/** The woodblock cloth book: sunlit kinari tint, Prussian-slate shade, batten rib ink, mon-crest ink (sRGB). */
-export const WOODBLOCK_CLOTH = { sun: "#fff0cf", shade: "#28445c", batten: "#6b7f99", mon: "#1b2a36" } as const;
-/** Ramp: value of the shade and mid steps over the cloth, and the shade's pull toward the Prussian-slate hue. */
-export const WOODBLOCK_CLOTH_RAMP = { shade: 0.48, shadeHue: 0.62, mid: 0.8, sun: 1.04, sunHue: 0.7 } as const;
+/** The woodblock cloth book and its ramp live with the livery (its CPU twin, composedClothHex, reads them). */
+export { WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP };
 /**
  * Crisper woodcut battens (2.1): the near rib's ink weight and lip, the warm timber accent along the sail foot (sRGB
  * tint, never the One Scarlet), and the rib-derivative / uAtlasMix bands over which the crispening fades out.
@@ -134,14 +134,18 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     float qw = fwidth(q);
     float er = length(vFleetUV.zw - 0.5), ew = fwidth(er) + 1e-4;
     if (wbSail) {
-      // 3-step mineral linen on the display-relative light the cloth received
+      // 3-step mineral linen on the display-relative light the cloth received; by night the sunlit step takes the
+      // cool moonlight instead of the warm kinari sun
       vec3 c0 = diffuseColor.rgb;
+      vec3 wbClothSun = mix(uWbClothSun, ${glslColor(WB_NIGHT_CLOTH.moon)}, uNight);
       vec3 shade = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.shade)} * wbHue(uWbClothShade, ${f3(WOODBLOCK_CLOTH_RAMP.shadeHue)});
       vec3 mid = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.mid)};
-      vec3 sun = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.sun)} * wbHue(uWbClothSun, ${f3(WOODBLOCK_CLOTH_RAMP.sunHue)});
+      vec3 sun = c0 * ${f3(WOODBLOCK_CLOTH_RAMP.sun)} * wbHue(wbClothSun, ${f3(WOODBLOCK_CLOTH_RAMP.sunHue)});
       // Law 4 (non-emissive): dark v3 brand cloth (texel 5 bit 64) keeps a higher night floor so it still reads
       float wbDark = vSailDye.w > 2.5 ? mod(floor(floor(vPaintB.w + 0.5) / 64.0), 2.0) : 0.0;
       vec3 cloth = mix(mix(shade, mid, wbMid), sun, wbSun) * mix(1.0, mix(${f3(WB_NIGHT_CLOTH.floor)}, ${f3(WB_NIGHT_CLOTH.dark)}, wbDark), uNight);
+      // Law 4: the night pulls the cloth's chroma toward moonlit indigo (constant luminance)
+      cloth = wbAizuri(cloth, 1.0 - ${f3(WB_NIGHT_CLOTH.indigo)} * uNight);
       // bold curved batten ribs: cool sumi-indigo strokes
       float e = abs(fract(q + 0.5) - 0.5), w = min(qw * 1.2, 0.25) + 1e-3;
       float seam = (1.0 - smoothstep(0.045, 0.045 + w, e)) * (1.0 - smoothstep(0.15, 0.3, qw));
@@ -161,7 +165,7 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
         float ring = max(1.0 - smoothstep(hw - 0.5 * ew, hw + 0.5 * ew, abs(er - ${MON_RINGS[0].toFixed(3)})),
                          1.0 - smoothstep(hw - 0.5 * ew, hw + 0.5 * ew, abs(er - ${MON_RINGS[1].toFixed(3)})));
         float pale = 1.0 - smoothstep(0.08, 0.16, wbLuma(cloth));
-        vec3 monInk = mix(uWbMonInk, uWbClothSun * 0.5 * mix(1.0, 0.36, uNight), pale);
+        vec3 monInk = mix(uWbMonInk, wbClothSun * 0.5 * mix(1.0, 0.36, uNight), pale);
         cloth = mix(cloth, monInk, ring * 0.9 * (1.0 - smoothstep(0.025, 0.07, ew)));
       }
       // sunlit paper-gold leech / crest rim (clear sky, by day, sails with a real cloth uv, a few px wide at most)
@@ -185,6 +189,12 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight);
     vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear);
     outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;
+    // Law 4: an unselected sail by night is lit cloth, never a lamp: its display luminance stays under WB_NIGHT_CLOTH.maxY
+    if (wbSail) {
+      float wbSailY = wbLuma(outgoingLight) * wbExp;
+      float wbCapK = uNight * (1.0 - smoothstep(0.05, 0.25, vFleetMisc.x));
+      outgoingLight *= mix(1.0, min(1.0, ${f3(WB_NIGHT_CLOTH.maxY)} / max(wbSailY, 1e-4)), wbCapK);
+    }
     outgoingLight = wbAizuri(outgoingLight, wbSail ? uAizuriSat : mix(1.0, uAizuriSat, 0.5));
     // the Shoals: figure-ground inversion against the luminous reef, after the aizuri-e so it prints crisp
     if (uWbShoals.w > 0.5) {

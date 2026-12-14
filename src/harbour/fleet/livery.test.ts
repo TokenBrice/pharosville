@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import brandColors from "../../../data/brand-colors.json";
-import { hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
-  BRAND_SAIL, brandFieldPigment, brandSailCloth, DECK, DYE_MAX_SAT, farChromaLift, hexDistance, INDIGO_SEAS, linear, liveryFor,
+  BRAND_SAIL, brandFieldPigment, composedClothHex, HOVER_DYE_CHROMA, inScarletGuard, SCARLET_GUARD, scarletSafe, brandSailCloth, DECK, DYE_MAX_SAT, farChromaLift, hexDistance, INDIGO_SEAS, linear, liveryFor,
   packSailBits, PALE_CANVAS, PEG_HEADER_FAMILIES, pegHeaderFor, SAIL_CREAM, SAIL_MOTIF_GEOMETRY, SAIL_MOTIFS, sailDye, sailMotifAt,
   setWoodblockLivery, SUMI_CLOTH, TITAN_MINERAL_LIVERY, TOPSIDE, TRIM, WB_NIGHT_CLOTH, WOODBLOCK_SHOALS_INVERSION, woodblockSailDye,
 } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
+import { FAR_BRAND_CHROMA } from "./fleet-far";
 import { TITANS } from "./titans";
 
 const ids = Array.from({ length: 400 }, (_, i) => `coin-${i}`);
@@ -247,6 +248,102 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
     } finally {
       setWoodblockLivery(false);
     }
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ Gate 1 committee fixes
+
+const lumaY = (hex: string) => { const c = linear(hex); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+
+describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)", () => {
+  it("guards a buffered hue band at Bengara-ochre chroma: [345°..360°) ∪ [0°..35°], S ≤ 0.44", () => {
+    expect(SCARLET_GUARD.minHueDeg).toBeLessThan(ALARM_SCARLET_BAND.minHueDeg);
+    expect(SCARLET_GUARD.maxHueDeg).toBeGreaterThan(ALARM_SCARLET_BAND.maxHueDeg);
+    expect(SCARLET_GUARD.maxSaturation).toBeLessThanOrEqual(0.44);
+    // the views-01 offender and the 347°–349° hues the old firewall missed
+    for (const hex of ["#bb3933", "#c93328", "#e0301e", "#c4304f", "#b8324a", "#d23a55"]) {
+      const out = scarletSafe(hex);
+      expect(inScarletGuard(out), `${hex} → ${out}`).toBe(false);
+      expect(isAlarmScarlet(out), `${hex} → ${out}`).toBe(false);
+      expect(hexToHsl(out).s, `${hex} → ${out}`).toBeLessThanOrEqual(SCARLET_GUARD.maxSaturation + 0.005);
+    }
+    // hue and lightness kept (a red brand prints as red ochre)
+    const ochre = hexToHsl(scarletSafe("#e0301e")), src = hexToHsl("#e0301e");
+    expect(Math.abs(ochre.hDeg - src.hDeg)).toBeLessThan(3);
+    expect(Math.abs(ochre.l - src.l)).toBeLessThan(0.02);
+    expect(isAlarmScarlet(WOODBLOCK_TOKENS.bengaraOchre)).toBe(false);
+  });
+
+  it("sweeps all brands: 0 / N composed near, far, hovered, sunlit and night cloth enter the One Scarlet band", () => {
+    expect(BRANDS.length).toBeGreaterThanOrEqual(549);
+    const hover = HOVER_DYE_CHROMA, far = FAR_BRAND_CHROMA, both = (1 + hover) * (1 + far) - 1;
+    const offenders = new Set<string>();
+    for (const b of BRANDS) for (const fam of FAMILIES) {
+      const w = woodblockSailDye(b.primary, fam, { secondary: b.secondary, id: b.id });
+      // a cloth without the lift bit prints without far or hover lift (fleet-far.ts hbSailLift)
+      const lifts = w.farLift ? [0, far, hover, both] : [0];
+      for (const hex of [w.cloth, w.accent]) {
+        for (const lift of lifts) for (const sun of [false, true]) for (const night of [0, 0.5, 1]) {
+          for (let scale = 1; scale > 0.04; scale -= 0.025) {
+            const out = composedClothHex(hex, { lift, sun, night, scale });
+            if (isAlarmScarlet(out)) offenders.add(`${b.id}/${fam} ${hex} lift ${lift} sun ${sun} night ${night} → ${out}`);
+          }
+        }
+        // the field and trim themselves sit at Bengara-ochre chroma in the guard band
+        expect(inScarletGuard(hex), `${b.id} ${hex}`).toBe(false);
+      }
+    }
+    expect([...offenders].slice(0, 10)).toEqual([]);
+    // the views-01 red sail beside USDC (usat-tether) now prints red ochre, sunlit and far
+    const usat = BRANDS.find((b) => b.id === "usat-tether");
+    if (usat) {
+      const w = woodblockSailDye(usat.primary, "usd", { secondary: usat.secondary, id: usat.id });
+      for (const hex of [w.cloth, w.accent]) expect(isAlarmScarlet(composedClothHex(hex, { sun: true, lift: w.farLift ? both : 0 }))).toBe(false);
+    }
+  });
+
+  it("keeps the hue sweep clear for any primary and a scarlet secondary", () => {
+    for (let h = 300; h < 420; h += 2) for (const S of [0.45, 0.62, 1]) for (const l of [0.25, 0.45, 0.6, 0.7]) {
+      const hex = `#${new THREE.Color().setHSL((h % 360) / 360, S, l, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
+      const w = woodblockSailDye(hex, "usd", { secondary: "#e0301e" });
+      for (const c of [w.cloth, w.accent]) for (const sun of [false, true]) for (const scale of [1, 0.7, 0.45, 0.3, 0.2]) {
+        expect(isAlarmScarlet(composedClothHex(c, { sun, scale })), `${hex} ${c}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe("Law 4 night sails (Gate 1 blocker)", () => {
+  it("lowers the night floor and caps an unselected sail's luminance at 0.15 linear Y, under the inhabited windows", () => {
+    expect(WB_NIGHT_CLOTH.floor).toBeCloseTo(0.2, 9);
+    expect(WB_NIGHT_CLOTH.dark).toBeCloseTo(0.26, 9);
+    expect(WB_NIGHT_CLOTH.maxY).toBeLessThanOrEqual(0.15);
+    let maxY = 0;
+    for (const b of BRANDS) {
+      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      for (const hex of [w.cloth, w.accent, PALE_CANVAS, SAIL_CREAM, PEG_CLOTH_PALETTE.reserve]) {
+        maxY = Math.max(maxY, lumaY(composedClothHex(hex, { sun: true, night: 1 })));
+      }
+    }
+    // 8-bit quantisation of the twin's output only
+    expect(maxY).toBeLessThanOrEqual(WB_NIGHT_CLOTH.maxY + 0.003);
+    // a selected sail is exempt from the cap but still non-emissive (the floor only scales it down)
+    const sel = lumaY(composedClothHex(PALE_CANVAS, { sun: true, night: 1, selected: true }));
+    expect(sel).toBeGreaterThan(WB_NIGHT_CLOTH.maxY);
+    expect(sel).toBeLessThan(lumaY(composedClothHex(PALE_CANVAS, { sun: true })));
+  });
+
+  it("pulls night chroma toward moonlit indigo: a saturated green or violet sail loses its chroma by night", () => {
+    for (const brand of ["#1fbf5a", "#26a17b", "#7b3fe4", "#8a2be2", "#f5ac37"]) {
+      const w = woodblockSailDye(brand, "usd", { id: brand });
+      const day = hexToHsl(composedClothHex(w.cloth, { sun: true })), night = hexToHsl(composedClothHex(w.cloth, { sun: true, night: 1, selected: true }));
+      expect(night.chroma, brand).toBeLessThan(day.chroma * 0.6);
+      expect(night.s, brand).toBeLessThan(0.6);
+    }
+    // the moonlit sun step is cool: the pale canvas reads blue of neutral by night, warm by day
+    const dayC = linear(composedClothHex(PALE_CANVAS, { sun: true })), nightC = linear(composedClothHex(PALE_CANVAS, { sun: true, night: 1, selected: true }));
+    expect(dayC[0]).toBeGreaterThan(dayC[2]);
+    expect(nightC[2]).toBeGreaterThan(nightC[0]);
   });
 });
 

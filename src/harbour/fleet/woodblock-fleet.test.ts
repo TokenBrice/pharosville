@@ -25,7 +25,7 @@ import {
 } from "./riding-lights";
 import { WOODBLOCK_CLOTH } from "./shaders/woodblock-fleet";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
-import { flagPigment, WB_NIGHT_CLOTH } from "./livery";
+import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
 import { FLEET_PAINT_TEXELS } from "./shaders/pose";
 import { hullProportions } from "./proportions";
@@ -184,19 +184,35 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
     expect(FAR_BRAND_CHROMA).toBeCloseTo(0.15, 9);
     expect(FAR_BRAND_DIM).toBeLessThan(0.2);
     expect(FLEET_FAR_FRAG).toContain("if (vSailDye.w > 2.5)");
-    expect(FLEET_FAR_FRAG).toContain(`1.0 + ${FAR_BRAND_CHROMA.toFixed(3)} * k * lift`);
+    // Law 4: the far lift is gated by (1 − uNight), so a night sail never boosts its chroma
+    expect(FLEET_FAR_FRAG).toContain(`1.0 + ${FAR_BRAND_CHROMA.toFixed(3)} * k * hbSailLift() * (1.0 - uNight)`);
     expect(FLEET_FAR_FRAG).toContain("mod(floor(floor(vPaintB.w + 0.5) / 128.0), 2.0)");
+    // the hover / selected lift takes the same firewall bit on brand cloth (One Scarlet through hover)
+    expect(FLEET_FAR_FRAG).toContain(`1.0 + ${HOVER_DYE_CHROMA.toFixed(3)} * smoothstep(0.05, 0.5, vFleetMisc.x) * hbSailLift()`);
+    // uNight is declared once, guarded, ahead of its first use in the fleet program
+    const fs = compile(true).shader.fragmentShader;
+    expect(fs.indexOf("uniform float uNight;")).toBeGreaterThan(-1);
+    expect(fs.indexOf("uniform float uNight;")).toBeLessThan(fs.indexOf("void hbFarCloth("));
     // the v2 law is kept for every other sail
     expect(FLEET_FAR_FRAG).toContain("c *= 1.0 - 0.2 * k;");
   });
 
-  it("raises the dark-cloth night floor (0.36 → 0.45) in the woodblock program only, as a multiplier (non-emissive)", () => {
-    expect(WB_NIGHT_CLOTH).toEqual({ floor: 0.36, dark: 0.45, darkL: 0.45 });
+  it("Law 4 night cloth in the woodblock program only: a lower floor, moonlit tint, indigo pull and a luminance cap (non-emissive)", () => {
+    expect(WB_NIGHT_CLOTH).toMatchObject({ floor: 0.2, dark: 0.26, darkL: 0.45, maxY: 0.15 });
     const v3 = compile(true).shader.fragmentShader, v2 = compile(false).shader.fragmentShader;
     const floor = `mix(1.0, mix(${WB_NIGHT_CLOTH.floor.toFixed(3)}, ${WB_NIGHT_CLOTH.dark.toFixed(3)}, wbDark), uNight)`;
     expect(v3).toContain(floor);
     expect(v3).toContain("float wbDark = vSailDye.w > 2.5 ? mod(floor(floor(vPaintB.w + 0.5) / 64.0), 2.0) : 0.0;");
+    // the sunlit step takes the cool moon by night; the cloth's chroma is pulled toward moonlit indigo
+    expect(v3).toContain("vec3 wbClothSun = mix(uWbClothSun, ");
+    expect(v3).toContain(`cloth = wbAizuri(cloth, 1.0 - ${WB_NIGHT_CLOTH.indigo.toFixed(3)} * uNight);`);
+    // an unselected sail's display luminance is capped by night, after the rim, before the aizuri-e / Shoals
+    const cap = v3.indexOf(`min(1.0, ${WB_NIGHT_CLOTH.maxY.toFixed(3)} / max(wbSailY, 1e-4))`);
+    expect(cap).toBeGreaterThan(v3.indexOf("outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;"));
+    expect(cap).toBeLessThan(v3.indexOf("if (uWbShoals.w > 0.5) {"));
+    expect(v3).toContain("float wbCapK = uNight * (1.0 - smoothstep(0.05, 0.25, vFleetMisc.x));");
     expect(v2).not.toContain("wbDark");
+    expect(v2).not.toContain("wbSailY");
   });
 
   it("partly exempts Atlas-enlarged sails from the haze on v3; v2 keeps its own exemption", () => {

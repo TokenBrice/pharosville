@@ -24,7 +24,7 @@ import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, Glyp
 import { FLEET_PAINT_TEXELS } from "./shaders/pose";
 import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
 import { FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { MastSignals } from "./storm-cones-mast";
@@ -35,7 +35,7 @@ import { approach, hash01, indexVariants, pickVariant, pegLampsLive, sternLampLi
 import { ensureGustService } from "../weather/gust";
 import { inPoly, seaZones } from "../ui/places";
 import { titanFor } from "./titans";
-import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM } from "./livery";
+import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM, woodblockLiveryActive } from "./livery";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import { fleetShadowFrustum, rigRadius } from "./visibility";
 import { castFadeUniforms, contactShare } from "../world/shadow-casters";
@@ -191,9 +191,12 @@ interface WreckPose { inst: number; x: number; z: number; h: number; scale: numb
 interface WreckStaging { instances: WreckPose[]; boards: EpitaphBoards | null; pieces: CovePiece[]; marks: CoveMark[]; lamps: Array<[number, number, number]> }
 interface FleetStaging { commits: Array<() => void>; allocated: number[] }
 
-/** The sail's own paint inputs (paintFor): titan hull key, secondary brand colour, the coin (its motif). */
-interface SailPaintOptions { titan?: string | null; secondary?: string | null; coinId?: string | null }
-const sailPaintOf = (boat: Boat, titan: string | null): SailPaintOptions => ({ titan, secondary: boat.brandSecondary ?? null, coinId: boat.id });
+/**
+ * The sail's own paint inputs (paintFor): titan hull key, secondary brand colour, the coin (its motif), and whether
+ * she rides in Reserve Anchorage (the v3 press then prints RESERVE_LINEN, mode 1, never the kit canvas).
+ */
+interface SailPaintOptions { titan?: string | null; secondary?: string | null; coinId?: string | null; reserve?: boolean }
+const sailPaintOf = (boat: Boat, titan: string | null, reserve: boolean): SailPaintOptions => ({ titan, secondary: boat.brandSecondary ?? null, coinId: boat.id, reserve });
 
 /** A moored hull's cat's-paw sheer side, fixed by her id. */
 const sheerOf = (id: string): number => (hash01(id + "#sheer") < 0.5 ? 1 : -1);
@@ -619,8 +622,10 @@ export class FleetSystem implements WorldSystem {
    */
   private paintFor(id: string | null, family: string, brandColor: string | null, sail: SailPaintOptions = {}): Float32Array {
     const p = new Float32Array(PAINT_TEXELS * 4), o = 0;
-    if (brandColor) {
-      const d = sailDye(brandColor, family, { titan: sail.titan ?? null, secondary: sail.secondary ?? null, id: sail.coinId ?? id });
+    // Reserve Anchorage under the v3 press: RESERVE_LINEN (mode 1), zero brand tint; the v2 press keeps the kit canvas
+    const reserveLinen = !!sail.reserve && woodblockLiveryActive();
+    if (brandColor || reserveLinen) {
+      const d = sailDye(brandColor ?? PEG_CLOTH_PALETTE.reserve, family, { titan: sail.titan ?? null, secondary: sail.secondary ?? null, id: sail.coinId ?? id, reserve: reserveLinen });
       p.set(d.rgb, o + 16); p[o + 19] = d.mode;
       if (d.ext) p.set(d.ext, o + 20);
     }
@@ -758,7 +763,7 @@ export class FleetSystem implements WorldSystem {
     if (prev) {
       // `dead` is the coin's state; `wrecked` is how she is drawn this frame (a dead coin under tow is afloat, 07-M6)
       const reserveChanged = prev.reserve !== reserve;
-      const paintChanged = prev.source.brandColor !== boat.brandColor || prev.source.brandSecondary !== boat.brandSecondary || prev.variant.family !== variant.family || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
+      const paintChanged = prev.source.brandColor !== boat.brandColor || prev.source.brandSecondary !== boat.brandSecondary || prev.variant.family !== variant.family || prev.source.rig !== boat.rig || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
       if (prev.variant !== variant || prev.scale !== scale || prev.dead !== wrecked) {
         const geomFull = this.geomIds.get(variant.id)!;
         const geomLod = this.geomIds.get(`${variant.id}#lod`) ?? geomFull;
@@ -778,7 +783,8 @@ export class FleetSystem implements WorldSystem {
           geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: radius * scale, bollardSlot: null });
       }
       if (prev.source.brandColor !== boat.brandColor) { prev.brand.set(boat.brandColor); flagPigment(boat.brandColor, prev.flagBrand); }
-      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null));
+      // the peg family is the coin's rig (a Titan's kit family is "titan"); the Titan hull key still picks her dye
+      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
       if (prev.source.nullPeg !== boat.nullPeg || reserveChanged) {
         prev.reading = sternLampLit(boat, "under-way"); prev.lit = sternLampLit(boat, "moored");
       }
@@ -807,7 +813,7 @@ export class FleetSystem implements WorldSystem {
       swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
     if (staging) { staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false); rec.posed = false; }
-    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, variant.family, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null));
+    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
     return rec;
   }
 

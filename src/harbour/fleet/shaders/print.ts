@@ -2,7 +2,7 @@ import { FLEET_FAR_FRAG } from "../fleet-far";
 import { SAIL_LIGHT_GLSL } from "../sail-light-glsl";
 import { WAVES } from "../../ocean/waves";
 import { PEG_CLOTH_PALETTE } from "../../world/woodblock-palette";
-import { linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM, SAIL_MOTIF_GEOMETRY } from "../livery";
+import { linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM, SAIL_MOTIF_GEOMETRY, sailMotifAt } from "../livery";
 
 /**
  * E04 coins as print (O5-I1/I2/I6, O1-I2; operator ruling V1, a promise amendment of v1.4.1's full-contrast emblems):
@@ -41,6 +41,8 @@ const lin = (hex: string) => `vec3(${linear(hex).map((v) => v.toFixed(4)).join("
  */
 export const SAIL_BORDER = { min: 0.022, max: 0.09, px: 1.25 } as const;
 const MG = SAIL_MOTIF_GEOMETRY;
+/** The foot of the ruled peg header (its band and keyline) in sail v: the inset frame starts below it. */
+export const SAIL_HEADER_END = PEG_HEADER.depth + 2 * PEG_HEADER.keyline;
 export const BRAND_CLOTH_GLSL = /* glsl */ `
 const vec3 HB_PEG_HEAD[5] = vec3[5](vec3(0.0), ${PEG_HEADER_FAMILIES.map((f) => lin(PEG_CLOTH_PALETTE[f])).join(", ")});
 const vec3 HB_SAIL_CREAM = ${lin(SAIL_CREAM)};
@@ -56,15 +58,25 @@ float hbSailMotif(float id, vec2 su, vec2 sw) {
   float am = max(a.x, a.y);
   return 1.0 - smoothstep(${f3(MG.frame)} - am, ${f3(MG.frame)} + am, min(min(su.x, 1.0 - su.x), min(su.y, 1.0 - su.y)));
 }
+// The bold border frame (motif 5) is inset: it starts inside the cream hem (bw) and, on a non-USD sail, below the
+// ruled peg header (top), so neither erases it at the Atlas, where the hem is at its widest. am: the uv per pixel.
+float hbSailFrame(vec2 su, float am, float bw, float top) {
+  float d = min(min(su.x, 1.0 - su.x), min(1.0 - su.y, su.y - top)) - bw, a = 0.5 * am + 1e-4;
+  return smoothstep(-a, a, d) * (1.0 - smoothstep(${f3(MG.frame)} - a, ${f3(MG.frame)} + a, d));
+}
 // texel 5 bits (livery.packSailBits): motif + 8 × header + 64 × dark night floor + 128 × far chroma lift
 float hbSailBit(float bits, float unit, float span) { return mod(floor(bits / unit), span); }
 vec3 hbBrandCloth(vec3 field, vec4 trimBits, vec2 su, vec2 sw, float role) {
   float bits = floor(trimBits.w + 0.5);
   vec3 trim = hbDyeChroma(trimBits.rgb);
-  vec3 c = mix(field, trim, hbSailMotif(hbSailBit(bits, 1.0, 8.0), su, sw));
+  float motif = hbSailBit(bits, 1.0, 8.0), header = hbSailBit(bits, 8.0, 8.0);
+  // a thin pale cream border edge round the dyed sail (≥ ~1 px, never more than a hem's width)
+  float e = min(min(su.x, 1.0 - su.x), min(su.y, 1.0 - su.y)), am = max(sw.x, sw.y);
+  float bw = clamp(${f3(SAIL_BORDER.px)} * am, ${f3(SAIL_BORDER.min)}, ${f3(SAIL_BORDER.max)});
+  float m = motif > 4.5 ? hbSailFrame(su, am, bw, header > 0.5 ? ${f3(SAIL_HEADER_END)} : 0.0) : hbSailMotif(motif, su, sw);
+  vec3 c = mix(field, trim, m);
   if (role > 2.5) c = trim;                                  // a titan's head band: the trim
   else if (role > 1.5) c = mix(c, HB_SAIL_CREAM, 0.12);      // upper sails a breath lighter
-  float header = hbSailBit(bits, 8.0, 8.0);
   if (header > 0.5) {
     // the peg-currency header band (non-USD), ruled off from the cloth by a sumi keyline
     float aa = sw.y + 1e-4;
@@ -73,12 +85,37 @@ vec3 hbBrandCloth(vec3 field, vec4 trimBits, vec2 su, vec2 sw, float role) {
     c = mix(c, HB_PEG_HEAD[int(clamp(header, 1.0, 4.0))], head);
     c = mix(c, vec3(0.018, 0.024, 0.032), rule * 0.85);
   }
-  // a thin pale cream border edge round the dyed sail (≥ ~1 px, never more than a hem's width)
-  float e = min(min(su.x, 1.0 - su.x), min(su.y, 1.0 - su.y)), am = max(sw.x, sw.y);
-  float bw = clamp(${f3(SAIL_BORDER.px)} * am, ${f3(SAIL_BORDER.min)}, ${f3(SAIL_BORDER.max)});
   return mix(c, HB_SAIL_CREAM, 1.0 - smoothstep(bw, bw + am + 1e-4, e));
 }
 `;
+
+/**
+ * CPU twin of hbBrandCloth's coverage (tests): the share of the sail (uv) that composites to the trim colour for a
+ * motif, at a screen derivative `am` (uv per pixel, isotropic), with or without a peg header, after the header,
+ * its keyline and the cream hem print over it.
+ */
+export function brandClothTrimShare(motif: number, am: number, header: boolean, n = 160): number {
+  const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const a = am + 1e-4, bw = Math.min(Math.max(SAIL_BORDER.px * am, SAIL_BORDER.min), SAIL_BORDER.max), top = header ? SAIL_HEADER_END : 0;
+  const g = SAIL_MOTIF_GEOMETRY;
+  let sum = 0;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const u = (i + 0.5) / n, v = (j + 0.5) / n;
+    let m: number;
+    if (motif === 5) {
+      const d = Math.min(u, 1 - u, 1 - v, v - top) - bw, fa = 0.5 * am + 1e-4;
+      m = ss(-fa, fa, d) * (1 - ss(g.frame - fa, g.frame + fa, d));
+    } else m = [0, 1, 2, 3, 4].includes(motif) ? sailMotifAt(motif, u, v) : 0;
+    if (header) {
+      const head = 1 - ss(PEG_HEADER.depth - a, PEG_HEADER.depth + a, v);
+      const rule = 1 - ss(PEG_HEADER.keyline - a, PEG_HEADER.keyline + a, Math.abs(v - (PEG_HEADER.depth + PEG_HEADER.keyline)));
+      m *= (1 - head) * (1 - 0.85 * rule);
+    }
+    const e = Math.min(u, 1 - u, v, 1 - v);
+    sum += m * ss(bw, bw + a, e);
+  }
+  return sum / (n * n);
+}
 const HULL_WAVE_SUM = WAVES.map(
   (wv) => `${f6(wv.amp)} * sin(${f6(wv.k)} * dot(vec2(${f6(wv.dirX)}, ${f6(wv.dirZ)}), p) - ${f6(wv.w)} * t)`,
 ).join(" + ");
