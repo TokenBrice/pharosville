@@ -178,6 +178,8 @@ export interface WoodblockSurfaceOptions {
   patternAttr?: boolean | undefined;
   /** Instanced HBVG flora (WB_VEG, hb_wb_foliage only): gust sway, seasons, per-instance tint and ink id. */
   veg?: boolean | undefined;
+  /** Instanced HBGC ground cover (WB_GC, hb_wb_groundcover): see {@link WoodblockMaterials.groundCover}. */
+  gc?: boolean | undefined;
   key?: string | undefined;
 }
 
@@ -213,6 +215,8 @@ export class WoodblockMaterials {
   readonly shared: WoodblockUniforms;
   /** The world uniforms only the WB_VEG flora reads (wind sway and the season), same objects as the kit's. */
   readonly vegUniforms: WoodblockUniforms;
+  /** The WB_GC ground cover's own uniforms: the seasonal wildflower scale (GroundCoverSystem writes it). */
+  readonly gcUniforms: { uWbFlowerScale: THREE.IUniform<number> } = { uWbFlowerScale: { value: 1 } };
   private readonly mood = blendMood({ noon: 1 });
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private lite = false;
@@ -257,18 +261,28 @@ export class WoodblockMaterials {
 
   /** A woodblock program for one source material on one object (cached; per-material uniforms only differ). */
   surface(kind: WoodblockKind, opts: WoodblockSurfaceOptions = {}): THREE.ShaderMaterial {
-    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}|${opts.veg ? 1 : 0}`;
+    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}|${opts.veg ? 1 : 0}|${opts.gc ? 1 : 0}`;
     let m = this.materials.get(key);
     if (!m) {
       m = createWoodblockSurface({
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
         emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
         lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
-        veg: opts.veg ? this.vegUniforms : undefined,
+        veg: opts.veg || opts.gc ? this.vegUniforms : undefined,
+        gc: opts.gc ? this.gcUniforms : undefined,
       });
       this.materials.set(key, m);
     }
     return m;
+  }
+
+  /**
+   * The one hb_wb_groundcover program every ground-cover archetype draws with (WB_GC over hb_wb_foliage): MRT colour +
+   * thin silhouette ink, the HBGC instance frame, gust sway, shin-hanga seasons and the Law 4 night clamp. Shared: the
+   * owner (GroundCoverSystem) never disposes it; HB_LITE follows setLite() like every other woodblock program.
+   */
+  groundCover(): THREE.ShaderMaterial {
+    return this.surface("foliage", { gc: true, key: "groundcover", side: THREE.DoubleSide });
   }
 
   /** Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. */

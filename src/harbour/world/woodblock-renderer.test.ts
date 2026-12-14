@@ -56,7 +56,8 @@ import { AIZURI_EASE_S, easeAizuriSat } from "./woodblock-materials";
 import {
   EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_WINDOW_TINT,
 } from "./shaders/woodblock";
-import { WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
+import { KEYLINE_CREASE, WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
+import { WB_TERRAIN_CRAFT, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
 import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 
@@ -1078,5 +1079,68 @@ describe("Waterline soffit caustics and the arch sea-mist (Wave 3)", () => {
     expect(emissiveRoleOf("acropolis_window_emissive hb_window")).toBe("window");
     expect(emissiveRoleOf("fire_core hb_civic_glow")).toBe("civic");
     expect(emissiveRoleOf("furnace_glow hb_civic_glow")).toBe("civic");
+  });
+});
+
+describe("Wave 3B: shin-hanga terrain craft and the clean keyline crease", () => {
+  const terrainBlock = (src: string) => src.slice(src.indexOf("#ifdef WB_TERRAIN\n  // limestone / basalt strata"), src.indexOf("#ifdef WB_ARCH\n  // procedural architectural carving"));
+
+  it("washes the up-facing lawns in a low-frequency bokashi (±7 % value, warm/cool drift) with a fwidth-faded dry-brush stipple", () => {
+    expect(WB_TERRAIN_CRAFT.washValue).toBeCloseTo(0.07, 6);
+    expect(WB_TERRAIN_CRAFT.washHue).toBeGreaterThan(0);
+    expect(WB_TERRAIN_CRAFT.washHue).toBeLessThanOrEqual(0.07);
+    expect(WB_TERRAIN_CRAFT.washM).toBeGreaterThanOrEqual(25); // low frequency: tens of metres per swell of the wash
+    const t = terrainBlock(WOODBLOCK_FRAG);
+    expect(t).toContain("float lawn = smoothstep(0.7, 0.85, n.y);");
+    expect(t).toContain("albedo *= 1.0 + 0.07 * wash * lawn;");
+    expect(t).toMatch(/vec3\(1\.0 \+ 0\.045 \* wash, 1\.0, 1\.0 - 0\.045 \* wash\)/);
+    // the stipple is mean-preserving and fades to its mean pigment once its period spans too few pixels
+    expect(t).toContain("lawn * wbCarveFade(fwidth(sq.x) + fwidth(sq.y))");
+    expect(t).not.toMatch(/floor\(sq/); // no blocky hash cells on the lawn
+  });
+
+  it("darkens damp moss at terrace / boulder feet and grounds them on a firmer cool-Prussian AO ramp", () => {
+    expect(WB_TERRAIN_CRAFT.mossAo).toBe(0.75);
+    expect(isAlarmScarlet(WB_TERRAIN_CRAFT.moss)).toBe(false);
+    const t = terrainBlock(WOODBLOCK_FRAG);
+    expect(t).toContain("float damp = 1.0 - smoothstep(0.4, 0.75, clamp(vWbColor.a, 0.0, 1.0));");
+    expect(WB_TERRAIN_CRAFT.aoRamp).toEqual([0.25, 0.92]);
+    expect(WOODBLOCK_FRAG).toContain("smoothstep(0.25, 0.92, ao)");
+    // the other kinds keep their ramp
+    expect(WOODBLOCK_FRAG).toContain("col *= mix(0.62 * wbHue(uWbCoolShadow, 0.5), vec3(1.0), smoothstep(0.15, 0.85, ao));");
+  });
+
+  it("courses steep light stone into staggered hand-dressed blocks and softens the terrain wrap", () => {
+    const t = terrainBlock(WOODBLOCK_FRAG);
+    expect(t).toContain("float masonry = smoothstep(0.55, 0.85, 1.0 - abs(n.y)) * (1.0 - basalt)");
+    expect(t).toContain(`float crow = fuv.y / ${WB_TERRAIN_CRAFT.courseM.toFixed(1)};`);
+    expect(t).toContain("+ 0.5 * mod(floor(crow), 2.0)"); // staggered
+    expect(t).toContain("wbSeamW(ccol, cFw, 0.02)");     // fwidth of the continuous coordinate (no tick at each joint)
+    expect(WB_TERRAIN_CRAFT.wrap).toBeGreaterThan(0);
+    expect(WB_TERRAIN_CRAFT.wrap).toBeLessThanOrEqual(0.2);
+    expect(WOODBLOCK_FRAG).toContain("float lambert = clamp((ndl + 0.12) / 1.12, 0.0, 1.0);");
+  });
+
+  it("raises the normal-crease keyline to ~68° and softens interior terrain / thin creases; silhouettes and ids untouched", () => {
+    expect(KEYLINE_CREASE.lo).toBeGreaterThanOrEqual(0.6);
+    const deg = (Math.acos(1 - KEYLINE_CREASE.lo) * 180) / Math.PI;
+    expect(deg).toBeGreaterThan(64);
+    expect(deg).toBeLessThan(72);
+    expect(KEYLINE_CREASE.hi).toBeGreaterThan(KEYLINE_CREASE.lo);
+    // the terrain ink band holds hb_wb_terrain's packed weight and nothing else the press writes
+    const packed = (ink: number) => Math.floor(ink * 31 + 0.5) / 31;
+    const inBand = (ink: number) => packed(ink) >= KEYLINE_CREASE.terrainInk[0] && packed(ink) < KEYLINE_CREASE.terrainInk[1];
+    expect(inBand(WOODBLOCK_KIND_FLAGS.terrain.ink)).toBe(true);
+    for (const k of ["arch", "foliage", "emissive"] as const) expect(inBand(WOODBLOCK_KIND_FLAGS[k].ink)).toBe(false);
+    const cam = new THREE.PerspectiveCamera();
+    const composite = new WoodblockCompositePass(new WoodblockMRTPass(new THREE.Scene(), cam), cam);
+    const frag = (composite as unknown as { fullscreenMaterial: THREE.ShaderMaterial }).fullscreenMaterial.fragmentShader;
+    expect(frag).not.toContain("smoothstep(0.42, 0.76");
+    expect(frag.match(/smoothstep\(0\.62, 0\.86, 1\.0 - dot\(nc, wbOctDecode\(r[12]\.rg\)\)\)/g)).toHaveLength(2);
+    expect(frag).toContain("crease *= mix(1.0, 0.60, max(terrainInk, thin));");
+    // silhouettes, object-id edges and the coping-lip depth steps keep their full ink
+    expect(frag).toContain("idEdge = max(idEdge, near1 * step(0.5, abs(floor(r1.b * 255.0 + 0.5) - oid)));");
+    expect(frag).toContain("max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85))");
+    composite.dispose();
   });
 });
