@@ -5,6 +5,7 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 import { describe, expect, it } from "vitest";
 import manifestJson from "../../../public/harbour/kit/manifest.json";
 import airDrafts from "../sim/hull-air-drafts.json";
+import { assertRigAirDrafts, type AirDraftRow } from "../../../scripts/harbour/rig-air-draft.mjs";
 import { HULL_PROPORTION_VARIANCE, hullProportions } from "./proportions";
 import { approach, indexVariants, MOORED_LIT, pegLampsLive, pickInBucket, pickVariant, sternLampLit, targetSwing, wreckScale } from "./variants";
 
@@ -240,5 +241,22 @@ describe("Wave 4A hulls stay inside their class envelopes", () => {
       const lod = await bounds(h.lod!);
       expect(lod.max.y, `${id} LOD top`).toBeLessThanOrEqual(airDraft);
     }
+  }, 60_000);
+});
+
+describe("rig air-draft guard (Gate 4 #9, build-asset-registry.mjs)", () => {
+  it("passes the shipped kit: every hull's real rigged peak is under her class's bridge air draft", async () => {
+    const rows = await assertRigAirDrafts(".");
+    expect(rows).toHaveLength(KIT.length);
+    // the lateens' yard peaks stand above their own recorded masthead, covered by a taller class peer
+    for (const id of ["usd_akatos_boat", "usd_lembos_small", "usd_myoparo_medium"]) {
+      const r = rows.find((x) => x.id === id)!;
+      expect(r.peak, id).toBeGreaterThan((airDrafts as AirDraftRow[]).find((h) => h.id === id)!.masthead_m);
+    }
+  }, 60_000);
+
+  it("fails the build when a peer edit lowers a class's clearance below a lateen yard peak", async () => {
+    const lowered = (airDrafts as AirDraftRow[]).map((h) => h.class === "boat" ? { ...h, masthead_m: Math.min(h.masthead_m, 7.4) } : h);
+    await expect(assertRigAirDrafts(".", lowered)).rejects.toThrow(/usd_akatos_boat peak 7\.\d+ m > 7\.400 m/);
   }, 60_000);
 });

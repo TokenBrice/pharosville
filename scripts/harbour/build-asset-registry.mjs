@@ -8,6 +8,7 @@ import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import sharp from "sharp";
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
+import { assertRigAirDrafts } from "./rig-air-draft.mts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -18,6 +19,10 @@ async function walk(dir) {
 }
 
 export async function buildAssetRegistry(output) {
+  // Gate 4: a hull's air draft is her class's (hull-air-drafts.json masthead_m), never her own rig: a lateen's yard
+  // peak stands 1.2-2.3 m above its recorded masthead and is covered only by a taller class peer. Measure every kit
+  // hull's real peak (set + furled, full + LOD) and refuse to ship a kit where any rig tops its class's bridge clearance.
+  await assertRigAirDrafts(root);
   const registry = { version: 1, release: "", urls: {}, models: {}, preloads: [], files: [] };
   const emit = async (name, bytes, encoding = null, type = null) => {
     const digest = sha(bytes), url = `/harbour/_immutable/${digest.slice(0, 24)}/${name}`;
@@ -169,5 +174,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!process.argv.includes("--output") || !output) throw new Error("Usage: node scripts/harbour/build-asset-registry.mjs --output DIR");
   await mkdir(resolve(output), { recursive: true });
   const registry = await buildAssetRegistry(resolve(output));
-  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 73/17 packs and sea RGBA/coast verified`);
+  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 73/17 packs, sea RGBA/coast and rig air drafts verified`);
 }

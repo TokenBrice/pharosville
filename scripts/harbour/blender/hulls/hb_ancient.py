@@ -218,9 +218,11 @@ class AncientRig(Rig):
     ROLL_SLIM = 0.22
 
     def square(s, mb, mx, zy, span, zb, span_b, emblem=False, belly=0.06, nu=3, nv=2,
-               roach=0.0, scallop=0.0, asym=False):
+               roach=0.0, scallop=0.0, asym=False, yard_r=None, cover=False):
         """Square sail hung from a braced yard, its furled roll slimmed to ROLL_SLIM (0.22).
-        Optional sculpted parameters (roach, scallop, asym) default off for Seam S-4 compatibility."""
+        Optional sculpted parameters (roach, scallop, asym) default off for Seam S-4 compatibility.
+        yard_r (Gate 4): the yard's radius at its slings; the furled roll is then seated on the yard (seat_roll):
+        collapsed inside it under a brailed bundle (cover=True), else lying flush on top of it, never floating."""
         n0 = len(mb.v)
         if roach == 0.0 and scallop == 0.0 and not asym:
             super().square(mb, mx, zy, span, zb, span_b, emblem=emblem, belly=belly, nu=nu, nv=nv)
@@ -264,6 +266,36 @@ class AncientRig(Rig):
             d = mb.vf[i] - c
             al = d.dot(ax)
             mb.vf[i] = c + ax * al + (d - ax * al) * s.ROLL_SLIM
+        if yard_r is not None:
+            s.seat_roll(mb, n0, mx, zy, span, yard_r, collapse=cover)
+
+    def seat_roll(s, mb, n0, mx, zy, span, yard_r, collapse=False):
+        """Gate 4: put a furled roll (mb.vf[n0:]) on its braced yard (axis through mx + r_mast * 0.6 at zy, tapering
+        to 0.55 of yard_r at the arms): collapsed inside the yard when a brailed bundle hangs from it (the bundle is
+        the furled course; a second bar above it read as a floating double spar), else lying flush on top of it
+        (its underside inside the spar: no air gap). hull-kit.ts does the same at bake time (and gathers a roll on a
+        bundle's yard inside the bundle's span) for every GLB."""
+        br = s._brace(mx)
+        ax = Matrix.Rotation(s.BRACE, 3, 'Z') @ Vector((0, 1, 0))
+        up = Vector((0, 0, 1))
+        pts = mb.vf[n0:]
+        if not pts:
+            return
+        yc = br(Vector((mx + s.r_mast * 0.6, 0, zy)))
+        c = sum(pts, Vector()) / len(pts)
+        rr = max(((p - c) - ax * (p - c).dot(ax)).length for p in pts) or 1e-3
+        low = min(((p - c) - ax * (p - c).dot(ax)).z for p in pts)
+        half = max(1e-3, span / 2)
+        for i in range(n0, len(mb.vf)):
+            d = mb.vf[i] - c
+            al = d.dot(ax)
+            radial = d - ax * al
+            a = (c - yc).dot(ax) + al
+            if collapse:
+                mb.vf[i] = yc + ax * a + radial * min(1.0, 0.3 * yard_r / rr)
+            else:
+                r_loc = yard_r * (1.0 - 0.45 * min(1.0, abs(a) / half))
+                mb.vf[i] = yc + ax * a + up * (0.6 * r_loc - low) + radial
 
     def course(s, mx, zy, span, zb, span_b, emblem=True, belly=0.06, nu=3, nv=3, cover=True,
                top=None, sculpted=False):
@@ -274,7 +306,7 @@ class AncientRig(Rig):
             nv = 5 if big else 4
             s.yard(mx, zy, span, s.r_mast * 0.5, paint=8.0)
             s.square(s.main_sq, mx, zy, span, zb, span_b, emblem=emblem, belly=0.102, nu=nu, nv=nv,
-                     roach=0.045, scallop=0.007, asym=True)
+                     roach=0.045, scallop=0.007, asym=True, yard_r=s.r_mast * 0.5, cover=cover)
             if top is not None:
                 s.yard_rigging(mx, zy, span, top, braces=True)
             s.lod['squares'].append((mx, zb, zy, span_b, span))
@@ -402,7 +434,7 @@ class AncientRig(Rig):
         s.yard(mxy, zy, span, s.r_mast * 0.35, paint=8.0 if sculpted else None)
         if sculpted:
             s.square(s.main_sq, mxy, zy, span, zy - sh, span * 0.95, emblem=False,
-                     belly=0.12, nu=nu, nv=nv, roach=0.06, scallop=0.01, asym=True)
+                     belly=0.12, nu=nu, nv=nv, roach=0.06, scallop=0.01, asym=True, yard_r=s.r_mast * 0.35)
             s.yard_rigging(mxy, zy, span, top, braces=False)
         else:
             s.square(s.main_sq, mxy, zy, span, zy - sh, span * 0.95, emblem=False, nu=nu, nv=nv)
@@ -427,7 +459,10 @@ class AncientRig(Rig):
             r = 0.08 + 0.022 * s.L * (1 - v)
             th = math.pi * (0.2 + 1.4 * v)
             return br(Vector((x0 + 0.05, (-span / 2 + span * u) * 0.8 * (1 - 0.5 * v), zy + 0.18))) + r * (math.cos(th) * fwd + math.sin(th) * up) * 0.55
+        n0 = len(s.extra.vf)
         hb_hulls.patch(s.extra, nu, nv, P, Pf, s.sch['cloth'], uv=lambda u, v: (u, v), uv2=lambda u, v: (-4.0, -4.0), smooth=True, tri_head=True)
+        # Gate 4: rolled down into the main yard with the brailed course (it sat a clear 3-20 cm above it)
+        s.seat_roll(s.extra, n0, mx, zy, span / 0.62, s.r_mast * 0.5, collapse=True)
         s.lod['squares'].append((mx, zy + 0.12, zh, span, 0.05))
 
     # -------------------------------------------------- Wave 4A: lateen / settee sail as a swinging boom group
@@ -509,9 +544,9 @@ class AncientRig(Rig):
                 cover.face((r0[j][0], r0[j2][0], r1[j2][0], r1[j][0]), (shade, shade, shade), 0, smooth=True, jitter=0.0)
         cover.face([v for v, _ in rings[-1]], (0.85, 0.85, 0.85), jitter=0.0)
         cover.face([v for v, _ in rings[0]][::-1], (0.85, 0.85, 0.85), jitter=0.0)
-        s.groups.append(dict(name=name, G=G, boom=boom, gaff=gaff, sail=sail, cover=cover,
+        s.groups.append(dict(name=name, G=G, boom=boom, gaff=gaff, sail=sail, cover=cover, lateen=True,
                              sail_name=sail_name or ('sail_main' if emblem else 'sail' + name[4:]), E=C, Pk=Pk_s, Th=Th))
-        s.lod['lateens'].append(dict(F=F.copy(), Pk=Pk.copy(), T=T.copy(), C=C.copy(), Th=Th.copy(), Ps=Pk_s.copy(),
+        s.lod['lateens'].append(dict(name=name, F=F.copy(), Pk=Pk.copy(), T=T.copy(), C=C.copy(), Th=Th.copy(), Ps=Pk_s.copy(),
                                      nd=nd.copy(), rf=rf))
         return T, C, Th, Pk_s
 
@@ -796,10 +831,11 @@ class AncientRig(Rig):
             s.deck.face((r_a[k], r_b[k], r_b[k + 1], r_a[k + 1]), c_use, 0, smooth=True, jitter=0.01, paint=paint)
         s.deck.backface(g0, dark=0.72)
 
-    def gable_house(s, x0, x1, wfrac, h, col=None, roof=None, porch=False, paint=0.0):
-        """Classical Mediterranean deckhouse with pitched tiled gable roof and optional colonnaded porch."""
+    def gable_house(s, x0, x1, wfrac, h, col=None, roof=None, porch=False, paint=0.0, z_base=None):
+        """Classical Mediterranean deckhouse with pitched tiled gable roof and optional colonnaded porch.
+        z_base: the floor it stands on (default the deck at its middle; an upper storey passes its lower room's top)."""
         H, S = s.H, s.S
-        z = H.deck((x0 + x1) * 0.5)
+        z = H.deck((x0 + x1) * 0.5) if z_base is None else z_base
         w = min(H.half(x0), H.half(x1)) * 2 * wfrac
         col = col or s.sch['house']
         roof = roof or s.sch['roof']
@@ -1017,6 +1053,14 @@ class AncientRig(Rig):
     def build_nodes(s, coll=None):
         root, objs = super().build_nodes(coll)
         heel = [c for c in root.children if c.name.split('.')[0] == '_heel'][0]
+        # Gate 4: a lateen group is ALOFT rig (its furled cloth and cover hang from the yard, metres above the deck):
+        # extras hb_aloft = 1 so the runtime strikes them with the spars (hull-kit.ts aMeta.w = -1, shaders/pose.ts)
+        for g in s.groups:
+            if g.get('lateen'):
+                sfx = g['name'][4:]
+                for nm in (g['name'] + '_spar', 'gaff' + sfx, g['sail_name'], 'sail_cover' + sfx):
+                    if nm in objs:
+                        objs[nm]['hb_aloft'] = 1
         for mb, nm, mat in ((s.cover_y, 'sail_cover', 'hb_cover'), (s.oars, 'oars', 'hb_opaque'),
                             (s.lamp, 'stern_lantern_glass', 'hb_emissive'), (s.win, 'stern_windows', 'hb_fleet_window')):
             if mb.f:
@@ -1295,7 +1339,9 @@ def build_ancient(vid, family, rig, cls, sch, coll=None, seed=0, n_sec=None, L=N
         wh = min(H.half(x0h), H.half(x1h)) * 1.30
         box2(R.deck, x0h, -wh / 2, zh - 0.08, x1h, wh / 2, zh + 0.62 * S, PAL['whitewash'], PT['render'], skip=('-z',))
         box2(R.deck, x1h - 0.01, -wh * 0.15, zh + 0.04, x1h + 0.04, wh * 0.15, zh + 0.48 * S, PAL['timber_dark'], PT['boards'], skip=('-x', '-z'))
-        R.gable_house(x0h + 0.015 * L, x1h - 0.03 * L, 0.48, 0.42 * S, col=PAL['timber_pale'], roof=sch['roof'])
+        # Gate 4: the upper room stands ON the lower cabin (it was buried inside it); a low timber room (0.34 S walls)
+        # so its blue ridge stays > 1.3 m under the main clew
+        R.gable_house(x0h + 0.015 * L, x1h - 0.03 * L, 0.48, 0.34 * S, col=PAL['timber_pale'], roof=sch['roof'], z_base=zh + 0.62 * S)
         for sd in (-1, 1):
             box2(R.deck, x0h, sd * wh * 0.5 - 0.03 * S, zh + 0.62 * S, x1h, sd * wh * 0.5 + 0.03 * S, zh + 0.80 * S,
                  PAL['timber_dark'], PT['boards'], skip=('-z',))
@@ -1684,6 +1730,10 @@ def build_ancient_budget(vid, family, rig, cls, sch, coll=None, seed=0, budget=N
 
 
 # =================================================================== low LOD (single mesh, <= 150 tris), from the recorded rig
+# Gate 4: a lateen boom group's LOD corners: _PAINT + this (hull-kit.ts LOD_GROUP_PAINT decodes it to node 2 / 3)
+LOD_GROUP_PAINT = {'boom': 100.0, 'boom_2': 200.0}
+
+
 def build_ancient_lod(R, coll=None, sch=None):
     H, L = R.H, R.L
     sch = sch or R.sch
@@ -1735,9 +1785,14 @@ def build_ancient_lod(R, coll=None, sch=None):
         G = Vector((x, 0, zb)); E = G + Vector((-blen, 0, 0))
         Th = Vector((x, 0, thz)); Pk = Th + Vector((-math.cos(math.radians(deg)) * glen, 0, math.sin(math.radians(deg)) * glen))
         tri2([G, E, Pk, Th], [G + Vector((0, 0, 0.15)), E + Vector((0, 0, 0.15)), G.lerp(E, 0.6) + Vector((0, 0, 0.2)), G + Vector((0, 0, 0.2))], cloth)
-    # Wave 4A lateens: the yard (rig paint) and the settee quad, brailed up along the yard when furled
+    # Wave 4A lateens: the yard (rig paint) and the settee quad, brailed up along the yard when furled. Gate 4: a
+    # lateen group's corners carry its group in _PAINT (LOD_GROUP_PAINT: + 100 boom, + 200 boom_2; no extra mesh or
+    # attribute, so the LOD's bytes stay flat): hull-kit.ts gives them the full rig's boom node (2 / 3, pivot = the
+    # manifest's boom empty), so yard, sail and cover swing like the full hull's, and strikes them with the rig far
+    # away (aloft cloth) instead of leaving them hanging in mid-air
     for lt in R.lod['lateens']:
         F_, Pk_, T_, C_, Th_, Ps_, nd_ = lt['F'], lt['Pk'], lt['T'], lt['C'], lt['Th'], lt['Ps'], lt['nd']
+        mb.paint = 8.0 + LOD_GROUP_PAINT[lt['name']]
         rod(mb, F_, Pk_, max(0.07, 0.006 * L + 0.03), sch['spar'], 3, r2=max(0.05, 0.004 * L + 0.02), smooth=False)
         fr = max(0.18, lt['rf'] * 1.6)
         tri2([T_, C_, Ps_, Th_], [Th_ + nd_ * fr, Ps_.lerp(Th_, 0.12) + nd_ * fr, Ps_, Th_], cloth)
@@ -1746,7 +1801,8 @@ def build_ancient_lod(R, coll=None, sch=None):
         Th_, Ps_, nd_ = lt['Th'], lt['Ps'], lt['nd']
         h = max(0.25, lt['rf'] * 2.6 + 0.12)
         a0, a1 = Th_.lerp(Ps_, 0.06), Th_.lerp(Ps_, 0.92)
-        tri2([a0, a1, a1, a0], [a0 + nd_ * 0.05, a1 + nd_ * 0.05, a1 + nd_ * h, a0 + nd_ * h], PAL['brand_default'], 1.0, paint=0.0)
+        tri2([a0, a1, a1, a0], [a0 + nd_ * 0.05, a1 + nd_ * 0.05, a1 + nd_ * h, a0 + nd_ * h], PAL['brand_default'], 1.0,
+             paint=LOD_GROUP_PAINT[lt['name']])
     if R.lod['cover']:
         x, zy, span, rf = R.lod['cover']
         b_ = lambda p: Vector((x, 0, 0)) + Rb @ (p - Vector((x, 0, 0)))

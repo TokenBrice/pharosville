@@ -6470,7 +6470,7 @@
       ],
       "class": "boat",
       "lod": "hull_usd_akatos_boat_lod.glb",
-      "kb": 45
+      "kb": 45.1
     },
     {
       "id": "usd_lembos_small",
@@ -6695,7 +6695,7 @@
       ],
       "class": "small",
       "lod": "hull_usd_lembos_small_lod.glb",
-      "kb": 48.9
+      "kb": 49
     },
     {
       "id": "usd_ponto_small",
@@ -7184,7 +7184,7 @@
       ],
       "class": "medium",
       "lod": "hull_usd_myoparo_medium_lod.glb",
-      "kb": 65.7
+      "kb": 65.9
     },
     {
       "id": "usd_gaulos_medium",
@@ -7818,7 +7818,7 @@
       "file": "hull_usd_lembos_small_lod.glb",
       "tris": 133,
       "budget": 150,
-      "kb": 7
+      "kb": 7.1
     },
     {
       "id": "usd_ponto_small",

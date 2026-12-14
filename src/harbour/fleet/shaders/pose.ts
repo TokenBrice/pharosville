@@ -5,6 +5,8 @@ import { FLEET_MOTION_GLSL } from "../fleet-motion-glsl";
  * packs it: |w| = 1 + far, or 3 + far when the CPU has struck this hull's rig (furled, small on screen,
  * hash-picked). Standing rigging drops past half fade; a struck rig loses its spars, pennant and the cloth
  * that hangs off them (jib, square sails), keeping the hull and its brand cover. Colour and shadow passes.
+ * Gate 4: a lateen group's furled cloth and cover hang from its yard, metres above the deck (hull-kit marks them
+ * aMeta.w = -1, full and LOD): struck with the yard, never left suspended over the hull.
  */
 const STRUCK = /* glsl */ `
 vec2 hbFleetFar(float w) {
@@ -18,6 +20,7 @@ bool hbFleetStruck(float w) {
   if (code > 9.5 && code < 10.5) return f.x > 0.5 || f.y > 0.5;
   if (f.y < 0.5) return false;
   if (code > 7.5 && code < 9.5) return true;                                   // spars, LOD rig
+  if (aMeta.w < -0.5) return true;                                             // aloft lateen cloth and cover
   if (aMeta.w > 0.5) return true;                                              // pennant
   return aMeta.x > 0.5 && aMeta.x < 1.5 && (aMeta.y < 1.5 || aMeta.y > 3.5);  // jib, square sails
 }
