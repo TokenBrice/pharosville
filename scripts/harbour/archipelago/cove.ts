@@ -23,9 +23,13 @@ export const COVE = {
   psiMax: 2.1,
   /** the strand: pale sand for |psi| <= strand, basalt shore by strand + 0.4 */
   strand: 1.25,
-  /** terrain columns from tip to tip */
+  /** collision-core columns from tip to tip (the BVH budget) */
   cols: 40,
+  /** visible-skin columns per core column span (the skin has (cols - 1) * dense + 1 columns: ~4 m at the waterline) */
+  dense: 3,
 };
+/** The solid collision core lies this far (m) under the visible skin (it never shows through between core columns). */
+export const CORE_DROP = 0.3;
 /** Terrain rings as fractions of the headland's width W(psi): waterline, beach, wrack, ridge, crest, outer cliff toe. */
 export const COVE_RINGS = [0, 0.06, 0.17, 0.29, 0.42, 0.56, 0.64, 0.8, 0.9, 1];
 /** Shelf rings (d, m inland of the waterline; negative over the bay). */
@@ -74,23 +78,43 @@ export const facing = ([fx, fz]: Vec2) => Math.atan2(fz, -fx);
 
 const STRAND_Y = [0, 0.35, 0.8, 1.3, 2.3, 2.55, 2.65];
 const ROCK_Y = [0.3, 2.2, 4.6, 6.4, 7.6, 8.5, 9.0];
-const psiOf = (j: number) => -COVE.psiMax + 2 * COVE.psiMax * j / (COVE.cols - 1);
+/** Visible-skin columns, and the bearing of skin column j. */
+const SKIN_COLS = (COVE.cols - 1) * COVE.dense + 1;
+const psiOf = (j: number) => -COVE.psiMax + 2 * COVE.psiMax * j / (SKIN_COLS - 1);
+/** The horn tips round off: over their last ~0.14 rad the rings draw in toward the middle of the headland's width. */
+const roundAt = (psi: number) => 1 - 0.82 * smooth(COVE.psiMax - 0.14, COVE.psiMax, Math.abs(psi)) ** 1.6;
+/** Ring k's distance inland at psi: its share of the width, drawn in at the rounded horn tips, with a slow rocky sway. */
+function ringD(psi: number, k: number) {
+  const f = COVE_RINGS[k], W = widthAt(psi), inner = k > 0 && k < COVE_RINGS.length - 1, rock = 1 - strandAt(psi);
+  const sway = inner ? rock * 0.7 * Math.sin(4.3 * psi + 1.7 * k) * Math.cos(2.9 * psi - 0.9 * k) : 0;
+  return W / 2 + (f * W + sway - W / 2) * roundAt(psi);
+}
 
-/** The terrain grid: [column][ring] vertices (world x, y, z). */
+/**
+ * The visible terrain skin: [column][ring] vertices (world x, y, z), ~4 m columns at the waterline, every rock sway and
+ * height a smooth function of the bearing (no column-to-column facet noise). Every `COVE.dense`-th column is a column of
+ * the coarse solid core (`coreGrid`).
+ */
 export function coveGrid(): Vec3[][] {
-  return Array.from({ length: COVE.cols }, (_, j) => {
-    const psi = psiOf(j), b = strandAt(psi), W = widthAt(psi), H = crestAt(psi), e = taperAt(psi), toe = lerp(0.3, 0, b);
-    return COVE_RINGS.map((f, k): Vec3 => {
-      const inner = k > 0 && k < COVE_RINGS.length - 1, rock = 1 - b;
-      const d = f * W + (inner ? rock * 0.7 * hash(31, j * 16 + k) : 0);
-      const [x, z] = coveAt(psi, d);
+  return Array.from({ length: SKIN_COLS }, (_, j) => {
+    const psi = psiOf(j), b = strandAt(psi), H = crestAt(psi), e = taperAt(psi), toe = lerp(0.3, 0, b);
+    return COVE_RINGS.map((_f, k): Vec3 => {
+      const rock = 1 - b;
+      const [x, z] = coveAt(psi, ringD(psi, k));
       let y = k <= 6 ? lerp(ROCK_Y[k] * H / 9.5, STRAND_Y[k], b) : k === 7 ? H : k === 8 ? 0.62 * H : 0.35;
       if (k === 0) y = toe;
-      else if (k < 9) y = toe + e * (y - toe) + (k >= 1 && k <= 8 ? (rock + 0.25 * (k >= 6 ? 1 : 0)) * 0.35 * hash(37, j * 16 + k) : 0);
+      // (the smooth sway never drops an inland ring under the waterline: nothing solid under the sea)
+      else if (k < 9) y = Math.max(-0.08, toe + e * (y - toe) + (rock + 0.25 * (k >= 6 ? 1 : 0)) * 0.35 * Math.sin(3.7 * psi + 2.3 * k + 0.5));
       return [+x.toFixed(3), +y.toFixed(3), +z.toFixed(3)];
     });
   });
 }
+/**
+ * The solid collision core: every `COVE.dense`-th skin column from ring 1 inland, CORE_DROP under the skin, but never
+ * below the waterline (-0.05): nothing solid under the sea.
+ */
+export const coreGrid = (grid = coveGrid()) =>
+  grid.filter((_, j) => j % COVE.dense === 0).map(col => col.map((p): Vec3 => [p[0], +Math.max(p[1] - CORE_DROP, Math.min(p[1], -0.05)).toFixed(3), p[2]]));
 
 /** The headland's land outline: the waterline from horn to horn, then the outer cliff toe back. */
 export function coveOutline(grid = coveGrid()): Vec2[] {
@@ -143,14 +167,31 @@ export const COVE_INK = {
   stackDeep: "#263642", stackShaft: "#25323b", stackCrest: "#384852", stackLit: "#3f525d",
 };
 const patch = (x: number, z: number) => Math.sin(x * 0.11 + 1.3 * Math.sin(z * 0.07)) + Math.sin(z * 0.13 - 0.8 * Math.sin(x * 0.05));
-/** `part`: 0 the headland and shelf, k + 1 sea stack k (each its own object for the ink outlines). */
-export type CoveEmit = (bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string, part?: number) => void;
+/** `part`: 0 the headland and shelf, k + 1 sea stack k (each its own object for the ink outlines). Colour: one, or per vertex. */
+export type CoveEmit = (bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string | [string, string, string], part?: number) => void;
 
 /** Emit a triangle wound upward (heightfield faces). */
-function up(emit: CoveEmit, bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string, part = 0) {
+function up(emit: CoveEmit, bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, color: string | [string, string, string], part = 0) {
   const n = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
   if (n >= 0) emit(bucket, a, b, c, color, part);
-  else emit(bucket, a, c, b, color, part);
+  else emit(bucket, a, c, b, typeof color === "string" ? color : [color[0], color[2], color[1]], part);
+}
+/** sRGB pigment mix (hex in, hex out), for the per-vertex sand-to-basalt grading. */
+function mixInk(a: string, b: string, t: number) {
+  const q = Math.round(Math.max(0, Math.min(1, t)) * 16) / 16;
+  if (q <= 0) return a;
+  if (q >= 1) return b;
+  const ch = (h: string, i: number) => parseInt(h.slice(1 + 2 * i, 3 + 2 * i), 16);
+  return "#" + [0, 1, 2].map(i => Math.round(lerp(ch(a, i), ch(b, i), q)).toString(16).padStart(2, "0")).join("");
+}
+/** The skin's ink at a vertex: basalt graded by height, the strand's bands by ring, blended by the strand weight. */
+function skinInk(j: number, k: number, y: number, steep: boolean) {
+  const psi = psiOf(j), w = smooth(0.25, 0.8, strandAt(psi));
+  const rock = y < 4.1 ? mixInk(COVE_INK.toe, COVE_INK.cliff, smooth(1.2, 2.2, y)) : mixInk(COVE_INK.cliff, steep ? COVE_INK.upper : COVE_INK.crest, smooth(4.1, 5.4, y));
+  if (k > 5 || w <= 0) return rock;
+  const turf = mixInk(COVE_INK.ridge, COVE_INK.turf, smooth(-0.4, 0.6, patch(...coveAt(psi, 0) as [number, number])));
+  const sand = k === 0 ? COVE_INK.sandWet : k === 1 ? mixInk(COVE_INK.sandWet, COVE_INK.sand, 0.6) : k === 2 ? COVE_INK.sand : k === 3 ? COVE_INK.wrack : turf;
+  return mixInk(rock, sand, w);
 }
 function quad(emit: CoveEmit, bucket: "solid" | "relief", a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: string) {
   up(emit, bucket, a, b, c, color);
@@ -171,26 +212,31 @@ function wall(emit: CoveEmit, bucket: "solid" | "relief", lo: Vec3[], hi: Vec3[]
  * the outer and horn skirts and the stacks' drowned skirts (relief, non-solid).
  */
 export function coveMesh(emit: CoveEmit) {
-  const grid = coveGrid(), n = grid.length, R = COVE_RINGS.length;
+  const grid = coveGrid(), n = grid.length, R = COVE_RINGS.length, core = coreGrid(grid);
+  // the solid collision core (coarse: it is BVH budget), ring 1 inland, CORE_DROP under the skin
+  for (let j = 0; j + 1 < core.length; j++) for (let k = 1; k + 1 < R; k++) {
+    const a = core[j][k], b = core[j + 1][k], c = core[j + 1][k + 1], d = core[j][k + 1], y = (a[1] + b[1] + c[1] + d[1]) / 4;
+    quad(emit, "solid", a, b, c, d, y < 1.6 ? COVE_INK.toe : y < 4.5 ? COVE_INK.cliff : COVE_INK.crest);
+  }
+  // the visible skin (relief): ~4 m columns, smooth normals, the pale strand graded per vertex into the basalt (the
+  // strand pale to the wrack line, the wrack, then the memorial ridge's dry turf), never a hard seam
+  const steepAt = (j: number, k: number) => k >= 6 && k <= 8 && Math.abs(grid[j][Math.min(R - 1, k + 1)][1] - grid[j][Math.max(0, k - 1)][1]) > 6.4;
+  const ink = (j: number, k: number) => skinInk(j, k, grid[j][k][1], steepAt(j, k));
   for (let j = 0; j + 1 < n; j++) for (let k = 0; k + 1 < R; k++) {
     const a = grid[j][k], b = grid[j + 1][k], c = grid[j + 1][k + 1], d = grid[j][k + 1];
-    const y = (a[1] + b[1] + c[1] + d[1]) / 4, s = strandAt((psiOf(j) + psiOf(j + 1)) / 2);
-    const steep = Math.max(a[1], b[1], c[1], d[1]) - Math.min(a[1], b[1], c[1], d[1]) > 3.2;
-    const rockInk = y < 1.6 ? COVE_INK.toe : y < 4.5 ? COVE_INK.cliff : steep ? COVE_INK.upper : COVE_INK.crest;
-    // the strand pale to the wrack line (~13 m up the beach), the wrack, then the memorial ridge's dry turf
-    const sandInk = k === 0 ? COVE_INK.sandWet : k <= 2 ? COVE_INK.sand : k === 3 ? COVE_INK.wrack : k <= 5 ? (hash(41, j) > 0.2 ? COVE_INK.turf : COVE_INK.ridge) : rockInk;
-    quad(emit, "solid", a, b, c, d, s > 0.55 && k <= 5 ? sandInk : rockInk);
+    up(emit, "relief", a, b, c, [ink(j, k), ink(j + 1, k), ink(j + 1, k + 1)]);
+    up(emit, "relief", a, c, d, [ink(j, k), ink(j + 1, k + 1), ink(j, k + 1)]);
   }
   // the outer skirt: from the cliff toe down to -3.5 m, 8 m out
   const outer = grid.map((_col, j): Vec3 => {
-    const [x, z] = coveAt(psiOf(j), widthAt(psiOf(j)) + 8);
+    const [x, z] = coveAt(psiOf(j), ringD(psiOf(j), R - 1) + 8);
     return [x, -3.5, z];
   });
   for (let j = 0; j + 1 < n; j++) quad(emit, "relief", grid[j][R - 1], grid[j + 1][R - 1], outer[j + 1], outer[j], COVE_INK.toe);
   // the horns' skirts: each tip column down to -3.5 m a little beyond it
   for (const [j, s] of [[0, -1], [n - 1, 1]] as const) {
     const psi = psiOf(j) + s * 0.07;
-    const skirt = COVE_RINGS.map((f): Vec3 => { const [x, z] = coveAt(psi, f * widthAt(psi)); return [x, -3.5, z]; });
+    const skirt = COVE_RINGS.map((_f, k): Vec3 => { const [x, z] = coveAt(psi, ringD(psi, k)); return [x, -3.5, z]; });
     for (let k = 0; k + 1 < R; k++) quad(emit, "relief", grid[j][k], grid[j][k + 1], skirt[k + 1], skirt[k], COVE_INK.toe);
     up(emit, "relief", grid[j][R - 1], outer[j], skirt[R - 1], COVE_INK.toe);
   }

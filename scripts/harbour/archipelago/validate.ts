@@ -26,6 +26,8 @@ import {
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
 import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
+import { GC_ARCHETYPES, GROUNDCOVER_FILE } from "./groundcover";
+import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 import {
   BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_STACKS, CoveGround, coveStackOutline, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
@@ -972,7 +974,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w), wreckCove = checkWreckCove(w);
   const monumentClearance = checkMonuments(bvh, w, coast), bannerMastCount = checkBannerMasts(w, coast), portPigments = checkPortPigments();
   for (const light of w.lights) if (light.color) checkColor(light.color);
-  const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [];
+  const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [], skin: Float32Array[] = [];
   const bytes: Record<string, number> = {}, kinds: Record<string, number> = {};
   for (const cell of cells) {
     const path = file(cell + ".glb"), glb = await readFile(path);
@@ -1013,6 +1015,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
       kinds[key] = (kinds[key] ?? 0) + tris.length / 9;
       if (isSolid) solid.push(tris);
       if (key === "terrain") terrain.push(tris);
+      if (key === "terrain" || key === "relief") skin.push(tris);
       if (key === "foliage") foliage.push(tris);
     }
   }
@@ -1033,6 +1036,8 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const { canopy, ground } = canopyCoverage(coast, buildOcclusionBVH(join9(terrain)), rendered, join9(foliage),
     w.islands.filter(i => i.id === "wreck-cove").map(i => i.land[0].outer));
   assert(canopy >= CANOPY_MIN, `Canopy covers ${(100 * canopy).toFixed(1)}% of the raw island ground`);
+  const coverBytes = await readFile(file(GROUNDCOVER_FILE));
+  const groundcover = checkGroundCover(coverBytes, buildOcclusionBVH(join9(skin)), w, coast);
   let rays = 0;
   for (let x = -700; x <= 700; x += 7) for (let z = -700; z <= 700; z += 7) {
     const a = down(bvh, x + 0.31, z + 0.17), b = down(rendered, x + 0.31, z + 0.17);
@@ -1045,7 +1050,52 @@ export async function checkAssets(dir: string, png: string, w: World) {
     canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
     forumClearance: +forumClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
     flora: floraSeats.count, floraSeat: floraSeats.seat, floraBytes: (await readFile(file(FLORA_FILE))).byteLength,
+    groundcover: { ...groundcover, bytes: coverBytes.byteLength },
     monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments, wreckCove };
+}
+
+/** Ground-cover anchors (HBGC v1, archipelago-groundcover.bin) and the instances they expand to. */
+export const GROUNDCOVER_ANCHORS: [number, number] = [4000, 7200];
+/** How far (m) an expanded ground-cover instance may sit off the visible ground (terrain + relief). */
+export const GROUNDCOVER_SEAT = 0.6;
+
+/**
+ * The ground cover, parsed by the runtime's own decoder: anchors in budget, every instance on land and on the visible
+ * ground (cluster sub-instances ride the anchor's tangent plane, so a terrace edge or a mound may lift one a little),
+ * off every civic plinth and monument plaza, and no flower cup in the runtime's poppy band (Rule of One Scarlet:
+ * `instVar < 0.28` paints the poppy, so every flower variant stays at 5/15 or above) and no scarlet ground tint.
+ */
+export function checkGroundCover(bytes: Uint8Array, skin: OcclusionBVH, w: World, coast: CoastGrid) {
+  const decoded = decodeGroundCover(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  assert.equal(decoded.version, 1, "HBGC version");
+  const [lo, hi] = GROUNDCOVER_ANCHORS;
+  assert(decoded.totalAnchors >= lo && decoded.totalAnchors <= hi, `Ground cover holds ${decoded.totalAnchors} anchors (want ${lo}-${hi})`);
+  assert.equal(bytes.byteLength, 32 + 8 * GC_ARCHETYPES.length + 12 * decoded.totalAnchors, "HBGC byte length");
+  const civic = w.civic.map(p => ({ id: p.id, poly: box([p.position[0], p.position[2]], p.rotationY, p.footprint[0], p.footprint[1]) }));
+  const plazas = (w.archipelago.portMonuments ?? []).map(m => ({ id: m.slug, poly: plazaCourse(m) }));
+  const anchors: Record<string, number> = {}, instances: Record<string, number> = {};
+  let seat = 0, edges = 0;
+  for (const a of decoded.archetypes) {
+    anchors[a.archetype] = a.anchorCount;
+    instances[a.archetype] = a.instanceCount;
+    for (let i = 0; i < a.instanceCount; i++) {
+      const x = a.aInstPos[4 * i], y = a.aInstPos[4 * i + 1], z = a.aInstPos[4 * i + 2], at = `${a.archetype} at ${x.toFixed(1)},${z.toFixed(1)}`;
+      assert(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), "Non-finite ground cover " + at);
+      const shore = coastDistance(coast, x, z);
+      assert(shore < 0.75 && y > 0.5, `Ground cover off the land (${shore.toFixed(2)} m, y ${y.toFixed(2)}) ${at}`);
+      for (const { id, poly } of [...civic, ...plazas]) assert(!inside(poly, [x, z]), `Ground cover on ${id}: ${at}`);
+      const ground = down(skin, x, z), off = Math.abs(ground - y);
+      if (off >= GROUNDCOVER_SEAT) {
+        const side = edgeSamples(skin, x, z).reduce((best, v) => Math.min(best, Math.abs(v - y)), Infinity);
+        assert(near(skin, x, z) && side < GROUNDCOVER_SEAT, `Ground cover ${off.toFixed(2)} m off the ground: ${at}`);
+        edges++;
+      } else seat = Math.max(seat, off);
+      checkLinearColor(a.aInstGround[4 * i] / 255, a.aInstGround[4 * i + 1] / 255, a.aInstGround[4 * i + 2] / 255);
+      if (a.archetype === "flowers") assert(a.aInstMeta[4 * i + 2] / 255 >= 0.3, "Poppy-band flower " + at);
+    }
+  }
+  for (const arch of ["grass", "understory", "maquis", "flowers", "rocks", "coastal"]) assert(anchors[arch]! > 0, "No " + arch + " ground cover");
+  return { anchors, instances, totalAnchors: decoded.totalAnchors, totalInstances: decoded.totalInstances, seat: +seat.toFixed(3), edges };
 }
 
 /** A vertical ray within 6 cm of a wall or a mesh edge can legitimately land on either side of the quantised face. */

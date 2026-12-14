@@ -16,8 +16,10 @@ import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/w
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import {
   ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
-  OBELISK_HEIGHT, PORT_PALETTE, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
+  OBELISK_HEIGHT, PORT_PALETTE, smoothNormals, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
 } from "./mesh-gen";
+import { classify, encodeHBGC, FLOWER_VARIANTS, flowerVariantsOf, GC_ARCHETYPES, GC_CAPS, GROUNDCOVER_FILE, type GcAnchor } from "./groundcover";
+import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import {
   BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, checkLinearColor,
   checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
@@ -202,6 +204,17 @@ describe("Archipelago v3 offline compiler", () => {
     }
     expect(edge.c[3]).toBeLessThan(1);
     expect(lamp.c[3]).toBe(1);
+    // the short-range contact pass: a 2.5 m wall darkens the turf at its foot, not the open lawn 6 m off, and a trunk
+    // disc shades the ground round it
+    const ground = quad(-30, -30, 30, 30, 0), wall = [0, 0, -5, 0, 2.5, -5, 0, 2.5, 5, 0, 0, -5, 0, 2.5, 5, 0, 0, 5];
+    const near = Float32Array.from([...ground, ...wall]);
+    const foot = bucket([[0.6, 0, 0]]), lawn = bucket([[-6, 0, 0]]), trunk = bucket([[10.9, 0, 10]]), lantern = bucket([[0.6, 0, 1]]);
+    bakeAO(Float32Array.from(ground), [{ bucket: foot, kind: "terrain" }, { bucket: lawn, kind: "terrain" }, { bucket: trunk, kind: "terrain" },
+      { bucket: lantern, kind: "emissive" }], near, [[10, 10, 0.5, 3]]);
+    expect(foot.c[3]).toBeLessThan(0.9);
+    expect(lawn.c[3]).toBe(1);
+    expect(trunk.c[3]).toBeLessThan(1);
+    expect(lantern.c[3]).toBe(1);
   });
 
   it("round-trips a solid-only BVH and probes the pier, void, 40 m crown and Shoals rays", async () => {
@@ -383,6 +396,86 @@ describe("Archipelago v3 offline compiler", () => {
     expect(result.kinds.foliage).toBeGreaterThan(0);
     expect(result.kinds.foliage).toBeLessThan(result.kinds.terrain + result.kinds.arch);
     expect(result.glbBytes + GLB_HEADROOM).toBeLessThanOrEqual(GLB_BUDGET);
+  });
+
+  it("ships HBGC v1 ground cover the runtime decodes, across the Stroll Garden, the Crag, the Acropolis, the Cove and every outer island", async () => {
+    const bytes = await readFile(join(pub, GROUNDCOVER_FILE));
+    const decoded = decodeGroundCover(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    expect(result.groundcover.bytes).toBe(bytes.byteLength);
+    expect(decoded.totalAnchors).toBe(result.groundcover.totalAnchors);
+    expect(bytes.byteLength).toBe(32 + 56 + 12 * decoded.totalAnchors);
+    expect(decoded.totalAnchors).toBeGreaterThanOrEqual(5000);
+    expect(decoded.totalAnchors).toBeLessThanOrEqual(6800);
+    expect(decoded.totalInstances).toBeGreaterThanOrEqual(8000);
+    expect(decoded.totalInstances).toBeLessThanOrEqual(12000);
+    for (const a of decoded.archetypes) expect(a.anchorCount).toBeLessThanOrEqual(GC_CAPS[a.archetype]);
+    const inIsland = (id: string, x: number, z: number) => w.islands.find(i => i.id === id)!.land.some(l => {
+      let c = false;
+      for (let i = 0, j = l.outer.length - 1; i < l.outer.length; j = i++) {
+        const [xi, zi] = l.outer[i], [xj, zj] = l.outer[j];
+        if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+      }
+      return c;
+    });
+    const ids = ["stroll-garden", "pharos-crag", "civic-acropolis", "wreck-cove", ...w.islands.filter(i => i.id.startsWith("island-")).map(i => i.id)];
+    expect(ids.length).toBe(11);
+    const per: Record<string, number> = {};
+    for (const a of decoded.archetypes) for (let i = 0; i < a.instanceCount; i++) {
+      const x = a.aInstPos[4 * i], z = a.aInstPos[4 * i + 2], id = ids.find(d => inIsland(d, x, z));
+      expect(id, `${a.archetype} at ${x.toFixed(1)},${z.toFixed(1)} off every island`).toBeTruthy();
+      per[id!] = (per[id!] ?? 0) + 1;
+      // the Rule of One Scarlet: no flower cup in the runtime's poppy band (instVar < 0.28)
+      if (a.archetype === "flowers") expect(a.aInstMeta[4 * i + 2] / 255).toBeGreaterThanOrEqual(0.3);
+    }
+    for (const id of ids) expect(per[id] ?? 0, id).toBeGreaterThan(id.startsWith("island-") ? 80 : 300);
+    // the hero garden carries the densest cover; the karikomi hug the battered wall feet
+    expect(per["stroll-garden"]).toBeGreaterThan(per["civic-acropolis"]!);
+    expect(result.groundcover.anchors.maquis).toBeGreaterThan(600);
+    expect(result.groundcover.anchors.coastal).toBeGreaterThan(200);
+  });
+
+  it("encodes HBGC v1 strata, Morton order and props the runtime decodes back", () => {
+    const anchors: GcAnchor[][] = GC_ARCHETYPES.map(() => []);
+    for (let i = 0; i < 40; i++) anchors[i % 6].push({
+      x: -100 + 7.3 * i, y: 2 + 0.25 * i, z: 50 - 3.1 * i, r: 0.2, g: 0.35, b: 0.12, nx: 0.1, nz: -0.2, yaw: i * 0.4, scale: 0.7 + 0.015 * i,
+      variant: i % 6 === 3 ? FLOWER_VARIANTS[i % FLOWER_VARIANTS.length][0] : i % 16, cluster: 1, score: i,
+    });
+    const bytes = encodeHBGC(anchors), decoded = decodeGroundCover(bytes.buffer as ArrayBuffer);
+    expect(decoded.totalAnchors).toBe(40);
+    expect(decoded.totalInstances).toBe(40);
+    for (const [ai, list] of anchors.entries()) {
+      const a = decoded.archetypes[ai];
+      expect(a.anchorCount).toBe(list.length);
+      for (const p of list) {
+        // every source anchor comes back within the 16-bit quantisation of the bounds
+        let best = Infinity;
+        for (let i = 0; i < a.instanceCount; i++)
+          best = Math.min(best, Math.hypot(a.aInstPos[4 * i] - p.x, a.aInstPos[4 * i + 1] - p.y, a.aInstPos[4 * i + 2] - p.z));
+        expect(best).toBeLessThan(0.02);
+      }
+    }
+    // strata: the maquis rescue band holds the top 22% by score
+    expect(decoded.archetypes[2].stratumPrefix[0]).toBe(Math.round(anchors[2].length * 0.22));
+    for (const [v, cl] of FLOWER_VARIANTS) for (const u of flowerVariantsOf(v, cl)) expect(u / 15).toBeGreaterThanOrEqual(0.3);
+    expect(classify(0.18, 0.28, 0.1)).toBe("sward");
+    expect(classify(0.8, 0.76, 0.62)).toBe("stone");
+  });
+
+  it("smooths normals across gentle folds and keeps the crisp creases and unflagged facets", () => {
+    // a shallow ridge (two faces 20 degrees apart) and a wall (90 degrees) on one object
+    const tri = (a: number[], b: number[], c: number[]) => [...a, ...b, ...c];
+    const p = [...tri([0, 0, 0], [0, 0, 1], [1, 0.36, 0.5]), ...tri([0, 0, 0], [-1, 0.36, 0.5], [0, 0, 1]),
+      ...tri([0, 0, 0], [0, 1, 0], [0, 0, 1])];
+    const b = { p, n: Array(27).fill(0), o: Array(9).fill(8), f: [1, 1, 1, 1, 1, 1, 1, 1, 1] };
+    smoothNormals(b);
+    const n = (v: number) => b.n.slice(3 * v, 3 * v + 3);
+    // the ridge's shared vertex (0,0,0) on face 0 and face 1 agree; the wall keeps its own (x) normal
+    expect(n(0)[0]).toBeCloseTo(n(3)[0], 5);
+    expect(Math.abs(n(6)[0])).toBeGreaterThan(0.99);
+    // unflagged triangles keep the facet normals they were emitted with
+    const facets = Array.from({ length: 27 }, (_, i) => (i % 7) / 7), flat = { p, n: facets.slice(), o: Array(9).fill(8), f: Array(9).fill(0) };
+    smoothNormals(flat);
+    expect(flat.n).toEqual(facets);
   });
 
   it("ships the lattice as HBVG v1 instanced flora the runtime parses, seated on land clear of civic plots", async () => {
@@ -569,7 +662,8 @@ describe("Archipelago v3 offline compiler", () => {
       return false;
     };
     expect(near(cellTriangles(doc, "archipelago-west_foliage"), [SUMMIT_HERO.x, SUMMIT_HERO.z], 9, T3 + 7)).toBe(true);
-    expect(near(cellTriangles(doc, "archipelago-west_terrain"), SUMMIT_OUTCROP.c, 3, T3 + 3)).toBe(true);
+    // the outcrop is carved stone (ornament: no BVH cost) since Wave 3A
+    expect(near(cellTriangles(doc, "archipelago-west_ornament"), SUMMIT_OUTCROP.c, 3, T3 + 3)).toBe(true);
     // both stay well clear of every passage-camera ray to the Pharos and to each Shoals slot: 15 m aside in plan, and
     // the ray passes more than twice the hero's height over the summit there
     const { target: [tx, ty, tz], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;

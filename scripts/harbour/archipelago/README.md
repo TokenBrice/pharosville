@@ -39,7 +39,34 @@ extension registered; the three GLBs together stay at least `GLB_HEADROOM`
 errors, and each `.glb.gz` round-trips exactly.
 
 AO is a horizon bake on ONE global 1 m height grid of all solid triangles,
-indices clamped to [0, n - 1], so the Heptastadion shades both shores.
+indices clamped to [0, n - 1], so the Heptastadion shades both shores, times a
+short-range contact pass (`bakeAO`'s `near` soup and `AOContact` discs): a 0.5 m
+grid of the terrain, arch, relief and ornament surfaces plus every flora trunk
+darkens a vertex by up to 34% where stone, a wall, a stair or a trunk rises
+0.5-2.5 m beside it (wall feet, inner stair corners, boulder crevices, the turf
+round trunks); a 0.45 m rise allowance keeps gentle slopes and open lawns at 1.
+
+Smooth skin, coarse core. Coasts, terrace rims, the Crag's skirts and the outer
+islands' crowns are resampled on chord-scaled Hermite splines (`splineRings`,
+~4.2-4.4 m stations, the Stroll Garden's summit octagon included) and the
+mesher averages vertex normals across folds under `SMOOTH_CREASE` (0.92 rad)
+per `_OBJECTID` (`smoothNormals`), so coping lips, risers and treads stay
+crisp. The visible fine surface goes to `_relief` (outside the BVH): the rolling
+Steiner lawns (`Mesher.lawn`, `LAWN_PITCH` 5.6 m, 0.25-0.6 m mounds and swales
+faded level 0.8-8 m from paths, curbs, stairs, lamps, boulders, the pavilion
+and the waterfall), the outer islands' beaches and skirts, the Koi Lagoon's
+feathered moss/gravel rim and Wreck Cove's dense skin, each over a flat or
+coarse collision core in `_terrain` a few centimetres below. `Ground.skin`
+seats ornaments and planting on the visible skin; the BVH keeps only the core,
+which holds the solid soup under the median-split BVH's 12,288-triangle node
+step (12,070 triangles, 299,200 B). The Stroll Garden's retaining walls are
+battered ishigaki (`tierPlan`/`tierDraw`: the dressed foot stands 0.6-1.1 m
+proud of the lip, natural runs lean less) under a bevelled moss shoulder and a
+projecting limestone coping curb (`_ornament`); its flights vary tread widths
+and stones with stone cheeks. 29 stratified `iwakura` outcrops (2-3 split
+slabs, `_ornament`, after `slab()` in world/garden/grove.ts) anchor the terrace
+corners, flight cheeks, waterfall flanks, the Koi Lagoon's north bank and each
+outer island's headland.
 `occlusion.bvh` holds only the solid `_terrain` and `_arch` triangles
 (foliage, lanterns, ornament, windows and relief never steal picks), at least
 `BVH_HEADROOM` (240,000 B) under its 550 KiB budget. It is the quantised v2
@@ -84,7 +111,10 @@ a papyrus-capital stoa (`STOA`) and 2-3 cedar stilt pavilions
 `cove.ts` authors Wreck Cove as pure geometry the mesher and the layout share.
 It is a dark-basalt horseshoe headland in archipelago-west, centred on
 (-480, -55), with its bay (100 m waterline radius) opening east. The
-headland's coarse heightfield is solid `_terrain`, 40 columns by 10 rings,
+headland's visible skin is a dense `_relief` heightfield (`coveGrid`, 118
+columns by 10 rings, horn tips rounded, sand grading to basalt per vertex) over
+a coarse solid `_terrain` core (`coreGrid`, every third column, `CORE_DROP` under
+the skin and never below the waterline), 40 columns by 10 rings,
 running from the waterline through the strand, the wrack line, the memorial
 ridge (2.3-2.65 m) and the ~9.5 m crest down to the outer cliff toe. The
 six sea stacks (`COVE_STACKS`, 7-13 m) are solid `_terrain` from the toe at the
@@ -139,6 +169,28 @@ square to the bay before it moves on. `checkWreckCove` proves the rest:
 
 The cove is not grove ground: canopy coverage skips it, and a few pines hold
 its crest.
+
+## Ground cover
+
+`groundcover.ts` writes `archipelago-groundcover.bin` (HBGC v1, the runtime's
+`decodeGroundCover` format and the Blender `encode_hbgc_v1` layout: 32 B header,
+7 x 4 u16 cumulative strata, 12 B/anchor planar delta streams, Morton order per
+stratum). It reads the finished ground: a 0.5 m top-surface grid of every
+terrain and relief triangle (height, smooth normal, `COLOR_0` and its baked AO;
+built and carved buckets stamped as blockers). Features first: karikomi maquis
+mounds along the battered wall feet (the build fails under 50% of wall-foot
+stations hugged) and round every boulder and iwakura, fern pockets round trunks
+and stair cheeks, scree at wall corners and path edges, iris/reeds round the
+Koi Lagoon; then a jittered 2.1 m fill classed by the ground's colour (sward:
+grass and sparse flowers; earth: maquis, scree, grass; sand and the first 6 m
+above every strand: coastal rosettes; basalt: scree), weighted towards the
+Stroll Garden and capped per archetype (`GC_CAPS`). Clusters only spread where
+the ground stays on the anchor's tangent plane. Flowers use only the broom,
+rockrose and thyme variants (`FLOWER_VARIANTS`, never the runtime's poppy band:
+Rule of One Scarlet). `checkGroundCover` parses the file with the runtime
+decoder and keeps every expanded instance on land, off civic plots and
+monument plazas, within `GROUNDCOVER_SEAT` of the visible ground and free of
+scarlet. Today: 5,950 anchors (9,261 instances), 71,488 B.
 
 ## Landscape, flora and the waterline frame
 
@@ -241,7 +293,7 @@ npm run world:rollback -- --stage outputs/archipelago-preview
 ```
 
 The publication set is the three cell GLBs and their gzip siblings,
-`occlusion.bvh`, `archipelago-flora.bin`, `sea-sdf.webp`, `fairways.png`,
+`occlusion.bvh`, `archipelago-flora.bin`, `archipelago-groundcover.bin`, `sea-sdf.webp`, `fairways.png`,
 `light-pools.json`, the layout and the simulation seeds; all are hashed into
 the manifest and switched (and rolled back) together.
 

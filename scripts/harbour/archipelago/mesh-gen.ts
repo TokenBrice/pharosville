@@ -15,9 +15,10 @@ import { WOODBLOCK_TOKENS as ink } from "../../../src/harbour/world/woodblock-pa
 import {
   ARCH_RIBS, axis, box, cells, strip, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
   REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type World,
-  bannerMasts, CANOPUS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
+  bannerMasts, CANOPUS, GARDEN_LAMPS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
 } from "./world";
-import { coveMesh } from "./cove";
+import { coveMesh, propFootprint, slotFootprint, type CoveProp, type CoveSlotSpec } from "./cove";
+import { encodeHBGC, GROUNDCOVER_FILE, scatterGroundCover, Surface, type ScatterResult } from "./groundcover";
 import {
   buildHeroNiwaki, buildTree, encodeFlora, floraInstance, PASSAGE_FRAMING_HERO_PINES, selectFukinseiGrove, type BotanyTree, type FloraInstance,
 } from "./botany";
@@ -134,6 +135,109 @@ const centroid = (p: Vec2[]): Vec2 => [p.reduce((s, q) => s + q[0], 0) / p.lengt
 const octagon = (c: Vec2, r: number, phase = Math.PI / 8): Vec2[] =>
   Array.from({ length: 8 }, (_, i) => [c[0] + r * Math.cos(phase + i * Math.PI / 4), c[1] + r * Math.sin(phase + i * Math.PI / 4)]);
 
+/**
+ * Closed spline resample of paired rings (chord-scaled Hermite, the Catmull-Rom family): segment i -> i + 1 is cut into
+ * ceil(len / step) pieces (the longest of the rings' matching segments) and every ring is evaluated at the same (i, t),
+ * so a foot and its lip stay paired. Original vertices are kept, the curve is tangent-continuous through them and stays
+ * within a fraction of a metre of the polyline (`tension` < 1 keeps the bulge shy of a full arc). `attrs` (one value
+ * per vertex) interpolate linearly; `seg` records each new station's source segment and parameter.
+ */
+export function splineRings(rings: Vec2[][], step: number, attrs: number[][] = [], tension = 0.75, multiple = 1) {
+  const n = rings[0].length, out = rings.map(() => [] as Vec2[]), at = attrs.map(() => [] as number[]), seg: Array<[number, number]> = [];
+  const tangent = (r: Vec2[], i: number): Vec2 => {
+    const a = r[(i - 1 + n) % n], b = r[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+  };
+  const len = (i: number) => Math.max(...rings.map(r => Math.hypot(r[(i + 1) % n][0] - r[i][0], r[(i + 1) % n][1] - r[i][1])));
+  const cuts = Array.from({ length: n }, (_, i) => Math.max(1, Math.ceil(len(i) / step - 1e-9)));
+  // a station count divisible by `multiple` (strided rings): split the longest pieces further
+  while (cuts.reduce((a, b) => a + b, 0) % multiple) {
+    let best = 0;
+    for (let i = 1; i < n; i++) if (len(i) / cuts[i] > len(best) / cuts[best]) best = i;
+    cuts[best]++;
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, pieces = cuts[i];
+    for (let k = 0; k < pieces; k++) {
+      const t = k / pieces, t2 = t * t, t3 = t2 * t;
+      const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+      for (const [q, r] of rings.entries()) {
+        const p0 = r[i], p1 = r[j], L = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) * tension, m0 = tangent(r, i), m1 = tangent(r, j);
+        out[q].push([h00 * p0[0] + h10 * m0[0] * L + h01 * p1[0] + h11 * m1[0] * L, h00 * p0[1] + h10 * m0[1] * L + h01 * p1[1] + h11 * m1[1] * L]);
+      }
+      for (const [q, a] of attrs.entries()) at[q].push(lerp(a[i], a[j], t));
+      seg.push([i, t]);
+    }
+  }
+  return { rings: out, attrs: at, seg };
+}
+/** One closed ring resampled by `splineRings`. */
+export const spline = (ring: Vec2[], step: number, tension = 0.75, multiple = 1) => splineRings([ring], step, [], tension, multiple).rings[0];
+
+/** A pigment between two (linear mix, quantised to sixteenths so the colour cache stays small). */
+const mixCache = new Map<string, string>();
+function mixHex(a: string, b: string, t: number) {
+  const q = Math.round(clamp01(t) * 16);
+  if (q === 0) return a;
+  if (q === 16) return b;
+  const key = a + b + q;
+  let hex = mixCache.get(key);
+  if (!hex) mixCache.set(key, hex = "#" + rgb(a).clone().lerp(rgb(b), q / 16).getHexString());
+  return hex;
+}
+/** Least distance from p to a polyline (closed: ring). */
+function lineDist([px, pz]: Vec2, poly: Vec2[], closed = true) {
+  let best = Infinity;
+  for (let i = 0; i < (closed ? poly.length : poly.length - 1); i++) {
+    const [ax, az] = poly[i], [bx, bz] = poly[(i + 1) % poly.length], ex = bx - ax, ez = bz - az;
+    const u = clamp01(((px - ax) * ex + (pz - az) * ez) / (ex * ex + ez * ez || 1));
+    best = Math.min(best, Math.hypot(px - ax - u * ex, pz - az - u * ez));
+  }
+  return best;
+}
+/** Smooth deterministic undulation in [-1, 1] (two crossed sine ridges): rolling mounds and swales, never facet noise. */
+const roll = (x: number, z: number, seed = 0) =>
+  0.55 * Math.sin(x * 0.121 + seed + 1.6 * Math.sin(z * 0.047 + 0.7 * seed)) + 0.45 * Math.sin(z * 0.109 - 0.6 * seed - 1.2 * Math.sin(x * 0.063 + seed));
+
+/**
+ * Lawson Delaunay edge flips on an index triangulation of 2D points (any winding): long earcut slivers between Steiner
+ * stations become near-equilateral facets, so a rolling lawn shades as a surface rather than as shards.
+ */
+function delaunayFlip(pts: Vec2[], tris: number[][]) {
+  const cross = (a: Vec2, b: Vec2, c: Vec2) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  for (const t of tris) if (cross(pts[t[0]], pts[t[1]], pts[t[2]]) < 0) [t[1], t[2]] = [t[2], t[1]];
+  const inCircle = (a: Vec2, b: Vec2, c: Vec2, d: Vec2) => {
+    const adx = a[0] - d[0], ady = a[1] - d[1], bdx = b[0] - d[0], bdy = b[1] - d[1], cdx = c[0] - d[0], cdy = c[1] - d[1];
+    return (adx * adx + ady * ady) * (bdx * cdy - cdx * bdy) - (bdx * bdx + bdy * bdy) * (adx * cdy - cdx * ady) + (cdx * cdx + cdy * cdy) * (adx * bdy - bdx * ady);
+  };
+  for (let pass = 0; pass < 40; pass++) {
+    const edges = new Map<string, Array<[number, number]>>();
+    for (const [ti, t] of tris.entries()) for (let e = 0; e < 3; e++) {
+      const a = t[e], b = t[(e + 1) % 3], key = a < b ? a + ":" + b : b + ":" + a;
+      let list = edges.get(key);
+      if (!list) edges.set(key, list = []);
+      list.push([ti, e]);
+    }
+    const touched = new Set<number>();
+    let flips = 0;
+    for (const list of edges.values()) {
+      if (list.length !== 2) continue;
+      const [[t1, e1], [t2, e2]] = list;
+      if (touched.has(t1) || touched.has(t2)) continue;
+      const A = tris[t1], B = tris[t2], a = A[e1], b = A[(e1 + 1) % 3], c = A[(e1 + 2) % 3], d = B[(e2 + 2) % 3];
+      if (B[e2] !== b || B[(e2 + 1) % 3] !== a) continue;
+      if (inCircle(pts[a], pts[b], pts[c], pts[d]) <= 1e-9) continue;
+      if (cross(pts[c], pts[a], pts[d]) <= 1e-6 || cross(pts[c], pts[d], pts[b]) <= 1e-6) continue;
+      tris[t1] = [c, a, d];
+      tris[t2] = [c, d, b];
+      touched.add(t1).add(t2);
+      flips++;
+    }
+    if (!flips) break;
+  }
+  return tris;
+}
+
 // ------------------------------------------------------------------ the mesher
 
 class Bucket {
@@ -143,7 +247,56 @@ class Bucket {
   o: number[] = [];
   /** per-vertex AO multiplier authored with the geometry (cloud-pad undersides) */
   s: number[] = [];
+  /** per-vertex smoothing flag: 1 joins the crease-angle normal average (`smoothNormals`), 0 keeps the facet normal */
+  f: number[] = [];
 }
+
+/**
+ * Crease-angle normal smoothing: every flagged vertex takes the area-weighted mean of the face normals of the flagged
+ * triangles of its own object (same `_OBJECTID`) that share its position and turn less than the crease from its own
+ * face. Curved walls, slopes, beaches and the cove's headland read as continuous surfaces, while coping lips, risers,
+ * treads and wall/cap junctions (turning ~90 degrees) stay crisp. Identical normals also let `weld()` share vertices.
+ */
+export function smoothNormals(b: Pick<Bucket, "p" | "n" | "o" | "f">, crease = SMOOTH_CREASE) {
+  const cos = Math.cos(crease), groups = new Map<string, number[]>(), face: number[] = [];
+  for (let t = 0; t * 3 < b.o.length; t++) {
+    const i = 9 * t, P = b.p;
+    const ux = P[i + 3] - P[i], uy = P[i + 4] - P[i + 1], uz = P[i + 5] - P[i + 2];
+    const vx = P[i + 6] - P[i], vy = P[i + 7] - P[i + 1], vz = P[i + 8] - P[i + 2];
+    // area-weighted face normal (twice the area)
+    face.push(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+  }
+  for (let v = 0; v < b.o.length; v++) {
+    if (!b.f[v]) continue;
+    const key = b.o[v] + ":" + Math.round(b.p[3 * v] * 200) + ":" + Math.round(b.p[3 * v + 1] * 200) + ":" + Math.round(b.p[3 * v + 2] * 200);
+    let g = groups.get(key);
+    if (!g) groups.set(key, g = []);
+    g.push(v);
+  }
+  const unit = (t: number) => {
+    const x = face[3 * t], y = face[3 * t + 1], z = face[3 * t + 2], l = Math.hypot(x, y, z) || 1;
+    return [x / l, y / l, z / l];
+  };
+  const out = b.n.slice();
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    for (const v of g) {
+      const own = unit(Math.floor(v / 3));
+      let x = 0, y = 0, z = 0;
+      for (const u of g) {
+        const t = Math.floor(u / 3), n = unit(t);
+        if (n[0] * own[0] + n[1] * own[1] + n[2] * own[2] < cos) continue;
+        x += face[3 * t]; y += face[3 * t + 1]; z += face[3 * t + 2];
+      }
+      const l = Math.hypot(x, y, z);
+      if (l < 1e-9) continue;
+      out[3 * v] = x / l; out[3 * v + 1] = y / l; out[3 * v + 2] = z / l;
+    }
+  }
+  for (let i = 0; i < out.length; i++) b.n[i] = out[i];
+}
+/** Faces turning more than this (rad) from each other keep a crisp crease (coping lips, steps, wall feet). */
+export const SMOOTH_CREASE = 0.92;
 
 type Color3 = string | ((i: number, x: number, z: number) => string);
 const paint = (c: Color3, i: number, x = 0, z = 0) => typeof c === "string" ? c : c(i, x, z);
@@ -159,11 +312,20 @@ export class Mesher {
   kind: BucketKey = "terrain";
   id = 8;
   shade = 1;
+  /** Triangles emitted while set join the crease-angle normal smoothing (`smoothNormals`). */
+  smooth = false;
 
   begin(cell: number, kind: BucketKey) {
     this.cell = cell;
     this.kind = kind;
     this.id = 8 + (this.serial++ * 89) % 243;
+    this.smooth = false;
+    return this;
+  }
+
+  /** Smooth (crease-angle averaged) normals for what follows, until the next `begin` or `flat()`. */
+  smoothed(on = true) {
+    this.smooth = on;
     return this;
   }
 
@@ -188,6 +350,7 @@ export class Mesher {
       k.c.push(r, g, blue, 1);
       k.o.push(this.id);
       k.s.push(shades?.[i] ?? this.shade);
+      k.f.push(this.smooth && !n ? 1 : 0);
     }
   }
 
@@ -220,6 +383,69 @@ export class Mesher {
       const up = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
       if (up >= 0) this.tri(A, B, C, col);
       else this.tri(A, C, B, col);
+    }
+  }
+
+  /**
+   * A subdivided ground cap: the ring (minus holes) with interior Steiner stations on a staggered `pitch` grid wherever
+   * `open(x, z)` allows (never hard against an edge), Delaunay-flipped. Ring and hole vertices keep their own heights;
+   * stations take `y(x, z)`. Colours are per vertex (`color(x, z, y)`), so swards blend across facets, not by shard.
+   */
+  lawn(ring: Vec3[], holes: Vec3[][], pitch: number, open: (x: number, z: number) => boolean, y: (x: number, z: number) => number,
+    color: (x: number, z: number, y: number) => string) {
+    const flat2 = (r: Vec3[]) => r.map((p): Vec2 => [p[0], p[2]]);
+    const outer = flat2(ring), inners = holes.map(flat2);
+    const xs = outer.map(p => p[0]), zs = outer.map(p => p[1]), row = pitch * 0.866, steiner: Vec3[] = [];
+    for (let j = 0, z = Math.min(...zs) + row / 2; z < Math.max(...zs); z += row, j++)
+      for (let x = Math.min(...xs) + (j % 2 ? pitch / 2 : 0); x < Math.max(...xs); x += pitch) {
+        const q: Vec2 = [x + 0.18 * pitch * Math.sin(1.7 * z + 0.3 * x), z + 0.18 * pitch * Math.sin(1.3 * x - 0.2 * z)];
+        if (!inside(outer, q) || inners.some(h => inside(h, q)) || !open(q[0], q[1])) continue;
+        if (lineDist(q, outer) < 0.55 * pitch || inners.some(h => lineDist(q, h) < 0.55 * pitch)) continue;
+        steiner.push([q[0], y(q[0], q[1]), q[1]]);
+      }
+    const all = [...ring, ...holes.flat(), ...steiner];
+    const faces = ShapeUtils.triangulateShape(outer.map(p => new Vector2(p[0], p[1])),
+      [...inners.map(h => h.map(p => new Vector2(p[0], p[1]))), ...steiner.map(p => [new Vector2(p[0], p[2])])]);
+    for (const [a, b, c] of delaunayFlip(all.map((p): Vec2 => [p[0], p[2]]), faces.map(f => [...f]))) {
+      const A = all[a], B = all[b], C = all[c], col = [A, B, C].map(p => color(p[0], p[2], p[1]));
+      const up = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
+      if (up >= 0) this.tri(A, B, C, col);
+      else this.tri(A, C, B, [col[0], col[2], col[1]]);
+    }
+    return steiner.length;
+  }
+
+  /**
+   * An outward band (as `band`) between rings whose station counts differ by an integer factor: the denser ring keeps
+   * every station, the sparser one fans over them. `color(loI, loJ, hiI, hiJ, i)` sees the denser ring's segment i and
+   * the sparser ring's matching (interpolated) points, so `band` colour rules carry over unchanged.
+   */
+  bandStrided(lo: Vec3[], hi: Vec3[], color: (a: Vec3, b: Vec3, c: Vec3, d: Vec3, i: number) => string) {
+    const loDense = lo.length >= hi.length, dense = loDense ? lo : hi, sparse = loDense ? hi : lo, r = dense.length / sparse.length;
+    if (!Number.isInteger(r)) throw Error(`bandStrided: ${lo.length} vs ${hi.length} stations`);
+    const n = dense.length, mid = Math.floor(r / 2), mix3 = (a: Vec3, b: Vec3, t: number): Vec3 => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+    for (let s = 0; s < sparse.length; s++) {
+      const S0 = sparse[s], S1 = sparse[(s + 1) % sparse.length], virt = (k: number) => mix3(S0, S1, k / r);
+      const col = (k: number) => {
+        const i = s * r + k, D0 = dense[i], D1 = dense[(i + 1) % n], V0 = virt(k), V1 = virt(k + 1);
+        return loDense ? color(D0, V0, V1, D1, i) : color(V0, D0, D1, V1, i);
+      };
+      if (r === 1) {
+        const D0 = dense[s], D1 = dense[(s + 1) % n], c = col(0);
+        this.tri(D0, S0, S1, c);
+        this.tri(D0, S1, D1, c);
+        continue;
+      }
+      for (let k = 0; k < r; k++) {
+        const D0 = dense[s * r + k], D1 = dense[(s * r + k + 1) % n], S = k < mid ? S0 : S1;
+        if (loDense) this.tri(D0, S, D1, col(k));
+        else this.tri(S, D0, D1, col(k));
+      }
+      {
+        const D = dense[s * r + mid];
+        if (loDense) this.tri(D, S0, S1, col(mid));
+        else this.tri(S0, D, S1, col(mid));
+      }
     }
   }
 
@@ -267,10 +493,12 @@ export class Mesher {
 // ------------------------------------------------------------------ ground queries
 
 export class Ground {
-  constructor(private readonly terrain: OcclusionBVH, private readonly solid: OcclusionBVH) {}
+  constructor(private readonly terrain: OcclusionBVH, private readonly solid: OcclusionBVH, private readonly skinned: OcclusionBVH) {}
   static from(m: Mesher) {
-    return new Ground(buildOcclusionBVH(m.solids(["terrain"])), buildOcclusionBVH(m.solids()));
+    return new Ground(buildOcclusionBVH(m.solids(["terrain"])), buildOcclusionBVH(m.solids()), buildOcclusionBVH(m.solids(["terrain", "relief"])));
   }
+  /** The visible ground: terrain and its relief skin (rolling lawns, beaches, the cove's skin, the lagoon's rim). */
+  skin(x: number, z: number) { return this.hit(this.skinned, x, z); }
   private hit(bvh: OcclusionBVH, x: number, z: number) {
     const h = raycastOcclusionBVH(bvh, x, 200, z, 0, -1, 0, 260);
     return h ? 200 - h.distance : -Infinity;
@@ -384,7 +612,8 @@ function pharosCrag(m: Mesher, w: World) {
     return Math.sin(2.3 * t + 0.6) + 0.5 * Math.sin(5 * t) > 0.45;
   };
   const dark = (i: number) => notch(Math.atan2(coast[i][1] - c[1], coast[i][0] - c[0])) > 0 || notch(Math.atan2(coast[(i + 1) % coast.length][1] - c[1], coast[(i + 1) % coast.length][0] - c[0])) > 0;
-  m.band(skirt(c, coast, 3, -5), toe, BAS.deep);
+  m.as("relief").smoothed().band(skirt(c, coast, 3, -5), toe, BAS.deep);
+  m.as("terrain").smoothed(false);
   m.band(toe, lintel, i => dark(i) ? REEF.shaft : BAS.deep);
   m.band(lintel, c1, i => dark(i) ? REEF.shaft : BAS.mid);
   m.band(c1, l1, i => mossy(i) ? P.mossDeep : BAS.lit);
@@ -436,15 +665,19 @@ function pharosCrag(m: Mesher, w: World) {
   flight(m, [c[0] + F.half, c[1] + 37.5], [1, 0], 4, 10, 1.3, 1.6, LEDGE_Y - 0.5);
 }
 
-/** A straight flight of `n` steps climbing from `bottom`... built top-down: step k (0 at the top) descends along `dir`. */
-function flight(m: Mesher, top: Vec2, dir: Vec2, width: number, n: number, rise: number, tread: number, base: number) {
-  const px = -dir[1], pz = dir[0], hw = width / 2;
+/**
+ * A straight flight of `n` steps climbing from `bottom`... built top-down: step k (0 at the top) descends along `dir`.
+ * `vary` (a seed) gives the garden's weathered stone: each tread a little wider or narrower, its stone a shade apart.
+ */
+function flight(m: Mesher, top: Vec2, dir: Vec2, width: number, n: number, rise: number, tread: number, base: number, vary = 0) {
+  const px = -dir[1], pz = dir[0];
   const at = (s: number, side: number): Vec2 => [top[0] + dir[0] * s + px * side, top[1] + dir[1] * s + pz * side];
   const y0 = base + n * rise;
   for (let k = 0; k < n; k++) {
-    const s0 = k * tread, s1 = s0 + tread, y = y0 - k * rise;
+    const s0 = k * tread, s1 = s0 + tread, y = y0 - k * rise, hw = width / 2 * (vary ? 1 + 0.045 * noise(vary, k) : 1);
+    const stone = vary ? [P.paving, P.lime, mixHex(P.lime, P.mossStone, 0.4), P.limeShade][(k + vary) % 4] : k % 2 ? P.paving : P.lime;
     // tread, riser (facing down the flight) and both stringer faces
-    m.quad(v3(at(s0, -hw), y), v3(at(s1, -hw), y), v3(at(s1, hw), y), v3(at(s0, hw), y), k % 2 ? P.paving : P.lime, [0, 1, 0]);
+    m.quad(v3(at(s0, -hw), y), v3(at(s1, -hw), y), v3(at(s1, hw), y), v3(at(s0, hw), y), stone, [0, 1, 0]);
     m.quad(v3(at(s1, -hw), y - rise), v3(at(s1, hw), y - rise), v3(at(s1, hw), y), v3(at(s1, -hw), y), P.limeShade, [dir[0], 0, dir[1]]);
     for (const sd of [-1, 1])
       m.quad(v3(at(s0, sd * hw), base), v3(at(s1, sd * hw), base), v3(at(s1, sd * hw), y), v3(at(s0, sd * hw), y), P.ashlar, [px * sd, 0, pz * sd]);
@@ -452,8 +685,8 @@ function flight(m: Mesher, top: Vec2, dir: Vec2, width: number, n: number, rise:
 }
 
 /** A straight flight of `n` steps from `bottom` climbing along unit `dir`. */
-function stair(m: Mesher, bottom: Vec2, dir: Vec2, width: number, n: number, rise: number, tread: number, base: number) {
-  flight(m, [bottom[0] + dir[0] * n * tread, bottom[1] + dir[1] * n * tread], [-dir[0], -dir[1]], width, n, rise, tread, base);
+function stair(m: Mesher, bottom: Vec2, dir: Vec2, width: number, n: number, rise: number, tread: number, base: number, vary = 0) {
+  flight(m, [bottom[0] + dir[0] * n * tread, bottom[1] + dir[1] * n * tread], [-dir[0], -dir[1]], width, n, rise, tread, base, vary);
 }
 
 // ------------------------------------------------------------------ the Stroll Garden
@@ -520,7 +753,7 @@ function gardenPaths(m: Mesher, g: Ground) {
     const side = pts.map((p, i) => {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
       const nx = -(b[1] - a[1]) / l * PATH_WIDTH / 2, nz = (b[0] - a[0]) / l * PATH_WIDTH / 2, y = Math.max(g.bare(p[0] - nx, p[1] - nz), g.bare(p[0] + nx, p[1] + nz));
-      return { l: [p[0] - nx, y + 0.07, p[1] - nz] as Vec3, r: [p[0] + nx, y + 0.07, p[1] + nz] as Vec3, ok: Math.abs(y - LAWN) < 0.4 };
+      return { l: [p[0] - nx, y + 0.22, p[1] - nz] as Vec3, r: [p[0] + nx, y + 0.22, p[1] + nz] as Vec3, ok: Math.abs(y - LAWN) < 0.4 };
     });
     for (let i = 1; i < side.length; i++) if (side[i - 1].ok && side[i].ok)
       m.quad(side[i - 1].l, side[i - 1].r, side[i].r, side[i].l, (i >> 2) % 3 ? GRAVEL : P.paving, [0, 1, 0]);
@@ -546,22 +779,100 @@ function segDist([px, pz]: Vec2, poly: Vec2[]) {
  */
 function tier(m: Mesher, foot: Vec2[], lip: Vec2[], top: number[], lo: number, split: number,
   course: (a: Vec2, b: Vec2) => [string, string], cap: Color3, coping?: (a: Vec2, b: Vec2) => string | null) {
-  let F = foot, L = lip, Y = top;
-  if (signedArea(lip) < 0) { F = [...foot].reverse(); L = [...lip].reverse(); Y = [...top].reverse(); }
-  const n = L.length, at = (i: number, y: number): Vec3 => {
-    const f = (y - lo) / (Y[i] - lo);
+  tierDraw(m, tierPlan(foot, lip, top, lo, { coping }), split, course, coping, ring => m.cap(ring, cap));
+}
+
+/** A planned terrace: resampled, positively oriented foot / lip rings, lip heights, per-vertex foot level and batter. */
+interface TierPlan {
+  F: Vec2[]; L: Vec2[]; Y: number[]; lo: number[];
+  /** outward unit normal at each lip vertex, and how far (m) the wall's foot stands out at the visible base */
+  nrm: Vec2[]; batter: number[]; base: number;
+}
+interface TierOpts {
+  /** spline station pitch (m); none: the authored stations */
+  step?: number;
+  /** leading stations that are natural cliff (overhanging foot of their own; never battered or sunk) */
+  arc?: number;
+  /** batter (m out at `base`) of dressed and of natural rim walls */
+  batter?: [dressed: number, natural: number];
+  /** the visible foot level (the ground the wall stands on) */
+  base?: number;
+  /** rim walls sink this far below `lo`, into a rolling cap below */
+  sink?: number;
+  coping?: ((a: Vec2, b: Vec2) => string | null) | undefined;
+}
+function tierPlan(foot: Vec2[], lip: Vec2[], top: number[], lo: number, o: TierOpts = {}): TierPlan {
+  const arcN = o.arc ?? 0, arcFlag: number[] = lip.map((_, i) => i < arcN ? 1 : 0);
+  let F = foot, L = lip, Y = top, A = arcFlag;
+  if (o.step) ({ rings: [F, L], attrs: [Y, A] } = splineRings([F, L], o.step, [Y, A]));
+  if (signedArea(L) < 0) { F = [...F].reverse(); L = [...L].reverse(); Y = [...Y].reverse(); A = [...A].reverse(); }
+  const n = L.length, base = o.base ?? lo;
+  const nrm = L.map((_, i): Vec2 => {
+    const a = L[(i - 1 + n) % n], b = L[(i + 1) % n], dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1;
+    return [dz / l, -dx / l];
+  });
+  const dressed = (i: number) => !!o.coping?.(L[i], L[(i + 1) % n]);
+  const batter = L.map((_, i) => {
+    if (!o.batter) return 0;
+    const [d, nat] = o.batter, w = dressed(i) || dressed((i - 1 + n) % n) ? d : nat;
+    // 0.6-1.1 m of organic variation along a dressed run
+    return (1 - A[i]) * w * (1 + 0.18 * Math.sin(L[i][0] * 0.31 + L[i][1] * 0.17));
+  });
+  const lows = A.map(a => lerp(lo - (o.sink ?? 0), lo, a));
+  // the battered foot: out along the normal, on the line through the lip and the base offset
+  const feet = F.map((f, i): Vec2 => {
+    if (!batter[i]) return f;
+    const k = batter[i] * (Y[i] - lows[i]) / Math.max(0.5, Y[i] - base);
+    return [f[0] + nrm[i][0] * k, f[1] + nrm[i][1] * k];
+  });
+  return { F: feet, L, Y, lo: lows, nrm, batter, base };
+}
+
+/**
+ * Walls from each vertex's buried foot up to its lip (two courses split at `split`; the foot and lip rings may differ
+ * for overhangs and batters) and the cap. A dressed run (`coping` gives it a pigment) ends in a beveled moss shoulder
+ * under a projecting limestone coping curb (ornament: carved stone, never in the BVH).
+ */
+function tierDraw(m: Mesher, t: TierPlan, split: number, course: (a: Vec2, b: Vec2) => [string, string],
+  coping: ((a: Vec2, b: Vec2) => string | null) | undefined, capper: (ring: Vec3[]) => void, ornamentCurb = false) {
+  const { F, L, Y, lo, nrm } = t, n = L.length, id = m.id, cell = m.cell, kind = m.kind, smoothOn = m.smooth;
+  const at = (i: number, y: number): Vec3 => {
+    const f = (y - lo[i]) / (Y[i] - lo[i]);
     return [lerp(F[i][0], L[i][0], f), y, lerp(F[i][1], L[i][1], f)];
   };
+  const out = (i: number, d: number, y: number): Vec3 => [L[i][0] + nrm[i][0] * d, y, L[i][1] + nrm[i][1] * d];
+  const curbs: number[] = [];
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n, [lower, upper] = course(L[i], L[j]), cop = coping?.(L[i], L[j]);
+    if (cop && ornamentCurb) {
+      // battered ashlar body, then the moss shoulder beveling back under the curb
+      const yi = Y[i] - 0.95, yj = Y[j] - 0.95;
+      m.quad(at(i, lo[i]), at(i, split), at(j, split), at(j, lo[j]), lower);
+      m.quad(at(i, split), at(i, yi), at(j, yj), at(j, split), upper);
+      m.quad(at(i, yi), out(i, 0.06, Y[i] - 0.45), out(j, 0.06, Y[j] - 0.45), at(j, yj), P.mossDeep);
+      curbs.push(i);
+      continue;
+    }
     // a dressed limestone curb: the top 0.5 m of the wall in a lighter coping course
     const yi = cop ? Y[i] - 0.5 : Y[i], yj = cop ? Y[j] - 0.5 : Y[j];
     if (cop) m.quad(at(i, yi), at(i, Y[i]), at(j, Y[j]), at(j, yj), cop);
-    if (lower === upper) { m.quad(at(i, lo), at(i, yi), at(j, yj), at(j, lo), upper); continue; }
-    m.quad(at(i, lo), at(i, split), at(j, split), at(j, lo), lower);
+    if (lower === upper) { m.quad(at(i, lo[i]), at(i, yi), at(j, yj), at(j, lo[j]), upper); continue; }
+    m.quad(at(i, lo[i]), at(i, split), at(j, split), at(j, lo[j]), lower);
     m.quad(at(i, split), at(i, yi), at(j, yj), at(j, split), upper);
   }
-  m.cap(L.map((p, i) => v3(p, Y[i])), cap);
+  capper(L.map((p, i) => v3(p, Y[i])));
+  if (!curbs.length) return;
+  // the projecting coping curb: soffit, face, top (lapping 0.22 m onto the cap) and back, warm limestone
+  m.begin(cell, "ornament");
+  for (const i of curbs) {
+    const j = (i + 1) % n, c = coping!(L[i], L[j])!, y0 = (k: number) => Y[k] - 0.45, y1 = (k: number) => Y[k] + 0.07;
+    m.quad(out(i, 0.04, y0(i)), out(j, 0.04, y0(j)), out(j, 0.3, y0(j)), out(i, 0.3, y0(i)), P.limeShade, [0, -1, 0]);
+    m.quad(out(i, 0.3, y0(i)), out(j, 0.3, y0(j)), out(j, 0.3, y1(j)), out(i, 0.3, y1(i)), c, [nrm[i][0], 0, nrm[i][1]]);
+    m.quad(out(i, 0.3, y1(i)), out(j, 0.3, y1(j)), out(j, -0.22, y1(j)), out(i, -0.22, y1(i)), c === P.lime ? P.paving : c, [0, 1, 0]);
+    m.quad(out(i, -0.22, Y[i] - 0.02), out(j, -0.22, Y[j] - 0.02), out(j, -0.22, y1(j)), out(i, -0.22, y1(i)), P.limeShade, [-nrm[i][0], 0, -nrm[i][1]]);
+  }
+  m.begin(cell, kind).smoothed(smoothOn);
+  m.id = id;
 }
 
 /**
@@ -569,32 +880,82 @@ function tier(m: Mesher, foot: Vec2[], lip: Vec2[], top: number[], lo: number, s
  * Koi Lagoon's north under rugged basalt overhangs; the second terrace's lip drops a rock-shelf notch into the lagoon
  * (waterfalls[0]); suhama sand beaches, a curved cedar footbridge and a waterside viewing pavilion to the south.
  */
-function strollGarden(m: Mesher, w: World) {
+/** Outer islands: waterline spline pitch (m), and how many waterline stations each inland ring station spans. */
+export const OUTER_STEP = 4.4, OUTER_STRIDE = 3;
+/** Station pitch (m) of the spline-resampled Stroll Garden coast and terrace rims. */
+export const GARDEN_STEP = 4.2;
+/** Lawn Steiner pitch (m) and the rolling mounds' amplitude (m) per ground: lawn, first, second terrace, summit. */
+export const LAWN_PITCH = 5.6;
+const ROLL_AMP = [0.62, 0.52, 0.46, 0.36];
+/** The visible lawn's stations stand this far over the rim height (the flat collision core lies LAWN_LIFT + 5 cm under it). */
+const LAWN_LIFT = 0.06;
+/** Continuous sward: lawn green easing into moss and deep moss by the low-frequency patches, swales a shade mossier. */
+const swardAt = (x: number, z: number, lift = 0) => {
+  const v = patch(x, z);
+  const c = v > 0 ? mixHex(P.lawn, P.moss, smooth((v - 0.25) / 0.75)) : mixHex(P.lawn, P.mossDeep, smooth((-v - 0.45) / 0.75));
+  return lift < -0.02 ? mixHex(c, P.mossDeep, clamp01(-lift / 0.35)) : lift > 0.3 ? mixHex(c, P.moss, clamp01((lift - 0.3) / 0.5) * 0.5) : c;
+};
+/** The garden's stone flights: [top, dir, width, steps, tread, lower ground, upper ground]. */
+const GARDEN_FLIGHTS: Array<[Vec2, Vec2, number, number, number, number, number]> = [
+  [[-204, 80.4], [0, 1], 3.6, 4, 1.05, 0, 1], [[-194, 65.6], [0.124, 0.992], 3.5, 5, 1.1, 1, 2], [[-168.8, 50.3], [0.956, -0.294], 3.1, 4, 1, 2, 3],
+];
+/** The ishi boulders and the plunge rocks either side of the fall: [x, z, radius, height]. */
+const GARDEN_BOULDERS: Array<[number, number, number, number]> = [[-165.5, 68.6, 1.8, 2.2], [-154.8, 68.9, 1.5, 1.6], [-198, 106, 2.2, 2.4],
+  [-122, 104, 1.8, 2], [-176, 112, 1.6, 1.7]];
+
+/** What the Stroll Garden leaves for the dressing passes: its tiers, lawn ring and lagoon bank. */
+export interface GardenPlan { tiers: TierPlan[]; lawn: Vec2[]; bank: Vec2[]; clear: (x: number, z: number, walls?: boolean) => number }
+
+/**
+ * The Stroll Garden: asymmetric curving garden cliffs and mossy stone terraces (2.5 -> 6 -> 11 -> 15 m) wrapping the
+ * Koi Lagoon's north under rugged basalt overhangs; the second terrace's lip drops a rock-shelf notch into the lagoon
+ * (waterfalls[0]); suhama sand beaches, a curved cedar footbridge and a waterside viewing pavilion to the south.
+ * Coast and rims are spline-resampled to ~4 m stations with smooth normals; dressed rims are battered ishigaki walls
+ * (0.6-1.1 m out at the foot) with a moss shoulder under a projecting limestone coping; every lawn is a subdivided
+ * Steiner cap rolling in gentle mounds and swales that fade to its rims, paths, stairs, lamps and stones.
+ */
+function strollGarden(m: Mesher, w: World): GardenPlan {
   const island = w.islands.find(i => i.id === "stroll-garden")!, c = KOI_C;
-  const coast = densify(byAngle(island.land[0].outer, c), 13);
-  m.begin(0, "terrain");
+  const coast = spline(byAngle(island.land[0].outer, c), GARDEN_STEP);
+  m.begin(0, "terrain").smoothed();
   // suhama coves: pale sand beaches stepping up to the lawn
   const r = rings(c, coast, koiR, [
-    { f: 0, y: (_t, _p, i) => 0.45 + 0.2 * noise(5, i) },
+    { f: 0, y: (t) => 0.45 + 0.2 * Math.sin(3 * t + 0.6) * Math.sin(7 * t + 1.9) },
     { f: 0.12, y: () => LAWN },
   ], 7);
-  m.band(skirt(c, coast, 2.5, -4), r[0], P.sandWet);
+  // the drowned skirt and the beach are the visible skin (relief): the collision core starts at the lawn
+  m.as("relief").band(skirt(c, coast, 2.5, -4), r[0], P.sandWet);
   m.band(r[0], r[1], (_i, x, z) => patch(x, z) > 0.4 ? P.sandWet : P.sand);
+  m.as("terrain");
   // the Koi Lagoon bank (a hole in the coast: sea water at 0 m): rock shelf north, sand beach south
   const koi = (scale: (t: number) => number, y: number) => Array.from({ length: 28 }, (_, i): Vec3 => {
     const t = -Math.PI + (i + 0.5) * Math.PI / 14;
     return v3(koiAt(t, scale(t)), y);
   });
   const bankTop = koi(bankScale, LAWN), edge = koi(() => 1, 0.3), under = koi(() => 0.88, -2.5);
-  m.cap(r[1], sward, [bankTop]);
-  // the stepped stone basin rim: two dressed courses round the lagoon (natural basalt under the north cliffs)
+  // the stepped stone basin rim: two dressed courses round the lagoon (natural basalt under the north cliffs), the
+  // tread feathered per vertex into moss and pale gravel shelves
   const mid = (t: number) => lerp(1, bankScale(t), 0.45), riser = koi(() => 1, 1.4), tread = koi(mid, 1.4), upper = koi(mid, LAWN);
-  const north = (i: number) => Math.sin(-Math.PI + (i + 1) * Math.PI / 14) < -0.3;
-  m.band(edge, riser, i => north(i) ? BAS.mid : P.limeShade, true);
-  m.band(riser, tread, i => north(i) ? BAS.lit : P.lime, true);
-  m.band(tread, upper, i => north(i) ? BAS.mid : P.ashlar, true);
-  m.band(upper, bankTop, i => north(i) ? BAS.lit : P.paving, true);
-  m.band(under, edge, P.sandWet, true);
+  const northAt = (p: Vec3) => (p[2] - c[1]) / 12 < -0.3;
+  const shelf = (p: Vec3) => {
+    const v = patch(p[0] * 1.7, p[2] * 1.7);
+    return northAt(p) ? (v > 0.2 ? mixHex(BAS.lit, P.mossDeep, 0.6) : BAS.lit) : v > 0.5 ? P.moss : v < -0.6 ? GRAVEL : mixHex(P.lime, GRAVEL, 0.5);
+  };
+  const bandV = (lo: Vec3[], hi: Vec3[], col: (p: Vec3) => string) => {
+    for (let i = 0; i < lo.length; i++) {
+      const j = (i + 1) % lo.length;
+      m.tri(lo[i], hi[j], hi[i], [col(lo[i]), col(hi[j]), col(hi[i])]);
+      m.tri(lo[i], lo[j], hi[j], [col(lo[i]), col(lo[j]), col(hi[j])]);
+    }
+  };
+  // (the low rim is skin: relief, out of the BVH)
+  m.as("relief").smoothed(false);
+  m.band(edge, riser, i => Math.sin(-Math.PI + (i + 1) * Math.PI / 14) < -0.3 ? BAS.mid : P.limeShade, true);
+  bandV(riser, tread, shelf);
+  m.band(tread, upper, i => Math.sin(-Math.PI + (i + 1) * Math.PI / 14) < -0.3 ? BAS.mid : P.ashlar, true);
+  bandV(upper, bankTop, p => northAt(p) ? BAS.lit : patch(p[0], p[2]) > 0.3 ? mixHex(P.paving, P.moss, 0.55) : P.paving);
+  m.smoothed().band(under, edge, P.sandWet, true);
+  m.as("terrain");
 
   // the terraces: T1 crescent, T2 ridges, T3 summit crag; the north arc is one rugged cliff from the lagoon to 11 m
   const near = (a: Vec2, b: Vec2, d: number) => {
@@ -603,20 +964,67 @@ function strollGarden(m: Mesher, w: World) {
   };
   const arc = (y: number, from = 0, to = GARDEN_ARC.length - 1) =>
     Array.from({ length: to - from + 1 }, (_, k) => arcAt(from + k, y));
-  const t1Foot = [...arc(-3), ...T1_RIM], t1Lip = [...arc(T1), ...T1_RIM];
   const curb = (a: Vec2, b: Vec2) => near(a, b, 10) ? null : P.lime;
-  tier(m, t1Foot, t1Lip, t1Lip.map(() => T1), -3, LAWN + 0.2,
-    (a, b) => near(a, b, 10) ? [BAS.deep, BAS.mid] : [P.ashlarDeep, P.ashlar], sward, curb);
-  const t2Foot = [...arc(T1, 3, 7), ...T2_RIM], t2Lip = [...arc(T2, 3, 7), ...T2_RIM];
-  // the waterfall notch: the lip dips 0.4 m where the stream leaves the second terrace
-  tier(m, t2Foot, t2Lip, t2Lip.map((_, i) => i === FALL_STATION - 3 ? GARDEN_FALL.top[1] : T2), T1, T1 + 2.4,
-    (a, b) => near(a, b, 10) ? [BAS.mid, BAS.lit] : [P.ashlar, P.limeShade], sward, curb);
-  tier(m, T3_RIM, T3_RIM, T3_RIM.map(() => T3), T2, T2 + 2,
-    () => [BAS.mid, BAS.lit], (_i, x, z) => patch(x, z) > 0.1 ? P.mossDeep : P.moss);
+  const t2Lip = [...arc(T2, 3, 7), ...T2_RIM];
+  const plans = [
+    tierPlan([...arc(-3), ...T1_RIM], [...arc(T1), ...T1_RIM], [...arc(T1), ...T1_RIM].map(() => T1), -3,
+      { step: GARDEN_STEP, arc: GARDEN_ARC.length, batter: [0.85, 0], base: LAWN, coping: curb }),
+    // the waterfall notch: the lip dips 0.4 m where the stream leaves the second terrace
+    tierPlan([...arc(T1, 3, 7), ...T2_RIM], t2Lip, t2Lip.map((_, i) => i === FALL_STATION - 3 ? GARDEN_FALL.top[1] : T2), T1,
+      { step: GARDEN_STEP, arc: 5, batter: [0.8, 0.3], base: T1, sink: 0.7, coping: curb }),
+    tierPlan(T3_RIM, T3_RIM, T3_RIM.map(() => T3), T2, { step: GARDEN_STEP, batter: [0.6, 0.6], base: T2, sink: 0.7 }),
+  ];
+
+  // what the rolling lawns keep level against: rims, wall feet, beach, bank, paths, stairs, lamps, stones, the pavilion
+  const lawnRing = r[1].map((p): Vec2 => [p[0], p[2]]), bank = bankTop.map((p): Vec2 => [p[0], p[2]]);
+  const flightRects = GARDEN_FLIGHTS.map(([top, dir, wd, n, tr]) => strip(top, [top[0] + dir[0] * n * tr, top[1] + dir[1] * n * tr], wd + 2.4).outer);
+  const bridgeStair = strip(GARDEN_BRIDGE_STAIR.foot, [GARDEN_BRIDGE_STAIR.foot[0] + 16 * GARDEN_BRIDGE_STAIR.dir[0], GARDEN_BRIDGE_STAIR.foot[1] + 16 * GARDEN_BRIDGE_STAIR.dir[1]], 5).outer;
+  const rects = [...GARDEN_STAIRS, ...flightRects, bridgeStair];
+  const spots: Vec3[] = [
+    ...GARDEN_LAMPS.map(([x, , z]): Vec3 => [x, z, 1.8]), ...GARDEN_BOULDERS.map(([x, z, rr]): Vec3 => [x, z, rr + 1.2]),
+    [SUMMIT_OUTCROP.c[0], SUMMIT_OUTCROP.c[1], SUMMIT_OUTCROP.clear], [PAVILION[0], PAVILION[1], 6], [GARDEN_FALL.top[0], GARDEN_FALL.top[2], 6.5],
+  ];
+  const clear = (x: number, z: number, walls = true) => {
+    const q: Vec2 = [x, z];
+    let d = walls ? Math.min(lineDist(q, lawnRing), lineDist(q, bank)) : Infinity;
+    if (walls) for (const t of plans) d = Math.min(d, lineDist(q, t.L) - 1.3);
+    for (const path of GARDEN_PATHS) d = Math.min(d, lineDist(q, path, false) - PATH_WIDTH / 2 - 0.6);
+    for (const rc of rects) d = Math.min(d, inside(rc, q) ? 0 : lineDist(q, rc));
+    for (const [sx, sz, sr] of spots) d = Math.min(d, Math.hypot(x - sx, z - sz) - sr);
+    return Math.max(0, d);
+  };
+  // rolling mounds over the swales between them (never below the hidden flat core), faded level at every edge
+  const rollAt = (amp: number) => (x: number, z: number) => LAWN_LIFT + amp * (0.5 + 0.5 * roll(x, z, 2.1)) * smooth((clear(x, z) - 0.8) / 7);
+  /**
+   * A cap in two layers: the flat collision core (terrain, BVH) LAWN_LIFT below the rim, and over it the visible rolling
+   * Steiner lawn (relief: out of the BVH), whose stations rise LAWN_LIFT plus the mounds over the rim height.
+   */
+  const capTwice = (ring: Vec3[], holes: Vec3[][], open: (x: number, z: number) => boolean, ground: number, amp: number, tone: (x: number, z: number, y: number) => string) => {
+    const down = (r: Vec3[]) => r.map((p): Vec3 => [p[0], p[1] - LAWN_LIFT - 0.05, p[2]]);
+    m.as("terrain").cap(down(ring), (_i, x, z) => tone(x, z, ground), holes.map(down));
+    m.as("relief").lawn(ring, holes, LAWN_PITCH, open, (x, z) => ground + rollAt(amp)(x, z), tone);
+    m.as("terrain");
+  };
+  // the lawn: one rolling cap round the lagoon (its stations only where no terrace stands over it)
+  m.begin(0, "terrain").smoothed();
+  capTwice(r[1], [bankTop], (x, z) => !inside(plans[0].L, [x, z]), LAWN, ROLL_AMP[0], (x, z, y) => swardAt(x, z, y - LAWN - LAWN_LIFT - 0.25));
+  const tierCourses = [
+    (a: Vec2, b: Vec2): [string, string] => near(a, b, 10) ? [BAS.deep, BAS.mid] : [P.ashlarDeep, P.ashlar],
+    (a: Vec2, b: Vec2): [string, string] => near(a, b, 10) ? [BAS.mid, BAS.lit] : [P.ashlar, P.limeShade],
+    (): [string, string] => [BAS.mid, BAS.lit],
+  ];
+  const splits = [LAWN + 0.2, T1 + 2.4, T2 + 2];
+  for (const [k, t] of plans.entries()) {
+    const ground = [T1, T2, T3][k], above = plans[k + 1]?.L;
+    m.begin(0, "terrain").smoothed();
+    tierDraw(m, t, splits[k], tierCourses[k], k < 2 ? curb : undefined, ring =>
+      capTwice(ring, [], (x, z) => !above || !inside(above, [x, z]), ground, ROLL_AMP[k + 1],
+        (x, z, y) => k === 2 ? mixHex(swardAt(x, z, y - ground - LAWN_LIFT - 0.2), P.mossDeep, 0.35) : swardAt(x, z, y - ground - LAWN_LIFT - 0.22)), true);
+  }
 
   // the plunge rocks either side of the fall, and ishi boulders set in the lawn
-  for (const [k, [x, z, rr, ht]] of [[-165.5, 68.6, 1.8, 2.2], [-154.8, 68.9, 1.5, 1.6], [-198, 106, 2.2, 2.4],
-    [-122, 104, 1.8, 2], [-176, 112, 1.6, 1.7]].entries()) {
+  for (const [k, [x, z, rr, ht]] of GARDEN_BOULDERS.entries()) {
+    m.begin(0, "ornament");
     const y0 = x > -170 && x < -150 && z < 70 ? -0.6 : LAWN - 0.3;
     const lo = Array.from({ length: 5 }, (_, i): Vec3 => {
       const a = i * 1.2566 + k, q = rr * (1 + 0.2 * noise(81 + k, i));
@@ -632,6 +1040,7 @@ function strollGarden(m: Mesher, w: World) {
     [0, 0, 3.4, T3 - 0.4, T3 + 1.3, BAS.mid, BAS.lit], [-0.9, 0.5, 2.3, T3 + 1.1, T3 + 2.7, BAS.deep, BAS.lit],
     [0.5, -0.2, 1.3, T3 + 2.5, T3 + 3.6, P.limeShade, P.lime],
   ] as Array<[number, number, number, number, number, string, string]>).entries()) {
+    m.begin(0, "ornament");
     const [x, z] = [SUMMIT_OUTCROP.c[0] + ox, SUMMIT_OUTCROP.c[1] + oz];
     const ring = Array.from({ length: 6 }, (_, i): Vec2 => {
       const a = i * Math.PI / 3 + 0.4 * k, q = rr * (1 + 0.18 * noise(121 + k, i));
@@ -642,21 +1051,146 @@ function strollGarden(m: Mesher, w: World) {
     m.cap(crown, top);
   }
 
-  // stone flights between the tiers: lawn -> T1 (west), T1 -> T2 (north-west), T2 -> summit (east face)
-  m.begin(0, "arch");
-  flight(m, [-204, 80.4], [0, 1], 3, 4, (T1 - LAWN) / 4, 1.05, LAWN - 0.2);
-  flight(m, [-194, 65.6], [0.124, 0.992], 3, 5, (T2 - T1) / 5, 1.1, T1 - 0.2);
-  flight(m, [-168.8, 50.3], [0.956, -0.294], 2.6, 4, (T3 - T2) / 4, 1, T2 - 0.2);
+  // stone flights between the tiers: lawn -> T1 (west), T1 -> T2 (north-west), T2 -> summit (east face): wide, subtly
+  // varied treads between sloping stone cheeks
+  const grounds = [LAWN, T1, T2, T3];
+  for (const [k, [top, dir, wd, n, tr, g0, g1]] of GARDEN_FLIGHTS.entries()) {
+    m.begin(0, "arch");
+    flight(m, top, dir, wd, n, (grounds[g1] - grounds[g0]) / n, tr, grounds[g0] - 0.2, 61 + k);
+    cheeks(m, top, dir, wd, n * tr, grounds[g1] - 0.05, grounds[g0] + 0.15);
+  }
 
   // the carved dark-basalt waterfall ledge: a sill flush with the notch behind the sheet, and two cleft cheek stones
+  m.begin(0, "arch");
   const [fx, fy, fz] = GARDEN_FALL.top;
   m.box([fx, fz - 0.9], 0, 4.4, 1.8, fy - 0.9, fy, BAS.deep, REEF.shaft);
   for (const f of [-1, 1]) m.box([fx + f * 3.3, fz - 0.4], 0.2 * f, 1.7, 1.9, fy - 3.2, fy + 1.1, REEF.shaft, BAS.mid);
   // the stone flight from the lawn up the Heptastadion's west abutment
-  stair(m, GARDEN_BRIDGE_STAIR.foot, GARDEN_BRIDGE_STAIR.dir, 3.2, 12, (12 - LAWN) / 12, 1.3, LAWN - 0.2);
+  stair(m, GARDEN_BRIDGE_STAIR.foot, GARDEN_BRIDGE_STAIR.dir, 3.2, 12, (12 - LAWN) / 12, 1.3, LAWN - 0.2, 67);
+  cheeks(m, [GARDEN_BRIDGE_STAIR.foot[0] + 12 * 1.3 * GARDEN_BRIDGE_STAIR.dir[0], GARDEN_BRIDGE_STAIR.foot[1] + 12 * 1.3 * GARDEN_BRIDGE_STAIR.dir[1]],
+    [-GARDEN_BRIDGE_STAIR.dir[0], -GARDEN_BRIDGE_STAIR.dir[1]], 3.2, 12 * 1.3, 11.8, LAWN + 0.15);
 
   // the waterside cedar viewing pavilion, on piles over the south-east bank, facing the lagoon
+  m.begin(0, "arch");
   pavilion(m, PAVILION, Math.atan2(c[0] - PAVILION[0], c[1] - PAVILION[1]), LAWN + 0.6, 6.4);
+  return { tiers: plans, lawn: lawnRing, bank, clear };
+}
+
+/**
+ * Iwakura: a stratified outcrop of 2-3 split slabs stepping up and back (after `slab()` in world/garden/grove.ts): each
+ * slab a sunk foot, a weathered belt and a domed cap, the strata low and parallel, dark basalt under a limestone or
+ * mossy crown. Ornament: carved stone with zero BVH cost.
+ */
+function iwakura(m: Mesher, cell: number, [x, z]: Vec2, y: number, size: number, yaw: number, seed: number, tiers = 3, warm = true) {
+  m.begin(cell, "ornament").smoothed();
+  const dx = Math.cos(yaw), dz = Math.sin(yaw);
+  let top = y;
+  for (let t = 0; t < tiers; t++) {
+    const w = size * (1 - 0.24 * t), d = size * 0.64 * (1 - 0.2 * t), h = size * (0.4 - 0.07 * t), sd = seed + 7.3 * t;
+    const cx = x - dx * size * 0.24 * t + dz * size * 0.08 * Math.sin(sd), cz = z - dz * size * 0.24 * t - dx * size * 0.08 * Math.sin(sd);
+    top += h * (t ? 0.82 : 0.7);
+    const n = 7, foot: Vec3[] = [], belt: Vec3[] = [], cap: Vec3[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i + 0.25 * Math.sin(sd + i)) * 2 * Math.PI / n;
+      const u = w * Math.cos(a) * (0.92 + 0.14 * Math.sin(7 * a + sd)), v = d * Math.sin(a) * (0.92 + 0.12 * Math.cos(3 * a - sd));
+      const pt = (r: number, rise: number): Vec3 => [cx + (dx * u - dz * v) * r, top + rise, cz + (dz * u + dx * v) * r];
+      foot.push(pt(0.88, -h - 0.4));
+      belt.push(pt(1, -h * (0.35 + 0.17 * Math.sin(sd + i * 1.7))));
+      cap.push(pt(0.7 + 0.12 * Math.sin(sd - i), -h * 0.11 * Math.cos(a)));
+    }
+    const last = t === tiers - 1, mossy = patch(cx * 3, cz * 3) > 0.2;
+    m.band(foot, belt, t ? BAS.mid : BAS.deep);
+    m.band(belt, cap, last && warm ? P.limeShade : t ? BAS.lit : BAS.mid);
+    m.cap(cap, last && warm ? (mossy ? P.mossStone : P.lime) : mossy ? P.mossDeep : BAS.lit);
+  }
+}
+
+/**
+ * Seat the iwakura outcrops on the visible ground: the Stroll Garden's terrace corners, the flights' cheeks, the
+ * waterfall's flanks and the Koi Lagoon's north bank, and a pair on every outer island's headland. Returns their seats
+ * (planting keep-outs) and contact discs (the AO bake's short-range shade).
+ */
+function placeIwakura(m: Mesher, g: Ground, w: World, garden: GardenPlan, harbours: ReturnType<typeof marinas>, built: (q: Vec2) => boolean) {
+  const out: Array<{ p: Vec2; r: number }> = [];
+  let seed = 3;
+  const put = (cell: number, p: Vec2, size: number, yaw: number, tiers: number, warm: boolean, ground: (y: number) => boolean, tol = 0.6) => {
+    const y = g.skin(p[0], p[1]);
+    if (!Number.isFinite(y) || !ground(y) || out.some(o => Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < o.r + size + 1)) return false;
+    // a stone may lean into rising ground (a wall foot, a bank) but must not overhang a drop: the slab's sunk foot
+    // covers up to `tol` of fall across it
+    const ys = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([u, t]) => g.skin(p[0] + u * size, p[1] + t * size));
+    if (ys.some(v => !Number.isFinite(v) || y - v > tol)) return false;
+    iwakura(m, cell, p, Math.min(y, ...ys.filter(v => v < y + 0.5)) - 0.05, size, yaw, seed += 1.37, tiers, warm);
+    out.push({ p, r: size });
+    return true;
+  };
+  const free = (p: Vec2, r: number) => garden.clear(p[0], p[1], false) > r + 0.4;
+  // terrace corners: the sharpest turns of each rim, just off the battered foot on the ground below
+  const grounds = [LAWN, T1, T2];
+  for (const [k, t] of garden.tiers.entries()) {
+    const n = t.L.length, turn = (i: number) => {
+      const a = t.L[(i - 2 + n) % n], b = t.L[i], c = t.L[(i + 2) % n];
+      const u = Math.atan2(b[1] - a[1], b[0] - a[0]), v = Math.atan2(c[1] - b[1], c[0] - b[0]);
+      return Math.abs(Math.atan2(Math.sin(v - u), Math.cos(v - u)));
+    };
+    const corners = t.L.map((_, i) => i).filter(i => t.batter[i] > 0 && turn(i) > 0.45).sort((a, b) => turn(b) - turn(a));
+    let placed = 0;
+    const used: Vec2[] = [];
+    for (const i of corners) {
+      if (placed >= 4) break;
+      if (used.some(u => Math.hypot(u[0] - t.L[i][0], u[1] - t.L[i][1]) < 16)) continue;
+      const size = 1.5 + 0.5 * (noise(41 + k, i) + 1) / 2, p: Vec2 = [t.L[i][0] + t.nrm[i][0] * (t.batter[i] + size + 0.5), t.L[i][1] + t.nrm[i][1] * (t.batter[i] + size + 0.5)];
+      if (!free(p, size)) continue;
+      if (put(0, p, size, Math.atan2(t.nrm[i][1], t.nrm[i][0]) + Math.PI / 2, k === 2 ? 2 : 3, true, y => Math.abs(y - grounds[k]) < 0.9)) { placed++; used.push(t.L[i]); }
+    }
+  }
+  // the flights' cheeks: a stone either side of each foot and one beside the top landing
+  for (const [top, dir, wd, n, tr, g0, g1] of GARDEN_FLIGHTS) {
+    const foot: Vec2 = [top[0] + dir[0] * n * tr, top[1] + dir[1] * n * tr], px = -dir[1], pz = dir[0];
+    for (const sd of [-1, 1]) {
+      const p: Vec2 = [foot[0] + px * sd * (wd / 2 + 2.1) - dir[0] * 0.8, foot[1] + pz * sd * (wd / 2 + 2.1) - dir[1] * 0.8];
+      put(0, p, 1.2, Math.atan2(dir[1], dir[0]), 2, true, y => Math.abs(y - [LAWN, T1, T2, T3][g0]) < 0.9);
+    }
+    const q: Vec2 = [top[0] + px * (wd / 2 + 2.2) - dir[0] * 1.6, top[1] + pz * (wd / 2 + 2.2) - dir[1] * 1.6];
+    put(0, q, 1.1, Math.atan2(dir[1], dir[0]), 2, true, y => Math.abs(y - [LAWN, T1, T2, T3][g1]) < 0.9);
+  }
+  // the waterfall's flanks on the second terrace, and the Koi Lagoon's north bank under the cliffs
+  const [fx, , fz] = GARDEN_FALL.top;
+  for (const f of [-1, 1]) put(0, [fx + f * 6.2, fz - 2.6], 1.5, 0.3 * f, 3, false, y => y > T2 - 1.2);
+  for (const t of [-2.45, -2.1, -1.05, -0.75]) put(0, koiAt(t, (1 + bankScale(t)) / 2 + 0.02), 0.95, t + Math.PI / 2, 2, false, y => y > 1 && y < LAWN + 0.6, 1.25);
+  // the outer islands' headlands: a basalt pair either side of the headland bearing, a few metres in from the sea
+  for (const h of harbours.slice(1)) {
+    const island = w.islands.find(i => i.chain === h.port.chain);
+    if (!island || !h.port.isle) continue;
+    const coast = island.land[0].outer, c = island.center, side = h.port.isle.headland, f = h.frame;
+    const tip = coast.reduce((a, b) => side * f.toLocal(b)[0] > side * f.toLocal(a)[0] ? b : a), b = Math.atan2(tip[1] - c[1], tip[0] - c[0]) - side * 0.18;
+    const r = starRadius(coast, c, b), cell = cells.indexOf(island.cellIds[0]);
+    let placed = 0;
+    for (let d = 6; d <= 22 && placed < 2; d += 2) for (const lat of [-7, 7]) {
+      if (placed >= 2) break;
+      const p: Vec2 = [c[0] + Math.cos(b) * (r - d) - Math.sin(b) * lat, c[1] + Math.sin(b) * (r - d) + Math.cos(b) * lat];
+      if (built(p) || out.some(o => Math.hypot(o.p[0] - p[0], o.p[1] - p[1]) < 9)) continue;
+      if (put(cell, p, 1.8 + 0.4 * placed, b, 3, false, y => y > 2)) placed++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sloping stone cheeks flanking a flight (ornament): a dressed block either side from the top landing down to the
+ * foot, its top following the pitch, so the treads sit nestled between them.
+ */
+function cheeks(m: Mesher, top: Vec2, dir: Vec2, width: number, run: number, yTop: number, yFoot: number) {
+  const px = -dir[1], pz = dir[0];
+  m.begin(0, "ornament");
+  for (const sd of [-1, 1]) {
+    const at = (s: number, side: number, y: number): Vec3 => [top[0] + dir[0] * s + px * side * sd, y, top[1] + dir[1] * s + pz * side * sd];
+    const i0 = width / 2 + 0.02, i1 = width / 2 + 0.72, hTop = yTop + 0.45, hFoot = yFoot + 0.4;
+    m.quad(at(-0.3, i0, hTop), at(run + 0.35, i0, hFoot), at(run + 0.35, i1, hFoot), at(-0.3, i1, hTop), P.limeShade, [0, 1, 0]);
+    m.quad(at(-0.3, i1, hTop), at(run + 0.35, i1, hFoot), at(run + 0.35, i1, yFoot - 0.6), at(-0.3, i1, yTop - 0.8), P.ashlar, [px * sd, 0, pz * sd]);
+    m.quad(at(-0.3, i0, hTop), at(run + 0.35, i0, hFoot), at(run + 0.35, i0, yFoot - 0.6), at(-0.3, i0, yTop - 0.8), P.ashlarDeep, [-px * sd, 0, -pz * sd]);
+    m.quad(at(run + 0.35, i0, hFoot), at(run + 0.35, i1, hFoot), at(run + 0.35, i1, yFoot - 0.6), at(run + 0.35, i0, yFoot - 0.6), P.ashlarDeep, [dir[0], 0, dir[1]]);
+  }
 }
 
 // ------------------------------------------------------------------ the Civic Acropolis
@@ -1029,12 +1563,14 @@ function plazaClamp(plaza: PortMonumentAnchorV3, [x, z]: Vec2) {
 function outerIsland(m: Mesher, w: World, port: ReturnType<typeof marinas>[number]) {
   const { port: spec, shape, frame: f } = port, isle = spec.isle!, E = spec.elevation, arch = isle.archetype, pal = PORT_PALETTE[arch];
   const island = w.islands.find(i => i.chain === spec.chain)!, plaza = w.archipelago.portMonuments!.find(p => p.chain === spec.chain)!;
-  const coast = byAngle(island.land[0].outer, island.center);
+  const coast0 = byAngle(island.land[0].outer, island.center);
+  // the waterline: a ~4 m spline (OUTER_STRIDE times the stations of the inland rings, which keep the authored pitch)
+  const dense = splineRings([coast0], OUTER_STEP, [], 0.75, OUTER_STRIDE).rings[0], coast = dense.filter((_, i) => i % OUTER_STRIDE === 0);
   // Scale rings about a point set back from the island centre: the crown peaks inland, the waterfront stays a terrace.
   // Samothrace's cone rises about its summit plaza instead.
   const [ca, cb] = f.toLocal(island.center), back = 0.24 * isle.rn;
   let c = arch === "samothrace-obelisk" ? [plaza.position[0], plaza.position[2]] as Vec2 : f.at(ca - isle.headland * 0.08 * isle.ru, cb - back);
-  const sweep = coast.map(q => Math.atan2(q[1] - c[1], q[0] - c[0]));
+  const sweep = coast0.map(q => Math.atan2(q[1] - c[1], q[0] - c[0]));
   if (sweep.some((t, i) => i && t < sweep[i - 1])) c = island.center;
   const cbb = f.toLocal(c)[1];
   // rings land on exact cove-frame lines along the waterfront: quay, -6 (apron), -25.5 (terrace back), archetype risers
@@ -1062,7 +1598,7 @@ function outerIsland(m: Mesher, w: World, port: ReturnType<typeof marinas>[numbe
     // multi-ridge crown: two or three spurs and saddles about the peak, rising inland (Carthage's rounder dome)
     const amp = arch === "carthage-cothon" ? 0.4 : 1;
     const ridge = 0.55 + amp * (0.25 * Math.cos(2 * t + 1.3 * isle.seed) + 0.2 * Math.cos(3 * t + 2.1 * isle.seed)) + (1 - amp) * 0.25;
-    const crown = E * Math.min(1, 0.45 + 0.55 * (1 - s) ** 0.6 * (0.6 + 0.4 * ridge)) * (1 + 0.05 * noise(isle.seed * 13, i));
+    const crown = E * Math.min(1, 0.45 + 0.55 * (1 - s) ** 0.6 * (0.6 + 0.4 * ridge)) * (1 + 0.05 * Math.sin(5 * t + 13 * isle.seed + 0 * i));
     return 0.7 + (Math.min(E, crown) - 0.7) * smooth((1 - s) / 0.3) ** 0.8;
   };
   const H = (p: Vec2, s: number, k: number, i: number) => {
@@ -1077,26 +1613,32 @@ function outerIsland(m: Mesher, w: World, port: ReturnType<typeof marinas>[numbe
   };
   // Samothrace's facets: alternate courses turn a few degrees about the summit (zig-zag retaining facets)
   const twist = (k: number) => arch === "samothrace-obelisk" && k >= 4 ? (k % 2 ? 0.07 : -0.07) : 0;
-  const ring = (s: number, k: number) => coast.map((q, i): Vec3 => {
-    const j = s < 0.99 && s > 0.2 && arch !== "zakros-minoan" ? 1 + 0.03 * noise(isle.seed * 5 + s * 9, i) : 1;
+  // radial jitter as a smooth function of bearing (rolling spurs, never station-to-station facet noise)
+  const ring = (s: number, k: number, from = coast) => from.map((q, i): Vec3 => {
+    const tq = Math.atan2(q[1] - c[1], q[0] - c[0]);
+    const j = s < 0.99 && s > 0.2 && arch !== "zakros-minoan" ? 1 + 0.03 * (0.6 * Math.sin(4 * tq + 5 * isle.seed + 9 * s) + 0.4 * Math.sin(9 * tq + 2 * isle.seed + 0 * i)) : 1;
     let dx = (q[0] - c[0]) * s * j, dz = (q[1] - c[1]) * s * j;
     const r = twist(k);
     if (r) [dx, dz] = [dx * Math.cos(r) - dz * Math.sin(r), dx * Math.sin(r) + dz * Math.cos(r)];
     const p: Vec2 = [c[0] + dx, c[1] + dz];
     return v3(p, s === 0.97 ? Math.max(1.25, H(p, s, k, i)) : H(p, s, k, i));
   });
-  m.begin(2, "terrain");
-  const rs = scales.map(ring);
+  m.begin(2, "terrain").smoothed();
+  const rs = scales.map((s, k) => ring(s, k)), toe = ring(1, 0, dense);
   // waterfront bands are quay apron paving; elsewhere the archetype's beach, sea cliff, slopes, risers and crown
-  const quay = (r: Vec3[]) => (i: number) => front([r[i][0], r[i][2]]).wA > 0.5 && r[i][1] < 2.3;
+  const quayAt = (p: Vec3) => front([p[0], p[2]]).wA > 0.5 && p[1] < 2.3;
+  const quay = (r: Vec3[]) => (i: number) => quayAt(r[i]);
   const mossy = (x: number, z: number, k: number) => patch(x + 37 * isle.seed, z) > k;
-  m.band(skirt(c, coast, 2.6, -4.5), rs[0], arch === "thera-caldera" || arch === "ortygia-bastion" ? pal.toe : P.sandWet);
-  m.band(rs[0], rs[1], i => quay(rs[1])(i) ? P.limeShade : patch(rs[0][i][0], rs[0][i][2]) > 0.5 ? P.sandWet : pal.beach);
+  // the drowned skirt and the beach on the ~4 m waterline are the visible skin (relief); the core starts at ring 1
+  m.as("relief");
+  m.band(skirt(c, dense, 2.6, -4.5), toe, arch === "thera-caldera" || arch === "ortygia-bastion" ? pal.toe : P.sandWet);
+  m.bandStrided(toe, rs[1], (a, _b, hi) => quayAt(hi) ? P.limeShade : patch(a[0], a[2]) > 0.5 ? P.sandWet : pal.beach);
+  m.as("terrain");
   for (let k = 1; k < rs.length - 1; k++) {
     const lo = rs[k], hi = rs[k + 1], last = k === rs.length - 2;
-    m.band(lo, hi, i => {
-      const x = lo[i][0], z = lo[i][2], j = (i + 1) % lo.length, rise = (hi[i][1] + hi[j][1] - lo[i][1] - lo[j][1]) / 2, run = Math.hypot(hi[i][0] - lo[i][0], hi[i][2] - lo[i][2]);
-      const y = (lo[i][1] + hi[i][1]) / 2, isQuay = quay(hi)(i);
+    m.bandStrided(lo, hi, (loI, loJ, hiI, hiJ, i) => {
+      const x = loI[0], z = loI[2], rise = (hiI[1] + hiJ[1] - loI[1] - loJ[1]) / 2, run = Math.hypot(hiI[0] - loI[0], hiI[2] - loI[2]);
+      const y = (loI[1] + hiI[1]) / 2, isQuay = quayAt(hiI);
       if (isQuay) return k === 1 ? P.paving : P.limeShade;
       if (arch === "thera-caldera") {
         // whitewashed Cycladic terrace walls with Prussian-blue doors, dark volcanic rim and treads of pumice earth
@@ -1123,7 +1665,24 @@ function outerIsland(m: Mesher, w: World, port: ReturnType<typeof marinas>[numbe
       return mossy(x, z, -0.3) ? pal.moss : mossy(x, z, -1.2) ? pal.upper : pal.lawn;
     });
   }
-  m.cap(rs[rs.length - 1], (_i, x, z) => mossy(x, z, 0.3) ? pal.lawn : pal.moss);
+  // the crown: a flat collision core under a rolling relief lawn (stations over the core's own surface), level at the
+  // harbour office, the monument plaza and the banner mast
+  const crown = rs[rs.length - 1], crownTone = (x: number, z: number) => mixHex(pal.moss, pal.lawn, smooth((patch(x + 37 * isle.seed, z) + 0.1) / 0.8));
+  m.cap(crown.map((p): Vec3 => [p[0], p[1] - 0.12, p[2]]), (_i, x, z) => crownTone(x, z));
+  const coreTris: number[] = [];
+  for (const [a, b, d] of ShapeUtils.triangulateShape(crown.map(p => new Vector2(p[0], p[2])), [])) coreTris.push(...crown[a], ...crown[b], ...crown[d]);
+  const core = buildOcclusionBVH(Float32Array.from(coreTris)), coreAt = (x: number, z: number) => {
+    const h = raycastOcclusionBVH(core, x, 200, z, 0, -1, 0, 260);
+    return h ? 200 - h.distance : NaN;
+  };
+  const mast = bannerMasts(w).find(b => b.chain === spec.chain)?.position, plazaRing = plazaCourse(plaza, 4);
+  const officeRing = box([ox, oz], office.rotationY, office.footprint[0] + 12, office.footprint[1] + 12);
+  const level = (x: number, z: number) => Math.min(lineDist([x, z], crown.map((p): Vec2 => [p[0], p[2]])),
+    inside(plazaRing, [x, z]) ? 0 : lineDist([x, z], plazaRing), inside(officeRing, [x, z]) ? 0 : lineDist([x, z], officeRing),
+    mast ? Math.hypot(x - mast[0], z - mast[1]) - 5 : Infinity);
+  m.as("relief").lawn(crown, [], LAWN_PITCH, (x, z) => Number.isFinite(coreAt(x, z)), (x, z) =>
+    coreAt(x, z) + 0.06 + 0.5 * (0.5 + 0.5 * roll(x, z, isle.seed)) * smooth((level(x, z) - 0.8) / 7), (x, z) => crownTone(x, z));
+  m.as("terrain");
   if (arch === "ortygia-bastion") {
     // pale limestone bastion parapets crowning the obsidian cliff tops, a jade trim along their copings (ornament)
     const r = rs[2], mid = (q: Vec3, o: Vec3): Vec2 => [(q[0] + o[0]) / 2, (q[2] + o[2]) / 2];
@@ -1210,7 +1769,8 @@ function outerFeatures(m: Mesher, port: ReturnType<typeof marinas>[number]) {
       const at = (s: number, y: (i: number) => number) => ring0.map((p, i) => v3([lerp(cc[0], p[0], s), lerp(cc[1], p[1], s)], y(i)));
       m.begin(2, "terrain");
       const toe = at(1, () => 0.7), cliff = at(0.86, i => 7.5 + 0.8 * noise(seed + 3, i)), shoulder = at(0.55, i => 12.5 + noise(seed + 5, i)), top = at(0.22, () => 14.5);
-      m.band(skirt(cc, ring0, 2.4, -4), toe, pal.beach);
+      m.as("relief").band(skirt(cc, ring0, 2.4, -4), toe, pal.beach);
+      m.as("terrain").smoothed();
       m.band(toe, cliff, i => i % 3 ? pal.mid : pal.toe);
       m.band(cliff, shoulder, i => patch(cliff[i][0], cliff[i][2]) > 0.2 ? pal.moss : pal.upper);
       m.band(shoulder, top, i => patch(top[i][0], top[i][2]) > -0.4 ? pal.lawn : pal.moss);
@@ -1273,10 +1833,11 @@ function islets(m: Mesher, w: World) {
   for (const island of w.islands.filter(i => i.id !== "wreck-cove")) for (const [k, l] of island.land.slice(1 + featureCount(island.chain)).entries()) {
     const ring = orient(l.outer), c = centroid(ring), r = Math.max(...ring.map(p => Math.hypot(p[0] - c[0], p[1] - c[1])));
     const h = (1.8 + 0.45 * r) * (0.85 + 0.15 * noise(k + 5, Math.round(c[0])));
-    m.begin(2, "terrain");
+    m.begin(2, "relief").smoothed();
     const toe = ring.map((p, i) => v3(p, 0.35 + 0.25 * noise(k + 9, i)));
     const crest = ring.map((p, i): Vec3 => [lerp(p[0], c[0], 0.55), h * (0.92 + 0.08 * noise(k + 13, i)), lerp(p[1], c[1], 0.55)]);
     m.band(skirt(c, ring, 2.2, -3.5), toe, BAS.deep);
+    m.as("terrain");
     m.band(toe, crest, i => noise(k + 15, i) > 0.3 ? BAS.deep : BAS.mid);
     m.cap(crest, (_i, x, z) => patch(x, z) > -0.4 ? P.mossDeep : BAS.lit);
   }
@@ -1297,8 +1858,8 @@ function reefStacks(m: Mesher) {
     const toe = ring.map((p, i) => v3(p, 0.15 + 0.2 * noise(k + 61, i)));
     const waist = ring.map((p, i) => at(p, 0.16 + 0.1 * Math.abs(noise(k + 67, i)), h * (0.5 + 0.14 * noise(k + 71, i)), 0.5));
     const crest = ring.map((p, i) => at(p, 0.42 + 0.2 * Math.abs(noise(k + 73, i)), h * (0.84 + 0.16 * noise(k + 79, i)), 1));
-    m.band(skirt(c, ring, 1.8, -3.2), toe, BAS.deep);
-    m.band(toe, waist, i => noise(k + 83, i) > 0.35 ? BAS.deep : REEF.shaft);
+    m.as("relief").band(skirt(c, ring, 1.8, -3.2), toe, BAS.deep);
+    m.as("terrain").band(toe, waist, i => noise(k + 83, i) > 0.35 ? BAS.deep : REEF.shaft);
     m.band(waist, crest, i => noise(k + 89, i) > 0.1 ? REEF.crest : REEF.shaft);
     m.cap(crest, (_i, x, z) => patch(x, z) > 0.4 ? BAS.lit : REEF.crest);
   }
@@ -1314,7 +1875,8 @@ function wreckCove(m: Mesher) {
   let at = -1;
   coveMesh((bucket, a, b, c, color, part = 0) => {
     const kind = bucket === "solid" ? "terrain" : "relief";
-    if (part !== at) { m.begin(0, kind); at = part; }
+    // the headland and shelf (part 0) shade as one smooth surface; the stacks keep their cleaved basalt facets
+    if (part !== at) { m.begin(0, kind).smoothed(part === 0); at = part; }
     m.as(kind).tri(a, b, c, color);
   });
 }
@@ -2018,10 +2580,10 @@ export function emitFoliage(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => b
     if (Math.abs(Math.cos(t)) > 0.9 || Math.hypot(...koiAt(t, 1.1).map((v, k) => v - PAVILION[k]) as [number, number]) < 6) continue;
     const [x, z] = koiAt(t, Math.sin(t) < 0 ? 1.04 : 1.12);
     m.begin(0, "foliage");
-    papyrus(m, [x, Math.max(0.3, g.bare(x, z)), z], 7 + i);
+    papyrus(m, [x, Math.max(0.3, g.skin(x, z)), z], 7 + i);
   }
 
-  return { trees, heroes: hero.heroes, canopy, flora };
+  return { trees, heroes: hero.heroes, canopy, flora, sites: hero.sites };
 }
 
 // ------------------------------------------------------------------ AO: one shared global height grid
@@ -2033,36 +2595,24 @@ const GRID = 1536, ORIGIN = 768;
  * the Heptastadion (west cell) shades the Acropolis (east cell) and the Garden alike.
  */
 export type AOBucket = Pick<Bucket, "p" | "c" | "o" | "s">;
-export function bakeAO(solid: Float32Array, buckets: Array<{ bucket: AOBucket; kind: WoodblockKind }>) {
-  const n = GRID, heights = new Float32Array(n * n).fill(-8);
+/** A vertical contact for the short-range AO: a trunk or post [x, z, radius, top]. */
+export type AOContact = [number, number, number, number];
+export function bakeAO(solid: Float32Array, buckets: Array<{ bucket: AOBucket; kind: WoodblockKind }>, near?: Float32Array, contacts: AOContact[] = []) {
+  const n = GRID, heights = stampHeights(solid, n, 1);
   const cellOf = (v: number) => Math.min(n - 1, Math.max(0, Math.floor(v + ORIGIN)));
-  for (let i = 0; i < solid.length; i += 9) {
-    const x = solid[i], z = solid[i + 2], ax = solid[i + 3] - x, az = solid[i + 5] - z, bx = solid[i + 6] - x, bz = solid[i + 8] - z;
-    const det = ax * bz - az * bx;
-    if (Math.abs(det) < 1e-6) {
-      // vertical facet: stamp its top along the footprint segment it stands on
-      const top = Math.max(solid[i + 1], solid[i + 4], solid[i + 7]);
-      const ex = Math.abs(ax) > Math.abs(bx) ? ax : bx, ez = Math.abs(ax) > Math.abs(bx) ? az : bz;
-      const steps = Math.ceil(2 * Math.hypot(ex, ez)) + 1;
-      for (let k = 0; k <= steps; k++) {
-        const c = cellOf(z + ez * k / steps) * n + cellOf(x + ex * k / steps);
-        heights[c] = Math.max(heights[c], top);
-      }
-      continue;
-    }
-    const u0 = cellOf(x + Math.min(0, ax, bx)), u1 = cellOf(x + Math.max(0, ax, bx));
-    const t0 = cellOf(z + Math.min(0, az, bz)), t1 = cellOf(z + Math.max(0, az, bz));
-    for (let u = u0; u <= u1; u++) for (let t = t0; t <= t1; t++) {
-      const px = u + 0.5 - ORIGIN - x, pz = t + 0.5 - ORIGIN - z;
-      const s = (px * bz - pz * bx) / det, f = (pz * ax - px * az) / det;
-      if (s < -1e-6 || f < -1e-6 || s + f > 1 + 1e-6) continue;
-      const k = t * n + u, y = (1 - s - f) * solid[i + 1] + s * solid[i + 4] + f * solid[i + 7];
-      if (y > heights[k]) heights[k] = y;
-    }
-  }
   const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
   const radii = [1, 3, 7, 15];
   const h = (u: number, t: number) => heights[Math.min(n - 1, Math.max(0, t)) * n + Math.min(n - 1, Math.max(0, u))];
+  // the contact grid: 0.5 m cells over the visible skin and the carved stone too (relief, ornament), plus trunk discs
+  const cn = 2 * GRID, close = near ? stampHeights(near, cn, 2) : undefined;
+  const cOf = (v: number) => Math.min(cn - 1, Math.max(0, Math.floor((v + ORIGIN) * 2)));
+  if (close) for (const [x, z, r, top] of contacts) {
+    for (let u = cOf(x - r); u <= cOf(x + r); u++) for (let t = cOf(z - r); t <= cOf(z + r); t++) {
+      if (Math.hypot((u + 0.5) / 2 - ORIGIN - x, (t + 0.5) / 2 - ORIGIN - z) > r) continue;
+      close[t * cn + u] = Math.max(close[t * cn + u], top);
+    }
+  }
+  const ch = (u: number, t: number) => close![Math.min(cn - 1, Math.max(0, t)) * cn + Math.min(cn - 1, Math.max(0, u))];
   for (const { bucket: b, kind } of buckets) for (let v = 0; v < b.o.length; v++) {
     if (kind === "emissive") { b.c[4 * v + 3] = 1; continue; }
     const x = b.p[3 * v], y = b.p[3 * v + 1] + 0.3, z = b.p[3 * v + 2];
@@ -2076,8 +2626,53 @@ export function bakeAO(solid: Float32Array, buckets: Array<{ bucket: AOBucket; k
     }
     // overhead: anything solid well above this vertex (bridge decks, roofs, terrace lips)
     const over = h(u, t) - y > 3 ? 0.82 : 1;
-    b.c[4 * v + 3] = Math.max(0.3, Math.min(1, (1 - occluded * 0.085) * over * b.s[v]));
+    // contact: 0.5-2.5 m of rising stone, wall or trunk right beside the vertex darkens its foot (a wall's base course,
+    // a stair's inner corner, a boulder's crevice, the turf round a trunk); gentle slopes stay open (a 0.45 rise allowance)
+    let contact = 1;
+    if (close && kind !== "foliage") {
+      const cu = cOf(x), ct = cOf(z), y0 = b.p[3 * v + 1] + 0.45;
+      let shade = 0;
+      for (const [du, dt] of dirs) {
+        const step = Math.hypot(du, dt) * 0.5;
+        let best = 0;
+        for (const r of [1, 2, 3, 5]) best = Math.max(best, (ch(cu + du * r, ct + dt * r) - y0 - 0.12 * r * step) / (r * step));
+        shade += Math.min(1, best) / 8;
+      }
+      contact = 1 - 0.34 * shade;
+    }
+    b.c[4 * v + 3] = Math.max(0.3, Math.min(1, (1 - occluded * 0.085) * over * contact * b.s[v]));
   }
+}
+
+/** A max-height grid (`n` cells a side, `res` cells a metre about ORIGIN) of the triangles' surface, walls stamped by their top. */
+function stampHeights(solid: Float32Array, n: number, res: number) {
+  const heights = new Float32Array(n * n).fill(-8);
+  const cellOf = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v + ORIGIN) * res)));
+  for (let i = 0; i < solid.length; i += 9) {
+    const x = solid[i], z = solid[i + 2], ax = solid[i + 3] - x, az = solid[i + 5] - z, bx = solid[i + 6] - x, bz = solid[i + 8] - z;
+    const det = ax * bz - az * bx;
+    if (Math.abs(det) < 1e-6) {
+      // vertical facet: stamp its top along the footprint segment it stands on
+      const top = Math.max(solid[i + 1], solid[i + 4], solid[i + 7]);
+      const ex = Math.abs(ax) > Math.abs(bx) ? ax : bx, ez = Math.abs(ax) > Math.abs(bx) ? az : bz;
+      const steps = Math.ceil(2 * res * Math.hypot(ex, ez)) + 1;
+      for (let k = 0; k <= steps; k++) {
+        const c = cellOf(z + ez * k / steps) * n + cellOf(x + ex * k / steps);
+        heights[c] = Math.max(heights[c], top);
+      }
+      continue;
+    }
+    const u0 = cellOf(x + Math.min(0, ax, bx)), u1 = cellOf(x + Math.max(0, ax, bx));
+    const t0 = cellOf(z + Math.min(0, az, bz)), t1 = cellOf(z + Math.max(0, az, bz));
+    for (let u = u0; u <= u1; u++) for (let t = t0; t <= t1; t++) {
+      const px = (u + 0.5) / res - ORIGIN - x, pz = (t + 0.5) / res - ORIGIN - z;
+      const s = (px * bz - pz * bx) / det, f = (pz * ax - px * az) / det;
+      if (s < -1e-6 || f < -1e-6 || s + f > 1 + 1e-6) continue;
+      const k = t * n + u, y = (1 - s - f) * solid[i + 1] + s * solid[i + 4] + f * solid[i + 7];
+      if (y > heights[k]) heights[k] = y;
+    }
+  }
+  return heights;
 }
 
 // ------------------------------------------------------------------ GLB output
@@ -2127,7 +2722,7 @@ export async function generateMeshes(w: World, dir: string) {
   const m = new Mesher(), harbours = marinas();
   // 1. ground, terraces, plinths, bridges, piers
   pharosCrag(m, w);
-  strollGarden(m, w);
+  const garden = strollGarden(m, w);
   const windows = acropolis(m, w, harbours[0]);
   for (const h of harbours.slice(1)) {
     outerIsland(m, w, h);
@@ -2180,6 +2775,9 @@ export async function generateMeshes(w: World, dir: string) {
   const nearBuilt = (q: Vec2) => plazas.some(p => inside(p, q)) || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 3)
     || w.civic.some(p => inside(box([p.position[0], p.position[2]], p.rotationY, p.footprint[0] + 10, p.footprint[1] + 10), q));
   for (const h of harbours.slice(1)) if (h.port.isle!.archetype === "thera-caldera") seats.push(...cycladicHouses(m, g, h, nearBuilt));
+  const stones = placeIwakura(m, g, w, garden, harbours, nearBuilt);
+  const builtSeats = [...seats];
+  seats.push(...stones.map(s => ({ p: s.p, r: s.r + 0.6 })));
 
   // 3. lush planting on bare ground only: clear of plinths, the crown, quays, seats, stairs, the lagoon and the bridges
   g = Ground.from(m);
@@ -2201,7 +2799,8 @@ export async function generateMeshes(w: World, dir: string) {
   const keep = (q: Vec2) => polys.some(p => inside(p, q))
     || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 1.5)
     || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
-    || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7;
+    || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7
+    || GARDEN_BOULDERS.some(([x, z, r]) => Math.hypot(q[0] - x, q[1] - z) < r + 1.5);
   // date palms along Alexandria's quay terrace, behind every landing quay of the grand marina
   const eth = harbours[0];
   for (const [k, [lo, hi]] of eth.shape.landings.entries()) for (const a of [lo + 4, hi - 4]) {
@@ -2211,17 +2810,95 @@ export async function generateMeshes(w: World, dir: string) {
     buildTree(m, { kind: "palm", x: q[0], y, z: q[1], h: 8.5 + 1.5 * noise(77 + k, a), seed: 4001 + k * 7 + Math.round(a) }, []);
     seats.push({ p: q, r: 3 });
   }
-  const { trees, heroes, canopy, flora } = emitFoliage(m, g, w, keep, harbours);
+  const { trees, heroes, canopy, flora, sites } = emitFoliage(m, g, w, keep, harbours);
 
   // 4. occlusion BVH from solid triangles only, then the shared AO bake (cells and the flora seats), then the cells
   const solid = m.solids();
   const bvh = buildOcclusionBVH(solid);
   await writeFile(join(dir, "occlusion.bvh"), serializeOcclusionBVH(bvh));
   const floraSeats: AOBucket = { p: flora.flatMap(f => [f.x, f.y, f.z]), c: flora.flatMap(() => [1, 1, 1, 1]), o: flora.map(() => 8), s: flora.map(() => 1) };
-  bakeAO(solid, [...m.cells.flatMap(c => KINDS.map(({ key, kind }) => ({ bucket: c[key], kind }))), { bucket: floraSeats, kind: "foliage" }]);
+  const trunks: AOContact[] = [...flora.map(f => [f.x, f.z, 0.5, f.y + 2.5] as AOContact), ...sites.map(([x, z]) => [x, z, 0.6, g.bare(x, z) + 3] as AOContact)];
+  bakeAO(solid, [...m.cells.flatMap(c => KINDS.map(({ key, kind }) => ({ bucket: c[key], kind }))), { bucket: floraSeats, kind: "foliage" }],
+    m.solids(["terrain", "arch", "relief", "ornament"]), trunks);
   for (const [i, f] of flora.entries()) f.ao = floraSeats.c[4 * i + 3];
   await writeFile(join(dir, FLORA_FILE), encodeFlora(flora));
+  for (const c of m.cells) for (const { key } of KINDS) smoothNormals(c[key]);
+  // 5. the ground cover (HBGC v1): read off the finished ground, its colours and its baked AO
+  const cover = groundCover(m, w, g, garden, polys, [...builtSeats, ...seats.filter(s => !stones.some(t => t.p === s.p) && !builtSeats.includes(s))],
+    stones, [...flora.map((f): Vec3 => [f.x, f.z, 0.5]), ...sites.map(([x, z]): Vec3 => [x, z, 0.8])]);
+  // the Stroll Garden's karikomi: clipped mounds hug at least half of the battered wall feet
+  if (!(cover.wallHug >= 0.5)) throw new Error(`Ground cover hugs ${(100 * cover.wallHug).toFixed(0)}% of the garden's wall feet (< 50%)`);
+  await writeFile(join(dir, GROUNDCOVER_FILE), encodeHBGC(cover.anchors));
   const bytes: Record<string, number> = {};
   for (const [i, name] of cells.entries()) bytes[name] = await writeCell(name, m.cells[i], dir);
-  return { triangles: bvh.triangleCount, trees, heroes, windows, reefStacks: REEF_STACKS.length, canopy, bytes, flora: flora.length };
+  return { triangles: bvh.triangleCount, trees, heroes, windows, reefStacks: REEF_STACKS.length, canopy, bytes, flora: flora.length,
+    groundcover: { anchors: cover.anchors.map(a => a.length), wallHug: +cover.wallHug.toFixed(3), stoneHug: +cover.stoneHug.toFixed(3) } };
+}
+
+/**
+ * Feed the ground-cover scatter: the visible ground (terrain + relief) and its blockers (built, carved and lantern
+ * buckets), the hard keep-outs (the planting polygons, the built seats, lamps, the Stroll Garden's flights, waterfall
+ * and pavilion, the Wreck Cove's wrecks, boards and props) and the features it hugs.
+ */
+function groundCover(m: Mesher, w: World, g: Ground, garden: GardenPlan, polys: Vec2[][], built: Array<{ p: Vec2; r: number }>,
+  stones: Array<{ p: Vec2; r: number }>, trunks: Vec3[]): ScatterResult {
+  const surface = new Surface(m.cells.flatMap(c => [c.terrain, c.relief]), m.cells.flatMap(c => [c.arch, c.ornament, c.emissive, c.window]));
+  const cove = w.zones.wreckCove! as unknown as { slots: CoveSlotSpec[]; memorialArc: Array<{ position: Vec3 }>; props: CoveProp[] };
+  const coveFeet = [...cove.slots.map(s => slotFootprint(s, 2)), ...cove.props.map(p => propFootprint(p, 1.5))];
+  const flights = GARDEN_FLIGHTS.map(([top, dir, wd, n, tr]) => strip(top, [top[0] + dir[0] * n * tr, top[1] + dir[1] * n * tr], wd + 1.6).outer);
+  const hard = (q: Vec2) => polys.some(p => inside(p, q)) || flights.some(p => inside(p, q))
+    || built.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 0.5)
+    || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 2)
+    || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 6.5 || Math.hypot(q[0] - GARDEN_FALL.top[0], q[1] - 69) < 4.5
+    || coveFeet.some(p => inside(p, q)) || cove.memorialArc.some(a => Math.hypot(q[0] - a.position[0], q[1] - a.position[2]) < 2.5);
+  const coasts = w.islands.flatMap(i => i.land.map(l => {
+    const xs = l.outer.map(p => p[0]), zs = l.outer.map(p => p[1]);
+    return { ring: l.outer, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] };
+  }));
+  const ashore = (q: Vec2) => coasts.some(({ ring, box: [x0, z0, x1, z1] }) =>
+    q[0] > x0 && q[0] < x1 && q[1] > z0 && q[1] < z1 && inside(ring, q) && lineDist(q, ring) > 1.2);
+  const water = (q: Vec2) => Math.hypot((q[0] - KOI_C[0]) / 18, (q[1] - KOI_C[1]) / 12) < 1.01 || !ashore(q);
+  // the battered wall feet, every ~2 m, and the rims' sharp turns
+  const walls: Array<{ p: Vec2; out: Vec2; top: number }> = [], corners: Vec2[] = [];
+  for (const t of garden.tiers) {
+    const n = t.F.length;
+    for (let i = 0; i < n; i++) {
+      const a = t.F[i], b = t.F[(i + 1) % n], k = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2));
+      for (let j = 0; j < k; j++) {
+        const f = j / k, o = [t.nrm[i][0] * (1 - f) + t.nrm[(i + 1) % n][0] * f, t.nrm[i][1] * (1 - f) + t.nrm[(i + 1) % n][1] * f], l = Math.hypot(o[0], o[1]) || 1;
+        walls.push({ p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], out: [o[0] / l, o[1] / l], top: t.Y[i] * (1 - f) + t.Y[(i + 1) % n] * f });
+      }
+      const u = t.L[(i - 2 + n) % n], v = t.L[i], x = t.L[(i + 2) % n];
+      const turn = Math.abs(Math.atan2(Math.sin(Math.atan2(x[1] - v[1], x[0] - v[0]) - Math.atan2(v[1] - u[1], v[0] - u[0])),
+        Math.cos(Math.atan2(x[1] - v[1], x[0] - v[0]) - Math.atan2(v[1] - u[1], v[0] - u[0]))));
+      if (turn > 0.35) corners.push([t.F[i][0] + t.nrm[i][0] * 1.2, t.F[i][1] + t.nrm[i][1] * 1.2]);
+    }
+  }
+  const cheeks: Vec2[] = GARDEN_FLIGHTS.flatMap(([top, dir, wd, n, tr]) => {
+    const px = -dir[1], pz = dir[0], foot: Vec2 = [top[0] + dir[0] * n * tr, top[1] + dir[1] * n * tr];
+    return [-1, 1].flatMap(sd => [foot, top].map((e): Vec2 => [e[0] + px * sd * (wd / 2 + 1.9), e[1] + pz * sd * (wd / 2 + 1.9)]));
+  });
+  const pathEdges: Vec2[] = GARDEN_PATHS.flatMap(path => path.slice(1).flatMap((b, i) => {
+    const a = path[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len, k = Math.floor(len / 4);
+    return Array.from({ length: k }, (_, j): Vec2 => {
+      const sd = j % 2 ? 1 : -1, s = (j + 0.5) * len / k, off = PATH_WIDTH / 2 + 1.7;
+      return [a[0] + ux * s - uz * sd * off, a[1] + uz * s + ux * sd * off];
+    });
+  }));
+  const reeds: Vec2[] = [];
+  for (let i = 0; i < 90; i++) {
+    const t = i * 2 * Math.PI / 90 + 0.03 * Math.sin(i * 7.1);
+    if (Math.abs(Math.cos(t)) > 0.93) continue; // the bridge landings
+    reeds.push(koiAt(t, 1.05 + 0.05 * ((i * 7) % 3)));
+  }
+  return scatterGroundCover({
+    surface, skin: (x, z) => g.skin(x, z), hard, water, walls,
+    shore: q => Math.min(...coasts.filter(({ box: [x0, z0, x1, z1] }) => q[0] > x0 - 8 && q[0] < x1 + 8 && q[1] > z0 - 8 && q[1] < z1 + 8)
+      .map(({ ring }) => lineDist(q, ring))),
+    weight: q => {
+      const id = w.islands.find(i => i.land.some(l => inside(l.outer, q)))?.id;
+      return id === "stroll-garden" ? 1.45 : id === "civic-acropolis" ? 0.62 : id === "pharos-crag" ? 0.9 : 1.1;
+    }, corners, cheeks, pathEdges, reeds, trunks,
+    stones: [...GARDEN_BOULDERS.map(([x, z, r]): Vec3 => [x, z, r]), ...stones.map(s => [s.p[0], s.p[1], s.r] as Vec3)],
+  });
 }
