@@ -10,6 +10,25 @@ const UP_Y = new THREE.Vector3(0, 1, 0);
 const UP_Z = new THREE.Vector3(0, 0, 1);
 
 /**
+ * D3-03 / Decision #6 shadow distance: the fit covers only the view frustum within `k × rig distance` of the camera
+ * (never under `min` metres, never past the diagonal of the shadow bounds, where nothing is left to shadow), so close
+ * views (Waterline, Heart) spend the one map's texels on what they show instead of on the whole sea. The woodblock
+ * surfaces fade the key shadow out over `fade` (shares of that distance) before the map's edge: no hard clip.
+ */
+export const SHADOW_DISTANCE = { k: 2.8, min: 160, fade: [0.75, 0.94] } as const;
+
+/**
+ * The shadow distance (m, along the view rays) for a rig distance: clamp(k × rigDistance, min, span), span being the
+ * diagonal of the shadow bounds (minX, minZ, maxX, maxZ) and no further than 0.9 × the camera's far plane. An unknown
+ * rig distance (no rig yet) keeps the whole span.
+ */
+export function shadowDistance(rigDistance: number | undefined, bounds: THREE.Vector4, far: number): number {
+  const span = Math.min(far * 0.9, Math.max(SHADOW_DISTANCE.min, Math.hypot(bounds.z - bounds.x, bounds.w - bounds.y)));
+  if (rigDistance === undefined || !(rigDistance > 0)) return span;
+  return THREE.MathUtils.clamp(rigDistance * SHADOW_DISTANCE.k, Math.min(SHADOW_DISTANCE.min, span), span);
+}
+
+/**
  * Key light (sun by day, moon by night) with ONE shadow map fitted to what the camera sees, a shadowless
  * fill sun and the world (hemisphere) light — all driven by the shared uniforms (TimeOfDay).
  *
@@ -68,6 +87,11 @@ export class SunRig {
    * bounded receiver bias from it; the v2 kit and sea programs do not read it.
    */
   shadowTexelWorld = 0.2;
+  /**
+   * D3-03: the woodblock surfaces' key-shadow fade (camera distance, m): fully cast up to `start`, gone by `end`, both
+   * inside the capped fit (SHADOW_DISTANCE). 0 / 0 until the first fit (no fade).
+   */
+  readonly shadowFade = { start: 0, end: 0 };
   /** The canvas CSS height, read once per resize (P-PERF: read each frame, it forced a style and layout pass mid-frame). */
   private viewH = 0;
 
@@ -150,7 +174,11 @@ export class SunRig {
     this.framesSinceShadow++;
     const cadence = this.sinceShadow >= interval && (interval <= 0 || this.framesSinceShadow >= (q?.shadowMinFrames ?? 1));
     if (force || (cadence && this.wasLive) || this.heldSun.angleTo(u.uSunDir.value) > 0.002) this.heldSun.copy(u.uSunDir.value);
-    const moved = this.fitShadow(ctx.camera, this.heldSun);
+    // D3-03: the fit stops at the shadow distance (k × rig distance); the surfaces fade out before it
+    const maxDist = shadowDistance(ctx.rig?.distance, this.bounds, ctx.camera.far);
+    this.shadowFade.start = maxDist * SHADOW_DISTANCE.fade[0];
+    this.shadowFade.end = maxDist * SHADOW_DISTANCE.fade[1];
+    const moved = this.fitShadow(ctx.camera, this.heldSun, maxDist);
     const sm = ctx.renderer.shadowMap;
     sm.autoUpdate = false;
     // 02-L1: the sea reads the same map through a resolved mask (world/sun-shadow.ts); 4 taps on High, 1 on Medium/Low.
@@ -211,17 +239,20 @@ export class SunRig {
     return v;
   }
 
-  /** Fits the shadow camera; returns true when the light frustum changed (the cached map is stale). */
-  private fitShadow(camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3): boolean {
+  /**
+   * Fits the shadow camera to the view frustum's footprint within `maxDist` (m along each ray: the shadow distance);
+   * returns true when the light frustum changed (the cached map is stale).
+   */
+  private fitShadow(camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, maxDist = camera.far * 0.9): boolean {
     // light basis (looking along -sunDir)
     const up = Math.abs(sunDir.y) > 0.98 ? UP_Z : UP_Y;
     this.lightView.lookAt(this.tmp.set(0, 0, 0), this.ndc.copy(sunDir).negate(), up);
     this.lightViewInv.copy(this.lightView).invert();
 
-    // ground footprint of the view frustum at y = 0 and y = topY
+    // ground footprint of the view frustum at y = 0 and y = topY, each ray stopped at the shadow distance (an upward
+    // or grazing ray no longer stretches the map to the far plane / the whole bounds)
     const b = this.bounds;
     let n = 0;
-    const maxDist = camera.far * 0.9;
     for (let sy = -1; sy <= 1; sy++) {
       for (let sx = -1; sx <= 1; sx++) {
         if (sx === 0 && sy === 0) continue;

@@ -410,9 +410,11 @@ void main() {
   float d = max(length(view), 1.0);
   vec2 front = vec2(sin(uFwdAz), -cos(uFwdAz)), right = vec2(-front.y, front.x);
   vec2 p = vec2(dot(right, xz), dot(front, xz));
-  float farK = dot(front, view) / uHorizonDist;${wb ? `
-  // the share of the way to the painted horizon card (R = camY / tan(depression)): the edge the eye actually sees
-  float farV = clamp(dot(front, view) * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);` : ""}
+  float farK = ${wb ? "d" : "dot(front, view)"} / uHorizonDist;${wb ? `
+  // the share of the way to the painted horizon (R = camY / tan(depression)): the edge the eye actually sees. Both
+  // shares are RADIAL on the woodblock sea (the sea-plane horizon is a circle round the camera), so the horizon band
+  // and the storm mist reach the 16:9 frame's edges instead of thinning out past ~±26° of the view axis
+  float farV = clamp(d * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);` : ""}
   float t = uTime;
   float fp = length(fwidth(xz));
   vec2 uv = (xz - uSdfBounds.xy) / (uSdfBounds.zw - uSdfBounds.xy);
@@ -546,16 +548,19 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   float foam = max(max(surf, caps), max(reef, wake)) * (1.0 - smoothstep(0.83, 0.99, farK));
   col += vec3(0.035, 0.085, 0.072) * min(1.0, live.r + trail) * daylight;
   col = mix(col, vec3(0.72, 0.91, 0.75) * (0.87 - 0.71 * uNight), clamp(foam, 0.0, 1.0));${wb ? `
-  // ---- woodblock sea: suhama rings at Atlas pitch hand over to the shore swash; static raked fairways
-  vec2 suhama = wbSuhama(coastPig, pierK) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
-  col = mix(col, uWbContourJade / uWbExposure, suhama.y * 0.45);
-  col = mix(col, uWbContourCream / uWbExposure, suhama.x * 0.8);
-  // Atlas calligraphic sea-stream contours: static, undirected, parting at the harbour mouths
-  vec2 streams = wbSeaStreams(coastPig, pierK, uAtlasMix > 0.05 ? wbMouth(uv) : 0.0, xz) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
-  col = mix(col, uWbContourJade / uWbExposure, streams.y * 0.6);
-  col = mix(col, uWbContourCream / uWbExposure, streams.x * 0.7);
-  float rake = wbFairway(uv) * smoothstep(0.15, 0.7, uAtlasMix) * (1.0 - zones.r);
-  col = mix(col, col * 1.22 + uWbContourCream * 0.035 / uWbExposure, rake * 0.55);` : ""}
+  // ---- woodblock sea: suhama rings at Atlas pitch hand over to the shore swash; static raked fairways. A uniform
+  //      branch: every term is 0 at or below uAtlasMix 0.05, so the Passage / Waterline sea never evaluates them
+  if (uAtlasMix > 0.05) {
+    vec2 suhama = wbSuhama(coastPig, pierK) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
+    col = mix(col, uWbContourJade / uWbExposure, suhama.y * 0.45);
+    col = mix(col, uWbContourCream / uWbExposure, suhama.x * 0.8);
+    // Atlas calligraphic sea-stream contours: static, undirected, parting at the harbour mouths
+    vec2 streams = wbSeaStreams(coastPig, pierK, wbMouth(uv), xz) * smoothstep(0.05, 0.6, uAtlasMix) * (1.0 - zones.r) * daylight * (1.0 - 0.6 * contact);
+    col = mix(col, uWbContourJade / uWbExposure, streams.y * 0.6);
+    col = mix(col, uWbContourCream / uWbExposure, streams.x * 0.7);
+    float rake = wbFairway(uv) * smoothstep(0.15, 0.7, uAtlasMix) * (1.0 - zones.r);
+    col = mix(col, col * 1.22 + uWbContourCream * 0.035 / uWbExposure, rake * 0.55);
+  }` : ""}
 
   // Broken glint follows the painted disc. The beacon has its own reach and extinction.
   vec2 ray = uGlintDir.xz / max(length(uGlintDir.xz), 0.001);
@@ -640,7 +645,9 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   vec3 archAmber = ${glslVec3(ARCH_LAMP_AMBER)};
   float archLit = smoothstep(${f3(ARCH_LAMP_NIGHT[0])}, ${f3(ARCH_LAMP_NIGHT[1])}, uNight);
   col = mix(col, archAmber * (${ARCH_LAMP_CAP.toFixed(3)} / wbLuma(archAmber)) / uWbExposure, clamp(archM.y, 0.0, 1.0) * 0.7 * archLit * (1.0 - 0.6 * storm));
-  // storm: the sea dissolves into the same mist the painted storm sky starts from (no knife-edge seam)
+  // storm: the sea dissolves into the same mist the painted storm sky starts from (no knife-edge seam). D3-04: on v3
+  // uHaze IS the dome's horizon pigment ÷ uWbExposure (SkySystem publishHorizonHaze), so this scene-linear sea meets
+  // the sky 1:1 after the composite's exposure, night storms included
   col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));
   // DEWS aizuri-e on the decorative sea; then the analytical layers it must never touch
   col = wbAizuri(col, uAizuriSat);

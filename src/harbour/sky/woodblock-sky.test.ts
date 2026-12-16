@@ -305,3 +305,50 @@ describe("WoodblockSkyDome uniforms", () => {
     dome.dispose();
   });
 });
+
+describe("D3-04 the dome's horizon haze (CPU mirror of the fragment at elevation 0)", () => {
+  const state = (over: Partial<WoodblockSkyState> = {}): WoodblockSkyState => ({
+    sunDir: new THREE.Vector3(0, 0.6, -1), sunVis: 1, moonDir: new THREE.Vector3(0.5, 0.4, -0.7), moonVis: 0, moonIllum: 1, waxing: true,
+    night: 0, storm: 0, rain: 0, lightning: 0, flashAz: 0, stars: 0, time: 0,
+    zenith: new THREE.Color(WOODBLOCK_MOODS.noon.skyZenith), horizon: new THREE.Color(WOODBLOCK_MOODS.noon.skyHorizon),
+    haze: new THREE.Color(WOODBLOCK_MOODS.noon.skyHorizon).lerp(new THREE.Color(WOODBLOCK_MOODS.noon.paperHighlight), 0.35),
+    paper: new THREE.Color(WOODBLOCK_MOODS.noon.paperHighlight), sea: new THREE.Color(WOODBLOCK_MOODS.noon.seaDeep),
+    ...over,
+  });
+  const lum = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+
+  it("prints the calm day's horizon: the hand-wiped foot, the paper wipe and the haze band, exactly as the fragment mixes them", () => {
+    const dome = new WoodblockSkyDome();
+    const s = state();
+    dome.update(s);
+    const hor = s.horizon, want = hor.clone()
+      .lerp(hor.clone().lerp(s.paper!, 0.45), 0.32)
+      .lerp(hor.clone().lerp(s.haze, 0.5), 0.55);
+    const got = dome.horizonHaze(new THREE.Color(), 0.26);
+    expect(got.r).toBeCloseTo(want.r, 9); expect(got.g).toBeCloseTo(want.g, 9); expect(got.b).toBeCloseTo(want.b, 9);
+    expect(WOODBLOCK_SKY_FRAG).toContain("col = mix(col, mix(hor, uPaper, 0.45), foot * foot * 0.32 * day * clearK);");
+    expect(WOODBLOCK_SKY_FRAG).toContain("col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, mix(");
+    dome.dispose();
+  });
+
+  it("deepens into the storm sky's slate mist under DANGER and dissolves into the deep sea tone toward the Atlas", () => {
+    const dome = new WoodblockSkyDome();
+    const calm = dome.horizonHaze((dome.update(state()), new THREE.Color()), 0.26);
+    const storm = state({ storm: 1, rain: 1, night: 1 });
+    dome.update(storm);
+    const danger = dome.horizonHaze(new THREE.Color(), 0.26);
+    expect(lum(danger)).toBeLessThan(lum(calm) * 0.5);
+    // DANGER's mist is the storm sky's own (wbStormSky covers the horizon fully above storm 0.5): moving the calm
+    // horizon / paper no longer moves it, only the haze it is mixed from
+    dome.update({ ...storm, horizon: new THREE.Color(1, 1, 1), paper: new THREE.Color(1, 1, 1) });
+    const sealed = dome.horizonHaze(new THREE.Color(), 0.26);
+    expect(Math.abs(lum(sealed) - lum(danger))).toBeLessThan(0.02);
+    // Atlas pitch: the fragment's mix(mix(uSea, hor, 0.18), col, horizonK) with horizonK = 0
+    dome.update(state());
+    const atlas = dome.horizonHaze(new THREE.Color(), THREE.MathUtils.degToRad(80));
+    const sea = state().sea!.clone().lerp(state().horizon, 0.18);
+    expect(atlas.r).toBeCloseTo(sea.r, 9); expect(atlas.g).toBeCloseTo(sea.g, 9); expect(atlas.b).toBeCloseTo(sea.b, 9);
+    expect(horizonFade(THREE.MathUtils.degToRad(80))).toBe(0);
+    dome.dispose();
+  });
+});

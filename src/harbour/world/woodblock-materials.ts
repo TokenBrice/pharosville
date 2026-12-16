@@ -235,7 +235,12 @@ export class WoodblockMaterials implements TierPreparationScope {
       uNight: world.uNight,
       uWindowGlow: world.uWindowGlow,
       uTime: world.uTime,
-      uWbHaze: world.uHaze,
+      // D3-04 one horizon: the dome's own horizon haze pigment (SkySystem publishes it from the mood blend and the
+      // storm grade), the same air the v3 sea dissolves into (world uHaze = this ÷ exposure on v3)
+      uWbHaze: woodblockGlobals.uWbHorizonHaze,
+      // Decision #8: the strike's sheet-lightning flash and the fill light SkySystem turns toward it
+      uLightning: world.uLightning,
+      uWbFlashDir: world.uFillDir,
       uWbInkShadow: { value: this.mood.inkShadow },
       uWbCoolShadow: { value: this.mood.coolShadow },
       uWbSunTint: { value: this.mood.sunPlaneTint },
@@ -404,9 +409,10 @@ export class WoodblockMaterials implements TierPreparationScope {
       this.shared.uWbShadow.value = map;
       (this.shared.uWbShadowMat.value as THREE.Matrix4).copy(sun.key.shadow.matrix);
       p.set(1, (sun.key.shadow.radius * 0.8) / Math.max(1, sun.key.shadow.mapSize.x), 0, sun.key.shadow.intensity);
-      // bounded receiver bias from the fit's world texel; 8-tap rotated Poisson on High, 4-tap on Medium / Lite
+      // bounded receiver bias from the fit's world texel; 8-tap rotated Poisson on High, 4-tap on Medium / Lite; and
+      // the D3-03 shadow-distance fade (camera distance where the key shadow starts / ends fading out)
       (this.shared.uWbShadowK.value as THREE.Vector4).set(
-        sun.shadowTexelWorld, woodblockShadowTaps(ctx.services.get("quality")?.settings.tier, this.lite), 0, 0);
+        sun.shadowTexelWorld, woodblockShadowTaps(ctx.services.get("quality")?.settings.tier, this.lite), sun.shadowFade.start, sun.shadowFade.end);
     } else {
       this.shared.uWbShadow.value = NO_SHADOW;
       p.x = 0;

@@ -6,7 +6,7 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { TIERS } from "../engine/quality";
 import { SeaShadowMask, sunShadowUniforms } from "./sun-shadow";
 import { castFadeUniforms } from "./shadow-casters";
-import { SunRig } from "./sun";
+import { SHADOW_DISTANCE, shadowDistance, SunRig } from "./sun";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -195,6 +195,54 @@ describe("E05 still shadows", () => {
     expect(castFadeUniforms.uHbFigureFade.value).toBe(0);
     const phase = castFadeUniforms.uHbCastPhase.value.toArray();
     for (const p of phase) { expect(Number.isInteger(p)).toBe(true); expect(p).toBeGreaterThanOrEqual(0); expect(p).toBeLessThan(4); }
+    s.rig.dispose();
+  });
+});
+
+describe("D3-03 shadow distance cap + fade (Decision #6)", () => {
+  const BOUNDS = new THREE.Vector4(-768, -768, 768, 768);   // layout.json bounds
+  const SPAN = Math.hypot(1536, 1536);
+
+  it("caps at k × rig distance, never under the minimum nor past the bounds' diagonal or 0.9 × far", () => {
+    expect(SHADOW_DISTANCE.k).toBeGreaterThanOrEqual(2.6);
+    expect(SHADOW_DISTANCE.k).toBeLessThanOrEqual(3.0);
+    expect(shadowDistance(136, BOUNDS, 20000)).toBeCloseTo(136 * SHADOW_DISTANCE.k, 9);   // Waterline
+    expect(shadowDistance(410, BOUNDS, 20000)).toBeCloseTo(410 * SHADOW_DISTANCE.k, 9);   // Heart / Passage
+    expect(shadowDistance(1280, BOUNDS, 20000)).toBeCloseTo(SPAN, 9);                     // Atlas keeps the whole archipelago
+    expect(shadowDistance(20, BOUNDS, 20000)).toBe(SHADOW_DISTANCE.min);
+    expect(shadowDistance(undefined, BOUNDS, 20000)).toBeCloseTo(SPAN, 9);
+    expect(shadowDistance(Number.NaN, BOUNDS, 20000)).toBeCloseTo(SPAN, 9);
+    expect(shadowDistance(1280, BOUNDS, 1000)).toBeCloseTo(900, 9);
+    expect(SHADOW_DISTANCE.fade[0]).toBeLessThan(SHADOW_DISTANCE.fade[1]);
+    expect(SHADOW_DISTANCE.fade[1]).toBeLessThan(1);
+  });
+
+  it("fits a far tighter map at the Waterline (upward rays stop at the shadow distance) and publishes the fade, keeping 4096² on High", () => {
+    const s = stage("high");
+    s.rig.bounds.copy(BOUNDS); s.rig.topY = 60;
+    // Waterline: target (-49.2, 46.26, -10.4), 136 m, pitch -17° (looking up), fov 58
+    const cam = s.camera, target = new THREE.Vector3(-49.2, 46.26, -10.4);
+    cam.fov = 58; cam.updateProjectionMatrix();
+    const p = THREE.MathUtils.degToRad(-17), y = THREE.MathUtils.degToRad(21);
+    cam.position.set(target.x + Math.sin(y) * Math.cos(p) * 136, target.y + Math.sin(p) * 136, target.z + Math.cos(y) * Math.cos(p) * 136);
+    cam.lookAt(target); cam.updateMatrixWorld();
+    s.ctx.uniforms.uSunDir.value.set(0.4, 0.75, -0.5).normalize();
+    const extent = () => { const c = s.rig.key.shadow.camera; return Math.max(c.right - c.left, c.top - c.bottom); };
+    // the old fit: every ray to 0.9 × far, clamped to the bounds
+    s.rigState.distance = Number.NaN; s.frame(0);
+    const wide = extent(), wideTexel = s.rig.shadowTexelWorld;
+    expect(s.rig.shadowFade.end).toBeCloseTo(SPAN * SHADOW_DISTANCE.fade[1], 6);
+    s.rigState.distance = 136; s.frame(1 / 60);
+    const tight = extent();
+    expect(tight).toBeLessThan(wide * 0.7);
+    expect(s.rig.shadowTexelWorld).toBeLessThan(wideTexel * 0.7);
+    expect(s.rig.key.shadow.mapSize.x).toBe(4096);
+    // the fade sits inside the capped fit: fully cast near, gone before the map's edge
+    const maxDist = 136 * SHADOW_DISTANCE.k;
+    expect(s.rig.shadowFade.start).toBeCloseTo(maxDist * SHADOW_DISTANCE.fade[0], 6);
+    expect(s.rig.shadowFade.end).toBeCloseTo(maxDist * SHADOW_DISTANCE.fade[1], 6);
+    expect(s.rig.shadowFade.end).toBeLessThan(maxDist);
+    expect(s.rig.stats.reason).toBe("fit");
     s.rig.dispose();
   });
 });

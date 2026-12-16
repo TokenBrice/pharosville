@@ -12,6 +12,7 @@ import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { bakeCloudAtlas, CLOUD_CELLS } from "./clouds";
 import { cloudShadowUniforms } from "./cloud-shadow";
 import { updateSkyIblTint } from "../world/shaders/lighting";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import { updateAerialSun } from "../world/aerial";
 import { applySkyPalette, createSkyPaletteUniforms } from "./palette";
 import { bankReveal, seasonBankShape, seasonHighCloud } from "./season-sky";
@@ -24,6 +25,18 @@ import { meteorIntervalGain, milkyWayFootTh, milkyWayTiltDeg, spawnMeteor } from
 import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
 import type { LinearMood } from "../world/woodblock-materials";
 import type { HarbourLayout } from "../layout/types";
+
+/**
+ * D3-04 one horizon (v3): writes the dome's horizon pigment (WoodblockSkyDome.horizonHaze, the mood blend and storm
+ * grade of its last update, at this camera pitch) into woodblockGlobals.uWbHorizonHaze — every woodblock surface's
+ * aerial haze — and the same colour ÷ uWbExposure into the scene-linear world haze (`worldHaze`, uHaze), which the v3
+ * sea's storm mist, the kit's aerial tint and the flags read before the composite multiplies by that exposure. Stone,
+ * sea and sky therefore print one horizon colour, day and night, calm and DANGER.
+ */
+export function publishHorizonHaze(dome: Pick<WoodblockSkyDome, "horizonHaze">, pitchRad: number, worldHaze: THREE.Color): THREE.Color {
+  const haze = dome.horizonHaze(woodblockGlobals.uWbHorizonHaze.value, pitchRad);
+  return worldHaze.copy(haze).multiplyScalar(1 / Math.max(woodblockGlobals.uWbExposure.value, 1e-3));
+}
 
 /**
  * SKY (v1/v2): a camera-attached painted backdrop (a flat card facing the camera, so the pretend horizon is a
@@ -40,7 +53,8 @@ import type { HarbourLayout } from "../layout/types";
  * flash inside the clouds (and a brief cold flash on the world light), and Danger's darkened light (gloom).
  *
  * v3 woodblock archipelago: the legacy card is never attached to the scene (nor its storm-veil / star-band overlays);
- * the seamless 360° WoodblockSkyDome paints sun, moon, stars, clouds, ranges, storm and lightning natively. The card's
+ * the seamless 360° WoodblockSkyDome paints sun, moon, stars, clouds, ranges, storm and the strike's cloud-sheet flash
+ * natively (the one bolt is the weather's mesh), and its horizon pigment is the one haze of the surfaces and sea. The card's
  * horizon geometry still runs (horizonDistance(), the sea's pretend horizon); its cosmetic uniforms are skipped.
  */
 export interface SkyShared {
@@ -737,6 +751,9 @@ export class SkySystem implements WorldSystem {
         W.uAmbient.value.r += 0.25 * fk; W.uAmbient.value.g += 0.28 * fk; W.uAmbient.value.b += 0.36 * fk;
       }
     } else this.u.uPrecipSky.value.set(0, 0, 0, 0);
+    // D3-04 one horizon (v3): after every storm / gloom grade above, the dome's own horizon pigment becomes the air the
+    // woodblock surfaces fade into, and (÷ exposure: world uHaze is scene-linear) the sea's storm mist
+    if (this.dome) publishHorizonHaze(this.dome, pitch, W.uHaze.value);
 
     // ---- drifting cloud shadows on land and sea (projected along the key light from ~600 m)
     const cs = cloudShadowUniforms;

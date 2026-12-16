@@ -1,14 +1,16 @@
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  chartClearance, DOME_MOON_CLEAR_DEG, DOME_MOON_SWING_DEG, domeMoonStationAz, DOME_SUN_PATH, domeSunPaintedDir, SkySystem, WOODBLOCK_MOON_EAST_DEG,
+  chartClearance, DOME_MOON_CLEAR_DEG, DOME_MOON_SWING_DEG, domeMoonStationAz, DOME_SUN_PATH, domeSunPaintedDir, publishHorizonHaze, SkySystem,
+  WOODBLOCK_MOON_EAST_DEG,
 } from "./sky-system";
 import { LIGHT_PREVIEW_HOURS } from "../engine/time-of-day";
-import { rangeFootDepression, rangeTop, SUN_RADIUS } from "./woodblock-sky";
+import { rangeFootDepression, rangeTop, SUN_RADIUS, type WoodblockSkyDome } from "./woodblock-sky";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
 import { TimeOfDay } from "../engine/time-of-day";
-import type { EngineContext } from "../engine/types";
+import { TIER_PREPARATION_OWNER, type EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import * as textures from "../ocean/textures";
 import * as clouds from "./clouds";
@@ -239,5 +241,43 @@ describe("v3 dome painted solar path", () => {
     // dawn rises east of where dusk sets (the path slides east → west across the day)
     const dawn = domeSunPaintedDir(LIGHT_PREVIEW_HOURS.dawn, 0.06);
     expect(Math.atan2(dawn.x, -dawn.z)).toBeGreaterThan(Math.atan2(dusk.x, -dusk.z));
+  });
+});
+
+describe("D3-04 one horizon: the dome publishes its horizon haze to the surfaces and the sea", () => {
+  afterEach(() => { woodblockGlobals.uWbExposure.value = 1; });
+
+  it("writes the dome's horizon pigment to uWbHorizonHaze and the same ÷ exposure into the world haze, calm and storm", async () => {
+    const f = await skyFixture(3);
+    const domeMesh = f.scene.getObjectByName("sky-woodblock-dome") as THREE.Mesh;
+    const dome = (domeMesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER] as WoodblockSkyDome;
+    const want = new THREE.Color();
+    for (const [cover, hour, exposure] of [[0.1, 12, 1], [0.95, 23, 2 ** 0.42], [0.6, 18, 1.2]] as const) {
+      woodblockGlobals.uWbExposure.value = exposure;
+      f.service.setCloudCover(cover, true);
+      f.at(hour, 15);
+      dome.horizonHaze(want, THREE.MathUtils.degToRad(15));
+      const pig = woodblockGlobals.uWbHorizonHaze.value;
+      expect(pig.r).toBeCloseTo(want.r, 4); expect(pig.g).toBeCloseTo(want.g, 4); expect(pig.b).toBeCloseTo(want.b, 4);
+      const air = f.uniforms.uHaze.value;
+      expect(air.r * exposure).toBeCloseTo(pig.r, 6); expect(air.g * exposure).toBeCloseTo(pig.g, 6); expect(air.b * exposure).toBeCloseTo(pig.b, 6);
+    }
+    f.dispose();
+  });
+
+  it("publishHorizonHaze divides by the live exposure", () => {
+    woodblockGlobals.uWbExposure.value = 2;
+    const world = new THREE.Color();
+    publishHorizonHaze({ horizonHaze: (out: THREE.Color) => out.setRGB(0.4, 0.2, 0.1) }, 0, world);
+    expect(world.toArray()).toEqual([0.2, 0.1, 0.05]);
+    expect(woodblockGlobals.uWbHorizonHaze.value.toArray()).toEqual([0.4, 0.2, 0.1]);
+  });
+
+  it("leaves the v2 world haze to the sky card's grade", async () => {
+    const f = await skyFixture(2);
+    woodblockGlobals.uWbHorizonHaze.value.setRGB(9, 9, 9);
+    f.at(12, 15);
+    expect(f.uniforms.uHaze.value.r).toBeLessThan(2);
+    f.dispose();
   });
 });

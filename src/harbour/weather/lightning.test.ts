@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, type LightningFrame } from "./lightning";
+import { boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, type LightningFrame } from "./lightning";
+import { WOODBLOCK_SKY_FRAG } from "../sky/woodblock-sky";
 import { RAIN_FLASH_LIFT } from "./precip";
 
 function rng(seed: number): () => number {
@@ -57,5 +58,19 @@ describe("E24 safe strikes: lightning never seems to hit the Pharos", () => {
 
   it("lifts the falling drops by 1.2 in a flash (was 2.2): the strike flashes, not every drop", () => {
     expect(RAIN_FLASH_LIFT).toBe(1.2);
+  });
+});
+
+describe("Decision #8: one synchronized strike on the woodblock press", () => {
+  it("leaves the mesh as the only bolt: the dome paints no fissure, only the deck glow on the same flash", () => {
+    expect(WOODBLOCK_SKY_FRAG).not.toMatch(/float bolt\b|float jag\b/);
+    expect(WOODBLOCK_SKY_FRAG).toMatch(/0\.25 \* exp\(-abs\(da\) \* 6\.0\) \+ 0\.3 \* back\) \* uWeather\.z/);
+  });
+
+  it("caps the bolt's HDR on v3 only", () => {
+    expect(boltIntensity(1.2, 1)).toBeCloseTo(1.2 * 8, 12);
+    expect(boltIntensity(1.2, 1, true)).toBe(WOODBLOCK_BOLT_K_MAX);
+    expect(boltIntensity(0.1, 0, true)).toBeCloseTo(0.5, 12);
+    expect(WOODBLOCK_BOLT_K_MAX * 3.4).toBeLessThan(6);
   });
 });

@@ -78,6 +78,25 @@ export function backlightBearing(woodblock: boolean, band: string | null | undef
   return Math.abs(pharosTh) <= Math.max(4, halfFovDeg * 0.85) ? pharosTh : null;
 }
 
+/** The v3 woodblock surfaces' print value under a full storm deck (woodblock-materials WB_STORM_VALUE; test-locked). */
+export const RAIN_WB_STORM_VALUE = 0.68;
+
+/**
+ * S41: the grade of the rain / splash / squall ambient. It is read before SkySystem grades the world light (the weather
+ * runs first), so it mirrors that grade itself: the deck's darkened light (0.3 × gloom, every press). On v3 the drops
+ * also take what the sky does to the hemisphere afterwards (storm grey 1 − 0.12·storm, gloom 1 − 0.16·gloom eased at
+ * night) and the woodblock stone's storm print value, so in ALERT → DANGER they print in the storm-graded light of the
+ * stone they fall past instead of 1.5–2× brighter. `storm` is the sky's grade: smoothstep(cover, 0.38, 0.75). Pure.
+ */
+export function rainAmbientGrade(storm: number, gloom: number, night: number, woodblock: boolean): number {
+  const c = (v: number) => Math.min(1, Math.max(0, v));
+  const s = c(storm), g = c(gloom);
+  const base = 1 - 0.3 * g;
+  if (!woodblock) return base;
+  const gl = g * (1 - 0.6 * c(night));
+  return base * (1 - 0.12 * s) * (1 - 0.16 * gl) * (1 - (1 - RAIN_WB_STORM_VALUE) * s);
+}
+
 export class WeatherSystem implements WorldSystem {
   readonly name = "weather";
   private readonly director = new WeatherDirector();
@@ -257,10 +276,14 @@ export class WeatherSystem implements WorldSystem {
     this.windVec.copy(this.windTo).multiplyScalar(s.windNow);
     U.uWindVec.value.copy(this.windVec);
     U.uWetness.value = s.wetness;
-    // W12 dew (spring/autumn dawns) and rime (cold winter dawns): decorative calendar + hour, never mist
-    const [dew, rime] = dewRime(season?.weights ?? this.fallbackWeights, U.uSunDir.value.y, ctx.timeOfDay.hour, season?.sunrise ?? 6.5,
-      season?.temperatureC ?? 12, s.precip);
-    dewUniforms.uHbDew.value.set(dew * (1 - U.uNight.value), rime);
+    // W12 dew (spring/autumn dawns) and rime (cold winter dawns): decorative calendar + hour, never mist. v3 (Decision
+    // #8): the woodblock press prints clean flat shin-hanga pigments and no program reads uHbDew, so it stays dry
+    if (this.woodblock) dewUniforms.uHbDew.value.set(0, 0);
+    else {
+      const [dew, rime] = dewRime(season?.weights ?? this.fallbackWeights, U.uSunDir.value.y, ctx.timeOfDay.hour, season?.sunrise ?? 6.5,
+        season?.temperatureC ?? 12, s.precip);
+      dewUniforms.uHbDew.value.set(dew * (1 - U.uNight.value), rime);
+    }
     U.uPrecip.value.set(s.rain, s.snow);
 
     // ---- the sky: deck + wind (unless the engine's own ?cloud= / ?wind= pin them)
@@ -316,7 +339,7 @@ export class WeatherSystem implements WorldSystem {
     this.lightning.update({
       dt, rate: s.strikesPerMin, strikeKm: s.strikeKm, suppressed: reduced, camera: cam, horizon,
       halfFovDeg: halfH, bandTopDeg: bandTop, fwdAz, night: U.uNight.value,
-      avoidTh: pharosTh,
+      avoidTh: pharosTh, woodblock: this.woodblock,
       ...(this.woodblock ? { backlightTh: backlightBearing(true, s.band, pharosTh, halfH) } : {}),
     });
     U.uLightning.value = this.lightning.flash;
@@ -330,7 +353,9 @@ export class WeatherSystem implements WorldSystem {
     const hemi = U.uHemiSky.value;
     const hl = 0.2126 * hemi.r + 0.7152 * hemi.g + 0.0722 * hemi.b;
     const sl = 0.2126 * U.uSunColor.value.r + 0.7152 * U.uSunColor.value.g + 0.0722 * U.uSunColor.value.b;
-    this.amb.setRGB(0.92, 0.97, 1.05).multiplyScalar((hl * 2.2 + sl * 0.05) * (1 - 0.3 * s.gloom));
+    // the sky's own eased storm grade (its smoothed cover, as the woodblock moods read it; this frame's target until then)
+    const skyStorm = THREE.MathUtils.smoothstep(sky?.shared.uWeatherSea.value.x ?? cover, 0.38, 0.75);
+    this.amb.setRGB(0.92, 0.97, 1.05).multiplyScalar((hl * 2.2 + sl * 0.05) * rainAmbientGrade(skyStorm, s.gloom, U.uNight.value, this.woodblock));
     const res = U.uResolution?.value;
     this.viewport.set(
       res && res.x > 1 ? res.x : ctx.renderer.domElement.width,

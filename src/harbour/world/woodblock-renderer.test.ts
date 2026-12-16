@@ -62,7 +62,7 @@ import {
   EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_WINDOW_TINT,
 } from "./shaders/woodblock";
 import { KEYLINE_CREASE, WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
-import { paleNightCeiling, terrainLambert, WB_NIGHT_PALE, WB_TERRAIN_CRAFT, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
+import { paleNightCeiling, terrainLambert, WB_LIGHTNING, WB_NIGHT_PALE, WB_TERRAIN_CRAFT, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
 import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER } from "../engine/types";
@@ -1417,6 +1417,79 @@ describe("Gate 3 fixes (B): noon lawns, winter, night pale ceiling, curved walls
     const frag = (composite as unknown as { fullscreenMaterial: THREE.ShaderMaterial }).fullscreenMaterial.fragmentShader;
     expect(frag).toContain("step(0.68, inkW) * (1.0 - step(0.78, inkW))");
     composite.dispose();
+  });
+});
+
+describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distance fade", () => {
+  it("fades every woodblock surface toward the dome's published horizon pigment, contracted like the dome (D3-04)", () => {
+    const u = shared();
+    expect(u.uWbHaze).toBe(woodblockGlobals.uWbHorizonHaze);
+    expect(u.uWbHaze).not.toBe(createWorldUniforms().uHaze);
+    expect(WOODBLOCK_FRAG).toContain("vec3 hazeCol = wbAizuri(mix(uWbHaze, uWbSunTint * 0.92, duskBounce * 0.55), uAizuriSat);");
+    expect(WOODBLOCK_FRAG.indexOf("vec3 hazeCol")).toBeGreaterThan(WOODBLOCK_FRAG.indexOf("col = wbAizuri(col, uAizuriSat);"));
+  });
+
+  it("gates the lantern ground pools by the dusk lamp wave at the ground point's rank, like the lantern bodies", () => {
+    expect(WOODBLOCK_FRAG).toContain("float glow = hbLampGlow(uWindowGlow, hbLampRank(wp, 0.5)) * smoothstep(0.2, 0.85, uNight);");
+    expect(WOODBLOCK_FRAG).not.toContain("float glow = uWindowGlow * smoothstep(0.2, 0.85, uNight);");
+    // GLSL declares before use: the lamp-wave functions precede the pool
+    expect(WOODBLOCK_FRAG.indexOf("float hbLampGlow(")).toBeGreaterThan(0);
+    expect(WOODBLOCK_FRAG.indexOf("float hbLampGlow(")).toBeLessThan(WOODBLOCK_FRAG.indexOf("vec3 wbLanternPool("));
+    const u = shared();
+    expect(u.uLampWave).toBeDefined(); expect(u.uLampArrive).toBeDefined();
+  });
+
+  it("lifts masonry and roofs by the strike's sheet-lightning flash (Decision #8), subtly and only during a flash", () => {
+    const world = createWorldUniforms();
+    const u = new WoodblockMaterials(world).shared;
+    expect(u.uLightning).toBe(world.uLightning);
+    expect(u.uWbFlashDir).toBe(world.uFillDir);
+    expect(WOODBLOCK_FRAG).toMatch(/if \(uLightning > 0\.002\) \{/);
+    expect(WB_LIGHTNING.gain).toBeLessThanOrEqual(0.25);
+    expect(WB_LIGHTNING.floor).toBeGreaterThan(0);
+    expect(isAlarmScarlet(WB_LIGHTNING.tint)).toBe(false);
+    // after the value / pale ceiling, before the haze; emissive lamps keep their own Law 4 rung
+    const flash = WOODBLOCK_FRAG.indexOf("if (uLightning > 0.002)");
+    expect(flash).toBeGreaterThan(WOODBLOCK_FRAG.indexOf("col *= uWbValue;"));
+    expect(flash).toBeLessThan(WOODBLOCK_FRAG.indexOf("vec3 hazeCol"));
+    expect(WOODBLOCK_FRAG.lastIndexOf("#ifndef WB_EMISSIVE", flash)).toBeGreaterThan(WOODBLOCK_FRAG.indexOf("col *= uWbValue;"));
+    // v3 never reads the dead winter / wet uniforms (clean flat shin-hanga pigments)
+    for (const dead of ["uSnowCover", "uWetness", "uHbDew"]) expect(WOODBLOCK_FRAG).not.toContain(dead);
+    const m = createWoodblockSurface({ kind: "arch", shared: {} });
+    expect(m.uniforms.uLightning!.value).toBe(0);
+    m.dispose();
+  });
+
+  it("fades the key shadow out by camera distance before the capped fit's edge (D3-03) and binds the rig's fade", () => {
+    expect(WOODBLOCK_FRAG).toContain("if (uWbShadowK.w > 0.0) fade *= 1.0 - smoothstep(uWbShadowK.z, uWbShadowK.w, length(wp - cameraPosition));");
+    expect(WOODBLOCK_FRAG.indexOf("fade *= 1.0 - smoothstep(uWbShadowK.z")).toBeLessThan(WOODBLOCK_FRAG.indexOf("if (fade <= 0.0 || c.z >= 1.0) return 1.0;"));
+    const map = new THREE.WebGLRenderTarget(16, 16); map.depthTexture = new THREE.DepthTexture(16, 16);
+    const sun = { key: new THREE.DirectionalLight(), shadowTexelWorld: 0.17, shadowFade: { start: 285.6, end: 357.9 } };
+    sun.key.shadow.map = map;
+    const ctx = {
+      uniforms: createWorldUniforms(), timeOfDay: { hour: 12 },
+      services: new Map<string, unknown>([["sun", sun], ["quality", { settings: { tier: "high" } }], ["motion", { reduced: true }]]),
+    } as unknown as EngineContext;
+    const mats = new WoodblockMaterials(ctx.uniforms);
+    mats.update(ctx);
+    expect((mats.shared.uWbShadowK!.value as THREE.Vector4).toArray()).toEqual([0.17, 8, 285.6, 357.9]);
+    map.dispose();
+  });
+
+  it("puts the v3 sea's horizon on radial distance and skips the Atlas contours outside the Atlas", () => {
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float farK = d / uHorizonDist;");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float farV = clamp(d * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("dot(front, view) / uHorizonDist");
+    // the legacy sea keeps its forward depth byte for byte
+    expect(OCEAN_FRAG).toContain("float farK = dot(front, view) / uHorizonDist;");
+    const gate = OCEAN_FRAG_WOODBLOCK.indexOf("if (uAtlasMix > 0.05) {");
+    expect(gate).toBeGreaterThan(0);
+    for (const call of ["wbSuhama(coastPig", "wbSeaStreams(coastPig", "wbFairway(uv)"]) {
+      expect(OCEAN_FRAG_WOODBLOCK.indexOf(call)).toBeGreaterThan(gate);
+    }
+    expect(OCEAN_FRAG_WOODBLOCK.indexOf("}", OCEAN_FRAG_WOODBLOCK.indexOf("rake * 0.55);"))).toBeLessThan(OCEAN_FRAG_WOODBLOCK.indexOf("// Broken glint"));
+    // the storm mist on both lines is the world haze (on v3: the dome's horizon ÷ exposure)
+    expect(OCEAN_FRAG_WOODBLOCK.match(/col = mix\(col, uHaze, storm \* 0\.9/g)).toHaveLength(2);
   });
 });
 

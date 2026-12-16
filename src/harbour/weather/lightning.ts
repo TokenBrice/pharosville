@@ -13,6 +13,11 @@ import * as THREE from "three";
  *
  * Photosensitivity: one main stroke plus at most one re-strike per strike (≤ 2 flashes in a second, then
  * seconds of dark), a moderate scene flash, and no lightning at all under reduced motion.
+ *
+ * v3 (Decision #8): this mesh is the ONE bolt. The woodblock dome paints no fissure of its own; it and the town's
+ * sheet-lightning lift (woodblock surfaces, uLightning) ride the same `flash` envelope, so one strike lights bolt,
+ * cloud sheet and masonry together. On the woodblock press the bolt's HDR is capped (WOODBLOCK_BOLT_K_MAX) so its
+ * bloom never washes the print's palette.
  */
 
 export interface StrikeEvent {
@@ -28,6 +33,15 @@ export interface StrikeEvent {
 const MAX_SEG = 220;
 
 export interface Bolt { pts: Array<[number, number]>; width: number }
+
+/** v3: the bolt's peak uBoltK on the woodblock press (the v2 ramp reaches 5–8: its core alone ~17–27 HDR into bloom). */
+export const WOODBLOCK_BOLT_K_MAX = 1.6;
+
+/** The bolt's brightness uniform for an envelope `boltK` and the night share (capped on the woodblock press). Pure. */
+export function boltIntensity(boltK: number, night: number, woodblock = false): number {
+  const k = boltK * (5.0 + 3.0 * night);
+  return woodblock ? Math.min(k, WOODBLOCK_BOLT_K_MAX) : k;
+}
 
 /** E24: the half-width (deg) of sky kept clear around the projected Pharos: a strike never seems to hit the hero. */
 export const PHAROS_CLEAR_DEG = 4;
@@ -176,6 +190,8 @@ export interface LightningFrame {
    * the tower's silhouette and the storm veil; null (v2, lesser bands, the tower out of view) keeps the E24 spread.
    */
   backlightTh?: number | null;
+  /** v3 woodblock press: cap the bolt's HDR (WOODBLOCK_BOLT_K_MAX). */
+  woodblock?: boolean;
 }
 
 export class Lightning {
@@ -299,7 +315,7 @@ export class Lightning {
     u.uCam.value.copy(f.camera.position);
     u.uFwdAz.value = this.az - THREE.MathUtils.degToRad(this.th);
     u.uR.value = f.horizon * 0.985;
-    u.uBoltK.value = boltK * (5.0 + 3.0 * f.night);
+    u.uBoltK.value = boltIntensity(boltK, f.night, f.woodblock);
   }
 
   dispose(): void {

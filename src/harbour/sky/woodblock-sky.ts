@@ -18,7 +18,9 @@
  *    veiled under cover and storm; the real calendar moon, 2.2× hero scale, with a shin-hanga celadon-ivory aureole;
  *  - two depth planes of flat-bottomed scalloped ukiyo-e clouds drifting in world azimuth (high cream scroll bands,
  *    mid scalloped clouds with warm bokashi undersides; indigo-silver veils by night), thickening with cover;
- *  - under DEWS stress the aizuri-e storm sky (WB_STORM_SKY_GLSL) with lightning back-light along the strike azimuth;
+ *  - under DEWS stress the aizuri-e storm sky (WB_STORM_SKY_GLSL) with the strike's flash back-lighting the deck along
+ *    its azimuth (Decision #8: the dome paints NO bolt of its own; the one bolt is the weather's branching mesh,
+ *    weather/lightning.ts, and both read the same flash envelope, uLightning);
  *  - four receding ink-wash ranges round the whole horizon (sunlit parchment far range carrying the asymmetric twin
  *    sanctuary peak — never a cone — then pale celadon, misty violet-slate and deep Prussian-indigo coastal ridges),
  *    each with a sunlit ridgeline at low sun and a mist bokashi at its foot;
@@ -241,6 +243,10 @@ export const STAR_LAYERS = [
 ] as const;
 /** Night sky lift: the velvet Prussian-indigo zenith floor and the celadon-indigo horizon mist (sRGB). */
 export const NIGHT_SKY = { velvet: "#0d1d44", mist: "#3e7a86" } as const;
+/** The night horizon mist in linear light (the fragment's WB_SKY_MIST), for the CPU horizon-haze mirror. */
+const SKY_MIST_LINEAR = new THREE.Color().setRGB(...linearOf(NIGHT_SKY.mist));
+/** GLSL smoothstep(e0, e1, x) (argument order as in the shaders). */
+const glslSmooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
 /** Every decorative sky pigment (for the One Scarlet firewall tests). */
 export const SKY_DECORATIVE_HEXES: readonly string[] = [
@@ -677,14 +683,12 @@ ${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps
     }
     col = mix(col, mix(uInkShadow, hor, 0.38), ink * birdK * 0.85);
   }
-  // lightning: fissures from the strike's azimuth, and the flash back-lighting the decks along it
+  // lightning (Decision #8: ONE synchronized strike): no painted fissure here — the weather's branching mesh bolt is
+  // the only bolt; the dome lights the cloud sheet along the strike's azimuth on the same flash envelope
   if (uWeather.z > 0.001) {
     float da = wrapA(az - uWeather.w);
-    float jag = 0.012 * sin(el * 140.0 + 1.3) + 0.006 * sin(el * 410.0 + 0.4) + 0.003 * sin(el * 1100.0);
-    float aa = fwidth(da) * 1.5 + 1e-5;
-    float bolt = (1.0 - smoothstep(aa, 2.5 * aa, abs(da - jag))) * step(0.0, el) * (1.0 - smoothstep(0.1, 0.35, el));
     float back = exp(-abs(da) * 4.5) * smoothstep(-0.01, 0.06, el) * (1.0 - smoothstep(0.12, 0.5, el));
-    col += vec3(0.85, 0.9, 1.0) * (bolt * 2.0 + 0.25 * exp(-abs(da) * 6.0) + 0.3 * back) * uWeather.z;
+    col += vec3(0.85, 0.9, 1.0) * (0.25 * exp(-abs(da) * 6.0) + 0.3 * back) * uWeather.z;
   }
   // the Floating Atlas: everything dissolves into the deep sea tone, so no horizon bar survives from above
   col = mix(mix(uSea, hor, 0.18), col, horizonK);
@@ -735,6 +739,13 @@ export class WoodblockSkyDome implements TierPreparationScope {
   readonly material: THREE.ShaderMaterial;
   private liveLite = false;
   private preparationLite: boolean | null = null;
+  /** scratch colours of horizonHaze() */
+  private readonly hzHor = new THREE.Color();
+  private readonly hzTmp = new THREE.Color();
+  private readonly hzSlate = new THREE.Color();
+  private readonly hzMist = new THREE.Color();
+  private readonly hzDeck = new THREE.Color();
+  private readonly hzInk = new THREE.Color();
 
   constructor(saddleAzRad = 0) {
     const g = new THREE.BufferGeometry();
@@ -829,6 +840,42 @@ export class WoodblockSkyDome implements TierPreparationScope {
     if (s.paper) (u.uPaper.value as THREE.Color).copy(s.paper);
     if (s.sunTint) (u.uSunTint.value as THREE.Color).copy(s.sunTint);
     if (s.sea) (u.uSea.value as THREE.Color).copy(s.sea);
+  }
+
+  /**
+   * D3-04 one horizon: the linear pigment this dome prints at the horizon (elevation 0, before its aizuri-e) for the
+   * uniforms of the last update() and a camera pitch (rad, + looking down): the hand-wiped grade's foot, the paper
+   * wipe, the night mist, the haze band, the storm sky's mist horizon and the Atlas dissolve, as WOODBLOCK_SKY_FRAG
+   * mixes them (the sun-side warmth, clouds, ranges and the strike's glow are local, not the air). SkySystem publishes
+   * it as the surfaces' and the sea's one horizon haze.
+   */
+  horizonHaze(out: THREE.Color, pitchRad = 0): THREE.Color {
+    const u = this.material.uniforms;
+    const w = u.uWeather.value as THREE.Vector4;
+    const storm = w.x, rain = w.y, night = u.uNight.value as number, day = 1 - night, clearK = 1 - storm;
+    const c = (k: string) => u[k]!.value as THREE.Color;
+    const hor = this.hzHor.copy(c("uHorizon")).lerp(c("uStormHor"), storm);
+    const haze = c("uHaze");
+    const t = this.hzTmp;
+    out.copy(hor);
+    out.lerp(t.copy(hor).lerp(c("uPaper"), 0.45), 0.32 * day * clearK);
+    out.lerp(t.copy(hor).lerp(SKY_MIST_LINEAR, 0.55), night * 0.45 * clearK);
+    const horizonK = horizonFade(pitchRad);
+    out.lerp(t.copy(hor).lerp(haze, 0.5), 0.55 * horizonK);
+    if (storm > 0.001 || rain > 0.001) {
+      // wbStormSky at el = 0 (sMist / sSlate as the fragment builds them; the decks' lips all stand above 0)
+      const s = Math.min(1, Math.max(0, storm));
+      const slate = this.hzSlate.copy(c("uCoolShadow")).lerp(c("uStormHor"), 0.45);
+      const mist = this.hzMist.copy(c("uStormHor")).lerp(haze, 0.55).lerp(slate, STORM_MIST_SLATE * glslSmooth(STORM_HEAVY, 0.95, s));
+      const hMist = mist.lerp(t.copy(slate).multiplyScalar(0.84), glslSmooth(0.45, 0.92, s) * 0.58);
+      const deck = this.hzDeck.copy(slate).lerp(this.hzInk.copy(c("uInkShadow")).lerp(c("uStormZen"), 0.5), 0.48);
+      const st = t.copy(hMist).lerp(deck, glslSmooth(-0.005, 0.18, 0));
+      const mistK = 1 - glslSmooth(-0.006, 0.042, 0);
+      st.lerp(this.hzDeck.copy(slate).multiplyScalar(0.88).lerp(hMist, 0.45), mistK * 0.46);
+      out.lerp(st, Math.max(glslSmooth(0.08, 0.5, s), glslSmooth(0.15, 0.5, rain) * 0.35));
+    }
+    // the Floating Atlas dissolve toward the deep sea tone
+    return out.lerp(t.copy(c("uSea")).lerp(hor, 0.18), 1 - horizonK);
   }
 
   dispose(): void {
