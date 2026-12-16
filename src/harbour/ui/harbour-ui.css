@@ -36,7 +36,7 @@
   --t-med:220ms;
   --t-slow:320ms;
   --t-palette:1200ms;
-  --t-reveal:1100ms; /* the arrival poster's own fade (arrival-shell.css), which the HUD rises with */
+  --t-reveal:500ms; /* the arrival crossfade (poster.ts POSTER_FADE_MS, arrival-shell.css): poster, card and HUD as one */
   /* the slip, the watch and the whisper stand this far up wherever the instruments could meet them: the corner's 14 px
      inset, the 38 px row, the 6 px gap and the 172 px dial card (228 px), with 12 px of air; 208 + 12 when compact */
   --instruments-clear:240px;
@@ -245,7 +245,7 @@
 .hb-mark-btn { display: flex; align-items: center; gap: 10px; padding: 0 12px; align-self: stretch; }
 /* the square indigo seal (PharosSeal.tsx), the press's chop: never red (the Rule of One Scarlet) */
 .hb-seal { display: block; flex: none; color: var(--seal); }
-.hb-mark-seal { width: 14px; margin-right: -3px; transition: width var(--t-slow) var(--ease) 700ms, margin var(--t-slow) var(--ease) 700ms, opacity var(--t-slow) var(--ease) 900ms; }
+.hb-mark-seal { width: 14px; margin-right: -3px; transition: width var(--t-slow) var(--ease) var(--t-reveal), margin var(--t-slow) var(--ease) var(--t-reveal), opacity var(--t-slow) var(--ease) calc(var(--t-reveal) + 200ms); }
 /* while the arrival plaque still stands over the corner its wordmark and this one coincide (they crossfade at the
    reveal): the seal takes no room until the harbour is live, then is stamped in once the plaque has faded */
 :root:not([data-pv-live]):has(.pv-arrival) .hb-mark-seal { width: 0; margin-right: -10px; opacity: 0; transition: none; }

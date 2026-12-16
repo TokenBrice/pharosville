@@ -534,7 +534,8 @@ def cube(k, x0, y0, x1, y1, z1, rows=(), doors=(), shutters=True, loggia=False, 
         box(S, xd - 0.9, y0 - 0.25, zd + 2.95, xd + 0.9, y0, zd + 3.12, C['white_shade'], skip=())
     if loggia:
         zl = z1 - 2.4
-        box(S, x0 + 0.6, y0 - 0.02, zl - 1.5, x1 - 0.6, y0 + 0.0, zl + 1.6, C['shade'], skip=('-y',))
+        # the shade panel's only visible face is its sea (-y) face; its back (+y) lies on the cube's own wall
+        box(S, x0 + 0.6, y0 - 0.02, zl - 1.5, x1 - 0.6, y0 + 0.0, zl + 1.6, C['shade'], skip=('+y', '-z'))
         for i in range(3):
             xc = x0 + 0.6 + (w - 1.2) * (i + 0.5) / 3
             opening(k.W, (xc, y0 - 0.06, zl - 0.2), (0, -1, 0), (w - 1.2) / 6 - 0.35, 1.0, 0.55, lit=0.5, warm=0.8)
@@ -566,8 +567,8 @@ def build_base(k):
     cx, cy = 0.0, 4.6
     ngon(S, 16, cx, cy, 18.28, 18.7, 4.2, 4.1, C['white_shade'], PT['render'])
     ngon(S, 16, cx, cy, 18.7, 23.0, 3.6, 3.55, C['white'], PT['render'], top=False, smooth=True)
-    for j in range(5):   # arched windows round the sea half of the drum
-        ang = -math.pi / 2 + (j - 2) * 0.62
+    for j in range(5):   # arched windows round the sea half of the drum, one on every other facet's centre
+        ang = -math.pi / 2 + (j - 2) * 2 * TAU / 16   # ring_pts: facet centres at -pi/2 + k*TAU/16
         n = Vector((math.cos(ang), math.sin(ang), 0))
         window(k, Vector((cx, cy, 20.6)) + n * 3.55, n, 0.34, 0.8, 0.4, sill=False)
     ngon(S, 16, cx, cy, 22.55, 23.0, 3.66, 3.66, C['prussian'], PT['plain'])

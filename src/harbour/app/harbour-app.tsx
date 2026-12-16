@@ -8,7 +8,7 @@ import { canViewportShowMap, isWidescreenViewport } from "@/systems/viewport-gat
 import { SYSTEMS } from "../systems";
 import { publishPresentation, renderedPresentation } from "../ui/presentation";
 import type { RenderedFleetState } from "../engine/types";
-import { dismissPoster, resetPosterState } from "./poster";
+import { dismissPoster, POSTER_FADE_MS, resetPosterState } from "./poster";
 import { arrivalFade, startWake, wakeDrifts, wantsWake } from "./wake";
 import "./harbour-app.css";
 
@@ -21,6 +21,8 @@ const HEALTHY_RESET_MS = 30_000;
 /** Lazy overlay chunk retries after a post-start import/mount failure (the live world stays up). */
 const UI_MOUNT_RETRY_MS = 750;
 const UI_MOUNT_RETRIES = 2;
+/** The arrival shell unmounts just after the 500 ms crossfade (poster, card and HUD together; poster.ts) has ended. */
+const SHELL_GONE_MS = POSTER_FADE_MS + 100;
 
 let automaticGraphicsRemounts = 0;
 /** Test hook: reset the module-level automatic remount budget between component fixtures. */
@@ -244,7 +246,7 @@ export function HarbourApp() {
         });
         shellTimer = window.setTimeout(() => {
           setShellGone(true);
-        }, 1200);
+        }, SHELL_GONE_MS);
       };
       stopWatching = engine.onRendered((rendered: RenderedFleetState) => {
         if (cancelled || !engine?.canPublish) return;

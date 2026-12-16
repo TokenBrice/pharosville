@@ -100,10 +100,12 @@ def sqf(S, z0, z1, a0, a1, col, pat=PT['plain'], top=True, bot=False, cx=0.0, cy
     ngon_frustum(S, 4, z0, z1, a0 * math.sqrt(2), a1 * math.sqrt(2), col, pat, rot=math.pi / 4, top=top, bot=bot, cx=cx, cy=cy)
 
 
-def ngf(S, n, z0, z1, a0, a1, col, pat=PT['plain'], top=True, bot=False, rot=None):
-    """Regular n-gon frustum by apothems, flat faces centred on the angles TAU*k/n (corners at +-pi/n)."""
+def ngf(S, n, z0, z1, a0, a1, col, pat=PT['plain'], top=True, bot=False, rot=None, cx=0.0, cy=0.0):
+    """Regular n-gon frustum by apothems about the vertical axis through (cx, cy), flat faces centred on the angles
+    TAU*k/n (corners at +-pi/n)."""
     k = 1.0 / math.cos(math.pi / n)
-    ngon_frustum(S, n, z0, z1, a0 * k, a1 * k, col, pat, rot=math.pi / n if rot is None else rot, top=top, bot=bot)
+    ngon_frustum(S, n, z0, z1, a0 * k, a1 * k, col, pat, rot=math.pi / n if rot is None else rot, top=top, bot=bot,
+                 cx=cx, cy=cy)
 
 
 def disc_down(S, n, z, r, col, pat=PT['plain'], rot=0.0):
@@ -330,7 +332,9 @@ def build_plinth(S, W, CE, rng):
                 box2(S, mx - 0.5, my - 0.5, TUR_Z1 + 0.15, mx + 0.5, my + 0.5, TUR_Z1 + 1.15, lime, PT['ashlar'], skip=('-z',))
         z = TUR_Z1 + 0.15
         # stone tripod brazier: octagonal socle, three splayed limestone legs, a dark bronze bowl, the coal bed
-        ngf(S, 8, z, z + 0.45, 1.0, 0.9, lit, PT['plain'])
+        # the socle stands on this turret's cap, under its tripod (not at the origin, buried in tier 1, which left the
+        # legs' feet floating 0.45 m over the cap)
+        ngf(S, 8, z, z + 0.45, 1.0, 0.9, lit, PT['plain'], cx=cx, cy=cy)
         zb = z + 1.9
         for i in range(3):
             a = TAU * i / 3 + (0.3 if sx > 0 else -0.3)

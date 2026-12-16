@@ -1,12 +1,13 @@
 """The Pharos of Alexandria - build + export public/harbour/lighthouse.glb (meshopt) and its .gz twin.
 
-    blender -b --factory-startup -P scripts/harbour/blender/pharos/export.py [-- --v1 | --v3] [--out <path>] [--no-compress] [--no-ao]
+    blender -b --factory-startup -P scripts/harbour/blender/pharos/export.py [-- --v1 | --v2 | --v3] [--out <path>] [--no-compress] [--no-ao]
 
-Default: the v2 tower (pharos_v2.py, E18 Pharos proportions + E15 baked AO). --v1 rebuilds the v1 tower
-(pharos_geo.py) byte for byte, so either can ship (E18 is gated on art-director approval). --v3 builds the
-PharosVille 2.0 woodblock three-stage Pharos (pharos_v3.py: fortress bastion, square / octagon / tholos with
-dark-slate setback eaves over Bengara bracket galleries, sun-wheel finial), contract-checked like v1/v2 plus the
-braziers, the 22,000-triangle budget and the One Scarlet palette check (woodblock-palette.ts isAlarmScarlet()).
+Default (or --v3): the shipped PharosVille 2.0 woodblock three-stage Pharos (pharos_v3.py: fortress bastion, square /
+octagon / tholos with dark-slate setback eaves over Bengara bracket galleries, sun-wheel finial), contract-checked like
+v1/v2 plus the braziers, the 22,000-triangle budget and the One Scarlet palette check (woodblock-palette.ts
+isAlarmScarlet()). A bare run therefore rebuilds the tower public/harbour/lighthouse.glb ships, never an older one.
+--v2 builds the v2 tower (pharos_v2.py, E18 Pharos proportions + E15 baked AO); --v1 rebuilds the v1 tower
+(pharos_geo.py) byte for byte.
 --out <path> writes the meshopt GLB (+ .gz) to <path> (raw scratch + report beside it) and leaves
 public/harbour/lighthouse.glb untouched.
 Raw GLB -> outputs/harbour/pharos/lighthouse.raw.glb (scratch, also used by render.py --glb)
@@ -27,10 +28,9 @@ import hb_lib
 from hb_lib import reset_scene, descendants
 
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-V1 = '--v1' in ARGV
-V3 = '--v3' in ARGV
-assert not (V1 and V3), '--v1 and --v3 are exclusive'
-VERSION = 1 if V1 else 3 if V3 else 2
+assert sum(f in ARGV for f in ('--v1', '--v2', '--v3')) <= 1, '--v1, --v2 and --v3 are exclusive'
+VERSION = 1 if '--v1' in ARGV else 2 if '--v2' in ARGV else 3   # v3 (the shipped tower) by default
+V1, V3 = VERSION == 1, VERSION == 3
 geo = __import__({1: 'pharos_geo', 2: 'pharos_v2', 3: 'pharos_v3'}[VERSION])
 OUT = None
 if '--out' in ARGV:
