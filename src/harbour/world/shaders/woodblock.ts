@@ -22,6 +22,7 @@
  * (the softclip is 1:1 below 0.85).
  */
 import * as THREE from "three";
+import type { QualitySettings, QualityTier } from "../../engine/quality";
 import { CLOUD_SHADOW_GLSL } from "../../sky/cloud-shadow";
 import { LAMP_WAVE_GLSL } from "../../lights/lamp-wave";
 import { WOODBLOCK_TOKENS, NIGHT_LUMINANCE_LADDER } from "../woodblock-palette";
@@ -38,7 +39,7 @@ export const WOODBLOCK_BANDS = [0.24, 0.52, 0.86] as const;
  * Tonal drama of the ramp: how much of the mood's Prussian ink pools into the shadow core, the sun plane's gain,
  * how much paper the highlight band takes, and the sun-facing #ffe7ab gold-rim catchlight on crests, eaves, arches.
  */
-export const WB_RAMP = { coreInk: 0.3, litGain: 0.96, paperMix: 0.3, rim: 0.48 } as const;
+export const WB_RAMP = { coreInk: 0.3, litGain: 1.04, paperMix: 0.3, rim: 0.48 } as const;
 
 /**
  * Golden-dusk Alexandrian limestone (hb_wb_arch only): sunlit and sun-facing ashlar warms toward this parchment-ochre at
@@ -159,6 +160,32 @@ export function emissiveAfterHaze(
 /** Golden-dusk foliage ceiling: warm (red-led) blossom never passes this HSL saturation (pastel peach, Law 3). */
 export const WB_DUSK_BLOSSOM_SAT = 0.46;
 
+/**
+ * One Scarlet guard band for decorative woodblock pigments (mirrors widened `SCARLET_GUARD`: sRGB hue
+ * `[335°..360°) ∪ [0°..35°]`, HSL `S ≤ 0.44`, ignoring achromatic `chroma < 0.02`).
+ */
+export const WB_SCARLET_GUARD = { minHueDeg: 335, maxHueDeg: 35, maxSaturation: 0.44, minChroma: 0.02 } as const;
+
+const linToSrgbCh = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+const srgbToLinCh = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+
+/** CPU twin of `wbScarletGuard` (linear RGB): clamps sRGB HSL saturation to `WB_SCARLET_GUARD.maxSaturation` in `335°–35°`. */
+export function scarletGuard(rgb: readonly [number, number, number]): [number, number, number] {
+  const scale = Math.max(rgb[0], rgb[1], rgb[2], 1);
+  const g = rgb.map((v) => linToSrgbCh(Math.min(1, Math.max(0, v / scale)))) as [number, number, number];
+  const mx = Math.max(g[0], g[1], g[2]), mn = Math.min(g[0], g[1], g[2]);
+  const d = mx - mn;
+  if (d < WB_SCARLET_GUARD.minChroma) return [rgb[0], rgb[1], rgb[2]];
+  const l = 0.5 * (mx + mn);
+  const s = d / Math.max(1 - Math.abs(2 * l - 1), 1e-4);
+  if (s <= WB_SCARLET_GUARD.maxSaturation) return [rgb[0], rgb[1], rgb[2]];
+  const h = mx === g[0] ? ((g[1] - g[2]) / d) % 6 : mx === g[1] ? (g[2] - g[0]) / d + 2 : (g[0] - g[1]) / d + 4;
+  const hDeg = (h * 60 + 360) % 360;
+  if (hDeg < WB_SCARLET_GUARD.minHueDeg && hDeg > WB_SCARLET_GUARD.maxHueDeg) return [rgb[0], rgb[1], rgb[2]];
+  const k = WB_SCARLET_GUARD.maxSaturation / s;
+  return g.map((v) => srgbToLinCh(l + (v - l) * k)) as [number, number, number];
+}
+
 /** CPU twin of wbPastelCap at full strength: HSL saturation of a red-led display colour capped in gamma space. */
 export function pastelCap(rgb: readonly [number, number, number], sMax = WB_DUSK_BLOSSOM_SAT): [number, number, number] {
   const g = rgb.map((v) => Math.pow(Math.min(1, Math.max(0, v)), 1 / 2.2));
@@ -179,6 +206,7 @@ const LUMA: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
  *   uAizuriSat   DEWS aizuri-e decorative saturation (WoodblockMaterials writes it from the weather band)
  *   uAtlasMix    0 at Passage … 1 at Atlas altitude (post writes it from the rig distance)
  *   uWbLadderRef display luminance of the PSI beam lamp (the night ladder's 1.0)
+ *   uWbDetail    per-tier decorative detail weight (0 Low, 0.5 Medium, 1 High) for uniform gating with zero `#define`s
  *   uWbArchPool  the Heptastadion arch lamps' own pool (+ uWbArchPoolB bounds), see below
  */
 export const woodblockGlobals = {
@@ -186,6 +214,7 @@ export const woodblockGlobals = {
   uAizuriSat: { value: 1 } as THREE.IUniform<number>,
   uAtlasMix: { value: 0 } as THREE.IUniform<number>,
   uWbLadderRef: { value: 1 } as THREE.IUniform<number>,
+  uWbDetail: { value: 1 } as THREE.IUniform<number>,
   /**
    * v3 only (LightsSystem writes them): the elevated Heptastadion arch lamps' own top-down pool, kept OUT of the shared
    * pool texture the sea samples (wbArchMirror owns their one water reflection), so the bridge's cedar coffers and deck
@@ -209,6 +238,12 @@ export const woodblockGlobals = {
  * `floor` of it reaches every face. A brief flash over the print, never a white-out.
  */
 export const WB_LIGHTNING = { gain: 0.18, floor: 0.35, tint: "#d6e2ff" } as const;
+
+/** Maps a quality tier (or settings object) to the shared `uWbDetail` uniform: `0` Low, `0.5` Medium, `1` High. */
+export function detailForQuality(q: QualityTier | Pick<QualitySettings, "tier">): 0 | 0.5 | 1 {
+  const tier = typeof q === "string" ? q : q.tier;
+  return tier === "high" ? 1 : tier === "medium" ? 0.5 : 0;
+}
 
 /** Atlas mix from the rig's zoom distance: 0 at or below Passage (410 m) … 1 at Atlas (1,280 m). */
 export function atlasMixFor(distance: number, passage = 410, atlas = 1280): number {
@@ -343,7 +378,7 @@ vec3 wbRamp(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, vec3 sunT
   float b3 = wbStep(light, ${f(WOODBLOCK_BANDS[2])});
   vec3 core = mix(albedo * 0.26 * wbHue(coolShadow, 0.7), inkShadow, ${f(WB_RAMP.coreInk)});
   vec3 shade = albedo * 0.54 * wbHue(coolShadow, 0.48);
-  vec3 lit = albedo * 1.04 * wbHue(sunTint, 0.72);
+  vec3 lit = albedo * ${f(WB_RAMP.litGain)} * wbHue(sunTint, 0.72);
   vec3 hi = mix(albedo * 1.08 * wbHue(sunTint, 0.74), paperHi, ${f(WB_RAMP.paperMix)});
   return mix(mix(mix(core, shade, b1), lit, b2), hi, b3);
 }
@@ -475,6 +510,26 @@ vec2 wbFaceUv(vec3 wp, vec3 n) {
 }
 `;
 
+/** Shared GLSL: One Scarlet guard mirroring `SCARLET_GUARD` (`335°–35°`, HSL `S ≤ 0.44`; `scarletGuard` mirrors it). */
+export const WB_SCARLET_GUARD_GLSL = /* glsl */ `
+vec3 wbScarletGuard(vec3 c) {
+  float scale = max(max(c.r, max(c.g, c.b)), 1.0);
+  vec3 u = clamp(c / scale, 0.0, 1.0);
+  vec3 g = mix(u * 12.92, 1.055 * pow(max(u, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), u));
+  float mx = max(g.r, max(g.g, g.b)), mn = min(g.r, min(g.g, g.b));
+  float d = mx - mn;
+  if (d < ${f(WB_SCARLET_GUARD.minChroma)}) return c;
+  float l = 0.5 * (mx + mn);
+  float s = d / max(1.0 - abs(2.0 * l - 1.0), 1e-4);
+  if (s <= ${f(WB_SCARLET_GUARD.maxSaturation)}) return c;
+  float h = mx == g.r ? mod((g.g - g.b) / d, 6.0) : (mx == g.g ? (g.b - g.r) / d + 2.0 : (g.r - g.g) / d + 4.0);
+  float hDeg = h * 60.0;
+  if (hDeg < ${f(WB_SCARLET_GUARD.minHueDeg)} && hDeg > ${f(WB_SCARLET_GUARD.maxHueDeg)}) return c;
+  vec3 capped = vec3(l) + (g - vec3(l)) * (${f(WB_SCARLET_GUARD.maxSaturation)} / s);
+  return mix(capped / 12.92, pow((capped + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), capped));
+}
+`;
+
 export interface WoodblockProgramOptions {
   /** Instanced geometry (cells may instance repeated kit). Three defines USE_INSTANCING itself; recorded for keys. */
   objectAttr?: boolean | undefined;
@@ -500,8 +555,16 @@ export interface WoodblockProgramOptions {
  *   tint     the record's luma (aVegMeta.y: ground AO × ±14 % individuality) and a small per-seed hue drift
  *   ink      one object id per tree (protoId × seed) so neighbouring crowns ink their silhouettes; thin like all foliage
  */
+/**
+ * Foliage diffuse ceiling (P0-12, matching `WB_TERRAIN_CRAFT.lawnCap = 0.84`): held strictly below `WOODBLOCK_BANDS[2]`
+ * (`0.86`) so sunlit pine crowns and the `±0.09` needle-fan `sin` never trip Band 3 into pale mint-grey camo blotches.
+ */
+export const WB_FOLIAGE_LIGHT_CAP = 0.83;
+
 export const WB_VEG_LEAF = { bark: 0, deciduous: 1, evergreen: 2, blossom: 3 } as const;
-export const WB_VEG_SEASON = { autumn: "#b8862f", blossom: "#f4e1d8", winter: "#7d6a50", frost: "#a9b29b", winterCool: 0.14, dormant: 0.72 } as const;
+export const WB_VEG_SEASON = {
+  autumn: "#b8862f", autumnDark: "#85622f", blossom: "#f4e1d8", winter: "#7d6a50", frost: "#a9b29b", winterCool: 0.14, dormant: 0.72,
+} as const;
 
 /**
  * Wave 3B shin-hanga terrain craft (hb_wb_terrain):
@@ -905,6 +968,7 @@ in vec3 vWbVeg;
 uniform vec4 uFoliage;
 uniform float uSeasonPhase;
 const vec3 WB_VEG_AUTUMN = ${v3(linearOf(WB_VEG_SEASON.autumn))};
+const vec3 WB_VEG_AUTUMN_DARK = ${v3(linearOf(WB_VEG_SEASON.autumnDark))};
 const vec3 WB_VEG_BLOSSOM = ${v3(linearOf(WB_VEG_SEASON.blossom))};
 const vec3 WB_VEG_WINTER = ${v3(linearOf(WB_VEG_SEASON.winter))};
 const vec3 WB_VEG_FROST = ${v3(linearOf(WB_VEG_SEASON.frost))};
@@ -937,6 +1001,9 @@ vec3 wbPastelCap(vec3 c, float k) {
   return mix(c, capped, warm * k);
 }
 #endif
+#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)
+${WB_SCARLET_GUARD_GLSL}
+#endif
 void main() {
   vec4 base = vec4(uWbBase, 1.0) * vec4(vWbColor.rgb, 1.0);
 #ifdef WB_MAP
@@ -954,8 +1021,8 @@ void main() {
   vec3 L = normalize(uSunDir);
   float ndl = dot(n, L);
 #ifdef WB_FOLIAGE
-  // massed crowns read as one silhouette: half-Lambert wrap, a little light through the canopy
-  float lambert = clamp(ndl * 0.5 + 0.5, 0.0, 1.0) * 0.92;
+  // massed crowns read as one silhouette: half-Lambert wrap capped under band 3 (like WB_TERRAIN_CRAFT.lawnCap)
+  float lambert = min(clamp(ndl * 0.5 + 0.5, 0.0, 1.0) * 0.92, ${f(WB_FOLIAGE_LIGHT_CAP)});
 #ifdef WB_GC
   // ground-cover rocks, pots and curbs are solid: a near-Lambert with a touch of wrap
   lambert = mix(lambert, clamp((ndl + 0.1) / 1.1, 0.0, 1.0), vWbGc.y);
@@ -984,8 +1051,9 @@ void main() {
   float blossom = step(abs(leafK - ${f(WB_VEG_LEAF.blossom)}), 0.25);
   float fall = wbVegFall() * deciduous;
   albedo = mix(albedo, WB_VEG_BLOSSOM * max(lum0, 0.02) / wbLuma(WB_VEG_BLOSSOM) * 1.15, blossom * uFoliage.x * 0.55);
-  // autumn: deciduous crowns turn ochre-amber at their own value, each tree at its own pace
-  albedo = mix(albedo, WB_VEG_AUTUMN * max(lum0, 0.02) / wbLuma(WB_VEG_AUTUMN) * 1.08, deciduous * uFoliage.z * (0.45 + 0.5 * seed));
+  // autumn: explicit ochre-amber stops per seed (no lum0 scaling, so pale pink almonds never bleach to dull cream)
+  vec3 autumnStop = mix(WB_VEG_AUTUMN_DARK, WB_VEG_AUTUMN, smoothstep(0.1, 0.9, seed)) * clamp(vWbVeg.y, 0.72, 1.15);
+  albedo = mix(albedo, autumnStop, deciduous * uFoliage.z * (0.65 + 0.3 * seed));
   // late autumn / winter: no leaf drops out (the crown stays one cohesive block, true to its depth shadow); the
   // deciduous crowns re-print in a dormant umber and the almonds in a pale frost-sage, each at the pigment's own value
   vec3 dormant = mix(WB_VEG_WINTER / wbLuma(WB_VEG_WINTER), WB_VEG_FROST / wbLuma(WB_VEG_FROST), blossom) * max(lum0, 0.02);
@@ -1002,7 +1070,13 @@ void main() {
 #ifdef WB_GC
   tuftFade *= 1.0 - vWbGc.y;
 #endif
-  light = clamp(light + 0.09 * fan * tuftFade * smoothstep(0.22, 0.5, light), 0.0, 1.0);
+  float fanMask = smoothstep(0.22, 0.5, light) * (1.0 - smoothstep(0.60, 0.78, light));
+#ifdef WB_GC
+  float fCap = mix(${f(WB_FOLIAGE_LIGHT_CAP)}, 1.0, vWbGc.y);
+#else
+  float fCap = ${f(WB_FOLIAGE_LIGHT_CAP)};
+#endif
+  light = clamp(light + 0.09 * fan * tuftFade * fanMask, 0.0, fCap);
 #endif
 #if defined(WB_TERRAIN) || defined(WB_ARCH)
   float steep = smoothstep(0.35, 0.8, 1.0 - abs(n.y));
@@ -1214,6 +1288,10 @@ void main() {
   // Law 3 at golden dusk: the warm sun plane and apricot air never push almond blossom out of pastel peach
   col = wbPastelCap(col, smoothstep(0.02, 0.2, max(duskBounce, uWbDusk * clearSky)));
 #endif
+#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)
+  // One Scarlet firewall (mirrors SCARLET_GUARD: 335°–35°, S <= 0.44) applied after dusk tint, band 3 and haze
+  col = wbScarletGuard(col);
+#endif
   gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);
 #ifndef HB_LITE
   float oid = vWbObject >= 0.0 ? vWbObject : uWbObjectId;
@@ -1267,6 +1345,7 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uWbFlashDir: { value: new THREE.Vector3(0, 1, 0) },
     uAtlasMix: woodblockGlobals.uAtlasMix,
     uWbLadderRef: woodblockGlobals.uWbLadderRef,
+    uWbDetail: woodblockGlobals.uWbDetail,
     ...p.shared,
     ...(opts.veg || gc ? p.veg : {}),
     ...(gc ? p.gc : {}),

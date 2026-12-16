@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import { TIERS, type QualityService, type QualitySettings } from "../engine/quality";
-import { BEAM_FRAG, BeamSystem, beamPassActive, HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, heliographPulse, shimmerAmount } from "./beam-system";
+import { BEAM_FRAG, BeamSystem, beamPassActive, HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, heliographPulse, SHIMMER_RANGE_M, shimmerAmount } from "./beam-system";
+import { BEAM_FRAG_WOODBLOCK } from "./shaders/shaft";
 import {
   emberStrength, EMBER_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, PharosFire, PLUME_FRAG_WOODBLOCK, PLUME_VERT_WOODBLOCK, WB_EMBER, WB_EMBER_CAP, WB_EMBER_COUNT,
   WB_PUFFS, WB_SMOKE,
@@ -54,12 +55,13 @@ describe("E07 heat shimmer over the beacon", () => {
   beforeEach(() => vi.stubGlobal("location", { search: "" }));
   afterEach(() => vi.unstubAllGlobals());
 
-  it("is a close-range read: full near, easing out by 520 m, gone far (the gate was inverted)", () => {
+  it("is a close-range read: full near (<= 120 m), easing out by 290 m, gone at Heart distance (PB-09 / P0-04)", () => {
+    expect(SHIMMER_RANGE_M).toEqual({ full: 120, gone: 290 });
     expect(shimmerAmount(100, true, true, 1, false)).toBe(1);
-    expect(shimmerAmount(140, true, true, 1, false)).toBe(1);
-    expect(shimmerAmount(330, true, true, 1, false)).toBeGreaterThan(0.3);
-    expect(shimmerAmount(330, true, true, 1, false)).toBeLessThan(0.7);
-    expect(shimmerAmount(520, true, true, 1, false)).toBe(0);
+    expect(shimmerAmount(120, true, true, 1, false)).toBe(1);
+    expect(shimmerAmount(205, true, true, 1, false)).toBeCloseTo(0.5, 6);
+    expect(shimmerAmount(290, true, true, 1, false)).toBe(0);
+    expect(shimmerAmount(410, true, true, 1, false)).toBe(0);
     expect(shimmerAmount(730, true, true, 1, false)).toBe(0);
     // it breathes with the fire (breath 0.7 + 0.3 × flicker)
     expect(shimmerAmount(100, true, true, 0.7, false)).toBeCloseTo(0.91, 6);
@@ -69,16 +71,16 @@ describe("E07 heat shimmer over the beacon", () => {
     expect(shimmerAmount(100, true, true, 1, true)).toBe(0);
   });
 
-  it("drives the pass by day near/far/offscreen/unlit/reduced, and keeps the night shaft", async () => {
+  it("drives the pass by day near/mid, skips it at Heart/far/offscreen/unlit/reduced, and keeps the night shaft", async () => {
     const day = await beamWorld();
-    const near = day.look(at(100)), mid = day.look(at(330)), far = day.look(at(730));
+    const near = day.look(at(100)), mid = day.look(at(205)), heart = day.look(at(410)), far = day.look(at(730));
     expect(near.intensity).toBe(0);                       // no shaft by day
     expect(near.shimmer).toBeGreaterThan(0.99);
-    expect(near.pass).toBe(true);                         // the near-day cost returns, intentionally
+    expect(near.pass).toBe(true);                         // close-up keeps shimmer
     expect(mid.shimmer).toBeGreaterThan(0);
     expect(mid.shimmer).toBeLessThan(near.shimmer);
-    expect(far.shimmer).toBe(0);
-    expect(far.pass).toBe(false);                         // far by day: no full-screen pass at all
+    expect(heart).toEqual({ shimmer: 0, intensity: 0, pass: false }); // Heart by day skips the fullscreen pass
+    expect(far).toEqual({ shimmer: 0, intensity: 0, pass: false });
     const away = day.look(at(100), new THREE.Vector3(0, 90 + 30, 400));   // the lantern behind the camera
     expect(away.shimmer).toBe(0);
     expect(away.pass).toBe(false);
@@ -90,6 +92,28 @@ describe("E07 heat shimmer over the beacon", () => {
     expect(night.shimmer).toBe(0);
     expect(night.intensity).toBeGreaterThan(0.002);
     expect(night.pass).toBe(true);                        // the shaft alone keeps the pass on
+  });
+
+  it("keeps the shaft early-out and chord past tholosGlow's 10.2 m zero (even under DA-09 narrow = 0.55) and windows body/sheath smoothly (P0-11)", () => {
+    for (const src of [BEAM_FRAG, BEAM_FRAG_WOODBLOCK]) {
+      expect(src).toContain("float rWin = 1.0 - smoothstep(2.6, 3.5, r / Rn);");
+      expect(src).toContain("float bodyP = exp(-x2 * 2.15) * 0.64 * rWin;");
+      expect(src).toContain("float sheathP = exp(-x2 * mix(0.68, 0.50, rainMist)) * (0.14 + 0.14 * rainMist) * rWin;");
+      expect(src).toContain("float boundR = max(Rn * 3.5, 11.0);");
+      expect(src).toContain("if (dist > boundR) return vec2(0.0);");
+      expect(src).toContain("float chord = min(boundR / max(sinT, 0.05), uL * 0.45);");
+      expect(src).not.toContain("if (dist > Rn * 3.5)");
+    }
+    expect(BEAM_FRAG_WOODBLOCK).toContain("smoothstep(28.0, 104.0, tholosR2)");
+    // tholosGlow zeroes at r = sqrt(104) ≈ 10.198 m < 11.0 m even when DA-09 shrinks R0 from 2.3 m to 1.265 m
+    const tholosZeroR = Math.sqrt(104);
+    expect(Math.max(2.3 * 0.55 * 3.5, 11.0)).toBeGreaterThan(tholosZeroR);
+    expect(Math.max(2.3 * 1.0 * 3.5, 11.0)).toBeGreaterThan(tholosZeroR);
+    // CPU check of rWin: 1 inside 2.6*Rn, smooth to exact 0 at 3.5*Rn
+    const rWin = (u: number) => 1 - THREE.MathUtils.smoothstep(u, 2.6, 3.5);
+    expect(rWin(2.6)).toBe(1);
+    expect(rWin(3.05)).toBeCloseTo(0.5, 6);
+    expect(rWin(3.5)).toBe(0);
   });
 
   it("enables the shared pass for either effect alone", () => {

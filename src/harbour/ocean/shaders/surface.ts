@@ -532,8 +532,8 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   col *= 1.0 - 0.3 * min(wbCarve.x, 1.0) * wbStrokeK;
   col = mix(col, col * 1.35 + uWbContourCream * 0.03 * daylight / uWbExposure, min(wbCarve.y, 1.0) * 0.5 * wbStrokeK);` : "col += vec3(0.053, 0.144, 0.136) * stroke * (0.39 + 0.23 * shallow + 0.42 * distanceTint) * daylight;"}
   float cloud = hbCloudShadow(xz);
-  col *= mix(1.0, cloud, 0.45 * daylight);
-  col = mix(col, mix(vec3(0.36, 0.54, 0.49), vec3(0.82, 0.45, 0.26), lowSun) * daylight, smoothstep(0.942, 1.0, farK) * 0.46 * (1.0 - storm));
+  col *= mix(1.0, cloud, 0.45 * daylight);${wb ? "" : `
+  col = mix(col, mix(vec3(0.36, 0.54, 0.49), vec3(0.82, 0.45, 0.26), lowSun) * daylight, smoothstep(0.942, 1.0, farK) * 0.46 * (1.0 - storm));`}
 
   // The stone film and first broken contour rise on the same crest.
   ${SWASH_GLSL}
@@ -649,6 +649,8 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   // uHaze IS the dome's horizon pigment ÷ uWbExposure (SkySystem publishHorizonHaze), so this scene-linear sea meets
   // the sky 1:1 after the composite's exposure, night storms included
   col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));
+  // P0-10: fade smoothly into the exposure-matched horizon haze beyond uHorizonDist (eliminates the Low staticGeo khaki bar)
+  col = mix(col, uHaze, smoothstep(0.94, 1.05, farK));
   // DEWS aizuri-e on the decorative sea; then the analytical layers it must never touch
   col = wbAizuri(col, uAizuriSat);
   // the engraved PSI compass arc: warm-gold twin hairline, then the Prussian-ink hairline and its degree ticks

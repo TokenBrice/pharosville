@@ -62,7 +62,10 @@ import {
   EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_WINDOW_TINT,
 } from "./shaders/woodblock";
 import { KEYLINE_CREASE, WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
-import { paleNightCeiling, terrainLambert, WB_LIGHTNING, WB_NIGHT_PALE, WB_TERRAIN_CRAFT, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
+import {
+  detailForQuality, paleNightCeiling, scarletGuard, terrainLambert, WB_FOLIAGE_LIGHT_CAP, WB_LIGHTNING, WB_NIGHT_PALE,
+  WB_SCARLET_GUARD, WB_TERRAIN_CRAFT, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS,
+} from "./shaders/woodblock";
 import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../ocean/sail-reflections";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER } from "../engine/types";
@@ -1563,6 +1566,59 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
     mats.update(ctx);
     expect((mats.shared.uWbShadowK!.value as THREE.Vector4).toArray()).toEqual([0.17, 8, 285.6, 357.9]);
     map.dispose();
+  });
+
+  it("caps foliage under band 3, fixes autumn lum0 bleaching & WB_RAMP.litGain, enforces wbScarletGuard (335°–35°, S <= 0.44), and exposes uWbDetail (P0-12 / P0-16)", () => {
+    // P0-12a: foliage cap matching terrain's lawnCap, keeping sunlit crowns & needle-fan nudges out of Band 3
+    expect(WB_FOLIAGE_LIGHT_CAP).toBe(0.83);
+    expect(WB_FOLIAGE_LIGHT_CAP).toBeLessThan(WOODBLOCK_BANDS[2]);
+    expect(woodblockBand(WB_FOLIAGE_LIGHT_CAP)).toBe(2);
+    expect(WOODBLOCK_FRAG).toContain("float lambert = min(clamp(ndl * 0.5 + 0.5, 0.0, 1.0) * 0.92, 0.83);");
+    expect(WOODBLOCK_FRAG).toContain("float fanMask = smoothstep(0.22, 0.5, light) * (1.0 - smoothstep(0.60, 0.78, light));");
+    expect(WOODBLOCK_FRAG).toContain("light = clamp(light + 0.09 * fan * tuftFade * fanMask, 0.0, fCap);");
+    // P0-12b: WB_RAMP.litGain matches the emitted GLSL literal; autumn uses explicit stops without lum0 scaling
+    expect(WB_RAMP.litGain).toBe(1.04);
+    expect(WB_TONE_GLSL).toContain("vec3 lit = albedo * 1.04 * wbHue(sunTint, 0.72);");
+    expect(WB_VEG_SEASON.autumnDark).toBe("#85622f");
+    expect(hexToHsl(WB_VEG_SEASON.autumnDark).hDeg).toBeGreaterThan(WB_SCARLET_GUARD.maxHueDeg);
+    expect(isAlarmScarlet(WB_VEG_SEASON.autumnDark)).toBe(false);
+    expect(isAlarmScarlet(WB_VEG_SEASON.autumn)).toBe(false);
+    const vegBlock = WOODBLOCK_FRAG.slice(WOODBLOCK_FRAG.indexOf("// autumn:"), WOODBLOCK_FRAG.indexOf("// late autumn / winter:")).replace(/\/\/.*/g, "");
+    expect(vegBlock).not.toContain("lum0");
+    expect(vegBlock).toContain("mix(WB_VEG_AUTUMN_DARK, WB_VEG_AUTUMN");
+    // P0-12c: wbScarletGuard mirrors widened SCARLET_GUARD (335°–35°, S <= 0.44)
+    expect(WB_SCARLET_GUARD).toEqual({ minHueDeg: 335, maxHueDeg: 35, maxSaturation: 0.44, minChroma: 0.02 });
+    const hexOf = (c: readonly [number, number, number]) => `#${new THREE.Color(c[0], c[1], c[2]).getHexString(THREE.SRGBColorSpace)}`;
+    for (const hex of ["#fa2e65", "#bf0333", "#c93328", "#e0301e", "#e06018", "#d97826"]) {
+      const c = new THREE.Color(hex);
+      const outHex = hexOf(scarletGuard([c.r, c.g, c.b]));
+      expect(hexToHsl(outHex).s, `${hex} → ${outHex}`).toBeLessThanOrEqual(0.445);
+      expect(isAlarmScarlet(outHex), `${hex} → ${outHex}`).toBe(false);
+    }
+    // Hues strictly outside 335°–35° (incl. autumnDark 35.6°, autumn 38.1°, pine, and magenta 330°) pass untouched
+    for (const hex of ["#85622f", "#b8862f", "#498859", "#e62080", "#808080"]) {
+      const c = new THREE.Color(hex);
+      const out = scarletGuard([c.r, c.g, c.b]);
+      expect(out[0], hex).toBeCloseTo(c.r, 6);
+      expect(out[1], hex).toBeCloseTo(c.g, 6);
+      expect(out[2], hex).toBeCloseTo(c.b, 6);
+    }
+    expect(WOODBLOCK_FRAG).toContain("vec3 wbScarletGuard(vec3 c)");
+    expect(WOODBLOCK_FRAG).toContain("#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)\n  // One Scarlet firewall");
+    expect(WOODBLOCK_FRAG).toContain("col = wbScarletGuard(col);");
+    expect(WOODBLOCK_FRAG).toContain("uniform float uWbIsLantern;");
+    // P0-16: uWbDetail global (0 Low, 0.5 Medium, 1 High)
+    expect(woodblockGlobals.uWbDetail.value).toBe(1);
+    expect(detailForQuality("low")).toBe(0);
+    expect(detailForQuality("medium")).toBe(0.5);
+    expect(detailForQuality("high")).toBe(1);
+    expect(detailForQuality({ tier: "medium" })).toBe(0.5);
+    const bare = createWoodblockSurface({ kind: "arch", shared: {} });
+    expect(bare.uniforms.uWbDetail).toBe(woodblockGlobals.uWbDetail);
+    bare.dispose();
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    expect(mats.shared.uWbDetail).toBe(woodblockGlobals.uWbDetail);
+    mats.dispose();
   });
 
   it("puts the v3 sea's horizon on radial distance and skips the Atlas contours outside the Atlas", () => {

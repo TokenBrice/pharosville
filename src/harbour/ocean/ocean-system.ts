@@ -292,10 +292,10 @@ export class OceanSystem implements WorldSystem {
     this.sdfTex.flipY = false;
     this.sdfTex.needsUpdate = true;
 
-    const wakeRes = Math.min(2048, THREE.MathUtils.ceilPowerOfTwo(Math.ceil(Math.max(this.bounds[2] - this.bounds[0], this.bounds[3] - this.bounds[1]) / 0.55)));
+    // P0-04 / PERF-06: cap the persistent wake field at 1024² on all tiers (High 2048² → 1024²).
+    const wakeRes = Math.min(1024, THREE.MathUtils.ceilPowerOfTwo(Math.ceil(Math.max(this.bounds[2] - this.bounds[0], this.bounds[3] - this.bounds[1]) / 0.55)));
     const initWakeMode: WakeMode = initTier === "low" ? "r16f" : "rgba16f";
-    const initWakeRes = initTier === "high" ? wakeRes : Math.min(1024, wakeRes);
-    this.wake = new WakeField(this.bounds, initWakeRes, initWakeRes, initWakeMode);
+    this.wake = new WakeField(this.bounds, wakeRes, wakeRes, initWakeMode);
 
     if (projMod) this.projectedGrid = new projMod.ProjectedGrid();
     if (ribMod) this.wakeRibbons = new ribMod.WakeRibbons();
@@ -449,9 +449,8 @@ export class OceanSystem implements WorldSystem {
 
       this.wakeRibbons?.setTier(tier);
       const wantWakeMode: WakeMode = low ? "r16f" : "rgba16f";
-      const wantWakeSize = high ? wakeRes : Math.min(1024, wakeRes);
       if (allowResize && ctx.renderer) {
-        this.wake.setMode(ctx.renderer, wantWakeMode, wantWakeSize, rebindWakeTextures);
+        this.wake.setMode(ctx.renderer, wantWakeMode, wakeRes, rebindWakeTextures);
       } else {
         rebindWakeTextures();
       }
