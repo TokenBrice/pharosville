@@ -13,8 +13,8 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | --- | --- | --- |
 | Harbour data, model, sim, readings | `npx vitest run src/harbour` | focused scenario test |
 | Engine, systems, shaders, fleet, UI | `npx vitest run src/harbour` | `npm run preview` (real GPU) |
-| Archipelago compiler, world cells | `npx vitest run --config scripts/harbour/archipelago/vitest.config.ts` | `npm run world:check` |
-| Script tooling (`scripts/`) | `node --test scripts/*.test.mjs scripts/harbour/*.test.mjs scripts/perf/*.test.mjs` | the script's own `--help` |
+| Archipelago compiler, world cells | `npx vitest run --project archipelago` | `npm run world:check` |
+| Script tooling (`scripts/`) | `npm run test:script-tests` | the script's own `--help` |
 | Shell, viewport gate, first paint | `npm test -- src/client.test.tsx` | `npm run check:viewport-gate`, `npm run test:visual` |
 | Runtime GLB, texture, poster, logo | `npm run check:runtime-media` | `npm run preview` |
 | Bundle weight | `npm run build && npm run check:bundle-size` | a measured re-baseline in `scripts/bundle-budgets.mjs` |
@@ -25,18 +25,17 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 
 | Suite | Command | Covers |
 | --- | --- | --- |
-| Vitest app suite | `npm test` | `src/**`, `functions/**`, `shared/**` and `tests/qa/**` tests, including `woodblock-renderer.test.ts` and the 700-hull pose budget |
-| Vitest compiler suite | `npx vitest run --config scripts/harbour/archipelago/vitest.config.ts` | `scripts/harbour/archipelago/*.test.ts`: world compiler and botany (slow: compiles whole worlds, several minutes) |
-| Node script tests | `node --test scripts/*.test.mjs scripts/harbour/*.test.mjs scripts/perf/*.test.mjs` | guard, request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling |
+| Vitest suite (`pose-budget`, `suite`, `archipelago`) | `npm test` | `src/**`, `functions/**`, `shared/**`, `tests/qa/**`, and `scripts/harbour/archipelago/{archipelago,botany}.test.ts` (including `woodblock-renderer.test.ts` and the 700-hull pose budget) |
+| Node script tests | `npm run test:script-tests` | guard, request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (wired into `npm run validate`) |
 | Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
-| Playwright accessibility | `npm run test:visual:dist` | `tests/visual/overlay-accessibility.spec.ts` beside the DOM contract |
-| Playwright subject links | `npx playwright test tests/visual/subject-links.spec.ts` | Back/Forward and durable `?sel=` subjects (`@hardware-required`) |
+| Playwright dist DOM + subject links | `npm run test:visual:dist:dom` | `harbour-dom.spec.ts`, `overlay-accessibility.spec.ts`, and `subject-links.spec.ts` (`@visual-dom`) |
+| Playwright accessibility | `npm run test:visual:dist:accessibility` | Chromium + Firefox `@visual-accessibility` across `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` (wired into CI `visual` job) |
 
 **GLSL compile check.** `src/harbour/world/woodblock-renderer.test.ts` compiles
 every woodblock program variant with `glslangValidator` (GLSL ES 3.00). The
-block is skipped when the binary is not on `PATH`, so install `glslang`
-locally; CI must provide `glslangValidator`, and a skipped block there means
-the check did not run, not that it passed.
+Ubuntu CI `validate` job installs `glslang-tools`, and the test fails hard when
+`CI=true` and `glslangValidator` is missing. Install `glslang` locally so local
+runs exercise the same check.
 
 **Pre-push hook.** `npm run hooks:install` (`git config core.hooksPath .githooks`)
 enables `.githooks/pre-push`: `npm run validate:deploy-gate` before pushing
