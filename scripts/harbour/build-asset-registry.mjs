@@ -13,6 +13,28 @@ import { assertRigAirDrafts } from "./rig-air-draft.mts";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const br = (bytes) => brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } });
+/** Exact baked-geometry vertex/index footprint of one GLB (the same per-primitive accessor counts GLTFLoader reads). */
+function glbCapacity(bytes) {
+  if (bytes.length < 20 || bytes.readUInt32LE(0) !== 0x46546c67) throw new Error("Not a GLB");
+  const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString("utf8"));
+  let vertices = 0, indices = 0;
+  const addMesh = (meshIndex) => {
+    for (const primitive of json.meshes?.[meshIndex]?.primitives ?? []) {
+      const position = primitive.attributes?.POSITION;
+      if (position === undefined) continue;
+      vertices += json.accessors[position].count;
+      indices += json.accessors[primitive.indices ?? position].count;
+    }
+  };
+  const walk = (nodeIndex) => {
+    const node = json.nodes?.[nodeIndex];
+    if (!node) return;
+    if (node.mesh !== undefined) addMesh(node.mesh);
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const nodeIndex of json.scenes?.[json.scene ?? 0]?.nodes ?? []) walk(nodeIndex);
+  return { vertices, indices };
+}
 async function walk(dir) {
   return (await Promise.all((await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
     .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
@@ -39,13 +61,25 @@ export async function buildAssetRegistry(output) {
   const kit = JSON.parse(await readFile(resolve(root, "public/harbour/kit/manifest.json"), "utf8"));
   const civic = JSON.parse(await readFile(resolve(root, "public/harbour/civic/manifest.json"), "utf8"));
   const layout = JSON.parse(await readFile(resolve(root, "src/harbour/data/layout.json"), "utf8"));
-  const kitFiles = [...kit.hulls.flatMap((h) => [h.file, h.lod].filter(Boolean)), ...kit.props.map((p) => p.file)]
-    .map((file) => `/harbour/kit/${file}`);
+  // The eager pack carries only LOD hulls and shared props (the unused dinghy.glb stays out of the first frame).
+  // Full hulls ride the deferred kit-full.pack and upgrade the BatchedMesh placeholders after reveal / on zoom.
+  const kitFullFiles = kit.hulls.map((h) => `/harbour/kit/${h.file}`);
+  const kitLodFiles = [
+    ...kit.hulls.map((h) => {
+      if (!h.lod) throw new Error(`Missing LOD hull: ${h.id}`);
+      return `/harbour/kit/${h.lod}`;
+    }),
+    ...kit.props.filter((p) => p.id !== "dinghy").map((p) => `/harbour/kit/${p.file}`),
+  ];
+  for (const h of kit.hulls) h.capacity = glbCapacity(await readFile(resolve(root, "public/harbour/kit", h.file)));
   // v3 civic includes compiler-built kinds (the Alexandrian warehouse hall lives inside archipelago-*.glb),
   // so only kinds the civic kit manifest ships enter the eager civic pack.
   const civicFiles = [...new Set(layout.civic.filter((p) => civic.kinds[p.kind]).map((p) => `/harbour/civic/${civic.kinds[p.kind].file}`))];
-  if (kitFiles.length !== 73 || new Set(kitFiles).size !== 73 || civicFiles.length !== 17) throw new Error("Unexpected eager pack membership");
-  for (const [name, files] of [["kit.pack", kitFiles], ["civic.pack", civicFiles]]) {
+  if (kitLodFiles.length !== 38 || new Set(kitLodFiles).size !== 38
+    || kitFullFiles.length !== 34 || new Set(kitFullFiles).size !== 34
+    || civicFiles.length !== 17 || new Set(civicFiles).size !== 17) throw new Error("Unexpected pack membership");
+  const packUrls = {};
+  for (const [name, files] of [["kit-lod.pack", kitLodFiles], ["kit-full.pack", kitFullFiles], ["civic.pack", civicFiles]]) {
     const parts = [], rows = []; let offset = 0;
     for (const url of files) {
       const bytes = await readFile(resolve(root, "public" + url));
@@ -60,6 +94,7 @@ export async function buildAssetRegistry(output) {
       if (!Buffer.from(parsed.bytes, start, length).equals(parts[i])) throw new Error(`Pack roundtrip failed: ${files[i]}`);
     }
     const url = await emitBr(name, bytes, "application/octet-stream");
+    packUrls[name] = url;
     for (const file of files) registry.models[file] = { url, entry: file };
   }
   const publicFiles = [...await walk(resolve(root, "public/harbour")), ...await walk(resolve(root, "public/fonts"))];
@@ -140,14 +175,21 @@ export async function buildAssetRegistry(output) {
     "/harbour/flora/vegetation-instances.bin",
     "/harbour/groundcover.bin",
   ]);
-  registry.preloads = (v3 ? [
-    layout.sea.sdf,
-    ...(layout.sea.fairways ? [layout.sea.fairways] : []),
-    "/harbour/civic/manifest.json",
-    "/harbour/kit/manifest.json",
-    ...(layout.archipelago?.cells ?? []),
-    ...(layout.archipelago?.occlusionBvh ? [layout.archipelago.occlusionBvh] : []),
-    "/harbour/lighthouse.glb",
+  const preloadEntry = (original) => ({
+    url: registry.models[original]?.url ?? registry.urls[original],
+    ...(LOW_PRIORITY_PRELOADS.has(original) ? { fetchpriority: "low" } : {}),
+  });
+  registry.preloads = v3 ? [
+    preloadEntry(layout.sea.sdf),
+    ...(layout.sea.fairways ? [preloadEntry(layout.sea.fairways)] : []),
+    preloadEntry("/harbour/civic/manifest.json"),
+    preloadEntry("/harbour/kit/manifest.json"),
+    // The two eager packs are requested once as inert same-origin fetch preloads; kit-full stays deferred.
+    { url: packUrls["civic.pack"] },
+    { url: packUrls["kit-lod.pack"] },
+    ...(layout.archipelago?.cells ?? []).map(preloadEntry),
+    ...(layout.archipelago?.occlusionBvh ? [preloadEntry(layout.archipelago.occlusionBvh)] : []),
+    preloadEntry("/harbour/lighthouse.glb"),
   ] : [
     layout.sea.sdf,
     "/harbour/civic/manifest.json",
@@ -159,10 +201,7 @@ export async function buildAssetRegistry(output) {
     "/harbour/flora/vegetation.glb",
     ...(registry.urls["/harbour/flora/vegetation-instances.bin"] ? ["/harbour/flora/vegetation-instances.bin"] : []),
     ...(registry.urls["/harbour/groundcover.bin"] ? ["/harbour/groundcover.bin"] : []),
-  ]).map((original) => ({
-    url: registry.models[original]?.url ?? registry.urls[original],
-    ...(LOW_PRIORITY_PRELOADS.has(original) ? { fetchpriority: "low" } : {}),
-  }));
+  ].map(preloadEntry);
   if (registry.preloads.some((entry) => !entry.url)) throw new Error("Missing first-frame registry transport");
   registry.release = sha(Buffer.from(JSON.stringify({ urls: registry.urls, models: registry.models }))).slice(0, 24);
   await writeFile(resolve(output, "asset-registry.json"), JSON.stringify(registry));
@@ -174,5 +213,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!process.argv.includes("--output") || !output) throw new Error("Usage: node scripts/harbour/build-asset-registry.mjs --output DIR");
   await mkdir(resolve(output), { recursive: true });
   const registry = await buildAssetRegistry(resolve(output));
-  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 73/17 packs, sea RGBA/coast and rig air drafts verified`);
+  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 34/38/17 kit-full/kit-lod/civic packs, sea RGBA/coast and rig air drafts verified`);
 }

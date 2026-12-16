@@ -72,7 +72,7 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
   const civic = assets.json<CivicManifest>(`${CIVIC_BASE}manifest.json`).catch(() => null);
   const kit = assets.json<KitManifest>(`${KIT_BASE}manifest.json`).catch(() => null);
   const layoutP = assets.json<HarbourLayout>(layoutUrl).catch(() => null);
-  const prefetchCivicAndKit = (gate: Promise<unknown>, layout: HarbourLayout | null) => {
+  const prefetchCivicAndKit = (gate: Promise<unknown>, layout: HarbourLayout | null, lodOnly = false) => {
     void Promise.all([gate, civic]).then(([, manifest]) => {
       if (assets.signal.aborted) return;
       const files = new Set(layout?.civic?.map((plot) => manifest?.kinds[plot.kind]?.file));
@@ -81,10 +81,10 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
     void Promise.all([gate, kit]).then(([, manifest]) => {
       if (assets.signal.aborted) return;
       for (const h of manifest?.hulls ?? []) {
-        void assets.prefetch(KIT_BASE + h.file);
+        if (!lodOnly) void assets.prefetch(KIT_BASE + h.file);
         if (h.lod) void assets.prefetch(KIT_BASE + h.lod);
       }
-      for (const p of manifest?.props ?? []) void assets.prefetch(KIT_BASE + p.file);
+      for (const p of manifest?.props ?? []) if (p.id !== "dinghy") void assets.prefetch(KIT_BASE + p.file);
     });
   };
   void layoutP.then((layout) => {
@@ -98,12 +98,21 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
       void import("../world/waterfalls").catch(() => {});
       void import("../sky/woodblock-sky").catch(() => {});
       void import("../ocean/ocean-material").catch(() => {});
+      void import("../ocean/shaders/surface").catch(() => {});
+      void import("../ocean/wake-collars").catch(() => {});
+      if (initialTier !== "low") {
+        void import("../ocean/projected-grid").catch(() => {});
+        void import("../ocean/wake-ribbons").catch(() => {});
+        if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
+      }
       void import("../ocean/sail-reflections").catch(() => {});
+      void import("../world/port-monuments").catch(() => {});
       void import("../weather/precip").catch(() => {});
       void import("../weather/lightning").catch(() => {});
       void import("../weather/rainbow").catch(() => {});
       // On v3 the cell GLBs are ~550 KB total (vs 1.63 MB v2 island), so civic/kit packs can start immediately.
-      prefetchCivicAndKit(Promise.resolve(), layout);
+      // Only the eager LOD pack is prefetched here: full hulls are deferred until after reveal / a close view.
+      prefetchCivicAndKit(Promise.resolve(), layout, true);
       void worldReady;
       return;
     }
@@ -128,6 +137,6 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
       void import("../weather/lightning").catch(() => {});
       void import("../weather/rainbow").catch(() => {});
     });
-    prefetchCivicAndKit(island, layout);
+    prefetchCivicAndKit(island, layout, true);
   });
 }

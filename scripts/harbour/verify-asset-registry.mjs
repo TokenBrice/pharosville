@@ -19,6 +19,26 @@ const root = fileURLToPath(new URL("../../", import.meta.url)), dist = resolve(p
 const registry = JSON.parse(await readFile(resolve(dist, "asset-registry.json"), "utf8"));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const packs = new Map(), loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+function glbCapacity(bytes) {
+  const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString("utf8"));
+  let vertices = 0, indices = 0;
+  const addMesh = (meshIndex) => {
+    for (const primitive of json.meshes?.[meshIndex]?.primitives ?? []) {
+      const position = primitive.attributes?.POSITION;
+      if (position === undefined) continue;
+      vertices += json.accessors[position].count;
+      indices += json.accessors[primitive.indices ?? position].count;
+    }
+  };
+  const walk = (nodeIndex) => {
+    const node = json.nodes?.[nodeIndex];
+    if (!node) return;
+    if (node.mesh !== undefined) addMesh(node.mesh);
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const nodeIndex of json.scenes?.[json.scene ?? 0]?.nodes ?? []) walk(nodeIndex);
+  return { vertices, indices };
+}
 for (const file of registry.files) {
   const stored = await readFile(resolve(dist, `.${file.url}`));
   assert.equal(hash(stored), file.sha256, file.url); assert.equal(stored.length, file.bytes);
@@ -30,7 +50,37 @@ for (const file of registry.files) {
     assert.throws(() => readAssetPack(invalid), /directory/);
   }
 }
-assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 73]);
+assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 34, 38]);
+const packFile = (name) => registry.files.find((file) => file.url.endsWith(`/${name}.br`));
+const kitLodPack = packFile("kit-lod.pack"), kitFullPack = packFile("kit-full.pack"), civicPack = packFile("civic.pack");
+assert.ok(kitLodPack && kitFullPack && civicPack, "three hashed packs");
+const kitManifest = JSON.parse(await readFile(resolve(root, "public/harbour/kit/manifest.json"), "utf8"));
+const expectedLod = [
+  ...kitManifest.hulls.map((h) => `/harbour/kit/${h.lod}`),
+  ...kitManifest.props.filter((p) => p.id !== "dinghy").map((p) => `/harbour/kit/${p.file}`),
+].sort();
+assert.deepEqual(Object.keys(packs.get(kitLodPack.url).entries).sort(), expectedLod);
+assert.deepEqual(Object.keys(packs.get(kitFullPack.url).entries).sort(), kitManifest.hulls.map((h) => `/harbour/kit/${h.file}`).sort());
+assert.ok(!packs.get(kitLodPack.url).entries["/harbour/kit/dinghy.glb"]);
+assert.ok(!packs.get(kitFullPack.url).entries["/harbour/kit/dinghy.glb"]);
+for (const h of kitManifest.hulls) {
+  assert.equal(registry.models[`/harbour/kit/${h.file}`].url, kitFullPack.url, h.file);
+  assert.equal(registry.models[`/harbour/kit/${h.lod}`].url, kitLodPack.url, h.lod);
+}
+for (const p of kitManifest.props) {
+  if (p.id === "dinghy") assert.equal(registry.models[`/harbour/kit/${p.file}`].entry, undefined, p.file);
+  else assert.equal(registry.models[`/harbour/kit/${p.file}`].url, kitLodPack.url, p.file);
+}
+const emittedKit = JSON.parse(await readFile(resolve(dist, `.${registry.urls["/harbour/kit/manifest.json"]}`), "utf8"));
+for (const h of emittedKit.hulls) {
+  const bytes = await readFile(resolve(root, "public/harbour/kit", h.file));
+  assert.deepEqual(h.capacity, glbCapacity(bytes), `capacity ${h.id}`);
+  assert.equal(h.transport.url, kitFullPack.url, `transport ${h.id}`);
+  assert.equal(h.lodTransport.url, kitLodPack.url, `lodTransport ${h.id}`);
+}
+assert.ok(registry.preloads.some((entry) => entry.url === kitLodPack.url), "kit-lod preload");
+assert.ok(registry.preloads.some((entry) => entry.url === civicPack.url), "civic preload");
+assert.ok(!registry.preloads.some((entry) => entry.url === kitFullPack.url), "kit-full deferred");
 // Every GLB shipped under public/harbour (kit, civic, v2 legacy and the v3 archipelago cells) has exactly one transport.
 const walk = async (dir) => (await Promise.all((await readdir(dir, { withFileTypes: true }))
   .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
@@ -107,4 +157,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 73/17 pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);

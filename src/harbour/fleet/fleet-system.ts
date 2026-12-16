@@ -15,7 +15,7 @@ import { EV_TO_SHOALS, EV_TOW, MAX_TUGS, PH_ANCHORED, PH_APPROACHING, PH_CASTING
 import { getHarbourMaterials } from "../world/materials";
 import { EmblemAtlas, type EmblemCoin } from "./emblems";
 import { createFleetMaterials, FLEET_DATA_TEXELS, type FleetUniforms } from "./fleet-material";
-import { loadKit, loadWreckKit, type HullVariant, type Kit, type WreckItem } from "./hull-kit";
+import { loadKitFull, loadKitLod, loadWreckKit, type GeometryCapacity, type HullVariant, type Kit, type LoadedFullHull, type WreckItem } from "./hull-kit";
 import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PERCH_ITEMS, topVertex, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
@@ -330,6 +330,8 @@ export class FleetSystem implements WorldSystem {
   /** Wreck kit v2: loaded after the first frame (the cove is off the default views); its nameboards and lanterns. */
   private cove: Map<string, WreckItem> | null = null;
   private coveState: "wait" | "loading" | "done" = "wait";
+  /** Deferred full-hull kit (kit-full.pack): loaded after reveal or on a close-view LOD miss. */
+  private fullState: "wait" | "loading" | "done" = "wait";
   private boards: EpitaphBoards | null = null;
   private coveLights: number[] = [];
   /** The cove as laid out (dev inspection: __harbour fleet.covePieces). */
@@ -444,7 +446,10 @@ export class FleetSystem implements WorldSystem {
     this.layout = layout;
     for (const p of layout.piers) this.piers.set(p.id, p);
     try {
-      const [kit, atlas] = await Promise.all([loadKit(ctx.assets), EmblemAtlas.load(ctx.assets, 420).then((atlas) => { this.atlas = atlas; return atlas; })]);
+      const [kit, atlas] = await Promise.all([
+        loadKitLod(ctx.assets, ctx.services.get("preparation")),
+        EmblemAtlas.load(ctx.assets, 420).then((atlas) => { this.atlas = atlas; return atlas; }),
+      ]);
       this.kit = kit; this.atlas = atlas;
       ctx.signal?.throwIfAborted();
     } catch (e) {
@@ -519,11 +524,24 @@ export class FleetSystem implements WorldSystem {
 
   private buildMesh(ctx: EngineContext, maxInstances: number): void {
     const kit = this.kit!;
-    const geos: Array<[string, THREE.BufferGeometry]> = [];
-    for (const h of kit.hulls.values()) { geos.push([h.id, h.full]); if (h.lod) geos.push([`${h.id}#lod`, h.lod]); }
-    for (const [id, p] of kit.props) geos.push([id, p.geometry]);
-    let nv = 0, ni = 0;
-    for (const [, g] of geos) { nv += g.attributes.position.count; ni += g.index!.count; }
+    const specs = new Map(kit.manifest.hulls.map((h) => [h.id, h]));
+    const hulls = [...kit.hulls.values()];
+    // The full-hull geometry slot is a LOD placeholder on the LOD-first boot path: reserve its exact eventual
+    // vertex/index footprint now so upgrading in place with setGeometryAt can never overflow the batch buffers.
+    const reserveFull = (h: HullVariant): GeometryCapacity => {
+      const lodV = h.lod?.attributes.position.count ?? 0, lodI = h.lod?.index?.count ?? 0;
+      const spec = specs.get(h.id);
+      if (spec?.capacity) return { vertices: Math.max(lodV, spec.capacity.vertices), indices: Math.max(lodI, spec.capacity.indices) };
+      if (spec?.tris) return { vertices: Math.max(lodV, spec.tris * 3), indices: Math.max(lodI, spec.tris * 3) };
+      return { vertices: Math.max(lodV * 4, 1024), indices: Math.max(lodI * 4, 2048) };
+    };
+    let nv = 0, ni = 0, waitingFull = false;
+    for (const h of hulls) {
+      if (h.lod) { nv += h.lod.attributes.position.count; ni += h.lod.index!.count; }
+      if (h.full) { nv += h.full.attributes.position.count; ni += h.full.index!.count; }
+      else if (h.lod) { const cap = reserveFull(h); nv += cap.vertices; ni += cap.indices; waitingFull = true; }
+    }
+    for (const [, p] of kit.props) { nv += p.geometry.attributes.position.count; ni += p.geometry.index!.count; }
     for (const it of kit.manifest.wreck_kit?.items ?? []) {
       if (!COVE_ITEMS.includes(it.id)) continue;
       for (const capacity of [it.capacity?.full, it.capacity?.bare]) if (capacity) { nv += capacity.vertices; ni += capacity.indices; }
@@ -540,11 +558,25 @@ export class FleetSystem implements WorldSystem {
     // posed, so that sphere culled the whole fleet from every close view that does not see the origin
     mesh.frustumCulled = false;
     mesh.sortObjects = false;
-    for (const [id, g] of geos) this.geomIds.set(id, mesh.addGeometry(g));
+    for (const h of hulls) {
+      let fullId: number;
+      if (h.full) fullId = mesh.addGeometry(h.full);
+      else if (h.lod) { const cap = reserveFull(h); fullId = mesh.addGeometry(h.lod, cap.vertices, cap.indices); }
+      else continue;
+      this.geomIds.set(h.id, fullId);
+      if (h.lod) this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
+    }
+    for (const [id, p] of kit.props) this.geomIds.set(id, mesh.addGeometry(p.geometry));
     this.mesh = mesh;
+    this.fullState = waitingFull ? "wait" : "done";
     this.ensureData(maxInstances);
     ctx.scene.add(mesh);
     this.unregisterCaster = ctx.services.get("sun")?.casters.dynamic(mesh) ?? null;
+  }
+
+  private variantRadius(variant: HullVariant): number {
+    const full = variant.full ?? variant.lod;
+    return Math.max(full ? rigRadius(full) : 0, variant.lod ? rigRadius(variant.lod) : 0);
   }
 
   private ensureData(maxInstances: number): void {
@@ -807,7 +839,7 @@ export class FleetSystem implements WorldSystem {
         }
         let radius = this.rigRadii.get(variant);
         if (radius == null) {
-          radius = Math.max(rigRadius(variant.full), variant.lod ? rigRadius(variant.lod) : 0);
+          radius = this.variantRadius(variant);
           this.rigRadii.set(variant, radius);
         }
         Object.assign(prev, { variant, scale, loa, beam: variant.beam * scale, geomFull, geomLod, geomWreck,
@@ -830,7 +862,7 @@ export class FleetSystem implements WorldSystem {
     const geomCur = wrecked ? geomWreck : geomLod;
     let radius = this.rigRadii.get(variant);
     if (radius == null) {
-      radius = Math.max(rigRadius(variant.full), variant.lod ? rigRadius(variant.lod) : 0);
+      radius = this.variantRadius(variant);
       this.rigRadii.set(variant, radius);
     }
     const rec: BoatRec = {
@@ -1093,6 +1125,49 @@ export class FleetSystem implements WorldSystem {
     }
   }
 
+  /** Bake the deferred full hulls and replace the LOD placeholders in place (no instance churn, no missing hulls). */
+  private async loadFullKit(): Promise<void> {
+    if (this.fullState === "done") return;
+    const kit = this.kit, ctx = this.ctx, mesh = this.mesh;
+    if (!kit || !ctx || !mesh || !ctx.assets) { this.fullState = "done"; return; }
+    const preparation = ctx.services.get("preparation");
+    let fulls: Map<string, LoadedFullHull> | undefined;
+    try {
+      fulls = await loadKitFull(ctx.assets, kit, preparation);
+      if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
+        for (const full of fulls.values()) full.geometry.dispose();
+        return;
+      }
+      const entries = [...fulls.entries()];
+      let cursor = 0;
+      while (cursor < entries.length) {
+        const slice = (deadline: number) => {
+          ctx.signal?.throwIfAborted();
+          do {
+            const [id, full] = entries[cursor++];
+            const geometryId = this.geomIds.get(id);
+            if (geometryId !== undefined) mesh.setGeometryAt(geometryId, full.geometry);
+            const variant = kit.hulls.get(id);
+            if (variant) {
+              variant.full = full.geometry;
+              variant.top = Math.max(variant.top, full.top);
+              const radius = this.variantRadius(variant);
+              this.rigRadii.set(variant, radius);
+              for (const b of this.boats) if (b.variant === variant) { b.top = variant.top * b.scale; b.visualRadius = radius * b.scale; }
+            }
+          } while (cursor < entries.length && performance.now() < deadline);
+        };
+        if (preparation) await preparation.submit(slice, { signal: ctx.signal }); else slice(Infinity);
+      }
+      this.fullState = "done";
+    } catch (error) {
+      if (fulls) for (const [id, full] of fulls) if (kit.hulls.get(id)?.full !== full.geometry) full.geometry.dispose();
+      this.fullState = "done";
+      if (this.failed || ctx.signal?.aborted || isAbort(error)) return;
+      console.warn("[harbour] fleet: full kit upgrade unavailable, keeping LOD hulls", error);
+    }
+  }
+
   /**
    * WRECK COVE v2 (wreck-cove.ts): every dead coin a wreck from the v2 kit on the cove's slots, by peak cap; the
    * top 20 on the memorial arc above the wrack line (their own posts, lanterns lit at dusk), the rest with a post
@@ -1269,6 +1344,11 @@ export class FleetSystem implements WorldSystem {
     }
     // Wreck Cove's kit is also deferred (the cove lies off both default views).
     if (this.coveState === "wait" && this.model && ctx.assets.decorationsReady) { this.coveState = "loading"; this.afterFrame(ctx, () => { void this.loadCove(); }); }
+    // Full hulls are always deferred behind the eager LOD pack: after the reveal frontier, or on a close-view miss.
+    if (this.fullState === "wait" && ctx.assets?.decorationsReady) {
+      this.fullState = "loading";
+      this.afterFrame(ctx, () => { void this.loadFullKit(); });
+    }
     const t0 = performance.now();
     const model = ctx.services.get("model");
     const pegLive = pegLampsLive(model?.truth); // D11: analytical stern/anchor lamps need current peg + fleet sources
@@ -1382,7 +1462,7 @@ export class FleetSystem implements WorldSystem {
     const glyphEase = 1 - Math.exp(-dt * 6);
 
     this.mastheads.begin(pose?.ids ?? [], n);
-    let posed = 0;
+    let posed = 0, wantsFull = false;
     for (let i = 0, bi = 0; i < n && bi < this.boats.length; i++) {
       const b = this.boats[bi];
       if (b.id !== pose!.ids[i]) continue; // a boat without a kit hull was skipped
@@ -1524,6 +1604,7 @@ export class FleetSystem implements WorldSystem {
       const dx = cam.position.x - x, dy = cam.position.y - cy, dz = cam.position.z - z;
       b.dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const px = (b.loa / b.dist) * pxPerM;
+      if (this.fullState === "wait" && !b.wrecked && (px > tier.lodIn || b.hi > 0.05 || b.id === this.hover || b.id === this.selected)) wantsFull = true;
       let g = b.wrecked ? b.geomWreck : b.geomCur === b.geomFull ? (px < tier.lodOut ? b.geomLod : b.geomFull) : (px > tier.lodIn ? b.geomFull : b.geomLod);
       if (b.hi > 0.05 && !b.wrecked) g = b.geomFull;
       if (g !== b.geomCur) { mesh.setGeometryIdAt(b.inst, g); b.geomCur = g; }
@@ -1736,6 +1817,10 @@ export class FleetSystem implements WorldSystem {
       }
     }
 
+    if (wantsFull && this.fullState === "wait") {
+      this.fullState = "loading";
+      this.afterFrame(ctx, () => { void this.loadFullKit(); });
+    }
     this.mastSignals?.end();
     this.bunting?.end();
     this.poseTugs(sim, time, dt, wake, wakeCollars, wakeRibbons, ctx.rig?.target?.x ?? 0, ctx.rig?.target?.z ?? 0);

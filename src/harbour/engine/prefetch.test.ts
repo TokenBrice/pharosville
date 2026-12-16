@@ -40,7 +40,8 @@ describe("arrival request frontier", () => {
     f.island.resolve();
     await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(CIVIC_BASE + "mint.glb"));
     expect(f.texture.mock.calls).toEqual([[TERRAIN_SPLAT_URL, false], [TERRAIN_TOPO_URL, false]]);
-    expect(f.prefetch.mock.calls.flat()).toEqual(expect.arrayContaining([VEGETATION_URL, KIT_BASE + "hull.glb", KIT_BASE + "hull-lod.glb", KIT_BASE + "prop.glb"]));
+    expect(f.prefetch.mock.calls.flat()).toEqual(expect.arrayContaining([VEGETATION_URL, KIT_BASE + "hull-lod.glb", KIT_BASE + "prop.glb"]));
+    expect(f.prefetch.mock.calls.flat()).not.toContain(KIT_BASE + "hull.glb");
     expect(f.prefetch.mock.calls.flat().filter((url) => url.startsWith(CIVIC_BASE))).toEqual([CIVIC_BASE + "mint.glb"]);
     const bin = await consumeBinary(f.assets, VEGETATION_INSTANCES_URL);
     expect(bin?.byteLength).toBe(4);
@@ -60,12 +61,14 @@ describe("arrival request frontier", () => {
       civic: [{ kind: "mint" }, { kind: "warehouse" }],
       archipelago: { cells: ["/harbour/archipelago-west.glb", "/harbour/archipelago-east.glb"], occlusionBvh: "/harbour/occlusion.bvh" },
     }));
-    await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(KIT_BASE + "hull.glb"));
+    await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(KIT_BASE + "hull-lod.glb"));
     await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(CIVIC_BASE + "mint.glb"));
     const prefetched = f.prefetch.mock.calls.flat();
     expect(prefetched).toEqual(expect.arrayContaining([
-      LIGHTHOUSE_URL, "/harbour/archipelago-west.glb", "/harbour/archipelago-east.glb", CIVIC_BASE + "mint.glb", KIT_BASE + "hull.glb",
+      LIGHTHOUSE_URL, "/harbour/archipelago-west.glb", "/harbour/archipelago-east.glb", CIVIC_BASE + "mint.glb", KIT_BASE + "hull-lod.glb", KIT_BASE + "prop.glb",
     ]));
+    // Full hulls are deferred: the first frame prefetches only the eager LOD kit pack.
+    expect(prefetched).not.toContain(KIT_BASE + "hull.glb");
     expect(prefetched).not.toContain(ISLAND_URL);
     expect(prefetched).not.toContain(VEGETATION_URL);
     expect(f.texture).not.toHaveBeenCalled();
@@ -104,6 +107,50 @@ describe("arrival request frontier", () => {
       f.assets.dispose();
     } finally {
       vi.doUnmock("../ocean/spray-system");
+      vi.resetModules();
+    }
+  });
+
+  it("prefetches the eager v3 dynamic modules and preserves Low-tier exclusions", async () => {
+    vi.resetModules();
+    const mods = {
+      surface: vi.fn(() => ({})),
+      collars: vi.fn(() => ({})),
+      grid: vi.fn(() => ({})),
+      ribbons: vi.fn(() => ({})),
+      spray: vi.fn(() => ({})),
+      monuments: vi.fn(() => ({})),
+    };
+    vi.doMock("../ocean/shaders/surface", mods.surface);
+    vi.doMock("../ocean/wake-collars", mods.collars);
+    vi.doMock("../ocean/projected-grid", mods.grid);
+    vi.doMock("../ocean/wake-ribbons", mods.ribbons);
+    vi.doMock("../ocean/spray-system", mods.spray);
+    vi.doMock("../world/port-monuments", mods.monuments);
+    try {
+      const f = fixture();
+      f.layout.resolve(Response.json({ version: 3, civic: [{ kind: "mint" }], archipelago: { cells: [], occlusionBvh: "/harbour/occlusion.bvh" } }));
+      prefetchHarbour(f.assets, "low");
+      await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(KIT_BASE + "hull-lod.glb"));
+      await vi.dynamicImportSettled();
+      expect(mods.surface).toHaveBeenCalled();
+      expect(mods.collars).toHaveBeenCalled();
+      expect(mods.monuments).toHaveBeenCalled();
+      expect(mods.grid).not.toHaveBeenCalled();
+      expect(mods.ribbons).not.toHaveBeenCalled();
+      expect(mods.spray).not.toHaveBeenCalled();
+
+      const high = fixture();
+      high.layout.resolve(Response.json({ version: 3, civic: [{ kind: "mint" }], archipelago: { cells: [], occlusionBvh: "/harbour/occlusion.bvh" } }));
+      prefetchHarbour(high.assets, "high");
+      await vi.waitFor(() => expect(high.prefetch).toHaveBeenCalledWith(KIT_BASE + "hull-lod.glb"));
+      await vi.dynamicImportSettled();
+      expect(mods.grid).toHaveBeenCalled();
+      expect(mods.ribbons).toHaveBeenCalled();
+      expect(mods.spray).toHaveBeenCalled();
+      f.assets.dispose(); high.assets.dispose();
+    } finally {
+      for (const path of ["../ocean/shaders/surface", "../ocean/wake-collars", "../ocean/projected-grid", "../ocean/wake-ribbons", "../ocean/spray-system", "../world/port-monuments"]) vi.doUnmock(path);
       vi.resetModules();
     }
   });

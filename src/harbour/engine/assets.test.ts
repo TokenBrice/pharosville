@@ -72,4 +72,59 @@ describe("owned asset transport", () => {
     decoded.resolve(texture); await vi.advanceTimersByTimeAsync(0);
     expect(dispose).toHaveBeenCalledOnce(); expect(revoke).toHaveBeenCalledOnce();
   });
+
+  it("releases consumed GLTF resources once and evicts the cache entry so a later parse succeeds", async () => {
+    const fetcher = vi.fn(async () => new Response(new ArrayBuffer(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const make = () => {
+      const geometry = new THREE.BoxGeometry(), material = new THREE.MeshBasicMaterial({ map: new THREE.Texture() });
+      const scene = new THREE.Group(); scene.add(new THREE.Mesh(geometry, material));
+      return {
+        gltf: { scene, scenes: [scene] } as GLTF,
+        dispose: [geometry, material, material.map!].map((resource) => vi.spyOn(resource, "dispose")),
+      };
+    };
+    const first = make(), second = make();
+    const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValueOnce(first.gltf).mockResolvedValueOnce(second.gltf);
+    const assets = new AssetStore();
+    expect((await assets.gltf("/model.glb")).scene).toBe(first.gltf.scene);
+    await assets.releaseGltf("/model.glb");
+    for (const dispose of first.dispose) expect(dispose).toHaveBeenCalledOnce();
+    expect((await assets.gltf("/model.glb")).scene).toBe(second.gltf.scene);
+    expect(parse).toHaveBeenCalledTimes(2); expect(fetcher).toHaveBeenCalledTimes(2);
+    await assets.releaseGltf("/missing.glb");
+    assets.dispose();
+    for (const dispose of first.dispose) expect(dispose).toHaveBeenCalledOnce();
+    for (const dispose of second.dispose) expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("evicts a rejected gltf promise so a later owner can retry the same URL", async () => {
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response(new ArrayBuffer(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const scene = new THREE.Group();
+    const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue({ scene, scenes: [scene] } as GLTF);
+    const assets = new AssetStore();
+    await expect(assets.gltf("/model.glb")).rejects.toMatchObject({ code: "loading" });
+    expect((await assets.gltf("/model.glb")).scene).toBe(scene);
+    expect(parse).toHaveBeenCalledOnce(); expect(fetcher).toHaveBeenCalledTimes(2);
+    assets.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("evicts a rejected texture promise so a later owner can retry the same URL", async () => {
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["image"]) });
+    vi.stubGlobal("fetch", fetcher);
+    const decoded = new THREE.Texture<HTMLImageElement>();
+    const load = vi.spyOn(THREE.TextureLoader.prototype, "loadAsync").mockResolvedValue(decoded);
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const assets = new AssetStore();
+    await expect(assets.texture("/texture.webp")).rejects.toMatchObject({ code: "loading" });
+    expect(await assets.texture("/texture.webp")).toBe(decoded);
+    expect(load).toHaveBeenCalledOnce(); expect(revoke).toHaveBeenCalledOnce();
+    assets.dispose(); decoded.dispose();
+  });
 });
