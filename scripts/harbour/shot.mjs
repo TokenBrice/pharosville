@@ -61,6 +61,11 @@
  *     [--warm-seed ms]      load once (default 1800 ms settle), then reset counters and measure a repeat navigation
  *     [--eval-wait ms]      delay after --eval (default 1200); --seconds 0 skips frame timing for still captures
  *     [--frame-eval "js"]   awaited before each screenshot; window.__captureFrameIndex is 0 for the initial frame
+ *     [--preset <name>]     apply a named camera preset after load via window.__harbourFittedPreset(name) (fitted to
+ *                           the viewport aspect via home()/fitPresetToAspect semantics by default; e.g. heart, atlas)
+ *     [--fitted]            explicitly assert default fitted-home semantics (the default unless --raw-preset is set);
+ *                           page exposes window.__harbourFittedPreset(name, overrides) to --eval/--frame-eval scripts
+ *     [--raw-preset]        opt out of aspect fitting (applies raw layout.camera.presets[name] instead of fitted home)
  *     [--gpu-drain-timeout ms] async query drain after timing (default 15000); pending counts remain in the report
  *     [--cdp]              expose window.__cdp(method, params) to --eval without touch emulation
  *
@@ -75,6 +80,174 @@ import { isBrowserNotice } from "./console-notices.mjs";
 import { captureLock, connectShared } from "./shared-browser.mjs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+/**
+ * Installs `window.__harbourFittedPreset(name, overrides)` inside the capture page so `--preset`, `--eval` and
+ * `--frame-eval` scripts resolve presets through the same aspect-fitted `home()` / `fitPresetToAspect` semantics
+ * that real visitors land on (opt out with `--raw-preset` or `{ raw: true }`). Self-contained for page.addInitScript.
+ */
+export function installFittedPresetHelper(options = {}) {
+  const defaultRaw = !!options?.rawPreset;
+  const DEG = Math.PI / 180;
+  const ATLAS_PITCH_DEG = 64;
+  const ATLAS_FILL = 0.85;
+
+  function basis(p) {
+    const yaw = p.yawDeg * DEG, pitch = p.pitchDeg * DEG;
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const back = [sy * cp, sp, cy * cp];
+    const right = [cy, 0, -sy];
+    const up = [-sy * sp, cp, -cy * sp];
+    const eye = [p.target[0] + back[0] * p.distance, p.target[1] + back[1] * p.distance, p.target[2] + back[2] * p.distance];
+    return { back, right, up, eye };
+  }
+
+  function camBounds(p, aspect, pts) {
+    const { back, right, up, eye } = basis(p);
+    const tan = Math.tan((p.fovDeg * DEG) / 2);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const q of pts) {
+      const dx = q[0] - eye[0], dy = q[1] - eye[1], dz = q[2] - eye[2];
+      const cx = dx * right[0] + dy * right[1] + dz * right[2];
+      const cy = dx * up[0] + dy * up[1] + dz * up[2];
+      const cz = dx * back[0] + dy * back[1] + dz * back[2];
+      const depth = -cz;
+      const nx = cx / (depth * tan * aspect);
+      const ny = cy / (depth * tan);
+      if (nx < x0) x0 = nx;
+      if (nx > x1) x1 = nx;
+      if (ny < y0) y0 = ny;
+      if (ny > y1) y1 = ny;
+    }
+    return { x0, x1, y0, y1 };
+  }
+
+  function fitV3Preset(pose, aspect, layout) {
+    const pitchOffsetDeg = aspect < 1 ? 6 : 0;
+    const q = {
+      ...pose,
+      target: [...pose.target],
+      pitchDeg: pose.pitchDeg + pitchOffsetDeg,
+      composition: { pitchOffsetDeg, camera: layout.camera, seaLevel: layout.seaLevel, semanticDistance: pose.distance },
+    };
+    if (pose.distance < 200) return q;
+    if (pose.pitchDeg >= 45) {
+      const sea = layout.seaLevel ?? 0;
+      const outline = [];
+      for (const island of layout.islands ?? []) {
+        for (const poly of island.land ?? []) {
+          const outer = poly.outer ?? [];
+          for (let i = 0; i < outer.length; i += 2) outline.push([outer[i][0], sea, outer[i][1]]);
+        }
+        outline.push([island.center[0], sea + island.maxElevation, island.center[1]]);
+      }
+      if (outline.length < 3) {
+        q.distance *= Math.max(1, 1.2 / aspect);
+        return q;
+      }
+      const pitchDeg = Math.max(q.pitchDeg, ATLAS_PITCH_DEG);
+      let ox0 = Infinity, ox1 = -Infinity, oz0 = Infinity, oz1 = -Infinity;
+      for (const [x, , z] of outline) {
+        if (x < ox0) ox0 = x;
+        if (x > ox1) ox1 = x;
+        if (z < oz0) oz0 = z;
+        if (z > oz1) oz1 = z;
+      }
+      const cx = (ox0 + ox1) / 2, cz = (oz0 + oz1) / 2;
+      const yaw = q.yawDeg * DEG, pitch = pitchDeg * DEG, tan = Math.tan((q.fovDeg * DEG) / 2);
+      const rx = Math.cos(yaw), rz = -Math.sin(yaw), fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      const at = (d) => {
+        const cur = { ...q, pitchDeg, distance: d, target: [cx, q.target[1], cz] };
+        let b = camBounds(cur, aspect, outline);
+        for (let i = 0; i < 6; i++) {
+          const sx = ((b.x0 + b.x1) / 2) * d * tan * aspect;
+          const sy = ((b.y0 + b.y1) / 2) * d * tan / Math.max(0.2, Math.sin(pitch));
+          if (Math.abs(sx) < 1e-3 && Math.abs(sy) < 1e-3) break;
+          cur.target = [cur.target[0] + rx * sx + fx * sy, cur.target[1], cur.target[2] + rz * sx + fz * sy];
+          b = camBounds(cur, aspect, outline);
+        }
+        return { pose: cur, extent: Math.max(Math.abs(b.x0), Math.abs(b.x1), Math.abs(b.y0), Math.abs(b.y1)) };
+      };
+      let lo = q.distance * 0.3, hi = q.distance * 4;
+      if (at(hi).extent > ATLAS_FILL) return at(hi).pose;
+      for (let i = 0; i < 28; i++) {
+        const mid = (lo + hi) / 2;
+        if (at(mid).extent <= ATLAS_FILL) hi = mid; else lo = mid;
+      }
+      const out = at(hi).pose;
+      out.distance = Math.round(out.distance);
+      out.target = out.target.map((n) => Math.round(n * 10) / 10);
+      return out;
+    }
+    const pharos = layout.landmarks?.find((l) => l.id === "pharos")?.position ?? [-118, 0, -72];
+    const shoals = layout.landmarks?.find((l) => l.id === "shoals")?.position ?? [-235, 0, -180];
+    const sea = layout.seaLevel ?? 0;
+    const pts = [[pharos[0], sea, pharos[2]], [pharos[0], 110, pharos[2]], [-8, 0, -50], [-92, 9, 105], [76, 11, 42]];
+    for (const dx of [-44, 44]) for (const dz of [-44, 44]) pts.push([shoals[0] + dx, sea, shoals[2] + dz]);
+    const { back, right, up, eye } = basis(q);
+    const tan = Math.tan((q.fovDeg * DEG) / 2);
+    const top = aspect < 1 ? 0.48 : 0.76;
+    let left = -Infinity, rightB = Infinity, low = -Infinity, high = Infinity;
+    for (const pt of pts) {
+      const dx = pt[0] - eye[0], dy = pt[1] - eye[1], dz = pt[2] - eye[2];
+      const px = dx * right[0] + dy * right[1] + dz * right[2];
+      const py = dx * up[0] + dy * up[1] + dz * up[2];
+      const pz = dx * back[0] + dy * back[1] + dz * back[2];
+      left = Math.max(left, px + pz * tan * aspect * 0.8);
+      rightB = Math.min(rightB, px - pz * tan * aspect * 0.8);
+      low = Math.max(low, py + pz * tan * top);
+      high = Math.min(high, py - pz * tan * 0.76);
+    }
+    const extra = Math.max(0, (left - rightB) / (1.6 * aspect * tan), (low - high) / ((top + 0.76) * tan));
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const sdx = clamp(0, left - extra * tan * aspect * 0.8, rightB + extra * tan * aspect * 0.8);
+    const sdy = clamp(0, low - extra * tan * top, high + extra * tan * 0.76);
+    q.target = [
+      q.target[0] + sdx * right[0] + sdy * up[0],
+      q.target[1] + sdx * right[1] + sdy * up[1],
+      q.target[2] + sdx * right[2] + sdy * up[2],
+    ];
+    q.distance += extra;
+    return q;
+  }
+
+  window.__harbourFittedPreset = (name = "home", overrides = null) => {
+    const engine = window.__harbour;
+    if (!engine?.ctx) throw new Error("Harbour engine is not mounted");
+    const ctx = engine.ctx;
+    const layout = ctx.services.get("layout");
+    const presets = layout?.camera?.presets ?? {};
+    const homeView = ctx.services.get("home-view");
+    const opts = overrides && typeof overrides === "object" ? overrides : {};
+    const { raw, apply, ...poseOverrides } = opts;
+    const useRaw = raw ?? defaultRaw;
+    const hasPoseOverrides = Object.keys(poseOverrides).length > 0;
+    const defaultKey = presets.heart ? "heart" : "overview";
+    const activeView = new URLSearchParams(window.location?.search ?? "").get("view");
+    const activeKey = activeView && Object.hasOwn(presets, activeView) ? activeView : defaultKey;
+    const key = !name || name === "home" ? defaultKey : name;
+
+    let result;
+    if (!useRaw && !hasPoseOverrides && typeof homeView === "function" && (!name || name === "home" || key === activeKey)) {
+      result = homeView();
+    } else {
+      const base = presets[key];
+      if (!base) throw new Error(`Unknown camera preset "${name}" (known: ${Object.keys(presets).join(", ")})`);
+      const pose = {
+        target: [...(poseOverrides.target ?? base.target)],
+        distance: poseOverrides.distance ?? base.distance,
+        fovDeg: poseOverrides.fovDeg ?? base.fovDeg,
+        pitchDeg: poseOverrides.pitchDeg ?? base.pitchDeg,
+        yawDeg: poseOverrides.yawDeg ?? base.yawDeg,
+      };
+      const aspect = ctx.camera?.aspect || (window.innerWidth / Math.max(1, window.innerHeight || 1));
+      result = !useRaw && layout?.version === 3 && aspect > 0 ? fitV3Preset(pose, aspect, layout) : pose;
+    }
+    if (apply) ctx.rig.applyPreset(result, true);
+    return result;
+  };
+}
 
 function parseArgs(argv) {
   const out = {};
@@ -89,6 +262,7 @@ function parseArgs(argv) {
   return out;
 }
 
+async function main() {
 const args = parseArgs(process.argv.slice(2));
 if (args.help) {
   console.log((await readFile(new URL(import.meta.url), "utf8")).split("/**")[1].split("*/")[0].replace(/^ \* ?/gm, ""));
@@ -121,6 +295,7 @@ for (const stale of context.pages()) {
 }
 const page = await context.newPage();
 await page.addInitScript(observeLongTasks);
+await page.addInitScript(installFittedPresetHelper, { rawPreset: !!args["raw-preset"] });
 await page.setViewportSize({ width, height });
 const [screenWidth, screenHeight] = typeof args.screen === "string" ? args.screen.split("x").map(Number) : [];
 const cdp = await context.newCDPSession(page);
@@ -315,6 +490,13 @@ if (args.profile) {
   const { profile } = await cdp.send("Profiler.stop");
   await mkdir(dirname(resolve(args.profile)), { recursive: true });
   await writeFile(resolve(args.profile), JSON.stringify(profile));
+}
+
+if (args.preset || args["raw-preset"]) {
+  await page.evaluate(({ preset, raw }) => {
+    window.__harbourFittedPreset(preset || "home", { raw, apply: true });
+  }, { preset: typeof args.preset === "string" ? args.preset : "home", raw: !!args["raw-preset"] });
+  if (!args.eval) await page.waitForTimeout(Math.min(Number(args["eval-wait"] ?? 400), 400));
 }
 
 let evalResult;
@@ -533,3 +715,8 @@ await writeFile(outPath.replace(/\.png$/, "") + ".provenance.json", JSON.stringi
 for (let i = 0; i < burst; i++) await writeFile(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.provenance.json`), JSON.stringify({ ...baseProvenance, ...captureStates[i + 1], frameIndex: i + 1 }, null, 2));
 if (args.json) { await mkdir(dirname(resolve(args.json)), { recursive: true }); await writeFile(resolve(args.json), JSON.stringify(report, null, 1)); }
 await finish(0);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}
