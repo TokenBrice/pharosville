@@ -28,6 +28,8 @@ export interface WeatherLike {
   };
   readonly band?: string | null;
   readonly precip?: { readonly rain?: number; readonly snow?: number };
+  /** Live recovery banner: non-null during the 210 s window, null once it expires. */
+  readonly recoveryLine?: string | null;
   onLightning?(cb: (e: StrikeLike) => void): (() => void) | void;
 }
 /** The weather director's W01 front (sky lane): from/to DEWS levels and its sweep 0 (upwind horizon) … 1. */
@@ -71,7 +73,7 @@ export function weatherInputs(w: WeatherLike | undefined, s: SeasonLike | undefi
     spring: clamp01(wt?.[0] ?? 0), summer: clamp01(wt?.[1] ?? 0), autumn: clamp01(wt?.[2] ?? 0), winter: clamp01(wt?.[3] ?? 0),
     snowCover: clamp01(s?.snowCover ?? 0),
     precipGate: smoothstep(rain + snow * 0.6, 0.05, 0.25),
-    recovery: st?.recovery != null,
+    recovery: w?.recoveryLine != null && (level == null || level <= 1.5),
     dewsKnown: level != null,
   };
 }
@@ -123,6 +125,40 @@ function islandCentre(isl: NonNullable<HarbourLayout["islands"]>[number]): Vec2 
   return Number.isFinite(x0) && Number.isFinite(x1) && Number.isFinite(z0) && Number.isFinite(z1) ? [(x0 + x1) / 2, (z0 + z1) / 2] : null;
 }
 
+/** Signed area (shoelace) of a land ring. */
+function ringArea(ring: ReadonlyArray<Vec2>): number {
+  let a = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+  }
+  return a / 2;
+}
+
+/** Area centroid of a land ring (falls back to the vertex average for degenerate rings). */
+function ringCentroid(ring: ReadonlyArray<Vec2>): Vec2 | null {
+  if (ring.length < 3) return centroid(ring);
+  let a = 0, x = 0, z = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const cross = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+    a += cross;
+    x += (ring[j][0] + ring[i][0]) * cross;
+    z += (ring[j][1] + ring[i][1]) * cross;
+  }
+  return Math.abs(a) > 1e-9 ? [x / (3 * a), z / (3 * a)] : centroid(ring);
+}
+
+/** Forest anchor: the centroid of the island's largest land part, not the raw center (open water on 5-part islands). */
+function islandTreeAnchor(isl: NonNullable<HarbourLayout["islands"]>[number]): Vec2 | null {
+  let best: Vec2[] | null = null, bestArea = -1;
+  for (const part of isl.land ?? []) {
+    const outer = part.outer ?? [];
+    if (!outer.length) continue;
+    const area = Math.abs(ringArea(outer));
+    if (area > bestArea) { bestArea = area; best = outer; }
+  }
+  return (best ? ringCentroid(best) : null) ?? islandCentre(isl);
+}
+
 function gatherSources(L: HarbourLayout & CivicLayout & LitLayout): Sources {
   const shoals = L.zones?.shoals?.polygon, wc = L.zones?.wreckCove?.polygon;
   const reef = centroid(shoals ?? []);
@@ -150,13 +186,13 @@ function gatherSources(L: HarbourLayout & CivicLayout & LitLayout): Sources {
   const gardenIsland = islands.find((i) => i.id === "stroll-garden");
   const trees: Vec2[] = [];
   if (gardenIsland) {
-    const c = islandCentre(gardenIsland);
+    const c = islandTreeAnchor(gardenIsland);
     if (c) trees.push(c);
   }
   // forested islands: every island interior except the bare Pharos crag and the wreck-strewn cove
   for (const isl of islands) {
     if (isl === gardenIsland || isl.id === "pharos-crag" || isl.id === "wreck-cove") continue;
-    const c = islandCentre(isl);
+    const c = islandTreeAnchor(isl);
     if (c) trees.push(c);
   }
   // the garden's voice: the lagoon hole centroid, else the island centre
@@ -326,6 +362,8 @@ export class Feeder {
   private beamAt = -Infinity;
   /** the anniversary bell rings at most once per visit; it waits until the sound has played a while */
   private rang = false;
+  /** the toro clock last observed while the lanterns were dark: watches for the anniversary count to arrive */
+  private lastToroClock = -1;
   private readonly startedAt = performance.now();
   /** the rising front being heard, and how many of its far rolls have sounded */
   private front: FrontLike | null = null;
@@ -338,8 +376,10 @@ export class Feeder {
   private unsubMoment: (() => void) | null = null;
   private unsubSim: (() => void) | null = null;
   private conchAt = -Infinity;
-  /** each hull's last distance from the listener (passing hulls), and the recent passes' times */
+  /** each hull's last distance from the listener (passing hulls), its last-seen generation, and the recent passes' times */
   private passD = new Map<string, number>();
+  private readonly passGenMap = new Map<string, number>();
+  private passGen = 0;
   private passes: number[] = [];
 
   constructor(private readonly ctx: EngineContext, private readonly amb: Ambience) {}
@@ -420,7 +460,9 @@ export class Feeder {
       // the Pharos fire follows the live lantern, lit only by a current PSI lamp and out of the stale fog
       const firePos = vec3Of(lh?.lanternPosition) ?? S.fire;
       if (firePos) {
-        inputs.fire = psiLit && fog < 0.85 ? near(Math.hypot(firePos[0] - lx, firePos[2] - lz), ly - firePos[1], 70) : 0;
+        inputs.fire = psiLit && fog < 0.85
+          ? near(Math.hypot(firePos[0] - lx, firePos[2] - lz), ly - firePos[1], 70) * (lh?.litLevel ?? 1) * smoothstep(fog, 0.85, 0.55)
+          : 0;
         inputs.firePan = pan(firePos[0], firePos[2]);
       }
       if (S.mint) {
@@ -526,14 +568,14 @@ export class Feeder {
    */
   private passing(amb: Ambience, reduced: boolean): void {
     const pose = this.ctx.services.get("sim")?.pose;
-    if (!pose) { this.passD.clear(); return; }
+    if (!pose) { this.passD.clear(); this.passGenMap.clear(); return; }
     const n = pose.count, [lx, ly, lz] = this.ear;
     const high = ly > 140, t = performance.now() / 1000;
     let warm = false;
-    const seen = new Set<string>();
+    const gen = ++this.passGen;
     for (let i = 0; i < n; i++) {
       const id = pose.ids?.[i] ?? `#${i}`;
-      seen.add(id);
+      this.passGenMap.set(id, gen);
       const ph = pose.phase[i], v = pose.speed[i];
       const x = pose.position[i * 3], z = pose.position[i * 3 + 2];
       const d = Math.hypot(x - lx, z - lz), was = this.passD.get(id);
@@ -549,7 +591,9 @@ export class Feeder {
       const a = this.place(x, z, 45), b = this.place(x + Math.sin(h) * ahead, z + Math.cos(h) * ahead, 45);
       amb.passing(0.35 + 0.65 * a.near, a.pan * 0.8, b.pan * 0.8);
     }
-    for (const id of this.passD.keys()) if (!seen.has(id)) this.passD.delete(id);
+    for (const [id, seen] of this.passGenMap) {
+      if (seen !== gen) { this.passGenMap.delete(id); this.passD.delete(id); }
+    }
     if (warm) { amb.prepare("swish"); amb.prepare("flap"); }
   }
 
@@ -583,22 +627,28 @@ export class Feeder {
 
   /** A dead coin's anniversary today (the panel's "anniversary today"): the cove's bell, once per visit. */
   private knell(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
-    if (this.rang || performance.now() - this.startedAt < 12_000) return;
+    if (this.rang) return;
     const toro = this.ctx.services.get("life")?.toro;
-    let ring: boolean;
     if (toro) {
+      // wait for the visuals' first model read, then stay armed while the lanterns are dark: a later count bump rings
+      if (!toro.checked || performance.now() - this.startedAt < 12_000) return;
+      if (toro.count <= 0) { this.lastToroClock = toro.clock; return; }
+      // after a dark checked read, only a newer clock (a fresh recheck) may bring the lanterns
+      if (toro.clock <= this.lastToroClock) return;
+      this.lastToroClock = toro.clock;
       // the visuals' anniversary lanterns are the one truth: ring iff lanterns are adrift
-      ring = toro.count > 0;
-    } else {
-      const model = this.ctx.services.get("model");
-      const wrecks = model?.readings?.wrecks;
-      if (!wrecks?.length) return;
-      const liveIds = new Set(model?.boats?.map((b) => b.id) ?? []);
-      const today = worldToday();
-      ring = wrecks.some((w) => !liveIds.has(w.id) && anniversaryToday(w.deathDate, today));
+      this.rang = true;
+      amb.anniversary(0.55 + 0.45 * (inputs.cove ?? 0), (inputs.covePan ?? 0) * 0.6);
+      return;
     }
+    if (performance.now() - this.startedAt < 12_000) return;
+    const model = this.ctx.services.get("model");
+    const wrecks = model?.readings?.wrecks;
+    if (!wrecks?.length) return;
+    const liveIds = new Set(model?.boats?.map((b) => b.id) ?? []);
+    const today = worldToday();
     this.rang = true;
-    if (!ring) return;
+    if (!wrecks.some((w) => !liveIds.has(w.id) && anniversaryToday(w.deathDate, today))) return;
     amb.anniversary(0.55 + 0.45 * (inputs.cove ?? 0), (inputs.covePan ?? 0) * 0.6);
   }
 
