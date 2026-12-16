@@ -4,7 +4,7 @@
  * writes deterministic, fixed-scale review artefacts into an output directory:
  *
  *   summary.png       loudness / laptop / true-peak bars, fixed scales (-48…-6 LUFS, -12…0 dBTP)
- *   spectrogram.png   a WAV's STFT heatmap (fixed -100…-10 dBFS), or octave-band heatmap from the JSON
+ *   spectrogram.png   a WAV's STFT heatmap (fixed -100…-20 dBFS), or octave-band heatmap from the JSON
  *   normalized.json   volatile-free normalised report (no date/browser/ms) for diffing
  *   index.md          human-readable scene and target tables
  *
@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 export const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const LOUDNESS_SCALE = { min: -48, max: -6 };
 export const TRUEPEAK_SCALE = { min: -12, max: 0 };
-export const SPECTRUM_SCALE = { min: -100, max: -10 };
+export const SPECTRUM_SCALE = { min: -100, max: -20 };
 export const OCTAVE_CENTERS = [63, 125, 250, 500, 1000, 2000, 4000, 8000];
 
 const CRC_TABLE = (() => {
@@ -220,7 +220,7 @@ function fftInPlace(re, im) {
   }
 }
 
-/** Actual STFT heatmap of one parsed WAV, fixed frequency 0…8 kHz and fixed −100…−10 dBFS scale. */
+/** Actual STFT heatmap of one parsed WAV, fixed frequency 0…8 kHz and fixed −100…−20 dBFS scale. */
 function renderWavSpectrogramPng(wav) {
   const width = 960, height = 360;
   const n = 1024;
@@ -258,7 +258,7 @@ function renderWavSpectrogramPng(wav) {
   return encodePng(width, height, c.data);
 }
 
-/** Octave-band heatmap from the report JSON (8 fixed bands × sorted scenes), fixed −100…−10 dB scale. */
+/** Octave-band heatmap from the report JSON (8 fixed bands × sorted scenes), fixed −100…−20 dB scale. */
 export function renderBandSpectrogramPng(report) {
   const scenes = report?.scenes && typeof report.scenes === "object" ? report.scenes : {};
   const names = Object.keys(scenes).sort();
@@ -312,6 +312,9 @@ export function normalizeReport(report) {
       chromaInScale: round(row.chromaInScale), sirenCount: Number.isFinite(row.sirenCount) ? row.sirenCount : null,
       energyAbove250: round(row.energyAbove250), firstOnsetSec: round(row.firstOnsetSec),
       arrivalCentroidHz: round(row.arrivalCentroidHz, 1), laptopLoss: round(row.laptopLoss, 2), monoFoldLoss: round(row.monoFoldLoss, 2),
+      duty: round(row.duty), hornOverFloor: round(row.hornOverFloor, 2),
+      nearClaps: Number.isFinite(row.nearClaps) ? row.nearClaps : null,
+      horns: Array.isArray(row.horns) ? row.horns.map((v) => round(v, 3)) : [],
       octaveBands: Array.isArray(row.octaveBands) ? row.octaveBands.map((b) => ({ hz: b.hz, db: round(b.db, 2) })) : [],
     };
   }

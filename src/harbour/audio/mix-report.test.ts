@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, loudnessRange, meter, meterFull, octaveBands,
-  onsets, peaks, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
+  monoFoldLoss, onsets, peaks, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
 } from "../../../scripts/audio/loudness.mjs";
 import { SCENES } from "../../../scripts/audio/mix-scenes";
-import { mixTargets, type MixRow } from "../../../scripts/audio/mix-targets.mjs";
+import { STAGE_REQUIRED_SCENES, mixTargets, type MixRow } from "../../../scripts/audio/mix-targets.mjs";
 import {
-  LAYOUT_V3_CANONICAL_DIGEST, LAYOUT_V3_DIGEST, SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, polygonCentroid,
-  sha256Hex, verifyLayoutDigest,
+  LAYOUT_V3_CANONICAL_DIGEST, LAYOUT_V3_DIGEST, PINNED_LAYOUT_V3_CANONICAL_DIGEST, PINNED_LAYOUT_V3_DIGEST,
+  SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, polygonCentroid, sha256Hex, verifyLayoutDigest,
 } from "../../../scripts/audio/v3-snapshots.mjs";
 import layout from "../data/layout.json";
+import { LIMITER_LOOKAHEAD_SECONDS, LookaheadLimiter, PharosLookaheadLimiterProcessor } from "./worklets/audio-limiter.worklet";
 // @ts-expect-error -- plain Node .mjs helper without a declaration file
-import { PNG_MAGIC, buildReportArtefacts, crc32, encodePng, normalizeReport, renderMarkdown, renderSpectrogramPng, renderSummaryPng } from "../../../scripts/audio/report-render.mjs";
+import { PNG_MAGIC, SPECTRUM_SCALE, buildReportArtefacts, crc32, encodePng, normalizeReport, renderMarkdown, renderSpectrogramPng, renderSummaryPng } from "../../../scripts/audio/report-render.mjs";
 
 /** Self-tests of the offline mix gate's meters (scripts/audio/loudness.mts) against EBU Tech 3341/3342 cases. */
 const SR = 48000;
@@ -29,6 +30,38 @@ function tones(parts: ReadonlyArray<readonly [number, number]>, hz = 1000, phase
 const stereo = (x: Float32Array) => [x, x];
 const loud = (ch: Float32Array[]) => integrated(windows(segments(ch, SR), 4));
 
+describe("offline mix gate: limiter worklet drain", () => {
+  it("drains the 2.5 ms lookahead tail on an empty block and never leaks stale samples into the next input", () => {
+    const lookahead = Math.max(1, Math.round(SR * LIMITER_LOOKAHEAD_SECONDS));
+    const block = 128;
+    const processor = new PharosLookaheadLimiterProcessor();
+    const firstOut = [new Float32Array(block), new Float32Array(block)];
+    processor.process([[new Float32Array(block).fill(0.5), new Float32Array(block).fill(0.5)]], [firstOut]);
+    expect(firstOut[0][lookahead - 1]).toBe(0);
+    expect(firstOut[0][lookahead]).toBeCloseTo(0.5, 6);
+
+    const drainOut = [new Float32Array(block), new Float32Array(block)];
+    processor.process([], [drainOut]);
+    expect(drainOut[0][0]).toBeCloseTo(0.5, 6);
+    expect(drainOut[0][lookahead - 1]).toBeCloseTo(0.5, 6);
+    expect(drainOut[0][lookahead]).toBe(0);
+
+    const nextOut = [new Float32Array(block), new Float32Array(block)];
+    processor.process([[new Float32Array(block).fill(0.25), new Float32Array(block).fill(0.25)]], [nextOut]);
+    for (let frame = 0; frame < lookahead; frame += 1) expect(nextOut[0][frame]).toBe(0);
+    expect(nextOut[0][lookahead]).toBeCloseTo(0.25, 6);
+
+    const limiter = new LookaheadLimiter(SR);
+    const dspOut = new Float32Array(block);
+    limiter.process([new Float32Array(block).fill(0.5)], [dspOut]);
+    const dspTail = new Float32Array(block);
+    limiter.process([], [dspTail]);
+    expect(dspTail[0]).toBeCloseTo(0.5, 6);
+    expect(dspTail[lookahead - 1]).toBeCloseTo(0.5, 6);
+    expect(dspTail[lookahead]).toBe(0);
+  });
+});
+
 describe("offline mix gate: forced near clap", () => {
   it("renders a Danger storm over rough seas with exactly one full near strike inside the window", () => {
     const scene = SCENES["storm-near"];
@@ -43,6 +76,10 @@ describe("offline mix gate: forced near clap", () => {
     expect(strike.intensity).toBe(1);
     expect(strike.t).toBeGreaterThan(1.4);
     expect(strike.t + strike.km * 1000 / 343 + 10).toBeLessThan(scene.seconds);
+  });
+
+  it("matches feed.ts truth gating in the stale scene: fire and PSI are off", () => {
+    expect(SCENES.stale.inputs(0)).toMatchObject({ fire: 0, firePan: 0, psiLit: false });
   });
 
   it("gates the near-clap true peak at −1 dBTP and reports its integrated LU over storm", () => {
@@ -64,7 +101,7 @@ describe("offline mix gate: forced near clap", () => {
     const targets = mixTargets({
       calm: { integrated: -26, truePeak: -1 }, storm: { integrated: -20, truePeak: -1 },
       "music-alone": { integrated: -32, truePeak: -1 }, "breath-12": { integrated: -36, truePeak: -1, energyAbove250: 0.6, duty: 0.85 },
-    });
+    }, { requiredScenes: [] });
     expect(targets).toHaveLength(9);
     expect(targets.every((t) => t.pass === true)).toBe(true);
     const silent = mixTargets({ calm: { integrated: -26, truePeak: -1 }, storm: { integrated: null, truePeak: null }, "music-alone": { integrated: null, truePeak: null } });
@@ -191,7 +228,8 @@ describe("offline mix gate: v3 extended meters", () => {
     expect(centroid(stereo(new Float32Array(SR)), SR)).toBe(0);
     expect(flatness(stereo(tones([[0, 4]], 1000)), SR, 100, 4000)).toBeLessThan(0.05);
     expect(flatness([noise(4, 0.2)], SR, 100, 4000)).toBeGreaterThan(0.5);
-    expect(flatness(stereo(new Float32Array(SR)), SR)).toBe(0);
+    expect(flatness(stereo(new Float32Array(SR)), SR)).toBeNull();
+    expect(flatness([new Float32Array(SR)], SR)).toBeNull();
     expect(crest(stereo(tones([[0, 2]])))).toBeCloseTo(3.01, 1);
     expect(crest([new Float32Array(SR)])).toBeNull();
   });
@@ -233,6 +271,14 @@ describe("offline mix gate: v3 extended meters", () => {
     expect(opposite.activeShare).toBe(0);
   });
 
+  it("monoFoldLoss folds to dual mono [m, m], never single-channel [m], so dual mono loses ~0 LU", () => {
+    const x = sine(1000, 4, -12);
+    expect(Math.abs(monoFoldLoss(stereo(x), SR))).toBeLessThan(0.05);
+    expect(Math.abs(monoFoldLoss([x], SR))).toBeLessThan(0.05);
+    const left = sine(440, 4, -12), right = sine(880, 4, -12);
+    expect(Number.isFinite(monoFoldLoss([left, right], SR))).toBe(true);
+  });
+
   it("onsets finds the first 100 ms crossing and the arrival centroid", () => {
     const sig = delayed(sine(1000, 2, -12), 0.5, 3);
     const o = onsets([sig], SR);
@@ -251,6 +297,34 @@ describe("offline mix gate: v3 extended meters", () => {
     expect(sirenScan([delayed(sine(1000, 0.8, -12), 0.5, 3)], SR).count).toBe(0);
     expect(sirenScan([noise(3, 0.2)], SR).count).toBe(0);
     expect(sirenScan([sine(100, 3, -12)], SR).count).toBe(0);
+  });
+
+  it("sirenScan tracks gliding tones and wailing frequency modulation across frames", () => {
+    const partialSamples = Math.round(SR * 3);
+    const glide = new Float32Array(partialSamples);
+    let phase = 0;
+    for (let i = 0; i < glide.length; i += 1) {
+      const t = i / SR;
+      phase += (2 * Math.PI * (700 + 250 * t)) / SR;
+      glide[i] = 0.25 * Math.sin(phase);
+    }
+    const glideHit = sirenScan([glide], SR);
+    expect(glideHit.count).toBe(1);
+    expect(glideHit.hits[0].durSec).toBeGreaterThanOrEqual(2);
+    expect(Math.abs(glideHit.hits[0].hz - 1050)).toBeLessThan(120);
+
+    const wail = new Float32Array(Math.round(SR * 4));
+    phase = 0;
+    for (let i = 0; i < wail.length; i += 1) {
+      const t = i / SR;
+      phase += (2 * Math.PI * (1050 - 250 * Math.cos(2 * Math.PI * t))) / SR;
+      wail[i] = 0.25 * Math.sin(phase);
+    }
+    const wailHit = sirenScan([wail], SR);
+    expect(wailHit.count).toBe(1);
+    expect(wailHit.hits[0].durSec).toBeGreaterThanOrEqual(3);
+    expect(wailHit.hits[0].hz).toBeGreaterThan(900);
+    expect(wailHit.hits[0].hz).toBeLessThan(1200);
   });
 
   it("meterFull carries the base meter plus every extended metric", () => {
@@ -273,8 +347,11 @@ describe("offline mix gate: v3 snapshots", () => {
     expect(LAYOUT_V3_DIGEST).toMatch(/^[0-9a-f]{64}$/);
     expect(LAYOUT_V3_DIGEST).toBe(layoutDigest);
     expect(LAYOUT_V3_CANONICAL_DIGEST).toMatch(/^[0-9a-f]{64}$/);
+    expect(PINNED_LAYOUT_V3_DIGEST).toBe(LAYOUT_V3_DIGEST);
+    expect(PINNED_LAYOUT_V3_CANONICAL_DIGEST).toBe(LAYOUT_V3_CANONICAL_DIGEST);
     expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     expect(canonicalLayoutJson({ b: 1, a: [2, 3] })).toBe('{"a":[2,3],"b":1}');
+    expect(() => verifyLayoutDigest()).not.toThrow();
     expect(() => verifyLayoutDigest(LAYOUT_V3_DIGEST)).not.toThrow();
     expect(() => verifyLayoutDigest("0".repeat(64))).toThrow(/digest mismatch/i);
   });
@@ -298,6 +375,8 @@ describe("offline mix gate: v3 snapshots", () => {
       expect(s.beam.period).toBe(12);
       expect(s.beam.reach).toBeGreaterThan(0); expect(s.beam.reach).toBeLessThanOrEqual(1);
       expect(s.beam.firstBreathSec).toBeGreaterThanOrEqual(s.beam.firstCrossingSec);
+      const pharosPos = (layout as { pharos: { position: number[] } }).pharos.position;
+      expect(s.beam.bearingRad).toBeCloseTo(Math.atan2(s.eye[0] - pharosPos[0], s.eye[2] - pharosPos[2]), 4);
       expect(s.inputs.zoom).toBeCloseTo(s.zoom, 6);
     };
     check("heart", "heart");
@@ -320,10 +399,15 @@ describe("offline mix gate: v3 snapshots", () => {
     expect(garden.inputs.land).toBeGreaterThan(0.9);
 
     const cove = V3_SNAPSHOTS["wreck-cove"];
-    const covePoly = (layout.zones as unknown as { wreckCove: { polygon: Array<[number, number]> } }).wreckCove.polygon;
-    const centroidPt = polygonCentroid(covePoly);
-    expect(cove.focus?.position[0]).toBeCloseTo(centroidPt[0], 2);
-    expect(cove.focus?.position[1]).toBeCloseTo(centroidPt[1], 2);
+    const coveZone = (layout.zones as unknown as {
+      wreckCove: { polygon: Array<[number, number]>; memorialArc: Array<{ position: number[] }> };
+    }).wreckCove;
+    const arc = coveZone.memorialArc;
+    const arcMean = [arc.reduce((sum, p) => sum + p.position[0], 0) / arc.length, arc.reduce((sum, p) => sum + p.position[2], 0) / arc.length];
+    expect(cove.focus?.position[0]).toBeCloseTo(arcMean[0], 2);
+    expect(cove.focus?.position[1]).toBeCloseTo(arcMean[1], 2);
+    const polygonCentroidPt = polygonCentroid(coveZone.polygon);
+    expect(Math.hypot(arcMean[0] - polygonCentroidPt[0], arcMean[1] - polygonCentroidPt[1])).toBeGreaterThan(90);
     expect(cove.inputs.cove).toBeGreaterThan(0.9);
 
     const crag = V3_SNAPSHOTS["pharos-crag"];
@@ -346,12 +430,12 @@ describe("offline mix gate: staged mix targets", () => {
     octaveBands: [{ hz: 1000, db: -20 }], ...over,
   });
   const p1Scenes = (): Record<string, MixRow> => ({
-    first10s: goodRow(), calm: goodRow(), storm: goodRow({ integrated: -21 }),
+    first10s: goodRow({ integrated: -33 }), calm: goodRow({ integrated: -33 }), storm: goodRow({ integrated: -28 }),
   });
   const p2Scenes = (): Record<string, MixRow> => ({
     ...p1Scenes(),
-    "music-alone": goodRow({ integrated: -29, truePeak: -3, laptop: -30, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
-    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, stemSnr: { integratedDiff: 5, activeShare: 0.8 } }),
+    "music-alone": goodRow({ integrated: -30, truePeak: -3, laptop: -31, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
+    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 } }),
   });
   const reqP1 = ["first10s", "calm", "storm"] as const;
   const reqP2 = ["first10s", "calm", "storm", "music-alone", "music-on"] as const;
@@ -372,20 +456,45 @@ describe("offline mix gate: staged mix targets", () => {
     expect(mixTargets({ calm: goodRow() }, { requiredScenes: ["calm", "breeze"] }).find((t) => t.id === "breeze-missing")?.pass).toBe(false);
   });
 
+  it("legacy requires its full scene set, fails an empty scene map, and lets --scenes subsets pass requiredScenes", () => {
+    expect(STAGE_REQUIRED_SCENES.legacy).toEqual([
+      "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
+      "music-alone", "breath-12", "breath-4", "breath-2.5", "breath-1.2",
+    ]);
+    const full = mixTargets({ calm: goodRow() });
+    expect(full.find((t) => t.id === "first10s-missing")?.pass).toBe(false);
+    expect(full.find((t) => t.id === "music-alone-missing")?.pass).toBe(false);
+    expect(full.find((t) => t.id === "breath-1.2-missing")?.pass).toBe(false);
+    const subset = mixTargets({ calm: goodRow() }, { requiredScenes: ["calm"] });
+    expect(subset.some((t) => t.id.endsWith("-missing"))).toBe(false);
+    for (const empty of [mixTargets({}), mixTargets({}, { requiredScenes: [] }), mixTargets({}, { stage: "p3-full", requiredScenes: [] })]) {
+      expect(empty.find((t) => t.id === "scenes-empty")?.pass).toBe(false);
+      expect(empty.some((t) => t.pass === false)).toBe(true);
+    }
+  });
+
   it("p1-ambience enforces the ambience rule table and missing-scene FAILs", () => {
     const T = mixTargets(p1Scenes(), { stage: "p1-ambience", requiredScenes: reqP1 });
     expect(T.filter((t) => t.pass === false)).toEqual([]);
     expect(T.find((t) => t.id === "arrival-onset")?.pass).toBe(true);
+    const calmTarget = T.find((t) => t.id === "calm-loudness");
+    expect(calmTarget).toMatchObject({ goal: "calm −33 ± 1.5 LUFS", value: -33, pass: true });
     const missing = mixTargets({ calm: goodRow() }, { stage: "p1-ambience", requiredScenes: ["calm", "storm"] });
     expect(missing.find((t) => t.id === "storm-missing")?.pass).toBe(false);
     expect(mixTargets({ ...p1Scenes(), calm: goodRow({ sirenCount: 1 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-siren-scan")?.pass).toBe(false);
     expect(mixTargets({ ...p1Scenes(), calm: goodRow({ flatness: 0.5 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-flatness-mix")?.pass).toBe(false);
+    const nullFlatness = mixTargets({ ...p1Scenes(), calm: goodRow({ flatness: null }) }, { stage: "p1-ambience", requiredScenes: reqP1 });
+    const flatnessTarget = nullFlatness.find((t) => t.id === "calm-flatness-mix");
+    expect(flatnessTarget?.value).toBeNull();
+    expect(flatnessTarget?.pass).toBe(false);
   });
 
   it("p2-music and p3-full enforce the music programme, spectral, loss, correlation and siren rules", () => {
     for (const stage of ["p2-music", "p3-full"] as const) {
       const T = mixTargets(p2Scenes(), { stage, requiredScenes: reqP2 });
       expect(T.filter((t) => t.pass === false), stage).toEqual([]);
+      expect(T.find((t) => t.id === "calm-loudness"), stage).toMatchObject({ goal: "calm −33 ± 1.5 LUFS", value: -33, pass: true });
+      expect(T.find((t) => t.id === "calm-harbour-music")?.pass, stage).toBe(true);
     }
     const check = (name: string, over: Partial<MixRow>, id: string) => {
       const scenes = p2Scenes();
@@ -393,11 +502,22 @@ describe("offline mix gate: staged mix targets", () => {
       return mixTargets(scenes, { stage: "p2-music", requiredScenes: reqP2 }).find((t) => t.id === id)?.pass;
     };
     expect(check("music-on", { integrated: -20 }, "program-loudness")).toBe(false);
+    expect(check("music-on", { integrated: -20 }, "calm-harbour-music")).toBe(false);
+    expect(check("calm", { integrated: -26 }, "calm-loudness")).toBe(false);
     expect(check("music-alone", { flatness: 0.3 }, "music-flatness")).toBe(false);
+    expect(check("music-alone", { flatness: null }, "music-flatness")).toBe(false);
+    expect(check("calm", { flatness: null }, "calm-flatness-mix")).toBe(false);
     expect(check("music-alone", { chromaInScale: 0.5 }, "chroma-in-scale")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 1, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
-    expect(check("music-on", { stemSnr: { integratedDiff: 5, activeShare: 0.2 } }, "music-ambience-active")).toBe(false);
+    expect(check("music-on", { stemSnr: null }, "music-ambience-integrated")).toBe(false);
+    expect(check("music-on", { stemSnr: { integratedDiff: 5, activeDiff: 2, activeShare: 0.8 } }, "music-ambience-active-lu")).toBe(false);
+    expect(check("music-on", { stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.2 } }, "music-ambience-active-share")).toBe(false);
     expect(check("calm", { sirenCount: 1 }, "calm-siren-scan")).toBe(false);
+    const musical = p2Scenes();
+    musical["music-alone"] = { ...musical["music-alone"], sirenCount: 3 };
+    const withMusicalSiren = mixTargets(musical, { stage: "p2-music", requiredScenes: reqP2 });
+    expect(withMusicalSiren.find((t) => t.id === "music-alone-siren-scan")).toBeUndefined();
+    expect(withMusicalSiren.filter((t) => t.pass === false)).toEqual([]);
     expect(check("calm", { laptopLoss: 2 }, "calm-laptop-loss")).toBe(false);
     expect(check("calm", { monoFoldLoss: 1.5 }, "calm-mono-fold-loss")).toBe(false);
     expect(check("calm", { stereo: { sm: -4, corr: 0.1 } }, "calm-stereo-corr")).toBe(false);
@@ -421,12 +541,14 @@ describe("offline mix gate: review renderer", () => {
       calm: {
         seconds: 40, integrated: -26, laptop: -27, truePeak: -2, lra: 5, flatness: 0.3, centroid: 900, crest: 12,
         stereo: { sm: -5, corr: 0.6 }, sirenCount: 0, energyAbove250: 0.2, firstOnsetSec: 1.2, arrivalCentroidHz: 800,
-        laptopLoss: 1, monoFoldLoss: 0.2, octaveBands: [63, 125, 250, 500, 1000, 2000, 4000, 8000].map((hz) => ({ hz, db: -30 })),
+        laptopLoss: 1, monoFoldLoss: 0.2, duty: 0.5, hornOverFloor: 3.2, nearClaps: 0, horns: [12.5],
+        octaveBands: [63, 125, 250, 500, 1000, 2000, 4000, 8000].map((hz) => ({ hz, db: -30 })),
       },
       storm: {
         seconds: 40, integrated: -21, laptop: -22, truePeak: -1.5, lra: 6, flatness: 0.35, centroid: 1100, crest: 14,
         stereo: { sm: -4, corr: 0.5 }, sirenCount: 0, energyAbove250: 0.4, firstOnsetSec: 0.8, arrivalCentroidHz: 900,
-        laptopLoss: 1, monoFoldLoss: 0.3, octaveBands: [63, 125, 250, 500, 1000, 2000, 4000, 8000].map((hz) => ({ hz, db: -20 })),
+        laptopLoss: 1, monoFoldLoss: 0.3, duty: 0, hornOverFloor: 0, nearClaps: 1, horns: [],
+        octaveBands: [63, 125, 250, 500, 1000, 2000, 4000, 8000].map((hz) => ({ hz, db: -20 })),
       },
     },
     targets: [{ id: "calm-loudness", goal: "calm −26 ± 2 LUFS", value: -26, pass: true }],
@@ -447,10 +569,19 @@ describe("offline mix gate: review renderer", () => {
 
   it("builds normalized JSON and markdown, and renders a WAV spectrogram", () => {
     const artefacts = buildReportArtefacts(miniReport);
-    const norm = normalizeReport(miniReport) as { date?: string; pass: boolean; scenes: Record<string, { integrated: number }> };
+    const norm = normalizeReport(miniReport) as {
+      date?: string; pass: boolean;
+      scenes: Record<string, { integrated: number; duty: number | null; hornOverFloor: number | null; nearClaps: number | null; horns: number[] }>;
+    };
     expect(norm.date).toBeUndefined();
     expect(norm.pass).toBe(true);
     expect(norm.scenes.calm.integrated).toBe(-26);
+    expect(norm.scenes.calm.duty).toBe(0.5);
+    expect(norm.scenes.calm.hornOverFloor).toBe(3.2);
+    expect(norm.scenes.calm.nearClaps).toBe(0);
+    expect(norm.scenes.calm.horns).toEqual([12.5]);
+    expect(norm.scenes.storm.nearClaps).toBe(1);
+    expect(SPECTRUM_SCALE).toEqual({ min: -100, max: -20 });
     expect(artefacts.normalizedJson).toContain('"schema": "pharosville.audio.mix-normalized/1"');
     expect(renderMarkdown(miniReport)).toContain("calm");
     expect(renderMarkdown(miniReport)).toContain("PASS");

@@ -41,7 +41,7 @@ interface LayoutV3Like {
   civic?: Array<{ kind: string; position: Vec3 }>;
   zones?: {
     shoals?: { polygon?: Vec2[] };
-    wreckCove?: { polygon?: Vec2[]; bay?: Vec2[] };
+    wreckCove?: { polygon?: Vec2[]; bay?: Vec2[]; memorialArc?: Array<{ position: Vec3 }> };
     reserveAnchorage?: { polygon?: Vec2[] };
   };
   pharos?: { position: Vec3; rotationY?: number; platformSize?: number };
@@ -124,11 +124,28 @@ export const LAYOUT_V3_CANONICAL_DIGEST = sha256Hex(canonicalLayoutJson(L));
 /** The archipelago content digest when present, else the canonical JSON SHA-256. */
 export const LAYOUT_V3_DIGEST = L.archipelago?.digest?.trim() || LAYOUT_V3_CANONICAL_DIGEST;
 
-/** Throw loudly unless `expectedDigest` equals the live layout's digest. */
-export function verifyLayoutDigest(expectedDigest: string): void {
-  const expected = String(expectedDigest ?? "").trim();
-  if (expected !== LAYOUT_V3_DIGEST) {
-    throw new Error(`layout v3 digest mismatch: expected ${expected || "<empty>"}, live layout is ${LAYOUT_V3_DIGEST}`);
+/** Pinned, non-circular digests of the approved layout v3 data (update only with a layout change review). */
+export const PINNED_LAYOUT_V3_DIGEST = "65e9e85faa4658fe50796cce3ceab9902f19d254136eb404123ec9178986536a";
+export const PINNED_LAYOUT_V3_CANONICAL_DIGEST = "97fd3d7e4bd167c1024f8e78ff265e70db2940a177167587018e92f923fdc95a";
+
+/**
+ * Throw loudly unless the live layout matches the pinned digests (and, when
+ * supplied, `expectedDigest` equals the live layout digest). Calling with no
+ * argument still verifies both pinned constants — never quote the live values
+ * back as their own expectation.
+ */
+export function verifyLayoutDigest(expectedDigest?: string): void {
+  if (LAYOUT_V3_DIGEST !== PINNED_LAYOUT_V3_DIGEST) {
+    throw new Error(`layout v3 digest mismatch: pinned ${PINNED_LAYOUT_V3_DIGEST}, live layout is ${LAYOUT_V3_DIGEST}`);
+  }
+  if (LAYOUT_V3_CANONICAL_DIGEST !== PINNED_LAYOUT_V3_CANONICAL_DIGEST) {
+    throw new Error(`layout v3 canonical digest mismatch: pinned ${PINNED_LAYOUT_V3_CANONICAL_DIGEST}, live layout is ${LAYOUT_V3_CANONICAL_DIGEST}`);
+  }
+  if (expectedDigest !== undefined) {
+    const expected = String(expectedDigest ?? "").trim();
+    if (expected !== LAYOUT_V3_DIGEST) {
+      throw new Error(`layout v3 digest mismatch: expected ${expected || "<empty>"}, live layout is ${LAYOUT_V3_DIGEST}`);
+    }
   }
 }
 
@@ -192,8 +209,27 @@ function gustAt(x: number, z: number, t: number, dirX: number, dirZ: number): nu
 const pharosPosition: Vec3 | null = L.pharos?.position ?? L.landmarks?.find((l) => l.id === "pharos")?.position ?? null;
 const shoalsPoly = L.zones?.shoals?.polygon ?? [];
 const covePoly = L.zones?.wreckCove?.polygon ?? [];
+const vertexMean = (pts: readonly Vec2[]): Vec2 | null => {
+  if (!pts.length) return null;
+  let x = 0, z = 0;
+  for (let i = 0; i < pts.length; i++) { x += pts[i][0]; z += pts[i][1]; }
+  return [x / pts.length, z / pts.length];
+};
 const reefPoint: Vec2 | null = shoalsPoly.length ? polygonCentroid(shoalsPoly) : null;
-const covePoint: Vec2 | null = covePoly.length ? polygonCentroid(covePoly) : null;
+// Wreck Cove listens at the memorial arc (its posts are the cove's centre of attention), mirroring feed.ts;
+// fallback is the zone polygon's vertex mean.
+const coveArc = L.zones?.wreckCove?.memorialArc ?? [];
+const covePoint: Vec2 | null = (() => {
+  if (coveArc.length) {
+    let x = 0, z = 0;
+    for (let i = 0; i < coveArc.length; i++) {
+      x += coveArc[i].position[0];
+      z += coveArc[i].position[2];
+    }
+    return [x / coveArc.length, z / coveArc.length] as Vec2;
+  }
+  return vertexMean(covePoly);
+})();
 const firePoint: Vec3 | null = pharosPosition ? [pharosPosition[0], pharosPosition[1] + (L.pharos ? 82 : 30), pharosPosition[2]] : null;
 const civicAt = (kind: string): Vec3 | null => L.civic?.find((c) => c.kind === kind)?.position ?? null;
 const mintPoint = (() => { const m = civicAt("mint"); return m ? [m[0], m[1] + 12, m[2]] as Vec3 : null; })();
@@ -241,10 +277,21 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
   const back = (x: number, z: number) => behindOf(x - lx, z - lz, forward[0], forward[1]);
   let dc = Infinity, cx = lx, cz = lz, onLand = false;
   for (const ring of landRings) {
-    if (inside(lx, lz, ring.outer) && !ring.holes.some((h) => inside(lx, lz, h))) onLand = true;
-    for (let i = 0; i < ring.outer.length; i++) {
-      const d = segDist(lx, lz, ring.outer[i], ring.outer[(i + 1) % ring.outer.length]);
+    const outer = ring.outer;
+    if (outer.length > 2 && inside(lx, lz, outer) && !ring.holes.some((h) => h.length > 2 && inside(lx, lz, h))) onLand = true;
+    for (let i = 0; i < outer.length; i++) {
+      const d = segDist(lx, lz, outer[i], outer[(i + 1) % outer.length]);
       if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
+    }
+    // inside an island its lagoon holes are shore too (feed.ts parity)
+    if (ring.holes.length && outer.length > 2 && inside(lx, lz, outer)) {
+      for (let h = 0; h < ring.holes.length; h++) {
+        const hole = ring.holes[h];
+        for (let i = 0; i < hole.length; i++) {
+          const d = segDist(lx, lz, hole[i], hole[(i + 1) % hole.length]);
+          if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
+        }
+      }
     }
   }
   let db = Infinity;
@@ -257,21 +304,27 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
   const townBack = townPoints.length ? back(hit[0], hit[1]) : 0;
   const treeDist = treePoints.length ? nearest(lx, lz, treePoints) : Infinity;
   const treePan = treePoints.length ? pan(hit[0], hit[1]) : 0;
-  let waterfallNear = 0, waterfallPan = 0;
-  for (const w of waterfallPoints) {
-    const n = near(Math.hypot(w[0] - lx, w[2] - lz), ly - w[1], 140);
-    if (n > waterfallNear) { waterfallNear = n; waterfallPan = pan(w[0], w[2]); }
-  }
+  const nearest3 = (pts: readonly Vec3[], ref: number): { near: number; pan: number } | null => {
+    let best: Vec3 | null = null, bd = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const dd = Math.hypot(p[0] - lx, p[2] - lz);
+      if (dd < bd) { bd = dd; best = p; }
+    }
+    return best ? { near: near(bd, ly - best[1], ref), pan: pan(best[0], best[2]) } : null;
+  };
+  const wf = waterfallPoints.length ? nearest3(waterfallPoints, 140) : null;
+  const waterfallNear = wf ? wf.near : 0;
+  const waterfallPan = wf ? wf.pan : 0;
   const gardenNear = gardenPoint ? near(Math.hypot(gardenPoint[0] - lx, gardenPoint[1] - lz), ly, 120) : 0;
   const gardenPan = gardenPoint ? pan(gardenPoint[0], gardenPoint[1]) : 0;
-  const reserveNear = reservePoint ? near(Math.hypot(reservePoint[0] - lx, reservePoint[1] - lz), ly, 150) : 0;
+  const reserveNear = reservePoint ? near(Math.hypot(reservePoint[0] - lx, reservePoint[1] - lz), ly, 160) : 0;
   const reservePan = reservePoint ? pan(reservePoint[0], reservePoint[1]) : 0;
-  let monumentNear = 0, monumentPan = 0;
-  for (const m of monumentPoints) {
-    const n = near(Math.hypot(m[0] - lx, m[2] - lz), ly - m[1], 120);
-    if (n > monumentNear) { monumentNear = n; monumentPan = pan(m[0], m[2]); }
-  }
-  const landNear = onLand ? near(0, ly, 170) : 0.4 * near(dc, ly, 150);
+  const m3 = monumentPoints.length ? nearest3(monumentPoints, 140) : null;
+  const monumentNear = m3 ? m3.near : 0;
+  const monumentPan = m3 ? m3.pan : 0;
+  const shore = landRings.length ? near(dc, ly, 150) : 0.4;
+  const landNear = onLand ? near(0, ly, 170) : 0.4 * shore;
   const inputs: AmbienceInputs = {
     zoom,
     wind: 0.35,
@@ -281,7 +334,7 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
     night: 0,
     hour: 11.5,
     clock: 11,
-    shore: landRings.length ? near(dc, ly, 150) : 0.4,
+    shore,
     shorePan: landRings.length ? pan(cx, cz) : 0,
     harbour: berths.length ? near(db, ly, 120) : 0.3,
     reef: reefPoint ? near(Math.hypot(reefPoint[0] - lx, reefPoint[1] - lz), ly, 160) : 0,
@@ -398,7 +451,7 @@ function presetSnapshot(name: SnapshotName, presetNames: string[]): V3Snapshot {
   const a = ambienceInputs(target, eye, yaw, baseGustT0);
   return {
     name, kind: "preset", preset: presetName, target, eye, ear: a.ear, zoom: a.zoom, right: a.right, forward: a.forward,
-    downwind: [downwind[0], downwind[1]], gustT0: baseGustT0, beam: beamFor(a.ear), inputs: a.inputs, focus: null,
+    downwind: [downwind[0], downwind[1]], gustT0: baseGustT0, beam: beamFor(eye), inputs: a.inputs, focus: null,
     layoutDigest: LAYOUT_V3_DIGEST,
   };
 }
@@ -415,7 +468,7 @@ function focusSnapshot(name: SnapshotName, id: string, label: string, anchor: Ve
   const a = ambienceInputs(target, eye, yaw, gustT0);
   return {
     name, kind: "focus", preset: null, target, eye, ear: a.ear, zoom: a.zoom, right: a.right, forward: a.forward,
-    downwind: [downwind[0], downwind[1]], gustT0, beam: beamFor(a.ear), inputs: a.inputs,
+    downwind: [downwind[0], downwind[1]], gustT0, beam: beamFor(eye), inputs: a.inputs,
     focus: { id, label, position: [round(anchor[0], 3), round(anchor[1], 3)], ...(waterfall ? { waterfall } : {}) },
     layoutDigest: LAYOUT_V3_DIGEST,
   };
@@ -446,7 +499,7 @@ function buildSnapshots(): Record<SnapshotName, V3Snapshot> {
   const gardenPitch = clamp((Math.atan2(maxElevationOf(gardenIsland), gardenSpan * 0.45 * 0.35) * 180) / Math.PI, 12, 45);
   const strollGarden = focusSnapshot("stroll-garden", "stroll-garden", "Stroll Garden", gardenCenter, gardenTargetY, gardenYaw, gardenPitch, gardenSpan * 0.45, gardenWaterfall);
 
-  // Wreck Cove: the wreckCove zone polygon's area-weighted centroid.
+  // Wreck Cove: the memorial arc's mean (feed.ts parity), falling back to the zone vertex mean.
   const coveIsland = L.islands?.find((i) => i.id === "wreck-cove");
   const coveAnchor: Vec2 = covePoint ?? coveIsland?.center ?? polygonCentroid(landRings[0]?.outer ?? [[0, 0]]);
   const coveSpan = spanOf(coveIsland) || 200;

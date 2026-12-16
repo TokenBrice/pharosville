@@ -219,31 +219,40 @@ function powerSpectrum(channels: readonly ArrayLike<number>[], n = 8192): Float6
     const len = ch.length;
     if (len <= 0) continue;
     if (len < n) {
-      // one zero-padded frame: short excerpts (an arrival onset) still get a usable spectrum
+      // one zero-padded frame with its own Hann window: short excerpts (an arrival onset) still
+      // get a usable, calibrated spectrum without slicing an 8192-pt window prefix
+      const wShort = len === 1
+        ? Float64Array.from([1])
+        : Float64Array.from({ length: len }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / len));
+      let uShort = 0;
+      for (let i = 0; i < len; i++) uShort += wShort[i] * wShort[i];
+      uShort /= len;
       const re = new Float64Array(n), im = new Float64Array(n);
-      for (let i = 0; i < len; i++) re[i] = ch[i] * w[i];
+      for (let i = 0; i < len; i++) re[i] = ch[i] * wShort[i];
       fft(re, im);
+      const norm = 1 / (n * len * uShort);
       for (let k = 0; k <= n / 2; k++) {
         const scale = k === 0 || k === n / 2 ? 1 : 2;
-        out[k] += scale * (re[k] * re[k] + im[k] * im[k]);
+        out[k] += norm * scale * (re[k] * re[k] + im[k] * im[k]);
       }
       frames++;
       continue;
     }
+    const norm = 1 / (n * n * U);
     for (let s = 0; s + n <= len; s += n / 2) {
       const re = new Float64Array(n), im = new Float64Array(n);
       for (let i = 0; i < n; i++) re[i] = ch[s + i] * w[i];
       fft(re, im);
       for (let k = 0; k <= n / 2; k++) {
         const scale = k === 0 || k === n / 2 ? 1 : 2;
-        out[k] += scale * (re[k] * re[k] + im[k] * im[k]);
+        out[k] += norm * scale * (re[k] * re[k] + im[k] * im[k]);
       }
       frames++;
     }
   }
   if (frames > 0) {
-    const norm = 1 / (n * n * U * frames);
-    for (let k = 0; k < out.length; k++) out[k] *= norm;
+    const invFrames = 1 / frames;
+    for (let k = 0; k < out.length; k++) out[k] *= invFrames;
   }
   return out;
 }
@@ -286,24 +295,27 @@ export function centroid(channels: readonly ArrayLike<number>[], sr: number, n =
   return centroidFromSpectrum(powerSpectrum(channels, n), sr, n);
 }
 
-function flatnessFromSpectrum(p: Float64Array, sr: number, n: number, loHz: number, hiHz: number): number {
-  let logSum = 0, sum = 0, count = 0;
+function flatnessFromSpectrum(p: Float64Array, sr: number, n: number, loHz: number, hiHz: number): number | null {
+  let logSum = 0, sum = 0, count = 0, zeroBins = 0;
   for (let k = 1; k < p.length; k++) {
     const f = (k * sr) / n;
     if (f < loHz || f > hiHz) continue;
     const pw = p[k];
-    if (!(pw > 0)) return 0;
+    if (!(pw > 0)) { zeroBins++; continue; }
     logSum += Math.log(pw);
     sum += pw;
     count++;
   }
-  if (!count || !(sum > 0)) return 0;
+  // a band with no power at all (silence or a broken/NaN render) has no flatness:
+  // null so callers cannot mistake it for a perfectly flat 0 signal
+  if (!count || !(sum > 0)) return null;
+  if (zeroBins > 0) return 0;
   const ratio = Math.exp(logSum / count) / (sum / count);
   return Math.max(0, Math.min(1, ratio));
 }
 
-/** Spectral flatness (geometric / arithmetic mean of the power spectrum in [loHz, hiHz]), 0..1. */
-export function flatness(channels: readonly ArrayLike<number>[], sr: number, loHz = 100, hiHz = 4000, n = 8192): number {
+/** Spectral flatness (geometric / arithmetic mean of the power spectrum in [loHz, hiHz]), 0..1; null on silence. */
+export function flatness(channels: readonly ArrayLike<number>[], sr: number, loHz = 100, hiHz = 4000, n = 8192): number | null {
   return flatnessFromSpectrum(powerSpectrum(channels, n), sr, n, loHz, hiHz);
 }
 
@@ -393,6 +405,22 @@ export function stereo(channels: readonly ArrayLike<number>[]): StereoImage {
   return { sm, corr };
 }
 
+/**
+ * Loudness lost when folding a stereo render to dual mono: integrated(stereo) − integrated([m, m])
+ * where m = 0.5·(L+R). Never compare against single-channel [m]: BS.1770 sums channel powers, so
+ * dropping a channel adds a phantom 3.01 LU loss.
+ */
+export function monoFoldLoss(channels: readonly ArrayLike<number>[], sr: number): number {
+  const L = channels[0], R = channels[1] ?? channels[0];
+  if (!L || !R) return 0;
+  const n = Math.min(L.length, R.length);
+  const mono = new Float32Array(n);
+  for (let i = 0; i < n; i++) mono[i] = 0.5 * (L[i] + R[i]);
+  const before = integrated(windows(segments([L, R], sr), 4));
+  const after = integrated(windows(segments([mono, mono], sr), 4));
+  return before - after;
+}
+
 export interface StemSnr { integratedDiff: number; activeShare: number }
 
 /**
@@ -457,8 +485,9 @@ export interface SirenScan { count: number; hits: SirenHit[] }
 
 /**
  * Narrowband siren scan: 500–4000 Hz over sliding 4096-pt Hann frames (50 % overlap) looking for
- * local peaks ≥ 12 dB over their local neighbourhood, tracked in frequency and kept when they persist
- * for at least 2.0 s.
+ * local peaks ≥ 12 dB over their local neighbourhood, ranked per frame by prominence (up to 12),
+ * tracked against each track's last-frame frequency and local slope (allowing two missed frames) and
+ * kept when they persist for at least 2.0 s measured between frame centres.
  */
 export function sirenScan(channels: readonly ArrayLike<number>[], sr: number): SirenScan {
   const n = 4096, hop = n / 2;
@@ -471,9 +500,31 @@ export function sirenScan(channels: readonly ArrayLike<number>[], sr: number): S
   const hiBin = Math.min(n / 2 - 1, Math.floor(4000 / binHz));
   const radius = Math.max(8, Math.round(180 / binHz));
   const guard = 3;
-  interface Track { startFrame: number; lastFrame: number; hzSum: number; pwSum: number; maxProm: number; frameStart: number; lastEnd: number }
+  const maxCandidates = 12;
+  const maxMissed = 2;
+  interface Track {
+    firstFrame: number;
+    lastFrame: number;
+    lastHz: number;
+    slope: number;
+    hzSum: number;
+    pwSum: number;
+    maxProm: number;
+    missed: number;
+  }
   let tracks: Track[] = [];
   const hits: SirenHit[] = [];
+  const finalize = (tr: Track): void => {
+    const dur = ((tr.lastFrame - tr.firstFrame) * hop) / sr;
+    if (dur >= 2.0 - 1e-6) {
+      hits.push({
+        hz: r2(tr.hzSum / tr.pwSum),
+        startSec: Math.round(((tr.firstFrame * hop + n / 2) / sr) * 1000) / 1000,
+        durSec: Math.round(dur * 1000) / 1000,
+        prominenceDb: Number.isFinite(tr.maxProm) ? Math.round(tr.maxProm * 10) / 10 : 120,
+      });
+    }
+  };
   let frameIndex = 0;
   for (let s = 0; s < len; s += hop, frameIndex++) {
     const avail = Math.min(n, len - s);
@@ -500,48 +551,57 @@ export function sirenScan(channels: readonly ArrayLike<number>[], sr: number): S
       const prom = med > 0 ? 10 * Math.log10(p[k] / med) : Infinity;
       if (prom >= 12) peaks.push({ hz: k * binHz, prom, power: p[k] });
     }
-    peaks.sort((x, y) => y.power - x.power);
+    peaks.sort((x, y) => y.prom - x.prom || y.power - x.power);
     const kept: typeof peaks = [];
     for (const pk of peaks) {
       if (kept.every((q) => Math.abs(q.hz - pk.hz) > guard * 1.5 * binHz)) kept.push(pk);
-      if (kept.length >= 4) break;
+      if (kept.length >= maxCandidates) break;
     }
     const next: Track[] = [];
-    const used = new Set<number>();
+    const used = new Uint8Array(tracks.length);
     for (const pk of kept) {
       let best = -1, bestDist = Infinity;
       for (let t = 0; t < tracks.length; t++) {
-        if (used.has(t)) continue;
+        if (used[t]) continue;
         const tr = tracks[t];
-        const hz = tr.hzSum / tr.pwSum;
-        const dist = Math.abs(hz - pk.hz);
-        const tol = Math.max(2.5 * binHz, 0.02 * pk.hz);
+        const gap = frameIndex - tr.lastFrame;
+        if (gap > maxMissed + 1) continue;
+        const predictedHz = tr.lastHz + tr.slope * gap;
+        // prefer the last-frame frequency, using the local slope as a forward guess for glides
+        const dist = Math.min(Math.abs(tr.lastHz - pk.hz), Math.abs(predictedHz - pk.hz));
+        const tol = Math.max(4 * binHz, 0.04 * pk.hz);
         if (dist <= tol && dist < bestDist) { best = t; bestDist = dist; }
       }
       if (best >= 0) {
-        used.add(best);
+        used[best] = 1;
         const tr = tracks[best];
+        const gap = frameIndex - tr.lastFrame;
+        const instantSlope = gap > 0 ? (pk.hz - tr.lastHz) / gap : 0;
+        tr.slope = tr.slope === 0 ? instantSlope : 0.6 * instantSlope + 0.4 * tr.slope;
         tr.lastFrame = frameIndex;
+        tr.lastHz = pk.hz;
         tr.hzSum += pk.hz * pk.power;
         tr.pwSum += pk.power;
         tr.maxProm = Math.max(tr.maxProm, pk.prom);
-        tr.lastEnd = Math.min(s + n, len) / sr;
+        tr.missed = 0;
         next.push(tr);
       } else {
-        next.push({ startFrame: frameIndex, lastFrame: frameIndex, hzSum: pk.hz * pk.power, pwSum: pk.power, maxProm: pk.prom, frameStart: s / sr, lastEnd: Math.min(s + n, len) / sr });
+        next.push({
+          firstFrame: frameIndex, lastFrame: frameIndex, lastHz: pk.hz, slope: 0,
+          hzSum: pk.hz * pk.power, pwSum: pk.power, maxProm: pk.prom, missed: 0,
+        });
       }
     }
-    for (const tr of tracks) {
-      if (used.has(tracks.indexOf(tr))) continue;
-      const dur = tr.lastEnd - tr.frameStart;
-      if (dur >= 2.0 - 1e-6) hits.push({ hz: r2(tr.hzSum / tr.pwSum), startSec: Math.round(tr.frameStart * 1000) / 1000, durSec: Math.round(dur * 1000) / 1000, prominenceDb: Number.isFinite(tr.maxProm) ? Math.round(tr.maxProm * 10) / 10 : 120 });
+    for (let t = 0; t < tracks.length; t++) {
+      if (used[t]) continue;
+      const tr = tracks[t];
+      tr.missed += 1;
+      if (tr.missed <= maxMissed) next.push(tr);
+      else finalize(tr);
     }
     tracks = next;
   }
-  for (const tr of tracks) {
-    const dur = tr.lastEnd - tr.frameStart;
-    if (dur >= 2.0 - 1e-6) hits.push({ hz: r2(tr.hzSum / tr.pwSum), startSec: Math.round(tr.frameStart * 1000) / 1000, durSec: Math.round(dur * 1000) / 1000, prominenceDb: Number.isFinite(tr.maxProm) ? Math.round(tr.maxProm * 10) / 10 : 120 });
-  }
+  for (const tr of tracks) finalize(tr);
   hits.sort((a, b) => a.startSec - b.startSec || a.hz - b.hz);
   return { count: hits.length, hits };
 }
@@ -580,7 +640,7 @@ export function meter(channels: readonly ArrayLike<number>[], sr: number): Meter
 export interface MeterFull extends Meter {
   octaveBands: OctaveBand[];
   centroid: number;
-  flatness: number;
+  flatness: number | null;
   crest: number | null;
   stereo: StereoImage;
   chroma12: number[];

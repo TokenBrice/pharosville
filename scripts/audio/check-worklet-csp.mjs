@@ -3,19 +3,24 @@
  * CSP-safe AudioWorklet spike check.
  *
  * Builds a temporary entry importing AUDIO_LIMITER_WORKLET_URL with a real
- * production-mode Vite build into a temporary outDir (never touching dist/),
- * serves the result with the exact headers parsed from public/_headers, and
- * processes a +6 dBFS pulse through an OfflineAudioContext in the shared
- * headless Chrome (connectShared + captureLock only; no browser launch).
+ * production-mode Vite build into outputs/.audio-worklet-spike-* (never touching
+ * dist/), serves the result through scripts/perf/origin.mjs when PHAROS_API_KEY
+ * is configured (falling back to the exact public/_headers parser only when the
+ * key is absent), and processes a +6 dBFS pulse through an OfflineAudioContext in
+ * the shared headless Chrome (connectShared + captureLock only; no browser launch).
+ * Chromium runs here; Firefox/Safari verification runs in Phase 4.
  */
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "vite";
 
 import { captureLock, connectShared } from "../harbour/shared-browser.mjs";
+import { discoverPharosApiConfig } from "../pharosville/local-api-env.mjs";
 import {
   parseCloudflareHeaders,
   validateCsp,
@@ -29,6 +34,44 @@ const workletUrlModulePath = resolve(repoRoot, "src/harbour/audio/worklets/limit
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createNetServer();
+    server.unref();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = address && typeof address === "object" ? address.port : 0;
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+async function stopChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolveExit) => {
+    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } resolveExit(); }, 3000);
+    child.once("exit", () => { clearTimeout(timer); resolveExit(); });
+    try { child.kill("SIGTERM"); } catch { clearTimeout(timer); resolveExit(); }
+  });
+}
+
+async function waitForServer(url, child, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`origin.mjs exited before serving the built spike (code ${child.exitCode ?? child.signalCode})`);
+    }
+    try {
+      const response = await fetch(url);
+      await response.body?.cancel();
+      if (response.ok) return;
+    } catch { /* not listening yet */ }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+  }
+  throw new Error(`origin.mjs did not start serving ${url} within ${timeoutMs} ms`);
 }
 
 async function main() {
@@ -52,172 +95,197 @@ async function main() {
   assert(contentTypeOptions === "nosniff", `public/_headers X-Content-Type-Options must be nosniff: ${contentTypeOptions}`);
   assert(/(?:^|,\s*)autoplay=\(\)/.test(permissionsPolicy), "public/_headers Permissions-Policy must deny autoplay=()");
 
-  const cacheRoot = join(repoRoot, ".cache");
-  mkdirSync(cacheRoot, { recursive: true });
-  const tempRoot = mkdtempSync(join(cacheRoot, "worklet-csp-"));
+  const outputsRoot = join(repoRoot, "outputs");
+  mkdirSync(outputsRoot, { recursive: true });
+  const tempRoot = mkdtempSync(join(outputsRoot, ".audio-worklet-spike-"));
   const buildOutDir = join(tempRoot, "dist");
   const spikeEntry = join(tempRoot, "spike.js");
-  const importSpecifier = relative(tempRoot, workletUrlModulePath.replace(/\.ts$/, "")).split(sep).join("/");
-  writeFileSync(
-    spikeEntry,
-    [
-      `import { AUDIO_LIMITER_WORKLET_URL } from ${JSON.stringify(importSpecifier)};`,
-      "globalThis.__AUDIO_LIMITER_WORKLET_URL__ = AUDIO_LIMITER_WORKLET_URL;",
-      "",
-    ].join("\n"),
-  );
 
-  // Mirror the production build settings from vite.config.ts without the
-  // app-shell plugins that require the full index.html/harbour-app bundle.
-  await build({
-    configFile: false,
-    root: repoRoot,
-    mode: "production",
-    publicDir: false,
-    logLevel: "error",
-    esbuild: { drop: ["debugger"], pure: ["console.warn", "console.debug"] },
-    resolve: {
-      alias: {
-        "@": resolve(repoRoot, "src"),
-        "@shared": resolve(repoRoot, "shared"),
-      },
-    },
-    build: {
-      target: "es2022",
-      outDir: buildOutDir,
-      emptyOutDir: true,
-      minify: "terser",
-      terserOptions: { compress: { passes: 2 } },
-      chunkSizeWarningLimit: 1000,
-      rollupOptions: { input: spikeEntry },
-    },
-  });
+  let server = null;
+  let originChild = null;
+  let release = null;
+  let context = null;
+  let page = null;
 
-  const assetsDir = join(buildOutDir, "assets");
-  assert(existsSync(assetsDir), "Vite build did not emit an assets directory");
-  const assetNames = readdirSync(assetsDir);
-  const workletAssetNames = assetNames.filter((name) => /^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/.test(name));
-  assert(
-    workletAssetNames.length === 1,
-    `Expected one emitted audio-limiter worklet asset, found: ${workletAssetNames.join(", ") || "(none)"} in ${assetNames.join(", ")}`,
-  );
-  const workletAssetName = workletAssetNames[0];
-  const workletAssetPath = join(assetsDir, workletAssetName);
-  const workletAssetSource = readFileSync(workletAssetPath, "utf8");
-  assert(!workletAssetSource.includes("import.meta"), `${workletAssetName} must not contain import.meta`);
-  assert(
-    workletAssetSource.includes("pharos-lookahead-limiter"),
-    `${workletAssetName} does not register the pharos-lookahead-limiter processor`,
-  );
-  assert(
-    workletAssetSource.includes("registerProcessor"),
-    `${workletAssetName} does not call registerProcessor`,
-  );
-
-  const builtJsNames = assetNames.filter((name) => name.endsWith(".js"));
-  const mainAssetName = builtJsNames.find(
-    (name) => name !== workletAssetName
-      && readFileSync(join(assetsDir, name), "utf8").includes(workletAssetName),
-  );
-  assert(mainAssetName, "Could not find the entry chunk embedding the worklet URL");
-  const mainSource = readFileSync(join(assetsDir, mainAssetName), "utf8");
-  const expectedWorkletUrl = `/assets/${workletAssetName}`;
-  assert(
-    /^\/assets\/[A-Za-z0-9._-]+\.js$/.test(expectedWorkletUrl),
-    `Worklet URL is not a same-origin /assets/*.js path: ${expectedWorkletUrl}`,
-  );
-  assert(
-    [`"${expectedWorkletUrl}"`, `'${expectedWorkletUrl}'`, `\`${expectedWorkletUrl}\``]
-      .some((literal) => mainSource.includes(literal)),
-    `Emitted entry chunk does not embed the same-origin worklet URL literal ${expectedWorkletUrl}`,
-  );
-  assert(
-    !/(?:data:|blob:)[^"'`\s]*audio-limiter\.worklet/.test(mainSource),
-    "Emitted entry chunk contains a data:/blob: audio worklet URL",
-  );
-
-  const html = [
-    "<!doctype html>",
-    '<html lang="en">',
-    "<head><meta charset=\"utf-8\"><title>AudioWorklet CSP spike</title></head>",
-    "<body>",
-    '<script src="/probe.js"></script>',
-    `<script type="module" src="/assets/${mainAssetName}"></script>`,
-    "</body>",
-    "</html>",
-    "",
-  ].join("\n");
-  const probeScript = [
-    "globalThis.__WORKLET_CSP_VIOLATIONS__ = [];",
-    'document.addEventListener("securitypolicyviolation", (event) => {',
-    "  globalThis.__WORKLET_CSP_VIOLATIONS__.push({",
-    "    blockedURI: event.blockedURI,",
-    "    effectiveDirective: event.effectiveDirective,",
-    "    violatedDirective: event.violatedDirective,",
-    "  });",
-    "});",
-    "",
-  ].join("\n");
-
-  let server;
-  let release;
-  let context;
-  let page;
   try {
-    server = createServer((request, response) => {
-      try {
-        const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
-        const pathname = decodeURIComponent(requestUrl.pathname);
-        for (const [name, value] of rootHeaders) response.setHeader(name, value);
-        if (pathname.startsWith("/assets/")) {
-          for (const [name, value] of assetHeaders) response.setHeader(name, value);
-        }
-        if (pathname === "/" || pathname === "/index.html") {
-          response.statusCode = 200;
-          response.setHeader("Content-Type", "text/html; charset=utf-8");
-          response.end(html);
-          return;
-        }
-        if (pathname === "/probe.js") {
-          response.statusCode = 200;
-          response.setHeader("Content-Type", "text/javascript; charset=utf-8");
-          response.end(probeScript);
-          return;
-        }
-        if (pathname === "/favicon.ico") {
-          response.statusCode = 204;
-          response.end();
-          return;
-        }
-        if (pathname.startsWith("/assets/")) {
-          const assetName = pathname.slice("/assets/".length);
-          if (!assetNames.includes(assetName)) {
-            response.statusCode = 404;
-            response.end("not found");
+    const importSpecifier = relative(tempRoot, workletUrlModulePath.replace(/\.ts$/, "")).split(sep).join("/");
+    writeFileSync(
+      spikeEntry,
+      [
+        `import { AUDIO_LIMITER_WORKLET_URL } from ${JSON.stringify(importSpecifier)};`,
+        "globalThis.__AUDIO_LIMITER_WORKLET_URL__ = AUDIO_LIMITER_WORKLET_URL;",
+        "",
+      ].join("\n"),
+    );
+
+    // Mirror the production build settings from vite.config.ts without the
+    // app-shell plugins that require the full index.html/harbour-app bundle.
+    await build({
+      configFile: false,
+      root: repoRoot,
+      mode: "production",
+      publicDir: false,
+      logLevel: "error",
+      esbuild: { drop: ["debugger"], pure: ["console.warn", "console.debug"] },
+      resolve: {
+        alias: {
+          "@": resolve(repoRoot, "src"),
+          "@shared": resolve(repoRoot, "shared"),
+        },
+      },
+      build: {
+        target: "es2022",
+        outDir: buildOutDir,
+        emptyOutDir: true,
+        minify: "terser",
+        terserOptions: { compress: { passes: 2 } },
+        chunkSizeWarningLimit: 1000,
+        rollupOptions: { input: spikeEntry },
+      },
+    });
+
+    const assetsDir = join(buildOutDir, "assets");
+    assert(existsSync(assetsDir), "Vite build did not emit an assets directory");
+    const assetNames = readdirSync(assetsDir);
+    const workletAssetNames = assetNames.filter((name) => /^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/.test(name));
+    assert(
+      workletAssetNames.length === 1,
+      `Expected one emitted audio-limiter worklet asset, found: ${workletAssetNames.join(", ") || "(none)"} in ${assetNames.join(", ")}`,
+    );
+    const workletAssetName = workletAssetNames[0];
+    const workletAssetPath = join(assetsDir, workletAssetName);
+    const workletAssetSource = readFileSync(workletAssetPath, "utf8");
+    assert(!workletAssetSource.includes("import.meta"), `${workletAssetName} must not contain import.meta`);
+    assert(!workletAssetSource.includes("data:"), `${workletAssetName} must not contain a data: URL`);
+    assert(!workletAssetSource.includes("blob:"), `${workletAssetName} must not contain a blob: URL`);
+    assert(
+      workletAssetSource.includes("pharos-lookahead-limiter"),
+      `${workletAssetName} does not register the pharos-lookahead-limiter processor`,
+    );
+    assert(
+      workletAssetSource.includes("registerProcessor"),
+      `${workletAssetName} does not call registerProcessor`,
+    );
+
+    const builtJsNames = assetNames.filter((name) => name.endsWith(".js"));
+    const mainAssetName = builtJsNames.find(
+      (name) => name !== workletAssetName
+        && readFileSync(join(assetsDir, name), "utf8").includes(workletAssetName),
+    );
+    assert(mainAssetName, "Could not find the entry chunk embedding the worklet URL");
+    const mainSource = readFileSync(join(assetsDir, mainAssetName), "utf8");
+    const expectedWorkletUrl = `/assets/${workletAssetName}`;
+    assert(
+      /^\/assets\/[A-Za-z0-9._-]+\.js$/.test(expectedWorkletUrl),
+      `Worklet URL is not a same-origin /assets/*.js path: ${expectedWorkletUrl}`,
+    );
+    assert(
+      [`"${expectedWorkletUrl}"`, `'${expectedWorkletUrl}'`, `\`${expectedWorkletUrl}\``]
+        .some((literal) => mainSource.includes(literal)),
+      `Emitted entry chunk does not embed the same-origin worklet URL literal ${expectedWorkletUrl}`,
+    );
+    assert(
+      !/(?:data:|blob:)[^"'`\s]*audio-limiter\.worklet/.test(mainSource),
+      "Emitted entry chunk contains a data:/blob: audio worklet URL",
+    );
+
+    const html = [
+      "<!doctype html>",
+      '<html lang="en">',
+      "<head><meta charset=\"utf-8\"><title>AudioWorklet CSP spike</title></head>",
+      "<body>",
+      '<script src="/probe.js"></script>',
+      `<script type="module" src="/assets/${mainAssetName}"></script>`,
+      "</body>",
+      "</html>",
+      "",
+    ].join("\n");
+    const probeScript = [
+      "globalThis.__WORKLET_CSP_VIOLATIONS__ = [];",
+      'document.addEventListener("securitypolicyviolation", (event) => {',
+      "  globalThis.__WORKLET_CSP_VIOLATIONS__.push({",
+      "    blockedURI: event.blockedURI,",
+      "    effectiveDirective: event.effectiveDirective,",
+      "    violatedDirective: event.violatedDirective,",
+      "  });",
+      "});",
+      "",
+    ].join("\n");
+    writeFileSync(join(buildOutDir, "index.html"), html);
+    writeFileSync(join(buildOutDir, "probe.js"), probeScript);
+    writeFileSync(join(buildOutDir, "favicon.ico"), Buffer.alloc(0));
+
+    const apiConfig = discoverPharosApiConfig(repoRoot);
+    const useOriginServer = Boolean(apiConfig.apiKey && apiConfig.apiKey.trim());
+    let origin;
+    if (useOriginServer) {
+      const port = await freePort();
+      const originScript = resolve(repoRoot, "scripts/perf/origin.mjs");
+      originChild = spawn(
+        process.execPath,
+        [originScript, "--dist", buildOutDir, "--port", String(port)],
+        { cwd: repoRoot, stdio: "ignore", env: { ...process.env } },
+      );
+      origin = `http://127.0.0.1:${port}`;
+      await waitForServer(`${origin}/`, originChild);
+      console.log(`worklet CSP spike: server mode = scripts/perf/origin.mjs (PHAROS_API_KEY configured); serving ${buildOutDir}`);
+    } else {
+      server = createServer((request, response) => {
+        try {
+          const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+          const pathname = decodeURIComponent(requestUrl.pathname);
+          for (const [name, value] of rootHeaders) response.setHeader(name, value);
+          if (pathname.startsWith("/assets/")) {
+            for (const [name, value] of assetHeaders) response.setHeader(name, value);
+          }
+          if (pathname === "/" || pathname === "/index.html") {
+            response.statusCode = 200;
+            response.setHeader("Content-Type", "text/html; charset=utf-8");
+            response.end(html);
             return;
           }
-          response.statusCode = 200;
-          response.setHeader(
-            "Content-Type",
-            assetName.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/octet-stream",
-          );
-          response.end(readFileSync(join(assetsDir, assetName)));
-          return;
+          if (pathname === "/probe.js") {
+            response.statusCode = 200;
+            response.setHeader("Content-Type", "text/javascript; charset=utf-8");
+            response.end(probeScript);
+            return;
+          }
+          if (pathname === "/favicon.ico") {
+            response.statusCode = 204;
+            response.end();
+            return;
+          }
+          if (pathname.startsWith("/assets/")) {
+            const assetName = pathname.slice("/assets/".length);
+            if (!assetNames.includes(assetName)) {
+              response.statusCode = 404;
+              response.end("not found");
+              return;
+            }
+            response.statusCode = 200;
+            response.setHeader(
+              "Content-Type",
+              assetName.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/octet-stream",
+            );
+            response.end(readFileSync(join(assetsDir, assetName)));
+            return;
+          }
+          response.statusCode = 404;
+          response.end("not found");
+        } catch (error) {
+          response.statusCode = 500;
+          response.end(error instanceof Error ? error.message : String(error));
         }
-        response.statusCode = 404;
-        response.end("not found");
-      } catch (error) {
-        response.statusCode = 500;
-        response.end(error instanceof Error ? error.message : String(error));
-      }
-    });
-    await new Promise((resolveListen, rejectListen) => {
-      server.once("error", rejectListen);
-      server.listen(0, "127.0.0.1", resolveListen);
-    });
-    const address = server.address();
-    assert(address && typeof address === "object", "Could not resolve local spike server port");
-    const origin = `http://127.0.0.1:${address.port}`;
+      });
+      await new Promise((resolveListen, rejectListen) => {
+        server.once("error", rejectListen);
+        server.listen(0, "127.0.0.1", resolveListen);
+      });
+      const address = server.address();
+      assert(address && typeof address === "object", "Could not resolve local spike server port");
+      origin = `http://127.0.0.1:${address.port}`;
+      console.log(`worklet CSP spike: server mode = built-in public/_headers parser (PHAROS_API_KEY absent); serving ${buildOutDir}`);
+    }
 
     const assetProbe = await fetch(`${origin}${expectedWorkletUrl}`);
     assert(assetProbe.ok, `Worklet asset probe failed with ${assetProbe.status}`);
@@ -336,12 +404,13 @@ async function main() {
       `Worklet output peak ${render.peakDb.toFixed(3)} dBFS exceeds -1.4 dBFS (${render.peak.toFixed(6)} > ${maxAllowedPeak.toFixed(6)})`,
     );
     console.log(
-      `AudioWorklet CSP spike passed: ${servedWorkletUrl} peak ${render.peakDb.toFixed(3)} dBFS (${render.peak.toFixed(6)}) from +6.02 dBFS pulse at ${render.sampleRate} Hz`,
+      `AudioWorklet CSP spike passed: ${servedWorkletUrl} peak ${render.peakDb.toFixed(3)} dBFS (${render.peak.toFixed(6)}) from +6.02 dBFS pulse at ${render.sampleRate} Hz · Chromium shared capture browser (Firefox/Safari verification runs in Phase 4)`,
     );
   } finally {
     await page?.close().catch(() => {});
     await context?.close().catch(() => {});
-    await release?.();
+    if (release) await release().catch(() => {});
+    if (originChild) await stopChild(originChild);
     if (server?.listening) {
       server.closeAllConnections?.();
       await new Promise((resolveClose) => server.close(() => resolveClose()));

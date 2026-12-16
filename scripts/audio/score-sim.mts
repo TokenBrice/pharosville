@@ -90,11 +90,22 @@ function buildSeeds(count: number): Array<{ seed: number; date: string }> {
 }
 
 const argv = process.argv.slice(2);
-const fast = argv.includes("--fast");
-const json = argv.includes("--json");
-let out = null;
+let fast = false;
+let json = false;
+let out = resolve("outputs/audio/score-sim.json");
 for (let i = 0; i < argv.length; i++) {
-  if (argv[i] === "--out") out = resolve(String(argv[i + 1] ?? "outputs/audio/score-sim.json"));
+  const arg = argv[i];
+  if (arg === "--fast") fast = true;
+  else if (arg === "--json") json = true;
+  else if (arg === "--out") {
+    const value = argv[i + 1];
+    if (!value || value.startsWith("--")) {
+      console.error("score-sim: --out requires a path");
+      process.exit(2);
+    }
+    out = resolve(value);
+    i += 1;
+  }
 }
 
 const seedCount = fast ? 2 : 4;
@@ -124,7 +135,7 @@ const invariants: Invariant[] = [
   { id: "in-scale", pass: faults.badScale === 0, detail: `${faults.badScale} out-of-mode notes across ${totalEvents} events` },
   { id: "register-and-velocity", pass: faults.badMidi === 0 && faults.badVel === 0 && faults.badDur === 0, detail: `midi=${faults.badMidi} vel=${faults.badVel} dur=${faults.badDur}` },
   { id: "phrase-gap", pass: faults.badGap === 0 && minGap >= 20 - 1e-6, detail: `min gap ${minGap.toFixed(2)} s; ${faults.badGap} violations` },
-  { id: "silence-share", pass: minSilence >= 0.6 - 0.02, detail: `min silence share ${minSilence.toFixed(3)} (target ≥ 0.60)` },
+  { id: "silence-share", pass: minSilence >= 0.6, detail: `min silence share ${minSilence.toFixed(3)} (target ≥ 0.60)` },
   { id: "weather-mute", pass: muteFair === 1 && muteStorm === 0 && muteWarning === 0 && muteRain === 0 && MUSIC_GAIN > 0, detail: `fair=${muteFair} storm=${muteStorm} warning=${muteWarning} rain=${muteRain}` },
   { id: "deterministic", pass: faults.nonDeterministic === 0, detail: `${faults.nonDeterministic} seed replays differed` },
   { id: "time-sane", pass: faults.badTime === 0, detail: `${faults.badTime} bad event offsets` },
@@ -146,15 +157,13 @@ const result = {
   seedReports: reports,
   pass,
 };
-if (out) {
-  await mkdir(dirname(out), { recursive: true });
-  await writeFile(out, `${JSON.stringify(result, null, 2)}\n`);
-}
+await mkdir(dirname(out), { recursive: true });
+await writeFile(out, `${JSON.stringify(result, null, 2)}\n`);
 if (json) {
   console.log(JSON.stringify(result, null, 2));
 } else {
   console.log(`score-sim (${result.mode}): ${seedCount} seeds × ${hours} h, ${totalPhrases} phrases, ${totalEvents} events · ${pass ? "PASS" : "FAIL"}`);
   for (const inv of invariants) console.log(`  ${inv.pass ? "PASS" : "FAIL"}  ${inv.id.padEnd(22)} ${inv.detail}`);
-  if (out) console.log(`→ ${out}`);
+  console.log(`→ ${out}`);
 }
 process.exit(pass ? 0 : 1);

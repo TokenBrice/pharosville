@@ -20,6 +20,7 @@
  * Exit 0 when every target passes, 1 when one fails, 2 on a setup error.
  */
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
@@ -100,21 +101,31 @@ async function stopVite() {
   });
 }
 
+let closing = false;
 async function startVite() {
   if (explicitUrl) {
     const identity = await checkout(explicitUrl);
     if (!identity) throw new Error(`mix-report: no dev server of this checkout at ${explicitUrl} (start one: npx vite --port 5203 --strictPort, or omit --url)`);
+    const currentRoot = realpathSync(process.cwd());
+    if (identity.root !== currentRoot) {
+      throw new Error(`mix-report: checkout mismatch: ${explicitUrl} serves ${identity.root}, current checkout is ${currentRoot}`);
+    }
     return { base: explicitUrl, identity, spawned: false };
   }
   const viteBin = resolve(ROOT, "node_modules/vite/bin/vite.js");
   let lastReason = "";
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (closing) throw new Error("mix-report: aborted while starting Vite");
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
     const child = spawn(process.execPath, [viteBin, "--host", "127.0.0.1", "--port", String(port), "--strictPort"], { cwd: ROOT, stdio: "ignore", env: { ...process.env } });
     viteChild = child;
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
+      if (closing) {
+        await stopVite();
+        throw new Error("mix-report: aborted while starting Vite");
+      }
       if (child.exitCode !== null) { lastReason = `vite exited with ${child.exitCode} on port ${port}`; break; }
       const identity = await checkout(base);
       if (identity) return { base, identity, spawned: true };
@@ -126,33 +137,51 @@ async function startVite() {
   throw new Error(`mix-report: could not start an ephemeral Vite dev server (${lastReason})`);
 }
 
-let serverInfo;
-try {
-  serverInfo = await startVite();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  await stopVite();
-  process.exit(2);
-}
-const { base, identity, spawned } = serverInfo;
-
-const release = await captureLock("standard");
-const browser = await connectShared("standard");
-const context = browser.contexts()[0] ?? await browser.newContext();
-const page = await context.newPage();
-let code;
-const hard = setTimeout(() => { console.error("mix-report: hard timeout"); void finish(124); }, 15 * 60_000);
-hard.unref?.();
+let release = null;
+let page = null;
+let hard = null;
+let finishPromise = null;
 async function finish(exit) {
-  clearTimeout(hard);
-  await page.close().catch(() => {});
-  await release().catch(() => {});
-  await stopVite();
-  process.exit(exit);
+  if (closing && finishPromise) return finishPromise;
+  closing = true;
+  finishPromise = (async () => {
+    if (hard) clearTimeout(hard);
+    if (page) {
+      const currentPage = page;
+      page = null;
+      await currentPage.close().catch(() => {});
+    }
+    if (release) {
+      const currentRelease = release;
+      release = null;
+      await currentRelease().catch(() => {});
+    }
+    await stopVite().catch(() => {});
+    process.exit(exit);
+  })();
+  return finishPromise;
 }
+const installSignal = (signal, exit) => {
+  process.once(signal, () => {
+    console.error(`mix-report: ${signal}, cleaning up`);
+    void finish(exit);
+  });
+};
+installSignal("SIGINT", 130);
+installSignal("SIGTERM", 143);
 
-const startedAt = new Date();
+let code = 2;
+hard = setTimeout(() => { console.error("mix-report: hard timeout"); void finish(124); }, 15 * 60_000);
+hard.unref?.();
 try {
+  const serverInfo = await startVite();
+  const { base, identity, spawned } = serverInfo;
+  const startedAt = new Date();
+  release = await captureLock("standard");
+  const browser = await connectShared("standard");
+  const context = browser.contexts()[0] ?? await browser.newContext();
+  page = await context.newPage();
+
   const api = [];
   page.on("request", (r) => { const u = new URL(r.url()); if (u.pathname.startsWith("/api/")) api.push(u.pathname); });
   await page.setViewportSize({ width: 400, height: 700 });
@@ -161,13 +190,14 @@ try {
     window.__mix = await import("/scripts/audio/mix-scenes.ts");
     return Object.keys(window.__mix.SCENES);
   });
-  const want = typeof args.scenes === "string" && args.scenes.trim() ? args.scenes.split(",") : names;
+  const explicitScenes = typeof args.scenes === "string" && args.scenes.trim().length > 0;
+  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : names;
 
   let snapshotReceipt = null;
   if (wantSnapshot) {
     snapshotReceipt = await page.evaluate(async () => {
       const v3 = await import("/scripts/audio/v3-snapshots.mts");
-      v3.verifyLayoutDigest(v3.LAYOUT_V3_DIGEST);
+      v3.verifyLayoutDigest();
       return v3.snapshotReceipt();
     });
     const diskLayout = JSON.parse(await readFile(resolve(ROOT, "src/harbour/data/layout.json"), "utf8"));
@@ -182,6 +212,7 @@ try {
   }
 
   const scenes = {};
+  let sampleRate = null;
   for (const name of want) {
     const t0 = Date.now();
     const info = await page.evaluate(([n, m]) => window.__mix.render(n, m), [name, mute]);
@@ -203,9 +234,10 @@ try {
       await writeFile(resolve(wavDir, `${name}.wav`), wav(pcm, metrics.sr, wav16 ? 16 : 32));
     }
     const m = metrics.meter;
+    sampleRate = metrics.sr;
     const row = {
       seconds: metrics.length / metrics.sr, integrated: r1(m.integrated), laptop: r1(m.laptop), momentaryMax: r1(m.momentaryMax),
-      shortTermMax: r1(m.shortTermMax), shortTermMin: r1(m.shortTermMin), lra: r1(m.lra), samplePeak: r1(m.samplePeak), truePeak: r1(m.truePeak),
+      shortTermMax: r1(m.shortTermMax), shortTermMin: r1(m.shortTermMin), lra: r1(m.lra), samplePeak: r1(m.samplePeak), truePeak: m.truePeak,
       breaths: info.breaths.length, strikes: info.strikes.length, phrases: info.phrases.map(r1), ms: Date.now() - t0,
       octaveBands: m.octaveBands.map((b) => ({ hz: b.hz, power: b.power, db: b.db })),
       centroid: r1(m.centroid), flatness: r3(m.flatness), crest: r1(m.crest),
@@ -218,8 +250,6 @@ try {
     };
     if (name === "storm-near") {
       row.nearClaps = info.log.filter((e) => e.kind === "thunder" && e.ok).length;
-      // Gate the new peak case before display rounding can hide an over.
-      row.truePeak = m.truePeak;
     }
     if (info.horns.length && metrics.cue) {
       // the stale cue over the harbour it sounds over (S1): the floor from the end of the on-ramp, clear of every blast
@@ -243,11 +273,11 @@ try {
   }
   const bank = await page.evaluate(() => window.__mix.bankTiming());
 
-  const T = mixTargets(scenes, { stage });
+  const T = mixTargets(scenes, explicitScenes ? { stage, requiredScenes: want } : { stage });
   const report = {
     label, stage, mute, url: base, date: new Date().toISOString(), browser: browser.version(), checkout: identity, apiRequests: api,
-    ephemeralServer: spawned, seed: await page.evaluate(() => window.__mix.SEED), sampleRate: 48000, scenes, bank, targets: T,
-    pass: T.every((t) => t.pass !== false),
+    ephemeralServer: spawned, seed: await page.evaluate(() => window.__mix.SEED), sampleRate, scenes, bank, targets: T,
+    pass: T.every((t) => t.pass !== false) && api.length === 0,
     ...(wavDir ? { wavDir, wavBits: wav16 ? 16 : 32 } : {}),
     ...(snapshotReceipt ? { snapshot: { digest: snapshotReceipt.digest, canonicalDigest: snapshotReceipt.canonicalDigest, receipt: "v3-snapshot-receipt.json" } } : {}),
     ...(audit ? {
@@ -270,5 +300,6 @@ try {
 } catch (e) {
   console.error(e);
   code = 2;
+} finally {
+  await finish(code);
 }
-await finish(code);

@@ -93,7 +93,9 @@ export class LookaheadLimiter {
   /**
    * Processes one render quantum (or any block) in place into outputChannels.
    * Empty inputs, zero-length channels and mono-to-stereo layouts are safe:
-   * empty input writes silence and never throws or emits NaN.
+   * empty input still advances the delay line with implicit zeros so a
+   * lookahead tail drains cleanly instead of freezing stale samples, and never
+   * throws or emits NaN.
    */
   process(
     inputChannels: readonly (Float32Array | null | undefined)[] = [],
@@ -102,31 +104,34 @@ export class LookaheadLimiter {
     if (!outputChannels || outputChannels.length === 0) return;
 
     let outputFrameCount = 0;
-    for (const channel of outputChannels) {
+    for (let index = 0; index < outputChannels.length; index += 1) {
+      const channel = outputChannels[index];
       if (channel && channel.length > outputFrameCount) outputFrameCount = channel.length;
     }
     if (outputFrameCount === 0) return;
 
     let inputFrameCount = 0;
-    for (const channel of inputChannels) {
+    for (let index = 0; index < inputChannels.length; index += 1) {
+      const channel = inputChannels[index];
       if (channel && channel.length > inputFrameCount) inputFrameCount = channel.length;
     }
-    if (inputFrameCount === 0) {
-      for (const channel of outputChannels) {
-        if (channel && channel.length > 0) channel.fill(0);
-      }
-      return;
-    }
 
-    const frameCount = Math.min(outputFrameCount, inputFrameCount);
+    // With no input frames the limiter still processes implicit silence for
+    // the output block, draining the lookahead delay line and releasing gain.
+    const frameCount = inputFrameCount > 0 ? Math.min(outputFrameCount, inputFrameCount) : outputFrameCount;
     const inputChannelCount = inputChannels.length;
     const outputChannelCount = outputChannels.length;
     const channelCount = Math.max(inputChannelCount, outputChannelCount);
     this.ensureChannelState(channelCount);
 
-    const primaryInput = inputChannels.find(
-      (channel): channel is Float32Array => Boolean(channel && channel.length > 0),
-    ) ?? null;
+    let primaryInput: Float32Array | null = null;
+    for (let index = 0; index < inputChannelCount; index += 1) {
+      const channel = inputChannels[index];
+      if (channel && channel.length > 0) {
+        primaryInput = channel;
+        break;
+      }
+    }
     const lookahead = this.lookaheadSamples;
     const minCapacity = this.minCapacity;
     const sampleScratch = this.sampleScratch;
@@ -205,7 +210,8 @@ export class LookaheadLimiter {
     }
 
     this.sampleIndex = frameIndex;
-    for (const channel of outputChannels) {
+    for (let index = 0; index < outputChannelCount; index += 1) {
+      const channel = outputChannels[index];
       if (channel && channel.length > frameCount) channel.fill(0, frameCount);
     }
   }
@@ -242,6 +248,8 @@ const ProcessorBase: ProcessorBaseConstructor =
 
 export class PharosLookaheadLimiterProcessor extends ProcessorBase {
   private readonly limiter: LookaheadLimiter;
+  /** Samples left to drain from the lookahead delay line after upstream input stops. */
+  private drainRemaining = 0;
 
   constructor() {
     super();
@@ -255,37 +263,47 @@ export class PharosLookaheadLimiterProcessor extends ProcessorBase {
     const input = inputs?.[0];
     const output = outputs?.[0];
     if (!output || output.length === 0) return true;
-    if (!input || input.length === 0) {
-      for (const channel of output) {
-        if (channel && channel.length > 0) channel.fill(0);
-      }
-      return true;
-    }
-
-    let hasInput = false;
-    for (const channel of input) {
-      if (channel && channel.length > 0) {
-        hasInput = true;
-        break;
-      }
-    }
-    if (!hasInput) {
-      for (const channel of output) {
-        if (channel && channel.length > 0) channel.fill(0);
-      }
-      return true;
-    }
 
     let hasOutput = false;
-    for (const channel of output) {
+    let outputFrameCount = 0;
+    for (let index = 0; index < output.length; index += 1) {
+      const channel = output[index];
       if (channel && channel.length > 0) {
         hasOutput = true;
-        break;
+        if (channel.length > outputFrameCount) outputFrameCount = channel.length;
       }
     }
     if (!hasOutput) return true;
 
+    let hasInput = false;
+    if (input && input.length > 0) {
+      for (let index = 0; index < input.length; index += 1) {
+        const channel = input[index];
+        if (channel && channel.length > 0) {
+          hasInput = true;
+          break;
+        }
+      }
+    }
+
+    if (!hasInput) {
+      if (this.drainRemaining > 0) {
+        // Feed implicit zeros through the limiter so the 2.5 ms lookahead tail
+        // leaves the delay line while the envelope releases smoothly.
+        this.limiter.process([], output);
+        this.drainRemaining -= outputFrameCount;
+        if (this.drainRemaining < 0) this.drainRemaining = 0;
+      } else {
+        for (let index = 0; index < output.length; index += 1) {
+          const channel = output[index];
+          if (channel && channel.length > 0) channel.fill(0);
+        }
+      }
+      return true;
+    }
+
     this.limiter.process(input, output);
+    this.drainRemaining = this.limiter.lookaheadSamples;
     return true;
   }
 }

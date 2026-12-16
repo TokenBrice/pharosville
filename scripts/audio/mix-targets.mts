@@ -70,11 +70,15 @@ const P1_REQUIRED = [
   "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
   "breath-12", "breath-4", "breath-2.5", "breath-1.2",
 ] as const;
+const LEGACY_REQUIRED = [
+  "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
+  "music-alone", "breath-12", "breath-4", "breath-2.5", "breath-1.2",
+] as const;
 const P2_REQUIRED = [...P1_REQUIRED, "music-alone", "music-on"] as const;
 const P3_REQUIRED = [...P2_REQUIRED, "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview"] as const;
 
 export const STAGE_REQUIRED_SCENES: Record<MixStage, readonly string[]> = {
-  legacy: [],
+  legacy: LEGACY_REQUIRED,
   "p1-ambience": P1_REQUIRED,
   "p2-music": P2_REQUIRED,
   "p3-full": P3_REQUIRED,
@@ -197,13 +201,19 @@ function addInfoMetrics(scenes: Record<string, MixRow>, target: (id: string, goa
 }
 
 function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void, stage: MixStage): void {
+  const calm = scenes.calm?.integrated ?? null;
+  target("calm-loudness", "calm −33 ± 1.5 LUFS", calm == null ? null : r1(calm), calm != null && Number.isFinite(calm) && calm >= -34.5 && calm <= -31.5);
   const onsetRow = [scenes.first10s, scenes.calm, ...Object.values(scenes)].find((r) => r && onsetOf(r).firstOnsetSec !== undefined);
   const onset = onsetOf(onsetRow).firstOnsetSec;
   target("arrival-onset", "arrival onset ≤ 4.0 s", onset == null ? null : r3(onset), onset != null && onset <= 4.0);
   for (const [s, row] of Object.entries(scenes)) {
-    const sirenCount = sirenCountOf(row);
-    target(`${s}-siren-scan`, "sirenScan = 0 narrowband peaks", sirenCount ?? null, sirenCount === 0);
-    target(`${s}-flatness-mix`, "100–4k flatness ≤ 0.40 (mix)", row.flatness == null ? null : r3(row.flatness), row.flatness != null && row.flatness <= 0.40);
+    // stationary musical notes are expected in the music-only render, not sirens
+    if (s !== "music-alone") {
+      const sirenCount = sirenCountOf(row);
+      target(`${s}-siren-scan`, "sirenScan = 0 narrowband peaks", sirenCount ?? null, sirenCount === 0);
+    }
+    const flat = row.flatness;
+    target(`${s}-flatness-mix`, "100–4k flatness ≤ 0.40 (mix)", flat == null ? null : r3(flat), flat != null && Number.isFinite(flat) && flat <= 0.40);
     const laptopLoss = laptopLossOf(row);
     target(`${s}-laptop-loss`, "laptop loss ≤ 1.5 LU", laptopLoss == null ? null : r1(laptopLoss), laptopLoss != null && laptopLoss <= 1.5);
     const monoLoss = row.monoFoldLoss;
@@ -226,19 +236,18 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   const program = scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"];
   const pInt = program?.integrated;
   target("program-loudness", "program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
+  target("calm-harbour-music", "calm harbour music program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
   const stemRow = scenes["music-on"] ?? scenes["music-alone"] ?? scenes.calm;
   const stem = stemRow?.stemSnr;
-  let diff = stem?.integratedDiff;
-  if (diff == null && stemRow?.integrated != null && scenes.calm?.integrated != null) diff = stemRow.integrated - scenes.calm.integrated;
+  const diff = stem?.integratedDiff;
   target("music-ambience-integrated", "music − ambience +3 … +9 LU integrated", diff == null || !Number.isFinite(diff) ? null : r1(diff), diff != null && Number.isFinite(diff) && diff >= 3 && diff <= 9);
-  const activeDiff = stemRow?.activeDiff ?? stem?.activeDiff;
-  const activeShare = stem?.activeShare;
-  const activeValue = activeDiff ?? activeShare;
-  const activePass = activeDiff != null ? activeDiff >= 4 : activeShare != null ? activeShare >= 0.5 : false;
-  target("music-ambience-active", "music over ambience ≥ +4 LU in active windows", activeValue == null ? null : r3(activeValue), activePass);
+  const activeDiff = stemRow?.activeDiff ?? stem?.activeDiff ?? null;
+  target("music-ambience-active-lu", "≥ +4 LU", activeDiff == null ? null : r1(activeDiff), activeDiff != null && Number.isFinite(activeDiff) && activeDiff >= 4);
+  const activeShare = stem?.activeShare ?? null;
+  target("music-ambience-active-share", "≥ 70 %", activeShare == null ? null : r3(activeShare), activeShare != null && Number.isFinite(activeShare) && activeShare >= 0.7);
   const musicRow = scenes["music-alone"] ?? scenes["music-on"];
   const mFlat = musicRow?.flatness;
-  target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && mFlat <= 0.22);
+  target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && Number.isFinite(mFlat) && mFlat <= 0.22);
   const chromaRow = scenes["music-alone"] ?? scenes["music-on"] ?? program;
   const share = chromaRow ? chromaShare(chromaRow) : undefined;
   target("chroma-in-scale", "200–2k chroma ≥ 60 % in scale", share == null ? null : r3(share), share != null && share >= 0.6);
@@ -250,6 +259,7 @@ export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOpt
   const T: MixTarget[] = [];
   const target = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => T.push({ id, goal, value, pass });
 
+  if (Object.keys(scenes).length === 0) target("scenes-empty", "at least one rendered scene present", null, false);
   const required = options.requiredScenes ?? STAGE_REQUIRED_SCENES[stage];
   for (const name of required) {
     if (!Object.hasOwn(scenes, name) || scenes[name] == null) target(`${name}-missing`, "required scene present", null, false);
@@ -260,7 +270,7 @@ export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOpt
     addInfoMetrics(scenes, target);
     return T;
   }
-  addLegacyGates(scenes, target, stage === "p1-ambience", stage === "p1-ambience");
+  addLegacyGates(scenes, target, stage === "p1-ambience", false);
   addStagedCommon(scenes, target, stage);
   if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target);
   return T;

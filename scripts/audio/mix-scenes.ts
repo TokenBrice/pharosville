@@ -21,7 +21,7 @@ import { SEA_STATES } from "../../src/harbour/ocean/waves";
 import { showerEnvelope, targetsForLevel } from "../../src/harbour/weather/director";
 import { gust } from "../../src/harbour/weather/gust";
 // @ts-expect-error -- Vite/Node resolve the .mts source; this tsconfig does not enable allowImportingTsExtensions.
-import { cueOverFloor, energyAbove, inScaleShare, meter, meterFull, onsets, type MeterFull, type OctaveBand } from "./loudness.mts";
+import { cueOverFloor, energyAbove, inScaleShare, meterFull, monoFoldLoss, onsets, type MeterFull, type OctaveBand } from "./loudness.mts";
 // @ts-expect-error -- same: direct .mts imports are resolved by Vite (and tsx in Node).
 import { V3_SNAPSHOTS, type SnapshotName, type V3Snapshot } from "./v3-snapshots.mts";
 
@@ -91,7 +91,11 @@ export const SCENES: Record<string, Scene> = {
   "storm-near": { seconds: 40, stepped: true, inputs: day("heart", 4, 3), strikes: [{ t: 12, km: 2, intensity: 1, pan: 0 }], breath: beam, log: true },
   // stale data: the fog and the foghorn; no analytical surf, no Mint, no breath (the PSI reading is stale too)
   stale: {
-    seconds: 40, stepped: true, inputs: (t) => ({ ...day("heart", 0, 0)(t), ...weatherInputs(undefined, { weights: [0, 0, 1, 0] }, 0.3, 0), fog: 1, sea: NEUTRAL_SEA, seaAvailable: false, mintAvailable: false, burnRate: 0 }),
+    seconds: 40, stepped: true, inputs: (t) => ({
+      ...day("heart", 0, 0)(t), ...weatherInputs(undefined, { weights: [0, 0, 1, 0] }, 0.3, 0),
+      fog: 1, sea: NEUTRAL_SEA, seaAvailable: false, mintAvailable: false, burnRate: 0,
+      fire: 0, firePan: 0, psiLit: false,
+    }),
   },
   night: { seconds: 40, stepped: true, inputs: (t) => ({ ...day("heart", 0, 0)(t), night: 1, hour: 23, clock: 23 }), breath: beam },
   "music-on": { seconds: 40, stepped: true, inputs: day("heart", 0, 0), breath: beam, music: true },
@@ -287,11 +291,9 @@ export function meterScene(name: string): SceneMetrics {
   const cueRaw = rec.info.horns.length ? cueOverFloor(m.momentary, m.shortTerm, rec.info.horns, HORN_SPAN, 2) : null;
   const cue = cueRaw ? { floor: fin(cueRaw.floor), levels: cueRaw.levels.map(fin), over: fin(cueRaw.over) } : null;
   const onset = onsets(channels, SR);
-  const [L, R] = channels;
-  const mono = new Float32Array(L.length);
-  for (let i = 0; i < L.length; i++) mono[i] = (L[i] + R[i]) / 2;
-  const monoMeter = meter([mono], SR);
-  const integrated = fin(m.integrated), laptop = fin(m.laptop), monoIntegrated = fin(monoMeter.integrated);
+  const [L] = channels;
+  const integrated = fin(m.integrated), laptop = fin(m.laptop);
+  const foldLoss = fin(monoFoldLoss(channels, SR));
   return {
     sr: SR,
     length: L.length,
@@ -302,7 +304,7 @@ export function meterScene(name: string): SceneMetrics {
     chromaInScale: inScaleShare(m.chroma12, MUSIC_SCALE_PCS),
     onsets: { firstOnsetSec: fin(onset.firstOnsetSec), arrivalCentroidHz: fin(onset.arrivalCentroidHz) },
     laptopLoss: integrated != null && laptop != null ? integrated - laptop : null,
-    monoFoldLoss: integrated != null && monoIntegrated != null ? integrated - monoIntegrated : null,
+    monoFoldLoss: foldLoss,
   };
 }
 

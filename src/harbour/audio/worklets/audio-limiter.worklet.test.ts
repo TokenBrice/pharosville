@@ -169,6 +169,51 @@ describe("pharos lookahead limiter DSP", () => {
     expect(processor.process([[new Float32Array(128).fill(2)]], [processorOut])).toBe(true);
     expect(peakOf(processorOut)).toBeLessThanOrEqual(LIMITER_CEILING + 1e-6);
   });
+
+  it("drains the 2.5 ms lookahead tail on an empty block and emits no stale samples on the next block", () => {
+    const lookahead = Math.max(1, Math.round(SAMPLE_RATE * LIMITER_LOOKAHEAD_SECONDS));
+    const block = 128;
+    const processor = new PharosLookaheadLimiterProcessor();
+    const hot = [new Float32Array(block).fill(0.5), new Float32Array(block).fill(0.5)];
+    const firstOut = [new Float32Array(block), new Float32Array(block)];
+    expect(processor.process([hot], [firstOut])).toBe(true);
+    expect(firstOut[0][0]).toBe(0);
+    expect(firstOut[0][lookahead - 1]).toBe(0);
+    expect(firstOut[0][lookahead]).toBeCloseTo(0.5, 6);
+    expect(firstOut[0][block - 1]).toBeCloseTo(0.5, 6);
+
+    // input -> empty: the delayed lookahead tail leaves the delay line now
+    const drainOut = [new Float32Array(block), new Float32Array(block)];
+    expect(processor.process([], [drainOut])).toBe(true);
+    expect(drainOut[0][0]).toBeCloseTo(0.5, 6);
+    expect(drainOut[0][lookahead - 1]).toBeCloseTo(0.5, 6);
+    expect(drainOut[0][lookahead]).toBe(0);
+    expect(drainOut[0][block - 1]).toBe(0);
+    expect(drainOut[1][0]).toBeCloseTo(0.5, 6);
+    expect(drainOut[1][lookahead]).toBe(0);
+
+    // empty -> input: the next non-empty block starts with zeros, never stale samples
+    const fresh = [new Float32Array(block).fill(0.25), new Float32Array(block).fill(0.25)];
+    const nextOut = [new Float32Array(block), new Float32Array(block)];
+    expect(processor.process([fresh], [nextOut])).toBe(true);
+    for (let frame = 0; frame < lookahead; frame += 1) {
+      expect(nextOut[0][frame]).toBe(0);
+      expect(nextOut[1][frame]).toBe(0);
+    }
+    expect(nextOut[0][lookahead]).toBeCloseTo(0.25, 6);
+    expect(nextOut[0][block - 1]).toBeCloseTo(0.25, 6);
+
+    // the pure DSP process() also treats empty input as implicit zero frames
+    const limiter = new LookaheadLimiter(SAMPLE_RATE);
+    const input = new Float32Array(block).fill(0.5);
+    const out = new Float32Array(block);
+    limiter.process([input], [out]);
+    const tail = new Float32Array(block);
+    limiter.process([], [tail]);
+    expect(tail[0]).toBeCloseTo(0.5, 6);
+    expect(tail[lookahead - 1]).toBeCloseTo(0.5, 6);
+    expect(tail[lookahead]).toBe(0);
+  });
 });
 
 describe("audio limiter worklet CSP source contract", () => {
