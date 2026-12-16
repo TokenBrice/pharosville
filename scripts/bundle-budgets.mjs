@@ -122,7 +122,8 @@ export const bundleBudgets = {
     pattern: /^mount-[A-Za-z0-9_-]+\.css$/,
     // 2026-12-16 Phase 0C: the lazy UI mount stylesheet was emitted as
     // mount-[hash].css and had no budget of its own — it escaped the
-    // harbour-app-*.css rule entirely. Measured 52,506 B raw / 11,694 B gzip.
+    // harbour-app-*.css rule entirely. Measured 52,506 B raw / 11,833 B gzip
+    // (304 B gzip headroom against the 54,098 / 12,137 B envelope; 1,592 B raw).
     // Cap matches the existing 54,098 raw / 12,137 gzip envelope (measured +
     // ~3% raw / ~4% gzip), with no shared headroom for lazy stylesheets.
     maxRawBytes: 54_098,

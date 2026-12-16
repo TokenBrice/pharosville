@@ -26,7 +26,7 @@ describe("harbour sound: weather and season inputs", () => {
 
   it("prefers the eased gusting windNow, and exposes dewsKnown, recovery and the precipitation gate", () => {
     const i = weatherInputs(
-      { state: { level: 2.4, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } }, precip: { rain: 0.15, snow: 0 } },
+      { state: { level: 1.2, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } }, recoveryLine: "Recovered from Warning just now", precip: { rain: 0.15, snow: 0 } },
       undefined, 0.3, 0,
     );
     expect(i).toMatchObject({ wind: 0.77, dewsKnown: true, recovery: true });
@@ -41,6 +41,25 @@ describe("harbour sound: weather and season inputs", () => {
     expect(weatherInputs({ precip: { rain: 0, snow: 1 } }, undefined, 0.3, 0).precipGate).toBe(1);
     expect(weatherInputs({ precip: { rain: 0.15, snow: 0.5 } }, undefined, 0.3, 0).precipGate)
       .toBeGreaterThan(weatherInputs({ precip: { rain: 0.15, snow: 0 } }, undefined, 0.3, 0).precipGate!);
+  });
+
+  it("recovery follows the live 210 s recoveryLine, clearing on expiry or when a new storm rises", () => {
+    const line = "Recovered from Warning just now";
+    expect(weatherInputs({ state: { level: 1.5 }, recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(true);
+    expect(weatherInputs({ state: { level: null }, recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(true);
+    // a new storm (level > 1.5) silences the recovery tone even if the line has not expired yet
+    expect(weatherInputs({ state: { level: 1.6 }, recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(false);
+    expect(weatherInputs({
+      state: { level: 2, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: line,
+    }, undefined, 0.3, 0).recovery).toBe(false);
+    // expired window (recoveryLine null) clears recovery even while state.recovery still lingers
+    expect(weatherInputs({
+      state: { level: 0, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: null,
+    }, undefined, 0.3, 0).recovery).toBe(false);
+    expect(weatherInputs({ state: { level: 0 } }, undefined, 0.3, 0).recovery).toBe(false);
+    // band-only levels obey the same <= 1.5 rule
+    expect(weatherInputs({ state: { level: null }, band: "WATCH", recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(true);
+    expect(weatherInputs({ state: { level: null }, band: "ALERT", recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(false);
   });
 });
 

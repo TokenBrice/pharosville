@@ -966,7 +966,7 @@ const mountCssBudgets = {
 };
 const mountCssAtCap = evaluateBundleBudgets([
   { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
-  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_694, rawBytes: 52_506, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_833, rawBytes: 52_506, type: "css" },
 ], {
   aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
   budgets: mountCssBudgets,
@@ -996,7 +996,7 @@ assert.equal(
 
 const lazyCssWithinCap = evaluateBundleBudgets([
   { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
-  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_694, rawBytes: 52_506, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_833, rawBytes: 52_506, type: "css" },
   { fileName: "sound-popover-abc123.css", gzipBytes: 700, rawBytes: 1_900, type: "css" },
 ], {
   aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
@@ -1009,7 +1009,7 @@ assert.equal(lazyCssWithinCap.lazyCss.gzipBytes, 700);
 
 const lazyCssOverCap = evaluateBundleBudgets([
   { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
-  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_694, rawBytes: 52_506, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_833, rawBytes: 52_506, type: "css" },
   { fileName: "sound-popover-abc123.css", gzipBytes: 801, rawBytes: 2_049, type: "css" },
 ], {
   aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },

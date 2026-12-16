@@ -281,6 +281,47 @@ describe("sound feed: v3 landmarks and grounded trees", () => {
       expect(feeder.feed(0).treesPan).toBeGreaterThan(0.3);
     } finally { feeder.dispose(); }
   });
+
+  it("anchors multi-part island trees at the centroid of the largest land part, not the raw island center", () => {
+    const layout = {
+      camera: CAM,
+      islands: [
+        {
+          id: "island-tron", center: [-700, 200],
+          land: [
+            { outer: rect(-700, 200, 12, 12), holes: [] },
+            { outer: rect(200, -40, 60, 40), holes: [] },
+            { outer: rect(-300, 120, 8, 8), holes: [] },
+          ],
+        },
+        {
+          id: "island-base", center: [600, 600],
+          land: [
+            { outer: rect(600, 600, 10, 10), holes: [] },
+            { outer: rect(-300, -400, 50, 30), holes: [] },
+          ],
+        },
+      ],
+    };
+    const { feeder, ctx } = world(layout);
+    try {
+      // the largest part's area centroid (200, -40), not the raw center (-700, 200) or a small part
+      place(ctx, 200, 0, -40);
+      let inputs = feeder.feed(0);
+      expect(inputs.trees).toBeGreaterThan(0.99);
+      expect(inputs.treesPan).toBeCloseTo(0, 5);
+      // raw centers sit in open water: almost no tree voice there
+      place(ctx, -700, 0, 200);
+      expect(feeder.feed(0).trees).toBeLessThan(0.1);
+      place(ctx, 600, 0, 600);
+      expect(feeder.feed(0).trees).toBeLessThan(0.1);
+      // the second island's largest part centroid (-300, -400)
+      place(ctx, -300, 0, -400);
+      inputs = feeder.feed(0);
+      expect(inputs.trees).toBeGreaterThan(0.99);
+      expect(inputs.treesPan).toBeCloseTo(0, 5);
+    } finally { feeder.dispose(); }
+  });
 });
 
 describe("sound feed: the Pharos fire truth", () => {
@@ -328,6 +369,29 @@ describe("sound feed: the Pharos fire truth", () => {
     try {
       expect(feeder.feed(0)).toMatchObject({ psiLit: true });
       expect(feeder.feed(0).fire).toBeGreaterThan(0.99);
+    } finally { feeder.dispose(); }
+  });
+
+  it("scales fire smoothly with litLevel and stale fog while keeping the strict gate", () => {
+    const { services, feeder, ctx } = world({ camera: CAM, pharos: { position: [0, 0, 0], rotationY: 0 } });
+    const lighthouse = { lanternPosition: { x: 0, y: 82, z: 0 }, lit: true, litLevel: 1 };
+    const readings = { psi: { lit: true, reach: 0.5 }, fog: 0 };
+    services.set("lighthouse", lighthouse as unknown as ServiceMap["lighthouse"]);
+    services.set("readings", readings as unknown as ServiceMap["readings"]);
+    place(ctx, 0, 82, 0);
+    try {
+      const clear = feeder.feed(0).fire ?? 0;
+      expect(clear).toBeGreaterThan(0.99);
+      readings.fog = 0.7;
+      const fading = feeder.feed(0).fire ?? 0;
+      expect(fading).toBeGreaterThan(0);
+      expect(fading).toBeLessThan(clear);
+      readings.fog = 0;
+      lighthouse.litLevel = 0.5;
+      expect(feeder.feed(0).fire).toBeCloseTo(0.5 * clear, 5);
+      lighthouse.litLevel = 1;
+      readings.fog = 0.85;
+      expect(feeder.feed(0).fire).toBe(0);
     } finally { feeder.dispose(); }
   });
 });
@@ -419,7 +483,8 @@ describe("sound feed: explicit weather and truth flags", () => {
       } as unknown as ServiceMap["model"]);
       services.set("ocean", { shared: { uSea: { value: { x: 0.4, y: 0.5, z: 0.2, w: 0.6 } } } } as unknown as ServiceMap["ocean"]);
       services.set("weather", {
-        state: { level: 3, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } },
+        state: { level: 1, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } },
+        recoveryLine: "Recovered from Warning just now",
         precip: { rain: 0.15, snow: 0 },
       } as unknown as ServiceMap["weather"]);
       inputs = feeder.feed(0);
@@ -436,6 +501,31 @@ describe("sound feed: explicit weather and truth flags", () => {
       expect(feeder.feed(0)).toMatchObject({ pegCurrent: false, seaAvailable: false });
     } finally { feeder.dispose(); }
   });
+
+  it("clears recovery when the 210 s recoveryLine expires or a new storm rises", () => {
+    const { services, feeder } = world();
+    const line = "Recovered from Warning just now";
+    try {
+      services.set("weather", {
+        state: { level: 0.8, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: line,
+      } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(true);
+      // expired window while state.recovery still lingers
+      services.set("weather", {
+        state: { level: 0.8, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: null,
+      } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(false);
+      // a new storm (level > 1.5) rises during the line's window
+      services.set("weather", {
+        state: { level: 2, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: line,
+      } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(false);
+      services.set("weather", { state: { level: 1.5 }, recoveryLine: line } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(true);
+      services.set("weather", { state: { level: null }, recoveryLine: line } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(true);
+    } finally { feeder.dispose(); }
+  });
 });
 
 describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", () => {
@@ -444,7 +534,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
       // toro present and lit: rings even without any model wrecks
       let w = world();
       (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
-      w.services.set("life", { toro: { count: 2, clock: 1 } } as unknown as ServiceMap["life"]);
+      w.services.set("life", { toro: { count: 2, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
       w.feeder.feed(0);
       expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
       w.feeder.feed(0);
@@ -454,7 +544,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
       // toro present and dark: silent even when a dead wreck's anniversary is in the model
       w = world();
       (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
-      w.services.set("life", { toro: { count: 0, clock: 1 } } as unknown as ServiceMap["life"]);
+      w.services.set("life", { toro: { count: 0, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
       w.services.set("model", { boats: [], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
       w.feeder.feed(0);
       expect(w.spies.anniversary).not.toHaveBeenCalled();
@@ -476,6 +566,32 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
       expect(w.spies.anniversary).not.toHaveBeenCalled();
       w.feeder.dispose();
     } finally { /* feeders disposed per case */ }
+  });
+
+  it("waits for toro.checked and stays armed while dark, ringing once a later clock bump brings lanterns", () => {
+    const { services, feeder, spies } = world();
+    (feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+    const toro = { count: 0, clock: 0, checked: false };
+    services.set("life", { toro } as unknown as ServiceMap["life"]);
+    try {
+      // 12 s already passed, but the model read has not landed yet
+      feeder.feed(0);
+      expect(spies.anniversary).not.toHaveBeenCalled();
+      // an unchecked count is not truth yet
+      toro.count = 3;
+      feeder.feed(0);
+      expect(spies.anniversary).not.toHaveBeenCalled();
+      // first checked read is dark: keep watching (never latch rang)
+      toro.count = 0; toro.clock = 1; toro.checked = true;
+      feeder.feed(0);
+      expect(spies.anniversary).not.toHaveBeenCalled();
+      // a later recheck bumps the clock and brings the anniversary lanterns
+      toro.count = 3; toro.clock = 2;
+      feeder.feed(0);
+      expect(spies.anniversary).toHaveBeenCalledTimes(1);
+      feeder.feed(0);
+      expect(spies.anniversary).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
   });
 });
 
@@ -501,11 +617,12 @@ describe("sound feed: late subscriber and passing hulls", () => {
     } finally { feeder.dispose(); }
   });
 
-  function withSim(ids?: string[]) {
+  function withSim(ids?: string[], n = ids?.length ?? 1) {
     const w = world();
     place(w.ctx, 0, 0, 0);
     const pose: { count: number; ids?: string[]; position: Float32Array; heading: Float32Array; speed: Float32Array; phase: Uint8Array } = {
-      count: 1, ...(ids ? { ids } : {}), position: new Float32Array(3), heading: new Float32Array(1), speed: new Float32Array(1), phase: new Uint8Array(1),
+      count: n, ...(ids ? { ids } : {}),
+      position: new Float32Array(n * 3), heading: new Float32Array(n), speed: new Float32Array(n), phase: new Uint8Array(n),
     };
     w.services.set("sim", { pose } as unknown as ServiceMap["sim"]);
     return { ...w, pose };
@@ -553,6 +670,40 @@ describe("sound feed: late subscriber and passing hulls", () => {
       pose.position[0] = 100;
       feeder.feed(0);
       pose.position[0] = 30;
+      feeder.feed(0);
+      expect(spies.passing).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+
+  it("prunes hulls that leave the pose, so their return seeds a fresh distance instead of a false crossing", () => {
+    const { feeder, spies, pose } = withSim(["a", "b"]);
+    pose.phase[0] = 2; pose.speed[0] = 2;
+    pose.phase[1] = 2; pose.speed[1] = 2;
+    const maps = feeder as unknown as { passD: Map<string, number>; passGenMap: Map<string, number> };
+    try {
+      // seed both hulls outside the passing radius
+      pose.position[0] = 100; pose.position[3] = 100;
+      feeder.feed(0);
+      expect(spies.passing).not.toHaveBeenCalled();
+      expect(maps.passD.size).toBe(2);
+      // b leaves the pose: its cached distance and generation are pruned in place
+      pose.count = 1;
+      feeder.feed(0);
+      feeder.feed(0);
+      expect(maps.passD.has("b")).toBe(false);
+      expect(maps.passGenMap.has("b")).toBe(false);
+      expect(maps.passD.size).toBe(1);
+      expect(spies.passing).not.toHaveBeenCalled();
+      // b returns already inside PASS_RADIUS: seeded anew, never a false crossing from its old 100 m reading
+      pose.count = 2; pose.position[3] = 30;
+      feeder.feed(0);
+      feeder.feed(0);
+      expect(spies.passing).not.toHaveBeenCalled();
+      // after an outside reading it crosses genuinely once
+      pose.position[3] = 100;
+      feeder.feed(0);
+      expect(spies.passing).not.toHaveBeenCalled();
+      pose.position[3] = 30;
       feeder.feed(0);
       expect(spies.passing).toHaveBeenCalledTimes(1);
     } finally { feeder.dispose(); }
@@ -627,18 +778,19 @@ describe("thin service exposures for audio", () => {
       } as unknown as EngineContext;
       const sys = new LifeSystem();
       await sys.init(ctx);
-      const life = services.get("life") as { readonly toro?: { readonly count: number; readonly clock: number } };
-      expect(life.toro).toEqual({ count: 0, clock: 0 });
+      const life = services.get("life") as { readonly toro?: { readonly count: number; readonly clock: number; readonly checked: boolean } };
+      expect(life.toro).toEqual({ count: 0, clock: 0, checked: false });
+      expect(life.toro).toBe(life.toro);
       const model = services.get("model") as { readings: { wrecks: Array<{ id: string; deathDate: string }> } };
       model.readings.wrecks = [{ id: "gone", deathDate: anniversaryDate() }];
       sys.update({ delta: 1 / 60 } as FrameState, ctx);
-      expect(life.toro).toEqual({ count: 3, clock: 1 });
+      expect(life.toro).toEqual({ count: 3, clock: 1, checked: true });
       // rechecking without a change does not bump the clock
       sys.update({ delta: 21 } as FrameState, ctx);
-      expect(life.toro).toEqual({ count: 3, clock: 1 });
+      expect(life.toro).toEqual({ count: 3, clock: 1, checked: true });
       model.readings.wrecks = [];
       sys.update({ delta: 21 } as FrameState, ctx);
-      expect(life.toro).toEqual({ count: 0, clock: 2 });
+      expect(life.toro).toEqual({ count: 0, clock: 2, checked: true });
       sys.dispose(ctx);
     } finally { vi.unstubAllGlobals(); }
   });
