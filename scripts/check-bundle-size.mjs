@@ -85,9 +85,39 @@ export function evaluateBundleBudgets(chunks, {
     errors.push(`Total JS is ${formatBytes(jsGzipBytes)} gzip; budget is ${formatBytes(aggregate.maxJsGzipBytes)}.`);
   }
 
+  const lazyCssChunks = chunks.filter(
+    (chunk) => chunk.type === "css"
+      && !Object.values(budgets).some((budget) => budget.pattern.test(basename(chunk.fileName))),
+  );
+  const lazyCssRawBytes = sum(lazyCssChunks, "rawBytes");
+  const lazyCssGzipBytes = sum(lazyCssChunks, "gzipBytes");
+  if (
+    typeof aggregate.maxLazyCssRawBytes === "number"
+    && lazyCssRawBytes > aggregate.maxLazyCssRawBytes
+  ) {
+    errors.push(
+      `Lazy CSS is ${formatBytes(lazyCssRawBytes)} raw; budget is ${formatBytes(aggregate.maxLazyCssRawBytes)}.`,
+    );
+  }
+  if (
+    typeof aggregate.maxLazyCssGzipBytes === "number"
+    && lazyCssGzipBytes > aggregate.maxLazyCssGzipBytes
+  ) {
+    errors.push(
+      `Lazy CSS is ${formatBytes(lazyCssGzipBytes)} gzip; budget is ${formatBytes(aggregate.maxLazyCssGzipBytes)}.`,
+    );
+  }
+
   return {
     checks,
     errors,
+    lazyCss: {
+      chunks: lazyCssChunks.map((chunk) => chunk.fileName),
+      gzipBytes: lazyCssGzipBytes,
+      maxGzipBytes: typeof aggregate.maxLazyCssGzipBytes === "number" ? aggregate.maxLazyCssGzipBytes : null,
+      maxRawBytes: typeof aggregate.maxLazyCssRawBytes === "number" ? aggregate.maxLazyCssRawBytes : null,
+      rawBytes: lazyCssRawBytes,
+    },
     totals: {
       cssGzipBytes: sum(chunks.filter((chunk) => chunk.type === "css"), "gzipBytes"),
       cssRawBytes: sum(chunks.filter((chunk) => chunk.type === "css"), "rawBytes"),
@@ -120,6 +150,11 @@ function main() {
   }
   console.log(`Total JS: ${formatBytes(result.totals.jsRawBytes)} raw / ${formatBytes(result.totals.jsGzipBytes)} gzip`);
   console.log(`Total CSS: ${formatBytes(result.totals.cssRawBytes)} raw / ${formatBytes(result.totals.cssGzipBytes)} gzip`);
+  if (result.lazyCss.chunks.length > 0) {
+    console.log(
+      `Lazy CSS: ${result.lazyCss.chunks.join(", ")} ${formatBytes(result.lazyCss.rawBytes)} raw / ${formatBytes(result.lazyCss.gzipBytes)} gzip`,
+    );
+  }
 
   if (result.errors.length > 0) {
     console.error("Bundle size check failed:");
