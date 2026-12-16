@@ -103,6 +103,44 @@ const guardedEnvKeys = [
   "PHAROS_API_KEY",
 ];
 
+export const CLAUDE_CANONICAL_GUIDANCE_LINE =
+  "`AGENTS.md` is the canonical agent guidance for this repository; keep this file aligned with it.";
+
+/**
+ * AGENTS.md is canonical; CLAUDE.md must stay identical except for exactly
+ * one canonical-guidance line. Returns [] when aligned, otherwise findings.
+ */
+export function findAgentGuideSyncProblems(agentsText, claudeText) {
+  const normalize = (text) => text.replace(/\r\n/g, "\n");
+  const agents = normalize(agentsText).split("\n");
+  const claude = normalize(claudeText).split("\n");
+  const canonicalCount = claude.filter((line) => line === CLAUDE_CANONICAL_GUIDANCE_LINE).length;
+  if (canonicalCount !== 1) {
+    return [{ id: "canonical-guidance-line-count", found: canonicalCount, expected: 1 }];
+  }
+  const claudeWithoutCanonical = claude.filter((line) => line !== CLAUDE_CANONICAL_GUIDANCE_LINE);
+  const findings = [];
+  if (agents.length !== claudeWithoutCanonical.length) {
+    findings.push({
+      id: "line-count-mismatch",
+      agentsLines: agents.length,
+      claudeLinesWithoutCanonical: claudeWithoutCanonical.length,
+    });
+  }
+  const sharedLines = Math.min(agents.length, claudeWithoutCanonical.length);
+  for (let index = 0; index < sharedLines; index += 1) {
+    if (agents[index] !== claudeWithoutCanonical[index]) {
+      findings.push({
+        id: "line-mismatch",
+        line: index + 1,
+        agents: agents[index],
+        claudeWithoutCanonical: claudeWithoutCanonical[index],
+      });
+    }
+  }
+  return findings;
+}
+
 function withEnvPatch(patch, fn) {
   const previous = new Map();
   for (const key of guardedEnvKeys) {
@@ -399,10 +437,24 @@ assert.equal(
 );
 assert.match(packageJson.scripts["validate:docs"], /check:security-headers:static/);
 assert.doesNotMatch(packageJson.scripts["validate:docs"], /check:security-headers(?!:static)/);
+assert.match(packageJson.scripts["validate"], /npm run test:script-tests/);
+for (const scriptTest of [
+  "scripts/harbour/analyze-frame.test.mjs",
+  "scripts/harbour/capture-hooks.test.mjs",
+  "scripts/harbour/capture-provenance.test.mjs",
+  "scripts/perf/first-frame-bytes.test.mjs",
+  "scripts/smoke-live.test.mjs",
+  "scripts/check-request-classifier.test.mjs",
+  "scripts/check-scenario-replay.test.mjs",
+]) {
+  assert.equal(packageJson.scripts["test:script-tests"].includes(scriptTest), true, scriptTest);
+}
 
 const deployGateSource = readFileSync(resolve("scripts/pharosville/validate-deploy-gate.mjs"), "utf8");
 assert.match(deployGateSource, /check:security-headers:static/);
 assert.doesNotMatch(deployGateSource, /check:security-headers(?!:static)/);
+assert.match(deployGateSource, /check:pharos-watch-sync/);
+assert.match(deployGateSource, /test:script-tests/);
 
 // A skipped perf tripwire still exits 0 — CI has no GPU to measure — but the
 // run must never read as if the frame time had been checked.
@@ -428,13 +480,21 @@ assert.throws(() => evaluateHarbourLoad(loadGroup(1000), { status: "PASS", group
 
 const deployWorkflowSource = readFileSync(resolve(".github/workflows/deploy-cloudflare.yml"), "utf8");
 assert.match(deployWorkflowSource, /npm run validate/);
+assert.match(deployWorkflowSource, /glslang-tools/);
+assert.match(deployWorkflowSource, /command -v glslangValidator/);
 assert.match(deployWorkflowSource, /check-security-headers\.mjs --url "\$SMOKE_UI_URL"/);
 assert.match(deployWorkflowSource, /npm run smoke:live -- --url "\$SMOKE_UI_URL"/);
 assert.match(deployWorkflowSource, /cloudflare\/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0/);
+assert.match(deployWorkflowSource, /wranglerVersion: "4\.134\.0"/);
 assert.match(deployWorkflowSource, /steps\.pages\.outputs\.deployment-url/);
 assert.match(deployWorkflowSource, /npm run test:visual:dist:dom:firefox/);
+assert.match(deployWorkflowSource, /npm run test:visual:dist:accessibility/);
 assert.match(deployWorkflowSource, /for delay in 0 5 10 15/);
 assert.doesNotMatch(deployWorkflowSource, /pages deployment list/);
+
+const syncWorkflowSource = readFileSync(resolve(".github/workflows/sync-pharos-data.yml"), "utf8");
+assert.equal((syncWorkflowSource.match(/persist-credentials: false/g) ?? []).length, 2);
+assert.match(syncWorkflowSource, /x-access-token:\$\{GH_TOKEN\}/);
 
 const releaseWorkflowSource = readFileSync(resolve(".github/workflows/release.yml"), "utf8");
 assert.match(releaseWorkflowSource, /workflow_run:/);
@@ -592,6 +652,47 @@ assert.match(
 );
 
 assert.match(packageJson.scripts["test:visual:dist:dom"], /harbour-dom\.spec\.ts .*--grep @visual-dom/);
+assert.match(packageJson.scripts["test:visual:dist:dom"], /subject-links\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:dom:firefox"], /subject-links\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist"], /overlay-accessibility\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist"], /subject-links\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:accessibility"], /overlay-accessibility\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:accessibility:firefox"], /overlay-accessibility\.spec\.ts/);
+
+assert.deepEqual(
+  findAgentGuideSyncProblems(
+    "# Agent Guide\n\nRule one.\n",
+    `# Agent Guide\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n\nRule one.\n`,
+  ),
+  [],
+);
+assert.equal(
+  findAgentGuideSyncProblems("# Agent Guide\n\nRule one.\n", "# Agent Guide\n\nRule one.\n")[0]?.id,
+  "canonical-guidance-line-count",
+);
+assert.equal(
+  findAgentGuideSyncProblems(
+    "# Agent Guide\n\nRule one.\n",
+    `# Agent Guide\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n\nRule one.\n`,
+  )[0]?.id,
+  "canonical-guidance-line-count",
+);
+assert.deepEqual(
+  findAgentGuideSyncProblems(
+    "# Agent Guide\n\nRule one.\n",
+    `# Agent Guide\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n\nRule two.\n`,
+  ).map((finding) => finding.id),
+  ["line-mismatch"],
+);
+const agentGuideProblems = findAgentGuideSyncProblems(
+  readFileSync(resolve("AGENTS.md"), "utf8"),
+  readFileSync(resolve("CLAUDE.md"), "utf8"),
+);
+assert.deepEqual(
+  agentGuideProblems,
+  [],
+  `AGENTS.md and CLAUDE.md must stay identical except for the canonical-guidance line: ${JSON.stringify(agentGuideProblems)}`,
+);
 
 assert.deepEqual(parseChangedPaths("AM src/index.ts\n D docs/pharosville/AGENT_ONBOARDING.md\n"), [
   "src/index.ts",

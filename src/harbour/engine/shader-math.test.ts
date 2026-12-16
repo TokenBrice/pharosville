@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { assembleShader, visitShaderRecipes } from "./shader-recipes";
 
 /**
  * B07 / C04 defined shader arithmetic. GLSL leaves smoothstep(e0, e1, x) undefined when e0 >= e1 and pow(x, y)
@@ -59,6 +60,12 @@ const C04_MODULES = [
   "world/aerial.ts",
   "weather/rainbow.ts",
   "weather/precip.ts",
+  "world/shaders/woodblock.ts",
+  "world/waterfalls.ts",
+  "engine/woodblock-post.ts",
+  "engine/hidden-keyline.ts",
+  "sky/woodblock-sky.ts",
+  "ocean/sail-reflections.ts",
 ];
 
 describe("B07 defined shader arithmetic: reference math", () => {
@@ -90,6 +97,59 @@ describe("B07 defined shader arithmetic: reference math", () => {
     // a gaussian lobe is symmetric about its centre (the rainbow's colour lobes, the wake's rings)
     const lobe = (x: number, c: number, w: number) => { const u = (x - c) / w; return Math.exp(-u * u); };
     for (const d of [0.01, 0.05, 0.2]) expect(lobe(0.3 - d, 0.3, 0.14)).toBeCloseTo(lobe(0.3 + d, 0.3, 0.14), 12);
+  });
+});
+
+describe("v2.1 woodblock press: MRT, keyline and tier recipe coverage", () => {
+  const recipes = new Map<string, { fragmentShader: string; defines: Record<string, string>; name: string; cacheKey: string }>();
+  visitShaderRecipes(({ id, material }) => {
+    const shader = assembleShader(material);
+    recipes.set(id, { fragmentShader: shader.fragmentShader, defines: shader.defines as Record<string, string>, name: material.name, cacheKey: material.customProgramCacheKey() });
+  });
+
+  it("covers the woodblock surface, sea, sky, post and ink-writing overlay programs in Full and Low", () => {
+    const mrt = [
+      ...["arch", "arch-pattern", "arch-instanced", "terrain", "foliage", "emissive", "veg", "groundcover"].flatMap((name) => [`woodblock/${name}/full`, `woodblock/${name}/low`]),
+      "woodblock/sea/full", "woodblock/sea/low",
+      "woodblock/sky/full", "woodblock/sky/low",
+      "sail-reflections/full", "sail-reflections/low",
+      "waterfalls/ribbon/full", "waterfalls/ribbon/low",
+      "waterfalls/mist/full", "waterfalls/mist/low",
+    ];
+    for (const id of mrt) {
+      const recipe = recipes.get(id);
+      expect(recipe, id).toBeDefined();
+      if (id.startsWith("woodblock/sea/")) expect(recipe!.fragmentShader, id).toContain("gl_FragColor = vec4(col, 1.0);");
+      else expect(recipe!.fragmentShader, id).toContain("out vec4 gColor");
+      expect(recipe!.fragmentShader, id).toMatch(/gInk\s*=/);
+    }
+    for (const id of mrt) {
+      const recipe = recipes.get(id)!;
+      if (id.endsWith("/full")) expect(recipe.defines.HB_LITE, id).toBeUndefined();
+      else expect(recipe.defines.HB_LITE, id).toBe("");
+    }
+    for (const id of ["woodblock-post/blit", "woodblock-post/composite/full", "woodblock-post/composite/low", "woodblock-post/keyline"]) {
+      expect(recipes.has(id), id).toBe(true);
+    }
+    expect(recipes.get("woodblock-post/blit")!.name).toBe("hb_wb_blit");
+    expect(recipes.get("woodblock-post/composite/full")!.name).toBe("hb_wb_composite");
+    expect(recipes.get("woodblock-post/composite/full")!.defines.HB_LITE).toBeUndefined();
+    expect(recipes.get("woodblock-post/composite/low")!.defines.HB_LITE).toBe("");
+    expect(recipes.get("woodblock-post/keyline")!.name).toBe("hb_wb_hidden_keyline");
+  });
+
+  it("guards the ink attachment, composite keyline inputs and hidden-keyline depth recovery", () => {
+    const composite = recipes.get("woodblock-post/composite/full")!.fragmentShader;
+    expect(composite).toContain("#ifndef HB_LITE\nuniform sampler2D uInk;");
+    expect(composite).toContain("uniform sampler2D uScene;");
+    expect(composite).toContain("uniform highp sampler2D uDepth;");
+    expect(composite).toContain("float wbDist(ivec2 p)");
+    expect(composite).toMatch(/uNear\s*\*\s*uFar/);
+    expect(composite).toContain("vec3 wbOctDecode(vec2 e)");
+    expect(recipes.get("woodblock-post/blit")!.fragmentShader).toContain("gl_FragDepth = texelFetch(uDepth, p, 0).r;");
+    const keyline = read("engine/hidden-keyline.ts");
+    expect(keyline).toContain("gl_FragDepth = z - 0.000001;");
+    expect(keyline).toContain("float phase = mod(gl_FragCoord.x + 0.65 * gl_FragCoord.y, 10.);");
   });
 });
 

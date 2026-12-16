@@ -44,9 +44,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: main
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
       - name: Record the sync branch head (lease for the push)
-        run: echo "BRANCH_LEASE=$(git ls-remote --heads origin "refs/heads/$BRANCH" | cut -f1)" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "BRANCH_LEASE=$(git ls-remote --heads "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$BRANCH" | cut -f1)" >> "$GITHUB_ENV"
       - name: Check out pharos-watch (read-only token)
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -94,7 +97,10 @@ jobs:
           git switch -c "$BRANCH"
           git add -A -- "${paths[@]}" assets/harbour/emblems.png public/harbour/emblems.webp public/harbour/emblems.avif public/harbour/emblems.json
           git commit -m "data: sync pharos-watch @ $source_sha"
-          git push --force-with-lease="refs/heads/$BRANCH:$BRANCH_LEASE" origin "HEAD:refs/heads/$BRANCH"
+          # Credentials are not persisted on the checkout; authenticate only this push.
+          git push --force-with-lease="refs/heads/$BRANCH:$BRANCH_LEASE" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/$BRANCH"
           {
             echo "Automated \`npm run sync:pharos-watch\` against TokenBrice/pharos-watch@$source_sha."
             echo
