@@ -3,14 +3,18 @@ import { FLEET_MOTION_GLSL } from "../fleet-motion-glsl";
 /**
  * Far away the rig recedes so docked rows read as hulls and a few masts, not a forest of sticks. texel 0.w
  * packs it: |w| = 1 + far, or 3 + far when the CPU has struck this hull's rig (furled, small on screen,
- * hash-picked). Standing rigging drops past half fade; a struck rig loses its spars, pennant and the cloth
- * that hangs off them (jib, square sails), keeping the hull and its brand cover. Colour and shadow passes.
+ * hash-picked), plus 4 when she lies aground on the Shoals (P0-07, the analytical bit the woodblock inversion reads;
+ * hbFleetShoaled): the 4 is stripped first, so the far / struck decode never sees it. Standing rigging drops past
+ * half fade; a struck rig loses its spars, pennant and the cloth that hangs off them (jib, square sails), keeping
+ * the hull and its brand cover. Colour and shadow passes.
  * Gate 4: a lateen group's furled cloth and cover hang from its yard, metres above the deck (hull-kit marks them
  * aMeta.w = -1, full and LOD): struck with the yard, never left suspended over the hull.
  */
 const STRUCK = /* glsl */ `
+float hbFleetShoaled(float w) { return step(4.5, abs(w)); }
 vec2 hbFleetFar(float w) {
   float m = abs(w);
+  m -= 4.0 * hbFleetShoaled(w);
   float struck = m > 2.5 ? 1.0 : 0.0;
   return vec2(clamp(m - 1.0 - 2.0 * struck, 0.0, 1.0), struck);
 }
@@ -91,6 +95,7 @@ varying vec4 vPaintA;       // livery rgb, mode (0 keep · 1 paint · 2 topsides
 varying vec4 vPaintB;       // trim rgb, topside height t · sails: the v3 brand-cloth trim (uFleetPaint texel 5: rgb, bits)
 varying vec4 vPaintC;       // x / half loa, name board, far (0 near … 1 a few px: spars recede, margins widen), E15 _AO
 varying vec4 vFleetBrand;   // rgb, slot
+flat varying float vFleetShoaled; // P0-07: 1 aground on the Shoals (texel 0.w +4), else 0
 varying vec4 vFleetMisc;    // highlight, flip (mirrored node now), kind, brand mask | sail role
 varying vec4 vFleetUV;      // sail uv, emblem uv
 varying vec4 vFleetRig;     // furl, node, flag, side (posed object-space normal z: covers print their roundel on ±z)
@@ -204,6 +209,7 @@ void hbFleetPose(vec3 p, vec3 n) {
   hbFleetLivery(idx, hbFleetFar(a.w).x);
   hbFleetP = p; hbFleetN = n;
   vFleetBrand = b;
+  vFleetShoaled = hbFleetShoaled(a.w);
   bool hbSail = aMeta.x > 0.5 && aMeta.x < 1.5;
   vSailDye = hbSail ? hbPaintTexel(idx, 4) : vec4(0.0);
   // sails paint no livery region (aPaint.x < 0), so vPaintB carries their v3 brand-cloth trim (texel 5)

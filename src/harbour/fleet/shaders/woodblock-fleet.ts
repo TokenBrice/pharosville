@@ -69,6 +69,13 @@ export const WB_FLEET_LAMP_CAPS = {
   selected: NIGHT_LUMINANCE_LADDER.selectedShip,
 } as const;
 export const WOODBLOCK_LAMP_AMBER: string = WOODBLOCK_NAV_LAMPS.stern;
+/**
+ * VIS-COVE-A3 / P0-14 (Law 4): a wreck by night is a dark hull under the moon, never a warm orange-tan glow with no
+ * light source. An unselected wreck piece (the cove's v2 kit, slot ≤ -9, and a v1 hulk, slot -2; never its lantern
+ * glass or windows) holds its display luminance at or under `maxY` (under an unselected sail's WB_NIGHT_CLOTH.maxY),
+ * takes `indigo` of the moonlit-indigo chroma pull and a cool-only night rim. Gentle: weighted by uNight.
+ */
+export const WB_WRECK_NIGHT = { maxY: 0.12, indigo: 0.45 } as const;
 /** Share of a lamp's colour pulled to the amber hue (at its own luminance). */
 export const WB_LAMP_AMBER_PULL = 0.85;
 
@@ -109,6 +116,7 @@ export const WOODBLOCK_FLEET_PARS = /* glsl */ `
 layout(location = 1) out highp vec4 gInk;
 #endif
 uniform vec4 uWbShoals;
+flat varying float vFleetShoaled;   // P0-07: aground on the Shoals (texel 0.w +4, pose.ts hbFleetShoaled)
 uniform float uWbExposure;
 uniform vec3 uWbRimWarm, uWbRimCool, uWbShoalsCanvas, uWbShoalsHull;
 uniform vec3 uWbClothSun, uWbClothShade, uWbBattenInk, uWbMonInk, uWbLampAmber;
@@ -185,9 +193,18 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       float wbCap = vFleetMisc.x > 0.05 ? ${f3(WB_FLEET_LAMP_CAPS.selected)} : vFleetMisc.z > 4.5 ? ${f3(WB_FLEET_LAMP_CAPS.window)} : ${f3(WB_FLEET_LAMP_CAPS.lantern)};
       outgoingLight *= min(1.0, wbCap / max(wbY * wbExp, 1e-4));
     }
-    // night silhouette rim light (no gold in a storm)
+    // VIS-COVE-A3: an unselected wreck piece or hulk, not its lantern glass or windows (WB_WRECK_NIGHT)
+    float wbWreck = (!wbSail && vFleetMisc.z < 3.5 && (vFleetBrand.a < -8.5 || abs(vFleetBrand.a + 2.0) < 0.5))
+      ? 1.0 - smoothstep(0.05, 0.25, vFleetMisc.x) : 0.0;
+    if (wbWreck > 0.0) {
+      float wbWreckK = wbWreck * uNight;
+      outgoingLight = wbAizuri(outgoingLight, 1.0 - ${f3(WB_WRECK_NIGHT.indigo)} * wbWreckK);
+      float wbWreckY = wbLuma(outgoingLight) * wbExp;
+      outgoingLight *= mix(1.0, min(1.0, ${f3(WB_WRECK_NIGHT.maxY)} / max(wbWreckY, 1e-4)), wbWreckK);
+    }
+    // night silhouette rim light (no gold in a storm; a wreck's is cool only, no warm source lights her)
     float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight);
-    vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear);
+    vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear * (1.0 - wbWreck));
     outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;
     // Law 4: an unselected sail by night is lit cloth, never a lamp: its display luminance stays under WB_NIGHT_CLOTH.maxY
     if (wbSail) {
@@ -196,9 +213,11 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       outgoingLight *= mix(1.0, min(1.0, ${f3(WB_NIGHT_CLOTH.maxY)} / max(wbSailY, 1e-4)), wbCapK);
     }
     outgoingLight = wbAizuri(outgoingLight, wbSail ? uAizuriSat : mix(1.0, uAizuriSat, 0.5));
-    // the Shoals: figure-ground inversion against the luminous reef, after the aizuri-e so it prints crisp
+    // the Shoals: figure-ground inversion against the luminous reef, after the aizuri-e so it prints crisp. A hull
+    // aground there (P0-07: the analytical bit, all 20 slots, outer ring included) inverts whole; the disc only eases
+    // a hull drifting in across its rim
     if (uWbShoals.w > 0.5) {
-      float wbIn = 1.0 - smoothstep(0.92, 1.0, length(vHbWorld.xz - uWbShoals.xy) / max(uWbShoals.z, 1.0));
+      float wbIn = max(vFleetShoaled, 1.0 - smoothstep(0.92, 1.0, length(vHbWorld.xz - uWbShoals.xy) / max(uWbShoals.z, 1.0)));
       if (wbIn > 0.001) {
         vec3 inv = (wbSail ? uWbShoalsCanvas : uWbShoalsHull) * (0.75 + 0.25 * step(0.5, wbLuma(outgoingLight) * wbExp));
         outgoingLight = mix(outgoingLight, inv / wbExp, wbIn);

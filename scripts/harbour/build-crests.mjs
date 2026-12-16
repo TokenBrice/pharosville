@@ -35,7 +35,7 @@ const tmp = await mkdtemp(join(tmpdir(), "harbour-crests-"));
 // field = the cloth / shield colour, rim = the bordure, ink = the mark. Tasteful, recognisable tinctures.
 const CHAINS = {
   ethereum: { color: "#4251A8", rim: "#D9B45A", ink: "#F3EBD8" },          // indigo
-  tron: { color: "#B8262C", rim: "#E2C37A", ink: "#F6EEDD" },              // crimson
+  tron: { color: "#944e3d", rim: "#E2C37A", ink: "#F6EEDD" },              // Bengara red ochre (P0-06: outside the One Scarlet guard)
   bsc: { color: "#E1A915", rim: "#2B2420", ink: "#211C18" },               // gold, sable mark
   solana: { color: "#6A3CC9", rim: "#21CFAE", ink: "#F2ECFF" },            // violet, teal bordure
   "hyperliquid-l1": { color: "#58CDB4", rim: "#0F4A42", ink: "#0C3A34" },  // mint, deep-teal mark

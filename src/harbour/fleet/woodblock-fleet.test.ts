@@ -23,11 +23,12 @@ import { decorativeLiveryHexes, scarletSafe } from "./livery";
 import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
-import { WOODBLOCK_CLOTH } from "./shaders/woodblock-fleet";
+import { WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
 import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
-import { FLEET_PAINT_TEXELS } from "./shaders/pose";
+import { DEPTH_VERT_PARS, FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, VERT_PARS } from "./shaders/pose";
+import { FLEET_LIGHTING } from "./shaders/lighting";
 import { hullProportions } from "./proportions";
 
 const frame: FrameState = { delta: 1 / 60, elapsed: 2, nowMs: 0 };
@@ -213,6 +214,68 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
     expect(v3).toContain("float wbCapK = uNight * (1.0 - smoothstep(0.05, 0.25, vFleetMisc.x));");
     expect(v2).not.toContain("wbDark");
     expect(v2).not.toContain("wbSailY");
+  });
+
+  it("P0-07: packs the analytical Shoals bit as +4 on |texel 0.w| and strips it before the far / struck decode", () => {
+    // CPU twin of pose.ts hbFleetShoaled / hbFleetFar, over the stored Float32 the GPU samples
+    const decode = (w: number) => {
+      let m = Math.abs(w);
+      const shoaled = m >= 4.5 ? 1 : 0;
+      m -= 4 * shoaled;
+      const struck = m > 2.5 ? 1 : 0;
+      return { flies: w >= 0.5, shoaled, struck, far: Math.min(1, Math.max(0, m - 1 - 2 * struck)) };
+    };
+    const fleet = new FleetSystem() as unknown as {
+      data: Float32Array; ensureData(max: number): void;
+      writeData(inst: number, furl: number, swing: number, hi: number, r: number, g: number, b: number, slot: number, flag?: number, far?: number, struck?: boolean, shoaled?: boolean): void;
+    };
+    fleet.ensureData(4);
+    for (const flag of [0, 1]) for (const far of [0, 0.37, 1]) for (const struck of [false, true]) for (const shoaled of [false, true]) {
+      fleet.writeData(1, 0.5, 0, 0, 0.3, 0.4, 0.5, 2, flag, far, struck, shoaled);
+      const d = decode(fleet.data[FLEET_DATA_TEXELS * 4 + 3]);
+      const tag = `flag ${flag} far ${far} struck ${struck} shoaled ${shoaled}`;
+      expect(d.flies, tag).toBe(flag > 0.5);
+      expect(d.shoaled, tag).toBe(shoaled ? 1 : 0);
+      expect(d.struck, tag).toBe(struck ? 1 : 0);
+      expect(d.far, tag).toBeCloseTo(far, 5);
+    }
+    // the GPU decode: colour AND depth passes strip the 4 before reading struck / far; the colour pass hands it on
+    for (const pars of [VERT_PARS, DEPTH_VERT_PARS]) {
+      expect(pars).toContain("float hbFleetShoaled(float w) { return step(4.5, abs(w)); }");
+      const strip = pars.indexOf("m -= 4.0 * hbFleetShoaled(w);");
+      expect(strip).toBeGreaterThan(0);
+      expect(strip).toBeLessThan(pars.indexOf("float struck = m > 2.5 ? 1.0 : 0.0;"));
+    }
+    expect(VERT_PARS).toContain("flat varying float vFleetShoaled;");
+    expect(VERT_PARS).toContain("vFleetShoaled = hbFleetShoaled(a.w);");
+    expect(DEPTH_VERT_PARS).not.toContain("vFleetShoaled");
+  });
+
+  it("P0-07: a hull aground on the Shoals inverts whole on v3, whatever her ring (the disc only eases its rim)", () => {
+    const v3 = compile(true).shader, v2 = compile(false).shader;
+    expect(v3.vertexShader).toContain("flat varying float vFleetShoaled;");
+    expect(v3.fragmentShader).toContain("flat varying float vFleetShoaled;");
+    expect(v3.fragmentShader).toContain("float wbIn = max(vFleetShoaled, 1.0 - smoothstep(0.92, 1.0, length(vHbWorld.xz - uWbShoals.xy) / max(uWbShoals.z, 1.0)));");
+    // the inversion still prints last, after the aizuri-e
+    expect(v3.fragmentShader.indexOf("float wbIn = max(vFleetShoaled,")).toBeGreaterThan(v3.fragmentShader.lastIndexOf("outgoingLight = wbAizuri(outgoingLight, wbSail ?"));
+    expect(v2.fragmentShader).not.toContain("vFleetShoaled");
+  });
+
+  it("P0-14 / VIS-COVE-A3: holds an unselected wreck under the night cap in the woodblock finish, never in FLEET_LIGHTING", () => {
+    expect(WB_WRECK_NIGHT.maxY).toBeLessThan(WB_NIGHT_CLOTH.maxY);
+    expect(WB_WRECK_NIGHT.maxY).toBeLessThan(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
+    const cap = `min(1.0, ${WB_WRECK_NIGHT.maxY.toFixed(3)} / max(wbWreckY, 1e-4))`;
+    expect(WOODBLOCK_FLEET_FINISH).toContain(cap);
+    expect(WOODBLOCK_FLEET_FINISH).toContain(`wbAizuri(outgoingLight, 1.0 - ${WB_WRECK_NIGHT.indigo.toFixed(3)} * wbWreckK)`);
+    // the wreck kit (slot ≤ -9) and hulks (slot -2), never their lantern glass / windows (kind > 3.5) or a sail
+    expect(WOODBLOCK_FLEET_FINISH).toContain("(!wbSail && vFleetMisc.z < 3.5 && (vFleetBrand.a < -8.5 || abs(vFleetBrand.a + 2.0) < 0.5))");
+    // a wreck's night rim is cool only
+    expect(WOODBLOCK_FLEET_FINISH).toContain("* wbClear * (1.0 - wbWreck));");
+    expect(FLEET_LIGHTING).not.toContain("wbWreck");
+    const v3 = compile(true).shader.fragmentShader, v2 = compile(false).shader.fragmentShader;
+    expect(v3).toContain(cap);
+    expect(v3.indexOf(cap)).toBeLessThan(v3.indexOf("outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;"));
+    expect(v2).not.toContain("wbWreck");
   });
 
   it("partly exempts Atlas-enlarged sails from the haze on v3; v2 keeps its own exemption", () => {

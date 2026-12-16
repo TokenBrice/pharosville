@@ -11,7 +11,7 @@ import { lampJitter, lampRank, type LampWaveParams } from "./lamp-wave";
  * Pure data store; the LightsSystem owns the GPU side. Registered early (by the island system) so any
  * later system (fleet riding lights) can add lights during its own init.
  */
-export type LightKind = "window" | "lamp" | "pierhead" | "harbourlight" | "riding" | "signal" | "hearth" | "brazier" | (string & {});
+export type LightKind = "window" | "lamp" | "pierhead" | "harbourlight" | "riding" | "signal" | "hearth" | "brazier" | "cove_lantern" | (string & {});
 
 export interface LightsService {
   add(kind: LightKind, position: THREE.Vector3Like | [number, number, number], color?: string | THREE.Color, radius?: number): number;
@@ -65,6 +65,12 @@ export const KINDS: Record<string, KindSpec> = {
   /** Ceremonial Pharos courtyard braziers (decorative, non-analytic): restrained warm amber pools and tight ember cores
    *  (amber like the hearths, never the harbour light's or the storm signal's red). */
   brazier: { color: "#FF9040", pool: 14.0, poolK: 0.30, sprite: 0.16, spriteK: 1.35, point: 18, mount: 2.8 },
+  /**
+   * P0-14 / VIS-COVE-A1: Wreck Cove's memorial-post, warden's-hut and lifeboat-station lanterns. A quiet warm pool and
+   * bead, never a real point light: as `lamp`s the 22 of them took all 16 PointLight slots and blew out the lifeboat
+   * station's PBR whitewash 0.6 m away. (The 16 slots stay mounted for the town's lamps; nothing recompiles.)
+   */
+  cove_lantern: { color: "#FFB36B", pool: 4.5, poolK: 0.18, sprite: 0.28, spriteK: 6, point: 0, mount: 4.6 },
 };
 const DEFAULT_KIND = KINDS.lamp;
 

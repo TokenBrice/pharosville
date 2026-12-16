@@ -67,6 +67,29 @@ describe("light quality and zero glow visibility", () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it("P0-14: Wreck Cove's 22 lanterns pool and bead but never take a PointLight; the 16 slots stay mounted for the lamps", () => {
+    expect(KINDS.cove_lantern.point).toBe(0);
+    expect(KINDS.cove_lantern.pool).toBeGreaterThan(0);
+    expect(KINDS.cove_lantern.sprite).toBeGreaterThan(0);
+    const { ctx } = lightContext("high");
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    ctx.rig.distance = 650;
+    const points = ctx.scene.children.filter((object): object is THREE.PointLight => object instanceof THREE.PointLight);
+    const store = getLightsStore(ctx);
+    // the cove's 22 lanterns crowd round the camera target; the town's lamps stand further off
+    for (let i = 0; i < 22; i++) store.add("cove_lantern", [i * 0.6, 1.5, 0]);
+    for (let i = 0; i < 4; i++) store.add("lamp", [200 + i * 5, 4, 200]);
+    ctx.uniforms.uWindowGlow.value = 1;
+    lights.update({ elapsed: 0, delta: 0, nowMs: 0 }, ctx);
+    expect(points).toHaveLength(16);
+    expect(points.filter((point) => point.visible)).toHaveLength(16);
+    const lit = points.filter((point) => point.intensity > 0);
+    expect(lit).toHaveLength(4);
+    for (const point of lit) expect(point.position.x).toBeGreaterThanOrEqual(200);
+    lights.dispose(ctx);
+  });
+
   it("skips only exactly zero glow, retaining every nonzero dawn/dusk contribution", () => {
     const { ctx } = lightContext();
     const lights = new LightsSystem();

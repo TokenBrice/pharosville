@@ -534,10 +534,10 @@ export function buildWreath(): THREE.Mesh {
   }
   // the bow at the foot and two ribbon tails
   const bow = new THREE.SphereGeometry(0.1, 6, 4); bow.scale(1.6, 0.9, 0.7); bow.translate(0, -0.42, 0.1);
-  parts.push(paint(bow, "#b3262a"));
+  parts.push(paint(bow, "#8c4a36"));   // P0-06: Bengara ribbon, never the alarm scarlet
   for (const sx of [-1, 1]) {
     const t = new THREE.BoxGeometry(0.06, 0.34, 0.02); t.rotateZ(sx * 0.32); t.translate(sx * 0.07, -0.6, 0.11);
-    parts.push(paint(t, "#9e1f24"));
+    parts.push(paint(t, "#6e392a"));
   }
   const geo = mergeGeometries(parts.map((p) => { p.deleteAttribute("uv"); return p; }))!;
   for (const p of parts) p.dispose();

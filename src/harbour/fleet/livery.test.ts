@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import brandColors from "../../../data/brand-colors.json";
+import crests from "../../../public/harbour/crests.json";
 import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
   BRAND_SAIL, brandFieldPigment, composedClothHex, HOVER_DYE_CHROMA, inScarletGuard, SCARLET_GUARD, scarletSafe, brandSailCloth, DECK, DYE_MAX_SAT, farChromaLift, hexDistance, INDIGO_SEAS, linear, liveryFor,
@@ -256,7 +257,9 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
 const lumaY = (hex: string) => { const c = linear(hex); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
 
 describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)", () => {
-  it("guards a buffered hue band at Bengara-ochre chroma: [345°..360°) ∪ [0°..35°], S ≤ 0.44", () => {
+  it("guards a buffered hue band at Bengara-ochre chroma: [335°..360°) ∪ [0°..35°], S ≤ 0.44", () => {
+    expect(SCARLET_GUARD.minHueDeg).toBe(335);
+    expect(SCARLET_GUARD.maxHueDeg).toBe(35);
     expect(SCARLET_GUARD.minHueDeg).toBeLessThan(ALARM_SCARLET_BAND.minHueDeg);
     expect(SCARLET_GUARD.maxHueDeg).toBeGreaterThan(ALARM_SCARLET_BAND.maxHueDeg);
     expect(SCARLET_GUARD.maxSaturation).toBeLessThanOrEqual(0.44);
@@ -272,6 +275,33 @@ describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)"
     expect(Math.abs(ochre.hDeg - src.hDeg)).toBeLessThan(3);
     expect(Math.abs(ochre.l - src.l)).toBeLessThan(0.02);
     expect(isAlarmScarlet(WOODBLOCK_TOKENS.bengaraOchre)).toBe(false);
+  });
+
+  it("P0-06: closes the 335°–345° crimson-rose leak (klarnausd, sparkusdc, meusd print outside the guard)", () => {
+    for (const id of ["klarnausd-klarna", "sparkusdc-spark", "meusd-mezo"]) {
+      const b = BRANDS.find((x) => x.id === id);
+      expect(b, id).toBeDefined();
+      // the raw brand hex sits in the widened guard band (the old 345° edge let it through) ...
+      const { hDeg } = hexToHsl(b!.primary);
+      expect(hDeg, id).toBeGreaterThanOrEqual(335);
+      expect(hDeg, id).toBeLessThan(345);
+      expect(inScarletGuard(b!.primary), id).toBe(true);
+      // ... and the firewall clamps it, and every printed cloth, out of it
+      expect(inScarletGuard(scarletSafe(b!.primary)), id).toBe(false);
+      for (const fam of FAMILIES) {
+        const w = woodblockSailDye(b!.primary, fam, { secondary: b!.secondary, id });
+        for (const hex of [w.cloth, w.accent]) expect(inScarletGuard(hex), `${id}/${fam} ${hex}`).toBe(false);
+      }
+    }
+  });
+
+  it("P0-06: every chain crest field prints outside the One Scarlet (Tron is Bengara red ochre, not crimson)", () => {
+    const chains = (crests as unknown as { chains: Record<string, { color: string }> }).chains;
+    expect(chains.tron.color.toLowerCase()).toBe("#944e3d");
+    for (const [slug, c] of Object.entries(chains)) {
+      expect(isAlarmScarlet(c.color), slug).toBe(false);
+      expect(inScarletGuard(c.color), slug).toBe(false);
+    }
   });
 
   it("sweeps all brands: 0 / N composed near, far, hovered, sunlit and night cloth enter the One Scarlet band", () => {
