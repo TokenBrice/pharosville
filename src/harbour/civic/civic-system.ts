@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import prelaunchBook from "virtual:pharosville-prelaunch";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
@@ -15,7 +16,7 @@ import { woodblockCivicFireActive } from "./fx";
 import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
 import { Shipyard } from "./shipyard";
 import { Workers, type WorkerSlot } from "./workers";
-import { gradeTally, launchedIds, topMovers, type ChainMove, type HullStage, type PrelaunchBook, type PrelaunchCoin } from "./yard";
+import { gradeTally, launchedIds, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
 import { paintCrestFlag, paintFrieze, paintGradeBoard, paintRegisterFlag, paintWeatherBoard } from "./paint";
 
 /**
@@ -24,7 +25,7 @@ import { paintCrestFlag, paintFrieze, paintGradeBoard, paintRegisterFlag, paintW
  * 'lights' service) and runs the three working landmarks:
  *   the Mint   chimneys, furnaces, presses, waterwheel, workers ∝ mint volume (24 h + the latest closed hour)
  *   the Burn   fire, embers, coins down the chute, plume ∝ burn volume; the darker plume when the net is negative
- *   the Yard   the registry's pre-launch coins as hulls by construction stage (src/harbour/data/prelaunch.json)
+ *   the Yard   the registry's pre-launch coins as hulls by construction stage (build-time projection of prelaunch.json)
  * and tells the data stories of the other utility buildings without a hover (boards.ts / paint.ts, one draw):
  *   the Storm-signal Station   the one home of the DEWS signal: its own mast (manifest anchor 'signal', exposed on the
  *                              plot entry) where readings/storm-cones.ts hoists the cones and drums; the band chalked
@@ -57,7 +58,7 @@ export interface CivicService {
   readonly mintRate: number;
   /** The Burn's activity 0..1 (the audio layer's furnace; 0 while banked / stale). */
   readonly burnRate: number;
-  readonly shipyard: ReadonlyArray<{ id: string; symbol: string; name: string; phase: string | null; expectedLaunchDate: string | null; milestones: PrelaunchCoin["milestones"]; slot: string | null; stage: HullStage; launched: boolean }>;
+  readonly shipyard: ReadonlyArray<{ id: string; symbol: string; name: string; phase: string | null; expectedLaunchDate: string | null; milestones: PrelaunchMilestone[]; slot: string | null; stage: HullStage; launched: boolean }>;
   /** The UI's yard book (ui/yard.ts reads coins + hullPosition). */
   readonly yard: { coins: unknown[]; hullPosition(id: string): readonly [number, number, number] | null };
   readonly pickables: readonly CivicPickable[];
@@ -70,6 +71,8 @@ const PANEL_ID: Record<string, string> = { customs: "customs-house", stormstatio
 const TOP: Record<string, number> = { mint: 33, burn: 22, shipyard: 22, customs: 30, registry: 22, chartroom: 12, stormstation: 10, harbourmaster: 30, keeperslog: 10 };
 const WORKERS = MINT_WORKERS + 30;
 const MOVING_NO_SHADOW = /^(press_\d+|wheel|crane_\d+_wheel)$/;
+/** Compact build-time projection; the full narrative book still installs lazily with DetailPanels. */
+const PRELAUNCH_COINS = prelaunchBook.coins as unknown as PrelaunchCoin[];
 
 /** Presses, the waterwheel and crane treadwheels (and anything under them) cast no shadow; crane gantries still do. */
 export function clearMovingCivicShadows(plots: ReadonlyArray<{ nodes: ReadonlyMap<string, THREE.Object3D> }>): void {
@@ -253,8 +256,7 @@ export class CivicSystem implements WorldSystem {
   private async buildYard(yp: LoadedPlot, stageSpec: CivicManifest["kinds"][string], layout: HarbourLayout,
     mats: HarbourMaterials, assets: EngineContext["assets"]): Promise<void> {
     try {
-      const bookMod = (await import("../data/prelaunch.json")) as unknown as { default?: PrelaunchBook } & PrelaunchBook;
-      this.book = (bookMod.default ?? bookMod).coins ?? [];
+      this.book = PRELAUNCH_COINS;
       const lp = (layout.zones as { slipway?: { launchPath?: number[][] } }).slipway?.launchPath?.[0];
       if (!this.boards) return;
       const yard = await Shipyard.build(yp, mats, this.boards, this.book, stageSpec, assets, lp ? [lp[0], lp[1]] : null);
@@ -276,7 +278,7 @@ export class CivicSystem implements WorldSystem {
     this.shipRowsFor = this.version;
     return this.shipRows = (this.yard?.hulls ?? []).map((h) => ({
       id: h.coin.id, symbol: h.coin.symbol, name: h.coin.name, phase: h.coin.launchPhase, expectedLaunchDate: h.coin.expectedLaunchDate,
-      milestones: h.coin.milestones, slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null, stage: h.stage, launched: h.launched,
+      milestones: [], slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null, stage: h.stage, launched: h.launched,
     }));
   }
 
@@ -285,7 +287,7 @@ export class CivicSystem implements WorldSystem {
   private yardBook(): CivicService["yard"] {
     if (this.yardRowsFor !== this.version) {
       this.yardRowsFor = this.version;
-      this.yardRows = (this.yard?.hulls ?? []).filter((h) => !h.launched).map((h) => ({ ...h.coin, phase: h.coin.launchPhase, stage: h.stage, slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null }));
+      this.yardRows = (this.yard?.hulls ?? []).filter((h) => !h.launched).map((h) => ({ ...h.coin, milestones: [], phase: h.coin.launchPhase, stage: h.stage, slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null }));
     }
     const hulls = this.yard?.hulls ?? [];
     return { coins: this.yardRows, hullPosition: (id: string) => hulls.find((h) => h.coin.id === id && !h.launched)?.position ?? null };

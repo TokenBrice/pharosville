@@ -7,7 +7,6 @@ import { FAILURE_COPY, failureCode, isAbort, type BootFailureKind, type HarbourL
 import { canViewportShowMap, isWidescreenViewport } from "@/systems/viewport-gate";
 import { SYSTEMS } from "../systems";
 import { publishPresentation, renderedPresentation } from "../ui/presentation";
-import { mountHarbourUI } from "../ui/mount";
 import type { RenderedFleetState } from "../engine/types";
 import { dismissPoster, resetPosterState } from "./poster";
 import { arrivalFade, startWake, wakeDrifts, wantsWake } from "./wake";
@@ -20,6 +19,15 @@ const FLEET_WAIT_MS = 3000;
 
 let automaticGraphicsRemounts = 0;
 const admitted = () => isWidescreenViewport(screen.width, screen.height) && canViewportShowMap(innerWidth, innerHeight);
+/** Post-reveal idle warmup: never compete with the crossfade's first DetailPanels parse. */
+function scheduleIdleWarmup(run: () => void): () => void {
+  if (typeof requestIdleCallback === "function") {
+    const id = requestIdleCallback(run);
+    return () => cancelIdleCallback(id);
+  }
+  const timer = window.setTimeout(run, 1500);
+  return () => clearTimeout(timer);
+}
 
 type Stage = "recovering" | "loading" | "waiting" | "live" | "empty" | "partial" | "unavailable" | "failed";
 
@@ -64,9 +72,11 @@ export function HarbourApp() {
     let failed = false;
     let shellTimer = 0;
     let stopWake: (() => void) | null = null;
+    let cancelIdleWarmup: (() => void) | null = null;
 
     const restoreArrival = () => {
       stopWatching?.(); clearTimeout(shellTimer); stopWake?.(); stopWake = null;
+      cancelIdleWarmup?.(); cancelIdleWarmup = null;
       unmountUI?.(); unmountUI = null;
       resetPosterState(); setShellGone(false);
       const arrival = document.querySelector<HTMLElement>(".pv-arrival");
@@ -102,6 +112,10 @@ export function HarbourApp() {
     };
     resetPosterState();
     const boot = async () => {
+      // Start the overlay chunk while the engine initializes; it mounts after the first frame is running.
+      const uiMountPromise = import("../ui/mount");
+      // An early abort never awaits it; keep a late import rejection from surfacing as unhandled.
+      void uiMountPromise.catch(() => { /* boot() reports the failure when it still awaits the import. */ });
       engine = new Engine(world);
       stopLifecycle = engine.onLifecycle(lifecycle);
       for (const make of SYSTEMS) engine.add(make());
@@ -132,7 +146,12 @@ export function HarbourApp() {
         if (arrival) arrival.inert = true;
         // E28: the poster settles onto that first frame (registered on the hero), dimmed toward the live hour
         dismissPoster("crossfade", engine ? arrivalFade(engine) : {});
-        void preloadDetails().catch(() => { /* A later interaction may retry a failed warmup. */ });
+        cancelIdleWarmup?.();
+        cancelIdleWarmup = scheduleIdleWarmup(() => {
+          cancelIdleWarmup = null;
+          if (cancelled) return;
+          void preloadDetails().catch(() => { /* A later interaction may retry a failed warmup. */ });
+        });
         shellTimer = window.setTimeout(() => {
           setShellGone(true);
         }, 1200);
@@ -153,6 +172,8 @@ export function HarbourApp() {
             markedCompleteFleet = true;
           }
           reveal(readiness.boats === 0 ? "empty" : "live");
+          // A clean complete reveal ends the boot/recovery cascade; allow a later GPU reset its own remount.
+          automaticGraphicsRemounts = 0;
           return;
         }
         const incomplete = readiness?.prepared && rendered.revision === readiness.revision && (rendered.drawn ?? rendered.boats) < readiness.boats;
@@ -183,6 +204,8 @@ export function HarbourApp() {
         }
       });
       engine.start();
+      const { mountHarbourUI } = await uiMountPromise;
+      if (cancelled || failed || !engine?.canPublish) return;
       unmountUI = mountHarbourUI(engine, ui);
     };
 
@@ -199,6 +222,7 @@ export function HarbourApp() {
       stopWatching?.();
       clearTimeout(shellTimer);
       stopWake?.();
+      cancelIdleWarmup?.(); cancelIdleWarmup = null;
       resetPosterState();
       // dispose only after init settles: systems must not be torn down mid-load
       void settled.finally(() => {

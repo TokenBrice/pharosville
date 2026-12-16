@@ -1,6 +1,7 @@
 /**
  * THE SHIPYARD (P6 D20): the pure half. Every coin in the pharos-watch registry's pre-launch book
- * (src/harbour/data/prelaunch.json, scripts/harbour/sync-prelaunch.mjs) is a hull under construction:
+ * (src/harbour/data/prelaunch.json, scripts/harbour/sync-prelaunch.mjs; compactly projected through
+ * virtual:pharosville-prelaunch at build time, with full narratives installed lazily by DetailPanels) is a hull under construction:
  *
  *   announced / no phase → keel laid on a building berth      testnet  → in frame (ribs)
  *   auditing             → planked                              beta     → painted
@@ -23,18 +24,13 @@ export interface PrelaunchCoin {
   pegCurrency: string | null;
   pegType: string;
   launchPhase: LaunchPhase | null;
-  launchPhaseDetail: string | null;
   expectedLaunchDate: string | null;
-  announcedDate: string | null;
-  milestones: PrelaunchMilestone[];
-  issuer: string | null;
   logo: string | null;
   brandColor: string | null;
   llamaId: string | null;
-  geckoId: string | null;
 }
 
-export interface PrelaunchBook { count: number; coins: PrelaunchCoin[] }
+export interface PrelaunchBook { coins: PrelaunchCoin[] }
 
 export const STAGE_ORDER: readonly HullStage[] = ["keel", "ribs", "planked", "painted", "rigged"];
 

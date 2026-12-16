@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertImmutableHtml, rewriteImmutableHtml } from "../../vite.config";
+import { assertImmutableHtml, desktopChunkPreloadTags, rewriteImmutableHtml } from "../../vite.config";
 
 const hash = "0123456789abcdef01234567";
 const dayAvif = `/harbour/_immutable/${hash}/harbour/poster-960.avif`;
@@ -70,5 +70,57 @@ describe("immutable HTML asset rewrite", () => {
       `<link rel="preload" href="/harbour/kit/manifest.json" as="fetch">`,
       `<link rel="manifest" href="/harbour/manifest.webmanifest">`,
     ]) expect(() => assertImmutableHtml(html)).toThrow(/Unhashed harbour asset/);
+  });
+});
+
+describe("desktop world preload hints", () => {
+  const chunk = (fileName, { isEntry = false, isDynamicEntry = false, imports = [], css = [], metadata = true } = {}) => ({
+    type: "chunk",
+    fileName,
+    name: fileName.replace(/-[^-]+\.js$/, ""),
+    isEntry,
+    isDynamicEntry,
+    imports,
+    ...(metadata ? { viteMetadata: { importedCss: new Set(css), importedAssets: new Set() } } : {}),
+  });
+  const hints = (tags, kind) => tags.filter((tag) => tag.attrs["data-pv-preload"] === kind).map((tag) => tag.attrs.href);
+
+  it("recursively collects deduplicated CSS while skipping the HTML entry chunk", () => {
+    const bundle = {
+      "index-hash.js": chunk("index-hash.js", { isEntry: true, imports: ["vendor-react.js"] }),
+      "react-entry-hash.js": chunk("react-entry-hash.js", { isDynamicEntry: true, imports: ["index-hash.js", "vendor-react.js"] }),
+      "harbour-app-hash.js": chunk("harbour-app-hash.js", {
+        isDynamicEntry: true,
+        imports: ["vendor-react.js", "react-entry-hash.js", "shared-hash.js", "index-hash.js"],
+        css: ["harbour-app-hash.css"],
+      }),
+      "shared-hash.js": chunk("shared-hash.js", { imports: ["vendor-react.js"], css: ["harbour-app-hash.css", "ui-hash.css"] }),
+      "vendor-react.js": chunk("vendor-react.js", { css: ["harbour-app-hash.css"], metadata: false }),
+    };
+    const tags = desktopChunkPreloadTags(bundle, bundle["harbour-app-hash.js"], bundle["react-entry-hash.js"]);
+    expect(hints(tags, "modulepreload")).toEqual([
+      "/harbour-app-hash.js", "/vendor-react.js", "/react-entry-hash.js", "/shared-hash.js",
+    ]);
+    expect(hints(tags, "modulepreload")).not.toContain("/index-hash.js");
+    expect(tags.filter((tag) => tag.attrs.as === "style")).toEqual([
+      {
+        tag: "link",
+        attrs: { "data-pv-preload": "preload", as: "style", crossorigin: "anonymous", href: "/harbour-app-hash.css" },
+        injectTo: "head",
+      },
+      {
+        tag: "link",
+        attrs: { "data-pv-preload": "preload", as: "style", crossorigin: "anonymous", href: "/ui-hash.css" },
+        injectTo: "head",
+      },
+    ]);
+    expect(new Set(tags.map((tag) => tag.attrs.href)).size).toBe(tags.length);
+  });
+
+  it("emits no style hints when the gathered world chunks have no imported CSS", () => {
+    const bundle = { "harbour-app-hash.js": chunk("harbour-app-hash.js", { isDynamicEntry: true }) };
+    const tags = desktopChunkPreloadTags(bundle, bundle["harbour-app-hash.js"]);
+    expect(hints(tags, "preload")).toEqual([]);
+    expect(hints(tags, "modulepreload")).toEqual(["/harbour-app-hash.js"]);
   });
 });

@@ -208,20 +208,11 @@ function desktopChunkModulePreload(): Plugin {
         isOutputChunk(entry) && entry.isDynamicEntry && entry.name === "react-entry"
       ));
       if (!reactEntry) throw new Error("Missing admitted React entry for desktop modulepreload.");
-      const fileNames = desktopModulePreloadFileNames(bundle, desktopChunk, reactEntry);
-      if (fileNames.length === 0) {
+      const preloads = desktopChunkPreloadTags(bundle, desktopChunk, reactEntry);
+      if (!preloads.some((tag) => tag.attrs["data-pv-preload"] === "modulepreload")) {
         throw new Error(`No modulepreload targets collected for ${pharosVilleDesktopChunkName}.`);
       }
-
-      const modulePreloads = fileNames.map((fileName) => ({
-        tag: "link",
-        attrs: {
-          "data-pv-preload": "modulepreload",
-          href: `/${fileName}`,
-        },
-        injectTo: "head" as const,
-      }));
-      return { html: _html, tags: [...modulePreloads, ...desktopFirstFramePreloads(bundle, registry)] };
+      return { html: _html, tags: [...preloads, ...desktopFirstFramePreloads(bundle, registry)] };
     } },
     // Vite resolves public-asset placeholders after transformIndexHtml post hooks; hash the final HTML here.
     generateBundle: {
@@ -266,19 +257,48 @@ function isOutputChunk(entry: OutputBundle[string]): entry is OutputChunk {
   return entry.type === "chunk";
 }
 
-function desktopModulePreloadFileNames(bundle: OutputBundle, ...chunks: OutputChunk[]): string[] {
-  const fileNames: string[] = [];
-  const seen = new Set<string>();
+export interface HeadLinkTag {
+  tag: "link";
+  attrs: Record<string, string>;
+  injectTo: "head";
+}
+
+/**
+ * Collect every world chunk the admitted app needs — both static JS imports and their imported CSS —
+ * starting from the two dynamic entries. The HTML entry chunk itself is already loaded by the bootstrap
+ * script, so it is never repeated as a preload hint.
+ */
+export function desktopChunkPreloadTags(bundle: OutputBundle, ...chunks: OutputChunk[]): HeadLinkTag[] {
+  const scripts: string[] = [];
+  const styles: string[] = [];
+  const seenChunks = new Set<string>();
+  const seenStyles = new Set<string>();
   const visit = (fileName: string) => {
-    if (seen.has(fileName)) return;
-    seen.add(fileName);
+    if (seenChunks.has(fileName)) return;
+    seenChunks.add(fileName);
     const entry = bundle[fileName];
-    if (!entry || !isOutputChunk(entry)) return;
-    fileNames.push(fileName);
+    if (!entry || !isOutputChunk(entry) || entry.isEntry) return;
+    scripts.push(fileName);
+    for (const cssFileName of entry.viteMetadata?.importedCss ?? []) {
+      if (seenStyles.has(cssFileName)) continue;
+      seenStyles.add(cssFileName);
+      styles.push(cssFileName);
+    }
     for (const importedFileName of entry.imports) visit(importedFileName);
   };
   for (const chunk of chunks) visit(chunk.fileName);
-  return fileNames;
+  return [
+    ...scripts.map((fileName) => ({
+      tag: "link" as const,
+      attrs: { "data-pv-preload": "modulepreload", href: `/${fileName}` },
+      injectTo: "head" as const,
+    })),
+    ...styles.map((fileName) => ({
+      tag: "link" as const,
+      attrs: { "data-pv-preload": "preload", as: "style", crossorigin: "anonymous", href: `/${fileName}` },
+      injectTo: "head" as const,
+    })),
+  ];
 }
 
 export default defineConfig(({ mode }) => {
@@ -330,6 +350,11 @@ export default defineConfig(({ mode }) => {
             }
             if (id.includes("/node_modules/three/") || id.includes("/node_modules/postprocessing/")) {
               return "vendor-rendering";
+            }
+            // DetailPanels owns the full narrative book; keep the raw JSON in its own lazy chunk so
+            // civic's compact virtual projection does not grow the detail chunk past its budget.
+            if (id.includes("/src/harbour/data/prelaunch.json")) {
+              return "prelaunch";
             }
             return undefined;
           },
