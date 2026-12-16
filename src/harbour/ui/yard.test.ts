@@ -12,9 +12,12 @@ import { expectedKey, expectedLabel, groupYard, installYardBook, REGISTRY_YARD, 
 const L = layout as unknown as HarbourLayout;
 
 describe("the Shipyard's book", () => {
-  it("honours an authoritative empty civic list and falls back only when the service is absent", () => {
+  it("honours an authoritative empty civic list and falls back while the deferred yard is absent", () => {
     const services = new Map<string, unknown>();
     const ctx = { services } as unknown as EngineContext;
+    expect(yardCoins(ctx)).toBe(REGISTRY_YARD);
+    // Deferred Shipyard build before decorationsReady: civic service exists, yard is undefined -> fall back to book.
+    services.set("civic", { yard: undefined });
     expect(yardCoins(ctx)).toBe(REGISTRY_YARD);
     services.set("civic", { yard: { coins: [] } });
     expect(yardCoins(ctx)).toEqual([]);

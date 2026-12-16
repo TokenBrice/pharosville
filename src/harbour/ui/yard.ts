@@ -155,7 +155,7 @@ export interface CivicLike {
     /** World position of a coin's hull on its slip / berth. */
     hullPosition?: (id: string) => readonly [number, number, number] | null | undefined;
     hulls?: Array<{ id?: string; coinId?: string; position?: readonly number[] }>;
-  };
+  } | undefined;
 }
 
 export const getCivic = (ctx: EngineContext): CivicLike | null => ctx.services.get("civic") ?? null;

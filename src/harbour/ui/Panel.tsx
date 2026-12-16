@@ -1010,6 +1010,8 @@ function BuildStages({ coins, current }: { coins?: readonly YardCoin[]; current?
 function ShipyardPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
   const model = useUISlice((s) => s.model);
+  // Subscribe to the 1 Hz tick while open so the panel refreshes once the deferred civic shipyard finishes building.
+  useUISlice((s) => s.tick);
   const coins = yardCoins(store.ctx);
   const gone = launchedFromYard(model).filter((g) => !coins.some((c) => c.id === g.id));
   const groups = groupYard(coins);
@@ -1048,6 +1050,7 @@ function ShipyardPanel({ titleRef }: { titleRef: P["titleRef"] }) {
 /** A pre-launch coin's dossier: phase, expected date, milestones. */
 function YardCoinPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }) {
   const store = useStore();
+  useUISlice((s) => s.tick);
   const c = yardCoins(store.ctx).find((y) => y.id === id);
   if (!c) return <Head kicker="On the slips" title={id} sub="no longer in the yard" titleRef={titleRef} />;
   const shown = c.milestones.slice(0, 6);
