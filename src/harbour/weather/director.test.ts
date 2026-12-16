@@ -63,11 +63,34 @@ describe("weather grammar: storminess is data", () => {
     expect(d.state.wetness).toBeGreaterThan(0.05);
   });
 
-  it("unknown resets weather and recovery history to the non-analytical boot pose", () => {
+  it("unknown eases toward the non-analytical boot pose instead of snapping in one frame", () => {
     const d = new WeatherDirector();
-    d.step(0.1, input(3, "WARNING"));
-    run(d, 30, input(null, null));
-    expect(d.state).toMatchObject({ level: null, band: null, cloud: 0.38, wind: 0.3, precip: 0, strikesPerMin: 0, rainbow: 0, front: null, recovery: null });
+    d.step(0.1, input(4, "DANGER"));
+    expect(d.state.precip).toBeCloseTo(1);
+    // the reading goes unavailable/stale: one frame later the storm is still showing, only easing toward neutral
+    d.step(0.1, input(null, null));
+    expect(d.state).toMatchObject({ level: null, band: null, front: null, recovery: null });
+    expect(d.state.cloud).toBeGreaterThan(0.9);
+    expect(d.state.wind).toBeGreaterThan(0.8);
+    expect(d.state.precip).toBeGreaterThan(0.95);
+    expect(d.state.strikesPerMin).toBeGreaterThan(5);
+    // no recovery history survives the outage, and the weather settles on the boot pose over time
+    run(d, 1800, input(null, null));
+    expect(d.state.cloud).toBeCloseTo(0.38, 5);
+    expect(d.state.wind).toBeCloseTo(0.3, 5);
+    expect(d.state.windNow).toBeCloseTo(0.3, 5);
+    expect(d.state.precip).toBeCloseTo(0, 4);
+    expect(d.state.rain).toBeCloseTo(0, 4);
+    expect(d.state.snow).toBeCloseTo(0, 4);
+    expect(d.state.strikesPerMin).toBeCloseTo(0, 4);
+    expect(d.state.strikeKm[0]).toBeCloseTo(12, 2);
+    expect(d.state.strikeKm[1]).toBeCloseTo(18, 2);
+    expect(d.state.gloom).toBeCloseTo(0, 5);
+    expect(d.state.wetness).toBeCloseTo(0, 2);
+    expect(d.state.rainbow).toBe(0);
+    expect(d.state.breaks).toBeCloseTo(0, 4);
+    expect(d.state.squall.pos).toBeCloseTo(0, 3);
+    expect(d.state.squall.k).toBeCloseTo(0, 3);
     d.step(0.1, input(0, "CALM"));
     expect(d.state.recovery).toBeNull();
     expect(d.rainbowRemaining).toBe(0);
@@ -89,9 +112,12 @@ describe("weather grammar: storminess is data", () => {
     const d = new WeatherDirector();
     run(d, 1, input(0, "CALM"));
     expect(d.rainbowRemaining).toBe(0);
-    run(d, 5, input(3, "WARNING"));
-    d.step(0.1, input(1, "WATCH"));
-    expect(d.rainbowRemaining).toBeCloseTo(RAINBOW_SEC, 0);
+    run(d, 60, input(3, "WARNING", { still: true }));
+    expect(d.state.band).toBe("WARNING");
+    d.step(0.1, input(1, "WATCH", { still: true }));
+    expect(d.rainbowRemaining).toBe(0); // the weather is still showing Warning, so no recovery yet
+    run(d, 40, input(1, "WATCH", { still: true }));
+    expect(d.rainbowRemaining).toBeGreaterThan(RAINBOW_SEC - 60);
     run(d, 120, input(1, "WATCH", { time: 10 }));
     expect(d.state.rainbow).toBeGreaterThan(0.5);
     const n = new WeatherDirector();
@@ -150,11 +176,20 @@ describe("W01 weather fronts", () => {
     expect(stormTrend(d.state.front)?.dir).toBe("rising");
   });
 
-  it("records the recovery it saw, with the band it left", () => {
+  it("records the recovery the eased weather reached, never ahead of the band shown", () => {
     const d = new WeatherDirector();
     d.step(0.1, input(3, "WARNING"));
     d.step(0.1, input(1, "WATCH", { time: 42 }));
-    expect(d.state.recovery).toEqual({ fromBand: "WARNING", atSec: 42 });
+    // the raw reading dropped to Watch, but the clearing line has not passed overhead yet
+    expect(d.state.band).toBe("WARNING");
+    expect(d.state.recovery).toBeNull();
+    let t = 42.1;
+    for (; t < 130 && d.state.recovery == null; t += 0.1) d.step(0.1, input(1, "WATCH", { time: t }));
+    expect(d.state.recovery).not.toBeNull();
+    expect(d.state.recovery!.fromBand).toBe("ALERT");
+    expect(d.state.recovery!.atSec).toBeGreaterThan(42);
+    expect(d.state.band).toBe("WATCH");
+    expect(d.rainbowRemaining).toBeGreaterThan(0);
   });
 });
 

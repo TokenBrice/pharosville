@@ -12,7 +12,7 @@ import { Gulls, type ScoreSkies } from "./gulls";
 import { ChimneySmoke } from "./smoke";
 import { SeasonalDrift } from "./drift";
 import { roleDensity, stormShare } from "./roles";
-import { smokeAmount, townDensity, type Walkways } from "./walkways";
+import { smokeAmount, type Walkways } from "./walkways";
 import { extraEnabled } from "../engine/extras";
 import type { CivicPlot } from "../civic/assemble";
 import { cueAllowed, doveHour, parseScoreForce, Score, shelters, type ScoreGate, type ScoreSky } from "./score";
@@ -77,8 +77,6 @@ export interface LifeService {
   readonly wind: number;
   /** downwind unit vector (x, z) */
   readonly windTo: readonly [number, number];
-  /** share of townsfolk about, 0..1 */
-  readonly bustle: number;
 }
 
 
@@ -125,7 +123,6 @@ export class LifeSystem implements WorldSystem {
   private readonly enabled = new URLSearchParams(location.search).get("life") !== "0";
   private readonly windTo: [number, number] = [0.84, -0.54];
   private wind = 0.35;
-  private bustle = 0;
   private covePerched = false;
   /** the decorative score (V26: the doves on the hour and the rare cues), the `score` extra */
   private readonly scoreOn = extraEnabled("score");
@@ -151,7 +148,6 @@ export class LifeSystem implements WorldSystem {
     const svc: LifeService = {
       get wind() { return sys.wind; },
       get windTo() { return sys.windTo; },
-      get bustle() { return sys.bustle; },
     };
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- the service getters read live state
     const sys = this;
@@ -304,12 +300,22 @@ export class LifeSystem implements WorldSystem {
     ctx.scene.add(this.group);
   }
 
+  /** The live wind: strength from the sky (DEWS, smoothed), direction from the sim (+ the way the hulls lie). */
+  private syncWind(ctx: EngineContext): void {
+    const sky = ctx.services.get("sky");
+    const sim = ctx.services.get("sim");
+    this.wind = sky?.shared.uWeatherSea.value.y ?? sim?.wind?.strength ?? 0.35;
+    // (+ the sim's decorative veer, 07-M5: smoke and flags turn with the render wind and the anchorage)
+    if (sim?.wind) { const to = sim.wind.fromRad + (sim.wind.veer ?? 0) + Math.PI; this.windTo[0] = Math.sin(to); this.windTo[1] = Math.cos(to); }
+  }
+
   private updateArchipelago(frame: FrameState, ctx: EngineContext): void {
     const dt = frame.delta;
     const moving = !(this.motion?.reduced ?? false);
     const tier = this.quality?.tier ?? "high";
     const u = ctx.uniforms;
     const night = u.uNight.value;
+    this.syncWind(ctx);
     // gulls stand on the big hulks of Wreck Cove too, once the fleet's cove kit has landed
     if (!this.covePerched && this.gulls) {
       const marks = ctx.services.get("cove")?.marks ?? [];
@@ -352,19 +358,14 @@ export class LifeSystem implements WorldSystem {
     const hour = ctx.timeOfDay.hour;
     const u = ctx.uniforms;
 
-    // wind: strength from the sky (DEWS, smoothed), direction from the sim (the way the hulls lie)
-    const sky = ctx.services.get("sky");
+    this.syncWind(ctx);
     const sim = ctx.services.get("sim");
-    this.wind = sky?.shared.uWeatherSea.value.y ?? sim?.wind?.strength ?? 0.35;
-    // (+ the sim's decorative veer, 07-M5: smoke and flags turn with the render wind and the anchorage)
-    if (sim?.wind) { const to = sim.wind.fromRad + (sim.wind.veer ?? 0) + Math.PI; this.windTo[0] = Math.sin(to); this.windTo[1] = Math.cos(to); }
 
     // the calendar (declared decorative): fewer folk out in the cold, every hearth lit in winter
     const season = ctx.services.get("season");
     const [spring, summer, autumn, winter] = season?.weights ?? [0, 1, 0, 0];
     // …and fewer in a storm (the DEWS wind): life withdraws from the weather, never the other way round
     const folkShare = share * (1 - 0.35 * winter) * stormShare(this.wind);
-    this.bustle = townDensity(hour) * folkShare;
     this.folk.update(dt, hour, folkShare, u.uNight.value, u.uLamp.value * 0.22, moving);
     // gulls stand on the big hulks of Wreck Cove (the fleet's 'cove' service, once its kit has landed)
     if (!this.covePerched && this.gulls) {

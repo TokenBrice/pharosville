@@ -147,6 +147,15 @@ export function waterDraft(hullTop: number, scale: number): number {
 }
 
 /**
+ * The hull's own top (m, unscaled) for the water draft: the #bare mesh when the kit bakes one, so the ~2.15 m
+ * epitaph post in the full mesh cannot sink a skiff or dinghy underwater.
+ */
+export function wreckHullTop(it: Pick<WreckItem, "full" | "bare">): number {
+  const hull = it.bare ?? it.full;
+  return (hull.boundingBox ?? (hull.computeBoundingBox(), hull.boundingBox))?.max.y ?? 3;
+}
+
+/**
  * The fresh wreath's height on its post: half its size above the footing, the footing never below the sea (a water
  * slot's post stands in the shallows, its wreath above the waterline, never on the seabed), and never above the lamp.
  */
@@ -1137,7 +1146,7 @@ export class FleetSystem implements WorldSystem {
       // baked pose (heel, burial): set on the sand under her (the lowest of her ends and middle), or on the sea
       const half = it.loa * p.scale * 0.32, fx = Math.sin(p.h) * half, fz = Math.cos(p.h) * half;
       // (a sand wreck in the shallows lies awash: her drifted sand and burial under the water)
-      const hullTop = (it.full.boundingBox ?? (it.full.computeBoundingBox(), it.full.boundingBox))?.max.y ?? 3;
+      const hullTop = wreckHullTop(it);
       const y = it.sits === "water" ? sea : p.water ? sea - waterDraft(hullTop, p.scale) : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
       const inst = this.addInstance(geom);
       this.writePaint(inst, null, "", null);

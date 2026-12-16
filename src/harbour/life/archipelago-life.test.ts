@@ -54,6 +54,29 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     expect(json).toHaveBeenCalledWith("/harbour/walkways.json");
   });
 
+  it("syncs the life wind service from the live DEWS weather on v3", async () => {
+    const { ctx } = context();
+    const services = ctx.services as unknown as Map<string, unknown>;
+    const weatherSea = { value: new THREE.Vector4(0.38, 0.35, 0.8, -0.6) };
+    services.set("sky", { shared: { uWeatherSea: weatherSea } });
+    services.set("sim", { wind: { strength: 0.8, fromRad: 1.2, veer: 0.25 } });
+    const sys = new LifeSystem();
+    await sys.init(ctx);
+    const life = services.get("life") as { readonly wind: number; readonly windTo: readonly [number, number] };
+    expect(life.wind).toBeCloseTo(0.35, 9);
+    weatherSea.value.y = 0.9;
+    sys.update(frame(1 / 60), ctx);
+    expect(life.wind).toBeCloseTo(0.9, 9);
+    const to = 1.2 + 0.25 + Math.PI;
+    expect(life.windTo[0]).toBeCloseTo(Math.sin(to), 9);
+    expect(life.windTo[1]).toBeCloseTo(Math.cos(to), 9);
+    // without the sky the sim's wind strength is the fallback
+    services.delete("sky");
+    sys.update(frame(1 / 60), ctx);
+    expect(life.wind).toBeCloseTo(0.8, 9);
+    sys.dispose(ctx);
+  });
+
   it("wheels the gulls beside the Pharos, over the Red Passage and the Stroll Garden, never through the tower", () => {
     const circles = archipelagoGullCircles(world);
     expect(circles.length).toBe(3);
