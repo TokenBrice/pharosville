@@ -3,7 +3,9 @@
 Canonical app: https://pharosville.pharos.watch/
 Repository: https://github.com/TokenBrice/pharosville
 
-PharosVille is a living stablecoin harbour: a desktop-only React and three.js (WebGL2) world for live Pharos stablecoin signals. Every stablecoin is a boat sailing between chain harbours in proportion to its supply; the lighthouse beam is the Pharos Stability Index, the sea state is the off-peg share, the weather is stress signals and fog is stale data. Exact readings appear on demand in a hover tag, a side panel and a ledger.
+PharosVille is a living stablecoin harbour: a React and three.js (WebGL2) world for live Pharos stablecoin signals, printed as a woodblock archipelago of eight chain ports around the Pharos of Alexandria. Every active core stablecoin is a boat sailing between its chains' harbours in proportion to its supply; tokenized funds anchor apart in Reserve Anchorage; Wreck Cove holds 135 wrecks for dead and frozen stablecoins. The lighthouse beam is the Pharos Stability Index, the sea state is the off-peg share, the weather is stress signals and fog is stale data. Exact readings appear on demand in a hover tag, a side panel and a ledger.
+
+The world loads only when both the screen and the window meet a 720×600 size profile (long side × short side): desktops, laptops, unfolded foldables and tablets either way up. Phones and smaller windows get a static welcome page and fetch no world data.
 
 The app is an interpretive data visualization, not financial advice. It does not provide wallet connection, trading, custody, user accounts, or browser-exposed API credentials.
 
@@ -14,6 +16,7 @@ Key docs:
 - Architecture: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/ARCHITECTURE.md
 - Testing: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/TESTING.md
 - Operations: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/OPERATIONS.md
+- Art direction: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/ART_DIRECTION.md
 - Security policy: https://github.com/TokenBrice/pharosville/blob/main/SECURITY.md
 - Contributing: https://github.com/TokenBrice/pharosville/blob/main/CONTRIBUTING.md
 - Changelog: https://github.com/TokenBrice/pharosville/blob/main/CHANGELOG.md

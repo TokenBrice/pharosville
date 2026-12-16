@@ -1,18 +1,22 @@
 # PharosVille Architecture
 
-Last updated: 2026-12-12
+Last updated: 2026-12-16
 
 PharosVille is The Harbour: a desktop-gated React shell around one imperative
-three.js WebGL2 world (`src/harbour/`). Every core stablecoin is one boat sailing a
-circuit between its chains' piers, docking longest where it holds the most
-supply; tokenized funds tracked under Pharos Listing Policy 2.0 anchor separately
-in Reserve Anchorage off the Bonded Warehouse (excluded from core supply, sea
-state, weather and safety-grade totals); the lighthouse beam is the Pharos Stability
-Index; sea state, weather and fog carry off-peg share, stress signals and stale data. The world carries
+three.js WebGL2 world (`src/harbour/`), printed as a woodblock. The v3 world is
+the **Archipelago of the Middle Sea**: the Pharos and Ethereum's home harbour at
+the centre, seven outer chain islands with their own port monuments, and Wreck
+Cove for the dead. Every core stablecoin is one boat sailing a circuit between
+its chains' piers, docking longest where it holds the most supply; tokenized
+funds tracked under Pharos Listing Policy 2.0 anchor separately in Reserve
+Anchorage (excluded from core supply, sea state, weather and safety-grade
+totals). The lighthouse beam is the Pharos Stability Index; sea state, weather
+and fog carry off-peg share, stress signals and stale data. The world carries
 the meaning; text appears only on demand (hover tag, side panel, ledger).
-The Tide Garden places the working Alexandrian port in a landscape inspired by Japanese gardens. See
-[the art brief](./ART_DIRECTION.md) for the visual language and reference
-scenes of this Ptolemaic Mediterranean harbour. The civic and hull GLB node names the runtime relies on are checked by
+
+See [the art brief](./ART_DIRECTION.md) for the visual language. Generated
+inventories and budgets live in [RUNTIME_FACTS.md](./RUNTIME_FACTS.md); the
+civic and hull GLB node names the runtime relies on are checked by
 `npm run check:harbour-contracts`.
 
 ## Request and loading boundary
@@ -26,161 +30,196 @@ Browser → /api/<allowlisted read path> → Pages Function → PHAROS_API_BASE
 (desktops, laptops, unfolded foldables, tablets) on **both** the physical screen
 and the current window. These are size tests, never orientation tests. Only
 then does it activate the inert `data-pv-preload` HTML hints and import
-`react-entry.tsx`, which mounts the gated React client and Harbour app. A
-blocked viewport keeps the useful static welcome, guide and links without
-React, three.js, GLBs, logos or world/API data. Admission changes cancel stale
-imports, unmount the old world and restore the poster for readmission.
+`src/harbour/app/react-entry.tsx`, which mounts the gated React client and the
+Harbour app. A blocked viewport keeps the static welcome, guide and links
+without React, three.js, GLBs, logos or world/API data. Admission changes
+cancel stale imports, unmount the old world and restore the poster for
+readmission.
+
+The Pages Function `functions/api/[[path]].ts` alone reads `PHAROS_API_KEY`;
+browser code calls same-origin `/api/*` only. API projection keeps the full
+world/panel contract and truth metadata; projected ETags and conditional
+responses are specified in [CONTRACTS.md](./CONTRACTS.md). The seven world
+endpoints use PoP stale-while-revalidate: a fresh-cache miss answers from the
+edge last-good copy (marked `x-pharos-revalidating: 1`, `no-store`) while one
+background refresh per key updates both cache copies; past the 300 s grace
+window, or after a failed refresh, the copy carries `Warning: 110`. The three
+on-demand panel endpoints stay synchronous so an upstream 4xx is forwarded
+honestly. Header details: [SECURITY_HEADERS.md](./SECURITY_HEADERS.md).
+
+## Assets and delivery
 
 One build-time asset registry (`scripts/harbour/build-asset-registry.mjs`,
 emitted as `/asset-registry.json`) feeds HTML hints, rewritten media references,
 manifests and runtime loaders. Production media, fonts, posters and arrival CSS
 use `/harbour/_immutable/<24-character SHA-256 prefix>/...` with one-year
-immutable caching; stable HTML and the registry revalidate. Lossless kit and
-civic packs replace individual eager kit and civic GLB requests. GLBs, packs and
-the exact sea transport use precompressed Brotli with real
-`Content-Encoding: br`: the browser HTTP stack decodes them, not a JavaScript
-Brotli inflater.
-Development retains the gzip/JS-inflate GLB and WebP sea paths. Per-engine
-`AssetStore` JSON promises deduplicate manifest fetches and parses; validated
-pack buffers are released after their entries have been parsed.
+immutable caching; stable HTML and the registry revalidate. GLBs, packs and
+`.bin` payloads ship as precompressed Brotli with real `Content-Encoding: br`:
+the browser HTTP stack decodes them, never a JavaScript Brotli inflater.
+Development keeps the gzip/JS-inflate GLB and WebP sea paths.
 
-The deploy retention step carries exactly the immediately preceding release's
-hashed objects into the current artifact, verifying stored-body hashes and
-sizes. The two-release window and retained-artifact rollback procedure are
-owned by `OPERATIONS.md`; a dashboard rollback cannot add newer objects to an
-older immutable deployment. The Pages Function alone reads `PHAROS_API_KEY`;
-browser code calls same-origin `/api/*` only. API projection keeps the full
-world/panel contract and truth metadata; projected ETags and conditional
-responses are specified in `CONTRACTS.md`.
+| Asset | Source | Loading |
+| --- | --- | --- |
+| Three meshopt world cells | `public/harbour/archipelago-west.glb`, `public/harbour/archipelago-east.glb`, `public/harbour/archipelago-outer.glb` | first frame (`ArchipelagoSystem`) |
+| Occlusion BVH (picking, camera collision) | `public/harbour/occlusion.bvh` (leaf-8, quantized) | first frame; missing/bad BVH is a warning |
+| Pharos | `public/harbour/lighthouse.glb` | first frame |
+| Fleet LOD hulls + props | `kit-lod.pack` (38 entries) | eager preload |
+| Civic kit | `civic.pack` (17 entries) | eager preload |
+| Full-detail hulls | `kit-full.pack` (34 entries) | after reveal or on a close-view LOD miss |
+| Flora | `public/harbour/archipelago-flora.bin` + `public/harbour/flora/vegetation.glb` (42 merged `InstancedMesh` pools) | decorations frontier, after the first fleet frame |
+| Ground cover | `public/harbour/archipelago-groundcover.bin` | decorations frontier |
+| Seven outer-port monuments | `public/harbour/ports/` (Blender, `scripts/harbour/blender/ports/build_ports.py`) | decorations frontier |
+| Sea mask | `public/harbour/sea-sdf.webp` (NSD1 transport in production) | first frame, worker-decoded |
 
-## First paint
+The compiler in `scripts/harbour/archipelago/` (`npm run world:build`,
+`npm run world:check`) owns the cells, fairways, flora, ground cover, occlusion
+BVH and port plazas; see its [README](../../scripts/harbour/archipelago/README.md).
+`public/harbour/` holds 124 runtime GLBs; packed GLBs are released once their
+entries are parsed. The deploy retention step carries exactly the immediately
+preceding release's hashed objects into the new artifact; the two-release window
+and rollback procedure are owned by [OPERATIONS.md](./OPERATIONS.md).
+
+## Cold start and first paint
 
 `index.html` paints a full-window poster (an illustration with no live numbers)
 outside the React root, with the arrival card and CSS resolved through the
-asset registry. `HarbourApp` subscribes to this mount's `Engine.onRendered`:
-a successful arrival needs the committed model's prepared `readiness` revision
-and boat count to match the actual `fleet-frame` report in a completed composer
-frame. A valid zero-boat model is ready too, with explicit no-boats copy.
+asset registry. The shell has no inline script, so the CSP pins no script hash.
 
-The approved pending-data trial holds the poster for **2 s from the first
-completed-render callback**, not navigation or engine construction. If the
-stablecoins request is still pending, the next boatless completed frame at or
-after that deadline can reveal the world with “Waiting for the fleet’s
-readings.” A successful request still preparing its fleet cannot bypass
-readiness through this deadline. DataSystem installs the prepared model/plan/pose
-atomically off-frame, then FleetSystem submits the whole fleet together. A failed first
-request or failed initial planning worker reveals the boatless base world
-with honest unavailable copy, never placeholder boats or decorative fog.
-After an install, worker loss holds installed readings with their real aging;
-it does not run a synchronous main-thread planner.
+- **Concurrent preparation, ordered init.** The `Engine` launches every eager
+  system's `prepareResources()` together (fetches, decodes, worker jobs), then
+  runs `init()` strictly in registry order, awaiting each system's own
+  preparation first.
+- **LOD-first fleet.** The fleet boots on `kit-lod.pack`; `kit-full.pack` is
+  requested in the background after reveal, or earlier on a close-view LOD miss,
+  and upgrades placeholders one hull at a time.
+- **Workers.** `src/harbour/ocean/sdf-decode.worker.ts` decodes the NSD1 coast
+  SDF and builds its mip chain off the main thread (the level-0 coast channel is
+  available first); `src/harbour/sim/warm-legs.worker.ts` warms the first sim
+  legs; the persistent planning worker prepares model, routes and first pose.
+- **Lazy UI.** `src/harbour/ui/mount.tsx` mounts the chart-paper overlay on its
+  own React root; `DetailPanels` warms at idle after reveal, and the cemetery
+  narratives and pre-launch book ship as compact separate chunks.
+- **Decorations frontier.** Flora, ground cover, port monuments, life and
+  identity dressing load only after the first fleet frame
+  (`AssetStore.decorationsReady`), so the first-frame byte ledger never sees them.
 
-The existing 1100 ms crossfade is unchanged. Deferred life/identity chunks can
-make people, gulls and sea labels arrive later (the second approved trial).
-Detail panels/search/ledger start preloading at reveal; app-owned analytics
-waits for the shell timer. `src/harbour/app/README.md` owns the detailed
-admission, reveal and lazy-module contracts. If WebGL2 cannot start, the poster
-stays up with the guide and links. The shell has no inline script, so the CSP
-pins no script hash.
+`HarbourApp` subscribes to this mount's `Engine.onRendered`: a successful
+arrival needs the committed model's prepared `readiness` revision and boat
+count to match the actual `fleet-frame` report in a completed composer frame. A
+valid zero-boat model is ready too, with explicit no-boats copy. The poster is
+held for **2 s from the first completed-render callback**; if the stablecoins
+request is still pending, the next boatless completed frame after that deadline
+can reveal the world with “Waiting for the fleet’s readings.” A failed first
+request or failed initial planning worker reveals the boatless base world with
+honest unavailable copy, never placeholder boats or decorative fog.
+
+The registered poster crossfade is **500 ms** (`src/harbour/app/poster.ts`):
+poster and arrival card fade together over the world frame they were registered
+against. If WebGL2 cannot start, the poster stays up with the guide and links.
+`src/harbour/app/README.md` owns the detailed admission, reveal and lazy-module
+contracts.
 
 ## Runtime pipeline
 
 ```text
 HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparation
   → atomic model + sim + readiness publication
-  → Engine frame: ordered updates → fleet-frame → static depth prepass → post chain → canvas
+  → Engine frame: ordered updates → fleet-frame → Woodblock MRT press → composite → bloom + finish → canvas
   → overlay UI (React root in src/harbour/ui/) reads services, never the scene
 ```
 
 - `engine/`: `Engine` (renderer, scene, perspective camera on the bounded
-  `CameraRig`, `TimeOfDay`, `AssetStore`, pmndrs `PostChain` with bloom, AgX,
-  paper grain, depth contours and a final FXAA pass, `QualityGovernor` for resolution and effect tier), shared
-  `WorldUniforms`, and the preparation service (`engine/prepare.ts`). Systems
-  implement `WorldSystem` and expose services through `ctx.services`.
-- `systems.ts`: the ordered registry. Season, layout, data, readings, weather,
-  sky, ocean, island, lighthouse, civic, fleet, deferred life, deferred identity,
-  office works, moments stage, lights, beam.
-- Shared services include
-  `gust` (`weather/gust.ts`, one spatial gust field on CPU and GPU for the
-  water, the fleet's heel, tree sway and the sound), `events`
-  (`model/event-hub.ts`: poll-delta detection with two-poll hysteresis, the
-  rarity scheduler for staged moments and the Day book), the lamp wave
-  (`lights/lamp-wave.ts`) and the beam light (`beam/beam-light-glsl.ts`) that
-  the kit and fleet materials share.
+  `CameraRig`, `TimeOfDay`, `AssetStore`, the `PostChain`, `QualityGovernor` for
+  resolution and tier), shared `WorldUniforms` and the preparation service
+  (`src/harbour/engine/prepare.ts`). Systems implement `WorldSystem` and expose
+  services through `ctx.services`.
+- `systems.ts`: the ordered registry — season, layout, data, readings, weather,
+  sky, ocean, archipelago, island, vegetation, ground cover, lighthouse, civic,
+  fleet, deferred life, deferred identity, office works, moments stage, lights,
+  beam.
+- `ArchipelagoSystem` installs the woodblock post chain, loads the three cells
+  onto woodblock surface programs, registers the `occlusion` service from the
+  BVH, builds the waterfalls and hands its static root to `IslandSystem`, which
+  runs the height field, AO and sun rig over it.
+- `CivicSystem` assembles 19 civic kinds from `public/harbour/civic/manifest.json`:
+  mint, burn, shipyard, customs, registry, chartroom, storm station,
+  harbourmaster, keeper's log, eight chain harbour offices, the hull stages and
+  the office works.
+- Wreck Cove (`src/harbour/fleet/wreck-cove.ts`) stages a 135-slot register: the
+  92 dead coins and the 43 frozen runtime coins, each a wreck whose form follows
+  its cause family (`src/harbour/fleet/wreck-forms.ts`).
+- Shared services include `gust` (`src/harbour/weather/gust.ts`, one spatial gust
+  field on CPU and GPU for water, heel, tree sway and sound), `events`
+  (`src/harbour/model/event-hub.ts`: two-poll hysteresis, the rarity scheduler
+  for staged moments and the Day book), the lamp wave and the beam light the kit
+  and fleet materials share.
 - `data/`, `model/`, `sim/`: the same-origin feed (last good payload per
   endpoint, freshness from `_meta` and headers), the pure model, versioned
-  compact layout seeds and persistent planning worker. Task-owned preparation
-  installs coherent model/routes/first pose and publishes `readiness`; there
-  is no frame-owned fallback planner. Monotonic request/revision ownership
-  rejects late results. `simulation-status` distinguishes initial planning
-  failure from genuine pending data; `fleet-frame` reports the installed
-  revision actually posed/submitted, not desired readiness counts.
+  compact layout seeds and the planning worker. Monotonic request/revision
+  ownership rejects late results; `fleet-frame` reports the revision actually
+  posed and submitted.
 - `readings/`: binds PSI, off-peg share, DEWS and staleness to the beam, sea
-  state, storm cones, tide gauge and fog.
-- `sky/`, `ocean/`, `world/`, `fleet/`, `lights/`, `beam/`: the picture, from
-  `public/harbour/` assets (island and lighthouse GLBs, boat kit, sea SDF,
-  emblem atlas).
-- The illustrated sea shares five wave phases, coastal damping and shallow
-  water deformation with the hulls. The fragment shader paints foam, wakes,
-  short sun and moon strokes, beam and light marks directly onto this surface.
-  On Low the water skips lamp projections and keeps the separate pier lights.
-  The garden pond uses a different material pattern and has no role in routing.
-- The island shell excludes the twelve procedural parcels. The shared TypeScript
-  kit applies their baked visibility and shade before the static merge. See
-  [authorship](./ART_DIRECTION.md#authorship) for bake and placement checks.
+  state, storm cones and fog.
 - `ui/`: the chart-paper overlay (corner mark, hover tag, side panel, ledger,
-  search, chart labels) on its own React root, mounted by `ui/mount.tsx`.
-- `app/`: the production mount and the poster crossfade. `main.ts` is the
-  dev-only standalone entry.
-- Shader preparation compiles against the real composer target and light state,
-  including post/private/shadow passes. It uses bounded, cancellable batches
-  and preparation-owned material variants, restoring live renderer/material
-  state before awaits. The governor keeps the current tier drawing while one
-  adjacent tier prepares, then publishes the tier atomically.
-  The governor retains one complete batch per tier across resolution changes.
-  Seasonal and late material changes invalidate prepared state. Behind the
-  static poster, the queue yields between 2 ms tasks. Once the chart starts,
-  preparation shares one 2 ms allowance per frame. Explicit frame waits and
-  GPU polls still use animation frames. A single driver call can overrun.
-  KHR completion waits race cancellation. After 30 seconds an active batch
-  warns once and retains its partial work so scenery can appear. The driver
-  can finish compilation synchronously on first use.
-- The static island/civic depth prepass uses an explicit contributor registry,
-  not global scene visibility swaps. Its depth variants preserve colour-pass
-  transforms, sidedness and seasonal/procedural discard; unsupported or
-  non-target objects remain outside it. The prepass clears/writes depth before
-  the main colour draw, preserving that depth for the composer scene.
-  Kit shadow twins are attached during preparation, but compile leaf-fall
-  noise/discard only in the bare seasonal variant (`leafFallAt > 0.001`),
-  matching the legacy shadow activation boundary. Keeping a no-op discard in
-  summer disables inexpensive opaque depth rendering on some integrated GPUs.
-- `?prof=gpu` enables per-pass GPU profiling with reusable completed-query rings
-  and frame/state tags. It disables the governor's competing GPU query so
-  elapsed-time queries do not nest; unavailable/disjoint samples are not
-  invented. This is measurement tooling, not an alternate rendering mode.
+  search, chart labels).
 
-The Harbourmaster's “Since your last reading” uses one browser-local v3
-observation at localStorage key `pharosville.reading.v1`, bounded to 64 KiB
-of UTF-8 JSON, with interned identities and compact arrays. Older schema versions
-are treated as no baseline. It contains the save time, source times, methodology identities,
-PSI, covered off-peg coin IDs and per-ID reported USD supply values and bucket
-identities. Malformed, oversized or future-dated records are rejected. The prior
-baseline stays fixed for the visit; one replacement is scheduled at idle after
-current, coherent admitted readings arrive. “Forget saved reading” removes the
-record and prevents another save during that visit; storage denial silently
-withholds the comparison. This record is never transmitted.
+### Woodblock MRT press
+
+`src/harbour/engine/woodblock-post.ts`, installed by `PostChain.enableWoodblock`
+(`src/harbour/engine/post.ts`):
+
+1. **`WoodblockMRTPass`** replaces the scene render. Pass A draws MRT writers into
+   one target: RT0 scene-linear colour and RT1 ink (view normal, object id,
+   ink weight, thin/gold-rim flags) on High and Medium; Low (lite) allocates RT0
+   and depth only. Colour and depth are blitted into the composer input so the
+   beam shafts and other scene-linear passes keep working. Pass B then draws the
+   non-MRT overlays — additive fire, glows, wakes, lettering — over that depth.
+2. **`WoodblockCompositePass`** (after the NaN scrub) prints the keylines: a
+   pressure-modulated depth-silhouette ring plus RT1 normal creases and
+   object-id edges, gilded rims, and the stale-data sumi fog (the Pharos and
+   the PSI beam stay clear).
+3. **Bloom + `WoodblockFinishEffect`**: hue-preserving softclip (replacing AgX
+   and the LUT), screen-locked washi tooth and the cut-washi haze bands.
+4. **FXAA**, or AMD FSR 1 (EASU + RCAS) when rendering below display DPR.
+
+Secondary solids join the press through one material path: `mats.kit()` in
+`src/harbour/world/materials.ts`, `chainedKitMaterial()` in
+`src/harbour/life/figure-kit.ts`, and `woodblockSolid()` wrap them so they write
+RT1 and get keylines; anything that is not an MRT writer is a Pass-B overlay.
+
+Shader preparation compiles against the real composer target and light state
+in bounded, cancellable 2 ms batches. The governor keeps the current tier
+drawing while one adjacent tier prepares, then publishes it atomically. After
+30 seconds an active batch warns once and keeps its partial work; the driver
+can still finish compilation synchronously on first use.
+
+`?prof=gpu` enables per-pass GPU profiling with reusable query rings; it is
+measurement tooling, not an alternate rendering mode.
+
+## Browser-local reading
+
+The Harbourmaster's “Since your last reading” keeps one browser-local
+observation at localStorage key `pharosville.reading.v1`, bounded to 64 KiB of
+UTF-8 JSON: save and source times, methodology identities, PSI, covered off-peg
+coin IDs and per-ID supply values and buckets. Older schema versions,
+malformed, oversized or future-dated records are no baseline. One replacement
+is scheduled at idle after coherent readings arrive; “Forget saved reading”
+removes it for the visit. This record is never transmitted.
 
 ## Contracts and budgets
 
 Bundle caps are enforced by `npm run check:bundle-size`
-(`scripts/bundle-budgets.mjs`) and listed in `RUNTIME_FACTS.md`. Frame time and
-looks are judged only on the real GPU with `npm run preview`
-(`scripts/harbour/shot.mjs`); see `TESTING.md`.
+(`scripts/bundle-budgets.mjs`) and first-frame bytes by `npm run perf:bytes`;
+both are listed in `RUNTIME_FACTS.md`. Frame time and looks are judged only on
+the real GPU with `npm run preview` (`scripts/harbour/shot.mjs`); see
+[TESTING.md](./TESTING.md).
 
 ## Validation
 
 ```bash
 npx vitest run src/harbour
 npm test
+npm run world:check
 npm run check:viewport-gate
 npm run validate:docs
 npm run test:visual
