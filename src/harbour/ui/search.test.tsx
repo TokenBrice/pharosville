@@ -45,6 +45,10 @@ it("offers Close and Escape, and follows visual viewport offsets without changin
   expect(dialog.style.left).toBe("320px"); expect(dialog.style.top).toBe("132px"); expect(dialog.style.maxHeight).toBe("276px");
   act(() => { viewport.height = 220; viewport.dispatchEvent(new Event("resize")); });
   expect(dialog.style.maxHeight).toBe("196px");
+  // a visual viewport pushed below the bottom corners clamps maxHeight at 0 rather than a negative CSS length
+  act(() => { viewport.offsetTop = 900; viewport.dispatchEvent(new Event("resize")); });
+  expect(dialog.style.maxHeight).not.toContain("-");
+  expect(Number.parseFloat(dialog.style.maxHeight)).toBe(0);
   fireEvent.click(screen.getByRole("button", { name: "Close search" }));
   fireEvent.keyDown(input, { key: "Escape" }); expect(close).toHaveBeenCalledTimes(2);
 });

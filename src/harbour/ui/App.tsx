@@ -20,18 +20,13 @@ import { ACTIONS, ActionContext, performAction, type HarbourAction } from "./Key
 import { readShortcuts, saveShortcuts } from "./shortcuts";
 import { useOverlayRects } from "./measurements";
 import type { LabelBox } from "./cull";
+import { isAwaitingReveal } from "../engine/input";
 
 /** Arrow keys pan. (No WASD: W is the opt-in watch, D-5, and half a WASD set would only confuse.) */
 const PAN_KEYS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], .hb-panel, .hb-ledger, .hb-search, .hb-help');
-/**
- * D6-02: until the reveal (`data-pv-live`) the arrival plaque owns the window and the HUD is hidden under it
- * (harbour-ui.css), so the harbour's keys wait too. A page without the plaque (the QA overlay, a test harness) is live.
- */
-const awaitingReveal = () => !document.documentElement.hasAttribute("data-pv-live") && !!document.querySelector(".pv-arrival");
-
 /**
  * The overlay. `onLightPreview` receives the Sun–Moon Astrolabe's decorative hour (null = the live clock); without it
  * the astrolabe pins the engine's decorative clock itself (NauticalInstruments.applyLightPreview).
@@ -43,7 +38,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
     let stop: (() => void) | undefined;
     void import("./harbour-report/recorder").then(({ recordReading }) => {
       if (!cancelled) stop = recordReading(store);
-    });
+    }).catch(() => { /* Optional report: a post-deploy missing chunk must not reject unhandled. */ });
     return () => { cancelled = true; stop?.(); };
   }, [store]);
   const searchOpen = useUISlice((s) => s.searchOpen);
@@ -105,6 +100,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
     });
   }, [store, remember]);
   const action = useCallback((id: HarbourAction) => {
+    if (isAwaitingReveal()) return;
     if (id === "help") { if (!helpOpen) remember(".hb-help"); setHelpOpen(true); return; }
     const leavingHelp = id === "search" || id === "ledger" || id === "reading" || (id === "watch" && !store.getSnapshot().watch);
     if (leavingHelp) {
@@ -121,8 +117,14 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       const s = store.getSnapshot();
       if (document.querySelector("dialog[open]")) return;
+      if (isAwaitingReveal()) {
+        // D6-02: the arrival plaque owns the window; the wordmark stays focusable for the reveal handoff, but Enter /
+        // Space must not activate it (or any hidden HUD control) while the plaque still stands.
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        if ((e.key === "Enter" || e.key === " " || e.key === "Spacebar") && target?.closest(".hb-mark-btn")) e.preventDefault();
+        return;
+      }
       store.noteInput();
-      if (awaitingReveal()) return;
       if (e.key === "Escape") {
         if (helpOpen) closeHelp();
         else if (s.guideStop != null) store.closeGuide();
@@ -161,7 +163,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
 
   return (
     <ActionContext.Provider value={action}><div ref={root} className={`hb-ui${reducedMotion ? " hb-reduced" : ""}${capturing ? " hb-capturing" : ""}`} data-palette={palette ?? "day"} style={PALETTE_FADE}>
-      <a className="hb-skip hb-control hb-paper" href="#hb-ledger-title" onClick={(e) => { e.preventDefault(); store.set({ ledgerOpen: true }); requestAnimationFrame(() => document.querySelector<HTMLElement>("#hb-ledger-title, #hb-loading-ledger")?.focus()); }}>Skip to harbour readings</a>
+      <a className="hb-skip hb-control hb-paper" href="#hb-ledger-title" onClick={(e) => { e.preventDefault(); if (isAwaitingReveal()) return; store.set({ ledgerOpen: true }); requestAnimationFrame(() => document.querySelector<HTMLElement>("#hb-ledger-title, #hb-loading-ledger")?.focus()); }}>Skip to harbour readings</a>
       <ChartLabels overlays={overlays} tagBox={tagBox} />
       <HoverTag overlayRef={tagBox} />
       <CornerMark />

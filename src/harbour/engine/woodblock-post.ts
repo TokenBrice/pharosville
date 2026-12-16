@@ -251,6 +251,7 @@ export class WoodblockMRTPass extends Pass {
     const target = this.targetRT;
     renderer.getClearColor(this.clearTmp);
     const clearAlpha = renderer.getClearAlpha(), autoClear = renderer.autoClear, shadows = renderer.shadowMap.enabled;
+    const shadowAutoUpdate = renderer.shadowMap.autoUpdate;
     // RT1 clears to 0: "no ink, invalid" for any pixel no woodblock writer covers
     renderer.setClearColor(0x000000, 0);
     const mrt = this.mrtObjs, overlays = this.overlayObjs;
@@ -303,6 +304,8 @@ export class WoodblockMRTPass extends Pass {
       if (split && overlays.length > 0) {
         for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
         for (let i = 0; i < mrt.length; i++) mrt[i].visible = false;
+        // Never let Pass B trigger a shadow-map re-render, even before SunRig has set autoUpdate = false.
+        renderer.shadowMap.autoUpdate = false;
         renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
         renderer.render(this.worldScene, this.worldCamera);
       }
@@ -313,6 +316,7 @@ export class WoodblockMRTPass extends Pass {
       mrt.length = 0; overlays.length = 0;
       renderer.autoClear = autoClear;
       renderer.shadowMap.enabled = shadows;
+      renderer.shadowMap.autoUpdate = shadowAutoUpdate;
       renderer.setClearColor(this.clearTmp, clearAlpha);
     }
   }

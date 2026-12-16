@@ -186,10 +186,50 @@ describe("W01 weather fronts", () => {
     let t = 42.1;
     for (; t < 130 && d.state.recovery == null; t += 0.1) d.step(0.1, input(1, "WATCH", { time: t }));
     expect(d.state.recovery).not.toBeNull();
-    expect(d.state.recovery!.fromBand).toBe("ALERT");
+    expect(d.state.recovery!.fromBand).toBe("WARNING");
     expect(d.state.recovery!.atSec).toBeGreaterThan(42);
     expect(d.state.band).toBe("WATCH");
     expect(d.rainbowRemaining).toBeGreaterThan(0);
+  });
+
+  it("keeps the pre-recovery storm peak band instead of collapsing the recovery to Alert", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(4, "DANGER", { still: true }));
+    run(d, 120, input(1, "WATCH", { still: true }));
+    expect(d.state.recovery?.fromBand).toBe("DANGER");
+    expect(d.state.band).toBe("WATCH");
+    expect(d.rainbowRemaining).toBeGreaterThan(0);
+    // a later, milder recovery names its own peak rather than the earlier storm
+    run(d, 60, input(3, "WARNING", { still: true }));
+    run(d, 120, input(0, "CALM", { still: true }));
+    expect(d.state.recovery?.fromBand).toBe("WARNING");
+  });
+});
+
+describe("returning from a null reading", () => {
+  it("continues from the eased weather mid-outage instead of snapping every channel in one frame", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(4, "DANGER"));
+    for (let i = 0; i < 20; i++) d.step(0.1, input(null, null));
+    const before = {
+      cloud: d.state.cloud, precip: d.state.precip, wind: d.state.wind, gloom: d.state.gloom,
+      strikes: d.state.strikesPerMin, windNow: d.state.windNow,
+    };
+    expect(before.cloud).toBeGreaterThan(0.9);
+    expect(before.precip).toBeGreaterThan(0.9);
+    d.step(0.1, input(0, "CALM"));
+    expect(d.state.level).not.toBeNull();
+    expect(d.state.band).not.toBeNull();
+    expect(Math.abs(d.state.cloud - before.cloud)).toBeLessThan(0.001);
+    expect(Math.abs(d.state.precip - before.precip)).toBeLessThan(0.01);
+    expect(Math.abs(d.state.wind - before.wind)).toBeLessThan(0.01);
+    expect(Math.abs(d.state.gloom - before.gloom)).toBeLessThan(0.002);
+    expect(Math.abs(d.state.strikesPerMin - before.strikes)).toBeLessThan(0.01);
+    expect(Math.abs(d.state.windNow - before.windNow)).toBeLessThan(0.01);
+    run(d, 240, input(0, "CALM"));
+    expect(d.state.level).toBeCloseTo(0, 5);
+    expect(d.state.cloud).toBeLessThan(0.2);
+    expect(d.state.precip).toBeLessThan(0.05);
   });
 });
 

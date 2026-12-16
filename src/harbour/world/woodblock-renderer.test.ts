@@ -299,18 +299,19 @@ describe("woodblock MRT press and tier fallback", () => {
     mrt.dispose(); composite.dispose();
   });
 
-  it("Low clears its own target without a legacy prepass and Pass B keeps shadows enabled", () => {
+  it("Low clears its own target without a legacy prepass and Pass B keeps shadows enabled without autoUpdate", () => {
     const cam = new THREE.PerspectiveCamera(37, 1.5, 1, 9000);
     const scene = new THREE.Scene();
     const mrt = new WoodblockMRTPass(scene, cam);
     const input = new THREE.WebGLRenderTarget(64, 32);
     const shadowStates: boolean[] = [];
+    const autoUpdateStates: boolean[] = [];
     const renderer = {
-      autoClear: true, shadowMap: { enabled: true },
+      autoClear: true, shadowMap: { enabled: true, autoUpdate: true },
       getClearColor: vi.fn((out: THREE.Color) => out.setRGB(0.1, 0.2, 0.3)), getClearAlpha: vi.fn(() => 1),
       setClearColor: vi.fn(), setRenderTarget: vi.fn(), clear: vi.fn(), render: vi.fn(),
     };
-    renderer.render.mockImplementation(() => { shadowStates.push(renderer.shadowMap.enabled); });
+    renderer.render.mockImplementation(() => { shadowStates.push(renderer.shadowMap.enabled); autoUpdateStates.push(renderer.shadowMap.autoUpdate); });
     const mrtMesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
     mrtMesh.material.userData.wbMrt = true;
     const overlay = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
@@ -325,17 +326,27 @@ describe("woodblock MRT press and tier fallback", () => {
     expect(renderer.setRenderTarget.mock.calls[0]![0]).toBe(lowTarget);
     expect(renderer.setRenderTarget.mock.calls.at(-1)![0]).toBe(input);
     expect(shadowStates).toEqual([true, true]);
+    expect(autoUpdateStates).toEqual([true, true]);
     expect(renderer.shadowMap.enabled).toBe(true);
+    expect(renderer.shadowMap.autoUpdate).toBe(true);
     expect(renderer.setClearColor).toHaveBeenLastCalledWith(expect.any(THREE.Color), 1);
 
     renderer.clear.mockClear(); renderer.render.mockClear(); renderer.setRenderTarget.mockClear(); renderer.setClearColor.mockClear();
-    shadowStates.length = 0;
+    shadowStates.length = 0; autoUpdateStates.length = 0;
     mrt.setLite(false);
     mrt.render(renderer as unknown as THREE.WebGLRenderer, input);
     expect(renderer.render).toHaveBeenCalledTimes(3); // Pass A + blit + Pass B overlay
     expect(shadowStates).toEqual([true, true, true]);
+    expect(autoUpdateStates).toEqual([true, true, false]); // Pass B can never start a shadow-map render
     expect(renderer.shadowMap.enabled).toBe(true);
+    expect(renderer.shadowMap.autoUpdate).toBe(true);
     expect(mrtMesh.visible).toBe(true); expect(overlay.visible).toBe(true);
+
+    // the saved setting is restored both ways: a SunRig-owned false stays false
+    autoUpdateStates.length = 0; renderer.shadowMap.autoUpdate = false;
+    mrt.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(autoUpdateStates).toEqual([false, false, false]);
+    expect(renderer.shadowMap.autoUpdate).toBe(false);
     mrt.dispose(); input.dispose();
   });
 

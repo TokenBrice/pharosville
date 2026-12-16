@@ -122,7 +122,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
   };
   return (
     <div className="hb-search hb-paper hb-fade" data-shown={shown} data-anchor={viewport.compact ? "corner" : undefined} role="dialog" aria-label="Find a coin"
-      style={{ left: viewport.left + (viewport.compact ? 12 : viewport.width / 2), top: viewport.top + 12, maxWidth: viewport.width - 24, maxHeight: viewport.height - 24 }}>
+      style={{ left: viewport.left + (viewport.compact ? 12 : viewport.width / 2), top: viewport.top + 12, maxWidth: viewport.width - 24, maxHeight: Math.max(0, viewport.height - 24) }}>
       <div className="hb-search-field">
         <svg width="17" height="17" viewBox="0 0 17 17" aria-hidden="true"><circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M11 11l4.5 4.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
         <input
