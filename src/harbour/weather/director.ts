@@ -152,6 +152,18 @@ export interface WeatherState {
 
 export interface FrontState { readonly from: number; readonly to: number; readonly progress: number }
 
+/** The weather channels that follow the eased level directly, held smooth across a return from a null reading. */
+interface RejoinState {
+  t: number;
+  cloud: number;
+  gloom: number;
+  strikesPerMin: number;
+  strikeKm: [number, number];
+  gust: number;
+  squallPos: number;
+  squallK: number;
+}
+
 /**
  * A new reading at least this far (DEWS levels, supply-weighted) from the weather being shown sends a front
  * across the bay; smaller moves just ease in place. Also the threshold of the Storm panel's trend line.
@@ -230,6 +242,9 @@ export class WeatherDirector {
   private front: { from: number; to: number; progress: number } | null = null;
   private shown: number | null = null;
   private lastBandLevel: number | null = null;
+  private peakBandLevel = 0;
+  private hadReading = false;
+  private rejoin: RejoinState | null = null;
   private rainbowLeft = 0;
   private snowS = 0;
   private gust = 0;
@@ -240,10 +255,13 @@ export class WeatherDirector {
     if (input.level == null) return;
     this.shown = input.level;
     this.front = null; this.state.front = null;
+    this.rejoin = null;
+    this.hadReading = true;
     const t = targetsForLevel(input.level, this.targets);
     const s = this.state;
     s.level = input.level;
-    s.band = input.band ?? bandOfLevel(input.level);
+    const band = input.band ?? bandOfLevel(input.level);
+    s.band = band;
     s.cloud = t.cloud; s.wind = t.wind; s.gloom = t.gloom; s.strikesPerMin = t.strikesPerMin;
     s.strikeKm[0] = t.strikeKm[0]; s.strikeKm[1] = t.strikeKm[1];
     this.gust = t.gust;
@@ -252,6 +270,7 @@ export class WeatherDirector {
     s.precip = p;
     s.wetness = clamp01(p * (1 - input.snowShare) * 1.6);
     this.lastBandLevel = input.band ? DEWS_LEVELS[input.band] : Math.round(input.level);
+    this.peakBandLevel = DEWS_LEVELS[band] >= 2 ? DEWS_LEVELS[band] : 0;
     this.split(input);
   }
 
@@ -271,7 +290,7 @@ export class WeatherDirector {
     if (input.level == null) {
       // weather truth unavailable/stale: forget the reading history at once, but ease every channel back to
       // the non-analytical boot pose over the usual time constants (never a one-frame Object.assign snap)
-      this.shown = null; this.front = null; this.lastBandLevel = null; this.rainbowLeft = 0;
+      this.shown = null; this.front = null; this.lastBandLevel = null; this.peakBandLevel = 0; this.rejoin = null; this.rainbowLeft = 0;
       s.level = null; s.band = null; s.front = null; s.recovery = null;
       s.cloud = ease(s.cloud, 0.38, dt, TAU.cloud);
       s.wind = ease(s.wind, 0.3, dt, TAU.wind);
@@ -285,41 +304,71 @@ export class WeatherDirector {
       s.squall.pos = ease(s.squall.pos, 0, dt, TAU.cloud);
       s.squall.k = ease(s.squall.k, 0, dt, TAU.cloud);
     } else {
-      if (this.shown == null) { this.snap(input); return s; }
+      let current = this.shown;
+      if (current == null) {
+        if (!this.hadReading) { this.snap(input); return s; }
+        // A reading returning mid-outage continues from the eased weather (a clearing or rising front / in-place ease)
+        // instead of snapping every channel to the new targets in one frame.
+        this.rejoin = {
+          t: 0, cloud: s.cloud, gloom: s.gloom, strikesPerMin: s.strikesPerMin,
+          strikeKm: [s.strikeKm[0], s.strikeKm[1]], gust: this.gust,
+          squallPos: s.squall.pos, squallK: s.squall.k,
+        };
+        current = Math.min(4, Math.max(0, (s.cloud - 0.15) / 0.22));
+        this.shown = current;
+      }
       // W01: a reading far enough from the weather shown sends a front across from the upwind horizon (a
       // clearing line when easing); the local weather turns as it passes overhead. Smaller moves, and reduced
       // motion, ease in place: the shown level moves slowly, so every channel crosses the bands in order.
       const f = this.front;
       if (f && Math.abs(input.level - f.to) > 0.1) this.front = null;
-      if (!this.front && !input.still && Math.abs(input.level - this.shown) >= FRONT_MIN) {
-        this.front = { from: this.shown, to: input.level, progress: 0 };
+      if (!this.front && !input.still && Math.abs(input.level - current) >= FRONT_MIN) {
+        this.front = { from: current, to: input.level, progress: 0 };
       }
       const fr = this.front;
       if (fr) {
         fr.progress = input.frontPin != null ? clamp01(input.frontPin) : Math.min(1, fr.progress + dt / FRONT_SEC);
-        this.shown = lerp(fr.from, fr.to, smoothstep(FRONT_HERE[0], FRONT_HERE[1], fr.progress));
-        if (fr.progress >= 1) { this.shown = fr.to; this.front = null; }
+        current = lerp(fr.from, fr.to, smoothstep(FRONT_HERE[0], FRONT_HERE[1], fr.progress));
+        if (fr.progress >= 1) { current = fr.to; this.front = null; }
       } else {
-        this.shown = ease(this.shown, input.level, dt, TAU.cloud);
+        current = ease(current, input.level, dt, TAU.cloud);
       }
-      s.level = this.shown;
+      this.shown = current;
+      s.level = current;
       s.front = this.front;
       // the shown band and the recovery latch follow the eased level, never running ahead of the weather shown
-      const band = bandOfLevel(this.shown);
+      const band = bandOfLevel(current);
       s.band = band;
       const bandLevel = DEWS_LEVELS[band];
       if (this.lastBandLevel != null && this.lastBandLevel >= 2 && bandLevel <= 1) {
+        const lastBand = this.lastBandLevel;
         this.rainbowLeft = RAINBOW_SEC;
-        s.recovery = { fromBand: bandOfLevel(this.lastBandLevel), atSec: input.time };
+        s.recovery = { fromBand: bandOfLevel(Math.max(this.peakBandLevel, lastBand)), atSec: input.time };
+        this.peakBandLevel = 0;
+      } else if (bandLevel >= 2) {
+        this.peakBandLevel = Math.max(this.peakBandLevel, bandLevel);
+      } else if (bandLevel <= 1) {
+        this.peakBandLevel = 0;
       }
       this.lastBandLevel = bandLevel;
     }
     if (this.shown != null) {
       const t = targetsForLevel(this.shown, this.targets);
-      this.gust = t.gust;
-      // the shown level already eases (TAU.cloud): the deck, gloom and lightning follow it directly
-      s.cloud = t.cloud; s.gloom = t.gloom; s.strikesPerMin = t.strikesPerMin;
-      s.strikeKm[0] = t.strikeKm[0]; s.strikeKm[1] = t.strikeKm[1];
+      const rejoin = this.rejoin;
+      let blend = 1;
+      if (rejoin) { rejoin.t += dt; blend = smoothstep(0, TAU.cloud, rejoin.t); }
+      if (rejoin && blend < 1) {
+        this.gust = lerp(rejoin.gust, t.gust, blend);
+        s.cloud = lerp(rejoin.cloud, t.cloud, blend); s.gloom = lerp(rejoin.gloom, t.gloom, blend);
+        s.strikesPerMin = lerp(rejoin.strikesPerMin, t.strikesPerMin, blend);
+        s.strikeKm[0] = lerp(rejoin.strikeKm[0], t.strikeKm[0], blend);
+        s.strikeKm[1] = lerp(rejoin.strikeKm[1], t.strikeKm[1], blend);
+      } else {
+        this.gust = t.gust;
+        // the shown level already eases (TAU.cloud): the deck, gloom and lightning follow it directly
+        s.cloud = t.cloud; s.gloom = t.gloom; s.strikesPerMin = t.strikesPerMin;
+        s.strikeKm[0] = t.strikeKm[0]; s.strikeKm[1] = t.strikeKm[1];
+      }
       s.wind = ease(s.wind, t.wind, dt, TAU.wind);
       const goal = this.precipGoal(t, input.time);
       s.precip = ease(s.precip, goal, dt, goal > s.precip ? TAU.precipUp : TAU.precipDown);
@@ -329,8 +378,16 @@ export class WeatherDirector {
       s.breaks = ease(s.breaks, wantBreaks, dt, 5);
       // W09: the squall walks in with the shower cell's rise and away with its fall
       const env = showerEnvelope(input.time, t.showerOn), next = showerEnvelope(input.time + 1, t.showerOn);
-      s.squall.pos = input.squallPin ?? (next >= env ? env : 2 - env);
-      s.squall.k = smoothstep(0.05, 0.2, t.shower) * (1 - smoothstep(0.3, 0.6, t.steady));
+      const squallPos = input.squallPin ?? (next >= env ? env : 2 - env);
+      const squallK = smoothstep(0.05, 0.2, t.shower) * (1 - smoothstep(0.3, 0.6, t.steady));
+      if (rejoin && blend < 1) {
+        s.squall.pos = lerp(rejoin.squallPos, squallPos, blend);
+        s.squall.k = lerp(rejoin.squallK, squallK, blend);
+      } else {
+        s.squall.pos = squallPos;
+        s.squall.k = squallK;
+      }
+      if (rejoin && blend >= 1) this.rejoin = null;
     }
     this.snowS = ease(this.snowS, input.snowShare, dt, 30);
     // wetness: soaks in rain (snow lies, it does not wet), dries slowly once it stops

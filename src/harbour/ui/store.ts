@@ -8,7 +8,7 @@ import { bySupply } from "../model/supply";
 import * as THREE from "three";
 import { CHAIN_META, resolveChainId } from "@shared/lib/chains";
 import { canonicalPlaceId, formatSubject, pickToSubject, subjectToPick, type SubjectLink } from "@shared/lib/selection-link";
-import { primaryPointer, TOUCH_COMMIT_PX } from "../engine/input";
+import { isAwaitingReveal, primaryPointer, TOUCH_COMMIT_PX } from "../engine/input";
 import { altitudeAt, glideSeconds, glideTravel, screenGroundOffset, type CameraPreset, type ChaseSample } from "../engine/camera-rig";
 import type { Engine } from "../engine/engine";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
@@ -374,6 +374,7 @@ export class HarbourUIStore {
 
   private attachPointer(el: HTMLCanvasElement): void {
     const move = (e: PointerEvent) => {
+      if (isAwaitingReveal()) return;
       if (e.pointerType === "touch") { this.touchMove(e); return; }
       if (this.touch.ids.size) return;
       // Chrome sends pointermoves for a cursor that merely rests over the page at load (and on layout
@@ -390,6 +391,7 @@ export class HarbourUIStore {
       }
     };
     const down = (e: PointerEvent) => {
+      if (isAwaitingReveal()) return;
       // the canvas now owns the keyboard's place keys (Tab cycles places, Backspace climbs the focus stack)
       this.canvasFocused = true;
       if (!primaryPointer(e)) return;
@@ -400,6 +402,7 @@ export class HarbourUIStore {
       if (e.button === 0) this.down = { x: e.clientX, y: e.clientY, t: performance.now() };
     };
     const up = (e: PointerEvent) => {
+      if (isAwaitingReveal()) return;
       if (e.pointerType === "touch") { this.touchUp(e); return; }
       const d = this.down;
       this.down = null;
@@ -414,6 +417,7 @@ export class HarbourUIStore {
       else if (!hit) this.select(null);
     };
     const cancel = (e: PointerEvent) => {
+      if (isAwaitingReveal()) return;
       if (e.pointerType === "touch") this.touchCancel(e);
       this.down = null; this.dragging = false;
     };
@@ -424,6 +428,7 @@ export class HarbourUIStore {
     window.addEventListener("blur", blur);
     el.addEventListener("lostpointercapture", cancel);
     const leave = (e: PointerEvent) => {
+      if (isAwaitingReveal()) return;
       if (e.pointerType === "touch") return; // a lifted finger keeps the tag it asked for
       this.pointer.inside = false; this.seen = null;
       if (e.relatedTarget instanceof Element && e.relatedTarget.closest(".hb-tag-anchor")) { this.hoverHeld = true; return; }
@@ -431,6 +436,7 @@ export class HarbourUIStore {
     };
     // double-click: swoop to the subject under the pointer; on open water zoom ×2.2 toward it (Shift: out)
     const dbl = (e: MouseEvent) => {
+      if (isAwaitingReveal()) return;
       if (this.lastPointerType === "touch") return; // touch has its own double tap
       const hit = this.picking.pick(e.clientX, e.clientY);
       if (hit && this.isOpenable(hit)) { if (!sameHit(hit, this.state.selected)) this.select(hit); else this.flyTo(hit); return; }
@@ -471,6 +477,7 @@ export class HarbourUIStore {
     const worldFocus = () => this.canvasFocused && (document.activeElement === document.body || document.activeElement === canvas || document.activeElement === null);
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+      if (isAwaitingReveal()) return;
       // a modal, the help sheet or the guide keeps its own keys
       if (document.querySelector("dialog[open], .hb-help, .hb-guide")) return;
       const s = this.state;

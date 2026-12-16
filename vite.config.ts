@@ -16,7 +16,7 @@ import { posterVariantDev } from "./scripts/vite/poster-variant-plugin";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const pharosVilleDesktopChunkName = "harbour-app";
-const immutableAssetUrlRE = /\/harbour\/_immutable\/[a-f0-9]{24}\/[^\s"'<>]+/g;
+const immutableAssetUrlRE = /\/harbour\/_immutable\/[a-f0-9]{24}\/[^\s"'<>,]+/g;
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -39,7 +39,10 @@ export function rewriteImmutableHtml(html: string, urls: Record<string, string>)
   return rewritten.replace(/__PV_IMMUTABLE_SHIELD_(\d+)__/g, (_match, index: string) => preserved[Number(index)] ?? "");
 }
 
-/** The built HTML must contain neither an unhashed poster candidate nor a nested /harbour/_immutable/ URL. */
+/**
+ * The built HTML must contain neither an unhashed /harbour/ asset (poster, font, CSS, manifest, …) nor a nested
+ * /harbour/_immutable/ URL.
+ */
 export function assertImmutableHtml(html: string): void {
   for (const url of html.match(immutableAssetUrlRE) ?? []) {
     const nested = (url.match(/_immutable\//g)?.length ?? 0) > 1;
@@ -47,9 +50,11 @@ export function assertImmutableHtml(html: string): void {
       throw new Error(`${nested ? "Double-prefixed" : "Malformed"} immutable asset URL in built HTML: ${url}`);
     }
   }
-  const unhashed = html.replace(immutableAssetUrlRE, "")
-    .match(/\/harbour\/poster-[^\s"'<>]+/);
-  if (unhashed) throw new Error(`Unhashed poster URL in built HTML: ${unhashed[0]}`);
+  const unhashedHtml = html.replace(immutableAssetUrlRE, "");
+  const unhashedPoster = unhashedHtml.match(/\/harbour\/poster-[^\s"'<>,]+/);
+  if (unhashedPoster) throw new Error(`Unhashed poster URL in built HTML: ${unhashedPoster[0]}`);
+  const unhashedAsset = unhashedHtml.match(/\/harbour\/[^\s"'<>,]+/);
+  if (unhashedAsset) throw new Error(`Unhashed harbour asset URL in built HTML: ${unhashedAsset[0]}`);
 }
 
 function localPharosVilleApiProxy(env: { PHAROS_API_BASE?: string; PHAROS_API_KEY?: string }): Plugin {

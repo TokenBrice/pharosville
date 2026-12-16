@@ -4,6 +4,14 @@ import type { MotionService } from "../ui/services";
 
 export const TOUCH_COMMIT_PX = 10;
 export const primaryPointer = (e: Pick<PointerEvent, "pointerType" | "button">): boolean => e.pointerType === "touch" || e.button === 0;
+/**
+ * Until the reveal (`data-pv-live`) the arrival plaque owns the window and the harbour waits behind it; a page without
+ * the plaque (the QA overlay, a test harness) is live.
+ */
+export const isAwaitingReveal = (): boolean =>
+  typeof document !== "undefined"
+  && !document.documentElement.hasAttribute("data-pv-live")
+  && !!document.querySelector(".pv-arrival");
 
 /** Release speed (px/s) below which a fling is a plain stop. */
 const FLING_MIN = 60;
@@ -90,13 +98,13 @@ export class CameraInput {
       el.addEventListener(type, fn as EventListener, opts);
       this.off.push(() => el.removeEventListener(type, fn as EventListener, opts));
     };
-    on("pointerdown", (e) => this.down(e));
-    on("pointermove", (e) => this.move(e));
-    on("pointerup", (e) => this.up(e));
-    on("pointercancel", () => this.cancel());
-    on("lostpointercapture", (e) => { if (this.pts.has(e.pointerId)) this.cancel(); });
+    on("pointerdown", (e) => { if (!isAwaitingReveal()) this.down(e); });
+    on("pointermove", (e) => { if (!isAwaitingReveal()) this.move(e); });
+    on("pointerup", (e) => { if (!isAwaitingReveal()) this.up(e); });
+    on("pointercancel", () => { if (!isAwaitingReveal()) this.cancel(); });
+    on("lostpointercapture", (e) => { if (this.pts.has(e.pointerId) && !isAwaitingReveal()) this.cancel(); });
     const keyboard = (e: KeyboardEvent) => {
-      if (!this.rig.hasAltitudeCurve) return;
+      if (isAwaitingReveal() || !this.rig.hasAltitudeCurve) return;
       orbitKey(this.rig, e);
       this.tiltKey(e);
     };
@@ -109,16 +117,16 @@ export class CameraInput {
       rig.reducedMotion = motion.reduced;
       this.off.push(motion.subscribe((reduced) => { rig.reducedMotion = reduced; if (reduced) this.cancel(); }));
     }
-    on("wheel", (e) => this.wheel(e), { passive: false });
+    on("wheel", (e) => { if (!isAwaitingReveal()) this.wheel(e); }, { passive: false });
     // Safari (macOS/iPadOS) trackpad: rotate orbits, scale zooms (unless the ctrl-wheel pinch already does)
     const gesture = (type: string, fn: (e: GestureLike) => void) => {
       const h = (e: Event) => fn(e as unknown as GestureLike);
       el.addEventListener(type, h, { passive: false });
       this.off.push(() => el.removeEventListener(type, h));
     };
-    gesture("gesturestart", (e) => { e.preventDefault(); this.gesture = { scale: 1, rotation: 0 }; });
-    gesture("gesturechange", (e) => this.gestureChange(e));
-    gesture("gestureend", (e) => { e.preventDefault(); this.gesture = null; });
+    gesture("gesturestart", (e) => { if (isAwaitingReveal()) return; e.preventDefault(); this.gesture = { scale: 1, rotation: 0 }; });
+    gesture("gesturechange", (e) => { if (!isAwaitingReveal()) this.gestureChange(e); });
+    gesture("gestureend", (e) => { if (isAwaitingReveal()) return; e.preventDefault(); this.gesture = null; });
     // a long press is the hover tag, not the browser's context menu / iOS callout
     on("contextmenu", (e) => { if (this.touchSeen || this.rightMouse) e.preventDefault(); this.rightMouse = false; });
   }
@@ -318,6 +326,7 @@ export class CameraInput {
 
   /** Per frame, before the rig: the glide after a fling. */
   update(delta: number): void {
+    if (isAwaitingReveal()) return;
     if (this.stopEpoch !== this.rig.stopEpoch || this.motion?.reduced) {
       this.stopEpoch = this.rig.stopEpoch;
       if (this.gliding && !this.pts.size) this.rig.setGrab(false);

@@ -55,4 +55,20 @@ describe("immutable HTML asset rewrite", () => {
     expect(() => assertImmutableHtml(`<img src="/harbour/poster-960.avif">`)).toThrow(/Unhashed poster/);
     expect(() => assertImmutableHtml(`<link href="/harbour/_immutable/${hash}/harbour/_immutable/${hash}/harbour/poster-960.avif">`)).toThrow(/Double-prefixed immutable/);
   });
+
+  it("treats comma-separated srcset candidates as separate immutable URLs", () => {
+    const html = `<source srcset="${dayAvif},${dayAvifLarge}">`;
+    const out = rewriteImmutableHtml(html, urls);
+    expect(out).toBe(html);
+    expect(() => assertImmutableHtml(out)).not.toThrow();
+  });
+
+  it("rejects unhashed /harbour/ font, CSS and manifest links", () => {
+    for (const html of [
+      `<link rel="stylesheet" href="/harbour/arrival-shell.css">`,
+      `<link rel="preload" href="/harbour/fonts/eb-garamond-400-latin.woff2" as="font">`,
+      `<link rel="preload" href="/harbour/kit/manifest.json" as="fetch">`,
+      `<link rel="manifest" href="/harbour/manifest.webmanifest">`,
+    ]) expect(() => assertImmutableHtml(html)).toThrow(/Unhashed harbour asset/);
+  });
 });
