@@ -160,6 +160,22 @@ export class VoicePool {
     for (const v of [...this.active.values()]) this.fade(v, fadeSec);
   }
 
+  /**
+   * Stops and releases every voice at once, active or still fading (toggle-off, hidden tab, teardown): its
+   * source is stopped now (a started source is otherwise kept alive, with its buffer, until it finishes) and
+   * every node it owns is disconnected, so nothing resumes later on a frozen clock or pins a clip's PCM.
+   * Returns how many were released. Call it after a short retract fade, or when the output is already silent.
+   */
+  releaseAll(): number {
+    let n = 0;
+    for (const v of [...this.active.values(), ...this.retiring.values()]) {
+      try { v.source?.stop(); } catch { /* never started / already stopped */ }
+      this.release(v);
+      n++;
+    }
+    return n;
+  }
+
   dispose(): void {
     for (const v of [...this.active.values(), ...this.retiring.values()]) this.release(v);
   }

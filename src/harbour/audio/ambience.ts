@@ -12,16 +12,17 @@
  *     (plovers in winter), eaves dripping after rain, twilight cicadas, a rare nightjar, the hour bell, thunder,
  *     passing hulls and the chart table's paper-and-wood foley.
  *
- * Every one-shot is a voice in a capped VoicePool (its source's `onended` disconnects it), placed with place()
- * (pan folded to the centre under 250 Hz, farther = quieter and darker), and event cues pass a CueGovernor
- * (cooldowns, coalescing, resume flush). UI foley goes to the dry, never-ducked ui bus. All timing is on the
+ * Every one-shot is a voice in the ENGINE's one capped VoicePool (its source's `onended` disconnects it; the
+ * music shares the same pool, so VOICE_CAP holds across both), placed with place() (pan folded to the centre
+ * under 250 Hz, farther = quieter and darker), and event cues pass the engine's one CueGovernor (cooldowns,
+ * coalescing, resume flush). UI foley goes to the dry, never-ducked ui bus. All timing is on the
  * audio clock (ac.currentTime): nothing catches up after a stall.
  *
  * Retired with the legacy mix: the glue and 20:1 ceiling compressors, the master WaveShaper, the 0.31 s mono
  * slap-back and the eleven raw continuous noise loops (the beds and the Air replace them).
  */
 
-import { ClipBank } from "./bank";
+import { ClipBank, clipBankBudgetFor } from "./bank";
 import {
   BEAM_BREATH, BEAM_BREATH_PEAK, BEAM_BREATH_SEC, createAudioBeds, DROPLET_RATE, DROPLET_SEC, HORN_LEVEL, HORN_SEC,
   type AudioBeds, type BedInputs, type BedNoiseSet,
@@ -29,13 +30,13 @@ import {
 import { makeRng, type ClipKind } from "./dsp";
 import { createHarbourAudio, type HarbourAudio, type HarbourAudioOptions } from "./engine/audio-core";
 import { createLowpass } from "./engine/filters";
-import { CueGovernor, type CueTier } from "./engine/governor";
+import type { CueGovernor, CueTier } from "./engine/governor";
 import type { AudioTaps } from "./engine/graph";
 import type { LimiterMode } from "./engine/limiter";
-import { dbToGain, DUCK_TABLE, VOICE_CAP, type BalanceMode, type OutputMode, type VoiceLane } from "./engine/mix";
-import { NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
+import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, type BalanceMode, type OutputMode, type VoiceLane } from "./engine/mix";
+import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
 import { place } from "./engine/spatial";
-import { VoicePool } from "./engine/voices";
+import type { VoicePool } from "./engine/voices";
 import { BELL_A4, CONCH_A3, TOLL_D2 } from "./synth/clips";
 import { NOISE_RMS as BED_NOISE_RMS } from "./synth/kit";
 
@@ -219,8 +220,17 @@ export const SOFTEN_DB = -9;
 export const BED_TRIM = BED_NOISE_RMS / POOL_NOISE_RMS;
 /** The music's level into its bus (the legacy master's 0.63, so the music keeps its place over the beds). */
 const MUSIC_TRIM = 0.63;
-/** The ambience's own voice budget: the music (Phase 1) schedules its own voices, so its lane lends to the world. */
-const AMBIENCE_LANES: Readonly<Record<VoiceLane, number>> = { music: 0, world: 13, ui: 2, ceremonial: 5 };
+/**
+ * Phase 1's lane shares of the engine's one voice pool (they sum to VOICE_CAP): no music voices yet, so the
+ * music lane lends to the world. Phase 2A rebalances these when the music joins the same pool.
+ */
+export const PHASE1_VOICE_LANES: Readonly<Record<VoiceLane, number>> = { music: 0, world: 13, ui: 2, ceremonial: 5 };
+/** The droplet loop's PCM (the beds bake it once). */
+export const DROPLET_BYTES = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+/** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
+const PAUSE_RETRACT_SEC = 0.03;
+/** The Cove's bell plays the tolling clip at its own pitch (D2, in key). */
+export const COVE_BELL_RATE = 1;
 /** The governor's foghorn cooldown, just under the horn's own 26–32 s period. */
 const HORN_COOLDOWN = 25;
 
@@ -303,10 +313,10 @@ interface KindSpec {
 }
 /** Every kind's bus, voice lane, priority and level. Levels are Phase 1C's first calibration (1D meters them). */
 const KIND: Readonly<Record<ClipKind, KindSpec>> = {
-  shore: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.55 },
-  lap: { bus: "ambience", lane: "world", priority: 1, gain: 0.35 },
-  reef: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.45, f0: 120 },
-  crackle: { bus: "ambience", lane: "world", priority: 1, gain: 0.3 },
+  shore: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.32 },
+  lap: { bus: "ambience", lane: "world", priority: 1, gain: 0.25 },
+  reef: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.35, f0: 120 },
+  crackle: { bus: "ambience", lane: "world", priority: 1, gain: 0.22 },
   press: { bus: "ambience", lane: "world", priority: 1, gain: 0.12 },
   halyard: { bus: "ambience", lane: "world", priority: 1, gain: 0.25 },
   bell: { bus: "cue", lane: "ceremonial", priority: 3, gain: 0.11, f0: BELL_A4, sudden: true },
@@ -328,6 +338,9 @@ const KIND: Readonly<Record<ClipKind, KindSpec>> = {
   flick: { bus: "ui", lane: "ui", priority: 0, gain: CUE_GAIN },
 };
 
+/** A one-shot kind's linear gain on its clip (tests, the mix report). */
+export const kindGain = (kind: ClipKind): number => KIND[kind].gain;
+
 interface PendingThunder { kind: ClipKind; at: number; level: number; pan: number; rate: number; near: boolean }
 /** A cold roll may trail its original deadline by at most one second. */
 const THUNDER_LATENESS = 1;
@@ -341,6 +354,8 @@ interface QueuedCue {
   clip?: ClipKind;
   /** how long past `at` it may wait for that clip */
   wait: number;
+  /** its level, for onPlay's report of a cue that never sounded */
+  level: number;
   motion?: boolean;
   run: (at: number) => void;
 }
@@ -390,6 +405,7 @@ export class Ambience {
   private readonly manual: boolean;
   private disposed = false;
   private disposal: Promise<void> | null = null;
+  private releaseTimer: ReturnType<typeof setTimeout> | null = null;
   private finishFade: (() => void) | null = null;
   private next = {
     wave: 0, lap: 0, reef: 0, gull: 0, tap: 0, horn: 0, crackle: 0, press: 0, refresh: 0,
@@ -409,21 +425,30 @@ export class Ambience {
     this.onPlay = opts.onPlay;
     this.seed = (opts.seed ?? Math.floor(Math.random() * 2 ** 31)) >>> 0;
     this.rnd = makeRng(this.seed);
-    this.bank = new ClipBank(ac, Math.floor(this.rnd() * 2 ** 31));
+    const bankSeed = Math.floor(this.rnd() * 2 ** 31);
     this.breathPhase = this.rnd() * Math.PI * 2;
 
     const engineOptions: HarbourAudioOptions = {
       seed: this.seed,
+      manual: this.manual,
       manualTransport: this.manual,
       noise: this.manual ? "sync" : "sliced",
+      paused: this.paused && !this.manual,
+      voiceLanes: PHASE1_VOICE_LANES,
+      governorCooldowns: { foghorn: HORN_COOLDOWN },
       ...(opts.destination !== undefined ? { destination: opts.destination } : {}),
       ...(opts.volumeStep !== undefined ? { volumeStep: opts.volumeStep } : {}),
       ...(opts.waitForWorklet !== undefined ? { waitForWorklet: opts.waitForWorklet } : {}),
     };
     this.engine = createHarbourAudio(ac, engineOptions);
     const graph = this.engine.graph;
-    this.voices = new VoicePool(() => ac.currentTime, { lanes: AMBIENCE_LANES });
-    this.governor = new CueGovernor({ cooldowns: { foghorn: HORN_COOLDOWN } });
+    // one pool, one governor: the engine's (the music joins the same ones, so VOICE_CAP is never split)
+    this.voices = this.engine.voices;
+    this.governor = this.engine.governor;
+    // the bank gets what the Air (at this context's rate), the noise pool, the droplets and the music leave
+    this.bank = new ClipBank(ac, bankSeed, {
+      budgetBytes: clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: graph.bytes, noiseBytes: NOISE_POOL_BYTES, dropletBytes: DROPLET_BYTES }),
+    });
 
     const gain = (v: number) => { const g = ac.createGain(); g.gain.value = v; return g; };
     this.ambGate = gain(1); this.ambGate.connect(graph.input.ambience);
@@ -431,8 +456,8 @@ export class Ambience {
     this.bedTrim = gain(BED_TRIM); this.bedTrim.connect(this.ambIn);
     this.cueGate = gain(1); this.cueGate.connect(graph.input.cue);
     this.musicGate = gain(1); this.musicGate.connect(graph.input.music);
-    // nothing sounds until the beds start their on-ramp
-    graph.nodes.fadeGate.gain.value = ONRAMP_FLOOR;
+    // nothing sounds until the beds start their on-ramp (the gate's intended level is still unity)
+    graph.holdGate(ONRAMP_FLOOR, 1);
 
     // the composed arrival (E32): a lap first, the first full wash at 1.5 s, a gull near 4 s and the bell buoy
     // on the second swell; deadlines move with the beds' start (startBeds)
@@ -463,7 +488,7 @@ export class Ambience {
   get noiseReady(): Promise<unknown> { return this.engine.noiseReady; }
   /** PCM held now: the Air's IRs, the noise pool, the clip bank and the beds' droplet loop. */
   get bytes(): number {
-    return this.engine.bytes + this.bank.bytes + (this.beds ? Math.round(DROPLET_SEC * DROPLET_RATE) * 4 : 0);
+    return this.engine.bytes + this.bank.bytes + (this.beds ? DROPLET_BYTES : 0);
   }
 
   /** A music phrase is (or stops) sounding: the ambience's 561 Hz pocket deepens under it. */
@@ -488,11 +513,17 @@ export class Ambience {
   }
   /** Soften sudden sounds: thunder and bells step down SOFTEN_DB. */
   setSoftenSudden(on: boolean): void { this.softenSudden = on; }
-  /** Idle housekeeping: the engine's trim (idle Air lanes, stray voices) and the bank's lazy PCM. */
+  /**
+   * Idle housekeeping: the engine's trim (idle Air lanes, stray voices); while the sound is off (paused or the
+   * context suspended) also every one-shot still held and the bank's lazy PCM. A playing harbour keeps its lazy
+   * kinds: the scene asked for them.
+   */
   trim(): void {
     if (this.disposed) return;
     this.engine.trim();
-    this.voices.sweep();
+    const off = this.paused || this.ac.state !== "running";
+    if (!off) return;
+    this.releaseVoices();
     this.bank.trim();
   }
   /** The master fade (the controller's toggle-off and toggle-on). */
@@ -505,7 +536,8 @@ export class Ambience {
 
   /** The beds start once the noise pool is ready: the on-ramp and the arrival's deadlines start with them. */
   private startBeds(pool: NoisePool | null): void {
-    if (this.disposed || this.beds || !pool) return;
+    // never built (nor its on-ramp started) while paused: resume() starts them
+    if (this.disposed || this.beds || !pool || (this.paused && !this.manual)) return;
     const b = pool.buffers;
     if (!b.seaBrown || !b.windLowBrown || !b.foamPink || !b.windPink || !b.rainPink) return;
     const set: BedNoiseSet = { seaBrown: b.seaBrown, windLowBrown: b.windLowBrown, foamPink: b.foamPink, windPink: b.windPink, rainPink: b.rainPink };
@@ -513,18 +545,28 @@ export class Ambience {
     const start = this.ac.currentTime, delay = start - this.born;
     this.born = start;
     for (const key of Object.keys(this.next) as Array<keyof typeof this.next>) this.next[key] += delay;
-    const g = this.engine.graph.nodes.fadeGate.gain;
-    g.cancelScheduledValues(start);
-    g.setValueAtTime(ONRAMP_FLOOR, start);
-    g.exponentialRampToValueAtTime(1, start + ONRAMP);
+    this.engine.graph.rampGate(ONRAMP_FLOOR, ONRAMP, start);
     this.beds.update(this.bedInputs(), start);
     const beam = this.pendingBeam;
     this.pendingBeam = null;
     if (beam && beam.at + 0.5 * beam.period > start) this.beds.triggerBeamBreath(beam.peak, beam.pan, beam.period, beam.at);
   }
 
-  /** Pause JS work and discard pending event cues; beds and deadlines keep their audio clock. */
+  /**
+   * Pause JS work and discard pending event cues; beds and deadlines keep their audio clock. The engine's
+   * sliced builds stop too, and every one-shot still sounding (a bell's or a roll's tail) is faded over 30 ms
+   * and then released outright: nothing resumes minutes later on a frozen clock or pins a lazy clip's PCM.
+   */
   pause(): void {
+    if (!this.disposed) {
+      this.engine.pause();
+      this.voices.retractAll(PAUSE_RETRACT_SEC);
+      if (this.releaseTimer === null) {
+        // a suspended (or offline) clock will not run the fade: release at once; a running one after the fade
+        if (this.manual || this.ac.state !== "running") this.releaseVoices();
+        else this.releaseTimer = setTimeout(() => { this.releaseTimer = null; if (this.paused) this.releaseVoices(); }, (PAUSE_RETRACT_SEC + 0.03) * 1000);
+      }
+    }
     this.paused = true;
     this.cancelBeam();
     this.pendingThunder.length = 0;
@@ -539,10 +581,19 @@ export class Ambience {
     }
   }
 
+  /** Stop and release every one-shot voice now (the beds stay). */
+  private releaseVoices(): void {
+    if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
+    this.voices.releaseAll();
+  }
+
   /** Resume once, preserving partially synthesised clips, deadlines and the beds; no backlog of cues. */
   resume(): void {
     if (this.disposed || !this.paused) return;
     this.paused = false;
+    this.engine.resume();
+    // the noise pool may have finished (or finish) while paused: the beds start now, not while paused
+    if (!this.beds && this.engine.noisePool) this.startBeds(this.engine.noisePool);
     this.governor.flush(this.ac.currentTime);
     if (this.manual) return;
     this.timer = window.setInterval(() => this.step(), TICK_MS);
@@ -578,8 +629,9 @@ export class Ambience {
       if (!fade) this.finishFade?.();
       return this.disposal;
     }
-    this.disposed = true;
     this.pause();
+    this.disposed = true;
+    if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
     this.bank.dispose();
     this.disposal = this.release(fade);
     return this.disposal;
@@ -595,8 +647,7 @@ export class Ambience {
     }
     this.beds?.dispose();
     this.beds = null;
-    this.voices.dispose();
-    this.engine.dispose();
+    this.engine.dispose(); // its voice pool (ours) and governor with it
     for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.musicGate, this.music]) {
       try { n?.disconnect(); } catch { /* ignore */ }
     }
@@ -706,7 +757,7 @@ export class Ambience {
       if (!I.seaAvailable || this.play("shore", at, 0.9 * size, lean + (r() - 0.5) * (1.2 - 0.6 * I.shore), (0.94 + r() * 0.1) * deep, dist, I.shoreBack)) {
         this.setLeft--;
         const swell = ++this.swells;
-        if (I.seaAvailable && r() < 0.6 + 0.3 * s) this.play("shore", at + 0.8 + r() * 2.4, 0.45 * size * (0.6 + 0.4 * r()), r() * 1.6 - 0.8, (0.9 + r() * 0.12) * deep, Math.min(1, dist + 0.15), I.shoreBack);
+        if (I.seaAvailable && r() < 0.6 + 0.3 * s) this.play("shore", at + 0.8 + r() * 2.4, 0.3 * size * (0.6 + 0.4 * r()), r() * 1.6 - 0.8, (0.9 + r() * 0.12) * deep, Math.min(1, dist + 0.15), I.shoreBack);
         // a cluster of laps as the swell runs through the moorings (darker by the Cove)
         const laps = 2 + Math.floor(r() * 3);
         for (let k = 0; k < laps; k++) this.play("lap", at + 0.9 + k * (0.22 + r() * 0.5), (0.5 + 0.5 * r()) * size * point, r() * 1.6 - 0.8, 0.85 + r() * 0.3, clamp01(1 - I.harbour + 0.3 * I.cove));
@@ -910,9 +961,9 @@ export class Ambience {
   }
 
   /** Queue an event cue for its time; it meets the governor (cooldowns, coalescing, the voice cap) when due. */
-  private event(kind: string, tier: CueTier, at: number, run: (at: number) => void, o: { clip?: ClipKind; wait?: number; motion?: boolean } = {}): void {
+  private event(kind: string, tier: CueTier, at: number, run: (at: number) => void, o: { clip?: ClipKind; wait?: number; motion?: boolean; level?: number } = {}): void {
     if (this.disposed || this.paused) return;
-    this.queued.push({ kind, tier, at, run, wait: o.wait ?? 0, ...(o.clip ? { clip: o.clip } : {}), ...(o.motion ? { motion: true } : {}) });
+    this.queued.push({ kind, tier, at, run, wait: o.wait ?? 0, level: o.level ?? 1, ...(o.clip ? { clip: o.clip } : {}), ...(o.motion ? { motion: true } : {}) });
     this.pumpCues();
   }
 
@@ -921,8 +972,16 @@ export class Ambience {
     const now = this.ac.currentTime;
     this.queued = this.queued.filter((q) => {
       if (q.at > now + 0.02) return true;
-      if (q.clip && !this.bank.ready(q.clip)) return now <= q.at + q.wait;
-      this.governor.submit({ kind: q.kind, tier: q.tier, at: q.at, payload: q.run, ...(q.motion ? { motionDerived: true } : {}) });
+      if (q.clip && !this.bank.ready(q.clip)) {
+        if (now <= q.at + q.wait) return true;
+        this.onPlay?.({ kind: q.clip, at: q.at, ok: false, level: q.level }); // waited its whole allowance
+        return false;
+      }
+      // a cue that waited for its clip meets the governor NOW (its TTL counts from here, not from before the
+      // clip was synthesised: a 30 s wait for the Cove's bell must not expire it on arrival)
+      const at = Math.max(q.at, now);
+      const ok = this.governor.submit({ kind: q.kind, tier: q.tier, at, payload: q.run, ...(q.motion ? { motionDerived: true } : {}) });
+      if (!ok) this.onPlay?.({ kind: q.clip ?? q.kind, at, ok: false, level: q.level });
       return false;
     });
     for (const cue of this.governor.drain(now, Math.max(0, VOICE_CAP - this.voices.size))) {
@@ -992,7 +1051,9 @@ export class Ambience {
     if (this.disposed || this.paused) return;
     this.need("tolling");
     const lvl = clamp01(level), p = clampPan(pan, 0.8);
-    this.event("tolling", "ceremonial", this.ac.currentTime + 0.2, (t) => { this.play("tolling", t, lvl, p, 0.6, 0.6); }, { clip: "tolling", wait: 30 });
+    // its own governor kind (a "tolling" hour strike in the same 180 ms must not swallow it), at the clip's own
+    // pitch: D2 73.42 Hz is in the harbour's key (a 0.6 rate would put it at 44 Hz, F1 +16 cents, out of key)
+    this.event("cove-bell", "ceremonial", this.ac.currentTime + 0.2, (t) => { this.play("tolling", t, lvl, p, COVE_BELL_RATE, 0.6); }, { clip: "tolling", wait: 30, level: lvl });
   }
 
   /** A launch (staged moment): the bell buoy struck twice, softly, a slow breath apart. */

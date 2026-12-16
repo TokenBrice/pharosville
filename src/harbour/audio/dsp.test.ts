@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CLIP_KINDS, CLIP_MONO, CLIP_RATE, SYNTHS, renderNow, rumble, shoreWash, thunder, type ClipKind } from "./dsp";
-import { CUE_GAIN, FAR_GAIN, PASS_GAIN } from "./ambience";
+import { CUE_GAIN, FAR_GAIN, kindGain, PASS_GAIN } from "./ambience";
 
 /** The legacy kinds the purified kit retired: none may come back. */
 const CUT = ["creak", "cricket", "crunch", "adze", "saw", "owl", "gun", "drizzle", "rain", "bird"];
@@ -87,9 +87,15 @@ describe("harbour sound DSP: the 23 purified kinds", () => {
     return hi / (all + 1e-12);
   }
 
-  it("near thunder is brighter than the far roll, which stays dark", () => {
-    const sr = 20000, near = renderNow(thunder(11, sr)), far = renderNow(rumble(12, sr));
-    expect(brightness(far.L, sr, 0, far.L.length / sr)).toBeLessThan(brightness(near.L, sr, 0, 0.4));
+  it("near thunder tears first (bright, its first 0.4 s), then rolls dark; far thunder is only the low roll", () => {
+    for (const seed of [11, 3, 5]) {
+      const sr = 20000, near = renderNow(thunder(seed, sr)), far = renderNow(rumble(seed + 1, sr));
+      const crack = brightness(near.L, sr, 0, 0.4);
+      // the crack is ≥ 10× brighter than its own roll from 1.5 s to the end (measured ~75×)
+      expect(crack).toBeGreaterThan(10 * brightness(near.L, sr, 1.5, near.L.length / sr));
+      // and ≥ 10× brighter than the whole far roll (measured ≥ 240×)
+      expect(brightness(far.L, sr, 0, far.L.length / sr)).toBeLessThan(crack / 10);
+    }
   });
 
   it.each(["tolling", "bell", "shore"] as const)("%s yields before a whole note or wave is rendered", (kind) => {
@@ -124,6 +130,10 @@ describe("harbour sound: the cue levels the ambience plays them at", () => {
     }
   });
 
+  it("the council's one-shot levels: the shore, the laps, the reef and the crackle sit back in the beds", () => {
+    expect([kindGain("shore"), kindGain("lap"), kindGain("reef"), kindGain("crackle")]).toEqual([0.32, 0.25, 0.35, 0.22]);
+  });
+
   it("a titan's conch (loudest call, level 0.85) sits under the bell buoy's ordinary strike", () => {
     const loudest = (k: ClipKind) => Math.max(...[1, 2, 3].map((s) => shape(k, s).loud));
     expect(loudest("conch") * FAR_GAIN * 0.85).toBeLessThan(loudest("bell") * 0.11);
@@ -131,7 +141,7 @@ describe("harbour sound: the cue levels the ambience plays them at", () => {
 
   it("a hull passing close (level 1) is quieter than a lap against the quay beside you", () => {
     const loud = (k: ClipKind) => Math.max(...[1, 2, 3, 4].map((s) => shape(k, s).loud));
-    const lap = loud("lap") * 0.35 * 0.75;          // the lap's gain × a middling lap
+    const lap = loud("lap") * kindGain("lap") * 0.75;   // the lap's gain × a middling lap
     expect(loud("swish") * PASS_GAIN).toBeLessThan(0.7 * lap);
     expect(loud("flap") * PASS_GAIN * 0.6).toBeLessThan(0.7 * lap);
   });

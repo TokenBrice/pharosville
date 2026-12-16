@@ -2,14 +2,15 @@
  * The sculpted acoustic beds (Phase 1B): the ground (ji) the harbour's figures are drawn on.
  *
  *   Bed A — Ōnami sea: a MONO brown core (LP 180 Hz, Butterworth) breathing on a 1.5 s surge / 4.5 s undertow
- *           swell, stereo-decorrelated foam (two reads of one pink loop 5.3 s apart, HP 2 kHz → LP 6.5 kHz),
+ *           swell, stereo-decorrelated foam (two reads of one pink loop 5.3 s apart, HP 2 kHz → LP 4.5 kHz),
  *           surge-gated, and the far Shoals (LP 450 Hz) placed where they lie.
  *   Bed B — Matsukaze pine wind: a sub-gust (LP 140 Hz), the needle band (BP 1600 Hz, swept ±18 % by two
  *           co-prime slow drifts, frozen under reduced motion) and a quiet scale-locked formant (D6 fair → A6 storm).
- *   Bed C — rain on stone and water, driven ONLY by rain × precipGate: a fine hiss capped −12 dB inside the bed,
+ *   Bed C — rain on stone and water, driven ONLY by rain × precipGate: a fine hiss (BP 4.2 kHz, under the
+ *           12 kHz rain loop's 6 kHz Nyquist) capped −12 dB inside the bed,
  *           a baked droplet loop, the land patter.
- *   Bed D — Taki waterfalls: two decorrelated reads into a falling sheet and a plunge, behind a distance lowpass;
- *           built only while a fall is in earshot.
+ *   Bed D — Taki waterfalls: two decorrelated reads into a falling sheet (BP 900 Hz, placed, behind a distance
+ *           lowpass) and a plunge (LP 220 Hz, centred, carrying the storm); built only while a fall is in earshot.
  *   Wreck Cove breath (D3) and the Burn's breath; the stale-data foghorn (D2 + A2) and the Pharos beam breath
  *   (D3 A3 D4 A4, pure 3-limit) into the cue destination.
  *
@@ -57,7 +58,7 @@ export const A4 = D4 * 1.5;            // 440.49
 export const D6 = D4 * 4;              // 1174.64
 export const A6 = 1760;
 /** The Pharos breath: D3 A3 D4 A4, two thirds of its energy in the upper octave (which small speakers carry). */
-export const BEAM_BREATH: ReadonlyArray<readonly [number, number]> = [[D3, 0.24], [A3, 0.17], [D4, 0.38], [A4, 0.21]];
+export const BEAM_BREATH: ReadonlyArray<readonly [number, number]> = [[D3, 0.2], [A3, 0.15], [D4, 0.4], [A4, 0.24]];
 export const BEAM_BREATH_SEC = 5.9;
 export const BEAM_BREATH_PEAK = 0.063;
 
@@ -71,14 +72,15 @@ const BUTTER_DB = -3.01;
 const F = {
   seaCore: ["lowpass", 180, BUTTER_DB],
   foamHp: ["highpass", 2000, BUTTER_DB],
-  foamLp: ["lowpass", 6500, BUTTER_DB],
+  foamLp: ["lowpass", 4500, BUTTER_DB],
   shoals: ["lowpass", 450, BUTTER_DB],
   subGust: ["lowpass", 140, BUTTER_DB],
   needle: ["bandpass", 1600, 1.2],
   formant: ["bandpass", D6, 8],
-  rainHiss: ["bandpass", 6800, 0.9],
+  // the rain loop is baked at 12 kHz (Nyquist 6 kHz): the hiss band sits well inside it
+  rainHiss: ["bandpass", 4200, 0.9],
   land: ["lowpass", 2200, BUTTER_DB],
-  takiSheet: ["bandpass", 2200, 0.6],
+  takiSheet: ["bandpass", 900, 0.7],
   takiPlunge: ["lowpass", 220, BUTTER_DB],
   cove: ["bandpass", D3, 4],
   burn: ["bandpass", 125, 1.4],
@@ -97,9 +99,9 @@ const cpan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(x) ?
 
 /** Bed reference amplitudes (unity output). Calibrated with estimateBedLufs against BED_SCENES. */
 const A = {
-  sea: 0.536, hush: 0.3, foam: 0.242, shoals: 0.55,
+  sea: 0.47, hush: 0.3, foam: 0.17, shoals: 0.55,
   sub: 0.394, needle: 0.0626,
-  rainC: 0.088, taki: 0.3, cove: 0.5, burn: 0.45,
+  rainC: 0.088, taki: 0.15, cove: 0.5, burn: 0.45,
 };
 /** Mean-square of the swell gains over a cycle (sea core between FLOOR and 1; foam surge-gated). */
 const SWELL_FLOOR = 0.62, FOAM_FLOOR = 0.18, SWELL_MS = 0.7, FOAM_MS = 0.42, HUSH_SWELL = 0.8;
@@ -112,7 +114,7 @@ export interface BedLevels {
   seaCore: number; foam: number; shoals: number;
   subGust: number; needle: number; formant: number;
   rainHiss: number; droplets: number; landPatter: number;
-  taki: number; coveBreath: number; burnBreath: number;
+  taki: number; takiPlunge: number; coveBreath: number; burnBreath: number;
   formantHz: number; foamLpHz: number; takiLpHz: number;
 }
 
@@ -129,22 +131,26 @@ export function bedLevels(i: BedInputs): BedLevels {
   const renderedRain = sat(c01(i.rain) * c01(i.precipGate));
   const needle = A.needle * Math.sqrt(wind) * (1 - 0.3 * c01(i.snow));
   const fall = c01(i.waterfall);
+  const taki = fall < 0.01 || i.lean ? 0 : A.taki * fall * db(-3 * c01(i.night));
   return {
-    seaCore: sea ? A.sea * (0.34 + 0.66 * sat(seaAmp)) * (1 + 0.2 * storm) : A.hush,
+    // the storm grows the warm undertow and the sub-gust (never the bright static)
+    seaCore: sea ? A.sea * (0.34 + 0.66 * sat(seaAmp)) * (1 + 0.8 * sat(storm)) : A.hush,
     foam: sea ? A.foam * (0.45 + 0.55 * sat(c01(i.seaCaps))) * (0.4 + 0.6 * c01(i.shore)) * db(-6 * c01(i.reserve)) * db(-4 * c01(i.cove)) : 0,
     shoals: sea ? A.shoals * c01(i.reef) * (0.5 + 0.5 * seaAmp) * (1 - 0.3 * c01(i.zoom)) : 0,
-    subGust: A.sub * (wind > 0 ? 0.05 + 0.95 * sat(wind) : 0) * (0.6 + 0.4 * sat(c01(i.gust))) * (1 + 0.2 * storm),
+    subGust: A.sub * (wind > 0 ? 0.05 + 0.95 * sat(wind) : 0) * (0.6 + 0.4 * sat(c01(i.gust))) * (1 + 0.5 * sat(storm)),
     needle,
     formant: i.lean ? 0 : A.needle * db(FORMANT_UNDER_DB) * wind * wind,
     rainHiss: A.rainC * db(RAIN_HISS_CAP_DB) * renderedRain,
     droplets: A.rainC * 0.45 * renderedRain,
     landPatter: A.rainC * 0.9 * renderedRain * (0.25 + 0.75 * c01(i.land)),
-    taki: fall < 0.01 || i.lean ? 0 : A.taki * fall * db(-3 * c01(i.night)) * db(3 * storm),
+    // the sheet (placed); the plunge (centred, < 250 Hz) carries the storm's +3 dB
+    taki: taki,
+    takiPlunge: taki * db(3 * storm),
     coveBreath: A.cove * c01(i.cove),
     burnBreath: i.burnRate === 0 ? 0 : A.burn * c01(i.burn) * c01(i.burnRate),
     formantHz: formantTarget(i),
     foamLpHz: F.foamLp[1] * (1 - 0.35 * c01(i.fog)),
-    takiLpHz: 1200 + 4800 * fall,
+    takiLpHz: 900 + 1600 * fall,
   };
 }
 
@@ -213,7 +219,8 @@ export function bedPowers(i: BedInputs): Record<BedVoice, number> {
     rainHiss: l.rainHiss ** 2 * voicePower("pink", [F.rainHiss]),
     droplets: l.droplets ** 2 * NOISE_RMS ** 2 * DROPLET_K,
     landPatter: l.landPatter ** 2 * voicePower("pink", [F.land]),
-    taki: l.taki ** 2 * 0.5 * (voicePower("pink", [F.takiSheet, ["lowpass", l.takiLpHz, BUTTER_DB]]) + voicePower("pink", [F.takiPlunge])),
+    taki: l.taki ** 2 * 0.5 * voicePower("pink", [F.takiSheet, ["lowpass", l.takiLpHz, BUTTER_DB]]),
+    takiPlunge: l.takiPlunge ** 2 * 0.5 * voicePower("pink", [F.takiPlunge]),
     coveBreath: l.coveBreath ** 2 * voicePower("brown", [F.cove]),
     burnBreath: l.burnBreath ** 2 * voicePower("brown", [F.burn]),
   };
@@ -225,23 +232,32 @@ export function estimateBedLufs(i: BedInputs): number {
   return -0.691 + 10 * Math.log10(Math.max(p, 1e-20));
 }
 
-/** Representative heart scenes (the level model's calibration points). */
+/**
+ * Representative heart scenes (the level model's calibration points), on the real heart snapshot: the strand
+ * at hand (shore 1), the falls in earshot (0.65), the Shoals far (0.17), the Burn idling (0.14) and the Pharos
+ * fire faint (0.09). The DEWS bands move the weather (wind, gusts, rain, storm) over the SAME ordinary sea
+ * (seaAmp 0.25): the sea state is its own axis (ROUGH_SEA_SCENE), never folded into the stress ladder.
+ */
 const SCENE_BASE: BedInputs = {
-  seaAmp: 0.25, seaCaps: 0.1, seaAvailable: true, shore: 0.5, shorePan: 0, reef: 0.3, reefPan: 0.4,
+  seaAmp: 0.25, seaCaps: 0.1, seaAvailable: true, shore: 1, shorePan: 0, reef: 0.17, reefPan: 0.4,
   reserve: 0, cove: 0, covePan: 0, windNow: 0.2, windPan: 0, gust: 0.2,
-  rain: 0, snow: 0, precipGate: 1, land: 0.4, waterfall: 0, waterfallPan: 0,
-  burn: 0, burnPan: 0, burnRate: 0, fire: 0, firePan: 0,
+  rain: 0, snow: 0, precipGate: 1, land: 0.4, waterfall: 0.65, waterfallPan: 0,
+  burn: 0.14, burnPan: 0, burnRate: 0.5, fire: 0.09, firePan: 0,
   fog: 0, night: 0, storm: 0, zoom: 0.5, reduced: false, lean: false,
 };
 export type HeartScene = "calm" | "watch" | "alert" | "warning" | "danger";
 export const BED_SCENES: Readonly<Record<HeartScene, BedInputs>> = {
   calm: SCENE_BASE,
-  watch: { ...SCENE_BASE, seaAmp: 0.4, seaCaps: 0.25, windNow: 0.35, gust: 0.3, storm: 0.1 },
-  alert: { ...SCENE_BASE, seaAmp: 0.6, seaCaps: 0.45, windNow: 0.55, gust: 0.45, rain: 0.3, storm: 0.35 },
-  warning: { ...SCENE_BASE, seaAmp: 0.8, seaCaps: 0.65, windNow: 0.75, gust: 0.6, rain: 0.6, storm: 0.65 },
-  danger: { ...SCENE_BASE, seaAmp: 1, seaCaps: 0.85, windNow: 0.95, gust: 0.8, rain: 0.85, storm: 0.95 },
+  watch: { ...SCENE_BASE, windNow: 0.35, gust: 0.3, storm: 0.1 },
+  alert: { ...SCENE_BASE, windNow: 0.55, gust: 0.45, rain: 0.3, storm: 0.35 },
+  warning: { ...SCENE_BASE, windNow: 0.75, gust: 0.6, rain: 0.6, storm: 0.65 },
+  danger: { ...SCENE_BASE, windNow: 0.95, gust: 0.8, rain: 0.85, storm: 0.95 },
 };
 export const BED_LUFS_TARGET: Readonly<Record<HeartScene, number>> = { calm: -33, watch: -31, alert: -28.5, warning: -26, danger: -26 };
+/** The sea-state axis: a rough sea (big swell, whitecaps) under calm weather. */
+export const ROUGH_SEA_SCENE: BedInputs = { ...SCENE_BASE, seaAmp: 1, seaCaps: 0.85 };
+/** A rough sea is heard over a calm one, but stays well under a storm (it never reads as an alarm). */
+export const ROUGH_SEA_LUFS_TARGET = -30.5;
 /** Stale data: the truth rule silences the sea to a flat hush; the foghorn sounds over this floor. */
 export const STALE_SCENE: BedInputs = { ...SCENE_BASE, seaAvailable: false, windNow: 0.15, reef: 0 };
 
@@ -310,6 +326,8 @@ const SMOOTH = 0.6;
 const NEEDLE_SWEEP = 0.18, SWEEP_A = 0.055, SWEEP_B = 0.097;
 const FORMANT_GLIDE = 4;
 const FOAM_OFFSET = 5.3;
+/** The widest pan a voice whose body lies under 250 Hz may take (the low end stays centred). */
+export const LOW_PAN = 0.15;
 
 export class AudioBeds {
   private readonly nodes: AudioNode[] = [];
@@ -338,7 +356,7 @@ export class AudioBeds {
 
     this.g = {
       seaCore: gain(), foam: gain(), shoals: gain(), subGust: gain(), needle: gain(), formant: gain(),
-      rainHiss: gain(), droplets: gain(), landPatter: gain(), taki: gain(), coveBreath: gain(), burnBreath: gain(),
+      rainHiss: gain(), droplets: gain(), landPatter: gain(), taki: gain(), takiPlunge: gain(), coveBreath: gain(), burnBreath: gain(),
     };
     this.pans = { shoals: pan(), needle: pan(), cove: pan(), burn: pan(), taki: pan() };
 
@@ -358,6 +376,7 @@ export class AudioBeds {
     foamSum.connect(foamHp).connect(this.foamLp).connect(this.foamSwell).connect(this.g.foam).connect(dest.ambience);
     // the far Shoals: the sea loop read slower, elsewhere, darker
     this.loop(noise.seaBrown, 0.91, 3.1, at, true).connect(mono(filt(F.shoals))).connect(this.g.shoals).connect(this.pans.shoals);
+    // (the Shoals' body is under 250 Hz: its pan stays narrow, cpan(·, 0.15), see update())
 
     // ---- Bed B: Matsukaze
     const low = this.loop(noise.windLowBrown, 1, 0, at, true);
@@ -383,11 +402,12 @@ export class AudioBeds {
 
     // ---- Bed D: Taki (its sources are built only while a fall is in earshot)
     this.takiIn = gain(1);
-    this.takiLp = filt(["lowpass", 1200, BUTTER_DB]);
+    this.takiLp = filt(["lowpass", 900, BUTTER_DB]);
     const sheet = filt(F.takiSheet), plunge = mono(filt(F.takiPlunge));
     this.takiIn.connect(sheet).connect(this.takiLp);
-    this.takiIn.connect(plunge).connect(this.takiLp);
     this.takiLp.connect(this.g.taki).connect(this.pans.taki);
+    // the plunge is all under 250 Hz: centred, never panned
+    this.takiIn.connect(plunge).connect(this.g.takiPlunge).connect(centre);
 
     this.takiIn.gain.value = noise.rainPink.numberOfChannels > 1 ? Math.SQRT1_2 : 1;
     this.state = { levels: bedLevels(STALE_SCENE), needleHz: F.needle[1], formantHz: D6, takiRunning: false, swellsScheduled: 0, breathEnd: 0, disposed: false };
@@ -417,11 +437,11 @@ export class AudioBeds {
     this.state.levels = l;
     for (const k of Object.keys(this.g) as Array<keyof typeof this.g>) this.g[k].gain.setTargetAtTime(l[k], at, SMOOTH);
 
-    // placement
-    this.pans.shoals.pan.setTargetAtTime(cpan(i.reefPan, 0.85), at, SMOOTH);
+    // placement (the sub-250 Hz bodies — the Shoals, the Cove, the Burn — stay near the centre)
+    this.pans.shoals.pan.setTargetAtTime(cpan(i.reefPan, LOW_PAN), at, SMOOTH);
     this.pans.needle.pan.setTargetAtTime(cpan(i.windPan, 0.5), at, SMOOTH);
-    this.pans.cove.pan.setTargetAtTime(cpan(i.covePan, 0.7), at, SMOOTH);
-    this.pans.burn.pan.setTargetAtTime(cpan(i.burnPan, 0.7), at, SMOOTH);
+    this.pans.cove.pan.setTargetAtTime(cpan(i.covePan, LOW_PAN), at, SMOOTH);
+    this.pans.burn.pan.setTargetAtTime(cpan(i.burnPan, LOW_PAN), at, SMOOTH);
     this.pans.taki.pan.setTargetAtTime(cpan(i.waterfallPan, 0.85), at, SMOOTH);
     const sp = cpan(i.shorePan, 0.6);
     this.foamPan[0].pan.setTargetAtTime(cpan(sp - 0.35), at, SMOOTH);
@@ -507,7 +527,7 @@ export class AudioBeds {
     env.gain.setValueAtTime(peak, start + HORN_SEC);
     env.gain.setTargetAtTime(0, start + HORN_SEC, HORN_RELEASE / 5);
     env.gain.linearRampToValueAtTime(0, end);
-    const p = ac.createStereoPanner(); p.pan.value = cpan(pan, 0.6);
+    const p = ac.createStereoPanner(); p.pan.value = cpan(pan, LOW_PAN); // D2 + A2: under 250 Hz, near the centre
     lp.connect(env).connect(p).connect(this.dest.cue);
     const wave = ac.createPeriodicWave(new Float32Array(REED.length + 1), Float32Array.from([0, ...REED]), { disableNormalization: true });
     const parts: AudioNode[] = [lp, env, p];

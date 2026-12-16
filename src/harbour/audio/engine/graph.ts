@@ -35,6 +35,9 @@ export const VEIL_FOG_TOP_HZ = 3200;
 export const VEIL_FOG_BOTTOM_HZ = 2200;
 export const VEIL_TAU_SEC = 2;
 export const DUCK_SPLICE_SEC = 0.02;
+/** A faulted limiter's gate dip: down over 5 ms, back up to the gate's intended level over 250 ms. */
+export const FALLBACK_DIP_SEC = 0.005;
+export const FALLBACK_RISE_SEC = 0.25;
 
 export interface AudioGraphOptions {
   /** Where the graph ends; null leaves fadeGate unconnected (stem probes pull through `taps`). */
@@ -45,6 +48,8 @@ export interface AudioGraphOptions {
   readonly seed?: number;
   readonly waitForWorklet?: boolean;
   readonly skipAir?: boolean;
+  /** Offline/manual: the Air bakes both IRs now (default: true on an OfflineAudioContext). */
+  readonly manual?: boolean;
 }
 
 export interface AudioTaps {
@@ -78,7 +83,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   let balance = BALANCE[balanceMode];
 
   const masterSum = gain();
-  const air = options.skipAir ? null : new HarbourAir(ac);
+  const air = options.skipAir ? null : new HarbourAir(ac, options.manual !== undefined ? { manual: options.manual } : {});
   const airIn: AudioNode | null = air ? air.input : null;
 
   // ambience bus
@@ -128,15 +133,19 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   // master chain
   const output = new OutputStage(ac, options.outputMode ?? "speakers");
   const fadeGate = gain(1);
+  /** Where the gate is meant to be (a fade-out's 0, a fade-in's or an on-ramp's 1): a fallback restores it. */
+  let gateTarget = 1;
   const limiter = new Limiter(ac, {
     ...(options.waitForWorklet !== undefined ? { waitForWorklet: options.waitForWorklet } : {}),
     onFallback: () => {
-      // a faulted worklet just went silent: hold the gate low briefly, then reopen gently
+      // a faulted worklet just went silent: dip the gate over 5 ms (never a step), then ease back to where it
+      // was meant to be (never to unity unconditionally: a fade-out stays out)
       const t = ac.currentTime;
       const g = fadeGate.gain;
       g.cancelScheduledValues(t);
-      g.setValueAtTime(0, t);
-      g.linearRampToValueAtTime(1, t + 0.25);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0, t + FALLBACK_DIP_SEC);
+      g.linearRampToValueAtTime(gateTarget, t + FALLBACK_RISE_SEC);
     },
   });
   const userVolume = gain(volumeGain(options.volumeStep ?? VOLUME_DEFAULT_STEP));
@@ -186,7 +195,11 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     get limiterReady(): Promise<LimiterMode> { return limiter.ready; },
     get limiterMode(): LimiterMode { return limiter.mode; },
     get panScale(): number { return output.panScale; },
+    /** PCM reserved for the Air's IRs (both lanes, baked or not): what the budget sets aside. */
     get bytes(): number { return air?.bytes ?? 0; },
+    /** PCM the Air holds right now (a lazy lane not yet baked holds none). */
+    get heldBytes(): number { return air?.heldBytes ?? 0; },
+    get gateTarget(): number { return gateTarget; },
 
     setVolumeStep(step: number, t = ac.currentTime) { glide(userVolume.gain, volumeGain(step), t, 0.05); },
     setBalance(mode: BalanceMode, t = ac.currentTime) {
@@ -213,26 +226,50 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       glide(ambVeil.frequency, hz, t, VEIL_TAU_SEC);
       glide(musicVeil.frequency, hz, t, VEIL_TAU_SEC);
     },
-    /** Schedules a preset duck starting at `at` and held for `holdSec` past its attack. */
+    /**
+     * Schedules a preset duck starting at `at` and held for `holdSec` past its attack. A duck never starts
+     * before the splice point (now + DUCK_SPLICE_SEC): one asked for "now" would otherwise already be partway
+     * down its attack at the splice, and the param would step there.
+     */
     duck(kind: DuckKind, at: number, holdSec = 0) {
       const p = DUCK_TABLE[kind];
+      at = Math.max(Number.isFinite(at) ? at : 0, ac.currentTime + DUCK_SPLICE_SEC);
       const until = at + p.attack + Math.max(0, holdSec);
       if (p.musicDb < 0) duckers.music.schedule({ from: at, until, depthDb: p.musicDb, attack: p.attack, release: p.release });
       if (p.ambienceDb < 0) duckers.ambience.schedule({ from: at, until, depthDb: p.ambienceDb, attack: p.attack, release: p.release });
       return applyDucks();
     },
     fadeIn(seconds = 0.6, t = ac.currentTime) {
+      gateTarget = 1;
       const g = fadeGate.gain;
       g.cancelScheduledValues(t);
       g.setValueAtTime(g.value, t);
       g.linearRampToValueAtTime(1, t + seconds);
     },
     fadeOut(seconds = 0.4, t = ac.currentTime) {
+      gateTarget = 0;
       const g = fadeGate.gain;
       g.cancelScheduledValues(t);
       g.setValueAtTime(g.value, t);
       g.linearRampToValueAtTime(0, t + seconds);
     },
+    /** Hold the gate at `level` now (an on-ramp's floor before it starts); its intended level stays `target`. */
+    holdGate(level: number, target = gateTarget) {
+      gateTarget = target;
+      const g = fadeGate.gain;
+      g.cancelScheduledValues(ac.currentTime);
+      g.value = level;
+    },
+    /** The on-ramp: the gate rises dB-linearly from `from` to unity over `seconds` from `t`. */
+    rampGate(from: number, seconds: number, t = ac.currentTime) {
+      gateTarget = 1;
+      const g = fadeGate.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(Math.max(1e-6, from), t);
+      g.exponentialRampToValueAtTime(1, t + seconds);
+    },
+    /** A hidden or switched-off harbour does no background work (the Air's IR bake waits). */
+    setPaused(paused: boolean) { if (!disposed) air?.setPaused(paused); },
     tick(t = ac.currentTime) { air?.tick(t); },
     dispose() {
       if (disposed) return;
@@ -257,6 +294,11 @@ export type AudioGraph = ReturnType<typeof createAudioGraph>;
  * ChannelMerger(10): channels [2i, 2i+1] = STEM_ORDER[i] L/R.
  */
 export function wireStemProbe(ac10: BaseAudioContext, taps: AudioTaps) {
+  // ten discrete channels: never let the destination down-mix (or up-mix) the stems as "speakers"
+  const dest = ac10.destination as AudioNode & { channelCount: number; channelCountMode: ChannelCountMode; channelInterpretation: ChannelInterpretation };
+  try { dest.channelCount = 10; } catch { /* a destination whose count is fixed by its context */ }
+  try { dest.channelCountMode = "explicit"; } catch { /* read-only on this implementation */ }
+  try { dest.channelInterpretation = "discrete"; } catch { /* read-only on this implementation */ }
   const merger = ac10.createChannelMerger(10);
   const splitters: ChannelSplitterNode[] = [];
   STEM_ORDER.forEach((name, i) => {

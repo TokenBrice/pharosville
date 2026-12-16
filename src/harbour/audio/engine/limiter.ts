@@ -4,6 +4,10 @@
  * asset — never blob:/data:) has loaded, the bridge crossfades to it with equal gain over 50 ms and then
  * drops the native branch. A processor error fades the native branch back in from silence.
  *
+ * Live, `ready` settles within LIMITER_LIVE_TIMEOUT_MS (sound must not wait on a slow network): if the module
+ * is still loading by then, `ready` resolves "native" and the bridge keeps waiting on the load, swapping to the
+ * worklet whenever it does arrive (unless disposed or faulted).
+ *
  * The worklet class is NOT imported here (that would pull its `registerProcessor` into the main bundle); only
  * its URL is. PROCESSOR_NAME is asserted equal to the worklet's LIMITER_PROCESSOR_NAME in the engine tests.
  */
@@ -75,6 +79,8 @@ export class Limiter {
   private worklet: AudioWorkletNode | null = null;
   private modeValue: LimiterMode = "native";
   private nativeConnected = true;
+  /** A processor error happened: never re-attach the worklet on this bridge. */
+  private faulted = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -110,10 +116,23 @@ export class Limiter {
   private async boot(): Promise<LimiterMode> {
     const load = loadModule(this.ac);
     const wait = this.options.waitForWorklet === true || isOffline(this.ac);
-    const ok = wait
-      ? await load
-      : await Promise.race([load, new Promise<boolean>((r) => setTimeout(() => r(false), LIMITER_LIVE_TIMEOUT_MS))]);
-    if (!ok || this.disposed) return "native";
+    if (wait) return (await load) ? this.attach() : "native";
+    const box: { timer?: ReturnType<typeof setTimeout> } = {};
+    const timeout = new Promise<"timeout">((r) => { box.timer = setTimeout(() => r("timeout"), LIMITER_LIVE_TIMEOUT_MS); });
+    const first = await Promise.race([load, timeout]);
+    clearTimeout(box.timer);
+    if (first === "timeout") {
+      // sound on native now; the worklet still takes over once its module arrives
+      void load.then((ok) => { if (ok) this.attach(); });
+      return "native";
+    }
+    return first ? this.attach() : "native";
+  }
+
+  /** Builds the worklet branch and swaps to it; "native" when it cannot (disposed, faulted, already attached). */
+  private attach(): LimiterMode {
+    if (this.disposed || this.faulted) return "native";
+    if (this.worklet) return this.modeValue;
     let node: AudioWorkletNode;
     try {
       node = new AudioWorkletNode(this.ac, PROCESSOR_NAME, {
@@ -138,13 +157,19 @@ export class Limiter {
     const t = this.ac.currentTime;
     const live = !isOffline(this.ac) && (this.ac as { state?: string }).state === "running";
     this.modeValue = "worklet";
+    this.nativeGain.gain.cancelScheduledValues(t);
+    this.workletGain.gain.cancelScheduledValues(t);
     if (!live) {
-      // nothing audible yet (offline render or suspended context): swap in place
+      // nothing audible yet (offline render before startRendering, or a suspended context): swap in place,
+      // both as the param's intrinsic value and as an event at t, so no earlier gain survives the swap
+      this.nativeGain.gain.value = 0;
+      this.workletGain.gain.value = 1;
       this.nativeGain.gain.setValueAtTime(0, t);
       this.workletGain.gain.setValueAtTime(1, t);
       this.dropNative();
       return;
     }
+    // equal-gain crossfade (the branches are level-matched and coherent): the sum stays at unity throughout
     this.nativeGain.gain.setValueAtTime(1, t);
     this.nativeGain.gain.linearRampToValueAtTime(0, t + LIMITER_XFADE_SEC);
     this.workletGain.gain.setValueAtTime(0, t);
@@ -170,6 +195,7 @@ export class Limiter {
     if (this.disposed || this.modeValue === "native") return;
     const t = this.ac.currentTime;
     this.modeValue = "native";
+    this.faulted = true;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (!this.nativeConnected) { this.input.connect(this.compressor); this.nativeConnected = true; }
     this.nativeGain.gain.cancelScheduledValues(t);

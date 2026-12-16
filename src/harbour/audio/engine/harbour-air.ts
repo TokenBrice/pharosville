@@ -15,6 +15,14 @@
  * corrects |H| at the 12 lattice partials to the IR's own *expected* magnitude there (an analytic model of the
  * same filters) by adding a tiny decaying sinusoid per partial (~-30 dB of the IR's energy; inaudible), solved
  * jointly with the exact closed-form spectrum of each correction. Deterministic: same inputs, same samples.
+ *
+ * Above 48 kHz the IRs are compact (day 1.4 s, night 2.2 s): a ConvolverNode needs its buffer at the context's
+ * own rate, so a 96 kHz context would otherwise double the Air's PCM (see airPresetsFor).
+ *
+ * Off the critical path: on a live context nothing is baked in the constructor (the speaker toggle's gesture
+ * must not take a long task). The day lane is baked in ≤ 4 ms timer slices and its buffer assigned in a slice
+ * of its own; the night lane is baked only when the mood first wakes it (weight ≥ 0.02). A `manual` Air (an
+ * OfflineAudioContext) bakes both lanes synchronously, so an offline render has both IRs before it starts.
  */
 
 import { AIR_RETURN_GAIN } from "./mix";
@@ -48,6 +56,20 @@ export interface AirPreset {
 
 export const AIR_DAY: AirPreset = { key: "air:day", durationSec: 1.8, preDelayMs: 18, erCount: 10, lowDecayMult: 1.15, seed: 0x0da1_7a11 };
 export const AIR_NIGHT: AirPreset = { key: "air:night", durationSec: 3.0, preDelayMs: 28, erCount: 14, lowDecayMult: 1.25, seed: 0x0a16_4715 };
+/** Above this context rate the IRs are compact. */
+export const AIR_COMPACT_ABOVE_HZ = 48000;
+export const AIR_COMPACT_SEC = { day: 1.4, night: 2.2 } as const;
+/** The IR bake's slice budget on a live context (ms). */
+export const AIR_BAKE_SLICE_MS = 4;
+
+/** The presets a context of `sampleRate` uses: full length up to 48 kHz, compact above (same seeds and shape). */
+export function airPresetsFor(sampleRate: number): { day: AirPreset; night: AirPreset } {
+  if (!(sampleRate > AIR_COMPACT_ABOVE_HZ)) return { day: AIR_DAY, night: AIR_NIGHT };
+  return { day: { ...AIR_DAY, durationSec: AIR_COMPACT_SEC.day }, night: { ...AIR_NIGHT, durationSec: AIR_COMPACT_SEC.night } };
+}
+
+/** PCM of one stereo lane at `sampleRate` (Float32). */
+export const airLaneBytes = (preset: AirPreset, sampleRate: number) => velvetFrames(preset.durationSec, sampleRate) * 2 * 4;
 
 export const VELVET_DENSITY_HZ = 2400;
 export const VELVET_FADE_IN_SEC = 0.05;
@@ -142,7 +164,7 @@ function windowSum(r: number, theta: number, n0: number, m: number): [number, nu
   return [qRe * pRe - qIm * pIm, qRe * pIm + qIm * pRe];
 }
 
-function balancePartials(s: Shape, h: Float64Array, expectedPow: readonly number[], hzs: readonly number[]): void {
+function* balancePartials(s: Shape, h: Float64Array, expectedPow: readonly number[], hzs: readonly number[]): Generator<void, void, void> {
   const k = hzs.length;
   if (k === 0) return;
   const n0 = s.pd + s.fadeN;
@@ -150,7 +172,8 @@ function balancePartials(s: Shape, h: Float64Array, expectedPow: readonly number
   if (m <= 0) return;
   const ws = hzs.map((hz) => (TAU * hz) / s.sr);
   const rs = hzs.map((hz) => 10 ** (-3 / (s.sr * s.dur * (hz < VELVET_LOW_SPLIT_HZ ? s.mult : 1))));
-  const orig = hzs.map((hz) => dtftAt(h, hz, s.sr));
+  const orig: [number, number][] = [];
+  for (const hz of hzs) { orig.push(dtftAt(h, hz, s.sr)); yield; }
   const desired = orig.map(([re, im], i) => {
     const mag = Math.hypot(re, im);
     const t = Math.sqrt(expectedPow[i]!);
@@ -190,6 +213,7 @@ function balancePartials(s: Shape, h: Float64Array, expectedPow: readonly number
       c = nc;
       if (((n - n0) & 4095) === 4095) { const m = Math.hypot(c, sn); c /= m; sn /= m; }
     }
+    yield;
   }
 }
 
@@ -197,6 +221,18 @@ function balancePartials(s: Shape, h: Float64Array, expectedPow: readonly number
  * Pure stereo velvet-noise IR generator. Returns [L, R], each normalised to Σh² = 1.
  */
 export function generateVelvetIr(options: VelvetIrOptions): [Float32Array, Float32Array] {
+  const gen = velvetIrSteps(options);
+  for (;;) {
+    const r = gen.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * The same generator in steps: it yields between its phases (and per balanced partial), each step a few ms
+ * at most, so a live context can bake it across timer slices. Same inputs, same samples as generateVelvetIr.
+ */
+export function* velvetIrSteps(options: VelvetIrOptions): Generator<void, [Float32Array, Float32Array], void> {
   const sr = options.sampleRate;
   const s: Shape = {
     sr,
@@ -230,9 +266,12 @@ export function generateVelvetIr(options: VelvetIrOptions): [Float32Array, Float
       const g = ER_GAIN * (1 - (0.6 * i) / Math.max(1, options.erCount)) * (erRng() < 0.5 ? -1 : 1);
       if (pos < s.n) { er[pos]! += g; erTimes.push(pos); erGains.push(g); }
     }
+    yield;
     const h = new Float64Array(s.n);
     shapeInto(s, velvet, h, true);
+    yield;
     shapeInto(s, er, h, false);
+    yield;
     let energy = 0;
     for (let n = 0; n < s.n; n++) energy += h[n]! * h[n]!;
     // expected |H(f)|² of the model (same filters), in the same (pre-normalisation) units
@@ -248,12 +287,14 @@ export function generateVelvetIr(options: VelvetIrOptions): [Float32Array, Float
       for (let i = 0; i < erTimes.length; i++) p += erGains[i]! * erGains[i]! * localPower(s, erTimes[i]!, w);
       return p;
     });
-    balancePartials(s, h, expected, hzs);
+    yield;
+    yield* balancePartials(s, h, expected, hzs);
     let e2 = 0;
     for (let n = 0; n < s.n; n++) e2 += h[n]! * h[n]!;
     const k = 1 / Math.sqrt(e2 || energy || 1);
     const dst = out[ch]!;
     for (let n = 0; n < s.n; n++) dst[n] = h[n]! * k;
+    yield;
   }
   return out;
 }
@@ -267,10 +308,15 @@ export const AIR_DORMANT_AFTER_SEC = 12;
 /** Night/fog/rain → crossfade position x (0 = day pavilion, 1 = night mist). */
 export const airMoodX = (night: number, fog: number, rain: number) => clamp01(Math.max(night, 0.8 * fog, 0.6 * rain));
 
+type LaneName = "day" | "night";
+
 interface Lane {
+  readonly preset: AirPreset;
   readonly conv: ConvolverNode;
   readonly gain: GainNode;
   connected: boolean;
+  /** "none": no IR yet; "queued"/"baking": in the slice queue; "ready": its IR is assigned */
+  bake: "none" | "queued" | "baking" | "ready";
   from: number;
   target: number;
   t0: number;
@@ -280,22 +326,35 @@ interface Lane {
 export interface HarbourAirOptions {
   readonly day?: AirPreset;
   readonly night?: AirPreset;
+  /** Bake both IRs synchronously now (offline renders). Default: true on an OfflineAudioContext. */
+  readonly manual?: boolean;
 }
+
+const isOffline = (ac: BaseAudioContext) => typeof OfflineAudioContext !== "undefined" && ac instanceof OfflineAudioContext;
+const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /** The Air's Web Audio wrapper: input → HPF 150 → {day, night} convolvers → equal-power mix → return → output. */
 export class HarbourAir {
   readonly input: GainNode;
   readonly output: GainNode;
+  /** PCM the Air may hold (both lanes' IRs): what the engine's budget reserves for it. */
   readonly bytes: number;
   readonly bypassed: boolean;
+  readonly manual: boolean;
   private readonly hpf: BiquadFilterNode | null = null;
   private readonly wetTap: GainNode | null = null;
   private readonly lanes: { day: Lane; night: Lane } | null = null;
+  private readonly queue: LaneName[] = [];
+  private job: { which: LaneName; gen: Generator<void, [Float32Array, Float32Array], void> } | null = null;
+  private done: { which: LaneName; ir: [Float32Array, Float32Array] } | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private paused = false;
   private disposed = false;
 
-  constructor(ac: BaseAudioContext, options: HarbourAirOptions = {}) {
+  constructor(private readonly ac: BaseAudioContext, options: HarbourAirOptions = {}) {
     this.input = ac.createGain();
     this.output = ac.createGain();
+    this.manual = options.manual ?? isOffline(ac);
     if (typeof (ac as { createConvolver?: unknown }).createConvolver !== "function") {
       this.output.gain.value = 0;
       this.bytes = 0;
@@ -307,39 +366,115 @@ export class HarbourAir {
     this.hpf = createHighpass(ac, 150);
     this.wetTap = ac.createGain();
     this.input.connect(this.hpf);
+    const presets = airPresetsFor(ac.sampleRate);
     const make = (preset: AirPreset, weight: number): Lane => {
-      const [l, r] = generateVelvetIr({ sampleRate: ac.sampleRate, ...preset });
       const conv = ac.createConvolver();
       conv.channelCount = 1;
       conv.channelCountMode = "explicit";
       conv.normalize = false; // must precede .buffer
-      const buf = ac.createBuffer(2, l.length, ac.sampleRate);
-      buf.getChannelData(0).set(l);
-      buf.getChannelData(1).set(r);
-      conv.buffer = buf;
       const gain = ac.createGain();
       gain.gain.value = weight;
       conv.connect(gain);
       gain.connect(this.wetTap!);
       const connected = weight >= AIR_DORMANT_WEIGHT;
       if (connected) this.hpf!.connect(conv);
-      return { conv, gain, connected, from: weight, target: weight, t0: ac.currentTime, quietSince: connected ? null : ac.currentTime };
+      return { preset, conv, gain, connected, bake: "none", from: weight, target: weight, t0: ac.currentTime, quietSince: connected ? null : ac.currentTime };
     };
-    const day = make(options.day ?? AIR_DAY, 1);
-    const night = make(options.night ?? AIR_NIGHT, 0);
+    const day = make(options.day ?? presets.day, 1);
+    const night = make(options.night ?? presets.night, 0);
     this.lanes = { day, night };
-    this.bytes = (day.conv.buffer!.length + night.conv.buffer!.length) * 2 * 4;
+    this.bytes = airLaneBytes(day.preset, ac.sampleRate) + airLaneBytes(night.preset, ac.sampleRate);
     this.wetTap.connect(this.output);
+    if (this.manual) {
+      this.assign("day", generateVelvetIr({ sampleRate: ac.sampleRate, ...day.preset }));
+      this.assign("night", generateVelvetIr({ sampleRate: ac.sampleRate, ...night.preset }));
+    } else {
+      this.enqueue("day");
+    }
+  }
+
+  /** PCM the Air holds right now (the lanes whose IR is assigned). */
+  get heldBytes(): number {
+    if (!this.lanes) return 0;
+    let b = 0;
+    for (const which of ["day", "night"] as const) if (this.lanes[which].bake === "ready") b += airLaneBytes(this.lanes[which].preset, this.ac.sampleRate);
+    return b;
+  }
+
+  /** Whether a lane's IR is assigned to its convolver. */
+  isBaked(which: LaneName): boolean { return this.lanes?.[which].bake === "ready"; }
+  /** Lanes still waiting for (or in) the slice queue. */
+  get pendingBakes(): number { return this.queue.length + (this.job ? 1 : 0) + (this.done ? 1 : 0); }
+  /** The duration (s) of a lane's IR on this context. */
+  durationSec(which: LaneName): number { return this.lanes?.[which].preset.durationSec ?? 0; }
+
+  private assign(which: LaneName, [l, r]: [Float32Array, Float32Array]): void {
+    const lane = this.lanes![which];
+    const buf = this.ac.createBuffer(2, l.length, this.ac.sampleRate);
+    buf.getChannelData(0).set(l);
+    buf.getChannelData(1).set(r);
+    lane.conv.buffer = buf;
+    lane.bake = "ready";
+  }
+
+  private enqueue(which: LaneName): void {
+    const lane = this.lanes?.[which];
+    if (!lane || lane.bake !== "none" || this.disposed) return;
+    if (this.manual) { this.assign(which, generateVelvetIr({ sampleRate: this.ac.sampleRate, ...lane.preset })); return; }
+    lane.bake = "queued";
+    this.queue.push(which);
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.timer !== null || this.paused || this.disposed || !this.pendingBakes) return;
+    this.timer = setTimeout(this.slice, 0);
+  }
+
+  /**
+   * One timer slice: an IR whose bake has finished is assigned in a slice of its own (the convolver prepares
+   * its partitions synchronously on assignment); otherwise bake for at most AIR_BAKE_SLICE_MS.
+   */
+  private readonly slice = (): void => {
+    this.timer = null;
+    if (this.disposed || this.paused || !this.lanes) return;
+    if (this.done) {
+      const { which, ir } = this.done;
+      this.done = null;
+      this.assign(which, ir);
+    } else {
+      const until = nowMs() + AIR_BAKE_SLICE_MS;
+      for (;;) {
+        if (!this.job) {
+          const which = this.queue.shift();
+          if (!which) break;
+          this.lanes[which].bake = "baking";
+          this.job = { which, gen: velvetIrSteps({ sampleRate: this.ac.sampleRate, ...this.lanes[which].preset }) };
+        }
+        const r = this.job.gen.next();
+        if (r.done) { this.done = { which: this.job.which, ir: r.value }; this.job = null; break; }
+        if (nowMs() >= until) break;
+      }
+    }
+    this.schedule();
+  };
+
+  /** Hold (or resume) the IR bake: a hidden or switched-off harbour does no work. */
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) {
+      if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+    } else this.schedule();
   }
 
   /** Modelled current weight of a lane (the param glides by setTargetAtTime with τ = 6 s). */
-  weight(which: "day" | "night", t: number): number {
+  weight(which: LaneName, t: number): number {
     if (!this.lanes) return 0;
     const l = this.lanes[which];
     return l.target + (l.from - l.target) * Math.exp(-Math.max(0, t - l.t0) / AIR_MOOD_TAU_SEC);
   }
 
-  isConnected(which: "day" | "night"): boolean { return this.lanes?.[which].connected ?? false; }
+  isConnected(which: LaneName): boolean { return this.lanes?.[which].connected ?? false; }
 
   setMood(night: number, fog: number, rain: number, t: number): void {
     if (!this.lanes || this.disposed) return;
@@ -349,9 +484,13 @@ export class HarbourAir {
       const l = this.lanes[which];
       const now = this.weight(which, t);
       const target = targets[which];
-      if (target >= AIR_DORMANT_WEIGHT && !l.connected) {
-        this.hpf!.connect(l.conv); // wake before the ramp rises
-        l.connected = true;
+      if (target >= AIR_DORMANT_WEIGHT) {
+        // first wake: bake its IR (the ramp rises over τ = 6 s, the bake takes a few slices)
+        if (l.bake === "none") this.enqueue(which);
+        if (!l.connected) {
+          this.hpf!.connect(l.conv); // wake before the ramp rises
+          l.connected = true;
+        }
       }
       if (Math.abs(target - l.target) > 1e-6) {
         l.from = now;
@@ -383,6 +522,10 @@ export class HarbourAir {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+    this.job = null;
+    this.done = null;
+    this.queue.length = 0;
     const nodes: (AudioNode | null)[] = [this.input, this.hpf, this.wetTap, this.output];
     if (this.lanes) for (const l of [this.lanes.day, this.lanes.night]) nodes.push(l.conv, l.gain);
     for (const n of nodes) { try { n?.disconnect(); } catch { /* ignore */ } }

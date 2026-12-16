@@ -4,12 +4,12 @@ import { createHarbourAudio } from "./audio-core";
 import { DUCK_MIN_ATTACK, DUCK_MIN_RELEASE, DuckScheduler, type DuckParam } from "./duck";
 import { BUTTERWORTH_Q, BUTTERWORTH_Q_DB, createHighpass, createLowpass, createPeaking, passMagnitudeDb } from "./filters";
 import { coalescedDensity, CueGovernor } from "./governor";
-import { createAudioGraph, STEM_ORDER, veilHz, wireStemProbe } from "./graph";
+import { createAudioGraph, DUCK_SPLICE_SEC, FALLBACK_DIP_SEC, FALLBACK_RISE_SEC, STEM_ORDER, veilHz, wireStemProbe } from "./graph";
 import {
-  AIR_DAY, AIR_DORMANT_AFTER_SEC, AIR_NIGHT, airMoodX, dtftAt, generateVelvetIr, HarbourAir, LATTICE_PARTIALS_HZ,
-  velvetFrames,
+  AIR_COMPACT_SEC, AIR_DAY, AIR_DORMANT_AFTER_SEC, AIR_NIGHT, airPresetsFor, airMoodX, dtftAt, generateVelvetIr, HarbourAir,
+  LATTICE_PARTIALS_HZ, velvetFrames, velvetIrSteps,
 } from "./harbour-air";
-import { Limiter, NATIVE_MAKEUP_DB, PROCESSOR_NAME, softClipCurve } from "./limiter";
+import { Limiter, LIMITER_LIVE_TIMEOUT_MS, NATIVE_MAKEUP_DB, PROCESSOR_NAME, softClipCurve } from "./limiter";
 import {
   AIR_RETURN_GAIN, BALANCE, dbToGain, DUCK_TABLE, gainToDb, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES,
   VOLUME_DEFAULT_STEP, volumeGain,
@@ -62,6 +62,7 @@ class FakeNode {
   disconnects = 0;
   channelCount = 2;
   channelCountMode = "max";
+  channelInterpretation = "speakers";
   gain = new FakeParam(1); frequency = new FakeParam(350); Q = new FakeParam(1); detune = new FakeParam(0);
   threshold = new FakeParam(-24); knee = new FakeParam(30); ratio = new FakeParam(12); attack = new FakeParam(0.003); release = new FakeParam(0.25);
   type = "";
@@ -405,7 +406,8 @@ describe("harbour air: velvet IRs", () => {
 describe("harbour air: node", () => {
   it("wires HPF → mono-in convolvers (normalize=false before buffer) → equal-power mix → return 0.5", () => {
     const ac = new FakeContext(48000);
-    const air = new HarbourAir(asAc(ac));
+    const air = new HarbourAir(asAc(ac), { manual: true });
+    expect(air.heldBytes).toBe(air.bytes);
     expect(air.bytes).toBe((1.8 + 3.0) * 2 * 48000 * 4);
     const convs = ac.ofKind("convolver");
     expect(convs).toHaveLength(2);
@@ -423,6 +425,78 @@ describe("harbour air: node", () => {
     expect(air.isConnected("night")).toBe(false);
   });
 
+  it("bakes nothing in the gesture on a live context: the day IR in ≤ 4 ms slices, assigned in a slice of its own", async () => {
+    vi.useFakeTimers();
+    const ac = new FakeContext(8000);
+    const air = new HarbourAir(asAc(ac));
+    expect(air.manual).toBe(false);
+    const [day, night] = ac.ofKind("convolver");
+    expect(day!.log).toEqual(["normalize"]);
+    expect(night!.log).toEqual(["normalize"]);
+    expect(air.heldBytes).toBe(0);
+    expect(air.pendingBakes).toBe(1);
+    // the bake finishes in some slice; the assignment always takes the slice after it
+    let slices = 0;
+    while (!air.isBaked("day") && slices < 10_000) { await vi.advanceTimersToNextTimerAsync(); slices++; }
+    expect(slices).toBeGreaterThanOrEqual(2);
+    expect(day!.log).toEqual(["normalize", "buffer"]);
+    expect(air.isBaked("night")).toBe(false);
+    expect(night!.log).toEqual(["normalize"]);
+    // the stepped generator is the same IR, sample for sample
+    const steps = velvetIrSteps({ sampleRate: 8000, ...AIR_DAY });
+    let r = steps.next(), n = 0;
+    while (!r.done) { r = steps.next(); n++; }
+    expect(n).toBeGreaterThan(20);
+    expect((day!.buffer as FakeBuffer).getChannelData(0)).toEqual(r.value[0]);
+    expect(air.heldBytes).toBe(velvetFrames(AIR_DAY.durationSec, 8000) * 2 * 4);
+    air.dispose();
+  });
+
+  it("bakes the night lane lazily on its first wake (weight ≥ 0.02), and holds the bake while paused", async () => {
+    vi.useFakeTimers();
+    const ac = new FakeContext(8000);
+    const air = new HarbourAir(asAc(ac));
+    for (let i = 0; i < 10_000 && !air.isBaked("day"); i++) await vi.advanceTimersToNextTimerAsync();
+    air.setMood(0.005, 0, 0, 1); // night target sin(π/2·0.005) < 0.02: still asleep
+    expect(air.pendingBakes).toBe(0);
+    air.setMood(0.5, 0, 0, 2);
+    expect(air.isConnected("night")).toBe(true);
+    expect(air.pendingBakes).toBe(1);
+    air.setPaused(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(air.isBaked("night")).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    air.setPaused(false);
+    for (let i = 0; i < 10_000 && !air.isBaked("night"); i++) await vi.advanceTimersToNextTimerAsync();
+    expect(air.isBaked("night")).toBe(true);
+    expect(air.heldBytes).toBe(air.bytes);
+    // dispose mid-bake leaves no timer behind
+    const again = new HarbourAir(asAc(new FakeContext(8000)));
+    expect(vi.getTimerCount()).toBe(1);
+    again.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    air.dispose();
+  });
+
+  it("compacts the IRs above 48 kHz (day 1.4 s, night 2.2 s) and their T60 follows the instance's own length", () => {
+    expect(airPresetsFor(48000)).toEqual({ day: AIR_DAY, night: AIR_NIGHT });
+    expect(airPresetsFor(44100).day.durationSec).toBe(1.8);
+    const ac = new FakeContext(96000);
+    const air = new HarbourAir(asAc(ac), { manual: true });
+    expect(air.durationSec("day")).toBe(AIR_COMPACT_SEC.day);
+    expect(air.durationSec("night")).toBe(AIR_COMPACT_SEC.night);
+    expect(air.bytes).toBe((1.4 + 2.2) * 2 * 96000 * 4);
+    expect(air.bytes).toBeLessThan(2.7 * 1024 * 1024);
+    const [day, night] = ac.ofKind("convolver").map((c) => c.buffer as FakeBuffer);
+    for (const [buf, which] of [[day!, "day"], [night!, "night"]] as const) {
+      expect(buf.sampleRate).toBe(96000); // a convolver's buffer is at the context's own rate
+      expect(buf.length).toBe(velvetFrames(air.durationSec(which), 96000));
+      const mid = t60(bandpass(buf.getChannelData(0), 96000, 1000, 1.4), 96000);
+      expect(Math.abs(mid / air.durationSec(which) - 1)).toBeLessThan(0.1);
+    }
+    air.dispose();
+  });
+
   it("crossfades with equal power by max(night, 0.8·fog, 0.6·rain) at τ = 6 s", () => {
     expect(airMoodX(0.2, 1, 0)).toBeCloseTo(0.8, 12);
     expect(airMoodX(0, 0, 1)).toBeCloseTo(0.6, 12);
@@ -435,6 +509,7 @@ describe("harbour air: node", () => {
     const targets = gains.map((g) => g.gain.events.find((e) => e.type === "target")!);
     expect(targets.every((e) => e.tau === 6)).toBe(true);
     expect(targets.reduce((s, e) => s + e.v * e.v, 0)).toBeCloseTo(1, 12);
+    air.dispose();
   });
 
   it("disconnects a lane only after its modelled weight has stayed < 0.02 for 12 s, and wakes it before rising", () => {
@@ -453,6 +528,7 @@ describe("harbour air: node", () => {
     expect(air.isConnected("day")).toBe(false);
     air.setMood(0, 0, 0, 60);
     expect(air.isConnected("day")).toBe(true);
+    air.dispose();
   });
 
   it("bypasses silently when the context has no convolver", () => {
@@ -553,6 +629,52 @@ describe("limiter bridge", () => {
     await vi.advanceTimersByTimeAsync(801);
     await expect(lim.ready).resolves.toBe("native");
     expect(FakeWorkletNode.created).toHaveLength(0);
+    lim.dispose();
+  });
+
+  it("live: settles native at 800 ms, then still swaps to a worklet that arrives late (never after disposal)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const late = (ms: number) => () => new Promise<void>((r) => setTimeout(r, ms));
+    const slow = new FakeContext();
+    slow.state = "running";
+    slow.addModule.mockImplementation(late(1200));
+    const lim = new Limiter(asAc(slow));
+    await vi.advanceTimersByTimeAsync(LIMITER_LIVE_TIMEOUT_MS + 1);
+    await expect(lim.ready).resolves.toBe("native");
+    expect(lim.mode).toBe("native");
+    slow.currentTime = 2;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lim.mode).toBe("worklet");
+    expect(FakeWorkletNode.created).toHaveLength(1);
+    const [nativeGain, workletGain] = slow.ofKind("gain").slice(3);
+    // the same clean 50 ms equal-gain crossfade, from the moment it arrived
+    expect(nativeGain!.gain.events).toEqual([{ type: "set", v: 1, t: 2 }, { type: "lin", v: 0, t: 2.05 }]);
+    expect(workletGain!.gain.events).toEqual([{ type: "set", v: 0, t: 2 }, { type: "lin", v: 1, t: 2.05 }]);
+    lim.dispose();
+    const gone = new FakeContext();
+    gone.addModule.mockImplementation(late(1200));
+    const dead = new Limiter(asAc(gone));
+    await vi.advanceTimersByTimeAsync(LIMITER_LIVE_TIMEOUT_MS + 1);
+    dead.dispose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(dead.mode).toBe("native");
+    expect(FakeWorkletNode.created).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("swaps in place before an offline render starts (t = 0): no stray gain on either branch", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const ac = new FakeContext();
+    const lim = new Limiter(asAc(ac), { waitForWorklet: true });
+    const [nativeGain, workletGain] = ac.ofKind("gain").slice(3);
+    nativeGain!.gain.setValueAtTime(0.5, 0.01); // a stray event that must not survive the swap
+    await lim.ready;
+    expect(nativeGain!.gain.value).toBe(0);
+    expect(workletGain!.gain.value).toBe(1);
+    expect(nativeGain!.gain.events).toEqual([{ type: "set", v: 0, t: 0 }]);
+    expect(workletGain!.gain.events).toEqual([{ type: "set", v: 1, t: 0 }]);
+    for (const t of [0, 0.01, 1]) expect(nativeGain!.gain.at(t) + workletGain!.gain.at(t)).toBe(1);
   });
 });
 
@@ -770,7 +892,7 @@ describe("transport", () => {
 describe("graph", () => {
   const build = (opts: Parameters<typeof createAudioGraph>[1] = {}) => {
     const ac = new FakeContext(8000);
-    const g = createAudioGraph(asAc(ac), opts);
+    const g = createAudioGraph(asAc(ac), { manual: true, ...opts });
     return { ac, g, n: g.nodes as unknown as Record<string, FakeNode> };
   };
 
@@ -856,6 +978,10 @@ describe("graph", () => {
     expect(g.taps.cue).toBe(g.nodes.worldCueFader);
     expect(g.taps.air).toBe(g.air!.output);
     const probe = wireStemProbe(asAc(ac), g.taps);
+    // ten discrete channels at the destination: never a "speakers" down/up-mix of the stems
+    expect(ac.destination.channelCount).toBe(10);
+    expect(ac.destination.channelCountMode).toBe("explicit");
+    expect(ac.destination.channelInterpretation).toBe("discrete");
     const merger = ac.ofKind("merger10")[0]!;
     expect(merger.targets()).toEqual([ac.destination]);
     const splitters = ac.ofKind("splitter2").slice(-5);
@@ -866,6 +992,60 @@ describe("graph", () => {
     expect(n.fadeGate!.targets()).toEqual([splitters[0]]);
     probe.dispose();
     g.dispose();
+  });
+
+  it("a duck asked for 'now' starts at the splice: no step at now, |Δgain| < 1e-3 per 0.1 ms after", () => {
+    for (const second of [false, true]) {
+      const { ac, g, n } = build();
+      ac.currentTime = 5;
+      if (second) { g.duck("nearThunder", 5); ac.currentTime = 5.05; } // re-duck mid-attack of the first
+      const now = ac.currentTime;
+      const param = n.duckM!.gain;
+      const before = param.at(now);
+      g.duck("nearThunder", now);
+      expect(Math.abs(param.at(now) - before)).toBeLessThan(1e-3);
+      let prev = param.at(now);
+      for (let t = now; t <= now + 3; t += 1e-4) { const v = param.at(t); expect(Math.abs(v - prev)).toBeLessThan(1e-3); prev = v; }
+      // a fresh duck lands at the splice, not before it
+      if (!second) expect(param.at(now + DUCK_SPLICE_SEC)).toBeCloseTo(before, 9);
+      expect(Math.min(...param.events.map((e) => e.v))).toBeCloseTo(dbToGain(-6), 9);
+    }
+  });
+
+  it("a limiter fault dips the gate over 5 ms and restores its intended level (never unity during a fade-out)", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    for (const intended of [0, 1] as const) {
+      FakeWorkletNode.created = [];
+      const { ac, g, n } = build({ waitForWorklet: true });
+      ac.state = "running";
+      await g.limiterReady;
+      ac.currentTime = 4;
+      if (intended === 0) g.fadeOut(0.4, 4); else g.holdGate(0.2, 1);
+      expect(g.gateTarget).toBe(intended);
+      ac.currentTime = 4.1;
+      const gate = n.fadeGate!.gain;
+      FakeWorkletNode.created[0]!.onprocessorerror!();
+      // it holds the gate where it is (the param's current value), never a step to 0
+      expect(gate.events.find((e) => e.type === "set" && e.t === 4.1)!.v).toBe(gate.value);
+      expect(gate.events.slice(-2)).toEqual([
+        { type: "lin", v: 0, t: 4.1 + FALLBACK_DIP_SEC },
+        { type: "lin", v: intended, t: 4.1 + FALLBACK_RISE_SEC },
+      ]);
+      g.dispose();
+    }
+  });
+
+  it("passes pause through to the Air's bake", async () => {
+    vi.useFakeTimers();
+    const { g } = build({ manual: false });
+    await g.limiterReady; // (its 800 ms race timer is gone once the module answers)
+    expect(vi.getTimerCount()).toBe(1);
+    g.setPaused(true);
+    expect(vi.getTimerCount()).toBe(0);
+    g.setPaused(false);
+    expect(vi.getTimerCount()).toBe(1);
+    g.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("skipAir builds a dry graph", () => {
@@ -879,7 +1059,7 @@ describe("graph", () => {
 describe("audio core", () => {
   it("bundles the engine under the 12 MiB PCM budget and disposes cleanly", async () => {
     const ac = new FakeContext(48000);
-    const core = createHarbourAudio(asAc(ac), { noise: "sync", manualTransport: true });
+    const core = createHarbourAudio(asAc(ac), { noise: "sync", manual: true });
     await core.noiseReady;
     expect(core.bytes).toBe(core.graph.bytes + NOISE_POOL_BYTES);
     expect(core.graph.bytes).toBe(1_843_200);
@@ -892,5 +1072,46 @@ describe("audio core", () => {
     core.dispose();
     expect(core.bytes).toBe(core.graph.bytes);
     expect(core.noisePool).toBeNull();
+  });
+
+  it("shares ONE voice pool and governor, with the caller's lane shares and cooldowns", () => {
+    const lanes = { music: 0, world: 13, ui: 2, ceremonial: 5 } as const;
+    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "none", manual: true, voiceLanes: lanes, governorCooldowns: { foghorn: 25 } });
+    expect(core.voices.lanes).toBe(lanes);
+    expect(core.voices.cap).toBe(VOICE_CAP);
+    core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 0 });
+    expect(core.governor.drain(1)).toHaveLength(1);
+    expect(core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 26 })).toBe(true); // 25 s, not 45 s
+    core.dispose();
+  });
+
+  it("slices the noise pool off the gesture, stops slicing while paused, and resolves null if disposed mid-build", async () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 1)); // every check costs 1 ms
+    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "sliced", manual: true });
+    expect(core.noiseSlices).toBe(0); // nothing runs inside the call that built it
+    await vi.advanceTimersToNextTimerAsync();
+    await vi.advanceTimersToNextTimerAsync();
+    const ran = core.noiseSlices;
+    expect(ran).toBeGreaterThanOrEqual(1);
+    core.pause();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(core.noiseSlices).toBe(ran);
+    core.resume();
+    let done: unknown = "pending";
+    void core.noiseReady.then((p) => { done = p; });
+    for (let i = 0; i < 100_000 && done === "pending"; i++) await vi.advanceTimersToNextTimerAsync();
+    expect(done).not.toBeNull();
+    expect(core.noisePool).not.toBeNull();
+    core.dispose();
+    // disposed mid-build: anyone awaiting the pool gets null, never a hang
+    const torn = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "sliced", manual: true });
+    await vi.advanceTimersToNextTimerAsync();
+    torn.pause();
+    torn.dispose();
+    await expect(torn.noiseReady).resolves.toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

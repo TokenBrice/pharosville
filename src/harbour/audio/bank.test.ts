@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, ClipBank } from "./bank";
+import { BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, CLIP_BANK_FLOOR_BYTES, ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
+import { DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, CLIP_MONO, CLIP_RATE, SYNTHS, makeRng, renderNow, type ClipKind } from "./dsp";
 import { HarbourAir } from "./engine/harbour-air";
 import { PCM_BUDGET_BYTES } from "./engine/mix";
@@ -59,7 +60,9 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     for (const kind of CLIP_KINDS) expect(bank.pick(kind, () => 0)).toBeTruthy();
     expect(bank.bytes).toBeLessThanOrEqual(CLIP_BANK_BUDGET_BYTES);
     expect(CLIP_BANK_BUDGET_BYTES).toBe(5.5 * MiB);
-    const air = new HarbourAir(fakeContext()).bytes;
+    const lane = new HarbourAir(fakeContext());
+    const air = lane.bytes;
+    lane.dispose();
     expect(air).toBeGreaterThan(1.5 * MiB);
     expect(air).toBeLessThan(2 * MiB);
     expect(NOISE_POOL_BYTES).toBeLessThan(2.6 * MiB);
@@ -69,6 +72,35 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     expect(music).toBeLessThanOrEqual(2.1 * MiB);
     expect(air + NOISE_POOL_BYTES + bank.bytes + music).toBeLessThanOrEqual(12 * MiB);
     expect(PCM_BUDGET_BYTES).toBe(12 * MiB);
+  }, 60000);
+
+  it("evicts its oldest spare variants (lazy first) to hold a smaller budget, never an eager kind's last one", () => {
+    const budget = 2.5 * MiB;
+    const bank = new ClipBank(fakeContext(), 777, { budgetBytes: budget });
+    expect(bank.budgetBytes).toBe(budget);
+    for (const kind of CLIP_KINDS) bank.want(kind);
+    bank.buildAll();
+    expect(bank.bytes).toBeLessThanOrEqual(budget);
+    expect(bank.evictions).toBeGreaterThan(0);
+    for (const kind of CLIP_KINDS.filter((k) => !CLIP_LAZY.has(k))) expect(bank.ready(kind)).toBe(true);
+    // the renewal keeps to it too
+    for (let i = 0; i < 12; i++) { bank.refresh(); bank.buildAll(); expect(bank.bytes).toBeLessThanOrEqual(budget); }
+  }, 60000);
+
+  it.each([48000, 96000])("at %i Hz: Air + noise + the whole warmed bank + droplets + the music's reserve ≤ 12 MiB", (sr) => {
+    const lane = new HarbourAir(fakeContext(sr));
+    const air = lane.bytes;
+    lane.dispose();
+    const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    const budget = clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: air, noiseBytes: NOISE_POOL_BYTES, dropletBytes: droplets });
+    expect(budget).toBeGreaterThanOrEqual(CLIP_BANK_FLOOR_BYTES);
+    expect(budget).toBeLessThanOrEqual(CLIP_BANK_BUDGET_BYTES);
+    if (sr > 48000) expect(air).toBe((1.4 + 2.2) * 2 * sr * 4); // compact IRs above 48 kHz
+    const bank = new ClipBank(fakeContext(sr), 4242, { budgetBytes: budget });
+    for (const kind of CLIP_KINDS) bank.want(kind);
+    bank.buildAll();
+    expect(bank.bytes).toBeLessThanOrEqual(budget);
+    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   }, 60000);
 });
 

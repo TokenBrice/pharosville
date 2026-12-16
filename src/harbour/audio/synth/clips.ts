@@ -152,7 +152,7 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
     if ((i & 31) === 0) {
       // the brightness arrives with the crest and falls faster than the body
       const u = t - tBreak, bright = u < 0 ? smoothstep(t / tBreak) : Math.exp(-u / 0.7);
-      const fc = 260 + 1200 * size * bright;
+      const fc = 220 + 700 * size * bright;
       fC.set(fc, 0.7); fL.set(fc * 1.08, 0.7); fR.set(fc * 0.93, 0.7);
       const fw = 900 + 700 * Math.exp(-Math.max(0, u) / 1.5);
       wL.set(fw, 0.7); wR.set(fw * 1.1, 0.7);
@@ -176,11 +176,11 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
   const foam = Math.floor(range(r, 18, 40) * size);
   for (let k = 0; k < foam; k++) {
     const at = tBreak + Math.pow(r(), 1.3) * 1.8, f = logRange(r, 2000, 3600);
-    minnaertBubble(3260 / f, 0.1, range(r, 5, 9) / f, sr, r() < 0.5 ? L : R, at * sr, (0.004 + 0.012 * Math.pow(r(), 2)) * size);
+    minnaertBubble(3260 / f, 0.1, range(r, 5, 9) / f, sr, r() < 0.5 ? L : R, at * sr, (0.003 + 0.008 * Math.pow(r(), 2)) * size);
     if (k % 8 === 7) yield;
   }
   // smooth dark roll-off: no harsh hiss, ever
-  yield* lowpass(L, sr, 3600, 0.6); yield* lowpass(R, sr, 3600, 0.6);
+  yield* lowpass(L, sr, 2600, 0.6); yield* lowpass(R, sr, 2600, 0.6);
   dcBlock(L, sr); dcBlock(R, sr); yield;
   limit([L, R], 0.94);
   normPeak([L, R], 0.7 * (0.75 + 0.25 * size)); yield;
@@ -192,7 +192,7 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
 export function* lap(seed: number, sr: number): Generator<void, Clip> {
   const r = makeRng(seed), N = noiseOf(r, sr);
   const n = sized("lap", range(r, 0.6, 0.9), sr), x = new Float32Array(n);
-  const slap = new Svf(sr).set(logRange(r, 1300, 2000), 0.7), knock = new Svf(sr);
+  const slap = new Svf(sr).set(logRange(r, 900, 1400), 0.7), knock = new Svf(sr);
   const fBody = logRange(r, 140, 260), tauX = range(r, 0.025, 0.05), second = r() < 0.4 ? range(r, 0.12, 0.3) : -1;
   for (let i = 0; i < n; i++) {
     const t = i / sr;

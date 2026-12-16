@@ -5,13 +5,13 @@ import {
   Ambience, BED_TRIM, BREATH, BREATH_PEAK, BREATH_SEC, HORN_FOG, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET,
   SOFTEN_DB, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
-import { ClipBank } from "./bank";
-import { AudioBeds, BEAM_BREATH } from "./beds/audio-beds";
-import { CLIP_KINDS, makeRng, type ClipKind } from "./dsp";
+import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
+import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
+import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
 import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP } from "./engine/mix";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { Feeder } from "./feed";
-import { composePhrase, makeMotif, MUSIC_GAIN } from "./music";
+import { composePhrase, frameDrum, lyreString, makeMotif, MUSIC_GAIN } from "./music";
 
 /**
  * The harbour mix at the Web Audio boundary, on the Phase 1 engine: the 4-bus graph the ambience feeds, the beds'
@@ -146,14 +146,28 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(asNode(n.uiFoleyFader).to).toEqual([n.masterSum]);
   });
 
-  it("accounts its PCM: the Air's IRs + the noise pool + the bank + the droplet loop, inside 12 MiB", () => {
-    const { amb } = ambience({}, {}, new AirCtx());
+  it.each([48000, 96000])("accounts its PCM at %i Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", (sr) => {
+    // this one synthesises for real: no stubbed bank
+    vi.mocked(ClipBank.prototype.work).mockRestore();
+    vi.mocked(ClipBank.prototype.ready).mockRestore();
+    const ac = new AirCtx();
+    ac.sampleRate = sr;
+    const { amb } = ambience({}, {}, ac);
+    for (const kind of CLIP_KINDS) amb.prepare(kind); // every lazy kind warmed at once (manual: built now)
+    const bank = (amb as unknown as { bank: ClipBank }).bank;
     const air = amb.engine.graph.bytes;
-    expect(air).toBeGreaterThan(1.5 * 1024 * 1024);
-    expect(amb.bytes).toBe(amb.engine.bytes + Math.round(5.3 * 16000) * 4);
-    expect(amb.bytes).toBeGreaterThanOrEqual(air + NOISE_POOL_BYTES);
-    expect(amb.bytes).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
-  });
+    expect(air).toBe(amb.engine.graph.heldBytes); // offline: both IRs baked
+    for (const kind of CLIP_KINDS.filter((k) => !CLIP_LAZY.has(k))) expect(bank.ready(kind)).toBe(true);
+    expect(bank.bytes).toBeGreaterThan(1.5 * 1024 * 1024);
+    expect(bank.bytes).toBeLessThanOrEqual(bank.budgetBytes);
+    const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
+    // the music's share, and what the legacy music actually holds inside it
+    const music = [57, 62, 67, 72, 77, 82].reduce((sum, midi) => sum + lyreString(midi, 16000, midi * 7919).byteLength, 0)
+      + frameDrum(16000, 77).byteLength + 16000 * 2 * 4;
+    expect(music).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
+    expect(amb.bytes + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  }, 120000);
 
   it("exposes the limiter's mode and readiness, and the noise pool's", async () => {
     const { amb } = ambience({}, { waitForWorklet: true });

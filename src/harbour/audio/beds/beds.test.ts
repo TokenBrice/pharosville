@@ -6,7 +6,7 @@ import {
 import { LOOP_SEAM_SEC, NOISE_RMS, bakeNoiseLoop, feltMalletGain, limit, recursiveOsc, seal } from "../synth/kit";
 import {
   A2, A3, A4, BEAM_BREATH, BED_LUFS_TARGET, BED_SCENES, BRIGHT_VOICES, D2, D3, D4, D6, A6, DROPLET_RATE, DROPLET_SEC,
-  FOGHORN_LU_OVER_FLOOR, HORN_LEVEL, STALE_SCENE, bakeDroplets, bedLevels, bedPowers, createAudioBeds, estimateBedLufs,
+  FOGHORN_LU_OVER_FLOOR, HORN_LEVEL, LOW_PAN, ROUGH_SEA_LUFS_TARGET, ROUGH_SEA_SCENE, STALE_SCENE, bakeDroplets, bedLevels, bedPowers, createAudioBeds, estimateBedLufs,
   hornPower, type BedInputs, type BedNoiseSet, type HeartScene,
 } from "./audio-beds";
 
@@ -387,7 +387,7 @@ describe("sculpted beds: the graph", () => {
     b.dispose();
   });
 
-  it("the waterfall is built only in earshot, −3 dB at night, +3 dB in storms, and released after", () => {
+  it("the waterfall is built only in earshot, −3 dB at night, its plunge +3 dB in storms, and released after", () => {
     const { ac, b } = beds();
     b.update(scene({ waterfall: 0.005 }), 1);
     expect(b.state.takiRunning).toBe(false);
@@ -396,12 +396,44 @@ describe("sculpted beds: the graph", () => {
     expect(b.state.takiRunning).toBe(true);
     const taki = ac.of("source").slice(-2);
     expect(taki.map((s) => s.playbackRate.value)).toEqual([0.93, 1.07]);
-    const day = bedLevels(scene({ waterfall: 0.8 })).taki;
-    expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, night: 1 })).taki / day)).toBeCloseTo(-3, 6);
-    expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, storm: 1 })).taki / day)).toBeCloseTo(3, 6);
+    const day = bedLevels(scene({ waterfall: 0.8 }));
+    expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, night: 1 })).taki / day.taki)).toBeCloseTo(-3, 6);
+    // the storm rides the plunge, never the bright sheet
+    expect(bedLevels(scene({ waterfall: 0.8, storm: 1 })).taki).toBeCloseTo(day.taki, 12);
+    expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, storm: 1 })).takiPlunge / day.takiPlunge)).toBeCloseTo(3, 6);
+    expect(day.taki).toBeCloseTo(0.15 * 0.8, 12);
+    expect(day.takiLpHz).toBeCloseTo(900 + 1600 * 0.8, 9);
     b.update(scene({ waterfall: 0 }), 3);
     expect(b.state.takiRunning).toBe(false);
     for (const s of taki) { expect(s.stops.length).toBe(1); s.onended?.(); expect(s.disconnects).toBeGreaterThan(0); }
+    b.dispose();
+  });
+
+  it("keeps every body under 250 Hz near the centre: the Shoals, the Cove, the Burn, the plunge and the horn", () => {
+    const { ac, b } = beds();
+    const before = new Set(ac.nodes);
+    b.update(scene({ reefPan: -1, covePan: 1, burnPan: -1, waterfallPan: 1, waterfall: 0.8, cove: 1, burn: 1 }), 1);
+    const pans = ac.of("panner").filter((p) => before.has(p));
+    const targets = pans.map((p) => (p.pan.last("target")?.[1] as number | undefined) ?? p.pan.value);
+    // the Shoals, the Cove and the Burn: at most ±LOW_PAN; the sheet keeps its place (0.85)
+    expect(LOW_PAN).toBe(0.15);
+    expect(targets.filter((v) => Math.abs(v) === LOW_PAN)).toHaveLength(3);
+    expect(targets).toContain(0.85);
+    // the plunge (LP 220 Hz) runs into a centred panner; the sheet (BP 900 Hz, Q 0.7) into the placed one
+    const plunge = ac.of("biquad").find((f) => f.type === "lowpass" && f.frequency.value === 220)!;
+    const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 900)!;
+    expect(sheet.Q.value).toBe(0.7);
+    const follow = (n: NodeStub): NodeStub => (n.kind === "panner" ? n : follow(n.out[0]!));
+    expect(follow(plunge).pan.value).toBe(0);
+    expect(follow(plunge).pan.events).toHaveLength(0);
+    expect(follow(sheet).pan.last("target")?.[1]).toBe(0.85);
+    // the rain hiss band sits inside the 12 kHz rain loop's Nyquist
+    const hiss = ac.of("biquad").find((f) => f.type === "bandpass" && f.Q.value === 0.9)!;
+    expect(hiss.frequency.value).toBe(4200);
+    expect(hiss.frequency.value * 1.3).toBeLessThan(12000 / 2);
+    const made = ac.nodes.length;
+    b.triggerFoghorn(2, -1);
+    expect(ac.nodes.slice(made).find((n) => n.kind === "panner")!.pan.value).toBe(-LOW_PAN);
     b.dispose();
   });
 
@@ -508,6 +540,16 @@ describe("sculpted beds: loudness (level model, ambience alone at unity)", () =>
     expect(share("danger")).toBeLessThanOrEqual(share("calm") + 0.12);
     const p = bedPowers(BED_SCENES.danger), all = Object.values(p).reduce((s, v) => s + v, 0);
     expect((p.seaCore + p.subGust + p.shoals) / all).toBeGreaterThan(0.6);
+  });
+
+  it("the sea state is its own axis: a rough sea is heard over calm weather, well under a storm", () => {
+    for (const k of Object.keys(BED_SCENES) as HeartScene[]) expect(BED_SCENES[k].seaAmp).toBe(0.25);
+    const rough = estimateBedLufs(ROUGH_SEA_SCENE);
+    expect(Math.abs(rough - ROUGH_SEA_LUFS_TARGET)).toBeLessThanOrEqual(1.25);
+    expect(rough).toBeGreaterThan(estimateBedLufs(BED_SCENES.calm) + 2);
+    expect(rough).toBeLessThan(estimateBedLufs(BED_SCENES.danger) - 3);
+    // the calibration scene is the real heart snapshot
+    expect(BED_SCENES.calm).toMatchObject({ shore: 1, waterfall: 0.65, reef: 0.17, burn: 0.14, fire: 0.09 });
   });
 
   it("the droplet loop bakes deterministically at 5.3 s / 16 kHz, seamless and below full scale", () => {

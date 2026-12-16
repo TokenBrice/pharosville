@@ -357,7 +357,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     }
   });
 
-  it("anchors the on-ramp and the arrival's deadlines to beds starting after a sliced noise pool", async () => {
+  it("anchors the on-ramp and the arrival's deadlines to beds starting after a sliced noise pool (never while paused)", async () => {
     vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
     vi.stubGlobal("cancelIdleCallback", vi.fn());
     const ac = new AudioContextStub();
@@ -366,8 +366,13 @@ describe("harbour sound: the scheduler on the beds", () => {
     const graph = amb as unknown as Graph;
     const deadlines = { ...graph.next };
     expect(graph.beds).toBeNull();
+    // paused from the start: the pool is not even being built
+    await new Promise((r) => setTimeout(r, 30));
+    expect(amb.engine.noiseSlices).toBe(0);
+    expect(graph.beds).toBeNull();
     ac.currentTime = 5;
     amb.step();
+    amb.resume();
     await amb.noiseReady;
     expect(graph.beds).toBeInstanceOf(AudioBeds);
     expect(graph.born).toBe(5);
@@ -375,6 +380,132 @@ describe("harbour sound: the scheduler on the beds", () => {
     const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
     expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, 5 + 1.4);
     for (const bed of ac.sources.filter((s) => s.loop)) expect(bed.start.mock.calls[0]![0]).toBe(5);
+  });
+
+  it("rings the Cove's bell once its clip is ready, however long that took, at the clip's own D2 pitch", () => {
+    let ready = false;
+    vi.spyOn(ClipBank.prototype, "ready").mockImplementation(() => ready);
+    const onPlay = vi.fn();
+    const { amb, ac, play } = scene();
+    (amb as unknown as { onPlay: typeof onPlay }).onPlay = onPlay;
+    amb.coveBell(0.8, -0.3);
+    for (let t = 10.12; t < 22; t += 0.12) { ac.currentTime = t; amb.step(); }
+    expect(play.mock.calls.some(([kind]) => kind === "tolling")).toBe(false);
+    ready = true; // 12 s later: far past the ceremonial TTL (4 s) counted from the original request
+    for (let t = 22; t < 23; t += 0.12) { ac.currentTime = t; amb.step(); }
+    const toll = play.mock.calls.filter(([kind]) => kind === "tolling");
+    expect(toll).toHaveLength(1);
+    expect(toll[0]![1]).toBeGreaterThanOrEqual(22);
+    expect(toll[0]![4]).toBe(1); // playbackRate 1: D2 73.42 Hz, in key
+    expect(onPlay.mock.calls.some(([e]) => e.ok === false)).toBe(false);
+  });
+
+  it("reports a cue that gave up waiting for its clip (never a silent drop)", () => {
+    vi.spyOn(ClipBank.prototype, "ready").mockReturnValue(false);
+    const onPlay = vi.fn();
+    const { amb, ac } = scene();
+    (amb as unknown as { onPlay: typeof onPlay }).onPlay = onPlay;
+    amb.conch(1, 0);
+    for (let t = 10.12; t < 14; t += 0.12) { ac.currentTime = t; amb.step(); }
+    expect(onPlay).toHaveBeenCalledWith(expect.objectContaining({ kind: "conch", ok: false }));
+  });
+});
+
+describe("harbour sound: switched off or hidden mid-sound", () => {
+  const playing = (ac: AudioContextStub, amb: Ambience) => {
+    const clip = ac.createBuffer(1, 48000 * 4, 48000);
+    vi.spyOn(ClipBank.prototype, "pick").mockReturnValue(clip);
+    const before = ac.sources.length;
+    (amb as unknown as Graph).play("bell", ac.currentTime, 1, 0, 1, 0);
+    return ac.sources[before]!;
+  };
+
+  it("releases a one-shot sounding at toggle-off: stopped, disconnected, never resumed, no PCM held after trim()", () => {
+    const ac = new AudioContextStub();
+    const amb = new Ambience(audioContext(ac), { seed: 7, manual: true });
+    ambiences.push(amb);
+    const src = playing(ac, amb);
+    expect(amb.engine.voices.size).toBe(1);
+    const lazy = vi.spyOn(amb["bank" as keyof Ambience] as unknown as ClipBank, "trim");
+    amb.trim(); // still playing: the scene's lazy clips stay
+    expect(lazy).not.toHaveBeenCalled();
+    amb.pause();
+    expect(src.stop).toHaveBeenCalled();
+    expect(src.disconnect).toHaveBeenCalled();
+    expect(src.onended).toBeNull();
+    expect(amb.engine.voices.size).toBe(0);
+    expect(amb.engine.voices.retiringCount).toBe(0);
+    amb.trim();
+    expect(lazy).toHaveBeenCalledOnce();
+    // the beds stay for a quick resume
+    expect((amb as unknown as Graph).beds).toBeInstanceOf(AudioBeds);
+    amb.resume();
+    expect(src.start).toHaveBeenCalledOnce();
+  });
+
+  it("on a running clock fades the one-shot 30 ms first, then releases it", () => {
+    vi.useFakeTimers();
+    const ac = new AudioContextStub();
+    const amb = new Ambience(audioContext(ac), { seed: 7, manual: true });
+    ambiences.push(amb);
+    (amb as unknown as { manual: boolean }).manual = false; // a live ambience, with this manual graph
+    const src = playing(ac, amb);
+    amb.pause();
+    expect(src.disconnect).not.toHaveBeenCalled();
+    expect(amb.engine.voices.size).toBe(0);
+    expect(amb.engine.voices.retiringCount).toBe(1);
+    vi.advanceTimersByTime(60);
+    expect(src.disconnect).toHaveBeenCalled();
+    expect(amb.engine.voices.retiringCount).toBe(0);
+  });
+
+  it("stops slicing the noise pool while hidden (no beds until resume), and a dispose mid-build never hangs", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestIdleCallback", undefined);
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 1));
+    const ac = new AudioContextStub();
+    const amb = new Ambience(audioContext(ac), { seed: 7 });
+    ambiences.push(amb);
+    expect(amb.engine.noiseSlices).toBe(0);
+    await vi.advanceTimersToNextTimerAsync();
+    await vi.advanceTimersToNextTimerAsync();
+    expect(amb.engine.noiseSlices).toBeGreaterThan(0);
+    amb.pause(); // hidden mid-slice
+    const ran = amb.engine.noiseSlices;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(amb.engine.noiseSlices).toBe(ran);
+    expect((amb as unknown as Graph).beds).toBeNull();
+    amb.resume();
+    let pool: unknown = "pending";
+    void amb.noiseReady.then((p) => { pool = p; });
+    for (let i = 0; i < 100_000 && pool === "pending"; i++) await vi.advanceTimersToNextTimerAsync();
+    expect(pool).not.toBeNull();
+    expect((amb as unknown as Graph).beds).toBeInstanceOf(AudioBeds);
+    // torn down mid-build: anyone awaiting the pool gets null at once
+    const torn = new Ambience(audioContext(new AudioContextStub()), { seed: 8 });
+    await vi.advanceTimersToNextTimerAsync();
+    await torn.dispose(false);
+    await expect(torn.noiseReady).resolves.toBeNull();
+    expect((torn as unknown as Graph).beds).toBeNull();
+  });
+
+  it("a pool finished while paused starts the beds on resume, not before", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestIdleCallback", undefined);
+    const ac = new AudioContextStub();
+    const amb = new Ambience(audioContext(ac), { seed: 7 });
+    ambiences.push(amb);
+    // performance.now is frozen under fake timers: the first slice builds the whole pool
+    vi.advanceTimersToNextTimer();
+    expect(amb.engine.noisePool).not.toBeNull();
+    amb.pause(); // before the pool's continuation runs
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect((amb as unknown as Graph).beds).toBeNull();
+    ac.currentTime = 3;
+    amb.resume();
+    expect((amb as unknown as Graph).beds).toBeInstanceOf(AudioBeds);
+    expect((amb as unknown as Graph).born).toBe(3);
   });
 });
 
