@@ -61,8 +61,15 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   if (!combinedAtlas || logoCount === 0) throw new Error("Golden emblem image failed; refusing a fallback capture");
   // "done" can also mean decode failure. Verify a copied logo tile against a
   // fresh decode; the combined CanvasTexture alone cannot exclude monograms.
+  // Production dist/ prunes raw unhashed copies under /harbour/; resolve via /asset-registry.json first.
+  let registryUrls = null;
+  try {
+    const regRes = await fetch("/asset-registry.json");
+    if (regRes.ok) registryUrls = (await regRes.json())?.urls ?? null;
+  } catch { /* dev server has no asset-registry.json; fall back to raw URLs */ }
   let image = null;
-  for (const url of ["/harbour/emblems.avif", "/harbour/emblems.webp"]) {
+  for (const rawUrl of ["/harbour/emblems.avif", "/harbour/emblems.webp"]) {
+    const url = (registryUrls && typeof registryUrls[rawUrl] === "string") ? registryUrls[rawUrl] : rawUrl;
     try {
       const response = await fetch(url);
       if (response.ok && (response.headers.get("content-type") ?? "").includes("image")) image = await createImageBitmap(await response.blob(), { premultiplyAlpha: "none" });
@@ -103,8 +110,11 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   e.clock.elapsed = elapsed;
   weather.elapsed = elapsed;
   season.fresh = 0; season.snowCover = season.baseSnow;
-  sky.coverS = sky.cover; sky.windS = sky.wind; sky.cirrusDrift = 0;
-  sky.seedBanks();
+  sky.coverS = sky.cover; sky.windS = sky.wind;
+  if ("shadowDrift" in sky) sky.shadowDrift = 0;
+  if ("domeCloudDrift" in sky) sky.domeCloudDrift = 0;
+  if ("cirrusDrift" in sky) sky.cirrusDrift = 0;
+  sky.seedBanks?.();
   const frame = { delta: 0, elapsed, nowMs: epoch };
   e.ctx.timeOfDay.update(epoch, elapsed, e.ctx.uniforms);
   season.update(frame, e.ctx);

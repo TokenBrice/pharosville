@@ -95,7 +95,7 @@ const DECLARED_FORMATS = new Map([
   [".svg", "svg"],
 ]);
 
-const AVIF_BRANDS = new Set(["avif", "avis", "mif1"]);
+const AVIF_BRANDS = new Set(["avif", "avis"]);
 
 function detectMediaFormat(bytes) {
   if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return "png";
@@ -246,7 +246,7 @@ function findAvifProblems(bytes) {
     brands.push(bytes.toString("latin1", offset, offset + 4));
   }
   if (!brands.some((brand) => AVIF_BRANDS.has(brand))) {
-    return [`AVIF ftyp box has no AVIF brand (expected avif, avis, or mif1; found ${brands.join(", ")})`];
+    return [`AVIF ftyp box has no AVIF brand (expected avif or avis; found ${brands.join(", ")})`];
   }
 
   let offset = 0;
@@ -269,7 +269,7 @@ function findAvifProblems(bytes) {
     if (offset + size > bytes.length) {
       return [`AVIF ${type} box at byte ${offset} declares ${size} bytes but only ${bytes.length - offset} are present`];
     }
-    if (type === "mdat") sawMediaData = true;
+    if (type === "mdat" && size > header) sawMediaData = true;
     offset += size;
   }
   return sawMediaData ? [] : ["AVIF carries no media data box (no mdat)"];
@@ -398,7 +398,10 @@ function validateHarbourMedia() {
     for (const match of source.matchAll(/(?<![\w.])\/harbour\/[A-Za-z0-9._/-]+\.(?:glb|png|jpe?g|webp|avif|json)\b/g)) {
       const mediaPath = match[0];
       if (referencedHarbourMedia.has(mediaPath)) continue;
-      if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) continue;
+      if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) {
+        errors.push(`${sourcePath} references retired v2 runtime media: ${mediaPath}`);
+        continue;
+      }
       if (extname(mediaPath) === ".glb" || extname(mediaPath) === ".json") {
         if (!validatePublicFileExists(mediaPath, sourcePath)) continue;
         referencedHarbourMedia.add(mediaPath);
@@ -475,7 +478,10 @@ function validateManifestGlbs() {
         continue;
       }
       const mediaPath = `${base}/${file}`;
-      if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) continue;
+      if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) {
+        errors.push(`${path} references retired v2 runtime media: ${mediaPath}`);
+        continue;
+      }
       const onDisk = join(publicRoot, mediaPath.slice(1));
       if (!existsSync(onDisk)) {
         errors.push(`${path} references missing GLB: ${mediaPath}`);
