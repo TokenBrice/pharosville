@@ -9,7 +9,7 @@
  *   node scripts/audio/mix-report.mjs --out outputs/audio/mix-report.json
  *     [--url http://localhost:5203]      use this dev server instead of spawning an ephemeral Vite below
  *     [--stage legacy|p1-ambience|p2-music|p3-full]   target stage (default legacy)
- *     [--label after] [--scenes calm,storm,...] [--mute windGain,howlBus]   (a tuning diagnostic)
+ *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
  *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
  *     [--snapshot]                       verify the v3 layout snapshot and write its receipt
@@ -193,6 +193,7 @@ try {
     window.__mix = await import("/scripts/audio/mix-scenes.ts");
     return Object.keys(window.__mix.SCENES);
   });
+  await page.evaluate((m) => window.__mix.validateMuteTargets(m), mute);
   const explicitScenes = typeof args.scenes === "string" && args.scenes.trim().length > 0;
   const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : names;
 
@@ -249,6 +250,7 @@ try {
       centroid: r1(m.centroid), flatness: r3(m.flatness), crest: r1(m.crest),
       stereo: { sm: r1(m.stereo.sm), corr: r3(m.stereo.corr) },
       chroma12: m.chroma12.map(r3), chromaInScale: r3(metrics.chromaInScale), sirenCount: m.sirenCount,
+      ambienceSirenCount: metrics.ambienceSirenCount,
       energyAbove250: r3(metrics.energyAbove250),
       firstOnsetSec: r3(metrics.onsets.firstOnsetSec), arrivalCentroidHz: r1(metrics.onsets.arrivalCentroidHz),
       onsets: { firstOnsetSec: r3(metrics.onsets.firstOnsetSec), arrivalCentroidHz: r1(metrics.onsets.arrivalCentroidHz) },
@@ -258,8 +260,9 @@ try {
       stemSnr: metrics.stemSnr
         ? { integratedDiff: r1(metrics.stemSnr.integratedDiff), activeDiff: r1(metrics.stemSnr.activeDiff), activeShare: r3(metrics.stemSnr.activeShare) }
         : null,
-      pocketShare: r3(metrics.pocketShare),
-      fatigueShareDb: r1(metrics.fatigueShareDb),
+      // raw unrounded shares so mixTargets evaluates the true numbers, never pre-rounded boundary values
+      pocketShare: metrics.pocketShare,
+      fatigueShareDb: metrics.fatigueShareDb,
     };
     if (name === "storm-near") {
       row.nearClaps = info.log.filter((e) => e.kind === "thunder" && e.ok).length;
@@ -282,7 +285,10 @@ try {
     }
     scenes[name] = row;
     const stemText = Object.entries(row.stems).filter(([, v]) => v != null).map(([stem, v]) => `${stem.slice(0, 4)} ${v}`).join(" ");
-    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  siren ${row.sirenCount}  lim=${row.limiterMode ?? "none"}  pocket ${row.pocketShare}  fat ${row.fatigueShareDb}  stems[${stemText}]  (${row.ms} ms)`);
+    const sirenText = row.ambienceSirenCount !== row.sirenCount
+      ? `siren ${row.sirenCount} ambiSiren ${row.ambienceSirenCount}`
+      : `siren ${row.sirenCount}`;
+    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  ${sirenText}  lim=${row.limiterMode ?? "none"}  pocket ${r3(row.pocketShare)}  fat ${r1(row.fatigueShareDb)}  stems[${stemText}]  (${row.ms} ms)`);
     if (row.horns) console.log(`${"".padEnd(12)} foghorn at ${row.horns.join(", ")} s: ${row.hornLevels.join(" / ")} LUFS over a floor of ${row.hornFloor} → +${row.hornOverFloor} LU`);
   }
   const bank = await page.evaluate(() => window.__mix.bankTiming());

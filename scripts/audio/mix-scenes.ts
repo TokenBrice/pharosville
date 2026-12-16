@@ -23,7 +23,7 @@ import { SEA_STATES } from "../../src/harbour/ocean/waves";
 import { showerEnvelope, targetsForLevel } from "../../src/harbour/weather/director";
 import { gust } from "../../src/harbour/weather/gust";
 // @ts-expect-error -- Vite/Node resolve the .mts source; this tsconfig does not enable allowImportingTsExtensions.
-import { cueOverFloor, energyAbove, inScaleShare, integrated, lufs, meterFull, monoFoldLoss, onsets, segments, spectrum, stemSnr, windows, type MeterFull, type OctaveBand } from "./loudness.mts";
+import { cueOverFloor, energyAbove, inScaleShare, integrated, lufs, meterFull, monoFoldLoss, onsets, segments, sirenScan, spectrum, stemSnr, windows, type MeterFull, type OctaveBand } from "./loudness.mts";
 // @ts-expect-error -- same: direct .mts imports are resolved by Vite (and tsx in Node).
 import { V3_SNAPSHOTS, type SnapshotName, type V3Snapshot } from "./v3-snapshots.mts";
 
@@ -157,13 +157,61 @@ const STEM_CHANNELS = Object.fromEntries(
 interface RenderRecord { stems: Record<StemName, StereoPair>; info: Rendered }
 const renders = new Map<string, RenderRecord>();
 
+type MuteResolver = (amb: Ambience) => AudioNode | AudioNode[] | undefined;
+interface AmbienceInternals {
+  ambGate: AudioNode; ambIn: AudioNode; bedTrim: AudioNode; cueGate: AudioNode; musicGate: AudioNode;
+  beds: { g: Record<string, AudioNode> } | null;
+}
+const internals = (amb: Ambience): AmbienceInternals => amb as unknown as AmbienceInternals;
+const bedVoice = (voice: string): MuteResolver => (amb) => internals(amb).beds?.g[voice];
+/** Supported `--mute` probe targets: 4-bus faders, ambience graph nodes and bed voices. */
+const MUTE_RESOLVERS: Record<string, MuteResolver> = {
+  ambience: (a) => a.engine.graph.nodes.ambienceFader,
+  music: (a) => a.engine.graph.nodes.musicFader,
+  cue: (a) => a.engine.graph.nodes.worldCueFader,
+  air: (a) => [a.engine.graph.nodes.ambienceAirSend, a.engine.graph.nodes.musicAirSend, a.engine.graph.nodes.cueAirSend],
+  pocket: (a) => a.engine.graph.nodes.pocket,
+  fatigue: (a) => a.engine.graph.nodes.fatigue,
+  snowShelf: (a) => a.engine.graph.nodes.snowShelf,
+  ambVeil: (a) => a.engine.graph.nodes.ambVeil,
+  musicVeil: (a) => a.engine.graph.nodes.musicVeil,
+  ambGate: (a) => internals(a).ambGate,
+  cueGate: (a) => internals(a).cueGate,
+  musicGate: (a) => internals(a).musicGate,
+  bedTrim: (a) => internals(a).bedTrim,
+  seaCore: bedVoice("seaCore"),
+  foam: bedVoice("foam"),
+  shoals: bedVoice("shoals"),
+  subGust: bedVoice("subGust"),
+  needle: bedVoice("needle"),
+  formant: bedVoice("formant"),
+  rainHiss: bedVoice("rainHiss"),
+  droplets: bedVoice("droplets"),
+  landPatter: bedVoice("landPatter"),
+  taki: bedVoice("taki"),
+  coveBreath: bedVoice("coveBreath"),
+  burnBreath: bedVoice("burnBreath"),
+};
+export const SUPPORTED_MUTE_TARGETS: readonly string[] = Object.keys(MUTE_RESOLVERS);
+
+/** Fail fast on unknown `--mute` names instead of silently ignoring a diagnostic target. */
+export function validateMuteTargets(mute: readonly string[]): void {
+  for (const target of mute) {
+    if (!Object.hasOwn(MUTE_RESOLVERS, target)) {
+      throw new Error(`unknown --mute target "${target}" (supported: ${SUPPORTED_MUTE_TARGETS.join(", ")})`);
+    }
+  }
+}
+
 /**
  * Render one scene; its PCM stays here until free(), read back in chunks only when a WAV is requested.
- * `mute` (a tuning diagnostic) names ambience nodes to disconnect, e.g. ["windGain", "howlBus"].
+ * `mute` (a tuning diagnostic) names supported bus faders, graph nodes or bed voices to disconnect,
+ * e.g. ["needle", "formant"] or ["ambience", "music"].
  */
 export async function render(name: string, mute: readonly string[] = []): Promise<Rendered> {
   const S = SCENES[name];
   if (!S) throw new Error(`unknown scene ${name}`);
+  validateMuteTargets(mute);
   const ac = new OfflineAudioContext(STEM_ORDER.length * 2, Math.round(S.seconds * SR), SR);
   // Chrome must copy the 10-channel stem merger through without a speaker downmix.
   const dest = ac.destination;
@@ -184,7 +232,6 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     fader.gain.cancelScheduledValues(ac.currentTime);
     fader.gain.setValueAtTime(0, ac.currentTime);
   }
-  for (const k of mute) (amb as unknown as Record<string, AudioNode | undefined>)[k]?.disconnect();
   const jobs = new Map<number, Array<() => void>>();
   let I = S.inputs(0);
   amb.set(I);
@@ -224,10 +271,19 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   }
   // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
   // swap-in-place then takes over at t=0 with unity worklet gain and no native branch
-  const limiterMode = await amb.limiterReady;
+  await amb.limiterReady;
   await amb.noiseReady;
-  out.limiterMode = limiterMode;
+  // apply the --mute diagnostic after the beds exist, before the offline clock starts
+  for (const target of mute) {
+    const resolved = MUTE_RESOLVERS[target]!(amb);
+    const nodes = Array.isArray(resolved) ? resolved : resolved ? [resolved] : [];
+    if (!nodes.length) throw new Error(`--mute target "${target}" is not available in scene ${name}`);
+    for (const node of nodes) node.disconnect();
+  }
   const buf = await ac.startRendering();
+  // read the limiter mode AFTER rendering so a mid-render onprocessorerror fallback to "native" is caught
+  const limiterMode = amb.limiterMode;
+  out.limiterMode = limiterMode;
   const stems = Object.fromEntries(
     STEM_ORDER.map((stem) => {
       const [l, r] = STEM_CHANNELS[stem];
@@ -333,6 +389,8 @@ export interface SceneMetrics {
   pocketShare: number | null;
   /** 2.5–4.5 kHz energy of the ambience stem relative to its total, in dB */
   fatigueShareDb: number | null;
+  /** narrowband sirenScan peaks on the ambience stem (music notes never count) */
+  ambienceSirenCount: number;
   energyAbove250: number;
   duty: number | null;
   cue: { floor: number | null; levels: Array<number | null>; over: number | null } | null;
@@ -381,6 +439,7 @@ export function meterScene(name: string): SceneMetrics {
     activeShare: fin(snr.activeShare),
   } : null;
   const { pocketShare, fatigueShareDb } = ambienceShares(rec.stems.ambience);
+  const ambienceSirenCount = sirenScan(rec.stems.ambience, SR).count;
   return {
     sr: SR,
     length: L.length,
@@ -390,6 +449,7 @@ export function meterScene(name: string): SceneMetrics {
     stemSnr: stemSnrMetrics,
     pocketShare,
     fatigueShareDb,
+    ambienceSirenCount,
     energyAbove250: energy,
     duty: d,
     cue,
