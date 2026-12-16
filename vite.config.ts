@@ -16,6 +16,41 @@ import { posterVariantDev } from "./scripts/vite/poster-variant-plugin";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const pharosVilleDesktopChunkName = "harbour-app";
+const immutableAssetUrlRE = /\/harbour\/_immutable\/[a-f0-9]{24}\/[^\s"'<>]+/g;
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Rewrite registered public URLs to their immutable hashed copies on the final HTML. Vite resolves
+ * public-asset placeholders in its own generateBundle after transformIndexHtml post hooks, so the
+ * rewrite runs once on the emitted asset. URLs already under /harbour/_immutable/ are protected
+ * before the single-pass replacement so no URL is ever prefixed twice.
+ */
+export function rewriteImmutableHtml(html: string, urls: Record<string, string>): string {
+  const keys = Object.keys(urls);
+  if (!keys.length) return html;
+  const preserved: string[] = [];
+  const shielded = html.replace(immutableAssetUrlRE, (url) => {
+    preserved.push(url);
+    return `\u0000pv-immutable-${preserved.length - 1}\u0000`;
+  });
+  const pattern = new RegExp(keys.sort((a, b) => b.length - a.length).map(escapeRegExp).join("|"), "g");
+  const rewritten = shielded.replace(pattern, (match) => urls[match] ?? match);
+  return rewritten.replace(/\u0000pv-immutable-(\d+)\u0000/g, (_match, index: string) => preserved[Number(index)] ?? "");
+}
+
+/** The built HTML must contain neither an unhashed poster candidate nor a nested /harbour/_immutable/ URL. */
+export function assertImmutableHtml(html: string): void {
+  for (const url of html.match(immutableAssetUrlRE) ?? []) {
+    const nested = (url.match(/_immutable\//g)?.length ?? 0) > 1;
+    if (nested || !/^\/harbour\/_immutable\/[a-f0-9]{24}\//.test(url)) {
+      throw new Error(`${nested ? "Double-prefixed" : "Malformed"} immutable asset URL in built HTML: ${url}`);
+    }
+  }
+  const unhashed = html.replace(immutableAssetUrlRE, "")
+    .match(/\/harbour\/poster-[^\s"'<>]+/);
+  if (unhashed) throw new Error(`Unhashed poster URL in built HTML: ${unhashed[0]}`);
+}
 
 function localPharosVilleApiProxy(env: { PHAROS_API_BASE?: string; PHAROS_API_KEY?: string }): Plugin {
   return {
@@ -123,10 +158,6 @@ function desktopChunkModulePreload(): Plugin {
   };
   let staging = "";
   let registry: Registry = { urls: {}, models: {}, preloads: [], files: [] };
-  const rewrite = (source: string) => {
-    for (const [from, to] of Object.entries(registry.urls)) source = source.replaceAll(from, to);
-    return source;
-  };
   return {
     name: "pharosville-desktop-chunk-modulepreload",
     apply: "build",
@@ -185,8 +216,21 @@ function desktopChunkModulePreload(): Plugin {
         },
         injectTo: "head" as const,
       }));
-      return { html: rewrite(_html), tags: [...modulePreloads, ...desktopFirstFramePreloads(bundle, registry)] };
+      return { html: _html, tags: [...modulePreloads, ...desktopFirstFramePreloads(bundle, registry)] };
     } },
+    // Vite resolves public-asset placeholders after transformIndexHtml post hooks; hash the final HTML here.
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        for (const entry of Object.values(bundle)) {
+          if (entry.type !== "asset" || !entry.fileName.endsWith(".html")) continue;
+          const source = typeof entry.source === "string" ? entry.source : new TextDecoder().decode(entry.source);
+          const html = rewriteImmutableHtml(source, registry.urls);
+          assertImmutableHtml(html);
+          entry.source = html;
+        }
+      },
+    },
   };
 }
 

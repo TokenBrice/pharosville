@@ -32,6 +32,8 @@ const DROP = /^(sail_main|sail_jib|sail_2|sail_extra|sail_cover|sail_cover_2|fla
 const SLIP_SCALE = 1.75, BERTH_SCALE = 1.0;
 /** Treadwheel radius of the cranes (cv_yard.py WHEEL_R): crane_N_wheel turns by slide / radius. */
 const WHEEL_R = 2.5;
+/** Name-board atlas slot: 4:1, 384×96 px lets all six slips and 37 berths fit in the shared 2048² atlas. */
+export const YARD_BOARD_SLOT = { w: 384, h: 96 } as const;
 /** International code flags, a bright run for dressing overall (sRGB). */
 const SIGNAL = ["#C8282E", "#F2C230", "#1F4EA0", "#F4F1E8", "#1C1C1C", "#2F7A3B", "#E07A1F"];
 
@@ -346,7 +348,7 @@ export class Shipyard {
     const face = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2), side = new THREE.Vector3(face.z, 0, -face.x), up = new THREE.Vector3(0, 1, 0);
     const ctx = this.boards.ctx;
     for (const pl of this.placed) {
-      const slot = this.boards.alloc(512, 128);
+      const slot = this.boards.alloc(YARD_BOARD_SLOT.w, YARD_BOARD_SLOT.h);
       if (!slot || !ctx) continue;
       this.boards.paint(slot, () => this.drawBoard(ctx, pl.place, slot.x, slot.y, slot.w, slot.h, () => this.boards.touch(slot)));
       const w = pl.boardW, h = w * (slot.h / slot.w);
@@ -357,35 +359,40 @@ export class Shipyard {
 
   private drawBoard(ctx: CanvasRenderingContext2D, place: YardPlace, x: number, y: number, w: number, h: number, done: () => void): void {
     const c = place.coin;
-    const pad = 6;
+    const k = Math.min(w / 512, h / 128); // proportional to the atlas slot so 384×96 boards keep every inset and glyph crisp
+    const pad = 6 * k;
     ctx.save();
     ctx.fillStyle = "#1E2833";
     ctx.fillRect(x + pad, y + pad, w - 2 * pad, h - 2 * pad);
-    ctx.strokeStyle = "#C99A3E"; ctx.lineWidth = 5;
-    ctx.strokeRect(x + pad + 5, y + pad + 5, w - 2 * pad - 10, h - 2 * pad - 10);
-    const r = (h - 2 * pad) * 0.36, cxr = x + pad + 14 + r, cyr = y + h / 2;
+    ctx.strokeStyle = "#C99A3E"; ctx.lineWidth = 5 * k;
+    ctx.strokeRect(x + pad + 5 * k, y + pad + 5 * k, w - 2 * pad - 10 * k, h - 2 * pad - 10 * k);
+    const r = (h - 2 * pad) * 0.36, cxr = x + pad + 14 * k + r, cyr = y + h / 2, inset = 4 * k;
     ctx.fillStyle = "#F3EFE6";
     ctx.beginPath(); ctx.arc(cxr, cyr, r, 0, Math.PI * 2); ctx.fill();
     // symbol in gilt caps, fitted to the board
-    const tx = cxr + r + 16, tw = x + w - pad - 18 - tx;
-    let size = 54;
+    const tx = cxr + r + 16 * k, tw = x + w - pad - 18 * k - tx;
+    const minSize = Math.max(10, Math.round(22 * k));
+    let size = Math.max(minSize, Math.round(54 * k));
     ctx.font = `600 ${size}px Georgia, 'Times New Roman', serif`;
     const label = c.symbol.toUpperCase();
-    while (size > 22 && ctx.measureText(label).width > tw) { size -= 2; ctx.font = `600 ${size}px Georgia, 'Times New Roman', serif`; }
+    while (size > minSize && ctx.measureText(label).width > tw) {
+      size = Math.max(minSize, size - Math.max(1, Math.round(2 * k)));
+      ctx.font = `600 ${size}px Georgia, 'Times New Roman', serif`;
+    }
     ctx.fillStyle = "#E8C46A";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, tx, cyr - 10);
-    ctx.font = `italic 22px Georgia, 'Times New Roman', serif`;
+    ctx.fillText(label, tx, cyr - 10 * k);
+    ctx.font = `italic ${Math.max(8, Math.round(22 * k))}px Georgia, 'Times New Roman', serif`;
     ctx.fillStyle = "#B9C2C8";
     const stageWord: Record<HullStage, string> = { keel: "keel laid", ribs: "in frame", planked: "planked", painted: "painted", rigged: "awaiting launch" };
-    ctx.fillText(stageWord[place.stage], tx, cyr + 30);
+    ctx.fillText(stageWord[place.stage], tx, cyr + 30 * k);
     ctx.restore();
     const monogram = () => {
       ctx.save();
       ctx.fillStyle = c.brandColor ?? hashColor(c.id);
-      ctx.beginPath(); ctx.arc(cxr, cyr, r - 4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cxr, cyr, r - inset, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#FFFFFF"; ctx.font = `700 ${Math.round(r * 0.9)}px Georgia, serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(c.symbol.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), cxr, cyr + 2);
+      ctx.fillText(c.symbol.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), cxr, cyr + 2 * k);
       ctx.restore();
       done();
     };
@@ -393,8 +400,8 @@ export class Shipyard {
     const img = new Image();
     img.onload = () => {
       ctx.save();
-      ctx.beginPath(); ctx.arc(cxr, cyr, r - 4, 0, Math.PI * 2); ctx.clip();
-      const s = (r - 4) * 2 * 0.86;
+      ctx.beginPath(); ctx.arc(cxr, cyr, r - inset, 0, Math.PI * 2); ctx.clip();
+      const s = (r - inset) * 2 * 0.86;
       ctx.drawImage(img, cxr - s / 2, cyr - s / 2, s, s);
       ctx.restore();
       done();

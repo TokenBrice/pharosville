@@ -84,15 +84,24 @@ export class CivicBoards {
     this.mesh.visible = false;
   }
 
-  /** Shelf-pack a w×h px slot (null when the atlas is full). */
+  /** Shelf-pack a w×h px slot (throws in dev/tests and returns null in production when the atlas is full). */
   alloc(w: number, h: number): BoardSlot | null {
     const pad = 4;
+    if (w > this.size || h > this.size) return this.full(w, h);
     if (this.sx + w + pad > this.size) { this.sx = 0; this.sy += this.row + pad; this.row = 0; }
-    if (this.sy + h > this.size || w > this.size) return null;
+    if (this.sy + h > this.size) return this.full(w, h);
     const s = { x: this.sx, y: this.sy, w, h };
     this.sx += w + pad;
     this.row = Math.max(this.row, h);
     return s;
+  }
+
+  /** A full atlas is a board-layout bug: warn always, and fail loudly in dev/test (production falls back to null). */
+  private full(w: number, h: number): null {
+    const message = `civic board atlas (${this.size}×${this.size}) is full: no room for a ${w}×${h} px board`;
+    console.warn(`[harbour] ${message}`);
+    if (import.meta.env.DEV || import.meta.env.MODE === "test") throw new Error(message);
+    return null;
   }
 
   /** Clear a slot and paint it; the texture re-uploads on the next update. */
