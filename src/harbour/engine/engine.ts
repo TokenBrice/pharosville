@@ -300,9 +300,8 @@ export class Engine {
     this.post.seal();
     this.resize(true);
     this.ctx.timeOfDay.update(Date.now(), 0, this.ctx.uniforms);
-    // v3 woodblock replaces AgX + the 3D grade LUT: only bind the preparation service (FSR still needs it).
-    if (this.post.woodblock) this.post.bindPreparation?.(this.ctx);
-    else await this.post.prepareGrade(this.ctx);
+    // The v3 woodblock press replaces AgX + the 3D grade LUT: only bind the preparation service (FSR still needs it).
+    this.post.bindPreparation?.(this.ctx);
     const t = performance.now();
     this.postPreparation = this.post.preparationEntries();
     for (const entry of this.postPreparation.entries) this.preparation.register(entry);

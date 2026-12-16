@@ -20,17 +20,15 @@ export class StaticDepthRegistry {
   add(source: THREE.Mesh, opts?: StaticDepthOptions): void {
     if (this.contributors.has(source) || Array.isArray(source.material)) return;
     if ((source as THREE.BatchedMesh).isBatchedMesh) return; // no static BatchedMesh is published by these owners
-    const colour = source.material, isTerrain = colour.name === "hb_terrain", isVeg = colour.name === "hb_veg_solid";
-    if ((colour.name !== "hb_kit" && !isTerrain && !isVeg) || colour.transparent || !colour.depthWrite || !colour.depthTest || colour.depthFunc !== THREE.LessEqualDepth) return;
-    const expected = isTerrain ? this.materials.terrain({ side: colour.side })
-      : isVeg ? this.materials.vegSolid({ side: colour.side })
+    const colour = source.material, isVeg = colour.name === "hb_veg_solid";
+    if ((colour.name !== "hb_kit" && !isVeg) || colour.transparent || !colour.depthWrite || !colour.depthTest || colour.depthFunc !== THREE.LessEqualDepth) return;
+    const expected = isVeg ? this.materials.vegSolid({ side: colour.side })
       : this.materials.kit({ side: colour.side });
     if (colour !== expected || colour.alphaHash || colour.alphaToCoverage || source.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) return;
     // The supported port has no texture/displacement alpha. Fail closed for a later custom shader variant.
     const standard = colour as THREE.MeshStandardMaterial;
     if (standard.map || standard.alphaMap || standard.displacementMap || standard.wireframe || colour.alphaTest || source.morphTargetInfluences || (source as THREE.SkinnedMesh).isSkinnedMesh || (source as THREE.InstancedMesh).instanceColor) return;
-    const template = isTerrain ? this.materials.terrainDepth(true, colour.side)
-      : isVeg ? this.materials.vegDepth(true, colour.side)
+    const template = isVeg ? this.materials.vegDepth(true, colour.side)
       : this.materials.kitDepth(true, colour.side);
     const depth = template.clone();
     depth.onBeforeCompile = template.onBeforeCompile;
@@ -98,8 +96,7 @@ export class StaticDepthRegistry {
 
   invalidate(): void {
     for (const { proxy } of this.contributors.values()) {
-      const m = proxy.material as THREE.Material;
-      if (m.name !== "hb_terrain_predepth") m.needsUpdate = true;
+      (proxy.material as THREE.Material).needsUpdate = true;
     }
   }
 

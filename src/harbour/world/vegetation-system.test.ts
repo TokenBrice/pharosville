@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as THREE from "three";
-import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,9 +16,6 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { HarbourMaterials } from "./materials";
 import layout from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
-import { inGarden } from "./garden/site";
-import { inCrown } from "./garden/crown";
-import { PATTERN_CHERRY, PATTERN_MAPLE } from "./shaders/constants";
 import {
   buildVegetationMeshes,
   buildVegetationPools,
@@ -35,7 +32,6 @@ import {
   VEG_CELL_SIZE,
   VEG_CELL_MIN_POOL,
   VEG_PROTOTYPE_NAMES,
-  VEGETATION_INSTANCES_URL,
   VEGETATION_URL,
   VegetationSystem,
   ARCHIPELAGO_FLORA_URL,
@@ -53,7 +49,6 @@ import { swayUniforms } from "./sway";
 import { WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
 import { BOTANY_PIGMENTS, DOME_BLEND } from "../../../scripts/harbour/archipelago/botany";
 import { LazyVegetationSystem } from "../systems";
-import type { QualityService, QualitySettings, QualityTier } from "../engine/quality";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -282,43 +277,6 @@ describe("prototype dequantization to true metres", () => {
 });
 
 describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallback", () => {
-  it("replants eight surveyed trees in one seasonal batch and clears the pond and crown footprints", async () => {
-    const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
-    const bin = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-    // the legacy (v2) replant: v3 instances the archipelago's own flora table (archipelago-flora.bin) on the woodblock press
-    const plots = { ...(layout as unknown as HarbourLayout), version: 2 } as HarbourLayout;
-    const available = parseVegetationInstances(bin).buckets.flat().filter(p => !inGarden(p.x, p.z) && !inCrown(p.x, p.z, plots));
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(bin)));
-    const assets = new AssetStore();
-    vi.spyOn(assets, "gltf").mockResolvedValue(await loadVegetation());
-    const scene = new THREE.Scene(), uniforms = createWorldUniforms(), mats = new HarbourMaterials(uniforms);
-    const services = new Map<string, unknown>([["materials", mats], ["layout", plots]]) as unknown as Services;
-    const ctx = { scene, assets, uniforms, services } as unknown as EngineContext;
-    const sys = new VegetationSystem();
-    await sys.init(ctx);
-    let count = 0;
-    scene.traverse(o => {
-      if (!(o instanceof THREE.InstancedMesh)) return;
-      count += o.count;
-      const m = new THREE.Matrix4();
-      for (let i = 0; i < o.count; i++) {
-        o.getMatrixAt(i, m);
-        const { x, z } = new THREE.Vector3().setFromMatrixPosition(m);
-        expect(inGarden(x, z) || inCrown(x, z, plots)).toBe(false);
-      }
-    });
-    expect(count).toBe(available.length - 8);
-    const batch = scene.getObjectByName("veg_flowering") as THREE.Mesh;
-    const color = batch.geometry.attributes.color;
-    expect(new Set(Array.from({ length: color.count }, (_, i) => color.getW(i) * 16))).toEqual(new Set([0, PATTERN_CHERRY, PATTERN_MAPLE]));
-    expect(batch.customDepthMaterial).toBe(mats.kitDepth());
-    expect(mats.staticDepth.scene.getObjectByName("veg_flowering-predepth")).toBeDefined();
-    sys.dispose(ctx);
-    expect(mats.staticDepth.scene.children).toHaveLength(0);
-    mats.dispose();
-    assets.dispose();
-  });
-
   it("mounts nothing on the v3 archipelago without its woodblock press: no meshes, no fetches, no glTF", async () => {
     const fetchSpy = vi.fn(async () => new Response(new ArrayBuffer(0)));
     vi.stubGlobal("fetch", fetchSpy);
@@ -343,156 +301,6 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     assets.dispose();
   });
 
-  it("keeps all shipped seeds and species distinct across LODs, including the 34 formerly flowering vine rows", async () => {
-    const gltf = await loadVegetation();
-    const raw = readFileSync(resolve(process.cwd(), "public/harbour/flora/vegetation-instances.bin"));
-    const parsed = parseVegetationInstances(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
-    const mats = new HarbourMaterials(createWorldUniforms());
-    // Keep HBVG bucket order so we can compare every packed seed with its source.
-    const built = buildVegetationPools(gltf.scene, parsed, mats.vegSolid(), mats.vegDepth(), { minSplitCount: Infinity });
-    expect(built.pools.map(p => p.protoName.split("_")[0])).toEqual([
-      "pine", "pine", "pine", "pine", "cypress", "cypress", "cypress", "olive", "olive", "olive",
-      "plane", "plane", "almond", "almond", "fig", "pomegranate", "vine", "vine",
-    ]);
-    let almonds = 0, vines = 0, oldPinkVines = 0;
-    for (const pool of built.pools) {
-      const meta = pool.lod0Geometry.attributes.aVegMeta;
-      expect(pool.lod1Geometry!.attributes.aVegMeta).toBe(meta);
-      for (const geometry of [pool.lod0Geometry, pool.lod1Geometry!]) {
-        const color = geometry.attributes.color;
-        const pids = new Set<number>();
-        for (let i = 0; i < color.count; i++) pids.add(Math.round(color.getW(i) * 16));
-        expect(pids, pool.protoName).toEqual(new Set([0, pool.protoId < 10 ? 14 : 8]));
-      }
-      const records = parsed.buckets[pool.protoId];
-      expect(meta.count).toBe(records.length);
-      for (let i = 0; i < meta.count; i++) {
-        const packed = meta.getX(i), proto = Math.floor(packed);
-        const tree = Math.floor((packed - proto) * 256) / 255;
-        expect(proto).toBe(pool.protoId);
-        expect(tree).toBe(records[i].seed);
-        if (proto === 12 || proto === 13) almonds++;
-        if (proto >= 16) {
-          vines++;
-          if (tree >= 0.45) oldPinkVines++;
-        }
-      }
-      pool.lod0Geometry.dispose();
-      pool.lod1Geometry!.dispose();
-      pool.mesh.dispose();
-    }
-    expect({ almonds, vines, oldPinkVines }).toEqual({ almonds: 70, vines: 54, oldPinkVines: 34 });
-    for (const g of built.baseGeometries) g.dispose();
-    gltf.scene.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
-    mats.dispose();
-  });
-
-  it("handles missing / 404 vegetation-instances.bin gracefully without crashing", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
-    const assets = new AssetStore();
-    vi.spyOn(assets, "gltf").mockRejectedValue(new Error("404"));
-    const uniforms = createWorldUniforms();
-    const mats = new HarbourMaterials(uniforms);
-    const scene = new THREE.Scene();
-    const services = new Map([["materials", mats]]) as unknown as Services;
-    const ctx = { scene, assets, uniforms, services } as unknown as EngineContext;
-
-    const sys = new VegetationSystem();
-    await expect(sys.init(ctx)).resolves.toBeUndefined();
-    expect(scene.children).toHaveLength(0);
-    expect(mats.staticDepth.scene.children).toHaveLength(0);
-    sys.dispose(ctx);
-    mats.dispose();
-    assets.dispose();
-  });
-
-  it("mounts InstancedMeshes with aVegMeta (no instanceColor), binds vegDepth & opts into StaticDepthRegistry", async () => {
-    const bin = encodeHbvg([
-      { x: 10, y: 2, z: -15, yawU16: 16384, scaleXZ: 100, scaleY: 160, protoId: 0, seed: 51, luma: 128, swayGain: 204 },
-      { x: 24, y: 3, z: -20, yawU16: 49152, scaleXZ: 180, scaleY: 90, protoId: 0, seed: 0, luma: 255, swayGain: 0 },
-      { x: -12, y: 5, z: 8, yawU16: 0, scaleXZ: 128, scaleY: 128, protoId: 10, seed: 255, luma: 0, swayGain: 128 },
-    ]);
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === VEGETATION_INSTANCES_URL) return new Response(bin, { status: 200, headers: { "content-type": "application/octet-stream" } });
-      return new Response(null, { status: 404 });
-    }));
-
-    const gltfScene = new THREE.Group();
-    gltfScene.add(
-      makeQuantizedPrototype("pine_broad", [0.28, 4.9, -0.25], 5.736),
-      makeQuantizedPrototype("plane_tall", [0.02, 5.93, 0.01], 6.77),
-    );
-    const assets = new AssetStore();
-    vi.spyOn(assets, "gltf").mockImplementation(async (url) => {
-      expect(url).toBe(VEGETATION_URL);
-      return { scene: gltfScene, scenes: [gltfScene] } as unknown as GLTF;
-    });
-
-    const uniforms = createWorldUniforms();
-    const mats = new HarbourMaterials(uniforms);
-    const scene = new THREE.Scene();
-    const services = new Map([["materials", mats]]) as unknown as Services;
-    const ctx = { scene, assets, uniforms, services } as unknown as EngineContext;
-
-    const sys = new VegetationSystem();
-    await sys.init(ctx);
-
-    const group = scene.getObjectByName("harbour-vegetation") as THREE.Group;
-    expect(group).toBeDefined();
-    expect(group.children).toHaveLength(2);
-
-    const pine = group.getObjectByName("veg_pine_broad") as THREE.InstancedMesh;
-    const plane = group.getObjectByName("veg_plane_tall") as THREE.InstancedMesh;
-    expect(pine.isInstancedMesh).toBe(true);
-    expect(pine.count).toBe(2);
-    expect(plane.count).toBe(1);
-    expect(pine.instanceColor).toBeNull();
-    expect(plane.instanceColor).toBeNull();
-    expect(pine.material).toBe(mats.vegSolid());
-    expect(pine.customDepthMaterial).toBe(mats.vegDepth());
-    expect(pine.castShadow).toBe(true);
-    expect(pine.receiveShadow).toBe(true);
-
-    const meta = pine.geometry.attributes.aVegMeta as THREE.InstancedBufferAttribute;
-    expect(meta).toBeInstanceOf(THREE.InstancedBufferAttribute);
-    expect(meta.itemSize).toBe(4);
-    expect(meta.count).toBe(2);
-    expect(meta.getX(0)).toBe(51.5 / 256);
-    expect(meta.getX(1)).toBe(0.5 / 256);
-    expect(plane.geometry.attributes.aVegMeta.getX(0)).toBe(10 + 255.5 / 256);
-    expect(meta.getY(0)).toBeCloseTo(decodeLumaByte(128), 5);
-    expect(meta.getZ(0)).toBeCloseTo(decodeSwayGainByte(204), 5);
-    expect(meta.getW(0)).toBeGreaterThanOrEqual(0);
-    expect(meta.getW(0)).toBeLessThan(1);
-
-    // Verify matrix translation & non-uniform scaleXZ / scaleY
-    const m0 = new THREE.Matrix4(), p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), s0 = new THREE.Vector3();
-    pine.getMatrixAt(0, m0);
-    m0.decompose(p0, q0, s0);
-    expect(p0.x).toBeCloseTo(10, 4);
-    expect(p0.y).toBeCloseTo(2, 4);
-    expect(p0.z).toBeCloseTo(-15, 4);
-    expect(s0.x).toBeCloseTo(decodeScaleByte(100), 4);
-    expect(s0.y).toBeCloseTo(decodeScaleByte(160), 4);
-    expect(s0.z).toBeCloseTo(decodeScaleByte(100), 4);
-
-    // Opted into StaticDepthRegistry with hb_veg_predepth proxy
-    mats.staticDepth.sync(scene);
-    expect(mats.staticDepth.scene.children).toHaveLength(2);
-    const proxy = mats.staticDepth.scene.children[0] as THREE.InstancedMesh;
-    expect(proxy.isInstancedMesh).toBe(true);
-    expect((proxy.material as THREE.MeshDepthMaterial).name).toBe("hb_veg_predepth");
-    expect((proxy.material as THREE.MeshDepthMaterial).colorWrite).toBe(false);
-    expect(proxy.count).toBe(2);
-
-    // Clean disposal removes scene root and predepth proxies
-    sys.dispose(ctx);
-    expect(scene.getObjectByName("harbour-vegetation")).toBeUndefined();
-    expect(mats.staticDepth.scene.children).toHaveLength(0);
-    mats.dispose();
-    assets.dispose();
-  });
-
   it("buildVegetationMeshes creates nothing when buckets are empty", () => {
     const empty = parseVegetationInstances(encodeHbvg([]));
     const uniforms = createWorldUniforms(), mats = new HarbourMaterials(uniforms);
@@ -511,11 +319,6 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
       records.push({ x: 220 + i * 3, y: 5, z: -210 + i * 2, yawU16: 32768 + i * 1000, scaleXZ: 128, scaleY: 128, protoId: 0, seed: 120 + i * 10, luma: 128, swayGain: 128 });
     }
     const bin = encodeHbvg(records);
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === VEGETATION_INSTANCES_URL) return new Response(bin, { status: 200, headers: { "content-type": "application/octet-stream" } });
-      return new Response(null, { status: 404 });
-    }));
-
     const gltfScene = new THREE.Group();
     const lod0 = makeQuantizedPrototype("pine_broad", [0, 4.5, 0], 4.5);
     const lod1 = makeQuantizedPrototype("pine_broad_lod", [0, 4.5, 0], 4.5);
@@ -538,77 +341,6 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
       pool.mesh.dispose();
     }
     for (const g of built.baseGeometries) g.dispose();
-
-    // Runtime VegetationSystem: near quadrant uses LOD0, far quadrant uses LOD1 on High; all switch to LOD1 on Low
-    const listeners = new Set<(s: QualitySettings, dpr: number) => void>();
-    let tier: QualityTier = "high";
-    const quality: QualityService = {
-      get tier() { return tier; },
-      get settings() { return { tier } as QualitySettings; },
-      dpr: 1,
-      auto: false,
-      gpuMs: null,
-      set(t) {
-        if (t !== "auto") tier = t;
-        for (const fn of listeners) fn({ tier } as QualitySettings, 1);
-      },
-      onChange(fn) {
-        listeners.add(fn);
-        return () => listeners.delete(fn);
-      },
-    };
-    const assets = new AssetStore();
-    vi.spyOn(assets, "gltf").mockResolvedValue({ scene: gltfScene, scenes: [gltfScene] } as unknown as GLTF);
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, 16 / 9, 1, 1000);
-    camera.position.set(15, 12, 35); // near quadrant (0,1) ~25 m away; far quadrant (1,0) ~315 m away
-    const services = new Map<string, unknown>([["materials", mats], ["quality", quality]]) as unknown as Services;
-    const ctx = { scene, camera, assets, uniforms, services } as unknown as EngineContext;
-
-    const sys = new VegetationSystem();
-    await sys.init(ctx);
-    const group = scene.getObjectByName("harbour-vegetation") as THREE.Group;
-    expect(group.children).toHaveLength(2);
-    const nearMesh = group.getObjectByName("veg_pine_broad_0_1") as THREE.InstancedMesh;
-    const farMesh = group.getObjectByName("veg_pine_broad_1_0") as THREE.InstancedMesh;
-    expect(nearMesh.count).toBe(20);
-    expect(farMesh.count).toBe(5);
-    const full = nearMesh.geometry.index, distant = farMesh.geometry.index;
-    expect(full!.count).toBeGreaterThan(distant!.count);
-
-    // StaticDepthRegistry proxies match each quadrant's active LOD geometry and tight bounds
-    mats.staticDepth.sync(scene);
-    expect(mats.staticDepth.scene.children).toHaveLength(2);
-    const nearProxy = mats.staticDepth.scene.getObjectByName("veg_pine_broad_0_1-predepth") as THREE.InstancedMesh;
-    const farProxy = mats.staticDepth.scene.getObjectByName("veg_pine_broad_1_0-predepth") as THREE.InstancedMesh;
-    expect(nearProxy.geometry).toBe(nearMesh.geometry);
-    expect(farProxy.geometry).toBe(farMesh.geometry);
-    expect(nearProxy.boundingSphere).toBe(nearMesh.boundingSphere);
-
-    // Switching to Low tier moves ALL quadrants (including near) onto LOD1
-    quality.set("low");
-    expect(nearMesh.geometry.index).toBe(distant);
-    expect(farMesh.geometry.index).toBe(distant);
-    mats.staticDepth.sync(scene);
-    expect(nearProxy.geometry).toBe(nearMesh.geometry);
-
-    // Returning to High restores LOD0 for near quadrant while keeping far quadrant on LOD1
-    quality.set("high");
-    expect(nearMesh.geometry.index).toBe(full);
-    expect(farMesh.geometry.index).toBe(distant);
-
-    // Moving camera toward far quadrant during update() promotes it to LOD0 and demotes old near quadrant to LOD1
-    camera.position.set(225, 14, -190);
-    sys.update({} as FrameState, ctx);
-    expect(farMesh.geometry.index).toBe(full);
-    expect(nearMesh.geometry.index).toBe(distant);
-
-    sys.dispose(ctx);
-    expect(listeners.size).toBe(0);
-    lod0.geometry.dispose();
-    lod1.geometry.dispose();
-    mats.dispose();
-    assets.dispose();
   });
 });
 

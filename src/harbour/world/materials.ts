@@ -1,6 +1,5 @@
 import { GLSL_BUMP, GLSL_NOISE, GLSL_PATTERNS } from "./shaders/patterns";
-import type { TerrainShaderPatcher } from "./shaders/terrain";
-import type { EngineContext, PreparationService } from "../engine/types";
+import type { EngineContext } from "../engine/types";
 import { GLSL_POND } from "./shaders/pond";
 import { GLSL_INK, GLSL_ENV, GLSL_POOL, GLSL_AO, skyIblUniforms } from "./shaders/lighting";
 import { liteShadow } from "./shaders/shadow";
@@ -191,11 +190,10 @@ export function leafSnowKeepOf(pid: number): number {
   return SNOW_LEAF_KEEP * (Math.abs(pid - PATTERN_LEAF_EVERGREEN) <= 0.25 ? SNOW_CROWN_KEEP : 1);
 }
 
-export type HarbourMaterialKind = "kit" | "terrain" | "window" | "emissive" | "lens" | "glass";
+export type HarbourMaterialKind = "kit" | "window" | "emissive" | "lens" | "glass";
 
 export function materialKindFor(name: string): HarbourMaterialKind | null {
   const n = name.toLowerCase();
-  if (n.startsWith("hb_terrain")) return "terrain";
   if (n.startsWith("hb_opaque") || n.startsWith("m_kit")) return "kit";
   if (n.startsWith("m_window") || n.startsWith("hb_window")) return "window";
   if (n.startsWith("lamp") || n.startsWith("beacon") || n.startsWith("hb_emissive") || n.startsWith("riding")) return "emissive";
@@ -210,15 +208,6 @@ export function materialKindFor(name: string): HarbourMaterialKind | null {
 export interface AOUniforms {
   uAOTex: THREE.IUniform<THREE.Texture>;
   uAOBounds: THREE.IUniform<THREE.Vector4>;
-}
-
-/** Baked island splat/topo maps and procedural micro-detail array texture for `hb_terrain`. */
-export interface TerrainMapUniforms {
-  uTerrainSplat: THREE.IUniform<THREE.Texture>;
-  uTerrainTopo: THREE.IUniform<THREE.Texture>;
-  uTerrainDetail: THREE.IUniform<THREE.DataArrayTexture>;
-  /** (minX, maxZ, 1/sizeX, 1/sizeZ) of terrain-splat & terrain-topo in world x/z; z <= 0 disables sampling. */
-  uTerrainBounds: THREE.IUniform<THREE.Vector4>;
 }
 
 export interface PoolUniforms {
@@ -283,20 +272,6 @@ export function shaderFeatureDefines(f: ShaderFeatures): Record<string, string> 
   return { ...f.cropStages, ...(f.bare ? { HB_BARE: "" } : {}), ...(f.stooks ? { HB_STOOKS: "" } : {}), ...(f.lite ? { HB_LITE: "", HB_BEAM_VERT: "" } : {}) };
 }
 
-export interface TerrainShaderFeatures {
-  readonly stooks: boolean;
-  readonly cropStages: Readonly<Record<string, string>>;
-  readonly lite: boolean;
-}
-
-export function terrainFeatureKey(f: TerrainShaderFeatures): string {
-  return `${f.stooks ? "st_" : ""}c${Object.values(f.cropStages).join("")}${f.lite ? "_lite" : ""}`;
-}
-
-export function terrainFeatureDefines(f: TerrainShaderFeatures): Record<string, string> {
-  return shaderFeatureDefines({ ...f, pattern: 0, bare: false });
-}
-
 interface Shader { uniforms: Record<string, THREE.IUniform>; vertexShader: string; fragmentShader: string }
 
 function injectVaryings(shader: Shader): void {
@@ -317,19 +292,6 @@ const WIN_MAX = 2.6;
 /** Emissive gain of the plain window kind (kind 1 only): its openings are smaller and deeper than framed panes. */
 const PLAIN_GAIN = 1.8;
 
-interface TerrainRuntimeChunk {
-  patchTerrainShader: TerrainShaderPatcher;
-  prepareIslandTerrain: (
-    ctx: EngineContext,
-    target: HarbourMaterials,
-    urls: readonly [string, string],
-    bounds: readonly [number, number, number, number],
-    p?: PreparationService,
-  ) => { detail: THREE.DataArrayTexture | null; bindMaps: () => Promise<void> };
-}
-let tChunk: TerrainRuntimeChunk | null = null;
-let tLoad: Promise<TerrainRuntimeChunk> | null = null;
-
 function mkDepth(name: string, prepass: boolean, side: THREE.Side): THREE.MeshDepthMaterial {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side });
   m.name = name;
@@ -340,11 +302,8 @@ function mkDepth(name: string, prepass: boolean, side: THREE.Side): THREE.MeshDe
 export class HarbourMaterials {
   readonly pool: PoolUniforms;
   readonly ao: AOUniforms;
-  readonly terrainMaps: TerrainMapUniforms;
-  private tPatch: TerrainShaderPatcher | null = null;
   private readonly cache = new Map<string, THREE.Material>();
   private readonly fb0: THREE.DataTexture;
-  private readonly fbD: THREE.DataArrayTexture;
   readonly staticDepth = new StaticDepthRegistry(this);
   readonly rimK: THREE.IUniform<number> = { value: 1 };
   /** The Pharos beam as a light (beam/beam-light-glsl.ts): bound by getHarbourMaterials. */
@@ -356,7 +315,6 @@ export class HarbourMaterials {
   private calendarInputs = "";
   private readonly features = new Map<string, ShaderFeatures>();
   private publishedFeatures = "";
-  private pubT = "";
   private materialGeneration = 0;
   get generation(): number { return this.materialGeneration; }
   /** v3 press: the kit and its MRT derivatives write RT0 + RT1 (Decision #5; see WB_SOLID_MRT_PARS). */
@@ -367,9 +325,6 @@ export class HarbourMaterials {
 
   /** Program-key suffix for the kit's compile-time switches (derived materials append it to their own key). */
   kitKey(): string { return shaderFeatureKey(this.featureIdentity()); }
-
-  /** Program-key suffix for `hb_terrain`'s compile-time switches (no bare-crown discard duplicates). */
-  terrainKey(): string { return terrainFeatureKey(this.terrainFeatureIdentity()); }
 
   featureIdentity(pattern = 0, lite = this.lite): ShaderFeatures {
     const u = this.uniforms, f = u.uFoliage.value;
@@ -383,8 +338,6 @@ export class HarbourMaterials {
     }
     return features;
   }
-
-  terrainFeatureIdentity(lite = this.lite): TerrainShaderFeatures { return this.featureIdentity(0, lite); }
 
   /** Only synchronous compilation sees the target tier; no live material version is changed. */
   preparationScope(lite: boolean): () => void {
@@ -441,43 +394,13 @@ export class HarbourMaterials {
     this.invalidateSeason();
   }
 
-  setTerrainMaps(splat: THREE.Texture, topo: THREE.Texture, bounds?: readonly [number, number, number, number]): void {
-    const m = this.terrainMaps;
-    m.uTerrainSplat.value = splat;
-    m.uTerrainTopo.value = topo;
-    if (bounds) m.uTerrainBounds.value.set(bounds[0], bounds[3], 1 / (bounds[2] - bounds[0]), 1 / (bounds[3] - bounds[1]));
-    else if (this.ao.uAOBounds.value.z > 0) m.uTerrainBounds.value.copy(this.ao.uAOBounds.value);
-  }
-
-  setTerrainDetail(detail: THREE.DataArrayTexture): void { this.terrainMaps.uTerrainDetail.value = detail; }
-  setTerrainPatcher(patcher: TerrainShaderPatcher): void { this.tPatch = patcher; }
-
-  async loadTerrainShader(): Promise<TerrainRuntimeChunk> {
-    if (tChunk) {
-      this.tPatch = tChunk.patchTerrainShader;
-      return tChunk;
-    }
-    tLoad ??= import("./shaders/terrain")
-      .then((m) => (tChunk = m))
-      .catch((err) => { tLoad = null; throw err; });
-    const c = await tLoad;
-    this.tPatch = c.patchTerrainShader;
-    return c;
-  }
-
   constructor(readonly uniforms: WorldUniforms) {
     const black = new THREE.DataTexture(new Uint8Array(4), 1, 1);
     black.needsUpdate = true;
     this.fb0 = black;
-    const d = new Uint8Array(16).fill(128);
-    d[3] = d[7] = d[11] = d[15] = 255;
-    this.fbD = new THREE.DataArrayTexture(d, 1, 1, 4);
-    this.fbD.needsUpdate = true;
     this.pool = { uPoolTex: { value: black }, uPoolBounds: { value: new THREE.Vector4() }, uLampFar: { value: 1 } };
     this.ao = { uAOTex: { value: black }, uAOBounds: { value: new THREE.Vector4() } };
-    this.terrainMaps = { uTerrainSplat: { value: black }, uTerrainTopo: { value: black }, uTerrainDetail: { value: this.fbD }, uTerrainBounds: { value: new THREE.Vector4() } };
     this.publishedFeatures = this.kitKey();
-    this.pubT = this.terrainKey();
   }
 
   prepareSeasonDepth(root: THREE.Object3D): void {
@@ -486,28 +409,24 @@ export class HarbourMaterials {
       if (!m.castShadow || m.customDepthMaterial || Array.isArray(m.material) || !m.material) return;
       if (m.material.name === "hb_kit") m.customDepthMaterial = this.kitDepth();
       else if (m.material.name === "hb_veg_solid") m.customDepthMaterial = this.vegDepth();
-      else if (m.material.name === "hb_terrain") m.customDepthMaterial = this.terrainDepth();
     });
   }
 
   invalidateSeason(root?: THREE.Object3D): void {
-    const sig = this.kitKey(), tSig = this.terrainKey();
-    const kc = sig !== this.publishedFeatures, tc = tSig !== this.pubT;
-    if (!kc && !tc) return;
+    const sig = this.kitKey();
+    if (sig === this.publishedFeatures) return;
     this.publishedFeatures = sig;
-    this.pubT = tSig;
-    const changed = new Set<THREE.Material>(kc ? this.derived : undefined);
-    for (const [k, m] of this.cache) if ((kc && (k.startsWith("kit") || k.startsWith("veg"))) || (tc && k.startsWith("terrain:"))) changed.add(m);
+    const changed = new Set<THREE.Material>(this.derived);
+    for (const [k, m] of this.cache) if (k.startsWith("kit") || k.startsWith("veg")) changed.add(m);
     root?.traverse((o) => {
       const mesh = o as THREE.Mesh;
       for (const m of Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []) {
         const k = m.customProgramCacheKey();
-        if (kc && (k.includes("hb_kit_") || k.includes("veg-instanced"))) { changed.add(m); if (mesh.customDepthMaterial) changed.add(mesh.customDepthMaterial); }
-        else if (tc && k.includes("hb_terrain_")) changed.add(m);
+        if (k.includes("hb_kit_") || k.includes("veg-instanced")) { changed.add(m); if (mesh.customDepthMaterial) changed.add(mesh.customDepthMaterial); }
       }
     });
     for (const m of changed) m.needsUpdate = true;
-    if (kc) this.staticDepth.invalidate();
+    this.staticDepth.invalidate();
   }
 
   private cached<T extends THREE.Material>(key: string, make: () => T, bump = false): T {
@@ -773,30 +692,6 @@ export class HarbourMaterials {
     }, true);
   }
 
-  terrain(opts: { side?: THREE.Side } = {}): THREE.MeshStandardMaterial {
-    const side = opts.side ?? THREE.DoubleSide;
-    return this.cached(`terrain:${side}`, () => {
-      const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0, vertexColors: true, side });
-      m.name = "hb_terrain";
-      m.onBeforeCompile = (shader) => {
-        const p = this.tPatch ?? tChunk?.patchTerrainShader;
-        if (!p) throw new Error("hb_terrain");
-        const f = this.terrainFeatureIdentity();
-        p(shader, { lite: f.lite, defines: terrainFeatureDefines(f), shared: this.shared(), maps: this.terrainMaps, u: this.uniforms, injectVaryings });
-      };
-      m.customProgramCacheKey = () => `hb_terrain_${this.terrainKey()}`;
-      return m;
-    }, true);
-  }
-
-  terrainDepth(prepass = false, side: THREE.Side = THREE.DoubleSide): THREE.MeshDepthMaterial {
-    return this.cached(prepass ? `terrain-predepth:${side}` : "terrain-depth", () => {
-      const m = mkDepth(prepass ? "hb_terrain_predepth" : "hb_terrain_depth", prepass, side);
-      m.customProgramCacheKey = () => `hb_terrain_${prepass ? "predepth" : "depth"}_v1`;
-      return m;
-    }, true);
-  }
-
   /**
    * Windows: painted frame + cross mullion around dark glass by day; by night a share of rooms
    * (uWindowOcc, deterministic per window) glows, each with its own warmth (candle → cool lamp) and level,
@@ -955,7 +850,6 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
     const swap = (mat: THREE.Material): THREE.Material => {
       const k = materialKindFor(mat.name), src = mat as THREE.MeshStandardMaterial;
       if (k === "kit") return this.kit();
-      if (k === "terrain") return this.terrain();
       if (k === "window") return this.window();
       if (k === "emissive") {
         const glow = mat.name === "hb_emissive_paper" ? "#995522" : mat.name.toLowerCase().startsWith("beacon") ? "#FF5A3C" : "#FFAE57";
@@ -969,13 +863,13 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
       if (!mesh.isMesh) return;
       if (!(mesh as THREE.SkinnedMesh).isSkinnedMesh && !mesh.morphTargetInfluences) {
         const k = !Array.isArray(mesh.material) ? materialKindFor(mesh.material.name) : null;
-        if (opts.deferStatic?.(mesh) && uses.get(mesh.geometry) === 1 && !mesh.geometry.attributes.tangent && (k === "kit" || k === "terrain")) deferPatternDecode(mesh);
+        if (opts.deferStatic?.(mesh) && uses.get(mesh.geometry) === 1 && !mesh.geometry.attributes.tangent && k === "kit") deferPatternDecode(mesh);
         else dequantizeForPatterns(mesh);
       }
       mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       if (mats.some((m) => m.name === "hb_window")) prepareWindowGeometry(mesh.geometry);
-      mesh.castShadow = mats.every((m) => m.name === "hb_kit" || m.name === "hb_terrain");
+      mesh.castShadow = mats.every((m) => m.name === "hb_kit");
       mesh.receiveShadow = !mats.some((m) => m.name === "hb_glass");
     });
   }
@@ -987,7 +881,6 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
     for (const m of this.cache.values()) m.dispose();
     this.cache.clear();
     this.fb0.dispose();
-    this.fbD.dispose();
   }
 }
 

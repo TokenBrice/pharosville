@@ -41,17 +41,11 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     expect(json).not.toHaveBeenCalled();
     expect(scene.children).toContain(sys.group);
     for (const name of ["life-gulls", "life-dolphins", "life-koi", "cove-toro-nagashi"]) expect(named(sys, name), name).toBeDefined();
-    // no townsfolk, smoke, flags, drift or herds: the archipelago has no walkways for them
+    // no townsfolk, smoke, flags, drift or herds: the v2 walkway life is retired
     expect(sys.group.children.length).toBe(4);
     sys.update(frame(1 / 60), ctx);
     sys.dispose(ctx);
     expect(scene.children).not.toContain(sys.group);
-  });
-
-  it("keeps the v2 path untouched: v2 still reads walkways.json", async () => {
-    const { ctx, json } = context({ version: 2 } as Partial<HarbourLayout>);
-    await new LifeSystem().init(ctx);
-    expect(json).toHaveBeenCalledWith("/harbour/walkways.json");
   });
 
   it("syncs the life wind service from the live DEWS weather on v3", async () => {

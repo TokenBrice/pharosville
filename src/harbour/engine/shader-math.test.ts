@@ -50,12 +50,9 @@ const C04_MODULES = [
   "ocean/wake-ribbons.ts",
   "ocean/spray-system.ts",
   "ocean/projected-grid.ts",
-  "engine/shaders/dither.ts",
   "engine/shaders/fsr1.ts",
-  "engine/shaders/god-rays.ts",
   "beam/shaders/shaft.ts",
   ...readdirSync(resolve(SRC, "fleet/shaders")).filter((file) => file.endsWith(".ts")).map((file) => `fleet/shaders/${file}`),
-  "sky/sky-glsl.ts",
   "sky/backdrop-glsl.ts",
   "world/materials.ts",
   "world/runup.ts",
@@ -107,9 +104,8 @@ describe("B07 defined shader arithmetic: source guards", () => {
   });
 
   it("writes the expression-valued and literal descending sites as complements", () => {
-    const wake = read("ocean/wake.ts"), sky = read("sky/sky-glsl.ts"), kit = read("world/materials.ts");
+    const wake = read("ocean/wake.ts"), kit = read("world/materials.ts");
     expect(read("ocean/ocean-material.ts")).toContain("1.0 - smoothstep(0.067 - width, 0.083 + width, ink)");
-    expect(sky).toContain("float lip = (1.0 - smoothstep(-0.5, 2.5, sd)) * smoothstep(-14.0, -4.0, sd)");
     expect(kit).toContain("float below = 1.0 - smoothstep(p.a - 0.4, p.a + 0.6, worldPos.y);");
     expect(kit).not.toContain("smoothstep(p.a + 0.6, p.a - 0.4");
     expect(wake).toContain("(1.0 - smoothstep(0.0, hl * 1.05, abs(q.x)))");
@@ -117,8 +113,8 @@ describe("B07 defined shader arithmetic: source guards", () => {
   });
 
   it("squares by multiplication; the only pow(…, 2.0) left have non-negative bases", () => {
-    // precip: lat is a length over a positive width; sky-glsl squares by multiplication
-    const allowed: Record<string, string[]> = { "sky/sky-glsl.ts": [], "weather/precip.ts": ["lat / w"] };
+    // precip: lat is a length over a positive width
+    const allowed: Record<string, string[]> = { "weather/precip.ts": ["lat / w"] };
     for (const path of C04_MODULES) {
       const squares = calls(read(path), "pow").filter(({ args }) => /^2(\.0*)?$/.test(args[1] ?? ""));
       expect(squares.map(({ args }) => args[0]), path).toEqual(allowed[path] ?? []);

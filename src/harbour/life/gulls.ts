@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { HarbourMaterials } from "../world/materials";
 import { buildGeometry, chainedKitMaterial, newPartMesh, prism } from "./figure-kit";
-import { rng } from "./walkways";
+import { rng } from "./rng";
 
 /**
  * GULLS — declared decorative. A few wheel over the harbour mouth and the Pharos, glide across the town,

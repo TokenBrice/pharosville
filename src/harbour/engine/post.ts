@@ -1,26 +1,17 @@
-import { fillGradeLUT } from "./shaders/grading";
-export { gradePixel, fillGradeLUT } from "./shaders/grading";
 import { SCRUB_FRAG } from "./shaders/scrub";
 export { SCRUB_FRAG } from "./shaders/scrub";
-import { DITHER_FRAG } from "./shaders/dither";
-export { DITHER_FRAG } from "./shaders/dither";
-import { GtaoEffect } from "./shaders/gtao";
-export { GtaoEffect, GTAO_AO_FRAG, GTAO_BLUR_FRAG, GTAO_COMPOSITE_FRAG, gtaoDirsFor, gtaoStepsFor } from "./shaders/gtao";
-import { GodRaysEffect } from "./shaders/god-rays";
-export { GodRaysEffect, GOD_RAYS_MASK_FRAG, GOD_RAYS_BLUR_FRAG, GOD_RAYS_COMPOSITE_FRAG, godRaysDawnDuskWeight, godRaysTapsFor } from "./shaders/god-rays";
 import type { Fsr1Pass } from "./shaders/fsr1";
 import * as THREE from "three";
 import {
-  BloomEffect, Effect, EffectComposer, EffectPass, KernelSize, LUT3DEffect, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
+  BloomEffect, type Effect, EffectComposer, EffectPass, KernelSize, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
   TiltShiftEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect,
 } from "postprocessing";
 import type { CameraRig } from "./camera-rig";
-import type { Grade, TimeOfDay } from "./time-of-day";
+import type { TimeOfDay } from "./time-of-day";
 import type { QualitySettings } from "./quality";
 import type { EngineContext, PreparationEntry, PreparationService } from "./types";
 import type { SkyService } from "../sky/sky-system";
 import type { WorldUniforms } from "./uniforms";
-import { extraEnabled } from "./extras";
 import { abortable } from "./transport";
 import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
@@ -52,78 +43,9 @@ export interface PostPreparation {
 
 /**
  * The WebGL2 post chain (NaN scrub, one merged EffectPass + FXAA):
- *   scrub → half-res GTAO → god rays → tilt-shift → bloom → AgX → LUT grade → vignette → ink, paper and dither → FXAA.
- * The LUT is generated on the CPU from style C's grade (lift/gamma/gain + saturation + AgX look contrast)
- * and regenerated only when the interpolated grade actually changes.
+ *   scrub → tilt-shift → bloom → AgX → vignette → FXAA.
+ * On v3 the woodblock press replaces RenderPass/Main with the MRT press and bloom + finish.
  */
-export const LUT_SIZE = 32;
-
-/** Finish each immutable generation, then take the newest request accumulated during its bake. */
-export class SlicedGradeLUT {
-  private readonly textures: [THREE.Data3DTexture, THREE.Data3DTexture];
-  private front = 0;
-  private pending: Grade | undefined;
-  private running: Promise<void> | undefined;
-  private readonly lifetime = new AbortController();
-  private rowMs = 0.05;
-
-  constructor(private readonly publish: (texture: THREE.Data3DTexture) => void, private readonly size = LUT_SIZE) {
-    const create = () => {
-      const texture = new THREE.Data3DTexture(new Uint16Array(size ** 3 * 4), size, size, size);
-      texture.format = THREE.RGBAFormat; texture.type = THREE.HalfFloatType;
-      texture.minFilter = texture.magFilter = THREE.LinearFilter;
-      texture.wrapS = texture.wrapT = texture.wrapR = THREE.ClampToEdgeWrapping;
-      texture.unpackAlignment = 1;
-      return texture;
-    };
-    this.textures = [create(), create()];
-  }
-
-  get texture(): THREE.Data3DTexture { return this.textures[this.front]; }
-
-  request(grade: Grade, preparation: Pick<PreparationService, "submit" | "stageTexture">): Promise<void> {
-    if (this.lifetime.signal.aborted) return Promise.reject(new DOMException("Grade preparation cancelled", "AbortError"));
-    const snapshot: Grade = { ...grade, lift: [...grade.lift], gamma: [...grade.gamma], gain: [...grade.gain] };
-    Object.freeze(snapshot.lift); Object.freeze(snapshot.gamma); Object.freeze(snapshot.gain);
-    this.pending = Object.freeze(snapshot);
-    this.running ??= this.bake(preparation).finally(() => { this.running = undefined; });
-    return this.running;
-  }
-
-  private async bake(preparation: Pick<PreparationService, "submit" | "stageTexture">): Promise<void> {
-    const signal = this.lifetime.signal;
-    while (this.pending && !signal.aborted) {
-      const grade = this.pending; this.pending = undefined;
-      const back = 1 - this.front, texture = this.textures[back];
-      let row = 0;
-      while (row < this.size * this.size) {
-        await preparation.submit((deadline) => {
-          do {
-            const start = performance.now();
-            fillGradeLUT(texture.image.data as Uint16Array, this.size, grade, row, ++row);
-            this.rowMs = Math.max(0.05, this.rowMs * 0.5, (performance.now() - start) * 1.1);
-          } while (row < this.size * this.size && performance.now() + this.rowMs < deadline);
-        }, { signal, estimateMs: this.rowMs });
-      }
-      texture.needsUpdate = true;
-      await preparation.stageTexture(texture, { signal });
-      if (signal.aborted) return;
-      this.front = back; this.publish(texture);
-    }
-  }
-
-  dispose(): void { this.lifetime.abort(); this.pending = undefined; for (const texture of this.textures) texture.dispose(); }
-}
-
-/** Packs the grade into `out` (15 numbers); returns true when it moved since the last pack. */
-function packGrade(g: Grade, out: Float32Array): boolean {
-  let moved = false;
-  const put = (i: number, v: number) => { if (Math.abs(out[i] - v) > 5e-4) { out[i] = v; moved = true; } };
-  for (let c = 0; c < 3; c++) { put(c, g.lift[c]); put(3 + c, g.gamma[c]); put(6 + c, g.gain[c]); }
-  put(9, g.saturation); put(10, g.contrast); put(11, g.shadowSat ?? 1); put(12, g.blueSat ?? 1); put(13, g.warmSat ?? 1);
-  return moved;
-}
-
 export class NanScrubPass extends Pass {
   private readonly mat: THREE.ShaderMaterial;
   constructor() {
@@ -143,14 +65,6 @@ export class NanScrubPass extends Pass {
   }
 
   dispose(): void { this.mat.dispose(); super.dispose(); }
-}
-
-/** The merged GTAO and god-ray effects bind depth. Declaring DEPTH again would sort ink ahead of the grade. */
-export class DitherEffect extends Effect {
-  constructor(tooth: number) {
-    super("HbDitherEffect", DITHER_FRAG, { uniforms: new Map([["uTooth", new THREE.Uniform(tooth)]]) });
-    this.inputColorSpace = THREE.SRGBColorSpace;
-  }
 }
 
 /**
@@ -231,14 +145,10 @@ export function tiltBand(camera: THREE.Camera, lantern: THREE.Vector3, dock: rea
 }
 
 export class PostChain {
-  readonly gtao: GtaoEffect;
-  readonly godRays: GodRaysEffect;
   readonly bloom: HarbourBloomEffect;
   readonly toneMapping: ToneMappingEffect;
   readonly tiltShift: TiltShiftEffect;
   readonly vignette: VignetteEffect;
-  readonly lut: LUT3DEffect;
-  readonly dither: DitherEffect;
   private readonly scrub = new NanScrubPass();
   private readonly main: EffectPass;
   private readonly fxaaPass: EffectPass;
@@ -254,11 +164,8 @@ export class PostChain {
   private worldPrepared = false;
   private disposed = false;
   private readonly unregFsrPrep: Array<() => void> = [];
-  private readonly gradeLut = new SlicedGradeLUT((texture) => { this.lut.uniforms.get("lut")!.value = texture; });
   private preparation?: PreparationService;
-  private readonly lutKey = new Float32Array(15).fill(-1);
   private tier: QualitySettings["tier"] | undefined;
-  private lutAge = 1e9;
   private depthPrepass?: StaticDepthPass;
   /** Camera distances where tilt-shift starts / reaches full strength (set from the layout presets). */
   tiltNear = 260;
@@ -293,20 +200,15 @@ export class PostChain {
     this.keylineSrc = { camera };
     composer.addPass(new RenderPass(scene, camera));
     composer.addPass(this.scrub);
-    this.gtao = new GtaoEffect(camera);
-    this.godRays = new GodRaysEffect("high");
-    this.godRays.setEnabled(extraEnabled("godrays"));
     this.tiltShift = new TiltShiftEffect({ focusArea: 0.6, feather: 0.38, offset: 0.06, kernelSize: KernelSize.MEDIUM, resolutionScale: 0.5 });
     this.tiltShift.blendMode.opacity.value = 0;
     this.bloom = new HarbourBloomEffect({ intensity: 0.6, luminanceThreshold: 1.3, luminanceSmoothing: 0.30, mipmapBlur: true, radius: 0.68, levels: 8 });
     this.toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.AGX });
-    this.lut = new LUT3DEffect(this.gradeLut.texture, { inputColorSpace: THREE.SRGBColorSpace });
     this.vignette = new VignetteEffect({ offset: 0.30, darkness: 0.36 });
     // the tilt-shift blur pass runs even at opacity 0: skip it while the effect is faded out (heart/close)
     const tiltUpdate = this.tiltShift.update.bind(this.tiltShift);
     this.tiltShift.update = (r, input, dt) => { if (this.tiltShift.blendMode.opacity.value > 0.002) tiltUpdate(r, input, dt); };
-    this.dither = new DitherEffect(1);
-    this.main = new EffectPass(camera, this.gtao, this.godRays, this.tiltShift, this.bloom, this.toneMapping, this.lut, this.vignette, this.dither);
+    this.main = new EffectPass(camera, this.tiltShift, this.bloom, this.toneMapping, this.vignette);
     composer.addPass(this.main);
     this.fxaaPass = new EffectPass(camera, new FXAAEffect());
     composer.addPass(this.fxaaPass);
@@ -409,10 +311,7 @@ export class PostChain {
     if (this.tier === q.tier) return;
     this.tier = q.tier;
     this.bloom.setLite(q.tier === "low");
-    this.gtao?.setQuality(q.gtao);
-    this.godRays?.setQuality(q.tier === "low" ? "off" : q.tier);
     setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
-    this.dither.uniforms.get("uTooth")!.value = q.tier === "high" ? 1 : q.tier === "medium" ? 0.6 : 0;
     this.applyWoodblockTier(q.tier);
   }
 
@@ -542,16 +441,6 @@ export class PostChain {
     this.preparation = ctx.services.get("preparation")!;
   }
 
-  /** The arrival barrier includes a complete, uploaded grade before any frame may reveal. */
-  async prepareGrade(ctx: EngineContext): Promise<void> {
-    const preparation = ctx.services.get("preparation")!;
-    this.preparation = preparation;
-    if (this.wb) return; // the woodblock composite replaces AgX + the 3D grade LUT
-    packGrade(ctx.timeOfDay.grade, this.lutKey);
-    await this.gradeLut.request(ctx.timeOfDay.grade, preparation);
-    this.lutAge = 0;
-  }
-
   /** Register once at boot. All tiers share the same post programs. */
   preparationEntries(): PostPreparation {
     const entries: PreparationEntry[] = [];
@@ -569,19 +458,10 @@ export class PostChain {
         add(pass, () => pass === this.fxaaPass || pass.renderToScreen ? null : this.composer.outputBuffer);
       }
     }
-    if (this.gtao && !this.wb) {
-      entries.push(
-        { root: this.gtao.aoScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetA, scene: this.gtao.aoScene },
-        { root: this.gtao.blurScene, camera: this.gtao.passCamera, target: () => this.gtao.aoTargetB, scene: this.gtao.blurScene },
-      );
-    }
     if (this.wb) {
       // the hidden-line program and its proxy mask draw only when a tracked target is hidden: never compile mid-flight
       entries.push({ root: this.wb.keyline.surface, camera: this.cam, target: () => this.composer.inputBuffer });
       entries.push({ root: this.wb.signals.scene, camera: this.cam, target: () => this.composer.inputBuffer, scene: this.wb.signals.scene });
-    }
-    if (this.godRays && !this.wb) {
-      for (const entry of this.godRays.preparationEntries()) entries.push(entry);
     }
     if (this.fsrPass) {
       for (const entry of this.fsrPreparationEntries(this.fsrPass)) entries.push(entry);
@@ -599,7 +479,7 @@ export class PostChain {
     return { entries, dispose: () => geometry.dispose() };
   }
 
-  update(delta: number, tod: TimeOfDay, rig: CameraRig, sky?: SkyService, uniforms?: WorldUniforms, reducedMotion = false): void {
+  update(_delta: number, tod: TimeOfDay, rig: CameraRig, _sky?: SkyService, uniforms?: WorldUniforms, _reducedMotion = false): void {
     // EffectPass snapshots the clip planes on creation. The rig moves them
     // with zoom and idle breathing. Refresh late-added fog and beam passes
     // too, without copyCameraSettings() invalidating the program every frame.
@@ -613,26 +493,6 @@ export class PostChain {
     this.bloom.intensity = tod.bloomIntensity;
     this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;
     if (this.wb) { this.updateWoodblock(tod, rig, uniforms); return; }
-    this.gtao?.syncTimeOfDay(this.cam, tod);
-    this.godRays?.setReducedMotion(reducedMotion);
-    if (this.godRays && sky && uniforms) {
-      const horizonR = sky.horizonDistance?.() ?? 1500;
-      const near = this.cam.near, far = this.cam.far;
-      const fwd = this.cam.getWorldDirection(this.focusV);
-      const pitch = Math.asin(THREE.MathUtils.clamp(-fwd.y, -1, 1));
-      const vfov = this.cam.fov * (Math.PI / 180);
-      const topDep = Math.max(-0.45, pitch - vfov * 0.5);
-      const skyMinZ = horizonR * (Math.cos(vfov * 0.5) / Math.max(0.5, Math.cos(topDep)));
-      const dSky = Math.max(near * 2, Math.min(horizonR * 0.94, skyMinZ * 0.96));
-      const skyDepth = 0.5 * ((far + near) / (far - near) - (2 * far * near) / ((far - near) * dSky)) + 0.5;
-      this.godRays.sync(
-        sky.shared.uSunScreen.value,
-        uniforms.uSunColor.value,
-        sky.shared.uWeatherSea.value.x,
-        uniforms.uNight.value,
-        skyDepth,
-      );
-    }
     // Tilt-shift: opt-in miniature cue at overview zoom (off by default, Decision A3); z still drives vignette.
     const z = THREE.MathUtils.smoothstep(rig.distance, this.tiltNear, this.tiltFar);
     this.tiltShift.blendMode.opacity.value = this.tiltShiftEnabled ? z * TILT_OPACITY : 0;
@@ -653,16 +513,6 @@ export class PostChain {
       }
     }
     this.vignette.darkness = 0.32 + 0.12 * z;
-    // LUT: regenerate when the grade moved (throttled to 4 Hz while the clock runs).
-    this.lutAge += delta;
-    if (this.lutAge > 0.25) {
-      if (this.preparation && packGrade(tod.grade, this.lutKey)) {
-        void this.gradeLut.request(tod.grade, this.preparation).catch((error: unknown) => {
-          if (!isPreparationAbort(error)) console.error("[harbour] grade preparation failed", error);
-        });
-        this.lutAge = 0;
-      }
-    }
   }
 
   /** Woodblock mode: exposure (applied by the composite), altitude, stale sumi fog, night and the sun in view. */
@@ -715,9 +565,6 @@ export class PostChain {
     this.fsrPass = null;
     this.fsrReady = false;
     this.depthPrepass?.dispose();
-    this.gtao?.dispose();
-    this.godRays?.dispose();
-    this.gradeLut.dispose();
     this.scrub.dispose();
   }
 }

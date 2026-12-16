@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  chartClearance, DOME_MOON_CLEAR_DEG, DOME_MOON_SWING_DEG, domeMoonStationAz, DOME_SUN_PATH, domeSunPaintedDir, publishHorizonHaze, SkySystem,
+  DOME_MOON_CLEAR_DEG, DOME_MOON_SWING_DEG, domeMoonStationAz, DOME_SUN_PATH, domeSunPaintedDir, publishHorizonHaze, SkySystem,
   WOODBLOCK_MOON_EAST_DEG,
 } from "./sky-system";
 import { LIGHT_PREVIEW_HOURS } from "../engine/time-of-day";
@@ -13,7 +13,6 @@ import { TimeOfDay } from "../engine/time-of-day";
 import { TIER_PREPARATION_OWNER, type EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import * as textures from "../ocean/textures";
-import * as clouds from "./clouds";
 import { NOMINAL_LATITUDE, solarDay } from "../season/calendar";
 import { antiSolarTh, isDusk, sunElevationDeg, twilightSunAzimuth, twilightWindow } from "./twilight";
 
@@ -72,24 +71,15 @@ describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", (
   });
 });
 
-
-it("leaves space above the disc for both chart layouts and keeps the full desktop sky", () => {
-  expect(chartClearance(600, 720) * 720).toBeCloseTo(80);
-  expect(chartClearance(720, 600) * 600).toBeCloseTo(56);
-  expect(chartClearance(1600, 1000)).toBe(0);
-  expect(chartClearance(780, 1200)).toBeLessThan(chartClearance(720, 600));
-});
-
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function skyFixture(version: number) {
-  vi.stubGlobal("location", { search: "?skyT0=0", hash: "" });
+async function skyFixture() {
+  vi.stubGlobal("location", { search: "", hash: "" });
   const release = vi.fn();
   const acquire = vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
-  const bake = vi.spyOn(clouds, "bakeCloudAtlas").mockResolvedValue(new THREE.WebGLRenderTarget());
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(37, 1.6, 1, 20000);
   const target = new THREE.Vector3(-8, 16, -50);
-  const layout = { version, landmarks: [{ id: "pharos", position: [-20, 0, -120] }] };
+  const layout = { version: 3, landmarks: [{ id: "pharos", position: [-20, 0, -120] }] };
   const weather = { state: { breaks: 0, wind: 0.3, windNow: 0.3 }, flash: { azimuth: 0.4, elevation: 10 }, gloom: 0 };
   const services = new Map<string, unknown>([["motion", { reduced: false }], ["quality", { tier: "high" }], ["weather", weather], ["layout", layout]]);
   const timeOfDay = new TimeOfDay(), uniforms = createWorldUniforms(), sky = new SkySystem();
@@ -103,12 +93,12 @@ async function skyFixture(version: number) {
     timeOfDay.update(0, 0, uniforms);
     sky.update({ elapsed: 0, nowMs: 0, delta: 0.1 }, ctx);
   };
-  return { scene, at, service: ctx.services.get("sky")!, uniforms, acquire, bake, release, dispose: () => sky.dispose(ctx) };
+  return { scene, at, service: ctx.services.get("sky")!, uniforms, acquire, release, dispose: () => sky.dispose(ctx) };
 }
 
-describe("v3: the legacy sky card is gone; the woodblock dome is the only sky", () => {
-  it("never attaches the card, its storm veil or its star band, at any hour, pitch, yaw or weather", async () => {
-    const f = await skyFixture(3);
+describe("v3: the woodblock dome is the only sky", () => {
+  it("never attaches the legacy card, its storm veil or its star band, at any hour, pitch, yaw or weather", async () => {
+    const f = await skyFixture();
     expect(f.scene.getObjectByName("sky-woodblock-dome")).toBeDefined();
     for (const cover of [0.1, 0.5, 0.9]) {
       f.service.setCloudCover(cover, true);
@@ -124,7 +114,7 @@ describe("v3: the legacy sky card is gone; the woodblock dome is the only sky", 
   });
 
   it("lays the glint and the dome disc on one painted solar path, keeping the physical key light for shadows", async () => {
-    const f = await skyFixture(3);
+    const f = await skyFixture();
     f.service.setCloudCover(0.1, true);
     const dome = f.scene.getObjectByName("sky-woodblock-dome") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
     for (const hour of [LIGHT_PREVIEW_HOURS.dawn, LIGHT_PREVIEW_HOURS.noon, LIGHT_PREVIEW_HOURS.dusk]) {
@@ -140,19 +130,8 @@ describe("v3: the legacy sky card is gone; the woodblock dome is the only sky", 
     f.dispose();
   });
 
-  it("keeps the v1/v2 card attached exactly as before", async () => {
-    const f = await skyFixture(2);
-    expect(f.bake).toHaveBeenCalledOnce();
-    expect(f.scene.getObjectByName("sky-backdrop")).toBeDefined();
-    expect(f.scene.getObjectByName("sky-woodblock-dome")).toBeUndefined();
-    f.at(12, 15);
-    expect(f.scene.getObjectByName("sky-backdrop")!.visible).toBe(true);
-    f.dispose();
-  });
-
-  it("skips the dead cloud-atlas bake and legacy card on v3 while keeping the shared noise texture live", async () => {
-    const f = await skyFixture(3);
-    expect(f.bake).not.toHaveBeenCalled();
+  it("acquires the shared noise texture, skips the dead cloud-atlas bake, and releases it on dispose", async () => {
+    const f = await skyFixture();
     expect(f.acquire).toHaveBeenCalledOnce();
     expect(f.scene.getObjectByName("sky-backdrop")).toBeUndefined();
     expect(f.scene.getObjectByName("sky-woodblock-dome")).toBeDefined();
@@ -162,33 +141,20 @@ describe("v3: the legacy sky card is gone; the woodblock dome is the only sky", 
     expect(f.release).toHaveBeenCalledOnce();
   });
 
-  it("dispose is safe after a partial init: fx acquisition fails or the v2 atlas bake throws", async () => {
-    vi.stubGlobal("location", { search: "?skyT0=0", hash: "" });
-    const ctxFor = (version: number) => {
-      const camera = new THREE.PerspectiveCamera(37, 1.6, 1, 20000);
-      const services = new Map<string, unknown>([["layout", { version, landmarks: [] }]]);
-      return {
-        scene: new THREE.Scene(), camera, rig: { target: new THREE.Vector3(), distance: 410 },
-        uniforms: createWorldUniforms(), services, timeOfDay: new TimeOfDay(),
-      } as unknown as EngineContext;
-    };
+  it("dispose is safe after a partial init: fx acquisition fails", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const camera = new THREE.PerspectiveCamera(37, 1.6, 1, 20000);
+    const services = new Map<string, unknown>([["layout", { version: 3, landmarks: [] }]]);
+    const ctx = {
+      scene: new THREE.Scene(), camera, rig: { target: new THREE.Vector3(), distance: 410 },
+      uniforms: createWorldUniforms(), services, timeOfDay: new TimeOfDay(),
+    } as unknown as EngineContext;
     const acquireFail = vi.spyOn(textures, "acquireFxTextures").mockRejectedValue(new Error("aborted"));
-    const sky = new SkySystem(), ctx = ctxFor(3);
+    const sky = new SkySystem();
     await expect(sky.init(ctx)).rejects.toThrow("aborted");
     expect(() => sky.dispose(ctx)).not.toThrow();
     expect(() => new SkySystem().dispose(ctx)).not.toThrow();
     expect(acquireFail).toHaveBeenCalledOnce();
-
-    const release = vi.fn();
-    vi.restoreAllMocks();
-    vi.stubGlobal("location", { search: "?skyT0=0", hash: "" });
-    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
-    vi.spyOn(clouds, "bakeCloudAtlas").mockRejectedValue(new Error("bake failed"));
-    const v2Ctx = ctxFor(2), sky2 = new SkySystem();
-    await expect(sky2.init(v2Ctx)).rejects.toThrow("bake failed");
-    expect(release).toHaveBeenCalledOnce();
-    expect(() => sky2.dispose(v2Ctx)).not.toThrow();
-    expect(release).toHaveBeenCalledOnce(); // the failed init already released fx; dispose does not double-release
   });
 });
 
@@ -207,7 +173,7 @@ describe("v3 dome hero moon station", () => {
       expect(east).toBeGreaterThanOrEqual(WOODBLOCK_MOON_EAST_DEG);
     }
     expect(DOME_MOON_CLEAR_DEG - DOME_MOON_SWING_DEG).toBeGreaterThanOrEqual(WOODBLOCK_MOON_EAST_DEG);
-    // no Waterline preset (v1/v2): the legacy painted-station offset applies instead
+    // no Waterline preset: the legacy painted-station offset applies instead
     expect(domeMoonStationAz({ ...layout, camera: { ...layout.camera, presets: {} } } as HarbourLayout)).toBeNull();
   });
 });
@@ -248,7 +214,7 @@ describe("D3-04 one horizon: the dome publishes its horizon haze to the surfaces
   afterEach(() => { woodblockGlobals.uWbExposure.value = 1; });
 
   it("writes the dome's horizon pigment to uWbHorizonHaze and the same ÷ exposure into the world haze, calm and storm", async () => {
-    const f = await skyFixture(3);
+    const f = await skyFixture();
     const domeMesh = f.scene.getObjectByName("sky-woodblock-dome") as THREE.Mesh;
     const dome = (domeMesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER] as WoodblockSkyDome;
     const want = new THREE.Color();
@@ -271,13 +237,5 @@ describe("D3-04 one horizon: the dome publishes its horizon haze to the surfaces
     publishHorizonHaze({ horizonHaze: (out: THREE.Color) => out.setRGB(0.4, 0.2, 0.1) }, 0, world);
     expect(world.toArray()).toEqual([0.2, 0.1, 0.05]);
     expect(woodblockGlobals.uWbHorizonHaze.value.toArray()).toEqual([0.4, 0.2, 0.1]);
-  });
-
-  it("leaves the v2 world haze to the sky card's grade", async () => {
-    const f = await skyFixture(2);
-    woodblockGlobals.uWbHorizonHaze.value.setRGB(9, 9, 9);
-    f.at(12, 15);
-    expect(f.uniforms.uHaze.value.r).toBeLessThan(2);
-    f.dispose();
   });
 });

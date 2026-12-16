@@ -1,9 +1,8 @@
 import * as THREE from "three";
 import { BloomEffect, EffectComposer, EffectPass, FXAAEffect, type Pass, RenderPass, TiltShiftEffect, VignetteEffect } from "postprocessing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DitherEffect, fillGradeLUT, gradePixel, GtaoEffect, gtaoDirsFor, gtaoStepsFor, HarbourBloomEffect, LUT_SIZE, PostChain, SlicedGradeLUT, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
-import { PreparationQueue } from "./preparation-queue";
-import type { EngineContext, PreparationService } from "./types";
+import { HarbourBloomEffect, PostChain, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
+import type { EngineContext } from "./types";
 import type { WorldUniforms } from "./uniforms";
 import { DEFAULT_KEYFRAMES, styleCDirection, TimeOfDay } from "./time-of-day";
 import { TIERS } from "./quality";
@@ -15,75 +14,8 @@ import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
 import { beamPassActive } from "../beam/beam-system";
 
-import type { Grade } from "./time-of-day";
-
-const neutral = (): Grade => ({ lift: [1, 1, 1], gamma: [1, 1, 1], gain: [1, 1, 1], saturation: 1, contrast: 1 });
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-
-describe("grade LUT", () => {
-  it.each([1, 4])("slices a 19.6 ms bake at CPU×%s within the shared allowance, keeping byte parity and coalescing easing", async (throttle) => {
-    vi.useFakeTimers(); vi.stubGlobal("window", globalThis);
-    const a = { ...neutral(), contrast: 1.3, blueSat: 0.8, warmSat: 1.1, shadowSat: 0.7 };
-    const b = { ...neutral(), saturation: 0.5 }, c = { ...neutral(), gain: [1.1, 0.9, 1] as [number, number, number] };
-    const expected = [a, c].map((g) => { const data = new Uint16Array(LUT_SIZE ** 3 * 4); fillGradeLUT(data, LUT_SIZE, g); return data; });
-    let cpu = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => Date.now() + cpu);
-    const toHalf = THREE.DataUtils.toHalfFloat;
-    // O2-F2's measured bake cost, independent of the host CPU's speed.
-    const halfMs = 19.6 * throttle / (LUT_SIZE ** 3 * 4);
-    vi.spyOn(THREE.DataUtils, "toHalfFloat").mockImplementation((v) => { cpu += halfMs; return toHalf(v); });
-    const queue = new PreparationQueue(), slices: number[] = [], uploaded = new Set<THREE.Texture>();
-    const preparation: Pick<PreparationService, "submit" | "stageTexture"> = {
-      submit: (work, options) => queue.submit((deadline) => { const start = cpu; const result = work(deadline); slices.push(cpu - start); return result; }, options),
-      stageTexture: (texture, options) => queue.submit(() => { uploaded.add(texture); }, options),
-    };
-    const published: Uint16Array[] = [], textures = new Set<THREE.Data3DTexture>();
-    const lut = new SlicedGradeLUT((texture) => {
-      expect(uploaded.has(texture)).toBe(true);
-      textures.add(texture); published.push((texture.image.data as Uint16Array).slice());
-    });
-    const pending = lut.request(a, preparation);
-    await vi.advanceTimersByTimeAsync(16);
-    expect(published).toHaveLength(0);
-    lut.request(b, preparation); lut.request(c, preparation);
-    a.contrast = 0.5; c.gain[0] = 0.1;
-    await vi.advanceTimersByTimeAsync(3000); await pending;
-    expect(published).toEqual(expected);
-    expect(textures.size).toBe(2); expect((lut.texture.image.data as Uint16Array).byteLength).toBe(256 * 1024);
-    expect(Math.max(...slices)).toBeLessThanOrEqual(2);
-    expect(queue.stats.overruns).toBe(0);
-    lut.dispose(); queue.dispose(); expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("does not upload or publish a partial generation after disposal", async () => {
-    vi.useFakeTimers(); vi.stubGlobal("window", globalThis);
-    const queue = new PreparationQueue(), publish = vi.fn(), upload = vi.fn();
-    const lut = new SlicedGradeLUT(publish);
-    const pending = lut.request(neutral(), { submit: queue.submit.bind(queue), stageTexture: upload });
-    const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    lut.dispose(); await cancelled;
-    expect(upload).not.toHaveBeenCalled(); expect(publish).not.toHaveBeenCalled();
-    queue.dispose(); expect(vi.getTimerCount()).toBe(0);
-  });
-  it("a neutral grade is the identity", () => {
-    for (const v of [0, 0.18, 0.5, 0.9, 1]) {
-      const o = gradePixel([v, v * 0.5, 1 - v], neutral());
-      expect(o[0]).toBeCloseTo(v, 5);
-      expect(o[1]).toBeCloseTo(v * 0.5, 5);
-      expect(o[2]).toBeCloseTo(1 - v, 5);
-    }
-  });
-
-  it("stays in [0, 1] and fills size³ RGBA texels", () => {
-    const size = 4;
-    const data = new Uint16Array(size ** 3 * 4);
-    fillGradeLUT(data, size, { lift: [1.1, 1, 0.9], gamma: [0.9, 1, 1.1], gain: [1.2, 1, 0.8], saturation: 1.4, contrast: 1.3 });
-    expect(data.every((h) => h !== 0x7e00)).toBe(true); // no NaN
-    const g = gradePixel([1, 1, 1], { lift: [1, 1, 1], gamma: [1, 1, 1], gain: [1.5, 1.5, 1.5], saturation: 2, contrast: 1.4 });
-    for (const c of g) { expect(c).toBeGreaterThanOrEqual(0); expect(c).toBeLessThanOrEqual(1); }
-  });
-});
 
 describe("time of day", () => {
   it("keyframes are ordered and wrap 0 → 24", () => {
@@ -123,7 +55,7 @@ describe("bloom mip ownership", () => {
     up.addEventListener("dispose", disposed);
     bloom.setSize(1600, 1000);
     const chain = Object.assign(Object.create(PostChain.prototype) as PostChain, {
-      bloom, dither: new DitherEffect(1),
+      bloom,
     });
     const output = pass.texture;
     for (const tier of ["low", "high", "medium", "high"] as const) {
@@ -216,7 +148,7 @@ describe("E08 overview focus", () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer: { toneMappingExposure: 1 }, composer: { passes: [] }, bloom: new BloomEffect(), tiltShift, vignette,
-      cam: camera, focusV: new THREE.Vector3(), band: { lo: 0, hi: 0 }, lutAge: 0, lutKey: new Float32Array(15),
+      cam: camera, focusV: new THREE.Vector3(), band: { lo: 0, hi: 0 },
       tiltNear: 715, tiltFar: 1000, tiltShiftEnabled: false,
       tiltFocus: [new THREE.Vector3(...heroPoints(L)[0]), lantern], tiltDock: dock,
     });
@@ -248,12 +180,12 @@ describe("PostChain pass order", () => {
     const camera = new THREE.PerspectiveCamera(25, 1.6, 5, 9000);
     const rig = new CameraRig(camera);
     rig.maxDistance = 1150;
-    const main = new EffectPass(camera, new GtaoEffect(camera));
+    const main = new EffectPass(camera, new VignetteEffect());
     const passes: Pass[] = [new RenderPass(new THREE.Scene(), camera), main];
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain, {
       cam: camera, renderer: {}, composer: { passes }, bloom: new BloomEffect(), tiltShift: new TiltShiftEffect(),
-      vignette: new VignetteEffect(), tiltNear: 260, tiltFar: 700, lutAge: 0,
+      vignette: new VignetteEffect(), tiltNear: 260, tiltFar: 700,
     });
     const tod = new TimeOfDay();
     const check = () => {
@@ -322,20 +254,13 @@ describe("PostChain pass order", () => {
     return { renderer, composer, chain, main, fxaa, fxaaScene, fsr: fsr as import("./shaders/fsr1").Fsr1Pass, gl, screen };
   }
 
-  it("blits stable depth at render resolution and draws once to screen across FXAA and FSR1 handoffs", async () => {
-    const { renderer, composer, chain, main, fxaa, fxaaScene, fsr, gl, screen } = await scaledComposer();
+  it("draws once to screen at render resolution across FXAA and FSR1 handoffs", async () => {
+    const { renderer, composer, chain, main, fxaa, fxaaScene, fsr, screen } = await scaledComposer();
     const frame = (w: number, h: number, owner: THREE.Scene) => {
-      gl.blitFramebuffer.mockClear();
       screen.length = 0;
       composer.render(1 / 60);
-      expect(gl.blitFramebuffer).toHaveBeenCalledOnce();
-      expect(gl.blitFramebuffer.mock.calls[0].slice(0, 8)).toEqual([0, 0, w, h, 0, 0, w, h]);
       expect(screen).toHaveLength(1);
       expect(screen[0]).toBe(owner);
-      expect(main.getDepthTexture()).toBe(chain.gtao.aoMat.uniforms.tDepth.value);
-      expect(main.getDepthTexture()).toBe(chain.godRays.maskMat.uniforms.tDepth.value);
-      expect(main.getDepthTexture()).not.toBe(composer.inputBuffer.depthTexture);
-      expect(main.getDepthTexture()).not.toBe(composer.outputBuffer.depthTexture);
       for (const pass of [main, fxaa]) {
         const { uniforms } = pass.fullscreenMaterial as THREE.ShaderMaterial;
         expect(uniforms.texelSize.value.toArray()).toEqual([1 / w, 1 / h]);
@@ -496,14 +421,11 @@ describe("PostChain pass order", () => {
     addedFsr.dispose();
   });
 
-  it("shares post-grade depth ink and one FXAA pass across tiers and prepares both FXAA outputs at boot", async () => {
+  it("shares one FXAA pass across tiers and prepares both FXAA outputs at boot", async () => {
     const { composer, chain, main, fxaa, fxaaScene, fsr } = await scaledComposer();
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1)).toBe(true);
     const effects = (pass: Pass) => (pass as unknown as { effects: unknown[] }).effects;
-    expect(effects(main).at(-1)).toBe(chain.dither);
-    expect(main.getDepthTexture()).toBeInstanceOf(THREE.DepthTexture);
-    const shader = (main.fullscreenMaterial as THREE.ShaderMaterial).fragmentShader;
-    expect(shader.match(/MainImage\(color0, UV, [^)]+\)/g)?.at(-1)).toBe("MainImage(color0, UV, depth, color1)");
+    expect(effects(main).at(-1)).toBe(chain.vignette);
     expect(effects(fxaa)).toEqual([expect.any(FXAAEffect)]);
     const prep = chain.preparationEntries();
     expect(prep.entries.filter((e) => e.root === fxaaScene).map((e) => e.target())).toEqual([null, composer.outputBuffer]);
@@ -512,7 +434,6 @@ describe("PostChain pass order", () => {
     const version = fxaa.fullscreenMaterial.version;
     for (const tier of ["low", "medium", "high"] as const) {
       chain.setQuality(TIERS[tier]);
-      expect(chain.dither.uniforms.get("uTooth")!.value === 0).toBe(tier === "low");
       expect(fxaa.fullscreenMaterial.version).toBe(version);
       expect(composer.passes.filter((p) => p.renderToScreen)).toEqual([fsr]);
     }
@@ -521,69 +442,6 @@ describe("PostChain pass order", () => {
     prep.dispose();
     chain.dispose();
     composer.dispose();
-  });
-});
-
-describe("half-res GTAO effect", () => {
-  it("scales slice/step counts across quality tiers and skips GPU passes completely when off (low tier)", () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const cam = new THREE.PerspectiveCamera(25, 1.6, 5, 9000);
-    const gtao = new GtaoEffect(cam);
-    const depth = new THREE.DepthTexture(1600, 1000);
-    gtao.setDepthTexture(depth);
-    gtao.setSize(1600, 1000);
-    expect([gtao.aoTargetA.width, gtao.aoTargetA.height]).toEqual([800, 500]);
-    expect([gtao.aoTargetB.width, gtao.aoTargetB.height]).toEqual([800, 500]);
-
-    const renderer = {
-      autoClear: true,
-      getRenderTarget: () => null,
-      setRenderTarget: vi.fn(),
-      render: vi.fn(),
-    } as unknown as THREE.WebGLRenderer;
-    const input = new THREE.WebGLRenderTarget(1600, 1000);
-
-    // High: 4 dirs × 3 steps, 3 half-res passes (AO + bilateral blur H + V)
-    gtao.setQuality(TIERS.high.gtao);
-    expect(gtao.active).toBe(true);
-    expect(gtaoDirsFor("high")).toBe(4);
-    expect(gtaoStepsFor("high")).toBe(3);
-    expect(gtao.aoMat.uniforms.uDirs.value).toBe(4);
-    expect(gtao.aoMat.uniforms.uSteps.value).toBe(3);
-    gtao.update(renderer, input);
-    expect(renderer.render).toHaveBeenCalledTimes(3);
-
-    // Medium: 2 dirs × 2 steps, still half-res + bilateral blur
-    vi.mocked(renderer.render).mockClear();
-    gtao.setQuality(TIERS.medium.gtao);
-    expect(gtao.active).toBe(true);
-    expect(gtao.aoMat.uniforms.uDirs.value).toBe(2);
-    expect(gtao.aoMat.uniforms.uSteps.value).toBe(2);
-    gtao.update(renderer, input);
-    expect(renderer.render).toHaveBeenCalledTimes(3);
-
-    // Low: cleanly bypassed (zero renders, zero strength)
-    vi.mocked(renderer.render).mockClear();
-    gtao.setQuality(TIERS.low.gtao);
-    expect(gtao.active).toBe(false);
-    expect(gtao.uniforms.get("uAoStrength")!.value).toBe(0);
-    gtao.update(renderer, input);
-    expect(renderer.render).not.toHaveBeenCalled();
-
-    // Time-of-day chromatic tinting keeps strength 0 on low and positive on high
-    const tod = new TimeOfDay();
-    tod.hour = 12;
-    gtao.syncTimeOfDay(cam, tod);
-    expect(gtao.uniforms.get("uAoStrength")!.value).toBe(0);
-    gtao.setQuality(TIERS.high.gtao);
-    gtao.syncTimeOfDay(cam, tod);
-    expect(gtao.uniforms.get("uAoStrength")!.value).toBeGreaterThan(0.7);
-    const noonPow = (gtao.uniforms.get("uAoPower")!.value as THREE.Vector3).clone();
-    expect(noonPow.x).toBeGreaterThan(noonPow.z); // cool cerulean crevice tint in daylight
-
-    input.dispose();
-    depth.dispose();
-    gtao.dispose();
   });
 });
 
@@ -609,8 +467,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer: {}, composer, cam, worldScene: scene, bloom, main: mainMarker, sealed: false, wb: null, wbCtx: null,
       fsrPass: null, fxaaPass: { renderToScreen: false }, unregFsrPrep: [], fsrBatch: null,
-      depthPrepass: undefined, gtao: undefined, godRays: undefined,
-      gradeLut: { dispose: vi.fn() }, scrub: { dispose: vi.fn() },
+      depthPrepass: undefined, scrub: { dispose: vi.fn() },
     });
     const ctx = { services: new Map(), tierScopes } as unknown as EngineContext;
     const pipeline = chain.enableWoodblock(mod, ctx);
@@ -625,25 +482,14 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     bloom.dispose();
   });
 
-  it("prepareGrade binds the preparation service but skips the LUT bake on woodblock harbours", async () => {
+  it("bindPreparation binds the preparation service for woodblock boots", () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const chain = Object.create(PostChain.prototype) as PostChain;
-    const request = vi.fn(async () => {});
     const preparation = { submit: vi.fn(), stageTexture: vi.fn() };
-    const ctx = { services: new Map([["preparation", preparation]]), timeOfDay: new TimeOfDay() } as unknown as EngineContext;
-    Object.assign(chain as unknown as Record<string, unknown>, {
-      wb: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
-      preparation: undefined, gradeLut: { request }, lutKey: new Float32Array(15), lutAge: 9,
-    });
-    await chain.prepareGrade(ctx);
-    expect(request).not.toHaveBeenCalled();
+    const ctx = { services: new Map([["preparation", preparation]]) } as unknown as EngineContext;
+    Object.assign(chain as unknown as Record<string, unknown>, { preparation: undefined });
+    chain.bindPreparation(ctx);
     expect((chain as unknown as { preparation: unknown }).preparation).toBe(preparation);
-    expect((chain as unknown as { lutAge: number }).lutAge).toBe(9);
-    // legacy (v1/v2) still bakes the opening 32³ LUT
-    (chain as unknown as { wb: unknown }).wb = null;
-    await chain.prepareGrade(ctx);
-    expect(request).toHaveBeenCalledOnce();
-    expect((chain as unknown as { lutAge: number }).lutAge).toBe(0);
   });
 
   it("passes the composer render DPR to the washi finish, not the FSR display pixel ratio", () => {

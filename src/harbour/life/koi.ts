@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { HarbourMaterials } from "../world/materials";
 import { buildGeometry, chainedKitMaterial, newPartMesh, type PartMesh } from "./figure-kit";
-import { rng } from "./walkways";
+import { rng } from "./rng";
 
 /**
  * KOI (Phase 4, v3 archipelago) — declared decorative. A dozen woodblock koi glide lazily round the Stroll Garden's

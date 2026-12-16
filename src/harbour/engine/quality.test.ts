@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { backingDpr, backingLimitsFor, TIERS, initialRungFor, ladderFor, parseTier } from "./quality";
-import { gradePixel } from "./post";
-import type { Grade } from "./time-of-day";
 
 describe("quality ladder", () => {
   it("never renders above the device pixel ratio and dedupes rungs", () => {
@@ -77,21 +75,5 @@ describe("hard backing limits", () => {
     const dpr = backingDpr(width, height, 2, { width: 16384, height: 16384 });
     expect(Math.floor(width * dpr) * Math.floor(height * dpr)).toBeLessThanOrEqual(4_000_000);
     expect(dpr).toBeCloseTo(Math.sqrt(4_000_000 / (width * height)));
-  });
-});
-
-describe("hue-selective grade", () => {
-  const base: Grade = { lift: [1, 1, 1], gamma: [1, 1, 1], gain: [1, 1, 1], saturation: 1, contrast: 1 };
-  const chroma = (c: [number, number, number]) => Math.max(...c) - Math.min(...c);
-  it("blueSat calms the sea without touching a red roof", () => {
-    const sea: [number, number, number] = [0.1, 0.4, 0.6], roof: [number, number, number] = [0.7, 0.25, 0.15];
-    const g = { ...base, blueSat: 0.8 };
-    expect(chroma(gradePixel(sea, g))).toBeLessThan(chroma(gradePixel(sea, base)) - 0.05);
-    expect(chroma(gradePixel(roof, g))).toBeCloseTo(chroma(gradePixel(roof, base)), 5);
-  });
-  it("shadowSat desaturates dark tones but leaves bright warm lights", () => {
-    const g = { ...base, shadowSat: 0.5 };
-    expect(chroma(gradePixel([0.05, 0.08, 0.16], g))).toBeLessThan(chroma(gradePixel([0.05, 0.08, 0.16], base)));
-    expect(chroma(gradePixel([1, 0.7, 0.4], g))).toBeCloseTo(chroma(gradePixel([1, 0.7, 0.4], base)), 5);
   });
 });

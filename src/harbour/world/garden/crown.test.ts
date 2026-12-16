@@ -1,6 +1,5 @@
 import { Raycaster, Vector3 } from "three";
 import { expect, it } from "vitest";
-import { paths } from "../../../../public/harbour/walkways.json";
 import data from "../../data/layout.json";
 import type { HarbourLayout } from "../../layout/types";
 import { LightsStore } from "../../lights/lights-service";
@@ -32,28 +31,6 @@ it("leaves the existing cottage, lamps and civic anchors free", () => {
     expect(inCrown(x, z, layout)).toBe(false);
   }
   expect(buildCrown()).toEqual([]);
-});
-
-it("keeps the upper lane clear across its full width", () => {
-  const [masonry] = buildCrown(undefined, layout);
-  const ray = new Raycaster(), side = new Vector3();
-  for (const { kind, pts, w } of paths) {
-    if (kind !== "lane" && kind !== "stair") continue;
-    for (let i = 1; i < pts.length; i++) {
-      if (Math.max(pts[i - 1][1], pts[i][1]) < 18) continue;
-      const a = new Vector3().fromArray(pts[i - 1]), b = new Vector3().fromArray(pts[i]);
-      ray.far = a.distanceTo(b);
-      ray.ray.direction.subVectors(b, a).normalize();
-      side.set(ray.ray.direction.z, 0, -ray.ray.direction.x).normalize();
-      for (const offset of [-w / 2, 0, w / 2]) {
-        for (const height of [0.25, 2.4]) {
-          ray.ray.origin.copy(a).addScaledVector(side, offset);
-          ray.ray.origin.y += height;
-          expect(ray.intersectObject(masonry)).toHaveLength(0);
-        }
-      }
-    }
-  }
 });
 
 it("confines both solar reliefs on each wall to the first tier, clear of the central bays", () => {

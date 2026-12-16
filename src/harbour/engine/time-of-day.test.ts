@@ -2,7 +2,6 @@ import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAY_AIR, DEFAULT_KEYFRAMES, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay, seasonalKeyHour, type LightPreset } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
-import { SKY_BAND_GLSL, SKY_GRADIENT_DEG, SKY_LIFT, SKY_LIFT_DEG } from "../sky/sky-glsl";
 
 describe("local hour cache", () => {
   beforeEach(() => vi.stubGlobal("location", { search: "", hash: "" }));
@@ -99,14 +98,6 @@ describe("E03a hero value lock", () => {
     expect(key(22).haze).toBe("#151C30");
   });
 
-  it("gives the sky band a steeper gradient and a horizon lift confined below 1°", () => {
-    expect(SKY_GRADIENT_DEG).toBeLessThanOrEqual(4.5);
-    expect(SKY_LIFT_DEG).toBeLessThanOrEqual(1);
-    expect(SKY_LIFT).toBeLessThan(0.35);
-    expect(SKY_BAND_GLSL).toContain(`clamp(e / ${SKY_GRADIENT_DEG.toFixed(2)}, 0.0, 1.0)`);
-    expect(SKY_BAND_GLSL).toContain(`smoothstep(0.0, ${SKY_LIFT_DEG.toFixed(2)}, e)`);
-    expect(SKY_BAND_GLSL).not.toContain("e / 6.5");
-  });
 });
 
 describe("decorative light preview", () => {

@@ -1,6 +1,5 @@
 import { CIVIC_BASE, type CivicManifest } from "../civic/assemble";
 import { KIT_BASE, type KitManifest } from "../fleet/hull-kit";
-import { ISLAND_URL, TERRAIN_SPLAT_URL, TERRAIN_TOPO_URL } from "../world/island-system";
 import { LIGHTHOUSE_URL } from "../world/lighthouse-system";
 import layoutUrl from "../data/layout.json?url";
 import type { HarbourLayout } from "../layout/types";
@@ -11,13 +10,11 @@ import type { QualityTier } from "./quality";
 import { transport } from "./transport";
 
 export const VEGETATION_URL = "/harbour/flora/vegetation.glb";
-export const VEGETATION_INSTANCES_URL = "/harbour/flora/vegetation-instances.bin";
 /**
  * v3 archipelago lattice trees (HBVG v1 over vegetation.glb's 18 prototypes, compiled by scripts/harbour/archipelago).
  * Never part of the first-frame preload: the woodblock VegetationSystem fetches it once the decorations frontier opens.
  */
 export const ARCHIPELAGO_FLORA_URL = "/harbour/archipelago-flora.bin";
-export const GROUNDCOVER_URL = "/harbour/groundcover.bin";
 /**
  * v3 archipelago ground cover (HBGC v1 over groundcover-kit.ts's 7 archetypes, compiled by scripts/harbour/archipelago).
  * Never part of the first-frame preload: the lazy GroundCoverSystem fetches it once the decorations frontier opens
@@ -58,13 +55,12 @@ export async function consumeBinary(assets: AssetStore, url: string): Promise<Ar
 }
 
 /**
- * Start every GLB and terrain/flora/ground-cover data payload the first frame needs (island, terrain splat/topo maps,
- * vegetation prototypes + instance table, ground-cover instances, lighthouse, the civic plots, the hull kit) at engine creation,
- * instead of system by system as each init reaches it. Bytes only for GLBs: parsing stays in each system's
- * init. The terrain maps, flora/ground-cover payloads, their lazy runtime chunks, and the civic/kit GLBs follow the
- * island's bytes: the island parses first, so it should land first without competing for HTTP/1.1 slots, and the
- * follow-up payloads download while it parses. Runs inside the Engine, so blocked viewports (which never construct one)
- * fetch nothing.
+ * Start every GLB and data payload the first frame needs on the v3 archipelago (lighthouse, the archipelago cells,
+ * the occlusion BVH, the civic plots, the hull kit, and the lazy runtime chunks for the woodblock press, sky, sea,
+ * weather and monuments) at engine creation, instead of system by system as each init reaches it. Bytes only for
+ * GLBs: parsing stays in each system's init. Flora and ground-cover payloads stay off the first frame: their lazy
+ * systems fetch them once the decorations frontier opens. Runs inside the Engine, so blocked viewports (which never
+ * construct one) fetch nothing.
  */
 export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "high"): void {
   if (assets.signal.aborted) return;
@@ -88,55 +84,29 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
     });
   };
   void layoutP.then((layout) => {
-    if (assets.signal.aborted) return;
-    if (layout?.version === 3) {
-      const cells = layout.archipelago?.cells ?? [];
-      const worldReady = Promise.all(cells.map((url) => assets.prefetch(url)));
-      if (layout.archipelago?.occlusionBvh) void prefetchBinary(assets, layout.archipelago.occlusionBvh).catch(() => {});
-      void import("../engine/woodblock-post").catch(() => {});
-      void import("../world/woodblock-materials").catch(() => {});
-      void import("../world/waterfalls").catch(() => {});
-      void import("../sky/woodblock-sky").catch(() => {});
-      void import("../ocean/ocean-material").catch(() => {});
-      void import("../ocean/shaders/surface").catch(() => {});
-      void import("../ocean/wake-collars").catch(() => {});
-      if (initialTier !== "low") {
-        void import("../ocean/projected-grid").catch(() => {});
-        void import("../ocean/wake-ribbons").catch(() => {});
-        if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
-      }
-      void import("../ocean/sail-reflections").catch(() => {});
-      void import("../world/port-monuments").catch(() => {});
-      void import("../weather/precip").catch(() => {});
-      void import("../weather/lightning").catch(() => {});
-      void import("../weather/rainbow").catch(() => {});
-      // On v3 the cell GLBs are ~550 KB total (vs 1.63 MB v2 island), so civic/kit packs can start immediately.
-      // Only the eager LOD pack is prefetched here: full hulls are deferred until after reveal / a close view.
-      prefetchCivicAndKit(Promise.resolve(), layout, true);
-      void worldReady;
-      return;
+    if (assets.signal.aborted || layout?.version !== 3) return;
+    const cells = layout.archipelago?.cells ?? [];
+    const worldReady = Promise.all(cells.map((url) => assets.prefetch(url)));
+    if (layout.archipelago?.occlusionBvh) void prefetchBinary(assets, layout.archipelago.occlusionBvh).catch(() => {});
+    void import("../engine/woodblock-post").catch(() => {});
+    void import("../world/woodblock-materials").catch(() => {});
+    void import("../world/waterfalls").catch(() => {});
+    void import("../sky/woodblock-sky").catch(() => {});
+    void import("../ocean/ocean-material").catch(() => {});
+    void import("../ocean/shaders/surface").catch(() => {});
+    void import("../ocean/wake-collars").catch(() => {});
+    if (initialTier !== "low") {
+      void import("../ocean/projected-grid").catch(() => {});
+      void import("../ocean/wake-ribbons").catch(() => {});
+      if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
     }
-    const island = assets.prefetch(ISLAND_URL);
-    void island.then(() => {
-      if (assets.signal.aborted) return;
-      for (const u of [TERRAIN_SPLAT_URL, TERRAIN_TOPO_URL]) void assets.texture(u, false).catch(() => {});
-      void assets.prefetch(VEGETATION_URL);
-      void prefetchBinary(assets, VEGETATION_INSTANCES_URL).catch(() => {});
-      void prefetchBinary(assets, GROUNDCOVER_URL).catch(() => {});
-      void import("../world/shaders/terrain").catch(() => {});
-      void import("../ocean/ocean-material").catch(() => {});
-      void import("../world/vegetation-system").catch(() => {});
-      void import("../world/groundcover-system").catch(() => {});
-      void import("../ocean/wake-collars").catch(() => {});
-      if (initialTier !== "low") {
-        void import("../ocean/projected-grid").catch(() => {});
-        void import("../ocean/wake-ribbons").catch(() => {});
-        if (extraEnabled("spray")) void import("../ocean/spray-system").catch(() => {});
-      }
-      void import("../weather/precip").catch(() => {});
-      void import("../weather/lightning").catch(() => {});
-      void import("../weather/rainbow").catch(() => {});
-    });
-    prefetchCivicAndKit(island, layout, true);
+    void import("../ocean/sail-reflections").catch(() => {});
+    void import("../world/port-monuments").catch(() => {});
+    void import("../weather/precip").catch(() => {});
+    void import("../weather/lightning").catch(() => {});
+    void import("../weather/rainbow").catch(() => {});
+    // Only the eager LOD pack is prefetched here: full hulls are deferred until after reveal / a close view.
+    prefetchCivicAndKit(Promise.resolve(), layout, true);
+    void worldReady;
   });
 }
