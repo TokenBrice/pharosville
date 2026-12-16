@@ -30,10 +30,9 @@ import { GC_ARCHETYPES, GROUNDCOVER_FILE } from "./groundcover";
 import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 import {
-  BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_STACKS, CoveGround, coveStackOutline, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
+  BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_STACKS, CoveGround, coveStackOutline, DECREE_RANKS, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
   propFootprint, restY, SHELF_FLOOR, slotEnvelope, slotFootprint, slotPostMargin, TAIL_RANK, type CoveProp, type CoveSlotSpec,
 } from "./cove";
-import deadRegister from "../../../shared/data/dead-stablecoins.json";
 import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
 import { formFor, heroForm, heroSpread, isHero, KIT_PLAN, TIER_SPREAD } from "../../../src/harbour/fleet/wreck-forms";
 
@@ -140,8 +139,8 @@ export function witness(w: World, coast: CoastGrid) {
   for (const p of w.zones.reserveAnchorage!.slots) add("reserve", "reserve/" + feet.length, "large", p, 0, 2.5 + envelope("large").radius);
   // Wreck Cove's slots lie on its strand and shelf, kept apart by their own footprints (checkWreckCove): counted here
   totals.wreck = w.zones.wreckCove!.slots.length;
-  assert(totals.shoals === 20 && totals.reserve === 20 && totals.wreck >= deadRegister.length,
-    `Wreck Cove holds ${totals.wreck} slots for ${deadRegister.length} dead`);
+  assert(totals.shoals === 20 && totals.reserve === 20 && totals.wreck >= COVE_REGISTER.length,
+    `Wreck Cove holds ${totals.wreck} slots for ${COVE_REGISTER.length} dead`);
   return { core, all: feet.length, totals, counts, feet };
 }
 
@@ -396,12 +395,12 @@ export function checkWreckCove(w: World) {
   const slots = cove.slots as CoveSlotSpec[], ground = new CoveGround();
   const g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
   // the register: ranked by peak cap as the runtime ranks it
-  const ranked = [...deadRegister].sort((a, b) => ((b as { peakMcap?: number }).peakMcap ?? 0) - ((a as { peakMcap?: number }).peakMcap ?? 0));
-  const heroes = ranked.filter(d => isHero((d as { peakMcap?: number }).peakMcap)).length;
+  const ranked = COVE_RANKED;
+  const heroes = ranked.filter(d => isHero(d.peakMcap)).length;
   assert(heroes <= HERO_SLOTS, `${heroes} heroes ($1B+) for ${HERO_SLOTS} hero slots`);
   for (const [i, d] of ranked.entries()) if (i + 1 > TAIL_RANK)
-    assert(causeFamily(d as Parameters<typeof causeFamily>[0]) !== "decree", `Decree coin ${d.id} at tail rank ${i + 1}`);
-  assert(slots.length >= deadRegister.length, `Wreck Cove holds ${slots.length} slots for ${deadRegister.length} dead`);
+    assert(causeFamily(d) !== "decree" || DECREE_RANKS.has(i + 1), `Decree coin ${d.id} at non-decree tail rank ${i + 1}`);
+  assert(slots.length >= COVE_REGISTER.length, `Wreck Cove holds ${slots.length} slots for ${COVE_REGISTER.length} dead`);
   assert.deepEqual(slots.map(s => s.rank).sort((a, b) => a - b), slots.map((_, i) => i + 1), "Wreck ranks 1..n once each");
   assert.equal(new Set(slots.map(s => s.id)).size, slots.length, "Wreck slot ids unique");
   const feet = slots.map(s => slotFootprint(s, 0));
@@ -436,7 +435,7 @@ export function checkWreckCove(w: World) {
     assert(c.board >= BOARD_CLEAR && c.lamp >= LAMP_CLEAR, `${p.id} (rank ${p.rank}, ${p.item}) epitaph board ${c.board.toFixed(2)} m / lamp ${c.lamp.toFixed(2)} m over the ground`);
     boardLow = Math.min(boardLow, c.board); lampLow = Math.min(lampLow, c.lamp); boards++;
   }
-  assert.equal(boards, deadRegister.length, "Every dead coin has one epitaph board staged");
+  assert.equal(boards, COVE_REGISTER.length, "Every dead coin has one epitaph board staged");
   const posts = cove.memorialArc;
   assert.equal(posts.length, COVE_POSTS, "Memorial posts");
   assert.deepEqual(posts.map(p => p.rank).sort((a, b) => a - b), posts.map((_, i) => i + 1), "Memorial ranks");
@@ -489,10 +488,9 @@ export function checkWreckCove(w: World) {
  * the memorial ranks' posts on the arc.
  */
 export function registerPosts(slots: CoveSlotSpec[], arc: ReadonlyArray<{ rank: number; position: Vec3; headingRad: number; scale?: number }>) {
-  type Dead = { id: string; peakMcap?: number | null };
-  const dead = [...deadRegister as Dead[]].sort((a, b) => (b.peakMcap ?? 0) - (a.peakMcap ?? 0) || (a.id < b.id ? -1 : 1));
+  const dead = COVE_RANKED;
   const bySlot = [...slots].sort((a, b) => a.rank - b.rank), n = Math.min(dead.length, bySlot.length);
-  const logCap = (d: Dead) => Math.log10(Math.max(1e5, d.peakMcap ?? 1e5));
+  const logCap = (d: { peakMcap?: number | undefined }) => Math.log10(Math.max(1e5, d.peakMcap ?? 1e5));
   const tierOf = (i: number) => (i < 2 ? 0 : i < 4 ? 1 : i < 10 ? 2 : i < 22 ? 3 : 4);
   const span = new Map<number, [number, number]>();
   for (let i = 0; i < n; i++) { const v = logCap(dead[i]), k = tierOf(i), q = span.get(k) ?? [v, v]; span.set(k, [Math.min(q[0], v), Math.max(q[1], v)]); }
@@ -500,7 +498,7 @@ export function registerPosts(slots: CoveSlotSpec[], arc: ReadonlyArray<{ rank: 
   for (let i = Math.min(COVE_POSTS, arc.length); i < n; i++) {
     const sl = bySlot[i], d = dead[i], [a, b] = span.get(tierOf(i))!, t = b > a ? (logCap(d) - a) / (b - a) : 0.5, water = sl.sits === "water";
     const hero = isHero(d.peakMcap);
-    const [item, scale] = hero ? heroForm(sl.kit, sl.scale) : formFor(causeFamily(d as Parameters<typeof causeFamily>[0]), sl.kit, sl.scale, water);
+    const [item, scale] = hero ? heroForm(sl.kit, sl.scale) : formFor(causeFamily(d), sl.kit, sl.scale, water);
     const spread = hero ? heroSpread(d.peakMcap) : TIER_SPREAD[0] + (TIER_SPREAD[1] - TIER_SPREAD[0]) * t;
     out.push({ id: d.id, rank: i + 1, item, x: sl.position[0], z: sl.position[2], h: sl.headingRad, scale: scale * spread, water });
   }

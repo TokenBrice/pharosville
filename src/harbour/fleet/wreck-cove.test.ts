@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HullClass } from "../layout/types";
 import { isAlarmScarlet } from "../world/woodblock-palette";
-import register from "@shared/data/dead-stablecoins.json";
+import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
 import { causeFamily } from "../ui/cemetery-classify";
@@ -141,15 +141,16 @@ describe("Wreck Cove stories", () => {
     expect(of("decree-0").scale).toBeCloseTo(heroSpread(2.3e10), 9);
   });
 
-  it("stages the whole register on the island's cove: every dead coin a wreck, the four heroes great hulks", () => {
+  it("stages the whole 135-coin register on the island's cove: every dead coin a wreck, the five heroes great hulks", () => {
     const cove = (layout as unknown as { zones: { wreckCove: {
       slots: Array<{ id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank: number; kit: string; scale: number; sits: "sand" | "water" }>;
       memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
       props: Array<{ kind: string; position: [number, number, number]; headingRad: number; scale?: number; lit?: boolean }>;
     } } }).zones.wreckCove;
     const deadAll: CoveDead[] = register.map((d) => ({ id: d.id, name: d.name, symbol: d.symbol, deathDate: d.deathDate,
-      peakMcap: (d as { peakMcap?: number }).peakMcap ?? null, family: causeFamily(d as Parameters<typeof causeFamily>[0]) }));
-    expect(cove.slots.length).toBeGreaterThanOrEqual(110);
+      peakMcap: d.peakMcap ?? null, family: causeFamily(d as Parameters<typeof causeFamily>[0]) }));
+    expect(deadAll).toHaveLength(135);
+    expect(cove.slots.length).toBe(135);
     expect(cove.slots.length).toBeGreaterThanOrEqual(deadAll.length);
     const slotsIn: CoveSlot[] = cove.slots.map((s) => ({ id: s.id, cls: s.class, x: s.position[0], z: s.position[2], h: s.headingRad, rank: s.rank, kit: s.kit, scale: s.scale, sits: s.sits }));
     const arc = cove.memorialArc.map((m) => ({ rank: m.rank, x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? MEMORIAL_SCALE }));
@@ -158,10 +159,10 @@ describe("Wreck Cove stories", () => {
     expect(wrecks.length).toBe(deadAll.length);
     expect(new Set(wrecks.map((p) => p.coin!.id)).size).toBe(deadAll.length);
     const heroes = deadAll.filter((d) => isHero(d.peakMcap)).map((d) => d.symbol).sort();
-    expect(heroes).toEqual(["BUSD", "FEI", "USDN", "UST"]);
+    expect(heroes).toEqual(["BUSD", "FEI", "MIM", "USDN", "UST"]);
     for (const w of wrecks) expect(w.item === "wreck_great_hulk", w.coin!.symbol).toBe(isHero(w.coin!.peakMcap) || w.coin!.family === "decree");
-    // the heroes take the first four slots (the biggest), on the strand and in the shallows
-    expect(wrecks.filter((w) => w.rank < 4).map((w) => w.coin!.symbol).sort()).toEqual(heroes);
+    // the five heroes take the first five slots (the biggest), on the strand and in the shallows
+    expect(wrecks.filter((w) => w.rank < 5).map((w) => w.coin!.symbol).sort()).toEqual(heroes);
     // no sand wreck below -1 m: authored resting heights (validate.ts proves them against the cove's mesh)
     for (const s of cove.slots.filter((s) => s.sits === "sand")) expect(s.position[1], s.id).toBeGreaterThanOrEqual(-1);
     // the memorial: 20 lit posts on the ridge for the top 20

@@ -88,20 +88,20 @@ describe("water wrecks stay readable above the sea", () => {
 });
 
 describe("Wreck Cove overflow (more dead than authored slots)", () => {
-  // a strand of 110 authored slots: sand at z < 0, the sea beyond; the long tail of small boats 8 m apart
-  const slots: CoveSlot[] = Array.from({ length: 110 }, (_, i) => ({
+  // a strand of 135 authored slots: sand at z < 0, the sea beyond; the long tail of small boats 9 m apart
+  const slots: CoveSlot[] = Array.from({ length: 135 }, (_, i) => ({
     id: `s${i}`, cls: i < 22 ? "medium" : "skiff", x: (i % 22) * 9, z: -6 - Math.floor(i / 22) * 9, h: Math.PI / 2,
     rank: i + 1, kit: i < 22 ? "wreck_capsized" : "wreck_skiff", scale: i < 22 ? 0.6 : 0.6, sits: "sand",
   }) as CoveSlot);
   const env = { coast: (_x: number, z: number) => z, ground: (_x: number, z: number) => (z < 0 ? 1 : -2), inside: (x: number) => x > -60 && x < 260 };
   const dead = (n: number): CoveDead[] => Array.from({ length: n }, (_, i) => ({ id: `d${i}`, name: `D${i}`, symbol: `D${i}`, deathDate: "2022-05", peakMcap: 10 ** (8.9 - i * 0.02) }));
 
-  it.each([110, 111, 112])("stages %s dead without laying one across a neighbour or under the sea", (n) => {
+  it.each([135, 136, 137])("stages %s dead without laying one across a neighbour or under the sea", (n) => {
     const pieces = composeCove(dead(n), slots, env).filter((p) => p.coin && p.item !== "wreck_cove_epitaph");
     expect(pieces.length).toBe(n);
     expect(new Set(pieces.map((p) => p.coin!.id)).size).toBe(n);
-    const extra = pieces.filter((p) => p.rank >= 110);
-    expect(extra).toHaveLength(n - 110);
+    const extra = pieces.filter((p) => p.rank >= 135);
+    expect(extra).toHaveLength(n - 135);
     for (const p of extra) {
       expect(p.water).toBe(false);
       expect(env.ground(p.x, p.z)).toBeGreaterThanOrEqual(0.2);
@@ -114,7 +114,7 @@ describe("Wreck Cove overflow (more dead than authored slots)", () => {
     // a strand with no dry ground left beside its tail
     const wet = { ...env, ground: () => -2, coast: () => 5 };
     expect(overflowSlots(slots, 2, wet)).toEqual([]);
-    const pieces = composeCove(dead(112), slots, wet).filter((p) => p.coin && p.item !== "wreck_cove_epitaph");
-    expect(pieces.length).toBe(110);
+    const pieces = composeCove(dead(137), slots, wet).filter((p) => p.coin && p.item !== "wreck_cove_epitaph");
+    expect(pieces.length).toBe(135);
   });
 });

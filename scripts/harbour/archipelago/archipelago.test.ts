@@ -31,15 +31,14 @@ import {
   BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
 import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
-import deadRegister from "../../../shared/data/dead-stablecoins.json";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import { getBounds, NodeIO } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
 import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 import {
-  BOARD_CLEAR, COVE, COVE_GAP, COVE_POSTS, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveMesh, coveOutline, coveStackRings, epitaphPose, LAMP_CLEAR,
-  pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
+  BOARD_CLEAR, COVE, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveMesh, coveOutline, coveStackRings,
+  DECREE_RANKS, epitaphPose, familiesFor, LAMP_CLEAR, pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
 } from "./cove";
 import { checkWreckCove, onShelf, registerPosts, ringGap } from "./validate";
 
@@ -84,7 +83,7 @@ describe("Archipelago v3 offline compiler", () => {
     expect(result.all).toBe(result.core + 40);
     expect(w.zones.shoals!.slots).toHaveLength(20);
     expect(w.zones.reserveAnchorage!.slots).toHaveLength(20);
-    expect(w.zones.wreckCove!.slots.length).toBeGreaterThanOrEqual(deadRegister.length);
+    expect(w.zones.wreckCove!.slots.length).toBeGreaterThanOrEqual(COVE_REGISTER.length);
     expect(result.totals.wreck).toBe(w.zones.wreckCove!.slots.length);
     for (const [id, counts] of Object.entries(capacity)) for (const [cls, n] of Object.entries(counts))
       expect(result.counts[id][cls] ?? 0).toBeGreaterThanOrEqual(n);
@@ -955,11 +954,24 @@ describe("Wreck Cove (Wave 2)", () => {
     expect(w.labels.find((l) => l.id === "wreck-cove")!.anchor[0]).toBeGreaterThan(COVE.center[0] + COVE.rIn * 0.5);
   });
 
-  it("authors 110+ ranked slots, the 20-post memorial and the cove's props, every one apart", () => {
+  it("authors 135 ranked slots for the merged dead + frozen register, the 20-post memorial and the cove's props, every one apart", () => {
+    expect(COVE_SLOTS).toBe(135);
+    expect(COVE_REGISTER).toHaveLength(135);
+    expect(COVE_RANKED.filter((d) => isHero(d.peakMcap)).map((d) => d.symbol)).toEqual(["BUSD", "UST", "MIM", "FEI", "USDN"]);
+    expect([...DECREE_RANKS].sort((a, b) => a - b)).toEqual([1, 13, 45, 52, 56, 79]);
+    expect(familiesFor(45)).toContain("decree");
+    expect(familiesFor(44)).not.toContain("decree");
     expect(slots.length).toBe(COVE_SLOTS);
-    expect(slots.length).toBeGreaterThanOrEqual(110);
+    expect(slots.length).toBeGreaterThanOrEqual(COVE_REGISTER.length);
     expect(slots.filter((s) => s.kit === "wreck_great_hulk").map((s) => s.rank)).toEqual([1, 2, 3, 4]);
-    expect(deadRegister.filter((d) => isHero((d as { peakMcap?: number }).peakMcap))).toHaveLength(4);
+    expect(slots.find((s) => s.rank === 5)?.kit).toBe("wreck_merchant_sunk"); // fifth hero (USDN) slot
+    expect(COVE_RANKED[2].symbol).toBe("MIM"); // the frozen hero takes rank 3
+    for (const rank of [116, 122, 128, 134]) {
+      const slot = slots.find((s) => s.rank === rank);
+      expect(slot?.kit, `rank ${rank}`).toBe("wreck_dinghy");
+      expect(slot?.scale, `rank ${rank}`).toBe(0.58);
+    }
+    expect(COVE_REGISTER.filter((d) => isHero(d.peakMcap))).toHaveLength(5);
     expect(cove.memorialArc).toHaveLength(COVE_POSTS);
     expect(cove.props.map((p) => p.kind).sort()).toEqual([
       "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_gull_perches",
@@ -967,6 +979,10 @@ describe("Wreck Cove (Wave 2)", () => {
     ]);
     const report = checkWreckCove(w);
     expect(report.slots).toBe(slots.length);
+    expect(report.sand).toBe(30);
+    expect(report.water).toBe(105);
+    expect(report.heroes).toBe(5);
+    expect(report.boards).toBe(135);
     expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
     expect(report.sandLow).toBeGreaterThanOrEqual(-1);
     expect(report.fairway).toBeGreaterThan(6);
@@ -1004,10 +1020,10 @@ describe("Wreck Cove (Wave 2)", () => {
     // the composer kept every slot's posts clear, and the validator holds the whole shipped register to it
     for (const s of slots) expect(slotPostMargin(g, s), s.id).toBeGreaterThanOrEqual(0);
     const posts = registerPosts(slots, cove.memorialArc);
-    expect(posts).toHaveLength(deadRegister.length);
+    expect(posts).toHaveLength(COVE_REGISTER.length);
     expect(posts.find((p) => p.id === "bean-bean-2024-05")).toBeDefined();
     const report = checkWreckCove(w);
-    expect(report.boards).toBe(deadRegister.length);
+    expect(report.boards).toBe(COVE_REGISTER.length);
     expect(report.boardLow).toBeGreaterThanOrEqual(BOARD_CLEAR);
     expect(report.lampLow).toBeGreaterThanOrEqual(LAMP_CLEAR);
     // put the Wave 2 BEAN slot back: the validator refuses it
