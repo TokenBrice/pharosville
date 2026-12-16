@@ -62,6 +62,16 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     if (existing) { existing.reasons.push(reason); return; }
     dependencies.set(url, { url, category, ledger, reasons: [reason] });
   };
+  const deferredPacks = new Map();
+  const addGeometry = (url, reason, ledger) => {
+    url = localUrl(url);
+    url = registry.models[url]?.url ?? registry.urls[url] ?? url;
+    if (/\/kit-full\.pack\.br$/.test(url)) {
+      if (!deferredPacks.has(url)) deferredPacks.set(url, { reason });
+      return;
+    }
+    add(url, "geometry", reason, /\/kit[^/]*\.pack\.br$/.test(url) ? "fleet" : ledger);
+  };
   add("/index.html", "shell", "document");
   for (const match of html.matchAll(/<(?:link|script)\b[^>]*>/gi)) {
     const a = attrs(match[0]), rel = (a["data-pv-preload"] ?? a.rel)?.toLowerCase();
@@ -76,7 +86,10 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     if (rel === "stylesheet") add(a.href, "shell", "stylesheet");
     if (rel === "preload") {
       preloads.push(a);
-      if (a.href) add(a.href, a.as === "fetch" ? "world-preload" : "shell", `${a.as} preload`);
+      if (a.href) {
+        if (a.href.endsWith(".pack.br")) addGeometry(a.href, `${a.as} preload`, "base");
+        else add(a.href, a.as === "fetch" ? "world-preload" : "shell", `${a.as} preload`);
+      }
       // Responsive poster alternatives are inventoried below, not all charged to a single frame.
       if (!a.href && a.imagesrcset) {
         const alternatives = a.imagesrcset.split(",").map((item) => item.trim().split(/\s+/));
@@ -100,16 +113,27 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     const pack = transportRef(manifest.pack);
     if (pack) add(localUrl(pack, base), "geometry", `eager pack in ${manifestUrl}`, manifest.hulls ? "fleet" : "base");
     for (const spec of specs) {
-      const refs = pack ? [] : [transportRef(spec.transport) ?? transportRef(spec.pack) ?? spec.url ?? spec.file,
-        transportRef(spec.lodTransport) ?? transportRef(spec.lod)];
-      for (const ref of refs.filter(Boolean)) {
+      if (pack) continue;
+      const fullRef = transportRef(spec.transport) ?? transportRef(spec.pack) ?? spec.url ?? spec.file;
+      const lodRef = transportRef(spec.lodTransport) ?? transportRef(spec.lod);
+      // Registry-built kit hulls split eager LOD transports from deferred full-hull transports (kit-lod vs kit-full).
+      const split = !!lodRef && !!spec.lodTransport;
+      const refs = split ? [[lodRef, false], [fullRef, true]] : [[fullRef, false], [lodRef, false]];
+      for (const [ref, deferred] of refs) {
+        if (!ref) continue;
         let url = localUrl(ref, base);
         // Generated registry transport is explicit; only unbuilt legacy manifests use gzip siblings.
         url = registry.models[url]?.url ?? registry.urls[url] ?? url;
         if (!spec.transport && !spec.pack && url.endsWith(".glb")) {
           try { await locate(`${url}.gz`); url += ".gz"; } catch { /* plain GLB transport */ }
         }
-        add(url, "geometry", `eager file in ${manifestUrl}`, manifest.hulls ? "fleet" : "base");
+        if (deferred || /\/kit-full\.pack\.br$/.test(url)) {
+          if (!deferredPacks.has(url)) deferredPacks.set(url, { reason: `deferred full-hull pack in ${manifestUrl}` });
+          continue;
+        }
+        const isPack = url.endsWith(".pack.br");
+        add(url, "geometry", isPack ? `eager pack in ${manifestUrl}` : `eager file in ${manifestUrl}`,
+          isPack && /\/kit[^/]*\.pack\.br$/.test(url) ? "fleet" : manifest.hulls ? "fleet" : "base");
       }
     }
   }
@@ -118,6 +142,8 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   if (!emblemMap) throw new Error("Missing fleet emblem metadata");
   add("/" + relative(publicDir, emblemMap).split(sep).join("/"), "metadata", "fleet emblem slots", "fleet");
   const legacyUrls = new Set(dependencies.keys());
+  // Deferred full-hull packs belong to the complete fleet ledger, not the first-frame frontier.
+  for (const [url, entry] of deferredPacks) add(url, "geometry", entry.reason, "fleet");
   const emitted = new Set((await walk(dist)).map((file) => "/" + relative(dist, file).split(sep).join("/")));
   const visited = new Set();
   for (const dependency of dependencies.values()) {

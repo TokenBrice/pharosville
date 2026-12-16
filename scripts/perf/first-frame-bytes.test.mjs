@@ -41,3 +41,61 @@ test("dependency growth changes totals while preserving the old ledger and budge
     assert.equal(grown.ledgers.base.storedBytes + grown.ledgers.fleet.storedBytes, grown.totals.firstFrameStoredBytes);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("classifies kit-lod as eager geometry and kit-full only in the complete fleet ledger", async () => {
+  const dir = await mkdtemp(resolve(tmpdir(), "pv-byte-split-"));
+  try {
+    const dist = resolve(dir, "dist"), publicDir = resolve(dir, "public");
+    await mkdir(resolve(dist, "assets"), { recursive: true });
+    await mkdir(resolve(dist, "harbour/_immutable/m1"), { recursive: true });
+    await mkdir(resolve(dist, "harbour/_immutable/l1"), { recursive: true });
+    await mkdir(resolve(dist, "harbour/_immutable/f1"), { recursive: true });
+    await mkdir(resolve(publicDir, "harbour"), { recursive: true });
+    const manifestPath = "/harbour/_immutable/m1/manifest.json";
+    const lodPack = "/harbour/_immutable/l1/kit-lod.pack.br";
+    const fullPack = "/harbour/_immutable/f1/kit-full.pack.br";
+    const manifest = {
+      hulls: [{
+        id: "hull", file: "hull.glb", lod: "hull-lod.glb",
+        transport: { url: fullPack, entry: "/harbour/kit/hull.glb" },
+        lodTransport: { url: lodPack, entry: "/harbour/kit/hull-lod.glb" },
+      }],
+      props: [{ id: "prop", file: "prop.glb", transport: { url: lodPack, entry: "/harbour/kit/prop.glb" } }],
+    };
+    await writeFile(resolve(dist, manifestPath.slice(1)), JSON.stringify(manifest));
+    await writeFile(resolve(dist, lodPack.slice(1)), "LOD-PACK-BYTES".repeat(10));
+    await writeFile(resolve(dist, fullPack.slice(1)), "FULL-PACK-BYTES".repeat(200));
+    const registry = {
+      urls: { "/harbour/kit/manifest.json": manifestPath },
+      models: {
+        "/harbour/kit/hull.glb": { url: fullPack, entry: "/harbour/kit/hull.glb" },
+        "/harbour/kit/hull-lod.glb": { url: lodPack, entry: "/harbour/kit/hull-lod.glb" },
+        "/harbour/kit/prop.glb": { url: lodPack, entry: "/harbour/kit/prop.glb" },
+      },
+    };
+    await writeFile(resolve(dist, "asset-registry.json"), JSON.stringify(registry));
+    await writeFile(resolve(dist, "layout.json"), "{}");
+    await writeFile(resolve(dist, "assets/main.js"), "export const x = 1;");
+    await writeFile(resolve(dist, "index.html"), [
+      '<script type="module" src="/assets/main.js"></script>',
+      '<link rel="preload" href="/layout.json">',
+      `<link data-pv-preload="preload" as="fetch" crossorigin="anonymous" href="${manifestPath}">`,
+      `<link data-pv-preload="preload" as="fetch" crossorigin="anonymous" href="${lodPack}">`,
+    ].join(""));
+    await writeFile(resolve(publicDir, "harbour/emblems.json"), "{}");
+    const ledger = await collectBytes({ dist, publicDir });
+    const fullFile = ledger.files.find((file) => file.url === fullPack);
+    const lodFile = ledger.files.find((file) => file.url === lodPack);
+    assert.ok(fullFile && lodFile);
+    assert.equal(lodFile.category, "geometry");
+    assert.equal(lodFile.ledger, "fleet");
+    assert.equal(fullFile.category, "geometry");
+    assert.equal(fullFile.ledger, "fleet");
+    assert.ok(fullFile.reasons.some((reason) => reason.includes("deferred full-hull")));
+    assert.ok(ledger.ledgers.fleet.files.includes(fullPack));
+    assert.ok(ledger.ledgers.fleet.files.includes(lodPack));
+    assert.equal(ledger.legacyCategories.geometry, lodFile.storedBytes);
+    assert.equal(ledger.categories.geometry, lodFile.storedBytes + fullFile.storedBytes);
+    assert.equal(ledger.totals.firstFrameStoredBytes - ledger.legacyTotals.firstFrameStoredBytes, fullFile.storedBytes);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

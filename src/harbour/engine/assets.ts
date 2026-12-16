@@ -64,19 +64,39 @@ export class AssetStore {
     let p = this.gltfs.get(url);
     if (!p) {
       const transport = registry.models[url];
-      p = transport ? this.gltfTransport(url, transport)
+      const loaded = transport ? this.gltfTransport(url, transport)
         : AssetStore.gz(url) ? this.gltfGz(url) : this.fetchBytes(url).then((bytes) => this.parse(bytes, url));
-      p = p.then((gltf) => {
+      const entry = loaded.then((gltf) => {
         if (this.signal.aborted) {
           for (const resource of this.gltfResources(gltf)) resource.dispose();
           this.signal.throwIfAborted();
         }
         for (const resource of this.gltfResources(gltf)) this.resources.add(resource);
         return gltf;
-      }).catch((cause: unknown) => { throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading"); });
-      this.gltfs.set(url, p);
+      }).catch((cause: unknown) => {
+        // A failed parse or transport must not poison this URL for a later retry (S14-3).
+        this.gltfs.delete(url);
+        throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading");
+      });
+      p = entry;
+      this.gltfs.set(url, entry);
     }
     return p;
+  }
+
+  /**
+   * Release a parsed GLTF's scene geometry, materials and textures once a consumer has baked what it needs.
+   * The cache entry is evicted too, so a later `gltf(url)` re-fetches/re-parses rather than returning disposed resources.
+   */
+  async releaseGltf(url: string): Promise<void> {
+    const pending = this.gltfs.get(url);
+    if (!pending) return;
+    this.gltfs.delete(url);
+    let gltf: GLTF;
+    try { gltf = await pending; } catch { return; }
+    for (const resource of this.gltfResources(gltf)) {
+      if (this.resources.delete(resource)) resource.dispose();
+    }
   }
 
   /** Fetch bytes only, preserving the island→scoped-pack frontier and parser scheduling. */
@@ -88,6 +108,7 @@ export class AssetStore {
     if ((!transport && !AssetStore.gz(url)) || this.prefetched.has(url)) return Promise.resolve();
     const p = transport ? this.fetchBytes(transport.url) : this.fetchGz(url);
     this.prefetched.set(url, p);
+    void p.catch(() => { if (this.prefetched.get(url) === p) this.prefetched.delete(url); });
     return p.then(() => {}, () => {});
   }
 
@@ -182,7 +203,7 @@ export class AssetStore {
     url = assetUrl(url);
     let p = this.textures.get(url);
     if (!p) {
-      p = transport(this.signal, async (signal) => {
+      const loaded = transport(this.signal, async (signal) => {
         const res = await fetch(url, { signal });
         if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
         const blob = await res.blob();
@@ -196,8 +217,14 @@ export class AssetStore {
         if (srgb) t.colorSpace = THREE.SRGBColorSpace;
         this.resources.add(t);
         return t;
-      }).catch((cause: unknown) => { throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading"); });
-      this.textures.set(url, p);
+      });
+      const entry = loaded.catch((cause: unknown) => {
+        // Evict a rejected decode so a later owner can retry the same URL (S14-3).
+        this.textures.delete(url);
+        throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading");
+      });
+      p = entry;
+      this.textures.set(url, entry);
     }
     return p;
   }

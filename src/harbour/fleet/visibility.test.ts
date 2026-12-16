@@ -124,20 +124,41 @@ describe("conservative fleet visual culling", () => {
 
   it.each([false, true])("defers logos and Wreck Cove until the engine opens the frontier, respecting cancellation=%s", (cancelled) => {
     const f = fixture(false), lifetime = new AbortController();
-    const callbacks: FrameRequestCallback[] = [], loadLogos = vi.fn(() => Promise.resolve()), loadCove = vi.fn(); // B17: staged uploads return a promise
+    const callbacks: FrameRequestCallback[] = [], loadLogos = vi.fn(() => Promise.resolve()), loadCove = vi.fn(), loadFullKit = vi.fn(() => Promise.resolve()); // B17: staged uploads return a promise
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => callbacks.push(cb));
     Object.assign(f.context, { assets: { decorationsReady: false }, signal: lifetime.signal });
-    Object.assign(f.system, { logosAsked: false, coveState: "wait", atlas: { loadLogos }, loadCove });
+    Object.assign(f.system, { logosAsked: false, coveState: "wait", fullState: "wait", atlas: { loadLogos }, loadCove, loadFullKit });
     try {
       f.system.update(frame, f.context);
       expect(callbacks).toHaveLength(0);
       f.context.assets.decorationsReady = true;
       f.system.update(frame, f.context); f.system.update(frame, f.context);
-      expect(callbacks).toHaveLength(2);
+      expect(callbacks).toHaveLength(3);
       if (cancelled) lifetime.abort();
       for (const callback of callbacks) callback(0);
       expect(loadLogos).toHaveBeenCalledTimes(cancelled ? 0 : 1);
       expect(loadCove).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+      expect(loadFullKit).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("starts the deferred full-hull load on a close view before the decorations frontier opens", () => {
+    const f = fixture(false), callbacks: FrameRequestCallback[] = [];
+    const loadFullKit = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => callbacks.push(cb));
+    Object.assign(f.context, { assets: { decorationsReady: false }, signal: new AbortController().signal });
+    Object.assign(f.system, { fullState: "wait", loadFullKit });
+    Object.assign(f.boat.variant, {
+      masthead: new THREE.Vector3(0, 8, 0), bowCleat: new THREE.Vector3(4, 1.4, 0),
+      sternCleat: new THREE.Vector3(-4, 1.4, 0), sternLantern: new THREE.Vector3(-4, 2, 0),
+    });
+    try {
+      f.sim.pose.position[0] = 0;
+      f.camera.position.set(0, 20, 40); f.camera.lookAt(0, 0, 0); f.camera.updateMatrixWorld(true);
+      f.system.update(frame, f.context);
+      expect(callbacks).toHaveLength(1);
+      callbacks[0](0);
+      expect(loadFullKit).toHaveBeenCalledOnce();
     } finally { vi.unstubAllGlobals(); }
   });
 

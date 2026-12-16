@@ -28,7 +28,7 @@ it("keeps the centre and perimeter of every ship's emblem on correctly wound clo
     new THREE.Vector3(0.5 + LOGO_R * Math.cos(i * Math.PI / 4), 0.5 + LOGO_R * Math.sin(i * Math.PI / 4), 0));
   samples.push(new THREE.Vector3(0.5, 0.5, 0));
   for (const { id, full, lod } of kit.hulls.values()) {
-    for (const g of [full, lod!]) {
+    for (const g of [full!, lod!]) {
       const { aMeta, aEmbUV } = g.attributes, index = g.index!;
       const uv = (i: number) => new THREE.Vector3(aEmbUV.getX(i), aEmbUV.getY(i), 0);
       const cloth: THREE.Triangle[] = [];
@@ -86,7 +86,7 @@ describe("Titan galley oars", () => {
       }
     }
     hull.lod!.dispose();
-    hull.full.dispose();
+    hull.full!.dispose();
   });
 
   it("poses blades by deployment independently of canvas in both colour and depth", () => {
@@ -154,13 +154,13 @@ describe("LOD sails print the v3 brand cloth (Gate 4 #3, #4)", () => {
         for (let m = 0; m < 5; m++) expect(new Set(samples.map((p) => sailMotifAt(m, p.u, p.v))).size, `${id} motif ${m}`).toBe(2);
       }
       // the full sails share the orientation: their head (v ≈ 0) above their foot
-      const fs = full.attributes, top: number[] = [], bottom: number[] = [];
+      const fs = full!.attributes, top: number[] = [], bottom: number[] = [];
       for (let v = 0; v < fs.position.count; v++) {
         if (fs.aMeta.getX(v) !== 1) continue;
         if (fs.aSailUV.getY(v) < 0.1) top.push(fs.position.getY(v)); else if (fs.aSailUV.getY(v) > 0.9) bottom.push(fs.position.getY(v));
       }
       expect(Math.max(...top), `${id} full sail head`).toBeGreaterThan(Math.min(...bottom));
-      full.dispose(); lod!.dispose();
+      full!.dispose(); lod!.dispose();
     }
   }, 60_000);
 
@@ -174,7 +174,7 @@ describe("LOD sails print the v3 brand cloth (Gate 4 #3, #4)", () => {
         for (const v of part) expect([aEmbUV.getX(v), aEmbUV.getY(v)], `${id} foresail roundel`).toEqual([-1, -1]);
       }
       if (id === "usd_ponto_small" || id === "usd_artemon_large") expect(parts.length, id).toBeGreaterThanOrEqual(2);
-      full.dispose(); lod!.dispose();
+      full!.dispose(); lod!.dispose();
     }
   }, 60_000);
 });

@@ -4,7 +4,7 @@ import type { EngineContext } from "../engine/types";
 import { FleetSystem } from "./fleet-system";
 
 const harness = vi.hoisted(() => ({ kit: vi.fn(), atlas: { dispose: vi.fn() } }));
-vi.mock("./hull-kit", async (original) => ({ ...await original<object>(), loadKit: harness.kit }));
+vi.mock("./hull-kit", async (original) => ({ ...await original<object>(), loadKitLod: harness.kit, loadKitFull: vi.fn() }));
 vi.mock("./emblems", () => ({ EmblemAtlas: { load: async () => harness.atlas } }));
 
 describe("required fleet kit", () => {

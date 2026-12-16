@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { PreparationService } from "../engine/types";
 import type { AssetStore } from "../engine/assets";
-import { planSails, printFill, ROLE_BODY, type EmblemFrame, type SailMeshOut } from "./sail-plan";
+import { hull2d, inscribedCircle, LOGO_R, planSails, printFill, ROLE_BODY, type EmblemFrame, type SailMeshOut } from "./sail-plan";
 
 /**
  * The hull kit (public/harbour/kit, manifest.json) baked for ONE BatchedMesh draw:
@@ -41,7 +41,8 @@ export interface ManifestNode { name: string; parent: string; origin: [number, n
 export interface ManifestHull {
   id: string; file: string; family: string; class: string; rig: string;
   loa_m: number; beam_m: number; freeboard_m: number; lod?: string;
-  emblem?: { node: string; centre_m: [number, number, number]; size_m: number };
+  tris?: number; capacity?: GeometryCapacity;
+  emblem?: { node: string; uv?: string; rect?: [number, number, number, number]; centre_m: [number, number, number]; size_m: number; reads_from?: string };
   nodes: ManifestNode[];
 }
 export interface ManifestProp { id: string; file: string; family: string; loa_m?: number; nodes: ManifestNode[] }
@@ -55,7 +56,8 @@ export interface HullVariant {
   cls: string;
   loa: number;
   beam: number;
-  full: THREE.BufferGeometry;
+  /** Full-detail hull; null on the LOD-first boot path until the deferred kit-full pack is baked. */
+  full: THREE.BufferGeometry | null;
   lod: THREE.BufferGeometry | null;
   /** Anchors in the hull frame (pre-heel). */
   bowCleat: THREE.Vector3;
@@ -933,36 +935,265 @@ function sailExtent(geo: THREE.BufferGeometry, mw: THREE.Matrix4): number {
   return Math.max(0, Math.min(y1 - y0, Math.max(x1 - x0, z1 - z0)));
 }
 
-/** Load the manifest and every GLB it lists, in parallel. */
-export async function loadKit(assets: AssetStore): Promise<Kit> {
+type Color3 = [number, number, number];
+type Vec3 = [number, number, number];
+const vSub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const vAdd = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const vScale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+const vDot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vCross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const vLen = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
+const vUnit = (a: Vec3): Vec3 => { const l = vLen(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const colorKey = (c: Color3): string => c.map((x) => Math.round(x * 255)).join(",");
+const decodeLodPaint = (raw: number): number => raw - LOD_GROUP_PAINT * Math.min(2, Math.floor((raw + 0.5) / LOD_GROUP_PAINT));
+const sameColor = (a: Color3, b: Color3): boolean => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 0.06;
+
+/**
+ * The LOD GLB's sail-cloth color: of all rig-painted (decoded _PAINT 8, including a lateen group's 108/208 offset)
+ * triangles, the vertex color covering the largest total area. The LOD sails are the only wide cloth sheets painted
+ * with the rig, so they out-weigh the thinner masts and spars by area on every kit hull.
+ */
+function lodCloth(gltf: GLTF): Color3 | null {
+  gltf.scene.updateMatrixWorld(true);
+  const areas = new Map<string, { area: number; color: Color3 }>();
+  gltf.scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geo = mesh.geometry, pos = geo.attributes.position, col = geo.attributes.color, paint = geo.attributes._paint;
+    if (!pos || !col || !paint) return;
+    const idx = geo.index, n = idx ? idx.count : pos.count, mw = mesh.matrixWorld;
+    for (let k = 0; k + 2 < n; k += 3) {
+      const vi = [idx ? idx.getX(k) : k, idx ? idx.getX(k + 1) : k + 1, idx ? idx.getX(k + 2) : k + 2];
+      if (vi.some((v) => Math.abs(decodeLodPaint(paint.getX(v)) - 8) > 0.5)) continue;
+      const color = (v: number): Color3 => [col.getX(v), col.getY(v), col.getZ(v)];
+      const c0 = color(vi[0]);
+      if (!sameColor(c0, color(vi[1])) || !sameColor(c0, color(vi[2]))) continue;
+      const p0 = new THREE.Vector3().fromBufferAttribute(pos, vi[0]).applyMatrix4(mw);
+      const p1 = new THREE.Vector3().fromBufferAttribute(pos, vi[1]).applyMatrix4(mw);
+      const p2 = new THREE.Vector3().fromBufferAttribute(pos, vi[2]).applyMatrix4(mw);
+      const area = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p2, p0)).length() / 2;
+      const key = colorKey(c0), prev = areas.get(key);
+      if (prev) prev.area += area; else areas.set(key, { area, color: c0 });
+    }
+  });
+  let best: { area: number; color: Color3 } | null = null;
+  for (const entry of areas.values()) if (!best || entry.area > best.area) best = entry;
+  return best && best.area > 0 ? best.color : null;
+}
+
+export interface LodMetadata { cloth: Color3 | null; emblem: EmblemFrame | null }
+
+/**
+ * LOD hulls boot without the full-hull pack, so they derive their sail cloth and main-sail roundel frame from the LOD
+ * GLB itself plus the manifest's emblem centre/node metadata. The LOD main sail is the cloth component nearest the
+ * manifest emblem centre; its quad gives the emblem plane axes (reads_from starboard/ahead), and the same inscribed
+ * circle / class print-fill law as sail-plan.ts gives the roundel scale. This tracks the full-hull frame within a few
+ * percent (the full sail's belied plane differs only slightly) while breaking the full-before-LOD boot dependency.
+ */
+export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
+  const cloth = lodCloth(gltf);
+  if (!cloth || !hull.emblem) return { cloth, emblem: null };
+  gltf.scene.updateMatrixWorld(true);
+  const parent = new Map<string, string>();
+  const find = (a: string): string => {
+    let r = a;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    let cur = a;
+    while (parent.get(cur) !== r) { const next = parent.get(cur)!; parent.set(cur, r); cur = next; }
+    return r;
+  };
+  const join = (a: string, b: string): void => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  const points = new Map<string, Vec3>();
+  const triangles: Array<{ keys: [string, string, string]; pts: [Vec3, Vec3, Vec3]; area: number }> = [];
+  gltf.scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geo = mesh.geometry, pos = geo.attributes.position, col = geo.attributes.color, paint = geo.attributes._paint;
+    if (!pos || !col || !paint) return;
+    const idx = geo.index, n = idx ? idx.count : pos.count, mw = mesh.matrixWorld;
+    for (let k = 0; k + 2 < n; k += 3) {
+      const vi = [idx ? idx.getX(k) : k, idx ? idx.getX(k + 1) : k + 1, idx ? idx.getX(k + 2) : k + 2];
+      if (vi.some((v) => Math.abs(decodeLodPaint(paint.getX(v)) - 8) > 0.5)) continue;
+      const colors = vi.map((v): Color3 => [col.getX(v), col.getY(v), col.getZ(v)]);
+      if (!colors.every((c) => sameColor(c, cloth))) continue;
+      const keys = vi.map((v) => {
+        const p = new THREE.Vector3().fromBufferAttribute(pos, v).applyMatrix4(mw);
+        const key = `${Math.round(p.x * 200)},${Math.round(p.y * 200)},${Math.round(p.z * 200)}`;
+        if (!points.has(key)) { points.set(key, [p.x, p.y, p.z]); parent.set(key, key); }
+        return key;
+      }) as [string, string, string];
+      join(keys[0], keys[1]); join(keys[1], keys[2]);
+      const p0 = points.get(keys[0])!, p1 = points.get(keys[1])!, p2 = points.get(keys[2])!;
+      triangles.push({ keys, pts: [p0, p1, p2], area: vLen(vCross(vSub(p1, p0), vSub(p2, p0))) / 2 });
+    }
+  });
+  if (!triangles.length) return { cloth, emblem: null };
+  const comps = new Map<string, { area: number; keys: Set<string>; tris: Array<[Vec3, Vec3, Vec3]> }>();
+  for (const t of triangles) {
+    const root = find(t.keys[0]);
+    let c = comps.get(root);
+    if (!c) { c = { area: 0, keys: new Set(), tris: [] }; comps.set(root, c); }
+    c.area += t.area; c.tris.push(t.pts);
+    for (const key of t.keys) c.keys.add(key);
+  }
+  const centre: Vec3 = hull.emblem.centre_m;
+  const target = new THREE.Vector3(centre[0], centre[1], centre[2]), va = new THREE.Vector3(), vb = new THREE.Vector3();
+  const vc = new THREE.Vector3(), cp = new THREE.Vector3(), tri = new THREE.Triangle();
+  let main: { area: number; keys: Set<string>; tris: Array<[Vec3, Vec3, Vec3]> } | null = null, bestDist = Infinity;
+  for (const c of comps.values()) {
+    let dist = Infinity;
+    for (const [a, b, q] of c.tris) {
+      va.set(a[0], a[1], a[2]); vb.set(b[0], b[1], b[2]); vc.set(q[0], q[1], q[2]);
+      tri.set(va, vb, vc); tri.closestPointToPoint(target, cp);
+      dist = Math.min(dist, cp.distanceTo(target));
+    }
+    if (dist < bestDist - 1e-6 || (Math.abs(dist - bestDist) <= 1e-6 && c.area > (main?.area ?? 0))) { bestDist = dist; main = c; }
+  }
+  if (!main) return { cloth, emblem: null };
+  const pts = [...main.keys].map((key) => points.get(key)!);
+  if (pts.length < 4) return { cloth, emblem: null };
+  let du: Vec3, dv: Vec3;
+  if (hull.emblem.reads_from === "starboard") {
+    const byY = pts.slice().sort((a, b) => a[1] - b[1]);
+    const [T, C] = byY[0][0] > byY[1][0] ? [byY[0], byY[1]] : [byY[1], byY[0]];
+    du = vUnit(vSub(T, C));
+    const th = pts.filter((p) => p !== T && p !== C).sort((a, b) => b[0] - a[0])[0];
+    const d = vSub(th, T);
+    const up = vUnit(vSub(d, vScale(du, vDot(d, du))));
+    dv = vScale(up, -1);
+  } else {
+    const byY = pts.slice().sort((a, b) => a[1] - b[1]);
+    const [b0, b1] = byY;
+    const [u0, u1] = b0[2] > b1[2] ? [b0, b1] : [b1, b0];
+    du = vUnit(vSub(u1, u0));
+    const topMid = vScale(vAdd(byY[byY.length - 1], byY[byY.length - 2]), 0.5);
+    const botMid = vScale(vAdd(b0, b1), 0.5);
+    const d = vSub(botMid, topMid);
+    dv = vUnit(vSub(d, vScale(du, vDot(d, du))));
+  }
+  const circle = inscribedCircle(hull2d(pts.map((p) => [vDot(p, du), vDot(p, dv)] as [number, number])));
+  if (!circle || !(circle.r > 0)) return { cloth, emblem: null };
+  const reading: Vec3 = hull.emblem.reads_from === "starboard" ? [0, 0, 1] : [1, 0, 0];
+  const wind = Math.sign(vDot(reading, vCross(du, dv))) || -1;
+  return {
+    cloth,
+    emblem: { du, dv, cx: circle.x, cy: circle.y, D: (circle.r * printFill(hull.class)) / LOGO_R, wind },
+  };
+}
+
+function hullAnchors(h: ManifestHull): Pick<HullVariant, "bowCleat" | "sternCleat" | "masthead" | "sternLantern"> {
+  const anchor = (name: string, fb: [number, number, number]) => nodeOrigin(h.nodes, name) ?? new THREE.Vector3(...fb);
+  const sternCleat = anchor("stern_cleat", [-h.loa_m * 0.42, 1, 0]);
+  return {
+    bowCleat: anchor("bow_cleat", [h.loa_m * 0.42, 1, 0]),
+    sternCleat,
+    masthead: anchor("masthead_light", [0, h.loa_m, 0]),
+    sternLantern: nodeOrigin(h.nodes, "stern_lantern") ?? sternCleat.clone().add(new THREE.Vector3(0, 0.9, 0)),
+  };
+}
+
+async function releaseSource(assets: AssetStore, url: string): Promise<void> {
+  const release = (assets as Partial<Pick<AssetStore, "releaseGltf">>).releaseGltf;
+  if (release) await release.call(assets, url);
+}
+
+function variantFor(h: ManifestHull, full: THREE.BufferGeometry | null, lod: THREE.BufferGeometry | null, top: number): HullVariant {
+  return {
+    id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m, full, lod,
+    ...hullAnchors(h), top, oars: h.nodes.some((n) => n.name === "oars"),
+  };
+}
+
+/** Load the manifest, the eager LOD hull pack and the shared props; full hulls stay deferred (null). */
+export async function loadKitLod(assets: AssetStore, preparation?: PreparationService): Promise<Kit> {
   const manifest = await assets.json<KitManifest>(`${KIT_BASE}manifest.json`);
-  const hulls = new Map<string, HullVariant>();
-  const props: Kit["props"] = new Map();
-  await Promise.all([
-    ...manifest.hulls.map(async (h) => {
-      const [full, lod] = await Promise.all([
-        assets.gltf(KIT_BASE + h.file),
-        h.lod ? assets.gltf(KIT_BASE + h.lod).catch(() => null) : Promise.resolve(null),
-      ]);
-      const fg = bakeGltf(full, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
-      const lg = lod ? bakeGltf(lod, h.nodes, { lod: true, loa: h.loa_m, cloth: fg.userData.cloth as [number, number, number] | null, emblem: fg.userData.emblem as EmblemFrame | null }) : null;
-      const anchor = (name: string, fb: [number, number, number]) => nodeOrigin(h.nodes, name) ?? new THREE.Vector3(...fb);
-      hulls.set(h.id, {
-        id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m, full: fg, lod: lg,
-        bowCleat: anchor("bow_cleat", [h.loa_m * 0.42, 1, 0]),
-        sternCleat: anchor("stern_cleat", [-h.loa_m * 0.42, 1, 0]),
-        masthead: anchor("masthead_light", [0, h.loa_m, 0]),
-        sternLantern: nodeOrigin(h.nodes, "stern_lantern") ?? anchor("stern_cleat", [-h.loa_m * 0.42, 1, 0]).add(new THREE.Vector3(0, 0.9, 0)),
-        top: fg.boundingBox!.max.y,
-        oars: h.nodes.some((n) => n.name === "oars"),
-      });
-    }),
-    ...manifest.props.map(async (p) => {
-      const g = await assets.gltf(KIT_BASE + p.file);
-      props.set(p.id, { geometry: bakeGltf(g, p.nodes), loa: p.loa_m ?? 2, nodes: p.nodes });
-    }),
-  ]);
-  return { manifest, hulls, props };
+  const bake = <T>(work: () => T): Promise<T> => preparation
+    ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work);
+  const hullEntries = await Promise.all(manifest.hulls.map(async (h) => {
+    const isLod = !!h.lod;
+    const url = KIT_BASE + (h.lod ?? h.file);
+    const gltf = await assets.gltf(url);
+    try {
+      const meta = isLod ? deriveLodMetadata(gltf, h) : null;
+      const geometry = await bake(() => bakeGltf(gltf, h.nodes, {
+        lod: isLod, loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class),
+        cloth: meta?.cloth ?? null, emblem: meta?.emblem ?? null,
+      }));
+      const top = geometry.boundingBox?.max.y ?? hullAnchors(h).masthead.y;
+      return [h.id, variantFor(h, isLod ? null : geometry, isLod ? geometry : null, top)] as const;
+    } finally { await releaseSource(assets, url); }
+  }));
+  const propEntries = await Promise.all(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
+    const url = KIT_BASE + p.file;
+    const gltf = await assets.gltf(url);
+    try {
+      const geometry = await bake(() => bakeGltf(gltf, p.nodes));
+      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes }] as const;
+    } finally { await releaseSource(assets, url); }
+  }));
+  return { manifest, hulls: new Map(hullEntries), props: new Map(propEntries) };
+}
+
+export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number }
+
+/** Bake the deferred full hulls (kit-full.pack) one hull at a time, ready to replace the LOD placeholders. */
+export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService): Promise<Map<string, LoadedFullHull>> {
+  const pending = kit.manifest.hulls.filter((h) => kit.hulls.has(h.id) && !kit.hulls.get(h.id)!.full);
+  const results = await Promise.allSettled(pending.map(async (h) => {
+    const url = KIT_BASE + h.file;
+    const gltf = await assets.gltf(url);
+    try {
+      const work = () => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
+      const geometry = await (preparation ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work));
+      return [h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 }] as const;
+    } finally { await releaseSource(assets, url); }
+  }));
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) {
+    for (const result of results) if (result.status === "fulfilled") result.value[1].geometry.dispose();
+    throw failed.reason;
+  }
+  const out = new Map<string, LoadedFullHull>();
+  for (const result of results) if (result.status === "fulfilled") out.set(result.value[0], result.value[1]);
+  return out;
+}
+
+/** Load the manifest and every GLB it lists, in parallel (legacy whole-kit helper; runtime boots via loadKitLod). */
+export async function loadKit(assets: AssetStore, preparation?: PreparationService): Promise<Kit> {
+  const manifest = await assets.json<KitManifest>(`${KIT_BASE}manifest.json`);
+  const bake = <T>(work: () => T): Promise<T> => preparation
+    ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work);
+  const hullEntries = await Promise.all(manifest.hulls.map(async (h) => {
+    const fullUrl = KIT_BASE + h.file, lodUrl = h.lod ? KIT_BASE + h.lod : null;
+    const [full, lod] = await Promise.all([
+      assets.gltf(fullUrl),
+      lodUrl ? assets.gltf(lodUrl).catch(() => null) : Promise.resolve(null),
+    ]);
+    try {
+      const fg = await bake(() => bakeGltf(full, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
+      let lg: THREE.BufferGeometry | null = null;
+      try {
+        if (lod) {
+          lg = await bake(() => bakeGltf(lod, h.nodes, {
+            lod: true, loa: h.loa_m, cloth: fg.userData.cloth as Color3 | null, emblem: fg.userData.emblem as EmblemFrame | null,
+          }));
+        }
+      } catch (error) { fg.dispose(); throw error; }
+      return [h.id, variantFor(h, fg, lg, fg.boundingBox!.max.y)] as const;
+    } finally {
+      await releaseSource(assets, fullUrl);
+      if (lodUrl) await releaseSource(assets, lodUrl);
+    }
+  }));
+  const propEntries = await Promise.all(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
+    const url = KIT_BASE + p.file;
+    const gltf = await assets.gltf(url);
+    try {
+      const geometry = await bake(() => bakeGltf(gltf, p.nodes));
+      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes }] as const;
+    } finally { await releaseSource(assets, url); }
+  }));
+  return { manifest, hulls: new Map(hullEntries), props: new Map(propEntries) };
 }
 
 export interface WreckItem {
@@ -991,24 +1222,27 @@ export async function loadWreckKit(assets: AssetStore, manifest: KitManifest, id
   const out = new Map<string, WreckItem>();
   const items = (manifest.wreck_kit?.items ?? []).filter((it) => ids.has(it.id));
   const loaded = await Promise.allSettled(items.map(async (it) => {
-    const g = await assets.gltf(KIT_BASE + it.file);
-    g.scene.updateMatrixWorld(true);
-    // an epitaph's lantern; a cove building's own lamp (the warden's hut, the lifeboat station)
-    const lightObj = g.scene.getObjectByName("epitaph_light") ?? g.scene.getObjectByName("lamp_light");
-    const light = lightObj ? lightObj.getWorldPosition(new THREE.Vector3()) : null;
-    const hasPost = it.nodes.some((n) => n.name === "epitaph") && it.kind === "wreck";
-    const bake = (bare = false) => bakeGltf(g, it.nodes, { wreck: true, loa: it.loa_m ?? 2, ...(bare ? { skip: new Set(["epitaph"]) } : {}) });
-    const full = preparation ? await preparation.submit(() => bake(), { signal: assets.signal }) : bake();
-    let bare: THREE.BufferGeometry | null = null;
-    try { if (hasPost) bare = preparation ? await preparation.submit(() => bake(true), { signal: assets.signal }) : bake(true); }
-    catch (error) { full.dispose(); throw error; }
-    const item: WreckItem = {
-      id: it.id, loa: it.loa_m ?? 2, sits: it.sits === "water" ? "water" : "sand", light,
-      full, bare,
-    };
-    try { validateWreckCapacity(it, item.full, item.bare); }
-    catch (error) { item.full.dispose(); item.bare?.dispose(); throw error; }
-    out.set(it.id, item);
+    const url = KIT_BASE + it.file;
+    const g = await assets.gltf(url);
+    try {
+      g.scene.updateMatrixWorld(true);
+      // an epitaph's lantern; a cove building's own lamp (the warden's hut, the lifeboat station)
+      const lightObj = g.scene.getObjectByName("epitaph_light") ?? g.scene.getObjectByName("lamp_light");
+      const light = lightObj ? lightObj.getWorldPosition(new THREE.Vector3()) : null;
+      const hasPost = it.nodes.some((n) => n.name === "epitaph") && it.kind === "wreck";
+      const bake = (bare = false) => bakeGltf(g, it.nodes, { wreck: true, loa: it.loa_m ?? 2, ...(bare ? { skip: new Set(["epitaph"]) } : {}) });
+      const full = preparation ? await preparation.submit(() => bake(), { signal: assets.signal }) : bake();
+      let bare: THREE.BufferGeometry | null = null;
+      try { if (hasPost) bare = preparation ? await preparation.submit(() => bake(true), { signal: assets.signal }) : bake(true); }
+      catch (error) { full.dispose(); throw error; }
+      const item: WreckItem = {
+        id: it.id, loa: it.loa_m ?? 2, sits: it.sits === "water" ? "water" : "sand", light,
+        full, bare,
+      };
+      try { validateWreckCapacity(it, item.full, item.bare); }
+      catch (error) { item.full.dispose(); item.bare?.dispose(); throw error; }
+      out.set(it.id, item);
+    } finally { await releaseSource(assets, url); }
   }));
   const failed = loaded.find((result) => result.status === "rejected");
   if (failed?.status === "rejected") {
