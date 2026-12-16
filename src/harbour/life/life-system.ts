@@ -47,6 +47,8 @@ export interface LifeService {
   readonly wind: number;
   /** downwind unit vector (x, z) */
   readonly windTo: readonly [number, number];
+  /** the cove's anniversary lanterns: how many drift, and a monotonic clock bumped when that count changes */
+  readonly toro?: { readonly count: number; readonly clock: number };
 }
 
 /**
@@ -71,6 +73,7 @@ export class LifeSystem implements WorldSystem {
   private koi: Koi | null = null;
   private toro: ToroNagashi | null = null;
   private toroWait = 0;
+  private toroClock = 0;
   /** dev `?toro=1`: preview the anniversary lanterns without faking a death date */
   private readonly toroPreview = import.meta.env.DEV && new URLSearchParams(location.search).get("toro") === "1";
 
@@ -79,6 +82,7 @@ export class LifeSystem implements WorldSystem {
     const svc: LifeService = {
       get wind() { return sys.wind; },
       get windTo() { return sys.windTo; },
+      get toro() { return { count: sys.toro?.count ?? 0, clock: sys.toroClock }; },
     };
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- the service getters read live state
     const sys = this;
@@ -168,7 +172,8 @@ export class LifeSystem implements WorldSystem {
         const model = ctx.services.get("model");
         const live = new Set(model?.boats.map((b) => b.id) ?? []);
         const dead = (model?.readings?.wrecks ?? []).filter((w) => !live.has(w.id));
-        this.toro.setCount(toroCount(dead, worldToday(), this.toroPreview));
+        const next = toroCount(dead, worldToday(), this.toroPreview);
+        if (this.toro.count !== next) { this.toro.setCount(next); this.toroClock++; }
       }
       if (this.toro.count) {
         const ocean = ctx.services.get("ocean");
