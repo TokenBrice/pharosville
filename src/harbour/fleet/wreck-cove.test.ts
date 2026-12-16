@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as THREE from "three";
 import type { HullClass } from "../layout/types";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import register from "virtual:pharosville-cemetery-narratives";
@@ -6,7 +7,7 @@ import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
 import { causeFamily } from "../ui/cemetery-classify";
 import {
-  composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
+  buildWreath, composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
   TORO_PIGMENTS, TORO_PREVIEW, toroAt, toroCount, ToroNagashi, toroSiteFrom, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
 
@@ -177,6 +178,19 @@ describe("Wreck Cove stories", () => {
     expect(cove.props.filter((p) => p.lit).map((p) => p.kind).sort()).toEqual(["wreck_cove_lifeboat_station", "wreck_cove_warden_hut"]);
     expect(cove.props.filter((p) => p.kind === "wreck_cove_bell")).toHaveLength(1);
     expect(cove.props.filter((p) => p.kind === "wreck_cove_pennants")).toHaveLength(2);
+  });
+
+  it("P0-06: ties the wreath with a Bengara ribbon, never the alarm scarlet", () => {
+    const mesh = buildWreath();
+    const col = mesh.geometry.getAttribute("color");
+    const c = new THREE.Color();
+    const hexes = new Set<string>();
+    for (let i = 0; i < col.count; i++) hexes.add(`#${c.setRGB(col.getX(i), col.getY(i), col.getZ(i)).getHexString(THREE.SRGBColorSpace)}`);
+    expect(hexes).toContain("#8c4a36");
+    expect(hexes).toContain("#6e392a");
+    for (const hex of hexes) expect(isAlarmScarlet(hex), hex).toBe(false);
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
   });
 
   it("lays a fresh wreath only for a death within 90 days", () => {

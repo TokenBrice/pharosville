@@ -638,10 +638,11 @@ export class FleetSystem implements WorldSystem {
     this.spacing.caps(count, this.glyphX, this.glyphZ, this.glyphH, this.glyphLoa, this.glyphBeam, this.glyphCap, this.glyphSkip);
   }
 
-  private writeData(inst: number, furl: number, swing: number, hi: number, r: number, g: number, b: number, slot: number, flag = 1, far = 0, struck = false): void {
+  private writeData(inst: number, furl: number, swing: number, hi: number, r: number, g: number, b: number, slot: number, flag = 1, far = 0, struck = false, shoaled = false): void {
     const o = inst * FLEET_DATA_TEXELS * 4;
-    // pennant flying (sign), how far the rig has receded and whether it is struck share one channel
-    const m = 1 + far + (struck ? 2 : 0);
+    // pennant flying (sign), how far the rig has receded, whether it is struck and (P0-07) whether she lies aground on
+    // the Shoals share one channel: |w| = 1 + far (0..1) + 2 struck + 4 shoaled (pose.ts hbFleetFar strips the 4 first)
+    const m = 1 + far + (struck ? 2 : 0) + (shoaled ? 4 : 0);
     this.writeDatum(o, furl); this.writeDatum(o + 1, swing); this.writeDatum(o + 2, hi); this.writeDatum(o + 3, flag > 0.5 ? m : -m);
     this.writeDatum(o + 4, r); this.writeDatum(o + 5, g); this.writeDatum(o + 6, b); this.writeDatum(o + 7, slot);
   }
@@ -984,7 +985,8 @@ export class FleetSystem implements WorldSystem {
           this.covePieces = staging.pieces; this.coveSvc.set(staging.marks);
           const lights = ctx.services.get("lights");
           for (const id of this.coveLights) lights?.remove(id);
-          this.coveLights = lights ? staging.lamps.map((lamp) => lights.add("lamp", lamp, COVE_LAMP, 3.4)) : [];
+          // P0-14: pool-and-bead lanterns only (point 0): the 16 real PointLights stay with the town's lamps
+          this.coveLights = lights ? staging.lamps.map((lamp) => lights.add("cove_lantern", lamp, COVE_LAMP)) : [];
           const ground = ctx.services.get("ground");
           this.placeWreath(model.readings.wrecks.filter((w) => !this.liveIds.has(w.id)), (x, z) => ground ? ground.heightAt(x, z) : 0.5);
         }
@@ -1700,7 +1702,9 @@ export class FleetSystem implements WorldSystem {
       if (poseHull) {
         // (v3: the cover, pennant and boot-top take her colours in the earth pigment, outside the One Scarlet band)
         const cover = b.reserve ? RESERVE_LINEN : this.woodblock ? b.flagBrand : b.brand;
-        this.writeData(b.inst, b.wrecked ? 0 : 1 - sail, b.wrecked ? 0 : b.swing, b.hi, cover.r, cover.g, cover.b, b.wrecked ? -2 : b.slot, b.wrecked ? 0 : b.flag, far, b.struck);
+        this.writeData(b.inst, b.wrecked ? 0 : 1 - sail, b.wrecked ? 0 : b.swing, b.hi, cover.r, cover.g, cover.b, b.wrecked ? -2 : b.slot, b.wrecked ? 0 : b.flag, far, b.struck,
+          // P0-07: the analytical Shoals bit (the woodblock inversion reads it, not a radius guess: all 20 slots invert)
+          shoaled && !b.wrecked);
         // 06-F6: the stern lantern's glass is lit exactly when her stern / riding lamp is (sternLampLit: a peg reading;
         // moored, the hash-picked minority) — the same flag as the riding light below, by day too (dimmed by uLamp)
         const lantern = pegLive && (moving || ph === PH_ANCHORED ? b.reading : b.lit) ? 1 : 0;

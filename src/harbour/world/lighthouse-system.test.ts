@@ -7,7 +7,8 @@ vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.curre
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import * as textures from "../ocean/textures";
-import { LighthouseSystem, type LighthouseService } from "./lighthouse-system";
+import { COURTYARD_COAL, LighthouseSystem, type LighthouseService } from "./lighthouse-system";
+import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
 import { WoodblockMaterials } from "./woodblock-materials";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -103,5 +104,12 @@ describe("LighthouseSystem woodblock material swap", () => {
     expect(release).toHaveBeenCalledOnce();
     expect(scene.children).toHaveLength(0);
     mats.dispose();
+  });
+});
+
+describe("courtyard brazier coal (P0-06)", () => {
+  it("glows amber outside the One Scarlet band", () => {
+    expect(isAlarmScarlet(COURTYARD_COAL)).toBe(false);
+    expect(hexToHsl(COURTYARD_COAL).hDeg).toBeGreaterThanOrEqual(36);
   });
 });

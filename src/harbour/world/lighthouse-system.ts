@@ -13,6 +13,8 @@ import { WOODBLOCK_OBJECT_IDS } from "./shaders/woodblock";
 import type { WoodblockMaterials } from "./woodblock-materials";
 
 export const LIGHTHOUSE_URL = "/harbour/lighthouse.glb";
+/** P0-06: the courtyard braziers' coal glow: amber (H 36.7°), outside the One Scarlet (was #FF7424, H 20°, an alarm-band orange). */
+export const COURTYARD_COAL = "#f0b860";
 
 /**
  * THE PHAROS OF ALEXANDRIA (D15/D16): the three-tier tower (scripts/harbour/blender/pharos), the beacon fire
@@ -163,7 +165,7 @@ export class LighthouseSystem implements WorldSystem {
         // Dark charred coal by day and at arrival beat (uLampArrive = 0); driven by lampGlow() in update().
         this.courtyardEmberMat ??= new THREE.MeshStandardMaterial({
           color: new THREE.Color("#22140F"), roughness: 0.92, metalness: 0.04,
-          emissive: new THREE.Color("#FF7424"), emissiveIntensity: 0,
+          emissive: new THREE.Color(COURTYARD_COAL), emissiveIntensity: 0,
         });
         this.courtyardEmberMat.name = "hb_pharos_courtyard_embers";
         mesh.material = this.courtyardEmberMat;

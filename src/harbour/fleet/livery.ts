@@ -200,12 +200,14 @@ export const WOODBLOCK_SHOALS_INVERSION = { canvas: "#2b3238", hull: "#14191d" }
 
 /**
  * The One Scarlet guard band (Gate 1): the alarm band (ALARM_SCARLET_BAND, 350°–30°, S ≥ 0.55) widened by a hue
- * buffer either side, [345°..360°) ∪ [0°..35°], and held at Bengara-ochre chroma (HSL S ≤ 0.44) at any lightness, so
+ * buffer either side, [335°..360°) ∪ [0°..35°], and held at Bengara-ochre chroma (HSL S ≤ 0.44) at any lightness, so
  * the warm sun tint (WOODBLOCK_CLOTH.sun), the far lift (FAR_BRAND_CHROMA) and the shade / night value steps can
  * never carry a decorative colour into the alarm band. The Shoals distress flags print the reserved One Scarlet
  * itself and never pass through here.
  */
-export const SCARLET_GUARD = { minHueDeg: 345, maxHueDeg: 35, maxSaturation: 0.44 } as const;
+// (P0-06: the rose side opens at 335°, closing the 335°–345° crimson-rose leak: klarnausd #fa2e65, sparkusdc #bf0333,
+// meusd #aa0033 and the rest of the 11 brands that printed alarm-adjacent rose cloth)
+export const SCARLET_GUARD = { minHueDeg: 335, maxHueDeg: 35, maxSaturation: 0.44 } as const;
 /** True when a decorative colour sits inside the guard hue band above Bengara-ochre chroma. */
 export function inScarletGuard(hex: string): boolean {
   const { hDeg, s, chroma } = hexToHsl(hex);
