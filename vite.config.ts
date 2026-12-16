@@ -32,11 +32,11 @@ export function rewriteImmutableHtml(html: string, urls: Record<string, string>)
   const preserved: string[] = [];
   const shielded = html.replace(immutableAssetUrlRE, (url) => {
     preserved.push(url);
-    return `\u0000pv-immutable-${preserved.length - 1}\u0000`;
+    return `__PV_IMMUTABLE_SHIELD_${preserved.length - 1}__`;
   });
   const pattern = new RegExp(keys.sort((a, b) => b.length - a.length).map(escapeRegExp).join("|"), "g");
   const rewritten = shielded.replace(pattern, (match) => urls[match] ?? match);
-  return rewritten.replace(/\u0000pv-immutable-(\d+)\u0000/g, (_match, index: string) => preserved[Number(index)] ?? "");
+  return rewritten.replace(/__PV_IMMUTABLE_SHIELD_(\d+)__/g, (_match, index: string) => preserved[Number(index)] ?? "");
 }
 
 /** The built HTML must contain neither an unhashed poster candidate nor a nested /harbour/_immutable/ URL. */

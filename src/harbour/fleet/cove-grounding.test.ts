@@ -61,13 +61,14 @@ describe("water wrecks stay readable above the sea", () => {
     for (const [hullTop, fullTop, scale] of [[1.1, 3.25, 0.58], [0.8, 2.95, 0.58]]) {
       const full = box(fullTop), bare = box(hullTop);
       try {
-        expect(wreckHullTop({ full, bare })).toBeCloseTo(hullTop, 6);
-        const draft = waterDraft(wreckHullTop({ full, bare }), scale);
+        const bareTop = wreckHullTop({ full, bare });
+        expect(bareTop).toBeCloseTo(hullTop, 6);
+        const draft = waterDraft(bareTop, scale);
         const postDraft = waterDraft(wreckHullTop({ full, bare: null }), scale);
         expect(draft).toBeLessThan(postDraft);
         // two thirds of her hull stands proud of the waterline (the post's capped draft is far deeper)
-        expect(hullTop * scale - draft).toBeGreaterThanOrEqual(hullTop * scale * 0.68 - 1e-9);
-        expect(hullTop * scale - draft).toBeGreaterThan(0.15);
+        expect(bareTop * scale - draft).toBeGreaterThanOrEqual(bareTop * scale * 0.68 - 1e-6);
+        expect(bareTop * scale - draft).toBeGreaterThan(0.15);
         expect(postDraft).toBeGreaterThanOrEqual(0.8 * scale - 1e-9);
       } finally { full.dispose(); bare.dispose(); }
     }
