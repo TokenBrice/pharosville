@@ -42,12 +42,13 @@ interface LayoutV3Like {
   zones?: {
     shoals?: { polygon?: Vec2[] };
     wreckCove?: { polygon?: Vec2[]; bay?: Vec2[] };
+    reserveAnchorage?: { polygon?: Vec2[] };
   };
   pharos?: { position: Vec3; rotationY?: number; platformSize?: number };
   landmarks?: Array<{ id: string; position: Vec3 }>;
   lights?: Array<{ kind: string; position: Vec3 }>;
   waterfalls?: WaterfallLike[];
-  archipelago?: { digest?: string };
+  archipelago?: { digest?: string; portMonuments?: Array<{ position: Vec3 }> };
 }
 
 const L = layoutJson as unknown as LayoutV3Like;
@@ -200,10 +201,18 @@ const shipPoint = (() => { const s = civicAt("shipyard"); return s ? [s[0], s[1]
 const burnPoint = (() => { const b = civicAt("burn"); return b ? [b[0], b[1] + 8, b[2]] as Vec3 : null; })();
 const berths: Vec2[] = (L.piers ?? []).flatMap((p) => (p.berths ?? []).map((b) => [b.position[0], b.position[2]] as Vec2));
 const townPoints: Vec2[] = (L.lights ?? []).filter((l) => l.kind === "window").map((l) => [l.position[0], l.position[2]] as Vec2);
+const waterfallPoints: Vec3[] = (L.waterfalls ?? []).map((w) => w.mistOrigin ?? w.bottom ?? w.top);
+const gardenIsland = (L.islands ?? []).find((i) => i.id === "stroll-garden");
+const gardenHole = gardenIsland?.land?.[0]?.holes?.[0];
+const gardenPoint: Vec2 | null = gardenHole?.length
+  ? polygonCentroid(gardenHole)
+  : gardenIsland ? [gardenIsland.center[0], gardenIsland.center[1]] : null;
+const reservePoly = L.zones?.reserveAnchorage?.polygon ?? [];
+const reservePoint: Vec2 | null = reservePoly.length ? polygonCentroid(reservePoly) : null;
+const monumentPoints: Vec3[] = (L.archipelago?.portMonuments ?? []).map((m) => m.position);
 const treePoints: Vec2[] = [
-  ...(L.landmarks ?? []).filter((l) => l.id.startsWith("hamlet")).map((l) => [l.position[0], l.position[2]] as Vec2),
-  ...(L.waterfalls ?? []).flatMap((w) => [[w.top[0], w.top[2]] as Vec2, ...(w.mistOrigin ? [[w.mistOrigin[0], w.mistOrigin[2]] as Vec2] : [])]),
-  ...(L.islands ?? []).filter((i) => i.chain == null).map((i) => [i.center[0], i.center[1]] as Vec2),
+  ...(gardenPoint ? [gardenPoint] : []),
+  ...(L.islands ?? []).filter((i) => i.id !== "pharos-crag" && i.id !== "wreck-cove").map((i) => [i.center[0], i.center[1]] as Vec2),
 ];
 const landRings = (L.islands ?? []).flatMap((i) => (i.land ?? []).map((l) => ({ outer: l.outer, holes: l.holes ?? [] })));
 if (L.island?.coast?.length) landRings.push({ outer: L.island.coast, holes: [] });
@@ -248,6 +257,20 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
   const townBack = townPoints.length ? back(hit[0], hit[1]) : 0;
   const treeDist = treePoints.length ? nearest(lx, lz, treePoints) : Infinity;
   const treePan = treePoints.length ? pan(hit[0], hit[1]) : 0;
+  let waterfallNear = 0, waterfallPan = 0;
+  for (const w of waterfallPoints) {
+    const n = near(Math.hypot(w[0] - lx, w[2] - lz), ly - w[1], 140);
+    if (n > waterfallNear) { waterfallNear = n; waterfallPan = pan(w[0], w[2]); }
+  }
+  const gardenNear = gardenPoint ? near(Math.hypot(gardenPoint[0] - lx, gardenPoint[1] - lz), ly, 120) : 0;
+  const gardenPan = gardenPoint ? pan(gardenPoint[0], gardenPoint[1]) : 0;
+  const reserveNear = reservePoint ? near(Math.hypot(reservePoint[0] - lx, reservePoint[1] - lz), ly, 150) : 0;
+  const reservePan = reservePoint ? pan(reservePoint[0], reservePoint[1]) : 0;
+  let monumentNear = 0, monumentPan = 0;
+  for (const m of monumentPoints) {
+    const n = near(Math.hypot(m[0] - lx, m[2] - lz), ly - m[1], 120);
+    if (n > monumentNear) { monumentNear = n; monumentPan = pan(m[0], m[2]); }
+  }
   const landNear = onLand ? near(0, ly, 170) : 0.4 * near(dc, ly, 150);
   const inputs: AmbienceInputs = {
     zoom,
@@ -294,13 +317,26 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
     town: townPoints.length ? near(townDist, ly, 120) : 0,
     townPan,
     townBack,
-    trees: Math.max(treePoints.length ? near(treeDist, ly, 140) : 0, 0.6 * landNear),
+    trees: treePoints.length ? near(treeDist, ly, 140) : 0,
     treesPan: treePan,
     land: landNear,
     reduced: false,
     lean: false,
     attention: 1,
     shoreBack: landRings.length ? back(cx, cz) : 0,
+    waterfall: waterfallNear,
+    waterfallPan,
+    garden: gardenNear,
+    gardenPan,
+    reserve: reserveNear,
+    reservePan,
+    monument: monumentNear,
+    monumentPan,
+    precipGate: 0,
+    recovery: false,
+    dewsKnown: true,
+    psiLit: true,
+    pegCurrent: true,
   };
   return { inputs, zoom, right, forward, ear };
 }
