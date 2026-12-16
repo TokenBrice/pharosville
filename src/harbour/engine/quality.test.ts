@@ -40,11 +40,12 @@ describe("quality ladder", () => {
     expect(parseTier("ultra")).toBeNull();
   });
 
-  it("refreshes interval-driven shadows at most every other frame below High", () => {
+  it("refreshes interval-driven shadows at most every other frame on every tier (P0-02: High live at 30 Hz)", () => {
     expect([TIERS.low.shadowMapSize, TIERS.medium.shadowMapSize, TIERS.high.shadowMapSize]).toEqual([1024, 2048, 4096]);
     expect(TIERS.low.shadowInterval).toBe(1 / 15);
-    expect(TIERS.high.shadowInterval).toBe(0);
-    expect(TIERS.high.shadowMinFrames).toBe(1);
+    expect(TIERS.medium.shadowInterval).toBe(1 / 30);
+    expect(TIERS.high.shadowInterval).toBe(1 / 30);
+    expect(TIERS.high.shadowMinFrames).toBe(2);
     expect(TIERS.medium.shadowMinFrames).toBe(2);
     expect(TIERS.low.shadowMinFrames).toBe(2);
   });

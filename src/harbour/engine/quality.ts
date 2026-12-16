@@ -21,8 +21,13 @@ export interface QualitySettings {
   readonly bloomLevels: number;
 }
 
+/**
+ * P0-02: High re-renders a live map (a moving caster in it, still camera) at 30 Hz like Medium, never two frames
+ * running on the cadence alone; a pan / zoom / sun step (fit), a tier change or a caster entering still re-renders at
+ * once (world/sun.ts finalize). Moving hulls lag at most one frame (about one texel).
+ */
 export const TIERS: Record<QualityTier, QualitySettings> = {
-  high: { tier: "high", shadowMapSize: 4096, shadowInterval: 0, shadowMinFrames: 1, pointLights: 16, bloomLevels: 8 },
+  high: { tier: "high", shadowMapSize: 4096, shadowInterval: 1 / 30, shadowMinFrames: 2, pointLights: 16, bloomLevels: 8 },
   medium: { tier: "medium", shadowMapSize: 2048, shadowInterval: 1 / 30, shadowMinFrames: 2, pointLights: 8, bloomLevels: 7 },
   low: { tier: "low", shadowMapSize: 1024, shadowInterval: 1 / 15, shadowMinFrames: 2, pointLights: 4, bloomLevels: 6 },
 };

@@ -488,7 +488,7 @@ describe("woodblock MRT press and tier fallback", () => {
     finish.setTooth(0.35); finish.setDpr(2);
     expect(finish.uniforms.get("uTooth")!.value).toBe(0.35);
     expect(finish.uniforms.get("uDpr")!.value).toBe(2);
-    expect(finish.inputColorSpace).toBe(THREE.SRGBColorSpace);
+    expect(finish.inputColorSpace).toBe(THREE.LinearSRGBColorSpace);   // P0-05: the softclip acts on linear light
     finish.dispose(); paper.dispose();
   });
 

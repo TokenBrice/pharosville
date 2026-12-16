@@ -13,6 +13,7 @@ import { heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
 import { beamPassActive } from "../beam/beam-system";
+import type { SkyService } from "../sky/sky-system";
 
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -464,13 +465,15 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
     const bloom = new HarbourBloomEffect({ mipmapBlur: true, levels: 8, radius: 0.68 });
     const tierScopes = new Set<{ preparationScope(lite: boolean): () => void }>();
+    const scrub = { enabled: true, dispose: vi.fn() };
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer: {}, composer, cam, worldScene: scene, bloom, main: mainMarker, sealed: false, wb: null, wbCtx: null,
       fsrPass: null, fxaaPass: { renderToScreen: false }, unregFsrPrep: [], fsrBatch: null,
-      depthPrepass: undefined, scrub: { dispose: vi.fn() },
+      depthPrepass: undefined, scrub,
     });
     const ctx = { services: new Map(), tierScopes } as unknown as EngineContext;
     const pipeline = chain.enableWoodblock(mod, ctx);
+    expect(scrub.enabled).toBe(false);   // P0-03: the composite scrubs its own scene fetch
     const composite = pipeline.composite as unknown as { preparationScope(lite: boolean): () => void };
     expect(tierScopes.has(composite)).toBe(true);
     expect(typeof composite.preparationScope).toBe("function");
@@ -480,6 +483,59 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     pipeline.composite.dispose();
     pipeline.finish.dispose();
     bloom.dispose();
+  });
+
+  it("P0-03: keeps the scrub pass as the insertion anchor but never runs or compiles it in woodblock mode", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const mod = await import("./woodblock-post");
+    const size = (v: THREE.Vector2) => v.set(1600, 1000);
+    const renderer = {
+      getSize: size, getDrawingBufferSize: size, setDrawingBufferSize: vi.fn(), getPixelRatio: () => 1,
+      getContext: () => ({ getContextAttributes: () => ({ alpha: false }) }), properties: { get: () => ({}) }, shadowMap: {},
+    } as unknown as THREE.WebGLRenderer;
+    const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
+    const camera = new THREE.PerspectiveCamera();
+    const chain = new PostChain(renderer, composer, new THREE.Scene(), camera);
+    const wb = chain.enableWoodblock(mod, { services: new Map() } as unknown as EngineContext);
+    const beam = new EffectPass(camera, new VignetteEffect());
+    chain.insertBeforeMain(beam);
+    chain.seal();
+    const passes = composer.passes as Pass[];
+    const scrub = passes.find((pass) => pass.name === "NanScrubPass")!;
+    expect(scrub.enabled).toBe(false);
+    // scene-linear passes still land ahead of the composite; the scrub slot sits right before it
+    expect(passes.indexOf(beam)).toBeLessThan(passes.indexOf(wb.composite));
+    expect(passes.indexOf(scrub) + 1).toBe(passes.indexOf(wb.composite));
+    const prep = chain.preparationEntries();
+    const roots = new Set(prep.entries.map((entry) => entry.root));
+    expect(roots.has((scrub as unknown as { scene: THREE.Scene }).scene)).toBe(false);
+    expect(roots.has((wb.composite as unknown as { scene: THREE.Scene }).scene)).toBe(true);
+    prep.dispose();
+    chain.dispose();
+    beam.dispose();
+    wb.mrt.dispose(); wb.composite.dispose(); wb.finish.dispose();
+    composer.dispose();
+  });
+
+  it("P0-10: hands the sky's horizon distance and the sea level to the composite each frame", () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const composite = { sync: vi.fn(), setHorizon: vi.fn() };
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    Object.assign(chain as unknown as Record<string, unknown>, {
+      renderer: { getPixelRatio: () => 1 }, composer: { passes: [] }, bloom: { luminanceMaterial: { threshold: 0 } },
+      wb: { composite, finish: { setNight: vi.fn(), setDpr: vi.fn() }, signals: { track: vi.fn() } }, wbCtx: null, wbSuperseded: [],
+      keylineTargets: { selected: null, hovered: null }, renderDpr: 0, focusV: new THREE.Vector3(),
+    });
+    const rig = { hasAltitudeCurve: false, distance: 1280, seaLevel: 1.5 } as unknown as CameraRig;
+    const uniforms = { uNight: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) } } as unknown as WorldUniforms;
+    const sky = { shared: { uHorizonDist: { value: 3840 } } } as unknown as SkyService;
+    const update = (s?: SkyService) => (chain as unknown as { updateWoodblock(t: TimeOfDay, r: CameraRig, u?: WorldUniforms, s?: SkyService): void })
+      .updateWoodblock(new TimeOfDay(), rig, uniforms, s);
+    update(sky);
+    expect(composite.setHorizon).toHaveBeenLastCalledWith(3840);
+    expect(composite.sync.mock.lastCall![4]).toBe(1.5);
+    update(undefined);   // no sky service: the composite keeps its last (or default) horizon
+    expect(composite.setHorizon).toHaveBeenCalledTimes(1);
   });
 
   it("bindPreparation binds the preparation service for woodblock boots", () => {

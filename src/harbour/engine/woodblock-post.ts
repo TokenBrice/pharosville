@@ -8,14 +8,18 @@
  *                           working unchanged. Low tier (lite) allocates RT0 + depth only.
  *                           Right after that blit (exact opaque depth bound, before Pass B transparents) the optional
  *                           HiddenKeylinePass prints dashed ink / gold silhouettes of tracked targets hidden by crags.
- *   WoodblockCompositePass  after the scene-linear passes and the NaN scrub: Prussian-ink keylines from an
+ *   WoodblockCompositePass  after the scene-linear passes, with the NaN scrub folded into its scene fetch (P0-03:
+ *                           no scrub pass of its own in woodblock mode): Prussian-ink keylines from an
  *                           asymmetric 1- and 2-px depth silhouette ring, pressure-modulated to a 0.6-2.2 px calligraphic
  *                           keyblock (shadow undersides swell, sunlit crests thin or break into gilded rim) + RT1 normal
  *                           creases + object-id edges (thin/foliage pixels never box or swell), a 1-px sun-facing
  *                           cream-gold catchlight inside gold-rim edges, and the
  *                           stale-data sumi fog flattened into bokashi planes (Pharos and the PSI beam stay clear).
- *   WoodblockFinishEffect   in the merged bloom pass (display-referred): the hue-preserving woodblock softclip
- *                           (exactly 1:1 on [0, 0.85], smooth HDR shoulder above, replacing AgX + the 3D LUT), the
+ *                           Low (HB_LITE, no RT1): depth-curvature interior creases from the same five depth taps, and
+ *                           no silhouette ink at the painted horizon (uHorizonDist).
+ *   WoodblockFinishEffect   in the merged bloom pass: the hue-preserving woodblock softclip on scene-LINEAR light
+ *                           (P0-05: exactly 1:1 on [0, 0.85] linear, smooth HDR shoulder above, replacing AgX + the 3D
+ *                           LUT), then the display encode by hand and, display-referred after it, the
  *                           screen-locked tactile washi tooth (512² RG8, CSS pixels, ~8 %) and the static crisp cut-washi
  *                           suyari-gasumi at Atlas pitch (gold-leaf lips, an open sky notch over the sun), parting as the
  *                           camera descends.
@@ -23,7 +27,7 @@
  * GTAO, god rays and tilt-shift live in the legacy main EffectPass, which is disabled in woodblock mode.
  */
 import * as THREE from "three";
-import { Effect, Pass } from "postprocessing";
+import { BlendFunction, Effect, Pass } from "postprocessing";
 import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_GLSL } from "../world/shaders/woodblock";
 import { PREPARATION_DEFINES, type TierPreparationScope } from "./types";
@@ -428,6 +432,25 @@ export const KEYLINE_PX = { min: 0.6, base: 1.3, max: 2.2 } as const;
  */
 export const KEYLINE_CREASE = { lo: 0.62, hi: 0.86, terrainInk: [0.68, 0.78] as const, terrainK: 0.6 } as const;
 
+/**
+ * P0-10: Low (HB_LITE) has no RT1 normals, so its interior creases come from the depth taps the silhouette ring already
+ * makes. Per screen axis, the second difference of INVERSE depth (|2·dc − dL − dR| taken on 1/d, which is exactly 0 on
+ * any plane under perspective) gives the change of surface slope across the pixel; with the slopes it is turned into the
+ * crease's turning angle (rad), inked from `angle[0]` to full at `angle[1]` (≈ 37°–69°, near High's normal-crease band:
+ * smooth sculpted terrain and sea facets stay clean). Only where neither neighbour is a depth step (the silhouette band
+ * `step`): the far side of an occluder is never inked, so nothing boxes. A faint relative luma step (`luma`, at most
+ * `lumaK`) marks pigment cuts the depth cannot see. Both are land-masked: at least `landY` m above the sea (the Low sea's
+ * waves never ink) and fading out over `landFar` m of view depth.
+ */
+export const LITE_CREASE = {
+  angle: [0.65, 1.2] as const, step: [0.012, 0.05] as const, luma: [0.45, 0.9] as const, lumaK: 0.3,
+  landY: [2.0, 4.5] as const, landFar: [480, 900] as const,
+} as const;
+/** P0-10 / W3-04 B2: HB_LITE silhouettes fade out over this share of uHorizonDist (camera.far is 12 × the rig distance). */
+export const LITE_HORIZON_FADE = [0.85, 0.96] as const;
+/** The composite's horizon distance (m) until the sky publishes one: the sky system's floor (sky-system.ts). */
+export const DEFAULT_HORIZON_DIST = 3600;
+
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 in vec2 vUv;
@@ -438,7 +461,20 @@ uniform sampler2D uInk;
 #endif
 uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat;
 uniform vec3 uInkCol, uRimCol, uStaleCol, uSunView, uUpView;
+#ifdef HB_LITE
+// the painted horizon's horizontal distance (sky uHorizonDist); x, y = tan(half fov) × (aspect, 1), z = camera height
+// above the sea (the land mask)
+uniform float uHorizonDist;
+uniform vec3 uLiteView;
+#endif
 ${WB_INK_GLSL}
+// P0-03: the NaN scrub, folded into the scene fetch (it was a fullscreen RGBA16F pass and a program of its own). One
+// NaN/Inf pixel from any shader (pow of a negative, a half-float overflow) would be spread by the bloom mip chain over
+// the whole screen; NaN fails every comparison, so the range test catches it even where a driver folds isnan() away.
+vec3 wbScrub(vec3 c) {
+  bvec3 ok = bvec3(c.r >= 0.0 && c.r <= 65000.0, c.g >= 0.0 && c.g <= 65000.0, c.b >= 0.0 && c.b <= 65000.0);
+  return vec3(ok.r ? c.r : 0.0, ok.g ? c.g : 0.0, ok.b ? c.b : 0.0);
+}
 float wbDist(ivec2 p) {
   float d = texelFetch(uDepth, p, 0).r;
   if (d >= 0.999999) return 1e6;
@@ -462,7 +498,7 @@ vec4 wbFlags(float a) {
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   ivec2 hi = textureSize(uDepth, 0) - 1;
-  vec3 col = texelFetch(uScene, p, 0).rgb;
+  vec3 col = wbScrub(texelFetch(uScene, p, 0).rgb);
   float dc = wbDist(p);
   // asymmetric 5-tap: ink only the NEAR side of a depth step (the occluder's own edge pixel)
   vec4 dn = vec4(wbDist(clamp(p + ivec2(-1, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(1, 0), ivec2(0), hi)),
@@ -474,6 +510,23 @@ void main() {
   float both = max(min(rel.x, rel.y), min(rel.z, rel.w));
   float thinCut = smoothstep(0.004, 0.02, both);
   float inkW = 0.7, thin = 0.0, gold = 0.0, crease = 0.0, idEdge = 0.0, oid = 0.0;
+#ifdef HB_LITE
+  // P0-10 depth-curvature interior ink from the same 5 taps (dn = left, right, down, up), no RT1 and no new fetch.
+  // Per axis, one-sided slopes of 1/d (relative, in tan units per pixel) and the angle the surface turns between them.
+  // fwidth stays here, in uniform control flow.
+  float lumaC = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float lumaStep = fwidth(lumaC) / max(lumaC, 0.03);
+  float pxTan = 2.0 * uLiteView.y / float(hi.y + 1);
+  vec4 sl = vec4(dc / dn.x - 1.0, 1.0 - dc / dn.y, dc / dn.z - 1.0, 1.0 - dc / dn.w) / pxTan;
+  vec2 turn = abs(vec2(atan(sl.y - sl.x, 1.0 + sl.x * sl.y), atan(sl.w - sl.z, 1.0 + sl.z * sl.w)));
+  vec2 same = 1.0 - smoothstep(${LITE_CREASE.step[0].toFixed(3)}, ${LITE_CREASE.step[1].toFixed(3)}, max(abs(rel.xz), abs(rel.yw)));
+  float lapCrease = smoothstep(${LITE_CREASE.angle[0].toFixed(2)}, ${LITE_CREASE.angle[1].toFixed(2)}, max(turn.x * same.x, turn.y * same.y));
+  vec2 ndc = gl_FragCoord.xy / vec2(hi + 1) * 2.0 - 1.0;
+  float aboveSea = uLiteView.z + dot(vec3(ndc * uLiteView.xy, -1.0) * dc, normalize(uUpView));
+  float land = smoothstep(${LITE_CREASE.landY[0].toFixed(1)}, ${LITE_CREASE.landY[1].toFixed(1)}, aboveSea)
+    * (1.0 - smoothstep(${LITE_CREASE.landFar[0].toFixed(1)}, ${LITE_CREASE.landFar[1].toFixed(1)}, dc));
+  crease = land * max(lapCrease, ${LITE_CREASE.lumaK.toFixed(2)} * smoothstep(${LITE_CREASE.luma[0].toFixed(2)}, ${LITE_CREASE.luma[1].toFixed(2)}, lumaStep) * min(same.x, same.y));
+#endif
   // the 2-px ring: the second pixel in from an occluder's edge (the swollen keyblock stroke and the gold catchlight)
   vec4 d2 = vec4(wbDist(clamp(p + ivec2(-2, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(2, 0), ivec2(0), hi)),
                  wbDist(clamp(p + ivec2(0, -2), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 2), ivec2(0), hi)));
@@ -530,8 +583,17 @@ void main() {
     float thin3 = smoothstep(0.004, 0.02, max(min(rel3.x, rel3.y), min(rel3.z, rel3.w)));
     stroke = max(stroke, sil3 * clamp(weight - 2.0, 0.0, 1.0) * (1.0 - thin3) * (1.0 - thin2) * (1.0 - thin));
   }
+#ifdef HB_LITE
+  // the painted horizon (W3-04 B2): no Prussian line where the Low sea meets the sky dome. uHorizonDist, not camera.far
+  // (12 × the rig distance, far beyond the sea's edge)
+  stroke *= 1.0 - smoothstep(uHorizonDist * ${LITE_HORIZON_FADE[0].toFixed(2)}, uHorizonDist * ${LITE_HORIZON_FADE[1].toFixed(2)}, dc);
+#endif
   // aerial ink taper: interior normal creases read crisply up close without drowning distant dense architecture
+#ifdef HB_LITE
+  float creaseFade = 1.0;   // Low's depth creases carry their own land fade (LITE_CREASE.landFar)
+#else
   float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
+#endif
   float edge = max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
   // sunlit gold-rim crests break the keyblock open into gilded paper where the brush lifts
   float breakOpen = gold * smoothstep(0.55, 0.85, sunFace) * clearSky * (1.0 - uNight) * smoothstep(0.55, 0.8, brush);
@@ -585,6 +647,8 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
         uStaleCol: { value: linear(WOODBLOCK_TOKENS.staleFogDay) },
         uSunView: { value: new THREE.Vector3(0, 1, 0) },
         uUpView: { value: new THREE.Vector3(0, 1, 0) },
+        uHorizonDist: { value: DEFAULT_HORIZON_DIST },
+        uLiteView: { value: new THREE.Vector3(0.5, 0.5, 100) },
       },
       defines: {},
       depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
@@ -620,10 +684,18 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     this.material.needsUpdate = true;
   }
 
-  /** Per frame: sun in view space, night, stale fog and the colour of its sumi at this hour. */
-  sync(sunWorld: THREE.Vector3, night: number, stale: number, staleNight: number): void {
+  /** P0-10: the painted horizon's horizontal distance (m; the sky's uHorizonDist), where Low's silhouettes fade out. */
+  setHorizon(dist: number): void {
+    if (Number.isFinite(dist) && dist > 0) this.material.uniforms.uHorizonDist.value = dist;
+  }
+
+  /** Per frame: sun in view space, night, stale fog and the colour of its sumi at this hour (sea level: Low's land mask). */
+  sync(sunWorld: THREE.Vector3, night: number, stale: number, staleNight: number, seaLevel = 0): void {
     const u = this.material.uniforms;
     u.uNear.value = this.cam.near; u.uFar.value = this.cam.far;
+    // view rays for Low's land mask: projection scale (1 / P00, 1 / P11) and the eye's height above the sea
+    const pm = this.cam.projectionMatrix.elements;
+    (u.uLiteView.value as THREE.Vector3).set(1 / pm[0], 1 / pm[5], this.cam.matrixWorld.elements[13] - seaLevel);
     (u.uSunView.value as THREE.Vector3).copy(this.sunTmp.copy(sunWorld).transformDirection(this.cam.matrixWorldInverse));
     (u.uUpView.value as THREE.Vector3).copy(this.upTmp.set(0, 1, 0).transformDirection(this.cam.matrixWorldInverse));
     u.uNight.value = night;
@@ -731,7 +803,9 @@ float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out 
   return outer;
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-  vec3 c = wbSoftclip3(inputColor.rgb);
+  // P0-05: the shoulder acts on scene-linear light (1:1 to the ${SOFTCLIP_KNEE.toFixed(2)} linear knee the authored hexes assume), after the
+  // bloom; then the press encodes by hand: washi tooth, suyari pigments (sRGB uniforms) and the dither stay display-referred
+  vec3 c = sRGBTransferOETF(vec4(wbSoftclip3(inputColor.rgb), 1.0)).rgb;
   vec2 css = gl_FragCoord.xy / max(uDpr, 0.25);
   vec2 paper = texture(uPaper, css / ${WASHI_SIZE.toFixed(1)}).rg - 0.5;
   float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -767,6 +841,7 @@ const srgbVec = (hex: string) => { const c = new THREE.Color(hex); c.convertLine
 export class WoodblockFinishEffect extends Effect {
   constructor(paper: THREE.Texture) {
     super("HbWoodblockFinish", FINISH_FRAG, {
+      blendFunction: BlendFunction.SRC,
       uniforms: new Map<string, THREE.Uniform>([
         ["uPaper", new THREE.Uniform(paper)],
         ["uDpr", new THREE.Uniform(1)],
@@ -778,8 +853,11 @@ export class WoodblockFinishEffect extends Effect {
         ["uBandGold", new THREE.Uniform(srgbVec(SUYARI_CREAM.gold))],
       ]),
     });
-    // display-referred, like the legacy ink/dither: softclip, paper and bands act on the printed values
-    this.inputColorSpace = THREE.SRGBColorSpace;
+    // P0-05: linear in (no pre-encode: the softclip sees scene light), display out (the shader encodes after the
+    // softclip, so paper, bands and dither act on printed values; EffectPass appends the decode back to linear). SRC: the
+    // effect's output replaces the bloom composite whole, never a NORMAL mix across the Linear → sRGB change.
+    this.inputColorSpace = THREE.LinearSRGBColorSpace;
+    this.outputColorSpace = THREE.SRGBColorSpace;
   }
 
   setTooth(v: number): void { this.uniforms.get("uTooth")!.value = v; }
