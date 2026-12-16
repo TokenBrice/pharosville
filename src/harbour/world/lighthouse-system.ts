@@ -177,8 +177,10 @@ export class LighthouseSystem implements WorldSystem {
       root.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh || Array.isArray(mesh.material) || skip.has(mesh.material)) return;
-        wbMats.apply(mesh, { legacyColors: true });
+        wbMats.apply(mesh, { legacyColors: true, preserveCastShadow: true });
       });
+      // The turning mirror (and its hb_opaque frame) stays shadowless across the woodblock swap: the tower keeps casting.
+      this.mirror?.traverse((o) => { o.castShadow = false; });
     }
 
     this.fx = await acquireFxTextures(ctx);

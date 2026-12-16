@@ -82,8 +82,9 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function skyFixture(version: number) {
   vi.stubGlobal("location", { search: "?skyT0=0", hash: "" });
-  vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release() {} });
-  vi.spyOn(clouds, "bakeCloudAtlas").mockResolvedValue(new THREE.WebGLRenderTarget());
+  const release = vi.fn();
+  const acquire = vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
+  const bake = vi.spyOn(clouds, "bakeCloudAtlas").mockResolvedValue(new THREE.WebGLRenderTarget());
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(37, 1.6, 1, 20000);
   const target = new THREE.Vector3(-8, 16, -50);
   const layout = { version, landmarks: [{ id: "pharos", position: [-20, 0, -120] }] };
@@ -100,7 +101,7 @@ async function skyFixture(version: number) {
     timeOfDay.update(0, 0, uniforms);
     sky.update({ elapsed: 0, nowMs: 0, delta: 0.1 }, ctx);
   };
-  return { scene, at, service: ctx.services.get("sky")!, uniforms, dispose: () => sky.dispose(ctx) };
+  return { scene, at, service: ctx.services.get("sky")!, uniforms, acquire, bake, release, dispose: () => sky.dispose(ctx) };
 }
 
 describe("v3: the legacy sky card is gone; the woodblock dome is the only sky", () => {
@@ -139,11 +140,53 @@ describe("v3: the legacy sky card is gone; the woodblock dome is the only sky", 
 
   it("keeps the v1/v2 card attached exactly as before", async () => {
     const f = await skyFixture(2);
+    expect(f.bake).toHaveBeenCalledOnce();
     expect(f.scene.getObjectByName("sky-backdrop")).toBeDefined();
     expect(f.scene.getObjectByName("sky-woodblock-dome")).toBeUndefined();
     f.at(12, 15);
     expect(f.scene.getObjectByName("sky-backdrop")!.visible).toBe(true);
     f.dispose();
+  });
+
+  it("skips the dead cloud-atlas bake and legacy card on v3 while keeping the shared noise texture live", async () => {
+    const f = await skyFixture(3);
+    expect(f.bake).not.toHaveBeenCalled();
+    expect(f.acquire).toHaveBeenCalledOnce();
+    expect(f.scene.getObjectByName("sky-backdrop")).toBeUndefined();
+    expect(f.scene.getObjectByName("sky-woodblock-dome")).toBeDefined();
+    f.service.setCloudCover(0.5, true);
+    expect(() => f.at(12, 15)).not.toThrow();
+    f.dispose();
+    expect(f.release).toHaveBeenCalledOnce();
+  });
+
+  it("dispose is safe after a partial init: fx acquisition fails or the v2 atlas bake throws", async () => {
+    vi.stubGlobal("location", { search: "?skyT0=0", hash: "" });
+    const ctxFor = (version: number) => {
+      const camera = new THREE.PerspectiveCamera(37, 1.6, 1, 20000);
+      const services = new Map<string, unknown>([["layout", { version, landmarks: [] }]]);
+      return {
+        scene: new THREE.Scene(), camera, rig: { target: new THREE.Vector3(), distance: 410 },
+        uniforms: createWorldUniforms(), services, timeOfDay: new TimeOfDay(),
+      } as unknown as EngineContext;
+    };
+    const acquireFail = vi.spyOn(textures, "acquireFxTextures").mockRejectedValue(new Error("aborted"));
+    const sky = new SkySystem(), ctx = ctxFor(3);
+    await expect(sky.init(ctx)).rejects.toThrow("aborted");
+    expect(() => sky.dispose(ctx)).not.toThrow();
+    expect(() => new SkySystem().dispose(ctx)).not.toThrow();
+    expect(acquireFail).toHaveBeenCalledOnce();
+
+    const release = vi.fn();
+    vi.restoreAllMocks();
+    vi.stubGlobal("location", { search: "?skyT0=0", hash: "" });
+    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
+    vi.spyOn(clouds, "bakeCloudAtlas").mockRejectedValue(new Error("bake failed"));
+    const v2Ctx = ctxFor(2), sky2 = new SkySystem();
+    await expect(sky2.init(v2Ctx)).rejects.toThrow("bake failed");
+    expect(release).toHaveBeenCalledOnce();
+    expect(() => sky2.dispose(v2Ctx)).not.toThrow();
+    expect(release).toHaveBeenCalledOnce(); // the failed init already released fx; dispose does not double-release
   });
 });
 

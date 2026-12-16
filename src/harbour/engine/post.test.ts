@@ -3,7 +3,8 @@ import { BloomEffect, EffectComposer, EffectPass, FXAAEffect, type Pass, RenderP
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DitherEffect, fillGradeLUT, gradePixel, GtaoEffect, gtaoDirsFor, gtaoStepsFor, HarbourBloomEffect, LUT_SIZE, PostChain, SlicedGradeLUT, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
 import { PreparationQueue } from "./preparation-queue";
-import type { PreparationService } from "./types";
+import type { EngineContext, PreparationService } from "./types";
+import type { WorldUniforms } from "./uniforms";
 import { DEFAULT_KEYFRAMES, styleCDirection, TimeOfDay } from "./time-of-day";
 import { TIERS } from "./quality";
 import { CameraRig } from "./camera-rig";
@@ -583,5 +584,57 @@ describe("half-res GTAO effect", () => {
     input.dispose();
     depth.dispose();
     gtao.dispose();
+  });
+});
+
+describe("woodblock post: grade LUT skip and washi render DPR", () => {
+  it("prepareGrade binds the preparation service but skips the LUT bake on woodblock harbours", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    const request = vi.fn(async () => {});
+    const preparation = { submit: vi.fn(), stageTexture: vi.fn() };
+    const ctx = { services: new Map([["preparation", preparation]]), timeOfDay: new TimeOfDay() } as unknown as EngineContext;
+    Object.assign(chain as unknown as Record<string, unknown>, {
+      wb: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
+      preparation: undefined, gradeLut: { request }, lutKey: new Float32Array(15), lutAge: 9,
+    });
+    await chain.prepareGrade(ctx);
+    expect(request).not.toHaveBeenCalled();
+    expect((chain as unknown as { preparation: unknown }).preparation).toBe(preparation);
+    expect((chain as unknown as { lutAge: number }).lutAge).toBe(9);
+    // legacy (v1/v2) still bakes the opening 32³ LUT
+    (chain as unknown as { wb: unknown }).wb = null;
+    await chain.prepareGrade(ctx);
+    expect(request).toHaveBeenCalledOnce();
+    expect((chain as unknown as { lutAge: number }).lutAge).toBe(0);
+  });
+
+  it("passes the composer render DPR to the washi finish, not the FSR display pixel ratio", () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const finish = { setNight: vi.fn(), setDpr: vi.fn() };
+    const fsrPass = { enabled: false, renderToScreen: false, setSize: vi.fn(), setResolutions: vi.fn(), resetResolutions: vi.fn() };
+    const renderer = { setDrawingBufferSize: vi.fn(), getPixelRatio: vi.fn(() => 1.5) };
+    const composer = { inputBuffer: { setSize: vi.fn() }, outputBuffer: { setSize: vi.fn() }, passes: [fsrPass] };
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    Object.assign(chain as unknown as Record<string, unknown>, {
+      renderer, composer, fxaaPass: { renderToScreen: true }, fsrPass, fsrReady: true, sealed: true, fsrActive: false,
+      bloom: { luminanceMaterial: { threshold: 0 } },
+      wb: { composite: { sync: vi.fn() }, finish, signals: { track: vi.fn() } }, wbCtx: null, wbSuperseded: [],
+      keylineTargets: { selected: null, hovered: null }, renderDpr: 0,
+    });
+    expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.5)).toBe(true);
+    const tod = new TimeOfDay();
+    const rig = { hasAltitudeCurve: false, distance: 500 } as unknown as CameraRig;
+    const uniforms = { uNight: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) } } as unknown as WorldUniforms;
+    const updateWoodblock = () => (chain as unknown as { updateWoodblock(t: TimeOfDay, r: CameraRig, u?: WorldUniforms): void })
+      .updateWoodblock(tod, rig, uniforms);
+    updateWoodblock();
+    expect(finish.setDpr).toHaveBeenLastCalledWith(0.8);
+    expect(finish.setDpr).not.toHaveBeenCalledWith(1.5);
+    // without FSR the renderer's own pixel ratio is the composer render DPR again
+    chain.disableFsr();
+    renderer.getPixelRatio.mockReturnValue(1.25);
+    updateWoodblock();
+    expect(finish.setDpr).toHaveBeenLastCalledWith(1.25);
   });
 });

@@ -64,7 +64,7 @@ export class LayoutSystem implements WorldSystem {
 
     const q = new URLSearchParams(location.search);
     const asked = q.get("view");
-    const name = asked && presets[asked] ? asked : defaultPresetName(layout);
+    const name = asked && Object.hasOwn(presets, asked) ? asked : defaultPresetName(layout);
     const preset = toCameraPreset(presets[name]);
     // dev/gate framing: ?cam=x,y,z,distance[,pitchDeg]
     const cam = devCamera(q.get("cam"), rig, import.meta.env.DEV);

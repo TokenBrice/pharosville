@@ -760,11 +760,13 @@ export class LightsSystem implements WorldSystem {
     const ocean = ctx.services.get("ocean");
     ocean?.bindDynPool?.(null, 0);
     ocean?.bindNightGlints?.(this.glintPos, this.glintCol, 0);
-    this.dynPool.dispose();
+    this.dynPool?.dispose();
     ctx.services.delete("dynPool");
-    ctx.scene.remove(this.sprites, this.pillars, ...this.points);
+    if (this.sprites) ctx.scene.remove(this.sprites);
+    if (this.pillars) ctx.scene.remove(this.pillars);
+    if (this.points.length) ctx.scene.remove(...this.points);
     if (this.beads) { ctx.scene.remove(this.beads); (this.beads.material as THREE.Material).dispose(); this.beads = undefined; }
-    this.poolRT.dispose();
+    this.poolRT?.dispose();
     if (this.archRT) {
       if (woodblockGlobals.uWbArchPool.value === this.archRT.texture) woodblockGlobals.uWbArchPool.value = ARCH_POOL_NONE;
       woodblockGlobals.uWbArchPoolB.value.set(0, 0, 0, 0);
@@ -773,8 +775,9 @@ export class LightsSystem implements WorldSystem {
     }
     this.copy.dispose();
     for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) g.dispose();
-    (this.sprites.material as THREE.Material).dispose();
-    (this.pillars.material as THREE.Material).dispose();
+    this.poolMat?.dispose();
+    if (this.sprites) (this.sprites.material as THREE.Material).dispose();
+    if (this.pillars) (this.pillars.material as THREE.Material).dispose();
     // The ground target belongs to IslandSystem and outlives this pillar material.
     this.ground = undefined;
   }

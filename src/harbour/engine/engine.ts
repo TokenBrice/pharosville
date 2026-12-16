@@ -255,7 +255,9 @@ export class Engine {
     this.post.seal();
     this.resize(true);
     this.ctx.timeOfDay.update(Date.now(), 0, this.ctx.uniforms);
-    await this.post.prepareGrade(this.ctx);
+    // v3 woodblock replaces AgX + the 3D grade LUT: only bind the preparation service (FSR still needs it).
+    if (this.post.woodblock) this.post.bindPreparation?.(this.ctx);
+    else await this.post.prepareGrade(this.ctx);
     const t = performance.now();
     this.postPreparation = this.post.preparationEntries();
     for (const entry of this.postPreparation.entries) this.preparation.register(entry);
@@ -319,10 +321,16 @@ export class Engine {
     if (this.aborted) return;
     this.aborted = true; this.lifetime.abort(); this.stop(); this.preparation.invalidate();
     // The app waits for boot to settle before dispose; do not leave the data worker/feed alive meanwhile.
-    this.ctx.services.get("sound")?.dispose();
+    try { this.ctx.services.get("sound")?.dispose(); }
+    catch (error) { console.warn("[harbour] sound dispose failed", error); }
     for (const system of this.begun) if (system.name === "data") {
-      system.dispose(this.ctx); this.begun.delete(system); this.ready.delete(system);
+      this.disposeSystem(system); this.begun.delete(system); this.ready.delete(system);
     }
+  }
+
+  private disposeSystem(system: WorldSystem): void {
+    try { system.dispose(this.ctx); }
+    catch (error) { console.warn(`[harbour] ${system.name} dispose failed`, error); }
   }
 
   /** The deferred systems, one after another in registration order, once the first frame is out. */
@@ -339,7 +347,7 @@ export class Engine {
       this.ctx.scene.addEventListener("childadded", hide);
       try {
         await s.init(this.ctx);
-        if (this.disposed || this.aborted) { s.dispose(this.ctx); return; }
+        if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
         const w = this.container.clientWidth || innerWidth, h = this.container.clientHeight || innerHeight;
         s.resize?.(w, h, this.ctx);
         for (const root of additions.keys()) {
@@ -356,12 +364,12 @@ export class Engine {
             }
           }
         }
-        if (this.disposed || this.aborted) { s.dispose(this.ctx); return; }
+        if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
         this.ready.add(s);
         boot[s.name] = Math.round(performance.now() - t);
       } catch (error) {
         if (!this.disposed && !this.aborted) console.error(`[harbour] ${s.name} init failed`, error);
-        s.dispose(this.ctx);
+        this.disposeSystem(s);
       } finally {
         this.ctx.scene.removeEventListener("childadded", hide);
         for (const [root, visible] of additions) root.visible = visible;
@@ -659,63 +667,84 @@ export class Engine {
 
   dispose(): void {
     if (this.disposed) return;
-    this.abort();
-    this.disposed = true;
-    clearTimeout(this.restorationTimer);
-    this.ctx.renderer.domElement.removeEventListener("webglcontextlost", this.onContextLost);
-    this.ctx.renderer.domElement.removeEventListener("webglcontextrestored", this.onContextRestored);
-    this.lifecycleListeners.clear();
-    this.releaseWorld();
-    this.ctx.renderer.domElement.remove();
+    try {
+      this.abort();
+    } finally {
+      this.disposed = true;
+      clearTimeout(this.restorationTimer);
+      const canvas = this.ctx.renderer.domElement;
+      try {
+        canvas.removeEventListener("webglcontextlost", this.onContextLost);
+        canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
+        this.lifecycleListeners.clear();
+      } finally {
+        try { this.releaseWorld(); }
+        finally { canvas.remove(); }
+      }
+    }
   }
 
   private releaseWorld(): void {
     if (this.worldReleased) return;
     this.worldReleased = true;
-    this.stop();
-    this.preparation.dispose();
-    for (const { batch } of this.qualityPrograms.values()) batch.dispose();
-    this.qualityPrograms.clear();
-    this.qualityPreparation.clear();
-    this.input.dispose();
-    removeEventListener("resize", this.onResize);
-    document.removeEventListener("visibilitychange", this.onVisibility);
-    this.resolution?.removeEventListener("change", this.onResize);
-    this.ctx.scene.removeEventListener("childadded", this.onSceneAddition);
-    // Three r186's module-owned DFG LUT keeps a texture-dispose listener per renderer.
-    // Release it while material uniforms still exist, before renderer.dispose clears properties.
-    // Read the actual uniform: importing Three's src helper would use a different singleton.
-    let dfgLut: THREE.Texture | undefined;
-    const findLut = (material: THREE.Material) => {
-      const { uniforms } = this.ctx.renderer.properties.get(material) as { uniforms?: { dfgLUT?: { value: THREE.Texture | null } } };
-      dfgLut = uniforms?.dfgLUT?.value ?? undefined;
+    const guard = (label: string, work: () => void) => {
+      try { work(); }
+      catch (error) { console.warn(`[harbour] ${label} failed during teardown`, error); }
     };
-    this.ctx.scene.traverse((object) => {
-      if (dfgLut) return;
-      const material = (object as THREE.Mesh).material;
-      if (Array.isArray(material)) {
-        for (const item of material) { findLut(item); if (dfgLut) break; }
-      } else if (material) findLut(material);
-    });
-    dfgLut?.dispose();
-    // a deferred system still initialising disposes itself when its init settles (initLater)
-    for (const s of [...this.systems].reverse()) if (this.ready.has(s) || (this.begun.has(s) && !this.later.includes(s))) s.dispose(this.ctx);
-    this.ctx.services.get("sound")?.dispose();
-    this.ctx.services.get("motion")?.dispose();
-    this.ctx.services.get("materials")?.dispose();
-    this.ctx.assets.dispose();
-    this.ctx.services.clear();
-    this.postPreparation?.dispose();
-    if (window.__harbour === this) delete window.__harbour;
-    if (window.__harbourStats === this.stats) delete window.__harbourStats;
-    if (window.__harbourProf === this.profile) delete window.__harbourProf;
-    this.profile?.dispose();
-    this.gpuPasses?.dispose();
-    if (window.__gpuPasses === this.gpuPasses) delete window.__gpuPasses;
-    this.governor.dispose();
-    this.renderedListeners.clear();
-    this.post.dispose();
-    this.ctx.composer.dispose();
-    this.ctx.renderer.dispose();
+    try {
+      guard("stop", () => this.stop());
+      guard("preparation", () => this.preparation.dispose());
+      guard("quality programs", () => {
+        for (const { batch } of [...this.qualityPrograms.values()]) guard("quality batch", () => batch.dispose());
+      });
+      this.qualityPrograms.clear();
+      this.qualityPreparation.clear();
+      guard("input", () => this.input.dispose());
+      // Three r186's module-owned DFG LUT keeps a texture-dispose listener per renderer.
+      // Release it while material uniforms still exist, before renderer.dispose clears properties.
+      // Read the actual uniform: importing Three's src helper would use a different singleton.
+      guard("DFG LUT", () => {
+        let dfgLut: THREE.Texture | undefined;
+        const findLut = (material: THREE.Material) => {
+          const { uniforms } = this.ctx.renderer.properties.get(material) as { uniforms?: { dfgLUT?: { value: THREE.Texture | null } } };
+          dfgLut = uniforms?.dfgLUT?.value ?? undefined;
+        };
+        this.ctx.scene.traverse((object) => {
+          if (dfgLut) return;
+          const material = (object as THREE.Mesh).material;
+          if (Array.isArray(material)) {
+            for (const item of material) { findLut(item); if (dfgLut) break; }
+          } else if (material) findLut(material);
+        });
+        dfgLut?.dispose();
+      });
+      // a deferred system still initialising disposes itself when its init settles (initLater)
+      for (const s of [...this.systems].reverse()) {
+        if (this.ready.has(s) || (this.begun.has(s) && !this.later.includes(s))) this.disposeSystem(s);
+      }
+    } finally {
+      // Shared owners, listeners and GPU handles always release even when a system or earlier step threw.
+      guard("resize listener", () => removeEventListener("resize", this.onResize));
+      guard("visibility listener", () => document.removeEventListener("visibilitychange", this.onVisibility));
+      guard("resolution listener", () => this.resolution?.removeEventListener("change", this.onResize));
+      guard("scene listener", () => this.ctx.scene.removeEventListener("childadded", this.onSceneAddition));
+      guard("sound", () => this.ctx.services.get("sound")?.dispose());
+      guard("motion", () => this.ctx.services.get("motion")?.dispose());
+      guard("materials", () => this.ctx.services.get("materials")?.dispose());
+      guard("assets", () => this.ctx.assets.dispose());
+      guard("services", () => this.ctx.services.clear());
+      guard("post preparation", () => this.postPreparation?.dispose());
+      if (window.__harbour === this) delete window.__harbour;
+      if (window.__harbourStats === this.stats) delete window.__harbourStats;
+      if (window.__harbourProf === this.profile) delete window.__harbourProf;
+      guard("profile", () => this.profile?.dispose());
+      guard("gpu passes", () => this.gpuPasses?.dispose());
+      if (window.__gpuPasses === this.gpuPasses) delete window.__gpuPasses;
+      guard("governor", () => this.governor.dispose());
+      this.renderedListeners.clear();
+      guard("post", () => this.post.dispose());
+      guard("composer", () => this.ctx.composer.dispose());
+      guard("renderer", () => this.ctx.renderer.dispose());
+    }
   }
 }

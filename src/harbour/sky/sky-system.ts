@@ -76,6 +76,8 @@ export interface SkyFront { coverFrom: number; coverTo: number; rainTo: number; 
 const stormOf = (cover: number) => THREE.MathUtils.smoothstep(cover, 0.38, 0.75);
 
 const D2R = Math.PI / 180;
+/** v3 has no backdrop card; SkyCameraFrame.update only writes `mesh.visible`, so a sink keeps its horizon geometry live. */
+const NO_SKY_CARD = { visible: false } as unknown as THREE.Mesh;
 
 /**
  * v3: the crescent floats over the starry Red Passage east of the Pharos lantern, never kissing its gallery: the
@@ -152,10 +154,10 @@ export function chartClearance(width: number, height: number): number {
 
 export class SkySystem implements WorldSystem {
   readonly name = "sky";
-  private mesh!: THREE.Mesh;
-  private material!: THREE.ShaderMaterial;
-  private atlas!: THREE.WebGLRenderTarget;
-  private fx!: FxTextures;
+  private mesh: THREE.Mesh | undefined;
+  private material: THREE.ShaderMaterial | undefined;
+  private atlas: THREE.WebGLRenderTarget | undefined;
+  private fx: FxTextures | undefined;
   private cover = 0.38;
   private coverS = 0.38;
   private wind = 0.3;
@@ -257,29 +259,41 @@ export class SkySystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     this.camera.syncLayout(ctx.services.get("layout"));
-    this.fx = await acquireFxTextures(ctx);
-    try { this.atlas = await bakeCloudAtlas(ctx); }
-    catch (error) { this.fx.release(); throw error; }
-    this.u.uCloudAtlas.value = this.atlas.texture;
-    this.u.uSkyNoise.value = this.fx.noise;
+    const fx = await acquireFxTextures(ctx);
+    this.fx = fx;
+    const woodblock = ctx.services.get("layout")?.version === 3;
+    if (!woodblock) {
+      try {
+        const atlas = await bakeCloudAtlas(ctx);
+        this.atlas = atlas;
+        this.u.uCloudAtlas.value = atlas.texture;
+      } catch (error) {
+        fx.release();
+        this.fx = undefined;
+        throw error;
+      }
+    }
+    this.u.uSkyNoise.value = fx.noise;
     const W = ctx.uniforms;
-    const world = { uTime: this.decorativeTime, uNight: W.uNight, uZenith: W.uZenith, uHorizon: W.uHorizon, uHaze: W.uHaze, uSunColor: W.uSunColor,
-      uFwdAz: this.shared.uFwdAz, uHorizonDepr: this.shared.uHorizonDepr };
-
-    // backdrop card: unit grid, vertex shader wraps it round the camera
-    const g = new THREE.PlaneGeometry(1, 1, 96, 1);
-    g.translate(0.5, 0.5, 0);
-    this.material = new THREE.ShaderMaterial({
-      vertexShader: BACKDROP_VERT, fragmentShader: BACKDROP_FRAG,
-      uniforms: { ...world, ...this.u, ...this.bd }, side: THREE.DoubleSide, depthWrite: true, fog: false,
-    });
-    this.mesh = new THREE.Mesh(g, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 50;             // after ordinary opaque geometry: early-z rejects hidden sky
-    this.mesh.name = "sky-backdrop";
-    // v3: the legacy card is never attached (the dome is the only sky); v1/v2 keep it exactly as before
-    if (ctx.services.get("layout")?.version === 3) await this.initWoodblockDome(ctx);
-    else ctx.scene.add(this.mesh);
+    if (woodblock) {
+      // v3: the legacy card and cloud-atlas bake are dead (the dome is the only sky); the noise texture stays live.
+      await this.initWoodblockDome(ctx);
+    } else {
+      const world = { uTime: this.decorativeTime, uNight: W.uNight, uZenith: W.uZenith, uHorizon: W.uHorizon, uHaze: W.uHaze, uSunColor: W.uSunColor,
+        uFwdAz: this.shared.uFwdAz, uHorizonDepr: this.shared.uHorizonDepr };
+      // backdrop card: unit grid, vertex shader wraps it round the camera
+      const g = new THREE.PlaneGeometry(1, 1, 96, 1);
+      g.translate(0.5, 0.5, 0);
+      this.material = new THREE.ShaderMaterial({
+        vertexShader: BACKDROP_VERT, fragmentShader: BACKDROP_FRAG,
+        uniforms: { ...world, ...this.u, ...this.bd }, side: THREE.DoubleSide, depthWrite: true, fog: false,
+      });
+      this.mesh = new THREE.Mesh(g, this.material);
+      this.mesh.frustumCulled = false;
+      this.mesh.renderOrder = 50;             // after ordinary opaque geometry: early-z rejects hidden sky
+      this.mesh.name = "sky-backdrop";
+      ctx.scene.add(this.mesh);
+    }
 
     this.seedBanks();
     const svc: SkyService = {
@@ -303,15 +317,14 @@ export class SkySystem implements WorldSystem {
   }
 
   /**
-   * v3: the world-azimuth woodblock dome is the whole sky. The legacy card stays detached and hidden (the camera frame
-   * never re-shows it on v3), and no card overlay (storm veil, star band) is created: one seamless 360° sky.
+   * v3: the world-azimuth woodblock dome is the whole sky. The legacy card is never constructed or attached (the camera
+   * frame never shows it on v3), and no card overlay (storm veil, star band) is created: one seamless 360° sky.
    */
   private async initWoodblockDome(ctx: EngineContext): Promise<void> {
     const [{ WoodblockSkyDome }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
     this.moodOf = mood;
     this.dome = new WoodblockSkyDome(0);
     this.dome.setLite(ctx.services.get("quality")?.tier === "low");
-    this.mesh.visible = false;
     ctx.scene.add(this.dome.mesh);
     const pharos = ctx.services.get("layout")?.landmarks?.find((l) => l.id === "pharos")?.position;
     this.lantern = pharos ? new THREE.Vector2(pharos[0], pharos[2]) : null;
@@ -516,8 +529,8 @@ export class SkySystem implements WorldSystem {
     W.uSunColor.value.multiplyScalar(1 - nightK * 0.25 * (1 - illum));
 
     // Only the card/horizon geometry is cached; all hour/weather/glint/cloud work below stays live.
-    this.camera.update(ctx, this.mesh, this.bd, this.u.uParallax);
-    if (this.dome) this.mesh.visible = false;
+    this.camera.update(ctx, this.mesh ?? NO_SKY_CARD, this.bd, this.u.uParallax);
+    if (this.dome && this.mesh) this.mesh.visible = false;
     const { fwdAz, vfov, halfH, pitch, R, depr, rightX, rightZ, lateralDeg } = this.camera.geometry;
 
     // ---- clouds: cover reveals banks, wind drifts them (near layers faster); wrap at the band edge with a fade
@@ -727,7 +740,7 @@ export class SkySystem implements WorldSystem {
 
     // ---- drifting cloud shadows on land and sea (projected along the key light from ~600 m)
     const cs = cloudShadowUniforms;
-    cs.uCloudShadowTex.value = this.fx.noise;
+    cs.uCloudShadowTex.value = this.fx?.noise ?? null;
     const sunUp = THREE.MathUtils.smoothstep(sunDir.y, 0.04, 0.3);
     const proj = 600 / Math.max(0.25, sunDir.y);
     const wind = this.shared.uWeatherSea.value;
@@ -772,11 +785,17 @@ export class SkySystem implements WorldSystem {
 
   dispose(ctx: EngineContext): void {
     if (this.dome) { ctx.scene.remove(this.dome.mesh); this.dome.dispose(); this.dome = null; }
-    ctx.scene.remove(this.mesh);
-    this.mesh.geometry.dispose();
-    this.material.dispose();
-    this.atlas.dispose();
-    this.fx.release();
+    if (this.mesh) {
+      ctx.scene.remove(this.mesh);
+      this.mesh.geometry.dispose();
+      this.mesh = undefined;
+    }
+    this.material?.dispose();
+    this.material = undefined;
+    this.atlas?.dispose();
+    this.atlas = undefined;
+    this.fx?.release();
+    this.fx = undefined;
     ctx.services.delete("sky");
   }
 }

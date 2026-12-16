@@ -1,7 +1,7 @@
 /**
  * Native Woodblock Renderer v1 — the press (v3 archipelago only; PostChain.enableWoodblock installs it).
  *
- *   WoodblockMRTPass        replaces the RenderPass: static depth prepass + the world into ONE 2-attachment target
+ *   WoodblockMRTPass        replaces the RenderPass: the world into ONE 2-attachment target
  *                           (RT0 RGBA16F scene-linear colour, RT1 RGBA8 ink: octahedral view normal, object id, packed
  *                           ink weight / thin / gold-rim / valid, shared FloatType DepthTexture), then blits colour and
  *                           depth into the composer's input buffer so beam shafts and other scene-linear passes keep
@@ -157,8 +157,6 @@ void main() {
 }
 `;
 
-export interface DepthPrepassLike { render(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget): void }
-
 /** Attachment layout of the woodblock press for a tier (the test contract). */
 export function woodblockTargetSpec(lite: boolean): { count: number; types: THREE.TextureDataType[]; depthType: THREE.TextureDataType } {
   return lite
@@ -198,7 +196,7 @@ export class WoodblockMRTPass extends Pass {
   /** Dashed hidden-line keylines, drawn against the blitted opaque depth (PostChain.enableWoodblock installs it). */
   keyline: { pass: HiddenKeylinePass; signals: THREE.Scene } | null = null;
 
-  constructor(scene: THREE.Scene, camera: THREE.Camera, private readonly prepass: DepthPrepassLike | null = null) {
+  constructor(scene: THREE.Scene, camera: THREE.Camera) {
     super("WoodblockMRTPass");
     this.worldScene = scene;
     this.worldCamera = camera;
@@ -276,7 +274,8 @@ export class WoodblockMRTPass extends Pass {
     const origBeforeRender = this.worldScene.onBeforeRender;
     try {
       // Pass A: render woodblock MRT writers into RT0 + RT1 + depth (lite mode renders whole scene into RT0 + depth).
-      // Skip legacy single-output static depth prepass on 2-attachment MRT FBO to avoid WebGL2 draw-buffer mismatches.
+      // No legacy static depth prepass runs here: v3 has no hb_kit/terrain predepth contributors (the woodblock shader
+      // uses viewMatrix * modelMatrix, unlike the legacy kitDepth modelViewMatrix proxy), so Low clears its own target.
       if (split) {
         partition();
         // SunRig.finalize() runs inside scene.onBeforeRender and may flip single-output overlays (e.g. ContactShadows)
@@ -286,14 +285,9 @@ export class WoodblockMRTPass extends Pass {
           origBeforeRender.apply(this.worldScene, args);
           partition();
         };
-        renderer.setRenderTarget(target);
-        renderer.clear(true, true, false);
-      } else if (this.prepass) {
-        this.prepass.render(renderer, target);
-      } else {
-        renderer.setRenderTarget(target);
-        renderer.clear(true, true, false);
       }
+      renderer.setRenderTarget(target);
+      renderer.clear(true, true, false);
       renderer.autoClear = false;
       renderer.setRenderTarget(target);
       renderer.render(this.worldScene, this.worldCamera);
@@ -301,7 +295,8 @@ export class WoodblockMRTPass extends Pass {
       // Blit RT0 + exact scene depth into the single-attachment composer inputBuffer.
       renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
       renderer.render(this.scene, this.camera);
-      renderer.shadowMap.enabled = false;
+      // Shadows stay enabled for Pass B so overlays draw the same shadow program variant they were prepared with;
+      // Three skips the shadow-map re-render when autoUpdate is false and needsUpdate was cleared by Pass A.
       // Hidden-line keylines: the input buffer holds the exact opaque depth now, before any transparent overlay.
       this.keyline?.pass.render(renderer, this.worldCamera, this.keyline.signals);
       // Pass B: render single-output overlays / FX (fire, beam, lantern glows, wakes, contact shadows) against blitted depth.

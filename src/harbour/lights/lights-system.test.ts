@@ -117,6 +117,16 @@ describe("B11 pool resizing", () => {
     lights.dispose(ctx); expect(off).toHaveBeenCalledTimes(2);
   });
 
+  it("guards dispose after a partial/absent init and disposes the pool program", () => {
+    const { ctx } = lightContext();
+    expect(() => new LightsSystem().dispose(ctx)).not.toThrow();
+    const lights = new LightsSystem(); lights.init(ctx);
+    const poolMat = (lights as unknown as { poolMat: THREE.ShaderMaterial }).poolMat;
+    const disposePool = vi.spyOn(poolMat, "dispose");
+    lights.dispose(ctx);
+    expect(disposePool).toHaveBeenCalledOnce();
+  });
+
   it("copies full RGBA pool contents and rebinds shared consumers before disposal, with no same-size churn", () => {
     const { ctx, publish } = lightContext(), lights = new LightsSystem(); lights.init(ctx);
     const pool = ctx.services.get("materials")!.pool.uPoolTex;
