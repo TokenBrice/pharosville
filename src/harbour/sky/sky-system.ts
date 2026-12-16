@@ -226,6 +226,11 @@ export class SkySystem implements WorldSystem {
     if (q.has("wind")) svc.setWind(Number(q.get("wind")));
     this.coverS = this.cover; this.windS = this.wind;
     this.moonOverride = parseMoonOverride((k) => q.get(k));
+    const seed = Number(q.get("skyT0"));
+    if (q.has("skyT0") && Number.isFinite(seed)) {
+      this.shadowDrift = ((seed % 5000) + 5000) % 5000;
+      this.domeCloudDrift = 0;
+    }
   }
 
   /**

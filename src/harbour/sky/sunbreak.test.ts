@@ -10,7 +10,7 @@ import { SkySystem } from "./sky-system";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function fixture(reduced: boolean) {
-  vi.stubGlobal("location", { search: "?t=12", hash: "" });
+  vi.stubGlobal("location", { search: "?t=12&skyT0=0", hash: "" });
   const noise = new THREE.Texture();
   vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise, release() {} });
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(25, 1.6, 1, 10000);
