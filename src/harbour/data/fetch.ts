@@ -10,7 +10,7 @@ import { validEnrichment } from "./validate";
 import { PHAROSVILLE_API_ENDPOINT_KEYS, type PharosVilleApiEndpointKey } from "@shared/types/pharosville-endpoint-keys";
 import type { EndpointSnapshot, FeedFailureKind, HarbourPayloads } from "../model/types";
 
-export type Fetcher = (path: string, maxAgeSec: number, signal: AbortSignal) => Promise<{ data: unknown; meta: ApiMeta | null; staleFallback?: boolean; degradedTransport?: boolean }>;
+export type Fetcher = (path: string, maxAgeSec: number, signal: AbortSignal) => Promise<{ data: unknown; meta: ApiMeta | null; staleFallback?: boolean; degradedTransport?: boolean; revalidating?: boolean }>;
 
 export interface FeedOptions {
   fetcher?: Fetcher;
@@ -31,6 +31,9 @@ const ERROR_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
 const COLD_FIRST_RETRY_MS = 2_500;
 /** Grace after the producer's next expected write before polling again. */
 const PRODUCER_GRACE_MS = 45_000;
+/** A stale/SWR response gets a bounded jittered follow-up, doubling while consecutive copies stay stale. */
+const STALE_FOLLOW_UP_BASE_MS = 8_000;
+const STALE_FOLLOW_UP_MAX_MS = 60_000;
 
 const REQUIRED_ARRAY: Record<PharosVilleApiEndpointKey, string | null> = {
   stablecoins: "peggedAssets", chains: "chains", stability: "history", pegSummary: "coins",
@@ -99,7 +102,8 @@ export const defaultFetcher: Fetcher = async (path, maxAgeSec, signal) => {
         meta = parseApiMeta(_meta);
         data = rest;
       }
-      return { data, ...sourceFreshness(meta, res.headers, maxAgeSec, Date.now()) };
+      const revalidating = res.headers.get("x-pharos-revalidating")?.trim() === "1";
+      return { data, ...sourceFreshness(meta, res.headers, maxAgeSec, Date.now()), ...(revalidating ? { revalidating: true } : {}) };
     })(), aborted]);
   } catch (error) {
     if (error instanceof FeedError) throw error;
@@ -135,6 +139,7 @@ export class HarbourFeed {
   private inFlight = new Map<PharosVilleApiEndpointKey, Promise<void>>();
   private timers = new Map<PharosVilleApiEndpointKey, unknown>();
   private errors = new Map<PharosVilleApiEndpointKey, number>();
+  private staleStreaks = new Map<PharosVilleApiEndpointKey, number>();
   private listeners = new Set<(payloads: HarbourPayloads, key: PharosVilleApiEndpointKey) => void>();
   private abort = new AbortController();
   private running = false;
@@ -180,6 +185,7 @@ export class HarbourFeed {
     this.inFlight.clear();
     this.due.clear();
     this.retryNotBefore.clear();
+    this.staleStreaks.clear();
     for (const h of this.timers.values()) this.clearTimer(h);
     this.timers.clear();
   }
@@ -214,7 +220,7 @@ export class HarbourFeed {
     this.timers.delete(key);
     try {
       if (!this.isOnline()) throw new FeedError("offline", "offline");
-      const { data: raw, meta, staleFallback = false, degradedTransport = false } = await this.fetcher(entry.path, entry.metaMaxAgeSec, abort.signal);
+      const { data: raw, meta, staleFallback = false, degradedTransport = false, revalidating = false } = await this.fetcher(entry.path, entry.metaMaxAgeSec, abort.signal);
       if (!this.running || this.abort !== abort) return;
       const data = sanitizePayload(key, raw);
       (this.payloads as Record<string, EndpointSnapshot<unknown>>)[key] = {
@@ -222,7 +228,16 @@ export class HarbourFeed {
         failureKind: null, failureStreak: 0, nextRetryAtMs: null,
       };
       this.errors.delete(key);
-      delay = nextRefreshDelayMs(key, meta);
+      if (staleFallback || revalidating) {
+        const streak = (this.staleStreaks.get(key) ?? 0) + 1;
+        this.staleStreaks.set(key, streak);
+        const jitter = 0.75 + this.random() * 0.5;
+        const base = Math.min(STALE_FOLLOW_UP_MAX_MS, STALE_FOLLOW_UP_BASE_MS * 2 ** Math.min(streak - 1, 3));
+        delay = Math.min(STALE_FOLLOW_UP_MAX_MS, Math.round(base * jitter));
+      } else {
+        this.staleStreaks.delete(key);
+        delay = nextRefreshDelayMs(key, meta);
+      }
     } catch (err) {
       if (!this.running || this.abort !== abort) return;
       const n = this.errors.get(key) ?? 0;
@@ -232,12 +247,14 @@ export class HarbourFeed {
       const contractFailure = failure.kind === "invalid-payload" || (failure.status != null && [400, 401, 403, 404, 405].includes(failure.status));
       const jitter = 0.8 + this.random() * 0.4;
       const coldFirstRetry = prev?.fetchedAtMs == null && n === 0;
+      const backoffStep = Math.max(0, n - (prev?.fetchedAtMs == null ? 1 : 0));
       delay = contractFailure ? 600_000 : coldFirstRetry
         ? Math.round(COLD_FIRST_RETRY_MS * jitter)
-        : Math.min(600_000, Math.round(ERROR_BACKOFF_MS[Math.min(n, ERROR_BACKOFF_MS.length - 1)] * jitter));
-      const retryAfter = failure.status === 429 || failure.status === 503 ? retryAfterMs(failure.retryAfter, this.now()) : null;
+        : Math.min(600_000, Math.round(ERROR_BACKOFF_MS[Math.min(backoffStep, ERROR_BACKOFF_MS.length - 1)] * jitter));
+      const retryAfter = failure.status === 429 || failure.status === 502 || failure.status === 503 ? retryAfterMs(failure.retryAfter, this.now()) : null;
       if (retryAfter != null) delay = retryAfter;
       if (contractFailure || retryAfter != null) this.retryNotBefore.set(key, this.now() + delay);
+      this.staleStreaks.delete(key);
       (this.payloads as Record<string, EndpointSnapshot<unknown>>)[key] = {
         data: prev?.data ?? null, meta: prev?.meta ?? null, fetchedAtMs: prev?.fetchedAtMs ?? null,
         staleFallback: prev?.staleFallback ?? false, degradedTransport: prev?.degradedTransport ?? false,

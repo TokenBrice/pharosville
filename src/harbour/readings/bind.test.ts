@@ -92,6 +92,8 @@ describe("readings → world targets", () => {
 
   it("weather, cones and alerts follow stress truth, not stablecoins freshness (D4-05)", () => {
     const staleFleet = payloads({ stablecoins: { ...payloads().stablecoins!, meta: { ...fresh, status: "stale" } } });
+    const freshTargets = derive(payloads());
+    expect(freshTargets.stormFlags.map((flag) => flag.id)).toEqual(["b"]);
     const live = derive(staleFleet);
     expect(live.fog).toBe(true);
     expect(live.weather?.band).toBe("CALM");
@@ -99,6 +101,7 @@ describe("readings → world targets", () => {
     expect(live.cones).toBe(0);
     expect(live.pennant).toBe(false);
     expect(live.alerts.map((a) => a.id)).toEqual(["b"]);
+    expect(live.stormFlags).toEqual(freshTargets.stormFlags);
     // truly stale or missing stress still clears the weather and mast
     const staleStress = payloads({ stress: { ...payloads().stress!, meta: { ...fresh, status: "stale" } } });
     for (const p of [staleStress, drop(payloads(), "stress")]) {

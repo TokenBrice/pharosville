@@ -26,9 +26,12 @@ vi.mock("../model/build", () => ({ buildHarbourModel: (payloads: Payloads, nowMs
   if (state.buildError) throw new Error("bad model");
   state.builds++;
   const reading = (key: string) => payloads[key]?.data?.count ?? null;
+  // A safety-grade count of 1 models a dynamic tokenized-fund row moving a coin to Reserve Anchorage.
+  const fundReclass = payloads.safetyGrades?.data?.count === 1;
+  const fleetCount = payloads.stablecoins?.data?.count ?? 0;
   return ({
-  boats: Array.from({ length: payloads.stablecoins?.data?.count ?? 0 }),
-  planKey: String(payloads.stablecoins?.data?.count ?? 0),
+  boats: Array.from({ length: fleetCount }),
+  planKey: `${fleetCount}${fundReclass ? "#reserve" : ""}`,
   hasFleet: !!payloads.stablecoins?.data,
   truth: { stablecoins: { state: !payloads.stablecoins?.data ? "unavailable" : nowMs - payloads.stablecoins.fetchedAtMs > 40_000 ? "stale" : "current" } },
   readings: { stress: reading("stress"), mintBurn: reading("mintBurn"), safetyGrades: reading("safetyGrades") },
@@ -212,6 +215,97 @@ describe("single-owner prepared adoption", () => {
     expect(commits).toEqual([1, 2]);
     expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
     expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 3, stress: 6, mintBurn: 5 } });
+  });
+
+  it("releases content-deferred updates after the 3s partial-fleet wait once the committed revision renders", async () => {
+    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    state.feed!.publish("safetyGrades", 3);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.revision).toBe(1);
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+
+    ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 1 });
+    system.update({ ...frame, nowMs: 100 }, ctx);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.revision).toBe(1);
+
+    system.update({ ...frame, nowMs: 3_100 }, ctx);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.revision).toBe(1);
+
+    system.update({ ...frame, nowMs: 3_101 }, ctx);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
+    expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 3 } });
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+  });
+
+  it("re-checks truth freshness while content updates wait for first render", async () => {
+    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    state.feed!.publish("safetyGrades", 3);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.revision).toBe(1);
+
+    const later = Date.now() + 50_000;
+    vi.setSystemTime(later);
+    system.update({ ...frame, nowMs: later }, ctx);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.revision).toBe(2);
+    expect(ctx.services.get("model")).toMatchObject({ truth: { stablecoins: { state: "stale" } }, readings: { safetyGrades: 3 } });
+  });
+
+  it("treats a late tokenized-fund safety grade as structural even before first render", async () => {
+    const commits: number[] = [];
+    const bridge = new FleetPreparation();
+    ctx.services.set("fleet-preparation", bridge);
+    bridge.register(async (_model, _plan, revision) => ({ revision, commit() { commits.push(revision); }, dispose() {} }));
+    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    expect(commits).toEqual([1]);
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+
+    state.feed!.publish("safetyGrades", 1);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(state.warm!.prepare).toHaveBeenCalledTimes(2);
+    expect(commits).toEqual([1, 2]);
+    expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
+    expect(state.sims[0].plan.key).toBe("2#reserve");
+    expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 1 } });
+  });
+
+  it("discards a staged candidate when a delayed tokenized-fund safety grade changes the plan", async () => {
+    const commits: number[] = [];
+    const staging = deferred<void>();
+    let calls = 0;
+    const bridge = new FleetPreparation();
+    ctx.services.set("fleet-preparation", bridge);
+    bridge.register(async (_model, _plan, revision) => {
+      calls++;
+      if (calls === 2) await staging.promise;
+      return { revision, commit() { commits.push(revision); }, dispose() {} };
+    });
+    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    expect(commits).toEqual([1]);
+    ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
+    system.update({ ...frame, nowMs: 100 }, ctx);
+
+    state.feed!.publish("stress", 4);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(calls).toBe(2);
+    expect(system.readiness.revision).toBe(1);
+
+    state.feed!.publish("safetyGrades", 1);
+    await flush();
+    staging.resolve();
+    await flush();
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(commits).toEqual([1, 2]);
+    expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
+    expect(ctx.services.get("model")).toMatchObject({ readings: { stress: 4, safetyGrades: 1 } });
+    expect(state.sims[0].plan.key).toBe("2#reserve");
+    expect(state.warm!.prepare).toHaveBeenCalledTimes(2);
   });
 
   it("discards a superseded structural candidate and only publishes the latest fleet", async () => {

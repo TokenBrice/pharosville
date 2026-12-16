@@ -33,6 +33,8 @@ import type { PharosVilleApiEndpointKey } from "@shared/types/pharosville-endpoi
 
 /** Re-evaluate freshness this often even without new payloads (a silent feed must turn stale). */
 const TRUTH_RECHECK_MS = 30_000;
+/** Match the published partial-fleet reveal deadline so deferred content is not stranded forever. */
+const FLEET_WAIT_MS = 3_000;
 /** Only these arrivals change the fleet's structure/plan; the other five are content refreshments. */
 const STRUCTURAL_ENDPOINTS: ReadonlySet<PharosVilleApiEndpointKey> = new Set(["stablecoins", "pegSummary"]);
 
@@ -92,7 +94,11 @@ export class DataSystem implements WorldSystem {
   private appliedStructuralRevision = 0;
   private appliedContentRevision = 0;
   private consumedStructuralRevision = 0;
+  private installedFingerprint = "";
+  private candidateFingerprint: string | null = null;
   private firstRendered = false;
+  private partialSince: number | null = null;
+  private partialRevision = 0;
   private preparedPose = false;
   private refilling = false;
   private nextRefill = 0;
@@ -140,7 +146,7 @@ export class DataSystem implements WorldSystem {
     const feed = this.feed = new HarbourFeed();
     feed.subscribe((_payloads, key) => {
       // Unknown keys from older callers are structural: never soften cancellation by guessing.
-      if (key === undefined || STRUCTURAL_ENDPOINTS.has(key)) {
+      if (key === undefined || STRUCTURAL_ENDPOINTS.has(key) || (key === "safetyGrades" && this.safetyGradesChangesPlan())) {
         this.structuralRevision++;
         this.fleetAbort?.abort();
       } else {
@@ -159,7 +165,7 @@ export class DataSystem implements WorldSystem {
       const generation = ++this.generation;
       this.structuralRevision++;
       this.warm?.stop();
-      this.warmed = false; this.workerFailed = false; this.preparing = false; this.refilling = false; this.nextRefill = 0; this.workerPlanKey = ""; this.dirty = true;
+      this.warmed = false; this.workerFailed = false; this.preparing = false; this.refilling = false; this.nextRefill = 0; this.workerPlanKey = ""; this.candidateFingerprint = null; this.dirty = true;
       const current = () => this.feed === feed && this.generation === generation;
       const warm = this.warm = warmLegsOffThread(layout, coasting,
         (entries) => { if (current()) this.sim?.seedLegTimes(entries); },
@@ -205,7 +211,7 @@ export class DataSystem implements WorldSystem {
 
   private workerUnavailable(ctx: EngineContext, feed: HarbourFeed, error: unknown): void {
     if (this.feed !== feed || this.workerFailed) return;
-    this.warmed = false; this.workerFailed = true; this.dirty = true; this.structuralRevision++; this.fleetAbort?.abort();
+    this.warmed = false; this.workerFailed = true; this.dirty = true; this.structuralRevision++; this.candidateFingerprint = null; this.fleetAbort?.abort();
     this.warm?.stop();
     this.status.unavailable = this.installedPayloads === null;
     this.status.reason = error instanceof Error && "reason" in error && error.reason === "timeout" ? "timeout" : "crash";
@@ -247,6 +253,25 @@ export class DataSystem implements WorldSystem {
     }, this.retryRemaining);
   }
 
+  private buildModel(payloads: HarbourPayloads, stageDev = true): HarbourModel {
+    const layout = this.layout;
+    if (!layout) throw new Error("data system has no layout");
+    const now = Date.now();
+    const model = buildHarbourModel(payloads, this.simNow(now), { pieredChains: harbourChains(layout), truthNowMs: now });
+    return stageDev && import.meta.env.DEV && this.devEvent ? this.stageDevEvent(model) : model;
+  }
+
+  /**
+   * `build.ts` classifies dynamic tokenized funds from `safetyGrades`; only a changed
+   * planning fingerprint is structural, so ordinary grade refreshes stay coalesced.
+   */
+  private safetyGradesChangesPlan(): boolean {
+    const baseline = this.candidateFingerprint ?? this.installedFingerprint;
+    if (!baseline || !this.feed || !this.layout || !this.sim) return false;
+    const effective = this.buildModel({ ...this.feed.payloads }, false);
+    return workerPlanFingerprint(effective) !== baseline;
+  }
+
   private queuePreparation(ctx: EngineContext): void {
     if (!this.sim || !this.feed || (!this.warmed && !this.workerFailed) || this.preparing || this.queued !== undefined || !this.dirty) return;
     // Only eligibility + depeg state gate the first fleet. Error snapshots count as settled.
@@ -275,17 +300,14 @@ export class DataSystem implements WorldSystem {
     // This is freshness-only playback, never a replacement main-thread planning fallback.
     const snapshotPayloads = (): HarbourPayloads => (this.workerFailed ? { ...this.installedPayloads! } : { ...feed.payloads });
     let payloads = snapshotPayloads();
-    const modelAt = (captured: HarbourPayloads) => {
-      const now = Date.now();
-      const m = buildHarbourModel(captured, this.simNow(now), { pieredChains: harbourChains(layout), truthNowMs: now });
-      return import.meta.env.DEV && this.devEvent ? this.stageDevEvent(m) : m;
-    };
+    const modelAt = (captured: HarbourPayloads) => this.buildModel(captured);
     let fleet: PreparedFleet | undefined;
     let controller: AbortController | undefined;
     let phase: "model-build" | "worker" | "fleet" = "model-build";
     try {
       let model = modelAt(payloads);
       const fingerprint = workerPlanFingerprint(model);
+      this.candidateFingerprint = fingerprint;
       phase = "worker";
       const planning = !recovering && model.boats.length > 0 && (model.planKey !== sim.plan.key || this.workerPlanKey !== fingerprint);
       const prepared = planning ? await warm.prepare(model, this.simClock(Date.now()), sim.knownPlainPaths()) : undefined;
@@ -298,8 +320,10 @@ export class DataSystem implements WorldSystem {
         phase = "model-build";
         const latestSnapshot = snapshotPayloads();
         const latest = modelAt(latestSnapshot);
-        if (workerPlanFingerprint(latest) !== fingerprint) { this.dirty = true; return; }
+        const latestFingerprint = workerPlanFingerprint(latest);
+        if (latestFingerprint !== fingerprint) { this.dirty = true; return; }
         model = latest; payloads = latestSnapshot;
+        this.candidateFingerprint = latestFingerprint;
         structural = this.structuralRevision;
         content = this.contentRevision;
       }
@@ -308,6 +332,15 @@ export class DataSystem implements WorldSystem {
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
       fleet = await fleetPreparation(ctx).prepareFleet(model, prepared, this.readiness.revision + 1, signal);
       if (signal.aborted || this.feed !== feed || this.generation !== generation || structural !== this.structuralRevision || this.workerFailed !== recovering) { this.dirty = true; return; }
+      if (this.contentRevision !== content) {
+        const latestSnapshot = snapshotPayloads();
+        const latest = modelAt(latestSnapshot);
+        if (workerPlanFingerprint(latest) !== workerPlanFingerprint(model)) {
+          this.dirty = true;
+          this.structuralRevision++;
+          return;
+        }
+      }
       const newerContent = this.contentRevision !== content;
       sim.setModel(model, this.simClock(Date.now()), prepared, this.heldAt !== null);
       sim.poseAt(this.simClock(Date.now())); // boundary misses/transition paths are owned by this task
@@ -318,6 +351,7 @@ export class DataSystem implements WorldSystem {
       this.appliedContentRevision = content;
       this.dirty = newerContent;
       this.installedPayloads = payloads;
+      this.installedFingerprint = workerPlanFingerprint(model);
       this.lastBuild = Date.now();
       this.truthSig = Object.values(model.truth).map((t) => t.state).join();
       ctx.services.set("model", model);
@@ -337,6 +371,7 @@ export class DataSystem implements WorldSystem {
       if (this.fleetAbort === controller) this.fleetAbort = null;
       if (this.feed === feed && this.generation === generation) {
         this.preparing = false;
+        this.candidateFingerprint = null;
         this.queuePreparation(ctx);
       }
     }
@@ -407,13 +442,35 @@ export class DataSystem implements WorldSystem {
   update(frame: FrameState, ctx: EngineContext): void {
     const sim = this.sim;
     if (!sim) return;
-    if (!this.firstRendered && this.readiness.prepared) {
-      const rendered = ctx.services.get("fleet-frame");
-      if (rendered?.revision === this.readiness.revision && (rendered.drawn ?? rendered.boats) === this.readiness.boats) this.firstRendered = true;
+    if (!this.firstRendered) {
+      if (!this.readiness.prepared) {
+        this.partialSince = null;
+        this.partialRevision = 0;
+      } else {
+        const rendered = ctx.services.get("fleet-frame");
+        if (rendered?.revision === this.readiness.revision) {
+          const drawn = rendered.drawn ?? rendered.boats;
+          if (drawn === this.readiness.boats) {
+            this.firstRendered = true;
+            this.partialSince = null;
+          } else if (this.partialRevision !== this.readiness.revision || this.partialSince === null) {
+            this.partialRevision = this.readiness.revision;
+            this.partialSince = frame.nowMs;
+          } else if (this.partialSince != null && frame.nowMs - this.partialSince > FLEET_WAIT_MS) {
+            // The UI reveals a persistently incomplete fleet after the same wait; release
+            // deferred content refreshes instead of stranding them forever.
+            this.firstRendered = true;
+            this.partialSince = null;
+          }
+        } else {
+          this.partialSince = null;
+          this.partialRevision = 0;
+        }
+      }
     }
     if (this.returning && !document.hidden) this.recheckReturnTruth(ctx, frame.nowMs);
     if (this.devEvent && !this.devEvent.fired && Date.now() >= this.devEvent.at) { this.devEvent.fired = true; this.dirty = true; this.structuralRevision++; }
-    if (this.readiness.prepared && !this.dirty && frame.nowMs - this.lastBuild > TRUTH_RECHECK_MS && this.feed) {
+    if (this.readiness.prepared && frame.nowMs - this.lastBuild > TRUTH_RECHECK_MS && this.feed) {
       // a silent feed must still age into stale: re-check freshness (cheap), rebuild only on a change
       this.lastBuild = frame.nowMs;
       const payloads = this.workerFailed ? this.installedPayloads ?? this.feed.payloads : this.feed.payloads;
@@ -478,7 +535,9 @@ export class DataSystem implements WorldSystem {
     this.readiness.prepared = false; this.readiness.boats = 0; this.readiness.revision = 0;
     this.structuralRevision = 0; this.contentRevision = 0;
     this.appliedStructuralRevision = 0; this.appliedContentRevision = 0; this.consumedStructuralRevision = 0;
+    this.installedFingerprint = ""; this.candidateFingerprint = null;
     this.firstRendered = false;
+    this.partialSince = null; this.partialRevision = 0;
     ctx.services.delete("feed");
     ctx.services.delete("sim");
     ctx.services.delete("model");

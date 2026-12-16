@@ -316,7 +316,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
 
   const liveCore = boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked");
   const liveCoreIds = new Set(liveCore.map((b) => b.id));
-  const flags = coinsCurrent ? stormFlags(liveCore, truth.stress) : [];
+  const flags = stormFlags(liveCore, truth.stress);
   const flagById = new Map(flags.map((f) => [f.id, f.shape]));
   for (const b of boats) b.stormSignal = isCoreBoat(b) ? (flagById.get(b.id) ?? null) : null;
   const planKey = planKeyOf(boats);
