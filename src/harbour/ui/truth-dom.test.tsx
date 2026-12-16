@@ -9,7 +9,7 @@ import { buildHarbourModel } from "../model/build";
 import type { DewsBand, HarbourModel, HarbourPayloads } from "../model/types";
 import { mastForBand } from "../readings/bind";
 import { ChainSplit, FlowBars, TideBars } from "./bits";
-import { type Whereabouts, allocationLine, BOAT_SIGNALS_RULE, BY_EAR, FAR_PORTS_LINE, landmarkFact, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE } from "./facts";
+import { type Whereabouts, allocationLine, alertCountLine, BOAT_SIGNALS_RULE, BY_EAR, FAR_PORTS_LINE, landmarkFact, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE } from "./facts";
 import { coinNet, CUSTOMS_BARS, NET_UNAVAILABLE, VALUATION_UNKNOWN, type CoinFlow, type FlowHour } from "./flow-copy";
 import { Ledger } from "./Ledger";
 import { Search } from "./Search";
@@ -76,7 +76,7 @@ describe("station mast, separate coin counts and sound legend", () => {
     expect(landmarkFact("storm-mast", m, null).fact).toBe(expected);
     const ui = panel("storm-mast");
     expect(screen.getByText(expected)).toBeTruthy();
-    expect(screen.getByText("1 covered coins are at Alert or worse.")).toBeTruthy();
+    expect(screen.getByText("1 covered coin is at Alert or worse.")).toBeTruthy();
     expect(screen.getByText(STATION_RULE)).toBeTruthy();
     expect(screen.getByText(BOAT_SIGNALS_RULE)).toBeTruthy();
     ui.unmount();
@@ -93,6 +93,14 @@ describe("station mast, separate coin counts and sound legend", () => {
     expect(landmarkFact("storm-mast", state.model, null).fact).toBe("Station: unavailable.");
     state.model!.readings.weather = { ...model().readings.weather, stale: true };
     expect(landmarkFact("storm-mast", state.model, null).fact).toBe("Station: unavailable.");
+  });
+
+  it("pluralizes the covered Alert-or-worse count", () => {
+    const m = state.model!;
+    m.readings.stormCones = { count: 1, shown: 1, extra: 0 };
+    expect(alertCountLine(m)).toBe("1 covered coin is at Alert or worse.");
+    m.readings.stormCones = { count: 2, shown: 2, extra: 0 };
+    expect(alertCountLine(m)).toBe("2 covered coins are at Alert or worse.");
   });
 
   it.each([["shoals", SOUND_SURF], ["pharos", SOUND_PHAROS], ["mint", SOUND_FLOW], ["burn", SOUND_FLOW]])("%s repeats its By ear sentence", (id, copy) => {

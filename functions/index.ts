@@ -66,8 +66,8 @@ export interface SocialCardCopy {
 const PLACE_NAMES: Record<string, string> = {
   pharos: "The Pharos lighthouse", shoals: "The Shoals", "customs-house": "Customs House", "tide-board": "Customs House",
   "storm-mast": "Storm-signal Station", "wreck-cove": "Wreck Cove", "far-ports": "The Far Ports", registry: "The Registry",
-  harbourmaster: "Harbourmaster’s Office", slipway: "The Shipyard", "tide-gauge": "Tide Gauge", mint: "The Mint", burn: "The Burn",
-  chartroom: "The Chart Room", keeperslog: "The Keeper’s Log", "the-roads": "The Roads",
+  harbourmaster: "Harbourmaster’s Office", slipway: "The Shipyard", mint: "The Mint", burn: "The Burn",
+  chartroom: "The Chart Room", keeperslog: "The Keeper’s Log", "the-roads": "The Red Passage",
   warehouse: "Bonded Warehouse", "reserve-anchorage": "Reserve Anchorage",
 };
 
@@ -242,7 +242,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const night = context.request.method === "GET"
     && wantsNightPoster({ timeZone: context.request.cf?.timezone, nowMs: Date.now(), search: url.searchParams });
   const response = night ? await nightResponse(context) : await context.next();
-  if (context.request.method !== "GET" || !isHtmlResponse(response)) return response;
+  if (context.request.method !== "GET" || response.status !== 200 || !isHtmlResponse(response)) return response;
 
   const card = socialCardForSelection(url.searchParams.get("sel"));
   if (!card) return response;

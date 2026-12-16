@@ -13,7 +13,6 @@ import {
 } from "./bind";
 import { StaleFog } from "./fog";
 import { StormCones, type SignalRig } from "./storm-cones";
-import { TideGauge } from "./tide-gauge";
 
 /**
  * READINGS: binds model.readings to the world services every time the model updates, always easing
@@ -96,7 +95,6 @@ export class ReadingsSystem implements WorldSystem {
   private lastSea: number | null = -1;
   private windS = 0.3;
   private alertS = 0;
-  private gauge: TideGauge | null = null;
   private cones: StormCones | null = null;
   private signalMissing = false;
   /**
@@ -163,18 +161,19 @@ export class ReadingsSystem implements WorldSystem {
 
   /** Island + lighthouse nodes load after this system's init: bind them on the first frames. */
   private bindLandmarks(ctx: EngineContext): void {
-    if (this.landmarksBound || this.bindTries++ > 600) return;
+    if (this.landmarksBound) return;
+    // v3 has no legacy island.glb landmark nodes: the Pharos lens is driven through the lighthouse service,
+    // and the old scene-wide polling must not run at all (D4-01).
+    if (ctx.services.get("layout")?.version === 3) { this.landmarksBound = true; return; }
+    if (this.bindTries++ > 600) return;
     const scene = ctx.scene;
     // the island's named nodes mark "the island is in" (the tide board is gone, P6 D19; the old storm mast may go too)
     const oldMast = scene.getObjectByName("storm_mast");
     if (!oldMast && !scene.getObjectByName("tide_gauge")) return;
     // the storm signal has ONE home, the Storm-signal Station's own mast (bindSignal): the island's old mast goes
     oldMast?.removeFromParent();
-    let levelNode: THREE.Object3D | null = null;
-    scene.traverse((o) => { if (/^tide_gauge_level/.test(o.name)) levelNode = o; });
     this.landmarksBound = true;
     this.bindLens(ctx);
-    if (levelNode) this.gauge = new TideGauge(levelNode);
   }
 
   /** The station's signal rig (civic plot 'stormstation', manifest anchor 'signal'): hoist the DEWS shapes there. */
@@ -271,7 +270,7 @@ export class ReadingsSystem implements WorldSystem {
       // flares as each beam panel swings past the viewer, so TREMOR+ reads on the Pharos at noon
       const alertT = t.psi.lit && t.psi.lamp > 0 ? 1 : 0;
       this.alertS += (alertT - this.alertS) * (1 - Math.exp(-dt / 2));
-      const day = 1 - U.uNight.value;
+      const day = Math.max(0, Math.min(1, 1 - U.uNight.value));
       let flash = 0;
       if (this.alertS > 1e-3 && day > 1e-3) {
         const h = lh.sweepAngle(), cam = ctx.camera.position, lp = lh.lanternPosition;
@@ -279,6 +278,8 @@ export class ReadingsSystem implements WorldSystem {
         flash = Math.pow(Math.abs((Math.sin(h) * tx + Math.cos(h) * tz) / l), 12);
       }
       this.lensLevel.value = litE * (1 + this.alertS * day * (DAY_LAMP + DAY_FLASH * flash));
+      // v3 woodblock beacon glass: the live PSI band colour, eased lit level (dark when unknown/stale) and day flash
+      lh.setLens?.(LENS_HEX[t.psi.lit ? t.psi.lamp : 0], litE, this.alertS * day, flash);
       beam?.setDayPresence?.(this.alertS);
     }
     const lhAny = ctx.services.get("lighthouse");
@@ -320,17 +321,14 @@ export class ReadingsSystem implements WorldSystem {
     const fogE = this.fogS * this.fogS * (3 - 2 * this.fogS);
     this.fog?.update(fogE, U.uHaze.value, U.uHorizon.value, U.uNight.value);
 
-    // ---- 5–6. landmarks: the storm signal (the station's mast), the tide gauge
-    const glow = U.uWindowGlow.value;
+    // ---- 5. landmarks: the storm signal (the station's mast)
     this.cones?.update(dt, this.decorativeTime.value, this.windS, reduced, ctx.camera.position);
-    this.gauge?.update(dt, t.tide.level, t.tide.pct != null, t.landmarks["tide-gauge"].state === "stale", glow, reduced);
   }
 
   dispose(ctx: EngineContext): void {
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.fog?.dispose();
     this.fx?.release();
-    this.gauge?.dispose();
     this.cones?.dispose();
     this.lensMat?.dispose();
     ctx.services.delete("readings");

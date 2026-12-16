@@ -61,7 +61,7 @@ describe("decorative calendar", () => {
     f.ctx.services.set("season", { season: southern ? "spring" : "autumn", southern, dayLengthHours: 10.75, overridden: false } as SeasonService);
     mount(<DecorativeCalendar />); fireEvent.click(screen.getByText("Decorative calendar"));
     expect(screen.getByText(CALENDAR_NOTE)).toBeTruthy(); expect(screen.getByText("10 h 45 min")).toBeTruthy();
-    expect(screen.getByText(southern ? "Spring" : "Autumn")).toBeTruthy(); expect(screen.getByText(/Painted meteor period/)).toBeTruthy();
+    expect(screen.getByText(southern ? "Spring" : "Autumn")).toBeTruthy(); expect(screen.queryByText(/meteor/i)).toBeNull();
     expect(screen.queryByText(/PSI|Supply:|bps/)).toBeNull();
   });
   it("updates the calendar after midnight while open", () => {

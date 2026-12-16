@@ -47,7 +47,7 @@ export function alertCountLine(m: HarbourModel | null): string {
   const c = m?.readings.stormCones;
   if (!c || !hasObservations(m, "stress")) return readingSentence(m, "stress");
   return sourceTruth(m, "stress").state === "current" && sourceTruth(m, "stablecoins").state === "current"
-    ? `${c.count} covered coins are at Alert or worse.` : `Last received Alert-or-worse count: ${c.count}.`;
+    ? `${c.count} covered ${c.count === 1 ? "coin is" : "coins are"} at Alert or worse.` : `Last received Alert-or-worse count: ${c.count}.`;
 }
 
 function allocationGap(b: Boat): number | null {
@@ -246,7 +246,7 @@ export function landmarkFact(id: string, m: HarbourModel | null, underWay: numbe
       const lag = m ? Object.values(m.truth).filter((t) => t.state !== "current").length : null;
       return { fact: lag == null ? "awaiting data" : lag === 0 ? "every reading fresh" : `${lag} ${lag === 1 ? "reading" : "readings"} lagging` };
     }
-    case "the-roads": return { fact: counts.roads != null ? `${counts.roads} ${counts.roads === 1 ? "boat" : "boats"} in the Roads` : "the outer mooring field" };
+    case "the-roads": return { fact: counts.roads != null ? `${counts.roads} ${counts.roads === 1 ? "boat" : "boats"} in the Red Passage` : "the central shipping strait" };
     case "pharos": {
       const p = r?.psi;
       if (!p || p.score == null) return { fact: "unlit · no stability reading" };
@@ -265,15 +265,19 @@ export function landmarkFact(id: string, m: HarbourModel | null, underWay: numbe
     case "storm-mast": {
       return { fact: stationFact(m) };
     }
-    case "tide-gauge": return { fact: tideFact(m) };
-    case "wreck-cove": return { fact: `${r?.wrecks.length ?? 0} wrecks, with epitaphs` };
+    case "wreck-cove": {
+      if (!m) return { fact: "awaiting data" };
+      return { fact: `${r?.wrecks.length ?? 0} wrecks, with epitaphs` };
+    }
     case "far-ports": {
-      const far = m?.harbours.filter((h) => !h.piered) ?? [];
+      if (!m) return { fact: "awaiting data" };
+      const far = m.harbours.filter((h) => !h.piered);
       return { fact: `${far.length} chains without a pier · ${money(far.reduce((s, h) => s + h.supplyUsd, 0))}. ${FAR_PORTS_LINE}` };
     }
     case "registry": {
-      const core = m?.coreCount ?? m?.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked").length ?? 0;
-      const reserve = m?.reserveCount ?? m?.boats.filter(isTokenizedFund).length ?? 0;
+      if (!m) return { fact: "awaiting data" };
+      const core = m.coreCount ?? m.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked").length;
+      const reserve = m.reserveCount ?? m.boats.filter(isTokenizedFund).length;
       const coreLabel = `${core} ${core === 1 ? "stablecoin" : "stablecoins"}`;
       return { fact: reserve > 0 ? `${coreLabel} · ${reserve} tokenized ${reserve === 1 ? "fund" : "funds"} ungraded` : `${coreLabel} on the register` };
     }
@@ -290,13 +294,6 @@ export function landmarkFact(id: string, m: HarbourModel | null, underWay: numbe
   }
 }
 
-/** The tide gauge's line: the 7-day change of all stablecoin supply (/api/chains globalChange7dPct, a fraction). */
-export function tideFact(m: HarbourModel | null): string {
-  const t = m?.readings.tide;
-  if (!t?.available || t.change7d == null) return "no supply reading";
-  return `all supply ${pctChange(t.change7d)} over 7 d${t.stale ? " · stale" : ""}`;
-}
-
 /** The harbour's hover; a T6 office state appends the chain panel's own line ("office under works: supply +12.0% over 30 d"). */
 export function harbourFact(chain: string, m: HarbourModel | null, office?: OfficeState, change30d?: number | null): string {
   const h = m?.harbours.find((x) => x.chain === chain);
@@ -307,7 +304,7 @@ export function harbourFact(chain: string, m: HarbourModel | null, office?: Offi
 
 /** Landmarks that open a panel on click (the rest are hover-only). */
 export const PANEL_LANDMARKS = new Set(["pharos", "shoals", "customs-house", "tide-board", "storm-mast", "wreck-cove", "far-ports", "registry", "harbourmaster", "slipway",
-  "tide-gauge", "mint", "burn", "chartroom", "keeperslog", "the-roads", "warehouse", "reserve-anchorage"]);
+  "mint", "burn", "chartroom", "keeperslog", "the-roads", "warehouse", "reserve-anchorage"]);
 
 export const wreckDate = (d: string) => monthYear(d);
 
@@ -327,7 +324,6 @@ export const SEA_RULE = "Sea-state thresholds are below 0.5%, 0.5% to below 2%, 
 export const LETTERING_RULE = "Sea zones are lettered on the water. Chain harbours use crests; optional chart labels name the chains.";
 export const OFFICE_RULE = "Office works begin at +8% over 30 days and remain until below +6%; furled awnings begin at −8% and remain until above −6%. Unavailable or stale comparisons leave offices neutral.";
 export const FLOW_RULE = "Mint and Burn activity uses 60% of the 24-hour mean and 40% of the latest completed hour, on a compressed scale. Direction is unavailable when net valuation is withheld.";
-export const TIDE_RULE = "The tide gauge shows seven-day global supply change on a signed square-root scale, full at ±2%; changes smaller than 0.01% are slack.";
 export const HULL_RULE = "Hull supply classes begin at $1M, $10M, $100M, $1B and $10B. The ten named Titans keep their own silhouettes across supply classes.";
 export const PRINT_RULE = "Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.";
 export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank. A coin whose peak cap reached $1B or more lies as a monumental great hulk whatever its cause, sized by that peak.";

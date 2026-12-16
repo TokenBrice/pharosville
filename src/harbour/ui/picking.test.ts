@@ -96,6 +96,47 @@ describe("visible candidate selection", () => {
     expect(f.analytic.pick(...f.point(-10, 0, 0))).toEqual({ kind: "landmark", id: "reserve-anchorage" });
     expect(f.analytic.pick(...f.point(40, 6, 0))).toEqual({ kind: "landmark", id: "warehouse" });
   });
+
+  it("never exposes the invisible tide-gauge landmark as a pickable hotspot", () => {
+    const f = fixture([]);
+    const layout = f.ctx.services.get("layout") as unknown as { landmarks: unknown[] };
+    layout.landmarks = [{ id: "tide-gauge", name: "Tide Gauge", position: [0, 0, 0], footprint: 3 }];
+    expect(f.analytic.pick(...f.point(0, 2, 0))).toBeNull();
+    expect(f.analytic.pickPlaces(...f.point(0, 2, 0))).toBeNull();
+  });
+
+  it("reuses the cached canvas rect for picks and groundAt until a resize invalidates it", () => {
+    const f = fixture([]);
+    const spy = vi.spyOn(f.ctx.renderer.domElement, "getBoundingClientRect");
+    f.analytic.groundAt(...f.point(0, 0, 0));
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockClear();
+    f.analytic.pick(...f.point(0, 4, 0));
+    f.analytic.groundAt(...f.point(0, 0, 0));
+    expect(spy).not.toHaveBeenCalled();
+    dispatchEvent(new Event("resize"));
+    f.analytic.groundAt(...f.point(0, 0, 0));
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it("skips the analytic all-boat scan when the fleet picker has already hit a boat", () => {
+    const f = fixture([{ id: "coin", x: 0, z: 0 }]);
+    const own = (f.ui as unknown as { own: AnalyticPicking }).own;
+    const scan = vi.spyOn(own, "boatCandidates");
+    const worldPick = vi.fn(() => ({ kind: "boat", id: "coin" }));
+    f.ctx.services.set("picking", { pick: worldPick } as never);
+    const [x, y] = f.point(0, 4, 0);
+    expect(f.ui.pick(x, y)).toEqual({ kind: "boat", id: "coin" });
+    expect(worldPick).toHaveBeenCalledTimes(1);
+    expect(scan).not.toHaveBeenCalled();
+    expect(f.ui.choices(x, y)).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
+    // a fleet miss falls back to the forgiving analytic scan exactly once
+    f.ctx.services.set("picking", { pick: vi.fn(() => null) } as never);
+    expect(f.ui.pick(x, y)).toEqual({ kind: "boat", id: "coin" });
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
 });
 
 type V3 = [number, number, number];

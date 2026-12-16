@@ -11,6 +11,7 @@ export function OverlayFailure({ scope, retry, attempts, close }: {
     </h2></header>
     <div className="hb-panel-body">
       {scope === "controls" && <p><button type="button" className="hb-textbtn" onClick={retry}>Retry controls</button></p>}
+      {scope === "details" && <p><button type="button" className="hb-textbtn" onClick={retry}>Retry details</button></p>}
       {close && <p><button type="button" className="hb-textbtn" onClick={close}>Close</button></p>}
       {(scope === "details" || attempts > 0) && <p><button type="button" className="hb-textbtn" onClick={() => location.reload()}>Reload page</button></p>}
     </div>

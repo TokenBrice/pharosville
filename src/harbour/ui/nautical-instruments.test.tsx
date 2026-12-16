@@ -104,6 +104,9 @@ describe("the Sun–Moon Astrolabe", () => {
     expect(DEFAULT_KEYFRAMES.some((k) => k.hour === LIGHT_PREVIEW_HOURS.noon)).toBe(true);
     const noon = LIGHT_STOPS.find((s) => s.id === "noon")!;
     expect(noon).toMatchObject({ label: "High Sun", time: "12:00", hour: 12 });
+    const dusk = LIGHT_STOPS.find((s) => s.id === "dusk")!;
+    expect(dusk.time).toBe("18:48");
+    expect(`${String(Math.floor(LIGHT_PREVIEW_HOURS.dusk)).padStart(2, "0")}:${String(Math.round((LIGHT_PREVIEW_HOURS.dusk % 1) * 60)).padStart(2, "0")}`).toBe("18:48");
     for (const s of LIGHT_STOPS) if (s.id !== "live") expect(s.hour).toBe(LIGHT_PREVIEW_HOURS[s.id]);
   });
 });

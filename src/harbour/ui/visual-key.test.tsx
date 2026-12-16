@@ -7,7 +7,7 @@ import { freshDeath, WREATH_DAYS } from "../fleet/wreck-cove";
 import { daysSinceDeath } from "../model/obituary";
 import { officeWorks, OFFICE_WORKS_ON, OFFICE_WORKS_HOLD, OFFICE_FURL_ON, OFFICE_FURL_HOLD, TIDE_FULL_SCALE_PCT, TIDE_SLACK_PCT } from "../readings/bind";
 import type { Boat, EndpointTruth } from "../model/types";
-import { ANNIVERSARY_RULE, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE } from "./facts";
+import { ANNIVERSARY_RULE, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE } from "./facts";
 import { Ledger } from "./Ledger";
 vi.mock("./hooks", () => ({ useStore: () => ({ ctx: { services: new Map() } }), useUISlice: (fn: (s: object) => unknown) => fn({ ledgerOpen: true, model: null }), usePresence: () => [true, true] }));
 afterEach(cleanup);
@@ -15,7 +15,8 @@ afterEach(cleanup);
 describe("the declared visual key", () => {
   it("prints the shared exact explanations and coverage qualification", () => {
     render(<Ledger onClose={() => {}} />);
-    for (const sentence of [ANNIVERSARY_RULE, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE]) expect(screen.getByText(sentence, { exact: false })).toBeTruthy();
+    for (const sentence of [ANNIVERSARY_RULE, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE]) expect(screen.getByText(sentence, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/tide gauge/i)).toBeNull();
     expect(screen.getAllByText("Peg readings: unavailable.").length).toBeGreaterThan(0);
   });
   it("agrees with owner thresholds at 10%, office release boundaries and supply classes", () => {

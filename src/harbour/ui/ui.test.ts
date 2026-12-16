@@ -8,7 +8,7 @@ import { makePayloads, T0_MS } from "../sim/test-fixtures";
 import type { Boat } from "../model/types";
 import { cullLabels } from "./cull";
 import { overlaps } from "./measurements";
-import { allocationLine, boatFact, circuitStops, landmarkFact, whereabouts, whyHere } from "./facts";
+import { allocationLine, boatFact, circuitStops, landmarkFact, PANEL_LANDMARKS, whereabouts, whyHere } from "./facts";
 import { bps, money, pctChange, pegName, share, vesselKind } from "./format";
 import { searchCoins } from "./search";
 
@@ -39,6 +39,10 @@ describe("format", () => {
     expect(money(4.213e9)).toBe("$4.21B");
     expect(money(312e6)).toBe("$312M");
     expect(money(-41.8e6, { signed: true })).toBe("−$41.8M");
+    expect(money(999_499)).toBe("$999K");
+    expect(money(999_999)).toBe("$1.00M");
+    expect(money(999_999_999)).toBe("$1.00B");
+    expect(money(999.96e9)).toBe("$1.00T");
     expect(money(null)).toBe("—");
   });
   it("bps and percentages use a true minus", () => {
@@ -70,6 +74,17 @@ describe("format", () => {
     expect(TITAN_NAMES[TITANS["rlusd-ripple"]]).toContain("trireme");
   });
   it("peg names", () => { expect(pegName("peggedUSD")).toBe("US dollar"); expect(pegName("peggedXYZ")).toBe("XYZ"); });
+});
+
+describe("honest landmark facts without a model", () => {
+  it("never invents zero wrecks, zero dollars or an empty registry for a missing model", () => {
+    for (const id of ["wreck-cove", "far-ports", "registry"]) {
+      const { fact } = landmarkFact(id, null, null);
+      expect(fact, id).toBe("awaiting data");
+      expect(fact, id).not.toMatch(/0 wrecks|\$0\.|0 stablecoins/);
+    }
+    expect(PANEL_LANDMARKS.has("tide-gauge")).toBe(false);
+  });
 });
 
 const boat = (over: Partial<Boat> = {}): Boat => ({

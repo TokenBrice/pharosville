@@ -23,7 +23,7 @@ export const LIGHT_STOPS: ReadonlyArray<{ id: LightPreset; label: string; time: 
   { id: "live", label: "Live clock", time: "", hour: null },
   { id: "dawn", label: "Dawn", time: "06:20", hour: LIGHT_PREVIEW_HOURS.dawn },
   { id: "noon", label: "High Sun", time: "12:00", hour: LIGHT_PREVIEW_HOURS.noon },
-  { id: "dusk", label: "Red Passage Dusk", time: "17:35", hour: LIGHT_PREVIEW_HOURS.dusk },
+  { id: "dusk", label: "Red Passage Dusk", time: "18:48", hour: LIGHT_PREVIEW_HOURS.dusk },
   { id: "night", label: "Lantern Night", time: "22:00", hour: LIGHT_PREVIEW_HOURS.night },
 ];
 export const LIGHT_PREVIEW_CAPTION = LIGHT_PREVIEW_LABEL;

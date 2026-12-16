@@ -9,6 +9,8 @@ import { archipelagoHandoff } from "./archipelago-system";
 import { limewash } from "./limewash";
 import { getLightsStore } from "../lights/lights-service";
 import { LAMP_WAVE_SPREAD, lampGlow, lampWaveUniforms } from "../lights/lamp-wave";
+import { WOODBLOCK_OBJECT_IDS } from "./shaders/woodblock";
+import type { WoodblockMaterials } from "./woodblock-materials";
 
 export const LIGHTHOUSE_URL = "/harbour/lighthouse.glb";
 
@@ -30,6 +32,8 @@ export interface LighthouseService {
   /** Seconds per full revolution (PSI rhythm). */
   readonly period: number;
   readonly lit: boolean;
+  /** Continuous lantern level 0..1 (the beam fades with it instead of snapping at lit > 0.5). */
+  readonly litLevel: number;
   /** The fire's flicker (≈0.75..1.2): the beam and the mirror breathe with it. */
   readonly flicker?: number;
   setSweep(seconds: number): void;
@@ -40,11 +44,20 @@ export interface LighthouseService {
   hold?(heading: number | null): void;
   /** Lantern glow colour (PSI 3-step lamp). */
   setLampColor?(c: THREE.ColorRepresentation): void;
+  /**
+   * v3 woodblock beacon glass: PSI band colour, eased lit level 0..1, day caution share 0..1 and the
+   * sweep-facing day flash 0..1 (the reading binder drives it; unknown/stale PSI fades the glass dark).
+   */
+  setLens?(color: THREE.ColorRepresentation, litLevel: number, dayAlert: number, dayFlash: number): void;
 }
 
 
 /** The steady lamp (PSI 3-step 0); amber / red are tints relative to it. */
 const STEADY_LAMP = new THREE.Color(1.0, 0.86, 0.62);
+/** v3 beacon glass: warm steady lamp tint at boot (the reading binder replaces it with the live PSI band). */
+const LENS_STEADY = "#FFE0A8";
+/** Cap of the v3 woodblock lens body below the finished beacon (~0.685), keeping the PSI glass legible. */
+const PHAROS_LENS_CAP = 0.6;
 
 export class LighthouseSystem implements WorldSystem {
   readonly name = "lighthouse";
@@ -63,6 +76,13 @@ export class LighthouseSystem implements WorldSystem {
   private readonly statueAt = new THREE.Vector3();
   private ember: THREE.MeshBasicMaterial | null = null;
   private mirrorMat: THREE.MeshStandardMaterial | null = null;
+  /** v3 woodblock emissive beacon glass driven by the live PSI band (readings binder). */
+  private lensMat: THREE.ShaderMaterial | null = null;
+  private lensGlass: THREE.Mesh | null = null;
+  private readonly lensColor = new THREE.Color(LENS_STEADY);
+  private lensLit = 1;
+  private lensAlert = 0;
+  private lensFlash = 0;
   /** Decorative courtyard brazier coal beds: dark charcoal by day & at arrival beat, glowing ember with the lamp wave. */
   private courtyardEmberMat: THREE.MeshStandardMaterial | null = null;
   private readonly position = new THREE.Vector3();
@@ -181,6 +201,7 @@ export class LighthouseSystem implements WorldSystem {
       });
       // The turning mirror (and its hb_opaque frame) stays shadowless across the woodblock swap: the tower keeps casting.
       this.mirror?.traverse((o) => { o.castShadow = false; });
+      this.bindLensGlass(wbMats, root);
     }
 
     this.fx = await acquireFxTextures(ctx);
@@ -200,13 +221,56 @@ export class LighthouseSystem implements WorldSystem {
       sweepAngle: () => sys.get().phase * Math.PI * 2,
       get period() { return sys.get().period; },
       get lit() { return sys.get().level > 0.5; },
+      get litLevel() { return sys.get().level; },
       get flicker() { return sys.get().fire?.flicker ?? 1; },
       setSweep: (s: number) => { if (Number.isFinite(s) && s > 0.5) sys.get().period = s; },
       setLit: (lit: boolean) => { sys.get().level = lit ? 1 : 0; },
       setLitLevel: (v: number) => { sys.get().level = THREE.MathUtils.clamp(v, 0, 1); },
       hold: (heading: number | null) => { sys.get().held = heading; },
       setLampColor: (c: THREE.ColorRepresentation) => { sys.get().lampCol.set(c); },
+      setLens: (color: THREE.ColorRepresentation, litLevel: number, dayAlert: number, dayFlash: number) => {
+        const s = sys.get();
+        s.lensColor.set(color);
+        s.lensLit = THREE.MathUtils.clamp(Number.isFinite(litLevel) ? litLevel : 0, 0, 1);
+        s.lensAlert = THREE.MathUtils.clamp(Number.isFinite(dayAlert) ? dayAlert : 0, 0, 1);
+        s.lensFlash = THREE.MathUtils.clamp(Number.isFinite(dayFlash) ? dayFlash : 0, 0, 1);
+      },
     };
+  }
+
+  /**
+   * The v3 Pharos beacon glass: a faceted woodblock-emissive lantern lens seated in the tholos brazier, driven by
+   * the reading binder's PSI band colour, lit level and day flash. The shader patch adds a display-linear PSI term
+   * (uPharosLens) independent of the night window-glow gate, so the glass can flash by day and go dark when PSI is
+   * unknown or stale. It shares the woodblock program's MRT/ink path and the tier-generation cache.
+   */
+  private bindLensGlass(wbMats: WoodblockMaterials, root: THREE.Object3D): void {
+    const mat = wbMats.surface("emissive", {
+      key: "pharos-beacon-glass", base: new THREE.Color("#3B3A33"),
+      emissive: new THREE.Color(0, 0, 0), role: "lantern",
+      objectId: WOODBLOCK_OBJECT_IDS.pharos,
+    });
+    mat.name = "hb_pharos_lens_wb";
+    mat.uniforms.uWbEmissiveCap = { value: PHAROS_LENS_CAP };
+    mat.uniforms.uPharosLens = { value: new THREE.Color(0, 0, 0) };
+    const src = mat.fragmentShader;
+    const declared = src.replace("uniform float uWbIsLantern;", "uniform float uWbIsLantern;\nuniform vec3 uPharosLens;");
+    const patched = declared.replace(
+      "col = mix(col, col * 0.35, glow) + e * uWbExposure;",
+      "col = mix(col, col * 0.35, glow) + e * uWbExposure + uPharosLens;",
+    );
+    if (declared === src || patched === declared) throw new Error("Pharos lens shader patch failed");
+    mat.fragmentShader = patched;
+    mat.needsUpdate = true;
+    this.lensMat = mat;
+    const local = root.worldToLocal(this.lantern.clone());
+    const glass = new THREE.Mesh(new THREE.IcosahedronGeometry(1.35, 1), mat);
+    glass.name = "beacon_glass";
+    glass.position.set(local.x, local.y - 0.65, local.z);
+    glass.castShadow = false;
+    glass.receiveShadow = false;
+    root.add(glass);
+    this.lensGlass = glass;
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
@@ -231,6 +295,12 @@ export class LighthouseSystem implements WorldSystem {
     const life = ctx.services.get("life");
     const reduced = ctx.services.get("motion")?.reduced ?? false;
     const night = ctx.uniforms.uNight.value;
+    if (this.lensMat) {
+      const nightK = THREE.MathUtils.clamp(Number.isFinite(night) ? night : 0, 0, 1);
+      const day = 1 - nightK;
+      const gain = this.lensLit * (0.5 - 0.15 * day + this.lensAlert * (0.18 + 0.42 * this.lensFlash));
+      (this.lensMat.uniforms.uPharosLens.value as THREE.Color).copy(this.lensColor).multiplyScalar(gain);
+    }
     // arrival kindling (camera lane, via the beam service): the fire grows to its true level
     const intro = ctx.services.get("beam")?.introScale ?? 1;
     const level = this.level * intro;
@@ -308,6 +378,9 @@ export class LighthouseSystem implements WorldSystem {
     this.upLight.dispose();
     this.ember?.dispose();
     this.mirrorMat?.dispose();
+    this.lensGlass?.geometry.dispose();
+    this.lensGlass = null;
+    this.lensMat = null;
     this.courtyardEmberMat?.dispose();
     this.courtyardEmberMat = null;
     this.fx?.release();

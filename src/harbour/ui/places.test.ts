@@ -50,7 +50,7 @@ describe("v3 archipelago places", () => {
 });
 
 import prodLayout from "../data/layout.json";
-import { bridgeAt, INSPECTABLE_PLACES, PLACE_NAME, placeName, zoneFor } from "./places";
+import { bridgeAt, CIVIC_TOP, INSPECTABLE_PLACES, PLACE_NAME, placeName, zoneFor } from "./places";
 
 describe("v3 place lookups (production layout)", () => {
   const L = prodLayout as unknown as HarbourLayout;
@@ -65,6 +65,13 @@ describe("v3 place lookups (production layout)", () => {
   it("names the inspectable set pieces", () => {
     for (const id of INSPECTABLE_PLACES) expect(PLACE_NAME[id]).toBeTruthy();
     expect(placeName(L, "heptastadion-arch")).toMatch(/Heptastadion/);
+    expect(placeName(L, "the-roads")).toBe("The Red Passage");
+  });
+
+  it("anchors civic tags at the decoded v2.1 GLB tops", () => {
+    expect(CIVIC_TOP).toMatchObject({
+      mint: 18.2, stormstation: 30.0, customs: 23.6, registry: 22.6, burn: 16.5, chartroom: 8.8, harbourmaster: 24.3,
+    });
   });
 
   it("finds the Heptastadion deck under a point on its span, and nothing off it", () => {

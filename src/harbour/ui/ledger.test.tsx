@@ -95,3 +95,23 @@ it("returns focus to the ledger title when the originating row is no longer repo
   f.store.updateLedger({ tab: "Coins", returning: true }); f.store.updateLedgerView("Coins", { row: "missing" });
   mount(); expect(document.activeElement).toBe(screen.getByRole("heading", { name: "What you are looking at" }));
 });
+
+it("keeps scroll in a ref, flushes only on tab switch/close, and gives rows content-visibility", () => {
+  const update = vi.spyOn(f.store, "updateLedgerView");
+  const ui = mount();
+  fireEvent.click(screen.getByRole("tab", { name: /Coins/ }));
+  const panel = screen.getByRole("tabpanel");
+  for (const top of [40, 120, 180]) fireEvent.scroll(panel, { target: { scrollTop: top } });
+  expect(update).not.toHaveBeenCalled();
+  const row = document.querySelector("[data-row]") as HTMLElement;
+  expect(row.getAttribute("style")).toContain("content-visibility: auto");
+  expect(row.getAttribute("style")).toContain("contain-intrinsic-size: auto 36px");
+  fireEvent.click(screen.getByRole("tab", { name: /Chains/ }));
+  expect(update).toHaveBeenCalledWith("Coins", { scroll: 180 });
+  expect(f.store.getSnapshot().ledger!.views.Coins.scroll).toBe(180);
+  const chains = screen.getByRole("tabpanel");
+  fireEvent.scroll(chains, { target: { scrollTop: 60 } });
+  update.mockClear();
+  ui.unmount();
+  expect(update).toHaveBeenCalledWith("Chains", { scroll: 60 });
+});

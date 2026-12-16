@@ -50,6 +50,8 @@ interface LighthouseLike {
   sweepAngle?: () => number;
   readonly period?: number;
   readonly lit?: boolean;
+  /** Continuous lantern level 0..1: the shaft, halo and sea swath fade with it (never snap at 0.5). */
+  readonly litLevel?: number;
   /** The fire's flicker (≈0.75..1.2). */
   readonly flicker?: number;
 }
@@ -267,7 +269,10 @@ export class BeamSystem implements WorldSystem {
     else if (lp) this.lantern.copy(lp);
     // internal convention: the beam points along (cos a, 0, sin a)
     const angle = this.lighthouse?.sweepAngle ? Math.PI / 2 - this.lighthouse.sweepAngle() : (time * 2 * Math.PI) / 12;
-    const lit = this.lighthouse?.lit ?? true;
+    const litLevel = THREE.MathUtils.clamp(
+      this.lighthouse?.litLevel ?? (this.lighthouse?.lit === false ? 0 : 1), 0, 1,
+    );
+    const lit = litLevel > 0.002;
     const flicker = reduced ? 1 : this.lighthouse?.flicker ?? 1;
     this.reachS += (this.reach - this.reachS) * (1 - Math.exp(-dt));
     this.colorS.lerp(this.color, 1 - Math.exp(-dt * 1.5));
@@ -280,8 +285,8 @@ export class BeamSystem implements WorldSystem {
     // DA-09 horn shutter: eases in over a few seconds; narrows the cone and dims it a touch (still sweeps)
     this.shutterS += (this.qualified - this.shutterS) * (1 - Math.exp(-dt / 2.5));
     const narrow = 1 - 0.45 * this.shutterS;
-    this.shown = this.reachS * (lit ? 1 : 0);
-    const vis = nightK * (0.35 + 0.65 * this.reachS) * (lit ? 1 : 0) * breath * (1 - 0.15 * this.shutterS);
+    this.shown = this.reachS * litLevel;
+    const vis = nightK * (0.35 + 0.65 * this.reachS) * litLevel * breath * (1 - 0.15 * this.shutterS);
 
     // glint: the mirror swinging to face the camera's azimuth (once per revolution: one mirror, one beam)
     const cam = ctx.camera.position;
@@ -289,9 +294,9 @@ export class BeamSystem implements WorldSystem {
     const c0 = Math.cos(angle) * toCam.x + Math.sin(angle) * toCam.z;
     const day = 1 - nightK;
     // caution by day (readings): the glint widens so the rhythm reads at a glance
-    const dayAlert = this.dayPresence * day * (lit ? 1 : 0);
+    const dayAlert = this.dayPresence * day * litLevel;
     // the day glint is a little wider than the night flash so the once-per-revolution rhythm is caught
-    const flash = lit ? Math.pow(Math.max(0, c0), 60 - 28 * day - 18 * dayAlert) : 0;
+    const flash = Math.pow(Math.max(0, c0), 60 - 28 * day - 18 * dayAlert) * litLevel;
 
     // fog thickens the shaft (more to scatter from)
     const fog = ctx.services.get("readings")?.fog ?? 0;
@@ -325,7 +330,7 @@ export class BeamSystem implements WorldSystem {
     this.SH.uShC.value.set(lp2.x * 0.5 + 0.5, lp2.y * 0.5 + 0.5 + 6 * pxPerM);
     this.SH.uShR.value.set(5.5 * pxPerM / ctx.camera.aspect, 5.5 * pxPerM);
     const onScreen = lp2.z < 1 && Math.abs(lp2.x) < 1.3 && lp2.y > -1.3 && lp2.y < 1.6;
-    this.SH.uShAmt.value = shimmerAmount(dCam, lit, onScreen, breath, reduced);
+    this.SH.uShAmt.value = shimmerAmount(dCam, lit, onScreen, breath, reduced) * litLevel;
     this.SH.uShT.value = time;
     this.pass.enabled = beamPassActive(U.uIntensity.value, this.SH.uShAmt.value);
 
@@ -339,19 +344,19 @@ export class BeamSystem implements WorldSystem {
     hu.uColor.value.copy(this.colorS);
     hu.uSize.value = dist * (0.04 + 0.05 * haloFlash);
     const near = THREE.MathUtils.smoothstep(dist, 60, 220);       // close-up: let the colonnade read
-    hu.uCore.value = (0.1 * nightK + (3.0 + 5 * day) * haloFlash + 3.0 * dayAlert) * (0.35 + 0.65 * near) * breath;
-    hu.uGlow.value = (0.12 * nightK + (1.4 + 1.5 * day) * haloFlash + 7.0 * dayAlert) * (0.3 + 0.7 * near);
+    hu.uCore.value = (0.1 * nightK * litLevel + (3.0 + 5 * day) * haloFlash + 3.0 * dayAlert) * (0.35 + 0.65 * near) * breath;
+    hu.uGlow.value = (0.12 * nightK * litLevel + (1.4 + 1.5 * day) * haloFlash + 7.0 * dayAlert) * (0.3 + 0.7 * near);
     hu.uStreak.value = ((1.1 + 0.6 * day) * haloFlash) * (0.5 + 0.5 * near);
     this.halo.visible = lit;
 
     // shared with the sea (one beam: no back foot)
     this.bu.uBeamPos.value.copy(this.lantern);
     this.bu.uBeamAngle.value = angle;
-    this.bu.uBeamCol.value.copy(this.colorS).multiplyScalar((0.1 + 0.15 * dayAlert + 0.9 * nightK) * (0.4 + 0.6 * this.reachS) * 1.3 * (lit ? 1 : 0) * breath);
+    this.bu.uBeamCol.value.copy(this.colorS).multiplyScalar((0.1 + 0.15 * dayAlert + 0.9 * nightK) * (0.4 + 0.6 * this.reachS) * 1.3 * litLevel * breath);
     this.bu.uBeamShape.value.set(L, HALF * narrow, TILT, flash * (1.5 + 2.5 * day));
     this.bu.uBeamFall.value.set(L * 0.22, R0 * narrow, Math.tan(HALF * narrow), this.reachS);
     // 05-P1: the shaft's scattered light on what it passes over (night only; kit, fleet, sprites, plume)
-    const litK = (lit ? 1 : 0) * breath * (1 - 0.15 * this.shutterS);
+    const litK = litLevel * breath * (1 - 0.15 * this.shutterS);
     this.bu.uBeamLight.value.copy(this.colorS).multiplyScalar(BEAM_LIGHT_GAIN * nightK * (0.4 + 0.6 * this.reachS) * litK);
     // 05-P2: by day the mirror throws the sun, dimmed by the DEWS cloud (no sun, no heliograph)
     const cloud = sky?.shared?.uWeatherSea.value.x ?? 0.3;
@@ -359,7 +364,7 @@ export class BeamSystem implements WorldSystem {
     const v3PsiOk = !this.helio || psiLit;
     if (this.helio && this.helioMat) {
       // the bronze mirror's day heliograph: once per PSI sweep, as it swings to face the viewer
-      const pulse = heliographPulse(c0, day, lit && psiLit, cloud) * breath;
+      const pulse = heliographPulse(c0, day, lit && psiLit, cloud) * breath * litLevel;
       this.helio.position.copy(this.lantern);
       this.helioMat.uniforms.uSize.value = dist * (0.03 + 0.05 * pulse);
       this.helioMat.uniforms.uPulse.value = pulse;

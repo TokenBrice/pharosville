@@ -186,6 +186,8 @@ describe("PharosVille social card route", () => {
       expect(socialCardForSelection("lighthouse")?.title).toContain("lighthouse");
       expect(socialCardForSelection("pigeonnier")).toBeNull();
       expect(socialCardForSelection("lighthouse")?.url).toContain("sel=place.pharos");
+      expect(socialCardForSelection("place.the-roads")?.title).toContain("The Red Passage");
+      expect(socialCardForSelection("place.tide-gauge")).toBeNull();
     });
 
     it("round trips every static place, chain and synced yard identity to the client", () => {
@@ -511,14 +513,27 @@ describe("E28 night key art on the shell route", () => {
     expect(html.match(/<script\b/g)).toEqual(SHELL_HTML.match(/<script\b/g));
   });
 
-  it("passes a non-HTML or failed asset response through at night", async () => {
+    it("passes a non-HTML or failed asset response through at night", async () => {
     const json = new Response("{}", { headers: { "content-type": "application/json" } });
     const a = nightContext("https://pharosville.pharos.watch/", { asset: json });
     expect(await onRequest(a.context)).toBe(json);
     const missing = new Response("gone", { status: 404, headers: { "content-type": "text/html" } });
     const b = nightContext("https://pharosville.pharos.watch/", { asset: missing });
-    expect(await onRequest(b.context)).toBe(missing);
-  });
+      expect(await onRequest(b.context)).toBe(missing);
+    });
+
+    it("passes a conditional 304 HTML response through without running the social-card rewriter", async () => {
+      vi.stubGlobal("HTMLRewriter", class { constructor() { throw new Error("HTMLRewriter must not transform a 304"); } });
+      const asset = new Response(null, { status: 304, statusText: "Not Modified", headers: { "content-type": "text/html; charset=utf-8", etag: '"5f2c0a"' } });
+      const request = new Request(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`);
+      const day = await onRequest({ next: async () => asset, request });
+      expect(day).toBe(asset);
+      expect(day.status).toBe(304);
+      const night = nightContext(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`, { headers: { "if-none-match": '"5f2c0a-night"' } });
+      const notModified = await onRequest(night.context);
+      expect(notModified.status).toBe(304);
+      expect(await notModified.text()).toBe("");
+    });
 
   it("combines with a social card: the night poster and the ship's text", async () => {
     vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
