@@ -27,6 +27,11 @@ const PAN_KEYS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "u
 
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], .hb-panel, .hb-ledger, .hb-search, .hb-help');
+/**
+ * D6-02: until the reveal (`data-pv-live`) the arrival plaque owns the window and the HUD is hidden under it
+ * (harbour-ui.css), so the harbour's keys wait too. A page without the plaque (the QA overlay, a test harness) is live.
+ */
+const awaitingReveal = () => !document.documentElement.hasAttribute("data-pv-live") && !!document.querySelector(".pv-arrival");
 
 /**
  * The overlay. `onLightPreview` receives the Sun–Moon Astrolabe's decorative hour (null = the live clock); without it
@@ -111,6 +116,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
       const s = store.getSnapshot();
       if (document.querySelector("dialog[open]")) return;
       store.noteInput();
+      if (awaitingReveal()) return;
       if (e.key === "Escape") {
         if (helpOpen) closeHelp();
         else if (s.guideStop != null) store.closeGuide();

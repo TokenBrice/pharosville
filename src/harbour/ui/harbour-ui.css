@@ -36,6 +36,10 @@
   --t-med:220ms;
   --t-slow:320ms;
   --t-palette:1200ms;
+  --t-reveal:1100ms; /* the arrival poster's own fade (arrival-shell.css), which the HUD rises with */
+  /* the slip, the watch and the whisper stand this far up wherever the instruments could meet them: the corner's 14 px
+     inset, the 38 px row, the 6 px gap and the 172 px dial card (228 px), with 12 px of air; 208 + 12 when compact */
+  --instruments-clear:240px;
   /* colour: the day chart, One Press Materiality (Phase 4): sumi-indigo ink on warm washi, slate-brass hairlines.
      Contrast on --paper: ink 12.4, ink-2 8.3, ink-3 5.6, brass-ink 5.7, link 6.6, up 5.4, down 5.7, stale-ink 5.4
      (the word); non-text: rule 3.2, focus 5.0, live 3.6, stale 4.0 (the mark), unavail 3.5; the indigo seal 8.6. Every
@@ -245,6 +249,18 @@
 /* while the arrival plaque still stands over the corner its wordmark and this one coincide (they crossfade at the
    reveal): the seal takes no room until the harbour is live, then is stamped in once the plaque has faded */
 :root:not([data-pv-live]):has(.pv-arrival) .hb-mark-seal { width: 0; margin-right: -10px; opacity: 0; transition: none; }
+/* D6-02: until the harbour is live the plaque owns the window and the HUD waits. Only the wordmark stays, unpapered and
+   registered beneath the plaque's own, so the reveal is the plaque crossfading off a wordmark already there (and a
+   focused plaque link can hand its focus to it); no paper, dot, keys, dispatch, corner, label or slip shows round it,
+   and nothing takes a press or a key (App.tsx awaitingReveal). At the reveal the HUD rises with the poster's fade. */
+:root:not([data-pv-live]):has(.pv-arrival) .hb-ui > :not(.hb-mark),
+:root:not([data-pv-live]):has(.pv-arrival) .hb-mark :is(.hb-mark-state, .hb-keys, .hb-dot, .hb-dispatch) { opacity: 0; visibility: hidden; }
+:root:not([data-pv-live]):has(.pv-arrival) .hb-mark-row { background: none; border-color: transparent; box-shadow: none; }
+:root:not([data-pv-live]):has(.pv-arrival) :is(.hb-mark-row, .hb-mark-btn) { pointer-events: none; }
+:root:has(.pv-arrival) .hb-ui > *,
+:root:has(.pv-arrival) .hb-mark :is(.hb-mark-row, .hb-mark-state, .hb-keys, .hb-dot, .hb-dispatch) {
+  transition: opacity var(--t-reveal) var(--ease), visibility 0s, background-color var(--t-reveal) var(--ease), border-color var(--t-reveal) var(--ease), box-shadow var(--t-reveal) var(--ease);
+}
 /* the wordmark is a logotype, not text: its size is shared with the arrival mark it crossfades from */
 .hb-mark-word { font-size: var(--pv-mark); font-weight: 600; letter-spacing: 0.01em; line-height: 1; }
 .hb-mark-word i { font-weight: 400; font-style: italic; }
@@ -376,6 +392,7 @@
 /* compact windows (720 × 600, 600 × 720, a tablet held upright): the words step aside, nothing wraps, the state is cut
    short with an ellipsis (its title and status keep the sentence) and the ports fold into one drawer */
 @media (max-width: 960px) {
+  .hb-ui { --instruments-clear:220px; }
   .hb-mark-row { height: 36px; }
   .hb-mark-btn { gap: 8px; padding: 0 8px 0 10px; }
   .hb-mark-state { max-width: 9em; }
@@ -649,7 +666,10 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 .hb-chart-axis { color: var(--brass-ink); }
 
 /* ------------------------------------------------------------------ search */
-.hb-search { top: var(--s3); left: 50%; width: 440px; max-width: calc(100vw - var(--s6)); transform: translateX(-50%); }
+/* the card stands over every corner and slip (Help, which it closes, shares the layer); Search.tsx bounds it by the
+   visual viewport and stops it above the bottom corners, and on compact windows hangs it from the colophon's Search key */
+.hb-search { top: var(--s3); left: 50%; z-index: 2; width: 440px; max-width: calc(100vw - var(--s6)); transform: translateX(-50%); }
+.hb-search[data-anchor="corner"] { transform: none; }
 .hb-search-field { display: flex; flex: none; align-items: center; gap: var(--s2); padding: var(--s3); }
 .hb-search-field svg { flex: none; color: var(--brass-ink); }
 .hb-search-field .hb-control { flex: none; font-size: var(--fs-small); }
@@ -872,6 +892,10 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 }
 @media (any-pointer: coarse) {
   .hb-ui :is(button, a, summary, [role="option"], select, input:not([type="checkbox"]), label) { min-height: var(--ctl-touch); min-width: var(--ctl-touch); }
+  /* the three corners' own rows (the colophon, the dispatch, the ports, the instruments and the vernier) keep WCAG 2.2's
+     24 px compact targets (decision 12), so a 44 px box never spills out of a 36-38 px row or crowds the 92 px dial;
+     the menus that open from them keep 44 px */
+  .hb-ui :is(.hb-mark-row, .hb-dispatch-row, .hb-portolan-rail, .hb-instruments-row, .hb-instruments-dial) :is(button, a):not(:is(.hb-sound-menu, .hb-astrolabe-pop) *) { min-height: var(--s6); min-width: var(--s6); }
   .hb-keys { margin-right: 0; }
   .hb-keys button { padding: 0 9px; }
   /* a short symbol ("DAI") still makes a 44 px target: the ellipsis rule's min-width: 0 out-ranks the rule above */
@@ -920,9 +944,8 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
   .hb-ui:has(> .hb-help) .hb-instruments { right: calc(28px + min(100vw - 28px, 30em)); }
 }
 /* the slip, the watch and the whisper stand clear of the instruments wherever the corners could meet them */
-@media (max-width: 1279.98px) { :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(206px + env(safe-area-inset-bottom, 0px)); } }
-@media (max-width: 960px) { :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(180px + env(safe-area-inset-bottom, 0px)); } }
-@media (min-width: 900px) { .hb-panel ~ :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(206px + env(safe-area-inset-bottom, 0px)); } }
+@media (max-width: 1279.98px) { :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(var(--instruments-clear) + env(safe-area-inset-bottom, 0px)); } }
+@media (min-width: 900px) { .hb-panel ~ :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(var(--instruments-clear) + env(safe-area-inset-bottom, 0px)); } }
 @media (max-width: 1099.98px) { .hb-ledger:not([hidden]) ~ .hb-instruments { display: none; } }
 @media (forced-colors: active) {
   .hb-ui :focus-visible { outline: 2px solid Highlight; }
