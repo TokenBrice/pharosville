@@ -16,12 +16,16 @@ function fit(ctx: CanvasRenderingContext2D, text: string, weight: string, size: 
 }
 
 /** Letter-spaced capitals centred on cx. */
-function spaced(ctx: CanvasRenderingContext2D, text: string, cx: number, y: number, track: number): void {
+export function spaced(ctx: CanvasRenderingContext2D, text: string, cx: number, y: number, track: number): number {
   const chars = [...text];
-  const w = chars.reduce((a, c) => a + ctx.measureText(c).width, 0) + track * (chars.length - 1);
-  let x = cx - w / 2;
+  const widths = chars.map((c) => ctx.measureText(c).width);
+  const total = widths.reduce((sum, width) => sum + width, 0) + track * Math.max(0, chars.length - 1);
+  const align = ctx.textAlign;
   ctx.textAlign = "left";
-  for (const c of chars) { ctx.fillText(c, x, y); x += ctx.measureText(c).width + track; }
+  let x = cx - total / 2;
+  for (let i = 0; i < chars.length; i++) { ctx.fillText(chars[i], x, y); x += widths[i] + track; }
+  ctx.textAlign = align;
+  return total;
 }
 
 /** The frieze over the portico: incised capitals on the marble entablature. */
@@ -124,11 +128,12 @@ export function paintWeatherBoard(ctx: CanvasRenderingContext2D, s: BoardSlot, l
   fit(ctx, word, "700", Math.round(s.h * 0.4), s.w * 0.86);
   spaced(ctx, word, s.x + s.w / 2, s.y + s.h * 0.55, s.h * 0.03);
   ctx.fillStyle = "#C9C5BB";
-  ctx.font = `italic ${Math.round(s.h * 0.12)}px ${SERIF}`;
   // the shapes from the top (readings/storm-cones.ts SHAPES): cone, cone, drum, drum
   const cones = Math.min(2, level ?? 0), drums = Math.max(0, Math.min(2, (level ?? 0) - 2));
   const shapes = `${cones} ${cones === 1 ? "cone" : "cones"}${drums ? ` · ${drums} ${drums === 1 ? "drum" : "drums"}` : ""}`;
   const sub = level == null ? "no reading · nothing hoisted" : level === 0 ? "no signal on the mast" : `${shapes}${level >= 4 ? " · red pennant" : " on the mast"}`;
+  fit(ctx, sub, "italic", Math.round(s.h * 0.12), s.w * 0.9);
+  ctx.textAlign = "center";
   ctx.fillText(sub, s.x + s.w / 2, s.y + s.h * 0.84);
 }
 

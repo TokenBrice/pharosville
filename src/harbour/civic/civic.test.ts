@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import book from "../data/prelaunch.json";
 import { mergeStatic } from "./assemble";
+import { clearMovingCivicShadows } from "./civic-system";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
 
@@ -170,6 +171,30 @@ describe("the Shipyard", () => {
     const c: PrelaunchCoin[] = [{ ...coins[0], id: "eurr-revolut", llamaId: null, name: "Revolut Euro", symbol: "EURR" }];
     expect([...launchedIds(c, [{ id: "eurr-stablr", name: "StablR Euro", symbol: "EURR" }])]).toEqual([]);
     expect([...launchedIds(c, [{ id: "436", name: "Revolut Euro", symbol: "EURR" }])]).toEqual(["eurr-revolut"]);
+  });
+});
+
+describe("civic moving parts keep castShadow off", () => {
+  it("clears presses, the waterwheel and crane treadwheel descendants while crane gantries still cast", () => {
+    const mat = new THREE.MeshStandardMaterial();
+    const mesh = (name: string) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(), mat);
+      m.name = name;
+      m.castShadow = true;
+      return m;
+    };
+    const gantry = mesh("crane_0"), wheel = mesh("crane_0_wheel"), press = mesh("press_1"), water = mesh("wheel"), still = mesh("mint_body");
+    const hub = mesh("hub");
+    wheel.add(hub);
+    const nodes = new Map<string, THREE.Object3D>([
+      ["crane_0", gantry], ["crane_0_wheel", wheel], ["press_1", press], ["wheel", water], ["mint_body", still],
+    ]);
+    clearMovingCivicShadows([{ nodes }]);
+    expect(gantry.castShadow).toBe(true);
+    for (const o of [wheel, hub, press, water]) expect(o.castShadow).toBe(false);
+    expect(still.castShadow).toBe(true);
+    for (const m of [gantry, wheel, press, water, still, hub]) m.geometry.dispose();
+    mat.dispose();
   });
 });
 

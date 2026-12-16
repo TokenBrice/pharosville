@@ -69,6 +69,16 @@ export interface CivicService {
 const PANEL_ID: Record<string, string> = { customs: "customs-house", stormstation: "storm-mast", shipyard: "slipway" };
 const TOP: Record<string, number> = { mint: 33, burn: 22, shipyard: 22, customs: 30, registry: 22, chartroom: 12, stormstation: 10, harbourmaster: 30, keeperslog: 10 };
 const WORKERS = MINT_WORKERS + 30;
+const MOVING_NO_SHADOW = /^(press_\d+|wheel|crane_\d+_wheel)$/;
+
+/** Presses, the waterwheel and crane treadwheels (and anything under them) cast no shadow; crane gantries still do. */
+export function clearMovingCivicShadows(plots: ReadonlyArray<{ nodes: ReadonlyMap<string, THREE.Object3D> }>): void {
+  for (const p of plots) {
+    p.nodes.forEach((o, name) => {
+      if (MOVING_NO_SHADOW.test(name)) o.traverse((child) => { child.castShadow = false; });
+    });
+  }
+}
 
 export class CivicSystem implements WorldSystem {
   readonly name = "civic";
@@ -200,7 +210,7 @@ export class CivicSystem implements WorldSystem {
 
     // small moving parts cast no shadow (a draw each in the shadow pass for a few pixels); the gantries do. E05: that
     // includes the yard cranes' treadwheels, whose turning kept the still shadow map re-rendering (world/shadow-casters.ts)
-    for (const p of this.plots) p.nodes.forEach((o, name) => { if (/^(press_\d+|wheel|crane_\d+_wheel)$/.test(name)) o.castShadow = false; });
+    clearMovingCivicShadows(this.plots);
 
     // one draw per material for every still part of every building
     const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
@@ -216,6 +226,8 @@ export class CivicSystem implements WorldSystem {
         });
       }
     }
+    // wbMats.apply re-enables castShadow on every mesh it skins; re-clear the moving parts (D4-06).
+    clearMovingCivicShadows(this.plots);
     ctx.scene.add(this.group);
 
     this.workers = new Workers(mats, WORKERS, 17);
