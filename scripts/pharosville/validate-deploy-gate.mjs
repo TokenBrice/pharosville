@@ -62,7 +62,7 @@ function formatCommand(command, args) {
   return [command, ...args].join(" ");
 }
 
-/** The persisted branch measurement is a contended reference, not a quiet-machine claim. */
+/** Evaluates a short regression tripwire against the persisted branch baseline. */
 export function evaluateHarbourLoad(current, baseline) {
   const select = (summary) => summary.groups?.find((group) =>
     group.label === "A" && group.config === "fast4g" && group.arm === "cold");
@@ -174,7 +174,9 @@ async function runHarbourPerfTripwire({ cwd, dist, port, out }) {
     await writeFile(resolve(out, "tripwire.json"), JSON.stringify({
       status: result.pass ? "PASS" : "FAIL", baseline: baselinePath, ...result,
       contended: current.meta.machine.contended,
-      caveat: "Baseline is contended reference evidence. This short regression tripwire does not establish quiet-machine release confidence.",
+      caveat: baseline.meta?.machine?.contended
+        ? "Baseline is contended reference evidence. This short regression tripwire does not establish quiet-machine release confidence."
+        : "Short 3-run regression tripwire against quiet n=5 baseline; release confidence still uses full quiet multi-config runs.",
     }, null, 2) + "\n");
     console.log(`${result.pass ? "PASS_PERF" : "FAIL_PERF"}: first-fleet median ${result.medianMs.toFixed(1)} ms; `
       + `baseline ${result.baselineMs.toFixed(1)} ms +15% = ${result.limitMs.toFixed(1)} ms `

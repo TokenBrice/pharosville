@@ -1,7 +1,11 @@
+import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import { observeLongTasks } from "./long-tasks.mjs";
+import { acquireDirLock } from "./shared-browser.mjs";
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
 
 test("Long Tasks observer installs buffered before navigation and bounds retained records", () => {
@@ -46,4 +50,38 @@ test("capture clock anchors Date/RNG without replacing the performance clock or 
   elapsed = 1000;
   assert.equal(window.Date.now(), 124456);
   assert.equal(window.requestAnimationFrame, raf);
+});
+
+test("acquireDirLock serialises concurrent stale-lock recovery and recovers malformed stale locks", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pv-lock-test-"));
+  try {
+    // Seed a dead-PID lock directory and race 8 contenders against it concurrently.
+    const lockDir = join(root, "race.lock");
+    await mkdir(lockDir);
+    await writeFile(join(lockDir, "pid"), "99999999:deadtoken");
+    let active = 0, maxActive = 0, entered = 0;
+    const isAlive = (pid) => pid === process.pid;
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      const release = await acquireDirLock(root, "race", 5000, { isAlive, backoffMs: () => 5 + Math.random() * 10 });
+      active++;
+      maxActive = Math.max(maxActive, active);
+      entered++;
+      await new Promise((r) => setTimeout(r, 12));
+      active--;
+      await release();
+    }));
+    assert.equal(entered, 8);
+    assert.equal(maxActive, 1);
+
+    // Malformed PID in a non-empty lock dir older than staleMalformedMs is recovered cleanly.
+    const badDir = join(root, "malformed.lock");
+    await mkdir(badDir);
+    await writeFile(join(badDir, "pid"), "not-a-pid");
+    const past = new Date(Date.now() - 10_000);
+    await utimes(badDir, past, past);
+    const release = await acquireDirLock(root, "malformed", 2000, { isAlive, staleMalformedMs: 1000, backoffMs: 10 });
+    await release();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
