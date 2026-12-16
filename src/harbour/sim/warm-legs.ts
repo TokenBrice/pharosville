@@ -1,12 +1,12 @@
 import type { HarbourLayout } from "../layout/types";
 import type { HarbourModel } from "../model/types";
-import type { CoastGrid } from "./obstacles";
-import type { OutingSeed } from "./outings";
-import type { RepLeg } from "./plan";
+import type { CoastGrid, ObstacleFieldData, PrecomputedObstacleFields } from "./obstacles";
 import type { PathRequest, PreparedPlan } from "./plan-paths";
 
 export interface WarmLegs {
   done: Promise<void>;
+  /** Worker-built obstacle distance grids for main-thread layout construction; resolves null on failure. */
+  fields?: Promise<PrecomputedObstacleFields | null>;
   prepare(model: HarbourModel, nowMs: number, knownPlainPaths: string[]): Promise<PreparedPlan>;
   paths(planRevision: number, layoutKey: string, legs: PathRequest[]): Promise<PathReply>;
   stop(): void;
@@ -25,10 +25,14 @@ const DEADLINE_MS = 30_000;
  * No failure authorizes animation-frame fallback computation.
  * The live coast is cloned ONCE by postMessage, never transferred/detached from ocean or sim.
  */
-export function warmLegsOffThread(layout: HarbourLayout, coast: Promise<CoastGrid | null>, onShare: (entries: Array<[string, RepLeg]>) => void, onOutings: (seed: OutingSeed) => void, onError: (error: Error) => void = (error) => console.warn("[harbour] simulation worker unavailable", error)): WarmLegs {
+export function warmLegsOffThread(layout: HarbourLayout, coast: Promise<CoastGrid | null>, onError: (error: Error) => void = (error) => console.warn("[harbour] simulation worker unavailable", error)): WarmLegs {
   let worker: Worker | null = null, failure: Error | null = null, serial = 0;
   let ready!: () => void, rejectReady!: (error: Error) => void;
   const done = new Promise<void>((resolve, reject) => { ready = resolve; rejectReady = reject; });
+  let settleFields!: (fields: PrecomputedObstacleFields | null) => void;
+  const fields = new Promise<PrecomputedObstacleFields | null>((resolve) => { settleFields = resolve; });
+  let fieldsSettled = false;
+  const resolveFields = (value: PrecomputedObstacleFields | null) => { if (fieldsSettled) return; fieldsSettled = true; settleFields(value); };
   const pending = new Map<number, { resolve(value: PreparedPlan): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const pathPending = new Map<number, { resolve(value: PathReply): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const warmTimer = setTimeout(() => fail(new SimulationWorkerError("Fleet warmup timed out", "timeout")), DEADLINE_MS);
@@ -37,6 +41,7 @@ export function warmLegsOffThread(layout: HarbourLayout, coast: Promise<CoastGri
     failure = error;
     clearTimeout(warmTimer);
     worker?.terminate(); worker = null;
+    resolveFields(null);
     rejectReady(error);
     for (const p of pending.values()) { clearTimeout(p.timer); p.reject(error); }
     pending.clear();
@@ -46,11 +51,12 @@ export function warmLegsOffThread(layout: HarbourLayout, coast: Promise<CoastGri
   };
   try {
     worker = new Worker(new URL("./warm-legs.worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (event: MessageEvent<{ id?: number; error?: string; legs?: Array<[string, RepLeg]>; outings?: OutingSeed; prepared?: PreparedPlan; planRevision?: number; layoutKey?: string; paths?: PreparedPlan["paths"]; holds?: PreparedPlan["holds"] }>) => {
+    worker.onmessage = (event: MessageEvent<{ type?: string; id?: number; error?: string; ready?: boolean; field?: ObstacleFieldData | null; keepOff?: ObstacleFieldData | null; prepared?: PreparedPlan; planRevision?: number; layoutKey?: string; paths?: PreparedPlan["paths"]; holds?: PreparedPlan["holds"] }>) => {
       if (failure) return;
       const m = event.data;
       if (m.error) { fail(new Error(m.error)); return; }
-      if (m.legs && m.outings) { clearTimeout(warmTimer); onShare(m.legs); onOutings(m.outings); ready(); return; }
+      if (m.type === "fields") { resolveFields({ field: m.field ?? null, keepOff: m.keepOff ?? null }); return; }
+      if (m.ready) { resolveFields(null); clearTimeout(warmTimer); ready(); return; }
       if (m.id != null && m.paths && m.planRevision != null && m.layoutKey != null) {
         const p = pathPending.get(m.id);
         if (p) { clearTimeout(p.timer); p.resolve({ planRevision: m.planRevision, layoutKey: m.layoutKey, paths: m.paths, holds: m.holds }); pathPending.delete(m.id); }
@@ -71,6 +77,7 @@ export function warmLegsOffThread(layout: HarbourLayout, coast: Promise<CoastGri
   }, (error: unknown) => fail(error instanceof Error ? error : new Error(String(error))));
   return {
     done,
+    fields,
     async prepare(model, nowMs, knownPlainPaths) {
       await done;
       if (failure || !worker) throw failure ?? new Error("Simulation worker stopped");

@@ -16,6 +16,7 @@ import { hullSwell, pointSwell, SEA_STATES, waveHeight } from "./waves";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import { buildZoneMask, type SeaZoneLike } from "./zone-mask";
 import { loadSdfImage } from "./sdf-image";
+import { buildSdfMipChain, type SdfMipLevel } from "./sdf-codec";
 import { getHarbourMaterials } from "../world/materials";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { extraEnabled } from "../engine/extras";
@@ -168,7 +169,7 @@ async function loadSdf(ctx: EngineContext, url: string) {
   const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
   tex.colorSpace = THREE.NoColorSpace;
   tex.premultiplyAlpha = false;
-  return { tex, data: img.data, coast: img.coast, size: img.width };
+  return { tex, data: img.data, coast: img.coast, size: img.width, mipmaps: img.mipmaps };
 }
 
 export class OceanSystem implements WorldSystem {
@@ -271,6 +272,8 @@ export class OceanSystem implements WorldSystem {
     if (ctx.signal?.aborted) { loaded?.tex.dispose(); this.fx.release(); this.fx = null; ctx.signal.throwIfAborted(); }
     if (loaded) {
       this.sdfTex = loaded.tex; this.sdfData = loaded.data; this.coastR = loaded.coast; this.sdfSize = loaded.size;
+      if (loaded.mipmaps?.length) this.applySdfMipmaps(loaded.mipmaps);
+      else this.buildSdfMipmaps();
     } else {
       this.layout = layout;
       this.awaitGround = true;
@@ -281,12 +284,12 @@ export class OceanSystem implements WorldSystem {
       this.coastR = new Uint8Array(n * n);
       for (let i = 0; i < n * n; i++) this.coastR[i] = data[i * 4];
       this.sdfSize = n;
+      this.buildSdfMipmaps();
     }
     this.sdfTex.magFilter = THREE.LinearFilter;
     this.sdfTex.minFilter = THREE.LinearMipmapLinearFilter;
     this.sdfTex.wrapS = this.sdfTex.wrapT = THREE.ClampToEdgeWrapping;
     this.sdfTex.flipY = false;
-    this.buildSdfMipmaps();
     this.sdfTex.needsUpdate = true;
 
     const wakeRes = Math.min(2048, THREE.MathUtils.ceilPowerOfTwo(Math.ceil(Math.max(this.bounds[2] - this.bounds[0], this.bounds[3] - this.bounds[1]) / 0.55)));
@@ -716,41 +719,11 @@ export class OceanSystem implements WorldSystem {
    * read the exact same quantized RGBA8 mip-2 bytes across all WebGL2 drivers (Vulkan, Metal, D3D11).
    */
   private buildSdfMipmaps(): void {
-    const n = this.sdfSize;
-    const mipmaps: Array<{ data: Uint8Array; width: number; height: number }> = [
-      { data: this.sdfData, width: n, height: n },
-    ];
-    let prev = this.sdfData;
-    let pw = n;
-    let ph = n;
-    while (pw > 1 || ph > 1) {
-      const w = Math.max(1, pw >> 1);
-      const h = Math.max(1, ph >> 1);
-      const dst = new Uint8Array(w * h * 4);
-      for (let y = 0; y < h; y++) {
-        const y0 = Math.min(ph - 1, y << 1);
-        const y1 = Math.min(ph - 1, y0 + 1);
-        const r0 = y0 * pw;
-        const r1 = y1 * pw;
-        for (let x = 0; x < w; x++) {
-          const x0 = Math.min(pw - 1, x << 1);
-          const x1 = Math.min(pw - 1, x0 + 1);
-          const i00 = (r0 + x0) << 2;
-          const i10 = (r0 + x1) << 2;
-          const i01 = (r1 + x0) << 2;
-          const i11 = (r1 + x1) << 2;
-          const o = (y * w + x) << 2;
-          dst[o] = (prev[i00] + prev[i10] + prev[i01] + prev[i11] + 2) >> 2;
-          dst[o + 1] = (prev[i00 + 1] + prev[i10 + 1] + prev[i01 + 1] + prev[i11 + 1] + 2) >> 2;
-          dst[o + 2] = (prev[i00 + 2] + prev[i10 + 2] + prev[i01 + 2] + prev[i11 + 2] + 2) >> 2;
-          dst[o + 3] = (prev[i00 + 3] + prev[i10 + 3] + prev[i01 + 3] + prev[i11 + 3] + 2) >> 2;
-        }
-      }
-      mipmaps.push({ data: dst, width: w, height: h });
-      prev = dst;
-      pw = w;
-      ph = h;
-    }
+    this.applySdfMipmaps(buildSdfMipChain(this.sdfData, this.sdfSize, this.sdfSize));
+  }
+
+  /** Bind one exact chain to the GPU texture and CPU buoyancy (never a driver-generated mip chain). */
+  private applySdfMipmaps(mipmaps: readonly SdfMipLevel[]): void {
     this.sdfTex.mipmaps = mipmaps as unknown as THREE.DataTexture["mipmaps"];
     this.sdfTex.generateMipmaps = false;
     const mip2 = mipmaps[Math.min(2, mipmaps.length - 1)]!;

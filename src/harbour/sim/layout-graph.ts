@@ -10,7 +10,7 @@
  */
 import { pierIdFor, u01 } from "../model/classify";
 import type { HarbourLayout, HullClass, LaneEdgeV3, Vec2 } from "../layout/types";
-import { buildKeepOffField, buildObstacleField, clearance, coastDistance, hullClearance, openWaterFactor, type CoastGrid, type ObstacleField } from "./obstacles";
+import { buildKeepOffField, buildObstacleField, clearance, coastDistance, hullClearance, openWaterFactor, restoreKeepOffField, restoreObstacleField, type CoastGrid, type ObstacleField, type PrecomputedObstacleFields } from "./obstacles";
 import { domainDistance, hardEdgeDistance, isArchipelagoV3 } from "./archipelago";
 import { axisCrossing, bridgeClearanceAt, bridgeGeoms, corridorHalf, deckPolygon, hullProfile, makeZone, MAX_HEEL_RAD, LATERAL_DRIFT_M, polylineUnderBridges, PROFILE_ALL, type BridgeGeom, type ConflictZone, type HullProfile } from "./bridges";
 import { hypot } from "./math";
@@ -590,12 +590,20 @@ const BONEYARD_R = 95;
 /** Shoals anchorages (authored + generated): a bad day can put dozens of coins off peg. */
 export const SHOALS_MAX = 40;
 
-export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = null): SimLayout {
-  const field = buildObstacleField(layout, coast);
+export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = null, precomputed?: PrecomputedObstacleFields | null): SimLayout {
   const loa0 = { ...DEFAULT_LOA, ...(layout.hull?.loa ?? {}) } as Record<HullClass, number>;
   const beam0 = Object.fromEntries(CLASS_ORDER.map((cls) => [cls, layout.hull?.beam?.[cls] ?? loa0[cls] * 0.32])) as Record<HullClass, number>;
   const physicalLoa = Object.fromEntries(CLASS_ORDER.map((cls) => [cls, slotFootprint(cls, { loa: loa0, beam: beam0 }).loa])) as Record<HullClass, number>;
-  const keepOff = field ? buildKeepOffField(field, stillHullDisks(layout, physicalLoa), noGoZones(layout)) : null;
+  let field: ObstacleField | null, keepOff: ObstacleField | null;
+  if (precomputed) {
+    // Reconstruct the closures (hard/whereOf below) around the worker's transferred distance grids
+    // without rasterising the archipelago or running the chamfer passes on the main thread.
+    field = precomputed.field ? restoreObstacleField(layout, coast, precomputed.field) : null;
+    keepOff = field && precomputed.keepOff ? restoreKeepOffField(precomputed.keepOff) : null;
+  } else {
+    field = buildObstacleField(layout, coast);
+    keepOff = field ? buildKeepOffField(field, stillHullDisks(layout, physicalLoa), noGoZones(layout)) : null;
+  }
   const graph = buildLaneGraph(layout, field, keepOff);
   const loa = { ...DEFAULT_LOA, ...(layout.hull?.loa ?? {}) } as Record<HullClass, number>;
   const beam = Object.fromEntries(CLASS_ORDER.map((k) => [k, layout.hull?.beam?.[k] ?? loa[k] * 0.32])) as Record<HullClass, number>;
