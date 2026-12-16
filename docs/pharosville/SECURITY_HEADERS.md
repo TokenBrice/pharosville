@@ -1,6 +1,6 @@
 # PharosVille Security Headers Policy
 
-Last updated: 2026-12-13
+Last updated: 2026-12-16
 
 ## Scope
 
@@ -25,19 +25,26 @@ The following headers are required for production responses:
 - `cross-origin-resource-policy: same-origin`
 - `content-security-policy: default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data: blob:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'`
 
-`img-src blob:` and `script-src 'wasm-unsafe-eval'` are required by the world, not optional slack. GLB textures decode through blob URLs, and the Harbour's GLBs (island, lighthouse, boat kit) may be meshopt-compressed, so the decoder must instantiate WebAssembly. Without them the deployed site can fail to load its world while the dev server — which sends no CSP — looks correct. `'wasm-unsafe-eval'` permits only WebAssembly compilation; JavaScript `eval` stays blocked. The static validator requires both sources.
+`img-src blob:` and `script-src 'wasm-unsafe-eval'` are required by the world, not optional slack. GLB textures decode through blob URLs, and the Harbour's GLBs (the three archipelago cells, the Pharos, the boat kit) are meshopt-compressed, so the decoder must instantiate WebAssembly. Workers (sea-SDF decode, sim warm legs, planning) are same-origin scripts and need no extra source. Without them the deployed site can fail to load its world while the dev server — which sends no CSP — looks correct. `'wasm-unsafe-eval'` permits only WebAssembly compilation; JavaScript `eval` stays blocked. The static validator requires both sources.
 
 The document carries no inline script, so `script-src` pins no `'sha256-…'` source. `index.html` paints the poster and the arrival card from `public/arrival-shell.css` with no inline style block, style attribute or event handler, and needs no `unsafe-inline`. Identity, the guide and the analytics links remain useful with no JavaScript or a failed entry module. `src/client.test.tsx` fails if an inline script or a pinned hash returns.
 
-Every Permissions-Policy feature is denied with `()` except two, which are same-origin only with `(self)`: `fullscreen` and `screen-wake-lock`. They are kept for the Garden-era Stay mode (fullscreen, screen awake), which the Harbour has not ported yet; tighten them to `()` only together with the validator. Under `()` the deployed site refused both requests; the dev server sends no headers, so Stay only worked locally. No other origin may use either feature. The static validator (`SELF_ONLY_PERMISSIONS_POLICY_FEATURES` in `scripts/pharosville/check-security-headers.mjs`) requires `(self)` for these two and `()` for everything else. The JSON API and `/_log` responses (`functions/_shared.ts`) serve no document and keep denying all features.
+Every Permissions-Policy feature is denied with `()` except two, which are same-origin only with `(self)`: `fullscreen` and `screen-wake-lock`. They are kept for the Garden-era Stay mode (fullscreen, screen awake), which the Harbour has not ported yet; tighten them to `()` only together with the validator. Under `()` the deployed site refused both requests; the dev server sends no headers, so Stay only worked locally. No other origin may use either feature. The static validator (`SELF_ONLY_PERMISSIONS_POLICY_FEATURES` in `scripts/pharosville/check-security-headers.mjs`) requires `(self)` for these two and `()` for everything else. The JSON API and `/_log` responses add the same Permissions-Policy string from `BASE_SECURITY_RESPONSE_HEADERS` in `functions/_shared.ts`, together with HSTS, `nosniff`, `X-Frame-Options: DENY`, the referrer policy and CORP `same-origin`; they serve no document, so the two `(self)` grants are inert there.
 
 Opt-in sound adds no header source. Its `AudioContext` is created inside the Sound switch's own click (user activation), and its lazy procedural chunk is same-origin script. Verify sound on the deployed site after any `autoplay` policy change; that path has not been measured under production headers.
 
 PharosVille ships no usage analytics or RUM. The dormant Google Analytics integration and external analytics CSP hosts have been removed. Dashboard-injected scripts must also remain disabled; the document policy permits no external script or connection origin.
 
-Content-addressed media, fonts and shell CSS under `/harbour/_immutable/*` use
-`Cache-Control: public, max-age=31536000, immutable`; `/asset-registry.json` and unhashed shell/font
-entry points retain revalidation. Never apply immutable caching to stable `/harbour/*` names.
+Static cache policy in `public/_headers`:
+
+| Path | `Cache-Control` |
+| --- | --- |
+| `/assets/*` (Vite hashed chunks) | `public, max-age=31536000, immutable` |
+| `/harbour/_immutable/*` (content-addressed media, packs, posters, fonts, shell CSS) | `public, max-age=31536000, immutable` |
+| `/logos/*`, `/chains/*` (stable names) | `public, max-age=86400` |
+| `/asset-registry.json`, `/arrival-shell.css`, `/fonts/*` | `public, max-age=0, must-revalidate` |
+
+Never apply immutable caching to stable `/harbour/*` names.
 The build's single generated registry selects all hashed references and the deployment retains exactly
 the current and previous release's objects (see `OPERATIONS.md`).
 
@@ -51,15 +58,24 @@ The scene, worker and WASM CSP is unchanged.
 
 ### API responses (`/api/*`)
 
-- Use the API CSP from `functions/api/[[path]].ts`: `default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' https://api.pharos.watch; frame-ancestors 'none'; form-action 'self'`.
+- Use the API CSP from `functions/api/[[path]].ts`: `default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'`, plus `cross-origin-opener-policy: same-origin`. The upstream origin never appears in a browser-facing policy: only the Function talks to `PHAROS_API_BASE`.
 - Add `x-pharosville-proxy: 1`.
-- Forward only the allowlisted upstream response headers: `cache-control`, `content-type`, `etag`, `retry-after`, `warning`, and `x-data-age`.
+- Forward only the allowlisted upstream response headers: `age`, `cache-control`, `content-type`, `etag`, `retry-after`, `warning`, and `x-data-age`.
+- Clamp `max-age`/`s-maxage` to the endpoint's cache TTL; `no-store` or `private` responses are never cached at the edge.
 - Keep `content-type` as JSON for allowlisted endpoints.
+
+Cache and freshness semantics:
+
+- **Edge hit.** A cached copy for the current projection epoch is served with its own headers and honours `If-None-Match` (304).
+- **World endpoints (the seven polled by the harbour): PoP stale-while-revalidate.** On a fresh-cache miss with a last-good copy, the Function answers immediately from that copy with `cache-control: no-store` and `x-pharos-revalidating: 1`, and schedules one background upstream refresh per cache key. Only a complete 200 refresh replaces the cached copies; a failed, 4xx or 5xx refresh leaves the copy and stamps it stale. If the copy is already stale-stamped, or older than the endpoint TTL plus a 300 s grace window, the answer also carries `Warning: 110 - "Response is stale"`.
+- **Panel endpoints (depeg events, reserves, DEX liquidity)** never use SWR: they fetch synchronously so an upstream 4xx is forwarded honestly.
+- **Upstream outage.** A timeout, fetch error or upstream 5xx answers from the last-good copy (at most 24 hours old) with `Warning: 110` and `no-store`, else a JSON 502. The client demotes any `Warning: 110` payload out of `fresh`.
+- **Ages.** `age` is forwarded from the edge cache; on last-good answers `x-data-age` is the upstream source age plus the time the copy sat in the cache. Cache TTL never extends the source's freshness budget.
 
 ### Client error log (`/_log`)
 
 - Accepts same-origin `POST` only.
-- Requires JSON, max body `4 KiB`, and rate-limits by client IP hash with a 10-second edge-cache window.
+- Requires JSON, max body `4 KiB`, and rate-limits by client IP hash with a 10-second edge-cache window (`cache-control: public, max-age=10` on the rate-limit marker).
 - Projects and truncates known fields before logging; it does not echo payloads.
 - Uses `cache-control: no-store` and CSP `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`.
 

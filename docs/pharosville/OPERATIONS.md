@@ -1,6 +1,6 @@
 # PharosVille Operations
 
-Last updated: 2026-11-25
+Last updated: 2026-12-16
 
 This runbook covers the standalone Cloudflare Pages app at
 `https://pharosville.pharos.watch/`.
@@ -59,13 +59,16 @@ release and must never be paired with a manually created tag or GitHub Release.
 ```bash
 git status --short
 npm run build
-npx wrangler pages deploy dist --project-name pharosville
+node scripts/harbour/retain-assets.mjs dist https://pharosville.pharos.watch
+npm run deploy
 npm run smoke:live -- --url https://pharosville.pharos.watch
 ```
 
-For the Ultimate pass, fix forward through the protected release path (EXECUTION.md §6);
-do not roll back. Retained-artifact recovery mechanics below document the asset contract for
-an explicitly authorized future recovery. Preview deployments are not production recovery targets.
+Never skip the retention step: without it, tabs still open on the live release lose their
+not-yet-fetched lazy assets (for example `kit-full.pack` or the port monuments). Prefer fixing
+forward through the protected release path over rolling back. Retained-artifact recovery mechanics
+below document the asset contract for an explicitly authorized recovery. Preview deployments are
+not production recovery targets.
 
 ### Immutable media and the two-release window
 
@@ -92,8 +95,12 @@ Production `.glb.br`, `.pack.br` and `.bin.br` objects carry real `Content-Encod
 GLB/octet-stream MIME in `_headers`. The browser HTTP stack decompresses them; there is **no JavaScript
 Brotli inflater** and no dependency on `DecompressionStream("br")`. Retention uses raw HTTP downloads to
 preserve compressed bytes across encoder upgrades. Development still uses the existing gzip+JS-inflate
-GLB siblings and exact WebP sea source. Packs contain the original 49 eager kit and 17 initial civic GLBs;
-hull-stages and cove pieces remain independent. No model quantization or texture pixel changes occur.
+GLB siblings and exact WebP sea source. The build emits three indexed packs: `kit-lod.pack` (38 LOD
+hulls and props, eager preload), `kit-full.pack` (34 full-detail hulls, deferred until after reveal
+or a close-view LOD miss) and `civic.pack` (17 civic GLBs, eager preload). The dinghy, hull stages,
+wreck pieces, port monuments and world cells stay independent. `public/harbour/` holds 124 runtime
+GLBs; the pruned production `dist/` is about 22 MB (raw copies of hashed media and mapped logo
+originals are removed). Packing changes no model or texture bytes.
 
 For an asset-changing rollback that must preserve both supported releases, rebuild the target release
 artifact, run the same retention command against the currently live release, and publish that artifact
@@ -116,10 +123,24 @@ node scripts/harbour/verify-asset-registry.mjs dist
 node scripts/harbour/check-asset-delivery.mjs dist https://YOUR-PREVIEW.pharosville.pages.dev
 ```
 
-The first checks every stored hash, all 89 intact models with the shipped parser, pack bounds,
+The first checks every stored hash, every shipped GLB with the shipped parser, the 38/34/17 pack bounds,
+the pruned `dist/`,
 full-resolution RGBA/coast equality and a bounded two-release/rollback fixture. The second uses the
 maintained shared Chrome to fetch every object with JavaScript DecompressionStream removed.
 It does not substitute for the Firefox/Safari or production rollback release checks.
+
+## Pre-push hook
+
+Install the repository hook once per clone (worktrees share it):
+
+```bash
+npm run hooks:install
+```
+
+This runs `git config core.hooksPath .githooks`. `.githooks/pre-push` then runs
+`npm run validate:deploy-gate` before any push to `main`, and
+`npm run validate:changed -- --pre-push` (scoped to the pushed commits) before pushes to other
+branches. A failing gate blocks the push; fix the failure rather than bypassing the hook.
 
 ## Routine checks
 

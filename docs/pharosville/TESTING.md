@@ -1,6 +1,6 @@
 # PharosVille Testing and Visual Review
 
-Last updated: 2026-12-12
+Last updated: 2026-12-16
 
 Use the smallest check that proves the contract you changed. The production
 world is The Harbour (`src/harbour/`), one three.js WebGL2 Engine; if WebGL2
@@ -13,11 +13,35 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | --- | --- | --- |
 | Harbour data, model, sim, readings | `npx vitest run src/harbour` | focused scenario test |
 | Engine, systems, shaders, fleet, UI | `npx vitest run src/harbour` | `npm run preview` (real GPU) |
+| Archipelago compiler, world cells | `npx vitest run --config scripts/harbour/archipelago/vitest.config.ts` | `npm run world:check` |
+| Script tooling (`scripts/`) | `node --test scripts/*.test.mjs scripts/harbour/*.test.mjs scripts/perf/*.test.mjs` | the script's own `--help` |
 | Shell, viewport gate, first paint | `npm test -- src/client.test.tsx` | `npm run check:viewport-gate`, `npm run test:visual` |
 | Runtime GLB, texture, poster, logo | `npm run check:runtime-media` | `npm run preview` |
 | Bundle weight | `npm run build && npm run check:bundle-size` | a measured re-baseline in `scripts/bundle-budgets.mjs` |
 | Docs only | `npm run validate:docs` | `git diff --check` |
 | Mixed or uncertain scope | `npm run validate:changed` | relevant browser lane |
+
+## Test inventory
+
+| Suite | Command | Covers |
+| --- | --- | --- |
+| Vitest app suite | `npm test` | `src/**`, `functions/**`, `shared/**` and `tests/qa/**` tests, including `woodblock-renderer.test.ts` and the 700-hull pose budget |
+| Vitest compiler suite | `npx vitest run --config scripts/harbour/archipelago/vitest.config.ts` | `scripts/harbour/archipelago/*.test.ts`: world compiler and botany (slow: compiles whole worlds, several minutes) |
+| Node script tests | `node --test scripts/*.test.mjs scripts/harbour/*.test.mjs scripts/perf/*.test.mjs` | guard, request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling |
+| Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
+| Playwright accessibility | `npm run test:visual:dist` | `tests/visual/overlay-accessibility.spec.ts` beside the DOM contract |
+| Playwright subject links | `npx playwright test tests/visual/subject-links.spec.ts` | Back/Forward and durable `?sel=` subjects (`@hardware-required`) |
+
+**GLSL compile check.** `src/harbour/world/woodblock-renderer.test.ts` compiles
+every woodblock program variant with `glslangValidator` (GLSL ES 3.00). The
+block is skipped when the binary is not on `PATH`, so install `glslang`
+locally; CI must provide `glslangValidator`, and a skipped block there means
+the check did not run, not that it passed.
+
+**Pre-push hook.** `npm run hooks:install` (`git config core.hooksPath .githooks`)
+enables `.githooks/pre-push`: `npm run validate:deploy-gate` before pushing
+`main`, `npm run validate:changed` for other branches. See
+[OPERATIONS.md](./OPERATIONS.md#pre-push-hook).
 
 The 700-hull simulation benchmark runs first in its own Vitest group so that
 other workers do not compete for CPU during the measurement. To run it alone,
@@ -44,9 +68,15 @@ and Firefox.
 Never judge how the Harbour looks or how fast it runs through a Playwright
 browser: the bundled Chromium and `channel: "chrome"` both fall back to
 SwiftShader and report fiction. Use `npm run preview`, which runs
-`scripts/harbour/shot.mjs`: it launches the operator's Chrome through its
-wrapper (headed), refuses to report a software frame, saves a PNG and prints
-the GPU identity, frame-time p50/p95/max and `window.__harbourStats` (draws,
+`scripts/harbour/shot.mjs`. Every capture goes through
+`scripts/harbour/shared-browser.mjs`: ONE persistent **headless** Chrome per
+profile, started through the operator's wrapper on the real GPU (ANGLE/Vulkan
+on Linux). Each capture opens a tab in it under a shared lock, so captures are
+serialised and no window ever opens on the operator's desktop. Never
+`chromium.launch`, run headed Playwright or start `google-chrome` yourself;
+`node scripts/harbour/shared-browser.mjs stop` stops the shared browsers.
+`shot.mjs` refuses to report a software frame, saves a PNG and prints the GPU
+identity, frame-time p50/p95/max and `window.__harbourStats` (draws,
 triangles, first frame, pixel ratio, GPU ms):
 
 ```bash
@@ -59,11 +89,13 @@ lifts vsync so p50 is the true frame cost; any other GPU load on the machine
 (another browser, a Blender export) skews it, so quote numbers from a quiet run.
 
 Desktop gate on the real browser: `--log-requests` adds `apiRequests` and every
-request to the report. A blocked window must mount no canvas and show
-`apiRequests: []`; an admitted one mounts:
+request to the report. The gate is the sorted `720×600` size profile on both
+screen and window — never `(orientation: portrait)`. A blocked window (here
+700×500, below the profile) must mount no canvas and show `apiRequests: []`;
+an admitted one mounts:
 
 ```bash
-npm run preview -- --url http://localhost:5173/ --width 1100 --height 700 --log-requests --eval '!!document.querySelector("canvas")'
+npm run preview -- --url http://localhost:5173/ --width 700 --height 500 --no-world --log-requests --eval '!!document.querySelector("canvas")'
 npm run preview -- --url http://localhost:5173/ --width 1600 --height 1000 --log-requests --eval '!!document.querySelector("canvas")'
 ```
 
@@ -215,7 +247,7 @@ complete fleet frame. A rendered model revision must carry a complete
 fleet-frame report before boats count as arrived. Inspect normal-motion
 filmstrips for the approved empty-world and deferred people/gulls/labels
 trials; neither an earlier empty frame nor a settled still proves arrival
-equivalence. Depth-prepass comparisons also cover offscreen shadows and live
+equivalence. Seasonal comparisons also cover offscreen shadows and live
 leaf↔bare changes, not just the initial summer view.
 
 **CI has no GPU.** Only static byte budgets run there. GPU lanes are manual

@@ -1,13 +1,14 @@
 # PharosVille Route Contract
 
-Last updated: 2026-11-25
+Last updated: 2026-12-16
 
 PharosVille is a living stablecoin harbour at
-`https://pharosville.pharos.watch/`. Every active core stablecoin is a boat in a lighthouse
-harbour town, sailing between chain harbours in proportion to its supply, while
-tokenized funds anchor separately in Reserve Anchorage off the Bonded Warehouse. The
-world carries the meaning; exact readings appear only on demand, in the hover
-tag, the side panel and the ledger.
+`https://pharosville.pharos.watch/`: a woodblock-printed archipelago of eight
+chain ports around the Pharos of Alexandria. Every active core stablecoin is a
+boat sailing between its chains' harbours in proportion to its supply, while
+tokenized funds anchor separately in Reserve Anchorage. The world carries the
+meaning; exact readings appear only on demand, in the hover tag, the side panel
+and the ledger.
 
 ## Entry and trust boundary
 
@@ -34,6 +35,7 @@ tag, the side panel and the ledger.
 | Sea state | the off-peg share of supply | confirmed stress from stale evidence |
 | Weather | DEWS stress signals | a forecast |
 | Fog | stale or missing data | calm |
+| Wreck Cove | the 135-entry register of dead (92) and frozen (43) stablecoins | a current depeg or a live reading |
 
 ## Interaction and motion
 
@@ -46,12 +48,13 @@ tag, the side panel and the ledger.
 ## Media
 
 Runtime media is same-origin: stablecoin and chain logos, and the checked
-files under `public/harbour/` (island and lighthouse GLBs, the boat kit, the sea
-mask, the emblem atlas, the poster).
+files under `public/harbour/` (the three archipelago cells, the Pharos, the
+port monuments, the civic and boat kits, flora and ground-cover instances, the
+occlusion BVH, the sea mask, the emblem and crest atlases, the posters).
 
 ## Non-goals
 
-- mobile or portrait world rendering
+- world rendering on phones or folded foldables (below the 720×600 size profile)
 - client-side upstream API calls or credentials
 - wallet, trading, custody, accounts, or financial advice
 - inferred transfer, bridge-volume, or issuer-operation semantics

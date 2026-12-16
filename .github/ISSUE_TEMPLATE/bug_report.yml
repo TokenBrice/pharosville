@@ -19,9 +19,9 @@ body:
     attributes:
       label: Viewport gate state
       options:
-        - Desktop world mounted
-        - Narrow or short fallback
-        - Portrait rotate prompt
+        - Harbour world mounted
+        - Welcome page (screen below 720×600)
+        - Welcome page (window below 720×600 on a capable screen)
         - Not sure
     validations:
       required: true
@@ -48,4 +48,4 @@ body:
     id: context
     attributes:
       label: Browser, viewport, console, or network context
-      description: Include browser/version, viewport size, screenshots, and redacted console or network snippets when useful.
+      description: Include browser/version, GPU, screen and window size, quality tier, the URL (with any `?sel=`, `?t=` or `?view=`), screenshots, and redacted console or network snippets when useful.
