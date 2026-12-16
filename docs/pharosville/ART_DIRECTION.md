@@ -104,16 +104,10 @@ constructs the west bank, planted court, twelve waterfront parcels below
 the Ethereum colonnade and upper town. Merge them before ground sampling
 so illumination, contact, depth and shadows agree.
 
-The quay uses one placement plan for the street and its offline bake.
-Run `npm run quay:bake` when changing the parcel recipe, shared court pine
-or Python placement inputs. Review both the visibility and shade data in
-`src/harbour/world/garden/quay-shade.json` and the foundations and chimney
-anchors in `scripts/harbour/blender/island/quay.json`. The normal build
-runs `npm run check:quay` to reject a stale pair. If the island inputs
-change, follow the [staged island build](../../scripts/harbour/blender/island/BUILD.md)
-and regenerate the matching simulation cache. At 214 m inspect the arcades,
-lane clearance and view through the awnings to the court. Inspect window
-and lantern anchors again at night.
+The quay uses one placement plan for the street. Review the visibility and
+shade data in `src/harbour/world/garden/quay-shade.json`. At 214 m inspect
+the arcades, lane clearance and view through the awnings to the court.
+Inspect window and lantern anchors again at night.
 
 The registered day and night references are [the golden-hour poster](../../public/harbour/poster-1600.webp)
 and [the night poster](../../public/harbour/poster-night-1600.webp). Both use

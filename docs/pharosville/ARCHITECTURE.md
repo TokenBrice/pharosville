@@ -129,8 +129,8 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
   [authorship](./ART_DIRECTION.md#authorship) for bake and placement checks.
 - `ui/`: the chart-paper overlay (corner mark, hover tag, side panel, ledger,
   search, chart labels) on its own React root, mounted by `ui/mount.tsx`.
-- `app/`: the production mount and the poster crossfade. `harbour.html` +
-  `main.ts` are the dev-only standalone entry.
+- `app/`: the production mount and the poster crossfade. `main.ts` is the
+  dev-only standalone entry.
 - Shader preparation compiles against the real composer target and light state,
   including post/private/shadow passes. It uses bounded, cancellable batches
   and preparation-owned material variants, restoring live renderer/material
