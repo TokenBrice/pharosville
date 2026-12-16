@@ -4,8 +4,9 @@ name: Sync pharos-watch data
 # pre-launch book, the logo book (public/logos + data/logos.json), brand
 # colours and the cemetery (shared/data/dead-stablecoins.json). It runs
 # `npm run sync:pharos-watch` against a read-only checkout of pharos-watch,
-# rebuilds the sail-emblem atlas from the synced logos (public/harbour/emblems.*,
-# sharp only, byte-identical to a local build) and opens (or refreshes) ONE pull
+# rebuilds the sail-emblem atlas from the synced logos (assets/harbour/emblems.png
+# reference + public/harbour/emblems.{webp,avif,json}, sharp only, byte-identical
+# to a local build) and opens (or refreshes) ONE pull
 # request from the `sync/pharos-watch` branch when the data changed. The branch
 # is pushed with --force-with-lease against the head seen when the job started,
 # so a commit pushed to it mid-run is never clobbered. It never deploys and
@@ -91,7 +92,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
-          git add -A -- "${paths[@]}" public/harbour/emblems.png public/harbour/emblems.webp public/harbour/emblems.avif public/harbour/emblems.json
+          git add -A -- "${paths[@]}" assets/harbour/emblems.png public/harbour/emblems.webp public/harbour/emblems.avif public/harbour/emblems.json
           git commit -m "data: sync pharos-watch @ $source_sha"
           git push --force-with-lease="refs/heads/$BRANCH:$BRANCH_LEASE" origin "HEAD:refs/heads/$BRANCH"
           {
@@ -101,7 +102,7 @@ jobs:
             grep '^\[sync\]' "$RUNNER_TEMP/sync-summary.txt" || true
             echo '```'
             echo
-            echo "The sail-emblem atlas (public/harbour/emblems.*) was rebuilt from the synced logos in this run."
+            echo "The sail-emblem atlas (assets/harbour/emblems.png + public/harbour/emblems.{webp,avif,json}) was rebuilt from the synced logos in this run."
             echo "A pull request opened by GITHUB_TOKEN does not start other workflows: close and reopen it (or push to it) to run the deploy validation."
           } > "$RUNNER_TEMP/pr-body.md"
           if [ "$(gh pr list --head "$BRANCH" --base main --state open --json number --jq length)" = "0" ]; then

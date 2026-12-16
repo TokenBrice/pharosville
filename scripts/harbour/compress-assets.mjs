@@ -9,7 +9,7 @@
  *   assets/harbour/sea-sdf.png → public/harbour/sea-sdf.webp   lossless WebP, `-exact` (the RGBA channels are data, not colour);
  *                                                re-encoded when missing or with --webp, and always verified
  *                                                pixel-exact against the PNG when `sharp` is installed
- *   Vite's asset/preload plugin then runs build-asset-registry.mjs: intact 49/17 scoped GLB packs,
+ *   Vite's asset/preload plugin then runs build-asset-registry.mjs: intact scoped GLB packs,
  *   exact NSD1 sea transport and content-addressed media/fonts/shell CSS, with native HTTP Brotli.
  *   The gzip siblings remain the unbuilt-development transport; no JS Brotli decoder is shipped.
  *
@@ -28,8 +28,6 @@ const HARBOUR = join(ROOT, "public/harbour");
 // the baked PNGs are the sources and are not deployed (assets/, not public/)
 const DATA_WEBPS = [
   ["sea-sdf.png", "sea-sdf.webp"],
-  ["terrain-splat.png", "terrain-splat.webp"],
-  ["terrain-topo.png", "terrain-topo.webp"],
 ].map(([png, webp]) => ({ name: webp, png: join(ROOT, "assets/harbour", png), webp: join(HARBOUR, webp) }));
 
 async function* glbs(dir) {

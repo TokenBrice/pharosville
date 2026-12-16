@@ -11,6 +11,22 @@ const logosRoot = resolve(publicRoot, "logos");
 const errors = [];
 const referencedLogos = new Set();
 const referencedHarbourMedia = new Set();
+// Retired v2 runtime media: deleted from public/, never fetched by the v3 world. Source files may still
+// mention these paths until the v2 runtime cleanup lands; they must neither require the file nor ship it.
+const RETIRED_HARBOUR_MEDIA = new Set([
+  "/harbour/island.glb",
+  "/harbour/island.glb.gz",
+  "/harbour/terrain-splat.webp",
+  "/harbour/terrain-topo.webp",
+  "/harbour/groundcover.bin",
+  "/harbour/flora/vegetation-instances.bin",
+  "/harbour/walkways.json",
+  "/harbour/light-pools.json",
+  "/harbour/kit/life_beasts.glb",
+  "/harbour/kit/life_beasts.glb.gz",
+  "/harbour/emblems.png",
+  "/harbour/chart-lettering.png",
+]);
 const retiredPatterns = [
   /\/chains\/[^"'`]+\.(?:jpe?g|png|svg|webp)/i,
   /\/logos\/cemetery\//,
@@ -63,6 +79,8 @@ export function findMediaFileProblems(mediaPath, bytes) {
       return findJpegProblems(bytes);
     case "webp":
       return findWebpProblems(bytes);
+    case "avif":
+      return findAvifProblems(bytes);
     default:
       return findSvgProblems(bytes);
   }
@@ -73,8 +91,11 @@ const DECLARED_FORMATS = new Map([
   [".jpg", "jpeg"],
   [".jpeg", "jpeg"],
   [".webp", "webp"],
+  [".avif", "avif"],
   [".svg", "svg"],
 ]);
+
+const AVIF_BRANDS = new Set(["avif", "avis", "mif1"]);
 
 function detectMediaFormat(bytes) {
   if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return "png";
@@ -82,6 +103,7 @@ function detectMediaFormat(bytes) {
   if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
     return "webp";
   }
+  if (bytes.length >= 12 && bytes.toString("latin1", 4, 8) === "ftyp") return "avif";
   if (/<svg[\s>]/i.test(bytes.toString("utf8", 0, 4096))) return "svg";
   return null;
 }
@@ -208,6 +230,51 @@ function findWebpProblems(bytes) {
   return sawImage ? [] : ["WebP carries no image chunk (VP8, VP8L, or VP8X)"];
 }
 
+/**
+ * Structural check of the ISO-BMFF container of an AVIF image: the leading ftyp box must declare an
+ * AVIF (or HEIF-compatible) brand and every top-level box must fit inside the file, with media data present.
+ */
+function findAvifProblems(bytes) {
+  if (bytes.length < 16) return ["AVIF header is truncated: missing complete ftyp box"];
+  if (bytes.toString("latin1", 4, 8) !== "ftyp") return ["AVIF does not start with an ftyp box"];
+  const ftypSize = bytes.readUInt32BE(0);
+  if (ftypSize < 16 || (ftypSize - 16) % 4 !== 0 || ftypSize > bytes.length) {
+    return [`AVIF ftyp box declares ${ftypSize} bytes but the file is ${bytes.length}`];
+  }
+  const brands = [bytes.toString("latin1", 8, 12)];
+  for (let offset = 16; offset + 4 <= ftypSize; offset += 4) {
+    brands.push(bytes.toString("latin1", offset, offset + 4));
+  }
+  if (!brands.some((brand) => AVIF_BRANDS.has(brand))) {
+    return [`AVIF ftyp box has no AVIF brand (expected avif, avis, or mif1; found ${brands.join(", ")})`];
+  }
+
+  let offset = 0;
+  let sawMediaData = false;
+  while (offset < bytes.length) {
+    if (offset + 8 > bytes.length) return [`AVIF box header at byte ${offset} is truncated`];
+    let size = bytes.readUInt32BE(offset);
+    const type = bytes.toString("latin1", offset + 4, offset + 8);
+    let header = 8;
+    if (size === 1) {
+      if (offset + 16 > bytes.length) return [`AVIF ${type} box extended size at byte ${offset} is truncated`];
+      const high = bytes.readUInt32BE(offset + 8);
+      const low = bytes.readUInt32BE(offset + 12);
+      size = high * 2 ** 32 + low;
+      header = 16;
+    } else if (size === 0) {
+      size = bytes.length - offset;
+    }
+    if (size < header) return [`AVIF ${type} box at byte ${offset} declares an invalid size of ${bytes.readUInt32BE(offset)}`];
+    if (offset + size > bytes.length) {
+      return [`AVIF ${type} box at byte ${offset} declares ${size} bytes but only ${bytes.length - offset} are present`];
+    }
+    if (type === "mdat") sawMediaData = true;
+    offset += size;
+  }
+  return sawMediaData ? [] : ["AVIF carries no media data box (no mdat)"];
+}
+
 const SVG_ROOT_PATTERN = /<svg\b[^>]*>/i;
 const EMBEDDED_RASTER_PATTERN = /data:image\/(?:png|jpe?g|gif|webp|bmp|tiff);base64,\s*([A-Za-z0-9+/=\s]+)/gi;
 
@@ -331,31 +398,91 @@ function validateHarbourMedia() {
     for (const match of source.matchAll(/(?<![\w.])\/harbour\/[A-Za-z0-9._/-]+\.(?:glb|png|jpe?g|webp|avif|json)\b/g)) {
       const mediaPath = match[0];
       if (referencedHarbourMedia.has(mediaPath)) continue;
-      if (extname(mediaPath) === ".glb" || extname(mediaPath) === ".avif" || extname(mediaPath) === ".json") {
-        if (validatePublicFileExists(mediaPath, sourcePath)) referencedHarbourMedia.add(mediaPath);
+      if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) continue;
+      if (extname(mediaPath) === ".glb" || extname(mediaPath) === ".json") {
+        if (!validatePublicFileExists(mediaPath, sourcePath)) continue;
+        referencedHarbourMedia.add(mediaPath);
         if (extname(mediaPath) === ".glb") {
-          const bytes = readFileSync(join(publicRoot, mediaPath.slice(1)));
-          if (bytes.length < 20 || bytes.toString("latin1", 0, 4) !== "glTF" || bytes.readUInt32LE(4) !== 2 || bytes.readUInt32LE(8) !== bytes.length) {
-            errors.push(`${sourcePath} file cannot render: ${mediaPath} is not a complete glTF 2 binary`);
-          }
+          validateGlbHeader(mediaPath, sourcePath);
         }
         continue;
       }
       if (validatePublicPath(mediaPath, sourcePath)) referencedHarbourMedia.add(mediaPath);
     }
   }
-  for (const required of ["/harbour/island.glb", "/harbour/lighthouse.glb", "/harbour/kit/manifest.json"]) {
+  for (const required of ["/harbour/lighthouse.glb", "/harbour/kit/manifest.json"]) {
     if (!referencedHarbourMedia.has(required) && validatePublicFileExists(required, "Harbour runtime")) referencedHarbourMedia.add(required);
   }
+  validateManifestGlbs();
   // Authoring/development inventory: production transports are generated and roundtrip-checked by
   // build-asset-registry.mjs; verify-asset-registry.mjs additionally checks the built representation.
   if (existsSync(join(publicRoot, "harbour/sea-sdf.png"))) errors.push("public/harbour/sea-sdf.png would deploy unused: it belongs in assets/harbour/");
+  for (const retired of RETIRED_HARBOUR_MEDIA) {
+    if (existsSync(join(publicRoot, retired.slice(1)))) {
+      errors.push(`Retired runtime media must not ship in public/: ${retired}`);
+    }
+  }
   // Unbuilt development fetches each GLB's gzip sibling; keep that exact fallback inventory valid.
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
   for (const glb of walk(join(publicRoot, "harbour")).filter((f) => f.endsWith(".glb"))) {
     const gz = `${glb}.gz`, name = relative(publicRoot, gz);
     if (!existsSync(gz)) { errors.push(`${name} is missing: run npm run harbour:compress`); continue; }
     if (!gunzipSync(readFileSync(gz)).equals(readFileSync(glb))) errors.push(`${name} is stale: run npm run harbour:compress`);
+  }
+}
+
+function validateGlbHeader(mediaPath, sourcePath) {
+  const bytes = readFileSync(join(publicRoot, mediaPath.slice(1)));
+  if (bytes.length < 20 || bytes.toString("latin1", 0, 4) !== "glTF" || bytes.readUInt32LE(4) !== 2 || bytes.readUInt32LE(8) !== bytes.length) {
+    errors.push(`${sourcePath} file cannot render: ${mediaPath} is not a complete glTF 2 binary`);
+  }
+}
+
+/** Every GLB named by the kit and civic manifests must exist on disk and carry a complete glTF 2 header. */
+function validateManifestGlbs() {
+  const manifests = [
+    {
+      path: "public/harbour/kit/manifest.json",
+      files: (manifest) => [
+        ...(manifest.hulls ?? []).flatMap((hull) => [hull.file, hull.lod]),
+        ...(manifest.lods ?? []).map((lod) => lod.file),
+        ...(manifest.props ?? []).map((prop) => prop.file),
+        ...(manifest.wreck_kit?.items ?? []).map((item) => item.file),
+      ],
+    },
+    {
+      path: "public/harbour/civic/manifest.json",
+      files: (manifest) => Object.values(manifest.kinds ?? {}).map((kind) => kind.file),
+    },
+  ];
+  for (const { path, files } of manifests) {
+    const fullPath = resolve(repoRoot, path);
+    if (!existsSync(fullPath)) {
+      errors.push(`${path} is missing`);
+      continue;
+    }
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(fullPath, "utf8"));
+    } catch (error) {
+      errors.push(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    const base = path.replace(/\/[^/]+$/, "").replace(/^public/, "");
+    for (const file of files(manifest)) {
+      if (typeof file !== "string" || file.length === 0) {
+        errors.push(`${path} has a GLB entry without a file name`);
+        continue;
+      }
+      const mediaPath = `${base}/${file}`;
+      if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) continue;
+      const onDisk = join(publicRoot, mediaPath.slice(1));
+      if (!existsSync(onDisk)) {
+        errors.push(`${path} references missing GLB: ${mediaPath}`);
+        continue;
+      }
+      validateGlbHeader(mediaPath, path);
+    }
   }
 }
 

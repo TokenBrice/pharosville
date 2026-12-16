@@ -6,7 +6,7 @@ import font from "../../../public/harbour/chart-lettering.json";
 
 describe("chart lettering atlas", () => {
   it("decodes the lossless runtime WebP to the original PNG's exact pixels and dimensions", async () => {
-    const [png, webp] = await Promise.all(["png", "webp"].map((ext) => sharp(resolve(__dirname, `../../../public/harbour/chart-lettering.${ext}`))
+    const [png, webp] = await Promise.all(["../../../assets/harbour/chart-lettering.png", "../../../public/harbour/chart-lettering.webp"].map((path) => sharp(resolve(__dirname, path))
       .ensureAlpha().raw().toBuffer({ resolveWithObject: true })));
     expect([webp.info.width, webp.info.height]).toEqual(font.atlas);
     expect(webp.info).toEqual(png.info);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Builds the sail-emblem atlas for the Harbour fleet:
- *   public/harbour/emblems.png  — 4096 px wide, rows of 128² slots (32 per row), sRGB + alpha
+ *   assets/harbour/emblems.png  — 4096 px wide, rows of 128² slots (32 per row), sRGB + alpha (authoring reference, not deployed)
  *   public/harbour/emblems.avif — the same atlas, AVIF 4:4:4 q70 (what the runtime loads; premultiplied PSNR checked here)
  *   public/harbour/emblems.webp — the same atlas, lossy RGB + lossless alpha (the runtime's fallback when AVIF fails)
  *   public/harbour/emblems.json — { slot, cols, width, height, ids: { coinId: slotIndex } }
@@ -74,7 +74,7 @@ const rows = Math.ceil(kept.length / COLS);
 const atlas = await sharp({ create: { width: WIDTH, height: rows * SLOT, channels: 4, background: NONE } })
   .composite(kept.map(([, t], i) => ({ input: t, left: (i % COLS) * SLOT, top: Math.floor(i / COLS) * SLOT })))
   .png().toBuffer();
-await sharp(atlas).png({ compressionLevel: 9 }).toFile(join(ROOT, "public/harbour/emblems.png"));
+await sharp(atlas).png({ compressionLevel: 9 }).toFile(join(ROOT, "assets/harbour/emblems.png"));
 await sharp(atlas).webp({ quality: 90, alphaQuality: 100, effort: 6 }).toFile(join(ROOT, "public/harbour/emblems.webp"));
 await sharp(atlas).avif({ quality: 70, effort: 6, chromaSubsampling: "4:4:4" }).toFile(join(ROOT, "public/harbour/emblems.avif"));
 // the lossy copies against the lossless atlas, on premultiplied RGBA (what the sail samples: colour under alpha 0 is moot)

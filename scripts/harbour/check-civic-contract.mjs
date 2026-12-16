@@ -28,6 +28,7 @@ const CIVIC = {
   registry: { required: ["bell"], anchors: ["frieze", "grade_board", "register_flag"], forbidden: ["crest_panel", "awning", "flag_pole_top"] },
   stormstation: { required: [], anchors: ["weather_board", "signal"] },
   harbourmaster: { required: [], anchors: ["mover_up", "mover_down"] },
+  chartroom: { required: ["chartroom_body", "chartroom_body_lamps", "chartroom_body_windows"], anchors: ["entrance", "telescope_tip"] },
   keeperslog: { required: ["vane"] },
   // T6 works dressing beside a harbour office; anchors.flank.<chain> places it in each office plot
   "office-works": { required: ["works_body", "works_wheel"], anchors: ["flank"] },

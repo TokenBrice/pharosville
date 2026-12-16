@@ -131,15 +131,6 @@ export async function buildAssetRegistry(output) {
     if (decoded.coast[b / 4] !== rgba[a]) throw new Error("Sea coast roundtrip failed");
   }
   registry.urls["/harbour/sea-sdf.webp"] = await emitBr("sea-sdf.bin", sea, "application/octet-stream");
-  for (const name of ["terrain-splat", "terrain-topo"]) {
-    const [src, dst] = await Promise.all([
-      sharp(resolve(root, `assets/harbour/${name}.png`)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
-      sharp(resolve(root, `public/harbour/${name}.webp`)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
-    ]);
-    if (src.info.width !== dst.info.width || src.info.height !== dst.info.height || !src.data.equals(dst.data)) {
-      throw new Error(`Terrain source/WebP differ: ${name}`);
-    }
-  }
   // Rewrite references before hashing JSON. Original file/node fields remain the authoring/parser contract;
   // transport names the same hashed objects selected by AssetStore, including packed LODs.
   for (const [manifest, base] of [[kit, "/harbour/kit/"], [civic, "/harbour/civic/"]]) {
@@ -160,20 +151,15 @@ export async function buildAssetRegistry(output) {
   registry.urls["/arrival-shell.css"] = await emit("arrival-shell.css", Buffer.from(css));
   const v3 = layout.version === 3;
   // v3 (Archipelago): sea + manifests first; cells, lighthouse, occlusion BVH and fairways trail at low priority.
-  // The legacy v2 island/terrain/vegetation/groundcover set is not on the v3 first frame.
+  // The legacy v2 island, terrain, vegetation-instance and groundcover media is retired.
   const LOW_PRIORITY_PRELOADS = new Set(v3 ? [
     ...(layout.archipelago?.cells ?? []),
     "/harbour/lighthouse.glb",
     ...(layout.archipelago?.occlusionBvh ? [layout.archipelago.occlusionBvh] : []),
     ...(layout.sea.fairways ? [layout.sea.fairways] : []),
   ] : [
-    "/harbour/island.glb",
     "/harbour/lighthouse.glb",
-    "/harbour/terrain-splat.webp",
-    "/harbour/terrain-topo.webp",
     "/harbour/flora/vegetation.glb",
-    "/harbour/flora/vegetation-instances.bin",
-    "/harbour/groundcover.bin",
   ]);
   const preloadEntry = (original) => ({
     url: registry.models[original]?.url ?? registry.urls[original],
@@ -194,13 +180,8 @@ export async function buildAssetRegistry(output) {
     layout.sea.sdf,
     "/harbour/civic/manifest.json",
     "/harbour/kit/manifest.json",
-    "/harbour/island.glb",
     "/harbour/lighthouse.glb",
-    "/harbour/terrain-splat.webp",
-    "/harbour/terrain-topo.webp",
     "/harbour/flora/vegetation.glb",
-    ...(registry.urls["/harbour/flora/vegetation-instances.bin"] ? ["/harbour/flora/vegetation-instances.bin"] : []),
-    ...(registry.urls["/harbour/groundcover.bin"] ? ["/harbour/groundcover.bin"] : []),
   ].map(preloadEntry);
   if (registry.preloads.some((entry) => !entry.url)) throw new Error("Missing first-frame registry transport");
   registry.release = sha(Buffer.from(JSON.stringify({ urls: registry.urls, models: registry.models }))).slice(0, 24);
