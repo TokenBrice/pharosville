@@ -7,7 +7,7 @@ import type { EndpointKey } from "../model/types";
 import type { ApiMeta } from "@shared/types/api-meta";
 import { defaultFetcher, FeedError, HarbourFeed, nextRefreshDelayMs, retryAfterMs, sanitizePayload, type Fetcher } from "./fetch";
 
-function harness(respond: (path: string, call: number) => { data: unknown; meta: ApiMeta | null } | Error) {
+function harness(respond: (path: string, call: number) => { data: unknown; meta: ApiMeta | null; staleFallback?: boolean; degradedTransport?: boolean; revalidating?: boolean } | Error) {
   const timers: Array<{ fn: () => void; ms: number }> = [];
   const calls: string[] = [];
   let now = 1_000_000;
@@ -61,6 +61,57 @@ describe("HarbourFeed", () => {
     expect(nextRefreshDelayMs("stablecoins", null)).toBe(450_000);
   });
 
+  it("follows up stale and SWR responses quickly, backing off while they stay stale and recovering to cadence", async () => {
+    let mode: "fresh" | "stale" | "revalidating" = "fresh";
+    const h = harness((path) => {
+      if (path !== "/api/stablecoins") return ok(path);
+      if (mode === "stale") return { data: { peggedAssets: [] }, meta: meta(), staleFallback: true };
+      if (mode === "revalidating") return { data: { peggedAssets: [] }, meta: meta(), revalidating: true };
+      return ok(path);
+    });
+    await h.feed.start();
+    expect(h.timers.some((timer) => timer.ms === 885_000)).toBe(true);
+
+    mode = "stale";
+    await h.feed.refresh("stablecoins");
+    expect(h.feed.payloads.stablecoins?.staleFallback).toBe(true);
+    expect(h.timers.at(-1)?.ms).toBe(8_000);
+
+    mode = "revalidating";
+    await h.feed.refresh("stablecoins");
+    expect(h.timers.at(-1)?.ms).toBe(16_000);
+
+    mode = "fresh";
+    await h.feed.refresh("stablecoins");
+    expect(h.feed.payloads.stablecoins?.staleFallback).toBe(false);
+    expect(h.timers.at(-1)?.ms).toBe(885_000);
+    h.feed.stop();
+  });
+
+  it("bounds the stale follow-up jitter to 6-10s and caps consecutive backoff", async () => {
+    for (const [random, expected] of [[0, 6_000], [1, 10_000]] as const) {
+      let stale = false;
+      const timers: number[] = [];
+      const feed = new HarbourFeed({
+        random: () => random,
+        fetcher: async (path) => (stale && path === "/api/stablecoins"
+          ? { data: { peggedAssets: [] }, meta: meta(), staleFallback: true }
+          : ok(path)),
+        setTimer: (_fn, ms) => { timers.push(ms); return timers.length; }, clearTimer: () => {},
+      });
+      await feed.start();
+      stale = true;
+      await feed.refresh("stablecoins");
+      expect(timers.at(-1)).toBe(expected);
+      for (const cap of [60_000]) {
+        for (let n = 0; n < 5; n++) await feed.refresh("stablecoins");
+        expect(timers.at(-1)).toBeLessThanOrEqual(cap);
+        expect(timers.at(-1)).toBeGreaterThanOrEqual(45_000);
+      }
+      feed.stop();
+    }
+  });
+
   it("retains missing and invalid supply bucket identities as null markers", () => {
     const out = sanitizePayload("stablecoins", { peggedAssets: [{
       id: "a", pegType: "peggedUSD", circulating: { peggedUSD: 10e6, peggedEUR: null, invalid: Infinity },
@@ -94,6 +145,16 @@ describe("source evidence at the fetch boundary", () => {
       expect(result.staleFallback).toBe(true);
       expect(endpointTruth("pegSummary", { ...result, fetchedAtMs: TRUTH_NOW }, TRUTH_NOW)).toMatchObject({ state: "stale", reason: "stale-fallback", ageSec: dated ? 5 : null });
     }
+  });
+  it("exposes X-Pharos-Revalidating without demoting a healthy SWR copy to stale", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(TRUTH_NOW);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ _meta: { updatedAt: TRUTH_NOW / 1000 - 5, ageSeconds: 5, status: "fresh" } }, {
+      headers: { "X-Pharos-Revalidating": "1" },
+    })));
+    const result = await defaultFetcher("/api/peg-summary", 900, controller.signal);
+    expect(result.revalidating).toBe(true);
+    expect(result.staleFallback).toBe(false);
+    expect(endpointTruth("pegSummary", { ...result, fetchedAtMs: TRUTH_NOW }, TRUTH_NOW)).toMatchObject({ state: "current", reason: null });
   });
   it("combines source/header/cache age once and preserves ordinary input degradation", async () => {
     vi.spyOn(Date, "now").mockReturnValue(TRUTH_NOW);
@@ -206,8 +267,8 @@ describe("classified retry lifecycle", () => {
     expect(feed.payloads.stablecoins).toMatchObject({ data: null, failureKind: "http", failureStreak: 1, nextRetryAtMs: TRUTH_NOW + 2_500 });
     expect(timers.filter((ms) => ms < 10_000)).toEqual([2_500]);
     await feed.refresh("stablecoins");
-    expect(feed.payloads.stablecoins).toMatchObject({ failureStreak: 2, nextRetryAtMs: TRUTH_NOW + 60_000 });
-    expect(timers.at(-1)).toBe(60_000);
+    expect(feed.payloads.stablecoins).toMatchObject({ failureStreak: 2, nextRetryAtMs: TRUTH_NOW + 30_000 });
+    expect(timers.at(-1)).toBe(30_000);
     await feed.refresh("stablecoins");
     expect(feed.payloads.stablecoins).toMatchObject({ failureKind: null, failureStreak: 0, error: null, nextRetryAtMs: null, fetchedAtMs: TRUTH_NOW });
     expect(timers.at(-1)).toBe(885_000);
@@ -219,7 +280,24 @@ describe("classified retry lifecycle", () => {
     expect(retryAfterMs("99999", TRUTH_NOW)).toBe(3600_000);
     for (const value of [null, "", "-1", "1.5", "tomorrow", "Infinity", new Date(TRUTH_NOW - 1000).toUTCString()]) expect(retryAfterMs(value, TRUTH_NOW)).toBeNull();
   });
-  it.each([429, 503])("respects HTTP %s Retry-After on wake; refreshes only failed/due endpoints and removes listeners", async (status) => {
+  it("honors Retry-After on a cold-start normalized 502 instead of the 2.5s retry", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW);
+    const timers: number[] = [];
+    const feed = new HarbourFeed({
+      random: () => 0.5,
+      fetcher: async (path) => {
+        if (path === "/api/stablecoins") throw new FeedError("/api/stablecoins: HTTP 502", "http", 502, "120");
+        return ok(path);
+      },
+      setTimer: (_fn, ms) => { timers.push(ms); return timers.length; }, clearTimer: () => {},
+    });
+    await feed.start();
+    expect(feed.payloads.stablecoins).toMatchObject({ failureKind: "http", failureStreak: 1, nextRetryAtMs: TRUTH_NOW + 120_000 });
+    expect(timers).toContain(120_000);
+    expect(timers.filter((ms) => ms < 10_000)).toEqual([]);
+    feed.stop();
+  });
+  it.each([429, 502, 503])("respects HTTP %s Retry-After on wake; refreshes only failed/due endpoints and removes listeners", async (status) => {
     vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW);
     const win = new EventTarget(), doc = new EventTarget();
     const removeWin = vi.spyOn(win, "removeEventListener"), removeDoc = vi.spyOn(doc, "removeEventListener");
