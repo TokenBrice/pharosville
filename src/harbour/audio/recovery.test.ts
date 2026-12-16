@@ -8,6 +8,7 @@ const harness = vi.hoisted(() => ({
   Ambience: vi.fn(class {
     constructor(readonly ac: AudioContext) {}
     pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {});
+    fadeIn = vi.fn(); fadeOut = vi.fn(); trim = vi.fn(() => 0);
     musicIn = vi.fn(() => ({})); cue = vi.fn();
   }),
   Music: vi.fn(class {
@@ -268,7 +269,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
   });
 
-  it.each(["music", "off", "dispose"])("reconciles a deferred music import after off/on, ending in %s", async (finish) => {
+  it.each(["music", "off", "dispose"])("reconciles a deferred music import after off/on on the one context, ending in %s", async (finish) => {
     let resolve: () => void = () => {};
     harness.ready = new Promise<void>((done) => { resolve = done; });
     const ctl = await controller();
@@ -278,8 +279,11 @@ describe("sound recovery follows the current opted-in owner", () => {
     await vi.waitFor(() => expect(harness.loading).toBe(true));
     ctl.setMode("off");
     ctl.setMode("music");
-    await vi.waitFor(() => expect(harness.Ambience).toHaveBeenCalledTimes(2));
-    const current = Context.instances[1];
+    await vi.dynamicImportSettled();
+    // the soft stop kept the context and the ambience: switching back on resumes them, never rebuilds
+    expect(harness.Ambience).toHaveBeenCalledOnce();
+    expect(Context.instances).toHaveLength(1);
+    const current = Context.instances[0];
     if (finish === "dispose") ctl.dispose();
     else if (finish === "off") ctl.setMode("off");
     resolve();
@@ -294,6 +298,68 @@ describe("sound recovery follows the current opted-in owner", () => {
       expect(harness.Music).not.toHaveBeenCalled();
       expect(ctl.playing).toBe(false);
     }
-    expect(Context.instances).toHaveLength(2);
+    expect(Context.instances).toHaveLength(1);
+  });
+});
+
+describe("the soft stop keeps one context per mount", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("fades, then suspends after 160 ms, trims after a minute and closes after ten", async () => {
+    const { CLOSE_AFTER_MS, STOP_FADE_MS, TRIM_AFTER_MS } = await import("./controller");
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0], amb = harness.Ambience.mock.results[0].value;
+    expect(ctl.playing).toBe(true);
+    ctl.toggle();
+    expect(amb.fadeOut).toHaveBeenCalledWith(STOP_FADE_MS / 1000);
+    expect(amb.pause).toHaveBeenCalled();
+    expect(ac.suspend).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(STOP_FADE_MS);
+    expect(ac.suspend).toHaveBeenCalledOnce();
+    expect(ac.state).toBe("suspended");
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off" });
+    await vi.advanceTimersByTimeAsync(TRIM_AFTER_MS - STOP_FADE_MS);
+    expect(amb.trim).toHaveBeenCalledOnce();
+    expect(ac.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(CLOSE_AFTER_MS - TRIM_AFTER_MS);
+    expect(amb.dispose).toHaveBeenCalledOnce();
+    expect(ac.close).toHaveBeenCalledOnce();
+    expect(localStorage.getItem("harbour.sound")).toBe("off");
+  });
+
+  it("re-enabling resumes the same context and ambience and cancels the trim and close", async () => {
+    const { CLOSE_AFTER_MS } = await import("./controller");
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0], amb = harness.Ambience.mock.results[0].value;
+    ctl.toggle();
+    await vi.advanceTimersByTimeAsync(1000);
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(ctl.playing).toBe(true);
+    expect(amb.fadeIn).toHaveBeenCalledOnce();
+    expect(amb.resume).toHaveBeenCalled();
+    expect(harness.Ambience).toHaveBeenCalledOnce();
+    expect(Context.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(CLOSE_AFTER_MS);
+    expect(amb.trim).not.toHaveBeenCalled();
+    expect(ac.close).not.toHaveBeenCalled();
+    expect(ctl.playing).toBe(true);
+  });
+
+  it("does not loop resumes while Safari holds the context interrupted", async () => {
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0];
+    const resumes = ac.resume.mock.calls.length;
+    ac.change("interrupted");
+    expect(ctl.snapshot.status).toBe("paused");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ac.resume).toHaveBeenCalledTimes(resumes);
   });
 });

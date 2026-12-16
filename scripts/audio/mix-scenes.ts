@@ -155,17 +155,13 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   const S = SCENES[name];
   if (!S) throw new Error(`unknown scene ${name}`);
   const ac = new OfflineAudioContext(2, Math.round(S.seconds * SR), SR);
-  const amb = new Ambience(ac, { manual: true, seed: SEED });
-  for (const k of mute) (amb as unknown as Record<string, AudioNode | undefined>)[k]?.disconnect();
   const out: Rendered = { sr: SR, length: ac.length, log: [], breaths: [], strikes: [], phrases: [], horns: [] };
-  const h = amb as unknown as { horn(at: number): void };
-  const horn = h.horn.bind(amb);
-  h.horn = (t) => { out.horns.push(t); horn(t); };
-  if (S.log) {
-    const g = amb as unknown as { play(kind: ClipKind, at: number, to: AudioNode, level: number, pan?: number, rate?: number): boolean };
-    const play = g.play.bind(amb);
-    g.play = (kind, t, to, level, pan, rate) => { const ok = play(kind, t, to, level, pan, rate); out.log.push({ kind, at: t, ok, level }); return ok; };
-  }
+  const amb = new Ambience(ac, {
+    manual: true, seed: SEED,
+    onHorn: (t) => { out.horns.push(t); },
+    ...(S.log ? { onPlay: (e: Rendered["log"][number]) => { out.log.push(e); } } : {}),
+  });
+  for (const k of mute) (amb as unknown as Record<string, AudioNode | undefined>)[k]?.disconnect();
   const jobs = new Map<number, Array<() => void>>();
   let I = S.inputs(0);
   amb.set(I);
@@ -314,7 +310,7 @@ export function meterScene(name: string): SceneMetrics {
  */
 export function bankTiming(): Record<string, number> {
   const bank = new ClipBank(new OfflineAudioContext(2, 128, SR), SEED);
-  const want: ClipKind[] = ["lap", "shore", "reef", "halyard", "gull", "creak", "bell", "crackle", "press"];
+  const want: ClipKind[] = ["lap", "shore", "reef", "halyard", "gull", "bell", "crackle", "press"];
   const ready: Record<string, number> = {};
   let spent = 0, slices = 0;
   while (bank.pending && Object.keys(ready).length < want.length) {

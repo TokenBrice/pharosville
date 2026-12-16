@@ -1,279 +1,504 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
-import { Ambience, BREATH, BREATH_SEC, HORN_GAIN, ONRAMP, ONRAMP_FLOOR, POCKET, STACK_DB, type AmbienceInputs } from "./ambience";
+import {
+  Ambience, BED_TRIM, BREATH, BREATH_PEAK, BREATH_SEC, HORN_FOG, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET,
+  SOFTEN_DB, type AmbienceInputs, type AmbienceOptions,
+} from "./ambience";
 import { ClipBank } from "./bank";
-import { makeRng, type ClipKind } from "./dsp";
+import { AudioBeds, BEAM_BREATH } from "./beds/audio-beds";
+import { CLIP_KINDS, makeRng, type ClipKind } from "./dsp";
+import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP } from "./engine/mix";
+import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { Feeder } from "./feed";
-import { composePhrase, makeMotif, Music, MUSIC_GAIN } from "./music";
+import { composePhrase, makeMotif, MUSIC_GAIN } from "./music";
 
 /**
- * Lamplighter's mix (E31–E34) at the Web Audio boundary: the graph's shape and automation, the scheduler's
- * composed arrival, the Pharos's breath and the music's pocket. The loudness itself is measured offline, on the
- * real graph, by scripts/audio/mix-report.mjs (meters self-tested in mix-report.test.ts).
+ * The harbour mix at the Web Audio boundary, on the Phase 1 engine: the 4-bus graph the ambience feeds, the beds'
+ * trim, the voices' lifetimes, the composed arrival, the ducks, the dead couplings fixed in 1C (drip, snow, the
+ * stale veil), the grounded wildlife and the Pharos's breath. Loudness is metered offline on the real graph
+ * (scripts/audio/mix-report.mjs; Phase 1D's 10-channel stems).
  */
 
 class Param {
-  value = 0;
+  value: number;
+  constructor(v = 0) { this.value = v; }
   setValueAtTime = vi.fn(); linearRampToValueAtTime = vi.fn(); exponentialRampToValueAtTime = vi.fn();
-  setTargetAtTime = vi.fn(); cancelScheduledValues = vi.fn();
+  setTargetAtTime = vi.fn(); cancelScheduledValues = vi.fn(); setValueCurveAtTime = vi.fn();
 }
 class Node {
-  readonly to: Node[] = [];
-  gain = new Param(); frequency = new Param(); Q = new Param(); detune = new Param(); pan = new Param(); playbackRate = new Param();
-  threshold = new Param(); knee = new Param(); ratio = new Param(); attack = new Param(); release = new Param(); delayTime = new Param();
-  type = ""; curve: Float32Array | null = null; buffer: unknown = null; loop = false;
-  disconnect = vi.fn(); start = vi.fn(); stop = vi.fn();
+  readonly to: unknown[] = [];
+  gain = new Param(1); frequency = new Param(350); Q = new Param(1); detune = new Param(); pan = new Param(); playbackRate = new Param(1);
+  threshold = new Param(); knee = new Param(); ratio = new Param(); attack = new Param(); release = new Param(); offset = new Param();
+  type = ""; curve: Float32Array | null = null; oversample = "none"; buffer: unknown = null; loop = false; normalize = true;
+  channelCount = 2; channelCountMode = "max"; channelInterpretation = "speakers";
+  onended: (() => void) | null = null;
+  disconnect = vi.fn(); start = vi.fn(); stop = vi.fn(); setPeriodicWave = vi.fn();
   constructor(readonly kind: string) {}
-  connect<T>(n: T): T { this.to.push(n as unknown as Node); return n; }
+  connect<T>(n: T): T { this.to.push(n); return n; }
 }
+interface FakeBuffer { length: number; sampleRate: number; numberOfChannels: number; duration: number; getChannelData(c: number): Float32Array; copyToChannel(s: Float32Array, c: number, o?: number): void }
 /** Just enough of a context: every node it makes is kept, with its connections and automation. */
 class Ctx {
-  sampleRate = 100;
+  sampleRate = 48000;
   currentTime = 0;
   state = "running";
   readonly nodes: Node[] = [];
   readonly destination = new Node("destination");
   private readonly make = (kind: string) => () => { const n = new Node(kind); this.nodes.push(n); return n; };
   createGain = this.make("gain"); createBiquadFilter = this.make("biquad"); createStereoPanner = this.make("panner");
-  createDynamicsCompressor = this.make("compressor"); createWaveShaper = this.make("shaper"); createDelay = this.make("delay");
+  createDynamicsCompressor = this.make("compressor"); createWaveShaper = this.make("shaper");
   createOscillator = this.make("oscillator"); createBufferSource = this.make("source");
-  createBuffer(channels: number, length: number, sampleRate: number) {
+  createChannelSplitter = this.make("splitter"); createChannelMerger = this.make("merger"); createConstantSource = this.make("constant");
+  createPeriodicWave = vi.fn(() => ({}));
+  createBuffer(channels: number, length: number, sampleRate: number): FakeBuffer {
     const data = Array.from({ length: channels }, () => new Float32Array(length));
     return {
       length, sampleRate, numberOfChannels: channels, duration: length / sampleRate,
-      copyToChannel: (pcm: Float32Array, ch: number, offset = 0) => data[ch].set(pcm, offset), getChannelData: (ch: number) => data[ch],
+      copyToChannel: (pcm: Float32Array, ch: number, offset = 0) => data[ch]!.set(pcm, offset), getChannelData: (ch: number) => data[ch]!,
     };
   }
   resume = vi.fn(async () => undefined); suspend = vi.fn(async () => undefined); close = vi.fn(async () => undefined);
+  ofKind(kind: string) { return this.nodes.filter((n) => n.kind === kind); }
 }
-interface Graph {
-  out: Node; pocket: Node; duck: Node; stack: Node; bedGain: Node; windLow: Node; howlBus: Node;
-  shoreBus: Node; reefBus: Node; lapBus: Node; thunderBus: Node; hornBus: Node;
-  next: { wave: number; lap: number; gull: number };
+/** The same, with convolvers: the Harbour Air builds its IRs. */
+class AirCtx extends Ctx { createConvolver = (() => { const n = new Node("convolver"); this.nodes.push(n); return n; }); }
+
+interface Internals {
   rnd(): number;
-  play(kind: ClipKind, at: number, to: unknown, level: number, pan?: number, rate?: number): boolean;
+  play(kind: ClipKind, at: number, level: number, pan?: number, rate?: number, dist?: number, back?: number): number;
+  next: { wave: number; lap: number; gull: number; horn: number };
+  bedTrim: Node; ambIn: Node; ambGate: Node; cueGate: Node; musicGate: Node;
+  beds: AudioBeds | null;
+  voices: { size: number };
+  wetness: number;
+  pendingBeam: unknown;
 }
 
 const made: Ambience[] = [];
-function ambience(inputs: Partial<AmbienceInputs> = {}) {
-  const ac = new Ctx(), amb = new Ambience(ac as unknown as BaseAudioContext, { seed: 7 });
+function ambience(inputs: Partial<AmbienceInputs> = {}, opts: AmbienceOptions = {}, ac: Ctx = new Ctx()) {
+  const amb = new Ambience(ac as unknown as BaseAudioContext, { seed: 7, manual: true, ...opts });
   made.push(amb);
-  const g = amb as unknown as Graph;
-  vi.spyOn(g, "rnd").mockReturnValue(0.5);
+  const g = amb as unknown as Internals;
   amb.set(inputs);
-  return { ac, amb, g };
+  return { ac, amb, g, graph: amb.engine.graph };
 }
-/** Step the scheduler every 120 ms of audio time up to `until` s. */
+const asNode = (n: unknown) => n as Node;
+/** Step the scheduler every 120 ms of audio time over [from, until). */
 function run(ac: Ctx, amb: Ambience, from: number, until: number): void {
   for (let t = from; t < until; t += 0.12) { ac.currentTime = t; amb.step(); }
 }
+/** A ready clip for every kind (the bank's synthesis has its own suite). */
+function clips(ac: Ctx, seconds = 0.5) {
+  const buf = ac.createBuffer(1, Math.round(seconds * 48000), 48000);
+  return vi.spyOn(ClipBank.prototype, "pick").mockReturnValue(buf as unknown as AudioBuffer);
+}
 
-describe("harbour sound mix (E31–E34)", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
-    vi.stubGlobal("cancelIdleCallback", vi.fn());
-    // the scheduler's tests never synthesise a clip (DSP and the bank have their own suites)
-    vi.spyOn(ClipBank.prototype, "work").mockReturnValue(true);
-  });
-  afterEach(async () => {
-    for (const a of made.splice(0)) await a.dispose(false);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
+beforeEach(() => {
+  vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
+  vi.stubGlobal("cancelIdleCallback", vi.fn());
+  // the scheduler's tests never synthesise a clip (DSP and the bank have their own suites)
+  vi.spyOn(ClipBank.prototype, "work").mockReturnValue(false);
+  vi.spyOn(ClipBank.prototype, "ready").mockReturnValue(true);
+});
+afterEach(async () => {
+  for (const a of made.splice(0)) await a.dispose(false);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
-  it("E31: ends the master in the glue, a 20:1 ceiling at −6 dB (2 ms), then the safety clip", () => {
+describe("harbour sound: the 4-bus graph the ambience feeds", () => {
+  it("retires the legacy master: no glue or 20:1 ceiling, no master shaper, no slap-back, no raw loops", () => {
     const { ac } = ambience();
-    const [glue, ceiling, ...more] = ac.nodes.filter((n) => n.kind === "compressor");
-    expect(more).toHaveLength(0);
-    expect(ceiling).toMatchObject({ threshold: { value: -6 }, knee: { value: 0 }, ratio: { value: 20 }, attack: { value: 0.002 } });
-    const shaper = ac.nodes.find((n) => n.kind === "shaper")!;
-    expect(glue.to).toHaveLength(1);
-    expect(glue.to[0]).toBe(ceiling);
-    expect(ceiling.to).toHaveLength(1);
-    expect(ceiling.to[0]).toBe(shaper);
-    expect(shaper.to[0]).toBe(ac.destination);
+    // the limiter's own native compressor and safety shaper are the only ones left
+    expect(ac.ofKind("compressor")).toHaveLength(1);
+    expect(ac.ofKind("shaper")).toHaveLength(1);
+    expect(ac.nodes.some((n) => n.kind === "delay")).toBe(false);
+    // every looping source is a bed (sea, foam ×2, shoals, low wind, pine wind, rain, droplets)
+    expect(ac.ofKind("source").filter((s) => s.loop)).toHaveLength(8);
   });
 
-  it("E31: re-voices the storm: rain hiss in a 4 kHz band under a 9 kHz lowpass, spray in a 3 kHz band, a lighter low wind and howl", () => {
-    const { ac, amb, g } = ambience({ wind: 1, storm: 1, gust: 1, zoom: 1, rain: 1 });
-    vi.spyOn(g, "play").mockReturnValue(true);
-    run(ac, amb, 1, 1.1);
-    const biquads = ac.nodes.filter((n) => n.kind === "biquad");
-    const hiss = biquads.find((b) => b.type === "bandpass" && b.frequency.value === 4000)!;
-    expect(hiss.to[0]).toMatchObject({ type: "lowpass", frequency: { value: 9000 } });
-    expect(biquads.some((b) => b.type === "bandpass" && b.frequency.value === 3000)).toBe(true);
-    expect(biquads.some((b) => b.type === "highpass" && b.frequency.value > 1000)).toBe(false);
-    expect(g.windLow.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeCloseTo(0.35);
-    expect(g.howlBus.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeCloseTo(0.9);
+  it("routes the beds through a 0.18/0.2 trim into the ambience bus, and the horn and breath into the cue bus", () => {
+    const { g, graph, amb } = ambience();
+    expect(BED_TRIM).toBeCloseTo(0.9, 9);
+    expect(g.bedTrim.gain.value).toBeCloseTo(0.9, 9);
+    expect(g.bedTrim.to).toEqual([g.ambIn]);
+    expect(g.ambIn.to).toEqual([g.ambGate]);
+    expect(g.ambGate.to).toEqual([graph.input.ambience]);
+    expect(g.cueGate.to).toEqual([graph.input.cue]);
+    expect(amb.cueIn()).toBe(g.cueGate);
+    expect(amb.uiIn()).toBe(graph.input.ui);
+    expect(asNode(amb.musicIn()).to).toEqual([g.musicGate]);
+    expect(g.musicGate.to).toEqual([graph.input.music]);
+    expect(amb.taps).toBe(graph.taps);
+    expect(g.beds).toBeInstanceOf(AudioBeds);
   });
 
-  it("E32: rises dB-linearly from a finite floor to the master in 1.4 s, every level landing at once", () => {
+  it("sends to the Air post-EQ and post-duck from each bus fader, and keeps the ui bus dry", () => {
+    const { graph } = ambience({}, {}, new AirCtx());
+    const n = graph.nodes;
+    expect(asNode(n.duckA).to).toContain(n.ambienceFader);
+    expect(asNode(n.ambienceFader).to).toEqual(expect.arrayContaining([n.masterSum, n.ambienceAirSend]));
+    expect(asNode(n.duckM).to).toContain(n.musicFader);
+    expect(asNode(n.musicFader).to).toEqual(expect.arrayContaining([n.masterSum, n.musicAirSend]));
+    expect(asNode(n.worldCueFader).to).toEqual(expect.arrayContaining([n.masterSum, n.cueAirSend]));
+    expect(asNode(n.uiFoleyFader).to).toEqual([n.masterSum]);
+  });
+
+  it("accounts its PCM: the Air's IRs + the noise pool + the bank + the droplet loop, inside 12 MiB", () => {
+    const { amb } = ambience({}, {}, new AirCtx());
+    const air = amb.engine.graph.bytes;
+    expect(air).toBeGreaterThan(1.5 * 1024 * 1024);
+    expect(amb.bytes).toBe(amb.engine.bytes + Math.round(5.3 * 16000) * 4);
+    expect(amb.bytes).toBeGreaterThanOrEqual(air + NOISE_POOL_BYTES);
+    expect(amb.bytes).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
+
+  it("exposes the limiter's mode and readiness, and the noise pool's", async () => {
+    const { amb } = ambience({}, { waitForWorklet: true });
+    await expect(amb.limiterReady).resolves.toBe("native");
+    expect(amb.limiterMode).toBe("native");
+    await expect(amb.noiseReady).resolves.toBeTruthy();
+  });
+
+  it("delegates volume, balance, output mode and the mode gates to the graph", () => {
+    const { amb, g, graph } = ambience();
+    const vol = vi.spyOn(graph, "setVolumeStep"), bal = vi.spyOn(graph, "setBalance"), out = vi.spyOn(graph, "setOutputMode");
+    amb.setVolumeStep(4); amb.setBalance("sea"); amb.setOutputMode("headphones");
+    expect(vol).toHaveBeenCalledWith(4); expect(bal).toHaveBeenCalledWith("sea"); expect(out).toHaveBeenCalledWith("headphones");
+    amb.setModeGates({ music: false, cue: true });
+    expect(g.musicGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 0, expect.any(Number));
+    expect(g.cueGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 0, expect.any(Number));
+    expect(g.ambGate.gain.setTargetAtTime).not.toHaveBeenCalled();
+    const pocket = vi.spyOn(graph, "setPocket");
+    amb.setPhraseActive(true, 3);
+    expect(pocket).toHaveBeenCalledWith(1, 3);
+  });
+
+  it("disposes its beds, voices and engine once, never closing the context (the controller owns it)", async () => {
     const { ac, amb, g } = ambience();
-    vi.spyOn(g, "play").mockReturnValue(true);
-    const [[floor, t0]] = g.out.gain.setValueAtTime.mock.calls, [[master, t1]] = g.out.gain.exponentialRampToValueAtTime.mock.calls;
-    expect([t0, t1]).toEqual([0, ONRAMP]);
-    expect(ONRAMP).toBe(1.4);
-    expect(floor / master).toBeCloseTo(ONRAMP_FLOOR);
-    expect(20 * Math.log10(ONRAMP_FLOOR)).toBeCloseTo(-24);
-    expect(g.out.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
-    run(ac, amb, 0.12, 0.13);
-    // the beds reach their levels within the on-ramp's first steps; later moves keep their slow time constants
-    expect(g.bedGain.gain.setTargetAtTime.mock.calls[0][2]).toBeLessThanOrEqual(0.05);
+    const beds = vi.spyOn(g.beds!, "dispose"), engine = vi.spyOn(amb.engine, "dispose");
+    const disposal = amb.dispose(false);
+    expect(amb.dispose(false)).toBe(disposal);
+    await disposal;
+    expect(beds).toHaveBeenCalledOnce();
+    expect(engine).toHaveBeenCalledOnce();
+    expect(ac.close).not.toHaveBeenCalled();
+    for (const s of ac.ofKind("source").filter((x) => x.loop)) expect(s.buffer).toBeNull();
+  });
+});
+
+describe("harbour sound: voices", () => {
+  it("plays a one-shot as source → gain → lowpass → panner into its bus, and disconnects it all when it ends", () => {
+    const { ac, amb, g } = ambience();
+    clips(ac);
+    const from = ac.nodes.length;
+    expect(g.play("lap", 1, 0.5, 0.4, 1, 0.5)).toBeCloseTo(0.5);
+    const [src, amp, lp, pan] = ac.nodes.slice(from);
+    expect(src!.kind).toBe("source");
+    expect(src!.to).toEqual([amp]);
+    expect(amp!.to).toEqual([lp]);
+    expect(lp).toMatchObject({ kind: "biquad", type: "lowpass" });
+    expect(lp!.to).toEqual([pan]);
+    expect(pan!.to).toEqual([g.ambIn]);
+    expect(src!.start).toHaveBeenCalledWith(1);
+    expect(g.voices.size).toBe(1);
+    src!.onended!();
+    for (const n of [src, amp, lp, pan]) expect(n!.disconnect).toHaveBeenCalled();
+    expect(g.voices.size).toBe(0);
+    void amb;
   });
 
-  it("E32: composes the arrival: a lap first, a full wash at 1.5 s, a gull near 4 s, the buoy on the second swell", () => {
+  it("folds a low voice's pan to the centre (< 250 Hz) and leaves a high one placed", () => {
+    const { ac, g } = ambience();
+    clips(ac);
+    const from = ac.nodes.length;
+    g.play("rumble", 1, 1, 0.9, 1, 0.8);
+    g.play("bell", 1, 1, 0.9, 1, 0);
+    const pans = ac.nodes.slice(from).filter((n) => n.kind === "panner").map((n) => n.pan.value);
+    expect(pans).toEqual([0, 0.9]);
+  });
+
+  it("never holds more than VOICE_CAP voices, however busy the moment", () => {
+    const { ac, g } = ambience();
+    clips(ac, 5);
+    for (let i = 0; i < 60; i++) g.play(i % 2 ? "lap" : "bell", 1, 1, 0, 1);
+    expect(g.voices.size).toBeLessThanOrEqual(VOICE_CAP);
+  });
+
+  it("puts the chart table's foley dry on the ui bus: no panner, no Air, never ducked", () => {
+    const { ac, amb, graph } = ambience();
+    clips(ac, 0.12);
+    const from = ac.nodes.length;
+    amb.cue("open");
+    const [src, amp, ...rest] = ac.nodes.slice(from);
+    expect(rest).toHaveLength(0);
+    expect(src!.to).toEqual([amp]);
+    expect(amp!.to).toEqual([graph.input.ui]);
+    expect(src!.start).toHaveBeenCalledOnce();
+    amb.cue("evening-gun");
+    expect(ac.nodes.length).toBe(from + 2);
+  });
+});
+
+describe("harbour sound: the composed arrival (E32)", () => {
+  it("rises dB-linearly from a floor 24 dB down to unity in 1.4 s as the beds start", () => {
+    const { graph } = ambience();
+    const fade = graph.nodes.fadeGate.gain as unknown as Param;
+    expect(fade.setValueAtTime).toHaveBeenCalledWith(ONRAMP_FLOOR, 0);
+    expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, ONRAMP);
+    expect(20 * Math.log10(ONRAMP_FLOOR)).toBeCloseTo(-24);
+  });
+
+  it("composes the arrival: a lap first, a full wash at 1.5 s, a gull near 4 s, the buoy on the second swell", () => {
     const { ac, amb, g } = ambience({ seaAvailable: true, sea: [0.1, 0.35, 0, 0.8] });
-    const play = vi.spyOn(g, "play").mockReturnValue(true);
-    run(ac, amb, 0.12, 14);
+    vi.spyOn(g, "rnd").mockReturnValue(0.5);
+    const play = vi.spyOn(g, "play").mockReturnValue(1);
+    run(ac, amb, 0.12, 16);
     const at = (k: ClipKind) => play.mock.calls.filter((c) => c[0] === k).map((c) => c[1]).sort((a, b) => a - b);
     expect(at("lap")[0]).toBeCloseTo(0.3);
     expect(at("lap")[0]).toBeLessThan(Math.min(...at("shore"), ...at("gull"), ...at("bell")));
     const wash = play.mock.calls.find((c) => c[0] === "shore")!;
     expect(wash[1]).toBeCloseTo(1.5);
-    expect(wash[3]).toBeCloseTo(0.9 * 0.85);          // the full wash (its size at the top of the range, calm sea)
+    expect(wash[2]).toBeCloseTo(0.9 * 0.85);
+    // a governed cue sounds once its coalescing window (180 ms) has closed
     expect(at("gull")[0]).toBeGreaterThanOrEqual(3.7);
-    expect(at("gull")[0]).toBeLessThanOrEqual(4.3);
-    const second = at("shore").filter((t) => t > wash[1] + 5)[0];
-    expect(at("bell").length).toBeGreaterThan(0);
-    expect(at("bell")[0]).toBeGreaterThan(second);    // never on the first swell, rung on the second
+    expect(at("gull")[0]).toBeLessThanOrEqual(4.3 + 0.18 + 0.13);
+    const second = at("shore").filter((t) => t > wash[1] + 5)[0]!;
+    expect(at("bell")[0]).toBeGreaterThan(second);
   });
 
-  it("E32: a swell waits for its wash's clip, and a lap for its own, rather than pass unheard", () => {
+  it("a swell waits for its wash's clip, and a lap for its own, rather than pass unheard", () => {
     const { ac, amb, g } = ambience({ seaAvailable: true });
     let ready = false;
-    const play = vi.spyOn(g, "play").mockImplementation((kind) => ready || (kind !== "shore" && kind !== "lap"));
+    const play = vi.spyOn(g, "play").mockImplementation((kind) => (ready || (kind !== "shore" && kind !== "lap") ? 1 : 0));
     run(ac, amb, 0.12, 3);
     expect(g.next.wave).toBe(1.5);
     expect(g.next.lap).toBeCloseTo(0.3);
-    expect(play.mock.calls.some((c) => c[0] === "bell")).toBe(false);
     ready = true;
     play.mockClear();
     run(ac, amb, 3.12, 3.2);
-    expect(play.mock.calls.filter((c) => c[0] === "shore")[0][1]).toBeCloseTo(3.12);
-    expect(play.mock.calls.filter((c) => c[0] === "lap").length).toBeGreaterThan(1);
+    expect(play.mock.calls.filter((c) => c[0] === "shore")[0]![1]).toBeCloseTo(3.12);
     expect(g.next.wave).toBeGreaterThan(9);
   });
+});
 
-  it("E33: the breath is an open fifth in D (D3 A3 D4 A4), ≥ 60 % of its energy above 250 Hz, never above its envelope", () => {
-    const et = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
-    for (const [i, [f]] of BREATH.entries()) expect(Math.abs(1200 * Math.log2(f / et([50, 57, 62, 69][i])))).toBeLessThan(1);
+describe("harbour sound: ducks and soft cues", () => {
+  it(`near thunder (≤ ${NEAR_THUNDER_KM} km) ducks music −6 dB and ambience −4 dB from 60 ms before the crack; far does not`, () => {
+    const { ac, amb, graph } = ambience();
+    clips(ac, 2);
+    const duck = vi.spyOn(graph, "duck");
+    ac.currentTime = 10;
+    amb.thunder(2, 1, 0, 0.5);
+    run(ac, amb, 10.24, 10.3);
+    expect(duck).toHaveBeenCalledWith("nearThunder", expect.closeTo(10.44, 6), expect.any(Number));
+    expect(DUCK_TABLE.nearThunder).toMatchObject({ musicDb: -6, ambienceDb: -4, attack: 0.06 });
+    duck.mockClear();
+    amb.thunder(20, 1, 0, 0.5);
+    run(ac, amb, 20, 21);
+    expect(duck.mock.calls.some(([k]) => k === "nearThunder")).toBe(false);
+  });
+
+  it("softenSudden steps thunder and bells down 9 dB and leaves the rest", () => {
+    const gainOf = (soft: boolean, kind: ClipKind) => {
+      const { ac, amb, g } = ambience();
+      clips(ac);
+      amb.setSoftenSudden(soft);
+      const from = ac.nodes.length;
+      g.play(kind, 1, 1, 0, 1);
+      return ac.nodes.slice(from).find((n) => n.kind === "gain")!.gain.value;
+    };
+    for (const k of ["thunder", "rumble", "bell", "tolling"] as const) expect(gainOf(true, k) / gainOf(false, k)).toBeCloseTo(dbToGain(SOFTEN_DB), 9);
+    expect(gainOf(true, "lap")).toBe(gainOf(false, "lap"));
+  });
+
+  it("sounds the stale-data foghorn 3–5 s into the fog, then every 26–32 s, ducking music and ambience −3 dB", () => {
+    const horns: number[] = [];
+    const { ac, amb, graph } = ambience({ fog: 0 }, { onHorn: (t) => horns.push(t) });
+    vi.spyOn(amb as unknown as Internals, "play").mockReturnValue(1);
+    const blast = vi.spyOn(AudioBeds.prototype, "triggerFoghorn");
+    const duck = vi.spyOn(graph, "duck");
+    run(ac, amb, 0.12, 10);
+    expect(horns).toHaveLength(0);
+    amb.set({ fog: HORN_FOG });
+    run(ac, amb, 10, 100);
+    expect(horns.length).toBeGreaterThanOrEqual(3);
+    expect(horns[0]! - 10).toBeGreaterThanOrEqual(3);
+    expect(horns[0]! - 10).toBeLessThanOrEqual(5 + 0.18 + 0.25);
+    for (let i = 1; i < horns.length; i++) {
+      expect(horns[i]! - horns[i - 1]!).toBeGreaterThanOrEqual(26 - 0.3);
+      expect(horns[i]! - horns[i - 1]!).toBeLessThanOrEqual(32 + 0.5);
+    }
+    expect(blast.mock.calls.map((c) => c[0])).toEqual(horns);
+    expect(duck.mock.calls.filter(([k]) => k === "foghorn").map((c) => c[1])).toEqual(horns);
+    expect(DUCK_TABLE.foghorn).toMatchObject({ musicDb: -3, ambienceDb: -3 });
+    amb.set({ fog: 0.2 });
+    run(ac, amb, 100, 160);
+    expect(horns.every((t) => t < 101)).toBe(true);
+  });
+
+  it("opens the ambience's pocket for each music phrase: the 561 Hz dip and the −2.5 dB phrase duck", () => {
+    const { ac, amb, graph } = ambience();
+    const pocket = vi.spyOn(graph, "setPocket"), duck = vi.spyOn(graph, "duck");
+    const input = amb.musicIn();
+    ac.currentTime = 29;
+    input.pocket!(30, 5);
+    expect(pocket.mock.calls).toEqual([[1, 29.5], [0, 35.5]]);
+    expect(duck).toHaveBeenCalledWith("musicPhrase", 29, 5.5);
+    expect(20 * Math.log10(POCKET)).toBeCloseTo(-2.5);
+  });
+});
+
+describe("harbour sound: the dead couplings, wired (1C)", () => {
+  it("drips follow the RENDERED rain (rain × precipGate) through a leaky integrator: rise τ 8 s, decay τ 45 s", () => {
+    const { ac, amb, g } = ambience({ rain: 1, precipGate: 0, wet: 1 });
+    const want = vi.spyOn(ClipBank.prototype, "want");
+    vi.spyOn(g, "play").mockReturnValue(1);
+    run(ac, amb, 0.12, 10);
+    expect(g.wetness).toBe(0);
+    expect(want).not.toHaveBeenCalledWith("drip");
+    ac.currentTime = 10; amb.step();
+    amb.set({ precipGate: 1 });
+    ac.currentTime = 18; amb.step();
+    expect(g.wetness).toBeCloseTo(1 - Math.exp(-1), 6);
+    expect(want).toHaveBeenCalledWith("drip");
+    const peak = g.wetness;
+    amb.set({ rain: 0 });
+    ac.currentTime = 63; amb.step();
+    expect(g.wetness).toBeCloseTo(peak * Math.exp(-1), 6);
+  });
+
+  it("hushes the ambience with the RENDERED snow (snow × precipGate), not the snow lying on the land", () => {
+    const { ac, amb, graph } = ambience({ snowCover: 1, snow: 0.8, precipGate: 0 });
+    const snow = vi.spyOn(graph, "setSnow");
+    run(ac, amb, 0.12, 0.5);
+    expect(snow.mock.calls.every(([v]) => v === 0)).toBe(true);
+    amb.set({ precipGate: 0.5 });
+    run(ac, amb, 0.6, 0.8);
+    expect(snow).toHaveBeenLastCalledWith(0.4, expect.any(Number));
+  });
+
+  it("drives the Air's mood and a gentle stale veil (0.6) whenever a truth flag is missing", () => {
+    const { ac, amb, graph } = ambience({ night: 0.7, fog: 0.3, rain: 0.5, precipGate: 0.5 });
+    const mood = vi.spyOn(graph, "setMood");
+    run(ac, amb, 0.12, 0.2);
+    expect(mood).toHaveBeenLastCalledWith({ night: 0.7, fog: 0.3, rain: 0.25, stale: 0.6 }, expect.any(Number));
+    amb.set({ dewsKnown: true, seaAvailable: true, psiLit: true });
+    run(ac, amb, 0.24, 0.3);
+    expect(mood).toHaveBeenLastCalledWith({ night: 0.7, fog: 0.3, rain: 0.25, stale: 0 }, expect.any(Number));
+    const calls = mood.mock.calls.length;
+    run(ac, amb, 0.36, 2);
+    expect(mood.mock.calls.length).toBe(calls);
+  });
+});
+
+describe("harbour sound: grounded wildlife only", () => {
+  const RETIRED = ["bird", "creak", "cricket", "crunch", "adze", "saw", "owl", "gun", "drizzle", "rain"];
+  function day(inputs: Partial<AmbienceInputs>, seconds: number) {
+    const { ac, amb, g } = ambience({ seaAvailable: true, harbour: 0.8, ship: 1, fire: 1, mint: 1, mintAvailable: true, ...inputs });
+    vi.spyOn(g, "rnd").mockImplementation(makeRng(5));
+    const want = vi.spyOn(ClipBank.prototype, "want");
+    const play = vi.spyOn(g, "play").mockReturnValue(1);
+    run(ac, amb, 0.12, seconds);
+    return { kinds: play.mock.calls.map((c) => c[0]), at: (k: ClipKind) => play.mock.calls.filter((c) => c[0] === k).map((c) => c[1]), want };
+  }
+
+  it("never plays or asks for a retired kind, in any season, weather or hour", () => {
+    for (const inputs of [
+      { spring: 1, hour: 6, clock: 6 }, { summer: 1, hour: 18.5, night: 0.3 }, { autumn: 1, wind: 0.9, land: 1 },
+      { winter: 1, snow: 1, precipGate: 1, snowCover: 1 }, { night: 1, hour: 23, summer: 1 }, { rain: 1, precipGate: 1, storm: 1 },
+    ] as Array<Partial<AmbienceInputs>>) {
+      const { kinds, want } = day(inputs, 90);
+      for (const k of kinds) expect(CLIP_KINDS).toContain(k);
+      for (const k of RETIRED) {
+        expect(kinds).not.toContain(k);
+        expect(want).not.toHaveBeenCalledWith(k);
+      }
+    }
+  });
+
+  it("gulls by day over the piers, at most one call a minute; plovers in winter; none by the Cove or at night", () => {
+    const summer = day({ summer: 1 }, 300).at("gull");
+    expect(summer.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < summer.length; i++) expect(summer[i]! - summer[i - 1]!).toBeGreaterThanOrEqual(60 * 0.7);
+    const winter = day({ winter: 1 }, 130);
+    expect(winter.at("gull")).toHaveLength(0);
+    expect(winter.at("plover").length).toBeGreaterThan(0);
+    expect(day({ cove: 0.8 }, 130).at("gull")).toHaveLength(0);
+    expect(day({ night: 1, hour: 23 }, 130).at("gull")).toHaveLength(0);
+  });
+
+  it("cicadas only at twilight; a nightjar only on a warm night, rarely", () => {
+    expect(day({ summer: 1, hour: 15 }, 120).at("cicada")).toHaveLength(0);
+    expect(day({ summer: 1, hour: 18.5 }, 120).at("cicada").length).toBeGreaterThan(0);
+    expect(day({ summer: 1, hour: 12 }, 300).at("nightjar")).toHaveLength(0);
+    const jars = day({ summer: 1, night: 1, hour: 23, clock: 23 }, 400).at("nightjar");
+    expect(jars.length).toBeGreaterThan(0);
+    expect(jars.length).toBeLessThanOrEqual(3);
+  });
+});
+
+describe("harbour sound: the Pharos's breath (E33)", () => {
+  it("is D3 A3 D4 A4 in pure 3-limit fifths, ≥ 60 % of its energy above 250 Hz, never above its envelope", () => {
+    expect(BREATH).toBe(BEAM_BREATH);
+    expect(BREATH.map(([f]) => f)).toEqual([146.83, 220.245, 293.66, 440.49].map((f) => expect.closeTo(f, 2)));
+    expect(BREATH[1]![0] / BREATH[0]![0]).toBeCloseTo(1.5, 9);
+    expect(BREATH[3]![0] / BREATH[2]![0]).toBeCloseTo(1.5, 9);
+    expect(BREATH[2]![0] / BREATH[0]![0]).toBeCloseTo(2, 9);
     const energy = (keep: (f: number) => boolean) => BREATH.filter(([f]) => keep(f)).reduce((s, [, a]) => s + a * a, 0);
     expect(energy((f) => f > 250) / energy(() => true)).toBeGreaterThanOrEqual(0.6);
     expect(BREATH.reduce((s, [, a]) => s + a, 0)).toBeLessThanOrEqual(1 + 1e-9);
+    expect(BREATH_SEC).toBe(5.9);
+    expect(BREATH_PEAK).toBe(0.063);
   });
 
-  it.each([12, 9, 6, 4, 2.5, 1.2])("E33: one breath at a time at a %s s sweep, its envelope within 0.8 of the sweep", (period) => {
-    const { ac, amb } = ambience();
-    const from = ac.nodes.length, breaths = () => ac.nodes.slice(from).filter((n) => n.kind === "oscillator");
-    amb.beamPass(0.05, 0, period, 10);
-    expect(breaths()).toHaveLength(4);
-    const env = ac.nodes.slice(from).find((n) => n.kind === "gain" && n.gain.exponentialRampToValueAtTime.mock.calls.length)!;
-    const len = env.gain.exponentialRampToValueAtTime.mock.calls[0][1] - 10;
-    expect(len).toBeLessThanOrEqual(Math.min(BREATH_SEC, 0.8 * period) + 1e-9);
-    expect(env.gain.linearRampToValueAtTime.mock.calls[0][0]).toBeCloseTo(0.05);
-    // dry: the walls' slap-back would comb the held fifth
-    expect(env.to[0].to).toHaveLength(1);
-    expect(env.to[0].to[0].to[0]).toBe((amb as unknown as Graph).out);
-    expect(env.to[0].to[0].gain.value).toBe(1);
-    amb.beamPass(0.05, 0, period, 10 + 0.5 * len);
-    expect(breaths()).toHaveLength(4);
-    amb.beamPass(0.05, 0, period, 10 + period);
-    expect(breaths()).toHaveLength(8);
+  it("delegates each breath to the beds, scaled by the settle, and nothing under reduced motion", () => {
+    const { amb } = ambience();
+    const breathe = vi.spyOn(AudioBeds.prototype, "triggerBeamBreath");
+    amb.beamPass(0.05, 0.2, 12, 10);
+    expect(breathe).toHaveBeenCalledWith(0.05, 0.2, 12, 10);
+    amb.set({ attention: 0 });
+    amb.beamPass(0.05, 0, 12, 30);
+    expect(breathe.mock.calls[1]![0]).toBeCloseTo(0.05 * 0.7);
+    amb.set({ reduced: true });
+    amb.beamPass(0.05, 0, 12, 50);
+    expect(breathe).toHaveBeenCalledTimes(2);
+  });
+
+  it("queues a breath that comes before the beds, and cancelBeam drops it", async () => {
+    const breathe = vi.spyOn(AudioBeds.prototype, "triggerBeamBreath");
+    const ac = new Ctx();
+    const first = new Ambience(ac as unknown as BaseAudioContext, { seed: 7 });
+    made.push(first);
+    expect((first as unknown as Internals).beds).toBeNull();
+    first.beamPass(0.05, 0, 12, 0.5);
+    await first.noiseReady;
+    expect(breathe).toHaveBeenCalledWith(0.05, 0, 12, 0.5);
+    const second = new Ambience(ac as unknown as BaseAudioContext, { seed: 7 });
+    made.push(second);
+    second.beamPass(0.05, 0, 12, 0.5);
+    second.cancelBeam();
+    expect((second as unknown as Internals).pendingBeam).toBeNull();
+    await second.noiseReady;
+    expect(breathe).toHaveBeenCalledOnce();
   });
 
   it.each(["stale", "missing", "reduced", "held"] as const)("releases queued and active breaths when the beam becomes %s", (invalid) => {
-    for (const time of [10.6, 11]) {
-      const { ac, amb } = ambience(), w = beamWorld(12, {}, amb);
-      for (const t of [10, 10.25, 10.5]) { ac.currentTime = w.clock.t = t; w.feeder.feed(0); }
-      const from = ac.nodes.length;
-      amb.beamPass(0.05, 0, 12, 10.75);
-      const oscillator = ac.nodes.slice(from).find((n) => n.kind === "oscillator")!;
-      const env = oscillator.to[0].to[0], gate = env.to[0].to[0];
-      if (invalid === "missing") w.services.delete("readings");
-      else if (invalid === "stale") (w.services.get("readings") as { psi: { lit: boolean } }).psi.lit = false;
-      else if (invalid === "reduced") w.motion.reduced = true;
-      else {
-        const lh = w.services.get("lighthouse") as { sweepAngle(): number };
-        const held = lh.sweepAngle(); lh.sweepAngle = () => held;
-      }
-      ac.currentTime = w.clock.t = time; w.feeder.feed(0);
-      expect(gate.gain.setValueAtTime).toHaveBeenLastCalledWith(1, time);
-      expect(gate.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, time + 0.03);
-      expect(env.gain.exponentialRampToValueAtTime).toHaveBeenCalledOnce();
+    const { ac, amb } = ambience();
+    const cancel = vi.spyOn(AudioBeds.prototype, "cancelBeam");
+    const w = beamWorld(12, {}, amb);
+    for (const t of [10, 10.25, 10.5]) { ac.currentTime = w.clock.t = t; w.feeder.feed(0); }
+    cancel.mockClear();
+    if (invalid === "missing") w.services.delete("readings");
+    else if (invalid === "stale") (w.services.get("readings") as { psi: { lit: boolean } }).psi.lit = false;
+    else if (invalid === "reduced") w.motion.reduced = true;
+    else {
+      const lh = w.services.get("lighthouse") as { sweepAngle(): number };
+      const held = lh.sweepAngle(); lh.sweepAngle = () => held;
     }
-  });
-
-  it("releases both an active breath and the following queued breath at a fast sweep", () => {
-    const { ac, amb } = ambience(), from = ac.nodes.length;
-    amb.beamPass(0.05, 0, 1.2, 0);
-    ac.currentTime = 0.8;
-    amb.beamPass(0.05, 0, 1.2, 1.2);
-    const oscillators = ac.nodes.slice(from).filter((n) => n.kind === "oscillator");
-    expect(oscillators).toHaveLength(8);
-    ac.currentTime = 0.85;
-    amb.cancelBeam();
-    for (const o of [oscillators[0], oscillators[4]]) {
-      expect(o.to[0].to[0].to[0].to[0].gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 0.88);
-    }
-  });
-
-  it("S1: the foghorn still sounds over stale data, 12 dB under its first level (set against the stale harbour)", () => {
-    const { ac, amb, g } = ambience({ fog: 1, seaAvailable: false });
-    vi.spyOn(g, "play").mockReturnValue(true);
-    const from = ac.nodes.length;
-    run(ac, amb, 0.12, 4);
-    expect(g.hornBus.gain.value).toBe(HORN_GAIN);
-    expect(20 * Math.log10(HORN_GAIN / 0.26)).toBeCloseTo(-12, 0);
-    expect(ac.nodes.slice(from).filter((n) => n.type === "sawtooth")).toHaveLength(3);
-  });
-
-  it("S4: both storms at once trim both storms' beds by STACK_DB × min(storm, sea state); either storm alone is untouched", () => {
-    const rough: AmbienceInputs["sea"] = [0.85, 1, 1, 1.35], flat: AmbienceInputs["sea"] = [0.1, 0.35, 0, 0.8];
-    const trim = (inputs: Partial<AmbienceInputs>) => {
-      const { ac, amb, g } = ambience(inputs);
-      vi.spyOn(g, "play").mockReturnValue(true);
-      run(ac, amb, 0.12, 0.5);
-      return g.stack.gain.setTargetAtTime.mock.calls.at(-1)?.[0];
-    };
-    expect(trim({ storm: 1, rain: 1, wind: 1, seaAvailable: true, sea: rough })).toBeCloseTo(10 ** (STACK_DB / 20));
-    expect(trim({ storm: 0.5, seaAvailable: true, sea: rough })).toBeCloseTo(10 ** (STACK_DB / 40));
-    expect(trim({ storm: 1, rain: 1, wind: 1, seaAvailable: true, sea: flat })).toBe(1);
-    expect(trim({ storm: 0, seaAvailable: true, sea: rough })).toBe(1);
-    // no sea reading: the truth rule silences the surf, so nothing stacks
-    expect(trim({ storm: 1, seaAvailable: false, sea: rough })).toBe(1);
-    // the trim carries the weather beds (through the duck and the pocket) and the analytical surf; never the
-    // thunder, the laps, the foghorn or the music
-    const { amb, g } = ambience();
-    expect(g.duck.to).toEqual([g.pocket]);
-    expect(g.pocket.to).toEqual([g.stack]);
-    expect(g.stack.to).toEqual([g.out]);
-    expect(g.shoreBus.to).toEqual([g.stack]);
-    expect(g.reefBus.to).toEqual([g.stack]);
-    for (const n of [g.thunderBus, g.lapBus, g.hornBus, amb.musicIn() as unknown as Node]) expect(n.to).not.toContain(g.stack);
-  });
-
-  it("S7: each overlapped stream starts its next clip where the last one's fade-out begins, at that clip's playback rate", () => {
-    const stream = (inputs: Partial<AmbienceInputs>, kind: ClipKind, until: number) => {
-      const { ac, amb, g } = ambience(inputs);
-      vi.spyOn(g, "rnd").mockImplementation(makeRng(5));
-      const play = vi.spyOn(g, "play").mockReturnValue(true);
-      run(ac, amb, 0.12, until);
-      return play.mock.calls.filter((c) => c[0] === kind).map((c) => ({ at: c[1], pan: c[4] ?? 0, rate: c[5] ?? 1 }));
-    };
-    const joined = (clips: Array<{ at: number; rate: number }>, fadeOutAt: number) => {
-      expect(clips.length).toBeGreaterThan(3);
-      expect(new Set(clips.map((c) => c.rate)).size).toBeGreaterThan(1);
-      for (let k = 1; k < clips.length; k++) expect(clips[k].at - clips[k - 1].at).toBeCloseTo(fadeOutAt / clips[k - 1].rate, 9);
-    };
-    // a downpour's two streams of rain (one about the town's pan, one hard to a side), crickets, cicadas
-    const rain = stream({ rain: 1, town: 0.5, townPan: 0 }, "rain", 20);
-    joined(rain.filter((c) => Math.abs(c.pan) < 0.5), 3.5);
-    joined(rain.filter((c) => Math.abs(c.pan) === 0.6), 3.5);
-    joined(stream({ night: 1, autumn: 1, land: 0.4 }, "cricket", 20), 3.5);
-    joined(stream({ summer: 1, hour: 15, trees: 0.7 }, "cicada", 25), 4.5);
+    ac.currentTime = w.clock.t = 11; w.feeder.feed(0);
+    expect(cancel).toHaveBeenCalled();
   });
 });
 
@@ -302,7 +527,7 @@ function feedFor(w: ReturnType<typeof beamWorld>, period: number, revolutions: n
   for (let k = 1; k <= revolutions; k++) crossings.push((k - 0.3 / (2 * Math.PI)) * period);
   const end = crossings.at(-1)! + 0.3 * period, times: number[] = [];
   if (late) {
-    const gap = crossings[2] - 0.45;
+    const gap = crossings[2]! - 0.45;
     for (let t = 0.25; t < end; t += 0.25) if (t < gap - 0.249 || t > gap + 0.55) times.push(t);
     times.push(gap, gap + 0.55);
     times.sort((a, b) => a - b);
@@ -311,7 +536,7 @@ function feedFor(w: ReturnType<typeof beamWorld>, period: number, revolutions: n
   return crossings;
 }
 
-describe("harbour sound: the Pharos's breath follows the sweep (E33)", () => {
+describe("harbour sound: the Feeder foresees the beam's crossings (E33)", () => {
   it.each([false, true])("does not voice a held beam when the camera moves toward it (reduced=%s)", (reduced) => {
     const w = beamWorld(4, { held: true });
     w.motion.reduced = reduced;
@@ -328,7 +553,7 @@ describe("harbour sound: the Pharos's breath follows the sweep (E33)", () => {
     const breaths = w.beamPass.mock.calls;
     expect(breaths.map((c) => c[3])).toHaveLength(crossings.length);
     breaths.forEach((c, i) => {
-      expect(c[3]).toBeCloseTo(crossings[i], 6);
+      expect(c[3]).toBeCloseTo(crossings[i]!, 6);
       expect(c[2]).toBeCloseTo(period, 6);
       expect(c[0]).toBeGreaterThan(0);
     });
@@ -351,57 +576,12 @@ describe("harbour sound: the Pharos's breath follows the sweep (E33)", () => {
   });
 });
 
-describe("harbour music: audible and given room (E34)", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
-    vi.stubGlobal("cancelIdleCallback", vi.fn());
-    vi.spyOn(ClipBank.prototype, "work").mockReturnValue(true);
-  });
-  afterEach(async () => {
-    for (const a of made.splice(0)) await a.dispose(false);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
-
+describe("harbour music: audible over the ambience (E34)", () => {
   it("plays +6 dB over the first mix, the lyre an octave up (A3 to C6)", () => {
     expect(20 * Math.log10(MUSIC_GAIN / 0.1)).toBeCloseTo(6, 0);
     const r = makeRng(4), motifs = [makeMotif(r), makeMotif(r), makeMotif(r)], lyre: number[] = [];
     for (let k = 0; k < 400; k++) for (const e of composePhrase(r, motifs, k % 2 === 1)) if (e.voice === "lyre") lyre.push(e.midi);
     expect(Math.min(...lyre)).toBeGreaterThanOrEqual(57);
     expect(Math.max(...lyre)).toBeLessThanOrEqual(84);
-  });
-
-  it("opens the beds' pocket for each phrase: 2 dB down from just before it until just after it", async () => {
-    const { ac, amb, g } = ambience();
-    const input = amb.musicIn() as unknown as Node & { pocket(at: number, span: number): void };
-    // the beds (the far sea, the weather) pass through the pocket; the music joins after it
-    expect(g.bedGain.to).toContain(g.pocket);
-    expect(g.duck.to).toContain(g.pocket);
-    expect(g.pocket.to).toEqual([g.stack]);
-    expect(g.stack.to).toEqual([g.out]);
-    expect(input.to).toContain(g.out);
-    const pocket = vi.spyOn(input, "pocket");
-    const music = new Music(ac as unknown as BaseAudioContext, amb.musicIn(), 7);
-    try {
-      ac.currentTime = 30;
-      vi.advanceTimersByTime(300);
-      expect(pocket).toHaveBeenCalledOnce();
-      const [at, span] = pocket.mock.calls[0];
-      expect(at).toBeCloseTo(30.1);
-      expect(span).toBeGreaterThan(0);
-      // (the music schedules 0.1–0.4 s ahead: the pocket opens at once and is down by the first note's bloom)
-      expect(g.pocket.gain.setTargetAtTime.mock.calls).toEqual([[POCKET, 30, 0.2], [1, at + span + 0.5, 1.5]]);
-      expect(20 * Math.log10(POCKET)).toBeCloseTo(-2);
-    } finally { await music.dispose(false); }
-  });
-});
-
-describe("harbour sound: the clip bank's first clip (E32)", () => {
-  it("synthesises a lap before anything else, so the arrival's first sound is ready first", () => {
-    const bank = new ClipBank(new Ctx() as unknown as BaseAudioContext, 12345);
-    while (!bank.pick("lap", () => 0)) bank.work(1);
-    expect(bank.pick("shore", () => 0)).toBeNull();
   });
 });

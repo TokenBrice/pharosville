@@ -37,7 +37,7 @@ export interface SoundController {
   /** Gesture-bound retry that preserves the selected mode. */
   retry(): void;
   subscribe(fn: () => void): () => void;
-  /** Stop and release the audio (the choice stays). */
+  /** Fade and suspend the audio (released after ten minutes off; the choice stays). */
   stop(): void;
   /** A UI foley cue (panel open/close, ledger page): a no-op unless the sound is playing. */
   cue(name: CueName): void;
@@ -66,6 +66,18 @@ function writeChoice(mode: SoundMode): void {
   } catch { /* private window: not remembered */ }
 }
 
+/** The toggle-off fade before the context is suspended (ms). */
+export const STOP_FADE_MS = 160;
+/** After this long off, the ambience drops its lazy PCM (the context stays, suspended). */
+export const TRIM_AFTER_MS = 60_000;
+/** After this long off, the audio is released and the context closed (the next toggle-on makes a new one). */
+export const CLOSE_AFTER_MS = 600_000;
+
+/**
+ * One AudioContext per mount: toggling off fades for STOP_FADE_MS and SUSPENDS the context (beds, deadlines and
+ * PCM stay, so the next toggle-on is instant and click-free), trims idle PCM after a minute and only closes after
+ * ten minutes off. Engine teardown (dispose) releases everything at once.
+ */
 class Controller implements SoundController {
   mode = readChoice();
   /** the last sound chosen this visit (or remembered), for the speaker's one-click toggle */
@@ -83,7 +95,9 @@ class Controller implements SoundController {
   private contextTask: Promise<void> = Promise.resolve();
   private transition = 0;
   private disposed = false;
-  private readonly retiring = new Set<Ambience>();
+  /** the soft stop's pending steps: the end of its fade (suspend), the idle trim, the final close */
+  private stopTimers: { fade: number; trim: number; close: number } | null = null;
+  private listening = false;
   private readonly listeners = new Set<() => void>();
   private lastInput = 0;
   private readonly onInput = () => { this.lastInput = performance.now(); };
@@ -92,9 +106,8 @@ class Controller implements SoundController {
   private readonly onVisibility = () => {
     if (this.disposed) return;
     this.reconcile();
-    if (document.hidden) for (const amb of this.retiring) void amb.dispose(false);
     const ac = this.ac;
-    if (!ac) return;
+    if (!ac || !this.on) return;
     const transition = ++this.transition;
     // Serialize native transitions: a late suspend must not defeat a newer visible session.
     this.contextTask = this.contextTask.then(async () => {
@@ -126,19 +139,24 @@ class Controller implements SoundController {
 
   private reconcile(): void {
     if (this.disposed) return;
-    if (this.on && !this.failed && this.ac?.state === "running" && !document.hidden) {
+    const state = this.ac?.state as string | undefined;
+    if (this.on && !this.failed && state === "running" && !document.hidden) {
       this.disarm();
       // Refresh event bindings while still paused: cues missed during an interruption stay silent.
       this.feed();
       this.amb?.resume();
       this.music?.resume();
+      this.listen(true);
       this.startPolling();
     } else {
+      // suspended, interrupted (Safari: a call, Siri, another tab's audio), hidden, failed or off: JS work stops
+      // and nothing retries by itself; a gesture or the page becoming visible again resumes
       this.pausePolling();
       this.amb?.pause();
       this.music?.pause();
-      if (this.failed && this.ac?.state === "running") {
-        const ac = this.ac;
+      if (this.on && !this.failed && state === "suspended" && !document.hidden) this.arm();
+      if (this.failed && state === "running") {
+        const ac = this.ac!;
         void ac.suspend().then(() => {
           // A late failure suspension must not defeat a newer successful gesture.
           if (this.ac === ac && !this.failed && !document.hidden) this.onVisibility();
@@ -151,7 +169,7 @@ class Controller implements SoundController {
   retry(): void {
     if (this.disposed || !this.on) return;
     const musicOnly = this.playing && this.musicFailed;
-    if (this.ac?.state === "closed") this.stop();
+    if (this.ac?.state === "closed") this.teardown();
     this.failed = false;
     this.musicFailed = false;
     if (!musicOnly) this.start();
@@ -196,7 +214,7 @@ class Controller implements SoundController {
 
   cue(name: CueName): void { if (this.playing) this.amb?.cue(name); }
 
-  /** Remembered "on": wait for the first gesture of this visit. */
+  /** Remembered "on" (or a context left suspended): wait for the next gesture of this visit. */
   private arm(): void {
     addEventListener("pointerdown", this.onGesture, { capture: true });
     addEventListener("pointerup", this.onGesture, { capture: true });
@@ -210,33 +228,53 @@ class Controller implements SoundController {
     removeEventListener("keydown", this.onGesture, { capture: true });
   }
 
-  /** Must run inside a user gesture: the context is created and resumed synchronously here. */
+  /** The visitor's attention (pointer, keys, wheel) feeds the ten-minute settle while the sound plays. */
+  private listen(on: boolean): void {
+    if (on === this.listening) return;
+    this.listening = on;
+    for (const t of ATTENTION_EVENTS) {
+      if (on) addEventListener(t, this.onInput, { capture: true, passive: true });
+      else removeEventListener(t, this.onInput, { capture: true });
+    }
+  }
+
+  /** Must run inside a user gesture: the context is created (once per mount) and resumed synchronously here. */
   private start(): void {
     if (this.disposed) return;
-    if (this.ac) { this.resumeContext(this.ac); return; }
-    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    let ac: AudioContext;
-    try {
-      if (!Ctor) throw new Error("Audio unavailable");
-      ac = new Ctor({ latencyHint: "playback" });
-    } catch { this.failed = true; this.emit(); return; }
-    this.ac = ac;
-    ac.addEventListener("statechange", this.onState);
-    this.starting = true;
+    this.cancelStop();
+    let ac = this.ac;
+    if (!ac) {
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      try {
+        if (!Ctor) throw new Error("Audio unavailable");
+        // the hardware rate (no sampleRate option: resampling a whole graph costs more than it saves)
+        ac = new Ctor({ latencyHint: "playback" });
+      } catch { this.failed = true; this.emit(); return; }
+      this.ac = ac;
+      ac.addEventListener("statechange", this.onState);
+    }
     this.resumeContext(ac);
+    if (this.amb) this.amb.fadeIn();
+    else if (!this.starting) this.load(ac);
+  }
+
+  /** Loads the synth and its world reader (lazy chunks) and builds the ambience on `ac`. */
+  private load(ac: AudioContext): void {
+    this.starting = true;
+    this.emit();
     void Promise.all([import("./ambience"), import("./feed")]).then(([{ Ambience }, { Feeder }]) => {
-      if (this.ac !== ac) return;
+      if (this.ac !== ac || this.disposed || this.amb) return;
       this.starting = false;
-      if (this.disposed || !this.on) { this.stop(); return; }
+      // switched off while loading: the next toggle-on builds it
+      if (!this.on) { this.emit(); return; }
       this.amb = new Ambience(ac, { paused: document.hidden || ac.state !== "running" || this.failed });
       this.feeder = new Feeder(this.ctx, this.amb);
       this.lastInput = performance.now();
-      for (const t of ATTENTION_EVENTS) addEventListener(t, this.onInput, { capture: true, passive: true });
       this.tune();
       this.reconcile();
     }).catch(() => {
       if (this.ac !== ac) return;
-      this.stop();
+      this.teardown();
       this.failed = true;
       this.emit();
     });
@@ -270,11 +308,50 @@ class Controller implements SoundController {
     if (i) this.music?.set({ night: i.night ?? 0, storm: i.storm ?? 0, rain: i.rain ?? 0, attention: i.attention ?? 1 });
   }
 
+  private cancelStop(): void {
+    const t = this.stopTimers;
+    if (!t) return;
+    clearTimeout(t.fade); clearTimeout(t.trim); clearTimeout(t.close);
+    this.stopTimers = null;
+  }
+
+  /**
+   * The visitor turned the sound off: fade STOP_FADE_MS, pause every JS clock, then SUSPEND the context (never
+   * close it here). A minute later the ambience trims its idle PCM; ten minutes later everything is released.
+   * Turning the sound back on before then cancels both and resumes the same context.
+   */
   stop(): void {
+    if (this.disposed) return;
     this.transition++;
     this.disarm();
     this.pausePolling();
-    for (const t of ATTENTION_EVENTS) removeEventListener(t, this.onInput, { capture: true });
+    this.listen(false);
+    this.failed = false;
+    this.musicFailed = false;
+    const ac = this.ac;
+    if (!ac) { this.emit(); return; }
+    // the music is released now (the master fade covers it); the ambience, its beds and the bank stay
+    this.tune();
+    this.cancelStop();
+    const running = ac.state === "running" && !document.hidden;
+    if (running) this.amb?.fadeOut(STOP_FADE_MS / 1000);
+    this.amb?.pause();
+    const fade = window.setTimeout(() => {
+      if (this.on || this.ac !== ac || ac.state === "closed") return;
+      void ac.suspend().catch(() => undefined);
+    }, running ? STOP_FADE_MS : 0);
+    const trim = window.setTimeout(() => { if (!this.on) this.amb?.trim(); }, TRIM_AFTER_MS);
+    const close = window.setTimeout(() => { if (!this.on) this.teardown(); }, CLOSE_AFTER_MS);
+    this.stopTimers = { fade, trim, close };
+    this.emit();
+  }
+
+  /** Releases the ambience, the music, the feeder and the context, at once and without a fade. */
+  private teardown(): void {
+    this.transition++;
+    this.cancelStop();
+    this.pausePolling();
+    this.listen(false);
     this.feeder?.dispose(); this.feeder = null;
     const amb = this.amb, ac = this.ac, music = this.music;
     this.amb = null; this.ac = null; this.music = null;
@@ -282,12 +359,9 @@ class Controller implements SoundController {
     this.failed = false;
     this.musicFailed = false;
     ac?.removeEventListener("statechange", this.onState);
-    const fade = !this.disposed && !document.hidden;
-    if (music) void music.dispose(fade);
-    if (amb) {
-      this.retiring.add(amb);
-      void amb.dispose(fade).finally(() => this.retiring.delete(amb));
-    } else if (ac) void ac.close().catch(() => undefined);
+    if (music) void music.dispose(false);
+    if (amb) void amb.dispose(false);
+    if (ac && ac.state !== "closed") void ac.close().catch(() => undefined);
     this.emit();
   }
 
@@ -296,8 +370,7 @@ class Controller implements SoundController {
     this.disposed = true;
     this.disarm();
     document.removeEventListener("visibilitychange", this.onVisibility);
-    this.stop();
-    for (const amb of this.retiring) void amb.dispose(false);
+    this.teardown();
     this.listeners.clear();
     if (this.ctx.services.get("sound") === this) this.ctx.services.delete("sound");
   }

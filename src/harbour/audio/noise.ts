@@ -1,27 +1,32 @@
-/** Seeded stereo bed preparation; no source may start until both channels and their seam are ready. */
-export function* fillNoise(buf: AudioBuffer, color: "white" | "pink", rnd: () => number): Generator<void> {
-  const n = buf.length, sr = buf.sampleRate, slice = 6144;
-  for (let ch = 0; ch < 2; ch++) {
-    const d = new Float32Array(n);
-    let b0 = 0, b1 = 0, b2 = 0;
-    for (let i = 0; i < n; i++) {
-      const w = rnd() * 2 - 1;
-      if (color === "white") d[i] = w * 0.5;
-      else {
-        b0 = 0.99765 * b0 + w * 0.099046; b1 = 0.963 * b1 + w * 0.2965164; b2 = 0.57 * b2 + w * 1.0526913;
-        d[i] = (b0 + b1 + b2 + w * 0.1848) * 0.11;
-      }
-      if ((i % slice) === slice - 1) yield;
-    }
-    const f = Math.min(sr >> 1, n >> 3);
-    for (let i = 0; i < f; i++) {
-      const a = (i / f) * Math.PI * 0.5;
-      d[n - f + i] = d[n - f + i] * Math.cos(a) + d[i] * Math.sin(a);
-      if ((i % slice) === slice - 1) yield;
-    }
-    for (let i = 0; i < n; i += slice) {
-      buf.copyToChannel(d.subarray(i, i + slice), ch, i);
-      if (n > slice) yield;
+/**
+ * The noise beds are the engine's NoisePool (engine/noise-pool.ts): five co-prime seamless mono loops. This
+ * module only re-exports it, plus `fillNoise`, a small adapter that fills an AudioBuffer of any length/rate
+ * from the SAME generator (one stream per channel), so no second noise synthesiser exists in production.
+ */
+
+import { NOISE_SLICE, synthNoiseLoop, type NoiseColour, type NoiseKind } from "./engine/noise-pool";
+
+export {
+  buildNoisePoolSync, createNoisePoolGenerator, FOAM_STEREO_OFFSET_SEC, NOISE_POOL_BYTES, NOISE_RMS, NOISE_SEAM_SEC,
+  NOISE_SLICE, NOISE_SPECS, noiseBytes, noiseFrames, synthNoiseLoop,
+  type NoiseColour, type NoiseKind, type NoisePool, type NoiseSpec,
+} from "./engine/noise-pool";
+
+/** Per-channel stream labels, so a stereo fill is two independent (decorrelated) loops. */
+const CHANNEL_KIND: readonly NoiseKind[] = ["foamPink", "windPink", "rainPink", "seaBrown", "windLowBrown"];
+
+/**
+ * Fill `buf` with a seamless loop of `colour` noise (normalised to NOISE_RMS), each channel its own seeded
+ * stream; yields every ≤ NOISE_SLICE samples of work and copies in ≤ NOISE_SLICE chunks.
+ */
+export function* fillNoise(buf: AudioBuffer, colour: NoiseColour, seed: number): Generator<void> {
+  const seconds = buf.length / buf.sampleRate;
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const kind = CHANNEL_KIND[ch % CHANNEL_KIND.length]!;
+    const d = yield* synthNoiseLoop({ kind, colour, seconds, sampleRate: buf.sampleRate }, (seed + Math.imul(ch, 0x9e3779b9)) >>> 0);
+    for (let i = 0; i < d.length; i += NOISE_SLICE) {
+      buf.copyToChannel(d.subarray(i, Math.min(d.length, i + NOISE_SLICE)), ch, i);
+      yield;
     }
   }
 }
