@@ -51,8 +51,10 @@ export const bundleBudgets = {
     // swoops, Waterline Rail, Chase mode, sticky wheel classifier, place-index, live Harbour Dispatch, Three-Point
     // Maritime Folio HUD, Atlas island cartouches, Eight Views, flying Guide): measured 1,481,283 B raw / 484,561 B
     // gzip. Cap = measured + 5%, rounded up.
-    maxRawBytes: 1_555_348,
-    maxGzipBytes: 508_790,
+    // Tightened 2026-12-16 (Phases 0–3 overhaul: lazy UI mount/recorder/KeyList, LOD-first fleet, v2 world/sky/
+    // post/life retirement): measured 1,149,670 B raw / 378,700 B gzip. Cap = measured + ~5%.
+    maxRawBytes: 1_210_000,
+    maxGzipBytes: 400_000,
     required: true,
   },
   detailPanels: {
@@ -65,8 +67,10 @@ export const bundleBudgets = {
     // actions, Peg Equilibrium Gauge, Chain Split & Fleet Composition strips, single consolidated verification footer,
     // and civic set-piece folio cards for Stroll Garden, Pharos Crag, Civic Acropolis & Heptastadion Arch): measured
     // 184,510 B raw / 56,995 B gzip. Cap = measured + 5%, rounded up.
-    maxRawBytes: 193_736,
-    maxGzipBytes: 59_845,
+    // Tightened 2026-12-16 (Phase 2: compacted 135-entry cemetery narratives split into lazy chunk beside prelaunch):
+    // measured 118,720 B raw / 35,050 B gzip. Cap = measured + ~8%.
+    maxRawBytes: 130_000,
+    maxGzipBytes: 38_000,
     required: true,
   },
   renderer: {
@@ -150,11 +154,10 @@ export const aggregateBudgets = {
   // entry, harbour-app, DetailPanels, vendor-rendering, CSS, Total JS gzip (1,093,608 B vs 1,116,436 B cap), and all
   // first-frame byte caps pass inside existing ceilings while aggregate Total JS raw reached 3,473,998 B (+1,253 B over
   // the 2026-11-26 ceiling). Re-baselined maxJsRawBytes to measured + 5%, rounded up; maxJsGzipBytes unchanged.
-  // Phase 1 (2026-12-16): splitting mount/KeyList/recorder out of harbour-app cut critical harbour-app by
-  // -81.4 KiB gzip (496.1 -> 414.7 KiB) and firstFrameBrotliBodyBytes by -789 KB (-25.1%); separate gzip
-  // dictionaries + worker/LOD-split code add +0.5 KiB to aggregate Total JS before Phase 3 retires v2.
-  maxJsRawBytes: 3_647_698,
-  maxJsGzipBytes: 1_140_000,
+  // Phase 3 (2026-12-16): retiring dead v2 world/sky/post/life code lowered Total JS to 3,352.8 KiB raw /
+  // 1,030.3 KiB gzip (1,055,027 B) even with 43 new frozen obituaries. Tightened downward to measured + ~5%.
+  maxJsRawBytes: 3_525_000,
+  maxJsGzipBytes: 1_110_000,
 };
 
 export const forbiddenBundleChunks = [

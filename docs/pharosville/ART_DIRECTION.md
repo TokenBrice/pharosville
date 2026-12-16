@@ -96,18 +96,10 @@ questions and [CONTRACTS.md](./CONTRACTS.md) for the limits.
 
 ## Authorship
 
-The island build owns the shore, terrain, walkways, vegetation placements,
-civic anchors and remaining town. The fleet generators own near and distant
-hulls, rigs and emblem placement. Preserve their manifests and the authored
-collision envelopes. In the browser, the kit in `src/harbour/world/garden/`
-constructs the west bank, planted court, twelve waterfront parcels below
-the Ethereum colonnade and upper town. Merge them before ground sampling
-so illumination, contact, depth and shadows agree.
-
-The quay uses one placement plan for the street. Review the visibility and
-shade data in `src/harbour/world/garden/quay-shade.json`. At 214 m inspect
-the arcades, lane clearance and view through the awnings to the court.
-Inspect window and lantern anchors again at night.
+The archipelago compiler (`scripts/harbour/archipelago/`) owns the three world
+cells, fairways, flora, groundcover, occlusion BVH and port plazas. The fleet
+generators own near and distant hulls, rigs and emblem placement. Preserve
+their manifests and the authored collision envelopes.
 
 The registered day and night references are [the golden-hour poster](../../public/harbour/poster-1600.webp)
 and [the night poster](../../public/harbour/poster-night-1600.webp). Both use
