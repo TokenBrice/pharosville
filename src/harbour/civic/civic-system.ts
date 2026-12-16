@@ -59,8 +59,8 @@ export interface CivicService {
   /** The Burn's activity 0..1 (the audio layer's furnace; 0 while banked / stale). */
   readonly burnRate: number;
   readonly shipyard: ReadonlyArray<{ id: string; symbol: string; name: string; phase: string | null; expectedLaunchDate: string | null; milestones: PrelaunchMilestone[]; slot: string | null; stage: HullStage; launched: boolean }>;
-  /** The UI's yard book (ui/yard.ts reads coins + hullPosition). */
-  readonly yard: { coins: unknown[]; hullPosition(id: string): readonly [number, number, number] | null };
+  /** The UI's yard book (ui/yard.ts reads coins + hullPosition); absent until the deferred shipyard finishes building. */
+  readonly yard: { coins: unknown[]; hullPosition(id: string): readonly [number, number, number] | null } | undefined;
   readonly pickables: readonly CivicPickable[];
   /** Loaded plot roots by plot id (e.g. the identity layer dresses crest_panel / flag_pole_top; readings hoists the storm signal on anchors.signal). */
   readonly plots: ReadonlyMap<string, { kind: string; root: THREE.Object3D; nodes: ReadonlyMap<string, THREE.Object3D>; anchors?: Record<string, unknown> }>;
@@ -313,11 +313,12 @@ export class CivicSystem implements WorldSystem {
   private yardRows: unknown[] = [];
   private yardRowsFor = -1;
   private yardBook(): CivicService["yard"] {
+    if (!this.yard) return undefined;
     if (this.yardRowsFor !== this.version) {
       this.yardRowsFor = this.version;
-      this.yardRows = (this.yard?.hulls ?? []).filter((h) => !h.launched).map((h) => ({ ...h.coin, milestones: [], phase: h.coin.launchPhase, stage: h.stage, slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null }));
+      this.yardRows = this.yard.hulls.filter((h) => !h.launched).map((h) => ({ ...h.coin, milestones: [], phase: h.coin.launchPhase, stage: h.stage, slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null }));
     }
-    const hulls = this.yard?.hulls ?? [];
+    const hulls = this.yard.hulls;
     return { coins: this.yardRows, hullPosition: (id: string) => hulls.find((h) => h.coin.id === id && !h.launched)?.position ?? null };
   }
 
