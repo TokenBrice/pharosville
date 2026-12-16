@@ -39,8 +39,9 @@
  *                           + Storage.clearDataForOrigin(all) for the target origin, so the visit is a first visit
  *     [--igpu]              use the 'igpu' capture profile (headless ANGLE on GL/EGL: the AMD Raphael iGPU, a
  *                           laptop-class proxy); refuses unless the GPU string is AMD/Radeon. Combine with --uncapped.
- *   With any of these (or always), the report carries `load`: `firstFrameNavMs` (navigation start -> first live
- *   world frame, as seen by a rAF poll), the engine's own `firstFrameMs` (engine construction -> first frame),
+ *   With any of these (or always), the report carries `load`: `engineStartNavMs` (navigation start -> `pv:engine-start`),
+ *   `firstFrameNavMs` (navigation start -> first live world frame, as seen by a rAF poll), the engine's own
+ *   `firstFrameMs` (engine construction -> first frame),
  *   the Navigation Timing marks (ttfb, domContentLoaded, load), and `wireBytes` / `wireBytesAtFirstFrame`
  *   (CDP encodedDataLength summed over the page target: on-the-wire bytes incl. headers; cache hits count ~0).
  *     [--reduced-motion]  install the reduced-motion preference before navigation
@@ -436,7 +437,7 @@ const { stats, marks, gpuSamples, cpuProfile, longTasks } = await page.evaluate(
   const stats = JSON.parse(JSON.stringify(window.__harbourStats));
   const info = engine.ctx.renderer.info;
   Object.assign(stats, { textures: info.memory.textures, geometries: info.memory.geometries, programs: info.programs?.length ?? 0 });
-  return { cpuProfile: window.__harbourProf?.snapshot() ?? null, longTasks: window.__harbourLongTasks ?? null, stats, marks: Object.fromEntries(["pv:first-frame", "pv:first-fleet-frame", "pv:first-complete-fleet", "pv:decorations-enabled"].map((name) => [name, performance.getEntriesByName(name).at(-1)?.startTime ?? null])), gpuSamples: (engine.governor.completedGpuSamples?.() ?? []).filter((sample) => sample.frame > range.governorFrameStart && sample.frame <= range.governorFrameEnd) };
+  return { cpuProfile: window.__harbourProf?.snapshot() ?? null, longTasks: window.__harbourLongTasks ?? null, stats, marks: Object.fromEntries(["pv:engine-start", "pv:first-frame", "pv:first-fleet-frame", "pv:first-complete-fleet", "pv:decorations-enabled"].map((name) => [name, performance.getEntriesByName(name).at(-1)?.startTime ?? null])), gpuSamples: (engine.governor.completedGpuSamples?.() ?? []).filter((sample) => sample.frame > range.governorFrameStart && sample.frame <= range.governorFrameEnd) };
 }, timing);
 const gpuValues = gpuSamples.map((sample) => sample.ms).sort((a, b) => a - b);
 const gpuSampleDistribution = { samples: gpuValues.length, population: "bounded retained completed governor samples within the measured frame range", p10Ms: gpuValues.length ? gpuValues[Math.floor(gpuValues.length * 0.1)] : null, p50Ms: gpuValues.length ? gpuValues[Math.floor(gpuValues.length * 0.5)] : null, p95Ms: gpuValues.length ? gpuValues[Math.floor(gpuValues.length * 0.95)] : null };
@@ -513,7 +514,7 @@ const report = {
   p50: pct(0.5), p95: pct(0.95), max: sorted.at(-1) ?? null,
   gpuSampleDistribution,
   timing, gpuPasses, governorDrain, gpuSamples, cpuProfile, longTasks, provenance, capabilities: identity, paced: !!args.paced, navigations, stats, consoleErrors: consoleErrors.slice(0, 20), browserNotices: browserNotices.slice(0, 20),
-  load: { apiLatency: args.snapshot ? "replayed (no live API latency)" : "live", firstFrameNavMs: Math.round(firstFrameNavMs), firstFrameMs: stats?.firstFrameMs ?? null, firstFleetFrameMs: stats?.firstFleetFrameMs ?? null, marks, ...navTiming, wireBytesAtFirstFrame, wireBytes,
+  load: { apiLatency: args.snapshot ? "replayed (no live API latency)" : "live", engineStartNavMs: marks["pv:engine-start"] == null ? null : Math.round(marks["pv:engine-start"]), firstFrameNavMs: Math.round(firstFrameNavMs), firstFrameMs: stats?.firstFrameMs ?? null, firstFleetFrameMs: stats?.firstFleetFrameMs ?? null, marks, ...navTiming, wireBytesAtFirstFrame, wireBytes,
     ...(throttle ? { throttle: args.throttle } : {}), ...(args["cpu-throttle"] ? { cpuThrottle: Number(args["cpu-throttle"]) } : {}), ...(args.cold ? { cold: true } : {}) },
   ...(evalResult === undefined ? {} : { evalResult }),
   ...(args.waterfall ? {

@@ -4,6 +4,10 @@ import { fileURLToPath, URL } from "node:url";
 import { staticDataProjections } from "./scripts/vite/static-data-plugin";
 
 const poseBudget = "src/harbour/sim/pose-budget.test.ts";
+const archipelagoTests = [
+  "scripts/harbour/archipelago/archipelago.test.ts",
+  "scripts/harbour/archipelago/botany.test.ts",
+];
 
 export default defineConfig({
   plugins: [staticDataProjections(), react()],
@@ -30,6 +34,15 @@ export default defineConfig({
           "shared/**/*.test.ts",
           "tests/qa/**/*.test.mjs",
         ],
+      } },
+      // The archipelago compiler and botany kit build whole worlds and GLB manifests;
+      // keep their explicit 120 s budget so slower CI runners never flake.
+      { extends: true, test: {
+        name: "archipelago",
+        sequence: { groupOrder: 2 },
+        include: archipelagoTests,
+        testTimeout: 120_000,
+        hookTimeout: 120_000,
       } },
     ],
     setupFiles: ["./src/test-setup.ts"],

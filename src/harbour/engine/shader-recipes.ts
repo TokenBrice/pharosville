@@ -6,7 +6,7 @@ import { createWorldUniforms } from "./uniforms";
 import { seasonWeights } from "../season/calendar";
 import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
 import { HouseFlags } from "../fleet/house-flags";
-import { OCEAN_VERT, OCEAN_FRAG } from "../ocean/ocean-material";
+import { OCEAN_VERT, OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { WAKE_DECAY_RGBA_FRAG, WAKE_STATIONARY_VERT, WAKE_STATIONARY_FRAG } from "../ocean/wake";
 import { WAKE_COLLAR_VERT, WAKE_COLLAR_FRAG } from "../ocean/wake-collars";
 import { WAKE_RIBBON_VERT, WAKE_RIBBON_FRAG } from "../ocean/wake-ribbons";
@@ -20,6 +20,12 @@ import { SCRUB_FRAG } from "./post";
 import { chainedKitMaterial, posedDepthMaterial } from "../life/figure-kit";
 import { CONTACT_FRAG, CONTACT_VERT } from "../world/contact-shadows";
 import { createGroundCoverMaterial } from "../world/groundcover-shader";
+import { WoodblockMaterials } from "../world/woodblock-materials";
+import { WoodblockSkyDome } from "../sky/woodblock-sky";
+import { HiddenKeylinePass, WoodblockCompositePass, WoodblockMRTPass } from "./woodblock-post";
+import { SailReflectionSystem } from "../ocean/sail-reflections";
+import { Waterfalls } from "../world/waterfalls";
+import type { WaterfallAnchorV3 } from "../layout/types";
 
 export type GeometryMode = "static" | "instanced" | "batched";
 export interface ShaderRecipe {
@@ -129,5 +135,75 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     beamPass.recompile(); emit("beam/shimmer-shaft", beamPass.fullscreenMaterial); beamPass.dispose();
     const fxaa = new EffectPass(camera, new FXAAEffect());
     fxaa.recompile(); emit("post/fxaa", fxaa.fullscreenMaterial); fxaa.dispose();
+
+    // v2.1 woodblock press: surface, sea, sky, MRT/keyline post and ink-writing overlays, Full and Low (HB_LITE).
+    const wbMats = new WoodblockMaterials(u, {
+      uPoolTex: { value: texture }, uPoolBounds: { value: new THREE.Vector4() }, uLampFar: { value: 1 },
+    });
+    try {
+      const surfaces = [
+        ["arch", wbMats.surface("arch", { objectId: 8 }), "static"],
+        ["arch-pattern", wbMats.surface("arch", { objectId: 8, patternAttr: true }), "static"],
+        ["arch-instanced", wbMats.surface("arch", { objectAttr: true }), "instanced"],
+        ["terrain", wbMats.surface("terrain"), "static"],
+        ["foliage", wbMats.surface("foliage", { map: texture, alphaCut: 0.5 }), "static"],
+        ["emissive", wbMats.surface("emissive", { role: "lantern" }), "static"],
+        ["veg", wbMats.surface("foliage", { veg: true }), "instanced"],
+        ["groundcover", wbMats.groundCover(), "instanced"],
+      ] as const;
+      for (const lite of [false, true]) {
+        wbMats.setLite(lite);
+        for (const [name, material, geometry] of surfaces) emit(`woodblock/${name}/${lite ? "low" : "full"}`, material, geometry);
+      }
+    } finally { wbMats.dispose(); }
+    for (const lite of [false, true]) {
+      // Mirrors OceanSystem's woodblock material: HB_LITE arrives through onBeforeCompile at draw time.
+      const material = new THREE.ShaderMaterial({ vertexShader: OCEAN_VERT, fragmentShader: OCEAN_FRAG_WOODBLOCK });
+      material.customProgramCacheKey = () => `hb_ocean_wb_${Number(lite)}`;
+      material.onBeforeCompile = (shader) => { if (lite) shader.defines = { ...shader.defines, HB_LITE: "" }; };
+      emit(`woodblock/sea/${lite ? "low" : "full"}`, material);
+      material.dispose();
+    }
+    const sky = new WoodblockSkyDome();
+    try {
+      for (const lite of [false, true]) {
+        sky.setLite(lite);
+        emit(`woodblock/sky/${lite ? "low" : "full"}`, sky.material);
+      }
+    } finally { sky.dispose(); }
+    const wbCamera = new THREE.PerspectiveCamera();
+    const mrt = new WoodblockMRTPass(new THREE.Scene(), wbCamera);
+    try {
+      emit("woodblock-post/blit", mrt.fullscreenMaterial as THREE.Material);
+      const composite = new WoodblockCompositePass(mrt, wbCamera);
+      try {
+        for (const lite of [false, true]) {
+          composite.setLite(lite);
+          emit(`woodblock-post/composite/${lite ? "low" : "full"}`, composite.fullscreenMaterial as THREE.Material);
+        }
+      } finally { composite.dispose(); }
+    } finally { mrt.dispose(); }
+    const keyline = new HiddenKeylinePass();
+    try { emit("woodblock-post/keyline", keyline.material); } finally { keyline.dispose(); }
+    const sail = new SailReflectionSystem();
+    try {
+      for (const lite of [false, true]) {
+        sail.setLite(lite);
+        emit(`sail-reflections/${lite ? "low" : "full"}`, sail.material, "instanced");
+      }
+    } finally { sail.dispose(); }
+    const anchor: WaterfallAnchorV3 = {
+      id: "garden", top: [-160, 10.6, 67.5], bottom: [-160, 0, 70.6], widthM: 3.5, mistOrigin: [-160, 0.4, 72.6],
+    };
+    const falls = new Waterfalls([anchor]);
+    try {
+      for (const lite of [false, true]) {
+        falls.setLite(lite);
+        for (const material of falls.materials) {
+          const part = material.name === "hb_wb_mist" ? "mist" : "ribbon";
+          emit(`waterfalls/${part}/${lite ? "low" : "full"}`, material);
+        }
+      }
+    } finally { falls.dispose(); }
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }
 }

@@ -22,7 +22,8 @@
  * Stop them: node scripts/harbour/shared-browser.mjs stop
  */
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const ROOT = "/var/tmp/harbour-capture";
@@ -53,20 +54,43 @@ async function tryConnect(port) {
   try { return await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 3000 }); } catch { return null; }
 }
 
-/** mkdir-based lock with stale-owner recovery. Returns a release function. */
+/** Read the owner PID from a lock directory; 0 when it is missing or malformed. */
+async function readLockOwner(dir) {
+  const pid = Number.parseInt(await readFile(`${dir}/pid`, "utf8").catch(() => ""), 10);
+  return Number.isInteger(pid) && pid > 0 ? pid : 0;
+}
+
+/**
+ * Lock with stale-owner recovery. Returns a release function.
+ *
+ * The PID file is written into a unique temp directory first and the complete
+ * directory is renamed into place atomically, so another process never sees a
+ * lock without its complete owner PID (a half-written PID could not be checked
+ * with `kill(pid, 0)` and could wedge stale recovery).
+ */
 async function lock(name, timeoutMs) {
   const dir = `${ROOT}/${name}.lock`;
   const deadline = Date.now() + timeoutMs;
   await mkdir(ROOT, { recursive: true });
   for (;;) {
+    const tmp = `${ROOT}/.${name}.lock.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
     try {
-      await mkdir(dir);
-      await writeFile(`${dir}/pid`, String(process.pid));
-      return async () => { await rm(dir, { recursive: true, force: true }); };
-    } catch {
-      const owner = Number(await readFile(`${dir}/pid`, "utf8").catch(() => "0"));
+      await mkdir(tmp);
+      try {
+        await writeFile(`${tmp}/pid`, String(process.pid));
+        await rename(tmp, dir);
+      } catch (error) {
+        await rm(tmp, { recursive: true, force: true });
+        throw error;
+      }
+      return async () => {
+        if (await readLockOwner(dir) === process.pid) await rm(dir, { recursive: true, force: true });
+      };
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY", "ENOTDIR"].includes(error?.code)) throw error;
+      const owner = await readLockOwner(dir);
       if (owner && !alive(owner)) { await rm(dir, { recursive: true, force: true }); continue; }
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${name} (held by pid ${owner})`);
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${name} (held by pid ${owner})`, { cause: error });
       await sleep(250 + Math.random() * 250);
     }
   }

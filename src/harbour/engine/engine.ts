@@ -150,6 +150,8 @@ export class Engine {
   private readonly onSceneAddition = () => { if (this.booted) this.preparation.invalidate(); };
 
   constructor(readonly container: HTMLElement) {
+    // Cold-start telemetry: navigation start -> Engine construction. Idempotent: a remount never moves this mark.
+    if (!performance?.getEntriesByName?.("pv:engine-start")?.length) performance?.mark?.("pv:engine-start");
     let renderer: THREE.WebGLRenderer;
     try { renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, depth: true, powerPreference: "high-performance" }); }
     catch (cause) { throw new BootFailure("graphics-buffers", { cause }); }

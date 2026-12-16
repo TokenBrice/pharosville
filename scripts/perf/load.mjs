@@ -82,7 +82,7 @@ const evaluate = `(async () => {
   while (window.__pvLoad.posterRemovedMs == null && performance.now() < deadline) await new Promise(r => setTimeout(r, 25));
   const mark = name => performance.getEntriesByName(name, "mark")[0]?.startTime ?? null;
   return {
-    ...window.__pvLoad, firstFrameMs: mark("pv:first-frame"), firstFleetFrameMs: mark("pv:first-fleet-frame"),
+    ...window.__pvLoad, engineStartNavMs: mark("pv:engine-start"), firstFrameMs: mark("pv:first-frame"), firstFleetFrameMs: mark("pv:first-fleet-frame"),
     completeFleetMs: mark("pv:first-complete-fleet"), decorationsEnabledMs: mark("pv:decorations-enabled"),
     renderedRevision: window.__harbourStats?.renderedRevision ?? null,
     renderedBoats: window.__harbourStats?.renderedBoats ?? null,
@@ -119,7 +119,7 @@ function distribution(numbers) {
   const sorted = numbers.filter(Number.isFinite).sort((a, b) => a - b), n = sorted.length;
   return n ? { n, median: (sorted[Math.floor((n - 1) / 2)] + sorted[Math.floor(n / 2)]) / 2, min: sorted[0], max: sorted[n - 1] } : { n: 0, median: null, min: null, max: null };
 }
-const metrics = ["posterLoadedMs", "firstFrameMs", "firstFleetFrameMs", "completeFleetMs", "controlsReadyMs", "decorationsEnabledMs", "crossfadeStartMs", "posterRemovedMs", "wireBytes", "requests", "true304Count"];
+const metrics = ["posterLoadedMs", "engineStartNavMs", "firstFrameMs", "firstFleetFrameMs", "completeFleetMs", "controlsReadyMs", "decorationsEnabledMs", "crossfadeStartMs", "posterRemovedMs", "wireBytes", "requests", "true304Count"];
 let exitCode = 0;
 outer: for (let round = 1; round <= runs; round++) {
   for (const config of selected) for (const arm of arms) {
@@ -144,11 +144,11 @@ outer: for (let round = 1; round <= runs; round++) {
       try {
         const report = JSON.parse(await readFile(`${base}.json`, "utf8"));
         const observed = report.evalResult;
-        if (!observed || [observed.firstFrameMs, observed.firstFleetFrameMs, observed.crossfadeStartMs, observed.posterRemovedMs].some((n) => !Number.isFinite(n))
-          || !(observed.renderedRevision > 0) || !(observed.renderedBoats > 0)) throw new Error("Missing first/fleet marks, rendered fleet revision, crossfade or poster removal; not a valid load sample");
+        if (!observed || [observed.engineStartNavMs, observed.firstFrameMs, observed.firstFleetFrameMs, observed.crossfadeStartMs, observed.posterRemovedMs].some((n) => !Number.isFinite(n))
+          || !(observed.renderedRevision > 0) || !(observed.renderedBoats > 0)) throw new Error("Missing engine-start/first/fleet marks, rendered fleet revision, crossfade or poster removal; not a valid load sample");
         const rows = (report.waterfall ?? []).filter((row) => row.fullUrl?.startsWith(new URL(target.url).origin + "/"));
         if (!rows.length) throw new Error("Missing site waterfall; cannot report true network status/bytes");
-        Object.assign(sample, { status: "PASS", firstFrameMs: observed.firstFrameMs, firstFleetFrameMs: observed.firstFleetFrameMs,
+        Object.assign(sample, { status: "PASS", engineStartNavMs: observed.engineStartNavMs, firstFrameMs: observed.firstFrameMs, firstFleetFrameMs: observed.firstFleetFrameMs,
           posterLoadedMs: observed.posterLoadedMs ?? null, controlsReadyMs: observed.controlsReadyMs ?? null,
           completeFleetMs: observed.completeFleetMs, decorationsEnabledMs: observed.decorationsEnabledMs,
           crossfadeStartMs: observed.crossfadeStartMs, posterRemovedMs: observed.posterRemovedMs,
@@ -156,7 +156,7 @@ outer: for (let round = 1; round <= runs; round++) {
           wireBytes: rows.reduce((sum, row) => sum + (row.wire ?? 0), 0), requests: rows.length,
           true304Count: rows.filter((row) => (row.networkStatus ?? row.trueStatus ?? row.status) === 304).length,
           boot: report.stats?.boot ?? null, gpu: report.gpu, waterfall: rows, resources: observed.resources });
-        console.log(`${id}: fleet ${Math.round(sample.firstFleetFrameMs)} ms; crossfade ${Math.round(sample.crossfadeStartMs)} ms; removed ${Math.round(sample.posterRemovedMs)} ms${sample.contended ? " [CONTENDED]" : ""}`);
+        console.log(`${id}: engine ${Math.round(sample.engineStartNavMs)} ms; fleet ${Math.round(sample.firstFleetFrameMs)} ms; crossfade ${Math.round(sample.crossfadeStartMs)} ms; removed ${Math.round(sample.posterRemovedMs)} ms${sample.contended ? " [CONTENDED]" : ""}`);
       } catch (error) { sample.error = error.message; exitCode = 1; }
     }
   }
