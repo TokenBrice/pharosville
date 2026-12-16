@@ -4,9 +4,9 @@ import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
 import { ChainSplit, chainLogo, Crest, DEWS_INK, FleetStrip, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
-import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, wreckFormLine, type Whereabouts } from "./facts";
+import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, wreckFormLine, type Whereabouts } from "./facts";
 import { age, bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
-import { coveragePercent, hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
+import { coverageLabel, hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
 import { presentationCopy, usePresentation } from "./presentation";
 import { psiObservations, psiChange, psiRange, type PsiObservation } from "./charts";
 import { truthCopy } from "./truth-copy";
@@ -22,13 +22,13 @@ const STAGE_WORD = { keel: "keel", ribs: "frames", planked: "planks", painted: "
 
 const signed = (v: number) => (v < 0 ? MINUS : "") + Math.abs(v).toFixed(2);
 import { stormTrend } from "../weather/director";
-import { usePresence, useStore, useSticky, useUI, useUISlice } from "./hooks";
+import { usePresence, useStore, useSticky, useUISlice } from "./hooks";
 import { getFeed, getLayout, getLighthouse, titanName, type PickHit } from "./services";
 import { footprintBounds, frameSubject, usableSpace } from "./camera-moves";
 import { nextPort, selectPlace, SET_PIECES, shortPort } from "./PortolanStrip";
 import * as THREE from "three";
 import type { HarbourUIStore } from "./store";
-import { DEV_OVERRIDE_KEYS, TIDE_SLACK_PCT } from "../readings/bind";
+import { DEV_OVERRIDE_KEYS } from "../readings/bind";
 import { DayBook } from "./DayBook";
 import { DecorativeCalendar } from "./DecorativeCalendar";
 import { usePanelSpace } from "./panel-space";
@@ -118,7 +118,7 @@ function panelSources(store: HarbourUIStore, hit: PickHit): EndpointKey[] {
           : hit.id === "pharos" || hit.id === "chartroom" ? ["stability"]
             : hit.id === "shoals" ? ["stablecoins", "pegSummary"] : hit.id === "storm-mast" ? ["stablecoins", "stress"]
               : hit.id === "mint" || hit.id === "burn" || hit.id === "customs-house" || hit.id === "tide-board" ? ["mintBurn"]
-                : hit.id === "tide-gauge" ? ["chains"] : hit.id === "registry" ? ["stablecoins", "safetyGrades"]
+                : hit.id === "registry" ? ["stablecoins", "safetyGrades"]
                   : hit.id === "warehouse" || hit.id === "reserve-anchorage" ? ["stablecoins"]
                     : hit.id === "pharos-crag" ? ["stability"] : [];
   return sources;
@@ -180,7 +180,7 @@ const fundsWord = (n: number) => `${n} tokenized ${n === 1 ? "fund" : "funds"}`;
 
 function PanelContent({ hit, titleRef }: { hit: PickHit; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
   const store = useStore();
-  const { model } = useUI();
+  const model = useUISlice((s) => s.model);
   if (hit.kind === "boat") {
     const b = model?.boats.find((x) => x.id === hit.id);
     if (b?.state === "wrecked" && deadRecords().has(b.id)) return <ObituaryPanel id={b.id} titleRef={titleRef} />;
@@ -203,7 +203,6 @@ function PanelContent({ hit, titleRef }: { hit: PickHit; titleRef: React.RefObje
     case "far-ports": return <FarPortsPanel model={model} titleRef={titleRef} />;
     case "the-roads": return <RoadsPanel titleRef={titleRef} />;
     case "harbourmaster": return <HarbourmasterPanel titleRef={titleRef} />;
-    case "tide-gauge": return <TidePanel model={model} titleRef={titleRef} />;
     case "chartroom": return <ChartRoomPanel model={model} titleRef={titleRef} />;
     case "keeperslog": return <KeepersLogPanel model={model} titleRef={titleRef} />;
     case "registry": return <RegistryPanel model={model} titleRef={titleRef} />;
@@ -256,7 +255,7 @@ function SupplyReading({ b, model }: { b: Boat; model: HarbourModel | null }) {
 
 function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
   const store = useStore();
-  useUI();
+  useUISlice((s) => s.tick);
   const w = store.whereaboutsOf(b.id);
   const model = store.getSnapshot().model;
   const meta = b.fundMeta, backedIds = meta?.backedIds ?? [], liveAdapters = new Set(meta?.liveAdapterBackedIds ?? []);
@@ -308,7 +307,7 @@ function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
 
 function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
   const store = useStore();
-  useUI(); // re-render on tick: whereabouts change
+  useUISlice((s) => s.tick); // re-render on tick: whereabouts change
   if (isTokenizedFund(b)) return <FundPanel b={b} titleRef={titleRef} />;
   const w = store.whereaboutsOf(b.id, true);
   const peg = ((raw(store, "pegSummary")?.coins as Raw[] | undefined) ?? []).find((c) => c.id === b.id) ?? null;
@@ -659,7 +658,7 @@ function CustomsPanel({ model, titleRef }: P) {
 
 function StormPanel({ model, titleRef }: P) {
   const store = useStore();
-  useUI(); // re-render on tick: the front crosses in about a minute
+  useUISlice((s) => s.tick); // re-render on tick: the front crosses in about a minute
   const wx = store.ctx.services.get("weather");
   const trend = stormTrend(wx?.state.front ?? null);
   const recovered = wx?.recoveryLine ?? null;
@@ -673,7 +672,7 @@ function StormPanel({ model, titleRef }: P) {
         <Freshness model={model} source="stress" />
         <Freshness model={model} source="stablecoins" />
 
-        {w?.band && <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}{w.coverage != null && `, covering ${coveragePercent(w.coverage)}% of tracked supply`}.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>}
+        {w?.band && <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}{w.coverage != null && `, covering ${coverageLabel(w.coverage)} of tracked supply`}.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>}
         <p className="hb-caption">{alertCountLine(model)}</p>
         <Sec title="Alerts">
           {alerts.length ? <BoatList rows={alerts.map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{supplyFigure(b)}</em></>, value: <span className="hb-band" style={{ "--band": DEWS_INK[b.dews!] } as React.CSSProperties}>{titleCase(b.dews!)} {Math.round(b.dewsScore ?? 0)}</span> }))} />
@@ -817,7 +816,7 @@ function FarPortsPanel({ model, titleRef }: P) {
 
 function HarbourmasterPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
-  const { model } = useUI();
+  const model = useUISlice((s) => s.model);
   const s = store.ctx.services.get("sim");
   return (
     <>
@@ -843,36 +842,6 @@ function HarbourmasterPanel({ titleRef }: { titleRef: P["titleRef"] }) {
         <DayBook open={store.getSnapshot().selected?.id === "harbourmaster"} />
         <Scenery>
         <p className="hb-why">Boats follow deterministic schedules shared by visitors.</p>
-        </Scenery>
-      </div>
-    </>
-  );
-}
-
-/** The tide gauge's DOM twin: the same /api/chains figure the water column stands at, plus the 24 h and 30 d. */
-function TidePanel({ model, titleRef }: P) {
-  const t = model?.readings.tide;
-  const ch = (v: number | null | undefined) => <b className={v == null ? "" : v > 0.0005 ? "hb-up" : v < -0.0005 ? "hb-down" : ""}>{v == null ? "Comparison unavailable." : pctChange(v)}</b>;
-  const slack = t?.change7d != null && Math.abs(t.change7d * 100) < TIDE_SLACK_PCT;
-  return (
-    <>
-      <Head kicker="Landmark · the harbour wall" title="Tide Gauge" sub="all stablecoin supply, week on week" titleRef={titleRef} />
-      <div className="hb-panel-body">
-        <Freshness model={model} source="chains" />
-        {!t?.available || t.change7d == null ? <p className="hb-why">The gauge is dry: there is no supply-change reading. It never shows slack water by default.</p> : (
-          <>
-            <div className="hb-big hb-num">{pctChange(t.change7d)}<small>over 7 d</small></div>
-
-            <div className="hb-changes">
-              <div><span className="hb-sc">24 h</span>{ch(t.change24h)}</div>
-              <div><span className="hb-sc">7 d</span>{ch(t.change7d)}</div>
-              <div><span className="hb-sc">30 d</span>{ch(t.change30d)}</div>
-            </div>
-            <p className="hb-caption">{TIDE_RULE}</p>
-          </>
-        )}
-        <Scenery>
-            <p className="hb-why">The water on the gauge stands at the week’s change in all stablecoin supply: above the datum when it grew, below when it shrank{slack ? "; this week it is slack water, at the datum" : ""}.</p>
         </Scenery>
       </div>
     </>
@@ -1040,7 +1009,7 @@ function BuildStages({ coins, current }: { coins?: readonly YardCoin[]; current?
 
 function ShipyardPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
-  const { model } = useUI();
+  const model = useUISlice((s) => s.model);
   const coins = yardCoins(store.ctx);
   const gone = launchedFromYard(model).filter((g) => !coins.some((c) => c.id === g.id));
   const groups = groupYard(coins);
@@ -1118,7 +1087,7 @@ function YardCoinPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }
 
 function RoadsPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
-  useUI(); // re-render on tick: boats come and go
+  useUISlice((s) => s.tick); // re-render on tick: boats come and go
   const here = store.boatsInZone("the-roads") ?? [];
   // the v3 archipelago's "roads" polygon is the Red Passage strait; older harbours keep Ethereum's outer mooring field
   if (getLayout(store.ctx)?.version === 3) return (

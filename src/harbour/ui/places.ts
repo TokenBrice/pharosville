@@ -45,7 +45,7 @@ export const CIVIC_PANEL_ID: Record<string, string> = {
 
 /** Height of each civic model's tag anchor above its plot (m; the civic manifest's tallest features). */
 export const CIVIC_TOP: Record<string, number> = {
-  mint: 33, burn: 22, shipyard: 22, customs: 30, registry: 18, chartroom: 12, stormstation: 22, harbourmaster: 26, keeperslog: 10, "harbour-office": 17,
+  mint: 18.2, burn: 16.5, shipyard: 22, customs: 23.6, registry: 22.6, chartroom: 8.8, stormstation: 30, harbourmaster: 24.3, keeperslog: 10, "harbour-office": 17,
 };
 export const civicTop = (kind: string) => CIVIC_TOP[kind] ?? CIVIC_TOP[kind.split(":")[0]] ?? 14;
 
@@ -53,7 +53,7 @@ export const civicTop = (kind: string) => CIVIC_TOP[kind] ?? CIVIC_TOP[kind.spli
 export const PLACE_NAME: Record<string, string> = {
   mint: "The Mint", burn: "The Burn", slipway: "The Shipyard", "customs-house": "Customs House", registry: "The Registry",
   chartroom: "The Chart Room", "storm-mast": "Storm-signal Station", harbourmaster: "Harbourmaster’s Office", keeperslog: "The Keeper’s Log",
-  pharos: "The Pharos", "harbour-tug": "Harbour tug", shoals: "The Shoals", "far-ports": "The Far Ports", "wreck-cove": "Wreck Cove", "the-roads": "The Roads",
+  pharos: "The Pharos", "harbour-tug": "Harbour tug", shoals: "The Shoals", "far-ports": "The Far Ports", "wreck-cove": "Wreck Cove", "the-roads": "The Red Passage",
   warehouse: "Bonded Warehouse", "reserve-anchorage": "Reserve Anchorage",
   "stroll-garden": "Stroll Garden", "pharos-crag": "Pharos Crag", "civic-acropolis": "Civic Acropolis", "heptastadion-arch": "Heptastadion Arch",
 };

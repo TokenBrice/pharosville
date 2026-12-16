@@ -24,7 +24,7 @@ import { yardCoins, yardHullPosition } from "./yard";
 /** Landmarks read as areas on the water (polygon / footprint hit), not as buildings. */
 const AREA_ZONE: Record<string, string> = { shoals: "shoals", "wreck-cove": "wreckCove", "far-ports": "farPorts", "reserve-anchorage": "reserveAnchorage" };
 /** Purely decorative landmarks are not offered for picking at all (they would only add noise). */
-const SKIP = new Set(["breakwater"]);
+const SKIP = new Set(["breakwater", "tide-gauge"]);
 /** Wrecks answer the pointer only from this close (px per m at the cove): further out, the cove zone does. */
 const WRECK_MIN_PPM = 3.6;
 /** A post's reach below its lantern (m): the nameboard hangs on it, between the lantern and the sand. */
@@ -82,6 +82,9 @@ export class AnalyticPicking implements PickingService {
   private rect = { left: 0, top: 0, width: 1, height: 1 };
   private index = new Map<string, number>();
   private indexIds: readonly string[] | null = null;
+  /** Layout's civic panel ids, refreshed only when the cached plot list changes (no Set per pick). */
+  private readonly civicIds = new Set<string>();
+  private civicIdsFor: readonly CivicPlot[] | null = null;
 
   private readonly observer: ResizeObserver | undefined;
   private rectDirty = true;
@@ -243,7 +246,15 @@ export class AnalyticPicking implements PickingService {
     let lmBest: PickHit | null = null, lmScore = 1;
     const plots = civicPlots(L);
     // a civic model stands where the old landmark stood: the plot answers for that id
-    const civicIds = new Set(plots.map((pl) => CIVIC_PANEL_ID[pl.kind]).filter(Boolean));
+    if (this.civicIdsFor !== plots) {
+      this.civicIds.clear();
+      for (const pl of plots) {
+        const id = CIVIC_PANEL_ID[pl.kind];
+        if (id) this.civicIds.add(id);
+      }
+      this.civicIdsFor = plots;
+    }
+    const civicIds = this.civicIds;
     for (const pl of plots) {
       const [x, y, z] = pl.position;
       this.project(x, y, z, a);
@@ -270,8 +281,8 @@ export class AnalyticPicking implements PickingService {
 
     // ground: the surface the ray really meets (island height field: terrain, quays, roofs), then the
     // pier decks. Only a pier deck or a hamlet is that harbour; open water is only ever a sea area.
-    const r = this.ctx.renderer.domElement.getBoundingClientRect();
-    ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    const r = this.rect;
+    ndc.set(((clientX - r.left) / (r.width || 1)) * 2 - 1, -((clientY - r.top) / (r.height || 1)) * 2 + 1);
     ray.setFromCamera(ndc, this.ctx.camera);
     const ground = getGround(this.ctx), bvh = occlusionSources(this.ctx).occlusion;
     const onLand = bvh ? this.solidSurface(ray.ray, bvh, L.seaLevel, hitPt) : ground ? this.surface(ray.ray, ground, L.seaLevel, hitPt) : null;
@@ -434,6 +445,23 @@ export class AnalyticPicking implements PickingService {
     return out.sort(rankCandidates);
   }
 
+  /**
+   * One boat's analytic candidate (direct, because the fleet's exact picker already hit its rendered hull): the
+   * Atlas "meant" radius stays exact without projecting every boat a second time.
+   */
+  fleetBoatCandidate(id: string, clientX: number, clientY: number): BoatCandidate | null {
+    const sim = getSim(this.ctx), L = this.layout, i = this.boatIndex(id);
+    if (!sim || !L || i < 0) return null;
+    this.begin();
+    const x = sim.pose.position[i * 3], z = sim.pose.position[i * 3 + 2];
+    const cls = sim.model.boats[i]?.hullClass ?? "boat";
+    const top = (L.deckY ?? 1.2) + (L.hull.mastAboveDeck[cls] ?? 8);
+    const a = this.project(x, 0.6, z, PA), b = this.project(x, top, z, PB);
+    const radius = (L.hull.loa[cls] ?? 10) * 0.32 * this.ppm(x, 0, z);
+    const distance = segDist(clientX, clientY, a.x, a.y, b.x, b.y);
+    return { id, direct: true, distance, radius, depth: this.ctx.camera.position.distanceTo(v.set(x, 0.6, z)) };
+  }
+
   private occluded(x: number, y: number, z: number): boolean {
     return isPointOccluded(occlusionSources(this.ctx), this.ctx.camera.position, x, y, z);
   }
@@ -538,7 +566,7 @@ export class AnalyticPicking implements PickingService {
   groundAt(clientX: number, clientY: number): [number, number, number] | null {
     const L = this.layout;
     this.begin();
-    const r = this.ctx.renderer.domElement.getBoundingClientRect();
+    const r = this.rect;
     ndc.set(((clientX - r.left) / (r.width || 1)) * 2 - 1, -((clientY - r.top) / (r.height || 1)) * 2 + 1);
     ray.setFromCamera(ndc, this.ctx.camera);
     plane.constant = -(L?.seaLevel ?? 0);
@@ -652,19 +680,10 @@ export class UIPicking implements PickingService {
   endFrame(): void { this.own.endFrame(); }
   dispose(): void { this.own.dispose(); }
 
-  private candidates(clientX: number, clientY: number, coarse: boolean): BoatCandidate[] {
-    const candidates = this.own.boatCandidates(clientX, clientY, coarse);
-    const hit = getWorldPicking(this.ctx)?.pick(clientX, clientY);
-    if (hit?.kind === "boat") {
-      const candidate = candidates.find((c) => c.id === hit.id);
-      if (candidate) candidate.direct = true;
-      else candidates.push({ id: hit.id, direct: true, distance: 0, depth: 0 });
-    }
-    return candidates.sort(rankCandidates);
-  }
-
   choices(clientX: number, clientY: number): PickHit[] {
-    const candidates = this.candidates(clientX, clientY, true);
+    // The fleet's exact rendered-hull pick is already a direct hit: no chooser and no analytic all-boat scan.
+    if (getWorldPicking(this.ctx)?.pick(clientX, clientY)?.kind === "boat") return [];
+    const candidates = this.own.boatCandidates(clientX, clientY, true);
     if (candidates[0]?.direct) return [];
     // at Atlas a place under the finger answers before a crowd of flecks (no chooser)
     if (this.own.atlasAltitude && candidates.length && !AnalyticPicking.meant(candidates[0]) && this.own.pickPlaces(clientX, clientY)) return [];
@@ -672,7 +691,13 @@ export class UIPicking implements PickingService {
   }
 
   pick(clientX: number, clientY: number, coarse = false): PickHit | null {
-    return this.own.resolve(this.candidates(clientX, clientY, coarse)[0], clientX, clientY);
+    const fleet = getWorldPicking(this.ctx)?.pick(clientX, clientY);
+    if (fleet?.kind === "boat") {
+      const candidate = this.own.fleetBoatCandidate(fleet.id, clientX, clientY)
+        ?? { id: fleet.id, direct: true, distance: 0, depth: 0 };
+      return this.own.resolve(candidate, clientX, clientY);
+    }
+    return this.own.resolve(this.own.boatCandidates(clientX, clientY, coarse)[0], clientX, clientY);
   }
 
   hoverInfo(hit: PickHit): PlaceHoverInfo | null { return this.own.hoverInfo(hit); }

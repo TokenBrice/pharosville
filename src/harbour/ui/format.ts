@@ -14,9 +14,19 @@ export function money(n: number | null | undefined, opts: { signed?: boolean } =
   const s = opts.signed ? sign(n) : n < 0 ? MINUS : "";
   const unit = (v: number, u: string) => `${s}$${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)}${u}`;
   if (a >= 1e12) return unit(a / 1e12, "T");
-  if (a >= 1e9) return a / 1e9 >= 100 ? `${s}$${(a / 1e9).toFixed(1)}B` : unit(a / 1e9, "B");
-  if (a >= 1e6) return unit(a / 1e6, "M");
-  if (a >= 1e3) return unit(a / 1e3, "K");
+  if (a >= 1e9) {
+    const v = a / 1e9;
+    if (v >= 100) return Number(v.toFixed(1)) >= 1000 ? unit(a / 1e12, "T") : `${s}$${v.toFixed(1)}B`;
+    return unit(v, "B");
+  }
+  if (a >= 1e6) {
+    const v = a / 1e6;
+    return Number(v.toFixed(0)) >= 1000 ? unit(a / 1e9, "B") : unit(v, "M");
+  }
+  if (a >= 1e3) {
+    const v = a / 1e3;
+    return Number(v.toFixed(0)) >= 1000 ? unit(a / 1e6, "M") : unit(v, "K");
+  }
   return `${s}$${a.toFixed(0)}`;
 }
 

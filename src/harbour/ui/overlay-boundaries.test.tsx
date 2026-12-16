@@ -21,15 +21,18 @@ vi.mock("./hooks", () => ({
 beforeEach(() => { harness.preload.mockReset(); harness.state.ledgerOpen = true; vi.spyOn(console, "error").mockImplementation(() => {}); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it("retains controls after a rejected detail import and offers reload without retrying the rejected identity", async () => {
-  harness.preload.mockRejectedValue(new Error("chunk unavailable"));
+it("recovers a rejected detail import by retrying with a fresh lazy identity", async () => {
+  harness.preload.mockRejectedValueOnce(new Error("chunk unavailable")).mockResolvedValueOnce({ default: () => <div>Recovered details</div> });
   render(<HarbourUI />);
   await screen.findByRole("heading", { name: "These details could not load. The harbour is still available." });
   expect(screen.getByRole("button", { name: "PharosVille" })).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByRole("heading"));
   expect(screen.getByRole("button", { name: "Reload page" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Retry details" })).toBeNull();
   expect(harness.preload).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Retry details" }));
+  await screen.findByText("Recovered details");
+  expect(harness.preload).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("heading", { name: "These details could not load. The harbour is still available." })).toBeNull();
   fireEvent.keyDown(window, { key: "?" });
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Help and controls" }));
   fireEvent.click(screen.getByRole("dialog", { name: "Help and controls" }).querySelector("button")!);

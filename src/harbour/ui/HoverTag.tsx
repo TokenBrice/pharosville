@@ -4,7 +4,7 @@ import { boatFact, harbourFact, landmarkFact, LAUNCH_HOVER, wreckFact } from "./
 import { deadSummaries, FAMILIES } from "../model/obituary";
 import { placeName } from "./places";
 import { expectedLabel, PHASE_NAME, yardCoins } from "./yard";
-import { useFrame, useFrameWrite, usePresence, useStore, useSticky, useUI } from "./hooks";
+import { useFrame, useFrameWrite, usePresence, useStore, useSticky, useUISlice } from "./hooks";
 import { getFeed, getLayout, sameHit, titanName, type PickHit, type ScreenPoint } from "./services";
 import { devicePx, setStyle, tagPlacement, useMeasurements } from "./measurements";
 import { LANDMARK_ENDPOINT } from "../readings/bind";
@@ -32,8 +32,9 @@ const crestOf = (hex: string | null | undefined): string | null => !hex ? null :
  * record, so only tag other hits.
  */
 export function HoverTag({ overlayRef }: { overlayRef?: RefObject<LabelBox> | undefined }) {
-  const { hover, selected, tick } = useUI();
-  void tick; // re-render each second: a boat's whereabouts change as it sails
+  const hover = useUISlice((s) => s.hover);
+  const selected = useUISlice((s) => s.selected);
+  useUISlice((s) => s.tick); // re-render each second: a boat's whereabouts change as it sails
   const shownHit = sameHit(hover, selected) ? null : hover;
   const [mounted, shown] = usePresence(shownHit != null, 160);
   const hit = useSticky(shownHit);
@@ -43,7 +44,7 @@ export function HoverTag({ overlayRef }: { overlayRef?: RefObject<LabelBox> | un
 
 function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | undefined; hit: PickHit; shown: boolean }) {
   const store = useStore();
-  const { model } = useUI();
+  const model = useUISlice((s) => s.model);
   const ref = useRef<HTMLDivElement>(null);
   const pt = useRef<ScreenPoint>({ x: 0, y: 0, visible: false });
   const measurements = useMeasurements();

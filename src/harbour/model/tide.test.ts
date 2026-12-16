@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { landmarkFact, PANEL_LANDMARKS, tideFact } from "../ui/facts";
+import { landmarkFact, PANEL_LANDMARKS } from "../ui/facts";
 import { buildHarbourModel } from "./build";
 import type { HarbourPayloads } from "./types";
 
@@ -16,17 +16,18 @@ describe("tide gauge DOM twin (/api/chains global change, FRACTIONS)", () => {
   it("is unknown (never slack) without a payload, and labels a stale one", () => {
     const none = buildHarbourModel({}, NOW, { dead: [] });
     expect(none.readings.tide.available).toBe(false);
-    expect(tideFact(none)).toBe("no supply reading");
     const stale = buildHarbourModel(chains({ globalChange7dPct: 0.012 }, "stale"), NOW, { dead: [] });
     expect(stale.readings.tide.stale).toBe(true);
-    expect(tideFact(stale)).toBe("all supply +1.20% over 7 d · stale");
   });
-  it("hover fact quotes the percentage the gauge stands at; non-finite reads as missing", () => {
+  it("non-finite weekly change reads as missing", () => {
     const m = buildHarbourModel(chains({ globalChange7dPct: -0.0038 }), NOW, { dead: [] });
-    expect(landmarkFact("tide-gauge", m, null).fact).toBe("all supply −0.38% over 7 d");
+    expect(m.readings.tide.change7d).toBeCloseTo(-0.0038, 6);
     const bad = buildHarbourModel(chains({ globalChange7dPct: Number.NaN }), NOW, { dead: [] });
     expect(bad.readings.tide.change7d).toBeNull();
-    expect(tideFact(bad)).toBe("no supply reading");
   });
-  it("opens a panel on click", () => expect(PANEL_LANDMARKS.has("tide-gauge")).toBe(true));
+  it("retires the invisible tide-gauge hotspot and panel", () => {
+    const m = buildHarbourModel(chains({ globalChange7dPct: -0.0038 }), NOW, { dead: [] });
+    expect(PANEL_LANDMARKS.has("tide-gauge")).toBe(false);
+    expect(landmarkFact("tide-gauge", m, null)).toEqual({ fact: "", decorative: true });
+  });
 });

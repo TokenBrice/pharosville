@@ -50,8 +50,9 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
   const capturing = useUISlice((s) => s.capturing);
   const palette = useUISlice((s) => s.palette);
   const ledgerOpen = useUISlice((s) => s.ledgerOpen);
-  // Keep mounted after first use so each panel retains its existing close/presence semantics.
-  const [DetailPanels] = useState(() => lazy(preloadDetails));
+  // Keep mounted after first use so each panel retains its existing close/presence semantics; a retry mints a fresh
+  // lazy identity because React caches a rejected loader on the old one (detail-chunk failures recover without reload).
+  const [DetailPanels, setDetailPanels] = useState(() => lazy(preloadDetails));
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcuts, setShortcuts] = useState(readShortcuts);
   const root = useRef<HTMLDivElement>(null);
@@ -167,7 +168,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
       <ChartLabels overlays={overlays} tagBox={tagBox} />
       <HoverTag overlayRef={tagBox} />
       <CornerMark />
-      {detailsStarted && <SectionErrorBoundary name="harbour-details"
+      {detailsStarted && <SectionErrorBoundary name="harbour-details" onRetry={() => setDetailPanels(() => lazy(preloadDetails))}
         fallback={(retry, attempts) => (ledgerOpen || searchOpen || selected) && <OverlayFailure scope="details" retry={retry} attempts={attempts} close={() => {
           if (searchOpen) closeSearch();
           if (selected) closePanel();

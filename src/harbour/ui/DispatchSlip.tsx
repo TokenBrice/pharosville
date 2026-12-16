@@ -31,7 +31,7 @@ export function readDispatch(model: HarbourModel | null): Dispatch {
   const core = (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked");
   const current = (k: Parameters<typeof sourceTruth>[1]) => sourceTruth(model, k).state === "current";
   const p = model?.readings.psi;
-  const psi = p?.lit && p.score != null && Number.isFinite(p.score) && current("stability") ? { score: p.score, band: p.band ?? null } : null;
+  const psi = p?.lit && !p.stale && p.score != null && Number.isFinite(p.score) && current("stability") ? { score: p.score, band: p.band ?? null } : null;
   const alerts = current("stress") ? core.filter((b) => b.dews && SEVERITY[b.dews] >= SEVERITY.ALERT)
     .sort((a, b) => SEVERITY[b.dews!] - SEVERITY[a.dews!] || (b.dewsScore ?? 0) - (a.dewsScore ?? 0)) : null;
   const depegs = current("pegSummary") ? core.filter((b) => b.activeDepeg)

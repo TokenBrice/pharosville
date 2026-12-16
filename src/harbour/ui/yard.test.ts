@@ -96,7 +96,7 @@ describe("P6 places", () => {
     expect(seaZones(L).some((z) => z.kind === "roads")).toBe(true);
     expect(officeChain(L, "harbour-office:hyperliquid-l1")).toBe("Hyperliquid L1");
     expect(officeChain(L, "mint")).toBeNull();
-    expect(placeName(L, "the-roads")).toBe("The Roads");
+    expect(placeName(L, "the-roads")).toBe("The Red Passage");
     expect(placeName(L, "warehouse")).toBe("Bonded Warehouse");
     expect(placeName(L, "reserve-anchorage")).toBe("Reserve Anchorage");
     for (const id of ["mint", "burn", "slipway", "chartroom", "keeperslog", "the-roads", "warehouse", "reserve-anchorage"]) expect(PANEL_LANDMARKS.has(id)).toBe(true);

@@ -7,7 +7,7 @@ vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.curre
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import * as textures from "../ocean/textures";
-import { LighthouseSystem } from "./lighthouse-system";
+import { LighthouseSystem, type LighthouseService } from "./lighthouse-system";
 import { WoodblockMaterials } from "./woodblock-materials";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -68,6 +68,36 @@ describe("LighthouseSystem woodblock material swap", () => {
     let mirrorCasters = 0;
     mirror.traverse((o) => { if (o.castShadow) mirrorCasters++; });
     expect(mirrorCasters).toBe(0);
+
+    // continuous lit level for the beam's fade, and the v3 woodblock beacon glass driven by the reading binder
+    const service = services.get("lighthouse") as LighthouseService;
+    service.setLitLevel?.(0.35);
+    expect(service.litLevel).toBe(0.35);
+    expect(service.lit).toBe(false);
+    service.setLit(true);
+    expect(service.litLevel).toBe(1);
+    expect(service.lit).toBe(true);
+    service.setLitLevel?.(2);
+    expect(service.litLevel).toBe(1);
+    const glass = root.getObjectByName("beacon_glass") as THREE.Mesh;
+    expect(glass).toBeTruthy();
+    expect(glass.castShadow).toBe(false);
+    const lensMat = glass.material as THREE.ShaderMaterial;
+    expect(lensMat).toBeInstanceOf(THREE.ShaderMaterial);
+    expect(lensMat.name).toBe("hb_pharos_lens_wb");
+    expect(lensMat.fragmentShader).toContain("uPharosLens");
+    const lens = lensMat.uniforms.uPharosLens.value as THREE.Color;
+    service.setLens?.("#FFB04A", 1, 0, 0);
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(lens.r).toBeGreaterThan(lens.g);
+    expect(lens.r).toBeGreaterThan(0);
+    const steady = lens.r + lens.g + lens.b;
+    service.setLens?.("#FFB04A", 1, 1, 1);
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(lens.r + lens.g + lens.b).toBeGreaterThan(steady);
+    service.setLens?.("#FFB04A", 0, 0, 0);
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(lens.r + lens.g + lens.b).toBe(0);
 
     system.dispose(ctx);
     expect(release).toHaveBeenCalledOnce();

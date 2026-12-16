@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FAMILIES, FAMILY_ORDER } from "../model/obituary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
-import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, TIDE_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
+import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
 import { bps, causeName, money, supplyFigure, pegName, share, titleCase } from "./format";
 import { Freshness, Logo, stamped } from "./bits";
 import { observedEmpty, readingSentence, qualificationCopy, READING_NAMES, sourceTruth } from "./source-state";
@@ -34,7 +34,24 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
   const selected = useUISlice((s) => s.selected);
   const open = useUISlice((s) => s.ledgerOpen);
   const { tab } = ledger;
-  const setTab = (tab: LedgerTab) => store.updateLedger({ tab, returning: false });
+  const view = ledger.views[tab];
+  const resetKey = `${view.query}\u0000${view.sort.key}\u0000${view.sort.dir}\u0000${JSON.stringify(ledger.filters)}`;
+  const viewScroll = view.scroll, viewRow = view.row;
+  const body = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef(0);
+  const tabRef = useRef<LedgerTab>(tab);
+  const flushScroll = useCallback((which: LedgerTab) => {
+    const el = body.current;
+    const top = el ? el.scrollTop : scrollRef.current;
+    scrollRef.current = top;
+    if (typeof store.updateLedgerView !== "function") return;
+    const persisted = store.getSnapshot?.().ledger?.views[which]?.scroll;
+    if (persisted !== top) store.updateLedgerView(which, { scroll: top });
+  }, [store]);
+  const setTab = (next: LedgerTab) => {
+    if (next !== tab) flushScroll(tab);
+    store.updateLedger({ tab: next, returning: false });
+  };
   const [wide, setWide] = useState(() => innerWidth >= LEDGER_PANES_MIN_PX);
   useEffect(() => {
     const resize = () => setWide(innerWidth >= LEDGER_PANES_MIN_PX);
@@ -42,18 +59,32 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
   }, []);
   const hidden = !open || (!!selected && !wide);
   const sheet = usePanelSpace("ledger", shown && !hidden);
-  const body = useRef<HTMLDivElement>(null);
   const firstFocus = useRef(true);
+  const prevTab = useRef<LedgerTab | null>(null);
+  const prevReset = useRef("");
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => { tabRef.current = tab; }, [tab]);
   useLayoutEffect(() => {
-    if (hidden || !body.current) return;
-    body.current.scrollTop = ledger.views[tab].scroll;
+    const el = body.current;
+    if (hidden || !el) return;
+    if (prevTab.current !== tab || prevReset.current !== resetKey) {
+      prevTab.current = tab;
+      prevReset.current = resetKey;
+      scrollRef.current = viewScroll;
+    }
+    el.scrollTop = scrollRef.current;
     if (ledger.returning) {
-      const row = [...body.current.querySelectorAll<HTMLElement>("[data-row]")].find((el) => el.dataset.row === ledger.views[tab].row);
+      const row = [...el.querySelectorAll<HTMLElement>("[data-row]")].find((r) => r.dataset.row === viewRow);
       (row?.querySelector<HTMLElement>("button") ?? head.current)?.focus({ preventScroll: true });
       store.updateLedger({ returning: false });
     } else if (firstFocus.current) head.current?.focus({ preventScroll: true });
     firstFocus.current = false;
-  }, [tab, hidden, ledger.returning, ledger.views, store]);
+  }, [tab, hidden, ledger.returning, resetKey, viewScroll, viewRow, store]);
+  useLayoutEffect(() => {
+    if (wasOpen.current && !open) flushScroll(tabRef.current);
+    wasOpen.current = open;
+  }, [open, flushScroll]);
+  useEffect(() => () => { flushScroll(tabRef.current); }, [flushScroll]);
   useEffect(() => {
     const legend = () => { setTab("Legend"); head.current?.focus({ preventScroll: true }); };
     addEventListener("harbour:legend", legend);
@@ -85,7 +116,7 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
           ))}
         </div>
       </div>
-      <div ref={body} onScroll={(e) => store.updateLedgerView(tab, { scroll: e.currentTarget.scrollTop })} className="hb-ledger-body" role="tabpanel" id={`hb-tp-${tab}`} aria-labelledby={`hb-tab-${tab}`} tabIndex={0}>
+      <div ref={body} onScroll={(e) => { scrollRef.current = e.currentTarget.scrollTop; }} className="hb-ledger-body" role="tabpanel" id={`hb-tp-${tab}`} aria-labelledby={`hb-tab-${tab}`} tabIndex={0}>
         {tab === "Legend" && <Legend model={model} />}
         {tab === "Coins" && <Coins model={model} />}
         {tab === "Funds" && <Funds model={model} />}
@@ -144,7 +175,7 @@ const LEGEND: Array<{ glyph: ReactNode; title: string; rule: string; more: strin
   },
   {
     glyph: <svg viewBox="0 0 46 34" aria-hidden="true"><circle {...G} cx="16" cy="17" r="6" /><path {...G} d="M16 6v3M16 25v3M5 17h3M24 17h3M8 9l2 2M22 23l2 2M8 25l2-2M22 11l2-2" /><path {...G} d="M36 11a7 7 0 1 0 4 12 6 6 0 0 1-4-12z" /></svg>,
-    title: "Light and time of day", rule: "Light and time of day follow your clock and are decorative.", more: "Night brings windows, riding lights and pier lamps, lit outward from the Pharos at dusk; it carries no data. So are the moon’s phase, meteors, the distance haze, sun shadows on the water, the seasons, the townsfolk and animals, and the trees moving in the wind.",
+    title: "Light and time of day", rule: "Light and time of day follow your clock and are decorative.", more: "Night brings windows, riding lights and pier lamps, lit outward from the Pharos at dusk; it carries no data. So are the moon’s phase, the distance haze, sun shadows on the water, the seasons, the townsfolk and animals, and the trees moving in the wind.",
   },
   {
     glyph: <svg viewBox="0 0 46 34" aria-hidden="true"><path {...G} d="M6 26h14V14l7-5 7 5v12h6" /><path {...G} d="M12 26v-7h6v7M26 17h5v4h-5z" /><path {...G} d="M6 30c6-2 12-2 18 0s10 2 16 0" /></svg>,
@@ -176,7 +207,6 @@ function Legend({ model }: { model: HarbourModel | null }) {
           <li key={l.title}>{l.glyph}<div><b>{l.title}</b><p className="hb-rule">{l.rule}</p><p>{l.more}{l.title === "Sea state" ? ` ${readingSentence(model, "pegSummary")}` : ""}</p></div></li>
         ))}
       </ul>
-      <p className="hb-caption">{TIDE_RULE}</p>
       <p className="hb-caption">{REEF_FLARE_LINE}</p>
       <p className="hb-caption">{CEREMONY_RULE}</p>
       <p className="hb-caption">{stationFact(model)}</p>
@@ -242,7 +272,7 @@ function SortTable<T>({ rows, cols, caption, rowKey, initial, filterOf, noun, hi
         </thead>
         <tbody>
           {shown.map((r) => (
-            <tr key={rowKey(r)} data-row={rowKey(r)} onMouseEnter={() => hitOf && store.hoverLedger(hitOf(r))} onMouseLeave={() => hitOf && store.hoverLedger(null)} onFocus={() => hitOf && store.hoverLedger(hitOf(r))} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) store.hoverLedger(null); }}>{cols.map((c) => <td key={c.key} data-priority={c.priority} className={`${c.num ? "r " : ""}${c.wrap ? "hb-wrap" : ""}`}>{c.cell ? c.cell(r) : String(c.get(r) ?? "—")}</td>)}</tr>
+            <tr key={rowKey(r)} data-row={rowKey(r)} style={{ contentVisibility: "auto", containIntrinsicSize: "auto 36px" }} onMouseEnter={() => hitOf && store.hoverLedger(hitOf(r))} onMouseLeave={() => hitOf && store.hoverLedger(null)} onFocus={() => hitOf && store.hoverLedger(hitOf(r))} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) store.hoverLedger(null); }}>{cols.map((c) => <td key={c.key} data-priority={c.priority} className={`${c.num ? "r " : ""}${c.wrap ? "hb-wrap" : ""}`}>{c.cell ? c.cell(r) : String(c.get(r) ?? "—")}</td>)}</tr>
           ))}
         </tbody>
       </table>
@@ -252,6 +282,17 @@ function SortTable<T>({ rows, cols, caption, rowKey, initial, filterOf, noun, hi
 }
 
 const STATE_WORD: Record<Boat["state"], string> = { circuit: "circuit", moored: "moored", shoals: "Shoals", wrecked: "wrecked", reserve: "Reserve Anchorage" };
+const boatHitOf = (b: Boat): PickHit => ({ kind: "boat", id: b.id });
+const boatRowKey = (b: Boat) => b.id;
+const coinFilterOf = (b: Boat) => `${b.symbol} ${b.name}`;
+const fundFilterOf = (b: Boat, byId: ReadonlyMap<string, Boat>) => `${b.symbol} ${b.name} ${(b.fundMeta?.backedIds ?? []).map((id) => byId.get(id)?.symbol ?? id).join(", ")}`;
+const yardHitOf = (c: YardCoin): PickHit => ({ kind: "yard", id: c.id });
+const yardRowKey = (c: YardCoin) => c.id;
+const yardFilterOf = (c: YardCoin) => `${c.symbol} ${c.name} ${c.phase ?? ""}`;
+const chainHitOf = (h: { chain: string }): PickHit => ({ kind: "harbour", id: h.chain });
+const chainRowKey = (h: { chain: string }) => h.chain;
+const chainFilterOf = (h: { chain: string }) => h.chain;
+const wreckFilterOf = (w: { name: string; symbol: string; cause: string }) => `${w.name} ${w.symbol} ${w.cause}`;
 const locateCol = <T,>(store: ReturnType<typeof useStore>, keyOf: (r: T) => string, labelOf: (r: T) => string, hitOf: (r: T) => PickHit): Col<T> => ({
   key: "locate", label: "Locate", get: keyOf,
   cell: (r) => <button type="button" aria-label={`Locate ${labelOf(r)}`} onClick={() => store.readLedger(hitOf(r), true)}>Locate</button>,
@@ -287,7 +328,7 @@ function Coins({ model }: { model: HarbourModel | null }) {
       <label>Chain <select className="hb-control" value={filters.chain} onChange={(e) => update({ chain: e.target.value })}><option value="">All chains</option>{[...new Set(core.flatMap((b) => b.chainShares.filter((c) => c.usd > 0).map((c) => c.chain)))].sort().map((c) => <option key={c}>{c}</option>)}</select></label>
       <button type="button" className="hb-textbtn" onClick={() => { store.updateLedger({ filters: clearCoinFilters() }); store.updateLedgerView("Coins", { query: "", scroll: 0 }); }}>Clear filters</button>
     </div>
-    {(["stablecoins", "pegSummary", "stress", "safetyGrades", "mintBurn"] as const).map((source) => <Freshness key={source} model={model} source={source} />)}<SortTable rows={rows} total={core.length} hitOf={(b) => ({ kind: "boat", id: b.id })} cols={cols} rowKey={(b) => b.id} caption="Supply and holdings: Supply source; deviation: Peg readings; early warning: Stress readings; grade: Safety grades; flows: Flow readings. Every core stablecoin is one boat. Read record keeps the view; Locate finds it in the harbour." initial={{ key: "supply", dir: -1 }} filterOf={(b) => `${b.symbol} ${b.name}`} noun="coins" /></>;
+    {(["stablecoins", "pegSummary", "stress", "safetyGrades", "mintBurn"] as const).map((source) => <Freshness key={source} model={model} source={source} />)}<SortTable rows={rows} total={core.length} hitOf={boatHitOf} cols={cols} rowKey={boatRowKey} caption="Supply and holdings: Supply source; deviation: Peg readings; early warning: Stress readings; grade: Safety grades; flows: Flow readings. Every core stablecoin is one boat. Read record keeps the view; Locate finds it in the harbour." initial={{ key: "supply", dir: -1 }} filterOf={coinFilterOf} noun="coins" /></>;
 }
 
 function Funds({ model }: { model: HarbourModel | null }) {
@@ -295,6 +336,7 @@ function Funds({ model }: { model: HarbourModel | null }) {
   const funds = useMemo(() => (model?.boats ?? []).filter(isTokenizedFund), [model]);
   const byId = useMemo(() => new Map((model?.boats ?? []).map((b) => [b.id, b])), [model]);
   const backedText = (b: Boat) => (b.fundMeta?.backedIds ?? []).map((id) => byId.get(id)?.symbol ?? id).join(", ");
+  const filterOf = useCallback((b: Boat) => fundFilterOf(b, byId), [byId]);
   const cols = useMemo<Col<Boat>[]>(() => [
     { key: "symbol", label: "Fund", get: (b) => b.symbol, cell: (b) => <span className="hb-wreck-name"><Logo src={b.logo} label={b.symbol} color={b.brandColor} size={20} />{readBtn(store, { kind: "boat", id: b.id }, b.symbol, `${b.symbol}, ${b.name}`)}<em className="hb-trunc" title={b.name}>{b.name !== b.symbol ? b.name : ""}</em></span> },
     { key: "nav", priority: 2, label: "NAV", get: (b) => (b.fundMeta?.navToken === true ? "Accruing NAV" : b.fundMeta?.navToken === false ? "Fixed $1" : "Not stated") },
@@ -309,9 +351,9 @@ function Funds({ model }: { model: HarbourModel | null }) {
     <>
       <p className="hb-caption">Tokenized funds lie in Reserve Anchorage, outside core stablecoin supply totals and Safety Scores.</p>
       <Freshness model={model} source="stablecoins" />
-      <SortTable rows={funds} hitOf={(b) => ({ kind: "boat", id: b.id })} cols={cols} rowKey={(b) => b.id}
+      <SortTable rows={funds} hitOf={boatHitOf} cols={cols} rowKey={boatRowKey}
         caption="Tokenized funds retained as reserve backing under Listing Policy 2.0. Read record keeps the view; Locate finds it in Reserve Anchorage."
-        initial={{ key: "supply", dir: -1 }} filterOf={(b) => `${b.symbol} ${b.name} ${backedText(b)}`} noun="funds" />
+        initial={{ key: "supply", dir: -1 }} filterOf={filterOf} noun="funds" />
       {reviewHold.length > 0 && <p className="hb-caption" style={{ marginTop: 12 }}>Under listing review (outside core totals): {reviewHold.map((r) => `${r.symbol} (${supplyFigure(r)})`).join(", ")}.</p>}
     </>
   );
@@ -332,8 +374,8 @@ function PreLaunch({ coins }: { coins: YardCoin[] }) {
   return (
     <>
       {coins.length === 0 && <p className="hb-empty">No records are awaiting admission to the tracked fleet.</p>}
-      <SortTable rows={coins} hitOf={(c) => ({ kind: "yard", id: c.id })} cols={cols} rowKey={(c) => c.id} caption={`Awaiting admission to the tracked fleet. ${YARD_EXPLANATION}${gone.length ? ` Admitted to the fleet: ${gone.map((c) => c.symbol).join(", ")}.` : ""}`}
-        initial={{ key: "phase", dir: -1 }} filterOf={(c) => `${c.symbol} ${c.name} ${c.phase ?? ""}`} noun="records" />
+      <SortTable rows={coins} hitOf={yardHitOf} cols={cols} rowKey={yardRowKey} caption={`Awaiting admission to the tracked fleet. ${YARD_EXPLANATION}${gone.length ? ` Admitted to the fleet: ${gone.map((c) => c.symbol).join(", ")}.` : ""}`}
+        initial={{ key: "phase", dir: -1 }} filterOf={yardFilterOf} noun="records" />
       <p className="hb-caption" style={{ marginTop: 12 }}>Bundled admission records; see sources for dates. <a className="hb-out" href={UPCOMING_URL} target="_blank" rel="noopener noreferrer">pharos.watch/upcoming<span aria-hidden="true"> ↗</span><span className="hb-sr"> (opens in a new tab)</span></a></p>
     </>
   );
@@ -351,12 +393,13 @@ function Chains({ model }: { model: HarbourModel | null }) {
     locateCol(store, (h) => h.chain, (h) => h.chain, (h) => ({ kind: "harbour", id: h.chain })),
   ], [store]);
   if (!model?.hasFleet) return <p className="hb-empty">Awaiting data.</p>;
-  return <><Freshness model={model} source="stablecoins" /><Freshness model={model} source="chains" /><p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p><SortTable rows={model.harbours} hitOf={(h) => ({ kind: "harbour", id: h.chain })} cols={cols} rowKey={(h) => h.chain} caption={FAR_PORTS_LINE} initial={{ key: "supply", dir: -1 }} filterOf={(h) => h.chain} noun="chains" /></>;
+  return <><Freshness model={model} source="stablecoins" /><Freshness model={model} source="chains" /><p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p><SortTable rows={model.harbours} hitOf={chainHitOf} cols={cols} rowKey={chainRowKey} caption={FAR_PORTS_LINE} initial={{ key: "supply", dir: -1 }} filterOf={chainFilterOf} noun="chains" /></>;
 }
 
 function Wrecks({ model }: { model: HarbourModel | null }) {
   const store = useStore();
   type W = HarbourModel["readings"]["wrecks"][number];
+  const hitOf = useCallback((w: W) => wreckHit(store, w.id), [store]);
   const cols = useMemo<Col<W>[]>(() => [
     { key: "name", label: "Coin", get: (w) => w.name, cell: (w) => <>{readBtn(store, wreckHit(store, w.id), w.name, w.name)} <em>{w.symbol !== w.name ? w.symbol : ""}</em></> },
     { key: "date", label: "Died", get: (w) => w.deathDate, cell: (w) => wreckDate(w.deathDate) },
@@ -365,5 +408,5 @@ function Wrecks({ model }: { model: HarbourModel | null }) {
     { key: "peak", label: "Peak", num: true, get: (w) => w.peakMcap, cell: (w) => money(w.peakMcap) },
     locateCol(store, (w) => w.name, (w) => w.symbol, (w) => wreckHit(store, w.id)),
   ], [store]);
-  return <SortTable hitOf={(w) => wreckHit(store, w.id)} rows={model?.readings.wrecks ?? []} cols={cols} rowKey={(w) => w.id} caption="The grey hulks of Wreck Cove." initial={{ key: "date", dir: -1 }} filterOf={(w) => `${w.name} ${w.symbol} ${w.cause}`} noun="wrecks" />;
+  return <SortTable hitOf={hitOf} rows={model?.readings.wrecks ?? []} cols={cols} rowKey={(w) => w.id} caption="The grey hulks of Wreck Cove." initial={{ key: "date", dir: -1 }} filterOf={wreckFilterOf} noun="wrecks" />;
 }

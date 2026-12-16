@@ -40,15 +40,26 @@ export function coveragePercent(share: number): number {
   return share === 1 ? 100 : Math.min(99.99, Number((share * 100).toFixed(2)));
 }
 
+/** Coverage text for captions: non-zero coverage that would round to 0% never reads as no coverage. */
+export function coverageLabel(share: number): string {
+  const pct = coveragePercent(share);
+  return share > 0 && pct === 0 ? "<1%" : `${pct}%`;
+}
+
 export function readingSentence(model: HarbourModel | null, key: EndpointKey): string {
   const observed = coverage(model, key);
   const share = observed?.share;
   const truth = sourceTruth(model, key);
+  const partial = !!observed?.count && share != null && share < 1;
+  const pct = partial && share != null ? coveragePercent(share) : null;
+  // A tiny positive coverage that rounds to 0% is disclosed as partial, never as zero coverage.
+  const tiny = partial && share != null && share > 0 && pct === 0;
   const sentence = truthCopy({ kind: "reading", reading: READING_NAMES[key],
     truth: observed?.count === 0 && truth.state === "current" ? ABSENT : truth,
-    ...(observed?.count && share != null && share < 1 ? { coveragePct: coveragePercent(share) } : {}),
+    ...(partial && !tiny && pct != null ? { coveragePct: pct } : {}),
   });
-  return observed?.count && share == null ? `${sentence} Supply coverage unavailable.` : sentence;
+  const withCoverage = tiny ? `${READING_NAMES[key]}: partial. Observed across <1% of tracked supply. ${sentence}` : sentence;
+  return observed?.count && share == null ? `${sentence} Supply coverage unavailable.` : withCoverage;
 }
 
 export function observedEmpty(model: HarbourModel | null, reading: "shoals" | "alerts"): string {
@@ -73,4 +84,13 @@ function subscribeClock(fn: () => void): () => void {
   }
   return () => { listeners.delete(fn); if (!listeners.size) { clearInterval(timer); timer = undefined; } };
 }
-export const useReadingNow = (): number => useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
+/** Never report a clock older than the timestamp guard's own: a payload arriving between 60 s ticks must not look
+ *  future-dated to report/digest reads (`truth.ts`), which flipped currentSource false for up to a minute. */
+function clampedClock(tick: number): number {
+  const current = Date.now();
+  return current > tick ? current : tick;
+}
+export const useReadingNow = (): number => {
+  const tick = useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
+  return clampedClock(tick);
+};

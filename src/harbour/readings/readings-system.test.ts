@@ -90,3 +90,54 @@ it("flies the storm signal's first installed reading at once, on a fresh load an
     window.history.replaceState(null, "", "/");
   }
 });
+
+it("binds v3 landmarks immediately and drives the v3 Pharos lens through the lighthouse service without scene scans", async () => {
+  const now = 1_790_000_000_000, camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 100, 200); camera.lookAt(0, 90, 0); camera.updateMatrixWorld();
+  const scene = new THREE.Scene();
+  const getByName = vi.spyOn(scene, "getObjectByName");
+  const lensCalls: Array<[unknown, unknown, unknown, unknown]> = [];
+  const lh = {
+    period: 12, sweepAngle: () => 0, lanternPosition: new THREE.Vector3(0, 90, 0),
+    setSweep: vi.fn(), setLitLevel: vi.fn(), setLampColor: vi.fn(), hold: vi.fn(),
+    setLens: (...args: unknown[]) => { lensCalls.push(args as [unknown, unknown, unknown, unknown]); },
+  };
+  const payloads: HarbourPayloads = {
+    stability: {
+      data: { current: { score: 55, band: "TREMOR" } },
+      meta: { updatedAt: now / 1000 - 60, ageSeconds: 60, status: "fresh" },
+      fetchedAtMs: now,
+    },
+  };
+  const services = new Map<string, unknown>([
+    ["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }],
+    ["layout", { version: 3 }],
+    ["lighthouse", lh],
+    ["feed", { payloads }],
+  ]);
+  const ctx = { camera, services, scene, uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
+  const motion = ensureMotionService(ctx); motion.setStill(true);
+  const readings = new ReadingsSystem(); await readings.init(ctx);
+  const update = (dt: number, time: number) => {
+    services.set("model", buildHarbourModel(payloads, time));
+    readings.update({ delta: dt, elapsed: (time - now) / 1000, nowMs: time }, ctx);
+  };
+  try {
+    for (let i = 0; i < 12; i++) update(0.5, now + i * 500);
+    expect(getByName).not.toHaveBeenCalled();
+    const live = lensCalls.at(-1)!;
+    expect(live[0]).toBe("#FFB04A");                       // TREMOR → amber band colour
+    expect(Number(live[1])).toBeGreaterThan(0.99);         // eased lit level
+    expect(Number(live[2])).toBeGreaterThan(0.9);          // day caution share
+    expect(Number(live[3])).toBeGreaterThan(0.9);          // sweep-facing day flash
+    // a stale stability reading fades the lens dark
+    (payloads.stability as unknown as { meta: { updatedAt: number; ageSeconds: number; status: string } }).meta = {
+      updatedAt: now / 1000 - 7200, ageSeconds: 7200, status: "stale",
+    };
+    for (let i = 0; i < 10; i++) update(0.5, now + 20_000 + i * 500);
+    expect(getByName).not.toHaveBeenCalled();
+    expect(Number(lensCalls.at(-1)![1])).toBeLessThan(0.01);
+  } finally {
+    readings.dispose(ctx); motion.dispose();
+  }
+});

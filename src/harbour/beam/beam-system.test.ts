@@ -16,11 +16,14 @@ interface BeamHarness { SH: { uShAmt: THREE.Uniform<number> }; U: { uIntensity: 
 const LANTERN = new THREE.Vector3(0, 90, 0);
 
 /** A beam over a fake engine: no renderer, the shared noise texture pre-seeded, a lighthouse service and a motion flag. */
-async function beamWorld(opts: { lit?: boolean; reduced?: boolean; night?: number; v3?: boolean; psiLit?: boolean | null } = {}) {
+async function beamWorld(opts: { lit?: boolean; litLevel?: number; reduced?: boolean; night?: number; v3?: boolean; psiLit?: boolean | null } = {}) {
   const camera = new THREE.PerspectiveCamera(25, 1.6, 1, 5000);
   const uniforms = createWorldUniforms();
   uniforms.uNight.value = opts.night ?? 0;
-  const lighthouse = { lanternPosition: LANTERN.clone(), sweepAngle: () => 0.4, period: 12, lit: opts.lit ?? true, flicker: 1 };
+  const lighthouse = {
+    lanternPosition: LANTERN.clone(), sweepAngle: () => 0.4, period: 12, lit: opts.lit ?? true, flicker: 1,
+    ...(opts.litLevel != null ? { litLevel: opts.litLevel } : {}),
+  };
   // the readings' PSI (null: no readings service yet, the boot state); default a lit reading
   const readings = { psi: { lit: opts.psiLit ?? true } };
   const services = new Map<string, unknown>([
@@ -236,6 +239,38 @@ describe("v3 bronze-mirror heliograph", () => {
     const sunOff = beamSun(live);
     expect(sunOff.x + sunOff.y + sunOff.z).toBe(0);
     live.beam.dispose(live.ctx);
+  });
+});
+
+describe("continuous lantern level", () => {
+  beforeEach(() => vi.stubGlobal("location", { search: "" }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("multiplies shaft, halo and sea swath visibility by litLevel instead of snapping at lit > 0.5", async () => {
+    const full = await beamWorld({ night: 1, lit: true, litLevel: 1 });
+    const half = await beamWorld({ night: 1, lit: false, litLevel: 0.5 });
+    const off = await beamWorld({ night: 1, lit: false, litLevel: 0 });
+    const a = full.look(at(730)), b = half.look(at(730)), c = off.look(at(730));
+    expect(a.intensity).toBeGreaterThan(0.002);
+    expect(b.intensity).toBeGreaterThan(0);
+    expect(b.intensity).toBeCloseTo(a.intensity * 0.5, 5);
+    expect(c.intensity).toBe(0);
+    const halo = (w: typeof full) => w.ctx.scene.getObjectByName("beam-halo") as THREE.Mesh;
+    expect(halo(full).visible).toBe(true);
+    expect(halo(half).visible).toBe(true);
+    expect(halo(off).visible).toBe(false);
+    const hu = (halo(half).material as THREE.ShaderMaterial).uniforms;
+    const hf = (halo(full).material as THREE.ShaderMaterial).uniforms;
+    expect(hu.uCore.value).toBeCloseTo(hf.uCore.value * 0.5, 5);
+    expect(hu.uGlow.value).toBeCloseTo(hf.uGlow.value * 0.5, 5);
+    const bu = (w: typeof full) => (w.beam as unknown as {
+      bu: { uBeamCol: THREE.IUniform<THREE.Color>; uBeamLight: THREE.IUniform<THREE.Color>; uBeamSun: THREE.IUniform<THREE.Vector4> };
+    }).bu;
+    expect(bu(half).uBeamCol.value.r).toBeCloseTo(bu(full).uBeamCol.value.r * 0.5, 5);
+    expect(bu(off).uBeamCol.value.r).toBe(0);
+    expect(bu(off).uBeamLight.value.r).toBe(0);
+    expect(bu(off).uBeamSun.value.x).toBe(0);
+    for (const w of [full, half, off]) w.beam.dispose(w.ctx);
   });
 });
 

@@ -14,7 +14,7 @@ import { transportCopy } from "./feed-health";
 import { HoverTag } from "./HoverTag";
 import { Ledger } from "./Ledger";
 import { SidePanel } from "./Panel";
-import { readingCoverage, readingSentence } from "./source-state";
+import { coverageLabel, readingCoverage, readingSentence, useReadingNow } from "./source-state";
 import type { PickHit } from "./services";
 import type { UIState } from "./store";
 import { newLedgerContext, type LedgerContext } from "./ledger-state";
@@ -201,6 +201,22 @@ describe("projected source sentences in hover, panel and ledger", () => {
     expect(screen.getByText(/covering 99.99% of tracked supply/)).toBeTruthy();
   });
 
+  it("discloses non-zero coverage that rounds below a percent as partial, never 0%", async () => {
+    await setup((u) => {
+      const first = (u.stablecoins.peggedAssets as Record<string, unknown>[])[0];
+      (u.stablecoins.peggedAssets as unknown[]).push({
+        ...first, id: "whale-unobserved", symbol: "WHALE",
+        circulating: { peggedUSD: 1e15 }, chainCirculating: { Ethereum: { current: 1e15 } },
+      });
+    });
+    const share = readingCoverage(state.model, "pegSummary")!;
+    expect(share).toBeGreaterThan(0);
+    expect(coverageLabel(share)).toBe("<1%");
+    expect(readingSentence(state.model, "pegSummary")).toContain("Peg readings: partial. Observed across <1% of tracked supply.");
+    panel(landmark("storm-mast"));
+    expect(screen.getByText(/covering <1% of tracked supply/)).toBeTruthy();
+  });
+
   it("stale partial coverage retains both qualifications and never rounds into full coverage", async () => {
     await setup((u) => {
       u.pegSummary._meta = { updatedAt: TRUTH_NOW / 1000 - 7200, ageSeconds: 7200, status: "stale" };
@@ -354,6 +370,18 @@ describe("transport health remains independent from observation freshness", () =
     const saved = { data: { peggedAssets: [] }, meta: null, fetchedAtMs: TRUTH_NOW };
     expect(transportCopy({ stablecoins: { ...saved, failureStreak: 2, failureKind: "invalid-payload" } }, true)).toBe("A reading could not be used. Showing saved readings.");
     expect(transportCopy({ stablecoins: saved }, true)).toBe("");
+  });
+});
+
+describe("the visible reading clock", () => {
+  it("returns a fresh clock on render so a new payload never trips the future-timestamp guard between ticks", () => {
+    function Probe() { return <span data-testid="reading-now">{useReadingNow()}</span>; }
+    const ui = render(<Probe />);
+    expect(ui.getByTestId("reading-now").textContent).toBe(String(TRUTH_NOW));
+    vi.setSystemTime(TRUTH_NOW + 45_000);
+    ui.rerender(<Probe />);
+    expect(ui.getByTestId("reading-now").textContent).toBe(String(TRUTH_NOW + 45_000));
+    ui.unmount();
   });
 });
 
