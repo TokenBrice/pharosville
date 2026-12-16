@@ -184,13 +184,33 @@ if COMPRESS:
     for sec in ('hulls', 'lods', 'props'):
         for e in MANIFEST[sec]:
             e['kb'] = round(os.path.getsize(os.path.join(KIT, e['file'])) / 1024, 1)
+def keep_foreign(prev, manifest):
+    """A full run rebuilds only this script's hulls, LODs and props. The other generators' work in the same manifest
+    survives it: the wreck kit (wrecks/export.py) and the Titans (titans/export.py: their "titans" section and their
+    family-"titan" entries in "hulls"/"lods", in their places), so the kit never drops below the asset registry's
+    count. A non-Titan entry this run no longer builds is dropped (it is stale)."""
+    for key in ('titans', 'wreck_kit'):
+        if key in prev:
+            manifest[key] = prev[key]
+    titan_ids = set((prev.get('titans') or {}).get('coins', {}).values())
+    titan_ids |= {e['id'] for e in prev.get('hulls', []) if e.get('family') == 'titan'}
+    for sec in ('hulls', 'lods'):
+        new = {e['id']: e for e in manifest[sec]}
+        merged = []
+        for e in prev.get(sec, []):
+            if e['id'] in new:
+                merged.append(new.pop(e['id']))
+            elif e['id'] in titan_ids:
+                merged.append(e)
+        manifest[sec] = merged + list(new.values())
+
+
 if not ONLY:
     mp = os.path.join(KIT, 'manifest.json')
     if os.path.exists(mp):
         with open(mp) as f:
             prev = json.load(f)
-        if 'wreck_kit' in prev:
-            MANIFEST['wreck_kit'] = prev['wreck_kit']
+        keep_foreign(prev, MANIFEST)
     with open(mp, 'w') as f:
         json.dump(MANIFEST, f, indent=1)
     print('manifest written', mp)

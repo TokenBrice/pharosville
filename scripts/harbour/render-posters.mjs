@@ -20,8 +20,11 @@
  * the dev server's same-origin proxy) and renders with it. Without either, the live fleet at render time is drawn.
  * `--only day|night` renders one; `--encode-only` re-encodes the existing masters. Needs avifenc, cwebp and magick.
  *
- * Both masters are the landing ("heart") preset at 1600×1000 @1 with the overlay hidden. Keep that framing:
- * app/wake.ts registers the poster onto the live first frame by projecting the hero points through the same preset.
+ * Both masters are the live landing at 1600×1000 @1 with the overlay hidden: the "heart" preset (layout.json) as
+ * layout-system's home() refits it for 16:10 (layout/framing.ts fitPresetToAspect, which on the v3 archipelago refits
+ * at every aspect), with no wake drift (?wake=0) and nothing gliding. Keep that framing: app/wake.ts registers the
+ * poster onto the live first frame by projecting the hero points through that same refit pose at the image's aspect.
+ * Every capture checks the camera rests on that landing before the shot (and fails otherwise), and prints the pose.
  *   day    ?t=18.5&season=summer&dews=CALM&psi=STEADY&offpeg=0  golden hour, a calm steady harbour
  *   night  ?t=22&season=summer&dews=CALM&psi=STEADY&offpeg=0    the arrival beat's first state (E29): the decorative
  *          lamps dark (lamp-wave.ts uLampArrive = 0), so the poster crossfades into a live night with no lamp popping
@@ -43,7 +46,19 @@ const { values } = parseArgs({ options: {
 const snapshot = values["record-snapshot"] ?? values.snapshot;
 
 // Use the same lighting path and cloud seed as the fixed summer review, independent of the host's startup tier.
-const QUERY = "season=summer&dews=CALM&psi=STEADY&offpeg=0&quality=high&skyT0=0";
+// view=heart and wake=0 pin the landing with no arrival drift, whatever the capture reports about automation.
+const QUERY = "view=heart&wake=0&season=summer&dews=CALM&psi=STEADY&offpeg=0&quality=high&skyT0=0";
+/** The poster aspect wake.ts posterRegistration assumes (the image's own: 1600×1000 and 960×600). */
+const ASPECT = 1.6;
+/**
+ * The camera must rest on the live landing: layout-system's home view (the heart preset refit at this aspect), not
+ * gliding, at the poster's aspect. Anything else (a drift, a leftover glide, a different viewport) would make a key art
+ * the reveal cannot register, i.e. a second tower in the crossfade; the capture fails instead.
+ */
+const LANDING = `const h = window.__harbour, rig = h.ctx.rig, home = h.ctx.services.get('home-view')?.(), aspect = h.ctx.camera.aspect;
+  if (!home || rig.gliding || !rig.isAt(home) || Math.abs(aspect - ${ASPECT}) > 1e-3)
+    throw new Error('poster camera is not resting on the live landing: ' + JSON.stringify({ home, aspect, gliding: rig.gliding }));
+  const landing = { target: home.target.map((n) => +n.toFixed(3)), distance: +home.distance.toFixed(3), pitchDeg: home.pitchDeg, yawDeg: home.yawDeg, fovDeg: home.fovDeg };`;
 const HIDE_UI = "for (const el of document.querySelectorAll('.hb-ui, #pv-poster, .pv-arrival')) el.style.visibility = 'hidden';";
 const VARIANTS = {
   day: { name: "poster", hour: 18.85, setup: HIDE_UI },
@@ -80,12 +95,16 @@ try {
   mkdirSync(values.masters, { recursive: true });
   for (const [, v] of variants) {
     const master = resolve(values.masters, `${v.name}-master.png`);
+    const report = resolve(values.masters, `${v.name}-master.report.json`);
     if (!values["encode-only"]) {
       const url = `${base.replace(/\/$/, "")}/?t=${v.hour}&${QUERY}`;
       execFileSync(process.execPath, [resolve(root, "scripts/harbour/shot.mjs"), "--url", url, "--out", master, "--width", "1600", "--height", "1000",
-        "--ready-timeout", "120", "--wait", "13500", "--seconds", "0", "--eval-wait", "400", "--eval", `(async () => { ${v.setup} return window.__harbour.ctx.timeOfDay.clockHour; })()`,
+        "--ready-timeout", "120", "--wait", "13500", "--seconds", "0", "--eval-wait", "400", "--json", report,
+        "--eval", `(async () => { ${LANDING} ${v.setup} return { clockHour: window.__harbour.ctx.timeOfDay.clockHour, landing }; })()`,
         ...(snapshot ? ["--snapshot", resolve(snapshot)] : [])],
       { cwd: root, stdio: ["ignore", "ignore", "inherit"] });
+      const { evalResult } = JSON.parse(readFileSync(report, "utf8"));
+      console.log(`${v.name}: landing ${JSON.stringify(evalResult?.landing)} at ${ASPECT}:1, clock ${evalResult?.clockHour}`);
     }
     const small = resolve(values.masters, `${v.name}-960.png`);
     execFileSync("magick", [master, "-filter", "Lanczos", "-resize", "960x600!", "-strip", small]);

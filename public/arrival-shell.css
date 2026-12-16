@@ -41,7 +41,7 @@ button, input, select, textarea { font: inherit; }
 .pv-poster {
   position: fixed; inset: 0; z-index: 5; pointer-events: none;
   background: linear-gradient(#8e8991, #96715f 30%, #754e3b 55%, #3e4242); /* the key art's own rows, until it decodes */
-  transition: opacity 1100ms var(--pv-ease);
+  transition: opacity 500ms var(--pv-ease); /* Decision #4: the one 500 ms crossfade (poster.ts POSTER_FADE_MS) */
 }
 .pv-poster img { display: block; width: 100%; height: 100%; max-width: none; object-fit: cover; }
 :root[data-pv-live] .pv-poster { opacity: 0; }
@@ -62,7 +62,7 @@ button, input, select, textarea { font: inherit; }
 .pv-arrival {
   position: fixed; inset: 0; z-index: 20; pointer-events: none;
   color: var(--pv-ink); font-family: var(--pv-serif);
-  transition: opacity 700ms var(--pv-ease);
+  transition: opacity 500ms var(--pv-ease); /* with the poster's fade and the HUD's rise (harbour-ui.css --t-reveal) */
 }
 :root[data-pv-live] .pv-arrival { opacity: 0; }
 .pv-arrival a, .pv-arrival nav { pointer-events: auto; }

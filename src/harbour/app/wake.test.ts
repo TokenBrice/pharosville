@@ -30,7 +30,10 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); arrive.value = 1; document.documentElement.removeAttribute("data-pv-hour"); document.body.innerHTML = ""; });
 
 const LAYOUT = layout as unknown as HarbourLayout;
-const HOME: CameraPreset = toCameraPreset(LAYOUT.camera.presets.heart);
+/** The layout's own landing preset, before layout-system's home() refits it for the aspect. */
+const RAW_HOME: CameraPreset = toCameraPreset(LAYOUT.camera.presets.heart);
+/** The live 16:10 landing (and the key art's camera, scripts/harbour/render-posters.mjs): the preset refitted at 1.6. */
+const HOME: CameraPreset = fitPresetToAspect(RAW_HOME, 1.6, heroPoints(LAYOUT), footPoints(LAYOUT));
 /** The v3 Pharos's 'lantern' node stands 88.2 m over its foot (public/harbour/lighthouse.glb; wake.ts falls back to +88). */
 const LANTERN_ABOVE_FOOT = 88.2;
 const PHAROS = LAYOUT.landmarks.find((l) => l.id === "pharos")!.position;
@@ -224,6 +227,19 @@ describe("E28 poster registration", () => {
     expect(place(1600, 1000)[1]).toBeCloseTo(1000, 4);
   });
 
+  it("projects the key art through the refitted landing, not the raw preset (no second tower in the crossfade)", () => {
+    // on the v3 archipelago the 16:10 landing is the preset refitted (layout-system home()): the raw preset draws the
+    // Pharos far from where the key art (and the live landing) draws it
+    const raw = ndc(RAW_HOME, LANTERN), home = ndc(HOME, LANTERN);
+    expect(Math.abs(raw.x - home.x) / 2 * 1600).toBeGreaterThan(100);
+    const h = harness();
+    const fit = posterRegistration(h.engine, { left: 0, top: 0, width: 1600, height: 1000 })!;
+    // the live landing at the poster's own size: the poster stays exactly where it is
+    expect(fit.s).toBeCloseTo(1, 6);
+    expect(Math.abs(fit.x)).toBeLessThan(0.5);
+    expect(Math.abs(fit.y)).toBeLessThan(0.5);
+  });
+
   it("registers the wake's first frame on the lantern: the poster shrinks about the fire", () => {
     const h = harness();
     startWake(h.engine);
@@ -245,7 +261,7 @@ describe("E28 poster registration", () => {
     const h = harness();
     h.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 834, height: 1112, right: 834, bottom: 1112, x: 0, y: 0, toJSON: () => ({}) });
     h.camera.aspect = 834 / 1112; h.camera.updateProjectionMatrix();
-    const portrait = fitPresetToAspect(HOME, 834 / 1112, heroPoints(LAYOUT), footPoints(LAYOUT));
+    const portrait = fitPresetToAspect(RAW_HOME, 834 / 1112, heroPoints(LAYOUT), footPoints(LAYOUT));
     expect(portrait.distance).toBeGreaterThan(HOME.distance); // the refit stands further back than the 16:10 home
     h.rig.applyPreset(portrait, true);
     const fit = posterRegistration(h.engine, { left: -32, top: -32, width: 898, height: 1176 })!;

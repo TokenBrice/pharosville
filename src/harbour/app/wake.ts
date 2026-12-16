@@ -15,7 +15,7 @@
 import * as THREE from "three";
 import type { CameraPreset } from "../engine/camera-rig";
 import type { Engine } from "../engine/engine";
-import { heroPoints } from "../layout/framing";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import { defaultPresetName, toCameraPreset } from "../layout/layout-system";
 import type { Vec3 } from "../layout/types";
 import { lampWaveUniforms } from "../lights/lamp-wave";
@@ -167,7 +167,7 @@ export function fitSimilarity(from: ReadonlyArray<[number, number]>, to: Readonl
 
 /**
  * E28: the CSS transform (px; origin at the poster box's top-left) that lays the poster's hero points (the poster is
- * the landing preset's frame at the image's own aspect, scripts/harbour/render-poster.mjs) over where the live camera
+ * the landing (home) frame at the image's own aspect, scripts/harbour/render-posters.mjs) over where the live camera
  * draws them now. `box` is the poster element's box (it may run past the window, arrival-shell.css); the image covers it.
  */
 export function posterRegistration(engine: Engine, box: { left: number; top: number; width: number; height: number }, image = { width: 1600, height: 1000 }): PosterRegistration | null {
@@ -175,13 +175,18 @@ export function posterRegistration(engine: Engine, box: { left: number; top: num
   if (!layout || !(box.width > 0 && box.height > 0 && image.width > 0 && image.height > 0)) return null;
   const preset = layout.camera.presets[defaultPresetName(layout)];
   if (!preset) return null;
-  const poster = placeCamera(toCameraPreset(preset), image.width / image.height, posterCam);
+  // The poster is the live landing at the image's own aspect, i.e. the preset as layout-system's home() refits it
+  // (on the v3 archipelago fitPresetToAspect refits at every aspect: at 16:10 it stands ~58 m further west and ~10 m
+  // further out than the raw preset). Projecting through the raw preset put the poster's hero ~200 px (at 1600 wide)
+  // left of where the key art draws it, and the settle dragged the poster's tower that far off the live one.
+  const hero = heroPoints(layout), aspect = image.width / image.height;
+  const poster = placeCamera(fitPresetToAspect(toCameraPreset(preset), aspect, hero, footPoints(layout)), aspect, posterCam);
   const live = ctx.camera, canvas = ctx.renderer.domElement.getBoundingClientRect();
   live.updateMatrixWorld(true);
   const c = Math.max(box.width / image.width, box.height / image.height);
   const ox = (box.width - image.width * c) / 2, oy = (box.height - image.height * c) / 2;
   const from: Array<[number, number]> = [], to: Array<[number, number]> = [], weights: number[] = [];
-  heroPoints(layout).forEach((p, i) => {
+  hero.forEach((p, i) => {
     v.set(...p).project(poster);
     if (Math.abs(v.z) > 1) return;
     const e: [number, number] = [ox + ((v.x + 1) / 2) * image.width * c, oy + ((1 - v.y) / 2) * image.height * c];

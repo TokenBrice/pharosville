@@ -49,9 +49,13 @@ pending-only deadline. A later success/failure updates arrival copy if it is sti
 mounted, without restarting the fade. The existing UI's unavailable-data state
 remains the truth surface once the arrival shell is gone.
 
-Poster fade remains **1100 ms** (the existing reduced-motion CSS remains in force);
-its removal fallback stays 1300 ms, and the shell unmount stays 1200 ms after
-crossfade start. Detail preloading begins immediately at reveal, while analytics
+Poster fade is **500 ms** (Decision #4, down from 1100 ms; `poster.ts`
+`POSTER_FADE_MS`), shared by the arrival card's fade and the HUD's rise
+(`--t-reveal`); the existing reduced-motion 400 ms opacity fade remains in force.
+Its removal fallback is 700 ms, and the shell unmounts 600 ms after crossfade
+start. The poster is registered (`wake.ts posterRegistration`) through the
+landing preset as `fitPresetToAspect` refits it at the key art's aspect, the
+same pose `scripts/harbour/render-posters.mjs` captures. Detail preloading begins immediately at reveal, while analytics
 still waits for the shell timer. Early interactions render a small, non-empty
 loading surface using the same fixed-position ledger/panel/search chrome and
 working close controls until the detail module arrives.

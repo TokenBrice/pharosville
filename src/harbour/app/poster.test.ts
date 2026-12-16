@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dismissPoster, resetPosterState } from "./poster";
+import { dismissPoster, POSTER_FADE_MS, resetPosterState } from "./poster";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -12,10 +12,11 @@ afterEach(() => { resetPosterState(); vi.useRealTimers(); });
 const transitionEnd = (property: string) => Object.assign(new Event("transitionend"), { propertyName: property });
 
 describe("poster fade ownership", () => {
-  it("retains the existing 1100 ms fade plus 200 ms removal fallback", () => {
+  it("fades over the one 500 ms crossfade (Decision #4) with a 200 ms removal fallback", () => {
+    expect(POSTER_FADE_MS).toBe(500);
     dismissPoster("crossfade");
     expect(document.documentElement.hasAttribute("data-pv-live")).toBe(true);
-    vi.advanceTimersByTime(1299);
+    vi.advanceTimersByTime(699);
     expect(document.getElementById("pv-poster")).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(document.getElementById("pv-poster")).toBeNull();
@@ -49,7 +50,7 @@ describe("poster fade ownership", () => {
     expect(document.querySelector("#pv-poster img")?.getAttribute("src")).toBe("/poster.avif");
     expect(document.documentElement.hasAttribute("data-pv-live")).toBe(false);
     dismissPoster("crossfade");
-    vi.advanceTimersByTime(1299);
+    vi.advanceTimersByTime(699);
     expect(document.getElementById("pv-poster")).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(document.getElementById("pv-poster")).toBeNull();
@@ -64,11 +65,11 @@ describe("E28 the seamless arrival", () => {
     expect(poster.style.transformOrigin).toBe("0 0");
     expect(poster.style.transform).toBe("translate(120.50px,-33.25px) scale(0.92184)");
     expect(poster.style.filter).toBe("brightness(0.400) saturate(0.600)");
-    // the settle and the dip run ahead of the 1.1 s fade, so the poster lies over its own world before it is half gone
-    expect(poster.style.transition).toMatch(/opacity 1100ms/);
-    expect(poster.style.transition).toMatch(/transform 800ms/);
-    expect(poster.style.transition).toMatch(/filter 800ms/);
-    expect(poster.style.transition).toMatch(/mask-size 800ms/);
+    // the settle and the dip run ahead of the 500 ms fade, so the poster lies over its own world before it is half gone
+    expect(poster.style.transition).toMatch(/opacity 500ms/);
+    expect(poster.style.transition).toMatch(/transform 360ms/);
+    expect(poster.style.transition).toMatch(/filter 360ms/);
+    expect(poster.style.transition).toMatch(/mask-size 360ms/);
     // landscape keeps E28's feather (arrival-shell.css: 15 % a side)
     expect(poster.style.transition).not.toMatch(/--pv-feather/);
     expect(poster.style.getPropertyValue("--pv-feather")).toBe("");
@@ -86,13 +87,13 @@ describe("E28 the seamless arrival", () => {
     dismissPoster("crossfade", { register: { s: 0.56233, x: 84.26, y: 222.35 } });
     expect(poster.style.transform).toBe("translate(84.26px,222.35px) scale(0.56233)");
     expect(poster.style.getPropertyValue("--pv-feather")).toBe("26.67%"); // 15 % / s: 125 px a side on screen
-    expect(poster.style.transition).toMatch(/opacity 900ms cubic-bezier\(\.2, ?\.6, ?\.4, ?1\)/);
-    expect(poster.style.transition).toMatch(/transform 800ms/);
+    expect(poster.style.transition).toMatch(/opacity 500ms cubic-bezier\(\.2, ?\.6, ?\.4, ?1\)/);
+    expect(poster.style.transition).toMatch(/transform 360ms/);
     // the mask lies on its box at once (no oversize drawing in to cut the box edge) and the feather grows with the settle
     expect(poster.style.transition).not.toMatch(/mask-size|--pv-feather/);
-    expect(poster.style.animation).toMatch(/pv-feather-in 800ms/);
-    // the opacity's own end removes it; the fallback follows the shorter fade
-    vi.advanceTimersByTime(1099);
+    expect(poster.style.animation).toMatch(/pv-feather-in 360ms/);
+    // the opacity's own end removes it; the fallback follows the fade (500 + 200 ms)
+    vi.advanceTimersByTime(699);
     expect(document.getElementById("pv-poster")).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(document.getElementById("pv-poster")).toBeNull();
@@ -105,7 +106,7 @@ describe("E28 the seamless arrival", () => {
     expect(again.getAttribute("style")).toBeNull();
     // the threshold: at 0.85 and above (landscape) nothing changes
     dismissPoster("crossfade", { register: { s: 0.85, x: 0, y: 0 } });
-    expect(again.style.transition).toMatch(/opacity 1100ms/);
+    expect(again.style.transition).toMatch(/opacity 500ms cubic-bezier\(\.45/);
     expect(again.style.getPropertyValue("--pv-feather")).toBe("");
   });
 

@@ -90,7 +90,9 @@ describe("composer-completed arrival reveal", () => {
     arrival.querySelector<HTMLElement>("a")!.focus();
     commit(1, 1); await frame(1, 1);
     expect(document.activeElement).toBe(mark); expect(arrival.inert).toBe(true);
-    await advance(1300); expect(arrival.isConnected).toBe(false); expect(document.activeElement).toBe(mark);
+    // Decision #4: the shell stands only through the 500 ms crossfade (plus 100 ms), not the old 1.2 s
+    await advance(599); expect(arrival.isConnected).toBe(true);
+    await advance(1); expect(arrival.isConnected).toBe(false); expect(document.activeElement).toBe(mark);
   });
   it("marks the first complete nonempty fleet once, separately from an earlier reveal", async () => {
     const mark = vi.spyOn(performance, "mark");
