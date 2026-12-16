@@ -304,4 +304,13 @@ describe("woodblock sea: sheltered-cove glint (Wave 3B)", () => {
     expect(slice(OCEAN_SURFACE_WOODBLOCK, "float atlasGlare", "#ifndef HB_LITE")).not.toContain("0.600, 0.880");
     expect(OCEAN_SURFACE).not.toContain("smoothstep(0.600, 0.880, wbShore)");
   });
+
+  it("skips the legacy un-exposed horizon tint on v3 and blends smoothly into uHaze beyond uHorizonDist (P0-10)", () => {
+    const legacy = "mix(vec3(0.36, 0.54, 0.49), vec3(0.82, 0.45, 0.26), lowSun) * daylight, smoothstep(0.942, 1.0, farK)";
+    expect(OCEAN_SURFACE).toContain(legacy);
+    expect(OCEAN_SURFACE_WOODBLOCK).not.toContain(legacy);
+    const fade = OCEAN_SURFACE_WOODBLOCK.indexOf("col = mix(col, uHaze, smoothstep(0.94, 1.05, farK));");
+    expect(fade).toBeGreaterThan(OCEAN_SURFACE_WOODBLOCK.indexOf("storm * 0.9 * smoothstep(0.5, 1.0, farV)"));
+    expect(fade).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = wbAizuri(col, uAizuriSat);"));
+  });
 });

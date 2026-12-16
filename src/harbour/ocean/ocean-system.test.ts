@@ -96,14 +96,14 @@ describe("ocean feature preparation", () => {
     const system = new OceanSystem(); await system.init(ctx);
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const wake = ctx.services.get("wake")!, ocean = ctx.services.get("ocean")!, sizeOf = (texture: THREE.Texture) => (texture.image as { width: number }).width;
-    expect(sizeOf(wake.texture)).toBe(tier === "high" ? 2048 : 1024);
+    expect(sizeOf(wake.texture)).toBe(1024);
     expect(material.uniforms.uWakeRgba.value).toBe(tier === "low" ? 0 : 1);
     const blit = vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
     for (const targetTier of ["low", "medium", "high", "low"] as const) {
       await ocean.prepareTier?.(targetTier);
       quality.tier = targetTier;
       for (const listener of listeners) listener(TIERS[targetTier]);
-      expect(sizeOf(wake.texture)).toBe(targetTier === "high" ? 2048 : 1024);
+      expect(sizeOf(wake.texture)).toBe(1024);
       expect(material.uniforms.uWake.value).toBe(wake.texture);
       expect(material.uniforms.uWakeRgba.value).toBe(targetTier === "low" ? 0 : 1);
       expect(material.uniforms.uRibbonsOn.value).toBe(targetTier === "low" ? 0 : 1);
