@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getBeamUniforms } from "../beam/uniforms";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import { MAX_STORM_STACKS, SpraySystem, STORM_FOAM_HEX, STORM_SPRAY_KEY, stormSprayOf, stormStackAnchors } from "../ocean/spray-system";
@@ -78,17 +78,24 @@ describe("v3 DEWS DANGER lightning back-lights the Pharos", () => {
   });
 
   it("breaks the flash right behind the tower on a back-lit strike, and dims it at night (Law 4)", () => {
-    const day = new Lightning(), night = new Lightning();
-    day.strikeNow(); day.update(frame({ backlightTh: -6 }));
-    expect(day.backlit).toBe(true); expect(day.flashTh).toBe(-6);
-    night.strikeNow(); night.update(frame({ backlightTh: -6, night: 1 }));
-    expect(night.backlit).toBe(true);
-    expect(night.flash).toBeLessThan(day.flash + 1e-9);
-    const plain = new Lightning();
-    plain.strikeNow(); plain.update(frame());
-    expect(plain.backlit).toBe(false);
-    expect(Math.abs(plain.flashTh - -6)).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
-    for (const l of [day, night, plain]) l.dispose();
+    // Pin Date.now() so day and night draw the identical RNG seed instead of racing a 1 ms clock tick.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    let day: Lightning | undefined, night: Lightning | undefined, plain: Lightning | undefined;
+    try {
+      day = new Lightning(); night = new Lightning();
+      day.strikeNow(); day.update(frame({ backlightTh: -6 }));
+      expect(day.backlit).toBe(true); expect(day.flashTh).toBe(-6);
+      night.strikeNow(); night.update(frame({ backlightTh: -6, night: 1 }));
+      expect(night.backlit).toBe(true);
+      expect(night.flash).toBeLessThan(day.flash + 1e-9);
+      plain = new Lightning();
+      plain.strikeNow(); plain.update(frame());
+      expect(plain.backlit).toBe(false);
+      expect(Math.abs(plain.flashTh - -6)).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
+    } finally {
+      nowSpy.mockRestore();
+      for (const l of [day, night, plain]) l?.dispose();
+    }
   });
 
   it("is v3 DANGER only, and only with the tower in the strike span", () => {
