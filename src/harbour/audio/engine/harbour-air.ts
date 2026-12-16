@@ -1,0 +1,390 @@
+/**
+ * Harbour Air: the one shared acoustic space every bus sends into (the "bokashi" — ink bleeding into paper).
+ *
+ * Two fixed-seed stereo velvet-noise impulse responses, crossfaded with equal power by mood:
+ *   - Day Pavilion  ("air:day"):   1.8 s, 18 ms pre-delay, 10 early reflections, lows decay 1.15× slower;
+ *   - Night / Mist  ("air:night"): 3.0 s, 28 ms pre-delay, 14 early reflections, lows decay 1.25× slower.
+ *
+ * Velvet noise: one ±1 impulse per 1/2400 s cell per channel (L and R from independent streams, so the space is
+ * decorrelated), a 50 ms fade-in after the pre-delay, an exponential decay reaching -60 dB at T60, a one-pole
+ * lowpass whose cutoff falls with time (fc(t) = 9 kHz · (1/9)^(t/T60): air eats the highs first), and a
+ * complementary < 450 Hz band that decays `lowDecayMult`× slower. Each channel is normalised to Σh² = 1.
+ *
+ * Lattice balance: a noise IR's magnitude at any single frequency is Rayleigh-distributed (±5 dB scatter), so a
+ * sustained note on one partial of the D3 lattice could bloom in one ear and vanish in the other. The generator
+ * corrects |H| at the 12 lattice partials to the IR's own *expected* magnitude there (an analytic model of the
+ * same filters) by adding a tiny decaying sinusoid per partial (~-30 dB of the IR's energy; inaudible), solved
+ * jointly with the exact closed-form spectrum of each correction. Deterministic: same inputs, same samples.
+ */
+
+import { AIR_RETURN_GAIN } from "./mix";
+import { createHighpass } from "./filters";
+import { streamRng } from "./rng";
+
+/** 3-limit D3 lattice partials the music lives on (Hz). */
+export const LATTICE_PARTIALS_HZ: readonly number[] = [
+  146.83, 220.25, 293.66, 330.37, 391.55, 440.49, 495.55, 522.07, 587.33, 660.74, 783.1, 880.98,
+];
+
+export interface VelvetIrOptions {
+  readonly sampleRate: number;
+  readonly durationSec: number;
+  readonly preDelayMs: number;
+  readonly erCount: number;
+  readonly seed: number;
+  readonly lowDecayMult: number;
+  /** Frequencies whose |H| is balanced to the expected magnitude (default: the lattice partials). */
+  readonly balanceHz?: readonly number[];
+}
+
+export interface AirPreset {
+  readonly key: "air:day" | "air:night";
+  readonly durationSec: number;
+  readonly preDelayMs: number;
+  readonly erCount: number;
+  readonly lowDecayMult: number;
+  readonly seed: number;
+}
+
+export const AIR_DAY: AirPreset = { key: "air:day", durationSec: 1.8, preDelayMs: 18, erCount: 10, lowDecayMult: 1.15, seed: 0x0da1_7a11 };
+export const AIR_NIGHT: AirPreset = { key: "air:night", durationSec: 3.0, preDelayMs: 28, erCount: 14, lowDecayMult: 1.25, seed: 0x0a16_4715 };
+
+export const VELVET_DENSITY_HZ = 2400;
+export const VELVET_FADE_IN_SEC = 0.05;
+export const VELVET_LOW_SPLIT_HZ = 450;
+export const VELVET_LP_START_HZ = 9000;
+export const ER_START_MS = 20;
+export const ER_END_MS = 75;
+const ER_GAIN = 1.2;
+const TAU = Math.PI * 2;
+
+/** Frames of a velvet IR at `sampleRate`. */
+export const velvetFrames = (durationSec: number, sampleRate: number) => Math.round(durationSec * sampleRate);
+
+interface Shape {
+  readonly sr: number;
+  readonly n: number;
+  readonly pd: number;
+  readonly fadeN: number;
+  readonly dur: number;
+  readonly mult: number;
+  readonly pLow: number;
+}
+
+const fadeAt = (s: Shape, n: number) => (n < s.pd ? 0 : n < s.pd + s.fadeN ? 0.5 - 0.5 * Math.cos((Math.PI * (n - s.pd)) / s.fadeN) : 1);
+const envHigh = (s: Shape, n: number) => 10 ** ((-3 * n) / (s.sr * s.dur));
+const envLow = (s: Shape, n: number) => 10 ** ((-3 * n) / (s.sr * s.dur * s.mult));
+const lpCoef = (s: Shape, n: number) => {
+  const fc = VELVET_LP_START_HZ * (1 / 9) ** (n / s.sr / s.dur);
+  return 1 - Math.exp((-TAU * Math.min(fc, s.sr * 0.45)) / s.sr);
+};
+
+/** Runs the split/shape filters over a sparse source, adding into `out` (Float64). Envelopes by recurrence. */
+function shapeInto(s: Shape, src: Float64Array, out: Float64Array, faded: boolean): void {
+  let low = 0, y = 0, g = lpCoef(s, 0);
+  let eh = 1, el = 1;
+  const dh = envHigh(s, 1), dl = envLow(s, 1);
+  for (let n = 0; n < s.n; n++) {
+    if ((n & 31) === 0) g = lpCoef(s, n + 16);
+    const x = src[n]!;
+    low = (1 - s.pLow) * x + s.pLow * low;
+    y += g * (x - low - y);
+    const f = faded ? fadeAt(s, n) : 1;
+    if (f !== 0) out[n]! += f * (eh * y + el * low);
+    eh *= dh;
+    el *= dl;
+  }
+}
+
+/** |envL·L(ω) + envH·Hc(ω)·G_n(ω)|² of the local (frozen-time) filter at sample n. */
+function localPower(s: Shape, n: number, w: number): number {
+  // one-pole lowpass L = (1-p)/(1 - p e^{-jw})
+  const cw = Math.cos(w), sw = Math.sin(w);
+  const lDenRe = 1 - s.pLow * cw, lDenIm = s.pLow * sw;
+  const lDen2 = lDenRe * lDenRe + lDenIm * lDenIm;
+  const lRe = ((1 - s.pLow) * lDenRe) / lDen2, lIm = (-(1 - s.pLow) * lDenIm) / lDen2;
+  const hcRe = 1 - lRe, hcIm = -lIm;
+  const g = lpCoef(s, n);
+  const gDenRe = 1 - (1 - g) * cw, gDenIm = (1 - g) * sw;
+  const gDen2 = gDenRe * gDenRe + gDenIm * gDenIm;
+  const gRe = (g * gDenRe) / gDen2, gIm = (-g * gDenIm) / gDen2;
+  const eh = envHigh(s, n), el = envLow(s, n);
+  const re = el * lRe + eh * (hcRe * gRe - hcIm * gIm);
+  const im = el * lIm + eh * (hcRe * gIm + hcIm * gRe);
+  return re * re + im * im;
+}
+
+/** H(ω) = Σ h[n] e^{-jωn} by phasor rotation (Float64). */
+export function dtftAt(h: ArrayLike<number>, hz: number, sampleRate: number): [number, number] {
+  const w = (TAU * hz) / sampleRate;
+  const cr = Math.cos(w), si = Math.sin(w);
+  let c = 1, s = 0, re = 0, im = 0;
+  for (let n = 0; n < h.length; n++) {
+    const v = h[n]!;
+    re += v * c;
+    im -= v * s;
+    const nc = c * cr - s * si;
+    s = s * cr + c * si;
+    c = nc;
+    if ((n & 4095) === 4095) { const m = Math.hypot(c, s); c /= m; s /= m; }
+  }
+  return [re, im];
+}
+
+/** Σ_{m=0}^{M-1} r^m e^{jθ(n0+m)} in closed form. */
+function windowSum(r: number, theta: number, n0: number, m: number): [number, number] {
+  const rm = r ** m;
+  const numRe = 1 - rm * Math.cos(theta * m), numIm = -rm * Math.sin(theta * m);
+  const denRe = 1 - r * Math.cos(theta), denIm = -r * Math.sin(theta);
+  const d2 = denRe * denRe + denIm * denIm;
+  const qRe = (numRe * denRe + numIm * denIm) / d2, qIm = (numIm * denRe - numRe * denIm) / d2;
+  const pRe = Math.cos(theta * n0), pIm = Math.sin(theta * n0);
+  return [qRe * pRe - qIm * pIm, qRe * pIm + qIm * pRe];
+}
+
+function balancePartials(s: Shape, h: Float64Array, expectedPow: readonly number[], hzs: readonly number[]): void {
+  const k = hzs.length;
+  if (k === 0) return;
+  const n0 = s.pd + s.fadeN;
+  const m = s.n - n0;
+  if (m <= 0) return;
+  const ws = hzs.map((hz) => (TAU * hz) / s.sr);
+  const rs = hzs.map((hz) => 10 ** (-3 / (s.sr * s.dur * (hz < VELVET_LOW_SPLIT_HZ ? s.mult : 1))));
+  const orig = hzs.map((hz) => dtftAt(h, hz, s.sr));
+  const desired = orig.map(([re, im], i) => {
+    const mag = Math.hypot(re, im);
+    const t = Math.sqrt(expectedPow[i]!);
+    return mag > 1e-12 ? [(t * re) / mag, (t * im) / mag] : [t, 0];
+  });
+  // contribution matrices: C[i][j] = (Wsum(ω_i - ω_j), Wsum(-(ω_i + ω_j))) for correction i observed at j
+  const cPlus: [number, number][][] = [], cMinus: [number, number][][] = [];
+  for (let i = 0; i < k; i++) {
+    cPlus.push(ws.map((wj) => windowSum(rs[i]!, ws[i]! - wj, n0, m)));
+    cMinus.push(ws.map((wj) => windowSum(rs[i]!, -(ws[i]! + wj), n0, m)));
+  }
+  const aRe = new Float64Array(k), aIm = new Float64Array(k);
+  for (let iter = 0; iter < 24; iter++) {
+    for (let j = 0; j < k; j++) {
+      let re = orig[j]![0], im = orig[j]![1];
+      for (let i = 0; i < k; i++) {
+        const [pr, pi] = cPlus[i]![j]!, [mr, mi] = cMinus[i]![j]!;
+        // (A/2)·P + (A*/2)·Mi
+        re += 0.5 * (aRe[i]! * pr - aIm[i]! * pi) + 0.5 * (aRe[i]! * mr + aIm[i]! * mi);
+        im += 0.5 * (aRe[i]! * pi + aIm[i]! * pr) + 0.5 * (aRe[i]! * mi - aIm[i]! * mr);
+      }
+      const diag = cPlus[j]![j]![0];
+      aRe[j]! += (2 * (desired[j]![0]! - re)) / diag;
+      aIm[j]! += (2 * (desired[j]![1]! - im)) / diag;
+    }
+  }
+  for (let i = 0; i < k; i++) {
+    // Re(A·e^{jωn})·r^{n-n0} by phasor recurrence, renormalised every 4096 samples
+    const w = ws[i]!, r = rs[i]!;
+    const cr = Math.cos(w), si = Math.sin(w);
+    let c = Math.cos(w * n0), sn = Math.sin(w * n0), env = 1;
+    for (let n = n0; n < s.n; n++) {
+      h[n]! += (aRe[i]! * c - aIm[i]! * sn) * env;
+      env *= r;
+      const nc = c * cr - sn * si;
+      sn = sn * cr + c * si;
+      c = nc;
+      if (((n - n0) & 4095) === 4095) { const m = Math.hypot(c, sn); c /= m; sn /= m; }
+    }
+  }
+}
+
+/**
+ * Pure stereo velvet-noise IR generator. Returns [L, R], each normalised to Σh² = 1.
+ */
+export function generateVelvetIr(options: VelvetIrOptions): [Float32Array, Float32Array] {
+  const sr = options.sampleRate;
+  const s: Shape = {
+    sr,
+    n: velvetFrames(options.durationSec, sr),
+    pd: Math.round((options.preDelayMs / 1000) * sr),
+    fadeN: Math.round(VELVET_FADE_IN_SEC * sr),
+    dur: options.durationSec,
+    mult: options.lowDecayMult,
+    pLow: Math.exp((-TAU * VELVET_LOW_SPLIT_HZ) / sr),
+  };
+  const hzs = (options.balanceHz ?? LATTICE_PARTIALS_HZ).filter((hz) => hz > 0 && hz < sr / 2);
+  const td = sr / VELVET_DENSITY_HZ;
+  const out: [Float32Array, Float32Array] = [new Float32Array(s.n), new Float32Array(s.n)];
+  for (let ch = 0; ch < 2; ch++) {
+    const rng = streamRng(options.seed, `velvet:${ch}`);
+    const erRng = streamRng(options.seed, `er:${ch}`);
+    const velvet = new Float64Array(s.n);
+    for (let cell = 0; ; cell++) {
+      const start = s.pd + cell * td;
+      if (start >= s.n) break;
+      const pos = Math.floor(start + rng() * td);
+      const sign = rng() < 0.5 ? -1 : 1;
+      if (pos < s.n) velvet[pos] = sign;
+    }
+    const er = new Float64Array(s.n);
+    const erTimes: number[] = [];
+    const erGains: number[] = [];
+    for (let i = 0; i < options.erCount; i++) {
+      const u = (i + 0.5 + 0.8 * (erRng() - 0.5)) / options.erCount;
+      const pos = Math.round(((ER_START_MS + (ER_END_MS - ER_START_MS) * u) / 1000) * sr);
+      const g = ER_GAIN * (1 - (0.6 * i) / Math.max(1, options.erCount)) * (erRng() < 0.5 ? -1 : 1);
+      if (pos < s.n) { er[pos]! += g; erTimes.push(pos); erGains.push(g); }
+    }
+    const h = new Float64Array(s.n);
+    shapeInto(s, velvet, h, true);
+    shapeInto(s, er, h, false);
+    let energy = 0;
+    for (let n = 0; n < s.n; n++) energy += h[n]! * h[n]!;
+    // expected |H(f)|² of the model (same filters), in the same (pre-normalisation) units
+    const step = Math.max(1, Math.round(sr / 1000));
+    const expected = hzs.map((hz) => {
+      const w = (TAU * hz) / sr;
+      let p = 0;
+      for (let n = s.pd; n < s.n; n += step) {
+        const f = fadeAt(s, n);
+        p += f * f * localPower(s, n, w) * Math.min(step, s.n - n);
+      }
+      p /= td;
+      for (let i = 0; i < erTimes.length; i++) p += erGains[i]! * erGains[i]! * localPower(s, erTimes[i]!, w);
+      return p;
+    });
+    balancePartials(s, h, expected, hzs);
+    let e2 = 0;
+    for (let n = 0; n < s.n; n++) e2 += h[n]! * h[n]!;
+    const k = 1 / Math.sqrt(e2 || energy || 1);
+    const dst = out[ch]!;
+    for (let n = 0; n < s.n; n++) dst[n] = h[n]! * k;
+  }
+  return out;
+}
+
+const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+
+export const AIR_MOOD_TAU_SEC = 6;
+export const AIR_DORMANT_WEIGHT = 0.02;
+export const AIR_DORMANT_AFTER_SEC = 12;
+
+/** Night/fog/rain → crossfade position x (0 = day pavilion, 1 = night mist). */
+export const airMoodX = (night: number, fog: number, rain: number) => clamp01(Math.max(night, 0.8 * fog, 0.6 * rain));
+
+interface Lane {
+  readonly conv: ConvolverNode;
+  readonly gain: GainNode;
+  connected: boolean;
+  from: number;
+  target: number;
+  t0: number;
+  quietSince: number | null;
+}
+
+export interface HarbourAirOptions {
+  readonly day?: AirPreset;
+  readonly night?: AirPreset;
+}
+
+/** The Air's Web Audio wrapper: input → HPF 150 → {day, night} convolvers → equal-power mix → return → output. */
+export class HarbourAir {
+  readonly input: GainNode;
+  readonly output: GainNode;
+  readonly bytes: number;
+  readonly bypassed: boolean;
+  private readonly hpf: BiquadFilterNode | null = null;
+  private readonly wetTap: GainNode | null = null;
+  private readonly lanes: { day: Lane; night: Lane } | null = null;
+  private disposed = false;
+
+  constructor(ac: BaseAudioContext, options: HarbourAirOptions = {}) {
+    this.input = ac.createGain();
+    this.output = ac.createGain();
+    if (typeof (ac as { createConvolver?: unknown }).createConvolver !== "function") {
+      this.output.gain.value = 0;
+      this.bytes = 0;
+      this.bypassed = true;
+      return;
+    }
+    this.bypassed = false;
+    this.output.gain.value = AIR_RETURN_GAIN;
+    this.hpf = createHighpass(ac, 150);
+    this.wetTap = ac.createGain();
+    this.input.connect(this.hpf);
+    const make = (preset: AirPreset, weight: number): Lane => {
+      const [l, r] = generateVelvetIr({ sampleRate: ac.sampleRate, ...preset });
+      const conv = ac.createConvolver();
+      conv.channelCount = 1;
+      conv.channelCountMode = "explicit";
+      conv.normalize = false; // must precede .buffer
+      const buf = ac.createBuffer(2, l.length, ac.sampleRate);
+      buf.getChannelData(0).set(l);
+      buf.getChannelData(1).set(r);
+      conv.buffer = buf;
+      const gain = ac.createGain();
+      gain.gain.value = weight;
+      conv.connect(gain);
+      gain.connect(this.wetTap!);
+      const connected = weight >= AIR_DORMANT_WEIGHT;
+      if (connected) this.hpf!.connect(conv);
+      return { conv, gain, connected, from: weight, target: weight, t0: ac.currentTime, quietSince: connected ? null : ac.currentTime };
+    };
+    const day = make(options.day ?? AIR_DAY, 1);
+    const night = make(options.night ?? AIR_NIGHT, 0);
+    this.lanes = { day, night };
+    this.bytes = (day.conv.buffer!.length + night.conv.buffer!.length) * 2 * 4;
+    this.wetTap.connect(this.output);
+  }
+
+  /** Modelled current weight of a lane (the param glides by setTargetAtTime with τ = 6 s). */
+  weight(which: "day" | "night", t: number): number {
+    if (!this.lanes) return 0;
+    const l = this.lanes[which];
+    return l.target + (l.from - l.target) * Math.exp(-Math.max(0, t - l.t0) / AIR_MOOD_TAU_SEC);
+  }
+
+  isConnected(which: "day" | "night"): boolean { return this.lanes?.[which].connected ?? false; }
+
+  setMood(night: number, fog: number, rain: number, t: number): void {
+    if (!this.lanes || this.disposed) return;
+    const x = airMoodX(night, fog, rain);
+    const targets = { day: Math.cos((Math.PI / 2) * x), night: Math.sin((Math.PI / 2) * x) };
+    for (const which of ["day", "night"] as const) {
+      const l = this.lanes[which];
+      const now = this.weight(which, t);
+      const target = targets[which];
+      if (target >= AIR_DORMANT_WEIGHT && !l.connected) {
+        this.hpf!.connect(l.conv); // wake before the ramp rises
+        l.connected = true;
+      }
+      if (Math.abs(target - l.target) > 1e-6) {
+        l.from = now;
+        l.target = target;
+        l.t0 = t;
+        l.gain.gain.cancelScheduledValues(t);
+        l.gain.gain.setValueAtTime(now, t);
+        l.gain.gain.setTargetAtTime(target, t, AIR_MOOD_TAU_SEC);
+      }
+    }
+    this.tick(t);
+  }
+
+  /** Re-checks dormancy: a lane whose weight has stayed < 0.02 for 12 s stops being fed (its tail rings out). */
+  tick(t: number): void {
+    if (!this.lanes || this.disposed) return;
+    for (const which of ["day", "night"] as const) {
+      const l = this.lanes[which];
+      if (l.target >= AIR_DORMANT_WEIGHT) { l.quietSince = null; continue; }
+      if (this.weight(which, t) >= AIR_DORMANT_WEIGHT) { l.quietSince = null; continue; }
+      if (l.quietSince == null) l.quietSince = t;
+      if (l.connected && t - l.quietSince >= AIR_DORMANT_AFTER_SEC) {
+        try { this.hpf!.disconnect(l.conv); } catch { /* already apart */ }
+        l.connected = false;
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const nodes: (AudioNode | null)[] = [this.input, this.hpf, this.wetTap, this.output];
+    if (this.lanes) for (const l of [this.lanes.day, this.lanes.night]) nodes.push(l.conv, l.gain);
+    for (const n of nodes) { try { n?.disconnect(); } catch { /* ignore */ } }
+  }
+}

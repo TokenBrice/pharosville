@@ -1,0 +1,278 @@
+/**
+ * The harbour's 4-bus graph.
+ *
+ *   ambienceIn → HPF 45 → PK 561 (pocket) → PK 3350 (fatigue) → snow shelf 2500 → staleVeil → duckA → ambienceFader ─┬→ masterSum
+ *                                                                                                     └→ ambienceAirSend → Air
+ *   musicIn → lowShelf 160 −3 dB → staleVeil → attnTrim → duckM → musicFader ─┬→ masterSum
+ *                                                                             └→ musicAirSend → Air
+ *   cueIn → worldCueFader ─┬→ masterSum
+ *                          └→ cueAirSend → Air
+ *   uiIn → HPF 120 → uiFoleyFader → masterSum                    (always dry, never ducked)
+ *   Air.output → masterSum
+ *   masterSum → OutputStage → Limiter → userVolume → fadeGate → destination
+ *
+ * Every Air send is taken post-EQ, post-duck and post-balance (from the bus fader), never per voice, so a duck
+ * or a balance change moves a bus's dry and wet together. Faders carry the balance mode.
+ *
+ * `taps` are post-fader stereo points for stem probes: `wireStemProbe` splits each into an
+ * OfflineAudioContext(10) destination as [master, music, ambience, cue, air] × [L, R].
+ */
+
+import { createHighpass, createHighShelf, createLowpass, createLowShelf, createPeaking } from "./filters";
+import { DuckScheduler, type EnvelopePoint } from "./duck";
+import { HarbourAir } from "./harbour-air";
+import { Limiter, type LimiterMode } from "./limiter";
+import {
+  AIR_SENDS, BALANCE, dbToGain, DUCK_TABLE, FATIGUE_DB, FATIGUE_HZ, FATIGUE_Q, POCKET_HZ, POCKET_IDLE_DB,
+  POCKET_PHRASE_DB, POCKET_Q, SNOW_SHELF_DB, SNOW_SHELF_HZ, VOLUME_DEFAULT_STEP, volumeGain,
+  type BalanceMode, type DuckKind, type OutputMode,
+} from "./mix";
+import { OutputStage } from "./output-stage";
+
+export const FADER_TAU_SEC = 0.3;
+export const VEIL_OPEN_HZ = 22_000;
+export const VEIL_FOG_TOP_HZ = 3200;
+export const VEIL_FOG_BOTTOM_HZ = 2200;
+export const VEIL_TAU_SEC = 2;
+export const DUCK_SPLICE_SEC = 0.02;
+
+export interface AudioGraphOptions {
+  /** Where the graph ends; null leaves fadeGate unconnected (stem probes pull through `taps`). */
+  readonly destination?: AudioNode | null;
+  readonly outputMode?: OutputMode;
+  readonly volumeStep?: number;
+  readonly balance?: BalanceMode;
+  readonly seed?: number;
+  readonly waitForWorklet?: boolean;
+  readonly skipAir?: boolean;
+}
+
+export interface AudioTaps {
+  readonly master: AudioNode;
+  readonly music: AudioNode;
+  readonly ambience: AudioNode;
+  readonly cue: AudioNode;
+  readonly air: AudioNode;
+}
+export const STEM_ORDER = ["master", "music", "ambience", "cue", "air"] as const;
+
+const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+
+/**
+ * Stale/fog veil cutoff, continuous in both inputs: open (22 kHz) until fog 0.2, log-glide to 3.2 kHz by fog
+ * 0.4, then on to 2.2 kHz at fog 1; feed staleness (0..1) independently closes it toward 3.2 kHz.
+ */
+export function veilHz(fog: number, stale: number, sampleRate: number): number {
+  const open = Math.min(VEIL_OPEN_HZ, sampleRate * 0.49);
+  const logLerp = (a: number, b: number, x: number) => a * (b / a) ** clamp01(x);
+  const fogHz = fog <= 0.4
+    ? logLerp(open, VEIL_FOG_TOP_HZ, (fog - 0.2) / 0.2)
+    : logLerp(VEIL_FOG_TOP_HZ, VEIL_FOG_BOTTOM_HZ, (fog - 0.4) / 0.6);
+  return Math.min(fogHz, logLerp(open, VEIL_FOG_TOP_HZ, stale));
+}
+
+export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOptions = {}) {
+  const gain = (v = 1) => { const g = ac.createGain(); g.gain.value = v; return g; };
+  const chain = (...nodes: AudioNode[]) => { for (let i = 0; i < nodes.length - 1; i++) nodes[i]!.connect(nodes[i + 1]!); };
+  const balanceMode: BalanceMode = options.balance ?? "balanced";
+  let balance = BALANCE[balanceMode];
+
+  const masterSum = gain();
+  const air = options.skipAir ? null : new HarbourAir(ac);
+  const airIn: AudioNode | null = air ? air.input : null;
+
+  // ambience bus
+  const ambienceIn = gain();
+  const ambHpf = createHighpass(ac, 45);
+  const pocket = createPeaking(ac, POCKET_HZ, POCKET_Q, POCKET_IDLE_DB);
+  const fatigue = createPeaking(ac, FATIGUE_HZ, FATIGUE_Q, FATIGUE_DB);
+  const snowShelf = createHighShelf(ac, SNOW_SHELF_HZ, 0);
+  const ambVeil = createLowpass(ac, Math.min(VEIL_OPEN_HZ, ac.sampleRate * 0.49));
+  const duckA = gain();
+  const ambienceFader = gain(dbToGain(balance.ambienceDb));
+  const ambienceAirSend = gain(AIR_SENDS.ambience);
+  chain(ambienceIn, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, masterSum);
+
+  // music bus
+  const musicIn = gain();
+  const musicShelf = createLowShelf(ac, 160, -3);
+  const musicVeil = createLowpass(ac, Math.min(VEIL_OPEN_HZ, ac.sampleRate * 0.49));
+  const attnTrim = gain();
+  const duckM = gain();
+  const musicFader = gain(dbToGain(balance.musicDb));
+  const musicAirSend = gain(AIR_SENDS.music);
+  chain(musicIn, musicShelf, musicVeil, attnTrim, duckM, musicFader, masterSum);
+
+  // world cue bus
+  const cueIn = gain();
+  const worldCueFader = gain();
+  const cueAirSend = gain(AIR_SENDS.cue);
+  chain(cueIn, worldCueFader, masterSum);
+
+  // ui/foley bus: dry, never ducked
+  const uiIn = gain();
+  const uiHpf = createHighpass(ac, 120);
+  const uiFoleyFader = gain();
+  chain(uiIn, uiHpf, uiFoleyFader, masterSum);
+
+  if (air && airIn) {
+    ambienceFader.connect(ambienceAirSend);
+    musicFader.connect(musicAirSend);
+    worldCueFader.connect(cueAirSend);
+    ambienceAirSend.connect(airIn);
+    musicAirSend.connect(airIn);
+    cueAirSend.connect(airIn);
+    air.output.connect(masterSum);
+  }
+
+  // master chain
+  const output = new OutputStage(ac, options.outputMode ?? "speakers");
+  const fadeGate = gain(1);
+  const limiter = new Limiter(ac, {
+    ...(options.waitForWorklet !== undefined ? { waitForWorklet: options.waitForWorklet } : {}),
+    onFallback: () => {
+      // a faulted worklet just went silent: hold the gate low briefly, then reopen gently
+      const t = ac.currentTime;
+      const g = fadeGate.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(0, t);
+      g.linearRampToValueAtTime(1, t + 0.25);
+    },
+  });
+  const userVolume = gain(volumeGain(options.volumeStep ?? VOLUME_DEFAULT_STEP));
+  chain(masterSum, output.input);
+  chain(output.output, limiter.input);
+  chain(limiter.output, userVolume, fadeGate);
+  const destination = options.destination === undefined ? ac.destination : options.destination;
+  if (destination) fadeGate.connect(destination);
+
+  const airTap: AudioNode = air ? air.output : gain(0);
+  const taps: AudioTaps = { master: fadeGate, music: musicFader, ambience: ambienceFader, cue: worldCueFader, air: airTap };
+
+  const duckers = { music: new DuckScheduler(), ambience: new DuckScheduler() };
+
+  const glide = (p: AudioParam, v: number, t: number, tau = FADER_TAU_SEC) => {
+    p.cancelScheduledValues(t);
+    p.setTargetAtTime(v, t, tau);
+  };
+
+  const applyDucks = () => {
+    const now = ac.currentTime;
+    const t0 = now + DUCK_SPLICE_SEC;
+    const out: { music: EnvelopePoint[]; ambience: EnvelopePoint[] } = { music: [], ambience: [] };
+    for (const [which, node] of [["music", duckM], ["ambience", duckA]] as const) {
+      const d = duckers[which];
+      const horizon = Math.max(0, d.settlesAt - t0) + 0.05;
+      out[which] = d.apply(node.gain, now, t0, horizon);
+      d.prune(now - 3600);
+    }
+    return out;
+  };
+
+  let disposed = false;
+  return {
+    ac,
+    input: { ambience: ambienceIn, music: musicIn, cue: cueIn, ui: uiIn } as const,
+    nodes: {
+      masterSum, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, ambienceAirSend,
+      musicShelf, musicVeil, attnTrim, duckM, musicFader, musicAirSend, worldCueFader, cueAirSend,
+      uiHpf, uiFoleyFader, userVolume, fadeGate,
+    },
+    air,
+    output,
+    limiter,
+    taps,
+    duckers,
+    get limiterReady(): Promise<LimiterMode> { return limiter.ready; },
+    get limiterMode(): LimiterMode { return limiter.mode; },
+    get panScale(): number { return output.panScale; },
+    get bytes(): number { return air?.bytes ?? 0; },
+
+    setVolumeStep(step: number, t = ac.currentTime) { glide(userVolume.gain, volumeGain(step), t, 0.05); },
+    setBalance(mode: BalanceMode, t = ac.currentTime) {
+      balance = BALANCE[mode];
+      glide(musicFader.gain, dbToGain(balance.musicDb), t);
+      glide(ambienceFader.gain, dbToGain(balance.ambienceDb), t);
+    },
+    setOutputMode(mode: OutputMode, t = ac.currentTime) { output.setMode(mode, t); },
+    setSnow(rendered: number, t = ac.currentTime) { glide(snowShelf.gain, SNOW_SHELF_DB * clamp01(rendered), t, 1.5); },
+    /** 0 = idle pocket (−4 dB), 1 = a phrase sounding (−7 dB). */
+    setPocket(phrase: number, t = ac.currentTime) {
+      glide(pocket.gain, POCKET_IDLE_DB + (POCKET_PHRASE_DB - POCKET_IDLE_DB) * clamp01(phrase), t, 0.8);
+    },
+    setAttention(gainLinear: number, t = ac.currentTime) { glide(attnTrim.gain, Math.max(0, gainLinear), t, 0.5); },
+    setAirSends(sends: Partial<Record<"music" | "ambience" | "cue", number>>, t = ac.currentTime) {
+      if (sends.music !== undefined) glide(musicAirSend.gain, sends.music, t);
+      if (sends.ambience !== undefined) glide(ambienceAirSend.gain, sends.ambience, t);
+      if (sends.cue !== undefined) glide(cueAirSend.gain, sends.cue, t);
+    },
+    /** Weather/mood: Air crossfade and the veil. `stale` (0..1) is the feed's staleness. */
+    setMood(m: { night: number; fog: number; rain: number; stale?: number }, t = ac.currentTime) {
+      air?.setMood(m.night, m.fog, m.rain, t);
+      const hz = veilHz(m.fog, m.stale ?? 0, ac.sampleRate);
+      glide(ambVeil.frequency, hz, t, VEIL_TAU_SEC);
+      glide(musicVeil.frequency, hz, t, VEIL_TAU_SEC);
+    },
+    /** Schedules a preset duck starting at `at` and held for `holdSec` past its attack. */
+    duck(kind: DuckKind, at: number, holdSec = 0) {
+      const p = DUCK_TABLE[kind];
+      const until = at + p.attack + Math.max(0, holdSec);
+      if (p.musicDb < 0) duckers.music.schedule({ from: at, until, depthDb: p.musicDb, attack: p.attack, release: p.release });
+      if (p.ambienceDb < 0) duckers.ambience.schedule({ from: at, until, depthDb: p.ambienceDb, attack: p.attack, release: p.release });
+      return applyDucks();
+    },
+    fadeIn(seconds = 0.6, t = ac.currentTime) {
+      const g = fadeGate.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(1, t + seconds);
+    },
+    fadeOut(seconds = 0.4, t = ac.currentTime) {
+      const g = fadeGate.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0, t + seconds);
+    },
+    tick(t = ac.currentTime) { air?.tick(t); },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      limiter.dispose();
+      output.dispose();
+      air?.dispose();
+      const all: AudioNode[] = [
+        masterSum, ambienceIn, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, ambienceAirSend,
+        musicIn, musicShelf, musicVeil, attnTrim, duckM, musicFader, musicAirSend, cueIn, worldCueFader, cueAirSend,
+        uiIn, uiHpf, uiFoleyFader, userVolume, fadeGate, airTap,
+      ];
+      for (const n of all) { try { n.disconnect(); } catch { /* ignore */ } }
+    },
+  };
+}
+
+export type AudioGraph = ReturnType<typeof createAudioGraph>;
+
+/**
+ * Wires the graph's five stereo taps into a 10-channel context destination via ChannelSplitter(2) →
+ * ChannelMerger(10): channels [2i, 2i+1] = STEM_ORDER[i] L/R.
+ */
+export function wireStemProbe(ac10: BaseAudioContext, taps: AudioTaps) {
+  const merger = ac10.createChannelMerger(10);
+  const splitters: ChannelSplitterNode[] = [];
+  STEM_ORDER.forEach((name, i) => {
+    const sp = ac10.createChannelSplitter(2);
+    taps[name].connect(sp);
+    sp.connect(merger, 0, 2 * i);
+    sp.connect(merger, 1, 2 * i + 1);
+    splitters.push(sp);
+  });
+  merger.connect(ac10.destination);
+  return {
+    merger,
+    order: STEM_ORDER,
+    dispose() {
+      for (const sp of splitters) { try { sp.disconnect(); } catch { /* ignore */ } }
+      try { merger.disconnect(); } catch { /* ignore */ }
+    },
+  };
+}

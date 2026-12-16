@@ -1,0 +1,72 @@
+/**
+ * The harbour mix's single source of truth: every level, limit and duck preset the engine uses lives here so
+ * the graph, the voice pool and the offline mix report can never disagree about a number.
+ *
+ * Levels are in dB unless a name says otherwise; `dbToGain`/`gainToDb` are the only conversions.
+ */
+
+/** Hard ceiling on simultaneously sounding voices, across every lane. */
+export const VOICE_CAP = 20;
+/** Per-lane voice budgets; they sum to VOICE_CAP. Ceremonial cues may borrow idle capacity from other lanes. */
+export const VOICE_LANES = { music: 8, world: 5, ui: 2, ceremonial: 5 } as const;
+export type VoiceLane = keyof typeof VOICE_LANES;
+
+/** Total decoded/synthesised PCM the engine may hold (Air IRs + noise pool + clips + music). */
+export const PCM_BUDGET_BYTES = 12 * 1024 * 1024;
+
+export const VOLUME_MAX_STEP = 10;
+export const VOLUME_DEFAULT_STEP = 9;
+export const VOLUME_DB_PER_STEP = 3.6;
+
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+
+export const dbToGain = (db: number): number => 10 ** (db / 20);
+export const gainToDb = (g: number): number => (g <= 0 ? -Infinity : 20 * Math.log10(g));
+
+/** User volume: step 10 is unity, each step below is -3.6 dB, step 0 is silence. */
+export function volumeGain(step: number): number {
+  if (!(step > 0)) return 0;
+  return 10 ** (((clamp(step, 0, VOLUME_MAX_STEP) - VOLUME_MAX_STEP) * VOLUME_DB_PER_STEP) / 20);
+}
+
+export type BalanceMode = "music" | "balanced" | "sea";
+export const BALANCE: Readonly<Record<BalanceMode, { readonly musicDb: number; readonly ambienceDb: number }>> = {
+  music: { musicDb: 2.5, ambienceDb: -3.5 },
+  balanced: { musicDb: 0, ambienceDb: 0 },
+  sea: { musicDb: -3.5, ambienceDb: 2.0 },
+};
+
+export type OutputMode = "speakers" | "headphones" | "mono";
+
+/** Harbour Air (shared convolution space) return level. */
+export const AIR_RETURN_GAIN = 0.5;
+/** Default post-fader sends into the Air, per bus (the UI/foley bus is always dry). */
+export const AIR_SENDS = { music: 0.25, ambience: 0.12, cue: 0.35 } as const;
+
+/** The ambience "pocket": a gentle dip where the music's fundamentals live, deeper while a phrase sounds. */
+export const POCKET_HZ = 561;
+export const POCKET_Q = 1.02;
+export const POCKET_IDLE_DB = -4;
+export const POCKET_PHRASE_DB = -7;
+/** Listening-fatigue notch in the presence region. */
+export const FATIGUE_HZ = 3350;
+export const FATIGUE_Q = 1.68;
+export const FATIGUE_DB = -3;
+
+/** Snow hushes the ambience: high shelf of SNOW_SHELF_DB × renderedSnow. */
+export const SNOW_SHELF_HZ = 2500;
+export const SNOW_SHELF_DB = -11;
+
+export interface DuckPreset {
+  readonly musicDb: number;
+  readonly ambienceDb: number;
+  readonly attack: number;
+  readonly release: number;
+}
+export type DuckKind = "nearThunder" | "bonsho" | "foghorn" | "musicPhrase";
+export const DUCK_TABLE: Readonly<Record<DuckKind, DuckPreset>> = {
+  nearThunder: { musicDb: -6, ambienceDb: -4, attack: 0.06, release: 1.8 },
+  bonsho: { musicDb: -4, ambienceDb: -3, attack: 0.12, release: 6 },
+  foghorn: { musicDb: -3, ambienceDb: -3, attack: 0.25, release: 1.5 },
+  musicPhrase: { musicDb: 0, ambienceDb: -2.5, attack: 1.2, release: 2.5 },
+};

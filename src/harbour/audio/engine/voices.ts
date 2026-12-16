@@ -1,0 +1,166 @@
+/**
+ * Voice pool: every sounding voice is admitted here, so the engine never exceeds VOICE_CAP and never leaks
+ * nodes. Lanes have budgets (VOICE_LANES); ceremonial cues may borrow idle music/world capacity. When full,
+ * the lowest-priority, oldest voice (of priority ≤ the newcomer) is stolen with a 30 ms fade. A voice's
+ * primary source `onended` disconnects every node it owns, and `sweep` is the watchdog for anything that
+ * outlives `expectedEnd + 2 s`.
+ */
+
+import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "./mix";
+
+export const VOICE_STEAL_FADE_SEC = 0.03;
+export const VOICE_WATCHDOG_GRACE_SEC = 2;
+
+export interface VoiceSpec {
+  readonly lane: VoiceLane;
+  readonly priority: number;
+  readonly startedAt: number;
+  readonly expectedEnd: number;
+  readonly gainNode: GainNode;
+  readonly nodes: readonly AudioNode[];
+  /** Primary source: its `onended` releases the voice. */
+  readonly source?: AudioScheduledSourceNode | null;
+}
+
+export interface Voice {
+  readonly id: number;
+  readonly lane: VoiceLane;
+  readonly priority: number;
+  readonly startedAt: number;
+  expectedEnd: number;
+  readonly gainNode: GainNode;
+  readonly nodes: readonly AudioNode[];
+  readonly source: AudioScheduledSourceNode | null;
+  released: boolean;
+  retract(fadeSec?: number): void;
+}
+
+export interface VoicePoolOptions {
+  readonly cap?: number;
+  readonly lanes?: Readonly<Record<VoiceLane, number>>;
+}
+
+export class VoicePool {
+  readonly cap: number;
+  readonly lanes: Readonly<Record<VoiceLane, number>>;
+  /** Voices that count against the cap. */
+  private readonly active = new Map<number, Voice>();
+  /** Stolen/retracted voices still fading (not counted, still swept). */
+  private readonly retiring = new Map<number, Voice>();
+  private nextId = 1;
+
+  constructor(private readonly now: () => number, options: VoicePoolOptions = {}) {
+    this.cap = Math.min(VOICE_CAP, options.cap ?? VOICE_CAP);
+    this.lanes = options.lanes ?? VOICE_LANES;
+  }
+
+  get size(): number { return this.active.size; }
+  get retiringCount(): number { return this.retiring.size; }
+  laneCount(lane: VoiceLane): number {
+    let n = 0;
+    for (const v of this.active.values()) if (v.lane === lane) n++;
+    return n;
+  }
+  voices(): Voice[] { return [...this.active.values()]; }
+
+  private canBorrow(): boolean {
+    const overflow = Math.max(0, this.laneCount("ceremonial") - this.lanes.ceremonial);
+    return this.laneCount("music") + this.laneCount("world") + overflow < this.lanes.music + this.lanes.world;
+  }
+
+  private victim(pool: Iterable<Voice>, maxPriority: number): Voice | null {
+    let best: Voice | null = null;
+    for (const v of pool) {
+      if (v.priority > maxPriority) continue;
+      if (!best || v.priority < best.priority || (v.priority === best.priority && v.startedAt < best.startedAt)) best = v;
+    }
+    return best;
+  }
+
+  /** Admits a voice, stealing if needed. Null (and nothing changed) when no slot can be made. */
+  admit(spec: VoiceSpec): Voice | null {
+    const laneFull = this.laneCount(spec.lane) >= this.lanes[spec.lane];
+    const totalFull = this.active.size >= this.cap;
+    const borrow = laneFull && !totalFull && spec.lane === "ceremonial" && this.canBorrow();
+    if ((laneFull && !borrow) || totalFull) {
+      // ceremonial steals globally (it outranks everything); other lanes steal within themselves when full
+      const global = spec.lane === "ceremonial" || !laneFull;
+      const pool = global ? this.active.values() : [...this.active.values()].filter((v) => v.lane === spec.lane);
+      const v = this.victim(pool, spec.priority);
+      if (!v) return null;
+      this.steal(v);
+    }
+    const voice = this.makeVoice(spec);
+    this.active.set(voice.id, voice);
+    return voice;
+  }
+
+  private makeVoice(spec: VoiceSpec): Voice {
+    const fade = (v: Voice, sec: number) => this.fade(v, sec);
+    const voice: Voice = {
+      id: this.nextId++,
+      lane: spec.lane,
+      priority: spec.priority,
+      startedAt: spec.startedAt,
+      expectedEnd: spec.expectedEnd,
+      gainNode: spec.gainNode,
+      nodes: spec.nodes,
+      source: spec.source ?? null,
+      released: false,
+      retract(fadeSec = 0.5) { fade(voice, fadeSec); },
+    };
+    if (voice.source) voice.source.onended = () => this.release(voice);
+    return voice;
+  }
+
+  private fade(voice: Voice, fadeSec: number): void {
+    if (voice.released) return;
+    const t = this.now();
+    const fade = Math.max(0.005, fadeSec);
+    const g = voice.gainNode.gain;
+    try {
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0, t + fade);
+    } catch { /* ignore */ }
+    try { voice.source?.stop(t + fade + 0.005); } catch { /* not started / already stopped */ }
+    voice.expectedEnd = Math.min(voice.expectedEnd, t + fade);
+    if (this.active.delete(voice.id)) this.retiring.set(voice.id, voice);
+  }
+
+  private steal(v: Voice): void { this.fade(v, VOICE_STEAL_FADE_SEC); }
+
+  /** Disconnects every node the voice owns and forgets it. Idempotent. */
+  release(voice: Voice): void {
+    if (voice.released) return;
+    voice.released = true;
+    if (voice.source) voice.source.onended = null;
+    for (const n of [...voice.nodes, voice.gainNode]) { try { n.disconnect(); } catch { /* ignore */ } }
+    this.active.delete(voice.id);
+    this.retiring.delete(voice.id);
+  }
+
+  /** Watchdog: releases anything past expectedEnd + 2 s. Returns how many were released. */
+  sweep(now: number = this.now()): number {
+    let n = 0;
+    for (const v of [...this.active.values(), ...this.retiring.values()]) {
+      if (now > v.expectedEnd + VOICE_WATCHDOG_GRACE_SEC) { this.release(v); n++; }
+    }
+    return n;
+  }
+
+  /** Fades out every voice in a lane (mode/weather transitions). */
+  retractLane(lane: VoiceLane, fadeSec = 0.5): number {
+    let n = 0;
+    for (const v of [...this.active.values()]) if (v.lane === lane) { this.fade(v, fadeSec); n++; }
+    return n;
+  }
+
+  retractAll(fadeSec = 0.5): void {
+    for (const v of [...this.active.values()]) this.fade(v, fadeSec);
+  }
+
+  dispose(): void {
+    for (const v of [...this.active.values(), ...this.retiring.values()]) this.release(v);
+  }
+}
