@@ -71,10 +71,12 @@ and criteria for reviewing each change. Change a contract only with explicit int
   receive a bounded 4 ms submission slice. Without
   `KHR_parallel_shader_compile`, driver compilation can also block. Neither
   path is guaranteed hitch-free.
-- The island/civic depth prepass admits only explicit supported static
-  contributors. Depth variants must match colour-pass transforms, sidedness,
-  alpha/procedural discard and live leaf↔bare state. Clear/write order preserves
-  their depth for colour rendering; non-target visibility is not swapped.
+- On v3 Archipelago, `WoodblockMRTPass` clears and renders depth directly in
+  Pass A (dual-target RT0+RT1 on High/Medium, RT0-only on Low) before drawing
+  Pass-B overlays; converted woodblock meshes drop any static depth prepass tag
+  so Low-tier depth never blocks Pass A. Depth variants for shadow casters must
+  match colour-pass transforms, sidedness, alpha/procedural discard and live
+  leaf↔bare state.
 - Fleet visual skips preserve authoritative simulation, picking, wakes/contact,
   camera and shadow contributors, and the exact pose on reentry. A hull that
   can cast into the live shadow camera is not skipped merely for being offscreen.
