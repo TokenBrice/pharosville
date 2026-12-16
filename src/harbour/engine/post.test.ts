@@ -588,6 +588,43 @@ describe("half-res GTAO effect", () => {
 });
 
 describe("woodblock post: grade LUT skip and washi render DPR", () => {
+  it("registers the woodblock composite pass for tier preparation scopes and unregisters it on dispose", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const mod = await import("./woodblock-post");
+    const cam = new THREE.PerspectiveCamera();
+    const scene = new THREE.Scene();
+    const render = new RenderPass(scene, cam);
+    const mainMarker = {} as Pass;
+    const passes: unknown[] = [render, mainMarker];
+    const composer = {
+      passes,
+      addPass(pass: unknown) {
+        const index = passes.indexOf(mainMarker);
+        if (index >= 0) passes.splice(index, 0, pass); else passes.push(pass);
+      },
+    };
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    const bloom = new HarbourBloomEffect({ mipmapBlur: true, levels: 8, radius: 0.68 });
+    const tierScopes = new Set<{ preparationScope(lite: boolean): () => void }>();
+    Object.assign(chain as unknown as Record<string, unknown>, {
+      renderer: {}, composer, cam, worldScene: scene, bloom, main: mainMarker, sealed: false, wb: null, wbCtx: null,
+      fsrPass: null, fxaaPass: { renderToScreen: false }, unregFsrPrep: [], fsrBatch: null,
+      depthPrepass: undefined, gtao: undefined, godRays: undefined,
+      gradeLut: { dispose: vi.fn() }, scrub: { dispose: vi.fn() },
+    });
+    const ctx = { services: new Map(), tierScopes } as unknown as EngineContext;
+    const pipeline = chain.enableWoodblock(mod, ctx);
+    const composite = pipeline.composite as unknown as { preparationScope(lite: boolean): () => void };
+    expect(tierScopes.has(composite)).toBe(true);
+    expect(typeof composite.preparationScope).toBe("function");
+    chain.dispose();
+    expect(tierScopes.has(composite)).toBe(false);
+    pipeline.mrt.dispose();
+    pipeline.composite.dispose();
+    pipeline.finish.dispose();
+    bloom.dispose();
+  });
+
   it("prepareGrade binds the preparation service but skips the LUT bake on woodblock harbours", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const chain = Object.create(PostChain.prototype) as PostChain;

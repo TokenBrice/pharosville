@@ -8,6 +8,7 @@ import { EffectMaterial, LuminanceMaterial } from "postprocessing";
 import { GraphicsValidity } from "./graphics";
 import { PreparationQueue } from "./preparation-queue";
 import { getHarbourMaterials } from "../world/materials";
+import { WoodblockMaterials } from "../world/woodblock-materials";
 import { chainedKitMaterial } from "../life/figure-kit";
 import { Workers } from "../civic/workers";
 import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
@@ -21,9 +22,9 @@ function harness(parallel: boolean) {
   const ready = vi.fn(() => !parallel);
   const programs = new WeakMap<THREE.Material, Map<number, { isReady(): boolean; getUniforms(): void; getAttributes(): void }>>();
   const reflected = vi.fn();
-  const compile = vi.fn((object: THREE.Object3D) => {
+  const compile = vi.fn((object: THREE.Object3D, _camera?: THREE.Camera, _targetScene?: THREE.Scene) => {
     const material = (object as THREE.Mesh).material as THREE.Material;
-    expect(target).toBe(input);
+    expect(target === input || target?.depthTexture?.compareFunction === THREE.LessEqualCompare).toBe(true);
     programs.set(material, new Map([[0, { isReady: ready, getUniforms: reflected, getAttributes: reflected }]]));
   });
   const renderer = {
@@ -254,7 +255,9 @@ describe("owned program preparation", () => {
 
   it("submits multiple owned materials within one idle budget before waiting for KHR completion", async () => {
     const h = harness(true);
-    for (let i = 0; i < 3; i++) h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    for (const side of [THREE.FrontSide, THREE.BackSide, THREE.DoubleSide]) {
+      h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ side })));
+    }
     const pending = h.preparation.prepareWorld();
     await vi.advanceTimersByTimeAsync(100);
     expect(h.renderer.compile).toHaveBeenCalledTimes(3);
@@ -277,22 +280,92 @@ describe("owned program preparation", () => {
     const pending = h.preparation.prepareWorld();
     await vi.advanceTimersByTimeAsync(500);
     const batch = await pending;
-    expect(h.renderer.compile).toHaveBeenCalledTimes(400);
+    // 400 distinct material instances with identical program inputs compile once and reflect once.
+    expect(h.renderer.compile).toHaveBeenCalledTimes(1);
     expect(idle).not.toHaveBeenCalled();
-    expect(h.reflected).toHaveBeenCalledTimes(800);
+    expect(h.reflected).toHaveBeenCalledTimes(2);
     batch.dispose(); h.preparation.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not spend a presentation frame per already-ready KHR program", async () => {
     const h = harness(true); h.ready.mockReturnValue(true);
-    for (let i = 0; i < 400; i++) h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    for (let i = 0; i < 400; i++) {
+      const material = new THREE.MeshBasicMaterial({ side: [THREE.FrontSide, THREE.BackSide, THREE.DoubleSide, THREE.FrontSide][i % 4] });
+      material.customProgramCacheKey = () => `variant-${i % 4}`;
+      h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), material));
+    }
     let complete = false;
     const pending = h.preparation.prepareWorld().then((batch) => { complete = true; return batch; });
     await vi.advanceTimersByTimeAsync(500);
     expect(complete).toBe(true);
     const batch = await pending;
-    expect(h.reflected).toHaveBeenCalledTimes(800);
+    expect(h.renderer.compile).toHaveBeenCalledTimes(4);
+    expect(h.reflected).toHaveBeenCalledTimes(8);
+    batch.dispose(); h.preparation.dispose();
+  });
+
+  it("deduplicates 400 identical meshes while compiling and reflecting every unique variant once", async () => {
+    const h = harness(false);
+    const shared = new THREE.MeshBasicMaterial(), geometry = new THREE.BoxGeometry();
+    for (let i = 0; i < 400; i++) h.scene.add(new THREE.Mesh(geometry, shared));
+    const variant = new THREE.MeshBasicMaterial(), variantMesh = new THREE.Mesh(geometry, variant);
+    variant.customProgramCacheKey = () => "dedup-variant";
+    const instanced = new THREE.InstancedMesh(geometry, variant, 2);
+    const caster = new THREE.Mesh(geometry, variant); caster.castShadow = true;
+    const points = new THREE.Points(geometry, new THREE.PointsMaterial());
+    h.scene.add(variantMesh, instanced, caster, points);
+    const pending = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(500);
+    const batch = await pending;
+    // shared material colour, variant colour, variant instanced colour, variant caster colour + depth, points colour
+    expect(h.renderer.compile).toHaveBeenCalledTimes(6);
+    expect(h.reflected).toHaveBeenCalledTimes(12);
+    expect(batch.sources.size).toBe(3); // shared, variant, points material
+    batch.dispose(); h.preparation.dispose(); geometry.dispose();
+  });
+
+  it("compiles against a tiny lights-only stand-in scene without reparenting source lights", async () => {
+    const h = harness(false);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    h.scene.add(mesh);
+    const key = new THREE.PointLight(); key.layers.enable(0);
+    const fill = new THREE.HemisphereLight();
+    const invisible = new THREE.PointLight(); invisible.visible = false;
+    const wrongLayer = new THREE.PointLight(); wrongLayer.layers.set(5);
+    h.scene.add(key, fill, invisible, wrongLayer);
+    const fog = new THREE.Fog(0xffffff, 1, 100);
+    h.scene.fog = fog;
+    for (let i = 0; i < 300; i++) h.scene.add(new THREE.Group());
+    let compiledScene: THREE.Scene | undefined;
+    const compile = h.renderer.compile.getMockImplementation()!;
+    h.renderer.compile.mockImplementation((object, camera, targetScene) => {
+      compiledScene = targetScene;
+      compile(object);
+      expect(camera).toBe(h.camera);
+    });
+    const pending = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(100);
+    await pending;
+    expect(compiledScene).not.toBe(h.scene);
+    expect(compiledScene?.children).toEqual([key, fill]);
+    expect(compiledScene?.fog).toBe(fog);
+    expect(key.parent).toBe(h.scene); expect(fill.parent).toBe(h.scene);
+    h.preparation.dispose();
+  });
+
+  it("reflects each unique WebGLProgram once even when owned materials share it", async () => {
+    const h = harness(false);
+    const sharedProgram = { isReady: () => true, getUniforms: h.reflected, getAttributes: h.reflected };
+    h.renderer.properties.get.mockImplementation(() => ({ programs: new Map([[0, sharedProgram]]) }));
+    h.renderer.compile.mockImplementation(() => {});
+    const a = new THREE.MeshBasicMaterial(), b = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), a), new THREE.Mesh(new THREE.BoxGeometry(), b));
+    const pending = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(100);
+    const batch = await pending;
+    expect(h.renderer.compile).toHaveBeenCalledTimes(2);
+    expect(h.reflected).toHaveBeenCalledTimes(2); // getUniforms + getAttributes once, not per material
     batch.dispose(); h.preparation.dispose();
   });
 
@@ -381,6 +454,31 @@ describe("owned program preparation", () => {
     workers.dispose(); life.dispose(); fleet.material.dispose(); fleet.depth.dispose(); geometry.dispose();
     for (const uniform of [fleetUniforms.uFleetData, fleetUniforms.uFleetPaint, fleetUniforms.uEmblems, fleetUniforms.uBoards]) uniform.value.dispose();
     h.preparation.dispose(); mats.dispose();
+  });
+
+  it("prepares a woodblock Low variant clone-locally without invalidating live materials", async () => {
+    const h = harness(false), mats = new WoodblockMaterials(createWorldUniforms());
+    const live = mats.surface("arch"), mesh = new THREE.Mesh(new THREE.BoxGeometry(), live);
+    h.scene.add(mesh);
+    const version = live.version, generation = mats.generation;
+    const compile = h.renderer.compile.getMockImplementation()!;
+    let compiledDefines: Record<string, unknown> | undefined, compiledKey = "";
+    h.renderer.compile.mockImplementation((object, camera, targetScene) => {
+      compile(object, camera, targetScene);
+      const material = (object as THREE.Mesh).material as THREE.ShaderMaterial;
+      compiledDefines = { ...material.defines };
+      compiledKey = material.customProgramCacheKey();
+    });
+    const pending = h.preparation.prepareWorld(() => mats.preparationScope(true));
+    await vi.advanceTimersByTimeAsync(100);
+    const batch = await pending;
+    expect(compiledDefines).toHaveProperty("HB_LITE");
+    expect(compiledKey).toContain("HB_LITE");
+    expect(live.defines).not.toHaveProperty("HB_LITE");
+    expect(live.version).toBe(version);
+    expect(mats.generation).toBe(generation);
+    expect(mesh.material).toBe(live);
+    batch.dispose(); mats.dispose(); h.preparation.dispose();
   });
 
   it("rejects failed shader links and delivers one bounded failure hook", async () => {

@@ -12,7 +12,7 @@ import { CameraInput } from "./input";
 import { ensureMotionService } from "../ui/services";
 import { TimeOfDay } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
-import type { EngineContext, HarbourStats, RenderedFleetState, WorldSystem } from "./types";
+import type { EngineContext, HarbourStats, RenderedFleetState, TierPreparationScope, WorldSystem } from "./types";
 import { isPreparationAbort, preparationConsumer, ProgramPreparation, type PreparedPrograms } from "./prepare";
 import type { PreparationPriority } from "./preparation-queue";
 import { backingDpr, backingLimitsFor, TIERS, type BackingLimits, type QualitySettings } from "./quality";
@@ -20,6 +20,7 @@ import { BootFailure, failureCode, type HarbourLifecycle } from "./failure";
 import { GraphicsValidity, probeGraphics } from "./graphics";
 import { getHarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { assertShaderReady } from "./shader-failure";
+import { abortable } from "./transport";
 
 /**
  * Systems nothing else needs at init and the first frame can do without (overlays and decoration):
@@ -104,7 +105,9 @@ export class Engine {
   private readonly preparation: ProgramPreparation;
   private postPreparation: PostPreparation | undefined;
   private readonly qualityPreparation = new Map<QualitySettings["tier"], Promise<void>>();
+  private readonly qualityPromotion = new Map<QualitySettings["tier"], { priority: PreparationPriority; key: string; promote(): void }>();
   private readonly qualityPrograms = new Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>();
+  private qualityWarmScheduled = false;
   private readonly backingLimits: BackingLimits;
   private resolution: MediaQueryList | undefined;
   private resolutionDpr = 0;
@@ -150,8 +153,6 @@ export class Engine {
     renderer.domElement.addEventListener("webglcontextrestored", this.onContextRestored);
     const gl = renderer.getContext() as WebGL2RenderingContext;
     this.backingLimits = backingLimitsFor(gl);
-    renderer.setDrawingBufferSize(container.clientWidth || innerWidth, container.clientHeight || innerHeight,
-      backingDpr(container.clientWidth || innerWidth, container.clientHeight || innerHeight, Math.min(devicePixelRatio, 2), this.backingLimits));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in post
     renderer.shadowMap.enabled = true;
@@ -172,7 +173,7 @@ export class Engine {
     }, !GPU_PROF); // Pass profiling owns elapsed queries: WebGL forbids nesting them.
     // the layout system tunes the tilt-shift range from its presets
 
-    this.ctx = { renderer, scene, camera, rig, composer, uniforms: createWorldUniforms(), timeOfDay: new TimeOfDay(), assets: new AssetStore(this.lifetime.signal), services: new Map(), signal: this.lifetime.signal };
+    this.ctx = { renderer, scene, camera, rig, composer, uniforms: createWorldUniforms(), timeOfDay: new TimeOfDay(), assets: new AssetStore(this.lifetime.signal), services: new Map(), tierScopes: new Set<TierPreparationScope>(), signal: this.lifetime.signal };
     this.ctx.services.set("graphics-validity", this.graphics);
     this.ctx.services.set("post", this.post);
     this.ctx.services.set("quality", this.governor);
@@ -180,7 +181,7 @@ export class Engine {
     this.ctx.services.set("preparation", this.preparation);
     this.post.installDepthPrepass(this.ctx);
     scene.addEventListener("childadded", this.onSceneAddition);
-    this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.qualityPrograms.get(settings.tier)?.key === this.qualityIdentity(settings));
+    this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.hasPreparedQuality(settings));
     this.governor.publish();
     this.input = new CameraInput(renderer.domElement, rig, ensureMotionService(this.ctx));
     addEventListener("resize", this.onResize);
@@ -237,9 +238,41 @@ export class Engine {
     const boot: Record<string, number> = {};
     this.stats.boot = boot;
     const defer = new URLSearchParams(location.search).get("defer") !== "0";
+    const eager = this.systems.filter((s) => !(defer && DEFERRED.has(s.name)));
+    const resourceJobs = new Map<WorldSystem, Promise<void>>();
+    const resourceErrors = new Map<WorldSystem, unknown>();
+    let resourcesLaunched = false;
+    const launchResources = () => {
+      if (resourcesLaunched) return;
+      resourcesLaunched = true;
+      for (const system of eager) {
+        const prepare = system.prepareResources;
+        if (!prepare || this.ready.has(system) || resourceJobs.has(system)) continue;
+        // Resource preparation belongs to the system's eventual teardown even if init() is never reached.
+        this.begun.add(system);
+        let started: Promise<void>;
+        try { started = Promise.resolve(prepare.call(system, this.ctx)); }
+        catch (error) { started = Promise.reject(error); }
+        const job = (async () => {
+          try {
+            await abortable(started, this.ctx.signal);
+          } catch (error) {
+            resourceErrors.set(system, error);
+          }
+        })();
+        resourceJobs.set(system, job);
+      }
+    };
+    if (!eager.some((s) => s.name === "layout")) launchResources();
     for (const s of this.systems) {
       if (this.aborted) return;
       if (defer && DEFERRED.has(s.name)) { this.later.push(s); continue; }
+      const resources = resourceJobs.get(s);
+      if (resources) {
+        await resources;
+        if (this.aborted) return;
+        if (resourceErrors.has(s)) throw resourceErrors.get(s);
+      }
       const t = performance.now();
       this.begun.add(s);
       try { await s.init(this.ctx); }
@@ -250,6 +283,8 @@ export class Engine {
       if (this.aborted || this.disposed) return;
       boot[s.name] = Math.round(performance.now() - t);
       this.ready.add(s);
+      // Systems read the layout service: start concurrent resource work as soon as it is attached.
+      if (!resourcesLaunched && s.name === "layout") launchResources();
     }
     if (this.aborted) return;
     this.post.seal();
@@ -336,45 +371,53 @@ export class Engine {
   /** The deferred systems, one after another in registration order, once the first frame is out. */
   private async initLater(): Promise<void> {
     const boot = this.stats.boot ?? {};
-    for (const s of this.later) {
-      if (this.disposed || this.aborted) return;
-      const t = performance.now();
-      this.begun.add(s);
-      const additions = new Map<THREE.Object3D, boolean>();
-      const hide = (event: { child: THREE.Object3D }) => {
-        additions.set(event.child, event.child.visible); event.child.visible = false;
-      };
-      this.ctx.scene.addEventListener("childadded", hide);
-      try {
-        await s.init(this.ctx);
-        if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
-        const w = this.container.clientWidth || innerWidth, h = this.container.clientHeight || innerHeight;
-        s.resize?.(w, h, this.ctx);
-        for (const root of additions.keys()) {
-          for (let attempt = 1; attempt <= DEFERRED_PREPARATION_ATTEMPTS; attempt++) {
-            if (this.disposed || this.aborted) break;
-            try { await this.preparation.prepareGroup(root); break; }
-            catch (error) {
-              if (!isPreparationAbort(error)) throw error;
+    try {
+      for (const s of this.later) {
+        if (this.disposed || this.aborted) return;
+        const t = performance.now();
+        this.begun.add(s);
+        const additions = new Map<THREE.Object3D, boolean>();
+        const hide = (event: { child: THREE.Object3D }) => {
+          additions.set(event.child, event.child.visible); event.child.visible = false;
+        };
+        this.ctx.scene.addEventListener("childadded", hide);
+        try {
+          await s.init(this.ctx);
+          if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
+          const w = this.container.clientWidth || innerWidth, h = this.container.clientHeight || innerHeight;
+          s.resize?.(w, h, this.ctx);
+          for (const root of additions.keys()) {
+            for (let attempt = 1; attempt <= DEFERRED_PREPARATION_ATTEMPTS; attempt++) {
               if (this.disposed || this.aborted) break;
-              if (attempt === DEFERRED_PREPARATION_ATTEMPTS) {
-                // Repeated live-material replacement must not erase the system's scenery.
-                console.warn(`[harbour] ${s.name} preparation repeatedly superseded; showing current scenery`, error);
+              try { await this.preparation.prepareGroup(root); break; }
+              catch (error) {
+                if (!isPreparationAbort(error)) throw error;
+                if (this.disposed || this.aborted) break;
+                if (attempt === DEFERRED_PREPARATION_ATTEMPTS) {
+                  // Repeated live-material replacement must not erase the system's scenery.
+                  console.warn(`[harbour] ${s.name} preparation repeatedly superseded; showing current scenery`, error);
+                }
               }
             }
           }
+          if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
+          this.ready.add(s);
+          boot[s.name] = Math.round(performance.now() - t);
+        } catch (error) {
+          if (!this.disposed && !this.aborted) console.error(`[harbour] ${s.name} init failed`, error);
+          this.disposeSystem(s);
+        } finally {
+          this.ctx.scene.removeEventListener("childadded", hide);
+          for (const [root, visible] of additions) root.visible = visible;
         }
-        if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
-        this.ready.add(s);
-        boot[s.name] = Math.round(performance.now() - t);
-      } catch (error) {
-        if (!this.disposed && !this.aborted) console.error(`[harbour] ${s.name} init failed`, error);
-        this.disposeSystem(s);
-      } finally {
-        this.ctx.scene.removeEventListener("childadded", hide);
-        for (const [root, visible] of additions) root.visible = visible;
       }
+    } finally {
+      if (!this.disposed) this.markDeferredReady();
     }
+  }
+
+  private markDeferredReady(): void {
+    (this.governor as { setDeferredReady?: () => void }).setDeferredReady?.();
   }
 
   start(): void {
@@ -463,6 +506,7 @@ export class Engine {
         });
       }
       if (this.later.length) void this.initLater();
+      else this.markDeferredReady();
     }
     this.publishStats();
   }
@@ -514,31 +558,74 @@ export class Engine {
       dpr: this.governor.dpr, cpuMs: end - start, rafGapMs });
   }
 
-  /** One tier's complete feature identity: tier, preparation/material generations and compile features. */
+  /** One tier's complete program identity: Low/full feature, preparation/material generations and compile features. */
   private qualityIdentity(settings: QualitySettings): string {
     const materials = getHarbourMaterials(this.ctx);
-    return `${settings.tier}:${this.preparation.generation}:${materials.generation}:${shaderFeatureKey(materials.featureIdentity(0, settings.tier === "low"))}`;
+    const lite = settings.tier === "low";
+    const scopes = this.ctx.tierScopes ? [...this.ctx.tierScopes] : [];
+    const scopeKey = `${scopes.length}:${scopes.map((scope) => scope.generation ?? 0).join(".")}`;
+    return `${lite ? "lite" : "full"}:${this.preparation.generation}:${materials.generation}:${shaderFeatureKey(materials.featureIdentity(0, lite))}:${scopeKey}`;
+  }
+
+  /** True when any resident tier batch already holds the target tier's exact program identity. */
+  private hasPreparedQuality(settings: QualitySettings): boolean {
+    const key = this.qualityIdentity(settings);
+    for (const entry of this.qualityPrograms.values()) if (entry.key === key) return true;
+    return false;
+  }
+
+  /** Synchronous scopes for every v3 program owner plus the legacy materials and ocean. */
+  private qualityScope(settings: QualitySettings): () => void {
+    const materials = getHarbourMaterials(this.ctx);
+    const lite = settings.tier === "low";
+    const restores: Array<() => void> = [];
+    try {
+      restores.push(materials.preparationScope(lite));
+      const restoreOcean = this.ctx.services.get("ocean")?.preparationScope(settings.tier);
+      if (restoreOcean) restores.push(restoreOcean);
+      for (const owner of this.ctx.tierScopes ?? []) restores.push(owner.preparationScope(lite));
+    } catch (error) {
+      for (let i = restores.length - 1; i >= 0; i--) restores[i]();
+      throw error;
+    }
+    return () => { for (let i = restores.length - 1; i >= 0; i--) restores[i](); };
   }
 
   /** One resident batch per tier. Share retries across invalidations and retire only after a complete replacement. */
   private prepareQuality(settings: QualitySettings, signal?: AbortSignal, priority: PreparationPriority = "visible"): Promise<void> {
-    const materials = getHarbourMaterials(this.ctx);
     const identity = () => this.qualityIdentity(settings);
-    const cached = this.qualityPreparation.get(settings.tier);
-    if (cached) return preparationConsumer(cached, signal);
-    if (this.qualityPrograms.get(settings.tier)?.key === identity()) return preparationConsumer(Promise.resolve(), signal);
+    const targetKey = identity();
+    let cached = this.qualityPreparation.get(settings.tier);
+    if (cached) {
+      if (priority === "visible") this.qualityPromotion?.get(settings.tier)?.promote();
+      return preparationConsumer(cached, signal);
+    }
+    // A background batch for a tier with the same program identity (e.g. High/Medium) satisfies this request.
+    if (this.qualityPromotion && this.qualityPreparation) {
+      for (const [tier, state] of this.qualityPromotion) {
+        const pending = this.qualityPreparation.get(tier);
+        if (pending && state.key === targetKey) {
+          cached = pending;
+          if (priority === "visible") state.promote();
+          return preparationConsumer(cached, signal);
+        }
+      }
+    }
+    if (this.hasPreparedQuality(settings)) return preparationConsumer(Promise.resolve(), signal);
+    const state: { priority: PreparationPriority; key: string; promote(): void } = {
+      priority, key: targetKey,
+      promote: () => { state.priority = "visible"; },
+    };
+    this.qualityPromotion?.set(settings.tier, state);
     const pending = (async () => {
       const prepareOcean = this.ctx.services.get("ocean")?.prepareTier?.(settings.tier);
       if (prepareOcean) await prepareOcean;
       while (!this.disposed && !this.aborted) {
         const key = identity();
-        const scope = () => {
-          const restoreKit = materials.preparationScope(settings.tier === "low");
-          const restoreOcean = this.ctx.services.get("ocean")?.preparationScope(settings.tier);
-          return () => { restoreOcean?.(); restoreKit(); };
-        };
+        state.key = key;
         try {
-          const batch = await this.preparation.prepareWorld(scope, priority);
+          const requestPriority = state.priority === "visible" ? "visible" : () => state.priority;
+          const batch = await this.preparation.prepareWorld(() => this.qualityScope(settings), requestPriority);
           if (this.disposed || this.aborted) { batch.dispose(); break; }
           if (key !== identity()) { batch.dispose(); continue; }
           if (batch.status !== "complete") { batch.dispose(); throw new Error("Target tier preparation timed out"); }
@@ -549,24 +636,46 @@ export class Engine {
         } catch (error) { if (!isPreparationAbort(error) || this.disposed || this.aborted) throw error; }
       }
       throw new DOMException("Engine disposed", "AbortError");
-    })().finally(() => { this.qualityPreparation.delete(settings.tier); });
+    })().finally(() => {
+      this.qualityPreparation.delete(settings.tier);
+      this.qualityPromotion?.delete(settings.tier);
+    });
     this.qualityPreparation.set(settings.tier, pending);
     return preparationConsumer(pending, signal);
   }
 
   private warmQuality(): void {
-    // The first fleet frame can reveal immediately; submissions yield to bounded idle tasks.
+    // Post-reveal idle: submissions yield to bounded idle tasks and warm one batch per distinct program identity.
     // Retain every tier at or below the starting tier until teardown; never eagerly construct upper-tier systems on Low.
     const rankOf = (t: QualitySettings["tier"]) => (t === "high" ? 2 : t === "medium" ? 1 : 0);
     const startRank = rankOf(this.governor.tier);
     const targets = this.governor.auto
       ? Object.values(TIERS).filter((s) => rankOf(s.tier) <= startRank)
       : [this.governor.settings];
+    const seen = new Set<string>();
     for (const settings of targets) {
+      const key = this.qualityIdentity(settings);
+      if (seen.has(key) || this.hasPreparedQuality(settings)) continue;
+      seen.add(key);
       void this.prepareQuality(settings, undefined, "background").catch((error: unknown) => {
         if (!isPreparationAbort(error)) console.error("[harbour] quality idle preparation failed", error);
       });
     }
+  }
+
+  /** Queue post-reveal warming behind the current frame; tests without a preparation service run it inline. */
+  private scheduleWarmQuality(): void {
+    if (this.qualityWarmScheduled) return;
+    this.qualityWarmScheduled = true;
+    const run = () => { if (!this.disposed && !this.aborted) this.warmQuality(); };
+    const submit = (this.preparation as {
+      submit?: (work: () => void, options?: { priority?: PreparationPriority; signal?: AbortSignal }) => Promise<unknown>;
+    }).submit;
+    if (typeof submit === "function") {
+      void submit.call(this.preparation, run, { priority: "background" }).catch((error: unknown) => {
+        if (!isPreparationAbort(error)) console.error("[harbour] quality idle preparation failed", error);
+      });
+    } else run();
   }
 
   private recordRendered(): void {
@@ -595,8 +704,8 @@ export class Engine {
     if (this.stats.firstFleetFrameMs === null && this.rendered.drawn > 0) {
       this.stats.firstFleetFrameMs = Math.round(performance.now() - this.startMs);
       performance.mark("pv:first-fleet-frame");
-      this.warmQuality();
     }
+    if (this.ctx.assets.decorationsReady) this.scheduleWarmQuality();
   }
 
   /** One publication path keeps ordinary and ?prof=1 rendering/statistics coherent. */
@@ -699,6 +808,7 @@ export class Engine {
       });
       this.qualityPrograms.clear();
       this.qualityPreparation.clear();
+      this.qualityPromotion?.clear();
       guard("input", () => this.input.dispose());
       // Three r186's module-owned DFG LUT keeps a texture-dispose listener per renderer.
       // Release it while material uniforms still exist, before renderer.dispose clears properties.

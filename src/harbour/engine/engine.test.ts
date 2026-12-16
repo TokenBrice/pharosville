@@ -44,8 +44,9 @@ interface EngineHarness {
   aborted: boolean;
   preparation: { queue: { setBooting: Mock }; prepareGroup: Mock; invalidate: Mock; prepareWorld: Mock; generation: number };
   qualityPreparation: Map<QualitySettings["tier"], Promise<void>>;
+  qualityPromotion: Map<QualitySettings["tier"], { priority: string; key: string; promote(): void }>;
   qualityPrograms: Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>;
-  governor: { end: Mock; pause: Mock; resume: Mock; reconcileDisplay: Mock; resetTiming: Mock; publish: Mock; dpr: number };
+  governor: { end: Mock; pause: Mock; resume: Mock; reconcileDisplay: Mock; resetTiming: Mock; publish: Mock; setDeferredReady: Mock; dpr: number };
   booted: boolean;
   requestedRunning: boolean;
   running: boolean;
@@ -58,7 +59,8 @@ interface EngineHarness {
   reconcileRunning(): void;
   init(): Promise<void>;
   post: { preparationEntries: Mock };
-  prepareQuality(settings: QualitySettings, signal?: AbortSignal): Promise<void>;
+  prepareQuality(settings: QualitySettings, signal?: AbortSignal, priority?: "visible" | "background"): Promise<void>;
+  qualityIdentity(settings: QualitySettings): string;
   warmQuality: Mock;
   initLater(): Promise<void>;
   init(): Promise<void>;
@@ -91,16 +93,18 @@ function frameEngine() {
     frameState: { elapsed: 0, delta: 0, nowMs: 0 }, rendered: { revision: 0, boats: 0 },
     renderedListeners: new Set(), systems: [], ready: new Set(), later: [], begun: new Set(),
     disposed: false, aborted: false, preparation: { queue: { setBooting: vi.fn() }, prepareGroup: vi.fn(async () => {}), invalidate: vi.fn(), prepare: vi.fn(), prepareWorld: vi.fn(), generation: 0 },
-    qualityPreparation: new Map(), qualityPrograms: new Map(), warmQuality: vi.fn(),
+    qualityPreparation: new Map(), qualityPromotion: new Map(), qualityPrograms: new Map(), qualityWarmScheduled: false, warmQuality: vi.fn(),
     backingLimits: { width: 8192, height: 8192 }, resolutionDpr: 0,
     booted: false, requestedRunning: false, running: false, raf: 0,
     stats: { backend: "webgl2", drawCalls: 0, triangles: 0, textures: 0, programs: 0, hour: 0, systems: [], firstFrameMs: null, firstFleetFrameMs: null, renderedRevision: 0, renderedBoats: 0 },
     input: { update: vi.fn() }, post: { update: vi.fn(), prepareGrade: vi.fn(async () => {}) },
-    governor: { begin: vi.fn(), end: vi.fn(), pause: vi.fn(), resume: vi.fn(), reconcileDisplay: vi.fn(() => false), resetTiming: vi.fn(), publish: vi.fn(), dpr: 1, tier: "high", gpuMs: 2, gpuP50Ms: 3, gpuSamples: 30, gpuCompletedSamples: 50, gpuPendingQueries: 1, gpuDisjointSamples: 2, gpuSkippedQueries: 0 },
+    governor: { begin: vi.fn(), end: vi.fn(), pause: vi.fn(), resume: vi.fn(), reconcileDisplay: vi.fn(() => false), resetTiming: vi.fn(), publish: vi.fn(), setDeferredReady: vi.fn(), dpr: 1, tier: "high", gpuMs: 2, gpuP50Ms: 3, gpuSamples: 30, gpuCompletedSamples: 50, gpuPendingQueries: 1, gpuDisjointSamples: 2, gpuSkippedQueries: 0 },
   }) as EngineHarness;
   engine.onResize = () => engine.resize();
   return { engine, ctx, renderer, composer };
 }
+
+const flush = async (): Promise<void> => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
 describe("engine preparation and rendered readiness", () => {
   beforeEach(() => {
@@ -173,7 +177,7 @@ describe("engine preparation and rendered readiness", () => {
     expect(engine.post.preparationEntries).not.toHaveBeenCalled();
   });
 
-  it("does not eagerly warm upper-tier ocean modules on first fleet frame when auto mode starts on Low", async () => {
+  it("defers post-reveal warming until decoration opens and warms only distinct program identities", async () => {
     const { engine } = frameEngine();
     engine.preparation.prepareWorld.mockResolvedValue({ status: "complete", sources: new Set(), dispose: vi.fn() });
     const prepareTier = vi.fn();
@@ -185,9 +189,88 @@ describe("engine preparation and rendered readiness", () => {
     engine.ctx.services.set("fleet-frame", { revision: 1, boats: 10, drawn: 10 } as never);
     (engine as unknown as { recordRendered: () => void }).recordRendered();
     await Promise.resolve();
+    expect(prepareTier).not.toHaveBeenCalled(); // reveal happened before decorations opened
+    engine.ctx.assets.decorationsReady = true;
+    (engine as unknown as { recordRendered: () => void }).recordRendered();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(prepareTier).toHaveBeenCalledWith("low");
     expect(prepareTier).not.toHaveBeenCalledWith("medium");
     expect(prepareTier).not.toHaveBeenCalledWith("high");
+  });
+
+  it("warms one full-tier batch at High (skipping Medium's identical identity) and schedules idle work", async () => {
+    const { engine, ctx } = frameEngine();
+    engine.preparation.prepareWorld.mockResolvedValue({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    const submit = vi.fn((work: () => void, options?: { priority?: string }) => { expect(options?.priority).toBe("background"); work(); return Promise.resolve(); });
+    Object.assign(engine.preparation, { submit });
+    Object.assign(engine.governor, { tier: "high", auto: true, settings: TIERS.high });
+    const realWarm = (Engine.prototype as unknown as { warmQuality: () => void }).warmQuality;
+    (engine as unknown as { warmQuality: () => void }).warmQuality = realWarm;
+    ctx.assets.decorationsReady = true;
+    (engine as unknown as { recordRendered: () => void }).recordRendered();
+    (engine as unknown as { recordRendered: () => void }).recordRendered();
+    expect(submit).toHaveBeenCalledOnce();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(engine.preparation.prepareWorld).toHaveBeenCalledTimes(2); // High (full) and Low (lite); Medium reuses High
+    expect(engine.qualityPrograms.has("high")).toBe(true);
+    expect(engine.qualityPrograms.has("low")).toBe(true);
+    expect(engine.qualityPrograms.has("medium")).toBe(false);
+  });
+
+  it("promotes a pending background tier batch to visible when the governor requests it", async () => {
+    const { engine } = frameEngine();
+    const completion = deferred<PreparedPrograms>();
+    let priority: unknown;
+    engine.preparation.prepareWorld.mockImplementation((_scope: unknown, requestPriority: unknown) => {
+      priority = requestPriority; return completion.promise;
+    });
+    const background = engine.prepareQuality(TIERS.low, undefined, "background");
+    expect(typeof priority).toBe("function");
+    expect((priority as () => string)()).toBe("background");
+    const visible = engine.prepareQuality(TIERS.low);
+    expect(visible).toBe(background);
+    expect((priority as () => string)()).toBe("visible");
+    completion.resolve({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    await background;
+    expect(engine.qualityPrograms.get("low")?.key).toBe(engine.qualityIdentity(TIERS.low));
+  });
+
+  it("shares a pending High background batch as Medium's identical identity and promotes it visibly", async () => {
+    const { engine } = frameEngine();
+    const completion = deferred<PreparedPrograms>();
+    let priority: unknown;
+    engine.preparation.prepareWorld.mockImplementation((_scope: unknown, requestPriority: unknown) => {
+      priority = requestPriority; return completion.promise;
+    });
+    const background = engine.prepareQuality(TIERS.high, undefined, "background");
+    expect((priority as () => string)()).toBe("background");
+    const medium = engine.prepareQuality(TIERS.medium);
+    expect(medium).toBe(background);
+    expect((priority as () => string)()).toBe("visible");
+    expect(engine.preparation.prepareWorld).toHaveBeenCalledOnce();
+    completion.resolve({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    await medium;
+    expect(engine.qualityPrograms.get("medium")).toBeUndefined();
+    expect(engine.qualityPrograms.get("high")?.key).toBe(engine.qualityIdentity(TIERS.medium));
+  });
+
+  it("scopes every registered v3 tier owner and invalidates on its membership generation", async () => {
+    const { engine, ctx } = frameEngine();
+    const calls: string[] = [];
+    const owner = { preparationScope: vi.fn((lite: boolean) => { calls.push(`owner:${lite}`); return () => calls.push(`owner-restore:${lite}`); }), generation: 1 };
+    const other = { preparationScope: vi.fn((lite: boolean) => { calls.push(`other:${lite}`); return () => calls.push(`other-restore:${lite}`); }) };
+    Object.assign(ctx, { tierScopes: new Set([owner, other]) });
+    engine.preparation.prepareWorld.mockImplementation(async (scope?: () => () => void) => {
+      const restore = scope?.();
+      restore?.();
+      return { status: "complete", sources: new Set(), dispose: vi.fn() };
+    });
+    await engine.prepareQuality(TIERS.low);
+    expect(calls).toEqual(["owner:true", "other:true", "other-restore:true", "owner-restore:true"]);
+    owner.generation = 2;
+    await engine.prepareQuality(TIERS.low);
+    expect(engine.preparation.prepareWorld).toHaveBeenCalledTimes(2);
+    expect(engine.qualityPrograms.get("low")?.key).toBe(engine.qualityIdentity(TIERS.low));
   });
 
   it("retries superseded world preparations but releases late completion after teardown", async () => {
@@ -257,12 +340,12 @@ describe("engine preparation and rendered readiness", () => {
       expect(engine.qualityPrograms.size).toBeLessThanOrEqual(3);
     }
     expect(engine.preparation.invalidate).not.toHaveBeenCalled();
-    expect(batches).toHaveLength(15);
-    for (const batch of batches.slice(0, -3)) expect(batch.dispose).toHaveBeenCalledOnce();
-    for (const [i, batch] of batches.slice(-3).entries()) {
-      expect(engine.qualityPrograms.get(tiers[i].tier)?.batch).toBe(batch);
-      expect(batch.dispose).not.toHaveBeenCalled();
-    }
+    expect(batches).toHaveLength(10); // High and Low per generation cycle; Medium reuses High's full-tier identity.
+    for (const batch of batches.slice(0, -2)) expect(batch.dispose).toHaveBeenCalledOnce();
+    expect(engine.qualityPrograms.get("high")?.batch).toBe(batches.at(-2));
+    expect(engine.qualityPrograms.get("low")?.batch).toBe(batches.at(-1));
+    expect(engine.qualityPrograms.has("medium")).toBe(false);
+    for (const batch of batches.slice(-2)) expect(batch.dispose).not.toHaveBeenCalled();
   });
 
   it("shares a superseded tier retry and keeps the old batch until a current replacement succeeds", async () => {
@@ -398,7 +481,7 @@ describe("engine preparation and rendered readiness", () => {
     expect(engine.stats).toMatchObject({ renderedRevision: 1, renderedBoats: 12, programs: 1, textures: 3, gpuMs: 2, gpuP10Ms: 2, gpuP50Ms: 3, gpuSamples: 30, gpuCompletedSamples: 50 });
     expect(mark.mock.calls.filter(([name]) => name === "pv:first-frame")).toHaveLength(1);
     expect(mark.mock.calls.filter(([name]) => name === "pv:first-fleet-frame")).toHaveLength(1);
-    expect(engine.warmQuality).toHaveBeenCalledOnce();
+    expect(engine.warmQuality).not.toHaveBeenCalled(); // deferred until decoration opens
     // View culling on later frames lowers fleet-frame.boats but drawn retains the revision's full proven count.
     Object.assign(posed, { revision: 1, boats: 5, drawn: 12 });
     engine.frame(60);
@@ -732,6 +815,7 @@ describe("engine preparation and rendered readiness", () => {
     expect(system.dispose).not.toHaveBeenCalled();
     expect(engine.ready.has(system)).toBe(true);
     expect(visible.visible).toBe(true); expect(hidden.visible).toBe(false);
+    expect(engine.governor.setDeferredReady).toHaveBeenCalledOnce();
   });
 
   it("bounds repeated preparation aborts, warns and retains the deferred scenery", async () => {
@@ -878,6 +962,63 @@ describe("engine preparation and rendered readiness", () => {
     expect(bindPreparation).toHaveBeenCalledWith(ctx);
     expect((engine.post as unknown as { prepareGrade: Mock }).prepareGrade).not.toHaveBeenCalled();
     expect(engine.booted).toBe(true);
+  });
+
+  it("launches prepareResources concurrently right after layout resolves and awaits each system before its init", async () => {
+    const { engine } = frameEngine();
+    const order: string[] = [];
+    const resourcesGate = deferred<void>();
+    const layout: WorldSystem = { name: "layout", init() { order.push("layout"); }, update() {}, dispose: vi.fn() };
+    const data: WorldSystem = { name: "data", init() { order.push("data:init"); }, update() {}, dispose: vi.fn() };
+    const arch: WorldSystem = {
+      name: "arch",
+      prepareResources: vi.fn(() => { order.push("arch:prepare"); return resourcesGate.promise; }),
+      init: vi.fn(() => { order.push("arch:init"); }), update() {}, dispose: vi.fn(),
+    };
+    engine.systems.push(layout, data, arch);
+    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
+    Object.assign(engine.preparation, {
+      stageTextures: vi.fn(),
+      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
+      adopt: vi.fn(),
+    });
+    const boot = engine.init();
+    await flush();
+    expect(order).toEqual(["layout", "arch:prepare", "data:init"]);
+    expect(arch.init).not.toHaveBeenCalled();
+    resourcesGate.resolve();
+    await boot;
+    expect(order).toEqual(["layout", "arch:prepare", "data:init", "arch:init"]);
+    expect(engine.governor.setDeferredReady).not.toHaveBeenCalled();
+  });
+
+  it("surfaces prepareResources failures before init and disposes begun systems without unhandled rejections", async () => {
+    const { engine } = frameEngine();
+    const failure = new Error("resources failed");
+    const layout: WorldSystem = { name: "layout", init() {}, update() {}, dispose: vi.fn() };
+    const data: WorldSystem = { name: "data", init() { throw new Error("data failed"); }, update() {}, dispose: vi.fn() };
+    const arch: WorldSystem = { name: "arch", prepareResources: vi.fn(async () => { throw failure; }), init: vi.fn(), update() {}, dispose: vi.fn() };
+    engine.systems.push(layout, data, arch);
+    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }), dispose: vi.fn() });
+    Object.assign(engine.preparation, {
+      stageTextures: vi.fn(), dispose: vi.fn(),
+      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })), adopt: vi.fn(),
+    });
+    await expect(engine.init()).rejects.toThrow("data failed");
+    await flush();
+    expect(arch.init).not.toHaveBeenCalled();
+    expect(engine.begun.has(arch)).toBe(true);
+    Object.assign(engine.ctx.renderer, {
+      domElement: { remove: vi.fn(), removeEventListener: vi.fn() }, dispose: vi.fn(),
+      properties: { get: () => ({}) },
+    });
+    Object.assign(engine.ctx.composer, { dispose: vi.fn() });
+    Object.assign(engine.ctx.assets, { dispose: vi.fn() });
+    Object.assign(engine.governor, { dispose: vi.fn() });
+    Object.assign(engine, { input: { dispose: vi.fn() } });
+    vi.stubGlobal("removeEventListener", vi.fn());
+    engine.dispose();
+    expect(arch.dispose).toHaveBeenCalledOnce();
   });
 
   it("completes teardown and releases every owner when a system or earlier step throws", () => {

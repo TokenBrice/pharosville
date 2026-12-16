@@ -14,9 +14,9 @@
  *  6. hangs one shallow analytic sea-mist volume under the Heptastadion's central arch (see ArchMist).
  */
 import * as THREE from "three";
-import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
+import { TIER_PREPARATION_OWNER, type EngineContext, type FrameState, type TierPreparationScope, type WorldSystem } from "../engine/types";
 import type { BridgeV3, HarbourLayout } from "../layout/types";
-import { deserializeOcclusionBVH } from "../engine/bvh";
+import { deserializeOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
 import { abortable } from "../engine/transport";
 import { assetUrl } from "../engine/assets";
 import { consumeBinary } from "../engine/prefetch";
@@ -29,6 +29,13 @@ import type { Waterfalls } from "./waterfalls";
 import type { PortMonuments } from "./port-monuments";
 import { woodblockGlobals } from "./shaders/woodblock";
 import { setWoodblockCivicFire } from "../civic/fx";
+
+type ArchipelagoModules = [
+  typeof import("../engine/woodblock-post"),
+  typeof import("./woodblock-materials"),
+  typeof import("./waterfalls"),
+  typeof import("./port-monuments"),
+];
 
 export const ARCHIPELAGO_ROOT_NAME = "harbour-archipelago";
 /** The Shoals disc when the layout carries no polygon (world x, z, radius m). */
@@ -232,6 +239,31 @@ export class ArchipelagoSystem implements WorldSystem {
   private offQuality: (() => void) | null = null;
   private clock: MotionClock | null = null;
   private occlusionSet = false;
+  private resources: {
+    modules: Promise<ArchipelagoModules>;
+    cells: Promise<THREE.Object3D[]>;
+    occlusion: Promise<OcclusionBVH | null> | null;
+  } | null = null;
+  private readonly scopeRemovals: Array<() => void> = [];
+
+  /**
+   * Concurrent stage: start module imports, cell GLB parsing and the occlusion BVH decode as soon as the layout
+   * is attached, while Data/Sky/Ocean run their serial init. Nothing is attached to the scene or published here.
+   */
+  async prepareResources(ctx: EngineContext): Promise<void> {
+    const layout = ctx.services.get("layout");
+    if (!isArchipelagoLayout(layout) || !layout) return;
+    const signal = ctx.signal;
+    const assets = layout.archipelago;
+    const modules = Promise.all([
+      import("../engine/woodblock-post"), import("./woodblock-materials"), import("./waterfalls"), import("./port-monuments"),
+    ]) as Promise<ArchipelagoModules>;
+    const cells = Promise.all((assets?.cells ?? []).map(async (url) => (await ctx.assets.gltf(url)).scene));
+    const occlusion = assets?.occlusionBvh ? this.prepareOcclusion(ctx, assets.occlusionBvh) : null;
+    this.resources = { modules, cells, occlusion };
+    if (occlusion) await abortable(Promise.all([modules, cells, occlusion]), signal);
+    else await abortable(Promise.all([modules, cells]), signal);
+  }
 
   async init(ctx: EngineContext): Promise<void> {
     const layout = ctx.services.get("layout");
@@ -241,9 +273,10 @@ export class ArchipelagoSystem implements WorldSystem {
 
     // 1. the press: post chain first (it must precede seal()), then the fleet / livery opt-in
     const post = ctx.services.get("post");
-    const [postMod, matsMod, fallsMod, portsMod] = await abortable(Promise.all([
+    const modulesPromise = this.resources?.modules ?? (Promise.all([
       import("../engine/woodblock-post"), import("./woodblock-materials"), import("./waterfalls"), import("./port-monuments"),
-    ]), signal);
+    ]) as Promise<ArchipelagoModules>);
+    const [postMod, matsMod, fallsMod, portsMod] = await abortable(modulesPromise, signal);
     signal?.throwIfAborted();
     post?.enableWoodblock(postMod, ctx);
     const harbour = getHarbourMaterials(ctx);
@@ -266,17 +299,22 @@ export class ArchipelagoSystem implements WorldSystem {
     root.name = ARCHIPELAGO_ROOT_NAME;
     this.root = root;
     const assets = layout.archipelago;
-    const cells = (assets?.cells ?? []).map(async (url) => {
+    const cellsPromise = this.resources?.cells ?? Promise.all((assets?.cells ?? []).map(async (url) => {
       const gltf = await ctx.assets.gltf(url);
       return gltf.scene;
-    });
-    const bvh = assets?.occlusionBvh ? this.loadOcclusion(ctx, assets.occlusionBvh) : Promise.resolve();
-    const scenes = await abortable(Promise.all(cells), signal);
+    }));
+    const occlusionPromise = this.resources?.occlusion ?? (assets?.occlusionBvh ? this.prepareOcclusion(ctx, assets.occlusionBvh) : null);
+    const scenes = await abortable(cellsPromise, signal);
     for (const scene of scenes) {
       this.materials.apply(scene);
       root.add(scene);
     }
-    await bvh;
+    const bvh = occlusionPromise ? await abortable(occlusionPromise, signal) : null;
+    if (bvh && !signal?.aborted) {
+      ctx.services.set("occlusion", bvh);
+      ctx.rig?.setOcclusionBVH(bvh);
+      this.occlusionSet = true;
+    }
     signal?.throwIfAborted();
     ctx.scene.add(root);
     root.updateMatrixWorld(true);
@@ -296,6 +334,8 @@ export class ArchipelagoSystem implements WorldSystem {
       this.archMist = new ArchMist(mistFrame, layout.seaLevel ?? 0);
       ctx.scene.add(this.archMist.mesh);
     }
+    this.registerTierScopes(ctx);
+    this.resources = null;
 
     // 7. the 7 outer Mediterranean port hero monuments (lazy-loaded AFTER pv:first-fleet-frame: 0 first-frame bytes)
     const monuments = assets?.portMonuments ?? [];
@@ -305,7 +345,7 @@ export class ArchipelagoSystem implements WorldSystem {
     }
   }
 
-  private async loadOcclusion(ctx: EngineContext, url: string): Promise<void> {
+  private async prepareOcclusion(ctx: EngineContext, url: string): Promise<OcclusionBVH | null> {
     try {
       // Reuse any prefetched Brotli `.bin.br` buffer so cold boot fetches occlusion.bvh once.
       let buf = ctx.assets ? await consumeBinary(ctx.assets, url) : null;
@@ -314,15 +354,29 @@ export class ArchipelagoSystem implements WorldSystem {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         buf = await res.arrayBuffer();
       }
-      const bvh = deserializeOcclusionBVH(new Uint8Array(buf));
-      if (ctx.signal?.aborted) return;
-      ctx.services.set("occlusion", bvh);
-      ctx.rig.setOcclusionBVH(bvh);
-      this.occlusionSet = true;
+      return ctx.signal?.aborted ? null : deserializeOcclusionBVH(new Uint8Array(buf));
     } catch (error) {
-      if (ctx.signal?.aborted) return;
+      if (ctx.signal?.aborted) return null;
       console.warn("[harbour] archipelago occlusion BVH unavailable: picking falls back to the scene", error);
+      return null;
     }
+  }
+
+  /** Register every v3 tier-program owner for quality preparation: our materials/falls and scene-owned sky/sail. */
+  private registerTierScopes(ctx: EngineContext): void {
+    const scopes = ctx.tierScopes;
+    if (!scopes) return;
+    const add = (owner: TierPreparationScope) => {
+      if (scopes.has(owner)) return;
+      scopes.add(owner);
+      this.scopeRemovals.push(() => { scopes.delete(owner); });
+    };
+    if (this.materials) add(this.materials);
+    if (this.waterfalls) add(this.waterfalls);
+    ctx.scene?.traverse((object) => {
+      const owner = (object.userData as Record<PropertyKey, unknown> | undefined)?.[TIER_PREPARATION_OWNER] as unknown as TierPreparationScope | undefined;
+      if (owner && typeof owner.preparationScope === "function") add(owner);
+    });
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
@@ -345,6 +399,8 @@ export class ArchipelagoSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    this.resources = null;
+    for (const remove of this.scopeRemovals.splice(0)) remove();
     if (!this.active) return;
     this.active = false;
     this.offQuality?.();
@@ -365,7 +421,7 @@ export class ArchipelagoSystem implements WorldSystem {
     handoffs.delete(ctx);
     if (this.occlusionSet) {
       ctx.services.delete("occlusion");
-      ctx.rig.setOcclusionBVH(null);
+      ctx.rig?.setOcclusionBVH(null);
     }
     this.occlusionSet = false;
     const harbour = ctx.services.get("materials");

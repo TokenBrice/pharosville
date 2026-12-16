@@ -292,11 +292,12 @@ describe("target-budget pressure and recovery", () => {
     expect(g.level).toBe(start);
   });
 
-  it("jumps to an already-ready low@0.5 within 1.5 seconds of severe overload", () => {
+  it("jumps to an already-ready low@0.5 shortly after severe overload", () => {
     const applied = vi.fn(), prepare = vi.fn(async () => {});
     const g = new QualityGovernor(timedGl("NVIDIA RTX 4070", { ms: 70 }), applied);
+    g.setDeferredReady();
     g.setPreparation(prepare, (settings) => settings.tier === "low");
-    runTimed(g, 1.5, 100);
+    runTimed(g, 1.7, 100);
     expect([g.tier, g.dpr]).toEqual(["low", 0.5]);
     expect(prepare).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledTimes(1);
@@ -305,6 +306,7 @@ describe("target-budget pressure and recovery", () => {
   it("also detects severe overload between normal decision boundaries", () => {
     const gpu = { ms: 2 };
     const g = new QualityGovernor(timedGl("NVIDIA RTX 4070", gpu), vi.fn());
+    g.setDeferredReady();
     g.setPreparation(vi.fn(async () => {}), () => true);
     runTimed(g, 2.4, 16.7);
     gpu.ms = 70;
@@ -315,9 +317,10 @@ describe("target-budget pressure and recovery", () => {
   it("uses same-tier resolution while emergency low prepares, then recovers slowly", async () => {
     const gpu = { ms: 70 }, ready = deferred();
     const g = new QualityGovernor(timedGl("NVIDIA RTX 4070", gpu), vi.fn());
+    g.setDeferredReady();
     const prepare = vi.fn(() => ready.promise);
     g.setPreparation(prepare);
-    runTimed(g, 1.5, 100);
+    runTimed(g, 1.8, 100);
     expect([g.tier, g.dpr]).toEqual(["high", 1.5]);
     expect(prepare).toHaveBeenCalledTimes(1);
     ready.resolve();
@@ -352,6 +355,7 @@ describe("target-budget pressure and recovery", () => {
   it("handles a fifteen-minute slowdown/recovery trace with bounded measurements", () => {
     const gpu = { ms: 70 };
     const g = new QualityGovernor(timedGl("NVIDIA RTX 4070", gpu), vi.fn());
+    g.setDeferredReady();
     runTimed(g, 5, 70);
     expect(g.level).toBe(0);
     gpu.ms = 2;
@@ -436,6 +440,7 @@ describe("display and lifecycle decision generations", () => {
 
   it("rejects pre-resume query samples and starts with 500 ms settling", () => {
     const { state, governor: g } = controlledGl();
+    g.setDeferredReady();
     state.ms = 70; state.ready = false;
     g.begin(); g.end(0.0167);
     g.resume();
@@ -445,9 +450,47 @@ describe("display and lifecycle decision generations", () => {
     expect(g.gpuCompletedSamples).toBe(1); // Retained for diagnosis, excluded from the new decision state.
     runTimed(g, 0.4, 100);
     expect(g.level).toBe(g.ladder.length - 1);
-    runTimed(g, 0.8, 100);
+    runTimed(g, 1.5, 100);
     expect(g.level).toBe(0);
     expect(g.completedGpuSamples().at(-1)?.state).toBeGreaterThan(0);
+  });
+
+  it("gates emergency downgrade until calibration completes and deferred init settles", () => {
+    const g = new QualityGovernor(fakeGl("NVIDIA RTX 4070"), vi.fn());
+    const top = g.level;
+    run(g, 1.2, 100); // Severe frames past calibration, but deferred init has not settled.
+    expect(g.level).toBe(top);
+    g.setDeferredReady(); // Resets timing: 500 ms settling, then a 500 ms calibration window.
+    run(g, 1.5, 100);
+    expect(g.level).toBe(top);
+    run(g, 0.6, 100); // Two consecutive armed severe windows drop to Low@0.5.
+    expect([g.tier, g.dpr]).toEqual(["low", 0.5]);
+    g.dispose();
+  });
+
+  it("does not jump to low on one severe 0.5 s window without a GPU timer", () => {
+    const g = new QualityGovernor(fakeGl("NVIDIA RTX 4070"), vi.fn());
+    g.setDeferredReady();
+    const top = g.level;
+    run(g, 1.5, 100); // Settling + calibration + one armed severe window.
+    expect(g.level).toBe(top);
+    for (let i = 0; i < 30; i++) g.end(0.0167); // A quiet window breaks the consecutive severe streak.
+    run(g, 0.5, 100); // One more severe window is still not enough.
+    expect(g.level).toBeGreaterThan(0);
+    g.dispose();
+  });
+
+  it("requires calibration after deferred init even with GPU evidence", () => {
+    const g = new QualityGovernor(timedGl("NVIDIA RTX 4070", { ms: 70 }), vi.fn());
+    g.setDeferredReady();
+    const top = g.level;
+    runTimed(g, 1.0, 100); // Settling + calibration end exactly at the first severe window boundary.
+    expect(g.level).toBe(top);
+    runTimed(g, 0.5, 100);
+    expect(g.level).toBe(top);
+    runTimed(g, 0.2, 100);
+    expect([g.tier, g.dpr]).toEqual(["low", 0.5]);
+    g.dispose();
   });
 
   it("cancels an automatic preparation on resume and requires new evidence", async () => {
