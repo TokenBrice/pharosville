@@ -71,6 +71,8 @@ describe("the dead, as Wreck Cove tells them", () => {
     expect(deadRecords().size).toBe(135);
     expect(deadRecords().get("mim-abracadabra")?.symbol).toBe("MIM");
     expect(deadRecords().get("mim-abracadabra")?.obituary).toContain("Abracadabra");
+    expect(deadRecords().get("mim-abracadabra")?.logo).toMatch(/\/logos\//);
+    expect(rec.get("mim-abracadabra")?.logo).toMatch(/\/logos\//);
   });
 
   it("reads the families from the data's cause and the obituary's own words", () => {

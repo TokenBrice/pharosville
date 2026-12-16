@@ -697,6 +697,8 @@ export class OceanSystem implements WorldSystem {
         if (ribMod && !this.wakeRibbons) {
           this.wakeRibbons = new ribMod.WakeRibbons();
           Object.assign(this.material.uniforms, this.wakeRibbons.uniforms);
+          // Rebind reflections onto the newly installed WakeRibbons uniforms (Low->High promotion).
+          this.sailReflections?.bindSea(this.material.uniforms);
           registerPrep(this.wakeRibbons.preparationEntries());
         }
         if (sprayMod && !this.spray) {

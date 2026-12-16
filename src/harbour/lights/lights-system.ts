@@ -587,6 +587,7 @@ export class LightsSystem implements WorldSystem {
       this.markUploaded();
       this.wetDirty = false;
       this.renderPools(ctx);
+      for (const l of s.lights) l.poolK = l.k;
     } else if (s.attrVersion !== this.seenAttr) {
       this.upload(true);
       this.markUploaded();

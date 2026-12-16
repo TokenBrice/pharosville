@@ -595,10 +595,7 @@ export class WakeField implements WakeService {
     if (decayNow) this.idx = 1 - this.idx;
     this.count = 0;
     if (!stamps && this.idleTime >= WAKE_IDLE_SECONDS) {
-      this.hasContent = false;
-      this.idleTime = 0;
-      this.decayDt = 0;
-      this.liveNeedsClear = false;
+      this.clear(renderer);
     }
   }
 

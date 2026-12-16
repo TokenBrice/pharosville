@@ -40,16 +40,18 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
   const body = useRef<HTMLDivElement>(null);
   const scrollRef = useRef(0);
   const tabRef = useRef<LedgerTab>(tab);
-  const flushScroll = useCallback((which: LedgerTab) => {
+  const flushScroll = useCallback((which: LedgerTab, readDom = false) => {
     const el = body.current;
-    const top = el ? el.scrollTop : scrollRef.current;
+    // Never read scrollTop from a hidden (display: none) body: browsers reset it to 0 before layout effects run.
+    const top = readDom && el && el.scrollHeight > 0 ? el.scrollTop : scrollRef.current;
     scrollRef.current = top;
     if (typeof store.updateLedgerView !== "function") return;
     const persisted = store.getSnapshot?.().ledger?.views[which]?.scroll;
     if (persisted !== top) store.updateLedgerView(which, { scroll: top });
   }, [store]);
   const setTab = (next: LedgerTab) => {
-    if (next !== tab) flushScroll(tab);
+    const cur = tabRef.current;
+    if (next !== cur) flushScroll(cur, true);
     store.updateLedger({ tab: next, returning: false });
   };
   const [wide, setWide] = useState(() => innerWidth >= LEDGER_PANES_MIN_PX);
@@ -68,6 +70,7 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
     const el = body.current;
     if (hidden || !el) return;
     if (prevTab.current !== tab || prevReset.current !== resetKey) {
+      if (prevTab.current !== null && prevTab.current !== tab) flushScroll(prevTab.current);
       prevTab.current = tab;
       prevReset.current = resetKey;
       scrollRef.current = viewScroll;
@@ -79,7 +82,7 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
       store.updateLedger({ returning: false });
     } else if (firstFocus.current) head.current?.focus({ preventScroll: true });
     firstFocus.current = false;
-  }, [tab, hidden, ledger.returning, resetKey, viewScroll, viewRow, store]);
+  }, [tab, hidden, ledger.returning, resetKey, viewScroll, viewRow, store, flushScroll]);
   useLayoutEffect(() => {
     if (wasOpen.current && !open) flushScroll(tabRef.current);
     wasOpen.current = open;

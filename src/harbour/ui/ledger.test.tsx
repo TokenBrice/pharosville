@@ -111,6 +111,8 @@ it("keeps scroll in a ref, flushes only on tab switch/close, and gives rows cont
   expect(f.store.getSnapshot().ledger!.views.Coins.scroll).toBe(180);
   const chains = screen.getByRole("tabpanel");
   fireEvent.scroll(chains, { target: { scrollTop: 60 } });
+  // Simulate a real browser zeroing scrollTop when hidden (display: none) before flush runs.
+  chains.scrollTop = 0;
   update.mockClear();
   ui.unmount();
   expect(update).toHaveBeenCalledWith("Chains", { scroll: 60 });

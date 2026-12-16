@@ -214,6 +214,23 @@ describe("lights dirty tracking: hover fades and yaw do not repaint the baked po
     expect(store.version).toBe(2);
     lights.update(frame, ctx);
     expect(renderer.render).toHaveBeenCalledTimes(1);
+    renderer.render.mockClear();
+
+    // HoverLantern pattern: added and immediately dropped to k=0 before first bake; intermediate
+    // fade frames skip pool repaints, and settling at k=1 repaints once so the water pool lights up.
+    const rising = store.add("lamp", [6, 5, 2], "#FFC27A", 3.2);
+    store.setIntensity(rising, 0);
+    lights.update(frame, ctx);
+    expect(renderer.render).toHaveBeenCalledTimes(1); // initial bake at k=0
+    renderer.render.mockClear();
+    for (const k of [0.25, 0.5, 0.75]) {
+      store.setIntensity(rising, k);
+      lights.update(frame, ctx);
+      expect(renderer.render).not.toHaveBeenCalled();
+    }
+    store.setIntensity(rising, 1);
+    lights.update(frame, ctx);
+    expect(renderer.render).toHaveBeenCalledTimes(1); // settled full brightness bakes pool
     lights.dispose(ctx);
   });
 
