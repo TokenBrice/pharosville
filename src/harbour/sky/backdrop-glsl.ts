@@ -1,5 +1,3 @@
-import { SKY_BAND_GLSL } from "./sky-glsl";
-
 export const BACKDROP_VERT = /* glsl */ `
 uniform vec3 uCam; uniform float uFwdAzV, uR, uSpan, uYBot, uYTop;
 varying float vTh; varying float vY;
@@ -11,15 +9,4 @@ void main() {
   vTh = degrees(atan(u));
   vY = wp.y;
   gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
-}`;
-
-export const BACKDROP_FRAG = /* glsl */ `
-${SKY_BAND_GLSL}
-uniform vec3 uCam; uniform float uR, uPxDeg;
-varying float vTh; varying float vY;
-void main() {
-  float e = degrees(atan((vY - uCam.y) / uR) - atan(-uCam.y / uR));
-  vec3 c = skyBand(vTh, e, uPxDeg);
-  c += (sbHash(gl_FragCoord.xy) - 0.5) / 255.0;       // de-band
-  gl_FragColor = vec4(c, 1.0);
 }`;

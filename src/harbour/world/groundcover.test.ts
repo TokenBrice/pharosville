@@ -10,15 +10,10 @@ vi.mock("./archipelago-system", async (importOriginal) => ({
 import { AssetStore } from "../engine/assets";
 import {
   ARCHIPELAGO_GROUNDCOVER_URL as PREFETCH_ARCHIPELAGO_GROUNDCOVER_URL,
-  GROUNDCOVER_URL as PREFETCH_GROUNDCOVER_URL,
-  prefetchBinary,
 } from "../engine/prefetch";
 import { assembleShader } from "../engine/shader-recipes";
 import { createWorldUniforms } from "../engine/uniforms";
-import type { QualityService, QualitySettings, QualityTier } from "../engine/quality";
-import { TIERS } from "../engine/quality";
-import type { EngineContext, FrameState, PreparationService } from "../engine/types";
-import type { SeasonService } from "../season/season-system";
+import type { EngineContext, FrameState } from "../engine/types";
 import { LazyGroundCoverSystem, SYSTEMS } from "../systems";
 import { HarbourMaterials } from "./materials";
 import { WoodblockMaterials } from "./woodblock-materials";
@@ -48,7 +43,6 @@ import {
   farCulled,
   flowerScaleForSeason,
   groundCoverFarLevel,
-  GROUNDCOVER_URL,
   GroundCoverSystem,
   HBGC_FAR_CULL_ALL_DISTANCE,
   HBGC_FAR_CULL_DISTANCE,
@@ -638,157 +632,13 @@ describe("Phase 4A — GroundCoverSystem runtime, O(1) strata scaling, seasonal 
     expect(peakDroughtScale).toBeGreaterThan(winterScale);
     expect(winterScale).toBe(0);
   });
-
-  it("initializes 7 instanced meshes, prepares group, scales O(1) on quality changes, and culls grass/flowers > 860 m", async () => {
-    const input = makeTestAnchors();
-    const buf = encodeGroundCover(input);
-    const decoded = decodeGroundCover(buf, inGarden);
-
-    const u = createWorldUniforms();
-    const scene = new THREE.Scene();
-    const listeners: Array<(s: QualitySettings, dpr: number) => void> = [];
-    let currentTier: QualityTier = "high";
-    let currentDpr = 1.5;
-    const quality: QualityService = {
-      get tier() { return currentTier; },
-      get settings() { return TIERS[currentTier]; },
-      get dpr() { return currentDpr; },
-      auto: true,
-      gpuMs: null,
-      set() {},
-      onChange(fn) {
-        listeners.push(fn);
-        return () => {
-          const idx = listeners.indexOf(fn);
-          if (idx >= 0) listeners.splice(idx, 1);
-        };
-      },
-    };
-
-    let preparedRoot: THREE.Object3D | null = null;
-    const preparation = {
-      prepareGroup: async (root: THREE.Object3D) => { preparedRoot = root; },
-    } as unknown as PreparationService;
-
-    let invalidated = 0;
-    const sun = { casters: { invalidate: () => { invalidated++; } } };
-    let seasonWeights: [number, number, number, number] = [1, 0, 0, 0];
-    const season = { get weights() { return seasonWeights; } } as unknown as SeasonService;
-
-    const services = new Map<string, unknown>([
-      ["quality", quality],
-      ["preparation", preparation],
-      ["sun", sun],
-      ["season", season],
-    ]);
-    const rig = { distance: 320 };
-    const ctx = {
-      scene,
-      uniforms: u,
-      services,
-      rig,
-      assets: {},
-    } as unknown as EngineContext;
-
-    const sys = new GroundCoverSystem({ buffer: buf });
-    expect(sys.name).toBe("groundcover");
-    expect(sys.id).toBe("groundcover");
-
-    await sys.init(ctx);
-    expect(preparedRoot).toBe(sys.root);
-    expect(scene.children).toContain(sys.root);
-    expect(sys.meshes.length).toBe(ARCHETYPE_COUNT);
-    expect(invalidated).toBe(1);
-
-    const meshByName = new Map(sys.meshes.map((m) => [m.name, m]));
-    const rocksMesh = meshByName.get("gc-rocks")!;
-    const grassMesh = meshByName.get("gc-grass")!;
-    const flowersMesh = meshByName.get("gc-flowers")!;
-    const maquisMesh = meshByName.get("gc-maquis")!;
-
-    // High tier: 100% instances, rocks castShadow=true with rockDepthMat
-    expect(rocksMesh.castShadow).toBe(true);
-    expect(rocksMesh.customDepthMaterial?.name).toBe("hb_groundcover_rock_depth");
-    expect(grassMesh.castShadow).toBe(false);
-    expect((grassMesh.geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(decoded.archetypes[0].stratumPrefix[3]);
-
-    // Transition through Medium -> Low(dpr=1.0) -> Rescue(dpr=0.67) in O(1)
-    const stepTier = (tier: QualityTier, dpr: number, expectedBand: StratumBand) => {
-      currentTier = tier;
-      currentDpr = dpr;
-      for (const fn of listeners) fn(TIERS[tier], dpr);
-      expect(sys.stratumBand).toBe(expectedBand);
-      for (let ai = 0; ai < ARCHETYPE_COUNT; ai++) {
-        const g = sys.meshes[ai].geometry as THREE.InstancedBufferGeometry;
-        expect(g.instanceCount).toBe(decoded.archetypes[ai].stratumPrefix[expectedBand]);
-      }
-    };
-
-    stepTier("medium", 1.25, 2);
-    expect(rocksMesh.castShadow).toBe(true);
-
-    stepTier("low", 1.0, 1);
-    expect(rocksMesh.castShadow).toBe(false);
-
-    stepTier("low", 0.67, 0);
-    // Rescue rung hides grass/flowers/understory/coastal (0 rescue count), retains rocks/maquis/urban
-    expect((grassMesh.geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(0);
-    expect(grassMesh.visible).toBe(false);
-    expect((rocksMesh.geometry as THREE.InstancedBufferGeometry).instanceCount).toBeGreaterThan(0);
-    expect(rocksMesh.visible).toBe(true);
-    expect(rocksMesh.castShadow).toBe(false);
-    expect(maquisMesh.visible).toBe(true);
-
-    // Return to High and test far-overview (> 860 m) grass & flower visibility culling
-    stepTier("high", 1.5, 3);
-    expect(grassMesh.visible).toBe(true);
-    expect(flowersMesh.visible).toBe(true);
-    expect(rocksMesh.castShadow).toBe(true);
-
-    const frame: FrameState = { elapsed: 1, delta: 0.016, nowMs: Date.now() };
-    rig.distance = 870;
-    seasonWeights = [0, 0, 0, 1];
-    u.uSeasonPhase.value = 0.03;
-    const invalidatedBefore = invalidated;
-    sys.update(frame, ctx);
-    expect(grassMesh.visible).toBe(false);
-    expect(flowersMesh.visible).toBe(false);
-    expect(rocksMesh.visible).toBe(true);
-    expect(maquisMesh.visible).toBe(true);
-    expect(invalidated).toBe(invalidatedBefore);
-
-    // past 890 m EVERY archetype is hidden on the CPU (rocks re-render the key shadow casters as they leave)
-    rig.distance = 900;
-    sys.update(frame, ctx);
-    for (const m of sys.meshes) expect(m.visible, m.name).toBe(false);
-    expect(invalidated).toBe(invalidatedBefore + 1);
-    // a quality change while far keeps them all hidden
-    stepTier("high", 1.5, 3);
-    for (const m of sys.meshes) expect(m.visible, m.name).toBe(false);
-
-    rig.distance = 400;
-    sys.update(frame, ctx);
-    expect(grassMesh.visible).toBe(true);
-    expect(flowersMesh.visible).toBe(true);
-    expect(rocksMesh.visible).toBe(true);
-    expect(maquisMesh.visible).toBe(true);
-
-    const listenersAfterInit = listeners.length;
-    expect(listenersAfterInit).toBeGreaterThanOrEqual(1);
-
-    sys.dispose(ctx);
-    expect(scene.children).not.toContain(sys.root);
-    // GroundCoverSystem unsubscribes its own quality listener (HarbourMaterials keeps its own)
-    expect(listeners.length).toBe(listenersAfterInit - 1);
-    (services.get("materials") as HarbourMaterials | undefined)?.dispose();
-  });
 });
 
-describe("Phase 4B — Frame-1 runtime wiring, LazyGroundCoverSystem, consumeBinary & 404 fallback", () => {
-  it("registers LazyGroundCoverSystem in SYSTEMS immediately after vegetation with canonical URL", () => {
+describe("Phase 4B — Frame-1 runtime wiring & lazy groundcover order", () => {
+  it("registers LazyGroundCoverSystem in SYSTEMS immediately after vegetation with canonical v3 URL", () => {
     vi.stubGlobal("location", { search: "", hash: "" });
-    expect(GROUNDCOVER_URL).toBe("/harbour/groundcover.bin");
-    expect(PREFETCH_GROUNDCOVER_URL).toBe(GROUNDCOVER_URL);
+    expect(ARCHIPELAGO_GROUNDCOVER_URL).toBe("/harbour/archipelago-groundcover.bin");
+    expect(PREFETCH_ARCHIPELAGO_GROUNDCOVER_URL).toBe(ARCHIPELAGO_GROUNDCOVER_URL);
     const names = SYSTEMS.map((make) => make().name);
     const islandIdx = names.indexOf("island");
     const vegIdx = names.indexOf("vegetation");
@@ -796,81 +646,6 @@ describe("Phase 4B — Frame-1 runtime wiring, LazyGroundCoverSystem, consumeBin
     expect(islandIdx).toBeGreaterThanOrEqual(0);
     expect(vegIdx).toBe(islandIdx + 1);
     expect(gcIdx).toBe(vegIdx + 1);
-  });
-
-  it("LazyGroundCoverSystem consumes prefetched groundcover.bin via consumeBinary in a single fetch and disposes cleanly", async () => {
-    const buf = encodeGroundCover(makeTestAnchors());
-    const fetcher = vi.fn(async (url: string) => {
-      if (url === GROUNDCOVER_URL) {
-        return new Response(buf, { status: 200, headers: { "content-type": "application/octet-stream" } });
-      }
-      return new Response(null, { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetcher);
-
-    const assets = new AssetStore();
-    void prefetchBinary(assets, GROUNDCOVER_URL);
-
-    const u = createWorldUniforms();
-    const scene = new THREE.Scene();
-    const services = new Map<string, unknown>();
-    const rig = { distance: 320 };
-    const ctx = { scene, uniforms: u, services, rig, assets } as unknown as EngineContext;
-
-    const lazy = new LazyGroundCoverSystem();
-    expect(lazy.name).toBe("groundcover");
-    await lazy.init(ctx);
-
-    // Prefetched binary was consumed without a second HTTP fetch
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(fetcher).toHaveBeenCalledWith(GROUNDCOVER_URL, expect.objectContaining({ signal: expect.any(AbortSignal) }));
-
-    const root = scene.getObjectByName("harbour-groundcover") as THREE.Group | undefined;
-    expect(root).toBeDefined();
-    expect(root!.children).toHaveLength(ARCHETYPE_COUNT);
-
-    // update / resize / dispose delegate cleanly through LazyGroundCoverSystem
-    rig.distance = 900;
-    lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
-    expect(root!.getObjectByName("gc-grass")?.visible).toBe(false);
-    expect(root!.getObjectByName("gc-rocks")?.visible).toBe(false); // past HBGC_FAR_CULL_ALL_DISTANCE
-    rig.distance = 870;
-    lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
-    expect(root!.getObjectByName("gc-grass")?.visible).toBe(false);
-    expect(root!.getObjectByName("gc-rocks")?.visible).toBe(true);
-    lazy.resize(1280, 720, ctx);
-
-    lazy.dispose(ctx);
-    expect(scene.getObjectByName("harbour-groundcover")).toBeUndefined();
-    (services.get("materials") as HarbourMaterials | undefined)?.dispose();
-    assets.dispose();
-  });
-
-  it("handles missing / 404, empty, or corrupted groundcover.bin gracefully without throwing or mounting", async () => {
-    const cases: Array<() => Response> = [
-      () => new Response(null, { status: 404 }),
-      () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } }),
-      () => new Response(new Uint8Array(0), { status: 200, headers: { "content-type": "application/octet-stream" } }),
-      () => new Response(new Uint8Array([0x00, 0x01, 0x02, 0x03]), { status: 200, headers: { "content-type": "application/octet-stream" } }),
-    ];
-
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    for (const makeRes of cases) {
-      vi.stubGlobal("fetch", vi.fn(async () => makeRes()));
-      const assets = new AssetStore();
-      const u = createWorldUniforms();
-      const scene = new THREE.Scene();
-      const services = new Map<string, unknown>();
-      const ctx = { scene, uniforms: u, services, rig: { distance: 320 }, assets } as unknown as EngineContext;
-
-      const lazy = new LazyGroundCoverSystem();
-      await expect(lazy.init(ctx)).resolves.toBeUndefined();
-      expect(scene.children).toHaveLength(0);
-      lazy.update({ elapsed: 1, delta: 0.016, nowMs: Date.now() }, ctx);
-      lazy.dispose(ctx);
-      assets.dispose();
-    }
-    expect(warn).toHaveBeenCalledTimes(1); // corrupted buffer warns once
   });
 });
 
@@ -913,7 +688,7 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
     await vi.waitFor(() => expect(scene.getObjectByName("harbour-groundcover")).toBeDefined());
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(ARCHIPELAGO_GROUNDCOVER_URL, expect.anything());
-    expect(fetcher).not.toHaveBeenCalledWith(GROUNDCOVER_URL, expect.anything());
+    expect(fetcher).not.toHaveBeenCalledWith("/harbour/groundcover.bin", expect.anything());
     lazy.dispose(ctx);
     expect(scene.getObjectByName("harbour-groundcover")).toBeUndefined();
     materials.dispose();

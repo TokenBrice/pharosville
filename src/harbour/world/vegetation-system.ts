@@ -2,17 +2,13 @@ import * as THREE from "three";
 import type { QualityTier } from "../engine/quality";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { isAbort } from "../engine/failure";
-import { ARCHIPELAGO_FLORA_URL, consumeBinary, VEGETATION_INSTANCES_URL, VEGETATION_URL } from "../engine/prefetch";
+import { ARCHIPELAGO_FLORA_URL, consumeBinary, VEGETATION_URL } from "../engine/prefetch";
 import { decodeInto, setBounds } from "../engine/static-merge";
-import { getHarbourMaterials } from "./materials";
-import { inCrown } from "./garden/crown";
-import { inGarden } from "./garden/site";
-import { Kit } from "./garden/kit";
-import { floweringTree, pinePrototypes } from "./garden/trees";
+import { pinePrototypes } from "./garden/trees";
 import { archipelagoHandoff } from "./archipelago-system";
 import { WB_VEG_LEAF } from "./shaders/woodblock";
 
-export { ARCHIPELAGO_FLORA_URL, VEGETATION_INSTANCES_URL, VEGETATION_URL };
+export { ARCHIPELAGO_FLORA_URL, VEGETATION_URL };
 
 /** Default minimum instance count before splitting a wide prototype bucket into spatial quadrants. */
 export const VEG_SPLIT_MIN_COUNT = 24;
@@ -670,26 +666,9 @@ export function paintWoodblockFlora(geometry: THREE.BufferGeometry, protoId: num
   if (!geometry.getAttribute("_sway")) geometry.setAttribute("_sway", new THREE.BufferAttribute(new Float32Array(n), 1));
 }
 
-// Each pair identifies a single surveyed HBVG tree. Preserve its ground contact, yaw and silhouette scale.
-const turns = [
-  { species: "olive_young", seed: 172, height: 9.8, maple: false }, // upper town
-  { species: "olive_terrace", seed: 170, height: 10.6, maple: false },
-  { species: "plane_broad", seed: 102, height: 11.6, maple: false }, // western gate
-  { species: "olive_terrace", seed: 243, height: 9, maple: true },
-  { species: "almond_spread", seed: 18, height: 10, maple: false }, // west road
-  { species: "almond_young", seed: 184, height: 7, maple: true },
-  { species: "pine_broad", seed: 207, height: 11, maple: true }, // outer bank
-  { species: "pine_tiered", seed: 143, height: 11, maple: true }, // eastern slope
-];
-
 /**
- * Instanced Mediterranean trees & vineyard rows loaded from `vegetation.glb` + `vegetation-instances.bin`.
- * Initializes immediately after `IslandSystem` (after `renderGround()` completes so canopy crowns never
- * pollute `ground.heightAt()`), before Frame 1 so trees are 100% present with zero pop-in.
- *
- * Uses 64 m × 64 m spatial XZ cells for tight per-cell frustum culling and automatic LOD0 ↔ LOD1
- * switching (always LOD1 on `Low` tier; hysteresis distance LOD on `Medium` / `High` tiers) so colour,
- * `StaticDepthPass`, and shadow rendering stay 100% depth-consistent with zero extra draw calls.
+ * v3: the archipelago lattice trees (archipelago-flora.bin) over vegetation.glb's 18 prototypes, re-inked for the
+ * woodblock press (paintWoodblockFlora) and drawn with the archipelago's hb_wb_foliage WB_VEG program.
  */
 export class VegetationSystem implements WorldSystem {
   readonly name = "vegetation";
@@ -703,60 +682,7 @@ export class VegetationSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
-    if (ctx.services.get("layout")?.version === 3) { await this.initWoodblock(ctx); return; }
-    const binPromise = consumeBinary(ctx.assets, VEGETATION_INSTANCES_URL);
-    const gltfPromise = ctx.assets.gltf(VEGETATION_URL).catch((err: unknown) => {
-      if (isAbort(err) || ctx.signal?.aborted) throw err;
-      console.warn("[harbour] vegetation.glb unavailable; skipping instanced flora", err);
-      return null;
-    });
-
-    const [binBytes, gltf] = await Promise.all([binPromise, gltfPromise]);
-    ctx.signal?.throwIfAborted();
-    if (!binBytes || binBytes.byteLength === 0 || !gltf) return;
-
-    let parsed: ParsedVegetationInstances;
-    try {
-      parsed = parseVegetationInstances(binBytes);
-    } catch (err) {
-      console.warn("[harbour] vegetation-instances.bin invalid; skipping instanced flora", err);
-      return;
-    }
-    if (parsed.count === 0) return;
-
-    const mats = getHarbourMaterials(ctx);
-    const vegMat = mats.vegSolid();
-    const vegDepth = mats.vegDepth();
-    const kit = new Kit(), layout = ctx.services.get("layout");
-    const buckets = parsed.buckets.map(bucket => bucket.filter(({ x, y, z, protoId, seed, yaw, scaleY }) => {
-      if (inGarden(x, z) || inCrown(x, z, layout)) return false;
-      const turn = turns.find(t => t.species === VEG_PROTOTYPE_NAMES[protoId] && t.seed === Math.round(seed * 255));
-      if (!turn) return true;
-      floweringTree(kit, x, y, z, turn.height * scaleY, yaw, turn.seed, turn.maple);
-      return false;
-    }));
-    const built = buildVegetationPools(gltf.scene, { ...parsed, buckets }, vegMat, vegDepth);
-    if (!built.pools.length && !kit.ix.length) return;
-
-    const group = new THREE.Group();
-    group.name = "harbour-vegetation";
-    for (const pool of built.pools) group.add(pool.mesh);
-    if (kit.ix.length) {
-      const trees = new THREE.Mesh(kit.geometry(), mats.kit());
-      trees.name = "veg_flowering";
-      trees.castShadow = trees.receiveShadow = true;
-      trees.customDepthMaterial = mats.kitDepth();
-      built.baseGeometries.push(trees.geometry);
-      group.add(trees);
-    }
-    ctx.scene.add(group);
-    group.updateMatrixWorld(true);
-    for (const mesh of group.children) mats.staticDepth.add(mesh as THREE.Mesh);
-
-    this.root = group;
-    this.pools = built.pools;
-    this.baseGeometries = built.baseGeometries;
-    this.watchQuality(ctx);
+    await this.initWoodblock(ctx);
   }
 
   /**

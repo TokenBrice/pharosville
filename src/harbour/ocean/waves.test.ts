@@ -4,7 +4,6 @@ import { MathUtils } from "three";
 import { describe, expect, it, vi } from "vitest";
 import { MotionClock } from "../ui/services";
 import { RUNUP_GLSL, SHORE_RUNUP_GLSL, SWASH_GLSL } from "../world/runup";
-import { GLSL_TERRAIN } from "../world/shaders/terrain";
 import { OCEAN_FRAG } from "./ocean-material";
 import { hullSwell, hullSwellCache, pointSwell, pointSwellCache, SEA_STATES, SWELL_PHASE_GLSL, swellPhase, waveHeight, WAVES, wavesGLSL } from "./waves";
 
@@ -184,7 +183,7 @@ describe("E14 one swell phase", () => {
     expect(OCEAN_FRAG).toContain(SWASH_GLSL);
     expect(SHORE_RUNUP_GLSL).toContain(SWASH_GLSL);
     expect(SHORE_RUNUP_GLSL).toContain("float swPhase = hbSwellPhase(xz, uRunup.y);");
-    for (const shader of [RUNUP_GLSL, GLSL_TERRAIN]) {
+    for (const shader of [RUNUP_GLSL]) {
       expect(shader).toContain(SWELL_PHASE_GLSL);
       expect(shader).toContain(SHORE_RUNUP_GLSL);
       expect(shader).toContain("hbSwash(W.xz)");
@@ -201,7 +200,6 @@ describe("E14 one swell phase", () => {
     // sea-state amplitudes (the off-peg reading's swell, chop, caps, bands) are unchanged
     expect(SEA_STATES.map((s) => [s.amp, s.chop, s.caps, s.bands])).toEqual([[0.1, 0.35, 0, 0.8], [0.24, 0.55, 0, 1], [0.5, 0.8, 0.85, 1.15], [0.85, 1, 1, 1.35]]);
     expect(RUNUP_GLSL).toContain("(0.22 + 0.55 * uRunup.x) * (0.5 + 0.5 * swash)");
-    expect(GLSL_TERRAIN).toContain("(0.28+0.62*uRunup.x)*(0.55+0.45*swash)");
   });
 
   it("evaluates the five phases once for every shading use, equal to the former per-wave normal and crest", () => {

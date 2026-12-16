@@ -25,7 +25,7 @@ describe("owned asset transport", () => {
     const fetcher = vi.fn(async () => ({ ok: true, headers: new Headers(), arrayBuffer: () => new Promise<ArrayBuffer>(() => {}) }));
     vi.stubGlobal("fetch", fetcher);
     const lifetime = new AbortController(), old = new AssetStore(lifetime.signal);
-    const pending = old.gltf("/harbour/island.glb");
+    const pending = old.gltf("/harbour/archipelago-west.glb");
     const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     lifetime.abort(); await cancelled;
     await old.prefetch("/harbour/later.glb");

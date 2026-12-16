@@ -1,5 +1,5 @@
 import { CatmullRomCurve3, Vector3 } from "three";
-import { rng } from "../../life/walkways";
+import { rng } from "../../life/rng";
 import { PATTERN_CHERRY, PATTERN_LEAF_EVERGREEN, PATTERN_MAPLE, PATTERN_STONE } from "../shaders/constants";
 import { Kit, type P } from "./kit";
 

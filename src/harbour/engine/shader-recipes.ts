@@ -1,8 +1,7 @@
 /** Test/driver fixtures only: never imported by the world runtime. */
 import * as THREE from "three";
-import { EffectPass, FXAAEffect, LUT3DEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect } from "postprocessing";
-import { HarbourMaterials, shaderFeatureKey, terrainFeatureKey } from "../world/materials";
-import { patchTerrainShader } from "../world/shaders/terrain";
+import { EffectPass, FXAAEffect } from "postprocessing";
+import { HarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { createWorldUniforms } from "./uniforms";
 import { seasonWeights } from "../season/calendar";
 import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
@@ -14,12 +13,10 @@ import { WAKE_RIBBON_VERT, WAKE_RIBBON_FRAG } from "../ocean/wake-ribbons";
 import { SPRAY_VERT, SPRAY_FRAG } from "../ocean/spray-system";
 import { SQUALL_VERT, SQUALL_FRAG } from "../weather/precip";
 import { FSR_VERT, FSR_EASU_FRAG, FSR_RCAS_FRAG } from "./shaders/fsr1";
-import { GOD_RAYS_VERT, GOD_RAYS_MASK_FRAG, GOD_RAYS_BLUR_FRAG, GodRaysEffect } from "./shaders/god-rays";
 import { FULLSCREEN_VERT } from "../ocean/gpu-bake";
 import { BeamEffect, BeamSystem, ShimmerEffect, HALO_VERT, HALO_FRAG } from "../beam/beam-system";
 import { FLAME_VERT, FLAME_FRAG, EMBER_VERT, EMBER_FRAG, GLOW_VERT, GLOW_FRAG, PLUME_VERT, PLUME_FRAG } from "../beam/fire";
-import { BACKDROP_VERT, BACKDROP_FRAG } from "../sky/sky-system";
-import { DitherEffect, SCRUB_FRAG } from "./post";
+import { SCRUB_FRAG } from "./post";
 import { chainedKitMaterial, posedDepthMaterial } from "../life/figure-kit";
 import { CONTACT_FRAG, CONTACT_VERT } from "../world/contact-shadows";
 import { createGroundCoverMaterial } from "../world/groundcover-shader";
@@ -60,7 +57,6 @@ export function assembleShader(material: THREE.Material): THREE.WebGLProgramPara
 /** Each callback owns a recipe only until it returns; the driver compiles/draws synchronously. */
 export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void {
   const u = createWorldUniforms(), mats = new HarbourMaterials(u);
-  mats.setTerrainPatcher(patchTerrainShader);
   const texture = new THREE.DataTexture(new Float32Array([0, 0, 0, 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType);
   const fleet: FleetUniforms = {
     uFleetData: { value: texture }, uFleetPaint: { value: texture }, uEmblems: { value: texture }, uBoards: { value: texture },
@@ -68,7 +64,6 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     uWind: { value: 0.3 }, uFleetTime: { value: 0 },
   };
   const ship = createFleetMaterials(mats, u, fleet);
-  const seenTerrain = new Set<string>();
   const emit = (id: string, material: THREE.Material, geometry: GeometryMode = "static") => visit({ id, material, geometry });
   try {
     for (const calendar of calendarRecipes()) for (const lite of [false, true]) {
@@ -84,14 +79,7 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
       emit(`veg/${signature}/instanced/depth`, mats.vegDepth(), "instanced");
       emit(`veg/${signature}/instanced/predepth`, mats.vegDepth(true), "instanced");
       emit(`fleet/${signature}/batched/colour`, ship.material, "batched");
-      const terrainSig = terrainFeatureKey(mats.terrainFeatureIdentity());
-      if (!seenTerrain.has(terrainSig)) {
-        seenTerrain.add(terrainSig);
-        emit(`terrain/${terrainSig}/static/colour`, mats.terrain(), "static");
-      }
     }
-    emit("terrain/static/depth", mats.terrainDepth(), "static");
-    emit("terrain/static/predepth", mats.terrainDepth(true), "static");
     emit("fleet/batched/depth", ship.depth, "batched");
     for (const [name, material] of Object.entries({ window: mats.window(), emissive: mats.emissive(), lens: mats.lens({ value: 1 }), glass: mats.glass() })) {
       emit(`world/${name}`, material);
@@ -129,25 +117,16 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     raw("weather/squall", SQUALL_VERT, SQUALL_FRAG);
     raw("post/fsr-easu", FSR_VERT, FSR_EASU_FRAG);
     raw("post/fsr-rcas", FSR_VERT, FSR_RCAS_FRAG);
-    raw("post/godrays-mask", GOD_RAYS_VERT, GOD_RAYS_MASK_FRAG);
-    raw("post/godrays-blur", GOD_RAYS_VERT, GOD_RAYS_BLUR_FRAG);
     raw("beam/halo", HALO_VERT, HALO_FRAG);
     for (const [name, vertex, fragment] of [
       ["flame", FLAME_VERT, FLAME_FRAG], ["ember", EMBER_VERT, EMBER_FRAG], ["glow", GLOW_VERT, GLOW_FRAG], ["plume", PLUME_VERT, PLUME_FRAG],
     ]) raw(`beam/${name}`, vertex, fragment);
-    raw("sky/dome", BACKDROP_VERT, BACKDROP_FRAG);
     raw("world/contact-shadows", CONTACT_VERT, CONTACT_FRAG);
     raw("post/scrub", "varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }", SCRUB_FRAG);
     const camera = new THREE.PerspectiveCamera();
     const beam = new BeamSystem() as unknown as { U: Record<string, THREE.Uniform>; SH: Record<string, THREE.Uniform> };
     const beamPass = new EffectPass(camera, new ShimmerEffect(new Map(Object.entries(beam.SH))), new BeamEffect(new Map(Object.entries(beam.U))));
     beamPass.recompile(); emit("beam/shimmer-shaft", beamPass.fullscreenMaterial); beamPass.dispose();
-    const lut = new THREE.Data3DTexture(new Uint16Array(32 ** 3 * 4), 32, 32, 32);
-    lut.format = THREE.RGBAFormat; lut.type = THREE.HalfFloatType; // as engine/post.ts builds the grade LUT
-    const godRays = new GodRaysEffect("high");
-    const post = new EffectPass(camera, godRays, new ToneMappingEffect({ mode: ToneMappingMode.AGX }),
-      new LUT3DEffect(lut, { inputColorSpace: THREE.SRGBColorSpace }), new VignetteEffect({ offset: 0.30, darkness: 0.36 }), new DitherEffect(1));
-    post.recompile(); emit("post/grade-dither", post.fullscreenMaterial); post.dispose(); godRays.dispose(); lut.dispose();
     const fxaa = new EffectPass(camera, new FXAAEffect());
     fxaa.recompile(); emit("post/fxaa", fxaa.fullscreenMaterial); fxaa.dispose();
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }

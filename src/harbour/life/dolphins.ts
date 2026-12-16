@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { WakeService } from "../ocean/wake";
 import type { HarbourMaterials } from "../world/materials";
 import { buildGeometry, chainedKitMaterial, newPartMesh, type PartMesh } from "./figure-kit";
-import { rng } from "./walkways";
+import { rng } from "./rng";
 
 /**
  * DOLPHINS (09-L4) — declared decorative. Now and then (every 90–150 s, on a timer, NEVER on a data event) a pod of

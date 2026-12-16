@@ -25,7 +25,10 @@ it("enumerates actual calendar identities once, keeping correlated bare/stooks/c
   expect(ids.filter((id) => id.startsWith("ocean/"))).toEqual([
     "ocean/full", "ocean/low", "ocean/wake-decay-rgba", "ocean/wake-stationary", "ocean/wake-collar", "ocean/wake-ribbon", "ocean/spray",
   ]);
-  expect(ids).toEqual(expect.arrayContaining(["sky/dome", "post/grade-dither", "post/fxaa"]));
+  expect(ids).toEqual(expect.arrayContaining(["post/scrub", "post/fxaa"]));
+  expect(ids).not.toContain("post/grade-dither");
+  expect(ids).not.toContain("sky/dome");
+  expect(ids.some((id) => id.startsWith("terrain/"))).toBe(false);
   for (const recipe of recipes) for (const lite of [false, true]) {
     const signature = recipe.key + (lite ? "_lite" : "");
     for (const mode of ["static", "instanced"]) for (const pass of ["colour", "depth", "predepth"]) expect(ids).toContain(`kit/${signature}/${mode}/${pass}`);

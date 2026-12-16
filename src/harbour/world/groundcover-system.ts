@@ -2,13 +2,10 @@ import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { QualityTier } from "../engine/quality";
 import { assetUrl } from "../engine/assets";
-import { ARCHIPELAGO_GROUNDCOVER_URL, consumeBinary, GROUNDCOVER_URL } from "../engine/prefetch";
+import { ARCHIPELAGO_GROUNDCOVER_URL, consumeBinary } from "../engine/prefetch";
 import { transport } from "../engine/transport";
 import { isAbort } from "../engine/failure";
 import { drySeasonAt } from "./ground-year";
-import { getHarbourMaterials } from "./materials";
-import { inCrown } from "./garden/crown";
-import { inGarden } from "./garden/site";
 import {
   ARCHETYPE_COUNT,
   buildGroundCoverKit,
@@ -16,10 +13,7 @@ import {
   type GroundCoverArchetype,
 } from "./groundcover-kit";
 import {
-  createGroundCoverMaterial,
   createWoodblockRockDepthMaterial,
-  GROUNDCOVER_FADE,
-  GROUNDCOVER_STIFFNESS,
 } from "./groundcover-shader";
 import { archipelagoHandoff } from "./archipelago-system";
 
@@ -39,7 +33,7 @@ import { archipelagoHandoff } from "./archipelago-system";
  *     props_lo, props_hi                       (u16: yaw 6b | scale 4b | variant 4b | clusterCount 2b)
  */
 
-export { ARCHIPELAGO_GROUNDCOVER_URL, GROUNDCOVER_URL };
+export { ARCHIPELAGO_GROUNDCOVER_URL };
 export const HBGC_MAGIC = "HBGC";
 export const HBGC_VERSION = 1;
 export const HBGC_HEADER_BYTES = 32;
@@ -433,7 +427,7 @@ interface ArchetypeSlot {
 }
 
 export interface GroundCoverSystemOptions {
-  /** URL of the binary `HBGC` asset (default `/harbour/groundcover.bin`; v3 `/harbour/archipelago-groundcover.bin`). */
+  /** URL of the binary `HBGC` asset (default `/harbour/archipelago-groundcover.bin`). */
   url?: string;
   /** Optional preloaded `HBGC` buffer (for fixtures and unit tests). */
   buffer?: ArrayBuffer;
@@ -466,7 +460,7 @@ export class GroundCoverSystem implements WorldSystem {
 
   constructor(opts: GroundCoverSystemOptions = {}) {
     this.customUrl = opts.url;
-    this.url = opts.url ?? GROUNDCOVER_URL;
+    this.url = opts.url ?? ARCHIPELAGO_GROUNDCOVER_URL;
     this.initialBuffer = opts.buffer;
     this.root.name = "harbour-groundcover";
   }
@@ -498,90 +492,7 @@ export class GroundCoverSystem implements WorldSystem {
     if (typeof location !== "undefined" && new URLSearchParams(location.search).get("groundcover") === "0") {
       return;
     }
-    if (ctx.services.get("layout")?.version === 3) {
-      await this.initWoodblock(ctx);
-      return;
-    }
-
-    let raw: ArrayBuffer | null;
-    try {
-      raw = await this.fetchBinary(ctx);
-    } catch (err) {
-      if (ctx.signal?.aborted || isAbort(err)) throw err;
-      console.warn(`[harbour] groundcover asset unavailable (${this.url}), skipping`, err);
-      return;
-    }
-    ctx.signal?.throwIfAborted();
-    if (!raw || raw.byteLength === 0) return;
-
-    let decoded: DecodedGroundCover;
-    try {
-      const layout = ctx.services.get("layout");
-      decoded = decodeGroundCover(raw, (x, z) => inGarden(x, z) || inCrown(x, z, layout));
-    } catch (err) {
-      console.warn(`[harbour] groundcover asset invalid (${this.url}), skipping`, err);
-      return;
-    }
-    if (decoded.totalInstances === 0) return;
-    const mats = getHarbourMaterials(ctx);
-    const kit = buildGroundCoverKit();
-
-    const { boundsBox, boundsSphere } = paddedBounds(decoded.bounds);
-
-    let sharedRockDepth: THREE.MeshDepthMaterial | null = null;
-    for (const archData of decoded.archetypes) {
-      const base = kit[archData.archetype];
-      const geom = instancedGeometry(base, archData, boundsBox, boundsSphere, ["position", "normal", "aBladeT", "aPart", "aColorHint"]);
-
-      const built = createGroundCoverMaterial(mats, {
-        stiffness: GROUNDCOVER_STIFFNESS[archData.archetype],
-        fade: GROUNDCOVER_FADE[archData.archetype],
-        flowerScale: this.uFlowerScale,
-      });
-      if (archData.archetype === "rocks") {
-        sharedRockDepth = built.rockDepthMat;
-      } else {
-        built.rockDepthMat.dispose();
-      }
-
-      const mesh = new THREE.Mesh(geom, built.colorMat);
-      mesh.name = `gc-${archData.archetype}`;
-      mesh.frustumCulled = false;
-      mesh.receiveShadow = true;
-      mesh.castShadow = archData.archetype === "rocks";
-      if (archData.archetype === "rocks" && sharedRockDepth) {
-        mesh.customDepthMaterial = sharedRockDepth;
-      }
-
-      this.root.add(mesh);
-      this.slots.push({
-        archetype: archData.archetype,
-        mesh,
-        geom,
-        mat: built.colorMat,
-        stratumPrefix: archData.stratumPrefix,
-      });
-    }
-    this.rockDepthMat = sharedRockDepth;
-
-    // Initialize flower scale and quality stratum before preparation so Frame 1 renders cleanly
-    this.syncFlowerScale(ctx);
-    const quality = ctx.services.get("quality");
-    if (quality) {
-      this.applyQuality(quality.tier, quality.dpr, ctx, false);
-      this.unsubQuality = quality.onChange((s, dpr) => this.applyQuality(s.tier, dpr, ctx, true));
-    } else {
-      this.applyQuality("high", 1.5, ctx, false);
-    }
-
-    const preparation = ctx.services.get("preparation");
-    if (preparation) {
-      await preparation.prepareGroup(this.root);
-      ctx.signal?.throwIfAborted();
-    }
-
-    ctx.scene.add(this.root);
-    ctx.services.get("sun")?.casters.invalidate();
+    await this.initWoodblock(ctx);
   }
 
   /**
