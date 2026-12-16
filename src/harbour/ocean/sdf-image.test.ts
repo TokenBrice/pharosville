@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import { deferred } from "../engine/deferred";
 import { AssetStore } from "../engine/assets";
-import { loadSdfImage } from "./sdf-image";
+import { loadSdfCoast, loadSdfImage } from "./sdf-image";
 import { buildSdfMipChain, decodeSdfBytes } from "./sdf-codec";
 
 function encode(data: Uint8Array, width: number, height: number): ArrayBuffer {
@@ -90,7 +90,6 @@ it("decodes NSD1 and its exact mip chain synchronously when Worker is unavailabl
 
 it("runs NSD1 decode + mip chain in the worker, transfers the encoded buffer once and terminates the worker", async () => {
   const rgba = new Uint8Array([255, 0, 10, 255, 1, 200, 30, 255, 2, 40, 250, 255, 3, 5, 6, 255]);
-  const encoded = encode(rgba, 2, 2);
   const inst: Array<{ url: URL; options: WorkerOptions; terminate: ReturnType<typeof vi.fn>; onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn> }> = [];
   class WorkerDouble {
     static created = inst;
@@ -99,16 +98,18 @@ it("runs NSD1 decode + mip chain in the worker, transfers the encoded buffer onc
     onmessageerror: (() => void) | null = null;
     terminate = vi.fn();
     postMessage = vi.fn((message: { id: number; buffer: ArrayBuffer }, transfer: Transferable[]) => {
-      const decoded = decodeSdfBytes(message.buffer), mipmaps = buildSdfMipChain(decoded.data, decoded.width, decoded.height);
+      const decoded = decodeSdfBytes(message.buffer), mips = buildSdfMipChain(decoded.data, decoded.width, decoded.height).slice(1);
       expect(transfer).toEqual([message.buffer]);
-      void Promise.resolve().then(() => this.onmessage?.({ data: { id: message.id, ...decoded, mipmaps } }));
+      structuredClone({ id: message.id, buffer: message.buffer }, { transfer }); // model the real transfer detaching the buffer
+      void Promise.resolve().then(() => this.onmessage?.({ data: { id: message.id, phase: "coast", coast: decoded.coast, width: decoded.width, height: decoded.height } }));
+      void Promise.resolve().then(() => this.onmessage?.({ data: { id: message.id, phase: "mips", data: decoded.data, width: decoded.width, height: decoded.height, mips } }));
     });
     constructor(readonly url: URL, readonly options: WorkerOptions) { inst.push(this); }
   }
   inst.length = 0;
   vi.stubGlobal("Worker", WorkerDouble);
   const assets = new AssetStore(), ctx = { assets } as EngineContext;
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => encoded })));
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => encode(rgba, 2, 2) })));
   const image = await loadSdfImage(ctx, "/harbour/sea-sdf.bin.br");
   expect(inst).toHaveLength(1);
   expect(inst[0]!.url.pathname).toContain("sdf-decode.worker.ts");
@@ -119,8 +120,77 @@ it("runs NSD1 decode + mip chain in the worker, transfers the encoded buffer onc
   expect(image!.data).toEqual(decoded.data);
   expect(image!.coast).toEqual(decoded.coast);
   expect(image!.mipmaps).toEqual(buildSdfMipChain(decoded.data, 2, 2));
+  expect(image!.mipmaps![0]!.data).toBe(image!.data);
   expect(await loadSdfImage(ctx, "/harbour/sea-sdf.bin.br")).toBe(image);
   expect(inst).toHaveLength(1);
+  assets.dispose();
+});
+
+it("resolves coast on the level-0 worker reply while the mip chain is still building, sharing one decode job", async () => {
+  const rgba = new Uint8Array([255, 0, 10, 255, 1, 200, 30, 255, 2, 40, 250, 255, 3, 5, 6, 255]);
+  const gate = deferred<void>();
+  const inst: Array<{ terminate: ReturnType<typeof vi.fn> }> = [];
+  class WorkerDouble {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onerror: ((event: { message: string; preventDefault(): void }) => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    terminate = vi.fn();
+    postMessage = vi.fn((message: { id: number; buffer: ArrayBuffer }, transfer: Transferable[]) => {
+      const decoded = decodeSdfBytes(message.buffer);
+      structuredClone({ buffer: message.buffer }, { transfer });
+      void Promise.resolve().then(() => this.onmessage?.({ data: { id: message.id, phase: "coast", coast: decoded.coast, width: decoded.width, height: decoded.height } }));
+      void gate.promise.then(() => {
+        const mips = buildSdfMipChain(decoded.data, decoded.width, decoded.height).slice(1);
+        this.onmessage?.({ data: { id: message.id, phase: "mips", data: decoded.data, width: decoded.width, height: decoded.height, mips } });
+      });
+    });
+    constructor() { inst.push(this); }
+  }
+  inst.length = 0;
+  vi.stubGlobal("Worker", WorkerDouble);
+  const fetcher = vi.fn(async () => ({ ok: true, arrayBuffer: async () => encode(rgba, 2, 2) }));
+  vi.stubGlobal("fetch", fetcher);
+  const assets = new AssetStore(), ctx = { assets } as EngineContext;
+  const coastPromise = loadSdfCoast(ctx, "/harbour/sea-sdf.bin.br");
+  const imagePromise = loadSdfImage(ctx, "/harbour/sea-sdf.bin.br");
+  const expected = decodeSdfBytes(encode(rgba, 2, 2));
+  await expect(coastPromise).resolves.toEqual({ coast: expected.coast, width: 2, height: 2 });
+  expect(inst[0]!.terminate).not.toHaveBeenCalled();
+  let imageSettled = false;
+  void imagePromise.then(() => { imageSettled = true; });
+  await Promise.resolve(); await Promise.resolve();
+  expect(imageSettled).toBe(false);
+  gate.resolve();
+  const image = await imagePromise;
+  expect(image!.mipmaps).toEqual(buildSdfMipChain(expected.data, 2, 2));
+  expect(image!.mipmaps![0]!.data).toBe(image!.data);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(inst).toHaveLength(1);
+  expect(inst[0]!.terminate).toHaveBeenCalledOnce();
+  assets.dispose();
+});
+
+it("falls back to synchronous decode from a fresh fetch when the worker fails after the buffer transfer", async () => {
+  const rgba = new Uint8Array([255, 0, 10, 255, 1, 200, 30, 255, 2, 40, 250, 255, 3, 5, 6, 255]);
+  const fetcher = vi.fn(async () => ({ ok: true, arrayBuffer: async () => encode(rgba, 2, 2) }));
+  vi.stubGlobal("fetch", fetcher);
+  const terminate = vi.fn();
+  vi.stubGlobal("Worker", class {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onerror: ((event: { message: string; preventDefault(): void }) => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    terminate = terminate;
+    postMessage = vi.fn((message: { id: number; buffer: ArrayBuffer }, transfer: Transferable[]) => {
+      structuredClone({ id: message.id, buffer: message.buffer }, { transfer });
+      void Promise.resolve().then(() => this.onerror?.({ message: "worker crashed", preventDefault() {} }));
+    });
+  });
+  const assets = new AssetStore(), ctx = { assets } as EngineContext;
+  const image = await loadSdfImage(ctx, "/harbour/sea-sdf.bin.br");
+  const decoded = decodeSdfBytes(encode(rgba, 2, 2));
+  expect(image).toEqual({ ...decoded, mipmaps: buildSdfMipChain(decoded.data, 2, 2) });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(terminate).toHaveBeenCalledOnce();
   assets.dispose();
 });
 

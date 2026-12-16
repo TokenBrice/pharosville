@@ -1,14 +1,16 @@
 import type { Services } from "../engine/services";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { EngineContext, FrameState } from "../engine/types";
+import type { HarbourLayout } from "../layout/types";
 import { FleetPreparation, fleetPreparation, workerPlanFingerprint, type PreparedFleet } from "../fleet/preparation";
 import { DataSystem } from "./system";
+import { loadSdfCoast } from "../ocean/sdf-image";
 
 type Payloads = Record<string, { data: { count: number } | null; fetchedAtMs: number; error?: string }>;
 interface Model { boats: unknown[]; hasFleet: boolean; planKey: string; truth: { stablecoins: { state: string } }; readings: Record<string, number | null> }
 interface Feed { payloads: Payloads; publish(key: string, count?: number | null): void }
 interface Sim { model: Model; plan: { key: string }; pose: { count: number }; setModel: Mock; poseAt: Mock }
-interface Warm { done: Promise<void>; prepare: Mock; paths?: Mock; stop: Mock; fields?: Promise<{ field: unknown; keepOff: unknown } | null> }
+interface Warm { done: Promise<void>; prepare: Mock; paths?: Mock; stop: Mock }
 const state = vi.hoisted(() => ({ feed: null as Feed | null, warm: null as Warm | null, sims: [] as Sim[], simFields: [] as unknown[], buildError: false, builds: 0, fail: null as ((error: Error) => void) | null }));
 vi.mock("../data/fetch", () => ({ HarbourFeed: class {
   payloads: Payloads = {};
@@ -37,7 +39,7 @@ vi.mock("../model/build", () => ({ buildHarbourModel: (payloads: Payloads, nowMs
   readings: { stress: reading("stress"), mintBurn: reading("mintBurn"), safetyGrades: reading("safetyGrades") },
 }); } }));
 vi.mock("../model/truth", () => ({ allTruth: (payloads: Payloads, nowMs: number) => ({ stablecoins: { state: !payloads.stablecoins?.data ? "unavailable" : nowMs - payloads.stablecoins.fetchedAtMs > 40_000 ? "stale" : "current" } }) }));
-vi.mock("../ocean/sdf-image", () => ({ loadSdfImage: vi.fn() }));
+vi.mock("../ocean/sdf-image", () => ({ loadSdfImage: vi.fn(), loadSdfCoast: vi.fn() }));
 vi.mock("../ui/services", () => ({ ensureMotionService: () => ({ reduced: false, subscribe: () => () => {} }) }));
 vi.mock("./debug-markers", () => ({ SimDebugMarkers: class {} }));
 vi.mock("./warm-legs", () => ({ warmLegsOffThread: (_layout: unknown, _coast: unknown, onError: (error: Error) => void) => {
@@ -82,6 +84,7 @@ beforeEach(() => {
   vi.stubGlobal("navigator", { onLine: true });
   state.sims.length = 0;
   state.simFields.length = 0;
+  vi.mocked(loadSdfCoast).mockReset();
   state.fail = null;
   state.buildError = false;
   warm = deferred<void>(); paths = deferred<object>();
@@ -99,15 +102,29 @@ async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
 async function startPreparation() { warm.resolve(); await flush(); await vi.runOnlyPendingTimersAsync(); }
 
 describe("single-owner prepared adoption", () => {
-  it("injects worker-precomputed obstacle fields into the sim layout exactly once ready", async () => {
-    const fields = { field: { minX: 0, minZ: 0, cell: 2, nx: 1, nz: 1, dist: Float32Array.of(0) }, keepOff: null };
-    const ready = deferred<typeof fields | null>();
-    state.warm!.fields = ready.promise;
-    const init = system.init(ctx);
-    ready.resolve(fields);
-    await init;
-    expect(state.simFields).toEqual([fields]);
+  it("builds the sim locally on boot without awaiting the background worker's layout or fields", async () => {
+    await system.init(ctx); // the worker's done promise stays pending throughout init
+    expect(state.sims).toHaveLength(1);
+    expect(state.simFields).toEqual([undefined]);
+    expect(ctx.services.get("sim")).toBe(state.sims[0]);
     expect(state.warm!.prepare).not.toHaveBeenCalled();
+  });
+
+  it("starts the coast SDF decode in prepareResources and shares it with init", async () => {
+    const layout = {
+      piers: [], sea: { sdf: "/harbour/sea-sdf.bin.br", bounds: [0, 0, 10, 10] as [number, number, number, number] },
+    } as unknown as HarbourLayout;
+    ctx.services.set("layout", layout);
+    const coast = deferred<{ coast: Uint8Array; width: number; height: number } | null>();
+    vi.mocked(loadSdfCoast).mockReturnValue(coast.promise);
+    const resources = system.prepareResources!(ctx);
+    expect(loadSdfCoast).toHaveBeenCalledExactlyOnceWith(ctx, "/harbour/sea-sdf.bin.br");
+    coast.resolve({ coast: Uint8Array.of(1, 2, 3, 4), width: 2, height: 2 });
+    await resources;
+    await system.init(ctx);
+    expect(loadSdfCoast).toHaveBeenCalledOnce();
+    expect(state.sims).toHaveLength(1);
+    expect(ctx.services.get("sim")).toBe(state.sims[0]);
   });
 
   it("publishes an unavailable empty model when no layout can start the simulation", async () => {

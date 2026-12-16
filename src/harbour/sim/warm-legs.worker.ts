@@ -2,7 +2,7 @@ import type { HarbourLayout } from "../layout/types";
 import type { HarbourModel } from "../model/types";
 import seedsUrl from "../data/sim-seeds.json?url";
 import { buildSimLayout, type SimLayout } from "./layout-graph";
-import { copyObstacleFieldData, type CoastGrid, type PrecomputedObstacleFields } from "./obstacles";
+import type { CoastGrid } from "./obstacles";
 import { outingSeed, seedOutings } from "./outings";
 import { buildPlan, legTimes, seedLegTimes, type BoatPlan } from "./plan";
 import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, reservePlanHolds, type PreparedPlan, type PathRequest } from "./plan-paths";
@@ -29,17 +29,10 @@ scope.onmessage = ({ data: m }) => {
   // Initialization hashes asynchronously; preserve message order through it and every later job.
   queue = queue.then(async () => {
     if (m.type === "warm") {
+      // Build the worker's own obstacle field with the fast single-buffer bbox rasterizer; no
+      // obstacle grids are copied back to main (the boot sim rasterises locally in ~25–35 ms).
       L = buildSimLayout(m.layout, m.coast);
       base = L.slots.length;
-      const fields: PrecomputedObstacleFields = {
-        field: L.field ? copyObstacleFieldData(L.field) : null,
-        keepOff: L.keepOff ? copyObstacleFieldData(L.keepOff) : null,
-      };
-      const transfer: Transferable[] = [];
-      if (fields.field) transfer.push(fields.field.dist.buffer);
-      if (fields.keepOff) transfer.push(fields.keepOff.dist.buffer);
-      // Copies only: the worker keeps its own distance grids for planning and path jobs.
-      scope.postMessage({ type: "fields", ...fields }, transfer);
       try {
         const response = await fetchingSeeds;
         if (!response.ok) throw new Error(`Simulation seeds HTTP ${response.status}`);

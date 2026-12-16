@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarbourLayout } from "../layout/types";
 import type { HarbourModel } from "../model/types";
-import type { CoastGrid, ObstacleFieldData } from "./obstacles";
+import type { CoastGrid } from "./obstacles";
 import { warmLegsOffThread } from "./warm-legs";
 
 class WorkerDouble {
@@ -21,10 +21,9 @@ beforeEach(() => { vi.useFakeTimers(); WorkerDouble.created = []; WorkerDouble.f
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 const layout = { piers: [] } as unknown as HarbourLayout;
 const model = { planKey: "fleet" } as HarbourModel;
-const field = (n: number): ObstacleFieldData => ({ minX: -1, minZ: -2, cell: 2, nx: 2, nz: 2, dist: Float32Array.of(n, n + 1, n + 2, n + 3) });
 
 describe("persistent worker ownership and cancellation", () => {
-  it("uses one same-origin module URL, does not transfer the live coast, and resolves worker fields before ready", async () => {
+  it("uses one same-origin module URL, does not transfer the live coast, and resolves readiness on ready", async () => {
     const coast: CoastGrid = { data: new Uint8Array([1, 2, 3, 4]), size: 2, bounds: [0, 0, 2, 2] };
     const warm = warmLegsOffThread(layout, Promise.resolve(coast), vi.fn());
     const worker = WorkerDouble.created[0];
@@ -35,28 +34,12 @@ describe("persistent worker ownership and cancellation", () => {
     expect(worker.options).toEqual({ type: "module" });
     expect(worker.postMessage).toHaveBeenCalledWith({ type: "warm", layout, coast });
     expect(coast.data.byteLength).toBe(4);
-    let fieldsSettled = false;
-    const readyFields = warm.fields!.then((value) => { fieldsSettled = true; return value; });
-    const f = field(10), k = field(20);
-    worker.onmessage!({ data: { type: "fields", field: f, keepOff: k } });
-    await expect(readyFields).resolves.toEqual({ field: f, keepOff: k });
-    expect(fieldsSettled).toBe(true);
+    let resolved = false;
+    void warm.done.then(() => { resolved = true; });
     worker.onmessage!({ data: { ready: true } });
-    await warm.done; warm.stop();
-  });
-
-  it("resolves null fields when ready arrives without them, and on failure", async () => {
-    const warm = warmLegsOffThread(layout, Promise.resolve(null));
-    const worker = WorkerDouble.created[0];
-    worker.onmessage!({ data: { ready: true } });
-    await expect(warm.fields).resolves.toBeNull();
-    await warm.done; warm.stop();
-    WorkerDouble.created = [];
-    WorkerDouble.fail = true;
-    const failed = warmLegsOffThread(layout, Promise.resolve(null), vi.fn());
-    const rejectedDone = expect(failed.done).rejects.toThrow("construction refused");
-    await expect(failed.fields).resolves.toBeNull();
-    await rejectedDone;
+    await warm.done;
+    expect(resolved).toBe(true);
+    warm.stop();
   });
 
   it("rejects readiness on construction failure rather than authorizing a main-thread fallback", async () => {
@@ -69,7 +52,6 @@ describe("persistent worker ownership and cancellation", () => {
   it("settles readiness when disposed before warmup", async () => {
     const warm = warmLegsOffThread(layout, Promise.resolve(null), vi.fn());
     warm.stop(); await expect(warm.done).rejects.toThrow("cancelled");
-    await expect(warm.fields).resolves.toBeNull();
     expect(WorkerDouble.created[0].terminate).toHaveBeenCalledOnce();
   });
 
@@ -103,10 +85,8 @@ describe("persistent worker ownership and cancellation", () => {
     const rejected = expect(warm.done).rejects.toMatchObject({ reason: "timeout" });
     await vi.advanceTimersByTimeAsync(29_999); expect(onError).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1); await rejected;
-    await expect(warm.fields).resolves.toBeNull();
     const worker = WorkerDouble.created[0];
     worker.onmessage!({ data: { ready: true } });
-    worker.onmessage!({ data: { type: "fields", field: field(1), keepOff: null } });
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 

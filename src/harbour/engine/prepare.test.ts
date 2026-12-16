@@ -354,6 +354,24 @@ describe("owned program preparation", () => {
     h.preparation.dispose();
   });
 
+  it("distinguishes spotlight shadow-map variants in the lighting dedupe signature", async () => {
+    const h = harness(false);
+    const geometry = new THREE.BoxGeometry(), material = new THREE.MeshBasicMaterial();
+    const mesh = new THREE.Mesh(geometry, material);
+    h.scene.add(mesh);
+    // Same spotlight count in both scenes; only the casting spotlight's shadow-map variant differs.
+    h.scene.add(new THREE.SpotLight(), new THREE.SpotLight());
+    const shadowed = new THREE.Scene();
+    const casting = new THREE.SpotLight(); casting.castShadow = true;
+    shadowed.add(casting, new THREE.SpotLight());
+    h.preparation.register({ root: mesh, camera: h.camera, target: () => h.input, scene: shadowed });
+    const pending = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(100);
+    const batch = await pending;
+    expect(h.renderer.compile).toHaveBeenCalledTimes(2);
+    batch.dispose(); h.preparation.dispose(); geometry.dispose();
+  });
+
   it("reflects each unique WebGLProgram once even when owned materials share it", async () => {
     const h = harness(false);
     const sharedProgram = { isReady: () => true, getUniforms: h.reflected, getAttributes: h.reflected };
