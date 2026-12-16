@@ -1,29 +1,145 @@
-/** The offline mix targets, kept pure so the gate can be checked without a browser. */
-interface MixRow {
+/**
+ * The offline mix targets, kept pure so the gate can be checked without a browser.
+ *
+ * Stages:
+ *   legacy       — the Phase 0 gate: all v1.7/v1.8 legacy targets unchanged, plus the extended
+ *                  spectral/stereo/siren/flatness/crest/onset metrics as INFO when a row carries them.
+ *   p1-ambience  — legacy ambience gates + arrival onset, sirenScan, mix flatness, LRA, laptop/mono-fold
+ *                  loss, stereo correlation and storm non-mute.
+ *   p2-music     — p1 + program loudness, music/ambience separation, music flatness and in-scale chroma.
+ *   p3-full     — p2 over the complete scene set (core + music + focus snapshots).
+ *
+ * Two loopholes are closed in EVERY stage: a null truePeak always FAILs, and a required scene
+ * absent from the report always emits an explicit FAIL target.
+ */
+
+export type MixStage = "legacy" | "p1-ambience" | "p2-music" | "p3-full";
+
+export interface MixRow {
   integrated: number | null;
   truePeak: number | null;
-  energyAbove250?: number;
-  duty?: number;
-  nearClaps?: number;
+  laptop?: number | null;
+  laptopLoss?: number | null;
+  monoFoldLoss?: number | null;
+  lra?: number | null;
+  energyAbove250?: number | null;
+  duty?: number | null;
+  nearClaps?: number | null;
   /** the loudest foghorn blast over the stale floor, LU (scenes that sound the horn) */
   hornOverFloor?: number | null;
+  centroid?: number | null;
+  flatness?: number | null;
+  crest?: number | null;
+  stereo?: { sm: number | null; corr: number | null } | null;
+  corr?: number | null;
+  chroma12?: readonly number[] | null;
+  chromaInScale?: number | null;
+  chromaScaleShare?: number | null;
+  sirenCount?: number | null;
+  sirenScan?: { count?: number | null } | null;
+  firstOnsetSec?: number | null;
+  arrivalCentroidHz?: number | null;
+  onset?: { firstOnsetSec?: number | null; arrivalCentroidHz?: number | null } | null;
+  octaveBands?: ReadonlyArray<{ hz: number; power?: number | null; db: number | null }> | null;
+  stemSnr?: { integratedDiff: number; activeShare: number; activeDiff?: number } | null;
+  activeDiff?: number | null;
+  [key: string]: unknown;
 }
-const r1 = (x: number) => Math.round(x * 10) / 10;
 
-export function mixTargets(scenes: Record<string, MixRow>) {
-  const T: Array<{ id: string; goal: string; value: number | null | undefined; pass: boolean | null }> = [];
-  const target = (id: string, goal: string, value: number | null | undefined, pass: boolean | null) => T.push({ id, goal, value, pass });
+export interface MixTargetOptions {
+  stage?: MixStage;
+  requiredScenes?: readonly string[];
+}
+
+export interface MixTarget {
+  id: string;
+  goal: string;
+  value: number | string | null | undefined;
+  pass: boolean | null;
+}
+
+const r1 = (x: number) => Math.round(x * 10) / 10;
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+const num = (x: number | null | undefined, round: (v: number) => number = (v) => v): number | null | undefined => {
+  if (x === undefined) return undefined;
+  if (x === null || !Number.isFinite(x)) return null;
+  return round(x);
+};
+
+const P1_REQUIRED = [
+  "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
+  "breath-12", "breath-4", "breath-2.5", "breath-1.2",
+] as const;
+const P2_REQUIRED = [...P1_REQUIRED, "music-alone", "music-on"] as const;
+const P3_REQUIRED = [...P2_REQUIRED, "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview"] as const;
+
+export const STAGE_REQUIRED_SCENES: Record<MixStage, readonly string[]> = {
+  legacy: [],
+  "p1-ambience": P1_REQUIRED,
+  "p2-music": P2_REQUIRED,
+  "p3-full": P3_REQUIRED,
+};
+
+/** D Dorian ∪ D Phrygian pitch classes (the modes of the music, root D = pitch class 2). */
+const MUSIC_SCALE = [0, 2, 3, 4, 5, 7, 9, 10, 11] as const;
+
+function chromaShare(row: MixRow): number | null | undefined {
+  if (row.chromaInScale !== undefined) return row.chromaInScale;
+  if (row.chromaScaleShare !== undefined) return row.chromaScaleShare;
+  if (Array.isArray(row.chroma12) && row.chroma12.length >= 12) {
+    let total = 0, inScale = 0;
+    for (let i = 0; i < 12; i++) {
+      const v = row.chroma12[i] ?? 0;
+      if (!(v > 0)) continue;
+      total += v;
+      if ((MUSIC_SCALE as readonly number[]).includes(i)) inScale += v;
+    }
+    return total > 0 ? inScale / total : 0;
+  }
+  return undefined;
+}
+
+function onsetOf(row: MixRow | undefined): { firstOnsetSec?: number | null; arrivalCentroidHz?: number | null } {
+  if (!row) return {};
+  const fromOnset = row.onset ?? undefined;
+  const firstOnsetSec = row.firstOnsetSec !== undefined ? row.firstOnsetSec : fromOnset?.firstOnsetSec;
+  const arrivalCentroidHz = row.arrivalCentroidHz !== undefined ? row.arrivalCentroidHz : fromOnset?.arrivalCentroidHz;
+  return { ...(firstOnsetSec !== undefined ? { firstOnsetSec } : {}), ...(arrivalCentroidHz !== undefined ? { arrivalCentroidHz } : {}) };
+}
+
+function sirenCountOf(row: MixRow): number | null | undefined {
+  return row.sirenCount !== undefined ? row.sirenCount : row.sirenScan?.count;
+}
+
+function stereoCorrOf(row: MixRow): number | null | undefined {
+  return row.stereo?.corr !== undefined ? row.stereo.corr : row.corr;
+}
+
+function laptopLossOf(row: MixRow): number | null | undefined {
+  if (row.laptopLoss !== undefined) return row.laptopLoss;
+  if (row.integrated != null && row.laptop != null && Number.isFinite(row.integrated) && Number.isFinite(row.laptop)) return row.integrated - row.laptop;
+  return undefined;
+}
+
+function programRow(scenes: Record<string, MixRow>, stage: MixStage): MixRow | undefined {
+  if (stage === "p1-ambience") return scenes.calm ?? scenes.first10s ?? Object.values(scenes)[0];
+  return scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"] ?? Object.values(scenes)[0];
+}
+
+function addLegacyGates(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void, includeMusicUnderCalm: boolean, includeCalmTarget = true): void {
   const calm = scenes.calm?.integrated;
-  if (calm != null) target("calm-loudness", "calm −26 ± 2 LUFS", calm, calm >= -28 && calm <= -24);
+  if (includeCalmTarget && calm != null) target("calm-loudness", "calm −26 ± 2 LUFS", calm, calm >= -28 && calm <= -24);
   for (const s of ["breeze", "warning", "storm", "rough"]) {
     if (scenes[s] && calm != null) {
-      const over = Number(scenes[s].integrated) - calm;
-      target(`${s}-over-calm`, "≤ calm + 6 LU", r1(over), over <= 6);
+      const v = scenes[s].integrated;
+      const over = v == null ? null : Number(v) - calm;
+      target(`${s}-over-calm`, "≤ calm + 6 LU", over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= 6);
     }
   }
   if (scenes["storm-rough"] && calm != null) {
-    const over = Number(scenes["storm-rough"].integrated) - calm;
-    target("storm-rough-over-calm", "both storms at once ≤ calm + 7 LU", r1(over), over <= 7);
+    const v = scenes["storm-rough"].integrated;
+    const over = v == null ? null : Number(v) - calm;
+    target("storm-rough-over-calm", "both storms at once ≤ calm + 7 LU", over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= 7);
   }
   const near = scenes["storm-near"]?.integrated, storm = scenes.storm?.integrated;
   if (near != null && storm != null) target("storm-near-over-storm", "LU over storm (reported)", r1(near - storm), null);
@@ -33,12 +149,15 @@ export function mixTargets(scenes: Record<string, MixRow>) {
     target("stale-horn-over-floor", "foghorn ≤ +8 LU over the stale floor", horn, horn != null && horn <= 8);
   }
   for (const [s, row] of Object.entries(scenes)) {
-    target(`${s}-true-peak`, "≤ −1 dBTP", row.truePeak, s === "storm-near" ? row.truePeak != null && row.truePeak <= -1 : row.truePeak == null || row.truePeak <= -1);
+    // the null-peak loophole is closed in every stage: an unmeasured peak is a FAIL, never a skip
+    target(`${s}-true-peak`, "≤ −1 dBTP", row.truePeak, row.truePeak != null && row.truePeak <= -1);
   }
-  const music = scenes["music-alone"];
-  if (music && calm != null) {
-    const off = r1(calm - Number(music.integrated));
-    target("music-under-calm", "6 ± 2 LU under the calm ambience", off, off >= 4 && off <= 8);
+  if (includeMusicUnderCalm) {
+    const music = scenes["music-alone"];
+    if (music && calm != null) {
+      const off = music.integrated == null ? null : r1(calm - Number(music.integrated));
+      target("music-under-calm", "6 ± 2 LU under the calm ambience", off, off != null && off >= 4 && off <= 8);
+    }
   }
   const energy = scenes["breath-12"]?.energyAbove250;
   if (scenes["breath-12"]) target("breath-energy-above-250Hz", "≥ 60 %", energy, energy != null && energy >= 0.6);
@@ -46,5 +165,103 @@ export function mixTargets(scenes: Record<string, MixRow>) {
     const duty = scenes[s]?.duty;
     if (scenes[s]) target(`${s}-one-at-a-time`, "sounding ≤ 85 % of the time", duty, duty != null && duty <= 0.85);
   }
+}
+
+/** Extended metrics are INFO in legacy; no pass/fail until the later stages lock thresholds. */
+function addInfoMetrics(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void): void {
+  for (const [s, row] of Object.entries(scenes)) {
+    if (row.octaveBands !== undefined && row.octaveBands !== null) {
+      const text = row.octaveBands.map((b) => `${b.hz}:${b.db == null || !Number.isFinite(b.db) ? "-inf" : r1(b.db)}`).join(" ");
+      target(`${s}-octave-bands`, "octave bands 63–8k Hz (dB, reported)", text, null);
+    }
+    if (row.centroid !== undefined) target(`${s}-centroid`, "spectral centroid (Hz, reported)", num(row.centroid, r1), null);
+    if (row.flatness !== undefined) target(`${s}-flatness`, "100–4k spectral flatness (reported)", num(row.flatness, r3), null);
+    if (row.crest !== undefined) target(`${s}-crest`, "crest factor (dB, reported)", num(row.crest, r1), null);
+    if (row.stereo !== undefined && row.stereo !== null) {
+      target(`${s}-stereo-sm`, "side/mid energy ratio (dB, reported)", num(row.stereo.sm, r1), null);
+      target(`${s}-stereo-corr`, "L/R correlation (reported)", num(row.stereo.corr, r3), null);
+    }
+    const share = chromaShare(row);
+    if (share !== undefined) target(`${s}-chroma-in-scale`, "200–2k in-scale chroma share (reported)", num(share, r3), null);
+    if (sirenCountOf(row) !== undefined) target(`${s}-siren-scan`, "sirenScan narrowband peaks (reported)", sirenCountOf(row) ?? null, null);
+    const onset = onsetOf(row);
+    if (onset.firstOnsetSec !== undefined) target(`${s}-arrival-onset`, "first onset (s, reported)", num(onset.firstOnsetSec, r3), null);
+    if (onset.arrivalCentroidHz !== undefined) target(`${s}-arrival-centroid`, "arrival centroid (Hz, reported)", num(onset.arrivalCentroidHz, r1), null);
+    if (row.laptopLoss !== undefined) target(`${s}-laptop-loss`, "laptop loss (LU, reported)", num(row.laptopLoss, r1), null);
+    if (row.monoFoldLoss !== undefined) target(`${s}-mono-fold-loss`, "mono-fold loss (LU, reported)", num(row.monoFoldLoss, r1), null);
+    if (row.stemSnr !== undefined && row.stemSnr !== null) {
+      target(`${s}-stem-integrated`, "music − ambience integrated (LU, reported)", num(row.stemSnr.integratedDiff, r1), null);
+      target(`${s}-stem-active-share`, "active windows music ≥ ambience + 3 LU (share, reported)", num(row.stemSnr.activeShare, r3), null);
+    }
+  }
+}
+
+function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void, stage: MixStage): void {
+  const onsetRow = [scenes.first10s, scenes.calm, ...Object.values(scenes)].find((r) => r && onsetOf(r).firstOnsetSec !== undefined);
+  const onset = onsetOf(onsetRow).firstOnsetSec;
+  target("arrival-onset", "arrival onset ≤ 4.0 s", onset == null ? null : r3(onset), onset != null && onset <= 4.0);
+  for (const [s, row] of Object.entries(scenes)) {
+    const sirenCount = sirenCountOf(row);
+    target(`${s}-siren-scan`, "sirenScan = 0 narrowband peaks", sirenCount ?? null, sirenCount === 0);
+    target(`${s}-flatness-mix`, "100–4k flatness ≤ 0.40 (mix)", row.flatness == null ? null : r3(row.flatness), row.flatness != null && row.flatness <= 0.40);
+    const laptopLoss = laptopLossOf(row);
+    target(`${s}-laptop-loss`, "laptop loss ≤ 1.5 LU", laptopLoss == null ? null : r1(laptopLoss), laptopLoss != null && laptopLoss <= 1.5);
+    const monoLoss = row.monoFoldLoss;
+    target(`${s}-mono-fold-loss`, "mono-fold loss ≤ 1.0 LU", monoLoss == null ? null : r1(monoLoss), monoLoss != null && monoLoss <= 1.0);
+    const corr = stereoCorrOf(row) ?? null;
+    target(`${s}-stereo-corr`, "stereo correlation ≥ +0.2", corr == null ? null : r3(corr), corr != null && corr >= 0.2);
+  }
+  const program = programRow(scenes, stage);
+  const lra = program?.lra ?? scenes.calm?.lra ?? scenes["music-alone"]?.lra ?? Object.values(scenes).find((r) => r.lra != null)?.lra;
+  target("program-lra", "LRA 3 … 10 LU", lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= 10);
+  const storm = scenes.storm?.integrated;
+  target("storm-non-mute", "storm audibly present (non-muted)", storm == null ? null : r1(storm), storm != null && Number.isFinite(storm) && storm > -60);
+  if (scenes["storm-rough"]) {
+    const sr = scenes["storm-rough"].integrated;
+    target("storm-rough-non-mute", "storm-rough audibly present (non-muted)", sr == null ? null : r1(sr), sr != null && Number.isFinite(sr) && sr > -60);
+  }
+}
+
+function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void): void {
+  const program = scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"];
+  const pInt = program?.integrated;
+  target("program-loudness", "program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
+  const stemRow = scenes["music-on"] ?? scenes["music-alone"] ?? scenes.calm;
+  const stem = stemRow?.stemSnr;
+  let diff = stem?.integratedDiff;
+  if (diff == null && stemRow?.integrated != null && scenes.calm?.integrated != null) diff = stemRow.integrated - scenes.calm.integrated;
+  target("music-ambience-integrated", "music − ambience +3 … +9 LU integrated", diff == null || !Number.isFinite(diff) ? null : r1(diff), diff != null && Number.isFinite(diff) && diff >= 3 && diff <= 9);
+  const activeDiff = stemRow?.activeDiff ?? stem?.activeDiff;
+  const activeShare = stem?.activeShare;
+  const activeValue = activeDiff ?? activeShare;
+  const activePass = activeDiff != null ? activeDiff >= 4 : activeShare != null ? activeShare >= 0.5 : false;
+  target("music-ambience-active", "music over ambience ≥ +4 LU in active windows", activeValue == null ? null : r3(activeValue), activePass);
+  const musicRow = scenes["music-alone"] ?? scenes["music-on"];
+  const mFlat = musicRow?.flatness;
+  target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && mFlat <= 0.22);
+  const chromaRow = scenes["music-alone"] ?? scenes["music-on"] ?? program;
+  const share = chromaRow ? chromaShare(chromaRow) : undefined;
+  target("chroma-in-scale", "200–2k chroma ≥ 60 % in scale", share == null ? null : r3(share), share != null && share >= 0.6);
+}
+
+export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOptions = {}): MixTarget[] {
+  const stage: MixStage = options.stage ?? "legacy";
+  if (!(stage in STAGE_REQUIRED_SCENES)) throw new Error(`unknown mix stage ${String(stage)}`);
+  const T: MixTarget[] = [];
+  const target = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => T.push({ id, goal, value, pass });
+
+  const required = options.requiredScenes ?? STAGE_REQUIRED_SCENES[stage];
+  for (const name of required) {
+    if (!Object.hasOwn(scenes, name) || scenes[name] == null) target(`${name}-missing`, "required scene present", null, false);
+  }
+
+  if (stage === "legacy") {
+    addLegacyGates(scenes, target, true);
+    addInfoMetrics(scenes, target);
+    return T;
+  }
+  addLegacyGates(scenes, target, stage === "p1-ambience", stage === "p1-ambience");
+  addStagedCommon(scenes, target, stage);
+  if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target);
   return T;
 }

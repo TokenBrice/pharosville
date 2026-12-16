@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { cueOverFloor, energyAbove, integrated, loudnessRange, meter, peaks, segments, windows } from "../../../scripts/audio/loudness.mjs";
+import {
+  centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, loudnessRange, meter, meterFull, octaveBands,
+  onsets, peaks, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
+} from "../../../scripts/audio/loudness.mjs";
 import { SCENES } from "../../../scripts/audio/mix-scenes";
-import { mixTargets } from "../../../scripts/audio/mix-targets.mjs";
+import { mixTargets, type MixRow } from "../../../scripts/audio/mix-targets.mjs";
+import {
+  LAYOUT_V3_CANONICAL_DIGEST, LAYOUT_V3_DIGEST, SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, polygonCentroid,
+  sha256Hex, verifyLayoutDigest,
+} from "../../../scripts/audio/v3-snapshots.mjs";
+import layout from "../data/layout.json";
+// @ts-expect-error -- plain Node .mjs helper without a declaration file
+import { PNG_MAGIC, buildReportArtefacts, crc32, encodePng, normalizeReport, renderMarkdown, renderSpectrogramPng, renderSummaryPng } from "../../../scripts/audio/report-render.mjs";
 
 /** Self-tests of the offline mix gate's meters (scripts/audio/loudness.mts) against EBU Tech 3341/3342 cases. */
 const SR = 48000;
@@ -140,5 +150,321 @@ describe("offline mix gate: BS.1770-4 meters", () => {
     expect(Math.abs(energyAbove([mix], SR, 250) - 0.5)).toBeLessThan(0.02);
     expect(energyAbove([tones([[-12, 4]], 1000)], SR, 250)).toBeGreaterThan(0.99);
     expect(energyAbove([tones([[-12, 4]], 100)], SR, 250)).toBeLessThan(0.01);
+  });
+});
+
+
+// ----------------------------------------------------------------------------------------------------
+// v3 pure meters, layout snapshots, staged targets and the review renderer
+
+function noise(seconds: number, amp = 0.2, seed = 42): Float32Array {
+  let s = seed >>> 0;
+  const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  const x = new Float32Array(Math.round(seconds * SR));
+  for (let i = 0; i < x.length; i++) x[i] = amp * (rnd() * 2 - 1);
+  return x;
+}
+
+function sine(freq: number, seconds: number, db = 0): Float32Array {
+  return tones([[db, seconds]], freq);
+}
+
+function delayed(source: Float32Array, delaySec: number, totalSec: number): Float32Array {
+  const out = new Float32Array(Math.round(totalSec * SR));
+  out.set(source, Math.round(delaySec * SR));
+  return out;
+}
+
+describe("offline mix gate: v3 extended meters", () => {
+  it("octaveBands reports calibrated dB at the fixed 63…8k centres", () => {
+    const bands = octaveBands(stereo(tones([[0, 4]])), SR);
+    expect(bands.map((b) => b.hz)).toEqual([63, 125, 250, 500, 1000, 2000, 4000, 8000]);
+    expect(bands.find((b) => b.hz === 1000)!.db).toBeCloseTo(-3.01, 1);
+    expect(bands.find((b) => b.hz === 63)!.db).toBeLessThan(-60);
+    expect(octaveBands(stereo(new Float32Array(SR)), SR).every((b) => b.db === -Infinity)).toBe(true);
+  });
+
+  it("centroid, flatness and crest track the synthetic signal shape", () => {
+    expect(centroid(stereo(tones([[0, 4]], 1000)), SR)).toBeGreaterThan(980);
+    expect(centroid(stereo(tones([[0, 4]], 1000)), SR)).toBeLessThan(1020);
+    expect(centroid(stereo(tones([[0, 4]], 250)), SR)).toBeGreaterThan(240);
+    expect(centroid(stereo(new Float32Array(SR)), SR)).toBe(0);
+    expect(flatness(stereo(tones([[0, 4]], 1000)), SR, 100, 4000)).toBeLessThan(0.05);
+    expect(flatness([noise(4, 0.2)], SR, 100, 4000)).toBeGreaterThan(0.5);
+    expect(flatness(stereo(new Float32Array(SR)), SR)).toBe(0);
+    expect(crest(stereo(tones([[0, 2]])))).toBeCloseTo(3.01, 1);
+    expect(crest([new Float32Array(SR)])).toBeNull();
+  });
+
+  it("chroma12 puts A4 in bin A and inScaleShare sums the allowed pitch classes", () => {
+    const chroma = chroma12([sine(440, 4)], SR);
+    expect(chroma).toHaveLength(12);
+    expect(chroma.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 5);
+    expect(chroma[9]).toBeGreaterThan(0.8);
+    expect(inScaleShare(chroma, [9])).toBeGreaterThan(0.99);
+    expect(inScaleShare(chroma, [0])).toBeLessThan(0.01);
+    const c4 = chroma12([sine(261.63, 4)], SR);
+    expect(c4[0]).toBeGreaterThan(0.8);
+    expect(chroma12([new Float32Array(SR)], SR).every((v) => v === 0)).toBe(true);
+  });
+
+  it("stereo reports side/mid dB and Pearson correlation for mono, anti-phase and single-sided renders", () => {
+    const mono: StereoImage = stereoImage([sine(1000, 1), sine(1000, 1)]);
+    expect(mono.sm).toBe(-Infinity);
+    expect(mono.corr).toBeCloseTo(1, 5);
+    const anti: StereoImage = stereoImage([sine(1000, 1), Float32Array.from(sine(1000, 1), (v) => -v)]);
+    expect(anti.corr).toBeCloseTo(-1, 5);
+    expect(anti.sm).toBeGreaterThan(0);
+    const left: StereoImage = stereoImage([sine(1000, 1), new Float32Array(SR)]);
+    expect(Math.abs(left.sm)).toBeLessThan(1e-6);
+    expect(Math.abs(left.corr)).toBeLessThan(1e-6);
+    const silent: StereoImage = stereoImage([new Float32Array(SR), new Float32Array(SR)]);
+    expect(silent.corr).toBe(0);
+    expect(silent.sm).toBe(-Infinity);
+  });
+
+  it("stemSnr measures the integrated music − ambience difference and active-window share", () => {
+    const music = stereo(tones([[-23, 8]])), ambience = stereo(tones([[-30, 8]]));
+    const snr = stemSnr(music, ambience, SR);
+    expect(snr.integratedDiff).toBeCloseTo(7, 1);
+    expect(snr.activeShare).toBe(1);
+    const opposite = stemSnr(ambience, music, SR);
+    expect(opposite.integratedDiff).toBeCloseTo(-7, 1);
+    expect(opposite.activeShare).toBe(0);
+  });
+
+  it("onsets finds the first 100 ms crossing and the arrival centroid", () => {
+    const sig = delayed(sine(1000, 2, -12), 0.5, 3);
+    const o = onsets([sig], SR);
+    expect(o.firstOnsetSec).toBeCloseTo(0.5, 2);
+    expect(o.arrivalCentroidHz).toBeCloseTo(1000, -1);
+    expect(onsets([delayed(sine(1000, 1, -60), 0.5, 2)], SR)).toEqual({ firstOnsetSec: null, arrivalCentroidHz: null });
+    expect(onsets([new Float32Array(SR)], SR)).toEqual({ firstOnsetSec: null, arrivalCentroidHz: null });
+  });
+
+  it("sirenScan detects a persistent 500–4000 Hz narrowband peak and rejects bursts and noise", () => {
+    const hit = sirenScan([sine(1000, 3, -12)], SR);
+    expect(hit.count).toBe(1);
+    expect(Math.abs(hit.hits[0].hz - 1000)).toBeLessThan(50);
+    expect(hit.hits[0].durSec).toBeGreaterThanOrEqual(2);
+    expect(hit.hits[0].prominenceDb).toBeGreaterThanOrEqual(12);
+    expect(sirenScan([delayed(sine(1000, 0.8, -12), 0.5, 3)], SR).count).toBe(0);
+    expect(sirenScan([noise(3, 0.2)], SR).count).toBe(0);
+    expect(sirenScan([sine(100, 3, -12)], SR).count).toBe(0);
+  });
+
+  it("meterFull carries the base meter plus every extended metric", () => {
+    const mf = meterFull(stereo(tones([[-23, 4]])), SR);
+    expect(mf.integrated).toBeCloseTo(-23, 1);
+    expect(mf.octaveBands).toHaveLength(8);
+    expect(mf.centroid).toBeGreaterThan(980);
+    expect(mf.flatness).toBeLessThan(0.05);
+    expect(mf.crest).toBeCloseTo(3.01, 1);
+    expect(mf.stereo.corr).toBeCloseTo(1, 3);
+    expect(mf.chroma12).toHaveLength(12);
+    expect(Math.max(...mf.chroma12)).toBeGreaterThan(0.8);
+    expect(mf.sirenCount).toBe(1);
+  });
+});
+
+describe("offline mix gate: v3 snapshots", () => {
+  it("exports a deterministic digest and verifyLayoutDigest throws on mismatch", () => {
+    const layoutDigest = (layout as { archipelago?: { digest?: string } }).archipelago?.digest;
+    expect(LAYOUT_V3_DIGEST).toMatch(/^[0-9a-f]{64}$/);
+    expect(LAYOUT_V3_DIGEST).toBe(layoutDigest);
+    expect(LAYOUT_V3_CANONICAL_DIGEST).toMatch(/^[0-9a-f]{64}$/);
+    expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(canonicalLayoutJson({ b: 1, a: [2, 3] })).toBe('{"a":[2,3],"b":1}');
+    expect(() => verifyLayoutDigest(LAYOUT_V3_DIGEST)).not.toThrow();
+    expect(() => verifyLayoutDigest("0".repeat(64))).toThrow(/digest mismatch/i);
+  });
+
+  it("derives the preset snapshots from layout v3 camera coordinates", () => {
+    expect(SNAPSHOT_NAMES).toEqual(["heart", "overview", "waterline", "stroll-garden", "wreck-cove", "pharos-crag"]);
+    const presets = layout.camera.presets as Record<string, { target: number[]; distance: number; pitchDeg: number; yawDeg: number }>;
+    const check = (name: "heart" | "overview" | "waterline", presetName: string) => {
+      const s = V3_SNAPSHOTS[name];
+      expect(s.preset).toBe(presetName);
+      expect(s.target).toEqual(presets[presetName].target);
+      const yaw = (presets[presetName].yawDeg * Math.PI) / 180, pitch = (presets[presetName].pitchDeg * Math.PI) / 180;
+      const eye = [
+        s.target[0] + Math.sin(yaw) * Math.cos(pitch) * presets[presetName].distance,
+        s.target[1] + Math.sin(pitch) * presets[presetName].distance,
+        s.target[2] + Math.cos(yaw) * Math.cos(pitch) * presets[presetName].distance,
+      ];
+      expect(s.eye[0]).toBeCloseTo(eye[0], 5); expect(s.eye[1]).toBeCloseTo(eye[1], 5); expect(s.eye[2]).toBeCloseTo(eye[2], 5);
+      for (let i = 0; i < 3; i++) expect(s.ear[i]).toBeCloseTo(s.target[i] + (s.eye[i] - s.target[i]) * 0.45, 6);
+      expect(Math.hypot(s.downwind[0], s.downwind[1])).toBeCloseTo(1, 6);
+      expect(s.beam.period).toBe(12);
+      expect(s.beam.reach).toBeGreaterThan(0); expect(s.beam.reach).toBeLessThanOrEqual(1);
+      expect(s.beam.firstBreathSec).toBeGreaterThanOrEqual(s.beam.firstCrossingSec);
+      expect(s.inputs.zoom).toBeCloseTo(s.zoom, 6);
+    };
+    check("heart", "heart");
+    check("overview", "atlas");
+    check("waterline", "waterline");
+    expect(V3_SNAPSHOTS.heart.ear[1]).toBeGreaterThan(40);
+    expect(V3_SNAPSHOTS.heart.target).toEqual(presets.heart.target);
+  });
+
+  it("grounds the focus snapshots near the garden waterfall, wreckCove centroid and pharos", () => {
+    const garden = V3_SNAPSHOTS["stroll-garden"];
+    const gardenIsland = (layout.islands as Array<{ id: string; center: number[] }>).find((i) => i.id === "stroll-garden")!;
+    expect(garden.kind).toBe("focus");
+    expect(garden.focus?.id).toBe("stroll-garden");
+    expect(garden.focus?.position).toEqual(gardenIsland.center);
+    const waterfall = (layout.waterfalls as Array<{ id: string; top: number[]; bottom: number[] }>).find((w) => w.id === "garden")!;
+    const wfMid = [(waterfall.top[0] + waterfall.bottom[0]) / 2, (waterfall.top[2] + waterfall.bottom[2]) / 2];
+    expect(Math.hypot(garden.ear[0] - wfMid[0], garden.ear[2] - wfMid[1])).toBeLessThan(50);
+    expect(garden.inputs.trees).toBeGreaterThan(0.9);
+    expect(garden.inputs.land).toBeGreaterThan(0.9);
+
+    const cove = V3_SNAPSHOTS["wreck-cove"];
+    const covePoly = (layout.zones as unknown as { wreckCove: { polygon: Array<[number, number]> } }).wreckCove.polygon;
+    const centroidPt = polygonCentroid(covePoly);
+    expect(cove.focus?.position[0]).toBeCloseTo(centroidPt[0], 2);
+    expect(cove.focus?.position[1]).toBeCloseTo(centroidPt[1], 2);
+    expect(cove.inputs.cove).toBeGreaterThan(0.9);
+
+    const crag = V3_SNAPSHOTS["pharos-crag"];
+    const pharos = (layout as { pharos: { position: number[] } }).pharos.position;
+    expect(crag.focus?.position).toEqual([pharos[0], pharos[2]]);
+    expect(crag.inputs.fire).toBeGreaterThan(0.9);
+    for (const name of SNAPSHOT_NAMES) {
+      const s = V3_SNAPSHOTS[name];
+      expect(s.layoutDigest).toBe(LAYOUT_V3_DIGEST);
+      expect(s.inputs.autumn + s.inputs.spring + s.inputs.summer + s.inputs.winter).toBeCloseTo(1, 6);
+      expect(Number.isFinite(s.inputs.paw)).toBe(true);
+    }
+  });
+});
+
+describe("offline mix gate: staged mix targets", () => {
+  const goodRow = (over: Partial<MixRow> = {}): MixRow => ({
+    integrated: -26, truePeak: -2, laptop: -27, laptopLoss: 1, monoFoldLoss: 0.3, lra: 5,
+    flatness: 0.3, chromaInScale: 0.7, sirenCount: 0, firstOnsetSec: 1.5, stereo: { sm: -4, corr: 0.6 },
+    octaveBands: [{ hz: 1000, db: -20 }], ...over,
+  });
+  const p1Scenes = (): Record<string, MixRow> => ({
+    first10s: goodRow(), calm: goodRow(), storm: goodRow({ integrated: -21 }),
+  });
+  const p2Scenes = (): Record<string, MixRow> => ({
+    ...p1Scenes(),
+    "music-alone": goodRow({ integrated: -29, truePeak: -3, laptop: -30, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
+    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, stemSnr: { integratedDiff: 5, activeShare: 0.8 } }),
+  });
+  const reqP1 = ["first10s", "calm", "storm"] as const;
+  const reqP2 = ["first10s", "calm", "storm", "music-alone", "music-on"] as const;
+
+  it("legacy keeps the old gates, fails null peaks and emits new metrics as INFO", () => {
+    const info = mixTargets({
+      calm: {
+        integrated: -26, truePeak: -2, centroid: 1000, flatness: 0.25, crest: 12, stereo: { sm: -8, corr: 0.5 },
+        sirenCount: 0, firstOnsetSec: 1.2, arrivalCentroidHz: 1000, octaveBands: [{ hz: 1000, db: -20 }], chromaInScale: 0.7,
+      },
+    });
+    for (const id of ["calm-centroid", "calm-flatness", "calm-crest", "calm-stereo-sm", "calm-stereo-corr", "calm-siren-scan", "calm-arrival-onset", "calm-arrival-centroid", "calm-octave-bands", "calm-chroma-in-scale"]) {
+      const t = info.find((x) => x.id === id);
+      expect(t, id).toBeDefined();
+      expect(t?.pass, id).toBeNull();
+    }
+    expect(mixTargets({ calm: { integrated: -26, truePeak: null } }).find((t) => t.id === "calm-true-peak")?.pass).toBe(false);
+    expect(mixTargets({ calm: goodRow() }, { requiredScenes: ["calm", "breeze"] }).find((t) => t.id === "breeze-missing")?.pass).toBe(false);
+  });
+
+  it("p1-ambience enforces the ambience rule table and missing-scene FAILs", () => {
+    const T = mixTargets(p1Scenes(), { stage: "p1-ambience", requiredScenes: reqP1 });
+    expect(T.filter((t) => t.pass === false)).toEqual([]);
+    expect(T.find((t) => t.id === "arrival-onset")?.pass).toBe(true);
+    const missing = mixTargets({ calm: goodRow() }, { stage: "p1-ambience", requiredScenes: ["calm", "storm"] });
+    expect(missing.find((t) => t.id === "storm-missing")?.pass).toBe(false);
+    expect(mixTargets({ ...p1Scenes(), calm: goodRow({ sirenCount: 1 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-siren-scan")?.pass).toBe(false);
+    expect(mixTargets({ ...p1Scenes(), calm: goodRow({ flatness: 0.5 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-flatness-mix")?.pass).toBe(false);
+  });
+
+  it("p2-music and p3-full enforce the music programme, spectral, loss, correlation and siren rules", () => {
+    for (const stage of ["p2-music", "p3-full"] as const) {
+      const T = mixTargets(p2Scenes(), { stage, requiredScenes: reqP2 });
+      expect(T.filter((t) => t.pass === false), stage).toEqual([]);
+    }
+    const check = (name: string, over: Partial<MixRow>, id: string) => {
+      const scenes = p2Scenes();
+      scenes[name] = { ...scenes[name], ...over };
+      return mixTargets(scenes, { stage: "p2-music", requiredScenes: reqP2 }).find((t) => t.id === id)?.pass;
+    };
+    expect(check("music-on", { integrated: -20 }, "program-loudness")).toBe(false);
+    expect(check("music-alone", { flatness: 0.3 }, "music-flatness")).toBe(false);
+    expect(check("music-alone", { chromaInScale: 0.5 }, "chroma-in-scale")).toBe(false);
+    expect(check("music-on", { stemSnr: { integratedDiff: 1, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
+    expect(check("music-on", { stemSnr: { integratedDiff: 5, activeShare: 0.2 } }, "music-ambience-active")).toBe(false);
+    expect(check("calm", { sirenCount: 1 }, "calm-siren-scan")).toBe(false);
+    expect(check("calm", { laptopLoss: 2 }, "calm-laptop-loss")).toBe(false);
+    expect(check("calm", { monoFoldLoss: 1.5 }, "calm-mono-fold-loss")).toBe(false);
+    expect(check("calm", { stereo: { sm: -4, corr: 0.1 } }, "calm-stereo-corr")).toBe(false);
+    expect(check("music-on", { lra: 12 }, "program-lra")).toBe(false);
+    expect(check("first10s", { firstOnsetSec: 5 }, "arrival-onset")).toBe(false);
+    expect(check("music-on", { truePeak: null }, "music-on-true-peak")).toBe(false);
+    expect(check("storm", { integrated: null }, "storm-non-mute")).toBe(false);
+    const missing = mixTargets({ calm: goodRow() }, { stage: "p2-music", requiredScenes: reqP2 });
+    expect(missing.find((t) => t.id === "storm-missing")?.pass).toBe(false);
+    expect(missing.find((t) => t.id === "music-on-missing")?.pass).toBe(false);
+    const fullMissing = mixTargets({ calm: goodRow() }, { stage: "p3-full" });
+    expect(fullMissing.find((t) => t.id === "stroll-garden-missing")?.pass).toBe(false);
+    expect(fullMissing.find((t) => t.id === "overview-missing")?.pass).toBe(false);
+  });
+});
+
+describe("offline mix gate: review renderer", () => {
+  const miniReport = {
+    label: "unit", stage: "legacy", date: "2026-01-01T00:00:00.000Z", pass: true, seed: 150, sampleRate: 48000,
+    scenes: {
+      calm: {
+        seconds: 40, integrated: -26, laptop: -27, truePeak: -2, lra: 5, flatness: 0.3, centroid: 900, crest: 12,
+        stereo: { sm: -5, corr: 0.6 }, sirenCount: 0, energyAbove250: 0.2, firstOnsetSec: 1.2, arrivalCentroidHz: 800,
+        laptopLoss: 1, monoFoldLoss: 0.2, octaveBands: [63, 125, 250, 500, 1000, 2000, 4000, 8000].map((hz) => ({ hz, db: -30 })),
+      },
+      storm: {
+        seconds: 40, integrated: -21, laptop: -22, truePeak: -1.5, lra: 6, flatness: 0.35, centroid: 1100, crest: 14,
+        stereo: { sm: -4, corr: 0.5 }, sirenCount: 0, energyAbove250: 0.4, firstOnsetSec: 0.8, arrivalCentroidHz: 900,
+        laptopLoss: 1, monoFoldLoss: 0.3, octaveBands: [63, 125, 250, 500, 1000, 2000, 4000, 8000].map((hz) => ({ hz, db: -20 })),
+      },
+    },
+    targets: [{ id: "calm-loudness", goal: "calm −26 ± 2 LUFS", value: -26, pass: true }],
+  };
+
+  it("encodes deterministic PNGs with the standard magic and CRC32", () => {
+    expect(crc32(Buffer.from("123456789"))).toBe(0xcbf43926);
+    const png = encodePng(2, 2, Buffer.alloc(16, 255));
+    expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(png.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    const summary = renderSummaryPng(miniReport);
+    expect(summary.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(renderSummaryPng(miniReport).equals(summary)).toBe(true);
+    const spec = renderSpectrogramPng(miniReport);
+    expect(spec.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(renderSpectrogramPng(miniReport).equals(spec)).toBe(true);
+  });
+
+  it("builds normalized JSON and markdown, and renders a WAV spectrogram", () => {
+    const artefacts = buildReportArtefacts(miniReport);
+    const norm = normalizeReport(miniReport) as { date?: string; pass: boolean; scenes: Record<string, { integrated: number }> };
+    expect(norm.date).toBeUndefined();
+    expect(norm.pass).toBe(true);
+    expect(norm.scenes.calm.integrated).toBe(-26);
+    expect(artefacts.normalizedJson).toContain('"schema": "pharosville.audio.mix-normalized/1"');
+    expect(renderMarkdown(miniReport)).toContain("calm");
+    expect(renderMarkdown(miniReport)).toContain("PASS");
+    expect(renderMarkdown(miniReport)).toContain("summary.png");
+    // tiny 32-bit float stereo WAV: 0.05 s of silence + an in-band tone
+    const frames = Math.round(0.05 * SR), wav = Buffer.alloc(44 + frames * 8);
+    wav.write("RIFF", 0); wav.writeUInt32LE(36 + frames * 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(3, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(SR, 24); wav.writeUInt32LE(SR * 8, 28);
+    wav.writeUInt16LE(8, 32); wav.writeUInt16LE(32, 34); wav.write("data", 36); wav.writeUInt32LE(frames * 8, 40);
+    for (let i = 0; i < frames; i++) {
+      const v = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / SR);
+      wav.writeFloatLE(v, 44 + i * 8); wav.writeFloatLE(v, 48 + i * 8);
+    }
+    const spec = renderSpectrogramPng(miniReport, wav);
+    expect(spec.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
   });
 });
