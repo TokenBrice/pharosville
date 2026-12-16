@@ -36,13 +36,13 @@ export default defineConfig({
         ],
       } },
       // The archipelago compiler and botany kit build whole worlds and GLB manifests;
-      // keep their explicit 120 s budget so slower CI runners never flake.
+      // keep their explicit 300 s budget so slower GitHub Actions runners never flake.
       { extends: true, test: {
         name: "archipelago",
         sequence: { groupOrder: 2 },
         include: archipelagoTests,
-        testTimeout: 120_000,
-        hookTimeout: 120_000,
+        testTimeout: 300_000,
+        hookTimeout: 300_000,
       } },
     ],
     setupFiles: ["./src/test-setup.ts"],

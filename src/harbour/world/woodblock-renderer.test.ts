@@ -1589,7 +1589,7 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
 const GLSLANG = (() => {
   try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
 })();
-if (process.env.CI === "true" && !GLSLANG) {
+if (Boolean(process.env.CI) && process.env.CI !== "false" && !GLSLANG) {
   throw new Error(
     "glslangValidator is required in CI: install glslang-tools (apt-get install -y --no-install-recommends glslang-tools) so the woodblock GLSL ES 3.00 compile checks run.",
   );

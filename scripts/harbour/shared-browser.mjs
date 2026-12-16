@@ -23,7 +23,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
 const ROOT = "/var/tmp/harbour-capture";
@@ -54,46 +54,101 @@ async function tryConnect(port) {
   try { return await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 3000 }); } catch { return null; }
 }
 
-/** Read the owner PID from a lock directory; 0 when it is missing or malformed. */
+/** Read the owner PID (format `pid` or `pid:token`) from a lock directory; 0 when missing or malformed. */
 async function readLockOwner(dir) {
-  const pid = Number.parseInt(await readFile(`${dir}/pid`, "utf8").catch(() => ""), 10);
+  const raw = (await readFile(`${dir}/pid`, "utf8").catch(() => "")).trim();
+  const pid = Number.parseInt(raw.split(":")[0] ?? "", 10);
   return Number.isInteger(pid) && pid > 0 ? pid : 0;
 }
 
+async function lockAgeMs(dir) {
+  const st = await stat(dir).catch(() => null);
+  return st ? Math.max(0, Date.now() - st.mtimeMs) : -1;
+}
+
 /**
- * Lock with stale-owner recovery. Returns a release function.
+ * Atomic directory lock with serialised stale-owner recovery. Exported for concurrency tests.
  *
- * The PID file is written into a unique temp directory first and the complete
- * directory is renamed into place atomically, so another process never sees a
- * lock without its complete owner PID (a half-written PID could not be checked
- * with `kill(pid, 0)` and could wedge stale recovery).
+ * - Acquisition writes `pid:token` into a unique temp directory and renames it into place atomically.
+ * - Release verifies its own token and moves `dir` aside via `rename(dir, trash)` before `rm(trash)`
+ *   so `dir` is never left momentarily empty while live (preventing POSIX `rename`-over-empty-dir races).
+ * - Stale recovery (dead PID, or malformed/missing PID older than `staleMalformedMs`) is serialised
+ *   under an exclusive `${dir}.reap` `mkdir` mutex and re-checks ownership before moving `dir` aside,
+ *   so two contenders observing the same dead PID can never delete a newly acquired live lock.
  */
-async function lock(name, timeoutMs) {
-  const dir = `${ROOT}/${name}.lock`;
+export async function acquireDirLock(root, name, timeoutMs, opts = {}) {
+  const isAlive = opts.isAlive ?? alive;
+  const staleMalformedMs = opts.staleMalformedMs ?? 5_000;
+  const backoffMs = opts.backoffMs ?? (() => 250 + Math.random() * 250);
+  const dir = `${root}/${name}.lock`;
+  const reapDir = `${root}/.${name}.lock.reap`;
   const deadline = Date.now() + timeoutMs;
-  await mkdir(ROOT, { recursive: true });
+  await mkdir(root, { recursive: true });
+  const isStale = async () => {
+    const owner = await readLockOwner(dir);
+    if (owner > 0) return { owner, stale: !isAlive(owner) };
+    const age = await lockAgeMs(dir);
+    return { owner: 0, stale: age >= staleMalformedMs };
+  };
   for (;;) {
-    const tmp = `${ROOT}/.${name}.lock.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+    const token = randomBytes(8).toString("hex");
+    const tag = `${process.pid}:${token}`;
+    const tmp = `${root}/.${name}.lock.tmp.${process.pid}.${token}`;
     try {
       await mkdir(tmp);
       try {
-        await writeFile(`${tmp}/pid`, String(process.pid));
+        await writeFile(`${tmp}/pid`, tag);
         await rename(tmp, dir);
       } catch (error) {
         await rm(tmp, { recursive: true, force: true });
         throw error;
       }
+      let released = false;
       return async () => {
-        if (await readLockOwner(dir) === process.pid) await rm(dir, { recursive: true, force: true });
+        if (released) return;
+        released = true;
+        const cur = (await readFile(`${dir}/pid`, "utf8").catch(() => "")).trim();
+        if (cur !== tag) return;
+        const trash = `${root}/.${name}.lock.trash.${process.pid}.${randomBytes(6).toString("hex")}`;
+        await rename(dir, trash).catch(() => {});
+        await rm(trash, { recursive: true, force: true });
       };
     } catch (error) {
       if (!["EEXIST", "ENOTEMPTY", "ENOTDIR"].includes(error?.code)) throw error;
-      const owner = await readLockOwner(dir);
-      if (owner && !alive(owner)) { await rm(dir, { recursive: true, force: true }); continue; }
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${name} (held by pid ${owner})`, { cause: error });
-      await sleep(250 + Math.random() * 250);
+      const check = await isStale();
+      if (check.stale) {
+        let reaping = false;
+        try {
+          await mkdir(reapDir);
+          reaping = true;
+        } catch (reapErr) {
+          if (reapErr?.code === "EEXIST") {
+            const reapAge = await lockAgeMs(reapDir);
+            if (reapAge >= 30_000) await rm(reapDir, { recursive: true, force: true });
+          }
+        }
+        if (reaping) {
+          try {
+            const recheck = await isStale();
+            if (recheck.stale) {
+              const trash = `${root}/.${name}.lock.reaped.${process.pid}.${randomBytes(6).toString("hex")}`;
+              await rename(dir, trash).catch(() => {});
+              await rm(trash, { recursive: true, force: true });
+            }
+          } finally {
+            await rm(reapDir, { recursive: true, force: true });
+          }
+          continue;
+        }
+      }
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${name} (held by pid ${check.owner})`, { cause: error });
+      await sleep(typeof backoffMs === "function" ? backoffMs() : backoffMs);
     }
   }
+}
+
+async function lock(name, timeoutMs) {
+  return acquireDirLock(ROOT, name, timeoutMs);
 }
 
 /** Connect to the profile's persistent browser, starting it once if needed. */
