@@ -215,6 +215,52 @@ describe("WakeRibbons (Phase 2 WS-B: H1 / H2 / H4)", () => {
     ribbons.dispose();
   });
 
+  it("skips the offscreen clear on idle frames once the target is already zero", () => {
+    const ribbons = new WakeRibbons("high");
+    const r = fakeRenderer();
+    // Fresh target: nothing to clear or draw.
+    ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 0.016);
+    expect(r.clear).not.toHaveBeenCalled();
+    expect(r.render).not.toHaveBeenCalled();
+
+    ribbons.beginFrame();
+    ribbons.pushMoving(1, 0, 0, 4, 0, 2, 6, 1, 0, 0);
+    ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 0.016);
+    expect(r.clear).toHaveBeenCalledTimes(1);
+    expect(r.render).toHaveBeenCalledTimes(1);
+
+    // Drop tracks without clearing the target, then render empty: clears once, never again.
+    ribbons.clear();
+    r.clear.mockClear(); r.render.mockClear();
+    ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 0.016);
+    expect(r.clear).toHaveBeenCalledTimes(1);
+    expect(r.render).not.toHaveBeenCalled();
+    r.clear.mockClear(); r.render.mockClear();
+    ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 0.016);
+    expect(r.clear).not.toHaveBeenCalled();
+    expect(r.render).not.toHaveBeenCalled();
+
+    // Natural ageing to zero stops drawing and clears only on the transition.
+    ribbons.beginFrame();
+    ribbons.pushMoving(2, 0, 0, 4, 0, 2, 6, 1, 0, 0);
+    ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 0.016);
+    r.clear.mockClear(); r.render.mockClear();
+    for (let i = 0; i < 30; i++) {
+      ribbons.beginFrame();
+      ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 1);
+    }
+    expect(ribbons.trackCount).toBe(0);
+    const clearsWhileAgeing = r.clear.mock.calls.length;
+    const rendersWhileAgeing = r.render.mock.calls.length;
+    r.clear.mockClear(); r.render.mockClear();
+    ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 1);
+    expect(r.clear).not.toHaveBeenCalled();
+    expect(r.render).not.toHaveBeenCalled();
+    expect(clearsWhileAgeing).toBeGreaterThan(0);
+    expect(rendersWhileAgeing).toBeGreaterThan(0);
+    ribbons.dispose();
+  });
+
   it("evicts furthest/stale tracks so the nearest/fastest 128 (High) / 64 (Med) vessels always win, and compacts on downgrade", () => {
     const ribbons = new WakeRibbons("high");
     const r = fakeRenderer();

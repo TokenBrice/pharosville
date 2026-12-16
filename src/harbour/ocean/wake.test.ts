@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OCEAN_FRAG } from "./ocean-material";
 import {
   WAKE_DECAY_RGBA_FRAG,
+  WAKE_IDLE_SECONDS,
   WAKE_STATIONARY_FRAG,
   WakeField,
   type WakeMode,
@@ -418,6 +419,75 @@ describe("WakeField RGBA16F persistent foam and stationary channels", () => {
 
     decaySpy.mockRestore();
     prev.dispose();
+    wake.dispose();
+  });
+});
+
+describe("WakeField idle gating", () => {
+  function mockRenderer() {
+    let target: THREE.WebGLRenderTarget | null = null;
+    let clearColor = new THREE.Color(0x112233);
+    let clearAlpha = 0.5;
+    return {
+      autoClear: true,
+      getRenderTarget: () => target,
+      setRenderTarget: vi.fn((t: THREE.WebGLRenderTarget | null) => { target = t; }),
+      getClearAlpha: () => clearAlpha,
+      getClearColor: (out: THREE.Color) => out.copy(clearColor),
+      setClearColor: vi.fn((v: number | THREE.Color, a = 1) => { clearColor = new THREE.Color(v); clearAlpha = a; }),
+      clear: vi.fn(),
+      render: vi.fn(),
+    };
+  }
+
+  it("skips the decay pass and offscreen clears when fresh and fades to idle after the last stamp decays", () => {
+    const rgba = new WakeField([-100, -100, 100, 100], 64, 64, "rgba16f");
+    const state = rgba as unknown as { decayRgba: FullscreenPass };
+    const decay = vi.spyOn(state.decayRgba, "render").mockImplementation(() => {});
+    const r = mockRenderer();
+    rgba.update(r as unknown as THREE.WebGLRenderer, 0.016);
+    expect(decay).not.toHaveBeenCalled();
+    expect(r.render).not.toHaveBeenCalled();
+    expect(r.clear).not.toHaveBeenCalled();
+
+    rgba.stamp(0, 0, 2, 0, 1, 1);
+    rgba.update(r as unknown as THREE.WebGLRenderer, 0.016);
+    expect(r.render).toHaveBeenCalled();
+    const decaysAfterStamp = decay.mock.calls.length;
+    for (let i = 0; i < WAKE_IDLE_SECONDS; i++) rgba.update(r as unknown as THREE.WebGLRenderer, 1);
+    expect(decay.mock.calls.length).toBeGreaterThan(decaysAfterStamp);
+    const settledDecays = decay.mock.calls.length, settledRenders = r.render.mock.calls.length;
+    rgba.update(r as unknown as THREE.WebGLRenderer, 1);
+    rgba.update(r as unknown as THREE.WebGLRenderer, 1);
+    expect(decay.mock.calls.length).toBe(settledDecays);
+    expect(r.render.mock.calls.length).toBe(settledRenders);
+    decay.mockRestore();
+    rgba.dispose();
+  });
+
+  it("clears the r16f live target once on going idle, then stops decaying and clearing", () => {
+    const wake = new WakeField([-100, -100, 100, 100], 64, 64, "r16f");
+    const state = wake as unknown as { decay: FullscreenPass };
+    const decay = vi.spyOn(state.decay, "render").mockImplementation(() => {});
+    const r = mockRenderer();
+    wake.update(r as unknown as THREE.WebGLRenderer, 0.016);
+    expect(r.clear).not.toHaveBeenCalled();
+    expect(r.render).not.toHaveBeenCalled();
+    wake.stamp(0, 0, 2, 0, 1, 1);
+    wake.update(r as unknown as THREE.WebGLRenderer, 0.016);
+    const clearsAfterStamp = r.clear.mock.calls.length;
+    expect(clearsAfterStamp).toBeGreaterThan(0);
+    wake.update(r as unknown as THREE.WebGLRenderer, 0.016);
+    expect(r.clear.mock.calls.length).toBe(clearsAfterStamp + 1); // one clear removes the previous live frame
+    const settledClears = r.clear.mock.calls.length;
+    for (let i = 0; i < 4; i++) wake.update(r as unknown as THREE.WebGLRenderer, 0.016);
+    expect(r.clear.mock.calls.length).toBe(settledClears); // no repeat clear while history still decays
+    for (let i = 0; i < WAKE_IDLE_SECONDS; i++) wake.update(r as unknown as THREE.WebGLRenderer, 1);
+    const settledDecays = decay.mock.calls.length, settledRenders = r.render.mock.calls.length;
+    wake.update(r as unknown as THREE.WebGLRenderer, 1);
+    expect(decay.mock.calls.length).toBe(settledDecays);
+    expect(r.render.mock.calls.length).toBe(settledRenders);
+    decay.mockRestore();
     wake.dispose();
   });
 });

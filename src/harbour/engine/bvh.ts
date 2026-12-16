@@ -33,7 +33,7 @@ export interface RayHit {
 }
 
 const EPS = 1e-6;
-const MAX_LEAF_TRIS = 6;
+export const MAX_LEAF_TRIS = 8;
 const MAGIC = 0x48564250; // "PBVH"
 /** Current serialized format: 2 (quantised). `deserializeOcclusionBVH` also reads 1 (raw float32). */
 export const FORMAT_VERSION = 2;
@@ -205,6 +205,19 @@ function rayHitsTriangle(
   return t > EPS && t <= maxDist ? t : -1;
 }
 
+// Reused traversal stacks and swept-sphere offsets: camera collision runs these hundreds of times per frame.
+let rayStack: Int32Array = new Int32Array(64);
+let sphereStack: Int32Array = new Int32Array(64);
+const sweepOffsets = new Float64Array(15);
+
+function growStack(current: Int32Array, needed: number): Int32Array {
+  let cap = current.length;
+  while (cap < needed) cap *= 2;
+  const next = new Int32Array(cap);
+  next.set(current);
+  return next;
+}
+
 /**
  * Closest solid hit along unit ray `(ox,oy,oz) + t*(dx,dy,dz)` within `maxDist`.
  * Returns null if unobstructed (e.g. passing cleanly beneath an arch span).
@@ -222,10 +235,11 @@ export function raycastOcclusionBVH(
 
   let bestDist = maxDist;
   let bestTri = -1;
-  const stack: number[] = [0];
+  let top = 0;
+  rayStack[top++] = 0;
 
-  while (stack.length > 0) {
-    const idx = stack.pop()!;
+  while (top > 0) {
+    const idx = rayStack[--top]!;
     const node = bvh.nodes[idx];
     if (!rayHitsAabb(ox, oy, oz, invX, invY, invZ, node, bestDist)) continue;
     if (node.count > 0) {
@@ -238,7 +252,9 @@ export function raycastOcclusionBVH(
         }
       }
     } else {
-      stack.push(node.leftOrFirst, node.leftOrFirst + 1);
+      if (top + 2 > rayStack.length) rayStack = growStack(rayStack, top + 2);
+      rayStack[top++] = node.leftOrFirst;
+      rayStack[top++] = node.leftOrFirst + 1;
     }
   }
   return bestTri >= 0 ? { distance: bestDist, triangleIndex: bestTri } : null;
@@ -281,15 +297,15 @@ export function sweepSphereOcclusionBVH(
   const rz = hLen > EPS ? dx / hLen : 0;
 
   let minT = 1;
-  const offsets: Array<[number, number, number]> = [
-    [0, 0, 0],
-    [rx * radius, 0, rz * radius],
-    [-rx * radius, 0, -rz * radius],
-    [0, radius, 0],
-    [0, -radius, 0],
-  ];
-  for (const [ox, oy, oz] of offsets) {
-    const hit = raycastOcclusionBVH(bvh, ax + ox, ay + oy, az + oz, dx, dy, dz, len);
+  const off = sweepOffsets;
+  off[0] = 0; off[1] = 0; off[2] = 0;
+  off[3] = rx * radius; off[4] = 0; off[5] = rz * radius;
+  off[6] = -rx * radius; off[7] = 0; off[8] = -rz * radius;
+  off[9] = 0; off[10] = radius; off[11] = 0;
+  off[12] = 0; off[13] = -radius; off[14] = 0;
+  for (let k = 0; k < 5; k++) {
+    const o = k * 3;
+    const hit = raycastOcclusionBVH(bvh, ax + off[o]!, ay + off[o + 1]!, az + off[o + 2]!, dx, dy, dz, len);
     if (hit) {
       const safe = Math.max(0, (hit.distance - radius) / len);
       if (safe < minT) minT = safe;
@@ -368,9 +384,10 @@ export function sphereIntersectsOcclusionBVH(
   if (!bvh.nodes.length || !(radius >= 0)) return false;
   const r2 = radius * radius;
   const tris = bvh.triangles;
-  const stack: number[] = [0];
-  while (stack.length > 0) {
-    const node = bvh.nodes[stack.pop()!];
+  let top = 0;
+  sphereStack[top++] = 0;
+  while (top > 0) {
+    const node = bvh.nodes[sphereStack[--top]!];
     if (!sphereHitsAabb(cx, cy, cz, r2, node)) continue;
     if (node.count > 0) {
       const first = -(node.leftOrFirst + 1);
@@ -384,7 +401,9 @@ export function sphereIntersectsOcclusionBVH(
         ) <= r2) return true;
       }
     } else {
-      stack.push(node.leftOrFirst, node.leftOrFirst + 1);
+      if (top + 2 > sphereStack.length) sphereStack = growStack(sphereStack, top + 2);
+      sphereStack[top++] = node.leftOrFirst;
+      sphereStack[top++] = node.leftOrFirst + 1;
     }
   }
   return false;

@@ -64,6 +64,41 @@ describe("CPU mooring curves", () => {
     expect(lines.lines).toBe(1);
     lines.dispose();
   });
+
+  it("gates GPU attribute uploads on actual line changes while still shrinking the draw range", () => {
+    const lines = new MooringLines({ value: new THREE.Vector2(1600, 1000) }, 4);
+    const g = lines.object.geometry;
+    const a = g.getAttribute("aA") as THREE.BufferAttribute;
+    const b = g.getAttribute("aB") as THREE.BufferAttribute;
+    const light = new THREE.Color(1, 1, 1);
+    lines.begin(); lines.add(0, 1, 2, 8, 3, 4, 0.5); lines.end(light);
+    const va = a.version, vb = b.version;
+    expect(va).toBeGreaterThan(0);
+    expect(vb).toBeGreaterThan(0);
+
+    // Identical static frame: no attribute re-upload.
+    lines.begin(); lines.add(0, 1, 2, 8, 3, 4, 0.5); lines.end(light);
+    expect(a.version).toBe(va);
+    expect(b.version).toBe(vb);
+
+    // A moved endpoint dirties both attributes.
+    lines.begin(); lines.add(0, 1, 2, 9, 3, 4, 0.5); lines.end(light);
+    expect(a.version).toBeGreaterThan(va);
+    expect(b.version).toBeGreaterThan(vb);
+    const va2 = a.version, vb2 = b.version;
+
+    // Shrinking to zero lines changes only the draw range.
+    lines.begin(); lines.end(light);
+    expect(g.drawRange.count).toBe(0);
+    expect(a.version).toBe(va2);
+    expect(b.version).toBe(vb2);
+
+    // Restoring the same buffered line needs no re-upload either.
+    lines.begin(); lines.add(0, 1, 2, 9, 3, 4, 0.5); lines.end(light);
+    expect(a.version).toBe(va2);
+    expect(b.version).toBe(vb2);
+    lines.dispose();
+  });
 });
 
 // E27 calm ropes (O7-I9): edge coverage and a range fade, so lines neither stair-step nor pop at the line range

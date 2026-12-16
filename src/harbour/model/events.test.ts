@@ -207,4 +207,18 @@ describe("big flow hour", () => {
     expect(run([{ w: base }, { w: world({ hourly: hours(25, { mint: 400e6, burn: 1e6, valuation: "partial" }) }) }]).flat()).toEqual([]);
     expect(run([{ w: base }, { w: world({ hourly: hours(25, { mint: 400e6, burn: 1e6 }) }), stale: ["mintBurn"] }]).flat()).toEqual([]);
   });
+
+  it("does not mark an incomplete flow hour as seen, so its complete reading still fires once", () => {
+    const base = world({ hourly: hours(24, { mint: 10e6, burn: 10e6 }) });
+    const partial = world({ hourly: hours(25, { mint: 400e6, burn: 1e6, valuation: "partial" }) });
+    const complete = world({ hourly: hours(25, { mint: 400e6, burn: 1e6 }) });
+    const ev = run([{ w: base }, { w: partial }, { w: complete }, { w: complete }]);
+    expect(ev[0]).toEqual([]);
+    expect(ev[1]).toEqual([]);
+    expect(ev[2].map((e) => e.kind)).toEqual(["flow-hour"]);
+    expect(ev[3]).toEqual([]);
+    // An incomplete first reading is not recorded as the baseline either.
+    const firstPartial = run([{ w: partial }, { w: complete }, { w: complete }]);
+    expect(firstPartial.flat()).toEqual([]);
+  });
 });

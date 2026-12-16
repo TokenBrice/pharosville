@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DAY_AIR, DEFAULT_KEYFRAMES, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay, type LightPreset } from "./time-of-day";
+import { DAY_AIR, DEFAULT_KEYFRAMES, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay, seasonalKeyHour, type LightPreset } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
 import { SKY_BAND_GLSL, SKY_GRADIENT_DEG, SKY_LIFT, SKY_LIFT_DEG } from "../sky/sky-glsl";
 
@@ -44,6 +44,30 @@ describe("local hour cache", () => {
     tod.speed = 2;
     tod.update(now, 3600, u);
     expect(tod.clockHour).toBe(13);
+  });
+
+  it("wraps slowed clocks into [0, 24) and keeps seasonalKeyHour anchors stable without per-frame arrays", () => {
+    const tod = new TimeOfDay(), u = createWorldUniforms();
+    const midnight = new Date(2026, 9, 19, 0, 0, 0, 0).getTime();
+    tod.speed = 0.25;
+    tod.update(midnight, 4 * 3600, u);
+    expect(tod.clockHour).toBeGreaterThanOrEqual(0);
+    expect(tod.clockHour).toBeLessThan(24);
+    expect(tod.clockHour).toBeCloseTo(21, 6);
+    tod.speed = 0.5;
+    tod.update(midnight, 2 * 3600, u);
+    expect(tod.clockHour).toBeGreaterThanOrEqual(0);
+    expect(tod.clockHour).toBeLessThan(24);
+    expect(tod.clockHour).toBeCloseTo(23, 6);
+
+    expect(seasonalKeyHour(6, 6, 19.85)).toBeCloseTo(6, 6);
+    expect(seasonalKeyHour(19.85, 6, 19.85)).toBeCloseTo(19.85, 6);
+    expect(seasonalKeyHour(-1, 6, 19.85)).toBe(seasonalKeyHour(23, 6, 19.85));
+    for (const h of [-48, -1, 0, 6, 12, 19.85, 24, 48]) {
+      const k = seasonalKeyHour(h, 8.5, 16.9);
+      expect(k).toBeGreaterThanOrEqual(0);
+      expect(k).toBeLessThan(24);
+    }
   });
 });
 

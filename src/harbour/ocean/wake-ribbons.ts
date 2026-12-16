@@ -180,6 +180,8 @@ export class WakeRibbons {
   private maxPts = 0;
   private activeTracks = 0;
   private rt: THREE.WebGLRenderTarget | null = null;
+  /** The RT holds ribbons rendered last frame (or a clear is pending) until it is zeroed once. */
+  private rtDirty = false;
   private readonly fallback: THREE.DataTexture;
   private readonly compilationTarget: THREE.WebGLRenderTarget;
   private readonly geo: THREE.BufferGeometry;
@@ -299,6 +301,7 @@ export class WakeRibbons {
       this.resetTracks();
       const old = this.rt;
       this.rt = null;
+      this.rtDirty = false;
       old?.dispose();
       return;
     }
@@ -316,6 +319,7 @@ export class WakeRibbons {
     if (!this.rt || this.rt.width !== nextRes) {
       const old = this.rt;
       this.rt = createRibbonTarget(nextRes, "WakeRibbons.Target");
+      this.rtDirty = false;
       old?.dispose();
     }
     this.uniforms.uRibbonsOn.value = 1;
@@ -413,6 +417,7 @@ export class WakeRibbons {
     const stepDt = Math.max(0, dt);
     this.ageAndPrune(stepDt);
     const idxCount = this.buildMesh();
+    if (idxCount === 0 && !this.rtDirty) return;
 
     const prevTarget = renderer.getRenderTarget();
     const prevAuto = renderer.autoClear;
@@ -423,7 +428,12 @@ export class WakeRibbons {
       renderer.setRenderTarget(this.rt);
       renderer.setClearColor(0x000000, 0);
       renderer.clear(true, false, false);
-      if (idxCount > 0) renderer.render(this.scene, this.cam);
+      if (idxCount > 0) {
+        this.rtDirty = true;
+        renderer.render(this.scene, this.cam);
+      } else {
+        this.rtDirty = false;
+      }
     } finally {
       renderer.setClearColor(prevClear, prevAlpha);
       renderer.autoClear = prevAuto;
@@ -434,7 +444,7 @@ export class WakeRibbons {
   /** Clear all tracks and (if active and renderer provided) zero the RGBA16F render target (e.g. tab resume). */
   clear(renderer?: THREE.WebGLRenderer): void {
     this.resetTracks();
-    if (!renderer || !this.rt) return;
+    if (!renderer || !this.rt) { if (!this.rt) this.rtDirty = false; return; }
     const prevTarget = renderer.getRenderTarget();
     const prevClear = renderer.getClearColor(this.prevClear);
     const prevAlpha = renderer.getClearAlpha();
@@ -442,6 +452,7 @@ export class WakeRibbons {
       renderer.setClearColor(0x000000, 0);
       renderer.setRenderTarget(this.rt);
       renderer.clear(true, false, false);
+      this.rtDirty = false;
     } finally {
       renderer.setClearColor(prevClear, prevAlpha);
       renderer.setRenderTarget(prevTarget);

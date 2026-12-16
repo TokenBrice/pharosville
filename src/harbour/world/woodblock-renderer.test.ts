@@ -364,6 +364,95 @@ describe("woodblock MRT press and tier fallback", () => {
     mrt.dispose(); input.dispose();
   });
 
+  it("caches the MRT/overlay partition and re-partitions on scene mutation or SunRig overlay visibility flips", () => {
+    const cam = new THREE.PerspectiveCamera(37, 1.5, 1, 9000);
+    const scene = new THREE.Scene();
+    const pass = new WoodblockMRTPass(scene, cam);
+    const input = new THREE.WebGLRenderTarget(64, 32);
+    const mrtMesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    mrtMesh.material.userData.wbMrt = true;
+    const overlay = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    scene.add(mrtMesh, overlay);
+    const frames: Array<{ mrtVisible: boolean; overlayVisible: boolean }> = [];
+    const renderer = {
+      autoClear: true, shadowMap: { enabled: true, autoUpdate: true },
+      getClearColor: vi.fn((out: THREE.Color) => out.setRGB(0, 0, 0)), getClearAlpha: vi.fn(() => 1),
+      setClearColor: vi.fn(), setRenderTarget: vi.fn(), clear: vi.fn(),
+      render: vi.fn((s: THREE.Scene) => {
+        if (s !== scene) return;
+        s.onBeforeRender(renderer as unknown as THREE.WebGLRenderer, s, {} as THREE.Camera, {} as never, {} as never, {} as never);
+        frames.push({ mrtVisible: mrtMesh.visible, overlayVisible: overlay.visible });
+      }),
+    };
+    const stats = pass as unknown as { structureRebuilds: number };
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(stats.structureRebuilds).toBe(1);
+    expect(frames).toEqual([
+      { mrtVisible: true, overlayVisible: false },
+      { mrtVisible: false, overlayVisible: true },
+    ]);
+    expect(mrtMesh.visible).toBe(true);
+    expect(overlay.visible).toBe(true);
+
+    // Steady frame: no structure rebuild, same Pass A/B visibility split.
+    frames.length = 0;
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(stats.structureRebuilds).toBe(1);
+    expect(frames).toEqual([
+      { mrtVisible: true, overlayVisible: false },
+      { mrtVisible: false, overlayVisible: true },
+    ]);
+
+    // Visibility-only toggle needs no structure rebuild and keeps invisible overlays hidden.
+    overlay.visible = false;
+    frames.length = 0;
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(stats.structureRebuilds).toBe(1);
+    expect(frames).toEqual([{ mrtVisible: true, overlayVisible: false }]);
+    expect(overlay.visible).toBe(false);
+
+    // SunRig.finalize flipping an overlay visible inside scene.onBeforeRender is caught and deferred to Pass B.
+    let flips = 0;
+    const before = scene.onBeforeRender;
+    scene.onBeforeRender = (...args: Parameters<THREE.Object3D["onBeforeRender"]>) => {
+      before.apply(scene, args);
+      if (flips === 0) overlay.visible = true;
+      flips++;
+    };
+    frames.length = 0;
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    scene.onBeforeRender = before;
+    expect(flips).toBe(2); // Pass A handler + Pass B's restored original callback
+    expect(stats.structureRebuilds).toBe(1);
+    expect(frames).toEqual([
+      { mrtVisible: true, overlayVisible: false },
+      { mrtVisible: false, overlayVisible: true },
+    ]);
+
+    // Structural mutations invalidate the cached candidate list.
+    const extra = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    scene.add(extra);
+    frames.length = 0;
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(stats.structureRebuilds).toBe(2);
+    expect(frames).toEqual([
+      { mrtVisible: true, overlayVisible: false },
+      { mrtVisible: false, overlayVisible: true },
+    ]);
+    scene.remove(extra);
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(stats.structureRebuilds).toBe(3);
+
+    // Material flag changes reclassify immediately without rebuilding the structure cache.
+    overlay.visible = true;
+    overlay.material.userData.wbMrt = true;
+    frames.length = 0;
+    pass.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(stats.structureRebuilds).toBe(3);
+    expect(frames).toEqual([{ mrtVisible: true, overlayVisible: true }]);
+    pass.dispose(); input.dispose();
+  });
+
   it("apply unregisters legacy StaticDepth contributors and preserves explicit castShadow opt-outs", () => {
     const uniforms = createWorldUniforms();
     const harbour = new HarbourMaterials(uniforms), mats = new WoodblockMaterials(uniforms);

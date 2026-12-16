@@ -57,6 +57,9 @@ export class MooringLines {
   private readonly attrB: THREE.BufferAttribute;
   private readonly geo: THREE.BufferGeometry;
   private count = 0;
+  /** Previous frame's line parameters (kind + endpoints + k), for dirty-gating GPU uploads. */
+  private readonly prev: Float64Array;
+  private changed = false;
   readonly max: number;
   private readonly material: THREE.ShaderMaterial;
   private readonly rope = new THREE.Color("#8E744F");
@@ -66,6 +69,7 @@ export class MooringLines {
     const nq = maxLines * SEGS;
     this.a = new Float32Array(nq * 4 * 3);
     this.b = new Float32Array(nq * 4 * 3);
+    this.prev = new Float64Array(maxLines * 8).fill(NaN);
     const q = new Float32Array(nq * 4 * 2);
     const idx = new Uint32Array(nq * 6);
     for (let i = 0; i < nq; i++) {
@@ -98,11 +102,26 @@ export class MooringLines {
     this.object.renderOrder = 2;
   }
 
-  begin(): void { this.count = 0; }
+  begin(): void { this.count = 0; this.changed = false; }
+
+  private matchesPrevious(idx: number, kind: number, bx: number, by: number, bz: number, ax: number, ay: number, az: number, k: number): boolean {
+    const p = this.prev, o = idx * 8;
+    return p[o] === kind && p[o + 1] === bx && p[o + 2] === by && p[o + 3] === bz
+      && p[o + 4] === ax && p[o + 5] === ay && p[o + 6] === az && p[o + 7] === k;
+  }
+
+  private savePrevious(idx: number, kind: number, bx: number, by: number, bz: number, ax: number, ay: number, az: number, k: number): void {
+    const p = this.prev, o = idx * 8;
+    p[o] = kind; p[o + 1] = bx; p[o + 2] = by; p[o + 3] = bz;
+    p[o + 4] = ax; p[o + 5] = ay; p[o + 6] = az; p[o + 7] = k;
+  }
 
   /** Rope from (bx,by,bz) (shore end) to (ax,ay,az) (cleat), k = fraction paid out. */
   add(bx: number, by: number, bz: number, ax: number, ay: number, az: number, k: number): void {
     if (this.count >= this.max || k <= 0.01) return;
+    if (this.matchesPrevious(this.count, 0, bx, by, bz, ax, ay, az, k)) { this.count++; return; }
+    this.savePrevious(this.count, 0, bx, by, bz, ax, ay, az, k);
+    this.changed = true;
     const len = Math.hypot(ax - bx, ay - by, az - bz);
     const sag = 0.05 * len + 0.12;
     const A = this.a, B = this.b;
@@ -129,6 +148,9 @@ export class MooringLines {
    */
   throwLine(ax: number, ay: number, az: number, bx: number, by: number, bz: number, k: number): void {
     if (this.count >= this.max || k <= 0.01) return;
+    if (this.matchesPrevious(this.count, 1, bx, by, bz, ax, ay, az, k)) { this.count++; return; }
+    this.savePrevious(this.count, 1, bx, by, bz, ax, ay, az, k);
+    this.changed = true;
     const len = Math.hypot(ax - bx, ay - by, az - bz);
     const sag = 0.05 * len + 0.12;
     const fly = 1 - k;
@@ -156,9 +178,10 @@ export class MooringLines {
     if (range !== undefined) this.material.uniforms.uRange.value = range;
     const nq = this.count * SEGS;
     this.geo.setDrawRange(0, nq * 6);
-    if (nq) {
+    if (nq && this.changed) {
       for (const at of [this.attrA, this.attrB]) { at.clearUpdateRanges(); at.addUpdateRange(0, nq * 12); at.needsUpdate = true; }
     }
+    this.changed = false;
     (this.material.uniforms.uColor.value as THREE.Color).copy(this.rope).multiply(light);
   }
 

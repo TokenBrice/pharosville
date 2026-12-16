@@ -33,6 +33,7 @@ import {
   indexPrototypeMeshes,
   parseVegetationInstances,
   VEG_CELL_SIZE,
+  VEG_CELL_MIN_POOL,
   VEG_PROTOTYPE_NAMES,
   VEGETATION_INSTANCES_URL,
   VEGETATION_URL,
@@ -928,6 +929,11 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
         expect(o.geometry.getAttribute("_wbleaf")).toBeDefined();
       });
       expect(count).toBe(parsed.count);
+      const poolMeshes = group.children.filter((o): o is THREE.InstancedMesh => o instanceof THREE.InstancedMesh);
+      expect(poolMeshes.length).toBeGreaterThanOrEqual(35);
+      expect(poolMeshes.length).toBeLessThanOrEqual(45);
+      expect(poolMeshes.length).toBeLessThan(114);
+      expect(poolMeshes.some((o) => o.name.endsWith("_pool"))).toBe(true);
       expect(Math.max(...[...cells.values()].map((c) => c.size))).toBeGreaterThan(1);
       expect(material.name).toBe("hb_wb_foliage");
       expect(material.userData.wbMrt).toBe(true);
@@ -950,6 +956,53 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
       handoff.current = null;
       materials.dispose();
       assets.dispose();
+    }
+  });
+
+  it("folds tiny 220 m cells into prototype parent pools with exact 753-instance preservation", async () => {
+    const gltf = await loadVegetation();
+    const parsed = parseVegetationInstances(floraBytes());
+    expect(parsed.count).toBe(753);
+    const material = new THREE.MeshBasicMaterial();
+    const built = buildVegetationPools(gltf.scene, parsed, material, null, { cellSize: VEG_CELL_SIZE });
+    const reference = buildVegetationPools(gltf.scene, parsed, material, null, { cellSize: VEG_CELL_SIZE, cellMinPool: 0 });
+    try {
+      expect(VEG_CELL_MIN_POOL).toBe(8);
+      expect(reference.pools).toHaveLength(114);
+      expect(built.pools.length).toBeGreaterThanOrEqual(35);
+      expect(built.pools.length).toBeLessThanOrEqual(45);
+      expect(built.pools.some((p) => p.mesh.name.endsWith("_pool"))).toBe(true);
+      const signatures = (pools: typeof built.pools) => {
+        const byProto = new Map<number, string[]>();
+        let total = 0;
+        const m = new THREE.Matrix4();
+        for (const pool of pools) {
+          total += pool.mesh.count;
+          const meta = pool.lod0Geometry.attributes.aVegMeta as THREE.InstancedBufferAttribute;
+          const list = byProto.get(pool.protoId) ?? [];
+          for (let i = 0; i < pool.mesh.count; i++) {
+            pool.mesh.getMatrixAt(i, m);
+            list.push(`${m.elements.join(",")}|${meta.getX(i)},${meta.getY(i)},${meta.getZ(i)},${meta.getW(i)}`);
+          }
+          byProto.set(pool.protoId, list);
+        }
+        for (const list of byProto.values()) list.sort();
+        return { total, byProto };
+      };
+      const a = signatures(built.pools), b = signatures(reference.pools);
+      expect(a.total).toBe(753);
+      expect(a.byProto).toEqual(b.byProto);
+    } finally {
+      for (const builtPools of [built, reference]) {
+        for (const pool of builtPools.pools) {
+          pool.lod0Geometry.dispose();
+          pool.lod1Geometry?.dispose();
+          pool.mesh.dispose();
+        }
+        for (const g of builtPools.baseGeometries) g.dispose();
+      }
+      material.dispose();
+      gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
     }
   });
 

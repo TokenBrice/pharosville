@@ -3,6 +3,7 @@ import {
   BVH_V2_HEADER_BYTES,
   BVH_V2_NODE_BYTES,
   BVH_V2_TRI_BYTES,
+  MAX_LEAF_TRIS,
   buildOcclusionBVH,
   deserializeOcclusionBVH,
   pointInsideOcclusionBVH,
@@ -282,5 +283,32 @@ describe("OcclusionBVH", () => {
       // Above the roof (y = 25): open sky (null)
       expect(pointInsideOcclusionBVH(bvh, 0, 25, 0)).toBeNull();
     });
+  });
+
+  it("packs up to MAX_LEAF_TRIS = 8 triangles per leaf and reuses pooled traversal scratch cleanly", () => {
+    expect(MAX_LEAF_TRIS).toBe(8);
+    let s = 987654321;
+    const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+    const soup: number[] = [];
+    for (let i = 0; i < 512; i++) {
+      const x = rnd() * 80 - 40, z = rnd() * 80 - 40, y = rnd() * 20;
+      soup.push(...quad(x, y, z, x + 4, y, z, x + 4, y + 6, z, x, y + 6, z));
+    }
+    const bvh = buildOcclusionBVH(new Float32Array(soup));
+    const leaves = bvh.nodes.filter((n) => n.count > 0);
+    expect(leaves.length).toBeGreaterThan(1);
+    expect(Math.max(...leaves.map((n) => n.count))).toBe(MAX_LEAF_TRIS);
+    expect(leaves.every((n) => n.count >= 1 && n.count <= MAX_LEAF_TRIS)).toBe(true);
+
+    const ray = [0, 30, 60, 0, -0.3, -1] as const;
+    const norm = Math.hypot(ray[3], ray[4], ray[5]);
+    const firstRay = raycastOcclusionBVH(bvh, ray[0], ray[1], ray[2], ray[3] / norm, ray[4] / norm, ray[5] / norm, 200);
+    const firstSweep = sweepSphereOcclusionBVH(bvh, 0, 30, 60, 0, 20, -20, 2);
+    const firstSphere = sphereIntersectsOcclusionBVH(bvh, 0, 10, 0, 12);
+    for (let i = 0; i < 100; i++) {
+      expect(raycastOcclusionBVH(bvh, ray[0], ray[1], ray[2], ray[3] / norm, ray[4] / norm, ray[5] / norm, 200)).toEqual(firstRay);
+      expect(sweepSphereOcclusionBVH(bvh, 0, 30, 60, 0, 20, -20, 2)).toBe(firstSweep);
+      expect(sphereIntersectsOcclusionBVH(bvh, 0, 10, 0, 12)).toBe(firstSphere);
+    }
   });
 });

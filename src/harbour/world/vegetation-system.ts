@@ -23,6 +23,9 @@ export const VEG_SPLIT_MIN_SPAN = 110;
 /** Retained alias for spatial quadrant partitioning tests (average quadrant width on the ~450 m island). */
 export const VEG_CELL_SIZE = 220;
 
+/** Maximum instances kept for a sparse explicit spatial cell; sparser cells fold into one prototype parent pool. */
+export const VEG_CELL_MIN_POOL = 8;
+
 /** Hysteresis surface-distance thresholds (m) for switching spatial quadrants between LOD0 and LOD1 on High / Medium tiers. */
 export const VEG_LOD_DIST: Readonly<Record<Exclude<QualityTier, "low">, { readonly enter: number; readonly exit: number }>> = {
   high: { enter: 185, exit: 155 },
@@ -284,6 +287,8 @@ export function buildVegetationPools(
   depthMaterial: THREE.Material | null,
   opts: {
     cellSize?: number; minSplitCount?: number; minSplitSpan?: number;
+    /** Explicit cells with at most this many instances fold back into one parent pool per prototype. */
+    cellMinPool?: number;
     /** Rewrites each prototype's LOD geometries in place before pooling (the v3 woodblock skin). */
     paint?: (geometry: THREE.BufferGeometry, protoId: number) => void;
     /** Welds the procedural pines' foliage pads into smooth dome-shaded blocks (domeWeldFoliage), LOD0 and LOD1 alike. */
@@ -291,6 +296,7 @@ export function buildVegetationPools(
   } = {},
 ): BuiltVegetationPools {
   const explicitCellSize = opts.cellSize;
+  const cellMinPool = opts.cellMinPool ?? (explicitCellSize !== undefined ? VEG_CELL_MIN_POOL : 0);
   const minSplitCount = opts.minSplitCount ?? VEG_SPLIT_MIN_COUNT;
   const minSplitSpan = opts.minSplitSpan ?? VEG_SPLIT_MIN_SPAN;
   const prototypes = indexPrototypeMeshes(gltfRoot);
@@ -333,7 +339,7 @@ export function buildVegetationPools(
     localBox.getBoundingSphere(localSphere);
 
     // Partition wide buckets into at most 2x2 quadrants (or explicit grid cells when opts.cellSize is passed)
-    const cellMap = new Map<string, { cellX: number; cellZ: number; items: VegetationInstance[] }>();
+    const cellMap = new Map<string, { cellX: number; cellZ: number; items: VegetationInstance[]; parent?: boolean }>();
     if (explicitCellSize !== undefined) {
       for (const rec of bucket) {
         const cellX = Math.floor(rec.x / explicitCellSize);
@@ -373,15 +379,42 @@ export function buildVegetationPools(
       }
     }
 
-    const singleCell = cellMap.size === 1;
-    for (const { cellX, cellZ, items } of cellMap.values()) {
+    // Fold undersized spatial cells back into one prototype parent pool: fewer tiny draw calls with
+    // identical instance data and tight bounds (frustum culling still works on both kept cells and parent).
+    let parentItems: VegetationInstance[] | null = null;
+    let parentCellX = 0, parentCellZ = 0;
+    if (explicitCellSize !== undefined && cellMinPool > 1 && cellMap.size > 1) {
+      const tinyKeys = new Set<string>();
+      for (const [key, cell] of cellMap) if (cell.items.length <= cellMinPool) tinyKeys.add(key);
+      if (tinyKeys.size > 0) {
+        const tinyItems: VegetationInstance[] = [];
+        let sumX = 0, sumZ = 0;
+        // Preserve the bucket's record order inside the parent pool for deterministic instance/meta layout.
+        for (const rec of bucket) {
+          const key = `${Math.floor(rec.x / explicitCellSize)},${Math.floor(rec.z / explicitCellSize)}`;
+          if (!tinyKeys.has(key)) continue;
+          tinyItems.push(rec);
+          sumX += rec.x; sumZ += rec.z;
+        }
+        for (const key of tinyKeys) cellMap.delete(key);
+        if (tinyItems.length > 0) {
+          parentItems = tinyItems;
+          parentCellX = Math.floor((sumX / tinyItems.length) / explicitCellSize);
+          parentCellZ = Math.floor((sumZ / tinyItems.length) / explicitCellSize);
+        }
+      }
+    }
+    const cells = [...cellMap.values()];
+    if (parentItems) cells.push({ cellX: parentCellX, cellZ: parentCellZ, items: parentItems, parent: true });
+    const singleCell = cells.length === 1;
+    for (const { cellX, cellZ, items, parent } of cells) {
       const meta = new Float32Array(items.length * 4);
       const metaAttr = new THREE.InstancedBufferAttribute(meta, 4);
       const lod0Geometry = createCellGeometry(baseLod0, metaAttr, localBox, localSphere);
       const lod1Geometry = baseLod1 ? createCellGeometry(baseLod1, metaAttr, localBox, localSphere) : null;
 
       const inst = new THREE.InstancedMesh(lod0Geometry, material, items.length);
-      inst.name = singleCell ? `veg_${protoName}` : `veg_${protoName}_${cellX}_${cellZ}`;
+      inst.name = singleCell ? `veg_${protoName}` : parent ? `veg_${protoName}_pool` : `veg_${protoName}_${cellX}_${cellZ}`;
 
       for (let i = 0; i < items.length; i++) {
         const rec = items[i]!;
