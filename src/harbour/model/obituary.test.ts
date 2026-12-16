@@ -22,8 +22,12 @@ describe("the dead, as Wreck Cove tells them", () => {
     expect(merged).toHaveLength(135);
     expect(new Set(merged.map((d) => d.id)).size).toBe(135);
     expect(merged.filter((d) => d.archivedDataAvailable === true)).toHaveLength(43);
-    expect(narratives).toEqual(merged);
-    expect(dead).toEqual(merged); // DetailPanels' alias resolves to the complete book
+    const runtimeShape = (row: (typeof merged)[number]) => {
+      const { contracts: _contracts, ...rest } = row;
+      return rest;
+    };
+    expect(narratives).toEqual(merged.map(runtimeShape));
+    expect(dead).toEqual(merged.map(runtimeShape)); // DetailPanels' alias resolves to the complete book without unused contracts
     expect(scenery).toHaveLength(135);
     expect(scenery.some((d) => d.id === "mim-abracadabra" && d.symbol === "MIM")).toBe(true);
     const frozen = slimRows.find((r) => r.status === "frozen")!;

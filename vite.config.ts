@@ -351,10 +351,13 @@ export default defineConfig(({ mode }) => {
             if (id.includes("/node_modules/three/") || id.includes("/node_modules/postprocessing/")) {
               return "vendor-rendering";
             }
-            // DetailPanels owns the full narrative book; keep the raw JSON in its own lazy chunk so
-            // civic's compact virtual projection does not grow the detail chunk past its budget.
+            // DetailPanels owns the full narrative books; keep raw JSON/prose tables in their own
+            // lazy chunks so compact virtual projections and full obituaries never bloat DetailPanels.
             if (id.includes("/src/harbour/data/prelaunch.json")) {
               return "prelaunch";
+            }
+            if (id.includes("virtual:pharosville-cemetery-narratives")) {
+              return "cemetery-narratives";
             }
             return undefined;
           },

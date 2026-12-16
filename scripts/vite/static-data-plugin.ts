@@ -3,10 +3,29 @@ import { resolve } from "node:path";
 import type { Plugin } from "vite";
 import type { DeadStablecoin } from "../../shared/types/market";
 import { bornOf, causeFamily } from "../../src/harbour/ui/cemetery-classify";
-import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../src/harbour/ui/static-data";
+import { mergeCemeteryEntries, type CemeteryEntry, type RuntimeSlimRow } from "../../src/harbour/ui/static-data";
 
 const DEAD_ALIAS = "@shared/data/dead-stablecoins.json";
 const CEMETERY_NARRATIVES_ID = "virtual:pharosville-cemetery-narratives";
+
+function emitCompactCemeteryNarratives(entries: readonly CemeteryEntry[]): string {
+  // Summary fields (name, symbol, pegCurrency, causeOfDeath, deathDate, peakMcap, epitaph, llamaId)
+  // already ship in virtual:pharosville-cemetery, and contracts are unused at runtime. Zip the
+  // narrative tuples back onto the summary book so DetailPanels gets the full CemeteryEntry[] shape
+  // without duplicating summary fields or bundling unused contract addresses.
+  const rows = entries.map((d) => [
+    d.id,
+    d.obituary ?? "",
+    d.sourceUrl ?? null,
+    d.sourceLabel ?? null,
+    d.archivedDataAvailable ? 1 : 0,
+  ]);
+  return [
+    `import summary from "virtual:pharosville-cemetery";`,
+    `const byId=new Map(summary.map((s)=>[s.id,s]));`,
+    `export default ${JSON.stringify(rows)}.map(([id,obituary,sourceUrl,sourceLabel,archived])=>{const s=byId.get(id);return{id,name:s.name,symbol:s.symbol,pegCurrency:s.pegCurrency,causeOfDeath:s.causeOfDeath,deathDate:s.deathDate,...(s.peakMcap!==undefined?{peakMcap:s.peakMcap}:{}),...(s.epitaph!==undefined?{epitaph:s.epitaph}:{}),...(s.llamaId!==undefined?{llamaId:s.llamaId}:{}),obituary,...(sourceUrl!==null?{sourceUrl}:{}),...(sourceLabel!==null?{sourceLabel}:{}),...(archived?{archivedDataAvailable:true}:{})};});`,
+  ].join("");
+}
 
 function emitCompactPrelaunch(data: { coins: Array<Record<string, unknown>> }): string {
   const rows = data.coins.map((d) => [
@@ -93,7 +112,7 @@ export function staticDataProjections(root = process.cwd()): Plugin {
       this.addWatchFile(runtimeSlimFile);
       const runtimeSlim = JSON.parse(readFileSync(runtimeSlimFile, "utf8")) as RuntimeSlimRow[];
       const entries = mergeCemeteryEntries(data as DeadStablecoin[], runtimeSlim);
-      if (id.endsWith(CEMETERY_NARRATIVES_ID)) return `export default ${JSON.stringify(entries)};`;
+      if (id.endsWith(CEMETERY_NARRATIVES_ID)) return emitCompactCemeteryNarratives(entries);
       const projected = entries.map((d) => ({
         id: d.id, name: d.name, symbol: d.symbol, pegCurrency: d.pegCurrency,
         causeOfDeath: d.causeOfDeath, deathDate: d.deathDate, peakMcap: d.peakMcap,
