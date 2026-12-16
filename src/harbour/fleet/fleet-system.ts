@@ -4,7 +4,7 @@ import type { PreparedPlan } from "../sim/plan-paths";
 import { isPointOccluded, occlusionSources } from "../ui/pick-visibility";
 import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
-import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
+import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
 import type { PreparedPrograms } from "../engine/prepare";
 import type { HarbourLayout, HullClass, Pier } from "../layout/types";
 import { isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
@@ -332,6 +332,8 @@ export class FleetSystem implements WorldSystem {
   private coveState: "wait" | "loading" | "done" = "wait";
   /** Deferred full-hull kit (kit-full.pack): loaded after reveal or on a close-view LOD miss. */
   private fullState: "wait" | "loading" | "done" = "wait";
+  /** True after the first frame on which the decorations frontier was observed. */
+  private decorationsSeen = false;
   private boards: EpitaphBoards | null = null;
   private coveLights: number[] = [];
   /** The cove as laid out (dev inspection: __harbour fleet.covePieces). */
@@ -558,14 +560,15 @@ export class FleetSystem implements WorldSystem {
     // posed, so that sphere culled the whole fleet from every close view that does not see the origin
     mesh.frustumCulled = false;
     mesh.sortObjects = false;
+    // Full-hull slots stay contiguous, ahead of every #lod slot, so batched geometry updates coalesce.
     for (const h of hulls) {
       let fullId: number;
       if (h.full) fullId = mesh.addGeometry(h.full);
       else if (h.lod) { const cap = reserveFull(h); fullId = mesh.addGeometry(h.lod, cap.vertices, cap.indices); }
       else continue;
       this.geomIds.set(h.id, fullId);
-      if (h.lod) this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
     }
+    for (const h of hulls) if (h.lod) this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
     for (const [id, p] of kit.props) this.geomIds.set(id, mesh.addGeometry(p.geometry));
     this.mesh = mesh;
     this.fullState = waitingFull ? "wait" : "done";
@@ -1139,12 +1142,19 @@ export class FleetSystem implements WorldSystem {
         return;
       }
       const entries = [...fulls.entries()];
-      let cursor = 0;
-      while (cursor < entries.length) {
-        const slice = (deadline: number) => {
-          ctx.signal?.throwIfAborted();
-          do {
-            const [id, full] = entries[cursor++];
+      // At most two BatchedMesh geometry upgrades per frame: background, frame-bound slices share one allowance.
+      for (let i = 0; i < entries.length; i += 2) {
+        if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
+          for (const [, full] of entries.slice(i)) full.geometry.dispose();
+          return;
+        }
+        const batch = entries.slice(i, i + 2);
+        const apply = () => {
+          if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
+            for (const [, full] of batch) full.geometry.dispose();
+            return;
+          }
+          for (const [id, full] of batch) {
             const geometryId = this.geomIds.get(id);
             if (geometryId !== undefined) mesh.setGeometryAt(geometryId, full.geometry);
             const variant = kit.hulls.get(id);
@@ -1155,9 +1165,15 @@ export class FleetSystem implements WorldSystem {
               this.rigRadii.set(variant, radius);
               for (const b of this.boats) if (b.variant === variant) { b.top = variant.top * b.scale; b.visualRadius = radius * b.scale; }
             }
-          } while (cursor < entries.length && performance.now() < deadline);
+          }
         };
-        if (preparation) await preparation.submit(slice, { signal: ctx.signal }); else slice(Infinity);
+        if (preparation) await preparation.submit(apply, { signal: ctx.signal, priority: "background", nextFrame: true });
+        else {
+          apply();
+          if (i + 2 < entries.length && typeof requestAnimationFrame === "function") {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          }
+        }
       }
       this.fullState = "done";
     } catch (error) {
@@ -1310,12 +1326,18 @@ export class FleetSystem implements WorldSystem {
     const preparation = ctx.services.get("preparation"), mesh = this.mesh, material = this.material;
     if (!preparation || !mesh || !material) return;
     const mats = getHarbourMaterials(ctx);
+    const prepare = preparation.prepare as unknown as (
+      entries: readonly PreparationEntry[],
+      scope: () => () => void,
+      signal?: AbortSignal,
+      priority?: "background" | "visible",
+    ) => Promise<PreparedPrograms>;
     for (const low of [false, true]) {
-      const programs = await preparation.prepare([{ root: mesh, camera: ctx.camera, target: () => ctx.composer.inputBuffer, scene: ctx.scene }], () => {
+      const programs = await prepare.call(preparation, [{ root: mesh, camera: ctx.camera, target: () => ctx.composer.inputBuffer, scene: ctx.scene }], () => {
         const restore = mats.preparationScope(low), transparent = material.transparent;
         material.transparent = true;
         return () => { material.transparent = transparent; restore(); };
-      });
+      }, ctx.signal, "background");
       if (programs.status !== "complete") { programs.dispose(); throw new Error("Fleet resume preparation timed out"); }
       this.resumePrograms.push(programs);
     }
@@ -1325,29 +1347,37 @@ export class FleetSystem implements WorldSystem {
    * Start decorative loading after this frame, in the preparation queue's own post-frame task (not inside the next
    * frame's task, where its request/parse kickoff would lengthen a frame); a lifetime abort drops it.
    */
-  private afterFrame(ctx: EngineContext, start: () => void): void {
+  private afterFrame(ctx: EngineContext, start: () => void, options: { priority?: "visible" | "background" } = {}): void {
     const preparation = ctx.services.get("preparation");
     const run = () => { if (!ctx.signal?.aborted) start(); };
-    if (preparation) void preparation.submit(run, { signal: ctx.signal }).catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] decoration start failed", error); });
+    if (preparation) void preparation.submit(run, { signal: ctx.signal, ...options }).catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] decoration start failed", error); });
     else requestAnimationFrame(run);
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
     if (!this.mesh || this.failed) return;
+    const decorations = ctx.assets?.decorationsReady === true;
+    const frontierFrame = decorations && !this.decorationsSeen;
+    if (frontierFrame) this.decorationsSeen = true;
     // B22: first-fleet bytes own the frontier; the Engine opens decoration after a readiness-matched fleet frame (or its
     // base-frame escape for valid-empty/waiting data). B17: logos then upload through the staged preparation queue.
-    if (!this.logosAsked && ctx.assets.decorationsReady) {
-      this.logosAsked = true;
-      this.afterFrame(ctx, () => {
-        void this.atlas?.loadLogos(ctx.services.get("preparation")).catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] emblem upload failed", error); });
-      });
-    }
-    // Wreck Cove's kit is also deferred (the cove lies off both default views).
-    if (this.coveState === "wait" && this.model && ctx.assets.decorationsReady) { this.coveState = "loading"; this.afterFrame(ctx, () => { void this.loadCove(); }); }
-    // Full hulls are always deferred behind the eager LOD pack: after the reveal frontier, or on a close-view miss.
-    if (this.fullState === "wait" && ctx.assets?.decorationsReady) {
-      this.fullState = "loading";
-      this.afterFrame(ctx, () => { void this.loadFullKit(); });
+    if (decorations) {
+      if (!this.logosAsked) {
+        this.logosAsked = true;
+        this.afterFrame(ctx, () => {
+          void this.atlas?.loadLogos(ctx.services.get("preparation")).catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] emblem upload failed", error); });
+        });
+      }
+      // Wreck Cove's kit is also deferred (the cove lies off both default views).
+      if (this.coveState === "wait") {
+        this.coveState = "loading";
+        this.afterFrame(ctx, () => { void this.loadCove(); });
+      }
+      // Full hulls follow the wreck cove and never join the decorations-ready frame's burst (logos, cove, warmQuality).
+      if (!frontierFrame && this.fullState === "wait" && this.coveState === "done") {
+        this.fullState = "loading";
+        this.afterFrame(ctx, () => { void this.loadFullKit(); }, { priority: "background" });
+      }
     }
     const t0 = performance.now();
     const model = ctx.services.get("model");
@@ -1817,9 +1847,9 @@ export class FleetSystem implements WorldSystem {
       }
     }
 
-    if (wantsFull && this.fullState === "wait") {
+    if (wantsFull && this.fullState === "wait" && this.coveState === "done" && !frontierFrame) {
       this.fullState = "loading";
-      this.afterFrame(ctx, () => { void this.loadFullKit(); });
+      this.afterFrame(ctx, () => { void this.loadFullKit(); }, { priority: "background" });
     }
     this.mastSignals?.end();
     this.bunting?.end();
@@ -2272,6 +2302,16 @@ export class FleetSystem implements WorldSystem {
     this.atlas?.dispose();
     for (const item of this.cove?.values() ?? []) { item.full.dispose(); item.bare?.dispose(); }
     this.boards?.dispose();
+    if (this.kit) {
+      const geometries = new Set<THREE.BufferGeometry>();
+      for (const variant of this.kit.hulls.values()) {
+        if (variant.full) geometries.add(variant.full);
+        if (variant.lod) geometries.add(variant.lod);
+      }
+      for (const prop of this.kit.props.values()) geometries.add(prop.geometry);
+      for (const geometry of geometries) geometry.dispose();
+      this.kit = null;
+    }
     this.uniforms.uFleetData.value.dispose();
     this.uniforms.uFleetPaint.value.dispose();
     this.rigRadii.clear();

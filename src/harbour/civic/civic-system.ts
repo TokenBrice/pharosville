@@ -93,6 +93,8 @@ export class CivicSystem implements WorldSystem {
   private mint: MintWorks | null = null;
   private burn: BurnFurnace | null = null;
   private yard: Shipyard | null = null;
+  /** Yard build waits for the decorations frontier so hulls/logos never compete with the first-frame fleet. */
+  private yardPending: { yp: LoadedPlot; stageSpec: CivicManifest["kinds"][string]; layout: HarbourLayout; mats: HarbourMaterials } | null = null;
   private workers: Workers | null = null;
   /** E05: the workers cast near the camera and wear foot blobs beyond (world/shadow-casters.ts) */
   private unregisterWorkers: (() => void) | null = null;
@@ -245,12 +247,22 @@ export class CivicSystem implements WorldSystem {
     this.placeBoards(byKind, ctx);
     await this.boards.stage();
 
-    // Start the yard now: its hulls and boards can be visible on the first frame. A later boundary would
-    // also have to move the hull-stages prefetch and guarantee identical first-visible content.
     const yp = byKind("shipyard"), stageSpec = manifest.kinds["hull-stages"];
-    if (yp && stageSpec) void this.buildYard(yp, stageSpec, layout, mats, ctx.assets);
+    if (yp && stageSpec) {
+      this.yardPending = { yp, stageSpec, layout, mats };
+      // A real AssetStore opens the decorations frontier after the first fleet frame. Standalone/unit contexts
+      // without that gate (undefined) build immediately, as before.
+      if (ctx.assets?.decorationsReady !== false) this.startYard(ctx);
+    }
     this.buildPickables();
     this.version++;
+  }
+
+  private startYard(ctx: EngineContext): void {
+    const pending = this.yardPending;
+    if (!pending || this.disposed) return;
+    this.yardPending = null;
+    void this.buildYard(pending.yp, pending.stageSpec, pending.layout, pending.mats, ctx.assets);
   }
 
   private async buildYard(yp: LoadedPlot, stageSpec: CivicManifest["kinds"][string], layout: HarbourLayout,
@@ -309,6 +321,7 @@ export class CivicSystem implements WorldSystem {
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
+    if (this.yardPending && ctx.assets?.decorationsReady !== false) this.startYard(ctx);
     const dt = frame.delta;
     const moving = !(this.motion?.reduced ?? false);
     const u = ctx.uniforms;
@@ -460,6 +473,7 @@ export class CivicSystem implements WorldSystem {
 
   dispose(ctx: EngineContext): void {
     this.disposed = true;
+    this.yardPending = null;
     this.boards?.dispose();
     ctx.scene.remove(this.group);
     ctx.services.delete("civic");

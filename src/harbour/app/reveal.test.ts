@@ -58,7 +58,7 @@ vi.mock("../../error-reporter", () => ({ reportClientError: vi.fn() }));
 // The sweep's arrival drift-in (wake.ts) drives a real camera rig; this harness has none.
 vi.mock("./wake", () => ({ wantsWake: () => false, startWake: () => () => undefined, arrivalFade: () => ({}), WAKE_PULLBACK: 0.12 }));
 import { readPresentation, presentationCopy } from "../ui/presentation";
-import { HarbourApp } from "./harbour-app";
+import { HarbourApp, resetGraphicsRemountBudget } from "./harbour-app";
 
 let root: Root | undefined;
 let host: HTMLDivElement;
@@ -129,6 +129,7 @@ describe("composer-completed arrival reveal", () => {
     vi.clearAllMocks();
     harness.init.mockResolvedValue(undefined);
     harness.order.length = 0;
+    resetGraphicsRemountBudget();
     vi.spyOn(console, "error").mockImplementation(() => {});
     harness.engines.length = 0;
     Object.defineProperty(window, "screen", { configurable: true, value: { width: 1200, height: 800 } });
@@ -251,6 +252,8 @@ describe("composer-completed arrival reveal", () => {
     expect(restored).not.toBe(old);
     commit(2, 12); await frame(2, 12); await advance(1300);
     expect(shown()).toBe(true);
+    // Sustained healthy operation (30 s after reveal), not an immediate complete frame, replenishes the budget.
+    await advance(30_000);
     // A long session's clean reveal leaves the next independent GPU reset its own automatic remount.
     await act(async () => restored.lifecycle({ state: "RECOVERING", code: "context-lost" }));
     await act(async () => restored.lifecycle({ state: "BOOTING", code: "context-lost" }));
@@ -259,6 +262,90 @@ describe("composer-completed arrival reveal", () => {
     commit(3, 12); await frame(3, 12);
     expect(shown()).toBe(true);
     expect(status()).toBe("The harbour is live.");
+  });
+
+  it("does not replenish the remount budget on complete frames and stops repeated post-reveal failures", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await mount(); commit(1, 12); await frame(1, 12);
+    const first = engine();
+    await act(async () => first.lifecycle({ state: "RECOVERING", code: "context-lost" }));
+    await act(async () => first.lifecycle({ state: "BOOTING", code: "context-lost" }));
+    expect(first.dispose).toHaveBeenCalled();
+    const restored = engine();
+    expect(restored).not.toBe(first);
+    commit(2, 12); await frame(2, 12); await frame(2, 12);
+    expect(shown()).toBe(true);
+    // A second failure shortly after reveal must fail honestly instead of starting another remount loop.
+    await act(async () => restored.lifecycle({ state: "RECOVERING", code: "context-lost" }));
+    expect(status()).toBe("The harbour’s graphics could not recover.");
+    expect(host.querySelector("button")?.textContent).toBe("Retry harbour");
+    await act(async () => restored.lifecycle({ state: "BOOTING", code: "context-lost" }));
+    expect(engine()).toBe(restored);
+    warn.mockRestore();
+  });
+
+  it("keeps a live world when the overlay fails after startup and retries a bounded mount", async () => {
+    harness.mountUI.mockImplementationOnce(() => { throw new Error("overlay chunk failed"); });
+    await mount();
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledOnce();
+    const live = engine();
+    expect(live.abort).not.toHaveBeenCalled();
+    expect(live.dispose).not.toHaveBeenCalled();
+    commit(1, 12); await frame(1, 12);
+    expect(shown()).toBe(true);
+    expect(status()).toBe("The harbour is live.");
+    await advance(750);
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledTimes(2);
+    expect(live.abort).not.toHaveBeenCalled();
+    expect(engine()).toBe(live);
+  });
+
+  it("bounds overlay mount retries without tearing down the live world", async () => {
+    harness.mountUI.mockImplementation(() => { throw new Error("overlay still unavailable"); });
+    await mount();
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledOnce();
+    commit(1, 12); await frame(1, 12);
+    expect(shown()).toBe(true);
+    await advance(750);
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledTimes(2);
+    await advance(1500);
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledTimes(3);
+    await advance(10_000);
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledTimes(3);
+    expect(engine().abort).not.toHaveBeenCalled();
+  });
+
+  it("hands arrival focus to the wordmark when the overlay arrives after reveal", async () => {
+    harness.mountUI.mockImplementationOnce(() => { throw new Error("overlay chunk failed"); });
+    await mount();
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    const arrival = host.querySelector<HTMLElement>(".pv-arrival")!;
+    arrival.querySelector<HTMLElement>("a")!.focus();
+    commit(1, 12); await frame(1, 12);
+    expect(shown()).toBe(true);
+    expect(arrival.inert).toBe(true);
+    const controls = host.querySelector(".pv-world")!.nextElementSibling!;
+    harness.mountUI.mockImplementationOnce(() => {
+      const mark = document.createElement("button"); mark.className = "hb-mark-btn"; controls.append(mark);
+      return vi.fn();
+    });
+    await advance(750);
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(document.activeElement?.className).toBe("hb-mark-btn");
   });
 
   it("reveals fast data only on the exact prepared revision's complete fleet render", async () => {
@@ -296,6 +383,7 @@ describe("composer-completed arrival reveal", () => {
     await mount(); commit(1, 12); await frame(1, 12);
     expect(shown()).toBe(true);
     expect(ric).toHaveBeenCalledOnce();
+    expect(ric).toHaveBeenCalledWith(expect.any(Function), { timeout: 2000 });
     expect(harness.preload).not.toHaveBeenCalled();
     await advance(1500);
     expect(harness.preload).not.toHaveBeenCalled();

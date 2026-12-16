@@ -113,6 +113,53 @@ describe("owned asset transport", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("reference-counts shared GLTF releases so one caller never disposes another's resources", async () => {
+    const fetcher = vi.fn(async () => new Response(new ArrayBuffer(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const geometry = new THREE.BoxGeometry(), material = new THREE.MeshBasicMaterial({ map: new THREE.Texture() });
+    const scene = new THREE.Group(); scene.add(new THREE.Mesh(geometry, material));
+    const gltf = { scene, scenes: [scene] } as GLTF;
+    const dispose = [geometry, material, material.map!].map((resource) => vi.spyOn(resource, "dispose"));
+    const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(gltf);
+    const assets = new AssetStore();
+    const [a, b] = await Promise.all([assets.gltf("/shared.glb"), assets.gltf("/shared.glb")]);
+    expect(a).toBe(b); expect(parse).toHaveBeenCalledOnce(); expect(fetcher).toHaveBeenCalledOnce();
+    await assets.releaseGltf("/shared.glb");
+    for (const fn of dispose) expect(fn).not.toHaveBeenCalled();
+    expect(await assets.gltf("/shared.glb")).toBe(a);
+    expect(parse).toHaveBeenCalledOnce();
+    await assets.releaseGltf("/shared.glb");
+    await assets.releaseGltf("/shared.glb");
+    for (const fn of dispose) expect(fn).toHaveBeenCalledOnce();
+    assets.dispose();
+    for (const fn of dispose) expect(fn).toHaveBeenCalledOnce();
+  });
+
+  it("only evicts the stale gltf entry when an older pending rejection settles after a retry", async () => {
+    const first = deferred<Response>();
+    const fetcher = vi.fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce(new Response(new ArrayBuffer(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const scene = new THREE.Group();
+    const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue({ scene, scenes: [scene] } as GLTF);
+    const assets = new AssetStore();
+    const stale = assets.gltf("/stale.glb");
+    const staleRejected = expect(stale).rejects.toMatchObject({ code: "loading" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    void assets.releaseGltf("/stale.glb");
+    const retry = assets.gltf("/stale.glb");
+    await vi.advanceTimersByTimeAsync(0);
+    first.reject(new Error("offline"));
+    await staleRejected;
+    expect((await retry).scene).toBe(scene);
+    expect((await assets.gltf("/stale.glb")).scene).toBe(scene);
+    expect(parse).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    assets.dispose();
+  });
+
   it("evicts a rejected texture promise so a later owner can retry the same URL", async () => {
     const fetcher = vi.fn()
       .mockRejectedValueOnce(new Error("offline"))
@@ -124,6 +171,32 @@ describe("owned asset transport", () => {
     const assets = new AssetStore();
     await expect(assets.texture("/texture.webp")).rejects.toMatchObject({ code: "loading" });
     expect(await assets.texture("/texture.webp")).toBe(decoded);
+    expect(load).toHaveBeenCalledOnce(); expect(revoke).toHaveBeenCalledOnce();
+    assets.dispose(); decoded.dispose();
+  });
+
+  it("only evicts the stale texture entry when an older pending rejection settles after a retry", async () => {
+    const first = deferred<Response>();
+    const fetcher = vi.fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["image"]) });
+    vi.stubGlobal("fetch", fetcher);
+    const decoded = new THREE.Texture<HTMLImageElement>();
+    const load = vi.spyOn(THREE.TextureLoader.prototype, "loadAsync").mockResolvedValue(decoded);
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const assets = new AssetStore();
+    const stale = assets.texture("/stale-texture.webp");
+    const staleRejected = expect(stale).rejects.toMatchObject({ code: "loading" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    (assets as unknown as { textures: Map<string, Promise<THREE.Texture>> }).textures.delete("/stale-texture.webp");
+    const retry = assets.texture("/stale-texture.webp");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    first.reject(new Error("offline"));
+    await staleRejected;
+    expect(await retry).toBe(decoded);
+    expect(await assets.texture("/stale-texture.webp")).toBe(decoded);
     expect(load).toHaveBeenCalledOnce(); expect(revoke).toHaveBeenCalledOnce();
     assets.dispose(); decoded.dispose();
   });

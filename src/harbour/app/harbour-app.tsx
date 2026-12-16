@@ -16,13 +16,20 @@ import "./harbour-app.css";
 const DATA_WAIT_MS = 2000;
 /** A prepared revision with an incomplete rendered fleet must not strand the poster indefinitely. */
 const FLEET_WAIT_MS = 3000;
+/** Sustained healthy runtime before the automatic graphics-remount budget is replenished. */
+const HEALTHY_RESET_MS = 30_000;
+/** Lazy overlay chunk retries after a post-start import/mount failure (the live world stays up). */
+const UI_MOUNT_RETRY_MS = 750;
+const UI_MOUNT_RETRIES = 2;
 
 let automaticGraphicsRemounts = 0;
+/** Test hook: reset the module-level automatic remount budget between component fixtures. */
+export function resetGraphicsRemountBudget(): void { automaticGraphicsRemounts = 0; }
 const admitted = () => isWidescreenViewport(screen.width, screen.height) && canViewportShowMap(innerWidth, innerHeight);
 /** Post-reveal idle warmup: never compete with the crossfade's first DetailPanels parse. */
 function scheduleIdleWarmup(run: () => void): () => void {
   if (typeof requestIdleCallback === "function") {
-    const id = requestIdleCallback(run);
+    const id = requestIdleCallback(run, { timeout: 2000 });
     return () => cancelIdleCallback(id);
   }
   const timer = window.setTimeout(run, 1500);
@@ -73,21 +80,36 @@ export function HarbourApp() {
     let shellTimer = 0;
     let stopWake: (() => void) | null = null;
     let cancelIdleWarmup: (() => void) | null = null;
+    let healthyTimer = 0;
+    let uiRetryTimer = 0;
+    let uiRetryCount = 0;
+    let uiMounted = false;
+    let pendingMarkFocus = false;
+    let focusFallback: HTMLElement | null = null;
+    let focusOrigin: HTMLElement | null = null;
 
     const restoreArrival = () => {
       stopWatching?.(); clearTimeout(shellTimer); stopWake?.(); stopWake = null;
       cancelIdleWarmup?.(); cancelIdleWarmup = null;
-      unmountUI?.(); unmountUI = null;
+      clearTimeout(healthyTimer); healthyTimer = 0;
+      clearTimeout(uiRetryTimer); uiRetryTimer = 0;
+      unmountUI?.(); unmountUI = null; uiMounted = false;
+      pendingMarkFocus = false; focusFallback = null; focusOrigin = null;
       resetPosterState(); setShellGone(false);
       const arrival = document.querySelector<HTMLElement>(".pv-arrival");
       if (arrival) arrival.inert = false;
     };
     const release = () => {
-      stopLifecycle?.(); unmountUI?.(); unmountUI = null; engine?.dispose();
+      stopLifecycle?.();
+      clearTimeout(healthyTimer); healthyTimer = 0;
+      clearTimeout(uiRetryTimer); uiRetryTimer = 0;
+      unmountUI?.(); unmountUI = null; uiMounted = false; engine?.dispose();
     };
     const fail = (code: BootFailureKind) => {
       if (failed) return;
       failed = true;
+      clearTimeout(healthyTimer); healthyTimer = 0;
+      clearTimeout(uiRetryTimer); uiRetryTimer = 0;
       restoreArrival(); engine?.abort(); setFailure(code); setStage("failed");
       reportClientError("render", { kind: "harbour-boot-failure", code }, `harbour-boot:${code}`);
       void settled?.then(() => { if (!cancelled) release(); });
@@ -104,18 +126,73 @@ export function HarbourApp() {
     const lifecycle = ({ state, code }: HarbourLifecycle) => {
       if (cancelled) return;
       if (state === "RECOVERING") {
+        clearTimeout(healthyTimer); healthyTimer = 0;
         if (automaticGraphicsRemounts >= 1) { fail(code ?? "context-lost"); return; }
         restoreArrival(); setStage("recovering");
         if (code === "shader") remount();
-      } else if (state === "BOOTING" && code === "context-lost") remount();
+      } else if (state === "BOOTING" && code === "context-lost") {
+        clearTimeout(healthyTimer); healthyTimer = 0;
+        remount();
+      }
       else if (state === "FAILED") fail(code ?? "unknown");
     };
     resetPosterState();
+    const tryFocusMark = (): boolean => {
+      const mark = ui.querySelector<HTMLElement>(".hb-mark-btn");
+      if (!mark) return false;
+      mark.focus({ preventScroll: true });
+      pendingMarkFocus = false; focusFallback = null; focusOrigin = null;
+      return true;
+    };
+    const focusStillOurs = () => {
+      const active = document.activeElement;
+      return !active || active === document.body || active === focusFallback
+        || active === focusOrigin || !!focusOrigin?.contains(active);
+    };
+    // React may commit the overlay a turn after mountHarbourUI returns; hand focus over then, unless the user moved it.
+    const retryMarkFocus = () => {
+      if (cancelled || failed || !pendingMarkFocus) return;
+      if (!focusStillOurs()) { pendingMarkFocus = false; focusFallback = null; focusOrigin = null; return; }
+      tryFocusMark();
+    };
+    const scheduleMarkFocusRetry = () => {
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(retryMarkFocus);
+      else window.setTimeout(retryMarkFocus, 0);
+    };
+    const finishMountFocus = () => {
+      if (!pendingMarkFocus) return;
+      if (!focusStillOurs()) { pendingMarkFocus = false; focusFallback = null; focusOrigin = null; return; }
+      if (!tryFocusMark()) scheduleMarkFocusRetry();
+    };
+    const mountOverlay = async (initial?: Promise<typeof import("../ui/mount")>): Promise<void> => {
+      if (cancelled || failed || uiMounted || !engine?.canPublish) return;
+      try {
+        const { mountHarbourUI } = await (initial ?? import("../ui/mount"));
+        if (cancelled || failed || uiMounted || !engine?.canPublish) return;
+        unmountUI = mountHarbourUI(engine, ui);
+        uiMounted = true;
+      } catch (error) {
+        if (cancelled || failed) return;
+        console.error("[harbour] overlay mount failed", error);
+        const message = error instanceof Error ? error.message : String(error);
+        reportClientError("render", { kind: "harbour-ui-mount-failure", message }, `harbour-ui:${uiRetryCount}`);
+        if (uiRetryCount < UI_MOUNT_RETRIES) {
+          uiRetryCount++;
+          clearTimeout(uiRetryTimer);
+          uiRetryTimer = window.setTimeout(() => {
+            uiRetryTimer = 0;
+            void mountOverlay();
+          }, UI_MOUNT_RETRY_MS * uiRetryCount);
+        }
+        return;
+      }
+      try { finishMountFocus(); } catch (error) { console.error("[harbour] overlay focus handoff failed", error); }
+    };
     const boot = async () => {
       // Start the overlay chunk while the engine initializes; it mounts after the first frame is running.
       const uiMountPromise = import("../ui/mount");
       // An early abort never awaits it; keep a late import rejection from surfacing as unhandled.
-      void uiMountPromise.catch(() => { /* boot() reports the failure when it still awaits the import. */ });
+      void uiMountPromise.catch(() => { /* mountOverlay() reports and retries after the world is live. */ });
       engine = new Engine(world);
       stopLifecycle = engine.onLifecycle(lifecycle);
       for (const make of SYSTEMS) engine.add(make());
@@ -136,13 +213,26 @@ export function HarbourApp() {
         setStage(next);
         if (revealed) return;
         revealed = true;
+        clearTimeout(healthyTimer);
+        healthyTimer = window.setTimeout(() => {
+          healthyTimer = 0;
+          if (!cancelled && !failed) automaticGraphicsRemounts = 0;
+        }, HEALTHY_RESET_MS);
         // the harbour wakes (wake.ts): the live camera starts pulled back about the Pharos and the lamps dark. A pending
         // subject link (?sel=, ?coin=, ?chain=, ?place=) owns the camera instead: no drift, the poster crossfades
         // straight into the subject's swoop (the lamp beat still plays).
         const wake = !!engine && wantsWake(engine);
         if (wake && engine) stopWake = startWake(engine, { drift: wakeDrifts() });
         const arrival = document.querySelector<HTMLElement>(".pv-arrival");
-        if (arrival?.contains(document.activeElement)) (ui.querySelector<HTMLElement>(".hb-mark-btn") ?? document.querySelector<HTMLElement>("main"))?.focus({ preventScroll: true });
+        if (arrival?.contains(document.activeElement)) {
+          if (!tryFocusMark()) {
+            const fallback = document.querySelector<HTMLElement>("main");
+            fallback?.focus({ preventScroll: true });
+            focusFallback = fallback; focusOrigin = arrival;
+            pendingMarkFocus = true;
+            scheduleMarkFocusRetry();
+          }
+        }
         if (arrival) arrival.inert = true;
         // E28: the poster settles onto that first frame (registered on the hero), dimmed toward the live hour
         dismissPoster("crossfade", engine ? arrivalFade(engine) : {});
@@ -172,8 +262,6 @@ export function HarbourApp() {
             markedCompleteFleet = true;
           }
           reveal(readiness.boats === 0 ? "empty" : "live");
-          // A clean complete reveal ends the boot/recovery cascade; allow a later GPU reset its own remount.
-          automaticGraphicsRemounts = 0;
           return;
         }
         const incomplete = readiness?.prepared && rendered.revision === readiness.revision && (rendered.drawn ?? rendered.boats) < readiness.boats;
@@ -204,9 +292,7 @@ export function HarbourApp() {
         }
       });
       engine.start();
-      const { mountHarbourUI } = await uiMountPromise;
-      if (cancelled || failed || !engine?.canPublish) return;
-      unmountUI = mountHarbourUI(engine, ui);
+      await mountOverlay(uiMountPromise);
     };
 
     const settled = boot().catch((error: unknown) => {
@@ -217,6 +303,8 @@ export function HarbourApp() {
 
     return () => {
       cancelled = true;
+      clearTimeout(healthyTimer); healthyTimer = 0;
+      clearTimeout(uiRetryTimer); uiRetryTimer = 0;
       stopLifecycle?.();
       engine?.abort(); // a mount torn down mid-boot (React's dev double-mount) stops booting at once
       stopWatching?.();

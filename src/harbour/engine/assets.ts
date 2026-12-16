@@ -19,7 +19,8 @@ export class AssetStore {
   decorationsReady = false;
   private readonly gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   private readonly textureLoader = new THREE.TextureLoader();
-  private readonly gltfs = new Map<string, Promise<GLTF>>();
+  /** Reference-counted so one consumer's release can never dispose resources another caller still uses. */
+  private readonly gltfs = new Map<string, { promise: Promise<GLTF>; refs: number }>();
   private readonly textures = new Map<string, Promise<THREE.Texture>>();
   private readonly jsons = new Map<string, Promise<unknown>>();
   readonly sdfImages = new Map<string, Promise<SdfImage | null>>();
@@ -46,14 +47,15 @@ export class AssetStore {
     url = assetUrl(url);
     let p = this.jsons.get(url);
     if (!p) {
-      p = transport(this.signal, async (signal) => {
+      const pending = transport(this.signal, async (signal) => {
         const res = await fetch(url, { signal });
         if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
         return res.json() as Promise<unknown>;
       }).catch((cause: unknown) => {
-        this.jsons.delete(url);
+        if (this.jsons.get(url) === pending) this.jsons.delete(url);
         throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading");
       });
+      p = pending;
       this.jsons.set(url, p);
     }
     return p as Promise<T>;
@@ -61,11 +63,12 @@ export class AssetStore {
 
   gltf(url: string): Promise<GLTF> {
     if (this.disposed || this.signal.aborted) return Promise.reject(this.signal.reason ?? new DOMException("AssetStore disposed", "AbortError"));
-    let p = this.gltfs.get(url);
-    if (!p) {
+    let cached = this.gltfs.get(url);
+    if (!cached) {
       const transport = registry.models[url];
       const loaded = transport ? this.gltfTransport(url, transport)
         : AssetStore.gz(url) ? this.gltfGz(url) : this.fetchBytes(url).then((bytes) => this.parse(bytes, url));
+      const record: { promise: Promise<GLTF>; refs: number } = { promise: null as unknown as Promise<GLTF>, refs: 0 };
       const entry = loaded.then((gltf) => {
         if (this.signal.aborted) {
           for (const resource of this.gltfResources(gltf)) resource.dispose();
@@ -75,25 +78,30 @@ export class AssetStore {
         return gltf;
       }).catch((cause: unknown) => {
         // A failed parse or transport must not poison this URL for a later retry (S14-3).
-        this.gltfs.delete(url);
+        // Only evict this exact entry: a stale rejection must not remove a newer retry's entry.
+        if (this.gltfs.get(url) === record) this.gltfs.delete(url);
         throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading");
       });
-      p = entry;
-      this.gltfs.set(url, entry);
+      record.promise = entry;
+      cached = record;
+      this.gltfs.set(url, record);
     }
-    return p;
+    cached.refs++;
+    return cached.promise;
   }
 
   /**
-   * Release a parsed GLTF's scene geometry, materials and textures once a consumer has baked what it needs.
-   * The cache entry is evicted too, so a later `gltf(url)` re-fetches/re-parses rather than returning disposed resources.
+   * Release one consumer's claim on a parsed GLTF. Resources are disposed and the cache entry evicted only after
+   * every caller that acquired this URL has released it, so a shared GLTF is never disposed under another caller.
    */
   async releaseGltf(url: string): Promise<void> {
-    const pending = this.gltfs.get(url);
-    if (!pending) return;
-    this.gltfs.delete(url);
+    const entry = this.gltfs.get(url);
+    if (!entry) return;
+    if (entry.refs > 0) entry.refs--;
+    if (entry.refs > 0) return;
+    if (this.gltfs.get(url) === entry) this.gltfs.delete(url);
     let gltf: GLTF;
-    try { gltf = await pending; } catch { return; }
+    try { gltf = await entry.promise; } catch { return; }
     for (const resource of this.gltfResources(gltf)) {
       if (this.resources.delete(resource)) resource.dispose();
     }
@@ -143,12 +151,13 @@ export class AssetStore {
   private pack(url: string): Promise<AssetPack> {
     let p = this.packs.get(url);
     if (!p) {
-      p = this.fetchBytes(url).then((bytes) => {
+      const pending = this.fetchBytes(url).then((bytes) => {
         if (this.disposed) throw new Error("AssetStore disposed");
         const pack = readAssetPack(bytes);
         this.packRemaining.set(url, new Set(Object.keys(pack.entries)));
         return pack;
-      }).catch((error: unknown) => { this.packs.delete(url); throw error; });
+      }).catch((error: unknown) => { if (this.packs.get(url) === pending) this.packs.delete(url); throw error; });
+      p = pending;
       this.packs.set(url, p);
     }
     return p;
@@ -218,9 +227,10 @@ export class AssetStore {
         this.resources.add(t);
         return t;
       });
-      const entry = loaded.catch((cause: unknown) => {
+      const entry: Promise<THREE.Texture> = loaded.catch((cause: unknown) => {
         // Evict a rejected decode so a later owner can retry the same URL (S14-3).
-        this.textures.delete(url);
+        // Only evict this exact promise: a stale rejection must not remove a newer retry's entry.
+        if (this.textures.get(url) === entry) this.textures.delete(url);
         throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading");
       });
       p = entry;
