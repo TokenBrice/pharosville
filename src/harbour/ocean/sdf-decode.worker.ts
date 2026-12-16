@@ -1,37 +1,26 @@
 /**
  * Off-main-thread NSD1 sea decode and deterministic RGBA8 mip chain construction.
- * Both the decoded planes and every mip level are produced once here and transferred to the
- * main thread exactly once; level 0 shares the decoded RGBA buffer (never transferred twice).
+ * The decoded coast plane is posted and transferred as soon as level 0 exists so route planning can
+ * start immediately; the RGBA bytes and every mip level follow in a second transferable reply.
+ * Level 0 shares the decoded RGBA buffer (never transferred twice).
  */
 import { buildSdfMipChain, decodeSdfBytes, type SdfMipLevel } from "./sdf-codec";
 
 export interface SdfDecodeRequest { id: number; buffer: ArrayBuffer }
 export interface SdfDecodeReply {
   id: number;
+  phase?: "coast" | "mips";
   error?: string;
   data?: Uint8Array;
   coast?: Uint8Array;
   width?: number;
   height?: number;
-  mipmaps?: SdfMipLevel[];
+  mips?: SdfMipLevel[];
 }
 
 export function decodeSdfJob(buffer: ArrayBuffer) {
   const decoded = decodeSdfBytes(buffer);
   return { ...decoded, mipmaps: buildSdfMipChain(decoded.data, decoded.width, decoded.height) };
-}
-
-/** Each distinct output buffer once, in reply order (mip level 0 is the decoded RGBA buffer itself). */
-export function sdfTransferables(result: { data: Uint8Array; coast: Uint8Array; mipmaps: readonly SdfMipLevel[] }): ArrayBuffer[] {
-  const seen = new Set<ArrayBufferLike>();
-  const buffers: ArrayBuffer[] = [];
-  for (const bytes of [result.data, result.coast, ...result.mipmaps.map((m) => m.data)]) {
-    const buffer = bytes.buffer as ArrayBuffer;
-    if (seen.has(buffer)) continue;
-    seen.add(buffer);
-    buffers.push(buffer);
-  }
-  return buffers;
 }
 
 const scope = self as unknown as {
@@ -40,9 +29,20 @@ const scope = self as unknown as {
 };
 
 scope.onmessage = ({ data: m }) => {
+  let decoded: ReturnType<typeof decodeSdfBytes>;
   try {
-    const result = decodeSdfJob(m.buffer);
-    scope.postMessage({ id: m.id, ...result }, sdfTransferables(result));
+    decoded = decodeSdfBytes(m.buffer);
+  } catch (error) {
+    scope.postMessage({ id: m.id, error: error instanceof Error ? error.message : String(error) });
+    return;
+  }
+  const { data, coast, width, height } = decoded;
+  // Level 0 is ready: hand the coast plane over first so DataSystem never waits for the GPU mips.
+  scope.postMessage({ id: m.id, phase: "coast", coast, width, height }, [coast.buffer as ArrayBuffer]);
+  try {
+    const mips = buildSdfMipChain(data, width, height).slice(1);
+    const transfer: Transferable[] = [data.buffer as ArrayBuffer, ...mips.map((mip) => mip.data.buffer as ArrayBuffer)];
+    scope.postMessage({ id: m.id, phase: "mips", data, width, height, mips }, transfer);
   } catch (error) {
     scope.postMessage({ id: m.id, error: error instanceof Error ? error.message : String(error) });
   }

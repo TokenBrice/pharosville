@@ -152,6 +152,8 @@ function standInScene(source: THREE.Scene | undefined, camera: THREE.Camera): TH
 
 function lightingSignature(standIn: THREE.Scene, globals: string): string {
   let sun = 0, directional = 0, point = 0, spot = 0, rectArea = 0, hemi = 0, probe = 0;
+  // Three interleaves per-type shadow-map counts (including spotShadow) into its program parameters:
+  // keep every count in the signature so shadow variants never collide in the dedupe cache.
   let sunShadow = 0, directionalShadow = 0, pointShadow = 0, spotShadow = 0, shadows = 0;
   for (const child of standIn.children) {
     const light = child as THREE.Light & { isSunLight?: boolean; isLightProbe?: boolean };

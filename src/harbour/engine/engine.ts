@@ -28,6 +28,10 @@ import { abortable } from "./transport";
  */
 const DEFERRED: ReadonlySet<string> = new Set(["life", "identity"]);
 const DEFERRED_PREPARATION_ATTEMPTS = 3;
+/** Keep the boot allowance at full speed until the complete fleet renders (bounded for offline/empty harbours). */
+const BOOTING_FALLBACK_MS = 5_000;
+/** Deferred overlays (life + identity) start after the fleet is on screen, or after this offline fallback. */
+const DEFERRED_INIT_FALLBACK_MS = 8_000;
 /** `?prof=1` stage tags, built once per stage name (a profiled frame laps ~25 stages). */
 const STAGE_TAGS = new Map<string, string>();
 
@@ -50,6 +54,10 @@ export class Engine {
   private failedFrames = 0;
   private firstRenderedAt: number | undefined;
   private restorationTimer = 0;
+  private bootingReleased = false;
+  private bootingFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  private deferredStarted = false;
+  private deferredFallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
   get canPublish(): boolean {
     if (this.aborted || this.disposed || this.lifecycle.state === "RECOVERING" || this.lifecycle.state === "FAILED") return false;
@@ -226,7 +234,9 @@ export class Engine {
       this.abort(); this.transition("FAILED", failureCode(error));
       throw error;
     } finally {
-      this.preparation.queue.setBooting(false);
+      // A successful boot keeps the full-speed boot allowance until the first complete fleet frame
+      // (or the bounded first-frame fallback) so fleet preparation is not throttled to 2 ms/frame.
+      if (this.aborted || this.lifecycle.state === "FAILED") this.releaseBooting();
       // A system that was loading when the context was lost must settle before teardown.
       if (this.lifecycle.state === "RECOVERING" && this.lifecycle.code === "context-lost") this.releaseWorld();
     }
@@ -267,13 +277,13 @@ export class Engine {
     for (const s of this.systems) {
       if (this.aborted) return;
       if (defer && DEFERRED.has(s.name)) { this.later.push(s); continue; }
+      const t = performance.now();
       const resources = resourceJobs.get(s);
       if (resources) {
         await resources;
         if (this.aborted) return;
         if (resourceErrors.has(s)) throw resourceErrors.get(s);
       }
-      const t = performance.now();
       this.begun.add(s);
       try { await s.init(this.ctx); }
       catch (error) { if (this.aborted) return; throw error; }
@@ -355,6 +365,8 @@ export class Engine {
   abort(): void {
     if (this.aborted) return;
     this.aborted = true; this.lifetime.abort(); this.stop(); this.preparation.invalidate();
+    this.releaseBooting();
+    this.clearDeferredTimer();
     // The app waits for boot to settle before dispose; do not leave the data worker/feed alive meanwhile.
     try { this.ctx.services.get("sound")?.dispose(); }
     catch (error) { console.warn("[harbour] sound dispose failed", error); }
@@ -370,6 +382,8 @@ export class Engine {
 
   /** The deferred systems, one after another in registration order, once the first frame is out. */
   private async initLater(): Promise<void> {
+    this.deferredStarted = true;
+    this.clearDeferredTimer();
     const boot = this.stats.boot ?? {};
     try {
       for (const s of this.later) {
@@ -418,6 +432,39 @@ export class Engine {
 
   private markDeferredReady(): void {
     (this.governor as { setDeferredReady?: () => void }).setDeferredReady?.();
+  }
+
+  /** Release the boot preparation allowance once, cancelling its first-frame fallback. */
+  private releaseBooting(): void {
+    if (this.bootingFallbackTimer !== undefined) { clearTimeout(this.bootingFallbackTimer); this.bootingFallbackTimer = undefined; }
+    if (this.bootingReleased) return;
+    this.bootingReleased = true;
+    this.preparation.queue.setBooting(false);
+  }
+
+  private clearDeferredTimer(): void {
+    if (this.deferredFallbackTimer !== undefined) { clearTimeout(this.deferredFallbackTimer); this.deferredFallbackTimer = undefined; }
+  }
+
+  /** Start deferred overlays once: after the complete fleet opens decoration, or the bounded fallback. */
+  private openDeferred(): void {
+    if (this.deferredStarted || this.disposed || this.aborted) return;
+    this.deferredStarted = true;
+    this.clearDeferredTimer();
+    if (this.later.length) void this.initLater();
+    else this.markDeferredReady();
+  }
+
+  /** First composer frame: schedule bounded fallbacks while waiting for the complete fleet. */
+  private onFirstFrame(): void {
+    if (!this.bootingReleased) {
+      this.bootingFallbackTimer = setTimeout(() => this.releaseBooting(), BOOTING_FALLBACK_MS);
+    }
+    if (this.deferredStarted) return;
+    if (this.ctx.assets.decorationsReady) this.openDeferred();
+    else if (this.later.length) {
+      this.deferredFallbackTimer = setTimeout(() => this.openDeferred(), DEFERRED_INIT_FALLBACK_MS);
+    } else this.openDeferred();
   }
 
   start(): void {
@@ -505,8 +552,7 @@ export class Engine {
           if (!isPreparationAbort(error)) console.error(`[harbour] ${system.name} idle preparation failed`, error);
         });
       }
-      if (this.later.length) void this.initLater();
-      else this.markDeferredReady();
+      this.onFirstFrame();
     }
     this.publishStats();
   }
@@ -597,18 +643,16 @@ export class Engine {
     const targetKey = identity();
     let cached = this.qualityPreparation.get(settings.tier);
     if (cached) {
-      if (priority === "visible") this.qualityPromotion?.get(settings.tier)?.promote();
+      if (priority === "visible") this.qualityPromotion.get(settings.tier)?.promote();
       return preparationConsumer(cached, signal);
     }
     // A background batch for a tier with the same program identity (e.g. High/Medium) satisfies this request.
-    if (this.qualityPromotion && this.qualityPreparation) {
-      for (const [tier, state] of this.qualityPromotion) {
-        const pending = this.qualityPreparation.get(tier);
-        if (pending && state.key === targetKey) {
-          cached = pending;
-          if (priority === "visible") state.promote();
-          return preparationConsumer(cached, signal);
-        }
+    for (const [tier, state] of this.qualityPromotion) {
+      const pending = this.qualityPreparation.get(tier);
+      if (pending && state.key === targetKey) {
+        cached = pending;
+        if (priority === "visible") state.promote();
+        return preparationConsumer(cached, signal);
       }
     }
     if (this.hasPreparedQuality(settings)) return preparationConsumer(Promise.resolve(), signal);
@@ -616,7 +660,7 @@ export class Engine {
       priority, key: targetKey,
       promote: () => { state.priority = "visible"; },
     };
-    this.qualityPromotion?.set(settings.tier, state);
+    this.qualityPromotion.set(settings.tier, state);
     const pending = (async () => {
       const prepareOcean = this.ctx.services.get("ocean")?.prepareTier?.(settings.tier);
       if (prepareOcean) await prepareOcean;
@@ -638,7 +682,7 @@ export class Engine {
       throw new DOMException("Engine disposed", "AbortError");
     })().finally(() => {
       this.qualityPreparation.delete(settings.tier);
-      this.qualityPromotion?.delete(settings.tier);
+      this.qualityPromotion.delete(settings.tier);
     });
     this.qualityPreparation.set(settings.tier, pending);
     return preparationConsumer(pending, signal);
@@ -705,7 +749,11 @@ export class Engine {
       this.stats.firstFleetFrameMs = Math.round(performance.now() - this.startMs);
       performance.mark("pv:first-fleet-frame");
     }
-    if (this.ctx.assets.decorationsReady) this.scheduleWarmQuality();
+    if (this.ctx.assets.decorationsReady) {
+      this.releaseBooting();
+      if (this.firstFrameMs !== null) this.openDeferred();
+      this.scheduleWarmQuality();
+    }
   }
 
   /** One publication path keeps ordinary and ?prof=1 rendering/statistics coherent. */
@@ -808,7 +856,9 @@ export class Engine {
       });
       this.qualityPrograms.clear();
       this.qualityPreparation.clear();
-      this.qualityPromotion?.clear();
+      this.qualityPromotion.clear();
+      this.clearDeferredTimer();
+      this.releaseBooting();
       guard("input", () => this.input.dispose());
       // Three r186's module-owned DFG LUT keeps a texture-dispose listener per renderer.
       // Release it while material uniforms still exist, before renderer.dispose clears properties.

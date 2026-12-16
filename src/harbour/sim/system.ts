@@ -27,7 +27,7 @@ import { HarbourSim, PH_APPROACHING, PH_DOCKED, PH_MOORED, PH_SAILING } from "./
 import type { CoastGrid } from "./obstacles";
 import { SimDebugMarkers } from "./debug-markers";
 import { warmLegsOffThread, type WarmLegs } from "./warm-legs";
-import { loadSdfImage } from "../ocean/sdf-image";
+import { loadSdfCoast } from "../ocean/sdf-image";
 import { ensureMotionService } from "../ui/services";
 import type { PharosVilleApiEndpointKey } from "@shared/types/pharosville-endpoint-keys";
 
@@ -44,7 +44,7 @@ export interface SimulationClock { shift(ms: number): void; now(): number }
 async function loadCoast(ctx: EngineContext, layout: HarbourLayout): Promise<CoastGrid | null> {
   const url = layout.sea?.sdf, bounds = layout.sea?.bounds as [number, number, number, number] | undefined;
   if (!url || !bounds) return null;
-  const img = await loadSdfImage(ctx, url);
+  const img = await loadSdfCoast(ctx, url);
   if (!img || img.width !== img.height) return null;
   return { data: img.coast, size: img.width, bounds };
 }
@@ -71,6 +71,8 @@ export class DataSystem implements WorldSystem {
   private motionLag = 0;
   private unsubMotion: (() => void) | null = null;
   private warm: WarmLegs | null = null;
+  /** Coast SDF decode started in prepareResources; init reuses this same promise. */
+  private coastJob: Promise<CoastGrid | null> | null = null;
   /** Dev: a staged snapshot diff (?simevent): kind, coin (chosen when it fires), when (ms, wall) it fires. */
   private devEvent: { kind: string; id: string | null; at: number; fired: boolean } | null = null;
   /** One task owns preparation; frames only consume an already installed coherent revision. */
@@ -108,6 +110,14 @@ export class DataSystem implements WorldSystem {
   private returnReconciled = false;
   readonly readiness = { revision: 0, boats: 0, prepared: false };
 
+  /** Start the sea SDF fetch/level-0 decode as soon as layout resolves, overlapping other boot work. */
+  async prepareResources(ctx: EngineContext): Promise<void> {
+    const layout = ctx.services.get("layout");
+    if (!layout) return;
+    this.coastJob ??= loadCoast(ctx, layout);
+    await this.coastJob;
+  }
+
   async init(ctx: EngineContext): Promise<void> {
     fleetPreparation(ctx);
     ctx.services.set("readiness", this.readiness);
@@ -142,7 +152,7 @@ export class DataSystem implements WorldSystem {
     };
     hold(motion.reduced);
     this.unsubMotion = motion.subscribe(hold);
-    // the payloads are asked for first: the round trip overlaps the SDF decode and everything after it
+    // the payloads are asked for first: the round trip overlaps the worker warmup and everything after it
     const feed = this.feed = new HarbourFeed();
     feed.subscribe((_payloads, key) => {
       // Unknown keys from older callers are structural: never soften cancellation by guessing.
@@ -157,8 +167,8 @@ export class DataSystem implements WorldSystem {
     });
     ctx.services.set("feed", feed);
     void feed.start();
-    // the island's real coastline, from the baked sea SDF (the same bytes for every viewer)
-    const coasting = loadCoast(ctx, layout);
+    // the island's real coastline, from the baked sea SDF (prefetched in prepareResources when available)
+    const coasting = this.coastJob ?? (this.coastJob = loadCoast(ctx, layout));
     // One persistent owner starts alongside the coast/API requests; no partial public installs.
     const startWarm = this.restartWarm = () => {
       this.fleetAbort?.abort();
@@ -196,15 +206,14 @@ export class DataSystem implements WorldSystem {
       window.removeEventListener("offline", resume);
     };
     startWarm();
-    const initialFields = this.warm?.fields;
     const coast = await coasting;
     if (this.feed !== feed) return; // disposed meanwhile
-    const fields = initialFields ? await initialFields.catch(() => null) : null;
-    if (this.feed !== feed) return;
     const now = this.simNow(Date.now());
     // AWAITING DATA: an empty, unavailable model until the first payloads land — never a fixture fleet
     const empty = buildHarbourModel({}, now, { pieredChains: harbourChains(layout) });
-    this.sim = new HarbourSim(empty, layout, this.simClock(Date.now()), coast, undefined, fields);
+    // Build the fast single-buffer obstacle field locally (~25–35 ms); the worker warms routes/legs
+    // asynchronously and its 30 s deadline no longer stalls serial boot.
+    this.sim = new HarbourSim(empty, layout, this.simClock(Date.now()), coast);
     ctx.services.set("model", empty);
     ctx.services.set("sim", this.sim);
     this.queuePreparation(ctx);
@@ -528,6 +537,7 @@ export class DataSystem implements WorldSystem {
     this.markers?.dispose();
     this.feed = null;
     this.sim = null;
+    this.coastJob = null;
     this.warmed = false; this.preparing = false; this.dirty = false; this.preparedPose = false;
     this.workerFailed = false; this.installedPayloads = null;
     this.restartWarm = null;

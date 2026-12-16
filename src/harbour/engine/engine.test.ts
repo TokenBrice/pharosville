@@ -731,7 +731,8 @@ describe("engine preparation and rendered readiness", () => {
     ready.resolve({ sources: new Set(), status: "complete", dispose: vi.fn() });
     await boot;
     engine.start(); // Production also requests start after init resolves.
-    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true], [false]]);
+    // The boot allowance stays at full speed until the complete fleet renders (or the first-frame fallback).
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true]]);
     expect(engine.booted).toBe(true);
     expect(requestAnimationFrame).not.toHaveBeenCalled();
     visibility.hidden = false;
@@ -1019,6 +1020,113 @@ describe("engine preparation and rendered readiness", () => {
     vi.stubGlobal("removeEventListener", vi.fn());
     engine.dispose();
     expect(arch.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("includes prepareResources wait in boot[system] timing", async () => {
+    const { engine } = frameEngine();
+    let now = 100;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const gate = deferred<void>();
+    const layout: WorldSystem = { name: "layout", init() {}, update() {}, dispose: vi.fn() };
+    const arch: WorldSystem = {
+      name: "arch",
+      prepareResources: vi.fn(() => gate.promise),
+      init: vi.fn(() => { now += 25; }), update() {}, dispose: vi.fn(),
+    };
+    engine.systems.push(layout, arch);
+    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
+    Object.assign(engine.preparation, {
+      stageTextures: vi.fn(),
+      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
+      adopt: vi.fn(),
+    });
+    const boot = engine.init();
+    await flush();
+    expect(arch.prepareResources).toHaveBeenCalledOnce();
+    expect(arch.init).not.toHaveBeenCalled();
+    now += 10;
+    gate.resolve();
+    await boot;
+    expect(engine.stats.boot?.arch).toBe(35);
+    nowSpy.mockRestore();
+  });
+
+  it("holds the boot allowance and deferred life/identity until decoration opens", async () => {
+    const { engine, ctx } = frameEngine();
+    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
+    Object.assign(engine.preparation, {
+      stageTextures: vi.fn(),
+      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
+      adopt: vi.fn(),
+    });
+    const life = { name: "life", init: vi.fn(), update() {}, dispose: vi.fn() };
+    const identity = { name: "identity", init: vi.fn(), update() {}, dispose: vi.fn() };
+    engine.later.push(life, identity);
+    await engine.init();
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true]]);
+    engine.frame(16);
+    expect(life.init).not.toHaveBeenCalled(); expect(identity.init).not.toHaveBeenCalled();
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true]]);
+    ctx.assets.decorationsReady = true;
+    engine.frame(32);
+    await flush();
+    expect(life.init).toHaveBeenCalledOnce(); expect(identity.init).toHaveBeenCalledOnce();
+    expect(life.init.mock.invocationCallOrder[0]).toBeLessThan(identity.init.mock.invocationCallOrder[0]);
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true], [false]]);
+    expect(engine.governor.setDeferredReady).toHaveBeenCalledOnce();
+  });
+
+  it("releases the boot allowance at 5 s and deferred life/identity at 8 s when no fleet arrives", async () => {
+    vi.useFakeTimers();
+    const { engine } = frameEngine();
+    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
+    Object.assign(engine.preparation, {
+      stageTextures: vi.fn(),
+      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
+      adopt: vi.fn(),
+    });
+    const life = { name: "life", init: vi.fn(), update() {}, dispose: vi.fn() };
+    engine.later.push(life);
+    await engine.init();
+    engine.frame(16);
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true]]);
+    expect(life.init).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true]]);
+    expect(life.init).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(engine.preparation.queue.setBooting.mock.calls).toEqual([[true], [false]]);
+    expect(life.init).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(life.init).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(life.init).toHaveBeenCalledOnce();
+    expect(engine.governor.setDeferredReady).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(life.init).toHaveBeenCalledOnce();
+  });
+
+  it("preserves ?defer=0 eager boot for life/identity and marks deferred ready on the first frame", async () => {
+    vi.stubGlobal("location", { search: "?defer=0", hash: "" });
+    const { engine } = frameEngine();
+    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
+    Object.assign(engine.preparation, {
+      stageTextures: vi.fn(),
+      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
+      adopt: vi.fn(),
+    });
+    const life = { name: "life", init: vi.fn(), update() {}, dispose: vi.fn() };
+    const identity = { name: "identity", init: vi.fn(), update() {}, dispose: vi.fn() };
+    engine.systems.push(life, identity);
+    await engine.init();
+    expect(life.init).toHaveBeenCalledOnce(); expect(identity.init).toHaveBeenCalledOnce();
+    expect(engine.later).toEqual([]);
+    expect(engine.governor.setDeferredReady).not.toHaveBeenCalled();
+    engine.frame(16);
+    expect(engine.governor.setDeferredReady).toHaveBeenCalledOnce();
+    expect(life.init).toHaveBeenCalledOnce(); expect(identity.init).toHaveBeenCalledOnce();
+    engine.abort();
   });
 
   it("completes teardown and releases every owner when a system or earlier step throws", () => {

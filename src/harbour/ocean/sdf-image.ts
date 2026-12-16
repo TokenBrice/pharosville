@@ -14,14 +14,34 @@ export interface SdfImage {
   readonly mipmaps?: readonly SdfMipLevel[];
 }
 
+/** Level-0 coast channel as soon as NSD1 exists, before the worker builds the GPU mip chain. */
+export interface SdfCoast {
+  readonly coast: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface SdfDecodeReply {
   id: number;
+  phase?: "coast" | "mips";
   error?: string;
   data?: Uint8Array;
   coast?: Uint8Array;
   width?: number;
   height?: number;
-  mipmaps?: SdfMipLevel[];
+  mips?: SdfMipLevel[];
+}
+
+interface DecodeJob {
+  readonly image: Promise<SdfImage | null>;
+  readonly coast: Promise<SdfCoast | null>;
+}
+
+/** Side table for the early coast promise shared with the cached full image promise. */
+const COAST_JOBS = new WeakMap<Promise<SdfImage | null>, Promise<SdfCoast | null>>();
+
+function coastOf(image: SdfImage): SdfCoast {
+  return { coast: image.coast, width: image.width, height: image.height };
 }
 
 function decodeSdfSync(buffer: ArrayBuffer): SdfImage {
@@ -29,48 +49,119 @@ function decodeSdfSync(buffer: ArrayBuffer): SdfImage {
   return { ...decoded, mipmaps: buildSdfMipChain(decoded.data, decoded.width, decoded.height) };
 }
 
-/** NSD1 decode + mip chain in the shared decode worker; one-shot so no idle worker outlives boot. */
-function decodeSdfInWorker(buffer: ArrayBuffer, signal: AbortSignal): Promise<SdfImage> {
+/**
+ * NSD1 decode + mip chain in the shared decode worker; one-shot so no idle worker outlives boot.
+ * If the worker fails after the encoded buffer was transferred, recover by decoding synchronously
+ * from a fresh fetch (or the still-live buffer) instead of silently returning null.
+ */
+function decodeSdfInWorker(
+  buffer: ArrayBuffer,
+  signal: AbortSignal,
+  fallback: () => Promise<SdfImage | null>,
+  onCoast: (coast: SdfCoast) => void,
+): Promise<SdfImage | null> {
   let worker: Worker;
   try {
     worker = new Worker(new URL("./sdf-decode.worker.ts", import.meta.url), { type: "module" });
   } catch {
     return Promise.resolve().then(() => decodeSdfSync(buffer));
   }
-  return new Promise<SdfImage>((resolve, reject) => {
+  return new Promise<SdfImage | null>((resolve, reject) => {
     const id = 1;
     let settled = false;
-    const finish = (error: Error | null, image?: SdfImage) => {
+    let recovering = false;
+    let coast: Uint8Array | null = null;
+    const finish = (error: Error | null, image: SdfImage | null) => {
       if (settled) return;
       settled = true;
       signal.removeEventListener("abort", onAbort);
       worker.terminate();
-      if (error) reject(error); else resolve(image!);
+      if (error) reject(error); else resolve(image);
     };
-    const onAbort = () => finish(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+    const abortError = () => (signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+    const recover = () => {
+      if (settled || recovering) return;
+      recovering = true;
+      if (signal.aborted) { finish(abortError(), null); return; }
+      void fallback().then((image) => {
+        if (settled) return;
+        finish(null, image && coast ? { ...image, coast } : image);
+      }, (error: unknown) => {
+        if (settled) return;
+        finish(signal.aborted ? abortError() : error instanceof Error ? error : new Error(String(error)), null);
+      });
+    };
+    const onAbort = () => finish(abortError(), null);
     worker.onmessage = (event: MessageEvent<SdfDecodeReply>) => {
+      if (settled) return;
       const reply = event.data;
       if (!reply || reply.id !== id) return;
-      if (reply.error) { finish(new Error(reply.error)); return; }
-      const { data, coast, width, height, mipmaps } = reply;
-      if (!data || !coast || !mipmaps || width == null || height == null) {
-        finish(new Error("Invalid sea data reply"));
+      if (reply.error) { recover(); return; }
+      if (reply.phase === "coast") {
+        if (!reply.coast || reply.width == null || reply.height == null) { recover(); return; }
+        coast = reply.coast;
+        onCoast({ coast, width: reply.width, height: reply.height });
         return;
       }
-      finish(null, { data, coast, width, height, mipmaps });
+      if (reply.phase === "mips") {
+        const { data, mips, width, height } = reply;
+        if (!coast || !data || !mips || width == null || height == null) { recover(); return; }
+        finish(null, { data, coast, width, height, mipmaps: [{ data, width, height }, ...mips] });
+        return;
+      }
+      recover();
     };
-    worker.onerror = (event) => { event.preventDefault(); finish(new Error(event.message || "Sea data decoder failed")); };
-    worker.onmessageerror = () => finish(new Error("Sea data decoder reply could not be decoded"));
+    worker.onerror = (event) => { event.preventDefault(); recover(); };
+    worker.onmessageerror = () => recover();
     if (signal.aborted) { onAbort(); return; }
     signal.addEventListener("abort", onAbort, { once: true });
     try { worker.postMessage({ id, buffer }, [buffer]); }
-    catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    catch { recover(); }
   });
 }
 
-function decodeNsd1(buffer: ArrayBuffer, signal: AbortSignal): Promise<SdfImage> {
-  if (typeof Worker === "undefined") return Promise.resolve().then(() => decodeSdfSync(buffer));
-  return decodeSdfInWorker(buffer, signal);
+function decodeNsd1(
+  buffer: ArrayBuffer,
+  signal: AbortSignal,
+  refetch: () => Promise<ArrayBuffer | null>,
+  onCoast: (coast: SdfCoast) => void,
+): Promise<SdfImage | null> {
+  if (typeof Worker === "undefined") {
+    return Promise.resolve().then(() => {
+      const image = decodeSdfSync(buffer);
+      onCoast(coastOf(image));
+      return image;
+    });
+  }
+  return decodeSdfInWorker(buffer, signal, async () => {
+    const bytes = buffer.byteLength > 0 ? buffer : await refetch();
+    return bytes ? decodeSdfSync(bytes) : null;
+  }, onCoast);
+}
+
+function startDecode(ctx: EngineContext, url: string): DecodeJob {
+  let settled = false;
+  let resolveCoast!: (value: SdfCoast | null) => void;
+  let rejectCoast!: (error: unknown) => void;
+  const coast = new Promise<SdfCoast | null>((resolve, reject) => { resolveCoast = resolve; rejectCoast = reject; });
+  const settle = (error: unknown, value: SdfCoast | null) => {
+    if (settled) return;
+    settled = true;
+    if (error !== undefined) rejectCoast(error); else resolveCoast(value);
+  };
+  const image = decode(url, ctx.signal, (value) => settle(undefined, value)).then((result) => {
+    settle(undefined, result ? coastOf(result) : null);
+    return result;
+  }, (error: unknown) => {
+    settle(error, null);
+    throw error;
+  });
+  // Callers may consume only the coast (sim) or only the full image (ocean); aborts reject both.
+  void image.catch(() => {});
+  void coast.catch(() => {});
+  ctx.assets.sdfImages.set(url, image);
+  COAST_JOBS.set(image, coast);
+  return { image, coast };
 }
 
 /**
@@ -79,19 +170,33 @@ function decodeNsd1(buffer: ArrayBuffer, signal: AbortSignal): Promise<SdfImage>
  * Development retains the authored lossless WebP. Callers only read the shared result.
  */
 export function loadSdfImage(ctx: EngineContext, url: string): Promise<SdfImage | null> {
-  const cache = ctx.assets.sdfImages;
-  let p = cache.get(url);
-  if (!p) cache.set(url, (p = decode(url, ctx.signal)));
-  return p;
+  return ctx.assets.sdfImages.get(url) ?? startDecode(ctx, url).image;
 }
 
-async function decode(url: string, lifetime?: AbortSignal): Promise<SdfImage | null> {
+/** Coast channel alone, resolving as soon as level-0 NSD1 decode exists (before GPU mips). */
+export function loadSdfCoast(ctx: EngineContext, url: string): Promise<SdfCoast | null> {
+  const cached = ctx.assets.sdfImages.get(url);
+  if (!cached) return startDecode(ctx, url).coast;
+  const coast = COAST_JOBS.get(cached);
+  if (coast) return coast;
+  return cached.then((image) => (image ? coastOf(image) : null));
+}
+
+async function decode(url: string, lifetime: AbortSignal | undefined, onCoast: (coast: SdfCoast) => void): Promise<SdfImage | null> {
   try {
     return await transport(lifetime, async (signal) => {
       url = assetUrl(url);
       const res = await fetch(url, { signal });
       if (!res.ok) return null;
-      if (url.endsWith(".bin.br")) return decodeNsd1(await res.arrayBuffer(), signal);
+      if (url.endsWith(".bin.br")) {
+        const refetch = async (): Promise<ArrayBuffer | null> => {
+          const next = await fetch(url, { signal });
+          return next.ok ? next.arrayBuffer() : null;
+        };
+        const image = await decodeNsd1(await res.arrayBuffer(), signal, refetch, onCoast);
+        if (image) onCoast(coastOf(image));
+        return image;
+      }
       if (!(res.headers.get("content-type") ?? "").includes("image")) return null;
       const blob = await res.blob();
       signal.throwIfAborted();
@@ -107,6 +212,10 @@ async function decode(url: string, lifetime?: AbortSignal): Promise<SdfImage | n
         const row = w * 4, data = new Uint8Array(w * h * 4), coast = new Uint8Array(w * h);
         for (let j = 0; j < h; j++) data.set(px.subarray((h - 1 - j) * row, (h - j) * row), j * row);
         for (let i = 0; i < coast.length; i++) coast[i] = data[i * 4];
+        onCoast({ coast, width: w, height: h });
+        // Yield so coast consumers can proceed before the synchronous development mip build.
+        await Promise.resolve();
+        signal.throwIfAborted();
         return { data, coast, width: w, height: h, mipmaps: buildSdfMipChain(data, w, h) };
       } finally { bmp.close(); }
     });
