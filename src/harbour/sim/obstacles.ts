@@ -23,6 +23,39 @@ export interface ObstacleField {
   domain?: [number, number, number, number] | null;
 }
 
+/** Serializable distance-only obstacle field handed from the planner worker to playback. */
+export interface ObstacleFieldData {
+  minX: number; minZ: number; cell: number; nx: number; nz: number;
+  dist: Float32Array;
+}
+
+/** Worker-built obstacle fields injected into main-thread layout construction (null when absent). */
+export interface PrecomputedObstacleFields {
+  field: ObstacleFieldData | null;
+  keepOff: ObstacleFieldData | null;
+}
+
+/** Copy the retained distance array so transferring it never detaches the worker's own field. */
+export function copyObstacleFieldData(f: ObstacleField): ObstacleFieldData {
+  return { minX: f.minX, minZ: f.minZ, cell: f.cell, nx: f.nx, nz: f.nz, dist: new Float32Array(f.dist) };
+}
+
+/** Rebuild the full obstacle field (with exact v3 edges/domain closures) around a transferred distance grid. */
+export function restoreObstacleField(layout: HarbourLayout, coast: CoastGrid | null, data: ObstacleFieldData): ObstacleField {
+  const v3 = isArchipelagoV3(layout);
+  return {
+    minX: data.minX, minZ: data.minZ, cell: data.cell, nx: data.nx, nz: data.nz, dist: data.dist,
+    coast,
+    edges: v3 ? buildHardEdgeIndex(hardSolids(layout)) : null,
+    domain: v3 ? navDomain(layout) : null,
+  };
+}
+
+/** Rebuild the keep-off field around a transferred distance grid. */
+export function restoreKeepOffField(data: ObstacleFieldData): ObstacleField {
+  return { minX: data.minX, minZ: data.minZ, cell: data.cell, nx: data.nx, nz: data.nz, dist: data.dist, coast: null, edges: null, domain: null };
+}
+
 /**
  * The baked sea SDF's coast channel (layout.sea.sdf, R = 0.5 + coastDistance / 128), rows from minZ.
  * The rendered island's real coastline: the layout's coast polygon is only its outline sketch.
@@ -147,19 +180,80 @@ export function buildObstacleField(layout: HarbourLayout, coast: CoastGrid | nul
  * overhead and never rasterised. Water outside the navigable domain is an obstacle too. Also builds the
  * exact edge index and records the domain on the field.
  */
+const COMMITTED = 1;
+const CURRENT = 2;
+
+interface GridBox { i0: number; i1: number; j0: number; j1: number }
+
+/** Clamped cell bounds of one polygon's scanlines (exact superset of the cells fillPolygon touches). */
+function polygonBounds(poly: readonly Vec2[], f: ObstacleField, nx: number, nz: number): GridBox | null {
+  if (poly.length < 3) return null;
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of poly) {
+    const px = (p[0] - f.minX) / f.cell, pz = (p[1] - f.minZ) / f.cell;
+    if (px < x0) x0 = px;
+    if (px > x1) x1 = px;
+    if (pz < z0) z0 = pz;
+    if (pz > z1) z1 = pz;
+  }
+  // One cell of slack on the x bounds guards floating-point edge interpolation against rounding past the vertices.
+  const i0 = Math.max(0, Math.ceil(x0 - 0.5) - 1);
+  const i1 = Math.min(nx - 1, Math.floor(x1 - 0.5) + 1);
+  const j0 = Math.max(0, Math.floor(z0));
+  const j1 = Math.min(nz - 1, Math.ceil(z1));
+  return i0 > i1 || j0 > j1 ? null : { i0, i1, j0, j1 };
+}
+
+/** Scanline-fill one polygon into bits (or clear only its bit for a hole) inside its grid bounding box. */
+function fillPolygonBits(mask: Uint8Array, nx: number, poly: readonly Vec2[], f: ObstacleField, bit: number, box: GridBox, clear: boolean): void {
+  const px = poly.map((p) => (p[0] - f.minX) / f.cell), pz = poly.map((p) => (p[1] - f.minZ) / f.cell);
+  const xs: number[] = [];
+  for (let j = box.j0; j <= box.j1; j++) {
+    const zc = j + 0.5;
+    xs.length = 0;
+    for (let k = 0, m = poly.length - 1; k < poly.length; m = k++) {
+      const za = pz[m], zb = pz[k];
+      if ((za <= zc && zb > zc) || (zb <= zc && za > zc)) xs.push(px[m] + ((zc - za) / (zb - za)) * (px[k] - px[m]));
+    }
+    xs.sort((a, b) => a - b);
+    const row = j * nx;
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const from = Math.max(box.i0, Math.ceil(xs[k] - 0.5));
+      const to = Math.min(box.i1, Math.floor(xs[k + 1] - 0.5));
+      for (let i = from; i <= to; i++) {
+        const idx = row + i;
+        if (clear) mask[idx] &= ~bit;
+        else mask[idx] |= bit;
+      }
+    }
+  }
+}
+
 function rasteriseArchipelago(layout: HarbourLayout, mask: Uint8Array, f: ObstacleField): void {
   const { nx, nz } = f;
+  // One reusable byte mask: COMMITTED holds every solid polygon's union, CURRENT holds only the
+  // polygon being rasterised (holes clear CURRENT, so they never erase overlapping committed land).
   const solid = new Uint8Array(nx * nz);
   for (const p of [...landPolygons(layout), ...bridgePierPolygons(layout)]) {
-    const one = new Uint8Array(nx * nz);
-    fillPolygon(one, nx, nz, p.outer, f, 1);
-    for (const h of p.holes) fillPolygon(one, nx, nz, h, f, 0);
-    for (let k = 0; k < one.length; k++) if (one[k]) solid[k] = 1;
+    const box = polygonBounds(p.outer, f, nx, nz);
+    if (!box) continue;
+    fillPolygonBits(solid, nx, p.outer, f, CURRENT, box, false);
+    for (const h of p.holes) {
+      const hbox = polygonBounds(h, f, nx, nz);
+      if (hbox) fillPolygonBits(solid, nx, h, f, CURRENT, hbox, true);
+    }
+    for (let j = box.j0; j <= box.j1; j++) {
+      const row = j * nx;
+      for (let i = box.i0; i <= box.i1; i++) {
+        const k = row + i;
+        if (solid[k] & CURRENT) solid[k] = (solid[k] | COMMITTED) & ~CURRENT;
+      }
+    }
   }
   const dom = navDomain(layout);
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i;
-    if (solid[k]) { mask[k] = 1; continue; }
+    if (solid[k] & COMMITTED) { mask[k] = 1; continue; }
     if (dom) {
       const x = f.minX + (i + 0.5) * f.cell, z = f.minZ + (j + 0.5) * f.cell;
       if (x < dom[0] || x > dom[2] || z < dom[1] || z > dom[3]) mask[k] = 1;

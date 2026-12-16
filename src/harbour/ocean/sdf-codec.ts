@@ -24,3 +24,52 @@ export function decodeSdfBytes(buffer: ArrayBuffer) {
   }
   return { data, coast, width, height };
 }
+
+/** One RGBA8 level of the deterministic sea SDF mip chain (level 0 is the decoded data itself). */
+export interface SdfMipLevel {
+  readonly data: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * The exact RGBA8 mipmap chain shared by the decoder worker, its synchronous fallback and the
+ * ocean's ground-rebuild path: level 0 is the decoded data, every later level rounds each 2×2
+ * box with `(sum + 2) >> 2` per channel (preserving alpha 255). The GPU DataTexture and CPU
+ * buoyancy both read this exact chain so mip-2 bytes match bit for bit across every driver.
+ */
+export function buildSdfMipChain(data: Uint8Array, width: number, height: number): SdfMipLevel[] {
+  const mipmaps: SdfMipLevel[] = [{ data, width, height }];
+  let prev = data;
+  let pw = width;
+  let ph = height;
+  while (pw > 1 || ph > 1) {
+    const w = Math.max(1, pw >> 1);
+    const h = Math.max(1, ph >> 1);
+    const dst = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.min(ph - 1, y << 1);
+      const y1 = Math.min(ph - 1, y0 + 1);
+      const r0 = y0 * pw;
+      const r1 = y1 * pw;
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.min(pw - 1, x << 1);
+        const x1 = Math.min(pw - 1, x0 + 1);
+        const i00 = (r0 + x0) << 2;
+        const i10 = (r0 + x1) << 2;
+        const i01 = (r1 + x0) << 2;
+        const i11 = (r1 + x1) << 2;
+        const o = (y * w + x) << 2;
+        dst[o] = (prev[i00] + prev[i10] + prev[i01] + prev[i11] + 2) >> 2;
+        dst[o + 1] = (prev[i00 + 1] + prev[i10 + 1] + prev[i01 + 1] + prev[i11 + 1] + 2) >> 2;
+        dst[o + 2] = (prev[i00 + 2] + prev[i10 + 2] + prev[i01 + 2] + prev[i11 + 2] + 2) >> 2;
+        dst[o + 3] = (prev[i00 + 3] + prev[i10 + 3] + prev[i01 + 3] + prev[i11 + 3] + 2) >> 2;
+      }
+    }
+    mipmaps.push({ data: dst, width: w, height: h });
+    prev = dst;
+    pw = w;
+    ph = h;
+  }
+  return mipmaps;
+}

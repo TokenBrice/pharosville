@@ -13,7 +13,7 @@ import type { HarbourLayout, HullClass } from "../layout/types";
 import { u01 } from "../model/classify";
 import { isTokenizedFund, type HarbourModel } from "../model/types";
 import { buildSimLayout, nearestNode, PREVAILING_WIND_FROM, type SimLayout, type Slot } from "./layout-graph";
-import { clearance, hullClearance, type CoastGrid } from "./obstacles";
+import { clearance, hullClearance, type CoastGrid, type PrecomputedObstacleFields } from "./obstacles";
 import { seedOutings, type OutingSeed } from "./outings";
 import { legControlPoints } from "./routes";
 import { ACCEL, buildPath, evalLeg, hullMargin, IO_LANE, IO_LOA, IO_S, IO_SEP, IO_T, legTiming, samplePath, LEG_APPROACH, LEG_CAST_OFF, LEG_HOLD, LEG_HOLD_END, LEG_TURN, newLegTiming, type LegTiming, type PathRec } from "./path";
@@ -320,9 +320,12 @@ export class HarbourSim {
   private posedWindFrom = NaN;
   private posedWindStrength = NaN;
 
-  /** @param coast the baked sea SDF's coast channel: hulls then keep off the island's real coastline */
-  constructor(model: HarbourModel, layout: HarbourLayout | SimLayout, nowMs = Date.now(), coast: CoastGrid | null = null, private readonly planner?: (model: HarbourModel, layout: SimLayout) => Plan) {
-    this.layout = "graph" in layout ? layout : buildSimLayout(layout, coast);
+  /**
+   * @param coast the baked sea SDF's coast channel: hulls then keep off the island's real coastline
+   * @param fields worker-precomputed obstacle distance grids injected into layout construction
+   */
+  constructor(model: HarbourModel, layout: HarbourLayout | SimLayout, nowMs = Date.now(), coast: CoastGrid | null = null, private readonly planner?: (model: HarbourModel, layout: SimLayout) => Plan, fields?: PrecomputedObstacleFields | null) {
+    this.layout = "graph" in layout ? layout : buildSimLayout(layout, coast, fields);
     this.slotSet = new Float64Array(this.layout.slots.length).fill(NaN);
     this.baseSlots = this.layout.slots.length;
     this.wind.fromRad = this.layout.windFrom;

@@ -2,7 +2,7 @@ import type { HarbourLayout } from "../layout/types";
 import type { HarbourModel } from "../model/types";
 import seedsUrl from "../data/sim-seeds.json?url";
 import { buildSimLayout, type SimLayout } from "./layout-graph";
-import type { CoastGrid } from "./obstacles";
+import { copyObstacleFieldData, type CoastGrid, type PrecomputedObstacleFields } from "./obstacles";
 import { outingSeed, seedOutings } from "./outings";
 import { buildPlan, legTimes, seedLegTimes, type BoatPlan } from "./plan";
 import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, reservePlanHolds, type PreparedPlan, type PathRequest } from "./plan-paths";
@@ -20,26 +20,45 @@ let L: SimLayout | null = null, base = 0;
 let layoutKey = "";
 let holdingPlans: BoatPlan[] = [];
 let queue = Promise.resolve();
+function exactSeeds(L: SimLayout): void {
+  // Exact answers computed directly on the worker's own layout; both populate its planning caches.
+  legTimes(L);
+  outingSeed(L);
+}
 scope.onmessage = ({ data: m }) => {
   // Initialization hashes asynchronously; preserve message order through it and every later job.
   queue = queue.then(async () => {
     if (m.type === "warm") {
       L = buildSimLayout(m.layout, m.coast);
       base = L.slots.length;
-      const response = await fetchingSeeds;
-      if (!response.ok) throw new Error(`Simulation seeds HTTP ${response.status}`);
-      const seeds = await response.json() as SimSeeds;
-      if (await matchingSeeds(seeds, m.layout, m.coast)) {
-        seedLegTimes(L, seeds.legs); seedOutings(L, seeds.outings);
-        scope.postMessage({ legs: seeds.legs, outings: seeds.outings });
-      } else {
-        // Authored dev variants compute exact answers here, never in a frame. Production skew
-        // remains visible, but also stays exact (e.g. coast decoding unavailable on this device).
-        console.warn("[harbour] simulation seed mismatch; preparing exact layout answers in worker");
-        const legs = legTimes(L), outings = outingSeed(L);
-        outings.lanes = null;
-        scope.postMessage({ legs, outings });
+      const fields: PrecomputedObstacleFields = {
+        field: L.field ? copyObstacleFieldData(L.field) : null,
+        keepOff: L.keepOff ? copyObstacleFieldData(L.keepOff) : null,
+      };
+      const transfer: Transferable[] = [];
+      if (fields.field) transfer.push(fields.field.dist.buffer);
+      if (fields.keepOff) transfer.push(fields.keepOff.dist.buffer);
+      // Copies only: the worker keeps its own distance grids for planning and path jobs.
+      scope.postMessage({ type: "fields", ...fields }, transfer);
+      try {
+        const response = await fetchingSeeds;
+        if (!response.ok) throw new Error(`Simulation seeds HTTP ${response.status}`);
+        const seeds = await response.json() as SimSeeds;
+        if (await matchingSeeds(seeds, m.layout, m.coast)) {
+          seedLegTimes(L, seeds.legs); seedOutings(L, seeds.outings);
+        } else {
+          // Authored dev variants compute exact answers here, never in a frame. Production skew
+          // remains visible, but also stays exact (e.g. coast decoding unavailable on this device).
+          console.warn("[harbour] simulation seed mismatch; preparing exact layout answers in worker");
+          exactSeeds(L);
+        }
+      } catch (error) {
+        // A missing/broken seed asset must never strand the fleet: the exact answers are computed
+        // on the layout the worker already owns, exactly as on a seed mismatch.
+        console.warn("[harbour] simulation seeds unavailable; preparing exact layout answers in worker", error);
+        exactSeeds(L);
       }
+      scope.postMessage({ ready: true });
       return;
     }
     if (!L) throw new Error("Simulation worker has no layout");

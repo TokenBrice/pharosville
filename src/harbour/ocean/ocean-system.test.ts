@@ -1,6 +1,6 @@
 import type { Services } from "../engine/services";
 import * as THREE from "three";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { preparationMaterial } from "../engine/prepare";
@@ -15,7 +15,10 @@ import { lampWaveUniforms } from "../lights/lamp-wave";
 import { FullscreenPass } from "./gpu-bake";
 
 vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), release() {} }) }));
-vi.mock("./sdf-image", () => ({ loadSdfImage: async () => ({ width: 1, height: 1, data: new Uint8Array(4), coast: new Uint8Array(1) }) }));
+const sdfImageMock = vi.hoisted(() => vi.fn());
+vi.mock("./sdf-image", () => ({ loadSdfImage: sdfImageMock }));
+const defaultSdf = () => ({ width: 1, height: 1, data: new Uint8Array(4), coast: new Uint8Array(1) });
+beforeEach(() => { sdfImageMock.mockReset(); sdfImageMock.mockImplementation(async () => defaultSdf()); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** Evaluate top-level #ifdef/#ifndef/#else/#endif blocks for HB_LITE and count active fragment samplers. */
@@ -528,6 +531,30 @@ describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
     expect(step({ psi: { lit: false, score: null, reach: 0 } })).toBe(0);                          // stale → banked lantern
     expect(step({ psi: { lit: true, score: 91, reach: 320, stale: true } })).toBe(0);              // flagged stale
     expect(step({ psi: { lit: true, score: 88, reach: 300 } })).toBe(1);                           // recovery
+    system.dispose(ctx);
+  });
+});
+
+describe("worker-decoded SDF mip binding", () => {
+  it("binds the exact returned mip chain and mip-2 bytes to GPU and CPU with generation disabled", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const data = new Uint8Array(4 * 4 * 4).fill(255);
+    const mips = [
+      { data, width: 4, height: 4 },
+      { data: new Uint8Array(2 * 2 * 4).fill(200), width: 2, height: 2 },
+      { data: new Uint8Array(1 * 1 * 4).fill(120), width: 1, height: 1 },
+    ];
+    sdfImageMock.mockResolvedValueOnce({ width: 4, height: 4, data, coast: new Uint8Array(16).fill(255), mipmaps: mips });
+    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: new Map<string, unknown>([
+      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] } }],
+    ]) as Services } as unknown as EngineContext;
+    const system = new OceanSystem(); await system.init(ctx);
+    const priv = system as unknown as { sdfTex: THREE.DataTexture; coastMip2Data: Uint8Array; coastMip2Size: number };
+    expect(priv.sdfTex.generateMipmaps).toBe(false);
+    expect(priv.sdfTex.mipmaps as unknown).toBe(mips);
+    expect((priv.sdfTex.mipmaps as unknown as typeof mips)[0]!.data).toBe(data);
+    expect(priv.coastMip2Data).toBe(mips[2]!.data);
+    expect(priv.coastMip2Size).toBe(1);
     system.dispose(ctx);
   });
 });

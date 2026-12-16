@@ -168,8 +168,6 @@ export class DataSystem implements WorldSystem {
       this.warmed = false; this.workerFailed = false; this.preparing = false; this.refilling = false; this.nextRefill = 0; this.workerPlanKey = ""; this.candidateFingerprint = null; this.dirty = true;
       const current = () => this.feed === feed && this.generation === generation;
       const warm = this.warm = warmLegsOffThread(layout, coasting,
-        (entries) => { if (current()) this.sim?.seedLegTimes(entries); },
-        (seed) => { if (current()) this.sim?.seedOutings(seed); },
         (error) => { if (current()) this.workerUnavailable(ctx, feed, error); });
       void warm.done.then(() => {
         if (this.feed !== feed || this.warm !== warm) return;
@@ -198,12 +196,15 @@ export class DataSystem implements WorldSystem {
       window.removeEventListener("offline", resume);
     };
     startWarm();
+    const initialFields = this.warm?.fields;
     const coast = await coasting;
     if (this.feed !== feed) return; // disposed meanwhile
+    const fields = initialFields ? await initialFields.catch(() => null) : null;
+    if (this.feed !== feed) return;
     const now = this.simNow(Date.now());
     // AWAITING DATA: an empty, unavailable model until the first payloads land — never a fixture fleet
     const empty = buildHarbourModel({}, now, { pieredChains: harbourChains(layout) });
-    this.sim = new HarbourSim(empty, layout, this.simClock(Date.now()), coast);
+    this.sim = new HarbourSim(empty, layout, this.simClock(Date.now()), coast, undefined, fields);
     ctx.services.set("model", empty);
     ctx.services.set("sim", this.sim);
     this.queuePreparation(ctx);
