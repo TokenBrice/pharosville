@@ -90,6 +90,27 @@ describe("readings → world targets", () => {
     expect(u.alerts).toEqual([]);
   });
 
+  it("weather, cones and alerts follow stress truth, not stablecoins freshness (D4-05)", () => {
+    const staleFleet = payloads({ stablecoins: { ...payloads().stablecoins!, meta: { ...fresh, status: "stale" } } });
+    const live = derive(staleFleet);
+    expect(live.fog).toBe(true);
+    expect(live.weather?.band).toBe("CALM");
+    expect(live.weather?.level).toBeCloseTo(10 / 95, 9);
+    expect(live.cones).toBe(0);
+    expect(live.pennant).toBe(false);
+    expect(live.alerts.map((a) => a.id)).toEqual(["b"]);
+    // truly stale or missing stress still clears the weather and mast
+    const staleStress = payloads({ stress: { ...payloads().stress!, meta: { ...fresh, status: "stale" } } });
+    for (const p of [staleStress, drop(payloads(), "stress")]) {
+      const t = derive(p);
+      expect(t.weather).toBeNull();
+      expect(t.cones).toBeNull();
+      expect(t.pennant).toBe(false);
+      expect(t.alerts).toEqual([]);
+      expect(t.stormFlags).toEqual([]);
+    }
+  });
+
   it("tide: globalChange7dPct is a fraction; signed-sqrt against the full scale; slack near zero", () => {
     expect(tideFromFraction(-0.0036).pct).toBeCloseTo(-0.36);
     expect(tideFromFraction(-0.0036).level).toBeCloseTo(-Math.sqrt(0.36 / TIDE_FULL_SCALE_PCT));

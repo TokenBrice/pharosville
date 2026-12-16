@@ -3,7 +3,7 @@ import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { describe, expect, it } from "vitest";
 import { bakeGltf, KIND_LAMP, KIND_WINDOW } from "./hull-kit";
 import { FLEET_LIGHTING } from "./shaders/lighting";
-import { waterDraft, wreathHeight } from "./fleet-system";
+import { waterDraft, wreathHeight, wreckHullTop } from "./fleet-system";
 import { composeCove, overflowSlots, slotsClear, type CoveDead, type CoveSlot } from "./wreck-cove";
 
 /** One box mesh per material, baked as the wreck kit bakes a cove building. */
@@ -53,6 +53,27 @@ describe("water wrecks stay readable above the sea", () => {
     expect(waterDraft(9, 1)).toBeCloseTo(0.8, 9);
     expect(waterDraft(9, 1.2)).toBeCloseTo(0.96, 9);
     expect(waterDraft(-1, 1)).toBe(0);
+  });
+
+  it("drafts a #bare skiff or dinghy by her hull, never by the ~2.15 m epitaph post in the full mesh", () => {
+    const box = (h: number) => { const g = new THREE.BoxGeometry(1, h, 1); g.translate(0, h / 2, 0); return g; };
+    // hull top ~1.1 m (skiff) / ~0.8 m (dinghy), full mesh with the 2.15 m epitaph post above it
+    for (const [hullTop, fullTop, scale] of [[1.1, 3.25, 0.58], [0.8, 2.95, 0.58]]) {
+      const full = box(fullTop), bare = box(hullTop);
+      try {
+        expect(wreckHullTop({ full, bare })).toBeCloseTo(hullTop, 6);
+        const draft = waterDraft(wreckHullTop({ full, bare }), scale);
+        const postDraft = waterDraft(wreckHullTop({ full, bare: null }), scale);
+        expect(draft).toBeLessThan(postDraft);
+        // two thirds of her hull stands proud of the waterline (the post's capped draft is far deeper)
+        expect(hullTop * scale - draft).toBeGreaterThanOrEqual(hullTop * scale * 0.68 - 1e-9);
+        expect(hullTop * scale - draft).toBeGreaterThan(0.15);
+        expect(postDraft).toBeGreaterThanOrEqual(0.8 * scale - 1e-9);
+      } finally { full.dispose(); bare.dispose(); }
+    }
+    // no #bare mesh: the full mesh is the hull
+    const full = box(4);
+    try { expect(wreckHullTop({ full, bare: null })).toBeCloseTo(4, 6); } finally { full.dispose(); }
   });
 
   it("hangs a water slot's wreath above the sea, never on the seabed, and never above its lantern", () => {

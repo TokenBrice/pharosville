@@ -284,6 +284,11 @@ describe("woodblock sea: engraved PSI arc and the sail mirror", () => {
     expect(sys.material.uniforms.uTime).toBe(clock);
     sys.dispose();
   });
+
+  it("leaves RT1 untouched under NormalBlending (gInk = vec4(0.0), no gold-bit blend corruption)", () => {
+    expect(SAIL_REFLECTION_FRAG).toContain("gInk = vec4(0.0);");
+    expect(SAIL_REFLECTION_FRAG).not.toContain("wbInkTexel");
+  });
 });
 
 describe("woodblock sea: sheltered-cove glint (Wave 3B)", () => {

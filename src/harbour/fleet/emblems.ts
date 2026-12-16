@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { AssetStore } from "../engine/assets";
+import { assetUrl, type AssetStore } from "../engine/assets";
 import { deferred } from "../engine/deferred";
 import { abortable, transport } from "../engine/transport";
 import type { PreparationService } from "../engine/types";
@@ -130,7 +130,7 @@ export class EmblemAtlas {
     for (const url of [EMBLEMS_IMG, EMBLEMS_IMG_FALLBACK]) {
       try {
         img = await transport(this.signal, async (signal) => {
-          const ri = await fetch(url, { signal });
+          const ri = await fetch(assetUrl(url), { signal });
           if (!ri.ok || !(ri.headers.get("content-type") ?? "").includes("image")) return null;
           const blob = await ri.blob();
           signal.throwIfAborted();

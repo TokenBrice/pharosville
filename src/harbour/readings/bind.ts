@@ -192,7 +192,9 @@ export function deriveTargets({ model, chainsChange7d, chainRows, prevOffices }:
   }
   const coins = model.truth.stablecoins;
   const fleetCurrent = coins.state === "current";
-  const weatherKnown = fleetCurrent && model.truth.stress.state === "current" && r.weather.cloudCover != null && r.weather.wind != null;
+  // weather and the storm mast follow stress truth alone: a stale fleet must not erase a live DEWS storm
+  const stressCurrent = model.truth.stress.state === "current";
+  const weatherKnown = stressCurrent && r.weather.cloudCover != null && r.weather.wind != null;
   const mast = mastForBand(weatherKnown ? r.weather.band : null);
   return {
     psi: {
@@ -210,9 +212,9 @@ export function deriveTargets({ model, chainsChange7d, chainRows, prevOffices }:
       : null,
     cones: mast.cones,
     pennant: mast.pennant,
-    alerts: fleetCurrent && model.truth.stress.state === "current" ? alertCoins(model) : [],
+    alerts: stressCurrent ? alertCoins(model) : [],
     tide: model.truth.chains.state !== "current" ? { pct: null, level: 0 } : tideFromFraction(chainsChange7d),
-    stormFlags: fleetCurrent ? model.readings.stormFlags : [],
+    stormFlags: stressCurrent ? model.readings.stormFlags : [],
     maidens: model.boats.filter((b) => b.maiden).map((b) => b.id),
     offices: officeStates(chainRows ?? [], model.truth.chains.state === "current", prevOffices),
     flows: model.truth.mintBurn.state === "current" ? r.flows : { ...r.flows, available: false, hourly: [], net24hUsd: null },

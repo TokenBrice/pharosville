@@ -20,7 +20,7 @@
  * into the two-attachment FBO ("Active draw buffers with missing fragment shader outputs").
  */
 import * as THREE from "three";
-import { WB_INK_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, fleetUniformsOf } from "../fleet/fleet-material";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { duskParchment } from "../world/woodblock-materials";
@@ -217,7 +217,6 @@ in vec3 vSail;
 in vec4 vSet;
 uniform vec3 uInk, uDusk, uNightInk, uLamp;
 uniform float uWbExposure, uStrength, uNight, uAtlasMix, uTime, uDuskK;
-${WB_INK_GLSL}
 ${SWELL_PHASE_GLSL}
 ${WB_CREST_PHASE_GLSL}
 float wbHash(vec2 p) { return fract(sin(dot(p, vec2(41.37, 289.11))) * 43758.5453); }
@@ -266,8 +265,8 @@ void main() {
   if (a < 0.004 || v >= 1.0) discard;
   gColor = vec4(col / max(uWbExposure, 1e-3), a);
 #ifndef HB_LITE
-  // match the sea's own ink texel: blending it over itself leaves the press data intact
-  gInk = wbInkTexel(mat3(viewMatrix) * vec3(0.0, 1.0, 0.0), ${WOODBLOCK_OBJECT_IDS.sea.toFixed(1)}, 0.0, 0.0, 0.0);
+  // alpha 0: NormalBlending leaves the sea's RT1 texel exactly as written (0 * src + 1 * dst)
+  gInk = vec4(0.0);
 #endif
 }
 `;

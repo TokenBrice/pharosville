@@ -192,7 +192,7 @@ export function stormTrend(front: FrontState | null): { dir: "rising" | "easing"
 }
 
 export interface DirectorInput {
-  /** Continuous DEWS level, or null when there is no stress reading (reset to non-analytical boot weather). */
+  /** Continuous DEWS level, or null when there is no stress reading (eased back to non-analytical boot weather). */
   level: number | null;
   band: WeatherBand | null;
   snowShare: number;
@@ -232,6 +232,7 @@ export class WeatherDirector {
   private lastBandLevel: number | null = null;
   private rainbowLeft = 0;
   private snowS = 0;
+  private gust = 0;
   private readonly targets = targetsForLevel(0);
 
   /** Jump straight to the weather of `input` (first reading, dev overrides): no 60 s wait. */
@@ -241,8 +242,11 @@ export class WeatherDirector {
     this.front = null; this.state.front = null;
     const t = targetsForLevel(input.level, this.targets);
     const s = this.state;
+    s.level = input.level;
+    s.band = input.band ?? bandOfLevel(input.level);
     s.cloud = t.cloud; s.wind = t.wind; s.gloom = t.gloom; s.strikesPerMin = t.strikesPerMin;
     s.strikeKm[0] = t.strikeKm[0]; s.strikeKm[1] = t.strikeKm[1];
+    this.gust = t.gust;
     this.snowS = input.snowShare;
     const p = this.precipGoal(t, input.time);
     s.precip = p;
@@ -259,19 +263,28 @@ export class WeatherDirector {
     const s = this.state;
     s.snow = s.precip * this.snowS;
     s.rain = s.precip - s.snow;
-    s.windNow = clamp01(s.wind + (this.shown == null ? 0 : this.targets.gust) * gustEnvelope(input.time) * (0.4 + 0.6 * s.wind));
+    s.windNow = clamp01(s.wind + this.gust * gustEnvelope(input.time) * (0.4 + 0.6 * s.wind));
   }
 
   step(dt: number, input: DirectorInput): WeatherState {
     const s = this.state;
     if (input.level == null) {
-      this.shown = null; this.front = null; this.lastBandLevel = null; this.rainbowLeft = 0; this.snowS = 0;
-      Object.assign(s, { level: null, band: null, cloud: 0.38, wind: 0.3, windNow: 0.3, precip: 0, rain: 0, snow: 0,
-        strikesPerMin: 0, gloom: 0, wetness: 0, rainbow: 0, front: null, recovery: null, breaks: 0 });
-      s.strikeKm[0] = 12; s.strikeKm[1] = 18; s.squall.pos = 0; s.squall.k = 0;
-      return s;
-    }
-    if (input.level != null) {
+      // weather truth unavailable/stale: forget the reading history at once, but ease every channel back to
+      // the non-analytical boot pose over the usual time constants (never a one-frame Object.assign snap)
+      this.shown = null; this.front = null; this.lastBandLevel = null; this.rainbowLeft = 0;
+      s.level = null; s.band = null; s.front = null; s.recovery = null;
+      s.cloud = ease(s.cloud, 0.38, dt, TAU.cloud);
+      s.wind = ease(s.wind, 0.3, dt, TAU.wind);
+      this.gust = ease(this.gust, 0, dt, TAU.wind);
+      s.gloom = ease(s.gloom, 0, dt, TAU.cloud);
+      s.strikesPerMin = ease(s.strikesPerMin, 0, dt, TAU.cloud);
+      s.strikeKm[0] = ease(s.strikeKm[0], 12, dt, TAU.cloud);
+      s.strikeKm[1] = ease(s.strikeKm[1], 18, dt, TAU.cloud);
+      s.precip = ease(s.precip, 0, dt, TAU.precipDown);
+      s.breaks = ease(s.breaks, 0, dt, 5);
+      s.squall.pos = ease(s.squall.pos, 0, dt, TAU.cloud);
+      s.squall.k = ease(s.squall.k, 0, dt, TAU.cloud);
+    } else {
       if (this.shown == null) { this.snap(input); return s; }
       // W01: a reading far enough from the weather shown sends a front across from the upwind horizon (a
       // clearing line when easing); the local weather turns as it passes overhead. Smaller moves, and reduced
@@ -289,19 +302,21 @@ export class WeatherDirector {
       } else {
         this.shown = ease(this.shown, input.level, dt, TAU.cloud);
       }
-      // a recovery seen during the visit: from ≥ Alert to ≤ Watch
-      const bandLevel = input.band ? DEWS_LEVELS[input.band] : Math.round(input.level);
+      s.level = this.shown;
+      s.front = this.front;
+      // the shown band and the recovery latch follow the eased level, never running ahead of the weather shown
+      const band = bandOfLevel(this.shown);
+      s.band = band;
+      const bandLevel = DEWS_LEVELS[band];
       if (this.lastBandLevel != null && this.lastBandLevel >= 2 && bandLevel <= 1) {
         this.rainbowLeft = RAINBOW_SEC;
         s.recovery = { fromBand: bandOfLevel(this.lastBandLevel), atSec: input.time };
       }
       this.lastBandLevel = bandLevel;
     }
-    s.level = this.shown;
-    s.band = input.band;
-    s.front = this.front;
     if (this.shown != null) {
       const t = targetsForLevel(this.shown, this.targets);
+      this.gust = t.gust;
       // the shown level already eases (TAU.cloud): the deck, gloom and lightning follow it directly
       s.cloud = t.cloud; s.gloom = t.gloom; s.strikesPerMin = t.strikesPerMin;
       s.strikeKm[0] = t.strikeKm[0]; s.strikeKm[1] = t.strikeKm[1];
