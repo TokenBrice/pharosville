@@ -233,6 +233,8 @@ export class HouseFlags {
   private readonly brandAttr: THREE.InstancedBufferAttribute;
   private readonly mat: THREE.ShaderMaterial;
   private n = 0;
+  /** Static per-plume attributes (emblem slot and phase): re-uploaded only when a value changes. */
+  private slotPhaseDirty = true;
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly e = new THREE.Euler(0, 0, 0, "YXZ");
@@ -287,8 +289,8 @@ export class HouseFlags {
     this.q.setFromEuler(this.e);
     this.m.compose(this.p.set(x, y, z), this.q, this.s.set(size, size, size));
     this.mesh.setMatrixAt(this.n, this.m);
-    this.slotAttr.setX(this.n, slot);
-    this.phaseAttr.setX(this.n, phase);
+    if (this.slotAttr.getX(this.n) !== slot) { this.slotAttr.setX(this.n, slot); this.slotPhaseDirty = true; }
+    if (this.phaseAttr.getX(this.n) !== phase) { this.phaseAttr.setX(this.n, phase); this.slotPhaseDirty = true; }
     this.brandAttr.setXYZW(this.n, brand.r, brand.g, brand.b, style + (hi ? FLAG_HI : 0));
     this.n++;
   }
@@ -298,7 +300,10 @@ export class HouseFlags {
     this.mesh.visible = this.n > 0;
     if (!this.n) return;
     this.mesh.instanceMatrix.clearUpdateRanges(); this.mesh.instanceMatrix.addUpdateRange(0, this.n * 16); this.mesh.instanceMatrix.needsUpdate = true;
-    for (const a of [this.slotAttr, this.phaseAttr]) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n); a.needsUpdate = true; }
+    if (this.slotPhaseDirty) {
+      for (const a of [this.slotAttr, this.phaseAttr]) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n); a.needsUpdate = true; }
+      this.slotPhaseDirty = false;
+    }
     this.brandAttr.clearUpdateRanges(); this.brandAttr.addUpdateRange(0, this.n * 4); this.brandAttr.needsUpdate = true;
     (this.mat.uniforms.uLight.value as THREE.Color).copy(light);
     this.mat.uniforms.uWind.value = wind;

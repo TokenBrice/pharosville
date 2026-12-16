@@ -191,7 +191,11 @@ export class LightsSystem implements WorldSystem {
   private readonly bestI = new Int32Array(MAX_POINT);
   private readonly clearColor = new THREE.Color();
   private seenVersion = -1;
+  private seenAttr = -1;
+  private seenIntensity = -1;
   private seenMove = -1;
+  private wetDirty = false;
+  private wetActive = false;
   private pickTimer = 0;
   private clock: MotionClock | null = null;
   private readonly decorativeTime = new THREE.Uniform(0);
@@ -481,6 +485,10 @@ export class LightsSystem implements WorldSystem {
     }
     this.nearWater = new Uint8Array(this.cap);
     this.seenVersion = -1;
+    this.seenAttr = -1;
+    this.seenIntensity = -1;
+    this.seenMove = -1;
+    this.wetActive = false;
   }
 
   /** Is there open water within a few metres of the light (so it can throw a pillar)? */
@@ -508,6 +516,7 @@ export class LightsSystem implements WorldSystem {
     const L = this.store.lights;
     this.ensureCapacity(L.length);
     const P = this.iPos.array as Float32Array, C = this.iCol.array as Float32Array, Q = this.iPar.array as Float32Array;
+    let wetActive = false;
     for (let i = 0; i < L.length; i++) {
       const l = L[i];
       P[i * 3] = l.position.x; P[i * 3 + 1] = l.position.y; P[i * 3 + 2] = l.position.z;
@@ -517,6 +526,7 @@ export class LightsSystem implements WorldSystem {
       (this.iArch.array as Float32Array)[i] = arch ? 1 : 0;
       // an arch lamp throws no pillar (wbArchMirror is its one reflection on the water)
       if (on && this.nearWater[i] === 0) this.nearWater[i] = !arch && this.isNearWater(l.position.x, l.position.z, l.position.y) ? 2 : 1;
+      if (on && this.nearWater[i] === 2) wetActive = true;
       (this.iWet.array as Float32Array)[i] = this.nearWater[i] === 2 ? this.wetDistance(l.position.x, l.position.z) : 0;
       (this.iAna.array as Float32Array)[i] = l.spec.analytic ? 1 : 0;
       C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
@@ -528,6 +538,7 @@ export class LightsSystem implements WorldSystem {
       // w: pool peak (>0) ; negative marks a pillar-thrower (pool peak is re-derived in the pool pass)
       Q[i * 4 + 3] = this.nearWater[i] === 2 && l.kind !== "window" ? -Math.max(l.spec.poolK, 0.001) : l.spec.poolK;
     }
+    if (full) this.wetActive = wetActive;
     for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) g.instanceCount = L.length;
     this.iPos.addUpdateRange(0, L.length * 3); this.iPos.needsUpdate = true;
     if (full) {
@@ -539,17 +550,60 @@ export class LightsSystem implements WorldSystem {
     }
   }
 
+  /** Intensity-only change (hover-lantern fade): refresh the colour attribute without touching pools. */
+  private uploadIntensity(): void {
+    const L = this.store.lights;
+    this.ensureCapacity(L.length);
+    const C = this.iCol.array as Float32Array;
+    for (let i = 0; i < L.length; i++) {
+      const l = L[i];
+      const on = l.alive && l.on;
+      C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
+      C[i * 4 + 3] = on ? Math.max(l.spec.spriteK, 0.001) : 0;
+    }
+    if (L.length > 0) {
+      this.iCol.clearUpdateRanges();
+      this.iCol.addUpdateRange(0, L.length * 4);
+      this.iCol.needsUpdate = true;
+    }
+  }
+
+  private markUploaded(): void {
+    const s = this.store;
+    this.seenVersion = s.version;
+    this.seenAttr = s.attrVersion;
+    this.seenIntensity = s.intensityVersion;
+    this.seenMove = s.moveVersion;
+  }
+
   update(frame: FrameState, ctx: EngineContext): void {
     this.clock ??= new MotionClock(ensureMotionService(ctx));
     this.decorativeTime.value = this.clock.step(frame.delta);
     const s = this.store;
     // the pillar start depends on the view azimuth (fixed in presets; re-derive if it ever changes)
-    if (Math.abs(ctx.rig.yaw - this.wetYaw) > 0.05 || Number.isNaN(this.wetYaw)) { this.wetYaw = ctx.rig.yaw; this.seenVersion = -1; }
+    if (Math.abs(ctx.rig.yaw - this.wetYaw) > 0.05 || Number.isNaN(this.wetYaw)) { this.wetYaw = ctx.rig.yaw; this.wetDirty = true; }
     if (s.version !== this.seenVersion) {
       this.upload(true);
-      this.seenVersion = s.version; this.seenMove = s.moveVersion;
+      this.markUploaded();
+      this.wetDirty = false;
       this.renderPools(ctx);
-    } else if (s.moveVersion !== this.seenMove) {
+    } else if (s.attrVersion !== this.seenAttr) {
+      this.upload(true);
+      this.markUploaded();
+      this.wetDirty = false;
+    } else if (this.wetDirty) {
+      // Yaw only changes wet-pillar start distances (iWet), never the baked pool texture.
+      if (this.wetActive) {
+        this.upload(true);
+        this.markUploaded();
+      }
+      this.wetDirty = false;
+    }
+    if (s.intensityVersion !== this.seenIntensity) {
+      this.uploadIntensity();
+      this.seenIntensity = s.intensityVersion;
+    }
+    if (s.moveVersion !== this.seenMove) {
       this.upload(false);
       this.seenMove = s.moveVersion;
     }

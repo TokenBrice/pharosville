@@ -204,18 +204,25 @@ const REF_RISE = 6.0, REF_SET = 19.85, REF_NOON_EL = 58, REF_NOON_AZ = 160;
  */
 const RISE_PRE = 1.4, RISE_POST = 1.5, SET_PRE = 2.0, SET_POST = 1.2;
 
+const SEASONAL_C = new Float64Array(7);
+const SEASONAL_R = new Float64Array(7);
+const wrapHour = (h: number): number => (h >= 0 && h < 24 ? h : ((h % 24) + 24) % 24);
+
 /** Clock hour → keyframe hour for a seasonal day (piecewise linear: real-hour solar windows, stretched day and night). */
 export function seasonalKeyHour(hour: number, sunrise: number, sunset: number): number {
   const day = Math.max(1, sunset - sunrise), night = 24 - day;
   const kd = Math.min(1, (day * 0.75) / (RISE_POST + SET_PRE)), kn = Math.min(1, (night * 0.75) / (SET_POST + RISE_PRE));
   // anchors in hours since sunrise (clock) and in reference-day key hours, from sunrise round to the next sunrise
-  const c = [0, RISE_POST * kd, day - SET_PRE * kd, day, day + SET_POST * kn, 24 - RISE_PRE * kn, 24];
-  const r = [REF_RISE, REF_RISE + RISE_POST * kd, REF_SET - SET_PRE * kd, REF_SET, REF_SET + SET_POST * kn, REF_RISE + 24 - RISE_PRE * kn, REF_RISE + 24];
-  const h = ((hour - sunrise) % 24 + 24) % 24; // hours since sunrise
+  const c = SEASONAL_C, r = SEASONAL_R;
+  c[0] = 0; c[1] = RISE_POST * kd; c[2] = day - SET_PRE * kd; c[3] = day;
+  c[4] = day + SET_POST * kn; c[5] = 24 - RISE_PRE * kn; c[6] = 24;
+  r[0] = REF_RISE; r[1] = REF_RISE + RISE_POST * kd; r[2] = REF_SET - SET_PRE * kd; r[3] = REF_SET;
+  r[4] = REF_SET + SET_POST * kn; r[5] = REF_RISE + 24 - RISE_PRE * kn; r[6] = REF_RISE + 24;
+  const h = wrapHour(hour - sunrise); // hours since sunrise
   let i = 0;
   while (i < c.length - 2 && h > c[i + 1]) i++;
   const f = (h - c[i]) / Math.max(1e-6, c[i + 1] - c[i]);
-  return (r[i] + f * (r[i + 1] - r[i])) % 24;
+  return wrapHour(r[i] + f * (r[i + 1] - r[i]));
 }
 
 /**
@@ -284,7 +291,7 @@ export class TimeOfDay {
       return;
     }
     if (this.pinned !== null) {
-      this.clockHour = this.speed !== 1 ? (this.pinned + (elapsed * this.speed) / 3600) % 24 : this.pinned;
+      this.clockHour = this.speed !== 1 ? wrapHour(this.pinned + (elapsed * this.speed) / 3600) : this.pinned;
     } else {
       const second = Math.floor(nowMs / 1000);
       if (second !== this.localSecond) {
@@ -292,7 +299,7 @@ export class TimeOfDay {
         this.localDate.setTime(nowMs);
         this.localHour = this.localDate.getHours() + this.localDate.getMinutes() / 60 + this.localDate.getSeconds() / 3600;
       }
-      this.clockHour = (this.localHour + (elapsed * (this.speed - 1)) / 3600) % 24;
+      this.clockHour = wrapHour(this.localHour + (elapsed * (this.speed - 1)) / 3600);
     }
     const sd = this.season;
     this.hour = sd ? seasonalKeyHour(this.clockHour, sd.sunrise, sd.sunset) : this.clockHour;

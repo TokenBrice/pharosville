@@ -43,6 +43,8 @@ export interface WakeService {
 }
 
 const MAX_STAMPS = 2048;
+/** Seconds after the last stamp before the decayed field is considered zero and idle passes are skipped. */
+export const WAKE_IDLE_SECONDS = 30;
 
 const STAMP_VERT = /* glsl */ `
 attribute vec4 sA;
@@ -269,6 +271,12 @@ export class WakeField implements WakeService {
   private liveRT: THREE.WebGLRenderTarget | null;
   private idx = 0;
   private count = 0;
+  /** History may hold non-zero wake data; once decayed to zero, idle frames skip decay/clear passes. */
+  private hasContent = false;
+  /** Seconds elapsed since the last rendered stamp while the history decays. */
+  private idleTime = 0;
+  /** r16f liveRT still holds the previous frame's live wakes and needs one clear. */
+  private liveNeedsClear = false;
   /** PERF: the history decays/diffuses every other frame (on the summed dt); stamps still land every frame */
   private decayDt = 0;
   private frameN = 0;
@@ -448,6 +456,7 @@ export class WakeField implements WakeService {
     const nextLive = mode === "r16f" ? new THREE.WebGLRenderTarget(size, size, rtOpts(THREE.UnsignedByteType, THREE.RGBAFormat)) : null;
     if (nextLive) nextLive.texture.name = "WakeField.Live";
     const nextAll = nextLive ? [...nextHist, nextLive] : nextHist;
+    const keepLiveClear = nextLive !== null && this.liveRT !== null && this.liveNeedsClear;
     const uCopy = this.copy.material.uniforms;
     const uMask = uCopy.uMask.value as THREE.Vector4;
     try {
@@ -478,6 +487,7 @@ export class WakeField implements WakeService {
     this.mode = mode;
     this.hist = nextHist;
     this.liveRT = nextLive;
+    this.liveNeedsClear = keepLiveClear;
     this.decay.material.uniforms.uPrev.value = this.texture;
     (this.decay.material.uniforms.uTexel.value as THREE.Vector2).set(1 / size, 1 / size);
     this.decayRgba.material.uniforms.uPrev.value = this.texture;
@@ -507,6 +517,13 @@ export class WakeField implements WakeService {
    * PERF: the full-field decay pass runs every other frame on the summed dt; stamps still land every frame.
    */
   update(renderer: THREE.WebGLRenderer, dt: number): void {
+    const stamps = this.count > 0;
+    if (!stamps && !this.hasContent) {
+      // Nothing has been stamped and the history/live textures are already zero: skip decay and clears.
+      this.count = 0;
+      return;
+    }
+    if (stamps) { this.hasContent = true; this.idleTime = 0; } else { this.idleTime += dt; }
     this.decayDt += dt;
     const decayNow = (++this.frameN & 1) === 0 || this.decayDt > 0.2;
     const src = this.hist[this.idx], dst = decayNow ? this.hist[1 - this.idx] : src;
@@ -556,12 +573,18 @@ export class WakeField implements WakeService {
         }
       }
       if (this.liveRT) {
-        renderer.setRenderTarget(this.liveRT);
-        renderer.setClearColor(0x000000, 0);
-        renderer.clear(true, false, false);
         if (this.count > 0) {
+          renderer.setRenderTarget(this.liveRT);
+          renderer.setClearColor(0x000000, 0);
+          renderer.clear(true, false, false);
+          this.liveNeedsClear = true;
           this.mesh.material = this.liveMat;
           renderer.render(this.scene, this.cam);
+        } else if (this.liveNeedsClear) {
+          renderer.setRenderTarget(this.liveRT);
+          renderer.setClearColor(0x000000, 0);
+          renderer.clear(true, false, false);
+          this.liveNeedsClear = false;
         }
       }
     } finally {
@@ -571,6 +594,12 @@ export class WakeField implements WakeService {
     }
     if (decayNow) this.idx = 1 - this.idx;
     this.count = 0;
+    if (!stamps && this.idleTime >= WAKE_IDLE_SECONDS) {
+      this.hasContent = false;
+      this.idleTime = 0;
+      this.decayDt = 0;
+      this.liveNeedsClear = false;
+    }
   }
 
   /** Tab return: no orphaned trails survive a UTC pose reconciliation. */
@@ -587,6 +616,7 @@ export class WakeField implements WakeService {
       renderer.setRenderTarget(target);
     }
     this.count = 0; this.decayDt = 0;
+    this.hasContent = false; this.idleTime = 0; this.liveNeedsClear = false;
   }
 
   dispose(): void {

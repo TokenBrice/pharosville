@@ -267,7 +267,7 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
   }
   // flow hour: judged once per new closed hour, on a current mint/burn reading; the first one seen is the baseline
   const mb = next.endpoints.mintBurn, fh = next.flowHour;
-  if (mb?.current && fh) {
+  if (mb?.current && fh && fh.complete) {
     if (state.flowHourTs != null && fh.hourTs > state.flowHourTs) {
       const ev = flowHourEvent(fh, next.atMs);
       if (ev) events.push(ev);

@@ -83,12 +83,20 @@ export interface LightRecord {
 export class LightsStore implements LightsService {
   readonly lights: LightRecord[] = [];
   private readonly free: number[] = [];
-  /** Bumped on add/remove/on-off/static moves: the pool projection and attributes re-upload. */
+  /** Bumped when a pooled light's baked-pool contribution changes: the pool projection re-renders and attributes re-upload. */
   version = 0;
-  /** Bumped on setPosition only (attributes re-upload, pools untouched). */
+  /** Bumped on non-pooled add/remove/on-off: full attribute re-upload only, no pool repaint. */
+  attrVersion = 0;
+  /** Bumped on setIntensity only: colour/sprite attribute update, no pool repaint. */
+  intensityVersion = 0;
+  /** Bumped on setPosition of non-pooled lights only (position attribute re-upload, pools untouched). */
   moveVersion = 0;
   /** The lamplighting wave's parameters (the lights system keeps them current). */
   readonly wave: LampWaveParams = { x: 0, z: 0, footY: 0, rMin: 20, rMax: 400, hTop: 92, spread: 0, fromEdge: 0 };
+
+  private isPooled(l: LightRecord): boolean {
+    return l.spec.pool > 0 && l.radius > 0;
+  }
 
   rankOf(id: number): number {
     const l = this.lights[id];
@@ -110,19 +118,22 @@ export class LightsStore implements LightsService {
     };
     const id = this.free.length ? this.free.pop()! : this.lights.length;
     this.lights[id] = rec;
-    this.version++;
+    if (this.isPooled(rec)) this.version++; else this.attrVersion++;
     return id;
   }
 
   setOn(id: number, on: boolean): void {
     const l = this.lights[id];
-    if (l && l.alive && l.on !== on) { l.on = on; this.version++; }
+    if (l && l.alive && l.on !== on) {
+      l.on = on;
+      if (this.isPooled(l)) this.version++; else this.attrVersion++;
+    }
   }
 
   setIntensity(id: number, k: number): void {
     const l = this.lights[id];
     const v = Math.min(1, Math.max(0, k));
-    if (l && l.alive && l.k !== v) { l.k = v; this.version++; }
+    if (l && l.alive && l.k !== v) { l.k = v; this.intensityVersion++; }
   }
 
   remove(id: number): void {
@@ -130,14 +141,14 @@ export class LightsStore implements LightsService {
     if (!l || !l.alive) return;
     l.alive = false; l.on = false;
     this.free.push(id);
-    this.version++;
+    if (this.isPooled(l)) this.version++; else this.attrVersion++;
   }
 
   setPosition(id: number, p: THREE.Vector3Like | [number, number, number]): void {
     const l = this.lights[id];
     if (!l || !l.alive) return;
     if (Array.isArray(p)) l.position.set(p[0], p[1], p[2]); else l.position.set(p.x, p.y, p.z);
-    if (l.spec.pool > 0 && l.radius > 0) this.version++; else this.moveVersion++;
+    if (this.isPooled(l)) this.version++; else this.moveVersion++;
   }
 }
 

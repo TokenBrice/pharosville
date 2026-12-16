@@ -185,6 +185,10 @@ export function createWoodblockTarget(width: number, height: number, lite: boole
   return rt;
 }
 
+function isRenderableObject(o: THREE.Object3D): boolean {
+  return !!((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite);
+}
+
 export class WoodblockMRTPass extends Pass {
   private targetRT: THREE.WebGLRenderTarget;
   private liteMode = false;
@@ -194,6 +198,23 @@ export class WoodblockMRTPass extends Pass {
   private readonly overlayObjs: THREE.Object3D[] = [];
   private worldScene: THREE.Scene;
   private worldCamera: THREE.Camera;
+  /** Cached scene partition structure; rebuilt only when nodes are added/removed/reparented. */
+  private cacheScene: THREE.Scene | null = null;
+  private readonly cachedNodes: THREE.Object3D[] = [];
+  private readonly cachedParents: Array<THREE.Object3D | null> = [];
+  private cachedChildCounts = new Uint32Array(0);
+  private readonly renderables: THREE.Object3D[] = [];
+  private readonly walkStack: THREE.Object3D[] = [];
+  private savedBeforeRender: THREE.Object3D["onBeforeRender"] | null = null;
+  /** Test/diagnostic count of structure cache rebuilds. */
+  private structureRebuilds = 0;
+  private readonly beforeRenderHandler = (...args: Parameters<THREE.Object3D["onBeforeRender"]>): void => {
+    const overlays = this.overlayObjs;
+    for (let i = 0; i < overlays.length; i++) overlays[i]!.visible = true;
+    const before = this.savedBeforeRender;
+    if (before) before.apply(this.worldScene, args);
+    this.partition();
+  };
   /** Dashed hidden-line keylines, drawn against the blitted opaque depth (PostChain.enableWoodblock installs it). */
   keyline: { pass: HiddenKeylinePass; signals: THREE.Scene } | null = null;
 
@@ -218,7 +239,14 @@ export class WoodblockMRTPass extends Pass {
   get inkTexture(): THREE.Texture | null { return this.targetRT.textures.length > 1 ? this.targetRT.textures[1] : null; }
   get depthTexture(): THREE.DepthTexture { return this.targetRT.depthTexture!; }
 
-  override set mainScene(scene: THREE.Scene) { this.worldScene = scene; }
+  override set mainScene(scene: THREE.Scene) {
+    this.worldScene = scene;
+    this.cacheScene = null;
+    this.cachedNodes.length = 0;
+    this.cachedParents.length = 0;
+    this.cachedChildCounts = new Uint32Array(0);
+    this.renderables.length = 0;
+  }
   override set mainCamera(camera: THREE.Camera) { this.worldCamera = camera; }
 
   /** Low tier: RT0 + depth only (true when the attachment layout changed). */
@@ -245,6 +273,71 @@ export class WoodblockMRTPass extends Pass {
     if (this.targetRT.width !== w || this.targetRT.height !== h) this.targetRT.setSize(w, h);
   }
 
+  private ensureStructure(): void {
+    const nodes = this.cachedNodes, parents = this.cachedParents;
+    if (this.cacheScene === this.worldScene && nodes.length > 0 && nodes[0] === this.worldScene) {
+      const counts = this.cachedChildCounts;
+      let valid = true;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i]!;
+        if (node.parent !== parents[i] || node.children.length !== counts[i]) { valid = false; break; }
+      }
+      if (valid) return;
+    }
+    this.rebuildStructure();
+  }
+
+  private rebuildStructure(): void {
+    this.structureRebuilds++;
+    const nodes = this.cachedNodes, parents = this.cachedParents, renderables = this.renderables, stack = this.walkStack;
+    nodes.length = 0; parents.length = 0; renderables.length = 0; stack.length = 0;
+    stack.push(this.worldScene);
+    while (stack.length > 0) {
+      const o = stack.pop()!;
+      nodes.push(o);
+      parents.push(o.parent);
+      const ch = o.children;
+      for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i]!);
+      if (isRenderableObject(o)) renderables.push(o);
+    }
+    const counts = new Uint32Array(nodes.length);
+    for (let i = 0; i < nodes.length; i++) counts[i] = nodes[i]!.children.length;
+    this.cachedChildCounts = counts;
+    this.cacheScene = this.worldScene;
+  }
+
+  private isVisibleInScene(o: THREE.Object3D): boolean {
+    let node: THREE.Object3D | null = o;
+    while (node) {
+      if (!node.visible) return false;
+      if (node === this.worldScene) return true;
+      node = node.parent;
+    }
+    return false;
+  }
+
+  /** Filter the cached renderables into visible MRT / overlay lists, hiding overlays for Pass A. */
+  private partition(): void {
+    this.ensureStructure();
+    const mrt = this.mrtObjs, overlays = this.overlayObjs;
+    mrt.length = 0; overlays.length = 0;
+    const renderables = this.renderables;
+    for (let i = 0; i < renderables.length; i++) {
+      const o = renderables[i]!;
+      if (!this.isVisibleInScene(o)) continue;
+      const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!mat) continue;
+      let isMrt = true;
+      if (Array.isArray(mat)) {
+        for (let j = 0; j < mat.length; j++) {
+          if (mat[j]?.userData?.wbMrt !== true) { isMrt = false; break; }
+        }
+      } else isMrt = mat.userData?.wbMrt === true;
+      if (isMrt) mrt.push(o); else overlays.push(o);
+    }
+    for (let i = 0; i < overlays.length; i++) overlays[i]!.visible = false;
+  }
+
   override render(renderer: THREE.WebGLRenderer, inputBuffer: THREE.WebGLRenderTarget | null): void {
     if (inputBuffer && (inputBuffer.width !== this.targetRT.width || inputBuffer.height !== this.targetRT.height)) {
       this.setSize(inputBuffer.width, inputBuffer.height);
@@ -258,42 +351,24 @@ export class WoodblockMRTPass extends Pass {
     const mrt = this.mrtObjs, overlays = this.overlayObjs;
     mrt.length = 0; overlays.length = 0;
     const split = !this.liteMode;
-    const walk = (o: THREE.Object3D) => {
-      if (!o.visible) return;
-      const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if (mat && ((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite)) {
-        const isMrt = Array.isArray(mat) ? mat.every((m) => m.userData?.wbMrt === true) : mat.userData?.wbMrt === true;
-        if (isMrt) mrt.push(o); else overlays.push(o);
-      }
-      const ch = o.children;
-      for (let i = 0; i < ch.length; i++) walk(ch[i]);
-    };
-    const partition = () => {
-      mrt.length = 0; overlays.length = 0;
-      walk(this.worldScene);
-      for (let i = 0; i < overlays.length; i++) overlays[i].visible = false;
-    };
     const origBeforeRender = this.worldScene.onBeforeRender;
     try {
       // Pass A: render woodblock MRT writers into RT0 + RT1 + depth (lite mode renders whole scene into RT0 + depth).
       // No legacy static depth prepass runs here: v3 has no hb_kit/terrain predepth contributors (the woodblock shader
       // uses viewMatrix * modelMatrix, unlike the legacy kitDepth modelViewMatrix proxy), so Low clears its own target.
       if (split) {
-        partition();
+        this.partition();
         // SunRig.finalize() runs inside scene.onBeforeRender and may flip single-output overlays (e.g. ContactShadows)
         // visible right before Three.js builds render lists. Re-partition immediately after so they wait for Pass B.
-        this.worldScene.onBeforeRender = (...args) => {
-          for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
-          origBeforeRender.apply(this.worldScene, args);
-          partition();
-        };
+        this.savedBeforeRender = origBeforeRender;
+        this.worldScene.onBeforeRender = this.beforeRenderHandler;
       }
       renderer.setRenderTarget(target);
       renderer.clear(true, true, false);
       renderer.autoClear = false;
       renderer.setRenderTarget(target);
       renderer.render(this.worldScene, this.worldCamera);
-      if (split) this.worldScene.onBeforeRender = origBeforeRender;
+      if (split) { this.worldScene.onBeforeRender = origBeforeRender; this.savedBeforeRender = null; }
       // Blit RT0 + exact scene depth into the single-attachment composer inputBuffer.
       renderer.setRenderTarget(this.renderToScreen ? null : inputBuffer);
       renderer.render(this.scene, this.camera);
@@ -312,6 +387,7 @@ export class WoodblockMRTPass extends Pass {
       }
     } finally {
       this.worldScene.onBeforeRender = origBeforeRender;
+      this.savedBeforeRender = null;
       for (let i = 0; i < overlays.length; i++) overlays[i].visible = true;
       for (let i = 0; i < mrt.length; i++) mrt[i].visible = true;
       mrt.length = 0; overlays.length = 0;
@@ -323,6 +399,11 @@ export class WoodblockMRTPass extends Pass {
   }
 
   override dispose(): void {
+    this.cachedNodes.length = 0;
+    this.cachedParents.length = 0;
+    this.cachedChildCounts = new Uint32Array(0);
+    this.renderables.length = 0;
+    this.cacheScene = null;
     this.targetRT.dispose();
     this.targetRT.depthTexture?.dispose();
     this.blit.dispose();

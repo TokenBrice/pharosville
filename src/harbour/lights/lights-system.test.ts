@@ -167,6 +167,94 @@ describe("B11 pool resizing", () => {
   });
 });
 
+describe("lights dirty tracking: hover fades and yaw do not repaint the baked pool", () => {
+  const frame = { elapsed: 0, delta: 0, nowMs: 0 };
+
+  it("bumps the pool version only for pooled-light changes and updates intensity colours without a repaint", () => {
+    const { ctx } = lightContext();
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const store = getLightsStore(ctx);
+    const renderer = ctx.renderer as unknown as { render: ReturnType<typeof vi.fn> };
+    lights.update(frame, ctx); // first frame bakes the empty pool once
+    renderer.render.mockClear();
+
+    // Non-pooled lights upload attributes without bumping the baked-pool version.
+    const riding = store.add("riding", [1, 2, 3]);
+    expect(store.version).toBe(0);
+    expect(store.attrVersion).toBe(1);
+    lights.update(frame, ctx);
+    expect(renderer.render).not.toHaveBeenCalled();
+    store.setOn(riding, false);
+    expect(store.version).toBe(0);
+    expect(store.attrVersion).toBe(2);
+    lights.update(frame, ctx);
+    expect(renderer.render).not.toHaveBeenCalled();
+
+    // A pooled hover lantern's fade changes only the colour attribute: no 2048² pool repaint per frame.
+    const hover = store.add("lamp", [2, 5, 2], "#FFC27A", 3.2);
+    expect(store.version).toBe(1);
+    lights.update(frame, ctx);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+    renderer.render.mockClear();
+    const col = (lights as unknown as { iCol: THREE.InstancedBufferAttribute }).iCol;
+    const base = store.lights[hover]!.color;
+    for (const k of [0.25, 0.5, 0.75, 1]) {
+      store.setIntensity(hover, k);
+      expect(store.version).toBe(1);
+      expect(store.intensityVersion).toBeGreaterThan(0);
+      lights.update(frame, ctx);
+      expect(renderer.render).not.toHaveBeenCalled();
+      expect(col.getX(hover)).toBeCloseTo(base.r * k, 5);
+      expect(col.getY(hover)).toBeCloseTo(base.g * k, 5);
+      expect(col.getZ(hover)).toBeCloseTo(base.b * k, 5);
+    }
+    // A pooled move still repaints the baked pool.
+    store.setPosition(hover, [4, 5, 2]);
+    expect(store.version).toBe(2);
+    lights.update(frame, ctx);
+    expect(renderer.render).toHaveBeenCalledTimes(1);
+    lights.dispose(ctx);
+  });
+
+  it("refreshes wet-pillar distances on yaw changes without repainting the pool, and skips when no wet lights are active", () => {
+    const { ctx } = lightContext();
+    ctx.services.set("ground", {
+      texture: new THREE.DataTexture(new Uint8Array(4), 1, 1), bounds: [-200, -200, 200, 200],
+      heightAt: (x: number) => (x > 1 ? 4 : -2),
+    } as never);
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const store = getLightsStore(ctx);
+    const renderer = ctx.renderer as unknown as { render: ReturnType<typeof vi.fn> };
+    const wet = store.add("lamp", [2, 4, 0]);
+    ctx.rig.yaw = -Math.PI / 2;
+    lights.update(frame, ctx);
+    renderer.render.mockClear();
+    const iWet = (lights as unknown as { iWet: THREE.InstancedBufferAttribute }).iWet;
+    expect(iWet.getX(wet)).toBeGreaterThan(0);
+    ctx.rig.yaw = Math.PI / 2;
+    lights.update(frame, ctx);
+    expect(iWet.getX(wet)).toBe(0);
+    expect(renderer.render).not.toHaveBeenCalled(); // yaw alone never repaints the pool
+
+    // With no near-water light active, a yaw change does no upload or repaint either.
+    const dry = lightContext();
+    const dryLights = new LightsSystem();
+    dryLights.init(dry.ctx);
+    const dryStore = getLightsStore(dry.ctx);
+    dryStore.add("lamp", [0, 4, 0]);
+    dryLights.update(frame, dry.ctx);
+    const dryRenderer = dry.ctx.renderer as unknown as { render: ReturnType<typeof vi.fn> };
+    dryRenderer.render.mockClear();
+    dry.ctx.rig.yaw = -Math.PI / 2;
+    dryLights.update(frame, dry.ctx);
+    expect(dryRenderer.render).not.toHaveBeenCalled();
+    dryLights.dispose(dry.ctx);
+    lights.dispose(ctx);
+  });
+});
+
 it("freezes the pillar's decorative clock after settling without sharing the live engine clock", () => {
   const { ctx } = lightContext(), lights = new LightsSystem();
   lights.init(ctx);
