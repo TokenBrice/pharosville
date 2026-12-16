@@ -67,8 +67,8 @@ function commit(revision: number, boats: number) {
   engine().ctx.services.set("model", { hasFleet: true, boats: Array.from({ length: boats }) } as unknown as ServiceMap["model"]);
   Object.assign(readiness(), { revision, boats, prepared: true });
 }
-async function frame(revision = 0, boats = 0) {
-  await act(async () => { engine().render({ revision, boats }); });
+async function frame(revision = 0, boats = 0, drawn?: number) {
+  await act(async () => { engine().render({ revision, boats, ...(drawn === undefined ? {} : { drawn }) }); });
 }
 async function advance(ms: number) { await act(async () => { vi.advanceTimersByTime(ms); }); }
 
@@ -215,6 +215,23 @@ describe("composer-completed arrival reveal", () => {
     await advance(1);
     expect(host.querySelector(".pv-arrival")).toBeNull();
     expect(harness.preload).toHaveBeenCalledOnce();
+  });
+
+  it("reveals after a failed full-pose frame when a later frame culls boats but drawn matches readiness", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await mount();
+    commit(2, 12);
+    // The first full-pose frame never reaches onRendered (the engine absorbs up to two failed frames);
+    // culling on the following frames lowers `boats`, while `drawn` retains the revision's proof.
+    await frame(2, 4, 12);
+    expect(shown()).toBe(true);
+    expect(status()).toBe("The harbour is live.");
+    expect(warn).not.toHaveBeenCalled();
+    await advance(3000);
+    expect(shown()).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+    expect(harness.preload).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it("holds pending data for 2 seconds from first render, then reveals boatless until one complete fleet arrives", async () => {

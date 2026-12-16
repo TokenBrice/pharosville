@@ -14,7 +14,7 @@
  * the clock runs on from where it was held (it then lags wall time by the pause), so nothing jumps.
  * The model and its freshness always read the real clock.
  */
-import { fleetPreparation, type PreparedFleet } from "../fleet/preparation";
+import { fleetPreparation, workerPlanFingerprint, type PreparedFleet } from "../fleet/preparation";
 import { isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, SimulationStatus, WorldSystem } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
@@ -29,9 +29,12 @@ import { SimDebugMarkers } from "./debug-markers";
 import { warmLegsOffThread, type WarmLegs } from "./warm-legs";
 import { loadSdfImage } from "../ocean/sdf-image";
 import { ensureMotionService } from "../ui/services";
+import type { PharosVilleApiEndpointKey } from "@shared/types/pharosville-endpoint-keys";
 
 /** Re-evaluate freshness this often even without new payloads (a silent feed must turn stale). */
 const TRUTH_RECHECK_MS = 30_000;
+/** Only these arrivals change the fleet's structure/plan; the other five are content refreshments. */
+const STRUCTURAL_ENDPOINTS: ReadonlySet<PharosVilleApiEndpointKey> = new Set(["stablecoins", "pegSummary"]);
 
 export interface SimulationClock { shift(ms: number): void; now(): number }
 
@@ -84,8 +87,12 @@ export class DataSystem implements WorldSystem {
   readonly status: SimulationStatus = { unavailable: false, phase: "starting", reason: null, attempt: 0, nextRetryAtMs: null, message: "", retry: () => {} };
   /** Last installed snapshots retain their original ages if the worker becomes unavailable. */
   private installedPayloads: HarbourPayloads | null = null;
-  private revision = 0;
-  private consumedRevision = 0;
+  private structuralRevision = 0;
+  private contentRevision = 0;
+  private appliedStructuralRevision = 0;
+  private appliedContentRevision = 0;
+  private consumedStructuralRevision = 0;
+  private firstRendered = false;
   private preparedPose = false;
   private refilling = false;
   private nextRefill = 0;
@@ -131,7 +138,17 @@ export class DataSystem implements WorldSystem {
     this.unsubMotion = motion.subscribe(hold);
     // the payloads are asked for first: the round trip overlaps the SDF decode and everything after it
     const feed = this.feed = new HarbourFeed();
-    feed.subscribe(() => { this.dirty = true; this.revision++; this.fleetAbort?.abort(); this.queuePreparation(ctx); });
+    feed.subscribe((_payloads, key) => {
+      // Unknown keys from older callers are structural: never soften cancellation by guessing.
+      if (key === undefined || STRUCTURAL_ENDPOINTS.has(key)) {
+        this.structuralRevision++;
+        this.fleetAbort?.abort();
+      } else {
+        this.contentRevision++;
+      }
+      this.dirty = true;
+      this.queuePreparation(ctx);
+    });
     ctx.services.set("feed", feed);
     void feed.start();
     // the island's real coastline, from the baked sea SDF (the same bytes for every viewer)
@@ -140,6 +157,7 @@ export class DataSystem implements WorldSystem {
     const startWarm = this.restartWarm = () => {
       this.fleetAbort?.abort();
       const generation = ++this.generation;
+      this.structuralRevision++;
       this.warm?.stop();
       this.warmed = false; this.workerFailed = false; this.preparing = false; this.refilling = false; this.nextRefill = 0; this.workerPlanKey = ""; this.dirty = true;
       const current = () => this.feed === feed && this.generation === generation;
@@ -187,7 +205,7 @@ export class DataSystem implements WorldSystem {
 
   private workerUnavailable(ctx: EngineContext, feed: HarbourFeed, error: unknown): void {
     if (this.feed !== feed || this.workerFailed) return;
-    this.warmed = false; this.workerFailed = true; this.dirty = true; this.fleetAbort?.abort();
+    this.warmed = false; this.workerFailed = true; this.dirty = true; this.structuralRevision++; this.fleetAbort?.abort();
     this.warm?.stop();
     this.status.unavailable = this.installedPayloads === null;
     this.status.reason = error instanceof Error && "reason" in error && error.reason === "timeout" ? "timeout" : "crash";
@@ -233,6 +251,10 @@ export class DataSystem implements WorldSystem {
     if (!this.sim || !this.feed || (!this.warmed && !this.workerFailed) || this.preparing || this.queued !== undefined || !this.dirty) return;
     // Only eligibility + depeg state gate the first fleet. Error snapshots count as settled.
     if (!this.feed.payloads.stablecoins || !this.feed.payloads.pegSummary) return;
+    // Content-only refreshes must not race the first committed fleet before it has rendered:
+    // structural rebuilds and worker recovery still run immediately.
+    if (!this.firstRendered && this.structuralRevision === this.appliedStructuralRevision
+      && this.contentRevision !== this.appliedContentRevision) return;
     this.queued = window.setTimeout(() => {
       this.queued = undefined;
       void this.prepare(ctx);
@@ -247,47 +269,55 @@ export class DataSystem implements WorldSystem {
     const recovering = this.workerFailed;
     this.preparing = true;
     this.dirty = false;
-    let revision = this.revision;
+    let structural = this.structuralRevision;
+    let content = this.contentRevision;
     // Worker loss holds the last coherent fleet, but its original snapshots must still age.
     // This is freshness-only playback, never a replacement main-thread planning fallback.
-    const payloads = this.workerFailed ? this.installedPayloads! : feed.payloads;
-    const modelAt = () => {
+    const snapshotPayloads = (): HarbourPayloads => (this.workerFailed ? { ...this.installedPayloads! } : { ...feed.payloads });
+    let payloads = snapshotPayloads();
+    const modelAt = (captured: HarbourPayloads) => {
       const now = Date.now();
-      const m = buildHarbourModel(payloads, this.simNow(now), { pieredChains: harbourChains(layout), truthNowMs: now });
+      const m = buildHarbourModel(captured, this.simNow(now), { pieredChains: harbourChains(layout), truthNowMs: now });
       return import.meta.env.DEV && this.devEvent ? this.stageDevEvent(m) : m;
     };
     let fleet: PreparedFleet | undefined;
     let controller: AbortController | undefined;
     let phase: "model-build" | "worker" | "fleet" = "model-build";
     try {
-      let model = modelAt();
+      let model = modelAt(payloads);
+      const fingerprint = workerPlanFingerprint(model);
       phase = "worker";
-      const planning = !recovering && model.boats.length > 0 && (model.planKey !== sim.plan.key || this.workerPlanKey !== model.planKey);
+      const planning = !recovering && model.boats.length > 0 && (model.planKey !== sim.plan.key || this.workerPlanKey !== fingerprint);
       const prepared = planning ? await warm.prepare(model, this.simClock(Date.now()), sim.knownPlainPaths()) : undefined;
-      if (this.feed !== feed || this.sim !== sim || this.generation !== generation || this.workerFailed !== recovering || revision < this.consumedRevision) return;
-      if (prepared) this.workerPlanKey = model.planKey;
+      if (this.feed !== feed || this.sim !== sim || this.generation !== generation || this.workerFailed !== recovering || structural < this.consumedStructuralRevision) return;
+      if (prepared) this.workerPlanKey = fingerprint;
       // Never publish an unseen intermediate structural model or replay its transitions.
       // Optional arrivals with identical planning inputs coalesce without restarting allocation.
       // (Only the worker's wait lets newer payloads arrive: without it the first build is already the latest.)
       if (planning) {
         phase = "model-build";
-        const latest = modelAt();
-        if (latest.planKey !== model.planKey) { this.dirty = true; return; }
-        model = latest;
+        const latestSnapshot = snapshotPayloads();
+        const latest = modelAt(latestSnapshot);
+        if (workerPlanFingerprint(latest) !== fingerprint) { this.dirty = true; return; }
+        model = latest; payloads = latestSnapshot;
+        structural = this.structuralRevision;
+        content = this.contentRevision;
       }
-      revision = this.revision;
       phase = "fleet";
       controller = this.fleetAbort = new AbortController();
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
       fleet = await fleetPreparation(ctx).prepareFleet(model, prepared, this.readiness.revision + 1, signal);
-      if (signal.aborted || this.feed !== feed || this.generation !== generation || revision !== this.revision || this.workerFailed !== recovering) { this.dirty = true; return; }
+      if (signal.aborted || this.feed !== feed || this.generation !== generation || structural !== this.structuralRevision || this.workerFailed !== recovering) { this.dirty = true; return; }
+      const newerContent = this.contentRevision !== content;
       sim.setModel(model, this.simClock(Date.now()), prepared, this.heldAt !== null);
       sim.poseAt(this.simClock(Date.now())); // boundary misses/transition paths are owned by this task
       fleet.commit();
       this.preparedPose = true;
-      this.consumedRevision = revision;
-      this.dirty = false;
-      this.installedPayloads = { ...payloads };
+      this.consumedStructuralRevision = structural;
+      this.appliedStructuralRevision = structural;
+      this.appliedContentRevision = content;
+      this.dirty = newerContent;
+      this.installedPayloads = payloads;
       this.lastBuild = Date.now();
       this.truthSig = Object.values(model.truth).map((t) => t.state).join();
       ctx.services.set("model", model);
@@ -348,7 +378,7 @@ export class DataSystem implements WorldSystem {
     this.sim.model = import.meta.env.DEV && this.devEvent ? this.stageDevEvent(model) : model;
     ctx.services.set("model", this.sim.model);
     this.truthSig = sig;
-    this.dirty = true; this.revision++;
+    this.dirty = true; this.structuralRevision++;
     this.fleetAbort?.abort(); // an older render candidate must not republish unaged readings
   }
 
@@ -377,14 +407,18 @@ export class DataSystem implements WorldSystem {
   update(frame: FrameState, ctx: EngineContext): void {
     const sim = this.sim;
     if (!sim) return;
+    if (!this.firstRendered && this.readiness.prepared) {
+      const rendered = ctx.services.get("fleet-frame");
+      if (rendered?.revision === this.readiness.revision && (rendered.drawn ?? rendered.boats) === this.readiness.boats) this.firstRendered = true;
+    }
     if (this.returning && !document.hidden) this.recheckReturnTruth(ctx, frame.nowMs);
-    if (this.devEvent && !this.devEvent.fired && Date.now() >= this.devEvent.at) { this.devEvent.fired = true; this.dirty = true; this.revision++; }
+    if (this.devEvent && !this.devEvent.fired && Date.now() >= this.devEvent.at) { this.devEvent.fired = true; this.dirty = true; this.structuralRevision++; }
     if (this.readiness.prepared && !this.dirty && frame.nowMs - this.lastBuild > TRUTH_RECHECK_MS && this.feed) {
       // a silent feed must still age into stale: re-check freshness (cheap), rebuild only on a change
       this.lastBuild = frame.nowMs;
       const payloads = this.workerFailed ? this.installedPayloads ?? this.feed.payloads : this.feed.payloads;
       const sig = Object.values(allTruth(payloads, frame.nowMs)).map((t) => t.state).join(); // freshness uses wall time
-      if (sig !== this.truthSig) { this.dirty = true; this.revision++; }
+      if (sig !== this.truthSig) { this.dirty = true; this.structuralRevision++; }
     }
     if (this.dirty) this.queuePreparation(ctx);
     let holdReturn = this.returning;
@@ -442,7 +476,9 @@ export class DataSystem implements WorldSystem {
     this.returning = false; this.returnFadeAt = null; this.returnReconciled = false;
     Object.assign(this.status, { unavailable: false, phase: "starting", reason: null, attempt: 0, nextRetryAtMs: null, message: "", retry: () => {} });
     this.readiness.prepared = false; this.readiness.boats = 0; this.readiness.revision = 0;
-    this.revision = 0; this.consumedRevision = 0;
+    this.structuralRevision = 0; this.contentRevision = 0;
+    this.appliedStructuralRevision = 0; this.appliedContentRevision = 0; this.consumedStructuralRevision = 0;
+    this.firstRendered = false;
     ctx.services.delete("feed");
     ctx.services.delete("sim");
     ctx.services.delete("model");

@@ -113,6 +113,18 @@ function prepareProxyResponseForCache(response: Response, maxAgeSec: number): Re
   return new Response(prepared.body, { status: prepared.status, statusText: prepared.statusText, headers });
 }
 
+function proxyResponseFor(upstream: Response, maxAgeSec: number): Response {
+  return prepareProxyResponseForCache(new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: copyForwardedHeaders(upstream),
+  }), maxAgeSec);
+}
+
+function hasCurrentProjectionEpoch(response: Response | undefined): response is Response {
+  return response?.headers.get("etag")?.startsWith(`"${PHAROSVILLE_PROJECTION_EPOCH}-`) === true;
+}
+
 /** GET validators use weak comparison, including lists and the wildcard. */
 function conditionalResponse(request: Request, response: Response): Response {
   const condition = request.headers.get("if-none-match");
@@ -162,6 +174,36 @@ async function staleLastGoodResponse(entry: LastGoodEdgeEntry): Promise<Response
     new Response(response.body, { status: 200, statusText: "OK", headers }),
     API_SECURITY_RESPONSE_HEADERS,
   );
+}
+
+/**
+ * Stale-while-revalidate keeps the response instant on a fresh-cache miss while one background
+ * owner fetches upstream and refreshes both cache copies. Only a complete successful refresh
+ * replaces them: failures, 4xx and 5xx leave the last-good copy in place.
+ */
+async function refreshEdgeCacheInBackground(
+  context: PagesContext,
+  cache: EdgeCache | null,
+  cacheKey: Request,
+  lastGoodCacheKey: Request,
+  base: string,
+  apiKey: string,
+  endpoint: NonNullable<ReturnType<typeof getAllowedEndpoint>>,
+  url: URL,
+): Promise<void> {
+  const upstream = await fetchUpstream(buildUpstreamUrl(base, url), apiKey, endpoint.key);
+  if (!upstream.ok) {
+    logUpstreamFailure(context, endpoint.path, upstream);
+    return;
+  }
+  if (upstream.response.status >= 500) return;
+  const response = proxyResponseFor(upstream.response, endpoint.cacheTtlSec);
+  if (/\b(?:no-store|private)\b/i.test(response.headers.get("cache-control") ?? "")) return;
+  const writes: Promise<unknown>[] = [];
+  const writeContext = { waitUntil: (promise: Promise<unknown>) => { writes.push(promise); } };
+  maybeStoreJsonEdgeCache(writeContext, cache, cacheKey, response);
+  maybeStoreLastGoodEdgeCache(writeContext, cache, lastGoodCacheKey, response);
+  await Promise.all(writes);
 }
 
 function maybeStoreEdgeCache(
@@ -273,33 +315,38 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     reportEdgeCacheFailure("normal-read", error);
     return undefined;
   });
-  if (cached?.headers.get("etag")?.startsWith(`"${PHAROSVILLE_PROJECTION_EPOCH}-`)) {
+  if (hasCurrentProjectionEpoch(cached)) {
     return finish(withSecurityHeaders(conditionalResponse(context.request, cached), API_SECURITY_RESPONSE_HEADERS), { source: "cache" });
   }
 
   const lastGoodCacheKey = buildLastGoodCacheKey(epochUrl, CACHE_KEY_ORIGIN);
+  const lastGood = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
+  if (lastGood && hasCurrentProjectionEpoch(lastGood.response)) {
+    const refresh = refreshEdgeCacheInBackground(context, cache, cacheKey, lastGoodCacheKey, base, apiKey, endpoint, url)
+      .catch((error) => reportEdgeCacheFailure("swr-refresh", error));
+    if (context.waitUntil) context.waitUntil(refresh);
+    else void refresh;
+    return finish(await staleLastGoodResponse(lastGood), { source: "cache" });
+  }
+
   const upstream = await fetchUpstream(buildUpstreamUrl(base, url), apiKey, endpoint.key);
   if (!upstream.ok) {
     logUpstreamFailure(context, endpoint.path, upstream);
-    const lastGood = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
-    return finish(lastGood?.response.headers.get("etag")?.startsWith(`"${PHAROSVILLE_PROJECTION_EPOCH}-`)
-      ? await staleLastGoodResponse(lastGood)
+    const fallback = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
+    return finish(fallback && hasCurrentProjectionEpoch(fallback.response)
+      ? await staleLastGoodResponse(fallback)
       : jsonError("PharosVille API upstream request failed", 502), { source: "upstream", errorKind: upstream.errorKind, upstreamStatus: 502 });
   }
 
   // An upstream 5xx is the same outage from the visitor's side. A 4xx is not —
   // that is an answer about the request, and forwarding it stays honest.
   if (upstream.response.status >= 500) {
-    const lastGood = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
-    if (lastGood?.response.headers.get("etag")?.startsWith(`"${PHAROSVILLE_PROJECTION_EPOCH}-`)) return finish(await staleLastGoodResponse(lastGood), { source: "upstream", upstreamStatus: upstream.response.status });
+    const fallback = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
+    if (fallback && hasCurrentProjectionEpoch(fallback.response)) return finish(await staleLastGoodResponse(fallback), { source: "upstream", upstreamStatus: upstream.response.status });
+    return finish(jsonError("PharosVille API upstream request failed", 502), { source: "upstream", upstreamStatus: upstream.response.status });
   }
 
-  const body = upstream.response.body;
-  const response = prepareProxyResponseForCache(new Response(body, {
-    status: upstream.response.status,
-    statusText: upstream.response.statusText,
-    headers: copyForwardedHeaders(upstream.response),
-  }), endpoint.cacheTtlSec);
+  const response = proxyResponseFor(upstream.response, endpoint.cacheTtlSec);
   if (!/\b(?:no-store|private)\b/i.test(response.headers.get("cache-control") ?? "")) {
     maybeStoreEdgeCache(context, cache, cacheKey, response);
     maybeStoreLastGoodEdgeCache(context, cache, lastGoodCacheKey, response);

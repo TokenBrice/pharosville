@@ -161,21 +161,26 @@ describe("PharosVille API proxy", () => {
   it.each(PHAROSVILLE_PANEL_ENDPOINT_KEYS)("keeps %s panel 4xx honest and demotes 5xx to Warning-110 last-good", async (key) => {
     const cache = new MemoryEdgeCache();
     installEdgeCache(cache);
-    const waitUntilPromises: Promise<unknown>[] = [];
     const url = `https://pharosville.pharos.watch${panelEndpointPath(key, PANEL_COIN_ID)!}`;
-    const request = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => Response.json(panelUpstreamFixtures()[key], { headers: { "x-data-age": "60" } }));
+    const request = vi.spyOn(globalThis, "fetch");
+    request.mockResolvedValueOnce(Response.json({ error: "missing" }, { status: 404 }));
+    expect((await onRequest(makeContext(url))).status).toBe(404);
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    request.mockResolvedValueOnce(Response.json(panelUpstreamFixtures()[key], { headers: { "x-data-age": "60" } }));
     const first = await onRequest(makeContext(url, { waitUntilPromises }));
     const firstBody = await first.json();
     await Promise.all(waitUntilPromises);
     cache.responses.delete(epochCacheUrl(url));
-    request.mockResolvedValueOnce(Response.json({ error: "missing" }, { status: 404 }));
-    expect((await onRequest(makeContext(url))).status).toBe(404);
+
     request.mockResolvedValueOnce(Response.json({ error: "outage" }, { status: 503 }));
-    const fallback = await onRequest(makeContext(url, { headers: { "if-none-match": first.headers.get("etag")! } }));
+    const fallbackWaitUntil: Promise<unknown>[] = [];
+    const fallback = await onRequest(makeContext(url, { headers: { "if-none-match": first.headers.get("etag")! }, waitUntilPromises: fallbackWaitUntil }));
     expect(fallback.status).toBe(200);
     expect(fallback.headers.get("warning")).toContain("110");
     expect(fallback.headers.get("cache-control")).toBe("no-store");
     expect(await fallback.json()).toEqual(firstBody);
+    await Promise.all(fallbackWaitUntil);
   });
 
   it.each(projectionFixtures)("preserves the complete $key world and panel fixture", ({ key, input, expected }) => {
@@ -283,7 +288,8 @@ describe("PharosVille API proxy", () => {
     else fetchMock.mockResolvedValueOnce(Response.json({ error: "upstream unavailable" }, { status: 503 }));
     const etag = first.headers.get("etag")!;
     const condition = validator === "strong" ? etag : validator === "weak" ? `W/${etag}` : validator === "list" ? `"other", W/${etag}` : "*";
-    const response = await onRequest(makeContext(url, { headers: { "if-none-match": condition } }));
+    const refreshPromises: Promise<unknown>[] = [];
+    const response = await onRequest(makeContext(url, { headers: { "if-none-match": condition }, waitUntilPromises: refreshPromises }));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual(fixture.expected);
     expect(response.headers.get("etag")).toBe(etag);
@@ -292,6 +298,7 @@ describe("PharosVille API proxy", () => {
     expect(Number(response.headers.get("x-data-age")) + Number(response.headers.get("age"))).toBe(3619);
     expect(response.headers.get("x-pharosville-last-good-base-age")).toBeNull();
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    await Promise.all(refreshPromises);
   });
 
   it("keeps the proxy allowlist in sync with the lightweight PharosVille API client contract", () => {
@@ -427,8 +434,25 @@ describe("PharosVille API proxy", () => {
     }));
     await Promise.all(waitUntilPromises);
 
-    expect(non200.status).toBe(503);
+    expect(non200.status).toBe(502);
     expect(nonJson.status).toBe(200);
+    expect(cache.putUrls).toEqual([]);
+  });
+
+  it.each([500, 502, 503])("normalizes upstream HTTP %s without a last-good copy to 502", async (status) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const cache = new MemoryEdgeCache();
+    installEdgeCache(cache);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "upstream failed" }), {
+        status,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const response = await onRequest(makeContext("https://pharosville.pharos.watch/api/stablecoins"));
+    expect(response.status).toBe(502);
+    expect(response.headers.get("warning")).toBeNull();
+    await expect(response.json()).resolves.toEqual({ error: "PharosVille API upstream request failed" });
     expect(cache.putUrls).toEqual([]);
   });
 
@@ -667,13 +691,14 @@ describe("PharosVille API proxy", () => {
     expect(isRenderableWorldPayload("safetyGrades", body)).toBe(true);
   });
 
-  it.each(["stalled", "interrupted", "truncated"])("serves last-good after a %s projected body", async (kind) => {
+  it.each(["stalled", "interrupted", "truncated"])("serves stale last-good while a %s background refresh fails without replacing it", async (kind) => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
     const cache = new MemoryEdgeCache();
     installEdgeCache(cache);
     const url = "https://pharosville.pharos.watch/api/safety-grades";
-    await cache.put(new Request("https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/safety-grades"), Response.json({ grades: [] }, {
+    const lastGoodUrl = "https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/safety-grades";
+    await cache.put(new Request(lastGoodUrl), Response.json({ grades: [] }, {
       headers: { etag: '"pv4-fixture"', "x-pharosville-last-good-stored-at": String(Math.floor(Date.now() / 1000)), "x-data-age": "5" },
     }));
     const stream = new ReadableStream({ start(controller) {
@@ -682,13 +707,16 @@ describe("PharosVille API proxy", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(kind === "truncated" ? '{"grades":[' : stream, {
       headers: { "content-type": "application/json" },
     }));
-    const pending = onRequest(makeContext(url));
-    if (kind === "stalled") await vi.advanceTimersByTimeAsync(8_000);
-    const response = await pending;
+    const waiting: Promise<unknown>[] = [];
+    const response = await onRequest(makeContext(url, { waitUntilPromises: waiting }));
     expect(response.status).toBe(200);
     expect(response.headers.get("warning")).toContain("110");
     await expect(response.json()).resolves.toEqual({ grades: [] });
+    expect(waiting).toHaveLength(1);
+    if (kind === "stalled") await vi.advanceTimersByTimeAsync(8_000);
+    await Promise.all(waiting);
     expect(vi.getTimerCount()).toBe(0);
+    await expect((await cache.match(new Request(lastGoodUrl)))?.json()).resolves.toEqual({ grades: [] });
   });
 
   it("continues upstream after a normal cache read rejection and reports write rejection", async () => {
@@ -804,7 +832,9 @@ describe("PharosVille API proxy", () => {
 
       vi.setSystemTime(new Date("2026-07-26T01:00:00Z"));
       vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("upstream down"));
-      const response = await onRequest(makeContext(SHORT_TTL_URL));
+      const waiting: Promise<unknown>[] = [];
+      const response = await onRequest(makeContext(SHORT_TTL_URL, { waitUntilPromises: waiting }));
+      await Promise.all(waiting);
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ generation: "last-good" });
@@ -827,7 +857,9 @@ describe("PharosVille API proxy", () => {
           headers: { "content-type": "application/json" },
         }),
       );
-      const response = await onRequest(makeContext(SHORT_TTL_URL));
+      const waiting: Promise<unknown>[] = [];
+      const response = await onRequest(makeContext(SHORT_TTL_URL, { waitUntilPromises: waiting }));
+      await Promise.all(waiting);
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ generation: "last-good" });
@@ -838,6 +870,7 @@ describe("PharosVille API proxy", () => {
       const cache = new MemoryEdgeCache();
       installEdgeCache(cache);
       await primeLastGood(cache);
+      cache.responses.clear();
 
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         new Response(JSON.stringify({ error: "bad request" }), {
@@ -848,6 +881,35 @@ describe("PharosVille API proxy", () => {
       const response = await onRequest(makeContext(SHORT_TTL_URL));
 
       expect(response.status).toBe(400);
+    });
+
+    it("serves stale last-good immediately on a fresh-cache miss and refreshes in waitUntil", async () => {
+      const cache = new MemoryEdgeCache();
+      installEdgeCache(cache);
+      await primeLastGood(cache);
+      let resolveUpstream!: (response: Response) => void;
+      const upstream = new Promise<Response>((resolve) => { resolveUpstream = resolve; });
+      const fetchMock = vi.spyOn(globalThis, "fetch");
+      fetchMock.mockClear();
+      fetchMock.mockReturnValueOnce(upstream);
+      const waiting: Promise<unknown>[] = [];
+      const response = await onRequest(makeContext(SHORT_TTL_URL, { waitUntilPromises: waiting }));
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("warning")).toBe('110 - "Response is stale"');
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("etag")).toMatch(/^"pv4-/);
+      await expect(response.json()).resolves.toEqual({ generation: "last-good" });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(waiting).toHaveLength(1);
+      await expect(cache.match(new Request(epochCacheUrl(SHORT_TTL_URL)))).resolves.toBeUndefined();
+
+      resolveUpstream(Response.json({ generation: "fresh" }, {
+        headers: { "content-type": "application/json", "x-data-age": "1" },
+      }));
+      await Promise.all(waiting);
+      await expect((await cache.match(new Request(epochCacheUrl(SHORT_TTL_URL))))?.json()).resolves.toEqual({ generation: "fresh" });
+      await expect((await cache.match(new Request(LAST_GOOD_URL)))?.json()).resolves.toEqual({ generation: "fresh" });
     });
 
     it("returns the honest 502 once the last-good copy is past the staleness cap", async () => {
@@ -990,7 +1052,7 @@ describe("structured proxy outcomes", () => {
   it.each([
     { path: "/api/chains", key: "chains", payload: { chains: [] } },
     ...PHAROSVILLE_PANEL_ENDPOINT_KEYS.map((key) => ({ path: panelEndpointPath(key, PANEL_COIN_ID)!, key, payload: panelUpstreamFixtures()[key] })),
-  ])("counts $key upstream failure even when last-good answers 200", async ({ path, key, payload }) => {
+  ])("counts $key stale cache fallback when last-good answers 200", async ({ path, key, payload }) => {
     const cache = new MemoryEdgeCache();
     installEdgeCache(cache);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -1002,11 +1064,13 @@ describe("structured proxy outcomes", () => {
     await Promise.all(waiting);
     cache.responses.delete(epochCacheUrl(url));
     fetchMock.mockResolvedValueOnce(Response.json({ error: "unavailable" }, { status: 503 }));
-    const response = await onRequest(makeContext(url));
+    const fallbackWaiting: Promise<unknown>[] = [];
+    const response = await onRequest(makeContext(url, { waitUntilPromises: fallbackWaiting }));
     expect(response.status).toBe(200);
     expect(response.headers.get("warning")).toContain("110");
+    await Promise.all(fallbackWaiting);
     expect(readRecords(log)).toEqual([
-      expect.objectContaining({ endpoint: key, outcome: "upstream-5xx", statusClass: "5xx", sampleRate: 1 }),
+      expect.objectContaining({ endpoint: key, outcome: "cache-hit", statusClass: "2xx", sampleRate: 1 }),
       expect.objectContaining({ endpoint: key, outcome: "stale-fallback", statusClass: "2xx", sampleRate: 1 }),
       expect.objectContaining({ endpoint: key, event: "PHAROSVILLE_PROXY_RESPONSE", outcome: "response", statusClass: "2xx", sampleRate: 1 }),
     ]);

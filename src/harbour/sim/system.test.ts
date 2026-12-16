@@ -1,35 +1,37 @@
 import type { Services } from "../engine/services";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { EngineContext, FrameState } from "../engine/types";
-import { FleetPreparation, fleetPreparation, type PreparedFleet } from "../fleet/preparation";
+import { FleetPreparation, fleetPreparation, workerPlanFingerprint, type PreparedFleet } from "../fleet/preparation";
 import { DataSystem } from "./system";
 
 type Payloads = Record<string, { data: { count: number } | null; fetchedAtMs: number; error?: string }>;
-interface Model { boats: unknown[]; hasFleet: boolean; planKey: string; truth: { stablecoins: { state: string } } }
+interface Model { boats: unknown[]; hasFleet: boolean; planKey: string; truth: { stablecoins: { state: string } }; readings: Record<string, number | null> }
 interface Feed { payloads: Payloads; publish(key: string, count?: number | null): void }
 interface Sim { model: Model; plan: { key: string }; pose: { count: number }; setModel: Mock; poseAt: Mock }
 interface Warm { done: Promise<void>; prepare: Mock; paths?: Mock; stop: Mock }
 const state = vi.hoisted(() => ({ feed: null as Feed | null, warm: null as Warm | null, sims: [] as Sim[], buildError: false, builds: 0, fail: null as ((error: Error) => void) | null }));
 vi.mock("../data/fetch", () => ({ HarbourFeed: class {
   payloads: Payloads = {};
-  listener: () => void = () => {};
+  listener: (payloads: Payloads, key: string) => void = () => {};
   constructor() { state.feed = this; }
-  subscribe(fn: () => void) { this.listener = fn; }
+  subscribe(fn: (payloads: Payloads, key: string) => void) { this.listener = fn; }
   start() { return new Promise<void>(() => {}); }
   stop() {}
   publish(key: string, count: number | null = 2) {
     this.payloads[key] = { data: count === null ? null : { count }, fetchedAtMs: Date.now(), ...(count === null ? { error: "unavailable" } : {}) };
-    this.listener();
+    this.listener(this.payloads, key);
   }
 } }));
 vi.mock("../model/build", () => ({ buildHarbourModel: (payloads: Payloads, nowMs: number): Model => {
   if (state.buildError) throw new Error("bad model");
   state.builds++;
+  const reading = (key: string) => payloads[key]?.data?.count ?? null;
   return ({
   boats: Array.from({ length: payloads.stablecoins?.data?.count ?? 0 }),
   planKey: String(payloads.stablecoins?.data?.count ?? 0),
   hasFleet: !!payloads.stablecoins?.data,
   truth: { stablecoins: { state: !payloads.stablecoins?.data ? "unavailable" : nowMs - payloads.stablecoins.fetchedAtMs > 40_000 ? "stale" : "current" } },
+  readings: { stress: reading("stress"), mintBurn: reading("mintBurn"), safetyGrades: reading("safetyGrades") },
 }); } }));
 vi.mock("../model/truth", () => ({ allTruth: (payloads: Payloads, nowMs: number) => ({ stablecoins: { state: !payloads.stablecoins?.data ? "unavailable" : nowMs - payloads.stablecoins.fetchedAtMs > 40_000 ? "stale" : "current" } }) }));
 vi.mock("../ocean/sdf-image", () => ({ loadSdfImage: vi.fn() }));
@@ -146,6 +148,70 @@ describe("single-owner prepared adoption", () => {
     paths.resolve({}); await flush();
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    expect(ctx.services.get("model")).toMatchObject({ readings: { stress: 2 } });
+  });
+
+  it("coalesces delayed optional snapshots during the worker wait into one plan and one first revision", async () => {
+    const commits: number[] = [];
+    const bridge = new FleetPreparation();
+    ctx.services.set("fleet-preparation", bridge);
+    bridge.register(async (_model, _plan, revision) => ({ revision, commit() { commits.push(revision); }, dispose() {} }));
+    await begin(); await startPreparation();
+    state.feed!.publish("safetyGrades", 3);
+    state.feed!.publish("stress", 4);
+    state.feed!.publish("mintBurn", 5);
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+    paths.resolve({}); await flush();
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+    expect(commits).toEqual([1]);
+    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 3, stress: 4, mintBurn: 5 } });
+  });
+
+  it("keeps a waiting candidate immutable on optional snapshots and releases the content refresh after first render", async () => {
+    const commits: number[] = [];
+    const bridge = new FleetPreparation();
+    ctx.services.set("fleet-preparation", bridge);
+    await begin(); await startPreparation();
+    paths.resolve({}); await flush();
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+    state.feed!.publish("safetyGrades", 3);
+    state.feed!.publish("stress", 4);
+    state.feed!.publish("mintBurn", 5);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.prepared).toBe(false);
+
+    const staging = deferred<void>();
+    let calls = 0;
+    bridge.register(async (_model, _plan, revision) => {
+      calls++;
+      if (calls === 1) await staging.promise;
+      return { revision, commit() { commits.push(revision); }, dispose() {} };
+    });
+    await flush();
+    expect(calls).toBe(1);
+    state.feed!.publish("stress", 6);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.prepared).toBe(false);
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+
+    staging.resolve(); await flush();
+    expect(commits).toEqual([1]);
+    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: null, stress: null, mintBurn: null } });
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(system.readiness.revision).toBe(1);
+    expect(commits).toEqual([1]);
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+
+    ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
+    system.update(frame, ctx);
+    await vi.runOnlyPendingTimersAsync(); await flush();
+    expect(state.warm!.prepare).toHaveBeenCalledOnce();
+    expect(commits).toEqual([1, 2]);
+    expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
+    expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 3, stress: 6, mintBurn: 5 } });
   });
 
   it("discards a superseded structural candidate and only publishes the latest fleet", async () => {
@@ -162,6 +228,8 @@ describe("single-owner prepared adoption", () => {
 
   it("does not plan again for a nonstructural refresh and increments only installed revisions", async () => {
     await begin(); await startPreparation(); paths.resolve({}); await flush();
+    ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
+    system.update(frame, ctx);
     state.feed!.publish("stress"); system.update(frame, ctx);
     expect(system.readiness.revision).toBe(1);
     await vi.runOnlyPendingTimersAsync();
@@ -174,6 +242,8 @@ describe("single-owner prepared adoption", () => {
     const planned = state.builds;
     paths.resolve({}); await flush();
     expect(state.builds - planned).toBe(1); // after the worker's wait, the latest readings are built again
+    ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
+    system.update(frame, ctx);
     state.feed!.publish("stress"); system.update(frame, ctx);
     const refresh = state.builds;
     await vi.runOnlyPendingTimersAsync();
@@ -344,6 +414,8 @@ describe("model-build failure containment", () => {
     await begin(); await startPreparation(); paths.resolve({}); await flush();
     const installed = ctx.services.get("model");
     const poses = state.sims[0].poseAt.mock.calls.length;
+    ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
+    system.update(frame, ctx);
     state.buildError = true;
     state.feed!.publish("stress"); await vi.runOnlyPendingTimersAsync();
     expect(ctx.services.get("model")).toBe(installed);
@@ -443,4 +515,12 @@ it("restores full presence when hidden again during a return fade", async () => 
   const now = Date.now(); system.update({ ...frame, nowMs: now }, ctx); system.update({ ...frame, nowMs: now + 100 }, ctx);
   expect(sim.resumeOpacity).toBeCloseTo(0.2);
   hide(true); expect(sim.resumeOpacity).toBe(1);
+});
+
+describe("worker plan fingerprint", () => {
+  it("includes shoals eligibility that planKey deliberately keeps stable", () => {
+    const fingerprint = (states: string[]) => workerPlanFingerprint({ planKey: "same", boats: states.map((state) => ({ state })) } as never);
+    expect(fingerprint(["circuit", "circuit"])).not.toBe(fingerprint(["circuit", "shoals"]));
+    expect(fingerprint(["shoals", "circuit"])).not.toBe(fingerprint(["circuit", "shoals"]));
+  });
 });

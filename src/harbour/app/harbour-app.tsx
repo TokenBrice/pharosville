@@ -145,7 +145,7 @@ export function HarbourApp() {
         const model = engine?.ctx.services.get("model");
         // A snapshot alone is not proof: the committed revision's entire fleet must have drawn.
         const complete = model?.hasFleet && readiness?.prepared && readiness.revision > 0
-          && rendered.revision === readiness.revision && rendered.boats === readiness.boats;
+          && rendered.revision === readiness.revision && (rendered.drawn ?? rendered.boats) === readiness.boats;
         if (complete) {
           // The first non-empty render can be partial. Mark only a matched, prepared revision.
           if (!markedCompleteFleet && readiness.boats > 0 && !simulation?.unavailable) {
