@@ -157,10 +157,13 @@ function parseHarbourFacts(repoRoot) {
   const registry = matchRequired(systemsSource, /export const SYSTEMS[\s\S]*?=\s*\[([\s\S]*?)\];/, "harbour system registry")[1];
   const systems = [...registry.matchAll(/new\s+([A-Za-z0-9]+)\(/g)].map((match) => match[1]);
   if (systems.length === 0) throw new Error("Could not parse the Harbour system registry.");
-  const glbs = [];
-  for (const path of ["src/harbour/world/island-system.ts", "src/harbour/world/lighthouse-system.ts"]) {
-    glbs.push(matchRequired(readText(repoRoot, path), /"(\/harbour\/[a-z0-9-]+\.glb)"/, `${path} GLB URL`)[1]);
-  }
+  const glbs = [
+    matchRequired(
+      readText(repoRoot, "src/harbour/world/lighthouse-system.ts"),
+      /"(\/harbour\/[a-z0-9-]+\.glb)"/,
+      "src/harbour/world/lighthouse-system.ts GLB URL",
+    )[1],
+  ];
   // Layout v3 (Archipelago): the compiled cell GLBs + occlusion BVH replace the v2 island as the world ground.
   const layout = JSON.parse(readText(repoRoot, "src/harbour/data/layout.json"));
   const archipelago = layout.version === 3 ? {
@@ -238,9 +241,9 @@ export function buildRuntimeFactsMarkdown({ repoRoot = process.cwd() } = {}) {
       ...harbour.archipelago.cells.map((url) => `- Archipelago cell GLB (\`ArchipelagoSystem\`): \`${url}\``),
       ...(harbour.archipelago.occlusionBvh ? [`- Occlusion BVH (picking/camera occlusion): \`${harbour.archipelago.occlusionBvh}\` (production: Brotli \`.bvh.bin.br\` under \`/harbour/_immutable/\`)`] : []),
       ...(harbour.archipelago.fairways ? [`- Sea fairways map: \`${harbour.archipelago.fairways}\``] : []),
-      "- v3 first-frame preloads: sea SDF and the civic/kit manifests first; fairways, archipelago cells, occlusion BVH and the Pharos at `fetchpriority=low`. The v2 island, terrain maps, vegetation and groundcover are not first-frame preloads.",
+      "- v3 first-frame preloads: sea SDF and the civic/kit manifests first; fairways, archipelago cells, occlusion BVH and the Pharos at `fetchpriority=low`. The retired v2 island, terrain maps, vegetation instances and groundcover are not shipped.",
     ] : []),
-    ...harbour.glbs.map((url) => `- ${harbour.archipelago && url.endsWith("/island.glb") ? "Legacy v2 world GLB (v2 layouts only)" : "Static world GLB"}: \`${url}\``),
+    ...harbour.glbs.map((url) => `- Static world GLB: \`${url}\``),
     "- Boat hull kit: `/harbour/kit/manifest.json` and its GLBs; sea mask: `/harbour/sea-sdf.webp` (lossless, shipped as an exact planar-delta transport). Production builds publish first-view media under content-hashed `/harbour/_immutable/` paths (`scripts/harbour/build-asset-registry.mjs`): eager kit and civic GLBs in two indexed packs, Brotli-encoded over HTTP, cached immutable, with the previous release's files retained.",
     "- First paint: `/harbour/poster-{960,1600}.{avif,webp}` (an illustration, no live numbers), crossfaded into the first live frame.",
     "",

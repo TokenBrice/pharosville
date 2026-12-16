@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, relative, resolve } from "node:path";
@@ -117,6 +118,62 @@ assert.ok(Buffer.from(sea.data).equals(flipped)); assert.ok(Buffer.from(sea.coas
 assert.equal(sea.data.byteLength + sea.coast.byteLength, 20 * 1024 * 1024);
 assert.throws(() => decodeSdfBytes(seaRaw.buffer.slice(seaRaw.byteOffset, seaRaw.byteOffset + 11)), /Truncated/);
 
+// Production prunes deploy bloat from dist/ while public/ keeps every source for dev and the sync workflow.
+// Only content-hashed immutable objects may remain under dist/harbour; every registry URL/model is mapped there.
+const harbourFiles = await walk(resolve(dist, "harbour"));
+for (const file of harbourFiles) {
+  const url = "/" + relative(dist, file).split("\\").join("/");
+  assert.ok(url.startsWith("/harbour/_immutable/"), `raw harbour file left in dist: ${url}`);
+}
+for (const original of [...Object.keys(registry.urls), ...Object.keys(registry.models)]) {
+  if (!original.startsWith("/harbour/") || original.startsWith("/harbour/_immutable/")) continue;
+  assert.ok(!existsSync(resolve(dist, `.${original}`)), `unpruned raw runtime copy in dist: ${original}`);
+}
+const registryFileUrls = new Set(registry.files.map((file) => file.url));
+for (const url of new Set([
+  ...Object.values(registry.urls),
+  ...Object.values(registry.models).map((transport) => transport.url),
+  ...registry.preloads.map((entry) => entry.url),
+])) {
+  assert.ok(existsSync(resolve(dist, `.${url}`)), `missing registry transport: ${url}`);
+  assert.ok(registryFileUrls.has(url), `unregistered registry transport: ${url}`);
+}
+// Mapped logo originals are pruned; unmapped fallbacks, SVGs, lossless WebPs and cemetery marks stay intact.
+const losslessMap = JSON.parse(await readFile(resolve(root, "public/logos/lossless.json"), "utf8"));
+const dataLogos = JSON.parse(await readFile(resolve(root, "data/logos.json"), "utf8"));
+for (const [id, path] of Object.entries(dataLogos)) {
+  const runtimePath = losslessMap[path] ?? path;
+  assert.ok(existsSync(resolve(dist, `.${runtimePath}`)), `missing runtime logo ${id}: ${runtimePath}`);
+}
+for (const dir of ["public/logos", "public/chains"]) {
+  for (const file of await walk(resolve(root, dir))) {
+    const url = "/" + relative(resolve(root, "public"), file).split("\\").join("/");
+    if (url === "/logos/lossless.json") {
+      assert.ok(!existsSync(resolve(dist, "logos/lossless.json")), "build-time-only /logos/lossless.json is still deployed");
+      continue;
+    }
+    if (Object.hasOwn(losslessMap, url)) {
+      assert.ok(existsSync(resolve(dist, `.${losslessMap[url]}`)), `missing lossless logo alternate: ${losslessMap[url]}`);
+      assert.ok(!existsSync(resolve(dist, `.${url}`)), `mapped logo original not pruned: ${url}`);
+    } else {
+      assert.ok(existsSync(resolve(dist, `.${url}`)), `preserved logo asset missing: ${url}`);
+    }
+  }
+}
+// Every immutable reference emitted into the shell or its chunks must resolve to a current registry object.
+const immutableReferenceRE = /\/harbour\/_immutable\/[a-f0-9]{24}\/[A-Za-z0-9_./-]+/g;
+const html = await readFile(resolve(dist, "index.html"), "utf8");
+assert.ok(!/\/harbour\//.test(html.replace(immutableReferenceRE, "")), "built HTML contains an unhashed /harbour/ URL");
+let immutableReferences = 0;
+for (const file of (await walk(resolve(dist))).filter((path) => /\.(?:html|js|css)$/.test(path))) {
+  for (const match of (await readFile(file, "utf8")).matchAll(immutableReferenceRE)) {
+    const url = match[0];
+    assert.ok(registryFileUrls.has(url), `unregistered immutable URL in ${relative(dist, file)}: ${url}`);
+    assert.ok(existsSync(resolve(dist, `.${url}`)), `broken immutable URL in ${relative(dist, file)}: ${url}`);
+    immutableReferences++;
+  }
+}
+
 // Two-release deploy, cold old-tab lazy request, bounded third release, and rollback republish.
 const fixture = await mkdtemp(resolve(tmpdir(), "pv-retention-"));
 const bodies = new Map(); let live;
@@ -157,4 +214,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 32 MiB sea decode bound and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 32 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);

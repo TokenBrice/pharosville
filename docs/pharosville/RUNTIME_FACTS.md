@@ -47,8 +47,7 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Archipelago cell GLB (`ArchipelagoSystem`): `/harbour/archipelago-outer.glb`
 - Occlusion BVH (picking/camera occlusion): `/harbour/occlusion.bvh` (production: Brotli `.bvh.bin.br` under `/harbour/_immutable/`)
 - Sea fairways map: `/harbour/fairways.png`
-- v3 first-frame preloads: sea SDF and the civic/kit manifests first; fairways, archipelago cells, occlusion BVH and the Pharos at `fetchpriority=low`. The v2 island, terrain maps, vegetation and groundcover are not first-frame preloads.
-- Legacy v2 world GLB (v2 layouts only): `/harbour/island.glb`
+- v3 first-frame preloads: sea SDF and the civic/kit manifests first; fairways, archipelago cells, occlusion BVH and the Pharos at `fetchpriority=low`. The retired v2 island, terrain maps, vegetation instances and groundcover are not shipped.
 - Static world GLB: `/harbour/lighthouse.glb`
 - Boat hull kit: `/harbour/kit/manifest.json` and its GLBs; sea mask: `/harbour/sea-sdf.webp` (lossless, shipped as an exact planar-delta transport). Production builds publish first-view media under content-hashed `/harbour/_immutable/` paths (`scripts/harbour/build-asset-registry.mjs`): eager kit and civic GLBs in two indexed packs, Brotli-encoded over HTTP, cached immutable, with the previous release's files retained.
 - First paint: `/harbour/poster-{960,1600}.{avif,webp}` (an illustration, no live numbers), crossfaded into the first live frame.

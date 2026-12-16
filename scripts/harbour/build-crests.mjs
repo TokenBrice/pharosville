@@ -12,7 +12,7 @@
  *                               UVs in three's convention (v = 0 at the bottom row of the image).
  *
  *   public/harbour/chart-lettering.webp  1024×1120 lossless signed-distance atlas (R = 0.5 + d / 2·spread)
- *   public/harbour/chart-lettering.png   single-channel build reference, pixel-exact with the runtime WebP
+ *   assets/harbour/chart-lettering.png   single-channel build reference, pixel-exact with the runtime WebP
  *   public/harbour/chart-lettering.json  glyph cells + advances for the chart lettering laid on the sea:
  *                               EB Garamond 600 upright caps (harbour names) and 400 italic caps (water features,
  *                               the classic hydrographic convention), plus a four-point compass star.
@@ -28,6 +28,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const ROOT = resolve(new URL("../..", import.meta.url).pathname);
 const OUT = join(ROOT, "public/harbour");
+const ASSETS = join(ROOT, "assets/harbour");
 const tmp = await mkdtemp(join(tmpdir(), "harbour-crests-"));
 
 // ------------------------------------------------------------------ chain heraldry
@@ -252,7 +253,7 @@ print(json.dumps(out))`;
   const star = { slot: place(sdfCell(await rasterStar(EM * metrics[faces[0].ttf].cap))), adv: 1.1 };
   const raw = join(tmp, "atlas.gray");
   await writeFile(raw, atlas);
-  const png = join(OUT, "chart-lettering.png"), webp = join(OUT, "chart-lettering.webp");
+  const png = join(ASSETS, "chart-lettering.png"), webp = join(OUT, "chart-lettering.webp");
   await run("magick", ["-size", `${ATLAS}x${ATLAS_H}`, "-depth", "8", `gray:${raw}`, "-define", "png:compression-level=9", png]);
   await run("cwebp", ["-quiet", "-lossless", "-exact", "-z", "9", "-metadata", "none", png, "-o", webp]);
   let sharp = null;
@@ -274,7 +275,7 @@ print(json.dumps(out))`;
 try {
   await buildCrests();
   await buildLettering();
-  console.log("crests.webp/json + chart-lettering.webp/png/json written to public/harbour/");
+  console.log("crests.webp/json + chart-lettering.webp/json written to public/harbour/ (reference PNGs in assets/harbour/)");
 } finally {
   await rm(tmp, { recursive: true, force: true });
 }

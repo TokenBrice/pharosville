@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import type { PolygonV3, Vec2 } from "../../../src/harbour/layout/types";
@@ -110,12 +109,10 @@ export function fairways(w: World) {
 export async function bakeMaps(w: World, dir: string, pngPath: string) {
   const { rgba, edtMs } = seaPixels(w);
   const image = (pixels: Buffer, width: number) => sharp(pixels, { raw: { width, height: width, channels: 4 } });
-  const pools = w.lights.map(l => ({ ...l, radiusM: l.kind === "window" ? 6 : 4, intensity: 0.22 }));
   await Promise.all([
     image(rgba, SIZE).png().toFile(pngPath),
     image(rgba, SIZE).webp({ lossless: true, effort: 2 }).toFile(join(dir, "sea-sdf.webp")),
     image(fairways(w), FAIR).png({ compressionLevel: 9, adaptiveFiltering: true }).toFile(join(dir, "fairways.png")),
-    writeFile(join(dir, "light-pools.json"), JSON.stringify(pools) + "\n"),
   ]);
   return edtMs;
 }

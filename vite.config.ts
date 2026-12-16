@@ -4,8 +4,8 @@ import MagicString from "magic-string";
 import { fileURLToPath, URL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import type { OutputBundle, OutputChunk } from "rollup";
 import { onRequest as pharosVilleApiProxy } from "./functions/api/[[path]]";
@@ -162,6 +162,7 @@ function desktopChunkModulePreload(): Plugin {
     preloads: { url: string; fetchpriority?: string }[];
   };
   let staging = "";
+  let outDir = resolve(root, "dist");
   let registry: Registry = { urls: {}, models: {}, preloads: [], files: [] };
   return {
     name: "pharosville-desktop-chunk-modulepreload",
@@ -172,6 +173,9 @@ function desktopChunkModulePreload(): Plugin {
       execFileSync(process.execPath, [resolve(root, "scripts/harbour/build-asset-registry.mjs"), "--output", staging], { stdio: "inherit" });
       registry = JSON.parse(readFileSync(resolve(staging, "asset-registry.json"), "utf8")) as Registry;
       return { define: { __PV_ASSET_REGISTRY__: JSON.stringify({ urls: registry.urls, models: registry.models }) } };
+    },
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
     },
     buildStart() {
       for (const file of registry.files) this.emitFile({
@@ -190,7 +194,13 @@ function desktopChunkModulePreload(): Plugin {
         map: code.generateMap({ source: id, includeContent: true, hires: true }),
       } : null;
     },
-    closeBundle() { if (staging) rmSync(staging, { recursive: true, force: true }); },
+    closeBundle() {
+      if (staging) rmSync(staging, { recursive: true, force: true });
+      const removed = pruneDeployBloat(outDir, registry);
+      if (removed.files > 0) {
+        console.log(`[assets] pruned ${removed.files} deploy-only files (${(removed.bytes / 1024 / 1024).toFixed(1)} MiB) from dist/`);
+      }
+    },
     transformIndexHtml: { order: "post", handler(_html, context) {
       const bundle = context.bundle;
       if (!bundle) return [];
@@ -228,6 +238,73 @@ function desktopChunkModulePreload(): Plugin {
       },
     },
   };
+}
+
+function listFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = resolve(dir, entry.name);
+    if (entry.isDirectory()) files.push(...listFiles(path));
+    else if (entry.isFile()) files.push(path);
+  }
+  return files;
+}
+
+/**
+ * Production deploy bloat that must stay in `public/` for dev and the sync workflow but is never fetched from
+ * the built site:
+ * - mapped logo originals whose exact `.lossless.webp` alternate exists (plus the build-time-only lossless map);
+ * - dev-only `.glb.gz` siblings (production reads hashed Brotli packs/GLBs);
+ * - raw un-hashed `/harbour/...` copies whose URL is mapped by the asset registry (URLs are rewritten, models
+ *   resolve to packed or hashed transports; the Vite transformer only rewrites `urls`, never raw GLB keys).
+ * Everything else (unmapped PNG/JPG fallbacks, SVGs, `.lossless.webp`, cemetery logos, `_immutable/` files) stays.
+ */
+function pruneDeployBloat(dist: string, registry: {
+  urls: Record<string, string>;
+  models: Record<string, { url: string; entry?: string }>;
+}): { files: number; bytes: number } {
+  const rootDir = resolve(dist);
+  const removed = new Set<string>();
+  let bytes = 0;
+  const insideDist = (url: string): string | null => {
+    if (typeof url !== "string" || !url.startsWith("/") || url.includes("\\") || url.split("/").includes("..")) return null;
+    const file = resolve(rootDir, `.${url}`);
+    return file.startsWith(rootDir + sep) ? file : null;
+  };
+  const remove = (file: string | null) => {
+    if (!file || removed.has(file) || !existsSync(file)) return;
+    bytes += statSync(file).size;
+    rmSync(file, { force: true });
+    removed.add(file);
+  };
+
+  // Mapped logo originals: delete only sources whose exact WebP alternate exists in the built dist.
+  const losslessPath = insideDist("/logos/lossless.json");
+  if (losslessPath && existsSync(losslessPath)) {
+    const map = JSON.parse(readFileSync(losslessPath, "utf8")) as Record<string, string>;
+    for (const [source, target] of Object.entries(map)) {
+      if (typeof source !== "string" || typeof target !== "string") continue;
+      if (!/^\/(?:logos|chains)\/[^/]+\.(?:png|jpe?g|webp)$/i.test(source)) continue;
+      const targetPath = insideDist(target);
+      if (!targetPath || !existsSync(targetPath)) continue;
+      remove(insideDist(source));
+    }
+    // Statically imported into the bundle at build time; nothing fetches /logos/lossless.json at runtime.
+    remove(losslessPath);
+  }
+
+  // Development fetches `.glb.gz`; production loads hashed Brotli transports.
+  for (const file of listFiles(resolve(rootDir, "harbour"))) {
+    if (file.endsWith(".glb.gz")) remove(file);
+  }
+
+  // Raw un-hashed copies of every registry-mapped GLB model and URL (manifests, posters, textures, binaries, …).
+  for (const url of [...Object.keys(registry.models), ...Object.keys(registry.urls)]) {
+    if (!url.startsWith("/harbour/") || url.startsWith("/harbour/_immutable/")) continue;
+    remove(insideDist(url));
+  }
+  return { files: removed.size, bytes };
 }
 
 const harbourLayoutSource = "src/harbour/data/layout.json";
