@@ -31,6 +31,7 @@ import * as THREE from "three";
 import { BACKDROP_VERT } from "./backdrop-glsl";
 import { PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
+import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER, type TierPreparationScope } from "../engine/types";
 
 // ------------------------------------------------------------------------------------------------ CPU mirrors
 
@@ -729,9 +730,11 @@ export interface WoodblockSkyState {
   sea?: THREE.Color | undefined;
 }
 
-export class WoodblockSkyDome {
+export class WoodblockSkyDome implements TierPreparationScope {
   readonly mesh: THREE.Mesh;
   readonly material: THREE.ShaderMaterial;
+  private liveLite = false;
+  private preparationLite: boolean | null = null;
 
   constructor(saddleAzRad = 0) {
     const g = new THREE.BufferGeometry();
@@ -760,13 +763,15 @@ export class WoodblockSkyDome {
       depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, side: THREE.DoubleSide,
       fog: false, toneMapped: false,
     });
-    this.material.customProgramCacheKey = () => `hb_wb_sky_${"HB_LITE" in (this.material.defines ?? {}) ? 1 : 0}`;
+    (this.material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines();
+    this.material.customProgramCacheKey = () => `hb_wb_sky_${this.targetLite() ? 1 : 0}`;
     this.material.userData.wbMrt = true;
     this.mesh = new THREE.Mesh(g, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 50;   // after every opaque: early-Z rejects the covered sky
     this.mesh.name = "sky-woodblock-dome";
     this.mesh.castShadow = this.mesh.receiveShadow = false;
+    (this.mesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER] = this;
     // whichever camera renders it (live rig, print, preparation) defines the rays
     this.mesh.onBeforeRender = (_r, _s, camera) => {
       const u = this.material.uniforms;
@@ -777,12 +782,28 @@ export class WoodblockSkyDome {
   }
 
   setLite(lite: boolean): void {
+    this.liveLite = lite;
     const has = "HB_LITE" in (this.material.defines ?? {});
     if (has === lite) return;
     const d = { ...this.material.defines };
     if (lite) d.HB_LITE = ""; else delete d.HB_LITE;
     this.material.defines = d;
     this.material.needsUpdate = true;
+  }
+
+  private targetLite(): boolean { return this.preparationLite ?? this.liveLite; }
+
+  private variantDefines(): Record<string, string> {
+    const defines = { ...(this.material.defines as Record<string, string>) };
+    if (this.targetLite()) defines.HB_LITE = ""; else delete defines.HB_LITE;
+    return defines;
+  }
+
+  /** Synchronously select a target tier variant for preparation; live defines stay untouched. */
+  preparationScope(lite: boolean): () => void {
+    const previous = this.preparationLite;
+    this.preparationLite = lite;
+    return () => { this.preparationLite = previous; };
   }
 
   update(s: WoodblockSkyState): void {
@@ -811,6 +832,7 @@ export class WoodblockSkyDome {
   }
 
   dispose(): void {
+    delete (this.mesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER];
     this.mesh.geometry.dispose();
     this.material.dispose();
   }

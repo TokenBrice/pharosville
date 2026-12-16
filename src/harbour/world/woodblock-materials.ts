@@ -10,7 +10,7 @@
  *   shadow map; and sets the DEWS aizuri-e saturation from the live weather band.
  */
 import * as THREE from "three";
-import type { EngineContext } from "../engine/types";
+import { PREPARATION_DEFINES, type EngineContext, type TierPreparationScope } from "../engine/types";
 import type { WorldUniforms } from "../engine/uniforms";
 import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
@@ -212,7 +212,7 @@ export function recoverPatternIds(geometry: THREE.BufferGeometry): boolean {
 
 interface PoolLike { uPoolTex: THREE.IUniform<THREE.Texture>; uPoolBounds: THREE.IUniform<THREE.Vector4>; uLampFar: THREE.IUniform<number> }
 
-export class WoodblockMaterials {
+export class WoodblockMaterials implements TierPreparationScope {
   readonly shared: WoodblockUniforms;
   /** The world uniforms only the WB_VEG flora reads (wind sway and the season), same objects as the kit's. */
   readonly vegUniforms: WoodblockUniforms;
@@ -221,6 +221,8 @@ export class WoodblockMaterials {
   private readonly mood = blendMood({ noon: 1 });
   private readonly materials = new Map<string, THREE.ShaderMaterial>();
   private lite = false;
+  private preparationLite: boolean | null = null;
+  private materialGeneration = 0;
   private readonly devBand = devDewsBand();
   /** The eased aizuri-e saturation (NaN until the first frame) and the world time it was last eased at. */
   private aizuriSat = NaN;
@@ -259,6 +261,8 @@ export class WoodblockMaterials {
   }
 
   get isLite(): boolean { return this.lite; }
+  /** Membership/feature revision of the cached program set (tier scopes never change it). */
+  get generation(): number { return this.materialGeneration; }
 
   /** A woodblock program for one source material on one object (cached; per-material uniforms only differ). */
   surface(kind: WoodblockKind, opts: WoodblockSurfaceOptions = {}): THREE.ShaderMaterial {
@@ -273,9 +277,25 @@ export class WoodblockMaterials {
         veg: opts.veg || opts.gc || kind === "terrain" ? this.vegUniforms : undefined,
         gc: opts.gc ? this.gcUniforms : undefined,
       });
+      this.attachPreparation(m);
       this.materials.set(key, m);
+      this.materialGeneration++;
     }
     return m;
+  }
+
+  /** Clone-local target defines and a scoped cache key; live material defines/versions stay untouched. */
+  private attachPreparation(material: THREE.ShaderMaterial): void {
+    (material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines(material);
+    material.customProgramCacheKey = () => `${material.name}_v1_${Object.keys(this.variantDefines(material)).sort().join(".")}`;
+  }
+
+  private targetLite(): boolean { return this.preparationLite ?? this.lite; }
+
+  private variantDefines(material: THREE.ShaderMaterial): Record<string, string> {
+    const defines = { ...(material.defines as Record<string, string>) };
+    if (this.targetLite()) defines.HB_LITE = ""; else delete defines.HB_LITE;
+    return defines;
   }
 
   /**
@@ -345,11 +365,14 @@ export class WoodblockMaterials {
     return true;
   }
 
-  /** Temporarily select a tier's variant for program preparation; returns the restore. */
+  /**
+   * Synchronously select a target tier variant for program preparation without touching live materials or
+   * bumping this generation (defines and cache keys are derived clone-locally during the scope).
+   */
   preparationScope(lite: boolean): () => void {
-    const prev = this.lite;
-    this.setLite(lite);
-    return () => { this.setLite(prev); };
+    const previous = this.preparationLite;
+    this.preparationLite = lite;
+    return () => { this.preparationLite = previous; };
   }
 
   /**
@@ -393,6 +416,7 @@ export class WoodblockMaterials {
   get programs(): readonly THREE.ShaderMaterial[] { return [...this.materials.values()]; }
 
   dispose(): void {
+    if (this.materials.size) this.materialGeneration++;
     for (const m of this.materials.values()) m.dispose();
     this.materials.clear();
   }

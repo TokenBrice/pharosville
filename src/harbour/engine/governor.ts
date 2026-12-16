@@ -56,6 +56,8 @@ export class QualityGovernor implements QualityService {
   private emergencyTime = 0;
   private settling = 0.5;
   private calibrating = true;
+  private deferredReady = false;
+  private severeWindows = 0;
   private slowWindows = 0;
   private clean = 0;
   private deviceDpr: number;
@@ -105,6 +107,16 @@ export class QualityGovernor implements QualityService {
   setPreparation(prepare: (settings: QualitySettings, signal: AbortSignal) => Promise<void>, prepared?: (settings: QualitySettings) => boolean): void {
     this.preparation = prepare;
     this.prepared = prepared;
+  }
+
+  /**
+   * Deferred initialization (life/identity) has settled: arm emergency decisions and restart calibration from
+   * this boundary so post-boot one-off work cannot be mistaken for sustained overload.
+   */
+  setDeferredReady(): void {
+    if (this.deferredReady) return;
+    this.deferredReady = true;
+    this.resetTiming();
   }
 
   set(tier: QualityTier | "auto"): void {
@@ -157,6 +169,7 @@ export class QualityGovernor implements QualityService {
     this.stateId++;
     this.measuredHead = this.measuredN = 0;
     this.settling = 0.5; this.calibrating = true;
+    this.severeWindows = 0;
     this.slowWindows = 0; this.clean = 0;
     this.frames = this.severeFrames = 0; this.emergencyTime = 0;
     this.resetWindow();
@@ -256,19 +269,26 @@ export class QualityGovernor implements QualityService {
     // Fractional misses catch sustained 48 fps; short intervals never cancel a preceding long gap.
     this.missedSlots += Math.max(0, slots - 1);
     if (delta > 2 * TARGET_SECONDS) this.severeFrames++;
+    const emergencyArmed = this.deferredReady && !this.calibrating;
     if (this.emergencyTime >= 0.5) {
       const severe = this.severeFrames > this.frames / 2;
-      this.frames = this.severeFrames = 0; this.emergencyTime = 0;
       const gpu = this.gpuN ? this.lowTail() : null;
-      if (severe && (gpu === null || gpu > 0.8 * TARGET_SECONDS * 1000) && this.rung > 0) {
-        if (this.preparation && this.tier !== "low" && !this.prepared?.(TIERS.low)) {
-          // Save same-tier pixels immediately while the complete low variant prepares.
-          const cheapest = this.ladder.findIndex((r) => r.tier === this.tier);
-          this.go(cheapest);
+      this.frames = this.severeFrames = 0; this.emergencyTime = 0;
+      const pressured = severe && this.rung > 0 && (gpu === null || gpu > 0.8 * TARGET_SECONDS * 1000);
+      if (emergencyArmed && pressured) {
+        // Without GPU evidence a single 0.5 s spike is not enough: require two consecutive severe windows.
+        const confirmed = gpu === null ? ++this.severeWindows >= 2 : true;
+        if (confirmed) {
+          this.severeWindows = 0;
+          if (this.preparation && this.tier !== "low" && !this.prepared?.(TIERS.low)) {
+            // Save same-tier pixels immediately while the complete low variant prepares.
+            const cheapest = this.ladder.findIndex((r) => r.tier === this.tier);
+            this.go(cheapest);
+          }
+          this.go(0);
+          return;
         }
-        this.go(0);
-        return;
-      }
+      } else this.severeWindows = 0;
     }
     if (this.windowTime < (this.calibrating ? 0.5 : 1)) return;
     const missedShare = this.missedSlots / (this.windowTime / TARGET_SECONDS);

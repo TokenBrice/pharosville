@@ -10,6 +10,7 @@
  */
 import * as THREE from "three";
 import type { WaterfallAnchorV3 } from "../layout/types";
+import { PREPARATION_DEFINES, type TierPreparationScope } from "../engine/types";
 import { WOODBLOCK_TOKENS } from "./woodblock-palette";
 import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "./shaders/woodblock";
 
@@ -205,11 +206,13 @@ function lite(material: THREE.ShaderMaterial, on: boolean): void {
 }
 
 /** The archipelago's falls: one ribbon + one mist card per anchor, in one group. */
-export class Waterfalls {
+export class Waterfalls implements TierPreparationScope {
   readonly group = new THREE.Group();
   private readonly ribbon: THREE.ShaderMaterial;
   private readonly mists: THREE.ShaderMaterial[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
+  private liveLite = false;
+  private preparationLite: boolean | null = null;
   private readonly time = { value: 0 };
   private readonly value = { value: 1 };
   private readonly night = { value: 0 };
@@ -259,12 +262,33 @@ export class Waterfalls {
       this.group.add(mist);
     });
     this.ribbon.userData.wbMrt = true;
-    this.ribbon.customProgramCacheKey = () => `hb_wb_waterfall_${"HB_LITE" in (this.ribbon.defines ?? {}) ? 1 : 0}`;
+    for (const material of this.materials) {
+      (material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines(material);
+    }
+    this.ribbon.customProgramCacheKey = () => `hb_wb_waterfall_${this.targetLite() ? 1 : 0}`;
   }
 
   get materials(): readonly THREE.ShaderMaterial[] { return [this.ribbon, ...this.mists]; }
 
-  setLite(on: boolean): void { for (const m of this.materials) lite(m, on); }
+  private targetLite(): boolean { return this.preparationLite ?? this.liveLite; }
+
+  private variantDefines(material: THREE.ShaderMaterial): Record<string, string> {
+    const defines = { ...(material.defines as Record<string, string>) };
+    if (this.targetLite()) defines.HB_LITE = ""; else delete defines.HB_LITE;
+    return defines;
+  }
+
+  setLite(on: boolean): void {
+    this.liveLite = on;
+    for (const m of this.materials) lite(m, on);
+  }
+
+  /** Synchronously select a target tier variant for preparation; live defines stay untouched. */
+  preparationScope(lite: boolean): () => void {
+    const previous = this.preparationLite;
+    this.preparationLite = lite;
+    return () => { this.preparationLite = previous; };
+  }
 
   /** Per frame: the scroll clock, the night share and the storm grade (0..1, the deck's DEWS cover eased). */
   update(time: number, night: number, storm = 0): void {

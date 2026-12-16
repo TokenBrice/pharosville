@@ -21,6 +21,7 @@
  */
 import * as THREE from "three";
 import { woodblockGlobals } from "../world/shaders/woodblock";
+import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER, type TierPreparationScope } from "../engine/types";
 import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, fleetUniformsOf } from "../fleet/fleet-material";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { duskParchment } from "../world/woodblock-materials";
@@ -271,9 +272,10 @@ void main() {
 }
 `;
 
-export class SailReflectionSystem {
+export class SailReflectionSystem implements TierPreparationScope {
   readonly mesh: THREE.InstancedMesh;
   readonly material: THREE.ShaderMaterial;
+  private preparationLite: boolean | null = null;
   private readonly sail: THREE.InstancedBufferAttribute;
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
@@ -303,7 +305,8 @@ export class SailReflectionSystem {
       defines: {},
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
     });
-    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v4_${this.lite ? 1 : 0}`;
+    (this.material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines();
+    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v4_${this.targetLite() ? 1 : 0}`;
     // always an MRT writer: WoodblockMRTPass draws it in Pass A only (RT0 + RT1, or RT0 alone when lite)
     this.material.userData.wbMrt = true;
     this.mesh = new THREE.InstancedMesh(geo, this.material, max);
@@ -315,6 +318,7 @@ export class SailReflectionSystem {
     this.mesh.renderOrder = -9;     // right after the sea (-10), before every other transparent
     this.mesh.name = "sail-reflections";
     this.mesh.castShadow = this.mesh.receiveShadow = false;
+    (this.mesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER] = this;
     // the bound target is the truth: its colour-attachment count picks the program before the draw
     this.mesh.onBeforeRender = (renderer) => { this.matchTarget(renderer.getRenderTarget()); };
   }
@@ -324,6 +328,14 @@ export class SailReflectionSystem {
   /** True while the HB_LITE (single colour output) program is selected. */
   get lite(): boolean { return "HB_LITE" in (this.material.defines ?? {}); }
 
+  private targetLite(): boolean { return this.preparationLite ?? this.lite; }
+
+  private variantDefines(): Record<string, string> {
+    const defines = { ...(this.material.defines as Record<string, string>) };
+    if (this.targetLite()) defines.HB_LITE = ""; else delete defines.HB_LITE;
+    return defines;
+  }
+
   /** Tier hint (the draw-time target match below has the last word). */
   setLite(lite: boolean): void {
     if (this.lite === lite) return;
@@ -331,6 +343,13 @@ export class SailReflectionSystem {
     if (lite) d.HB_LITE = ""; else delete d.HB_LITE;
     this.material.defines = d;
     this.material.needsUpdate = true;
+  }
+
+  /** Synchronously select a target tier variant for preparation; live defines stay untouched. */
+  preparationScope(lite: boolean): () => void {
+    const previous = this.preparationLite;
+    this.preparationLite = lite;
+    return () => { this.preparationLite = previous; };
   }
 
   /**
@@ -371,6 +390,7 @@ export class SailReflectionSystem {
   }
 
   dispose(): void {
+    delete (this.mesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER];
     this.mesh.geometry.dispose();
     this.material.dispose();
     this.mesh.dispose();

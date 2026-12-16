@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { EngineContext, PreparationEntry, PreparationService } from "./types";
+import { PREPARATION_DEFINES, type EngineContext, type PreparationEntry, type PreparationService } from "./types";
 import { getHarbourMaterials } from "../world/materials";
 import { graphicsValidity } from "./graphics";
 import { PreparationQueue, type PreparationPriority, type SubmissionOptions } from "./preparation-queue";
@@ -8,9 +8,168 @@ import { assertShaderReady, installShaderFailureHook } from "./shader-failure";
 const aborted = () => new DOMException("Preparation superseded", "AbortError");
 export const isPreparationAbort = (error: unknown): boolean => error instanceof DOMException && error.name === "AbortError";
 type Restore = () => void;
+export type PreparationPrioritySource = PreparationPriority | (() => PreparationPriority);
 export interface PreparedPrograms { readonly sources: ReadonlySet<THREE.Material>; readonly status: "complete" | "timed-out"; dispose(): void }
 interface PreparedProgram { isReady(): boolean; getUniforms(): unknown; getAttributes(): unknown }
 const PREPARATION_TIMEOUT_MS = 30000;
+
+type DefinesRecord = Record<string, string | number | boolean>;
+
+/** Material-owner hook: target-tier defines for a cloned preparation material (clone-local; live defines stay intact). */
+function preparationDefinesOf(material: THREE.Material): DefinesRecord | undefined {
+  const hook = (material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES];
+  return typeof hook === "function" ? (hook as () => DefinesRecord | undefined)() : undefined;
+}
+
+/** The program-affecting shader-stage identity: Three interns custom shader code by exact source string. */
+interface FingerprintContext {
+  readonly cache: WeakMap<THREE.Material, string>;
+  readonly shaderIds: Map<string, number>;
+}
+
+const TEXTURE_PROGRAM_SLOTS = [
+  "map", "alphaMap", "aoMap", "lightMap", "bumpMap", "normalMap", "displacementMap", "emissiveMap",
+  "metalnessMap", "roughnessMap", "anisotropyMap", "clearcoatMap", "clearcoatNormalMap", "clearcoatRoughnessMap",
+  "iridescenceMap", "iridescenceThicknessMap", "sheenColorMap", "sheenRoughnessMap", "specularMap",
+  "specularColorMap", "specularIntensityMap", "transmissionMap", "thicknessMap", "gradientMap", "matcap", "envMap",
+] as const;
+
+function internShader(ctx: FingerprintContext, code: string): number {
+  if (!code) return 0;
+  let id = ctx.shaderIds.get(code);
+  if (id === undefined) { id = ctx.shaderIds.size + 1; ctx.shaderIds.set(code, id); }
+  return id;
+}
+
+function definesKey(defines: unknown): string {
+  if (!defines || typeof defines !== "object") return "-";
+  const record = defines as Record<string, unknown>;
+  return Object.keys(record).sort().map((key) => `${key}=${String(record[key])}`).join(",");
+}
+
+/**
+ * All material-level inputs to Three r186's WebGLPrograms parameters/cache key (uniform values and colours do not
+ * affect the linked program). Uses the scoped target defines hook when an owner supplies one.
+ */
+function materialFingerprint(material: THREE.Material, ctx: FingerprintContext): string {
+  const cached = ctx.cache.get(material);
+  if (cached !== undefined) return cached;
+  const m = material as unknown as Record<string, unknown>;
+  const parts: unknown[] = [
+    m.type, m.isRawShaderMaterial ? 1 : 0, m.glslVersion ?? "", m.precision ?? "",
+    m.side ?? 0, m.shadowSide ?? -1, m.transparent ? 1 : 0, m.blending ?? 0,
+    m.alphaToCoverage ? 1 : 0, (m.alphaTest as number | undefined ?? 0) > 0 ? 1 : 0, m.alphaHash ? 1 : 0,
+    m.premultipliedAlpha ? 1 : 0, m.dithering ? 1 : 0, m.toneMapped ? 1 : 0,
+    m.vertexColors ? 1 : 0, m.wireframe ? 1 : 0, m.flatShading ? 1 : 0, m.fog ? 1 : 0,
+    m.sizeAttenuation ? 1 : 0, m.combine ?? 0, m.normalMapType ?? 0,
+    m.depthPacking ?? -1, m.forceSinglePass ? 1 : 0,
+    m.clipIntersection ? 1 : 0, m.clipShadows ? 1 : 0, m.clipping ? 1 : 0,
+    (m.clippingPlanes as unknown[] | null | undefined)?.length ?? 0, m.index0AttributeName ?? "",
+  ];
+  const extensions = m.extensions as { clipCullDistance?: boolean; multiDraw?: boolean } | undefined;
+  parts.push(extensions?.clipCullDistance ? 1 : 0, extensions?.multiDraw ? 1 : 0);
+  parts.push(definesKey(preparationDefinesOf(material) ?? m.defines));
+  const vertexShader = typeof m.vertexShader === "string" ? m.vertexShader : "";
+  const fragmentShader = typeof m.fragmentShader === "string" ? m.fragmentShader : "";
+  parts.push(internShader(ctx, vertexShader), internShader(ctx, fragmentShader));
+  parts.push(material.customProgramCacheKey());
+  for (const slot of TEXTURE_PROGRAM_SLOTS) {
+    const texture = m[slot] as (THREE.Texture & { channel?: number; isVideoTexture?: boolean }) | null | undefined;
+    if (!texture) { parts.push("-"); continue; }
+    let tag = `${texture.channel ?? 0}`;
+    if (slot === "normalMap") tag += `:${texture.format}`;
+    if (slot === "map" || slot === "emissiveMap") tag += `:${texture.isVideoTexture ? 1 : 0}:${texture.colorSpace}`;
+    if (slot === "envMap") {
+      const image = texture.image as { width?: number; height?: number } | null | undefined;
+      tag += `:${texture.mapping}:${image?.width ?? 0}x${image?.height ?? 0}`;
+    }
+    parts.push(tag);
+  }
+  parts.push(
+    (m.anisotropy as number | undefined ?? 0) > 0 ? 1 : 0,
+    (m.clearcoat as number | undefined ?? 0) > 0 ? 1 : 0,
+    (m.dispersion as number | undefined ?? 0) > 0 ? 1 : 0,
+    (m.retroreflectivity as number | undefined ?? 0) > 0 ? 1 : 0,
+    (m.iridescence as number | undefined ?? 0) > 0 ? 1 : 0,
+    (m.sheen as number | undefined ?? 0) > 0 ? 1 : 0,
+    (m.transmission as number | undefined ?? 0) > 0 ? 1 : 0,
+  );
+  const key = parts.join("|");
+  ctx.cache.set(material, key);
+  return key;
+}
+
+/** Geometry/object traits that alter Three's program parameters (object type, batching, attributes, morphs). */
+function objectFingerprint(object: THREE.Object3D): string {
+  const o = object as unknown as Record<string, unknown>;
+  const kind = o.isSprite ? "sprite" : o.isPoints ? "points" : o.isLine ? "line" : o.isMesh ? "mesh" : "other";
+  const geometry = o.geometry as THREE.BufferGeometry | undefined;
+  const attrs = geometry?.attributes as Record<string, THREE.BufferAttribute | undefined> | undefined;
+  const morph = geometry?.morphAttributes as Record<string, unknown[] | undefined> | undefined;
+  const instanced = o.isInstancedMesh === true, batched = o.isBatchedMesh === true, skinned = o.isSkinnedMesh === true;
+  return [
+    kind, instanced ? 1 : 0, batched ? 1 : 0, skinned ? 1 : 0,
+    instanced && o.instanceColor !== null && o.instanceColor !== undefined ? 1 : 0,
+    batched && o._colorsTexture !== null && o._colorsTexture !== undefined ? 1 : 0,
+    instanced && o.morphTexture !== null && o.morphTexture !== undefined ? 1 : 0,
+    attrs?.position ? 1 : 0, attrs?.normal ? 1 : 0, attrs?.tangent ? 1 : 0,
+    attrs?.color ? attrs.color.itemSize : 0,
+    attrs?.uv ? 1 : 0, attrs?.uv1 ? 1 : 0, attrs?.uv2 ? 1 : 0, attrs?.uv3 ? 1 : 0,
+    morph?.position?.length ?? 0, morph?.normal?.length ?? 0, morph?.color?.length ?? 0,
+  ].join(",");
+}
+
+/** Screen vs render-target output variant: controls outputColorSpace and toneMapping in Three's parameters. */
+function targetVariant(target: THREE.WebGLRenderTarget | null): string {
+  if (!target) return "screen";
+  const xr = (target as THREE.WebGLRenderTarget & { isXRRenderTarget?: boolean }).isXRRenderTarget === true;
+  return xr ? `xr:${target.texture.colorSpace}` : "rt";
+}
+
+function collectVisibleLights(root: THREE.Object3D, camera: THREE.Camera, out: THREE.Light[]): void {
+  const visit = (object: THREE.Object3D): void => {
+    if (!object.visible) return;
+    if ((object as THREE.Light).isLight && object.layers.test(camera.layers)) out.push(object as THREE.Light);
+    const children = object.children;
+    for (let i = 0; i < children.length; i++) visit(children[i]);
+  };
+  visit(root);
+}
+
+/** A tiny lights-only stand-in scene matching what renderer.compile gathers from the source scene + camera. */
+function standInScene(source: THREE.Scene | undefined, camera: THREE.Camera): THREE.Scene {
+  const standIn = new THREE.Scene();
+  if (!source) return standIn;
+  const lights: THREE.Light[] = [];
+  collectVisibleLights(source, camera, lights);
+  standIn.fog = source.fog;
+  standIn.environment = source.environment;
+  standIn.environmentRotation.copy(source.environmentRotation);
+  // Borrow the visible layer-compatible lights without reparenting them: compile only traverses children.
+  for (const light of lights) standIn.children.push(light);
+  return standIn;
+}
+
+function lightingSignature(standIn: THREE.Scene, globals: string): string {
+  let sun = 0, directional = 0, point = 0, spot = 0, rectArea = 0, hemi = 0, probe = 0;
+  let sunShadow = 0, directionalShadow = 0, pointShadow = 0, spotShadow = 0, shadows = 0;
+  for (const child of standIn.children) {
+    const light = child as THREE.Light & { isSunLight?: boolean; isLightProbe?: boolean };
+    if (!light.isLight) continue;
+    if (light.castShadow) shadows++;
+    if (light.isSunLight) { sun++; if (light.castShadow) sunShadow++; }
+    else if ((light as THREE.DirectionalLight).isDirectionalLight) { directional++; if (light.castShadow) directionalShadow++; }
+    else if ((light as THREE.SpotLight).isSpotLight) { spot++; if (light.castShadow) spotShadow++; }
+    else if ((light as THREE.PointLight).isPointLight) { point++; if (light.castShadow) pointShadow++; }
+    else if ((light as THREE.RectAreaLight).isRectAreaLight) rectArea++;
+    else if ((light as THREE.HemisphereLight).isHemisphereLight) hemi++;
+    else if (light.isLightProbe) probe++;
+  }
+  const fog = standIn.fog ? ((standIn.fog as THREE.FogExp2).isFogExp2 ? "e" : "f") : "-";
+  const environment = standIn.environment as (THREE.Texture & { image?: { width?: number; height?: number } | null }) | null;
+  const env = environment ? `${environment.mapping}:${environment.image?.width ?? 0}x${environment.image?.height ?? 0}` : "-";
+  return `L${sun},${directional},${point},${spot},${rectArea},${hemi},${probe};S${sunShadow},${directionalShadow},${pointShadow},${spotShadow},${shadows};F${fog};E${env};G${globals}`;
+}
 
 /** A cancelled consumer stops waiting without cancelling a shared warm-up. */
 export function preparationConsumer<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -40,6 +199,8 @@ export function preparationMaterial<T extends THREE.Material>(source: T): T {
     material = shader;
   } else material = source.clone();
   material.onBeforeCompile = source.onBeforeCompile;
+  const variant = preparationDefinesOf(source);
+  if (variant) (material as unknown as { defines?: DefinesRecord }).defines = { ...variant };
   const key = source.customProgramCacheKey();
   material.customProgramCacheKey = () => key;
   return material;
@@ -161,7 +322,7 @@ export class ProgramPreparation implements PreparationService {
     }
   }
 
-  stageTextures(root: THREE.Object3D): void {
+  stageTextures(root: THREE.Object3D, options: SubmissionOptions = {}): void {
     const textures = new Set<THREE.Texture>();
     root.traverse((object) => {
       const material = (object as THREE.Mesh).material;
@@ -172,7 +333,7 @@ export class ProgramPreparation implements PreparationService {
         }
       }
     });
-    void Promise.all([...textures].map((texture) => this.stageTexture(texture))).catch((error: unknown) => {
+    void Promise.all([...textures].map((texture) => this.stageTexture(texture, options))).catch((error: unknown) => {
       if (!isPreparationAbort(error)) console.error("[harbour] texture preparation failed", error);
     });
   }
@@ -219,12 +380,12 @@ export class ProgramPreparation implements PreparationService {
     throw aborted();
   }
 
-  async prepareWorld(scope?: () => Restore, priority: PreparationPriority = "visible"): Promise<PreparedPrograms> {
+  async prepareWorld(scope?: () => Restore, priority: PreparationPrioritySource = "visible", signal?: AbortSignal): Promise<PreparedPrograms> {
     if (this.disposed) throw aborted();
     return this.prepare([
       { root: this.ctx.scene, camera: this.ctx.camera, target: () => this.ctx.composer.inputBuffer, scene: this.ctx.scene },
       ...this.entries,
-    ], scope, undefined, priority);
+    ], scope, signal, priority);
   }
 
   adopt(batch: PreparedPrograms): void {
@@ -258,7 +419,8 @@ export class ProgramPreparation implements PreparationService {
     });
   }
 
-  async prepare(entries: readonly PreparationEntry[], scope?: () => Restore, signal?: AbortSignal, priority: PreparationPriority = "visible"): Promise<PreparedPrograms> {
+  async prepare(entries: readonly PreparationEntry[], scope?: () => Restore, signal?: AbortSignal, priority: PreparationPrioritySource = "visible"): Promise<PreparedPrograms> {
+    const resolvePriority = (): PreparationPriority => (typeof priority === "function" ? priority() : priority);
     const controller = new AbortController();
     const epoch = this.epoch;
     const cancel = () => controller.abort();
@@ -289,61 +451,127 @@ export class ProgramPreparation implements PreparationService {
     const onAbort = () => { if (!timedOut) batch.dispose(); };
     controller.signal.addEventListener("abort", onAbort, { once: true });
     try {
-      for (const entry of entries) {
-        getHarbourMaterials(this.ctx).prepareSeasonDepth(entry.root);
-        const objects: THREE.Mesh[] = [];
-        entry.root.traverse((object) => { if ((object as THREE.Mesh).material) objects.push(object as THREE.Mesh); });
-        this.stageTextures(entry.root);
-        for (const object of objects) {
-          const sources = Array.isArray(object.material) ? object.material : [object.material];
-          for (const source of sources) {
-            if (!observedSources.has(source)) { observedSources.add(source); source.addEventListener("dispose", cancel); }
-            if (object.castShadow && object.customDepthMaterial && !observedSources.has(object.customDepthMaterial)) {
-              observedSources.add(object.customDepthMaterial); object.customDepthMaterial.addEventListener("dispose", cancel);
-            }
-            for (const shadow of object.castShadow ? [false, true] : [false]) {
-              await this.submit(() => {
-                const { renderer } = this.ctx;
-                const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
-                const live = object.material, children = object.children;
-                let restore: Restore | undefined;
-                let material: THREE.Material | undefined;
-                try {
-                  restore = scope?.();
-                  material = shadow ? preparationDepth(object, source) : preparationMaterial(source);
-                  materials.push(material);
-                  object.material = material;
-                  object.children = [];
-                  renderer.setRenderTarget(shadow ? shadowTarget : entry.target());
-                  // compileAsync adds an independent timer per material. Only our cancellable queue polls KHR.
-                  const compile = () => renderer.compile(object, entry.camera, entry.scene);
-                  const graphics = graphicsValidity(this.ctx);
-                  if (graphics) graphics.checkPreparation(compile); else compile();
-                } finally {
-                  object.material = live; object.children = children;
-                  restore?.();
-                  renderer.setRenderTarget(target, face, mip);
-                }
-                assertShaderReady(renderer);
-              }, { signal: controller.signal, priority });
+      const { renderer } = this.ctx;
+      const r = renderer as unknown as {
+        toneMapping?: number; outputColorSpace?: string; localClippingEnabled?: boolean; clippingPlanes?: unknown[];
+        shadowMap?: { enabled?: boolean; type?: number };
+      };
+      const globals = `tm:${r.toneMapping ?? ""};oc:${r.outputColorSpace ?? ""};sm:${r.shadowMap?.enabled ? 1 : 0}:${r.shadowMap?.type ?? ""};clip:${r.localClippingEnabled ? 1 : 0}:${r.clippingPlanes?.length ?? 0}`;
+      const fingerprints: FingerprintContext = { cache: new WeakMap(), shaderIds: new Map() };
+      const standIns = new Map<THREE.Scene | undefined, Map<THREE.Camera, { scene: THREE.Scene; lighting: string }>>();
+      const standInFor = (scene: THREE.Scene | undefined, camera: THREE.Camera): { scene: THREE.Scene; lighting: string } => {
+        let byCamera = standIns.get(scene);
+        if (!byCamera) { byCamera = new Map(); standIns.set(scene, byCamera); }
+        let entry = byCamera.get(camera);
+        if (!entry) {
+          const standIn = standInScene(scene, camera);
+          entry = { scene: standIn, lighting: lightingSignature(standIn, globals) };
+          byCamera.set(camera, entry);
+        }
+        return entry;
+      };
+      type RenderableObject = THREE.Object3D & {
+        material: THREE.Material | THREE.Material[]; castShadow: boolean; customDepthMaterial?: THREE.Material;
+      };
+      interface CompileWork {
+        readonly entry: PreparationEntry;
+        readonly object: RenderableObject;
+        readonly source: THREE.Material;
+        readonly shadow: boolean;
+        readonly standIn: THREE.Scene;
+        readonly lighting: string;
+        readonly targetKind: string;
+        readonly key: string;
+      }
+      const work = new Map<string, CompileWork>();
+      const signatureOf = (item: Pick<CompileWork, "object" | "source" | "shadow" | "lighting" | "targetKind">, ctx: FingerprintContext): string => {
+        const sourceKey = materialFingerprint(item.source, ctx);
+        const customDepth = item.object.customDepthMaterial
+          ? `cd:${materialFingerprint(item.object.customDepthMaterial, ctx)}`
+          : "-";
+        return `${item.shadow ? "d" : "c"}|${item.object.castShadow ? 1 : 0}|${item.targetKind}|${objectFingerprint(item.object)}|${sourceKey}|${customDepth}|${item.lighting}`;
+      };
+
+      // Collect unique program-affecting signatures synchronously under the tier scope.
+      let restoreCollection: Restore | undefined;
+      try {
+        restoreCollection = scope?.();
+        for (const entry of entries) {
+          getHarbourMaterials(this.ctx).prepareSeasonDepth(entry.root);
+          const objects: RenderableObject[] = [];
+          entry.root.traverse((object) => { if ((object as RenderableObject).material) objects.push(object as RenderableObject); });
+          this.stageTextures(entry.root, { signal: controller.signal, priority: resolvePriority() });
+          let colorTargetKind: string | undefined;
+          const standIn = standInFor(entry.scene, entry.camera);
+          for (const object of objects) {
+            const sources = Array.isArray(object.material) ? object.material : [object.material];
+            for (const source of sources) {
+              if (!observedSources.has(source)) { observedSources.add(source); source.addEventListener("dispose", cancel); }
+              if (object.castShadow && object.customDepthMaterial && !observedSources.has(object.customDepthMaterial)) {
+                observedSources.add(object.customDepthMaterial); object.customDepthMaterial.addEventListener("dispose", cancel);
+              }
+              for (const shadow of object.castShadow ? [false, true] : [false]) {
+                const targetKind = shadow ? "rt" : (colorTargetKind ??= targetVariant(entry.target()));
+                const probe = { object, source, shadow, lighting: standIn.lighting, targetKind };
+                const key = signatureOf(probe, fingerprints);
+                if (!work.has(key)) work.set(key, { entry, ...probe, standIn: standIn.scene, key });
+              }
             }
           }
         }
+      } finally {
+        restoreCollection?.();
       }
-      const { renderer } = this.ctx;
+
+      for (const item of work.values()) {
+        await this.submit(() => {
+          const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
+          const object = item.object, source = item.source;
+          const live = object.material, children = object.children;
+          let restore: Restore | undefined;
+          let material: THREE.Material | undefined;
+          try {
+            restore = scope?.();
+            const resolvedTarget = item.shadow ? shadowTarget : item.entry.target();
+            const targetKind = item.shadow ? "rt" : targetVariant(resolvedTarget);
+            const verifyCtx: FingerprintContext = { cache: new WeakMap(), shaderIds: fingerprints.shaderIds };
+            const verified = signatureOf({ ...item, targetKind }, verifyCtx);
+            if (verified !== item.key) throw aborted();
+            material = item.shadow ? preparationDepth(object as unknown as THREE.Mesh, source) : preparationMaterial(source);
+            materials.push(material);
+            object.material = material;
+            object.children = [];
+            renderer.setRenderTarget(resolvedTarget);
+            // compileAsync adds an independent timer per material. Only our cancellable queue polls KHR.
+            const compile = () => renderer.compile(object, item.entry.camera, item.standIn);
+            const graphics = graphicsValidity(this.ctx);
+            if (graphics) graphics.checkPreparation(compile); else compile();
+          } finally {
+            object.material = live; object.children = children;
+            restore?.();
+            renderer.setRenderTarget(target, face, mip);
+          }
+          assertShaderReady(renderer);
+        }, { signal: controller.signal, priority: resolvePriority() });
+      }
+
+      // Reflect each unique WebGLProgram once after KHR completion.
+      const reflected = new Set<PreparedProgram>();
       for (const material of materials) {
         // Reflect only owned programs. Without KHR one indivisible driver call can exceed the allowance.
         for (const program of this.programs(material)) {
+          if (reflected.has(program)) continue;
+          reflected.add(program);
           if (parallel) {
-            let ready = await this.submit(() => program.isReady(), { signal: controller.signal, priority });
-            while (!ready) ready = await this.submit(() => program.isReady(), { signal: controller.signal, priority, nextFrame: true });
+            let ready = await this.submit(() => program.isReady(), { signal: controller.signal, priority: resolvePriority() });
+            while (!ready) ready = await this.submit(() => program.isReady(), { signal: controller.signal, priority: resolvePriority(), nextFrame: true });
           }
           await this.submit(() => {
             const reflect = () => { program.getUniforms(); program.getAttributes(); };
             const graphics = graphicsValidity(this.ctx);
             if (graphics) graphics.checkPreparation(reflect); else reflect();
             assertShaderReady(renderer);
-          }, { signal: controller.signal, priority });
+          }, { signal: controller.signal, priority: resolvePriority() });
         }
       }
       if (controller.signal.aborted) throw aborted();

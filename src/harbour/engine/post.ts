@@ -361,6 +361,7 @@ export class PostChain {
     mrt.keyline = { pass: keyline, signals: signals.scene };
     this.wb = { mrt, composite, finish, main, paper, keyline, signals };
     this.wbCtx = ctx;
+    ctx.tierScopes?.add(composite);
     if (this.tier) this.applyWoodblockTier(this.tier);
     this.syncScreenPass();
     return this.wb;
@@ -701,6 +702,7 @@ export class PostChain {
 
   dispose(): void {
     this.disposed = true;
+    if (this.wb) this.wbCtx?.tierScopes?.delete(this.wb.composite);
     this.wb?.paper.dispose();
     if (this.wb) { this.wb.mrt.keyline = null; this.wb.keyline.dispose(); this.wb.signals.dispose(); }
     this.wb = null;

@@ -26,6 +26,7 @@ import * as THREE from "three";
 import { Effect, Pass } from "postprocessing";
 import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_GLSL } from "../world/shaders/woodblock";
+import { PREPARATION_DEFINES, type TierPreparationScope } from "./types";
 import type { HiddenKeylinePass } from "./hidden-keyline";
 export { HiddenKeylinePass, KeylineSignals } from "./hidden-keyline";
 
@@ -478,9 +479,10 @@ void main() {
 
 const linear = (hex: string) => new THREE.Color(hex);
 
-export class WoodblockCompositePass extends Pass {
+export class WoodblockCompositePass extends Pass implements TierPreparationScope {
   private readonly material: THREE.ShaderMaterial;
   private readonly cam: THREE.PerspectiveCamera;
+  private preparationLite: boolean | null = null;
   private readonly sunTmp = new THREE.Vector3();
   private readonly upTmp = new THREE.Vector3();
 
@@ -506,11 +508,27 @@ export class WoodblockCompositePass extends Pass {
       defines: {},
       depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
     });
+    (this.material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines();
     this.fullscreenMaterial = this.material;
   }
 
   get uniforms(): Record<string, THREE.IUniform> { return this.material.uniforms; }
   get lite(): boolean { return "HB_LITE" in (this.material.defines ?? {}); }
+
+  private targetLite(): boolean { return this.preparationLite ?? this.lite; }
+
+  private variantDefines(): Record<string, string> {
+    const defines = { ...(this.material.defines as Record<string, string>) };
+    if (this.targetLite()) defines.HB_LITE = ""; else delete defines.HB_LITE;
+    return defines;
+  }
+
+  /** Synchronously select a target tier variant for preparation; live defines stay untouched. */
+  preparationScope(lite: boolean): () => void {
+    const previous = this.preparationLite;
+    this.preparationLite = lite;
+    return () => { this.preparationLite = previous; };
+  }
 
   /** Low tier: depth-only silhouettes (no RT1). */
   setLite(lite: boolean): void {
