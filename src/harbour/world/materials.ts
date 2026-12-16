@@ -26,6 +26,7 @@ import { SWAY_VERTEX_APPLY, SWAY_VERTEX_DECL, swayUniforms } from "./sway";
 import { METAL_GLSL } from "./metal";
 import { CROWN_CALL_GLSL, CROWN_GLSL } from "./shaders/crowns";
 import { extraEnabled } from "../engine/extras";
+import { PRUSSIAN_HUE, WB_INK_GLSL, woodblockGlobals, woodblockObjectId } from "./shaders/woodblock";
 
 /**
  * THE HARBOUR MATERIAL PORT — style C "Northern Light" (p1/style-c/nl_common.py build_kit_material,
@@ -52,6 +53,109 @@ import { extraEnabled } from "../engine/extras";
  *                        winter leaf fall) and snowed like the conifers. Pattern 8 (leaf) still infers
  *                        evergreen from its colour (hbConifer), so existing assets are unchanged.
  */
+
+/**
+ * Unified woodblock MRT (Decision #5, D5-01 / D4-02). On the v3 press the woodblock post (engine/woodblock-post.ts) draws
+ * only `userData.wbMrt` writers in Pass A (RT0 colour + RT1 ink: keylines, object-id edges, the shadow map) and every
+ * other mesh as a single-output Pass-B overlay. The kit and the solids that do not go through it therefore join Pass A
+ * with the same two outputs the woodblock surfaces write: location 0 = colour, location 1 = gInk = wbInkTexel(…) on
+ * Full tiers, colour only on Low (its one-attachment RT0; the kit's HB_LITE, a standalone solid's tier mirror below).
+ *
+ * The GLSL is guarded by `!defined(HB_FLEET)`: fleet-material.ts chains the kit hook and writes its own gInk after
+ * patching `opaque_fragment`, so the fleet program keeps exactly its own outputs (no duplicate gInk) and its own
+ * wbMrt flag. Additive FX (fire, glows, smoke, sparks, wakes, transparent lettering) never opt in: they stay overlays.
+ */
+export const WB_SOLID_INK = 0.85;
+/** The kit family's one object id (stable, hashed into the woodblock cell range like a named surface). */
+export const WB_KIT_OBJECT_ID = woodblockObjectId("hb_kit");
+
+const prussian = PRUSSIAN_HUE.map((c) => c.toFixed(5)).join(", ");
+/** Fragment declarations (after `#include <common>`): the ink attachment, its packing and the solids' storm grade. */
+export const WB_SOLID_MRT_PARS = /* glsl */ `
+#if defined(HB_WB_MRT) && !defined(HB_FLEET)
+#ifdef HB_WB_INK_OUT
+layout(location = 1) out highp vec4 gInk;
+${WB_INK_GLSL}
+#endif
+uniform vec2 uHbWbInk;
+uniform float uHbWbSat;
+// DEWS aizuri-e at half the cloth's strength (the hulls' share): chroma toward Prussian indigo at constant luminance
+vec3 hbWbAizuri(vec3 c, float sat) {
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return mix(mix(vec3(y), y * vec3(${prussian}), 0.6), c, clamp(sat, 0.0, 1.0));
+}
+#endif
+`;
+/** Before the opaque write: the solids print on the press's storm grade like the hulls beside them. */
+export const WB_SOLID_MRT_TONE = /* glsl */ `
+#if defined(HB_WB_MRT) && !defined(HB_FLEET)
+  outgoingLight = hbWbAizuri(outgoingLight, mix(1.0, uHbWbSat, 0.5));
+#endif
+`;
+/** After the opaque write: the ink texel (view normal, stable object id, ink weight; never thin, never gold). */
+export const WB_SOLID_MRT_INK = /* glsl */ `
+#if defined(HB_WB_INK_OUT) && !defined(HB_FLEET)
+  gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);
+#endif
+`;
+
+interface MrtShader { uniforms: Record<string, THREE.IUniform>; fragmentShader: string; defines?: Record<string, string | number | boolean> | undefined }
+
+/**
+ * Adds the MRT outputs to a three-converted MeshStandard program (the kit's, or a standalone solid's) whose
+ * fragment still holds `#include <common>` and one `#include <opaque_fragment>`. `ink` false = Low: colour only.
+ */
+export function patchWoodblockMrt(shader: MrtShader, ink: boolean, objectId: number, weight = WB_SOLID_INK, tag = "solid"): void {
+  shader.defines = { ...shader.defines, HB_WB_MRT: "", ...(ink ? { HB_WB_INK_OUT: "" } : {}) };
+  Object.assign(shader.uniforms, { uHbWbInk: { value: new THREE.Vector2(objectId, weight) }, uHbWbSat: woodblockGlobals.uAizuriSat });
+  shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${WB_SOLID_MRT_PARS}`, { id: `${tag}.wb-mrt.common` });
+  shader.fragmentShader = patch(shader.fragmentShader, "#include <opaque_fragment>", `${WB_SOLID_MRT_TONE}\n  #include <opaque_fragment>\n${WB_SOLID_MRT_INK}`, { id: `${tag}.wb-mrt.opaque_fragment` });
+}
+
+/** Woodblock press state for the solids outside any HarbourMaterials (identity, burn coins, boards): see woodblockSolid. */
+const wbSolidState = { mrt: false, lite: false };
+const wbSolids = new Set<THREE.Material>();
+const markWbMrt = (m: THREE.Material, on: boolean) => { if (on) m.userData.wbMrt = true; else delete m.userData.wbMrt; };
+const wbSolidKey = () => (wbSolidState.mrt ? (wbSolidState.lite ? "_wbmrt0" : "_wbmrt1") : "");
+
+/** True while the v3 press runs: standalone solids and the kit write RT0 + RT1 in Pass A. */
+export function woodblockSolidsActive(): boolean { return wbSolidState.mrt; }
+
+function syncWoodblockSolids(mrt: boolean, lite: boolean): void {
+  const before = wbSolidKey();
+  wbSolidState.mrt = mrt; wbSolidState.lite = lite;
+  if (wbSolidKey() === before) return;
+  for (const m of wbSolids) { markWbMrt(m, mrt); m.needsUpdate = true; }
+}
+
+/**
+ * Opts one standalone solid (a MeshStandard-family material with its own or no onBeforeCompile) into the unified
+ * woodblock MRT: while the press runs it writes colour + gInk (object id hashed from `name`) and carries
+ * `userData.wbMrt`, so it draws, inks and casts in Pass A; off the press (v1/v2) its program is untouched. With
+ * `patchStandard` false the material's own GLSL honours HB_WB_MRT / HB_WB_INK_OUT and `uHbWbInk` (a ShaderMaterial).
+ */
+export function woodblockSolid<T extends THREE.Material>(m: T, name: string, opts: { ink?: number; patchStandard?: boolean } = {}): T {
+  if (wbSolids.has(m)) return m;
+  const id = woodblockObjectId(name), weight = opts.ink ?? WB_SOLID_INK, standard = opts.patchStandard !== false;
+  const hook = m.onBeforeCompile;
+  // a material without its own key is keyed by its hook's source (three's default): keep that, then add the variant
+  const ownKey = m.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey ? m.customProgramCacheKey.bind(m) : () => hook.toString();
+  m.onBeforeCompile = (shader, renderer) => {
+    hook.call(m, shader, renderer);
+    if (!wbSolidState.mrt) return;
+    if (standard) patchWoodblockMrt(shader, !wbSolidState.lite, id, weight, `wb-solid.${name}`);
+    else {
+      shader.defines = { ...shader.defines, HB_WB_MRT: "", ...(!wbSolidState.lite ? { HB_WB_INK_OUT: "" } : {}) };
+      shader.uniforms.uHbWbInk = { value: new THREE.Vector2(id, weight) };
+    }
+  };
+  m.customProgramCacheKey = () => `${ownKey()}${wbSolidKey()}`;
+  wbSolids.add(m);
+  markWbMrt(m, wbSolidState.mrt);
+  const forget = () => { wbSolids.delete(m); m.removeEventListener("dispose", forget); };
+  m.addEventListener("dispose", forget);
+  return m;
+}
 
 /** hb_window COLOR_0.b → window kind (see the encodings above). */
 export const WINDOW_KIND = { framed: 0, plain: 1 } as const;
@@ -255,6 +359,11 @@ export class HarbourMaterials {
   private pubT = "";
   private materialGeneration = 0;
   get generation(): number { return this.materialGeneration; }
+  /** v3 press: the kit and its MRT derivatives write RT0 + RT1 (Decision #5; see WB_SOLID_MRT_PARS). */
+  private wbMrt = false;
+  /** Kit-chained materials that join Pass A with the kit (figures). The fleet tracks itself: it owns its own gInk. */
+  private readonly mrtDerived = new Set<THREE.Material>();
+  get woodblockMrt(): boolean { return this.wbMrt; }
 
   /** Program-key suffix for the kit's compile-time switches (derived materials append it to their own key). */
   kitKey(): string { return shaderFeatureKey(this.featureIdentity()); }
@@ -279,12 +388,45 @@ export class HarbourMaterials {
 
   /** Only synchronous compilation sees the target tier; no live material version is changed. */
   preparationScope(lite: boolean): () => void {
-    const previous = this.lite; this.lite = lite;
-    return () => { this.lite = previous; };
+    const previous = this.lite, solidLite = wbSolidState.lite;
+    this.lite = lite;
+    if (this.wbMrt) wbSolidState.lite = lite;
+    return () => { this.lite = previous; wbSolidState.lite = solidLite; };
   }
 
-  /** Register a material whose onBeforeCompile wraps the kit's (it must append kitKey() to its program key). */
-  track(m: THREE.Material): void {
+  /** Program-key suffix of the kit's MRT variant (derived colour programs append it with kitKey()). */
+  mrtKey(): string { return this.wbMrt ? "_wbmrt" : ""; }
+
+  /**
+   * The v3 press is on (getHarbourMaterials sees the woodblock post installed): the kit, its tracked MRT derivatives and
+   * every standalone woodblockSolid switch to the RT0 + RT1 program and carry `userData.wbMrt`. Idempotent.
+   */
+  setWoodblockMrt(on: boolean): void {
+    if (on === this.wbMrt) return;
+    this.wbMrt = on;
+    syncWoodblockSolids(on, this.lite);
+    for (const [k, m] of this.cache) {
+      if (k.startsWith("kit:")) markWbMrt(m, on);
+      if (k.startsWith("kit:") || k.startsWith("veg:")) m.needsUpdate = true;
+    }
+    for (const m of this.mrtDerived) markWbMrt(m, on);
+    // every derived colour program chains the kit hook and keys on its MRT suffix (the fleet included)
+    for (const m of this.derived) m.needsUpdate = true;
+    this.materialGeneration++;
+  }
+
+  /**
+   * Register a material whose onBeforeCompile wraps the kit's (it must append kitKey() to its program key). `mrt`: a
+   * kit-chained solid that writes the kit's MRT outputs and joins Pass A with it (userData.wbMrt while the press runs);
+   * never the fleet, which owns its gInk and its flag.
+   */
+  track(m: THREE.Material, opts: { mrt?: boolean } = {}): void {
+    if (opts.mrt && !this.mrtDerived.has(m)) {
+      this.mrtDerived.add(m);
+      markWbMrt(m, this.wbMrt);
+      const forget = () => { this.mrtDerived.delete(m); m.removeEventListener("dispose", forget); };
+      m.addEventListener("dispose", forget);
+    }
     if (this.derived.has(m)) return;
     this.derived.add(m);
     this.materialGeneration++;
@@ -295,6 +437,7 @@ export class HarbourMaterials {
   setLite(lite: boolean): void {
     if (lite === this.lite) return;
     this.lite = lite;
+    if (this.wbMrt) syncWoodblockSolids(true, lite);
     this.invalidateSeason();
   }
 
@@ -534,8 +677,11 @@ export class HarbourMaterials {
         shader.fragmentShader = patch(shader.fragmentShader, "#include <shadowmap_pars_fragment>", `#include <shadowmap_pars_fragment>\n${CROWN_GLSL}`, { id: "world.crowns.pars" });
         shader.fragmentShader = patch(shader.fragmentShader, "\n    outgoingLight += hbLmHoverRim(", `${CROWN_CALL_GLSL}\n    outgoingLight += hbLmHoverRim(`, { id: "world.crowns.call" });
       }
+      // v3 press: RT0 + RT1 (Low: RT0 only). Inert in the fleet program (HB_FLEET), which writes its own gInk.
+      if (this.wbMrt) patchWoodblockMrt(shader, !features.lite, WB_KIT_OBJECT_ID, WB_SOLID_INK, "world.kit");
     };
-    m.customProgramCacheKey = () => `hb_kit_${shaderFeatureKey(this.featureIdentity(opts.pattern ?? 0))}`;
+    m.customProgramCacheKey = () => `hb_kit_${shaderFeatureKey(this.featureIdentity(opts.pattern ?? 0))}${this.mrtKey()}`;
+    markWbMrt(m, this.wbMrt);
     return m;
     }, true);
   }
@@ -604,7 +750,7 @@ export class HarbourMaterials {
         shader.vertexShader = patch(shader.vertexShader, "#include <common>", "#include <common>\nattribute vec4 aVegMeta;\nvarying vec4 vVegMeta;", { id: "world.veg.1.common" });
         shader.vertexShader = patch(shader.vertexShader, "#include <begin_vertex>", "#include <begin_vertex>\nvVegMeta = aVegMeta;", { id: "world.veg.2.begin_vertex" });
       };
-      m.customProgramCacheKey = () => `hb_veg-instanced_${this.kitKey()}`;
+      m.customProgramCacheKey = () => `hb_veg-instanced_${this.kitKey()}${this.mrtKey()}`;
       this.track(m);
       return m;
     }, true);
@@ -835,6 +981,8 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
   }
 
   dispose(): void {
+    if (this.wbMrt) syncWoodblockSolids(false, false);
+    this.wbMrt = false;
     this.staticDepth.dispose();
     for (const m of this.cache.values()) m.dispose();
     this.cache.clear();
@@ -891,5 +1039,7 @@ export function getHarbourMaterials(ctx: EngineContext): HarbourMaterials {
     }
     ctx.services.set("materials", m);
   }
+  // Decision #5: the woodblock post is installed (ArchipelagoSystem calls this right after enableWoodblock)
+  if (!m.woodblockMrt && ctx.services.get("post")?.woodblock) m.setWoodblockMrt(true);
   return m;
 }

@@ -3,6 +3,7 @@ import { mergeStaticMeshes } from "../engine/static-merge";
 import type { CivicPlot, CrestAtlas } from "./types";
 import type { PreparationService } from "../engine/types";
 import { isPreparationAbort } from "../engine/prepare";
+import { woodblockSolid } from "../world/materials";
 
 /**
  * Harbour-office dressing (D17). Whoever places the civic GLBs (public/harbour/civic/harbour-office-*.glb)
@@ -87,6 +88,8 @@ export class OfficeDresser {
   constructor(private readonly atlas: CrestAtlas, crests: THREE.Texture, private readonly plots: ReturnType<typeof officePlots>) {
     this.panelMat = new THREE.MeshStandardMaterial({ map: crests, roughness: 0.62, metalness: 0.05, emissive: new THREE.Color(1, 0.86, 0.66), emissiveMap: crests, emissiveIntensity: 0 });
     this.panelMat.name = "identity_crest_panel";
+    // Decision #5: the opaque crest panel prints and inks with the office walls in the woodblock MRT pass (v3)
+    woodblockSolid(this.panelMat, "identity_crest_panel");
   }
 
   get complete(): boolean { return this.plots.length > 0 && this.done.size >= this.plots.length; }

@@ -3,6 +3,10 @@ import { resolve } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CivicBoards } from "./boards";
+import { createWorldUniforms } from "../engine/uniforms";
+import { assembleShader } from "../engine/shader-recipes";
+import { HarbourMaterials } from "../world/materials";
+import { woodblockObjectId } from "../world/shaders/woodblock";
 import { paintWeatherBoard, spaced } from "./paint";
 import { Shipyard, YARD_BOARD_SLOT } from "./shipyard";
 import type { YardPlace } from "./yard";
@@ -162,5 +166,29 @@ describe("shipyard name-board painting", () => {
       expect(call.x + width).toBeLessThanOrEqual(10 + 384);
     }
     material.dispose();
+  });
+});
+
+describe("civic boards on the woodblock press (Decision #5)", () => {
+  it("prints the alpha-tested board atlas as an MRT solid only while the press runs", () => {
+    installCanvas();
+    const boards = new CivicBoards(256);
+    const m = boards.material;
+    try {
+      expect(m.userData.wbMrt).toBeUndefined();
+      expect(m.customProgramCacheKey()).toBe("hb_civic_boards");
+      const mats = new HarbourMaterials(createWorldUniforms());
+      mats.setWoodblockMrt(true);
+      expect(m.userData.wbMrt).toBe(true);
+      expect(m.customProgramCacheKey()).toBe("hb_civic_boards_wbmrt1");
+      const shader = assembleShader(m);
+      expect(shader.vertexShader).toContain("attribute float aFly;");   // the flag flutter still runs
+      expect(shader.fragmentShader.match(/layout\(location = 1\) out highp vec4 gInk;/g)).toHaveLength(1);
+      expect(shader.uniforms.uHbWbInk!.value.x).toBe(woodblockObjectId("hb_civic_boards"));
+      mats.dispose();
+      expect(m.userData.wbMrt).toBeUndefined();
+    } finally {
+      boards.dispose();
+    }
   });
 });

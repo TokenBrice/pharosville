@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import type { LoadedPlot } from "./assemble";
 import { toWorld } from "./assemble";
+import { woodblockSolid } from "../world/materials";
 import { capUnderLight, civicFireLuma, Embers, Flames, glowMaterial, Smoke, woodblockCivicFireActive, woodblockGlowLevel, type CivicFxOptions } from "./fx";
 
 /**
@@ -98,6 +99,8 @@ export class BurnFurnace {
     const disc = new THREE.CylinderGeometry(0.32, 0.32, 0.07, 10);
     const gold = new THREE.MeshStandardMaterial({ color: new THREE.Color("#E3B04A"), metalness: 0.85, roughness: 0.3, emissive: new THREE.Color("#7A4A10"), emissiveIntensity: 0.4 });
     gold.name = "hb_civic_coin";
+    // Decision #5: the coins are solids (MRT on the v3 press); the fire, embers, smoke and glow stay Pass-B overlays
+    woodblockSolid(gold, "hb_civic_coin");
     this.coins = new THREE.InstancedMesh(disc, gold, COINS);
     this.coins.name = "burn-coins";
     this.coins.frustumCulled = false;

@@ -12,7 +12,11 @@ import {
   bareOf, evergreenOf, HarbourMaterials, ICICLE_WALL_PATTERNS, leafSnowKeepOf, materialKindFor,
   PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, patternIdOf, snowSlopeOf,
   windowKindOf, WINDOW_KIND, shaderFeatureDefines, shaderFeatureKey, terrainFeatureDefines, terrainFeatureKey,
+  getHarbourMaterials, WB_KIT_OBJECT_ID, WB_SOLID_INK, woodblockSolid, woodblockSolidsActive,
 } from "./materials";
+import { WOODBLOCK_OBJECT_IDS, woodblockGlobals, woodblockObjectId } from "./shaders/woodblock";
+import { createFleetMaterials, disableWoodblockFleet, enableWoodblockFleet, type FleetUniforms } from "../fleet/fleet-material";
+import type { EngineContext } from "../engine/types";
 
 // linear vertex albedos: today's spruce (dark blue-green), round deciduous and birch greens
 const SPRUCE: [number, number, number] = [0.02, 0.06, 0.035];
@@ -393,5 +397,171 @@ describe("Phase 1B instanced vegetation material (vegSolid / vegDepth)", () => {
 
     mesh.geometry.dispose();
     mats.dispose();
+  });
+});
+
+// ------------------------------------------------------------------ unified woodblock MRT (Decision #5)
+
+/** The active lines of a GLSL source under `defines` (#if/#ifdef/#ifndef/#elif/#else/#endif; unknown conditions = true). */
+function preprocess(source: string, defines: Record<string, unknown>): string {
+  const on = (expr: string): boolean => {
+    const js = expr.replace(/defined\s*\(\s*(\w+)\s*\)|defined\s+(\w+)/g, (_, a: string | undefined, b: string | undefined) => String((a ?? b)! in defines));
+    if (/[A-Za-z_]\w*/.test(js.replace(/\b(true|false)\b/g, ""))) return true;
+    return Boolean(new Function(`return (${js});`)());
+  };
+  const out: string[] = [], stack: Array<{ parent: boolean; taken: boolean; active: boolean }> = [];
+  const active = () => stack.every((s) => s.active);
+  for (const line of source.split("\n")) {
+    const t = line.trim();
+    let m: RegExpMatchArray | null;
+    if ((m = t.match(/^#\s*ifdef\s+(\w+)/))) { const a = active(), c = m[1]! in defines; stack.push({ parent: a, taken: c, active: c }); continue; }
+    if ((m = t.match(/^#\s*ifndef\s+(\w+)/))) { const a = active(), c = !(m[1]! in defines); stack.push({ parent: a, taken: c, active: c }); continue; }
+    if ((m = t.match(/^#\s*if\s+(.*)$/))) { const a = active(), c = on(m[1]!); stack.push({ parent: a, taken: c, active: c }); continue; }
+    if ((m = t.match(/^#\s*elif\s+(.*)$/))) { const s = stack[stack.length - 1]!; const c = !s.taken && on(m[1]!); s.active = c; s.taken ||= c; continue; }
+    if (/^#\s*else\b/.test(t)) { const s = stack[stack.length - 1]!; s.active = !s.taken; s.taken = true; continue; }
+    if (/^#\s*endif\b/.test(t)) { stack.pop(); continue; }
+    if (active()) out.push(line);
+  }
+  return out.join("\n");
+}
+const GINK_DECL = /layout\(location = 1\) out highp vec4 gInk;/g;
+const GINK_WRITE = /\bgInk = /g;
+
+describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
+  const assembleWith = (m: THREE.Material) => { const s = assembleShader(m); return { s, active: preprocess(s.fragmentShader, s.defines ?? {}) }; };
+
+  it("leaves the v1/v2 kit byte-identical until the press opts in", () => {
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const kit = mats.kit();
+    expect(mats.woodblockMrt).toBe(false);
+    expect(kit.userData.wbMrt).toBeUndefined();
+    expect(kit.customProgramCacheKey()).toBe(`hb_kit_${shaderFeatureKey(mats.featureIdentity(0))}`);
+    const { s } = assembleWith(kit);
+    expect(s.fragmentShader).not.toContain("gInk");
+    expect(s.defines).not.toHaveProperty("HB_WB_MRT");
+    expect(woodblockSolidsActive()).toBe(false);
+    mats.dispose();
+  });
+
+  it("writes colour + gInk = wbInkTexel(...) on Full and colour only on Low, flagged wbMrt only while active", () => {
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const kit = mats.kit(), side = mats.kit({ side: THREE.FrontSide });
+    const v = kit.version;
+    mats.setWoodblockMrt(true); mats.setWoodblockMrt(true);
+    expect(kit.version).toBe(v + 1);
+    expect(woodblockSolidsActive()).toBe(true);
+    expect([kit.userData.wbMrt, side.userData.wbMrt]).toEqual([true, true]);
+    expect(kit.customProgramCacheKey()).toMatch(/_wbmrt$/);
+    const full = assembleWith(kit);
+    expect(full.s.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
+    expect(full.active.match(GINK_DECL)).toHaveLength(1);
+    expect(full.active.match(GINK_WRITE)).toHaveLength(1);
+    expect(full.active).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);");
+    // the storm grade before the opaque write, the ink after it
+    const opaque = full.active.indexOf("#include <opaque_fragment>");
+    expect(full.active.indexOf("outgoingLight = hbWbAizuri(")).toBeLessThan(opaque);
+    expect(full.active.indexOf("gInk = wbInkTexel(")).toBeGreaterThan(opaque);
+    expect((full.s.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([WB_KIT_OBJECT_ID, WB_SOLID_INK]);
+    expect(full.s.uniforms.uHbWbSat).toBe(woodblockGlobals.uAizuriSat);
+    // Low: the one-attachment RT0 gets colour only
+    mats.setLite(true);
+    const low = assembleWith(kit);
+    expect(low.s.defines).toHaveProperty("HB_LITE");
+    expect(low.s.defines).not.toHaveProperty("HB_WB_INK_OUT");
+    expect(low.active).not.toContain("gInk");
+    expect(low.active).toContain("outgoingLight = hbWbAizuri(");
+    expect(kit.userData.wbMrt).toBe(true);
+    // a preparation scope sees the target tier without touching the live program
+    const version = kit.version, restore = mats.preparationScope(false);
+    expect(assembleWith(kit).active.match(GINK_DECL)).toHaveLength(1);
+    restore();
+    expect(kit.version).toBe(version);
+    mats.setWoodblockMrt(false);
+    expect([kit.userData.wbMrt, side.userData.wbMrt]).toEqual([undefined, undefined]);
+    expect(assembleWith(kit).s.fragmentShader).not.toContain("gInk");
+    mats.dispose();
+  });
+
+  it("keeps the fleet's own single gInk output: the kit's MRT block is inert under HB_FLEET", () => {
+    const u = createWorldUniforms(), mats = new HarbourMaterials(u);
+    const texture = new THREE.DataTexture(new Float32Array([0, 0, 0, 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType);
+    const fleet: FleetUniforms = {
+      uFleetData: { value: texture }, uFleetPaint: { value: texture }, uEmblems: { value: texture }, uBoards: { value: texture },
+      uEmblemGrid: { value: new THREE.Vector4(1, 1, 1, 1) }, uBoardGrid: { value: new THREE.Vector4(1, 1, 1, 1) },
+      uWind: { value: 0.3 }, uFleetTime: { value: 0 },
+    };
+    enableWoodblockFleet(mats);
+    mats.setWoodblockMrt(true);
+    const { material } = createFleetMaterials(mats, u, fleet);
+    expect(material.userData.wbMrt).toBe(true);   // the fleet's own flag (fleet-material.ts)
+    const { s, active } = assembleWith(material);
+    expect(s.defines).toHaveProperty("HB_FLEET");
+    expect(active.match(GINK_DECL)).toHaveLength(1);
+    expect(active.match(GINK_WRITE)).toHaveLength(1);
+    expect(active).toContain(`gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}`);
+    expect(active).not.toContain("uHbWbInk");
+    expect(active).not.toContain("hbWbAizuri");
+    expect(material.customProgramCacheKey()).toContain(mats.kit().customProgramCacheKey());
+    // turning the press off never strips the fleet's flag (only the kit family's)
+    mats.setWoodblockMrt(false);
+    expect(material.userData.wbMrt).toBe(true);
+    disableWoodblockFleet(mats);
+    material.dispose(); texture.dispose(); mats.dispose();
+  });
+
+  it("opts standalone solids in through woodblockSolid, keyed and recompiled with the press and its tier", () => {
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const plain = new THREE.MeshStandardMaterial();
+    const hooked = new THREE.MeshStandardMaterial();
+    hooked.onBeforeCompile = (sh) => { sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute float aTint;"); };
+    const keys = [plain.customProgramCacheKey(), hooked.customProgramCacheKey()];
+    const before = assembleShader(hooked).fragmentShader;
+    woodblockSolid(plain, "test_plain"); woodblockSolid(hooked, "test_hooked", { ink: 0.5 });
+    expect([plain.customProgramCacheKey(), hooked.customProgramCacheKey()]).toEqual(keys);
+    expect(assembleShader(hooked).fragmentShader).toBe(before);
+    expect(hooked.userData.wbMrt).toBeUndefined();
+    const v = hooked.version;
+    mats.setWoodblockMrt(true);
+    expect(hooked.version).toBe(v + 1);
+    expect([plain.userData.wbMrt, hooked.userData.wbMrt]).toEqual([true, true]);
+    expect(hooked.customProgramCacheKey()).toBe(`${keys[1]}_wbmrt1`);
+    const full = assembleWith(hooked);
+    expect(full.s.vertexShader).toContain("attribute float aTint;");   // its own hook still runs
+    expect(full.active.match(GINK_DECL)).toHaveLength(1);
+    expect(full.active.match(GINK_WRITE)).toHaveLength(1);
+    expect((full.s.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([woodblockObjectId("test_hooked"), 0.5]);
+    mats.setLite(true);
+    expect(hooked.customProgramCacheKey()).toBe(`${keys[1]}_wbmrt0`);
+    expect(assembleWith(hooked).active).not.toContain("gInk");
+    // a preparation scope reaches the standalone solids too (no live version change)
+    const pv = hooked.version, restore = mats.preparationScope(false);
+    expect(hooked.customProgramCacheKey()).toBe(`${keys[1]}_wbmrt1`);
+    restore();
+    expect(hooked.customProgramCacheKey()).toBe(`${keys[1]}_wbmrt0`);
+    expect(hooked.version).toBe(pv);
+    // disposed solids leave the registry; disposing the materials turns the press state off
+    hooked.dispose();
+    const dv = hooked.version;
+    mats.setLite(false);
+    expect(hooked.version).toBe(dv);
+    mats.dispose();
+    expect(woodblockSolidsActive()).toBe(false);
+    expect(plain.userData.wbMrt).toBeUndefined();
+    plain.dispose();
+  });
+
+  it("turns on when getHarbourMaterials sees the woodblock post installed", () => {
+    const services = new Map<string, unknown>();
+    const ctx = { uniforms: createWorldUniforms(), services } as unknown as EngineContext;
+    const mats = getHarbourMaterials(ctx);
+    expect(mats.woodblockMrt).toBe(false);
+    services.set("post", { woodblock: null });
+    expect(getHarbourMaterials(ctx).woodblockMrt).toBe(false);
+    services.set("post", { woodblock: {} });
+    expect(getHarbourMaterials(ctx)).toBe(mats);
+    expect(mats.woodblockMrt).toBe(true);
+    expect(mats.kit().userData.wbMrt).toBe(true);
+    mats.dispose();
+    expect(woodblockSolidsActive()).toBe(false);
   });
 });

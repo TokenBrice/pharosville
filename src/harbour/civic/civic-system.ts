@@ -83,6 +83,19 @@ export function clearMovingCivicShadows(plots: ReadonlyArray<{ nodes: ReadonlyMa
   }
 }
 
+/**
+ * Decision #5 / D4-02: whether a mesh really reaches the shadow map. The v3 press (split Pass A / Pass B) hides every
+ * non-wbMrt overlay while three renders the shadow map in Pass A, so only castShadow MRT writers cast there; v1/v2 and
+ * Low draw the whole scene in one pass. SunRig caster registrations are kept for actual casters only: a registered
+ * overlay would keep the still map re-rendering for a shadow that is never drawn.
+ */
+export function castsInPassA(mesh: THREE.Mesh, mats: Pick<HarbourMaterials, "woodblockMrt">): boolean {
+  if (!mesh.castShadow) return false;
+  if (!mats.woodblockMrt) return true;
+  const m = mesh.material;
+  return Array.isArray(m) ? m.length > 0 && m.every((x) => x.userData?.wbMrt === true) : m?.userData?.wbMrt === true;
+}
+
 export class CivicSystem implements WorldSystem {
   readonly name = "civic";
   readonly group = new THREE.Group();
@@ -96,7 +109,7 @@ export class CivicSystem implements WorldSystem {
   /** Yard build waits for the decorations frontier so hulls/logos never compete with the first-frame fleet. */
   private yardPending: { yp: LoadedPlot; stageSpec: CivicManifest["kinds"][string]; layout: HarbourLayout; mats: HarbourMaterials } | null = null;
   private workers: Workers | null = null;
-  /** E05: the workers cast near the camera and wear foot blobs beyond (world/shadow-casters.ts) */
+  /** E05: the workers cast near the camera and wear foot blobs beyond (world/shadow-casters.ts); only while they cast in Pass A */
   private unregisterWorkers: (() => void) | null = null;
   private mintSlots: WorkerSlot[] = [];
   private yardSlots: WorkerSlot[] = [];
@@ -237,7 +250,10 @@ export class CivicSystem implements WorldSystem {
 
     this.workers = new Workers(mats, WORKERS, 17);
     this.group.add(this.workers.mesh);
-    this.unregisterWorkers = ctx.services.get("sun")?.casters.figures(this.workers.mesh, 1.75) ?? null;
+    // Decision #5: the workers are kit-chained MRT solids, so on the v3 press they now cast in Pass A; the figure
+    // registration is kept only for an actual Pass-A caster (paired with dispose below)
+    const sun = ctx.services.get("sun");
+    this.unregisterWorkers = sun && castsInPassA(this.workers.mesh, mats) ? sun.casters.figures(this.workers.mesh, 1.75) : null;
     this.mintSlots = this.workers.slots.slice(0, MINT_WORKERS);
     this.yardSlots = this.workers.slots.slice(MINT_WORKERS);
 

@@ -1,8 +1,13 @@
+import * as THREE from "three";
 import { describe, expect, it } from "vitest";
+import { createWorldUniforms } from "../engine/uniforms";
+import { assembleShader } from "../engine/shader-recipes";
+import { HarbourMaterials } from "../world/materials";
+import { woodblockObjectId } from "../world/shaders/woodblock";
 import layout from "../data/layout.json";
 import crests from "../../../public/harbour/crests.json";
-import { furlAwning, FURL_DEPTH, nearestChain, officePlots } from "./offices";
-import { chainSlug, markSites, type MarkPier } from "./pier-marks";
+import { furlAwning, FURL_DEPTH, nearestChain, OfficeDresser, officePlots } from "./offices";
+import { chainSlug, markSites, PierMarks, type MarkPier } from "./pier-marks";
 import type { CivicPlot, CrestAtlas } from "./types";
 
 const civic = (layout as unknown as { civic: CivicPlot[] }).civic;
@@ -52,5 +57,29 @@ describe("T6 furled awning", () => {
     expect(out[5]).toBeCloseTo(20, 5);
     furlAwning(rest, out, 0, 2, 10, 20, Math.PI / 2, 0);
     expect(Array.from(out)).toEqual(Array.from(rest).map((v) => expect.closeTo(v, 5)));
+  });
+});
+
+describe("identity solids on the woodblock press (Decision #5)", () => {
+  it("prints the pier posts and the crest panel as MRT solids, only while the press runs", () => {
+    const atlas = crests as unknown as CrestAtlas;
+    const chain = Object.keys(atlas.chains)[0]!;
+    const marks = new PierMarks([{ x: 0, z: 0, y: 0, beacon: true, chain }], atlas.chains);
+    const dresser = new OfficeDresser(atlas, new THREE.Texture(), officePlots(civic));
+    const panel = (dresser as unknown as { panelMat: THREE.MeshStandardMaterial }).panelMat;
+    const post = marks.mesh.material as THREE.MeshStandardMaterial;
+    expect([post.userData.wbMrt, panel.userData.wbMrt]).toEqual([undefined, undefined]);
+    const mats = new HarbourMaterials(createWorldUniforms());
+    mats.setWoodblockMrt(true);
+    expect([post.userData.wbMrt, panel.userData.wbMrt]).toEqual([true, true]);
+    expect(marks.mesh.castShadow).toBe(true);   // now a genuine Pass-A caster
+    const shader = assembleShader(post);
+    expect(shader.vertexShader).toContain("attribute float aTint;");
+    expect(shader.fragmentShader).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);");
+    expect(shader.uniforms.uHbWbInk!.value.x).toBe(woodblockObjectId("identity_pier_marks"));
+    expect(assembleShader(panel).uniforms.uHbWbInk!.value.x).toBe(woodblockObjectId("identity_crest_panel"));
+    mats.dispose();
+    expect([post.userData.wbMrt, panel.userData.wbMrt]).toEqual([undefined, undefined]);
+    marks.dispose(); dresser.dispose();
   });
 });

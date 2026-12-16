@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import prelaunchProjection from "virtual:pharosville-prelaunch";
 import book from "../data/prelaunch.json";
 import { mergeStatic } from "./assemble";
-import { clearMovingCivicShadows } from "./civic-system";
+import { castsInPassA, clearMovingCivicShadows } from "./civic-system";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
 
@@ -238,5 +238,26 @@ describe("registry and harbourmaster readings", () => {
     expect(m.up?.slug).toBe("solana");
     expect(m.down?.slug).toBe("polygon");
     expect(topMovers([{ name: "Solana", change24hPct: -0.01 }], ["solana"])).toEqual({ up: null, down: { slug: "solana", pct: -0.01 } });
+  });
+});
+
+describe("civic SunRig caster hygiene (Decision #5)", () => {
+  it("registers a figure caster only when it really reaches the shadow map in Pass A", () => {
+    const mrt = new THREE.MeshStandardMaterial(), overlay = new THREE.MeshStandardMaterial();
+    mrt.userData.wbMrt = true;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), mrt);
+    mesh.castShadow = true;
+    const press = { woodblockMrt: true }, legacy = { woodblockMrt: false };
+    expect(castsInPassA(mesh, press)).toBe(true);
+    expect(castsInPassA(mesh, legacy)).toBe(true);
+    mesh.material = overlay;              // a hidden Pass-A overlay never casts on the press
+    expect(castsInPassA(mesh, press)).toBe(false);
+    expect(castsInPassA(mesh, legacy)).toBe(true);
+    const multi = new THREE.Mesh(mesh.geometry, [mrt, overlay]);
+    multi.castShadow = true;
+    expect(castsInPassA(multi, press)).toBe(false);
+    mesh.material = mrt; mesh.castShadow = false;
+    expect(castsInPassA(mesh, press)).toBe(false);
+    mesh.geometry.dispose();
   });
 });

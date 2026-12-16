@@ -9,6 +9,11 @@
  * arch): they breathe and shear sideways in place, never travel — a moored hull keeps its dark waterline contact
  * shadow (row 0) and no fake wake.
  *
+ * Sea state: every vertex of the (subdivided) streak rides the same swell the ocean surface was displaced by
+ * (ocean-disp.ts hbOceanDisp: Gerstner waves, coastal damping and shoaling, plus the Kelvin wake height on Full tiers),
+ * REFLECTION_SURFACE_BIAS proud of it, so in sea state 3 the mirror follows the swells instead of being cut into
+ * horizontal strips by every crest that rises through a flat plane. The sea uniforms are the ocean's own (bindSea).
+ *
  * Camera alignment: the instance matrix keeps the hull → camera axis (z) and the hull's projected width (x) in the
  * water plane. The vertex shader lays every oval row along the camera's own horizontal right, so the rows print
  * level on screen however obliquely the boat is seen, while the stack itself follows the mirrored mast (the same
@@ -26,13 +31,24 @@ import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, fleetUniformsOf } from "../fleet
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { duskParchment } from "../world/woodblock-materials";
 import { WB_CREST_PHASE_GLSL } from "./shaders/surface";
+import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { SWELL_PHASE_GLSL } from "./waves";
 
 export const MAX_SAIL_REFLECTIONS = 160;
 /** Ink of the dark ovals between the sail-coloured ones (Prussian ink). */
 export const REFLECTION_INK = "#031934";
-/** Height above mean sea level of the streak plane (m): clear of calm-harbour swell, under every hull. */
+/**
+ * Height above mean sea level of the instance frame (m): the reference the mirror length is measured from. The vertex
+ * shader replaces it per vertex with the displaced sea surface + REFLECTION_SURFACE_BIAS.
+ */
 export const REFLECTION_Y = 0.32;
+/** How far (m) the streak rides above the displaced sea surface: clear of the ocean mesh's chord error, under every hull. */
+export const REFLECTION_SURFACE_BIAS = 0.06;
+/** Streak subdivisions (across, along): fine enough that the swell's chord sag stays under the surface bias. */
+export const REFLECTION_SEGMENTS: readonly [number, number] = [4, 24];
+/** The ocean uniforms the streak's vertex displacement reads (OceanService.shared + the Kelvin wake height). */
+export const SAIL_REFLECTION_SEA_UNIFORMS = ["uSea", "uSdf", "uSdfBounds", "uSceneCenter", "uMainlandFade", "uWakeLive", "uLiveBounds", "uRibbonsOn"] as const;
+export type SailReflectionSeaUniforms = Partial<Record<(typeof SAIL_REFLECTION_SEA_UNIFORMS)[number], THREE.IUniform>>;
 /** The printed stack ends this many mast heights from the hull (the rest of the mirror is left to the sea). */
 export const REFLECTION_PRINT_MASTS = 1.72;
 /** Bars per stack: 7 … 10 by seed. */
@@ -138,6 +154,10 @@ export function ovalCount(seed: number): number {
   return Math.min(hi, lo + Math.floor(s * (hi - lo + 1)));
 }
 
+/** 1×1 stand-ins until bindSea hands over the ocean's own textures (no sea: a flat, undamped plane). */
+const FALLBACK_SDF = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true });
+const FALLBACK_WAKE = Object.assign(new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1), { needsUpdate: true });
+
 const toward = new THREE.Vector3(), across = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), origin = new THREE.Vector3();
 
 /**
@@ -180,6 +200,13 @@ export function nearestReflections<T extends { x: number; z: number }>(items: re
 
 export const SAIL_REFLECTION_VERT = /* glsl */ `
 in vec4 aSail;   // x sail set, y seed, z printed fraction of the streak, w oval count
+#ifndef HB_LITE
+uniform sampler2D uWakeLive;
+uniform vec4 uLiveBounds;
+uniform float uRibbonsOn;
+#endif
+uniform float uSeaRide;   // 1 once the ocean's own sea is bound; 0 keeps the legacy flat REFLECTION_Y plane
+${OCEAN_DISP_GLSL}
 out vec2 vUv;
 out vec2 vXz;
 out vec3 vSail;
@@ -202,6 +229,20 @@ void main() {
   vec3 side = rl > 1e-4 ? right / rl : normalize(axisX);
   side *= dot(side, axisX) < 0.0 ? -1.0 : 1.0;
   vec3 world = m[3].xyz + side * (position.x * length(axisX)) + along * position.z;
+  // ride the sea: the ocean surface's own displacement at this point (same swell, damping, shoaling and camera fade as
+  // surface-vertex.ts), a hair proud of it, so a crest never cuts the mirror into strips
+  float coast, damp;
+  float camD = length(world.xz - cameraPosition.xz);
+  float sea = hbOceanDisp(world.xz, camD, coast, damp);
+#ifndef HB_LITE
+  if (uRibbonsOn > 0.5) {
+    vec2 ruv = (world.xz - uLiveBounds.xy) / max(uLiveBounds.zw - uLiveBounds.xy, vec2(1.0));
+    vec2 re = min(ruv, 1.0 - ruv);
+    float rIn = smoothstep(0.0, 0.04, min(re.x, re.y));
+    if (rIn > 0.001) sea += clamp(textureLod(uWakeLive, clamp(ruv, 0.0, 1.0), 0.0).a, -0.45, 0.55) * rIn * (1.0 - smoothstep(260.0, 720.0, camD));
+  }
+#endif
+  world.y += uSeaRide * (sea - ${REFLECTION_Y.toFixed(2)} + ${REFLECTION_SURFACE_BIAS.toFixed(2)});
   vXz = world.xz;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }
@@ -276,13 +317,16 @@ export class SailReflectionSystem implements TierPreparationScope {
   readonly mesh: THREE.InstancedMesh;
   readonly material: THREE.ShaderMaterial;
   private preparationLite: boolean | null = null;
+  private seaBound = false;
+  /** Drawn frames left to look for the ocean by name (a scene without one is never walked every frame). */
+  private seaTries = 120;
   private readonly sail: THREE.InstancedBufferAttribute;
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
 
   /** `seaTime`: the ocean's sea clock (the crest phase's t); a private still clock when absent. */
   constructor(max = MAX_SAIL_REFLECTIONS, seaTime: THREE.IUniform<number> = { value: 0 }) {
-    const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
+    const geo = new THREE.PlaneGeometry(1, 1, REFLECTION_SEGMENTS[0], REFLECTION_SEGMENTS[1]);
     geo.rotateX(-Math.PI / 2);      // x across, z along (from -0.5 … 0.5)
     geo.translate(0, 0, 0.5);       // z ∈ [0, 1]: from the hull toward the viewer
     this.sail = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
@@ -301,12 +345,22 @@ export class SailReflectionSystem implements TierPreparationScope {
         uDuskK: { value: 0 },
         uLamp: { value: new THREE.Color(REFLECTION_LAMP) },
         uTime: seaTime,
+        // the sea (bindSea: the ocean's shared uniforms); the legacy flat plane until then
+        uSeaRide: { value: 0 },
+        uSea: { value: new THREE.Vector4(0, 0, 0, 0) },
+        uSdf: { value: FALLBACK_SDF },
+        uSdfBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
+        uSceneCenter: { value: new THREE.Vector2(0, 0) },
+        uMainlandFade: { value: 0 },
+        uWakeLive: { value: FALLBACK_WAKE },
+        uLiveBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
+        uRibbonsOn: { value: 0 },
       },
       defines: {},
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
     });
     (this.material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines();
-    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v4_${this.targetLite() ? 1 : 0}`;
+    this.material.customProgramCacheKey = () => `hb_wb_sail_reflection_v5_${this.targetLite() ? 1 : 0}`;
     // always an MRT writer: WoodblockMRTPass draws it in Pass A only (RT0 + RT1, or RT0 alone when lite)
     this.material.userData.wbMrt = true;
     this.mesh = new THREE.InstancedMesh(geo, this.material, max);
@@ -319,8 +373,39 @@ export class SailReflectionSystem implements TierPreparationScope {
     this.mesh.name = "sail-reflections";
     this.mesh.castShadow = this.mesh.receiveShadow = false;
     (this.mesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER] = this;
-    // the bound target is the truth: its colour-attachment count picks the program before the draw
-    this.mesh.onBeforeRender = (renderer) => { this.matchTarget(renderer.getRenderTarget()); };
+    // the bound target is the truth: its colour-attachment count picks the program before the draw; the first drawn
+    // frame also finds the ocean (named "ocean", ocean-system.ts) and rides its own sea uniforms from then on
+    this.mesh.onBeforeRender = (renderer, scene) => {
+      if (!this.seaBound) this.bindSeaFrom(scene);
+      this.matchTarget(renderer.getRenderTarget());
+    };
+  }
+
+  /** True once the streaks ride the ocean's own sea uniforms. */
+  get seaBoundToOcean(): boolean { return this.seaBound; }
+
+  /**
+   * Shares the ocean's sea uniforms (OceanService.shared and the ocean material's Kelvin wake inputs) by reference, so
+   * the streaks displace with the very swell the surface was drawn with. Keys were declared at construction (the
+   * program's uniform list never misses one); only the IUniform objects are swapped.
+   */
+  bindSea(sea: SailReflectionSeaUniforms): void {
+    const u = this.material.uniforms;
+    let bound = 0;
+    for (const k of SAIL_REFLECTION_SEA_UNIFORMS) {
+      const src = sea[k];
+      if (src) { u[k] = src; bound++; }
+    }
+    if (sea.uSea && sea.uSdf) { this.seaBound = true; u.uSeaRide!.value = 1; }
+    if (bound) this.material.uniformsNeedUpdate = true;
+  }
+
+  private bindSeaFrom(scene: THREE.Object3D): void {
+    if (this.mesh.count === 0 || this.seaTries <= 0) return;
+    this.seaTries--;
+    const ocean = scene.getObjectByName("ocean") as THREE.Mesh | undefined;
+    const mat = ocean && !Array.isArray(ocean.material) ? ocean.material as THREE.ShaderMaterial : undefined;
+    if (mat?.uniforms?.uSea && mat.uniforms.uSdf) this.bindSea(mat.uniforms as SailReflectionSeaUniforms);
   }
 
   get capacity(): number { return this.mesh.instanceMatrix.count; }

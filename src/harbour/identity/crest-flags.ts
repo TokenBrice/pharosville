@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../world/aerial";
-import { woodblockGlobals } from "../world/shaders/woodblock";
+import { WB_INK_GLSL, woodblockGlobals } from "../world/shaders/woodblock";
+import { woodblockSolid } from "../world/materials";
 
 /**
  * Chain house flags (D17): the crest flown large over each harbour office, on a topmast stepped above the
@@ -16,6 +17,8 @@ import { woodblockGlobals } from "../world/shaders/woodblock";
 export const CREST_AIR = 0.5;
 /** E03b: how far (flag units, fly = 1) the truck lamp's glow reaches down the cloth from the hoist head. */
 export const CREST_GLOW_REACH = 0.6;
+/** Decision #5: the cloth's ink weight in RT1 (the fleet sails' 0.6: a light line around a flown flag). */
+export const CREST_INK = 0.6;
 const ASPECT = 0.664;
 const VERT = /* glsl */ `
 attribute vec4 aRect;
@@ -77,6 +80,12 @@ varying float vHoist;
 varying vec3 vWorldN;
 varying vec3 vWorldPos;
 ${AERIAL_GLSL}
+#ifdef HB_WB_INK_OUT
+// v3 press (Decision #5): the opaque cloth is a woodblock MRT writer (materials.ts woodblockSolid)
+layout(location = 1) out highp vec4 gInk;
+uniform vec2 uHbWbInk;
+${WB_INK_GLSL}
+#endif
 void main() {
   vec4 t = texture2D(uCrests, vUv);
   // Rule of One Scarlet: tame vivid red static chain banners (e.g. Tron crimson) toward Bengara ochre (#8c4a36)
@@ -113,6 +122,9 @@ void main() {
   c = mix(prussian, c, clamp(uAizuriSat, 0.0, 1.0));
   hbAerial(c, vWorldPos, ${(1 - CREST_AIR).toFixed(2)});
   gl_FragColor = vec4(c, 1.0);
+#ifdef HB_WB_INK_OUT
+  gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);
+#endif
 }`;
 
 export interface FlagSite {
@@ -174,6 +186,8 @@ export class CrestFlags {
         uAizuriSat: woodblockGlobals.uAizuriSat,
       },
     });
+    // Decision #5: cloth (ink as light as the sails') and topmasts are opaque solids: MRT on the v3 press
+    woodblockSolid(this.mat, "identity-crest-flags", { ink: CREST_INK, patchStandard: false });
     this.flags = new THREE.InstancedMesh(g, this.mat, max);
     this.flags.count = 0;
     this.flags.frustumCulled = false;
@@ -181,7 +195,7 @@ export class CrestFlags {
     // topmast: a slim dark spar with a gilt truck
     const mast = new THREE.CylinderGeometry(0.11, 0.16, 1, 6, 1);
     mast.translate(0, 0.5, 0);
-    this.masts = new THREE.InstancedMesh(mast, new THREE.MeshStandardMaterial({ color: "#3A332C", roughness: 0.7 }), max);
+    this.masts = new THREE.InstancedMesh(mast, woodblockSolid(new THREE.MeshStandardMaterial({ color: "#3A332C", roughness: 0.7 }), "identity-crest-topmasts"), max);
     this.masts.count = 0;
     this.masts.castShadow = true;
     this.masts.frustumCulled = false;

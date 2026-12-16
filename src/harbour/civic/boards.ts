@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { PreparationService } from "../engine/types";
 import { isAbort } from "../engine/failure";
+import { woodblockSolid } from "../world/materials";
 
 /**
  * Every painted surface of the civic quarter in ONE canvas atlas and ONE draw: the shipyard's name boards, the
@@ -76,7 +77,8 @@ export class CivicBoards {
   transformed.y -= aFly * aFly * (1.0 - smoothstep(0.1, 0.6, hbW)) * 0.35;`);
     };
     m.customProgramCacheKey = () => "hb_civic_boards";
-    this.material = m;
+    // Decision #5: opaque / alpha-tested painted boards and flags ink and print in the woodblock MRT pass (v3)
+    this.material = woodblockSolid(m, "hb_civic_boards");
     this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), m);
     this.mesh.name = "civic-boards";
     this.mesh.receiveShadow = true;
