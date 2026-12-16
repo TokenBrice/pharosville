@@ -27,6 +27,8 @@ export interface FeedOptions {
 
 const MIN_REFRESH_MS = 60_000;
 const ERROR_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
+/** A cold start has never shown this source: retry a transient first failure quickly. */
+const COLD_FIRST_RETRY_MS = 2_500;
 /** Grace after the producer's next expected write before polling again. */
 const PRODUCER_GRACE_MS = 45_000;
 
@@ -226,8 +228,13 @@ export class HarbourFeed {
       const n = this.errors.get(key) ?? 0;
       this.errors.set(key, n + 1);
       const failure = err instanceof FeedError ? err : new FeedError(err instanceof Error ? err.message : String(err), this.isOnline() ? "network" : "offline");
-      const contractFailure = failure.kind === "invalid-payload" || (failure.status != null && [400, 401, 403, 404, 405, 500].includes(failure.status));
-      delay = contractFailure ? 600_000 : Math.min(600_000, Math.round(ERROR_BACKOFF_MS[Math.min(n, ERROR_BACKOFF_MS.length - 1)] * (0.8 + this.random() * 0.4)));
+      // A plain upstream 500 is a transient outage, not a contract failure.
+      const contractFailure = failure.kind === "invalid-payload" || (failure.status != null && [400, 401, 403, 404, 405].includes(failure.status));
+      const jitter = 0.8 + this.random() * 0.4;
+      const coldFirstRetry = prev?.fetchedAtMs == null && n === 0;
+      delay = contractFailure ? 600_000 : coldFirstRetry
+        ? Math.round(COLD_FIRST_RETRY_MS * jitter)
+        : Math.min(600_000, Math.round(ERROR_BACKOFF_MS[Math.min(n, ERROR_BACKOFF_MS.length - 1)] * jitter));
       const retryAfter = failure.status === 429 || failure.status === 503 ? retryAfterMs(failure.retryAfter, this.now()) : null;
       if (retryAfter != null) delay = retryAfter;
       if (contractFailure || retryAfter != null) this.retryNotBefore.set(key, this.now() + delay);

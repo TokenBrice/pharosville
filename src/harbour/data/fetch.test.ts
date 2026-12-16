@@ -171,6 +171,48 @@ describe("classified retry lifecycle", () => {
     }
     feed.stop();
   });
+  it("treats HTTP 500 as transient backoff instead of a ten-minute contract lockout", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW);
+    const calls: string[] = [], timers: number[] = [];
+    const win = new EventTarget(), doc = new EventTarget();
+    let fail = false;
+    const feed = new HarbourFeed({
+      random: () => 0.5, windowTarget: win, documentTarget: doc, isHidden: () => false, isOnline: () => true,
+      fetcher: async (path) => { calls.push(path); if (fail && path === "/api/stablecoins") throw new FeedError("/api/stablecoins: HTTP 500", "http", 500); return ok(path); },
+      setTimer: (_fn, ms) => { timers.push(ms); return timers.length; }, clearTimer: () => {},
+    });
+    await feed.start(); fail = true; await feed.refresh("stablecoins");
+    expect(feed.payloads.stablecoins).toMatchObject({ failureKind: "http", failureStreak: 1, nextRetryAtMs: TRUTH_NOW + 30_000 });
+    expect(timers.at(-1)).toBe(30_000);
+    const before = calls.length;
+    win.dispatchEvent(new Event("online")); doc.dispatchEvent(new Event("visibilitychange"));
+    await Promise.resolve(); await Promise.resolve();
+    expect(calls).toHaveLength(before + 1);
+    feed.stop();
+  });
+  it("retries a cold-start failure in 2-3s, then resumes normal exponential backoff", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW);
+    const timers: number[] = [];
+    let stableFailures = 0;
+    const feed = new HarbourFeed({
+      random: () => 0.5,
+      fetcher: async (path) => {
+        if (path === "/api/stablecoins" && stableFailures < 2) { stableFailures++; throw new FeedError("/api/stablecoins: HTTP 500", "http", 500); }
+        return ok(path);
+      },
+      setTimer: (_fn, ms) => { timers.push(ms); return timers.length; }, clearTimer: () => {},
+    });
+    await feed.start();
+    expect(feed.payloads.stablecoins).toMatchObject({ data: null, failureKind: "http", failureStreak: 1, nextRetryAtMs: TRUTH_NOW + 2_500 });
+    expect(timers.filter((ms) => ms < 10_000)).toEqual([2_500]);
+    await feed.refresh("stablecoins");
+    expect(feed.payloads.stablecoins).toMatchObject({ failureStreak: 2, nextRetryAtMs: TRUTH_NOW + 60_000 });
+    expect(timers.at(-1)).toBe(60_000);
+    await feed.refresh("stablecoins");
+    expect(feed.payloads.stablecoins).toMatchObject({ failureKind: null, failureStreak: 0, error: null, nextRetryAtMs: null, fetchedAtMs: TRUTH_NOW });
+    expect(timers.at(-1)).toBe(885_000);
+    feed.stop();
+  });
   it("parses Retry-After seconds/dates, rejects malformed values and caps at an hour", () => {
     expect(retryAfterMs("120", TRUTH_NOW)).toBe(120_000);
     expect(retryAfterMs(new Date(TRUTH_NOW + 120_000).toUTCString(), TRUTH_NOW)).toBe(120_000);
