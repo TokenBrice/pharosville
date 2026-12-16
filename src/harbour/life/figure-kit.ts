@@ -1,6 +1,7 @@
 import { patch } from "../engine/shader-patch";
 import * as THREE from "three";
-import type { HarbourMaterials } from "../world/materials";
+import { WB_SOLID_INK, type HarbourMaterials } from "../world/materials";
+import { woodblockObjectId } from "../world/shaders/woodblock";
 import { castFadeGlsl, castFadeUniforms } from "../world/shadow-casters";
 
 /**
@@ -110,6 +111,7 @@ export function chainedKitMaterial(mats: HarbourMaterials, key: string, hooks: L
   const base = mats.kit({ side });
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0, vertexColors: true, side });
   m.name = `hb_life_${key}`;
+  const inkId = woodblockObjectId(m.name);
   m.onBeforeCompile = (shader, renderer) => {
     Object.assign(shader.uniforms, hooks.uniforms);
     shader.vertexShader = patch(shader.vertexShader, "#include <common>", `#include <common>\n${hooks.vertexHead}`, { id: "life.1.common" });
@@ -117,11 +119,14 @@ export function chainedKitMaterial(mats: HarbourMaterials, key: string, hooks: L
     shader.vertexShader = patch(shader.vertexShader, "#include <begin_vertex>", `#include <begin_vertex>\n${hooks.vertexPose}`, { id: "life.3.begin_vertex" });
     shader.vertexShader = patch(shader.vertexShader, "#include <color_vertex>", `#include <color_vertex>\n${hooks.colorPose ?? ""}`, { id: "life.4.color_vertex" });
     base.onBeforeCompile(shader, renderer);
+    // v3 press: the kit hook wrote the MRT outputs (WB_SOLID_MRT_PARS); this figure family inks under its own id
+    if (mats.woodblockMrt) shader.uniforms.uHbWbInk = { value: new THREE.Vector2(inkId, WB_SOLID_INK) };
     if (hooks.fragmentHead) shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${hooks.fragmentHead}`, { id: "life.5.common" });
     if (hooks.emissive) shader.fragmentShader = patch(shader.fragmentShader, "#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n${hooks.emissive}`, { id: "life.6.emissivemap_fragment" });
   };
   m.customProgramCacheKey = () => `hb_life_${key}_${base.customProgramCacheKey()}`;
-  mats.track(m);
+  // Decision #5: a solid figure joins the woodblock MRT pass with the kit (userData.wbMrt while the press runs)
+  mats.track(m, { mrt: true });
   return m;
 }
 

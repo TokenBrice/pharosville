@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { CrestAtlas } from "./types";
+import { woodblockSolid } from "../world/materials";
 
 /**
  * Pier furniture in the chain's colours (D17): a row of short bollards along each pier head's seaward edge
@@ -113,6 +114,8 @@ export class PierMarks {
         .replace("#include <color_vertex>", "vColor = vec4(1.0);\nvColor.rgb *= color;\n#ifdef USE_INSTANCING_COLOR\nvColor.rgb *= mix(vec3(1.0), instanceColor.rgb, aTint);\n#endif");
     };
     mat.name = "identity_pier_marks";
+    // Decision #5: the posts are solids: MRT on the v3 press (ink, keylines, Pass-A shadow casters)
+    woodblockSolid(mat, "identity_pier_marks");
     const list = sites.filter((s) => chains[s.chain]);
     this.mesh = new THREE.InstancedMesh(postGeometry(), mat, Math.max(1, list.length));
     this.mesh.count = list.length;

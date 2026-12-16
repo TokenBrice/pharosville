@@ -5,6 +5,7 @@ import { isAlarmScarlet } from "../world/woodblock-palette";
 import { EMISSIVE_CAPS, EMISSIVE_ROLES, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
 import type { LoadedPlot } from "./assemble";
 import { BURN_GLOW_WB, BurnFurnace } from "./burn";
+import { HarbourMaterials } from "../world/materials";
 import {
   CIVIC_FIRE_CAP, CIVIC_FIRE_WB, civicFireLuma, EMBER_FRAG_WOODBLOCK, FLAME_FRAG_WOODBLOCK, GLINT_FRAG_WOODBLOCK, setWoodblockCivicFire,
 } from "./fx";
@@ -179,5 +180,22 @@ describe("v3 civic fire (Law 4)", () => {
     const mint = new MintWorks(mintPlot(), new THREE.Texture());
     expect((mint.glints.mesh.material as THREE.ShaderMaterial).name).toBe("hb_civic_glints");
     burn.dispose(); mint.dispose();
+  });
+});
+
+describe("burn coins on the woodblock press (Decision #5)", () => {
+  it("prints the coins as MRT solids and keeps the fire, embers, smoke and glow as Pass-B overlays", () => {
+    const burn = new BurnFurnace(burnPlot(), new THREE.Texture(), { woodblock: true });
+    const mats = new HarbourMaterials(createWorldUniforms());
+    mats.setWoodblockMrt(true);
+    const coin = burn.group.getObjectByName("burn-coins") as THREE.InstancedMesh;
+    expect((coin.material as THREE.Material).userData.wbMrt).toBe(true);
+    const glow = (burn as unknown as { glowMat: THREE.Material }).glowMat;
+    for (const fx of [burn.flames.mesh.material, burn.embers.points.material, burn.smoke.mesh.material, glow] as THREE.Material[]) {
+      expect(fx.userData.wbMrt).toBeUndefined();
+    }
+    mats.dispose();
+    expect((coin.material as THREE.Material).userData.wbMrt).toBeUndefined();
+    burn.dispose();
   });
 });

@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { CREST_AIR, CREST_GLOW_REACH, CrestFlags } from "./crest-flags";
+import { CREST_AIR, CREST_GLOW_REACH, CREST_INK, CrestFlags } from "./crest-flags";
+import { createWorldUniforms } from "../engine/uniforms";
+import { assembleShader } from "../engine/shader-recipes";
+import { HarbourMaterials } from "../world/materials";
+import { woodblockObjectId } from "../world/shaders/woodblock";
 import { CREST_GLOW, CREST_NIGHT_DIM, crestFarScale, FLAG_SCALE, FLAG_TOPMAST } from "./identity-system";
 
 const site = { x: 3, y: 12, z: -7, rect: [0, 0, 1, 1] as [number, number, number, number], phase: 0.8, scale: 1.65 };
@@ -124,6 +128,35 @@ describe("crest flags at the town's scale, lit as cloth", () => {
     expect(flags.material.uniforms.uNight).toBe(air.uNight);
     expect(flags.material.fragmentShader).toContain("weaveFine");
     expect(flags.material.fragmentShader).toContain("dot(-N, uSunDir)");
+    crests.dispose(); texture.dispose();
+  });
+});
+
+describe("crest flags on the woodblock press (Decision #5)", () => {
+  it("writes the opaque cloth's gInk (Full only) and flags cloth and topmasts wbMrt while the press runs", () => {
+    const texture = new THREE.Texture();
+    const crests = new CrestFlags(texture);
+    const flags = crests.group.getObjectByName("identity-crest-flags") as THREE.InstancedMesh;
+    const masts = crests.group.getObjectByName("identity-crest-topmasts") as THREE.InstancedMesh;
+    const cloth = flags.material as THREE.ShaderMaterial, spar = masts.material as THREE.MeshStandardMaterial;
+    expect([cloth.userData.wbMrt, spar.userData.wbMrt]).toEqual([undefined, undefined]);
+    expect(cloth.transparent).toBe(false);
+    // the ink write sits after the colour, behind the MRT define
+    const frag = cloth.fragmentShader;
+    const decl = frag.indexOf("layout(location = 1) out highp vec4 gInk;");
+    expect(decl).toBeGreaterThan(frag.indexOf("#ifdef HB_WB_INK_OUT"));
+    expect(frag.indexOf("#ifdef HB_WB_INK_OUT")).toBeGreaterThan(0);
+    expect(frag.indexOf("gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);")).toBeGreaterThan(frag.indexOf("gl_FragColor = vec4(c, 1.0);"));
+    const mats = new HarbourMaterials(createWorldUniforms());
+    mats.setWoodblockMrt(true);
+    expect([cloth.userData.wbMrt, spar.userData.wbMrt]).toEqual([true, true]);
+    const full = assembleShader(cloth);
+    expect(full.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
+    expect((full.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([woodblockObjectId("identity-crest-flags"), CREST_INK]);
+    expect(assembleShader(spar).fragmentShader).toContain("gInk = wbInkTexel(normal,");
+    mats.setLite(true);
+    expect(assembleShader(cloth).defines).not.toHaveProperty("HB_WB_INK_OUT");
+    mats.dispose();
     crests.dispose(); texture.dispose();
   });
 });
