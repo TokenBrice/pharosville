@@ -37,7 +37,7 @@ export const YARD_BOARD_SLOT = { w: 384, h: 96 } as const;
 /** International code flags, a bright run for dressing overall (sRGB). */
 const SIGNAL = ["#C8282E", "#F2C230", "#1F4EA0", "#F4F1E8", "#1C1C1C", "#2F7A3B", "#E07A1F"];
 
-interface KitHullManifest { id: string; file: string; family: string; class: string; loa_m: number; nodes: Array<{ name: string; origin: [number, number, number] }> }
+interface KitHullManifest { id: string; file: string; lod?: string; family: string; class: string; loa_m: number; nodes: Array<{ name: string; origin: [number, number, number] }> }
 
 export interface YardHull {
   coin: PrelaunchCoin;
@@ -81,6 +81,11 @@ function bakeMorph(mesh: THREE.Mesh, w: number): void {
 const cLin = (hex: string) => new THREE.Color(hex);
 
 const RED_LEAD = new THREE.Color("#8E4430");
+
+function releaseSource(assets: AssetStore, url: string): void {
+  const release = (assets as Partial<Pick<AssetStore, "releaseGltf">>).releaseGltf;
+  if (release) void release.call(assets, url);
+}
 
 /**
  * Paint one hull geometry (hull frame: y up from the waterline, vec4 colour) in its coin's livery. Out of the
@@ -203,17 +208,25 @@ export class Shipyard {
       const id = pickVariant(index, family, "medium");
       const man = kit.hulls.find((h) => h.id === id);
       if (!id || !man) return Promise.resolve(null);
+      // Full hulls live in the deferred kit-full pack: the yard always bakes the eager kit-lod mesh.
+      if (!man.lod) return Promise.resolve(null);
+      const url = KIT + man.lod;
       let pr = kitCache.get(id);
       if (!pr) {
-        pr = assets.gltf(KIT + man.file).then((g) => {
-          const root = cloneDeep(g.scene);
-          root.traverse((o) => { if (DROP.test(o.name)) o.visible = false; });
-          mats.apply(root);
-          root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.morphTargetInfluences) bakeMorph(m, 1); });
-          root.updateMatrixWorld(true);
-          const bb = new THREE.Box3();
-          root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.name === "hull") bb.expandByObject(m); });
-          return { root, man, keel: bb.isEmpty() ? -1.4 : bb.min.y };
+        pr = assets.gltf(url).then((g) => {
+          try {
+            const root = cloneDeep(g.scene);
+            root.traverse((o) => { if (DROP.test(o.name)) o.visible = false; });
+            mats.apply(root);
+            root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.morphTargetInfluences) bakeMorph(m, 1); });
+            root.updateMatrixWorld(true);
+            const bb = new THREE.Box3();
+            root.traverse((o) => {
+              const m = o as THREE.Mesh;
+              if (m.isMesh && (m.name === "hull" || m.name === "lod")) bb.expandByObject(m);
+            });
+            return { root, man, keel: bb.isEmpty() ? -1.4 : bb.min.y };
+          } finally { releaseSource(assets, url); }
         }, () => null);
         kitCache.set(id, pr);
       }
@@ -250,7 +263,7 @@ export class Shipyard {
             for (let q: THREE.Object3D | null = o; q; q = q.parent) if (!q.visible) vis = false;
             if (!vis) return;
             const g = worldGeometry(m, ["_paint", "_brand"]);
-            if (m.name === "hull" || m.name === "deck") paintLivery(g, place.coin.id, family, brand);
+            if (m.name === "hull" || m.name === "deck" || m.name === "lod") paintLivery(g, place.coin.id, family, brand);
             parts.push(slim(g.applyMatrix4(frame)));
             g.dispose();
           });

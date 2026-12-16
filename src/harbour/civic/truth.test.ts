@@ -59,3 +59,22 @@ describe("civic source truth transitions", () => {
     expect(place.mock.calls.slice(-2).every((call) => call[3] === false)).toBe(true);
   });
 });
+
+describe("civic decorations frontier", () => {
+  it("defers the shipyard build until the decorations frontier opens", () => {
+    const system = civic();
+    const pending = { yp: {}, stageSpec: {}, layout: {}, mats: {} } as NonNullable<CivicSystem["yardPending"]>;
+    const buildYard = vi.fn(async () => {});
+    system["yardPending"] = pending;
+    system["buildYard"] = buildYard;
+    const assets: { decorationsReady?: boolean } = { decorationsReady: false };
+    const ctx = { services: new Map(), uniforms: {}, assets } as unknown as EngineContext;
+    system.update(frame, ctx);
+    expect(buildYard).not.toHaveBeenCalled();
+    expect(system["yardPending"]).toBe(pending);
+    assets.decorationsReady = true;
+    system.update(frame, ctx);
+    expect(buildYard).toHaveBeenCalledExactlyOnceWith(pending.yp, pending.stageSpec, pending.layout, pending.mats, assets);
+    expect(system["yardPending"]).toBeNull();
+  });
+});

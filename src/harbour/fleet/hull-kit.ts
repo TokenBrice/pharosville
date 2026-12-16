@@ -1114,11 +1114,13 @@ export async function loadKitLod(assets: AssetStore, preparation?: PreparationSe
     const url = KIT_BASE + (h.lod ?? h.file);
     const gltf = await assets.gltf(url);
     try {
-      const meta = isLod ? deriveLodMetadata(gltf, h) : null;
-      const geometry = await bake(() => bakeGltf(gltf, h.nodes, {
-        lod: isLod, loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class),
-        cloth: meta?.cloth ?? null, emblem: meta?.emblem ?? null,
-      }));
+      const geometry = await bake(() => {
+        const meta = isLod ? deriveLodMetadata(gltf, h) : null;
+        return bakeGltf(gltf, h.nodes, {
+          lod: isLod, loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class),
+          cloth: meta?.cloth ?? null, emblem: meta?.emblem ?? null,
+        });
+      });
       const top = geometry.boundingBox?.max.y ?? hullAnchors(h).masthead.y;
       return [h.id, variantFor(h, isLod ? null : geometry, isLod ? geometry : null, top)] as const;
     } finally { await releaseSource(assets, url); }
@@ -1139,23 +1141,25 @@ export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number }
 /** Bake the deferred full hulls (kit-full.pack) one hull at a time, ready to replace the LOD placeholders. */
 export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService): Promise<Map<string, LoadedFullHull>> {
   const pending = kit.manifest.hulls.filter((h) => kit.hulls.has(h.id) && !kit.hulls.get(h.id)!.full);
-  const results = await Promise.allSettled(pending.map(async (h) => {
-    const url = KIT_BASE + h.file;
-    const gltf = await assets.gltf(url);
-    try {
-      const work = () => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
-      const geometry = await (preparation ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work));
-      return [h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 }] as const;
-    } finally { await releaseSource(assets, url); }
-  }));
-  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-  if (failed) {
-    for (const result of results) if (result.status === "fulfilled") result.value[1].geometry.dispose();
-    throw failed.reason;
-  }
   const out = new Map<string, LoadedFullHull>();
-  for (const result of results) if (result.status === "fulfilled") out.set(result.value[0], result.value[1]);
-  return out;
+  const background = { signal: assets.signal, priority: "background" as const };
+  const submit = <T>(work: () => T): Promise<T> => preparation
+    ? preparation.submit(work, background) : Promise.resolve().then(work);
+  try {
+    // One hull at a time: starting all 34 full GLBs together floods the parse queue and GPU upload frontier.
+    for (const h of pending) {
+      const url = KIT_BASE + h.file;
+      const gltf = await submit(() => assets.gltf(url));
+      try {
+        const geometry = await submit(() => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
+        out.set(h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 });
+      } finally { await releaseSource(assets, url); }
+    }
+    return out;
+  } catch (error) {
+    for (const loaded of out.values()) loaded.geometry.dispose();
+    throw error;
+  }
 }
 
 /** Load the manifest and every GLB it lists, in parallel (legacy whole-kit helper; runtime boots via loadKitLod). */

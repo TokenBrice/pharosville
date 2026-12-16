@@ -63,10 +63,10 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     dependencies.set(url, { url, category, ledger, reasons: [reason] });
   };
   const deferredPacks = new Map();
-  const addGeometry = (url, reason, ledger) => {
+  const addGeometry = (url, reason, ledger, explicitlyPreloaded = false) => {
     url = localUrl(url);
     url = registry.models[url]?.url ?? registry.urls[url] ?? url;
-    if (/\/kit-full\.pack\.br$/.test(url)) {
+    if (!explicitlyPreloaded && /\/kit-full\.pack\.br$/.test(url)) {
       if (!deferredPacks.has(url)) deferredPacks.set(url, { reason });
       return;
     }
@@ -87,7 +87,8 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     if (rel === "preload") {
       preloads.push(a);
       if (a.href) {
-        if (a.href.endsWith(".pack.br")) addGeometry(a.href, `${a.as} preload`, "base");
+        // An explicit preload is part of the first-frame frontier even for the otherwise deferred kit-full pack.
+        if (/\.pack(?:\.br)?$/.test(a.href)) addGeometry(a.href, `${a.as} preload`, "base", true);
         else add(a.href, a.as === "fetch" ? "world-preload" : "shell", `${a.as} preload`);
       }
       // Responsive poster alternatives are inventoried below, not all charged to a single frame.

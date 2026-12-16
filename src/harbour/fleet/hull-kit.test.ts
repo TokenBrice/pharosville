@@ -131,17 +131,49 @@ describe("LOD-first kit loaders", () => {
     }]));
     const kit: Kit = { manifest: kitManifest, hulls, props: new Map() };
     const loaded: string[] = [], released: string[] = [];
-    const submit = vi.fn(async <T>(work: () => T) => work());
+    const submit = vi.fn(async <T>(work: () => T, _options?: unknown) => work());
     const fulls = await loadKitFull(mockAssets(kitManifest, loaded, released), kit, { submit } as unknown as PreparationService);
     expect(loaded).toEqual([`/harbour/kit/${kitManifest.hulls[1].file}`]);
     expect(released).toEqual(loaded);
-    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(2);
+    for (const call of submit.mock.calls) expect(call[1]).toMatchObject({ priority: "background" });
     expect([...fulls.keys()]).toEqual([kitManifest.hulls[1].id]);
     const full = fulls.get(kitManifest.hulls[1].id)!;
     expect(full.geometry.index!.count).toBe(kitManifest.hulls[1].tris! * 3);
     expect(full.top).toBeGreaterThan(0);
     full.geometry.dispose();
     existing.dispose();
+    for (const h of hulls.values()) h.lod?.dispose();
+  });
+
+  it("loadKitFull parses, bakes and releases one hull at a time in background slices", async () => {
+    const ids = ["usd_fisher_skiff", "usd_akatos_boat"];
+    const kitManifest = subset(ids);
+    const parsed = new Map(await Promise.all(kitManifest.hulls.map(async (h) => [h.id, await parse(h.file)] as const)));
+    const hulls = new Map<string, HullVariant>(kitManifest.hulls.map((h) => [h.id, {
+      id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m,
+      full: null, lod: new THREE.BoxGeometry(),
+      bowCleat: new THREE.Vector3(), sternCleat: new THREE.Vector3(), masthead: new THREE.Vector3(), sternLantern: new THREE.Vector3(),
+      top: 1, oars: false,
+    }]));
+    const kit: Kit = { manifest: kitManifest, hulls, props: new Map() };
+    const events: string[] = [];
+    const submit = vi.fn(async <T>(work: () => T, _options?: unknown) => work());
+    const assets = {
+      signal: new AbortController().signal,
+      json: async () => kitManifest,
+      gltf: async (url: string) => {
+        events.push(`load:${url}`);
+        return parsed.get(kitManifest.hulls.find((h) => url.endsWith(h.file))!.id)!;
+      },
+      releaseGltf: async (url: string) => { events.push(`release:${url}`); },
+    } as unknown as AssetStore;
+    const fulls = await loadKitFull(assets, kit, { submit } as unknown as PreparationService);
+    const urls = kitManifest.hulls.map((h) => `/harbour/kit/${h.file}`);
+    expect(events).toEqual(urls.flatMap((url) => [`load:${url}`, `release:${url}`]));
+    expect(submit).toHaveBeenCalledTimes(4);
+    for (const call of submit.mock.calls) expect(call[1]).toMatchObject({ priority: "background" });
+    for (const full of fulls.values()) full.geometry.dispose();
     for (const h of hulls.values()) h.lod?.dispose();
   });
 });

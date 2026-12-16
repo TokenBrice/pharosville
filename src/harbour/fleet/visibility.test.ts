@@ -132,13 +132,37 @@ describe("conservative fleet visual culling", () => {
       f.system.update(frame, f.context);
       expect(callbacks).toHaveLength(0);
       f.context.assets.decorationsReady = true;
-      f.system.update(frame, f.context); f.system.update(frame, f.context);
+      f.system.update(frame, f.context);
+      expect(callbacks).toHaveLength(2);
+      expect(loadFullKit).not.toHaveBeenCalled();
+      Object.assign(f.system, { coveState: "done" });
+      f.system.update(frame, f.context);
       expect(callbacks).toHaveLength(3);
       if (cancelled) lifetime.abort();
       for (const callback of callbacks) callback(0);
       expect(loadLogos).toHaveBeenCalledTimes(cancelled ? 0 : 1);
       expect(loadCove).toHaveBeenCalledTimes(cancelled ? 0 : 1);
       expect(loadFullKit).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("never starts the full-hull kit on the decorations frontier frame", () => {
+    const f = fixture(false), callbacks: FrameRequestCallback[] = [];
+    const loadFullKit = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => callbacks.push(cb));
+    Object.assign(f.context, { assets: { decorationsReady: false }, signal: new AbortController().signal });
+    Object.assign(f.system, { logosAsked: true, coveState: "done", fullState: "wait", loadFullKit });
+    try {
+      f.system.update(frame, f.context);
+      expect(callbacks).toHaveLength(0);
+      f.context.assets.decorationsReady = true;
+      f.system.update(frame, f.context); // frontier frame: no full-hull start
+      expect(callbacks).toHaveLength(0);
+      expect(loadFullKit).not.toHaveBeenCalled();
+      f.system.update(frame, f.context); // the following frame may start it
+      expect(callbacks).toHaveLength(1);
+      callbacks[0](0);
+      expect(loadFullKit).toHaveBeenCalledOnce();
     } finally { vi.unstubAllGlobals(); }
   });
 
