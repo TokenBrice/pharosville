@@ -193,7 +193,22 @@ export const woodblockGlobals = {
    */
   uWbArchPool: { value: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }) } as THREE.IUniform<THREE.Texture>,
   uWbArchPoolB: { value: new THREE.Vector4(0, 0, 0, 0) } as THREE.IUniform<THREE.Vector4>,
+  /**
+   * D3-04 one horizon (v3; SkySystem writes it each frame from the dome, WoodblockSkyDome.horizonHaze): the linear
+   * pigment the woodblock sky prints at the horizon for the live mood blend and storm grade. Every woodblock surface's
+   * aerial bokashi fades toward it (as uWbHaze), and the v3 sea's storm mist reads it ÷ exposure through the world
+   * uHaze, so stone, sea and sky meet the horizon in one air.
+   */
+  uWbHorizonHaze: { value: new THREE.Color("#f2e8d2") } as THREE.IUniform<THREE.Color>,
 };
+
+/**
+ * Decision #8 sheet lightning on the town: the strike's flash (uLightning, the same envelope that drives the bolt and
+ * the dome's deck glow) lifts masonry and roofs by at most `gain` × their own pigment in a cold `tint`; up-facing
+ * roofs and faces turned to the strike (uWbFlashDir: the fill light SkySystem swings toward it) catch the most,
+ * `floor` of it reaches every face. A brief flash over the print, never a white-out.
+ */
+export const WB_LIGHTNING = { gain: 0.18, floor: 0.35, tint: "#d6e2ff" } as const;
 
 /** Atlas mix from the rig's zoom distance: 0 at or below Passage (410 m) … 1 at Atlas (1,280 m). */
 export function atlasMixFor(distance: number, passage = 410, atlas = 1280): number {
@@ -353,7 +368,11 @@ uniform vec4 uWbArchPoolB;
 uniform highp sampler2DShadow uWbShadow;
 uniform mat4 uWbShadowMat;
 uniform vec4 uWbShadowP;   // x enabled, y PCF radius (uv), z -, w strength
-uniform vec4 uWbShadowK;   // x world metres per shadow texel (SunRig fit), y taps (8 High | 4 Medium / Lite)
+// x world metres per shadow texel (SunRig fit), y taps (8 High | 4 Medium / Lite), z / w the shadow-distance fade
+// (camera distance, m: fully cast to z, gone by w; w = 0 no fade)
+uniform vec4 uWbShadowK;
+uniform float uLightning;
+uniform vec3 uWbFlashDir;
 ${CLOUD_SHADOW_GLSL}
 // Bounded receiver bias: the normal offset grows with the fit's world texel and the receiver's slope to the sun (a
 // grazing crag face needs more than a sunlit terrace), clamped so thin trunks and eaves never detach from their shadow.
@@ -365,6 +384,8 @@ float wbKeyShadow(vec3 wp, vec3 n) {
   vec3 c = (uWbShadowMat * vec4(wp + n * off, 1.0)).xyz;
   vec2 m = min(c.xy, 1.0 - c.xy);
   float fade = smoothstep(0.0, 0.04, min(m.x, m.y));
+  // D3-03: the map stops at the shadow distance; the cast shadow fades out before it (no hard clip, no taps beyond)
+  if (uWbShadowK.w > 0.0) fade *= 1.0 - smoothstep(uWbShadowK.z, uWbShadowK.w, length(wp - cameraPosition));
   if (fade <= 0.0 || c.z >= 1.0) return 1.0;
   float z = c.z - mix(0.0005, 0.0011, slope);
   float r = uWbShadowP.y;
@@ -386,12 +407,13 @@ float wbKeyShadow(vec3 wp, vec3 n) {
   }
   return mix(1.0, s, fade * uWbShadowP.w);
 }
-// Quantised 2-step amber lantern pool (no point lights): the shared pool texture, gated by dusk/night,
-// capped at the decorative-lantern rung of the night ladder.
+// Quantised 2-step amber lantern pool (no point lights): the shared pool texture, gated by dusk/night and by the
+// dusk lamp wave at this ground point's rank (hbLampGlow, as the lantern bodies and the sea's pools), capped at the
+// decorative-lantern rung of the night ladder. Needs LAMP_WAVE_GLSL declared before it.
 const vec3 WB_AMBER = ${v3(linearOf("#f2b468"))};
 const vec3 WB_PARCHMENT = ${v3(linearOf(WB_DUSK_PARCHMENT))};
 vec3 wbLanternPool(vec3 wp) {
-  float glow = uWindowGlow * smoothstep(0.2, 0.85, uNight);
+  float glow = hbLampGlow(uWindowGlow, hbLampRank(wp, 0.5)) * smoothstep(0.2, 0.85, uNight);
   if (glow < 0.015) return vec3(0.0);
   vec2 q = (wp.xz - uPoolBounds.xy) * uPoolBounds.zw;
   if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) return vec3(0.0);
@@ -898,8 +920,8 @@ uniform vec4 uFoliage;   // season weights (spring, summer, autumn, winter): the
 uniform float uAtlasMix;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
-${WB_SURFACE_PARS_GLSL}
 ${LAMP_WAVE_GLSL}
+${WB_SURFACE_PARS_GLSL}
 ${WB_CARVE_GLSL}
 #ifdef WB_FOLIAGE
 // gamma-space HSL saturation of red-led pixels capped at ${WB_DUSK_BLOSSOM_SAT} (pastelCap mirrors it at k = 1)
@@ -1139,6 +1161,14 @@ void main() {
 #endif
   col *= mix(1.0, min(1.0, ${f(WB_NIGHT_PALE.y)} / max(wbLuma(col), 1e-4)), smoothstep(${f(WB_NIGHT_PALE.night[0])}, ${f(WB_NIGHT_PALE.night[1])}, uNight) * paleK);
 #endif
+#ifndef WB_EMISSIVE
+  // Decision #8 sheet lightning: the one strike's flash (uLightning) catches masonry and roofs in a cold lift of their
+  // own pigment, most on up-facing and strike-facing faces; a uniform branch, skipped between strikes
+  if (uLightning > 0.002) {
+    float flashFace = ${f(WB_LIGHTNING.floor)} + ${f(1 - WB_LIGHTNING.floor)} * max(max(n.y, 0.0), max(dot(n, normalize(uWbFlashDir)), 0.0));
+    col += albedo * ${v3(linearOf(WB_LIGHTNING.tint))} * (uLightning * ${f(WB_LIGHTNING.gain)} * flashFace * ao);
+  }
+#endif
   // sun-facing cream-gold rim on eligible crests, eaves and arches (shadowed faces & storms never catch it)
   float crest = smoothstep(0.05, 0.55, n.y + 0.35);
   float goldK = uWbGold * crest;
@@ -1166,7 +1196,8 @@ void main() {
   float dist = length(vWbWorld - cameraPosition);
   float air = 1.0 - exp(-dist * uWbFog);
   air = (floor(air * 4.0) + smoothstep(0.35, 0.65, fract(air * 4.0))) * 0.25;
-  vec3 hazeCol = mix(uWbHaze, uWbSunTint * 0.92, duskBounce * 0.55);
+  // D3-04: uWbHaze is the dome's horizon pigment (before its aizuri-e): contracted here as the dome contracts it
+  vec3 hazeCol = wbAizuri(mix(uWbHaze, uWbSunTint * 0.92, duskBounce * 0.55), uAizuriSat);
   float hazeK = air * 0.55;
 #ifdef WB_EMISSIVE
   // Law 4, after the haze: the rung bounds the finished pixel (lit housing, its own lantern pool AND the veil), so
@@ -1232,6 +1263,8 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
   const uniforms: WoodblockUniforms = {
     uWbDusk: { value: 0 },
     uWbShadowK: { value: new THREE.Vector4(0.2, 4, 0, 0) },
+    uLightning: { value: 0 },
+    uWbFlashDir: { value: new THREE.Vector3(0, 1, 0) },
     uAtlasMix: woodblockGlobals.uAtlasMix,
     uWbLadderRef: woodblockGlobals.uWbLadderRef,
     ...p.shared,
