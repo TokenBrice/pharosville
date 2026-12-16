@@ -64,7 +64,7 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Detail panels lazy chunk: raw <= 189 KiB, gzip <= 58 KiB
 - Three.js renderer chunk: raw <= 960 KiB, gzip <= 276 KiB
 - Harbour CSS: raw <= 53 KiB, gzip <= 12 KiB
-- Total JS: raw <= 3,562 KiB, gzip <= 1,090 KiB
+- Total JS: raw <= 3,562 KiB, gzip <= 1,113 KiB
 
 ## Workflow Gates
 
