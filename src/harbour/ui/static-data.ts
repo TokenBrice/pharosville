@@ -54,6 +54,7 @@ export function frozenToDeadShape(coin: RuntimeSlimRow): CemeteryEntry {
     peakMcap: obituary.peakMcap,
     sourceUrl: obituary.sourceUrl,
     sourceLabel: obituary.sourceLabel,
+    ...(coin.llamaId ? { llamaId: coin.llamaId } : {}),
     contracts: coin.contracts,
     archivedDataAvailable: true,
   };

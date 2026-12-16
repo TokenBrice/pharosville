@@ -290,7 +290,8 @@ export class HouseFlags {
     this.m.compose(this.p.set(x, y, z), this.q, this.s.set(size, size, size));
     this.mesh.setMatrixAt(this.n, this.m);
     if (this.slotAttr.getX(this.n) !== slot) { this.slotAttr.setX(this.n, slot); this.slotPhaseDirty = true; }
-    if (this.phaseAttr.getX(this.n) !== phase) { this.phaseAttr.setX(this.n, phase); this.slotPhaseDirty = true; }
+    const fp = Math.fround(phase);
+    if (this.phaseAttr.getX(this.n) !== fp) { this.phaseAttr.setX(this.n, fp); this.slotPhaseDirty = true; }
     this.brandAttr.setXYZW(this.n, brand.r, brand.g, brand.b, style + (hi ? FLAG_HI : 0));
     this.n++;
   }

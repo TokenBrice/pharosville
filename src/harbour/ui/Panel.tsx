@@ -817,6 +817,7 @@ function FarPortsPanel({ model, titleRef }: P) {
 function HarbourmasterPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
   const model = useUISlice((s) => s.model);
+  useUISlice((s) => s.tick);
   const s = store.ctx.services.get("sim");
   return (
     <>
@@ -1290,6 +1291,7 @@ function PieceLink({ hit, label, note }: { hit: PickHit; label: string; note: st
  */
 function SetPiecePanel({ id, model, titleRef }: { id: string } & P) {
   const store = useStore();
+  useUISlice((s) => s.tick);
   const name = SET_PIECES[id]?.name ?? id;
   const underWay = store.underWay();
   const fleet = underWay != null && <dl className="hb-dl"><dt>Vessels under way</dt><dd>{underWay}<em> simulated</em></dd></dl>;

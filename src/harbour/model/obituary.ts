@@ -69,7 +69,7 @@ export function deadRecord(d: DeadStablecoin): DeadRecord {
     family: causeFamily(d), deathDate: d.deathDate, born: bornOf(d.obituary ?? "", d.deathDate),
     peakMcap: d.peakMcap ?? null, epitaph: d.epitaph?.trim() || null, obituary: d.obituary,
     sourceUrl: d.sourceUrl || null, sourceLabel: d.sourceLabel || null,
-    logo: LOGOS[d.id] ? runtimeLogoPath(LOGOS[d.id]) : (d.llamaId ? logosById[d.llamaId] ?? null : null),
+    logo: LOGOS[d.id] ? runtimeLogoPath(LOGOS[d.id]) : (logosById[d.id] ?? (d.llamaId ? logosById[d.llamaId] ?? null : null)),
     pharosUrl: cemeteryUrl(d.id),
   };
 }
@@ -84,7 +84,7 @@ export function deadSummaries(): Map<string, DeadSummary> {
     id: d.id, name: d.name, symbol: d.symbol, pegCurrency: d.pegCurrency, cause: d.causeOfDeath,
     family: d.family, deathDate: d.deathDate, born: d.born, peakMcap: d.peakMcap ?? null,
     epitaph: d.epitaph?.trim() || null,
-    logo: LOGOS[d.id] ? runtimeLogoPath(LOGOS[d.id]) : (d.llamaId ? logosById[d.llamaId] ?? null : null),
+    logo: LOGOS[d.id] ? runtimeLogoPath(LOGOS[d.id]) : (logosById[d.id] ?? (d.llamaId ? logosById[d.llamaId] ?? null : null)),
     pharosUrl: cemeteryUrl(d.id),
   }]));
   return summaries;

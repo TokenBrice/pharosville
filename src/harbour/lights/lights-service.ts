@@ -78,6 +78,8 @@ export interface LightRecord {
   alive: boolean;
   /** Output scale 0..1 (setIntensity). */
   k: number;
+  /** Intensity last baked into the pooled lightmap (NaN until first pool upload). */
+  poolK: number;
 }
 
 export class LightsStore implements LightsService {
@@ -114,7 +116,7 @@ export class LightsStore implements LightsService {
       position: Array.isArray(position) ? new THREE.Vector3(...position) : new THREE.Vector3(position.x, position.y, position.z),
       color: color instanceof THREE.Color ? color.clone() : new THREE.Color(color ?? spec.color),
       radius: radius ?? spec.pool,
-      on: true, alive: true, k: 1,
+      on: true, alive: true, k: 1, poolK: Number.NaN,
     };
     const id = this.free.length ? this.free.pop()! : this.lights.length;
     this.lights[id] = rec;
@@ -133,7 +135,16 @@ export class LightsStore implements LightsService {
   setIntensity(id: number, k: number): void {
     const l = this.lights[id];
     const v = Math.min(1, Math.max(0, k));
-    if (l && l.alive && l.k !== v) { l.k = v; this.intensityVersion++; }
+    if (l && l.alive && l.k !== v) {
+      l.k = v;
+      this.intensityVersion++;
+      // Keep intermediate fade frames off the 2048² pool pass, but re-bake once when a pooled light
+      // settles at full brightness or dark after being baked at a different intensity (e.g. HoverLantern
+      // added at k=0 that fades to 1).
+      if (this.isPooled(l) && Number.isFinite(l.poolK) && ((v === 1 && l.poolK < 1) || (v === 0 && l.poolK > 0))) {
+        this.version++;
+      }
+    }
   }
 
   remove(id: number): void {
