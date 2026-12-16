@@ -435,8 +435,8 @@ describe("offline mix gate: staged mix targets", () => {
   });
   const p2Scenes = (): Record<string, MixRow> => ({
     ...p1Scenes(),
-    "music-alone": goodRow({ integrated: -39, truePeak: -3, laptop: -40, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
-    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 } }),
+    "music-alone": goodRow({ integrated: -24, truePeak: -3, laptop: -25, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
+    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, sirenCount: 4, ambienceSirenCount: 0, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 } }),
   });
   const reqP1 = ["first10s", "calm", "storm"] as const;
   const reqP2 = ["first10s", "calm", "storm", "music-alone", "music-on"] as const;
@@ -495,9 +495,19 @@ describe("offline mix gate: staged mix targets", () => {
     // OPUS-AMB-1 pocket and fatigue-share gates
     expect(T.find((t) => t.id === "calm-pocket-share")?.pass).toBe(true);
     expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, pocketShare: 0.15 } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-pocket-share")?.pass).toBe(true);
+    expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, pocketShare: 0.1504 } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-pocket-share")).toMatchObject({ value: 0.15, pass: false });
     expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, pocketShare: 0.16 } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-pocket-share")?.pass).toBe(false);
     expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, pocketShare: null } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-pocket-share")?.pass).toBe(false);
+    const { pocketShare: _omittedPocket, ...calmWithoutPocket } = p1Scenes().calm;
+    expect(mixTargets({ ...p1Scenes(), calm: calmWithoutPocket }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-pocket-share")?.pass).toBe(false);
     expect(T.find((t) => t.id === "fatigue-storm-delta")).toMatchObject({ value: 1, pass: true });
+    // raw delta 3.08 would look like 3.0 if inputs were pre-rounded to 0.1 dB: it must fail
+    const rawFatigue = mixTargets({
+      ...p1Scenes(),
+      calm: goodRow({ integrated: -33, fatigueShareDb: -16.04 }),
+      storm: goodRow({ integrated: -28, fatigueShareDb: -12.96 }),
+    }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "fatigue-storm-delta");
+    expect(rawFatigue).toMatchObject({ value: 3.1, pass: false });
     expect(mixTargets({ ...p1Scenes(), storm: goodRow({ integrated: -28, fatigueShareDb: -13 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "fatigue-storm-delta")?.pass).toBe(true);
     expect(mixTargets({ ...p1Scenes(), storm: goodRow({ integrated: -28, fatigueShareDb: -12 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "fatigue-storm-delta")?.pass).toBe(false);
     // OPUS-AMB-1 locked danger ceilings: breeze +4, warning +8, storm +9, rough +6, storm-rough +10
@@ -516,6 +526,25 @@ describe("offline mix gate: staged mix targets", () => {
     expect(overTarget("rough", 6.1)?.pass).toBe(false);
     expect(overTarget("storm-rough", 10)?.pass).toBe(true);
     expect(overTarget("storm-rough", 10.1)?.pass).toBe(false);
+    // music-on gates on the ambience stem's sirenScan; master stationary musical notes are only INFO
+    const p1Music = (over: Partial<MixRow>) => mixTargets({
+      ...p1Scenes(),
+      "music-on": goodRow({
+        integrated: -23, sirenCount: 4, ambienceSirenCount: 0,
+        stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 }, ...over,
+      }),
+    }, { stage: "p1-ambience", requiredScenes: [...reqP1, "music-on"] });
+    const legacyMusic = p1Music({});
+    expect(legacyMusic.find((t) => t.id === "music-on-siren-scan")).toMatchObject({ value: 0, pass: true });
+    expect(legacyMusic.find((t) => t.id === "music-on-siren-master")).toMatchObject({ value: 4, pass: null });
+    expect(legacyMusic.filter((t) => t.pass === false)).toEqual([]);
+    expect(p1Music({ ambienceSirenCount: 1 }).find((t) => t.id === "music-on-siren-scan")).toMatchObject({ value: 1, pass: false });
+    expect(p1Music({ ambienceSirenCount: null }).find((t) => t.id === "music-on-siren-scan")?.pass).toBe(false);
+    const missingAmbience = mixTargets({
+      ...p1Scenes(),
+      "music-on": goodRow({ integrated: -23, sirenCount: 4, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 } }),
+    }, { stage: "p1-ambience", requiredScenes: [...reqP1, "music-on"] });
+    expect(missingAmbience.find((t) => t.id === "music-on-siren-scan")).toMatchObject({ value: null, pass: false });
     // breath scenes carry sustained D–A fifth tones: sirenScan is not gated on them
     const breathScenes = mixTargets(
       { ...p1Scenes(), "breath-12": goodRow({ sirenCount: 2, energyAbove250: 0.7, duty: 0.5 }) },
@@ -542,6 +571,7 @@ describe("offline mix gate: staged mix targets", () => {
       expect(T.filter((t) => t.pass === false), stage).toEqual([]);
       expect(T.find((t) => t.id === "calm-loudness"), stage).toMatchObject({ goal: "calm −33 ± 1.5 LUFS", value: -33, pass: true });
       expect(T.find((t) => t.id === "calm-harbour-music")?.pass, stage).toBe(true);
+      expect(T.find((t) => t.id === "music-under-calm"), stage).toBeUndefined();
     }
     const check = (name: string, over: Partial<MixRow>, id: string) => {
       const scenes = p2Scenes();
@@ -577,6 +607,18 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("first10s", { firstOnsetSec: 5 }, "arrival-onset")).toBe(false);
     expect(check("music-on", { truePeak: null }, "music-on-true-peak")).toBe(false);
     expect(check("storm", { integrated: null }, "storm-non-mute")).toBe(false);
+    expect(check("calm", { pocketShare: 0.1504 }, "calm-pocket-share")).toBe(false);
+    expect(check("calm", { pocketShare: null }, "calm-pocket-share")).toBe(false);
+    // Phase 2A zero-F/F♯ lattice: F-only chroma scores 0% in scale, D-only scores 100%
+    const chromaRow = (pitchClass: number) => Array.from({ length: 12 }, (_, i) => (i === pitchClass ? 1 : 0));
+    for (const stage of ["p2-music", "p3-full"] as const) {
+      const f = p2Scenes();
+      f["music-alone"] = { ...f["music-alone"], chromaInScale: 0.9, chroma12: chromaRow(5) };
+      expect(mixTargets(f, { stage, requiredScenes: reqP2 }).find((t) => t.id === "chroma-in-scale"), stage).toMatchObject({ value: 0, pass: false });
+      const d = p2Scenes();
+      d["music-alone"] = { ...d["music-alone"], chromaInScale: 0.1, chroma12: chromaRow(2) };
+      expect(mixTargets(d, { stage, requiredScenes: reqP2 }).find((t) => t.id === "chroma-in-scale"), stage).toMatchObject({ value: 1, pass: true });
+    }
     const missing = mixTargets({ calm: goodRow() }, { stage: "p2-music", requiredScenes: reqP2 });
     expect(missing.find((t) => t.id === "storm-missing")?.pass).toBe(false);
     expect(missing.find((t) => t.id === "music-on-missing")?.pass).toBe(false);

@@ -38,6 +38,8 @@ export interface MixRow {
   chromaInScale?: number | null;
   chromaScaleShare?: number | null;
   sirenCount?: number | null;
+  /** narrowband sirenScan peaks on the ambience stem (music-only notes are excluded) */
+  ambienceSirenCount?: number | null;
   sirenScan?: { count?: number | null } | null;
   firstOnsetSec?: number | null;
   arrivalCentroidHz?: number | null;
@@ -102,20 +104,26 @@ const MUSIC_SCALE = [0, 2, 3, 4, 5, 7, 9, 10, 11] as const;
 /** Phase 2A's zero-F/F♯ 3-limit lattice (pitch classes, root D = 2). */
 export const MUSIC_SCALE_PHASE2A = [0, 2, 3, 4, 7, 9, 10, 11] as const;
 
-function chromaShare(row: MixRow): number | null | undefined {
-  if (row.chromaInScale !== undefined) return row.chromaInScale;
-  if (row.chromaScaleShare !== undefined) return row.chromaScaleShare;
-  if (Array.isArray(row.chroma12) && row.chroma12.length >= 12) {
+function chromaShare(row: MixRow, stage: MixStage = "legacy"): number | null | undefined {
+  const fromChroma = (scale: readonly number[]): number | null | undefined => {
+    if (!Array.isArray(row.chroma12) || row.chroma12.length < 12) return undefined;
     let total = 0, inScale = 0;
     for (let i = 0; i < 12; i++) {
       const v = row.chroma12[i] ?? 0;
       if (!(v > 0)) continue;
       total += v;
-      if ((MUSIC_SCALE as readonly number[]).includes(i)) inScale += v;
+      if (scale.includes(i)) inScale += v;
     }
     return total > 0 ? inScale / total : 0;
+  };
+  // Phase 2A's zero-F/F♯ lattice is the scale that matters once the music stage gates chroma
+  if (stage === "p2-music" || stage === "p3-full") {
+    const phase2a = fromChroma(MUSIC_SCALE_PHASE2A);
+    if (phase2a !== undefined) return phase2a;
   }
-  return undefined;
+  if (row.chromaInScale !== undefined) return row.chromaInScale;
+  if (row.chromaScaleShare !== undefined) return row.chromaScaleShare;
+  return fromChroma(MUSIC_SCALE);
 }
 
 function onsetOf(row: MixRow | undefined): { firstOnsetSec?: number | null; arrivalCentroidHz?: number | null } {
@@ -158,6 +166,10 @@ const MUSIC_PROGRAM_SCENES = new Set(["music-on", "calm-harbour-music", "program
 const isSirenExempt = (scene: string): boolean => scene === "music-alone" || scene.startsWith("breath-");
 /** Scenes that actually carry the ambience beds (the music-only and beam-breath scenes have a silent ambience). */
 const hasAmbience = (scene: string): boolean => scene !== "music-alone" && !scene.startsWith("breath-");
+/** Scenes carrying a music stem: their master siren scan also sees stationary musical notes. */
+const hasMusicStem = (scene: string, row: MixRow): boolean =>
+  scene === "music-on" || MUSIC_PROGRAM_SCENES.has(scene) || scene === "music-alone" ||
+  row.stemSnr != null || row.stems?.music != null;
 
 function addLegacyGates(
   scenes: Record<string, MixRow>,
@@ -244,8 +256,15 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, go
   for (const [s, row] of Object.entries(scenes)) {
     // stationary musical notes are expected in the music-only render, not sirens
     if (!isSirenExempt(s)) {
-      const sirenCount = sirenCountOf(row);
-      target(`${s}-siren-scan`, "sirenScan = 0 narrowband peaks", sirenCount ?? null, sirenCount === 0);
+      if (hasMusicStem(s, row)) {
+        // gate on the ambience stem so musical notes never fail while a real ambience whistle/howl always does
+        const ambienceSirenCount = row.ambienceSirenCount !== undefined ? row.ambienceSirenCount : null;
+        target(`${s}-siren-scan`, "ambience sirenScan = 0 narrowband peaks", ambienceSirenCount ?? null, ambienceSirenCount === 0);
+        target(`${s}-siren-master`, "master sirenScan (reported; music notes exempt)", sirenCountOf(row) ?? null, null);
+      } else {
+        const sirenCount = sirenCountOf(row);
+        target(`${s}-siren-scan`, "sirenScan = 0 narrowband peaks", sirenCount ?? null, sirenCount === 0);
+      }
     }
     const limiterMode = row.limiterMode;
     target(`${s}-limiter-mode`, 'limiterMode === "worklet"', limiterMode ?? null, limiterMode === "worklet");
@@ -263,14 +282,16 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, go
     }
     const corr = stereoCorrOf(row) ?? null;
     target(`${s}-stereo-corr`, "stereo correlation ≥ +0.2", corr == null ? null : r3(corr), corr != null && corr >= 0.2);
-    if (row.pocketShare !== undefined && hasAmbience(s)) {
+    if (hasAmbience(s)) {
       const pocket = row.pocketShare;
+      const ok = pocket != null && Number.isFinite(pocket) && pocket <= 0.15;
       const value = pocket == null || !Number.isFinite(pocket) ? null : r3(pocket);
-      target(`${s}-pocket-share`, "350–900 Hz ambience energy share ≤ 0.15", value, value != null && value <= 0.15);
+      target(`${s}-pocket-share`, "350–900 Hz ambience energy share ≤ 0.15", value, ok);
     }
   }
   if (scenes.calm && scenes.storm) {
     const calmFatigue = scenes.calm.fatigueShareDb, stormFatigue = scenes.storm.fatigueShareDb;
+    // compare the raw unrounded delta; only the displayed value is rounded
     const delta = calmFatigue != null && stormFatigue != null && Number.isFinite(calmFatigue) && Number.isFinite(stormFatigue)
       ? stormFatigue - calmFatigue
       : null;
@@ -287,7 +308,7 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, go
   }
 }
 
-function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void): void {
+function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void, stage: MixStage): void {
   const program = scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"];
   const pInt = program?.integrated;
   target("program-loudness", "program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
@@ -304,7 +325,7 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   const mFlat = musicRow?.flatness;
   target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && Number.isFinite(mFlat) && mFlat <= 0.22);
   const chromaRow = scenes["music-alone"] ?? scenes["music-on"] ?? program;
-  const share = chromaRow ? chromaShare(chromaRow) : undefined;
+  const share = chromaRow ? chromaShare(chromaRow, stage) : undefined;
   target("chroma-in-scale", "200–2k chroma ≥ 60 % in scale", share == null ? null : r3(share), share != null && share >= 0.6);
 }
 
@@ -325,8 +346,9 @@ export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOpt
     addInfoMetrics(scenes, target);
     return T;
   }
-  addLegacyGates(scenes, target, stage !== "p1-ambience", false, P1_OVER_CALM);
+  // music-under-calm only applies to the legacy stage: staged music runs as a -23 LUFS program, not under calm
+  addLegacyGates(scenes, target, false, false, P1_OVER_CALM);
   addStagedCommon(scenes, target, stage);
-  if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target);
+  if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target, stage);
   return T;
 }
