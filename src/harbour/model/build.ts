@@ -148,12 +148,12 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       excludedCount++;
       continue;
     }
-    if (deadIds.has(a.id)) {
-      coreRows.push(a);
-      continue;
-    }
     if (a.frozen === true || FROZEN_IDS.has(a.id)) {
       excludedCount++;
+      continue;
+    }
+    if (deadIds.has(a.id)) {
+      coreRows.push(a);
       continue;
     }
     if (VARIANT_IDS.has(a.id)) {

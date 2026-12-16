@@ -252,6 +252,27 @@ describe("Policy 2.0 classification and strict core-aggregate separation", () =>
     ]);
   });
 
+  it("excludes frozen rows ahead of the dead-list branch so frozen API rows never become wrecked boats", () => {
+    const frozenId = LISTING_POLICY.frozenIds[0];
+    const frozenRow = mkRow(frozenId, 4e8);
+    const frozenFlagRow = mkRow("custom-frozen-coin", 3e8, { frozen: true });
+    const core = mkRow("usde-ethena", 5e9);
+    // Even when the dead register carries the frozen id, the frozen exclusion wins: no wrecked boat on the water.
+    const dead = [{
+      id: frozenId, name: frozenRow.name, symbol: frozenRow.symbol, pegCurrency: "USD" as const,
+      causeOfDeath: "abandoned" as const, deathDate: "2026-01", obituary: "x", sourceUrl: "x", sourceLabel: "x",
+    }];
+    const explicit = buildHarbourModel(makePayloads({ coins: [core, frozenRow, frozenFlagRow] }), T0_MS, { pieredChains: PIERED, dead });
+    expect(explicit.boats.map((b) => b.id)).toEqual(["usde-ethena"]);
+    expect(explicit.excludedCount).toBe(2);
+    expect(explicit.readings.wrecks.map((w) => w.id)).toEqual([frozenId]);
+    // The default merged cemetery includes the 43 frozen coins; their API rows still stay off the water.
+    const byDefault = buildHarbourModel(makePayloads({ coins: [core, frozenRow, frozenFlagRow] }), T0_MS, { pieredChains: PIERED });
+    expect(byDefault.boats.map((b) => b.id)).toEqual(["usde-ethena"]);
+    expect(byDefault.excludedCount).toBe(2);
+    expect(byDefault.readings.wrecks.some((w) => w.id === frozenId)).toBe(true);
+  });
+
   it("routes policy and dynamically-detected tokenized funds to Reserve Anchorage strictly outside core totals and market readings", () => {
     const coreA = mkRow("usdc-circle", 10e9, { symbol: "USDC", name: "USD Coin", chainCirculating: { Ethereum: { current: 6e9 }, Base: { current: 4e9 } }, chains: ["Ethereum", "Base"] });
     const coreB = mkRow("usdt-tether", 10e9, { symbol: "USDT", name: "Tether", chainCirculating: { Tron: { current: 10e9 } }, chains: ["Tron"] });

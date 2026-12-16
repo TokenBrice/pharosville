@@ -152,12 +152,16 @@ western cliffs, (-612, -149) and (-629, 4), so every stack lies in it.
 
 `composeCove` lays out the cove's contents:
 
-- `COVE_SLOTS` (110) ranked wreck slots, ranks 1-4 being the register's $1B+
-  heroes as great hulks, two on the strand and two in the shallows.
+- `COVE_SLOTS` (135) ranked wreck slots for the merged cemetery register
+  (92 dead + 43 frozen), ranks 1-5 being its $1B+ heroes as great hulks
+  (BUSD, UST, MIM, FEI, USDN), with the first two on the strand and the rest
+  in the shallows.
 - The mid ranks on the strand and the inner shelf.
 - The tail in four boneyards: the north and south strand ends, the drowned bar
   on the south shelf, and a ring of six rib cages half-sunk mid-shelf; the
-  overflow anywhere on the shelf out to the jaws.
+  overflow anywhere on the shelf out to the jaws. In the 25 added ranks past
+  110, the 2-mod-6 mast-stump slot becomes a `wreck_dinghy` at 0.58 so ranks
+  134-135 fit clear of every neighbour.
 - The 20-post memorial arc on the ridge.
 - Twelve `wreck_cove_*` props, including the warden's hut and the lifeboat
   station, both lit.
@@ -182,11 +186,11 @@ square to the bay before it moves on. `checkWreckCove` proves the rest:
 - every slot's own post clears the ground in every form, and the shipped
   register as the runtime stages it (`registerPosts`, mirroring
   `wreck-cove.ts` `authoredCove`: rank, hero / cause form, tier spread) has all
-  92 boards and lanterns above it (reported as `boardLow` / `lampLow`);
+  135 boards and lanterns above it (reported as `boardLow` / `lampLow`);
 - the posts stand at 1.2 m or higher;
 - the lifeboat slip reaches the sea;
 - the register fits the layout's assumptions (at most `HERO_SLOTS` heroes, no
-  decree coin in the tail);
+  decree coin in the tail outside the merged peak-cap `DECREE_RANKS`);
 - the headland, its stacks and every slot stay clear of the fairways, the
   other islands and the Shoals' sightlines (`ringGap` returns 0 for any two
   crossing edges, so an X with every endpoint far off still fails).

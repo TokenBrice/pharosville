@@ -770,8 +770,9 @@ function zones(avoid: Vec3[]): Required<Pick<World["zones"], "shoals" | "farPort
 
 /**
  * Wreck Cove (cove.ts): the envelope (land, bay and stacks: a sim no-go zone), the open bay inside the horns, every
- * authored wreck slot (rank, kit, scale, sand or water: the dead coins by peak cap, with room to grow), the memorial
- * arc's 20 posts and the cove's props (bell, pennants, warden's hut, lifeboat station, wrack and tide-line clutter).
+ * authored wreck slot (rank, kit, scale, sand or water: the merged dead + frozen register by peak cap, 135 slots),
+ * the memorial arc's 20 posts and the cove's props (bell, pennants, warden's hut, lifeboat station, wrack and
+ * tide-line clutter).
  */
 function wreckCove() {
   const { polygon, bay } = coveZone(), { slots, memorialArc, props, missing } = composeCove(new CoveGround());

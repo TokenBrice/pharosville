@@ -3,6 +3,10 @@ import { resolve } from "node:path";
 import type { Plugin } from "vite";
 import type { DeadStablecoin } from "../../shared/types/market";
 import { bornOf, causeFamily } from "../../src/harbour/ui/cemetery-classify";
+import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../src/harbour/ui/static-data";
+
+const DEAD_ALIAS = "@shared/data/dead-stablecoins.json";
+const CEMETERY_NARRATIVES_ID = "virtual:pharosville-cemetery-narratives";
 
 function emitCompactPrelaunch(data: { coins: Array<Record<string, unknown>> }): string {
   const rows = data.coins.map((d) => [
@@ -60,14 +64,25 @@ function emitCompactListingPolicy(data: {
  * this too (tests/helpers/overlay-bundle.ts).
  */
 export function staticDataProjections(root = process.cwd()): Plugin {
+  const deadFile = resolve(root, "shared/data/dead-stablecoins.json");
+  const runtimeSlimFile = resolve(root, "shared/data/stablecoins/runtime-slim.json");
   const files: Record<string, string> = {
-    "virtual:pharosville-cemetery": resolve(root, "shared/data/dead-stablecoins.json"),
+    "virtual:pharosville-cemetery": deadFile,
+    [CEMETERY_NARRATIVES_ID]: deadFile,
     "virtual:pharosville-prelaunch": resolve(root, "src/harbour/data/prelaunch.json"),
     "virtual:pharosville-listing-policy": resolve(root, "shared/data/stablecoins/listing-policy.json"),
   };
+  const norm = (path: string) => path.replaceAll("\\", "/");
   return {
     name: "pharosville-static-data-projections",
-    resolveId(id) { return files[id] ? `\0${id}` : undefined; },
+    enforce: "pre",
+    resolveId(id) {
+      if (files[id]) return `\0${id}`;
+      // DetailPanels imports the dead book through the @shared alias; the app build resolves that
+      // import to the complete cemetery (dead + frozen) so the 135 narratives stay in its lazy chunk.
+      if (id === DEAD_ALIAS || norm(id) === norm(deadFile)) return `\0${CEMETERY_NARRATIVES_ID}`;
+      return undefined;
+    },
     load(id) {
       const file = files[id.slice(1)];
       if (!id.startsWith("\0") || !file) return;
@@ -75,7 +90,11 @@ export function staticDataProjections(root = process.cwd()): Plugin {
       const data = JSON.parse(readFileSync(file, "utf8"));
       if (id.endsWith("listing-policy")) return emitCompactListingPolicy(data);
       if (id.endsWith("prelaunch")) return emitCompactPrelaunch(data);
-      const projected = (data as DeadStablecoin[]).map((d) => ({
+      this.addWatchFile(runtimeSlimFile);
+      const runtimeSlim = JSON.parse(readFileSync(runtimeSlimFile, "utf8")) as RuntimeSlimRow[];
+      const entries = mergeCemeteryEntries(data as DeadStablecoin[], runtimeSlim);
+      if (id.endsWith(CEMETERY_NARRATIVES_ID)) return `export default ${JSON.stringify(entries)};`;
+      const projected = entries.map((d) => ({
         id: d.id, name: d.name, symbol: d.symbol, pegCurrency: d.pegCurrency,
         causeOfDeath: d.causeOfDeath, deathDate: d.deathDate, peakMcap: d.peakMcap,
         epitaph: d.epitaph, llamaId: d.llamaId, family: causeFamily(d), born: bornOf(d.obituary ?? "", d.deathDate),

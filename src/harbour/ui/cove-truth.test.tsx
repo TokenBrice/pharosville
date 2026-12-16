@@ -23,8 +23,8 @@ afterEach(cleanup);
 describe("D11 truth in copy: the $1B+ hero hulks", () => {
   const heroes = [...deadSummaries().values()].filter((d) => isHero(d.peakMcap));
 
-  it("names the great hulk the cove draws for all four $1B+ collapses, never their cause family's form", () => {
-    expect(heroes.map((d) => d.symbol).sort()).toEqual(["BUSD", "FEI", "USDN", "UST"]);
+  it("names the great hulk the cove draws for all five $1B+ collapses, never their cause family's form", () => {
+    expect(heroes.map((d) => d.symbol).sort()).toEqual(["BUSD", "FEI", "MIM", "USDN", "UST"]);
     for (const d of heroes) {
       const line = wreckFormLine(d.family, d.peakMcap);
       expect(line, d.symbol).toContain("great hulk");

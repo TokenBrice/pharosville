@@ -1,16 +1,47 @@
 import { describe, expect, it } from "vitest";
 import { bornOf, causeFamily, cemeteryUrl, daysSinceDeath, deadRecord, deadRecords, deadSummaries, FAMILIES, installDeadRecords } from "./obituary";
-import dead from "@shared/data/dead-stablecoins.json";
+import rawDead from "../../../shared/data/dead-stablecoins.json";
+import runtimeSlim from "../../../shared/data/stablecoins/runtime-slim.json";
+import dead from "@shared/data/dead-stablecoins.json"; // the app's alias projects the complete cemetery book
+import narratives from "virtual:pharosville-cemetery-narratives";
 import type { DeadStablecoin } from "@shared/types/market";
 import scenery from "virtual:pharosville-cemetery";
+import { frozenToDeadShape, mergeCemeteryEntries, type RuntimeSlimRow } from "../ui/static-data";
 import { wrecks } from "./readings";
 
 describe("the dead, as Wreck Cove tells them", () => {
+  const deadRows = rawDead as unknown as DeadStablecoin[];
+  const slimRows = runtimeSlim as unknown as RuntimeSlimRow[];
+  const merged = mergeCemeteryEntries(deadRows, slimRows);
   const rec = deadSummaries();
   const bySym = (s: string, year?: string) => [...rec.values()].find((r) => r.symbol === s && (!year || r.deathDate.startsWith(year)))!;
 
+  it("merges all 43 frozen runtime-slim obituaries with the 92 dead coins and rejects id collisions", () => {
+    expect(deadRows).toHaveLength(92);
+    expect(slimRows.filter((r) => r.status === "frozen")).toHaveLength(43);
+    expect(merged).toHaveLength(135);
+    expect(new Set(merged.map((d) => d.id)).size).toBe(135);
+    expect(merged.filter((d) => d.archivedDataAvailable === true)).toHaveLength(43);
+    expect(narratives).toEqual(merged);
+    expect(dead).toEqual(merged); // DetailPanels' alias resolves to the complete book
+    expect(scenery).toHaveLength(135);
+    expect(scenery.some((d) => d.id === "mim-abracadabra" && d.symbol === "MIM")).toBe(true);
+    const frozen = slimRows.find((r) => r.status === "frozen")!;
+    const mapped = frozenToDeadShape(frozen);
+    expect(mapped).toMatchObject({
+      id: frozen.id, name: frozen.name, symbol: frozen.symbol,
+      pegCurrency: frozen.flags?.pegCurrency,
+      causeOfDeath: frozen.obituary?.causeOfDeath, deathDate: frozen.obituary?.deathDate,
+      obituary: frozen.obituary?.obituary, peakMcap: frozen.obituary?.peakMcap,
+      sourceUrl: frozen.obituary?.sourceUrl, sourceLabel: frozen.obituary?.sourceLabel,
+      archivedDataAvailable: true,
+    });
+    expect(() => mergeCemeteryEntries([...deadRows, mapped], [frozen])).toThrow(/collision/i);
+    expect(() => frozenToDeadShape({ ...frozen, obituary: undefined })).toThrow(/missing obituary block/);
+  });
+
   it("sorts every dead coin into a cause family", () => {
-    expect(rec.size).toBeGreaterThanOrEqual(88);
+    expect(rec.size).toBe(135);
     for (const r of rec.values()) expect(FAMILIES[r.family]).toBeDefined();
     expect(bySym("UST").family).toBe("spiral");
     expect(bySym("BUSD").family).toBe("decree");
@@ -33,6 +64,9 @@ describe("the dead, as Wreck Cove tells them", () => {
   it("installs complete narratives before detail panels mount", () => {
     installDeadRecords(dead as DeadStablecoin[]);
     expect([...deadRecords().values()]).toEqual((dead as DeadStablecoin[]).map(deadRecord));
+    expect(deadRecords().size).toBe(135);
+    expect(deadRecords().get("mim-abracadabra")?.symbol).toBe("MIM");
+    expect(deadRecords().get("mim-abracadabra")?.obituary).toContain("Abracadabra");
   });
 
   it("reads the families from the data's cause and the obituary's own words", () => {

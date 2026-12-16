@@ -4,6 +4,12 @@ declare module "virtual:pharosville-cemetery" {
   export default rows;
 }
 
+declare module "virtual:pharosville-cemetery-narratives" {
+  import type { CemeteryEntry } from "@/harbour/ui/static-data";
+  const rows: CemeteryEntry[];
+  export default rows;
+}
+
 declare module "virtual:pharosville-prelaunch" {
   const book: { coins: Array<Record<string, unknown>> };
   export default book;

@@ -3,6 +3,11 @@ import { buildOcclusionBVH, raycastOcclusionBVH, type OcclusionBVH } from "../..
 import {
   CAUSE_FAMILIES, formsPlan, HERO_SPREAD, ITEM_LOA, KIT_PLAN, planCorners, slotForms, TIER_SPREAD,
 } from "../../../src/harbour/fleet/wreck-forms";
+import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
+import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../../src/harbour/ui/static-data";
+import deadStablecoinAsset from "../../../shared/data/dead-stablecoins.json";
+import runtimeSlimAsset from "../../../shared/data/stablecoins/runtime-slim.json";
+import type { DeadStablecoin } from "../../../shared/types/market";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 
 /**
@@ -414,13 +419,21 @@ export interface CoveProp { kind: string; position: Vec3; headingRad: number; sc
 
 /** The deepest ground (m) a water wreck's footprint may lie over: the shelf and its fall to the floor, never off the mesh. */
 export const SHELF_FLOOR = -6;
-/** Slots the cove authors: the register (92 dead today) plus room to grow. */
-export const COVE_SLOTS = 110;
+/** The complete merged register (92 dead + 43 frozen), shared with the runtime's virtual cemetery. */
+export const COVE_REGISTER = mergeCemeteryEntries(deadStablecoinAsset as unknown as DeadStablecoin[], runtimeSlimAsset as unknown as RuntimeSlimRow[]);
+/** Peak-cap rank order (missing caps as 0, ties id asc), the order Wreck Cove assigns to its slots. */
+export const COVE_RANKED = [...COVE_REGISTER].sort((a, b) =>
+  (b.peakMcap ?? 0) - (a.peakMcap ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+/** Ranks whose dead coin died by decree (regulatory): [1, 13, 45, 52, 56, 79] in today's merged register. */
+export const DECREE_RANKS: ReadonlySet<number> = new Set(
+  COVE_RANKED.flatMap((d, i) => causeFamily(d) === "decree" ? [i + 1] : []));
+/** Slots the cove authors: every merged-register coin (135 today). */
+export const COVE_SLOTS = 135;
 export const COVE_POSTS = 20;
 const POST_GAP = 5.2, POST_D = 25, POST_SCALE = 2.2;
 /** Least gap (m) between two slots' footprints (every form either may take, at its largest spread). */
 export const COVE_GAP = 0.6;
-/** Ranks from which no decree (regulatory) coin is expected (the register has them at #1 and #9). */
+/** Ranks from which no decree (regulatory) coin is expected unless it holds a merged-register decree rank. */
 export const TAIL_RANK = 22;
 
 const KIT_CLASS: Record<string, HullClass> = {
@@ -428,12 +441,13 @@ const KIT_CLASS: Record<string, HullClass> = {
   wreck_burned: "medium", wreck_rib_cage: "medium", wreck_mast_stump: "small", wreck_skiff: "boat", wreck_dinghy: "skiff",
 };
 /**
- * Ranks that may hold a hero ($1B+ peak: a great hulk whatever the slot). The register has four (BUSD, UST, FEI,
- * USDN); the fifth is room for one more (validate.ts holds the register to it).
+ * Ranks that may hold a hero ($1B+ peak: a great hulk whatever the slot). The merged register has five
+ * (BUSD, UST, MIM, FEI, USDN).
  */
 export const HERO_SLOTS = 5;
-/** The families a slot of this rank must hold (the tail never a decree). */
-export const familiesFor = (rank: number) => rank > TAIL_RANK ? CAUSE_FAMILIES.filter(f => f !== "decree") : [...CAUSE_FAMILIES];
+/** The families a slot of this rank may hold (the tail only where the merged register has a decree coin). */
+export const familiesFor = (rank: number) =>
+  rank > TAIL_RANK && !DECREE_RANKS.has(rank) ? CAUSE_FAMILIES.filter(f => f !== "decree") : [...CAUSE_FAMILIES];
 /** Every form a slot may take: its footprint (slot frame) and the lengths its ends are sampled at. */
 export function slotEnvelope(s: Pick<CoveSlotSpec, "rank" | "kit" | "scale" | "sits">) {
   const forms = slotForms(s.kit, s.scale, s.sits === "water", familiesFor(s.rank), s.rank <= HERO_SLOTS);
@@ -605,6 +619,9 @@ export function composeCove(ground = new CoveGround()) {
     if (rank === HERO_SLOTS) return ["wreck_merchant_sunk", 0.8];
     if (rank <= 10) return [["wreck_capsized", "wreck_burned", "wreck_rib_cage"][rank % 3], 0.85];
     if (rank <= TAIL_RANK) return [["wreck_capsized", "wreck_mast_stump", "wreck_burned", "wreck_rib_cage"][rank % 4], 0.6];
+    // The 25 slots added past the original 110: replace the 2-mod-6 mast-stump slot with a small dinghy so
+    // ranks 134-135 fit clear of every neighbour (Astra 3's validated compiler layout).
+    if (rank > 110 && rank % 6 === 2) return ["wreck_dinghy", 0.58];
     return [["wreck_skiff", "wreck_dinghy", "wreck_mast_stump", "wreck_skiff", "wreck_dinghy", "wreck_skiff"][rank % 6], rank % 6 === 2 ? 0.42 : 0.58];
   };
   const strandSand: Region = { psi: [-1.3, 1.3], d: [-1.5, 14], sits: "sand", seed: coveAt(0, 3) };
