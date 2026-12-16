@@ -14,6 +14,11 @@ import { crestInk, portolanPorts, shortPort } from "./PortolanStrip";
 /** The civic and sea destinations after the eight ports in the empty Search (each a panel id). */
 const DESTINATION_PLACES = ["pharos", "shoals", "storm-mast", "wreck-cove"] as const;
 
+/** The compact HUD (harbour-ui.css `max-width: 960px`): the card hangs from the colophon's Search key instead of the centre. */
+const COMPACT = "(max-width: 960px)";
+/** The bottom corners (Ports, the instruments row): a 14 px inset and a 38 px row at most; the card stops 12 px above. */
+const BOTTOM_CORNERS = 52;
+
 interface Item extends Searchable { hit: PickHit; logo: string | null; color: string; note: string; tag?: string; desc?: string }
 
 /** '/' search: a compact chart-paper field over coins, harbours and landmarks; ↑/↓ choose, Enter sails there. */
@@ -94,14 +99,19 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
     }
     return out;
   }, [model, store]);
-  const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight }));
+  const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight, compact: false }));
   const browsing = !q.trim();
   const results = useMemo(() => (browsing ? destinations : searchCoins(q, items, 7)), [browsing, destinations, q, items]);
   const activeIndex = Math.max(0, Math.min(active, results.length - 1));
   useEffect(() => { if (shown) input.current?.focus(); }, [shown]);
   useEffect(() => {
     const v = window.visualViewport;
-    const update = () => setViewport({ left: v?.offsetLeft ?? 0, top: v?.offsetTop ?? 0, width: v?.width ?? innerWidth, height: v?.height ?? innerHeight });
+    // the visual viewport (a pinch, an on-screen keyboard) bounds the card; so do the bottom corners, while they show in it
+    const update = () => {
+      const top = v?.offsetTop ?? 0, height = v?.height ?? innerHeight;
+      setViewport({ left: v?.offsetLeft ?? 0, top, width: v?.width ?? innerWidth, height: Math.min(height, innerHeight - BOTTOM_CORNERS - top),
+        compact: typeof matchMedia === "function" && matchMedia(COMPACT).matches });
+    };
     update(); v?.addEventListener("resize", update); v?.addEventListener("scroll", update); addEventListener("resize", update);
     return () => { v?.removeEventListener("resize", update); v?.removeEventListener("scroll", update); removeEventListener("resize", update); };
   }, []);
@@ -111,8 +121,8 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
     if (r) store.select(r.hit);
   };
   return (
-    <div className="hb-search hb-paper hb-fade" data-shown={shown} role="dialog" aria-label="Find a coin"
-      style={{ left: viewport.left + viewport.width / 2, top: viewport.top + 12, maxWidth: viewport.width - 24, maxHeight: viewport.height - 24 }}>
+    <div className="hb-search hb-paper hb-fade" data-shown={shown} data-anchor={viewport.compact ? "corner" : undefined} role="dialog" aria-label="Find a coin"
+      style={{ left: viewport.left + (viewport.compact ? 12 : viewport.width / 2), top: viewport.top + 12, maxWidth: viewport.width - 24, maxHeight: viewport.height - 24 }}>
       <div className="hb-search-field">
         <svg width="17" height="17" viewBox="0 0 17 17" aria-hidden="true"><circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M11 11l4.5 4.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
         <input
