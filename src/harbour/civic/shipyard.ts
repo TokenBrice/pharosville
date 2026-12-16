@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { runtimeLogoPath } from "../../lib/logos";
 import type { AssetStore } from "../engine/assets";
-import { DECK, liveryFor, TOPSIDE, TRIM } from "../fleet/livery";
+import { DECK, liveryFor, scarletSafe, TOPSIDE, TRIM } from "../fleet/livery";
 import { indexVariants, pickVariant } from "../fleet/variants";
 import { hashColor, rigFor } from "../model/classify";
 import type { HarbourMaterials } from "../world/materials";
@@ -34,8 +34,12 @@ const SLIP_SCALE = 1.75, BERTH_SCALE = 1.0;
 const WHEEL_R = 2.5;
 /** Name-board atlas slot: 4:1, 384×96 px lets all six slips and 37 berths fit in the shared 2048² atlas. */
 export const YARD_BOARD_SLOT = { w: 384, h: 96 } as const;
-/** International code flags, a bright run for dressing overall (sRGB). */
-const SIGNAL = ["#C8282E", "#F2C230", "#1F4EA0", "#F4F1E8", "#1C1C1C", "#2F7A3B", "#E07A1F"];
+/** International code flags, a bright run for dressing overall (sRGB), firewalled out of the One Scarlet band. */
+export const SIGNAL: readonly string[] = ["#C8282E", "#F2C230", "#1F4EA0", "#F4F1E8", "#1C1C1C", "#2F7A3B", "#E07A1F"].map(scarletSafe);
+/** Hull-frame height (m) above which `_brand > 0.5` LOD triangles are furled sails rather than waterline boot-top. */
+const GHOST_SAIL_MIN_Y = 2.5;
+/** Hull-frame vertical furl-morph travel (m) that identifies a furled sail vertex before `bakeMorph` clears morphs. */
+const FURL_DISPLACEMENT_M = 0.05;
 
 interface KitHullManifest { id: string; file: string; lod?: string; family: string; class: string; loa_m: number; nodes: Array<{ name: string; origin: [number, number, number] }> }
 
@@ -61,26 +65,77 @@ function cloneDeep(scene: THREE.Object3D): THREE.Object3D {
   return c;
 }
 
-/** Bake a morph target (absolute or relative) at `w` into the geometry. */
+/** Bake a morph target (absolute or relative) at `w` into the geometry, tagging moved vertices and refreshing bounds. */
 function bakeMorph(mesh: THREE.Mesh, w: number): void {
   const g = mesh.geometry, mp = g.morphAttributes.position?.[0];
   if (!mp || w === 0) return;
   const pos = g.attributes.position as THREE.BufferAttribute;
+  const furl = new Float32Array(pos.count);
+  const v0 = new THREE.Vector3(), v1 = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
-    const dx = g.morphTargetsRelative ? mp.getX(i) : mp.getX(i) - pos.getX(i);
-    const dy = g.morphTargetsRelative ? mp.getY(i) : mp.getY(i) - pos.getY(i);
-    const dz = g.morphTargetsRelative ? mp.getZ(i) : mp.getZ(i) - pos.getZ(i);
-    pos.setXYZ(i, pos.getX(i) + dx * w, pos.getY(i) + dy * w, pos.getZ(i) + dz * w);
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const dx = g.morphTargetsRelative ? mp.getX(i) : mp.getX(i) - x;
+    const dy = g.morphTargetsRelative ? mp.getY(i) : mp.getY(i) - y;
+    const dz = g.morphTargetsRelative ? mp.getZ(i) : mp.getZ(i) - z;
+    const nx = x + dx * w, ny = y + dy * w, nz = z + dz * w;
+    v0.set(x, y, z).applyMatrix4(mesh.matrixWorld);
+    v1.set(nx, ny, nz).applyMatrix4(mesh.matrixWorld);
+    if (Math.abs(v1.y - v0.y) > FURL_DISPLACEMENT_M) furl[i] = 1;
+    pos.setXYZ(i, nx, ny, nz);
   }
+  pos.needsUpdate = true;
+  g.setAttribute("_furl", new THREE.BufferAttribute(furl, 1));
   g.morphAttributes = {};
   mesh.morphTargetInfluences = undefined;
   mesh.morphTargetDictionary = undefined;
   g.computeVertexNormals();
+  g.boundingBox = null;
+  g.computeBoundingBox();
+  g.boundingSphere = null;
+  g.computeBoundingSphere();
 }
 
 const cLin = (hex: string) => new THREE.Color(hex);
 
-const RED_LEAD = new THREE.Color("#8E4430");
+const RED_LEAD = new THREE.Color(scarletSafe("#8E4430"));
+
+/**
+ * Strip dyed furled ghost-sail triangles from a single-mesh LOD hull (hull frame: y up from the waterline).
+ * Boot-top vertices also carry `_brand > 0.5` at y ∈ [-0.16, +0.94 m] with zero furl displacement, so only
+ * `_brand > 0.5` triangles with furl displacement (`_furl > 0.5`) or above hull-frame `y > 2.5 m` are dropped.
+ */
+function stripGhostSails(g: THREE.BufferGeometry): void {
+  const bm = g.attributes._brand as THREE.BufferAttribute | undefined;
+  const pos = g.attributes.position as THREE.BufferAttribute | undefined;
+  const idx = g.index;
+  if (!bm || !pos || !idx) return;
+  const furl = g.attributes._furl as THREE.BufferAttribute | undefined;
+  const isGhost = (i: number) => bm.getX(i) > 0.5 && ((furl ? furl.getX(i) > 0.5 : false) || pos.getY(i) > GHOST_SAIL_MIN_Y);
+  const remap = new Int32Array(pos.count).fill(-1);
+  const order: number[] = [];
+  const nextIdx: number[] = [];
+  let dropped = false;
+  for (let t = 0; t + 2 < idx.count; t += 3) {
+    const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+    if (isGhost(a) || isGhost(b) || isGhost(c)) { dropped = true; continue; }
+    for (const v of [a, b, c]) {
+      let nv = remap[v];
+      if (nv < 0) { nv = order.length; remap[v] = nv; order.push(v); }
+      nextIdx.push(nv);
+    }
+  }
+  if (!dropped) return;
+  for (const name of Object.keys(g.attributes)) {
+    const attr = g.attributes[name] as THREE.BufferAttribute;
+    const out = new Float32Array(order.length * attr.itemSize);
+    for (let i = 0; i < order.length; i++) {
+      const src = order[i];
+      for (let c = 0; c < attr.itemSize; c++) out[i * attr.itemSize + c] = attr.getComponent(src, c);
+    }
+    g.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize));
+  }
+  g.setIndex(nextIdx);
+}
 
 function releaseSource(assets: AssetStore, url: string): void {
   const release = (assets as Partial<Pick<AssetStore, "releaseGltf">>).releaseGltf;
@@ -218,6 +273,7 @@ export class Shipyard {
             const root = cloneDeep(g.scene);
             root.traverse((o) => { if (DROP.test(o.name)) o.visible = false; });
             mats.apply(root);
+            root.updateMatrixWorld(true);
             root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.morphTargetInfluences) bakeMorph(m, 1); });
             root.updateMatrixWorld(true);
             const bb = new THREE.Box3();
@@ -243,7 +299,7 @@ export class Shipyard {
       node.updateWorldMatrix(true, false);
       const scale = slot.kind === "slip" ? SLIP_SCALE : BERTH_SCALE;
       const family = rigFor(place.coin.pegType);
-      const brand = new THREE.Color(place.coin.brandColor ?? hashColor(place.coin.id));
+      const brand = new THREE.Color(scarletSafe(place.coin.brandColor ?? hashColor(place.coin.id)));
       let hull: THREE.BufferGeometry | null = null;
       const extra: THREE.BufferGeometry[] = [];
       let keel = keelBottom, loa = stageSpec.loa_m ?? 13;
@@ -262,7 +318,8 @@ export class Shipyard {
             let vis = true;
             for (let q: THREE.Object3D | null = o; q; q = q.parent) if (!q.visible) vis = false;
             if (!vis) return;
-            const g = worldGeometry(m, ["_paint", "_brand"]);
+            const g = worldGeometry(m, ["_paint", "_brand", "_furl"]);
+            if (m.name === "lod") stripGhostSails(g);
             if (m.name === "hull" || m.name === "deck" || m.name === "lod") paintLivery(g, place.coin.id, family, brand);
             parts.push(slim(g.applyMatrix4(frame)));
             g.dispose();

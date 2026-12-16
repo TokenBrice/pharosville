@@ -7,6 +7,7 @@ import type { HarbourModel } from "../model/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
+import type { WoodblockMaterials } from "../world/woodblock-materials";
 import { archipelagoHandoff } from "../world/archipelago-system";
 import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
@@ -133,6 +134,7 @@ export class CivicSystem implements WorldSystem {
   private flagWind: [number, number] = [0, 0];
   private registryFlag: { slot: BoardSlot; hoist: THREE.Vector3; size: [number, number] } | null = null;
   private burnLee: [number, number] | null = null;
+  private wbMats: WoodblockMaterials | null = null;
   private lightIds: number[] = [];
   private readonly plotMap = new Map<string, { kind: string; root: THREE.Object3D; nodes: ReadonlyMap<string, THREE.Object3D>; anchors?: Record<string, unknown> }>();
   private disposed = false;
@@ -219,7 +221,7 @@ export class CivicSystem implements WorldSystem {
       this.group.add(this.burn.group);
       this.lightIds.push(lights.add("lamp", this.burn.bowl.clone().setY(this.burn.bowl.y + 2), wbFire ? BURN_GLOW_WB : "#FF6A22", wbFire ? 10 : 12));
     }
-    // the Burn's plume must never drift across the Pharos face from the default (heart) camera
+    // Keep the Burn's plume drifting seaward over open water (off the Customs House stairs, Acropolis terrace & Pharos)
     const pharos = (layout as { pharos?: { position?: number[] } }).pharos?.position;
     if (this.burn && pharos) {
       const yaw = THREE.MathUtils.degToRad((layout.camera.presets as Record<string, { yawDeg?: number }>).heart?.yawDeg ?? 45);
@@ -232,6 +234,7 @@ export class CivicSystem implements WorldSystem {
 
     // one draw per material for every still part of every building
     const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    this.wbMats = wbMats;
     for (const m of mergeStatic(this.plots.map((p) => p.root))) {
       if (wbMats) wbMats.apply(m, { legacyColors: true });
       this.group.add(m);
@@ -291,6 +294,7 @@ export class CivicSystem implements WorldSystem {
       if (this.disposed) { yard.dispose(); return; }
       try { await this.boards.stage(); } catch (error) { yard.dispose(); throw error; }
       if (this.disposed) { yard.dispose(); return; }
+      if (this.wbMats) this.wbMats.apply(yard.group, { legacyColors: true, preserveCastShadow: true });
       this.yard = yard;
       this.group.add(yard.group);
       if (this.model) yard.setLaunched(launchedIds(this.book, this.model.boats));
@@ -491,6 +495,7 @@ export class CivicSystem implements WorldSystem {
   dispose(ctx: EngineContext): void {
     this.disposed = true;
     this.yardPending = null;
+    this.wbMats = null;
     this.boards?.dispose();
     ctx.scene.remove(this.group);
     ctx.services.delete("civic");
