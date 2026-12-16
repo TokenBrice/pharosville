@@ -15,13 +15,15 @@
 import { Ambience, NEUTRAL_SEA, type AmbienceInputs } from "../../src/harbour/audio/ambience";
 import { ClipBank } from "../../src/harbour/audio/bank";
 import { makeRng, type ClipKind } from "../../src/harbour/audio/dsp";
+import { STEM_ORDER, wireStemProbe } from "../../src/harbour/audio/engine/graph";
+import type { LimiterMode } from "../../src/harbour/audio/engine/limiter";
 import { beamBreathPeak, weatherInputs } from "../../src/harbour/audio/feed";
 import { DORIAN, PHRYGIAN, daySeed, Music } from "../../src/harbour/audio/music";
 import { SEA_STATES } from "../../src/harbour/ocean/waves";
 import { showerEnvelope, targetsForLevel } from "../../src/harbour/weather/director";
 import { gust } from "../../src/harbour/weather/gust";
 // @ts-expect-error -- Vite/Node resolve the .mts source; this tsconfig does not enable allowImportingTsExtensions.
-import { cueOverFloor, energyAbove, inScaleShare, meterFull, monoFoldLoss, onsets, type MeterFull, type OctaveBand } from "./loudness.mts";
+import { cueOverFloor, energyAbove, inScaleShare, integrated, lufs, meterFull, monoFoldLoss, onsets, segments, spectrum, stemSnr, windows, type MeterFull, type OctaveBand } from "./loudness.mts";
 // @ts-expect-error -- same: direct .mts imports are resolved by Vite (and tsx in Node).
 import { V3_SNAPSHOTS, type SnapshotName, type V3Snapshot } from "./v3-snapshots.mts";
 
@@ -137,6 +139,8 @@ function at(ac: OfflineAudioContext, jobs: Map<number, Array<() => void>>, t: nu
 export interface Rendered {
   sr: number;
   length: number;
+  /** Which master limiter the offline render actually used ("worklet" is required by the gate). */
+  limiterMode: LimiterMode;
   log: Array<{ kind: string; at: number; ok: boolean; level: number }>;
   breaths: number[];
   strikes: Array<{ t: number; km: number; intensity: number }>;
@@ -144,7 +148,13 @@ export interface Rendered {
   /** when each foghorn blast began (the stale cue) */
   horns: number[];
 }
-interface RenderRecord { channels: [Float32Array, Float32Array]; info: Rendered }
+export type StemName = (typeof STEM_ORDER)[number];
+type StereoPair = [Float32Array, Float32Array];
+/** Destination channel pair for each stem: [master L/R, music L/R, ambience L/R, cue L/R, air L/R]. */
+const STEM_CHANNELS = Object.fromEntries(
+  STEM_ORDER.map((name, i) => [name, [2 * i, 2 * i + 1]]),
+) as Record<StemName, [number, number]>;
+interface RenderRecord { stems: Record<StemName, StereoPair>; info: Rendered }
 const renders = new Map<string, RenderRecord>();
 
 /**
@@ -154,13 +164,26 @@ const renders = new Map<string, RenderRecord>();
 export async function render(name: string, mute: readonly string[] = []): Promise<Rendered> {
   const S = SCENES[name];
   if (!S) throw new Error(`unknown scene ${name}`);
-  const ac = new OfflineAudioContext(2, Math.round(S.seconds * SR), SR);
-  const out: Rendered = { sr: SR, length: ac.length, log: [], breaths: [], strikes: [], phrases: [], horns: [] };
+  const ac = new OfflineAudioContext(STEM_ORDER.length * 2, Math.round(S.seconds * SR), SR);
+  // Chrome must copy the 10-channel stem merger through without a speaker downmix.
+  const dest = ac.destination;
+  dest.channelCount = STEM_ORDER.length * 2;
+  dest.channelCountMode = "explicit";
+  dest.channelInterpretation = "discrete";
+  const out: Rendered = { sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], horns: [] };
   const amb = new Ambience(ac, {
-    manual: true, seed: SEED,
+    manual: true, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
     onHorn: (t) => { out.horns.push(t); },
     ...(S.log ? { onPlay: (e: Rendered["log"][number]) => { out.log.push(e); } } : {}),
   });
+  const probe = wireStemProbe(ac, amb.taps);
+  if (!S.stepped) {
+    // a never-stepped scene carries only the music or the beam breath: the Phase 1C beds start with neutral
+    // defaults at construction, so close the ambience bus (leaving cue and music intact) for these scenes
+    const fader = amb.engine.graph.nodes.ambienceFader;
+    fader.gain.cancelScheduledValues(ac.currentTime);
+    fader.gain.setValueAtTime(0, ac.currentTime);
+  }
   for (const k of mute) (amb as unknown as Record<string, AudioNode | undefined>)[k]?.disconnect();
   const jobs = new Map<number, Array<() => void>>();
   let I = S.inputs(0);
@@ -199,17 +222,32 @@ export async function render(name: string, mute: readonly string[] = []): Promis
       at(ac, jobs, t - 0.05, () => amb.beamPass(beamBreathPeak(B.reach, true, I.night ?? 0, I.fog ?? 0), (I.firePan ?? 0) * 0.5, B.period, t));
     }
   }
+  // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
+  // swap-in-place then takes over at t=0 with unity worklet gain and no native branch
+  const limiterMode = await amb.limiterReady;
+  await amb.noiseReady;
+  out.limiterMode = limiterMode;
   const buf = await ac.startRendering();
-  renders.set(name, { channels: [buf.getChannelData(0), buf.getChannelData(1)], info: out });
+  const stems = Object.fromEntries(
+    STEM_ORDER.map((stem) => {
+      const [l, r] = STEM_CHANNELS[stem];
+      return [stem, [buf.getChannelData(l), buf.getChannelData(r)]];
+    }),
+  ) as Record<StemName, StereoPair>;
+  renders.set(name, { stems, info: out });
+  probe.dispose();
   await music?.dispose(false);
   await amb.dispose(false);
   return out;
 }
 
-/** `count` samples of channel `ch` from `start`, as base64 little-endian float32 (--wav path only). */
-export async function chunk(name: string, ch: number, start: number, count: number): Promise<string> {
-  const pcm = renders.get(name)?.channels[ch]?.subarray(start, start + count);
-  if (!pcm) throw new Error(`no render ${name}`);
+/**
+ * `count` samples of channel `ch` from `start`, as base64 little-endian float32 (--wav path only). Defaults to
+ * the master stereo pair so --wav keeps writing a standard stereo WAV; `stem` selects another probe pair.
+ */
+export async function chunk(name: string, ch: number, start: number, count: number, stem: StemName = "master"): Promise<string> {
+  const pcm = renders.get(name)?.stems[stem]?.[ch]?.subarray(start, start + count);
+  if (!pcm) throw new Error(`no render ${name} (${stem}, channel ${ch})`);
   const url = await new Promise<string>((resolve, reject) => {
     const fr = new FileReader();
     fr.onload = () => resolve(String(fr.result));
@@ -237,9 +275,46 @@ function duty(channels: readonly ArrayLike<number>[], sr: number, from: number):
 
 const fin = (x: number | null | undefined): number | null => (x != null && Number.isFinite(x) ? x : null);
 
+function stemLufs(pair: StereoPair): number | null {
+  return fin(integrated(windows(segments(pair, SR), 4)));
+}
+
+/** Mean 3 s music − ambience loudness difference over windows where the music is audibly active. */
+function activeStemDiff(musicPair: StereoPair, ambiencePair: StereoPair): number | null {
+  const shortM = windows(segments(musicPair, SR), 30).map(lufs);
+  const shortA = windows(segments(ambiencePair, SR), 30).map(lufs);
+  const count = Math.min(shortM.length, shortA.length);
+  let sum = 0, n = 0;
+  for (let k = 0; k < count; k++) {
+    if (!(shortM[k] > -70) || !Number.isFinite(shortA[k])) continue;
+    sum += shortM[k] - shortA[k];
+    n++;
+  }
+  return n > 0 ? sum / n : null;
+}
+
+/** Ambience-stem band shares: 350–900 Hz pocket fraction (0..1) and 2.5–4.5 kHz fatigue share (dB re total). */
+function ambienceShares(pair: StereoPair): { pocketShare: number | null; fatigueShareDb: number | null } {
+  const p = spectrum(pair, 8192);
+  let total = 0, pocket = 0, fatigue = 0;
+  for (let k = 1; k < p.length; k++) {
+    const f = (k * SR) / 8192, pw = p[k];
+    if (!(pw > 0)) continue;
+    total += pw;
+    if (f >= 350 && f < 900) pocket += pw;
+    else if (f >= 2500 && f < 4500) fatigue += pw;
+  }
+  if (!(total > 0)) return { pocketShare: null, fatigueShareDb: null };
+  return {
+    pocketShare: pocket / total,
+    fatigueShareDb: fatigue > 0 ? 10 * Math.log10(fatigue / total) : null,
+  };
+}
+
 export interface SceneMetrics {
   sr: number;
   length: number;
+  limiterMode: LimiterMode;
   meter: {
     integrated: number | null; laptop: number | null;
     momentaryMax: number | null; shortTermMax: number | null; shortTermMin: number | null; lra: number | null;
@@ -250,6 +325,14 @@ export interface SceneMetrics {
     stereo: { sm: number | null; corr: number | null };
     chroma12: Array<number | null>; sirenCount: number;
   };
+  /** integrated LUFS of each post-fader stem (null when silent) */
+  stems: Record<StemName, number | null>;
+  /** music stem against the ambience stem, present when the music stem is active */
+  stemSnr: { integratedDiff: number | null; activeDiff: number | null; activeShare: number | null } | null;
+  /** 350–900 Hz fraction of the ambience stem's energy (0..1) */
+  pocketShare: number | null;
+  /** 2.5–4.5 kHz energy of the ambience stem relative to its total, in dB */
+  fatigueShareDb: number | null;
   energyAbove250: number;
   duty: number | null;
   cue: { floor: number | null; levels: Array<number | null>; over: number | null } | null;
@@ -280,7 +363,7 @@ function cleanMeter(m: MeterFull): SceneMetrics["meter"] {
 export function meterScene(name: string): SceneMetrics {
   const rec = renders.get(name);
   if (!rec) throw new Error(`scene ${name} is not rendered`);
-  const channels = rec.channels;
+  const channels = rec.stems.master;
   const m = meterFull(channels, SR);
   const energy = energyAbove(channels, SR, 250);
   const d = rec.info.breaths.length ? duty(channels, SR, rec.info.breaths[0]) : null;
@@ -288,18 +371,31 @@ export function meterScene(name: string): SceneMetrics {
   const cue = cueRaw ? { floor: fin(cueRaw.floor), levels: cueRaw.levels.map(fin), over: fin(cueRaw.over) } : null;
   const onset = onsets(channels, SR);
   const [L] = channels;
-  const integrated = fin(m.integrated), laptop = fin(m.laptop);
+  const integratedMaster = fin(m.integrated), laptop = fin(m.laptop);
   const foldLoss = fin(monoFoldLoss(channels, SR));
+  const stems = Object.fromEntries(STEM_ORDER.map((stem) => [stem, stemLufs(rec.stems[stem])])) as Record<StemName, number | null>;
+  const snr = stems.music != null ? stemSnr(rec.stems.music, rec.stems.ambience, SR) : null;
+  const stemSnrMetrics = snr ? {
+    integratedDiff: fin(snr.integratedDiff),
+    activeDiff: fin(activeStemDiff(rec.stems.music, rec.stems.ambience)),
+    activeShare: fin(snr.activeShare),
+  } : null;
+  const { pocketShare, fatigueShareDb } = ambienceShares(rec.stems.ambience);
   return {
     sr: SR,
     length: L.length,
+    limiterMode: rec.info.limiterMode,
     meter: cleanMeter(m),
+    stems,
+    stemSnr: stemSnrMetrics,
+    pocketShare,
+    fatigueShareDb,
     energyAbove250: energy,
     duty: d,
     cue,
     chromaInScale: inScaleShare(m.chroma12, MUSIC_SCALE_PCS),
     onsets: { firstOnsetSec: fin(onset.firstOnsetSec), arrivalCentroidHz: fin(onset.arrivalCentroidHz) },
-    laptopLoss: integrated != null && laptop != null ? integrated - laptop : null,
+    laptopLoss: integratedMaster != null && laptop != null ? integratedMaster - laptop : null,
     monoFoldLoss: foldLoss,
   };
 }

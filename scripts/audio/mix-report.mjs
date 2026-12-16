@@ -14,6 +14,7 @@
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
  *     [--snapshot]                       verify the v3 layout snapshot and write its receipt
  *     [--audit]                          record extended run metadata in the report
+ *     [--allow-native-limiter]           diagnostic only: do not abort when limiterMode !== "worklet"
  *
  * Without --url the script spawns an ephemeral Vite dev server on an available local port and tears it down
  * on exit. The page opens at 400×700, under the desktop gate: the world never mounts and no /api request is made.
@@ -49,6 +50,8 @@ const wavArg = typeof args.wav === "string" ? args.wav : typeof args.wav16 === "
 const wavDir = wavArg ? resolve(wavArg) : null;
 const wantSnapshot = args.snapshot === true;
 const audit = args.audit === true;
+/** a diagnostic escape hatch: renders must run the AudioWorklet limiter unless the operator asks otherwise */
+const allowNativeLimiter = args["allow-native-limiter"] === true;
 const CHUNK = 1 << 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -216,6 +219,9 @@ try {
   for (const name of want) {
     const t0 = Date.now();
     const info = await page.evaluate(([n, m]) => window.__mix.render(n, m), [name, mute]);
+    if (info.limiterMode !== "worklet" && !allowNativeLimiter) {
+      throw new Error(`mix-report: scene ${name} rendered with limiterMode=${info.limiterMode ?? "null"} (expected "worklet"; pass --allow-native-limiter only for diagnostics)`);
+    }
     const metrics = await page.evaluate((n) => window.__mix.meterScene(n), name);
     let pcm = null;
     if (wavDir) {
@@ -247,6 +253,13 @@ try {
       firstOnsetSec: r3(metrics.onsets.firstOnsetSec), arrivalCentroidHz: r1(metrics.onsets.arrivalCentroidHz),
       onsets: { firstOnsetSec: r3(metrics.onsets.firstOnsetSec), arrivalCentroidHz: r1(metrics.onsets.arrivalCentroidHz) },
       laptopLoss: r1(metrics.laptopLoss), monoFoldLoss: r1(metrics.monoFoldLoss),
+      limiterMode: metrics.limiterMode ?? info.limiterMode ?? null,
+      stems: Object.fromEntries(Object.entries(metrics.stems ?? {}).map(([stem, lufs]) => [stem, r1(lufs)])),
+      stemSnr: metrics.stemSnr
+        ? { integratedDiff: r1(metrics.stemSnr.integratedDiff), activeDiff: r1(metrics.stemSnr.activeDiff), activeShare: r3(metrics.stemSnr.activeShare) }
+        : null,
+      pocketShare: r3(metrics.pocketShare),
+      fatigueShareDb: r1(metrics.fatigueShareDb),
     };
     if (name === "storm-near") {
       row.nearClaps = info.log.filter((e) => e.kind === "thunder" && e.ok).length;
@@ -268,7 +281,8 @@ try {
       };
     }
     scenes[name] = row;
-    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  siren ${row.sirenCount}  (${row.ms} ms)`);
+    const stemText = Object.entries(row.stems).filter(([, v]) => v != null).map(([stem, v]) => `${stem.slice(0, 4)} ${v}`).join(" ");
+    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  siren ${row.sirenCount}  lim=${row.limiterMode ?? "none"}  pocket ${row.pocketShare}  fat ${row.fatigueShareDb}  stems[${stemText}]  (${row.ms} ms)`);
     if (row.horns) console.log(`${"".padEnd(12)} foghorn at ${row.horns.join(", ")} s: ${row.hornLevels.join(" / ")} LUFS over a floor of ${row.hornFloor} → +${row.hornOverFloor} LU`);
   }
   const bank = await page.evaluate(() => window.__mix.bankTiming());
@@ -278,6 +292,7 @@ try {
     label, stage, mute, url: base, date: new Date().toISOString(), browser: browser.version(), checkout: identity, apiRequests: api,
     ephemeralServer: spawned, seed: await page.evaluate(() => window.__mix.SEED), sampleRate, scenes, bank, targets: T,
     pass: T.every((t) => t.pass !== false) && api.length === 0,
+    ...(allowNativeLimiter ? { allowNativeLimiter: true } : {}),
     ...(wavDir ? { wavDir, wavBits: wav16 ? 16 : 32 } : {}),
     ...(snapshotReceipt ? { snapshot: { digest: snapshotReceipt.digest, canonicalDigest: snapshotReceipt.canonicalDigest, receipt: "v3-snapshot-receipt.json" } } : {}),
     ...(audit ? {
