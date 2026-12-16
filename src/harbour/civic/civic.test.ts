@@ -1,9 +1,13 @@
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import prelaunchProjection from "virtual:pharosville-prelaunch";
 import book from "../data/prelaunch.json";
+import { createWorldUniforms } from "../engine/uniforms";
+import { WoodblockMaterials } from "../world/woodblock-materials";
 import { mergeStatic } from "./assemble";
-import { castsInPassA, clearMovingCivicShadows } from "./civic-system";
+import { plumeLee, plumeWind } from "./burn";
+import { castsInPassA, CivicSystem, clearMovingCivicShadows } from "./civic-system";
+import { Shipyard } from "./shipyard";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
 
@@ -259,5 +263,73 @@ describe("civic SunRig caster hygiene (Decision #5)", () => {
     mesh.material = mrt; mesh.castShadow = false;
     expect(castsInPassA(mesh, press)).toBe(false);
     mesh.geometry.dispose();
+  });
+});
+
+describe("Shipyard Pass-A woodblock skinning (P0-08)", () => {
+  it("skins deferred shipyard hulls onto Pass A via wbMats while preserving castShadow and leaving sawdust Points untouched", async () => {
+    vi.stubGlobal("location", { search: "" });
+    const wbMats = new WoodblockMaterials(createWorldUniforms());
+    const sys = new CivicSystem();
+    const internal = sys as unknown as {
+      wbMats: WoodblockMaterials | null;
+      boards: { stage(): Promise<void> } | null;
+      buildYard(...args: unknown[]): Promise<void>;
+    };
+    internal.wbMats = wbMats;
+    internal.boards = { stage: async () => {} };
+
+    const group = new THREE.Group();
+    group.name = "shipyard";
+    const geo = new THREE.BoxGeometry(2, 2, 2);
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 4).fill(1), 4));
+    const kitMat = new THREE.MeshStandardMaterial();
+    kitMat.name = "hb_kit";
+    const hullsMesh = new THREE.Mesh(geo, kitMat);
+    hullsMesh.name = "shipyard-hulls";
+    hullsMesh.castShadow = true;
+    const dustPts = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial());
+    dustPts.name = "shipyard-sawdust";
+    group.add(hullsMesh, dustPts);
+
+    const fakeYard = { group, hulls: [], setLaunched: vi.fn(), dispose: vi.fn() };
+    const spy = vi.spyOn(Shipyard, "build").mockResolvedValue(fakeYard as unknown as Shipyard);
+    try {
+      await internal.buildYard({}, {}, { zones: {} }, {}, {});
+      expect((hullsMesh.material as THREE.Material).userData.wbMrt).toBe(true);
+      expect(hullsMesh.castShadow).toBe(true);
+      expect(dustPts.material).toBeInstanceOf(THREE.PointsMaterial);
+    } finally {
+      spy.mockRestore();
+      wbMats.dispose();
+      geo.dispose();
+      kitMat.dispose();
+      dustPts.geometry.dispose();
+      (dustPts.material as THREE.Material).dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("Burn plume lee routing (P0-09)", () => {
+  it("steers Burn smoke seaward into the Red Passage and off the Customs House stairs, Mint and Shipyard", () => {
+    const burn: [number, number] = [84, -38];
+    const pharos: [number, number] = [-108, -86];
+    const lee = plumeLee(burn, pharos, 0);
+    expect(Math.hypot(lee[0], lee[1])).toBeCloseTo(1, 5);
+    // South-southwest seaward bias (not east [+1, 0])
+    expect(lee[0]).toBeLessThan(0);
+    expect(lee[1]).toBeGreaterThan(0.7);
+
+    // Default ENE wind [0.84, -0.54] previously aimed straight at Customs [150, -78]; verify it now turns seaward
+    const pw = plumeWind([0.84, -0.54], 0.35, lee);
+    const unitTo = (p: [number, number]) => {
+      const dx = p[0] - burn[0], dz = p[1] - burn[1], l = Math.hypot(dx, dz);
+      return [dx / l, dz / l] as const;
+    };
+    const dot = (a: readonly [number, number], b: readonly [number, number]) => a[0] * b[0] + a[1] * b[1];
+    expect(dot(pw.to, unitTo([150, -78]))).toBeLessThan(-0.5); // away from Customs House & stairs
+    expect(dot(pw.to, unitTo([152, -14]))).toBeLessThan(0.1);  // off the Mint
+    expect(dot(pw.to, unitTo([168, 52]))).toBeLessThan(0.5);   // off the Shipyard
   });
 });

@@ -21,14 +21,18 @@ const BURN_GLOW = "#FF6A22";
 export const BURN_GLOW_WB = "#E6A23C";
 
 /**
- * The lee side for the Burn's plume: the horizontal direction (camera right or left, from the default view's yaw)
- * that carries smoke AWAY from the Pharos on screen. Seen from the heart camera the Pharos stands just behind and
- * left of the Burn, so a plume rising straight up or leaning toward it veils the tower's face.
+ * The lee side for the Burn's plume: the horizontal seaward direction (south-southwest toward the open water of the
+ * Red Passage at default yaw = 0) that carries smoke away from the Customs House stairs, Mint, Shipyard and Pharos.
  */
 export function plumeLee(burn: readonly [number, number], pharos: readonly [number, number], yawRad: number): [number, number] {
   const rx = Math.cos(yawRad), rz = -Math.sin(yawRad);
+  const sx = Math.sin(yawRad), sz = Math.cos(yawRad);
   const side = Math.sign((burn[0] - pharos[0]) * rx + (burn[1] - pharos[1]) * rz) || 1;
-  return [rx * side, rz * side];
+  // Bias seaward (+camera-toward) and gently away from the Acropolis slope (-0.5 * side * camera-right).
+  const x = sx * 0.866 - rx * side * 0.5;
+  const z = sz * 0.866 - rz * side * 0.5;
+  const l = Math.hypot(x, z) || 1;
+  return [x / l, z / l];
 }
 
 /** The wind the plume follows: the real wind, turned toward the lee when it would carry smoke toward the Pharos. */
@@ -151,8 +155,8 @@ export class BurnFurnace {
     const pw = plumeWind(windTo, wind, lee);
     const duskNight = THREE.MathUtils.smoothstep(night, 0.22, 0.88);
     this.smoke.update(moving ? dt : 0, {
-      rate: 0.055 + 0.075 * s, rise: 19 + 16 * s + 14 * burnDom, size0: 2.8 + 1.2 * burnDom, size1: 11.5 + 7.5 * s + 5 * burnDom, drift: 44 + 28 * s,
-      bend: lee ? 0.34 : 0,
+      rate: 0.055 + 0.075 * s, rise: 24 + 18 * s + 14 * burnDom, size0: 2.8 + 1.2 * burnDom, size1: 8.0 + 5.0 * s + 3.5 * burnDom, drift: 28 + 18 * s,
+      bend: lee ? 0.12 : 0,
       opacity: banked ? 0 : (0.26 + 0.31 * Math.min(1, s) + 0.14 * burnDom) * (1 - 0.16 * night), darkness: 0.24 + 0.56 * burnDom,
       under: this.underLight(this.under.setRGB(1.0, 0.44, 0.13).multiplyScalar((0.02 + 0.78 * duskNight) * fl * Math.min(1.15, s)), fireY),
     }, pw.to, pw.k, u);
