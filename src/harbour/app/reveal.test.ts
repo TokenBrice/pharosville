@@ -12,13 +12,20 @@ import { deferred } from "../engine/deferred";
 interface TestEngine {
   canPublish: boolean;
   lifecycle(state: HarbourLifecycle): void;
+  start: ReturnType<typeof vi.fn>;
   abort: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   ctx: { services: Services };
   listeners: Set<(state: RenderedFleetState) => void>;
   render(state: RenderedFleetState): void;
 }
-const harness = vi.hoisted(() => ({ engines: [] as TestEngine[], preload: vi.fn(async () => {}), init: vi.fn(async () => {}) }));
+const harness = vi.hoisted(() => ({
+  engines: [] as TestEngine[],
+  preload: vi.fn(async () => {}),
+  init: vi.fn(async () => {}),
+  mountUI: vi.fn((..._args: unknown[]) => vi.fn()),
+  order: [] as string[],
+}));
 vi.mock("../engine/engine", () => ({
   Engine: class {
     ctx = { services: new Map<string, unknown>([
@@ -35,7 +42,7 @@ vi.mock("../engine/engine", () => ({
     lifecycleListeners = new Set<(state: HarbourLifecycle) => void>();
     onLifecycle(cb: (state: HarbourLifecycle) => void) { this.lifecycleListeners.add(cb); return () => this.lifecycleListeners.delete(cb); }
     lifecycle(state: HarbourLifecycle) { this.canPublish = state.state === "READY" || (state.state === "BOOTING" && !state.code); for (const cb of this.lifecycleListeners) cb(state); }
-    start = vi.fn();
+    start = vi.fn(() => { harness.order.push("start"); });
     abort = vi.fn();
     dispose = vi.fn();
     onRendered(cb: (state: RenderedFleetState) => void) { this.listeners.add(cb); return () => this.listeners.delete(cb); }
@@ -43,7 +50,9 @@ vi.mock("../engine/engine", () => ({
   },
 }));
 vi.mock("../systems", () => ({ SYSTEMS: [] }));
-vi.mock("../ui/mount", () => ({ mountHarbourUI: () => vi.fn() }));
+vi.mock("../ui/mount", () => ({
+  mountHarbourUI: (...args: unknown[]) => { harness.order.push("mount"); return harness.mountUI(...args); },
+}));
 vi.mock("../ui/details", () => ({ preloadDetails: harness.preload }));
 vi.mock("../../error-reporter", () => ({ reportClientError: vi.fn() }));
 // The sweep's arrival drift-in (wake.ts) drives a real camera rig; this harness has none.
@@ -115,8 +124,11 @@ describe("composer-completed arrival reveal", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("requestIdleCallback", undefined);
+    vi.stubGlobal("cancelIdleCallback", undefined);
     vi.clearAllMocks();
     harness.init.mockResolvedValue(undefined);
+    harness.order.length = 0;
     vi.spyOn(console, "error").mockImplementation(() => {});
     harness.engines.length = 0;
     Object.defineProperty(window, "screen", { configurable: true, value: { width: 1200, height: 800 } });
@@ -173,9 +185,38 @@ describe("composer-completed arrival reveal", () => {
     });
     expect(harness.engines).toHaveLength(1); expect(old.dispose).toHaveBeenCalled();
     expect(shown()).toBe(false);
+    expect(harness.mountUI).not.toHaveBeenCalled();
   });
 
-  it("restores the poster during fade, remounts once after restoration, and requires action after another loss", async () => {
+  it("mounts the overlay after engine.start and unmounts it with the world", async () => {
+    await mount();
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(harness.order).toEqual(["start", "mount"]);
+    expect(harness.mountUI).toHaveBeenCalledOnce();
+    expect(harness.mountUI.mock.calls[0][0]).toBe(engine());
+    const unmountUI = harness.mountUI.mock.results[0].value as ReturnType<typeof vi.fn>;
+    await act(async () => { root!.unmount(); });
+    root = undefined;
+    await act(async () => {});
+    expect(unmountUI).toHaveBeenCalledOnce();
+  });
+
+  it("does not mount the overlay when the engine is aborted after start before the UI chunk resolves", async () => {
+    const boot = deferred();
+    harness.init.mockReturnValueOnce(boot.promise);
+    await mount();
+    const world = engine();
+    world.start.mockImplementationOnce(() => { harness.order.push("start"); world.canPublish = false; });
+    await act(async () => { boot.resolve(); await boot.promise; });
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    expect(world.start).toHaveBeenCalledOnce();
+    expect(harness.mountUI).not.toHaveBeenCalled();
+  });
+
+  it("restores the poster during fade, remounts once after restoration, and requires action for another loss before a clean reveal", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount(); commit(1, 12); await frame(1, 12);
     expect(shown()).toBe(true);
     const old = engine();
@@ -185,14 +226,39 @@ describe("composer-completed arrival reveal", () => {
     await advance(1500); expect(host.querySelector(".pv-arrival")).not.toBeNull();
     await act(async () => old.lifecycle({ state: "BOOTING", code: "context-lost" }));
     expect(old.dispose).toHaveBeenCalled(); expect(engine()).not.toBe(old);
-    commit(2, 12); await frame(2, 12); await advance(1300);
-    expect(shown()).toBe(true);
     const restored = engine();
+    // An incomplete reveal is not a clean settled world: the recovery budget stays spent.
+    await vi.dynamicImportSettled();
+    await act(async () => {});
+    commit(2, 12); await frame(2, 11); await advance(3001); await frame(2, 11);
+    expect(status()).toBe("Harbour ready; some boats could not be displayed.");
     await act(async () => restored.lifecycle({ state: "RECOVERING", code: "context-lost" }));
     expect(status()).toBe("The harbour’s graphics could not recover.");
     expect(host.querySelector("button")?.textContent).toBe("Retry harbour");
     await act(async () => restored.lifecycle({ state: "BOOTING", code: "context-lost" }));
     expect(engine()).toBe(restored);
+    warn.mockRestore();
+  });
+
+  it("resets the automatic remount budget once a world reaches a clean complete reveal", async () => {
+    await mount(); commit(1, 12); await frame(1, 12);
+    const old = engine();
+    await act(async () => old.lifecycle({ state: "RECOVERING", code: "context-lost" }));
+    await advance(1500);
+    await act(async () => old.lifecycle({ state: "BOOTING", code: "context-lost" }));
+    expect(old.dispose).toHaveBeenCalled();
+    const restored = engine();
+    expect(restored).not.toBe(old);
+    commit(2, 12); await frame(2, 12); await advance(1300);
+    expect(shown()).toBe(true);
+    // A long session's clean reveal leaves the next independent GPU reset its own automatic remount.
+    await act(async () => restored.lifecycle({ state: "RECOVERING", code: "context-lost" }));
+    await act(async () => restored.lifecycle({ state: "BOOTING", code: "context-lost" }));
+    expect(restored.dispose).toHaveBeenCalled();
+    expect(engine()).not.toBe(restored);
+    commit(3, 12); await frame(3, 12);
+    expect(shown()).toBe(true);
+    expect(status()).toBe("The harbour is live.");
   });
 
   it("reveals fast data only on the exact prepared revision's complete fleet render", async () => {
@@ -210,11 +276,55 @@ describe("composer-completed arrival reveal", () => {
     await frame(3, 12);
     expect(shown()).toBe(true);
     expect(status()).toBe("The harbour is live.");
-    expect(harness.preload).toHaveBeenCalledOnce(); // Warm the first interaction immediately, not after crossfade.
+    expect(harness.preload).not.toHaveBeenCalled(); // Warm after the reveal crossfade has the main thread to itself.
     await advance(1199);
     await advance(1);
     expect(host.querySelector(".pv-arrival")).toBeNull();
+    expect(harness.preload).not.toHaveBeenCalled();
+    await advance(299);
+    expect(harness.preload).not.toHaveBeenCalled();
+    await advance(1);
     expect(harness.preload).toHaveBeenCalledOnce();
+  });
+
+  it("warms DetailPanels in a post-reveal idle callback rather than during the crossfade", async () => {
+    const callbacks = new Map<number, () => void>();
+    const ric = vi.fn((cb: () => void) => { callbacks.set(1, cb); return 1; });
+    const cic = vi.fn();
+    vi.stubGlobal("requestIdleCallback", ric);
+    vi.stubGlobal("cancelIdleCallback", cic);
+    await mount(); commit(1, 12); await frame(1, 12);
+    expect(shown()).toBe(true);
+    expect(ric).toHaveBeenCalledOnce();
+    expect(harness.preload).not.toHaveBeenCalled();
+    await advance(1500);
+    expect(harness.preload).not.toHaveBeenCalled();
+    await act(async () => { callbacks.get(1)?.(); });
+    expect(harness.preload).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a pending idle warmup on unmount and ignores a late callback", async () => {
+    const callbacks = new Map<number, () => void>();
+    const ric = vi.fn((cb: () => void) => { callbacks.set(1, cb); return 1; });
+    const cic = vi.fn();
+    vi.stubGlobal("requestIdleCallback", ric);
+    vi.stubGlobal("cancelIdleCallback", cic);
+    await mount(); commit(1, 12); await frame(1, 12);
+    const late = callbacks.get(1)!;
+    await act(async () => root!.unmount());
+    root = undefined;
+    expect(cic).toHaveBeenCalledWith(1);
+    await act(async () => { late(); });
+    expect(harness.preload).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending idle fallback warmup on unmount", async () => {
+    await mount(); commit(1, 12); await frame(1, 12);
+    expect(harness.preload).not.toHaveBeenCalled();
+    await act(async () => root!.unmount());
+    root = undefined;
+    await advance(1500);
+    expect(harness.preload).not.toHaveBeenCalled();
   });
 
   it("reveals after a failed full-pose frame when a later frame culls boats but drawn matches readiness", async () => {
@@ -227,6 +337,7 @@ describe("composer-completed arrival reveal", () => {
     expect(shown()).toBe(true);
     expect(status()).toBe("The harbour is live.");
     expect(warn).not.toHaveBeenCalled();
+    expect(harness.preload).not.toHaveBeenCalled();
     await advance(3000);
     expect(shown()).toBe(true);
     expect(warn).not.toHaveBeenCalled();
@@ -340,7 +451,7 @@ describe("composer-completed arrival reveal", () => {
     expect(shown()).toBe(true);
     expect(status()).toBe("Harbour ready; live readings unavailable.");
     expect(readiness().prepared).toBe(false);
-    expect(harness.preload).toHaveBeenCalledOnce();
+    expect(harness.preload).not.toHaveBeenCalled();
     expect(engine().listeners.size).toBe(1); // A bounded restart can install a coherent fleet.
     Object.assign(engine().ctx.services.get("simulation-status")!, { unavailable: false, phase: "ready", reason: null, attempt: 0, nextRetryAtMs: null });
     commit(1, 1);
@@ -349,7 +460,6 @@ describe("composer-completed arrival reveal", () => {
     await frame(1, 1);
     expect(status()).toBe("The harbour is live.");
     expect(engine().listeners.size).toBe(1);
-    expect(harness.preload).toHaveBeenCalledOnce();
   });
 
   it("accepts the complete fleet after the boatless world is fully visible without a second poster fade", async () => {

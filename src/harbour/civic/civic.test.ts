@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
+import prelaunchProjection from "virtual:pharosville-prelaunch";
 import book from "../data/prelaunch.json";
 import { mergeStatic } from "./assemble";
 import { clearMovingCivicShadows } from "./civic-system";
@@ -98,10 +99,26 @@ describe("the Shipyard", () => {
   const coins = (book as unknown as PrelaunchBook).coins;
 
   it("the book holds the registry's pre-launch coins with their phases", () => {
-    expect(coins.length).toBe((book as unknown as PrelaunchBook).count);
+    expect(coins.length).toBe(book.count);
     expect(coins.length).toBeGreaterThan(11);
     expect(new Set(coins.map((c) => c.id)).size).toBe(coins.length);
     for (const c of coins) expect(c.symbol && c.name).toBeTruthy();
+  });
+
+  it("ships the compact virtual projection with the fields the yard and shipyard read", () => {
+    const rows = prelaunchProjection.coins;
+    expect(rows).toHaveLength(book.coins.length);
+    const fields = ["id", "symbol", "name", "llamaId", "pegCurrency", "brandColor", "logo", "launchPhase", "expectedLaunchDate", "pegType"];
+    for (const row of rows) expect(Object.keys(row).sort()).toEqual([...fields].sort());
+    for (const raw of book.coins) {
+      expect(rows.find((row) => row.id === raw.id)).toMatchObject({
+        id: raw.id, symbol: raw.symbol, name: raw.name, llamaId: raw.llamaId, pegCurrency: raw.pegCurrency,
+        brandColor: raw.brandColor, logo: raw.logo, launchPhase: raw.launchPhase, expectedLaunchDate: raw.expectedLaunchDate, pegType: raw.pegType,
+      });
+    }
+    expect(rows.every((row) => !("milestones" in row) && !("launchPhaseDetail" in row))).toBe(true);
+    const projected = rows as unknown as PrelaunchCoin[];
+    expect(allocateYard(projected, [0], [0, 1]).length).toBe(projected.length);
   });
 
   it("stages follow the launch phase", () => {

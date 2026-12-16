@@ -8,8 +8,9 @@ function emitCompactPrelaunch(data: { coins: Array<Record<string, unknown>> }): 
   const rows = data.coins.map((d) => [
     d.id, d.name, d.symbol, d.pegCurrency ?? null, d.launchPhase ?? null,
     d.expectedLaunchDate ?? null, d.logo ?? null, d.llamaId ?? null, d.brandColor ?? null,
+    d.pegType ?? "",
   ]);
-  return `export default {coins:${JSON.stringify(rows)}.map(([id,name,symbol,pegCurrency,launchPhase,expectedLaunchDate,logo,llamaId,brandColor])=>({id,name,symbol,pegCurrency,launchPhase,expectedLaunchDate,logo,llamaId,brandColor}))};`;
+  return `export default {coins:${JSON.stringify(rows)}.map(([id,name,symbol,pegCurrency,launchPhase,expectedLaunchDate,logo,llamaId,brandColor,pegType])=>({id,name,symbol,pegCurrency,launchPhase,expectedLaunchDate,logo,llamaId,brandColor,pegType}))};`;
 }
 
 function emitCompactListingPolicy(data: {
