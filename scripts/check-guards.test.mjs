@@ -20,7 +20,10 @@ import {
   findOnboardingDocFindings,
   findPathReferencesInMarkdown,
 } from "./check-doc-paths-and-scripts.mjs";
-import { evaluateBundleBudgets } from "./check-bundle-size.mjs";
+import {
+  aggregateBudgets as sharedAggregateBudgets,
+  evaluateBundleBudgets,
+} from "./check-bundle-size.mjs";
 import { bundleBudgets as sharedBundleBudgets } from "./bundle-budgets.mjs";
 import {
   discoverPharosApiConfig,
@@ -311,6 +314,11 @@ assert.match(runtimeFactsMarkdown, /## Bundle Budgets/);
 assert.equal(sharedBundleBudgets.desktop.label, "Harbour lazy chunk");
 assert.equal(sharedBundleBudgets.renderer.label, "Three.js renderer chunk");
 assert.equal(sharedBundleBudgets.renderer.required, true);
+assert.equal(sharedBundleBudgets.mountCss.label, "Harbour mount CSS");
+assert.equal(sharedBundleBudgets.mountCss.pattern.test("mount-C9OfkCUK.css"), true);
+assert.equal(sharedBundleBudgets.mountCss.pattern.test("sound-popover-C9OfkCUK.css"), false);
+assert.equal(sharedAggregateBudgets.maxLazyCssRawBytes, 2_048);
+assert.equal(sharedAggregateBudgets.maxLazyCssGzipBytes, 800);
 assert.equal(
   validateCsp("default-src 'self'; script-src 'self' https://*.googletagmanager.com").some((finding) => finding.includes("wildcard")),
   true,
@@ -939,6 +947,86 @@ const failingBundle = evaluateBundleBudgets([
 });
 assert.equal(failingBundle.errors.some((error) => error.includes("entry chunk")), true);
 assert.equal(failingBundle.errors.some((error) => error.includes("Total JS")), true);
+
+const mountCssBudgets = {
+  css: {
+    label: "Harbour CSS",
+    maxGzipBytes: 12_137,
+    maxRawBytes: 54_098,
+    pattern: /^harbour-app-.*\.css$/,
+    required: true,
+  },
+  mountCss: {
+    label: "Harbour mount CSS",
+    maxGzipBytes: 12_137,
+    maxRawBytes: 54_098,
+    pattern: /^mount-.*\.css$/,
+    required: true,
+  },
+};
+const mountCssAtCap = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_694, rawBytes: 52_506, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.deepEqual(mountCssAtCap.errors, []);
+assert.deepEqual(mountCssAtCap.lazyCss.chunks, []);
+
+const mountCssOverBudget = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-hot.css", gzipBytes: 12_138, rawBytes: 54_099, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.equal(
+  mountCssOverBudget.errors.some((error) => error.includes("Harbour mount CSS mount-hot.css") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  mountCssOverBudget.errors.some((error) => error.includes("Harbour mount CSS mount-hot.css") && error.includes("gzip")),
+  true,
+);
+assert.equal(
+  mountCssOverBudget.errors.some((error) => error.includes("Lazy CSS")),
+  false,
+);
+
+const lazyCssWithinCap = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_694, rawBytes: 52_506, type: "css" },
+  { fileName: "sound-popover-abc123.css", gzipBytes: 700, rawBytes: 1_900, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.deepEqual(lazyCssWithinCap.errors, []);
+assert.deepEqual(lazyCssWithinCap.lazyCss.chunks, ["sound-popover-abc123.css"]);
+assert.equal(lazyCssWithinCap.lazyCss.rawBytes, 1_900);
+assert.equal(lazyCssWithinCap.lazyCss.gzipBytes, 700);
+
+const lazyCssOverCap = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_694, rawBytes: 52_506, type: "css" },
+  { fileName: "sound-popover-abc123.css", gzipBytes: 801, rawBytes: 2_049, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.equal(
+  lazyCssOverCap.errors.some((error) => error.includes("Lazy CSS") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  lazyCssOverCap.errors.some((error) => error.includes("Lazy CSS") && error.includes("gzip")),
+  true,
+);
+assert.equal(
+  lazyCssOverCap.errors.some((error) => error.includes("Harbour mount CSS")),
+  false,
+);
 
 const freshnessSource = {
   producerIntervalSec: 900,

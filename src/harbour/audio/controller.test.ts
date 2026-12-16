@@ -23,6 +23,25 @@ describe("harbour sound: weather and season inputs", () => {
     );
     expect(i).toMatchObject({ rain: 0, snow: 0.62, wind: 0.8, wet: 0.7, autumn: 0.2, winter: 0.8, snowCover: 0.9 });
   });
+
+  it("prefers the eased gusting windNow, and exposes dewsKnown, recovery and the precipitation gate", () => {
+    const i = weatherInputs(
+      { state: { level: 2.4, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } }, precip: { rain: 0.15, snow: 0 } },
+      undefined, 0.3, 0,
+    );
+    expect(i).toMatchObject({ wind: 0.77, dewsKnown: true, recovery: true });
+    expect(i.precipGate).toBeCloseTo(0.5, 6);
+    expect(weatherInputs({ state: { level: null, wind: 0.4, recovery: null } }, undefined, 0.3, 0))
+      .toMatchObject({ wind: 0.4, dewsKnown: false, recovery: false, precipGate: 0 });
+    expect(weatherInputs({ state: { level: null }, band: "ALERT" }, undefined, 0.3, 0).dewsKnown).toBe(true);
+    // the gate follows rain + 0.6 * snow through smoothstep(x, 0.05, 0.25)
+    expect(weatherInputs({ precip: { rain: 0.05, snow: 0 } }, undefined, 0.3, 0).precipGate).toBe(0);
+    expect(weatherInputs({ precip: { rain: 0.25, snow: 0 } }, undefined, 0.3, 0).precipGate).toBe(1);
+    expect(weatherInputs({ precip: { rain: 0.15, snow: 0 } }, undefined, 0.3, 0).precipGate).toBeCloseTo(0.5, 6);
+    expect(weatherInputs({ precip: { rain: 0, snow: 1 } }, undefined, 0.3, 0).precipGate).toBe(1);
+    expect(weatherInputs({ precip: { rain: 0.15, snow: 0.5 } }, undefined, 0.3, 0).precipGate)
+      .toBeGreaterThan(weatherInputs({ precip: { rain: 0.15, snow: 0 } }, undefined, 0.3, 0).precipGate!);
+  });
 });
 
 describe("harbour sound: summer cicadas", () => {
@@ -80,6 +99,16 @@ describe("harbour sound: the Burn's furnace", () => {
     expect(burnRateOf({ banked: false })).toBe(0);
     expect(burnRateOf(undefined)).toBe(0);
     expect(burnRateOf({ burnRate: Number.NaN })).toBe(0);
+  });
+
+  it("reads displayed levels and gates on the exposed plot map", () => {
+    expect(burnRateOf({ burnRate: 0.2, levels: { mint: 0.4, burn: 0.8 }, banked: false })).toBeCloseTo(0.8);
+    expect(burnRateOf({ burnRate: 0.2, levels: { mint: 0.4, burn: 0.8 }, banked: true })).toBe(0);
+    const plots = (...kinds: string[]) => new Map(kinds.map((kind) => [kind, { kind }]));
+    expect(burnRateOf({ burnRate: 0.8, banked: false, plots: plots("burn") })).toBeCloseTo(0.8);
+    expect(burnRateOf({ levels: { mint: 0.4, burn: 0.8 }, banked: false, plots: plots("burn") })).toBeCloseTo(0.8);
+    expect(burnRateOf({ burnRate: 0.8, banked: false, plots: plots("mint") })).toBe(0);
+    expect(burnRateOf({ burnRate: 0.8, banked: false, plots: plots() })).toBe(0);
   });
 });
 

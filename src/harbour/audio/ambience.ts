@@ -77,6 +77,26 @@ export interface AmbienceInputs {
   ship: number;
   shipPan: number;
   shipBack: number;
+  /** nearness 0..1 of the waterfalls' mist pools, and the pan of the nearest */
+  waterfall: number;
+  waterfallPan: number;
+  /** nearness 0..1 of the Stroll Garden (its lagoon), and its pan */
+  garden: number;
+  gardenPan: number;
+  /** nearness 0..1 of the Reserve Anchorage, and its pan */
+  reserve: number;
+  reservePan: number;
+  /** nearness 0..1 of the outer islands' port monuments, and the pan of the nearest */
+  monument: number;
+  monumentPan: number;
+  /** precipitation gate 0..1: smoothstep of rain + snow * 0.6 */
+  precipGate: number;
+  /** the weather has recovered from a storm (>= Alert to <= Watch) */
+  recovery: boolean;
+  /** explicit truth flags: DEWS reading known, PSI lamp lit/current, peg truth current */
+  dewsKnown: boolean;
+  psiLit: boolean;
+  pegCurrent: boolean;
   /** precipitation intensity 0..1, rain and snow (the TYPE follows the season, the INTENSITY the DEWS band) */
   rain: number;
   snow: number;
@@ -120,6 +140,19 @@ export interface AmbienceInputs {
 }
 
 export const NEUTRAL_SEA: AmbienceInputs["sea"] = [0.1, 0.35, 0, 0.8];
+
+/** Safe neutral defaults for every ambience input; feeders override only the fields they know. */
+export const DEFAULTS: Readonly<AmbienceInputs> = {
+  zoom: 0.5, wind: 0.35, fog: 0, night: 0, hour: 9, clock: 9, shore: 0.5, shorePan: 0, harbour: 0.5, reef: 0.2, reefPan: -0.5,
+  sea: NEUTRAL_SEA, seaAvailable: false,
+  fire: 0, firePan: 0, mint: 0, mintPan: 0, mintRate: 0, mintAvailable: false,
+  rain: 0, snow: 0, wet: 0, storm: 0, gust: 0.3, paw: -1, spring: 0, summer: 0, autumn: 0, winter: 0, snowCover: 0,
+  town: 0.3, townPan: 0, trees: 0.2, treesPan: 0, land: 0.3, reduced: false, lean: false, attention: 1,
+  shoreBack: 0, reefBack: 0, mintBack: 0, townBack: 0, ship: 0, shipPan: 0, shipBack: 0,
+  burn: 0, burnPan: 0, burnBack: 0, burnRate: 0, cove: 0, covePan: 0,
+  waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
+  precipGate: 0, recovery: false, dewsKnown: false, psiLit: false, pegCurrent: false,
+};
 
 export interface AmbienceOptions {
   /** no timers: the caller drives step() (offline rendering) and the bank is built at once */
@@ -282,15 +315,7 @@ const THUNDER_LATENESS = 1;
 export class Ambience {
   private readonly out: GainNode;
   private readonly sources: AudioBufferSourceNode[] = [];
-  private readonly inputs: AmbienceInputs = {
-    zoom: 0.5, wind: 0.35, fog: 0, night: 0, hour: 9, clock: 9, shore: 0.5, shorePan: 0, harbour: 0.5, reef: 0.2, reefPan: -0.5,
-    sea: NEUTRAL_SEA, seaAvailable: false,
-    fire: 0, firePan: 0, mint: 0, mintPan: 0, mintRate: 0, mintAvailable: false,
-    rain: 0, snow: 0, wet: 0, storm: 0, gust: 0.3, paw: -1, spring: 0, summer: 0, autumn: 0, winter: 0, snowCover: 0,
-    town: 0.3, townPan: 0, trees: 0.2, treesPan: 0, land: 0.3, reduced: false, lean: false, attention: 1,
-    shoreBack: 0, reefBack: 0, mintBack: 0, townBack: 0, ship: 0, shipPan: 0, shipBack: 0,
-    burn: 0, burnPan: 0, burnBack: 0, burnRate: 0, cove: 0, covePan: 0,
-  };
+  private readonly inputs: AmbienceInputs = { ...DEFAULTS };
   private readonly rnd: () => number;
   private noiseJob: Generator<void> | null = null;
   private readonly loopStarts: Array<{ source: AudioBufferSourceNode; offset: number }> = [];

@@ -1,21 +1,45 @@
+import * as THREE from "three";
 import type { ServiceMap, Services } from "../engine/services";
 import { describe, expect, it, vi } from "vitest";
-import type { EngineContext } from "../engine/types";
+import type { EngineContext, FrameState } from "../engine/types";
+import type { Vec2 } from "../layout/types";
+import { CivicSystem } from "../civic/civic-system";
+import { civicFlows, workLevels } from "../civic/flows";
+import { LifeSystem } from "../life/life-system";
 import { SEA_STATES } from "../ocean/waves";
 import { NEUTRAL_SEA, type Ambience } from "./ambience";
 import { Feeder } from "./feed";
 
-function world() {
+const CAM = { minDistance: 90, maxDistance: 1150 };
+const rect = (cx: number, cz: number, hx: number, hz: number): Vec2[] => [
+  [cx - hx, cz - hz], [cx + hx, cz - hz], [cx + hx, cz + hz], [cx - hx, cz + hz],
+];
+const anniversaryDate = (): string => {
+  const today = new Date();
+  return `${today.getFullYear() - 2}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+};
+
+function world(layout?: unknown) {
   const services = new Map<string, unknown>() as Services;
   const ctx = {
     services,
     rig: { distance: 100, target: { x: 0, y: 0, z: 0 }, camera: { position: { x: 0, y: 10, z: 10 }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } } },
     uniforms: { uNight: { value: 0 } }, timeOfDay: { hour: 12, clockHour: 12 },
   } as unknown as EngineContext;
-  services.set("layout", { camera: { minDistance: 90, maxDistance: 1150 }, civic: [{ kind: "mint", position: [0, 0, 0] }] } as unknown as ServiceMap["layout"]);
+  services.set("layout", (layout ?? { camera: CAM, civic: [{ kind: "mint", position: [0, 0, 0] }] }) as unknown as ServiceMap["layout"]);
   const set = vi.fn();
-  const feeder = new Feeder(ctx, { set, cancelBeam: vi.fn() } as unknown as Ambience);
-  return { services, feeder, set };
+  const cancelBeam = vi.fn(), anniversary = vi.fn(), passing = vi.fn(), prepare = vi.fn(), thunder = vi.fn();
+  const coveBell = vi.fn(), launchBell = vi.fn(), conch = vi.fn(), beamPass = vi.fn();
+  const amb = { set, cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass, ac: { currentTime: 0 } } as unknown as Ambience;
+  const feeder = new Feeder(ctx, amb);
+  return { services, feeder, set, ctx, spies: { cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass } };
+}
+
+/** Put the listener (45% of the camera ray from target) exactly at (x, y, z) by collapsing target and camera. */
+function place(ctx: EngineContext, x: number, y: number, z: number): void {
+  const rig = ctx.rig as unknown as { target: { x: number; y: number; z: number }; camera: { position: { x: number; y: number; z: number } } };
+  rig.target.x = x; rig.target.y = y; rig.target.z = z;
+  rig.camera.position.x = x; rig.camera.position.y = y; rig.camera.position.z = z;
 }
 
 describe("sound feed: independent sea and weather truth", () => {
@@ -93,5 +117,558 @@ describe("sound feed: Mint availability", () => {
     services.set("layout", { camera: { minDistance: 90, maxDistance: 1150 } } as unknown as ServiceMap["layout"]);
     expect(feeder.feed(0)).toMatchObject({ mintAvailable: false, mint: 0 });
     feeder.dispose();
+  });
+});
+
+describe("sound feed: v3 archipelago coast and land", () => {
+  it("gathers all 11 islands' land polygons (7 cove parts) and the Stroll Garden's lagoon hole", () => {
+    const islands: unknown[] = [];
+    const centers: Vec2[] = [];
+    for (let i = 0; i < 8; i++) {
+      const cx = -700 + i * 200, cz = 500;
+      islands.push({ id: `island-${i}`, center: [cx, cz], land: [{ outer: rect(cx, cz, 25, 25), holes: [] }] });
+      centers.push([cx, cz]);
+    }
+    islands.push({ id: "stroll-garden", center: [0, 0], land: [{ outer: rect(0, 0, 60, 60), holes: [rect(0, 0, 20, 20)] }] });
+    islands.push({ id: "pharos-crag", center: [400, 0], land: [{ outer: rect(400, 0, 20, 20), holes: [] }] });
+    const parts = Array.from({ length: 7 }, (_, i) => ({ outer: rect(800 + i * 100, -300, 20, 20), holes: [] }));
+    islands.push({ id: "wreck-cove", center: [1100, -300], land: parts });
+    expect(islands).toHaveLength(11);
+    const { feeder, ctx } = world({ camera: CAM, islands });
+    try {
+      for (const [x, z] of centers) {
+        place(ctx, x, 0, z);
+        const inputs = feeder.feed(0);
+        expect(inputs.land, `island at ${x}`).toBeGreaterThan(0.99);
+        expect(inputs.shore, `island shore at ${x}`).toBeGreaterThan(0.99);
+      }
+      // the garden's dry land is land, its lagoon hole is water (shore follows the hole's edge)
+      place(ctx, 40, 0, 0);
+      expect(feeder.feed(0).land).toBeGreaterThan(0.99);
+      place(ctx, 19, 0, 0);
+      const lagoon = feeder.feed(0);
+      expect(lagoon.land).toBeLessThan(0.5);
+      expect(lagoon.shore).toBeGreaterThan(0.99);
+      // every one of Wreck Cove's seven land parts is land
+      for (let k = 0; k < 7; k++) {
+        place(ctx, 800 + k * 100, 0, -300);
+        const inputs = feeder.feed(0);
+        expect(inputs.land, `cove part ${k}`).toBeGreaterThan(0.99);
+        expect(inputs.shore, `cove part ${k}`).toBeGreaterThan(0.99);
+      }
+    } finally { feeder.dispose(); }
+  });
+
+  it("falls back to L.island.coast only when L.islands is absent", () => {
+    const fallback = world({ camera: CAM, island: { coast: rect(0, 0, 30, 30) } });
+    place(fallback.ctx, 0, 0, 0);
+    expect(fallback.feeder.feed(0)).toMatchObject({ land: 1 });
+    expect(fallback.feeder.feed(0).shore).toBeGreaterThan(0.99);
+    fallback.feeder.dispose();
+
+    const empty = world({ camera: CAM, islands: [], island: { coast: rect(0, 0, 30, 30) } });
+    place(empty.ctx, 0, 0, 0);
+    expect(empty.feeder.feed(0).land).toBeLessThan(0.5);
+    empty.feeder.dispose();
+  });
+});
+
+describe("sound feed: v3 landmarks and grounded trees", () => {
+  it("feeds waterfalls from mistOrigin with bottom/top fallbacks, and picks the nearest", () => {
+    const layout = {
+      camera: CAM,
+      waterfalls: [
+        { id: "all", top: [0, 200, 0], bottom: [0, 0, 200], mistOrigin: [0, 0, 0], widthM: 4 },
+        { id: "bottom", bottom: [400, 0, 0], widthM: 4 },
+        { id: "top", top: [-400, 0, 0], widthM: 4 },
+      ],
+    };
+    const { feeder, ctx } = world(layout);
+    try {
+      place(ctx, 0, 0, 0);
+      let inputs = feeder.feed(0);
+      expect(inputs.waterfall).toBeGreaterThan(0.99);
+      expect(inputs.waterfallPan).toBeCloseTo(0, 5);
+      place(ctx, 400, 0, 0);
+      inputs = feeder.feed(0);
+      expect(inputs.waterfall).toBeGreaterThan(0.99);
+      place(ctx, -400, 0, 0);
+      inputs = feeder.feed(0);
+      expect(inputs.waterfall).toBeGreaterThan(0.99);
+    } finally { feeder.dispose(); }
+  });
+
+  it("gathers the garden lagoon, reserve centroid, memorial arc and port monuments", () => {
+    const layout = {
+      camera: CAM,
+      islands: [
+        { id: "stroll-garden", center: [100, 0], land: [{ outer: rect(100, 0, 80, 80), holes: [rect(60, 0, 10, 10)] }] },
+      ],
+      zones: {
+        wreckCove: {
+          polygon: rect(-800, 0, 30, 30),
+          slots: [],
+          memorialArc: [{ rank: 1, position: [200, 2, 10], headingRad: 0 }, { rank: 2, position: [220, 2, 10], headingRad: 0 }],
+        },
+        reserveAnchorage: { polygon: rect(300, 0, 20, 20), slots: [] },
+      },
+      archipelago: { portMonuments: [{ position: [400, 5, 0] }, { position: [-600, 5, 0] }] },
+    };
+    const { feeder, ctx } = world(layout);
+    try {
+      // the lagoon hole centroid (60, 0), not the island centre (100, 0)
+      place(ctx, 60, 0, 0);
+      let inputs = feeder.feed(0);
+      expect(inputs.garden).toBeGreaterThan(0.99);
+      expect(inputs.gardenPan).toBeCloseTo(0, 5);
+      place(ctx, 300, 0, 0);
+      inputs = feeder.feed(0);
+      expect(inputs.reserve).toBeGreaterThan(0.99);
+      expect(inputs.reservePan).toBeCloseTo(0, 5);
+      // the memorial arc centre (210, 10), not the cove polygon centroid (-800, 0)
+      place(ctx, 210, 0, 10);
+      inputs = feeder.feed(0);
+      expect(inputs.cove).toBeGreaterThan(0.99);
+      expect(inputs.covePan).toBeCloseTo(0, 5);
+      // live port monuments
+      place(ctx, 400, 0, 0);
+      inputs = feeder.feed(0);
+      expect(inputs.monument).toBeGreaterThan(0.99);
+      place(ctx, -600, 0, 0);
+      inputs = feeder.feed(0);
+      expect(inputs.monument).toBeGreaterThan(0.99);
+      place(ctx, 350, 0, 0);
+      expect(feeder.feed(0).monumentPan).toBeGreaterThan(0.3);
+    } finally { feeder.dispose(); }
+  });
+
+  it("falls back to the cove centroid when no memorial arc is authored", () => {
+    const { feeder, ctx } = world({ camera: CAM, zones: { wreckCove: { polygon: rect(-800, 0, 30, 30), slots: [] } } });
+    try {
+      place(ctx, -800, 0, 0);
+      const inputs = feeder.feed(0);
+      expect(inputs.cove).toBeGreaterThan(0.99);
+      expect(inputs.covePan).toBeCloseTo(0, 5);
+    } finally { feeder.dispose(); }
+  });
+
+  it("grounds trees on the garden and forested islands, never on the crag/cove or a 0.6 * land fake", () => {
+    const layout = {
+      camera: CAM,
+      islands: [
+        { id: "stroll-garden", center: [-600, 0], land: [{ outer: rect(-600, 0, 40, 40), holes: [] }] },
+        { id: "island-base", center: [600, 0], land: [{ outer: rect(600, 0, 40, 40), holes: [] }] },
+        { id: "pharos-crag", center: [0, 300], land: [{ outer: rect(0, 300, 20, 20), holes: [] }] },
+        { id: "wreck-cove", center: [0, -400], land: [{ outer: rect(0, -400, 20, 20), holes: [] }] },
+      ],
+    };
+    const { feeder, ctx } = world(layout);
+    try {
+      place(ctx, -600, 0, 0);
+      expect(feeder.feed(0).trees).toBeGreaterThan(0.99);
+      place(ctx, 600, 0, 0);
+      expect(feeder.feed(0).trees).toBeGreaterThan(0.99);
+      // on the bare crag and the cove: land, but almost no tree source (never 0.6 * land)
+      place(ctx, 0, 0, 300);
+      const crag = feeder.feed(0);
+      expect(crag.land).toBeGreaterThan(0.99);
+      expect(crag.trees).toBeLessThan(0.1);
+      place(ctx, 0, 0, -400);
+      const cove = feeder.feed(0);
+      expect(cove.land).toBeGreaterThan(0.99);
+      expect(cove.trees).toBeLessThan(0.1);
+      place(ctx, 550, 0, 0);
+      expect(feeder.feed(0).treesPan).toBeGreaterThan(0.3);
+    } finally { feeder.dispose(); }
+  });
+});
+
+describe("sound feed: the Pharos fire truth", () => {
+  it("tracks the live lighthouse lanternPosition, not the layout's fixed height", () => {
+    const { services, feeder, ctx } = world({ camera: CAM, pharos: { position: [0, 0, 0], rotationY: 0 } });
+    const lighthouse = { lanternPosition: { x: 100, y: 50, z: 0 }, lit: true };
+    services.set("lighthouse", lighthouse as unknown as ServiceMap["lighthouse"]);
+    services.set("readings", { psi: { lit: true, reach: 0.5 }, fog: 0 } as unknown as ServiceMap["readings"]);
+    try {
+      place(ctx, 100, 50, 0);
+      expect(feeder.feed(0).fire).toBeGreaterThan(0.99);
+      lighthouse.lanternPosition.x = 300;
+      place(ctx, 300, 50, 0);
+      expect(feeder.feed(0).fire).toBeGreaterThan(0.99);
+    } finally { feeder.dispose(); }
+  });
+
+  it("strictly gates fire on psiLit and fog < 0.85, and exposes psiLit", () => {
+    const { services, feeder, ctx } = world({ camera: CAM, pharos: { position: [0, 0, 0], rotationY: 0 } });
+    const lighthouse = { lanternPosition: { x: 0, y: 82, z: 0 }, lit: true };
+    const readings = { psi: { lit: true, reach: 0.5 }, fog: 0 };
+    services.set("lighthouse", lighthouse as unknown as ServiceMap["lighthouse"]);
+    services.set("readings", readings as unknown as ServiceMap["readings"]);
+    place(ctx, 0, 82, 0);
+    try {
+      expect(feeder.feed(0)).toMatchObject({ psiLit: true });
+      expect(feeder.feed(0).fire).toBeGreaterThan(0.99);
+      readings.psi.lit = false;
+      expect(feeder.feed(0)).toMatchObject({ psiLit: false, fire: 0 });
+      readings.psi.lit = true; lighthouse.lit = false;
+      expect(feeder.feed(0)).toMatchObject({ psiLit: false, fire: 0 });
+      lighthouse.lit = true; readings.fog = 0.85;
+      expect(feeder.feed(0).fire).toBe(0);
+      readings.fog = 0.84;
+      expect(feeder.feed(0).fire).toBeGreaterThan(0);
+      services.delete("readings");
+      expect(feeder.feed(0)).toMatchObject({ psiLit: false, fire: 0 });
+    } finally { feeder.dispose(); }
+  });
+
+  it("falls back to the layout pharos lantern when the lighthouse service is absent", () => {
+    const { services, feeder, ctx } = world({ camera: CAM, pharos: { position: [0, 0, 0], rotationY: 0 } });
+    services.set("readings", { psi: { lit: true, reach: 0.5 }, fog: 0 } as unknown as ServiceMap["readings"]);
+    place(ctx, 0, 82, 0);
+    try {
+      expect(feeder.feed(0)).toMatchObject({ psiLit: true });
+      expect(feeder.feed(0).fire).toBeGreaterThan(0.99);
+    } finally { feeder.dispose(); }
+  });
+});
+
+describe("sound feed: displayed civic levels and plot gating", () => {
+  const civicLayout = {
+    camera: CAM,
+    civic: [
+      { kind: "mint", position: [100, 10, 0] },
+      { kind: "burn", position: [-100, 10, 0] },
+      { kind: "shipyard", position: [0, 10, 0] },
+    ],
+  };
+  const plots = (...kinds: string[]) => new Map(kinds.map((kind, i) => [`p${i}`, { kind }]));
+
+  it("reads the displayed work levels before the raw activities", () => {
+    const { services, feeder, ctx } = world(civicLayout);
+    services.set("civic", {
+      banked: false, mintRate: 0.1, burnRate: 0.2, levels: { mint: 0.85, burn: 0.65 },
+      plots: plots("mint", "burn", "shipyard"), yard: { coins: [], hullPosition: () => null },
+    } as unknown as ServiceMap["civic"]);
+    place(ctx, 0, 10, 0);
+    try {
+      const inputs = feeder.feed(0);
+      expect(inputs).toMatchObject({ mintRate: 0.85, burnRate: 0.65, mintAvailable: true });
+      expect(inputs.ship).toBeGreaterThan(0.99);
+    } finally { feeder.dispose(); }
+  });
+
+  it("gates mintAvailable, burnRate and ship on the exposed plot map (including an empty one)", () => {
+    const { services, feeder, ctx } = world(civicLayout);
+    place(ctx, 0, 10, 0);
+    try {
+      services.set("civic", {
+        banked: false, mintRate: 0.9, burnRate: 0.8, levels: { mint: 0.9, burn: 0.8 },
+        plots: plots("customs"), yard: undefined,
+      } as unknown as ServiceMap["civic"]);
+      expect(feeder.feed(0)).toMatchObject({ mintAvailable: false, burnRate: 0, ship: 0 });
+
+      services.set("civic", {
+        banked: false, mintRate: 0.9, burnRate: 0.8, levels: { mint: 0.9, burn: 0.8 },
+        plots: plots("mint"), yard: undefined,
+      } as unknown as ServiceMap["civic"]);
+      expect(feeder.feed(0)).toMatchObject({ mintAvailable: true, burnRate: 0, ship: 0 });
+
+      services.set("civic", {
+        banked: false, mintRate: 0.9, burnRate: 0.8, levels: { mint: 0.9, burn: 0.8 },
+        plots: plots("burn"), yard: undefined,
+      } as unknown as ServiceMap["civic"]);
+      expect(feeder.feed(0)).toMatchObject({ mintAvailable: false, burnRate: 0.8, ship: 0 });
+
+      services.set("civic", {
+        banked: false, mintRate: 0.9, burnRate: 0.8, plots: new Map(), yard: undefined,
+      } as unknown as ServiceMap["civic"]);
+      expect(feeder.feed(0)).toMatchObject({ mintAvailable: false, burnRate: 0, ship: 0 });
+    } finally { feeder.dispose(); }
+  });
+
+  it("gates ship on civic.yard once plots are exposed, while legacy stubs keep layout presence", () => {
+    const { services, feeder, ctx } = world(civicLayout);
+    place(ctx, 0, 10, 0);
+    try {
+      const civic: Record<string, unknown> = {
+        banked: false, mintRate: 0.5, burnRate: 0.5,
+        plots: plots("mint", "burn", "shipyard"),
+      };
+      services.set("civic", civic as unknown as ServiceMap["civic"]);
+      expect(feeder.feed(0).ship).toBe(0);
+      civic.yard = { coins: [], hullPosition: () => null };
+      expect(feeder.feed(0).ship).toBeGreaterThan(0.99);
+
+      services.set("civic", { banked: false, mintRate: 0.5, burnRate: 0.5 } as unknown as ServiceMap["civic"]);
+      expect(feeder.feed(0).ship).toBeGreaterThan(0.99);
+    } finally { feeder.dispose(); }
+  });
+});
+
+describe("sound feed: explicit weather and truth flags", () => {
+  it("prefers windNow, and exposes dewsKnown, recovery, precipGate, pegCurrent, seaAvailable and psiLit", () => {
+    const { services, feeder } = world();
+    services.set("life", { wind: 0.42 } as unknown as ServiceMap["life"]);
+    try {
+      let inputs = feeder.feed(0);
+      expect(inputs).toMatchObject({
+        wind: 0.42, dewsKnown: false, recovery: false, precipGate: 0, pegCurrent: false, seaAvailable: false, psiLit: false,
+      });
+      services.set("model", {
+        readings: { seaState: { step: 2, stale: false } }, truth: { stablecoins: { state: "current" } },
+      } as unknown as ServiceMap["model"]);
+      services.set("ocean", { shared: { uSea: { value: { x: 0.4, y: 0.5, z: 0.2, w: 0.6 } } } } as unknown as ServiceMap["ocean"]);
+      services.set("weather", {
+        state: { level: 3, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } },
+        precip: { rain: 0.15, snow: 0 },
+      } as unknown as ServiceMap["weather"]);
+      inputs = feeder.feed(0);
+      expect(inputs).toMatchObject({ wind: 0.77, dewsKnown: true, recovery: true, pegCurrent: true, seaAvailable: true });
+      expect(inputs.precipGate).toBeCloseTo(0.5, 6);
+      services.set("weather", {
+        state: { level: null, wind: 0.2, recovery: null }, precip: { rain: 0.5, snow: 0 },
+      } as unknown as ServiceMap["weather"]);
+      inputs = feeder.feed(0);
+      expect(inputs).toMatchObject({ wind: 0.2, dewsKnown: false, recovery: false, precipGate: 1 });
+      services.set("weather", { state: { level: 1 } } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).wind).toBe(0.42);
+      (services.get("model") as { truth: { stablecoins: { state: string } } }).truth.stablecoins.state = "stale";
+      expect(feeder.feed(0)).toMatchObject({ pegCurrent: false, seaAvailable: false });
+    } finally { feeder.dispose(); }
+  });
+});
+
+describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", () => {
+  it("rings 1:1 with LifeService.toro, and only filters model wrecks by live ids in the fallback", () => {
+    try {
+      // toro present and lit: rings even without any model wrecks
+      let w = world();
+      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      w.services.set("life", { toro: { count: 2, clock: 1 } } as unknown as ServiceMap["life"]);
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
+      w.feeder.dispose();
+
+      // toro present and dark: silent even when a dead wreck's anniversary is in the model
+      w = world();
+      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      w.services.set("life", { toro: { count: 0, clock: 1 } } as unknown as ServiceMap["life"]);
+      w.services.set("model", { boats: [], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).not.toHaveBeenCalled();
+      w.feeder.dispose();
+
+      // fallback (no toro): a dead wreck's anniversary rings
+      w = world();
+      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      w.services.set("model", { boats: [], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
+      w.feeder.dispose();
+
+      // fallback filters out wrecks whose id is still a live boat
+      w = world();
+      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      w.services.set("model", { boats: [{ id: "gone" }], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).not.toHaveBeenCalled();
+      w.feeder.dispose();
+    } finally { /* feeders disposed per case */ }
+  });
+});
+
+describe("sound feed: late subscriber and passing hulls", () => {
+  it("does not replay the moment already on stage when subscribing to events late", () => {
+    const { services, feeder, spies } = world();
+    const current = { event: { id: "m1", kind: "death", coinId: "gone" } };
+    let listener: ((m: { event: { id: string; kind: string; coinId: string | null } }) => void) | null = null;
+    const events = {
+      current,
+      onMoment(fn: (m: { event: { id: string; kind: string; coinId: string | null } }) => void) {
+        listener = fn;
+        fn(current);
+        return () => { listener = null; };
+      },
+    };
+    services.set("events", events as unknown as ServiceMap["events"]);
+    try {
+      feeder.feed(0);
+      expect(spies.coveBell).not.toHaveBeenCalled();
+      listener!({ event: { id: "m2", kind: "death", coinId: "gone" } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+
+  function withSim(ids?: string[]) {
+    const w = world();
+    place(w.ctx, 0, 0, 0);
+    const pose: { count: number; ids?: string[]; position: Float32Array; heading: Float32Array; speed: Float32Array; phase: Uint8Array } = {
+      count: 1, ...(ids ? { ids } : {}), position: new Float32Array(3), heading: new Float32Array(1), speed: new Float32Array(1), phase: new Uint8Array(1),
+    };
+    w.services.set("sim", { pose } as unknown as ServiceMap["sim"]);
+    return { ...w, pose };
+  }
+
+  it("seeds newly seen hulls at their current distance: already inside PASS_RADIUS never falsely passes", () => {
+    const { feeder, spies, pose } = withSim(["a"]);
+    pose.phase[0] = 2; pose.speed[0] = 2;
+    try {
+      pose.position[0] = 30;
+      feeder.feed(0);
+      expect(spies.passing).not.toHaveBeenCalled();
+      expect(spies.prepare).toHaveBeenCalledWith("swish");
+      pose.position[0] = 100;
+      feeder.feed(0);
+      expect(spies.passing).not.toHaveBeenCalled();
+      pose.position[0] = 30;
+      feeder.feed(0);
+      expect(spies.passing).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+
+  it("keys hull distances by id (so a roster change at the same index is not a crossing)", () => {
+    const { feeder, spies, pose } = withSim(["a"]);
+    pose.phase[0] = 2; pose.speed[0] = 2;
+    try {
+      pose.position[0] = 100;
+      feeder.feed(0);
+      pose.ids = ["b"];
+      pose.position[0] = 30;
+      feeder.feed(0);
+      expect(spies.passing).not.toHaveBeenCalled();
+      pose.position[0] = 100;
+      feeder.feed(0);
+      pose.position[0] = 30;
+      feeder.feed(0);
+      expect(spies.passing).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+
+  it("uses index keys when pose ids are absent", () => {
+    const { feeder, spies, pose } = withSim();
+    pose.phase[0] = 2; pose.speed[0] = 2;
+    try {
+      pose.position[0] = 100;
+      feeder.feed(0);
+      pose.position[0] = 30;
+      feeder.feed(0);
+      expect(spies.passing).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+});
+
+describe("sound feed: reduced-motion guards", () => {
+  it("suppresses front thunder and its rumble preparation under reduced motion, resuming when cleared", () => {
+    const { services, feeder, spies } = world();
+    const motion = { reduced: true };
+    services.set("motion", motion as unknown as ServiceMap["motion"]);
+    services.set("weather", {
+      state: { level: 3, front: { from: 1, to: 3, progress: 0.25 } },
+    } as unknown as ServiceMap["weather"]);
+    try {
+      feeder.feed(0);
+      expect(spies.thunder).not.toHaveBeenCalled();
+      expect(spies.prepare).not.toHaveBeenCalled();
+      motion.reduced = false;
+      feeder.feed(0);
+      expect(spies.thunder).toHaveBeenCalledTimes(1);
+      expect(spies.prepare).toHaveBeenCalledWith("rumble");
+    } finally { feeder.dispose(); }
+  });
+
+  it("suppresses staged moment sounds under reduced motion", () => {
+    const { services, feeder, spies } = world();
+    const motion = { reduced: true };
+    services.set("motion", motion as unknown as ServiceMap["motion"]);
+    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    const events = { current: null, onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; } };
+    services.set("events", events as unknown as ServiceMap["events"]);
+    try {
+      feeder.feed(0);
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(spies.coveBell).not.toHaveBeenCalled();
+      motion.reduced = false;
+      feeder.feed(0);
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+});
+
+describe("thin service exposures for audio", () => {
+  it("LifeService.toro is a live getter with a monotonic clock bumped when the lantern count changes", async () => {
+    vi.stubGlobal("location", { search: "" });
+    try {
+      const mats = { kit: () => new THREE.MeshStandardMaterial(), track: () => undefined };
+      const services = new Map<string, unknown>([
+        ["materials", mats],
+        ["motion", { reduced: false, onChange: () => () => undefined }],
+        ["quality", { tier: "high", onChange: () => () => undefined }],
+        ["model", { boats: [], readings: { wrecks: [] as Array<{ id: string; deathDate: string }> } }],
+      ]);
+      const layout = {
+        seaLevel: 0,
+        camera: CAM,
+        lights: [],
+        landmarks: [],
+        islands: [
+          { id: "stroll-garden", chain: null, center: [-100, 0], land: [{ outer: rect(-100, 0, 30, 30), holes: [rect(-100, 0, 10, 10)] }], bounds: { min: [-130, -5, -30], max: [-70, 15, 30] }, maxElevation: 10, harbourIds: [], cellIds: [] },
+          { id: "pharos-crag", chain: null, center: [100, 0], land: [{ outer: rect(100, 0, 30, 30), holes: [] }], bounds: { min: [70, -5, -30], max: [130, 15, 30] }, maxElevation: 10, harbourIds: [], cellIds: [] },
+        ],
+        zones: { wreckCove: { polygon: rect(-400, -50, 40, 40), bay: rect(-400, -50, 30, 30), slots: [] } },
+      };
+      services.set("layout", layout as unknown as ServiceMap["layout"]);
+      const scene = new THREE.Scene();
+      const ctx = {
+        services, scene, assets: { json: vi.fn(), gltf: vi.fn() },
+        uniforms: { uNight: { value: 1 } }, timeOfDay: { hour: 22, clockHour: 22 },
+      } as unknown as EngineContext;
+      const sys = new LifeSystem();
+      await sys.init(ctx);
+      const life = services.get("life") as { readonly toro?: { readonly count: number; readonly clock: number } };
+      expect(life.toro).toEqual({ count: 0, clock: 0 });
+      const model = services.get("model") as { readings: { wrecks: Array<{ id: string; deathDate: string }> } };
+      model.readings.wrecks = [{ id: "gone", deathDate: anniversaryDate() }];
+      sys.update({ delta: 1 / 60 } as FrameState, ctx);
+      expect(life.toro).toEqual({ count: 3, clock: 1 });
+      // rechecking without a change does not bump the clock
+      sys.update({ delta: 21 } as FrameState, ctx);
+      expect(life.toro).toEqual({ count: 3, clock: 1 });
+      model.readings.wrecks = [];
+      sys.update({ delta: 21 } as FrameState, ctx);
+      expect(life.toro).toEqual({ count: 0, clock: 2 });
+      sys.dispose(ctx);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("CivicService.levels is a stable live getter reflecting workLevels(flows)", async () => {
+    vi.stubGlobal("location", { search: "" });
+    try {
+      const services = new Map<string, unknown>();
+      const ctx = { services, uniforms: {}, scene: new THREE.Scene() } as unknown as EngineContext;
+      const sys = new CivicSystem();
+      await sys.init(ctx);
+      const civic = services.get("civic") as { readonly levels?: { readonly mint: number; readonly burn: number } };
+      expect(civic.levels).toEqual({ mint: 0, burn: 0 });
+      expect(civic.levels).toBe(civic.levels);
+      const hourly = Array.from({ length: 24 }, (_, i) => ({
+        hourTs: i * 3600, netUsd: 120e6, mintUsd: 160e6, burnUsd: 40e6, valuation: "complete" as const,
+      }));
+      const flows = { hourly, net24hUsd: 24 * 120e6, scope: ["ethereum", "base", "arbitrum"], stale: false, available: true };
+      services.set("model", { readings: { flows }, truth: { mintBurn: { state: "current" } } });
+      const readings = { version: 1, flows: { stale: false } };
+      services.set("readings", readings);
+      sys.update({ delta: 1 / 60 } as FrameState, ctx);
+      const expected = workLevels(civicFlows(flows as unknown as Parameters<typeof civicFlows>[0]));
+      expect(civic.levels).toEqual(expected);
+      expect(expected.mint).toBeGreaterThan(0);
+      // a stale reading banks the displayed levels
+      readings.version = 2; readings.flows.stale = true;
+      sys.update({ delta: 1 / 60 } as FrameState, ctx);
+      expect(civic.levels).toEqual({ mint: 0, burn: 0 });
+      sys.dispose(ctx);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

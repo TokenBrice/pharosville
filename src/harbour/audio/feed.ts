@@ -21,7 +21,11 @@ interface LitLayout { lights?: Array<{ kind: string; position: Vec3 }> }
  * must never depend on it being there. DEWS level 0..4 (continuous), eased by the director.
  */
 export interface WeatherLike {
-  readonly state?: { readonly front?: FrontLike | null; readonly level?: number | null; readonly wind?: number; readonly rain?: number; readonly snow?: number; readonly wetness?: number };
+  readonly state?: {
+    readonly front?: FrontLike | null; readonly level?: number | null; readonly wind?: number; readonly windNow?: number;
+    readonly rain?: number; readonly snow?: number; readonly wetness?: number;
+    readonly recovery?: { readonly fromBand: string; readonly atSec: number } | null;
+  };
   readonly band?: string | null;
   readonly precip?: { readonly rain?: number; readonly snow?: number };
   onLightning?(cb: (e: StrikeLike) => void): (() => void) | void;
@@ -35,11 +39,18 @@ export interface SeasonLike { readonly weights?: readonly number[]; readonly sno
 export interface SimLike {
   onEvent?(cb: (e: { id: string; kind: string; x: number; z: number }) => void): () => void;
   indexOf?(id: string): number;
-  readonly pose?: { readonly count: number; readonly position: Float32Array; readonly heading: Float32Array; readonly speed: Float32Array; readonly phase: Uint8Array };
+  readonly pose?: {
+    readonly count: number; readonly ids?: ReadonlyArray<string>;
+    readonly position: Float32Array; readonly heading: Float32Array; readonly speed: Float32Array; readonly phase: Uint8Array;
+  };
 }
 
 const BAND_LEVEL: Record<string, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
 const clamp01 = (x: number) => (x > 0 ? (x < 1 ? x : 1) : 0);
+const smoothstep = (x: number, lo: number, hi: number) => {
+  const t = clamp01((x - lo) / (hi - lo));
+  return t * t * (3 - 2 * t);
+};
 
 /** Weather and season → the ambience's weather inputs. Absent services read as fair weather, no season colour. */
 export function weatherInputs(w: WeatherLike | undefined, s: SeasonLike | undefined, fallbackWind: number, fallbackWet: number): Partial<AmbienceInputs> {
@@ -47,41 +58,129 @@ export function weatherInputs(w: WeatherLike | undefined, s: SeasonLike | undefi
   const level = st?.level ?? (w?.band ? BAND_LEVEL[w.band.toUpperCase()] : undefined);
   const storm = level == null ? 0 : clamp01(level / 4);
   const wt = s?.weights;
+  const rain = clamp01(w?.precip?.rain ?? st?.rain ?? 0);
+  const snow = clamp01(w?.precip?.snow ?? st?.snow ?? 0);
   return {
     storm,
     // the director's gust amplitude grows with the band (0.04 + 0.11 · level): 0..1 here
     gust: level == null ? 0.2 : clamp01((0.04 + 0.11 * level) / 0.48),
-    wind: clamp01(st?.wind ?? fallbackWind),
-    rain: clamp01(w?.precip?.rain ?? st?.rain ?? 0),
-    snow: clamp01(w?.precip?.snow ?? st?.snow ?? 0),
+    // the eased, gusting wind the scene shows (windNow); older mocks only carry the mean wind
+    wind: clamp01(st?.windNow ?? st?.wind ?? fallbackWind),
+    rain, snow,
     wet: clamp01(st?.wetness ?? fallbackWet),
     spring: clamp01(wt?.[0] ?? 0), summer: clamp01(wt?.[1] ?? 0), autumn: clamp01(wt?.[2] ?? 0), winter: clamp01(wt?.[3] ?? 0),
     snowCover: clamp01(s?.snowCover ?? 0),
+    precipGate: smoothstep(rain + snow * 0.6, 0.05, 0.25),
+    recovery: st?.recovery != null,
+    dewsKnown: level != null,
   };
 }
 
+/** One land polygon of an island: its outer ring and any holes (the Stroll Garden's lagoon). */
+interface LandPart { outer: Vec2[]; holes: Vec2[][] }
 /** Where the sound sources sit, gathered once per layout. */
-interface Sources { coast: Vec2[]; berths: Vec2[]; reef: Vec2 | null; fire: Vec3 | null; mint: Vec3 | null; burn: Vec3 | null; ship: Vec3 | null; cove: Vec2 | null; town: Vec2[]; trees: Vec2[] }
+interface Sources {
+  land: LandPart[];
+  berths: Vec2[];
+  reef: Vec2 | null;
+  /** fallback lantern position when the lighthouse service is absent (live lanternPosition wins) */
+  fire: Vec3 | null;
+  mint: Vec3 | null;
+  burn: Vec3 | null;
+  ship: Vec3 | null;
+  cove: Vec2 | null;
+  town: Vec2[];
+  trees: Vec2[];
+  waterfall: Vec3[];
+  garden: Vec2 | null;
+  reserve: Vec2 | null;
+  monument: Vec3[];
+}
+
+const centroid = (pts: ReadonlyArray<Vec2>): Vec2 | null => {
+  if (!pts.length) return null;
+  let x = 0, z = 0;
+  for (const p of pts) { x += p[0]; z += p[1]; }
+  return [x / pts.length, z / pts.length];
+};
+const vec3Of = (v: unknown): Vec3 | null => {
+  if (!v) return null;
+  if (Array.isArray(v)) {
+    return v.length >= 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) ? [v[0], v[1], v[2]] : null;
+  }
+  const o = v as { x?: unknown; y?: unknown; z?: unknown };
+  return typeof o.x === "number" && Number.isFinite(o.x) && typeof o.y === "number" && Number.isFinite(o.y)
+    && typeof o.z === "number" && Number.isFinite(o.z) ? [o.x, o.y, o.z] : null;
+};
+
+/** An island's grounded centre: its layout anchor, else the centre of its land bounds. */
+function islandCentre(isl: NonNullable<HarbourLayout["islands"]>[number]): Vec2 | null {
+  if (isl.center && Number.isFinite(isl.center[0]) && Number.isFinite(isl.center[1])) return [isl.center[0], isl.center[1]];
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of isl.land ?? []) for (const [x, z] of p.outer ?? []) {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+  }
+  return Number.isFinite(x0) && Number.isFinite(x1) && Number.isFinite(z0) && Number.isFinite(z1) ? [(x0 + x1) / 2, (z0 + z1) / 2] : null;
+}
 
 function gatherSources(L: HarbourLayout & CivicLayout & LitLayout): Sources {
   const shoals = L.zones?.shoals?.polygon, wc = L.zones?.wreckCove?.polygon;
-  const reef: Vec2 | null = shoals?.length
-    ? [shoals.reduce((a, p) => a + p[0], 0) / shoals.length, shoals.reduce((a, p) => a + p[1], 0) / shoals.length]
-    : null;
+  const reef = centroid(shoals ?? []);
   const ph = L.pharos?.position ?? L.landmarks?.find((l) => l.id === "pharos")?.position;
   // the fire burns in the lantern near the top of the ~100 m tower
   const fire: Vec3 | null = ph ? [ph[0], ph[1] + (L.pharos ? 82 : 30), ph[2]] : null;
   const m = L.civic?.find((c) => c.kind === "mint")?.position ?? null;
   const y = L.civic?.find((c) => c.kind === "shipyard")?.position ?? null;
   const bu = L.civic?.find((c) => c.kind === "burn")?.position ?? null;
+  // every island's land polygons (outer + holes): v3's 11 islands, incl. the lagoon hole and the cove's land parts
+  const land: LandPart[] = L.islands
+    ? L.islands.flatMap((i) => (i.land ?? []).map((p) => ({ outer: p.outer ?? [], holes: p.holes ?? [] })))
+    : (L.island?.coast?.length ? [{ outer: L.island.coast, holes: [] }] : []);
+  // the cove's sound follows the memorial arc (its posts are the cove's centre of attention), else the zone centroid
+  const arc = L.zones?.wreckCove?.memorialArc ?? [];
+  const arcCentre = (): Vec2 | null => {
+    if (!arc.length) return centroid(wc ?? []);
+    let x = 0, z = 0;
+    for (const p of arc) { x += p.position[0]; z += p.position[2]; }
+    return [x / arc.length, z / arc.length];
+  };
+  const cove = arcCentre();
+  // the Stroll Garden's trees sit at its island centre (fallback: its land bounds)
+  const islands = L.islands ?? [];
+  const gardenIsland = islands.find((i) => i.id === "stroll-garden");
+  const trees: Vec2[] = [];
+  if (gardenIsland) {
+    const c = islandCentre(gardenIsland);
+    if (c) trees.push(c);
+  }
+  // forested islands: every island interior except the bare Pharos crag and the wreck-strewn cove
+  for (const isl of islands) {
+    if (isl === gardenIsland || isl.id === "pharos-crag" || isl.id === "wreck-cove") continue;
+    const c = islandCentre(isl);
+    if (c) trees.push(c);
+  }
+  // the garden's voice: the lagoon hole centroid, else the island centre
+  const gardenHole = gardenIsland?.land?.flatMap((p) => p.holes ?? []).find((h) => h.length >= 3);
+  const garden = (gardenHole ? centroid(gardenHole) : null) ?? (gardenIsland ? islandCentre(gardenIsland) : null);
+  // waterfalls: the mist pool (fallback: the foot, then the lip)
+  const waterfall: Vec3[] = [];
+  for (const w of L.waterfalls ?? []) {
+    const p = vec3Of(w.mistOrigin) ?? vec3Of(w.bottom) ?? vec3Of(w.top);
+    if (p) waterfall.push(p);
+  }
+  // the seven outer islands' port monuments
+  const monument: Vec3[] = [];
+  for (const p of L.archipelago?.portMonuments ?? []) {
+    const v = vec3Of(p.position);
+    if (v) monument.push(v);
+  }
+  const reserve = centroid(L.zones?.reserveAnchorage?.polygon ?? []);
   return {
-    coast: L.island?.coast ?? [],
+    land,
     berths: (L.piers ?? []).flatMap((p) => p.berths.map((b) => [b.position[0], b.position[2]] as Vec2)),
-    cove: wc?.length ? [wc.reduce((a, p) => a + p[0], 0) / wc.length, wc.reduce((a, p) => a + p[1], 0) / wc.length] : null,
-    reef, fire, mint: m ? [m[0], m[1] + 12, m[2]] : null, ship: y ? [y[0], y[1] + 4, y[2]] : null, burn: bu ? [bu[0], bu[1] + 8, bu[2]] : null,
+    cove, reef, fire, mint: m ? [m[0], m[1] + 12, m[2]] : null, ship: y ? [y[0], y[1] + 4, y[2]] : null, burn: bu ? [bu[0], bu[1] + 8, bu[2]] : null,
     town: (L.lights ?? []).filter((l) => l.kind === "window").map((l) => [l.position[0], l.position[2]] as Vec2),
-    // the cove hamlets sit among the island's groves
-    trees: (L.landmarks ?? []).filter((l) => l.id.startsWith("hamlet")).map((l) => [l.position[0], l.position[2]] as Vec2),
+    trees, waterfall, garden, reserve, monument,
   };
 }
 
@@ -114,10 +213,25 @@ function nearest(x: number, z: number, pts: Vec2[]): number {
   return d;
 }
 
-/** The Burn's activity for the furnace's voice: 0 when the civic layer is absent, banked or stale. */
-export function burnRateOf(c: { burnRate?: number; banked?: boolean } | undefined): number {
-  if (!c || c.banked || !Number.isFinite(c.burnRate)) return 0;
-  return clamp01(c.burnRate ?? 0);
+type PlotMap = ReadonlyMap<string, { readonly kind?: string }>;
+/** Does the loaded civic quarter contain a plot of this kind? */
+function hasPlotKind(plots: PlotMap | undefined, kind: string): boolean {
+  if (!plots) return false;
+  for (const p of plots.values()) if (p?.kind === kind) return true;
+  return false;
+}
+/**
+ * The Burn's activity for the furnace's voice: 0 when the civic layer is absent, banked or stale, or when the
+ * civic service exposes a plot map without the Burn plot. Legacy unit-test stubs without `plots`
+ * keep the layout-presence fallback.
+ */
+export function burnRateOf(c: {
+  burnRate?: number; banked?: boolean; levels?: { readonly mint?: number; readonly burn?: number }; plots?: PlotMap;
+} | undefined): number {
+  const rate = c?.levels?.burn ?? c?.burnRate;
+  if (!c || c.banked || !Number.isFinite(rate)) return 0;
+  if (c.plots !== undefined && !hasPlotKind(c.plots, "burn")) return 0;
+  return clamp01(rate ?? 0);
 }
 
 /**
@@ -225,7 +339,7 @@ export class Feeder {
   private unsubSim: (() => void) | null = null;
   private conchAt = -Infinity;
   /** each hull's last distance from the listener (passing hulls), and the recent passes' times */
-  private passD = new Float32Array(0);
+  private passD = new Map<string, number>();
   private passes: number[] = [];
 
   constructor(private readonly ctx: EngineContext, private readonly amb: Ambience) {}
@@ -245,14 +359,24 @@ export class Feeder {
     const weather = ctx.services.get("weather");
     const wetU = (ctx.uniforms as unknown as { uWetness?: { value: number } }).uWetness?.value ?? 0;
     const model = ctx.services.get("model");
+    const lh = ctx.services.get("lighthouse");
+    const psi = ctx.services.get("readings")?.psi;
+    const psiLit = (lh?.lit ?? true) && psi?.lit === true;
+    const pegCurrent = model?.truth?.stablecoins?.state === "current";
     const sea = ctx.services.get("ocean")?.shared?.uSea?.value;
-    const seaAvailable = model?.readings?.seaState?.step != null && !model.readings.seaState.stale && model.truth?.stablecoins?.state === "current"
+    const seaAvailable = pegCurrent && model?.readings?.seaState?.step != null && !model.readings.seaState.stale
       && !!sea && [sea.x, sea.y, sea.z, sea.w].every(Number.isFinite);
     const civic = ctx.services.get("civic");
+    const civicPlots = (civic as { plots?: PlotMap } | undefined)?.plots;
+    const mintRaw = civic?.levels?.mint ?? civic?.mintRate;
     const inputs: Partial<AmbienceInputs> = {
       zoom: Math.sqrt(zoom), fog, night: ctx.uniforms.uNight.value, hour: ctx.timeOfDay.hour, clock: ctx.timeOfDay.clockHour,
       sea: seaAvailable && sea ? [sea.x, sea.y, sea.z, sea.w] : NEUTRAL_SEA, seaAvailable,
-      mintRate: clamp01(civic?.mintRate ?? 0), mintAvailable: false,
+      pegCurrent, psiLit,
+      mintRate: clamp01(mintRaw ?? 0), mintAvailable: false,
+      burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic),
+      fire: 0, firePan: 0,
+      waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
       ...weatherInputs(weather, ctx.services.get("season"), wind, wetU),
       reduced: !!ctx.services.get("motion")?.reduced,
       lean: ctx.services.get("quality")?.tier === "low",
@@ -273,22 +397,37 @@ export class Feeder {
       // the camera looks down its -z: its forward on the ground; how far behind the listener's look a source lies
       const fl = Math.hypot(e[8], e[10]) || 1, fx = -e[8] / fl, fz = -e[10] / fl;
       const back = (x: number, z: number) => behindOf(x - lx, z - lz, fx, fz);
+      // the shore follows every island's outer ring; inside an island its lagoon holes are shore too
       let dc = Infinity, cx = lx, cz = lz;
-      for (let i = 0, n = S.coast.length; i < n; i++) {
-        const d = segDist(lx, lz, S.coast[i], S.coast[(i + 1) % n]);
-        if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
+      const scanRing = (ring: Vec2[]) => {
+        for (let i = 0, n = ring.length; i < n; i++) {
+          const d = segDist(lx, lz, ring[i], ring[(i + 1) % n]);
+          if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
+        }
+      };
+      for (const part of S.land) {
+        scanRing(part.outer);
+        if (part.holes.length && part.outer.length > 2 && inside(lx, lz, part.outer)) {
+          for (const hole of part.holes) scanRing(hole);
+        }
       }
       let db = Infinity;
       for (const b of S.berths) db = Math.min(db, Math.hypot(b[0] - lx, b[1] - lz));
-      inputs.shore = S.coast.length ? near(dc, ly, 150) : 0.4;
+      inputs.shore = Number.isFinite(dc) ? near(dc, ly, 150) : 0.4;
       inputs.shorePan = pan(cx, cz); inputs.shoreBack = back(cx, cz);
       inputs.harbour = S.berths.length ? near(db, ly, 120) : 0.3;
       if (S.reef) { inputs.reef = near(Math.hypot(S.reef[0] - lx, S.reef[1] - lz), ly, 160); inputs.reefPan = pan(S.reef[0], S.reef[1]); inputs.reefBack = back(S.reef[0], S.reef[1]); }
-      if (S.fire) { inputs.fire = near(Math.hypot(S.fire[0] - lx, S.fire[2] - lz), ly - S.fire[1], 70); inputs.firePan = pan(S.fire[0], S.fire[2]); }
+      // the Pharos fire follows the live lantern, lit only by a current PSI lamp and out of the stale fog
+      const firePos = vec3Of(lh?.lanternPosition) ?? S.fire;
+      if (firePos) {
+        inputs.fire = psiLit && fog < 0.85 ? near(Math.hypot(firePos[0] - lx, firePos[2] - lz), ly - firePos[1], 70) : 0;
+        inputs.firePan = pan(firePos[0], firePos[2]);
+      }
       if (S.mint) {
         inputs.mint = near(Math.hypot(S.mint[0] - lx, S.mint[2] - lz), ly - S.mint[1], 80);
         inputs.mintPan = pan(S.mint[0], S.mint[2]); inputs.mintBack = back(S.mint[0], S.mint[2]);
-        inputs.mintAvailable = civic?.banked === false && Number.isFinite(civic.mintRate);
+        inputs.mintAvailable = civic?.banked === false && Number.isFinite(mintRaw)
+          && (civicPlots === undefined || hasPlotKind(civicPlots, "mint"));
       } else inputs.mint = 0;
       // the Burn's furnace answers the Mint: its roar follows the burn activity, and it is silent (embers drawn
       // apart) whenever the mint-burn reading is stale or missing: never a faked fire
@@ -304,21 +443,43 @@ export class Feeder {
       if (S.cove) { inputs.cove = near(Math.hypot(S.cove[0] - lx, S.cove[1] - lz), ly, 120); inputs.covePan = pan(S.cove[0], S.cove[1]); }
       this.knell(amb, inputs);
       if (S.ship) {
-        inputs.ship = near(Math.hypot(S.ship[0] - lx, S.ship[2] - lz), ly - S.ship[1], 80);
+        // a service exposing its plot map has a Shipyard only once the deferred yard has built
+        const shipReady = civicPlots === undefined || !!(civic as { yard?: unknown } | undefined)?.yard;
+        inputs.ship = shipReady ? near(Math.hypot(S.ship[0] - lx, S.ship[2] - lz), ly - S.ship[1], 80) : 0;
         inputs.shipPan = pan(S.ship[0], S.ship[2]); inputs.shipBack = back(S.ship[0], S.ship[2]);
       } else inputs.ship = 0;
       if (S.town.length) { inputs.town = near(nearest(lx, lz, S.town), ly, 120); inputs.townPan = pan(hit[0], hit[1]); inputs.townBack = back(hit[0], hit[1]); }
-      const onLand = S.coast.length > 2 && inside(lx, lz, S.coast);
+      const onLand = S.land.some((p) => p.outer.length > 2 && inside(lx, lz, p.outer)
+        && !p.holes.some((h) => h.length > 2 && inside(lx, lz, h)));
       inputs.land = onLand ? near(0, ly, 170) : 0.4 * (inputs.shore ?? 0);
-      inputs.trees = Math.max(S.trees.length ? near(nearest(lx, lz, S.trees), ly, 140) : 0, 0.6 * inputs.land);
-      if (S.trees.length) inputs.treesPan = pan(hit[0], hit[1]);
+      if (S.trees.length) {
+        inputs.trees = near(nearest(lx, lz, S.trees), ly, 140);
+        inputs.treesPan = pan(hit[0], hit[1]);
+      } else {
+        inputs.trees = 0; inputs.treesPan = 0;
+      }
+      // the waterways and the outer islands' landmarks
+      const nearest3 = (pts: Vec3[], ref: number) => {
+        let best: Vec3 | null = null, bd = Infinity;
+        for (const p of pts) {
+          const dd = Math.hypot(p[0] - lx, p[2] - lz);
+          if (dd < bd) { bd = dd; best = p; }
+        }
+        return best ? { near: near(bd, ly - best[1], ref), pan: pan(best[0], best[2]) } : null;
+      };
+      const wf = S.waterfall.length ? nearest3(S.waterfall, 140) : null;
+      if (wf) { inputs.waterfall = wf.near; inputs.waterfallPan = wf.pan; }
+      if (S.garden) { inputs.garden = near(Math.hypot(S.garden[0] - lx, S.garden[1] - lz), ly, 120); inputs.gardenPan = pan(S.garden[0], S.garden[1]); }
+      if (S.reserve) { inputs.reserve = near(Math.hypot(S.reserve[0] - lx, S.reserve[1] - lz), ly, 160); inputs.reservePan = pan(S.reserve[0], S.reserve[1]); }
+      const m3 = S.monument.length ? nearest3(S.monument, 140) : null;
+      if (m3) { inputs.monument = m3.near; inputs.monumentPan = m3.pan; }
     }
     amb.set(inputs);
     this.last = inputs;
     this.listen();
     if (L) this.passing(amb, !!inputs.reduced);
     this.beam(amb, inputs);
-    this.frontThunder(amb, weather?.state?.front);
+    this.frontThunder(amb, weather?.state?.front, !!inputs.reduced);
     return inputs;
   }
 
@@ -336,7 +497,17 @@ export class Feeder {
     const { ctx } = this;
     const ev = ctx.services.get("events");
     const sim = ctx.services.get("sim");
-    if (!this.unsubMoment && ev?.onMoment) this.unsubMoment = ev.onMoment((m) => this.moment(m.event.kind, m.event.coinId));
+    if (!this.unsubMoment && ev?.onMoment) {
+      // a late subscriber is handed the moment already on stage synchronously: never replay its sound
+      const skipInitial = ev.current;
+      let subscribing = true;
+      this.unsubMoment = ev.onMoment((m) => {
+        const replay = skipInitial != null && (m === skipInitial || (m?.event?.id != null && m.event.id === skipInitial.event.id));
+        if (subscribing && replay) return;
+        this.moment(m.event.kind, m.event.coinId);
+      });
+      subscribing = false;
+    }
     if (!this.unsubSim && sim?.onEvent) {
       this.unsubSim = sim.onEvent((e) => {
         if (e.kind !== "docking") return;
@@ -355,30 +526,36 @@ export class Feeder {
    */
   private passing(amb: Ambience, reduced: boolean): void {
     const pose = this.ctx.services.get("sim")?.pose;
-    if (!pose) return;
+    if (!pose) { this.passD.clear(); return; }
     const n = pose.count, [lx, ly, lz] = this.ear;
-    if (this.passD.length !== n) { this.passD = new Float32Array(n).fill(Infinity); }
     const high = ly > 140, t = performance.now() / 1000;
     let warm = false;
+    const seen = new Set<string>();
     for (let i = 0; i < n; i++) {
+      const id = pose.ids?.[i] ?? `#${i}`;
+      seen.add(id);
       const ph = pose.phase[i], v = pose.speed[i];
       const x = pose.position[i * 3], z = pose.position[i * 3 + 2];
-      const d = Math.hypot(x - lx, z - lz), was = this.passD[i];
-      this.passD[i] = d;
+      const d = Math.hypot(x - lx, z - lz), was = this.passD.get(id);
+      this.passD.set(id, d);
       // under way: casting off, sailing, approaching (sim PHASES 1..3)
       if (ph < 1 || ph > 3 || !(v > PASS_MIN_SPEED) || reduced || high) continue;
       if (d < 3 * PASS_RADIUS) warm = true;
+      // first sighting only seeds the hull's current distance: already inside the radius is not a crossing
+      if (was === undefined) continue;
       if (!(d <= PASS_RADIUS && was > PASS_RADIUS) || !passAllowed(this.passes, t)) continue;
       this.passes.push(t);
       const h = pose.heading[i], ahead = Math.min(18, v * 2.4);
       const a = this.place(x, z, 45), b = this.place(x + Math.sin(h) * ahead, z + Math.cos(h) * ahead, 45);
       amb.passing(0.35 + 0.65 * a.near, a.pan * 0.8, b.pan * 0.8);
     }
+    for (const id of this.passD.keys()) if (!seen.has(id)) this.passD.delete(id);
     if (warm) { amb.prepare("swish"); amb.prepare("flap"); }
   }
 
   /** A staged moment (the scheduler's: rare, budgeted, nothing under reduced motion): its sound, if any. */
   private moment(kind: string, coinId: string | null): void {
+    if (this.last.reduced) return;
     const cue = momentCue(kind), I = this.last;
     if (cue === "cove-bell") this.amb.coveBell(0.45 + 0.4 * (I.cove ?? 0), (I.covePan ?? 0) * 0.6);
     else if (cue === "launch-bell") {
@@ -389,7 +566,8 @@ export class Feeder {
   }
 
   /** A storm front rising over the upwind horizon: two far, low rolls from that side before its rain arrives. */
-  private frontThunder(amb: Ambience, f: FrontLike | null | undefined): void {
+  private frontThunder(amb: Ambience, f: FrontLike | null | undefined, reduced = !!this.last.reduced): void {
+    if (reduced) { this.front = null; return; }
     const due = frontThunderDue(f);
     if (due < 0 || !f) { this.front = null; return; }
     // a new front (the director's object): heard from now on, at most one roll at once if it is already under way
@@ -406,11 +584,21 @@ export class Feeder {
   /** A dead coin's anniversary today (the panel's "anniversary today"): the cove's bell, once per visit. */
   private knell(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
     if (this.rang || performance.now() - this.startedAt < 12_000) return;
-    const wrecks = this.ctx.services.get("model")?.readings?.wrecks;
-    if (!wrecks?.length) return;
+    const toro = this.ctx.services.get("life")?.toro;
+    let ring: boolean;
+    if (toro) {
+      // the visuals' anniversary lanterns are the one truth: ring iff lanterns are adrift
+      ring = toro.count > 0;
+    } else {
+      const model = this.ctx.services.get("model");
+      const wrecks = model?.readings?.wrecks;
+      if (!wrecks?.length) return;
+      const liveIds = new Set(model?.boats?.map((b) => b.id) ?? []);
+      const today = worldToday();
+      ring = wrecks.some((w) => !liveIds.has(w.id) && anniversaryToday(w.deathDate, today));
+    }
     this.rang = true;
-    const today = worldToday();
-    if (!wrecks.some((w) => anniversaryToday(w.deathDate, today))) return;
+    if (!ring) return;
     amb.anniversary(0.55 + 0.45 * (inputs.cove ?? 0), (inputs.covePan ?? 0) * 0.6);
   }
 

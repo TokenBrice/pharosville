@@ -117,6 +117,18 @@ export const bundleBudgets = {
     maxGzipBytes: 12_137,
     required: true,
   },
+  mountCss: {
+    label: "Harbour mount CSS",
+    pattern: /^mount-[A-Za-z0-9_-]+\.css$/,
+    // 2026-12-16 Phase 0C: the lazy UI mount stylesheet was emitted as
+    // mount-[hash].css and had no budget of its own — it escaped the
+    // harbour-app-*.css rule entirely. Measured 52,506 B raw / 11,694 B gzip.
+    // Cap matches the existing 54,098 raw / 12,137 gzip envelope (measured +
+    // ~3% raw / ~4% gzip), with no shared headroom for lazy stylesheets.
+    maxRawBytes: 54_098,
+    maxGzipBytes: 12_137,
+    required: true,
+  },
 };
 
 export const aggregateBudgets = {
@@ -158,6 +170,12 @@ export const aggregateBudgets = {
   // 1,030.3 KiB gzip (1,055,027 B) even with 43 new frozen obituaries. Tightened downward to measured + ~5%.
   maxJsRawBytes: 3_525_000,
   maxJsGzipBytes: 1_110_000,
+  // 2026-12-16 Phase 0C: CSS chunks outside the guarded harbour-app-*.css and
+  // mount-*.css envelopes are lazy stylesheets (for example a future
+  // sound-popover-*.css). They get their own ceiling so lazy CSS cannot spend
+  // the mount-*.css headroom.
+  maxLazyCssRawBytes: 2_048,
+  maxLazyCssGzipBytes: 800,
 };
 
 export const forbiddenBundleChunks = [
