@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import font from "../../../public/harbour/chart-lettering.json";
 import layout from "../data/layout.json";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import type { HarbourLayout } from "../layout/types";
+import { bridgeObstacles, bridgeSightBlocks, bridgedRoadsSpec, fittedLabelViews, sightGridSteps, type SightBlock } from "./identity-system";
 import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
 import { VERT_NIGHT_INK } from "./lettering";
@@ -228,5 +231,104 @@ describe("chart lettering: collision solver", () => {
     expect(fit.anchor[0]).toBeLessThanOrEqual(Math.max(...xs));
     expect(fit.anchor[1]).toBeGreaterThanOrEqual(Math.min(...zs));
     expect(fit.anchor[1]).toBeLessThanOrEqual(Math.max(...zs));
+  });
+});
+
+describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
+  const L = layout as unknown as HarbourLayout;
+
+  it("includes bridge deck obstacles and stamps bridge deck and piers into sightGridSteps", () => {
+    const obs = bridgeObstacles(L.bridges);
+    expect(obs.length).toBe(L.bridges!.length);
+    const hepta = L.bridges!.find((b) => b.id === "bridge-heptastadion")!;
+    const heptaObs = obs[0]!;
+    expect(heptaObs.a).toEqual(hepta.a);
+    expect(heptaObs.b).toEqual(hepta.b);
+    expect(heptaObs.halfWidth).toBe(hepta.width / 2 + 4);
+
+    const blocks = bridgeSightBlocks(L.bridges);
+    expect(blocks.length).toBeGreaterThanOrEqual(L.bridges!.length + hepta.piers.length);
+    const g = { bounds: [-768, -768, 768, 768] as [number, number, number, number], size: 64, heights: new Float32Array(64 * 64).fill(-4) };
+    const gen = sightGridSteps(g, blocks, undefined);
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+    const heightAt = step.value;
+    // Mid-span deck & cutwater piers stamp >= 44 m into the sight grid; open water north of the arch stays at -4 m
+    const midX = (hepta.a[0] + hepta.b[0]) / 2, midZ = (hepta.a[1] + hepta.b[1]) / 2;
+    expect(heightAt(midX, midZ)).toBeGreaterThanOrEqual(44);
+    expect(heightAt(-50, 90)).toBeGreaterThanOrEqual(44); // west cutwater pier
+    expect(heightAt(34, 58)).toBeGreaterThanOrEqual(44);  // east cutwater pier
+    expect(heightAt(0, -130)).toBeLessThan(0);            // clear northern channel
+  });
+
+  it("evaluates Heart views through fitPresetToAspect (matching LayoutSystem.home())", () => {
+    const hero = heroPoints(L), foot = footPoints(L);
+    for (const aspect of [16 / 10, 4 / 3, 600 / 720]) {
+      const views = fittedLabelViews(L, aspect);
+      expect(views.length).toBe(2);
+      const heart = views[1]!;
+      const expected = fitPresetToAspect(L.camera.presets.heart, aspect, hero, foot);
+      const yaw = (expected.yawDeg * Math.PI) / 180, pitch = (expected.pitchDeg * Math.PI) / 180;
+      const ex = expected.target[0] + Math.sin(yaw) * Math.cos(pitch) * expected.distance;
+      const ey = expected.target[1] + Math.sin(pitch) * expected.distance;
+      const ez = expected.target[2] + Math.cos(yaw) * Math.cos(pitch) * expected.distance;
+      expect(heart.eye[0]).toBeCloseTo(ex, 2);
+      expect(heart.eye[1]).toBeCloseTo(ey, 2);
+      expect(heart.eye[2]).toBeCloseTo(ez, 2);
+    }
+  });
+
+  it("keeps every glyph of THE RED PASSAGE unoccluded by the Heptastadion bridge at 16:10, 4:3, 720x600 and 600x720", () => {
+    const hepta = L.bridges!.find((b) => b.id === "bridge-heptastadion")!;
+    const obstacles: FitObstacle[] = [
+      ...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))),
+      ...bridgeObstacles(L.bridges),
+    ];
+    const CIVIC_HEIGHT: Record<string, number> = { customs: 26, mint: 30, burn: 26, shipyard: 14, registry: 20, stormstation: 22 };
+    const tall: SightBlock[] = [
+      ...(L.civic ?? []).map((c) => ({ x: c.position[0], z: c.position[2], hx: c.footprint[0] / 2, hz: c.footprint[1] / 2, r: c.rotationY, h: c.position[1] + (CIVIC_HEIGHT[c.kind] ?? 18) })),
+      ...bridgeSightBlocks(L.bridges),
+    ];
+    const g = { bounds: [-768, -768, 768, 768] as [number, number, number, number], size: 64, heights: new Float32Array(64 * 64).fill(-4) };
+    const pharos = (L as unknown as { pharos?: { position: [number, number, number] } }).pharos?.position;
+    const gen = sightGridSteps(g, tall, pharos);
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+    const heightAt = step.value;
+    const zoneById = new Map(zones.map((z) => [z.id, z]));
+    const specs = labelSpecs(zones).map((s) => {
+      const z = zoneById.get(s.id);
+      return z ? bridgedRoadsSpec(s, z, L.bridges, F) : s;
+    });
+    const FINE = [0.3, 0.45, 0.6].flatMap((s) => [0.3, 0.45, 0.62].map((t) => [s, t] as const));
+    const bridgeMid: [number, number] = [(hepta.a[0] + hepta.b[0]) / 2, (hepta.a[1] + hepta.b[1]) / 2];
+
+    for (const aspect of [16 / 10, 4 / 3, 720 / 600, 600 / 720]) {
+      const views = fittedLabelViews(L, aspect);
+      const heart = views[1]!;
+      const out = placeLabels(specs, zones, F, { obstacles, heightAt, seaLevel: L.seaLevel, views });
+      const passage = out.find((s) => s.id === "passage");
+      expect(passage, `aspect ${aspect}`).toBeDefined();
+      const [ex, ey, ez] = heart.eye;
+      const crownNdc = [...heart.project(bridgeMid[0], 44.2, bridgeMid[1])!];
+      for (const q of layoutLabel(passage!, F)) {
+        if (q.slot < 0) continue;
+        for (const [s, t] of FINE) {
+          const bx = q.c[0][0] + (q.c[1][0] - q.c[0][0]) * s, bz = q.c[0][1] + (q.c[1][1] - q.c[0][1]) * s;
+          const x = bx + (q.c[3][0] + (q.c[2][0] - q.c[3][0]) * s - bx) * t;
+          const z = bz + (q.c[3][1] + (q.c[2][1] - q.c[3][1]) * s - bz) * t;
+          // Line of sight from every ink sample to the fitted Heart eye clears the bridge & piers
+          const hd = Math.hypot(ex - x, ez - z), rise = (ey - 0.5) / hd;
+          const reach = Math.min(hd, (140 - 0.5) / Math.max(rise, 1e-3));
+          for (let d = 3; d < reach; d += 3) {
+            const f = d / hd;
+            expect(heightAt(x + (ex - x) * f, z + (ez - z) * f), `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`).toBeLessThanOrEqual(0.5 + rise * d);
+          }
+          const ndc = heart.project(x, 0, z);
+          expect(ndc).not.toBeNull();
+          expect(ndc![1], `glyph above bridge crown at aspect ${aspect}`).toBeGreaterThan(crownNdc[1]);
+        }
+      }
+    }
   });
 });

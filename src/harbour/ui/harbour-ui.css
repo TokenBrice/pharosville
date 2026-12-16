@@ -117,8 +117,8 @@
    Pharos keeps the brightest pixels after dusk. palette.ts sets data-palette="night" on the .hb-ui root at the 1 Hz tick
    from uNight (night above 0.55, day below 0.45). Every ink stays under the night scene's brightest lights (a night
    frame's brightest 0.7 % begins near luminance 0.35-0.4; the ink is 0.335) yet reads on the paper as drawn (grain and
-   sheen lift it to about 0.02): contrast on --paper ink 6.3, ink-2 6.0, ink-3 6.0, brass-ink 5.8, link 5.8, up 5.6,
-   down 5.5, stale-ink 5.5; marks rule 5.2, focus 5.9, live 5.8, stale 5.5, unavail 4.8; the seal 4.6. The three inks
+   sheen lift it to about 0.02): contrast on --paper ink 6.3, ink-2 5.8, ink-3 5.3, brass-ink 5.8, link 5.8, up 5.6,
+   down 5.4, stale-ink 5.5; marks rule 5.2, focus 5.9, live 5.8, stale 5.5, unavail 4.8; the seal 4.6. The three inks
    sit close at night (S-52 practice); size, weight and italics carry the hierarchy. The dim inks leave little
    headroom, so the hover, pressed and selected grounds stay close to the paper (every ink keeps 4.5:1 on them; a
    lighter pressed ground would drop the alarm ink under it). */
@@ -127,8 +127,8 @@
   --paper-2:#1c273a;
   --paper-3:#1e293d;
   --ink:#a39c8d;
-  --ink-2:#9f988a;
-  --ink-3:#9f988a;
+  --ink-2:#9c9586;
+  --ink-3:#968f81;
   --brass-ink:#a8946c;
   --rule:#9c8c68;
   --neat:rgba(196,180,140,.26);
@@ -140,7 +140,7 @@
   --face:rgba(255,255,255,.05);
   --link:#719db2;
   --up:#6f9e7d;
-  --down:#c48272;
+  --down:#e0705e;
   --focus:#6a9cc8;
   --live:#58a676;
   --stale:#b88a37;
