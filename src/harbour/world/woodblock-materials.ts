@@ -14,6 +14,7 @@ import type { EngineContext } from "../engine/types";
 import type { WorldUniforms } from "../engine/uniforms";
 import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
+import { removeStaticDepth } from "./depth-prepass";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { swayUniforms } from "./sway";
@@ -286,8 +287,12 @@ export class WoodblockMaterials {
     return this.surface("foliage", { gc: true, key: "groundcover", side: THREE.DoubleSide });
   }
 
-  /** Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. */
-  apply(root: THREE.Object3D, opts?: { legacyColors?: boolean }): number {
+  /**
+   * Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. Converted meshes leave
+   * the legacy StaticDepthRegistry; `preserveCastShadow` keeps an explicit castShadow = false opt-out (emissive
+   * meshes never cast).
+   */
+  apply(root: THREE.Object3D, opts?: { legacyColors?: boolean; preserveCastShadow?: boolean }): number {
     let n = 0;
     root.traverse((o) => {
       const mesh = o as THREE.Mesh;
@@ -319,7 +324,8 @@ export class WoodblockMaterials {
       });
       // (the GLB's own materials stay with the AssetStore that owns the imported buffers)
       mesh.material = material;
-      mesh.castShadow = kind !== "emissive";
+      removeStaticDepth(mesh);
+      mesh.castShadow = opts?.preserveCastShadow ? kind !== "emissive" && mesh.castShadow : kind !== "emissive";
       mesh.receiveShadow = false;   // the woodblock programs sample the key shadow themselves
       n++;
     });

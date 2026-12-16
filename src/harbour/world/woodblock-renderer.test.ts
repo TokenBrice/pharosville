@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import {
   atlasMixFor, aizuri, createWoodblockSurface, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags, unpackInkFlags,
@@ -18,6 +18,7 @@ import {
 import {
   aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, emissiveRoleOf, moodWeights, WoodblockMaterials,
 } from "./woodblock-materials";
+import { HarbourMaterials } from "./materials";
 import { DEWS_AIZURI_SAT, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import {
   bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, SUYARI_CREAM, SUYARI_NOTCH, SUYARI_OPACITY, WASHI_SIZE, WoodblockCompositePass,
@@ -296,6 +297,72 @@ describe("woodblock MRT press and tier fallback", () => {
     expect("HB_LITE" in mat.defines).toBe(true);
     expect(mat.glslVersion).toBe(THREE.GLSL3);
     mrt.dispose(); composite.dispose();
+  });
+
+  it("Low clears its own target without a legacy prepass and Pass B keeps shadows enabled", () => {
+    const cam = new THREE.PerspectiveCamera(37, 1.5, 1, 9000);
+    const scene = new THREE.Scene();
+    const mrt = new WoodblockMRTPass(scene, cam);
+    const input = new THREE.WebGLRenderTarget(64, 32);
+    const shadowStates: boolean[] = [];
+    const renderer = {
+      autoClear: true, shadowMap: { enabled: true },
+      getClearColor: vi.fn((out: THREE.Color) => out.setRGB(0.1, 0.2, 0.3)), getClearAlpha: vi.fn(() => 1),
+      setClearColor: vi.fn(), setRenderTarget: vi.fn(), clear: vi.fn(), render: vi.fn(),
+    };
+    renderer.render.mockImplementation(() => { shadowStates.push(renderer.shadowMap.enabled); });
+    const mrtMesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    mrtMesh.material.userData.wbMrt = true;
+    const overlay = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    scene.add(mrtMesh, overlay);
+
+    mrt.setLite(true);
+    const lowTarget = mrt.target;
+    mrt.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(lowTarget.textures).toHaveLength(1);
+    expect(renderer.clear).toHaveBeenCalledExactlyOnceWith(true, true, false);
+    expect(renderer.render).toHaveBeenCalledTimes(2); // Low world pass + blit; no prepass draw
+    expect(renderer.setRenderTarget.mock.calls[0]![0]).toBe(lowTarget);
+    expect(renderer.setRenderTarget.mock.calls.at(-1)![0]).toBe(input);
+    expect(shadowStates).toEqual([true, true]);
+    expect(renderer.shadowMap.enabled).toBe(true);
+    expect(renderer.setClearColor).toHaveBeenLastCalledWith(expect.any(THREE.Color), 1);
+
+    renderer.clear.mockClear(); renderer.render.mockClear(); renderer.setRenderTarget.mockClear(); renderer.setClearColor.mockClear();
+    shadowStates.length = 0;
+    mrt.setLite(false);
+    mrt.render(renderer as unknown as THREE.WebGLRenderer, input);
+    expect(renderer.render).toHaveBeenCalledTimes(3); // Pass A + blit + Pass B overlay
+    expect(shadowStates).toEqual([true, true, true]);
+    expect(renderer.shadowMap.enabled).toBe(true);
+    expect(mrtMesh.visible).toBe(true); expect(overlay.visible).toBe(true);
+    mrt.dispose(); input.dispose();
+  });
+
+  it("apply unregisters legacy StaticDepth contributors and preserves explicit castShadow opt-outs", () => {
+    const uniforms = createWorldUniforms();
+    const harbour = new HarbourMaterials(uniforms), mats = new WoodblockMaterials(uniforms);
+    const kit = harbour.kit(), root = new THREE.Group();
+    const mesh = (name: string) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(), kit);
+      m.name = name; return m;
+    };
+    const tower = mesh("tower"), frame = mesh("mirror_frame"), lamp = mesh("lantern_lamp");
+    tower.castShadow = true; frame.castShadow = false; lamp.castShadow = true;
+    root.add(tower, frame, lamp);
+    for (const m of [tower, frame, lamp]) harbour.staticDepth.add(m);
+    expect(harbour.staticDepth.scene.children).toHaveLength(3);
+    expect(mats.apply(root, { preserveCastShadow: true })).toBe(3);
+    expect(harbour.staticDepth.scene.children).toHaveLength(0);
+    expect(tower.material).toBeInstanceOf(THREE.ShaderMaterial);
+    expect(tower.castShadow).toBe(true);
+    expect(frame.castShadow).toBe(false);
+    expect(lamp.castShadow).toBe(false); // emissive never casts, even when it was explicitly true
+    // without preserveCastShadow the legacy default still assigns arch casters unconditionally
+    const plain = mesh("plain"); plain.castShadow = false;
+    mats.apply(plain);
+    expect(plain.castShadow).toBe(true);
+    mats.dispose(); harbour.dispose();
   });
 
   it("finish uniforms: screen-locked 512² RG8 washi, Atlas mix shared, tooth per tier", () => {

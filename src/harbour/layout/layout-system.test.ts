@@ -50,4 +50,11 @@ describe("?view=waterline on the archipelago", () => {
     const { rig } = await boot("?view=passage");
     expect(rig.mode).not.toBe("rail");
   });
+
+  it.each(["toString", "constructor", "__proto__", "hasOwnProperty"])("ignores inherited preset key %s", async (view) => {
+    const fallback = await boot("");
+    const resolved = await boot(`?view=${view}`);
+    expect(resolved.rig.mode).toBe(fallback.rig.mode);
+    expect(resolved.camera.position.toArray()).toEqual(fallback.camera.position.toArray());
+  });
 });

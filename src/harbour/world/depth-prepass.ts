@@ -113,6 +113,14 @@ export function replaceStaticDepth(sources: readonly THREE.Mesh[], merged: THREE
   registry?.add(merged);
 }
 
+/**
+ * Unregisters a mesh from its static depth registry (e.g. a mesh swapped onto a woodblock program, whose vertex
+ * transform and depth output no longer match the legacy hb_kit predepth proxy).
+ */
+export function removeStaticDepth(mesh: THREE.Mesh): void {
+  owners.get(mesh)?.remove(mesh);
+}
+
 /** Clears once, fills the composer's existing depth attachment, then the colour RenderPass retains it. */
 export class StaticDepthPass extends Pass {
   private readonly unregister: () => void;

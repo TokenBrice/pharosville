@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import { HarbourMaterials } from "./materials";
-import { replaceStaticDepth, StaticDepthPass } from "./depth-prepass";
+import { removeStaticDepth, replaceStaticDepth, StaticDepthPass } from "./depth-prepass";
 import { RETIRED_MAINLAND, retireMainland } from "./island-system";
 import type { EngineContext } from "../engine/types";
 
@@ -52,6 +52,22 @@ describe("static opaque depth registry", () => {
     expect(proxy.visible).toBe(true); expect(proxy.matrixWorld).toEqual(f.source.matrixWorld);
     f.registry.remove(f.source); f.registry.sync(f.world);
     expect(f.registry.scene.children).toHaveLength(0); expect(dispose).toHaveBeenCalledOnce();
+    f.materials.dispose();
+  });
+  it("removeStaticDepth unregisters a contributor and disposes its proxy; unregistered meshes are a no-op", () => {
+    const f = fixture();
+    f.registry.add(f.source);
+    const proxy = f.registry.scene.children[0] as THREE.Mesh;
+    const dispose = vi.spyOn(proxy.material as THREE.Material, "dispose");
+    const other = new THREE.Mesh(new THREE.BoxGeometry(), f.materials.kit());
+    f.group.add(other);
+    removeStaticDepth(other);
+    removeStaticDepth(f.source);
+    expect(f.registry.scene.children).toHaveLength(0);
+    expect(dispose).toHaveBeenCalledOnce();
+    // a re-added contributor registers a fresh proxy
+    f.registry.add(f.source);
+    expect(f.registry.scene.children).toHaveLength(1);
     f.materials.dispose();
   });
   it("invalidates prepared leaf/bare variants together without sharing per-object clipping", () => {

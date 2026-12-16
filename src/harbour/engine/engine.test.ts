@@ -864,6 +864,79 @@ describe("engine preparation and rendered readiness", () => {
       expect(retainedRenderers).toBe(0);
     }
   });
+
+  it("binds post preparation instead of baking the legacy grade LUT on woodblock boot", async () => {
+    const { engine, ctx } = frameEngine();
+    const bindPreparation = vi.fn();
+    const batch: PreparedPrograms = { status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() };
+    Object.assign(engine.post, {
+      woodblock: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
+      bindPreparation, seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }),
+    });
+    Object.assign(engine.preparation, { prepareWorld: vi.fn(async () => batch), adopt: vi.fn() });
+    await engine.init();
+    expect(bindPreparation).toHaveBeenCalledWith(ctx);
+    expect((engine.post as unknown as { prepareGrade: Mock }).prepareGrade).not.toHaveBeenCalled();
+    expect(engine.booted).toBe(true);
+  });
+
+  it("completes teardown and releases every owner when a system or earlier step throws", () => {
+    const { engine, ctx, renderer, composer } = frameEngine();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const removeGlobal = vi.fn(), docRemove = vi.fn();
+    vi.stubGlobal("removeEventListener", removeGlobal);
+    vi.stubGlobal("document", { hidden: false, removeEventListener: docRemove });
+    const canvas = { remove: vi.fn(), removeEventListener: vi.fn() };
+    const properties = new Map<THREE.Material, unknown>();
+    const rendererDispose = vi.fn();
+    Object.assign(renderer, {
+      domElement: canvas, dispose: rendererDispose,
+      properties: { get: (material: THREE.Material) => properties.get(material) },
+    });
+    const composerDispose = vi.fn();
+    Object.assign(composer, { dispose: composerDispose });
+    Object.assign(ctx.assets, { dispose: vi.fn() });
+    const inputDispose = vi.fn();
+    Object.assign(engine, { input: { dispose: inputDispose }, resolution: { removeEventListener: vi.fn() } });
+    const soundDispose = vi.fn(), motionDispose = vi.fn(), materialsDispose = vi.fn();
+    ctx.services.set("sound", { dispose: soundDispose } as never);
+    ctx.services.set("motion", { dispose: motionDispose } as never);
+    ctx.services.set("materials", { dispose: materialsDispose } as never);
+    const prepDispose = vi.fn(() => { throw new Error("prep failed"); });
+    Object.assign(engine.preparation, { dispose: prepDispose });
+    const postDispose = vi.fn(), governorDispose = vi.fn();
+    Object.assign(engine.post, { dispose: postDispose });
+    Object.assign(engine.governor, { dispose: governorDispose });
+    const otherDispose = vi.fn();
+    const broken: WorldSystem = { name: "broken", init() {}, update() {}, dispose() { throw new Error("boom"); } };
+    const other: WorldSystem = { name: "other", init() {}, update() {}, dispose: otherDispose };
+    engine.systems.push(broken, other); engine.ready.add(broken); engine.ready.add(other);
+
+    expect(() => engine.dispose()).not.toThrow();
+    expect(warn).toHaveBeenCalledWith("[harbour] broken dispose failed", expect.any(Error));
+    expect(warn).toHaveBeenCalledWith("[harbour] preparation failed during teardown", expect.any(Error));
+    expect(otherDispose).toHaveBeenCalledOnce();
+    expect(soundDispose).toHaveBeenCalled();
+    expect(motionDispose).toHaveBeenCalledOnce();
+    expect(materialsDispose).toHaveBeenCalledOnce();
+    expect(inputDispose).toHaveBeenCalledOnce();
+    expect(ctx.assets.dispose).toHaveBeenCalledOnce();
+    expect(postDispose).toHaveBeenCalledOnce();
+    expect(governorDispose).toHaveBeenCalledOnce();
+    expect(composerDispose).toHaveBeenCalledOnce();
+    expect(rendererDispose).toHaveBeenCalledOnce();
+    expect(canvas.removeEventListener).toHaveBeenCalledWith("webglcontextlost", engine.onContextLost);
+    expect(canvas.removeEventListener).toHaveBeenCalledWith("webglcontextrestored", engine.onContextRestored);
+    expect(removeGlobal).toHaveBeenCalledWith("resize", engine.onResize);
+    const visibility = (engine as unknown as { onVisibility: () => void }).onVisibility;
+    expect(docRemove).toHaveBeenCalledWith("visibilitychange", visibility);
+    const resolution = (engine as unknown as { resolution: { removeEventListener: Mock } }).resolution;
+    expect(resolution.removeEventListener).toHaveBeenCalledWith("change", engine.onResize);
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(ctx.services.size).toBe(0);
+    expect(() => engine.dispose()).not.toThrow();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+  });
 });
 
 describe("CPU profiler ring", () => {

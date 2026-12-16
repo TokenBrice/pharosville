@@ -246,6 +246,8 @@ export class PostChain {
   private fsrLoad: Promise<boolean> | null = null;
   private fsrReady = false;
   private fsrActive = false;
+  /** The composer's render-resolution DPR while FSR scales it to the display DPR (0 when FSR is off). */
+  private renderDpr = 0;
   private fsrPrepRegistered = false;
   private fsrBatch: { dispose(): void } | null = null;
   private sealed = false;
@@ -345,7 +347,7 @@ export class PostChain {
     if (this.sealed) throw new Error("[harbour] woodblock post must be enabled before the chain is sealed");
     const passes = this.composer.passes as Pass[];
     const render = passes.find((pass) => pass instanceof RenderPass) as RenderPass | undefined;
-    const mrt = new mod.WoodblockMRTPass(this.worldScene, this.cam, this.depthPrepass ?? null);
+    const mrt = new mod.WoodblockMRTPass(this.worldScene, this.cam);
     const composite = new mod.WoodblockCompositePass(mrt, this.cam);
     const paper = mod.createWashiPaperTexture();
     const finish = new mod.WoodblockFinishEffect(paper);
@@ -390,7 +392,7 @@ export class PostChain {
     passes.splice(passes.indexOf(this.scrub), 1);
     passes.splice(passes.indexOf(this.wb ? this.wb.composite : this.main), 0, this.scrub);
     if (this.wb) {
-      // the MRT press runs the static depth prepass into its own attachments
+      // v3 skips the legacy static depth prepass (the MRT press clears its own attachments)
       if (this.depthPrepass) this.depthPrepass.enabled = false;
       this.wbSuperseded = passes.filter((pass) => pass instanceof EffectPass
         && ((pass as unknown as { effects?: Effect[] }).effects ?? []).some((effect) => effect.name === "StaleFogEffect"));
@@ -520,6 +522,7 @@ export class PostChain {
       if (pass !== this.fsrPass) pass.setSize(renderW, renderH);
     }
     this.fsrPass.setResolutions(renderW, renderH, displayW, displayH);
+    this.renderDpr = renderDpr;
     this.fsrActive = true;
     this.syncScreenPass();
     return true;
@@ -528,15 +531,23 @@ export class PostChain {
   /** 0.00 ms bypass at native DPR or `-fsr`: hands screen output cleanly back to FXAA and releases EASU target VRAM. */
   disableFsr(): void {
     this.fsrActive = false;
+    this.renderDpr = 0;
     this.fsrPass?.resetResolutions();
     this.syncScreenPass();
   }
 
+  /** Binds the shared preparation service without baking the legacy 3D grade LUT (woodblock boot calls this). */
+  bindPreparation(ctx: EngineContext): void {
+    this.preparation = ctx.services.get("preparation")!;
+  }
+
   /** The arrival barrier includes a complete, uploaded grade before any frame may reveal. */
   async prepareGrade(ctx: EngineContext): Promise<void> {
-    this.preparation = ctx.services.get("preparation")!;
+    const preparation = ctx.services.get("preparation")!;
+    this.preparation = preparation;
+    if (this.wb) return; // the woodblock composite replaces AgX + the 3D grade LUT
     packGrade(ctx.timeOfDay.grade, this.lutKey);
-    await this.gradeLut.request(ctx.timeOfDay.grade, this.preparation);
+    await this.gradeLut.request(ctx.timeOfDay.grade, preparation);
     this.lutAge = 0;
   }
 
@@ -668,7 +679,8 @@ export class PostChain {
     for (const pass of this.wbSuperseded) pass.enabled = false;
     wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night);
     wb.finish.setNight(night);
-    wb.finish.setDpr(this.renderer.getPixelRatio());
+    // match the compositor's render-resolution buffers, not the FSR display-resolution drawing buffer
+    wb.finish.setDpr(this.renderDpr > 0 ? this.renderDpr : this.renderer.getPixelRatio());
     this.trackKeylines(rig);
   }
 
