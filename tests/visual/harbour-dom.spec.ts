@@ -127,6 +127,14 @@ test("intentional WebGL denial retains the poster, useful status and links @visu
   expect((await new AxeBuilder({ page }).include(".pv-arrival").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
 });
 
+// Keeps the viewport denied for a fixed observation window, then asserts no world request started in it.
+const DENIED_OBSERVATION_MS = 1_000;
+async function expectNoWorldRequestsWhileDenied(page: Page, requests: string[]) {
+  await page.waitForTimeout(DENIED_OBSERVATION_MS);
+  await expect(page.locator(".pharosville-narrow__reason:visible")).toBeVisible();
+  expect(requests).toEqual([]);
+}
+
 for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) test.describe(`${width}×${height} window boundary`, () => {
   test.use({ viewport: { width, height }, contextOptions: { screen: { width: 2560, height: 1440 } } });
   test("admits exactly the sorted size profile and cancels/readmits @visual-dom", async ({ page }, testInfo) => {
@@ -138,7 +146,7 @@ for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) 
     const denied = width < 720 && height < 720 || Math.min(width, height) < 600;
     if (denied) {
       await expect(page.locator(".pharosville-narrow__reason:visible")).toHaveText(/Give this window at least 720×600/);
-      await page.waitForLoadState("networkidle"); expect(requests).toEqual([]);
+      await expectNoWorldRequestsWhileDenied(page, requests);
       await expect(page.locator("#pv-poster")).toHaveCount(0);
     } else {
       await expect(page.getByRole("status")).toContainText(/could not start|graphics features|graphics buffers/, { timeout: 45_000 });
@@ -148,7 +156,9 @@ for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) 
     // Playwright's emulated screen follows the resized viewport, so either denied copy is correct here.
     await expect(page.locator(".pharosville-narrow__reason:visible")).toHaveText(/Give this window at least 720×600|The live harbour needs a larger screen/);
     await expect(page.locator(".pv-world canvas")).toHaveCount(0);
-    requests.length = 0; await page.waitForLoadState("networkidle"); expect(requests).toEqual([]);
+    // Observe from the denial transition for a fresh bounded window: `networkidle` may already be
+    // satisfied by the first navigation and would return before a delayed world fetch could appear.
+    requests.length = 0; await expectNoWorldRequestsWhileDenied(page, requests);
     await page.setViewportSize({ width: 600, height: 720 });
     await expect(page.getByRole("status")).toContainText(/could not start|graphics features|graphics buffers/, { timeout: 45_000 });
     await expect(page.locator("#pv-poster")).toHaveCount(1);

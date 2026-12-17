@@ -48,8 +48,10 @@ changelog and version files.
    and gates `deploy` on `main`). `validate` owns static checks, typecheck,
    lint, and unit/contract tests (`validate:verify`); `build` owns the
    production build, bundle budgets, and `perf:bytes` (`validate:build`);
-   `visual` runs the built artifact's DOM/accessibility/subject-links contract
-   in Chromium and Firefox.
+   `visual` runs the built artifact's GPU-less DOM/accessibility contract
+   (`harbour-dom.spec.ts` + `overlay-accessibility.spec.ts`, 36 tests) in Chromium
+   and Firefox; `subject-links.spec.ts` is `@hardware-required` and runs only as
+   local hardware coverage.
    Required approvals are zero only while the repository has a single
    write-capable collaborator; `npm run check:branch-protection` manually verifies
    a viable review policy and requires approval once another reviewer exists.

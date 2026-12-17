@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_URL = "https://pharosville.pharos.watch";
-export const DEFAULT_PATHS = ["/", "/api/stablecoins", "/api/chains"];
+// `/?sel=` keeps the functions/index.ts HTMLRewriter (recognised selection) path covered.
+export const DEFAULT_PATHS = ["/", "/?sel=ship.usdc-circle", "/api/stablecoins", "/api/chains"];
 
 export const REQUIRED_PERMISSIONS_POLICY_FEATURES = [
   "accelerometer",
@@ -354,10 +355,12 @@ async function main() {
   }
 
   console.log(`Checking security headers for ${base.toString().replace(/\/$/, "")}`);
-  for (const path of DEFAULT_PATHS) {
-    const response = await checkPath(base, path);
-    const contentType = response.headers.get("content-type") ?? "";
-    console.log(`- ${path}: ${response.status} (${contentType})`);
+  // Probe concurrently; allSettled keeps output and the reported error in DEFAULT_PATHS order.
+  const results = await Promise.allSettled(DEFAULT_PATHS.map((path) => checkPath(base, path)));
+  for (const [index, result] of results.entries()) {
+    if (result.status === "rejected") throw result.reason;
+    const contentType = result.value.headers.get("content-type") ?? "";
+    console.log(`- ${DEFAULT_PATHS[index]}: ${result.value.status} (${contentType})`);
   }
 
   console.log("\nSecurity header policy checks passed.");
