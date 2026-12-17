@@ -63,7 +63,20 @@ stone or toe by steepness and shore distance, never per-triangle flips), its
 interior heights clamped to `OUTER_DROP` (0.12 m, the core's drop) below and
 `OUTER_BUMP` (0.55 m) above the core plane and its straight edges on it, so no
 crack opens and no core pokes through; masonry, risers and quay paving keep
-crisp per-face pigments. Under every toe the solid shore is the beach fan 0.12 m
+crisp per-face pigments. Steep natural quads (rise / run over `CLEAVE.steep`,
+the sea cliffs) subdivide at least twice and cleave into flat facets: their new
+stations stand on oblique cleavage planes 0.04-0.55 m over the core (`CLEAVE`,
+biased up into ledges), so the skin never sinks under the core. Ortygia's
+obsidian cliffs are natural ground too, climbing to a narrow bench at ring
+`ORTYGIA_BENCH.cliff` (0.925) under the parapets; Samothrace's cone breaks above
+its first tread into flat treads behind riser pairs (`POLY_TERRACE`, at most
+2.4 m), each tread level with the summit plaza's embankment at its inner lip so
+the embankment never rounds it off, alternate riser quads a Hellenistic
+polygonal-masonry face of two rusticated blocks on a bent joint `POLY_PROUD`
+proud of the core (never ishigaki), the rest crisp two-stone ashlar. A 3 m
+processional stair (`plazaStair`, `PLAZA_STAIR`: one sawtooth ribbon, risers at
+most 0.45 m, treads draped on the skin) climbs from every outer office to its
+monument's top course, Hyperliquid's included. Under every toe the solid shore is the beach fan 0.12 m
 lower and, where the toe stands a metre or more over the sea, the skirt's face
 above the sea (`Mesher.clipTri`); the Stroll Garden's beach and lagoon rim
 carry their own solid courses under the skin. Each monument plaza steps into
@@ -77,10 +90,13 @@ battered ishigaki (`tierPlan`/`tierDraw`: the dressed foot stands 0.6-1.1 m
 proud of the lip, natural runs lean less) under a bevelled moss shoulder and a
 projecting limestone coping curb (`_ornament`), clipped clear of every flight
 landing and closed by end caps; its flights vary tread widths and stones with
-stone cheeks capped at the top. 37 stratified `iwakura` outcrops (2-3 split
-slabs, `_ornament`, after `slab()` in world/garden/grove.ts) anchor the terrace
-corners, flight cheeks, waterfall flanks, the dressed-to-basalt wall
-transitions, the Koi Lagoon's north bank and each outer island's headland.
+stone cheeks capped at the top. Stratified `iwakura` outcrops (1-3 split
+slabs of `IWAKURA_FACETS` sides, `_ornament`, after `slab()` in
+world/garden/grove.ts) anchor the terrace corners, flight cheeks, the
+dressed-to-basalt wall transitions and each outer island's headland, and stand
+in groups where the garden gathers: the waterfall's shoulders on its lip
+(`FALL_SHOULDER`), its flanks and plunge pool, and the Koi Lagoon's north bank
+(each stone with a low companion slab).
 `occlusion.bvh` holds only the solid `_terrain` and `_arch` triangles
 (foliage, lanterns, ornament, windows and relief never steal picks), at least
 `BVH_HEADROOM` (100,000 B) under its 550 KiB budget. It is the quantised v2
@@ -139,8 +155,13 @@ column whose absence lets the core poke through the skin or sink more than
 `CORE_SINK` (0.8 m) under it, ~68 of 118; `CORE_DROP` 0.4 m under the skin and
 never below the waterline), running from the waterline through the strand, the
 wrack line, the memorial ridge (2.3-2.65 m), the irregular crag breaks and the
-~9.5 m crest down to the outer cliff toe. Ten solid basalt outcrops
-(`COVE_BOULDERS`) break the crag line. The
+~9.5 m crest down to the outer cliff toe. The crescent leans (`COVE_LEAN`: a
+first and a phased second harmonic of the bearing on its waterline, width and
+crest, zero on the bay's axis), the north arm a little fuller, broader and
+higher. Fourteen solid basalt outcrops (`COVE_BOULDERS`) break the crag line,
+crown the two bluff jaws and mark the two rocky pine pockets at the crag foot
+(`COVE_PINE_POCKETS`: `POCKET_PINES` wind-bent pines each, the only cove trees
+under the crest). The
 six sea stacks (`COVE_STACKS`, 7-13 m) are solid `_terrain` from the toe at the
 waterline up (one two-tone wall band and a fanned crest cap each, ~126
 triangles, ~7 KB of BVH), so camera collision and picking meet them; the
@@ -148,7 +169,8 @@ submerged sand shelf (-1.5 m) under the bay and every drowned skirt (headland
 and stacks) are `_relief`. `CoveGround` reads that same triangle soup (solid and
 relief), so the layout's heights are the mesh's. The zone polygon (`coveZone`)
 runs 10 m off the outer cliff toe and swells round the two stacks off the
-western cliffs, (-612, -149) and (-629, 4), so every stack lies in it.
+western cliffs, (-612, -149) and (-629, 4), so every stack lies in it; those two
+keep their charted water whatever the lean (`coveStackCentre`).
 
 `composeCove` lays out the cove's contents:
 
@@ -229,18 +251,24 @@ limestone curbs on their open edges, basalt overhangs around the Koi Lagoon,
 a stepped basin rim on 56 segments (`KOI_SEGMENTS`), a dark basalt waterfall
 ledge, gravel paths (`GARDEN_PATHS`: the main walk resampled on a Catmull-Rom
 spline from pavilion to pond to the bridge stair, `openSpline`, and a branch
-leaving it tangent with its corners blended into the main strip), a curved cedar
-footbridge with Bengara rails, a lantern walk and a waterside pavilion.
+leaving it tangent with its corners blended into the main strip), a low
+ishibashi slab bridge (`ISHIBASHI`: five straight cedar-decked slabs on four
+quiet limestone piers, no lacquer), a lantern walk and a waterside cedar
+pavilion with a small warm paper lantern hung inside under its straight eaves
+(`PAVILION_LANTERN`). No Bengara touches the garden or the causeway.
 
 The Heptastadion is a two-tier Ptolemaic aqueduct arcade of seven arches:
 three shore bays (`ARCADE`) each side of the certified 80 m main span (40 m
 crown, `ARCH_RIBS` and the seven `LANTERN_STATIONS` unchanged) with upper-tier
-openings, limestone and ochre voussoirs, spandrel medallions, battered
-faceted cutwater piers on salt-dark stepped toes, string courses and lotus
-corbels, deeper cedar coffers, entrance pylons, a 2.2 m Bengara balustrade
-(`BALUSTRADE`: double handrails, posts every ~2.2 m, brass caps) on both
-sides and 1.35 m scalloped brass lantern cages (`LANTERN_CAGE`) around
-emissive glass. The lattice of niwaki pines, almonds, cypresses, olives and
+openings, limestone and ochre voussoirs stepped +-`VOUSSOIR_STEP` (0.06 m) so
+their radial joints read, an extrados held `ARCHIVOLT_CAP` under the deck,
+spandrel medallions, battered faceted cutwater piers on salt-dark stepped toes,
+a 0.28 m projecting limestone belt course under the parapet (`BELT`), string
+courses and lotus corbels, deeper cedar coffers, entrance pylons, a 2.2 m cedar
+balustrade (`BALUSTRADE`: double handrails, posts every ~2.2 m, every third a
+solid limestone newel under a bronze pigna finial, `NEWEL_EVERY`) on both sides
+and 1.35 m scalloped brass lantern cages (`LANTERN_CAGE`) around emissive glass,
+each hung on a 0.10 m rod (`LANTERN_ROD`) from a cedar-braced corbel. The lattice of niwaki pines, almonds, cypresses, olives and
 autumn fig/pomegranate (`TREE_SPACING` 10 m, planted by `emitFoliage`) is NOT
 baked: each tree becomes one HBVG v1 record in `archipelago-flora.bin` (16 B
 header + 20 B records, the runtime's `parseVegetationInstances` format) over
@@ -272,7 +300,12 @@ their trunks. The Acropolis forum (`FORUM`) dresses the open upper terrace
 east of the Customs crown: three stepped ashlar courses (ochre and limestone
 bands), a sunken reflecting basin under stepped limestone coping, low garden
 parapets, a stoa, a Mint-side lawn parterre and 12 olive/cypress planters;
-`checkForum` keeps all of it at least 1 m off every civic plinth.
+`checkForum` keeps all of it at least 1 m off every civic plinth. The western
+forecourt (`FORECOURT`, carved ornament) runs a dark basalt processional runner
+from the lower stair's head to the Pylon's axis and through its gate, and south
+of the Pylon sets a square limestone reflecting basin round Eratosthenes'
+bronze gnomon on its dial island between two low moss parterres, the court at
+least 65% open paving.
 
 The Shoals rim carries nine low basalt reef stacks (`REEF_STACKS`, 1.8-4.8 m)
 on its far arc only. They are land in the coast SDF (swash-lapped) and solid
@@ -287,7 +320,7 @@ frame right of centre (NDC y 0.78-0.95), the soffit rib keeps at least
 zenith ray, the lower-right quarter is open water, the eye sees the tower,
 lantern and Red Passage water unobstructed, and the rig's 3 m boom sweep is
 clear. The arch soffit's limestone ribs and cedar coffers are framed by carved
-Bengara trim bands (margins and coffer reveals).
+ochre trim bands and deep ashlar coffer reveals.
 
 Niwaki pads are domed `NIWAKI_DOME` (1.6x) deep with a shaded hanging belly
 (`NIWAKI_BELLY`) that shares the crown's rim vertices, on trunks `NIWAKI_TRUNK`

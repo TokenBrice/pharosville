@@ -57,15 +57,25 @@ function hash(seed: number, i: number) {
 
 /** Strand weight: 1 on the sand, 0 on the basalt shore. */
 export const strandAt = (psi: number) => 1 - smooth(COVE.strand, COVE.strand + 0.4, Math.abs(psi));
+/**
+ * P4-07 the crescent's low-order asymmetry: an odd first harmonic and a phased second one in the bearing, zero due
+ * west (the strand's axis), so the north arm swings a little fuller, broader and higher than the south. Amplitudes (m)
+ * of the two harmonics for the waterline, the width and the crest.
+ */
+export const COVE_LEAN = { shore: [2.4, 0.9], width: [2.2, 0.8], crest: [0.8, 0.35] } as const;
+const lean = (psi: number, [a, b]: readonly [number, number]) => a * Math.sin(psi) + b * (Math.sin(2 * psi + 0.5) - Math.sin(0.5));
+/** How far (m) the waterline at bearing psi leans out past Wave 2's crescent. */
+export const coveLean = (psi: number) => lean(psi, COVE_LEAN.shore);
 /** Waterline radius: the horns flare out a little; the basalt shore is jagged. */
 export function shoreAt(psi: number) {
   const rock = 1 - strandAt(psi);
-  return COVE.rIn * (1 + 0.1 * smooth(1.3, COVE.psiMax, Math.abs(psi))) + rock * (1.8 * Math.sin(7.3 * psi + 0.4) + 1.1 * Math.sin(13.1 * psi + 1.7));
+  return COVE.rIn * (1 + 0.1 * smooth(1.3, COVE.psiMax, Math.abs(psi))) + lean(psi, COVE_LEAN.shore)
+    + rock * (1.8 * Math.sin(7.3 * psi + 0.4) + 1.1 * Math.sin(13.1 * psi + 1.7));
 }
 /** Headland width (waterline to outer cliff toe): broad behind the strand, tapering to the horns. */
-export const widthAt = (psi: number) => 12 + 32 * (1 - smooth(0.95, COVE.psiMax, Math.abs(psi))) + 2.5 * Math.sin(5.3 * psi + 0.8);
+export const widthAt = (psi: number) => 12 + 32 * (1 - smooth(0.95, COVE.psiMax, Math.abs(psi))) + 2.5 * Math.sin(5.3 * psi + 0.8) + lean(psi, COVE_LEAN.width);
 /** Crest height: ~9.5 m, rising to the bluff jaws at the horns. */
-const crestAt = (psi: number) => 9.5 + 1.2 * Math.sin(4.1 * psi + 0.3) + 0.8 * Math.sin(9.7 * psi) + 3.2 * smooth(1.45, 1.95, Math.abs(psi));
+const crestAt = (psi: number) => 9.5 + 1.2 * Math.sin(4.1 * psi + 0.3) + 0.8 * Math.sin(9.7 * psi) + 3.2 * smooth(1.45, 1.95, Math.abs(psi)) + lean(psi, COVE_LEAN.crest);
 /** The horns' last metres fall to the sea (the tip column stands at the toe). */
 const taperAt = (psi: number) => 1 - smooth(COVE.psiMax - 0.12, COVE.psiMax, Math.abs(psi));
 
@@ -205,8 +215,16 @@ export const COVE_STACKS: Array<[psi: number, d: number, radius: number, height:
   [2.27, 4, 6.2, 12.5], [-2.29, 3, 6.8, 13], [2.0, -17, 4.2, 7.4], [-1.93, -15, 3.8, 7],
   [0.62, 62, 5.2, 9.5], [-0.38, 60, 4.4, 8.2],
 ];
+/**
+ * A sea stack's centre (world XZ). The jaw and mouth stacks stand off the crescent's horns as they lean (P4-07); the
+ * western pair, out in open sea off the outer cliffs, keep their charted water (the lean moves the shore, not them).
+ */
+export function coveStackCentre(k: number): Vec2 {
+  const [psi, d] = COVE_STACKS[k];
+  return coveAt(psi, d > 30 ? d - lean(psi, COVE_LEAN.shore) : d);
+}
 export function coveStackOutline(k: number): Vec2[] {
-  const [psi, d, r] = COVE_STACKS[k], c = coveAt(psi, d);
+  const [, , r] = COVE_STACKS[k], c = coveStackCentre(k);
   return Array.from({ length: 7 }, (_, i): Vec2 => {
     const t = i * 2 * Math.PI / 7 + 1.3 * k, q = r * (0.8 + 0.28 * Math.abs(hash(53 + k, i)));
     return [+(c[0] + q * Math.cos(t)).toFixed(3), +(c[1] + q * 0.86 * Math.sin(t)).toFixed(3)];
@@ -374,13 +392,27 @@ export function coveMesh(emit: CoveEmit) {
 
 /**
  * Basalt boulder outcrops on the back slope (solid: picking and the camera meet them), in the band between the crag
- * line and the crest: [psi, t (0 the crag line .. 1 the crest), radius (m), height (m)]. Clear of the warden's hut,
- * the memorial arc and the strand.
+ * line and the crest: [psi, t (0 the crag line .. 1 the crest; negative: that far again down the bay side below the
+ * crag line), radius (m), height (m)]. Clear of the warden's hut, the memorial arc and the strand. P4-07: the last four
+ * are the horn boulders crowning the bluff jaws and one stone at the crag foot of each rocky pine pocket.
  */
 export const COVE_BOULDERS: Array<[psi: number, t: number, radius: number, height: number]> = [
   [-1.62, 0.45, 2.1, 1.7], [-1.18, 0.5, 2.6, 2.1], [-0.93, 0.35, 1.7, 1.3], [-0.55, 0.55, 2.4, 1.9], [-0.18, 0.42, 1.9, 1.5],
   [0.21, 0.5, 2.5, 2.2], [0.47, 0.38, 1.6, 1.2], [1.12, 0.5, 2.3, 1.8], [1.38, 0.42, 1.8, 1.4], [1.66, 0.48, 2.0, 1.6],
+  [1.9, -0.5, 2.2, 2.4], [-1.88, -0.6, 2.1, 2.5], [1.28, -0.7, 1.8, 1.5], [-1.24, -0.7, 1.7, 1.4],
 ];
+/**
+ * P4-07 the rocky pine pockets: two hollows on the dry ridge at the crag foot, where the basalt breaks the wind, the
+ * only cove ground under the crest that takes trees (above COVE_POCKET_Y): [psi, d (m inland), radius (m)]. Clear of
+ * the memorial arc, the warden's hut, the props and every wreck.
+ */
+export const COVE_PINE_POCKETS: Array<[psi: number, d: number, radius: number]> = [[1.24, 27, 7], [-1.2, 24, 7]];
+export const COVE_POCKET_Y = 2.6;
+/** Whether a world point lies in one of the rocky pine pockets. */
+export const inPinePocket = ([x, z]: Vec2) => COVE_PINE_POCKETS.some(([psi, d, r]) => {
+  const [cx, cz] = coveAt(psi, d);
+  return Math.hypot(x - cx, z - cz) < r;
+});
 /** Each boulder's footing: centre (world XZ), reach (m) and its five-sided outline at the foot. */
 export function coveBoulders(skin = skinGrid()) {
   return COVE_BOULDERS.map(([psi, t, r], k) => {
