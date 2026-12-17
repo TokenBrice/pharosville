@@ -3,6 +3,7 @@ import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "../engine/mix";
 import { makeRng } from "../engine/rng";
 import { VoicePool } from "../engine/voices";
 import { composeAwakening, CORE_MOVEMENTS } from "./movements-core";
+import { EXT_MOVEMENTS } from "./movements-ext";
 import {
   ALLOWED_MIDI_PCS,
   D3_HZ,
@@ -23,6 +24,7 @@ import { MusicDirector, type CellPlay, type DirectorInput } from "./music-direct
 import {
   admissibleVariants,
   compileCellDetailed,
+  HARMONIC_CEILING_MIDI,
   LEAD_CEILING_MIDI,
   MAX_LANDING_APPROACH,
   MAX_MELODIC_LEAP,
@@ -36,7 +38,7 @@ import {
   type ReedAirTarget,
   type ScheduledNote,
 } from "./score-kit";
-import { AIR_RUN_HARD_MAX_SEC, isUnavailable, MUSIC_POLYPHONY, valleyPipe } from "./sequencer";
+import { AIR_RUN_CAP_SEC, AIR_RUN_HARD_MAX_SEC, AirTimeline, isUnavailable, MUSIC_POLYPHONY, valleyPipe } from "./sequencer";
 
 const STEP = 1.5;
 
@@ -141,7 +143,7 @@ function cellLeaps(notes: readonly ScheduledNote[]): { max: number; cells: numbe
       cells++;
     }
     if (n.orn === "h") continue;
-    if (n.orn === "r" && prev?.orn === "r" && n.t - prev.t < 0.1) continue;
+    if (n.orn === "r" && prev?.orn === "r" && n.t - prev.t <= 2 * ROLL_SPREAD_SEC + 1e-6) continue;
     if (prev) max = Math.max(max, Math.abs(n.midi - prev.midi));
     prev = n;
   }
@@ -268,16 +270,18 @@ describe("score kit", () => {
     variants: [[[1, 1], [2, 1]]],
   };
 
-  it("rolls chords 35 ms apart, keeps the lead at or under A5 unless harmonic, resolves kyu onto the final", () => {
+  it("rolls softened chords 75 ms apart, keeps the lead at or under A5 unless harmonic, resolves kyu onto the final", () => {
     const { notes, landingT, endSec } = compileCellDetailed(cell, 0, 10, 60, MODE_SCALES.dawn, 7, {
       movement: "m", maSec: 5, resolveFinal: true, landingSec: 7,
     });
     const roll = notes.filter((n) => n.orn === "r");
     expect(roll).toHaveLength(3);
+    expect(ROLL_SPREAD_SEC).toBe(0.075);
+    expect((roll[0].vel / cell.vel) ** 1.6).toBeCloseTo(0.67, 6);
     expect(roll[1].t - roll[0].t).toBeCloseTo(ROLL_SPREAD_SEC, 6);
     expect(roll[2].t - roll[1].t).toBeCloseTo(ROLL_SPREAD_SEC, 6);
     for (const n of notes) if (n.orn !== "h") expect(n.midi).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
-    expect(notes.some((n) => n.orn === "h" && n.midi > LEAD_CEILING_MIDI)).toBe(true);
+    expect(notes.some((n) => n.orn === "h" && n.midi + 12 > LEAD_CEILING_MIDI)).toBe(true);
     const last = notes[notes.length - 1];
     expect(relOfMidi(last.midi)).toBe(7);
     expect(last.dur).toBeGreaterThanOrEqual(6);
@@ -285,6 +289,15 @@ describe("score kit", () => {
     expect(endSec).toBeCloseTo(last.t + 7, 6);
     // The ma rest is in seconds, not beats: 1 beat (roll) + 5 s ma before the next note.
     expect(notes.find((n) => n.orn === undefined)?.t).toBeCloseTo(16, 6);
+  });
+
+  it("keeps the sounding octave of pennant variant 20 at or below D7", () => {
+    const pennant = EXT_MOVEMENTS.flatMap((m) => m.ha).find((c) => c.id === "ep-h-pennant")!;
+    const { notes } = compileCellDetailed(pennant, 20, 0, 60, MODE_SCALES.dawn, 0, { movement: "eight-ports", maSec: 1 });
+    const sounding = notes.filter((n) => n.orn === "h").map((n) => n.midi + 12);
+    expect(HARMONIC_CEILING_MIDI).toBe(98);
+    expect(sounding[0]).toBe(91); // G6, folded down from G7
+    expect(Math.max(...sounding)).toBeLessThanOrEqual(HARMONIC_CEILING_MIDI);
   });
 
   it("folds a cell by whole octaves (contour kept) and settles low strays onto D/G/A by step", () => {
@@ -407,6 +420,39 @@ describe("the Awakening", () => {
     expect(landing.t).toBeCloseTo(106, 6);
     expect(notes.find((n) => n.voice === "silkPluck")?.t).toBeGreaterThan(106);
     expect(composeAwakening(42, MODE_SCALES.noon, 0, 120, 100).filter((n) => n.voice === "feltTine")[2].t).toBeCloseTo(103.4, 6);
+  });
+});
+
+describe("music director: rests and cuts", () => {
+  it("opens Layer C and releases the melody mask during a ma inside a cell", () => {
+    const cell: Cell = { id: "pause", voice: "silkPluck", baseOctave: 4, vel: 0.5, tokens: [[0, 1], [null, 1, "ma"], [2, 1]] };
+    const plays: CellPlay[] = [];
+    const director = new MusicDirector(7, [{
+      ...CORE_MOVEMENTS[0], jo: [cell], bpm: 60, rubato: 0, maRangeSec: [4, 4],
+    }], { onCell: (p) => plays.push(p), layerC: true });
+    director.poll(0, 1, calm());
+    const t = plays[0].t;
+    expect(director.poll(t, t + 1, calm()).phraseActive).toBe(true);
+    const rest = director.poll(t + 1, t + 5, calm());
+    expect(rest.phraseActive).toBe(false);
+    expect(rest.frame.phase).toBe("ma");
+    expect(rest.frame.maUntil).toBeCloseTo(t + 5, 8);
+    expect(director.poll(t + 5, t + 6, calm()).phraseActive).toBe(true);
+  });
+
+  it("preserves the start of a continuous air run across a cut and caps its extension", () => {
+    const air = new AirTimeline(makeRng(7));
+    air.add(0, 100, [50, 57], "full");
+    air.add(100, 200, [64], "colour");
+    air.add(230, 260, [50, 57], "full");
+    air.truncate(180);
+    expect(air.runLengthAt(180)).toBe(180);
+    air.add(180, 480, [50, 57], "full");
+    expect(air.runLengthAt(180)).toBe(180);
+    expect(air.at(AIR_RUN_CAP_SEC + 1)).toBeNull();
+    expect(air.runLengthAt(480)).toBeLessThanOrEqual(AIR_RUN_CAP_SEC);
+    air.truncate(0);
+    expect(air.runLengthAt(0)).toBe(0);
   });
 });
 

@@ -39,7 +39,6 @@ export interface AirSegment {
 /** The reed air's on-spans, in time order, never overlapping. Off is the absence of a span. */
 export class AirTimeline {
   private segs: AirSegment[] = [];
-  private runStart = -Infinity;
   private cursor = 0;
 
   constructor(private readonly rng: Rng) {}
@@ -48,17 +47,13 @@ export class AirTimeline {
     return this.segs;
   }
 
-  private push(seg: AirSegment): void {
-    const last = this.segs[this.segs.length - 1];
-    if (!last || seg.start > last.end + 1e-6) this.runStart = seg.start;
-    this.segs.push(seg);
-  }
-
-  /** Length of the unbroken run that is sounding at `t` (0 when the air is off). */
+  /** Include the right endpoint when extending a run. Read the retained segments so cuts cannot leave stale state. */
   runLengthAt(t: number): number {
-    const last = this.segs[this.segs.length - 1];
-    if (!last || last.end < t - 1e-6) return 0;
-    return t - this.runStart;
+    let i = this.segs.length - 1;
+    while (i >= 0 && this.segs[i].start > t) i--;
+    if (i < 0 || this.segs[i].end < t - 1e-6) return 0;
+    while (i > 0 && this.segs[i - 1].end >= this.segs[i].start - 1e-6) i--;
+    return t - this.segs[i].start;
   }
 
   /**
@@ -69,14 +64,12 @@ export class AirTimeline {
     const last = this.segs[this.segs.length - 1];
     let s = last ? Math.max(start, last.end) : start;
     while (end - s >= 0.5) {
-      const prev = this.segs[this.segs.length - 1];
-      const runStart = prev && prev.end >= s - 1e-6 ? this.runStart : s;
-      const capAt = runStart + AIR_RUN_CAP_SEC;
+      const capAt = s - this.runLengthAt(s) + AIR_RUN_CAP_SEC;
       if (end <= capAt) {
-        this.push({ start: s, end, midis, kind });
+        this.segs.push({ start: s, end, midis, kind });
         return;
       }
-      if (capAt - s >= 0.5) this.push({ start: s, end: capAt, midis, kind });
+      if (capAt - s >= 0.5) this.segs.push({ start: s, end: capAt, midis, kind });
       s = capAt + BREATH_REST_SEC[0] + this.rng() * (BREATH_REST_SEC[1] - BREATH_REST_SEC[0]);
     }
   }

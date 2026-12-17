@@ -7,7 +7,7 @@
  * A token is `[degree, beats, mark?]`: degree in the active five-note scale relative to the cell's octave
  * (5 = an octave up), or `null` for a rest. `[null, n, "ma"]` is a phrase-level ma: n × the movement's ma
  * (seconds), not beats. Ornaments: "p" (portamento / bend into the note), "s" (sukui, a scoop from below),
- * "r" (a rolled open chord, 35 ms per string), "h" (a harmonic: may sound above the lead's comfort ceiling).
+ * "r" (a rolled open chord, 75 ms per string), "h" (a harmonic: may sound above the lead's comfort ceiling).
  */
 
 import type { Rng } from "../engine/rng";
@@ -94,8 +94,10 @@ export interface ReedAirTarget {
 export const LEAD_CEILING_MIDI = 81;
 /** Harmonics never above D7. */
 export const HARMONIC_CEILING_MIDI = 98;
-/** A rolled chord's strings, 35 ms apart. */
-export const ROLL_SPREAD_SEC = 0.035;
+/** A rolled chord's strings, 75 ms apart. */
+export const ROLL_SPREAD_SEC = 0.075;
+/** A three-string attack sits 3.5 dB back after the voices' velocity^1.6 law. */
+const ROLL_VELOCITY_SCALE = 0.67 ** (1 / 1.6);
 /** The bamboo flute's lowest comfortable note: D4. */
 export const FLUTE_FLOOR_MIDI = 62;
 /** Kyu landings ring 6–8 s. */
@@ -185,7 +187,7 @@ export function resolveVariant(cell: Cell, variantIdx: number): readonly NoteTok
 /** Keep a note where its voice is comfortable and where the low register stays clean (one note on its own). */
 export function fitRegister(midi: number, voice: VoiceId, orn?: Ornament): number {
   let m = midi;
-  const ceiling = orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI;
+  const ceiling = ceilingOf(orn);
   while (m > ceiling) m -= 12;
   if (voice === "bambooFlute") while (m < FLUTE_FLOOR_MIDI) m += 12;
   while (m < 43) m += 12;
@@ -199,7 +201,8 @@ export const MAX_MELODIC_LEAP = 9;
 export const MAX_LANDING_APPROACH = 7;
 
 const floorOf = (voice: VoiceId): number => (voice === "bambooFlute" ? FLUTE_FLOOR_MIDI : 43);
-const ceilingOf = (orn: Ornament | undefined): number => (orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI);
+// Both the whole-cell shift and individual folds work in written pitch. The voice doubles "h".
+const ceilingOf = (orn: Ornament | undefined): number => (orn === "h" ? HARMONIC_CEILING_MIDI - 12 : LEAD_CEILING_MIDI);
 /** Octave-fold a note into its voice's floor and ceiling only (the low-register rule is settleLow's). */
 const fitRange = (midi: number, voice: VoiceId, orn?: Ornament): number => {
   let m = midi;
@@ -438,9 +441,10 @@ export function compileCellDetailed(
       const k = scale.indexOf(relOfMidi(midi));
       const third = k >= 0 ? degreeToMidi(k + 2, scale, midi - scale[k]) - midi : degreeToMidi(deg + 2, scale, base) - degreeToMidi(deg, scale, base);
       const offsets = landing ? [0, fifthUp, 12] : [0, third, 12];
+      const rollVel = offsets.length >= 3 ? vel * ROLL_VELOCITY_SCALE : vel;
       offsets.forEach((off, k) => {
         const m = k === 0 ? midi : settleLow(fitRegister(midi + off, cell.voice), cell.voice);
-        push(t + k * ROLL_SPREAD_SEC, dur, m, vel * (1 - k * 0.12), "r");
+        push(t + k * ROLL_SPREAD_SEC, dur, m, rollVel * (1 - k * 0.12), "r");
       });
     } else {
       push(t, dur, midi, vel, orn);

@@ -10,7 +10,7 @@ import type { ScheduledNote } from "./music/score-kit";
 import {
   CIVIC_RIPPLE_PRIORITY, DEFAULT_MASTER_GAIN, daySeed, directorInput, KENTO_BAREN_VEL, KENTO_CENTS, KENTO_EASE_AFTER_SEC,
   KENTO_EASE_CENTS, KENTO_RECOVERY_MIN_SEC, Music, MUSIC_CUE_PRIORITY, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
-  MUSIC_RESUME_RESET_MS, type MusicOptions,
+  MUSIC_RESUME_RESET_MS, MUSIC_START_LEAD_SEC, type MusicOptions,
 } from "./music";
 import { RIN_ROOTS } from "./synth/struck-bronze";
 import { silkBankBytes, SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
@@ -77,6 +77,8 @@ function run(ac: Ctx, m: Music, from: number, to: number): void {
 }
 afterEach(async () => {
   for (const m of made.splice(0)) await m.dispose(false);
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -99,6 +101,68 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     expect(awakening[0]!.t).toBeLessThan(0.1);
     expect(awakening.some((n) => n.voice === "feltTine" && n.t <= 3.5)).toBe(true);
     expect(m.nowSounding).not.toBe("");
+  });
+
+  it("schedules Awakening on the first live feed, before the first interval and only once", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    const { ac, m, notes } = music({ manual: false, layerC: false });
+    ac.currentTime = 5;
+    m.set({ hour: 9, rain: 0.5 });
+    m.set({ hour: 9 });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ voice: "baren", isAwakening: true, t: 5 + MUSIC_START_LEAD_SEC });
+    expect(m.nowSounding).toContain("sheltered in rain");
+  });
+
+  it("skips telemetry and melody masking for failed triggers and refused voices", () => {
+    const pool = new VoicePool(() => 0, { cap: 0 });
+    const active: boolean[] = [];
+    const { ac, m, notes } = music({ voices: pool, layerC: false, onPhraseActive: (a) => active.push(a) });
+    const admit = vi.spyOn(pool, "admit");
+    m.registerVoice("baren", () => null);
+    m.step();
+    expect(admit).not.toHaveBeenCalled();
+    expect(notes).toHaveLength(0);
+    run(ac, m, 0.25, 8);
+    expect(admit).toHaveBeenCalled();
+    expect(notes).toHaveLength(0);
+    expect(active).toEqual([false]);
+  });
+
+  it("switches from pluck to held drone at 1.5 seconds of bass", () => {
+    const { ac, m } = music();
+    const play = (m as unknown as { play(n: ScheduledNote): void }).play.bind(m);
+    for (const dur of [1.49, 1.5]) {
+      play({ t: 1, dur, voice: "warmBass", midi: 50, vel: 0.5, isForeground: true, movement: "m", cellId: "bass" });
+    }
+    expect(ac.sources[0].stoppedAt).toBeCloseTo(1 + 1.49 + 2 + 0.005, 6);
+    expect(ac.sources[1].stoppedAt).toBeCloseTo(1 + 1.5 + 0.6 + 0.005, 6);
+  });
+
+  it("cancels pending disconnects and frees the old voices synchronously on replacement or teardown", async () => {
+    vi.useFakeTimers();
+    const ctx = new Ctx(), ac = ctx as unknown as BaseAudioContext, bus = ctx.destination as unknown as AudioNode;
+    const pool = new VoicePool(() => ac.currentTime);
+    const opts = { manual: true, voices: pool };
+    const first = new Music(ac, bus, 7, opts);
+    made.push(first);
+    first.step();
+    expect(pool.size).toBeGreaterThan(0);
+    const fading = first.dispose();
+    expect(vi.getTimerCount()).toBe(1);
+    const second = new Music(ac, bus, 7, opts);
+    made.push(second);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pool.size).toBe(0);
+    expect((first.musicOut as unknown as Node).disconnected).toBe(true);
+    await fading;
+    second.step();
+    const pending = second.dispose();
+    await second.dispose(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pool.size).toBe(0);
+    await pending;
   });
 
   it("plays only exact 3-limit lattice pitches, never late and never all at once", () => {
