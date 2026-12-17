@@ -4,7 +4,10 @@ import layout from "../data/layout.json";
 import type { EngineContext, FrameState } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import type { HarbourMaterials } from "../world/materials";
-import { ARCHIPELAGO_GULLS, archipelagoGullCircles, LifeSystem, V3_DOLPHIN_WATER, V3_PHAROS_WHEEL } from "./life-system";
+import { ARCHIPELAGO_GULLS, archipelagoGullCircles, lagoonPlunge, LifeSystem, type LifeService, V3_DOLPHIN_WATER, V3_PHAROS_WHEEL } from "./life-system";
+import { lagoonFrom } from "./koi";
+import { KOI_LAGOON_LIFT, KoiLagoonSurface } from "../world/koi-lagoon";
+import type { TierPreparationScope } from "../engine/types";
 
 const world = layout as unknown as HarbourLayout;
 const mats = { kit: () => new THREE.MeshStandardMaterial(), track: () => undefined } as unknown as HarbourMaterials;
@@ -21,7 +24,7 @@ function context(over: Partial<HarbourLayout> = {}, tier: "high" | "medium" | "l
   const json = vi.fn(async () => { throw Error("walkways.json must never be fetched on v3"); });
   const scene = new THREE.Scene();
   const ctx = {
-    services, scene, assets: { json, gltf: vi.fn() },
+    services, scene, assets: { json, gltf: vi.fn() }, tierScopes: new Set<TierPreparationScope>(),
     uniforms: { uNight: { value: 1 }, uLamp: { value: 0 } },
     timeOfDay: { hour: 22, clockHour: 22 },
   } as unknown as EngineContext;
@@ -34,18 +37,75 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
   beforeEach(() => { vi.stubGlobal("location", { search: "" }); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it("never fetches walkways.json on v3 and stages gulls, Red Passage dolphins, koi and the cove's lanterns", async () => {
+  it("never fetches walkways.json on v3 and stages gulls, Red Passage dolphins, the koi lagoon and the cove's lanterns", async () => {
     const { ctx, json, scene } = context();
     const sys = new LifeSystem();
     await sys.init(ctx);
     expect(json).not.toHaveBeenCalled();
     expect(scene.children).toContain(sys.group);
-    for (const name of ["life-gulls", "life-dolphins", "life-koi", "cove-toro-nagashi"]) expect(named(sys, name), name).toBeDefined();
+    for (const name of ["life-gulls", "life-dolphins", "life-koi-lagoon", "cove-toro-nagashi"]) expect(named(sys, name), name).toBeDefined();
+    // the submerged 3D koi are retired: the koi are printed on the lagoon's one opaque disc (P2-02)
+    expect(named(sys, "life-koi")).toBeUndefined();
     // no townsfolk, smoke, flags, drift or herds: the v2 walkway life is retired
     expect(sys.group.children.length).toBe(4);
     sys.update(frame(1 / 60), ctx);
     sys.dispose(ctx);
     expect(scene.children).not.toContain(sys.group);
+  });
+
+  it("mounts the Koi Lagoon as one opaque Pass-A disc, a tier scope, printing the garden fall's plunge", async () => {
+    const { ctx } = context({}, "low");
+    const sys = new LifeSystem();
+    await sys.init(ctx);
+    const disc = named(sys, "life-koi-lagoon") as unknown as THREE.Mesh;
+    const mat = disc.material as THREE.ShaderMaterial;
+    expect(mat.name).toBe("hb_wb_koi_lagoon");
+    expect(mat.userData.wbMrt).toBe(true);
+    expect(mat.transparent).toBe(false);
+    expect(mat.depthWrite).toBe(true);
+    // Low starts on the colour-only program
+    expect("HB_LITE" in mat.defines).toBe(true);
+    const scopes = [...ctx.tierScopes!];
+    expect(scopes.some((s) => s instanceof KoiLagoonSurface)).toBe(true);
+    // the disc sits at sea level + the lift, under the lotus pads (+0.07)
+    const y = (disc.geometry.getAttribute("position") as THREE.BufferAttribute).getY(0);
+    expect(y).toBeCloseTo((world.seaLevel ?? 0) + KOI_LAGOON_LIFT, 6);
+    expect(y).toBeLessThan(0.07);
+    // the garden fall plunges into the lagoon: its foam rings are the lagoon's to print
+    expect((mat.uniforms.uKoiPlunge!.value as THREE.Vector4).z).toBe(1);
+    sys.dispose(ctx);
+    expect(ctx.tierScopes!.size).toBe(0);
+    expect(disc.parent).toBeNull();
+  });
+
+  it("finds the plunge only for a fall that lands inside the lagoon", () => {
+    type Island = { id: string; land: Array<{ holes: Array<Array<[number, number]>> }> };
+    const hole = (world as unknown as { islands: Island[] }).islands.find((i) => i.id === "stroll-garden")!.land[0].holes[0];
+    const l = lagoonFrom(hole)!;
+    const garden = world.waterfalls!.find((w) => w.id === "garden")!;
+    expect(lagoonPlunge(l, world.waterfalls)).toEqual([garden.bottom[0], garden.bottom[2]]);
+    expect(lagoonPlunge(l, world.waterfalls!.filter((w) => w.id !== "garden"))).toBeNull();
+    expect(lagoonPlunge(l, undefined)).toBeNull();
+  });
+
+  it("exposes the koi-kiss rings and the tōrō state on the life service (frozen under reduced motion)", async () => {
+    for (const reduced of [false, true]) {
+      const { ctx } = context({}, "high", reduced);
+      const sys = new LifeSystem();
+      await sys.init(ctx);
+      const life = (ctx.services as unknown as Map<string, unknown>).get("life") as LifeService;
+      let seen = 0;
+      for (let k = 0; k < 40 * 30; k++) {
+        sys.update(frame(1 / 30), ctx);
+        const rings = life.koiRipples ?? [];
+        expect(rings.length).toBeLessThanOrEqual(2);
+        seen = Math.max(seen, rings.length);
+      }
+      // 40 s of a moving clock brings a kiss; a held clock never does
+      expect(seen > 0).toBe(!reduced);
+      expect(life.toro).toEqual({ count: 0, clock: 0, releasedAtSec: [] });
+      sys.dispose(ctx);
+    }
   });
 
   it("syncs the life wind service from the live DEWS weather on v3", async () => {
@@ -105,8 +165,8 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     for (let k = 0; k < 60; k++) sys.update(frame(1 / 30), ctx);
     expect(Array.from(g.instanceMatrix.array as Float32Array)).toEqual(Array.from(before));
     expect(named(sys, "life-dolphins")!.visible).toBe(false);
-    const koi = named(sys, "life-koi")!.material as THREE.Material & { onBeforeCompile: unknown };
-    expect(koi.name).toBe("hb_life_koi");
+    const lagoon = named(sys, "life-koi-lagoon")!.material as THREE.ShaderMaterial;
+    expect(lagoon.uniforms.uKoiT!.value).toBe(0);
     sys.dispose(ctx);
   });
 

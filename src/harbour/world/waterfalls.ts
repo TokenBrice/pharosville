@@ -1,17 +1,23 @@
 /**
- * v3 archipelago waterfalls: inland-notch scrolling ribbons that end in soft mist.
+ * v3 archipelago waterfalls: carved jade *taki* (P2-03), inland-notch ribbons that end in soft mist.
  *
  * Each `WaterfallAnchorV3` becomes one opaque ribbon (a free-fall arc from the notch lip `top` to the pool `bottom`,
- * widening a little as it falls) printed as woodblock water: a jade body with cream streaks scrolling down it and a
- * ragged cut edge; it writes the ink buffer as a thin waterfall object so the composite keylines it without boxing.
- * At the inland `mistOrigin` a single translucent billboard of soft mist rises and thins. There are deliberately
- * NO sea-level foam or breaker rings under the falls: the pools are inland, and the sea's own shore treatment
- * stays the only foam in the frame.
+ * widening a little as it falls) printed as a carved woodblock cascade, after Hokusai's and Hiroshige's falls: three or
+ * four parallel strands parted by narrow dark wet-rock gaps, their carved ivory striations lengthening and quickening
+ * as the water falls, one ink-cut highlight at the lip, aeration whitening toward the plunge and crisp concentric
+ * plunge-pool foam rings at the foot (born <= WATERFALL_PLUNGE_RATE per second, painted on the sheet itself: no ring
+ * mesh). Every fall has its own seed (strand count, warp and scroll pace), so the garden and Acropolis falls never
+ * scroll in lockstep; at night the sheet settles under WATERFALL_NIGHT_RUNG × uWbLadderRef (never a glowing white
+ * ribbon). The scroll clock is the caller's MotionClock: under reduced motion the falls hold as a still carved print.
+ * It writes the ink buffer as a thin waterfall object so the composite keylines it without boxing.
+ * At the inland `mistOrigin` a single translucent billboard of soft mist rises and thins (kept quiet; P3-01 owns the
+ * mist cards). There are deliberately NO sea-level foam or breaker rings under the falls: the pools are inland, and
+ * the sea's own shore treatment stays the only foam in the frame.
  */
 import * as THREE from "three";
 import type { WaterfallAnchorV3 } from "../layout/types";
 import { PREPARATION_DEFINES, type TierPreparationScope } from "../engine/types";
-import { WOODBLOCK_TOKENS } from "./woodblock-palette";
+import { WB_FINISHED_BEACON, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "./shaders/woodblock";
 
 export const WATERFALL_SEGMENTS = 24;
@@ -26,9 +32,30 @@ export const MIST_RISE = 0.55;
  */
 export const WATERFALL_NIGHT_VALUE = 0.34;
 export const WATERFALL_STORM_VALUE = 0.62;
+/** Law 4: the sheet's luminance ceiling at full night, a ratio of the finished beacon B (× uWbLadderRef). */
+export const WATERFALL_NIGHT_RUNG = 0.16;
+/** Plunge-pool foam rings: births per second at the foot of each fall (<= 1), each ring living two periods. */
+export const WATERFALL_PLUNGE_RATE = 0.8;
+/** The plunge rings' reach on the sheet, as a share of the fall's lip width. */
+export const WATERFALL_PLUNGE_REACH = 0.62;
+/** The wet-rock gaps parting the strands (strand-space half-width at the lip; they close toward the plunge). */
+export const WATERFALL_GAP = 0.08;
 /** Mist-slate the falls drain toward under a storm (and the moonlit silver they settle into at night). */
 export const WATERFALL_STORM_SLATE = "#5d7480";
 export const WATERFALL_MOON_SILVER = "#9fb3bb";
+
+/** CPU twin of the sheet's night ceiling: WATERFALL_NIGHT_RUNG × B at full night, opening as night² falls away. */
+export function waterfallNightCap(night: number, ladderRef = WB_FINISHED_BEACON): number {
+  const n = Math.min(1, Math.max(0, night));
+  return (WATERFALL_NIGHT_RUNG * ladderRef) / Math.max(n * n, 1e-3);
+}
+
+/** A fall's own seed in [0, 97): its strand count, warp and scroll pace (FNV-1a of its id; decorrelates the falls). */
+export function waterfallSeed(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 9700) / 100;
+}
 
 /** CPU twin of the falls' print value: night dims by mix(1, WATERFALL_NIGHT_VALUE, night), the storm on top. */
 export function waterfallValue(night: number, storm = 0): number {
@@ -106,6 +133,9 @@ void main() {
 }
 `;
 
+/** The falling sheet's vertex program (exported for the compile checks). */
+export const WATERFALL_RIBBON_VERT = RIBBON_VERT;
+
 /** The falling sheet's fragment (exported for its uniform-control-flow and compile checks). */
 export const WATERFALL_RIBBON_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
@@ -114,7 +144,8 @@ layout(location = 1) out vec4 gInk;
 #endif
 in vec2 vUv;
 in vec3 vViewN;
-uniform float uTime, uSeed, uWbExposure, uNight, uStorm;
+uniform float uTime, uSeed, uWbExposure, uNight, uStorm, uWbLadderRef;
+uniform vec2 uSize;   // the sheet's lip width and fall length (m)
 uniform vec3 uWater, uStreak, uShade, uSlate, uMoon;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
@@ -124,19 +155,51 @@ void main() {
   float lane = vUv.x * 14.0;
   float fray = 0.04 + 0.1 * vUv.y * h11(floor(lane) + floor(vUv.y * 9.0) * 3.1);
   bool frayed = vUv.x < fray * h11(floor(vUv.y * 23.0)) || vUv.x > 1.0 - fray * h11(floor(vUv.y * 23.0) + 7.0);
-  // streaks: lanes of cream scrolling down at lane speeds; crisp, broken, printed (no smooth gradients)
-  float speed = 0.55 + 0.45 * h11(floor(lane));
-  float v = vUv.y * 6.0 - uTime * speed * 0.9;
-  float dash = fract(v + h11(floor(lane) + 11.0));
+  // multi-stream taki: three or four strands (this fall's seed), their centre lines warped like a brush and swinging
+  // a little as the water falls; the strand coordinate is continuous, so the gaps stay crisp under the warp
+  float nS = 3.0 + step(0.5, h11(5.0));
+  float warp = 0.16 * sin(vUv.y * (2.2 + h11(9.0)) + h11(13.0) * 6.2832) * (0.35 + vUv.y);
+  float sx = vUv.x * nS + warp;
+  float strand = floor(sx), fx = fract(sx);
+  // carved striations: four gouge lines per strand, each scrolling at its own pace; the dashes lengthen and quicken
+  // downward (v grows as the root of the drop, like free fall), so the cascade accelerates as it falls
+  float line = floor(fx * 4.0) + strand * 4.0;
+  float pace = (0.85 + 0.3 * h11(1.0)) * (0.55 + 0.45 * h11(line));
+  float v = 6.0 * sqrt(vUv.y + 0.02) * (0.8 + 0.4 * h11(line + 3.0)) - uTime * pace * 1.1;
+  float dash = fract(v + h11(line + 11.0));
   float aa = fwidth(v) + 1e-4;
+  float aaS = fwidth(sx) + 1e-4;
+  float aaY = fwidth(vUv.y) + 1e-4;
+  // the plunge: metric distance on the sheet from the foot's centre (the rings' own derivative, taken here)
+  vec2 foot = vec2((vUv.x - 0.5) * uSize.x * (1.0 + ${WATERFALL_SPREAD.toFixed(2)} * vUv.y), (1.0 - vUv.y) * uSize.y * 1.6);
+  float pd = length(foot);
+  float aaR = fwidth(pd) + 1e-4;
   // the fray's cut runs after the last derivative (uniform control flow: fwidth stays defined across every 2×2 quad)
   if (frayed) discard;
   float streak = smoothstep(0.62 - aa, 0.62 + aa, dash) * (1.0 - smoothstep(0.9 - aa, 0.9 + aa, dash));
-  float laneCentre = 1.0 - smoothstep(0.18, 0.32, abs(fract(lane) - 0.5));
+  float laneCentre = 1.0 - smoothstep(0.18, 0.32, abs(fract(fx * 4.0) - 0.5));
   vec3 col = mix(uWater, uStreak, streak * laneCentre * (1.0 - 0.4 * uNight));
-  // shaded flank of the sheet and the lip's light
+  // the narrow dark wet-rock gaps between strands (closing toward the plunge, where the spray joins them)
+  float gapW = ${WATERFALL_GAP.toFixed(2)} * (1.0 - 0.6 * vUv.y);
+  float gap = 1.0 - smoothstep(gapW - aaS, gapW + aaS, min(fx, 1.0 - fx));
+  col = mix(col, uShade * 0.42, 0.85 * gap);
+  // shaded flank of the sheet
   col = mix(col, uShade, 0.28 * smoothstep(0.55, 1.0, abs(vUv.x - 0.5) * 2.0));
-  col = mix(col, uStreak, 0.35 * (1.0 - smoothstep(0.0, 0.06, vUv.y)));
+  // one ink-cut highlight line at the lip, then aeration whitening toward the plunge (not the lip)
+  float lip = 1.0 - smoothstep(0.012, 0.012 + aaY, abs(vUv.y - 0.035));
+  col = mix(col, uStreak, 0.8 * lip);
+  col = mix(col, uStreak, 0.5 * smoothstep(0.72, 1.0, vUv.y) * (0.6 + 0.4 * h11(line + 17.0)));
+  // crisp concentric plunge-pool foam rings at the foot, born <= ${WATERFALL_PLUNGE_RATE.toFixed(1)} / s, spreading and fading
+  float reach = ${WATERFALL_PLUNGE_REACH.toFixed(2)} * uSize.x;
+  float f0 = fract(uTime * ${WATERFALL_PLUNGE_RATE.toFixed(2)} + h11(23.0));
+  float foam = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float u = (f0 + float(k)) * 0.5, w = 1.0 - u;
+    float r = reach * (0.15 + 0.85 * (1.0 - w * w * w));
+    foam = max(foam, w * (1.0 - smoothstep(0.05, 0.05 + 1.5 * aaR, abs(pd - r))));
+  }
+  float churn = 1.0 - smoothstep(0.1 * reach, 0.24 * reach, pd);
+  col = mix(col, uStreak, max(0.75 * foam, 0.65 * churn) * (1.0 - 0.4 * uNight));
   // Law 4 night: the jade-and-ivory sheet settles into moonlit silver at its own value, dimmed ${WATERFALL_NIGHT_VALUE.toFixed(2)}x
   col = mix(col, uMoon * (wbLuma(col) / wbLuma(uMoon)), 0.55 * uNight);
   col *= mix(1.0, ${WATERFALL_NIGHT_VALUE.toFixed(2)}, uNight);
@@ -145,6 +208,9 @@ void main() {
   col *= mix(1.0, ${WATERFALL_STORM_VALUE.toFixed(2)}, uStorm);
   // DEWS aizuri-e: the sheet drains toward Prussian indigo with the band
   col = wbAizuri(col, uAizuriSat);
+  // calibrated night: never above ${WATERFALL_NIGHT_RUNG} B at full night (ratio × uWbLadderRef): never a glowing white ribbon
+  float capY = ${WATERFALL_NIGHT_RUNG.toFixed(2)} * uWbLadderRef / max(uNight * uNight, 1e-3);
+  col *= min(1.0, capY / max(wbLuma(col), 1e-4));
   gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);
 #ifndef HB_LITE
   gInk = wbInkTexel(normalize(vViewN) * (gl_FrontFacing ? 1.0 : -1.0), ${WOODBLOCK_OBJECT_IDS.waterfall.toFixed(1)}, 0.55, 1.0, 0.0, 0.0);
@@ -208,10 +274,13 @@ function lite(material: THREE.ShaderMaterial, on: boolean): void {
   material.needsUpdate = true;
 }
 
-/** The archipelago's falls: one ribbon + one mist card per anchor, in one group. */
+/**
+ * The archipelago's falls: one ribbon + one mist card per anchor, in one group. Every ribbon has its own material (its
+ * own uSeed and size) over ONE shared program: same source, same defines, same cache key.
+ */
 export class Waterfalls implements TierPreparationScope {
   readonly group = new THREE.Group();
-  private readonly ribbon: THREE.ShaderMaterial;
+  private readonly ribbons: THREE.ShaderMaterial[] = [];
   private readonly mists: THREE.ShaderMaterial[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private liveLite = false;
@@ -225,23 +294,32 @@ export class Waterfalls implements TierPreparationScope {
     this.group.name = "archipelago-waterfalls";
     const common = { uTime: this.time, uValue: this.value, uWbExposure: woodblockGlobals.uWbExposure, uNight: this.night, uStorm: this.storm };
     const slate = { value: new THREE.Color(WATERFALL_STORM_SLATE) };
-    this.ribbon = new THREE.ShaderMaterial({
-      name: "hb_wb_waterfall", glslVersion: THREE.GLSL3, vertexShader: RIBBON_VERT, fragmentShader: WATERFALL_RIBBON_FRAG,
-      uniforms: {
-        ...common, uSeed: { value: 0 }, uAizuriSat: woodblockGlobals.uAizuriSat,
-        uWater: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },
-        uStreak: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefIvory) },
-        uShade: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDeepDay) },
-        uSlate: slate, uMoon: { value: new THREE.Color(WATERFALL_MOON_SILVER) },
-      },
-      side: THREE.DoubleSide, fog: false, toneMapped: false,
-    });
+    const pigments = {
+      uWater: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },
+      uStreak: { value: new THREE.Color(WOODBLOCK_TOKENS.shoalsReefIvory) },
+      uShade: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDeepDay) },
+      uSlate: slate, uMoon: { value: new THREE.Color(WATERFALL_MOON_SILVER) },
+    };
     const quad = new THREE.PlaneGeometry(1, 1);
     this.geometries.push(quad);
     anchors.forEach((a, i) => {
       const g = waterfallRibbonGeometry(a);
       this.geometries.push(g);
-      const sheet = new THREE.Mesh(g, this.ribbon);
+      const f = waterfallFrame(a);
+      const ribbon = new THREE.ShaderMaterial({
+        name: "hb_wb_waterfall", glslVersion: THREE.GLSL3, vertexShader: RIBBON_VERT, fragmentShader: WATERFALL_RIBBON_FRAG,
+        uniforms: {
+          ...common, ...pigments, uAizuriSat: woodblockGlobals.uAizuriSat, uWbLadderRef: woodblockGlobals.uWbLadderRef,
+          // this fall's own seed (strands, warp, pace): never in lockstep with another fall
+          uSeed: { value: waterfallSeed(a.id) },
+          uSize: { value: new THREE.Vector2(a.widthM, Math.hypot(f.run.length(), f.drop)) },
+        },
+        side: THREE.DoubleSide, fog: false, toneMapped: false,
+      });
+      ribbon.userData.wbMrt = true;
+      ribbon.customProgramCacheKey = () => `hb_wb_waterfall_${this.targetLite() ? 1 : 0}`;
+      this.ribbons.push(ribbon);
+      const sheet = new THREE.Mesh(g, ribbon);
       sheet.name = `waterfall-${a.id}`;
       sheet.castShadow = false;
       sheet.receiveShadow = false;
@@ -264,14 +342,12 @@ export class Waterfalls implements TierPreparationScope {
       mist.renderOrder = 2;
       this.group.add(mist);
     });
-    this.ribbon.userData.wbMrt = true;
     for (const material of this.materials) {
       (material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines(material);
     }
-    this.ribbon.customProgramCacheKey = () => `hb_wb_waterfall_${this.targetLite() ? 1 : 0}`;
   }
 
-  get materials(): readonly THREE.ShaderMaterial[] { return [this.ribbon, ...this.mists]; }
+  get materials(): readonly THREE.ShaderMaterial[] { return [...this.ribbons, ...this.mists]; }
 
   private targetLite(): boolean { return this.preparationLite ?? this.liveLite; }
 
@@ -307,5 +383,7 @@ export class Waterfalls implements TierPreparationScope {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     this.geometries.length = 0;
+    this.ribbons.length = 0;
+    this.mists.length = 0;
   }
 }
