@@ -1,6 +1,8 @@
 /**
  * Voice pool: every sounding voice is admitted here, so the engine never exceeds VOICE_CAP and never leaks
- * nodes. Lanes have budgets (VOICE_LANES); ceremonial cues may borrow idle music/world capacity. When full,
+ * nodes. Lanes have budgets (VOICE_LANES); ceremonial cues may borrow idle music/world capacity, and the world
+ * may borrow idle MUSIC capacity (with the music off, the ambience has up to 13 world voices), which the music
+ * takes back (stealing a borrowed world voice) the moment it needs its own share. When full,
  * the lowest-priority, oldest voice (of priority ≤ the newcomer) is stolen with a 30 ms fade. A voice's
  * primary source `onended` disconnects every node it owns, and `sweep` is the watchdog for anything that
  * outlives `expectedEnd + 2 s`.
@@ -63,9 +65,19 @@ export class VoicePool {
   }
   voices(): Voice[] { return [...this.active.values()]; }
 
-  private canBorrow(): boolean {
+  /** Music and world capacity in use, counting ceremonial voices borrowed beyond their own budget. */
+  private sharedInUse(): number {
     const overflow = Math.max(0, this.laneCount("ceremonial") - this.lanes.ceremonial);
-    return this.laneCount("music") + this.laneCount("world") + overflow < this.lanes.music + this.lanes.world;
+    return this.laneCount("music") + this.laneCount("world") + overflow;
+  }
+
+  private canBorrow(): boolean {
+    return this.sharedInUse() < this.lanes.music + this.lanes.world;
+  }
+
+  /** The world may borrow only the music's idle seats (never the ceremonial or ui shares). */
+  private canWorldBorrow(): boolean {
+    return this.canBorrow() && this.laneCount("world") < this.lanes.world + this.lanes.music - this.laneCount("music");
   }
 
   private victim(pool: Iterable<Voice>, maxPriority: number): Voice | null {
@@ -81,8 +93,14 @@ export class VoicePool {
   admit(spec: VoiceSpec): Voice | null {
     const laneFull = this.laneCount(spec.lane) >= this.lanes[spec.lane];
     const totalFull = this.active.size >= this.cap;
-    const borrow = laneFull && !totalFull && spec.lane === "ceremonial" && this.canBorrow();
-    if ((laneFull && !borrow) || totalFull) {
+    const borrow = laneFull && !totalFull
+      && ((spec.lane === "ceremonial" && this.canBorrow()) || (spec.lane === "world" && this.canWorldBorrow()));
+    // the music reclaims a seat the world borrowed: the oldest, quietest borrowed world voice yields
+    if (spec.lane === "music" && !laneFull && this.laneCount("world") > this.lanes.world && !this.canBorrow()) {
+      const v = this.victim([...this.active.values()].filter((x) => x.lane === "world"), Infinity);
+      if (v) this.steal(v);
+    }
+    if ((laneFull && !borrow) || this.active.size >= this.cap) {
       // ceremonial steals globally (it outranks everything); other lanes steal within themselves when full
       const global = spec.lane === "ceremonial" || !laneFull;
       const pool = global ? this.active.values() : [...this.active.values()].filter((v) => v.lane === spec.lane);
@@ -153,6 +171,25 @@ export class VoicePool {
   retractLane(lane: VoiceLane, fadeSec = 0.5): number {
     let n = 0;
     for (const v of [...this.active.values()]) if (v.lane === lane) { this.fade(v, fadeSec); n++; }
+    return n;
+  }
+
+  /** Fades out every voice in these lanes (the ambience pausing leaves the music's own voices alone). */
+  retractLanes(lanes: readonly VoiceLane[], fadeSec = 0.5): number {
+    let n = 0;
+    for (const v of [...this.active.values()]) if (lanes.includes(v.lane)) { this.fade(v, fadeSec); n++; }
+    return n;
+  }
+
+  /** Stops and releases every voice of these lanes at once, active or still fading (see releaseAll). */
+  releaseLanes(lanes: readonly VoiceLane[]): number {
+    let n = 0;
+    for (const v of [...this.active.values(), ...this.retiring.values()]) {
+      if (!lanes.includes(v.lane)) continue;
+      try { v.source?.stop(); } catch { /* never started / already stopped */ }
+      this.release(v);
+      n++;
+    }
     return n;
   }
 

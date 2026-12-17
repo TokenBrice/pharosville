@@ -285,6 +285,8 @@ export function beamBreathPeak(reach: number, lit: boolean, night: number, fog: 
 const wrapPi = (a: number) => a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
 /** The breath foresees a crossing this far (s) ahead: two 4 Hz readings, so one late reading misses none. */
 const BEAM_AHEAD = 0.5;
+/** Stale-data fog at or above this is TRUE staleness (the music's stale veil). */
+export const STALE_FOG = 0.35;
 /** Below this turn across the camera (rad/s) the beam is held (reduced motion): no crossing, no breath. */
 const BEAM_TURNING = 0.05;
 
@@ -409,16 +411,20 @@ export class Feeder {
     const civic = ctx.services.get("civic");
     const civicPlots = (civic as { plots?: PlotMap } | undefined)?.plots;
     const mintRaw = civic?.levels?.mint ?? civic?.mintRate;
+    const reduced = !!ctx.services.get("motion")?.reduced;
+    // TRUE staleness only (the fog has risen or the truth says stale): data not loaded yet is not "stale"
+    const stale = fog >= STALE_FOG || model?.truth?.stablecoins?.state === "stale";
+    const calmPsi = psiLit && !reduced && (psi?.band === "BEDROCK" || psi?.band === "STEADY");
     const inputs: Partial<AmbienceInputs> = {
       zoom: Math.sqrt(zoom), fog, night: ctx.uniforms.uNight.value, hour: ctx.timeOfDay.hour, clock: ctx.timeOfDay.clockHour,
       sea: seaAvailable && sea ? [sea.x, sea.y, sea.z, sea.w] : NEUTRAL_SEA, seaAvailable,
-      pegCurrent, psiLit,
+      pegCurrent, psiLit, stale, calmPsi,
       mintRate: clamp01(mintRaw ?? 0), mintAvailable: false,
       burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic),
       fire: 0, firePan: 0,
       waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
       ...weatherInputs(weather, ctx.services.get("season"), wind, wetU),
-      reduced: !!ctx.services.get("motion")?.reduced,
+      reduced,
       lean: ctx.services.get("quality")?.tier === "low",
       attention: attentionFor(idleSec),
     };
@@ -516,11 +522,14 @@ export class Feeder {
       const m3 = S.monument.length ? nearest3(S.monument, 140) : null;
       if (m3) { inputs.monument = m3.near; inputs.monumentPan = m3.pan; }
     }
+    this.beam(amb, inputs);
+    // the foreseen beam crossing (the music's kyu and its Awakening may land on it)
+    const now = amb.ac.currentTime;
+    inputs.nextBeamAt = Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null;
     amb.set(inputs);
     this.last = inputs;
     this.listen();
     if (L) this.passing(amb, !!inputs.reduced);
-    this.beam(amb, inputs);
     this.frontThunder(amb, weather?.state?.front, !!inputs.reduced);
     return inputs;
   }

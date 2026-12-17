@@ -33,7 +33,7 @@ import { createLowpass } from "./engine/filters";
 import type { CueGovernor, CueTier } from "./engine/governor";
 import type { AudioTaps } from "./engine/graph";
 import type { LimiterMode } from "./engine/limiter";
-import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, type BalanceMode, type OutputMode, type VoiceLane } from "./engine/mix";
+import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type OutputMode, type VoiceLane } from "./engine/mix";
 import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
 import { place } from "./engine/spatial";
 import type { VoicePool } from "./engine/voices";
@@ -146,6 +146,15 @@ export interface AmbienceInputs {
   townBack: number;
   /** the visitor's attention 1 … 0 after a few idle minutes (the ten-minute settle: quieter, sparser) */
   attention: number;
+  /**
+   * TRUE staleness: the stale-data fog has risen (≥ 0.35) or the stablecoin truth itself is stale (never "not
+   * loaded yet"). Optional for older literal callers; DEFAULTS: false.
+   */
+  stale?: boolean;
+  /** the audio time of the next foreseen beam crossing, null when none is foreseen (DEFAULTS: null) */
+  nextBeamAt?: number | null;
+  /** a lit, current PSI lamp in a calm band (BEDROCK / STEADY), motion not reduced (DEFAULTS: false) */
+  calmPsi?: boolean;
 }
 
 export const NEUTRAL_SEA: AmbienceInputs["sea"] = [0.1, 0.35, 0, 0.8];
@@ -161,6 +170,7 @@ export const DEFAULTS: Readonly<AmbienceInputs> = {
   burn: 0, burnPan: 0, burnBack: 0, burnRate: 0, cove: 0, covePan: 0,
   waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
   precipGate: 0, recovery: false, dewsKnown: false, psiLit: false, pegCurrent: false,
+  stale: false, nextBeamAt: null, calmPsi: false,
 };
 
 export interface AmbienceOptions {
@@ -218,13 +228,21 @@ export const NEAR_THUNDER_KM = 6;
 export const SOFTEN_DB = -9;
 /** The beds are calibrated against NOISE_RMS 0.18; the pool's loops are 0.2: this trim restores their level. */
 export const BED_TRIM = BED_NOISE_RMS / POOL_NOISE_RMS;
-/** The music's level into its bus (the legacy master's 0.63, so the music keeps its place over the beds). */
-const MUSIC_TRIM = 0.63;
 /**
- * The lane shares of the engine's one voice pool (they sum to VOICE_CAP): the music (Phase 2A) holds its eight,
- * the world five, the UI two and the ceremonial cues five (which may borrow idle music and world capacity).
+ * The music's level into its bus: unity. (The legacy master's 0.63 is retired: Ink & Air sets its own level with
+ * the Music's DEFAULT_MASTER_GAIN, calibrated against the ambience over 180–240 s.)
  */
-export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = { music: 8, world: 5, ui: 2, ceremonial: 5 };
+export const MUSIC_TRIM = 1;
+/** The ambience's output trim (+0.8 dB): the calm scene sits at ≈ −32.2 LUFS, inside −33 ± 1.5. */
+export const AMBIENCE_TRIM_DB = 0.8;
+export const AMBIENCE_TRIM = dbToGain(AMBIENCE_TRIM_DB);
+/**
+ * The lane shares of the engine's one voice pool: the engine's own VOICE_LANES (music 8, world 5, ui 2,
+ * ceremonial 5). Ceremonial cues may borrow idle music and world capacity; the world may borrow idle music seats.
+ */
+export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = VOICE_LANES;
+/** The ambience's own voice lanes: pausing or trimming it never touches the music's voices. */
+export const AMBIENCE_LANES: readonly VoiceLane[] = ["world", "ceremonial", "ui"];
 /** The droplet loop's PCM (the beds bake it once). */
 export const DROPLET_BYTES = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
 /** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
@@ -454,7 +472,7 @@ export class Ambience {
     });
 
     const gain = (v: number) => { const g = ac.createGain(); g.gain.value = v; return g; };
-    this.ambGate = gain(1); this.ambGate.connect(graph.input.ambience);
+    this.ambGate = gain(AMBIENCE_TRIM); this.ambGate.connect(graph.input.ambience);
     this.ambIn = gain(1); this.ambIn.connect(this.ambGate);
     this.bedTrim = gain(BED_TRIM); this.bedTrim.connect(this.ambIn);
     this.cueGate = gain(1); this.cueGate.connect(graph.input.cue);
@@ -501,11 +519,13 @@ export class Ambience {
     this.engine.graph.setPocket(active ? 1 : 0, at);
   }
   /**
-   * The music's current formant (Hz), for a bed that may later carve around it. Phase 2A keeps it only as a
-   * hint: no bed reads it yet.
+   * The music's current formant (Hz): the Matsukaze pine-wind formant follows it (scale-locked), so the wind
+   * sings in the music's key. null (or a bad value) returns the beds to their own D6 / A6 formant.
    */
   setMusicFormantHz(hz: number): void {
-    if (!this.disposed) this.musicFormantHz = Number.isFinite(hz) && hz > 0 ? hz : null;
+    if (this.disposed) return;
+    this.musicFormantHz = Number.isFinite(hz) && hz > 0 ? hz : null;
+    if (this.beds && !this.paused) this.beds.update(this.bedInputs(), this.ac.currentTime);
   }
   setVolumeStep(step: number): void { if (!this.disposed) this.engine.graph.setVolumeStep(step); }
   setBalance(mode: BalanceMode): void { if (!this.disposed) this.engine.graph.setBalance(mode); }
@@ -520,7 +540,10 @@ export class Ambience {
       p.setTargetAtTime(on ? 1 : 0, t, 0.08);
     };
     glide(this.musicGate.gain, gates.music);
-    glide(this.ambGate.gain, gates.ambience);
+    if (gates.ambience !== undefined) {
+      this.ambGate.gain.cancelScheduledValues(t);
+      this.ambGate.gain.setTargetAtTime(gates.ambience ? AMBIENCE_TRIM : 0, t, 0.08);
+    }
     glide(this.cueGate.gain, gates.cue);
   }
   /** Soften sudden sounds: thunder and bells step down SOFTEN_DB. */
@@ -566,13 +589,15 @@ export class Ambience {
 
   /**
    * Pause JS work and discard pending event cues; beds and deadlines keep their audio clock. The engine's
-   * sliced builds stop too, and every one-shot still sounding (a bell's or a roll's tail) is faded over 30 ms
-   * and then released outright: nothing resumes minutes later on a frozen clock or pins a lazy clip's PCM.
+   * sliced builds stop too, and every ambience one-shot still sounding (a bell's or a roll's tail; the world,
+   * ceremonial and ui lanes, never the music's) is faded over 30 ms and then released outright: nothing resumes
+   * minutes later on a frozen clock or pins a lazy clip's PCM.
    */
   pause(): void {
     if (!this.disposed) {
       this.engine.pause();
-      this.voices.retractAll(PAUSE_RETRACT_SEC);
+      // the ambience's own lanes only: the music pauses (and releases) its voices itself
+      this.voices.retractLanes(AMBIENCE_LANES, PAUSE_RETRACT_SEC);
       if (this.releaseTimer === null) {
         // a suspended (or offline) clock will not run the fade: release at once; a running one after the fade
         if (this.manual || this.ac.state !== "running") this.releaseVoices();
@@ -593,10 +618,10 @@ export class Ambience {
     }
   }
 
-  /** Stop and release every one-shot voice now (the beds stay). */
+  /** Stop and release every ambience one-shot now (the beds stay; the music's lane is the music's own). */
   private releaseVoices(): void {
     if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
-    this.voices.releaseAll();
+    this.voices.releaseLanes(AMBIENCE_LANES);
   }
 
   /** Resume once, preserving partially synthesised clips, deadlines and the beds; no backlog of cues. */
@@ -694,6 +719,7 @@ export class Ambience {
       burn: I.burn, burnPan: I.burnPan, burnRate: I.burnRate,
       fire: I.fire, firePan: I.firePan,
       fog: I.fog, night: I.night, storm: I.storm, zoom: I.zoom, reduced: I.reduced, lean: I.lean,
+      ...(this.musicFormantHz !== null ? { formantHz: this.musicFormantHz } : {}),
     };
   }
 

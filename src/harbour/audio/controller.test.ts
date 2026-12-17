@@ -258,20 +258,27 @@ describe("harbour music: what the controller tells the director", () => {
   it("maps the feed's hour, seasons, weather and data truth onto the director's inputs", () => {
     const m = musicStateOf({
       hour: 18.5, night: 0.4, spring: 0.1, summer: 0.2, autumn: 0.7, winter: 0, storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1,
-      attention: 0.5, dewsKnown: true, psiLit: true, pegCurrent: true, reduced: true,
+      attention: 0.5, dewsKnown: true, psiLit: true, pegCurrent: true, seaAvailable: true, stale: false, nextBeamAt: 42.5,
+      calmPsi: true, reduced: true,
     });
     expect(m).toEqual({
       hour: 18.5, night: 0.4, seasons: [0.1, 0.2, 0.7, 0], storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1, attention: 0.5,
-      dewsKnown: true, psiLit: true, stale: false, reduced: true,
+      dewsKnown: true, psiLit: true, seaAvailable: true, stale: false, nextBeamAt: 42.5, calmPsi: true, reduced: true,
     });
-    expect(directorInput(m)).toMatchObject({ hour: 18.5, seasons: [0.1, 0.2, 0.7, 0], stale: false });
+    expect(directorInput(m)).toMatchObject({
+      hour: 18.5, seasons: [0.1, 0.2, 0.7, 0], stale: false, seaAvailable: true, nextBeamAt: 42.5, calmPsi: true,
+    });
   });
 
-  it("reads stale when the fog veils the data or the peg reading is not current", () => {
-    expect(musicStateOf({ fog: 0.35, pegCurrent: true }).stale).toBe(true);
-    expect(musicStateOf({ fog: 0, pegCurrent: false }).stale).toBe(true);
-    expect(musicStateOf({}).stale).toBe(true);
-    expect(musicStateOf({ fog: 0.2, pegCurrent: true }).stale).toBe(false);
+  it("forwards TRUE staleness only: fog alone or a peg reading not yet current is not a stale veil", () => {
+    // the feed decides staleness (fog ≥ 0.35 or stale truth); the controller no longer re-derives it from fog or peg
+    expect(musicStateOf({ stale: true }).stale).toBe(true);
+    expect(musicStateOf({ fog: 0.35, pegCurrent: true }).stale).toBe(false);
+    expect(musicStateOf({ fog: 0, pegCurrent: false }).stale).toBe(false);
+    expect(musicStateOf({}).stale).toBe(false);
+    // …but missing readings still shelter the music (as "awaiting readings"), and a beam is never invented
+    expect(musicStateOf({})).toMatchObject({ dewsKnown: false, psiLit: false, seaAvailable: false, nextBeamAt: null, calmPsi: false });
+    expect(musicStateOf({ dewsKnown: true, psiLit: true, seaAvailable: false }).seaAvailable).toBe(false);
   });
 
   it("the speaker's one click opens the music, except for an active ambience-only visitor", () => {

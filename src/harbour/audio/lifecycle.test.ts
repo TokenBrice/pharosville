@@ -7,7 +7,7 @@ import { ClipBank } from "./bank";
 import { AudioBeds } from "./beds/audio-beds";
 import type { ClipKind } from "./dsp";
 import { Feeder } from "./feed";
-import { Music, MUSIC_WEATHER_GAIN } from "./music";
+import { DEFAULT_MASTER_GAIN, Music } from "./music";
 import { SEA_STATES } from "../ocean/waves";
 import { CLOSE_AFTER_MS, getSoundController, STOP_FADE_MS, TRIM_AFTER_MS, type SoundController } from "./controller";
 
@@ -866,22 +866,19 @@ describe("harbour music: its own scheduler", () => {
     } finally { await music.dispose(false); }
   });
 
-  it("automates the music gain only when the weather's −2 dB target changes, and never mutes", async () => {
+  it("never automates the music gain with the weather (the director's −2 dB shelter trim is the only one)", async () => {
     const ac = new AudioContextStub(), music = new Music(audioContext(ac), new AudioNodeStub() as unknown as AudioNode, 7);
     const gain = music.musicOut.gain as unknown as AudioParamStub;
     try {
       vi.advanceTimersByTime(1000);
       expect(gain.setTargetAtTime).not.toHaveBeenCalled();
-      expect(gain.value).toBe(1);
+      expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
       music.set({ storm: 1, rain: 1 });
       vi.advanceTimersByTime(1000);
-      expect(gain.setTargetAtTime).toHaveBeenCalledOnce();
-      expect(gain.setTargetAtTime.mock.calls[0]![0]).toBeCloseTo(MUSIC_WEATHER_GAIN, 6);
-      expect(gain.setTargetAtTime.mock.calls[0]![0]).toBeGreaterThan(0.79);
       music.set({ storm: 0, rain: 0 });
       vi.advanceTimersByTime(1000);
-      expect(gain.setTargetAtTime).toHaveBeenCalledTimes(2);
-      expect(gain.setTargetAtTime.mock.calls[1]![0]).toBe(1);
+      expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
     } finally { await music.dispose(false); }
   });
 

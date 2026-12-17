@@ -2,13 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
-  Ambience, BED_TRIM, BREATH, BREATH_PEAK, BREATH_SEC, HORN_FOG, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET,
-  SOFTEN_DB, type AmbienceInputs, type AmbienceOptions,
+  AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, BED_TRIM, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
+  HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SOFTEN_DB, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
-import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP } from "./engine/mix";
+import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
+import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { Feeder } from "./feed";
 import { MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
@@ -610,5 +611,94 @@ describe("harbour music: Ink & Air sits above the sea's low roar (E34)", () => {
       }
     }
     expect(midis.length).toBeGreaterThan(100);
+  });
+});
+
+describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's formant)", () => {
+  const spec = (ac: Ctx, lane: VoiceLane, priority = 1, startedAt = 0) => {
+    const source = ac.createBufferSource(), gainNode = ac.createGain();
+    return {
+      lane, priority, startedAt, expectedEnd: startedAt + 5, gainNode: gainNode as unknown as GainNode,
+      nodes: [source] as unknown as AudioNode[], source: source as unknown as AudioScheduledSourceNode,
+    };
+  };
+
+  it("retires the legacy 0.63 music trim (+4.0 dB) and lifts the ambience's output +0.8 dB", () => {
+    const { amb, g } = ambience();
+    expect(MUSIC_TRIM).toBe(1);
+    expect(asNode(amb.musicIn()).gain.value).toBe(1);
+    expect(20 * Math.log10(1 / 0.63)).toBeCloseTo(4.0, 1);
+    expect(AMBIENCE_TRIM_DB).toBe(0.8);
+    expect(g.ambGate.gain.value).toBeCloseTo(dbToGain(0.8), 9);
+    amb.setModeGates({ ambience: false });
+    expect(g.ambGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 0, expect.any(Number));
+    amb.setModeGates({ ambience: true });
+    expect(g.ambGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(AMBIENCE_TRIM, 0, expect.any(Number));
+  });
+
+  it("uses the engine's own lane budgets (one source of truth)", () => {
+    const { amb } = ambience();
+    expect(HARBOUR_VOICE_LANES).toBe(VOICE_LANES);
+    expect(amb.engine.voices.lanes).toEqual(VOICE_LANES);
+    expect(AMBIENCE_LANES).toEqual(["world", "ceremonial", "ui"]);
+  });
+
+  it("pausing the ambience retracts and releases only its own lanes, never the music's voices", () => {
+    const { ac, amb } = ambience();
+    const pool = amb.engine.voices;
+    const music = pool.admit(spec(ac, "music", 1.5))!, world = pool.admit(spec(ac, "world"))!;
+    const cer = pool.admit(spec(ac, "ceremonial", 3))!, ui = pool.admit(spec(ac, "ui", 0))!;
+    amb.pause();
+    expect(world.released && cer.released && ui.released).toBe(true);
+    expect(music.released).toBe(false);
+    expect(pool.laneCount("music")).toBe(1);
+    expect(asNode(music.gainNode).gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    amb.trim();
+    expect(music.released).toBe(false);
+  });
+
+  it("forwards the music's formant into the beds (the pine wind sings in the music's key)", () => {
+    const { amb, g } = ambience();
+    const update = vi.spyOn(g.beds!, "update");
+    amb.setMusicFormantHz(1174.66 * 0.75);
+    expect(amb.musicFormantHz).toBeCloseTo(880.995, 3);
+    expect(update.mock.calls.at(-1)![0].formantHz).toBeCloseTo(880.995, 3);
+    amb.setMusicFormantHz(Number.NaN);
+    expect(amb.musicFormantHz).toBeNull();
+    expect(update.mock.calls.at(-1)![0].formantHz).toBeUndefined();
+  });
+
+  it("defaults the new truth inputs safely: not stale, no beam foreseen, no calm PSI", () => {
+    expect(DEFAULTS).toMatchObject({ stale: false, nextBeamAt: null, calmPsi: false });
+  });
+
+  it("lets the world borrow idle music seats (13 with the music off), and the music takes them back, never past 20", () => {
+    const ac = new Ctx();
+    const pool = new VoicePool(() => ac.currentTime);
+    for (let i = 0; i < VOICE_LANES.world + VOICE_LANES.music; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(13);
+    // the 14th world voice steals within the world (no more borrowing), never grows the lane
+    expect(pool.admit(spec(ac, "world", 2, 20))).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(13);
+    // ceremonial and ui keep their own shares
+    for (let i = 0; i < VOICE_LANES.ceremonial; i++) expect(pool.admit(spec(ac, "ceremonial", 3, 30 + i))).not.toBeNull();
+    for (let i = 0; i < VOICE_LANES.ui; i++) expect(pool.admit(spec(ac, "ui", 0, 40 + i))).not.toBeNull();
+    expect(pool.size).toBe(VOICE_CAP);
+    // the music comes in: every seat it asks for is reclaimed from the borrowed world voices
+    for (let i = 0; i < VOICE_LANES.music; i++) {
+      expect(pool.admit(spec(ac, "music", 1, 50 + i)), `music ${i}`).not.toBeNull();
+      expect(pool.size).toBeLessThanOrEqual(VOICE_CAP);
+    }
+    expect(pool.laneCount("music")).toBe(VOICE_LANES.music);
+    expect(pool.laneCount("world")).toBe(VOICE_LANES.world);
+    expect(pool.laneCount("ceremonial")).toBe(VOICE_LANES.ceremonial);
+    expect(pool.size).toBe(VOICE_CAP);
+    // with the music back, the world can no longer borrow
+    expect(pool.admit(spec(ac, "world", 2, 60))).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(VOICE_LANES.world);
+    expect(pool.releaseLanes(["music"])).toBe(VOICE_LANES.music);
+    expect(pool.laneCount("music")).toBe(0);
+    expect(pool.retractLanes(["world", "ui"], 0.1)).toBe(VOICE_LANES.world + VOICE_LANES.ui);
+    expect(pool.size).toBe(VOICE_LANES.ceremonial);
   });
 });

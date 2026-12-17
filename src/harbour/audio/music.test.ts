@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VOICE_CAP, VOICE_LANES } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { isLatticeMidi } from "./music/music-clock";
+import { SHELTER_DB } from "./music/music-director";
 import type { ScheduledNote } from "./music/score-kit";
 import {
-  daySeed, directorInput, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES, MUSIC_RESUME_RESET_MS, MUSIC_WEATHER_GAIN,
+  DEFAULT_MASTER_GAIN, daySeed, directorInput, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES, MUSIC_RESUME_RESET_MS,
   type MusicOptions,
 } from "./music";
 import { SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
@@ -107,7 +108,7 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     for (const n of notes) if (n.voice !== "baren") expect(isLatticeMidi(n.midi)).toBe(true);
   });
 
-  it("never mutes in rain or storm: shelters in Rain on the Stone Garden, keeps singing, and steps back 2 dB", () => {
+  it("never mutes in rain or storm: shelters in Rain on the Stone Garden, keeps singing, and steps back 2 dB once", () => {
     const { ac, m, notes } = music();
     const gain = m.musicOut.gain as unknown as Param;
     m.set({ hour: 12, rain: 0.6, storm: 0.7 });
@@ -116,15 +117,54 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     expect(late.length).toBeGreaterThan(10);
     expect(late.some((n) => n.movement === "rain-stone-garden")).toBe(true);
     expect(m.nowSounding).toContain("sheltered in rain");
-    const targets = gain.calls.filter((c) => c[0] === "target");
-    expect(targets).toHaveLength(1);
-    expect(targets[0]![1]).toBeCloseTo(MUSIC_WEATHER_GAIN, 6);
-    expect(20 * Math.log10(MUSIC_WEATHER_GAIN)).toBeCloseTo(-2, 6);
-    expect(targets[0]![3]).toBe(2);
-    // fair again: back to unity, still never zero
+    // the director's shelter trim (−2 dB on every note) is the only one: the output never moves with the weather
+    expect(SHELTER_DB).toBe(-2);
+    expect(gain.calls.filter((c) => c[0] === "target")).toHaveLength(0);
+    expect(gain.value).toBeCloseTo(DEFAULT_MASTER_GAIN, 9);
     m.set({ rain: 0, storm: 0 });
     run(ac, m, 600, 601);
-    expect(gain.calls.filter((c) => c[0] === "target").map((c) => c[1])).toEqual([MUSIC_WEATHER_GAIN, 1]);
+    expect(gain.calls.filter((c) => c[0] === "target")).toHaveLength(0);
+  });
+
+  it("calibrates its output at DEFAULT_MASTER_GAIN (+5.1 dB), and an explicit masterGain still wins", () => {
+    expect(20 * Math.log10(DEFAULT_MASTER_GAIN)).toBeCloseTo(5.1, 1);
+    expect(music().m.musicOut.gain.value).toBe(DEFAULT_MASTER_GAIN);
+    expect(music({ masterGain: 0.5 }).m.musicOut.gain.value).toBe(0.5);
+  });
+
+  it("counts a registered voice's PCM in bytes and releases it on dispose (Phase 2B banks)", async () => {
+    const { m } = music();
+    const base = m.bytes;
+    const dispose = vi.fn(), replaced = vi.fn();
+    m.registerVoice("woodMarimba", () => null, { bytes: () => 1234, dispose: replaced });
+    expect(m.bytes).toBe(base + 1234);
+    m.registerVoice("woodMarimba", () => null, { bytes: () => 4321, dispose });
+    expect(replaced).toHaveBeenCalledOnce();
+    expect(m.bytes).toBe(base + 4321);
+    await m.dispose(false);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("a short pause hands the consumed lookahead back: nothing starts while paused and resume plays it on time", () => {
+    const { ac, m, notes } = music();
+    m.set({ hour: 10 });
+    let wall = 5_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => wall);
+    // step until the clock freezes (a suspended context) with notes already handed out ahead of it
+    let t = 0;
+    const aheadOf = () => notes.filter((n) => n.t >= ac.currentTime + 0.01);
+    do { ac.currentTime = t; m.step(); t += 0.25; } while (aheadOf().length === 0 && t < 120);
+    const now = ac.currentTime;
+    const ahead = aheadOf().map((n) => `${n.t}|${n.midi}`);
+    expect(ahead.length).toBeGreaterThan(0);
+    const poll = vi.spyOn(m.director, "poll");
+    m.pause();
+    wall += 2000;
+    m.resume();
+    m.step();
+    expect(poll.mock.calls[0]![0]).toBeCloseTo(now, 9);
+    const again = notes.slice(-ahead.length).map((n) => `${n.t}|${n.midi}`);
+    for (const k of ahead) expect(again).toContain(k);
   });
 
   it("holds its PCM inside MUSIC_PCM_BUDGET_BYTES: the silk bank (≤ 1.6 MiB) and the shared 38 KB pink buffer", () => {

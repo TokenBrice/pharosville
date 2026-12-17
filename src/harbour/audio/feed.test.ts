@@ -528,6 +528,66 @@ describe("sound feed: explicit weather and truth flags", () => {
   });
 });
 
+describe("sound feed: the music's truth (true staleness, the foreseen beam, a calm PSI)", () => {
+  it("reads stale only from the fog (≥ 0.35) or stale truth, never from data not loaded yet", () => {
+    const { services, feeder, set } = world();
+    try {
+      // first boot: nothing loaded — awaiting readings, not stale
+      expect(feeder.feed(0)).toMatchObject({ stale: false, dewsKnown: false, psiLit: false, seaAvailable: false, pegCurrent: false });
+      const readings = { psi: { lit: true, reach: 0.5, band: "STEADY" }, fog: 0.34 };
+      services.set("readings", readings as unknown as ServiceMap["readings"]);
+      expect(feeder.feed(0).stale).toBe(false);
+      readings.fog = 0.35;
+      expect(feeder.feed(0).stale).toBe(true);
+      readings.fog = 0;
+      const model = { truth: { stablecoins: { state: "unknown" } } };
+      services.set("model", model as unknown as ServiceMap["model"]);
+      expect(feeder.feed(0).stale).toBe(false);
+      model.truth.stablecoins.state = "stale";
+      expect(feeder.feed(0).stale).toBe(true);
+      expect(set.mock.calls.at(-1)![0]).toMatchObject({ stale: true });
+    } finally { feeder.dispose(); }
+  });
+
+  it("calls the PSI calm only when lit, in BEDROCK or STEADY, and motion is not reduced", () => {
+    const { services, feeder } = world();
+    const readings = { psi: { lit: true, reach: 0.5, band: "BEDROCK" as string | null }, fog: 0 };
+    const motion = { reduced: false };
+    services.set("readings", readings as unknown as ServiceMap["readings"]);
+    services.set("motion", motion as unknown as ServiceMap["motion"]);
+    try {
+      expect(feeder.feed(0).calmPsi).toBe(true);
+      readings.psi.band = "STEADY";
+      expect(feeder.feed(0).calmPsi).toBe(true);
+      readings.psi.band = "TREMOR";
+      expect(feeder.feed(0).calmPsi).toBe(false);
+      readings.psi.band = null;
+      expect(feeder.feed(0).calmPsi).toBe(false);
+      readings.psi.band = "STEADY"; readings.psi.lit = false;
+      expect(feeder.feed(0).calmPsi).toBe(false);
+      readings.psi.lit = true; motion.reduced = true;
+      expect(feeder.feed(0).calmPsi).toBe(false);
+    } finally { feeder.dispose(); }
+  });
+
+  it("passes the foreseen beam crossing when it is still ahead of the audio clock, else null", () => {
+    const { feeder, set } = world();
+    const f = feeder as unknown as { beamAt: number; beam: () => void };
+    let next = -Infinity;
+    vi.spyOn(f, "beam").mockImplementation(() => { f.beamAt = next; });
+    try {
+      expect(feeder.feed(0).nextBeamAt).toBeNull();
+      next = 3.25;
+      expect(feeder.feed(0).nextBeamAt).toBe(3.25);
+      expect(set.mock.calls.at(-1)![0]).toMatchObject({ nextBeamAt: 3.25 });
+      next = 0;                                                              // the clock is at 0: already crossed
+      expect(feeder.feed(0).nextBeamAt).toBeNull();
+      next = Number.NaN;
+      expect(feeder.feed(0).nextBeamAt).toBeNull();
+    } finally { feeder.dispose(); }
+  });
+});
+
 describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", () => {
   it("rings 1:1 with LifeService.toro, and only filters model wrecks by live ids in the fallback", () => {
     try {

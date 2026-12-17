@@ -13,6 +13,11 @@
  * (default 3 s), staggered 0.6–1.0 s apart; `active: false` releases the master to 0.0001 and then 0 over 3.5 s
  * and stops every pipe (a truly silent valley); waking blooms from silence over 2.0 s starting 0.25 s later.
  * `setKentoDetuneCents` detunes exactly one upper colour pipe (never the lowest, never a D or A pipe).
+ *
+ * Every pipe's amplitude and every slot's pan are written as plain linear ramps whose shape the air remembers,
+ * so a ramp can be cut at any future time exactly: with `cancelAndHoldAtTime` where the browser has it, and
+ * elsewhere (Firefox) by re-writing the cut ramp's value at that time analytically (never by pinning the
+ * param's current value at a later time). A pipe retired before it has even started is simply stopped there.
  */
 
 import { BUTTERWORTH_Q_DB, createHighpass, createLowpass, createPeaking } from "../engine/filters";
@@ -103,8 +108,29 @@ export interface ReedAir {
   readonly melodyActive: boolean;
 }
 
-interface Pipe { readonly osc: OscillatorNode; readonly amp: GainNode; readonly freq: number; detune: number }
-interface Slot { readonly index: number; readonly breath: GainNode; readonly pan: StereoPannerNode; pipe: Pipe | null; breathUntil: number; readonly phase: number }
+/** A linear ramp from v0 at t0 to v1 at t1 (a step when t1 ≤ t0): enough to know a param's value at any time. */
+export interface Ramp { readonly t0: number; readonly t1: number; readonly v0: number; readonly v1: number }
+export const rampAt = (r: Ramp, t: number): number =>
+  t <= r.t0 ? r.v0 : t >= r.t1 ? r.v1 : r.v0 + ((r.v1 - r.v0) * (t - r.t0)) / (r.t1 - r.t0);
+
+/**
+ * Cut a param's scheduled ramp `r` at `t`, holding its value there: cancelAndHoldAtTime where supported; else
+ * cancel from `t` and re-write the ramp up to `t` analytically (a linear ramp cut short is the same line).
+ */
+export function holdRamp(p: AudioParam, r: Ramp, t: number): void {
+  const q = p as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+  if (typeof q.cancelAndHoldAtTime === "function") { q.cancelAndHoldAtTime(t); return; }
+  p.cancelScheduledValues(t);
+  // past the ramp's start, its line up to t (any event at or after t is gone); before it, the value it started from
+  if (t > r.t0) p.linearRampToValueAtTime(rampAt(r, t), t);
+  else p.setValueAtTime(rampAt(r, t), t);
+}
+
+interface Pipe { readonly osc: OscillatorNode; readonly amp: GainNode; readonly freq: number; readonly start: number; detune: number; ampRamp: Ramp }
+interface Slot {
+  readonly index: number; readonly breath: GainNode; readonly pan: StereoPannerNode; pipe: Pipe | null; breathUntil: number; readonly phase: number;
+  panRamp: Ramp;
+}
 
 export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed = 1): ReedAir {
   const rnd = streamRng(seed, "reed-air");
@@ -120,7 +146,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     breath.gain.value = 1;
     pan.pan.value = p;
     breath.connect(pan).connect(sum);
-    return { index, breath, pan, pipe: null, breathUntil: -Infinity, phase: rnd() * Math.PI * 2 };
+    return { index, breath, pan, pipe: null, breathUntil: -Infinity, phase: rnd() * Math.PI * 2, panRamp: { t0: 0, t1: 0, v0: p, v1: p } };
   });
   const retiring = new Set<Pipe>();
   let awake = false, paused = false, disposed = false, melody = false, kento = 0;
@@ -135,22 +161,34 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     if (fadeSec > 0) { amp.gain.setValueAtTime(0, at); amp.gain.linearRampToValueAtTime(REED_PIPE_WEIGHT, at + fadeSec); }
     else amp.gain.setValueAtTime(REED_PIPE_WEIGHT, at);
     osc.connect(amp).connect(slot.breath);
-    const pipe: Pipe = { osc, amp, freq: f, detune: 0 };
+    const pipe: Pipe = {
+      osc, amp, freq: f, start: at, detune: 0,
+      ampRamp: fadeSec > 0 ? { t0: at, t1: at + fadeSec, v0: 0, v1: REED_PIPE_WEIGHT } : { t0: at, t1: at, v0: REED_PIPE_WEIGHT, v1: REED_PIPE_WEIGHT },
+    };
     osc.onended = () => { try { osc.disconnect(); } catch { /* gone */ } try { amp.disconnect(); } catch { /* gone */ } retiring.delete(pipe); };
     osc.start(at);
     return pipe;
   };
   const retirePipe = (pipe: Pipe, at: number, fadeSec: number) => {
-    try {
-      holdParam(pipe.amp.gain, at);
-      pipe.amp.gain.linearRampToValueAtTime(0, at + fadeSec);
-      pipe.osc.stop(at + fadeSec + 0.05);
-    } catch { /* not started */ }
     retiring.add(pipe);
+    // never begun: stop it where it would have started, and leave its envelope alone (it never sounds)
+    if (at <= pipe.start) {
+      try { pipe.osc.stop(at); } catch { /* already stopped */ }
+      return;
+    }
+    try {
+      holdRamp(pipe.amp.gain, pipe.ampRamp, at);
+      const from = rampAt(pipe.ampRamp, at);
+      pipe.amp.gain.linearRampToValueAtTime(0, at + fadeSec);
+      pipe.ampRamp = { t0: at, t1: at + fadeSec, v0: from, v1: 0 };
+      pipe.osc.stop(at + fadeSec + 0.05);
+    } catch { /* already stopped */ }
   };
   const glidePan = (slot: Slot, f: number, at: number, sec: number) => {
-    holdParam(slot.pan.pan, at);
-    slot.pan.pan.linearRampToValueAtTime(reedPipePan(slot.index, f), at + Math.max(0.01, sec));
+    const to = reedPipePan(slot.index, f), from = rampAt(slot.panRamp, at), end = at + Math.max(0.01, sec);
+    holdRamp(slot.pan.pan, slot.panRamp, at);
+    slot.pan.pan.linearRampToValueAtTime(to, end);
+    slot.panRamp = { t0: at, t1: end, v0: from, v1: to };
   };
 
   /** The one upper colour pipe Kentō may detune: the highest non-lowest pipe that is neither D nor A. */
@@ -202,17 +240,17 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     // silence whatever is still fading, then bloom from zero
     holdParam(master.gain, t);
     master.gain.linearRampToValueAtTime(0, t + REED_WAKE_DELAY_SEC);
-    for (const p of retiring) {
-      try { holdParam(p.amp.gain, t); p.amp.gain.linearRampToValueAtTime(0, t + REED_WAKE_DELAY_SEC); p.osc.stop(t + REED_WAKE_DELAY_SEC + 0.05); } catch { /* ignore */ }
-    }
+    for (const p of [...retiring]) retirePipe(p, t, REED_WAKE_DELAY_SEC);
     const t0 = t + REED_WAKE_DELAY_SEC, curve = new Float32Array(64);
     for (let i = 0; i < curve.length; i++) curve[i] = level * Math.sin((Math.PI / 2) * (i / (curve.length - 1))) ** 2;
     master.gain.setValueCurveAtTime(curve, t0 + 1e-4, REED_BLOOM_SEC);
     const at = spread(freqs.length);
     freqs.forEach((f, i) => {
       const slot = slots[at[i]];
-      slot.pan.pan.cancelScheduledValues(t);
-      slot.pan.pan.setValueAtTime(reedPipePan(slot.index, f), t0);
+      const pan = reedPipePan(slot.index, f);
+      holdRamp(slot.pan.pan, slot.panRamp, t);
+      slot.pan.pan.setValueAtTime(pan, t0);
+      slot.panRamp = { t0, t1: t0, v0: rampAt(slot.panRamp, t), v1: pan };
       slot.pipe = startPipe(slot, f, t0, 0);
     });
     awake = true;

@@ -6,7 +6,8 @@
  * Degrees are in the active five-note scale (0 = D of the cell's octave, 1 = E/E♭, 2 = G, 3 = A, 4 = B/C/B♭,
  * 5 = D an octave up), so every phrase re-colours itself as the mood glides from dawn to dusk to winter, and no
  * phrase can ever reach for F or F♯. The silk pluck tends to ask (open endings on A, E, the upper D), the felt
- * tine to answer (settling down a fourth or fifth to G or D); the bamboo flute only sighs, rarely, in ha.
+ * tine to answer (settling down a fourth or fifth to G or D); the bamboo flute sighs between them (about one
+ * note-on in ten: in ha, in Dawn's jo, and low under the eaves in the rain garden).
  */
 
 import { makeRng } from "../engine/rng";
@@ -40,6 +41,15 @@ const DAWN_JO: readonly Cell[] = [
     variants: [
       [[3, 1], [5, 1.5], [null, 0.5], [7, 1], [8, 2.5]],
       [[5, 2, "r"], [null, 1, "ma"], [7, 0.5], [8, 0.5], [10, 2], [8, 2]],
+    ],
+  },
+  {
+    id: "di-jo-mist-breath", voice: "bambooFlute", baseOctave: 4, vel: 0.34,
+    // The fue wakes in the mist: one long scooped tone, a turn, a breath left hanging on the fifth.
+    tokens: [[3, 3, "s"], [4, 1], [3, 1], [2, 3.5, "p"]],
+    variants: [
+      [[2, 2.5, "s"], [3, 1.5], [null, 0.5], [5, 3.5]],
+      [[5, 3, "s"], [4, 1], [3, 4, "p"]],
     ],
   },
 ];
@@ -257,7 +267,7 @@ const NIGHT_KYU: readonly Cell[] = [
 const RAIN_JO: readonly Cell[] = [
   {
     id: "rs-jo-eaves", voice: "feltTine", baseOctave: 3, vel: 0.48,
-    tokens: [[5, 2], [null, 1], [3, 1.5], [null, 1, "ma"], [7, 1], [5, 3]],
+    tokens: [[5, 2], [null, 1], [3, 1.5], [null, 1, "ma"], [6, 1], [5, 3]],
     variants: [
       [[3, 2], [5, 1], [null, 1, "ma"], [4, 1], [3, 3]],
       [[8, 1.5], [null, 1], [7, 1], [5, 3], [null, 1, "ma"], [3, 2]],
@@ -265,7 +275,7 @@ const RAIN_JO: readonly Cell[] = [
   },
   {
     id: "rs-jo-stone", voice: "silkPluck", baseOctave: 3, vel: 0.5,
-    tokens: [[0, 2, "r"], [null, 1.5], [5, 1], [3, 3]],
+    tokens: [[0, 2, "r"], [null, 1.5], [2, 1], [3, 3]],
     variants: [
       [[3, 1, "r"], [null, 1, "ma"], [7, 1], [5, 2], [3, 2]],
       [[5, 2, "r"], [null, 1], [8, 1], [7, 3]],
@@ -329,6 +339,23 @@ const RAIN_HA: readonly Cell[] = [
     variants: [
       [[3, 1, "r"], [null, 1, "ma"], [5, 1.5], [7, 0.5], [5, 3]],
       [[7, 1, "r"], [null, 1.5], [5, 1], [3, 3]],
+    ],
+  },
+  {
+    id: "rs-ha-reed-mat", voice: "bambooFlute", baseOctave: 4, vel: 0.32,
+    // A low fue under the eaves: the breath barely above the rain, scooped up, sighing back to D.
+    tokens: [[2, 3, "s"], [3, 1.5], [1, 1], [0, 4, "p"]],
+    variants: [
+      [[0, 3, "s"], [2, 1], [3, 1.5], [2, 3.5]],
+      [[3, 2.5, "s"], [null, 0.5], [2, 1], [0, 4]],
+    ],
+  },
+  {
+    id: "rs-ha-wet-stone", voice: "bambooFlute", baseOctave: 4, vel: 0.3,
+    tokens: [[0, 3, "s"], [1, 1], [2, 3.5, "p"]],
+    variants: [
+      [[3, 3, "s"], [2, 1], [0, 3.5]],
+      [[2, 2, "s"], [3, 1], [null, 0.5], [1, 1], [0, 3.5, "p"]],
     ],
   },
 ];

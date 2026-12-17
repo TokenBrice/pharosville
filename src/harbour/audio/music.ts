@@ -4,7 +4,8 @@
  *
  * DECORATIVE ONLY. The piece is seeded by the visitor's calendar day, never by market data; its mood follows the
  * hour, the season and the weather the scene already shows. The weather NEVER mutes it: rain, storm, fog or stale
- * data move it under the eaves (Rain on the Stone Garden) and it steps back 2 dB, nothing more.
+ * data move it under the eaves (Rain on the Stone Garden) and it steps back 2 dB (the director's shelter trim on
+ * every note's velocity: the only one), nothing more.
  *
  * This module is the Web Audio half: the pure MusicDirector (music/music-director.ts) plans the score on the
  * audio clock; `step()` polls it 1.5 s ahead and hands each note to its procedural voice (silk pluck, felt tine,
@@ -34,17 +35,18 @@ export function daySeed(d: Date): number {
 }
 
 /**
- * The music's whole PCM: the silk pluck's nine baked roots (1.55 MiB) and the shared 38 KB pink buffer, with
- * ~0.5 MiB left inside the engine's 2.1 MiB music reserve (bank.ts) for Phase 2B's baked voices.
+ * The music's whole PCM: the silk pluck's nine baked roots (1.59 MiB) and the shared 38 KB pink buffer, with
+ * ~0.46 MiB left inside the engine's 2.1 MiB music reserve (bank.ts) for Phase 2B's baked voices.
  */
 export const MUSIC_PCM_BUDGET_BYTES = 1_750_000;
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
-/** Rain or storm (the shelter's weather) lowers the music this far, never to silence. */
-export const MUSIC_WEATHER_DB = -2;
-export const MUSIC_WEATHER_GAIN = 10 ** (MUSIC_WEATHER_DB / 20);
-/** The weather trim's glide (time constant, s). */
-export const MUSIC_WEATHER_TAU = 2;
+/**
+ * The music's output trim (Phase 2A-C calibration): +5.1 dB, on top of the bus's retired 0.63 legacy trim
+ * (+4.0 dB), so over 180–240 s the music alone reads ≈ −23.8 LUFS, the harbour with its music ≈ −23.1 LUFS, and the
+ * music sits ≈ +7.8 LU over the calm ambience.
+ */
+export const DEFAULT_MASTER_GAIN = 1.8;
 /** The director is polled this far ahead of the audio clock. */
 export const MUSIC_LOOKAHEAD_SEC = 1.5;
 /** Notes due sooner than this are dropped (never played late). */
@@ -73,6 +75,9 @@ export interface MusicStateInput {
   fog?: number;
   dewsKnown?: boolean;
   psiLit?: boolean;
+  /** A current sea reading (missing: the music shelters, "awaiting readings"). */
+  seaAvailable?: boolean;
+  /** TRUE staleness (fog or stale truth): the stale veil. */
   stale?: boolean;
   nextBeamAt?: number | null;
   calmPsi?: boolean;
@@ -95,7 +100,7 @@ export interface MusicOptions {
   onNote?: (note: ScheduledNote) => void;
   /** The "now sounding" label changed. */
   onNowSounding?: (label: string) => void;
-  /** The music's output trim (Phase 2A-D calibration). Default 1. */
+  /** The music's output trim. Default DEFAULT_MASTER_GAIN. */
   masterGain?: number;
   /** Let the unavailable-data Kentō detune (+5¢) the air's colour pipe. Off until Phase 3. */
   kentoEnabled?: boolean;
@@ -124,19 +129,23 @@ export function directorInput(s: MusicStateInput): DirectorInput {
     psiLit: s.psiLit ?? true,
     stale: s.stale ?? false,
   };
+  if (s.seaAvailable !== undefined) input.seaAvailable = s.seaAvailable;
   if (s.nextBeamAt !== undefined) input.nextBeamAt = s.nextBeamAt;
   if (s.calmPsi !== undefined) input.calmPsi = s.calmPsi;
   if (s.reduced !== undefined) input.reduced = s.reduced;
   return input;
 }
 
-/** The weather that softens the music (−2 dB): the shelter's rain and storm thresholds. */
-export const musicWeatherSoft = (i: Pick<DirectorInput, "rain" | "storm">): boolean => i.rain >= 0.12 || i.storm >= 0.45;
-
 const airKey = (a: PollResult["air"]): string =>
   `${a.active ? 1 : 0}|${a.midis.join(",")}|${a.gain.toFixed(4)}|${a.darkness.toFixed(3)}`;
 
-interface Held { readonly handle: SynthVoice; readonly pooled: Voice | null }
+interface Held { readonly handle: SynthVoice; readonly pooled: Voice | null; readonly note: ScheduledNote | null }
+
+/** A registered voice's resources: its PCM (counted in `Music.bytes`) and its release (run by `dispose`). */
+export interface MusicVoiceMeta {
+  bytes?: () => number;
+  dispose?: () => void;
+}
 
 export class Music {
   readonly director: MusicDirector;
@@ -145,6 +154,7 @@ export class Music {
   private readonly pink: AudioBuffer | null;
   private readonly reed: ReedAir | null;
   private readonly triggers = new Map<string, MusicVoiceTrigger>();
+  private readonly metas = new Map<string, MusicVoiceMeta>();
   private readonly held = new Set<Held>();
   private readonly manual: boolean;
   private readonly masterGain: number;
@@ -158,7 +168,6 @@ export class Music {
   private pausedAt: number | null = null;
   private disposed = false;
   private baked = false;
-  private gainTarget: number;
   private phraseActive: boolean | null = null;
   private airSig = "";
   private kento = 0;
@@ -171,13 +180,12 @@ export class Music {
     private readonly options: MusicOptions = {},
   ) {
     this.manual = !!options.manual;
-    this.masterGain = Math.max(0, num(options.masterGain, 1));
+    this.masterGain = Math.max(0, num(options.masterGain, DEFAULT_MASTER_GAIN));
     this.kentoEnabled = !!options.kentoEnabled;
     this.cursor = ac.currentTime;
     this.director = new MusicDirector(seed, CORE_MOVEMENTS, { startSec: ac.currentTime });
 
     this.musicOut = ac.createGain();
-    this.gainTarget = this.masterGain;
     this.musicOut.gain.value = this.masterGain;
     this.musicOut.connect(destination);
 
@@ -194,8 +202,10 @@ export class Music {
     this.reed = reed;
 
     const noise = pink ?? undefined;
+    const silk = this.silk;
     this.registerVoice("silkPluck", (_ac, at, hz, n, dest) =>
-      this.silk.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.silkPluck, ...(n.orn ? { orn: n.orn } : {}), destination: dest }));
+      silk.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.silkPluck, ...(n.orn ? { orn: n.orn } : {}), destination: dest }),
+    { bytes: () => silk.bytes, dispose: () => silk.dispose() });
     this.registerVoice("feltTine", (a, at, hz, n, dest) =>
       triggerFeltTine(a, at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.feltTine, ...(n.orn ? { orn: n.orn } : {}), destination: dest }));
     this.registerVoice("bambooFlute", (a, at, hz, n, dest) =>
@@ -207,8 +217,12 @@ export class Music {
     if (!this.manual) this.timer = window.setInterval(() => this.tick(), TICK_MS);
   }
 
-  /** PCM held: the baked silk roots and the shared pink buffer. */
-  get bytes(): number { return this.silk.bytes + (this.pink ? MUSIC_PINK_BYTES : 0); }
+  /** PCM held: every registered voice's (the baked silk roots, Phase 2B's banks) and the shared pink buffer. */
+  get bytes(): number {
+    let b = this.pink ? MUSIC_PINK_BYTES : 0;
+    for (const m of this.metas.values()) b += m.bytes?.() ?? 0;
+    return b;
+  }
   get clock(): MusicClock { return this.director.clock; }
   get nowSounding(): string { return this.label; }
 
@@ -221,8 +235,17 @@ export class Music {
   /** Phase 2B: more movements for the director. */
   registerMovements(extra: readonly MovementSpec[]): void { this.director.registerMovements(extra); }
 
-  /** Phase 2B: a voice for `id` (replaces any earlier one). Notes for an unregistered voice are skipped. */
-  registerVoice(id: VoiceId | string, fn: MusicVoiceTrigger): void { this.triggers.set(id, fn); }
+  /**
+   * Phase 2B: a voice for `id` (replaces any earlier one, releasing its resources). Notes for an unregistered
+   * voice are skipped. `meta` lets a voice's own PCM count in `bytes` and be released by `dispose`.
+   */
+  registerVoice(id: VoiceId | string, fn: MusicVoiceTrigger, meta?: MusicVoiceMeta): void {
+    const prev = this.metas.get(id);
+    if (prev?.dispose && prev.dispose !== meta?.dispose) { try { prev.dispose(); } catch { /* ignore */ } }
+    this.triggers.set(id, fn);
+    if (meta) this.metas.set(id, meta);
+    else this.metas.delete(id);
+  }
 
   /** Detune the air's colour pipe (Kentō, Phase 3). */
   setKentoCents(cents: number, at = this.ac.currentTime): void {
@@ -237,7 +260,7 @@ export class Music {
     const t = Math.max(at, this.ac.currentTime);
     return this.admit(this.triggers.get("baren")?.(this.ac, t, 0, {
       t, dur: 0.5, voice: "baren", midi: 0, vel: 1, isForeground: false, movement: "", cellId: "baren",
-    }, this.musicOut) ?? null, t, 0.5, 1);
+    }, this.musicOut) ?? null, t, 0.5, 1, null);
   }
 
   /** The scheduler: poll the director 1.5 s ahead of the audio clock and play what falls due. */
@@ -286,13 +309,6 @@ export class Music {
       this.options.onNowSounding?.(res.nowSounding);
     }
 
-    // rain or storm: −2 dB, gliding (never a mute)
-    const gain = this.masterGain * (musicWeatherSoft(this.state) ? MUSIC_WEATHER_GAIN : 1);
-    if (gain !== this.gainTarget) {
-      this.gainTarget = gain;
-      this.musicOut.gain.setTargetAtTime(gain, now, MUSIC_WEATHER_TAU);
-    }
-
     this.prune(now);
   }
 
@@ -303,6 +319,16 @@ export class Music {
     this.pausedAt = Date.now();
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     this.reed?.pause();
+    // notes handed out ahead of the clock but not yet begun go back to the score: nothing sounds while paused,
+    // and a short pause resumes them on time (resume() rewinds the cursor to the clock)
+    const now = this.ac.currentTime, back: ScheduledNote[] = [];
+    for (const h of this.held) {
+      if (!h.note || h.note.t < now + MUSIC_LATE_SEC) continue;
+      this.release(h);
+      this.held.delete(h);
+      back.push(h.note);
+    }
+    this.director.requeue(back);
   }
 
   resume(): void {
@@ -313,6 +339,9 @@ export class Music {
       // a long hidden gap: open with a fresh, gentle hanko rather than whatever was planned
       this.director.resetForResume(now + MUSIC_START_LEAD_SEC);
       this.cursor = now + MUSIC_START_LEAD_SEC;
+    } else {
+      // a short pause: pick up from the clock, so the lookahead consumed before it (requeued) is played, not skipped
+      this.cursor = Math.min(this.cursor, now);
     }
     this.pausedAt = null;
     this.reed?.resume();
@@ -336,7 +365,8 @@ export class Music {
     for (const h of this.held) this.release(h);
     this.held.clear();
     this.reed?.dispose();
-    this.silk.dispose();
+    for (const m of this.metas.values()) { try { m.dispose?.(); } catch { /* ignore */ } }
+    this.metas.clear();
     try { this.musicOut.disconnect(); } catch { /* ignore */ }
   }
 
@@ -355,11 +385,11 @@ export class Music {
     this.options.onNote?.(n);
     let h: SynthVoice | null;
     try { h = trigger(this.ac, n.t, midiToLatticeHz(n.midi), n, this.musicOut); } catch { h = null; }
-    this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1);
+    this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1, n);
   }
 
   /** Into the shared pool's music lane; a voice the pool refuses is stopped at once. */
-  private admit(h: SynthVoice | null, at: number, dur: number, priority: number): SynthVoice | null {
+  private admit(h: SynthVoice | null, at: number, dur: number, priority: number, note: ScheduledNote | null): SynthVoice | null {
     if (!h) return null;
     let pooled: Voice | null = null;
     const pool = this.options.voices;
@@ -376,7 +406,7 @@ export class Music {
         poolEnded?.call(this, ev);
       };
     }
-    this.held.add({ handle: h, pooled });
+    this.held.add({ handle: h, pooled, note });
     return h;
   }
 

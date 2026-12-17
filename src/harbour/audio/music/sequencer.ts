@@ -7,8 +7,16 @@
 
 import { VOICE_CAP, VOICE_LANES } from "../engine/mix";
 import type { Rng } from "../engine/rng";
-import { LOW_REGISTER_MIDI, type MoodId } from "./music-clock";
-import { variantCount, type Cell, type MovementSpec, type ScheduledNote, type VariantMemory, type VoiceId } from "./score-kit";
+import { LOW_REGISTER_MIDI, type FinalRel, type MoodId } from "./music-clock";
+import {
+  admissibleVariants,
+  variantCount,
+  type Cell,
+  type MovementSpec,
+  type ScheduledNote,
+  type VariantMemory,
+  type VoiceId,
+} from "./score-kit";
 
 /** At most this many music notes ring at once: the music lane's share of the engine's one voice pool. */
 export const MUSIC_POLYPHONY = Math.min(VOICE_LANES.music, VOICE_CAP);
@@ -138,6 +146,11 @@ export class NoteQueue {
     return out;
   }
 
+  /** Forget every note planned at or after `t` (a shelter swap). */
+  dropFrom(t: number): void {
+    this.q = this.q.filter((n) => n.t < t);
+  }
+
   clear(): void {
     this.q = [];
   }
@@ -174,8 +187,13 @@ export function choosePipes(scale: readonly number[], rng: Rng): number[] {
   return pipes.sort((a, b) => a - b);
 }
 
-/** The one colour pipe a retained valley holds (never D or A). */
-export function valleyPipe(scale: readonly number[], rng: Rng): number {
+/**
+ * The one colour pipe a retained valley holds (never D or A). It prefers a colour pipe already sounding in
+ * `held` (the full air before the valley), so D3–A3 simply drop out and one held pipe stays, with no new attack.
+ */
+export function valleyPipe(scale: readonly number[], rng: Rng, held: readonly number[] = []): number {
+  const kept = held.filter((m) => m !== 50 && m !== 57 && colourCandidates(scale).includes(mod12(m - 50)));
+  if (kept.length > 0) return kept[Math.floor(rng() * kept.length)];
   const colours = colourCandidates(scale);
   const rel = colours.length > 0 ? colours[Math.floor(rng() * colours.length)] : 5;
   return colourMidi(rel);
@@ -186,9 +204,24 @@ export interface CellPick {
   variantIdx: number;
 }
 
+/** The flute's weight among a phase's cells (it sighs about one note-on in ten). */
+export const FLUTE_WEIGHT = 1;
+
+export interface PickOptions {
+  avoidVoice: VoiceId | null;
+  allowFlute: boolean;
+  avoidCell: string | null;
+  /** The active scale and final: variants whose melodic line would leap past MAX_MELODIC_LEAP are skipped. */
+  scale?: readonly number[];
+  finalRel?: FinalRel;
+  /** Kyu: the landing resolves onto the final. */
+  resolveFinal?: boolean;
+}
+
 /**
- * Pick a cell (and its variant) for a phase: answer the previous voice (silk ↔ tine), keep the flute rare, and
- * favour cells with the most unheard variants so the 60-minute memory never runs dry.
+ * Pick a cell (and its variant) for a phase: answer the previous voice (silk ↔ tine), let the flute sigh between
+ * them, favour cells with the most unheard variants so the 60-minute memory never runs dry, and (given the scale)
+ * only ever choose a variant whose line stays singable.
  */
 export function pickCell(
   cells: readonly Cell[],
@@ -196,18 +229,24 @@ export function pickCell(
   memory: VariantMemory,
   t: number,
   rng: Rng,
-  opts: { avoidVoice: VoiceId | null; allowFlute: boolean; avoidCell: string | null },
+  opts: PickOptions,
 ): CellPick {
+  const scale = opts.scale;
+  const okOf = (c: Cell): ((i: number) => boolean) | undefined => {
+    if (!scale) return undefined;
+    const ok = admissibleVariants(c, scale, opts.finalRel ?? 0, !!opts.resolveFinal);
+    return (i) => ok[i] === true;
+  };
   let pool = cells.filter((c) => c.voice !== "bambooFlute" || opts.allowFlute);
   if (pool.length === 0) pool = [...cells];
   const answer = pool.filter((c) => c.voice !== opts.avoidVoice && c.id !== opts.avoidCell);
   if (answer.length > 0) pool = answer;
-  const fresh = pool.filter((c) => memory.available(movement, c.id, variantCount(c), t) > 0);
+  const fresh = pool.filter((c) => memory.available(movement, c.id, variantCount(c), t, okOf(c)) > 0);
   if (fresh.length > 0) pool = fresh;
   const weights = pool.map((c) => {
-    const free = memory.available(movement, c.id, variantCount(c), t);
+    const free = memory.available(movement, c.id, variantCount(c), t, okOf(c));
     const unseen = memory.seen(movement, c.id) ? 1 : 3;
-    return (0.5 + free) * unseen * (c.voice === "bambooFlute" ? 0.35 : 1);
+    return (0.5 + free) * unseen * (c.voice === "bambooFlute" ? FLUTE_WEIGHT : 1);
   });
   const total = weights.reduce((a, b) => a + b, 0);
   let r = rng() * total;
@@ -219,7 +258,7 @@ export function pickCell(
       break;
     }
   }
-  return { cell, variantIdx: memory.choose(movement, cell.id, variantCount(cell), t, rng) };
+  return { cell, variantIdx: memory.choose(movement, cell.id, variantCount(cell), t, rng, okOf(cell)) };
 }
 
 export interface ShelterInput {
@@ -229,11 +268,16 @@ export interface ShelterInput {
   stale: boolean;
   dewsKnown: boolean;
   psiLit: boolean;
+  /** A current sea reading. Omitted (pure musical tests) reads as available. */
+  seaAvailable?: boolean;
 }
 
-/** The data is stale or unknown: the music shelters and the air veils itself. */
+/**
+ * The data is stale or not (yet) known: ANY missing reading — stale truth, no DEWS reading, an unlit PSI lamp or
+ * no current sea — and the music shelters and the air veils itself.
+ */
 export function isUnavailable(input: ShelterInput): boolean {
-  return input.stale || (!input.dewsKnown && !input.psiLit);
+  return input.stale || !input.dewsKnown || !input.psiLit || input.seaAvailable === false;
 }
 
 /** Weather (or missing data) that sends the music under the eaves: never a mute, a different movement. */

@@ -6,7 +6,9 @@
  *
  * - g = 10^(−3 / (T60 · f0)), T60 = 5.5 · (f0 / 147)^(−0.45) s (per-period loop gain).
  * - L(z) = (1 − c) / (1 − c z⁻¹): one-pole damping, c falling 0.22 → 0.08 from D3 to A5.
- * - A_d(z) = (a_d + z⁻¹) / (1 + a_d z⁻¹), a_d = −0.15, twice: stretched (sharp) upper silk partials.
+ * - A_d(z) = (a_d + z⁻¹) / (1 + a_d z⁻¹), a_d = −0.15, twice: a barely-there stretch of the upper partials
+ *   (with L's own dispersion, the 8th partial lands ≈ +1–3¢ sharp from D3 to A4, ≈ +20¢ at A5 where the felt
+ *   lowpass has already removed it). It colours the decay slightly; it is not a koto's audible inharmonicity.
  * - A_t(z): first-order Thiran fractional delay for the remaining Δ ∈ [0.5, 1.5) samples, after the EXACT phase
  *   delays of L and A_d² at f0 have been subtracted from sr / f0. Its coefficient is the exact phase-delay
  *   solution at f0, η = sin θ / sin(ω0 − θ) with θ = (1 − Δ) ω0 / 2, which is Thiran's η = (1 − Δ)/(1 + Δ) as
@@ -18,9 +20,11 @@
  * −3 dB @ 3.2 kHz) and a 4th-order plectrum-felt lowpass (4.8 kHz; 2.4 · f0 for G5/A5, whose 4th and 5th
  * partials fall in 3–5 kHz), DC block, peak normalisation and a cos² tail to exact zero.
  *
- * PCM: nine mono roots at 24 kHz (≤ B3) and 28 kHz (≥ D4), each min(0.6 · T60, SILK_BAKE_MAX_SEC) long. The
- * spec's 2.0 s cap totals 1.70 MiB at these rates, over the 1.6 MiB voice budget, so the cap is 1.75 s
- * (1.55 MiB); the long low notes are truncated by the cos² tail either way.
+ * PCM: nine mono roots at 16 kHz (≤ B3: the 4.8 kHz 4th-order felt lowpass sits well under its 8 kHz Nyquist)
+ * and 28 kHz (≥ D4), each min(0.6 · T60, SILK_BAKE_MAX_SEC) long. The low roots' lighter rate buys a 2.2 s cap
+ * (from 1.75 s) inside the 1.6 MiB voice budget (1.59 MiB in all); the long low notes still end in the cos² tail.
+ * The live stand-in rings exactly as long as the baked root it stands in for, so a note never changes length
+ * when its root finishes baking.
  *
  * This module also owns the one-shot voice contract every Phase 2A procedural voice returns (`SynthVoice`).
  */
@@ -137,7 +141,7 @@ export const SILK_ROOTS: readonly { readonly name: string; readonly hz: number }
 ];
 /** Bake order: the middle of the range (most played) first. Indices into SILK_ROOTS. */
 export const SILK_BAKE_ORDER: readonly number[] = [3, 5, 2, 4, 6, 0, 1, 7, 8];
-export const SILK_BAKE_MAX_SEC = 1.75;
+export const SILK_BAKE_MAX_SEC = 2.2;
 export const SILK_PCM_BUDGET_BYTES = 1.6 * 1024 * 1024;
 /** One-line loudness trim for Phase 2A-C (linear, applied after the velocity law). */
 export const SILK_PLUCK_GAIN_SCALE = 0.9;
@@ -145,8 +149,8 @@ export const SILK_PLUCK_GAIN_SCALE = 0.9;
 export const SILK_PEAK = 0.8;
 
 export const silkT60 = (f0: number): number => 5.5 * Math.pow(f0 / 147, -0.45);
-/** Synthesis rate: 24 kHz up to B3, 28 kHz from D4. */
-export const silkRate = (f0: number): number => (f0 < 270 ? 24000 : 28000);
+/** Synthesis rate: 16 kHz up to B3, 28 kHz from D4. */
+export const silkRate = (f0: number): number => (f0 < 270 ? 16000 : 28000);
 export const silkBakeSeconds = (f0: number): number => Math.min(0.6 * silkT60(f0), SILK_BAKE_MAX_SEC);
 export const silkBakeSamples = (f0: number): number => Math.ceil(silkBakeSeconds(f0) * silkRate(f0));
 /** Loop damping coefficient: 0.22 at D3 falling to 0.08 at A5 (log-frequency). */
@@ -293,8 +297,9 @@ export function bakeSilkRootNow(rootHz: number, seed: number): SilkBake {
 export type SilkOrnament = "p" | "s" | "r" | "h";
 export interface SilkTriggerOptions {
   readonly pan?: number;
-  /** p: pre-pressed (+100¢ → 0 over 140 ms); s: scoop (−25¢ → 0 over 80 ms); r: hiki-iro pull (a −20¢ dip
-   *  150–600 ms after the pluck, never reaching a semitone); h: harmonic (2 · freqHz, softer and purer). */
+  /** p: pre-pressed (+100¢ → 0 over 140 ms); s: scoop (−25¢ → 0 over 80 ms); r: pitch-neutral (the score's
+   *  35 ms rolled chord IS the ornament; no string of the roll is detuned); h: harmonic (2 · freqHz, softer and
+   *  purer). */
   readonly orn?: SilkOrnament;
   readonly destination: AudioNode;
 }
@@ -388,7 +393,7 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     return armOneShot(ac, [src], [src, lp, out, pn], out, end + 0.005);
   };
 
-  const playStandIn = (start: number, f: number, dur: number, v: number, level: number, pure: boolean,
+  const playStandIn = (start: number, f: number, rootHz: number, dur: number, v: number, level: number, pure: boolean,
     orn: SilkOrnament | undefined, opts: SilkTriggerOptions): SynthVoice => {
     const osc = ac.createOscillator();
     const K = Math.max(2, Math.min(16, Math.floor((pure ? 1200 : 2400) / f)));
@@ -404,7 +409,8 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     env.gain.linearRampToValueAtTime(1, start + 0.003);
     env.gain.setTargetAtTime(0, start + 0.003, t60 / 6.908);
     const out = ac.createGain();
-    const end = start + Math.min(Math.max(0.05, dur) + 2.5, Math.min(0.6 * t60, 4));
+    // exactly as long as the baked root will ring at this rate (no length jump once it is baked)
+    const end = start + Math.min(Math.max(0.05, dur) + 2.5, silkBakeSamples(rootHz) / silkRate(rootHz) / (f / rootHz));
     out.gain.setValueAtTime(level * STANDIN_LEVEL, start);
     out.gain.setValueAtTime(level * STANDIN_LEVEL, Math.max(start + 0.004, end - 0.06));
     out.gain.linearRampToValueAtTime(0, end);
@@ -437,7 +443,7 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
       const orn = pure ? undefined : opts.orn;
       return buf
         ? playBaked(buf, SILK_ROOTS[idx].hz, start, f, dur, v, level, pure, orn, opts)
-        : playStandIn(start, f, dur, v, level, pure, orn, opts);
+        : playStandIn(start, f, SILK_ROOTS[idx].hz, dur, v, level, pure, orn, opts);
     },
     dispose() {
       disposed = true;
@@ -453,9 +459,5 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
 function ornament(detune: AudioParam, orn: SilkOrnament | undefined, start: number): void {
   if (orn === "p") { detune.setValueAtTime(100, start); detune.linearRampToValueAtTime(0, start + 0.14); }
   else if (orn === "s") { detune.setValueAtTime(-25, start); detune.linearRampToValueAtTime(0, start + 0.08); }
-  else if (orn === "r") {
-    detune.setValueAtTime(0, start + 0.15);
-    detune.linearRampToValueAtTime(-20, start + 0.35);
-    detune.linearRampToValueAtTime(0, start + 0.6);
-  }
+  // "r" is pitch-neutral: the roll itself is the ornament
 }

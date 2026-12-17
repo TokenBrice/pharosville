@@ -41,7 +41,15 @@ export type MoodId = "dawn" | "noon" | "dusk" | "winter";
 export type FinalRel = 0 | 5 | 7;
 export const MOODS: readonly MoodId[] = ["dawn", "noon", "dusk", "winter"];
 
-/** Each mood's five pitch classes, in semitones above D, ascending. D (0) and A (7) are in every one. */
+/**
+ * Each mood's five pitch classes, in semitones above D, ascending. D (0) and A (7) are in every one.
+ *
+ * Winter, [0, 1, 5, 7, 8] = D E♭ G A B♭, is Hirajoshi's pitch-class set as it sits on G (G A B♭ D E♭), heard
+ * from D (the miyako-bushi "in" colour). Its finals are D and A, not G, so the mode stays unrooted rather than
+ * reading as Hirajoshi's home key. Its cliché half-step falls E♭→D and B♭→A are avoided at every landing:
+ * score-kit lifts such an approach one degree, so winter (and dusk, which shares E♭) comes home by a fourth or a
+ * whole step instead.
+ */
 export const MODE_SCALES: Readonly<Record<MoodId, readonly number[]>> = {
   dawn: [0, 2, 5, 7, 9], // D E G A B
   noon: [0, 2, 5, 7, 10], // D E G A C

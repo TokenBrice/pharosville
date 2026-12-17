@@ -2,14 +2,16 @@ import { describe, expect, it } from "vitest";
 import { passMagnitudeDb } from "../engine/filters";
 import { BAMBOO_BASE_WEIGHTS, BAMBOO_FLUTE_GAIN_SCALE, bambooHarmonics, bambooVibratoCurve, triggerBambooFlute } from "./bamboo-flute";
 import { BAREN_SEC, SHARED_PINK_RATE, SHARED_PINK_SEC, bakeSharedPink, barenEnvelope, triggerBaren } from "./baren";
-import { FELT_TINE_GAIN_SCALE, feltTineIndex, feltTineSeatHz, triggerFeltTine } from "./felt-tine";
+import { FELT_TINE_GAIN_SCALE, feltTineHpfHz, feltTineIndex, feltTineSeatHz, triggerFeltTine } from "./felt-tine";
 import { SLICE } from "./kit";
 import {
-  REED_AIR_GAIN_SCALE, REED_BREATH_PERIODS, REED_PIPE_PANS, REED_POCKET_DUCK_DB, createReedAir, pitchClassFromD, reedHarmonics, reedSeatHz,
+  REED_AIR_GAIN_SCALE, REED_BREATH_PERIODS, REED_PIPE_PANS, REED_PIPE_WEIGHT, REED_POCKET_DUCK_DB, createReedAir, holdRamp, pitchClassFromD,
+  rampAt, reedHarmonics, reedSeatHz,
 } from "./reed-air";
 import {
-  SILK_D3_HZ, SILK_PCM_BUDGET_BYTES, SILK_PLUCK_GAIN_SCALE, SILK_ROOTS, allpassPhaseDelay, bakeSilkRootNow, createSilkPluckBank, ksDesign,
-  nearestSilkRoot, onePolePhaseDelay, silkBankBytes, silkDamping, silkPluckSynth, silkRate, silkT60, velocityGain,
+  SILK_BAKE_MAX_SEC, SILK_D3_HZ, SILK_PCM_BUDGET_BYTES, SILK_PLUCK_GAIN_SCALE, SILK_ROOTS, allpassPhaseDelay, bakeSilkRootNow,
+  createSilkPluckBank, ksDesign, nearestSilkRoot, onePolePhaseDelay, silkBakeSamples, silkBankBytes, silkDamping, silkPluckSynth, silkRate,
+  silkT60, velocityGain,
 } from "./silk-pluck";
 
 // ---------------------------------------------------------------------------------------------------------
@@ -245,7 +247,7 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
 
   it.each(SILK_ROOTS.map((r, i) => [r.name, i] as const))("%s: finite, no DC, silent at both ends, below full scale", (_n, i) => {
     const b = bakes[i];
-    expect(b.sr).toBe(b.rootHz <= 247.8 ? 24000 : 28000);
+    expect(b.sr).toBe(b.rootHz <= 247.8 ? 16000 : 28000);
     let mean = 0, peak = 0;
     for (const v of b.pcm) { expect(Number.isFinite(v)).toBe(true); mean += v; peak = Math.max(peak, Math.abs(v)); }
     expect(Math.abs(mean / b.pcm.length)).toBeLessThan(1e-3);
@@ -270,7 +272,11 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
     }
   });
 
-  it("holds the whole bank within 1.6 MiB of PCM and the 1.7 MiB music ceiling", () => {
+  it("holds the whole bank within 1.6 MiB of PCM and the 1.7 MiB music ceiling, with a 2.2 s decay cap", () => {
+    expect(SILK_BAKE_MAX_SEC).toBeGreaterThanOrEqual(2.2);
+    // the low roots (16 kHz) ring the full cap; nothing is cut shorter than it was at 1.75 s
+    for (const b of bakes) expect(b.pcm.length / b.sr).toBeGreaterThanOrEqual(Math.min(0.6 * silkT60(b.rootHz), 1.75) - 1e-3);
+    expect(bakes[0].pcm.length / bakes[0].sr).toBeCloseTo(SILK_BAKE_MAX_SEC, 3);
     const total = bakes.reduce((s, b) => s + b.pcm.length * 4, 0);
     expect(total).toBe(silkBankBytes());
     expect(total).toBeLessThanOrEqual(1.6 * MiB);
@@ -343,7 +349,7 @@ describe("silk pluck — bank and trigger", () => {
     const h = bank.trigger(0, SILK_ROOTS[3].hz, 1, 1, { destination: asNode(ctx.destination), orn: "h" });
     const [src] = ofKind(ctx, FakeBufferSource, from);
     expect(src.playbackRate.value).toBeCloseTo(1, 12);                   // 2 · D4 = D5, a baked root
-    expect(src.buffer?.length).toBe(Math.ceil(Math.min(0.6 * silkT60(SILK_ROOTS[6].hz), 1.75) * 28000));
+    expect(src.buffer?.length).toBe(Math.ceil(Math.min(0.6 * silkT60(SILK_ROOTS[6].hz), SILK_BAKE_MAX_SEC) * 28000));
     expect(outOf(h).at(0.01)).toBeLessThan(SILK_PLUCK_GAIN_SCALE * 0.5);
     from = ctx.nodes.length;
     const low = bank.trigger(0, SILK_D3_HZ, 1, 1, { destination: asNode(ctx.destination), pan: 1 });
@@ -357,6 +363,32 @@ describe("silk pluck — bank and trigger", () => {
     bank.dispose();
     expect(bank.bytes).toBe(0);
     expect(bank.trigger(1, 300, 1, 1, { destination: asNode(ctx.destination) })).toBeNull();
+  });
+
+  it("r is pitch-neutral: a rolled chord detunes none of its strings (the roll is the ornament)", () => {
+    for (const baked of [false, true]) {
+      const ctx = new FakeContext(), bank = createSilkPluckBank(asAc(ctx), 3);
+      if (baked) bank.bakeAllSync();
+      const from = ctx.nodes.length, D4 = SILK_D3_HZ * 2;
+      for (const [k, f] of [D4, D4 * 4 / 3, D4 * 2].entries()) bank.trigger(k * 0.035, f, 2, 0.6, { destination: asNode(ctx.destination), orn: "r" });
+      const strings = [...ofKind(ctx, FakeBufferSource, from), ...ofKind(ctx, FakeOsc, from)];
+      expect(strings).toHaveLength(3);
+      const detuned = strings.filter((s) => s.detune.events.length > 0 || [0.2, 0.35, 0.6, 1].some((t) => s.detune.at(t) !== 0));
+      expect(detuned).toHaveLength(0);
+    }
+  });
+
+  it("the live stand-in rings exactly as long as the baked root will (no length jump once baked)", () => {
+    for (const f of [SILK_D3_HZ, SILK_D3_HZ * 9 / 8, SILK_D3_HZ * 2 * 27 / 16, SILK_D3_HZ * 6]) {
+      const live = new FakeContext(), baked = new FakeContext();
+      const a = createSilkPluckBank(asAc(live), 3), b = createSilkPluckBank(asAc(baked), 3);
+      b.bakeAllSync();
+      const va = a.trigger(0, f, 10, 0.7, { destination: asNode(live.destination) });
+      const vb = b.trigger(0, f, 10, 0.7, { destination: asNode(baked.destination) });
+      const root = SILK_ROOTS[nearestSilkRoot(f)].hz;
+      expect(va?.stopAt).toBeCloseTo(vb!.stopAt, 6);
+      expect(vb!.stopAt).toBeCloseTo(Math.min(10 + 2.5, silkBakeSamples(root) / silkRate(root) / (f / root)) + 0.005, 6);
+    }
   });
 });
 
@@ -377,7 +409,9 @@ describe("felt tine — live FM", () => {
     expect(I0).toBeCloseTo((0.6 + 1.4 * vel) * Math.min(1, 600 / f), 12);
     expect(depth.gain.at(2)).toBeCloseTo((I0 + 0.12) * (f + 0.7), 6);
     expect(depth.gain.at(2 + 0.18)).toBeCloseTo((I0 * Math.exp(-1) + 0.12) * (f + 0.7), 6);
-    const [lp] = ofKind(ctx, FakeBiquad);
+    const [hp, lp] = ofKind(ctx, FakeBiquad);
+    expect(hp.type).toBe("highpass");
+    expect(lp.type).toBe("lowpass");
     expect(lp.frequency.value).toBe(feltTineSeatHz(f));
     const [pn] = ofKind(ctx, FakePanner);
     expect(pn.pan.value).toBeGreaterThanOrEqual(0.2);
@@ -404,6 +438,44 @@ describe("felt tine — live FM", () => {
     triggerFeltTine(asAc(ctx), 0, SILK_D3_HZ * 2, 1, 1, { destination: asNode(ctx.destination), orn: "h" });
     expect(ofKind(ctx, FakeOsc, from)[0].frequency.value).toBeCloseTo(SILK_D3_HZ * 4, 9);
     expect(triggerFeltTine(asAc(ctx), 0, 300, 1, 0, { destination: asNode(ctx.destination) })).toBeNull();
+  });
+
+  it("highpasses the 0.7 Hz FM sideband: env → HPF max(40, 0.4 f) → seat, freed on end, sub-20 Hz < −40 dB", () => {
+    /** Bessel J_n(x) by its power series (x ≤ 3 here). */
+    const besselJ = (n: number, x: number): number => {
+      let sum = 0, fact = 1;
+      for (let k = 1; k <= n; k++) fact *= k;
+      let term = (x / 2) ** n / fact;
+      for (let m = 0; m < 40; m++) {
+        sum += term;
+        term *= -((x / 2) ** 2) / ((m + 1) * (m + 1 + n));
+      }
+      return sum;
+    };
+    for (const f of [SILK_D3_HZ, SILK_D3_HZ * 1.5, SILK_D3_HZ * 2, SILK_D3_HZ * 3, SILK_D3_HZ * 8]) {
+      const ctx = new FakeContext();
+      triggerFeltTine(asAc(ctx), 0, f, 1, 1, { destination: asNode(ctx.destination) });
+      const [hp, lp] = ofKind(ctx, FakeBiquad);
+      expect(hp.type).toBe("highpass");
+      expect(hp.frequency.value).toBe(feltTineHpfHz(f));
+      expect(hp.frequency.value).toBe(Math.max(40, 0.4 * f));
+      expect(hp.Q.value).toBeCloseTo(-3.0103, 3);
+      const env = ofKind(ctx, FakeGain).find((g) => g.out.has(hp)) as FakeGain;
+      expect(env).toBeDefined();
+      expect(hp.out.has(lp)).toBe(true);
+      // the carrier's fundamental passes the HPF essentially untouched
+      expect(passMagnitudeDb("highpass", f, feltTineHpfHz(f), -3.0103, 48000)).toBeGreaterThan(-0.5);
+      // the folded lower sideband |f − (f + 0.7)| = 0.7 Hz carries J1(I) of the power at any index I ≤ the peak
+      const peak = feltTineIndex(f, 1) + 0.12;
+      let worst = -Infinity;
+      for (let I = 0.12; I <= peak + 1e-9; I += 0.01) worst = Math.max(worst, 20 * Math.log10(Math.abs(besselJ(1, I))));
+      const sub = worst + passMagnitudeDb("highpass", 0.7, feltTineHpfHz(f), -3.0103, 48000);
+      expect(worst).toBeGreaterThan(-40);                                   // without the HPF it would be audible energy
+      expect(sub).toBeLessThan(-40);
+      const nodes = created(ctx, 0);
+      for (const o of ctx.oscs()) o.end();
+      expect(ALL_DISCONNECTED(nodes)).toBe(true);
+    }
   });
 });
 
@@ -579,6 +651,72 @@ describe("reed air — the five-pipe shō pad", () => {
     dyad.setKentoDetuneCents(5, 1);                                       // a bare D–A dyad stays pure
     expect(ctx2.oscs().every((o) => o.detune.events.length === 0)).toBe(true);
     reed.dispose(); dyad.dispose();
+  });
+
+  it("without cancelAndHoldAtTime, cuts a pipe's fade-in at its exact analytical value (not the value now)", () => {
+    const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    const C5 = D4 * 16 / 9;
+    reed.setTarget(target([D3, A3, D4, E4, B4]), 0);
+    ctx.currentTime = 10;
+    // two pipes move (E4 → G4, B4 → C5): staggered, each fading in over 3 s
+    reed.setTarget({ ...target([D3, A3, D4, G4, C5]), transitionSec: 3 }, 10);
+    const fresh = ctx.oscs().slice(5);
+    expect(fresh).toHaveLength(2);
+    ctx.currentTime = 11;
+    // and move again before either fade-in has finished
+    reed.setTarget({ ...target([D3, A3, D4, E4, B4]), transitionSec: 3 }, 11);
+    const ampOf = (o: FakeOsc) => [...o.out][0] as FakeGain;
+    for (const o of fresh) {
+      const amp = ampOf(o), start = o.started as number;
+      expect(amp.gain.events.some((e) => e.kind === "target")).toBe(false);
+      // the retire time: where the fade to 0 begins
+      const fadeTo0 = amp.gain.events.filter((e) => e.kind === "linear" && e.value === 0).map((e) => e.time);
+      if (o.stoppedAt !== null && o.stoppedAt <= start) {
+        // never begun: stopped before it starts, its envelope untouched
+        expect(fadeTo0).toHaveLength(0);
+        continue;
+      }
+      expect(fadeTo0).toHaveLength(1);
+      const cut = fadeTo0[0] - 3;
+      const expected = REED_PIPE_WEIGHT * Math.min(1, Math.max(0, (cut - start) / 3));
+      expect(amp.gain.at(cut)).toBeCloseTo(expected, 6);                // continuous at the cut
+      expect(amp.gain.at(cut - 0.1)).toBeCloseTo(REED_PIPE_WEIGHT * Math.max(0, (cut - 0.1 - start) / 3), 6);
+      expect(amp.gain.at(cut + 1.5)).toBeCloseTo(expected / 2, 6);
+    }
+    reed.dispose();
+  });
+
+  it("stops a pipe retired before it started instead of letting it sound unfaded", () => {
+    const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    const C5 = D4 * 16 / 9;
+    reed.setTarget(target([D3, A3, D4, E4, B4]), 0);
+    ctx.currentTime = 10;
+    reed.setTarget({ ...target([D3, A3, D4, G4, C5]), transitionSec: 3 }, 10);
+    const late = ctx.oscs().slice(5).find((o) => (o.started as number) > 10.5) as FakeOsc;
+    expect(late).toBeDefined();
+    expect(late.frequency.value).toBeCloseTo(C5, 9);                       // the second (staggered) mover
+    reed.setTarget({ ...target([D3, A3, D4, G4, B4]), transitionSec: 3 }, 10);   // only C5 moves, at once: before it begins
+    expect(late.stoppedAt).not.toBeNull();
+    expect(late.stoppedAt as number).toBeLessThanOrEqual(late.started as number);
+    const amp = [...late.out][0] as FakeGain;
+    expect(amp.gain.events.filter((e) => e.kind === "linear" && e.value === 0)).toHaveLength(0);
+    reed.dispose();
+  });
+
+  it("holdRamp falls back to the ramp's analytical value when cancelAndHoldAtTime is missing", () => {
+    const p = new FakeParam(0), param = p as unknown as AudioParam;
+    expect((p as unknown as { cancelAndHoldAtTime?: unknown }).cancelAndHoldAtTime).toBeUndefined();
+    const r = { t0: 2, t1: 6, v0: 0, v1: 0.4 };
+    p.setValueAtTime(0, 2); p.linearRampToValueAtTime(0.4, 6);
+    holdRamp(param, r, 3);                                                  // a cut 1 s into a 4 s ramp, scheduled ahead
+    expect(rampAt(r, 3)).toBeCloseTo(0.1, 12);
+    expect(p.at(2.5)).toBeCloseTo(0.05, 9);
+    expect(p.at(3)).toBeCloseTo(0.1, 9);
+    expect(p.at(5)).toBeCloseTo(0.1, 9);
+    const held: number[] = [];
+    const withHold = { cancelAndHoldAtTime: (t: number) => { held.push(t); return withHold; } } as unknown as AudioParam;
+    holdRamp(withHold, r, 4);
+    expect(held).toEqual([4]);
   });
 
   it("pause() silences and frees the pipes, resume() blooms back, dispose() disconnects everything", () => {

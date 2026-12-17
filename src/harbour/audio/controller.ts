@@ -76,9 +76,13 @@ function writeChoice(mode: SoundMode): void {
  */
 export function initialLastOn(mode: SoundMode): SoundMode { return mode === "ambient" ? "ambient" : "music"; }
 
-/** The music's view of the world: the controller's feed mapped to the director's inputs (decorative only). */
+/**
+ * The music's view of the world: the controller's feed mapped to the director's inputs (decorative only). The
+ * truth flags pass through as they are: `stale` is TRUE staleness (fog risen or stale truth, from the feed), while
+ * readings not loaded yet (no DEWS reading, an unlit PSI lamp, no current sea) are "awaiting readings" — both
+ * shelter the music, but only true staleness is called a stale veil.
+ */
 export function musicStateOf(i: Partial<AmbienceInputs>): MusicStateInput {
-  const fog = i.fog ?? 0;
   return {
     hour: i.hour ?? 9,
     night: i.night ?? 0,
@@ -86,11 +90,14 @@ export function musicStateOf(i: Partial<AmbienceInputs>): MusicStateInput {
     storm: i.storm ?? 0,
     rain: i.rain ?? 0,
     snow: i.snow ?? 0,
-    fog,
+    fog: i.fog ?? 0,
     attention: i.attention ?? 1,
     dewsKnown: i.dewsKnown ?? false,
     psiLit: i.psiLit ?? false,
-    stale: fog >= 0.35 || !(i.pegCurrent ?? false),
+    seaAvailable: i.seaAvailable ?? false,
+    stale: i.stale ?? false,
+    nextBeamAt: i.nextBeamAt ?? null,
+    calmPsi: i.calmPsi ?? false,
     reduced: i.reduced ?? false,
   };
 }

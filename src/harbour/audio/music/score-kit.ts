@@ -175,7 +175,7 @@ export function resolveVariant(cell: Cell, variantIdx: number): readonly NoteTok
   return transformTokens(versions[idx % n], TRANSFORMS[Math.floor(idx / n)]);
 }
 
-/** Keep a note where its voice is comfortable and where the low register stays clean. */
+/** Keep a note where its voice is comfortable and where the low register stays clean (one note on its own). */
 export function fitRegister(midi: number, voice: VoiceId, orn?: Ornament): number {
   let m = midi;
   const ceiling = orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI;
@@ -184,6 +184,64 @@ export function fitRegister(midi: number, voice: VoiceId, orn?: Ornament): numbe
   while (m < 43) m += 12;
   while (m < LOW_REGISTER_MIDI && !LOW_SAFE_REL.includes(relOfMidi(m))) m += 12;
   return m;
+}
+
+/** The widest step a cell's melodic line may take between adjacent sounded notes (semitones). */
+export const MAX_MELODIC_LEAP = 9;
+/** The widest approach into a kyu landing (semitones): the line comes home by step, third, fourth or fifth. */
+export const MAX_LANDING_APPROACH = 7;
+
+const floorOf = (voice: VoiceId): number => (voice === "bambooFlute" ? FLUTE_FLOOR_MIDI : 43);
+const ceilingOf = (orn: Ornament | undefined): number => (orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI);
+/** Octave-fold a note into its voice's floor and ceiling only (the low-register rule is settleLow's). */
+const fitRange = (midi: number, voice: VoiceId, orn?: Ornament): number => {
+  let m = midi;
+  while (m > ceilingOf(orn)) m -= 12;
+  while (m < floorOf(voice)) m += 12;
+  return m;
+};
+
+/**
+ * The octave shift (a multiple of 12, smallest first) that brings EVERY note of a cell inside its voice's range,
+ * so the whole contour moves together instead of single notes jumping an octave. 0 when no shift fits.
+ */
+export function cellOctaveShift(line: readonly { midi: number; orn?: Ornament }[], voice: VoiceId): number {
+  const lo = floorOf(voice);
+  for (const s of [0, -12, 12, -24, 24, -36, 36]) {
+    if (line.every((n) => n.midi + s >= lo && n.midi + s <= ceilingOf(n.orn))) return s;
+  }
+  return 0;
+}
+
+/**
+ * Below G3 only D, G and A may sound: a low note on any other pitch class settles onto the nearest of them (ties
+ * downward), a step away, rather than leaping an octave out of the line.
+ */
+export function settleLow(midi: number, voice: VoiceId): number {
+  if (midi >= LOW_REGISTER_MIDI || LOW_SAFE_REL.includes(relOfMidi(midi))) return midi;
+  const lo = floorOf(voice);
+  for (let d = 1; d <= 6; d++) {
+    for (const m of [midi - d, midi + d]) {
+      if (m >= lo && LOW_SAFE_REL.includes(relOfMidi(m))) return m;
+    }
+  }
+  return fitRegister(midi, voice);
+}
+
+/**
+ * The kyu landing: the final's octave nearest the previously sounded pitch, coming home downward when it can
+ * (within a fifth), rising only by a step, and always inside the voice's range.
+ */
+export function landingNear(prev: number, finalRel: number, voice: VoiceId): number {
+  const downDist = (((relOfMidi(prev) - finalRel) % 12) + 12) % 12;
+  const down = prev - downDist;
+  const up = down + 12;
+  const upDist = up - prev;
+  const inRange = (m: number): boolean => m >= floorOf(voice) && m <= LEAD_CEILING_MIDI;
+  const prefer = downDist <= MAX_LANDING_APPROACH && !(upDist <= 2 && upDist < downDist) ? [down, up] : [up, down];
+  for (const m of prefer) if (inRange(m) && Math.abs(m - prev) <= MAX_LANDING_APPROACH) return m;
+  for (const m of prefer) if (inRange(m)) return m;
+  return fitRegister(prefer[0], voice);
 }
 
 export interface CompileOptions {
@@ -208,6 +266,81 @@ export interface CompiledCell {
   endSec: number;
   /** Onset of the resolved landing, when `resolveFinal`. */
   landingT: number | null;
+  /** The melodic line as sounded: one pitch per note-on (a roll's root), passing harmonics left out. */
+  line: number[];
+}
+
+interface Planned {
+  /** Fitted MIDI per token index (null for rests). */
+  midis: (number | null)[];
+  landingIdx: number;
+}
+
+/**
+ * Where every note of a cell sounds: the whole cell folded by octave into its voice's range (contour kept), low
+ * notes settled onto D/G/A, and (in kyu) the landing on the final's octave nearest the note before it. A falling
+ * semitone into the final (E♭→D, B♭→A: the cliché "Japanese" fall of the winter and dusk modes) is avoided by
+ * lifting the approach one degree, so the line comes home by a fourth or a whole step instead.
+ */
+function planPitches(
+  tokens: readonly NoteToken[],
+  voice: VoiceId,
+  base: number,
+  scale: readonly number[],
+  finalRel: FinalRel,
+  resolveFinal: boolean,
+): Planned {
+  let landingIdx = -1;
+  if (resolveFinal) {
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      if (tokens[i][0] !== null) {
+        landingIdx = i;
+        break;
+      }
+    }
+  }
+  const lift = new Map<number, number>();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const raw: { idx: number; midi: number; orn?: Ornament }[] = [];
+    tokens.forEach((tok, idx) => {
+      const deg = tok[0];
+      if (deg === null) return;
+      const orn: Ornament | undefined = tok[2] === "ma" ? undefined : tok[2];
+      const entry: { idx: number; midi: number; orn?: Ornament } = { idx, midi: degreeToMidi(deg + (lift.get(idx) ?? 0), scale, base) };
+      if (orn !== undefined) entry.orn = orn;
+      raw.push(entry);
+    });
+    const body = raw.filter((n) => n.idx !== landingIdx);
+    const shift = cellOctaveShift(body.length > 0 ? body : raw, voice);
+    const midis: (number | null)[] = tokens.map(() => null);
+    let prev: number | null = null;
+    let prevIdx = -1;
+    let prevH: number | null = null;
+    for (const n of raw) {
+      if (n.idx === landingIdx) continue;
+      const shifted = n.midi + shift;
+      const m = n.orn === "h" ? fitRegister(shifted, voice, "h") : settleLow(fitRange(shifted, voice, n.orn), voice);
+      midis[n.idx] = m;
+      if (n.orn === "h") prevH = m;
+      else {
+        prev = m;
+        prevIdx = n.idx;
+      }
+    }
+    if (landingIdx >= 0) {
+      const written = raw.find((n) => n.idx === landingIdx) as { midi: number };
+      const anchor = prev ?? (prevH !== null ? prevH : written.midi + shift);
+      const landing = prev === null && prevH === null ? fitRegister(nearestRel(written.midi + shift, finalRel), voice) : landingNear(anchor, finalRel, voice);
+      if (attempt === 0 && prev !== null && prev - landing === 1) {
+        lift.set(prevIdx, 1);
+        continue;
+      }
+      midis[landingIdx] = landing;
+    }
+    return { midis, landingIdx };
+  }
+  /* c8 ignore next */
+  throw new Error("unreachable");
 }
 
 /** Compile one cell variant into notes, with timings, ornaments, register and (in kyu) the resolved landing. */
@@ -226,17 +359,10 @@ export function compileCellDetailed(
   const rng = options.rng;
   const jitter = (amount: number): number => (rng ? (rng() - 0.5) * amount : 0);
   const velScale = options.velScale ?? 1;
-  let lastIdx = -1;
-  if (options.resolveFinal) {
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      if (tokens[i][0] !== null) {
-        lastIdx = i;
-        break;
-      }
-    }
-  }
+  const { midis, landingIdx } = planPitches(tokens, cell.voice, base, scale, finalRel, !!options.resolveFinal);
 
   const notes: ScheduledNote[] = [];
+  const line: number[] = [];
   let t = startSec;
   let endSec = startSec;
   let landingT: number | null = null;
@@ -265,31 +391,66 @@ export function compileCellDetailed(
       continue;
     }
     const orn: Ornament | undefined = mark === "ma" ? undefined : mark;
-    let midi = degreeToMidi(deg, scale, base);
+    const midi = midis[i] as number;
     let dur = beats * spb;
-    const landing = i === lastIdx;
+    const landing = i === landingIdx;
     if (landing) {
       if (options.landingAt !== undefined && options.landingAt !== null && options.landingAt > t) t = options.landingAt;
-      midi = nearestRel(midi, finalRel);
       dur = options.landingSec ?? LANDING_SEC[0];
       landingT = t;
     }
     const vel = cell.vel * velScale * (orn === "h" ? 0.78 : 1) * (1 + jitter(0.08)) * (landing ? 0.92 : 1);
+    if (orn !== "h" || landing) line.push(midi);
     if (orn === "r") {
       // An open quartal roll: the root, the degree two above (a fourth or fifth), and the octave.
-      const rootMidi = fitRegister(midi, cell.voice);
       const fifthUp = scale.includes((finalRel + 7) % 12) ? 7 : 5;
-      const offsets = landing ? [0, fifthUp, 12] : [0, degreeToMidi(deg + 2, scale, base) - degreeToMidi(deg, scale, base), 12];
+      // two degrees above the root as it SOUNDS (a settled low root keeps its chord in the scale)
+      const k = scale.indexOf(relOfMidi(midi));
+      const third = k >= 0 ? degreeToMidi(k + 2, scale, midi - scale[k]) - midi : degreeToMidi(deg + 2, scale, base) - degreeToMidi(deg, scale, base);
+      const offsets = landing ? [0, fifthUp, 12] : [0, third, 12];
       offsets.forEach((off, k) => {
-        push(t + k * ROLL_SPREAD_SEC, dur, fitRegister(rootMidi + off, cell.voice), vel * (1 - k * 0.12), "r");
+        const m = k === 0 ? midi : settleLow(fitRegister(midi + off, cell.voice), cell.voice);
+        push(t + k * ROLL_SPREAD_SEC, dur, m, vel * (1 - k * 0.12), "r");
       });
     } else {
-      push(t, dur, fitRegister(midi, cell.voice, orn), vel, orn);
+      push(t, dur, midi, vel, orn);
     }
     t += landing ? dur : beats * spb;
     endSec = Math.max(endSec, t);
   }
-  return { notes, endSec, landingT };
+  return { notes, endSec, landingT, line };
+}
+
+/** The widest adjacent step of a melodic line (semitones). */
+export function maxLeap(line: readonly number[]): number {
+  let m = 0;
+  for (let i = 1; i < line.length; i++) m = Math.max(m, Math.abs(line[i] - line[i - 1]));
+  return m;
+}
+
+const ADMISSIBLE = new WeakMap<Cell, Map<string, boolean[]>>();
+
+/**
+ * Which of a cell's variants keep their melodic line within MAX_MELODIC_LEAP over `scale` (and, for kyu, with the
+ * landing on `finalRel`). Cached per cell, scale and final. The canonical variant 0 is authored to always pass.
+ */
+export function admissibleVariants(cell: Cell, scale: readonly number[], finalRel: FinalRel, resolveFinal: boolean): readonly boolean[] {
+  let byKey = ADMISSIBLE.get(cell);
+  if (!byKey) {
+    byKey = new Map();
+    ADMISSIBLE.set(cell, byKey);
+  }
+  const key = `${scale.join(",")}|${finalRel}|${resolveFinal ? 1 : 0}`;
+  let ok = byKey.get(key);
+  if (!ok) {
+    ok = [];
+    for (let i = 0; i < variantCount(cell); i++) {
+      const c = compileCellDetailed(cell, i, 0, 60, scale, finalRel, { movement: "", maSec: 1, resolveFinal });
+      ok.push(maxLeap(c.line) <= MAX_MELODIC_LEAP);
+    }
+    byKey.set(key, ok);
+  }
+  return ok;
 }
 
 /** Compile one cell variant into notes (see compileCellDetailed). */
@@ -333,21 +494,25 @@ export class VariantMemory {
     return at !== undefined && t - at < this.windowSec;
   }
 
-  /** How many of a cell's `count` variants are free at `t`. */
-  available(movement: string, cellId: string, count: number, t: number): number {
-    if (!this.seen(movement, cellId)) return count;
+  /** How many of a cell's `count` variants (those `ok` admits, when given) are free at `t`. */
+  available(movement: string, cellId: string, count: number, t: number, ok?: (idx: number) => boolean): number {
+    const seen = this.seen(movement, cellId);
     let n = 0;
-    for (let i = 0; i < count; i++) if (!this.isRecent(movement, cellId, i, t)) n++;
+    for (let i = 0; i < count; i++) if ((!ok || ok(i)) && (!seen || !this.isRecent(movement, cellId, i, t))) n++;
     return n;
   }
 
-  /** Pick a variant: 0 on the first pass, else a free one at random, else the least recently heard. */
-  choose(movement: string, cellId: string, count: number, t: number, rng: Rng): number {
-    if (!this.seen(movement, cellId)) return 0;
+  /**
+   * Pick a variant: 0 on the first pass (if `ok` admits it), else a free admitted one at random, else the least
+   * recently heard admitted one.
+   */
+  choose(movement: string, cellId: string, count: number, t: number, rng: Rng, ok?: (idx: number) => boolean): number {
+    if (!this.seen(movement, cellId) && (!ok || ok(0))) return 0;
     const free: number[] = [];
-    let lru = 0;
+    let lru = -1;
     let lruAt = Infinity;
     for (let i = 0; i < count; i++) {
+      if (ok && !ok(i)) continue;
       const at = this.last.get(VariantMemory.key(movement, cellId, i));
       if (at === undefined || t - at >= this.windowSec) free.push(i);
       else if (at < lruAt) {
@@ -355,7 +520,8 @@ export class VariantMemory {
         lru = i;
       }
     }
-    return free.length > 0 ? free[Math.floor(rng() * free.length)] : lru;
+    if (free.length > 0) return free[Math.floor(rng() * free.length)];
+    return lru >= 0 ? lru : 0;
   }
 
   record(movement: string, cellId: string, idx: number, t: number): void {

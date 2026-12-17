@@ -7,7 +7,11 @@
 
 /** Hard ceiling on simultaneously sounding voices, across every lane. */
 export const VOICE_CAP = 20;
-/** Per-lane voice budgets; they sum to VOICE_CAP. Ceremonial cues may borrow idle capacity from other lanes. */
+/**
+ * Per-lane voice budgets; they sum to VOICE_CAP. The one source of truth (the ambience's HARBOUR_VOICE_LANES is this
+ * object). Ceremonial cues may borrow idle music/world capacity; the world may borrow idle music seats, which the
+ * music reclaims when it needs them.
+ */
 export const VOICE_LANES = { music: 8, world: 5, ui: 2, ceremonial: 5 } as const;
 export type VoiceLane = keyof typeof VOICE_LANES;
 

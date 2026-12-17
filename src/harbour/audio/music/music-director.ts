@@ -14,7 +14,9 @@
  * unbroken air run passes 5 min (the law is 6).
  *
  * Weather never mutes the music: rain, fog, storm, or stale/unknown data move it under the eaves
- * (Rain on the Stone Garden, −2 dB) at the next phrase boundary.
+ * (Rain on the Stone Garden, −2 dB) at the next phrase boundary — the end of the cell now sounding, at most
+ * SHELTER_SWAP_SEC away — and back out the same way. A change of MOOD (the hour, the season) never cuts a
+ * chapter short: the clock glides at phrase boundaries, but the movement only changes at a chapter's start.
  */
 
 import { dbToGain } from "../engine/mix";
@@ -57,7 +59,10 @@ export interface DirectorInput {
   attention: number;
   dewsKnown: boolean;
   psiLit: boolean;
+  /** TRUE staleness (fog-veiled or stale truth), not merely "not loaded yet". */
   stale: boolean;
+  /** A current sea reading; omitted (pure musical tests) reads as available. */
+  seaAvailable?: boolean;
   nextBeamAt?: number | null;
   calmPsi?: boolean;
   reduced?: boolean;
@@ -113,6 +118,13 @@ export const SHELTER_DB = -2;
 export const RESUME_GAP_SEC = 90;
 /** The longest a foreground silence may last before a lone dew note falls into it. */
 export const DEW_GAP_SEC = 38;
+/** Weather or missing data moves the music within this long (at the end of the cell now sounding). */
+export const SHELTER_SWAP_SEC = 12;
+/** A shelter swap never follows another this soon (a threshold flickering in the feed). */
+export const SHELTER_SWAP_COOLDOWN_SEC = 30;
+/** How often the flute may join a phase (per jo / ha), and how many flute cells one ha may hold. */
+export const FLUTE_CHANCE = 0.85;
+export const HA_FLUTE_MAX = 2;
 
 const MOOD_AIR: Readonly<Record<MoodId, { gain: number; darkness: number }>> = {
   dawn: { gain: 0.5, darkness: 0.25 },
@@ -151,6 +163,7 @@ export class MusicDirector {
   private timeline: TimelineEntry[] = [];
   private cellSpans: [number, number][] = [];
   private lastAir: ReedAirTarget | null = null;
+  private lastSwap = -Infinity;
 
   constructor(
     private readonly daySeed: number,
@@ -195,6 +208,7 @@ export class MusicDirector {
     } else {
       this.clock.setMood(mood);
       if (fromSec - this.cursor > RESUME_GAP_SEC) this.resetForResume(fromSec);
+      else this.maybeShelterSwap(fromSec, input);
     }
     while (this.cursor <= toSec) this.planNext();
 
@@ -204,6 +218,11 @@ export class MusicDirector {
     this.prune(fromSec);
     const inCell = this.cellSpans.some(([a, b]) => a <= fromSec && fromSec < b);
     return { notes, air, phraseActive: inCell, frame, nowSounding: this.nowSounding(fromSec, input) };
+  }
+
+  /** Notes handed out but never begun (a short pause): back into the score, to be handed out again. */
+  requeue(notes: readonly ScheduledNote[]): void {
+    this.queue.push(notes);
   }
 
   /**
@@ -222,6 +241,31 @@ export class MusicDirector {
     this.resumeCount++;
     this.awakening = { subtle: true };
     if (this.input) this.clock.jumpTo(selectMood(this.input.hour, this.input.seasons, this.input.fog, this.input.rain), atSec);
+  }
+
+  /**
+   * The weather (or the data) moved the music under the eaves, or back out: drop whatever was planned past the
+   * end of the cell now sounding (at most SHELTER_SWAP_SEC away) and open a new chapter of a fitting movement
+   * there. Notes already ringing finish naturally.
+   */
+  private maybeShelterSwap(fromSec: number, input: DirectorInput): void {
+    const m = this.movement;
+    if (!m || fromSec - this.lastSwap < SHELTER_SWAP_COOLDOWN_SEC) return;
+    if ((m.rainOnly === true) === isSheltered(input)) return;
+    let cut = fromSec;
+    for (const [a, b] of this.cellSpans) if (a <= fromSec && fromSec < b) cut = Math.max(cut, b);
+    cut = Math.min(cut, fromSec + SHELTER_SWAP_SEC);
+    this.lastSwap = fromSec;
+    this.queue.dropFrom(cut);
+    this.air.truncate(cut);
+    this.timeline = this.timeline.filter((e) => e.start < cut).map((e) => (e.end > cut ? { ...e, end: cut } : e));
+    this.cellSpans = this.cellSpans.filter(([a]) => a < cut).map(([a, b]): [number, number] => [a, Math.min(b, cut)]);
+    this.lastFgEnd = Math.min(this.lastFgEnd, cut);
+    this.cursor = cut;
+    this.next = "jo";
+    this.chapter++;
+    this.movement = pickMovement(this.movements, this.clock.mood, isSheltered(input), m.id, this.rng);
+    this.lastCell = null;
   }
 
   // --- planning -------------------------------------------------------------------------------------------------
@@ -261,14 +305,20 @@ export class MusicDirector {
     this.cursor = Math.max(end, start + 0.5);
   }
 
+  /**
+   * Keep (or change) the movement. Shelter changes (weather, stale or unknown data) swap at once; a movement that
+   * merely no longer suits the MOOD plays its chapter out and changes at the next chapter's start.
+   */
   private ensureMovement(input: DirectorInput, chapterStart: boolean): void {
     const sheltered = isSheltered(input);
     const mood = this.clock.mood;
-    if (!this.movement || !movementFits(this.movement, mood, sheltered)) {
-      this.movement = pickMovement(this.movements, mood, sheltered, this.movement?.id ?? null, this.rng);
+    const m = this.movement;
+    const shelterMismatch = !!m && (m.rainOnly === true) !== sheltered;
+    if (!m || shelterMismatch || (chapterStart && !movementFits(m, mood, sheltered))) {
+      this.movement = pickMovement(this.movements, mood, sheltered, m?.id ?? null, this.rng);
       this.lastCell = null;
     } else if (chapterStart && this.chapter > 0 && this.rng() < 0.5) {
-      this.movement = pickMovement(this.movements, mood, sheltered, this.movement.id, this.rng);
+      this.movement = pickMovement(this.movements, mood, sheltered, m.id, this.rng);
     }
   }
 
@@ -284,19 +334,21 @@ export class MusicDirector {
     t0: number,
     until: number,
     maScale: number,
-    allowFlute: boolean,
+    fluteMax: number,
     velScale: number,
   ): { end: number; cellEnds: number[] } {
     let t = t0;
-    let fluteLeft = allowFlute;
+    let fluteLeft = fluteMax;
     const cellEnds: number[] = [];
     const scale = this.clock.scale;
     const finalRel = this.clock.finalRel;
     while (t < until) {
       const pick = pickCell(cells, movement.id, this.memory, t, this.rng, {
         avoidVoice: this.lastVoice,
-        allowFlute: fluteLeft,
+        allowFlute: fluteLeft > 0,
         avoidCell: this.lastCell,
+        scale,
+        finalRel,
       });
       const compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
         movement: movement.id,
@@ -306,7 +358,7 @@ export class MusicDirector {
       });
       if (cellEnds.length > 0 && compiled.endSec > until + 8) break;
       this.place(phase, movement, pick.cell, pick.variantIdx, t, compiled.notes, compiled.endSec);
-      if (pick.cell.voice === "bambooFlute") fluteLeft = false;
+      if (pick.cell.voice === "bambooFlute") fluteLeft--;
       cellEnds.push(compiled.endSec);
       t = compiled.endSec + between(this.rng, movement.maRangeSec) * maScale;
     }
@@ -359,7 +411,7 @@ export class MusicDirector {
       airFrom = start + 0.25;
       t = start + AWAKENING_END_SEC + between(this.rng, movement.maRangeSec) * 0.6;
     }
-    const filled = this.fillCells("jo", movement.jo, movement, t, until, 1.3, false, vel);
+    const filled = this.fillCells("jo", movement.jo, movement, t, until, 1.3, this.rng() < FLUTE_CHANCE ? 1 : 0, vel);
     if (airFrom === null) airFrom = filled.cellEnds[0] ?? start;
     this.air.add(airFrom, filled.end, this.fullPipes(), "full");
     return filled.end;
@@ -368,7 +420,8 @@ export class MusicDirector {
   private planHa(start: number, movement: MovementSpec): number {
     const input = this.input as DirectorInput;
     const until = start + between(this.rng, HA_SEC);
-    const filled = this.fillCells("ha", movement.ha, movement, start, until, HA_MA_SCALE, this.rng() < 0.45, this.velScale(input));
+    const fluteMax = this.rng() < FLUTE_CHANCE ? HA_FLUTE_MAX : 0;
+    const filled = this.fillCells("ha", movement.ha, movement, start, until, HA_MA_SCALE, fluteMax, this.velScale(input));
     const end = filled.end;
 
     // Breath-rests (15–25 s, at the ma after a cell), their total steered by the air's duty over the last hour
@@ -403,13 +456,16 @@ export class MusicDirector {
     const finalRel = this.clock.finalRel;
     let t = start;
     if (this.rng() < 0.35) {
-      const lead = this.fillCells("kyu", movement.kyu, movement, t, t + 0.01, 1, false, vel);
+      const lead = this.fillCells("kyu", movement.kyu, movement, t, t + 0.01, 1, 0, vel);
       t = lead.end;
     }
     const pick = pickCell(movement.kyu, movement.id, this.memory, t, this.rng, {
       avoidVoice: this.lastVoice,
       allowFlute: false,
       avoidCell: this.lastCell,
+      scale,
+      finalRel,
+      resolveFinal: true,
     });
     const opts = {
       movement: movement.id,
@@ -436,11 +492,12 @@ export class MusicDirector {
     const landing = compiled.landingT ?? compiled.endSec;
     const end = compiled.endSec;
 
-    this.air.add(start, landing, this.fullPipes(), "full");
+    const full = this.fullPipes();
+    this.air.add(start, landing, full, "full");
     // The valley's fate is decided at the landing: every other valley (and any valley after a long run) the air
-    // falls to complete silence; otherwise D3–A3 drop out first and one colour pipe stays.
+    // falls to complete silence; otherwise D3–A3 drop out first and one colour pipe of the full air stays held.
     this.nextValleySilent = this.valleyIndex % 2 === 1 || this.air.runLengthAt(landing) >= AIR_RUN_CAP_SEC - 60;
-    if (!this.nextValleySilent) this.air.add(landing, end, [valleyPipe(scale, this.rng)], "colour");
+    if (!this.nextValleySilent) this.air.add(landing, end, [valleyPipe(scale, this.rng, full)], "colour");
     return end;
   }
 
@@ -449,7 +506,7 @@ export class MusicDirector {
     const end = start + len;
     if (!this.nextValleySilent) {
       const last = this.air.segments[this.air.segments.length - 1];
-      const pipe = last && last.kind === "colour" ? last.midis : [valleyPipe(this.clock.scale, this.rng)];
+      const pipe = last && last.kind === "colour" ? last.midis : [valleyPipe(this.clock.scale, this.rng, last?.midis ?? [])];
       this.air.add(start, start + len * (0.35 + this.rng() * 0.3), pipe, "colour");
     }
     // A lone dew note keeps the longest foreground silence under ~45 s.
@@ -543,6 +600,7 @@ export class MusicDirector {
     let s = `${m.title} · ${m.subtitle}`;
     if (input.rain >= 0.12) s += " · sheltered in rain";
     if (input.stale) s += " · stale veil";
+    else if (isUnavailable(input)) s += " · awaiting readings";
     return s;
   }
 
