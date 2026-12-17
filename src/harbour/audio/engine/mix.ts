@@ -21,7 +21,7 @@ export const PCM_BUDGET_BYTES = 12 * 1024 * 1024;
 export const UI_GRAIN_BYTES = 640 * 4;
 
 export const VOLUME_MAX_STEP = 10;
-export const VOLUME_DEFAULT_STEP = 9;
+export const VOLUME_DEFAULT_STEP = 10;
 export const VOLUME_DB_PER_STEP = 3.6;
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);

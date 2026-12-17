@@ -294,6 +294,7 @@ export class Music {
     this.registerVoice("bambooFlute", (a, at, hz, n, dest) =>
       triggerBambooFlute(a, at, hz, n.dur, n.vel, {
         pan: n.pan ?? VOICE_PAN.bambooFlute, ...(n.orn ? { orn: n.orn } : {}), destination: dest, ...(noise ? { noiseBuffer: noise } : {}),
+        ...(n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
       }));
     this.registerVoice("baren", (a, at, _hz, n, dest) => triggerBaren(a, dest, at, { gain: n.vel, ...(noise ? { noiseBuffer: noise } : {}) }));
     this.registerVoice("warmBass", (a, at, hz, n, dest) =>
