@@ -12,7 +12,7 @@ import {
   ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, RETIRED_MASTS, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
   box, marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
 } from "./world";
-import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
+import { ALARM_SCARLET_BAND, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
 import { SDF_DEPTH_RANGE, SDF_STRUCT_RANGE } from "../../../src/harbour/ocean/sea-sdf";
 import {
@@ -927,6 +927,63 @@ describe("Archipelago v3 offline compiler", () => {
     }
     expect(belt).toBeGreaterThan(20);
     expect(joints).toBeGreaterThan(10);
+  });
+
+  it("P4-03: keeps every decoded stone, ochre and brass vertex outside the One Warm-Hue guard and the alarm band", async () => {
+    // the shipped linear COLOR_0, decoded back to 8-bit sRGB: the soffit trim, lotus corbel and pylon band ochre
+    // (H 38.6°), the soft ochre voussoirs (37.2°) and the brass must clear H 36° with a 1° margin against quantisation
+    // drift, never sit in the scarlet band; only the east cell's Bengara lacquer (the guard's own S 0.44 chroma
+    // reference, H 14°) is exempt
+    const warm = (hex: string) => { const { hDeg, s } = hexToHsl(hex); return s > 0.44 && (hDeg >= 335 || hDeg < 37); };
+    let checked = 0, ochre = 0;
+    for (const cell of cells) for (const kind of ["arch", "ornament"]) for (const { hex } of await cellColours(cell, `${cell}_${kind}`)) {
+      checked++;
+      expect(isAlarmScarlet(hex), `${cell}_${kind} ${hex}`).toBe(false);
+      if (hex === WOODBLOCK_TOKENS.bengaraOchre && cell !== "archipelago-west") continue;
+      expect(inWarmHueGuard(hex), `${cell}_${kind} ${hex}`).toBe(false);
+      expect(warm(hex), `${cell}_${kind} ${hex} within 1° of the guard`).toBe(false);
+      const { hDeg, s } = hexToHsl(hex);
+      if (s > 0.44 && hDeg < 40) ochre++;
+    }
+    expect(checked).toBeGreaterThan(20_000);
+    expect(ochre).toBeGreaterThan(800);
+  });
+
+  it("P4-03: closes every Heptastadion newel head under its pigna (no deck showing through the rim)", async () => {
+    const grand = w.bridges[0], { length, point } = axis(grand), half = grand.width / 2, H = BALUSTRADE.height;
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-west.glb"))), "archipelago-west_ornament");
+    // every hit of a vertical ray dropped at (x, z): its height and its face's upward normal component
+    const drop = (x: number, z: number) => {
+      const hits: Array<{ y: number; ny: number }> = [];
+      for (let i = 0; i < tris.length; i += 9) {
+        const [ax, ay, az, bx, by, bz, cx, cy, cz] = tris.slice(i, i + 9);
+        const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(d) < 1e-9) continue;
+        const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+        if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+        const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        hits.push({ y: u * ay + v * by + (1 - u - v) * cy, ny: ny / (Math.hypot(nx, ny, nz) || 1) });
+      }
+      return hits.sort((a, b) => b.y - a.y);
+    };
+    const n = Math.round(length / BALUSTRADE.pitch);
+    let newels = 0;
+    for (const sd of [-1, 1]) for (let k = 0; k <= n; k += NEWEL_EVERY) {
+      const s = length * k / n, top = heptaDeck(s, length) + H + 0.18, oc = sd * (half - 0.03);
+      newels++;
+      // the pigna's axis, and four points inside the 0.34 x 0.38 m rim but clear of the 0.2 m diamond-set seat
+      for (const [ds, dof] of [[0, 0], [-0.14, -0.16], [0.14, -0.16], [0.14, 0.16], [-0.14, 0.16]]) {
+        const [x, z] = point(s + ds, oc + dof), hits = drop(x, z), where = `newel ${k}/${sd} (${ds}, ${dof})`;
+        expect(hits.length, where).toBeGreaterThan(0);
+        // the first face a downward ray meets is the head or the bronze on it, never the deck below
+        expect(hits[0].y, where).toBeGreaterThan(top - 0.02);
+        // and a solid upward-facing limestone cap closes the head at `top`, under the pigna too
+        expect(hits.some(h => Math.abs(h.y - top) < 0.01 && h.ny > 0.99), where).toBe(true);
+        if (ds) expect(Math.abs(hits[0].y - top), where).toBeLessThan(0.01);
+      }
+    }
+    expect(newels).toBe(56);
   });
 
   it("P4-05: dresses the Acropolis' western forecourt with a basalt runner, a gnomon basin and two moss parterres, >= 65% open stone", async () => {

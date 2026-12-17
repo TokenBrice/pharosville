@@ -83,8 +83,8 @@ carry their own solid courses under the skin. Each monument plaza steps into
 its hillside in up to three battered 1.1 m courses over a battered glacis
 (`plazaFill` grades the slope rings up to it). `Ground.seat` (the visible skin
 over bare, unbuilt terrain) seats trees, houses, lanterns and contact AO;
-`Ground.bare` only gates. The BVH keeps only the core: 15,799 solid triangles,
-448,242 B, past the median-split BVH's 12,288-triangle node step (8,191 nodes).
+`Ground.bare` only gates. The BVH keeps only the core: 16,143 solid triangles,
+372,514 B (quantised v2), under the median-split BVH's 16,384-triangle node step (4,095 nodes).
 The Stroll Garden's retaining walls are
 battered ishigaki (`tierPlan`/`tierDraw`: the dressed foot stands 0.6-1.1 m
 proud of the lip, natural runs lean less) under a bevelled moss shoulder and a
@@ -242,7 +242,7 @@ rockrose and thyme variants (`FLOWER_VARIANTS`, never the runtime's poppy band:
 Rule of One Scarlet). `checkGroundCover` parses the file with the runtime
 decoder and keeps every expanded instance on land, off civic plots and
 monument plazas, within `GROUNDCOVER_SEAT` of the visible ground and free of
-scarlet. Today: 6,210 anchors (9,982 instances), 74,608 B.
+scarlet. Today: 6,210 anchors (10,020 instances), 74,608 B.
 
 ## Landscape, flora and the waterline frame
 

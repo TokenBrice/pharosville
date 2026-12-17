@@ -71,8 +71,9 @@ const P = {
   /** the finger wharves' sun-weathered cedar planking (H 28°, S 0.27: inside the One Warm-Hue rule) */
   cedarDeck: "#8a6b50",
   bengara: ink.bengaraOchre, bengaraLit: ink.bengaraOchreLit, bengaraDark: "#6e3b2d", gold: LANTERN_GOLD,
-  /** warm ochre voussoirs alternating with the limestone (ablaq) and the lanterns' brass */
-  ochre: "#c39a5e", ochreSoft: "#cfae78", brass: "#c9a056", brassLit: "#d8b36a",
+  /** warm ochre voussoirs alternating with the limestone (ablaq) and the lanterns' brass (ochre H 38.6°, S 0.46: clear
+   * of the One Warm-Hue guard's 36° edge even after linear COLOR_0 quantization) */
+  ochre: "#c39f5e", ochreSoft: "#cfae78", brass: "#c9a056", brassLit: "#d8b36a",
   /** the main archivolt's ablaq course: the limestone itself, warmed by a faint ochre wash (~22% toward ochreSoft) */
   limeOchre: "#e4d6bb",
   /** mossy garden-terrace stone */
@@ -2580,7 +2581,12 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
   for (const [sc, f] of [[mid - 40, -1], [mid + 40, 1]]) for (const sd of [-1, 1]) {
     const lo = orient(box(point(sc + f * 0.9, sd * (half + 0.3)), yaw, 0.7, 1.6)).map(q => v3(q, 23.6));
     const hi = orient(box(point(sc + f * 0.9, sd * (half + 0.55)), yaw, 1.9, 2.4)).map(q => v3(q, 26));
-    m.band(lo, hi, P.ochreSoft);
+    for (let k = 0; k < 4; k++) {
+      const j = (k + 1) % 4, offOf = (q: Vec3) => (q[2] - b.a[1]) * dx - (q[0] - b.a[0]) * dz;
+      // (its inboard face, inside the parapet line, is buried in the cutwater pier's capital: no face)
+      if (Math.abs(offOf(lo[k])) < half && Math.abs(offOf(lo[j])) < half) continue;
+      m.quad(lo[k], hi[k], hi[j], lo[j], P.ochreSoft);
+    }
     m.quad(lo[0], lo[1], lo[2], lo[3], P.ochre, [0, -1, 0]);
     const med = mid + f * 45, mc = 30.8, ring = (r: number, o: number) => Array.from({ length: 9 }, (_, k): Vec3 =>
       at(med + r * Math.cos(k * Math.PI / 4), sd * o, mc + r * Math.sin(k * Math.PI / 4)));
@@ -2601,7 +2607,8 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
     m.band(sq(2.9, y + 9.4), sq(2.9, y + 10.1), P.ochre);
     m.band(sq(2.9, y + 10.1), sq(4.0, y + 10.9), P.limeShade);
     m.cap(sq(4.0, y + 10.9), P.lime);
-    m.as("emissive").box(c, yaw, 0.85, 0.85, y + 10.9, y + 11.9, P.gold);
+    // (the lamp's head is buried under the finial's base: no top face)
+    m.as("emissive").box(c, yaw, 0.85, 0.85, y + 10.9, y + 11.9, P.gold, null);
     m.as("arch").pyramid(c, yaw, 1.4, 1.4, y + 11.9, y + 12.9, P.brassLit);
   }
 
@@ -2642,9 +2649,11 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
       const o0 = sd * (half - 0.22), o1 = sd * (half + 0.16), w = 0.17, top = d + H + 0.18;
       for (const [o, f] of [[o1, sd], [o0, -sd]]) m.quad(at(s - w, o, d + 0.12), at(s + w, o, d + 0.12), at(s + w, o, top), at(s - w, o, top), f === sd ? P.lime : P.limeShade, out(f));
       for (const f of [-1, 1]) m.quad(at(s + f * w, o0, d + 0.12), at(s + f * w, o1, d + 0.12), at(s + f * w, o1, top), at(s + f * w, o0, top), P.limeShade, along(f));
+      // the newel's closed limestone head, the pigna's seat sunk 0.02 m into it (no deck showing between cone and rim)
+      m.quad(at(s - w, o0, top), at(s + w, o0, top), at(s + w, o1, top), at(s - w, o1, top), P.lime, [0, 1, 0]);
       // (one bronze, rounded by radial vertex normals: its six corners are shared by all eight faces)
       const oc = (o0 + o1) / 2, r = 0.2, belly = top + 0.16, cone: Vec3[] = [at(s - r, oc, belly), at(s, oc + r, belly), at(s + r, oc, belly), at(s, oc - r, belly)];
-      const tip = at(s, oc, top + 0.56), seat = at(s, oc, top - 0.04), ctr = at(s, oc, belly);
+      const tip = at(s, oc, top + 0.56), seat = at(s, oc, top - 0.02), ctr = at(s, oc, belly);
       const radial = (p: Vec3): Vec3 => { const x = p[0] - ctr[0], z = p[2] - ctr[2], l = Math.hypot(x, z); return [x / l, 0, z / l]; };
       for (let q = 0; q < 4; q++) {
         const A = cone[q], B = cone[(q + 1) % 4];
@@ -2669,8 +2678,15 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
     // Waterline below), braced back to the parapet by a raking cedar strut under it, and a solid LANTERN_ROD m square
     // brass suspension rod from its soffit down into the scalloped crown
     const reach = Math.abs(off - sd * half), arm = point(s, (off + sd * half) / 2);
-    m.box(arm, yaw, reach + 0.16, 0.32, d - 1.05, d - 0.77, P.cedar, P.cedarLit);
-    const soffit = orient(box(arm, yaw, reach + 0.16, 0.32)).map(q => v3(q, d - 1.05));
+    const corbel = orient(box(arm, yaw, reach + 0.16, 0.32)), offOf = (q: Vec2) => (q[1] - b.a[1]) * dx - (q[0] - b.a[0]) * dz;
+    for (let k = 0; k < 4; k++) {
+      const p = corbel[k], q = corbel[(k + 1) % 4];
+      // (its inboard end, 0.08 m inside the parapet face, is buried in the cornice block: no face)
+      if (Math.abs(offOf(p) - offOf(q)) < 1e-6 && Math.abs(offOf(p)) < Math.abs(off)) continue;
+      m.quad(v3(p, d - 1.05), v3(p, d - 0.77), v3(q, d - 0.77), v3(q, d - 1.05), P.cedar);
+    }
+    m.cap(corbel.map(q => v3(q, d - 0.77)), P.cedarLit);
+    const soffit = corbel.map(q => v3(q, d - 1.05));
     m.quad(soffit[0], soffit[1], soffit[2], soffit[3], P.cedar, [0, -1, 0]);
     {
       // (its foot set into the belt course's face, its head under the corbel 0.45 m short of the rod)
@@ -2689,9 +2705,8 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
       m.quad(v3([q[0] - t[0], q[1] - t[1]], y - g + 0.2), v3([q[0] + t[0], q[1] + t[1]], y - g + 0.2), v3([q[0] + t[0], q[1] + t[1]], y + g - 0.2),
         v3([q[0] - t[0], q[1] - t[1]], y + g - 0.2), P.brassLit, r);
     }
-    m.as("emissive").box(c, yaw, 0.74, 0.74, y - g + 0.2, y + g - 0.2, P.gold);
-    const gbot = sq(0.74, y - g + 0.2);
-    m.quad(gbot[0], gbot[1], gbot[2], gbot[3], P.gold, [0, -1, 0]);
+    // (the glass core's ends are sealed by the wider crown above and pointed foot below, so it carries no end faces)
+    m.as("emissive").box(c, yaw, 0.74, 0.74, y - g + 0.2, y + g - 0.2, P.gold, null);
     m.as("arch");
   }
 }
