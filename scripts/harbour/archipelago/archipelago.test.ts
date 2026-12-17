@@ -14,6 +14,7 @@ import {
 } from "./world";
 import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
+import { SDF_DEPTH_RANGE, SDF_STRUCT_RANGE } from "../../../src/harbour/ocean/sea-sdf";
 import {
   ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, Mesher, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
   OBELISK_HEIGHT, PORT_PALETTE, smoothNormals, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
@@ -111,6 +112,46 @@ describe("Archipelago v3 offline compiler", () => {
     const mask = new Uint8Array(64);
     mask[0] = 1;
     expect(distanceTransform(mask, 8)[8 * 3 + 4]).toBe(5);
+  });
+
+  it("P1-15: bakes warped bathymetry (0 on land), keeps stone quays out of the contact channel and ships an exact WebP", async () => {
+    const { data } = await sharp(join(stage, "assets/harbour/sea-sdf.png")).raw().toBuffer({ resolveWithObject: true });
+    const webp = await sharp(join(pub, "sea-sdf.webp")).ensureAlpha().raw().toBuffer();
+    expect(webp.equals(data)).toBe(true);
+    const at = (x: number, z: number) => 4 * (Math.floor((768 - z) / 0.75) * SIZE + Math.floor((x + 768) / 0.75));
+    // the coast stays exact: no bathymetry on land
+    let wet = 0;
+    for (let i = 0; i < SIZE * SIZE; i++) if (data[4 * i] < 128 && data[4 * i + 1] !== 0) wet++;
+    expect(wet).toBe(0);
+    // round Hyperliquid's island the depth at one coast distance is no longer one value (the retired rings)
+    const hl = w.islands.find(i => i.id.includes("hyperliquid"))!;
+    const [cx, cz] = [(hl.bounds.min[0] + hl.bounds.max[0]) / 2, (hl.bounds.min[2] + hl.bounds.max[2]) / 2];
+    const ring: number[] = [];
+    for (let z = cz - 170; z <= cz + 170; z += 0.75) for (let x = cx - 170; x <= cx + 170; x += 0.75) {
+      const i = at(x, z), coastM = (data[i] / 255 - 0.5) * 128;
+      if (Math.abs(coastM - 15) < 0.3) ring.push(data[i + 1] / 255 * SDF_DEPTH_RANGE);
+    }
+    const mean = ring.reduce((a, b) => a + b, 0) / ring.length;
+    expect(Math.sqrt(ring.reduce((a, b) => a + (b - mean) ** 2, 0) / ring.length)).toBeGreaterThan(0.75);
+    // B (pierK): timber fingers are in contact; a landing quay (it straddles its finger's root) is not, away from the finger
+    const segDist = ([px, pz]: number[], a: number[], b: number[]) => {
+      const dx = b[0] - a[0], dz = b[1] - a[1], t = Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+      return Math.hypot(px - a[0] - dx * t, pz - a[1] - dz * t);
+    };
+    const contact = w.piers.flatMap(p => p.segments.filter(s => s.kind !== "quay"));
+    const quays = w.piers.flatMap(p => p.segments.filter(s => s.kind === "quay"));
+    expect(quays.length).toBeGreaterThan(0);
+    for (const f of contact.filter(s => s.kind === "finger")) expect(data[at((f.a[0] + f.b[0]) / 2, (f.a[1] + f.b[1]) / 2) + 2]).toBeLessThanOrEqual(2);
+    let clear = 0;
+    for (const q of quays) for (const t of [0.08, 0.92]) {
+      const mid = [q.a[0] + (q.b[0] - q.a[0]) * t, q.a[1] + (q.b[1] - q.a[1]) * t];
+      const near = Math.min(...contact.map(s => segDist(mid, s.a, s.b) - s.width / 2),
+        ...w.bridges.flatMap(b => b.piers.flatMap(p => p.outer.map(v => Math.hypot(v[0] - mid[0], v[1] - mid[1])))));
+      if (near < 4) continue;
+      clear++;
+      expect(data[at(mid[0], mid[1]) + 2] / 255 * SDF_STRUCT_RANGE).toBeGreaterThan(2);
+    }
+    expect(clear).toBeGreaterThan(0);
   });
 
   it("keeps fairway phase independent of lane orientation", () => {

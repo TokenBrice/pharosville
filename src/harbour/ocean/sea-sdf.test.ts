@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
-import { buildSeaSdf, distanceTransform, landMaskFromHeights, SDF_COAST_RANGE, SDF_ISLAND_RADII, sdfMainlandFade, type SeaSdfInput } from "./sea-sdf";
+import {
+  buildSeaSdf, DEPTH_DROP_M, DEPTH_SHELF_M, distanceTransform, landMaskFromHeights, SDF_COAST_RANGE, SDF_DEPTH_RANGE, SDF_ISLAND_RADII, sdfMainlandFade,
+  shoreEnclosure, stylisedDepth, type SeaSdfInput,
+} from "./sea-sdf";
 import { waveHeight } from "./waves";
 import { VERT_PARS as FLEET_VERT_PARS } from "../fleet/shaders/pose";
 
@@ -53,6 +56,86 @@ describe("sea SDF fallback", () => {
     const n = 16, m = new Uint8Array(n * n); m[0] = 1;
     const d = distanceTransform(m, n, 1);
     expect(d[3 * n + 4]).toBeCloseTo(5, 5);
+  });
+});
+
+describe("P1-15 warped bathymetry (stylisedDepth)", () => {
+  it("is deterministic and exactly 0 on land and at the shoreline (d <= 0)", () => {
+    for (const [x, z] of [[0, 0], [-504.7, -316.4], [123.4, -77.7]]) {
+      expect(stylisedDepth(0, x, z)).toBe(0);
+      expect(stylisedDepth(-3, x, z, 1)).toBe(0);
+      expect(stylisedDepth(Number.NaN, x, z)).toBe(0);
+      for (const d of [0.75, 8, 40, 200]) expect(stylisedDepth(d, x, z, 0.3)).toBe(stylisedDepth(d, x, z, 0.3));
+      expect(stylisedDepth(0.01, x, z)).toBeCloseTo(DEPTH_SHELF_M, 1);
+      expect(stylisedDepth(1e4, x, z)).toBeCloseTo(DEPTH_SHELF_M + DEPTH_DROP_M, 3);
+    }
+  });
+
+  // an isolated round islet: the retired radial profile printed every depth contour as a ring (one depth per coast
+  // distance); the warp must vary the depth round the ring while it still rises seaward through the shelf
+  const ISLET: [number, number] = [-504.7, -316.4], RADIUS = 40;
+  const ring = (d: number) => Array.from({ length: 96 }, (_, k) => {
+    const t = (k / 96) * 2 * Math.PI, r = RADIUS + d;
+    return stylisedDepth(d, ISLET[0] + r * Math.cos(t), ISLET[1] + r * Math.sin(t));
+  });
+
+  it("breaks pure radial symmetry round an isolated island", () => {
+    for (const d of [8, 20, 40]) {
+      const depths = ring(d);
+      expect(Math.max(...depths) - Math.min(...depths)).toBeGreaterThan(0.25 * d / 8);
+    }
+    // the contour a band edge follows (the 6, 12 and 20 m isobaths) wanders round the islet instead of sitting at one
+    // coast distance all the way round: here (Hyperliquid's water) and, on average, anywhere in the archipelago
+    const spread = (cx: number, cz: number, iso: number) => {
+      const offsets = Array.from({ length: 64 }, (_, k) => {
+        const t = (k / 64) * 2 * Math.PI;
+        let d = 0.1;
+        while (stylisedDepth(d, cx + (RADIUS + d) * Math.cos(t), cz + (RADIUS + d) * Math.sin(t)) < iso) d += 0.1;
+        return d;
+      });
+      return (Math.max(...offsets) - Math.min(...offsets)) / (offsets.reduce((a, b) => a + b, 0) / offsets.length);
+    };
+    for (const iso of [6, 12, 20]) expect(spread(ISLET[0], ISLET[1], iso)).toBeGreaterThan(0.15);
+    const field: number[] = [];
+    for (let cx = -630; cx <= 630; cx += 210) for (let cz = -630; cz <= 630; cz += 210) field.push(spread(cx, cz, 6));
+    expect(field.reduce((a, b) => a + b, 0) / field.length).toBeGreaterThan(0.3);
+  });
+
+  it("keeps depth rising seaward through the navigable shelf", () => {
+    for (let k = 0; k < 96; k++) {
+      const t = (k / 96) * 2 * Math.PI;
+      let prev = 0;
+      for (let d = 0.25; d <= 24; d += 0.25) {
+        const r = RADIUS + d, depth = stylisedDepth(d, ISLET[0] + r * Math.cos(t), ISLET[1] + r * Math.sin(t));
+        expect(depth).toBeGreaterThan(prev);
+        prev = depth;
+      }
+    }
+  });
+
+  it("widens the shelf in a cove and pinches it off a headland", () => {
+    expect(stylisedDepth(12, 50, 50, 1)).toBeLessThan(stylisedDepth(12, 50, 50, 0));
+    expect(stylisedDepth(12, 50, 50, -1)).toBeGreaterThan(stylisedDepth(12, 50, 50, 0));
+    // a U-shaped bay opening south: its head is enclosed, the tip of a thin spit is exposed
+    const n = 160, cell = 1, land = new Uint8Array(n * n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const bay = i >= 40 && i < 120 && j >= 60 && j < 140 && !(i >= 60 && i < 100 && j < 120);
+      const spit = i >= 78 && i < 82 && j >= 0 && j < 30;
+      if (bay || spit) land[j * n + i] = 1;
+    }
+    const outside = distanceTransform(land, n, 1), inside = distanceTransform(land, n, 0);
+    const coast = new Float32Array(n * n);
+    for (let k = 0; k < n * n; k++) coast[k] = (outside[k] - inside[k]) * cell;
+    const e = shoreEnclosure(land, n, coast, cell);
+    expect(e[115 * n + 80]).toBeGreaterThan(0.3);        // the head of the bay, 5 m off its shore
+    expect(e[32 * n + 80]).toBeLessThan(-0.3);           // 2 m off the spit's tip
+    for (const v of e) { expect(v).toBeGreaterThanOrEqual(-1); expect(v).toBeLessThanOrEqual(1); }
+  });
+
+  it("feeds the fallback's G channel: 0 on land, the shelf off the coast", () => {
+    const n = 64, d = buildSeaSdf(input(n));
+    expect(d[(32 * n + 32) * 4 + 1]).toBe(0);
+    expect(d[(32 * n + 2) * 4 + 1] / 255 * SDF_DEPTH_RANGE).toBeGreaterThan(DEPTH_SHELF_M);
   });
 });
 
