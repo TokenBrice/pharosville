@@ -19,12 +19,14 @@ import { WB_DECOR_RUNG, WB_FINISHED_BEACON, woodblockGlobals } from "../world/sh
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 
 const MAX_POINT = 16;
+/** v3 layout kinds that take their KindSpec honey (#ffbe5c) over the layout's colour: the arch and garden lanterns. */
+const V3_HONEY_KINDS: ReadonlySet<string> = new Set(["lamp", "arch_lamp"]);
 /** The woodblock surfaces' "no arch pool" texture (woodblockGlobals' default), restored on dispose. */
 const ARCH_POOL_NONE = woodblockGlobals.uWbArchPool.value;
 const POOL_RES = 2048;
 
 interface NightGlintKindSpec { prom: number; reach: number; gain: number }
-/** P1-14: every decorative lamp's night glint reaches at least this far over the water (m): pierheads, outer lanterns. */
+/** P1-14 (v3 only, glintReachFor): every decorative lamp's night glint reaches at least this far over the water (m). */
 export const GLINT_REACH_M = 85;
 const GLINT_SPECS: Record<string, NightGlintKindSpec> = {
   harbourlight: { prom: 2.6, reach: 110, gain: 1.65 },
@@ -37,6 +39,15 @@ const GLINT_SPECS: Record<string, NightGlintKindSpec> = {
 };
 const DEFAULT_GLINT_SPEC: NightGlintKindSpec = { prom: 1.0, reach: GLINT_REACH_M, gain: 0.78 };
 const glintSpecFor = (kind: string): NightGlintKindSpec => GLINT_SPECS[kind] ?? DEFAULT_GLINT_SPEC;
+/** The legacy (v2) glint reaches the P1-14 GLINT_REACH_M floor replaced on v3 only: lamps 65 m, any other kind 52 m. */
+export const LEGACY_GLINT_REACH = { lamp: 65, other: 52 } as const;
+
+/** A kind's night-glint reach (m): v3 keeps every decorative lamp at >= GLINT_REACH_M, v2 its legacy reach. */
+export function glintReachFor(kind: string, version: number | undefined): number {
+  const { reach } = glintSpecFor(kind);
+  if (version === 3 || reach !== GLINT_REACH_M) return reach;
+  return kind === "lamp" || kind === "arch_lamp" ? LEGACY_GLINT_REACH.lamp : LEGACY_GLINT_REACH.other;
+}
 
 /**
  * P1-14 Atlas glint reservation: once the camera climbs past `atlasMix` (Atlas Night), `high` / `medium` of the tier's
@@ -96,12 +107,13 @@ export function lampFar(distance: number, near: number, far: number): number {
  * clamped after the haze). Pass B's bead (every non-analytical kind: the Stroll Garden's stone lanterns, pierheads,
  * harbour lights, braziers, the waterfront lamps) is MAX-blended over it (harbour-light-beads: THREE.MaxEquation), so the
  * two never add: the bead is NOT split below the housing (the old 0.04 bead under 0.11 glass printed nothing). Its wick
- * core (<= 3 px) rises to DECOR_WICK_CAP (0.28 B, under the 0.32 B windows); its two bokashi rings (0.5×, 0.22× the core)
- * replace lamp bloom and print only off the glass. A beam passing over a lamp lifts it by at most DECOR_BEAM_LIFT, inside
- * its cap (without the beam the core rests at 0.28 / 1.25 = 0.224 B, still above its 0.21 B glass). A lamp's footprint
- * stays under DECOR_LANTERN_CAP (0.235 B). A decorative pillar or glint on the water peaks at DECOR_REFLECTION_CAP
- * (0.18 B); an outer-port lantern's bead at DECOR_OUTER_CAP (0.18 B). Analytical lights (the storm signal's lanterns,
- * the keeper's vigil) never take it.
+ * core (<= 3 px) prints ON DECOR_WICK_CAP (0.28 B, under the 0.32 B windows, clearly over its 0.21 B glass); its two
+ * bokashi rings (0.5×, 0.22× the core) replace lamp bloom and print only off the glass. A beam passing over a dim lamp
+ * lifts it by at most DECOR_BEAM_LIFT, never past its rung. A light's fade (setIntensity: a hover lantern, the outer
+ * ports' stale-data fog) scales the bead AFTER the rung limiter (the iK attribute), so a saturated lamp still dims. A
+ * lamp's footprint stays under DECOR_LANTERN_CAP (0.235 B). A decorative pillar or glint on the water peaks at
+ * DECOR_REFLECTION_CAP (0.18 B); an outer-port lantern's bead at DECOR_OUTER_CAP (0.18 B). Analytical lights (the storm
+ * signal's lanterns, the keeper's vigil) never take it.
  */
 export const DECOR_LANTERN_CAP = WB_DECOR_RUNG.finished;
 export const DECOR_HOUSING_CAP = WB_DECOR_RUNG.housing;
@@ -113,6 +125,19 @@ export const DECOR_BEAM_LIFT = 0.25;
 export const WICK_CORE_PX = 3;
 /** The bead's two bokashi halo rings: [radius, share of the core] (the bead quad's r units; the core sits inside 0.36). */
 export const BEAD_RINGS: readonly [readonly [number, number], readonly [number, number]] = [[0.65, 0.5], [1.05, 0.22]];
+/**
+ * P1-13 the outer-port constellation at Atlas pitch: a bead on a rung under the wick core (the outer-port lanterns) never
+ * shrinks under this core diameter (CSS px), so its 28 corner lamps stay 2-3 px points instead of sub-pixel specks.
+ */
+export const OUTER_CORE_PX = 2.5;
+/**
+ * The bead core's edge half-width in fwidth(r) units (fwidth over-reads up to √2 on a diagonal): at most 0.5 px, so a
+ * 2.5 px core keeps a full-coverage plateau of >= 0.75 px radius and the pixel nearest the lamp (<= 0.71 px away)
+ * always prints the whole rung.
+ */
+export const BEAD_CORE_AA = 0.35;
+/** Seconds a pooled light's fade must hold still before its baked pool is re-projected at the new level. */
+export const POOL_SETTLE_S = 0.75;
 
 /**
  * v3: the Heptastadion's hanging arch lamps, named explicitly (layout kind "arch_lamp", P1-13; the old `lamp` above
@@ -125,12 +150,16 @@ export function isArchLamp(version: number | undefined, kind: string): boolean {
 }
 
 /**
- * CPU twin of the sprite's v3 decorative gain: scales a peak display luminance `peak` under `cap` (a ratio of B) × the
- * ladder reference (uWbLadderRef = B).
+ * CPU twin of the sprite's v3 decorative gain (lhDecorGain): a peak display luminance `peak` prints at most on `cap` (a
+ * ratio of B) × the ladder reference (uWbLadderRef = B); the beam lifts a dim lamp by up to DECOR_BEAM_LIFT, never past it.
  */
 export function decorativeSpriteGain(peak: number, beam = 0, cap: number = DECOR_WICK_CAP, ladderRef: number = WB_FINISHED_BEACON): number {
-  const base = Math.min(1, (cap / (1 + DECOR_BEAM_LIFT)) * ladderRef / Math.max(peak, 1e-4));
-  return base * (1 + DECOR_BEAM_LIFT * Math.min(1, Math.max(0, beam)));
+  return Math.min(cap * ladderRef / Math.max(peak, 1e-4), 1 + DECOR_BEAM_LIFT * Math.min(1, Math.max(0, beam)));
+}
+
+/** Finished peak of a v3 decorative bead: the lamp's own `peak` through the rung limiter, then its fade `k` (iK). */
+export function decorativeBeadPeak(peak: number, k = 1, beam = 0, cap: number = DECOR_WICK_CAP, ladderRef: number = WB_FINISHED_BEACON): number {
+  return peak * decorativeSpriteGain(peak, beam, cap, ladderRef) * Math.min(1, Math.max(0, k));
 }
 
 /**
@@ -191,8 +220,7 @@ float lhDecor(float analytic) { return uWbDecor > 0.5 && analytic < 0.5 ? 1.0 : 
 float lhRung(float analytic) { return analytic < -0.001 ? -analytic : ${DECOR_WICK_CAP.toFixed(4)}; }
 float lhDecorGain(vec3 c, float beamK, float cap) {
   float peak = dot(c, vec3(0.2126, 0.7152, 0.0722)) * uWbExposure;
-  float base = min(1.0, cap / ${(1 + DECOR_BEAM_LIFT).toFixed(2)} * uWbLadderRef / max(peak, 1e-4));
-  return base * (1.0 + ${DECOR_BEAM_LIFT.toFixed(2)} * clamp(beamK, 0.0, 1.0));
+  return min(cap * uWbLadderRef / max(peak, 1e-4), 1.0 + ${DECOR_BEAM_LIFT.toFixed(2)} * clamp(beamK, 0.0, 1.0));
 }
 `;
 
@@ -256,6 +284,10 @@ export class LightsSystem implements WorldSystem {
   private iWet!: THREE.InstancedBufferAttribute;
   /** 1 = an analytical light (KindSpec.analytic): its sprite and pillar skip the lamp round and the arrival beat (D11). */
   private iAna!: THREE.InstancedBufferAttribute;
+  /** Per light: its fade k (setIntensity), already in iCol; v3 beads and pillars divide it out before the rung limiter. */
+  private iK!: THREE.InstancedBufferAttribute;
+  /** Seconds left before a stale baked pool (a pooled light faded off its baked level) is re-projected. */
+  private poolSettle = POOL_SETTLE_S;
   private wetYaw = NaN;
   private offQuality: (() => void) | undefined;
   private offPreparation: (() => void) | undefined;
@@ -275,7 +307,9 @@ export class LightsSystem implements WorldSystem {
     this.ground = ctx.services.get("ground");
     const layout = ctx.services.get("layout");
     this.version = layout?.version;
-    for (const l of layout?.lights ?? []) this.store.add(l.kind, l.position, l.color);
+    // v3: the arch and garden lanterns print in their kind's honey amber (the lantern glass's own #ffbe5c), never the
+    // layout's pale cream
+    for (const l of layout?.lights ?? []) this.store.add(l.kind, l.position, this.version === 3 && V3_HONEY_KINDS.has(l.kind) ? undefined : l.color);
     // the lamplighting wave (05-P3): ranked by distance from the Pharos out to the furthest layout light
     const ph = layout?.landmarks?.find((l) => l.id === "pharos")?.position ?? [0, 0, 0];
     let rMax = 300;
@@ -346,7 +380,7 @@ export class LightsSystem implements WorldSystem {
         ${BEAM_LIGHT_GLSL}
         ${GLSL_DECOR}
         uniform float uPx, uWbBeadPass;
-        attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iAna;
+        attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iAna; attribute float iK;
         varying vec2 vQ; varying vec3 vC; varying float vHalo; varying float vBead; varying float vCore;
         void main() {
           vQ = position.xy * 2.0;
@@ -361,13 +395,17 @@ export class LightsSystem implements WorldSystem {
           vHalo = mix(0.10, 0.03, far);
           // P1-12 the wick core: r units are half the sprite size (m); never wider than ${WICK_CORE_PX} px across
           vCore = min(0.36, ${(WICK_CORE_PX / 2).toFixed(1)} * 2.0 * max(d * uPx, 1e-5) / max(size, 1e-5));
+          // P1-13 an outer-port bead (a rung under the wick core) keeps a ${OUTER_CORE_PX} px core out to Atlas pitch
+          if (lhDecor(iAna) > 0.5 && lhRung(iAna) < ${(DECOR_WICK_CAP - 0.005).toFixed(4)}) vCore = max(vCore, ${(OUTER_CORE_PX / 2).toFixed(3)} * 2.0 * max(d * uPx, 1e-5) / max(size, 1e-5));
+          // toward the eye along the view ray (never along view z): an off-axis wick stays centred on its own glass
+          mv.xyz += normalize(-mv.xyz) * 0.6;
           mv.xy += position.xy * size * 3.0;
-          mv.z += 0.6;
           vC = iCol.rgb * iCol.a * lhGlowAt(iPar.y, iPos, iAna) * (0.35 + 0.65 * k) * (1.0 - 0.5 * far);
           // the quay lamps answer the beam as it passes over them (05-P1)
           float beamK = dot(hbBeamLight(iPos, vec3(0.0, 1.0, 0.0)), vec3(0.3333));
           vBead = lhDecor(iAna);
-          if (vBead > 0.5) vC *= lhDecorGain(vC, beamK, lhRung(iAna));
+          // the rung limiter reads the lamp's own colour; its fade (iK) lands after it, so a saturated lamp still dims
+          if (vBead > 0.5) vC *= lhDecorGain(vC / max(iK, 1e-3), beamK, lhRung(iAna));
           else vC *= 1.0 + 0.8 * beamK;
           bool other = uWbDecor > 0.5 && (vBead > 0.5) != (uWbBeadPass > 0.5);
           gl_Position = iPar.x > 0.0 && iCol.a > 0.0 && !other ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
@@ -381,7 +419,7 @@ export class LightsSystem implements WorldSystem {
           if (vBead > 0.5) {
             // v3 (P1-12): a crisp wick core (<= ${WICK_CORE_PX} px) on the lamp's full rung and two flat bokashi rings (no gaussian
             // airbrush, no lamp bloom); MAX-blended over its own glass, so only the core rises above the housing
-            float core = 1.0 - smoothstep(vCore - aa, vCore + aa, r);
+            float core = 1.0 - smoothstep(vCore - aa * ${BEAD_CORE_AA.toFixed(2)}, vCore + aa * ${BEAD_CORE_AA.toFixed(2)}, r);
             float halo = vHalo * 10.0;   // 1 near … 0.3 far: only the rings collapse with distance
             float ring1 = (1.0 - smoothstep(${BEAD_RINGS[0][0].toFixed(2)} - aa, ${BEAD_RINGS[0][0].toFixed(2)} + aa, r)) * ${BEAD_RINGS[0][1].toFixed(2)} * halo;
             float ring2 = (1.0 - smoothstep(${BEAD_RINGS[1][0].toFixed(2)} - aa, ${BEAD_RINGS[1][0].toFixed(2)} + aa, r)) * ${BEAD_RINGS[1][1].toFixed(2)} * halo;
@@ -425,7 +463,7 @@ export class LightsSystem implements WorldSystem {
         ${GLSL_GLOW}
         ${GLSL_DECOR}
         uniform float uPillarCloseFade;
-        attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iWet; attribute float iAna;
+        attribute vec3 iPos; attribute vec4 iCol; attribute vec4 iPar; attribute float iWet; attribute float iAna; attribute float iK;
         varying vec2 vQ; varying vec3 vC; varying vec2 vW; varying vec2 vL;
         void main() {
           vec2 toCam = normalize(cameraPosition.xz - iPos.xz);
@@ -442,7 +480,8 @@ export class LightsSystem implements WorldSystem {
           float closeFade = mix(1.0, smoothstep(360.0, 560.0, camD), uPillarCloseFade);
           vC = iCol.rgb * lhGlowAt(iPar.y, iPos, iAna) * 0.85 * mix(1.0, 0.3, smoothstep(220.0, 900.0, camD)) * closeFade * (iPar.x < 0.4 ? 0.5 : 1.0);
           // v3: a decorative lamp's ripple stays on its reflection share of the finished decorative rung
-          if (lhDecor(iAna) > 0.5) vC *= lhDecorGain(vC * ${PILLAR_PEAK.toFixed(1)}, 0.0, ${(DECOR_REFLECTION_CAP * (1 + DECOR_BEAM_LIFT)).toFixed(4)});
+          // (on the lamp's own colour: its fade, iK, lands after the limiter)
+          if (lhDecor(iAna) > 0.5) vC *= lhDecorGain(vC / max(iK, 1e-3) * ${PILLAR_PEAK.toFixed(1)}, 0.0, ${DECOR_REFLECTION_CAP.toFixed(4)});
           bool show = iCol.a > 0.0 && iPar.w < 0.0 && closeFade > 0.001;
           gl_Position = show ? projectionMatrix * viewMatrix * vec4(p.x, 1.1, p.y, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);   // above the swell crests
         }`,
@@ -538,6 +577,9 @@ export class LightsSystem implements WorldSystem {
     this.pillarGeo.setAttribute("iWet", this.iWet);
     this.iAna = new THREE.InstancedBufferAttribute(new Float32Array(this.cap), 1).setUsage(THREE.DynamicDrawUsage);
     this.spriteGeo.setAttribute("iAna", this.iAna);
+    this.iK = new THREE.InstancedBufferAttribute(new Float32Array(this.cap), 1).setUsage(THREE.DynamicDrawUsage);
+    this.spriteGeo.setAttribute("iK", this.iK);
+    this.pillarGeo.setAttribute("iK", this.iK);
     this.iArch = new THREE.InstancedBufferAttribute(new Float32Array(this.cap), 1).setUsage(THREE.DynamicDrawUsage);
     this.poolGeo.setAttribute("iArch", this.iArch);
     this.pillarGeo.setAttribute("iAna", this.iAna);
@@ -590,6 +632,7 @@ export class LightsSystem implements WorldSystem {
       if (on && this.nearWater[i] === 2) wetActive = true;
       (this.iWet.array as Float32Array)[i] = this.nearWater[i] === 2 ? this.wetDistance(l.position.x, l.position.z) : 0;
       (this.iAna.array as Float32Array)[i] = beadAttr(!!l.spec.analytic, l.spec.rung);
+      (this.iK.array as Float32Array)[i] = l.k;
       C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
       C[i * 4 + 3] = on ? Math.max(l.spec.spriteK, 0.001) : 0;
       Q[i * 4] = l.spec.sprite;
@@ -607,6 +650,7 @@ export class LightsSystem implements WorldSystem {
       this.iPar.addUpdateRange(0, L.length * 4); this.iPar.needsUpdate = true;
       this.iWet.addUpdateRange(0, L.length); this.iWet.needsUpdate = true;
       this.iAna.addUpdateRange(0, L.length); this.iAna.needsUpdate = true;
+      this.iK.addUpdateRange(0, L.length); this.iK.needsUpdate = true;
       this.iArch.addUpdateRange(0, L.length); this.iArch.needsUpdate = true;
     }
   }
@@ -615,17 +659,21 @@ export class LightsSystem implements WorldSystem {
   private uploadIntensity(): void {
     const L = this.store.lights;
     this.ensureCapacity(L.length);
-    const C = this.iCol.array as Float32Array;
+    const C = this.iCol.array as Float32Array, K = this.iK.array as Float32Array;
     for (let i = 0; i < L.length; i++) {
       const l = L[i];
       const on = l.alive && l.on;
       C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
       C[i * 4 + 3] = on ? Math.max(l.spec.spriteK, 0.001) : 0;
+      K[i] = l.k;
     }
     if (L.length > 0) {
       this.iCol.clearUpdateRanges();
       this.iCol.addUpdateRange(0, L.length * 4);
       this.iCol.needsUpdate = true;
+      this.iK.clearUpdateRanges();
+      this.iK.addUpdateRange(0, L.length);
+      this.iK.needsUpdate = true;
     }
   }
 
@@ -649,6 +697,7 @@ export class LightsSystem implements WorldSystem {
       this.wetDirty = false;
       this.renderPools(ctx);
       for (const l of s.lights) l.poolK = l.k;
+      s.poolStale = false;
     } else if (s.attrVersion !== this.seenAttr) {
       this.upload(true);
       this.markUploaded();
@@ -664,6 +713,11 @@ export class LightsSystem implements WorldSystem {
     if (s.intensityVersion !== this.seenIntensity) {
       this.uploadIntensity();
       this.seenIntensity = s.intensityVersion;
+      this.poolSettle = POOL_SETTLE_S;
+    } else if (s.poolStale) {
+      // a pooled light's fade held still off its baked level (the outer ports' quantised fog dim): re-project once
+      this.poolSettle -= frame.delta;
+      if (this.poolSettle <= 0) { this.poolSettle = POOL_SETTLE_S; s.settlePools(); }
     }
     if (s.moveVersion !== this.seenMove) {
       this.upload(false);
@@ -799,7 +853,7 @@ export class LightsSystem implements WorldSystem {
   /**
    * Select up to `glintBudget` (16 High / 8 Med / none on Low) prominent waterfront, pierhead, brazier and riding lights
    * near open water for broken ink reflections in the ocean shader. P1-14: past GLINT_ATLAS_RESERVE.atlasMix, the first
-   * `glintReserve` slots (4 High / 2 Med) go to the outer ports' lamps; every glint reaches >= GLINT_REACH_M and (v3)
+   * `glintReserve` slots (4 High / 2 Med) go to the outer ports' lamps; (v3) every glint reaches >= GLINT_REACH_M and
    * carries at most glintLumaCap() luminance, so its finished reflection stays on the 0.18 B water rung.
    * Strictly allocation-free.
    */
@@ -853,11 +907,12 @@ export class LightsSystem implements WorldSystem {
       const idx = bestI[k];
       if (idx < 0) {
         const o = (-idx - 1) * GLINT_CANDIDATE_STRIDE;
-        this.glintPos[k].set(dynData[o], dynData[o + 1], dynData[o + 2], Math.max(dynData[o + 3], GLINT_REACH_M));
+        this.glintPos[k].set(dynData[o], dynData[o + 1], dynData[o + 2], this.version === 3 ? Math.max(dynData[o + 3], GLINT_REACH_M) : dynData[o + 3]);
         this.glintCol[k].set(dynData[o + 4], dynData[o + 5], dynData[o + 6], dynData[o + 7]);
       } else {
         const l = L[idx];
-        const { prom, reach, gain } = glintSpecFor(l.kind);
+        const { prom, gain } = glintSpecFor(l.kind);
+        const reach = glintReachFor(l.kind, this.version);
         const rawGlow = l.spec.analytic ? g : lampGlow(g, this.store.rankAt(l.position), w.spread);
         const glow = THREE.MathUtils.smoothstep(rawGlow, 0.02, 0.55) * l.k;
         const scale = glow * gain * (l.spec.analytic ? 1 : farScale);

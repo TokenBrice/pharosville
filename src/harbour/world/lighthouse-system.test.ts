@@ -7,8 +7,11 @@ vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.curre
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import * as textures from "../ocean/textures";
-import { COURTYARD_COAL, LighthouseSystem, type LighthouseService } from "./lighthouse-system";
-import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
+import { COURTYARD_COAL, LighthouseSystem, PHAROS_CORE, pharosCoreColor, type LighthouseService } from "./lighthouse-system";
+import { hexToHsl, inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "./woodblock-palette";
+import { WB_BEACON_CORE, woodblockFinishedBeaconY } from "../engine/woodblock-post";
+import { SHAFT_RUNG } from "../beam/shaders/shaft";
+import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_STOPS_WOODBLOCK } from "../beam/shaders/flame";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { KINDS } from "../lights/lights-service";
 import { inScarletGuard } from "../fleet/livery";
@@ -102,6 +105,33 @@ describe("LighthouseSystem woodblock material swap", () => {
     system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
     expect(lens.r + lens.g + lens.b).toBe(0);
 
+    // D1=B lens core: printed after the 0.60 B housing clamp, view-facing, night only and strictly on a lit PSI reading
+    expect(lensMat.uniforms.uWbEmissiveCap!.value).toBe(0.6);
+    const fs = lensMat.fragmentShader;
+    const clamp = fs.indexOf("col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;");
+    const coreAt = fs.indexOf("col = max(col, uPharosCore * smoothstep(0.86, 0.97, dot(n, V)));");
+    expect(clamp).toBeGreaterThan(-1);
+    expect(coreAt).toBeGreaterThan(clamp);
+    expect(fs).toContain("uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
+    const core = lensMat.uniforms.uPharosCore!.value as THREE.Color;
+    const coreMax = () => Math.max(core.r, core.g, core.b);
+    uniforms.uNight.value = 1;
+    service.setLens?.("#FFE0A8", 1, 0, 0);
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(coreMax()).toBe(0);                                   // no readings yet (boot / untried PSI): dark
+    services.set("readings", { psi: { lit: false } });
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(coreMax()).toBe(0);                                   // unknown / stale / unlit PSI: dark
+    services.set("readings", { psi: { lit: true } });
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(coreMax()).toBeCloseTo(PHAROS_CORE.m, 9);             // lit PSI at night: the exposed core max channel
+    const steadyLens = new THREE.Color("#FFE0A8");
+    expect(core.g / core.r).toBeCloseTo(steadyLens.g / steadyLens.r, 6); // the PSI band colour, never the beam's FIRE_WARM
+    expect(core.b / core.r).toBeCloseTo(steadyLens.b / steadyLens.r, 6);
+    uniforms.uNight.value = 0;
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(coreMax()).toBe(0);                                   // by day the glass and its day flash carry the PSI
+
     system.dispose(ctx);
     expect(release).toHaveBeenCalledOnce();
     expect(scene.children).toHaveLength(0);
@@ -121,5 +151,68 @@ describe("courtyard brazier coal (P0-06)", () => {
     expect(isAlarmScarlet(light)).toBe(false);
     expect(inScarletGuard(light)).toBe(false);
     expect(hexToHsl(light).hDeg).toBeGreaterThanOrEqual(36);
+  });
+});
+
+describe("D1=B Pharos lens core and the v3 steady flame", () => {
+  it("prints the lit PSI core on the finished beacon (Y ≈ 0.85-0.87) at any bloom lift, above the 0.92 B shaft rung", () => {
+    expect(PHAROS_CORE.m).toBe(WB_BEACON_CORE.m);
+    const shaftY = SHAFT_RUNG * WB_FINISHED_BEACON;
+    expect(shaftY).toBeLessThanOrEqual(0.782);
+    // the scene core alone, and with the ADD bloom lifting its exposed max channel by up to +3
+    for (const lift of [0, 0.2, 0.5, 1, 3]) {
+      const y = woodblockFinishedBeaconY(PHAROS_CORE.m + lift);
+      expect(y).toBeGreaterThanOrEqual(0.85);
+      expect(y).toBeLessThanOrEqual(0.877);
+      expect(y - shaftY).toBeGreaterThan(0.06);
+    }
+    // the core colour: PSI band hue at max channel m × gate, zero when gated off
+    const out = new THREE.Color();
+    for (const hex of ["#FFE0A8", "#FFB04A", "#FF5A3E"]) {
+      const lens = new THREE.Color(hex);
+      pharosCoreColor(out, lens, 1);
+      expect(Math.max(out.r, out.g, out.b)).toBeCloseTo(PHAROS_CORE.m, 9);
+      expect(out.g / out.r).toBeCloseTo(lens.g / lens.r, 9);
+      pharosCoreColor(out, lens, 0.5);
+      expect(Math.max(out.r, out.g, out.b)).toBeCloseTo(PHAROS_CORE.m * 0.5, 9);
+      pharosCoreColor(out, lens, 0);
+      expect(out.r + out.g + out.b).toBe(0);
+    }
+  });
+
+  it("moves the steady flame's cool stops out of the One Scarlet on v3, luminance kept, v2 untouched", () => {
+    const legacy = { soot: [0.48, 0.03, 0.005], crimson: [0.95, 0.18, 0.02], orange: [1.0, 0.44, 0.06] } as const;
+    const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+    for (const [name, hex] of Object.entries(FLAME_STOPS_WOODBLOCK) as [keyof typeof legacy, string][]) {
+      expect(hexToHsl(hex).hDeg).toBeGreaterThanOrEqual(36);
+      expect(isAlarmScarlet(hex)).toBe(false);
+      expect(inWarmHueGuard(hex)).toBe(false);
+      const c = new THREE.Color(hex);
+      expect(FLAME_FRAG_WOODBLOCK).toContain(`vec3 ${name} = vec3(${[c.r, c.g, c.b].map((v) => v.toFixed(4)).join(", ")});`);
+      expect(Math.abs(Y([c.r, c.g, c.b]) - Y(legacy[name]))).toBeLessThan(0.01);
+      expect(FLAME_FRAG).toContain(`vec3 ${name} = vec3(${legacy[name].map(String).join(", ").replace("1, ", "1.0, ")});`);
+    }
+    expect(FLAME_FRAG_WOODBLOCK).toContain("col *= uTint;");     // an alarm PSI still reddens the whole fire
+  });
+
+  it("swaps the v3 Pharos flames onto the One-Scarlet-safe program", async () => {
+    const uniforms = createWorldUniforms();
+    const mats = new WoodblockMaterials(uniforms);
+    handoff.current = { materials: mats };
+    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
+    const root = new THREE.Group();
+    const scene = new THREE.Scene();
+    const ctx = {
+      scene, uniforms,
+      services: new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]),
+      camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
+      assets: { gltf: vi.fn(async () => ({ scene: root })) },
+    } as unknown as EngineContext;
+    const system = new LighthouseSystem();
+    await system.init(ctx);
+    const flames = scene.getObjectByName("pharos-flames") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    expect(flames.material.fragmentShader).toBe(FLAME_FRAG_WOODBLOCK);
+    system.dispose(ctx);
+    mats.dispose();
   });
 });

@@ -3,6 +3,8 @@ import { mergeStaticMeshes } from "../engine/static-merge";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { PharosFire } from "../beam/fire";
+import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
+import { WB_BEACON_CORE } from "../engine/woodblock-post";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { getHarbourMaterials } from "./materials";
 import { archipelagoHandoff } from "./archipelago-system";
@@ -60,6 +62,22 @@ const STEADY_LAMP = new THREE.Color(1.0, 0.86, 0.62);
 const LENS_STEADY = "#FFE0A8";
 /** Cap of the v3 woodblock lens body below the finished beacon (~0.685), keeping the PSI glass legible. */
 const PHAROS_LENS_CAP = 0.6;
+/**
+ * D1=B the PSI lens core (v3 woodblock beacon glass): a small view-facing core (`focus`: smoothstep of n·V, the central
+ * ~quarter of the lens radius at full strength) printed AFTER the glass's 0.60 B housing clamp, at the exposed linear
+ * max channel `m` = WB_BEACON_CORE.m (2.6). The glass writes col ÷ uWbExposure and the composite multiplies it back,
+ * so the core lands on screen exactly as written; the ADD bloom only lifts it, and wbSoftclip3's m > 1.2 rolloff prints
+ * it on WB_FINISHED_BEACON (Y 0.853 at m 2.6, ≤ 0.876 at any m), above the beam shaft's 0.92 B rung. Night only
+ * (`night`: smoothstep of uNight) and strictly on a lit PSI reading: unknown, untried or stale PSI keeps it dark.
+ */
+export const PHAROS_CORE = { m: WB_BEACON_CORE.m, focus: [0.86, 0.97], night: [0.15, 0.8] } as const;
+
+/** The core's exposed linear colour: the PSI band colour at max channel `m` × `gate` (0 = dark); written into `out`. */
+export function pharosCoreColor(out: THREE.Color, lens: THREE.Color, gate: number): THREE.Color {
+  const max = Math.max(lens.r, lens.g, lens.b);
+  const k = max > 1e-6 && gate > 0 ? (PHAROS_CORE.m * Math.min(gate, 1)) / max : 0;
+  return out.setRGB(lens.r * k, lens.g * k, lens.b * k);
+}
 
 export class LighthouseSystem implements WorldSystem {
   readonly name = "lighthouse";
@@ -212,6 +230,13 @@ export class LighthouseSystem implements WorldSystem {
     this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
       { woodblock: this.woodblock });
     this.fire.bindBeam(getBeamUniforms(ctx));
+    // v3: the steady flame's cool stops sit outside the One Scarlet (amber, H >= 36°); the PSI tint still reddens an alarm
+    if (this.woodblock) {
+      this.fire.group.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined;
+        if (m?.name === "hb_pharos_flames") { m.fragmentShader = FLAME_FRAG_WOODBLOCK; m.needsUpdate = true; }
+      });
+    }
     ctx.scene.add(this.fire.group);
   }
 
@@ -255,13 +280,18 @@ export class LighthouseSystem implements WorldSystem {
     mat.name = "hb_pharos_lens_wb";
     mat.uniforms.uWbEmissiveCap = { value: PHAROS_LENS_CAP };
     mat.uniforms.uPharosLens = { value: new THREE.Color(0, 0, 0) };
+    mat.uniforms.uPharosCore = { value: new THREE.Color(0, 0, 0) };
     const src = mat.fragmentShader;
-    const declared = src.replace("uniform float uWbIsLantern;", "uniform float uWbIsLantern;\nuniform vec3 uPharosLens;");
-    const patched = declared.replace(
+    const declared = src.replace("uniform float uWbIsLantern;", "uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
+    const body = declared.replace(
       "col = mix(col, col * 0.35, glow) + e * uWbExposure;",
       "col = mix(col, col * 0.35, glow) + e * uWbExposure + uPharosLens;",
     );
-    if (declared === src || patched === declared) throw new Error("Pharos lens shader patch failed");
+    // the D1=B core joins after the housing's Law 4 clamp (so the 0.60 B cap never holds it under the shaft)
+    const rung = "col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;";
+    const patched = body.replace(rung, `${rung}
+  col = max(col, uPharosCore * smoothstep(${PHAROS_CORE.focus[0].toFixed(2)}, ${PHAROS_CORE.focus[1].toFixed(2)}, dot(n, V)));`);
+    if (declared === src || body === declared || patched === body) throw new Error("Pharos lens shader patch failed");
     mat.fragmentShader = patched;
     mat.needsUpdate = true;
     this.lensMat = mat;
@@ -297,18 +327,20 @@ export class LighthouseSystem implements WorldSystem {
     const life = ctx.services.get("life");
     const reduced = ctx.services.get("motion")?.reduced ?? false;
     const night = ctx.uniforms.uNight.value;
+    // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark,
+    // glint or light the lens core on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
+    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
     if (this.lensMat) {
       const nightK = THREE.MathUtils.clamp(Number.isFinite(night) ? night : 0, 0, 1);
       const day = 1 - nightK;
       const gain = this.lensLit * (0.5 - 0.15 * day + this.lensAlert * (0.18 + 0.42 * this.lensFlash));
       (this.lensMat.uniforms.uPharosLens.value as THREE.Color).copy(this.lensColor).multiplyScalar(gain);
+      const coreGate = psiLit ? this.lensLit * THREE.MathUtils.smoothstep(nightK, PHAROS_CORE.night[0], PHAROS_CORE.night[1]) : 0;
+      pharosCoreColor(this.lensMat.uniforms.uPharosCore.value as THREE.Color, this.lensColor, coreGate);
     }
     // arrival kindling (camera lane, via the beam service): the fire grows to its true level
     const intro = ctx.services.get("beam")?.introScale ?? 1;
     const level = this.level * intro;
-    // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark
-    // or glint on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
-    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
     if (this.fire) {
       const resY = ctx.uniforms.uResolution?.value?.y ?? 0;
       const vh = (resY > 1 ? resY : ctx.renderer.domElement.height) || 1000;

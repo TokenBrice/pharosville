@@ -75,3 +75,16 @@ void main() {
   float k = a * uLevel;
   gl_FragColor = vec4(col * k * uGain * (0.62 + 0.98 * heat), k * 0.78);
 }`;
+
+/**
+ * v3 woodblock press (LighthouseSystem swaps it in): the steady fire keeps its luminance profile (each stop's linear Y
+ * within 0.01 of the legacy one) but its three cool stops leave the One Scarlet band: smoky umber, deep amber and molten
+ * honey (display H 38.7°, 36.5°, 36.7°) instead of the legacy soot-red, crimson and orange (H <= 35°), so no blend of the
+ * ramp through the softclip prints alarm scarlet on a calm PSI. The PSI band tint (uTint) still reddens the whole fire
+ * on an alarm reading. The legacy v2 program is untouched.
+ */
+export const FLAME_STOPS_WOODBLOCK = { soot: "#7a5a20", crimson: "#c9933f", orange: "#f0b860" } as const;
+export const FLAME_FRAG_WOODBLOCK = FLAME_FRAG
+  .replace("vec3 soot = vec3(0.48, 0.03, 0.005);", "vec3 soot = vec3(0.1946, 0.1022, 0.0144);")
+  .replace("vec3 crimson = vec3(0.95, 0.18, 0.02);", "vec3 crimson = vec3(0.5841, 0.2918, 0.0497);")
+  .replace("vec3 orange = vec3(1.0, 0.44, 0.06);", "vec3 orange = vec3(0.8714, 0.4793, 0.1170);");

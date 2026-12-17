@@ -206,7 +206,12 @@ export class BeamSystem implements WorldSystem {
     this.U.uNoise.value = this.fx.noise;
     const woodblock = ctx.services.get("layout")?.version === 3;
     this.woodblock = woodblock;
-    this.effect = new BeamEffect(new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>, woodblock);
+    // v3: the shaft's Law 4 rung, its one-horizon sky reference and the exposure read the shared woodblock globals
+    const shaftUniforms = new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>;
+    if (woodblock) {
+      for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) shaftUniforms.set(k, woodblockGlobals[k] as THREE.Uniform);
+    }
+    this.effect = new BeamEffect(shaftUniforms, woodblock);
     this.SH.uShNoise.value = this.fx.noise;
     this.shimmer = new ShimmerEffect(new Map(Object.entries(this.SH)) as Map<string, THREE.Uniform>);
     this.pass = new EffectPass(ctx.camera, this.shimmer, this.effect);
