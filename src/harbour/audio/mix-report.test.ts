@@ -5,6 +5,7 @@ import {
 } from "../../../scripts/audio/loudness.mjs";
 import { SCENES } from "../../../scripts/audio/mix-scenes";
 import { STAGE_REQUIRED_SCENES, mixTargets, type MixRow } from "../../../scripts/audio/mix-targets.mjs";
+import { runScoreSim } from "../../../scripts/audio/score-sim.mjs";
 import {
   LAYOUT_V3_CANONICAL_DIGEST, LAYOUT_V3_DIGEST, PINNED_LAYOUT_V3_CANONICAL_DIGEST, PINNED_LAYOUT_V3_DIGEST,
   SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, polygonCentroid, sha256Hex, verifyLayoutDigest,
@@ -78,8 +79,30 @@ describe("offline mix gate: forced near clap", () => {
     expect(strike.t + strike.km * 1000 / 343 + 10).toBeLessThan(scene.seconds);
   });
 
-  it("matches feed.ts truth gating in the stale scene: fire and PSI are off", () => {
-    expect(SCENES.stale.inputs(0)).toMatchObject({ fire: 0, firePan: 0, psiLit: false });
+  it("matches feed.ts truth gating in the stale scene: fire, PSI and DEWS are off", () => {
+    expect(SCENES.stale.inputs(0)).toMatchObject({
+      fire: 0, firePan: 0, psiLit: false, dewsKnown: false, seaAvailable: false,
+    });
+  });
+
+  it("adds the DANGER-storm music scene and extends music-on to the full 240 s programme", () => {
+    expect(SCENES["storm-music"]).toMatchObject({ seconds: 60, stepped: true, lightning: 4, music: true });
+    expect(SCENES["storm-music"].inputs(5)).toMatchObject({
+      storm: SCENES.storm.inputs(5).storm, dewsKnown: true, psiLit: true, seaAvailable: true,
+    });
+    expect(SCENES["storm-music"].breath).toBeDefined();
+    expect(SCENES["music-on"].seconds).toBe(240);
+    expect(SCENES["music-on"].music).toBe(true);
+    expect(SCENES["music-alone"].seconds).toBe(240);
+  });
+
+  it("passes explicit current-data flags on day scenes and clears them on stale", () => {
+    for (const name of ["first10s", "calm", "storm", "music-on", "storm-music", "stroll-garden"] as const) {
+      expect(SCENES[name].inputs(1), name).toMatchObject({ dewsKnown: true, psiLit: true, seaAvailable: true });
+    }
+    expect(SCENES.stale.inputs(1)).toMatchObject({
+      dewsKnown: false, psiLit: false, seaAvailable: false, fire: 0, firePan: 0,
+    });
   });
 
   it("gates the near-clap true peak at −1 dBTP and reports its integrated LU over storm", () => {
@@ -437,9 +460,13 @@ describe("offline mix gate: staged mix targets", () => {
     ...p1Scenes(),
     "music-alone": goodRow({ integrated: -24, truePeak: -3, laptop: -25, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
     "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, sirenCount: 4, ambienceSirenCount: 0, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 } }),
+    "storm-music": goodRow({
+      integrated: -23, truePeak: -3, laptop: -24, flatness: 0.28, chromaInScale: 0.75,
+      sirenCount: 4, ambienceSirenCount: 0, stems: { music: -28, ambience: -26 },
+    }),
   });
   const reqP1 = ["first10s", "calm", "storm"] as const;
-  const reqP2 = ["first10s", "calm", "storm", "music-alone", "music-on"] as const;
+  const reqP2 = ["first10s", "calm", "storm", "music-alone", "music-on", "storm-music"] as const;
 
   it("legacy keeps the old gates, fails null peaks and emits new metrics as INFO", () => {
     const info = mixTargets({
@@ -625,6 +652,98 @@ describe("offline mix gate: staged mix targets", () => {
     const fullMissing = mixTargets({ calm: goodRow() }, { stage: "p3-full" });
     expect(fullMissing.find((t) => t.id === "stroll-garden-missing")?.pass).toBe(false);
     expect(fullMissing.find((t) => t.id === "overview-missing")?.pass).toBe(false);
+  });
+
+  it("requires storm-music in p2-music and p3-full and gates its music stem > −50 LUFS", () => {
+    expect(STAGE_REQUIRED_SCENES["p2-music"]).toContain("storm-music");
+    expect(STAGE_REQUIRED_SCENES["p3-full"]).toContain("storm-music");
+    const target = (stems: NonNullable<MixRow["stems"]> | null) => {
+      const scenes = p2Scenes();
+      scenes["storm-music"] = { ...scenes["storm-music"], stems };
+      return mixTargets(scenes, { stage: "p2-music", requiredScenes: reqP2 }).find((t) => t.id === "storm-music-stem-audible");
+    };
+    expect(target({ music: -28 })).toMatchObject({ value: -28, pass: true });
+    expect(target({ music: -49.96 })?.pass).toBe(true);
+    expect(target({ music: -50 })?.pass).toBe(false);
+    expect(target({ music: -60 })).toMatchObject({ value: -60, pass: false });
+    expect(target({ music: null })).toMatchObject({ value: null, pass: false });
+    expect(target({})).toMatchObject({ value: null, pass: false });
+    expect(target(null)).toMatchObject({ value: null, pass: false });
+    const absent = { ...p2Scenes() };
+    delete absent["storm-music"];
+    const missing = mixTargets(absent, { stage: "p2-music", requiredScenes: reqP2 });
+    expect(missing.find((t) => t.id === "storm-music-missing")?.pass).toBe(false);
+    expect(missing.find((t) => t.id === "storm-music-stem-audible")?.pass).toBe(false);
+    expect(mixTargets(absent, { stage: "p2-music" }).find((t) => t.id === "storm-music-missing")?.pass).toBe(false);
+    expect(mixTargets(p2Scenes(), { stage: "p2-music" }).find((t) => t.id === "storm-music-missing")).toBeUndefined();
+  });
+
+  it("gates stem boundaries on raw unrounded values, rounding only the display value", () => {
+    const withStem = (stemSnr: NonNullable<MixRow["stemSnr"]> | null) => {
+      const scenes = p2Scenes();
+      scenes["music-on"] = { ...scenes["music-on"], stemSnr };
+      return mixTargets(scenes, { stage: "p2-music", requiredScenes: reqP2 });
+    };
+    expect(withStem({ integratedDiff: 5, activeDiff: 3.96, activeShare: 0.8 }).find((t) => t.id === "music-ambience-active-lu"))
+      .toMatchObject({ value: 4, pass: false });
+    expect(withStem({ integratedDiff: 5, activeDiff: 5, activeShare: 0.6996 }).find((t) => t.id === "music-ambience-active-share"))
+      .toMatchObject({ value: 0.7, pass: false });
+    expect(withStem({ integratedDiff: 2.96, activeDiff: 5, activeShare: 0.8 }).find((t) => t.id === "music-ambience-integrated"))
+      .toMatchObject({ value: 3, pass: false });
+    const exact = withStem({ integratedDiff: 5, activeDiff: 4, activeShare: 0.7 });
+    expect(exact.find((t) => t.id === "music-ambience-active-lu")?.pass).toBe(true);
+    expect(exact.find((t) => t.id === "music-ambience-active-share")?.pass).toBe(true);
+  });
+
+  it("gates storm-music sirenScan on ambienceSirenCount like music-on", () => {
+    const withStorm = (over: Partial<MixRow>) => {
+      const scenes = p2Scenes();
+      scenes["storm-music"] = { ...scenes["storm-music"], ...over };
+      return mixTargets(scenes, { stage: "p2-music", requiredScenes: reqP2 });
+    };
+    const clean = withStorm({ sirenCount: 4, ambienceSirenCount: 0 });
+    expect(clean.find((t) => t.id === "storm-music-siren-scan")).toMatchObject({ value: 0, pass: true });
+    expect(clean.find((t) => t.id === "storm-music-siren-master")).toMatchObject({ value: 4, pass: null });
+    expect(withStorm({ ambienceSirenCount: 1 }).find((t) => t.id === "storm-music-siren-scan")).toMatchObject({ value: 1, pass: false });
+    expect(withStorm({ ambienceSirenCount: null }).find((t) => t.id === "storm-music-siren-scan")).toMatchObject({ value: null, pass: false });
+    const noStems = withStorm({ stems: null, sirenCount: 3, ambienceSirenCount: 0 });
+    expect(noStems.find((t) => t.id === "storm-music-siren-scan")).toMatchObject({ value: 0, pass: true });
+    expect(noStems.find((t) => t.id === "storm-music-siren-master")).toMatchObject({ value: 3, pass: null });
+  });
+});
+
+describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
+  it("runScoreSim({ fast: true }) gates every score law in under 2 s", () => {
+    const t0 = performance.now();
+    const report = runScoreSim({ fast: true });
+    const ms = performance.now() - t0;
+    expect(ms).toBeLessThan(2000);
+    expect(report.mode).toBe("fast");
+    expect(report.seeds).toBe(2);
+    expect(report.hours).toBe(4);
+    expect(report.simulatedHours).toBe(8);
+    expect(report.notes).toBeGreaterThan(5000);
+    const ids = [
+      "on-scale", "zero-f-fsharp", "no-low-m2", "fg-silence-ma", "air-duty", "silk-tine-share", "flute-share",
+      "no-repeat-60m", "voice-cap", "deterministic", "awakening-first", "weather-never-mutes",
+      "register-and-velocity", "time-sane",
+    ];
+    expect(report.invariants.map((inv) => inv.id)).toEqual(ids);
+    for (const inv of report.invariants) expect(inv.pass, `${inv.id}: ${inv.detail}`).toBe(true);
+    expect(report.pass).toBe(true);
+    for (const seed of report.seedReports) {
+      expect(seed.foregroundSilenceShare).toBeGreaterThanOrEqual(0.45);
+      expect(seed.foregroundSilenceShare).toBeLessThanOrEqual(0.75);
+      expect(seed.longestForegroundSilenceSec).toBeLessThanOrEqual(45);
+      expect(seed.minHourlyAirDuty).toBeGreaterThanOrEqual(0.5);
+      expect(seed.maxHourlyAirDuty).toBeLessThanOrEqual(0.65);
+      expect(seed.longestAirRunSec).toBeLessThanOrEqual(360);
+      expect(seed.repeats).toBe(0);
+      expect(seed.outOfScale).toBe(0);
+      expect(seed.fPitchClass).toBe(0);
+      expect(seed.lowM2).toBe(0);
+      expect(seed.peakVoices).toBeLessThanOrEqual(20);
+    }
   });
 });
 

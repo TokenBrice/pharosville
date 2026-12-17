@@ -8,7 +8,8 @@
  *                  fatigue shares, worklet limiter) + arrival onset, sirenScan, mix flatness, LRA,
  *                  stereo correlation and storm non-mute. Laptop/mono-fold losses are INFO for the
  *                  deliberately mono low sea bed; they gate on music/program scenes from p2-music on.
- *   p2-music     — p1 + program loudness, music/ambience separation, music flatness and in-scale chroma.
+ *   p2-music     — p1 + program loudness, music/ambience separation, music flatness, in-scale chroma and a
+ *                  DANGER-storm music stem that stays audible (never muted).
  *   p3-full     — p2 over the complete scene set (core + music + focus snapshots).
  *
  * Two loopholes are closed in EVERY stage: a null truePeak always FAILs, and a required scene
@@ -86,7 +87,7 @@ const LEGACY_REQUIRED = [
   "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
   "music-alone", "breath-12", "breath-4", "breath-2.5", "breath-1.2",
 ] as const;
-const P2_REQUIRED = [...P1_REQUIRED, "music-alone", "music-on"] as const;
+const P2_REQUIRED = [...P1_REQUIRED, "music-alone", "music-on", "storm-music"] as const;
 const P3_REQUIRED = [...P2_REQUIRED, "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview"] as const;
 
 export const STAGE_REQUIRED_SCENES: Record<MixStage, readonly string[]> = {
@@ -168,7 +169,7 @@ const isSirenExempt = (scene: string): boolean => scene === "music-alone" || sce
 const hasAmbience = (scene: string): boolean => scene !== "music-alone" && !scene.startsWith("breath-");
 /** Scenes carrying a music stem: their master siren scan also sees stationary musical notes. */
 const hasMusicStem = (scene: string, row: MixRow): boolean =>
-  scene === "music-on" || MUSIC_PROGRAM_SCENES.has(scene) || scene === "music-alone" ||
+  scene === "music-on" || scene === "storm-music" || MUSIC_PROGRAM_SCENES.has(scene) || scene === "music-alone" ||
   row.stemSnr != null || row.stems?.music != null;
 
 function addLegacyGates(
@@ -327,6 +328,13 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   const chromaRow = scenes["music-alone"] ?? scenes["music-on"] ?? program;
   const share = chromaRow ? chromaShare(chromaRow, stage) : undefined;
   target("chroma-in-scale", "200–2k chroma ≥ 60 % in scale", share == null ? null : r3(share), share != null && share >= 0.6);
+  // A DANGER storm must never silence the music: the post-fader music stem stays finite and > -50 LUFS.
+  const stormMusicStem = scenes["storm-music"]?.stems?.music;
+  const stormMusicRaw = typeof stormMusicStem === "number" && Number.isFinite(stormMusicStem) ? stormMusicStem : null;
+  target(
+    "storm-music-stem-audible", "storm music stem > −50 LUFS (never muted)",
+    stormMusicRaw == null ? null : r1(stormMusicRaw), stormMusicRaw != null && stormMusicRaw > -50,
+  );
 }
 
 export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOptions = {}): MixTarget[] {
