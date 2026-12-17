@@ -1,57 +1,32 @@
-// @vitest-environment jsdom
-import type { Services } from "../engine/services";
-import * as THREE from "three";
-import { describe, expect, it, vi } from "vitest";
-import type { EngineContext, FrameState } from "../engine/types";
-import { createWorldUniforms } from "../engine/uniforms";
+import type * as THREE from "three";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FrameState } from "../engine/types";
 import { PH_ANCHORED } from "../sim/sim";
-import { FleetSystem } from "./fleet-system";
-import { RidingLights } from "./riding-lights";
+import { fleetFrameFixture } from "./fleet-test-harness";
 import { FLEET_DATA_TEXELS } from "./shaders/pose";
 
 const frame: FrameState = { delta: 1 / 60, elapsed: 2, nowMs: 0 };
 const truth = (peg: string) => ({ stablecoins: { state: "current" }, pegSummary: { state: peg } });
 
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("location", { search: "", hash: "" });
+});
+afterEach(() => vi.unstubAllGlobals());
+
 /** One hull at anchor with a peg reading, in view, at night: her anchor lamp and lantern glass are analytical (D11). */
 function anchoredAtNight() {
-  const system = new FleetSystem();
-  const mesh = { castShadow: false, setVisibleAt: vi.fn(), setGeometryIdAt: vi.fn(), setMatrixAt: vi.fn() };
-  const camera = new THREE.PerspectiveCamera(45, 1.5, 1, 20000);
-  camera.position.set(0, 50, 100); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
-  const variant = { masthead: new THREE.Vector3(0, 6, 0), bowCleat: new THREE.Vector3(4, 1, 0), sternCleat: new THREE.Vector3(-4, 1, 0), sternLantern: new THREE.Vector3(-4.5, 2.5, 0), beam: 2 };
-  const boat = {
-    id: "coin", inst: 0, variant, scale: 1, loa: 10, beam: 2, geomFull: 0, geomLod: 0, geomWreck: 0, geomCur: 0,
-    wrecked: false, swing: 0, heel: 0, hi: 0, px: 0, pz: 0, vx: 0, vz: 0, seen: true, phi: 0.5, slot: -1,
-    brand: new THREE.Color("#5588AA"), visible: false, posed: false, visualRadius: 6, dist: 0, reading: true, lit: false,
-    flag: 1, struck: false, mastK: 0, titan: false, cx: 0, cy: 0, cz: 0, r: 5, top: 10, swell: new Float64Array(30),
-    dead: false, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0,
-  };
-  const model = { boats: [{ id: "coin" }], truth: truth("current") };
-  const ocean = { hullHeights: vi.fn((_x: number, _z: number, _bx: number, _bz: number, _px: number, _pz: number, out: Float64Array) => { out.fill(0); }) };
-  const sim = {
-    resumeHolding: false, slotOf: () => null, wind: { fromRad: -1, strength: 0.35 }, layout: { slots: [] },
-    pose: { count: 1, ids: ["coin"], position: [0, 0, 0], heading: [0], phase: [PH_ANCHORED], sailState: [0], heel: [0], slot: [-1], lines: [0], event: [0], drift: [0, 0], pitch: [0], outing: [0] },
-  };
-  const uniforms = createWorldUniforms();
-  uniforms.uWindowGlow.value = 1; // night
-  const context = {
-    camera, renderer: { domElement: { clientHeight: 600 }, getPixelRatio: () => 1 }, rig: { distance: 1000 }, uniforms,
-    services: new Map<string, unknown>([["model", model], ["sim", sim], ["ocean", ocean], ["wake", { stamp: vi.fn() }], ["readiness", { revision: 7, boats: 1, prepared: true }]]) as Services,
-  } as unknown as EngineContext;
-  const riding = new RidingLights(createWorldUniforms(), 16);
-  Object.assign(system, { mesh, model, modelRevision: 7, boats: [boat], byId: new Map([[boat.id, boat]]), logosAsked: true, coveState: "done", lines: { begin() {}, end() {} }, riding });
-  const fleet = system as unknown as { ensureData(n: number): void; data: Float32Array; uniforms: { uFleetData: { value: THREE.DataTexture } } };
-  fleet.ensureData(1);
-  const color = riding.object.geometry.getAttribute("aColor") as THREE.BufferAttribute;
-  const info = riding.object.geometry.getAttribute("aInfo") as THREE.BufferAttribute;
+  const f = fleetFrameFixture({ phase: PH_ANCHORED, rig: { distance: 1000 }, truth: truth("current") });
+  const color = f.riding.object.geometry.getAttribute("aColor") as THREE.BufferAttribute;
+  const info = f.riding.object.geometry.getAttribute("aInfo") as THREE.BufferAttribute;
   return {
-    system, mesh, sim, model, riding, context,
-    texture: () => fleet.uniforms.uFleetData.value,
-    lantern: () => fleet.data[(boat.inst * FLEET_DATA_TEXELS + 2) * 4 + 2],
+    ...f,
+    texture: () => f.uniforms.uFleetData.value,
+    lantern: () => f.data[(f.boat.inst * FLEET_DATA_TEXELS + 2) * 4 + 2],
     /** Brightness of the submitted analytical riding sprites (her anchor lamp and its streak). */
     anchorLamp: () => {
       let sum = 0, count = 0;
-      for (let k = 0; k < riding.count; k++) if (info.getW(k) >= 0.5) { count++; sum += color.getX(k) + color.getY(k) + color.getZ(k); }
+      for (let k = 0; k < f.riding.count; k++) if (info.getW(k) >= 0.5) { count++; sum += color.getX(k) + color.getY(k) + color.getZ(k); }
       return { count, sum };
     },
   };
@@ -94,6 +69,6 @@ describe("D11 a lapsed peg reading puts out the stern / anchor lamps at once", (
       f.sim.resumeHolding = false;
       f.system.update(frame, f.context);
     }
-    f.riding.dispose();
+    f.dispose();
   });
 });

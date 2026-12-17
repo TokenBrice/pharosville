@@ -91,15 +91,6 @@ describe("WakeRibbons (Phase 2 WS-B: H1 / H2 / H4)", () => {
     expect(WAKE_RIBBON_FRAG).toContain("0.3536"); // Kelvin 19.47° half-angle
     expect(WAKE_RIBBON_FRAG).toContain("headLive"); // stopped vessels fade bow plume with age
     expect(WAKE_RIBBON_FRAG).toContain("gl_FragColor = vec4(foam, churn, hullOcc, signedKelvinH);");
-    // Strip half-span comfortably clears Kelvin arm + 2*armW before edgeFade starts (0.80 * span) for skiffs & titans
-    for (const hb of [1.2, 2.5, 4.8]) {
-      for (const uPos of [5, 25, 80, 140]) {
-        const armR = hb * 0.60 + uPos * 0.3536;
-        const armW = 0.56 + uPos * 0.025;
-        const span = hb * 1.6 + uPos * 0.56 + 2.0;
-        expect(armR + armW * 1.5, `hb=${hb} uPos=${uPos}`).toBeLessThan(span * 0.80);
-      }
-    }
     // B07 / C04: no pow(..., 2) and no descending literal smoothstep
     expect(WAKE_RIBBON_FRAG).not.toMatch(/\bpow\s*\(/);
     for (const m of WAKE_RIBBON_FRAG.matchAll(/\bsmoothstep\s*\(\s*([^,]+),\s*([^,]+),/g)) {

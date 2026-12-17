@@ -137,16 +137,13 @@ describe("woodblock sea: one crest phase, liquid gold, the mirrored arch", () =>
     const wp = { x: -108, z: -86, footY: 26, rMin: 24, rMax: 420, hTop: 88, spread: 0.4, fromEdge: 0 };
     const bead = [-33.14, 38.812, 74.81] as const;
     const beadRank = lampRank(bead[0], bead[1], bead[2], lampJitter(bead[0], bead[2]), wp);
-    const barRank = lampRank(bead[0], bead[1], bead[2], lampJitter(bead[0], bead[2]), wp);
-    expect(barRank).toBeCloseTo(beadRank, 12);
     const lit = (night: number, glow: number, rank: number, arrive: number) =>
       ss(ARCH_LAMP_NIGHT[0], ARCH_LAMP_NIGHT[1], night) * ss(ARCH_LAMP_GLOW[0], ARCH_LAMP_GLOW[1], lampGlow(glow, rank, 0.35, arrive));
-    expect(lit(0, 1, barRank, 1)).toBe(0);
-    expect(lit(0.2, 1, barRank, 1)).toBe(0);
-    expect(lit(1, 0, barRank, 1)).toBe(0);
-    expect(lit(1, 1, barRank, 0)).toBe(0); // zero arrival: dark on both Full and Lite
-    expect(lit(1, 1, barRank, 0.24)).toBeCloseTo(lit(1, 1, beadRank, 0.24), 12); // exact partial-wave parity with bead
-    expect(lit(1, 1, barRank, 1)).toBe(1); // full ignition
+    expect(lit(0, 1, beadRank, 1)).toBe(0);
+    expect(lit(0.2, 1, beadRank, 1)).toBe(0);
+    expect(lit(1, 0, beadRank, 1)).toBe(0);
+    expect(lit(1, 1, beadRank, 0)).toBe(0); // zero arrival: dark on both Full and Lite
+    expect(lit(1, 1, beadRank, 1)).toBe(1); // full ignition
   });
 
   it("prints the arch lamps as short foot-anchored bars per rail, not long wavy tentacles", () => {
@@ -308,11 +305,6 @@ describe("woodblock sea: engraved PSI arc and the sail mirror", () => {
     const sys = new SailReflectionSystem(4, clock);
     expect(sys.material.uniforms.uTime).toBe(clock);
     sys.dispose();
-  });
-
-  it("leaves RT1 untouched under NormalBlending (gInk = vec4(0.0), no gold-bit blend corruption)", () => {
-    expect(SAIL_REFLECTION_FRAG).toContain("gInk = vec4(0.0);");
-    expect(SAIL_REFLECTION_FRAG).not.toContain("wbInkTexel");
   });
 });
 

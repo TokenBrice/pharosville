@@ -3,7 +3,7 @@ import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import manifest from "../../../public/harbour/kit/manifest.json";
 import { bakeGltf, extractYardHinges, extractYards, type ManifestHull, type YardLine } from "./hull-kit";
 import { printFill, ROLE_BODY, type EmblemFrame } from "./sail-plan";
@@ -13,20 +13,47 @@ import { DEPTH_VERT_PARS, VERT_PARS } from "./shaders/pose";
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const HULLS = manifest.hulls as unknown as ManifestHull[];
 const hullOf = (id: string) => HULLS.find((h) => h.id === id)!;
-async function parse(file: string): Promise<GLTF> {
-  const data = readFileSync(`public/harbour/kit/${file}`);
-  const gltf = await loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
-  gltf.scene.updateMatrixWorld(true);
-  return gltf;
+const parsedCache = new Map<string, Promise<GLTF>>();
+const fullCache = new Map<string, Promise<{ h: ManifestHull; gltf: GLTF; full: THREE.BufferGeometry }>>();
+const lodCache = new Map<string, Promise<THREE.BufferGeometry>>();
+function parse(file: string): Promise<GLTF> {
+  let hit = parsedCache.get(file);
+  if (!hit) {
+    const data = readFileSync(`public/harbour/kit/${file}`);
+    hit = loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "").then((gltf) => {
+      gltf.scene.updateMatrixWorld(true);
+      return gltf;
+    });
+    parsedCache.set(file, hit);
+  }
+  return hit;
 }
-async function bake(id: string) {
-  const h = hullOf(id), gltf = await parse(h.file);
-  const full = bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
-  const lod = bakeGltf(await parse(h.lod!), h.nodes, {
-    lod: true, loa: h.loa_m, cloth: full.userData.cloth as [number, number, number] | null, emblem: full.userData.emblem as EmblemFrame | null,
-  });
-  return { h, gltf, full, lod };
+function bakeFull(id: string) {
+  let hit = fullCache.get(id);
+  if (!hit) {
+    const h = hullOf(id);
+    hit = parse(h.file).then((gltf) => ({
+      h, gltf, full: bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }),
+    }));
+    fullCache.set(id, hit);
+  }
+  return hit;
 }
+function bakeLod(id: string) {
+  let hit = lodCache.get(id);
+  if (!hit) {
+    hit = bakeFull(id).then(async ({ h, full }) => bakeGltf(await parse(h.lod!), h.nodes, {
+      lod: true, loa: h.loa_m, cloth: full.userData.cloth as [number, number, number] | null, emblem: full.userData.emblem as EmblemFrame | null,
+    }));
+    lodCache.set(id, hit);
+  }
+  return hit;
+}
+afterAll(async () => {
+  for (const p of fullCache.values()) (await p).full.dispose();
+  for (const p of lodCache.values()) (await p).dispose();
+  fullCache.clear(); lodCache.clear(); parsedCache.clear();
+});
 const at = (g: THREE.BufferGeometry, i: number) => new THREE.Vector3().fromBufferAttribute(g.attributes.position, i);
 const furled = (g: THREE.BufferGeometry, i: number) => at(g, i).add(new THREE.Vector3().fromBufferAttribute(g.attributes.aFurl, i));
 /** Distance of p from the yard's axis and its station along it. */
@@ -44,7 +71,7 @@ describe("furled square rolls sit on their yards (Gate 4 #1)", () => {
   const SQUARE = ["usd_gaulos_medium", "usd_ponto_small", "usd_artemon_large", "usd_corbita_medium", "usd_merchant_large",
     "usd_grain_flagship", "usd_coaster_small", "usd_fisher_skiff", "eur_greek_medium", "gold_trireme_large", "fiat_hippos_medium"];
   it.each(SQUARE)("%s: rolls on the bundle's yard are gathered inside it and its span, every other roll lies flush on its spar", async (id) => {
-    const { gltf, full } = await bake(id);
+    const { gltf, full } = await bakeFull(id);
     const yards = extractYards(gltf);
     const { aMeta } = full.attributes;
     // the brailed bundle (cover, node 1): collapsed inside its yard when set, so its set centre names the covered yard
@@ -81,7 +108,6 @@ describe("furled square rolls sit on their yards (Gate 4 #1)", () => {
       const rLoc = y.r * (1 - 0.45 * Math.min(1, Math.abs(s) / y.half));
       expect(low, `${id} air under a roll at ${s.toFixed(2)} m`).toBeLessThanOrEqual(rLoc + 1e-3);
     }
-    full.dispose();
   });
 });
 
@@ -141,7 +167,7 @@ function nearest(g: THREE.BufferGeometry, node: number, p: THREE.Vector3): numbe
 
 describe("lateen LODs swing and strike like the full rig (Gate 4 #5, #6)", () => {
   it.each(LATEENS)("%s: LOD yard, sail and cover ride the full rig's boom node and pivot; the clew matches on both tacks", async (id) => {
-    const { full, lod } = await bake(id);
+    const [{ full }, lod] = await Promise.all([bakeFull(id), bakeLod(id)]);
     const groups = id === "usd_myoparo_medium" ? [2, 3] : [2];
     for (const node of groups) {
       const lc = lodClew(lod, node);
@@ -162,11 +188,10 @@ describe("lateen LODs swing and strike like the full rig (Gate 4 #5, #6)", () =>
       expect(aPaint.getX(i), `${id} decoded LOD paint`).toBeLessThan(10);
     }
     expect([...grouped].sort()).toEqual(groups);
-    full.dispose(); lod.dispose();
   });
 
   it.each(LATEENS)("%s: a struck rig takes the aloft furled cloth and cover with it, full and LOD, and keeps the flag's own rule", async (id) => {
-    const { full, lod } = await bake(id);
+    const [{ full }, lod] = await Promise.all([bakeFull(id), bakeLod(id)]);
     for (const g of [full, lod]) {
       const { aMeta, aPaint } = g.attributes;
       // CPU twin of hbFleetStruck for a struck hull (far / struck bit set)
@@ -196,7 +221,6 @@ describe("lateen LODs swing and strike like the full rig (Gate 4 #5, #6)", () =>
       expect(full.attributes.aMeta.getY(i), `${id} flag node`).toBeLessThan(1.5);
     }
     expect(flag, `${id} flag corners`).toBeGreaterThan(0);
-    full.dispose(); lod.dispose();
   });
 
   it("strikes aloft rig in both the colour and the depth pass", () => {
@@ -214,7 +238,7 @@ describe("yard hinges and the boom-cover roundel (Gate 4 #7, #8)", () => {
   });
 
   it.each(["usd_lembos_small", "usd_akatos_boat", "other_sprit_small"])("%s: the cover's roundel is printed undistorted along a raked yard", async (id) => {
-    const { full } = await bake(id);
+    const { full } = await bakeFull(id);
     const { aMeta, aEmbUV } = full.attributes;
     // least squares: emb = A (x, y) + b over the furled cover (the side plane)
     const N = new THREE.Matrix3().set(0, 0, 0, 0, 0, 0, 0, 0, 0), ru = new THREE.Vector3(), rv = new THREE.Vector3();
@@ -233,6 +257,5 @@ describe("yard hinges and the boom-cover roundel (Gate 4 #7, #8)", () => {
     const a = cu.x, b = cu.y, c = cv.x, d = cv.y, s1 = a * a + b * b + c * c + d * d, det = Math.abs(a * d - b * c);
     const ratio = Math.sqrt((s1 + Math.sqrt(s1 * s1 - 4 * det * det)) / (s1 - Math.sqrt(Math.max(0, s1 * s1 - 4 * det * det))));
     expect(ratio, id).toBeLessThan(1.1);
-    full.dispose();
   });
 });

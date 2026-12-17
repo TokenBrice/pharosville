@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import manifest from "../../../public/harbour/kit/manifest.json";
 import type { AssetStore } from "../engine/assets";
 import { loadKit, NODE_OARS } from "./hull-kit";
@@ -22,8 +22,13 @@ function shippedHulls(hulls: typeof manifest.hulls) {
   } as unknown as AssetStore);
 }
 
-it("keeps the centre and perimeter of every ship's emblem on correctly wound cloth at both distances", async () => {
-  const kit = await shippedHulls(manifest.hulls);
+let kit: Awaited<ReturnType<typeof shippedHulls>>;
+beforeAll(async () => { kit = await shippedHulls(manifest.hulls); }, 30_000);
+afterAll(() => {
+  for (const { full, lod } of kit.hulls.values()) { full?.dispose(); lod?.dispose(); }
+});
+
+it("keeps the centre and perimeter of every ship's emblem on correctly wound cloth at both distances", () => {
   const samples = Array.from({ length: 8 }, (_, i) =>
     new THREE.Vector3(0.5 + LOGO_R * Math.cos(i * Math.PI / 4), 0.5 + LOGO_R * Math.sin(i * Math.PI / 4), 0));
   samples.push(new THREE.Vector3(0.5, 0.5, 0));
@@ -39,7 +44,6 @@ it("keeps the centre and perimeter of every ship's emblem on correctly wound clo
         if (triangle.getNormal(new THREE.Vector3()).z < 0) cloth.push(triangle);
       }
       expect(samples.every((p) => cloth.some((t) => t.containsPoint(p))), `${id} ${g === full ? "near" : "far"}`).toBe(true);
-      g.dispose();
     }
   }
 });
@@ -121,8 +125,7 @@ function sailParts(g: THREE.BufferGeometry): number[][] {
 }
 
 describe("LOD sails print the v3 brand cloth (Gate 4 #3, #4)", () => {
-  it("bakes every shipped LOD sail a spanning sail space, head at v = 0 like the full sails, so hem, motif and peg header print", async () => {
-    const kit = await shippedHulls(manifest.hulls);
+  it("bakes every shipped LOD sail a spanning sail space, head at v = 0 like the full sails, so hem, motif and peg header print", () => {
     for (const { id, full, lod } of kit.hulls.values()) {
       const g = lod!, { position, aSailUV } = g.attributes, index = g.index!;
       const parts = sailParts(g);
@@ -160,13 +163,11 @@ describe("LOD sails print the v3 brand cloth (Gate 4 #3, #4)", () => {
         if (fs.aSailUV.getY(v) < 0.1) top.push(fs.position.getY(v)); else if (fs.aSailUV.getY(v) > 0.9) bottom.push(fs.position.getY(v));
       }
       expect(Math.max(...top), `${id} full sail head`).toBeGreaterThan(Math.min(...bottom));
-      full!.dispose(); lod!.dispose();
     }
   }, 60_000);
 
-  it("prints the main roundel on the LOD main sail only: every other LOD sail carries the no-emblem sentinel", async () => {
-    const kit = await shippedHulls(manifest.hulls);
-    for (const { id, full, lod } of kit.hulls.values()) {
+  it("prints the main roundel on the LOD main sail only: every other LOD sail carries the no-emblem sentinel", () => {
+    for (const { id, lod } of kit.hulls.values()) {
       const { aEmbUV } = lod!.attributes, parts = sailParts(lod!);
       const printed = parts.filter((part) => part.some((v) => aEmbUV.getX(v) !== -1 || aEmbUV.getY(v) !== -1));
       expect(printed, `${id} LOD sails with a roundel`).toHaveLength(1);
@@ -174,7 +175,6 @@ describe("LOD sails print the v3 brand cloth (Gate 4 #3, #4)", () => {
         for (const v of part) expect([aEmbUV.getX(v), aEmbUV.getY(v)], `${id} foresail roundel`).toEqual([-1, -1]);
       }
       if (id === "usd_ponto_small" || id === "usd_artemon_large") expect(parts.length, id).toBeGreaterThanOrEqual(2);
-      full!.dispose(); lod!.dispose();
     }
   }, 60_000);
 });

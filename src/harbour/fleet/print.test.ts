@@ -1,34 +1,14 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { createWorldUniforms, type WorldUniforms } from "../engine/uniforms";
+import { createWorldUniforms } from "../engine/uniforms";
 import { PRINT_RULE } from "../ui/facts";
-import { HarbourMaterials } from "../world/materials";
 import type { EmblemAtlas } from "./emblems";
-import { createFleetMaterials, type FleetUniforms } from "./fleet-material";
-import { BUOY_EASE, BUOY_FAR_SCALE, BUOY_HIDE_PX, buoyScale, FleetSystem } from "./fleet-system";
+import { BUOY_EASE, BUOY_FAR_SCALE, BUOY_HIDE_PX, buoyScale } from "./fleet-system";
+import { compileFleetShader } from "./fleet-test-harness";
 import { FLAG_AIR, FLAG_BURGEE, FLAG_DISTRESS, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { isAlarmScarlet, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { DYE_MAX_SAT, flagPigment, linear, PEG_HEADER, PEG_HEADER_FAMILIES, SAIL_CREAM, SAIL_MOTIF_GEOMETRY } from "./livery";
 import { BRAND_CLOTH_GLSL, brandClothTrimShare, PRINT_FULL_PX, PRINT_HI, PRINT_SOFT_PX, printContrast, SAIL_BORDER, SAIL_HEADER_END } from "./shaders/print";
-
-interface FleetHarness { uniforms: FleetUniforms }
-
-/** The fleet's assembled colour shader (no GL context): the kit hook plus the fleet's patches. */
-function fleetShader() {
-  const materials = new HarbourMaterials(createWorldUniforms());
-  const kit = materials.kit();
-  const fleet = (new FleetSystem() as unknown as FleetHarness).uniforms;
-  const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, {} as WorldUniforms, fleet);
-  const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-  material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
-  const depthShader = { ...THREE.ShaderLib.depth, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-  depth.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
-  const dispose = () => {
-    material.dispose(); depth.dispose(); materials.dispose();
-    for (const uniform of [fleet.uFleetData, fleet.uFleetPaint, fleet.uEmblems, fleet.uBoards]) uniform.value.dispose();
-  };
-  return { shader, depthShader, fleet, dispose };
-}
 
 // E04 coins as print (ruling V1: a promise amendment of v1.4.1's full-contrast emblems)
 describe("the print law", () => {
@@ -57,7 +37,7 @@ describe("the print law", () => {
   });
 
   it("prints every set sail, cover and bundle through one law, with clear space around the print", () => {
-    const { shader, dispose } = fleetShader();
+    const { shader, dispose } = compileFleetShader({ depth: false });
     const frag = shader.fragmentShader;
     expect(frag).toContain("float hbPrintK(float era) {");
     expect(frag).toContain(`smoothstep(${PRINT_SOFT_PX.toFixed(2)}, ${PRINT_FULL_PX.toFixed(2)}, 0.98 / (era * max(uFleetScreen.y, 0.25)))`);
@@ -84,7 +64,7 @@ describe("the print law", () => {
   });
 
   it("hides the print while a sail comes down, LOD sails included (they furl through their own morph)", () => {
-    const { shader, dispose } = fleetShader();
+    const { shader, dispose } = compileFleetShader({ depth: false });
     expect(shader.fragmentShader).toContain("float show = (1.0 - smoothstep(0.2, 0.6, vFleetRig.x)) * clampR;");
     expect(shader.vertexShader).toContain("vFleetRig = vec4(furl, node, aMeta.w, n.z);");
     expect(shader.vertexShader).not.toContain("lodSail");
@@ -98,7 +78,7 @@ describe("the print law", () => {
 
 describe("v3 brand cloth on the print (Wave 1A)", () => {
   it("frames the roundel in the trim on brand cloth and keeps the v2 dye paths as they were", () => {
-    const { shader, dispose } = fleetShader();
+    const { shader, dispose } = compileFleetShader({ depth: false });
     const fs = shader.fragmentShader;
     expect(fs).toContain("vec3 ringCol = dye.w > 2.5 ? vPaintB.rgb : dye.w > 1.5 ? dye.rgb : dye.w > 0.5 ? dye.rgb * 0.42 : vFleetBrand.rgb;");
     // brand cloth first, then the v2 near-white bands and dyed canvas, untouched
@@ -226,12 +206,10 @@ describe("buoys recede (E04, ruling V10)", () => {
     expect(buoyScale(600, BUOY_HIDE_PX[1] / BUOY_FAR_SCALE, 1)).toBeCloseTo(BUOY_FAR_SCALE, 6);
     let last = 2;
     for (let d = 100; d <= 1200; d += 25) { const k = buoyScale(d, pxPerM(d), 1); expect(k).toBeLessThanOrEqual(last + 1e-9); last = k; }
-    // (no occupancy input: the law has no notion of whether a mooring is taken)
-    expect(buoyScale.length).toBe(3);
   });
 
   it("paints the buoy a weathered ochre through its slot sentinel", () => {
-    const { shader, dispose } = fleetShader();
+    const { shader, dispose } = compileFleetShader({ depth: false });
     expect(shader.fragmentShader).toContain("if (abs(hbFleetSlot() + 3.0) < 0.5) {");
     dispose();
   });

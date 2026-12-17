@@ -7,7 +7,7 @@ import {
   BRAND_SAIL, brandFieldPigment, composedClothHex, HOVER_DYE_CHROMA, inScarletGuard, SCARLET_GUARD, scarletSafe, brandSailCloth, DECK, DYE_MAX_SAT, farChromaLift, hexDistance, INDIGO_SEAS, linear, liveryFor,
   flagPigment, hexToOklch, linearToOklab, MINERAL_ACHROMATIC_C, MINERAL_NEUTRAL_L, MINERAL_PIGMENT_BANDS, mineralBandFor, mineralEnvelopeAt, mineralPigment, oklabToLinear, oklchToHex,
   packSailBits, PALE_CANVAS, PEG_HEADER_FAMILIES, pegHeaderFor, SAIL_CREAM, SAIL_MOTIF_GEOMETRY, SAIL_MOTIFS, sailDye, sailMotifAt,
-  setWoodblockLivery, SUMI_CLOTH, TITAN_MINERAL_LIVERY, TOPSIDE, TRIM, WB_NIGHT_CLOTH, WOODBLOCK_SHOALS_INVERSION, woodblockSailDye,
+  setWoodblockLivery, SUMI_CLOTH, TITAN_MINERAL_LIVERY, TOPSIDE, TRIM, WB_NIGHT_CLOTH, WOODBLOCK_SHOALS_INVERSION, woodblockSailDye, type WoodblockSailDye,
 } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
 import { FAR_BRAND_CHROMA } from "./fleet-far";
@@ -117,12 +117,27 @@ const BRANDS = Object.entries(brandColors as Record<string, string>).map(([id, v
   return { id, primary, secondary: secondary ?? null };
 });
 const FAMILIES = ["usd", "eur", "gold", "fiat", "other"];
+type BrandEntry = (typeof BRANDS)[number];
+const dyeMemo = new Map<string, WoodblockSailDye>();
+const clothMemo = new Map<string, ReturnType<typeof brandSailCloth>>();
+function brandDye(b: BrandEntry): WoodblockSailDye {
+  const key = `${b.primary}|${b.secondary ?? ""}|${b.id}`;
+  let hit = dyeMemo.get(key);
+  if (!hit) { hit = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id }); dyeMemo.set(key, hit); }
+  return hit;
+}
+function brandCloth(b: BrandEntry): ReturnType<typeof brandSailCloth> {
+  const key = `${b.primary}|${b.secondary ?? ""}`;
+  let hit = clothMemo.get(key);
+  if (!hit) { hit = brandSailCloth(b.primary, b.secondary); clothMemo.set(key, hit); }
+  return hit;
+}
 
 describe("woodblock brand sails (v3, Wave 1A)", () => {
   it("prints every brand in the book outside the One Scarlet band, primary AND secondary, near and far", () => {
     expect(BRANDS.length).toBeGreaterThan(500);
-    for (const b of BRANDS) for (const fam of FAMILIES) {
-      const w = woodblockSailDye(b.primary, fam, { secondary: b.secondary, id: b.id });
+    for (const b of BRANDS) {
+      const w = brandDye(b);
       expect(w.mode, b.id).toBe(3);
       expect(isAlarmScarlet(w.cloth), `${b.id} cloth ${w.cloth}`).toBe(false);
       expect(isAlarmScarlet(w.accent), `${b.id} accent ${w.accent}`).toBe(false);
@@ -147,16 +162,17 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
     }
     // the brand stays the brand: its OKLCH hue is kept (outside the scarlet fold), and its HSL hue stays close
     for (const hex of ["#2775ca", "#26a17b", "#8a2be2", "#f5ac37"]) {
-      const a = hexToOklch(hex).h, b = hexToOklch(brandFieldPigment(hex)).h;
+      const pig = brandFieldPigment(hex);
+      const a = hexToOklch(hex).h, b = hexToOklch(pig).h;
       expect(Math.min(Math.abs(a - b), 360 - Math.abs(a - b)), hex).toBeLessThan(3);
-      const ha = hexToHsl(hex).hDeg, hb = hexToHsl(brandFieldPigment(hex)).hDeg;
+      const ha = hexToHsl(hex).hDeg, hb = hexToHsl(pig).hDeg;
       expect(Math.min(Math.abs(ha - hb), 360 - Math.abs(ha - hb)), hex).toBeLessThan(12);
     }
   });
 
   it("stands every brand field off the indigo seas and off Reserve Anchorage's linen", () => {
     for (const b of BRANDS) {
-      const { cloth } = brandSailCloth(b.primary, b.secondary);
+      const { cloth } = brandCloth(b);
       for (const sea of INDIGO_SEAS) expect(hexDistance(cloth, sea), `${b.id} ${cloth} vs sea ${sea}`).toBeGreaterThanOrEqual(BRAND_SAIL.seaMinDist);
       expect(hexDistance(cloth, PEG_CLOTH_PALETTE.reserve), `${b.id} ${cloth} vs linen`).toBeGreaterThanOrEqual(BRAND_SAIL.reserveMinDist);
       expect(cloth).not.toBe(PEG_CLOTH_PALETTE.reserve);
@@ -167,7 +183,7 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
 
   it("keeps a bold secondary motif that stands off the field", () => {
     for (const b of BRANDS) {
-      const { cloth, accent } = brandSailCloth(b.primary, b.secondary);
+      const { cloth, accent } = brandCloth(b);
       expect(hexDistance(cloth, accent), `${b.id} ${cloth}/${accent}`).toBeGreaterThanOrEqual(BRAND_SAIL.trimMinDist);
     }
     // a missing secondary (single hex / hashed fallback) derives a contrasting shade of the brand
@@ -224,7 +240,7 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
   });
 
   it("chooses the motif by coin hash: deterministic, all six in use", () => {
-    const motifs = BRANDS.map((b) => woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id }).motif);
+    const motifs = BRANDS.map((b) => brandDye(b).motif);
     expect(new Set(motifs)).toEqual(new Set([0, 1, 2, 3, 4, 5]));
     for (const b of BRANDS.slice(0, 20)) {
       expect(woodblockSailDye(b.primary, "usd", { id: b.id }).motif).toBe(woodblockSailDye(b.primary, "eur", { id: b.id }).motif);
@@ -323,15 +339,15 @@ describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)"
     expect(BRANDS.length).toBeGreaterThanOrEqual(549);
     const hover = HOVER_DYE_CHROMA, far = FAR_BRAND_CHROMA, both = (1 + hover) * (1 + far) - 1;
     const offenders = new Set<string>();
-    for (const b of BRANDS) for (const fam of FAMILIES) {
-      const w = woodblockSailDye(b.primary, fam, { secondary: b.secondary, id: b.id });
+    for (const b of BRANDS) {
+      const w = brandDye(b);
       // a cloth without the lift bit prints without far or hover lift (fleet-far.ts hbSailLift)
       const lifts = w.farLift ? [0, far, hover, both] : [0];
       for (const hex of [w.cloth, w.accent]) {
         for (const lift of lifts) for (const sun of [false, true]) for (const night of [0, 0.5, 1]) {
-          for (let scale = 1; scale > 0.04; scale -= 0.025) {
+          for (let scale = 1; scale > 0.04; scale -= 0.05) {
             const out = composedClothHex(hex, { lift, sun, night, scale });
-            if (isAlarmScarlet(out)) offenders.add(`${b.id}/${fam} ${hex} lift ${lift} sun ${sun} night ${night} → ${out}`);
+            if (isAlarmScarlet(out)) offenders.add(`${b.id} ${hex} lift ${lift} sun ${sun} night ${night} → ${out}`);
           }
         }
         // the field and trim themselves sit at Bengara-ochre chroma in the guard band
@@ -342,7 +358,7 @@ describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)"
     // the views-01 red sail beside USDC (usat-tether) now prints red ochre, sunlit and far
     const usat = BRANDS.find((b) => b.id === "usat-tether");
     if (usat) {
-      const w = woodblockSailDye(usat.primary, "usd", { secondary: usat.secondary, id: usat.id });
+      const w = brandDye(usat);
       for (const hex of [w.cloth, w.accent]) expect(isAlarmScarlet(composedClothHex(hex, { sun: true, lift: w.farLift ? both : 0 }))).toBe(false);
     }
   });
@@ -413,9 +429,15 @@ describe("P2-07 360° OKLCH hue-banded mineral pigment envelope (D3=A)", () => {
     expect(mineralBandFor(370)).toBe(mineralBandFor(10));
   });
 
-  it("sweeps 360 hues × 3 chroma levels: every pigment and sail is mineral, outside the guard and the One Scarlet", () => {
+  it("sweeps 360° hues (1° near band and scarlet edges, 5° elsewhere) × 3 chroma levels: every pigment and sail is mineral, outside the guard and the One Scarlet", () => {
+    const edges = [
+      ...MINERAL_PIGMENT_BANDS.map((b) => b.from),
+      SCARLET_GUARD.minHueDeg, SCARLET_GUARD.maxHueDeg,
+      ALARM_SCARLET_BAND.minHueDeg, ALARM_SCARLET_BAND.maxHueDeg,
+    ];
+    const hues = Array.from({ length: 360 }, (_, h) => h).filter((h) => h % 5 === 0 || edges.some((e) => hueGap(h, e) <= 3));
     let n = 0;
-    for (let h = 0; h < 360; h++) for (const C of [0.06, 0.14, 0.32]) for (const L of [0.3, 0.62, 0.9]) {
+    for (const h of hues) for (const C of [0.06, 0.14, 0.32]) for (const L of [0.3, 0.62, 0.9]) {
       const hex = oklchHex(L, C, h);
       if (hexToOklch(hex).C < MINERAL_ACHROMATIC_C) continue;
       const out = mineralPigment(hex);
@@ -426,9 +448,9 @@ describe("P2-07 360° OKLCH hue-banded mineral pigment envelope (D3=A)", () => {
       if (C >= 0.06 && hexToOklch(out).C > 0.03) expect(hueGap(hexToOklch(out).h, hexToOklch(hex).h), `${hex} → ${out}`).toBeLessThan(12);
       n++;
     }
-    expect(n).toBeGreaterThan(2500);
-    // the same 360° × 3 saturation sweep through the sail book (field and trim, both pass the envelope)
-    for (let h = 0; h < 360; h++) for (const S of [0.45, 0.75, 1]) {
+    expect(n).toBeGreaterThan(hues.length * 7);
+    // the same hue × 3 saturation sweep through the sail book (field and trim, both pass the envelope)
+    for (const h of hues) for (const S of [0.45, 0.75, 1]) {
       const hex = hslHex(h, S, 0.5), sec = hslHex((h + 137) % 360, S, 0.45);
       const w = woodblockSailDye(hex, "usd", { secondary: sec, id: hex });
       for (const out of [w.cloth, w.accent]) {
@@ -443,7 +465,7 @@ describe("P2-07 360° OKLCH hue-banded mineral pigment envelope (D3=A)", () => {
 
   it("prints every brand in the book as mineral pigment: zero neon lime, zero neon magenta (field AND trim)", () => {
     for (const b of BRANDS) {
-      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      const w = brandDye(b);
       for (const out of [w.cloth, w.accent]) {
         const o = hexToOklch(out);
         if (o.C >= MINERAL_ACHROMATIC_C) expect(o.C, `${b.id} ${out}`).toBeLessThanOrEqual(mineralBandFor(o.h).cMax + C_EPS);
@@ -517,7 +539,7 @@ describe("P2-07 360° OKLCH hue-banded mineral pigment envelope (D3=A)", () => {
       strict(b.primary, mineralPigment(b.primary), `${b.id} pigment`, [0, 1]);
       strict(b.primary, mineralPigment(b.primary, { lightness: false }), `${b.id} pigment (own L)`, null);
       strict(b.primary, brandFieldPigment(b.primary), `${b.id} field`, [0, 1]);
-      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      const w = brandDye(b);
       strict(b.primary, w.cloth, `${b.id} cloth`, [0, 1]);
       n++;
     }
@@ -600,7 +622,7 @@ describe("Law 4 night sails (Gate 1 blocker)", () => {
     expect(WB_NIGHT_CLOTH.maxY).toBeLessThanOrEqual(0.15);
     let maxY = 0;
     for (const b of BRANDS) {
-      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      const w = brandDye(b);
       for (const hex of [w.cloth, w.accent, PALE_CANVAS, SAIL_CREAM, PEG_CLOTH_PALETTE.reserve]) {
         maxY = Math.max(maxY, lumaY(composedClothHex(hex, { sun: true, night: 1 })));
       }

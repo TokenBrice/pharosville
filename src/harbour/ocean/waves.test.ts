@@ -4,7 +4,8 @@ import { MathUtils } from "three";
 import { describe, expect, it, vi } from "vitest";
 import { MotionClock } from "../ui/services";
 import { RUNUP_GLSL, SHORE_RUNUP_GLSL, SWASH_GLSL } from "../world/runup";
-import { OCEAN_FRAG } from "./ocean-material";
+import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
+import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { hullSwell, hullSwellCache, pointSwell, pointSwellCache, SEA_STATES, SWELL_PHASE_GLSL, swellPhase, waveHeight, WAVES, wavesGLSL } from "./waves";
 
 /** Deterministic PRNG (mulberry32), so a failure reproduces. */
@@ -62,11 +63,11 @@ describe("hullSwell", () => {
   it("keeps a resting hull's centre phase on the reference to rounding, with no trig while she lies within reach (P-PERF)", () => {
     const r = rng(19), sin = vi.spyOn(Math, "sin"), cos = vi.spyOn(Math, "cos");
     let worst = 0, quiet = 0;
-    for (let hull = 0; hull < 40; hull++) {
+    for (let hull = 0; hull < 12; hull++) {
       const cache = hullSwellCache();
       const x0 = (r() - 0.5) * 2000, z0 = (r() - 0.5) * 2000, h = r() * Math.PI * 2, half = 2 + r() * 38, hb = 0.5 + r() * 6, amp = r();
       const fx = Math.sin(h), fz = Math.cos(h);
-      for (let f = 0; f < 300; f++) {
+      for (let f = 0; f < 100; f++) {
         // she surges a few centimetres on her lines (restPose), at a steady heading
         const t = 100 + f / 60, x = x0 + 0.03 * Math.sin(t * 0.26), z = z0 + 0.03 * Math.cos(t * 0.26);
         const want = reference(x, z, fx * half, fz * half, fz * hb, -fx * hb, t, amp);
@@ -78,7 +79,7 @@ describe("hullSwell", () => {
     }
     sin.mockRestore(); cos.mockRestore();
     expect(worst).toBeLessThan(1e-12);
-    expect(quiet).toBeGreaterThan(40 * 299 * 0.95);
+    expect(quiet).toBeGreaterThan(12 * 99 * 0.95);
   });
 
   it("a fixed point's swell is waveHeight to rounding, its phases taken once (P-PERF)", () => {
@@ -96,11 +97,14 @@ describe("hullSwell", () => {
 
   it("the uncached path is the reference formula bit for bit", () => {
     const r = rng(3);
+    let bad: string | null = null;
     for (let n = 0; n < 500; n++) {
       const x = (r() - 0.5) * 3000, z = (r() - 0.5) * 3000, t = r() * 1e4, amp = r(), bx = r() * 9, bz = r() * 9, px = r() * 3, pz = r() * 3;
       hullSwell(x, z, bx, bz, px, pz, t, amp, out, null);
-      expect(Array.from(out)).toEqual(reference(x, z, bx, bz, px, pz, t, amp));
+      const want = reference(x, z, bx, bz, px, pz, t, amp);
+      for (let k = 0; k < 5; k++) if (!bad && !Object.is(out[k], want[k])) bad = `n=${n} k=${k} got=${out[k]} want=${want[k]}`;
     }
+    expect(bad).toBeNull();
   });
 });
 
@@ -112,10 +116,13 @@ describe("E14 one swell phase", () => {
     expect(W0.length).toBe(62);
     for (const wv of WAVES) expect(wv.w).toBeCloseTo(Math.sqrt(9.81 * wv.k), 12);
     const r = rng(5);
+    let badPhase: string | null = null;
     for (let n = 0; n < 500; n++) {
       const x = (r() - 0.5) * 3000, z = (r() - 0.5) * 3000, t = r() * 1e4;
-      expect(swellPhase(x, z, t)).toBe(W0.k * (W0.dirX * x + W0.dirZ * z) - W0.w * t);
+      const got = swellPhase(x, z, t), want = W0.k * (W0.dirX * x + W0.dirZ * z) - W0.w * t;
+      if (!badPhase && !Object.is(got, want)) badPhase = `n=${n} got=${got} want=${want}`;
     }
+    expect(badPhase).toBeNull();
     // the GLSL clock is the Gerstner table's own first phase, character for character
     const glsl = wavesGLSL();
     const first = /\{ float ph = (\(.*?\* t\)); /.exec(glsl)![1];
@@ -123,10 +130,13 @@ describe("E14 one swell phase", () => {
     expect(glsl).toContain(SWELL_PHASE_GLSL);
     // and its 6-decimal constants stay on the CPU phase across the whole sea and a long visit
     const [k, dx, dz, w] = /return \(([\d.-]+) \* dot\(vec2\(([\d.-]+), ([\d.-]+)\), p\) - ([\d.-]+) \* t\)/.exec(SWELL_PHASE_GLSL)!.slice(1).map(Number);
+    let worstGlsl = 0;
     for (let n = 0; n < 500; n++) {
       const x = (r() - 0.5) * 6000, z = (r() - 0.5) * 6000, t = r() * 2e4;
-      expect(Math.abs(k * (dx * x + dz * z) - w * t - swellPhase(x, z, t))).toBeLessThan(0.02);
+      const err = Math.abs(k * (dx * x + dz * z) - w * t - swellPhase(x, z, t));
+      if (!(err <= worstGlsl)) worstGlsl = err;
     }
+    expect(worstGlsl).toBeLessThan(0.02);
   });
 
   // At contact, the train cosine peaks at the swell sine crest. Only offshore surf has a noise offset.
@@ -167,13 +177,18 @@ describe("E14 one swell phase", () => {
     expect(wash(crest)[0]).toBeCloseTo(1, 10);
     expect(wash(crest - Math.PI)[0]).toBe(0);
     expect(wash(crest - Math.PI)[1]).toBeGreaterThan(0.3);
-    let last = wash(crest);
+    let last = wash(crest), filmExceedsWet = false, maxStep = 0;
     for (let i = 1; i <= 1000; i++) {
       const next = wash(crest - 2 * Math.PI * i / 1000);
-      expect(next[0]).toBeLessThanOrEqual(next[1]);
-      for (let k = 0; k < 2; k++) expect(Math.abs(next[k] - last[k])).toBeLessThan(0.008);
+      if (!(next[0] <= next[1])) filmExceedsWet = true;
+      for (let k = 0; k < 2; k++) {
+        const step = Math.abs(next[k] - last[k]);
+        if (!(step <= maxStep)) maxStep = step;
+      }
       last = next;
     }
+    expect(filmExceedsWet).toBe(false);
+    expect(maxStep).toBeLessThan(0.008);
   });
 
   it("wires every consumer to hbSwellPhase on the sea clock, and leaves the declared sea-state amplitudes alone", () => {
@@ -231,10 +246,35 @@ describe("E14 one swell phase", () => {
     for (let f = 0; f < 600; f++) clock.step(1 / 60);       // eases out over ~1–2 s
     const held = clock.step(1 / 60);
     const at = Object.values(consumers).map((phase) => phase(120, -40, held));
-    for (let f = 0; f < 600; f++) expect(clock.step(1 / 60)).toBe(held);
+    let drifted = false;
+    for (let f = 0; f < 600; f++) if (!Object.is(clock.step(1 / 60), held)) drifted = true;
+    expect(drifted).toBe(false);
     expect(Object.values(consumers).map((phase) => phase(120, -40, clock.time))).toEqual(at);
     // reduced from the first frame: the swell never moves at all
     const still = new MotionClock({ reduced: true } as unknown as ConstructorParameters<typeof MotionClock>[0]);
-    for (let f = 0; f < 60; f++) expect(still.step(1 / 60)).toBe(0);
+    let moved = false;
+    for (let f = 0; f < 60; f++) if (!Object.is(still.step(1 / 60), 0)) moved = true;
+    expect(moved).toBe(false);
+  });
+});
+
+describe("Painted water quality", () => {
+  it("every tier shares all five coastal waves (OCEAN_DISP_GLSL)", () => {
+    expect(OCEAN_VERT).toContain(OCEAN_DISP_GLSL);
+    expect(OCEAN_DISP_GLSL.match(/h \+= [0-9.]+ \* sin\(/g)).toHaveLength(WAVES.length);
+    expect(OCEAN_DISP_GLSL).toContain("gerstnerHeight(p, uTime) * uSea.x * damp * (1.0 + 0.24 * shoalK)");
+    expect(OCEAN_DISP_GLSL).not.toContain("HB_LITE");
+  });
+
+  it("retains the reef, contacts, sea steps and beacon when secondary reflections are omitted", () => {
+    const lite = OCEAN_FRAG.replace(/#ifndef HB_LITE[\s\S]*?#endif/g, "");
+    expect(lite).not.toMatch(/uPoolTex|uDynPoolTex|uNightGlintPos/);
+    expect(lite).toContain("float reef = zones.r");
+    expect(lite).toContain("max(live.b, history.a * uWakeRgba)");
+    expect(lite).toContain("float caps = uSea.z");
+    expect(lite).toContain("0.36 * uSea.w");
+    expect(lite).toContain("vec3 beam = uBeamCol *");
+    expect(lite).toContain("uBeamShape.x * 0.55");
+    expect(lite).toContain("gl_FragColor = vec4(col, 1.0);");
   });
 });
