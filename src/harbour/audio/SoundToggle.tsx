@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type LazyExoticComponent } from "react";
 import { SectionErrorBoundary } from "../../components/section-error-boundary";
 import { useStore } from "../ui/hooks";
 import { hasObservations } from "../ui/source-state";
@@ -9,7 +9,18 @@ const SAY: Record<SoundMode, string> = { off: "off", "harbour-music": "harbour a
 const OFF: SoundSnapshot = { mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false };
 const STATUS: Record<SoundStatus, string> = { off: "Sound off", starting: "Starting sound", playing: "Sound playing", paused: "Sound paused", unavailable: "Sound unavailable" };
 const loadPopover = () => import("./SoundPopover");
-let defaultPopover = lazy(loadPopover);
+/**
+ * One shared lazy popover, cached once it resolves. React.lazy caches a rejection for good, so a failed
+ * import swaps in a fresh lazy type at once: the next mount, sibling render or Retry loads again.
+ */
+function makePopover(): LazyExoticComponent<typeof import("./SoundPopover").default> {
+  const type = lazy(() => loadPopover().catch((error: unknown) => {
+    if (defaultPopover === type) defaultPopover = makePopover();
+    throw error;
+  }));
+  return type;
+}
+let defaultPopover = makePopover();
 
 /**
  * The speaker beside the instruments: opt-in sound (D13), off by default, remembered per visitor. One click on the
@@ -30,7 +41,9 @@ export function SoundToggle() {
   const words = `${STATUS[status]}${musicFailed ? ". Music unavailable" : ""}`;
   const reduced = useSyncExternalStore(store.motion.subscribe, () => store.motion.reduced);
   const [open, setOpen] = useState(false);
-  const [Popover, setPopover] = useState(() => defaultPopover);
+  // Read the shared type on every render (never a stale captured one); bumping `attempt` re-renders on Retry.
+  const [, setAttempt] = useState(0);
+  const Popover = defaultPopover;
   const caret = useRef<HTMLButtonElement>(null), wrap = useRef<HTMLSpanElement>(null);
   const openRef = useRef(false);
   useEffect(() => { openRef.current = open; }, [open]);
@@ -134,7 +147,7 @@ export function SoundToggle() {
       </button>
       <span id="hb-sound-status" className="hb-sr" role="status">{words}</span>
       {open && (
-        <SectionErrorBoundary name="sound-popover" onRetry={() => { defaultPopover = lazy(loadPopover); setPopover(() => defaultPopover); }}
+        <SectionErrorBoundary name="sound-popover" onRetry={() => { defaultPopover = makePopover(); setAttempt((n) => n + 1); }}
           fallback={(retry) => <div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Sound options could not load.</p><button type="button" className="hb-sound-retry" onClick={retry}>Try again</button></div>}>
           <Suspense fallback={<div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Loading…</p></div>}>
             <Popover ctl={ctl} snap={snap} reduced={reduced} onClose={close} />

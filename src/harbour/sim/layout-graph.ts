@@ -624,27 +624,36 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
   const DECK_CELL = 16;
   const deckGrid = new Map<number, number[]>();
   const dkey = (i: number, j: number) => (i + 4096) * 8192 + j + 4096;
+  // each deck's inclusive bucket range [i0, i1] x [j0, j1]
+  const deckRange = new Float64Array(decks.length * 4);
   let dMinI = Infinity, dMinJ = Infinity, dMaxI = -Infinity, dMaxJ = -Infinity;
   decks.forEach((d, k) => {
     const r = d.hw + DECK_CELL;
     const i0 = Math.floor((Math.min(d.a[0], d.b[0]) - r) / DECK_CELL), i1 = Math.floor((Math.max(d.a[0], d.b[0]) + r) / DECK_CELL);
     const j0 = Math.floor((Math.min(d.a[1], d.b[1]) - r) / DECK_CELL), j1 = Math.floor((Math.max(d.a[1], d.b[1]) + r) / DECK_CELL);
+    deckRange.set([i0, i1, j0, j1], k * 4);
     if (i0 < dMinI) dMinI = i0; if (i1 > dMaxI) dMaxI = i1;
     if (j0 < dMinJ) dMinJ = j0; if (j1 > dMaxJ) dMaxJ = j1;
-    for (let i = i0; i <= i1; i++)
-      for (let j = j0; j <= j1; j++) {
-        const key = dkey(i, j);
-        (deckGrid.get(key) ?? deckGrid.set(key, []).get(key)!).push(k);
-      }
   });
   const dNx = decks.length ? dMaxI - dMinI + 1 : 0, dNz = decks.length ? dMaxJ - dMinJ + 1 : 0;
+  // Dense buckets are indexed straight from (i, j) relative to (dMinI, dMinJ): no packed-key round trip,
+  // so decks at any translation work. A sparse spread beyond the cap keeps the Map (same keys on insert/lookup).
   const deckBuckets: Array<Int32Array | null> | null = decks.length && dNx * dNz <= 1_048_576 ? new Array<Int32Array | null>(dNx * dNz).fill(null) : null;
-  if (deckBuckets) {
-    for (const [key, list] of deckGrid) {
-      const i = Math.floor(key / 8192) - 4096, j = (key % 8192) - 4096;
-      deckBuckets[(j - dMinJ) * dNx + (i - dMinI)] = Int32Array.from(list);
-    }
+  const dense: Array<number[] | undefined> = deckBuckets ? new Array<number[] | undefined>(dNx * dNz) : [];
+  for (let k = 0; k < decks.length; k++) {
+    const i0 = deckRange[k * 4], i1 = deckRange[k * 4 + 1], j0 = deckRange[k * 4 + 2], j1 = deckRange[k * 4 + 3];
+    for (let i = i0; i <= i1; i++)
+      for (let j = j0; j <= j1; j++) {
+        if (deckBuckets) {
+          const idx = (j - dMinJ) * dNx + (i - dMinI);
+          (dense[idx] ??= []).push(k);
+        } else {
+          const key = dkey(i, j);
+          (deckGrid.get(key) ?? deckGrid.set(key, []).get(key)!).push(k);
+        }
+      }
   }
+  if (deckBuckets) dense.forEach((list, idx) => { if (list) deckBuckets[idx] = Int32Array.from(list); });
   // per deck: a, b - a, |b - a|², half-width (segDist's terms, once)
   const deckSeg = new Float64Array(decks.length * 6);
   decks.forEach((d, k) => {

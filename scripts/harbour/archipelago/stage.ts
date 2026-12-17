@@ -5,7 +5,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { simSeedKey } from "../../../src/harbour/sim/seeds";
-import { compilerClosure } from "./closure.mjs";
+import { compilerClosure, compilerToolchainFingerprint } from "./closure.mjs";
 import { generateMeshes } from "./mesh-gen";
 import { bakeMaps, readCoast } from "./sdf-gen";
 import { checkAssets } from "./validate";
@@ -50,6 +50,7 @@ async function snapshot(dir: string, paths = targets) {
 
 async function sourceHash() {
   const h = createHash("sha256");
+  h.update("toolchain\0").update(await compilerToolchainFingerprint(root)).update("\0");
   for (const file of await compilerClosure(root, targets))
     h.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
   return h.digest("hex");

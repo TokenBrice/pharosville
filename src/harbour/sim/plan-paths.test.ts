@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import { buildSimLayout } from "./layout-graph";
-import { CYCLE_S } from "./plan";
+import { buildPlan, CYCLE_S } from "./plan";
 import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
 import { HarbourSim } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
-import { memoPlanner } from "./test-planner";
-
-const planFor = memoPlanner("plan-paths");
 
 /** The worker must not import playback merely to discover the first paths. */
 describe("allocation-only worker parity", () => {
@@ -26,8 +23,10 @@ describe("allocation-only worker parity", () => {
     const now = state === "stale" ? T0_MS + 7_200_000 : T0_MS;
     const model = buildHarbourModel(payloads, now, opts);
     const L = buildSimLayout(layout), base = L.slots.length;
-    const plan = planFor(model, L);
-    const direct = new HarbourSim(model, layout, now, null, planFor);
+    // Both arms plan for real: the memo cache keys on planKey, which ignores the clock, so a memoized
+    // stale/shoals arm could be hydrated from another state's plan instead of planning its own.
+    const plan = buildPlan(model, L);
+    const direct = new HarbourSim(model, layout, now, null, buildPlan);
     const sailing = plan.boats.filter((_, i) => model.boats[i].state !== "shoals" && model.boats[i].state !== "wrecked");
     const requests = planPathRequests(sailing, now, () => false);
     const prepared: PreparedPlan = {

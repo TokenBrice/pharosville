@@ -78,23 +78,8 @@ async function openPopover() {
   return screen.getByRole("dialog", { name: "Sound" });
 }
 
-it("closes the Suspense loading shell on Escape without bubbling to a parent handler", async () => {
-  const parentKeyDown = vi.fn();
-  render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
-  const caret = caretButton();
-  fireEvent.click(caret);
-  const note = screen.getByText("Loading…");
-  const shell = note.closest<HTMLElement>("#hb-sound-popover")!;
-  expect(shell.getAttribute("role")).toBe("dialog");
-  expect(shell.getAttribute("tabindex")).toBe("-1");
-  shell.focus();
-  expect(document.activeElement).toBe(shell);
-  fireEvent.keyDown(shell, { key: "Escape" });
-  expect(queryDialog()).toBeNull();
-  expect(document.activeElement).toBe(caret);
-  expect(parentKeyDown).not.toHaveBeenCalled();
-  await act(async () => {});
-});
+// The Suspense loading shell and lazy import failures live in SoundToggle-loading.test.tsx: here the shared
+// lazy popover resolves on the first open, so a loading-shell test would depend on test order.
 
 it("shows the exact By ear contract on demand without starting sound or changing its preference", async () => {
   expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A rising glass-bronze bloom marks stress easing, not depeg resolution. The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data. The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo. Mint and Burn ripples follow their displayed activity and stop when banked. Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative. A distant temple bell marks a coin newly towed to Wreck Cove (at most once an hour, never for storm warnings); a soft high bell marks a wreck’s anniversary. Garden water, songbirds, crickets, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.");

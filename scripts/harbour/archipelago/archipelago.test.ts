@@ -29,6 +29,7 @@ import {
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
 import { checkStage, layout, root } from "./stage";
+import { compilerClosure, compilerPackages, fingerprintLockfile, isWorldAffected } from "./closure.mjs";
 import {
   BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
@@ -1390,5 +1391,38 @@ describe("Mesher.bandStrided", () => {
       return "#808080";
     });
     expect(new Set(seen).size).toBe(Math.max(nLo, nHi));
+  });
+});
+
+describe("compiler closure and toolchain fingerprint", () => {
+  it("routes toolchain pins to the world lane and hashes tsconfig/.node-version but not the whole lockfile", async () => {
+    for (const file of [".node-version", ".github/actions/setup-workspace/action.yml", "package-lock.json"])
+      expect(await isWorldAffected([file]), file).toBe(true);
+    const closure = await compilerClosure();
+    expect(closure).toContain("tsconfig.json");
+    expect(closure).toContain(".node-version");
+    expect(closure).not.toContain("package-lock.json");
+  });
+
+  it("fingerprints only the compiler's locked dependency graph", async () => {
+    const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
+    const pkgs = await compilerPackages();
+    expect(pkgs).toEqual(expect.arrayContaining(["esbuild", "sharp", "three", "tsx"]));
+    expect(pkgs.some(p => p.startsWith("node:") || p.includes("/examples"))).toBe(false);
+    const base = fingerprintLockfile(lock, pkgs);
+    const bump = (key: string) => {
+      const doc = structuredClone(lock);
+      expect(doc.packages[key], key).toBeDefined();
+      doc.packages[key].version += "-bumped";
+      doc.packages[key].integrity = "sha512-bumped";
+      return fingerprintLockfile(doc, pkgs);
+    };
+    expect(bump("node_modules/eslint")).toBe(base);
+    for (const key of ["node_modules/three", "node_modules/sharp", "node_modules/esbuild"]) expect(bump(key), key).not.toBe(base);
+    // a transitive dependency of a compiler package counts too
+    const sharpDep = Object.keys(lock.packages["node_modules/sharp"].dependencies)[0];
+    expect(bump("node_modules/" + sharpDep)).not.toBe(base);
+    // a root package absent from the lockfile is recorded, never silently skipped
+    expect(fingerprintLockfile(lock, [...pkgs, "not-a-locked-package"])).not.toBe(base);
   });
 });

@@ -125,17 +125,17 @@ describe("extended movements: authoring", () => {
                   if (isFSharpOrF(n.midi)) bad.push(`${c.id}#${v} F/F# ${n.midi}`);
                   const rel = relOfMidi(n.midi);
                   if (!scale.includes(rel)) bad.push(`${c.id}#${v} ${mood} rel ${rel}`);
-                  if (n.midi < LOW_REGISTER_MIDI && !LOW_SAFE_REL.includes(rel)) bad.push(`${c.id}#${v} low ${n.midi}`);
+                  if (!(n.midi >= LOW_REGISTER_MIDI) && !LOW_SAFE_REL.includes(rel)) bad.push(`${c.id}#${v} low ${n.midi}`);
                 }
                 if (resolve && line.length >= 2) {
                   const prev = line[line.length - 2], home = line[line.length - 1];
-                  if (Math.abs(home - prev) > MAX_LANDING_APPROACH) bad.push(`${c.id}#${v} ${mood}/${f}: approach ${Math.abs(home - prev)}`);
+                  if (!(Math.abs(home - prev) <= MAX_LANDING_APPROACH)) bad.push(`${c.id}#${v} ${mood}/${f}: approach ${Math.abs(home - prev)}`);
                   if (prev - home === 1) bad.push(`${c.id}#${v} ${mood}/${f}: falling semitone ${prev}→${home}`);
                   if (relOfMidi(home) !== f) bad.push(`${c.id}#${v} ${mood}/${f}: home ${relOfMidi(home)}`);
                 }
                 if (ok[v]) {
                   const leap = maxLeap(line);
-                  if (leap > MAX_MELODIC_LEAP) bad.push(`${c.id}#${v} ${mood}/${f}: leap ${leap}`);
+                  if (!(leap <= MAX_MELODIC_LEAP)) bad.push(`${c.id}#${v} ${mood}/${f}: leap ${leap}`);
                   const bf = bannedFalls(line, m.forbidFalls);
                   if (bf !== 0) bad.push(`${c.id}#${v} ${mood}/${f}: bannedFalls ${bf}`);
                 }
@@ -200,8 +200,9 @@ describe("extended movements: authoring", () => {
                 if (okCount < 5) bad.push(`${c.id} ${seat.id} ${mood}/${f}: admitted ${okCount} < 5`);
                 const floor = c.voice === "bambooFlute" ? 62 : 43;
                 for (const n of compileCellDetailed(c, 0, 0, m.bpm, MODE_SCALES[mood], f, { movement: m.id, maSec: 1, resolveFinal: phase === "kyu", octaveBias: bias }).notes) {
-                  if (n.orn !== "h" && n.midi > LEAD_CEILING_MIDI) bad.push(`${c.id} ${seat.id}: ${n.midi} > ${LEAD_CEILING_MIDI}`);
-                  if (n.midi < floor) bad.push(`${c.id} ${seat.id}: ${n.midi} < ${floor}`);
+                  // positive ranges, negated: a NaN pitch fails both
+                  if (!(n.orn === "h" || n.midi <= LEAD_CEILING_MIDI)) bad.push(`${c.id} ${seat.id}: ${n.midi} > ${LEAD_CEILING_MIDI}`);
+                  if (!(n.midi >= floor)) bad.push(`${c.id} ${seat.id}: ${n.midi} < ${floor}`);
                 }
               }
             }

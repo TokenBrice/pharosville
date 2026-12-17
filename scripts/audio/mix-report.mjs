@@ -10,6 +10,7 @@
  *     [--url http://localhost:5203]      use this dev server instead of spawning an ephemeral Vite below
  *     [--stage p4-garden]                target stage (default p4-garden)
  *     [--hybrid]                         preload all hybrid samples (default: procedural synthesis alone)
+ *                                        (the retired --procedural-only is refused with exit 2)
  *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
  *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
@@ -28,17 +29,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseMixReportArgs } from "./mix-report-args.mts";
 import { mixTargets, STAGE_REQUIRED_SCENES } from "./mix-targets.mts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const VALID_STAGES = new Set(Object.keys(STAGE_REQUIRED_SCENES));
-const args = {};
-for (let i = 2; i < process.argv.length; i++) {
-  const a = process.argv[i];
-  if (!a.startsWith("--")) continue;
-  const n = process.argv[i + 1];
-  if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
-}
+const { args, error: argError } = parseMixReportArgs(process.argv.slice(2));
+if (argError) { console.error(argError); process.exit(2); }
 const useHybrid = args.hybrid === true;
 const hybridMode = useHybrid ? "hybrid" : "procedural";
 const modeLabel = useHybrid ? "hybrid" : "proc";
