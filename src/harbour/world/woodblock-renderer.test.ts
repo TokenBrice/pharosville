@@ -2123,10 +2123,15 @@ describe("Phase 2 seat 1: proximity stonework, four seasons, yukigesho, swash an
     expect(main.lastIndexOf("#ifndef WB_EMISSIVE", cap)).toBeGreaterThan(main.indexOf("col = mix(col, hazeCol, hazeK);"));
     expect(main).toContain("float snowCeil = min(0.126, 0.15 * uWbLadderRef) + flashY * (1.0 - hazeK);");
     expect(main).toContain("flashY = wbLuma(flash);");
-    // a partial mantle edge is held as firmly as a full one (the old weight was snowK alone)
-    expect(main).toContain("clamp(snowK * 2.5, 0.0, 1.0)");
+    // a partial mantle edge is held as firmly as a full one (full weight by snowK = 0.1)
+    expect(main).toContain("clamp(snowK * 10.0, 0.0, 1.0)");
+    expect(snowCapWeight(0.1)).toBe(1);
     expect(snowCapWeight(0.4)).toBe(1);
     expect(snowCapWeight(0)).toBe(0);
+    // first-order lighting width is captured before derivative-based carving and passed to every post-carve light step
+    expect(main.indexOf("float lightW = max(fwidth(light) * 0.75, 1e-3);")).toBeGreaterThan(0);
+    expect(main.indexOf("float lightW = max(fwidth(light) * 0.75, 1e-3);")).toBeLessThan(main.indexOf("float tuftFade ="));
+    expect(main.slice(main.indexOf("vec3 col = wbRamp("))).not.toContain("wbStep(light,");
     expect(main).toContain("float snowK = 0.0;");
     // CPU walk of the finished pixel: a moonlit snow cap under a lantern pool, then veiled: the cap is the last word
     const ref = WB_FINISHED_BEACON, lit = 0.2, pool = 0.05, haze = 0.3, hazeK = 0.3;

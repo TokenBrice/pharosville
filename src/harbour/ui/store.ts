@@ -22,7 +22,7 @@ import { eightViews, HAKKEI_POSE, hakkeiFrame, idleBreath, watchSources, WATCH_D
 import { truthCopy } from "./truth-copy";
 import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
-import { nextPalette, registerPaletteTokens, type Palette } from "./palette";
+import { duskWeight, nextPalette, registerPaletteTokens, type Palette } from "./palette";
 import { ElementMeasurements } from "./measurements";
 import { footprintBounds, moveToView, onCurvePose, releaseKeyOrbit, shortestYaw, stepKeyOrbit, usableSpace, type CameraView, type ScreenRect, type SubjectBounds } from "./camera-moves";
 import { readShortcuts } from "./shortcuts";
@@ -232,7 +232,7 @@ export class HarbourUIStore {
       model: this.readModel(), hover: null, shipChoices: [], selected: null, searchOpen: false, ledgerOpen: false, chartMode: this.pendingSubject!.chart,
       ledger: readingSession?.ledger ?? newLedgerContext(), ledgerOrigin: false, guideStop: null,
       reducedMotion: this.motion.reduced, tick: 0, follow: null, announce: "", capturing: false, watch: null,
-      palette: nextPalette(null, ctx.uniforms.uNight.value), still: this.motion.still,
+      palette: nextPalette(null, ctx.uniforms.uNight.value, ctx.uniforms.uSunDir ? duskWeight(ctx.uniforms.uNight.value, ctx.uniforms.uSunDir.value.y) : 0), still: this.motion.still,
     };
     if (readingSession?.url !== location.href) readingSession = null;
     if (readingSession) this.pendingSubject = readingSession.pending;
@@ -308,7 +308,8 @@ export class HarbourUIStore {
     if (frame.nowMs - this.lastTick >= 1000) {
       this.lastTick = frame.nowMs;
       // the night bridge follows the clock's night factor (never a reading), with hysteresis (palette.ts)
-      this.set({ tick: this.state.tick + 1, palette: nextPalette(this.state.palette, this.ctx.uniforms.uNight.value) });
+      const u = this.ctx.uniforms;
+      this.set({ tick: this.state.tick + 1, palette: nextPalette(this.state.palette, u.uNight.value, u.uSunDir ? duskWeight(u.uNight.value, u.uSunDir.value.y) : 0) });
     }
     // hover: re-pick on pointer motion, and every 120 ms while still (boats sail out from under it)
     if (!this.ledgerHover && this.pointer.inside && !this.hoverHeld && !this.dragging && !this.state.capturing && !this.state.watch && (this.pointer.dirty || frame.nowMs - this.lastPickAt > 120)) {

@@ -5,6 +5,7 @@ import { HarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { createWorldUniforms } from "./uniforms";
 import { seasonWeights } from "../season/calendar";
 import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
+import { createSelectionRingMaterial } from "../fleet/fleet-system";
 import { HouseFlags } from "../fleet/house-flags";
 import { OCEAN_VERT, OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { WAKE_DECAY_RGBA_FRAG, WAKE_STATIONARY_VERT, WAKE_STATIONARY_FRAG } from "../ocean/wake";
@@ -12,6 +13,7 @@ import { WAKE_COLLAR_VERT, WAKE_COLLAR_FRAG } from "../ocean/wake-collars";
 import { WAKE_RIBBON_VERT, WAKE_RIBBON_FRAG } from "../ocean/wake-ribbons";
 import { SPRAY_VERT, SPRAY_FRAG } from "../ocean/spray-system";
 import { SQUALL_VERT, SQUALL_FRAG } from "../weather/precip";
+import { RAINBOW_VERT, RAINBOW_FRAG } from "../weather/rainbow";
 import { FSR_VERT, FSR_EASU_FRAG, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import { FULLSCREEN_VERT } from "../ocean/gpu-bake";
 import { BeamEffect, BeamSystem, ShimmerEffect, HALO_VERT, HALO_FRAG } from "../beam/beam-system";
@@ -21,6 +23,7 @@ import { createInkRibbonMaterial, createInkRibbonUniforms } from "../beam/shader
 import { CIVIC_FLAME_VERT, FLAME_FRAG_WOODBLOCK as CIVIC_FLAME_FRAG_WOODBLOCK } from "../civic/fx";
 import { SCRUB_FRAG } from "./post";
 import { chainedKitMaterial, posedDepthMaterial } from "../life/figure-kit";
+import { createKigoDriftMaterial } from "../life/kigo-drift";
 import { CONTACT_FRAG, CONTACT_VERT } from "../world/contact-shadows";
 import { createGroundCoverMaterial } from "../world/groundcover-shader";
 import { WoodblockMaterials } from "../world/woodblock-materials";
@@ -211,10 +214,7 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     try {
       for (const lite of [false, true]) {
         falls.setLite(lite);
-        for (const material of falls.materials) {
-          const part = material.name === "hb_wb_mist" ? "mist" : "ribbon";
-          emit(`waterfalls/${part}/${lite ? "low" : "full"}`, material);
-        }
+        for (const material of falls.materials) emit(`waterfalls/ribbon/${lite ? "low" : "full"}`, material);
       }
     } finally { falls.dispose(); }
     for (const lite of [false, true]) {
@@ -225,6 +225,13 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     const toroRef = new THREE.RawShaderMaterial({ vertexShader: TORO_REFLECT_VERT, fragmentShader: TORO_REFLECT_FRAG, glslVersion: THREE.GLSL3 });
     emit("woodblock/toro-reflect", toroRef, "instanced");
     toroRef.dispose();
+    const kigo = createKigoDriftMaterial();
+    emit("woodblock/kigo-drift", kigo, "instanced");
+    kigo.dispose();
+    raw("weather/rainbow", RAINBOW_VERT, RAINBOW_FRAG);
+    const ring = createSelectionRingMaterial({ value: new THREE.Vector2(1000, 1) });
+    emit("fleet/selection-ring", ring);
+    ring.dispose();
     // P2-07 v3 house flags: an opaque Pass-A woodblock solid (its own GLSL), colour + ink on Full, colour only on Low.
     // Last, so the press's MRT state it needs never leaks into an earlier recipe.
     const wbFlags = new HouseFlags(u, { texture, grid: fleet.uEmblemGrid.value } as unknown as ConstructorParameters<typeof HouseFlags>[1], 1,

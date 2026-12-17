@@ -1999,121 +1999,121 @@
   },
   "woodblock/arch/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "13880d3941e5b9ddda0641ac30c25b8f6c9ced075dd8036a75c6280ba3c434f0",
     "cacheKey": "hb_wb_arch_v1_WB_ARCH"
   },
   "woodblock/arch-pattern/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "0dd57bde0a05f7fd3199c123d20ef1c2498bbe4d2c90edd4db67afbebc8310aa",
     "cacheKey": "hb_wb_arch_v1_WB_ARCH.WB_PATTERN_ATTR"
   },
   "woodblock/arch-instanced/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "e8b6d82410d5cbfb2072d725afd8f34966ff33d7b8ab2f256797ad8bedbbd846",
     "cacheKey": "hb_wb_arch_v1_WB_ARCH.WB_OBJECT_ATTR"
   },
   "woodblock/terrain/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "22c451530d884f1f93c835e04fc2e859d3caeda911e0930bd315f0760920f922",
     "cacheKey": "hb_wb_terrain_v1_WB_TERRAIN"
   },
   "woodblock/foliage/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "e2f4170af19a7b7128b13ede6c74038d25b312218f146e392a59469a7ddf965b",
     "cacheKey": "hb_wb_foliage_v1_WB_ALPHA_CUT.WB_FOLIAGE.WB_MAP"
   },
   "woodblock/emissive/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "e6fc9e65b9cd6206b861572a59f64e7f4026adf99786b584da66148f0969931e",
     "cacheKey": "hb_wb_emissive_v1_WB_EMISSIVE"
   },
   "woodblock/veg/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "7e7e629a0a178de1eb744d15020cfac9a81b623d1448ab4e99a2683735bb6bf6",
     "cacheKey": "hb_wb_foliage_v1_WB_FOLIAGE.WB_VEG"
   },
   "woodblock/groundcover/full": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "914ba82decac8327a629b54cdd103d59308c37e47ea07ea3d475ce354469ece2",
     "cacheKey": "hb_wb_groundcover_v1_WB_FOLIAGE.WB_GC"
   },
   "woodblock/arch/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "1af8cb7298fb9a27276d1f8f181eef7880ff7b6a3e9d9e9763f123bca2cef1e0",
     "cacheKey": "hb_wb_arch_v1_HB_LITE.WB_ARCH"
   },
   "woodblock/arch-pattern/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "3c4f8b2fae01699d7003c85b5e7194b5bf431cfc478f1feb137aecd07211535f",
     "cacheKey": "hb_wb_arch_v1_HB_LITE.WB_ARCH.WB_PATTERN_ATTR"
   },
   "woodblock/arch-instanced/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "e44a192a9c563015b72a9b77f75dfd7f7836b2fcb548d887052657bf5fc8d475",
     "cacheKey": "hb_wb_arch_v1_HB_LITE.WB_ARCH.WB_OBJECT_ATTR"
   },
   "woodblock/terrain/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "818afe5a2bd75265f58039e18269eeae7cedc4d8afb8a0b7a564ff3ccada87bd",
     "cacheKey": "hb_wb_terrain_v1_HB_LITE.WB_TERRAIN"
   },
   "woodblock/foliage/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "47bf038de44816645309f54ba4b7079346e4dab17b9e600cd0f9d6308105c73b",
     "cacheKey": "hb_wb_foliage_v1_HB_LITE.WB_ALPHA_CUT.WB_FOLIAGE.WB_MAP"
   },
   "woodblock/emissive/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "886ef919d500cce17f046138c68b7080bc9fecc1185d21dd19ea1422c67a0c6a",
     "cacheKey": "hb_wb_emissive_v1_HB_LITE.WB_EMISSIVE"
   },
   "woodblock/veg/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "314390d65a4abe0e292d4b42fa3b137bd51b2dd8ed977b624a38cb962d30b74e",
     "cacheKey": "hb_wb_foliage_v1_HB_LITE.WB_FOLIAGE.WB_VEG"
   },
   "woodblock/groundcover/low": {
     "vertex": "01ad1fab7a45051510cb4e97bc99bb3f0f4b3adee1fac1ce3fa7c671804ec455",
-    "fragment": "30cc39911dbebee1f292d3fa5280f69e95cedd482bc459b6456b4cf4ed620d82",
+    "fragment": "9b96b5a12427d5bdf599b7836479d6f8736474af27dbdcb0f8df2073b54000f9",
     "defines": "4e82b4a5762c8189914fe463a0dfdf43d2d4b93a8aeada99ad27a5cd31fee2ac",
     "cacheKey": "hb_wb_groundcover_v1_HB_LITE.WB_FOLIAGE.WB_GC"
   },
   "woodblock/sea/full": {
     "vertex": "7d312d69f6abe3f732583377a0db4f0d3e9dba1009b81661b2ac43426c94465a",
-    "fragment": "8b0017826dbefec9a4c5b08e9f54a643e6ebb0611beb9898c3a177837e8753c2",
+    "fragment": "dc0ec2b4d7c6ec250b1981f853e99248ea70a2c1e79b22ce168e5ddbcf2ae5c7",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_ocean_wb_0"
   },
   "woodblock/sea/low": {
     "vertex": "7d312d69f6abe3f732583377a0db4f0d3e9dba1009b81661b2ac43426c94465a",
-    "fragment": "8b0017826dbefec9a4c5b08e9f54a643e6ebb0611beb9898c3a177837e8753c2",
+    "fragment": "dc0ec2b4d7c6ec250b1981f853e99248ea70a2c1e79b22ce168e5ddbcf2ae5c7",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_ocean_wb_1"
   },
   "woodblock/sky/full": {
     "vertex": "960b298fae3586168510255e789e1c6489abc6a977dca06800f0b1a7dd3683b6",
-    "fragment": "d8a21cb52265c5a9eda86fc9dec8df848c9a9feb277421d4e078227c2d79e5ba",
+    "fragment": "dbf037cce731782ceb1a006dffc2ad3ffcfa77fc99b419c02752f411484c46f5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_wb_sky_0"
   },
   "woodblock/sky/low": {
     "vertex": "960b298fae3586168510255e789e1c6489abc6a977dca06800f0b1a7dd3683b6",
-    "fragment": "d8a21cb52265c5a9eda86fc9dec8df848c9a9feb277421d4e078227c2d79e5ba",
+    "fragment": "dbf037cce731782ceb1a006dffc2ad3ffcfa77fc99b419c02752f411484c46f5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_wb_sky_1"
   },
@@ -2155,37 +2155,25 @@
   },
   "waterfalls/ribbon/full": {
     "vertex": "6946e896871432ef88c2c8ca641d7ce30ad94a0c98fd950b46b97ad9b74b90f6",
-    "fragment": "d73f767f4323717a2b94d8c481299183d13dcdab028c1a31077ea56d0d63b51a",
+    "fragment": "89fe1e9bdca1512e267e2bba01918ff50c9f76b0f80077babdf81be1b3e8b0d5",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_wb_waterfall_0"
   },
-  "waterfalls/mist/full": {
-    "vertex": "58bf597fcee19d9b076b711d0a503e835b9cbc044e7868f096ba704e3d46585f",
-    "fragment": "e8dca725f508c984a97b9d4b2547f26f90de4ba8fb79a91fc9920d96d309a1cc",
-    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
   "waterfalls/ribbon/low": {
     "vertex": "6946e896871432ef88c2c8ca641d7ce30ad94a0c98fd950b46b97ad9b74b90f6",
-    "fragment": "d73f767f4323717a2b94d8c481299183d13dcdab028c1a31077ea56d0d63b51a",
+    "fragment": "89fe1e9bdca1512e267e2bba01918ff50c9f76b0f80077babdf81be1b3e8b0d5",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_wb_waterfall_1"
   },
-  "waterfalls/mist/low": {
-    "vertex": "58bf597fcee19d9b076b711d0a503e835b9cbc044e7868f096ba704e3d46585f",
-    "fragment": "e8dca725f508c984a97b9d4b2547f26f90de4ba8fb79a91fc9920d96d309a1cc",
-    "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
-    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
-  },
   "woodblock/koi-lagoon/full": {
     "vertex": "f39529861c1200fe55b0d608a625cfe5d6b92fa205a5e3ec7eb40036e2ba4108",
-    "fragment": "ad6441bb8d1777107d93c6f03a4106da9f191d713c8d8a0b921d024e5a641b07",
+    "fragment": "03350c8574abbea460b614b035b71510bdaddb4267880119b9da88bff6ace70f",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "hb_wb_koi_lagoon_0"
   },
   "woodblock/koi-lagoon/low": {
     "vertex": "f39529861c1200fe55b0d608a625cfe5d6b92fa205a5e3ec7eb40036e2ba4108",
-    "fragment": "ad6441bb8d1777107d93c6f03a4106da9f191d713c8d8a0b921d024e5a641b07",
+    "fragment": "03350c8574abbea460b614b035b71510bdaddb4267880119b9da88bff6ace70f",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "hb_wb_koi_lagoon_1"
   },
@@ -2195,15 +2183,33 @@
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
+  "woodblock/kigo-drift": {
+    "vertex": "ac09fe0b077308164cd4729cb1d936e7408ae492d328277ea5475858ba5dccbd",
+    "fragment": "5223069ff134a215b24f34c60f9e05d8f28a137df7986ed3369a8dff03eaaa2e",
+    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+  },
+  "weather/rainbow": {
+    "vertex": "295b837a7c9f85ff2da8c5296500dde1fe91eeb02f6e9126dfc8e555cf3b5bb5",
+    "fragment": "c795617ff71d33c7a3d324845b584a32a752d20380bed07b6ffc2920163ca3aa",
+    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+  },
+  "fleet/selection-ring": {
+    "vertex": "df24fedf1805c39c566548f4570250633a29386f8b8898024691e1ac08bfacff",
+    "fragment": "882381623a63c6980273133d89090c05c8f066d9e88aa61bef1bc262969288f5",
+    "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+  },
   "woodblock/house-flags/full": {
     "vertex": "3ef4bd15bf5a6775078d3ee7591babb433ddc4de77e85da4264e69d83e4fcb9e",
-    "fragment": "a178c87f98b37c22873fccc8b7170fa34e603ba7db69320dc69879728da6336a",
+    "fragment": "de3e1a58f9cd084ad3f95952dd8a2f62e3e679978036b81ccc0d6fa9080ec1cf",
     "defines": "11d7e91ea2881b2311869ffeefc841d15f44916f5ff70c6d42cd3a6018f1f58d",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt1"
   },
   "woodblock/house-flags/low": {
     "vertex": "3ef4bd15bf5a6775078d3ee7591babb433ddc4de77e85da4264e69d83e4fcb9e",
-    "fragment": "a178c87f98b37c22873fccc8b7170fa34e603ba7db69320dc69879728da6336a",
+    "fragment": "de3e1a58f9cd084ad3f95952dd8a2f62e3e679978036b81ccc0d6fa9080ec1cf",
     "defines": "3ac2a2639683613793b0d54872fec9b9833706e18626c71e98efe93f1eff1abd",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt0"
   }

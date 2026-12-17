@@ -184,7 +184,7 @@ export function snowShaderCap(ref: number = WB_FINISHED_BEACON): number {
 }
 /** The snow cap's weight from the mantle share: a partial mantle edge is held as firmly as a full one. */
 export function snowCapWeight(snowK: number): number {
-  return Math.min(1, Math.max(0, snowK * 2.5));
+  return Math.min(1, Math.max(0, snowK * 10));
 }
 /** Soffit lantern glow share at night (of the decorative pool, itself on the 0.15 B lantern-pool rung). */
 export const WB_SOFFIT_LANTERN = 0.7;
@@ -593,18 +593,23 @@ float wbLuma(vec3 c) { return dot(c, WB_LUMA); }
 vec3 wbHue(vec3 c, float k) { return mix(vec3(1.0), min(c / max(wbLuma(c), 1e-3), vec3(3.0)), k); }
 // A band edge stays one pixel wide however far the surface lies: the step widens with the screen derivative.
 float wbStep(float x, float t) { float w = max(fwidth(x) * 0.75, 1e-3); return smoothstep(t - w, t + w, x); }
+// Explicit first-order width (avoids undefined second-order derivatives when x includes fwidth-faded carving).
+float wbStepW(float x, float t, float w) { return smoothstep(t - w, t + w, x); }
 // 4-band mineral ramp: shadow core | cool shade | sun plane | paper highlight (thresholds ${WOODBLOCK_BANDS.join(" / ")}).
 // The press prints with drama: a deep Prussian-indigo core, a crisp blue-slate shade, a luminous warm limestone /
 // ochre sun plane and a crisp warm-cream paper highlight (never a timid overcast putty grey).
-vec3 wbRamp(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, vec3 sunTint, vec3 paperHi) {
-  float b1 = wbStep(light, ${f(WOODBLOCK_BANDS[0])});
-  float b2 = wbStep(light, ${f(WOODBLOCK_BANDS[1])});
-  float b3 = wbStep(light, ${f(WOODBLOCK_BANDS[2])});
+vec3 wbRamp(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, vec3 sunTint, vec3 paperHi, float w) {
+  float b1 = wbStepW(light, ${f(WOODBLOCK_BANDS[0])}, w);
+  float b2 = wbStepW(light, ${f(WOODBLOCK_BANDS[1])}, w);
+  float b3 = wbStepW(light, ${f(WOODBLOCK_BANDS[2])}, w);
   vec3 core = mix(albedo * 0.26 * wbHue(coolShadow, 0.7), inkShadow, ${f(WB_RAMP.coreInk)});
   vec3 shade = albedo * 0.54 * wbHue(coolShadow, 0.48);
   vec3 lit = albedo * ${f(WB_RAMP.litGain)} * wbHue(sunTint, 0.72);
   vec3 hi = mix(albedo * 1.08 * wbHue(sunTint, 0.74), paperHi, ${f(WB_RAMP.paperMix)});
   return mix(mix(mix(core, shade, b1), lit, b2), hi, b3);
+}
+vec3 wbRamp(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, vec3 sunTint, vec3 paperHi) {
+  return wbRamp(albedo, light, inkShadow, coolShadow, sunTint, paperHi, max(fwidth(light) * 0.75, 1e-3));
 }
 uniform float uAizuriSat;
 // DEWS aizuri-e: decorative chroma contracts toward Prussian indigo at constant luminance as stress rises.
@@ -1320,10 +1325,10 @@ ${WB_SCARLET_GUARD_GLSL}
 #endif
 // P1-01: the ramp's cool shade band (wbRamp at min(light, ${f(WB_SHADOW_WASH.shadeLight)}), same core and shade pigments): what a cast key
 // shadow or a cloud shadow prints over a lit face, reached through the continuous shadow wash, never a band step
-vec3 wbRampShade(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow) {
+vec3 wbRampShade(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow, float w) {
   vec3 core = mix(albedo * 0.26 * wbHue(coolShadow, 0.7), inkShadow, ${f(WB_RAMP.coreInk)});
   vec3 shade = albedo * 0.54 * wbHue(coolShadow, 0.48);
-  return mix(core, shade, wbStep(min(light, ${f(WB_SHADOW_WASH.shadeLight)}), ${f(WOODBLOCK_BANDS[0])}));
+  return mix(core, shade, wbStepW(min(light, ${f(WB_SHADOW_WASH.shadeLight)}), ${f(WOODBLOCK_BANDS[0])}, w));
 }
 // P1-06 bero-ai storm curve (beroAi mirrors it): the DEWS contraction pulls the darks almost wholly into Prussian indigo
 // (${f(WB_BERO_AI.dark)}) and the pale stone less (${f(WB_BERO_AI.pale)}), luminance-weighted, instead of a flat 40 % neutral grey
@@ -1377,6 +1382,8 @@ void main() {
   // RT1 inShadow bit: the cast key shadow alone (a drifting cloud edge never flips the keyline weight)
   float inShadow = 1.0 - step(${f(WB_SHADOW_WASH.inShadow)}, keyShadow);
   float light = lambert;
+  // First-order screen width on unmodified geometric light, before fwidth-faded carving (tuftFade/under/strata) runs.
+  float lightW = max(fwidth(light) * 0.75, 1e-3);
   vec3 albedo = base.rgb;
   vec3 wp = vWbWorld;
   // P2-05 this fragment's snow-mantle share (0 on the emissive glass; the fleet, sea and sky never read uSnowCover)
@@ -1661,27 +1668,27 @@ void main() {
   float wetK = wallUp * (${f(WB_CLIFF.wet)} * wetToe + ${f(WB_CLIFF.swash)} * swWet.y);
   albedo = mix(albedo, albedo * wbHue(WB_TIDE, 0.6), wetK) * (1.0 - wetK);
 #endif
-  vec3 col = wbRamp(albedo, light, uWbInkShadow, uWbCoolShadow, uWbSunTint, uWbPaperHi);
-  col = mix(wbRampShade(albedo, light, uWbInkShadow, uWbCoolShadow), col, shadowWash);
+  vec3 col = wbRamp(albedo, light, uWbInkShadow, uWbCoolShadow, uWbSunTint, uWbPaperHi, lightW);
+  col = mix(wbRampShade(albedo, light, uWbInkShadow, uWbCoolShadow, lightW), col, shadowWash);
 #if defined(WB_TERRAIN) || defined(WB_ARCH)
   // 45° sumi chisel hatching inside the deep shadow cores (band 0): world-stabilised on the face, thinning out with
   // distance and gone at Atlas altitude, so near shadows print as carved inked block, never flat grey
   vec2 hq = fuv / ${f(WB_CARVE.hatchM)};
   float hx = hq.x + hq.y;
   float hatch = wbSeam(hx, 0.13) * wbCarveFade(fwidth(hx) * 1.3) * (1.0 - clamp(carveK, 0.0, 1.0));
-  float coreK = 1.0 - wbStep(light, ${f(WOODBLOCK_BANDS[0])} * 0.8) * shadowWash;
+  float coreK = 1.0 - wbStepW(light, ${f(WOODBLOCK_BANDS[0])} * 0.8, lightW) * shadowWash;
   col = mix(col, uWbInkShadow * 0.85, hatch * coreK * 0.32 * (1.0 - uAtlasMix) * (1.0 - 0.6 * uNight));
 #endif
   // Golden-dusk bounced sky-glow: backlit limestone & cliffs catch warm parchment sunset light instead of cool mint-sage
   float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
   float duskBounce = (1.0 - uNight) * clearSky * (1.0 - smoothstep(0.14, 0.45, uSunDir.y));
 #if defined(WB_ARCH) || defined(WB_TERRAIN)
-  float bounceW = duskBounce * smoothstep(-0.3, 0.75, n.y + 0.35) * mix(0.75, 0.35, wbStep(light, ${f(WOODBLOCK_BANDS[1])}) * shadowWash);
-  vec3 warmStone = albedo * mix(0.84, 1.06, wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * shadowWash) * wbHue(uWbSunTint, 0.82);
+  float bounceW = duskBounce * smoothstep(-0.3, 0.75, n.y + 0.35) * mix(0.75, 0.35, wbStepW(light, ${f(WOODBLOCK_BANDS[1])}, lightW) * shadowWash);
+  vec3 warmStone = albedo * mix(0.84, 1.06, wbStepW(light, ${f(WOODBLOCK_BANDS[0])}, lightW) * shadowWash) * wbHue(uWbSunTint, 0.82);
   col = mix(col, warmStone, bounceW * ${f(0.58)});
   // low-sun upward warm bounce (WB_DUSK_TOP_BOUNCE): sunlit horizontal tops at a low clear sun lift off the shadow core
   // in the warm sun tint; walls (n.y), cast and cloud shadows (shadowWash) and the lit bands keep their own ramp
-  float topBounce = smoothstep(0.55, 0.9, n.y) * max(duskBounce, uWbDusk * clearSky) * shadowWash * (1.0 - wbStep(light, ${f(WOODBLOCK_BANDS[1])}));
+  float topBounce = smoothstep(0.55, 0.9, n.y) * max(duskBounce, uWbDusk * clearSky) * shadowWash * (1.0 - wbStepW(light, ${f(WOODBLOCK_BANDS[1])}, lightW));
   col += albedo * wbHue(uWbSunTint, 0.85) * (topBounce * ${f(WB_DUSK_TOP_BOUNCE)});
 #endif
 #ifdef WB_ARCH
@@ -1689,7 +1696,7 @@ void main() {
   // warms toward ${WB_DUSK_PARCHMENT} at its own value, a touch lifted; the shadow core keeps its cool indigo
   // (uWbDusk is the long evening, from a late-afternoon sun down: the sun-height dusk bounce opens too late for it)
   // (a sunlit top under band 0 at a low sun takes it through its upward bounce: topBounce)
-  float parchK = max(max(duskBounce, uWbDusk * clearSky) * wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * mix(0.75, 1.0, wbStep(light, ${f(WOODBLOCK_BANDS[1])}))
+  float parchK = max(max(duskBounce, uWbDusk * clearSky) * wbStepW(light, ${f(WOODBLOCK_BANDS[0])}, lightW) * mix(0.75, 1.0, wbStepW(light, ${f(WOODBLOCK_BANDS[1])}, lightW))
     * smoothstep(-0.1, 0.45, ndl) * shadowWash, 0.75 * topBounce);
   vec3 parchment = WB_PARCHMENT * (wbLuma(col) / wbLuma(WB_PARCHMENT)) * ${f(WB_DUSK_PARCHMENT_LIFT)};
   col = mix(col, parchment, parchK * ${f(WB_DUSK_PARCHMENT_MIX)});
@@ -1822,7 +1829,7 @@ void main() {
   // under the Shoals plate's 0.145 floor. A partial mantle edge is held as firmly (snowCapWeight); only the deliberate
   // lightning flash (its veiled share) rides above the ceiling
   float snowCeil = min(${f(WB_SNOW.shaderY)}, ${f(WB_SNOW.shaderRatio)} * uWbLadderRef) + flashY * (1.0 - hazeK);
-  col *= mix(1.0, min(1.0, snowCeil / max(wbLuma(col), 1e-4)), smoothstep(${f(WB_NIGHT_PALE.night[0])}, ${f(WB_NIGHT_PALE.night[1])}, uNight) * clamp(snowK * 2.5, 0.0, 1.0));
+  col *= mix(1.0, min(1.0, snowCeil / max(wbLuma(col), 1e-4)), smoothstep(${f(WB_NIGHT_PALE.night[0])}, ${f(WB_NIGHT_PALE.night[1])}, uNight) * clamp(snowK * 10.0, 0.0, 1.0));
 #endif
 #ifdef WB_ALPHA_CUT
   if (base.a < uWbAlphaCut) discard;

@@ -13,10 +13,11 @@ import { PALETTE_TOKENS } from "./palette";
 import { HarbourUIStore } from "./store";
 
 /** The real store on a bare engine: its 1 Hz tick reads ctx.uniforms.uNight. */
-function storeAt(night: number) {
+function storeAt(night: number, sunY = 0.8) {
   const canvas = document.createElement("canvas"), camera = new THREE.PerspectiveCamera(25, 1.6), rig = new CameraRig(camera);
   const ctx = { camera, rig, scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: new Map(), renderer: { domElement: canvas } } as unknown as EngineContext;
   ctx.uniforms.uNight.value = night;
+  ctx.uniforms.uSunDir.value.set(0.4, sunY, 0.3).normalize();
   let system!: WorldSystem;
   const store = new HarbourUIStore({ ctx, add: (s: WorldSystem) => { system = s; } } as unknown as Engine);
   const frame = () => system.update({ delta: 1 / 60, elapsed: 1, nowMs: Date.now() }, ctx);
@@ -27,16 +28,18 @@ describe("the palette follows the clock's night factor at the 1 Hz tick", () => 
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("opens in the hour's palette", () => {
-    for (const [night, palette] of [[0, "day"], [0.49, "day"], [0.5, "night"], [1, "night"]] as const) {
-      const f = storeAt(night);
+  it("opens in the hour's palette (day, dusk, night)", () => {
+    for (const [night, sunY, palette] of [
+      [0, 0.8, "day"], [0.1, 0.8, "day"], [0, 0.12, "dusk"], [0.3, 0.8, "dusk"], [0.49, 0.8, "dusk"], [0.5, 0.8, "night"], [1, 0.8, "night"],
+    ] as const) {
+      const f = storeAt(night, sunY);
       expect(f.store.getSnapshot().palette).toBe(palette);
       f.dispose();
     }
   });
 
-  it("switches only on the tick, with hysteresis: night above 0.55, day below 0.45", () => {
-    const f = storeAt(0.3);
+  it("switches only on the tick, with hysteresis: night above 0.55, dusk below 0.45, day below dusk off", () => {
+    const f = storeAt(0.0);
     const palette = () => f.store.getSnapshot().palette;
     f.frame(); // the first tick
     f.ctx.uniforms.uNight.value = 0.6;
@@ -46,8 +49,10 @@ describe("the palette follows the clock's night factor at the 1 Hz tick", () => 
     expect(palette()).toBe("night");
     for (const night of [0.5, 0.46, 0.54, 0.45]) { f.ctx.uniforms.uNight.value = night; vi.advanceTimersByTime(1000); f.frame(); expect(palette()).toBe("night"); }
     f.ctx.uniforms.uNight.value = 0.44; vi.advanceTimersByTime(1000); f.frame();
-    expect(palette()).toBe("day");
+    expect(palette()).toBe("dusk");
     f.ctx.uniforms.uNight.value = 0.55; vi.advanceTimersByTime(1000); f.frame();
+    expect(palette()).toBe("dusk");
+    f.ctx.uniforms.uNight.value = 0.05; vi.advanceTimersByTime(1000); f.frame();
     expect(palette()).toBe("day");
     f.dispose();
   });
