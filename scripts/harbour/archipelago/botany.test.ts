@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { PerspectiveCamera, Vector3 } from "three";
 import { describe, expect, it } from "vitest";
 import type { Vec2, Vec3 } from "../../../src/harbour/layout/types";
@@ -6,7 +7,7 @@ import {
   AO_MIN, BOTANY_HEIGHT, BOTANY_PIGMENTS, buildHeroNiwaki, buildTree, GROVE_KEEP, HERO_TRIANGLES, PASSAGE_FRAMING_HERO_PINES,
   sculptedCloud, selectFukinseiGrove, TREE_TRIANGLES, type BotanyCanopy, type BotanyMesher, type BotanyTree, type GroveCandidate,
 } from "./botany";
-import { axis, buildWorld, GARDEN_LAMPS, heptaDeck, PHAROS, PHAROS_LANTERN, PHAROS_TOP } from "./world";
+import { axis, GARDEN_LAMPS, heptaDeck, PHAROS, PHAROS_LANTERN, PHAROS_TOP, type World } from "./world";
 
 interface Tri { p: Vec3[]; c: string[]; n: Vec3[] | undefined; s: number[] | undefined }
 
@@ -31,15 +32,21 @@ const specimens = (kind: BotanyTree["kind"]) => {
 };
 
 function checkTris(r: Recorder) {
+  let bad: string | null = null;
   for (const t of r.tris) {
-    expect(t.c).toHaveLength(3);
-    for (const c of t.c) expect(isAlarmScarlet(c), c).toBe(false);
-    for (const p of t.p) for (const v of p) expect(Number.isFinite(v)).toBe(true);
-    expect(t.n, "authored normals").toBeDefined();
-    for (const n of t.n!) expect(Math.abs(Math.hypot(...n) - 1)).toBeLessThan(1e-6);
-    expect(t.s, "authored AO").toBeDefined();
-    for (const s of t.s!) { expect(s).toBeGreaterThanOrEqual(0.4); expect(s).toBeLessThanOrEqual(1); }
+    if (t.c.length !== 3) { bad = `expected 3 colours, got ${t.c.length}`; break; }
+    for (const c of t.c) if (isAlarmScarlet(c)) { bad = `alarm scarlet ${c}`; break; }
+    if (bad) break;
+    for (const p of t.p) for (const v of p) if (!Number.isFinite(v)) { bad = `non-finite vertex ${v}`; break; }
+    if (bad) break;
+    if (!t.n) { bad = "missing authored normals"; break; }
+    for (const n of t.n) if (Math.abs(Math.hypot(...n) - 1) >= 1e-6) { bad = `unnormalised normal ${n}`; break; }
+    if (bad) break;
+    if (!t.s) { bad = "missing authored AO"; break; }
+    for (const s of t.s) if (!(s >= 0.4 && s <= 1)) { bad = `AO out of [0.4, 1]: ${s}`; break; }
+    if (bad) break;
   }
+  expect(bad).toBeNull();
 }
 
 describe("sculpted botany kit", () => {
@@ -157,7 +164,7 @@ describe("sculpted botany kit", () => {
 });
 
 describe("Passage framing hero pines", () => {
-  const w = buildWorld();
+  const w: World = JSON.parse(readFileSync(new URL("../../../src/harbour/data/layout.json", import.meta.url), "utf8"));
   const built = PASSAGE_FRAMING_HERO_PINES.map(hero => {
     const r = new Recorder();
     buildHeroNiwaki(r, hero, []);

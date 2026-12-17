@@ -5,12 +5,15 @@ Run from the repository root with the locked Node dependencies installed.
 ```sh
 npm run world:build -- --out outputs/archipelago-preview
 npm run world:check -- --stage outputs/archipelago-preview
-npx vitest run --config scripts/harbour/archipelago/vitest.config.ts
+npx vitest run --project archipelago
+npm run test:world
 npx tsc --noEmit
 ```
 
-Use a new, empty directory for each build. The local Vitest config includes
-this offline suite because the application projects exclude scripts.
+Use a new, empty directory for each build. The root `vitest.config.ts` includes
+the `archipelago` project (run by `npm test` against the committed world);
+`npm run test:world` (`--project world-compile`) runs the full fresh compile,
+manifest equality, tamper rejection, and install/rollback checks.
 The preview mirrors the install paths. The PNG source lives under
 `assets/harbour/` for the existing compression check. The lossless WebP,
 three GLBs and gzip siblings, the instanced flora table, light pools, fairways
