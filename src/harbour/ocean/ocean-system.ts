@@ -153,7 +153,7 @@ export function solarRibbonPigments(dawn: number, deep: THREE.Color, pale: THREE
     if (w <= 0) return;
     out.getHSL(ribbonHsl, THREE.SRGBColorSpace);
     const a = Math.min(1, w / 0.5), b = Math.max(0, (w - 0.5) / 0.5);
-    const hA = Math.max(ribbonHsl.h, 36.5 / 360);
+    const hA = Math.max(ribbonHsl.h, 38.0 / 360);
     const h = hA + (rose.h - hA) * b;
     const sat = b > 0 ? 0.4 + (rose.s - 0.4) * b : ribbonHsl.s + (Math.min(ribbonHsl.s, 0.4) - ribbonHsl.s) * a;
     const l = ribbonHsl.l + (toL - ribbonHsl.l) * a;
