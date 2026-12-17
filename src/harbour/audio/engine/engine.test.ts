@@ -8,12 +8,12 @@ import { coalescedDensity, CueGovernor } from "./governor";
 import { createAudioGraph, DUCK_SPLICE_SEC, FALLBACK_DIP_SEC, FALLBACK_RISE_SEC, STEM_ORDER, veilHz, wireStemProbe } from "./graph";
 import {
   AIR_COMPACT_SEC, AIR_DAY, AIR_DORMANT_AFTER_SEC, AIR_NIGHT, airPresetsFor, airMoodX, dtftAt, generateVelvetIr, HarbourAir,
-  LATTICE_PARTIALS_HZ, velvetFrames, velvetIrSteps,
+  AIR_MOOD_TAU_SEC, fdnAirBytes, LATTICE_PARTIALS_HZ, REVERB_LIVE_TIMEOUT_MS, REVERB_PROCESSOR_NAME, velvetFrames, velvetIrSteps,
 } from "./harbour-air";
 import { Limiter, LIMITER_LIVE_TIMEOUT_MS, LIMITER_XFADE_SEC, NATIVE_MAKEUP_DB, PROCESSOR_NAME, softClipCurve } from "./limiter";
 import {
-  AIR_RETURN_GAIN, BALANCE, dbToGain, DUCK_TABLE, gainToDb, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES,
-  VOLUME_DEFAULT_STEP, volumeGain,
+  AIR_RETURN_GAIN, AIR_SENDS, BALANCE, dbToGain, DUCK_TABLE, gainToDb, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES,
+  MUSIC_LAYER_SENDS, VOLUME_DEFAULT_STEP, volumeGain,
 } from "./mix";
 import {
   buildNoisePoolSync, createNoisePoolGenerator, FOAM_STEREO_OFFSET_SEC, NOISE_POOL_BYTES, NOISE_RMS, NOISE_SEAM_SEC,
@@ -127,6 +127,7 @@ const fakeParam = (p: unknown) => p as FakeParam;
 
 class FakeWorkletNode extends FakeNode {
   static created: FakeWorkletNode[] = [];
+  readonly parameters = new Map([["mood", new FakeParam()], ["wet", new FakeParam(1)]]);
   constructor(_ac: unknown, name: string, options: unknown) { super(`worklet:${name}`, options); FakeWorkletNode.created.push(this); }
 }
 
@@ -152,7 +153,8 @@ describe("mix", () => {
   });
 
   it("lanes sum to the cap and the PCM budget is 12 MiB", () => {
-    expect(VOICE_CAP).toBe(20);
+    expect(VOICE_CAP).toBe(32);
+    expect(VOICE_LANES).toEqual({ music: 20, world: 5, ui: 2, ceremonial: 5 });
     expect(Object.values(VOICE_LANES).reduce((a, b) => a + b, 0)).toBe(VOICE_CAP);
     expect(PCM_BUDGET_BYTES).toBe(12 * 1024 * 1024);
   });
@@ -164,7 +166,12 @@ describe("mix", () => {
     expect(BALANCE.sea).toEqual({ musicDb: -3.5, ambienceDb: 2.0 });
     expect(DUCK_TABLE.nearThunder).toEqual({ musicDb: -6, ambienceDb: -4, attack: 0.06, release: 1.8 });
     expect(DUCK_TABLE.musicPhrase.musicDb).toBe(0);
-    expect(AIR_RETURN_GAIN).toBe(0.5);
+    expect(AIR_RETURN_GAIN).toBe(0.55);
+    expect(AIR_SENDS).toEqual({ music: 0.65, ambience: 0.14, cue: 0.4 });
+    expect(MUSIC_LAYER_SENDS).toEqual({
+      pad: { dry: 0.6, wet: 1.05 }, lead: { dry: 0.72, wet: 0.95 },
+      accomp: { dry: 0.85, wet: 0.5 }, bass: { dry: 1, wet: 0.14 },
+    });
   });
 });
 
@@ -399,7 +406,7 @@ describe("harbour air: velvet IRs", () => {
 
   it("is silent through the pre-delay, deterministic, and decorrelated L/R", () => {
     for (const [ir, preset] of [[day48, AIR_DAY], [night48, AIR_NIGHT]] as const) {
-      const quiet = Math.round(Math.min(preset.preDelayMs, 20) / 1000 * 48000) - 1;
+      const quiet = Math.round(preset.preDelayMs / 1000 * 48000);
       for (const ch of ir) for (let n = 0; n < quiet; n++) expect(ch[n]).toBe(0);
       let lr = 0;
       for (let n = 0; n < ir[0].length; n++) lr += ir[0][n]! * ir[1][n]!;
@@ -429,7 +436,7 @@ describe("harbour air: velvet IRs", () => {
 });
 
 describe("harbour air: node", () => {
-  it("wires HPF → mono-in convolvers (normalize=false before buffer) → equal-power mix → return 0.5", () => {
+  it("wires HPF → stereo convolvers (normalize=false before buffer) → equal-power mix → return 0.55", () => {
     const ac = new FakeContext(48000);
     const air = new HarbourAir(asAc(ac), { manual: true });
     expect(air.heldBytes).toBe(air.bytes);
@@ -439,10 +446,10 @@ describe("harbour air: node", () => {
     for (const c of convs) {
       expect(c.log).toEqual(["normalize", "buffer"]);
       expect(c.normalize).toBe(false);
-      expect([c.channelCount, c.channelCountMode]).toEqual([1, "explicit"]);
+      expect(c.channelCount).toBe(2);
     }
     const hpf = ac.ofKind("biquad")[0]!;
-    expect([hpf.type, hpf.frequency.value, hpf.Q.value]).toEqual(["highpass", 150, BUTTERWORTH_Q_DB]);
+    expect([hpf.type, hpf.frequency.value, hpf.Q.value]).toEqual(["highpass", 90, BUTTERWORTH_Q_DB]);
     expect(fakeNode(air.input).targets()).toEqual([hpf]);
     expect(fakeNode(air.output).gain.value).toBe(AIR_RETURN_GAIN);
     // day lane fed, night lane dormant from the start (it has never been excited)
@@ -554,6 +561,90 @@ describe("harbour air: node", () => {
     air.setMood(0, 0, 0, 60);
     expect(air.isConnected("day")).toBe(true);
     air.dispose();
+  });
+
+  it("loads once, holds only FDN buffers, glides mood and falls back to compact stereo lanes on fault", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const ac = new FakeContext(8000);
+    const air = new HarbourAir(asAc(ac), { manual: true, waitForWorklet: true });
+    air.setMood(0, 1, 0, 0);
+    await expect(air.ready).resolves.toBe("worklet");
+    const again = new HarbourAir(asAc(ac), { manual: true });
+    await again.ready;
+    expect(ac.addModule).toHaveBeenCalledTimes(1);
+    expect(ac.ofKind("convolver")).toHaveLength(0);
+    expect(air.pendingBakes).toBe(0);
+    expect(air.bytes).toBe(fdnAirBytes(8000));
+    expect(air.heldBytes).toBe(air.bytes);
+    expect(fdnAirBytes(48000)).toBe(104_664);
+    expect(fdnAirBytes(192000)).toBe(418_384);
+    const node = FakeWorkletNode.created[0]!;
+    expect(node.kind).toBe(`worklet:${REVERB_PROCESSOR_NAME}`);
+    const mood = node.parameters.get("mood")!;
+    expect(mood.last()).toEqual({ type: "target", v: 0.8, t: 0, tau: AIR_MOOD_TAU_SEC });
+    ac.currentTime = AIR_MOOD_TAU_SEC;
+    air.setMood(1, 0, 0, ac.currentTime);
+    expect(mood.events.at(-2)!.v).toBeCloseTo(0.8 * (1 - Math.exp(-1)), 9);
+    expect(mood.last()).toEqual({ type: "target", v: 1, t: ac.currentTime, tau: AIR_MOOD_TAU_SEC });
+    node.onprocessorerror!();
+    expect(node.onprocessorerror).toBeNull();
+    expect(node.targets()).toEqual([]);
+    expect(air.mode).toBe("native");
+    expect(air.durationSec("day")).toBe(AIR_COMPACT_SEC.day);
+    expect(air.durationSec("night")).toBe(AIR_COMPACT_SEC.night);
+    expect(air.isBaked("day") && air.isBaked("night")).toBe(true);
+    expect(air.heldBytes).toBe(air.nativeBytes);
+    const tap = ac.ofKind("convolver")[0]!.targets()[0]!.targets()[0]!;
+    expect(tap.gain.last()).toEqual({ type: "lin", v: 1, t: ac.currentTime + 0.08 });
+    air.dispose();
+    again.dispose();
+    expect(air.heldBytes).toBe(0);
+    expect(FakeWorkletNode.created.every((n) => n.onprocessorerror === null && !n.edges.length)).toBe(true);
+  });
+
+  it("times out live, respects pause, and never attaches a late worklet after fallback or disposal", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const ac = new FakeContext(8000);
+    let finish!: () => void;
+    const delayed = new Promise<void>((resolve) => { finish = resolve; });
+    ac.addModule.mockImplementation(() => delayed);
+    const air = new HarbourAir(asAc(ac));
+    air.setPaused(true);
+    const wait = new HarbourAir(asAc(ac), { waitForWorklet: true });
+    await vi.advanceTimersByTimeAsync(REVERB_LIVE_TIMEOUT_MS + 1);
+    await expect(air.ready).resolves.toBe("native");
+    expect(air.pendingBakes).toBe(1);
+    expect(air.heldBytes).toBe(0);
+    expect(wait.pendingBakes).toBe(0);
+    const gone = new HarbourAir(asAc(ac));
+    gone.dispose();
+    await expect(gone.ready).resolves.toBe("native");
+    finish();
+    await expect(wait.ready).resolves.toBe("worklet");
+    expect(FakeWorkletNode.created).toHaveLength(1);
+    expect(air.mode).toBe("native");
+    air.setPaused(false);
+    await vi.runAllTimersAsync();
+    expect(air.isBaked("day")).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    wait.dispose();
+    air.dispose();
+  });
+
+  it("handles module rejection and explicit native selection", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const ac = new FakeContext(8000);
+    ac.addModule.mockRejectedValue(new Error("load failed"));
+    const forced = new HarbourAir(asAc(ac), { manual: true, forceNative: true });
+    expect(forced.isBaked("night")).toBe(true);
+    expect(ac.addModule).not.toHaveBeenCalled();
+    const air = new HarbourAir(asAc(ac), { manual: true });
+    await expect(air.ready).resolves.toBe("native");
+    expect(air.isBaked("night")).toBe(true);
+    expect(FakeWorkletNode.created).toHaveLength(0);
+    air.dispose();
+    forced.dispose();
   });
 
   it("bypasses silently when the context has no convolver", () => {
@@ -836,7 +927,7 @@ describe("voice pool", () => {
     };
   };
 
-  it("never exceeds 20 voices or a lane budget; steals lowest-priority oldest with a 30 ms fade", () => {
+  it("never exceeds 32 voices or a lane budget; steals lowest-priority oldest with a 30 ms fade", () => {
     let now = 0;
     const pool = new VoicePool(() => now);
     for (let i = 0; i < VOICE_LANES.music; i++) expect(pool.admit(voiceSpec("music", 1, i))).not.toBeNull();
@@ -948,7 +1039,7 @@ describe("graph", () => {
     const airIn = fakeNode(g.air!.input);
     expect(n.ambienceFader!.targets()).toEqual([n.masterSum, n.ambienceAirSend]);
     expect(n.musicFader!.targets()).toEqual([n.masterSum, n.musicAirSend]);
-    expect([n.musicAirSend!.gain.value, n.ambienceAirSend!.gain.value, n.cueAirSend!.gain.value]).toEqual([0.55, 0.12, 0.35]);
+    expect([n.musicAirSend!.gain.value, n.ambienceAirSend!.gain.value, n.cueAirSend!.gain.value]).toEqual([0.65, 0.14, 0.4]);
     expect(n.worldCueFader!.targets()).toEqual([n.masterSum, n.cueAirSend]);
     for (const s of ["ambienceAirSend", "musicAirSend", "cueAirSend"]) expect(n[s]!.targets()).toEqual([airIn]);
     expect(n.uiFoleyFader!.targets()).toEqual([n.masterSum]);
@@ -957,6 +1048,44 @@ describe("graph", () => {
     expect(n.duckA!.targets()).toEqual([n.ambienceFader]);
     expect(n.duckM!.targets()).toEqual([n.musicFader]);
     expect(fakeNode(g.air!.output).targets()).toEqual([n.masterSum]);
+  });
+
+  it("routes independent layer sends, high-passes bass wet only and mirrors all bus automation", () => {
+    const { g, n } = build({ balance: "music" });
+    const layers = g.input.musicLayers;
+    const wetChain = [n.musicWetIn!, n.musicWetVeil!, n.musicWetAttn!, n.musicWetDuck!, n.musicWetFader!, fakeNode(g.input.air)];
+    for (let i = 1; i < wetChain.length; i++) expect(wetChain[i - 1]!.targets()).toEqual([wetChain[i]]);
+    g.setAirSends({ music: 0.4 }, 0.3);
+    for (const name of ["pad", "lead", "accomp", "bass"] as const) {
+      const [dry, wet] = fakeNode(layers[name]).targets();
+      expect(dry!.gain.value).toBe(MUSIC_LAYER_SENDS[name].dry);
+      expect(wet!.gain.value).toBe(MUSIC_LAYER_SENDS[name].wet);
+      const [input, subtract] = dry!.targets();
+      expect(input).toBe(g.input.music);
+      expect(subtract!.gain.value).toBe(-AIR_SENDS.music);
+      expect(subtract!.gain.last()!.v).toBe(-n.musicAirSend!.gain.last()!.v);
+      expect(subtract!.targets()).toEqual([n.musicWetIn]);
+      if (name === "bass") {
+        const hp = wet!.targets()[0]!;
+        expect([hp.type, hp.frequency.value, hp.Q.value]).toEqual(["highpass", 180, BUTTERWORTH_Q_DB]);
+        expect(hp.targets()).toEqual([n.musicWetIn]);
+      } else expect(wet!.targets()).toEqual([n.musicWetIn]);
+    }
+    g.setBalance("sea", 1);
+    g.setAttention(0.4, 2);
+    g.setMood({ night: 0.8, fog: 0.6, rain: 0.1, stale: 1 }, 3);
+    g.duck("nearThunder", 2);
+    g.duck("bonsho", 2.1);
+    for (const [dry, wet] of [
+      [n.musicVeil!.frequency, n.musicWetVeil!.frequency], [n.attnTrim!.gain, n.musicWetAttn!.gain],
+      [n.duckM!.gain, n.musicWetDuck!.gain], [n.musicFader!.gain, n.musicWetFader!.gain],
+    ] as const) {
+      expect(wet.value).toBe(dry.value);
+      expect(wet.events.length).toBeGreaterThan(0);
+      expect(wet.events).toEqual(dry.events);
+    }
+    g.dispose();
+    for (const node of [...Object.values(layers), ...wetChain]) expect(fakeNode(node).targets()).toEqual([]);
   });
 
   it("builds the ambience and music EQ chains to spec", () => {
@@ -1077,7 +1206,7 @@ describe("graph", () => {
     await g.limiterReady;
     g.rampGate(0.01, 10, 2);
     ac.currentTime = 4;
-    FakeWorkletNode.created[0]!.onprocessorerror!();
+    FakeWorkletNode.created.find((node) => node.kind === `worklet:${LIMITER_PROCESSOR_NAME}`)!.onprocessorerror!();
     const [hold, dip, rise, end] = n.fadeGate!.gain.events.slice(-4);
     expect(hold!.v).toBeCloseTo(0.01 ** 0.8, 10);
     expect(dip).toEqual({ type: "lin", v: 0, t: 4 + FALLBACK_DIP_SEC });
@@ -1100,7 +1229,7 @@ describe("graph", () => {
       expect(g.gateTarget).toBe(intended);
       ac.currentTime = 4.1;
       const gate = n.fadeGate!.gain;
-      FakeWorkletNode.created[0]!.onprocessorerror!();
+      FakeWorkletNode.created.find((node) => node.kind === `worklet:${LIMITER_PROCESSOR_NAME}`)!.onprocessorerror!();
       // it holds the gate where it is (the param's current value), never a step to 0
       expect(gate.events.find((e) => e.type === "set" && e.t === 4.1)!.v).toBe(gate.value);
       expect(gate.events.slice(-2)).toEqual([
@@ -1127,6 +1256,8 @@ describe("graph", () => {
   it("skipAir builds a dry graph", () => {
     const { g, n } = build({ skipAir: true });
     expect(g.air).toBeNull();
+    expect(n.musicWetIn).toBeNull();
+    for (const node of Object.values(g.input.musicLayers)) expect(fakeNode(node).targets()).toHaveLength(1);
     expect(g.bytes).toBe(0);
     expect(n.musicFader!.targets()).toEqual([n.masterSum]);
     expect(g.input.air).toBeNull();
@@ -1160,6 +1291,19 @@ describe("audio core", () => {
     core.dispose();
     expect(core.bytes).toBe(core.graph.bytes);
     expect(core.noisePool).toBeNull();
+  });
+
+  it("reports the active reverb and leaves capacity for a late fallback with a full ledger", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "none", manual: true });
+    await Promise.all([core.airReady, core.limiterReady]);
+    expect(core.airMode).toBe("worklet");
+    expect(core.bytes).toBe(fdnAirBytes(8000));
+    expect(core.reserveExternal("clips", core.bank.budgetBytes)).toBe(true);
+    FakeWorkletNode.created.find((n) => n.kind === `worklet:${REVERB_PROCESSOR_NAME}`)!.onprocessorerror!();
+    expect(core.airMode).toBe("native");
+    expect(core.bytes + UI_GRAIN_BYTES).toBe(PCM_BUDGET_BYTES);
+    core.dispose();
   });
 
   it("shares one hard PCM budget between clips, samples and external reservations", () => {

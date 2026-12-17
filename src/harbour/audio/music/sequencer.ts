@@ -1,5 +1,5 @@
 /**
- * The sequencer's building blocks: the reed-air timeline (with its anti-fatigue run cap), the note queue, the
+ * The sequencer's building blocks: the reed-air timeline, the note queue, the
  * air's pipe choice, and cell/movement selection.
  *
  * PURE: no Web Audio, no DOM.
@@ -7,7 +7,7 @@
 
 import { VOICE_CAP, VOICE_LANES } from "../engine/mix";
 import type { Rng } from "../engine/rng";
-import { LOW_REGISTER_MIDI, type FinalRel, type MoodId } from "./music-clock";
+import { LOW_REGISTER_MIDI, type ActiveChord, type FinalRel, type MoodId } from "./music-clock";
 import {
   admissibleVariants,
   variantCount,
@@ -21,12 +21,12 @@ import {
 /** At most this many music notes ring at once: the music lane's share of the engine's one voice pool. */
 export const MUSIC_POLYPHONY = Math.min(VOICE_LANES.music, VOICE_CAP);
 
-/** The air never runs unbroken past 5 min (the hard law is 6 min); every run past this gets a breath-rest. */
+/** Legacy rest constants retained for callers comparing earlier scores. */
 export const AIR_RUN_CAP_SEC = 300;
 export const AIR_RUN_HARD_MAX_SEC = 360;
 export const BREATH_REST_SEC: readonly [number, number] = [15, 25];
 /** The air's hourly duty band the sequencer steers into. */
-export const AIR_DUTY_BAND: readonly [number, number] = [0.5, 0.65];
+export const AIR_DUTY_BAND: readonly [number, number] = [0.95, 1.0];
 
 export type AirKind = "full" | "colour";
 export interface AirSegment {
@@ -34,6 +34,7 @@ export interface AirSegment {
   end: number;
   midis: readonly number[];
   kind: AirKind;
+  chord?: ActiveChord;
 }
 
 /** The reed air's on-spans, in time order, never overlapping. Off is the absence of a span. */
@@ -41,7 +42,7 @@ export class AirTimeline {
   private segs: AirSegment[] = [];
   private cursor = 0;
 
-  constructor(private readonly rng: Rng) {}
+  constructor(_rng?: Rng) {}
 
   get segments(): readonly AirSegment[] {
     return this.segs;
@@ -56,22 +57,10 @@ export class AirTimeline {
     return t - this.segs[i].start;
   }
 
-  /**
-   * Add an on-span. Whenever the unbroken run would pass AIR_RUN_CAP_SEC the air takes a 15–25 s breath-rest
-   * and comes back for whatever is left of the span.
-   */
-  add(start: number, end: number, midis: readonly number[], kind: AirKind): void {
-    const last = this.segs[this.segs.length - 1];
-    let s = last ? Math.max(start, last.end) : start;
-    while (end - s >= 0.5) {
-      const capAt = s - this.runLengthAt(s) + AIR_RUN_CAP_SEC;
-      if (end <= capAt) {
-        this.segs.push({ start: s, end, midis, kind });
-        return;
-      }
-      if (capAt - s >= 0.5) this.segs.push({ start: s, end: capAt, midis, kind });
-      s = capAt + BREATH_REST_SEC[0] + this.rng() * (BREATH_REST_SEC[1] - BREATH_REST_SEC[0]);
-    }
+  /** Adjacent chords share a boundary. Even a short tail before a cut remains audible. */
+  add(start: number, end: number, midis: readonly number[], kind: AirKind, chord?: ActiveChord): void {
+    const at = Math.max(start, this.segs.at(-1)?.end ?? start);
+    if (end > at) this.segs.push({ start: at, end, midis, kind, ...(chord ? { chord } : {}) });
   }
 
   /** The span sounding at `t`, if any. */
@@ -96,7 +85,8 @@ export class AirTimeline {
 
   /** Drop everything from `t` on (resume). */
   truncate(t: number): void {
-    this.segs = this.segs.filter((s) => s.start < t).map((s) => (s.end > t ? { ...s, end: t } : s));
+    this.segs = this.segs.filter((s) => s.start < t).map((s) => (s.end > t
+      ? { ...s, end: t, ...(s.chord ? { chord: { ...s.chord, nextChordAt: t } } : {}) } : s));
     this.cursor = 0;
   }
 
@@ -197,7 +187,7 @@ export interface CellPick {
   variantIdx: number;
 }
 
-/** The flute's weight among a phase's cells (it sighs about one note-on in ten). */
+/** The flute's weight among a phase's cells. */
 export const FLUTE_WEIGHT = 1;
 /**
  * How often the register seat's own voice may answer itself (instead of the strict silk ↔ tine call-and-response),
@@ -211,6 +201,8 @@ export interface PickOptions {
   avoidCell: string | null;
   /** The active scale and final: variants whose melodic line would leap past MAX_MELODIC_LEAP are skipped. */
   scale?: readonly number[];
+  tonicMidiPc?: number;
+  chordPcs?: readonly number[];
   finalRel?: FinalRel;
   /** Kyu: the landing resolves onto the final. */
   resolveFinal?: boolean;
@@ -239,6 +231,8 @@ export function pickCell(
   const okOf = (c: Cell): ((i: number) => boolean) | undefined => {
     if (!scale) return undefined;
     const ok = admissibleVariants(c, scale, opts.finalRel ?? 0, !!opts.resolveFinal, {
+      ...(opts.tonicMidiPc !== undefined ? { tonicMidiPc: opts.tonicMidiPc } : {}),
+      ...(opts.chordPcs ? { chordPcs: opts.chordPcs } : {}),
       ...(opts.forbidFalls ? { forbidFalls: opts.forbidFalls } : {}),
       octaveBias: opts.octaveBiasFor ? opts.octaveBiasFor(c) : 0,
     });

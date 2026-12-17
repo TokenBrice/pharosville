@@ -6,6 +6,7 @@
 
 import { createAudioGraph, type AudioGraphOptions } from "./graph";
 import { CueGovernor } from "./governor";
+import type { AirMode } from "./harbour-air";
 import type { LimiterMode } from "./limiter";
 import { PCM_BUDGET_BYTES, UI_GRAIN_BYTES, type VoiceLane } from "./mix";
 import { buildNoisePoolSync, createNoisePoolGenerator, NOISE_POOL_BYTES, type NoisePool } from "./noise-pool";
@@ -75,8 +76,9 @@ export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOp
         arm();
       });
 
-  // Reserve even the as-yet unbaked IRs, noise pool and lazy UI grain.
-  const reserved = graph.bytes + (mode === "none" ? 0 : NOISE_POOL_BYTES) + UI_GRAIN_BYTES;
+  // Leave room for a late processor fault even if every bank entry is pinned.
+  // Only the active reverb's buffers count towards held PCM below.
+  const reserved = Math.max(graph.bytes, graph.air?.nativeBytes ?? 0) + (mode === "none" ? 0 : NOISE_POOL_BYTES) + UI_GRAIN_BYTES;
   const bank = new SampleBank({ budgetBytes: Math.max(0, PCM_BUDGET_BYTES - reserved), now: () => ac.currentTime });
   const external = new Map<string | symbol, number>();
   let externalBytes = 0;
@@ -112,12 +114,14 @@ export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOp
     noiseReady,
     manual,
     get noisePool(): NoisePool | null { return noisePool; },
+    get airReady(): Promise<AirMode> { return graph.airReady; },
+    get airMode(): AirMode { return graph.airMode; },
     get limiterReady(): Promise<LimiterMode> { return graph.limiterReady; },
     get limiterMode(): LimiterMode { return graph.limiterMode; },
     get paused(): boolean { return paused; },
     /** Sliced noise-build steps run so far. */
     get noiseSlices(): number { return slices; },
-    /** PCM held right now: Air IRs + noise pool + bank + registered external PCM. */
+    /** PCM held right now: Air buffers + noise pool + bank + registered external PCM. */
     get bytes(): number { return graph.heldBytes + (noisePool?.bytes ?? 0) + bank.bytes + externalBytes; },
     budgetBytes: PCM_BUDGET_BYTES,
     /**

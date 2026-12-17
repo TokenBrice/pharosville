@@ -9,7 +9,7 @@
  *
  * This module is the Web Audio half: the pure MusicDirector (music/music-director.ts) plans the score on the
  * audio clock; `step()` polls it 1.5 s ahead and hands each note to its procedural voice (silk pluck, felt tine,
- * bamboo flute, baren; Phase 2B registers four more through `registerVoice`), at exact 3-limit lattice pitches.
+ * bamboo flute, baren; Phase 2B registers four more through `registerVoice`), in the chapter key.
  * Every one-shot is admitted into the engine's one VoicePool (lane "music"; Phase 3's One Third, bonshō and rin
  * into "ceremonial", where no melody note can steal them), so VOICE_CAP holds across the ambience and the music.
  * The idle settle (−3 dB after a few unwatched minutes, −3 dB more after ten to twenty) is applied ONCE, by the
@@ -21,9 +21,9 @@
 import { MusicDirector, type DirectorInput, type PollResult } from "./music/music-director";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { EXT_MOVEMENTS } from "./music/movements-ext";
-import { midiToLatticeHz, type FinalRel, type MusicClock } from "./music/music-clock";
+import { midiToHz, type FinalRel, type MusicClock } from "./music/music-clock";
 import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
-import type { VoiceLane } from "./engine/mix";
+import type { MusicLayerName, VoiceLane } from "./engine/mix";
 import type { Voice, VoicePool } from "./engine/voices";
 import { triggerBambooFlute } from "./synth/bamboo-flute";
 import { sharedPinkBuffer, SHARED_PINK_RATE, SHARED_PINK_SEC, triggerBaren } from "./synth/baren";
@@ -56,12 +56,8 @@ export function daySeed(d: Date): number {
 export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
-/**
- * The music's output trim (Phase 2A-C calibration): +5.1 dB, on top of the bus's retired 0.63 legacy trim
- * (+4.0 dB), so over 180–240 s the music alone reads ≈ −23.8 LUFS, the harbour with its music ≈ −23.1 LUFS, and the
- * music sits ≈ +7.8 LU over the calm ambience.
- */
-export const DEFAULT_MASTER_GAIN = 1.8;
+/** Common trim for the music bus and any individually routed layers. */
+export const DEFAULT_MASTER_GAIN = 1.6;
 /** The director is polled this far ahead of the audio clock. */
 export const MUSIC_LOOKAHEAD_SEC = 1.5;
 /** Notes due sooner than this are dropped (never played late). */
@@ -108,12 +104,13 @@ export interface MusicStateInput {
   deepAttention?: number;
 }
 
-/** One voice's trigger: plays `note` at `at` (`hz`, already on the lattice) into `destination`. */
+/** One voice's trigger: plays `note` at `at` (`hz`, already tuned) into `destination`. */
 export type MusicVoiceTrigger = (
   ac: BaseAudioContext, at: number, hz: number, note: ScheduledNote, destination: AudioNode,
 ) => SynthVoice | null;
 
 export interface MusicOptions {
+  layers?: Partial<Record<MusicLayerName, AudioNode>>;
   /** No timers: the caller drives step(); the silk bank is baked at once (offline renders). */
   manual?: boolean;
   /** The engine's one voice pool: every one-shot is admitted to its "music" lane. */
@@ -202,6 +199,7 @@ export class Music {
   private static readonly fading = new WeakMap<AudioNode, () => void>();
   readonly director: MusicDirector;
   readonly musicOut: GainNode;
+  private readonly layerOut: Partial<Record<MusicLayerName, GainNode>> = {};
   private readonly silk: SilkPluckBank;
   private readonly bronze: BakedVoiceBank<StruckBronzeOptions> | null;
   private readonly bakeQueue: readonly BakeableBank[];
@@ -254,6 +252,14 @@ export class Music {
     this.musicOut = ac.createGain();
     this.musicOut.gain.value = this.masterGain;
     this.musicOut.connect(destination);
+    for (const layer of ["pad", "lead", "accomp", "bass"] as const) {
+      const input = options.layers?.[layer];
+      if (!input) continue;
+      const output = ac.createGain();
+      output.gain.value = this.masterGain;
+      output.connect(input);
+      this.layerOut[layer] = output;
+    }
 
     this.silk = createSilkPluckBank(ac, seed);
     let marimba: BakedVoiceBank<WoodMarimbaOptions> | null = null;
@@ -275,7 +281,7 @@ export class Music {
     try { pink = sharedPinkBuffer(ac); } catch { /* a context without buffers: the flute and baren bring their own */ }
     this.pink = pink;
     let reed: ReedAir | null = null;
-    try { reed = createReedAir(ac, this.musicOut, seed); } catch { /* a minimal context: no air, the cells still sing */ }
+    try { reed = createReedAir(ac, this.layerOut.pad ?? this.musicOut, seed); } catch { /* a minimal context: no air, the cells still sing */ }
     this.reed = reed;
 
     const noise = pink ?? undefined;
@@ -291,7 +297,7 @@ export class Music {
       }));
     this.registerVoice("baren", (a, at, _hz, n, dest) => triggerBaren(a, dest, at, { gain: n.vel, ...(noise ? { noiseBuffer: noise } : {}) }));
     this.registerVoice("warmBass", (a, at, hz, n, dest) =>
-      triggerWarmBass(a, at, hz, n.dur, n.vel, { mode: n.dur >= 1.5 ? "drone" : "pluck", destination: dest }));
+      triggerWarmBass(a, at, hz, n.dur, n.vel, { mode: n.layer === "bass" || n.dur >= 1.5 ? "drone" : "pluck", destination: dest }));
     this.registerVoice("woodMarimba", (_a, at, hz, n, dest) =>
       marimba ? marimba.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.woodMarimba, destination: dest }) : null,
     { bytes: () => marimba?.bytes ?? 0, dispose: () => { marimba?.dispose(); } });
@@ -355,7 +361,7 @@ export class Music {
     }, this.musicOut) ?? null, t, 0.5, 1, null);
   }
 
-  /** Phase 3's recovery One Third (F♯6): a delicate live beating pair on the music bus, 0 B PCM. */
+  /** Recovery bloom on the ceremonial lane, 0 B PCM. */
   triggerOneThird(at = this.ac.currentTime, destination?: AudioNode): SynthVoice | null {
     if (this.disposed || this.paused) return null;
     const t = Math.max(at, this.ac.currentTime);
@@ -408,7 +414,7 @@ export class Music {
       const midi = this.clock.snap(m), t = t0 + 0.32 * i;
       const n: ScheduledNote = { t, dur: 1.2, voice, midi, vel: vel * (i ? 0.85 : 1), pan: p, isForeground: false, movement: "", cellId: `civic-${kind}` };
       let h: SynthVoice | null;
-      try { h = fn(this.ac, t, midiToLatticeHz(midi), n, this.musicOut); } catch { h = null; }
+      try { h = fn(this.ac, t, midiToHz(midi), n, this.musicOut); } catch { h = null; }
       this.admit(h, t, n.dur, CIVIC_RIPPLE_PRIORITY, null);
     });
   }
@@ -441,9 +447,9 @@ export class Music {
       if (sig !== this.airSig) {
         this.airSig = sig;
         this.reed.setTarget({
-          active: res.air.active, freqsHz: res.air.midis.map(midiToLatticeHz), gain: res.air.gain,
+          active: res.air.active, freqsHz: res.air.midis.map(midiToHz), gain: res.air.gain,
           darkness: res.air.darkness, transitionSec: res.air.transitionSec,
-        }, at);
+        }, Math.max(at, res.frame.chord?.startedAt ?? at));
       }
       this.reed.update(now, 4);
     }
@@ -519,10 +525,12 @@ export class Music {
     if (this.phraseActive) this.options.onPhraseActive?.(false, this.ac.currentTime);
     if (fade && this.ac.state === "running") {
       const now = this.ac.currentTime;
-      try {
-        holdParam(this.musicOut.gain, now);
-        this.musicOut.gain.linearRampToValueAtTime(0, now + 0.8);
-      } catch { /* ignore */ }
+      for (const output of [this.musicOut, ...Object.values(this.layerOut)]) {
+        try {
+          holdParam(output.gain, now);
+          output.gain.linearRampToValueAtTime(0, now + 0.8);
+        } catch { /* ignore */ }
+      }
       this.disposePromise = new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
@@ -546,7 +554,9 @@ export class Music {
     this.reed?.dispose();
     for (const m of this.metas.values()) { try { m.dispose?.(); } catch { /* ignore */ } }
     this.metas.clear();
-    try { this.musicOut.disconnect(); } catch { /* ignore */ }
+    for (const output of [this.musicOut, ...Object.values(this.layerOut)]) {
+      try { output.disconnect(); } catch { /* ignore */ }
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------
@@ -590,8 +600,13 @@ export class Music {
     const trigger = this.triggers.get(n.voice);
     if (!trigger) return;
     let h: SynthVoice | null;
-    try { h = trigger(this.ac, n.t, midiToLatticeHz(n.midi), n, this.musicOut); } catch { h = null; }
-    if (this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1, n)) this.options.onNote?.(n);
+    const output = n.layer === "B1" ? this.layerOut.accomp
+      : n.layer === "bass" || n.voice === "warmBass" ? this.layerOut.bass
+      : n.layer === "B2" || n.voice === "bambooFlute" ? this.layerOut.lead : undefined;
+    const priority = n.layer === "B2" ? 1.8 : n.layer === "bass" ? 1.6
+      : n.layer === "B1" ? 1.1 : n.layer === "C" ? 0.8 : 1;
+    try { h = trigger(this.ac, n.t, midiToHz(n.midi), n, output ?? this.musicOut); } catch { h = null; }
+    if (this.admit(h, n.t, n.dur, priority, n)) this.options.onNote?.(n);
   }
 
   /** A planned melody may have missed admission, been stolen, or exhausted its sample. */
@@ -635,6 +650,10 @@ export class Music {
 
   /** Forget voices that have ended (or that the pool has released). */
   private prune(now: number): void {
-    for (const h of this.held) if (h.handle.stopAt < now - 1 || h.pooled?.released) this.held.delete(h);
+    for (const h of this.held) {
+      if (h.handle.stopAt >= now - 1 && !h.pooled?.released) continue;
+      if (h.pooled && !h.pooled.released) this.options.voices?.release(h.pooled);
+      this.held.delete(h);
+    }
   }
 }

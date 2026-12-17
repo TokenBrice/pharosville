@@ -131,6 +131,13 @@ export const bundleBudgets = {
     maxGzipBytes: 12_040,
     required: true,
   },
+  audioReverbWorklet: {
+    label: "Audio reverb worklet chunk",
+    pattern: /^audio-reverb\.worklet-[A-Za-z0-9_-]+\.js$/,
+    maxRawBytes: 12_288,
+    maxGzipBytes: 5_120,
+    required: true,
+  },
   audioWorklet: {
     label: "Audio limiter worklet chunk",
     pattern: /^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/,
@@ -221,7 +228,7 @@ export const forbiddenBundleChunks = [
 ];
 
 /** The lazy JS chunks that carry the audio engine (and its worklet/shared-helper chunks). */
-export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
+export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet)-[A-Za-z0-9_-]+\.js$/;
 
 /**
  * Core audio-engine markers that must stay out of the entry, Harbour app, mount and KeyList chunks.
@@ -231,6 +238,8 @@ export const forbiddenCoreAudioMarkers = [
   "registerProcessor",
   "pharos-lookahead-limiter",
   "audio-limiter.worklet",
+  "pharos-fdn-reverb",
+  "audio-reverb.worklet",
   "rain-stone-garden",
   "pine-wind-mole",
   "snow-stillness",

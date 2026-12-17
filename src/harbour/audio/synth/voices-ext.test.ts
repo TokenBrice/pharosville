@@ -542,14 +542,16 @@ describe("struck bronze", () => {
 });
 
 describe("warm bass", () => {
-  it("is live (0 B PCM), centre-panned, HPF 45 Hz, with a falling pluck LP and a 5 s cap", () => {
+  it("is live (0 B PCM), centre-panned, HPF 42 Hz, with a falling pluck LP and a 5 s cap", () => {
     const ctx = new FakeContext(), f = SILK_D3_HZ / 2 * 9 / 8 * 2, vel = 0.7;   // E3
     const v = triggerWarmBass(asAc(ctx), 1, f, 0.5, vel, { destination: dest(ctx) });
     expect(ofKind(ctx, FakeBufferSource)).toHaveLength(0);
     const [osc] = ctx.oscs();
     expect(osc.frequency.value).toBe(f);
     expect(Array.from(ctx.waves[0].im.slice(1))).toEqual(Array.from(Float32Array.from(WARM_BASS_HARMONICS)));
-    expect(WARM_BASS_HARMONICS[1]).toBe(0.45);
+    expect(WARM_BASS_HARMONICS.slice(0, 6)).toEqual([1, 0.45, 0.16, 0.06, 0.025, 0]);
+    expect(WARM_BASS_GAIN_SCALE).toBe(0.44);
+    expect(WARM_BASS_HPF_HZ).toBe(42);
     const [hp, lp] = ofKind(ctx, FakeBiquad);
     expect([hp.type, hp.frequency.value]).toEqual(["highpass", WARM_BASS_HPF_HZ]);
     expect(lp.frequency.at(1)).toBeCloseTo(Math.min(6 * f, 1400), 6);
@@ -567,15 +569,56 @@ describe("warm bass", () => {
     expect(triggerWarmBass(asAc(ctx), 0, 100, 20, 1, { destination: dest(ctx) })!.stopAt).toBeCloseTo(5.005, 9);
   });
 
-  it("drone: 400 ms attack and a fixed LP at 3 · f0; sawari and the laptop lift shape a cached wave", () => {
+  it("crossfades drone roots over 450 ms, swells over the hold and fades the output in the last 80 ms", () => {
+    const ctx = new FakeContext(), f = 110.1225;
+    const opts = { destination: dest(ctx), mode: "drone" } as const;
+    const v = triggerWarmBass(asAc(ctx), 1, f, 4, 1, opts);
+    const [osc] = ctx.oscs(), env = [...osc.out][0] as FakeGain;
+    expect(env.gain.at(1)).toBe(0);
+    expect(env.gain.at(1.225)).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(env.gain.at(1.45)).toBeCloseTo(1, 6);
+    expect(env.gain.at(5)).toBe(1);
+    expect(env.gain.at(5.45)).toBe(0);
+    expect(outOf(v).at(5.42)).toBeCloseTo(0.44, 9);
+    expect(outOf(v).at(5.46)).toBeCloseTo(0.22, 9);
+    expect(outOf(v).at(5.5)).toBe(0);
+    expect(osc.stoppedAt).toBeCloseTo(5.505, 9);
+    const swell = [...env.out][0] as FakeGain;
+    const curve = swell.gain.events[0];
+    expect(curve.kind === "curve" && curve.curve.length).toBe(32);
+    expect(swell.gain.at(1)).toBeCloseTo(0.86, 6);
+    expect(swell.gain.at(3)).toBeCloseTo(1, 3);
+    expect(swell.gain.at(5)).toBeCloseTo(0.92, 6);
+    const [hp, lp] = ofKind(ctx, FakeBiquad);
+    expect(swell.out.has(hp)).toBe(true);
+    expect(lp.frequency.value).toBeCloseTo(2.6 * f, 9);
+    expect(lp.frequency.events).toHaveLength(0);
+    expect(ofKind(ctx, FakePanner)[0].pan.value).toBe(0);
+    triggerWarmBass(asAc(ctx), 5, 82.4, 8, 1, opts);
+    const incoming = [...ctx.oscs()[1].out][0] as FakeGain;
+    for (let i = 0; i <= 32; i++) {
+      const t = 5 + 0.45 * i / 32;
+      expect(env.gain.at(t) ** 2 + incoming.gain.at(t) ** 2).toBeCloseTo(1, 6);
+    }
+    ctx.endAll();
+    expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
+  });
+
+  it("holds even a short drone for 500 ms and skips the extra swell below two seconds", () => {
+    const ctx = new FakeContext();
+    triggerWarmBass(asAc(ctx), 0, 440, 0.1, 1, { destination: dest(ctx), mode: "drone" });
+    const [osc] = ctx.oscs(), env = [...osc.out][0] as FakeGain;
+    const [hp, lp] = ofKind(ctx, FakeBiquad);
+    expect(env.out.has(hp)).toBe(true);
+    expect(env.gain.at(0.5)).toBe(1);
+    expect(env.gain.at(0.95)).toBe(0);
+    expect(osc.stoppedAt).toBeCloseTo(1.005, 9);
+    expect(lp.frequency.value).toBe(900);
+  });
+
+  it("shares a cached wave shaped by sawari and the laptop lift across drones and plucks", () => {
     const ctx = new FakeContext(), f = 110.1225;
     triggerWarmBass(asAc(ctx), 0, f, 4, 1, { destination: dest(ctx), mode: "drone", sawari: 0.52, laptopLift: false });
-    const env = ofKind(ctx, FakeGain).find((g) => ctx.oscs()[0].out.has(g)) as FakeGain;
-    expect(env.gain.at(0.2)).toBeCloseTo(0.5, 6);
-    expect(env.gain.at(3.9)).toBeCloseTo(1, 6);
-    const [, lp] = ofKind(ctx, FakeBiquad);
-    expect(lp.frequency.value).toBeCloseTo(3 * f, 9);
-    expect(lp.frequency.events).toHaveLength(0);
     const h = warmBassHarmonics(0.5, false);
     expect(h[1]).toBe(0.32);
     expect(h[6]).toBeCloseTo(0.008 * 2, 12);

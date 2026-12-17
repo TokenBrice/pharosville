@@ -5,6 +5,7 @@
  *                                                                                                     └→ ambienceAirSend → Air
  *   musicIn → lowShelf 160 0 dB → staleVeil → attnTrim → duckM → musicFader ─┬→ masterSum
  *                                                                             └→ musicAirSend → Air
+ *   musicLayers → dry gains → musicIn, wet gains → mirrored veil/attention/duck/fader → Air
  *   cueIn → worldCueFader ─┬→ masterSum
  *                          └→ cueAirSend → Air
  *   uiIn → HPF 120 → uiFoleyFader → masterSum                    (always dry, never ducked)
@@ -21,12 +22,12 @@
 
 import { createHighpass, createHighShelf, createLowpass, createLowShelf, createPeaking } from "./filters";
 import { DuckScheduler, type EnvelopePoint } from "./duck";
-import { HarbourAir } from "./harbour-air";
+import { HarbourAir, type AirMode } from "./harbour-air";
 import { Limiter, type LimiterMode } from "./limiter";
 import {
   AIR_SENDS, BALANCE, dbToGain, DUCK_TABLE, FATIGUE_DB, FATIGUE_HZ, FATIGUE_Q, POCKET_HZ, POCKET_IDLE_DB,
-  POCKET_PHRASE_DB, POCKET_Q, SNOW_SHELF_DB, SNOW_SHELF_HZ, VOLUME_DEFAULT_STEP, volumeGain,
-  type BalanceMode, type DuckKind, type OutputMode,
+  MUSIC_LAYER_SENDS, POCKET_PHRASE_DB, POCKET_Q, SNOW_SHELF_DB, SNOW_SHELF_HZ, VOLUME_DEFAULT_STEP, volumeGain,
+  type BalanceMode, type DuckKind, type MusicLayerName, type OutputMode,
 } from "./mix";
 import { OutputStage } from "./output-stage";
 
@@ -40,6 +41,8 @@ export const DUCK_SPLICE_SEC = 0.02;
 export const FALLBACK_DIP_SEC = 0.005;
 export const FALLBACK_RISE_SEC = 0.25;
 
+export type MusicLayerInputs = Readonly<Record<MusicLayerName, AudioNode>>;
+
 export interface AudioGraphOptions {
   /** Where the graph ends; null leaves fadeGate unconnected (stem probes pull through `taps`). */
   readonly destination?: AudioNode | null;
@@ -49,7 +52,7 @@ export interface AudioGraphOptions {
   readonly seed?: number;
   readonly waitForWorklet?: boolean;
   readonly skipAir?: boolean;
-  /** Offline/manual: the Air bakes both IRs now (default: true on an OfflineAudioContext). */
+  /** Offline/manual: the native Air bakes both IRs now (default: true on an OfflineAudioContext). */
   readonly manual?: boolean;
 }
 
@@ -84,10 +87,12 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   let balance = BALANCE[balanceMode];
 
   const masterSum = gain();
-  const air = options.skipAir ? null : new HarbourAir(ac, options.manual !== undefined ? { manual: options.manual } : {});
-  const airIn: AudioNode | null = air ? air.input : null;
-  /** A direct wet send into the Air (a cue placed mostly in the reverb); null without a live Air (skipAir, no convolver). */
-  const airDirect: AudioNode | null = air && !air.bypassed ? air.input : null;
+  const air = options.skipAir ? null : new HarbourAir(ac, {
+    ...(options.manual !== undefined ? { manual: options.manual } : {}),
+    ...(options.waitForWorklet !== undefined ? { waitForWorklet: options.waitForWorklet } : {}),
+  });
+  const airIn = air && !air.bypassed ? air.input : null;
+  const airReady = air?.ready ?? Promise.resolve<AirMode>("native");
 
   // ambience bus
   const ambienceIn = gain();
@@ -110,6 +115,37 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   const musicFader = gain(dbToGain(balance.musicDb));
   const musicAirSend = gain(AIR_SENDS.music);
   chain(musicIn, musicShelf, musicVeil, attnTrim, duckM, musicFader, masterSum);
+
+  // The layer sends follow the same automation as the dry music bus. The dry
+  // gains also feed musicAirSend through musicIn. Subtract that contribution
+  // once on the mirrored path so each layer reaches Air at its specified wet
+  // gain, and the legacy send cannot leak unfiltered bass around the HPF.
+  const wetBus = airIn ? {
+    input: gain(), veil: createLowpass(ac, musicVeil.frequency.value), attention: gain(),
+    duck: gain(), fader: gain(dbToGain(balance.musicDb)), subtractDry: gain(-AIR_SENDS.music),
+  } : null;
+  if (airIn && wetBus) {
+    chain(wetBus.subtractDry, wetBus.input, wetBus.veil, wetBus.attention, wetBus.duck, wetBus.fader, airIn);
+  }
+  const layerNodes: AudioNode[] = [];
+  const layer = (name: MusicLayerName) => {
+    const send = MUSIC_LAYER_SENDS[name];
+    const input = gain(), dry = gain(send.dry);
+    layerNodes.push(input, dry);
+    chain(input, dry, musicIn);
+    if (wetBus) {
+      dry.connect(wetBus.subtractDry);
+      const wet = gain(send.wet);
+      layerNodes.push(wet);
+      if (name === "bass") {
+        const hp = createHighpass(ac, 180);
+        layerNodes.push(hp);
+        chain(input, wet, hp, wetBus.input);
+      } else chain(input, wet, wetBus.input);
+    }
+    return input;
+  };
+  const musicLayers: MusicLayerInputs = { pad: layer("pad"), lead: layer("lead"), accomp: layer("accomp"), bass: layer("bass") };
 
   // world cue bus
   const cueIn = gain();
@@ -187,6 +223,10 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       d.prune(now - 60);
       const horizon = Math.max(0, d.settlesAt - t0) + 0.05;
       out[which] = d.apply(node.gain, now, t0, horizon);
+      if (which === "music" && wetBus) {
+        wetBus.duck.gain.cancelScheduledValues(t0);
+        for (const p of out.music) wetBus.duck.gain.linearRampToValueAtTime(p.v, p.t);
+      }
     }
     return out;
   };
@@ -194,10 +234,12 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   let disposed = false;
   return {
     ac,
-    input: { ambience: ambienceIn, music: musicIn, cue: cueIn, ui: uiIn, air: airDirect } as const,
+    input: { ambience: ambienceIn, music: musicIn, musicLayers, cue: cueIn, ui: uiIn, air: airIn } as const,
     nodes: {
       masterSum, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, ambienceAirSend,
       musicShelf, musicVeil, attnTrim, duckM, musicFader, musicAirSend, worldCueFader, cueAirSend,
+      musicWetIn: wetBus?.input ?? null, musicWetVeil: wetBus?.veil ?? null, musicWetAttn: wetBus?.attention ?? null,
+      musicWetDuck: wetBus?.duck ?? null, musicWetFader: wetBus?.fader ?? null,
       uiHpf, uiFoleyFader, userVolume, fadeGate,
     },
     air,
@@ -205,10 +247,12 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     limiter,
     taps,
     duckers,
+    get airReady(): Promise<AirMode> { return airReady; },
+    get airMode(): AirMode { return air?.mode ?? "native"; },
     get limiterReady(): Promise<LimiterMode> { return limiter.ready; },
     get limiterMode(): LimiterMode { return limiter.mode; },
     get panScale(): number { return output.panScale; },
-    /** PCM reserved for the Air's IRs (both lanes, baked or not): what the budget sets aside. */
+    /** PCM for the delay lines or both native IRs, baked or not. */
     get bytes(): number { return air?.bytes ?? 0; },
     /** PCM the Air holds right now (a lazy lane not yet baked holds none). */
     get heldBytes(): number { return air?.heldBytes ?? 0; },
@@ -218,6 +262,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     setBalance(mode: BalanceMode, t = ac.currentTime) {
       balance = BALANCE[mode];
       glide(musicFader.gain, dbToGain(balance.musicDb), t);
+      if (wetBus) glide(wetBus.fader.gain, dbToGain(balance.musicDb), t);
       glide(ambienceFader.gain, dbToGain(balance.ambienceDb), t);
     },
     setOutputMode(mode: OutputMode, t = ac.currentTime) { output.setMode(mode, t); },
@@ -226,9 +271,15 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     setPocket(phrase: number, t = ac.currentTime) {
       glide(pocket.gain, POCKET_IDLE_DB + (POCKET_PHRASE_DB - POCKET_IDLE_DB) * clamp01(phrase), t, 0.8);
     },
-    setAttention(gainLinear: number, t = ac.currentTime) { glide(attnTrim.gain, Math.max(0, gainLinear), t, 0.5); },
+    setAttention(gainLinear: number, t = ac.currentTime) {
+      glide(attnTrim.gain, Math.max(0, gainLinear), t, 0.5);
+      if (wetBus) glide(wetBus.attention.gain, Math.max(0, gainLinear), t, 0.5);
+    },
     setAirSends(sends: Partial<Record<"music" | "ambience" | "cue", number>>, t = ac.currentTime) {
-      if (sends.music !== undefined) glide(musicAirSend.gain, sends.music, t);
+      if (sends.music !== undefined) {
+        glide(musicAirSend.gain, sends.music, t);
+        if (wetBus) glide(wetBus.subtractDry.gain, -sends.music, t);
+      }
       if (sends.ambience !== undefined) glide(ambienceAirSend.gain, sends.ambience, t);
       if (sends.cue !== undefined) glide(cueAirSend.gain, sends.cue, t);
     },
@@ -242,6 +293,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       const hz = veilHz(m.fog, m.stale ?? 0, ac.sampleRate);
       glide(ambVeil.frequency, hz, t, VEIL_TAU_SEC);
       glide(musicVeil.frequency, hz, t, VEIL_TAU_SEC);
+      if (wetBus) glide(wetBus.veil.frequency, hz, t, VEIL_TAU_SEC);
     },
     /**
      * Schedules a preset duck starting at `at` and held for `holdSec` past its attack. A duck never starts
@@ -300,6 +352,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       output.dispose();
       air?.dispose();
       const all: AudioNode[] = [
+        ...layerNodes, ...(wetBus ? Object.values(wetBus) : []),
         masterSum, ambienceIn, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, ambienceAirSend,
         musicIn, musicShelf, musicVeil, attnTrim, duckM, musicFader, musicAirSend, cueIn, worldCueFader, cueAirSend,
         uiIn, uiHpf, uiFoleyFader, userVolume, fadeGate, airTap,

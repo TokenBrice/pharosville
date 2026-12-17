@@ -6,13 +6,13 @@
  */
 
 /** Hard ceiling on simultaneously sounding voices, across every lane. */
-export const VOICE_CAP = 20;
+export const VOICE_CAP = 32;
 /**
  * Per-lane voice budgets; they sum to VOICE_CAP. The one source of truth (the ambience's HARBOUR_VOICE_LANES is this
  * object). Ceremonial cues may borrow idle music/world capacity; the world may borrow idle music seats, which the
  * music reclaims when it needs them.
  */
-export const VOICE_LANES = { music: 8, world: 5, ui: 2, ceremonial: 5 } as const;
+export const VOICE_LANES = { music: 20, world: 5, ui: 2, ceremonial: 5 } as const;
 export type VoiceLane = keyof typeof VOICE_LANES;
 
 /** Total decoded/synthesised PCM the engine may hold (Air IRs + noise pool + clips + music). */
@@ -44,10 +44,18 @@ export const BALANCE: Readonly<Record<BalanceMode, { readonly musicDb: number; r
 
 export type OutputMode = "speakers" | "headphones" | "mono";
 
-/** Harbour Air (shared convolution space) return level. */
-export const AIR_RETURN_GAIN = 0.5;
+/** Harbour Air (shared reverb) return level. */
+export const AIR_RETURN_GAIN = 0.55;
 /** Default post-fader sends into the Air, per bus (the UI/foley bus is always dry). */
-export const AIR_SENDS = { music: 0.55, ambience: 0.12, cue: 0.35 } as const;
+export const AIR_SENDS = { music: 0.65, ambience: 0.14, cue: 0.4 } as const;
+
+export type MusicLayerName = "pad" | "lead" | "accomp" | "bass";
+export const MUSIC_LAYER_SENDS: Readonly<Record<MusicLayerName, { readonly dry: number; readonly wet: number }>> = {
+  pad: { dry: 0.60, wet: 1.05 },
+  lead: { dry: 0.72, wet: 0.95 },
+  accomp: { dry: 0.85, wet: 0.50 },
+  bass: { dry: 1.0, wet: 0.14 },
+};
 
 /** The ambience "pocket": a gentle dip where the music's fundamentals live, deeper while a phrase sounds. */
 export const POCKET_HZ = 561;

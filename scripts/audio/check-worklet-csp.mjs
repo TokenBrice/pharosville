@@ -2,11 +2,11 @@
 /**
  * CSP-safe AudioWorklet spike check.
  *
- * Builds a temporary entry importing AUDIO_LIMITER_WORKLET_URL with a real
+ * Builds a temporary entry importing both worklet URLs with a real
  * production-mode Vite build into outputs/.audio-worklet-spike-* (never touching
  * dist/), serves the result through scripts/perf/origin.mjs when PHAROS_API_KEY
  * is configured (falling back to the exact public/_headers parser only when the
- * key is absent), and processes a +6 dBFS pulse through an OfflineAudioContext in
+ * key is absent), and processes a +6 dBFS pulse and stereo impulse through an OfflineAudioContext in
  * the shared headless Chrome (connectShared + captureLock only; no browser launch).
  * Chromium runs here; Firefox/Safari verification runs in Phase 4.
  */
@@ -30,7 +30,7 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const headersPath = resolve(repoRoot, "public/_headers");
-const workletUrlModulePath = resolve(repoRoot, "src/harbour/audio/worklets/limiter-url.ts");
+const workletDir = resolve(repoRoot, "src/harbour/audio/worklets");
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -108,11 +108,13 @@ async function main() {
   let page = null;
 
   try {
-    const importSpecifier = relative(tempRoot, workletUrlModulePath.replace(/\.ts$/, "")).split(sep).join("/");
+    const importDir = relative(tempRoot, workletDir).split(sep).join("/");
     writeFileSync(
       spikeEntry,
       [
-        `import { AUDIO_LIMITER_WORKLET_URL } from ${JSON.stringify(importSpecifier)};`,
+        `import { AUDIO_LIMITER_WORKLET_URL } from ${JSON.stringify(importDir + "/limiter-url")};`,
+        `import { AUDIO_REVERB_WORKLET_URL } from ${JSON.stringify(importDir + "/reverb-url")};`,
+        "globalThis.__AUDIO_REVERB_WORKLET_URL__ = AUDIO_REVERB_WORKLET_URL;",
         "globalThis.__AUDIO_LIMITER_WORKLET_URL__ = AUDIO_LIMITER_WORKLET_URL;",
         "",
       ].join("\n"),
@@ -147,45 +149,30 @@ async function main() {
     const assetsDir = join(buildOutDir, "assets");
     assert(existsSync(assetsDir), "Vite build did not emit an assets directory");
     const assetNames = readdirSync(assetsDir);
-    const workletAssetNames = assetNames.filter((name) => /^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/.test(name));
-    assert(
-      workletAssetNames.length === 1,
-      `Expected one emitted audio-limiter worklet asset, found: ${workletAssetNames.join(", ") || "(none)"} in ${assetNames.join(", ")}`,
-    );
-    const workletAssetName = workletAssetNames[0];
-    const workletAssetPath = join(assetsDir, workletAssetName);
-    const workletAssetSource = readFileSync(workletAssetPath, "utf8");
-    assert(!workletAssetSource.includes("import.meta"), `${workletAssetName} must not contain import.meta`);
-    assert(!workletAssetSource.includes("data:"), `${workletAssetName} must not contain a data: URL`);
-    assert(!workletAssetSource.includes("blob:"), `${workletAssetName} must not contain a blob: URL`);
-    assert(
-      workletAssetSource.includes("pharos-lookahead-limiter"),
-      `${workletAssetName} does not register the pharos-lookahead-limiter processor`,
-    );
-    assert(
-      workletAssetSource.includes("registerProcessor"),
-      `${workletAssetName} does not call registerProcessor`,
-    );
-
-    const builtJsNames = assetNames.filter((name) => name.endsWith(".js"));
-    const mainAssetName = builtJsNames.find(
-      (name) => name !== workletAssetName
-        && readFileSync(join(assetsDir, name), "utf8").includes(workletAssetName),
-    );
-    assert(mainAssetName, "Could not find the entry chunk embedding the worklet URL");
+    const checkAsset = (pattern, processor) => {
+      const matches = assetNames.filter((name) => pattern.test(name));
+      assert(matches.length === 1, `Expected one emitted worklet for ${processor}, found ${matches.join(", ") || "(none)"}`);
+      const name = matches[0];
+      const source = readFileSync(join(assetsDir, name), "utf8");
+      for (const token of ["import.meta", "data:", "blob:"]) {
+        assert(!source.includes(token), `${name} must not contain ${token}`);
+      }
+      assert(source.includes(processor) && source.includes("registerProcessor"), `${name} does not register ${processor}`);
+      return `/assets/${name}`;
+    };
+    const expectedUrls = [
+      checkAsset(/^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/, "pharos-lookahead-limiter"),
+      checkAsset(/^audio-reverb\.worklet-[A-Za-z0-9_-]+\.js$/, "pharos-fdn-reverb"),
+    ];
+    const mainAssetName = assetNames.find((name) => {
+      if (!name.endsWith(".js")) return false;
+      const source = readFileSync(join(assetsDir, name), "utf8");
+      return expectedUrls.every((url) => ['"', "'", "`"].some((q) => source.includes(q + url + q)));
+    });
+    assert(mainAssetName, "Could not find an entry chunk embedding both same-origin worklet URL literals");
     const mainSource = readFileSync(join(assetsDir, mainAssetName), "utf8");
-    const expectedWorkletUrl = `/assets/${workletAssetName}`;
     assert(
-      /^\/assets\/[A-Za-z0-9._-]+\.js$/.test(expectedWorkletUrl),
-      `Worklet URL is not a same-origin /assets/*.js path: ${expectedWorkletUrl}`,
-    );
-    assert(
-      [`"${expectedWorkletUrl}"`, `'${expectedWorkletUrl}'`, `\`${expectedWorkletUrl}\``]
-        .some((literal) => mainSource.includes(literal)),
-      `Emitted entry chunk does not embed the same-origin worklet URL literal ${expectedWorkletUrl}`,
-    );
-    assert(
-      !/(?:data:|blob:)[^"'`\s]*audio-limiter\.worklet/.test(mainSource),
+      !/(?:data:|blob:)[^"'`\s]*audio-(?:limiter|reverb)\.worklet/.test(mainSource),
       "Emitted entry chunk contains a data:/blob: audio worklet URL",
     );
 
@@ -287,29 +274,31 @@ async function main() {
       console.log(`worklet CSP spike: server mode = built-in public/_headers parser (PHAROS_API_KEY absent); serving ${buildOutDir}`);
     }
 
-    const assetProbe = await fetch(`${origin}${expectedWorkletUrl}`);
-    assert(assetProbe.ok, `Worklet asset probe failed with ${assetProbe.status}`);
-    assert(
-      assetProbe.headers.get("content-type") === "text/javascript; charset=utf-8",
-      `Worklet asset Content-Type mismatch: ${assetProbe.headers.get("content-type")}`,
-    );
-    assert(
-      assetProbe.headers.get("x-content-type-options") === "nosniff",
-      `Worklet asset X-Content-Type-Options mismatch: ${assetProbe.headers.get("x-content-type-options")}`,
-    );
-    assert(
-      assetProbe.headers.get("content-security-policy") === cspPolicy,
-      "Worklet asset CSP header does not match public/_headers",
-    );
-    assert(
-      assetProbe.headers.get("permissions-policy") === permissionsPolicy,
-      "Worklet asset Permissions-Policy header does not match public/_headers",
-    );
-    assert(
-      assetProbe.headers.get("cache-control") === (assetHeaders.get("cache-control") ?? ""),
-      "Worklet asset Cache-Control header does not match public/_headers",
-    );
-    await assetProbe.body?.cancel();
+    for (const expectedWorkletUrl of expectedUrls) {
+      const assetProbe = await fetch(`${origin}${expectedWorkletUrl}`);
+      assert(assetProbe.ok, `Worklet asset probe failed with ${assetProbe.status}`);
+      assert(
+        assetProbe.headers.get("content-type") === "text/javascript; charset=utf-8",
+        `Worklet asset Content-Type mismatch: ${assetProbe.headers.get("content-type")}`,
+      );
+      assert(
+        assetProbe.headers.get("x-content-type-options") === "nosniff",
+        `Worklet asset X-Content-Type-Options mismatch: ${assetProbe.headers.get("x-content-type-options")}`,
+      );
+      assert(
+        assetProbe.headers.get("content-security-policy") === cspPolicy,
+        "Worklet asset CSP header does not match public/_headers",
+      );
+      assert(
+        assetProbe.headers.get("permissions-policy") === permissionsPolicy,
+        "Worklet asset Permissions-Policy header does not match public/_headers",
+      );
+      assert(
+        assetProbe.headers.get("cache-control") === (assetHeaders.get("cache-control") ?? ""),
+        "Worklet asset Cache-Control header does not match public/_headers",
+      );
+      await assetProbe.body?.cancel();
+    }
 
     release = await captureLock("standard");
     const browser = await connectShared("standard");
@@ -327,22 +316,15 @@ async function main() {
     const pageResponse = await page.goto(origin, { waitUntil: "load", timeout: 30_000 });
     assert(pageResponse?.ok(), `Spike page failed to load (${pageResponse?.status() ?? "no response"})`);
     await page.waitForFunction(
-      () => typeof globalThis.__AUDIO_LIMITER_WORKLET_URL__ === "string",
+      () => typeof globalThis.__AUDIO_LIMITER_WORKLET_URL__ === "string" && typeof globalThis.__AUDIO_REVERB_WORKLET_URL__ === "string",
       undefined,
       { timeout: 15_000 },
     );
-    const servedWorkletUrl = await page.evaluate(() => globalThis.__AUDIO_LIMITER_WORKLET_URL__);
-    assert(
-      typeof servedWorkletUrl === "string"
-        && /^\/assets\/[A-Za-z0-9._-]+\.js$/.test(servedWorkletUrl)
-        && !servedWorkletUrl.includes("data:")
-        && !servedWorkletUrl.includes("blob:"),
-      `AUDIO_LIMITER_WORKLET_URL is not a same-origin /assets/*.js path: ${String(servedWorkletUrl)}`,
-    );
-    assert(
-      servedWorkletUrl === expectedWorkletUrl,
-      `Served worklet URL ${servedWorkletUrl} does not match emitted asset ${expectedWorkletUrl}`,
-    );
+    const servedUrls = await page.evaluate(() => [globalThis.__AUDIO_LIMITER_WORKLET_URL__, globalThis.__AUDIO_REVERB_WORKLET_URL__]);
+    for (const [i, url] of servedUrls.entries()) {
+      assert(/^\/assets\/[A-Za-z0-9._-]+\.js$/.test(url), `Unexpected worklet URL: ${url}`);
+      assert(url === expectedUrls[i], `Served worklet URL ${url} does not match emitted asset ${expectedUrls[i]}`);
+    }
 
     const render = await page.evaluate(async () => {
       const workletUrl = globalThis.__AUDIO_LIMITER_WORKLET_URL__;
@@ -385,6 +367,35 @@ async function main() {
       };
     });
 
+    const hall = await page.evaluate(async () => {
+      const sr = 48_000;
+      const offline = new OfflineAudioContext(2, sr, sr);
+      await offline.audioWorklet.addModule(globalThis.__AUDIO_REVERB_WORKLET_URL__);
+      const reverb = new AudioWorkletNode(offline, "pharos-fdn-reverb", {
+        outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit",
+      });
+      const source = offline.createBufferSource();
+      const impulse = offline.createBuffer(2, 128, sr);
+      impulse.getChannelData(0)[0] = impulse.getChannelData(1)[0] = 1;
+      source.buffer = impulse;
+      source.connect(reverb);
+      reverb.connect(offline.destination);
+      source.start(0);
+      const rendered = await offline.startRendering();
+      const l = rendered.getChannelData(0), r = rendered.getChannelData(1);
+      let peak = 0, ll = 0, rr = 0, lr = 0;
+      for (let i = 0; i < rendered.length; i++) {
+        if (!Number.isFinite(l[i]) || !Number.isFinite(r[i])) throw new Error(`Non-finite reverb output at ${i}`);
+        if (i <= sr * 0.05) continue;
+        peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
+        ll += l[i] * l[i];
+        rr += r[i] * r[i];
+        lr += l[i] * r[i];
+      }
+      return { peak, correlation: lr / Math.sqrt(ll * rr) };
+    });
+    assert(hall.peak > 0.001 && Math.abs(hall.correlation) < 0.85, `Unexpected stereo reverb tail: ${JSON.stringify(hall)}`);
+
     const violations = await page.evaluate(() => globalThis.__WORKLET_CSP_VIOLATIONS__ ?? []);
     assert(
       violations.length === 0,
@@ -404,7 +415,7 @@ async function main() {
       `Worklet output peak ${render.peakDb.toFixed(3)} dBFS exceeds -1.4 dBFS (${render.peak.toFixed(6)} > ${maxAllowedPeak.toFixed(6)})`,
     );
     console.log(
-      `AudioWorklet CSP spike passed: ${servedWorkletUrl} peak ${render.peakDb.toFixed(3)} dBFS (${render.peak.toFixed(6)}) from +6.02 dBFS pulse at ${render.sampleRate} Hz · Chromium shared capture browser (Firefox/Safari verification runs in Phase 4)`,
+      `AudioWorklet CSP spike passed: ${servedUrls[1]} tail peak ${hall.peak.toFixed(4)}, r=${hall.correlation.toFixed(4)} · ${servedUrls[0]} peak ${render.peakDb.toFixed(3)} dBFS (${render.peak.toFixed(6)}) from +6.02 dBFS pulse at ${render.sampleRate} Hz · Chromium shared capture browser (Firefox/Safari verification runs in Phase 4)`,
     );
   } finally {
     await page?.close().catch(() => {});

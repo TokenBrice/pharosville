@@ -16,6 +16,7 @@ import { Ambience, NEUTRAL_SEA, type AmbienceInputs } from "../../src/harbour/au
 import { ClipBank } from "../../src/harbour/audio/bank";
 import { makeRng, type ClipKind } from "../../src/harbour/audio/dsp";
 import { STEM_ORDER, wireStemProbe } from "../../src/harbour/audio/engine/graph";
+import type { AirMode } from "../../src/harbour/audio/engine/harbour-air";
 import type { LimiterMode } from "../../src/harbour/audio/engine/limiter";
 import { beamBreathPeak, weatherInputs } from "../../src/harbour/audio/feed";
 import { musicStateOf } from "../../src/harbour/audio/controller";
@@ -232,6 +233,7 @@ export interface Rendered extends RitualHandleCounts {
   length: number;
   /** Which master limiter the offline render actually used ("worklet" is required by the gate). */
   limiterMode: LimiterMode;
+  airMode: AirMode;
   log: Array<{ kind: string; at: number; ok: boolean; level: number }>;
   breaths: number[];
   strikes: Array<{ t: number; km: number; intensity: number }>;
@@ -266,14 +268,14 @@ const bedVoice = (voice: string): MuteResolver => (amb) => internals(amb).beds?.
 /** Supported `--mute` probe targets: 4-bus faders, ambience graph nodes and bed voices. */
 const MUTE_RESOLVERS: Record<string, MuteResolver> = {
   ambience: (a) => a.engine.graph.nodes.ambienceFader,
-  music: (a) => a.engine.graph.nodes.musicFader,
+  music: (a) => [a.engine.graph.nodes.musicFader, a.engine.graph.nodes.musicWetFader!],
   cue: (a) => a.engine.graph.nodes.worldCueFader,
-  air: (a) => [a.engine.graph.nodes.ambienceAirSend, a.engine.graph.nodes.musicAirSend, a.engine.graph.nodes.cueAirSend],
+  air: (a) => [a.engine.graph.nodes.ambienceAirSend, a.engine.graph.nodes.musicAirSend, a.engine.graph.nodes.musicWetFader!, a.engine.graph.nodes.cueAirSend],
   pocket: (a) => a.engine.graph.nodes.pocket,
   fatigue: (a) => a.engine.graph.nodes.fatigue,
   snowShelf: (a) => a.engine.graph.nodes.snowShelf,
   ambVeil: (a) => a.engine.graph.nodes.ambVeil,
-  musicVeil: (a) => a.engine.graph.nodes.musicVeil,
+  musicVeil: (a) => [a.engine.graph.nodes.musicVeil, a.engine.graph.nodes.musicWetVeil!],
   ambGate: (a) => internals(a).ambGate,
   cueGate: (a) => internals(a).cueGate,
   musicGate: (a) => internals(a).musicGate,
@@ -320,7 +322,7 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
   const out: Rendered = {
-    sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
+    sr: SR, length: ac.length, limiterMode: "native", airMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
     oneThirdCount: 0, lampNoteCount: 0,
   };
   const jobs = new Map<number, Array<() => void>>();
@@ -398,9 +400,9 @@ export async function render(name: string, mute: readonly string[] = []): Promis
         cue.run(music, a, out);
       }, fail);
     }
-    // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
-    // swap-in-place then takes over at t=0 with unity worklet gain and no native branch
+    // Both worklets and the noise pool must be ready before the first offline quantum.
     await a.limiterReady;
+    await a.engine.airReady;
     await a.noiseReady;
     // apply the --mute diagnostic after the beds exist, before the offline clock starts
     for (const target of mute) {
@@ -412,8 +414,9 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     const buf = await ac.startRendering();
     if (hookFailed) throw hookError;
     out.layerB = phraseSpans(foreground);
-    // read the limiter mode AFTER rendering so a mid-render onprocessorerror fallback to "native" is caught
+    // Read both modes after rendering to catch a mid-render processor fault.
     out.limiterMode = a.limiterMode;
+    out.airMode = a.engine.airMode;
     const stems = Object.fromEntries(
       STEM_ORDER.map((stem) => {
         const [l, r] = STEM_CHANNELS[stem];
@@ -495,6 +498,7 @@ export interface SceneMetrics {
   sr: number;
   length: number;
   limiterMode: LimiterMode;
+  airMode: AirMode;
   meter: {
     perceptual: MeterFull["perceptual"];
     integrated: number | null; laptop: number | null;
@@ -571,6 +575,7 @@ export function meterScene(name: string): SceneMetrics {
     sr: SR,
     length: L.length,
     limiterMode: rec.info.limiterMode,
+    airMode: rec.info.airMode,
     meter: cleanMeter(m),
     stems,
     stemSnr: stemSnrMetrics,

@@ -1,7 +1,8 @@
 /**
  * Harbour Air: the one shared acoustic space every bus sends into (the "bokashi" — ink bleeding into paper).
  *
- * Two fixed-seed stereo velvet-noise impulse responses, crossfaded with equal power by mood:
+ * An eight-line FDN worklet normally supplies the return. Its native fallback uses
+ * two fixed-seed stereo velvet-noise impulse responses, crossfaded with equal power by mood:
  *   - Day Pavilion  ("air:day"):   1.8 s, 18 ms pre-delay, 10 early reflections, lows decay 1.15× slower;
  *   - Night / Mist  ("air:night"): 3.0 s, 28 ms pre-delay, 14 early reflections, lows decay 1.25× slower.
  *
@@ -16,7 +17,7 @@
  * same filters) by adding a tiny decaying sinusoid per partial (~-30 dB of the IR's energy; inaudible), solved
  * jointly with the exact closed-form spectrum of each correction. Deterministic: same inputs, same samples.
  *
- * Above 48 kHz the IRs are compact (day 1.4 s, night 2.2 s): a ConvolverNode needs its buffer at the context's
+ * Above 48 kHz and after worklet failure the IRs are compact (day 1.4 s, night 2.2 s): a ConvolverNode needs its buffer at the context's
  * own rate, so a 96 kHz context would otherwise double the Air's PCM (see airPresetsFor).
  *
  * Off the critical path: on a live context nothing is baked in the constructor (the speaker toggle's gesture
@@ -25,6 +26,7 @@
  * OfflineAudioContext) bakes both lanes synchronously, so an offline render has both IRs before it starts.
  */
 
+import { AUDIO_REVERB_WORKLET_URL } from "../worklets/reverb-url";
 import { AIR_RETURN_GAIN } from "./mix";
 import { createHighpass } from "./filters";
 import { streamRng } from "./rng";
@@ -64,7 +66,10 @@ export const AIR_BAKE_SLICE_MS = 4;
 
 /** The presets a context of `sampleRate` uses: full length up to 48 kHz, compact above (same seeds and shape). */
 export function airPresetsFor(sampleRate: number): { day: AirPreset; night: AirPreset } {
-  if (!(sampleRate > AIR_COMPACT_ABOVE_HZ)) return { day: AIR_DAY, night: AIR_NIGHT };
+  return sampleRate > AIR_COMPACT_ABOVE_HZ ? compactPresets() : { day: AIR_DAY, night: AIR_NIGHT };
+}
+
+function compactPresets(): { day: AirPreset; night: AirPreset } {
   return { day: { ...AIR_DAY, durationSec: AIR_COMPACT_SEC.day }, night: { ...AIR_NIGHT, durationSec: AIR_COMPACT_SEC.night } };
 }
 
@@ -258,11 +263,12 @@ export function* velvetIrSteps(options: VelvetIrOptions): Generator<void, [Float
       if (pos < s.n) velvet[pos] = sign;
     }
     const er = new Float64Array(s.n);
+    const erStart = Math.max(ER_START_MS, options.preDelayMs);
     const erTimes: number[] = [];
     const erGains: number[] = [];
     for (let i = 0; i < options.erCount; i++) {
       const u = (i + 0.5 + 0.8 * (erRng() - 0.5)) / options.erCount;
-      const pos = Math.round(((ER_START_MS + (ER_END_MS - ER_START_MS) * u) / 1000) * sr);
+      const pos = Math.round(((erStart + Math.max(0, ER_END_MS - erStart) * u) / 1000) * sr);
       const g = ER_GAIN * (1 - (0.6 * i) / Math.max(1, options.erCount)) * (erRng() < 0.5 ? -1 : 1);
       if (pos < s.n) { er[pos]! += g; erTimes.push(pos); erGains.push(g); }
     }
@@ -323,27 +329,51 @@ interface Lane {
   quietSince: number | null;
 }
 
+export type AirMode = "native" | "worklet";
+export const REVERB_PROCESSOR_NAME = "pharos-fdn-reverb";
+export const REVERB_LIVE_TIMEOUT_MS = 800;
+const REVERB_XFADE_SEC = 0.08;
+const moduleCache = new WeakMap<BaseAudioContext, Promise<boolean>>();
+
+/** Mirror the processor's Float32 buffers without importing its implementation into the app. */
+export function fdnAirBytes(sampleRate: number): number {
+  const sr = Math.max(8000, Math.min(192000, Number.isFinite(sampleRate) ? sampleRate : 48_000));
+  const headroom = Math.ceil(sr * 0.0012) + 2;
+  const pre = Math.ceil(sr * 0.045) + 2;
+  return 4 * [1499, 1789, 2111, 2447, 2801, 3169, 3557, 3989]
+    .reduce((n, len) => n + Math.round(len * sr / 48_000) + headroom, 2 * pre);
+}
+
 export interface HarbourAirOptions {
+  readonly waitForWorklet?: boolean;
+  readonly forceNative?: boolean;
   readonly day?: AirPreset;
   readonly night?: AirPreset;
-  /** Bake both IRs synchronously now (offline renders). Default: true on an OfflineAudioContext. */
+  /** On native, bake both IRs synchronously (offline renders). Default: true on an OfflineAudioContext. */
   readonly manual?: boolean;
 }
 
 const isOffline = (ac: BaseAudioContext) => typeof OfflineAudioContext !== "undefined" && ac instanceof OfflineAudioContext;
 const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
-/** The Air's Web Audio wrapper: input → HPF 150 → {day, night} convolvers → equal-power mix → return → output. */
+/** One stereo send, one return. Only construct the convolution graph if needed. */
 export class HarbourAir {
   readonly input: GainNode;
   readonly output: GainNode;
-  /** PCM the Air may hold (both lanes' IRs): what the engine's budget reserves for it. */
-  readonly bytes: number;
-  readonly bypassed: boolean;
+  readonly ready: Promise<AirMode>;
   readonly manual: boolean;
-  private readonly hpf: BiquadFilterNode | null = null;
-  private readonly wetTap: GainNode | null = null;
-  private readonly lanes: { day: Lane; night: Lane } | null = null;
+  readonly nativeBytes: number;
+  private readonly presets: Record<LaneName, AirPreset>;
+  private readonly hpf: BiquadFilterNode;
+  private wetTap: GainNode | null = null;
+  private lanes: Record<LaneName, Lane> | null = null;
+  private worklet: AudioWorkletNode | null = null;
+  private loading = false;
+  private cancelLoad: (() => void) | null = null;
+  private moodFrom = 0;
+  private moodTarget = 0;
+  private moodTime = 0;
+  private fadeNative = false;
   private readonly queue: LaneName[] = [];
   private job: { which: LaneName; gen: Generator<void, [Float32Array, Float32Array], void> } | null = null;
   private done: { which: LaneName; ir: [Float32Array, Float32Array] } | null = null;
@@ -355,46 +385,108 @@ export class HarbourAir {
     this.input = ac.createGain();
     this.output = ac.createGain();
     this.manual = options.manual ?? isOffline(ac);
-    if (typeof (ac as { createConvolver?: unknown }).createConvolver !== "function") {
-      this.output.gain.value = 0;
-      this.bytes = 0;
-      this.bypassed = true;
-      return;
-    }
-    this.bypassed = false;
-    this.output.gain.value = AIR_RETURN_GAIN;
-    this.hpf = createHighpass(ac, 150);
-    this.wetTap = ac.createGain();
+    this.hpf = createHighpass(ac, 90);
     this.input.connect(this.hpf);
-    const presets = airPresetsFor(ac.sampleRate);
+    this.output.gain.value = AIR_RETURN_GAIN;
+    this.loading = !options.forceNative && typeof ac.audioWorklet?.addModule === "function"
+      && typeof AudioWorkletNode === "function";
+    const presets = this.loading ? compactPresets() : airPresetsFor(ac.sampleRate);
+    this.presets = { day: options.day ?? presets.day, night: options.night ?? presets.night };
+    this.nativeBytes = typeof ac.createConvolver === "function"
+      ? airLaneBytes(this.presets.day, ac.sampleRate) + airLaneBytes(this.presets.night, ac.sampleRate) : 0;
+    if (this.loading) {
+      this.ready = this.boot(options.waitForWorklet === true || isOffline(ac));
+    } else {
+      this.activateNative(false);
+      this.ready = Promise.resolve("native");
+    }
+  }
+
+  get mode(): AirMode { return this.worklet ? "worklet" : "native"; }
+  get bypassed(): boolean { return !this.loading && !this.worklet && !this.lanes; }
+  get bytes(): number {
+    if (this.disposed) return 0;
+    return this.loading || this.worklet ? fdnAirBytes(this.ac.sampleRate) : this.nativeBytes;
+  }
+
+  private async boot(wait: boolean): Promise<AirMode> {
+    const ac = this.ac;
+    let load = moduleCache.get(ac);
+    if (!load) {
+      load = Promise.resolve().then(() => ac.audioWorklet.addModule(AUDIO_REVERB_WORKLET_URL))
+        .then(() => true, () => false);
+      moduleCache.set(ac, load);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancelled = new Promise<boolean>((resolve) => {
+      this.cancelLoad = () => { clearTimeout(timer); resolve(false); };
+      if (!wait) timer = setTimeout(this.cancelLoad, REVERB_LIVE_TIMEOUT_MS);
+    });
+    const loaded = await Promise.race([load, cancelled]);
+    clearTimeout(timer);
+    this.cancelLoad = null;
+    this.loading = false;
+    if (this.disposed) return "native";
+    if (loaded) {
+      try {
+        const node = new AudioWorkletNode(ac, REVERB_PROCESSOR_NAME, {
+          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+          channelCount: 2, channelCountMode: "explicit",
+        });
+        this.worklet = node;
+        node.onprocessorerror = () => this.activateNative(true);
+        this.hpf.connect(node);
+        node.connect(this.output);
+        this.automateMood(ac.currentTime);
+        return "worklet";
+      } catch { /* unsupported node or processor: use the compact native lanes */ }
+    }
+    this.activateNative(true);
+    return "native";
+  }
+
+  private dropWorklet(): void {
+    if (!this.worklet) return;
+    this.worklet.onprocessorerror = null;
+    try { this.hpf.disconnect(this.worklet); } catch { /* already apart */ }
+    this.worklet.disconnect();
+    this.worklet = null;
+  }
+
+  private activateNative(fade: boolean): void {
+    if (this.disposed || this.lanes) return;
+    this.dropWorklet();
+    const ac = this.ac;
+    if (!this.nativeBytes) { this.output.gain.value = 0; return; }
+    // A faulted processor emits silence. Start the return ramp only when the
+    // first IR is actually ready, so a slow sliced bake cannot swallow it.
+    this.fadeNative = fade && !isOffline(ac);
+    this.wetTap = ac.createGain();
+    this.wetTap.gain.value = this.fadeNative ? 0 : 1;
+    this.wetTap.connect(this.output);
     const make = (preset: AirPreset, weight: number): Lane => {
       const conv = ac.createConvolver();
-      conv.channelCount = 1;
-      conv.channelCountMode = "explicit";
       conv.normalize = false; // must precede .buffer
       const gain = ac.createGain();
       gain.gain.value = weight;
       conv.connect(gain);
       gain.connect(this.wetTap!);
       const connected = weight >= AIR_DORMANT_WEIGHT;
-      if (connected) this.hpf!.connect(conv);
+      if (connected) this.hpf.connect(conv);
       return { preset, conv, gain, connected, bake: "none", from: weight, target: weight, t0: ac.currentTime, quietSince: connected ? null : ac.currentTime };
     };
-    const day = make(options.day ?? presets.day, 1);
-    const night = make(options.night ?? presets.night, 0);
+    const x = this.moodAt(ac.currentTime);
+    const day = make(this.presets.day, Math.cos(Math.PI * x / 2));
+    const night = make(this.presets.night, Math.sin(Math.PI * x / 2));
     this.lanes = { day, night };
-    this.bytes = airLaneBytes(day.preset, ac.sampleRate) + airLaneBytes(night.preset, ac.sampleRate);
-    this.wetTap.connect(this.output);
-    if (this.manual) {
-      this.assign("day", generateVelvetIr({ sampleRate: ac.sampleRate, ...day.preset }));
-      this.assign("night", generateVelvetIr({ sampleRate: ac.sampleRate, ...night.preset }));
-    } else {
-      this.enqueue("day");
-    }
+    if (this.manual || day.connected) this.enqueue("day");
+    if (this.manual || night.connected) this.enqueue("night");
+    this.setLaneTargets(this.moodTarget, Math.max(ac.currentTime, this.moodTime));
   }
 
-  /** PCM the Air holds right now (the lanes whose IR is assigned). */
+  /** PCM held now, including the reserved delay buffers while the module loads. */
   get heldBytes(): number {
+    if (this.loading || this.worklet) return this.bytes;
     if (!this.lanes) return 0;
     let b = 0;
     for (const which of ["day", "night"] as const) if (this.lanes[which].bake === "ready") b += airLaneBytes(this.lanes[which].preset, this.ac.sampleRate);
@@ -415,6 +507,12 @@ export class HarbourAir {
     buf.getChannelData(1).set(r);
     lane.conv.buffer = buf;
     lane.bake = "ready";
+    if (this.fadeNative) {
+      const t = this.ac.currentTime;
+      this.wetTap!.gain.setValueAtTime(0, t);
+      this.wetTap!.gain.linearRampToValueAtTime(1, t + REVERB_XFADE_SEC);
+      this.fadeNative = false;
+    }
   }
 
   private enqueue(which: LaneName): void {
@@ -476,9 +574,32 @@ export class HarbourAir {
 
   isConnected(which: LaneName): boolean { return this.lanes?.[which].connected ?? false; }
 
+  private moodAt(t: number): number {
+    return this.moodTarget + (this.moodFrom - this.moodTarget) * Math.exp(-Math.max(0, t - this.moodTime) / AIR_MOOD_TAU_SEC);
+  }
+
+  private automateMood(t: number): void {
+    const param = this.worklet?.parameters?.get("mood");
+    if (!param) return;
+    param.cancelScheduledValues(t);
+    param.setValueAtTime(this.moodAt(t), t);
+    param.setTargetAtTime(this.moodTarget, Math.max(t, this.moodTime), AIR_MOOD_TAU_SEC);
+  }
+
   setMood(night: number, fog: number, rain: number, t: number): void {
-    if (!this.lanes || this.disposed) return;
+    if (this.disposed) return;
     const x = airMoodX(night, fog, rain);
+    if (Math.abs(x - this.moodTarget) > 1e-6) {
+      this.moodFrom = this.moodAt(t);
+      this.moodTarget = x;
+      this.moodTime = t;
+      this.automateMood(t);
+    }
+    this.setLaneTargets(x, t);
+  }
+
+  private setLaneTargets(x: number, t: number): void {
+    if (!this.lanes) return;
     const targets = { day: Math.cos((Math.PI / 2) * x), night: Math.sin((Math.PI / 2) * x) };
     for (const which of ["day", "night"] as const) {
       const l = this.lanes[which];
@@ -488,7 +609,7 @@ export class HarbourAir {
         // first wake: bake its IR (the ramp rises over τ = 6 s, the bake takes a few slices)
         if (l.bake === "none") this.enqueue(which);
         if (!l.connected) {
-          this.hpf!.connect(l.conv); // wake before the ramp rises
+          this.hpf.connect(l.conv); // wake before the ramp rises
           l.connected = true;
         }
       }
@@ -513,7 +634,7 @@ export class HarbourAir {
       if (this.weight(which, t) >= AIR_DORMANT_WEIGHT) { l.quietSince = null; continue; }
       if (l.quietSince == null) l.quietSince = t;
       if (l.connected && t - l.quietSince >= AIR_DORMANT_AFTER_SEC) {
-        try { this.hpf!.disconnect(l.conv); } catch { /* already apart */ }
+        try { this.hpf.disconnect(l.conv); } catch { /* already apart */ }
         l.connected = false;
       }
     }
@@ -522,12 +643,16 @@ export class HarbourAir {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.cancelLoad?.();
+    this.dropWorklet();
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
     this.job = null;
     this.done = null;
     this.queue.length = 0;
     const nodes: (AudioNode | null)[] = [this.input, this.hpf, this.wetTap, this.output];
     if (this.lanes) for (const l of [this.lanes.day, this.lanes.night]) nodes.push(l.conv, l.gain);
+    this.lanes = null;
+    this.wetTap = null;
     for (const n of nodes) { try { n?.disconnect(); } catch { /* ignore */ } }
   }
 }
