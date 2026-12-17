@@ -7,7 +7,7 @@ import { SLICE } from "./kit";
 import {
   REED_AIR_GAIN_SCALE, REED_BREATH_DEPTH, REED_BREATH_PERIODS, REED_MELODY_DUCK_DB, REED_PIPE_PANS, REED_PIPE_WEIGHT, REED_POCKET_DUCK_DB,
   REED_POCKET_HZ, REED_POCKET_Q, REED_SOFT_WEIGHTS, REED_WAVE_LP_HZ, createReedAir, holdRamp, pitchClassFromD, rampAt, reedHarmonics,
-  reedPipeWeight, reedSeatHz,
+  REED_UNISON_CENTS, reedPipePan, reedPipeWeight, reedSeatHz,
 } from "./reed-air";
 import {
   SILK_BAKE_MAX_SEC, SILK_D3_HZ, SILK_PCM_BUDGET_BYTES, SILK_PLUCK_GAIN_SCALE, SILK_ROOTS, allpassPhaseDelay, bakeSilkRootNow,
@@ -88,7 +88,8 @@ class FakeNode {
   readonly out = new Set<unknown>();
   disconnects = 0;
   constructor(readonly ctx: FakeContext, readonly kind: string) { ctx.nodes.push(this); }
-  connect<T>(dest: T): T { this.out.add(dest); return dest; }
+  readonly ports: [unknown, number, number][] = [];
+  connect<T>(dest: T, output = 0, input = 0): T { this.ports.push([dest, output, input]); this.out.add(dest); return dest; }
   disconnect() { this.disconnects++; this.out.clear(); }
 }
 class FakeGain extends FakeNode { readonly gain = new FakeParam(1); }
@@ -135,6 +136,12 @@ class FakeContext {
   sources() { return this.nodes.filter((n): n is FakeSource => n instanceof FakeSource); }
   oscs() { return this.nodes.filter((n): n is FakeOsc => n instanceof FakeOsc); }
   endAll() { for (const s of this.sources()) s.end(); }
+}
+class FakeDelay extends FakeNode { readonly delayTime = new FakeParam(0); }
+class StereoContext extends FakeContext {
+  createChannelSplitter() { return new FakeNode(this, "splitter"); }
+  createChannelMerger() { return new FakeNode(this, "merger"); }
+  createDelay() { return new FakeDelay(this, "delay"); }
 }
 const asAc = (c: FakeContext) => c as unknown as BaseAudioContext;
 const asNode = (n: FakeNode) => n as unknown as AudioNode;
@@ -588,59 +595,128 @@ describe("reed air — the five-pipe shō pad", () => {
   const target = (freqsHz: number[], active = true, gain = 1) => ({ active, freqsHz, gain, darkness: 0.5 });
   const masterOf = (ctx: FakeContext) => ofKind(ctx, FakeGain).find((g) => g.out.has(ctx.destination)) as FakeGain;
 
+  const panOf = (o: FakeOsc) => [...o.out][0] as FakePanner;
+  const ampOf = (o: FakeOsc) => [...panOf(o).out][0] as FakeGain;
+
   it("builds a sine-forward soft-pipe wave (no buzzing 1/k series) and keeps 3–5 kHz ≥ 30 dB down", () => {
     for (const f of LATTICE) expect(harmonicHighOverWarmDb(f, reedHarmonics(f), lpGain(reedSeatHz(0)))).toBeLessThanOrEqual(-30);
     const lp = (f: number) => 1 / Math.sqrt(1 + (f / REED_WAVE_LP_HZ) ** 4);
     const h = reedHarmonics(150);
     expect(h[1] / h[0]).toBeCloseTo(REED_SOFT_WEIGHTS[1] * lp(300) / lp(150), 6);
-    // the 2nd harmonic ≥ 13 dB and the 3rd ≥ 24 dB under the fundamental at every pipe pitch
+    expect(REED_SOFT_WEIGHTS).toEqual([1, 0.34, 0.14, 0.055, 0.022, 0.008, 0.003, 0.001]);
+    expect(REED_WAVE_LP_HZ).toBe(1400);
     for (const f of LATTICE) {
       const r = reedHarmonics(f);
-      expect(20 * Math.log10(r[1] / r[0])).toBeLessThanOrEqual(-13);
-      expect(20 * Math.log10(r[2] / r[0])).toBeLessThanOrEqual(-24);
+      expect(20 * Math.log10(r[1] / r[0])).toBeLessThanOrEqual(-9);
+      expect(20 * Math.log10(r[2] / r[0])).toBeLessThanOrEqual(-17);
     }
     expect(REED_BREATH_PERIODS).toEqual([23.7, 29.3, 37.1, 43.9, 53.1]);
   });
 
   it("tilts upper pipes down so a high colour pipe nests under the D3–A3 floor", () => {
+    expect(REED_PIPE_WEIGHT).toBe(0.42);
     expect(reedPipeWeight(D3)).toBe(REED_PIPE_WEIGHT);
     expect(reedPipeWeight(G4)).toBeLessThan(reedPipeWeight(A3));
     expect(reedPipeWeight(A3)).toBeLessThanOrEqual(reedPipeWeight(D3));
-    expect(20 * Math.log10(reedPipeWeight(G4) / reedPipeWeight(D3))).toBeLessThanOrEqual(-3.5);
+    expect(reedPipeWeight(G4)).toBeCloseTo(0.42 * (220 / G4) ** 0.55, 9);
     expect(reedPipeWeight(B4)).toBeLessThan(reedPipeWeight(G4));
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     reed.setTarget(target([D3, A3, G4]), 0);
-    const amp = (f: number) => ([...(ctx.oscs().find((o) => o.frequency.value === f) as FakeOsc).out][0] as FakeGain).gain.at(1);
+    const amp = (f: number) => ampOf(ctx.oscs().find((o) => o.frequency.value === f) as FakeOsc).gain.at(1);
     expect(amp(G4)).toBeLessThan(amp(D3));
-    expect(amp(G4)).toBeCloseTo(reedPipeWeight(G4), 9);
+    expect(amp(D3)).toBeCloseTo(reedPipeWeight(D3), 9);
+    expect(amp(G4)).toBeCloseTo(reedPipeWeight(G4) * Math.SQRT1_2, 9);
     reed.dispose();
   });
 
-  it("wakes with a 2 s bloom after 0.25 s, pans pipes (low ones centred), chain HPF → pocket → seat → master", () => {
+  it("blooms over 1.6 s after 50 ms, centres lows and spreads matched unison pairs above 165 Hz", () => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     const [hpf, pocket, seat] = ofKind(ctx, FakeBiquad);
-    expect([hpf.type, hpf.frequency.value, pocket.type, pocket.frequency.value, pocket.Q.value, seat.type]).toEqual(["highpass", 110, "peaking", REED_POCKET_HZ, REED_POCKET_Q, "lowpass"]);
-    expect(seat.out.has(masterOf(ctx))).toBe(false);                     // seat → melodyDuck → master
+    expect([hpf.type, hpf.frequency.value, pocket.type, pocket.frequency.value, pocket.Q.value, seat.type])
+      .toEqual(["highpass", 90, "peaking", REED_POCKET_HZ, REED_POCKET_Q, "lowpass"]);
+    expect([REED_POCKET_HZ, REED_POCKET_Q]).toEqual([520, 0.8]);
+    expect(pocket.out.has(seat)).toBe(true); // one stereo filter when splitter/merger are unavailable
+    expect(REED_AIR_GAIN_SCALE).toBe(0.26);
+    expect(REED_PIPE_PANS).toEqual([-0.78, -0.52, 0, 0.52, 0.78]);
+    expect(reedPipePan(0, 164.9)).toBe(0);
+    expect(reedPipePan(0, 165)).toBeCloseTo(-0.78 * 25 / 110, 9);
     reed.setTarget(target([D3, A3, D4, E4, B4]), 1);
     expect(reed.awake).toBe(true);
-    expect(ctx.oscs()).toHaveLength(5);
+    expect(ctx.oscs()).toHaveLength(9);
+    expect(ctx.waves).toHaveLength(5);
     const master = masterOf(ctx);
-    expect(master.gain.at(1.25)).toBeCloseTo(0, 6);
-    expect(master.gain.at(1.25 + 1)).toBeGreaterThan(0.3 * REED_AIR_GAIN_SCALE);
-    expect(master.gain.at(1.25 + 2.01)).toBeCloseTo(REED_AIR_GAIN_SCALE, 6);
-    const pans = ofKind(ctx, FakePanner).map((p) => p.pan.at(2));
-    expect(pans[0]).toBe(0);                                              // D3 < 250 Hz
-    expect(pans[1]).toBe(0);                                              // A3 < 250 Hz
-    expect(pans[4]).toBeCloseTo(REED_PIPE_PANS[4], 9);
-    reed.update(2, 20);
-    expect(ctx.oscs()).toHaveLength(5);                                   // breathing is ramps, not LFOs
-    const breath = ofKind(ctx, FakeGain).filter((g) => [...g.out].some((o) => o instanceof FakePanner));
-    expect(breath).toHaveLength(5);
-    const vals = breath[0].gain.events.map((e) => (e as { value: number }).value);
+    expect(master.gain.at(1.05)).toBeCloseTo(0, 6);
+    expect(master.gain.at(1.85)).toBeCloseTo(0.5 * REED_AIR_GAIN_SCALE, 6);
+    expect(master.gain.at(2.65)).toBeCloseTo(REED_AIR_GAIN_SCALE, 6);
+    const [low, ...upper] = ctx.oscs();
+    expect(low.detune.value).toBe(0);
+    expect(panOf(low).pan.value).toBe(0);
+    for (let i = 0; i < upper.length; i += 2) {
+      const a = upper[i], b = upper[i + 1], pan = reedPipePan(1 + i / 2, a.frequency.value);
+      expect(a.wave).toBe(b.wave);
+      expect(ampOf(a)).toBe(ampOf(b));
+      expect([a.detune.value, b.detune.value]).toEqual([-4.2, 4.2]);
+      expect(panOf(a).pan.value).toBeCloseTo(pan - 0.14, 9);
+      expect(panOf(b).pan.value).toBeCloseTo(Math.min(0.88, pan + 0.14), 9);
+    }
+    reed.update(2, 25);
+    expect(ctx.oscs()).toHaveLength(9);
+    const breath = new Set(ctx.oscs().map((o) => [...ampOf(o).out][0] as FakeGain));
+    expect(breath.size).toBe(5);
+    expect(REED_BREATH_DEPTH).toBe(0.22);
+    const vals = [...breath][0].gain.events.map((e) => (e as { value: number }).value);
     expect(Math.max(...vals)).toBeLessThanOrEqual(1 + REED_BREATH_DEPTH + 1e-9);
     expect(Math.min(...vals)).toBeGreaterThanOrEqual(1 - REED_BREATH_DEPTH - 1e-9);
-    expect(Math.max(...vals) - Math.min(...vals)).toBeGreaterThan(0.3);  // the pipes swell and recede, never flat
+    expect(Math.max(...vals) - Math.min(...vals)).toBeGreaterThan(0.4);
     reed.dispose();
+  });
+
+  it("sweeps each seat independently and feeds high-passed, modulated delays to the stereo wet path", () => {
+    const ctx = new StereoContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination));
+    const [, pocket, left, right, hp] = ofKind(ctx, FakeBiquad);
+    const [split, chorusSplit] = ctx.nodes.filter((n) => n.kind === "splitter");
+    const [merge, chorusMerge] = ctx.nodes.filter((n) => n.kind === "merger");
+    const duck = [...merge.out][0] as FakeGain;
+    expect(pocket.out.has(split)).toBe(true);
+    expect(duck.out.has(hp)).toBe(true);
+    expect([hp.type, hp.frequency.value]).toEqual(["highpass", 280]);
+    expect(hp.out.has(chorusSplit)).toBe(true);
+    const dry = [...duck.out].find((n) => n instanceof FakeGain) as FakeGain;
+    const wet = [...chorusMerge.out][0] as FakeGain;
+    expect([dry.gain.value, wet.gain.value]).toEqual([0.85, 0.38]);
+    expect([dry, wet].every((g) => g.out.has(masterOf(ctx)))).toBe(true);
+    reed.setTarget({ ...target([D3, D4]), darkness: 0, transitionSec: 3 }, 0);
+    reed.update(0, 25);
+    const lfos = ctx.oscs().filter((o) => !o.wave), delays = ofKind(ctx, FakeDelay);
+    expect(lfos.map((o) => o.frequency.value)).toEqual([0.17, 0.23]);
+    expect(delays.map((d) => d.delayTime.value)).toEqual([0.015, 0.023]);
+    [left, right].forEach((seat, i) => {
+      expect(seat.type).toBe("lowpass");
+      expect(seat.Q.value).toBeCloseTo(-3.0103, 4);
+      expect(split.ports[i][0]).toBe(seat);
+      expect(split.ports[i][1]).toBe(i);
+      expect(seat.ports[0][0]).toBe(merge);
+      expect(seat.ports[0][2]).toBe(i);
+      expect(chorusSplit.ports[i][0]).toBe(delays[i]);
+      expect(chorusSplit.ports[i][1]).toBe(i);
+      expect(delays[i].ports[0][0]).toBe(chorusMerge);
+      expect(delays[i].ports[0][2]).toBe(i);
+      const depth = [...lfos[i].out][0] as FakeGain;
+      expect(depth.gain.value).toBe([0.0022, 0.0024][i]);
+      expect(depth.out.has(delays[i].delayTime)).toBe(true);
+      for (let t = 1; t <= 25; t++) {
+        expect(seat.frequency.at(t)).toBeCloseTo(1350 * (1 + 0.22 * Math.sin(2 * Math.PI * t / [19.3, 27.7][i])), 6);
+      }
+    });
+    const cut = left.frequency.at(3.5);
+    reed.setTarget({ ...target([D3, D4]), darkness: 1, transitionSec: 3 }, 3.5);
+    reed.update(3.5, 5);
+    expect(left.frequency.at(3.5)).toBeCloseTo(cut, 9);
+    expect(left.frequency.at(5.5)).toBeCloseTo(780 * (1 + 0.22 * Math.sin(11 * Math.PI / 19.3)), 6);
+    expect(ctx.oscs()).toHaveLength(5);
+    reed.dispose();
+    expect(lfos.every((o) => o.stoppedAt !== null)).toBe(true);
+    expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
   });
 
   it("holds shared pipes without re-attack and crossfades only the moving one", () => {
@@ -649,77 +725,98 @@ describe("reed air — the five-pipe shō pad", () => {
     const first = ctx.oscs();
     reed.setTarget({ ...target([D3, A3, D4, E4, G4 * 2]), transitionSec: 3 }, 10);
     const all = ctx.oscs();
-    expect(all).toHaveLength(6);
-    const moved = first.find((o) => o.frequency.value === B4) as FakeOsc;
-    expect(moved.stoppedAt).toBeCloseTo(13.05, 6);
-    for (const o of first) if (o !== moved) expect(o.stoppedAt).toBeNull();
-    expect(all[5].frequency.value).toBeCloseTo(G4 * 2, 9);
-    expect(all[5].started).toBe(10);
+    expect(all).toHaveLength(11);
+    const moved = first.filter((o) => o.frequency.value === B4);
+    expect(moved).toHaveLength(2);
+    for (const o of moved) expect(o.stoppedAt).toBeCloseTo(13.05, 6);
+    for (const o of first) if (!moved.includes(o)) expect(o.stoppedAt).toBeNull();
+    for (const o of all.slice(9)) {
+      expect(o.frequency.value).toBeCloseTo(G4 * 2, 9);
+      expect(o.started).toBe(10);
+    }
+    const retiring = [...moved, ...moved.map(panOf), ampOf(moved[0])];
+    moved[0].end();
+    expect(retiring.every((n) => n.disconnects === 0)).toBe(true);
+    moved[1].end();
+    expect(ALL_DISCONNECTED(retiring)).toBe(true);
     reed.dispose();
   });
 
-  it("releases to a silent valley when inactive: master 0.0001 → 0 over 3.5 s, every pipe stopped and freed", () => {
+  it("releases to a silent valley when inactive: master 0.0001 → 0 over 3 s, every pipe stopped and freed", () => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     reed.setTarget(target([D3, A3, D4, E4]), 0);
     ctx.currentTime = 20;
     reed.setTarget(target([D3, A3, D4, E4], false), 20);
     const master = masterOf(ctx);
     expect(master.gain.at(20)).toBeCloseTo(REED_AIR_GAIN_SCALE, 6);
-    expect(master.gain.at(23.4999)).toBeLessThan(0.0002);
-    expect(master.gain.at(23.5)).toBe(0);
+    expect(master.gain.at(22.9999)).toBeLessThan(0.0002);
+    expect(master.gain.at(23)).toBe(0);
     expect(master.gain.at(60)).toBe(0);
     expect(master.gain.events.some((e) => e.kind === "exp" && e.value === 0.0001)).toBe(true);
     expect(reed.awake).toBe(false);
     expect(reed.pipes()).toHaveLength(0);
-    for (const o of ctx.oscs()) expect(o.stoppedAt).toBeLessThanOrEqual(23.56);
+    for (const o of ctx.oscs()) expect(o.stoppedAt).toBeLessThanOrEqual(23.06);
     ctx.endAll();
     for (const o of ctx.oscs()) expect(o.disconnects).toBeGreaterThan(0);
     reed.setTarget(target([D4, A3]), 30);                                 // a later wake blooms again
     expect(reed.awake).toBe(true);
-    expect(master.gain.at(30.25)).toBe(0);
+    expect(master.gain.at(30.05)).toBe(0);
     expect(master.gain.at(32.3)).toBeCloseTo(REED_AIR_GAIN_SCALE, 6);
     reed.dispose();
   });
 
-  it("steps back under a melody: pocket −6 dB and a broadband duck (τ 0.45 s down, 1.8 s up), then returns", () => {
+  it("dips only the melody pocket by 2 dB (τ 0.45 s down, 1.8 s up)", () => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     const pocket = ofKind(ctx, FakeBiquad)[1];
     const master = masterOf(ctx);
     const duck = ofKind(ctx, FakeGain).find((g) => g.out.has(master)) as FakeGain;
     expect(duck).toBeDefined();
-    const ducked = 10 ** (REED_MELODY_DUCK_DB / 20);
-    expect(REED_MELODY_DUCK_DB).toBeLessThanOrEqual(-3.5);
+    expect(REED_MELODY_DUCK_DB).toBe(0);
+    expect(REED_POCKET_DUCK_DB).toBe(-2);
     reed.setMelodyActive(true, 1);
     expect(reed.melodyActive).toBe(true);
     expect(pocket.gain.at(1.45)).toBeCloseTo(REED_POCKET_DUCK_DB * (1 - Math.exp(-1)), 3);
     expect(pocket.gain.at(10)).toBeCloseTo(REED_POCKET_DUCK_DB, 3);
-    expect(duck.gain.at(1.45)).toBeCloseTo(1 + (ducked - 1) * (1 - Math.exp(-1)), 3);
-    expect(duck.gain.at(10)).toBeCloseTo(ducked, 3);                     // the whole air is quieter while a melody sings
+    expect(duck.gain.at(1.45)).toBe(1);
+    expect(duck.gain.at(10)).toBe(1);
     ctx.currentTime = 10;
     reed.setMelodyActive(false, 10);
     expect(pocket.gain.at(11.8)).toBeCloseTo(REED_POCKET_DUCK_DB * Math.exp(-1), 2);
-    expect(duck.gain.at(11.8)).toBeCloseTo(1 + (ducked - 1) * Math.exp(-1), 3);
+    expect(duck.gain.at(11.8)).toBe(1);
     expect(pocket.gain.at(30)).toBeCloseTo(0, 3);
     expect(duck.gain.at(30)).toBeCloseTo(1, 3);
     reed.dispose();
   });
 
-  it("applies Kentō (+5¢) to exactly one upper colour pipe, never the lowest root/fifth", () => {
+  it.each([
+    { key: "D", semitones: 0 }, { key: "F", semitones: 3 }, { key: "C", semitones: -2 }, { key: "Eb", semitones: 1 },
+  ])("adds Kentō to both sides of the highest colour above $key", ({ semitones }) => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
-    reed.setTarget(target([D3, A3, D4, E4, B4]), 0);
+    const root = D3 * 2 ** (semitones / 12);
+    const chord = [0, 4, 14, 19, 24].map((n) => root * 2 ** (n / 12));
+    reed.setTarget(target(chord), 0);
     reed.setKentoDetuneCents(5, 1);
-    const detuned = ctx.oscs().filter((o) => o.detune.at(20) > 1);
-    expect(detuned).toHaveLength(1);
-    expect(detuned[0].detune.at(20)).toBeCloseTo(5, 3);
-    expect(detuned[0].frequency.value).toBe(B4);
-    expect(reed.pipes().filter((p) => p.detuneCents !== 0)).toEqual([{ slot: 4, freqHz: B4, detuneCents: 5 }]);
+    const detuned = ctx.oscs().filter((o) => o.detune.events.length);
+    expect(detuned).toHaveLength(2);
+    expect(detuned.map((o) => o.frequency.value)).toEqual([chord[2], chord[2]]);
+    expect(reed.pipes().filter((p) => p.detuneCents !== 0)).toEqual([{ slot: 2, freqHz: chord[2], detuneCents: 5 }]);
     reed.setKentoDetuneCents(0, 30);
-    expect(ctx.oscs().every((o) => Math.abs(o.detune.at(60)) < 0.01)).toBe(true);
-    const ctx2 = new FakeContext(), dyad = createReedAir(asAc(ctx2), asNode(ctx2.destination), 9);
-    dyad.setTarget(target([D3, A3]), 0);
-    dyad.setKentoDetuneCents(5, 1);                                       // a bare D–A dyad stays pure
-    expect(ctx2.oscs().every((o) => o.detune.events.length === 0)).toBe(true);
-    reed.dispose(); dyad.dispose();
+    detuned.forEach((o, i) => {
+      const offset = (i ? 1 : -1) * REED_UNISON_CENTS;
+      expect(o.detune.at(20)).toBeCloseTo(offset + 5, 6);
+      expect(o.detune.at(60)).toBeCloseTo(offset, 6);
+    });
+    reed.dispose();
+  });
+
+  it("falls back to the top of a bare fifth and leaves a lone root alone", () => {
+    const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination));
+    reed.setKentoDetuneCents(5, 0);
+    reed.setTarget(target([D3, A3]), 0);
+    expect(reed.pipes().map((p) => p.detuneCents)).toEqual([0, 5]);
+    reed.setTarget(target([D3]), 4);
+    expect(reed.pipes().map((p) => p.detuneCents)).toEqual([0]);
+    reed.dispose();
   });
 
   it("without cancelAndHoldAtTime, cuts a pipe's fade-in at its exact analytical value (not the value now)", () => {
@@ -729,12 +826,13 @@ describe("reed air — the five-pipe shō pad", () => {
     ctx.currentTime = 10;
     // two pipes move (E4 → G4, B4 → C5): staggered, each fading in over 3 s
     reed.setTarget({ ...target([D3, A3, D4, G4, C5]), transitionSec: 3 }, 10);
-    const fresh = ctx.oscs().slice(5);
-    expect(fresh).toHaveLength(2);
+    const fresh = ctx.oscs().slice(9);
+    expect(fresh).toHaveLength(4);
+    expect(fresh[2].started).toBeGreaterThanOrEqual(10.18);
+    expect(fresh[2].started).toBeLessThanOrEqual(10.38);
     ctx.currentTime = 11;
     // and move again before either fade-in has finished
     reed.setTarget({ ...target([D3, A3, D4, E4, B4]), transitionSec: 3 }, 11);
-    const ampOf = (o: FakeOsc) => [...o.out][0] as FakeGain;
     for (const o of fresh) {
       const amp = ampOf(o), start = o.started as number;
       expect(amp.gain.events.some((e) => e.kind === "target")).toBe(false);
@@ -747,7 +845,7 @@ describe("reed air — the five-pipe shō pad", () => {
       }
       expect(fadeTo0).toHaveLength(1);
       const cut = fadeTo0[0] - 3;
-      const w = reedPipeWeight(o.frequency.value);
+      const w = reedPipeWeight(o.frequency.value) * Math.SQRT1_2;
       const expected = w * Math.min(1, Math.max(0, (cut - start) / 3));
       expect(amp.gain.at(cut)).toBeCloseTo(expected, 6);                // continuous at the cut
       expect(amp.gain.at(cut - 0.1)).toBeCloseTo(w * Math.max(0, (cut - 0.1 - start) / 3), 6);
@@ -762,13 +860,13 @@ describe("reed air — the five-pipe shō pad", () => {
     reed.setTarget(target([D3, A3, D4, E4, B4]), 0);
     ctx.currentTime = 10;
     reed.setTarget({ ...target([D3, A3, D4, G4, C5]), transitionSec: 3 }, 10);
-    const late = ctx.oscs().slice(5).find((o) => (o.started as number) > 10.5) as FakeOsc;
+    const late = ctx.oscs().slice(9).find((o) => (o.started as number) > 10) as FakeOsc;
     expect(late).toBeDefined();
     expect(late.frequency.value).toBeCloseTo(C5, 9);                       // the second (staggered) mover
     reed.setTarget({ ...target([D3, A3, D4, G4, B4]), transitionSec: 3 }, 10);   // only C5 moves, at once: before it begins
     expect(late.stoppedAt).not.toBeNull();
     expect(late.stoppedAt as number).toBeLessThanOrEqual(late.started as number);
-    const amp = [...late.out][0] as FakeGain;
+    const amp = ampOf(late);
     expect(amp.gain.events.filter((e) => e.kind === "linear" && e.value === 0)).toHaveLength(0);
     reed.dispose();
   });
@@ -789,6 +887,24 @@ describe("reed air — the five-pipe shō pad", () => {
     expect(held).toEqual([4]);
   });
 
+  it("can pause mid-bloom, stop both LFOs and restart just one pair on resume", () => {
+    const ctx = new StereoContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination));
+    reed.setTarget(target([D3, A3]), 0);
+    ctx.currentTime = 0.73;
+    const before = masterOf(ctx).gain.value;
+    reed.pause();
+    expect(masterOf(ctx).gain.value).toBeCloseTo(before, 8);
+    expect(ctx.oscs().every((o) => o.stoppedAt !== null)).toBe(true);
+    ctx.endAll();
+    expect(ALL_DISCONNECTED(ctx.oscs())).toBe(true);
+    ctx.currentTime = 2;
+    reed.resume();
+    reed.update(2, 4);
+    expect(ctx.oscs().filter((o) => !o.wave && o.stoppedAt === null)).toHaveLength(2);
+    reed.dispose();
+    expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
+  });
+
   it("pause() silences and frees the pipes, resume() blooms back, dispose() disconnects everything", () => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     reed.setTarget(target([D3, A3, D4]), 0);
@@ -797,11 +913,11 @@ describe("reed air — the five-pipe shō pad", () => {
     expect(reed.awake).toBe(false);
     for (const o of ctx.oscs()) expect(o.stoppedAt).toBeLessThanOrEqual(5.26);
     reed.setTarget(target([D3, A3, D4, E4]), 6);                           // remembered, not played while paused
-    expect(ctx.oscs()).toHaveLength(3);
+    expect(ctx.oscs()).toHaveLength(5);
     ctx.currentTime = 8;
     reed.resume();
     expect(reed.awake).toBe(true);
-    expect(ctx.oscs()).toHaveLength(7);
+    expect(ctx.oscs()).toHaveLength(12);
     reed.dispose();
     expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
   });
