@@ -1307,6 +1307,27 @@ describe("audio core", () => {
     core.dispose();
   });
 
+  it("reserves the larger Air footprint at 192 kHz and refuses even one byte over the PCM ceiling", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const core = createHarbourAudio(asAc(new FakeContext(192000)), { noise: "sync", manual: true, waitForWorklet: true });
+    await Promise.all([core.airReady, core.limiterReady]);
+    expect(core.airMode).toBe("worklet");
+    const air = Math.max(core.graph.bytes, core.graph.air?.nativeBytes ?? 0);
+    expect(air).toBeGreaterThan(core.graph.bytes);
+    const capacity = PCM_BUDGET_BYTES - air - NOISE_POOL_BYTES - UI_GRAIN_BYTES;
+    expect(core.bank.budgetBytes).toBe(capacity);
+    const key = Symbol("hybrid-pcm");
+    expect(core.reserveExternal(key, capacity)).toBe(true);
+    expect(core.reserveExternal(key, capacity + 1)).toBe(false);
+    expect(core.reserveExternal("other", 1)).toBe(false);
+    expect(core.bank.budgetBytes).toBe(0);
+    FakeWorkletNode.created.find((n) => n.kind === `worklet:${REVERB_PROCESSOR_NAME}`)!.onprocessorerror!();
+    expect(core.bytes + UI_GRAIN_BYTES).toBe(PCM_BUDGET_BYTES);
+    core.releaseExternal(key);
+    expect(core.bank.budgetBytes).toBe(capacity);
+    core.dispose();
+  });
+
   it("shares one hard PCM budget between clips, samples and external reservations", () => {
     const ac = asAc(new FakeContext());
     const core = createHarbourAudio(ac, { noise: "none", manual: true, skipAir: true });
