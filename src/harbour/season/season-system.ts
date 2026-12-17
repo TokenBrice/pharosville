@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { SeasonalDay } from "../engine/time-of-day";
 import { getHarbourMaterials } from "../world/materials";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import { isPreparationAbort } from "../engine/prepare";
 import {
   NOMINAL_LATITUDE, dayOfYear, dominantSeason, isSouthernZone, northernDay, overrideDay, parseSeasonOverride,
@@ -53,6 +54,21 @@ const GRADE: Record<SeasonName, { contrast: number; lift: number; gain: [number,
 };
 
 const SEASONS_ORDER = ["spring", "summer", "autumn", "winter"] as const;
+
+/**
+ * Fresh (DEWS) snow melt rates, 1/s. While a winter storm still holds (band ALERT+ or snow falling) the fresh snow keeps
+ * its slow winter melt; once the band is back at or below WATCH and nothing falls it melts at POST_STORM (P2-05 / W3-02
+ * M7: the white mantle tracks the weather instead of lingering ~25 min past the recovery with no DOM twin). The
+ * calendar's own base snow (winter) never melts.
+ */
+export const FRESH_SNOW_MELT = { winterStorm: 1 / 1500, postStorm: 1 / 200 } as const;
+const STORM_BANDS: ReadonlySet<string> = new Set(["ALERT", "WARNING", "DANGER"]);
+
+/** The fresh-snow melt rate (1/s) for the calendar winter weight, the weather band and the snowfall (0..1). */
+export function freshSnowMelt(winter: number, band: string | null | undefined, snowing: number): number {
+  const storm = (band != null && STORM_BANDS.has(band)) || snowing > 0.002;
+  return winter > 0.5 && storm ? FRESH_SNOW_MELT.winterStorm : FRESH_SNOW_MELT.postStorm;
+}
 
 function zone(): string {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone ?? ""; } catch { return ""; }
@@ -161,6 +177,8 @@ export class SeasonSystem implements WorldSystem {
     ctx.timeOfDay.season = d;
     if (this.snowCover === 0) this.snowCover = this.baseSnow;
     u.uSnowCover.value = this.snowCover;
+    // P2-05 the woodblock press's yukigesho mantles read the same live value (snowCover stays the audio's source too)
+    woodblockGlobals.uSnowCover.value = this.snowCover;
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
@@ -168,13 +186,15 @@ export class SeasonSystem implements WorldSystem {
     this.recheck += dt;
     if (this.recheck > 60) { this.recheck = 0; this.resolve(ctx, new Date(frame.nowMs)); }
     const u = ctx.uniforms;
-    // fresh snow: the weather's snowfall builds it up over a few minutes; it melts slowly in winter, fast otherwise
+    // fresh snow: the weather's snowfall builds it up over a few minutes; it melts slowly through a winter storm and
+    // fast once the storm has passed (FRESH_SNOW_MELT)
     const snowing = u.uPrecip.value.y;
-    const melt = this.weights[3] > 0.5 ? 1 / 1500 : 1 / 200;
+    const melt = freshSnowMelt(this.weights[3], ctx.services.get("weather")?.band, snowing);
     this.fresh = THREE.MathUtils.clamp(this.fresh + snowing * dt / 150 - melt * dt * (1 - snowing), 0, 1);
     const target = Math.min(1, this.baseSnow + this.fresh * (1 - this.baseSnow * 0.6));
     this.snowCover += (target - this.snowCover) * (1 - Math.exp(-dt / 8));
     u.uSnowCover.value = this.snowCover;
+    woodblockGlobals.uSnowCover.value = this.snowCover;
     this.grade(ctx);
 
   }
@@ -195,6 +215,7 @@ export class SeasonSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    woodblockGlobals.uSnowCover.value = 0;
     ctx.services.delete("season");
     ctx.timeOfDay.season = null;
   }

@@ -70,3 +70,13 @@ void hbRunup(inout vec3 alb, inout float rough, vec3 W, vec3 N, float pid) {
 #endif
 }
 `;
+
+/**
+ * P2-06 the woodblock press's swash (hb_wb_arch / hb_wb_terrain, High only): the kit's swell-synced damp sheet
+ * (hbSwash / hbStoneWet) read through the same shared uRunup (ocean-system writes it on the sea clock, so it stills
+ * under reduced motion). The press only darkens with it (Law 4 untouched); no include guard and no `#define`.
+ */
+export const WB_SWASH_GLSL = /* glsl */ `
+uniform vec2 uRunup;
+${SHORE_RUNUP_GLSL}
+`;

@@ -243,6 +243,11 @@ export class WoodblockMaterials implements TierPreparationScope {
   readonly shared: WoodblockUniforms;
   /** The world uniforms only the WB_VEG flora reads (wind sway and the season), same objects as the kit's. */
   readonly vegUniforms: WoodblockUniforms;
+  /**
+   * P2-04 the world season (uFoliage, uSeasonPhase) every hb_wb_terrain and hb_wb_foliage program reads, the base
+   * foliage program included (the baked hero niwaki take the year there and stay off WB_VEG).
+   */
+  readonly seasonUniforms: WoodblockUniforms;
   /** The WB_GC ground cover's own uniforms: the seasonal wildflower scale (GroundCoverSystem writes it). */
   readonly gcUniforms: { uWbFlowerScale: THREE.IUniform<number> } = { uWbFlowerScale: { value: 1 } };
   private readonly mood = blendMood({ noon: 1 });
@@ -290,6 +295,7 @@ export class WoodblockMaterials implements TierPreparationScope {
     this.vegUniforms = {
       uSwayWind: world.uWindVec, uSwayTime: world.uTime, uFoliage: world.uFoliage, uSeasonPhase: world.uSeasonPhase, ...swayUniforms,
     };
+    this.seasonUniforms = { uFoliage: world.uFoliage, uSeasonPhase: world.uSeasonPhase };
   }
 
   get isLite(): boolean { return this.lite; }
@@ -311,6 +317,8 @@ export class WoodblockMaterials implements TierPreparationScope {
         // hb_wb_terrain shares the world season (uFoliage) for its winter lawns
         veg: opts.veg || opts.gc || kind === "terrain" ? this.vegUniforms : undefined,
         gc: opts.gc ? this.gcUniforms : undefined,
+        // P2-04: every terrain and foliage program reads the season (never `veg` for a plain crown: no WB_VEG for them)
+        season: kind === "terrain" || kind === "foliage" ? this.seasonUniforms : undefined,
       });
       this.attachPreparation(m);
       this.materials.set(key, m);
