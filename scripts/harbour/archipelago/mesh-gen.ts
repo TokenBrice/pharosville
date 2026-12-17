@@ -3012,7 +3012,7 @@ export async function generateMeshes(w: World, dir: string) {
     }
   }
   const [grand, koi] = w.bridges;
-  const hanging = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20).map(l => l.position);
+  const hanging = w.lights.filter(l => l.kind === "arch_lamp").map(l => l.position);
   heptastadion(m, grand, hanging);
   koiBridge(m, koi);
   piers(m, w);
@@ -3067,7 +3067,7 @@ export async function generateMeshes(w: World, dir: string) {
   ];
   const keep = (q: Vec2) => polys.some(p => inside(p, q))
     || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 1.5)
-    || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
+    || w.lights.some(l => (l.kind === "lamp" || l.kind === "arch_lamp") && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
     || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7
     || GARDEN_BOULDERS.some(([x, z, r]) => Math.hypot(q[0] - x, q[1] - z) < r + 1.5)
     || COVE_ROCKS.some(({ c, r }) => Math.hypot(q[0] - c[0], q[1] - c[1]) < r + 1.5);
@@ -3118,7 +3118,7 @@ function groundCover(m: Mesher, w: World, g: Ground, garden: GardenPlan, polys: 
   const flights = GARDEN_FLIGHTS.map(([top, dir, wd, n, tr]) => strip(top, [top[0] + dir[0] * n * tr, top[1] + dir[1] * n * tr], wd + 1.6).outer);
   const hard = (q: Vec2) => polys.some(p => inside(p, q)) || flights.some(p => inside(p, q))
     || built.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 0.5)
-    || w.lights.some(l => l.kind === "lamp" && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 2)
+    || w.lights.some(l => (l.kind === "lamp" || l.kind === "arch_lamp") && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 2)
     || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 6.5 || Math.hypot(q[0] - GARDEN_FALL.top[0], q[1] - 69) < 4.5
     || coveFeet.some(p => inside(p, q)) || cove.memorialArc.some(a => Math.hypot(q[0] - a.position[0], q[1] - a.position[2]) < 2.5)
     || COVE_ROCKS.some(({ c, r }) => Math.hypot(q[0] - c[0], q[1] - c[1]) < r + 0.4);

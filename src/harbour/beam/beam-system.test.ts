@@ -158,8 +158,9 @@ it("scales volumetric shaft raymarch steps with quality tier and unsubscribes on
     await beam.init(f.ctx);
     const uSteps = (beam as unknown as { U: { uSteps: THREE.Uniform<number> } }).U.uSteps;
     expect(uSteps.value).toBe(28);
+    // D2=A: Medium marches 16 steps (was 20); High and Low unchanged
     listener?.(TIERS.medium, 1.5);
-    expect(uSteps.value).toBe(20);
+    expect(uSteps.value).toBe(16);
     listener?.(TIERS.low, 1);
     expect(uSteps.value).toBe(14);
     beam.dispose(f.ctx);

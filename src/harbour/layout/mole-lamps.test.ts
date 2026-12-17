@@ -20,17 +20,22 @@ describe("E09 the archipelago's lamps light places, not a metronome", () => {
   const ux = dx / length, uz = dz / length;
   /** Arc length along the arch axis and signed offset across it. */
   const onArch = ([x, z]: Vec2) => ({ s: (x - ax) * ux + (z - az) * uz, side: -(x - ax) * uz + (z - az) * ux });
-  const lamps = lights.filter((l) => l.kind === "lamp");
-  const archLamps = lamps.filter((l) => {
-    const { s, side } = onArch(xz(l.position));
-    return s > 0 && s < length && Math.abs(side) < arch.width;
-  });
+  const lamps = lights.filter((l) => l.kind === "lamp" || l.kind === "arch_lamp");
+  // P1-13: the parapet lanterns carry their own explicit "arch_lamp" kind (never a height test), and only they do
+  const archLamps = lights.filter((l) => l.kind === "arch_lamp");
   const garden = layout.islands!.find((i) => i.id === "stroll-garden")!;
   const gardenLamps = lamps.filter((l) => !archLamps.includes(l));
 
   it("pairs the Grand Heptastadion Arch's 14 lamps in 7 stations astride the deck, 12 m apart over the crown", () => {
     expect(span.id).toBe("central-arch");
     expect(archLamps).toHaveLength(14);
+    // every arch_lamp stands on the arch, and no plain lamp does
+    const onTheArch = (l: (typeof lights)[number]) => {
+      const { s, side } = onArch(xz(l.position));
+      return s > 0 && s < length && Math.abs(side) < arch.width;
+    };
+    expect(archLamps.every(onTheArch)).toBe(true);
+    expect(lights.filter((l) => l.kind === "lamp").some(onTheArch)).toBe(false);
     const stations = new Map<number, number[]>();
     for (const l of archLamps) {
       const { s, side } = onArch(xz(l.position));
@@ -92,7 +97,7 @@ describe("E09 the archipelago's lamps light places, not a metronome", () => {
   });
 
   it("burns Law 4 warm amber only: no alarm scarlet, no cold or coloured navigation lights", () => {
-    expect(new Set(lights.map((l) => l.kind))).toEqual(new Set(["window", "pierhead", "lamp"]));
+    expect(new Set(lights.map((l) => l.kind))).toEqual(new Set(["window", "pierhead", "lamp", "arch_lamp"]));
     for (const l of lights) {
       const color = l.color!;
       expect(isAlarmScarlet(color), color).toBe(false);

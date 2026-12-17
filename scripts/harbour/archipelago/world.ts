@@ -960,7 +960,9 @@ export function buildWorld(): World {
       ...piers.flatMap(p => p.segments.filter(s => s.kind === "finger").map(s =>
         ({ kind: "pierhead" as const, position: at(s.b, 3.6), color: "#ffe7ab" }))),
       ...GARDEN_LAMPS.map(position => ({ kind: "lamp" as const, position, color: "#ffe7ab" })),
-      ...bridges().filter(b => b.spans.length).flatMap(lantern).map(position => ({ kind: "lamp" as const, position, color: "#ffe7ab" })),
+      // the Heptastadion parapet lanterns: an explicit "arch_lamp" kind (the arch pool and the arch mirror key on it, never
+      // on height — elevated outer-port and Acropolis lamps stay plain lamps)
+      ...bridges().filter(b => b.spans.length).flatMap(lantern).map(position => ({ kind: "arch_lamp" as const, position, color: "#ffe7ab" })),
     ],
     waterfalls: [
       { id: "garden", top: GARDEN_FALL.top, bottom: GARDEN_FALL.bottom, widthM: 3.5, mistOrigin: GARDEN_FALL.mist },

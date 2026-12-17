@@ -88,15 +88,74 @@ export const DEWS_AIZURI_SAT: Record<"CALM" | "WATCH" | "ALERT" | "WARNING" | "D
   DANGER: 0.30,
 };
 
-/** Strict night peak luminance ladder relative to the Pharos PSI beam lamp (1.0). */
+/**
+ * P1-12 the finished Pharos beacon `B`: the finished linear luminance (after bloom, the linear woodblock softclip and its
+ * D1=B beacon-only HDR rolloff) of the brightest beacon pixel. Every night rung is a ratio of it (NIGHT_LUMINANCE_LADDER),
+ * printed through `woodblockGlobals.uWbLadderRef` (= this value).
+ *
+ * Analytical (woodblock-post.ts `woodblockFinishedBeaconY`, pinned by its test): the PSI lens core `#FFE0A8`
+ * (linear 1, 0.745, 0.392; hue ceiling Y 0.774) at an exposed linear max of WB_BEACON_CORE_M = 2.6 (the night lamp core
+ * × exposure 2^0.42 plus the bloom, now BlendFunction.ADD at threshold 0.90 rather than SCREEN, which subtracted from an
+ * HDR core). The rolloff mixes it 39.3 % toward white (smoothstep(1.2, 3.0, m) × 0.45) and the shoulder holds m at 0.988:
+ * B = 0.988 × Y(1, 0.846, 0.631) = 0.853 → 0.85. Across m ∈ [2.5, ∞) it stays in [0.846, 0.876] (pure linear softclip:
+ * 0.765). Re-pin it from the real-GPU waterline-night measurement (`npm run preview`, never SwiftShader).
+ */
+export const WB_FINISHED_BEACON = 0.85;
+
+/**
+ * Law 4 night ladder (Master Plan §3): every rung a strictly monotonic ratio of the finished beacon B (WB_FINISHED_BEACON,
+ * the shader's uWbLadderRef). A rung's finished linear Y is `ratio × B` ({@link nightRungY}); nothing else at night may
+ * print absolute luminance on a lamp. Rank order (highest first):
+ *   beamLamp 1.00 > beamShaft 0.92 > selectedShip 0.60 > moonLit 0.55 > selectionRing 0.50 > civicDataFire 0.42 >
+ *   hoverWash 0.38 > inhabitedWindow 0.32 > wickCore 0.28 (<= 3 px) > decorativeLanternMax 0.235 (a lamp's footprint) >
+ *   lanternHousing = navLight 0.21 > toro 0.205 > outerPort = waterReflection 0.18 > nightSnow 0.16 (and <= 0.135 abs) >
+ *   lanternPool 0.15 > stormCrest 0.08 > firefly 0.07.
+ */
 export const NIGHT_LUMINANCE_LADDER = {
   beamLamp: 1.0,
   beamShaft: 0.92,
   selectedShip: 0.60,
-  civicDataFire: 0.45,
-  inhabitedWindow: 0.35,
-  decorativeLanternMax: 0.25,
+  /** The moon's lit disc (fixes the 1.09 B moon). */
+  moonLit: 0.55,
+  /** The selection kentō ring, strictly under the selected ship. */
+  selectionRing: 0.50,
+  civicDataFire: 0.42,
+  /** A landmark's hover wash, strictly under the civic data fire. */
+  hoverWash: 0.38,
+  inhabitedWindow: 0.32,
+  /** A decorative lantern's wick core bead (<= 3 CSS px), under the windows (the MAX-blended bead over its housing). */
+  wickCore: 0.28,
+  /** Ceiling of a decorative lamp's footprint (housing, foot, nav, tōrō, outer port all sit at or under it). */
+  decorativeLanternMax: 0.235,
+  /** A decorative lantern's glass housing (honey amber, not khaki). */
+  lanternHousing: 0.21,
+  /** The fleet's riding / nav lamps. */
+  navLight: 0.21,
+  /** Wreck Cove's floating tōrō (÷ uWbExposure in its own program). */
+  toro: 0.205,
+  /** The outer-port night constellation (4 lanterns per monument plaza). */
+  outerPort: 0.18,
+  /** Night water reflections: moon, arch, pier and sail glints and pillars. */
+  waterReflection: 0.18,
+  /** Night snow mantle / pale surfaces (also held under NIGHT_SNOW_MAX_Y absolute: the Shoals 0.145 floor stays above it). */
+  nightSnow: 0.16,
+  /** A lantern's ground pool peak on the stone under it. */
+  lanternPool: 0.15,
+  stormCrest: 0.08,
+  /** Hotaru fireflies / micro-life. */
+  firefly: 0.07,
 } as const;
+
+export type NightRung = keyof typeof NIGHT_LUMINANCE_LADDER;
+
+/** Absolute ceiling (finished linear Y) of the night snow rung: strictly under the Shoals' 0.145 analytical floor. */
+export const NIGHT_SNOW_MAX_Y = 0.135;
+
+/** Finished linear Y of a night rung: `ratio × B` (B = WB_FINISHED_BEACON unless a measured beacon is passed). */
+export function nightRungY(rung: NightRung, beacon: number = WB_FINISHED_BEACON): number {
+  const y = NIGHT_LUMINANCE_LADDER[rung] * beacon;
+  return rung === "nightSnow" ? Math.min(NIGHT_SNOW_MAX_Y, y) : y;
+}
 
 export interface WoodblockMoodPalette {
   inkShadow: string;
@@ -119,7 +178,7 @@ export interface WoodblockMoodPalette {
  * - blueHour *tasogare*: the brief cobalt / indigo hinge between dusk and night (and again before first light).
  * - night *bero-ai*: velvet Prussian indigo; the bright `#2175a1` cyan horizon bar is retired for a deep indigo
  *   (NIGHT_HORIZON_INDIGO) that One Horizon (P1-07) can merge sea, sky and fog into.
- * The night ladder values (NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON) belong to the P1-12 night calibration.
+ * The night ladder (NIGHT_LUMINANCE_LADDER, ratios of WB_FINISHED_BEACON) is the P1-12 night calibration above.
  */
 export const DAWN_HORIZON_ROSE = "#d8b9a8";
 export const NIGHT_HORIZON_INDIGO = "#1b3f66";
@@ -172,7 +231,7 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "blueHour" | "ni
     contourCream: "#9cc0cc",
   },
   // Law 4 deep velvet night (Phase 4): unlit stone sinks ~35 % into Prussian slate (core, shade and the moonlit plane),
-  // so shoji windows (0.35), civic fires (0.45) and the PSI beam (1.0) command the frame
+  // so shoji windows (0.32 B), civic fires (0.42 B) and the PSI beam (1.0 B) command the frame
   night: {
     inkShadow: "#03091b",
     coolShadow: "#081526",

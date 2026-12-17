@@ -87,7 +87,7 @@ export function archMirrorParams(layout: Pick<HarbourLayout, "bridges" | "lights
   // the parapet: the arch lamps over the span (stations along s; each rail keeps its own lateral offset)
   const ss: number[] = [], ys: number[] = [], lats: number[] = [];
   for (const l of layout.lights ?? []) {
-    if (l.kind !== "lamp") continue;
+    if (l.kind !== "lamp" && l.kind !== "arch_lamp") continue;
     const px = l.position[0] - bridge.a[0], pz = l.position[2] - bridge.a[1];
     const s = px * ux + pz * uz, lat = -px * uz + pz * ux;
     if (Math.abs(lat) > 12 || s < sp.startM - 2 || s > sp.endM + 2) continue;

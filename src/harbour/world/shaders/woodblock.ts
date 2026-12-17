@@ -6,7 +6,7 @@
  *   hb_wb_terrain   cliffs, terraces, beaches (strata hatching, no rim)
  *   hb_wb_foliage   umbrella pines, almond blossom, lotus/papyrus massing (thin: no double-sided ink boxing); its
  *                   WB_VEG variant prints the instanced lattice flora (vegetation.glb × archipelago-flora.bin)
- *   hb_wb_emissive  windows, lanterns and civic data fires, capped by NIGHT_LUMINANCE_LADDER
+ *   hb_wb_emissive  windows, lanterns and civic data fires, capped by NIGHT_LUMINANCE_LADDER (ratios × uWbLadderRef)
  *
  * No MeshStandardMaterial, no Cook-Torrance/GGX and no biplanar splatting: a 4-band mineral tonal ramp
  * (thresholds WOODBLOCK_BANDS, fwidth-stabilised), the key light's real shadow map, the drifting cloud shadow,
@@ -25,7 +25,7 @@ import * as THREE from "three";
 import type { QualitySettings, QualityTier } from "../../engine/quality";
 import { CLOUD_SHADOW_GLSL } from "../../sky/cloud-shadow";
 import { LAMP_WAVE_GLSL } from "../../lights/lamp-wave";
-import { WOODBLOCK_TOKENS, NIGHT_LUMINANCE_LADDER } from "../woodblock-palette";
+import { WOODBLOCK_TOKENS, NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON } from "../woodblock-palette";
 import { SWAY_VERTEX_DECL } from "../sway";
 
 export type WoodblockKind = "arch" | "terrain" | "foliage" | "emissive";
@@ -101,8 +101,13 @@ export const WB_SOFFIT_GOLD = "#f2cf8a";
  * gain the share over the soffit bounce, lineW the filament half-width in the summed wave field.
  */
 export const WB_CAUSTIC = { pitchM: 1.6, softHeightM: 44, wallTopM: 14, wallFoldM: 4.5, gain: 0.24, lineW: 0.14 } as const;
-/** Soffit lantern glow share at night (of the decorative pool, itself capped under the 0.25 lantern rung). */
+/** Soffit lantern glow share at night (of the decorative pool, itself on the 0.15 B lantern-pool rung). */
 export const WB_SOFFIT_LANTERN = 0.7;
+/**
+ * The lantern pools' honey amber (wbLanternPool): #f2bb68, H 36.1° (the old #f2b468 sat at 33.0°, S 0.84: inside the
+ * One Warm-Hue guard).
+ */
+export const WB_POOL_AMBER = "#f2bb68";
 /** Kit pattern ids (scripts/harbour/blender/hulls/hb_lib.py PATTERN) the recovered WB_PATTERN_ATTR carries. */
 export const KIT_PATTERNS = { plain: 0, boards: 1, ashlar: 2, planks_x: 3, strakes: 9, tiles: 7, planks_y: 11, metal: 12, slate: 13 } as const;
 
@@ -137,28 +142,42 @@ export const WOODBLOCK_KIND_FLAGS: Record<WoodblockKind, { ink: number; thin: 0 
 };
 
 /**
- * Law 4 calibration against the FINISHED frame. The Pharos beacon is the brightest thing the press prints, but the
- * hue-preserving softclip holds its warm max channel under 1.0, so its finished linear luminance peaks near
- * WB_FINISHED_BEACON (measured 0.6845 on waterline-night), not at the ladder's nominal 1.0. Every decorative lamp
- * (glass housing, its bead sprite, its pillar) is calibrated in finished linear Y against that peak:
- *   finished  the ceiling of a decorative lamp pixel, all passes stacked (<= 23.5 % of the finished beacon)
- *   housing   Pass A: the emissive glass (hb_wb_emissive lantern role), clamped AFTER the bokashi haze
- *   sprite    Pass B: the MAX-blended amber bead over it (housing + sprite <= finished even if they added)
- *   reflection  a decorative lamp's water pillar (additive over the dark night sea)
+ * P1-12 Law 4 calibration against the FINISHED frame, ratio-only. The Pharos beacon is the brightest thing the press
+ * prints: its finished linear luminance is B = WB_FINISHED_BEACON (woodblock-palette.ts: the linear softclip + D1=B
+ * beacon-only HDR rolloff, ADD bloom at 0.90). Every rung below is a RATIO of B; the programs multiply it by
+ * woodblockGlobals.uWbLadderRef (= B) and CPU twins by WB_FINISHED_BEACON (nightRungY). A decorative lamp:
+ *   finished    the ceiling of its footprint, all passes together (0.235 B)
+ *   housing     Pass A: the emissive glass (hb_wb_emissive lantern role), clamped AFTER the bokashi haze (0.21 B)
+ *   wick        Pass B: the MAX-blended wick core bead (<= 3 px) over it, the one thing above its glass (0.28 B; under
+ *               MaxEquation the bead and the glass never add: MAX(0.21, 0.28) = 0.28)
+ *   reflection  its water pillar / night glint (additive over the dark night sea, 0.18 B)
+ *   outer       the outer-port night constellation's beads (0.18 B; no housing, no point light)
  */
-export const WB_FINISHED_BEACON = 0.685;
-export const WB_DECOR_RUNG = { finished: 0.16, housing: 0.11, sprite: 0.05, reflection: 0.09 } as const;
+export { WB_FINISHED_BEACON };
+export const WB_DECOR_RUNG = {
+  finished: NIGHT_LUMINANCE_LADDER.decorativeLanternMax,
+  housing: NIGHT_LUMINANCE_LADDER.lanternHousing,
+  wick: NIGHT_LUMINANCE_LADDER.wickCore,
+  reflection: NIGHT_LUMINANCE_LADDER.waterReflection,
+  outer: NIGHT_LUMINANCE_LADDER.outerPort,
+} as const;
 /**
- * Law 4 inhabited and civic rungs, in finished linear Y against the calibrated finished beacon (~0.654 measured on the
- * Passage / Waterline / Acropolis nights) with post-process headroom, NOT the ladder's nominal 1.0:
- *   window  inhabited windows (~31 % of the beacon; Law 4 allows <= 33 %)
- *   civic   civic data fires: the Burn & Mint coal beds, flame cards and sparks, civic emissive glass (~40 %; <= 42 %)
+ * Law 4 inhabited and civic rungs, ratios of B (× uWbLadderRef in the programs):
+ *   window  inhabited windows (0.32 B)
+ *   civic   civic data fires: the Burn & Mint coal beds, flame cards and sparks, civic emissive glass (0.42 B)
  */
-export const WB_LIVED_RUNG = { window: 0.205, civic: 0.265 } as const;
-/** Inhabited windows print a warm lamplit amber (not the paper-rim cream, which read as a cold white bulb). */
-export const WB_WINDOW_TINT = "#e6a452";
+export const WB_LIVED_RUNG = { window: NIGHT_LUMINANCE_LADDER.inhabitedWindow, civic: NIGHT_LUMINANCE_LADDER.civicDataFire } as const;
+/**
+ * P1-13 inhabited windows print a warm lamplit honey amber (#e6b25a, H 37.7°; not the paper-rim cream, which read as a
+ * cold white bulb), each pane jittered toward WB_WINDOW_TINT_FLOOR (#db9d3e, H 36.3°: the Wave 3 #db9a3e sits at 35.2°,
+ * inside the One Warm-Hue guard) and in brightness (WB_WINDOW_PANE), so a facade is never a run of flat rectangles.
+ */
+export const WB_WINDOW_TINT = "#e6b25a";
+export const WB_WINDOW_TINT_FLOOR = "#db9d3e";
+/** Per-pane window variation: brightness share kept by the dimmest pane, and the warmth mix toward the floor tint. */
+export const WB_WINDOW_PANE = { dim: 0.58, warm: 1.0, lowLamp: 0.18 } as const;
 
-/** Emissive roles and their display-referred caps (the night ladder; the lantern role on the finished Law 4 rung). */
+/** Emissive roles and their caps: ratios of B on the night ladder (the programs multiply them by uWbLadderRef). */
 export const EMISSIVE_ROLES = { window: 0, lantern: 1, civic: 2 } as const;
 export type EmissiveRole = keyof typeof EMISSIVE_ROLES;
 export const EMISSIVE_CAPS: readonly [number, number, number] = [
@@ -166,6 +185,22 @@ export const EMISSIVE_CAPS: readonly [number, number, number] = [
   WB_DECOR_RUNG.housing,
   WB_LIVED_RUNG.civic,
 ];
+
+/** CPU twin of a window pane's jitter: the hash of its centre (hbWinC), as the vertex shader computes it. */
+export function windowPaneHash(x: number, y: number, z: number): number {
+  const fr = (v: number) => v - Math.floor(v);
+  let px = fr(x * 0.1031), py = fr(y * 0.1030), pz = fr(z * 0.0973);
+  const d = px * (py + 33.33) + py * (pz + 33.33) + pz * (px + 33.33);
+  px += d; py += d; pz += d;
+  return fr((px + py) * pz);
+}
+
+/** CPU twin of a lit pane's pigment (linear, before the rung clamp) and brightness share for jitter `j` in [0, 1). */
+export function windowPane(j: number): { tint: [number, number, number]; k: number } {
+  const a = linearOf(WB_WINDOW_TINT), b = linearOf(WB_WINDOW_TINT_FLOOR);
+  const w = (j * 7.31 - Math.floor(j * 7.31)) * WB_WINDOW_PANE.warm;
+  return { tint: [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w], k: WB_WINDOW_PANE.dim + (1 - WB_WINDOW_PANE.dim) * j };
+}
 
 /**
  * CPU twin of the emissive Law 4 clamp, applied AFTER the bokashi haze: the haze veil (hazeCol × hazeK) is kept, and
@@ -231,7 +266,7 @@ const LUMA: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
  *   uWbExposure  2^exposure applied by post before the softclip (post writes it; programs divide pigment by it)
  *   uAizuriSat   DEWS aizuri-e decorative saturation (WoodblockMaterials writes it from the weather band)
  *   uAtlasMix    0 at Passage … 1 at Atlas altitude (post writes it from the rig distance)
- *   uWbLadderRef display luminance of the PSI beam lamp (the night ladder's 1.0)
+ *   uWbLadderRef the finished beacon B (WB_FINISHED_BEACON): every night rung prints as ratio × uWbLadderRef
  *   uWbDetail    per-tier decorative detail weight (0 Low, 0.5 Medium, 1 High) for uniform gating with zero `#define`s
  *   uWbArchPool  the Heptastadion arch lamps' own pool (+ uWbArchPoolB bounds), see below
  */
@@ -239,7 +274,7 @@ export const woodblockGlobals = {
   uWbExposure: { value: 1 } as THREE.IUniform<number>,
   uAizuriSat: { value: 1 } as THREE.IUniform<number>,
   uAtlasMix: { value: 0 } as THREE.IUniform<number>,
-  uWbLadderRef: { value: 1 } as THREE.IUniform<number>,
+  uWbLadderRef: { value: WB_FINISHED_BEACON } as THREE.IUniform<number>,
   uWbDetail: { value: 1 } as THREE.IUniform<number>,
   /**
    * v3 only (LightsSystem writes them): the elevated Heptastadion arch lamps' own top-down pool, kept OUT of the shared
@@ -531,7 +566,7 @@ float wbKeyShadow(vec3 wp, vec3 n) {
 // Quantised 2-step amber lantern pool (no point lights): the shared pool texture, gated by dusk/night and by the
 // dusk lamp wave at this ground point's rank (hbLampGlow, as the lantern bodies and the sea's pools), capped at the
 // decorative-lantern rung of the night ladder. Needs LAMP_WAVE_GLSL declared before it.
-const vec3 WB_AMBER = ${v3(linearOf("#f2b468"))};
+const vec3 WB_AMBER = ${v3(linearOf(WB_POOL_AMBER))};
 const vec3 WB_PARCHMENT = ${v3(linearOf(WB_DUSK_PARCHMENT))};
 // Uniform control flow (wbStep takes fwidth): no early return. Out-of-bounds and unlit samples are masked to zero, the
 // pool texture read at clamped UVs. P1-13: the shared pool only lights ground within a few metres under its lamp (pool.a
@@ -550,7 +585,8 @@ vec3 wbLanternPool(vec3 wp) {
   }
   float p = wbLuma(pool.rgb) * glow * uLampFar;
   float steps = 0.25 * smoothstep(0.08, 0.22, p) + 0.45 * wbStep(p, 0.36);
-  return WB_AMBER * steps * step(0.015, glow) * 0.55 * (${f(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} / max(wbLuma(WB_AMBER), 1e-3));
+  // P1-12: the pool peak (both steps, 0.7) lands on the lantern-pool rung, ${f(NIGHT_LUMINANCE_LADDER.lanternPool)} B
+  return WB_AMBER * steps * step(0.015, glow) * (${f(NIGHT_LUMINANCE_LADDER.lanternPool / 0.7)} * uWbLadderRef / max(wbLuma(WB_AMBER), 1e-3));
 }
 `;
 
@@ -967,6 +1003,13 @@ in float _objectid;
 in float _wbpattern;
 out float vWbPattern;
 #endif
+#ifdef WB_EMISSIVE
+// P1-13 window panes (prepareWindowGeometry): hbWin = (u, v, width m, height m), hbWinC = the pane centre; lanterns and
+// civic glass have neither (defaultAttributeValues zero them, so vWbPane.w = 0 there)
+in vec4 hbWin;
+in vec3 hbWinC;
+out vec4 vWbPane;
+#endif
 #ifdef WB_VEG
 in vec4 aVegMeta;
 in float _wbleaf;
@@ -1021,6 +1064,12 @@ ${WB_GC_VERT_MAIN}
 #ifdef WB_PATTERN_ATTR
   vWbPattern = _wbpattern;
 #endif
+#ifdef WB_EMISSIVE
+  // the pane's own hash (windowPaneHash twin): every vertex of a pane shares hbWinC, so the whole pane takes one value
+  vec3 ph = fract(hbWinC * vec3(0.1031, 0.1030, 0.0973));
+  ph += dot(ph, ph.yzx + 33.33);
+  vWbPane = vec4(hbWin.xy, fract((ph.x + ph.y) * ph.z), step(1e-4, hbWin.z));
+#endif
   gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -1048,6 +1097,7 @@ uniform float uWbAlphaCut;
 uniform vec3 uWbEmissive;
 uniform float uWbEmissiveCap;
 uniform float uWbIsLantern;
+in vec4 vWbPane;
 #endif
 uniform float uWbLadderRef;
 uniform float uWbDetail;
@@ -1366,20 +1416,26 @@ void main() {
   float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.3, ndl) * shadow * goldK * (1.0 - smoothstep(0.15, 0.7, uNight)) * clearSky;
   col += uWbRim * rim * ${f(WB_RAMP.rim)};
   // lantern pools: up-facing ground and, under hanging arch lamps, the down-facing coffers; at night bound the pool
-  // addition on non-emissive brass/stone/pavilion faces under Law 4 (<= 0.21 * finished beacon) so no fixture trim
+  // addition on non-emissive brass/stone/pavilion faces under Law 4 (<= 0.21 B, the housing rung) so no fixture trim
   // or shore pavilion pediment flares past the decorative lamp rung
   float poolFace = max(smoothstep(0.1, 0.6, n.y + 0.4), ${f(WB_SOFFIT_LANTERN)} * smoothstep(0.15, 0.6, -n.y));
   vec3 poolAdd = wbLanternPool(vWbWorld) * poolFace * ao;
-  float poolRoom = max(0.21 * uWbLadderRef - wbLuma(col), 0.0);
+  float poolRoom = max(${f(WB_DECOR_RUNG.housing)} * uWbLadderRef - wbLuma(col), 0.0);
   col += mix(poolAdd, poolAdd * min(1.0, poolRoom / max(wbLuma(poolAdd), 1e-4)), smoothstep(0.2, 0.7, uNight));
 #ifdef WB_EMISSIVE
   // windows, lanterns, civic fires: decorative lanterns follow the lamp wave (uLampArrive / hbLampGlow) so housings,
   // sprites and water bars ignite together; capped on the night ladder (display-referred)
   float waveG = hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, hbLampJitter(vWbWorld.xz)));
   float glow = smoothstep(0.02, 0.6, uWbIsLantern > 0.5 ? waveG : uWindowGlow);
-  vec3 e = uWbEmissive * glow;
+  // P1-13 windows (a prepared pane: vWbPane.w = 1; lanterns and civic glass carry none): each pane leans toward the
+  // floor tint by its own hash and keeps a share of the rung, with the lamp low in the pane; the rung clamp comes first
+  // so the brightest pane sits ON the window rung and the facade varies below it, never above
+  float pane = vWbPane.w * (1.0 - uWbIsLantern);
+  float paneWarm = fract(vWbPane.z * 7.31) * ${f(WB_WINDOW_PANE.warm)};
+  vec3 e = mix(uWbEmissive, ${v3(linearOf(WB_WINDOW_TINT_FLOOR))}, paneWarm * pane) * glow;
   float el = wbLuma(e) * uWbExposure;
   e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));
+  e *= mix(1.0, (${f(WB_WINDOW_PANE.dim)} + ${f(1 - WB_WINDOW_PANE.dim)} * vWbPane.z) * (1.0 - ${f(WB_WINDOW_PANE.lowLamp)} * smoothstep(0.25, 1.0, vWbPane.y)), pane);
   col = mix(col, col * 0.35, glow) + e * uWbExposure;
 #endif
 #ifdef WB_EMISSIVE
@@ -1502,7 +1558,7 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uniforms.uWbEmissiveCap = { value: EMISSIVE_CAPS[EMISSIVE_ROLES[role]] };
     // the lamp-wave role is explicit: a calibrated window cap must never be mistaken for a lantern's
     uniforms.uWbIsLantern = { value: role === "lantern" ? 1 : 0 };
-    uniforms.uWbLadderRef ??= { value: 1 };
+    uniforms.uWbLadderRef ??= { value: WB_FINISHED_BEACON };
   }
   const m = new THREE.ShaderMaterial({
     name,
@@ -1519,6 +1575,8 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     toneMapped: false,
   });
   m.customProgramCacheKey = () => `${name}_v1_${Object.keys(m.defines ?? {}).sort().join(".")}`;
+  // P1-13: lantern / civic glass carries no pane attributes; pin them to zero (never a stale generic attribute value)
+  if (p.kind === "emissive") Object.assign(m.defaultAttributeValues as Record<string, number[]>, { hbWin: [0, 0, 0, 0], hbWinC: [0, 0, 0] });
   m.userData.wbMrt = true;
   return m;
 }

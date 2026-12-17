@@ -356,7 +356,10 @@ describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
       expect(hDeg, hex).toBeGreaterThanOrEqual(28);
       expect(hDeg, hex).toBeLessThanOrEqual(55);
     }
-    expect(WOODBLOCK_NAV_CAP).toBe(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
+    // P1-12 ratio ladder: the nav lamp sits on the 0.21 B housing rung (<= the 0.235 B decorative max), × uWbLadderRef
+    expect(WOODBLOCK_NAV_CAP).toBe(NIGHT_LUMINANCE_LADDER.navLight);
+    expect(WOODBLOCK_NAV_CAP).toBe(0.21);
+    expect(WOODBLOCK_NAV_CAP).toBeLessThanOrEqual(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
     expect(WOODBLOCK_NAV_SELECTED_CAP).toBe(NIGHT_LUMINANCE_LADDER.selectedShip);
   });
 
@@ -371,8 +374,9 @@ describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
     ladder.end(1, 0.3);
     const col = ladder.object.geometry.getAttribute("aColor") as THREE.BufferAttribute;
     const peak = (k: number) => lampDisplayPeak(col.getX(k), col.getY(k), col.getZ(k), exposure.value);
-    expect(peak(0)).toBeCloseTo(WOODBLOCK_NAV_CAP, 6);
-    expect(peak(2)).toBeCloseTo(WOODBLOCK_NAV_SELECTED_CAP, 6);
+    const B = woodblockGlobals.uWbLadderRef.value;
+    expect(peak(0)).toBeCloseTo(WOODBLOCK_NAV_CAP * B, 6);
+    expect(peak(2)).toBeCloseTo(WOODBLOCK_NAV_SELECTED_CAP * B, 6);
     expect([col.getX(3), col.getY(3), col.getZ(3)]).toEqual([0.01, 0.01, 0.01].map(Math.fround));
     expect(ladderScale(0.01, 0.01, 0.01, WOODBLOCK_NAV_CAP, 1)).toBe(1);
     ladder.dispose();
@@ -407,9 +411,11 @@ describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
     for (const l of v3) {
       expect(l.hue).toBeGreaterThanOrEqual(25);
       expect(l.hue).toBeLessThanOrEqual(60);
-      if (l.kind === 0) expect(l.peak).toBeLessThanOrEqual(WOODBLOCK_NAV_CAP + 1e-6);
+      if (l.kind === 0) expect(l.peak).toBeLessThanOrEqual(WOODBLOCK_NAV_CAP * woodblockGlobals.uWbLadderRef.value + 1e-6);
     }
-    for (const l of hues(true, 1)) if (l.kind === 0) expect(l.peak).toBeLessThanOrEqual(WOODBLOCK_NAV_SELECTED_CAP + 1e-6);
+    for (const l of hues(true, 1)) {
+      if (l.kind === 0) expect(l.peak).toBeLessThanOrEqual(WOODBLOCK_NAV_SELECTED_CAP * woodblockGlobals.uWbLadderRef.value + 1e-6);
+    }
   });
 });
 

@@ -617,7 +617,7 @@ describe("Archipelago v3 offline compiler", () => {
     expect(BALUSTRADE).toEqual({ height: 2.2, pitch: 2.2 });
     expect(LANTERN_CAGE).toBe(1.35);
     // the hanging lamps stay exactly where the ocean mirror and layout lights expect them: 1.6 m outboard, 3.4 m under the deck
-    const grand = w.bridges[0], { length, point } = axis(grand), lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    const grand = w.bridges[0], { length, point } = axis(grand), lamps = w.lights.filter(l => l.kind === "arch_lamp");
     expect(lamps).toHaveLength(14);
     for (const [k, s] of LANTERN_STATIONS.entries()) for (const [j, side] of [-1, 1].entries()) {
       const [x, z] = point(length / 2 + s, side * (grand.width / 2 + 1.6)), p = lamps[2 * k + j].position;
@@ -646,7 +646,7 @@ describe("Archipelago v3 offline compiler", () => {
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
       return ny / (Math.hypot(nx, ny, nz) || 1);
     };
-    const lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    const lamps = w.lights.filter(l => l.kind === "arch_lamp");
     expect(lamps).toHaveLength(14);
     for (const { position: [x, y, z] } of lamps) {
       const corbel = y + 3.4 - 1.05, tip = y + LANTERN_CAGE / 2 + 0.36;

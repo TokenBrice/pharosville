@@ -13,12 +13,18 @@
  *   stood at anchor.position, turned by anchor.yawRad (glTF +Z = seaward), prepared detached, then published.
  * - Solana's three hubs (windmill_sail_0..2, empties on the seaward shaft axis) spin about local Z at
  *   0.25 + 1.15 · windSpeed rad/s; reduced motion holds them still.
+ * - P1-13 outer-port night constellation: a FIXED 4 "outer_lantern" lights per port (OUTER_LANTERNS), one at each
+ *   corner of the paved plaza rim — symmetric about the monument axes, every archetype alike (Solana included). They
+ *   are registered with the shared LightsService at init (or on the first update() once the store exists), need no
+ *   GLB (so they light before the lazy load), carry the 0.18 B outer-port rung, a pool, NO PointLight, dim with the
+ *   stale-data sea fog, and are NEVER keyed to supply/market data. dispose() removes all of them.
  */
 import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { EngineContext } from "../engine/types";
 import { isAbort } from "../engine/failure";
 import type { PortMonumentAnchorV3 } from "../layout/types";
+import type { LightsService } from "../lights/lights-service";
 
 export type { PortMonumentAnchorV3 };
 
@@ -51,6 +57,36 @@ export const PORT_MONUMENT_MAX_BYTES = 85_000;
 export const PORT_MONUMENT_MAX_TRIANGLES = 6_500;
 
 export function portMonumentUrl(slug: string): string { return `/harbour/ports/${slug}.glb`; }
+
+/**
+ * The outer-port lantern constellation: `perPort` corner lanterns (fixed — never a function of supply), `inset` m beyond
+ * the footprint edge (the paved plaza top runs to footprint/2 + 1 m: mesh-gen monumentPlaza), the wick `height` m above
+ * the plaza, and `fogDim` = the share of output the full stale-data fog takes away (quantised to 1/`fogSteps`).
+ */
+export const OUTER_LANTERNS = { perPort: 4, inset: 0.6, height: 2.4, fogDim: 0.6, fogSteps: 32 } as const;
+
+/**
+ * World positions of one port's corner lanterns: local corners (±(W/2 + inset), ±(D/2 + inset)) turned by the anchor
+ * yaw (three.js Y rotation: x' = x·cos + z·sin, z' = −x·sin + z·cos), `height` above the plaza top.
+ */
+export function outerLanternPositions(anchor: Pick<PortMonumentAnchorV3, "position" | "yawRad" | "footprint">): [number, number, number][] {
+  const hx = anchor.footprint[0] / 2 + OUTER_LANTERNS.inset;
+  const hz = anchor.footprint[1] / 2 + OUTER_LANTERNS.inset;
+  const c = Math.cos(anchor.yawRad), s = Math.sin(anchor.yawRad);
+  const [px, py, pz] = anchor.position;
+  const out: [number, number, number][] = [];
+  for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+    const lx = sx * hx, lz = sz * hz;
+    out.push([px + lx * c + lz * s, py + OUTER_LANTERNS.height, pz - lx * s + lz * c]);
+  }
+  return out;
+}
+
+/** Output scale of an outer lantern under sea fog 0..1 (non-finite reads as clear), quantised so a fog fade bumps few uploads. */
+export function outerLanternFogScale(fog: number): number {
+  const f = Number.isFinite(fog) ? Math.min(1, Math.max(0, fog)) : 0;
+  return 1 - OUTER_LANTERNS.fogDim * Math.round(f * OUTER_LANTERNS.fogSteps) / OUTER_LANTERNS.fogSteps;
+}
 
 /** Hub angular speed (rad/s) for a wind speed; non-finite or negative wind reads as calm. */
 export function windmillSpinRate(windSpeed: number): number {
@@ -107,6 +143,10 @@ export class PortMonuments {
   private readonly roots = new Map<string, THREE.Object3D>();
   private readonly customProbe: (() => boolean) | null;
   private baselineMarks: number;
+  /** The outer lanterns' LightsService ids (and the store that issued them). */
+  private readonly lanternIds: number[] = [];
+  private lanternStore: LightsService | null = null;
+  private lanternScale = 1;
 
   constructor(opts: PortMonumentsOptions = {}) {
     this.group.name = "port-monuments";
@@ -125,6 +165,31 @@ export class PortMonuments {
       this.state = "waiting";
     }
     if (this.group.parent !== ctx.scene) ctx.scene.add(this.group);
+    this.registerLanterns();
+  }
+
+  /** Outer-port lantern ids currently registered (4 per anchor once the lights store exists). */
+  get lanterns(): readonly number[] { return this.lanternIds; }
+
+  /** Registers the fixed corner lanterns once the shared lights store is available (idempotent). */
+  private registerLanterns(): void {
+    if (this.lanternStore || this.state === "disposed") return;
+    const store = this.ctx?.services?.get("lights");
+    if (!store) return;
+    this.lanternStore = store;
+    for (const a of this.anchors) {
+      if (!a?.footprint || !a.position) continue;
+      for (const p of outerLanternPositions(a)) this.lanternIds.push(store.add("outer_lantern", p));
+    }
+  }
+
+  private fogLanterns(): void {
+    const store = this.lanternStore;
+    if (!store?.setIntensity || this.lanternIds.length === 0) return;
+    const k = outerLanternFogScale(this.ctx?.services?.get("readings")?.fog ?? 0);
+    if (k === this.lanternScale) return;
+    this.lanternScale = k;
+    for (const id of this.lanternIds) store.setIntensity(id, k);
   }
 
   /** Explicit "first fleet frame done" signal: the next update() starts the lazy load. */
@@ -216,6 +281,9 @@ export class PortMonuments {
    * windmillSpinRate(windSpeed) rad/s (no motion at all under reducedMotion).
    */
   update(dt: number, windSpeed: number, reducedMotion: boolean): void {
+    if (this.state === "disposed") return;
+    this.registerLanterns();
+    this.fogLanterns();
     if (this.state === "waiting" && this.due()) void this.startLazyLoad();
     if (reducedMotion || !(dt > 0) || !Number.isFinite(dt) || this.sailNodes.length === 0) return;
     const step = windmillSpinRate(windSpeed) * Math.min(dt, 0.1);
@@ -227,6 +295,9 @@ export class PortMonuments {
     if (this.state === "disposed") return;
     this.state = "disposed";
     this.abort.abort();
+    for (const id of this.lanternIds) this.lanternStore?.remove(id);
+    this.lanternIds.length = 0;
+    this.lanternStore = null;
     this.group.removeFromParent();
     this.group.clear();
     this.roots.clear();
