@@ -6,7 +6,8 @@ import { getHarbourMaterials } from "../world/materials";
 import { chainedKitMaterial } from "./figure-kit";
 import { Dolphins } from "./dolphins";
 import { Gulls } from "./gulls";
-import { Koi, lagoonFrom } from "./koi";
+import { lagoonFrom, type KoiLagoon, type KoiRipple } from "./koi";
+import { KoiLagoonSurface } from "../world/koi-lagoon";
 import { toroCount, toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/wreck-cove";
 import { worldToday } from "../model/anniversary";
 import type { HarbourLayout } from "../layout/types";
@@ -41,18 +42,40 @@ export function archipelagoGullCircles(layout: Pick<HarbourLayout, "pharos" | "l
   return out;
 }
 
-/** 'life' service: the wind the life layer is showing (read by the ambience layer). */
+/** The tōrō-nagashi the ambience layer listens to: how many are adrift, their drift clock and each one's release (s). */
+export interface ToroState {
+  readonly count: number;
+  readonly clock: number;
+  readonly releasedAtSec: readonly number[];
+}
+
+/** 'life' service: the wind the life layer is showing and its decorative moments (read by the ambience layer). */
 export interface LifeService {
   /** 0..1 (DEWS wind via the sky) */
   readonly wind: number;
   /** downwind unit vector (x, z) */
   readonly windTo: readonly [number, number];
+  /** the Koi Lagoon's live koi-kiss rings (at most two; t0 on the lagoon's swim clock, held under reduced motion) */
+  readonly koiRipples?: readonly KoiRipple[];
+  /** Wreck Cove's tōrō-nagashi, when the cove has a site */
+  readonly toro?: ToroState | undefined;
+}
+
+const NO_RIPPLES: readonly KoiRipple[] = [];
+
+/** The first waterfall whose plunge lands inside the lagoon (its foam rings are the lagoon's to print). */
+export function lagoonPlunge(lagoon: KoiLagoon, falls: HarbourLayout["waterfalls"]): [number, number] | null {
+  for (const f of falls ?? []) {
+    const [x, , z] = f.bottom;
+    if (Math.hypot((x - lagoon.x) / lagoon.rx, (z - lagoon.z) / lagoon.rz) < 1) return [x, z];
+  }
+  return null;
 }
 
 /**
  * LIFE — the declared-decorative inhabitants of the archipelago: gulls beside the Pharos and over the Red Passage and
- * Stroll Garden, dolphins in the Red Passage, koi in the Koi Lagoon and tōrō-nagashi lanterns in Wreck Cove on an
- * anniversary. Nothing here carries or implies data. Honours reduced motion and the quality tier.
+ * Stroll Garden, dolphins in the Red Passage, the printed koi of the Koi Lagoon's still-water disc and tōrō-nagashi
+ * lanterns in Wreck Cove on an anniversary. Nothing here carries or implies data. Honours reduced motion and the tier.
  */
 export class LifeSystem implements WorldSystem {
   readonly name = "life";
@@ -68,7 +91,8 @@ export class LifeSystem implements WorldSystem {
   private covePerched = false;
   /** Phase 4: the archipelago's life (gulls, Red Passage dolphins, the lagoon's koi, the cove's lanterns) */
   private initialized = false;
-  private koi: Koi | null = null;
+  private lagoon: KoiLagoonSurface | null = null;
+  private removeLagoonScope: (() => void) | null = null;
   private toro: ToroNagashi | null = null;
   private toroWait = 0;
   /** dev `?toro=1`: preview the anniversary lanterns without faking a death date */
@@ -79,6 +103,8 @@ export class LifeSystem implements WorldSystem {
     const svc: LifeService = {
       get wind() { return sys.wind; },
       get windTo() { return sys.windTo; },
+      get koiRipples() { return sys.lagoon?.ripples ?? NO_RIPPLES; },
+      get toro() { return sys.toroState(); },
     };
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- the service getters read live state
     const sys = this;
@@ -112,10 +138,20 @@ export class LifeSystem implements WorldSystem {
     }, mats, new URLSearchParams(location.search).get("dolphins"));
     this.group.add(this.dolphins.mesh);
 
-    // koi: a dozen gliding in the Stroll Garden's Koi Lagoon (the garden island's hole in the coast)
+    // the Koi Lagoon (the garden island's hole in the coast): one opaque printed still-water disc with its eight koi,
+    // their floor shadows and rings, over the sea's swell (P2-02); its HB_LITE program follows the tier
     const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
     const lagoon = hole ? lagoonFrom(hole, sea) : null;
-    if (lagoon) { this.koi = new Koi(lagoon, mats); this.group.add(this.koi.mesh); }
+    if (lagoon) {
+      const u = ctx.uniforms;
+      this.lagoon = new KoiLagoonSurface(lagoon, {
+        sea: ocean?.shared ?? null, world: { uNight: u.uNight, uSunDir: u.uSunDir },
+        plunge: lagoonPlunge(lagoon, layout.waterfalls), lite: this.quality?.tier === "low",
+      });
+      this.group.add(this.lagoon.mesh);
+      const scopes = ctx.tierScopes, surface = this.lagoon;
+      if (scopes) { scopes.add(surface); this.removeLagoonScope = () => { scopes.delete(surface); }; }
+    }
 
     // tōrō-nagashi: lanterns adrift on Wreck Cove's water (its bay inside the horns) on a dead coin's anniversary
     // (hidden, count 0, otherwise)
@@ -127,6 +163,17 @@ export class LifeSystem implements WorldSystem {
       this.group.add(this.toro.mesh);
     }
     ctx.scene.add(this.group);
+  }
+
+  /**
+   * The tōrō-nagashi as the ambience layer reads them. The drift clock and the release times are read structurally so
+   * this compiles before and after the lanterns expose them (fallbacks: the private drift clock, no releases).
+   */
+  private toroState(): ToroState | undefined {
+    const toro = this.toro;
+    if (!toro) return undefined;
+    const live = toro as unknown as { clock?: number; t?: number; releasedAtSec?: readonly number[] };
+    return { count: toro.count, clock: live.clock ?? live.t ?? 0, releasedAtSec: live.releasedAtSec ?? [] };
   }
 
   /** The live wind: strength from the sky (DEWS, smoothed), direction from the sim (+ the way the hulls lie). */
@@ -159,7 +206,7 @@ export class LifeSystem implements WorldSystem {
     const level = ctx.services.get("weather")?.state.level ?? null;
     const calm = level !== null && level < 1.5 && (ctx.services.get("readings")?.fog ?? 0) < 0.05;
     this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"));
-    this.koi?.update(dt, moving);
+    this.lagoon?.update(dt, moving);
     if (this.toro) {
       // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)
       this.toroWait -= dt;
@@ -182,9 +229,10 @@ export class LifeSystem implements WorldSystem {
   dispose(ctx: EngineContext): void {
     ctx.scene.remove(this.group);
     ctx.services.delete("life");
+    this.removeLagoonScope?.(); this.removeLagoonScope = null;
     this.gulls?.dispose(); this.dolphins?.dispose();
-    this.koi?.dispose(); this.toro?.dispose();
-    this.gulls = null; this.dolphins = null; this.koi = null; this.toro = null;
+    this.lagoon?.dispose(); this.toro?.dispose();
+    this.gulls = null; this.dolphins = null; this.lagoon = null; this.toro = null;
     this.initialized = false;
   }
 }

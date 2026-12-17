@@ -1,6 +1,5 @@
 import { GLSL_BUMP, GLSL_NOISE, GLSL_PATTERNS } from "./shaders/patterns";
 import type { EngineContext } from "../engine/types";
-import { GLSL_POND } from "./shaders/pond";
 import { GLSL_INK, GLSL_ENV, GLSL_POOL, GLSL_AO, skyIblUniforms } from "./shaders/lighting";
 import { liteShadow } from "./shaders/shadow";
 import { GLSL_LEAF_FALL, GLSL_SEASON } from "./shaders/season";
@@ -470,7 +469,7 @@ export class HarbourMaterials {
       // winter / late-autumn bare crowns discard: compiled in only when the calendar can need it
       shader.defines = { ...shader.defines, ...shaderFeatureDefines(features) };
       if (features.lite) shader.fragmentShader = patch(shader.fragmentShader, "#include <shadowmap_pars_fragment>", liteShadow(), { id: "world.lite-shadow" });
-      shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${GLSL_NOISE}\n${GLSL_LEAF_FALL}\n${GLSL_PATTERNS}\n${GLSL_BUMP}\n${GLSL_ENV}\n${GLSL_POOL}\n${GLSL_AO}\n${CLOUD_SHADOW_GLSL}\n${GLSL_SEASON}\n${AERIAL_GLSL}\n${RUNUP_GLSL}\n${BEAM_LIGHT_GLSL}\n${LANDMARK_HOVER_GLSL}\n${METAL_GLSL}\n${GLSL_INK}\n${GLSL_POND}`, { id: "world.10.common" });
+      shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${GLSL_NOISE}\n${GLSL_LEAF_FALL}\n${GLSL_PATTERNS}\n${GLSL_BUMP}\n${GLSL_ENV}\n${GLSL_POOL}\n${GLSL_AO}\n${CLOUD_SHADOW_GLSL}\n${GLSL_SEASON}\n${AERIAL_GLSL}\n${RUNUP_GLSL}\n${BEAM_LIGHT_GLSL}\n${LANDMARK_HOVER_GLSL}\n${METAL_GLSL}\n${GLSL_INK}`, { id: "world.10.common" });
       shader.fragmentShader = patch(shader.fragmentShader, "#include <color_fragment>", `
   vec3 hbVc = vec3(1.0);
   #if defined( USE_COLOR_ALPHA )
@@ -501,11 +500,8 @@ export class HarbourMaterials {
       #endif
     #endif
   }
-  float hbReflection = 0.0;
   #if !defined(HB_FLEET) && !defined(HB_VEG_INSTANCED)
-    if (hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) > 0.5) {
-      diffuseColor.rgb = hbPond(vHbWorld, hbSdW, hbReflection);
-    } else if (hbIs(hbPid, 7.0) > 0.5 && hbMetalKind(hbPid, hbVc) < 0.5) {
+    if (hbIs(hbPid, 7.0) > 0.5 && hbMetalKind(hbPid, hbVc) < 0.5) {
       // Leave the upper terraces in clay. Retain the lower roofs' baked occlusion in the blue-grey tile.
       vec3 slate = vec3(0.33, 0.52, 0.57) * hbLuma(diffuseColor.rgb);
       diffuseColor.rgb = mix(slate, diffuseColor.rgb, smoothstep(16.0, 31.0, vHbWorld.y));
@@ -566,7 +562,7 @@ export class HarbourMaterials {
     if (hbLeafPid(hbPid) > 0.5) {
       outgoingLight += hbFoliageSSS(diffuseColor.rgb, hbNw, hbVw, uHbSunDir, uHbSunColor, hbOcc, hbCs, hbSnow, uNight);
     }
-    outgoingLight += diffuseColor.rgb * hbPool(vHbWorld, hbNw) + vec3(1.0, 0.36, 0.068) * hbReflection;
+    outgoingLight += diffuseColor.rgb * hbPool(vHbWorld, hbNw);
     vec3 hbFire = hbPharosFire(vHbWorld, hbNw);
     outgoingLight += diffuseColor.rgb * (hbBeamLight(vHbWorld, hbNw) * hbOcc + hbFire);
     outgoingLight += max(diffuseColor.rgb, vec3(0.12)) * uNightLift * hbOcc * (0.6 + 0.4 * max(hbNw.y, 0.0)) * (1.0 - metalnessFactor * 0.72);
