@@ -1,5 +1,6 @@
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2, Vec3 } from "../layout/types";
+import type { KoiRipple } from "../life/koi";
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { TITANS } from "../fleet/titans";
 import { FRONT_HERE, FRONT_MIN, targetsForLevel } from "../weather/director";
@@ -424,6 +425,8 @@ export class Feeder {
   private lastCivicKind: "mint" | "burn" = "burn";
   /** the next sparse Mint/Burn ripple (wall seconds) */
   private nextCivicAt = 0;
+  private lastKoiRippleT0: number | null = null;
+  private nextKoiAt = -Infinity;
   /** each hull's last distance from the listener (passing hulls), its last-seen generation, and the recent passes' times */
   private passD = new Map<string, number>();
   private readonly passGenMap = new Map<string, number>();
@@ -456,7 +459,8 @@ export class Feeder {
     const lo = L?.camera.minDistance ?? 90, hi = L?.camera.maxDistance ?? 1150;
     const zoom = Math.max(0, Math.min(1, (ctx.rig.distance - lo) / (hi - lo)));
     const fog = ctx.services.get("readings")?.fog ?? 0;
-    const wind = ctx.services.get("life")?.wind ?? 0.35;
+    const life = ctx.services.get("life");
+    const wind = life?.wind ?? 0.35;
     const weather = ctx.services.get("weather");
     const wetU = (ctx.uniforms as unknown as { uWetness?: { value: number } }).uWetness?.value ?? 0;
     const model = ctx.services.get("model");
@@ -613,6 +617,21 @@ export class Feeder {
     inputs.nextBeamAt = this.nextBeamSec ?? (Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null);
     amb.set(inputs);
     this.last = inputs;
+    // The swim clock can restart. Seed silently and consume even suppressed rings so they never replay.
+    const rings = life?.koiRipples;
+    if (!rings) this.lastKoiRippleT0 = null;
+    let newest: KoiRipple | undefined;
+    for (const ring of rings ?? []) {
+      if (Number.isFinite(ring.t0) && (!newest || ring.t0 > newest.t0)) newest = ring;
+    }
+    if (newest) {
+      const previous = this.lastKoiRippleT0;
+      this.lastKoiRippleT0 = newest.t0;
+      if (previous !== null && newest.t0 > previous && !reduced && amb.active !== false && now >= this.nextKoiAt) {
+        this.nextKoiAt = now + 6.5;
+        amb.triggerKoiRipple?.(L ? this.place(newest.x, newest.z, 120).pan : 0);
+      }
+    }
     this.listen();
     if (L) this.passing(amb, !!inputs.reduced);
     this.frontThunder(amb, weather?.state?.front, !!inputs.reduced);

@@ -49,6 +49,39 @@ function place(ctx: EngineContext, x: number, y: number, z: number): void {
 }
 
 describe("sound feed: independent sea and weather truth", () => {
+  it("seeds live koi rings silently and consumes resets, repeats and suppressed rings without replay", () => {
+    const { feeder, services, amb, ctx } = world();
+    place(ctx, 0, 10, 0);
+    const ripple = vi.fn();
+    amb.triggerKoiRipple = ripple;
+    const motion = { reduced: false };
+    services.set("motion", motion as unknown as ServiceMap["motion"]);
+    const tick = (at: number, ...births: number[]) => {
+      (amb.ac as { currentTime: number }).currentTime = at;
+      const koiRipples = births.map((t0) => ({ t0, x: 40, z: 0, pigment: 0 }));
+      services.set("life", { koiRipples } as unknown as ServiceMap["life"]);
+      feeder.feed(0);
+    };
+    tick(0);
+    tick(1, 10, 7);
+    tick(2, 10);
+    expect(ripple).not.toHaveBeenCalled();
+    tick(3, 18);
+    expect(ripple).toHaveBeenCalledWith(0.5);
+    tick(4);
+    tick(9.49, 26);
+    tick(10, 26);
+    motion.reduced = true;
+    tick(18, 34);
+    motion.reduced = false;
+    tick(19, 34);
+    tick(20, 2);
+    expect(ripple).toHaveBeenCalledTimes(1);
+    tick(21, 11);
+    expect(ripple).toHaveBeenCalledTimes(2);
+    feeder.dispose();
+  });
+
   it("feeds both idle attention tiers: 3–4 min and 10–20 min", () => {
     const { feeder } = world();
     expect(feeder.feed(0)).toMatchObject({ attention: 1, deepAttention: 1 });

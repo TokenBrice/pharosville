@@ -150,7 +150,7 @@ export interface AmbienceInputs {
   townBack: number;
   /** the visitor's attention 1 … 0 after a few idle minutes (the ten-minute settle: quieter, sparser) */
   attention: number;
-  /** the deeper attention tier 1 … 0 after ten to twenty idle minutes (the second −3 dB settle) */
+  /** the deeper attention tier 1 … 0 after ten to twenty idle minutes (the second −1.5 dB settle) */
   deepAttention: number;
   /**
    * TRUE staleness: the stale-data fog has risen (≥ 0.35) or the stablecoin truth itself is stale (never "not
@@ -247,7 +247,7 @@ export const BED_TRIM = BED_NOISE_RMS / POOL_NOISE_RMS;
  * the Music's DEFAULT_MASTER_GAIN, calibrated against the ambience over 180–240 s.)
  */
 export const MUSIC_TRIM = 1;
-/** The ambience's output trim (+0.8 dB): the calm scene sits at ≈ −32.2 LUFS, inside −33 ± 1.5. */
+/** The ambience's output trim (+1.3 dB) for the −39 LUFS calm scene. */
 export const AMBIENCE_TRIM_DB = 1.3;
 export const AMBIENCE_TRIM = dbToGain(AMBIENCE_TRIM_DB);
 /**
@@ -296,7 +296,7 @@ export function dgaHz(hz: number): number {
 }
 
 /**
- * The idle settle: after 3–4 min unwatched the whole mix eases down 3 dB, and after 10–20 min a further 3 dB;
+ * The idle settle: after 3–4 min unwatched the whole mix eases down 1.5 dB, and after 10–20 min a further 1.5 dB;
  * it always breathes a slow ±1.5 dB (two incommensurate swells, 2.5 and ~3.9 min) so the scene never sits
  * stationary. In dB.
  */
@@ -305,11 +305,11 @@ export function settleDb(attention: number, t: number, phase = 0, deepAttention 
   return settleTierDb(attention, deepAttention) + 1.5 * breath;
 }
 
-/** The settle's two idle tiers alone (dB, without the breath): 0, −3 or −6 (and anything between). */
+/** The settle's two idle tiers alone (dB, without the breath): 0, −1.5 or −3 (and anything between). */
 export function settleTierDb(attention: number, deepAttention = 1): number {
   const a = Math.max(0, Math.min(1, Number.isFinite(attention) ? attention : 1));
   const d = Math.max(0, Math.min(1, Number.isFinite(deepAttention) ? deepAttention : 1));
-  return -3 * (1 - a) - 3 * (1 - d) + 0;   // + 0: full attention is +0 dB, never −0
+  return -1.5 * (1 - a) - 1.5 * (1 - d) + 0;   // + 0: full attention is +0 dB, never −0
 }
 
 /** The settle's glide: any input blooms it back (τ 2 s), an idle tier tapers it slowly (τ 8 s), the breath 0.5 s. */
@@ -411,7 +411,7 @@ const KIND: Readonly<Record<ClipKind, KindSpec>> = {
   thunder: { bus: "cue", lane: "world", priority: 2.5, gain: 0.55, sudden: true },
   rumble: { bus: "cue", lane: "world", priority: 2.5, gain: 0.6, f0: 50, sudden: true },
   cicada: { bus: "ambience", lane: "world", priority: 2, gain: 0.07 },
-  rustle: { bus: "ambience", lane: "world", priority: 1, gain: 0.18 },
+  rustle: { bus: "ambience", lane: "world", priority: 1, gain: 0.05 },
   mallet: { bus: "ambience", lane: "world", priority: 1, gain: 0.18 },
   nightjar: { bus: "ambience", lane: "world", priority: 2, gain: 0.08 },
   tolling: { bus: "cue", lane: "ceremonial", priority: 3, gain: 0.07, f0: TOLL_D2, sudden: true },
@@ -841,7 +841,7 @@ export class Ambience {
     const I = this.inputs, { zoom, wind, fog, night, storm } = I;
     const near = clamp01(1 - zoom);
     const s = I.seaAvailable ? clamp01((I.sea[0] - 0.1) / 0.75) : 0;
-    // the settle: the mix eases down and thins after a few idle minutes, then a further 3 dB after ten to twenty
+    // the settle: the mix eases down and thins after a few idle minutes, then a further 1.5 dB after ten to twenty
     // minutes. Only the breath-free TIER steers the glide: any input brings it back with a ~2 s bloom (τ 2.0 s),
     // an idle tier tapers slowly (τ 8.0 s), and the ±1.5 dB breath alone moves at 0.5 s. The same settle reaches
     // the music once, through the graph's music-bus trim (the music applies no idle cut of its own).
@@ -897,7 +897,9 @@ export class Ambience {
     const N = this.next;
     // ---- the swell: one wave per period, in sets; the shore, the laps and the bell buoy answer it. A wave
     // whose wash is still being synthesised waits for it (E32), with its laps and bell: never spent unheard
-    const surf = gardenSurfGain(I.garden);
+    const nightGain = dbToGain(-3 * clamp01(night));
+    const lapGain = point * nearField * nightGain;
+    const surf = nightGain * gardenSurfGain(I.garden);
     const calm = s < 0.25; // the two low-swell sea states, independent of DEWS
     const waveAt = !this.swells && !calm ? this.born + 1.5 : N.wave;
     if (waveAt < ahead) {
@@ -915,7 +917,7 @@ export class Ambience {
         if (I.seaAvailable && r() < 0.6 + 0.3 * s) this.play("shore", at + 0.8 + r() * 2.4, 0.3 * wash * (0.6 + 0.4 * r()), r() * 1.6 - 0.8, (0.9 + r() * 0.12) * deep, Math.min(1, dist + 0.15), I.shoreBack);
         // a cluster of laps as the swell runs through the moorings (darker by the Cove)
         const laps = 2 + Math.floor(r() * 3);
-        for (let k = 0; k < laps; k++) this.play("lap", at + 0.9 + k * (0.22 + r() * 0.5), (0.5 + 0.5 * r()) * size * point * nearField, r() * 1.6 - 0.8, 0.85 + r() * 0.3, clamp01(1 - I.harbour + 0.3 * I.cove));
+        for (let k = 0; k < laps; k++) this.play("lap", at + 0.9 + k * (0.22 + r() * 0.5), (0.5 + 0.5 * r()) * size * lapGain, r() * 1.6 - 0.8, 0.85 + r() * 0.3, clamp01(1 - I.harbour + 0.3 * I.cove));
         // the bell buoy rolls with the same swell; the arrival rings it on the second swell
         if (at - this.born < ARRIVAL ? swell === 2 : r() < 0.3 * thin) {
           const t1 = at + 1 + r(), rate1 = 0.99 + r() * 0.02;
@@ -931,7 +933,7 @@ export class Ambience {
     // stray laps between the swells (the arrival's first sound: one waits for its clip rather than pass unheard)
     if (N.lap < ahead) {
       const at = Math.max(N.lap, now);
-      if (this.play("lap", at, (0.25 + 0.4 * r()) * point * nearField, r() * 1.8 - 0.9, 0.8 + r() * 0.4, clamp01(1 - I.harbour + 0.3 * I.cove))) {
+      if (this.play("lap", at, (0.25 + 0.4 * r()) * lapGain, r() * 1.8 - 0.9, 0.8 + r() * 0.4, clamp01(1 - I.harbour + 0.3 * I.cove))) {
         N.lap = at + (0.7 + r() * (2.6 - s * 1.2)) / thin;
       }
     }
@@ -967,7 +969,7 @@ export class Ambience {
     // twilight cicadas, now and then, from the trees
     if (cicadas > 0.01) {
       if (N.cicada < ahead) {
-        const at = Math.max(N.cicada, now), lvl = 0.8 * cicadas * hush, pan = I.treesPan * 0.4 + r() * 0.6 - 0.3, rate = 0.97 + r() * 0.06;
+        const at = Math.max(N.cicada, now), lvl = 0.8 * cicadas * hush * dbToGain(-16 * clamp01(night)), pan = I.treesPan * 0.4 + r() * 0.6 - 0.3, rate = 0.97 + r() * 0.06;
         this.event("cicada", "scenery", at, (t) => { this.play("cicada", t, lvl, pan, rate, 1 - I.trees); }, { clip: "cicada", wait: 2 });
         N.cicada = at + (18 + r() * 30) / thin;
       }
@@ -984,7 +986,7 @@ export class Ambience {
     if (rustle > 0.01) {
       if (N.rustle < ahead) {
         const at = Math.max(N.rustle, now);
-        this.play("rustle", at, 0.5 + 0.5 * r(), I.treesPan * 0.4 + r() * 1.4 - 0.7, 0.9 + r() * 0.2, 1 - I.land);
+        this.play("rustle", at, nightGain * (0.5 + 0.5 * r()), I.treesPan * 0.4 + r() * 1.4 - 0.7, 0.9 + r() * 0.2, 1 - I.land);
         N.rustle = at + (2 + r() * 6) / (0.5 + wind);
       }
     } else N.rustle = Math.max(N.rustle, now + 2);
@@ -1253,6 +1255,14 @@ export class Ambience {
     this.chime(t, dgaHz(freqHz), LAMP_GAIN * v, p, [[1, 1]], 1.6, "world", 2);
   }
 
+  /** Two lightly struck water modes, one world voice through the ambience gate even with music off. */
+  triggerKoiRipple(pan = 0): void {
+    const garden = clamp01(this.inputs.garden);
+    if (!this.active || this.inputs.reduced || garden < 0.15) return;
+    this.chime(this.ac.currentTime, D4 * 2, 0.032 * garden, clampPan(pan), [[1, 1], [2, 0.25]], 0.6, "world", 0.6,
+      { destination: this.ambIn, attack: 0.008, detunes: [0] });
+  }
+
   /** A mint's (rising D → A) or a burn's (falling A → D) ripple: the music's when loaded, else two soft chimes. */
   civicRipple(kind: "mint" | "burn", pan: number, level: number): void {
     if (this.disposed || this.paused) return;
@@ -1266,10 +1276,13 @@ export class Ambience {
   }
 
   /**
-   * A live struck chime (0 B PCM) into the cue bus: each partial [ratio, gain] an unari beating pair decaying over
+   * A live struck chime (0 B PCM), by default an unari beating pair per mode on the cue bus, decaying over
    * `t60` / ratio, placed at `pan`, admitted to the pool's `lane`. False when nothing sounded.
    */
-  private chime(at: number, hz: number, level: number, pan: number, partials: ReadonlyArray<readonly [number, number]>, t60: number, lane: VoiceLane, priority: number): boolean {
+  private chime(
+    at: number, hz: number, level: number, pan: number, partials: ReadonlyArray<readonly [number, number]>,
+    t60: number, lane: VoiceLane, priority: number, options?: { destination: AudioNode; attack: number; detunes: readonly number[] },
+  ): boolean {
     if (this.disposed || !(level > 0) || !(hz > 0)) return false;
     const ac = this.ac, t = Math.max(at, ac.currentTime), stopAt = t + t60 + 0.005;
     const out = ac.createGain(), pn = ac.createStereoPanner(), srcs: OscillatorNode[] = [], nodes: AudioNode[] = [out, pn];
@@ -1277,13 +1290,14 @@ export class Ambience {
     out.gain.setValueAtTime(level, t + t60 - 0.1);
     out.gain.linearRampToValueAtTime(0, t + t60);
     pn.pan.value = place({ pan, distanceNorm: 0, f0Hz: hz, panScale: this.engine.graph.panScale }).pan;
-    out.connect(pn).connect(this.cueGate);
-    for (const [r, g] of partials) for (const d of [-0.35, 0.35]) {
+    out.connect(pn).connect(options?.destination ?? this.cueGate);
+    const attack = options?.attack ?? 0.004, detunes = options?.detunes ?? [-0.35, 0.35];
+    for (const [r, g] of partials) for (const d of detunes) {
       const o = ac.createOscillator(), e = ac.createGain();
       o.frequency.value = hz * r + d * Math.sqrt(r);
       e.gain.setValueAtTime(0, t);
-      e.gain.linearRampToValueAtTime(g / 2, t + 0.004);
-      e.gain.setTargetAtTime(0, t + 0.004, t60 / r / 6.908);
+      e.gain.linearRampToValueAtTime(g / detunes.length, t + attack);
+      e.gain.setTargetAtTime(0, t + attack, t60 / r / 6.908);
       o.connect(e).connect(out);
       o.start(t); o.stop(stopAt);
       srcs.push(o); nodes.push(e);
@@ -1416,7 +1430,8 @@ export class Ambience {
    */
   beamPass(peak: number, pan = 0, period = 12, at = this.ac.currentTime + 0.05): void {
     if (this.disposed || this.paused || this.inputs.reduced || !(peak > 1e-4)) return;
-    const level = Math.min(BREATH_PEAK, peak) * settleRate(this.inputs.attention);
+    // The beam bypasses the ambience bus and its reach mapping already lifts it at night.
+    const level = Math.min(BREATH_PEAK, peak) * settleRate(this.inputs.attention) * dbToGain(-8 * clamp01(this.inputs.night));
     if (this.beds) this.beds.triggerBeamBreath(level, pan, period, at);
     else this.pendingBeam = { peak: level, pan, period, at };
   }
