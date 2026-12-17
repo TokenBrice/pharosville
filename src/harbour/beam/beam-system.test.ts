@@ -411,6 +411,16 @@ describe("P2-09 the unified ink ribbon (v3 smoke)", () => {
     }
   });
 
+  it("keeps the Pharos stroke's own treatment: civic-only lighting, arc and terminator terms switch off at uKarakusa > 0.5", () => {
+    expect(WB_RIBBON_PHAROS.karakusa).toBeGreaterThan(0.5);
+    // every civic-only term is a uniform mix by civ (0 on the Pharos), never a #define or a second program
+    expect(INK_RIBBON_VERT).toContain("float civ = 1.0 - step(0.5, uKarakusa);");
+    expect(INK_RIBBON_VERT).toContain("mix(ease, s, 0.45 * civ)");
+    expect(INK_RIBBON_VERT).toContain("float yaw = civ * 0.24 * (aSeed.y - 0.5);");
+    expect(INK_RIBBON_VERT).toContain("vLit = position.x * mix(lit, edge * (0.6 + 0.3 * abs(lit)), civ);");
+    expect(INK_RIBBON_FRAG).toContain("mix(0.07, 0.2, step(0.5, uKarakusa))");
+  });
+
   it("compiles the Pharos plume as the ONE shared program (cache key, source), karakusa on the Pharos only, v2 untouched", () => {
     const v2 = make(false), v3 = make(true);
     const m3 = plumeOf(v3).material, m2 = plumeOf(v2).material;

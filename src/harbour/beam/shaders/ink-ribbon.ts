@@ -27,43 +27,66 @@ uniform vec4 uWind;          // xy downwind (x, z), z strength 0..1
 uniform vec4 uRibbonShape;   // x rise (m), y downwind drift (m), z early lean, w S-sway (m)
 uniform vec4 uRibbonWidth;   // x root half-width (m), y crown half-width (m), z companion spread (m), w eastward crosswind bias
 uniform float uRibbonGrain;  // metres per carved lobe (a per-site constant)
-varying vec2 vUv;            // x across (-1..1), y along the spine (0 the flue .. 1 the tail)
+uniform float uKarakusa;     // > 0.5 the Pharos; below it the civic smoke (its own steadier stroke, same program)
+varying vec2 vUv;            // x across (-1..1), y along the strip (0 the flue .. 1 its own tail, the companion's too)
 varying float vLit;          // across, signed toward the lit (screen-up) edge
 varying float vFlow;         // along the stroke (m), scrolling up with the flow
 varying float vHalfW;        // the stroke's half-width here (m)
 varying vec4 vSeed;
 varying vec3 vWp;
-vec3 inkRibbonSpine(float s, vec2 dir, vec2 side, float lead) {
+// the unswayed arc: a rise the crosswind lays over into a long arc. The civic smoke (civ 1) keeps climbing late (its rise
+// half linear) and each flue rises and drifts a little its own way (by seed), so neighbouring flues never run as rulers.
+vec3 inkRibbonArc(float s, vec2 dir, float civ) {
   float w = uWind.z;
-  float rise = uRibbonShape.x * (1.0 - 0.35 * w) * (1.0 - exp(-2.3 * s)) / (1.0 - exp(-2.3));
-  float drift = uRibbonShape.y * ((0.25 + w) * s * s + (0.08 + uRibbonShape.z) * s);
+  float ease = (1.0 - exp(-2.3 * s)) / (1.0 - exp(-2.3));
+  float riseK = 1.0 + civ * 0.16 * (aSeed.y - 0.5);
+  float driftK = 1.0 + civ * 0.3 * (aSeed.w - 0.5);
+  float rise = uRibbonShape.x * riseK * (1.0 - 0.35 * w) * mix(ease, s, 0.45 * civ);
+  float drift = uRibbonShape.y * driftK * ((0.25 + w) * s * s + (0.08 + uRibbonShape.z) * s);
+  return aOrigin + vec3(dir.x * drift, rise, dir.y * drift);
+}
+vec3 inkRibbonSpine(float s, vec2 dir, vec2 side, float lead, float civ) {
   // the Hiroshige S: opposed lobes rolling up the stroke (at half the flow), swelling with height
   float ph = 6.2831 * (1.1 * s - 0.5 * uRibbonFlow.x + aSeed.y);
   float sway = uRibbonShape.w * (0.15 + s) * (sin(ph) + 0.3 * sin(0.47 * ph + 6.2831 * aSeed.w)) * (aSeed.w < 0.5 ? -1.0 : 1.0);
   // a companion leans off the lead as it climbs
   sway += (1.0 - lead) * (aSeed.z - 0.5) * 2.0 * uRibbonWidth.z * s;
-  return aOrigin + vec3(dir.x * drift, rise, dir.y * drift) + vec3(side.x, 0.0, side.y) * sway;
+  return inkRibbonArc(s, dir, civ) + vec3(side.x, 0.0, side.y) * sway;
 }
 void main() {
   float lead = step(aSeed.x, 0.001);
-  // a companion is thinner and ends lower than the lead
+  float civ = 1.0 - step(0.5, uKarakusa);
+  // a companion is thinner and ends lower than the lead (s places it; position.y still runs 0..1 along its own strip)
   float s = position.y * mix(0.66 + 0.22 * aSeed.z, 1.0, lead);
   vec2 dir = normalize(uWind.xy + vec2(uRibbonWidth.w, 0.0) + vec2(1e-4, 0.0));
+  // each civic flue's drift heading turns a few degrees its own way
+  float yaw = civ * 0.24 * (aSeed.y - 0.5);
+  dir = vec2(dir.x * cos(yaw) - dir.y * sin(yaw), dir.x * sin(yaw) + dir.y * cos(yaw));
   vec2 side = vec2(-dir.y, dir.x);
-  vec3 p = inkRibbonSpine(s, dir, side, lead);
-  vec3 tng = inkRibbonSpine(s + 0.02, dir, side, lead) - p;
-  vec3 acr = cross(tng, cameraPosition - p);
+  vec3 p = inkRibbonSpine(s, dir, side, lead, civ);
+  vec3 tng = inkRibbonSpine(s + 0.02, dir, side, lead, civ) - p;
+  vec3 toCam = cameraPosition - p;
+  vec3 acr = cross(tng, toCam);
   acr /= max(length(acr), 1e-4);
   float len = uRibbonShape.x + 0.5 * uRibbonShape.y;
   vFlow = s * len - uRibbonFlow.y;
   float hw = mix(uRibbonWidth.x, uRibbonWidth.y, pow(s, 0.85)) * mix(0.52 + 0.14 * aSeed.z, 1.0, lead);
   // soft billows riding the flow (the carved lobes sit on them); the root pinches into the flue
   hw *= (1.0 + 0.16 * sin(6.2831 * vFlow / (2.4 * uRibbonGrain) + 6.2831 * aSeed.z)) * (0.3 + 0.7 * smoothstep(0.0, 0.14, s));
+  // where the stroke turns end-on to the eye the across vector spins: taper the strip there so it never fans or folds
+  float endOn = abs(dot(tng / max(length(tng), 1e-5), toCam / max(length(toCam), 1e-3)));
+  hw *= 1.0 - 0.85 * smoothstep(0.72, 0.96, endOn);
   vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
   vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-  vLit = position.x * clamp((dot(acr, camUp) + 0.3 * dot(acr, camRight)) * 3.0, -1.0, 1.0);
+  float lit = clamp((dot(acr, camUp) + 0.3 * dot(acr, camRight)) * 3.0, -1.0, 1.0);
+  // the civic smoke's light is a stable signed gradient across the stroke: one lit edge for the whole strip (the edge
+  // on the outside of its upper arc, screen-up), never a sign that flips with the local slope (no ladder of tones)
+  vec3 a0 = inkRibbonArc(0.5, dir, civ), a1 = inkRibbonArc(1.0, dir, civ);
+  vec3 acrU = cross(a1 - a0, cameraPosition - 0.5 * (a0 + a1));
+  float edge = dot(acrU, camUp) + 0.3 * dot(acrU, camRight) >= 0.0 ? 1.0 : -1.0;
+  vLit = position.x * mix(lit, edge * (0.6 + 0.3 * abs(lit)), civ);
   vec3 wp = p + acr * position.x * hw;
-  vUv = vec2(position.x, s);
+  vUv = vec2(position.x, position.y);
   vHalfW = hw;
   vSeed = aSeed;
   vWp = wp;
@@ -119,7 +142,8 @@ void main() {
   float dry = texture2D(uNoise, vec2(x * 0.6 + vSeed.x * 3.7 + vSeed.y, vFlow * 0.011)).g + 0.12 - 0.7 * tail;
   float aaH = fwidth(dry) + 1e-3;
   // ---- three flat tones on a wavy terminator: the sunlit crest, the belly, a narrow shadow core along the lower edge
-  float term = vLit + 0.12 + 0.2 * sin(6.2831 * (sc * 0.37 + vSeed.w)) + (n - 0.5) * 0.3;
+  // (the civic smoke, uKarakusa < 0.5: a gentler periodic swing, so the terminator wavers instead of switching whole lobes)
+  float term = vLit + 0.12 + mix(0.07, 0.2, step(0.5, uKarakusa)) * sin(6.2831 * (sc * 0.37 + vSeed.w)) + (n - 0.5) * mix(0.2, 0.3, step(0.5, uKarakusa));
   float aaT = fwidth(term) + 1e-3;
   float crest = smoothstep(-aaT, aaT, term);
   float core = 1.0 - smoothstep(-0.58 - aaT, -0.58 + aaT, term);

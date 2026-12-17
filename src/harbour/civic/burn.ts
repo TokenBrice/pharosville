@@ -56,6 +56,15 @@ export function plumeWind(windTo: readonly [number, number], wind: number, lee: 
   return { to: [x / l, z / l], k: Math.max(wind, 0.55) };
 }
 
+/**
+ * The Burn plume's sculpted shape at work level `s` (0..1.4) and Burn dominance `dom` (0..1): rise, girth and drift (m).
+ * v3 remediation: a slimmer crown and a shorter downwind run under a taller climb, so the plume (turned seaward, toward
+ * the camera, by plumeWind) stays a rising tapered wisp instead of laying over flat toward the eye and folding into a fan.
+ */
+export function burnPlumeShape(s: number, dom: number): { rise: number; size0: number; size1: number; drift: number } {
+  return { rise: 30 + 20 * s + 14 * dom, size0: 2.6 + 1.0 * dom, size1: 6.0 + 3.5 * s + 2.5 * dom, drift: 15 + 9 * s };
+}
+
 export class BurnFurnace {
   readonly group = new THREE.Group();
   readonly flames: Flames;
@@ -170,7 +179,7 @@ export class BurnFurnace {
     const pw = plumeWind(windTo, wind, lee);
     const duskNight = THREE.MathUtils.smoothstep(night, 0.22, 0.88);
     this.smoke.update(dt, {
-      rate: 0.055 + 0.075 * s, rise: 24 + 18 * s + 14 * burnDom, size0: 2.8 + 1.2 * burnDom, size1: 8.0 + 5.0 * s + 3.5 * burnDom, drift: 28 + 18 * s,
+      rate: 0.055 + 0.075 * s, ...burnPlumeShape(s, burnDom),
       bend: lee ? 0.12 : 0,
       opacity: banked ? 0 : (0.26 + 0.31 * Math.min(1, s) + 0.14 * burnDom) * (1 - 0.16 * night), darkness: 0.24 + 0.56 * burnDom,
       under: this.underLight((this.woodblock ? this.under.set(INK_RIBBON_UNDER) : this.under.setRGB(1.0, 0.44, 0.13)).multiplyScalar((0.02 + 0.78 * duskNight) * fl * Math.min(1.15, s)), fireY),

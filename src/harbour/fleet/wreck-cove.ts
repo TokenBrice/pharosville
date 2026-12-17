@@ -669,12 +669,18 @@ export const TORO_INK_PAPERLESS = "uHbWbInk.y * (1.0 - step(0.5, vToroPaper)), 0
  * clock (frozen under reduced motion: the clock holds). uWbDetail: 4 strokes on High, 3 on Medium, none on Low. Each
  * stroke's finished luminance is at most TORO_REFLECT_CAP × uWbLadderRef (over-blended: never above max(sea, cap)).
  * Geometry: position.x across the bar (−1..1), position.y across its thickness (−1..1), position.z the stroke index.
+ * The shiver's phase is the lantern's own (gl_InstanceID), never its drifting position, so the bars sway smoothly as the
+ * lantern floats. Each bar holds at least TORO_REFLECT_MIN_PX projected pixels thick (uToroViewH: the live viewport
+ * height, projectionMatrix[1][1] the FOV factor, foreshortened by the view's elevation over the water), and the stack's
+ * pitch at least TORO_REFLECT_PITCH thicknesses, so a far cove still reads as separate horizontal strokes.
  */
 export const TORO_STROKES = 4;
+/** Each reflection bar's projected thickness floor (px) and the stack's centre-to-centre pitch (× the bar's thickness). */
+export const TORO_REFLECT_MIN_PX = 1.8, TORO_REFLECT_PITCH = 2.2;
 export const TORO_REFLECT_VERT = /* glsl */ `precision highp float;
 uniform mat4 modelMatrix, viewMatrix, projectionMatrix;
 uniform vec3 cameraPosition;
-uniform float uToroT, uWbDetail;
+uniform float uToroT, uWbDetail, uToroViewH;
 in vec3 position;
 in mat4 instanceMatrix;
 out vec2 vBar;
@@ -688,11 +694,18 @@ void main() {
   vec2 toCam = cameraPosition.xz - c.xz;
   toCam /= max(length(toCam), 1e-3);
   vec2 across = vec2(-toCam.y, toCam.x);
-  float seed = fract(sin(dot(c.xz, vec2(12.9898, 78.233))) * 43758.5453);
+  // the lantern's own seed (its instance), steady as it drifts: the bars shiver, never flicker
+  float seed = fract(sin(float(gl_InstanceID) * 12.9898 + 4.1414) * 43758.5453);
   float shiver = sin(uToroT * (1.7 + 0.6 * k) + 6.2831 * seed + 1.9 * k);
   float s = ${TORO_SCALE.toFixed(2)} * fade * on;
   float halfLen = s * (0.24 - 0.04 * k);
-  vec2 p = c.xz + toCam * s * (0.34 + 0.16 * k) + across * (position.x * halfLen + s * 0.045 * shiver) + toCam * position.y * s * 0.022;
+  // the projected pixel floor: metres per pixel at the lantern, along the water toward the camera (foreshortened)
+  float w = max((projectionMatrix * viewMatrix * vec4(c.xyz, 1.0)).w, 1e-3);
+  float elev = max(abs(normalize(cameraPosition - c.xyz).y), 0.2);
+  float mPerPx = w / max(projectionMatrix[1][1] * 0.5 * uToroViewH * elev, 1e-3);
+  float halfT = max(s * 0.022, 0.5 * ${TORO_REFLECT_MIN_PX.toFixed(2)} * mPerPx) * step(1e-4, s);
+  float pitch = max(s * 0.16, ${TORO_REFLECT_PITCH.toFixed(2)} * 2.0 * halfT);
+  vec2 p = c.xz + toCam * (s * 0.34 + pitch * k) + across * (position.x * halfLen + s * 0.045 * shiver) + toCam * position.y * halfT;
   gl_Position = projectionMatrix * viewMatrix * vec4(p.x, c.y + 0.03, p.y, 1.0);
   vBar = vec2(position.x, k);
   vFade = fade;
@@ -731,8 +744,12 @@ function toroReflectGeometry(): THREE.BufferGeometry {
 /** The lanterns: one instanced draw, plus their reflection strokes (one more), hidden (count 0) with no anniversary today. */
 export class ToroNagashi {
   readonly mesh: THREE.InstancedMesh;
-  /** The water-reflection strokes: a child of `mesh` (hidden with it), disposed with it. */
-  readonly reflection: THREE.InstancedMesh;
+  /**
+   * The water-reflection strokes: a SIBLING of `mesh`, never its child (the woodblock press hides every MRT solid, the
+   * lanterns included, during its Pass B overlay draw, and a child would vanish with them). The owner adds it beside
+   * `mesh` and removes it on dispose; it follows the lanterns' count, visibility and drift here.
+   */
+  readonly reflectMesh: THREE.InstancedMesh;
   readonly uniforms = { uToroGlow: { value: 0 }, uToroGold: { value: new THREE.Color(TORO_PIGMENTS.glow) } };
   private n = 0;
   private t = 0;
@@ -744,6 +761,8 @@ export class ToroNagashi {
   private readonly up = new THREE.Vector3(0, 1, 0);
   private readonly q0 = new THREE.Quaternion();
   private readonly uT = { value: 0 };
+  private readonly uViewH = { value: 1080 };
+  private readonly viewport = new THREE.Vector4();
 
   constructor(readonly site: ToroSite, material?: (hooks: { vertexHead: string; vertexPose: string; fragmentHead: string; emissive: string; uniforms: Record<string, THREE.IUniform> }) => THREE.Material) {
     const geo = toroGeometry();
@@ -776,29 +795,34 @@ export class ToroNagashi {
       glslVersion: THREE.GLSL3,
       vertexShader: TORO_REFLECT_VERT,
       fragmentShader: TORO_REFLECT_FRAG,
-      uniforms: { ...this.uniforms, ...press, uToroT: this.uT, uWbDetail: woodblockGlobals.uWbDetail },
+      uniforms: { ...this.uniforms, ...press, uToroT: this.uT, uWbDetail: woodblockGlobals.uWbDetail, uToroViewH: this.uViewH },
       transparent: true,
       depthWrite: false,
       blending: THREE.NormalBlending,
     });
-    this.reflection = new THREE.InstancedMesh(toroReflectGeometry(), reflect, TORO_MAX);
-    this.reflection.name = "cove-toro-reflection";
-    this.reflection.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.reflection.frustumCulled = false;
-    this.reflection.castShadow = false;
-    this.reflection.receiveShadow = false;
-    this.reflection.matrixAutoUpdate = false;
-    this.reflection.count = 0;
-    this.reflection.visible = false;
-    this.mesh.add(this.reflection);
+    this.reflectMesh = new THREE.InstancedMesh(toroReflectGeometry(), reflect, TORO_MAX);
+    this.reflectMesh.name = "cove-toro-reflection";
+    this.reflectMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.reflectMesh.frustumCulled = false;
+    this.reflectMesh.castShadow = false;
+    this.reflectMesh.receiveShadow = false;
+    this.reflectMesh.matrixAutoUpdate = false;
+    this.reflectMesh.count = 0;
+    this.reflectMesh.visible = false;
+    // the bars' pixel floor reads the live viewport (the canvas or the pass's render target) as they draw
+    this.reflectMesh.onBeforeRender = (renderer) => {
+      const h = renderer.getCurrentViewport(this.viewport).w;
+      if (h > 0) this.uViewH.value = h;
+    };
   }
 
   /** How many drift (0 hides the draws). */
   setCount(n: number): void {
     this.n = Math.max(0, Math.min(TORO_MAX, Math.floor(n)));
     this.mesh.count = this.n;
-    this.reflection.count = this.n;
+    this.reflectMesh.count = this.n;
     this.mesh.visible = this.n > 0;
+    if (!this.n) this.reflectMesh.visible = false;
     this.released.length = this.n;
     for (let i = 0; i < this.n; i++) this.released[i] = toroReleasedAt(this.site, i, this.t);
   }
@@ -816,7 +840,7 @@ export class ToroNagashi {
    */
   update(dt: number, moving: boolean, night: number, sea?: (x: number, z: number) => number, keepOff: ReadonlyArray<readonly [number, number, number]> = []): void {
     this.uniforms.uToroGlow.value = TORO_GLOW * THREE.MathUtils.smoothstep(night, 0.15, 0.7);
-    this.reflection.visible = this.n > 0 && this.uniforms.uToroGlow.value > 0 && woodblockGlobals.uWbDetail.value > 0.25;
+    this.reflectMesh.visible = this.n > 0 && this.uniforms.uToroGlow.value > 0 && woodblockGlobals.uWbDetail.value > 0.25;
     if (!this.n) return;
     if (moving) this.t += dt;
     this.uT.value = this.t;
@@ -839,16 +863,16 @@ export class ToroNagashi {
       // the reflection: unturned, on the water, its scale the lantern's fade (the program sizes the strokes)
       this.p.y = water;
       this.s.setScalar(fade + 1e-4);
-      this.reflection.setMatrixAt(i, this.m4.compose(this.p, this.q0, this.s));
+      this.reflectMesh.setMatrixAt(i, this.m4.compose(this.p, this.q0, this.s));
     }
     this.mesh.instanceMatrix.needsUpdate = true;
-    this.reflection.instanceMatrix.needsUpdate = true;
+    this.reflectMesh.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
-    this.mesh.remove(this.reflection);
-    this.reflection.geometry.dispose();
-    (this.reflection.material as THREE.Material).dispose();
+    this.reflectMesh.removeFromParent();
+    this.reflectMesh.geometry.dispose();
+    (this.reflectMesh.material as THREE.Material).dispose();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
   }

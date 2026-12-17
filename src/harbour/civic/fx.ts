@@ -250,12 +250,15 @@ export class Smoke {
    * v3: the look as one sculpted stroke. The puff sizes become the stroke's root and crown half-widths, the puff rate a
    * calm flow (integrated: a level that swells never jumps the stroke), the darkness a soot tint over the shared tones;
    * the ceiling is the ribbon's (0.16 × uWbLadderRef by night) and the opacity one printed layer (no puff stacking).
+   * The shared program gives the civic smoke (uKarakusa 0) a steady lit edge, a gentle terminator, a rise that keeps
+   * climbing late and a per-flue lean; the strip tapers wherever it turns end-on to the eye.
    */
   private updateRibbon(R: InkRibbonUniforms, dt: number, look: SmokeLook, windTo: readonly [number, number], wind: number, u: WorldUniforms, moving: boolean): void {
     const night = u.uNight.value;
     this.u.uWind.value.set(windTo[0], windTo[1], wind, 0);
     R.uRibbonShape.value.set(look.rise, look.drift, look.bend ?? 0, 0.35 * look.size1);
-    R.uRibbonWidth.value.set(0.45 * look.size0, 0.55 * look.size1, 0.5 * look.size1, 0);
+    // a slim crown and a close companion: the civic smoke stays one tapered rising wisp, never a wide flat fan
+    R.uRibbonWidth.value.set(0.45 * look.size0, 0.5 * look.size1, 0.32 * look.size1, 0);
     R.uRibbonFlow.value.copy(this.clock.advance(dt, moving, 0.6 * look.rate, look.rise + 0.5 * look.drift));
     const t = inkRibbonTones(this.tone, night, look.darkness);
     R.uRibbonLit.value.copy(t.lit);

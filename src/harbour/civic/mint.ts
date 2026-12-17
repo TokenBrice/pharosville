@@ -26,6 +26,8 @@ const MINT_GLOW = "#FF7A2A";
 /** v3 woodblock press forge-gold furnace & light amber (hue ~38°, safely outside ALARM_SCARLET_BAND). */
 export const MINT_GLOW_WB = "#EBB048";
 export const MINT_WORKERS = 12;
+/** v3 the Mint flues' metres per carved lobe (was 1.3: ~47 lobes packed a 28-segment stroke into a ladder). */
+export const MINT_SMOKE_GRAIN = 3.5;
 
 interface Press { node: THREE.Object3D; base: THREE.Vector3; phase: number; glint: number; last: number }
 
@@ -61,7 +63,8 @@ export class MintWorks {
     this.heading = p.plot.rotationY;
     // chimneys: emitters a little above each mouth
     const chimneys = spec.nodes.filter((n) => /^chimney_\d+$/.test(n.name)).map((n) => toWorld(root, [n.origin[0], n.origin[1] + 0.6, n.origin[2]]));
-    this.smoke = new Smoke(chimneys, 16, noise, 29, { woodblock: this.woodblock, strands: 1, grain: 1.3, edgeInk: 0.16 });
+    // a carved lobe every MINT_SMOKE_GRAIN m (about the Pharos's lobe count over the stroke, never a caterpillar)
+    this.smoke = new Smoke(chimneys, 16, noise, 29, { woodblock: this.woodblock, strands: 1, grain: MINT_SMOKE_GRAIN, edgeInk: 0.16 });
     this.smoke.mesh.name = "mint-smoke";
 
     // furnace glow: its own level (a furnace burns by day too)
