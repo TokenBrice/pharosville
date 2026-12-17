@@ -40,7 +40,8 @@ describe("P2-02 KoiLagoonSurface: one opaque Pass-A printed disc", () => {
     expect(KOI_LAGOON_OBJECT_ID).toBe(6);
     expect(KOI_LAGOON_OBJECT_ID).toBeGreaterThan(WOODBLOCK_OBJECT_IDS.groundcover);
     expect(KOI_LAGOON_OBJECT_ID).toBeLessThan(OBJECT_ID_FIRST);
-    expect(Object.values(WOODBLOCK_OBJECT_IDS)).not.toContain(KOI_LAGOON_OBJECT_ID);
+    expect(WOODBLOCK_OBJECT_IDS.koiLagoon).toBe(KOI_LAGOON_OBJECT_ID);
+    expect(Object.entries(WOODBLOCK_OBJECT_IDS).filter(([k]) => k !== "koiLagoon").map(([, v]) => v)).not.toContain(KOI_LAGOON_OBJECT_ID);
     expect(WB_INK_LUT).toContain(KOI_LAGOON_INK);
     expect(KOI_LAGOON_FRAG).toContain(
       `gInk = wbInkTexel(mat3(viewMatrix) * vec3(0.0, 1.0, 0.0), ${KOI_LAGOON_OBJECT_ID.toFixed(1)}, ${KOI_LAGOON_INK}, 0.0, 0.0, 0.0);`,

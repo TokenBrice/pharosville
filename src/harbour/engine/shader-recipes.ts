@@ -28,6 +28,8 @@ import { WoodblockSkyDome } from "../sky/woodblock-sky";
 import { HiddenKeylinePass, WoodblockCompositePass, WoodblockMRTPass } from "./woodblock-post";
 import { SailReflectionSystem } from "../ocean/sail-reflections";
 import { Waterfalls } from "../world/waterfalls";
+import { createKoiLagoonMaterial } from "../world/koi-lagoon";
+import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/wreck-cove";
 import type { WaterfallAnchorV3 } from "../layout/types";
 
 export type GeometryMode = "static" | "instanced" | "batched";
@@ -214,5 +216,13 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
         }
       }
     } finally { falls.dispose(); }
+    for (const lite of [false, true]) {
+      const mat = createKoiLagoonMaterial({ x: -160, z: 78, rx: 18, rz: 12, y: 0 }, { lite });
+      emit(`woodblock/koi-lagoon/${lite ? "low" : "full"}`, mat);
+      mat.dispose();
+    }
+    const toroRef = new THREE.RawShaderMaterial({ vertexShader: TORO_REFLECT_VERT, fragmentShader: TORO_REFLECT_FRAG, glslVersion: THREE.GLSL3 });
+    emit("woodblock/toro-reflect", toroRef, "instanced");
+    toroRef.dispose();
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }
 }
