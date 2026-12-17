@@ -4,15 +4,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { aggregateBudgets, bundleBudgets } from "../bundle-budgets.mjs";
+import { extractGateConstants } from "../check-viewport-gate.mjs";
+import { parseVersionRegistry } from "./release-contract.mjs";
 
 const OUTPUT_PATH = "docs/pharosville/RUNTIME_FACTS.md";
 
 function readText(repoRoot, path) {
   return readFileSync(resolve(repoRoot, path), "utf8");
-}
-
-function normalizeNumber(value) {
-  return Number(String(value).replaceAll("_", ""));
 }
 
 function formatBytes(bytes) {
@@ -36,20 +34,9 @@ function parseQuotedArray(source, pattern, label) {
 }
 
 function parseReleaseFacts(repoRoot) {
-  const versionSource = readText(repoRoot, "src/content/pharosville-version.ts");
-  const versionsBlock = matchRequired(
-    versionSource,
-    /PHAROSVILLE_RELEASE_VERSIONS\s*=\s*{([\s\S]*?)}\s*as const/,
-    "release versions",
-  )[1];
-  const versions = Object.fromEntries(
-    [...versionsBlock.matchAll(/([A-Za-z0-9_]+):\s*"([^"]+)"/g)].map((match) => [match[1], match[2]]),
+  const { latestKey, latestVersion, versions } = parseVersionRegistry(
+    readText(repoRoot, "src/content/pharosville-version.ts"),
   );
-  const latestKey = matchRequired(
-    versionSource,
-    /PHAROSVILLE_LATEST_VERSION\s*=\s*PHAROSVILLE_RELEASE_VERSIONS\.([A-Za-z0-9_]+)/,
-    "latest version key",
-  )[1];
 
   const changelogSource = readText(repoRoot, "src/content/pharosville-changelog.ts");
   const latestEntry = matchRequired(
@@ -71,17 +58,13 @@ function parseReleaseFacts(repoRoot) {
       version: versions[changelogVersionKey],
     },
     latestKey,
-    latestVersion: versions[latestKey],
+    latestVersion,
     versions,
   };
 }
 
 function parseViewportFacts(repoRoot) {
-  const source = readText(repoRoot, "src/systems/viewport-gate.ts");
-  return {
-    longSide: normalizeNumber(matchRequired(source, /MIN_LONG_SIDE_PX\s*=\s*([\d_]+)/, "long-side gate")[1]),
-    shortSide: normalizeNumber(matchRequired(source, /MIN_SHORT_SIDE_PX\s*=\s*([\d_]+)/, "short-side gate")[1]),
-  };
+  return extractGateConstants(readText(repoRoot, "src/systems/viewport-gate.ts"));
 }
 
 function parseApiFacts(repoRoot) {

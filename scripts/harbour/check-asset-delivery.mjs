@@ -20,18 +20,24 @@ let browser, context;
 try {
   browser = await connectShared(); context = await browser.newContext();
   const page = await context.newPage();
-  await page.goto(origin);
+  await page.goto(new URL("/robots.txt", origin).href, { waitUntil: "commit" });
   const results = await page.evaluate(async (files) => {
     Object.defineProperty(window, "DecompressionStream", { value: undefined, configurable: true });
-    const failures = [];
-    for (const file of files) {
-      const response = await fetch(file.url), bytes = await response.arrayBuffer();
-      const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((n) => n.toString(16).padStart(2, "0")).join("");
-      if (response.status !== 200 || hash !== file.decodedHash || bytes.byteLength !== file.decodedBytes
-        || !response.headers.get("cache-control")?.includes("immutable")
-        || (file.encoding && response.headers.get("content-encoding") !== file.encoding)
-        || (file.type && response.headers.get("content-type") !== file.type)) failures.push(file.url);
+    const failed = new Array(files.length).fill(null);
+    const chunkSize = 8;
+    for (let start = 0; start < files.length; start += chunkSize) {
+      await Promise.all(files.slice(start, start + chunkSize).map(async (file, offset) => {
+        const response = await fetch(file.url), bytes = await response.arrayBuffer();
+        const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((n) => n.toString(16).padStart(2, "0")).join("");
+        if (response.status !== 200 || hash !== file.decodedHash || bytes.byteLength !== file.decodedBytes
+          || !response.headers.get("cache-control")?.includes("immutable")
+          || (file.encoding && response.headers.get("content-encoding") !== file.encoding)
+          || (file.type && response.headers.get("content-type") !== file.type)) {
+          failed[start + offset] = file.url;
+        }
+      }));
     }
+    const failures = failed.filter((url) => url !== null);
     return { userAgent: navigator.userAgent, objects: files.length, jsDecompressionStream: typeof DecompressionStream, failures };
   }, expected);
   console.log(JSON.stringify(results, null, 2));

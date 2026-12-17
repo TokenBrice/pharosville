@@ -74,6 +74,9 @@ const AVIF = ["-s", "2", "-q", "48", "-y", "444", "-d", "8", "--ignore-exif", "-
 const AVIF_DAY_960 = ["-s", "0", "-q", "58", "-y", "444", "-d", "8", "--ignore-exif", "--ignore-xmp", "--ignore-icc"];
 const WEBP = ["-quiet", "-q", "62", "-m", "6", "-sharp_yuv", "-metadata", "none"];
 
+if (values.only && !Object.hasOwn(VARIANTS, values.only)) {
+  throw new Error(`Unknown --only variant "${values.only}" (expected one of: ${Object.keys(VARIANTS).join(", ")})`);
+}
 const variants = Object.entries(VARIANTS).filter(([key]) => !values.only || values.only === key);
 let server = null;
 let base = values.base;

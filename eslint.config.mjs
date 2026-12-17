@@ -8,9 +8,9 @@
 // enforced for `shared/**` to mechanically guard the runtime-neutral
 // boundary documented in `shared/AGENTS.md` (no `src/**`, no React/DOM).
 //
-// Wave intent: wire the lane and let it report findings. Rules that flag
-// existing convention (unused vars, hooks deps, ref patterns) are downgraded
-// from error to warn so the script exits cleanly. Cleanup is a follow-up.
+// Note: `npm run lint` runs with `--max-warnings=0`, so rules configured as
+// `"warn"` below still fail the lint gate; the level only marks legacy-cleanup
+// severity relative to hard `"error"` rules.
 
 import js from "@eslint/js";
 import globals from "globals";
@@ -68,12 +68,13 @@ export default tseslint.config(
           destructuredArrayIgnorePattern: "^_",
         },
       ],
-      // Existing renderer/hook patterns will warn until cleanup. Keep them
-      // surfaced but non-blocking so the lane can land additive.
+      // Blocking under `npm run lint` (`--max-warnings=0`); tagged "warn" only
+      // to distinguish legacy hook-cleanup conventions from hard errors.
       "react-hooks/exhaustive-deps": "warn",
       "react-hooks/refs": "warn",
       "react-hooks/set-state-in-effect": "warn",
-      // Existing nits to surface, not block. Cleanup is a follow-up.
+      // Blocking under `npm run lint` (`--max-warnings=0`); kept at "warn"
+      // severity as legacy-style diagnostics.
       "no-useless-escape": "warn",
       "no-control-regex": "warn",
       "no-useless-assignment": "warn",

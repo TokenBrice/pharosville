@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Steady real-GPU matrix. All browser work goes through npm run preview and its shared lock. */
+/** Steady real-GPU matrix. All browser work goes through scripts/harbour/shot.mjs and its shared lock. */
 import os from "node:os";
 import { evaluateSteady } from "./steady-gate.mjs";
 import { spawn } from "node:child_process";
@@ -8,16 +8,16 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { CHROME_PATH } from "../harbour/shared-browser.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export async function runShot(args, base) {
   if (process.env.CI && process.env.CI !== "false") throw Object.assign(new Error("SKIP: real-GPU performance captures are unavailable in CI (not PASS)"), { exitCode: 78 });
-  const chrome = process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/opt/google/chrome/chrome";
-  if (!existsSync(chrome)) throw Object.assign(new Error("SKIP: operator real-GPU Chrome unavailable"), { exitCode: 78 });
+  if (!existsSync(CHROME_PATH)) throw Object.assign(new Error("SKIP: operator real-GPU Chrome unavailable"), { exitCode: 78 });
   await mkdir(dirname(base), { recursive: true });
   const log = createWriteStream(`${base}.log`);
   const code = await new Promise((done, reject) => {
-    const child = spawn("npm", ["run", "preview", "--", ...args, "--json", `${base}.json`, "--out", `${base}.png`], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [resolve(ROOT, "scripts/harbour/shot.mjs"), ...args, "--json", `${base}.json`, "--out", `${base}.png`], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.pipe(log, { end: false });
     child.stderr.pipe(log, { end: false });
     child.once("error", reject);

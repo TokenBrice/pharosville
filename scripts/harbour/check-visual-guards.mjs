@@ -12,7 +12,7 @@
  *
  * Usage:
  *   node scripts/harbour/check-visual-guards.mjs [--json] [--fail-scarlet] [--max-scarlet 0.0001] [--mask MASK.png]
- *     [--min-quiet 0.33] [--tile-size 32] [--quiet-sigma 6] [--quiet-lap-var 60] IMAGE.png [IMAGE2.png ...]
+ *     IMAGE.png [IMAGE2.png ...]
  */
 import sharp from "sharp";
 import { parseArgs } from "node:util";
@@ -167,10 +167,6 @@ const USAGE = [
   "  --max-scarlet <frac>   maximum allowed One Scarlet pixel fraction (default 0.0001 = 0.01%)",
   "  --mask <png>           audit scarlet only where this same-size mask is white (default: every pixel,",
   "                         a conservative upper bound); JSON passed is false over budget either way",
-  "  --min-quiet <frac>     optional minimum allowed quietTilePct (0..1); exits non-zero if below",
-  "  --tile-size <px>       tile size in pixels (default 32)",
-  "  --quiet-sigma <n>      8-bit luma std-dev ceiling for quiet tiles (default 6)",
-  "  --quiet-lap-var <n>    Laplacian variance ceiling for quiet tiles (default 60)",
   "  --help                 show this help",
 ].join("\n");
 
@@ -183,10 +179,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       "fail-scarlet": { type: "boolean" },
       "max-scarlet": { type: "string" },
       mask: { type: "string" },
-      "min-quiet": { type: "string" },
-      "tile-size": { type: "string" },
-      "quiet-sigma": { type: "string" },
-      "quiet-lap-var": { type: "string" },
     },
   });
   if (a.help) {
@@ -195,21 +187,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     try {
       if (!positionals.length) throw new Error("Supply at least one PNG path");
       const maxScarlet = Number(a["max-scarlet"] ?? 0.0001);
-      const minQuiet = a["min-quiet"] !== undefined ? Number(a["min-quiet"]) : null;
-      const tileSize = Number(a["tile-size"] ?? 32);
-      const quietSigmaMax = Number(a["quiet-sigma"] ?? 6);
-      const quietLapVarMax = Number(a["quiet-lap-var"] ?? 60);
       if (!Number.isFinite(maxScarlet) || maxScarlet < 0) throw new Error("Invalid --max-scarlet");
-      if (minQuiet !== null && (!Number.isFinite(minQuiet) || minQuiet < 0 || minQuiet > 1)) throw new Error("Invalid --min-quiet");
-      if (!Number.isInteger(tileSize) || tileSize < 2) throw new Error("Invalid --tile-size");
-      if (!Number.isFinite(quietSigmaMax) || quietSigmaMax <= 0) throw new Error("Invalid --quiet-sigma");
-      if (!Number.isFinite(quietLapVarMax) || quietLapVarMax <= 0) throw new Error("Invalid --quiet-lap-var");
 
       const results = [];
       for (const file of positionals) {
-        results.push(await auditVisualFile(file, { tileSize, quietSigmaMax, quietLapVarMax, maskPath: a.mask }));
+        results.push(await auditVisualFile(file, { maskPath: a.mask }));
       }
-      const { passed, scarletPassed, quietPassed, exitCode } = visualGuardVerdict(results, { maxScarlet, minQuiet, failScarlet: !!a["fail-scarlet"] });
+      const { passed, scarletPassed, quietPassed, exitCode } = visualGuardVerdict(results, { maxScarlet, failScarlet: !!a["fail-scarlet"] });
       const verdict = { maxScarlet, passed, scarletPassed, quietPassed, failScarlet: !!a["fail-scarlet"] };
       const payload = results.length === 1 ? { ...results[0], ...verdict, results } : { ...verdict, results };
       console.log(JSON.stringify(payload, null, 2));

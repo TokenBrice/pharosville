@@ -1,7 +1,5 @@
 import { classifyGpu } from "../harbour/capture-provenance.mjs";
-
-const percentile = (samples, p) => [...samples].sort((a, b) => a - b)[Math.min(samples.length - 1, Math.floor(samples.length * p))];
-const positive = (samples) => Array.isArray(samples) && samples.length >= 100 && samples.every((n) => Number.isFinite(n) && n > 0);
+import { percentile, positiveSamples as positive } from "./extras-budget.mjs";
 
 /** RTX-only acceptance; CPU submission, frame intervals and completed GPU queries stay distinct. */
 export function evaluateSteady(summary, baseline = null, maxGpuRatio = 1) {

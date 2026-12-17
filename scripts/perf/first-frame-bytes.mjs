@@ -2,9 +2,12 @@
 import { readFile, stat, readdir, mkdir, writeFile } from "node:fs/promises";
 import { resolve, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
-import { gzipSync, brotliCompressSync } from "node:zlib";
+import { parseArgs, promisify } from "node:util";
+import { gzip, brotliCompress } from "node:zlib";
 import { audioJsChunkPattern } from "../bundle-budgets.mjs";
+
+const gzipAsync = promisify(gzip);
+const brotliCompressAsync = promisify(brotliCompress);
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const isAudio = (url) => url.startsWith("/harbour/audio/") || /\.(?:mp3|ogg|opus|m4a|webm)$/i.test(url);
@@ -179,23 +182,26 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
         `emitted reference from ${dependency.url}`, workers.has(ref) ? "fleet" : dependency.ledger);
     }
   }
-  const files = [];
-  for (const dependency of dependencies.values()) {
+  const files = await Promise.all([...dependencies.values()].map(async (dependency) => {
     const file = await locate(dependency.url), data = await readFile(file), text = textFile.test(file);
-    files.push({ ...dependency, storedBytes: data.length,
-      gzipBodyBytes: text ? gzipSync(data, { level: 9 }).length : data.length,
-      brotliBodyBytes: text ? brotliCompressSync(data).length : data.length });
-  }
+    const [gzipBodyBytes, brotliBodyBytes] = text
+      ? [(await gzipAsync(data, { level: 9 })).length, (await brotliCompressAsync(data)).length]
+      : [data.length, data.length];
+    return { ...dependency, storedBytes: data.length, gzipBodyBytes, brotliBodyBytes };
+  }));
   files.sort((a, b) => a.url.localeCompare(b.url));
   const media = [];
   for (const file of harbourFiles) {
     if (!/\.(?:glb(?:\.(?:gz|br))?|webp|avif|png|jpe?g|ktx2|bin|bvh|pack|mp3|ogg|opus|m4a|webm)$/i.test(file)) continue;
     media.push({ url: "/" + relative(publicDir, file).split(sep).join("/"), storedBytes: (await stat(file)).size });
   }
+  const ogCard = resolve(publicDir, "og-card.png");
+  if (await exists(ogCard)) media.push({ url: "/og-card.png", storedBytes: (await stat(ogCard)).size });
   media.sort((a, b) => a.url.localeCompare(b.url));
   const sums = (rows, key) => rows.reduce((sum, row) => sum + row[key], 0);
+  const harbourMedia = media.filter((item) => item.url.startsWith("/harbour/"));
   const totals = { firstFrameStoredBytes: sums(files, "storedBytes"), firstFrameGzipBodyBytes: sums(files, "gzipBodyBytes"),
-    firstFrameBrotliBodyBytes: sums(files, "brotliBodyBytes"), harbourMediaStoredBytes: sums(media, "storedBytes") };
+    firstFrameBrotliBodyBytes: sums(files, "brotliBodyBytes"), harbourMediaStoredBytes: sums(harbourMedia, "storedBytes") };
   const categories = Object.fromEntries([...new Set(files.map((file) => file.category))].map((category) => [category,
     sums(files.filter((file) => file.category === category), "gzipBodyBytes")]));
   const ledger = (rows) => ({ storedBytes: sums(rows, "storedBytes"), gzipBodyBytes: sums(rows, "gzipBodyBytes"), brotliBodyBytes: sums(rows, "brotliBodyBytes"), files: rows.map((row) => row.url) });
@@ -203,7 +209,7 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   const legacyTotals = { firstFrameStoredBytes: sums(legacy, "storedBytes"), firstFrameGzipBodyBytes: sums(legacy, "gzipBodyBytes"), firstFrameBrotliBodyBytes: sums(legacy, "brotliBodyBytes"), harbourMediaStoredBytes: totals.harbourMediaStoredBytes };
   const legacyCategories = Object.fromEntries([...new Set(legacy.map((file) => file.category))].map((category) => [category,
     sums(legacy.filter((file) => file.category === category), "gzipBodyBytes")]));
-  const deferred = media.filter((item) => !dependencies.has(registry.models[item.url]?.url ?? registry.urls[item.url] ?? item.url))
+  const deferred = harbourMedia.filter((item) => !dependencies.has(registry.models[item.url]?.url ?? registry.urls[item.url] ?? item.url))
     .map((item) => ({ ...item, gzipBodyBytes: item.storedBytes, brotliBodyBytes: item.storedBytes }));
   const ledgers = {
     base: ledger(files.filter((file) => file.ledger === "base")),
@@ -236,16 +242,20 @@ if (isMain) {
       // ledgers (which charge alternate formats and on-demand logos) get budgets of their own.
       for (const [name, max] of Object.entries(budgets.totals)) checks.push({ name, bytes: ledger.legacyTotals[name], max });
       for (const [name, max] of Object.entries(budgets.categories)) checks.push({ name: `category:${name}`, bytes: ledger.legacyCategories[name], max });
-      // New assets cannot escape review merely by being added after the baseline.
+      // New assets cannot escape review, and retired/unscanned budget keys fail closed too.
       const mediaBudgets = budgets.media;
+      const scannedMedia = new Set(ledger.media.map((item) => item.url));
       for (const item of ledger.media) checks.push({ name: item.url, bytes: item.storedBytes, max: mediaBudgets[item.url] });
+      for (const [url, max] of Object.entries(mediaBudgets)) {
+        if (!scannedMedia.has(url)) checks.push({ name: url, bytes: NaN, max });
+      }
       for (const check of checks) check.pass = Number.isFinite(check.bytes) && Number.isFinite(check.max) && check.bytes <= check.max;
       const failed = checks.filter((check) => !check.pass);
       ledger.checks = checks; ledger.status = failed.length ? "FAIL" : "PASS";
       console.log(`First-frame audio: ${ledger.audio.firstFramePreloads} preloads, ${ledger.audio.firstFrameStoredBytes} B`);
       for (const [name, bytes] of Object.entries(ledger.legacyTotals)) console.log(`${name}: ${bytes.toLocaleString("en-US")} B (budget ${budgets.totals[name]?.toLocaleString("en-US")} B)`);
       for (const [name, { storedBytes, gzipBodyBytes }] of Object.entries(ledger.ledgers)) console.log(`complete ${name} ledger (reported, not budgeted): ${storedBytes.toLocaleString("en-US")} B stored, ${gzipBodyBytes.toLocaleString("en-US")} B gzip`);
-      for (const check of failed) console.error(`OVER BUDGET: ${check.name}: ${check.bytes} B > ${check.max ?? "no baseline"}`);
+      for (const check of failed) console.error(`OVER BUDGET: ${check.name}: ${Number.isFinite(check.bytes) ? `${check.bytes} B` : "missing/unscanned"} > ${check.max ?? "no baseline"}`);
       if (values.json) { const path = resolve(values.json); await mkdir(dirname(path), { recursive: true }); await writeFile(path, JSON.stringify(ledger, null, 2) + "\n"); }
       console.log(`${ledger.status}: static first-frame and media bytes`);
       if (failed.length) process.exitCode = 1;

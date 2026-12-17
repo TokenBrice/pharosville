@@ -71,14 +71,16 @@ await Promise.all(Array.from({ length: 8 }, async () => {
 
 const kept = paths.map((p, i) => [p, tiles[i]]).filter(([, t]) => t);
 const rows = Math.ceil(kept.length / COLS);
-const atlas = await sharp({ create: { width: WIDTH, height: rows * SLOT, channels: 4, background: NONE } })
+const { data: ref, info } = await sharp({ create: { width: WIDTH, height: rows * SLOT, channels: 4, background: NONE } })
   .composite(kept.map(([, t], i) => ({ input: t, left: (i % COLS) * SLOT, top: Math.floor(i / COLS) * SLOT })))
-  .png().toBuffer();
-await sharp(atlas).png({ compressionLevel: 9 }).toFile(join(ROOT, "assets/harbour/emblems.png"));
-await sharp(atlas).webp({ quality: 90, alphaQuality: 100, effort: 6 }).toFile(join(ROOT, "public/harbour/emblems.webp"));
-await sharp(atlas).avif({ quality: 70, effort: 6, chromaSubsampling: "4:4:4" }).toFile(join(ROOT, "public/harbour/emblems.avif"));
+  .ensureAlpha()
+  .raw()
+  .toBuffer({ resolveWithObject: true });
+const rawOpts = { raw: { width: info.width, height: info.height, channels: info.channels } };
+await sharp(ref, rawOpts).png({ compressionLevel: 9 }).toFile(join(ROOT, "assets/harbour/emblems.png"));
+await sharp(ref, rawOpts).webp({ quality: 90, alphaQuality: 100, effort: 6 }).toFile(join(ROOT, "public/harbour/emblems.webp"));
+await sharp(ref, rawOpts).avif({ quality: 70, effort: 6, chromaSubsampling: "4:4:4" }).toFile(join(ROOT, "public/harbour/emblems.avif"));
 // the lossy copies against the lossless atlas, on premultiplied RGBA (what the sail samples: colour under alpha 0 is moot)
-const ref = await sharp(atlas).ensureAlpha().raw().toBuffer();
 for (const ext of ["avif", "webp"]) {
   const d = await sharp(join(ROOT, `public/harbour/emblems.${ext}`)).ensureAlpha().raw().toBuffer();
   let se = 0;

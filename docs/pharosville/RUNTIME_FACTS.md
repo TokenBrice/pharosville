@@ -72,7 +72,7 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 
 ## Workflow Gates
 
-- Deploy workflow jobs: `validate`, `visual`, `deploy`
+- Deploy workflow jobs: `build`, `validate`, `world`, `visual`, `deploy`
 - Canary smoke cron: `23 7 * * *`
 - GitHub Release publication follows successful `Deploy to Cloudflare Pages` runs on `main`
 - GitHub Release audit cron: `17 5 * * *`

@@ -1,6 +1,5 @@
 import { extrasMatrix, EXTRA_STATES } from "../../scripts/perf/extras-budget.mjs";
 import { SUPERSAMPLE_VIEWS } from "../../scripts/perf/supersample-receipt.mjs";
-import { V180_ASSERTIONS } from "../../scripts/pharosville/release-receipt.mjs";
 
 export const provenance = () => ({ buildHash: "build-a", fixtureHash: "fixture-a", gpu: "ANGLE (NVIDIA GeForce RTX 5070 Ti, Vulkan)",
   browser: "Chrome/142", backend: "Vulkan", driver: "test", device: { platform: "Linux x86_64" },
@@ -46,13 +45,4 @@ export function linksEvidence() {
     second: { pass: true, subject: "place.pharos", title: "The Pharos", url: "http://127.0.0.1:4180/?sel=place.pharos", historyBefore: 2, historyAfter: 3 },
     forward: { pass: true, subject: "place.pharos", title: "The Pharos", url: "http://127.0.0.1:4180/?sel=place.pharos" },
     closed: { pass: true, url: "http://127.0.0.1:4180/" }, copied: { pass: true, url: canonical } } };
-}
-export function acceptanceChecks() {
-  return [
-    { id: "links", file: "links.json", data: linksEvidence() },
-    { id: "extras", file: "extras.json", data: extrasEvidence() },
-    { id: "supersample", file: "supersample.json", data: supersampleEvidence() },
-    ...Object.entries(V180_ASSERTIONS).map(([id, keys]) => ({ id, file: `${id}.json`, data: { status: "PASS", buildHash: "build-a",
-      assertions: keys.map((key) => ({ id: key, status: "PASS", evidence: `${id}/${key}.json` })) } })),
-  ];
 }

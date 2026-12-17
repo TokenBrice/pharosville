@@ -35,6 +35,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     env:
@@ -74,23 +75,31 @@ jobs:
         run: |
           set -o pipefail
           npm run sync:pharos-watch -- --source "$SOURCE_DIR" | tee "$RUNNER_TEMP/sync-summary.txt"
+      - name: Check for synced data changes
+        id: changes
+        run: |
+          paths=(data/logos.json data/brand-colors.json data/pharos-watch-sync.json public/logos src/harbour/data/prelaunch.json shared/data/dead-stablecoins.json shared/data/stablecoins/listing-policy.json shared/data/stablecoins/runtime-active-ids.json shared/data/stablecoins/runtime-slim.json shared/data/stablecoins/social-cards.json)
+          if git diff --quiet -- "${paths[@]}" && [ -z "$(git ls-files --others --exclude-standard -- "${paths[@]}")" ]; then
+            echo "pharos-watch data unchanged: skipping emblem rebuild and pull request."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Rebuild the sail-emblem atlas
+        if: steps.changes.outputs.changed == 'true'
         run: node scripts/harbour/build-emblems.mjs
       - name: Check the synced data
+        if: steps.changes.outputs.changed == 'true'
         run: |
           npm run check:pharos-watch-sync
           npm run check:runtime-media
       - name: Open or refresh the sync pull request
+        if: steps.changes.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # the atlas is rebuilt every run but only ships WITH a data change, never on its own
           paths=(data/logos.json data/brand-colors.json data/pharos-watch-sync.json public/logos src/harbour/data/prelaunch.json shared/data/dead-stablecoins.json shared/data/stablecoins/listing-policy.json shared/data/stablecoins/runtime-active-ids.json shared/data/stablecoins/runtime-slim.json shared/data/stablecoins/social-cards.json)
-          if git diff --quiet -- "${paths[@]}" && [ -z "$(git ls-files --others --exclude-standard -- "${paths[@]}")" ]; then
-            echo "pharos-watch data unchanged: no pull request."
-            exit 0
-          fi
           source_sha=$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -109,10 +118,11 @@ jobs:
             echo '```'
             echo
             echo "The sail-emblem atlas (assets/harbour/emblems.png + public/harbour/emblems.{webp,avif,json}) was rebuilt from the synced logos in this run."
-            echo "A pull request opened by GITHUB_TOKEN does not start other workflows: close and reopen it (or push to it) to run the deploy validation."
+            echo "Deploy validation (\`deploy-cloudflare.yml\`) is dispatched automatically against \`$BRANCH\`."
           } > "$RUNNER_TEMP/pr-body.md"
           if [ "$(gh pr list --head "$BRANCH" --base main --state open --json number --jq length)" = "0" ]; then
             gh pr create --base main --head "$BRANCH" --title "data: sync pharos-watch @ $source_sha" --body-file "$RUNNER_TEMP/pr-body.md"
           else
             gh pr edit "$BRANCH" --title "data: sync pharos-watch @ $source_sha" --body-file "$RUNNER_TEMP/pr-body.md"
           fi
+          gh workflow run deploy-cloudflare.yml --ref "$BRANCH"

@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { initializeCapture, freezeCapture } from "./golden-controls.mjs";
+import { initializeCapture, freezeCapture, verifyEmblemTile } from "./golden-controls.mjs";
 import { runShot } from "./frame.mjs";
 import { createReplay, replayInitScript } from "../../tests/helpers/scenario.ts";
 
@@ -73,7 +73,7 @@ async function main() {
     const id = `${view}-t${hour}-${season}-${band.toLowerCase()}-d${dpr}`;
     const url = new URL(a.origin);
     for (const [key, value] of Object.entries({ view: view === "closest" ? "heart" : view, t: hour, season, weather: band, quality: a.quality, dpr, motion: filmstrip ? "full" : "reduce", intro: "0" })) url.searchParams.set(key, value);
-    const setup = `(${freezeCapture.toString()})(${JSON.stringify({ ...controls, closest: view === "closest", band })})`;
+    const setup = `(${freezeCapture.toString()})(${JSON.stringify({ ...controls, closest: view === "closest", band })}, ${verifyEmblemTile.toString()})`;
     try {
       const report = await runShot(["--url", url.href, "--fixture-hash", manifest.meta.snapshotSha256, "--init-script-file", initFile, "--eval", setup, "--eval-wait", "0", "--frame-eval", "window.__goldenRender(window.__captureFrameIndex)", "--seconds", "0", "--wait", "0", "--dpr", dpr, "--width", a.width, "--height", a.height, "--ready-timeout", a["ready-timeout"], ...(a.profile === "igpu" ? ["--igpu"] : []), ...(filmstrip > 1 ? ["--burst", String(filmstrip - 1), "--interval", "0"] : [])], resolve(out, id));
       manifest.captures.push({ id, file: `${id}.png`, frames: filmstrip || 1, gpu: report.gpu, provenance: report.provenance, stats: report.stats, state: report.evalResult });

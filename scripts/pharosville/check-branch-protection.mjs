@@ -4,189 +4,36 @@ import { pathToFileURL } from "node:url";
 
 const REQUIRED_BRANCH = "main";
 const REQUIRED_STATUS_CHECKS = ["validate", "visual"];
-const RULESET_STATUS_CHECK_KEYS = [
-  "required_status_checks",
-  "required_check_names",
-  "required_checks",
-  "checks",
-  "contexts",
-];
-const RULESET_APPROVAL_KEYS = [
-  "required_approving_review_count",
-  "required_approving_reviews",
-  "required_reviews",
-  "required_approvals",
-  "approval_count",
-  "approving_review_count",
-  "required_approvals_count",
-  "min_approving_review_count",
-];
-const RULESET_APPROVAL_NESTED_KEYS = [
-  "required_approving_review_count",
-  "required_approving_reviews",
-  "required_reviews",
-  "required_pull_request_reviews",
-  "required_pull_request_approvals",
-];
+const DEFAULT_APPROVAL_POLICY = {
+  maximum: Number.POSITIVE_INFINITY,
+  minimum: 0,
+  writeCapableCount: 1,
+};
 
-function asArray(value) {
-  if (!value) return [];
-  if (Array.isArray(value)) return value;
-  if (typeof value === "string") return [value];
-  return [];
-}
-
-function toUnique(value) {
-  return [...new Set(value)];
-}
-
-function normalizePathPattern(pattern = "") {
-  return pattern.trim();
+function toUnique(values) {
+  return [...new Set(values)];
 }
 
 function wildcardMatch(pattern, branch) {
   const normalizedBranch = branch.replace(/^refs\/heads\//, "");
-  const normalizedPattern = normalizePathPattern(pattern).trim();
-  // Escape EVERY regex metacharacter, then let `*` alone mean "any run".
-  // Escaping only `/` and `.` left `+ ? ( ) [ ] { } ^ $ |` live, so a branch
-  // pattern containing one either mis-matched or threw — in the script that
-  // verifies branch protection, which is the last place to be guessing.
-  // `/` needs no escaping in a RegExp constructor.
-  const expanded = normalizedPattern
+  const expanded = pattern.trim()
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\\\*/g, ".*");
-
   return new RegExp(`^(?:refs/heads/)?${expanded}$`, "i").test(normalizedBranch);
 }
 
-function getArrayFromValue(value) {
-  return asArray(value).map((entry) => `${entry}`.trim()).filter(Boolean);
-}
-
-function extractFromObject(value, keys) {
-  if (!value || typeof value !== "object") return [];
-
-  const values = [];
-  for (const key of keys) {
-    if (key in value) {
-      const nested = value[key];
-      values.push(...getArrayFromValue(nested));
-    }
-  }
-  return values;
-}
-
-function normalizeStatusCheckValue(value, options = { includeNested: true }) {
-  if (value === undefined || value === null) return [];
-  if (typeof value === "string") return [value.trim()].filter(Boolean);
-  if (typeof value === "number" || typeof value === "bigint") {
-    return Number.isFinite(Number(value)) ? [`${value}`] : [];
-  }
-  if (typeof value === "boolean") return [];
-  if (Array.isArray(value)) {
-    return value.flatMap((entry) => normalizeStatusCheckValue(entry, options));
-  }
-  if (typeof value !== "object") return [];
-
-  const direct = extractFromObject(value, ["context", "name", "check_name", "checkName", "status_check_name", "check"]);
-  if (direct.length > 0) return toUnique(direct);
-
-  if (!options.includeNested) return [];
-  const nestedKeys = ["contexts", "checks", "check_names", "required_status_checks", "required_checks", "required_status_check"];
-  return nestedKeys.flatMap((key) => normalizeStatusCheckValue(value[key]));
-}
-
 function matchesBranch(branch, conditions) {
-  const conditionRef = conditions?.ref_name;
-  if (!conditionRef) return true;
-
-  const include = [
-    ...getArrayFromValue(conditionRef.include),
-    ...getArrayFromValue(conditionRef.includes),
-    ...getArrayFromValue(conditionRef.patterns),
-  ];
-  const exclude = [
-    ...getArrayFromValue(conditionRef.exclude),
-    ...getArrayFromValue(conditionRef.excludes),
-  ];
-
+  const refName = conditions?.ref_name;
+  if (!refName) return true;
+  const include = Array.isArray(refName.include) ? refName.include : [];
+  const exclude = Array.isArray(refName.exclude) ? refName.exclude : [];
   const includesAny = include.length === 0 || include.some((pattern) => wildcardMatch(pattern, branch));
-  if (!includesAny) return false;
-  if (exclude.some((pattern) => wildcardMatch(pattern, branch))) return false;
-  return true;
-}
-
-function normalizeRuleParameter(value) {
-  if (!value) return [];
-  if (Array.isArray(value)) return value.map((entry) => `${entry}`.trim());
-  return [];
-}
-
-function getRulesetRequiredStatusChecks(rule) {
-  const params = rule?.parameters ?? {};
-  const checks = toUnique([
-    ...RULESET_STATUS_CHECK_KEYS.flatMap((key) => normalizeStatusCheckValue(params[key])),
-    ...normalizeRuleParameter(params?.statusChecks),
-    ...normalizeRuleParameter(params?.requiredStatusChecks),
-    ...normalizeRuleParameter(params?.required_checks),
-  ]).filter(Boolean);
-
-  const strict =
-    params.strict === true
-    || params.strict_required_status_check === true
-    || params.strict_required_status_checks_policy === true
-    || params.required_status_checks_policy === true
-    || params.required_status_checks_strict === true
-    || params.strictRequiredStatusChecks === true
-    || params.required_status_checks?.strict === true;
-
-  return { checks, strict };
-}
-
-function getRulesetRequiredApprovals(rule) {
-  const params = rule?.parameters ?? {};
-  const candidateValues = [];
-
-  for (const key of RULESET_APPROVAL_KEYS) {
-    candidateValues.push(...getArrayFromValue(params[key]));
-  }
-  for (const value of candidateValues) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-
-  const nested = getRulesetApprovalCandidates(params);
-  for (const value of nested) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-
-  return 0;
-}
-
-function getRulesetApprovalCandidates(value) {
-  if (value === null || value === undefined) return [];
-  if (typeof value === "number" || typeof value === "string") {
-    return getArrayFromValue(value);
-  }
-  if (typeof value === "boolean" || value instanceof Date) return [];
-  if (typeof value !== "object") return [];
-  if (Array.isArray(value)) {
-    return value.flatMap((entry) => getRulesetApprovalCandidates(entry));
-  }
-
-  return toUnique([
-    ...RULESET_APPROVAL_NESTED_KEYS.flatMap((key) => getRulesetApprovalCandidates(value[key])),
-    ...getArrayFromValue(value.approval_count),
-  ]);
+  return includesAny && !exclude.some((pattern) => wildcardMatch(pattern, branch));
 }
 
 export function approvalPolicyForCollaborators(collaborators) {
-  const writeCapableCount = asArray(collaborators).filter((collaborator) => (
+  const list = Array.isArray(collaborators) ? collaborators : [];
+  const writeCapableCount = list.filter((collaborator) => (
     collaborator?.permissions?.admin === true
     || collaborator?.permissions?.maintain === true
     || collaborator?.permissions?.push === true
@@ -211,11 +58,7 @@ function approvalPolicyFailures(actual, policy) {
   return failures;
 }
 
-export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy = {
-  maximum: Number.POSITIVE_INFINITY,
-  minimum: 0,
-  writeCapableCount: 1,
-}) {
+export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy = DEFAULT_APPROVAL_POLICY) {
   const failures = [];
   const checks = [];
   const rules = Array.isArray(ruleset?.rules) ? ruleset.rules : [];
@@ -225,19 +68,21 @@ export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy 
   }
 
   const statusRule = rules.find((rule) => rule?.type === "required_status_checks");
-  const reviewRule = rules.find(
-    (rule) => rule?.type === "required_approving_review_count" || rule?.type === "pull_request" || rule?.type === "required_pull_request_reviews",
-  );
+  const reviewRule = rules.find((rule) => rule?.type === "pull_request");
 
   if (!statusRule) {
     failures.push("required status-checks rule is missing in ruleset");
   } else {
-    const { checks: required, strict } = getRulesetRequiredStatusChecks(statusRule);
+    const params = statusRule.parameters ?? {};
+    const required = toUnique(
+      (Array.isArray(params.required_status_checks) ? params.required_status_checks : [])
+        .map((entry) => (typeof entry?.context === "string" ? entry.context.trim() : ""))
+        .filter(Boolean),
+    );
     checks.push(...required);
-    if (!strict) {
+    if (params.strict_required_status_checks_policy !== true) {
       failures.push("required_status_checks strict mode is not enabled (branch must be up to date before merge)");
     }
-
     const missingChecks = REQUIRED_STATUS_CHECKS.filter((checkName) => !required.includes(checkName));
     if (missingChecks.length > 0) {
       failures.push(`required status checks missing: ${missingChecks.join(", ")}`);
@@ -247,7 +92,7 @@ export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy 
   if (!reviewRule) {
     failures.push("pull-request rule is missing in ruleset");
   } else {
-    const requiredApprovals = getRulesetRequiredApprovals(reviewRule);
+    const requiredApprovals = reviewRule.parameters?.required_approving_review_count ?? 0;
     failures.push(...approvalPolicyFailures(requiredApprovals, approvalPolicy));
   }
 
@@ -259,16 +104,12 @@ export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy 
   };
 }
 
-function findRuleSets(payload) {
-  if (Array.isArray(payload)) return payload;
-  return [
-    ...asArray(payload?.rulesets),
-    ...asArray(payload?.repository_rulesets),
-    ...asArray(payload?.items),
-  ];
-}
-
-function formatRulesetResult(branch, validations) {
+function validateBranchRulesets(payload, branch, approvalPolicy) {
+  const rulesets = Array.isArray(payload) ? payload.filter((item) => item && typeof item === "object") : [];
+  if (rulesets.length === 0) {
+    return { checks: [], failures: ["no rulesets are configured for this repository"], activeName: "none" };
+  }
+  const validations = rulesets.map((ruleset) => validateBranchRulesetProtection(ruleset, branch, approvalPolicy));
   const passing = validations.filter((validation) => validation.failures.length === 0 && validation.isActive);
   if (passing.length > 0) {
     return {
@@ -277,45 +118,14 @@ function formatRulesetResult(branch, validations) {
       activeName: passing.map((validation) => validation.name).join(", "),
     };
   }
-
-  const activeRules = validations.filter((validation) => validation.isActive);
-  if (activeRules.length === 0) {
-    return {
-      checks: [],
-      failures: [`no active ruleset found for branch ${branch}`],
-      activeName: "none",
-    };
+  const active = validations.filter((validation) => validation.isActive);
+  if (active.length === 0) {
+    return { checks: [], failures: [`no active ruleset found for branch ${branch}`], activeName: "none" };
   }
-
   return {
     checks: toUnique(validations.flatMap((validation) => validation.checks)),
-    failures: activeRules.flatMap((validation) => {
-      const prefix = validation.name;
-      if (validation.failures.length === 0) return [];
-      return validation.failures.map((failure) => `${prefix}: ${failure}`);
-    }),
-    activeName: activeRules.map((validation) => validation.name).join(", "),
-  };
-}
-
-function validateBranchRulesets(payload, branch, approvalPolicy) {
-  const rulesets = findRuleSets(payload)
-    .filter((ruleset) => ruleset && typeof ruleset === "object");
-
-  if (rulesets.length === 0) {
-    return {
-      checks: [],
-      failures: ["no rulesets are configured for this repository"],
-      activeName: "none",
-    };
-  }
-
-  const validations = rulesets.map((ruleset) => validateBranchRulesetProtection(ruleset, branch, approvalPolicy));
-  const result = formatRulesetResult(branch, validations);
-  return {
-    checks: result.checks,
-    failures: result.failures,
-    activeName: result.activeName,
+    failures: active.flatMap((validation) => validation.failures.map((failure) => `${validation.name}: ${failure}`)),
+    activeName: active.map((validation) => validation.name).join(", "),
   };
 }
 
@@ -338,23 +148,14 @@ function parseArgs(argv) {
       console.log(usage());
       process.exit(0);
     }
-
-    if (arg === "--repo") {
+    if (arg === "--repo" || arg === "--branch") {
       const value = argv[index + 1];
-      if (!value) throw new Error("--repo requires an owner/repo value");
-      repo = value;
+      if (!value) throw new Error(`${arg} requires a value`);
+      if (arg === "--repo") repo = value;
+      else branch = value;
       index += 1;
       continue;
     }
-
-    if (arg === "--branch") {
-      const value = argv[index + 1];
-      if (!value) throw new Error("--branch requires a branch name");
-      branch = value;
-      index += 1;
-      continue;
-    }
-
     throw new Error(`Unknown argument: ${arg}`);
   }
 
@@ -362,27 +163,16 @@ function parseArgs(argv) {
 }
 
 function resolveRepository(repoArg) {
-  if (repoArg === ".") {
-    throw new Error("Invalid repository argument: .");
-  }
-
   if (repoArg?.includes("/")) {
     const [owner, repo] = repoArg.split("/");
     if (!owner || !repo) throw new Error(`Invalid repo format: ${repoArg}`);
     return { owner, repo: repo.replace(/\.git$/, "") };
   }
+  if (repoArg) throw new Error(`Invalid repository argument: ${repoArg}`);
 
   const gitUrl = execSync("git remote get-url origin", { encoding: "utf8" }).trim();
-  const httpsMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/.exec(gitUrl);
-  if (httpsMatch) {
-    return { owner: httpsMatch[1], repo: httpsMatch[2] };
-  }
-
-  const sshMatch = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/.exec(gitUrl);
-  if (sshMatch) {
-    return { owner: sshMatch[1], repo: sshMatch[2] };
-  }
-
+  const match = /^(?:https?:\/\/github\.com\/|git@github\.com:)([^/]+)\/([^/]+?)(?:\.git)?$/.exec(gitUrl);
+  if (match) return { owner: match[1], repo: match[2] };
   throw new Error(`Cannot parse GitHub repo from origin remote: ${gitUrl}`);
 }
 
@@ -396,22 +186,16 @@ function hasGhCli() {
 }
 
 function runGhApiJson(path) {
-  const output = execSync(`gh api ${path}`, { encoding: "utf8", stdio: "pipe" });
-  const raw = output.trim();
+  const raw = execSync(`gh api ${path}`, { encoding: "utf8", stdio: "pipe" }).trim();
   if (!raw) throw new Error(`Empty response from gh api ${path}`);
   return JSON.parse(raw);
 }
 
-export function validateBranchProtection(payload, branch, approvalPolicy = {
-  maximum: Number.POSITIVE_INFINITY,
-  minimum: 0,
-  writeCapableCount: 1,
-}) {
+export function validateBranchProtection(payload, branch, approvalPolicy = DEFAULT_APPROVAL_POLICY) {
   const failures = [];
   const checks = Array.isArray(payload?.required_status_checks?.contexts)
     ? payload.required_status_checks.contexts
     : [];
-  const missingChecks = REQUIRED_STATUS_CHECKS.filter((checkName) => !checks.includes(checkName));
 
   if (!payload?.required_status_checks) {
     failures.push("required_status_checks is not configured");
@@ -419,6 +203,7 @@ export function validateBranchProtection(payload, branch, approvalPolicy = {
     if (payload.required_status_checks.strict !== true) {
       failures.push("required_status_checks.strict is not enabled (branch must be up to date before merge)");
     }
+    const missingChecks = REQUIRED_STATUS_CHECKS.filter((checkName) => !checks.includes(checkName));
     if (missingChecks.length > 0) {
       failures.push(`required status checks missing: ${missingChecks.join(", ")}`);
     }
@@ -431,27 +216,19 @@ export function validateBranchProtection(payload, branch, approvalPolicy = {
     failures.push(...approvalPolicyFailures(approvalCount, approvalPolicy));
   }
 
-  if (payload?.enforce_admins?.enabled !== true) {
-    failures.push("enforce_admins is not enabled");
-  }
+  if (payload?.enforce_admins?.enabled !== true) failures.push("enforce_admins is not enabled");
+  if (payload?.allow_force_pushes?.enabled === true) failures.push("force pushes are allowed (must be blocked)");
+  if (payload?.allow_deletions?.enabled === true) failures.push("branch deletion is allowed (must be blocked)");
 
-  if (payload?.allow_force_pushes?.enabled === true) {
-    failures.push("force pushes are allowed (must be blocked)");
-  }
-
-  if (payload?.allow_deletions?.enabled === true) {
-    failures.push("branch deletion is allowed (must be blocked)");
-  }
-
-  return {
-    branch,
-    checks,
-    failures,
-  };
+  return { branch, checks, failures };
 }
 
-function printFailure(message) {
-  console.error(message);
+function printIncomplete(heading, failures, command) {
+  console.error(`\n✗ FAIL: ${heading}`);
+  for (const failure of failures) console.error(`- ${failure}`);
+  console.error(`\nActionable command: ${command}`);
+  console.error("\nExpected required checks:");
+  for (const required of REQUIRED_STATUS_CHECKS) console.error(`- ${required}`);
 }
 
 function main() {
@@ -461,7 +238,7 @@ function main() {
   const endpoint = `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}/protection`;
 
   if (!hasGhCli()) {
-    printFailure("GitHub CLI is required for this check. Install `gh` and authenticate: `gh auth login`.");
+    console.error("GitHub CLI is required for this check. Install `gh` and authenticate: `gh auth login`.");
     process.exit(1);
   }
 
@@ -471,7 +248,7 @@ function main() {
       runGhApiJson(`/repos/${owner}/${repo}/collaborators?per_page=100`),
     );
   } catch (error) {
-    printFailure(`Unable to determine viable review policy: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`Unable to determine viable review policy: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 
@@ -480,8 +257,7 @@ function main() {
     payload = runGhApiJson(endpoint);
   } catch (error) {
     try {
-      const rulesetPayload = runGhApiJson(`/repos/${owner}/${repo}/rulesets`);
-      const rulesetResult = validateBranchRulesets(rulesetPayload, branch, approvalPolicy);
+      const rulesetResult = validateBranchRulesets(runGhApiJson(`/repos/${owner}/${repo}/rulesets`), branch, approvalPolicy);
       if (rulesetResult.failures.length === 0) {
         console.log(`Branch protection check for ${owner}/${repo}#${branch}`);
         console.log(`- Active rulesets: ${rulesetResult.activeName}`);
@@ -489,23 +265,13 @@ function main() {
         console.log("\n✓ PASS: ruleset policy enforces merge-gate requirements.");
         process.exit(0);
       }
-
       console.error(`Unable to read classic branch protection: ${error instanceof Error ? error.message : String(error)}`);
-      console.error(`\n✗ FAIL: ${branch} ruleset policy is incomplete.`);
-      for (const failure of rulesetResult.failures) {
-        console.error(`- ${failure}`);
-      }
-      console.error(`\nActionable command: gh api -X POST /repos/${owner}/${repo}/rulesets --input -`);
-      console.error("\nExpected required checks:");
-      for (const required of REQUIRED_STATUS_CHECKS) {
-        console.error(`- ${required}`);
-      }
+      printIncomplete(`${branch} ruleset policy is incomplete.`, rulesetResult.failures, `gh api -X POST /repos/${owner}/${repo}/rulesets --input -`);
       process.exit(1);
     } catch (rulesError) {
-      const message = error instanceof Error ? error.message : String(error);
-      printFailure(`Unable to read branch protection from ${owner}/${repo}@${branch}: ${message}`);
-      printFailure("If this branch uses a new GitHub ruleset instead of classic protection, check that ruleset has matching required checks.");
-      printFailure(`Ruleset inspection also failed: ${rulesError instanceof Error ? rulesError.message : String(rulesError)}`);
+      console.error(`Unable to read branch protection from ${owner}/${repo}@${branch}: ${error instanceof Error ? error.message : String(error)}`);
+      console.error("If this branch uses a new GitHub ruleset instead of classic protection, check that ruleset has matching required checks.");
+      console.error(`Ruleset inspection also failed: ${rulesError instanceof Error ? rulesError.message : String(rulesError)}`);
       process.exit(1);
     }
   }
@@ -522,15 +288,7 @@ function main() {
     process.exit(0);
   }
 
-  console.error(`\n✗ FAIL: ${branch} protection is incomplete.`);
-  for (const failure of failures) {
-    console.error(`- ${failure}`);
-  }
-  console.error(`\nActionable command: gh api -X PUT ${endpoint} --input -`);
-  console.error("\nExpected required checks:");
-  for (const required of REQUIRED_STATUS_CHECKS) {
-    console.error(`- ${required}`);
-  }
+  printIncomplete(`${branch} protection is incomplete.`, failures, `gh api -X PUT ${endpoint} --input -`);
   process.exit(1);
 }
 
@@ -538,7 +296,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     main();
   } catch (error) {
-    printFailure(error instanceof Error ? error.message : String(error));
+    console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 }

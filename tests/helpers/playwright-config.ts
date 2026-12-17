@@ -114,18 +114,3 @@ export function buildBrowserProjects(base: PharosvilleProjectUse) {
     };
   });
 }
-
-export function buildChromiumProject(name: string, base: PharosvilleProjectUse) {
-  const args = hardwareGpuLaunchArgs("chromium");
-  return {
-    name,
-    use: {
-      ...devices["Desktop Chrome"],
-      baseURL: base.baseURL,
-      contextOptions: base.contextOptions,
-      viewport: base.viewport,
-      trace: base.trace,
-      ...(args.length > 0 ? { launchOptions: { args } } : {}),
-    },
-  };
-}

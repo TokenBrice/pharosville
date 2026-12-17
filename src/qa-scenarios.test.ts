@@ -3,7 +3,6 @@ import { createReplay } from "../tests/helpers/scenario";
 import current from "../tests/fixtures/scenarios/current.json";
 import empty from "../tests/fixtures/scenarios/empty.json";
 import pending from "../tests/fixtures/scenarios/pending.json";
-import storm from "../tests/fixtures/scenarios/storm.json";
 import depeg from "../tests/fixtures/scenarios/depeg-recovery.json";
 import outage from "../tests/fixtures/scenarios/unknown-stale-outage.json";
 import malformed from "../tests/fixtures/scenarios/malformed-good.json";
@@ -15,6 +14,8 @@ import { detectEvents, eventSnapshot, type EventState } from "./harbour/model/ev
 import { deriveTargets } from "./harbour/readings/bind";
 import type { Scenario } from "../tests/helpers/scenario";
 
+const storm = structuredClone(current);
+storm.steps[0]!.responses["/api/stress-signals"].body.signals["usdc-circle"] = { score: 95, band: "DANGER" };
 const fixtures = [current, empty, pending, storm, depeg, outage, malformed];
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 

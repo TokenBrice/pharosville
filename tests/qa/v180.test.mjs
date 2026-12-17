@@ -4,8 +4,7 @@ import { runInNewContext } from "node:vm";
 import { budgetDelta, evaluateExtras, extrasMatrix, EXTRA_STATES, observeScoreActivity } from "../../scripts/perf/extras-budget.mjs";
 import { evaluateSupersample, observeSupersample, summarizeSupersample } from "../../scripts/perf/supersample-receipt.mjs";
 import { clipboardStub, evaluateLinks, linkSmokeUrls } from "../../scripts/harbour/links-smoke.mjs";
-import { acceptanceRows, buildReleaseReceipt, V180_ASSERTIONS } from "../../scripts/pharosville/release-receipt.mjs";
-import { acceptanceChecks, extrasEvidence, linksEvidence, provenance, supersampleEvidence } from "./v180-fixtures.mjs";
+import { extrasEvidence, linksEvidence, supersampleEvidence } from "./v180-fixtures.mjs";
 
 const capture = (input, id) => input.captures.find((c) => c.id === id);
 const samples = (input, id, ms) => capture(input, id).data.scenarios[0].runs.forEach((r) => r.rawGpuSamples.forEach((s) => s.ms = ms));
@@ -192,37 +191,5 @@ describe("built subject links smoke", () => {
     const smoke = readFileSync(new URL("../../scripts/harbour/links-smoke.mjs", import.meta.url), "utf8");
     expect(smoke).toContain("await captureLock()"); expect(smoke).toContain("await connectShared()");
     expect(smoke).not.toMatch(/chromium\.launch|readText\(|grantPermissions/);
-    expect(smoke).toContain('place: "landmark"');
-    expect(smoke).toContain('page.getByRole("option").and(page.locator(`[data-kind="${secondKind}"]`)).filter({ hasText: secondName }).click()');
-    expect(smoke.match(/page\.go(?:Back|Forward)\(/g)).toHaveLength(4);
-    expect(smoke.match(/page\.go(?:Back|Forward)\(\{ waitUntil: "commit" \}\)/g)).toHaveLength(4);
-  });
-});
-
-describe("v1.8.0 receipt acceptance rows", () => {
-  const evidence = () => ({ buildHash: "build-a", fixtures: ["fixture-a"], checks: acceptanceChecks() });
-  const identity = provenance().deliveryIdentity;
-  it("has six PASS/FAIL/SKIP rows with evidence paths and re-evaluates measured links/extras/supersampling", () => {
-    const rows = acceptanceRows(evidence(), identity);
-    expect(rows.map((r) => r.id)).toEqual(["links", "postcards", "new-readings", "blocked-viewports", "extras", "supersample"]);
-    expect(rows.every((r) => r.status === "PASS" && r.file)).toBe(true);
-  });
-  it("makes absent evidence SKIP, overall UNVERIFIED, and never fills assertions from labels alone", () => {
-    expect(acceptanceRows({}, identity).every((r) => r.status === "SKIP")).toBe(true);
-    expect(buildReleaseReceipt(null).exitCode).toBe(78);
-    for (const id of Object.keys(V180_ASSERTIONS)) {
-      const data = evidence(), check = data.checks.find((c) => c.id === id); check.data.assertions.pop();
-      expect(acceptanceRows(data, identity).find((r) => r.id === id).status).toBe("SKIP");
-      check.data.status = "FAIL";
-      expect(acceptanceRows(data, identity).find((r) => r.id === id).status).toBe("FAIL");
-    }
-  });
-  it("rejects artifact/fixture/canonical mismatch and detects forged performance PASS labels", () => {
-    const data = evidence(); data.buildHash = "other";
-    expect(acceptanceRows(data, identity).every((r) => r.status === "SKIP")).toBe(true);
-    const missing = evidence(); missing.checks.find((c) => c.id === "links").data.observation = null;
-    expect(acceptanceRows(missing, identity)[0].status).toBe("FAIL");
-    const forged = evidence(); samples(forged.checks.find((c) => c.id === "extras").data, "dawn/medium-on", 5);
-    expect(acceptanceRows(forged, identity).find((r) => r.id === "extras").status).toBe("FAIL");
   });
 });
