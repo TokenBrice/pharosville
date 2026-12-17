@@ -24,7 +24,7 @@ import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, Glyp
 import { FLEET_PAINT_TEXELS } from "./shaders/pose";
 import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import { ALARM_SCARLET_BAND, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, isAlarmScarlet, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
 import { FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { MastSignals } from "./storm-cones-mast";
@@ -2055,33 +2055,7 @@ export class FleetSystem implements WorldSystem {
   // ------------------------------------------------------------------ selection ring
 
   private makeRing(): THREE.Mesh {
-    const mat = new THREE.ShaderMaterial({
-      uniforms: { uFleetScreen: this.uniforms.uFleetScreen!, uK: { value: 0 }, uNight: this.ctx!.uniforms.uNight },
-      vertexShader: /* glsl */ `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: /* glsl */ `
-        uniform vec2 uFleetScreen;
-        uniform float uK, uNight;
-        varying vec2 vQ;
-        void main() {
-          // Fold the water plane onto the nearest compass axis. Four arcs, each with a diamond point.
-          float r = length(vQ);
-          float px = max(fwidth(r), 0.0001);
-          float ink = px * max(1.0, uFleetScreen.y);
-          float q = min(abs(vQ.x), abs(vQ.y));
-          float d = abs(r - 0.85);
-          float arc = max(d - 0.62 * ink, q - 0.19);
-          float point = d * 0.64 + q - clamp(3.1 * ink, 0.04, 0.063);
-          float edge = min(arc, point) / px;
-          float face = 1.0 - smoothstep(-0.55, 0.55, edge);
-          float keyline = 1.0 - smoothstep(0.0, 1.2, edge);
-          vec3 brass = mix(vec3(1.0, 0.69, 0.28), vec3(0.73, 0.52, 0.23), uNight);
-          gl_FragColor = vec4(mix(vec3(0.065, 0.04, 0.018), brass, face), max(face, 0.68 * keyline) * uK);
-        }`,
-      // Ink over light or dark water, preserving the scene alpha used by later passes.
-      transparent: true, depthWrite: false, blending: THREE.CustomBlending,
-      blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-      blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    });
+    const mat = createSelectionRingMaterial(this.uniforms.uFleetScreen!);
     // a unit quad in its own xy (vQ), laid flat on the water
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
@@ -2116,6 +2090,10 @@ export class FleetSystem implements WorldSystem {
     ring.scale.setScalar(Math.max(minRadius, 4, b ? b.loa * 0.66 : w!.len * 0.62));
     const m = ring.material as THREE.ShaderMaterial;
     m.uniforms.uK.value = this.ringK;
+    // One Scarlet: brass unless the selected coin carries an active alarm (depeg, or DEWS Alert+); Law 4 by night
+    const src = b && !b.wrecked ? b.source as Boat | undefined : undefined;
+    const alarm = RING_SCARLET_OK && !!src && (src.activeDepeg || RING_ALARM_DEWS.has(src.dews ?? ""));
+    nightCapped((m.uniforms.uColor.value as THREE.Color).set(alarm ? ALARM_SCARLET_BAND.canonicalHex : SELECTION_RING_BRASS), NIGHT_LUMINANCE_LADDER.selectionRing, ctx.uniforms.uNight.value);
   }
 
   // ------------------------------------------------------------------ picking
@@ -2326,6 +2304,55 @@ export class FleetSystem implements WorldSystem {
     ctx.services.delete("fleet-frame");
     ctx.services.delete("fleet-preparation");
   }
+}
+
+/**
+ * Law 4 for the selection marks: as night falls a mark's linear colour eases under `ratio` × uWbLadderRef display Y
+ * (÷ the press exposure the composite multiplies back): the route line on the nav-lamp rung (0.21), the kentō ring on
+ * its own (0.50). Mutates and returns `c`.
+ */
+export function nightCapped(c: THREE.Color, ratio: number, night: number): THREE.Color {
+  const y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  const cap = ratio * woodblockGlobals.uWbLadderRef.value / Math.max(woodblockGlobals.uWbExposure.value, 1e-3);
+  return y > cap ? c.multiplyScalar(1 + (cap / y - 1) * Math.min(1, Math.max(0, night))) : c;
+}
+
+/** The kentō ring's brass (H 40°: outside the warm-hue guard); scarlet only on an active alarm (canonical One Scarlet). */
+export const SELECTION_RING_BRASS = "#e6b85c";
+const RING_SCARLET_OK = isAlarmScarlet(ALARM_SCARLET_BAND.canonicalHex);
+const RING_ALARM_DEWS = new Set(["ALERT", "WARNING", "DANGER"]);
+
+/**
+ * The selection's woodblock *kentō* registration ring (VIS-UI-06): four corner *kagi* L brackets and a hairline compass
+ * circle cut by radial ticks every 30° (the cardinals long), in `uColor` (brass, or One Scarlet on alarm; capped by
+ * night on the CPU) inside a 1 CSS px sumi keyline. Static (reduced motion: the same picture), no halo; derivatives first.
+ */
+export const SELECTION_RING_FRAG = /* glsl */ `
+uniform vec2 uFleetScreen;
+uniform float uK;
+uniform vec3 uColor;
+varying vec2 vQ;
+void main() {
+  float r = length(vQ), px = max(fwidth(r), 1e-4), css = px * max(1.0, uFleetScreen.y);
+  vec2 a = abs(vQ);
+  float kagi = min(length(vec2(max(max(0.72 - a.x, a.x - 0.95), 0.0), a.y - 0.95)), length(vec2(a.x - 0.95, max(max(0.72 - a.y, a.y - 0.95), 0.0)))) - 0.9 * css;
+  float q = atan(a.y, a.x), n = floor(q / 0.5236 + 0.5), major = 1.0 - step(0.5, n) * step(n, 2.5);
+  float tick = length(vec2(abs(q - n * 0.5236) * r, max(max(mix(0.79, 0.68, major) - r, r - mix(0.89, 0.98, major)), 0.0))) - mix(0.45, 0.65, major) * css;
+  float face = min(min(kagi, tick), abs(r - 0.84) - 0.45 * css) / px;
+  float f = 1.0 - smoothstep(-0.5, 0.5, face), key = 1.0 - smoothstep(-0.5, 0.5, face - css / px);
+  gl_FragColor = vec4(mix(vec3(0.003, 0.014, 0.032), uColor, f), max(f, 0.75 * key) * uK);
+}`;
+export const SELECTION_RING_VERT = /* glsl */ `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+/** The kentō ring's program (ink over light or dark water, preserving the scene alpha later passes read). */
+export function createSelectionRingMaterial(uFleetScreen: THREE.IUniform<THREE.Vector2>): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { uFleetScreen, uK: { value: 0 }, uColor: { value: new THREE.Color(SELECTION_RING_BRASS) } },
+    vertexShader: SELECTION_RING_VERT, fragmentShader: SELECTION_RING_FRAG,
+    transparent: true, depthWrite: false, blending: THREE.CustomBlending,
+    blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  });
 }
 
 function inPolygon(poly: ReadonlyArray<readonly [number, number]>, x: number, z: number): boolean {

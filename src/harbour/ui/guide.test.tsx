@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Guide, guideStopFor } from "./Guide";
+import { Guide, guideStopFor, SHOALS_PLATE, WEATHER_MOMENTS } from "./Guide";
 import { HarbourUI } from "./App";
 import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";
@@ -35,6 +35,21 @@ describe("optional five-stop guide", () => {
     act(() => f.store.startGuide()); expect(screen.getByText("The Pharos: market-wide stability")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Inspect reading" }));
     expect(fly).toHaveBeenCalledOnce(); expect(f.store.getSnapshot().selected).toEqual({ kind: "landmark", id: "pharos" }); origin.remove();
+  });
+  it("explains the moonlit Shoals plate, the honest weather moments and the stale kento slip in plain words", () => {
+    mount();
+    const body = (stop: number) => { act(() => f.store.startGuide(stop)); return document.querySelector(".hb-guide .hb-why")!.textContent!; };
+    expect(body(2)).toContain(SHOALS_PLATE);
+    expect(SHOALS_PLATE).toMatch(/dark, inverted hull on the pale reef/);
+    expect(SHOALS_PLATE).toContain("20 berths");
+    const weather = body(3);
+    expect(weather).toContain(WEATHER_MOMENTS);
+    // the moments are earned only by current readings, never by stale or missing data, and read no clock
+    expect(WEATHER_MOMENTS).toMatch(/only when current readings recover/);
+    expect(WEATHER_MOMENTS).toMatch(/never while data is stale or missing/);
+    expect(WEATHER_MOMENTS).not.toMatch(/\d{1,2}:\d{2}|UTC|ago/);
+    expect(body(4)).toContain("print a pixel out of register, like a woodblock slipped off its marks");
+    act(() => f.store.closeGuide());
   });
   it.each([
     ["boat", "other", "OTHER"], ["boat", "fund", "FUND"], ["harbour", "Ethereum", "Ethereum"],

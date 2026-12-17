@@ -3,13 +3,16 @@ import { describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
-import { woodblockObjectId } from "../world/shaders/woodblock";
+import { woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
+import font from "../../../public/harbour/chart-lettering.json";
+import { labelSpecs } from "./labels";
+import { ChartLettering, FRAG_SHIRO, SHIRO_NUKI } from "./lettering";
 import layout from "../data/layout.json";
 import crests from "../../../public/harbour/crests.json";
 import { furlAwning, FURL_DEPTH, nearestChain, OfficeDresser, officePlots } from "./offices";
 import { chainSlug, FINGER_BOLLARD_STEP, markSites, PierMarks, PIERHEAD_LAMP_Y, PILING_PIGMENTS, wharfPilings, type MarkPier } from "./pier-marks";
 import { inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
-import type { CivicPlot, CrestAtlas } from "./types";
+import type { ChartFont, CivicPlot, CrestAtlas, SeaZone } from "./types";
 
 const civic = (layout as unknown as { civic: CivicPlot[] }).civic;
 
@@ -155,5 +158,44 @@ describe("identity solids on the woodblock press (Decision #5)", () => {
     mats.dispose();
     expect([post.userData.wbMrt, panel.userData.wbMrt]).toEqual([undefined, undefined]);
     marks.dispose(); dresser.dispose();
+  });
+});
+
+describe("v3 chart lettering prints shiro-nuki (VIS-CART-02)", () => {
+  const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
+  const lettering = (specs: ReturnType<typeof labelSpecs>) => {
+    const lit = new ChartLettering(specs, font as unknown as ChartFont, new THREE.Texture(), createWorldUniforms(), undefined, 0);
+    const [halo, ink] = lit.mesh.children as Array<THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>>;
+    return { lit, halo: halo.material, ink: ink.material };
+  };
+
+  it("cuts the archipelago's sea names in washi paper inside a sumi keyline, the night cap bound to the ladder", () => {
+    const { lit, halo, ink } = lettering(labelSpecs(zones));
+    expect(ink.fragmentShader).toBe(FRAG_SHIRO);
+    expect(halo.fragmentShader).toBe(FRAG_SHIRO);
+    expect(halo.defines).toEqual({ HALO_PASS: 1 });
+    expect(halo.uniforms).toBe(ink.uniforms);
+    const hex = (k: string) => `#${(ink.uniforms[k].value as THREE.Color).getHexString()}`;
+    expect([hex("uInkDay"), hex("uInkNight"), hex("uHaloCol")]).toEqual([SHIRO_NUKI.paper, SHIRO_NUKI.moon, SHIRO_NUKI.keyline]);
+    expect(ink.uniforms.uHalo.value).toBe(SHIRO_NUKI.keyA);
+    // Law 4 reads the finished beacon and the press exposure live (uWbExposure stays 1 until the post writes it)
+    expect(ink.uniforms.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
+    expect(ink.uniforms.uWbExposure).toBe(woodblockGlobals.uWbExposure);
+    expect(woodblockGlobals.uWbExposure.value).toBe(1);
+    // the paper fill is the lighter of the two passes: names pop off the noon sea, never as a dark print
+    const Y = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    expect(Y(ink.uniforms.uInkDay.value)).toBeGreaterThan(0.75);
+    expect(Y(ink.uniforms.uHaloCol.value)).toBeLessThan(0.02);
+    lit.dispose();
+  });
+
+  it("leaves the v2 lettering's dark print and faint knock-out untouched", () => {
+    const v2zone: SeaZone = { id: "the-roads", name: "The Roads", kind: "roads", polygon: [[-200, -200], [200, -200], [200, 200], [-200, 200]], labelAnchor: [0, 0], labelAngle: 0 };
+    const { lit, ink } = lettering(labelSpecs([v2zone]));
+    expect(ink.fragmentShader).not.toBe(FRAG_SHIRO);
+    expect(ink.fragmentShader).toContain("float dens = mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;");
+    expect(`#${(ink.uniforms.uInkDay.value as THREE.Color).getHexString()}`).toBe("#193b40");
+    expect(ink.uniforms.uHalo.value).toBe(0.04);
+    lit.dispose();
   });
 });

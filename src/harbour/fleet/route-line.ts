@@ -1,13 +1,16 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { nightCapped } from "./fleet-system";
 
 /**
  * The route as a chart line (12-M3): when a circuit boat is selected, today's rounds under the plan are
  * pencilled on the water as a navigator would — the leg she is on in brass dashes that draw on once the
- * camera has landed (fading out behind her), later legs fainter and finer, a brass tick at each port of
- * call. Dock time uses a rounded weight for the stops retained in the simulation. The panel keeps
- * reported chain amounts and simulated time separate. Static single-chain hulls draw no route.
+ * camera has landed (fading out behind her), later legs fainter and finer, a *ya-jirushi* chevron on every 5th dash
+ * pointing along her course, an engraved brass lozenge at each port of call (the next stop ◈). Dock time uses a
+ * rounded weight for the stops retained in the simulation. The panel keeps reported chain amounts and simulated time
+ * separate. Static single-chain hulls draw no route. By night it prints under the nav-lamp rung (Law 4).
  *
  * One draw (a screen-width ribbon expanded in the vertex shader), ≤ ~4k vertices, only while selected.
  */
@@ -53,12 +56,17 @@ export function resample(pts: Float32Array, step: number): number[] {
   return out;
 }
 
-const VERT = /* glsl */ `
+/** Half width (px) the leg ribbon is expanded to: the hairline keeps its own, the chevrons take the rest. */
+const RIBBON_PX = 4;
+/** Port lozenge half size (m): CSS-scaled with the camera's distance, so the stops survive Atlas. */
+export const portRadius = (distance: number): number => Math.min(7, Math.max(2.2, 2.2 * distance / 410));
+
+export const ROUTE_VERT = /* glsl */ `
 attribute vec2 aSide;
 attribute vec2 aNormal;
 attribute float aS;
 uniform vec2 uPixel;
-uniform float uOceanOn;
+uniform float uOceanOn, uPortR;
 uniform vec3 uCameraPos;
 varying float vS;
 varying float vKind;
@@ -69,6 +77,9 @@ void main() {
   vKind = aSide.y;
   vSide = aSide.x;
   vec3 p = position;
+  // a port lozenge is a world quad (corners aSide.x, aNormal.x), the next stop 1.5x; a leg, a ribbon RIBBON_PX a side
+  float port = step(1.5, vKind);
+  p.xz += port * vec2(aSide.x, aNormal.x) * uPortR * (1.0 + 0.5 * step(2.5, vKind));
   if (uOceanOn > 0.5) {
     float coast, damp;
     p.y += hbOceanDisp(p.xz, length(p.xz - uCameraPos.xz), coast, damp);
@@ -78,12 +89,16 @@ void main() {
   vec4 c = pv * vec4(p, 1.0);
   vec4 t = pv * vec4(aNormal.y, 0.0, -aNormal.x, 0.0);
   vec2 d = (t.xy * c.w - c.xy * t.w) / uPixel;
-  float w = vKind > 1.5 ? 1.65 : vKind > 0.5 ? 1.0 : 1.3;
-  c.xy += vec2(d.y, -d.x) / max(length(d), 0.001) * uPixel * c.w * w * vSide;
+  c.xy += vec2(d.y, -d.x) / max(length(d), 0.001) * uPixel * c.w * ${RIBBON_PX.toFixed(1)} * (1.0 - port) * vSide;
   gl_Position = c;
 }`;
 
-const FRAG = /* glsl */ `
+/**
+ * The legs: brass dashes (the hairline 1.3 px a side, later legs 1.0), every 5th dash carrying a *ya-jirushi* chevron
+ * pointing along the course (+s); the ports of call: engraved lozenges (◇), the next stop ◈. Derivatives first (uniform
+ * control flow), then the draw-on discard.
+ */
+export const ROUTE_FRAG = /* glsl */ `
 uniform vec3 uColor;
 uniform float uDraw;      // drawn up to this arc length (m)
 uniform float uBoatS;     // her place on the current leg (m)
@@ -93,20 +108,31 @@ varying float vS;
 varying float vKind;
 varying float vSide;
 void main() {
-  float aa = max(0.0001, 0.5 * fwidth(vS));
-  if (vS > uDraw) discard;
-  float a = 0.9;
-  if (vKind < 1.5) {
+  float aa = max(0.0001, 0.5 * fwidth(vS)), mpp = max(length(vec2(dFdx(vS), dFdy(vS))), 1e-4);
+  float lz = abs(vSide) + abs(vS), lw = fwidth(lz) + 1e-4;
+  if (vKind < 1.5 && vS > uDraw) discard;
+  float a, edge;
+  if (vKind > 1.5) {
+    float rim = abs(lz - 0.72) - max(0.1, 0.8 * lw);
+    a = 0.9 * max(1.0 - smoothstep(-lw, lw, rim), step(2.5, vKind) * (1.0 - smoothstep(0.26 - lw, 0.26 + lw, lz)));
+    edge = smoothstep(0.0, 0.1, abs(lz - 0.72) - 0.06) * step(0.4, lz);
+  } else {
     bool later = vKind > 0.5;
     float period = uDash * (later ? 0.62 : 1.0);
     float gap = abs(fract(vS / period) - 0.5) - (later ? 0.18 : 0.29);
-    a = later ? 0.5 : 0.78 * smoothstep(uBoatS - 40.0, uBoatS - 4.0, vS);
-    a *= 1.0 - smoothstep(-aa, aa, gap * period);
+    float k = later ? 0.5 : 0.78 * smoothstep(uBoatS - 40.0, uBoatS - 4.0, vS);
+    float px = abs(vSide) * ${RIBBON_PX.toFixed(1)}, side = px / (later ? 1.0 : 1.3);
+    a = k * (1.0 - smoothstep(-aa, aa, gap * period)) * (1.0 - smoothstep(0.52, 1.0, side));
+    // ya-jirushi: arms from the tip (1.5 px ahead) back to 3.5 px a side, 1.1 px thick
+    float along = (fract(vS / (5.0 * period)) - 0.5) * 5.0 * period / mpp;
+    float arm = abs(along - 1.5 + 0.86 * px) * 0.76;
+    float chev = k * (1.0 - smoothstep(0.3, 1.0, arm)) * (1.0 - smoothstep(3.0, 3.8, px));
+    edge = chev > a ? smoothstep(0.15, 0.95, arm) : smoothstep(0.32, 0.8, side);
+    a = max(a, chev);
   }
-  float side = abs(vSide);
-  a *= uK * (1.0 - smoothstep(0.52, 1.0, side));
+  a *= uK;
   if (a < 0.01) discard;
-  gl_FragColor = vec4(uColor * (1.0 - 0.86 * smoothstep(0.32, 0.8, side)), a);
+  gl_FragColor = vec4(uColor * (1.0 - 0.86 * edge), a);
 }`;
 
 export class RouteLine {
@@ -130,10 +156,10 @@ export class RouteLine {
       this.fallbackSdf = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { needsUpdate: true });
     }
     this.mat = new THREE.ShaderMaterial({
-      vertexShader: VERT, fragmentShader: FRAG,
+      vertexShader: ROUTE_VERT, fragmentShader: ROUTE_FRAG,
       uniforms: {
         uColor: { value: new THREE.Color(0.83, 0.62, 0.29) }, uDraw: { value: 0 }, uBoatS: { value: 0 },
-        uK: { value: 0 }, uDash: { value: 1 }, uPixel: { value: new THREE.Vector2() },
+        uK: { value: 0 }, uDash: { value: 1 }, uPixel: { value: new THREE.Vector2() }, uPortR: { value: 2.2 },
         uOceanOn: { value: oc ? 1 : 0 },
         uTime: oc?.uTime ?? { value: 0 },
         uCameraPos: ctx.uniforms?.uCameraPos ?? { value: new THREE.Vector3() },
@@ -185,9 +211,11 @@ export class RouteLine {
     const dist = cam.position.distanceTo(this.ctx.rig.target);
     u.uPixel.value.set(2 / (h * cam.aspect), 2 / h);
     u.uDash.value = DASH_PX * dist * 2 / (h * cam.projectionMatrix.elements[5]);
+    u.uPortR.value = portRadius(dist);
     const night = this.ctx.uniforms.uNight.value;
-    if (this.backing) u.uColor.value.setRGB(0.8, 0.64, 0.34).multiplyScalar(1 - 0.5 * night);
-    else u.uColor.value.setRGB(0.83, 0.62, 0.29).multiplyScalar(1 - 0.4 * night);
+    // Law 4: by night the route prints no brighter than a nav lamp (0.21 B)
+    if (this.backing) nightCapped(u.uColor.value.setRGB(0.8, 0.64, 0.34).multiplyScalar(1 - 0.5 * night), NIGHT_LUMINANCE_LADDER.navLight, night);
+    else nightCapped(u.uColor.value.setRGB(0.83, 0.62, 0.29).multiplyScalar(1 - 0.4 * night), NIGHT_LUMINANCE_LADDER.navLight, night);
   }
 
   /** Her arc length on the current leg: the nearest resampled point. */
@@ -230,16 +258,16 @@ export class RouteLine {
       if (s > maxS) maxS = s;
     });
     this.total = this.backing ? maxS : s;
-    // port ticks: a small brass cross at each port of call (shown from the start: the stops are known)
-    for (const [x, z] of it.ports) {
-      for (const [dx, dz] of [[1, 0], [0, 1]] as const) {
-        for (const e of [-1, 1]) for (const sd of [-1, 1]) {
-          pos.push(x + dx * e * 2.2, LIFT_M + 0.05, z + dz * e * 2.2); side.push(sd, 2); nrm.push(-dz, dx); sArr.push(0);
-        }
-        v += 4;
-        quad();
+    // ports of call: an engraved brass lozenge each (shown from the start: the stops are known); on a circuit the next
+    // stop (the current leg's destination, else her one port) takes the larger ◈
+    const next = this.backing ? -1 : it.ports.length > 1 ? 1 : 0;
+    it.ports.forEach(([x, z], pi) => {
+      for (const lv of [-1, 1]) for (const lu of [-1, 1]) {
+        pos.push(x, LIFT_M + 0.05, z); side.push(lu, pi === next ? 3 : 2); nrm.push(lv, 0); sArr.push(lv);
       }
-    }
+      v += 4;
+      quad();
+    });
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("aSide", new THREE.Float32BufferAttribute(side, 2));

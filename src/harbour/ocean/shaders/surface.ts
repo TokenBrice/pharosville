@@ -89,6 +89,19 @@ export const WB_SWELL_MA = { calm: 0.49, rough: 0.475, soft: 0.04 } as const;
  * the near and middle sea keep their strokes, and nothing reads the season (no winter thinning: data honesty).
  */
 export const WB_SWELL_FAR_MA = { near: 320, far: 650, hush: 0.85, calmAmp: [0.24, 0.5] as const } as const;
+/**
+ * Dusk *ma* (P2-v2 real-GPU: the fitted dusk Heart held 28.3 % quiet tiles to noon's 34.5 % and the 35 % aim): under a
+ * low sun (the dusk gold's own `1 - smoothstep(0.10, 0.36, sunY)`, by day only) on a calm sea, the mid/far gouges'
+ * contrast softens by up to `hush` and the calm glint column by up to `glint`, from `near` m out to `far` m. The near
+ * sea, the gold path and sea states 2+ / storms keep every stroke; nothing reads the season.
+ */
+export const WB_DUSK_MA = { near: 200, far: 480, hush: 0.4, glint: 0.35 } as const;
+/** CPU twin of the dusk hush weight (0 … 1): low sun × day × calm sea × no storm × mid/far distance. */
+export function duskMaWeight(d: number, seaAmp: number, sunY: number, night: number, storm = 0): number {
+  const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const F = WB_SWELL_FAR_MA, cl = (v: number) => Math.min(1, Math.max(0, v));
+  return (1 - ss(0.10, 0.36, sunY)) * (1 - cl(night)) * (1 - ss(F.calmAmp[0], F.calmAmp[1], seaAmp)) * (1 - cl(storm)) * ss(WB_DUSK_MA.near, WB_DUSK_MA.far, d);
+}
 /** CPU twin of the far calm hush: the stroke-contrast multiplier at distance d (m), sea amplitude and storm share. */
 export function swellFarHush(d: number, seaAmp: number, storm = 0): number {
   const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -675,7 +688,10 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   // sea state 2+ or under a storm, never by season
   float wbFarMa = 1.0 - ${f3(WB_SWELL_FAR_MA.hush)} * (1.0 - smoothstep(${f3(WB_SWELL_FAR_MA.calmAmp[0])}, ${f3(WB_SWELL_FAR_MA.calmAmp[1])}, uSea.x)) * (1.0 - storm)
     * smoothstep(${f1(WB_SWELL_FAR_MA.near)}, ${f1(WB_SWELL_FAR_MA.far)}, d);
-  float wbStrokeK = wbFarMa * mix(1.0, 0.4, uNight) * (1.0 - 0.7 * storm) * (1.0 - 0.76 * slick) * (1.0 - 0.58 * zones.a) * (1.0 - 0.6 * smoothstep(0.3, 0.8, uAtlasMix));
+  // dusk ma: under a low sun on a calm sea the mid/far gouges (and below, the calm glint) broaden into quiet water
+  float wbDuskMa = (1.0 - smoothstep(0.10, 0.36, uSunDir.y)) * (1.0 - uNight) * (1.0 - smoothstep(${f3(WB_SWELL_FAR_MA.calmAmp[0])}, ${f3(WB_SWELL_FAR_MA.calmAmp[1])}, uSea.x))
+    * (1.0 - storm) * smoothstep(${f1(WB_DUSK_MA.near)}, ${f1(WB_DUSK_MA.far)}, d);
+  float wbStrokeK = wbFarMa * (1.0 - ${f3(WB_DUSK_MA.hush)} * wbDuskMa) * mix(1.0, 0.4, uNight) * (1.0 - 0.7 * storm) * (1.0 - 0.76 * slick) * (1.0 - 0.58 * zones.a) * (1.0 - 0.6 * smoothstep(0.3, 0.8, uAtlasMix));
   col *= 1.0 - 0.3 * min(wbCarve.x, 1.0) * wbStrokeK;
   col = mix(col, col * 1.35 + uWbContourCream * 0.03 * daylight / uWbExposure, min(wbCarve.y, 1.0) * 0.5 * wbStrokeK);` : "col += vec3(0.053, 0.144, 0.136) * stroke * (0.39 + 0.23 * shallow + 0.42 * distanceTint) * daylight;"}
   float cloud = hbCloudShadow(xz);
@@ -773,7 +789,7 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
     // sheltered shallows (Wreck Cove): the midday glint hushes so the wrecks and ribs read through clear water
     * (1.0 - ${f3(WB_COVE_GLINT.damp)} * smoothstep(${f3(WB_COVE_GLINT.shoreLo)}, ${f3(WB_COVE_GLINT.shoreHi)}, wbShore) * smoothstep(${f3(WB_COVE_GLINT.sunLo)}, ${f3(WB_COVE_GLINT.sunHi)}, uSunDir.y) * (1.0 - uNight))
     // P1-14: by moonlight the crisp moon path below takes this soft column over, under the one reflection cap
-    * (1.0 - smoothstep(0.35, 0.8, uNight))` : ""};${wb ? `
+    * (1.0 - smoothstep(0.35, 0.8, uNight)) * (1.0 - ${f3(WB_DUSK_MA.glint)} * wbDuskMa)` : ""};${wb ? `
   // ---- woodblock dusk: generous liquid gold down the passage under the low painted sun (aligned to LOW_SUN_TOP 0.36
   //      and masked out in top-down Atlas so midday stays crisp sapphire sea and Atlas stays glare-free)
   float atlasGlare = 1.0 - smoothstep(0.25, 0.65, uAtlasMix);

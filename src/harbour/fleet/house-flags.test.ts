@@ -7,9 +7,9 @@ import { describe, expect, it } from "vitest";
 import { assembleShader } from "../engine/shader-recipes";
 import { createWorldUniforms } from "../engine/uniforms";
 import { HarbourMaterials } from "../world/materials";
-import { WB_INK_LUT, woodblockObjectId } from "../world/shaders/woodblock";
+import { scarletGuard, WB_INK_LUT, woodblockObjectId } from "../world/shaders/woodblock";
 import type { EmblemAtlas } from "./emblems";
-import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet } from "../world/woodblock-palette";
 import {
   DISTRESS_RED_GLSL, FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_FLAG_INK, WB_FLAG_OBJECT,
   WB_RESERVE_ENSIGN,
@@ -138,15 +138,44 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
     expect(v3.indexOf("layout(location = 1) out highp vec4 gInk;")).toBeGreaterThan(v3.indexOf("#ifdef HB_WB_INK_OUT"));
     const main = v3.slice(v3.indexOf("void main()"));
     // every exit writes the ink after the colour: the streamer's early return and the flags' end
-    expect(main).toContain("gl_FragColor = vec4(c, 1.0);\n    hbWbFlagInk(fN, 1.0);\n    return;");
-    expect(main).toMatch(/gl_FragColor = vec4\(c, 1\.0\);\n {2}hbWbFlagInk\(fN, 0\.0\);\n\}$/);
+    expect(main).toContain("gl_FragColor = vec4(hbFlagGuard(c), 1.0);\n    hbWbFlagInk(fN, 1.0);\n    return;");
+    expect(main).toMatch(/gl_FragColor = vec4\(isDistress \? c : hbFlagGuard\(c\), 1\.0\);\n {2}hbWbFlagInk\(fN, 0\.0\);\n\}$/);
     expect(main.match(/gl_FragColor = /g)).toHaveLength(main.match(/hbWbFlagInk\(/g)!.length);
     expect(WB_INK_LUT).toContain(WB_FLAG_INK);
     // the analytical distress red survives (the reserved One Scarlet), and v2 is byte-for-byte its own
     const red = new THREE.Color(ALARM_SCARLET_BAND.distressFlagHex);
     expect(v3).toContain(`vec3(${red.r.toFixed(4)}, ${red.g.toFixed(4)}, ${red.b.toFixed(4)})`);
     expect(v2).toContain(DISTRESS_RED_GLSL);
-    for (const k of ["gInk", "hbWbFlagInk", "wbInkTexel", "uHbWbInk"]) expect(v2, k).not.toContain(k);
+    for (const k of ["gInk", "hbWbFlagInk", "wbInkTexel", "uHbWbInk", "hbFlagGuard", "wbScarletGuard", "uWbExposure"]) expect(v2, k).not.toContain(k);
+  });
+
+  it("guards the post-lighting cloth against the alarm band (P2-v2 19b dusk orange), never the distress chequer", () => {
+    const v3 = houseFlagFragment(v3opts), main = v3.slice(v3.indexOf("void main()"));
+    // the guard runs on the final lit, hazed colour (after hbFlagLit and hbAerial), on the display RGB (× exposure)
+    expect(main.lastIndexOf("hbFlagGuard(c)")).toBeGreaterThan(main.lastIndexOf("hbAerial(c, vWorldP"));
+    expect(main.indexOf("hbFlagGuard(c)")).toBeGreaterThan(main.indexOf("hbAerial(c, vWorldP"));
+    expect(v3).toContain("vec3 d = c * e;");
+    expect(v3).toContain("return wbScarletGuard(d / k) * k / e;");
+    expect(main).toContain("isDistress ? c : hbFlagGuard(c)");
+    // CPU twin: an orange house flag (H ~28°, legal pigment) under the golden dusk sun's warm wash lands in the alarm
+    // band unguarded; guarded (at the press's exposures) it keeps its hue at HSL S <= 0.44, outside One Scarlet
+    const hex = (rgb: readonly number[]) => `#${new THREE.Color(...(rgb.map((v) => Math.min(1, Math.max(0, v))) as [number, number, number])).getHexString()}`;
+    const flag = new THREE.Color(mineralPigment("#f7931a")), dusk = [1.16 * 1.05, 0.9 * 0.82, 0.52 * 0.6];
+    const lit = [flag.r * dusk[0], flag.g * dusk[1], flag.b * dusk[2]];
+    expect(isAlarmScarlet(hex(lit))).toBe(true);
+    for (const e of [1, 1.4, 0.8]) {
+      const d = lit.map((v) => v * e), k = Math.max(...d, 1);
+      const out = scarletGuard(d.map((v) => v / k) as [number, number, number]).map((v) => v * k / e);
+      const shown = hex(out.map((v) => v * e));
+      expect(isAlarmScarlet(shown), `${e}`).toBe(false);
+      expect(hexToHsl(shown).s).toBeLessThanOrEqual(0.45);
+    }
+    // a distress flag of the reserved scarlet is untouched by construction, and still reads as One Scarlet
+    expect(isAlarmScarlet(ALARM_SCARLET_BAND.distressFlagHex)).toBe(true);
+    const flags = new HouseFlags(createWorldUniforms(), atlas, 2, undefined, v3opts), plain = new HouseFlags(createWorldUniforms(), atlas, 2);
+    expect((flags.mesh.material as THREE.ShaderMaterial).uniforms.uWbExposure).toBeDefined();
+    expect((plain.mesh.material as THREE.ShaderMaterial).uniforms.uWbExposure).toBeUndefined();
+    flags.dispose(); plain.dispose();
   });
 
   it("is an opaque woodblock solid on v3 (colour + ink on Full, colour only on Low); the v2 flags never opt in", () => {

@@ -208,6 +208,31 @@ export function layoutLabel(spec: LabelSpec, font: ChartFont): GlyphQuad[] {
 
 export interface FitObstacle { a: [number, number]; b: [number, number]; halfWidth: number }
 
+/** Clear water (m) an anchored hull keeps round her in the crowd, by class (a bare slot or buoy: 6 m). */
+const CROWD_HALF: Record<string, number> = { flagship: 12, large: 9, medium: 7, small: 6, boat: 5, skiff: 4 };
+
+/**
+ * The sea zones' anchored crowd (layout.zones.*): slots/buoys [x, y, z], reef rocks [x, z, r], and VIS-CART-03 the
+ * Far Ports' anchored rows (`rows[].slots`, each hull by its class, plus the row's line when it has one), so THE FAR
+ * PORTS and its neighbours print on clear water beside the 16 rows, not over them.
+ */
+export function zoneCrowd(zones: Readonly<Record<string, unknown>> | undefined): FitObstacle[] {
+  const crowd: FitObstacle[] = [];
+  const at = (q: unknown, half: number) => { if (Array.isArray(q) && q.length >= 3) crowd.push({ a: [q[0], q[2]], b: [q[0], q[2]], halfWidth: half }); };
+  const list = (v: unknown) => (Array.isArray(v) ? v : []) as unknown[];
+  for (const zv of Object.values(zones ?? {}) as Array<Record<string, unknown> | null>) {
+    if (!zv || typeof zv !== "object") continue;
+    for (const q of [...list(zv.slots), ...list(zv.buoys)]) at(q, 6);
+    for (const q of list(zv.rocks) as number[][]) if (q.length >= 3) crowd.push({ a: [q[0], q[1]], b: [q[0], q[1]], halfWidth: q[2] + 1 });
+    for (const row of list(zv.rows) as Array<{ cls?: string; line?: number[][]; slots?: unknown[] }>) {
+      const half = CROWD_HALF[row.cls ?? ""] ?? 6, L = row.line ?? [];
+      for (const q of row.slots ?? []) at(q, half);
+      for (let i = 1; i < L.length; i++) crowd.push({ a: [L[i - 1][0], L[i - 1][1]], b: [L[i][0], L[i][1]], halfWidth: half });
+    }
+  }
+  return crowd;
+}
+
 function inPoly(x: number, z: number, poly: ReadonlyArray<[number, number]>): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {

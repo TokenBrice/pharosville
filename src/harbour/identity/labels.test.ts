@@ -4,7 +4,7 @@ import layout from "../data/layout.json";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, bridgeSightBlocks, bridgedRoadsSpec, fittedLabelViews, letteringDistance, sightGridSteps, type SightBlock } from "./identity-system";
-import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
+import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, zoneCrowd, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
 import { VERT_NIGHT_INK } from "./lettering";
 
@@ -253,6 +253,52 @@ describe("chart lettering: collision solver", () => {
     expect(fit.anchor[0]).toBeLessThanOrEqual(Math.max(...xs));
     expect(fit.anchor[1]).toBeGreaterThanOrEqual(Math.min(...zs));
     expect(fit.anchor[1]).toBeLessThanOrEqual(Math.max(...zs));
+  });
+});
+
+describe("crowd-aware Atlas names: the Far Ports' anchored rows (VIS-CART-03)", () => {
+  const L = layout as unknown as HarbourLayout;
+  const rows = L.zones.farPorts!.rows;
+  const noRows = () => zoneCrowd(Object.fromEntries(Object.entries(L.zones).map(([k, v]) => [k, { ...(v as object), rows: undefined }])));
+
+  it("parses all 16 anchored rows into the crowd, each hull by its class, beside the slots, buoys and rocks", () => {
+    expect(rows.length).toBe(16);
+    const crowd = zoneCrowd(L.zones);
+    const hulls = rows.reduce((n, r) => n + r.slots.length, 0);
+    expect(crowd.length).toBe(noRows().length + hulls);
+    for (const r of rows) for (const [x, , z] of r.slots) expect(crowd.some((o) => o.a[0] === x && o.a[1] === z && o.b[0] === x), `${r.cls} ${x},${z}`).toBe(true);
+    // a flagship keeps more water round her than a skiff; a row with a line is a segment along it
+    const half = (cls: string) => crowd.find((o) => o.a[0] === rows.find((r) => r.cls === cls)!.slots[0][0])!.halfWidth;
+    expect(half("flagship")).toBeGreaterThan(half("skiff"));
+    const lined = zoneCrowd({ farPorts: { rows: [{ cls: "medium", line: [[0, 0], [30, 0], [30, 20]], slots: [] }] } });
+    expect(lined).toEqual([{ a: [0, 0], b: [30, 0], halfWidth: 7 }, { a: [30, 0], b: [30, 20], halfWidth: 7 }]);
+    // wreck cove's headed slots ({ id, position }) are not [x, y, z] tuples: still not in the crowd
+    expect(zoneCrowd({ wreckCove: L.zones.wreckCove })).toEqual([]);
+  });
+
+  it("prints THE FAR PORTS on clear water beside its rows in the fitted views, every name still placed", () => {
+    const obstacles: FitObstacle[] = [
+      ...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))),
+      ...bridgeObstacles(L.bridges),
+    ];
+    const hulls = zoneCrowd({ farPorts: L.zones.farPorts });
+    // glyph ink samples that land on an anchored far-port hull's water
+    const SAMPLES = [[0.3, 0.3], [0.45, 0.45], [0.6, 0.62], [0.3, 0.62], [0.6, 0.3]] as const;
+    const onHulls = (s: LabelSpec) => layoutLabel(s, F).filter((q) => q.slot >= 0).reduce((n, q) => n + SAMPLES.filter(([u, v]) => {
+      const bx = q.c[0][0] + (q.c[1][0] - q.c[0][0]) * u, bz = q.c[0][1] + (q.c[1][1] - q.c[0][1]) * u;
+      const x = bx + (q.c[3][0] + (q.c[2][0] - q.c[3][0]) * u - bx) * v, z = bz + (q.c[3][1] + (q.c[2][1] - q.c[3][1]) * u - bz) * v;
+      return hulls.some((o) => Math.hypot(x - o.a[0], z - o.a[1]) < o.halfWidth);
+    }).length, 0);
+    for (const aspect of [16 / 10, 720 / 600, 600 / 720]) {
+      const views = fittedLabelViews(L, aspect);
+      const out = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views });
+      expect(out.map((s) => s.id).sort(), `aspect ${aspect}`).toEqual(["far-ports", "passage", "reserve-anchorage", "shoals", "wreck-cove"]);
+      const fp = out.find((s) => s.id === "far-ports")!;
+      const before = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: noRows(), views }).find((s) => s.id === "far-ports")!;
+      expect(onHulls(fp), `aspect ${aspect}`).toBeLessThanOrEqual(1);
+      expect(onHulls(fp), `aspect ${aspect}`).toBeLessThan(onHulls(before));
+      for (const s of out.filter((x) => x.id !== "far-ports")) expect(onHulls(s), s.id).toBe(0);
+    }
   });
 });
 
