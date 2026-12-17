@@ -531,21 +531,60 @@ describe("Ink & Air: the refined Kentō and Phase 3's civic notes", () => {
   it("locks back to 0¢ with ONE soft baren on recovery, only after ≥ 3 s of outage", () => {
     const { ac, m } = music({ kentoEnabled: true });
     const k = kentoSpy(m), baren = vi.spyOn(m, "triggerBaren");
-    m.set({ hour: 10, stale: true });
-    run(ac, m, 0, 10);
+    m.set({ hour: 10, stale: false });
+    run(ac, m, 0, 5);
+    m.set({ stale: true });
+    run(ac, m, 5, 15);
     m.set({ stale: false });
-    run(ac, m, 10, 20);
+    run(ac, m, 15, 25);
     expect(cents(k)).toEqual([5, 0]);
     expect(baren).toHaveBeenCalledOnce();
     expect(baren.mock.calls[0]![1]).toBe(KENTO_BAREN_VEL);
-    // a blip under 3 s: the detune comes and goes, but no stroke
+    // a 2.5 s outage on the audio clock (ten 250 ms ticks): the detune comes and goes, but no stroke
     baren.mockClear();
     m.set({ stale: true });
-    run(ac, m, 20, 21.5);
+    run(ac, m, 25, 27.5);
     m.set({ stale: false });
-    run(ac, m, 21.5, 30);
+    run(ac, m, 27.5, 35);
     expect(cents(k)).toEqual([5, 0, 5, 0]);
     expect(baren).not.toHaveBeenCalled();
+  });
+
+  it("a cold boot awaiting its first readings detunes but never presses a baren when they arrive", () => {
+    const { ac, m } = music({ kentoEnabled: true });
+    const k = kentoSpy(m), baren = vi.spyOn(m, "triggerBaren");
+    m.set({ hour: 10, dewsKnown: false });
+    run(ac, m, 0, 20);
+    m.set({ dewsKnown: true });
+    run(ac, m, 20, 30);
+    expect(cents(k)).toEqual([5, 0]);
+    expect(baren).not.toHaveBeenCalled();
+  });
+
+  it("a recovery while hidden past the long gap leaves the lock-back to the Awakening's own baren", () => {
+    const { ac, m } = music({ kentoEnabled: true });
+    let wall = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => wall);
+    const baren = vi.spyOn(m, "triggerBaren");
+    m.set({ hour: 10, stale: false });
+    run(ac, m, 0, 5);
+    m.set({ stale: true });
+    run(ac, m, 5, 15);
+    m.pause();
+    wall += MUSIC_RESUME_RESET_MS + 1;
+    m.set({ stale: false });
+    m.resume();
+    run(ac, m, 15, 25);
+    expect(baren).not.toHaveBeenCalled();
+  });
+
+  it("the One Third never sounds while the music is paused or released", () => {
+    const { m } = music();
+    m.pause();
+    expect(m.triggerOneThird(1)).toBeNull();
+    m.resume();
+    void m.dispose(false);
+    expect(m.triggerOneThird(1)).toBeNull();
   });
 
   it("stays static at 0¢ under reduced motion, and toggling it mid-outage never fires a surprise baren", () => {

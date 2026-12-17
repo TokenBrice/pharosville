@@ -140,6 +140,21 @@ describe("lamp-wave: the Dusk/Dawn tracker", () => {
     for (let i = 1; i < inward.length; i++) expect(inward[i]!.freqHz).toBeLessThanOrEqual(inward[i - 1]!.freqHz);
   });
 
+  it("mid-dusk (glow 0.45..0.85) the arrival chimes only anchors the clock's glow has already lit", () => {
+    const list = anchors([0.1, 0.3, 0.5, 0.7, 0.9]);
+    const sweep = (windowGlow: number, w = wave()) => {
+      const t = new LampWaveTracker();
+      const st = (nowSec: number, lampArrive: number) => ({ nowSec, windowGlow, lampArrive, wave: w, reduced: false, anchors: list, panOf });
+      t.step(st(0, 0));
+      return t.step(st(0.25, 1)).filter((e) => e.kind === "arrive");
+    };
+    // 0.45 + 0.4 r ≤ 0.6 → only ranks ≤ 0.375 are lit
+    expect(sweep(0.6).map((e) => e.pan)).toEqual([panOf(0, 0), panOf(10, 0)]);
+    expect(sweep(LAMP_WAVE_START)).toHaveLength(0);
+    expect(sweep(0.85)).toHaveLength(5);
+    expect(sweep(0.6, wave({ spread: 0 }))).toHaveLength(5);                  // no spread: every lamp is lit at once
+  });
+
   it("caps an arrival sweep at 8 notes and keeps 0.18 s spacing across consecutive polls", () => {
     const t = new LampWaveTracker();
     const list = anchors([0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1]);

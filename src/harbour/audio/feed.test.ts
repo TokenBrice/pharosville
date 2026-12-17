@@ -9,6 +9,7 @@ import { LifeSystem } from "../life/life-system";
 import { SEA_STATES } from "../ocean/waves";
 import { NEUTRAL_SEA, type Ambience } from "./ambience";
 import { lampWaveUniforms } from "../lights/lamp-wave";
+import { TITANS } from "../fleet/titans";
 import { ANNIVERSARY_MA_SEC, DEATH_BONSHO_GAP_SEC, Feeder, type FeederHooks } from "./feed";
 
 const CAM = { minDistance: 90, maxDistance: 1150 };
@@ -59,7 +60,7 @@ describe("sound feed: independent sea and weather truth", () => {
 
   it.each(SEA_STATES)("passes the eased sea vector for amplitude $amp at every DEWS band", (state) => {
     const { services, feeder, set } = world();
-    services.set("model", { readings: { seaState: { step: SEA_STATES.indexOf(state) } }, truth: { stablecoins: { state: "current" } } } as unknown as ServiceMap["model"]);
+    services.set("model", { readings: { seaState: { step: SEA_STATES.indexOf(state) } }, truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } } as unknown as ServiceMap["model"]);
     // Deliberately between targets: the sound must read the eased uniform, not reconstruct a step.
     const eased = { x: state.amp * 0.9, y: state.chop, z: state.caps * 0.8, w: state.bands };
     services.set("ocean", { shared: { uSea: { value: eased } } } as unknown as ServiceMap["ocean"]);
@@ -76,7 +77,7 @@ describe("sound feed: independent sea and weather truth", () => {
 
   it("neutralises stale, unavailable, missing and invalid sea inputs, then recovers", () => {
     const { services, feeder } = world();
-    const model = { readings: { seaState: { step: 3 as number | null, stale: false } }, truth: { stablecoins: { state: "current" } } };
+    const model = { readings: { seaState: { step: 3 as number | null, stale: false } }, truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } };
     const sea = { x: 0.85, y: 1, z: 1, w: 1.35 };
     services.set("model", model as unknown as ServiceMap["model"]);
     services.set("ocean", { shared: { uSea: { value: sea } } } as unknown as ServiceMap["ocean"]);
@@ -493,7 +494,7 @@ describe("sound feed: explicit weather and truth flags", () => {
         wind: 0.42, dewsKnown: false, recovery: false, precipGate: 0, pegCurrent: false, seaAvailable: false, psiLit: false,
       });
       services.set("model", {
-        readings: { seaState: { step: 2, stale: false } }, truth: { stablecoins: { state: "current" } },
+        readings: { seaState: { step: 2, stale: false } }, truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } },
       } as unknown as ServiceMap["model"]);
       services.set("ocean", { shared: { uSea: { value: { x: 0.4, y: 0.5, z: 0.2, w: 0.6 } } } } as unknown as ServiceMap["ocean"]);
       services.set("weather", {
@@ -511,7 +512,11 @@ describe("sound feed: explicit weather and truth flags", () => {
       expect(inputs).toMatchObject({ wind: 0.2, dewsKnown: false, recovery: false, precipGate: 1 });
       services.set("weather", { state: { level: 1 } } as unknown as ServiceMap["weather"]);
       expect(feeder.feed(0).wind).toBe(0.42);
-      (services.get("model") as { truth: { stablecoins: { state: string } } }).truth.stablecoins.state = "stale";
+      const truth = (services.get("model") as { truth: { stablecoins: { state: string }; pegSummary: { state: string } } }).truth;
+      truth.stablecoins.state = "stale";
+      expect(feeder.feed(0)).toMatchObject({ pegCurrent: false, seaAvailable: false });
+      // the peg reading itself must be current too (dispatch.ts liveFeed): the fleet alone does not vouch for it
+      truth.stablecoins.state = "current"; truth.pegSummary.state = "stale";
       expect(feeder.feed(0)).toMatchObject({ pegCurrent: false, seaAvailable: false });
     } finally { feeder.dispose(); }
   });
@@ -569,7 +574,10 @@ describe("sound feed: the music's truth (true staleness, the foreseen beam, a ca
     const motion = { reduced: false };
     services.set("readings", readings as unknown as ServiceMap["readings"]);
     services.set("motion", motion as unknown as ServiceMap["motion"]);
+    let now = 1000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => (now += 250));
     try {
+      feeder.feed(0);                                                          // the first pose seeds the camera's speed
       expect(feeder.feed(0).calmPsi).toBe(true);
       readings.psi.band = "STEADY";
       expect(feeder.feed(0).calmPsi).toBe(true);
@@ -581,7 +589,7 @@ describe("sound feed: the music's truth (true staleness, the foreseen beam, a ca
       expect(feeder.feed(0).calmPsi).toBe(false);
       readings.psi.lit = true; motion.reduced = true;
       expect(feeder.feed(0).calmPsi).toBe(false);
-    } finally { feeder.dispose(); }
+    } finally { nowSpy.mockRestore(); feeder.dispose(); }
   });
 
   it("passes the foreseen beam crossing when it is still ahead of the audio clock, else null", () => {
@@ -830,6 +838,8 @@ describe("sound feed: Phase 3B rituals", () => {
     let now = 1000;
     const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
     try {
+      expect(feeder.feed(0).calmPsi).toBe(false);                              // no earlier pose: speed unknown, not still
+      now += 250;
       expect(feeder.feed(0).calmPsi).toBe(true);
       now += 250;
       ctx.rig.camera.position.x = 10;                                          // 40 m/s: moving
@@ -838,6 +848,10 @@ describe("sound feed: Phase 3B rituals", () => {
       expect(feeder.feed(0).calmPsi).toBe(true);                               // stopped
       now += 250;
       ctx.rig.camera.position.x = 10.25;                                       // 1 m/s: still calm
+      expect(feeder.feed(0).calmPsi).toBe(true);
+      now += 5000;                                                             // a long pause: speed unknown again
+      expect(feeder.feed(0).calmPsi).toBe(false);
+      now += 250;
       expect(feeder.feed(0).calmPsi).toBe(true);
     } finally { nowSpy.mockRestore(); feeder.dispose(); }
   });
@@ -994,6 +1008,72 @@ describe("sound feed: Phase 3B rituals", () => {
       expect(w.spies.anniversary).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), ANNIVERSARY_MA_SEC);
       w.feeder.dispose();
     } finally { first.feeder.dispose(); nowSpy.mockRestore(); }
+  });
+
+  it("alternates mint and burn ripples when both qualify (the burn is never starved), else the ambience's own chime", () => {
+    const both = { mintAvailable: true, mintRate: 0.5, mint: 0.5, mintPan: 0.2, burnRate: 0.6, burn: 0.6, burnPan: -0.2 };
+    const hooked = vi.fn();
+    const a = world(undefined, { onCivicRipple: hooked });
+    const civic = (f: Feeder) => (f as unknown as { civicRipples(i: object, t: number): void }).civicRipples.bind(f);
+    for (let t = 100; t < 160; t += 20) civic(a.feeder)(both, t);
+    expect(hooked.mock.calls).toEqual([["mint", 0.2, 0.5], ["burn", -0.2, 0.6], ["mint", 0.2, 0.5]]);
+    const b = world();
+    const own = vi.fn();
+    (b.amb as unknown as { civicRipple: typeof own }).civicRipple = own;
+    civic(b.feeder)({ ...both, mintAvailable: false }, 100);
+    expect(own).toHaveBeenCalledWith("burn", -0.2, 0.6);
+    a.feeder.dispose(); b.feeder.dispose();
+  });
+
+  it("cues received while the ambience is soft-stopped or hidden never burn the death or conch cooldowns", () => {
+    const { services, feeder, amb, spies } = world();
+    const state = amb as unknown as { active: boolean };
+    state.active = false;
+    let moment: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    let docking: ((e: { kind: string; id: string; x: number; z: number }) => void) | null = null;
+    services.set("events", {
+      current: null,
+      onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { moment = fn; return () => { moment = null; }; },
+    } as unknown as ServiceMap["events"]);
+    services.set("sim", {
+      onEvent(fn: (e: { kind: string; id: string; x: number; z: number }) => void) { docking = fn; return () => { docking = null; }; },
+    } as unknown as ServiceMap["sim"]);
+    const titan = Object.keys(TITANS)[0]!;
+    try {
+      feeder.feed(0);
+      moment!({ event: { kind: "death", coinId: "gone" } });
+      docking!({ kind: "docking", id: titan, x: 0, z: 0 });
+      expect(spies.coveBell).not.toHaveBeenCalled();
+      expect(spies.conch).not.toHaveBeenCalled();
+      state.active = true;
+      moment!({ event: { kind: "death", coinId: "gone" } });
+      docking!({ kind: "docking", id: titan, x: 0, z: 0 });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+      expect(spies.conch).toHaveBeenCalledTimes(1);
+    } finally { feeder.dispose(); }
+  });
+
+  it("a death never tolls inside the anniversary's ma (and its first 3 s of ring)", () => {
+    let now = 50_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { services, feeder, spies } = world();
+    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    try {
+      (feeder as unknown as { startedAt: number }).startedAt = now - 13_000;
+      services.set("events", {
+        current: null,
+        onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
+      } as unknown as ServiceMap["events"]);
+      services.set("life", { toro: { count: 2, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
+      feeder.feed(0);
+      expect(spies.anniversary).toHaveBeenCalledTimes(1);
+      now += (ANNIVERSARY_MA_SEC + 2) * 1000;
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(spies.coveBell).not.toHaveBeenCalled();
+      now += 1_500;
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+    } finally { nowSpy.mockRestore(); feeder.dispose(); }
   });
 
   it("fires sparse Mint/Burn ripples only while displayed activity is near and not banked/reduced", () => {

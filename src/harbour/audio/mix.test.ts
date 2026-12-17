@@ -340,7 +340,7 @@ describe("harbour sound: ducks and soft cues", () => {
 
   it("sounds the stale-data foghorn 3–5 s into the fog, then every 26–32 s, ducking music and ambience −3 dB", () => {
     const horns: number[] = [];
-    const { ac, amb, graph } = ambience({ fog: 0 }, { onHorn: (t) => horns.push(t) });
+    const { ac, amb, graph } = ambience({ fog: 0, dewsKnown: true, psiLit: true, seaAvailable: true }, { onHorn: (t) => horns.push(t) });
     vi.spyOn(amb as unknown as Internals, "play").mockReturnValue(1);
     const blast = vi.spyOn(AudioBeds.prototype, "triggerFoghorn");
     const duck = vi.spyOn(graph, "duck");
@@ -358,7 +358,7 @@ describe("harbour sound: ducks and soft cues", () => {
     expect(blast.mock.calls.map((c) => c[0])).toEqual(horns);
     expect(duck.mock.calls.filter(([k]) => k === "foghorn").map((c) => c[1])).toEqual(horns);
     expect(DUCK_TABLE.foghorn).toMatchObject({ musicDb: -3, ambienceDb: -3 });
-    amb.set({ fog: 0.2 });
+    amb.set({ fog: HORN_FOG - 0.01 });
     run(ac, amb, 100, 160);
     expect(horns.every((t) => t < 101)).toBe(true);
   });
@@ -873,24 +873,41 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
     expect(admit).toHaveBeenCalledWith(expect.objectContaining({ lane: "ceremonial", priority: 3 }));
   });
 
-  it("the bonshō ducks music −4 dB and ambience −3 dB: the music's when hooked, else the Cove's tolling", () => {
-    const { ac, amb, graph } = ambience();
+  it("the bonshō ducks music −4 dB and ambience −3 dB, only once a voice sounds: the music's when hooked, else the Cove's tolling", () => {
+    const { ac, amb, g, graph } = ambience();
     const duck = vi.spyOn(graph, "duck"), cove = vi.spyOn(amb, "coveBell");
+    const bonshoDucks = () => duck.mock.calls.filter(([k]) => k === "bonsho").map((c) => c[1]);
+    const play = vi.spyOn(g, "play").mockReturnValue(0);
     ac.currentTime = 5;
     amb.bonsho(0.8, -0.3);
-    expect(duck).toHaveBeenCalledWith("bonsho", expect.closeTo(5.2, 9), 1.5);
+    expect(cove).toHaveBeenCalledWith(0.8, -0.3, expect.any(Function));
+    expect(bonshoDucks()).toEqual([]);                                     // nothing queued has sounded yet
+    run(ac, amb, 5, 6);
+    expect(play.mock.calls.some(([k]) => k === "tolling")).toBe(true);
+    expect(bonshoDucks()).toEqual([]);                                     // the tolling failed: no duck over silence
+    play.mockReturnValue(4);
+    amb.bonsho(0.8, -0.3);
+    run(ac, amb, 6, 7);
+    const tolled = play.mock.calls.filter(([k]) => k === "tolling").at(-1)![1];
+    expect(tolled).toBeGreaterThanOrEqual(6.2);
+    expect(bonshoDucks()).toEqual([tolled]);                               // ducked at the tolling's real start
     expect(DUCK_TABLE.bonsho).toMatchObject({ musicDb: -4, ambienceDb: -3 });
-    expect(cove).toHaveBeenCalledWith(0.8, -0.3);
-    const hook = vi.fn();
+    duck.mockClear();
+    const hook = vi.fn().mockReturnValue(null);
     amb.onBonsho = hook;
     cove.mockClear();
+    ac.currentTime = 10;
     amb.bonsho(1, 0);
-    expect(hook).toHaveBeenCalledWith(1, 0, expect.closeTo(5.2, 9));
+    expect(hook).toHaveBeenCalledWith(1, 0, expect.closeTo(10.2, 9));
     expect(cove).not.toHaveBeenCalled();
+    expect(bonshoDucks()).toEqual([]);                                     // the music's voice was refused
+    hook.mockReturnValue({});
+    amb.bonsho(1, 0);
+    expect(bonshoDucks()).toEqual([expect.closeTo(10.2, 9)]);
   });
 
   it("the anniversary waits its 9 s of ma, then a soft high rin and its flageolet: never the bonshō's toll", () => {
-    const { ac, amb, g } = ambience();
+    const { ac, amb, g } = ambience({ dewsKnown: true, psiLit: true, seaAvailable: true });   // no foghorn reed
     const play = vi.spyOn(g, "play");
     const from = ac.nodes.length;
     ac.currentTime = 1;
@@ -904,12 +921,34 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
     expect(hz.some((f) => Math.abs(f - 2 * 440.49) < 1)).toBe(true);
     expect(oscs(ac, from).every((x) => reaches(x, amb.cueIn()))).toBe(true);
     expect(play.mock.calls.some(([k]) => k === "tolling")).toBe(false);
-    // the music voices it when loaded, handed the ma to wait
-    const hook = vi.fn();
+    // the ambience waits the ma itself: the music, if loaded WHEN it is due, voices it at that time
+    const t0 = 1 + ANNIVERSARY_MA_SEC + 1;
+    const hook = vi.fn().mockReturnValue({});
     amb.onAnniversary = hook;
-    amb.anniversary(0.5, 0.1);
+    ac.currentTime = t0;
     amb.anniversary(0.5, 0.1, 2);
-    expect(hook.mock.calls).toEqual([[0.5, 0.1, ANNIVERSARY_MA_SEC], [0.5, 0.1, 2]]);
+    run(ac, amb, t0, t0 + 1.5);
+    expect(hook).not.toHaveBeenCalled();
+    run(ac, amb, t0 + 1.5, t0 + 3);
+    expect(hook).toHaveBeenCalledOnce();
+    expect(hook.mock.calls[0]!.slice(0, 2)).toEqual([0.5, 0.1]);
+    expect(hook.mock.calls[0]![2]).toBeGreaterThanOrEqual(t0 + 2);
+    expect(hook.mock.calls[0]![2]).toBeLessThanOrEqual(t0 + 2.5);
+    // the music released during the ma: the ambience's own two-voice chime answers instead
+    const t1 = t0 + 200, mark = ac.nodes.length;
+    ac.currentTime = t1;
+    amb.anniversary(0.5, 0.1, 2);
+    amb.onAnniversary = null;
+    run(ac, amb, t1, t1 + 3);
+    expect(hook).toHaveBeenCalledOnce();
+    expect(oscs(ac, mark)).toHaveLength(8);
+    // a pause during the ma cancels it (never fired late on resume)
+    const t2 = t1 + 200, mark2 = ac.nodes.length;
+    ac.currentTime = t2;
+    amb.anniversary(0.5, 0.1, 2);
+    amb.pause(); amb.resume();
+    run(ac, amb, t2, t2 + 3);
+    expect(oscs(ac, mark2)).toHaveLength(0);
   });
 
   it("lamps chime on D, G or A (the music's rin when hooked); civic ripples rise for a mint and fall for a burn", () => {
@@ -960,19 +999,33 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
     expect(ac.nodes.length).toBeGreaterThan(from);
   });
 
-  it("missing readings veil the ambience (unavailable ≠ calm), but only real fog sounds the foghorn", () => {
-    const horns: number[] = [];
-    const { ac, amb, graph } = ambience({ dewsKnown: false, psiLit: false, seaAvailable: false, fog: 0 }, { onHorn: (t) => horns.push(t) });
-    const mood = vi.spyOn(graph, "setMood");
-    run(ac, amb, 0.12, 60);
+  it("missing readings veil the ambience (unavailable ≠ calm) and, like fog ≥ 0.35, sound the foghorn after 3–5 s", () => {
+    expect(HORN_FOG).toBe(0.35);
+    const core = { dewsKnown: true, psiLit: true, seaAvailable: true };
+    const firstHorn = (inputs: Partial<AmbienceInputs>) => {
+      const horns: number[] = [];
+      const w = ambience(inputs, { onHorn: (t) => horns.push(t) });
+      vi.spyOn(w.amb as unknown as Internals, "play").mockReturnValue(1);
+      run(w.ac, w.amb, 0.12, 3);
+      expect(horns).toHaveLength(0);                                         // a brief cold-boot load never blasts
+      run(w.ac, w.amb, 3, 12);
+      return { horns };
+    };
+    for (const inputs of [{ ...core, fog: 0.35 }, { ...core, fog: 0.4 }, { ...core, dewsKnown: false, fog: 0 },
+      { ...core, psiLit: false, fog: 0 }, { ...core, seaAvailable: false, fog: 0 }]) {
+      const { horns } = firstHorn(inputs);
+      expect(horns).toHaveLength(1);
+      expect(horns[0]!).toBeGreaterThanOrEqual(3);
+      expect(horns[0]!).toBeLessThanOrEqual(5 + 0.18 + 0.25);
+    }
+    expect(firstHorn({ ...core, fog: 0.34 }).horns).toHaveLength(0);
+    const veiled = ambience({ dewsKnown: false, psiLit: false, seaAvailable: false, fog: 0 });
+    const mood = vi.spyOn(veiled.graph, "setMood");
+    run(veiled.ac, veiled.amb, 0.12, 1);
     expect(mood.mock.calls[0]![0]).toMatchObject({ stale: 0.6 });
-    expect(horns).toHaveLength(0);
-    const calm = ambience({ dewsKnown: true, psiLit: true, seaAvailable: true, fog: 0 });
+    const calm = ambience({ ...core, fog: 0 });
     const calmMood = vi.spyOn(calm.graph, "setMood");
     run(calm.ac, calm.amb, 0.12, 1);
     expect(calmMood.mock.calls[0]![0]).toMatchObject({ stale: 0 });
-    amb.set({ fog: HORN_FOG });
-    run(ac, amb, 60, 70);
-    expect(horns.length).toBeGreaterThan(0);
   });
 });

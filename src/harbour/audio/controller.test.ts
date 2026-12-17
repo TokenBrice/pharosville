@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EngineContext } from "../engine/types";
 import { TITANS } from "../fleet/titans";
 import { anniversaryToday } from "../model/anniversary";
 import {
@@ -6,7 +8,7 @@ import {
   frontThunderDue, momentCue, passAllowed, STALE_FOG, weatherInputs,
 } from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
-import { initialLastOn, musicStateOf } from "./controller";
+import { CLOSE_AFTER_MS, getSoundController, initialLastOn, musicStateOf, TRIM_AFTER_MS, type SoundController } from "./controller";
 import { directorInput } from "./music";
 
 describe("harbour sound: weather and season inputs", () => {
@@ -259,8 +261,9 @@ describe("harbour sound: event cues", () => {
     expect(live).toHaveLength(10);
     for (const id of live) {
       expect(conchDue(id, 1000, -Infinity, false, 0)).toBe(true);
-      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG)).toBe(true);
-      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG + 1e-6)).toBe(false);
+      // zero overlap with the stale veil and its foghorn (both at fog ≥ STALE_FOG)
+      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG - 1e-6)).toBe(true);
+      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG)).toBe(false);
     }
     expect(conchDue("not-a-titan", 1000, -Infinity, false)).toBe(false);
     expect(conchDue("usdc-circle", 1000, 1000 - CONCH_GAP_SEC + 1, false)).toBe(false);
@@ -315,5 +318,73 @@ describe("harbour music: what the controller tells the director", () => {
     expect(initialLastOn("off")).toBe("music");
     expect(initialLastOn("music")).toBe("music");
     expect(initialLastOn("ambient")).toBe("ambient");
+  });
+});
+
+describe("harbour sound: the controller's Phase 3 routing (injected fakes)", () => {
+  type Internals = {
+    amb: unknown; music: unknown; ac: unknown; mode: string; snapshot: { mode: string; status: string };
+    wireRitualHooks(): void; forwardRecovery(): void;
+  };
+  const made: SoundController[] = [];
+  afterEach(() => { for (const c of made.splice(0)) c.dispose(); vi.useRealTimers(); });
+  function rig() {
+    const ctl = getSoundController({ services: new Map() } as unknown as EngineContext);
+    made.push(ctl);
+    const cue = { bus: "cue" };
+    const amb = {
+      ac: { currentTime: 3 }, cueIn: () => cue, onAnniversary: null as unknown, onBonsho: null as unknown, onLampNote: null as unknown,
+      onCivicRipple: null as unknown, oneThird: vi.fn(), pause: vi.fn(), resume: vi.fn(), fadeOut: vi.fn(), trim: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    };
+    const music = {
+      triggerRin: vi.fn(() => ({})), triggerBonsho: vi.fn(() => ({})), triggerOneThird: vi.fn(() => ({})),
+      dispose: vi.fn(async () => {}), pause: vi.fn(), resume: vi.fn(), clock: { scale: [0, 2, 5, 7, 9] },
+    };
+    const ac = { state: "running", suspend: vi.fn(async () => {}), resume: vi.fn(async () => {}), close: vi.fn(async () => {}), removeEventListener: vi.fn() };
+    const c = ctl as unknown as Internals;
+    c.amb = amb; c.music = music; c.ac = ac;
+    return { ctl, c, amb, music, ac, cue };
+  }
+
+  it("the anniversary sounds BOTH the struck rin and its flageolet 0.6 s later, and the bonshō, dry on the cue bus", () => {
+    const { c, amb, music, cue } = rig();
+    c.wireRitualHooks();
+    const handle = (amb.onAnniversary as (l: number, p: number, t: number) => unknown)(0.8, 0.2, 10);
+    expect(handle).toBeTruthy();
+    expect(music.triggerRin.mock.calls).toEqual([
+      [10, undefined, 0.2, 0.8, false, cue],
+      [10.6, undefined, 0.2, expect.closeTo(0.28, 9), true, cue],
+    ]);
+    expect((amb.onBonsho as (l: number, p: number, t: number) => unknown)(0.7, -0.1, 4)).toBeTruthy();
+    expect(music.triggerBonsho).toHaveBeenCalledWith(4, -0.1, 0.7, cue);
+  });
+
+  it("a recovery One Third sounds only while the sound is playing (a recovery missed while paused never replays)", () => {
+    const { c, amb, music, cue } = rig();
+    c.snapshot = { mode: "music", status: "paused" };
+    c.forwardRecovery();
+    expect(music.triggerOneThird).not.toHaveBeenCalled();
+    expect(amb.oneThird).not.toHaveBeenCalled();
+    c.snapshot = { mode: "music", status: "playing" };
+    c.forwardRecovery();
+    expect(music.triggerOneThird).toHaveBeenCalledWith(3, cue);
+  });
+
+  it("stop() while the music is chosen still releases the music and its ritual hooks, then trims and closes", () => {
+    vi.useFakeTimers();
+    const { ctl, c, amb, music, ac } = rig();
+    c.mode = "music";
+    c.wireRitualHooks();
+    expect(amb.onAnniversary).toBeTruthy();
+    ctl.stop();
+    expect(music.dispose).toHaveBeenCalledOnce();
+    expect(c.music).toBeNull();
+    expect([amb.onAnniversary, amb.onBonsho, amb.onLampNote, amb.onCivicRipple]).toEqual([null, null, null, null]);
+    expect(ctl.playing).toBe(false);
+    vi.advanceTimersByTime(TRIM_AFTER_MS);
+    expect(amb.trim).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(CLOSE_AFTER_MS);
+    expect(ac.close).toHaveBeenCalledOnce();
   });
 });

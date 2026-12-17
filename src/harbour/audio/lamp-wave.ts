@@ -132,7 +132,11 @@ export class LampWaveTracker {
       } else {
         const fromEdge = s.wave.fromEdge >= 0.5;
         const hit = s.anchors.map((a) => ({ a, r: rankOf(a) }))
-          .filter(({ r }) => { const ai = r * (1 - LAMP_ARRIVE_WIDTH); return pa < ai && s.lampArrive >= ai; })
+          // only anchors the clock's glow has already lit (dusk 0.45..0.85 lights them by rank)
+          .filter(({ r }) => {
+            const ai = r * (1 - LAMP_ARRIVE_WIDTH);
+            return pa < ai && s.lampArrive >= ai && (s.wave.spread <= 0 || s.windowGlow >= LAMP_WAVE_START + s.wave.spread * r);
+          })
           .sort((u, v) => u.r - v.r);
         if (hit.length) {
           const count = Math.min(8, hit.length);

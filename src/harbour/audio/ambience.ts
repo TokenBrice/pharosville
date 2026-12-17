@@ -222,8 +222,8 @@ export const FAR_GAIN = 0.1;
 export const PASS_GAIN = 0.15;
 /** The foghorn's gain: the beds' calibrated horn, its held tone +5.5 LU over the stale-data floor. */
 export const HORN_GAIN = HORN_LEVEL;
-/** Fog at or above this sounds the stale-data foghorn, every 26–32 s. */
-export const HORN_FOG = 0.45;
+/** Fog at or above this (or any core reading missing) sounds the stale-data foghorn, every 26–32 s. */
+export const HORN_FOG = 0.35;
 /** The Pharos's breath (E33): D3 A3 D4 A4 in pure 3:2 fifths [Hz, amplitude]; its longest envelope; its ceiling. */
 export const BREATH: ReadonlyArray<readonly [number, number]> = BEAM_BREATH;
 export const BREATH_SEC = BEAM_BREATH_SEC;
@@ -378,10 +378,10 @@ interface KindSpec {
 }
 /** Phase 3's rituals as the (separately loaded) music voices them; each falls back to a live chime when unset. */
 export interface RitualHooks {
-  /** A dead coin's anniversary: a rin and its flageolet, `delaySec` from now. */
-  onAnniversary?: ((level: number, pan: number, delaySec: number) => void) | null;
-  /** The sole distant D2 bonshō at `at` (the ambience ducks for it). */
-  onBonsho?: ((level: number, pan: number, at: number) => void) | null;
+  /** A dead coin's anniversary at `at` (its ma already waited): a rin and its flageolet; falsy → the chime. */
+  onAnniversary?: ((level: number, pan: number, at: number) => unknown) | null;
+  /** The sole distant D2 bonshō at `at` (the ambience ducks for it only when a voice sounds). */
+  onBonsho?: ((level: number, pan: number, at: number) => unknown) | null;
   /** A lamp's note (the music's rin). */
   onLampNote?: ((freqHz: number, pan: number, vel: number, at: number) => void) | null;
   /** A mint's or a burn's two-note ripple. */
@@ -580,6 +580,8 @@ export class Ambience {
   get limiterMode(): LimiterMode { return this.engine.limiterMode; }
   get noiseReady(): Promise<unknown> { return this.engine.noiseReady; }
   /** PCM held now: the Air's IRs, the noise pool, the clip bank and the beds' droplet loop. */
+  /** Scheduling (not disposed, not paused): cues received now can sound. */
+  get active(): boolean { return !this.disposed && !this.paused; }
   get bytes(): number {
     return this.engine.bytes + this.bank.bytes + (this.beds ? DROPLET_BYTES : 0);
   }
@@ -1004,8 +1006,8 @@ export class Ambience {
         this.event("tolling", "ceremonial", now + 0.2 + k * 3.4, (t) => { this.play("tolling", t, lvl, pan, rate, 0.7); }, { clip: "tolling", wait: 2 });
       }
     }
-    // the stale-data foghorn: first 3–5 s into the fog, then every 26–32 s while it lasts
-    const fogged = fog >= HORN_FOG;
+    // the stale-data foghorn (fog, or a core reading missing): first 3–5 s in, then every 26–32 s while it lasts
+    const fogged = fog >= HORN_FOG || !I.dewsKnown || !I.psiLit || !I.seaAvailable;
     if (fogged && !this.fogged) N.horn = now + 3 + 2 * r();
     this.fogged = fogged;
     if (fogged && N.horn < ahead) {
@@ -1175,8 +1177,9 @@ export class Ambience {
   anniversary(level: number, pan: number, afterMaSec = ANNIVERSARY_MA_SEC): void {
     if (this.disposed || this.paused) return;
     const lvl = clamp01(level), p = clampPan(pan, 0.8), delay = Math.max(0, Number.isFinite(afterMaSec) ? afterMaSec : ANNIVERSARY_MA_SEC);
-    if (this.onAnniversary) { this.onAnniversary(lvl, p, delay); return; }
+    // the ma waits here (cancelled by pause): whoever is loaded when it is due voices it, the music or the chime
     this.event("anniversary", "ceremonial", this.ac.currentTime + delay, (t) => {
+      if (this.onAnniversary?.(lvl, p, t)) return;
       const g = ANNIVERSARY_GAIN * lvl, hz = 3 * 146.83;   // A4, the rin's own root
       this.chime(t, hz, g, p, RIN_PARTIALS, 2.4, "ceremonial", 3);
       this.chime(t + 0.6, 2 * hz, 0.35 * g, p, [[1, 1]], 1.2, "ceremonial", 3);
@@ -1187,9 +1190,9 @@ export class Ambience {
   bonsho(level: number, pan: number): void {
     if (this.disposed || this.paused) return;
     const at = this.ac.currentTime + 0.2, lvl = clamp01(level), p = clampPan(pan, 0.8);
-    this.engine.graph.duck("bonsho", at, 1.5);
-    if (this.onBonsho) this.onBonsho(lvl, p, at);
-    else this.coveBell(lvl, p);
+    const duck = (t: number) => this.engine.graph.duck("bonsho", t, 1.5);
+    if (!this.onBonsho) this.coveBell(lvl, p, duck);
+    else if (this.onBonsho(lvl, p, at)) duck(at);
   }
 
   /** The recovery One Third (F♯6) dry into the cue bus, ceremonial (priority 3): 0 B PCM. */
@@ -1248,13 +1251,13 @@ export class Ambience {
   }
 
   /** One low bronze bell from Wreck Cove (an anniversary, or a death staged as a moment), once its clip is ready. */
-  coveBell(level: number, pan: number): void {
+  coveBell(level: number, pan: number, onSound?: (at: number) => void): void {
     if (this.disposed || this.paused) return;
     this.need("tolling");
     const lvl = clamp01(level), p = clampPan(pan, 0.8);
     // its own governor kind (a "tolling" hour strike in the same 180 ms must not swallow it), at the clip's own
     // pitch: D2 73.42 Hz is in the harbour's key (a 0.6 rate would put it at 44 Hz, F1 +16 cents, out of key)
-    this.event("cove-bell", "ceremonial", this.ac.currentTime + 0.2, (t) => { this.play("tolling", t, lvl, p, COVE_BELL_RATE, 0.6); }, { clip: "tolling", wait: 30, level: lvl });
+    this.event("cove-bell", "ceremonial", this.ac.currentTime + 0.2, (t) => { if (this.play("tolling", t, lvl, p, COVE_BELL_RATE, 0.6)) onSound?.(t); }, { clip: "tolling", wait: 30, level: lvl });
   }
 
   /** A launch (staged moment): the bell buoy struck twice, softly, a slow breath apart. */
@@ -1349,7 +1352,7 @@ export class Ambience {
   /** A ship selected: the hinoki tap and its supply-weighted pluck (sawari only for a current active depeg). */
   selectShip(opts: SelectFoley): void { this.foley()?.select(opts); }
   /** A panel opened, closed or paged, on the music's final (0 D, 5 G, 7 A). */
-  panelCue(kind: PanelCue, finalRel = 0): void { this.foley()?.panel(kind, finalRel); }
+  panelCue(kind: PanelCue, finalRel = 0, scale?: readonly number[]): void { this.foley()?.panel(kind, finalRel, scale); }
   /** The camera glides at `speed` (0..1): a breath of air, never under reduced motion. */
   cameraGlide(speed: number): void { this.foley()?.glide(speed, this.inputs.reduced); }
 

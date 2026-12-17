@@ -2,11 +2,12 @@
  * Scale-locked tactile UI foley (Phase 3), 0 B PCM beyond one 40 ms @ 16 kHz noise grain (2,560 B) per context.
  * Everything goes dry into the ui bus (never ducked, no Air) and into the shared pool's "ui" lane (cap 2).
  *
- * - hover: a strictly UNPITCHED 22 ms *washi* brush (bandpassed noise, Hann envelope, ≤ −40 LUFS), 150 ms cooldown.
+ * - hover: a strictly UNPITCHED 22 ms *washi* brush (bandpassed noise, Hann envelope, ≤ −40 dBFS K-weighted), 150 ms cooldown.
  * - select: a dry *hinoki* tap (18 ms damped noise through a 900 Hz body) and a soft supply-weighted pluck on the
  *   3-limit lattice (flagship D3 … skiff A4, with a gentle 2nd harmonic so the flagship reads on laptop speakers);
  *   a soft *sawari* (7th/9th harmonic pair at −28 dB) ONLY for an active depeg whose peg reading is current.
- * - panel: a *washi* fold and a rising fifth (open), the final (close), or a faint fourth (page).
+ * - panel: a *washi* fold and a rising fifth (open; a fourth or the octave when the fifth is off the mood's scale),
+ *   the final (close), or a faint fourth (page).
  * - glide: a velocity-gated air breath (400 → 800 Hz, 0.38 s), silent under reduced motion, 4 s cooldown.
  */
 
@@ -31,14 +32,14 @@ const D3 = 146.83;
 export const SHIP_CLASS_HZ: Readonly<Record<ShipClass, number>> = {
   flagship: D3, large: (D3 * 4) / 3, medium: D3 * 1.5, small: D3 * 2, skiff: D3 * 3,
 };
-/** Lattice ratio over D of the few relatives a panel cue reaches (final, final + 5, final + 7). */
-const RATIO: Readonly<Record<number, number>> = { 0: 1, 5: 4 / 3, 7: 1.5, 10: 16 / 9, 12: 2, 14: 2.25 };
-export const panelHz = (rel: number): number => 2 * D3 * (RATIO[rel] ?? 1);
+/** Lattice ratio over D of the pitch classes a panel cue reaches (final, final + 5, final + 7, final + 12). */
+const RATIO: Readonly<Record<number, number>> = { 0: 1, 2: 9 / 8, 5: 4 / 3, 7: 1.5, 10: 16 / 9 };
+export const panelHz = (rel: number): number => 2 * D3 * 2 ** Math.floor(rel / 12) * (RATIO[rel % 12] ?? 1);
 
 export const HOVER_COOLDOWN_SEC = 0.15;
 export const HOVER_SEC = 0.022;
 export const HOVER_MAX = 2;
-export const HOVER_GAIN = 0.05;
+export const HOVER_GAIN = 0.032;
 export const GLIDE_COOLDOWN_SEC = 4;
 export const GLIDE_SEC = 0.38;
 export const GLIDE_MIN_SPEED = 0.25;
@@ -131,10 +132,15 @@ export function createUiFoley(ac: BaseAudioContext, destination: AudioNode, voic
         return [...tone, noise(t, 0.018, 900, 3, tap, out, nodes).s];
       }, nodes);
     },
-    /** A panel: open = final → final + 7, close = the final, page = a washi fold and a faint final + 5. */
-    panel(kind: PanelCue, finalRel = 0, at = ac.currentTime): SynthVoice | null {
-      const f = RATIO[finalRel] !== undefined ? finalRel : 0, nodes: AudioNode[] = [];
-      const notes = kind === "open" ? [[f, 0], [f + 7, 0.09]] : kind === "close" ? [[f, 0]] : [[f + 5, 0.03]];
+    /**
+     * A panel: open = final → final + 7 (+ 5, else the octave, when the fifth is off `scale`), close = the final,
+     * page = a washi fold and a faint final + 5.
+     */
+    panel(kind: PanelCue, finalRel = 0, scale?: readonly number[], at = ac.currentTime): SynthVoice | null {
+      const f = finalRel === 5 || finalRel === 7 ? finalRel : 0, nodes: AudioNode[] = [];
+      const on = (rel: number) => !scale || scale.includes(rel % 12);
+      const top = on(f + 7) ? f + 7 : on(f + 5) ? f + 5 : f + 12;
+      const notes = kind === "open" ? [[f, 0], [top, 0.09]] : kind === "close" ? [[f, 0]] : [[f + 5, 0.03]];
       return fire(at, 0.6, 0.06, (out, t) => {
         const tones = notes.flatMap(([rel, dt]) => pluck(out, t + dt!, panelHz(rel!), kind === "page" ? 0.25 : 0.45, 0.45, [[1, 1], [2, 0.2]], nodes));
         return [...tones, noise(t, 0.04, 1200, 0.8, hannEnv(t, 0.04, kind === "page" ? 0.8 : 0.5), out, nodes).s];

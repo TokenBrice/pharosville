@@ -162,6 +162,8 @@ class Controller implements SoundController {
   private contextTask: Promise<void> = Promise.resolve();
   private transition = 0;
   private disposed = false;
+  /** stop() ran and no start() since: the soft stop's trim and close may proceed */
+  private stopped = false;
   /** the soft stop's pending steps: the end of its fade (suspend), the idle trim, the final close */
   private stopTimers: { fade: number; trim: number; close: number } | null = null;
   private listening = false;
@@ -174,7 +176,7 @@ class Controller implements SoundController {
     if (this.disposed) return;
     this.reconcile();
     const ac = this.ac;
-    if (!ac || !this.on) return;
+    if (!ac || !this.on || this.stopped) return;
     const transition = ++this.transition;
     // Serialize native transitions: a late suspend must not defeat a newer visible session.
     this.contextTask = this.contextTask.then(async () => {
@@ -197,7 +199,7 @@ class Controller implements SoundController {
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private emit(): void {
     const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
-      : this.starting ? "starting" : this.amb && this.ac?.state === "running" && !document.hidden ? "playing" : "paused";
+      : this.starting ? "starting" : this.amb && !this.stopped && this.ac?.state === "running" && !document.hidden ? "playing" : "paused";
     const musicFailed = this.mode === "music" && this.musicFailed;
     const nowSounding = this.mode === "music" && status === "playing" && this.music ? this.nowSounding : "";
     if (this.snapshot.mode === this.mode && this.snapshot.status === status && !!this.snapshot.musicFailed === musicFailed
@@ -209,7 +211,7 @@ class Controller implements SoundController {
   private reconcile(): void {
     if (this.disposed) return;
     const state = this.ac?.state as string | undefined;
-    if (this.on && !this.failed && state === "running" && !document.hidden) {
+    if (this.on && !this.stopped && !this.failed && state === "running" && !document.hidden) {
       this.disarm();
       // Refresh event bindings while still paused: cues missed during an interruption stay silent.
       this.feed();
@@ -261,7 +263,7 @@ class Controller implements SoundController {
 
   /** The music follows the choice: loaded (its own lazy chunk) once the ambience runs, released when not wanted. */
   private tune(): void {
-    if (this.mode !== "music" || this.disposed) {
+    if (this.mode !== "music" || this.disposed || this.stopped) {
       const m = this.music; this.music = null;
       this.nowSounding = "";
       this.wireRitualHooks();
@@ -274,7 +276,7 @@ class Controller implements SoundController {
     void import("./music").then(({ Music, daySeed }) => {
       this.musicLoading = false;
       const currentAmb = this.amb, currentAc = this.ac;
-      if (this.disposed || this.mode !== "music" || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
+      if (this.disposed || this.stopped || this.mode !== "music" || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
       this.nowSounding = "";
       this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()), {
         voices: currentAmb.engine.voices,
@@ -302,10 +304,12 @@ class Controller implements SoundController {
       amb.onCivicRipple = null;
       return;
     }
-    amb.onAnniversary = (level, pan, delaySec) => {
-      music.triggerRin(amb.ac.currentTime + delaySec, undefined, pan, level, true);
+    // the struck rin and its flageolet 0.6 s later, dry on the cue bus (never veiled or ducked with the music)
+    amb.onAnniversary = (level, pan, t) => {
+      const rin = music.triggerRin(t, undefined, pan, level, false, amb.cueIn());
+      return music.triggerRin(t + 0.6, undefined, pan, 0.35 * level, true, amb.cueIn()) ?? rin;
     };
-    amb.onBonsho = (level, pan, at) => { music.triggerBonsho(at, pan, level); };
+    amb.onBonsho = (level, pan, at) => music.triggerBonsho(at, pan, level, amb.cueIn());
     amb.onLampNote = (freqHz, pan, vel, at) => { music.triggerLampNote(freqHz, pan, vel, at); };
     amb.onCivicRipple = (kind, pan, level, at) => { music.triggerCivicRipple(kind, pan, level, at); };
   }
@@ -328,7 +332,8 @@ class Controller implements SoundController {
   }
 
   private forwardRecovery(): void {
-    if (this.disposed || !this.amb) return;
+    // the feeder's latch has already moved on: a recovery missed while paused never plays on resume
+    if (this.disposed || !this.amb || !this.playing) return;
     const at = this.amb.ac.currentTime;
     if (this.music) this.music.triggerOneThird(at, this.amb.cueIn());
     else this.amb.oneThird(at);
@@ -343,7 +348,7 @@ class Controller implements SoundController {
     if (!this.playing || !this.amb) return;
     // structural test doubles may omit the Phase 3 foley surface; the retired gun falls back to a no-op cue
     if (name === "evening-gun" || typeof this.amb.panelCue !== "function") this.amb.cue(name);
-    else this.amb.panelCue(name, this.finalRel());
+    else this.amb.panelCue(name, this.finalRel(), this.music?.clock.scale);
   }
 
   hover(): void {
@@ -390,6 +395,7 @@ class Controller implements SoundController {
   /** Must run inside a user gesture: the context is created (once per mount) and resumed synchronously here. */
   private start(): void {
     if (this.disposed) return;
+    this.stopped = false;
     this.cancelStop();
     let ac = this.ac;
     if (!ac) {
@@ -482,20 +488,22 @@ class Controller implements SoundController {
     this.listen(false);
     this.failed = false;
     this.musicFailed = false;
+    this.stopped = true;
+    // the music is released now, whatever the mode (the master fade covers it); the ambience, its beds and the bank stay
+    this.tune();
     const ac = this.ac;
     if (!ac) { this.emit(); return; }
-    // the music is released now (the master fade covers it); the ambience, its beds and the bank stay
-    this.tune();
     this.cancelStop();
     const running = ac.state === "running" && !document.hidden;
     if (running) this.amb?.fadeOut(STOP_FADE_MS / 1000);
     this.amb?.pause();
+    const idle = () => !this.on || this.stopped;
     const fade = window.setTimeout(() => {
-      if (this.on || this.ac !== ac || ac.state === "closed") return;
+      if (!idle() || this.ac !== ac || ac.state === "closed") return;
       void ac.suspend().catch(() => undefined);
     }, running ? STOP_FADE_MS : 0);
-    const trim = window.setTimeout(() => { if (!this.on) this.amb?.trim(); }, TRIM_AFTER_MS);
-    const close = window.setTimeout(() => { if (!this.on) this.teardown(); }, CLOSE_AFTER_MS);
+    const trim = window.setTimeout(() => { if (idle()) this.amb?.trim(); }, TRIM_AFTER_MS);
+    const close = window.setTimeout(() => { if (idle()) this.teardown(); }, CLOSE_AFTER_MS);
     this.stopTimers = { fade, trim, close };
     this.emit();
   }

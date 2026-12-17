@@ -355,7 +355,7 @@ export const CONCH_TITANS: ReadonlySet<string> = new Set(Object.keys(TITANS));
  * fog owns the voice.
  */
 export function conchDue(id: string, nowSec: number, lastSec: number, staging: boolean, fog = 0): boolean {
-  return CONCH_TITANS.has(id) && !staging && fog <= STALE_FOG && !(nowSec - lastSec < CONCH_GAP_SEC);
+  return CONCH_TITANS.has(id) && !staging && fog < STALE_FOG && !(nowSec - lastSec < CONCH_GAP_SEC);
 }
 
 /** A ship passes the listener within this (m, on the water), under way at least PASS_MIN_SPEED (m/s). */
@@ -418,6 +418,10 @@ export class Feeder {
   private prevRecovery: boolean | null = null;
   /** the last `death` bonshō (wall seconds), coalesced to one per hour */
   private lastDeathAt = -Infinity;
+  /** when the anniversary's rin is due (wall seconds): a death bonshō never lands inside its ma */
+  private anniversaryAt = -Infinity;
+  /** the last civic ripple's kind: when both qualify they alternate, so the burn is never starved */
+  private lastCivicKind: "mint" | "burn" = "burn";
   /** the next sparse Mint/Burn ripple (wall seconds) */
   private nextCivicAt = 0;
   /** each hull's last distance from the listener (passing hulls), its last-seen generation, and the recent passes' times */
@@ -437,16 +441,17 @@ export class Feeder {
     const { ctx, amb } = this;
     const nowMs = performance.now();
     const camPos = ctx.rig.camera?.position;
-    let camSpeed = 0;
+    let camSpeed = 0, dt = 0;
     if (camPos) {
       if (this.prevCam) {
-        const dt = (nowMs - this.prevCamAt) / 1000;
+        dt = (nowMs - this.prevCamAt) / 1000;
         if (dt > 1e-4) camSpeed = Math.hypot(camPos.x - this.prevCam.x, camPos.y - this.prevCam.y, camPos.z - this.prevCam.z) / dt;
       }
       this.prevCam = { x: camPos.x, y: camPos.y, z: camPos.z };
       this.prevCamAt = nowMs;
     }
-    const cameraStill = camSpeed < 2.0;
+    // unknown speed (no earlier pose, or a gap over 1 s) is not still
+    const cameraStill = dt > 0 && dt <= 1 && camSpeed < 2.0;
     const L = ctx.services.get("layout");
     const lo = L?.camera.minDistance ?? 90, hi = L?.camera.maxDistance ?? 1150;
     const zoom = Math.max(0, Math.min(1, (ctx.rig.distance - lo) / (hi - lo)));
@@ -458,7 +463,8 @@ export class Feeder {
     const lh = ctx.services.get("lighthouse");
     const psi = ctx.services.get("readings")?.psi;
     const psiLit = (lh?.lit ?? true) && psi?.lit === true;
-    const pegCurrent = model?.truth?.stablecoins?.state === "current";
+    // a peg reading is current only while it AND the fleet it is joined to are (dispatch.ts liveFeed)
+    const pegCurrent = model?.truth?.pegSummary?.state === "current" && model?.truth?.stablecoins?.state === "current";
     const sea = ctx.services.get("ocean")?.shared?.uSea?.value;
     const seaAvailable = pegCurrent && model?.readings?.seaState?.step != null && !model.readings.seaState.stale
       && !!sea && [sea.x, sea.y, sea.z, sea.w].every(Number.isFinite);
@@ -645,7 +651,7 @@ export class Feeder {
     }
     if (!this.unsubSim && sim?.onEvent) {
       this.unsubSim = sim.onEvent((e) => {
-        if (e.kind !== "docking") return;
+        if (e.kind !== "docking" || this.amb.active === false) return;
         const t = performance.now() / 1000;
         if (!conchDue(e.id, t, this.conchAt, !!ctx.services.get("events")?.current, this.last.fog ?? 0)) return;
         this.conchAt = t;
@@ -692,12 +698,13 @@ export class Feeder {
 
   /** A staged moment (the scheduler's: rare, budgeted, nothing under reduced motion): its sound, if any. */
   private moment(kind: string, coinId: string | null): void {
-    if (this.last.reduced) return;
+    // soft-stopped or hidden: nothing sounds, so no cooldown is spent
+    if (this.last.reduced || this.amb.active === false) return;
     const cue = momentCue(kind), I = this.last;
     if (cue === "cove-bell") {
       // a `death` is coalesced to at most one bonshō per hour; weather/DANGER never triggers it
       const nowWall = performance.now() / 1000;
-      if (nowWall - this.lastDeathAt < DEATH_BONSHO_GAP_SEC) return;
+      if (nowWall - this.lastDeathAt < DEATH_BONSHO_GAP_SEC || nowWall < this.anniversaryAt + 3) return;
       this.lastDeathAt = nowWall;
       const lvl = 0.45 + 0.4 * (I.cove ?? 0), pan = (I.covePan ?? 0) * 0.6;
       if (this.hooks.onBonsho) this.hooks.onBonsho(lvl, pan);
@@ -761,6 +768,7 @@ export class Feeder {
 
   private ringAnniversary(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
     const lvl = 0.55 + 0.45 * (inputs.cove ?? 0), pan = (inputs.covePan ?? 0) * 0.6;
+    this.anniversaryAt = performance.now() / 1000 + ANNIVERSARY_MA_SEC;
     amb.anniversary(lvl, pan, ANNIVERSARY_MA_SEC);
   }
 
@@ -773,10 +781,11 @@ export class Feeder {
     const burn = (inputs.burnRate ?? 0) > 0.08 && (inputs.burn ?? 0) > 0.12;
     if (!mint && !burn) return;
     this.nextCivicAt = Math.max(this.nextCivicAt + 10 + (nowWall % 8), nowWall + 10);
-    if (this.hooks.onCivicRipple) {
-      if (mint) this.hooks.onCivicRipple("mint", inputs.mintPan ?? 0, inputs.mintRate ?? 0);
-      else this.hooks.onCivicRipple("burn", inputs.burnPan ?? 0, inputs.burnRate ?? 0);
-    }
+    const kind = mint && burn ? (this.lastCivicKind === "mint" ? "burn" : "mint") : mint ? "mint" : "burn";
+    this.lastCivicKind = kind;
+    const pan = (kind === "mint" ? inputs.mintPan : inputs.burnPan) ?? 0, lvl = (kind === "mint" ? inputs.mintRate : inputs.burnRate) ?? 0;
+    if (this.hooks.onCivicRipple) this.hooks.onCivicRipple(kind, pan, lvl);
+    else this.amb.civicRipple?.(kind, pan, lvl);
   }
 
   /** Dispatch one lamp-wave chime: the controller/music route first, else the ambience's own chime. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  createUiFoley, GLIDE_COOLDOWN_SEC, GRAIN_RATE, GRAIN_SEC, HOVER_COOLDOWN_SEC, HOVER_MAX, panelHz, SAWARI_DB, SHIP_CLASS_HZ,
+  createUiFoley, foleyGrain, GLIDE_COOLDOWN_SEC, GRAIN_RATE, GRAIN_SEC, HOVER_COOLDOWN_SEC, HOVER_GAIN, HOVER_MAX, HOVER_SEC, panelHz, SAWARI_DB, SHIP_CLASS_HZ,
   type ShipClass,
 } from "./ui-foley";
 import { VoicePool } from "./voices";
@@ -36,7 +36,8 @@ class Ctx {
   createOscillator = this.make("osc"); createBufferSource = this.make("source");
   createBuffer(_c: number, length: number, sampleRate: number) {
     this.buffers++;
-    return { length, sampleRate, duration: length / sampleRate, copyToChannel() {} };
+    const b = { length, sampleRate, duration: length / sampleRate, data: new Float32Array(0), copyToChannel(d: Float32Array) { b.data = d.slice(); } };
+    return b;
   }
   of(kind: string, from = 0) { return this.nodes.slice(from).filter((n) => n.kind === kind); }
   endAll() { for (const n of this.nodes) n.onended?.(new Event("ended")); }
@@ -46,7 +47,32 @@ const setup = (pool?: VoicePool) => {
   return { ac, dest, f: createUiFoley(ac as unknown as BaseAudioContext, dest as unknown as AudioNode, pool) };
 };
 
+/** RBJ constant-0-dB-peak bandpass over `x` at `fs`. */
+function bandpass(x: Float32Array, fs: number, hz: number, q: number): Float32Array {
+  const w = (2 * Math.PI * hz) / fs, a = Math.sin(w) / (2 * q), a0 = 1 + a;
+  const b0 = a / a0, b2 = -a / a0, a1 = (-2 * Math.cos(w)) / a0, a2 = (1 - a) / a0, y = new Float32Array(x.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = b0 * x[i]! + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = x[i]!; y2 = y1; y1 = v; y[i] = v;
+  }
+  return y;
+}
+
 describe("ui foley: the washi hover", () => {
+  it("stays ≤ −40 dBFS even K-weighted (+4 dB shelf bound) at its loudest centre, over its own 22 ms", () => {
+    const ac = new Ctx(), grain = (foleyGrain(ac as unknown as BaseAudioContext) as unknown as { data: Float32Array }).data;
+    const n = Math.round(HOVER_SEC * GRAIN_RATE);
+    for (const hz of [1600, 2200, 2800]) {
+      const y = bandpass(grain, GRAIN_RATE, hz, 1);
+      let e = 0;
+      for (let i = 0; i < n; i++) e += (y[i]! * HOVER_GAIN * Math.sin((Math.PI * i) / n) ** 2) ** 2;
+      const db = 10 * Math.log10(e / n) + 4;   // K-weighting's high shelf adds at most ~+4 dB above 2 kHz
+      expect(db).toBeLessThanOrEqual(-40);
+    }
+  });
+
+
   it("is strictly unpitched: a ≤ 30 ms bandpassed noise brush, no oscillator, one cached 2,560 B grain", () => {
     const { ac, dest, f } = setup();
     const v = f.hover(1);
@@ -124,15 +150,15 @@ describe("ui foley: selecting a ship", () => {
     const pool = new VoicePool(() => 0);
     const { f } = setup(pool);
     expect(f.select({ sizeClass: "skiff" }, 0)).toBeTruthy();
-    expect(f.panel("open", 0, 0)).toBeTruthy();
+    expect(f.panel("open", 0, undefined, 0)).toBeTruthy();
     expect(pool.laneCount("ui")).toBe(2);
   });
 });
 
 describe("ui foley: panels and the camera glide", () => {
-  const notes = (kind: "open" | "close" | "page", finalRel: number) => {
+  const notes = (kind: "open" | "close" | "page", finalRel: number, scale?: readonly number[]) => {
     const { ac, f } = setup();
-    f.panel(kind, finalRel, 1);
+    f.panel(kind, finalRel, scale, 1);
     // each note is a fundamental and its soft 2nd harmonic: read the fundamentals in start order
     const o = ac.of("osc");
     return o.filter((_x, i) => i % 2 === 0).map((x) => ({ hz: x.frequency.value, t: x.started! }));
@@ -147,6 +173,17 @@ describe("ui foley: panels and the camera glide", () => {
       expect(notes("close", fin).map((n) => n.hz)).toEqual([expect.closeTo(panelHz(fin), 6)]);
     }
     expect(notes("page", 0).map((n) => n.hz)).toEqual([expect.closeTo(panelHz(5), 6)]);
+  });
+
+  it("keeps the open's upper note on the mood's scale: winter [0,1,5,7,8] on A answers with the octave D, not E", () => {
+    const winter = [0, 1, 5, 7, 8], pc = (hz: number) => ((Math.round(12 * Math.log2(hz / panelHz(0))) % 12) + 12) % 12;
+    const open = notes("open", 7, winter);
+    expect(open.map((n) => n.hz)).toEqual([expect.closeTo(panelHz(7), 6), expect.closeTo(panelHz(12), 6)]);
+    expect(open.every((n) => winter.includes(pc(n.hz)))).toBe(true);
+    // a fifth already on the scale stays the fifth; off it with the fourth free, the fourth
+    expect(notes("open", 0, winter).map((n) => n.hz)).toEqual([expect.closeTo(panelHz(0), 6), expect.closeTo(panelHz(7), 6)]);
+    expect(notes("open", 5, [1, 5, 10]).map((n) => n.hz)).toEqual([expect.closeTo(panelHz(5), 6), expect.closeTo(panelHz(10), 6)]);
+    expect(notes("open", 5, [1, 5]).map((n) => n.hz)).toEqual([expect.closeTo(panelHz(5), 6), expect.closeTo(panelHz(17), 6)]);
   });
 
   it("breathes a glide only above speed 0.25, never under reduced motion, at most once per 4 s", () => {
@@ -166,7 +203,7 @@ describe("ui foley: panels and the camera glide", () => {
 describe("ui foley: voice lifetimes", () => {
   it("a select or panel voice lives as long as its pluck: the short tap's grain is never its primary source", () => {
     const { ac, f } = setup();
-    for (const v of [f.select({ sizeClass: "small" }, 1), f.panel("open", 0, 1)]) {
+    for (const v of [f.select({ sizeClass: "small" }, 1), f.panel("open", 0, undefined, 1)]) {
       expect((v!.source as unknown as Node).kind).toBe("osc");
       expect((v!.source as unknown as Node).stoppedAt).toBe(v!.stopAt);
     }

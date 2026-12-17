@@ -227,6 +227,8 @@ export class Music {
   /** Audio time the director's Kentō began (null: readings current), and whether it lasted long enough to lock back. */
   private kentoSince: number | null = null;
   private kentoLatched = false;
+  /** readings were seen available at least once (a cold boot awaiting its first data never locks back) */
+  private kentoSeenAvailable = false;
   private label = "";
 
   constructor(
@@ -349,7 +351,7 @@ export class Music {
 
   /** Phase 3's recovery One Third (F♯6): a delicate live beating pair on the music bus, 0 B PCM. */
   triggerOneThird(at = this.ac.currentTime, destination?: AudioNode): SynthVoice | null {
-    if (this.disposed) return null;
+    if (this.disposed || this.paused) return null;
     const t = Math.max(at, this.ac.currentTime);
     try {
       const h = triggerOneThirdVoice(this.ac, t, destination ?? this.musicOut);
@@ -441,7 +443,7 @@ export class Music {
     }
 
     // Kentō follows the director only when enabled (Phase 3); otherwise it holds whatever setKentoCents set (0)
-    if (this.kentoEnabled) this.followKento(res.air.kento, at);
+    if (this.kentoEnabled) this.followKento(res.air.kento, now, at);
 
     if (res.phraseActive !== this.phraseActive) {
       this.phraseActive = res.phraseActive;
@@ -485,6 +487,8 @@ export class Music {
       // a long hidden gap: open with a fresh, gentle hanko rather than whatever was planned
       this.director.resetForResume(now + MUSIC_START_LEAD_SEC);
       this.cursor = now + MUSIC_START_LEAD_SEC;
+      // the Awakening's own baren opens it: a recovery while hidden never adds a second
+      this.kentoLatched = false; this.kentoSince = null;
     } else {
       // a short pause: pick up from the clock, so the lookahead consumed before it (requeued) is played, not skipped
       this.cursor = Math.min(this.cursor, now);
@@ -535,15 +539,17 @@ export class Music {
     this.step();
   }
 
-  private followKento(unavailable: boolean, at: number): void {
+  /** `now` (the audio clock) measures the outage; `at` (the lookahead cursor) only schedules. */
+  private followKento(unavailable: boolean, now: number, at: number): void {
     if (unavailable && !this.state.reduced) {
-      this.kentoSince ??= at;
-      const e = at - this.kentoSince;
-      if (e >= KENTO_RECOVERY_MIN_SEC) this.kentoLatched = true;
+      this.kentoSince ??= now;
+      const e = now - this.kentoSince;
+      if (e >= KENTO_RECOVERY_MIN_SEC && this.kentoSeenAvailable) this.kentoLatched = true;
       const cents = e >= KENTO_EASE_AFTER_SEC ? KENTO_EASE_CENTS : KENTO_CENTS;
       if (cents !== this.kento) this.setKentoCents(cents, at);
       return;
     }
+    if (!unavailable) this.kentoSeenAvailable = true;
     if (this.kento !== 0) this.setKentoCents(0, at);
     // fresh readings after a real outage: one soft baren locks the block back; reduced motion never surprises
     if (!unavailable && this.kentoLatched && !this.state.reduced) this.triggerBaren(at, KENTO_BAREN_VEL);
