@@ -85,12 +85,17 @@ const NIGHT: Omit<TimeKeyframe, "hour"> = {
   grade: { lift: [0.975, 1.002, 1.028], gamma: [0.98, 1.0, 1.02], gain: [1.05, 1.0, 0.96], saturation: 1.08, contrast: 1.30, shadowSat: 0.66, blueSat: 0.92, warmSat: 1.12 },
 };
 
+/** P1-05: the dawn keys' pearl-rose light (first light 5.5, dawn 6.4); the dusk keys keep their amber gold. */
+export const DAWN_KEY_COLORS = { firstLight: "#F4A88E", dawn: "#FFBE9C" } as const;
+
 export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
   { hour: 0, ...NIGHT, windowOcc: 0.2 },
   { hour: 4.6, ...NIGHT, night: 0.95, windowGlow: 0.85, windowOcc: 0.12 },
   // polish #6 first light (~35 min before sunrise): the mirror of dusk, a rose-peach band on the horizon under a
-  // clear blue zenith, the sun's glow just warming the tower tops, lamps still lit; cool blue shade, not lavender-grey
-  { hour: 5.5, sunColor: "#FF875A", sunIntensity: 1.7, sunAz: 60, sunEl: 1.5,
+  // clear blue zenith, the sun's glow just warming the tower tops, lamps still lit; cool blue shade, not lavender-grey.
+  // P1-05: the dawn key is a pearl-rose (DAWN_KEY_COLORS), lower in chroma than dusk's amber, so the sea ribbons and
+  // sunlit faces print a different hour, not the evening mirrored (intensity re-solved for the same key luminance Y)
+  { hour: 5.5, sunColor: DAWN_KEY_COLORS.firstLight, sunIntensity: 1.36, sunAz: 60, sunEl: 1.5,
     fillColor: "#647EC8", fillIntensity: 0.32, fillAz: 200, fillEl: 35,
     hemiSky: "#4E65A8", hemiGround: "#9A8484", worldK: 0.72,
     ambient: "#4E65A8", zenith: "#32478B", horizon: "#F4A88A", haze: "#96889A",
@@ -99,7 +104,7 @@ export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
     grade: { lift: [0.985, 0.99, 1.05], gamma: [1, 1, 1.02], gain: [1.055, 1.0, 0.945], saturation: 1.18, contrast: 1.32, shadowSat: 0.86, blueSat: 0.93, warmSat: 1.12 } },
   // dawn: low warm sun behind the island (back light). Polish #6: the golden hour's warm/cool split at the other end
   // of the day: a peach key and warm sunlit side against clear cool-blue shade and sky, no lavender-grey wash
-  { hour: 6.4, sunColor: "#FFA470", sunIntensity: 4.3, sunAz: 62, sunEl: 5,
+  { hour: 6.4, sunColor: DAWN_KEY_COLORS.dawn, sunIntensity: 3.48, sunAz: 62, sunEl: 5,
     fillColor: "#7290D8", fillIntensity: 0.36, fillAz: 200, fillEl: 35,
     hemiSky: "#708BC4", hemiGround: "#C49E90", worldK: 0.6,
     ambient: "#708BC4", zenith: "#4B6DB0", horizon: "#FAC8A4", haze: "#D2B2A6",
@@ -157,6 +162,20 @@ export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
   { hour: 22, ...NIGHT },
   { hour: 24, ...NIGHT, windowOcc: 0.2 },
 ];
+
+/**
+ * P1-05 dawn / dusk split (Wave 2 D6-A): the painted sun's station relative to the Pharos as the Heart frames it,
+ * +30° east at dawn and −20° west at dusk, so the morning and evening plates rise and set on opposite sides of the
+ * tower instead of mirroring into one picture. The physical key keeps its own split (dawn keys az 60–62, dusk keys
+ * az 288–298 either side of the noon az 160). The dome's DOME_SUN_PATH (sky-system.ts) reads these offsets when the
+ * One Horizon / sky pass (P1B-1) lands.
+ */
+export const DAWN_DUSK_SUN_SPLIT = { dawnDeg: 30, duskDeg: -20, rise: 6, set: 19.85 } as const;
+/** The painted sun's offset (deg, + = east) from the Pharos bearing at a light (keyframe) hour. */
+export function dawnDuskSunOffsetDeg(hour: number): number {
+  const S = DAWN_DUSK_SUN_SPLIT;
+  return THREE.MathUtils.lerp(S.dawnDeg, S.duskDeg, THREE.MathUtils.smoothstep(hour, S.rise, S.set));
+}
 
 function readParam(name: string): string | null {
   const search = new URLSearchParams(location.search);

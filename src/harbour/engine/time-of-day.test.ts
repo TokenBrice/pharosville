@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DAY_AIR, DEFAULT_KEYFRAMES, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay, seasonalKeyHour, type LightPreset } from "./time-of-day";
+import {
+  DAWN_DUSK_SUN_SPLIT, DAWN_KEY_COLORS, DAY_AIR, DEFAULT_KEYFRAMES, dawnDuskSunOffsetDeg, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay,
+  seasonalKeyHour, type LightPreset,
+} from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
 
 describe("local hour cache", () => {
@@ -96,6 +99,37 @@ describe("E03a hero value lock", () => {
     expect(key(18.5).horizon).toBe("#FFD8A8");
     expect(key(22).horizon).toBe("#1D2740");
     expect(key(22).haze).toBe("#151C30");
+  });
+
+  it("P1-05 splits dawn from dusk: opposite sun azimuths, a pearl-rose dawn key vs an amber dusk, the same key luminance", () => {
+    const dawnKeys = [key(5.5), key(6.4)], duskKeys = [key(18.5), key(19.2), key(19.7)];
+    const NOON_AZ = key(12).sunAz!;
+    const side = (az: number) => Math.sign(((az - NOON_AZ + 540) % 360) - 180);
+    // the physical key rises on one side of the noon azimuth and sets on the other, well apart
+    for (const d of dawnKeys) for (const e of duskKeys) {
+      expect(side(d.sunAz!)).toBe(-1);
+      expect(side(e.sunAz!)).toBe(1);
+      expect(Math.abs(((e.sunAz! - d.sunAz! + 540) % 360) - 180)).toBeGreaterThan(90);
+    }
+    // the painted sun's station: +30° east of the Pharos at dawn, −20° west at dusk (Wave 2 D6-A)
+    expect(DAWN_DUSK_SUN_SPLIT.dawnDeg).toBe(30);
+    expect(DAWN_DUSK_SUN_SPLIT.duskDeg).toBe(-20);
+    expect(dawnDuskSunOffsetDeg(LIGHT_PREVIEW_HOURS.dawn)).toBeGreaterThan(25);
+    expect(dawnDuskSunOffsetDeg(LIGHT_PREVIEW_HOURS.dusk)).toBeLessThan(-15);
+    expect(dawnDuskSunOffsetDeg(4)).toBe(30);
+    expect(dawnDuskSunOffsetDeg(21)).toBe(-20);
+    // the ribbons' light: dawn's key is a lower-chroma, rosier hue than dusk's amber gold
+    const hsl = (hex: string) => new THREE.Color(hex).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+    const chroma = (hex: string) => { const c = new THREE.Color(hex).convertLinearToSRGB(); return Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b); };
+    expect(key(5.5).sunColor).toBe(DAWN_KEY_COLORS.firstLight);
+    expect(key(6.4).sunColor).toBe(DAWN_KEY_COLORS.dawn);
+    for (const d of dawnKeys) for (const e of duskKeys) expect(chroma(d.sunColor)).toBeLessThan(chroma(e.sunColor));
+    // …and rosier than the golden hold's amber (the 19.7 sunset key itself runs red-orange)
+    for (const d of dawnKeys) for (const e of [key(18.5), key(19.2)]) expect(hsl(d.sunColor).h).toBeLessThan(hsl(e.sunColor).h);
+    // re-solved intensities keep the dawn keys' luminance (Y × intensity) where the old amber keys had it
+    const Y = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    expect(Y(key(5.5).sunColor) * key(5.5).sunIntensity).toBeCloseTo(Y("#FF875A") * 1.7, 2);
+    expect(Y(key(6.4).sunColor) * key(6.4).sunIntensity).toBeCloseTo(Y("#FFA470") * 4.3, 2);
   });
 
 });
