@@ -15,15 +15,13 @@
  * Low (HB_LITE, colour only) keeps the bowl and the printed koi: no rings, no floor shadows, no pebble mottling.
  * Reduced motion holds the swim clock: the koi hold their pose and a ring already printed stays a still ring.
  *
- * Crest guard: the inland sea is NOT still (the coast SDF damps the swell to ~0.1-0.36 inside the lagoon, crests reach
- * ~0.2 m at the default sea state) and the woodblock sea draws after every opaque. The disc's vertices therefore read
- * the same damped swell the ocean is drawn with (OceanService.shared, the water riders' OCEAN_DISP_GLSL) and lift to
- * KOI_LAGOON_CREST_MARGIN above a crest that would otherwise pierce the print; on still water they sit at the lift.
+ * Flat, always: the disc is a still plane at exactly sea level + KOI_LAGOON_LIFT, under the fixed lotus pads (+0.07 to
+ * +0.09 m). It never rides the swell (a crest lift reached +0.105 m, over the pads). The inland sea's damped crests that
+ * would pierce the print are instead removed at the source: the woodblock sea discards its own fragment inside the
+ * lagoon footprint (OceanService.setKoiLagoon, wired by LifeSystem while this disc is mounted).
  */
 import * as THREE from "three";
 import { PREPARATION_DEFINES, type TierPreparationScope } from "../engine/types";
-import type { OceanService } from "../ocean/ocean-system";
-import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
 import {
   KOI_ASAGI_COAT, KOI_COATS, KOI_COUNT, KOI_PATH_GLSL, KOI_PIGMENTS, KOI_RIPPLE_LIFE, KOI_RIPPLE_RADIUS, KOI_RIPPLE_SLOTS,
   KOI_SCALE, KoiRippleRitual, koiPaths, type KoiLagoon, type KoiPath, type KoiRipple,
@@ -37,8 +35,6 @@ export const KOI_LAGOON_OBJECT_ID = 6;
 export const KOI_LAGOON_INK = 0.35;
 /** The still surface above sea level (m): clear of the sea at rest, under the lotus pads (+0.07). */
 export const KOI_LAGOON_LIFT = 0.04;
-/** Crest guard: how far above a damped swell crest that would pierce the print the disc rides (m). */
-export const KOI_LAGOON_CREST_MARGIN = 0.02;
 /** Law 4: the lagoon's luminance at full night, a ratio of the finished beacon B (× uWbLadderRef). */
 export const KOI_LAGOON_NIGHT_RUNG = 0.12;
 /** The garden fall's plunge rings: births per second (<= 1), each ring living two periods, out to this radius (m). */
@@ -85,16 +81,12 @@ export function koiLagoonNightCap(night: number, ladderRef = WB_FINISHED_BEACON)
 const f = (v: number) => v.toFixed(4);
 
 export const KOI_LAGOON_VERT = /* glsl */ `
-${OCEAN_DISP_GLSL}
 uniform vec2 uKoiSurf;   // sea level, the still surface's lift above it (m)
 out vec3 vWorld;
 void main() {
   vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;
-  float coast, damp;
-  float swell = hbOceanDisp(p.xz, length(p.xz - cameraPosition.xz), coast, damp);
-  // crest guard: still water at the lift; where the sea's own damped swell would rise through the print (the sea draws
-  // after every opaque), the disc rides just above that crest instead
-  p.y = max(uKoiSurf.x + uKoiSurf.y, swell + ${f(KOI_LAGOON_CREST_MARGIN)});
+  // still water, flat at the lift: never lifted over the lotus pads by a crest (the sea discards inside the footprint)
+  p.y = uKoiSurf.x + uKoiSurf.y;
   vWorld = p;
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }
@@ -279,14 +271,10 @@ export function koiLagoonGeometry(l: KoiLagoon, rings = KOI_LAGOON_RINGS, segmen
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setIndex(idx);
   g.computeBoundingSphere();
-  // the crest guard may lift the disc a little: keep it out of the frustum cull's way
-  if (g.boundingSphere) g.boundingSphere.radius += 1;
   return g;
 }
 
 export interface KoiLagoonOptions {
-  /** The ocean's shared swell uniforms (OceanService.shared): the crest guard reads the very swell the sea is drawn with. */
-  sea?: OceanService["shared"] | null;
   /** World uniforms bound by reference: the night share and the direction to the sun (moon at night). */
   world?: { uNight?: THREE.IUniform<number>; uSunDir?: THREE.IUniform<THREE.Vector3> };
   /** A waterfall's plunge point inside the lagoon (x, z): painted as crisp foam rings. */
@@ -297,16 +285,13 @@ export interface KoiLagoonOptions {
 }
 
 const color = (hex: string) => new THREE.Color(hex);
-/** The still sea a lagoon reads before (or without) the ocean: zero swell over a far coast. */
-let stillSdf: THREE.DataTexture | null = null;
-const stillSea = () => (stillSdf ??= Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1), { needsUpdate: true }));
 
 /**
  * The lagoon's program (Full, or Low with `opts.lite`): its own uniforms, the koi paths', the world's and the woodblock
  * globals by reference. Exported for the shader-recipe registry; KoiLagoonSurface builds its draw on it.
  */
 export function createKoiLagoonMaterial(lagoon: KoiLagoon, opts: KoiLagoonOptions = {}, paths: readonly KoiPath[] = koiPaths(KOI_COUNT, opts.seed ?? 71)): THREE.ShaderMaterial {
-  const plunge = opts.plunge ?? null, sea = opts.sea ?? null, world = opts.world ?? {};
+  const plunge = opts.plunge ?? null, world = opts.world ?? {};
   const T = KOI_LAGOON_TOKENS;
   const material = new THREE.ShaderMaterial({
     name: "hb_wb_koi_lagoon", glslVersion: THREE.GLSL3, vertexShader: KOI_LAGOON_VERT, fragmentShader: KOI_LAGOON_FRAG,
@@ -316,13 +301,6 @@ export function createKoiLagoonMaterial(lagoon: KoiLagoon, opts: KoiLagoonOption
       uKoiSurf: { value: new THREE.Vector2(lagoon.y, KOI_LAGOON_LIFT) },
       uKoiRipple: { value: Array.from({ length: KOI_RIPPLE_SLOTS }, () => new THREE.Vector4()) },
       uKoiPlunge: { value: plunge ? new THREE.Vector4(plunge[0], plunge[1], 1, Math.abs(plunge[0] * 0.37 + plunge[1] * 0.73) % 1) : new THREE.Vector4() },
-      // the sea's swell (the crest guard); a still sea without the ocean
-      uTime: sea?.uTime ?? { value: 0 },
-      uSea: sea?.uSea ?? { value: new THREE.Vector4(0, 0, 0, 0) },
-      uSdf: sea?.uSdf ?? { value: stillSea() },
-      uSdfBounds: sea?.uSdfBounds ?? { value: new THREE.Vector4(-1e4, -1e4, 1e4, 1e4) },
-      uSceneCenter: sea?.uSceneCenter ?? { value: new THREE.Vector2() },
-      uMainlandFade: sea?.uMainlandFade ?? { value: 0 },
       uKoiPath: { value: paths.map((p) => new THREE.Vector4(p.phase, p.speed, p.scale, p.sway)) },
       uKoiEight: { value: paths.map((p) => p.eight) },
       uKoiGround: { value: KOI_COATS.map(([g]) => color(KOI_PIGMENTS[g])) },

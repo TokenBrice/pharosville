@@ -29,6 +29,7 @@ import type { Waterfalls } from "./waterfalls";
 import type { PortMonuments } from "./port-monuments";
 import { woodblockGlobals } from "./shaders/woodblock";
 import { setWoodblockCivicFire } from "../civic/fx";
+import { lagoonFrom } from "../life/koi";
 
 type ArchipelagoModules = [
   typeof import("../engine/woodblock-post"),
@@ -323,7 +324,9 @@ export class ArchipelagoSystem implements WorldSystem {
     // 4. waterfalls (outside the static root: they never enter the ground height field)
     const anchors = layout.waterfalls ?? [];
     if (anchors.length) {
-      this.waterfalls = new fallsMod.Waterfalls(anchors);
+      // the garden fall plunges into the Koi Lagoon, whose printed disc (LifeSystem) owns its plunge rings on Full / Medium
+      const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
+      this.waterfalls = new fallsMod.Waterfalls(anchors, { lagoon: hole ? lagoonFrom(hole, layout.seaLevel ?? 0) : null });
       this.waterfalls.setLite(quality?.tier === "low");
       ctx.scene.add(this.waterfalls.group);
     }

@@ -63,6 +63,12 @@ export interface LifeService {
 
 const NO_RIPPLES: readonly KoiRipple[] = [];
 
+/**
+ * The woodblock sea's optional lagoon hook (OceanService.setKoiLagoon): inside the footprint the sea discards its own
+ * fragment, so the flat KoiLagoonSurface is never pierced by a damped crest. Optional: called structurally.
+ */
+type KoiLagoonSea = { setKoiLagoon?: (lagoon: KoiLagoon | null) => void };
+
 /** The first waterfall whose plunge lands inside the lagoon (its foam rings are the lagoon's to print). */
 export function lagoonPlunge(lagoon: KoiLagoon, falls: HarbourLayout["waterfalls"]): [number, number] | null {
   for (const f of falls ?? []) {
@@ -94,6 +100,10 @@ export class LifeSystem implements WorldSystem {
   private lagoon: KoiLagoonSurface | null = null;
   private removeLagoonScope: (() => void) | null = null;
   private toro: ToroNagashi | null = null;
+  /** the tōrō's Pass-B reflection, mounted as this group's own child (never under the MRT-hidden lantern mesh) */
+  private toroReflect: THREE.Object3D | null = null;
+  /** the ocean told to step aside inside the lagoon's footprint (cleared on dispose) */
+  private lagoonSea: KoiLagoonSea | null = null;
   private toroWait = 0;
   /** dev `?toro=1`: preview the anniversary lanterns without faking a death date */
   private readonly toroPreview = import.meta.env.DEV && new URLSearchParams(location.search).get("toro") === "1";
@@ -139,16 +149,19 @@ export class LifeSystem implements WorldSystem {
     this.group.add(this.dolphins.mesh);
 
     // the Koi Lagoon (the garden island's hole in the coast): one opaque printed still-water disc with its eight koi,
-    // their floor shadows and rings, over the sea's swell (P2-02); its HB_LITE program follows the tier
+    // their floor shadows and rings, flat at sea level + its lift (P2-02); the sea discards inside its footprint (the
+    // ocean's optional setKoiLagoon), and its HB_LITE program follows the tier
     const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
     const lagoon = hole ? lagoonFrom(hole, sea) : null;
     if (lagoon) {
       const u = ctx.uniforms;
       this.lagoon = new KoiLagoonSurface(lagoon, {
-        sea: ocean?.shared ?? null, world: { uNight: u.uNight, uSunDir: u.uSunDir },
+        world: { uNight: u.uNight, uSunDir: u.uSunDir },
         plunge: lagoonPlunge(lagoon, layout.waterfalls), lite: this.quality?.tier === "low",
       });
       this.group.add(this.lagoon.mesh);
+      this.lagoonSea = (ocean as KoiLagoonSea | undefined) ?? null;
+      this.lagoonSea?.setKoiLagoon?.(lagoon);
       const scopes = ctx.tierScopes, surface = this.lagoon;
       if (scopes) { scopes.add(surface); this.removeLagoonScope = () => { scopes.delete(surface); }; }
     }
@@ -161,6 +174,10 @@ export class LifeSystem implements WorldSystem {
       if (ocean) site.clear = (x, z) => ocean.coastAt(x, z) > 2;
       this.toro = new ToroNagashi(site, (hooks) => chainedKitMaterial(mats, "toro", hooks));
       this.group.add(this.toro.mesh);
+      // its Pass-B reflection is a direct sibling under this group: Pass B hides the MRT lantern mesh, and a child of
+      // it would be skipped with it (split-pass safe)
+      const toroReflect = (this.toro as { reflectMesh?: THREE.Object3D }).reflectMesh;
+      if (toroReflect) { this.group.add(toroReflect); this.toroReflect = toroReflect; }
     }
     ctx.scene.add(this.group);
   }
@@ -230,6 +247,8 @@ export class LifeSystem implements WorldSystem {
     ctx.scene.remove(this.group);
     ctx.services.delete("life");
     this.removeLagoonScope?.(); this.removeLagoonScope = null;
+    this.lagoonSea?.setKoiLagoon?.(null); this.lagoonSea = null;
+    this.toroReflect?.removeFromParent(); this.toroReflect = null;
     this.gulls?.dispose(); this.dolphins?.dispose();
     this.lagoon?.dispose(); this.toro?.dispose();
     this.gulls = null; this.dolphins = null; this.lagoon = null; this.toro = null;

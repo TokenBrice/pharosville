@@ -8,7 +8,7 @@ import layout from "../data/layout.json";
 import { PREPARATION_DEFINES } from "../engine/types";
 import { KOI_COUNT, KOI_RIPPLE_SLOTS, lagoonFrom, type KoiLagoon } from "../life/koi";
 import {
-  createKoiLagoonMaterial, KOI_LAGOON_CREST_MARGIN, KOI_LAGOON_FRAG, KOI_LAGOON_INK, KOI_LAGOON_LIFT, KOI_LAGOON_NIGHT_RUNG,
+  createKoiLagoonMaterial, KOI_LAGOON_FRAG, KOI_LAGOON_INK, KOI_LAGOON_LIFT, KOI_LAGOON_NIGHT_RUNG,
   KOI_LAGOON_OBJECT_ID, KOI_LAGOON_RINGS, KOI_LAGOON_SEGMENTS, KOI_LAGOON_TOKENS, KOI_LAGOON_VERT, KOI_PLUNGE_RING_RATE,
   koiLagoonGeometry, koiLagoonNightCap, KoiLagoonSurface,
 } from "./koi-lagoon";
@@ -59,7 +59,7 @@ describe("P2-02 KoiLagoonSurface: one opaque Pass-A printed disc", () => {
     expect(KOI_LAGOON_SEGMENTS).toBe(56);
     expect(KOI_LAGOON_LIFT).toBeCloseTo(0.04, 9);
     for (let i = 0; i < pos.count; i++) expect(pos.getY(i)).toBeCloseTo(l.y + KOI_LAGOON_LIFT, 6);
-    expect(l.y + KOI_LAGOON_LIFT + KOI_LAGOON_CREST_MARGIN).toBeLessThan(0.07);
+    expect(l.y + KOI_LAGOON_LIFT).toBeLessThan(0.07);
     // the outer ring lies on the lagoon ellipse (the bank's waterline ring)
     for (let i = pos.count - KOI_LAGOON_SEGMENTS; i < pos.count; i++) {
       expect(Math.hypot((pos.getX(i) - l.x) / l.rx, (pos.getZ(i) - l.z) / l.rz)).toBeCloseTo(1, 6);
@@ -75,19 +75,17 @@ describe("P2-02 KoiLagoonSurface: one opaque Pass-A printed disc", () => {
     g.dispose();
   });
 
-  it("rides the sea's own damped swell only where a crest would pierce the print (no ocean-disp depression of the sea)", () => {
-    expect(KOI_LAGOON_VERT).toContain("float swell = hbOceanDisp(p.xz, length(p.xz - cameraPosition.xz), coast, damp);");
-    expect(KOI_LAGOON_VERT).toContain(`p.y = max(uKoiSurf.x + uKoiSurf.y, swell + ${KOI_LAGOON_CREST_MARGIN.toFixed(4)});`);
-    // it binds the ocean's shared uniforms by reference when the ocean is there, a still sea otherwise
-    const sea = {
-      uTime: { value: 3 }, uSea: { value: new THREE.Vector4(0.24, 0.5, 0, 1) }, uSdf: { value: new THREE.Texture() },
-      uSdfBounds: { value: new THREE.Vector4(-768, -768, 768, 768) }, uSceneCenter: { value: new THREE.Vector2() }, uMainlandFade: { value: 0 },
-    };
-    const bound = createKoiLagoonMaterial(lagoon(), { sea });
-    for (const k of Object.keys(sea) as Array<keyof typeof sea>) expect(bound.uniforms[k]).toBe(sea[k]);
-    const still = createKoiLagoonMaterial(lagoon());
-    expect((still.uniforms.uSea!.value as THREE.Vector4).x).toBe(0);
-    bound.dispose(); still.dispose();
+  it("stays flat at sea level + the lift on every vertex: never lifted by the swell over the lotus pads (+0.07-0.09 m)", () => {
+    // the vertex program writes the still plane alone: no swell read, no crest lift (the sea discards in the footprint)
+    expect(KOI_LAGOON_VERT).toContain("p.y = uKoiSurf.x + uKoiSurf.y;");
+    expect(KOI_LAGOON_VERT).not.toMatch(/hbOceanDisp|swell|max\(uKoiSurf/);
+    const m = createKoiLagoonMaterial(lagoon());
+    for (const k of ["uSea", "uSdf", "uSdfBounds", "uSceneCenter", "uMainlandFade", "uTime"]) expect(m.uniforms[k], k).toBeUndefined();
+    expect((m.uniforms.uKoiSurf!.value as THREE.Vector2).toArray()).toEqual([lagoon().y, KOI_LAGOON_LIFT]);
+    // the printed surface sits at +0.04 m, clear of the lowest lotus pad (+0.07)
+    expect(lagoon().y + KOI_LAGOON_LIFT).toBeCloseTo(0.04, 9);
+    expect(lagoon().y + KOI_LAGOON_LIFT).toBeLessThan(0.07);
+    m.dispose();
   });
 
   it("paints every pigment through the One Warm-Hue firewall (H >= 36° or S <= 0.44), never the alarm scarlet", () => {

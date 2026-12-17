@@ -73,8 +73,8 @@ import { reflectionContrast, reflectionOpacity, REFLECTION_MAX_ALPHA } from "../
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER } from "../engine/types";
 import {
-  groundCoverPigment, snowNightCap, WB_CLIFF, WB_EVERGREEN_SEASON, WB_GC_SEASON, WB_LAWN_YEAR, WB_MIZU_AKARI, WB_PASTEL_HUE, WB_PAVING,
-  WB_PINE_TIERS, WB_PROXIMITY, WB_SNOW, WB_VEG_PROTO,
+  groundCoverPigment, snowCapWeight, snowNightCap, snowShaderCap, WB_CLIFF, WB_EVERGREEN_SEASON, WB_GC_SEASON, WB_LAWN_YEAR, WB_MIZU_AKARI, WB_PASTEL_HUE, WB_PAVING,
+  WB_GC_PIGMENTS, WB_PINE_TIERS, WB_PROXIMITY, WB_SNOW, WB_VEG_PROTO,
 } from "./shaders/woodblock";
 import { runupUniforms, WB_SWASH_GLSL } from "./runup";
 import { STRAW } from "./ground-year";
@@ -1222,10 +1222,16 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
   it("antialiases staggered courses on their continuous coordinate and fades mokume to its mean", () => {
     expect(WB_CARVE_GLSL).toContain("float wbSeamW(float x, float fw, float w)");
     expect(WOODBLOCK_FRAG).toContain("wbSeamW(colm, colFw, 0.016)");
-    expect(WOODBLOCK_FRAG).toContain("float colFw = fwidth(colu);");
+    expect(WOODBLOCK_FRAG).toContain(`float colFw = mix(fuFw, tuFw, planar) / ${WB_CARVE.blockM.toFixed(4).replace(/0+$/, "")}`);
     expect(WOODBLOCK_FRAG).not.toContain("fwidth(colm)");
     expect(WOODBLOCK_FRAG).toContain("wbSeamW(ju + wbHash12(vec2(floor(sh), 3.7)), fwidth(ju), 0.035)");
-    expect(WOODBLOCK_FRAG).toContain("float grain = 0.5 * sin(6.2831853 * gv) * wbCarveFade(fwidth(gv));");
+    expect(WOODBLOCK_FRAG).toContain("float gvFw = mix(fwidth(gvF), fwidth(gvT), planar);");
+    expect(WOODBLOCK_FRAG).toContain("float grain = 0.5 * sin(6.2831853 * gv) * wbCarveFade(gvFw);");
+    // first-order only: planar is itself fwidth-derived (fwidth(n) / fwidth(wp)), so nothing blended by it is ever
+    // differentiated again: the raw face and tangent coordinates take their own fwidth and the WIDTHS blend
+    expect(WOODBLOCK_FRAG).toContain("float fuFw = fwidth(fuv.x), tuFw = fwidth(tU);");
+    for (const nested of ["fwidth(colu)", "fwidth(gv)", "fwidth(auv", "fwidth(planar", "fwidth(row"]) expect(WOODBLOCK_FRAG, nested).not.toContain(nested);
+    for (const raw of ["gvF", "gvT"]) expect(WOODBLOCK_FRAG.match(new RegExp(`float ${raw} = [^;]*;`))![0]).not.toContain("auv.x");
     expect(WOODBLOCK_FRAG).not.toContain("(grain - 0.5)");
   });
 
@@ -1607,7 +1613,7 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
     map.dispose();
   });
 
-  it("caps foliage under band 3, fixes autumn lum0 bleaching & WB_RAMP.litGain, enforces wbScarletGuard (335°–35°, S <= 0.44), and exposes uWbDetail (P0-12 / P0-16)", () => {
+  it("caps foliage under band 3, fixes autumn lum0 bleaching & WB_RAMP.litGain, enforces wbScarletGuard ([335°, 36°), S <= 0.44), and exposes uWbDetail (P0-12 / P0-16)", () => {
     // P0-12a: foliage cap matching terrain's lawnCap, keeping sunlit crowns & needle-fan nudges out of Band 3
     expect(WB_FOLIAGE_LIGHT_CAP).toBe(0.83);
     expect(WB_FOLIAGE_LIGHT_CAP).toBeLessThan(WOODBLOCK_BANDS[2]);
@@ -1618,15 +1624,17 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
     // P0-12b: WB_RAMP.litGain matches the emitted GLSL literal; autumn uses explicit stops without lum0 scaling
     expect(WB_RAMP.litGain).toBe(1.04);
     expect(WB_TONE_GLSL).toContain("vec3 lit = albedo * 1.04 * wbHue(sunTint, 0.72);");
-    expect(WB_VEG_SEASON.autumnDark).toBe("#85622f");
-    expect(hexToHsl(WB_VEG_SEASON.autumnDark).hDeg).toBeGreaterThan(WB_SCARLET_GUARD.maxHueDeg);
+    expect(WB_VEG_SEASON.autumnDark).toBe("#85652f");
+    expect(hexToHsl(WB_VEG_SEASON.autumnDark).hDeg).toBeGreaterThanOrEqual(WB_SCARLET_GUARD.maxHueDeg);
+    expect(inWarmHueGuard(WB_VEG_SEASON.autumnDark)).toBe(false);
     expect(isAlarmScarlet(WB_VEG_SEASON.autumnDark)).toBe(false);
     expect(isAlarmScarlet(WB_VEG_SEASON.autumn)).toBe(false);
     const vegBlock = WOODBLOCK_FRAG.slice(WOODBLOCK_FRAG.indexOf("// autumn:"), WOODBLOCK_FRAG.indexOf("// late autumn / winter:")).replace(/\/\/.*/g, "");
     expect(vegBlock).not.toContain("lum0");
     expect(vegBlock).toContain("mix(WB_VEG_AUTUMN_DARK, WB_VEG_AUTUMN");
-    // P0-12c: wbScarletGuard mirrors widened SCARLET_GUARD (335°–35°, S <= 0.44)
-    expect(WB_SCARLET_GUARD).toEqual({ minHueDeg: 335, maxHueDeg: 35, maxSaturation: 0.44, minChroma: 0.02 });
+    // P0-12c: wbScarletGuard is the One Warm-Hue rule ([335°, 360°) ∪ [0°, 36°), S <= 0.44: inWarmHueGuard's band)
+    expect(WB_SCARLET_GUARD).toEqual({ minHueDeg: 335, maxHueDeg: 36, maxSaturation: 0.44, minChroma: 0.02 });
+    expect(WOODBLOCK_FRAG).toContain("if (hDeg < 335.0 && hDeg >= 36.0) return c;");
     const hexOf = (c: readonly [number, number, number]) => `#${new THREE.Color(c[0], c[1], c[2]).getHexString(THREE.SRGBColorSpace)}`;
     for (const hex of ["#fa2e65", "#bf0333", "#c93328", "#e0301e", "#e06018", "#d97826"]) {
       const c = new THREE.Color(hex);
@@ -1634,8 +1642,15 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
       expect(hexToHsl(outHex).s, `${hex} → ${outHex}`).toBeLessThanOrEqual(0.445);
       expect(isAlarmScarlet(outHex), `${hex} → ${outHex}`).toBe(false);
     }
-    // Hues strictly outside 335°–35° (incl. autumnDark 35.6°, autumn 38.1°, pine, and magenta 330°) pass untouched
-    for (const hex of ["#85622f", "#b8862f", "#498859", "#e62080", "#808080"]) {
+    // 35° < H < 36° is inside the guard now (the old autumnDark #85622f at 35.6°, S 0.48): capped like the rest
+    for (const hex of ["#85622f", "#d98a26"]) {
+      const c = new THREE.Color(hex);
+      expect(inWarmHueGuard(hex), hex).toBe(true);
+      const outHex = hexOf(scarletGuard([c.r, c.g, c.b]));
+      expect(hexToHsl(outHex).s, `${hex} → ${outHex}`).toBeLessThanOrEqual(0.445);
+    }
+    // Hues outside [335°, 36°) (incl. autumnDark 37.7°, autumn 38.1°, pine, and magenta 330°) pass untouched
+    for (const hex of ["#85652f", "#b8862f", "#498859", "#e62080", "#808080"]) {
       const c = new THREE.Color(hex);
       const out = scarletGuard([c.r, c.g, c.b]);
       expect(out[0], hex).toBeCloseTo(c.r, 6);
@@ -1961,6 +1976,48 @@ describe("Phase 2 seat 1: proximity stonework, four seasons, yukigesho, swash an
       WB_VEG_SEASON.ginkgo, WB_VEG_SEASON.almondLeaf, WB_LAWN_YEAR.autumn, WB_SNOW.mantle, WB_SNOW.lawn, hexOfLinear(STRAW),
     ];
     for (const hex of pigments) safeWarm(hex);
+    // EVERY seasonal / plant stop (WB_VEG_SEASON, WB_EVERGREEN_SEASON, WB_LAWN_YEAR, WB_GC_SEASON, WB_GC_PIGMENTS,
+    // WB_TERRAIN_CRAFT): H >= 36° or S <= 0.44, never the alarm scarlet (the old #85622f, #f4e1d8 and #f0d2dc did not)
+    const plateStops: string[] = [];
+    const walk = (o: unknown): void => {
+      if (typeof o === "string" && /^#[0-9a-f]{6}$/i.test(o)) plateStops.push(o);
+      else if (o && typeof o === "object") for (const v of Object.values(o)) walk(v);
+    };
+    for (const plate of [WB_VEG_SEASON, WB_EVERGREEN_SEASON, WB_LAWN_YEAR, WB_GC_SEASON, WB_GC_PIGMENTS, WB_TERRAIN_CRAFT]) walk(plate);
+    expect(plateStops.length).toBeGreaterThan(30);
+    for (const hex of plateStops) safeWarm(hex);
+    for (const old of ["#85622f", "#f4e1d8", "#f0d2dc"]) expect(inWarmHueGuard(old), old).toBe(true);
+    // every in-season walk between two stops (the shader's own mixes, at the pigments' values) stays outside both bands
+    const linMix = (a: string, b: string, k: number, atOwn: boolean) => {
+      const ca = new THREE.Color(a), cb = new THREE.Color(b);
+      const lu = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      if (atOwn) cb.multiplyScalar(lu(ca) / lu(cb));
+      const m = ca.lerp(cb, k);
+      return hexOf([Math.min(m.r, 1), Math.min(m.g, 1), Math.min(m.b, 1)]);
+    };
+    const V = WB_VEG_SEASON, G = WB_GC_PIGMENTS, GS = WB_GC_SEASON;
+    const walks: Array<[string, string, boolean]> = [
+      [V.autumnDark, V.autumn, false], [V.autumn, V.ginkgo, false],                                 // the autumn walk
+      [V.autumnDark, V.winter, false], [V.autumn, V.winter, false], [V.ginkgo, V.winter, false],    // → dormant umber
+      [V.autumnDark, V.winter, true], [V.autumn, V.winter, true], [V.ginkgo, V.winter, true],
+      [V.blossom, V.frost, false], [V.blossom, V.frost, true], [V.blossom, V.almondLeaf, false],    // the almonds' year
+      [G.flowers.cherry, G.flowers.plum, false],                                                    // the flower cups
+      [GS.autumn, GS.umber, true], [GS.umber, GS.frost, true], [GS.autumn, GS.frost, true],         // the sward's year
+    ];
+    for (const [a, b, atOwn] of walks) for (let k = 0; k <= 1.0001; k += 0.02) safeWarm(linMix(a, b, k, atOwn));
+    // across seasons a pale pastel cup turning toward an ochre stop at its own (pale) value can still sit in the band:
+    // there the GLSL firewall (wbScarletGuard, whose CPU twin is scarletGuard) caps it, never a scarlet print
+    for (const [a, b] of [[G.flowers.cherry, GS.autumn], [G.flowers.cherry, GS.umber], [G.flowers.plum, GS.autumn], [V.blossom, V.autumn]] as const) {
+      for (let k = 0; k <= 1.0001; k += 0.02) {
+        const c = new THREE.Color(linMix(a, b, k, true));
+        const g = scarletGuard([c.r, c.g, c.b]);
+        expect(isAlarmScarlet(hexOf(g)), `${a}→${b}@${k}`).toBe(false);
+        // read in float sRGB HSL (an 8-bit hex of a pale cap rounds S by up to ~0.016)
+        const hsl = new THREE.Color().setRGB(g[0], g[1], g[2]).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+        const hDeg = hsl.h * 360;
+        expect(hDeg >= 36 && hDeg < 335 || hsl.s <= 0.4401, `${a}→${b}@${k} ${hexOf(g)}`).toBe(true);
+      }
+    }
     expect(hexToHsl(WB_VEG_SEASON.ginkgo).hDeg).toBeGreaterThanOrEqual(36);
     expect(hexToHsl(WB_EVERGREEN_SEASON.bronze).hDeg).toBeGreaterThanOrEqual(36);
     expect(hexToHsl(WB_EVERGREEN_SEASON.bronze).s).toBeLessThanOrEqual(0.44);
@@ -2029,24 +2086,94 @@ describe("Phase 2 seat 1: proximity stonework, four seasons, yukigesho, swash an
     const gates = [...main.matchAll(/if \(uSnowCover > 0\.002\) \{/g)].map((m) => m.index!);
     expect(gates).toHaveLength(3);
     for (const g of gates) expect(g).toBeLessThan(main.indexOf("vec3 col = wbRamp("));
-    expect(main).toContain("wbStep(n.y + 0.08 * fan * tuftFade, 0.52 + 0.2 * (1.0 - uSnowCover))");   // pine caps n.y > 0.52
+    // pine caps: the fan only RAISES the threshold, and the edge's lower knee is clamped to 0.52 on the UNPERTURBED
+    // normal, so n.y < 0.52 never takes snow (the old n.y + 0.08 fan let it reach n.y = 0.44)
+    expect(main).toContain("float snowT = 0.52 + 0.2 * (1.0 - uSnowCover) + 0.08 * max(-fan, 0.0) * tuftFade;");
+    expect(main).toContain("snowK = smoothstep(max(snowT - snowW, 0.52), snowT + snowW, n.y)");
+    expect(main).not.toContain("n.y + 0.08 * fan");
+    expect(main).toContain("float snowW = max(fwidth(n.y) * 0.75, 1e-3);");   // first order: never fwidth of tuftFade
     expect(WB_SNOW.foliageNy).toBe(0.52);
+    const smooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    const pineSnow = (ny: number, fan: number, tuft: number, cover: number, fw: number) => {
+      const T = WB_SNOW.foliageNy + WB_SNOW.give * (1 - cover) + 0.08 * Math.max(-fan, 0) * tuft, w = Math.max(fw * 0.75, 1e-3);
+      return smooth(Math.max(T - w, WB_SNOW.foliageNy), T + w, ny) * smooth(0, 0.3, cover);
+    };
+    for (const ny of [0.3, 0.44, 0.48, 0.5, 0.519, 0.52]) for (const fan of [-1, 0, 1]) for (const fw of [0, 0.05, 0.3]) {
+      expect(pineSnow(ny, fan, 1, 1, fw), `n.y ${ny} fan ${fan} fw ${fw}`).toBe(0);
+    }
+    expect(pineSnow(0.9, 1, 1, 1, 0.01)).toBe(1);
+    expect(pineSnow(0.6, -1, 1, 1, 0.01)).toBeLessThan(pineSnow(0.6, 1, 1, 1, 0.01));   // the fan carves the cap
     for (const hex of [WB_SNOW.mantle, WB_SNOW.lawn]) {   // near-achromatic: sRGB chroma under 0.04
       const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
       expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!), hex).toBeLessThan(0.04);
     }
     expect(new THREE.Color(WB_SNOW.lawn).getHSL({ h: 0, s: 0, l: 0 }).l).toBeLessThan(new THREE.Color(WB_SNOW.mantle).getHSL({ h: 0, s: 0, l: 0 }).l);
-    // Law 4 rank 12: min(0.135, 0.16 B) display-linear Y at night, strictly under the Shoals 0.145 floor, after the pale
-    // ceiling and before the lantern pools; never on the emissive glass
-    expect(main).toContain("min(0.135, 0.16 * uWbLadderRef)");
+    // Law 4 rank 12: the finished snow pixel stays <= min(0.135, 0.16 B) display-linear Y at night, strictly under the
+    // Shoals 0.145 floor. The shader's ceiling, min(0.126, 0.15 B), is the LAST word on the colour: after the ordinary
+    // lighting, the lantern pools AND the haze (the old cap ran before them: snowy crowns and the bridge printed
+    // 0.1358-0.1417 in 24-wreck-cove-toro / 22-winter-night), leaving 0.009 for the post-FXAA washi grain
+    expect(main).toContain("min(0.126, 0.15 * uWbLadderRef)");
+    expect(main).not.toContain("min(0.135, 0.16 * uWbLadderRef)");
     expect(snowNightCap()).toBeLessThanOrEqual(0.135);
     expect(snowNightCap(WB_FINISHED_BEACON)).toBeCloseTo(Math.min(0.135, 0.16 * WB_FINISHED_BEACON), 12);
-    for (const ref of [0.7, 0.85, 1, 1.5]) expect(snowNightCap(ref)).toBeLessThan(0.145);
-    const cap = main.indexOf("min(0.135, 0.16 * uWbLadderRef)");
-    expect(cap).toBeGreaterThan(main.indexOf("paleK = max(paleK, blossom);"));
-    expect(cap).toBeLessThan(main.indexOf("vec3 poolAdd = wbLanternPool"));
-    expect(main.lastIndexOf("#ifndef WB_EMISSIVE", cap)).toBeGreaterThan(main.indexOf("paleK = max(paleK, blossom);"));
+    for (const ref of [0.5, 0.7, 0.85, 0.9, 1, WB_FINISHED_BEACON, 1.5]) {
+      expect(snowNightCap(ref)).toBeLessThan(0.145);
+      expect(snowShaderCap(ref)).toBeCloseTo(Math.min(0.126, 0.15 * ref), 12);
+      expect(snowShaderCap(ref)).toBeLessThan(snowNightCap(ref));
+    }
+    // the washi grain's headroom keeps the finished pixel at or under the finished rung on the press's ladder (B = 0.85,
+    // post.ts) and above it
+    for (const ref of [WB_FINISHED_BEACON, 0.9, 1, 1.5]) expect(snowShaderCap(ref) + WB_SNOW.washi).toBeLessThanOrEqual(snowNightCap(ref) + 1e-12);
+    expect(snowShaderCap() + WB_SNOW.washi).toBeCloseTo(0.135, 12);
+    const cap = main.indexOf("min(0.126, 0.15 * uWbLadderRef)");
+    for (const before of ["paleK = max(paleK, blossom);", "vec3 poolAdd = wbLanternPool", "col += mix(poolAdd,", "col = mix(col, hazeCol, hazeK);", "col = wbScarletGuard(col);"]) {
+      expect(main.indexOf(before), before).toBeGreaterThan(0);
+      expect(cap, before).toBeGreaterThan(main.indexOf(before));
+    }
+    expect(cap).toBeLessThan(main.indexOf("gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);"));
+    // never on the emissive glass; the deliberate lightning flash (its veiled share) alone rides above the ceiling
+    expect(main.lastIndexOf("#ifndef WB_EMISSIVE", cap)).toBeGreaterThan(main.indexOf("col = mix(col, hazeCol, hazeK);"));
+    expect(main).toContain("float snowCeil = min(0.126, 0.15 * uWbLadderRef) + flashY * (1.0 - hazeK);");
+    expect(main).toContain("flashY = wbLuma(flash);");
+    // a partial mantle edge is held as firmly as a full one (the old weight was snowK alone)
+    expect(main).toContain("clamp(snowK * 2.5, 0.0, 1.0)");
+    expect(snowCapWeight(0.4)).toBe(1);
+    expect(snowCapWeight(0)).toBe(0);
     expect(main).toContain("float snowK = 0.0;");
+    // CPU walk of the finished pixel: a moonlit snow cap under a lantern pool, then veiled: the cap is the last word
+    const ref = WB_FINISHED_BEACON, lit = 0.2, pool = 0.05, haze = 0.3, hazeK = 0.3;
+    const veiled = (lit + pool) * (1 - hazeK) + haze * hazeK;
+    const finished = veiled * Math.min(1, snowShaderCap(ref) / veiled);
+    expect(finished).toBeLessThanOrEqual(snowShaderCap(ref) + 1e-12);
+    expect(finished + WB_SNOW.washi).toBeLessThanOrEqual(0.135);
+  });
+
+  it("hatches a deep shadow only where no other micro-pattern prints (<= 1 per surface), and crossfades courses to paving", () => {
+    // the active carving mask: declared once, set by the terrain and the arch block after their derivatives
+    expect(main.match(/float carveK = 0\.0;/g)).toHaveLength(1);
+    const terrainK = main.indexOf("carveK = max(max(cFade, nearK * basalt * steep * wbCarveFade(fwidth(ju))), lawn * wbCarveFade(fwidth(sq.x) + fwidth(sq.y)));");
+    const archK = main.indexOf("carveK = max(max(min(isStone, 1.0) * wbCarveFade(colFw), paveK), max(min(isRoof, 1.0) * wbCarveFade(fwidth(rib)), min(isTimber, 1.0) * wbCarveFade(gvFw)));");
+    expect(terrainK).toBeGreaterThan(main.indexOf("float cFade = wbCarveFade(cFw) * masonry;"));
+    expect(archK).toBeGreaterThan(main.indexOf("float gvFw = mix(fwidth(gvF), fwidth(gvT), planar);"));
+    // the hatch takes its own fwidth first (uniform flow), then steps aside under the mask
+    const hatch = main.indexOf("float hatch = wbSeam(hx, 0.13) * wbCarveFade(fwidth(hx) * 1.3) * (1.0 - clamp(carveK, 0.0, 1.0));");
+    expect(hatch).toBeGreaterThan(Math.max(terrainK, archK));
+    for (const k of [terrainK, archK]) expect(main.lastIndexOf("if (", k)).toBeLessThan(main.lastIndexOf("}", k));
+    // CPU: a coursed wall, a paved top, a fluted roof or a timber face never also takes the hatch
+    const hatchK = (carve: number) => 1 - Math.min(1, Math.max(0, carve));
+    for (const carve of [1, 1.4]) expect(hatchK(carve)).toBe(0);
+    expect(hatchK(0)).toBe(1);
+    // the wall courses fade out on exactly the paving's own knees: the two weights sum to the stone mask (never both whole)
+    expect(WB_PAVING.ny).toEqual([0.85, 0.95]);
+    expect(main).toContain("isStone *= 1.0 - smoothstep(0.85, 0.95, abs(n.y));");
+    expect(main).not.toContain("smoothstep(0.7, 0.95, abs(n.y))");
+    const sm = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    for (let ny = 0.8; ny <= 1.0001; ny += 0.01) {
+      const course = 1 - sm(0.85, 0.95, ny), pave = sm(0.85, 0.95, ny);
+      expect(course + pave).toBeCloseTo(1, 12);
+      if (ny >= 0.95) expect(course).toBe(0);
+      if (ny <= 0.85) expect(pave).toBe(0);
+    }
   });
 
   it("P2-06 darkens the wet toe with the live swash (uRunup, High only) and sculpts pine tiers + a backlit rim under band 3", () => {

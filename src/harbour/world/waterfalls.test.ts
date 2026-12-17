@@ -6,15 +6,19 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
 import type { WaterfallAnchorV3 } from "../layout/types";
+import { lagoonFrom } from "../life/koi";
 import {
-  WATERFALL_NIGHT_RUNG, WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT, Waterfalls, waterfallNightCap,
-  waterfallSeed,
+  plungesIntoLagoon, WATERFALL_MIST_NIGHT_ALPHA, WATERFALL_MIST_NIGHT_RUNG, WATERFALL_MIST_OPACITY, WATERFALL_NIGHT_RUNG,
+  WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT, Waterfalls, waterfallMistAlpha, waterfallMistNightCap,
+  waterfallNightCap, waterfallSeed, waterfallValue,
 } from "./waterfalls";
-import { WB_FINISHED_BEACON } from "./woodblock-palette";
+import { WB_FINISHED_BEACON, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import { woodblockGlobals } from "./shaders/woodblock";
 
 const falls = (layout as unknown as { waterfalls: WaterfallAnchorV3[] }).waterfalls;
 const mainOf = (frag: string) => frag.slice(frag.indexOf("void main()"));
+type Island = { id: string; land: Array<{ holes: Array<Array<[number, number]>> }> };
+const gardenHole = (layout as unknown as { islands: Island[] }).islands.find((i) => i.id === "stroll-garden")!.land[0].holes[0];
 
 describe("P2-03 carved jade taki", () => {
   it("gives every fall its own seed (strands, warp, pace): the garden and Acropolis falls never scroll in lockstep", () => {
@@ -86,6 +90,57 @@ describe("P2-03 carved jade taki", () => {
     for (const branch of ["for (", "if ("]) expect(main.indexOf(branch)).toBeGreaterThanOrEqual(cut);
     expect(main.slice(0, main.indexOf("float aa = fwidth(v)"))).not.toContain("discard");
     expect(WATERFALL_RIBBON_FRAG).toContain("gInk = wbInkTexel(normalize(vViewN) * (gl_FrontFacing ? 1.0 : -1.0), 4.0, 0.55, 1.0, 0.0, 0.0);");
+  });
+
+  it("caps the local mist card at night (value <= 0.15 B, alpha <= 0.10): the composited plunge foot stays <= 0.16 B", () => {
+    expect(WATERFALL_MIST_NIGHT_RUNG).toBeLessThanOrEqual(0.15);
+    expect(WATERFALL_MIST_NIGHT_ALPHA).toBeLessThanOrEqual(0.1);
+    expect(waterfallMistNightCap(1)).toBeCloseTo(0.15 * WB_FINISHED_BEACON, 9);
+    expect(waterfallMistAlpha(1)).toBeCloseTo(WATERFALL_MIST_NIGHT_ALPHA, 9);
+    expect(waterfallMistAlpha(0)).toBe(WATERFALL_MIST_OPACITY);
+    for (const ref of [0.7, 0.85, 1, WB_FINISHED_BEACON, 1.5]) {
+      // the old card: paper × the night value, alpha 0.42 × 0.6 over a foot already at the sheet's rung
+      const paper = new THREE.Color(WOODBLOCK_TOKENS.paperDay), y = 0.2126 * paper.r + 0.7152 * paper.g + 0.0722 * paper.b;
+      const mistY = Math.min(y * waterfallValue(1), waterfallMistNightCap(1, ref)), foot = waterfallNightCap(1, ref);
+      const a = waterfallMistAlpha(1);
+      expect(mistY).toBeLessThanOrEqual(0.15 * ref + 1e-12);
+      expect(a).toBeLessThanOrEqual(0.1 + 1e-12);
+      expect((1 - a) * foot + a * mistY).toBeLessThanOrEqual(0.16 * ref + 1e-12);
+    }
+    const w = new Waterfalls(falls);
+    const mist = w.materials.find((m) => m.name === "hb_wb_mist")!;
+    expect(mist.uniforms.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
+    expect(mist.uniforms.uOpacity!.value).toBe(WATERFALL_MIST_OPACITY);
+    const frag = mainOf(mist.fragmentShader);
+    expect(frag).toContain(`a *= mix(1.0, min(1.0, ${WATERFALL_MIST_NIGHT_ALPHA.toFixed(2)} / max(uOpacity, 1e-3)), uNight);`);
+    expect(frag).toContain(`float capY = ${WATERFALL_MIST_NIGHT_RUNG.toFixed(2)} * uWbLadderRef / max(uNight * uNight, 1e-3);`);
+    expect(frag.indexOf("mist *= min(1.0, capY")).toBeLessThan(frag.indexOf("gColor ="));
+    expect(frag).not.toContain("mix(1.0, 0.6, uNight)");
+    w.dispose();
+  });
+
+  it("yields the garden fall's plunge rings to the Koi Lagoon on Full / Medium (0.8 / s, never 1.6 / s), keeps them on Low", () => {
+    const lagoon = lagoonFrom(gardenHole, 0)!;
+    const garden = falls.find((f) => f.id === "garden")!, acropolis = falls.find((f) => f.id === "acropolis")!;
+    expect(plungesIntoLagoon(garden, lagoon)).toBe(true);
+    expect(plungesIntoLagoon(acropolis, lagoon)).toBe(false);
+    expect(plungesIntoLagoon(garden, null)).toBe(false);
+    expect(mainOf(WATERFALL_RIBBON_FRAG)).toContain("foam *= uPlungeRings;");
+    const rings = (w: Waterfalls, id: string) => {
+      const sheet = w.group.children.find((o) => o.name === `waterfall-${id}`) as THREE.Mesh;
+      return (sheet.material as THREE.ShaderMaterial).uniforms.uPlungeRings!.value as number;
+    };
+    const w = new Waterfalls(falls, { lagoon });
+    expect([rings(w, "garden"), rings(w, "acropolis")]).toEqual([0, 1]);
+    w.setLite(true);   // Low: the lagoon's HB_LITE program prints no rings
+    expect([rings(w, "garden"), rings(w, "acropolis")]).toEqual([1, 1]);
+    w.setLite(false);
+    expect([rings(w, "garden"), rings(w, "acropolis")]).toEqual([0, 1]);
+    w.dispose();
+    // without a lagoon every sheet keeps its rings
+    const bare = new Waterfalls(falls);
+    expect([rings(bare, "garden"), rings(bare, "acropolis")]).toEqual([1, 1]);
+    bare.dispose();
   });
 
   it("holds still as a carved print when the scroll clock holds (reduced motion)", () => {

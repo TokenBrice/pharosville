@@ -8,6 +8,21 @@ import { ARCHIPELAGO_GULLS, archipelagoGullCircles, lagoonPlunge, LifeSystem, ty
 import { lagoonFrom } from "./koi";
 import { KOI_LAGOON_LIFT, KoiLagoonSurface } from "../world/koi-lagoon";
 import type { TierPreparationScope } from "../engine/types";
+import { ToroNagashi } from "../fleet/wreck-cove";
+
+// Split-pass contract (Seat 2): ToroNagashi exposes its Pass-B reflection as `reflectMesh`, detached from the MRT lantern
+// mesh. Until that lands, alias the current child stroke so LifeSystem's sibling mount is exercised either way.
+vi.mock("../fleet/wreck-cove", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../fleet/wreck-cove")>();
+  class Toro extends mod.ToroNagashi {
+    constructor(...args: ConstructorParameters<typeof mod.ToroNagashi>) {
+      super(...args);
+      const self = this as unknown as { reflectMesh?: THREE.Object3D; reflection?: THREE.Object3D };
+      if (!self.reflectMesh && self.reflection) Object.defineProperty(this, "reflectMesh", { value: self.reflection });
+    }
+  }
+  return { ...mod, ToroNagashi: Toro };
+});
 
 const world = layout as unknown as HarbourLayout;
 const mats = { kit: () => new THREE.MeshStandardMaterial(), track: () => undefined } as unknown as HarbourMaterials;
@@ -19,7 +34,7 @@ function context(over: Partial<HarbourLayout> = {}, tier: "high" | "medium" | "l
     ["motion", { reduced, onChange: () => () => undefined }],
     ["quality", { tier, onChange: () => () => undefined }],
     ["model", { boats: [], readings: { wrecks } }],
-    ["ocean", { coastAt: () => 40, heightAt: () => 0 }],
+    ["ocean", { coastAt: () => 40, heightAt: () => 0, setKoiLagoon: vi.fn() }],
   ]);
   const json = vi.fn(async () => { throw Error("walkways.json must never be fetched on v3"); });
   const scene = new THREE.Scene();
@@ -46,8 +61,9 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     for (const name of ["life-gulls", "life-dolphins", "life-koi-lagoon", "cove-toro-nagashi"]) expect(named(sys, name), name).toBeDefined();
     // the submerged 3D koi are retired: the koi are printed on the lagoon's one opaque disc (P2-02)
     expect(named(sys, "life-koi")).toBeUndefined();
-    // no townsfolk, smoke, flags, drift or herds: the v2 walkway life is retired
-    expect(sys.group.children.length).toBe(4);
+    // no townsfolk, smoke, flags, drift or herds: the v2 walkway life is retired (the tōrō's Pass-B reflection is its own
+    // sibling)
+    expect(sys.group.children.length).toBe(5);
     sys.update(frame(1 / 60), ctx);
     sys.dispose(ctx);
     expect(scene.children).not.toContain(sys.group);
@@ -76,6 +92,42 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     sys.dispose(ctx);
     expect(ctx.tierScopes!.size).toBe(0);
     expect(disc.parent).toBeNull();
+  });
+
+  it("tells the ocean the lagoon's footprint while the flat disc is mounted, and clears it on dispose", async () => {
+    const { ctx } = context();
+    const ocean = (ctx.services as unknown as Map<string, unknown>).get("ocean") as { setKoiLagoon: ReturnType<typeof vi.fn> };
+    const sys = new LifeSystem();
+    await sys.init(ctx);
+    type Island = { id: string; land: Array<{ holes: Array<Array<[number, number]>> }> };
+    const hole = (world as unknown as { islands: Island[] }).islands.find((i) => i.id === "stroll-garden")!.land[0].holes[0];
+    expect(ocean.setKoiLagoon).toHaveBeenCalledTimes(1);
+    expect(ocean.setKoiLagoon).toHaveBeenLastCalledWith(lagoonFrom(hole, world.seaLevel ?? 0));
+    sys.dispose(ctx);
+    expect(ocean.setKoiLagoon).toHaveBeenCalledTimes(2);
+    expect(ocean.setKoiLagoon).toHaveBeenLastCalledWith(null);
+    // an ocean without the hook (before the sea learns it) is fine: the call is optional
+    const bare = context();
+    (bare.ctx.services as unknown as Map<string, unknown>).set("ocean", { coastAt: () => 40, heightAt: () => 0 });
+    const other = new LifeSystem();
+    await other.init(bare.ctx);
+    other.dispose(bare.ctx);
+  });
+
+  it("mounts the tōrō's Pass-B reflection as a direct sibling under the life group, never under the MRT lantern mesh", async () => {
+    const { ctx } = context();
+    const sys = new LifeSystem();
+    await sys.init(ctx);
+    const toro = (sys as unknown as { toro: ToroNagashi }).toro;
+    expect(toro).toBeInstanceOf(ToroNagashi);
+    const reflect = (toro as unknown as { reflectMesh?: THREE.Object3D }).reflectMesh;
+    expect(reflect).toBeDefined();
+    // split-pass safe: Pass B hides the MRT parent, and a child of it would be skipped with it
+    expect(reflect!.parent).not.toBe(toro.mesh);
+    expect(reflect!.parent).toBe(sys.group);
+    expect(toro.mesh.parent).toBe(sys.group);
+    sys.dispose(ctx);
+    expect(reflect!.parent).toBeNull();
   });
 
   it("finds the plunge only for a fall that lands inside the lagoon", () => {
