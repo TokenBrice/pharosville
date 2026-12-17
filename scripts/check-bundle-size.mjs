@@ -163,11 +163,12 @@ export function evaluateBundleBudgets(chunks, {
 const CORE_JS_PATTERNS = [
   /^index-[A-Za-z0-9_-]+\.js$/,
   /^harbour-app-[A-Za-z0-9_-]+\.js$/,
+  /^KeyList-[A-Za-z0-9_-]+\.js$/,
   /^mount-[A-Za-z0-9_-]+\.js$/,
 ];
 
 /**
- * Assert no core-audio marker leaked into the entry, Harbour app or mount JS chunks. Chunks may carry `content`
+ * Assert no core-audio marker leaked into the entry, Harbour app, KeyList or mount JS chunks. Chunks may carry `content`
  * (for synthetic tests); otherwise their `path` or `distRoot/assets/<fileName>` is read when it exists.
  */
 export function checkCoreAudioIsolation(chunks, distRoot = resolve(process.cwd(), "dist")) {

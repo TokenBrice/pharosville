@@ -36,10 +36,10 @@ const PERF_TRIPWIRES = [
   [process.execPath, ["scripts/pharosville/validate-deploy-gate.mjs", "--perf-only"]],
 ];
 
-/** Paths whose change can alter the harbour's sound: sources, audio QA scripts, Vite split, headers, budgets. */
-const AUDIO_CHANGE_PATTERN = /^(?:src\/harbour\/audio\/|scripts\/audio\/|vite\.config\.ts|public\/_headers|scripts\/bundle-budgets\.mjs)/;
-/** The fast 1-seed audio arm: the truth/ritual scenes plus calm, music-on and storm-music. */
-export const AUDIO_GATE_SCENES = ["calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm-music"];
+/** Paths whose change can alter the harbour's sound: sources, audio-wired UI, smoke/perf scripts, Vite split, headers, budgets. */
+const AUDIO_CHANGE_PATTERN = /^(?:src\/harbour\/audio\/|scripts\/audio\/|vite\.config\.ts|public\/_headers|scripts\/bundle-budgets\.mjs|src\/harbour\/ui\/KeyList\.tsx|src\/harbour\/ui\/Slip\.tsx|src\/harbour\/ui\/CornerMark\.tsx|scripts\/harbour\/arrival-smoke\.mjs|scripts\/harbour\/links-smoke\.mjs|scripts\/perf\/soak-scenarios\.mjs)/;
+/** The fast 1-seed audio gate: the truth/ritual scenes plus calm, music-on, storm and storm-music. */
+export const AUDIO_GATE_SCENES = ["calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm", "storm-music"];
 
 /** A missing real GPU is not a pass, and must never be reported as one. */
 const PREVIEW_SKIP_EXIT_CODE = 78;
@@ -86,10 +86,11 @@ export function evaluateHarbourLoad(current, baseline) {
     limitMs, deltaPercent: 100 * (metric.median / reference.median - 1) };
 }
 
-function gitLines(cwd, args) {
+function gitLines(cwd, args, { trim = true } = {}) {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-      .split("\n").map((line) => line.trim()).filter(Boolean);
+    const lines = execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      .split(/\r?\n/).filter((line) => line.length > 0);
+    return trim ? lines.map((line) => line.trim()).filter(Boolean) : lines;
   } catch {
     return null;
   }
@@ -97,14 +98,23 @@ function gitLines(cwd, args) {
 
 /**
  * True when the branch or working tree touches a file that can change the harbour's sound.
- * A broken git (or no diff/status evidence) returns false cleanly so the audio arm skips.
+ * A non-git directory returns false cleanly so the audio arm skips; a committed checkout
+ * whose base refs are missing fails closed to true rather than silently skipping the gate.
  */
 export function hasAudioChanges(cwd = process.cwd()) {
-  const committed = gitLines(cwd, ["diff", "--name-only", "origin/main...HEAD"])
-    ?? gitLines(cwd, ["diff", "--name-only", "main...HEAD"]);
-  const status = gitLines(cwd, ["status", "--porcelain"]);
-  if (!committed && !status) return false;
-  const working = (status ?? [])
+  const status = gitLines(cwd, ["status", "--porcelain", "--untracked-files=all"], { trim: false });
+  if (status === null) return false;
+  const committed = [
+    ["diff", "--name-only", "origin/main...HEAD"],
+    ["diff", "--name-only", "main...HEAD"],
+    ["diff", "--name-only", "origin/main..HEAD"],
+    ["diff", "--name-only", "main..HEAD"],
+  ].map((args) => gitLines(cwd, args)).find((lines) => lines !== null) ?? null;
+  if (committed === null && gitLines(cwd, ["rev-parse", "--verify", "HEAD"]) !== null) {
+    // Shallow clone or detached branch with no main/origin/main ref: fail closed.
+    return true;
+  }
+  const working = status
     .map((line) => line.slice(3).trim().replace(/^.* -> /, "").replace(/^"|"$/g, ""))
     .filter(Boolean);
   return [...(committed ?? []), ...working].some((path) => AUDIO_CHANGE_PATTERN.test(path));

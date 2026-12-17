@@ -498,7 +498,9 @@ assert.match(deployGateSource, /check:security-headers:static/);
 assert.doesNotMatch(deployGateSource, /check:security-headers(?!:static)/);
 assert.match(deployGateSource, /check:pharos-watch-sync/);
 assert.match(deployGateSource, /test:script-tests/);
-assert.match(deployGateSource, /AUDIO_CHANGE_PATTERN = \/\^\(\?:src\\\/harbour\\\/audio\\\/\|scripts\\\/audio\\\/\|vite\\\.config\\\.ts\|public\\\/_headers\|scripts\\\/bundle-budgets\\\.mjs\)\//);
+assert.ok(deployGateSource.includes(
+  "const AUDIO_CHANGE_PATTERN = /^(?:src\\/harbour\\/audio\\/|scripts\\/audio\\/|vite\\.config\\.ts|public\\/_headers|scripts\\/bundle-budgets\\.mjs|src\\/harbour\\/ui\\/KeyList\\.tsx|src\\/harbour\\/ui\\/Slip\\.tsx|src\\/harbour\\/ui\\/CornerMark\\.tsx|scripts\\/harbour\\/arrival-smoke\\.mjs|scripts\\/harbour\\/links-smoke\\.mjs|scripts\\/perf\\/soak-scenarios\\.mjs)/;",
+));
 assert.match(deployGateSource, /SKIP_AUDIO_UNCHANGED/);
 assert.match(deployGateSource, /SKIP_AUDIO_NO_CHROME/);
 assert.match(deployGateSource, /SKIP_AUDIO_CI/);
@@ -506,7 +508,7 @@ assert.match(deployGateSource, /"scripts\/audio\/mix-report\.mjs"/);
 assert.match(deployGateSource, /"audio-only": \{ type: "boolean" \}/);
 assert.match(deployGateSource, /audio: \{ type: "boolean" \}/);
 assert.deepEqual(AUDIO_GATE_SCENES, [
-  "calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm-music",
+  "calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm", "storm-music",
 ]);
 
 // Audio changes are scoped: docs/UI-only diffs skip, audio-scoped paths gate; a non-git tree fails cleanly.
@@ -547,6 +549,56 @@ assert.deepEqual(AUDIO_GATE_SCENES, [
     assert.equal(touch("scripts/bundle-budgets.mjs"), true);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+
+  // A committed branch with a `main` ref evaluates working-tree status without the
+  // leading-space porcelain bug; tracked modifications/deletions and audio-wired UI files gate.
+  const mainRepo = mkdtempSync(join(tmpdir(), "pharosville-audio-main-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: mainRepo, stdio: "ignore" });
+    const write = (rel, content = "x\n") => {
+      mkdirSync(resolve(mainRepo, rel, ".."), { recursive: true });
+      writeFileSync(resolve(mainRepo, rel), content);
+    };
+    write("src/harbour/audio/tracked.ts");
+    write("src/harbour/audio/deleted.ts");
+    write("docs.md");
+    execFileSync("git", ["add", "src/harbour/audio/tracked.ts", "src/harbour/audio/deleted.ts", "docs.md"], {
+      cwd: mainRepo, stdio: "ignore",
+    });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: mainRepo, stdio: "ignore" });
+    assert.equal(hasAudioChanges(mainRepo), false, "clean committed tree skips");
+    // (a) tracked unstaged modification: porcelain ` M src/harbour/audio/tracked.ts`
+    write("src/harbour/audio/tracked.ts", "changed\n");
+    assert.equal(hasAudioChanges(mainRepo), true, "unstaged tracked audio modification gates");
+    write("src/harbour/audio/tracked.ts");
+    // (b) tracked unstaged deletion: porcelain ` D src/harbour/audio/deleted.ts`
+    rmSync(resolve(mainRepo, "src/harbour/audio/deleted.ts"));
+    assert.equal(hasAudioChanges(mainRepo), true, "unstaged tracked audio deletion gates");
+    write("src/harbour/audio/deleted.ts");
+    // (c) audio-wired UI file
+    write("src/harbour/ui/KeyList.tsx");
+    assert.equal(hasAudioChanges(mainRepo), true, "audio-wired UI file gates");
+  } finally {
+    rmSync(mainRepo, { recursive: true, force: true });
+  }
+
+  // (d) A committed branch with no main/origin/main ref fails closed to true.
+  const orphanBranch = mkdtempSync(join(tmpdir(), "pharosville-audio-nobase-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/topic"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: orphanBranch, stdio: "ignore" });
+    writeFileSync(resolve(orphanBranch, "docs.md"), "x\n");
+    execFileSync("git", ["add", "docs.md"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: orphanBranch, stdio: "ignore" });
+    assert.equal(hasAudioChanges(orphanBranch), true, "committed branch without base refs fails closed");
+  } finally {
+    rmSync(orphanBranch, { recursive: true, force: true });
   }
 }
 
@@ -1193,27 +1245,30 @@ assert.equal(audioWorkletOverBudget.audioJs.maxGzipBytes, null);
 const cleanCoreIsolation = checkCoreAudioIsolation([
   { fileName: "index-a1.js", content: "console.log('shell')", type: "js" },
   { fileName: "harbour-app-b2.js", content: "export const app = 1;", type: "js" },
+  { fileName: "KeyList-d6.js", content: "export const keys = 1;", type: "js" },
   { fileName: "mount-c3.js", content: "export const mount = 1;", type: "js" },
   { fileName: "music-d4.js", content: 'const t="rain-stone-garden"; registerProcessor("limiter", {});', type: "js" },
   { fileName: "synthetic-e5.js", path: "/definitely/missing/synthetic-e5.js", type: "js" },
   { fileName: "mount-c3.css", content: "registerProcessor", type: "css" },
 ], "/definitely/missing/dist");
 assert.deepEqual(cleanCoreIsolation.errors, []);
-assert.deepEqual(cleanCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "mount-c3.js"]);
+assert.deepEqual(cleanCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "mount-c3.js"]);
 
 const dirtyCoreIsolation = checkCoreAudioIsolation([
   { fileName: "index-a1.js", content: "import('audio-limiter.worklet-xyz.js');", type: "js" },
   { fileName: "harbour-app-b2.js", content: 'const t="rain-stone-garden";', type: "js" },
+  { fileName: "KeyList-d6.js", content: 'const t="pine-wind-mole";', type: "js" },
   { fileName: "mount-c3.js", content: 'registerProcessor("limiter", {}); const t="layer-c-water";', type: "js" },
   { fileName: "ambience-d4.js", content: 'pharos-lookahead-limiter', type: "js" },
   { fileName: "other-e5.js", content: 'pine-wind-mole', type: "js" },
 ], "/definitely/missing/dist");
-assert.equal(dirtyCoreIsolation.errors.length, 4);
+assert.equal(dirtyCoreIsolation.errors.length, 5);
 assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("index-a1.js") && error.includes("audio-limiter.worklet")), true);
 assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("harbour-app-b2.js") && error.includes("rain-stone-garden")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("KeyList-d6.js") && error.includes("pine-wind-mole")), true);
 assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("registerProcessor")), true);
 assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("layer-c-water")), true);
-assert.deepEqual(dirtyCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "mount-c3.js"]);
+assert.deepEqual(dirtyCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "mount-c3.js"]);
 
 // Every forbidden marker survives Terser as a string literal; minified core chunks (mangled identifiers,
 // unchanged strings) must still be rejected.

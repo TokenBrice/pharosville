@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SoundMutePill, SoundToggle } from "./SoundToggle";
@@ -27,6 +30,7 @@ const fresh = (patch: Partial<SoundSnapshot> = {}): SoundSnapshot => ({
 const harness = vi.hoisted(() => {
   let snapshot: TestSnap = { hover: null, selected: null, ledgerOpen: false, searchOpen: false, model: null };
   const listeners = new Set<() => void>();
+  const ctlListeners = new Set<() => void>();
   return {
     store: {
       motion: { reduced: false, still: false, subscribe: () => () => undefined, setStill: vi.fn() },
@@ -40,17 +44,23 @@ const harness = vi.hoisted(() => {
       snapshot: {
         mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false,
       } as SoundSnapshot,
-      retry: vi.fn(), subscribe: () => () => undefined, toggle: vi.fn(), setMode: vi.fn(), cue: vi.fn(), hover: vi.fn(),
+      retry: vi.fn(),
+      subscribe: (fn: () => void) => { ctlListeners.add(fn); return () => { ctlListeners.delete(fn); }; },
+      emit: () => { for (const fn of [...ctlListeners]) fn(); },
+      clear: () => { ctlListeners.clear(); },
+      toggle: vi.fn(), setMode: vi.fn(), cue: vi.fn(), hover: vi.fn(),
       selectShip: vi.fn(), setVolume: vi.fn(), setBalance: vi.fn(), setOutput: vi.fn(), setSoften: vi.fn(), setMusicCues: vi.fn(),
     },
   };
 });
 vi.mock("../ui/hooks", () => ({ useStore: () => harness.store }));
 vi.mock("./controller", () => ({ getSoundController: () => harness.ctl }));
+vi.mock("../../error-reporter", () => ({ reportClientError: vi.fn() }));
 
 afterEach(() => {
   cleanup();
   harness.ctl.snapshot = fresh();
+  harness.ctl.clear();
   harness.store.reset();
   harness.store.ctx = {};
   harness.store.motion.reduced = false;
@@ -152,8 +162,8 @@ it("names no status while playing or off, and shows Now sounding only while musi
   ui.unmount();
 });
 
-it.each(["paused", "unavailable"] as const)("the %s speaker retries in one click and keeps Sound off in the popover", async (status) => {
-  harness.ctl.snapshot = fresh({ mode: "music", status });
+it("the paused speaker resumes in one click and keeps Sound off in the popover", async () => {
+  harness.ctl.snapshot = fresh({ mode: "music", status: "paused" });
   render(<SoundToggle />);
   fireEvent.click(screen.getByRole("button", { name: "Sound" }));
   expect(harness.ctl.retry).toHaveBeenCalledOnce();
@@ -162,6 +172,121 @@ it.each(["paused", "unavailable"] as const)("the %s speaker retries in one click
   const dialog = await openPopover();
   fireEvent.click(within(dialog).getByRole("radio", { name: "Off" }));
   expect(harness.ctl.setMode).toHaveBeenCalledWith("off");
+});
+
+it("the unavailable speaker turns sound off like M while the popover keeps Try sound again", async () => {
+  harness.ctl.snapshot = fresh({ mode: "music", status: "unavailable" });
+  render(<SoundToggle />);
+  fireEvent.click(screen.getByRole("button", { name: "Sound" }));
+  expect(harness.ctl.setMode).toHaveBeenCalledExactlyOnceWith("off");
+  expect(harness.ctl.retry).not.toHaveBeenCalled();
+  expect(harness.ctl.toggle).not.toHaveBeenCalled();
+  const dialog = await openPopover();
+  const retry = within(dialog).getByRole("button", { name: "Try sound again" });
+  fireEvent.click(retry);
+  expect(harness.ctl.retry).toHaveBeenCalledOnce();
+  expect(harness.ctl.setMode).toHaveBeenCalledTimes(1);
+});
+
+it("reads the live controller status on speaker click instead of the rendered closure", () => {
+  harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "starting" });
+  render(<SoundToggle />);
+  const sound = screen.getByRole("button", { name: "Sound" });
+  expect(sound.getAttribute("data-status")).toBe("starting");
+  harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing" });
+  fireEvent.click(sound);
+  expect(harness.ctl.setMode).toHaveBeenCalledExactlyOnceWith("off");
+  expect(harness.ctl.retry).not.toHaveBeenCalled();
+  expect(harness.ctl.toggle).not.toHaveBeenCalled();
+});
+
+it("closes on Escape from the caret and speaker without bubbling to a parent handler", async () => {
+  const parentKeyDown = vi.fn();
+  render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
+  const caret = screen.getByRole("button", { name: "Sound options" });
+  const sound = screen.getByRole("button", { name: "Sound" });
+  await openPopover();
+  caret.focus();
+  fireEvent.keyDown(caret, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(document.activeElement).toBe(caret);
+  expect(parentKeyDown).not.toHaveBeenCalled();
+  await openPopover();
+  fireEvent.keyDown(sound, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(document.activeElement).toBe(caret);
+  expect(parentKeyDown).not.toHaveBeenCalled();
+});
+
+it("closes the Suspense loading shell on Escape without bubbling to a parent handler", async () => {
+  const parentKeyDown = vi.fn();
+  render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
+  const caret = screen.getByRole("button", { name: "Sound options" });
+  fireEvent.click(caret);
+  const note = screen.getByText("Loading…");
+  const shell = note.closest<HTMLElement>("#hb-sound-popover")!;
+  expect(shell.getAttribute("tabindex")).toBe("-1");
+  shell.focus();
+  expect(document.activeElement).toBe(shell);
+  fireEvent.keyDown(shell, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(document.activeElement).toBe(caret);
+  expect(parentKeyDown).not.toHaveBeenCalled();
+  await act(async () => {});
+});
+
+it("closes the ErrorBoundary fallback on Escape without bubbling and restores caret focus", async () => {
+  const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const parentKeyDown = vi.fn();
+    const bad = fresh({ mode: "harbour-music", status: "playing" });
+    Object.defineProperty(bad, "volume", { get() { throw new Error("snapshot exploded"); } });
+    harness.ctl.snapshot = bad;
+    render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
+    const caret = screen.getByRole("button", { name: "Sound options" });
+    fireEvent.click(caret);
+    const note = await screen.findByText("Sound options could not load.");
+    const shell = note.closest<HTMLElement>("#hb-sound-popover")!;
+    expect(shell.getAttribute("tabindex")).toBe("-1");
+    shell.focus();
+    expect(document.activeElement).toBe(shell);
+    fireEvent.keyDown(shell, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+    expect(document.activeElement).toBe(caret);
+    expect(parentKeyDown).not.toHaveBeenCalled();
+  } finally {
+    quiet.mockRestore();
+  }
+});
+
+it("keeps focus inside the popover on keyboard retry and returns to the caret on Escape", async () => {
+  harness.ctl.snapshot = fresh({ mode: "music", status: "unavailable" });
+  render(<SoundToggle />);
+  const caret = screen.getByRole("button", { name: "Sound options" });
+  const dialog = await openPopover();
+  const retry = within(dialog).getByRole("button", { name: "Try sound again" });
+  retry.focus();
+  expect(document.activeElement).toBe(retry);
+  fireEvent.click(retry);
+  expect(harness.ctl.retry).toHaveBeenCalledOnce();
+  const checked = within(dialog).getByRole("radio", { name: "Music only" });
+  expect(document.activeElement).toBe(checked);
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(document.activeElement).toBe(caret);
+});
+
+it("restores focus to the checked mode when a state update removes the retry banner under focus", async () => {
+  harness.ctl.snapshot = fresh({ mode: "music", status: "paused" });
+  render(<SoundToggle />);
+  const dialog = await openPopover();
+  const retry = within(dialog).getByRole("button", { name: "Resume sound" });
+  retry.focus();
+  harness.ctl.snapshot = fresh({ mode: "music", status: "playing" });
+  act(() => harness.ctl.emit());
+  expect(within(dialog).queryByRole("button", { name: "Resume sound" })).toBeNull();
+  expect(document.activeElement).toBe(within(dialog).getByRole("radio", { name: "Music only" }));
 });
 
 it("offers a music retry while reporting that ambience still plays", async () => {
@@ -265,6 +390,57 @@ it("renders the compact mute pill only when the engine has services and sound is
   ui = render(<SoundMutePill />);
   expect(screen.queryByRole("button", { name: "Mute sound" })).toBeNull();
   ui.unmount();
+});
+
+it("moves focus from the unmounting mute pill to the corner mark button on the next frame", () => {
+  harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing" });
+  harness.store.ctx = { services: new Map() };
+  const frames: FrameRequestCallback[] = [];
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { frames.push(cb); return frames.length; });
+  const mark = document.createElement("button");
+  mark.className = "hb-mark-btn";
+  mark.textContent = "PharosVille";
+  document.body.append(mark);
+  try {
+    render(<SoundMutePill />);
+    const pill = screen.getByRole("button", { name: "Mute sound" });
+    pill.focus();
+    fireEvent.click(pill);
+    expect(harness.ctl.setMode).toHaveBeenCalledExactlyOnceWith("off");
+    expect(frames).toHaveLength(1);
+    expect(document.activeElement).not.toBe(mark);
+    act(() => { frames.shift()!(0); });
+    expect(document.activeElement).toBe(mark);
+  } finally {
+    raf.mockRestore();
+    mark.remove();
+  }
+});
+
+it("pins the mute pill, mount-safe popover shell and summary disclosure CSS contracts", () => {
+  const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
+  const toggleCss = read("src/harbour/audio/sound-toggle.css");
+  const popoverCss = read("src/harbour/audio/sound-popover.css");
+  const uiCss = read("src/harbour/ui/harbour-ui.css");
+  expect(toggleCss).not.toMatch(/\.hb-mark-row\s*>\s*\.hb-sound-pill/);
+  expect(toggleCss).toMatch(/\.hb-sound-pill\s*\{[^}]*display:\s*none/);
+  expect(uiCss).toMatch(/@media \(max-width: 899\.98px\)[^\n]*\.hb-ui:has\(> \.hb-panel\) \.hb-sound-pill \{ display: inline-flex; \}/);
+  expect(uiCss).toMatch(/@media \(max-width: 1099\.98px\)[^\n]*\.hb-ui:has\(> \.hb-ledger:not\(\[hidden\]\)\) \.hb-sound-pill \{ display: inline-flex; \}/);
+  expect(uiCss).toMatch(/\.hb-instruments \.hb-sound-wrap > \.hb-sound-popover \{ top: auto; bottom: calc\(100% \+ 10px\);/);
+  const shell = /\.hb-sound-wrap\s*>\s*\.hb-sound-popover\s*\{([^}]*)\}/.exec(toggleCss)?.[1] ?? "";
+  expect(shell).toMatch(/position:\s*absolute/);
+  expect(shell).toMatch(/top:\s*calc\(100% \+ 6px\)/);
+  expect(shell).toMatch(/right:\s*0/);
+  expect(shell).toMatch(/z-index:\s*3/);
+  expect(shell).toMatch(/width:\s*252px/);
+  expect(popoverCss).not.toMatch(/\.hb-instruments \.hb-sound-popover/);
+  expect(popoverCss).not.toMatch(/(?:position:\s*absolute|width:\s*252px)/);
+  expect(popoverCss).toMatch(/\.hb-sound-popover summary\s*\{[^}]*display:\s*list-item/);
+  expect(popoverCss).toMatch(/\.hb-sound-popover summary\s*\{[^}]*cursor:\s*pointer/);
+  expect(popoverCss).not.toMatch(/\.hb-sound-popover\s+:is\(button,summary\)\s*\{[^}]*display:\s*block/);
+  expect(popoverCss).toMatch(/\.hb-sound-now\s*\{[^}]*padding:\s*0 7px/);
+  expect(Buffer.byteLength(popoverCss)).toBeLessThanOrEqual(2048);
+  expect(gzipSync(popoverCss).length).toBeLessThanOrEqual(800);
 });
 
 it("watches hover and selection in the existing effect: hover brushes and boat selectShip, places keep foley cues", () => {

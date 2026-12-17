@@ -12,18 +12,18 @@ const loadPopover = () => import("./SoundPopover");
 
 /**
  * The speaker beside the instruments: opt-in sound (D13), off by default, remembered per visitor. One click on the
- * speaker turns the sound on or off (back to the visitor's last choice: the harbour with music, unless they kept
- * music only or ambience only); while anything plays it is ALWAYS an emergency mute. The small caret opens the
- * compact lazy SoundPopover (four modes, volume, balance and more). Drawn in the chart voice: a thin ink speaker;
- * sound waves while it plays, a hairline cross when off, a small note in place of the far wave when the music plays,
- * two bars while paused and dotted waves when unavailable (C10).
+ * speaker turns sound on (back to the visitor's last choice: the harbour with music, unless they kept music only or
+ * ambience only) or off: playing and unavailable are emergency mutes matching M, with retry staying in the popover,
+ * while paused resumes in one click. The small caret opens the compact lazy SoundPopover (four modes, volume,
+ * balance and more). Drawn in the chart voice: a thin ink speaker; sound waves while it plays, a hairline cross
+ * when off, a small note in place of the far wave when the music plays, two bars while paused and dotted waves
+ * when unavailable (C10).
  */
 export function SoundToggle() {
   const store = useStore();
   const ctl = useMemo(() => getSoundController(store.ctx), [store]);
   const snap = useSyncExternalStore(ctl.subscribe, () => ctl.snapshot, () => OFF);
   const { mode, status, musicFailed } = snap;
-  const soundRetry = status === "paused" || status === "unavailable";
   const words = `${STATUS[status]}${musicFailed ? ". Music unavailable" : ""}`;
   const reduced = useSyncExternalStore(store.motion.subscribe, () => store.motion.reduced);
   const [open, setOpen] = useState(false);
@@ -80,11 +80,20 @@ export function SoundToggle() {
   const close = (refocus = false) => { setOpen(false); if (refocus) caret.current?.focus(); };
 
   return (
-    <span ref={wrap} className="hb-sound-wrap">
+    <span
+      ref={wrap} className="hb-sound-wrap"
+      onKeyDown={(e) => { if (open && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); } }}
+    >
       <button
         type="button" className="hb-sound" data-mode={mode} data-status={status} aria-pressed={mode !== "off"}
         aria-label="Sound" aria-describedby="hb-sound-status" title={`Sound: ${SAY[mode]}. ${words} (M)`}
-        onClick={() => { setOpen(false); if (status === "playing") ctl.setMode("off"); else if (soundRetry) ctl.retry(); else ctl.toggle(); }}
+        onClick={() => {
+          setOpen(false);
+          const live = ctl.snapshot.status;
+          if (live === "playing" || live === "unavailable") ctl.setMode("off");
+          else if (live === "paused") ctl.retry();
+          else ctl.toggle();
+        }}
       >
         <svg viewBox="0 0 20 16" width="20" height="16" aria-hidden="true">
           <path className="hb-sound-body" d="M2.5 5.6h2.8L9.2 2.3v11.4L5.3 10.4H2.5z" />
@@ -108,8 +117,8 @@ export function SoundToggle() {
       <span id="hb-sound-status" className="hb-sr" role="status">{words}</span>
       {open && (
         <SectionErrorBoundary name="sound-popover" onRetry={() => setPopover(() => lazy(loadPopover))}
-          fallback={(retry) => <div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Sound options could not load.</p><button type="button" className="hb-sound-retry" onClick={retry}>Try again</button></div>}>
-          <Suspense fallback={<div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Loading…</p></div>}>
+          fallback={(retry) => <div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Sound options could not load.</p><button type="button" className="hb-sound-retry" onClick={retry}>Try again</button></div>}>
+          <Suspense fallback={<div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Loading…</p></div>}>
             <Popover ctl={ctl} snap={snap} reduced={reduced} onClose={close} />
           </Suspense>
         </SectionErrorBoundary>
@@ -127,7 +136,17 @@ export function SoundMutePill() {
   const status = useSyncExternalStore(subscribe, () => ctl?.snapshot.status ?? "off", () => "off");
   if (!ctl || status !== "playing") return null;
   return (
-    <button type="button" className="hb-sound-pill" aria-label="Mute sound" title="Mute sound (M)" onClick={() => ctl.setMode("off")}>
+    <button
+      type="button" className="hb-sound-pill" aria-label="Mute sound" title="Mute sound (M)"
+      onClick={() => {
+        ctl.setMode("off");
+        requestAnimationFrame(() => {
+          const speaker = document.querySelector<HTMLElement>(".hb-sound");
+          const target = speaker && speaker.offsetParent !== null ? speaker : document.querySelector<HTMLElement>(".hb-mark-btn");
+          target?.focus({ preventScroll: true });
+        });
+      }}
+    >
       <svg viewBox="0 0 20 16" width="17" height="14" aria-hidden="true">
         <path className="hb-sound-body" d="M2.5 5.6h2.8L9.2 2.3v11.4L5.3 10.4H2.5z" />
         <path d="M12.4 5.6l4.6 4.8M17 5.6l-4.6 4.8" />

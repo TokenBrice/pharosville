@@ -199,15 +199,17 @@ measurement tooling, not an alternate rendering mode.
 ## Sound and music
 
 Sound is opt-in and lazy: the core audio modules under `src/harbour/audio/`
-never load until the visitor's first Sound click or a remembered-on gesture
-(Permissions-Policy denies autoplay, so the `AudioContext` starts only inside
-user activation). The mixer is a 4-bus engine (`src/harbour/audio/engine/`):
+never load until the visitor's first Sound click, `M`, popover mode selection,
+or a remembered-on gesture outside the sound controls (Permissions-Policy
+denies autoplay, so the `AudioContext` starts only inside user activation).
+The mixer is a 4-bus engine (`src/harbour/audio/engine/`):
 ambience (HPF 45 Hz, 561 Hz pocket, 3.35 kHz fatigue cut, snow shelf and
 stale/fog veil), music (160 Hz low shelf, veil, attention trim), world cue and
 a dry ui-foley bus (HPF 120 Hz, never ducked) into one master chain with a
 20-voice cap and a `≤ 12 MiB` PCM ledger. Dual fixed-seed stereo velvet-noise
 `HarbourAir` convolution (`src/harbour/audio/engine/harbour-air.ts`: 1.8 s Day
-Pavilion ↔ 3.0 s Night/Mist) gives the air. The output stage starts on a native
+Pavilion ↔ 3.0 s Night/Mist; above 48 kHz the compact presets are 1.4 s day
+↔ 2.2 s night) gives the air. The output stage starts on a native
 limiter and hot-swaps to a CSP-safe `?worker&url` AudioWorklet lookahead limiter
 (`src/harbour/audio/worklets/audio-limiter.worklet.ts`, URL from
 `src/harbour/audio/worklets/limiter-url.ts`): a same-origin static module asset
@@ -234,9 +236,10 @@ motion), the one-shot One Third `F♯6` recovery cue
 Titans (`fog < 0.35`, 180 s cap), and observer-only tactile foley
 (`src/harbour/audio/engine/ui-foley.ts`) wired from the sound UI rather than
 from UI components. `src/harbour/audio/SoundToggle.tsx` owns the always-ready
-speaker/emergency-mute control and settings persistence (`harbour.sound.v2`
-with lossless legacy migration); the `SoundPopover.tsx` mode menu and its
-stylesheet are lazy-loaded on first open.
+speaker/emergency-mute control, while `src/harbour/audio/controller.ts` owns
+settings persistence (`harbour.sound.v2` with lossless legacy
+`harbour.sound`/`harbour.music` migration); the `SoundPopover.tsx` mode menu
+and its stylesheet are lazy-loaded on first open.
 
 ## Browser-local reading
 

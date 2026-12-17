@@ -27,15 +27,24 @@ function step(e: KeyboardEvent, len: number, i: number): number | null {
   return null;
 }
 
-export default function SoundPopover({ ctl, snap, reduced, onClose }: SoundPopoverProps) {
+export default function SoundPopover({ ctl, snap, reduced }: SoundPopoverProps) {
   const { mode, status, volume, balance, output, soften, musicCues, musicFailed, nowSounding } = snap;
   const rootRef = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState(false);
   const soundRetry = status === "paused" || status === "unavailable";
+  const bannerVisible = (soundRetry || Boolean(musicFailed)) && mode !== "off";
+  const bannerRef = useRef(bannerVisible);
 
   useEffect(() => {
     rootRef.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
   }, []);
+
+  useEffect(() => {
+    const hadBanner = bannerRef.current;
+    bannerRef.current = bannerVisible;
+    if (!hadBanner || bannerVisible || document.activeElement !== document.body) return;
+    (rootRef.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? rootRef.current)?.focus({ preventScroll: true });
+  }, [bannerVisible]);
 
   const move = <T,>(e: KeyboardEvent<HTMLDivElement>, list: ReadonlyArray<[T, string]>, current: T, select: (v: T) => void) => {
     const n = step(e, list.length, list.findIndex(([v]) => v === current));
@@ -49,12 +58,16 @@ export default function SoundPopover({ ctl, snap, reduced, onClose }: SoundPopov
   return (
     <div
       ref={rootRef} id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound"
-      className="hb-sound-popover hb-paper hb-neat"
-      onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(true); } }}
+      tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"
     >
-      {(soundRetry || musicFailed) && mode !== "off" && (<>
+      {bannerVisible && (<>
         <p className="hb-mark-state hb-sound-state" aria-hidden="true">{soundRetry ? STATUS[status] : "Music unavailable"}</p>
-        <button type="button" className="hb-sound-retry" onClick={() => ctl.retry()}>
+        <button type="button" className="hb-sound-retry" onClick={(e) => {
+          if (document.activeElement === e.currentTarget) {
+            rootRef.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
+          }
+          ctl.retry();
+        }}>
           {status === "unavailable" ? "Try sound again" : soundRetry ? "Resume sound" : "Try music again"}
         </button>
       </>)}
