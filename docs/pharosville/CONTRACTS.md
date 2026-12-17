@@ -98,9 +98,16 @@ speaker until a user gesture. Coverage: `src/harbour/audio/controller.test.ts`,
   visitor's first click (or `M`) starts Harbour & Music immediately; an active
   returning visitor who chose ambience only keeps Ambience only. The primary
   speaker button and `M` always mute while playing, even when `musicFailed`
-  (retry stays in the popover).
-- **One dimension per signal.** Scale/mode and tempo are decorative
-  diurnal/seasonal only. PSI drives the truth-gated Pharos breath, PSI-gated
+  (retry stays in the popover). While `paused` or `unavailable`, a speaker
+  click retries the previous mode and `M` turns sound off, so `M` never
+  unexpectedly starts sound on a remembered-on page; retry also stays in the
+  popover.
+- **One dimension per signal.** In clear weather, scale/mode and tempo are
+  decorative diurnal/seasonal only — never encoding a numeric metric or PSI
+  tempo. Outside winter, `fog ≥ 0.35` or `rain ≥ 0.5` shifts the mode to
+  Dusk/Fog (`D E♭ G A C`), and `rain ≥ 0.12`, `fog ≥ 0.35`, `storm ≥ 0.45` or
+  unavailable readings shift to the solemn 40 BPM shelter movement (*Rain on
+  the Stone Garden*, never a hard mute). PSI drives the truth-gated Pharos breath, PSI-gated
   lantern fire and calm BEDROCK/STEADY phrasal alignment (never tempo lock).
   Off-peg sea state drives sculpted surf and shoals wash only. DEWS stress
   drives weather beds and solemn musical weight/density (never a hard mute),

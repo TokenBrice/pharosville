@@ -185,34 +185,43 @@ opened) and keeps JSON/WAV/spectrogram evidence under `outputs/audio/`:
 | `npm run audio:sim` | full 4 seeds × 8 h pure-Node score simulation (`scripts/audio/score-sim.mts`) |
 | `npm run audio:gate` | full 26-scene `p3-full` gate with snapshot verification |
 | `npm run audio:gate:p1` / `npm run audio:gate:p2` | stage-only ambience or music gates |
-| `npm run audio:audit` | `p3-full` audit with 32-bit float WAVs |
+| `npm run audio:audit` | `p3-full` audit with 32-bit float WAVs under `outputs/audio-review/audit` |
 | `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build the `?worker&url` worklet spike and verify production headers/CSP |
 
 The offline probe renders through `OfflineAudioContext(10)`: five stereo pairs
 (master, music, ambience, cue, air) split and merged by `wireStemProbe` so each
 stem's loudness, correlation and separation is measured without touching a
 device. The `p3-full` stage renders all 26 scenes of `scripts/audio/mix-scenes.ts`
-and requires `limiterMode === "worklet"` on every scene (only the diagnostic
-`--allow-native-limiter` relaxes that), plus the honest unavailable veil gates
-such as `unavailable-differs-from-calm` (≥ 1.5 LU or ≥ 25 Hz centroid against
-`music-on`). Passing `--scenes` narrows the required-scene set to that subset,
-which is how the deploy-gate arm stays fast.
+and requires `limiterMode === "worklet"` on every scene, plus the honest
+unavailable veil gates such as `unavailable-differs-from-calm` (≥ 1.5 LU or
+≥ 25 Hz centroid against `music-on`). The diagnostic `--allow-native-limiter`
+only bypasses the early abort so the full report completes; `mixTargets` still
+fails native-limiter renders and `mix-report.mjs` still exits 1. Passing
+`--scenes` narrows the required-scene set to that subset, which is how the
+deploy-gate arm stays fast.
 
 The score laws run two ways: Vitest drives `runScoreSim({ fast: true })`
-(2 seeds × 4 h, `< 2 s`) in `src/harbour/audio/mix-report.test.ts`, while
-`npm run audio:sim` runs the full 4 seeds × 8 h simulation in Node.
+(2 seeds × 4 h; the plan budget is `< 2 s` isolated locally and `< 8 s` in CI,
+with a 4 s parallel-Vitest guard) in `src/harbour/audio/mix-report.test.ts`,
+while `npm run audio:sim` runs the full 4 seeds × 8 h simulation in Node.
 
 **Deploy-gate audio arm.** `scripts/pharosville/validate-deploy-gate.mjs` runs
 the fast 1-seed audio gate (`mix-report.mjs --stage p3-full --scenes
-calm,music-on,unavailable,stale-kento,recovery-one-third,lamp-wave,storm-music
+calm,music-on,unavailable,stale-kento,recovery-one-third,lamp-wave,storm,storm-music
 --out outputs/perf/deploy-gate/audio-gate.json`) inside its perf tripwire. It is
 scoped to audio changes (`hasAudioChanges(cwd)` checks the branch diff against
-`origin/main`/`main` and the working tree); unchanged branches log
-`SKIP_AUDIO_UNCHANGED` and keep a green perf run green, while `--audio` /
-`--audio-only` forces it. When audio changed and operator Chrome is absent it
-logs `SKIP_AUDIO_NO_CHROME` and exits 78; under `CI=true` /
-`GITHUB_ACTIONS=true` it logs `SKIP_AUDIO_CI` and returns 78 before starting a
-browser, so PR CI stays 100% pure Node.
+`origin/main`/`main` and the working tree, failing closed to true when a
+committed `HEAD` lacks both base refs); unchanged branches log
+`SKIP_AUDIO_UNCHANGED` and keep a green perf run green, while `--audio` forces
+it inside `--perf-only` and `--audio-only` runs the audio gate alone. When audio
+changed and operator Chrome is absent it logs `SKIP_AUDIO_NO_CHROME` and exits
+78. Under `CI=true` / `GITHUB_ACTIONS=true` it logs `SKIP_AUDIO_CI` and returns
+78 before starting a browser; the audio checks in PR CI are pure Node and never
+launch one (the Playwright browser lanes are separate). `--perf-only` runs the
+static byte check, then under CI logs `SKIP_PERF_CI` and returns 78 before the
+audio/GPU arms. The outer deploy gate consumes that child exit 78 as a skipped
+perf tripwire, continues, and reports `PHAROSVILLE_DEPLOY_GATE: PASS_PERF_SKIPPED`
+with a warning annotation rather than a measured pass.
 
 ## Performance harness
 
