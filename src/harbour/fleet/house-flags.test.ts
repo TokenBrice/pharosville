@@ -1,9 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
+import { assembleShader } from "../engine/shader-recipes";
 import { createWorldUniforms } from "../engine/uniforms";
+import { HarbourMaterials } from "../world/materials";
+import { WB_INK_LUT, woodblockObjectId } from "../world/shaders/woodblock";
 import type { EmblemAtlas } from "./emblems";
 import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../world/woodblock-palette";
-import { FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_RESERVE_ENSIGN } from "./house-flags";
+import {
+  DISTRESS_RED_GLSL, FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_FLAG_INK, WB_FLAG_OBJECT,
+  WB_RESERVE_ENSIGN,
+} from "./house-flags";
 import { inScarletGuard, linear, mineralPigment } from "./livery";
 
 const atlas = {
@@ -116,5 +126,79 @@ describe("P2-07 v3 house flags: mineral hover, Prussian reserve ensign, One Scar
     const field = new THREE.Color(0.76, 0.67, 0.5);
     expect(new THREE.Color(WB_RESERVE_ENSIGN.field).r).toBeCloseTo(field.r, 1);
     expect(v2).toContain("c = vec3(0.76, 0.67, 0.50);");
+  });
+});
+
+describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
+  const v3opts = { distress: ALARM_SCARLET_BAND.distressFlagHex };
+  it("writes ONE guarded ink texel (6-arg LUT16, LUT ink, inShadow 0) on both the streamer's exit and the flags' end; v2 untouched", () => {
+    const v3 = houseFlagFragment(v3opts), v2 = houseFlagFragment();
+    expect(v3.match(/gInk = wbInkTexel\(/g)).toHaveLength(1);
+    expect(v3).toContain("gInk = wbInkTexel(mat3(viewMatrix) * n, uHbWbInk.x, uHbWbInk.y, thin, 0.0, 0.0);");
+    expect(v3.indexOf("layout(location = 1) out highp vec4 gInk;")).toBeGreaterThan(v3.indexOf("#ifdef HB_WB_INK_OUT"));
+    const main = v3.slice(v3.indexOf("void main()"));
+    // every exit writes the ink after the colour: the streamer's early return and the flags' end
+    expect(main).toContain("gl_FragColor = vec4(c, 1.0);\n    hbWbFlagInk(fN, 1.0);\n    return;");
+    expect(main).toMatch(/gl_FragColor = vec4\(c, 1\.0\);\n {2}hbWbFlagInk\(fN, 0\.0\);\n\}$/);
+    expect(main.match(/gl_FragColor = /g)).toHaveLength(main.match(/hbWbFlagInk\(/g)!.length);
+    expect(WB_INK_LUT).toContain(WB_FLAG_INK);
+    // the analytical distress red survives (the reserved One Scarlet), and v2 is byte-for-byte its own
+    const red = new THREE.Color(ALARM_SCARLET_BAND.distressFlagHex);
+    expect(v3).toContain(`vec3(${red.r.toFixed(4)}, ${red.g.toFixed(4)}, ${red.b.toFixed(4)})`);
+    expect(v2).toContain(DISTRESS_RED_GLSL);
+    for (const k of ["gInk", "hbWbFlagInk", "wbInkTexel", "uHbWbInk"]) expect(v2, k).not.toContain(k);
+  });
+
+  it("is an opaque woodblock solid on v3 (colour + ink on Full, colour only on Low); the v2 flags never opt in", () => {
+    const v3 = new HouseFlags(createWorldUniforms(), atlas, 4, undefined, v3opts);
+    const v2 = new HouseFlags(createWorldUniforms(), atlas, 4);
+    const m3 = v3.mesh.material as THREE.ShaderMaterial, m2 = v2.mesh.material as THREE.ShaderMaterial;
+    const key2 = m2.customProgramCacheKey();
+    const mats = new HarbourMaterials(createWorldUniforms());
+    try {
+      mats.setWoodblockMrt(true);
+      expect(m3.userData.wbMrt).toBe(true);
+      expect(m3.transparent).toBe(false);
+      expect(m2.userData.wbMrt).toBeUndefined();
+      expect(m2.customProgramCacheKey()).toBe(key2);
+      const full = assembleShader(m3);
+      expect(full.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
+      expect((full.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([woodblockObjectId(WB_FLAG_OBJECT), WB_FLAG_INK]);
+      mats.setLite(true);
+      const low = assembleShader(m3);
+      expect(low.defines).toHaveProperty("HB_WB_MRT");
+      expect(low.defines).not.toHaveProperty("HB_WB_INK_OUT");
+      expect(m3.customProgramCacheKey()).not.toBe(m2.customProgramCacheKey());
+    } finally { mats.dispose(); v3.dispose(); v2.dispose(); }
+  });
+});
+
+/** glslangValidator compile check of the flag programs (GLSL ES 3.00, three's GLSL1 → 3 shims emulated). */
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("the house-flag programs compile under glslangValidator (GLSL ES 3.00)", () => {
+  it("compiles v3 Full (colour + ink), v3 Low (colour only) and v2", () => {
+    const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define varying in
+layout(location = 0) out highp vec4 pc_fragColor;
+#define gl_FragColor pc_fragColor
+#define texture2D texture
+`;
+    const dir = mkdtempSync(join(tmpdir(), "hb-flags-glsl-"));
+    try {
+      const cases = [
+        ["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
+        ["v3-low", "#define HB_WB_MRT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
+        ["v2", "", houseFlagFragment()],
+      ] as const;
+      for (const [name, defs, frag] of cases) {
+        const file = join(dir, `${name}.frag`);
+        writeFileSync(file, `#version 300 es\n${defs}${PRE}${frag}`);
+        let err = "";
+        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
+        expect(err, name).toBe("");
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

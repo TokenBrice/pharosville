@@ -31,6 +31,7 @@ import { Waterfalls } from "../world/waterfalls";
 import { createKoiLagoonMaterial } from "../world/koi-lagoon";
 import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/wreck-cove";
 import type { WaterfallAnchorV3 } from "../layout/types";
+import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 
 export type GeometryMode = "static" | "instanced" | "batched";
 export interface ShaderRecipe {
@@ -224,5 +225,16 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     const toroRef = new THREE.RawShaderMaterial({ vertexShader: TORO_REFLECT_VERT, fragmentShader: TORO_REFLECT_FRAG, glslVersion: THREE.GLSL3 });
     emit("woodblock/toro-reflect", toroRef, "instanced");
     toroRef.dispose();
+    // P2-07 v3 house flags: an opaque Pass-A woodblock solid (its own GLSL), colour + ink on Full, colour only on Low.
+    // Last, so the press's MRT state it needs never leaks into an earlier recipe.
+    const wbFlags = new HouseFlags(u, { texture, grid: fleet.uEmblemGrid.value } as unknown as ConstructorParameters<typeof HouseFlags>[1], 1,
+      undefined, { distress: ALARM_SCARLET_BAND.distressFlagHex });
+    mats.setWoodblockMrt(true);
+    try {
+      for (const lite of [false, true]) {
+        mats.setLite(lite);
+        emit(`woodblock/house-flags/${lite ? "low" : "full"}`, wbFlags.mesh.material as THREE.Material, "instanced");
+      }
+    } finally { mats.setWoodblockMrt(false); wbFlags.dispose(); }
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }
 }

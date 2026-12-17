@@ -29,12 +29,22 @@ import type { QualityTier } from "../engine/quality";
 import { abortable } from "../engine/transport";
 import { MAX_NIGHT_GLINTS } from "../lights/dyn-pool";
 import { woodblockGlobals } from "../world/shaders/woodblock";
+import { lagoonFrom } from "../life/koi";
 import { DAWN_HORIZON_ROSE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
 import type { SkyShared } from "../sky/sky-system";
 import type { SHOALS_PIGMENTS } from "./shaders/surface";
 
 export type SeaState = 0 | 1 | 2 | 3;
+
+/** The Koi Lagoon's ellipse the v3 sea cuts its hole for (OceanSystem.setKoiLagoon). */
+export interface KoiHole { x: number; z: number; rx: number; rz: number }
+
+/** uWbKoiHole for a lagoon: (centre x, z, 1/rx, 1/rz), all zero (disabled: 1/rx = 0) for none or a degenerate one. */
+export function koiHoleUniform(lagoon: KoiHole | null | undefined, out = new THREE.Vector4()): THREE.Vector4 {
+  const ok = lagoon && [lagoon.x, lagoon.z, lagoon.rx, lagoon.rz].every(Number.isFinite) && lagoon.rx > 0 && lagoon.rz > 0;
+  return ok ? out.set(lagoon.x, lagoon.z, 1 / lagoon.rx, 1 / lagoon.rz) : out.set(0, 0, 0, 0);
+}
 
 export interface OceanService {
   preparationScope(tierOrLite: QualityTier | boolean): () => void;
@@ -47,6 +57,11 @@ export interface OceanService {
   dampAt(x: number, z: number): number;
   bindDynPool?(tex: THREE.Texture | null, intensity: number, bounds?: Bounds4): void;
   bindNightGlints?(posArr: readonly THREE.Vector4[], colArr: readonly THREE.Vector4[], count: number): void;
+  /**
+   * The Koi Lagoon's ellipse (centre x, z; semi-axes rx, rz, m) the v3 woodblock sea discards inside (the flat printed
+   * lagoon disc owns that water), or null for none. v3 seeds it from the layout's Stroll Garden hole; v2 ignores it.
+   */
+  setKoiLagoon?(lagoon: KoiHole | null): void;
   readonly shared: {
     uTime: THREE.IUniform<number>;
     uSea: THREE.IUniform<THREE.Vector4>;
@@ -507,7 +522,7 @@ export class OceanSystem implements WorldSystem {
       const target = renderer.getRenderTarget();
       if (this.inPreparation || !this.wakeRibbons?.active || !ctx.rig?.target || camera !== ctx.camera ||
           (target !== ctx.composer?.inputBuffer && (!this.woodblock || target !== ctx.services.get("post")?.woodblock?.mrt.target))) return;
-      this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt);
+      this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt, this.clock ? this.clock.live : 1);
       this.material.uniforms.uWakeLive.value = this.wakeRibbons.texture;
     };
 
@@ -580,6 +595,7 @@ export class OceanSystem implements WorldSystem {
         }
         this.material.uniforms.uNightGlintCount.value = n;
       },
+      setKoiLagoon: (lagoon) => this.setKoiLagoon(lagoon),
       shared,
     };
 
@@ -693,7 +709,15 @@ export class OceanSystem implements WorldSystem {
       uWbArchProf: { value: arch.prof },
       uWbArchLamp: { value: arch.lamp },
       uWbArchRail: { value: arch.rail },
+      // the Koi Lagoon's hole (setKoiLagoon): seeded from the Stroll Garden's hole, the same ellipse the lagoon disc uses
+      uWbKoiHole: { value: koiHoleUniform(lagoonFrom(layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes?.[0] ?? [])) },
     };
+  }
+
+  /** The v3 sea's Koi Lagoon hole (see OceanService.setKoiLagoon); a no-op on v2, whose sea has no such uniform. */
+  setKoiLagoon(lagoon: KoiHole | null): void {
+    const u = this.material?.uniforms.uWbKoiHole as THREE.IUniform<THREE.Vector4> | undefined;
+    if (u) koiHoleUniform(lagoon, u.value);
   }
 
   /** Static undirected fairway map (R: distance to the axis, B: strength): optional, the sea is whole without it. */

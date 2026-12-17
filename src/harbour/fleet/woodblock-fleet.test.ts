@@ -10,8 +10,8 @@ import type { EngineContext, FrameState } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { PH_ANCHORED, PH_SAILING } from "../sim/sim";
 import { HarbourMaterials } from "../world/materials";
-import { woodblockGlobals } from "../world/shaders/woodblock";
-import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { scarletGuard, WB_SCARLET_GUARD, woodblockGlobals } from "../world/shaders/woodblock";
+import { ALARM_SCARLET_BAND, hexToHsl, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import {
   ATLAS_GLYPH_MAX, ATLAS_GLYPH_MIN_PX, ATLAS_GLYPH_PEAK, ATLAS_GLYPH_GAP, ATLAS_SAIL_BROADEN, ATLAS_SAIL_HAZE_KEEP, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale,
   footprintHalf, GlyphSpacing,
@@ -23,7 +23,7 @@ import { decorativeLiveryHexes, scarletSafe } from "./livery";
 import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
-import { WB_FLEET_LAMP_CAPS, WB_SHOALS_INK_MAX_Y, WB_SHOJI_BACKLIGHT, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
+import { WB_FLEET_LAMP_CAPS, WB_SHOALS_INK_MAX_Y, WB_SHOJI_BACKLIGHT, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP, WOODBLOCK_FLEET_FINISH, WOODBLOCK_FLEET_PARS } from "./shaders/woodblock-fleet";
 import { WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
 import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
@@ -505,6 +505,44 @@ describe("the fleet's One Scarlet firewall (Law 3)", () => {
     expect(v3).toContain(`vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`);
     expect(v3).not.toContain(DISTRESS_RED_GLSL);
     expect(houseFlagFragment()).toContain(DISTRESS_RED_GLSL);
+  });
+});
+
+describe("the fleet's dusk-lit fittings guard (V4, One Scarlet)", () => {
+  it("guards the lit decorative hull and fittings (display RGB, back ÷ exposure), never the lamps, cloth or Shoals ink", () => {
+    expect(WOODBLOCK_FLEET_PARS).toContain("vec3 wbScarletGuard(vec3 c)");
+    const at = WOODBLOCK_FLEET_FINISH.indexOf("if (!wbSail && !wbLamp) {");
+    expect(at).toBeGreaterThan(0);
+    const block = WOODBLOCK_FLEET_FINISH.slice(at, WOODBLOCK_FLEET_FINISH.indexOf("}", at));
+    expect(block).toContain("vec3 wbDisp = outgoingLight * wbExp;");
+    expect(block).toContain("outgoingLight = wbScarletGuard(wbDisp / wbDispK) * wbDispK / wbExp;");
+    // after all the lighting (rims, the lamp / wreck / sail caps, the aizuri-e), before the Shoals inversion
+    for (const before of ["outgoingLight += wbRimCol * wbRim", "if (wbWreck > 0.0) {", "outgoingLight = wbAizuri(outgoingLight, wbSail ? uAizuriSat"]) {
+      expect(WOODBLOCK_FLEET_FINISH.indexOf(before), before).toBeLessThan(at);
+    }
+    expect(at).toBeLessThan(WOODBLOCK_FLEET_FINISH.indexOf("if (uWbShoals.w > 0.5) {"));
+  });
+
+  it("prints a close dusk-lit gilt fitting pixel out of the scarlet band (the shader's exact CPU twin)", () => {
+    const gilt = new THREE.Color("#c9a24b");                  // gilt prow / fittings albedo (linear)
+    const dusk = [1.0, 0.42, 0.16] as const;                  // a warm, low dusk sun (linear)
+    const wbExp = 2 ** 0.42;
+    // lit, exposed RGB as the finish sees it (scene-linear), then the guard on the display RGB
+    const lit = [gilt.r * dusk[0] * 2.2, gilt.g * dusk[1] * 2.2, gilt.b * dusk[2] * 2.2].map((v) => v / wbExp);
+    const disp = lit.map((v) => v * wbExp) as [number, number, number];
+    const hexOf = (c: readonly number[]) => `#${new THREE.Color(c[0], c[1], c[2]).getHexString()}`;
+    const k = Math.max(...disp, 1);
+    const before = hexOf(disp.map((v) => Math.min(1, v / k)));
+    expect(inWarmHueGuard(before), before).toBe(true);         // unguarded: the V4 scarlet gilt
+    const g = scarletGuard(disp.map((v) => v / k) as [number, number, number]).map((v) => v * k);
+    const out = g.map((v) => v / wbExp);                        // back ÷ exposure into outgoingLight
+    const after = hexOf(out.map((v) => Math.min(1, (v * wbExp) / k)));
+    const { s } = hexToHsl(after);
+    expect(s, after).toBeLessThanOrEqual(WB_SCARLET_GUARD.maxSaturation + 0.01);
+    expect(isAlarmScarlet(after), after).toBe(false);
+    // the gilt keeps its value: the guard only pulls saturation, not luminance (within a few %)
+    const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+    expect(Y(g) / Y(disp)).toBeGreaterThan(0.8);
   });
 });
 

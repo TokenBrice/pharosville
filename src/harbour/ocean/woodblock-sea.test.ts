@@ -26,7 +26,11 @@ import {
   WB_COVE_GLINT, WB_CREST_CLAW_M, WB_CREST_CLAWS, WB_CREST_DAY_CAP, WB_CREST_DENSITY, WB_CREST_NIGHT, WB_CREST_NIGHT_CAP, WB_GLINT_REACH_M,
   WB_MOON_PATH, WB_NIGHT_REFLECTION_CAP, WB_ONE_HORIZON, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM, WB_SHORE_REACH_M,
   WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush,
+  WB_KOI_HOLE_INSET, WB_WAKE_DAY_LIN, WB_WAKE_NIGHT_LIN,
 } from "./shaders/surface";
+import { WB_WAKE_INK } from "./wake";
+import { lagoonFrom } from "../life/koi";
+import { koiLagoonGeometry, KOI_LAGOON_RINGS, KOI_LAGOON_SEGMENTS } from "../world/koi-lagoon";
 import { SEA_STATES, swellPhase, WAVES } from "./waves";
 
 const slice = (src: string, from: string, to: string) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
@@ -539,6 +543,75 @@ describe("woodblock sea: unified night reflections (P1-14)", () => {
     expect(sys.material.uniforms.uWbLadderRef).toBeDefined();
     expect((sys.material.uniforms.uWbShoals!.value as THREE.Vector4).z).toBe(0);   // off until the v3 sea is bound
     sys.dispose();
+  });
+});
+
+describe("woodblock sea: the Koi Lagoon hole (the printed disc owns its water)", () => {
+  const main = OCEAN_SURFACE_WOODBLOCK.slice(OCEAN_SURFACE_WOODBLOCK.indexOf("void main()"));
+  it("discards inside the lagoon ellipse on v3 only, last: after every derivative and implicit tap, before the outputs", () => {
+    expect(OCEAN_SURFACE_WOODBLOCK).toMatch(/uniform vec4 [^;]*\buWbKoiHole\b/);
+    expect(OCEAN_SURFACE).not.toContain("uWbKoiHole");
+    expect(OCEAN_SURFACE).not.toContain("discard");
+    const hole = main.indexOf("if (uWbKoiHole.z > 0.0 && length((vWorld.xz - uWbKoiHole.xy) * uWbKoiHole.zw) < 0.995) discard;");
+    expect(hole).toBeGreaterThan(0);
+    expect(main.match(/discard;/g)).toHaveLength(1);
+    const taps = [...main.matchAll(/\b(texture2D|texture|textureLod|fwidth|dFdx|dFdy|wbStep|wbRibbons|wbCarve)\s*\(/g)].map((m) => m.index!);
+    expect(taps.length).toBeGreaterThan(10);
+    for (const i of taps) expect(i).toBeLessThan(hole);
+    expect(hole).toBeLessThan(main.indexOf("gl_FragColor = "));
+    expect(hole).toBeLessThan(main.indexOf("gInk = wbInkTexel("));
+  });
+
+  it("insets the hole inside the disc's 56-station rim, so no sea gap opens along the stone bank", () => {
+    type Island = { id: string; land: Array<{ holes: Array<Array<[number, number]>> }> };
+    const hole = (layoutJson as unknown as { islands: Island[] }).islands.find((i) => i.id === "stroll-garden")!.land[0]!.holes[0]!;
+    const l = lagoonFrom(hole, 0)!;
+    const pos = koiLagoonGeometry(l).getAttribute("position");
+    const rim = 1 + (KOI_LAGOON_RINGS - 1) * KOI_LAGOON_SEGMENTS;
+    let minR = Infinity;
+    for (let i = 0; i < KOI_LAGOON_SEGMENTS; i++) {
+      const a = rim + i, b = rim + ((i + 1) % KOI_LAGOON_SEGMENTS);
+      for (let k = 0; k <= 32; k++) {
+        const s = k / 32;
+        const x = pos.getX(a) * (1 - s) + pos.getX(b) * s, z = pos.getZ(a) * (1 - s) + pos.getZ(b) * s;
+        minR = Math.min(minR, Math.hypot((x - l.x) / l.rx, (z - l.z) / l.rz));
+      }
+    }
+    expect(WB_KOI_HOLE_INSET).toBe(0.995);
+    expect(minR).toBeGreaterThan(WB_KOI_HOLE_INSET);           // the disc still covers every discarded fragment
+    expect(minR - WB_KOI_HOLE_INSET).toBeLessThan(0.01);       // and the sea hole reaches out nearly to the bank
+  });
+});
+
+describe("woodblock sea: the V-wake prints apart, in the shared night-capped wake ink (P2-08)", () => {
+  it("keeps the V-wake out of the legacy surf/reef foam on v3 (v2 unchanged) and prints it with wbWakeInk", () => {
+    expect(OCEAN_SURFACE).toContain("float foam = max(max(surf, caps), max(reef, wake))");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float foam = max(max(surf, caps), reef)");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float wbWakeK = wake * (1.0 - smoothstep(0.83, 0.99, farK));");
+    expect(OCEAN_SURFACE_WOODBLOCK).toMatch(/col = mix\(col, wbWakeInk\(mix\(vec3\([^)]*\), vec3\([^)]*\), clamp\(uNight, 0\.0, 1\.0\)\)\), clamp\(wbWakeK, 0\.0, 1\.0\)\);/);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("vec3 wbWakeInk(vec3 ink)");
+  });
+
+  it("holds a saturated moving wake at full night under 0.12 x B on High and Medium (one program; any exposure)", () => {
+    const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+    // CPU twin of wbWakeInk(ink) then the display (× exposure), the wake mask saturated (wbWakeK = 1)
+    const printed = (night: number, exposure: number, ref: number) => {
+      const ink = WB_WAKE_DAY_LIN.map((d, i) => d + (WB_WAKE_NIGHT_LIN[i]! - d) * night);
+      const c = ink.map((v) => v / Math.max(exposure, 1e-3));
+      const y = Y(c) * exposure;
+      const k = 1 + (Math.min(1, (WB_WAKE_INK.nightCap * ref) / Math.max(y, 1e-4)) - 1) * night;
+      return Y(c.map((v) => v * k)) * exposure;
+    };
+    const B = WB_FINISHED_BEACON;
+    // High and Medium share the woodblock sea program (uWbDetail is a uniform weight, not a define); the legacy foam
+    // printed Y 0.1378 here at 2^0.42 exposure, over the 0.12 B = 0.102 cap
+    for (const tier of ["high", "medium"] as const) {
+      for (const exposure of [1, 2 ** 0.42, 2, 0.6]) {
+        expect(printed(1, exposure, B), `${tier} @ ${exposure}`).toBeLessThanOrEqual(WB_WAKE_INK.nightCap * B + 1e-9);
+      }
+    }
+    expect(printed(0, 2 ** 0.42, B)).toBeGreaterThan(0.5);          // still bright washi paper by day
+    expect(WB_WAKE_INK.nightCap * B).toBeLessThan(0.1378);
   });
 });
 

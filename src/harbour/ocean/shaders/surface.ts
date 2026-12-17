@@ -5,6 +5,7 @@ import { GUST_GLSL } from "../../weather/gust";
 import { SWASH_GLSL } from "../../world/runup";
 import { SUN_SHADOW_GLSL } from "../../world/sun-shadow";
 import { SEA_HELIO_GLSL } from "../sea-helio";
+import { WB_WAKE_INK, WB_WAKE_INK_GLSL } from "../wake";
 import { SWELL_DIR, swellPhase, WAVES, wavesGLSL } from "../waves";
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
@@ -282,7 +283,19 @@ export function crestPhase(x: number, z: number, t: number): number {
 
 const f1 = (v: number) => v.toFixed(1);
 const f3 = (v: number) => v.toFixed(3);
+const v3 = (c: readonly number[]) => `vec3(${c.map((x) => x.toFixed(4)).join(", ")})`;
+/** The shared wake ink's linear pigments (WB_WAKE_INK, the collars' and spray's own), for the sea's V-wake. */
+export const WB_WAKE_DAY_LIN = linearOf(WB_WAKE_INK.day);
+export const WB_WAKE_NIGHT_LIN = linearOf(WB_WAKE_INK.night);
 const DEG = Math.PI / 180;
+/**
+ * P2 koi hole: the woodblock sea discards inside the Koi Lagoon's ellipse (OceanSystem.setKoiLagoon, uWbKoiHole =
+ * centre x, z, 1/rx, 1/rz; 1/rx = 0 disables) so no damped swell crest ever pokes through the flat printed lagoon
+ * disc (+0.04 m, under the lotus pads). The hole is inset to this normalised radius, inside the disc's rim polygon
+ * (the bank's 56 stations: its chord midpoints reach no lower than ~0.9965 of the ellipse on the shipped lagoon), so
+ * the sea still overlaps the disc's edge and no 1-px gap ever opens along the stone bank.
+ */
+export const WB_KOI_HOLE_INSET = 0.995;
 
 /** v3 woodblock sea: pars (static fairways, suhama rings, sea streams, PSI arc, brush-ribbons, arch mirror) + ink. */
 const WOODBLOCK_SEA_PARS = /* glsl */ `
@@ -293,9 +306,10 @@ uniform float uAtlasMix, uWbExposure, uFairwaysOn, uPsiOn, uHorizonDepr, uWbArch
 uniform float uWbLadderRef, uWbDetail, uWbRigDist;
 uniform vec3 uWbHorizonHaze;
 uniform vec2 uPsiSector;
-uniform vec4 uWbShoals, uWbArch, uWbArchSpan, uWbArchProf, uWbArchLamp;
+uniform vec4 uWbShoals, uWbArch, uWbArchSpan, uWbArchProf, uWbArchLamp, uWbKoiHole;
 uniform vec3 uWbContourCream, uWbContourJade, uWbInk, uWbShelfA, uWbShelfB, uWbGoldDeep, uWbGoldPale, uWbRibbonDeep;
 uniform sampler2D uFairways;
+${WB_WAKE_INK_GLSL}
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
 ${WB_CREST_PHASE_GLSL}
@@ -678,9 +692,13 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   float reef = zones.r * smoothstep(0.68, 0.86, cos(swPhase + 0.37 * coast)) * smoothstep(0.42, 0.65, fleck.r) * 0.69;
   float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * fleck.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));
   float wake = max(fKel, smoothstep(0.05, 0.56, trail * 0.86 + 0.46 * live.g + 0.62 * history.g) * (0.52 + 0.48 * fleck.g));
-  float foam = max(max(surf, caps), max(reef, wake)) * (1.0 - smoothstep(0.83, 0.99, farK));
+  float foam = max(max(surf, caps), ${wb ? "reef" : "max(reef, wake)"}) * (1.0 - smoothstep(0.83, 0.99, farK));
   col += vec3(0.035, 0.085, 0.072) * min(1.0, live.r + trail) * daylight;
   col = mix(col, vec3(0.72, 0.91, 0.75) * (0.87 - 0.71 * uNight), clamp(foam, 0.0, 1.0));${wb ? `
+  // P2-08 the V-wake prints apart from the surf and reef foam, in the shared wake ink (WB_WAKE_INK: washi cream by day,
+  // moon grey-blue by night) ÷ exposure, held under ${WB_WAKE_INK.nightCap} × uWbLadderRef display luminance by night (Law 4)
+  float wbWakeK = wake * (1.0 - smoothstep(0.83, 0.99, farK));
+  col = mix(col, wbWakeInk(mix(${v3(WB_WAKE_DAY_LIN)}, ${v3(WB_WAKE_NIGHT_LIN)}, clamp(uNight, 0.0, 1.0))), clamp(wbWakeK, 0.0, 1.0));
   // ---- woodblock storm crests (P1-15; they replace the un-exposed legacy caps): on every crest of the one crest
   //      clock, cells ${WB_CREST_CELL_M} m across the swell may each carry a lipped cream spine over a dark Prussian lee trough.
   //      The live share rises strictly with the sea state (uSea.x: the DEWS band) and the storm, never the season;
@@ -923,7 +941,10 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   if (uDebug == 5.0) col = vec3(surf, reef, foam);
   if (uDebug == 6.0) col = glint + beam;
   if (uDebug == 7.0) col = vec3(slick, contact, zones.a);
-  if (uDebug == 8.0) col = vec3(shade);
+  if (uDebug == 8.0) col = vec3(shade);${wb ? `
+  // the Koi Lagoon's printed disc owns its water: every derivative and implicit tap above has run (uniform control
+  // flow), so the hole discards last, just before the outputs
+  if (uWbKoiHole.z > 0.0 && length((vWorld.xz - uWbKoiHole.xy) * uWbKoiHole.zw) < ${WB_KOI_HOLE_INSET.toFixed(3)}) discard;` : ""}
   gl_FragColor = vec4(col, 1.0);${wb ? `
 #ifndef HB_LITE
   gInk = wbInkTexel(mat3(viewMatrix) * N, 1.0, 0.0, 0.0, 0.0, 0.0);

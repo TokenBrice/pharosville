@@ -388,12 +388,42 @@ export function mineralEnvelopeAt(h: number): { cMax: number; l: readonly [numbe
     l: [Math.max(...near.map((b) => b.l[0])), Math.min(...near.map((b) => b.l[1]))],
   };
 }
-/** A colour's chroma capped at its band's ceiling (OKLCH lightness and hue kept), not yet firewalled. */
+/** Inward nudge per round (OKLCH units) and the rounds the printed-hex fit may take (8-bit drift is ~0.002). */
+const MINERAL_FIT_STEP = 0.0008, MINERAL_FIT_ROUNDS = 8;
+/**
+ * The printed 8-bit hex held to the envelope it was aimed at (P2-07): an OKLCH target on the chroma ceiling or a
+ * lightness bound can round just past it once quantised (luausd #97a76a printed C 0.08522, L 0.70085 over its
+ * 0.085 / 0.70 caps), so the hex is re-measured and the aim nudged inward in tiny steps until the printed colour sits
+ * strictly under the chroma ceiling and inside the lightness range of every band at both the aimed and the printed
+ * hue (mineralEnvelopeAt: ±2° neighbours included), and (when firewalled) outside the One Scarlet guard.
+ * `range` null: chroma only (the colour keeps its own lightness).
+ */
+function fitPrinted(out: string, L: number, C: number, h: number, range: readonly [number, number] | null, firewall: boolean): string {
+  const print = (l: number, c: number) => (firewall ? scarletSafe(oklchToHex(l, c, h)) : oklchToHex(l, c, h));
+  let aimL = L, aimC = C;
+  for (let i = 1; i <= MINERAL_FIT_ROUNDS; i++) {
+    const o = hexToOklch(out);
+    const env = o.C < MINERAL_ACHROMATIC_C ? null : [mineralEnvelopeAt(h), mineralEnvelopeAt(o.h)];
+    const cMax = env ? Math.min(env[0].cMax, env[1].cMax) : Infinity;
+    const lo = range ? Math.max(range[0], ...(env ? env.map((e) => e.l[0]) : [])) : -Infinity;
+    const hi = range ? Math.min(range[1], ...(env ? env.map((e) => e.l[1]) : [])) : Infinity;
+    const scarlet = firewall && (isAlarmScarlet(out) || inScarletGuard(out));
+    if (o.C <= cMax && o.L >= lo && o.L <= hi && !scarlet) return out;
+    const step = MINERAL_FIT_STEP * i;
+    if (o.C > cMax || scarlet) aimC = Math.max(0, Math.min(aimC, cMax === Infinity ? o.C : cMax) - step);
+    if (o.L > hi) aimL -= o.L - hi + step;
+    else if (o.L < lo) aimL += lo - o.L + step;
+    out = print(Math.min(1, Math.max(0, aimL)), aimC);
+  }
+  return out;
+}
+
+/** A colour's chroma capped at its band's ceiling (OKLCH lightness and hue kept, the printed hex under it), not yet firewalled. */
 function mineralChroma(hex: string): string {
   const { L, C, h } = hexToOklch(hex);
   if (C < MINERAL_ACHROMATIC_C) return hex.toLowerCase();
   const cap = mineralEnvelopeAt(h).cMax;
-  return C <= cap ? hex.toLowerCase() : oklchToHex(L, cap, h);
+  return C <= cap ? hex.toLowerCase() : fitPrinted(oklchToHex(L, cap, h), L, cap, h, null, false);
 }
 /**
  * The mineral pigment envelope (P2-07, D3=A): the brand's OKLCH hue kept, its chroma capped and its lightness held in
@@ -404,14 +434,15 @@ export function mineralPigment(hex: string, opts: { lightness?: boolean } = {}):
   const { L, C, h } = hexToOklch(hex);
   if (C < MINERAL_ACHROMATIC_C) return scarletSafe(hex);
   const band = mineralEnvelopeAt(h);
-  return firewalledAt(opts.lightness === false ? L : Math.min(Math.max(L, band.l[0]), band.l[1]), Math.min(C, band.cMax), h);
+  return firewalledAt(opts.lightness === false ? L : Math.min(Math.max(L, band.l[0]), band.l[1]), Math.min(C, band.cMax), h,
+    opts.lightness === false ? null : band.l);
 }
 /**
  * OKLCH (L, C, h) through the One Scarlet firewall at the OKLCH lightness asked: scarletSafe lowers HSL saturation at
  * constant HSL lightness, which darkens a warm red-brown, so the target is re-aimed until the firewalled pigment
  * prints at L (a few steps; it can only take chroma out).
  */
-function firewalledAt(L: number, C: number, h: number): string {
+function firewalledAt(L: number, C: number, h: number, range: readonly [number, number] | null = null): string {
   let aim = L, out = scarletSafe(oklchToHex(aim, C, h));
   for (let i = 0; i < 6; i++) {
     const dl = L - hexToOklch(out).L;
@@ -419,7 +450,8 @@ function firewalledAt(L: number, C: number, h: number): string {
     aim = Math.min(1, Math.max(0, aim + dl));
     out = scarletSafe(oklchToHex(aim, C, h));
   }
-  return out;
+  // the 8-bit hex it actually prints, held strictly inside the envelope (fitPrinted)
+  return fitPrinted(out, aim, C, h, range, true);
 }
 
 /**
@@ -433,7 +465,7 @@ export function brandFieldPigment(hex: string): string {
   const band = mineralEnvelopeAt(h);
   const l = grey ? MINERAL_NEUTRAL_L : band.l, c = grey ? C : Math.min(C, band.cMax);
   let lit = Math.min(Math.max(L, l[0]), l[1]);
-  const at = (x: number) => firewalledAt(x, c, h);
+  const at = (x: number) => firewalledAt(x, c, h, l);
   let out = grey ? at(lit) : mineralPigment(hex);
   const nearSea = (x: string) => INDIGO_SEAS.some((sea) => hexDistance(x, sea) < BRAND_SAIL.seaMinDist);
   while (nearSea(out) && lit < l[1]) { lit = Math.min(l[1], lit + 0.015); out = at(lit); }

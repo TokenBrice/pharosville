@@ -222,6 +222,39 @@ describe("WakeRibbons (Phase 2 WS-B: H1 / H2 / H4)", () => {
     ribbons.dispose();
   });
 
+  it("holds a printed V-wake still under reduced motion (motionLive 0) and resumes ageing when motion returns", () => {
+    const ribbons = new WakeRibbons("high");
+    const r = fakeRenderer();
+    let x = 0;
+    for (let f = 0; f < 6; f++) {
+      ribbons.beginFrame();
+      x += 2;
+      ribbons.pushMoving(7, x, 0, 4, 0, 2, 6, 1, 0, 0);
+      ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 0.5);
+    }
+    expect(ribbons.trackCount).toBe(1);
+    const drawn = ribbons.mesh.geometry.drawRange.count;
+    expect(drawn).toBeGreaterThan(0);
+    const ages = () => Array.from((ribbons.mesh.geometry.getAttribute("aRibbonB") as THREE.BufferAttribute | undefined)?.array ?? []);
+    const before = ages();
+    // the hull leaves (unseen) while motion is reduced: a minute of frames, the wake neither fades nor expires
+    for (let f = 0; f < 60; f++) {
+      ribbons.beginFrame();
+      ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 1, 0);
+    }
+    expect(ribbons.trackCount).toBe(1);
+    expect(ribbons.mesh.geometry.drawRange.count).toBe(drawn);
+    expect(ages()).toEqual(before);
+    // motion eases back in: the same wake ages and retires on the live clock
+    for (let f = 0; f < 40; f++) {
+      ribbons.beginFrame();
+      ribbons.render(r as unknown as THREE.WebGLRenderer, 0, 0, 400, 1, Math.min(1, f / 5));
+    }
+    expect(ribbons.trackCount).toBe(0);
+    expect(ribbons.mesh.geometry.drawRange.count).toBe(0);
+    ribbons.dispose();
+  });
+
   it("skips the offscreen clear on idle frames once the target is already zero", () => {
     const ribbons = new WakeRibbons("high");
     const r = fakeRenderer();

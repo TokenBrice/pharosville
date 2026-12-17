@@ -5,7 +5,7 @@ import crests from "../../../public/harbour/crests.json";
 import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
   BRAND_SAIL, brandFieldPigment, composedClothHex, HOVER_DYE_CHROMA, inScarletGuard, SCARLET_GUARD, scarletSafe, brandSailCloth, DECK, DYE_MAX_SAT, farChromaLift, hexDistance, INDIGO_SEAS, linear, liveryFor,
-  flagPigment, hexToOklch, linearToOklab, MINERAL_ACHROMATIC_C, MINERAL_PIGMENT_BANDS, mineralBandFor, mineralPigment, oklabToLinear, oklchToHex,
+  flagPigment, hexToOklch, linearToOklab, MINERAL_ACHROMATIC_C, MINERAL_NEUTRAL_L, MINERAL_PIGMENT_BANDS, mineralBandFor, mineralEnvelopeAt, mineralPigment, oklabToLinear, oklchToHex,
   packSailBits, PALE_CANVAS, PEG_HEADER_FAMILIES, pegHeaderFor, SAIL_CREAM, SAIL_MOTIF_GEOMETRY, SAIL_MOTIFS, sailDye, sailMotifAt,
   setWoodblockLivery, SUMI_CLOTH, TITAN_MINERAL_LIVERY, TOPSIDE, TRIM, WB_NIGHT_CLOTH, WOODBLOCK_SHOALS_INVERSION, woodblockSailDye,
 } from "./livery";
@@ -489,6 +489,54 @@ describe("P2-07 360° OKLCH hue-banded mineral pigment envelope (D3=A)", () => {
     expect(cg.C).toBeLessThanOrEqual(0.095 + C_EPS);
     expect(cg.L).toBeLessThanOrEqual(0.7 + L_EPS);
     expect(hueGap(cg.h, 148)).toBeLessThan(4);
+  });
+
+  it("holds every real brand's PRINTED 8-bit hex strictly inside its envelope (no 8-bit rounding past a cap)", () => {
+    /** strict: chroma under the ceiling and lightness inside the range of every band at the aimed and printed hue */
+    const strict = (input: string, out: string, label: string, lightness: readonly [number, number] | null) => {
+      expect(isAlarmScarlet(out), `${label} ${out}`).toBe(false);
+      expect(inScarletGuard(out), `${label} ${out}`).toBe(false);
+      const o = hexToOklch(out);
+      if (o.C < MINERAL_ACHROMATIC_C) {
+        if (lightness) expect(o.L, `${label} ${out} L`).toBeGreaterThanOrEqual(lightness[0]);
+        if (lightness) expect(o.L, `${label} ${out} L`).toBeLessThanOrEqual(lightness[1]);
+        return;
+      }
+      const envs = [mineralEnvelopeAt(hexToOklch(input).h), mineralEnvelopeAt(o.h)];
+      for (const e of envs) {
+        expect(o.C, `${label} ${out} C`).toBeLessThanOrEqual(e.cMax);
+        if (!lightness) continue;
+        expect(o.L, `${label} ${out} L`).toBeGreaterThanOrEqual(e.l[0]);
+        expect(o.L, `${label} ${out} L`).toBeLessThanOrEqual(e.l[1]);
+      }
+    };
+    let n = 0;
+    for (const b of BRANDS) {
+      const pin = hexToOklch(b.primary);
+      if (pin.C < MINERAL_ACHROMATIC_C) continue;
+      strict(b.primary, mineralPigment(b.primary), `${b.id} pigment`, [0, 1]);
+      strict(b.primary, mineralPigment(b.primary, { lightness: false }), `${b.id} pigment (own L)`, null);
+      strict(b.primary, brandFieldPigment(b.primary), `${b.id} field`, [0, 1]);
+      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      strict(b.primary, w.cloth, `${b.id} cloth`, [0, 1]);
+      n++;
+    }
+    expect(n).toBeGreaterThan(400);
+    // the reviewer's case: luausd-lumi-finance's pigment printed #97a76a (C 0.08522, L 0.70085), just past 0.085 / 0.70
+    const lumi = BRANDS.find((x) => x.id === "luausd-lumi-finance")!;
+    const out = mineralPigment(lumi.primary), o = hexToOklch(out);
+    expect(out).not.toBe("#97a76a");
+    expect(mineralBandFor(o.h).from).toBe(100);
+    expect(o.C).toBeLessThanOrEqual(0.085);
+    expect(o.L).toBeLessThanOrEqual(0.7);
+    expect(o.L).toBeGreaterThan(0.69);
+    expect(hueGap(o.h, hexToOklch(lumi.primary).h)).toBeLessThan(3);
+    // an achromatic brand field holds the neutral range
+    for (const grey of ["#111111", "#808080", "#eeeeee"]) {
+      const g = hexToOklch(brandFieldPigment(grey));
+      expect(g.L, grey).toBeGreaterThanOrEqual(MINERAL_NEUTRAL_L[0] - 0.02);
+      expect(g.L, grey).toBeLessThanOrEqual(MINERAL_NEUTRAL_L[1] + 0.02);
+    }
   });
 
   it("lowers the far lift to 0.04 (a distant cluster harmonises like ink, not confetti)", () => {

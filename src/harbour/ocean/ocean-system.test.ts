@@ -537,6 +537,30 @@ describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
   });
 });
 
+describe("woodblock sea: the Koi Lagoon hole", () => {
+  it("seeds uWbKoiHole from the Stroll Garden's hole and follows setKoiLagoon (null disables: 1/rx = 0)", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const hole: Array<[number, number]> = [[-178, 80], [-160, 68], [-142, 80], [-160, 92]];
+    const services = new Map<string, unknown>([
+      ["layout", { version: 3, bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] },
+        islands: [{ id: "stroll-garden", land: [{ holes: [hole] }] }] }],
+    ]);
+    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: services as Services } as unknown as EngineContext;
+    const system = new OceanSystem(); await system.init(ctx);
+    const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
+    const u = () => (material.uniforms.uWbKoiHole!.value as THREE.Vector4).toArray();
+    expect(u()).toEqual([-160, 80, 1 / 18, 1 / 12]);
+    const svc = ctx.services.get("ocean")!;
+    svc.setKoiLagoon!(null);
+    expect(u()).toEqual([0, 0, 0, 0]);
+    svc.setKoiLagoon!({ x: 5, z: -4, rx: 10, rz: 4 });
+    expect(u()).toEqual([5, -4, 0.1, 0.25]);
+    svc.setKoiLagoon!({ x: 5, z: -4, rx: 0, rz: 4 });                 // degenerate: off, never an infinite hole
+    expect(u()[2]).toBe(0);
+    system.dispose(ctx);
+  });
+});
+
 describe("worker-decoded SDF mip binding", () => {
   it("binds the exact returned mip chain and mip-2 bytes to GPU and CPU with generation disabled", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });

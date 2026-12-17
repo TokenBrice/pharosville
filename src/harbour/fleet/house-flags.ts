@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../world/aerial";
+import { woodblockSolid } from "../world/materials";
+import { WB_INK_GLSL } from "../world/shaders/woodblock";
 import type { EmblemAtlas } from "./emblems";
 import { linear, mineralPigment } from "./livery";
 import { PRINT_FULL_PX, PRINT_INK_SAT, PRINT_SOFT_PX } from "./shaders/print";
@@ -94,6 +96,31 @@ export const WB_RESERVE_ENSIGN = { field: "#e2d7be", bars: "#1f3b4d" } as const;
  */
 export interface HouseFlagOptions { distress?: string }
 
+/**
+ * P2-07 the v3 flags join Pass A (materials.ts woodblockSolid, its own GLSL): opaque cloth on the woodblock MRT, a
+ * colour + ink writer on Full (HB_WB_INK_OUT), colour only on Low. Ink weight: a WB_INK_LUT entry, as light as the
+ * sails' (0.6); the titan's streamer is flagged thin like the fleet's pennants, so a long ribbon never boxes.
+ */
+export const WB_FLAG_INK = 0.6;
+/** The v3 flags' woodblock object name (woodblockSolid hashes its object id from it). */
+export const WB_FLAG_OBJECT = "fleet-house-flags";
+
+/** v3 only: the ink attachment and ONE ink writer (both the streamer's early exit and the flags' end call it). */
+const WB_FLAG_INK_PARS = /* glsl */ `
+#ifdef HB_WB_INK_OUT
+layout(location = 1) out highp vec4 gInk;
+uniform vec2 uHbWbInk;
+${WB_INK_GLSL}
+#endif
+void hbWbFlagInk(vec3 n, float thin) {
+#ifdef HB_WB_INK_OUT
+  gInk = wbInkTexel(mat3(viewMatrix) * n, uHbWbInk.x, uHbWbInk.y, thin, 0.0, 0.0);
+#endif
+}`;
+const CLOTH_DECL = "const vec3 CLOTH = vec3(0.93, 0.91, 0.86);";
+const STREAMER_OUT = "    gl_FragColor = vec4(c, 1.0);\n    return;";
+const FLAG_OUT = "  gl_FragColor = vec4(c, 1.0);\n}";
+
 const glslLinear = (hex: string) => `vec3(${linear(hex).map((v) => v.toFixed(4)).join(", ")})`;
 
 /** The flag program's fragment source: v2 verbatim, or with the distress red and reserve bars reprinted for the woodblock press. */
@@ -101,7 +128,10 @@ export function houseFlagFragment(opts: HouseFlagOptions = {}): string {
   if (!opts.distress) return FRAG;
   const c = new THREE.Color(opts.distress);
   return FRAG.replace(DISTRESS_RED_GLSL, `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`)
-    .replace(RESERVE_BARS_GLSL, glslLinear(WB_RESERVE_ENSIGN.bars));
+    .replace(RESERVE_BARS_GLSL, glslLinear(WB_RESERVE_ENSIGN.bars))
+    .replace(CLOTH_DECL, `${CLOTH_DECL}\n${WB_FLAG_INK_PARS}`)
+    .replace(STREAMER_OUT, "    gl_FragColor = vec4(c, 1.0);\n    hbWbFlagInk(fN, 1.0);\n    return;")
+    .replace(FLAG_OUT, "  gl_FragColor = vec4(c, 1.0);\n  hbWbFlagInk(fN, 0.0);\n}");
 }
 
 const FRAG = /* glsl */ `
@@ -280,6 +310,8 @@ export class HouseFlags {
       },
       vertexShader: VERT, fragmentShader: houseFlagFragment(opts), side: THREE.DoubleSide,
     });
+    // P2-07: the v3 flags are opaque Pass-A cloth (colour + ink on Full, colour on Low); v2 keeps its program untouched
+    if (this.woodblock) woodblockSolid(this.mat, WB_FLAG_OBJECT, { ink: WB_FLAG_INK, patchStandard: false });
     this.mesh = new THREE.InstancedMesh(g, this.mat, max);
     this.mesh.name = "harbour-house-flags";
     this.mesh.frustumCulled = false;
