@@ -196,10 +196,10 @@ export const aggregateBudgets = {
   //   audio-shared 9,363 B raw / 4,089 B gzip
   //   feed 20,498 B raw / 8,272 B gzip
   //   audio-limiter.worklet 3,999 B raw / 1,420 B gzip
-  // Total measured audio JS = 204,796 B raw / 72,592 B gzip. The Wave 2 150 KB / 50 KB
-  // estimate is exceeded by 23 purified clip synths, the 16-file 4-bus engine, 7 movements,
-  // 8 voices and the v3/Phase 3 feed, with zero duplicated modules; this is pending operator waiver on
-  // the local audio-enhancement review. Cap = measured + 5%, rounded up: 215,036 / 76,222 B.
+  // Total measured audio JS = 204,796 B raw / 72,592 B gzip (206,024 / 73,002 B post-Phase 4 R4-A).
+  // The Wave 2 150 KB / 50 KB estimate is exceeded by 23 purified clip synths, the 16-file 4-bus
+  // engine, 7 movements, 8 voices and the v3/Phase 3 feed, with zero duplicated modules; operator
+  // approved this waiver on 2026-12-17. Cap = measured + 5%, rounded up: 215,036 / 76,222 B.
   // The entry (9,268 / 3,931 B) and harbour-app (1,149,989 / 378,808 B) chunks carry zero audio
   // engine modules, and aggregate Total JS (3,482,213 / 1,100,025 B) stays inside 3,525,000 / 1,110,000 B.
   maxAudioJsRawBytes: 215_036,
