@@ -5,8 +5,7 @@
  * drops the native branch. A processor error fades the native branch back in from silence.
  *
  * Live, `ready` settles within LIMITER_LIVE_TIMEOUT_MS (sound must not wait on a slow network): if the module
- * is still loading by then, `ready` resolves "native" and the bridge keeps waiting on the load, swapping to the
- * worklet whenever it does arrive (unless disposed or faulted).
+ * is still loading by then, this bridge stays native for its lifetime.
  *
  * The worklet class is NOT imported here (that would pull its `registerProcessor` into the main bundle); only
  * its URL is. PROCESSOR_NAME is asserted equal to the worklet's LIMITER_PROCESSOR_NAME in the engine tests.
@@ -19,6 +18,8 @@ export const PROCESSOR_NAME = "pharos-lookahead-limiter";
 export const LIMITER_LIVE_TIMEOUT_MS = 800;
 export const LIMITER_XFADE_SEC = 0.05;
 export const LIMITER_DROP_NATIVE_MS = 60;
+const NATIVE_DELAY_SEC = 0.006;
+const ALIGN_SEC = NATIVE_DELAY_SEC - 0.0025; // worklet lookahead
 
 export const NATIVE_THRESHOLD_DB = -3;
 export const NATIVE_RATIO = 20;
@@ -77,6 +78,7 @@ export class Limiter {
   private readonly nativeGain: GainNode;
   private readonly workletGain: GainNode;
   private worklet: AudioWorkletNode | null = null;
+  private alignment: DelayNode | null = null;
   private modeValue: LimiterMode = "native";
   private nativeConnected = true;
   /** A processor error happened: never re-attach the worklet on this bridge. */
@@ -118,14 +120,9 @@ export class Limiter {
     const wait = this.options.waitForWorklet === true || isOffline(this.ac);
     if (wait) return (await load) ? this.attach() : "native";
     const box: { timer?: ReturnType<typeof setTimeout> } = {};
-    const timeout = new Promise<"timeout">((r) => { box.timer = setTimeout(() => r("timeout"), LIMITER_LIVE_TIMEOUT_MS); });
+    const timeout = new Promise<boolean>((r) => { box.timer = setTimeout(() => r(false), LIMITER_LIVE_TIMEOUT_MS); });
     const first = await Promise.race([load, timeout]);
     clearTimeout(box.timer);
-    if (first === "timeout") {
-      // sound on native now; the worklet still takes over once its module arrives
-      void load.then((ok) => { if (ok) this.attach(); });
-      return "native";
-    }
     return first ? this.attach() : "native";
   }
 
@@ -148,17 +145,31 @@ export class Limiter {
     this.worklet = node;
     node.onprocessorerror = () => this.fallback();
     this.input.connect(node);
-    node.connect(this.workletGain);
-    this.swapToWorklet();
+    this.swapToWorklet(node);
     return "worklet";
   }
 
-  private swapToWorklet(): void {
+  private swapToWorklet(node: AudioWorkletNode): void {
     const t = this.ac.currentTime;
     const live = !isOffline(this.ac) && (this.ac as { state?: string }).state === "running";
     this.modeValue = "worklet";
     this.nativeGain.gain.cancelScheduledValues(t);
     this.workletGain.gain.cancelScheduledValues(t);
+    const start = t + NATIVE_DELAY_SEC;
+    const end = start + LIMITER_XFADE_SEC;
+    if (live && typeof this.ac.createDelay === "function") {
+      // Match the compressor while both paths sound. Glide the delay to zero afterwards
+      // so the worklet keeps its own latency without skipping 3.5 ms of audio.
+      const delay = this.ac.createDelay(0.01);
+      this.alignment = delay;
+      delay.delayTime.value = ALIGN_SEC;
+      delay.delayTime.setValueAtTime(ALIGN_SEC, end);
+      delay.delayTime.linearRampToValueAtTime(0, end + 1);
+      node.connect(delay);
+      delay.connect(this.workletGain);
+    } else {
+      node.connect(this.workletGain);
+    }
     if (!live) {
       // nothing audible yet (offline render before startRendering, or a suspended context): swap in place,
       // both as the param's intrinsic value and as an event at t, so no earlier gain survives the swap
@@ -169,12 +180,13 @@ export class Limiter {
       this.dropNative();
       return;
     }
-    // equal-gain crossfade (the branches are level-matched and coherent): the sum stays at unity throughout
-    this.nativeGain.gain.setValueAtTime(1, t);
-    this.nativeGain.gain.linearRampToValueAtTime(0, t + LIMITER_XFADE_SEC);
-    this.workletGain.gain.setValueAtTime(0, t);
-    this.workletGain.gain.linearRampToValueAtTime(1, t + LIMITER_XFADE_SEC);
-    const end = t + LIMITER_XFADE_SEC;
+    // Let the delay lines fill before opening the new branch. Without a DelayNode,
+    // fade through silence at the midpoint to avoid mixing misaligned signals.
+    const mid = start + LIMITER_XFADE_SEC / 2;
+    this.nativeGain.gain.setValueAtTime(1, start);
+    this.nativeGain.gain.linearRampToValueAtTime(0, this.alignment ? end : mid);
+    this.workletGain.gain.setValueAtTime(0, this.alignment ? start : mid);
+    this.workletGain.gain.linearRampToValueAtTime(1, end);
     const check = () => {
       this.timer = null;
       if (this.disposed || this.modeValue !== "worklet") return;
@@ -209,6 +221,8 @@ export class Limiter {
       this.worklet.onprocessorerror = null;
       this.worklet = null;
     }
+    this.alignment?.disconnect();
+    this.alignment = null;
     this.options.onFallback?.();
   }
 
@@ -216,7 +230,7 @@ export class Limiter {
     if (this.disposed) return;
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
-    for (const n of [this.input, this.compressor, this.trim, this.shaper, this.nativeGain, this.workletGain, this.worklet, this.output]) {
+    for (const n of [this.input, this.compressor, this.trim, this.shaper, this.nativeGain, this.workletGain, this.worklet, this.alignment, this.output]) {
       try { n?.disconnect(); } catch { /* ignore */ }
     }
   }

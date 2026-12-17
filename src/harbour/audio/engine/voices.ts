@@ -1,7 +1,7 @@
 /**
  * Voice pool: every sounding voice is admitted here, so the engine never exceeds VOICE_CAP and never leaks
  * nodes. Lanes have budgets (VOICE_LANES); ceremonial cues may borrow idle music/world capacity, and the world
- * may borrow idle MUSIC capacity (with the music off, the ambience has up to 13 world voices), which the music
+ * may borrow up to WORLD_BORROW_MAX idle MUSIC seats (with the music off, the ambience has up to 13 world voices), which the music
  * takes back (stealing a borrowed world voice) the moment it needs its own share. When full,
  * the lowest-priority, oldest voice (of priority ≤ the newcomer) is stolen with a 30 ms fade. A voice's
  * primary source `onended` disconnects every node it owns, and `sweep` is the watchdog for anything that
@@ -13,6 +13,8 @@ import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "./mix";
 
 export const VOICE_STEAL_FADE_SEC = 0.03;
 export const VOICE_WATCHDOG_GRACE_SEC = 2;
+/** Maximum idle music seats the world lane may borrow (keeps music-off ambience bounded to 5 + 8 = 13). */
+export const WORLD_BORROW_MAX = 8;
 
 export interface VoiceSpec {
   readonly lane: VoiceLane;
@@ -79,9 +81,10 @@ export class VoicePool {
     return this.sharedInUse() < this.lanes.music + this.lanes.world;
   }
 
-  /** The world may borrow only the music's idle seats (never the ceremonial or ui shares). */
+  /** The world may borrow only up to WORLD_BORROW_MAX idle music seats (never ceremonial or ui). */
   private canWorldBorrow(): boolean {
-    return this.canBorrow() && this.laneCount("world") < this.lanes.world + this.lanes.music - this.laneCount("music");
+    const idleMusic = Math.max(0, this.lanes.music - this.laneCount("music"));
+    return this.canBorrow() && this.laneCount("world") < this.lanes.world + Math.min(WORLD_BORROW_MAX, idleMusic);
   }
 
   private victim(pool: Iterable<Voice>, maxPriority: number): Voice | null {

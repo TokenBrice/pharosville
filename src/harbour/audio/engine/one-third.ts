@@ -1,8 +1,4 @@
-/**
- * Phase 3's recovery One Third (F♯6, reserved), 0 B PCM: a live 1468.3 / 1469.0 Hz pair (0.7 Hz beat) and a
- * −24 dB 2936.6 Hz overtone, 18 ms attack, 6.5 s decay. Shared by the music (struck-bronze re-exports it) and the
- * ambience's cue bus. It imports nothing from `synth/` so the ambience never pulls a voice bank in with it.
- */
+/** A rising glass-bronze recovery bloom shared by music and ambience. Live synthesis, zero PCM. */
 
 import { ONE_THIRD_HZ } from "../music/music-clock";
 import type { SynthVoice } from "../synth/silk-pluck";
@@ -11,7 +7,8 @@ import type { VoicePool } from "./voices";
 
 export { ONE_THIRD_HZ };
 export const ONE_THIRD_BEAT_HZ = 0.7;
-export const ONE_THIRD_SEC = 6.5;
+export const ONE_THIRD_BLOOM_HZ: readonly number[] = [293.66, 440.0, 659.26, 739.99, 880.0];
+export const ONE_THIRD_SEC = 7.6;
 export const ONE_THIRD_GAIN_SCALE = 0.14;
 
 export interface OneThirdOptions { readonly gain?: number }
@@ -63,17 +60,34 @@ export function triggerOneThird(ac: BaseAudioContext, at: number, destination: A
   const level = ONE_THIRD_GAIN_SCALE * Math.max(0, Number.isFinite(opts.gain) ? (opts.gain as number) : 1);
   if (!(level > 0) || !Number.isFinite(at)) return null;
   const start = Math.max(at, ac.currentTime), end = start + ONE_THIRD_SEC, stopAt = end + 0.005;
-  const a = osc(ac, ONE_THIRD_HZ), b = osc(ac, ONE_THIRD_HZ + ONE_THIRD_BEAT_HZ), c = osc(ac, 2 * ONE_THIRD_HZ);
-  const over = ac.createGain(), env = ac.createGain(), out = ac.createGain();
-  over.gain.value = 10 ** (-24 / 20);
-  env.gain.setValueAtTime(0, start);
-  env.gain.linearRampToValueAtTime(0.5, start + 0.018);
-  env.gain.setTargetAtTime(0, start + 0.018, ONE_THIRD_SEC / 6.908);
+  const offsets = [0, 0.36, 0.76, 1.18, 1.60];
+  const pans = [-0.28, -0.12, 0, 0.16, 0.30];
+  const out = ac.createGain();
   out.gain.setValueAtTime(level, start);
-  out.gain.setValueAtTime(level, Math.max(start, end - 0.15));
+  out.gain.setValueAtTime(level, end - 0.15);
   out.gain.linearRampToValueAtTime(0, end);
-  a.connect(env); b.connect(env); c.connect(over).connect(env);
-  env.connect(out).connect(destination);
-  for (const s of [a, b, c]) { s.start(start); s.stop(stopAt); }
-  return armLive(ac, [a, b, c], [a, b, c, over, env, out], out, stopAt);
+  out.connect(destination);
+  const sources: OscillatorNode[] = [];
+  const nodes: AudioNode[] = [out];
+  ONE_THIRD_BLOOM_HZ.forEach((f, i) => {
+    const t = start + offsets[i];
+    const a = osc(ac, f), b = osc(ac, f + 0.6 + 0.05 * i), c = osc(ac, 2 * f);
+    const over = ac.createGain(), env = ac.createGain();
+    over.gain.value = 10 ** (-22 / 20);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.5, t + 0.022);
+    env.gain.setTargetAtTime(0, t + 0.022, 6.0 / 6.908);
+    a.connect(env); b.connect(env); c.connect(over).connect(env);
+    if (typeof ac.createStereoPanner === "function") {
+      const pan = ac.createStereoPanner();
+      pan.pan.value = pans[i];
+      env.connect(pan).connect(out);
+      nodes.push(pan);
+    } else env.connect(out);
+    sources.push(a, b, c);
+    nodes.push(a, b, c, over, env);
+    // The voice pool tracks the first source. Keep all sources alive through the final release.
+    for (const s of [a, b, c]) { s.start(t); s.stop(stopAt); }
+  });
+  return armLive(ac, sources, nodes, out, stopAt);
 }

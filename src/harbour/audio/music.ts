@@ -8,8 +8,8 @@
  * every note's velocity: the only one), nothing more.
  *
  * This module is the Web Audio half: the pure MusicDirector (music/music-director.ts) plans the score on the
- * audio clock; `step()` polls it 1.5 s ahead and hands each note to its procedural voice (silk pluck, felt tine,
- * bamboo flute, baren; Phase 2B registers four more through `registerVoice`), at exact 3-limit lattice pitches.
+ * audio clock; `step()` polls it 1.5 s ahead. Sampled instruments take over from their procedural voices
+ * note by note as roots arrive, in the chapter key.
  * Every one-shot is admitted into the engine's one VoicePool (lane "music"; Phase 3's One Third, bonshō and rin
  * into "ceremonial", where no melody note can steal them), so VOICE_CAP holds across the ambience and the music.
  * The idle settle (−3 dB after a few unwatched minutes, −3 dB more after ten to twenty) is applied ONCE, by the
@@ -21,16 +21,18 @@
 import { MusicDirector, type DirectorInput, type PollResult } from "./music/music-director";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { EXT_MOVEMENTS } from "./music/movements-ext";
-import { midiToLatticeHz, type FinalRel, type MusicClock } from "./music/music-clock";
+import { midiToHz, type FinalRel, type MusicClock } from "./music/music-clock";
 import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
-import type { VoiceLane } from "./engine/mix";
+import type { HybridKind, HybridLedger, HybridSampleStore } from "./engine/hybrid-loader";
+import type { MusicLayerName, VoiceLane } from "./engine/mix";
 import type { Voice, VoicePool } from "./engine/voices";
 import { triggerBambooFlute } from "./synth/bamboo-flute";
 import { sharedPinkBuffer, SHARED_PINK_RATE, SHARED_PINK_SEC, triggerBaren } from "./synth/baren";
 import { triggerFeltTine } from "./synth/felt-tine";
 import { createReedAir, type ReedAir } from "./synth/reed-air";
+import { pickNearestSample, triggerSampledOneShot, triggerSampledSustained, type SampleVoiceOptions } from "./synth/sampler";
 import {
-  createSilkPluckBank, holdParam, type SilkPluckBank, type SynthVoice,
+  createSilkPluckBank, holdParam, SILK_PCM_BUDGET_BYTES, type SilkPluckBank, type SynthVoice,
 } from "./synth/silk-pluck";
 import {
   BONSHO_HZ, ONE_THIRD_SEC, RIN_MAX_SEC, RIN_ROOTS, createStruckBronzeBank, triggerOneThird as triggerOneThirdVoice,
@@ -56,12 +58,8 @@ export function daySeed(d: Date): number {
 export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
-/**
- * The music's output trim (Phase 2A-C calibration): +5.1 dB, on top of the bus's retired 0.63 legacy trim
- * (+4.0 dB), so over 180–240 s the music alone reads ≈ −23.8 LUFS, the harbour with its music ≈ −23.1 LUFS, and the
- * music sits ≈ +7.8 LU over the calm ambience.
- */
-export const DEFAULT_MASTER_GAIN = 1.8;
+/** Common trim for the music bus and any individually routed layers. */
+export const DEFAULT_MASTER_GAIN = 2.46;
 /** The director is polled this far ahead of the audio clock. */
 export const MUSIC_LOOKAHEAD_SEC = 1.5;
 /** Notes due sooner than this are dropped (never played late). */
@@ -108,19 +106,22 @@ export interface MusicStateInput {
   deepAttention?: number;
 }
 
-/** One voice's trigger: plays `note` at `at` (`hz`, already on the lattice) into `destination`. */
+/** One voice's trigger: plays `note` at `at` (`hz`, already tuned) into `destination`. */
 export type MusicVoiceTrigger = (
   ac: BaseAudioContext, at: number, hz: number, note: ScheduledNote, destination: AudioNode,
 ) => SynthVoice | null;
 
 export interface MusicOptions {
+  readonly hybrid?: HybridSampleStore | null;
+  readonly ledger?: HybridLedger | null;
+  layers?: Partial<Record<MusicLayerName, AudioNode>>;
   /** No timers: the caller drives step(); the silk bank is baked at once (offline renders). */
   manual?: boolean;
   /** The engine's one voice pool: every one-shot is admitted to its "music" lane. */
   voices?: VoicePool;
   /** Layer B started or stopped singing (the ambience's 561 Hz pocket follows). */
   onPhraseActive?: (active: boolean, at: number) => void;
-  /** Every note handed to a voice (renders, probes). */
+  /** Every score note successfully admitted (renders, probes). */
   onNote?: (note: ScheduledNote) => void;
   /** The "now sounding" label changed. */
   onNowSounding?: (label: string) => void;
@@ -198,9 +199,20 @@ export interface MusicVoiceMeta {
 type BakeableBank = Pick<BakedVoiceBank<unknown>, "work" | "bakeAllSync">;
 
 export class Music {
+  /** A replacement on the same bus finishes the outgoing player's fade before scheduling new notes. */
+  private static readonly fading = new WeakMap<AudioNode, () => void>();
   readonly director: MusicDirector;
   readonly musicOut: GainNode;
+  private readonly layerOut: Partial<Record<MusicLayerName, GainNode>> = {};
   private readonly silk: SilkPluckBank;
+  private readonly hybrid: HybridSampleStore | null;
+  private unsubscribeHybrid: (() => void) | null = null;
+  private readonly ledger: HybridLedger | null;
+  private readonly ledgerKey = Symbol("music-pcm");
+  private silkReleased = false;
+  private readonly pinnedKoto = new Set<string>();
+  private hybridPrefetched = false;
+  private pauseEpoch = 0;
   private readonly bronze: BakedVoiceBank<StruckBronzeOptions> | null;
   private readonly bakeQueue: readonly BakeableBank[];
   private readonly pink: AudioBuffer | null;
@@ -219,6 +231,8 @@ export class Music {
   private paused = false;
   private pausedAt: number | null = null;
   private disposed = false;
+  private finishFade: (() => void) | null = null;
+  private disposePromise: Promise<void> | null = null;
   private baked = false;
   private bakeIndex = 0;
   private phraseActive: boolean | null = null;
@@ -233,10 +247,11 @@ export class Music {
 
   constructor(
     private readonly ac: BaseAudioContext,
-    destination: AudioNode,
+    private readonly destination: AudioNode,
     seed: number,
     private readonly options: MusicOptions = {},
   ) {
+    Music.fading.get(destination)?.();
     this.manual = !!options.manual;
     this.masterGain = Math.max(0, num(options.masterGain, DEFAULT_MASTER_GAIN));
     this.kentoEnabled = !!options.kentoEnabled;
@@ -249,8 +264,25 @@ export class Music {
     this.musicOut = ac.createGain();
     this.musicOut.gain.value = this.masterGain;
     this.musicOut.connect(destination);
+    for (const layer of ["pad", "lead", "accomp", "bass"] as const) {
+      const input = options.layers?.[layer];
+      if (!input) continue;
+      const output = ac.createGain();
+      output.gain.value = this.masterGain;
+      output.connect(input);
+      this.layerOut[layer] = output;
+    }
 
     this.silk = createSilkPluckBank(ac, seed);
+    this.hybrid = options.hybrid ?? null;
+    this.ledger = options.ledger ?? null;
+    if (this.manual && this.hybrid?.manifest) this.hybrid.materialize(this.allKotoIds());
+    this.checkKotoSwap();
+    if (!this.silkReleased) this.syncLedger();
+    if (this.manual && this.hybrid?.manifest) {
+      const rest = this.hybrid.entries().filter((e) => e.tier === "c" && e.kind !== "koto");
+      this.hybrid.materialize(rest.map((e) => e.id));
+    }
     let marimba: BakedVoiceBank<WoodMarimbaOptions> | null = null;
     try { marimba = createWoodMarimbaBank(ac); } catch { /* a minimal context: the voice stays silent */ }
     let water: BakedVoiceBank<WaterHarpOptions> | null = null;
@@ -262,6 +294,7 @@ export class Music {
       .filter((b): b is BakeableBank => b !== null);
     if (this.manual) {
       for (const bank of this.bakeQueue) {
+        if (bank === this.silk && this.silkReleased) continue;
         try { bank.bakeAllSync(); } catch { /* a context without buffers: the live stand-in plays instead */ }
       }
       this.baked = true;
@@ -270,34 +303,119 @@ export class Music {
     try { pink = sharedPinkBuffer(ac); } catch { /* a context without buffers: the flute and baren bring their own */ }
     this.pink = pink;
     let reed: ReedAir | null = null;
-    try { reed = createReedAir(ac, this.musicOut, seed); } catch { /* a minimal context: no air, the cells still sing */ }
+    try { reed = createReedAir(ac, this.layerOut.pad ?? this.musicOut, seed); } catch { /* a minimal context: no air, the cells still sing */ }
     this.reed = reed;
 
     const noise = pink ?? undefined;
     const silk = this.silk;
-    this.registerVoice("silkPluck", (_ac, at, hz, n, dest) =>
-      silk.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.silkPluck, ...(n.orn ? { orn: n.orn } : {}), destination: dest }),
-    { bytes: () => silk.bytes, dispose: () => silk.dispose() });
-    this.registerVoice("feltTine", (a, at, hz, n, dest) =>
-      triggerFeltTine(a, at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.feltTine, ...(n.orn ? { orn: n.orn } : {}), destination: dest }));
-    this.registerVoice("bambooFlute", (a, at, hz, n, dest) =>
+    this.registerVoice("silkPluck", this.withSamples("koto", {
+      gainScale: 1.00, lpHz: 2100, lpVelHz: 1400, attackSec: 0.075, releaseSec: 0.34, bodyTapDb: -7, bodyTapSec: 0.017,
+    }, (_ac, at, hz, n, dest) => this.silkReleased ? null :
+      silk.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.silkPluck, ...(n.orn ? { orn: n.orn } : {}), destination: dest })),
+    { bytes: () => silk.bytes, dispose: () => { if (!this.silkReleased) silk.dispose(); } });
+    this.registerVoice("feltTine", this.withSamples("piano", {
+      gainScale: 1.44, lpHz: 1650, lpVelHz: 1100, attackSec: 0.095, releaseSec: 0.42, bodyTapDb: -7, bodyTapSec: 0.021,
+    }, (a, at, hz, n, dest) =>
+      triggerFeltTine(a, at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.feltTine, ...(n.orn ? { orn: n.orn } : {}), destination: dest })));
+    this.registerVoice("bambooFlute", this.withSamples("flute", {
+      gainScale: 1.72, lpHz: 2400, lpVelHz: 1200, attackSec: 0.22, releaseSec: 0.30, bodyTapDb: -7, bodyTapSec: 0.023,
+    }, (a, at, hz, n, dest) =>
       triggerBambooFlute(a, at, hz, n.dur, n.vel, {
         pan: n.pan ?? VOICE_PAN.bambooFlute, ...(n.orn ? { orn: n.orn } : {}), destination: dest, ...(noise ? { noiseBuffer: noise } : {}),
-      }));
+        ...(n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
+      })));
     this.registerVoice("baren", (a, at, _hz, n, dest) => triggerBaren(a, dest, at, { gain: n.vel, ...(noise ? { noiseBuffer: noise } : {}) }));
     this.registerVoice("warmBass", (a, at, hz, n, dest) =>
-      triggerWarmBass(a, at, hz, n.dur, n.vel, { destination: dest }));
+      triggerWarmBass(a, at, hz, n.dur, n.vel, { mode: n.layer === "bass" || n.dur >= 1.5 ? "drone" : "pluck", destination: dest }));
     this.registerVoice("woodMarimba", (_a, at, hz, n, dest) =>
       marimba ? marimba.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.woodMarimba, destination: dest }) : null,
     { bytes: () => marimba?.bytes ?? 0, dispose: () => { marimba?.dispose(); } });
     this.registerVoice("waterHarp", (_a, at, hz, n, dest) =>
       water ? water.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.waterHarp, destination: dest }) : null,
     { bytes: () => water?.bytes ?? 0, dispose: () => { water?.dispose(); } });
-    this.registerVoice("struckBronze", (_a, at, hz, n, dest) =>
-      bronze ? bronze.trigger(at, hz, n.dur, n.vel, { kind: "rin", pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null,
+    this.registerVoice("struckBronze", this.withSamples("bell", {
+      gainScale: 0.76, lpHz: 3000, lpVelHz: 1500, attackSec: 0.030, releaseSec: 0.42, bodyTapDb: -7, bodyTapSec: 0.015,
+    }, (_a, at, hz, n, dest) =>
+      bronze ? bronze.trigger(at, hz, n.dur, n.vel, { kind: "rin", pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null),
     { bytes: () => bronze?.bytes ?? 0, dispose: () => { bronze?.dispose(); } });
 
-    if (!this.manual) this.timer = window.setInterval(() => this.tick(), TICK_MS);
+    if (this.hybrid?.subscribe) {
+      this.unsubscribeHybrid = this.hybrid.subscribe((_id, entry) => {
+        if (!this.disposed && entry.kind === "koto") this.checkKotoSwap();
+      });
+    }
+    if (!this.manual) {
+      this.timer = window.setInterval(() => this.tick(), TICK_MS);
+      // Let the controller reconcile a hidden or suspended context before starting any downloads.
+      if (this.hybrid) queueMicrotask(() => this.prefetchHybrid());
+    }
+  }
+
+  private withSamples(
+    kind: Exclude<HybridKind, "nature">, settings: Omit<SampleVoiceOptions, "destination">, fallback: MusicVoiceTrigger,
+  ): MusicVoiceTrigger {
+    const store = this.hybrid;
+    if (!store) return fallback;
+    const trigger = kind === "flute" ? triggerSampledSustained : triggerSampledOneShot;
+    return (a, at, hz, n, dest) => {
+      const hit = pickNearestSample(store.entries(kind), store, n.midi, 12);
+      if (hit) {
+        const basePan = n.pan ?? VOICE_PAN[n.voice] ?? 0;
+        const voice = trigger(a, hit.buffer, hit.entry, at, n.midi, n.dur, n.vel, {
+          ...settings, destination: dest, freqHz: hz, pan: Math.max(-0.55, Math.min(0.55, basePan * 1.45)),
+          ...(kind !== "bell" && (n.orn === "s" || n.orn === "p" || n.orn === "h") ? { orn: n.orn } : {}),
+          ...(kind === "flute" && n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
+        });
+        if (voice) return voice;
+      }
+      return fallback(a, at, hz, n, dest);
+    };
+  }
+
+  private prefetchHybrid(): void {
+    const store = this.hybrid;
+    if (this.disposed || this.paused || this.manual || this.hybridPrefetched || !store) return;
+    this.hybridPrefetched = true;
+    const epoch = this.pauseEpoch;
+    void store.prefetchTier("c").then(() => {
+      if (this.disposed) return;
+      this.checkKotoSwap();
+      if (this.paused || epoch !== this.pauseEpoch) {
+        this.hybridPrefetched = false;
+        if (!this.paused) this.prefetchHybrid();
+      }
+    });
+  }
+
+  private allKotoIds(): string[] {
+    return (this.hybrid?.entries("koto") ?? []).map((e) => e.id);
+  }
+
+  private checkKotoSwap(): void {
+    const store = this.hybrid;
+    if (!store || this.silkReleased) return;
+    const ids = this.allKotoIds();
+    if (!ids.length || !ids.every((id) => store.get(id) !== null)) return;
+    for (const id of ids) {
+      store.setPinned(id, true);
+      this.pinnedKoto.add(id);
+    }
+    this.silk.dispose();
+    this.silkReleased = true;
+    this.syncLedger();
+  }
+
+  private syncLedger(): void {
+    if (!this.ledger || this.disposed) return;
+    // The silk ceiling is fractional in bytes. The ledger only accepts integers.
+    const reserve = this.silkReleased ? Math.ceil(MUSIC_PCM_BUDGET_BYTES - SILK_PCM_BUDGET_BYTES) : MUSIC_PCM_BUDGET_BYTES;
+    if (this.ledger.reserveExternal(this.ledgerKey, reserve) || !this.hybrid) return;
+    // A returning score can find its headroom occupied by unpinned samples from an earlier visit.
+    for (const { id } of this.hybrid.entries()) {
+      if (this.pinnedKoto.has(id) || !this.hybrid.get(id)) continue;
+      this.hybrid.evict(id);
+      if (this.ledger.reserveExternal(this.ledgerKey, reserve)) break;
+    }
   }
 
   /** PCM held: every registered voice's (the baked silk roots, Phase 2B's banks) and the shared pink buffer. */
@@ -316,6 +434,7 @@ export class Music {
   set(partial: MusicStateInput): void {
     for (const [k, v] of Object.entries(partial)) if (v !== undefined) (this.raw as Record<string, unknown>)[k] = v;
     this.state = directorInput(this.raw);
+    if (!this.manual && !this.polled) this.step();
   }
 
   /** Phase 2B: more movements for the director. */
@@ -349,7 +468,7 @@ export class Music {
     }, this.musicOut) ?? null, t, 0.5, 1, null);
   }
 
-  /** Phase 3's recovery One Third (F♯6): a delicate live beating pair on the music bus, 0 B PCM. */
+  /** Recovery bloom on the ceremonial lane, 0 B PCM. */
   triggerOneThird(at = this.ac.currentTime, destination?: AudioNode): SynthVoice | null {
     if (this.disposed || this.paused) return null;
     const t = Math.max(at, this.ac.currentTime);
@@ -402,7 +521,7 @@ export class Music {
       const midi = this.clock.snap(m), t = t0 + 0.32 * i;
       const n: ScheduledNote = { t, dur: 1.2, voice, midi, vel: vel * (i ? 0.85 : 1), pan: p, isForeground: false, movement: "", cellId: `civic-${kind}` };
       let h: SynthVoice | null;
-      try { h = fn(this.ac, t, midiToLatticeHz(midi), n, this.musicOut); } catch { h = null; }
+      try { h = fn(this.ac, t, midiToHz(midi), n, this.musicOut); } catch { h = null; }
       this.admit(h, t, n.dur, CIVIC_RIPPLE_PRIORITY, null);
     });
   }
@@ -415,6 +534,7 @@ export class Music {
   /** The scheduler: poll the director 1.5 s ahead of the audio clock and play what falls due. */
   step(): void {
     if (this.disposed || this.paused) return;
+    this.checkKotoSwap();
     const now = this.ac.currentTime;
     const to = now + MUSIC_LOOKAHEAD_SEC;
     // no catch-up: a late tick starts from now, never replays what it missed; the first poll (and the first
@@ -435,9 +555,9 @@ export class Music {
       if (sig !== this.airSig) {
         this.airSig = sig;
         this.reed.setTarget({
-          active: res.air.active, freqsHz: res.air.midis.map(midiToLatticeHz), gain: res.air.gain,
+          active: res.air.active, freqsHz: res.air.midis.map(midiToHz), gain: res.air.gain,
           darkness: res.air.darkness, transitionSec: res.air.transitionSec,
-        }, at);
+        }, Math.max(at, res.frame.chord?.startedAt ?? at));
       }
       this.reed.update(now, 4);
     }
@@ -445,10 +565,11 @@ export class Music {
     // Kentō follows the director only when enabled (Phase 3); otherwise it holds whatever setKentoCents set (0)
     if (this.kentoEnabled) this.followKento(res.air.kento, now, at);
 
-    if (res.phraseActive !== this.phraseActive) {
-      this.phraseActive = res.phraseActive;
-      this.reed?.setMelodyActive(res.phraseActive, at);
-      this.options.onPhraseActive?.(res.phraseActive, at);
+    const active = res.phraseActive && this.melodyAt(at);
+    if (active !== this.phraseActive) {
+      this.phraseActive = active;
+      this.reed?.setMelodyActive(active, at);
+      this.options.onPhraseActive?.(active, at);
     }
 
     if (res.nowSounding !== this.label) {
@@ -463,6 +584,7 @@ export class Music {
   pause(): void {
     if (this.disposed || this.paused) return;
     this.paused = true;
+    this.pauseEpoch++;
     this.pausedAt = Date.now();
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     this.reed?.pause();
@@ -482,6 +604,7 @@ export class Music {
   resume(): void {
     if (this.disposed || !this.paused) return;
     this.paused = false;
+    this.prefetchHybrid();
     const now = this.ac.currentTime;
     if (this.pausedAt !== null && Date.now() - this.pausedAt > MUSIC_RESUME_RESET_MS && this.polled) {
       // a long hidden gap: open with a fresh, gentle hanko rather than whatever was planned
@@ -495,38 +618,90 @@ export class Music {
     }
     this.pausedAt = null;
     this.reed?.resume();
-    if (!this.manual && !this.timer) this.timer = window.setInterval(() => this.tick(), TICK_MS);
+    if (!this.manual && !this.timer) {
+      this.timer = window.setInterval(() => this.tick(), TICK_MS);
+      if (!this.polled) this.step(); // the first feed may have arrived while suspended
+    }
   }
 
-  /** Fade out (unless `fade` is false: engine teardown, a hidden tab), then release. */
+  /** Fade out (15 ms) or disconnect all music outputs (main + per-layer) when a replacement score opens the gate. */
+  silence(immediate = false): void {
+    const outputs = [this.musicOut, ...Object.values(this.layerOut)];
+    if (immediate) {
+      for (const output of outputs) { try { output.disconnect(); } catch { /* ignore */ } }
+      return;
+    }
+    const now = this.ac.currentTime;
+    for (const output of outputs) {
+      try {
+        holdParam(output.gain, now);
+        output.gain.linearRampToValueAtTime(0, now + 0.015);
+      } catch { /* ignore */ }
+    }
+    setTimeout(() => {
+      for (const output of outputs) { try { output.disconnect(); } catch { /* ignore */ } }
+    }, 20);
+  }
+
+  /** Fade out when running, or finish immediately on teardown, suspended context, replacement or a second call with fade=false. */
   async dispose(fade = true): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed) {
+      if (!fade) this.finishFade?.();
+      return this.disposePromise ?? undefined;
+    }
     this.disposed = true;
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     if (this.phraseActive) this.options.onPhraseActive?.(false, this.ac.currentTime);
-    if (fade) {
+    if (fade && this.ac.state === "running") {
       const now = this.ac.currentTime;
-      try {
-        holdParam(this.musicOut.gain, now);
-        this.musicOut.gain.linearRampToValueAtTime(0, now + 0.8);
-      } catch { /* ignore */ }
-      await new Promise((r) => setTimeout(r, 900));
+      for (const output of [this.musicOut, ...Object.values(this.layerOut)]) {
+        try {
+          holdParam(output.gain, now);
+          output.gain.linearRampToValueAtTime(0, now + 0.8);
+        } catch { /* ignore */ }
+      }
+      this.disposePromise = new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.finishFade = null;
+          if (Music.fading.get(this.destination) === finish) Music.fading.delete(this.destination);
+          this.disconnect();
+          resolve();
+        };
+        const timer = setTimeout(finish, 900);
+        this.finishFade = finish;
+        Music.fading.set(this.destination, finish);
+      });
+      return this.disposePromise;
     }
+    this.disconnect();
+  }
+
+  private disconnect(): void {
     for (const h of this.held) this.release(h);
     this.held.clear();
     this.reed?.dispose();
     for (const m of this.metas.values()) { try { m.dispose?.(); } catch { /* ignore */ } }
     this.metas.clear();
-    try { this.musicOut.disconnect(); } catch { /* ignore */ }
+    this.unsubscribeHybrid?.();
+    this.unsubscribeHybrid = null;
+    for (const id of this.pinnedKoto) this.hybrid?.setPinned(id, false);
+    this.pinnedKoto.clear();
+    this.ledger?.releaseExternal(this.ledgerKey);
+    for (const output of [this.musicOut, ...Object.values(this.layerOut)]) {
+      try { output.disconnect(); } catch { /* ignore */ }
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------
 
   private tick(): void {
     if (!this.baked) {
+      this.checkKotoSwap();
       const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
       const t0 = now();
       while (this.bakeIndex < this.bakeQueue.length) {
+        if (this.silkReleased && this.bakeQueue[this.bakeIndex] === this.silk) { this.bakeIndex++; continue; }
         const left = BAKE_SLICE_MS - (now() - t0);
         if (left <= 0) break;
         // one failing bank (its live stand-in plays instead) never abandons the banks after it
@@ -560,10 +735,23 @@ export class Music {
   private play(n: ScheduledNote): void {
     const trigger = this.triggers.get(n.voice);
     if (!trigger) return;
-    this.options.onNote?.(n);
     let h: SynthVoice | null;
-    try { h = trigger(this.ac, n.t, midiToLatticeHz(n.midi), n, this.musicOut); } catch { h = null; }
-    this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1, n);
+    const output = n.layer === "A" ? this.layerOut.pad
+      : n.layer === "B1" ? this.layerOut.accomp
+      : n.layer === "bass" || n.voice === "warmBass" ? this.layerOut.bass
+      : n.layer === "B2" || n.voice === "bambooFlute" ? this.layerOut.lead : undefined;
+    const priority = n.layer === "B2" ? 1.8 : n.layer === "bass" ? 1.6
+      : n.layer === "B1" ? 1.1 : n.layer === "C" ? 0.8 : 1;
+    try { h = trigger(this.ac, n.t, midiToHz(n.midi), n, output ?? this.musicOut); } catch { h = null; }
+    if (this.admit(h, n.t, n.dur, priority, n)) this.options.onNote?.(n);
+  }
+
+  /** A planned melody may have missed admission, been stolen, or exhausted its sample. */
+  private melodyAt(at: number): boolean {
+    for (const { note, handle, pooled } of this.held) {
+      if (note?.isForeground && !pooled?.released && note.t <= at && at < Math.min(note.t + note.dur, handle.stopAt)) return true;
+    }
+    return false;
   }
 
   /** Into the shared pool (the music lane unless told otherwise); a voice the pool refuses is stopped at once. */
@@ -599,6 +787,10 @@ export class Music {
 
   /** Forget voices that have ended (or that the pool has released). */
   private prune(now: number): void {
-    for (const h of this.held) if (h.handle.stopAt < now - 1 || h.pooled?.released) this.held.delete(h);
+    for (const h of this.held) {
+      if (h.handle.stopAt >= now - 1 && !h.pooled?.released) continue;
+      if (h.pooled && !h.pooled.released) this.options.voices?.release(h.pooled);
+      this.held.delete(h);
+    }
   }
 }

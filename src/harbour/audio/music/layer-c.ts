@@ -1,17 +1,17 @@
 /**
  * Layer C: grounded counter-gestures between the phrases — koi-lagoon ripples on the water harp (more of them
  * near the Stroll Garden) and sparse silk harmonics (written D4–A5, sounding D5–A6) — as a Poisson stream that thins under the melody and
- * carries the room across silent valleys.
+ * carries the room across valleys.
  *
  * PURE: no Web Audio, no DOM. Deterministic from the seed and the poll windows.
  */
 
 import { streamRng, type Rng } from "../engine/rng";
-import { nearestRel, relOfMidi, snapToScale, type FramePhase, type HarmonicFrame } from "./music-clock";
+import { nearestRel, relOfMidi, snapToChordOrScale, snapToScale, type FramePhase, type HarmonicFrame } from "./music-clock";
 import type { ScheduledNote } from "./score-kit";
 
 export interface LayerCOptions {
-  /** Events per second during ma (default 0.085, about 5 a minute). */
+  /** Events per second during ma (default 0.055, about 3 a minute). */
   baseRate?: number;
 }
 
@@ -27,9 +27,9 @@ export interface LayerCContext {
   unavailable?: boolean;
 }
 
-export const LAYER_C_RATE = 0.085;
-/** Rate multiplier per phase: thin under the melody, fuller across the silent valleys. */
-export const LAYER_C_PHASE_RATE: Readonly<Record<FramePhase, number>> = { ma: 1, jo: 0.3, ha: 0.3, kyu: 0.3, valley: 1.4 };
+export const LAYER_C_RATE = 0.055;
+/** Rate multiplier per phase: thin under the melody, fuller across the valleys. */
+export const LAYER_C_PHASE_RATE: Readonly<Record<FramePhase, number>> = { ma: 1, jo: 0.25, ha: 0.25, kyu: 0.25, valley: 1.25 };
 /** A poll this far past the last one starts fresh (no catch-up burst). */
 export const LAYER_C_JUMP_SEC = 30;
 /** The water harp's ripples (MIDI, sounding). */
@@ -87,10 +87,13 @@ export class LayerCPlanner {
   }
 
   private pitch(lo: number, hi: number, ctx: LayerCContext, chord: boolean): number {
-    const { scale, avoid, chordTones } = ctx.frame;
+    const { scale, avoid, chordTones, tonicMidiPc } = ctx.frame;
     let m = lo + this.rng() * (hi - lo);
     if (chord && chordTones.length > 0) m = nearestRel(m, relOfMidi(chordTones[Math.floor(this.rng() * chordTones.length)]));
-    return fold(snapToScale(fold(m, lo, hi), scale, avoid), lo, hi);
+    const snapped = tonicMidiPc === 2 && !ctx.frame.chord
+      ? snapToScale(m, scale, avoid)
+      : snapToChordOrScale(m, tonicMidiPc, scale, ctx.frame.chord?.pcs, avoid);
+    return fold(snapped, lo, hi);
   }
 
   private event(t: number, ctx: LayerCContext, out: ScheduledNote[]): void {
@@ -99,24 +102,24 @@ export class LayerCPlanner {
     const movement = ctx.frame.movement ?? "garden";
     const water = r() * (0.65 * gw + 0.35) < 0.65 * gw;
     if (water) {
-      const n = ctx.reduced ? 1 : 1 + Math.floor(r() * 3);
+      const n = ctx.reduced || r() < 0.85 ? 1 : 2;
       const pan = ctx.gardenPan ?? 0.34;
       let at = t;
       for (let i = 0; i < n; i++) {
         if (i > 0) at += 0.18 + r() * 0.44;
         out.push({
           t: at, dur: 0.9, voice: "waterHarp", midi: this.pitch(LAYER_C_WATER_RANGE[0], LAYER_C_WATER_RANGE[1], ctx, r() < 0.5), vel: (0.18 + r() * 0.1) * ctx.velScale,
-          pan: Math.max(-1, Math.min(1, pan + (r() - 0.5) * 0.28)), isForeground: false, movement, cellId: "layer-c-water",
+          pan: Math.max(-1, Math.min(1, pan + (r() - 0.5) * 0.28)), isForeground: false, layer: "C", movement, cellId: "layer-c-water",
         });
       }
     } else {
-      const n = ctx.reduced || r() < 0.6 ? 1 : 2;
+      const n = ctx.reduced || r() < 0.90 ? 1 : 2;
       let at = t;
       for (let i = 0; i < n; i++) {
         if (i > 0) at += 0.9 + r() * 0.9;
         out.push({
           t: at, dur: 2.2, voice: "silkPluck", midi: this.pitch(LAYER_C_HARM_RANGE[0], LAYER_C_HARM_RANGE[1], ctx, false), vel: (0.14 + r() * 0.08) * ctx.velScale,
-          orn: "h", pan: -0.42 + r() * 0.24, isForeground: false, movement, cellId: "layer-c-harm",
+          orn: "h", pan: -0.42 + r() * 0.24, isForeground: false, layer: "C", movement, cellId: "layer-c-harm",
         });
       }
     }

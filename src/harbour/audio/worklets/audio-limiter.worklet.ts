@@ -46,9 +46,9 @@ export class LookaheadLimiter {
   private envelope = 1;
   private boxIndex = 0;
   private boxSum: number;
-  private channelDelays: Float32Array[] = [];
-  private sampleScratch = new Float32Array(0);
-  private delayWriteIndex = 0;
+  private delays: Float32Array[] = [];
+  private scratch = new Float32Array(0);
+  private delayPos = 0;
 
   constructor(sampleRate = LIMITER_DEFAULT_SAMPLE_RATE, options: LookaheadLimiterOptions = {}) {
     const rate = Number.isFinite(sampleRate) && sampleRate > 0
@@ -75,6 +75,11 @@ export class LookaheadLimiter {
     this.boxSum = this.lookaheadSamples;
   }
 
+  /** Once the tail is out, both the envelope and its moving average must have recovered. */
+  get isIdle(): boolean {
+    return this.envelope >= 0.99999 && this.boxSum >= 0.9999 * this.lookaheadSamples;
+  }
+
   reset(): void {
     this.minHead = 0;
     this.minTail = 0;
@@ -84,8 +89,8 @@ export class LookaheadLimiter {
     this.boxRing.fill(1);
     this.boxIndex = 0;
     this.boxSum = this.lookaheadSamples;
-    this.delayWriteIndex = 0;
-    for (const delay of this.channelDelays) {
+    this.delayPos = 0;
+    for (const delay of this.delays) {
       delay.fill(0);
     }
   }
@@ -134,7 +139,7 @@ export class LookaheadLimiter {
     }
     const lookahead = this.lookaheadSamples;
     const minCapacity = this.minCapacity;
-    const sampleScratch = this.sampleScratch;
+    const scratch = this.scratch;
     let frameIndex = this.sampleIndex;
 
     for (let frame = 0; frame < frameCount; frame += 1, frameIndex += 1) {
@@ -151,7 +156,7 @@ export class LookaheadLimiter {
           const value = primaryInput[frame];
           if (Number.isFinite(value)) sample = value;
         }
-        sampleScratch[channelIndex] = sample;
+        scratch[channelIndex] = sample;
         const magnitude = sample < 0 ? -sample : sample;
         if (magnitude > peak) peak = magnitude;
       }
@@ -191,11 +196,11 @@ export class LookaheadLimiter {
       if (!(gain > 0)) gain = 0;
       else if (gain > 1) gain = 1;
 
-      const writeIndex = this.delayWriteIndex;
+      const writeIndex = this.delayPos;
       for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-        const delay = this.channelDelays[channelIndex];
+        const delay = this.delays[channelIndex];
         const delayed = delay[writeIndex];
-        delay[writeIndex] = sampleScratch[channelIndex];
+        delay[writeIndex] = scratch[channelIndex];
         if (channelIndex < outputChannelCount) {
           const output = outputChannels[channelIndex];
           if (output && frame < output.length) {
@@ -206,7 +211,7 @@ export class LookaheadLimiter {
           }
         }
       }
-      this.delayWriteIndex = writeIndex + 1 >= lookahead ? 0 : writeIndex + 1;
+      this.delayPos = writeIndex + 1 >= lookahead ? 0 : writeIndex + 1;
     }
 
     this.sampleIndex = frameIndex;
@@ -217,11 +222,11 @@ export class LookaheadLimiter {
   }
 
   private ensureChannelState(channelCount: number): void {
-    while (this.channelDelays.length < channelCount) {
-      this.channelDelays.push(new Float32Array(this.lookaheadSamples));
+    while (this.delays.length < channelCount) {
+      this.delays.push(new Float32Array(this.lookaheadSamples));
     }
-    if (this.sampleScratch.length < channelCount) {
-      this.sampleScratch = new Float32Array(channelCount);
+    if (this.scratch.length < channelCount) {
+      this.scratch = new Float32Array(channelCount);
     }
   }
 }
@@ -246,6 +251,9 @@ const ProcessorBase: ProcessorBaseConstructor =
         }
       };
 
+const silence: Float32Array[] = [];
+const hasFrames = (channel: Float32Array) => channel?.length > 0;
+
 export class PharosLookaheadLimiterProcessor extends ProcessorBase {
   private readonly limiter: LookaheadLimiter;
   /** Samples left to drain from the lookahead delay line after upstream input stops. */
@@ -264,40 +272,14 @@ export class PharosLookaheadLimiterProcessor extends ProcessorBase {
     const output = outputs?.[0];
     if (!output || output.length === 0) return true;
 
-    let hasOutput = false;
-    let outputFrameCount = 0;
-    for (let index = 0; index < output.length; index += 1) {
-      const channel = output[index];
-      if (channel && channel.length > 0) {
-        hasOutput = true;
-        if (channel.length > outputFrameCount) outputFrameCount = channel.length;
-      }
-    }
-    if (!hasOutput) return true;
-
-    let hasInput = false;
-    if (input && input.length > 0) {
-      for (let index = 0; index < input.length; index += 1) {
-        const channel = input[index];
-        if (channel && channel.length > 0) {
-          hasInput = true;
-          break;
-        }
-      }
-    }
-
-    if (!hasInput) {
-      if (this.drainRemaining > 0) {
-        // Feed implicit zeros through the limiter so the 2.5 ms lookahead tail
-        // leaves the delay line while the envelope releases smoothly.
-        this.limiter.process([], output);
-        this.drainRemaining -= outputFrameCount;
-        if (this.drainRemaining < 0) this.drainRemaining = 0;
+    if (!input?.some(hasFrames)) {
+      if (this.drainRemaining > 0 || !this.limiter.isIdle) {
+        this.limiter.process(silence, output);
+        let frames = 0;
+        for (let i = 0; i < output.length; i++) frames = Math.max(frames, output[i]?.length ?? 0);
+        this.drainRemaining = Math.max(0, this.drainRemaining - frames);
       } else {
-        for (let index = 0; index < output.length; index += 1) {
-          const channel = output[index];
-          if (channel && channel.length > 0) channel.fill(0);
-        }
+        for (let i = 0; i < output.length; i++) output[i]?.fill(0);
       }
       return true;
     }

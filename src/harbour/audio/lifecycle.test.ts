@@ -2,7 +2,7 @@
 import type { ServiceMap, Services } from "../engine/services";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
-import { Ambience, type AmbienceInputs } from "./ambience";
+import { Ambience, ONRAMP, type AmbienceInputs } from "./ambience";
 import { ClipBank } from "./bank";
 import { AudioBeds } from "./beds/audio-beds";
 import type { ClipKind } from "./dsp";
@@ -14,12 +14,12 @@ import { CLOSE_AFTER_MS, getSoundController, STOP_FADE_MS, TRIM_AFTER_MS, type S
 class AudioParamStub {
   value: number;
   constructor(v = 0) { this.value = v; }
-  setValueAtTime = vi.fn();
-  linearRampToValueAtTime = vi.fn();
-  exponentialRampToValueAtTime = vi.fn();
-  setTargetAtTime = vi.fn();
-  cancelScheduledValues = vi.fn();
-  setValueCurveAtTime = vi.fn();
+  setValueAtTime(..._args: unknown[]) { return this; }
+  linearRampToValueAtTime(..._args: unknown[]) { return this; }
+  exponentialRampToValueAtTime(..._args: unknown[]) { return this; }
+  setTargetAtTime(..._args: unknown[]) { return this; }
+  cancelScheduledValues(..._args: unknown[]) { return this; }
+  setValueCurveAtTime(..._args: unknown[]) { return this; }
 }
 
 class AudioNodeStub {
@@ -47,7 +47,7 @@ class AudioNodeStub {
   disconnect = vi.fn();
   start = vi.fn();
   stop = vi.fn();
-  setPeriodicWave = vi.fn();
+  setPeriodicWave() {}
   connect<T>(node: T): T { return node; }
 }
 
@@ -144,10 +144,12 @@ afterEach(async () => {
 describe("harbour sound: the scheduler on the beds", () => {
   it("surf size, period and the beds' sea follow all four sea states independently of DEWS", () => {
     const sizes: number[] = [], periods: number[] = [];
+    const now = 19; // beyond even the latest seeded calm arrival
     for (const state of SEA_STATES) {
       const sea: AmbienceInputs["sea"] = [state.amp, state.chop, state.caps, state.bands];
       const calm = scene({ sea, seaAvailable: true, storm: 0, wind: 0, rain: 0 });
       const storm = scene({ sea, seaAvailable: true, storm: 1, wind: 1, rain: 1, precipGate: 1 });
+      calm.ac.currentTime = storm.ac.currentTime = now;
       calm.amb.step(); storm.amb.step();
       const surf = (s: typeof calm) => s.play.mock.calls.filter(([k]) => k === "shore" || k === "reef");
       expect(surf(storm)).toEqual(surf(calm));
@@ -155,17 +157,43 @@ describe("harbour sound: the scheduler on the beds", () => {
       expect(sea0(storm)).toEqual(sea0(calm));
       expect(storm.graph.next.wave).toBe(calm.graph.next.wave);
       const s = (state.amp - 0.1) / 0.75;
-      expect(calm.graph.next.wave - 10).toBeCloseTo(7.75 * (1 - 0.12 * s));
+      expect(calm.graph.next.wave - now).toBeCloseTo(7.75 * (1 - 0.12 * s));
       expect(calm.beds.mock.calls.at(-1)![0].seaAmp).toBeCloseTo(0.25 + 0.75 * s);
       // the storm reaches the beds as wind and rendered rain, never as sea
       expect(storm.beds.mock.calls.at(-1)![0]).toMatchObject({ windNow: 1, rain: 1, storm: 1 });
       sizes.push(calm.play.mock.calls.find(([k]) => k === "shore")![2]);
-      periods.push(calm.graph.next.wave - 10);
+      periods.push(calm.graph.next.wave - now);
     }
     for (let i = 1; i < sizes.length; i++) {
       expect(sizes[i]).toBeGreaterThan(sizes[i - 1]!);
       expect(periods[i]).toBeLessThan(periods[i - 1]!);
     }
+  });
+
+  it("keeps koi silent at a distance, with reduced motion, while paused and after teardown", async () => {
+    const { ac, amb } = scene({ garden: 0.14 });
+    const oscillator = vi.spyOn(ac, "createOscillator");
+    amb.triggerKoiRipple();
+    amb.set({ garden: 1, reduced: true });
+    amb.triggerKoiRipple();
+    amb.set({ reduced: false });
+    amb.pause();
+    amb.triggerKoiRipple();
+    expect(oscillator).not.toHaveBeenCalled();
+    amb.resume();
+    amb.triggerKoiRipple();
+    expect(oscillator).toHaveBeenCalledTimes(2);
+    amb.pause();
+    expect(amb.engine.voices.size).toBe(0);
+    await amb.dispose(false);
+    amb.triggerKoiRipple();
+    expect(oscillator).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes lagoon proximity to the beds independently of the nearest waterfall", () => {
+    const { amb, beds } = scene({ garden: 0.8, waterfall: 0.45, waterfallPan: -0.3, zoom: 0 });
+    amb.step();
+    expect(beds.mock.calls.at(-1)![0]).toMatchObject({ garden: 0.8, waterfall: 0.45, waterfallPan: -0.3 });
   });
 
   it("mutes analytical surf by default and when sea truth is lost, with neutral decorative laps", () => {
@@ -361,6 +389,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
     vi.stubGlobal("cancelIdleCallback", vi.fn());
     const ac = new AudioContextStub();
+    const expRamp = vi.spyOn(AudioParamStub.prototype, "exponentialRampToValueAtTime");
     const amb = new Ambience(audioContext(ac), { seed: 7, paused: true });
     ambiences.push(amb);
     const graph = amb as unknown as Graph;
@@ -370,6 +399,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(amb.engine.noiseSlices).toBe(0);
     expect(graph.beds).toBeNull();
+    const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
     ac.currentTime = 5;
     amb.step();
     amb.resume();
@@ -377,8 +407,8 @@ describe("harbour sound: the scheduler on the beds", () => {
     expect(graph.beds).toBeInstanceOf(AudioBeds);
     expect(graph.born).toBe(5);
     for (const [key, at] of Object.entries(deadlines)) expect(graph.next[key as keyof typeof deadlines]).toBeCloseTo(at + 5);
-    const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
-    expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, 5 + 1.4);
+    const fadeCalls = expRamp.mock.calls.filter((_, i) => expRamp.mock.contexts[i] === fade);
+    expect(fadeCalls).toEqual([[1, 5 + ONRAMP]]);
     for (const bed of ac.sources.filter((s) => s.loop)) expect(bed.start.mock.calls[0]![0]).toBe(5);
   });
 
@@ -896,6 +926,8 @@ describe("harbour music: its own scheduler", () => {
         expect(ac.sources).toHaveLength(previous);
         music.resume(); music.resume();
         expect(vi.getTimerCount()).toBe(1);
+        for (const source of ac.sources.slice(previous)) expect(source.start.mock.calls[0]![0]).toBeGreaterThanOrEqual(ac.currentTime);
+        previous = ac.sources.length;
       }
       await music.dispose(false);
       music.resume();
@@ -907,17 +939,19 @@ describe("harbour music: its own scheduler", () => {
   });
 
   it("never automates the music gain with the weather (the director's −2 dB shelter trim is the only one)", async () => {
+    const setTarget = vi.spyOn(AudioParamStub.prototype, "setTargetAtTime");
     const ac = new AudioContextStub(), music = new Music(audioContext(ac), new AudioNodeStub() as unknown as AudioNode, 7);
     const gain = music.musicOut.gain as unknown as AudioParamStub;
+    const gainCalls = () => setTarget.mock.calls.filter((_, i) => setTarget.mock.contexts[i] === gain);
     try {
       vi.advanceTimersByTime(1000);
-      expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(gainCalls()).toHaveLength(0);
       expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
       music.set({ storm: 1, rain: 1 });
       vi.advanceTimersByTime(1000);
       music.set({ storm: 0, rain: 0 });
       vi.advanceTimersByTime(1000);
-      expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(gainCalls()).toHaveLength(0);
       expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
     } finally { await music.dispose(false); }
   });
@@ -932,8 +966,8 @@ describe("harbour music: its own scheduler", () => {
     try {
       music.set({ hour: 10 });
       for (let t = 0; t < 120; t += 0.25) { ac.currentTime = t; music.step(); }
-      expect(amb.engine.voices.lanes.music).toBe(8);
-      expect(amb.engine.voices.cap).toBe(20);
+      expect(amb.engine.voices.lanes.music).toBe(20);
+      expect(amb.engine.voices.cap).toBe(32);
       expect(pocket.mock.calls.map((c) => c[0])).toContain(1);
       // idempotent: the pocket only moves on a change
       const levels = pocket.mock.calls.map((c) => c[0]);

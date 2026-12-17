@@ -4,7 +4,9 @@ import { LAYER_C_HARM_RANGE, LayerCPlanner, type LayerCContext } from "./layer-c
 import { CORE_MOVEMENTS } from "./movements-core";
 import { EXT_MOVEMENTS } from "./movements-ext";
 import {
-  ALLOWED_MIDI_PCS,
+  isChordTone,
+  isInKeyScale,
+  MOVEMENT_KEYS,
   LOW_REGISTER_MIDI,
   LOW_SAFE_REL,
   MODE_FINALS,
@@ -40,14 +42,16 @@ describe("extended movements: authoring", () => {
       ({ id, title, subtitle, moods, bpm, maRangeSec, chapterSec, weight, rainOnly, forbidFalls, rubato }));
     const none = { rainOnly: undefined, forbidFalls: undefined, rubato: undefined };
     expect(meta).toEqual([
-      { id: "pine-wind-mole", title: "Pine Wind on the Mole", subtitle: "Single-Mallet 5/4", moods: ["dawn", "noon"], bpm: 64, maRangeSec: [3.8, 7.5], chapterSec: [180, 300], weight: 1, ...none },
-      { id: "eight-ports", title: "Eight Ports", subtitle: "Midday 6/8", moods: ["noon"], bpm: 70, maRangeSec: [4.2, 8.2], chapterSec: [180, 320], weight: 1, ...none },
-      { id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"], bpm: 56, maRangeSec: [4.5, 9.5], chapterSec: [180, 320], weight: 1, ...none, rubato: 0.06 },
-      { id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"], bpm: 40, maRangeSec: [13, 22], chapterSec: [180, 300], weight: 1, ...none, forbidFalls: [[1, 0], [8, 7]] },
+      { id: "pine-wind-mole", title: "Pine Wind on the Mole", subtitle: "Single-Mallet 5/4", moods: ["dawn", "noon"], bpm: 64, maRangeSec: [1.6, 3.4], chapterSec: [180, 300], weight: 1, ...none },
+      { id: "eight-ports", title: "Eight Ports", subtitle: "Midday 6/8", moods: ["noon"], bpm: 70, maRangeSec: [1.5, 3.2], chapterSec: [180, 320], weight: 1, ...none },
+      { id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"], bpm: 56, maRangeSec: [2, 4.2], chapterSec: [180, 320], weight: 1, ...none, rubato: 0.06 },
+      { id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"], bpm: 40, maRangeSec: [3.8, 6.8], chapterSec: [180, 300], weight: 1, ...none, forbidFalls: [[1, 0], [8, 7]] },
     ]);
     const ids = ALL.flatMap((m) => [...m.jo, ...m.ha, ...m.kyu].map((c) => c.id));
     expect(new Set(ids).size).toBe(ids.length);
     for (const m of EXT_MOVEMENTS) {
+      expect(m.tonicMidiPc).toBe(MOVEMENT_KEYS[m.id].tonicMidiPc);
+      expect(m.leadVoice).toBe(MOVEMENT_KEYS[m.id].leadVoice);
       expect(m.jo.length, m.id).toBeGreaterThanOrEqual(3);
       expect(m.ha.length, m.id).toBeGreaterThanOrEqual(5);
       expect(m.ha.length, m.id).toBeLessThanOrEqual(6);
@@ -205,7 +209,7 @@ describe("extended movements: authoring", () => {
     expect(Math.max(...rubato)).toBeLessThanOrEqual(1 + 0.12 + 1e-9);
     expect(Math.abs(mean - 1)).toBeLessThan(0.06);
     // the arch itself: the middle of a phrase is brisker than its edges; the note into a ma and the last broaden
-    const tok = bh.jo[0]!.tokens;
+    const tok = bh.jo.find((c) => c.id === "bh-j-glow")!.tokens;
     const mid = Math.floor((tok.length - 1) / 2);
     expect(rubatoScale(tok, mid, 0.06)).toBeLessThan(1);
     expect(rubatoScale(tok, 0, 0.06)).toBeGreaterThan(1);
@@ -268,7 +272,8 @@ function run(seed: number, inputAt: (t: number) => DirectorInput, name: string):
   for (let t = 0; t < SEC; t += STEP) {
     const r = d.poll(t, t + STEP, inputAt(t));
     for (const n of r.notes) {
-      if (!d.scaleAt(n.t).includes(relOfMidi(n.midi)) || !ALLOWED_MIDI_PCS.includes(n.midi % 12)) offScale++;
+      const chord = d.chordAt(n.t);
+      if (n.voice !== "baren" && !isInKeyScale(n.midi, d.tonicAt(n.t), d.scaleAt(n.t)) && !(chord && isChordTone(n.midi, chord))) offScale++;
       notes.push(n);
     }
     airOn.push(r.air.active);
@@ -284,8 +289,8 @@ function run(seed: number, inputAt: (t: number) => DirectorInput, name: string):
   return { name, ms: performance.now() - t0, notes, plays, airOn, moods, offScale, lowSeconds };
 }
 
-function coverage(notes: readonly ScheduledNote[], total: number): { silence: number; maxGap: number } {
-  const iv = notes.filter((n) => n.isForeground).map((n) => [n.t, Math.min(total, n.t + n.dur)] as const).sort((a, b) => a[0] - b[0]);
+function coverage(notes: readonly ScheduledNote[], total: number, combined = false): { silence: number; maxGap: number } {
+  const iv = notes.filter((n) => n.layer === "B2" || (combined && (n.layer === "B1" || n.layer === "C"))).map((n) => [n.t, Math.min(total, n.t + n.dur)] as const).sort((a, b) => a[0] - b[0]);
   let covered = 0;
   let maxGap = 0;
   let a = -Infinity;
@@ -325,10 +330,9 @@ describe("seven movements in the director: 4 seasons × 4 hours", () => {
     for (const m of EXT_MOVEMENTS) expect(played.has(m.id), m.id).toBe(true);
   });
 
-  it("never leaves the scale, never sounds F or F♯, never rubs below G3", () => {
+  it("stays in the chapter key or chord without minor seconds below G3", () => {
     for (const r of runs) {
       expect(r.offScale, r.name).toBe(0);
-      expect(r.notes.filter((n) => isFSharpOrF(n.midi)), r.name).toHaveLength(0);
       expect(r.lowSeconds, r.name).toBe(0);
     }
   });
@@ -347,35 +351,28 @@ describe("seven movements in the director: 4 seasons × 4 hours", () => {
     }
   });
 
-  it("keeps silk + tine ≥ 70 % and the bamboo flute at 5–15 % of the foreground", () => {
-    expect(share("silkPluck", "feltTine")).toBeGreaterThanOrEqual(0.7);
-    expect(share("bambooFlute")).toBeGreaterThanOrEqual(0.05);
-    expect(share("bambooFlute")).toBeLessThanOrEqual(0.15);
-    const pine = fg.filter((n) => n.movement === "pine-wind-mole");
-    expect(pine.filter((n) => n.voice === "silkPluck" || n.voice === "feltTine").length / pine.length).toBeGreaterThanOrEqual(0.75);
+  it("gives silk, tine and flute at least three quarters of all B2 attacks", () => {
+    expect(share("silkPluck", "feltTine", "bambooFlute")).toBeGreaterThanOrEqual(0.75);
+    expect(share("bambooFlute")).toBeGreaterThan(0);
+  });
+
+  it("leaves breathing space for the soloist and no combined gap past twelve seconds", () => {
     for (const r of runs) {
-      const f = r.notes.filter((n) => n.isForeground);
-      expect(f.filter((n) => n.voice === "silkPluck" || n.voice === "feltTine").length / f.length, r.name).toBeGreaterThanOrEqual(0.7);
+      const { silence } = coverage(r.notes, SEC);
+      expect(silence, r.name).toBeGreaterThanOrEqual(0.15);
+      expect(silence, r.name).toBeLessThanOrEqual(0.70);
+      expect(coverage(r.notes, SEC, true).maxGap, r.name).toBeLessThanOrEqual(12);
     }
   });
 
-  it("leaves 45–75 % of the time to ma, with no foreground silence past 45 s", () => {
-    for (const r of runs) {
-      const { silence, maxGap } = coverage(r.notes, SEC);
-      expect(silence, r.name).toBeGreaterThanOrEqual(0.45);
-      expect(silence, r.name).toBeLessThanOrEqual(0.75);
-      expect(maxGap, r.name).toBeLessThanOrEqual(45);
-    }
-  });
-
-  it("keeps the reed air at 50–65 % hourly duty", () => {
+  it("keeps the reed air at 95–100 % hourly duty", () => {
     for (const r of runs) {
       const per = 3600 / STEP;
       for (let h = 0; h < HOURS; h++) {
         const hour = r.airOn.slice(h * per, (h + 1) * per);
         const duty = hour.filter(Boolean).length / hour.length;
-        expect(duty, `${r.name} hour ${h}`).toBeGreaterThanOrEqual(0.5);
-        expect(duty, `${r.name} hour ${h}`).toBeLessThanOrEqual(0.65);
+        expect(duty, `${r.name} hour ${h}`).toBeGreaterThanOrEqual(0.95);
+        expect(duty, `${r.name} hour ${h}`).toBeLessThanOrEqual(1);
       }
     }
   });
@@ -404,11 +401,12 @@ describe("Layer C: grounded counter-gestures", () => {
   it("is deterministic and only ever ripples the water harp or rings sparse silk harmonics, in tune, behind the melody", () => {
     const a = layerC(7, 3600, { frame: frame("ma") });
     expect(layerC(7, 3600, { frame: frame("ma") })).toEqual(a);
-    expect(a.length).toBeGreaterThan(200);
+    expect(a.length).toBeGreaterThan(150);
     for (const mood of MOODS) {
       const notes = layerC(11, 1800, { frame: frame("valley", mood) });
       for (const n of notes) {
         expect(n.isForeground).toBe(false);
+        expect(n.layer).toBe("C");
         expect(isFSharpOrF(n.midi)).toBe(false);
         expect(MODE_SCALES[mood]).toContain(relOfMidi(n.midi));
         expect(n.movement).toBe("dawn-ink");
@@ -439,16 +437,16 @@ describe("Layer C: grounded counter-gestures", () => {
     expect(Math.min(...nearWater.map((n) => n.pan ?? 0))).toBeGreaterThanOrEqual(0.46 - 1e-9);
   });
 
-  it("thins to ×0.3 under the melody, fills ×1.4 across valleys, and drops single notes under reduced motion", () => {
+  it("thins to ×0.25 under the melody, fills ×1.25 across valleys, and drops single notes under reduced motion", () => {
     const sec = 40000;
     const ma = events(layerC(3, sec, { frame: frame("ma"), reduced: true }));
     const ha = events(layerC(3, sec, { frame: frame("ha"), reduced: true }));
     const valley = events(layerC(3, sec, { frame: frame("valley"), reduced: true }));
-    expect(ma / sec).toBeGreaterThan(0.085 * 0.85);
-    expect(ma / sec).toBeLessThan(0.085 * 1.15);
-    expect(ma / ha).toBeGreaterThan(2.7);
-    expect(ma / ha).toBeLessThan(4);
-    expect(valley).toBeGreaterThan(ma * 1.2);
+    expect(ma / sec).toBeGreaterThan(0.055 * 0.85);
+    expect(ma / sec).toBeLessThan(0.055 * 1.15);
+    expect(ma / ha).toBeGreaterThan(3.4);
+    expect(ma / ha).toBeLessThan(4.6);
+    expect(valley).toBeGreaterThan(ma * 1.1);
     const lowAttention = events(layerC(3, sec, { frame: frame("ma"), reduced: true, attention: 0, unavailable: true }));
     expect(lowAttention / ma).toBeGreaterThan(0.55 * 0.5 * 0.85);
     expect(lowAttention / ma).toBeLessThan(0.55 * 0.5 * 1.15);
@@ -458,7 +456,8 @@ describe("Layer C: grounded counter-gestures", () => {
     for (let i = 1; i < reduced.length; i++) if (reduced[i] - reduced[i - 1] < 0.65) close++;
     expect(close / reduced.length).toBeLessThan(0.08);
     const full = layerC(3, sec, { frame: frame("ma") });
-    expect(full.length).toBeGreaterThan(ma * 1.3);
+    expect(full.length).toBeGreaterThan(ma);
+    expect(full.length).toBeLessThan(ma * 1.25);
   });
 
   it("drops what it missed instead of catching up after a long jump", () => {
@@ -492,8 +491,8 @@ describe("Layer C: grounded counter-gestures", () => {
 // --- Register bag -------------------------------------------------------------------------------------------------
 
 describe("register bag", () => {
-  it("is deterministic, visits all four seats, and honours the cooldown across 200 draws", () => {
-    expect(REGISTER_SEATS.map((s) => s.id)).toEqual(["low-silk", "mid-silk", "mid-tine", "high-tine"]);
+  it("is deterministic, visits all six seats, and honours the cooldown across 200 draws", () => {
+    expect(REGISTER_SEATS.map((s) => s.id)).toEqual(["low-silk", "mid-silk", "mid-tine", "high-tine", "mid-flute", "high-flute"]);
     for (const s of REGISTER_SEATS) expect([-1, 0, 1]).toContain(s.octaveBias);
     const draw = (seed: number): string[] => {
       const bag = new RegisterBag(seed);
@@ -502,7 +501,7 @@ describe("register bag", () => {
     const a = draw(42);
     expect(draw(42)).toEqual(a);
     expect(draw(43)).not.toEqual(a);
-    expect(new Set(a).size).toBe(4);
+    expect(new Set(a).size).toBe(6);
     for (let i = 1; i < a.length; i++) {
       for (let k = 1; k <= REGISTER_COOLDOWN && i - k >= 0; k++) expect(a[i], `draw ${i}`).not.toBe(a[i - k]);
     }
@@ -510,6 +509,16 @@ describe("register bag", () => {
     bag.next();
     bag.reset();
     expect([bag.current.id, ...Array.from({ length: 200 }, () => bag.next().id)]).toEqual(a);
+  });
+
+  it("matches the chapter voice and uses a free seat when both flutes are cooling down", () => {
+    const bag = new RegisterBag(42);
+    for (let i = 0; i < 2; i++) expect(bag.pickMatching("feltTine").preferredVoices).not.toContain("bambooFlute");
+    const first = bag.pickMatching("bambooFlute"), second = bag.pickMatching("bambooFlute");
+    expect(first.preferredVoices).toContain("bambooFlute");
+    expect(second.preferredVoices).toContain("bambooFlute");
+    expect(first.id).not.toBe(second.id);
+    expect(bag.pickMatching("bambooFlute").preferredVoices).not.toContain("bambooFlute");
   });
 
   it("leans gently toward a seat's voices without silencing any", () => {
@@ -562,7 +571,8 @@ function fullRun(seed: number, inputAt: (t: number) => DirectorInput, seconds: n
     movementAt.push(d.movementAt(t));
     for (const n of r.notes) {
       notes.push(n);
-      if (!d.scaleAt(n.t).includes(relOfMidi(n.midi)) || !ALLOWED_MIDI_PCS.includes(n.midi % 12)) offScale++;
+      const chord = d.chordAt(n.t);
+      if (n.voice !== "baren" && !isInKeyScale(n.midi, d.tonicAt(n.t), d.scaleAt(n.t)) && !(chord && isChordTone(n.midi, chord))) offScale++;
       if (!n.cellId.startsWith("layer-c-")) continue;
       for (const a of r.air.midis) if ([1, 11].includes((((n.midi - a) % 12) + 12) % 12)) rubs++;
       if (n.movement !== d.movementAt(n.t)) stale++;
@@ -604,10 +614,9 @@ function maByMovement(runs: readonly FullRun[], withC: boolean): Map<string, num
 describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, stale data", () => {
   const runs = FULL.map((s) => fullRun(daySeed(s.date), (t) => worldAt(t, s.start, s.seasons), FULL_HOURS * 3600, s.name));
 
-  it("never leaves the scale, never sounds F or F♯, never rubs the air with Layer C, never plays a stale movement", () => {
+  it("keeps Layer C in the current key or chord, clear of air rubs and stale movements", () => {
     for (const r of runs) {
       expect(r.offScale, r.name).toBe(0);
-      expect(r.notes.filter((n) => isFSharpOrF(n.midi)), r.name).toHaveLength(0);
       expect(r.rubs, r.name).toBe(0);
       expect(r.stale, r.name).toBe(0);
       const harm = r.notes.filter((n) => n.cellId === "layer-c-harm");
@@ -620,29 +629,23 @@ describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, 
     for (const r of runs) expect(peakVoices(r.notes), r.name).toBeLessThanOrEqual(MUSIC_POLYPHONY);
   });
 
-  it("keeps silk + tine ≥ 70 % and the flute at 5–15 % of the foreground in EVERY complete hour", () => {
-    for (const r of runs) {
-      for (let h = 0; h < FULL_HOURS; h++) {
-        const fg = r.notes.filter((n) => n.isForeground && n.t >= h * 3600 && n.t < (h + 1) * 3600);
-        const share = (...v: string[]) => fg.filter((n) => v.includes(n.voice)).length / fg.length;
-        expect(share("silkPluck", "feltTine"), `${r.name} hour ${h}`).toBeGreaterThanOrEqual(0.7);
-        expect(share("bambooFlute"), `${r.name} hour ${h}`).toBeGreaterThanOrEqual(0.05);
-        expect(share("bambooFlute"), `${r.name} hour ${h}`).toBeLessThanOrEqual(0.15);
-      }
-    }
+  it("gives the flute 20–58 % of B2 sounding duration across the full run", () => {
+    const lead = runs.flatMap((r) => r.notes.filter((n) => n.layer === "B2"));
+    const seconds = (notes: ScheduledNote[]) => notes.reduce((sum, n) => sum + n.dur, 0);
+    const share = seconds(lead.filter((n) => n.voice === "bambooFlute")) / seconds(lead);
+    expect(share).toBeGreaterThanOrEqual(0.20);
+    expect(share).toBeLessThanOrEqual(0.58);
   });
 
-  it("leaves Snow Stillness its stillness (ma ≥ 0.72, ≥ 0.67 with Layer C) and Eight Ports room to breathe (≥ 0.45)", () => {
+  it("leaves Snow Stillness and Eight Ports room to breathe", () => {
     const b = maByMovement(runs, false), bc = maByMovement(runs, true);
-    expect(b.get("snow-stillness")).toBeGreaterThanOrEqual(0.72);
-    expect(bc.get("snow-stillness")).toBeGreaterThanOrEqual(0.67);
-    expect(b.get("eight-ports")).toBeGreaterThanOrEqual(0.45);
-    expect(bc.get("eight-ports")).toBeGreaterThanOrEqual(0.45);
-    for (const [mv, ma] of bc) expect(ma, mv).toBeGreaterThanOrEqual(0.4);
+    expect(b.get("snow-stillness")).toBeGreaterThanOrEqual(0.40);
+    expect(b.get("eight-ports")).toBeGreaterThanOrEqual(0.20);
+    for (const [mv, ma] of bc) expect(ma, mv).toBeLessThanOrEqual(b.get(mv)!);
   });
 
   it("each register seat genuinely moves the lead: its register (mean MIDI) and its voice's share", () => {
-    const stats = new Map<string, { n: number; midi: number; silk: number }>();
+    const stats = new Map<string, { n: number; midi: number; preferred: number; silk: number }>();
     for (const r of runs) {
       const byCell = new Map<string, CellPlay[]>();
       for (const p of r.plays) byCell.set(p.cellId, [...(byCell.get(p.cellId) ?? []), p]);
@@ -650,15 +653,18 @@ describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, 
         if (!n.isForeground || (n.voice !== "silkPluck" && n.voice !== "feltTine")) continue;
         const play = (byCell.get(n.cellId) ?? []).filter((p) => p.t <= n.t + 1e-9).at(-1);
         if (!play) continue;
-        const s = stats.get(play.seat) ?? { n: 0, midi: 0, silk: 0 };
+        const s = stats.get(play.seat) ?? { n: 0, midi: 0, preferred: 0, silk: 0 };
         s.n++;
-        s.midi += n.midi;
+        if (REGISTER_SEATS.find((seat) => seat.id === play.seat)?.preferredVoices.includes(n.voice)) {
+          s.midi += n.midi;
+          s.preferred++;
+        }
         if (n.voice === "silkPluck") s.silk++;
         stats.set(play.seat, s);
       }
     }
     expect(new Set(stats.keys())).toEqual(new Set(REGISTER_SEATS.map((s) => s.id)));
-    const mean = (id: string) => stats.get(id)!.midi / stats.get(id)!.n;
+    const mean = (id: string) => stats.get(id)!.midi / stats.get(id)!.preferred;
     const silk = (id: string) => stats.get(id)!.silk / stats.get(id)!.n;
     expect(mean("high-tine")).toBeGreaterThan(mean("mid-tine") + 1);
     expect(mean("low-silk")).toBeLessThan(mean("mid-silk") - 3);

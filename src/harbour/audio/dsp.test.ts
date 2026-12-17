@@ -87,6 +87,16 @@ describe("harbour sound DSP: the 23 purified kinds", () => {
     return hi / (all + 1e-12);
   }
 
+  it("keeps the pine rustle soft and dark across seeds", () => {
+    expect(kindGain("rustle")).toBe(0.05);
+    for (const seed of [1, 9, 150]) {
+      const { L, sr } = render("rustle", seed);
+      expect(brightness(L, sr, 0, L.length / sr)).toBeLessThan(0.35);
+      expect(L[0]).toBe(0);
+      expect(L[L.length - 1]).toBe(0);
+    }
+  });
+
   it("near thunder tears first (bright, its first 0.4 s), then rolls dark; far thunder is only the low roll", () => {
     for (const seed of [11, 3, 5]) {
       const sr = 20000, near = renderNow(thunder(seed, sr)), far = renderNow(rumble(seed + 1, sr));
@@ -131,7 +141,7 @@ describe("harbour sound: the cue levels the ambience plays them at", () => {
   });
 
   it("the council's one-shot levels: the shore, the laps, the reef and the crackle sit back in the beds", () => {
-    expect([kindGain("shore"), kindGain("lap"), kindGain("reef"), kindGain("crackle")]).toEqual([0.32, 0.25, 0.35, 0.22]);
+    expect([kindGain("shore"), kindGain("lap"), kindGain("reef"), kindGain("crackle")]).toEqual([0.12, 0.25, 0.12, 0.22]);
   });
 
   it("a titan's conch (loudest call, level 0.85) sits under the bell buoy's ordinary strike", () => {

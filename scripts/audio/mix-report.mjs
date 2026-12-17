@@ -8,13 +8,15 @@
  *
  *   node scripts/audio/mix-report.mjs --out outputs/audio/mix-report.json
  *     [--url http://localhost:5203]      use this dev server instead of spawning an ephemeral Vite below
- *     [--stage p1-ambience|p2-music|p3-full]   target stage (default p3-full)
+ *     [--stage p1-ambience|p2-music|p3-full|p4-garden]   target stage (default p3-full)
+ *     [--hybrid | --procedural-only]     preload all hybrid samples or use synthesis alone (default)
  *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
  *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
  *     [--snapshot]                       verify the v3 layout snapshot and write its receipt
  *     [--audit]                          record extended run metadata in the report
  *     [--allow-native-limiter]           diagnostic only: do not abort when limiterMode !== "worklet"
+ *     [--allow-native-air]               diagnostic only: do not abort when airMode !== "worklet"
  *
  * Without --url the script spawns an ephemeral Vite dev server on an available local port and tears it down
  * on exit. The page opens at 400×700, under the desktop gate: the world never mounts and no /api request is made.
@@ -26,11 +28,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureLock, connectShared } from "../harbour/shared-browser.mjs";
-import { mixTargets } from "./mix-targets.mts";
+import { mixTargets, STAGE_REQUIRED_SCENES } from "./mix-targets.mts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const VALID_STAGES = new Set(["p1-ambience", "p2-music", "p3-full"]);
+const VALID_STAGES = new Set(Object.keys(STAGE_REQUIRED_SCENES));
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
@@ -38,8 +39,15 @@ for (let i = 2; i < process.argv.length; i++) {
   const n = process.argv[i + 1];
   if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
 }
+const useHybrid = args.hybrid === true;
+if (useHybrid && args["procedural-only"] === true) {
+  console.error("mix-report: --hybrid and --procedural-only are mutually exclusive");
+  process.exit(2);
+}
+const hybridMode = useHybrid ? "hybrid" : "procedural";
+const modeLabel = useHybrid ? "hybrid" : "proc";
 const stage = String(args.stage ?? "p3-full");
-if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected p1-ambience|p2-music|p3-full)`); process.exit(2); }
+if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected p1-ambience|p2-music|p3-full|p4-garden)`); process.exit(2); }
 const explicitUrl = typeof args.url === "string" ? args.url.replace(/\/$/, "") : null;
 const out = resolve(String(args.out ?? "outputs/audio/mix-report.json"));
 const label = String(args.label ?? "");
@@ -50,8 +58,9 @@ const wavArg = typeof args.wav === "string" ? args.wav : typeof args.wav16 === "
 const wavDir = wavArg ? resolve(wavArg) : null;
 const wantSnapshot = args.snapshot === true;
 const audit = args.audit === true;
-/** a diagnostic escape hatch: renders must run the AudioWorklet limiter unless the operator asks otherwise */
+/** a diagnostic escape hatch: renders must run the AudioWorklet limiter/reverb unless the operator asks otherwise */
 const allowNativeLimiter = args["allow-native-limiter"] === true;
+const allowNativeAir = args["allow-native-air"] === true;
 const CHUNK = 1 << 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -177,6 +186,7 @@ let code = 2;
 hard = setTimeout(() => { console.error("mix-report: hard timeout"); void finish(124); }, 15 * 60_000);
 hard.unref?.();
 try {
+  const { captureLock, connectShared } = await import("../harbour/shared-browser.mjs");
   const serverInfo = await startVite();
   const { base, identity, spawned } = serverInfo;
   const startedAt = new Date();
@@ -195,7 +205,9 @@ try {
   });
   await page.evaluate((m) => window.__mix.validateMuteTargets(m), mute);
   const explicitScenes = typeof args.scenes === "string" && args.scenes.trim().length > 0;
-  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : names;
+  // Preserve the original 26-scene run for earlier stages.
+  const defaults = stage === "p4-garden" ? names : names.filter((name) => STAGE_REQUIRED_SCENES["p3-full"].includes(name));
+  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : defaults;
 
   let snapshotReceipt = null;
   if (wantSnapshot) {
@@ -215,14 +227,29 @@ try {
     console.log(`snapshot ${snapshotReceipt.digest} → ${receiptPath}`);
   }
 
+  console.log(`mix-report: ${stage} / ${modeLabel} / ${want.length} scenes`);
   const scenes = {};
   const rawScenes = {};
   let sampleRate = null;
   for (const name of want) {
     const t0 = Date.now();
-    const info = await page.evaluate(([n, m]) => window.__mix.render(n, m), [name, mute]);
+    const info = await page.evaluate(([n, m, opts]) => window.__mix.render(n, m, opts), [name, mute, { hybrid: useHybrid }]);
+    if (info.hybridMode !== hybridMode) {
+      throw new Error(`mix-report: scene ${name} rendered with hybridMode=${info.hybridMode ?? "null"} (expected "${hybridMode}")`);
+    }
+    if (useHybrid && !name.startsWith("breath-")) {
+      if (!(info.hybridBytes > 0) || !(info.hybridSamplesLoaded > 0)) {
+        throw new Error(`mix-report: scene ${name} ran --hybrid with no loaded samples (bytes=${info.hybridBytes}, loaded=${info.hybridSamplesLoaded})`);
+      }
+      if ((name === "music-on" || name === "music-alone") && !info.hybridKotoSwapped) {
+        throw new Error(`mix-report: scene ${name} ran --hybrid without swapping koto/silk`);
+      }
+    }
     if (info.limiterMode !== "worklet" && !allowNativeLimiter) {
       throw new Error(`mix-report: scene ${name} rendered with limiterMode=${info.limiterMode ?? "null"} (expected "worklet"; pass --allow-native-limiter only for diagnostics)`);
+    }
+    if (info.airMode !== "worklet" && !allowNativeAir) {
+      throw new Error(`mix-report: scene ${name} rendered with airMode=${info.airMode ?? "null"} (expected "worklet"; pass --allow-native-air only for diagnostics)`);
     }
     const metrics = await page.evaluate((n) => window.__mix.meterScene(n), name);
     let pcm = null;
@@ -250,6 +277,7 @@ try {
       shortTermMax: m.shortTermMax, shortTermMin: m.shortTermMin, lra: m.lra, samplePeak: m.samplePeak, truePeak: m.truePeak,
       breaths: info.breaths.length, strikes: info.strikes.length, phrases: info.phrases, notesCount: info.notesCount, ms: Date.now() - t0,
       octaveBands: m.octaveBands.map((b) => ({ hz: b.hz, power: b.power, db: b.db })),
+      perceptual: m.perceptual,
       centroid: m.centroid, flatness: m.flatness, crest: m.crest,
       stereo: { sm: m.stereo.sm, corr: m.stereo.corr },
       chroma12: m.chroma12, chromaInScale: metrics.chromaInScale, sirenCount: m.sirenCount,
@@ -259,6 +287,12 @@ try {
       onsets: { firstOnsetSec: metrics.onsets.firstOnsetSec, arrivalCentroidHz: metrics.onsets.arrivalCentroidHz },
       laptopLoss: metrics.laptopLoss, monoFoldLoss: metrics.monoFoldLoss,
       limiterMode: metrics.limiterMode ?? info.limiterMode ?? null,
+      airMode: info.airMode ?? null,
+      hybridMode: info.hybridMode,
+      hybridBytes: info.hybridBytes ?? 0,
+      hybridSamplesLoaded: info.hybridSamplesLoaded ?? 0,
+      hybridKotoSwapped: Boolean(info.hybridKotoSwapped),
+      hybridBedsStarted: info.hybridBedsStarted ?? 0,
       stems: Object.fromEntries(Object.entries(metrics.stems ?? {})),
       stemSnr: metrics.stemSnr
         ? { integratedDiff: metrics.stemSnr.integratedDiff, activeDiff: metrics.stemSnr.activeDiff, activeShare: metrics.stemSnr.activeShare }
@@ -327,14 +361,14 @@ try {
     const sirenText = row.ambienceSirenCount !== row.sirenCount
       ? `siren ${row.sirenCount} ambiSiren ${row.ambienceSirenCount}`
       : `siren ${row.sirenCount}`;
-    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  ${sirenText}  lim=${row.limiterMode ?? "none"}  pocket ${r3(row.pocketShare)}  fat ${r1(row.fatigueShareDb)}  stems[${stemText}]  (${row.ms} ms)`);
+    console.log(`${name.padEnd(12)} ${modeLabel} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  ${sirenText}  lim=${row.limiterMode ?? "none"} air=${row.airMode ?? "none"}  pocket ${r3(row.pocketShare)}  fat ${r1(row.fatigueShareDb)}  stems[${stemText}]  (${row.ms} ms)`);
     if (row.horns) console.log(`${"".padEnd(12)} foghorn at ${row.horns.join(", ")} s: ${row.hornLevels.join(" / ")} LUFS over a floor of ${row.hornFloor} → +${row.hornOverFloor} LU`);
   }
   const bank = await page.evaluate(() => window.__mix.bankTiming());
 
   const T = mixTargets(rawScenes, explicitScenes ? { stage, requiredScenes: want } : { stage });
   const report = {
-    label, stage, mute, url: base, date: new Date().toISOString(), browser: browser.version(), checkout: identity, apiRequests: api,
+    label, stage, hybridMode, mute, url: base, date: new Date().toISOString(), browser: browser.version(), checkout: identity, apiRequests: api,
     ephemeralServer: spawned, seed: await page.evaluate(() => window.__mix.SEED), sampleRate, scenes, bank, targets: T,
     pass: T.every((t) => t.pass !== false) && api.length === 0,
     ...(allowNativeLimiter ? { allowNativeLimiter: true } : {}),

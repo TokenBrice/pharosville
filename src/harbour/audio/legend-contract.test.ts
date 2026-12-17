@@ -34,9 +34,11 @@ describe("the By ear legend contract", () => {
       expect(clause).not.toMatch(/clean[- ]on[- ]peg/i);
       expect(clause).not.toMatch(/clean[- ]peg/i);
     }
-    expect(SOUND_WEATHER).toContain("not depeg resolution");
-    expect(SOUND_WEATHER).toContain("single bright glass-bronze harmonic");
+    expect(DATA_CUE_CLAUSES["recovery-one-third"]).toBe(SOUND_WEATHER);
+    expect(SOUND_WEATHER).toContain("rising glass-bronze bloom");
+    expect(SOUND_WEATHER).toContain("stress easing, not depeg resolution");
     expect(SOUND_SELECT).toContain("current peg reading");
+    expect(SOUND_DECORATIVE).toContain("Garden water, songbirds, crickets");
     expect(SOUND_DECORATIVE).toContain("lamp waves");
     expect(SOUND_DECORATIVE).not.toContain("wreck-cove bell");
     expect(DATA_CUE_CLAUSES["cove-death"]).toBe(SOUND_COVE);

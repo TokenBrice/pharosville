@@ -131,6 +131,13 @@ export const bundleBudgets = {
     maxGzipBytes: 12_040,
     required: true,
   },
+  audioReverbWorklet: {
+    label: "Audio reverb worklet chunk",
+    pattern: /^audio-reverb\.worklet-[A-Za-z0-9_-]+\.js$/,
+    maxRawBytes: 12_288,
+    maxGzipBytes: 5_120,
+    required: true,
+  },
   audioWorklet: {
     label: "Audio limiter worklet chunk",
     pattern: /^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/,
@@ -209,8 +216,20 @@ export const aggregateBudgets = {
   // approved this waiver on 2026-12-17. Cap = measured + 5%, rounded up: 215,036 / 76,222 B.
   // The entry (9,268 / 3,931 B) and harbour-app (1,149,989 / 378,808 B) chunks carry zero audio
   // engine modules, and aggregate Total JS (3,482,213 / 1,100,025 B) stays inside 3,525,000 / 1,110,000 B.
-  maxAudioJsRawBytes: 215_036,
-  maxAudioJsGzipBytes: 76_222,
+  // Re-baselined 2026-12-17 for audio-garden-v2 Phase 1 (7-key chapter harmony & 14 voice-led
+  // progressions, stereo unison/chorus pad, 3-layer director, 8-line modulated FDN reverb worklet,
+  // lockstep per-layer music sends, rising glass-bronze recovery bloom): measured across all six
+  // audited lazy audio chunks (ambience 100,773 / 35,133, music 87,275 / 29,347, feed 20,810 / 8,373,
+  // audio-shared 13,308 / 5,523, audio-reverb.worklet 4,234 / 1,947, audio-limiter.worklet 3,857 / 1,410)
+  // = 230,257 B raw / 81,733 B gzip (0 B added to entry or harbour-app). Cap = measured + 5%, rounded up.
+  // Re-baselined 2026-12-17 for audio-garden-v2 Phase 3 (Option B/C lazy CC0-1.0 hybrid loader,
+  // multi-sampled one-shot & crossfaded sustained voice engine, diurnal nature bed crossfading,
+  // unified 12 MiB PCM ledger handoff): measured across all six audited lazy audio chunks
+  // (ambience 105,653 / 36,902, music 96,598 / 32,479, feed 21,272 / 8,544, audio-shared 18,399 / 7,569,
+  // audio-reverb.worklet 4,360 / 1,998, audio-limiter.worklet 3,857 / 1,410) = 250,139 B raw / 88,902 B gzip
+  // (0 B added to entry or harbour-app). Cap = measured + 5%, rounded up.
+  maxAudioJsRawBytes: 262_646,
+  maxAudioJsGzipBytes: 93_348,
 };
 
 export const forbiddenBundleChunks = [
@@ -221,7 +240,7 @@ export const forbiddenBundleChunks = [
 ];
 
 /** The lazy JS chunks that carry the audio engine (and its worklet/shared-helper chunks). */
-export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
+export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet)-[A-Za-z0-9_-]+\.js$/;
 
 /**
  * Core audio-engine markers that must stay out of the entry, Harbour app, mount and KeyList chunks.
@@ -231,6 +250,8 @@ export const forbiddenCoreAudioMarkers = [
   "registerProcessor",
   "pharos-lookahead-limiter",
   "audio-limiter.worklet",
+  "pharos-fdn-reverb",
+  "audio-reverb.worklet",
   "rain-stone-garden",
   "pine-wind-mole",
   "snow-stillness",

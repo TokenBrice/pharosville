@@ -45,7 +45,7 @@ const BONSHO_HUM = 0.5, STANDIN = 0.6;
 
 /** The One Third lives in engine/one-third.ts (shared with the ambience's cue bus); re-exported here. */
 export {
-  ONE_THIRD_BEAT_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, ONE_THIRD_SEC, triggerOneThird, type OneThirdOptions,
+  ONE_THIRD_BEAT_HZ, ONE_THIRD_BLOOM_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, ONE_THIRD_SEC, triggerOneThird, type OneThirdOptions,
 } from "../engine/one-third";
 
 const bonshoSamples = Math.round(BONSHO_SEC * BONSHO_RATE);

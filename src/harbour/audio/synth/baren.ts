@@ -1,7 +1,7 @@
 /**
  * Baren (Phase 2A-B): the printer's rubbing pad, one 500 ms circular stroke across the paper. Pink noise through
  * a bandpass (Q 1.1) whose centre circles 1.2 → 2.0 → 1.4 kHz, a gentle 2.5 Hz pressure swell, cosine fade in
- * and out to exact silence, a soft 2.6 kHz lowpass, very delicate (about −36 LUFS). Every node is disconnected
+ * and out to exact silence, a soft 1.3 kHz lowpass, very delicate (about −36 LUFS). Every node is disconnected
  * on `onended`.
  *
  * Also owns the compact shared pink-noise buffer (0.6 s at 16 kHz, 38 KB per context) the bamboo flute's
@@ -10,7 +10,7 @@
 
 import { BUTTERWORTH_Q_DB, createBandpass, createLowpass } from "../engine/filters";
 import { makeRng } from "../engine/rng";
-import { PinkFilter, seal } from "./kit";
+import { PinkFilter } from "./kit";
 import { armOneShot, contextCache, type SynthVoice } from "./silk-pluck";
 
 export const SHARED_PINK_SEC = 0.6;
@@ -20,18 +20,27 @@ export const SHARED_PINK_RMS = 0.25;
 
 const PINK = new WeakMap<BaseAudioContext, Map<number, AudioBuffer>>();
 
-/** Pure: the shared pink PCM (seeded, RMS SHARED_PINK_RMS, sealed to silence at both ends). */
+/** Equal-power crossfade length (32 ms at 16 kHz) so the shared buffer loops without a dip or seam click. */
+const SHARED_PINK_XFADE = 512;
+
+/** Pure: the shared pink PCM (seeded, RMS SHARED_PINK_RMS, seamless equal-power crossfaded loop). */
 export function bakeSharedPink(seed = 0x5eed): Float32Array<ArrayBuffer> {
-  const n = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE), out = new Float32Array(n), r = makeRng(seed), p = new PinkFilter();
+  const n = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE);
+  const raw = new Float32Array(n + SHARED_PINK_XFADE), out = new Float32Array(n), r = makeRng(seed), p = new PinkFilter();
   for (let i = 0; i < 4096; i++) p.run(r() * 2 - 1);
-  let ss = 0;
-  for (let i = 0; i < n; i++) { out[i] = p.run(r() * 2 - 1); ss += out[i] * out[i]; }
+  for (let i = 0; i < raw.length; i++) raw[i] = p.run(r() * 2 - 1);
+  for (let i = 0; i < SHARED_PINK_XFADE; i++) {
+    const theta = (Math.PI * 0.5 * (i + 0.5)) / SHARED_PINK_XFADE;
+    out[i] = raw[i]! * Math.sin(theta) + raw[n + i]! * Math.cos(theta);
+  }
+  for (let i = SHARED_PINK_XFADE; i < n; i++) out[i] = raw[i]!;
   let mean = 0;
-  for (let i = 0; i < n; i++) mean += out[i];
+  for (let i = 0; i < n; i++) mean += out[i]!;
   mean /= n;
-  const k = SHARED_PINK_RMS / Math.sqrt(ss / n - mean * mean || 1);
-  for (let i = 0; i < n; i++) out[i] = (out[i] - mean) * k;
-  seal(out, 32, 32);
+  let ss = 0;
+  for (let i = 0; i < n; i++) { const d = out[i]! - mean; ss += d * d; }
+  const k = SHARED_PINK_RMS / Math.sqrt(ss / n || 1);
+  for (let i = 0; i < n; i++) out[i] = (out[i]! - mean) * k;
   return out;
 }
 
@@ -89,7 +98,7 @@ export function triggerBaren(ac: BaseAudioContext, destination: AudioNode, at: n
     centre[i] = x < 0.5 ? 1200 + 800 * Math.sin(Math.PI * x) ** 2 : 1400 + 600 * Math.sin(Math.PI * x) ** 2;
   }
   bp.frequency.setValueCurveAtTime(centre, start, BAREN_SEC);
-  const lp = createLowpass(ac, 2600, BUTTERWORTH_Q_DB);
+  const lp = createLowpass(ac, 1300, BUTTERWORTH_Q_DB);
   const env = ac.createGain();
   env.gain.value = 0;
   env.gain.setValueCurveAtTime(barenEnvelope(), start, BAREN_SEC);

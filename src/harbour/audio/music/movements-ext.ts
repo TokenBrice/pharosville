@@ -2,11 +2,8 @@
  * Phase 2B's four further movements of "Nagasaki-e — The Inked Air": a single-mallet 5/4 for dawn and noon, a
  * flowing midday 6/8, a golden-hour rubato for dusk, and a sparse winter stillness in open fourths.
  *
- * PURE: no Web Audio, no DOM. Degrees as in movements-core (0 = D, 2 = G, 3 = A, 5 = D an octave up). Silk and
- * tine carry the line; the marimba strikes single mallets, the warm bass anchors only on D, G and A (degrees
- * 0, 2, 3 and their lower octaves), the bamboo flute sighs about one note-on in ten. Snow Stillness never
- * authors the cliché semitone falls E♭→D or B♭→A, and no variant that would sound one is admitted
- * (`forbidFalls`); Bokashi Hour breathes a gentle phrase-arched rubato (`rubato`).
+ * PURE: no Web Audio, no DOM. Degrees follow the chapter scale. Snow Stillness uses a semitone-free
+ * pentatonic and also guards its legacy winter variants. Bokashi Hour breathes a phrase-arched rubato.
  */
 
 import type { Cell, MovementSpec, NoteToken, VoiceId } from "./score-kit";
@@ -68,7 +65,7 @@ const PW_HA: readonly Cell[] = [
     [[3, 1.5], [5, 0.5], [6, 1], [5, 2], M, [3, 1], [2, 4]],
     [[2, 1.5], [3, 0.5], [5, 1], [3, 2], M, [2, 1], [0, 4]],
   ]),
-  c("pw-h-sigh", F, 4, 0.34, [[3, 3, "s"], [5, 2], [3, 4, "p"]], [
+  c("pw-h-sigh", F, 4, 0.34, [[3, 3, "s"], [4, 1], [5, 1], [4, 1], [3, 4, "p"]], [
     [[2, 2.5, "s"], [3, 1.5], [null, 1], [2, 4]],
     [[5, 3, "s"], [4, 1], [3, 1], [2, 4, "p"]],
   ]),
@@ -123,7 +120,7 @@ const EP_HA: readonly Cell[] = [
     [[-2, 3], [null, 1.5], [0, 3]],
     [[0, 1.5], [-3, 1.5], [null, 1.5], [0, 3]],
   ]),
-  c("ep-h-ferry", F, 4, 0.34, [[3, 3, "s"], [2, 1.5], [3, 1.5], [5, 3, "p"]], [
+  c("ep-h-ferry", F, 4, 0.34, [[3, 3, "s"], [2, 1.5], [3, 1], [4, 0.5], [5, 3, "p"]], [
     [[5, 3, "s"], [3, 1.5], [2, 3, "p"]],
     [[2, 3, "s"], [null, 0.5], [3, 1], [2, 1.5], [0, 3]],
   ]),
@@ -143,6 +140,10 @@ const EP_KYU: readonly Cell[] = [
 // --- Bokashi Hour · Golden-Hour Rubato -------------------------------------------------------------------------
 
 const BH_JO: readonly Cell[] = [
+  c("bh-j-afterglow", F, 4, 0.36, [[3, 2.5, "s"], [4, 1], [6, 3.5, "p"], [5, 1], [3, 4, "p"]], [
+    [[5, 3, "s"], [4, 0.5], [3, 1], [null, 0.5], [2, 4.5, "p"]],
+    [[2, 2.5, "s"], [3, 1.5], [5, 3], [4, 1], [3, 3.5, "p"]],
+  ]),
   c("bh-j-glow", T, 4, 0.46, [[3, 2], [5, 1], [null, 0.5], [4, 0.5], [3, 2.5], M, [2, 1], [0, 3]], [
     [[2, 1.5], [3, 1], [5, 2.5], M, [3, 1], [2, 3]],
     [[5, 2, "s"], [3, 1], [2, 1], M, [3, 1.5], [5, 3]],
@@ -155,7 +156,7 @@ const BH_JO: readonly Cell[] = [
     [[3, 1.5], [5, 1], [7, 2.5], M, [5, 1], [3, 3]],
     [[8, 1.5], [7, 1], [5, 2.5], M, [7, 1], [8, 3]],
   ]),
-  c("bh-j-sun", F, 4, 0.32, [[2, 3, "s"], [3, 1.5], [5, 3.5, "p"]], [
+  c("bh-j-sun", F, 4, 0.32, [[2, 3, "s"], [3, 1.5], [4, 0.5], [5, 4, "p"]], [
     [[3, 2.5, "s"], [2, 1], [0, 4]],
     [[5, 3, "s"], [null, 0.5], [3, 1], [2, 3.5, "p"]],
   ]),
@@ -205,6 +206,10 @@ const BH_KYU: readonly Cell[] = [
 const SS_FORBID_FALLS: readonly (readonly [number, number])[] = [[1, 0], [8, 7]];
 
 const SS_JO: readonly Cell[] = [
+  c("ss-j-snowfall", F, 4, 0.32, [[5, 4, "s"], [3, 2.5], M, [2, 1.5], [0, 5, "p"]], [
+    [[3, 4, "s"], [2, 1], M, [3, 4.5, "p"]],
+    [[0, 3.5, "s"], [2, 2.5], [null, 1], [3, 5, "p"]],
+  ]),
   c("ss-j-frost", T, 4, 0.44, [[3, 2], M, [5, 1.5], [null, 1], [3, 2.5], M, [0, 3]], [
     [[0, 2], M, [3, 1.5], [null, 1], [5, 2.5], M, [3, 3]],
     [[5, 2], M, [2, 1.5], [null, 1], [3, 2.5], M, [5, 3]],
@@ -259,20 +264,24 @@ const SS_KYU: readonly Cell[] = [
 
 export const EXT_MOVEMENTS: readonly MovementSpec[] = [
   {
+    tonicMidiPc: 9, leadVoice: "feltTine",
     id: "pine-wind-mole", title: "Pine Wind on the Mole", subtitle: "Single-Mallet 5/4", moods: ["dawn", "noon"],
-    bpm: 64, maRangeSec: [3.8, 7.5], chapterSec: [180, 300], weight: 1, jo: PW_JO, ha: PW_HA, kyu: PW_KYU,
+    bpm: 64, maRangeSec: [1.6, 3.4], chapterSec: [180, 300], weight: 1, jo: PW_JO, ha: PW_HA, kyu: PW_KYU,
   },
   {
+    tonicMidiPc: 7, leadVoice: "feltTine",
     id: "eight-ports", title: "Eight Ports", subtitle: "Midday 6/8", moods: ["noon"],
-    bpm: 70, maRangeSec: [4.2, 8.2], chapterSec: [180, 320], weight: 1, jo: EP_JO, ha: EP_HA, kyu: EP_KYU,
+    bpm: 70, maRangeSec: [1.5, 3.2], chapterSec: [180, 320], weight: 1, jo: EP_JO, ha: EP_HA, kyu: EP_KYU,
   },
   {
+    tonicMidiPc: 5, leadVoice: "bambooFlute",
     id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"],
-    bpm: 56, maRangeSec: [4.5, 9.5], chapterSec: [180, 320], weight: 1, rubato: 0.06, jo: BH_JO, ha: BH_HA, kyu: BH_KYU,
+    bpm: 56, maRangeSec: [2.0, 4.2], chapterSec: [180, 320], weight: 1, rubato: 0.06, jo: BH_JO, ha: BH_HA, kyu: BH_KYU,
   },
   {
+    tonicMidiPc: 3, leadVoice: "bambooFlute",
     id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"],
-    bpm: 40, maRangeSec: [13, 22], chapterSec: [180, 300], weight: 1, forbidFalls: SS_FORBID_FALLS,
+    bpm: 40, maRangeSec: [3.8, 6.8], chapterSec: [180, 300], weight: 1, forbidFalls: SS_FORBID_FALLS,
     jo: SS_JO, ha: SS_HA, kyu: SS_KYU,
   },
 ];

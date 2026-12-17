@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, CLIP_BANK_FLOOR_BYTES, ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
+import { BANK_LAZY, BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, CLIP_BANK_FLOOR_BYTES, ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
-import { CLIP_KINDS, CLIP_LAZY, CLIP_MONO, CLIP_RATE, SYNTHS, makeRng, renderNow, type ClipKind } from "./dsp";
+import { CLIP_KINDS, CLIP_MONO, CLIP_RATE, SYNTHS, makeRng, renderNow, type ClipKind } from "./dsp";
 import { HarbourAir } from "./engine/harbour-air";
-import { PCM_BUDGET_BYTES } from "./engine/mix";
+import { PCM_BUDGET_BYTES, UI_GRAIN_BYTES } from "./engine/mix";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
 import { silkBankBytes } from "./synth/silk-pluck";
@@ -39,7 +39,7 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     bank.buildAll();
     expect(bank.bytes).toBeLessThanOrEqual(3.5 * MiB);
     expect(bank.bytes).toBeGreaterThan(1.5 * MiB);
-    for (const kind of CLIP_KINDS.filter((k) => !CLIP_LAZY.has(k))) {
+    for (const kind of CLIP_KINDS.filter((k) => !BANK_LAZY.has(k))) {
       const b = bank.pick(kind, () => 0.5)!;
       expect(b).toBeTruthy();
       expect(b.sampleRate).toBe(CLIP_RATE[kind]);
@@ -50,11 +50,41 @@ describe("harbour sound: the clip bank's PCM diet", () => {
         expect(peak).toBeLessThan(1);
       }
     }
-    for (const kind of CLIP_KINDS.filter((k) => CLIP_LAZY.has(k))) expect(bank.pick(kind, () => 0)).toBeNull();
+    for (const kind of CLIP_KINDS.filter((k) => BANK_LAZY.has(k))) expect(bank.pick(kind, () => 0)).toBeNull();
   }, 60000);
 
-  it("the refresh rotation includes the fire's crackle and the chart table's foley", () => {
-    for (const k of ["crackle", "unroll", "latch", "flick"] as const) expect(BANK_REFRESH).toContain(k);
+  it("keeps crackle in rotation and synthesises the six retired foley variants only on demand", () => {
+    const bank = new ClipBank(fakeContext(), 7);
+    bank.buildAll();
+    expect(BANK_REFRESH).toContain("crackle");
+    for (const kind of ["unroll", "latch", "flick"] as const) {
+      expect(BANK_REFRESH).not.toContain(kind);
+      expect(bank.ready(kind)).toBe(false);
+      expect(bank.want(kind)).toBe(true);
+      bank.buildAll();
+      const first = bank.pick(kind, () => 0);
+      expect(first).toBeTruthy();
+      expect(bank.pick(kind, () => 0)).not.toBe(first);
+    }
+  });
+
+  it("replaces the shifted buffer after same-kind eviction instead of holding 200 B under a 120 B cap", () => {
+    const ac = fakeContext();
+    const bank = new ClipBank(ac, 7, { budgetBytes: 120 });
+    const put = (kind: ClipKind, slot: number, bytes: number) =>
+      bank["store"](kind, slot, ac.createBuffer(1, bytes / 4, ac.sampleRate));
+    put("lap", 0, 40);
+    put("lap", 1, 80);
+    put("lap", 1, 120);
+    expect(bank.evictions).toBe(1);
+    expect(bank.bytes).toBe(120);
+    const kept = bank.pick("lap", () => 0);
+    expect(kept?.length).toBe(30);
+    put("lap", 0, 124);
+    put("shore", 0, 4);
+    expect(bank.pick("lap", () => 0)).toBe(kept);
+    expect(bank.ready("shore")).toBe(false);
+    expect(bank.bytes).toBe(120);
   });
 
   it("keeps every warmed kind ≤ 5.5 MiB, and the engine's whole PCM (Air + noise + clips + music) ≤ 12 MiB", () => {
@@ -87,7 +117,7 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     bank.buildAll();
     expect(bank.bytes).toBeLessThanOrEqual(budget);
     expect(bank.evictions).toBeGreaterThan(0);
-    for (const kind of CLIP_KINDS.filter((k) => !CLIP_LAZY.has(k))) expect(bank.ready(kind)).toBe(true);
+    for (const kind of CLIP_KINDS.filter((k) => !BANK_LAZY.has(k))) expect(bank.ready(kind)).toBe(true);
     // the renewal keeps to it too
     for (let i = 0; i < 12; i++) { bank.refresh(); bank.buildAll(); expect(bank.bytes).toBeLessThanOrEqual(budget); }
   }, 60000);
@@ -105,8 +135,8 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     for (const kind of CLIP_KINDS) bank.want(kind);
     bank.buildAll();
     expect(bank.bytes).toBeLessThanOrEqual(budget);
-    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
-    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   }, 60000);
 });
 

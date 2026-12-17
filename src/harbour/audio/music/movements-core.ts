@@ -3,16 +3,13 @@
  *
  * PURE: no Web Audio, no DOM.
  *
- * Degrees are in the active five-note scale (0 = D of the cell's octave, 1 = E/E♭, 2 = G, 3 = A, 4 = B/C/B♭,
- * 5 = D an octave up), so every phrase re-colours itself as the mood glides from dawn to dusk to winter, and no
- * phrase can ever reach for F or F♯. The silk pluck tends to ask (open endings on A, E, the upper D), the felt
- * tine to answer (settling down a fourth or fifth to G or D); the bamboo flute sighs between them (about one
- * note-on in ten: in ha, in Dawn's jo, and low under the eaves in the rain garden).
+ * Degree 0 is the chapter tonic and 5 the octave. The silk pluck asks, the felt tine answers,
+ * and the bamboo flute carries longer phrases across the rests.
  */
 
 import { makeRng } from "../engine/rng";
 import type { FinalRel } from "./music-clock";
-import type { Cell, MovementSpec, ScheduledNote } from "./score-kit";
+import { HARMONIC_CEILING_MIDI, LEAD_CEILING_MIDI, ROLL_SPREAD_SEC, type Cell, type MovementSpec, type ScheduledNote } from "./score-kit";
 
 // --- Dawn Ink · Silk & Morning Mist ---------------------------------------------------------------------------
 
@@ -55,6 +52,14 @@ const DAWN_JO: readonly Cell[] = [
 ];
 
 const DAWN_HA: readonly Cell[] = [
+  {
+    id: "di-ha-first-light", voice: "bambooFlute", baseOctave: 4, vel: 0.38,
+    tokens: [[1, 2.5, "s"], [2, 1], [3, 1.5], [5, 4, "p"], [null, 0.5], [4, 1], [3, 3]],
+    variants: [
+      [[2, 3, "s"], [3, 1], [5, 2.5], [6, 1], [5, 4, "p"]],
+      [[3, 2.5], [4, 0.5], [5, 3, "p"], [null, 1], [3, 1], [2, 3.5, "s"]],
+    ],
+  },
   {
     id: "di-ha-call", voice: "silkPluck", baseOctave: 4, vel: 0.5,
     tokens: [[5, 1], [6, 0.5], [5, 0.5], [3, 2], [null, 0.5], [2, 1], [3, 3, "p"]],
@@ -99,8 +104,7 @@ const DAWN_HA: readonly Cell[] = [
   },
   {
     id: "di-ha-breath", voice: "bambooFlute", baseOctave: 4, vel: 0.36,
-    // A counter-breath: three long tones, scooped in, bent away.
-    tokens: [[3, 3, "s"], [5, 1.5], [4, 4, "p"]],
+    tokens: [[3, 3, "s"], [5, 1.5], [6, 0.5], [5, 1], [4, 4, "p"]],
     variants: [
       [[2, 2, "s"], [3, 1], [2, 1], [0, 4]],
       [[5, 3, "s"], [null, 0.5], [4, 1], [3, 4, "p"]],
@@ -146,6 +150,14 @@ const DAWN_KYU: readonly Cell[] = [
 // --- Night Ferry · Lanterns on Still Water ---------------------------------------------------------------------
 
 const NIGHT_JO: readonly Cell[] = [
+  {
+    id: "nf-jo-moon-path", voice: "bambooFlute", baseOctave: 4, vel: 0.36,
+    tokens: [[5, 4, "s"], [4, 1], [3, 2.5, "p"], [null, 1], [2, 1.5], [1, 4.5, "p"]],
+    variants: [
+      [[3, 3, "s"], [5, 2], [4, 1], [3, 4.5, "p"]],
+      [[2, 3.5, "p"], [3, 1], [4, 2.5], [null, 0.5], [5, 4, "s"]],
+    ],
+  },
   {
     id: "nf-jo-lantern", voice: "feltTine", baseOctave: 4, vel: 0.46,
     tokens: [[3, 2], [5, 1], [null, 1], [4, 0.5], [3, 0.5], [1, 2.5], [0, 2]],
@@ -219,7 +231,7 @@ const NIGHT_HA: readonly Cell[] = [
   {
     id: "nf-ha-ferryman", voice: "bambooFlute", baseOctave: 4, vel: 0.34,
     // The ferryman's low breath.
-    tokens: [[0, 3, "s"], [2, 1.5], [1, 4, "p"]],
+    tokens: [[1, 3.5, "s"], [2, 1.5], [3, 1], [2, 0.5], [1, 4, "p"]],
     variants: [
       [[3, 2.5, "s"], [2, 1], [0, 4]],
       [[2, 3, "s"], [null, 0.5], [3, 1], [1, 1], [0, 3.5, "p"]],
@@ -265,6 +277,14 @@ const NIGHT_KYU: readonly Cell[] = [
 // --- Rain on the Stone Garden · Sheltered Eaves ----------------------------------------------------------------
 
 const RAIN_JO: readonly Cell[] = [
+  {
+    id: "rs-jo-rain-song", voice: "bambooFlute", baseOctave: 4, vel: 0.34,
+    tokens: [[2, 3, "s"], [3, 1], [4, 2.5, "p"], [3, 0.5], [2, 1], [0, 4, "p"]],
+    variants: [
+      [[3, 3.5, "s"], [2, 1], [null, 1], [1, 2.5], [0, 4, "p"]],
+      [[0, 3, "s"], [2, 1], [1, 1.5], [3, 4.5, "p"]],
+    ],
+  },
   {
     id: "rs-jo-eaves", voice: "feltTine", baseOctave: 3, vel: 0.48,
     tokens: [[5, 2], [null, 1], [3, 1.5], [null, 1, "ma"], [6, 1], [5, 3]],
@@ -352,7 +372,7 @@ const RAIN_HA: readonly Cell[] = [
   },
   {
     id: "rs-ha-wet-stone", voice: "bambooFlute", baseOctave: 4, vel: 0.3,
-    tokens: [[0, 3, "s"], [1, 1], [2, 3.5, "p"]],
+    tokens: [[0, 3, "s"], [1, 1], [3, 0.5], [2, 4, "p"]],
     variants: [
       [[3, 3, "s"], [2, 1], [0, 3.5]],
       [[2, 2, "s"], [3, 1], [null, 0.5], [1, 1], [0, 3.5, "p"]],
@@ -390,11 +410,13 @@ const RAIN_KYU: readonly Cell[] = [
 export const CORE_MOVEMENTS: readonly MovementSpec[] = [
   {
     id: "dawn-ink",
+    tonicMidiPc: 2,
+    leadVoice: "bambooFlute",
     title: "Dawn Ink",
     subtitle: "Silk & Morning Mist",
     moods: ["dawn", "noon"],
     bpm: 52,
-    maRangeSec: [4.5, 9.5],
+    maRangeSec: [1.8, 3.8],
     chapterSec: [180, 290],
     weight: 1,
     jo: DAWN_JO,
@@ -403,11 +425,13 @@ export const CORE_MOVEMENTS: readonly MovementSpec[] = [
   },
   {
     id: "night-ferry",
+    tonicMidiPc: 0,
+    leadVoice: "bambooFlute",
     title: "Night Ferry",
     subtitle: "Lanterns on Still Water",
     moods: ["dusk", "winter"],
     bpm: 44,
-    maRangeSec: [5.5, 11.5],
+    maRangeSec: [2.2, 4.4],
     chapterSec: [190, 310],
     weight: 1,
     jo: NIGHT_JO,
@@ -416,12 +440,14 @@ export const CORE_MOVEMENTS: readonly MovementSpec[] = [
   },
   {
     id: "rain-stone-garden",
+    tonicMidiPc: 2,
+    leadVoice: "feltTine",
     title: "Rain on the Stone Garden",
     subtitle: "Sheltered Eaves",
     moods: ["dawn", "noon", "dusk", "winter"],
     rainOnly: true,
     bpm: 40,
-    maRangeSec: [6, 13],
+    maRangeSec: [2.8, 5.2],
     chapterSec: [180, 300],
     weight: 1,
     jo: RAIN_JO,
@@ -431,46 +457,52 @@ export const CORE_MOVEMENTS: readonly MovementSpec[] = [
 ];
 
 export const AWAKENING_ID = "awakening";
-/** Where the hanko's landing D5 falls without a beam to meet: 3.4 s after the baren. */
-export const AWAKENING_LANDING_SEC = 3.4;
+/** Time from the baren to the seal without a beam to meet. */
+export const AWAKENING_LANDING_SEC = 3.2;
 export const AWAKENING_END_SEC = 7.5;
 
-/**
- * The Awakening: the baren's soft rub (the print being pressed), the felt tine's hanko seal — A4, up to E5 (G5
- * in dusk/winter, where E is not in the scale), home to D5 — and a silk harmonic echo of D5 or A5. The landing
- * stretches to meet the lighthouse beam when one sweeps by between 2.5 and 8 s.
- */
+/** Fifth, upper second (or fourth), octave. Stretch the seal to meet a beam between 2.5 and 8 seconds. */
 export function composeAwakening(
   daySeed: number,
   scale: readonly number[],
   finalRel: FinalRel,
   nextBeamAt: number | null,
   startSec = 0,
+  tonicMidiPc = 2,
 ): ScheduledNote[] {
   const rng = makeRng((daySeed ^ 0x9e3779b9) >>> 0);
   const mv = AWAKENING_ID;
   let landing = AWAKENING_LANDING_SEC;
   if (nextBeamAt !== null && nextBeamAt >= startSec + 2.5 && nextBeamAt <= startSec + 8) landing = nextBeamAt - startSec;
-  const first = 2.2;
+  const first = 1.8;
   const middle = first + (landing - first) * 0.5;
-  const upper = scale.includes(2) ? 76 : 79; // E5, or G5 where E is absent (dusk, winter)
-  const echoMidi = finalRel === 7 ? 81 : finalRel === 0 ? 74 : rng() < 0.5 ? 74 : 81;
+  const upperOffset = scale.includes(2) ? 14 : 17;
+  const rawRoot = 60 + tonicMidiPc;
+  const root = rawRoot + upperOffset > LEAD_CEILING_MIDI ? rawRoot - 12 : rawRoot;
+  const upper = root + upperOffset;
+  const echoFifth = finalRel === 7 || (finalRel === 5 && rng() >= 0.5);
+  const echo = root + (echoFifth ? 19 : 12);
+  const echoMidi = echo + 12 > HARMONIC_CEILING_MIDI ? echo - 12 : echo;
   const echoAt = Math.max(4.8, landing + 1.4);
   const tine = (t: number, dur: number, midi: number, vel: number): ScheduledNote => ({
     t: startSec + t, dur, voice: "feltTine", midi, vel, pan: 0.18, isForeground: true, isAwakening: true,
-    movement: mv, cellId: "hanko",
+    movement: mv, cellId: "hanko", layer: "B2",
   });
   return [
     {
-      t: startSec, dur: 0.55, voice: "baren", midi: 62, vel: 0.65, pan: 0, isForeground: false, isAwakening: true,
+      t: startSec, dur: 0.55, voice: "baren", midi: root, vel: 0.45, pan: 0, isForeground: false, isAwakening: true,
       movement: mv, cellId: "baren",
     },
-    tine(first, Math.max(0.2, middle - first), 69, 0.5),
+    tine(first, Math.max(0.2, middle - first), root + 7, 0.5),
     tine(middle, Math.max(0.2, landing - middle), upper, 0.42),
-    tine(landing, 3.2, 74, 0.55),
+    tine(landing, 3.2, root + 12, 0.55),
+    ...[0, 7, 12].map((offset, i): ScheduledNote => ({
+      ...tine(landing + i * ROLL_SPREAD_SEC, 3.2, root - 12 + offset, 0.34),
+      cellId: "hanko-pad", layer: "A", isForeground: false, orn: "r", pan: 0,
+    })),
     {
       t: startSec + echoAt, dur: 3, voice: "silkPluck", midi: echoMidi, vel: 0.3 + rng() * 0.06, orn: "h",
-      pan: -0.3, isForeground: true, isAwakening: true, movement: mv, cellId: "hanko-echo",
+      pan: -0.3, isForeground: false, isAwakening: true, movement: mv, cellId: "hanko-echo", layer: "C",
     },
   ];
 }

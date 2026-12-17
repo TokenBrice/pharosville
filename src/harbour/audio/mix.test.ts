@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
   AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, ANNIVERSARY_MA_SEC, BED_TRIM, CONCH_WET, cueWetSend, coveHush, dgaHz, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
-  HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
+  HORN_FOG, kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
-import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
+import type { HybridManifest } from "./engine/hybrid-loader";
+import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
-import { ONE_THIRD_HZ } from "./engine/one-third";
+import { ONE_THIRD_BLOOM_HZ } from "./engine/one-third";
 import { attentionFor, deepAttentionFor, Feeder } from "./feed";
 import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
 import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
@@ -38,8 +40,14 @@ class Param {
 }
 class Node {
   readonly to: unknown[] = [];
-  gain = new Param(1); frequency = new Param(350); Q = new Param(1); detune = new Param(); pan = new Param(); playbackRate = new Param(1);
-  threshold = new Param(); knee = new Param(); ratio = new Param(); attack = new Param(); release = new Param(); offset = new Param();
+  private readonly params = new Map<string, Param>();
+  private p(k: string, v = 0): Param { let x = this.params.get(k); if (!x) { x = new Param(v); this.params.set(k, x); } return x; }
+  get gain() { return this.p("gain", 1); } get frequency() { return this.p("frequency", 350); }
+  get Q() { return this.p("Q", 1); } get detune() { return this.p("detune"); }
+  get pan() { return this.p("pan"); } get playbackRate() { return this.p("playbackRate", 1); }
+  get threshold() { return this.p("threshold"); } get knee() { return this.p("knee"); }
+  get ratio() { return this.p("ratio"); } get attack() { return this.p("attack"); }
+  get release() { return this.p("release"); } get offset() { return this.p("offset"); }
   type = ""; curve: Float32Array | null = null; oversample = "none"; buffer: unknown = null; loop = false; normalize = true;
   channelCount = 2; channelCountMode = "max"; channelInterpretation = "speakers";
   onended: (() => void) | null = null;
@@ -125,8 +133,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(ac.ofKind("compressor")).toHaveLength(1);
     expect(ac.ofKind("shaper")).toHaveLength(1);
     expect(ac.nodes.some((n) => n.kind === "delay")).toBe(false);
-    // every looping source is a bed (sea, foam ×2, shoals, low wind, pine wind, rain, droplets)
-    expect(ac.ofKind("source").filter((s) => s.loop)).toHaveLength(8);
+    // every looping source is a bed (sea, foam ×2, shoals, low wind, pine wind, rain, droplets ×2)
+    expect(ac.ofKind("source").filter((s) => s.loop)).toHaveLength(9);
   });
 
   it("routes the beds through a 0.18/0.2 trim into the ambience bus, and the horn and breath into the cue bus", () => {
@@ -145,6 +153,25 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(g.beds).toBeInstanceOf(AudioBeds);
   });
 
+  it("plays a koi ring as two damped modes in one quiet world voice with only ambience enabled", () => {
+    const { ac, amb, g } = ambience({ garden: 0.5 });
+    amb.setModeGates({ music: false, ambience: true, cue: false });
+    const bytes = amb.bytes, before = ac.nodes.length;
+    amb.triggerKoiRipple(-0.4);
+    const nodes = ac.nodes.slice(before), modes = nodes.filter((n) => n.kind === "oscillator");
+    expect(modes.map((o) => o.frequency.value)).toEqual([587.32, 1174.64]);
+    for (const o of modes) expect(asNode(o.to[0]).gain.linearRampToValueAtTime).toHaveBeenCalledWith(expect.any(Number), 0.008);
+    expect(nodes.find((n) => n.to.includes(g.ambIn))?.pan.value).toBeCloseTo(-0.4);
+    const voices = amb.engine.voices.voices();
+    expect(voices).toHaveLength(1);
+    expect(voices[0]).toMatchObject({ lane: "world", priority: 0.6 });
+    expect(asNode(voices[0].gainNode).gain.setValueAtTime).toHaveBeenCalledWith(0.016, 0);
+    expect(amb.bytes).toBe(bytes);
+    modes.forEach((o) => o.onended?.());
+    expect(amb.engine.voices.size).toBe(0);
+    for (const n of nodes) expect(n.disconnect).toHaveBeenCalled();
+  });
+
   it("sends to the Air post-EQ and post-duck from each bus fader, and keeps the ui bus dry", () => {
     const { graph } = ambience({}, {}, new AirCtx());
     const n = graph.nodes;
@@ -156,7 +183,68 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(asNode(n.uiFoleyFader).to).toEqual([n.masterSum]);
   });
 
-  it.each([48000, 96000])("accounts its PCM at %i Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", (sr) => {
+  it("switches the stereo garden beds with hysteresis and disconnects both reads on pause and teardown", async () => {
+    const ac = new Ctx();
+    const manifest = JSON.parse(readFileSync("public/harbour/audio/manifest.json", "utf8")) as HybridManifest;
+    const predecoded = new Map<string, AudioBuffer>();
+    for (const e of manifest.entries.filter((e) => e.kind === "nature")) {
+      predecoded.set(e.id, ac.createBuffer(e.channels, Math.round(e.durationSec * e.sampleRate), e.sampleRate) as AudioBuffer);
+    }
+    const { amb, g } = ambience({ night: 0, hour: 6, garden: 1 }, { hybrid: { manifest, predecoded } }, ac);
+    const store = amb.hybrid!;
+    const reads = (id: string) => ac.ofKind("source").filter((s) => s.loop && s.buffer === store.get(id));
+    const birds = reads("garden-birds"), brook = reads("garden-brook");
+    expect(store.get("night-crickets")).toBeNull();
+    expect(brook).toHaveLength(2);
+    expect(birds.map((s) => s.playbackRate.value)).toEqual([1, 1.008]);
+    expect(birds[0].start).toHaveBeenCalledWith(0, 0);
+    expect(birds[1].start).toHaveBeenCalledWith(0, 0.41 * store.get("garden-birds")!.duration);
+    const pans = birds.map((s) => asNode(s.to[0]));
+    expect(pans.map((p) => p.pan.value)).toEqual([-0.55, 0.55]);
+    const bus = asNode(pans[0].to[0]);
+    expect(pans[1].to[0]).toBe(bus);
+    expect(bus.to[0]).toBe(g.ambIn);
+    expect(bus.gain.setTargetAtTime).toHaveBeenCalledWith(dbToGain(store.entry("garden-birds")!.trimDb) * Math.SQRT1_2, 0, 0.05);
+    expect(amb.bytes).toBe(amb.engine.bytes);
+    amb.set({ night: 0.54 });
+    expect(birds[0].stop).not.toHaveBeenCalled();
+    amb.set({ night: 0.55 });
+    expect(store.get("garden-birds")).toBeNull();
+    for (const s of birds) expect(s.stop).toHaveBeenCalled();
+    const crickets = reads("night-crickets");
+    expect(crickets).toHaveLength(2);
+    amb.set({ night: 0.45 });
+    expect(crickets[0].stop).not.toHaveBeenCalled();
+    amb.pause();
+    for (const s of [...birds, ...brook, ...crickets]) {
+      expect(s.stop).toHaveBeenCalled();
+      expect(s.disconnect).toHaveBeenCalled();
+    }
+    amb.set({ night: 0.44, garden: 0 });
+    expect(store.get("garden-birds")).toBeNull();
+    amb.resume();
+    expect(store.get("night-crickets")).toBeNull();
+    const resumed = reads("garden-birds").filter((s) => !s.stop.mock.calls.length);
+    expect(resumed).toHaveLength(2);
+    await amb.dispose(false);
+    for (const s of resumed) {
+      expect(s.stop).toHaveBeenCalled();
+      expect(s.disconnect).toHaveBeenCalled();
+    }
+    expect(amb.bytes).toBe(0);
+  });
+
+  it("leaves room for native Air and the music reserve even at 192 kHz", () => {
+    const ac = new AirCtx();
+    ac.sampleRate = 192000;
+    const { amb, graph } = ambience({}, {}, ac);
+    const bank = (amb as unknown as { bank: ClipBank }).bank;
+    const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    expect(bank.budgetBytes + Math.max(graph.bytes, graph.air!.nativeBytes) + NOISE_POOL_BYTES
+      + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
+
+  it.each([44100, 48000, 96000])("accounts its PCM at %i Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", (sr) => {
     // this one synthesises for real: no stubbed bank
     vi.mocked(ClipBank.prototype.work).mockRestore();
     vi.mocked(ClipBank.prototype.ready).mockRestore();
@@ -171,6 +259,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(bank.bytes).toBeGreaterThan(1.5 * 1024 * 1024);
     expect(bank.bytes).toBeLessThanOrEqual(bank.budgetBytes);
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    expect(amb.hybrid).toBeNull();
+    expect(amb.engine.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
     expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
     // the music's share, and what Ink & Air actually holds inside it (silk roots + Phase 2B banks + the pink buffer)
     const music = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
@@ -179,6 +269,38 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(amb.bytes + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
     expect(amb.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   }, 120000);
+
+  it("reclaims unpinned hybrid PCM so lazy storm clips still load inside 12 MiB", () => {
+    vi.mocked(ClipBank.prototype.work).mockRestore();
+    vi.mocked(ClipBank.prototype.ready).mockRestore();
+    const ac = new AirCtx();
+    ac.sampleRate = 48000;
+    const makeBuf = (len: number, sr: number) => ac.createBuffer(1, len, sr) as unknown as AudioBuffer;
+    const manifest = {
+      version: 1 as const,
+      license: "CC0-1.0" as const,
+      entries: [
+        { id: "garden-birds", kind: "nature" as const, tier: "b" as const, role: "birds" as const, path: "/harbour/audio/garden-birds.mp3", sampleRate: 24000, channels: 1, delaySamples: 0, durationSec: 10.5, bytes: 1, sha256: "0".repeat(64), trimDb: -31 },
+        { id: "garden-brook", kind: "nature" as const, tier: "b" as const, role: "brook" as const, path: "/harbour/audio/garden-brook.mp3", sampleRate: 16000, channels: 1, delaySamples: 0, durationSec: 7.0, bytes: 1, sha256: "0".repeat(64), trimDb: -22 },
+      ],
+    };
+    const predecoded = new Map([["garden-birds", makeBuf(252000, 24000)], ["garden-brook", makeBuf(112000, 16000)]]);
+    const { amb } = ambience({ garden: 1, waterfall: 0.8 }, { hybrid: { manifest, predecoded } }, ac);
+    // Reserve almost all remaining headroom so storm clips must evict an unpinned nature bed.
+    const filler = Math.max(0, PCM_BUDGET_BYTES - amb.engine.bytes - 16_384);
+    expect(amb.engine.reserveExternal("tight", filler)).toBe(true);
+    const beforeHybrid = amb.hybrid!.bytes;
+    expect(beforeHybrid).toBeGreaterThan(0);
+    amb.prepare("thunder");
+    amb.prepare("rumble");
+    amb.prepare("drip");
+    const bank = (amb as unknown as { bank: ClipBank }).bank;
+    expect(bank.ready("thunder")).toBe(true);
+    expect(bank.ready("rumble")).toBe(true);
+    expect(bank.ready("drip")).toBe(true);
+    expect(amb.hybrid!.bytes).toBeLessThan(beforeHybrid);
+    expect(amb.engine.bytes).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
 
   it("exposes the limiter's mode and readiness, and the noise pool's", async () => {
     const { amb } = ambience({}, { waitForWorklet: true });
@@ -352,44 +474,85 @@ describe("harbour sound: the titan's conch sits mostly in the Air", () => {
 });
 
 describe("harbour sound: the composed arrival (E32)", () => {
-  it("rises dB-linearly from a floor 24 dB down to unity in 1.4 s as the beds start", () => {
+  it("rises dB-linearly from a floor 24 dB down to unity in 4 s as the beds start", () => {
     const { graph } = ambience();
     const fade = graph.nodes.fadeGate.gain as unknown as Param;
+    expect(ONRAMP).toBe(4);
     expect(fade.setValueAtTime).toHaveBeenCalledWith(ONRAMP_FLOOR, 0);
     expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, ONRAMP);
     expect(20 * Math.log10(ONRAMP_FLOOR)).toBeCloseTo(-24);
   });
 
-  it("composes the arrival: a lap first, a full wash at 1.5 s, a gull near 4 s, the buoy on the second swell", () => {
+  it("opens calm water with a lap, a gull near 4 s and an unaccented wash at 8–18 s", () => {
     const { ac, amb, g } = ambience({ seaAvailable: true, sea: [0.1, 0.35, 0, 0.8] });
-    vi.spyOn(g, "rnd").mockReturnValue(0.5);
+    const first = g.next.wave;
+    expect(first).toBeGreaterThanOrEqual(8);
+    expect(first).toBeLessThanOrEqual(18);
+    expect(ambience({}, { seed: 7 }).g.next.wave).toBe(first);
+    expect(ambience({}, { seed: 8 }).g.next.wave).not.toBe(first);
+    vi.spyOn(g, "rnd").mockReturnValue(0.1); // would trigger a 1.25× set on rough water
     const play = vi.spyOn(g, "play").mockReturnValue(1);
-    run(ac, amb, 0.12, 16);
+    run(ac, amb, 0.12, 18);
     const at = (k: ClipKind) => play.mock.calls.filter((c) => c[0] === k).map((c) => c[1]).sort((a, b) => a - b);
     expect(at("lap")[0]).toBeCloseTo(0.3);
     expect(at("lap")[0]).toBeLessThan(Math.min(...at("shore"), ...at("gull"), ...at("bell")));
     const wash = play.mock.calls.find((c) => c[0] === "shore")!;
-    expect(wash[1]).toBeCloseTo(1.5);
-    expect(wash[2]).toBeCloseTo(0.9 * 0.85);
+    expect(wash[1]).toBeCloseTo(first);
+    expect(wash[2]).toBeCloseTo(0.9 * (0.55 + 0.45 * 0.1) * 0.85);
     // a governed cue sounds once its coalescing window (180 ms) has closed
     expect(at("gull")[0]).toBeGreaterThanOrEqual(3.7);
     expect(at("gull")[0]).toBeLessThanOrEqual(4.3 + 0.18 + 0.13);
-    const second = at("shore").filter((t) => t > wash[1] + 5)[0]!;
-    expect(at("bell")[0]).toBeGreaterThan(second);
+  });
+
+  it("keeps the early wash and the second-swell buoy on rough water", () => {
+    const { ac, amb, g } = ambience({ seaAvailable: true, sea: [0.85, 1, 1, 1.35] });
+    vi.spyOn(g, "rnd").mockReturnValue(0.5);
+    const play = vi.spyOn(g, "play").mockReturnValue(1);
+    run(ac, amb, 0.12, 16);
+    const washes = play.mock.calls.filter(([k]) => k === "shore").map((c) => c[1]);
+    expect(washes[0]).toBeCloseTo(1.5);
+    const second = washes.find((t) => t > washes[0] + 5)!;
+    expect(play.mock.calls.find(([k]) => k === "bell")![1]).toBeGreaterThan(second);
+  });
+
+  it("shelters both shore washes and the reef by 9 dB in the garden, leaving laps alone", () => {
+    expect([kindGain("shore"), kindGain("reef")]).toEqual([0.12, 0.12]);
+    const levels = (garden: number, night = 0) => {
+      const { ac, amb, g } = ambience({ seaAvailable: true, garden, night, autumn: 1 });
+      vi.spyOn(g, "rnd").mockReturnValue(0.5);
+      const play = vi.spyOn(g, "play").mockReturnValue(1);
+      ac.currentTime = 19;
+      amb.step();
+      return (kind: ClipKind) => play.mock.calls.filter(([k]) => k === kind).map((c) => c[2]);
+    };
+    const open = levels(0), sheltered = levels(1);
+    expect(open("shore")).toHaveLength(2);
+    expect(open("reef")).toHaveLength(1);
+    for (const kind of ["shore", "reef"] as const) {
+      open(kind).forEach((level, i) => expect(sheltered(kind)[i]).toBeCloseTo(level * dbToGain(-9), 9));
+    }
+    expect(sheltered("lap")).toEqual(open("lap"));
+    const afterDark = levels(1, 1);
+    for (const kind of ["shore", "reef", "lap", "rustle"] as const) {
+      expect(sheltered(kind).length).toBeGreaterThan(0);
+      sheltered(kind).forEach((level, i) => expect(afterDark(kind)[i]).toBeCloseTo(level * dbToGain(-3), 9));
+    }
   });
 
   it("a swell waits for its wash's clip, and a lap for its own, rather than pass unheard", () => {
     const { ac, amb, g } = ambience({ seaAvailable: true });
     let ready = false;
     const play = vi.spyOn(g, "play").mockImplementation((kind) => (ready || (kind !== "shore" && kind !== "lap") ? 1 : 0));
-    run(ac, amb, 0.12, 3);
-    expect(g.next.wave).toBe(1.5);
+    const first = g.next.wave;
+    run(ac, amb, 0.12, 19);
+    expect(g.next.wave).toBe(first);
     expect(g.next.lap).toBeCloseTo(0.3);
     ready = true;
     play.mockClear();
-    run(ac, amb, 3.12, 3.2);
-    expect(play.mock.calls.filter((c) => c[0] === "shore")[0]![1]).toBeCloseTo(3.12);
-    expect(g.next.wave).toBeGreaterThan(9);
+    run(ac, amb, 19.12, 19.2);
+    expect(play.mock.calls.find((c) => c[0] === "shore")![1]).toBeCloseTo(19.12);
+    expect(play.mock.calls.some(([kind, at]) => kind === "lap" && at === 19.12)).toBe(true);
+    expect(g.next.wave).toBeGreaterThan(25);
   });
 });
 
@@ -570,9 +733,12 @@ describe("harbour sound: the Pharos's breath (E33)", () => {
     amb.set({ attention: 0 });
     amb.beamPass(0.05, 0, 12, 30);
     expect(breathe.mock.calls[1]![0]).toBeCloseTo(0.05 * 0.7);
+    amb.set({ attention: 1, night: 1 });
+    amb.beamPass(0.05, 0, 12, 40);
+    expect(breathe.mock.calls[2]![0]).toBeCloseTo(0.05 * dbToGain(-8), 8);
     amb.set({ reduced: true });
     amb.beamPass(0.05, 0, 12, 50);
-    expect(breathe).toHaveBeenCalledTimes(2);
+    expect(breathe).toHaveBeenCalledTimes(3);
   });
 
   it("queues a breath that comes before the beds, and cancelBeam drops it", async () => {
@@ -765,8 +931,8 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
   it("two-tier idle settle: a falling tier tapers with tau 8.0 s, a rising one blooms back with tau 2.0 s, the breath alone 0.5 s", () => {
     expect([SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC, SETTLE_BREATH_TAU_SEC]).toEqual([8.0, 2.0, 0.5]);
     expect(settleTierDb(1, 1)).toBe(0);
-    expect(settleTierDb(0, 1)).toBeCloseTo(-3, 12);
-    expect(settleTierDb(0, 0)).toBeCloseTo(-6, 12);
+    expect(settleTierDb(0, 1)).toBeCloseTo(-1.5, 12);
+    expect(settleTierDb(0, 0)).toBeCloseTo(-3, 12);
     const { ac, amb, g } = ambience({ attention: 1, deepAttention: 1 });
     run(ac, amb, 0, 1);
     const target = g.ambIn.gain.setTargetAtTime;
@@ -793,7 +959,7 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     for (const c of target.mock.calls.slice(n)) expect(c[2]).toBe(0.5);
   });
 
-  it("the idle settle reaches the music ONCE: music and ambience each −3 dB at 4 min and −6 dB at 20 min (never −6 / −12)", () => {
+  it("the idle settle reaches the music ONCE: music and ambience each −1.5 dB at 4 min and −3 dB at 20 min", () => {
     const { ac, amb, g, graph } = ambience({ attention: 1, deepAttention: 1 });
     const m = new Music(ac as unknown as BaseAudioContext, amb.musicIn(), 7, { manual: true, layerC: false });
     const setAttention = vi.spyOn(graph, "setAttention");
@@ -811,12 +977,12 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
       }
     };
     idleUntil(0, 300);                       // attention reached 0 at 4 min (+ a minute of τ 8 s taper)
-    expect(ambTier(299)).toBeCloseTo(-3, 0);
-    expect(Math.abs(ambTier(299) + 3)).toBeLessThan(0.15);
-    expect(Math.abs(musicTier(299) + 3)).toBeLessThan(0.15);
+    expect(ambTier(299)).toBeCloseTo(-1.5, 0);
+    expect(Math.abs(ambTier(299) + 1.5)).toBeLessThan(0.15);
+    expect(Math.abs(musicTier(299) + 1.5)).toBeLessThan(0.15);
     idleUntil(300, 1300);                    // and the deep tier at 20 min
-    expect(Math.abs(ambTier(1299) + 6)).toBeLessThan(0.15);
-    expect(Math.abs(musicTier(1299) + 6)).toBeLessThan(0.15);
+    expect(Math.abs(ambTier(1299) + 3)).toBeLessThan(0.15);
+    expect(Math.abs(musicTier(1299) + 3)).toBeLessThan(0.15);
     // the music's own output never applies a second idle cut: it holds its master trim throughout
     const out = asNode(m.musicOut).gain;
     expect(out.value).toBe(DEFAULT_MASTER_GAIN);
@@ -851,7 +1017,8 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     const n = pool.size;
     expect(pool.releaseAll()).toBeGreaterThanOrEqual(n);
     // every voice, active or still fading (1 and the stolen 10 included), has all its sources stopped now
-    expect(stops.map(([id]) => id).sort((x, y) => x - y)).toEqual([1, 10, 11, 12, 13, 14, 15, 16, 17, 99]);
+    const expectedIds = [1, ...Array.from({ length: VOICE_LANES.music }, (_, i) => 10 + i), 99];
+    expect(stops.map(([id]) => id).sort((x, y) => x - y)).toEqual(expectedIds);
     for (const [, at] of stops) expect(at).toBeUndefined();
     stops.length = 0;
     pool.admit(multi(300));
@@ -859,18 +1026,19 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     expect(stops).toEqual([[300, undefined]]);
   });
 
-  it("lets the world borrow idle music seats (13 with the music off), and the music takes them back, never past 20", () => {
+  it("lets the world borrow idle music seats with the music off, and the music takes them back, never past VOICE_CAP", () => {
     const ac = new Ctx();
     const pool = new VoicePool(() => ac.currentTime);
-    for (let i = 0; i < VOICE_LANES.world + VOICE_LANES.music; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
-    expect(pool.laneCount("world")).toBe(13);
-    // the 14th world voice steals within the world (no more borrowing), never grows the lane
-    expect(pool.admit(spec(ac, "world", 2, 20))).not.toBeNull();
-    expect(pool.laneCount("world")).toBe(13);
+    const maxWorld = VOICE_LANES.world + Math.min(8, VOICE_LANES.music);
+    for (let i = 0; i < maxWorld; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(maxWorld);
+    // the next world voice steals within the world (no more borrowing past the 8-seat cap), never grows the lane
+    expect(pool.admit(spec(ac, "world", 2, maxWorld))).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(maxWorld);
     // ceremonial and ui keep their own shares
     for (let i = 0; i < VOICE_LANES.ceremonial; i++) expect(pool.admit(spec(ac, "ceremonial", 3, 30 + i))).not.toBeNull();
     for (let i = 0; i < VOICE_LANES.ui; i++) expect(pool.admit(spec(ac, "ui", 0, 40 + i))).not.toBeNull();
-    expect(pool.size).toBe(VOICE_CAP);
+    expect(pool.size).toBe(maxWorld + VOICE_LANES.ceremonial + VOICE_LANES.ui);
     // the music comes in: every seat it asks for is reclaimed from the borrowed world voices
     for (let i = 0; i < VOICE_LANES.music; i++) {
       expect(pool.admit(spec(ac, "music", 1, 50 + i)), `music ${i}`).not.toBeNull();
@@ -952,7 +1120,8 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
     amb.oneThird(1);
     run(ac, amb, 0.12, 1.5);
     const o = oscs(ac, from);
-    expect(o.map((x) => x.frequency.value)).toEqual([ONE_THIRD_HZ, expect.closeTo(ONE_THIRD_HZ + 0.7, 9), 2 * ONE_THIRD_HZ]);
+    const expectedBloom = ONE_THIRD_BLOOM_HZ.flatMap((f, i) => [f, expect.closeTo(f + 0.6 + 0.05 * i, 9), expect.closeTo(2 * f, 9)]);
+    expect(o.map((x) => x.frequency.value)).toEqual(expectedBloom);
     expect(o.every((x) => reaches(x, amb.cueIn()))).toBe(true);
     expect(admit).toHaveBeenCalledWith(expect.objectContaining({ lane: "ceremonial", priority: 3 }));
   });

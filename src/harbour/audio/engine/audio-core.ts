@@ -6,8 +6,9 @@
 
 import { createAudioGraph, type AudioGraphOptions } from "./graph";
 import { CueGovernor } from "./governor";
+import type { AirMode } from "./harbour-air";
 import type { LimiterMode } from "./limiter";
-import { PCM_BUDGET_BYTES, type VoiceLane } from "./mix";
+import { PCM_BUDGET_BYTES, UI_GRAIN_BYTES, type VoiceLane } from "./mix";
 import { buildNoisePoolSync, createNoisePoolGenerator, NOISE_POOL_BYTES, type NoisePool } from "./noise-pool";
 import { SampleBank } from "./sample-bank";
 import { Transport } from "./transport";
@@ -75,9 +76,24 @@ export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOp
         arm();
       });
 
-  // the bank gets what the Air and the (full) noise pool leave of the budget
-  const reserved = graph.bytes + (mode === "none" ? 0 : NOISE_POOL_BYTES);
+  // Leave room for a late processor fault even if every bank entry is pinned.
+  // Only the active reverb's buffers count towards held PCM below.
+  const reserved = Math.max(graph.bytes, graph.air?.nativeBytes ?? 0) + (mode === "none" ? 0 : NOISE_POOL_BYTES) + UI_GRAIN_BYTES;
   const bank = new SampleBank({ budgetBytes: Math.max(0, PCM_BUDGET_BYTES - reserved), now: () => ac.currentTime });
+  const external = new Map<string | symbol, number>();
+  let externalBytes = 0;
+  /** Resize one owner's reservation atomically. A refusal leaves all existing PCM intact. */
+  const reserveExternal = (key: string | symbol, bytes: number): boolean => {
+    if (disposed || !Number.isSafeInteger(bytes) || bytes < 0) return false;
+    const next = externalBytes - (external.get(key) ?? 0) + bytes;
+    const available = PCM_BUDGET_BYTES - reserved - next;
+    if (bank.bytes > available) return false;
+    if (bytes) external.set(key, bytes);
+    else external.delete(key);
+    externalBytes = next;
+    bank.budgetBytes = available;
+    return true;
+  };
   const voices = new VoicePool(() => ac.currentTime, options.voiceLanes ? { lanes: options.voiceLanes } : {});
   const governor = new CueGovernor({
     reduced: options.reducedMotion === true,
@@ -90,19 +106,23 @@ export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOp
     ac,
     graph,
     bank,
+    reserveExternal,
+    releaseExternal(key: string | symbol): void { reserveExternal(key, 0); },
     voices,
     governor,
     transport,
     noiseReady,
     manual,
     get noisePool(): NoisePool | null { return noisePool; },
+    get airReady(): Promise<AirMode> { return graph.airReady; },
+    get airMode(): AirMode { return graph.airMode; },
     get limiterReady(): Promise<LimiterMode> { return graph.limiterReady; },
     get limiterMode(): LimiterMode { return graph.limiterMode; },
     get paused(): boolean { return paused; },
     /** Sliced noise-build steps run so far. */
     get noiseSlices(): number { return slices; },
-    /** PCM held right now: Air IRs + noise pool + bank. */
-    get bytes(): number { return graph.heldBytes + (noisePool?.bytes ?? 0) + bank.bytes; },
+    /** PCM held right now: Air buffers + noise pool + bank + registered external PCM. */
+    get bytes(): number { return graph.heldBytes + (noisePool?.bytes ?? 0) + bank.bytes + externalBytes; },
     budgetBytes: PCM_BUDGET_BYTES,
     /**
      * Hidden tab or sound switched off: the sliced builds (noise pool, Air IRs) stop taking slices. The beds
@@ -141,6 +161,8 @@ export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOp
       noisePool?.dispose();
       noisePool = null;
       bank.clear();
+      external.clear();
+      externalBytes = 0;
     },
   };
 }

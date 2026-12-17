@@ -1,26 +1,10 @@
 /**
- * The music director: plays the movements as chapters of jo → ha → kyu → valley over the harmonic clock, and
- * keeps the reed air honest.
+ * Pure score planner shared by the browser scheduler and the score simulator. Each chapter carries a key
+ * through jo → ha → kyu → valley. Continuous, voice-led air and bass anchor the rolled accompaniment (B1),
+ * the authored solo line (B2) and the occasional water or silk reply (C).
  *
- * PURE: no Web Audio, no DOM. `poll(from, to, input)` is the whole interface: the browser engine and the Node
- * score simulation both call it with consecutive windows and get back the notes whose onsets fall in the window,
- * the reed air's target, and the harmonic frame.
- *
- * Chapter form: jo (30–55 s, the air breathes in after the first cell) → ha (90–160 s, silk and tine in
- * call-and-response, a rare flute sigh, 15–25 s air breath-rests steered so the air's hourly duty sits in
- * 50–65 %) → kyu (ritard 1.2×, the landing on the final rings 6–8 s, met with the lighthouse beam when calm) →
- * valley (24–42 s + up to 20 s more when nobody is looking). Every other valley the air falls to complete
- * silence; in the others it drops D3–A3 first and holds a single colour pipe for a while, then lets go. No
- * unbroken air run passes 5 min (the law is 6).
- *
- * The register bag picks each chapter's lead seat: its voices lean ×1.35, may answer themselves, and move by the
- * seat's octave. The flute is steered hour by hour into its 5–15 % share of the foreground; Layer C never makes
- * the music lane's eighth voice, never rubs the air, and never outlives a shelter swap's cut.
- *
- * Weather never mutes the music: rain, fog, storm, or stale/unknown data move it under the eaves
- * (Rain on the Stone Garden, −2 dB) at the next phrase boundary — the end of the cell now sounding, at most
- * SHELTER_SWAP_SEC away — and back out the same way. A change of MOOD (the hour, the season) never cuts a
- * chapter short: the clock glides at phrase boundaries, but the movement only changes at a chapter's start.
+ * Weather and missing readings move the score under the eaves at a phrase boundary. Light and season
+ * can change the mood mid-chapter, but the next chapter chooses the new movement and key.
  */
 
 import { dbToGain } from "../engine/mix";
@@ -28,12 +12,15 @@ import { streamRng, type Rng } from "../engine/rng";
 import { LAYER_C_HARM_RANGE, LAYER_C_WATER_RANGE, LayerCPlanner } from "./layer-c";
 import { AWAKENING_END_SEC, composeAwakening, CORE_MOVEMENTS } from "./movements-core";
 import {
-  MusicClock, nearestRel, relOfMidi, selectMood, snapToScale, type FinalRel, type FramePhase, type HarmonicFrame, type MoodId,
+  bassMidiFor, isChordTone, isInKeyScale, MOVEMENT_KEYS, MusicClock, selectMood, snapToChordOrScale,
+  STALE_SUSPENDED_PROGRESSION, voiceLeadChord, type ActiveChord, type ChapterKey, type ChordSpec,
+  type FramePhase, type HarmonicFrame, type MoodId,
 } from "./music-clock";
 import { octaveBiasForSeat, RegisterBag, voiceWeightForSeat, type RegisterSeat } from "./register-bag";
 import {
   compileCellDetailed,
   LANDING_SEC,
+  LEAD_CEILING_MIDI,
   type Cell,
   type MovementSpec,
   type ReedAirTarget,
@@ -42,11 +29,7 @@ import {
   type VoiceId,
 } from "./score-kit";
 import {
-  AIR_DUTY_BAND,
-  AIR_RUN_CAP_SEC,
   AirTimeline,
-  BREATH_REST_SEC,
-  choosePipes,
   isSheltered,
   isUnavailable,
   movementFits,
@@ -54,7 +37,6 @@ import {
   NoteQueue,
   pickCell,
   pickMovement,
-  valleyPipe,
 } from "./sequencer";
 
 export interface DirectorInput {
@@ -114,45 +96,39 @@ interface TimelineEntry {
   end: number;
   section: Section;
   movement: MovementSpec;
-  scale: readonly number[];
-  finalRel: FinalRel;
+  key: ChapterKey;
+  tonicMidiPc: number;
 }
 
 export const JO_SEC: readonly [number, number] = [30, 55];
 export const HA_SEC: readonly [number, number] = [90, 160];
-export const VALLEY_SEC: readonly [number, number] = [24, 42];
-export const VALLEY_ATTENTION_EXTRA_SEC = 20;
+export const VALLEY_SEC: readonly [number, number] = [14, 24];
+export const VALLEY_ATTENTION_EXTRA_SEC = 8;
 export const KYU_RITARD = 1.2;
 /** Ha's ma between cells runs a little longer than the movement's base ma. */
 export const HA_MA_SCALE = 1.15;
-/** Seconds of air breath-rest per ha at the target duty, the most it may take, and how hard duty steers it. */
-export const HA_REST_BUDGET_SEC = 55;
-export const HA_REST_BUDGET_MAX_SEC = 100;
-export const HA_REST_GAIN = 1200;
 /** The sheltered movement plays 2 dB under the others. */
 export const SHELTER_DB = -2;
 /** A poll arriving this far past the planned score (a long hidden tab) restarts gracefully instead. */
 export const RESUME_GAP_SEC = 90;
 /** The longest a foreground silence may last before a lone dew note falls into it. */
-export const DEW_GAP_SEC = 38;
+export const DEW_GAP_SEC = 10;
 /** Weather or missing data moves the music within this long (at the end of the cell now sounding). */
 export const SHELTER_SWAP_SEC = 12;
 /** A shelter swap never follows another this soon (a threshold flickering in the feed). */
 export const SHELTER_SWAP_COOLDOWN_SEC = 30;
 /** How often the flute may join a phase (per jo / ha), and how many flute cells one ha may hold. */
-export const FLUTE_CHANCE = 0.85;
-export const HA_FLUTE_MAX = 2;
-/**
- * The flute's hourly steering (each 3600 s hour from the session's start): once the hour holds FLUTE_STEER_MIN_NOTES
- * foreground notes, a flute share under FLUTE_STEER_LOW boosts its weight ×FLUTE_STEER_BOOST (and one more flute
- * cell per ha); a share over FLUTE_STEER_HIGH lets no optional flute cell in.
- */
-export const FLUTE_STEER_MIN_NOTES = 40;
-export const FLUTE_STEER_LOW = 0.065;
-export const FLUTE_STEER_HIGH = 0.13;
-export const FLUTE_STEER_BOOST = 1.8;
+export const FLUTE_CHANCE = 0.95;
+export const HA_FLUTE_MAX = 6;
+/** Steer by sounding seconds so a held arc counts for more than a quick pluck. */
+export const FLUTE_STEER_MIN_SEC = 45;
+export const FLUTE_STEER_LOW = 0.28;
+export const FLUTE_STEER_HIGH = 0.48;
+export const FLUTE_STEER_BOOST = 2.4;
 
 const HOUR_SEC = 3600;
+const OPENING_PAD_SEC = 0.05;
+const OPENING_ACCOMP_SEC = 6;
 const mod12 = (n: number): number => ((n % 12) + 12) % 12;
 const rubsAny = (m: number, avoid: readonly number[]): boolean => avoid.some((a) => { const d = mod12(m - a); return d === 1 || d === 11; });
 const foldInto = (m: number, [lo, hi]: readonly [number, number]): number => {
@@ -163,10 +139,10 @@ const foldInto = (m: number, [lo, hi]: readonly [number, number]): number => {
 };
 
 const MOOD_AIR: Readonly<Record<MoodId, { gain: number; darkness: number }>> = {
-  dawn: { gain: 0.5, darkness: 0.25 },
-  noon: { gain: 0.48, darkness: 0.15 },
-  dusk: { gain: 0.46, darkness: 0.55 },
-  winter: { gain: 0.44, darkness: 0.62 },
+  dawn: { gain: 0.62, darkness: 0.25 },
+  noon: { gain: 0.58, darkness: 0.18 },
+  dusk: { gain: 0.60, darkness: 0.50 },
+  winter: { gain: 0.56, darkness: 0.58 },
 };
 
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
@@ -191,25 +167,32 @@ export class MusicDirector {
   private next: Section = "jo";
   private movement: MovementSpec | null = null;
   private chapter = 0;
-  private valleyIndex = 0;
-  private nextValleySilent = false;
+  private key = MOVEMENT_KEYS["dawn-ink"];
+  private progression: readonly ChordSpec[] = [];
+  private chordIndex = 0;
+  private readonly harmonyRng: Rng;
+  private readonly accompRng: Rng;
+  private firstChordAt = Infinity;
   private awakening: { subtle: boolean } | null = { subtle: false };
   private resumeCount = 0;
   private lastVoice: VoiceId | null = null;
   private lastCell: string | null = null;
   private lastFgEnd: number;
   private timeline: TimelineEntry[] = [];
+  /** Whole cells govern shelter swaps, even when a cell contains a rest. */
   private cellSpans: [number, number][] = [];
-  private lastAir: ReedAirTarget | null = null;
+  private inValley = false;
   private lastSwap = -Infinity;
   /** A resumed jo keeps the seat that was leading (no rotation for an interrupted chapter). */
   private keepSeat = false;
   /** A shelter swap's cut not yet reached: no Layer C note may land at or after it until it passes. */
   private pendingCut: number | null = null;
-  /** Pitched music notes planned or handed out, as [onset, end): the polyphony the music lane will carry. */
-  private spans: [number, number][] = [];
+  /** Pitched notes drive polyphony. Only foreground intervals count as active melody. */
+  private spans: [start: number, end: number, foreground: boolean][] = [];
+  /** Started bass-drone windows (including their 450 ms release tail) so shelter cuts never crossfade a semitone apart. */
+  private bassSpans: [start: number, end: number, midi: number][] = [];
   /** Foreground notes placed (onset, flute?): the flute's hourly steering. */
-  private fgLog: { t: number; flute: boolean }[] = [];
+  private fgLog: { t: number; dur: number; flute: boolean }[] = [];
 
   constructor(
     private readonly daySeed: number,
@@ -223,7 +206,9 @@ export class MusicDirector {
     this.onCell = options.onCell;
     this.rng = streamRng(daySeed, "music:director");
     this.noteRng = streamRng(daySeed, "music:humanize");
-    this.air = new AirTimeline(streamRng(daySeed, "music:air"));
+    this.harmonyRng = streamRng(daySeed, "music:air");
+    this.accompRng = streamRng(daySeed, "music:accomp");
+    this.air = new AirTimeline();
     this.clock = new MusicClock(daySeed, "dawn", this.sessionStart);
     this.registerBag = new RegisterBag(daySeed);
     this.layerC = options.layerC === true ? new LayerCPlanner(daySeed) : null;
@@ -251,9 +236,20 @@ export class MusicDirector {
     return this.entryAt(t)?.movement.id ?? null;
   }
 
-  /** The scale (rel D) the notes sounding at `t` were written in. */
+  keyAt(t: number): ChapterKey {
+    return this.entryAt(t)?.key ?? this.key;
+  }
+
+  tonicAt(t: number): number {
+    return this.entryAt(t)?.tonicMidiPc ?? this.key.tonicMidiPc;
+  }
+
   scaleAt(t: number): readonly number[] {
-    return this.entryAt(t)?.scale ?? this.clock.scale;
+    return this.keyAt(t).scale;
+  }
+
+  chordAt(t: number): ActiveChord | undefined {
+    return this.air.at(t)?.chord;
   }
 
   poll(fromSec: number, toSec: number, input: DirectorInput): PollResult {
@@ -277,8 +273,11 @@ export class MusicDirector {
     }
     while (this.cursor <= toSec) this.planNext();
 
-    const air = this.airTarget(fromSec, input);
-    const frame = this.frameAt(fromSec, air, input);
+    // Hand the first target to the scheduler in the opening lookahead, timed to the pad's actual onset.
+    const airTime = fromSec < this.firstChordAt && this.firstChordAt < toSec ? this.firstChordAt : fromSec;
+    const air = this.airTarget(airTime, input);
+    const phraseActive = this.spans.some(([a, b, fg]) => fg && a <= fromSec && fromSec < b);
+    const frame = this.frameAt(fromSec, air, input, phraseActive, this.chordAt(airTime));
     if (this.layerC) {
       const planned = this.layerC.poll(fromSec, toSec, {
         frame,
@@ -292,10 +291,10 @@ export class MusicDirector {
       const cut = this.pendingCut;
       const layerNotes: ScheduledNote[] = [];
       for (const n of planned) {
-        // nothing of the old movement's frame lands past a shelter cut, and Layer C never makes the eighth voice
-        if (cut !== null && n.t >= cut) continue;
+        // nothing of the old movement's frame lands past a shelter cut, and Layer C leaves a voice free
+        if (n.t < this.firstChordAt - OPENING_PAD_SEC + OPENING_ACCOMP_SEC || (cut !== null && n.t >= cut)) continue;
         if (this.voicesAt(n.t) >= MUSIC_POLYPHONY - 1) continue;
-        this.spans.push([n.t, n.t + n.dur]);
+        this.spans.push([n.t, n.t + n.dur, false]);
         layerNotes.push(n);
       }
       this.queue.push(layerNotes);
@@ -306,8 +305,7 @@ export class MusicDirector {
       notes.push(n);
     }
     this.prune(fromSec);
-    const inCell = this.cellSpans.some(([a, b]) => a <= fromSec && fromSec < b);
-    return { notes, air, phraseActive: inCell, frame, nowSounding: this.nowSounding(fromSec, input) };
+    return { notes, air, phraseActive, frame, nowSounding: this.nowSounding(fromSec, input) };
   }
 
   /**
@@ -318,12 +316,13 @@ export class MusicDirector {
   private settleLayerC(n: ScheduledNote, air: ReedAirTarget): boolean {
     const mv = this.movementAt(n.t);
     if (mv !== null && n.movement !== mv) return false;
-    const scale = this.scaleAt(n.t);
+    const { scale, tonicMidiPc } = this.keyAt(n.t);
+    const chord = this.chordAt(n.t);
     const avoid = [...new Set([...air.midis, ...(this.air.at(n.t)?.midis ?? [])])];
-    if (scale.includes(relOfMidi(n.midi)) && !rubsAny(n.midi, avoid)) return true;
+    if ((isInKeyScale(n.midi, tonicMidiPc, scale) || (chord && isChordTone(n.midi, chord))) && !rubsAny(n.midi, avoid)) return true;
     const range = n.voice === "waterHarp" ? LAYER_C_WATER_RANGE : LAYER_C_HARM_RANGE;
-    n.midi = foldInto(snapToScale(n.midi, scale, avoid), range);
-    return true;
+    n.midi = foldInto(snapToChordOrScale(n.midi, tonicMidiPc, scale, chord?.pcs, avoid), range);
+    return !rubsAny(n.midi, avoid);
   }
 
   /** Pitched music notes sounding at `t` (planned or handed out). */
@@ -336,8 +335,8 @@ export class MusicDirector {
   /** Into the queue: the polyphony spans and the flute's hourly tally follow every Layer B note. */
   private enqueue(notes: readonly ScheduledNote[]): void {
     for (const n of notes) {
-      if (n.voice !== "baren") this.spans.push([n.t, n.t + n.dur]);
-      if (n.isForeground) this.fgLog.push({ t: n.t, flute: n.voice === "bambooFlute" });
+      if (n.voice !== "baren") this.spans.push([n.t, n.t + n.dur, n.isForeground]);
+      if (n.isForeground) this.fgLog.push({ t: n.t, dur: n.dur, flute: n.voice === "bambooFlute" });
     }
     this.queue.push(notes);
   }
@@ -349,11 +348,12 @@ export class MusicDirector {
     let total = 0;
     let flute = 0;
     for (const e of this.fgLog) {
-      if (e.t < from || e.t >= from + HOUR_SEC) continue;
-      total++;
-      if (e.flute) flute++;
+      const seconds = Math.min(t, e.t + e.dur) - Math.max(from, e.t);
+      if (seconds <= 0) continue;
+      total += seconds;
+      if (e.flute) flute += seconds;
     }
-    if (total < FLUTE_STEER_MIN_NOTES) return 0;
+    if (total < FLUTE_STEER_MIN_SEC) return 0;
     const share = flute / total;
     return share < FLUTE_STEER_LOW ? 1 : share > FLUTE_STEER_HIGH ? -1 : 0;
   }
@@ -362,6 +362,7 @@ export class MusicDirector {
   private dropPlannedFrom(t: number): void {
     this.queue.dropFrom(t);
     this.spans = this.spans.filter(([a]) => a < t);
+    this.bassSpans = this.bassSpans.filter(([a]) => a < t);
     this.fgLog = this.fgLog.filter((e) => e.t < t);
   }
 
@@ -377,6 +378,7 @@ export class MusicDirector {
   resetForResume(atSec: number): void {
     this.queue.clear();
     this.spans = this.spans.filter(([a]) => a < atSec);
+    this.bassSpans = this.bassSpans.filter(([a]) => a < atSec);
     this.fgLog = this.fgLog.filter((e) => e.t < atSec);
     this.pendingCut = null;
     // the interrupted chapter's seat keeps leading the fresh Awakening (the bag only advances at a chapter's end)
@@ -430,8 +432,6 @@ export class MusicDirector {
     this.clock.phraseBoundary(start);
     this.ensureMovement(input, section === "jo");
     const movement = this.movement as MovementSpec;
-    const scale = this.clock.scale;
-    const finalRel = this.clock.finalRel;
     let end: number;
     switch (section) {
       case "jo":
@@ -447,12 +447,12 @@ export class MusicDirector {
         this.next = "valley";
         break;
       case "valley":
-        end = this.planValley(start, input);
+        end = this.planValley(start, movement, input);
         this.next = "jo";
         this.chapter++;
         break;
     }
-    this.timeline.push({ start, end, section, movement, scale, finalRel });
+    this.timeline.push({ start, end, section, movement, key: this.key, tonicMidiPc: this.key.tonicMidiPc });
     if (this.timeline.length > 48) this.timeline.splice(0, this.timeline.length - 48);
     this.cursor = Math.max(end, start + 0.5);
   }
@@ -462,10 +462,6 @@ export class MusicDirector {
    * merely no longer suits the MOOD plays its chapter out and changes at the next chapter's start.
    */
   private ensureMovement(input: DirectorInput, chapterStart: boolean): void {
-    if (chapterStart && this.chapter > 0) {
-      if (this.keepSeat) this.keepSeat = false;
-      else this.registerBag.next();
-    }
     const sheltered = isSheltered(input);
     const mood = this.clock.mood;
     const m = this.movement;
@@ -475,6 +471,17 @@ export class MusicDirector {
       this.lastCell = null;
     } else if (chapterStart && this.chapter > 0 && this.rng() < 0.5) {
       this.movement = pickMovement(this.movements, mood, sheltered, m.id, this.rng);
+    }
+    if (chapterStart || shelterMismatch) {
+      const movement = this.movement as MovementSpec;
+      this.key = MOVEMENT_KEYS[movement.id] ?? MOVEMENT_KEYS["dawn-ink"];
+      const choices = this.key.progressions;
+      this.progression = isUnavailable(input) ? STALE_SUSPENDED_PROGRESSION
+        : choices[Math.floor(this.harmonyRng() * choices.length)];
+      this.chordIndex = 0;
+      this.clock.setKey(this.key);
+      if (!this.keepSeat) this.registerBag.pickMatching(this.key.leadVoice);
+      this.keepSeat = false;
     }
   }
 
@@ -492,18 +499,20 @@ export class MusicDirector {
     maScale: number,
     fluteMax: number,
     velScale: number,
-  ): { end: number; cellEnds: number[] } {
+    openingFlute: readonly Cell[] = [],
+  ): number {
     let t = t0;
-    let fluteLeft = fluteMax + (phase === "ha" && this.fluteSteer(t0) > 0 ? 1 : 0);
-    const cellEnds: number[] = [];
-    const scale = this.clock.scale;
-    const finalRel = this.clock.finalRel;
+    let fluteLeft = fluteMax;
+    const { scale, tonicMidiPc, finalRel } = this.key;
     const seat = this.registerBag.current;
     while (t < until) {
       const steer = this.fluteSteer(t);
-      const pick = pickCell(cells, movement.id, this.memory, t, this.rng, {
+      const chordPcs = this.chordAt(t)?.pcs ?? [];
+      const force = t === t0 && openingFlute.length > 0;
+      const pick = pickCell(force ? openingFlute : cells, movement.id, this.memory, t, this.rng, {
+        tonicMidiPc, chordPcs,
         avoidVoice: this.lastVoice,
-        allowFlute: fluteLeft > 0 && steer >= 0,
+        allowFlute: force || (fluteLeft > 0 && steer >= 0),
         avoidCell: this.lastCell,
         scale,
         finalRel,
@@ -512,20 +521,19 @@ export class MusicDirector {
         octaveBiasFor: (c) => octaveBiasForSeat(c.voice, seat),
       });
       const compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
-        movement: movement.id,
+        movement: movement.id, tonicMidiPc, chordPcs,
         maSec: between(this.rng, movement.maRangeSec),
         velScale,
         rng: this.noteRng,
         octaveBias: octaveBiasForSeat(pick.cell.voice, seat),
         ...(movement.rubato ? { rubato: movement.rubato } : {}),
       });
-      if (cellEnds.length > 0 && compiled.endSec > until + 8) break;
+      if (t > t0 && compiled.endSec > until + 8) break;
       this.place(phase, movement, pick.cell, pick.variantIdx, t, compiled.notes, compiled.endSec);
       if (pick.cell.voice === "bambooFlute") fluteLeft--;
-      cellEnds.push(compiled.endSec);
       t = compiled.endSec + between(this.rng, movement.maRangeSec) * maScale;
     }
-    return { end: t, cellEnds };
+    return t;
   }
 
   private place(
@@ -539,6 +547,17 @@ export class MusicDirector {
   ): void {
     this.memory.record(movement.id, cell.id, variantIdx, t);
     this.onCell?.({ t, movement: movement.id, cellId: cell.id, variantIdx, phase, seat: this.registerBag.current.id });
+    // Keep an entire low phrase together above the drone's 38–49 range, including its crossfade.
+    const lift = notes.some((n) => n.midi <= 50);
+    let prev: ScheduledNote | undefined;
+    for (const n of notes) {
+      if (lift && n.midi + 12 <= LEAD_CEILING_MIDI) n.midi += 12;
+      n.layer = "B2";
+      n.isForeground = true;
+      if (n.voice === "bambooFlute" && prev?.voice === "bambooFlute" && n.t - prev.t - prev.dur <= 0.15
+        && (n.orn === "p" || Math.abs(n.midi - prev.midi) <= 5)) n.prevMidi = prev.midi;
+      prev = n;
+    }
     this.enqueue(notes);
     this.cellSpans.push([t, endSec]);
     for (const n of notes) if (n.isForeground) this.lastFgEnd = Math.max(this.lastFgEnd, n.t + n.dur);
@@ -546,84 +565,164 @@ export class MusicDirector {
     this.lastCell = cell.id;
   }
 
-  private fullPipes(): number[] {
-    return choosePipes(this.clock.scale, this.rng);
+  /** Extend the section to a chord boundary, retaining the last audible voicing even across a shelter cut. */
+  private planChords(start: number, until: number, movement: MovementSpec, valley = false): ActiveChord[] {
+    const slow = valley || movement.id === "snow-stillness";
+    const chords: ActiveChord[] = [];
+    const velScale = this.velScale(this.input as DirectorInput);
+    const soft = movement.id === "rain-stone-garden" || isUnavailable(this.input as DirectorInput);
+    // Fit whole chords inside a valley's chosen length, including its attention allowance.
+    const count = Math.ceil((until - start) / 9);
+    let t = start;
+    while (t < until) {
+      const spec = this.progression[this.chordIndex++ % this.progression.length];
+      const previous = this.air.segments.at(-1)?.chord;
+      // Voice-lead above G3 (55) so the voice leader's own minor-second penalty keeps the low register open
+      // without needing an unguarded post-voicing octave lift that can create E4–F4 clusters.
+      const voiced = voiceLeadChord(spec, previous?.voicing ?? [], [55, 76]);
+      const voicing = valley ? [voiced[0], voiced[Math.floor(voiced.length / 2)], voiced[voiced.length - 1]] : [...voiced];
+      // The old drone rings through the change (and across shelter cuts). Use a chord inversion if roots would beat a semitone apart.
+      const clashesBass = (m: number) =>
+        (previous !== undefined && Math.abs(previous.bassMidi - m) === 1)
+        || this.bassSpans.some(([, endAt, prev]) => endAt > t && Math.abs(prev - m) === 1);
+      let bassMidi = spec.bassMidi ?? bassMidiFor(spec.rootPc);
+      if (clashesBass(bassMidi)) {
+        bassMidi = spec.pcs.map(bassMidiFor).find((m) => !clashesBass(m)) ?? bassMidi;
+      }
+      voicing.sort((a, b) => a - b);
+      // Keep the first chord through the opening accompaniment roll at six seconds.
+      const minDuration = t === this.firstChordAt ? OPENING_ACCOMP_SEC + 0.45 : slow ? 6 : 4.5;
+      const nextChordAt = valley
+        ? chords.length + 1 === count ? until : start + (until - start) * (chords.length + 1) / count
+        : t + between(this.harmonyRng, [minDuration, slow ? 9 : 7.5]);
+      const chord: ActiveChord = {
+        symbol: spec.symbol, rootPc: spec.rootPc, pcs: spec.pcs, quality: spec.quality, voicing, bassMidi,
+        inversion: Math.max(0, spec.pcs.indexOf(mod12(voicing[0]))), startedAt: t, nextChordAt,
+      };
+      this.air.add(t, nextChordAt, voicing, valley ? "colour" : "full", chord);
+      chords.push(chord);
+      t = nextChordAt;
+    }
+    // triggerWarmBass appends its own 450 ms equal-power release tail after `dur`, so pass hold only.
+    this.enqueue(chords.map((chord) => {
+      const startAt = Math.max(chord.startedAt, 0.08);
+      const dur = Math.max(0.5, chord.nextChordAt - startAt);
+      this.bassSpans.push([startAt, startAt + dur + 0.45, chord.bassMidi]);
+      return {
+        t: startAt, dur,
+        voice: "warmBass", midi: chord.bassMidi, vel: (valley ? 0.36 : 0.52) * velScale * (soft ? 0.8 : 1),
+        pan: 0, isForeground: false, layer: "bass", movement: movement.id, cellId: "bass-drone",
+      };
+    }));
+    return chords;
+  }
+
+  private planAccomp(
+    start: number, end: number, movement: MovementSpec, chords: readonly ActiveChord[], velScale: number, isValley: boolean,
+  ): void {
+    const rng = this.accompRng;
+    const sparse = movement.id === "snow-stillness" || movement.id === "rain-stone-garden";
+    const interval: readonly [number, number] = isValley ? [4.5, 7.5] : sparse ? [3.2, 5.2] : [2, 3.4];
+    let index = 0;
+    for (let t = start; t < end; t += between(rng, interval)) {
+      while (index + 1 < chords.length && chords[index].nextChordAt <= t) index++;
+      // Leave room for the second attack. A roll near a change can lean into the next chord.
+      if (chords[index].nextChordAt - t < 0.15 && t > start) {
+        if (index + 1 === chords.length) break;
+        t = chords[++index].startedAt;
+      }
+      if (this.voicesAt(t) >= MUSIC_POLYPHONY - 5) continue;
+      const chord = chords[index];
+      const voice = rng() < 0.65 ? "feltTine" : "silkPluck";
+      const flute = this.fgLog.some((e) => e.flute && e.t <= t && e.t + e.dur > t);
+      const candidates = [...new Set(chord.voicing.map((m) => foldInto(m, [55, 76])))].filter((m) => !rubsAny(m, chord.voicing));
+      // A sparse valley voicing can leave just one safe colour. Borrow the other tones from its chord.
+      if (candidates.length < 2) {
+        for (const pc of chord.pcs) {
+          const m = foldInto(60 + pc, [55, 76]);
+          if (!candidates.includes(m) && !rubsAny(m, chord.voicing)) candidates.push(m);
+        }
+      }
+      const count = 2 + Math.floor(rng() * 3);
+      const notes: ScheduledNote[] = [];
+      let at = t;
+      while (candidates.length && notes.length < count && at < chord.nextChordAt) {
+        const [midi] = candidates.splice(Math.floor(rng() * candidates.length), 1);
+        if (notes.some((n) => rubsAny(midi, [n.midi]))) continue;
+        notes.push({
+          t: at, dur: between(rng, [3.2, 5.4]), voice, midi,
+          vel: (0.24 + rng() * 0.12) * velScale * (flute ? 0.78 : 1),
+          pan: between(rng, voice === "feltTine" ? [-0.10, 0.48] : [-0.56, -0.14]),
+          isForeground: false, layer: "B1", movement: movement.id, cellId: "b1-accomp",
+        });
+        at += between(rng, [0.06, 0.15]);
+      }
+      if (notes.length >= 2) this.enqueue(notes);
+    }
   }
 
   private planJo(start: number, movement: MovementSpec, input: DirectorInput): number {
     const until = start + between(this.rng, JO_SEC);
     const vel = this.velScale(input);
+    const initial = this.awakening?.subtle === false;
+    if (initial) this.firstChordAt = start + OPENING_PAD_SEC;
+    const chords = this.planChords(initial ? this.firstChordAt : start, until, movement);
     let t = start;
-    let airFrom: number | null = null;
+    let openingFlute: Cell[] = [];
     if (this.awakening) {
       const subtle = this.awakening.subtle;
       this.awakening = null;
       const beam = input.calmPsi === false || input.reduced ? null : (input.nextBeamAt ?? null);
       const notes = composeAwakening(
         (this.daySeed ^ Math.imul(this.resumeCount, 0x85ebca6b)) >>> 0,
-        this.clock.scale,
-        this.clock.finalRel,
-        beam,
-        start,
-      ).map((n) => (subtle ? { ...n, vel: n.vel * (n.voice === "baren" ? 0.55 : 0.8) } : n));
+        this.key.scale, this.key.finalRel, beam, start, this.key.tonicMidiPc,
+      );
+      for (const n of notes) {
+        if (n.isForeground && !n.layer) n.layer = "B2";
+        if (n.midi > LEAD_CEILING_MIDI && n.orn !== "h") n.midi -= 12;
+        if (subtle) n.vel *= n.voice === "baren" ? 0.55 : 0.8;
+      }
       this.enqueue(notes);
       const end = Math.max(...notes.map((n) => n.t + n.dur));
-      this.cellSpans.push([start + 2.2, end]);
+      this.cellSpans.push([notes.find((n) => n.isForeground)?.t ?? start, end]);
       this.lastFgEnd = Math.max(this.lastFgEnd, end);
       this.lastVoice = "silkPluck";
-      airFrom = start + 0.25;
-      t = start + AWAKENING_END_SEC + between(this.rng, movement.maRangeSec) * 0.6;
+      if (initial) openingFlute = [...movement.jo, ...movement.ha].filter((c) => c.voice === "bambooFlute");
+      t = openingFlute.length ? start + between(this.rng, [12, 18])
+        : start + AWAKENING_END_SEC + between(this.rng, movement.maRangeSec) * 0.6;
     }
-    const filled = this.fillCells("jo", movement.jo, movement, t, until, 1.3, this.rng() < FLUTE_CHANCE ? 1 : 0, vel);
-    if (airFrom === null) airFrom = filled.cellEnds[0] ?? start;
-    this.air.add(airFrom, filled.end, this.fullPipes(), "full");
-    return filled.end;
+    const filled = this.fillCells("jo", movement.jo, movement, t, until, 1.3, this.rng() < FLUTE_CHANCE ? 2 : 0, vel, openingFlute);
+    chords.push(...this.planChords(chords.at(-1)!.nextChordAt, filled, movement));
+    const end = chords.at(-1)!.nextChordAt;
+    this.planAccomp(initial ? start + OPENING_ACCOMP_SEC : start, end, movement, chords, vel, false);
+    return end;
   }
 
   private planHa(start: number, movement: MovementSpec): number {
-    const input = this.input as DirectorInput;
+    const vel = this.velScale(this.input as DirectorInput);
     const until = start + between(this.rng, HA_SEC);
+    const chords = this.planChords(start, until, movement);
     const fluteMax = this.rng() < FLUTE_CHANCE ? HA_FLUTE_MAX : 0;
-    const filled = this.fillCells("ha", movement.ha, movement, start, until, HA_MA_SCALE, fluteMax, this.velScale(input));
-    const end = filled.end;
-
-    // Breath-rests (15–25 s, at the ma after a cell), their total steered by the air's duty over the last hour
-    // so the hourly duty settles in the middle of its 50–65 % band.
-    const since = Math.max(this.sessionStart, start - 3600);
-    const target = (AIR_DUTY_BAND[0] + AIR_DUTY_BAND[1]) / 2;
-    const duty = start - since >= 240 ? this.air.duty(since, start) : target;
-    let budget = Math.max(0, Math.min(HA_REST_BUDGET_MAX_SEC, HA_REST_BUDGET_SEC + (duty - target) * HA_REST_GAIN));
-    const rests: [number, number][] = [];
-    for (const a of filled.cellEnds.slice(0, -1)) {
-      if (budget < BREATH_REST_SEC[0]) break;
-      const prev = rests[rests.length - 1];
-      if ((prev && a < prev[1] + 12) || a > end - BREATH_REST_SEC[0] - 4) continue;
-      const len = Math.min(BREATH_REST_SEC[1], Math.max(BREATH_REST_SEC[0], budget * (0.8 + this.rng() * 0.2)));
-      const b = Math.min(a + len, end - 4);
-      rests.push([a, b]);
-      budget -= b - a;
-    }
-    const pipes = this.fullPipes();
-    let s = start;
-    for (const [a, b] of rests) {
-      this.air.add(s, a, pipes, "full");
-      s = b;
-    }
-    this.air.add(s, end, pipes, "full");
+    const filled = this.fillCells("ha", movement.ha, movement, start, until, HA_MA_SCALE, fluteMax, vel);
+    chords.push(...this.planChords(chords.at(-1)!.nextChordAt, filled, movement));
+    const end = chords.at(-1)!.nextChordAt;
+    this.planAccomp(start, end, movement, chords, vel, false);
     return end;
   }
 
   private planKyu(start: number, movement: MovementSpec, input: DirectorInput): number {
     const vel = this.velScale(input);
-    const scale = this.clock.scale;
-    const finalRel = this.clock.finalRel;
+    const { scale, tonicMidiPc, finalRel } = this.key;
+    const chords = this.planChords(start, start + 0.01, movement);
     let t = start;
     if (this.rng() < 0.35) {
-      const lead = this.fillCells("kyu", movement.kyu, movement, t, t + 0.01, 1, 0, vel);
-      t = lead.end;
+      t = this.fillCells("kyu", movement.kyu, movement, t, t + 0.01, 1, 0, vel);
+      chords.push(...this.planChords(chords.at(-1)!.nextChordAt, t + 0.01, movement));
     }
     const seat = this.registerBag.current;
+    const chordPcs = this.chordAt(t)?.pcs ?? [];
     const pick = pickCell(movement.kyu, movement.id, this.memory, t, this.rng, {
+      tonicMidiPc, chordPcs,
       avoidVoice: this.lastVoice,
       allowFlute: false,
       avoidCell: this.lastCell,
@@ -635,7 +734,7 @@ export class MusicDirector {
       octaveBiasFor: (c) => octaveBiasForSeat(c.voice, seat),
     });
     const opts = {
-      movement: movement.id,
+      movement: movement.id, tonicMidiPc, chordPcs,
       maSec: between(this.rng, movement.maRangeSec),
       ritard: KYU_RITARD,
       resolveFinal: true,
@@ -649,50 +748,51 @@ export class MusicDirector {
     let compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, { ...opts, rng: humanRng });
     const natural = compiled.landingT;
     const beam = input.nextBeamAt ?? null;
+    let landingAt: number | undefined;
     if (input.calmPsi && !input.reduced && beam !== null && natural !== null && beam > natural && beam <= natural + 12) {
+      landingAt = beam;
       const again = streamRng((this.daySeed ^ Math.floor(humanize * 0xffffffff)) >>> 0, "music:kyu");
       compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
         ...opts,
-        landingAt: beam,
+        landingAt,
         rng: again,
       });
     }
+    chords.push(...this.planChords(chords.at(-1)!.nextChordAt, compiled.endSec, movement));
+    const landingChord = compiled.landingT !== null ? this.chordAt(compiled.landingT) : undefined;
+    if (landingChord && landingChord.pcs.join(",") !== chordPcs.join(",")) {
+      const again = streamRng((this.daySeed ^ Math.floor(humanize * 0xffffffff)) >>> 0, "music:kyu");
+      compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
+        ...opts,
+        chordPcs: landingChord.pcs,
+        ...(landingAt !== undefined ? { landingAt } : {}),
+        rng: again,
+      });
+      chords.push(...this.planChords(chords.at(-1)!.nextChordAt, compiled.endSec, movement));
+    }
     this.place("kyu", movement, pick.cell, pick.variantIdx, t, compiled.notes, compiled.endSec);
-    const landing = compiled.landingT ?? compiled.endSec;
-    const end = compiled.endSec;
-
-    const full = this.fullPipes();
-    this.air.add(start, landing, full, "full");
-    // The valley's fate is decided at the landing: every other valley (and any valley after a long run) the air
-    // falls to complete silence; otherwise D3–A3 drop out first and one colour pipe of the full air stays held.
-    this.nextValleySilent = this.valleyIndex % 2 === 1 || this.air.runLengthAt(landing) >= AIR_RUN_CAP_SEC - 60;
-    if (!this.nextValleySilent) this.air.add(landing, end, [valleyPipe(scale, this.rng, full)], "colour");
+    const end = chords.at(-1)!.nextChordAt;
+    this.planAccomp(start, end, movement, chords, vel, false);
     return end;
   }
 
-  private planValley(start: number, input: DirectorInput): number {
+  private planValley(start: number, movement: MovementSpec, input: DirectorInput): number {
     const len = between(this.rng, VALLEY_SEC) + this.rng() * VALLEY_ATTENTION_EXTRA_SEC * (1 - clamp01(input.attention));
     const end = start + len;
-    if (!this.nextValleySilent) {
-      const last = this.air.segments[this.air.segments.length - 1];
-      const inScale = (m: number) => this.clock.scale.includes(((m - 50) % 12 + 12) % 12);
-      const keep = last && last.kind === "colour" && last.midis.length > 0 && last.midis.every(inScale);
-      const pipe = keep ? last.midis : [valleyPipe(this.clock.scale, this.rng, (last?.midis ?? []).filter(inScale))];
-      this.air.add(start, start + len * (0.35 + this.rng() * 0.3), pipe, "colour");
-    }
-    // A lone dew note keeps the longest foreground silence under ~45 s.
-    if (end - this.lastFgEnd > DEW_GAP_SEC) {
-      const at = this.lastFgEnd + (end - this.lastFgEnd) / 2;
-      const pcs = [0, 7, this.clock.finalRel];
-      const midi = nearestRel(76 + Math.floor(this.rng() * 5), pcs[Math.floor(this.rng() * pcs.length)]);
+    const vel = this.velScale(input);
+    const chords = this.planChords(start, end, movement, true);
+    while (end - this.lastFgEnd > DEW_GAP_SEC) {
+      const at = Math.max(start, this.lastFgEnd + DEW_GAP_SEC);
+      const chord = this.chordAt(at);
+      const midi = foldInto(snapToChordOrScale(76 + this.rng() * 4, this.key.tonicMidiPc, this.key.scale, chord?.pcs), [62, 81]);
       const dew: ScheduledNote = {
-        t: at, dur: 2.5, voice: "silkPluck", midi, vel: 0.22 * this.velScale(input), orn: "h", pan: -0.35,
-        isForeground: true, movement: this.movement?.id ?? "valley", cellId: "valley-dew",
+        t: at, dur: 2.5, voice: "silkPluck", midi, vel: 0.22 * vel, orn: "h", pan: -0.35,
+        isForeground: true, layer: "B2", movement: movement.id, cellId: "valley-dew",
       };
       this.enqueue([dew]);
       this.lastFgEnd = at + dew.dur;
     }
-    this.valleyIndex++;
+    this.planAccomp(start, end, movement, chords, vel, true);
     return end;
   }
 
@@ -706,48 +806,47 @@ export class MusicDirector {
   private airTarget(t: number, input: DirectorInput): ReedAirTarget {
     const seg = this.air.at(t);
     const unavailable = isUnavailable(input);
-    const entry = this.entryAt(t);
     const look = MOOD_AIR[this.clock.mood];
     const darkness = clamp01(look.darkness + input.night * 0.15 + input.rain * 0.15 + (unavailable ? 0.25 : 0));
     let gain = 0;
     if (seg) {
-      gain = look.gain * (seg.kind === "colour" ? 0.35 : 1) * (isSheltered(input) ? 0.85 : 1) * (unavailable ? 0.6 : 1);
+      gain = look.gain * (seg.kind === "colour" ? 0.68 : 1) * (isSheltered(input) ? 0.85 : 1) * (unavailable ? 0.6 : 1);
     }
     const active = seg !== null;
-    const prev = this.lastAir;
-    const transitionSec = !prev ? 6 : prev.active && !active ? 3.5 : !prev.active && active ? 6 : 4;
+    const valley = seg?.kind === "colour";
+    const transitionSec = seg?.start === this.firstChordAt ? 1.4 : valley && !this.inValley ? 3.6 : 2.8;
+    this.inValley = valley;
     const target: ReedAirTarget = {
       active,
-      silentValley: !active && entry?.section === "valley",
+      silentValley: false,
       midis: seg ? seg.midis : [],
       gain,
       darkness,
       kento: unavailable,
       transitionSec,
     };
-    this.lastAir = target;
     return target;
   }
 
-  private frameAt(t: number, air: ReedAirTarget, input: DirectorInput): HarmonicFrame {
+  private frameAt(t: number, air: ReedAirTarget, input: DirectorInput, phraseActive: boolean, chord?: ActiveChord): HarmonicFrame {
     const entry = this.entryAt(t);
     const section: Section = entry?.section ?? "jo";
-    const inCell = this.cellSpans.some(([a, b]) => a <= t && t < b);
-    const phase: FramePhase = section === "valley" ? "valley" : inCell ? section : "ma";
+    const phase: FramePhase = section === "valley" ? "valley" : phraseActive ? section : "ma";
     let maUntil = t;
     if (phase === "valley") maUntil = entry?.end ?? t;
     else if (phase === "ma") {
-      const nextCell = this.cellSpans.find(([a]) => a > t);
-      maUntil = nextCell ? nextCell[0] : (entry?.end ?? t);
+      const nextNote = this.spans.find(([a, , fg]) => fg && a > t);
+      maUntil = nextNote?.[0] ?? entry?.end ?? t;
     }
-    const finalRel = entry?.finalRel ?? this.clock.finalRel;
-    const scale = entry?.scale ?? this.clock.scale;
-    const chordTones = [...new Set([62, 69, 62 + finalRel, ...air.midis.filter((m) => m >= 60)])].sort((a, b) => a - b);
+    const key = this.keyAt(t);
+    const { finalRel, scale, tonicMidiPc } = key;
+    const chordTones = chord?.voicing ?? air.midis;
     const unavailable = isUnavailable(input);
     const phaseEnergy: Record<FramePhase, number> = { jo: 0.35, ha: 0.6, kyu: 0.45, ma: 0.25, valley: 0.1 };
     return {
       t0: t,
-      tonicMidiPc: 2,
+      tonicMidiPc, key,
+      ...(chord ? { chord, nextChordAt: chord.nextChordAt } : {}),
       mood: this.clock.mood,
       scale,
       finalRel,
@@ -778,6 +877,7 @@ export class MusicDirector {
   private prune(t: number): void {
     if (this.cellSpans.length > 64) this.cellSpans = this.cellSpans.filter(([, b]) => b >= t - 30);
     if (this.spans.length > 32) this.spans = this.spans.filter(([, b]) => b > t);
+    if (this.bassSpans.length > 32) this.bassSpans = this.bassSpans.filter(([, b]) => b > t);
     const hourStart = this.sessionStart + Math.floor((t - this.sessionStart) / HOUR_SEC) * HOUR_SEC;
     if (this.fgLog.length > 0 && this.fgLog[0].t < hourStart - HOUR_SEC) this.fgLog = this.fgLog.filter((e) => e.t >= hourStart - HOUR_SEC);
     this.air.prune(t - 3700);

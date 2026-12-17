@@ -16,6 +16,8 @@ import { Ambience, NEUTRAL_SEA, type AmbienceInputs } from "../../src/harbour/au
 import { ClipBank } from "../../src/harbour/audio/bank";
 import { makeRng, type ClipKind } from "../../src/harbour/audio/dsp";
 import { STEM_ORDER, wireStemProbe } from "../../src/harbour/audio/engine/graph";
+import type { AirMode } from "../../src/harbour/audio/engine/harbour-air";
+import { HYBRID_MANIFEST_URL, type HybridManifest, type HybridPreload } from "../../src/harbour/audio/engine/hybrid-loader";
 import type { LimiterMode } from "../../src/harbour/audio/engine/limiter";
 import { beamBreathPeak, weatherInputs } from "../../src/harbour/audio/feed";
 import { musicStateOf } from "../../src/harbour/audio/controller";
@@ -90,6 +92,10 @@ const day = (snap: SnapshotName, level: number, step: number, showers = true) =>
 };
 const beam: Breath = beamFor("heart");
 const silent = (snap: SnapshotName = "heart") => () => ({ ...snapshot(snap).inputs, seaAvailable: true, dewsKnown: true, psiLit: true, stale: false });
+
+const summer = (snap: SnapshotName, hour: number, night: number) => (t: number): Partial<AmbienceInputs> => ({
+  ...day(snap, 0, 0)(t), spring: 0, summer: 1, autumn: 0, winter: 0, hour, clock: hour, night,
+});
 
 export const SCENES: Record<string, Scene> = {
   first10s: { seconds: 10, stepped: true, inputs: day("heart", 0, 0), breath: beam, log: true },
@@ -180,6 +186,10 @@ export const SCENES: Record<string, Scene> = {
       },
     }],
   },
+  "first10s-with-music": { seconds: 10, stepped: true, inputs: day("heart", 0, 0), breath: beam, music: true, log: true },
+  "garden-summer": { seconds: 40, stepped: true, inputs: summer("stroll-garden", 5.75, 0.25), breath: beamFor("stroll-garden"), music: false },
+  // Seed 150 schedules the first nightjar near 49 s. Keep twilight cicadas active too.
+  "night-summer": { seconds: 60, stepped: true, inputs: summer("heart", 19.25, 0.9), breath: beam, music: false },
 };
 
 /** Lightning as the weather's Lightning draws it at that DEWS level: Poisson-ish, never closer than 3.5 s. */
@@ -219,11 +229,49 @@ function at(ac: OfflineAudioContext, jobs: Map<number, Array<() => void>>, t: nu
   list.push(fn);
 }
 
+export interface RenderOptions {
+  readonly hybrid?: boolean;
+}
+
+let hybridCache: Promise<HybridPreload> | null = null;
+
+async function fetchAudio(path: string): Promise<Response> {
+  const response = await fetch(path, { mode: "same-origin" });
+  if (!response.ok) throw new Error(`Hybrid preload failed for ${path} (HTTP ${response.status})`);
+  return response;
+}
+
+/** Decode once per page at the source rates, before any offline render clock starts. */
+async function loadHybridPreload(): Promise<HybridPreload> {
+  hybridCache ??= (async () => {
+    const manifest: HybridManifest = await (await fetchAudio(HYBRID_MANIFEST_URL)).json();
+    if (!manifest.entries.length) throw new Error("Hybrid preload has no samples");
+    const buffers = await Promise.all(manifest.entries.map(async (entry) => {
+      const response = await fetchAudio(entry.path);
+      const bytes = await response.arrayBuffer();
+      const decoder = new OfflineAudioContext(entry.channels, 1, entry.sampleRate);
+      try {
+        return [entry.id, await decoder.decodeAudioData(bytes)] as const;
+      } catch (cause) {
+        throw new Error(`Hybrid decode failed for ${entry.path}`, { cause });
+      }
+    }));
+    return { manifest, predecoded: new Map(buffers) };
+  })();
+  return hybridCache;
+}
+
 export interface Rendered extends RitualHandleCounts {
   sr: number;
   length: number;
   /** Which master limiter the offline render actually used ("worklet" is required by the gate). */
   limiterMode: LimiterMode;
+  airMode: AirMode;
+  hybridMode: "hybrid" | "procedural";
+  hybridBytes: number;
+  hybridSamplesLoaded: number;
+  hybridKotoSwapped: boolean;
+  hybridBedsStarted: number;
   log: Array<{ kind: string; at: number; ok: boolean; level: number }>;
   breaths: number[];
   strikes: Array<{ t: number; km: number; intensity: number }>;
@@ -258,17 +306,17 @@ const bedVoice = (voice: string): MuteResolver => (amb) => internals(amb).beds?.
 /** Supported `--mute` probe targets: 4-bus faders, ambience graph nodes and bed voices. */
 const MUTE_RESOLVERS: Record<string, MuteResolver> = {
   ambience: (a) => a.engine.graph.nodes.ambienceFader,
-  music: (a) => a.engine.graph.nodes.musicFader,
+  music: (a) => [a.engine.graph.nodes.musicFader, a.engine.graph.nodes.musicWetFader!],
   cue: (a) => a.engine.graph.nodes.worldCueFader,
-  air: (a) => [a.engine.graph.nodes.ambienceAirSend, a.engine.graph.nodes.musicAirSend, a.engine.graph.nodes.cueAirSend],
+  air: (a) => [a.engine.graph.nodes.ambienceAirSend, a.engine.graph.nodes.musicAirSend, a.engine.graph.nodes.musicWetFader!, a.engine.graph.nodes.cueAirSend],
   pocket: (a) => a.engine.graph.nodes.pocket,
   fatigue: (a) => a.engine.graph.nodes.fatigue,
   snowShelf: (a) => a.engine.graph.nodes.snowShelf,
   ambVeil: (a) => a.engine.graph.nodes.ambVeil,
-  musicVeil: (a) => a.engine.graph.nodes.musicVeil,
+  musicVeil: (a) => [a.engine.graph.nodes.musicVeil, a.engine.graph.nodes.musicWetVeil!],
   ambGate: (a) => internals(a).ambGate,
   cueGate: (a) => internals(a).cueGate,
-  musicGate: (a) => internals(a).musicGate,
+  musicGate: (a) => [internals(a).musicGate, ...Object.values(a.musicLayers())],
   bedTrim: (a) => internals(a).bedTrim,
   seaCore: bedVoice("seaCore"),
   foam: bedVoice("foam"),
@@ -301,10 +349,12 @@ export function validateMuteTargets(mute: readonly string[]): void {
  * `mute` (a tuning diagnostic) names supported bus faders, graph nodes or bed voices to disconnect,
  * e.g. ["needle", "formant"] or ["ambience", "music"].
  */
-export async function render(name: string, mute: readonly string[] = []): Promise<Rendered> {
+export async function render(name: string, mute: readonly string[] = [], options: RenderOptions = {}): Promise<Rendered> {
   const S = SCENES[name];
   if (!S) throw new Error(`unknown scene ${name}`);
   validateMuteTargets(mute);
+  const hybridMode = options.hybrid ? "hybrid" : "procedural";
+  const preload = options.hybrid ? await loadHybridPreload() : false;
   const ac = new OfflineAudioContext(STEM_ORDER.length * 2, Math.round(S.seconds * SR), SR);
   // Chrome must copy the 10-channel stem merger through without a speaker downmix.
   const dest = ac.destination;
@@ -312,7 +362,9 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
   const out: Rendered = {
-    sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
+    sr: SR, length: ac.length, limiterMode: "native", airMode: "native", hybridMode,
+    hybridBytes: 0, hybridSamplesLoaded: 0, hybridKotoSwapped: false, hybridBedsStarted: 0,
+    log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
     oneThirdCount: 0, lampNoteCount: 0,
   };
   const jobs = new Map<number, Array<() => void>>();
@@ -327,11 +379,12 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   };
   try {
     const a = new Ambience(ac, {
-      manual: true, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
+      manual: true, hybrid: preload, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
       onHorn: (t) => { out.horns.push(t); },
       ...(S.log ? { onPlay: (e: Rendered["log"][number]) => { out.log.push(e); } } : {}),
     });
     amb = a;
+    if (preload && !a.hybrid?.enabled) throw new Error(`Hybrid samples disabled in scene ${name}`);
     probe = wireStemProbe(ac, a.taps);
     if (!S.stepped) {
       // a never-stepped scene carries only the music or the beam breath: the Phase 1C beds start with neutral
@@ -342,12 +395,15 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     }
     let I = S.inputs(0);
     a.set(I);
-    // the music runs manual (no wall-clock timer, the silk bank baked at once) and is stepped on the render clock,
+    // the music runs on the render clock without a wall-clock timer,
     // sharing the ambience's one voice pool and opening its 561 Hz pocket while a phrase sings
     if (S.music) {
       music = new Music(ac, a.musicIn(), daySeed(MUSIC_DAY), {
         manual: true,
+        hybrid: a.hybrid,
+        ledger: a.engine,
         voices: a.engine.voices,
+        layers: a.musicLayers(),
         kentoEnabled: S.kento === true,
         onPhraseActive: (active, t) => {
           a.setPhraseActive(active, t);
@@ -390,9 +446,9 @@ export async function render(name: string, mute: readonly string[] = []): Promis
         cue.run(music, a, out);
       }, fail);
     }
-    // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
-    // swap-in-place then takes over at t=0 with unity worklet gain and no native branch
+    // Both worklets and the noise pool must be ready before the first offline quantum.
     await a.limiterReady;
+    await a.engine.airReady;
     await a.noiseReady;
     // apply the --mute diagnostic after the beds exist, before the offline clock starts
     for (const target of mute) {
@@ -404,8 +460,16 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     const buf = await ac.startRendering();
     if (hookFailed) throw hookError;
     out.layerB = phraseSpans(foreground);
-    // read the limiter mode AFTER rendering so a mid-render onprocessorerror fallback to "native" is caught
+    // Read both modes and observed hybrid activity after rendering to catch faults or silent fallbacks.
     out.limiterMode = a.limiterMode;
+    out.airMode = a.engine.airMode;
+    if (a.hybrid) {
+      out.hybridBytes = a.hybrid.bytes;
+      out.hybridSamplesLoaded = a.hybrid.entries().filter((e) => a.hybrid!.get(e.id) !== null).length;
+    }
+    out.hybridKotoSwapped = Boolean((music as unknown as { silkReleased?: boolean } | null)?.silkReleased);
+    out.hybridBedsStarted = ((a as unknown as { hybridBeds?: Map<string, unknown> }).hybridBeds?.size ?? 0)
+      + ((a as unknown as { fadingBeds?: Set<unknown> }).fadingBeds?.size ?? 0);
     const stems = Object.fromEntries(
       STEM_ORDER.map((stem) => {
         const [l, r] = STEM_CHANNELS[stem];
@@ -487,7 +551,10 @@ export interface SceneMetrics {
   sr: number;
   length: number;
   limiterMode: LimiterMode;
+  airMode: AirMode;
+  hybridMode: Rendered["hybridMode"];
   meter: {
+    perceptual: MeterFull["perceptual"];
     integrated: number | null; laptop: number | null;
     momentaryMax: number | null; shortTermMax: number | null; shortTermMin: number | null; lra: number | null;
     samplePeak: number | null; truePeak: number | null;
@@ -509,6 +576,7 @@ export interface SceneMetrics {
   ambienceSirenCount: number;
   energyAbove250: number;
   duty: number | null;
+  masterDuty: number | null;
   cue: { floor: number | null; levels: Array<number | null>; over: number | null } | null;
   chromaInScale: number;
   onsets: { firstOnsetSec: number | null; arrivalCentroidHz: number | null };
@@ -518,6 +586,7 @@ export interface SceneMetrics {
 
 function cleanMeter(m: MeterFull): SceneMetrics["meter"] {
   return {
+    perceptual: m.perceptual,
     integrated: fin(m.integrated), laptop: fin(m.laptop),
     momentaryMax: fin(m.momentaryMax), shortTermMax: fin(m.shortTermMax), shortTermMin: fin(m.shortTermMin), lra: fin(m.lra),
     samplePeak: fin(m.samplePeak), truePeak: fin(m.truePeak),
@@ -540,7 +609,10 @@ export function meterScene(name: string): SceneMetrics {
   const channels = rec.stems.master;
   const m = meterFull(channels, SR);
   const energy = energyAbove(channels, SR, 250);
-  const d = rec.info.breaths.length ? duty(channels, SR, rec.info.breaths[0]) : null;
+  // Measure breath-only overlap on the dry cue stem so the 4.2 s FDN tail and -8 dB night beam taper
+  // (which pushed breath-1.2 master duty to 0.988) do not mask whether the breaths themselves overlap.
+  const d = rec.info.breaths.length ? duty(name.startsWith("breath-") ? rec.stems.cue : channels, SR, rec.info.breaths[0]) : null;
+  const masterDuty = rec.info.breaths.length && name.startsWith("breath-") ? duty(channels, SR, rec.info.breaths[0]) : null;
   const cueRaw = rec.info.horns.length ? cueOverFloor(m.momentary, m.shortTerm, rec.info.horns, HORN_SPAN, 2) : null;
   const cue = cueRaw ? { floor: fin(cueRaw.floor), levels: cueRaw.levels.map(fin), over: fin(cueRaw.over) } : null;
   const onset = onsets(channels, SR);
@@ -561,6 +633,8 @@ export function meterScene(name: string): SceneMetrics {
     sr: SR,
     length: L.length,
     limiterMode: rec.info.limiterMode,
+    airMode: rec.info.airMode,
+    hybridMode: rec.info.hybridMode,
     meter: cleanMeter(m),
     stems,
     stemSnr: stemSnrMetrics,
@@ -569,6 +643,7 @@ export function meterScene(name: string): SceneMetrics {
     ambienceSirenCount,
     energyAbove250: energy,
     duty: d,
+    masterDuty,
     cue,
     chromaInScale: inScaleShare(m.chroma12, MUSIC_SCALE_PCS),
     onsets: { firstOnsetSec: fin(onset.firstOnsetSec), arrivalCentroidHz: fin(onset.arrivalCentroidHz) },

@@ -3,11 +3,16 @@ import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "../engine/mix";
 import { makeRng } from "../engine/rng";
 import { VoicePool } from "../engine/voices";
 import { composeAwakening, CORE_MOVEMENTS } from "./movements-core";
+import { EXT_MOVEMENTS } from "./movements-ext";
 import {
   ALLOWED_MIDI_PCS,
   D3_HZ,
   degreeToMidi,
   isAdmissibleFinal,
+  isChordTone,
+  isInKeyScale,
+  midiToHz,
+  MOVEMENT_KEYS,
   MODE_FINALS,
   MODE_SCALES,
   midiToLatticeHz,
@@ -23,6 +28,7 @@ import { MusicDirector, type CellPlay, type DirectorInput } from "./music-direct
 import {
   admissibleVariants,
   compileCellDetailed,
+  HARMONIC_CEILING_MIDI,
   LEAD_CEILING_MIDI,
   MAX_LANDING_APPROACH,
   MAX_MELODIC_LEAP,
@@ -36,7 +42,7 @@ import {
   type ReedAirTarget,
   type ScheduledNote,
 } from "./score-kit";
-import { AIR_RUN_HARD_MAX_SEC, isUnavailable, MUSIC_POLYPHONY, valleyPipe } from "./sequencer";
+import { AIR_DUTY_BAND, AIR_RUN_CAP_SEC, AirTimeline, isUnavailable, MUSIC_POLYPHONY, valleyPipe } from "./sequencer";
 
 const STEP = 1.5;
 
@@ -75,16 +81,18 @@ function simulate(seed: number, seconds: number, inputAt: (t: number) => Directo
   for (let t = 0; t < seconds; t += STEP) {
     const r = director.poll(t, t + STEP, inputAt(t));
     for (const n of r.notes) {
-      const scale = director.scaleAt(n.t);
-      if (!scale.includes(relOfMidi(n.midi)) || !ALLOWED_MIDI_PCS.includes(n.midi % 12)) outOfScale++;
+      const chord = director.chordAt(n.t);
+      if (n.voice !== "baren" && !isInKeyScale(n.midi, director.tonicAt(n.t), director.scaleAt(n.t))
+        && !(chord && isChordTone(n.midi, chord))) outOfScale++;
       notes.push(n);
     }
     air.push({ t, target: r.air });
     frames.push(r.frame);
     nowSounding.push(r.nowSounding);
     const f = r.frame;
-    if (!f.scale.includes(0) || !f.scale.includes(7) || f.scale.includes(3) || f.scale.includes(4)) frameViolations++;
-    if (!isAdmissibleFinal(f.finalRel, f.scale)) frameViolations++;
+    if (!f.key || f.key !== MOVEMENT_KEYS[f.movement!] || f.tonicMidiPc !== f.key.tonicMidiPc || f.scale !== f.key.scale) frameViolations++;
+    if (!f.chord || f.nextChordAt !== f.chord.nextChordAt || f.chordTones !== f.chord.voicing
+      || r.air.midis.some((m) => !isChordTone(m, f.chord!))) frameViolations++;
 
     // Vertical check over everything sounding now: air pipes plus ringing notes.
     ringing = ringing.filter((n) => n.t + n.dur > t).concat(r.notes);
@@ -101,9 +109,9 @@ function simulate(seed: number, seconds: number, inputAt: (t: number) => Directo
 }
 
 /** Union of foreground note spans; returns covered seconds and the longest uncovered gap after the first note. */
-function foregroundCoverage(notes: readonly ScheduledNote[], total: number): { covered: number; maxGap: number } {
+function foregroundCoverage(notes: readonly ScheduledNote[], total: number, combined = false): { covered: number; maxGap: number } {
   const iv = notes
-    .filter((n) => n.isForeground)
+    .filter((n) => n.isForeground || (combined && (n.layer === "B1" || n.layer === "C")))
     .map((n) => [n.t, Math.min(total, n.t + n.dur)] as const)
     .sort((a, b) => a[0] - b[0]);
   let covered = 0;
@@ -141,7 +149,7 @@ function cellLeaps(notes: readonly ScheduledNote[]): { max: number; cells: numbe
       cells++;
     }
     if (n.orn === "h") continue;
-    if (n.orn === "r" && prev?.orn === "r" && n.t - prev.t < 0.1) continue;
+    if (n.orn === "r" && prev?.orn === "r" && n.t - prev.t <= 2 * ROLL_SPREAD_SEC + 1e-6) continue;
     if (prev) max = Math.max(max, Math.abs(n.midi - prev.midi));
     prev = n;
   }
@@ -177,6 +185,11 @@ describe("music clock: the 3-limit D lattice", () => {
     expect(ONE_THIRD_HZ).toBeCloseTo(1468.3, 6);
     expect(midiToLatticeHz(64)).toBeCloseTo(293.66 * (9 / 8), 6);
     expect(midiToLatticeHz(48)).toBeCloseTo((D3_HZ * (16 / 9)) / 2, 6);
+  });
+
+  it("tunes all twelve garden pitch classes in equal temperament", () => {
+    expect(midiToHz(50)).toBe(D3_HZ);
+    for (let m = 38; m <= 86; m++) expect(midiToHz(m + 1) / midiToHz(m)).toBeCloseTo(2 ** (1 / 12), 10);
   });
 
   it("refuses F, F♯, G♯ and C♯", () => {
@@ -268,16 +281,18 @@ describe("score kit", () => {
     variants: [[[1, 1], [2, 1]]],
   };
 
-  it("rolls chords 35 ms apart, keeps the lead at or under A5 unless harmonic, resolves kyu onto the final", () => {
+  it("rolls softened chords 75 ms apart, keeps the lead at or under A5 unless harmonic, resolves kyu onto the final", () => {
     const { notes, landingT, endSec } = compileCellDetailed(cell, 0, 10, 60, MODE_SCALES.dawn, 7, {
       movement: "m", maSec: 5, resolveFinal: true, landingSec: 7,
     });
     const roll = notes.filter((n) => n.orn === "r");
     expect(roll).toHaveLength(3);
+    expect(ROLL_SPREAD_SEC).toBe(0.075);
+    expect((roll[0].vel / cell.vel) ** 1.6).toBeCloseTo(0.67, 6);
     expect(roll[1].t - roll[0].t).toBeCloseTo(ROLL_SPREAD_SEC, 6);
     expect(roll[2].t - roll[1].t).toBeCloseTo(ROLL_SPREAD_SEC, 6);
     for (const n of notes) if (n.orn !== "h") expect(n.midi).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
-    expect(notes.some((n) => n.orn === "h" && n.midi > LEAD_CEILING_MIDI)).toBe(true);
+    expect(notes.some((n) => n.orn === "h" && n.midi + 12 > LEAD_CEILING_MIDI)).toBe(true);
     const last = notes[notes.length - 1];
     expect(relOfMidi(last.midi)).toBe(7);
     expect(last.dur).toBeGreaterThanOrEqual(6);
@@ -285,6 +300,15 @@ describe("score kit", () => {
     expect(endSec).toBeCloseTo(last.t + 7, 6);
     // The ma rest is in seconds, not beats: 1 beat (roll) + 5 s ma before the next note.
     expect(notes.find((n) => n.orn === undefined)?.t).toBeCloseTo(16, 6);
+  });
+
+  it("keeps the sounding octave of pennant variant 20 at or below D7", () => {
+    const pennant = EXT_MOVEMENTS.flatMap((m) => m.ha).find((c) => c.id === "ep-h-pennant")!;
+    const { notes } = compileCellDetailed(pennant, 20, 0, 60, MODE_SCALES.dawn, 0, { movement: "eight-ports", maSec: 1 });
+    const sounding = notes.filter((n) => n.orn === "h").map((n) => n.midi + 12);
+    expect(HARMONIC_CEILING_MIDI).toBe(98);
+    expect(sounding[0]).toBe(91); // G6, folded down from G7
+    expect(Math.max(...sounding)).toBeLessThanOrEqual(HARMONIC_CEILING_MIDI);
   });
 
   it("folds a cell by whole octaves (contour kept) and settles low strays onto D/G/A by step", () => {
@@ -386,13 +410,14 @@ describe("score kit", () => {
 });
 
 describe("the Awakening", () => {
-  it("rubs the baren, seals with the tine by 3.4 s and echoes in harmonics", () => {
+  it("rubs the baren, seals with the tine by 3.2 s and echoes in harmonics", () => {
     const notes = composeAwakening(42, MODE_SCALES.dawn, 0, null, 0);
-    expect(notes[0]).toMatchObject({ t: 0, dur: 0.55, vel: 0.65, midi: 62, voice: "baren", isForeground: false, isAwakening: true });
-    const tine = notes.filter((n) => n.voice === "feltTine");
+    expect(notes[0]).toMatchObject({ t: 0, dur: 0.55, vel: 0.45, midi: 62, voice: "baren", isForeground: false, isAwakening: true });
+    const tine = notes.filter((n) => n.cellId === "hanko");
+    expect(notes.filter((n) => n.cellId === "hanko-pad")).toHaveLength(3);
     expect(tine.map((n) => n.midi)).toEqual([69, 76, 74]);
-    expect(tine[0].t).toBeCloseTo(2.2, 6);
-    expect(tine[2].t).toBeCloseTo(3.4, 6);
+    expect(tine[0].t).toBeCloseTo(1.8, 6);
+    expect(tine[2].t).toBeCloseTo(3.2, 6);
     const echo = notes.find((n) => n.voice === "silkPluck");
     expect(echo?.orn).toBe("h");
     expect(echo?.t).toBeCloseTo(4.8, 6);
@@ -406,7 +431,41 @@ describe("the Awakening", () => {
     const landing = notes.filter((n) => n.voice === "feltTine")[2];
     expect(landing.t).toBeCloseTo(106, 6);
     expect(notes.find((n) => n.voice === "silkPluck")?.t).toBeGreaterThan(106);
-    expect(composeAwakening(42, MODE_SCALES.noon, 0, 120, 100).filter((n) => n.voice === "feltTine")[2].t).toBeCloseTo(103.4, 6);
+    expect(composeAwakening(42, MODE_SCALES.noon, 0, 120, 100).filter((n) => n.voice === "feltTine")[2].t).toBeCloseTo(103.2, 6);
+  });
+});
+
+describe("music director: rests and cuts", () => {
+  it("opens Layer C and releases the melody mask during a ma inside a cell", () => {
+    const cell: Cell = { id: "pause", voice: "silkPluck", baseOctave: 4, vel: 0.5, tokens: [[0, 1], [null, 1, "ma"], [2, 1]] };
+    const plays: CellPlay[] = [];
+    const director = new MusicDirector(7, [{
+      ...CORE_MOVEMENTS[0], jo: [cell], ha: [cell], bpm: 60, rubato: 0, maRangeSec: [4, 4],
+    }], { onCell: (p) => plays.push(p), layerC: true });
+    director.poll(0, 1, calm());
+    const t = plays[0].t;
+    expect(director.poll(t, t + 1, calm()).phraseActive).toBe(true);
+    const rest = director.poll(t + 1, t + 5, calm());
+    expect(rest.phraseActive).toBe(false);
+    expect(rest.frame.phase).toBe("ma");
+    expect(rest.frame.maUntil).toBeCloseTo(t + 5, 8);
+    expect(director.poll(t + 5, t + 6, calm()).phraseActive).toBe(true);
+  });
+
+  it("preserves the start of a continuous air run across a cut and extends it without a forced rest", () => {
+    const air = new AirTimeline(makeRng(7));
+    air.add(0, 100, [50, 57], "full");
+    air.add(100, 200, [64], "colour");
+    air.add(230, 260, [50, 57], "full");
+    air.truncate(180);
+    expect(air.runLengthAt(180)).toBe(180);
+    air.add(180, 480, [50, 57], "full");
+    expect(air.runLengthAt(180)).toBe(180);
+    expect(air.at(AIR_RUN_CAP_SEC + 1)).not.toBeNull();
+    expect(air.runLengthAt(480)).toBe(480);
+    expect(air.duty(0, 480)).toBe(1);
+    air.truncate(0);
+    expect(air.runLengthAt(0)).toBe(0);
   });
 });
 
@@ -423,61 +482,50 @@ describe("music director: 2 seeds × 4 hours", () => {
         expect(ms).toBeLessThan(5000);
       });
 
-      it("never leaves the scale, never sounds F or F♯, never rubs below G3", () => {
+      it("stays in the chapter key or chord without low seconds or voice overflow", () => {
         expect(result.notes.length).toBeGreaterThan(1000);
         expect(result.outOfScale).toBe(0);
-        expect(result.notes.filter((n) => n.midi % 12 === 5 || n.midi % 12 === 6)).toHaveLength(0);
         expect(result.lowSeconds).toBe(0);
         expect(result.frameViolations).toBe(0);
         expect(result.maxPolyphony).toBeLessThanOrEqual(MUSIC_POLYPHONY);
       });
 
-      it("keeps the reed air at 48–66 % hourly duty and never unbroken past 6 min", () => {
-        let run = 0;
-        let maxRun = 0;
-        for (const { target } of result.air) {
-          run = target.active ? run + STEP : 0;
-          maxRun = Math.max(maxRun, run);
-        }
-        expect(maxRun).toBeLessThanOrEqual(AIR_RUN_HARD_MAX_SEC);
+      it("keeps the pad continuous with quieter three-note valleys", () => {
         for (let h = 0; h < HOURS; h++) {
           const hour = result.air.filter((a) => a.t >= h * 3600 && a.t < (h + 1) * 3600);
           const duty = hour.filter((a) => a.target.active).length / hour.length;
-          expect(duty, `hour ${h}`).toBeGreaterThanOrEqual(0.48);
-          expect(duty, `hour ${h}`).toBeLessThanOrEqual(0.66);
+          expect(duty, `hour ${h}`).toBeGreaterThanOrEqual(AIR_DUTY_BAND[0]);
+          expect(duty, `hour ${h}`).toBeLessThanOrEqual(AIR_DUTY_BAND[1]);
         }
-        // Silent valleys really are silent; retained valleys hold a single colour pipe, never D3 or A3.
-        const valleys = result.air.filter((a) => result.frames[Math.round(a.t / STEP)]?.phase === "valley");
-        expect(valleys.some((a) => a.target.silentValley && !a.target.active && a.target.gain === 0)).toBe(true);
-        for (const a of valleys.filter((v) => v.target.active)) {
-          expect(a.target.midis).toHaveLength(1);
-          expect(a.target.midis[0]).toBeGreaterThan(57);
-        }
-        for (const a of result.air.filter((v) => v.target.active && v.target.midis.length > 1)) {
-          expect(a.target.midis.length).toBeGreaterThanOrEqual(3);
-          expect(a.target.midis.length).toBeLessThanOrEqual(4);
-        }
+        const valleys = result.air.filter((_, i) => result.frames[i].phase === "valley");
+        expect(valleys.length).toBeGreaterThan(0);
+        expect(valleys.every(({ target: a }) => a.active && !a.silentValley && a.gain > 0 && a.midis.length === 3)).toBe(true);
+        expect(result.air.every(({ target: a }) => a.midis.length >= 3 && a.midis.length <= 5)).toBe(true);
       });
 
-      it("gives silk and tine ≥ 70 % of the melodic note-ons, and the bamboo flute 5–15 %", () => {
-        const fg = result.notes.filter((n) => n.isForeground);
-        const share = fg.filter((n) => n.voice === "silkPluck" || n.voice === "feltTine").length / fg.length;
-        expect(share).toBeGreaterThanOrEqual(0.7);
-        const flute = fg.filter((n) => n.voice === "bambooFlute").length / fg.length;
-        expect(flute).toBeGreaterThanOrEqual(0.05);
-        expect(flute).toBeLessThanOrEqual(0.15);
+      it("reserves the solo line for B2 and rolls accompaniment around a sustained drone", () => {
+        expect(result.notes.every((n) => n.isForeground === (n.layer === "B2"))).toBe(true);
+        const bass = result.notes.filter((n) => n.layer === "bass");
+        const accomp = result.notes.filter((n) => n.layer === "B1");
+        expect(bass.length).toBeGreaterThan(100);
+        expect(bass.every((n) => n.voice === "warmBass" && n.cellId === "bass-drone" && n.pan === 0)).toBe(true);
+        expect(accomp[0].t).toBeCloseTo(6);
+        expect(accomp.every((n) => n.midi >= 55 && n.midi <= 76 && n.dur >= 3.2 && n.dur <= 5.4)).toBe(true);
+        const flute = result.notes.filter((n) => n.voice === "bambooFlute");
+        expect(flute[0].t).toBeGreaterThanOrEqual(12);
+        expect(flute[0].t).toBeLessThanOrEqual(18);
+        expect(flute.some((n) => n.prevMidi !== undefined)).toBe(true);
       });
 
       it("keeps every cell's sounded line within a ninth-free 9 st leap", () => {
         expect(cellLeaps(result.notes).max).toBeLessThanOrEqual(9);
       });
 
-      it("leaves 45–75 % of the time to ma, with no foreground silence past 48 s", () => {
-        const { covered, maxGap } = foregroundCoverage(result.notes, SEC);
-        const silence = 1 - covered / SEC;
-        expect(silence).toBeGreaterThanOrEqual(0.45);
-        expect(silence).toBeLessThanOrEqual(0.75);
-        expect(maxGap).toBeLessThanOrEqual(48);
+      it("leaves space for the lead while keeping the combined gap under twelve seconds", () => {
+        const silence = 1 - foregroundCoverage(result.notes, SEC).covered / SEC;
+        expect(silence).toBeGreaterThanOrEqual(0.15);
+        expect(silence).toBeLessThanOrEqual(0.70);
+        expect(foregroundCoverage(result.notes, SEC, true).maxGap).toBeLessThanOrEqual(12);
       });
 
       it("opens with the Awakening: first melodic note by 3.5 s", () => {
@@ -596,20 +644,28 @@ describe("music director: weather and missing data", () => {
     expect((out?.t0 ?? Infinity) - 900).toBeLessThanOrEqual(30 + 12 + STEP);
   });
 
-  it("holds a retained valley on a colour pipe the full air was already sounding (D3–A3 drop out)", () => {
+  it("opens the pad within 50 ms, voice-leads across chord boundaries and gently dips on valley entry", () => {
     expect(valleyPipe([0, 2, 5, 7, 9], makeRng(1), [50, 57, 64])).toBe(64);
-    expect([64, 67]).toContain(valleyPipe([0, 2, 5, 7, 9], makeRng(2), [50, 57, 64, 67]));
-    expect(valleyPipe([0, 2, 5, 7, 9], makeRng(3), [50, 57])).toBeGreaterThan(57);
-    const r = simulate(0x5eed_0001, 3600, () => calm());
-    let checked = 0;
-    for (let i = 1; i < r.air.length; i++) {
-      const a = r.air[i], before = r.air[i - 1];
-      if (a.target.active && a.target.midis.length === 1 && before.target.active && before.target.midis.length > 1) {
-        expect(before.target.midis).toContain(a.target.midis[0]);
-        checked++;
+    const d = new MusicDirector(7);
+    const first = d.poll(0, 1, calm());
+    expect(first.frame.chord?.startedAt).toBeCloseTo(0.05);
+    expect(first.air.transitionSec).toBe(1.4);
+    expect(first.notes.find((n) => n.layer === "bass")?.midi).toBe(first.frame.chord?.bassMidi);
+    let prev = first;
+    for (let t = 1; t < 400; t++) {
+      const r = d.poll(t, t + 1, calm());
+      if (r.frame.chord !== prev.frame.chord) {
+        expect(r.frame.chord?.startedAt).toBe(prev.frame.nextChordAt);
+        if (r.frame.phase === "valley") {
+          expect(r.air.transitionSec).toBe(3.6);
+          expect(r.air.gain).toBeCloseTo(prev.air.gain * 0.68);
+          return;
+        }
+        expect(r.air.transitionSec).toBe(2.8);
       }
+      prev = r;
     }
-    expect(checked).toBeGreaterThan(3);
+    throw new Error("No valley heard");
   });
 
   it("plays the shelter's −2 dB once, in the notes (no second trim anywhere in the director)", () => {
@@ -644,14 +700,10 @@ describe("music director: weather and missing data", () => {
 });
 
 describe("music director: 8 hours", () => {
-  it("keeps the flute at 5–15 % and silk + tine ≥ 70 % through a winter night, every cell's leap ≤ 9 st", () => {
+  it("keeps a singable solo line in key through a winter night", () => {
     const r = simulate(0x5eed_0007, 8 * 3600, (t) => calm({ hour: (20 + t / 3600) % 24, night: 1, seasons: [0, 0, 0.3, 0.7] }));
-    const fg = r.notes.filter((n) => n.isForeground);
-    const flute = fg.filter((n) => n.voice === "bambooFlute").length / fg.length;
-    const silkTine = fg.filter((n) => n.voice === "silkPluck" || n.voice === "feltTine").length / fg.length;
-    expect(flute).toBeGreaterThanOrEqual(0.05);
-    expect(flute).toBeLessThanOrEqual(0.15);
-    expect(silkTine).toBeGreaterThanOrEqual(0.7);
+    const fg = r.notes.filter((n) => n.layer === "B2");
+    expect(fg.some((n) => n.voice === "bambooFlute")).toBe(true);
     expect(cellLeaps(r.notes).max).toBeLessThanOrEqual(9);
     expect(r.outOfScale).toBe(0);
     expect(r.lowSeconds).toBe(0);
@@ -659,7 +711,7 @@ describe("music director: 8 hours", () => {
 });
 
 describe("music + ambience on the engine's one VoicePool", () => {
-  it("peaks ≤ 20 voices across every lane with timed releases, and leaks nothing after teardown", () => {
+  it("peaks ≤ 32 voices across every lane with timed releases, and leaks nothing after teardown", () => {
     let now = 0;
     const pool = new VoicePool(() => now);
     const nodes: { disconnected: boolean }[] = [];
@@ -694,6 +746,8 @@ describe("music + ambience on the engine's one VoicePool", () => {
       for (const l of Object.keys(lanePeak) as VoiceLane[]) lanePeak[l] = Math.max(lanePeak[l], pool.laneCount(l));
       expect(pool.size).toBeLessThanOrEqual(VOICE_CAP);
     }
+    expect(VOICE_CAP).toBe(32);
+    expect(MUSIC_POLYPHONY).toBe(20);
     expect(peak).toBeGreaterThan(10);
     expect(peak).toBeLessThanOrEqual(VOICE_CAP);
     expect(lanePeak.music).toBeLessThanOrEqual(VOICE_LANES.music);

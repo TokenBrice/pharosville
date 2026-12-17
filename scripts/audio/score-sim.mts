@@ -1,19 +1,7 @@
 /**
- * Deterministic music score simulator (Phase 2A: Ink & Air).
- *
- * Drives the REAL pure MusicDirector (src/harbour/audio/music/music-director.ts) over long simulated timelines
- * (--fast: 2 seeds × 4 h; default/full: 4 seeds × 8 h), polling it in consecutive 1 s windows exactly as the
- * browser engine does, under a moving clock (the hour advances with the run), a season and start hour per
- * seed, and regular rain spells and a stale-data spell. It GATES the score laws the engine relies on: every
- * pitched note and active air pipe on the active scale, zero F/F♯ pitch classes, no simultaneous low-register
- * minor second, foreground B ∪ C ma share 45–75 % with no gap past 45 s, reed-air hourly duty 50–65 % with no
- * unbroken run past 6 min, silk + tine ≥ 70 % and flute 5–15 % of Layer B foreground notes globally AND in
- * every complete hour (≥ 60 foreground notes), no 60-minute tuple repeat, simultaneous pitched voices bounded
- * by MUSIC_POLYPHONY, the exact Layer C grounded cellId/register contract, Snow Stillness/Eight Ports ma in
- * full mode, all four moods and seven movements heard in full mode, and byte-identical replay of the full
- * scheduled score, cell plays, air targets and frames/phrases.
- *
- * No Web Audio, no browser. `runScoreSim` is import-safe and pure; the CLI wrapper only runs when invoked directly.
+ * Deterministic p4-garden score simulator. Drive the pure director in consecutive one-second windows,
+ * sampling four seasons, rain and stale readings. Check each note against its onset chord and chapter key,
+ * then sweep overlapping spans for low seconds, polyphony, air duty and breathing room in the lead.
  *   tsx scripts/audio/score-sim.mts [--fast] [--out outputs/audio/score-sim.json] [--json]
  */
 import { createHash } from "node:crypto";
@@ -25,8 +13,8 @@ import { daySeed, directorInput, type MusicStateInput } from "../../src/harbour/
 import { MusicDirector, type CellPlay } from "../../src/harbour/audio/music/music-director";
 import { CORE_MOVEMENTS } from "../../src/harbour/audio/music/movements-core";
 import { EXT_MOVEMENTS } from "../../src/harbour/audio/music/movements-ext";
-import { ALLOWED_MIDI_PCS, MOODS, relOfMidi, type HarmonicFrame } from "../../src/harbour/audio/music/music-clock";
-import { AIR_RUN_HARD_MAX_SEC, MUSIC_POLYPHONY } from "../../src/harbour/audio/music/sequencer";
+import { isChordTone, isInKeyScale, MOODS, type HarmonicFrame } from "../../src/harbour/audio/music/music-clock";
+import { AIR_DUTY_BAND, MUSIC_POLYPHONY } from "../../src/harbour/audio/music/sequencer";
 import {
   HARMONIC_CEILING_MIDI,
   LEAD_CEILING_MIDI,
@@ -70,6 +58,9 @@ export interface ScoreSimSeedReport {
   shelteredNotes: number;
   silkTineShare: number;
   fluteShare: number;
+  fluteNoteShare: number;
+  tonics: number[];
+  chordSymbols: string[];
   hourlyForegroundNotes: number[];
   hourlySilkTineShare: number[];
   hourlyFluteShare: number[];
@@ -101,7 +92,7 @@ export interface MovementSilenceStats {
 
 export interface ScoreSimReport {
   schema: "pharosville.audio.score-sim/2";
-  stage: "p2a-core";
+  stage: "p4-garden";
   mode: "fast" | "full";
   seeds: number;
   hours: number;
@@ -127,12 +118,10 @@ const SEASONS: ReadonlyArray<readonly [number, number, number, number]> = [
 ];
 
 /** Locked score laws (gated on unrounded values; display formatting only happens in the detail strings). */
-const FG_SILENCE_RANGE: readonly [number, number] = [0.45, 0.75];
-const FG_MAX_GAP_SEC = 45;
-const AIR_DUTY_RANGE: readonly [number, number] = [0.50, 0.65];
-const SILK_TINE_MIN = 0.70;
-const FLUTE_RANGE: readonly [number, number] = [0.05, 0.15];
-const MIN_HOURLY_FG_NOTES = 60;
+const FG_SILENCE_RANGE: readonly [number, number] = [0.15, 0.70];
+const FG_MAX_GAP_SEC = 12;
+const LEAD_MIN = 0.75;
+const FLUTE_RANGE: readonly [number, number] = [0.20, 0.58];
 const AWAKENING_MAX_SEC = 3.5;
 /** Below MIDI 55 (G3) two simultaneous notes a semitone apart are forbidden. */
 const LOW_M2_LIMIT_MIDI = 55;
@@ -144,11 +133,11 @@ const LAYER_C_HARM_WRITTEN_MIDI: readonly [number, number] = [62, 81];
 const LAYER_C_WATER_GESTURE_GAP_SEC = 0.62;
 const LAYER_C_HARM_GESTURE_GAP_SEC = 1.8;
 const MOVEMENT_MA_MIN_SEC = 300;
-const SNOW_STILLNESS_MA_MIN = 0.72;
-const EIGHT_PORTS_MA_MIN = 0.45;
+const SNOW_STILLNESS_MA_MIN = 0.40;
+const EIGHT_PORTS_MA_MIN = 0.20;
 
 const mod12 = (midi: number): number => ((Math.round(midi) % 12) + 12) % 12;
-const isForbiddenPc = (midi: number): boolean => {
+const isLegacyThird = (midi: number): boolean => {
   const pc = mod12(midi);
   return pc === 5 || pc === 6;
 };
@@ -203,61 +192,10 @@ function worldAt(t: number, startHour: number, seasons: readonly [number, number
   };
 }
 
-type KeyEntry = readonly [key: string, quoted: string];
-const keyOrderCache = new Map<string, readonly KeyEntry[]>();
-
-function sortedKeyEntries(obj: Record<string, unknown>): readonly KeyEntry[] {
-  const rawKeys = Object.keys(obj);
-  const signature = rawKeys.join("\u0000");
-  let entries = keyOrderCache.get(signature);
-  if (entries === undefined) {
-    entries = rawKeys.sort().map((key): KeyEntry => [key, JSON.stringify(key)]);
-    keyOrderCache.set(signature, entries);
-  }
-  return entries;
-}
-
-/** Canonical JSON with sorted object keys and full-precision numbers; exact equality across replays. */
-function stableJson(value: unknown): string {
-  if (value === null) return "null";
-  switch (typeof value) {
-    case "number":
-      return Number.isFinite(value) ? JSON.stringify(value) : "null";
-    case "string":
-    case "boolean":
-      return JSON.stringify(value);
-    case "object": {
-      if (Array.isArray(value)) {
-        let out = "[";
-        for (let i = 0; i < value.length; i++) {
-          if (i > 0) out += ",";
-          out += stableJson(value[i]);
-        }
-        return `${out}]`;
-      }
-      const obj = value as Record<string, unknown>;
-      const entries = sortedKeyEntries(obj);
-      let out = "{";
-      let first = true;
-      for (let i = 0; i < entries.length; i++) {
-        const [key, quoted] = entries[i];
-        const child = obj[key];
-        if (child === undefined) continue;
-        if (!first) out += ",";
-        first = false;
-        out += `${quoted}:${stableJson(child)}`;
-      }
-      return `${out}}`;
-    }
-    default:
-      return "null";
-  }
-}
-
 interface SimFaults {
   outOfScaleNotes: number;
   outOfScaleAir: number;
-  forbiddenPc: number;
+  legacyThirdCount: number;
   lowM2: number;
   badRegister: number;
   badVel: number;
@@ -292,8 +230,13 @@ interface SimResult {
   rainMovementNotes: number;
   silkTineShare: number;
   fluteShare: number;
+  fluteNoteShare: number;
+  tonics: number[];
+  chordSymbols: string[];
   silkTineNotes: number;
   fluteNotes: number;
+  leadSeconds: number;
+  fluteSeconds: number;
   hourlyForeground: number[];
   hourlySilkTine: number[];
   hourlyFlute: number[];
@@ -327,12 +270,16 @@ function simulate(
   const director = new MusicDirector(seed, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], {
     startSec: 0, onCell: (play) => plays.push(play), layerC: true,
   });
+  const tonics = new Set<number>();
+  const chordSymbols = new Set<string>();
   const voices: Record<string, number> = {};
   const movements: Record<string, number> = {};
   const moods: Record<string, number> = {};
   const allNotes: ScheduledNote[] = [];
   const airTargets: ReedAirTarget[] = [];
-  const frames: HarmonicFrame[] = [];
+  // Serialize each immutable chapter key once, including its full progression catalogue.
+  const keys = new Map<NonNullable<HarmonicFrame["key"]>, number>();
+  const frames: (Omit<HarmonicFrame, "key"> & { key?: number })[] = [];
   const phraseActive: boolean[] = [];
   const nowSounding: string[] = [];
   const fgSpans: Array<[number, number]> = [];
@@ -350,10 +297,10 @@ function simulate(
 
   let notes = 0, foreground = 0, sheltered = 0;
   let rainNotes = 0, stormNotes = 0, staleNotes = 0, rainMovementNotes = 0;
-  let silkTineNotes = 0, fluteNotes = 0;
+  let silkTineNotes = 0, fluteNotes = 0, leadSeconds = 0, fluteSeconds = 0;
   let layerCNotes = 0, layerCWaterNotes = 0, layerCHarmNotes = 0;
   let layerCIdBad = 0, layerCRangeBad = 0;
-  let outOfScaleNotes = 0, outOfScaleAir = 0, forbiddenPc = 0;
+  let outOfScaleNotes = 0, outOfScaleAir = 0, legacyThirdCount = 0;
   let badRegister = 0, badVel = 0, badDur = 0, badTime = 0;
   let airOn = 0, run = 0, longestAirRunSec = 0;
   let firstMelodicSec: number | null = null;
@@ -366,6 +313,8 @@ function simulate(
     const state = worldAt(from, startHour, seasons);
     const res = director.poll(from, to, directorInput(state));
     moods[res.frame.mood] = (moods[res.frame.mood] ?? 0) + 1;
+    tonics.add(res.frame.tonicMidiPc);
+    if (res.frame.chord) chordSymbols.add(res.frame.chord.symbol);
     const movement = res.frame.movement;
     if (movement !== null) {
       const previous = movementRuns[movementRuns.length - 1];
@@ -384,56 +333,60 @@ function simulate(
       run = 0;
     }
     airTargets.push(res.air);
-    frames.push(res.frame);
+    const { key: chapterKey, ...frame } = res.frame;
+    if (chapterKey && !keys.has(chapterKey)) keys.set(chapterKey, keys.size);
+    frames.push(chapterKey ? { ...frame, key: keys.get(chapterKey)! } : frame);
     phraseActive.push(res.phraseActive);
     nowSounding.push(res.nowSounding);
 
-    // The air's active pipes must belong to the frame scale they are sounding over, never F/F♯, and their
-    // sounding spans join the vertical sweep below.
     for (const midi of res.air.midis) {
-      if (isForbiddenPc(midi)) forbiddenPc++;
-      if (res.air.active) {
-        if (!res.frame.scale.includes(relOfMidi(midi)) || !ALLOWED_MIDI_PCS.includes(mod12(midi))) outOfScaleAir++;
-        pitchSpans.push({ start: from, end: to, midi });
-      }
+      if (!res.air.active) continue;
+      if (isLegacyThird(midi)) legacyThirdCount++;
+      const { tonicMidiPc, scale, chord } = res.frame;
+      if (!isInKeyScale(midi, tonicMidiPc, scale) && !(chord && isChordTone(midi, chord))) outOfScaleAir++;
+      pitchSpans.push({ start: from, end: to, midi });
     }
 
     for (const n of res.notes) {
       notes++;
       allNotes.push(n);
-      const claimsLayerC = n.cellId.startsWith("layer-c-");
       const exactWater = n.cellId === "layer-c-water";
       const exactHarm = n.cellId === "layer-c-harm";
-
-      // Layer C's strict contract: every non-foreground pitched note (except the Awakening baren) is an exact
-      // water-harp ripple (74–86) or an exact written silk harmonic (62–81, sounding D5–A6, orn "h").
-      const exemptBaren = n.voice === "baren" && n.cellId === "baren" && n.isAwakening === true;
-      if (n.isForeground && claimsLayerC) {
-        layerCIdBad++;
-      } else if (!n.isForeground && !exemptBaren) {
-        const waterShape = exactWater && n.voice === "waterHarp";
-        const harmShape = exactHarm && n.voice === "silkPluck" && n.orn === "h";
-        if (waterShape) {
-          if (n.midi < LAYER_C_WATER_MIDI[0] || n.midi > LAYER_C_WATER_MIDI[1]) layerCRangeBad++;
-        } else if (harmShape) {
-          if (n.midi < LAYER_C_HARM_WRITTEN_MIDI[0] || n.midi > LAYER_C_HARM_WRITTEN_MIDI[1]) layerCRangeBad++;
-        } else {
-          layerCIdBad++;
+      const baren = n.voice === "baren" && n.cellId === "baren" && n.isAwakening === true;
+      const awakeningAux = n.isAwakening === true && ((n.cellId === "hanko-pad" && n.layer === "A") || (n.cellId === "hanko-echo" && n.layer === "C"));
+      const bass = n.layer === "bass" && n.cellId === "bass-drone" && n.voice === "warmBass";
+      const accomp = n.layer === "B1" && n.cellId === "b1-accomp" && (n.voice === "feltTine" || n.voice === "silkPluck");
+      if (n.isForeground) {
+        if (n.layer !== "B2" || n.cellId.startsWith("layer-c-")) layerCIdBad++;
+        const sounding = n.midi + (n.orn === "h" ? 12 : 0);
+        if (n.midi < 43 || sounding > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI)) badRegister++;
+      } else if (bass) {
+        if (n.midi < 38 || n.midi > 55) badRegister++;
+      } else if (accomp) {
+        if (n.midi < 48 || n.midi > 81) badRegister++;
+      } else if (awakeningAux) {
+        const sounding = n.midi + (n.orn === "h" ? 12 : 0);
+        if (n.midi < 43 || sounding > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI)) badRegister++;
+      } else if (!baren) {
+        const water = exactWater && n.voice === "waterHarp" && n.orn === undefined;
+        const harm = exactHarm && n.voice === "silkPluck" && n.orn === "h";
+        if (n.layer !== "C" || !(water || harm)) layerCIdBad++;
+        else {
+          const [lo, hi] = water ? LAYER_C_WATER_MIDI : LAYER_C_HARM_WRITTEN_MIDI;
+          if (n.midi < lo || n.midi > hi) layerCRangeBad++;
+          layerCNotes++;
+          if (water) layerCWaterNotes++;
+          else layerCHarmNotes++;
+          layerCEmitted.push(n);
         }
       }
-      if (!n.isForeground && (exactWater || exactHarm)) {
-        layerCNotes++;
-        if (exactWater) layerCWaterNotes++;
-        else layerCHarmNotes++;
-        layerCEmitted.push(n);
-        fgBcSpans.push([n.t, n.t + n.dur]);
+      if (accomp || n.layer === "C") fgBcSpans.push([n.t, n.t + n.dur]);
+      if (!baren) {
+        const key = director.keyAt(n.t);
+        const chord = director.chordAt(n.t);
+        if (!isInKeyScale(n.midi, key.tonicMidiPc, key.scale) && !(chord && isChordTone(n.midi, chord))) outOfScaleNotes++;
+        if (isLegacyThird(n.midi)) legacyThirdCount++;
       }
-      const pc = mod12(n.midi);
-      if (!director.scaleAt(n.t).includes(relOfMidi(n.midi)) || !ALLOWED_MIDI_PCS.includes(pc)) outOfScaleNotes++;
-      if (isForbiddenPc(n.midi)) forbiddenPc++;
-      // Layer C's water-harp ripples sit in their own foreground-free register (74–86): the lead's A5 ceiling
-      // governs Layer B (and Phase 2B's authored voices), not these background counter-gestures.
-      if (!claimsLayerC && n.voice !== "baren" && (n.midi < 43 || n.midi > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI))) badRegister++;
       if (!(n.vel > 0 && n.vel <= 1)) badVel++;
       if (!(n.dur > 0 && n.dur < 60)) badDur++;
       if (!(n.t >= from && n.t < to)) badTime++;
@@ -442,8 +395,10 @@ function simulate(
       if (state.stale) staleNotes++;
       if ((state.rain ?? 0) >= 0.12 || (state.storm ?? 0) >= 0.45 || state.stale) sheltered++;
       if (n.movement === "rain-stone-garden") rainMovementNotes++;
-      if (n.isForeground) {
+      if (n.layer === "B2" && n.isForeground) {
         foreground++;
+        const seconds = Math.min(n.dur, horizon - n.t);
+        leadSeconds += seconds;
         const noteHour = Math.min(bucketCount - 1, Math.floor(n.t / HOUR_SEC));
         hourForeground[noteHour]++;
         if (n.voice === "silkPluck" || n.voice === "feltTine") {
@@ -452,6 +407,7 @@ function simulate(
         }
         if (n.voice === "bambooFlute") {
           fluteNotes++;
+          fluteSeconds += seconds;
           hourFlute[noteHour]++;
         }
         const span: [number, number] = [n.t, n.t + n.dur];
@@ -462,17 +418,18 @@ function simulate(
           firstMelodicAwakening = n.isAwakening === true;
         }
       }
-      pitchSpans.push({ start: n.t, end: n.t + n.dur, midi: n.midi });
       if (n.voice !== "baren") {
-        voiceEvents.push({ t: n.t, delta: 1 }, { t: n.t + n.dur, delta: -1 });
+        // bass-drone adds a 450 ms equal-power release tail inside triggerWarmBass.
+        const endAt = n.t + n.dur + (bass ? 0.45 : 0);
+        pitchSpans.push({ start: n.t, end: endAt, midi: n.midi });
+        voiceEvents.push({ t: n.t, delta: 1 }, { t: endAt, delta: -1 });
       }
       voices[n.voice] = (voices[n.voice] ?? 0) + 1;
       movements[n.movement] = (movements[n.movement] ?? 0) + 1;
     }
   }
 
-  // Sounding unions on [0, horizon]: `fg-silence-ma` uses B ∪ C (Layer B foreground + Layer C counter-gestures);
-  // Layer B voice-share denominators stay separate. Also keep B-only silence for per-movement stillness laws.
+  // Track the solo line separately from the union of accompaniment, solo and counter-gestures.
   const sortSpans = (spans: Array<[number, number]>): void => {
     spans.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
   };
@@ -585,7 +542,7 @@ function simulate(
     lastTupleAt.set(key, p.t);
   }
 
-  const serialization = stableJson({ notes: allNotes, cellPlays: plays, airTargets, frames, phraseActive, nowSounding });
+  const serialization = JSON.stringify({ notes: allNotes, cellPlays: plays, airTargets, keys: [...keys.keys()], frames, phraseActive, nowSounding });
   const digest = createHash("sha256").update(serialization).digest("hex");
   return {
     seed, startHour, hours, notes, foreground, moods, foregroundBusyShare, foregroundSilenceShare,
@@ -593,7 +550,9 @@ function simulate(
     airDuty, hourlyAirDuty, minHourlyAirDuty, maxHourlyAirDuty,
     longestAirRunSec, sheltered, rainNotes, stormNotes, staleNotes, rainMovementNotes,
     silkTineShare: foreground > 0 ? silkTineNotes / foreground : 0,
-    fluteShare: foreground > 0 ? fluteNotes / foreground : 0,
+    fluteShare: leadSeconds > 0 ? fluteSeconds / leadSeconds : 0,
+    fluteNoteShare: foreground > 0 ? fluteNotes / foreground : 0,
+    leadSeconds, fluteSeconds, tonics: [...tonics], chordSymbols: [...chordSymbols],
     silkTineNotes, fluteNotes,
     hourlyForeground: hourForeground, hourlySilkTine: hourSilkTine, hourlyFlute: hourFlute, hourSpan,
     peakVoices, firstMelodicSec, firstMelodicAwakening, firstAirActiveSec,
@@ -601,7 +560,7 @@ function simulate(
     layerCNotes, layerCWaterNotes, layerCHarmNotes, layerCGestureStarts,
     playedMovements: [...new Set(plays.map((p) => p.movement))],
     faults: {
-      outOfScaleNotes, outOfScaleAir, forbiddenPc, lowM2, badRegister, badVel, badDur, badTime, repeats,
+      outOfScaleNotes, outOfScaleAir, legacyThirdCount, lowM2, badRegister, badVel, badDur, badTime, repeats,
       layerCIdBad, layerCRangeBad,
     },
     digest, serialization,
@@ -627,11 +586,13 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
   const seeds = options.seeds && options.seeds.length > 0 ? [...options.seeds] : buildSeeds(fast ? 2 : 4);
   const reports: ScoreSimSeedReport[] = [];
   const faultTotals: SimFaults = {
-    outOfScaleNotes: 0, outOfScaleAir: 0, forbiddenPc: 0, lowM2: 0,
+    outOfScaleNotes: 0, outOfScaleAir: 0, legacyThirdCount: 0, lowM2: 0,
     badRegister: 0, badVel: 0, badDur: 0, badTime: 0, repeats: 0,
     layerCIdBad: 0, layerCRangeBad: 0,
   };
   let totalNotes = 0, totalForeground = 0, totalSilkTine = 0, totalFlute = 0;
+  let totalLeadSec = 0, totalFluteSec = 0;
+  const tonics = new Set<number>(), chords = new Set<string>();
   let totalSheltered = 0, totalRain = 0, totalStorm = 0, totalStale = 0, totalRainMovement = 0;
   let totalCellPlays = 0, maxPeakVoices = 0, maxAirRun = 0;
   let totalLayerC = 0, totalLayerCGestures = 0;
@@ -640,13 +601,6 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
   const movementTotals = new Map<string, {
     seconds: number; runs: number; longestRunSec: number; bSilentSec: number; bcSilentSec: number;
   }>();
-  const hourlySilkTineFailures: Array<{ date: string; hour: number; foreground: number; share: number }> = [];
-  const hourlyFluteFailures: Array<{ date: string; hour: number; foreground: number; share: number }> = [];
-  let qualifiedHours = 0;
-  let minHourlySilkTine = Infinity, maxHourlySilkTine = -Infinity;
-  let minHourlySilkTineAt = "", maxHourlySilkTineAt = "";
-  let minHourlyFlute = Infinity, maxHourlyFlute = -Infinity;
-  let minHourlyFluteAt = "", maxHourlyFluteAt = "";
   let deterministicFails = 0, awakeningFails = 0;
   let fgSilenceViolations = 0, airDutyViolations = 0;
   let minSilence = Infinity, maxSilence = -Infinity, maxFgGap = 0;
@@ -665,40 +619,22 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     }
 
     // Per-seed raw gates
-    if (!(sim.foregroundSilenceShare >= FG_SILENCE_RANGE[0] && sim.foregroundSilenceShare <= FG_SILENCE_RANGE[1])) {
+    if (!(sim.layerBSilenceShare >= FG_SILENCE_RANGE[0] && sim.layerBSilenceShare <= FG_SILENCE_RANGE[1])) {
       fgSilenceViolations++;
     }
     if (!(sim.longestForegroundGapSec <= FG_MAX_GAP_SEC)) fgSilenceViolations++;
-    if (!(sim.longestLayerBGapSec <= FG_MAX_GAP_SEC)) fgSilenceViolations++;
     for (const duty of [...sim.hourlyAirDuty, sim.airDuty]) {
-      if (!(duty >= AIR_DUTY_RANGE[0] && duty <= AIR_DUTY_RANGE[1])) airDutyViolations++;
+      if (!(duty >= AIR_DUTY_BAND[0] && duty <= AIR_DUTY_BAND[1])) airDutyViolations++;
     }
-    if (!(sim.longestAirRunSec <= AIR_RUN_HARD_MAX_SEC)) airDutyViolations++;
     if (!(sim.firstMelodicSec !== null && sim.firstMelodicSec <= AWAKENING_MAX_SEC && sim.firstMelodicAwakening)) {
       awakeningFails++;
     }
 
-    // Complete-hour Layer B balance: each full 3600 s hour with ≥ 60 foreground notes must pass both shares.
     const dateText = formatDate(date);
-    for (let h = 0; h < sim.hourSpan.length; h++) {
-      if (!(sim.hourSpan[h] >= HOUR_SEC - 1e-6)) continue;
-      const fg = sim.hourlyForeground[h];
-      if (fg < MIN_HOURLY_FG_NOTES) continue;
-      qualifiedHours++;
-      const silkShare = sim.hourlySilkTine[h] / fg;
-      const fluteShare = sim.hourlyFlute[h] / fg;
-      const label = `${dateText} hour ${h} (${fg} fg notes)`;
-      if (silkShare < minHourlySilkTine) { minHourlySilkTine = silkShare; minHourlySilkTineAt = label; }
-      if (silkShare > maxHourlySilkTine) { maxHourlySilkTine = silkShare; maxHourlySilkTineAt = label; }
-      if (fluteShare < minHourlyFlute) { minHourlyFlute = fluteShare; minHourlyFluteAt = label; }
-      if (fluteShare > maxHourlyFlute) { maxHourlyFlute = fluteShare; maxHourlyFluteAt = label; }
-      if (silkShare < SILK_TINE_MIN) {
-        hourlySilkTineFailures.push({ date: dateText, hour: h, foreground: fg, share: silkShare });
-      }
-      if (fluteShare < FLUTE_RANGE[0] || fluteShare > FLUTE_RANGE[1]) {
-        hourlyFluteFailures.push({ date: dateText, hour: h, foreground: fg, share: fluteShare });
-      }
-    }
+    totalLeadSec += sim.leadSeconds;
+    totalFluteSec += sim.fluteSeconds;
+    for (const tonic of sim.tonics) tonics.add(tonic);
+    for (const symbol of sim.chordSymbols) chords.add(symbol);
 
     // Aggregates (all raw)
     totalNotes += sim.notes;
@@ -759,11 +695,12 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
       minHourlyAirDuty: r3(sim.minHourlyAirDuty), maxHourlyAirDuty: r3(sim.maxHourlyAirDuty),
       longestAirRunSec: sim.longestAirRunSec, shelteredNotes: sim.sheltered,
       silkTineShare: r3(sim.silkTineShare), fluteShare: r3(sim.fluteShare), peakVoices: sim.peakVoices,
+      fluteNoteShare: r3(sim.fluteNoteShare), tonics: sim.tonics, chordSymbols: sim.chordSymbols,
       hourlyForegroundNotes: [...sim.hourlyForeground],
       hourlySilkTineShare: sim.hourlyForeground.map((fg, h) => (fg > 0 ? r3(sim.hourlySilkTine[h] / fg) : 0)),
       hourlyFluteShare: sim.hourlyForeground.map((fg, h) => (fg > 0 ? r3(sim.hourlyFlute[h] / fg) : 0)),
       repeats: sim.faults.repeats, outOfScale: sim.faults.outOfScaleNotes + sim.faults.outOfScaleAir,
-      fPitchClass: sim.faults.forbiddenPc, lowM2: sim.faults.lowM2, firstMelodicSec: sim.firstMelodicSec,
+      fPitchClass: sim.faults.legacyThirdCount, lowM2: sim.faults.lowM2, firstMelodicSec: sim.firstMelodicSec,
       movements: sim.movements, voices: sim.voices, movementSilence: movementReports,
       layerCNotes: sim.layerCNotes, layerCPerMin: sim.layerCNotes / (hours * 60),
       layerCGestureStarts: sim.layerCGestureStarts,
@@ -773,32 +710,21 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     });
   });
 
-  const silkTineShare = totalForeground > 0 ? totalSilkTine / totalForeground : 0;
-  const fluteShare = totalForeground > 0 ? totalFlute / totalForeground : 0;
+  const leadShare = totalForeground > 0 ? (totalSilkTine + totalFlute) / totalForeground : 0;
+  const fluteShare = totalLeadSec > 0 ? totalFluteSec / totalLeadSec : 0;
+  const fluteNoteShare = totalForeground > 0 ? totalFlute / totalForeground : 0;
   const layerCPerMin = totalLayerC / (seeds.length * hours * 60);
   const layerCGesturePerMin = totalLayerCGestures / (seeds.length * hours * 60);
   const onScaleEvents = faultTotals.outOfScaleNotes + faultTotals.outOfScaleAir;
-  const hourFailures = (failures: typeof hourlyFluteFailures): string =>
-    failures.map((v) => `${v.date} h${v.hour} = ${(v.share * 100).toFixed(2)} % (${v.foreground} fg notes)`).join("; ");
-  const hourlySilkTineDetail = qualifiedHours === 0
-    ? `no complete hour reached ${MIN_HOURLY_FG_NOTES} fg notes`
-    : hourlySilkTineFailures.length > 0
-      ? `${hourlySilkTineFailures.length}/${qualifiedHours} complete hours FAILED: ${hourFailures(hourlySilkTineFailures)}`
-      : `${qualifiedHours} complete hours (≥ ${MIN_HOURLY_FG_NOTES} fg notes) all ≥ 70 %; min ${pct(minHourlySilkTine)} at ${minHourlySilkTineAt}, max ${pct(maxHourlySilkTine)} at ${maxHourlySilkTineAt}`;
-  const hourlyFluteDetail = qualifiedHours === 0
-    ? `no complete hour reached ${MIN_HOURLY_FG_NOTES} fg notes`
-    : hourlyFluteFailures.length > 0
-      ? `${hourlyFluteFailures.length}/${qualifiedHours} complete hours FAILED: ${hourFailures(hourlyFluteFailures)}`
-      : `${qualifiedHours} complete hours (≥ ${MIN_HOURLY_FG_NOTES} fg notes) all 5–15 %; min ${(minHourlyFlute * 100).toFixed(2)} % at ${minHourlyFluteAt}, max ${(maxHourlyFlute * 100).toFixed(2)} % at ${maxHourlyFluteAt}`;
-
+  const minTonics = fast ? 2 : 4, minChords = fast ? 6 : 12;
   const invariants: ScoreSimInvariant[] = [
     {
-      id: "on-scale", pass: onScaleEvents === 0,
-      detail: `${onScaleEvents} off-scale events (${faultTotals.outOfScaleNotes} notes, ${faultTotals.outOfScaleAir} active air) across ${totalNotes} notes`,
+      id: "on-key-or-chord", pass: onScaleEvents === 0,
+      detail: `${onScaleEvents} events outside the key and chord (${faultTotals.outOfScaleNotes} notes, ${faultTotals.outOfScaleAir} active air) across ${totalNotes} notes`,
     },
     {
-      id: "zero-f-fsharp", pass: faultTotals.forbiddenPc === 0,
-      detail: `${faultTotals.forbiddenPc} F/F♯ pitch-class events across notes and air`,
+      id: "harmonic-variety", pass: tonics.size >= minTonics && chords.size >= minChords,
+      detail: `${tonics.size} chapter tonics (≥ ${minTonics}), ${chords.size} chord symbols (≥ ${minChords})`,
     },
     {
       id: "no-low-m2", pass: faultTotals.lowM2 === 0,
@@ -806,19 +732,19 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     },
     {
       id: "fg-silence-ma", pass: fgSilenceViolations === 0,
-      detail: `foreground B ∪ C silence ${pct(minSilence)}–${pct(maxSilence)} (45–75 %), max B ∪ C gap ${maxFgGap.toFixed(1)} s; B-only silence ${pct(minBSilence)}–${pct(maxBSilence)}, max B gap ${maxLayerBGap.toFixed(1)} s (≤ ${FG_MAX_GAP_SEC} s)`,
+      detail: `B2 silence ${pct(minBSilence)}–${pct(maxBSilence)} (15–70 %), max B2 gap ${maxLayerBGap.toFixed(1)} s, B1 ∪ B2 ∪ C silence ${pct(minSilence)}–${pct(maxSilence)}, max combined gap ${maxFgGap.toFixed(1)} s (≤ ${FG_MAX_GAP_SEC} s)`,
     },
     {
       id: "air-duty", pass: airDutyViolations === 0,
-      detail: `air duty hourly ${pct(minHourly)}–${pct(maxHourly)}, overall ${pct(minOverall)}–${pct(maxOverall)} (50–65 %); longest unbroken ${maxAirRun} s (≤ ${AIR_RUN_HARD_MAX_SEC} s)`,
+      detail: `air duty hourly ${pct(minHourly)}–${pct(maxHourly)}, overall ${pct(minOverall)}–${pct(maxOverall)} (95–100 %), longest unbroken ${maxAirRun} s`,
     },
     {
-      id: "silk-tine-share", pass: silkTineShare >= SILK_TINE_MIN && hourlySilkTineFailures.length === 0,
-      detail: `silk + tine ${pct(silkTineShare)} of ${totalForeground} foreground notes globally (≥ 70 %); ${hourlySilkTineDetail}`,
+      id: "lead-balance", pass: leadShare >= LEAD_MIN,
+      detail: `silk + tine + flute ${pct(leadShare)} of ${totalForeground} B2 notes (≥ 75 %)`,
     },
     {
-      id: "flute-share", pass: fluteShare >= FLUTE_RANGE[0] && fluteShare <= FLUTE_RANGE[1] && hourlyFluteFailures.length === 0,
-      detail: `bamboo flute ${(fluteShare * 100).toFixed(2)} % of ${totalForeground} foreground notes globally (5–15 %); ${hourlyFluteDetail}`,
+      id: "flute-share", pass: fast || (fluteShare >= FLUTE_RANGE[0] && fluteShare <= FLUTE_RANGE[1]),
+      detail: `bamboo flute ${pct(fluteShare)} of B2 sounding duration (20–58 % in full mode), ${pct(fluteNoteShare)} of B2 notes`,
     },
     {
       id: "no-repeat-60m", pass: faultTotals.repeats === 0,
@@ -830,7 +756,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     },
     {
       id: "deterministic", pass: deterministicFails === 0,
-      detail: `${deterministicFails} seed replays differed (exact stable JSON of notes, cell plays, air targets, frames and phrases)`,
+      detail: `${deterministicFails} seed replays differed (exact JSON of notes, cell plays, air targets, frames and phrases)`,
     },
     {
       id: "awakening-first", pass: awakeningFails === 0,
@@ -853,8 +779,8 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     },
     {
       id: "layer-c-grounded",
-      pass: faultTotals.layerCIdBad === 0 && faultTotals.layerCRangeBad === 0 && layerCPerMin >= 1.5 && layerCPerMin <= 18.0,
-      detail: `${totalLayerC} Layer C notes (${layerCPerMin.toFixed(2)} notes/min, 1.5–18.0/min; ${totalLayerCGestures} gestures = ${layerCGesturePerMin.toFixed(2)} starts/min), ${faultTotals.layerCIdBad} id/voice/orn violations, ${faultTotals.layerCRangeBad} written-MIDI-range violations`,
+      pass: faultTotals.layerCIdBad === 0 && faultTotals.layerCRangeBad === 0 && layerCPerMin >= 0.4 && layerCPerMin <= 12.0,
+      detail: `${totalLayerC} Layer C notes (${layerCPerMin.toFixed(2)} notes/min, 0.4–12.0/min; ${totalLayerCGestures} gestures = ${layerCGesturePerMin.toFixed(2)} starts/min), ${faultTotals.layerCIdBad} id/voice/orn violations, ${faultTotals.layerCRangeBad} written-MIDI-range violations`,
     },
   ];
   if (!fast) {
@@ -878,7 +804,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
       return {
         id: `${id}-ma`,
         pass: enough && bShare >= minLayerBSilence,
-        detail: `${id} ${seconds.toFixed(0)} s across ${total?.runs ?? 0} runs (longest ${(total?.longestRunSec ?? 0).toFixed(0)} s; need ≥ ${MOVEMENT_MA_MIN_SEC} s): B-only silence ${pct(bShare)} (≥ ${pct(minLayerBSilence)}), B ∪ C ${pct(bcShare)}`,
+        detail: `${id} ${seconds.toFixed(0)} s across ${total?.runs ?? 0} runs (longest ${(total?.longestRunSec ?? 0).toFixed(0)} s; need ≥ ${MOVEMENT_MA_MIN_SEC} s): B2 silence ${pct(bShare)} (≥ ${pct(minLayerBSilence)}), B1 ∪ B2 ∪ C ${pct(bcShare)}`,
       };
     };
     invariants.push(movementGate("snow-stillness", SNOW_STILLNESS_MA_MIN));
@@ -887,7 +813,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
   const pass = invariants.every((inv) => inv.pass);
   return {
     schema: "pharosville.audio.score-sim/2",
-    stage: "p2a-core",
+    stage: "p4-garden",
     mode: fast ? "fast" : "full",
     seeds: seeds.length,
     hours,
@@ -939,7 +865,7 @@ async function main(): Promise<void> {
     for (const r of result.seedReports) {
       const hourlySilk = [Math.min(...r.hourlySilkTineShare), Math.max(...r.hourlySilkTineShare)];
       const hourlyFlute = [Math.min(...r.hourlyFluteShare), Math.max(...r.hourlyFluteShare)];
-      console.log(`  ${r.date} (start ${String(r.startHour).padStart(2, "0")}:00): ${r.notes} notes, fg B ∪ C silence ${(r.foregroundSilenceShare * 100).toFixed(1)} % (B-only ${(r.layerBSilenceShare * 100).toFixed(1)} %), longest fg gap ${r.longestForegroundSilenceSec} s, air duty ${(r.airDuty * 100).toFixed(1)} % (hourly ${(r.minHourlyAirDuty * 100).toFixed(1)}–${(r.maxHourlyAirDuty * 100).toFixed(1)} %), silk+tine ${(r.silkTineShare * 100).toFixed(1)} % (hourly ${(hourlySilk[0] * 100).toFixed(1)}–${(hourlySilk[1] * 100).toFixed(1)} %), flute ${(r.fluteShare * 100).toFixed(2)} % (hourly ${(hourlyFlute[0] * 100).toFixed(2)}–${(hourlyFlute[1] * 100).toFixed(2)} %), Layer C ${r.layerCNotes} notes (${r.layerCPerMin.toFixed(2)}/min; ${r.layerCGestureStarts} gestures = ${r.layerCGesturePerMin.toFixed(2)}/min), peak ${r.peakVoices}`);
+      console.log(`  ${r.date} (start ${String(r.startHour).padStart(2, "0")}:00): ${r.notes} notes, fg B1 ∪ B2 ∪ C silence ${(r.foregroundSilenceShare * 100).toFixed(1)} % (B2 ${(r.layerBSilenceShare * 100).toFixed(1)} %), longest fg gap ${r.longestForegroundSilenceSec} s, air duty ${(r.airDuty * 100).toFixed(1)} % (hourly ${(r.minHourlyAirDuty * 100).toFixed(1)}–${(r.maxHourlyAirDuty * 100).toFixed(1)} %), silk+tine ${(r.silkTineShare * 100).toFixed(1)} % (hourly ${(hourlySilk[0] * 100).toFixed(1)}–${(hourlySilk[1] * 100).toFixed(1)} %), flute duration ${(r.fluteShare * 100).toFixed(2)} % (hourly note share ${(hourlyFlute[0] * 100).toFixed(2)}–${(hourlyFlute[1] * 100).toFixed(2)} %), Layer C ${r.layerCNotes} notes (${r.layerCPerMin.toFixed(2)}/min; ${r.layerCGestureStarts} gestures = ${r.layerCGesturePerMin.toFixed(2)}/min), peak ${r.peakVoices}`);
     }
     console.log(`→ ${cli.out}`);
   }

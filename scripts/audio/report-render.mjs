@@ -4,7 +4,7 @@
  * writes deterministic, fixed-scale review artefacts into an output directory:
  *
  *   summary.png       loudness / laptop / true-peak bars, fixed scales (-48…-6 LUFS, -12…0 dBTP)
- *   spectrogram.png   a WAV's STFT heatmap (fixed -100…-20 dBFS), or octave-band heatmap from the JSON
+ *   spectrogram.png   up to four labelled WAV heatmaps (fixed -100…-20 dBFS), or octave-band heatmap from the JSON
  *   normalized.json   volatile-free normalised report (no date/browser/ms) for diffing
  *   index.md          human-readable scene and target tables
  *
@@ -130,9 +130,9 @@ export function renderSummaryPng(report) {
     const x = scaleX(db, TRUEPEAK_SCALE.min, TRUEPEAK_SCALE.max, tpStart, tpEnd);
     rect(c, x, top - 10, x + 1, height - 12, [30, 36, 50, 255]);
   }
-  // calm -26 ± 2 band guide
-  rect(c, scaleX(-28, LOUDNESS_SCALE.min, LOUDNESS_SCALE.max, left, loudEnd), top - 8,
-    scaleX(-24, LOUDNESS_SCALE.min, LOUDNESS_SCALE.max, left, loudEnd), height - 12, [22, 54, 44, 255]);
+  // program -20 ± 1.5 LUFS guide
+  rect(c, scaleX(-21.5, LOUDNESS_SCALE.min, LOUDNESS_SCALE.max, left, loudEnd), top - 8,
+    scaleX(-18.5, LOUDNESS_SCALE.min, LOUDNESS_SCALE.max, left, loudEnd), height - 12, [22, 54, 44, 255]);
   // -1 dBTP limit guide
   rect(c, scaleX(-1, TRUEPEAK_SCALE.min, TRUEPEAK_SCALE.max, tpStart, tpEnd), top - 8,
     scaleX(-1, TRUEPEAK_SCALE.min, TRUEPEAK_SCALE.max, tpStart, tpEnd) + 2, height - 12, [100, 34, 38, 255]);
@@ -220,42 +220,67 @@ function fftInPlace(re, im) {
   }
 }
 
+// Five columns per glyph, low bit at the top. Keep review labels independent of host fonts.
+const glyphs = {
+  A: "7e0909097e", B: "7f49494936", C: "3e41414122", D: "7f4141221c", E: "7f49494941",
+  F: "7f09090901", G: "3e41495132", H: "7f0808087f", I: "00417f4100", J: "2040413f01",
+  K: "7f08142241", L: "7f40404040", M: "7f020c027f", N: "7f0408107f", O: "3e4141413e",
+  P: "7f09090906", Q: "3e4151215e", R: "7f09192946", S: "2649494932", T: "01017f0101",
+  U: "3f4040403f", V: "1f2040201f", W: "7f2018207f", X: "6314081463", Y: "0304780403", Z: "6151494543",
+  0: "3e4549513e", 1: "00427f4000", 2: "4261514946", 3: "2241494936", 4: "1814127f10",
+  5: "2745454539", 6: "3e49494930", 7: "0161110907", 8: "3649494936", 9: "064949493e",
+  "-": "0808080808", ".": "0060600000",
+};
+function label(c, x, y, text, size = 2) {
+  for (const char of text.toUpperCase()) {
+    const glyph = glyphs[char];
+    if (glyph) for (let col = 0; col < 5; col++) {
+      const bits = parseInt(glyph.slice(2 * col, 2 * col + 2), 16);
+      for (let row = 0; row < 7; row++) {
+        if (!(bits & (1 << row))) continue;
+        const px = x + col * size, py = y + row * size;
+        rect(c, px, py, px + size, py + size, [214, 226, 244]);
+      }
+    }
+    x += size * 6;
+  }
+}
+
+const PANEL_HEIGHT = 396;
 /** Actual STFT heatmap of one parsed WAV, fixed frequency 0…8 kHz and fixed −100…−20 dBFS scale. */
-function renderWavSpectrogramPng(wav) {
-  const width = 960, height = 360;
+function drawWavSpectrogram(c, name, wav, top) {
+  const width = c.width, height = PANEL_HEIGHT - 36;
+  label(c, 12, top + 11, name);
+  label(c, 300, top + 11, `TIME 0-${(wav.frames / wav.sampleRate).toFixed(2)} S   FREQ 0-8 KHZ   -100 TO -20 DBFS`);
   const n = 1024;
   const w = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
   let U = 0;
   for (let i = 0; i < n; i++) U += w[i] * w[i];
   U /= n;
-  const c = makeCanvas(width, height);
   const maxBin = Math.min(n / 2, Math.ceil((8000 / wav.sampleRate) * n));
   for (let x = 0; x < width; x++) {
     const center = Math.floor(((x + 0.5) / width) * wav.frames);
     const start = Math.max(0, Math.min(Math.max(0, wav.frames - n), center - n / 2));
-    const re = new Float64Array(n), im = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const frame = start + i;
-      if (frame >= wav.frames) break;
-      let v = 0;
-      for (let ch = 0; ch < wav.channels; ch++) v += wav.read(frame, ch);
-      v /= wav.channels;
-      re[i] = v * w[i];
+    // Average channel powers so out-of-phase detail survives the stereo review.
+    const powerByBin = new Float64Array(maxBin + 1);
+    for (let ch = 0; ch < wav.channels; ch++) {
+      const re = new Float64Array(n), im = new Float64Array(n);
+      for (let i = 0; i < n && start + i < wav.frames; i++) re[i] = wav.read(start + i, ch) * w[i];
+      fftInPlace(re, im);
+      for (let k = 0; k <= maxBin; k++) powerByBin[k] += (re[k] * re[k] + im[k] * im[k]) / wav.channels;
     }
-    fftInPlace(re, im);
     for (let y = 0; y < height; y++) {
       const f = ((height - 1 - y) / (height - 1)) * 8000;
-      const bin = Math.max(0, Math.min(maxBin - 1, Math.round((f / wav.sampleRate) * n)));
+      const bin = Math.max(0, Math.min(maxBin, Math.round((f / wav.sampleRate) * n)));
       const scale = bin === 0 || bin === n / 2 ? 1 : 2;
-      const power = (scale * (re[bin] * re[bin] + im[bin] * im[bin])) / (n * n * U);
+      const power = (scale * powerByBin[bin]) / (n * n * U);
       const db = power > 0 ? 10 * Math.log10(power) : -Infinity;
       const norm = (db - SPECTRUM_SCALE.min) / (SPECTRUM_SCALE.max - SPECTRUM_SCALE.min);
       const color = heat(Number.isFinite(norm) ? norm : 0);
-      const i = (y * width + x) * 4;
+      const i = ((top + 36 + y) * width + x) * 4;
       c.data[i] = color[0]; c.data[i + 1] = color[1]; c.data[i + 2] = color[2]; c.data[i + 3] = 255;
     }
   }
-  return encodePng(width, height, c.data);
 }
 
 /** Octave-band heatmap from the report JSON (8 fixed bands × sorted scenes), fixed −100…−20 dB scale. */
@@ -264,9 +289,10 @@ export function renderBandSpectrogramPng(report) {
   const names = Object.keys(scenes).sort();
   const width = 960, height = Math.max(160, 40 + Math.max(1, names.length) * 18 + 20);
   const c = makeCanvas(width, height);
-  const left = 24, right = width - 10, top = 16, bottom = height - 16;
+  const left = 148, right = width - 10, top = 24, bottom = height - 16;
   const rows = Math.max(1, names.length), cols = OCTAVE_CENTERS.length;
   names.forEach((name, r) => {
+    label(c, 8, top + ((bottom - top) * (r + 0.5)) / rows - 4, name, 1);
     const bands = Array.isArray(scenes[name]?.octaveBands) ? scenes[name].octaveBands : [];
     for (let col = 0; col < cols; col++) {
       const hz = OCTAVE_CENTERS[col];
@@ -283,6 +309,7 @@ export function renderBandSpectrogramPng(report) {
   });
   for (let col = 0; col <= cols; col++) {
     const x = left + ((right - left) * col) / cols;
+    if (col < cols) label(c, x + 25, 9, `${OCTAVE_CENTERS[col]} HZ`, 1);
     rect(c, x, top, x + 1, bottom, [30, 36, 50, 255]);
   }
   return encodePng(width, height, c.data);
@@ -290,8 +317,11 @@ export function renderBandSpectrogramPng(report) {
 
 /** Spectrogram helper: a WAV buffer gives the real STFT heatmap; otherwise the report's octave bands. */
 export function renderSpectrogramPng(report, wavBuffer = null) {
-  if (wavBuffer) return renderWavSpectrogramPng(parseWav(wavBuffer));
-  return renderBandSpectrogramPng(report);
+  const panels = Array.isArray(wavBuffer) ? wavBuffer : wavBuffer ? [{ name: "WAV", buffer: wavBuffer }] : [];
+  if (!panels.length) return renderBandSpectrogramPng(report);
+  const c = makeCanvas(960, panels.length * PANEL_HEIGHT);
+  panels.forEach(({ name, buffer }, i) => drawWavSpectrogram(c, name, parseWav(buffer), i * PANEL_HEIGHT));
+  return encodePng(c.width, c.height, c.data);
 }
 
 const round = (x, digits = 3) => (typeof x === "number" && Number.isFinite(x) ? Math.round(x * 10 ** digits) / 10 ** digits : null);
@@ -304,6 +334,7 @@ export function normalizeReport(report) {
     const row = scenesIn[name] ?? {};
     scenes[name] = {
       seconds: round(row.seconds),
+      perceptual: row.perceptual ?? null,
       integrated: round(row.integrated, 2), laptop: round(row.laptop, 2),
       momentaryMax: round(row.momentaryMax, 2), shortTermMax: round(row.shortTermMax, 2), shortTermMin: round(row.shortTermMin, 2),
       lra: round(row.lra, 2), samplePeak: round(row.samplePeak, 2), truePeak: round(row.truePeak, 3),
@@ -405,20 +436,27 @@ async function main(argv) {
     return 2;
   }
   const wavDir = typeof args.wav === "string" ? resolve(args.wav) : typeof report.wavDir === "string" ? resolve(report.wavDir) : null;
-  let wavBuffer = null;
+  const panels = [];
   if (wavDir) {
-    const candidates = ["calm", ...Object.keys(report.scenes ?? {}).filter((n) => n !== "calm")];
-    for (const name of candidates) {
-      try { wavBuffer = await readFile(resolve(wavDir, `${name}.wav`)); break; } catch { /* try the next scene */ }
+    const priority = ["music-on", "calm", "stroll-garden", "night-summer"];
+    const names = Object.keys(report.scenes ?? {});
+    for (const name of [...priority.filter((n) => names.includes(n)), ...names.filter((n) => !priority.includes(n))]) {
+      if (panels.length === 4 || (panels.length && !priority.includes(name))) break;
+      if (!/^[a-z0-9.-]+$/i.test(name)) continue;
+      try {
+        panels.push({ name, buffer: await readFile(resolve(wavDir, `${name}.wav`)) });
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
     }
   }
-  const artefacts = buildReportArtefacts(report, wavBuffer);
+  const artefacts = buildReportArtefacts(report, panels);
   await mkdir(outDir, { recursive: true });
   await writeFile(resolve(outDir, "summary.png"), artefacts.summaryPng);
   await writeFile(resolve(outDir, "spectrogram.png"), artefacts.spectrogramPng);
   await writeFile(resolve(outDir, "normalized.json"), artefacts.normalizedJson);
   await writeFile(resolve(outDir, "index.md"), artefacts.markdown);
-  console.log(`report-render: ${report.pass ? "PASS" : "FAIL"} · ${Object.keys(report.scenes ?? {}).length} scenes → ${outDir} (summary.png, spectrogram.png, normalized.json, index.md${wavBuffer ? ", WAV spectrogram" : ", band spectrogram"})`);
+  console.log(`report-render: ${report.pass ? "PASS" : "FAIL"} · ${Object.keys(report.scenes ?? {}).length} scenes → ${outDir} (summary.png, spectrogram.png, normalized.json, index.md${panels.length ? `, ${panels.length} WAV panels` : ", band spectrogram"})`);
   return 0;
 }
 

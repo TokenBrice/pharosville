@@ -1,63 +1,45 @@
 /**
- * Reed air (Phase 2A-B): a live five-pipe *shō*-inspired harmonic pad. 0 bytes PCM, 0 ms startup.
- *
- * - Each pipe is one oscillator on a sine-forward soft-pipe PeriodicWave (REED_SOFT_WEIGHTS: the 2nd harmonic
- *   −13 dB, the 3rd −24 dB, the rest a whisper, an 850 Hz Butterworth lowpass folded into the coefficients):
- *   a silky halo, never a buzzing harmonium.
- * - Each pipe's weight tilts down above 200 Hz (REED_PIPE_WEIGHT × min(1, (200 / f)^0.7)), so upper colour
- *   pipes (G4, B4, C5) nest beneath D3–A3 instead of poking out as one static tone.
- * - Five slots, panned [−0.22, −0.11, 0, +0.11, +0.22]; a pipe under 250 Hz sits at 0.
- * - Each slot breathes on its own coprime period [23.7, 29.3, 37.1, 43.9, 53.1] s (±BREATH_DEPTH ≈ ±4 dB),
- *   written as ramps by `update(now, horizon)`: no LFO nodes.
- * - pipeSum → HPF 110 Hz (BW) → melodyPocket (peaking 520 Hz, Q 0.7, 0 / −6 dB) → seatLp (600–920 Hz by
- *   darkness) → melodyDuck (0 / −3.5 dB broadband) → masterGain → destination. While a melody sings the air
- *   steps back (τ 0.45 s) and returns slowly (τ 1.8 s).
- * - REED_AIR_GAIN_SCALE keeps the air an atmospheric whisper, well under the melody it surrounds.
- *
- * `setTarget`: shared frequencies hold without re-attacking; moving pipes crossfade over `transitionSec`
- * (default 3 s), staggered 0.6–1.0 s apart; `active: false` releases the master to 0.0001 and then 0 over 3.5 s
- * and stops every pipe (a truly silent valley); waking blooms from silence over 2.0 s starting 0.25 s later.
- * `setKentoDetuneCents` detunes exactly one upper colour pipe (never the lowest, never a D or A pipe).
- *
- * Every pipe's amplitude and every slot's pan are written as plain linear ramps whose shape the air remembers,
- * so a ramp can be cut at any future time exactly: with `cancelAndHoldAtTime` where the browser has it, and
- * elsewhere (Firefox) by re-writing the cut ramp's value at that time analytically (never by pinning the
- * param's current value at a later time). A pipe retired before it has even started is simply stopped there.
+ * Five live shō-inspired pipes (0 B PCM). Low pipes stay centred. Each upper pipe shares one cached
+ * PeriodicWave between two detuned, independently panned oscillators. Only moving pipes crossfade.
+ * Slot breathing and the two slow filter sweeps use scheduled ramps. Only the high-passed chorus uses LFOs.
+ * Kentō shifts one colour pipe relative to the lowest note, preserving the unison spacing.
  */
 
-import { BUTTERWORTH_Q_DB, createHighpass, createLowpass, createPeaking } from "../engine/filters";
+import { BUTTERWORTH_Q_DB, createBandpass, createHighpass, createLowpass, createPeaking } from "../engine/filters";
 import { streamRng } from "../engine/rng";
 import { place } from "../engine/spatial";
+import { sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
 import { SILK_D3_HZ, contextCache, holdParam, retarget } from "./silk-pluck";
 
-/** One-line loudness trim for Phase 2A-C: masterGain = target.gain × this. */
-export const REED_AIR_GAIN_SCALE = 0.068;
-export const REED_PIPE_PANS: readonly number[] = [-0.22, -0.11, 0, 0.11, 0.22];
+/** Master gain = target.gain × this. */
+export const REED_AIR_GAIN_SCALE = 0.25;
+export const REED_PIPE_PANS: readonly number[] = [-0.78, -0.52, 0, 0.52, 0.78];
 export const REED_BREATH_PERIODS: readonly number[] = [23.7, 29.3, 37.1, 43.9, 53.1];
-export const REED_BREATH_DEPTH = 0.42;
-export const REED_PIPE_WEIGHT = 0.45;
+export const REED_BREATH_DEPTH = 0.22;
+export const REED_PIPE_WEIGHT = 0.42;
 /** Above this pitch each pipe's weight tilts down as (REED_TILT_HZ / f)^REED_TILT_EXP. */
-export const REED_TILT_HZ = 200;
-export const REED_TILT_EXP = 0.7;
-export const REED_HPF_HZ = 110;
+export const REED_TILT_HZ = 220;
+export const REED_TILT_EXP = 0.55;
+export const REED_HPF_HZ = 90;
 export const REED_POCKET_HZ = 520;
-export const REED_POCKET_Q = 0.7;
-export const REED_POCKET_DUCK_DB = -6;
-/** Broadband step-back while a melody phrase sings (dB), and its down / up time constants (s). */
-export const REED_MELODY_DUCK_DB = -3.5;
+export const REED_POCKET_Q = 0.8;
+export const REED_POCKET_DUCK_DB = -2;
+/** The melody only dips the pocket. Keep the broadband trim at unity. */
+export const REED_MELODY_DUCK_DB = 0;
 export const REED_DUCK_DOWN_TAU = 0.45;
 export const REED_DUCK_UP_TAU = 1.8;
-export const REED_SEAT_BRIGHT_HZ = 920;
-export const REED_SEAT_DARK_HZ = 600;
+export const REED_SEAT_BRIGHT_HZ = 1350;
+export const REED_SEAT_DARK_HZ = 780;
 /** Soft-pipe harmonic weights (k = 1..8) before the lowpass: sine-forward, steep roll-off. */
-export const REED_SOFT_WEIGHTS: readonly number[] = [1, 0.22, 0.065, 0.018, 0.005, 0.0015, 0, 0];
-export const REED_WAVE_LP_HZ = 850;
-export const REED_RELEASE_SEC = 3.5;
-export const REED_WAKE_DELAY_SEC = 0.25;
-export const REED_BLOOM_SEC = 2;
-export const REED_TRANSITION_SEC = 3;
-export const REED_LOW_MONO_HZ = 250;
+export const REED_SOFT_WEIGHTS: readonly number[] = [1, 0.34, 0.14, 0.055, 0.022, 0.008, 0.003, 0.001];
+export const REED_WAVE_LP_HZ = 1400;
+export const REED_RELEASE_SEC = 3;
+export const REED_WAKE_DELAY_SEC = 0.05;
+export const REED_BLOOM_SEC = 1.6;
+export const REED_TRANSITION_SEC = 2.8;
+export const REED_LOW_MONO_HZ = 165;
+export const REED_UNISON_CENTS = 4.2;
 const FLOOR = 0.0001;
 const BREATH_STEP_SEC = 1;
 const MAX_HORIZON_SEC = 30;
@@ -104,7 +86,7 @@ export interface ReedAirTarget {
   readonly freqsHz: readonly number[];
   /** Linear level 0..1 (× REED_AIR_GAIN_SCALE). */
   readonly gain: number;
-  /** 0 bright (seat 920 Hz) .. 1 dark (600 Hz). */
+  /** 0 bright (1350 Hz) .. 1 dark (780 Hz), before modulation. */
   readonly darkness: number;
   readonly transitionSec?: number;
 }
@@ -145,10 +127,124 @@ export function holdRamp(p: AudioParam, r: Ramp, t: number): void {
   else p.setValueAtTime(rampAt(r, t), t);
 }
 
-interface Pipe { readonly osc: OscillatorNode; readonly amp: GainNode; readonly freq: number; readonly start: number; detune: number; ampRamp: Ramp }
+interface Pipe {
+  readonly voices: { osc: OscillatorNode; pan: StereoPannerNode; offset: number }[];
+  readonly amp: GainNode;
+  readonly freq: number;
+  readonly start: number;
+  stopAt: number;
+  detune: number;
+  ampRamp: Ramp;
+}
 interface Slot {
-  readonly index: number; readonly breath: GainNode; readonly pan: StereoPannerNode; pipe: Pipe | null; breathUntil: number; readonly phase: number;
-  panRamp: Ramp;
+  readonly index: number;
+  readonly breath: GainNode;
+  readonly phase: number;
+  pipe: Pipe | null;
+  breathUntil: number;
+}
+
+function disconnect(nodes: AudioNode[]) {
+  for (const n of nodes) { try { n.disconnect(); } catch { /* already gone */ } }
+}
+
+/** Split and reassemble without downmixing either side. */
+function stereoPath(ac: BaseAudioContext, input: AudioNode, left: AudioNode, right: AudioNode, output: AudioNode): AudioNode[] {
+  const split = ac.createChannelSplitter(2), merge = ac.createChannelMerger(2);
+  input.connect(split);
+  split.connect(left, 0);
+  split.connect(right, 1);
+  left.connect(merge, 0, 0);
+  right.connect(merge, 0, 1);
+  merge.connect(output);
+  return [split, left, right, merge];
+}
+
+function createChorus(ac: BaseAudioContext, input: GainNode, master: GainNode) {
+  const dry = ac.createGain(), wet = ac.createGain();
+  dry.gain.value = 0.85;
+  wet.gain.value = 0.38;
+  input.connect(dry).connect(master);
+  const hp = createHighpass(ac, 280);
+  input.connect(hp);
+  const channels = [[0.015, 0.17, 0.0022], [0.023, 0.23, 0.0024]].map(([time, hz, amount]) => {
+    const delay = ac.createDelay(0.05), depth = ac.createGain();
+    delay.delayTime.value = time;
+    depth.gain.value = amount;
+    depth.connect(delay.delayTime);
+    return { delay, depth, hz };
+  });
+  const path = stereoPath(ac, hp, channels[0].delay, channels[1].delay, wet);
+  wet.connect(master);
+  const lfos = new Set<OscillatorNode>();
+  let stopping = false;
+  const stop = () => {
+    for (const osc of lfos) {
+      osc.onended = null;
+      try { osc.stop(); } catch { /* already stopped */ }
+      try { osc.disconnect(); } catch { /* already gone */ }
+    }
+    lfos.clear();
+    stopping = false;
+  };
+  return {
+    start() {
+      if (stopping) stop();
+      if (lfos.size) return;
+      for (const { depth, hz } of channels) {
+        const osc = ac.createOscillator();
+        osc.frequency.value = hz;
+        osc.connect(depth);
+        osc.onended = () => { osc.disconnect(); lfos.delete(osc); };
+        osc.start(ac.currentTime);
+        lfos.add(osc);
+      }
+    },
+    pause(at: number) {
+      // Keep the modulation running through the master fade to avoid a step in delay time.
+      for (const osc of lfos) { try { osc.stop(at); } catch { /* already stopped */ } }
+      stopping = true;
+    },
+    dispose() {
+      stop();
+      disconnect([dry, wet, hp, ...path, ...channels.map((c) => c.depth)]);
+    },
+  };
+}
+
+/** Retain the scheduled segments so a new darkness target can cut a sweep between two updates. */
+function createSeat(ac: BaseAudioContext, period: number) {
+  const filter = createLowpass(ac, REED_SEAT_BRIGHT_HZ);
+  const ramps: Ramp[] = [];
+  let base = REED_SEAT_BRIGHT_HZ;
+  const sweep = (v0: number, t0: number, t1: number) => {
+    const hz = base * (1 + 0.22 * Math.sin(2 * Math.PI * t1 / period));
+    const v1 = Math.max(300, Math.min(ac.sampleRate * 0.45, hz));
+    filter.frequency.linearRampToValueAtTime(v1, t1);
+    ramps.push({ t0, t1, v0, v1 });
+  };
+  return {
+    filter,
+    target(hz: number, t: number, sec: number) {
+      const r = ramps.find((r) => r.t1 >= t) ?? ramps.at(-1);
+      const from = r ? rampAt(r, t) : base;
+      if (r) holdRamp(filter.frequency, r, t);
+      else filter.frequency.setValueAtTime(from, t);
+      ramps.length = 0;
+      base = hz;
+      sweep(from, t, t + sec);
+    },
+    update(now: number, until: number) {
+      while (ramps.length > 1 && ramps[0].t1 <= now) ramps.shift();
+      let last = ramps.at(-1);
+      if (!last) return;
+      if (last.t1 < now) filter.frequency.setValueAtTime(last.v1, now);
+      for (let t = Math.max(now, last.t1); t + BREATH_STEP_SEC <= until; t += BREATH_STEP_SEC) {
+        sweep(last.v1, t, t + BREATH_STEP_SEC);
+        last = ramps[ramps.length - 1];
+      }
+    },
+  };
 }
 
 export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed = 1): ReedAir {
@@ -156,18 +252,69 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
   const sum = ac.createGain();
   const hpf = createHighpass(ac, REED_HPF_HZ, BUTTERWORTH_Q_DB);
   const pocket = createPeaking(ac, REED_POCKET_HZ, REED_POCKET_Q, 0);
-  const seat = createLowpass(ac, REED_SEAT_BRIGHT_HZ, BUTTERWORTH_Q_DB);
-  const duck = ac.createGain();
-  duck.gain.value = 1;
-  const master = ac.createGain();
+  const duck = ac.createGain(), master = ac.createGain();
   master.gain.value = 0;
-  sum.connect(hpf).connect(pocket).connect(seat).connect(duck).connect(master).connect(destination);
-  const slots: Slot[] = REED_PIPE_PANS.map((p, index) => {
-    const breath = ac.createGain(), pan = ac.createStereoPanner();
-    breath.gain.value = 1;
-    pan.pan.value = p;
-    breath.connect(pan).connect(sum);
-    return { index, breath, pan, pipe: null, breathUntil: -Infinity, phase: rnd() * Math.PI * 2, panRamp: { t0: 0, t1: 0, v0: p, v1: p } };
+  sum.connect(hpf).connect(pocket);
+  const stereo = typeof ac.createChannelSplitter === "function" && typeof ac.createChannelMerger === "function";
+  const seats = (stereo ? [19.3, 27.7] : [19.3]).map((period) => createSeat(ac, period));
+  const seatNodes = stereo ? stereoPath(ac, pocket, seats[0].filter, seats[1].filter, duck) : [seats[0].filter];
+  if (!stereo) pocket.connect(seats[0].filter).connect(duck);
+  const chorus = stereo && typeof ac.createDelay === "function" ? createChorus(ac, duck, master) : null;
+  if (!chorus) duck.connect(master);
+  // Subtle continuous shō-pipe breath noise (0 B extra PCM, reuses the seamless shared pink loop).
+  let breathSrc: AudioBufferSourceNode | null = null;
+  const retiringBreath = new Map<AudioBufferSourceNode, number>();
+  const breathNodes: AudioNode[] = [];
+  const breathFilter = typeof ac.createBuffer === "function" && typeof ac.createBufferSource === "function"
+    ? createBandpass(ac, 950, 0.55) : null;
+  const breathGain = breathFilter ? ac.createGain() : null;
+  if (breathFilter && breathGain) {
+    breathGain.gain.value = 0.1;
+    breathFilter.connect(breathGain).connect(master);
+    breathNodes.push(breathFilter, breathGain);
+  }
+  const freeBreath = (s: AudioBufferSourceNode) => {
+    s.onended = null;
+    if (breathSrc === s) breathSrc = null;
+    retiringBreath.delete(s);
+    try { s.disconnect(); } catch { /* already gone */ }
+    try { s.buffer = null; } catch { /* already gone */ }
+  };
+  const stopBreath = (at?: number) => {
+    if (at === undefined) {
+      for (const s of [...(breathSrc ? [breathSrc] : []), ...retiringBreath.keys()]) {
+        try { s.stop(); } catch { /* already stopped */ }
+        freeBreath(s);
+      }
+      return;
+    }
+    if (breathSrc) {
+      retiringBreath.set(breathSrc, Infinity);
+      breathSrc = null;
+    }
+    for (const [s, stopAt] of retiringBreath) {
+      if (at >= stopAt) continue;
+      retiringBreath.set(s, at);
+      s.onended = () => freeBreath(s);
+      try { s.stop(at); } catch { /* already stopped */ }
+    }
+  };
+  const startBreath = (at: number) => {
+    if (!breathFilter || breathSrc) return;
+    const buf = sharedPinkBuffer(ac);
+    const s = ac.createBufferSource();
+    s.buffer = buf;
+    s.loop = true;
+    s.connect(breathFilter);
+    s.onended = () => freeBreath(s);
+    s.start(at, buf.duration > 0 ? at % buf.duration : 0);
+    breathSrc = s;
+  };
+  master.connect(destination);
+  const slots: Slot[] = REED_PIPE_PANS.map((_, index) => {
+    const breath = ac.createGain();
+    breath.connect(sum);
+    return { index, breath, pipe: null, breathUntil: -Infinity, phase: rnd() * Math.PI * 2 };
   });
   const retiring = new Set<Pipe>();
   let awake = false, paused = false, disposed = false, melody = false, kento = 0;
@@ -175,53 +322,70 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
 
   const breathAt = (s: Slot, t: number) => 1 + REED_BREATH_DEPTH * Math.sin((2 * Math.PI * t) / REED_BREATH_PERIODS[s.index] + s.phase);
 
+  const freePipe = (pipe: Pipe) => {
+    for (const { osc, pan } of pipe.voices) {
+      osc.onended = null;
+      disconnect([osc, pan]);
+    }
+    disconnect([pipe.amp]);
+    retiring.delete(pipe);
+  };
   const startPipe = (slot: Slot, f: number, at: number, fadeSec: number): Pipe => {
-    const osc = ac.createOscillator(), amp = ac.createGain();
-    osc.setPeriodicWave(reedWave(ac, f));
-    osc.frequency.value = f;
-    const w = reedPipeWeight(f);
+    const amp = ac.createGain(), wave = reedWave(ac, f), centre = reedPipePan(slot.index, f);
+    const pair = f >= REED_LOW_MONO_HZ;
+    // Both panners feed the same envelope. A retiring pipe keeps its own stereo position through the fade.
+    const voices = (pair ? [-1, 1] : [0]).map((side) => {
+      const osc = ac.createOscillator(), pan = ac.createStereoPanner();
+      const offset = side * REED_UNISON_CENTS;
+      osc.setPeriodicWave(wave);
+      osc.frequency.value = f;
+      osc.detune.value = offset;
+      pan.pan.value = Math.max(-0.88, Math.min(0.88, centre + side * 0.14));
+      osc.connect(pan).connect(amp);
+      return { osc, pan, offset };
+    });
+    const w = reedPipeWeight(f) * (pair ? Math.SQRT1_2 : 1);
     if (fadeSec > 0) { amp.gain.setValueAtTime(0, at); amp.gain.linearRampToValueAtTime(w, at + fadeSec); }
     else amp.gain.setValueAtTime(w, at);
-    osc.connect(amp).connect(slot.breath);
+    amp.connect(slot.breath);
     const pipe: Pipe = {
-      osc, amp, freq: f, start: at, detune: 0,
-      ampRamp: fadeSec > 0 ? { t0: at, t1: at + fadeSec, v0: 0, v1: w } : { t0: at, t1: at, v0: w, v1: w },
+      voices, amp, freq: f, start: at, stopAt: Infinity, detune: 0,
+      ampRamp: { t0: at, t1: at + fadeSec, v0: fadeSec > 0 ? 0 : w, v1: w },
     };
-    osc.onended = () => { try { osc.disconnect(); } catch { /* gone */ } try { amp.disconnect(); } catch { /* gone */ } retiring.delete(pipe); };
-    osc.start(at);
+    let open = voices.length;
+    for (const { osc } of voices) {
+      osc.onended = () => { if (--open === 0) freePipe(pipe); };
+      osc.start(at);
+    }
     return pipe;
   };
-  const retirePipe = (pipe: Pipe, at: number, fadeSec: number) => {
+  const stopPipe = (pipe: Pipe, at: number) => {
+    // Calling stop again replaces the previous stop time, even for a cancelled future start.
+    if (at >= pipe.stopAt) return;
+    pipe.stopAt = at;
     retiring.add(pipe);
-    // never begun: stop it where it would have started, and leave its envelope alone (it never sounds)
-    if (at <= pipe.start) {
-      try { pipe.osc.stop(at); } catch { /* already stopped */ }
-      return;
+    for (const { osc } of pipe.voices) {
+      try { osc.stop(at); } catch { /* already stopped */ }
     }
-    try {
-      holdRamp(pipe.amp.gain, pipe.ampRamp, at);
-      const from = rampAt(pipe.ampRamp, at);
-      pipe.amp.gain.linearRampToValueAtTime(0, at + fadeSec);
-      pipe.ampRamp = { t0: at, t1: at + fadeSec, v0: from, v1: 0 };
-      pipe.osc.stop(at + fadeSec + 0.05);
-    } catch { /* already stopped */ }
   };
-  const glidePan = (slot: Slot, f: number, at: number, sec: number) => {
-    const to = reedPipePan(slot.index, f), from = rampAt(slot.panRamp, at), end = at + Math.max(0.01, sec);
-    holdRamp(slot.pan.pan, slot.panRamp, at);
-    slot.pan.pan.linearRampToValueAtTime(to, end);
-    slot.panRamp = { t0: at, t1: end, v0: from, v1: to };
+  const retirePipe = (pipe: Pipe, at: number, fadeSec: number) => {
+    if (at <= pipe.start) { stopPipe(pipe, at); return; }
+    holdRamp(pipe.amp.gain, pipe.ampRamp, at);
+    const from = rampAt(pipe.ampRamp, at);
+    pipe.amp.gain.linearRampToValueAtTime(0, at + fadeSec);
+    pipe.ampRamp = { t0: at, t1: at + fadeSec, v0: from, v1: 0 };
+    stopPipe(pipe, at + fadeSec + 0.05);
   };
 
-  /** The one upper colour pipe Kentō may detune: the highest non-lowest pipe that is neither D nor A. */
+  /** Prefer a colour above the lowest note, falling back to the top note of a bare fifth or octave. */
   const colourSlot = (): Slot | null => {
-    const live = slots.filter((s) => s.pipe).sort((a, b) => (a.pipe as Pipe).freq - (b.pipe as Pipe).freq);
+    const live = slots.filter((s): s is Slot & { pipe: Pipe } => !!s.pipe).sort((a, b) => a.pipe.freq - b.pipe.freq);
     if (live.length < 2) return null;
     for (let i = live.length - 1; i >= 1; i--) {
-      const pc = pitchClassFromD((live[i].pipe as Pipe).freq);
+      const pc = Math.round(12 * Math.log2(live[i].pipe.freq / live[0].pipe.freq)) % 12;
       if (pc !== 0 && pc !== 7) return live[i];
     }
-    return null;
+    return live[live.length - 1];
   };
   const applyKento = (at: number) => {
     const colour = colourSlot();
@@ -230,20 +394,35 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       const want = s === colour ? kento : 0;
       if (want === s.pipe.detune) continue;
       s.pipe.detune = want;
-      s.pipe.osc.detune.setTargetAtTime(want, at, 0.6);
+      for (const { osc, offset } of s.pipe.voices) retarget(osc.detune, offset + want, at, 0.6);
     }
   };
 
+  // A single setValueCurveAtTime cannot be interrupted mid-bloom on browsers without cancelAndHoldAtTime.
+  const bloom: Ramp[] = [];
+  const holdMaster = (t: number): number => {
+    const r = bloom.find((r) => r.t1 >= t) ?? bloom.at(-1);
+    const held = r ? rampAt(r, t) : master.gain.value;
+    if (r && t >= r.t0) holdRamp(master.gain, r, t);
+    else holdParam(master.gain, t);
+    bloom.length = 0;
+    return held;
+  };
   const release = (t: number, sec: number) => {
-    holdParam(master.gain, t);
-    master.gain.exponentialRampToValueAtTime(FLOOR, t + sec);
-    master.gain.setValueAtTime(0, t + sec);
+    const held = holdMaster(t);
+    if (held <= FLOOR) {
+      master.gain.setValueAtTime(Math.max(0, held), t);
+      master.gain.linearRampToValueAtTime(0, t + sec);
+    } else {
+      master.gain.exponentialRampToValueAtTime(FLOOR, t + sec);
+      master.gain.setValueAtTime(0, t + sec);
+    }
     for (const s of slots) {
       if (!s.pipe) continue;
-      try { s.pipe.osc.stop(t + sec + 0.05); } catch { /* not started */ }
-      retiring.add(s.pipe);
+      stopPipe(s.pipe, t + sec + 0.05);
       s.pipe = null;
     }
+    stopBreath(t + sec + 0.05);
     awake = false;
   };
 
@@ -259,27 +438,30 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     n <= 1 ? [2] : Array.from({ length: n }, (_, i) => Math.round((i * (REED_PIPE_PANS.length - 1)) / (n - 1)));
 
   const wake = (freqs: number[], level: number, t: number) => {
+    const t0 = t + REED_WAKE_DELAY_SEC;
+    chorus?.start();
     // silence whatever is still fading, then bloom from zero
-    holdParam(master.gain, t);
-    master.gain.linearRampToValueAtTime(0, t + REED_WAKE_DELAY_SEC);
+    holdMaster(t);
+    master.gain.linearRampToValueAtTime(0, t0);
     for (const p of [...retiring]) retirePipe(p, t, REED_WAKE_DELAY_SEC);
-    const t0 = t + REED_WAKE_DELAY_SEC, curve = new Float32Array(64);
-    for (let i = 0; i < curve.length; i++) curve[i] = level * Math.sin((Math.PI / 2) * (i / (curve.length - 1))) ** 2;
-    master.gain.setValueCurveAtTime(curve, t0 + 1e-4, REED_BLOOM_SEC);
+    stopBreath(t0);
+    startBreath(t0);
+    for (let i = 1; i <= 32; i++) {
+      const prev = bloom.at(-1), t1 = t0 + REED_BLOOM_SEC * i / 32;
+      const v1 = level * Math.sin(Math.PI * i / 64) ** 2;
+      master.gain.linearRampToValueAtTime(v1, t1);
+      bloom.push({ t0: prev?.t1 ?? t0, t1, v0: prev?.v1 ?? 0, v1 });
+    }
     const at = spread(freqs.length);
     freqs.forEach((f, i) => {
       const slot = slots[at[i]];
-      const pan = reedPipePan(slot.index, f);
-      holdRamp(slot.pan.pan, slot.panRamp, t);
-      slot.pan.pan.setValueAtTime(pan, t0);
-      slot.panRamp = { t0, t1: t0, v0: rampAt(slot.panRamp, t), v1: pan };
       slot.pipe = startPipe(slot, f, t0, 0);
     });
     awake = true;
   };
 
   const move = (freqs: number[], level: number, T: number, t: number) => {
-    holdParam(master.gain, t);
+    holdMaster(t);
     master.gain.setTargetAtTime(level, t, T / 3);
     const todo: number[] = [];
     const held = new Set<Slot>();
@@ -289,7 +471,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     }
     const free = slots.filter((s) => !held.has(s));
     let k = 0, offset = 0;
-    const nextStagger = () => { const o = k++ === 0 ? 0 : (offset += 0.6 + 0.4 * rnd()); return o; };
+    const nextStagger = () => { const o = k++ === 0 ? 0 : (offset += 0.18 + 0.2 * rnd()); return o; };
     // pair moving pipes by smallest interval (voice leading), then fill empty slots near their rank
     for (const f of todo) {
       const occupied = free.filter((s) => s.pipe);
@@ -303,7 +485,6 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       free.splice(free.indexOf(best), 1);
       const ts = t + nextStagger();
       if (best.pipe) retirePipe(best.pipe, ts, T);
-      glidePan(best, f, ts, T);
       best.pipe = startPipe(best, f, ts, T);
     }
     for (const s of free) {
@@ -328,7 +509,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
         return;
       }
       const T = Math.max(0.1, target.transitionSec ?? REED_TRANSITION_SEC);
-      retarget(seat.frequency, reedSeatHz(target.darkness), t, T / 3);
+      for (const seat of seats) seat.target(reedSeatHz(target.darkness), t, T / 3);
       if (!awake) wake(freqs, level, t); else move(freqs, level, T, t);
       applyKento(t);
     },
@@ -348,6 +529,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     update(now, horizon) {
       if (disposed) return;
       const until = now + Math.max(0, Math.min(MAX_HORIZON_SEC, horizon));
+      if (awake && !paused) for (const seat of seats) seat.update(now, until);
       for (const s of slots) {
         if (!awake || paused) { s.breathUntil = -Infinity; continue; }
         let t = s.breathUntil;
@@ -358,7 +540,10 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     },
     pause() {
       if (disposed || paused) return;
+      for (const p of retiring) stopPipe(p, ac.currentTime + 0.25);
+      stopBreath(ac.currentTime + 0.25);
       if (awake) release(ac.currentTime, 0.2);
+      chorus?.pause(ac.currentTime + 0.2);
       paused = true;
     },
     resume() {
@@ -371,12 +556,12 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       disposed = true;
       for (const s of slots) if (s.pipe) { retiring.add(s.pipe); s.pipe = null; }
       for (const p of [...retiring]) {
-        try { p.osc.stop(); } catch { /* not started */ }
-        try { p.osc.disconnect(); } catch { /* gone */ }
-        try { p.amp.disconnect(); } catch { /* gone */ }
+        stopPipe(p, ac.currentTime);
+        freePipe(p);
       }
-      retiring.clear();
-      for (const n of [sum, hpf, pocket, seat, duck, master, ...slots.flatMap((s) => [s.breath, s.pan])]) { try { n.disconnect(); } catch { /* gone */ } }
+      chorus?.dispose();
+      stopBreath();
+      disconnect([sum, hpf, pocket, ...seatNodes, ...breathNodes, duck, master, ...slots.map((s) => s.breath)]);
       awake = false;
     },
     pipes: () => slots.filter((s) => s.pipe).map((s) => ({ slot: s.index, freqHz: (s.pipe as Pipe).freq, detuneCents: (s.pipe as Pipe).detune })),

@@ -6,15 +6,15 @@ import { getSoundController, type SoundMode, type SoundSnapshot, type SoundStatu
 import "./sound-toggle.css";
 
 const SAY: Record<SoundMode, string> = { off: "off", "harbour-music": "harbour and music", music: "music only", ambience: "ambience only" };
-const OFF: SoundSnapshot = { mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false };
+const OFF: SoundSnapshot = { mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false };
 const STATUS: Record<SoundStatus, string> = { off: "Sound off", starting: "Starting sound", playing: "Sound playing", paused: "Sound paused", unavailable: "Sound unavailable" };
 const loadPopover = () => import("./SoundPopover");
 
 /**
  * The speaker beside the instruments: opt-in sound (D13), off by default, remembered per visitor. One click on the
  * speaker turns sound on (back to the visitor's last choice: the harbour with music, unless they kept music only or
- * ambience only) or off: playing and unavailable are emergency mutes matching M, with retry staying in the popover,
- * while paused resumes in one click. The small caret opens the compact lazy SoundPopover (four modes, volume,
+ * ambience only) or off. Paused or unavailable sound retries in one click, while M still mutes.
+ * The small caret opens the compact lazy SoundPopover (four modes, volume,
  * balance and more). Drawn in the chart voice: a thin ink speaker; sound waves while it plays, a hairline cross
  * when off, a small note in place of the far wave when the music plays, two bars while paused and dotted waves
  * when unavailable (C10).
@@ -24,6 +24,8 @@ export function SoundToggle() {
   const ctl = useMemo(() => getSoundController(store.ctx), [store]);
   const snap = useSyncExternalStore(ctl.subscribe, () => ctl.snapshot, () => OFF);
   const { mode, status, musicFailed } = snap;
+  const showNote = status === "playing" && (mode === "music" || mode === "harbour-music")
+    && !musicFailed && !snap.musicLoading && snap.volume > 0;
   const words = `${STATUS[status]}${musicFailed ? ". Music unavailable" : ""}`;
   const reduced = useSyncExternalStore(store.motion.subscribe, () => store.motion.reduced);
   const [open, setOpen] = useState(false);
@@ -35,7 +37,9 @@ export function SoundToggle() {
   // (watched here, so no UI file carries a sound hook; cue() is a no-op unless the sound is playing)
   useEffect(() => {
     let prev = store.getSnapshot();
-    return store.subscribe(() => {
+    let frame: number | undefined;
+    let shipSelected = false;
+    const unsubscribe = store.subscribe(() => {
       const s = store.getSnapshot(), p = prev;
       prev = s;
       if ((s.selected && !p.selected) || (s.ledgerOpen && !p.ledgerOpen) || (s.searchOpen && !p.searchOpen)) {
@@ -45,6 +49,7 @@ export function SoundToggle() {
       if (s.selected !== p.selected) {
         if (!s.selected) ctl.cue("close");
         else if (s.selected.kind === "boat") {
+          shipSelected = frame !== undefined || (p.ledgerOpen && ctl.playing);
           const boat = s.model?.boats.find((b) => b.id === s.selected!.id);
           const b = boat as unknown as { sizeClass?: string; hullClass?: string; tier?: string; supply?: number | null } | undefined;
           const supply = b?.supply;
@@ -59,8 +64,20 @@ export function SoundToggle() {
           });
         } else ctl.cue(!p.selected ? "open" : "page");
       }
-      if (s.ledgerOpen !== p.ledgerOpen) ctl.cue(s.ledgerOpen ? "page" : "close");
+      if (s.ledgerOpen && !p.ledgerOpen) ctl.cue("page");
+      // A ledger pick can close the ledger and select the ship in separate notifications, in either order.
+      if (frame === undefined && (shipSelected || (p.ledgerOpen && !s.ledgerOpen && ctl.playing))) {
+        frame = requestAnimationFrame(() => {
+          if (!shipSelected && !prev.ledgerOpen) ctl.cue("close");
+          shipSelected = false;
+          frame = undefined;
+        });
+      }
     });
+    return () => {
+      unsubscribe();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, [store, ctl]);
   // close on a press or focus move outside the wrap (no onBlur: Safari blurs the popover while its controls re-render)
   useEffect(() => {
@@ -90,8 +107,8 @@ export function SoundToggle() {
         onClick={() => {
           setOpen(false);
           const live = ctl.snapshot.status;
-          if (live === "playing" || live === "unavailable") ctl.setMode("off");
-          else if (live === "paused") ctl.retry();
+          if (live === "playing") ctl.setMode("off");
+          else if (live === "paused" || live === "unavailable") ctl.retry();
           else ctl.toggle();
         }}
       >
@@ -99,11 +116,11 @@ export function SoundToggle() {
           <path className="hb-sound-body" d="M2.5 5.6h2.8L9.2 2.3v11.4L5.3 10.4H2.5z" />
           <g className="hb-sound-waves">
             <path d="M12 5.3c.9.7 1.4 1.6 1.4 2.7s-.5 2-1.4 2.7" />
-            <path d="M14.3 3.3c1.6 1.2 2.5 2.8 2.5 4.7s-.9 3.5-2.5 4.7" />
+            {!showNote && <path d="M14.3 3.3c1.6 1.2 2.5 2.8 2.5 4.7s-.9 3.5-2.5 4.7" />}
           </g>
           <path className="hb-sound-off" d="M12.4 5.6l4.6 4.8M17 5.6l-4.6 4.8" />
           <path className="hb-sound-pause" d="M12.9 5.6v4.8M15.9 5.6v4.8" />
-          <g className="hb-sound-note"><path d="M16.6 10V3.6c.9.3 1.6.9 1.9 1.8" /><ellipse cx="15.2" cy="10.2" rx="1.55" ry="1.15" transform="rotate(-20 15.2 10.2)" /></g>
+          {showNote && <g className="hb-sound-note"><path d="M16.6 10V3.6c.9.3 1.6.9 1.9 1.8" /><ellipse cx="15.2" cy="10.2" rx="1.55" ry="1.15" transform="rotate(-20 15.2 10.2)" /></g>}
         </svg>
       </button>
       <button

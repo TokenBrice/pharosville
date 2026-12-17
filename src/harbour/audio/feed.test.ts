@@ -10,7 +10,7 @@ import { SEA_STATES } from "../ocean/waves";
 import { NEUTRAL_SEA, type Ambience } from "./ambience";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { TITANS } from "../fleet/titans";
-import { ANNIVERSARY_MA_SEC, DEATH_BONSHO_GAP_SEC, Feeder, type FeederHooks } from "./feed";
+import { ANNIVERSARY_MA_SEC, BEAM_LOOKAHEAD_SEC, DEATH_BONSHO_GAP_SEC, Feeder, type FeederHooks } from "./feed";
 
 const CAM = { minDistance: 90, maxDistance: 1150 };
 const rect = (cx: number, cz: number, hx: number, hz: number): Vec2[] => [
@@ -49,6 +49,51 @@ function place(ctx: EngineContext, x: number, y: number, z: number): void {
 }
 
 describe("sound feed: independent sea and weather truth", () => {
+  it("seeds live koi rings silently and consumes resets, repeats and suppressed rings without replay", () => {
+    const { feeder, services, amb, ctx } = world();
+    place(ctx, 0, 10, 0);
+    const ripple = vi.fn();
+    amb.triggerKoiRipple = ripple;
+    const motion = { reduced: false };
+    services.set("motion", motion as unknown as ServiceMap["motion"]);
+    const tick = (at: number, ...births: number[]) => {
+      (amb.ac as { currentTime: number }).currentTime = at;
+      const koiRipples = births.map((t0) => ({ t0, x: 40, z: 0, pigment: 0 }));
+      services.set("life", { koiRipples } as unknown as ServiceMap["life"]);
+      feeder.feed(0);
+    };
+    // First defined list with live rings seeds silently without replaying.
+    tick(0, 4, 2);
+    tick(1, 4);
+    expect(ripple).not.toHaveBeenCalled();
+    tick(3, 18);
+    expect(ripple).toHaveBeenCalledWith(0.5);
+    tick(4);
+    tick(9.49, 26);
+    tick(10, 26);
+    motion.reduced = true;
+    tick(18, 34);
+    motion.reduced = false;
+    tick(19, 34);
+    tick(20, 2);
+    expect(ripple).toHaveBeenCalledTimes(1);
+    tick(21, 11);
+    expect(ripple).toHaveBeenCalledTimes(2);
+    // An initially-empty list seeds at -Infinity so the first new ring after sound-on still sounds.
+    const empty = world();
+    const r2 = vi.fn();
+    empty.amb.triggerKoiRipple = r2;
+    (empty.amb.ac as { currentTime: number }).currentTime = 0;
+    empty.services.set("life", { koiRipples: [] } as unknown as ServiceMap["life"]);
+    empty.feeder.feed(0);
+    (empty.amb.ac as { currentTime: number }).currentTime = 1;
+    empty.services.set("life", { koiRipples: [{ t0: 5, x: 0, z: 0, pigment: 0 }] } as unknown as ServiceMap["life"]);
+    empty.feeder.feed(0);
+    expect(r2).toHaveBeenCalledTimes(1);
+    empty.feeder.dispose();
+    feeder.dispose();
+  });
+
   it("feeds both idle attention tiers: 3–4 min and 10–20 min", () => {
     const { feeder } = world();
     expect(feeder.feed(0)).toMatchObject({ attention: 1, deepAttention: 1 });
@@ -144,7 +189,7 @@ describe("sound feed: v3 archipelago coast and land", () => {
       islands.push({ id: `island-${i}`, center: [cx, cz], land: [{ outer: rect(cx, cz, 25, 25), holes: [] }] });
       centers.push([cx, cz]);
     }
-    islands.push({ id: "stroll-garden", center: [0, 0], land: [{ outer: rect(0, 0, 60, 60), holes: [rect(0, 0, 20, 20)] }] });
+    islands.push({ id: "stroll-garden", center: [0, 0], land: [{ outer: rect(0, 0, 220, 220), holes: [rect(0, 0, 20, 20)] }] });
     islands.push({ id: "pharos-crag", center: [400, 0], land: [{ outer: rect(400, 0, 20, 20), holes: [] }] });
     const parts = Array.from({ length: 7 }, (_, i) => ({ outer: rect(800 + i * 100, -300, 20, 20), holes: [] }));
     islands.push({ id: "wreck-cove", center: [1100, -300], land: parts });
@@ -157,13 +202,14 @@ describe("sound feed: v3 archipelago coast and land", () => {
         expect(inputs.land, `island at ${x}`).toBeGreaterThan(0.99);
         expect(inputs.shore, `island shore at ${x}`).toBeGreaterThan(0.99);
       }
-      // the garden's dry land is land, its lagoon hole is water (shore follows the hole's edge)
+      // The lagoon is water, but the nearest ocean shore is still 201 units away.
       place(ctx, 40, 0, 0);
       expect(feeder.feed(0).land).toBeGreaterThan(0.99);
       place(ctx, 19, 0, 0);
       const lagoon = feeder.feed(0);
       expect(lagoon.land).toBeLessThan(0.5);
-      expect(lagoon.shore).toBeGreaterThan(0.99);
+      expect(lagoon.garden).toBe(1);
+      expect(lagoon.shore).toBeCloseTo(150 ** 2 / (201 ** 2 + 1), 6);
       // every one of Wreck Cove's seven land parts is land
       for (let k = 0; k < 7; k++) {
         place(ctx, 800 + k * 100, 0, -300);
@@ -856,7 +902,27 @@ describe("sound feed: Phase 3B rituals", () => {
     } finally { nowSpy.mockRestore(); feeder.dispose(); }
   });
 
-  it("exposes the next beam crossing up to 1.5 s ahead, and null when held, unlit or reduced", () => {
+  it.each([1, -1])("foresees a crossing 6 s ahead for Awakening and kyū without booking a breath (direction %i)", (direction) => {
+    const { services, feeder, amb, spies } = world();
+    const clock = amb.ac as { currentTime: number };
+    services.set("readings", { psi: { lit: true, reach: 0.8 }, fog: 0 } as unknown as ServiceMap["readings"]);
+    services.set("lighthouse", {
+      lanternPosition: { x: 0, y: 80, z: 0 }, lit: true,
+      sweepAngle: () => direction * (clock.currentTime - 13) * 0.25,
+    } as unknown as ServiceMap["lighthouse"]);
+    try {
+      expect(BEAM_LOOKAHEAD_SEC).toBe(12);
+      for (let tick = 0; tick <= 28; tick++) {
+        clock.currentTime = tick / 4;
+        const next = feeder.feed(0).nextBeamAt;
+        if (clock.currentTime < 1) expect(next).toBeNull();
+        else expect(next).toBeCloseTo(13, 6);
+      }
+      expect(spies.beamPass).not.toHaveBeenCalled();
+    } finally { feeder.dispose(); }
+  });
+
+  it("schedules a breath only within 0.5 s, and reports null when held, unlit or reduced", () => {
     const { services, feeder, amb, spies } = world();
     const lh = { lanternPosition: { x: 0, y: 80, z: 0 }, lit: true, sweepAngle: () => angle };
     const readings = { psi: { lit: true, reach: 0.8 } as { lit: boolean; reach: number }, fog: 0 };
@@ -871,7 +937,7 @@ describe("sound feed: Phase 3B rituals", () => {
     try {
       expect(at(10, -1.5).nextBeamAt).toBeNull();
       expect(at(10.25, -1.25).nextBeamAt).toBeNull();
-      expect(at(10.5, -1.0).nextBeamAt).toBeCloseTo(11.5, 6);                  // 1.0 s ahead: the full lookahead
+      expect(at(10.5, -1.0).nextBeamAt).toBeCloseTo(11.5, 6);
       expect(at(10.75, -0.75).nextBeamAt).toBeCloseTo(11.5, 6);
       expect(spies.beamPass).not.toHaveBeenCalled();                           // BEAM_AHEAD 0.5 still gates scheduling
       expect(at(11.0, -0.5).nextBeamAt).toBeCloseTo(11.5, 6);

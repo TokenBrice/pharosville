@@ -1,5 +1,5 @@
 /**
- * The lead's register rotation: four seats (low silk, mid silk, mid tine, high tine) drawn chapter by chapter,
+ * The lead's register rotation: six silk, tine and flute seats drawn chapter by chapter,
  * a seat never returning until two other chapters have played. A seat leans (×1.35, and may let its own voice
  * answer itself) toward its voices and moves their cells by its octave lean; it never silences a voice.
  *
@@ -25,6 +25,8 @@ export const REGISTER_SEATS: readonly RegisterSeat[] = [
   { id: "mid-silk", label: "Mid silk", octaveBias: 0, preferredVoices: ["silkPluck"] },
   { id: "mid-tine", label: "Mid tine", octaveBias: 0, preferredVoices: ["feltTine"] },
   { id: "high-tine", label: "High tine", octaveBias: 1, preferredVoices: ["feltTine"] },
+  { id: "mid-flute", label: "Mid flute", octaveBias: 0, preferredVoices: ["bambooFlute"] },
+  { id: "high-flute", label: "High flute", octaveBias: 1, preferredVoices: ["bambooFlute"] },
 ];
 
 /** A seat sits out at least this many chapters before it may lead again. */
@@ -46,7 +48,17 @@ export class RegisterBag {
   /** Draw the next chapter's seat among those not heard in the last REGISTER_COOLDOWN chapters. */
   next(): RegisterSeat {
     const free = REGISTER_SEATS.filter((s) => !this.recent.includes(s));
-    const seat = free[Math.floor(this.rng() * free.length)];
+    return this.draw(free);
+  }
+
+  pickMatching(leadVoice: "bambooFlute" | "feltTine"): RegisterSeat {
+    const matches = REGISTER_SEATS.filter((s) => s.preferredVoices.includes("bambooFlute") === (leadVoice === "bambooFlute"));
+    const free = matches.filter((s) => !this.recent.includes(s));
+    return free.length ? this.draw(free) : this.next();
+  }
+
+  private draw(pool: readonly RegisterSeat[]): RegisterSeat {
+    const seat = pool[Math.floor(this.rng() * pool.length)];
     this.recent.push(seat);
     if (this.recent.length > REGISTER_COOLDOWN) this.recent.shift();
     return seat;

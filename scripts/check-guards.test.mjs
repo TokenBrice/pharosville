@@ -321,13 +321,20 @@ assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
-assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= 210\.0 KiB \(215,036 B\), gzip <= 74\.5 KiB \(76,222 B\)/);
+assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= 256\.5 KiB \(262,646 B\), gzip <= 91\.2 KiB \(93,348 B\)/);
 assert.equal(sharedBundleBudgets.desktop.label, "Harbour lazy chunk");
 assert.equal(sharedBundleBudgets.renderer.label, "Three.js renderer chunk");
 assert.equal(sharedBundleBudgets.renderer.required, true);
 assert.equal(sharedBundleBudgets.mountCss.label, "Harbour mount CSS");
 assert.equal(sharedBundleBudgets.mountCss.pattern.test("mount-C9OfkCUK.css"), true);
 assert.equal(sharedBundleBudgets.mountCss.pattern.test("sound-popover-C9OfkCUK.css"), false);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.label, "Audio reverb worklet chunk");
+assert.equal(sharedBundleBudgets.audioReverbWorklet.required, true);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.maxRawBytes, 12_288);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.maxGzipBytes, 5_120);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.pattern.test("audio-reverb.worklet-D3k38M1f.js"), true);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.pattern.test("audio-limiter.worklet-D3k38M1f.js"), false);
+assert.equal(audioJsChunkPattern.test("audio-reverb.worklet-D3k38M1f.js"), true);
 assert.equal(sharedBundleBudgets.audioWorklet.label, "Audio limiter worklet chunk");
 assert.equal(sharedBundleBudgets.audioWorklet.required, true);
 assert.equal(sharedBundleBudgets.audioWorklet.maxRawBytes, 4_096);
@@ -336,8 +343,8 @@ assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("audio-limiter.workle
 assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("ambience--SybS837.js"), false);
 assert.equal(sharedAggregateBudgets.maxLazyCssRawBytes, 2_048);
 assert.equal(sharedAggregateBudgets.maxLazyCssGzipBytes, 800);
-assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 215_036);
-assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 76_222);
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 262_646);
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 93_348);
 assert.equal(audioJsChunkPattern.test("ambience--SybS837.js"), true);
 assert.equal(audioJsChunkPattern.test("music-DgN5k15W.js"), true);
 assert.equal(audioJsChunkPattern.test("feed-CH_1L5kX.js"), true);
@@ -349,6 +356,8 @@ assert.deepEqual(forbiddenCoreAudioMarkers, [
   "registerProcessor",
   "pharos-lookahead-limiter",
   "audio-limiter.worklet",
+  "pharos-fdn-reverb",
+  "audio-reverb.worklet",
   "rain-stone-garden",
   "pine-wind-mole",
   "snow-stillness",
@@ -1175,6 +1184,7 @@ const audioWorkletBudgets = {
     required: true,
   },
   audioWorklet: sharedBundleBudgets.audioWorklet,
+  audioReverbWorklet: sharedBundleBudgets.audioReverbWorklet,
 };
 
 const audioWorkletPassing = evaluateBundleBudgets([
@@ -1183,10 +1193,11 @@ const audioWorkletPassing = evaluateBundleBudgets([
   { fileName: "music-def.js", gzipBytes: 400, rawBytes: 2_000, type: "js" },
   { fileName: "feed-ghi.js", gzipBytes: 200, rawBytes: 500, type: "js" },
   { fileName: "audio-shared-xyz.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-reverb.worklet-mno.js", gzipBytes: 300, rawBytes: 900, type: "js" },
   { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 200, rawBytes: 500, type: "js" },
   { fileName: "lamp-wave-light.js", gzipBytes: 900, rawBytes: 3_000, type: "js" },
 ], {
-  aggregate: { maxAudioJsGzipBytes: 1_400, maxAudioJsRawBytes: 4_500, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  aggregate: { maxAudioJsGzipBytes: 1_700, maxAudioJsRawBytes: 5_400, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
   budgets: audioWorkletBudgets,
 });
 assert.deepEqual(audioWorkletPassing.errors, []);
@@ -1195,14 +1206,15 @@ assert.deepEqual(audioWorkletPassing.audioJs.chunks, [
   "music-def.js",
   "feed-ghi.js",
   "audio-shared-xyz.js",
+  "audio-reverb.worklet-mno.js",
   "audio-limiter.worklet-jkl.js",
 ]);
-assert.equal(audioWorkletPassing.audioJs.rawBytes, 4_500);
-assert.equal(audioWorkletPassing.audioJs.gzipBytes, 1_400);
-assert.equal(audioWorkletPassing.audioJs.maxRawBytes, 4_500);
-assert.equal(audioWorkletPassing.audioJs.maxGzipBytes, 1_400);
-assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, Math.ceil(204_796 * 1.05));
-assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, Math.ceil(72_592 * 1.05));
+assert.equal(audioWorkletPassing.audioJs.rawBytes, 5_400);
+assert.equal(audioWorkletPassing.audioJs.gzipBytes, 1_700);
+assert.equal(audioWorkletPassing.audioJs.maxRawBytes, 5_400);
+assert.equal(audioWorkletPassing.audioJs.maxGzipBytes, 1_700);
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, Math.ceil(250_139 * 1.05));
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, Math.ceil(88_902 * 1.05));
 
 const audioJsOverBudget = evaluateBundleBudgets([
   { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
@@ -1210,6 +1222,7 @@ const audioJsOverBudget = evaluateBundleBudgets([
   { fileName: "music-def.js", gzipBytes: 401, rawBytes: 2_000, type: "js" },
   { fileName: "feed-ghi.js", gzipBytes: 200, rawBytes: 500, type: "js" },
   { fileName: "audio-shared-xyz.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-reverb.worklet-mno.js", gzipBytes: 300, rawBytes: 900, type: "js" },
   { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 200, rawBytes: 500, type: "js" },
 ], {
   aggregate: { maxAudioJsGzipBytes: 1_200, maxAudioJsRawBytes: 4_000, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
@@ -1226,6 +1239,7 @@ assert.equal(
 
 const audioWorkletOverBudget = evaluateBundleBudgets([
   { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "audio-reverb.worklet-mno.js", gzipBytes: 5_121, rawBytes: 12_289, type: "js" },
   { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 2_049, rawBytes: 4_097, type: "js" },
 ], {
   aggregate: { maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
@@ -1239,6 +1253,9 @@ assert.equal(
   audioWorkletOverBudget.errors.some((error) => error.includes("Audio limiter worklet chunk") && error.includes("gzip")),
   true,
 );
+for (const size of ["raw", "gzip"]) {
+  assert.ok(audioWorkletOverBudget.errors.some((error) => error.includes("Audio reverb worklet chunk") && error.includes(size)));
+}
 assert.equal(audioWorkletOverBudget.audioJs.maxRawBytes, null);
 assert.equal(audioWorkletOverBudget.audioJs.maxGzipBytes, null);
 

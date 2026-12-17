@@ -64,9 +64,10 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Three.js renderer chunk: raw <= 960 KiB, gzip <= 276 KiB
 - Harbour CSS: raw <= 53 KiB, gzip <= 12 KiB
 - Harbour mount CSS: raw <= 52 KiB, gzip <= 12 KiB
+- Audio reverb worklet chunk: raw <= 12 KiB, gzip <= 5 KiB
 - Audio limiter worklet chunk: raw <= 4 KiB, gzip <= 2 KiB
 - Total JS: raw <= 3,715 KiB, gzip <= 1,181 KiB
-- Audio JS: raw <= 210.0 KiB (215,036 B), gzip <= 74.5 KiB (76,222 B)
+- Audio JS: raw <= 256.5 KiB (262,646 B), gzip <= 91.2 KiB (93,348 B)
 - Lazy CSS: raw <= 2.0 KiB (2,048 B), gzip <= 0.8 KiB (800 B)
 
 ## Workflow Gates

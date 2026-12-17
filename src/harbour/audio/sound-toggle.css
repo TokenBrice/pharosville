@@ -18,15 +18,14 @@
 /* the speaker says the playback state (C10): a cross when off; waves while it plays (with the music in either music
    mode, a note for the far wave); two bars while paused; dotted waves when unavailable; the bare speaker while it starts */
 .hb-sound .hb-sound-body { fill: var(--wash-2); }
-.hb-sound :is(.hb-sound-waves path, .hb-sound-off, .hb-sound-note, .hb-sound-pause) { opacity: 0; transition: opacity var(--t-med) var(--ease); }
+.hb-sound :is(.hb-sound-waves path, .hb-sound-off, .hb-sound-pause) { opacity: 0; transition: opacity var(--t-med) var(--ease); }
 .hb-sound :is(.hb-sound-off, .hb-sound-note path) { stroke-width: 1; }
 .hb-sound .hb-sound-note ellipse { fill: currentColor; stroke: none; }
 .hb-sound:not([data-mode="off"]) { color: var(--ink-2); }
 .hb-sound[data-mode="off"] .hb-sound-off { opacity: 0.75; }
 .hb-sound:is([data-status="playing"], [data-status="unavailable"]) .hb-sound-waves path { opacity: 1; }
 .hb-sound[data-status="playing"] .hb-sound-waves path + path { opacity: 0.55; }
-.hb-sound:is([data-mode="harbour-music"], [data-mode="music"])[data-status="playing"] .hb-sound-waves path + path { opacity: 0; }
-.hb-sound:is([data-mode="harbour-music"], [data-mode="music"])[data-status="playing"] .hb-sound-note { opacity: 0.9; }
+.hb-sound .hb-sound-note { opacity: 0.9; }
 .hb-sound[data-status="paused"] .hb-sound-pause { opacity: 1; }
 .hb-sound[data-status="unavailable"] .hb-sound-waves path { stroke-width: 1.6; stroke-dasharray: 0 2.5; }
 /* the corner mark's compact emergency mute while sound plays */

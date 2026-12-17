@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FOAM_STEREO_OFFSET_SEC } from "../engine/noise-pool";
 import {
   CLIP_FIRST, CLIP_LAZY, CLIP_MONO, CLIP_PLAN, CLIP_RATE, CLIP_REFRESH, CLIP_SECONDS, CLIP_WARM, CONCH_A3, CONCH_D4,
   PURIFIED_SYNTHS, estimateClipBankBytes, renderClipNow, type PurifiedClipKind,
@@ -7,7 +8,7 @@ import { LOOP_SEAM_SEC, NOISE_RMS, bakeNoiseLoop, feltMalletGain, limit, recursi
 import {
   A2, A3, A4, BEAM_BREATH, BED_LUFS_TARGET, BED_SCENES, BRIGHT_VOICES, D2, D3, D4, D6, A6, DROPLET_RATE, DROPLET_SEC,
   FOGHORN_LU_OVER_FLOOR, HORN_LEVEL, LOW_PAN, ROUGH_SEA_LUFS_TARGET, ROUGH_SEA_SCENE, STALE_SCENE, bakeDroplets, bedLevels, bedPowers, createAudioBeds, estimateBedLufs,
-  hornPower, type BedInputs, type BedNoiseSet, type HeartScene,
+  hornPower, voicePower, type BedInputs, type BedNoiseSet, type HeartScene,
 } from "./audio-beds";
 
 const KINDS = Object.keys(PURIFIED_SYNTHS) as PurifiedClipKind[];
@@ -140,7 +141,7 @@ describe("purified clip kit: the 23 grounded kinds", () => {
 });
 
 describe("purified clip kit: the shapes that matter", () => {
-  it("shore: a surge, a break, an undertow (not one flat block), its sub-thump and foam under a dark roll-off", () => {
+  it("shore: a surge, a break and an undertow with a soft low end and dark foam", () => {
     for (const seed of [3, 8, 21]) {
       const c = render("shore", seed), sr = c.sr, win = Math.floor(0.25 * sr), env: number[] = [];
       for (let i = 0; i + win <= c.L.length; i += win) {
@@ -155,6 +156,8 @@ describe("purified clip kit: the shapes that matter", () => {
       expect(at * 0.25).toBeLessThan(1.75);
       expect(env[Math.floor(env.length * 0.6)]).toBeLessThan(peak * 0.7);
       const p = spectrum(c.L);
+      expect(stats(c.L).peak).toBeLessThanOrEqual(0.65 + 1e-6);
+      expect(band(p, sr, 60, 110)).toBeLessThan(band(p, sr, 110, 1200) * 0.35);
       expect(band(p, sr, 3000, 8000)).toBeLessThan(band(p, sr, 50, 1200) * 10 ** (-15 / 10));
     }
   });
@@ -308,13 +311,13 @@ function beds(seed = 5) {
 const scene = (over: Partial<BedInputs> = {}): BedInputs => ({ ...BED_SCENES.calm, ...over });
 
 describe("sculpted beds: the graph", () => {
-  it("builds every bed into the ambience destination, the sea body mono, the foam reads 5.3 s apart", () => {
+  it("builds the beds into ambience with a mono sea body and the pool's stereo foam offset", () => {
     const { ac, b, ambience, cue } = beds();
     const sources = ac.of("source");
-    expect(sources.length).toBe(8);                      // sea ×2, foam ×2, low wind, pink wind, rain, droplets
+    expect(sources.length).toBe(9);                      // sea ×2, foam ×2, low wind, pink wind, rain, droplets ×2
     for (const s of sources) { expect(s.loop).toBe(true); expect(s.started.length).toBe(1); }
     const foam = sources.filter((s) => (s.buffer as AudioBuffer).duration === 7.1);
-    expect(foam.map((s) => s.started[0])).toEqual([[0, 0], [0, 5.3]]);
+    expect(foam.map((s) => s.started[0])).toEqual([[0, 0], [0, FOAM_STEREO_OFFSET_SEC]]);
     const into = ac.nodes.filter((n) => n.out.includes(ambience));
     expect(into.length).toBeGreaterThan(4);
     expect(ac.nodes.some((n) => n.out.includes(cue))).toBe(false);
@@ -323,32 +326,42 @@ describe("sculpted beds: the graph", () => {
     expect(core.channelCount).toBe(1);
     expect(core.channelCountMode).toBe("explicit");
     // the droplet loop: 5.3 s at 16 kHz, mono, 339 KB
-    const drops = sources.find((s) => (s.buffer as AudioBuffer).sampleRate === DROPLET_RATE && (s.buffer as AudioBuffer).duration === 84800 / 16000)!;
-    expect(drops).toBeTruthy();
+    const drops = sources.filter((s) => (s.buffer as AudioBuffer).duration === DROPLET_SEC);
+    expect(drops.map((s) => s.started[0])).toEqual([[0, 0], [0, 0.37 * DROPLET_SEC]]);
+    expect(drops.map((s) => s.playbackRate.value)).toEqual([0.97, 1.03]);
+    expect(drops[0].buffer).toBe(drops[1].buffer);
+    expect(drops.map((s) => s.out[0].out[0].pan.value)).toEqual([-0.55, 0.55]);
     expect(84800 * 4).toBeLessThan(340 * 1024);
     expect(b.nodeCount).toBeGreaterThan(30);
     b.dispose();
   });
 
-  it("drives the levels from the inputs, the sea swells on 1.5 s / 4.5 s, the needle sweeps", () => {
-    const { b } = beds();
+  it("drives the swell and needle from the audio clock without repeating a six-second surge", () => {
+    const { ac, b } = beds();
+    const core = ac.of("biquad").find((n) => n.frequency.value === 180)!.out[0].gain;
     b.update(scene(), 10);
     expect(b.state.swellsScheduled).toBeGreaterThan(0);
-    const swells = b.state.swellsScheduled;
-    b.update(scene(), 10.12);
-    expect(b.state.swellsScheduled).toBe(swells);         // scheduled ahead, not on every tick
+    const start = core.last("target")![1];
+    b.update(scene(), 16);
+    expect(core.last("target")![1]).not.toBe(start);
+    for (let t = 17; t < 120; t++) {
+      b.update(scene(), t);
+      const gain = core.last("target")![1] as number;
+      expect(Math.abs(20 * Math.log10(gain / Math.sqrt(0.7)))).toBeLessThanOrEqual(1.5);
+    }
     const a = b.state.needleHz;
-    b.update(scene(), 17);
+    b.update(scene(), 120);
     expect(b.state.needleHz).not.toBe(a);
-    expect(Math.abs(b.state.needleHz / 1600 - 1)).toBeLessThanOrEqual(0.18 + 1e-9);
+    expect(Math.abs(b.state.needleHz / 1050 - 1)).toBeLessThanOrEqual(0.18 + 1e-9);
     expect(b.state.levels.seaCore).toBeGreaterThan(0);
     b.dispose();
   });
 
-  it("reduced motion freezes the needle at 1600 Hz and holds the formant; storms glide it D6 → A6 over 4 s", () => {
+  it("reduced motion freezes the swell and needle at 1050 Hz and holds the formant; storms glide it D6 → A6 over 4 s", () => {
     const { ac, b } = beds();
     b.update(scene({ reduced: true }), 3);
-    expect(b.state.needleHz).toBe(1600);
+    expect(b.state.needleHz).toBe(1050);
+    expect(b.state.swellsScheduled).toBe(0);
     b.update(scene({ reduced: true, storm: 1 }), 4);
     expect(b.state.formantHz).toBe(D6);
     const formant = ac.of("biquad").find((f) => f.type === "bandpass" && f.Q.value === 8)!;
@@ -359,6 +372,36 @@ describe("sculpted beds: the graph", () => {
     b.update(scene({ storm: 0.2, formantHz: D4 * 4 }), 12);
     expect(b.state.formantHz).toBeCloseTo(D6, 6);
     b.dispose();
+  });
+
+  it("retargets repeated formant glides from their interpolated pitch", () => {
+    const { ac, b } = beds();
+    const f = ac.of("biquad").find((n) => n.type === "bandpass" && n.Q.value === 8)!.frequency;
+    b.update(scene({ formantHz: A6 }), 5);
+    b.update(scene({ formantHz: D6 }), 6);
+    const quarter = D6 + (A6 - D6) / 4;
+    expect(f.last("set")).toEqual(["set", quarter, 6]);
+    b.update(scene({ formantHz: A6 }), 8);
+    expect(f.last("set")?.[1]).toBeCloseTo((quarter + D6) / 2, 9);
+    expect(f.last("linear")).toEqual(["linear", A6, 12]);
+    b.update(scene({ formantHz: D6 }), 14);
+    expect(f.last("set")?.[1]).toBeCloseTo(A6, 9);
+    b.dispose();
+  });
+
+  it("shelters ocean beds smoothly in the garden and preserves rough-sea contrast", () => {
+    const open = bedLevels(scene({ garden: 0 }));
+    expect(open.foamLpHz).toBe(1650);
+    expect(bedLevels(scene({ fog: 1 })).foamLpHz).toBeLessThan(open.foamLpHz);
+    for (const garden of [0.5, 1]) {
+      const calm = bedLevels(scene({ garden }));
+      const rough = bedLevels({ ...ROUGH_SEA_SCENE, garden });
+      for (const k of ["seaCore", "foam", "shoals"] as const) {
+        expect(20 * Math.log10(calm[k] / open[k])).toBeCloseTo(-9 * garden, 6);
+        expect(rough[k]).toBeGreaterThan(calm[k]);
+      }
+      expect(calm.taki).toBe(open.taki);
+    }
   });
 
   it("no sea data: a neutral flat hush (never a calm sea), no foam, no Shoals", () => {
@@ -379,15 +422,15 @@ describe("sculpted beds: the graph", () => {
     }
     const wet = bedLevels(scene({ rain: 1, precipGate: 1, land: 1 }));
     expect(wet.droplets).toBeGreaterThan(0);
-    // the fine hiss stays −12 dB under the bed's reference even in a downpour
-    expect(wet.rainHiss).toBeLessThanOrEqual(wet.droplets / 0.45 * 10 ** (-12 / 20) + 1e-12);
+    // the fine hiss stays −18 dB under the bed's reference even in a downpour
+    expect(wet.rainHiss).toBeLessThanOrEqual(wet.droplets / 0.14 * 10 ** (-18 / 20) + 1e-12);
     const { b } = beds();
     b.update(scene({ rain: 1, precipGate: 0 }), 1);
     expect(b.state.levels.droplets).toBe(0);
     b.dispose();
   });
 
-  it("the waterfall is built only in earshot, −3 dB at night, its plunge +3 dB in storms, and released after", () => {
+  it("the waterfall is built only in earshot, −5 dB at night, its plunge +3 dB in storms, and released after", () => {
     const { ac, b } = beds();
     b.update(scene({ waterfall: 0.005 }), 1);
     expect(b.state.takiRunning).toBe(false);
@@ -396,13 +439,19 @@ describe("sculpted beds: the graph", () => {
     expect(b.state.takiRunning).toBe(true);
     const taki = ac.of("source").slice(-2);
     expect(taki.map((s) => s.playbackRate.value)).toEqual([0.93, 1.07]);
+    const pans = taki.map((s) => s.out[0].out.find((n) => n.kind === "panner")!);
+    expect(pans.map((n) => n.pan.last("target")?.[1])).toEqual([-0.55, 0.55]);
+    const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 1000)!;
+    for (const pan of pans) expect(pan.out).toContain(sheet);
+    expect(sheet.channelCountMode).toBe("max");
     const day = bedLevels(scene({ waterfall: 0.8 }));
-    expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, night: 1 })).taki / day.taki)).toBeCloseTo(-3, 6);
+    expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, night: 1 })).taki / day.taki)).toBeCloseTo(-5, 6);
     // the storm rides the plunge, never the bright sheet
     expect(bedLevels(scene({ waterfall: 0.8, storm: 1 })).taki).toBeCloseTo(day.taki, 12);
     expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, storm: 1 })).takiPlunge / day.takiPlunge)).toBeCloseTo(3, 6);
-    expect(day.taki).toBeCloseTo(0.15 * 0.8, 12);
-    expect(day.takiLpHz).toBeCloseTo(900 + 1600 * 0.8, 9);
+    expect(day.taki).toBeCloseTo(0.08 * 0.8, 12);
+    expect(20 * Math.log10(day.takiPlunge / day.taki)).toBeCloseTo(-9, 6);
+    expect(day.takiLpHz).toBeCloseTo(850 + 700 * 0.8, 9);
     b.update(scene({ waterfall: 0 }), 3);
     expect(b.state.takiRunning).toBe(false);
     for (const s of taki) { expect(s.stops.length).toBe(1); s.onended?.(); expect(s.disconnects).toBeGreaterThan(0); }
@@ -415,21 +464,21 @@ describe("sculpted beds: the graph", () => {
     b.update(scene({ reefPan: -1, covePan: 1, burnPan: -1, waterfallPan: 1, waterfall: 0.8, cove: 1, burn: 1 }), 1);
     const pans = ac.of("panner").filter((p) => before.has(p));
     const targets = pans.map((p) => (p.pan.last("target")?.[1] as number | undefined) ?? p.pan.value);
-    // the Shoals, the Cove and the Burn: at most ±LOW_PAN; the sheet keeps its place (0.85)
+    // the Shoals, the Cove and the Burn: at most ±LOW_PAN; the sheet spreads around its bearing
     expect(LOW_PAN).toBe(0.15);
     expect(targets.filter((v) => Math.abs(v) === LOW_PAN)).toHaveLength(3);
-    expect(targets).toContain(0.85);
-    // the plunge (LP 220 Hz) runs into a centred panner; the sheet (BP 900 Hz, Q 0.7) into the placed one
+    expect(targets).toContain(0.9);
+    expect(targets).toContainEqual(expect.closeTo(0.45, 9));
+    // the plunge (LP 220 Hz) runs into a centred panner
     const plunge = ac.of("biquad").find((f) => f.type === "lowpass" && f.frequency.value === 220)!;
-    const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 900)!;
-    expect(sheet.Q.value).toBe(0.7);
+    const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 1000)!;
+    expect(sheet.Q.value).toBe(1);
     const follow = (n: NodeStub): NodeStub => (n.kind === "panner" ? n : follow(n.out[0]!));
     expect(follow(plunge).pan.value).toBe(0);
     expect(follow(plunge).pan.events).toHaveLength(0);
-    expect(follow(sheet).pan.last("target")?.[1]).toBe(0.85);
     // the rain hiss band sits inside the 12 kHz rain loop's Nyquist
     const hiss = ac.of("biquad").find((f) => f.type === "bandpass" && f.Q.value === 0.9)!;
-    expect(hiss.frequency.value).toBe(4200);
+    expect(hiss.frequency.value).toBe(2100);
     expect(hiss.frequency.value * 1.3).toBeLessThan(12000 / 2);
     const made = ac.nodes.length;
     b.triggerFoghorn(2, -1);
@@ -481,12 +530,20 @@ describe("sculpted beds: the graph", () => {
     expect(osc.length).toBe(BEAM_BREATH.length);
     osc.forEach((o, k) => expect(Math.abs(o.frequency.value / BEAM_BREATH[k][0] - 1)).toBeLessThan(6e-4));
     expect(made.some((n) => n.out.includes(cue))).toBe(true);
-    const env = made.find((n) => n.gain.events.some((e) => e[0] === "curve"))!;
-    const [, curve, at, dur] = env.gain.last("curve")!;
-    expect(at).toBe(1);
-    expect(dur).toBe(5.9);
-    expect((curve as Float32Array)[0]).toBe(0);
-    expect(Math.max(...(curve as Float32Array))).toBeCloseTo(0.05, 4);
+    const halo = made.find((n) => n.kind === "source")!;
+    expect(halo.out[0].type).toBe("bandpass");
+    expect(halo.out[0].frequency.value).toBe(1040);
+    const peaks = new Set<number>();
+    for (const [k, o] of osc.entries()) {
+      const env = o.out[0], [, data, at, dur] = env.gain.last("curve")!, curve = data as Float32Array;
+      expect(at).toBe(1);
+      expect(dur).toBe(5.9);
+      expect([curve[0], curve[curve.length - 1]]).toEqual([0, 0]);
+      expect(Math.max(...curve)).toBeCloseTo(0.05 * BEAM_BREATH[k][1], 4);
+      peaks.add(curve.indexOf(Math.max(...curve)));
+      expect(env.out[0].pan.value).toBeCloseTo([LOW_PAN, LOW_PAN, -0.15, 0.55][k]);
+    }
+    expect(peaks.size).toBe(4);
     const n2 = ac.nodes.length;
     b.triggerBeamBreath(0.05, 0.2, 10, 3);          // still breathing: refused
     expect(ac.nodes.length).toBe(n2);
@@ -494,6 +551,11 @@ describe("sculpted beds: the graph", () => {
     b.cancelBeam();
     const gate = made.find((n) => n.kind === "gain" && n.gain.events.some((e) => e[0] === "linear"))!;
     expect(gate.gain.last("linear")).toEqual(["linear", 0, 4.03]);
+    for (const source of [...osc, halo]) {
+      expect(source.stops.at(-1)).toBe(4.03);
+      source.onended?.();
+    }
+    for (const node of made) expect(node.disconnects).toBe(1);
     b.triggerBeamBreath(0.05, 0, 10, 4.1);          // cancelled: the next one may sound
     expect(ac.nodes.length).toBeGreaterThan(n2);
     b.dispose();
@@ -517,17 +579,31 @@ describe("sculpted beds: the graph", () => {
 });
 
 describe("sculpted beds: loudness (level model, ambience alone at unity)", () => {
+  it("counts the power of both independent waterfall reads in the sheet and plunge", () => {
+    const i = scene({ waterfall: 1, storm: 1 }), l = bedLevels(i), p = bedPowers(i);
+    const sheet = voicePower("pink", [["bandpass", 1000, 1], ["lowpass", l.takiLpHz, -3.01]]);
+    const plunge = voicePower("pink", [["lowpass", 220, -3.01]]);
+    expect(p.taki / (l.taki ** 2 * sheet)).toBeCloseTo(2, 9);
+    expect(p.takiPlunge / (l.takiPlunge ** 2 * plunge)).toBeCloseTo(2, 9);
+  });
+
   const scenes = Object.keys(BED_LUFS_TARGET) as HeartScene[];
   it.each(scenes)("%s lands near its target", (k) => {
     expect(Math.abs(estimateBedLufs(BED_SCENES[k]) - BED_LUFS_TARGET[k])).toBeLessThanOrEqual(1.25);
   });
 
-  it("rises monotonically with stress, danger within −27…−25 and never more than calm + 8 LU", () => {
+  it("holds calm near −39 LUFS and rises monotonically with stress within the weather ceilings", () => {
     const l = scenes.map((k) => estimateBedLufs(BED_SCENES[k]));
     for (let k = 1; k < l.length; k++) expect(l[k]).toBeGreaterThan(l[k - 1]);
     const danger = l[l.length - 1], calm = l[0];
-    expect(danger).toBeGreaterThanOrEqual(-27);
-    expect(danger).toBeLessThanOrEqual(-25);
+    expect(Math.abs(calm + 39)).toBeLessThan(1.5);
+    expect(l[1] - calm).toBeLessThanOrEqual(4);
+    expect(l[3] - calm).toBeLessThanOrEqual(8);
+    const stormRough = { ...BED_SCENES.danger, seaAmp: 1, seaCaps: 1, windNow: 1, storm: 1, rain: 1 };
+    expect(estimateBedLufs(stormRough) - calm).toBeLessThanOrEqual(10);
+    const night = estimateBedLufs(scene({ night: 0.9 }));
+    expect(calm - night).toBeGreaterThanOrEqual(3.5);
+    expect(calm - night).toBeLessThanOrEqual(4.5);
     expect(danger - calm).toBeLessThanOrEqual(8);
     expect(danger - calm).toBeGreaterThanOrEqual(6);
   });
@@ -547,15 +623,23 @@ describe("sculpted beds: loudness (level model, ambience alone at unity)", () =>
     const rough = estimateBedLufs(ROUGH_SEA_SCENE);
     expect(Math.abs(rough - ROUGH_SEA_LUFS_TARGET)).toBeLessThanOrEqual(1.25);
     expect(rough).toBeGreaterThan(estimateBedLufs(BED_SCENES.calm) + 2);
+    expect(rough).toBeLessThanOrEqual(estimateBedLufs(BED_SCENES.calm) + 6);
     expect(rough).toBeLessThan(estimateBedLufs(BED_SCENES.danger) - 3);
+    for (const garden of [0, 0.487, 1]) {
+      const r = estimateBedLufs({ ...ROUGH_SEA_SCENE, garden });
+      expect(r, `rough < alert at garden=${garden}`).toBeLessThan(estimateBedLufs({ ...BED_SCENES.alert, garden }));
+      expect(r, `rough < danger - 3 at garden=${garden}`).toBeLessThan(estimateBedLufs({ ...BED_SCENES.danger, garden }) - 3);
+    }
     // the calibration scene is the real heart snapshot
-    expect(BED_SCENES.calm).toMatchObject({ shore: 1, waterfall: 0.65, reef: 0.17, burn: 0.14, fire: 0.09 });
+    expect(BED_SCENES.calm).toMatchObject({ shore: 1, waterfall: 0.65, garden: 0.487, reef: 0.17, burn: 0.14, fire: 0.09 });
   });
 
   it("the droplet loop bakes deterministically at 5.3 s / 16 kHz, seamless and below full scale", () => {
     const a = bakeDroplets(9), b = bakeDroplets(9);
     expect(a.length).toBe(Math.round(DROPLET_SEC * DROPLET_RATE));
     expect(a).toEqual(b);
+    const p = spectrum(a);
+    expect(band(p, DROPLET_RATE, 500, 1800)).toBeGreaterThan(0.8 * band(p, DROPLET_RATE, 0, 8000));
     const s = stats(a);
     expect(s.peak).toBeLessThan(1);
     expect(Math.abs(s.rms / NOISE_RMS - 1)).toBeLessThan(0.05);

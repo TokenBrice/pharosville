@@ -1,5 +1,6 @@
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2, Vec3 } from "../layout/types";
+import type { KoiRipple } from "../life/koi";
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { TITANS } from "../fleet/titans";
 import { FRONT_HERE, FRONT_MIN, targetsForLevel } from "../weather/director";
@@ -298,8 +299,8 @@ export function beamBreathPeak(reach: number, lit: boolean, night: number, fog: 
 const wrapPi = (a: number) => a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
 /** The breath foresees a crossing this far (s) ahead: two 4 Hz readings, so one late reading misses none. */
 const BEAM_AHEAD = 0.5;
-/** The music's director is polled this far ahead: `nextBeamAt` exposes crossings inside this lookahead. */
-export const BEAM_LOOKAHEAD_SEC = 1.5;
+/** The music can align a phrase with a crossing well before the breath itself is due. */
+export const BEAM_LOOKAHEAD_SEC = 12;
 /** Stale-data fog at or above this is TRUE staleness (the music's stale veil). */
 export const STALE_FOG = 0.35;
 /** Below this turn across the camera (rad/s) the beam is held (reduced motion): no crossing, no breath. */
@@ -412,7 +413,7 @@ export class Feeder {
   /** camera motion: previous position and wall timestamp for the calm cadence and the glide voice */
   private prevCam: { x: number; y: number; z: number } | null = null;
   private prevCamAt = 0;
-  /** the beam crossing exposed to the music inside its 1.5 s lookahead */
+  /** the next beam crossing foreseen for the music */
   private nextBeamSec: number | null = null;
   /** the One Third recovery edge latch: the first reading only seeds it */
   private prevRecovery: boolean | null = null;
@@ -424,6 +425,9 @@ export class Feeder {
   private lastCivicKind: "mint" | "burn" = "burn";
   /** the next sparse Mint/Burn ripple (wall seconds) */
   private nextCivicAt = 0;
+  private lastKoiRippleT0 = -Infinity;
+  private koiSeeded = false;
+  private nextKoiAt = -Infinity;
   /** each hull's last distance from the listener (passing hulls), its last-seen generation, and the recent passes' times */
   private passD = new Map<string, number>();
   private readonly passGenMap = new Map<string, number>();
@@ -456,7 +460,8 @@ export class Feeder {
     const lo = L?.camera.minDistance ?? 90, hi = L?.camera.maxDistance ?? 1150;
     const zoom = Math.max(0, Math.min(1, (ctx.rig.distance - lo) / (hi - lo)));
     const fog = ctx.services.get("readings")?.fog ?? 0;
-    const wind = ctx.services.get("life")?.wind ?? 0.35;
+    const life = ctx.services.get("life");
+    const wind = life?.wind ?? 0.35;
     const weather = ctx.services.get("weather");
     const wetU = (ctx.uniforms as unknown as { uWetness?: { value: number } }).uWetness?.value ?? 0;
     const model = ctx.services.get("model");
@@ -504,7 +509,7 @@ export class Feeder {
       // the camera looks down its -z: its forward on the ground; how far behind the listener's look a source lies
       const fl = Math.hypot(e[8], e[10]) || 1, fx = -e[8] / fl, fz = -e[10] / fl;
       const back = (x: number, z: number) => behindOf(x - lx, z - lz, fx, fz);
-      // the shore follows every island's outer ring; inside an island its lagoon holes are shore too
+      // Ocean surf follows outer coasts. The koi lagoon has its own garden proximity.
       let dc = Infinity, cx = lx, cz = lz;
       const scanRing = (ring: Vec2[]) => {
         for (let i = 0, n = ring.length; i < n; i++) {
@@ -512,12 +517,7 @@ export class Feeder {
           if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
         }
       };
-      for (const part of S.land) {
-        scanRing(part.outer);
-        if (part.holes.length && part.outer.length > 2 && inside(lx, lz, part.outer)) {
-          for (const hole of part.holes) scanRing(hole);
-        }
-      }
+      for (const part of S.land) scanRing(part.outer);
       let db = Infinity;
       for (const b of S.berths) db = Math.min(db, Math.hypot(b[0] - lx, b[1] - lz));
       inputs.shore = Number.isFinite(dc) ? near(dc, ly, 150) : 0.4;
@@ -613,11 +613,34 @@ export class Feeder {
       amb.cameraGlide(Math.min(1, (camSpeed - 20) / 140));
     }
     this.beam(amb, inputs);
-    // the foreseen beam crossing (the music's kyu and its Awakening may land on it, up to 1.5 s ahead)
+    // the foreseen beam crossing (the music's kyū and its Awakening may land on it)
     const now = amb.ac.currentTime;
     inputs.nextBeamAt = this.nextBeamSec ?? (Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null);
     amb.set(inputs);
     this.last = inputs;
+    // The swim clock can restart. Seed silently on the first defined list (so an initially-empty list
+    // does not swallow the first new ring) and consume repeats, resets and suppressed rings without replay.
+    const rings = life?.koiRipples;
+    if (!rings) {
+      this.koiSeeded = false;
+      this.lastKoiRippleT0 = -Infinity;
+    } else {
+      let newest: KoiRipple | undefined;
+      for (const ring of rings) {
+        if (Number.isFinite(ring.t0) && (!newest || ring.t0 > newest.t0)) newest = ring;
+      }
+      if (!this.koiSeeded) {
+        this.koiSeeded = true;
+        this.lastKoiRippleT0 = newest ? newest.t0 : -Infinity;
+      } else if (newest) {
+        const previous = this.lastKoiRippleT0;
+        this.lastKoiRippleT0 = newest.t0;
+        if (newest.t0 > previous && !reduced && amb.active !== false && now >= this.nextKoiAt) {
+          this.nextKoiAt = now + 6.5;
+          amb.triggerKoiRipple?.(L ? this.place(newest.x, newest.z, 120).pan : 0);
+        }
+      }
+    }
     this.listen();
     if (L) this.passing(amb, !!inputs.reduced);
     this.frontThunder(amb, weather?.state?.front, !!inputs.reduced);
@@ -817,7 +840,7 @@ export class Feeder {
     const cam = ctx.rig.camera.position, now = amb.ac.currentTime;
     const angle = lh.sweepAngle(), d = wrapPi(angle - Math.atan2(cam.x - lp.x, cam.z - lp.z));
     const prev = this.beamDelta, dt = now - this.beamTime;
-    const turning = dt > 0 && dt < 0.6 && wrapPi(angle - this.beamAngle) / dt > BEAM_TURNING;
+    const turning = dt > 0 && dt < 0.6 && Math.abs(wrapPi(angle - this.beamAngle) / dt) >= BEAM_TURNING;
     this.beamAngle = angle;
     this.beamDelta = d; this.beamTime = now;
     if (!turning) {
@@ -827,9 +850,10 @@ export class Feeder {
       return;
     }
     // the sweep's turn across the camera since the last reading (rad/s), ~0 while held; after a gap, start afresh
-    const w = dt > 0 && dt < 0.6 ? wrapPi(d - prev) / dt : Number.NaN;
-    if (!(w > BEAM_TURNING)) { this.beamAt = -Infinity; this.nextBeamSec = null; return; }
-    const period = (2 * Math.PI) / w, next = (d < 0 ? -d : 2 * Math.PI - d) / w;
+    const omega = wrapPi(d - prev) / dt, speed = Math.abs(omega);
+    if (!(speed >= BEAM_TURNING)) { this.beamAt = -Infinity; this.nextBeamSec = null; return; }
+    const phase = d * Math.sign(omega);
+    const period = (2 * Math.PI) / speed, next = (phase < 0 ? -phase : 2 * Math.PI - phase) / speed;
     const at = next <= BEAM_AHEAD ? now + next : beamCrossed(prev, d) ? now : Number.NaN;
     // (that crossing already has its breath)
     if (at >= this.beamAt + 0.5 * period) {

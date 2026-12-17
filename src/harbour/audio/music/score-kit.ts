@@ -7,7 +7,7 @@
  * A token is `[degree, beats, mark?]`: degree in the active five-note scale relative to the cell's octave
  * (5 = an octave up), or `null` for a rest. `[null, n, "ma"]` is a phrase-level ma: n × the movement's ma
  * (seconds), not beats. Ornaments: "p" (portamento / bend into the note), "s" (sukui, a scoop from below),
- * "r" (a rolled open chord, 35 ms per string), "h" (a harmonic: may sound above the lead's comfort ceiling).
+ * "r" (a rolled open chord, 75 ms per string), "h" (a harmonic: may sound above the lead's comfort ceiling).
  */
 
 import type { Rng } from "../engine/rng";
@@ -15,8 +15,8 @@ import {
   degreeToMidi,
   LOW_REGISTER_MIDI,
   LOW_SAFE_REL,
+  isInKeyScale,
   nearestRel,
-  relOfMidi,
   type FinalRel,
   type MoodId,
 } from "./music-clock";
@@ -46,6 +46,8 @@ export interface Cell {
 
 export interface MovementSpec {
   id: string;
+  leadVoice?: "bambooFlute" | "feltTine";
+  tonicMidiPc?: number;
   title: string;
   subtitle: string;
   moods: readonly MoodId[];
@@ -56,7 +58,7 @@ export interface MovementSpec {
   rainOnly?: boolean;
   /**
    * Falls the movement never sounds between consecutive notes of a line: `[from, to]` pitch classes (semitones
-   * above D), e.g. `[1, 0]` E♭→D and `[8, 7]` B♭→A. Variants whose compiled line holds one are not admissible.
+   * above the tonic), e.g. `[1, 0]` E♭→D and `[8, 7]` B♭→A. Variants whose compiled line holds one are not admissible.
    */
   forbidFalls?: readonly (readonly [number, number])[];
   /** Phrase-arched rubato depth (0 = strict tempo): brisker mid-phrase, broadening into ma and the final note. */
@@ -74,6 +76,8 @@ export interface ScheduledNote {
   vel: number;
   orn?: Ornament;
   pan?: number;
+  layer?: "A" | "B1" | "B2" | "C" | "bass";
+  prevMidi?: number;
   isForeground: boolean;
   isAwakening?: boolean;
   movement: string;
@@ -94,21 +98,23 @@ export interface ReedAirTarget {
 export const LEAD_CEILING_MIDI = 81;
 /** Harmonics never above D7. */
 export const HARMONIC_CEILING_MIDI = 98;
-/** A rolled chord's strings, 35 ms apart. */
-export const ROLL_SPREAD_SEC = 0.035;
+/** A rolled chord's strings, 75 ms apart. */
+export const ROLL_SPREAD_SEC = 0.075;
+/** A three-string attack sits 3.5 dB back after the voices' velocity^1.6 law. */
+const ROLL_VELOCITY_SCALE = 0.67 ** (1 / 1.6);
 /** The bamboo flute's lowest comfortable note: D4. */
 export const FLUTE_FLOOR_MIDI = 62;
 /** Kyu landings ring 6–8 s. */
 export const LANDING_SEC: readonly [number, number] = [6, 8];
 
 export const VOICE_PAN: Readonly<Record<VoiceId, number>> = {
-  silkPluck: -0.28,
-  feltTine: 0.24,
-  bambooFlute: 0.06,
+  silkPluck: -0.45,
+  feltTine: 0.34,
+  bambooFlute: 0.08,
   warmBass: 0,
-  woodMarimba: -0.12,
-  waterHarp: 0.3,
-  struckBronze: 0.1,
+  woodMarimba: -0.24,
+  waterHarp: 0.48,
+  struckBronze: 0.18,
   baren: 0,
 };
 
@@ -182,14 +188,16 @@ export function resolveVariant(cell: Cell, variantIdx: number): readonly NoteTok
   return transformTokens(versions[idx % n], TRANSFORMS[Math.floor(idx / n)]);
 }
 
+const relativePc = (midi: number, tonicMidiPc: number): number => ((Math.round(midi) - tonicMidiPc) % 12 + 12) % 12;
+
 /** Keep a note where its voice is comfortable and where the low register stays clean (one note on its own). */
-export function fitRegister(midi: number, voice: VoiceId, orn?: Ornament): number {
+export function fitRegister(midi: number, voice: VoiceId, orn?: Ornament, tonicMidiPc = 2): number {
   let m = midi;
-  const ceiling = orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI;
+  const ceiling = ceilingOf(orn);
   while (m > ceiling) m -= 12;
   if (voice === "bambooFlute") while (m < FLUTE_FLOOR_MIDI) m += 12;
   while (m < 43) m += 12;
-  while (m < LOW_REGISTER_MIDI && !LOW_SAFE_REL.includes(relOfMidi(m))) m += 12;
+  while (m < LOW_REGISTER_MIDI && !isInKeyScale(m, tonicMidiPc, LOW_SAFE_REL)) m += 12;
   return m;
 }
 
@@ -199,7 +207,8 @@ export const MAX_MELODIC_LEAP = 9;
 export const MAX_LANDING_APPROACH = 7;
 
 const floorOf = (voice: VoiceId): number => (voice === "bambooFlute" ? FLUTE_FLOOR_MIDI : 43);
-const ceilingOf = (orn: Ornament | undefined): number => (orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI);
+// Both the whole-cell shift and individual folds work in written pitch. The voice doubles "h".
+const ceilingOf = (orn: Ornament | undefined): number => (orn === "h" ? HARMONIC_CEILING_MIDI - 12 : LEAD_CEILING_MIDI);
 /** Octave-fold a note into its voice's floor and ceiling only (the low-register rule is settleLow's). */
 const fitRange = (midi: number, voice: VoiceId, orn?: Ornament): number => {
   let m = midi;
@@ -221,26 +230,28 @@ export function cellOctaveShift(line: readonly { midi: number; orn?: Ornament }[
 }
 
 /**
- * Below G3 only D, G and A may sound: a low note on any other pitch class settles onto the nearest of them (ties
+ * Below G3 use the tonic, fourth and fifth: a low note on any other pitch class settles onto the nearest of them (ties
  * downward), a step away, rather than leaping an octave out of the line.
  */
-export function settleLow(midi: number, voice: VoiceId): number {
-  if (midi >= LOW_REGISTER_MIDI || LOW_SAFE_REL.includes(relOfMidi(midi))) return midi;
+export function settleLow(
+  midi: number, voice: VoiceId, tonicMidiPc = 2, scale: readonly number[] = LOW_SAFE_REL,
+): number {
+  if (midi >= LOW_REGISTER_MIDI || isInKeyScale(midi, tonicMidiPc, LOW_SAFE_REL)) return midi;
   const lo = floorOf(voice);
   for (let d = 1; d <= 6; d++) {
     for (const m of [midi - d, midi + d]) {
-      if (m >= lo && LOW_SAFE_REL.includes(relOfMidi(m))) return m;
+      if (m >= lo && isInKeyScale(m, tonicMidiPc, LOW_SAFE_REL) && isInKeyScale(m, tonicMidiPc, scale)) return m;
     }
   }
-  return fitRegister(midi, voice);
+  return fitRegister(midi, voice, undefined, tonicMidiPc);
 }
 
 /**
  * The kyu landing: the final's octave nearest the previously sounded pitch, coming home downward when it can
  * (within a fifth), rising only by a step, and always inside the voice's range.
  */
-export function landingNear(prev: number, finalRel: number, voice: VoiceId): number {
-  const downDist = (((relOfMidi(prev) - finalRel) % 12) + 12) % 12;
+export function landingNear(prev: number, finalRel: number, voice: VoiceId, tonicMidiPc = 2): number {
+  const downDist = relativePc(prev, tonicMidiPc + finalRel);
   const down = prev - downDist;
   const up = down + 12;
   const upDist = up - prev;
@@ -248,10 +259,12 @@ export function landingNear(prev: number, finalRel: number, voice: VoiceId): num
   const prefer = downDist <= MAX_LANDING_APPROACH && !(upDist <= 2 && upDist < downDist) ? [down, up] : [up, down];
   for (const m of prefer) if (inRange(m) && Math.abs(m - prev) <= MAX_LANDING_APPROACH) return m;
   for (const m of prefer) if (inRange(m)) return m;
-  return fitRegister(prefer[0], voice);
+  return fitRegister(prefer[0], voice, undefined, tonicMidiPc);
 }
 
 export interface CompileOptions {
+  tonicMidiPc?: number;
+  chordPcs?: readonly number[];
   movement: string;
   /** Seconds one `[null, 1, "ma"]` lasts. */
   maSec: number;
@@ -303,9 +316,29 @@ interface Planned {
   landingIdx: number;
 }
 
+/** Keep the written final unless it rubs against the harmony. Stay in the scale and within a fifth. */
+function softenLanding(
+  landing: number, prev: number | null, voice: VoiceId, tonic: number, scale: readonly number[], chord: readonly number[],
+): number {
+  const rubs = (m: number): boolean => chord.some((pc) => {
+    const interval = relativePc(m, pc);
+    return interval === 1 || interval === 11;
+  });
+  if (!rubs(landing)) return landing;
+  for (let d = 1; d <= 6; d++) {
+    for (const m of [landing - d, landing + d]) {
+      if (m < floorOf(voice) || m > LEAD_CEILING_MIDI || rubs(m)) continue;
+      if (prev !== null && (Math.abs(prev - m) > MAX_LANDING_APPROACH || prev - m === 1)) continue;
+      if (m < LOW_REGISTER_MIDI && !isInKeyScale(m, tonic, LOW_SAFE_REL)) continue;
+      if (isInKeyScale(m, tonic, scale)) return m;
+    }
+  }
+  return landing;
+}
+
 /**
  * Where every note of a cell sounds: the whole cell folded by octave into its voice's range (contour kept), low
- * notes settled onto D/G/A, and (in kyu) the landing on the final's octave nearest the note before it. A falling
+ * notes settled onto safe degrees, and (in kyu) the landing on the final's octave nearest the note before it. A falling
  * semitone into the final (E♭→D, B♭→A: the cliché "Japanese" fall of the winter and dusk modes) is avoided by
  * lifting the approach one degree, so the line comes home by a fourth or a whole step instead.
  */
@@ -316,6 +349,8 @@ function planPitches(
   scale: readonly number[],
   finalRel: FinalRel,
   resolveFinal: boolean,
+  tonic: number,
+  chordPcs?: readonly number[],
 ): Planned {
   let landingIdx = -1;
   if (resolveFinal) {
@@ -346,7 +381,9 @@ function planPitches(
     for (const n of raw) {
       if (n.idx === landingIdx) continue;
       const shifted = n.midi + shift;
-      const m = n.orn === "h" ? fitRegister(shifted, voice, "h") : settleLow(fitRange(shifted, voice, n.orn), voice);
+      const m = n.orn === "h"
+        ? fitRegister(shifted, voice, "h", tonic)
+        : settleLow(fitRange(shifted, voice, n.orn), voice, tonic, scale);
       midis[n.idx] = m;
       if (n.orn === "h") prevH = m;
       else {
@@ -357,12 +394,14 @@ function planPitches(
     if (landingIdx >= 0) {
       const written = raw.find((n) => n.idx === landingIdx) as { midi: number };
       const anchor = prev ?? (prevH !== null ? prevH : written.midi + shift);
-      const landing = prev === null && prevH === null ? fitRegister(nearestRel(written.midi + shift, finalRel), voice) : landingNear(anchor, finalRel, voice);
+      const landing = prev === null && prevH === null
+        ? fitRegister(nearestRel(anchor, finalRel + tonic - 2), voice, undefined, tonic)
+        : landingNear(anchor, finalRel, voice, tonic);
       if (attempt === 0 && prev !== null && prev - landing === 1) {
         lift.set(prevIdx, 1);
         continue;
       }
-      midis[landingIdx] = landing;
+      midis[landingIdx] = chordPcs?.length ? softenLanding(landing, prev, voice, tonic, scale, chordPcs) : landing;
     }
     return { midis, landingIdx };
   }
@@ -383,12 +422,13 @@ export function compileCellDetailed(
   const tokens = resolveVariant(cell, variantIdx);
   const spb = (60 / bpm) * (options.ritard ?? 1);
   const bias = Number.isFinite(options.octaveBias) ? Math.round(options.octaveBias as number) : 0;
-  const base = 12 * (cell.baseOctave + bias + 1) + 2;
+  const tonic = options.tonicMidiPc ?? 2;
+  const base = 12 * (cell.baseOctave + bias + 1) + tonic;
   const rubato = Math.max(0, Math.min(0.3, Number.isFinite(options.rubato) ? (options.rubato as number) : 0));
   const rng = options.rng;
   const jitter = (amount: number): number => (rng ? (rng() - 0.5) * amount : 0);
   const velScale = options.velScale ?? 1;
-  const { midis, landingIdx } = planPitches(tokens, cell.voice, base, scale, finalRel, !!options.resolveFinal);
+  const { midis, landingIdx } = planPitches(tokens, cell.voice, base, scale, finalRel, !!options.resolveFinal, tonic, options.chordPcs);
 
   const notes: ScheduledNote[] = [];
   const line: number[] = [];
@@ -433,14 +473,16 @@ export function compileCellDetailed(
     if (orn !== "h" || landing) line.push(midi);
     if (orn === "r") {
       // An open quartal roll: the root, the degree two above (a fourth or fifth), and the octave.
-      const fifthUp = scale.includes((finalRel + 7) % 12) ? 7 : 5;
+      const rootRel = relativePc(midi, tonic);
+      const fifthUp = scale.includes((rootRel + 7) % 12) ? 7 : 5;
       // two degrees above the root as it SOUNDS (a settled low root keeps its chord in the scale)
-      const k = scale.indexOf(relOfMidi(midi));
+      const k = scale.indexOf(rootRel);
       const third = k >= 0 ? degreeToMidi(k + 2, scale, midi - scale[k]) - midi : degreeToMidi(deg + 2, scale, base) - degreeToMidi(deg, scale, base);
       const offsets = landing ? [0, fifthUp, 12] : [0, third, 12];
+      const rollVel = offsets.length >= 3 ? vel * ROLL_VELOCITY_SCALE : vel;
       offsets.forEach((off, k) => {
-        const m = k === 0 ? midi : settleLow(fitRegister(midi + off, cell.voice), cell.voice);
-        push(t + k * ROLL_SPREAD_SEC, dur, m, vel * (1 - k * 0.12), "r");
+        const m = k === 0 ? midi : fitRegister(midi + off, cell.voice, undefined, tonic);
+        push(t + k * ROLL_SPREAD_SEC, dur, m, rollVel * (1 - k * 0.12), "r");
       });
     } else {
       push(t, dur, midi, vel, orn);
@@ -458,14 +500,16 @@ export function maxLeap(line: readonly number[]): number {
   return m;
 }
 
-/** How many of a line's consecutive steps fall along one of `falls` (`[from, to]` pitch classes, rel D). */
-export function bannedFalls(line: readonly number[], falls: readonly (readonly [number, number])[] | undefined): number {
+/** How many of a line's consecutive steps fall along one of `falls` (`[from, to]` pitch classes, relative to the tonic). */
+export function bannedFalls(
+  line: readonly number[], falls: readonly (readonly [number, number])[] | undefined, tonicMidiPc = 2,
+): number {
   if (!falls || falls.length === 0) return 0;
   let n = 0;
   for (let i = 1; i < line.length; i++) {
     const a = line[i - 1], b = line[i];
     if (b >= a) continue;
-    const ra = relOfMidi(a), rb = relOfMidi(b);
+    const ra = relativePc(a, tonicMidiPc), rb = relativePc(b, tonicMidiPc);
     if (falls.some(([f, g]) => ((f % 12) + 12) % 12 === ra && ((g % 12) + 12) % 12 === rb)) n++;
   }
   return n;
@@ -475,6 +519,8 @@ const ADMISSIBLE = new WeakMap<Cell, Map<string, boolean[]>>();
 
 /** Optional constraints on which variants are admissible (beyond the leap law). */
 export interface AdmissibleOptions {
+  tonicMidiPc?: number;
+  chordPcs?: readonly number[];
   /** Falls the line may never take (MovementSpec.forbidFalls). */
   forbidFalls?: readonly (readonly [number, number])[];
   /** The cell's octave lean (a register seat's): the line is judged where it will actually sound. */
@@ -496,13 +542,17 @@ export function admissibleVariants(
   }
   const falls = options.forbidFalls ?? [];
   const bias = Number.isFinite(options.octaveBias) ? Math.round(options.octaveBias as number) : 0;
-  const key = `${scale.join(",")}|${finalRel}|${resolveFinal ? 1 : 0}|${bias}|${falls.map((f) => f.join(">")).join(",")}`;
+  const tonic = options.tonicMidiPc ?? 2;
+  const chord = resolveFinal ? options.chordPcs ?? [] : [];
+  const key = `${tonic}|${chord.join(",")}|${scale.join(",")}|${finalRel}|${resolveFinal ? 1 : 0}|${bias}|${falls.map((f) => f.join(">")).join(",")}`;
   let ok = byKey.get(key);
   if (!ok) {
     ok = [];
     for (let i = 0; i < variantCount(cell); i++) {
-      const c = compileCellDetailed(cell, i, 0, 60, scale, finalRel, { movement: "", maSec: 1, resolveFinal, octaveBias: bias });
-      ok.push(maxLeap(c.line) <= MAX_MELODIC_LEAP && bannedFalls(c.line, falls) === 0);
+      const c = compileCellDetailed(cell, i, 0, 60, scale, finalRel, {
+        movement: "", maSec: 1, resolveFinal, octaveBias: bias, tonicMidiPc: tonic, chordPcs: chord,
+      });
+      ok.push(maxLeap(c.line) <= MAX_MELODIC_LEAP && bannedFalls(c.line, falls, tonic) === 0);
     }
     byKey.set(key, ok);
   }

@@ -167,7 +167,7 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
     wL.run(N()); wR.run(N());
     l += wL.bp * draw; rr += wR.bp * draw;
     // the 85 Hz sub-thump: centred (no low end is ever panned)
-    const ut = t - tBreak + 0.06, th = ut < 0 ? 0 : smoothstep(ut / 0.03) * Math.exp(-ut / 0.32) * 0.5 * size;
+    const ut = t - tBreak + 0.06, th = ut < 0 ? 0 : smoothstep(ut / 0.03) * Math.exp(-ut / 0.32) * 0.08 * size;
     const s = thump.next() * th;
     L[i] = l + s; R[i] = rr + s;
     if (due(i)) yield;
@@ -181,9 +181,16 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
   }
   // smooth dark roll-off: no harsh hiss, ever
   yield* lowpass(L, sr, 2600, 0.6); yield* lowpass(R, sr, 2600, 0.6);
-  dcBlock(L, sr); dcBlock(R, sr); yield;
+  // Leave the deep undertow to the continuous sea bed.
+  for (const channel of [L, R]) {
+    const hp = new Svf(sr).set(95, Math.SQRT1_2);
+    for (let i = 0; i < n; i++) {
+      hp.run(channel[i]); channel[i] = hp.hp;
+      if (due(i)) yield;
+    }
+  }
   limit([L, R], 0.94);
-  normPeak([L, R], 0.7 * (0.75 + 0.25 * size)); yield;
+  normPeak([L, R], 0.65 * (0.75 + 0.25 * size)); yield;
   seal(L, 0.02 * sr, 0.4 * sr); seal(R, 0.02 * sr, 0.4 * sr);
   return { sr, L, R };
 }
@@ -508,21 +515,25 @@ export function* cicada(seed: number, sr: number): Generator<void, Clip> {
   return yield* finish(x, sr, 0.28, 0.01, 0.06);
 }
 
-/** A soft gust through pine needles: a whisper and fine ticks, all under 3.8 kHz. */
+/** A soft gust through pine needles: a whisper and overlapping, softly bowed wisps. */
 export function* rustle(seed: number, sr: number): Generator<void, Clip> {
   const r = makeRng(seed), N = noiseOf(r, sr);
   const n = sized("rustle", range(r, 0.9, 1.2), sr), x = new Float32Array(n), T = n / sr;
   const tp = range(r, 0.25, 0.45), dec = range(r, 0.25, 0.4);
   const env = (t: number) => (t < tp ? smoothstep(t / tp) : Math.exp(-(t - tp) / dec));
-  const w = new Svf(sr).set(range(r, 1800, 2600), 0.6);
+  const w = new Svf(sr).set(range(r, 1000, 1450), 0.6);
   for (let i = 0; i < n; i++) { w.run(N()); x[i] = w.bpNorm * env(i / sr) * 0.3; if (due(i)) yield; }
   for (let t = 0.01; t < T - 0.03;) {
-    t += -Math.log(1 - r() * 0.9999) / (20 + 160 * env(t));
-    const i0 = Math.floor(t * sr), f = new Svf(sr).set(logRange(r, 1800, 3400), 2), a = (0.2 + 0.6 * Math.pow(r(), 3)) * env(t), tau = range(r, 0.0003, 0.0008);
-    for (let i = 0, m = Math.ceil(tau * 6 * sr); i < m && i0 + i < n; i++) { f.run(N() * Math.exp(-i / (tau * sr)) * (i < 3 ? (i + 1) / 4 : 1)); x[i0 + i] += f.bpNorm * a; }
+    t += -Math.log(1 - r() * 0.9999) / (8 + 30 * env(t));
+    const i0 = Math.floor(t * sr), f = new Svf(sr).set(logRange(r, 900, 1800), 1.4);
+    const a = (0.1 + 0.2 * r()) * env(t), m = Math.ceil(range(r, 0.024, 0.052) * sr);
+    for (let i = 0; i < m && i0 + i < n; i++) {
+      f.run(N());
+      x[i0 + i] += f.bpNorm * a * Math.sin(Math.PI * i / m) ** 2;
+    }
   }
   yield;
-  yield* lowpass(x, sr, 3800, Math.SQRT1_2, 2);
+  yield* lowpass(x, sr, 1900, Math.SQRT1_2, 2);
   return yield* finish(x, sr, 0.38, 0.01, 0.15);
 }
 
