@@ -141,15 +141,76 @@ function vnoise(x: number, y: number): number {
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
-/** Stylised bathymetry (m) from coast distance (m, + over sea) and world position. */
-export function stylisedDepth(coastDist: number, x: number, z: number): number {
-  if (coastDist <= 0) return 0;
-  const n = vnoise(x * 0.012, z * 0.012) * 0.65 + vnoise(x * 0.04 + 17, z * 0.04) * 0.35;
-  // a gentle shelf near the coast, then a steeper drop to the deep
-  const cove = vnoise(x * 0.006 + 41, z * 0.006 - 7);         // sandy coves vs steep rocky shores
-  const shelf = 4.5 * (1 - Math.exp(-coastDist / (2.5 + 16 * cove * cove)));
-  const drop = 34 * (1 - Math.exp(-Math.max(0, coastDist - 10) / (70 + 60 * n)));
-  return (shelf + drop) * (0.85 + 0.3 * n);
+/** The bathymetry profile: depth at the waterline (m), the drop below it to the deep (m) and its mean reach (m). */
+export const DEPTH_SHELF_M = 1.2, DEPTH_DROP_M = 38, DEPTH_REACH_M = 55;
+
+/**
+ * Stylised bathymetry (m) from coast distance (m, + over sea), world position and the shore's enclosure (-1 an
+ * exposed headland or islet, 0 a straight shore, +1 a cove: {@link shoreEnclosure}). The profile keeps the shelf a
+ * ship's pilot reads (1.2 m at the waterline, ~39 m in the deep, rising monotonically off the shore), but its reach
+ * is no longer a pure function of coast distance: a low-frequency, domain-warped value-noise field and the
+ * enclosure stretch it (wide sandy shelves in coves) or pinch it (steep drops off headlands and islets), so the
+ * depth contours stop printing as concentric rings round convex shores (the Hyperliquid bullseye). Deterministic,
+ * and exactly 0 on land (coastDist <= 0).
+ */
+export function stylisedDepth(coastDist: number, x: number, z: number, enclosure = 0): number {
+  if (!(coastDist > 0)) return 0;
+  // domain warp (±40 m at a ~250 m wavelength), then two smooth octaves (~140 m and ~60 m) set a log-normal reach
+  // (x0.52..x1.92 of the mean): the isobaths wander by ~40% round an islet, yet the reach changes slowly enough
+  // (|grad ln reach| < ~0.04 /m) that depth keeps rising seaward through the navigable shelf
+  const qx = x + 80 * (vnoise(x * 0.004 + 3.7, z * 0.004 - 9.1) - 0.5);
+  const qz = z + 80 * (vnoise(x * 0.004 - 6.3, z * 0.004 + 1.9) - 0.5);
+  const n = vnoise(qx * 0.007, qz * 0.007) * 0.6 + vnoise(qx * 0.016 + 17, qz * 0.016 - 4) * 0.4;
+  const e = Math.max(-1, Math.min(1, enclosure));
+  // the 1.06 gain keeps the mean shelf (over the v3 bake) where the radial profile had it
+  const reach = DEPTH_REACH_M * 1.06 * Math.exp(1.3 * (n - 0.5)) * (1 + 0.45 * e);
+  return DEPTH_SHELF_M + DEPTH_DROP_M * (1 - Math.exp(-coastDist / reach));
+}
+
+/** Gaussian-blur radius (m) of the land fraction that measures a shore's enclosure. */
+export const ENCLOSURE_SIGMA_M = 30;
+
+// Φ(-t): the land fraction a straight shore leaves under an isotropic Gaussian at t sigmas seaward.
+function straightShoreFraction(t: number): number {
+  const u = Math.abs(t) / Math.SQRT2, k = 1 / (1 + 0.3275911 * u);
+  const erf = 1 - (((((1.061405429 * k - 1.453152027) * k) + 1.421413741) * k - 0.284496736) * k + 0.254829592) * k * Math.exp(-u * u);
+  return t >= 0 ? 0.5 * (1 - erf) : 0.5 * (1 + erf);
+}
+
+/** Box blur, radius r texels, in place along rows (stride 1) or columns (stride n), from a prefix sum. */
+function boxPass(src: Float32Array, n: number, r: number, rows: boolean, tmp: Float64Array): void {
+  for (let line = 0; line < n; line++) {
+    const at = (k: number) => rows ? line * n + k : k * n + line;
+    tmp[0] = 0;
+    for (let k = 0; k < n; k++) tmp[k + 1] = tmp[k] + src[at(k)];
+    for (let k = 0; k < n; k++) {
+      const lo = Math.max(0, k - r), hi = Math.min(n, k + r + 1);
+      src[at(k)] = (tmp[hi] - tmp[lo]) / (hi - lo);
+    }
+  }
+}
+
+/**
+ * The archipelago's typical shore is a convex island coast: under the enclosure Gaussian it leaves about this share
+ * of what a straight shore would (measured over the v3 bake), so enclosure is centred on it, not on a straight coast,
+ * and the bathymetry's mean shelf width stays where the sea's pigment bands were tuned.
+ */
+const TYPICAL_SHORE = 0.7, ENCLOSURE_SPAN = 0.15;
+
+/**
+ * How enclosed each sea texel's shore is, in [-1, 1]: the land fraction under a Gaussian (three box passes, sigma
+ * {@link ENCLOSURE_SIGMA_M}) less what a typical island shore at the same coast distance would leave. Positive in
+ * coves and embayments, negative off headlands and small islets, ~0 along an ordinary island shore and in open
+ * water. O(N).
+ */
+export function shoreEnclosure(land: Uint8Array, n: number, coastDistM: Float32Array, cellM: number): Float32Array {
+  const sigma = ENCLOSURE_SIGMA_M / cellM, b = Math.max(1, Math.round((Math.sqrt(1 + 4 * sigma * sigma) - 1) / 2));
+  const frac = new Float32Array(n * n), tmp = new Float64Array(n + 1);
+  for (let i = 0; i < n * n; i++) frac[i] = land[i] ? 1 : 0;
+  for (let pass = 0; pass < 3; pass++) { boxPass(frac, n, b, true, tmp); boxPass(frac, n, b, false, tmp); }
+  const s = Math.sqrt(b * (b + 1)) * cellM;
+  for (let i = 0; i < n * n; i++) frac[i] = Math.max(-1, Math.min(1, (frac[i] - TYPICAL_SHORE * straightShoreFraction(coastDistM[i] / s)) / ENCLOSURE_SPAN));
+  return frac;
 }
 
 export interface HeightField {
@@ -224,12 +285,15 @@ export function buildSeaSdf(input: SeaSdfInput, landOverride?: Uint8Array): Uint
   const toStruct = distanceTransform(struct, n, 1);
   const out = new Uint8Array(n * n * 4);
   const c01 = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
+  const signed = new Float32Array(n * n);
+  for (let k = 0; k < n * n; k++) signed[k] = land[k] ? -(toSea[k] - 0.5) * cell : (toLand[k] - 0.5) * cell;
+  const enclosure = shoreEnclosure(land, n, signed, cell);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const k = j * n + i;
-    const sd = land[k] ? -(toSea[k] - 0.5) * cell : (toLand[k] - 0.5) * cell;
+    const sd = signed[k];
     const x = minX + (i + 0.5) * sx, z = minZ + (j + 0.5) * sz;
     out[k * 4] = c01(0.5 + sd / SDF_COAST_RANGE);
-    out[k * 4 + 1] = c01(stylisedDepth(sd, x, z) / SDF_DEPTH_RANGE);
+    out[k * 4 + 1] = c01(stylisedDepth(sd, x, z, enclosure[k]) / SDF_DEPTH_RANGE);
     out[k * 4 + 2] = c01((toStruct[k] * cell) / SDF_STRUCT_RANGE);
     out[k * 4 + 3] = 255;
   }

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import sharp from "sharp";
 import type { PolygonV3, Vec2 } from "../../../src/harbour/layout/types";
-import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
+import { distanceTransform, SDF_DEPTH_RANGE, shoreEnclosure, stylisedDepth } from "../../../src/harbour/ocean/sea-sdf";
 import type { CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { REEF_STACKS, reefStackOutline, strip, type World } from "./world";
 
@@ -37,10 +37,13 @@ export function raster(polygons: PolygonV3[], n: number, mask = new Uint8Array(n
 /**
  * Built structures in the water. Stone (landing quays, bridge piers) is land in the coast SDF; cedar fingers stand on
  * piles, so they stay sea with pile foam (the runtime's own convention) and appear only in the contact channel: the
- * chart draws no coast contour around a jetty.
+ * chart draws no coast contour around a jetty. `"solid"` is the stone that joins the land mask; `"contact"` is the B
+ * channel, which feeds the sea shader's pierK: pile-borne timber and the bridge piers only. A stone landing quay
+ * already meets the sea as masonry through the coast (R), so it stays out of B and pierK cuts no dark keyhole round it.
  */
-export function structures(w: World, solidOnly = false) {
-  return [...w.piers.flatMap(p => p.segments.filter(s => !solidOnly || s.kind === "quay").map(s => strip(s.a, s.b, s.width))),
+export function structures(w: World, use: "solid" | "contact") {
+  const keep = (kind: string) => (kind === "quay") === (use === "solid");
+  return [...w.piers.flatMap(p => p.segments.filter(s => keep(s.kind)).map(s => strip(s.a, s.b, s.width))),
     ...w.bridges.flatMap(b => b.piers)];
 }
 
@@ -48,21 +51,25 @@ export function structures(w: World, solidOnly = false) {
 export const reefStacks = (): PolygonV3[] => REEF_STACKS.map((_, k) => ({ outer: reefStackOutline(k), holes: [] }));
 
 export function seaPixels(w: World) {
-  const structure = raster(structures(w), SIZE);
-  const land = raster([...w.islands.flatMap(i => i.land), ...reefStacks()], SIZE, raster(structures(w, true), SIZE));
+  const structure = raster(structures(w, "contact"), SIZE);
+  const land = raster([...w.islands.flatMap(i => i.land), ...reefStacks()], SIZE, raster(structures(w, "solid"), SIZE));
   // The ocean's separable Felzenszwalb–Huttenlocher transform is exact O(N).
   const start = performance.now();
   const outside = distanceTransform(land, SIZE), inside = distanceTransform(land, SIZE, 0);
   const contact = distanceTransform(structure, SIZE);
   const edtMs = performance.now() - start;
+  const coast = new Float32Array(land.length);
+  for (let i = 0; i < land.length; i++) coast[i] = (outside[i] - inside[i]) * span / SIZE;
+  const enclosure = shoreEnclosure(land, SIZE, coast, span / SIZE);
   const rgba = Buffer.alloc(SIZE * SIZE * 4);
   for (let i = 0; i < land.length; i++) {
-    const d = (outside[i] - inside[i]) * span / SIZE;
+    const d = coast[i];
     const x = (i % SIZE + 0.5) * span / SIZE - 768, z = 768 - (Math.floor(i / SIZE) + 0.5) * span / SIZE;
     const reef = Math.max(0, Math.sqrt((x + 235) ** 2 + (z + 180) ** 2) - 44);
-    const depth = d <= 0 ? 0 : Math.min(0.8 + reef * 0.22, 1.2 + 38 * (1 - Math.exp(-d / 55)));
+    // the coast (R) is untouched; only the bathymetry (G) is warped (exactly 0 on land, d <= 0)
+    const depth = d <= 0 ? 0 : Math.min(0.8 + reef * 0.22, stylisedDepth(d, x, z, enclosure[i]));
     rgba[i * 4] = byte(0.5 + d / 128);
-    rgba[i * 4 + 1] = byte(depth / 40);
+    rgba[i * 4 + 1] = byte(depth / SDF_DEPTH_RANGE);
     rgba[i * 4 + 2] = byte(contact[i] * span / SIZE / 16);
     rgba[i * 4 + 3] = 255;
   }
