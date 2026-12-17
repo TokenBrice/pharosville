@@ -27,6 +27,9 @@ const POOL_RES = 2048;
 
 interface NightGlintKindSpec { prom: number; reach: number; gain: number }
 /** P1-14 (v3 only, glintReachFor): every decorative lamp's night glint reaches at least this far over the water (m). */
+/** P3-05 the lamp wave's tower bracket (around the Pharos foot): rMin clears the battered tier-1 corner (half 12 → r 17),
+ * hTop the lantern gallery (+88.2), so the whole tower ranks top-down inside TOWER_BAND before the town. */
+export const PHAROS_WAVE = { rMin: 20, hTop: 92 } as const;
 export const GLINT_REACH_M = 85;
 const GLINT_SPECS: Record<string, NightGlintKindSpec> = {
   harbourlight: { prom: 2.6, reach: 110, gain: 1.65 },
@@ -314,7 +317,7 @@ export class LightsSystem implements WorldSystem {
     const ph = layout?.landmarks?.find((l) => l.id === "pharos")?.position ?? [0, 0, 0];
     let rMax = 300;
     for (const l of layout?.lights ?? []) rMax = Math.max(rMax, Math.hypot(l.position[0] - ph[0], l.position[2] - ph[2]));
-    Object.assign(this.store.wave, { x: ph[0], z: ph[2], footY: ph[1], rMin: 20, rMax: rMax * 0.95, hTop: 92 });
+    Object.assign(this.store.wave, { x: ph[0], z: ph[2], footY: ph[1], ...PHAROS_WAVE, rMax: rMax * 0.95 });
     setLampWave(this.store.wave);
 
     const mats = getHarbourMaterials(ctx);

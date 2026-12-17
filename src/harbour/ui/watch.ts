@@ -25,6 +25,7 @@
  * place's own live tag reading, and it is offered only while the fleet readings are current.
  */
 import { PHAROSVILLE_ENDPOINT_REGISTRY } from "@shared/lib/pharosville-endpoint-registry";
+import type { CameraPreset } from "../engine/camera-rig";
 import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
 import { isCoreBoat, type DewsBand, type EndpointKey, type HarbourModel } from "../model/types";
 import { anniversaryToday, worldToday } from "../model/anniversary";
@@ -188,6 +189,71 @@ export const VANTAGES: ReadonlyArray<{ title: string; stop: Omit<WatchStop, "rea
   { title: "Autumn Moon over Reserve Anchorage", stop: { id: "reserve-anchorage", kind: "landmark", name: PLACE_NAME["reserve-anchorage"] } },
   { title: "Wild Geese over The Shoals", stop: { id: "shoals", kind: "landmark", name: PLACE_NAME.shoals }, skip: "shoals" },
 ];
+
+/**
+ * P3-06 the Eight Views as eight prints (VIS-CAM-03): each print's authored framing, keyed by its title, so a condition
+ * and a vantage of one place share it (the Pharos' Evening Glow). Each field overrides the stop's selection framing (rig
+ * convention: pitch > 0 looks down, the eye at +(sin yaw, cos yaw)·d): `target` an absolute aim, `lift` metres above
+ * it, `third` the subject on the left (−1) or right (+1) third, `towardLight` the lens turned to the sun (the moon at
+ * night) so the subject stands against the lit sky. The Arch and the Atlas keep their named views (stop.view).
+ */
+export interface HakkeiPose {
+  target?: readonly [number, number, number]; distance?: number; pitchDeg?: number; yawDeg?: number; fovDeg?: number;
+  lift?: number; third?: -1 | 1; towardLight?: boolean;
+}
+export const HAKKEI_POSE: Readonly<Partial<Record<string, HakkeiPose>>> = {
+  "Evening Glow at The Pharos": { distance: 210, pitchDeg: 9, fovDeg: 36, lift: 9, towardLight: true },
+  "Still Water in Stroll Garden": { target: [-158, 6, 70], distance: 125, pitchDeg: 18, yawDeg: -12, fovDeg: 40 },
+  "Grand Harbour at Ethereum": { pitchDeg: 7 },
+  "Clearing Weather at The Storm Mast": { third: 1 },
+  "Night Rain on The Far Ports": { fovDeg: 30 },
+  "Autumn Moon over Reserve Anchorage": { towardLight: true },
+  "Wild Geese over The Shoals": { pitchDeg: 6, fovDeg: 46 },
+};
+
+/** What a print's framing must respect: the rig's zoom limits and pan clamp (x, z), the viewport and the light. */
+export interface HakkeiEnv {
+  minDistance: number; maxDistance: number; bounds: { min: { x: number; y: number }; max: { x: number; y: number } };
+  /** Viewport width / height. */
+  aspect: number;
+  /** Direction to the sun (to the moon at night), world. */
+  light?: { x: number; z: number };
+  /** The heading the rig may take for a wanted one (radians): the store's landingYaw. */
+  yaw?: (want: number) => number;
+}
+
+/**
+ * A print's framing from the stop's selection framing `base` about its subject `anchor`: the authored fields replace
+ * the base's; the base's screen offset (its panel-aware fit) turns with the heading and scales with the view; a lens
+ * alone keeps the subject's size (the long lens stands back); distance, pitch, lens and aim stay in the rig's limits.
+ */
+export function hakkeiFrame(base: CameraPreset, anchor: readonly [number, number, number], pose: HakkeiPose, env: HakkeiEnv): CameraPreset {
+  const rad = Math.PI / 180, clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+  const half = (fovDeg: number) => Math.tan((fovDeg * rad) / 2);
+  const fovDeg = clamp(pose.fovDeg ?? base.fovDeg, 20, 70);
+  const distance = clamp(pose.distance ?? (base.distance * half(base.fovDeg)) / half(fovDeg), env.minDistance, Math.max(env.minDistance, env.maxDistance));
+  const l = env.light;
+  let yaw = (pose.yawDeg ?? base.yawDeg) * rad;
+  if (pose.towardLight && l && Math.hypot(l.x, l.z) > 0.05) yaw = Math.atan2(-l.x, -l.z);
+  if (env.yaw) yaw = env.yaw(yaw);
+  let x: number, y: number, z: number;
+  if (pose.target) [x, y, z] = pose.target;
+  else {
+    const k = (distance * half(fovDeg)) / (base.distance * half(base.fovDeg)), turn = yaw - base.yawDeg * rad;
+    const ox = base.target[0] - anchor[0], oz = base.target[2] - anchor[2], c = Math.cos(turn), s = Math.sin(turn);
+    x = anchor[0] + k * (ox * c + oz * s); y = anchor[1] + k * (base.target[1] - anchor[1]); z = anchor[2] + k * (oz * c - ox * s);
+  }
+  y += pose.lift ?? 0;
+  if (pose.third) {
+    // the aim slides along the camera's right (cos yaw, 0, −sin yaw), leaving the subject on that third
+    const w = (-pose.third / 3) * distance * half(fovDeg) * env.aspect;
+    x += w * Math.cos(yaw); z -= w * Math.sin(yaw);
+  }
+  return {
+    ...base, target: [clamp(x, env.bounds.min.x, env.bounds.max.x), y, clamp(z, env.bounds.min.y, env.bounds.max.y)],
+    distance, fovDeg, pitchDeg: clamp(pose.pitchDeg ?? base.pitchDeg, 0, 80), yawDeg: yaw / rad,
+  };
+}
 
 /** A vantage's live line: its place's own tag reading (the archipelago's: its fleet and harbours). */
 function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line" | "hakkeiTitle">): string {

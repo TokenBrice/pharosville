@@ -11,8 +11,9 @@
  * The level is continuous (2.4 sits between Alert and Warning). The SEASON (calendar, declared
  * decorative) picks only the precipitation TYPE; its INTENSITY is the band. Everything eases over
  * 20–60 s (no popping); precipitation lingers and wetness dries slowly after the rain. A recovery from
- * ≥ Alert to ≤ Watch seen during the visit hangs a rainbow over the harbour for a few minutes (daylight
- * only): honest recovery, never replayed on load.
+ * ≥ Alert to ≤ Watch seen during the visit hangs a rainbow over the harbour for a few minutes (by day; a
+ * moonbow, or under a dim moon the new-moon clearing veil, by night): honest recovery, never replayed on load,
+ * and never on stale or missing readings (P3-03: `stale` suppresses and clears it; missing data never reads as calm).
  */
 
 export const DEWS_LEVELS = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 } as const;
@@ -214,6 +215,10 @@ export interface DirectorInput {
   time: number;
   /** W07: 0 … 1 a bright moon up at night (illumination gated): a recovery at night hangs a moonbow. */
   moonUp?: number;
+  /** P3-03: 0 day … 1 night; a night recovery under a dim moon prints the new-moon clearing veil (never sound-only). */
+  night?: number;
+  /** P3-03: the readings are stale (fog ≥ 0.5, or stress not current): no recovery latches, a live one is cleared. */
+  stale?: boolean;
   /** ?rainbow=1 */
   forceRainbow?: boolean;
   /** Reduced motion: no sweeping front, the weather eases in place. */
@@ -342,8 +347,11 @@ export class WeatherDirector {
       const bandLevel = DEWS_LEVELS[band];
       if (this.lastBandLevel != null && this.lastBandLevel >= 2 && bandLevel <= 1) {
         const lastBand = this.lastBandLevel;
-        this.rainbowLeft = RAINBOW_SEC;
-        s.recovery = { fromBand: bandOfLevel(Math.max(this.peakBandLevel, lastBand)), atSec: input.time };
+        // P3-03 a crossing seen on stale readings is consumed, never celebrated
+        if (!input.stale) {
+          this.rainbowLeft = RAINBOW_SEC;
+          s.recovery = { fromBand: bandOfLevel(Math.max(this.peakBandLevel, lastBand)), atSec: input.time };
+        }
         this.peakBandLevel = 0;
       } else if (bandLevel >= 2) {
         this.peakBandLevel = Math.max(this.peakBandLevel, bandLevel);
@@ -352,6 +360,8 @@ export class WeatherDirector {
       }
       this.lastBandLevel = bandLevel;
     }
+    // P3-03 stale readings clear a live recovery (its bow, sunbreaks and DOM line) at once
+    if (input.stale) { this.rainbowLeft = 0; s.recovery = null; }
     if (this.shown != null) {
       const t = targetsForLevel(this.shown, this.targets);
       const rejoin = this.rejoin;
@@ -396,9 +406,11 @@ export class WeatherDirector {
       ? ease(s.wetness, Math.min(1, 0.35 + rainNow), dt, TAU.wetUp / (0.4 + rainNow))
       : ease(s.wetness, 0, dt, TAU.dry);
     this.split(input);
-    // rainbow: the recovery window (or the dev switch), daylight only, once the rain has thinned
+    // rainbow: the recovery window (or the dev switch) by day, a moonbow or the new-moon clearing veil by night, once
+    // the rain has thinned
     this.rainbowLeft = Math.max(0, this.rainbowLeft - dt);
-    const want = (input.forceRainbow || this.rainbowLeft > 0 ? 1 : 0) * Math.max(smoothstep(0.15, 0.5, input.sunUp), input.moonUp ?? 0) *
+    const want = (input.forceRainbow || this.rainbowLeft > 0 ? 1 : 0) *
+      Math.max(smoothstep(0.15, 0.5, input.sunUp), input.moonUp ?? 0, smoothstep(0.5, 0.9, input.night ?? 0)) *
       (input.forceRainbow ? 1 : 1 - smoothstep(0.25, 0.5, s.precip)) * (1 - smoothstep(0.55, 0.75, s.cloud));
     s.rainbow = ease(s.rainbow, want, dt, want > s.rainbow ? TAU.rainbowIn : TAU.rainbowOut);
     if (s.rainbow < 1e-3 && want === 0) s.rainbow = 0;

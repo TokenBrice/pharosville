@@ -304,3 +304,59 @@ describe("lightning bolts", () => {
     expect(jagged([0, 1], [0, 0], 0.3, 3, R)).toHaveLength(9);
   });
 });
+
+describe("P3-03 honest recovery: stale-gated, and never sound-only at night", () => {
+  const storm = (extra: Partial<DirectorInput> = {}) => {
+    const d = new WeatherDirector();
+    run(d, 60, input(3, "WARNING", { still: true, ...extra }));
+    return d;
+  };
+
+  it("never latches a recovery seen on stale readings (the crossing is consumed, not deferred)", () => {
+    const d = storm();
+    run(d, 60, input(1, "WATCH", { still: true, stale: true }));
+    expect(d.state.band).toBe("WATCH");
+    expect(d.state.recovery).toBeNull();
+    expect(d.rainbowRemaining).toBe(0);
+    expect(d.state.rainbow).toBe(0);
+    // fresh again: the crossing is not replayed late
+    run(d, 30, input(1, "WATCH", { still: true }));
+    expect(d.state.recovery).toBeNull();
+    expect(d.state.rainbow).toBe(0);
+  });
+
+  it("clears a live recovery the moment the readings go stale (bow, sunbreak window and DOM line)", () => {
+    const d = storm();
+    run(d, 60, input(1, "WATCH", { still: true }));
+    expect(d.state.recovery).not.toBeNull();
+    expect(d.rainbowRemaining).toBeGreaterThan(0);
+    d.step(0.1, input(1, "WATCH", { still: true, stale: true, time: 121 }));
+    expect(d.state.recovery).toBeNull();
+    expect(d.rainbowRemaining).toBe(0);
+    expect(recoveryLine(d.state.recovery, 121)).toBeNull();
+    run(d, 120, input(1, "WATCH", { still: true, stale: true, time: 122 }));
+    expect(d.state.rainbow).toBe(0);
+    expect(d.state.breaks).toBeLessThan(0.05);
+  });
+
+  it("never latches on a missing reading (level null)", () => {
+    const d = storm();
+    run(d, 60, input(null, null));
+    run(d, 60, input(1, "WATCH", { still: true }));
+    expect(d.state.recovery).toBeNull();
+  });
+
+  it("a night recovery under a new moon still shows (the clearing veil), and none by day or night when stale", () => {
+    const d = storm({ sunUp: 0, night: 1, moonUp: 0 });
+    run(d, 120, input(1, "WATCH", { still: true, sunUp: 0, night: 1, moonUp: 0 }));
+    expect(d.state.recovery).not.toBeNull();
+    expect(d.state.rainbow).toBeGreaterThan(0.5);
+    // dusk (night below 0.5) without the sun or a bright moon: nothing hangs
+    const e = storm({ sunUp: 0, night: 0.4 });
+    run(e, 120, input(1, "WATCH", { still: true, sunUp: 0, night: 0.4 }));
+    expect(e.state.rainbow).toBe(0);
+    const s = storm({ sunUp: 0, night: 1 });
+    run(s, 120, input(1, "WATCH", { still: true, sunUp: 0, night: 1, stale: true }));
+    expect(s.state.rainbow).toBe(0);
+  });
+});
