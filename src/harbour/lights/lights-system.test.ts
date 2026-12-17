@@ -5,7 +5,7 @@ import {
   BEAD_CORE_AA, BEAD_RINGS, DECOR_BEAM_LIFT, DECOR_HOUSING_CAP, DECOR_LANTERN_CAP, DECOR_OUTER_CAP, DECOR_REFLECTION_CAP,
   DECOR_WICK_CAP, GLINT_ATLAS_RESERVE, GLINT_REACH_M, LEGACY_GLINT_REACH, LightsSystem, OCEAN_GLINT_FOLD, OUTER_CORE_PX,
   OVERVIEW_LAMPS, POINT_BUDGET, POOL_SETTLE_S, WICK_CORE_PX, beadAttr, decorativeBeadPeak, decorativeSpriteGain,
-  glintLumaCap, glintReachFor, isArchLamp, lampFar, pointBudget,
+  glintLumaCap, glintReachFor, isArchLamp, lampFar, PHAROS_WAVE, pointBudget,
 } from "./lights-system";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, WB_DECOR_RUNG, WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
@@ -953,5 +953,20 @@ describe("Phase 1 remediation: honey lanterns, Atlas outer constellation, fog af
       expect(posArr[0]!.w).toBe(version === 3 ? GLINT_REACH_M : LEGACY_GLINT_REACH.lamp);
       lights.dispose(ctx);
     }
+  });
+});
+
+describe("P3-05 the lamp wave brackets the v3 Pharos", () => {
+  it("rMin clears the tier-1 corner and the nearest town light; hTop clears the lantern gallery", async () => {
+    const { PHAROS_LANTERN, PHAROS_Y } = await import("../../../scripts/harbour/archipelago/world");
+    const layout = (await import("../data/layout.json")).default as unknown as {
+      pharos: { position: [number, number, number] }; lights: Array<{ position: [number, number, number] }>;
+    };
+    const [px, py, pz] = layout.pharos.position;
+    expect(py).toBe(PHAROS_Y);
+    expect(12 * Math.SQRT2).toBeLessThan(PHAROS_WAVE.rMin);
+    expect(PHAROS_LANTERN - PHAROS_Y).toBeLessThan(PHAROS_WAVE.hTop);
+    const nearest = Math.min(...layout.lights.map((l) => Math.hypot(l.position[0] - px, l.position[2] - pz)));
+    expect(nearest).toBeGreaterThan(PHAROS_WAVE.rMin);
   });
 });

@@ -335,6 +335,19 @@ describe("Wave 1 gate: the director, the Eight Views, double-click and the Red P
     expect(f.rig.mode).not.toBe("watch");
   });
 
+  it("P3-06 a print lands on its HAKKEI_POSE (Still Water in Stroll Garden), not the stray orbit", () => {
+    const f = gate();
+    f.archipelago();
+    vi.mocked(f.store.picking.worldPosition).mockRestore();
+    const v = VANTAGES.find((x) => x.stop.id === "stroll-garden")!;
+    (f.store as unknown as { watchStops(): WatchStop[] }).watchStops = () => [{ ...v.stop, reason: "vantage", line: "still water", hakkeiTitle: v.title } as WatchStop];
+    f.rig.orbit(1.1);
+    f.store.startWatch();
+    expect(f.store.getSnapshot().watchTitle).toBe("Still Water in Stroll Garden");
+    expect(f.rig.isAt({ target: [-158, 6, 70], distance: 125, pitchDeg: 18, yawDeg: -12, fovDeg: 40 })).toBe(true);
+    f.store.stopWatch();
+  });
+
   it("double-click in the Atlas keeps the clicked water under the pointer once landed, though pitch and lens change", () => {
     const f = gate();
     f.archipelago();
