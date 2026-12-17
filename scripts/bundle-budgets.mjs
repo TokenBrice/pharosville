@@ -5,7 +5,7 @@ export const bundleBudgets = {
     // 2026-10-14 Harbour cutover: the shell is now only the gate, the arrival
     // card and the error reporter — measured 10.4 KiB raw / 3.9 KiB gzip.
     // Tightened 2026-10-19 (need-for-speed v1.3.0): the gate now runs before React is
-    // imported; measured 6.0 KiB raw / 2.6 KiB gzip. Cap leaves room for the gate only.
+    // imported; current measured 9,268 B raw / 3,931 B gzip. Cap leaves room for the gate only.
     maxRawBytes: 10 * 1024,
     maxGzipBytes: 4 * 1024,
     required: true,
@@ -52,7 +52,7 @@ export const bundleBudgets = {
     // Maritime Folio HUD, Atlas island cartouches, Eight Views, flying Guide): measured 1,481,283 B raw / 484,561 B
     // gzip. Cap = measured + 5%, rounded up.
     // Tightened 2026-12-16 (Phases 0–3 overhaul: lazy UI mount/recorder/KeyList, LOD-first fleet, v2 world/sky/
-    // post/life retirement): measured 1,149,670 B raw / 378,700 B gzip. Cap = measured + ~5%.
+    // post/life retirement): measured 1,149,989 B raw / 378,808 B gzip. Cap = measured + ~5%.
     maxRawBytes: 1_210_000,
     maxGzipBytes: 400_000,
     required: true,
@@ -68,7 +68,7 @@ export const bundleBudgets = {
     // and civic set-piece folio cards for Stroll Garden, Pharos Crag, Civic Acropolis & Heptastadion Arch): measured
     // 184,510 B raw / 56,995 B gzip. Cap = measured + 5%, rounded up.
     // Tightened 2026-12-16 (Phase 2: compacted 135-entry cemetery narratives split into lazy chunk beside prelaunch):
-    // measured 118,720 B raw / 35,050 B gzip. Cap = measured + ~8%.
+    // measured 118,724 B raw / 35,045 B gzip. Cap = measured + ~8%.
     maxRawBytes: 130_000,
     maxGzipBytes: 38_000,
     required: true,
@@ -199,8 +199,8 @@ export const aggregateBudgets = {
   // estimate is exceeded by 23 purified clip synths, the 16-file 4-bus engine, 7 movements,
   // 8 voices and the v3/Phase 3 feed, with zero duplicated modules; this is pending operator waiver on
   // the local audio-enhancement review. Cap = measured + 5%, rounded up: 215,036 / 76,222 B.
-  // The entry (9,268 / 3,930 B) and harbour-app (1,149,989 / 378,804 B) chunks carry zero audio
-  // engine modules, and aggregate Total JS (3,481,915 / 1,099,881 B) stays inside 3,525,000 / 1,110,000 B.
+  // The entry (9,268 / 3,931 B) and harbour-app (1,149,989 / 378,808 B) chunks carry zero audio
+  // engine modules, and aggregate Total JS (3,482,213 / 1,100,025 B) stays inside 3,525,000 / 1,110,000 B.
   maxAudioJsRawBytes: 215_036,
   maxAudioJsGzipBytes: 76_222,
 };

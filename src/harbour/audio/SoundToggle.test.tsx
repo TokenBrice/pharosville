@@ -6,13 +6,18 @@ import { BY_EAR } from "./legend";
 import type { SoundSnapshot } from "./controller";
 
 type TestHit = { kind: string; id: string } | null;
+type TestTruthState = { state: string };
+type TestBoat = {
+  id: string; hullClass?: string; supply?: number | null; activeDepeg?: boolean; nullPeg?: boolean;
+  pegDeviationBps?: number | null; state?: string; listingClass?: string;
+};
 type TestSnap = {
   hover: TestHit;
   selected: TestHit;
   ledgerOpen: boolean;
   model: {
-    boats: Array<{ id: string; hullClass?: string; supply?: number | null; activeDepeg?: boolean }>;
-    truth: { stablecoins: { state: string } };
+    boats: TestBoat[];
+    truth: { stablecoins: TestTruthState; pegSummary?: TestTruthState };
   } | null;
 };
 const harness = vi.hoisted(() => {
@@ -38,7 +43,7 @@ vi.mock("./controller", () => ({ getSoundController: () => harness.ctl }));
 afterEach(() => { cleanup(); harness.ctl.snapshot = { mode: "off", status: "off" }; harness.store.reset(); vi.clearAllMocks(); });
 
 it("shows the exact By ear contract on demand without starting sound or changing its preference", () => {
-  expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A single bright glass-bronze harmonic marks stress easing, not depeg resolution. The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data. The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo. Mint and Burn ripples follow their displayed activity and stop when banked. Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative. Garden water, passing ships, lamp waves, harbour ceremonies, the wreck-cove bell and the diurnal, seasonal score are decorative.");
+  expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A single bright glass-bronze harmonic marks stress easing, not depeg resolution. The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data. The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo. Mint and Burn ripples follow their displayed activity and stop when banked. Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative. A distant temple bell marks a coin newly towed to Wreck Cove (at most once an hour, never for storm warnings); a soft high bell marks a wreck’s anniversary. Garden water, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.");
   render(<SoundToggle />);
   expect(screen.queryByText(BY_EAR)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
@@ -145,8 +150,8 @@ it("watches hover and selection in the existing effect: hover brushes and boat s
   harness.store.set({ hover: { kind: "boat", id: "b" }, selected: null, ledgerOpen: false, model: null });
   expect(harness.ctl.hover).toHaveBeenCalledTimes(2);
   const model = {
-    boats: [{ id: "b", hullClass: "flagship", supply: 2e10, activeDepeg: true }],
-    truth: { stablecoins: { state: "current" } },
+    boats: [{ id: "b", hullClass: "flagship", supply: 2e10, activeDepeg: true, pegDeviationBps: -42, nullPeg: false }],
+    truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } },
   };
   harness.store.set({ hover: null, selected: { kind: "boat", id: "b" }, ledgerOpen: false, model });
   expect(harness.ctl.selectShip).toHaveBeenCalledWith({ sizeClass: "flagship", activeDepeg: true, pegCurrent: true });
@@ -164,15 +169,31 @@ it("watches hover and selection in the existing effect: hover brushes and boat s
 it("gates the ship sawari inputs: stale peg reading, missing hull class fallback and depeg flag", () => {
   render(<SoundToggle />);
   const stale = {
-    boats: [{ id: "x", hullClass: "boat", supply: 5e6, activeDepeg: true }],
-    truth: { stablecoins: { state: "stale" } },
+    boats: [{ id: "x", hullClass: "boat", supply: 5e6, activeDepeg: true, pegDeviationBps: -42, nullPeg: false }],
+    truth: { stablecoins: { state: "stale" }, pegSummary: { state: "current" } },
   };
   harness.store.set({ hover: null, selected: { kind: "boat", id: "x" }, ledgerOpen: false, model: stale });
   expect(harness.ctl.selectShip).toHaveBeenLastCalledWith({ sizeClass: "skiff", activeDepeg: true, pegCurrent: false });
   const fallback = {
-    boats: [{ id: "y", supply: 2e9 }],
-    truth: { stablecoins: { state: "current" } },
+    boats: [{ id: "y", supply: 2e9, pegDeviationBps: -8, nullPeg: false }],
+    truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } },
   };
   harness.store.set({ hover: null, selected: { kind: "boat", id: "y" }, ledgerOpen: false, model: fallback });
   expect(harness.ctl.selectShip).toHaveBeenLastCalledWith({ sizeClass: "large", activeDepeg: false, pegCurrent: true });
+});
+
+it("gates pegCurrent on current pegSummary + stablecoins + observations and a non-null peg", () => {
+  render(<SoundToggle />);
+  const select = (model: TestSnap["model"]) => {
+    harness.store.set({ hover: null, selected: { kind: "boat", id: "c" }, ledgerOpen: false, model });
+    return (harness.ctl.selectShip as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as { pegCurrent: boolean };
+  };
+  const boats: TestBoat[] = [{ id: "c", supply: 2e9, activeDepeg: true, pegDeviationBps: -42, nullPeg: false }];
+  expect(select({ boats, truth: { stablecoins: { state: "current" }, pegSummary: { state: "stale" } } }).pegCurrent).toBe(false);
+  expect(select({ boats: [{ ...boats[0]!, nullPeg: true }], truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } }).pegCurrent).toBe(false);
+  expect(select({ boats: [{ ...boats[0]!, pegDeviationBps: null }], truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } }).pegCurrent).toBe(false);
+  expect(select({ boats, truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } }).pegCurrent).toBe(true);
+  // minimal store mocks missing truth must not throw
+  const bare = { boats, truth: undefined } as unknown as TestSnap["model"];
+  expect(select(bare).pegCurrent).toBe(false);
 });

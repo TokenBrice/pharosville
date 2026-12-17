@@ -52,6 +52,9 @@ export interface MixRow {
   limiterMode?: string | null;
   /** integrated LUFS of each post-fader stem */
   stems?: { master?: number | null; music?: number | null; ambience?: number | null; cue?: number | null; air?: number | null } | null;
+  /** non-null handle admissions recorded by the recovery-one-third / lamp-wave ritual cues */
+  oneThirdCount?: number | null;
+  lampNoteCount?: number | null;
   /** 350–900 Hz share of the ambience stem's energy (0..1) */
   pocketShare?: number | null;
   /** 2.5–4.5 kHz share of the ambience stem's energy, dB re total */
@@ -291,18 +294,45 @@ function addP3FullGates(
   scenes: Record<string, MixRow>,
   target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void,
 ): void {
-  const u = scenes.unavailable, m = scenes["music-on"];
+  const u = scenes.unavailable, m = scenes["music-on"], sk = scenes["stale-kento"];
   const finite = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
-  if (!u || !m || !finite(u.integrated) || !finite(m.integrated)) {
-    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", null, false);
-    return;
+  const audible = (v: number | null | undefined): v is number => finite(v) && v > -50;
+  const stemValue = (v: number | null | undefined) => (finite(v) ? r1(v) : null);
+  if (u) {
+    target(
+      "unavailable-stem-audible", "unavailable music stem > −50 LUFS (honest veil never mutes music)",
+      stemValue(u.stems?.music), audible(u.stems?.music),
+    );
   }
-  const integratedDiff = Math.abs(u.integrated - m.integrated);
-  const uMusic = u.stems?.music, mMusic = m.stems?.music, uCentroid = u.centroid, mCentroid = m.centroid;
-  const stemDiff = finite(uMusic) && finite(mMusic) ? Math.abs(uMusic - mMusic) : null;
-  const centroidDiff = finite(uCentroid) && finite(mCentroid) ? Math.abs(uCentroid - mCentroid) : null;
-  const pass = integratedDiff >= 1.5 || (stemDiff != null && stemDiff >= 1.5) || (centroidDiff != null && centroidDiff >= 25);
-  target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", r1(integratedDiff), pass);
+  if (sk) {
+    target(
+      "stale-kento-stem-audible", "stale-kento music stem > −50 LUFS (kento never mutes music)",
+      stemValue(sk.stems?.music), audible(sk.stems?.music),
+    );
+  }
+  const uInt = u && finite(u.integrated) ? u.integrated : null;
+  const mInt = m && finite(m.integrated) ? m.integrated : null;
+  const uMusic = u?.stems?.music, mMusic = m?.stems?.music;
+  if (uInt == null || mInt == null || !audible(uMusic) || !audible(mMusic)) {
+    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", null, false);
+  } else {
+    const integratedDiff = Math.abs(uInt - mInt);
+    const stemDiff = Math.abs(uMusic - mMusic);
+    const uCentroid = u?.centroid, mCentroid = m?.centroid;
+    const centroidDiff = finite(uCentroid) && finite(mCentroid) ? Math.abs(uCentroid - mCentroid) : null;
+    const pass = integratedDiff >= 1.5 || stemDiff >= 1.5 || (centroidDiff != null && centroidDiff >= 25);
+    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", r1(integratedDiff), pass);
+  }
+  const recovery = scenes["recovery-one-third"];
+  if (recovery) {
+    const count = recovery.oneThirdCount;
+    target("recovery-one-third-cue", "One Third cue admitted (oneThirdCount === 1)", finite(count) ? count : null, count === 1);
+  }
+  const lamp = scenes["lamp-wave"];
+  if (lamp) {
+    const count = lamp.lampNoteCount;
+    target("lamp-wave-cues", "six lamp arrival notes admitted (lampNoteCount === 6)", finite(count) ? count : null, count === 6);
+  }
 }
 
 export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOptions = {}): MixTarget[] {

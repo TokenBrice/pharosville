@@ -261,9 +261,12 @@ export function isCoreAudioModuleId(id: string): boolean {
   return !mountedAudioUiModules.has(relativePath);
 }
 
+const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
+
 /**
  * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):
- * fail if any core audio module lands in the entry, Harbour app or mount chunk.
+ * any core audio module must live in one of the five audited lazy audio chunks, so neither the
+ * entry/Harbour/mount chunks nor an unlisted audio chunk can escape the Audio JS budget.
  */
 export function enforceCoreAudioIsolation(): Plugin {
   return {
@@ -272,13 +275,12 @@ export function enforceCoreAudioIsolation(): Plugin {
     generateBundle(_options, bundle) {
       for (const output of Object.values(bundle)) {
         if (output.type !== "chunk") continue;
-        const fileName = output.fileName.split("/").pop() ?? output.fileName;
-        if (!/^(?:index|harbour-app|mount)-/.test(fileName)) continue;
-        const leaked = output.moduleIds.filter(isCoreAudioModuleId);
-        if (leaked.length > 0) {
+        const coreAudioModules = output.moduleIds.filter(isCoreAudioModuleId);
+        if (coreAudioModules.length > 0 && !audioChunkFileName.test(output.fileName)) {
           this.error(
-            `Core chunk ${fileName} pulls in core audio module(s): ${leaked.join(", ")}. ` +
-              "Keep audio engine/bank/synth/feed/music modules in the lazy ambience/music/feed audio chunks.",
+            `Core audio module(s) landed in unlisted JS chunk ${output.fileName}: ${coreAudioModules.join(", ")}. ` +
+              "Keep audio engine/bank/synth/feed/music modules in the five audited audio chunks " +
+              "(ambience, music, feed, audio-shared, audio-limiter.worklet) so the Audio JS cap covers them.",
           );
         }
       }

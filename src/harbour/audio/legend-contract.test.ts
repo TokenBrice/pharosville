@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  BY_EAR, DATA_CUE_CLAUSES, SOUND_DECORATIVE, SOUND_FLOW, SOUND_FOG, SOUND_PHAROS, SOUND_SELECT, SOUND_SURF,
+  BY_EAR, DATA_CUE_CLAUSES, SOUND_COVE, SOUND_DECORATIVE, SOUND_FLOW, SOUND_FOG, SOUND_PHAROS, SOUND_SELECT, SOUND_SURF,
   SOUND_WEATHER,
 } from "./legend";
 
-const CLAUSES = [SOUND_SURF, SOUND_WEATHER, SOUND_FOG, SOUND_PHAROS, SOUND_FLOW, SOUND_SELECT, SOUND_DECORATIVE];
+const CLAUSES = [SOUND_SURF, SOUND_WEATHER, SOUND_FOG, SOUND_PHAROS, SOUND_FLOW, SOUND_SELECT, SOUND_COVE, SOUND_DECORATIVE];
 const CUE_IDS = [
   "surf", "shoals", "wind", "rain", "thunder", "storm-weight", "recovery-one-third", "stale-veil", "foghorn",
   "kento", "pharos-breath", "pharos-fire", "pharos-cadence", "mint", "burn", "ship-depeg-sawari", "cove-death",
@@ -38,6 +38,12 @@ describe("the By ear legend contract", () => {
     expect(SOUND_WEATHER).toContain("single bright glass-bronze harmonic");
     expect(SOUND_SELECT).toContain("current peg reading");
     expect(SOUND_DECORATIVE).toContain("lamp waves");
+    expect(SOUND_DECORATIVE).not.toContain("wreck-cove bell");
+    expect(DATA_CUE_CLAUSES["cove-death"]).toBe(SOUND_COVE);
+    expect(DATA_CUE_CLAUSES["cove-anniversary"]).toBe(SOUND_COVE);
+    expect(DATA_CUE_CLAUSES["cove-death"]).not.toBe(SOUND_DECORATIVE);
+    expect(DATA_CUE_CLAUSES["cove-anniversary"]).not.toBe(SOUND_DECORATIVE);
+    expect(SOUND_COVE).toContain("Wreck Cove");
   });
 
   it("legend.ts has zero runtime imports (pure data, no three, no Web Audio, no DOM)", () => {

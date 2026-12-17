@@ -265,6 +265,8 @@ try {
         : null,
       pocketShare: metrics.pocketShare,
       fatigueShareDb: metrics.fatigueShareDb,
+      oneThirdCount: info.oneThirdCount,
+      lampNoteCount: info.lampNoteCount,
     };
     if (name === "storm-near") {
       rawRow.nearClaps = info.log.filter((e) => e.kind === "thunder" && e.ok).length;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useStore } from "../ui/hooks";
+import { hasObservations } from "../ui/source-state";
 import { getSoundController, type SoundMode, type SoundSnapshot, type SoundStatus } from "./controller";
 import { BY_EAR } from "./legend";
 import "./sound-toggle.css";
@@ -42,10 +43,13 @@ export function SoundToggle() {
           const b = boat as unknown as { sizeClass?: string; hullClass?: string; tier?: string; supply?: number | null } | undefined;
           const supply = b?.supply;
           const cls = b?.sizeClass ?? b?.hullClass ?? b?.tier ?? (supply == null ? "skiff" : supply >= 1e10 ? "flagship" : supply >= 1e9 ? "large" : supply >= 1e8 ? "medium" : supply >= 1e7 ? "small" : "skiff");
+          const truth = s.model?.truth;
+          const pegCurrent = truth?.pegSummary?.state === "current" && truth?.stablecoins?.state === "current"
+            && Array.isArray(s.model?.boats) && hasObservations(s.model, "pegSummary") && !boat?.nullPeg;
           ctl.selectShip?.({
             sizeClass: cls === "boat" ? "skiff" : cls,
             activeDepeg: !!boat?.activeDepeg,
-            pegCurrent: s.model?.truth?.stablecoins?.state === "current",
+            pegCurrent,
           });
         } else ctl.cue(!p.selected ? "open" : "page");
       }
