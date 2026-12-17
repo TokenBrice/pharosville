@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
-  REFLECTION_SEGMENTS, REFLECTION_SURFACE_BIAS, REFLECTION_Y, SAIL_REFLECTION_FRAG, SAIL_REFLECTION_SEA_UNIFORMS, SAIL_REFLECTION_VERT,
-  SailReflectionSystem, sailReflectionMatrix,
+  MAX_SAIL_REFLECTIONS, nearestReflections, REFLECTION_MAX_ALPHA, REFLECTION_SEGMENTS, REFLECTION_SURFACE_BIAS, REFLECTION_Y, reflectionContrast,
+  reflectionLength, reflectionOpacity, SAIL_REFLECTION_FRAG, SAIL_REFLECTION_SEA_UNIFORMS, SAIL_REFLECTION_VERT, SailReflectionSystem,
+  sailReflectionMatrix,
 } from "./sail-reflections";
 
 const sea = () => ({
@@ -92,5 +93,48 @@ describe("sail reflections ride the swell (D4-02 sea state)", () => {
     expect(sys.material.uniforms.uWakeLive).toBe(shared.uWakeLive);
     expect(sys.lite).toBe(true);   // the bound target still picks the program (no attachments here = lite)
     ocean.geometry.dispose(); oceanMat.dispose(); sys.dispose();
+  });
+});
+
+describe("calligraphic sail reflections (moved from the woodblock renderer suite)", () => {
+  it("streaks point from the hull toward the camera, span the sail across, and follow d·h/(H+h)", () => {
+    const m = new THREE.Matrix4(), cam = new THREE.Vector3(0, 40, 100);
+    const s = { x: 0, z: 0, mast: 12, width: 6 };
+    const len = sailReflectionMatrix(m, s, cam);
+    expect(len).toBeCloseTo(Math.min(reflectionLength(12, 100, 40 - 0.32), 12 * 3.2), 6);
+    const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3();
+    m.extractBasis(x, y, z);
+    expect(z.clone().normalize().dot(new THREE.Vector3(0, 0, 1))).toBeCloseTo(1, 6);   // toward the camera
+    expect(z.length()).toBeCloseTo(len, 6);
+    expect(x.length()).toBeCloseTo(6, 6);
+    expect(Math.abs(x.dot(z))).toBeLessThan(1e-9);                                     // across ⟂ along
+    expect(y.y).toBeCloseTo(1, 6);
+    const p = new THREE.Vector3().setFromMatrixPosition(m);
+    expect(p.y).toBeCloseTo(0.32, 6);
+    // a camera right over the hull: no streak longer than the distance allows
+    expect(sailReflectionMatrix(m, s, new THREE.Vector3(0.5, 80, 0.5))).toBe(0);
+    expect(reflectionLength(10, 0, 50)).toBe(0);
+  });
+
+  it("keeps at most 160 streaks, nearest first", () => {
+    const items = Array.from({ length: 400 }, (_, i) => ({ x: i, z: 0 }));
+    const near = nearestReflections(items, new THREE.Vector3(0, 30, 0));
+    expect(near).toHaveLength(MAX_SAIL_REFLECTIONS);
+    expect(near[0]!.x).toBe(0);
+    expect(Math.max(...near.map((n) => n.x))).toBe(159);
+    const sys = new SailReflectionSystem();
+    expect(sys.mesh.count).toBe(0);
+    expect((sys.mesh.instanceMatrix.array.length / 16)).toBe(MAX_SAIL_REFLECTIONS);
+    sys.update(Array.from({ length: 200 }, (_, i) => ({ x: i * 3, z: 5, mast: 10, width: 5, r: 0.8, g: 0.7, b: 0.5, set: 1, seed: i })), new THREE.Vector3(0, 30, 80), 0);
+    expect(sys.mesh.count).toBe(MAX_SAIL_REFLECTIONS);
+    sys.dispose();
+  });
+
+  it("boosts the Waterline / Passage sail reflections ×1.6–1.8 and fades the boost toward the Atlas", () => {
+    expect(reflectionContrast(0)).toBeGreaterThanOrEqual(1.6);
+    expect(reflectionContrast(0)).toBeLessThanOrEqual(1.8);
+    expect(reflectionContrast(1)).toBe(1);
+    expect(reflectionOpacity(0, 0)).toBeLessThanOrEqual(REFLECTION_MAX_ALPHA);
+    expect(reflectionOpacity(1, 0)).toBe(0);
   });
 });

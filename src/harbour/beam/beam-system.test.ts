@@ -1,8 +1,4 @@
 import type { Services } from "../engine/services";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
@@ -23,6 +19,7 @@ import {
   ribbonCap,
 } from "./shaders/ink-ribbon";
 import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_VERT } from "./shaders/flame";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 interface BeamHarness { SH: { uShAmt: THREE.Uniform<number> }; U: { uIntensity: THREE.Uniform<number> }; pass: { enabled: boolean } }
 
@@ -496,32 +493,18 @@ describe("P2-10 the sculpted hono Pharos flame", () => {
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the v3 smoke ribbon and hono flame compile under glslangValidator (GLSL ES 3.00, three's prefix)", () => {
   const VERT = "#version 300 es\n#define attribute in\n#define varying out\n#define texture2D texture\nprecision highp float;\nprecision highp int;\n"
     + "uniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nuniform mat3 normalMatrix;\nuniform vec3 cameraPosition;\nin vec3 position;\n";
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
     + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
-  const compile = (name: string, src: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "wb-ribbon-glsl-"));
-    try {
-      const file = join(dir, name);
-      writeFileSync(file, src);
-      execFileSync("glslangValidator", [file], { stdio: "pipe" });
-      return "";
-    } catch (err) {
-      return String((err as { stdout?: Buffer }).stdout ?? err);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
   it("INK_RIBBON_VERT / INK_RIBBON_FRAG", () => {
-    expect(compile("ribbon.vert", VERT + INK_RIBBON_VERT)).toBe("");
-    expect(compile("ribbon.frag", FRAG + INK_RIBBON_FRAG)).toBe("");
+    expect(compileGlsl("ribbon.vert", VERT + INK_RIBBON_VERT)).toBe("");
+    expect(compileGlsl("ribbon.frag", FRAG + INK_RIBBON_FRAG)).toBe("");
   });
   it("FLAME_VERT + FLAME_FRAG_WOODBLOCK", () => {
-    expect(compile("flame.vert", VERT + FLAME_VERT)).toBe("");
-    expect(compile("flame.frag", FRAG + FLAME_FRAG_WOODBLOCK)).toBe("");
+    expect(compileGlsl("flame.vert", VERT + FLAME_VERT)).toBe("");
+    expect(compileGlsl("flame.frag", FRAG + FLAME_FRAG_WOODBLOCK)).toBe("");
   });
 });
 

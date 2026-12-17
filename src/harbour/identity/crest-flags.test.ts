@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { CREST_AIR, CREST_GLOW_REACH, CREST_INK, CrestFlags } from "./crest-flags";
@@ -10,10 +6,7 @@ import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
 import { woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
 import { CREST_GLOW, CREST_NIGHT_DIM, crestFarScale, FLAG_SCALE, FLAG_TOPMAST } from "./identity-system";
-
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const site = { x: 3, y: 12, z: -7, rect: [0, 0, 1, 1] as [number, number, number, number], phase: 0.8, scale: 1.65 };
 
@@ -205,15 +198,8 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define texture2D texture
 `;
     const { src } = frag();
-    const dir = mkdtempSync(join(tmpdir(), "hb-crest-glsl-"));
-    try {
-      for (const [name, defs] of [["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]] as const) {
-        const file = join(dir, `${name}.frag`);
-        writeFileSync(file, `#version 300 es\n${defs}${PRE}${src}`);
-        let err = "";
-        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
-        expect(err, name).toBe("");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    for (const [name, defs] of [["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]] as const) {
+      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${src}`), name).toBe("");
+    }
   });
 });

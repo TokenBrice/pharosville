@@ -18,23 +18,10 @@ import sharp from "sharp";
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ALARM_SCARLET_BAND } from "../../src/harbour/world/woodblock-palette.ts";
+import { isAlarmScarletRgb } from "../../src/harbour/world/woodblock-palette.ts";
 
-/** True if an 8-bit sRGB pixel falls inside the canonical ALARM_SCARLET_BAND (matches woodblock-palette.ts). */
-export function isAlarmScarletRgb(r8, g8, b8) {
-  const r = r8 / 255, g = g8 / 255, b = b8 / 255;
-  const max = Math.max(r, g, b), min = Math.min(r, g, b);
-  const d = max - min;
-  if (d < ALARM_SCARLET_BAND.minChroma) return false;
-  const l = (max + min) * 0.5;
-  if (l > ALARM_SCARLET_BAND.maxLightness) return false;
-  const denom = 1 - Math.abs(2 * l - 1);
-  const s = denom > 1e-6 ? d / denom : 0;
-  if (s < ALARM_SCARLET_BAND.minSaturation) return false;
-  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  const hDeg = (h * 60 + 360) % 360;
-  return hDeg >= ALARM_SCARLET_BAND.minHueDeg || hDeg <= ALARM_SCARLET_BAND.maxHueDeg;
-}
+/** Re-exported so capture tooling and its tests share the canonical woodblock-palette.ts band check. */
+export { isAlarmScarletRgb };
 
 /**
  * Audit packed 8-bit sRGB pixels (length === width * height * 3) for One Scarlet pixels and 32x32 ma quiet tiles.

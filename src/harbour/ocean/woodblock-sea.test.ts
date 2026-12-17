@@ -3,16 +3,13 @@
  * contours, the shared crest phase, the liquid-gold brush-ribbons, the mirrored Heptastadion, the engraved PSI arc and
  * the boosted sail mirror. The v2 sea is pinned byte for byte by engine/shader-identity.test.ts.
  */
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "./ocean-material";
 import { archMirrorParams, FAIRWAYS_FLIP_Y, fairwayTexel, psiArcOn } from "./ocean-system";
 import type { Bounds4 } from "./sea-sdf";
 import {
@@ -22,7 +19,8 @@ import {
 import {
   ARCH_LAMP_AMBER, ARCH_LAMP_CAP, ARCH_LAMP_GLOW, ARCH_LAMP_LADDER_MAX, ARCH_LAMP_NIGHT, ARCH_LAMP_REACH_M, ARCH_LAMP_SHEAR, ARCH_LAMP_SPAN_M,
   ARCH_PIER, crestCoverage, crestDensity, crestPhase, FAIRWAY_RAKE_FADE, FAIRWAY_RANGE_M, OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK,
-  oneHorizonHaze, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG, PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M,
+  oneHorizonHaze, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG, PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SHOALS_NIGHT_VALUE, SUHAMA_PIER_HUSH,
+  SUHAMA_RINGS_M, SUHAMA_THIN_LAND_M, SUHAMA_WEIGHTS,
   WB_COVE_GLINT, WB_CREST_CLAW_M, WB_CREST_CLAWS, WB_CREST_DAY_CAP, WB_CREST_DENSITY, WB_CREST_NIGHT, WB_CREST_NIGHT_CAP, WB_GLINT_REACH_M,
   WB_MOON_PATH, WB_NIGHT_REFLECTION_CAP, WB_ONE_HORIZON, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM, WB_SHORE_REACH_M,
   WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush, WB_DUSK_MA, duskMaWeight, WB_DUSK_GOLD, duskGoldPath,
@@ -32,6 +30,7 @@ import { WB_WAKE_INK } from "./wake";
 import { lagoonFrom } from "../life/koi";
 import { koiLagoonGeometry, KOI_LAGOON_RINGS, KOI_LAGOON_SEGMENTS } from "../world/koi-lagoon";
 import { SEA_STATES, swellPhase, WAVES } from "./waves";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const slice = (src: string, from: string, to: string) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
 const luminance = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
@@ -678,9 +677,6 @@ describe("woodblock sea: the V-wake prints apart, in the shared night-capped wak
 });
 
 /** glslangValidator compile check of the v3 sea (Full + Low) and the sail mirror (GLSL ES 3.00, three's prefix emulated). */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("woodblock sea programs compile under glslangValidator (GLSL ES 3.00)", () => {
   const PREFIX = `
 precision highp float;
@@ -695,26 +691,73 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-  const compile = (dir: string, name: string, src: string) => {
-    const file = join(dir, name);
-    writeFileSync(file, src);
-    try {
-      execFileSync("glslangValidator", [file], { stdio: "pipe" });
-      return "";
-    } catch (err) {
-      return String((err as { stdout?: Buffer }).stdout ?? err);
-    }
-  };
   it("compiles OCEAN_SURFACE_WOODBLOCK on Full and Low, and SAIL_REFLECTION_FRAG on both", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hb-sea-glsl-"));
-    try {
-      for (const lite of [false, true]) {
-        const d = lite ? "#define HB_LITE\n" : "";
-        expect(compile(dir, `sea-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${LEGACY}${PREFIX}${OCEAN_SURFACE_WOODBLOCK}`)).toBe("");
-        expect(compile(dir, `sail-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${PREFIX}${SAIL_REFLECTION_FRAG}`)).toBe("");
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    for (const lite of [false, true]) {
+      const d = lite ? "#define HB_LITE\n" : "";
+      expect(compileGlsl(`sea-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${LEGACY}${PREFIX}${OCEAN_SURFACE_WOODBLOCK}`)).toBe("");
+      expect(compileGlsl(`sail-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${PREFIX}${SAIL_REFLECTION_FRAG}`)).toBe("");
     }
+  });
+});
+
+describe("calligraphic sea vs the v2 ocean (moved from the woodblock renderer suite)", () => {
+  it("the woodblock sea deletes the 470–560 m mainland fade; v2 keeps it", () => {
+    expect(OCEAN_FRAG).toContain("smoothstep(470.0, 560.0");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("470.0");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("560.0");
+    expect(OCEAN_FRAG).not.toContain("gInk");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("gInk");
+  });
+
+  it("fairways are static and undirected; the PSI arc waits for the Atlas", () => {
+    const fair = OCEAN_FRAG_WOODBLOCK.slice(OCEAN_FRAG_WOODBLOCK.indexOf("float wbFairway"), OCEAN_FRAG_WOODBLOCK.indexOf("float wbPsiArc"));
+    expect(fair.length).toBeGreaterThan(40);
+    expect(fair).not.toContain("uTime");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("uAtlasMix");
+    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/smoothstep\(0\.35/);
+  });
+
+  it("the woodblock sea: dusk gold bars, lamp reflections hugging the lamp, a moonlit night Shoals; v2 untouched", () => {
+    // dusk broken-gold bars aligned to LOW_SUN_TOP (0.36) and masked out in Atlas; v2 untouched
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("uWbGoldDeep");
+    expect(OCEAN_FRAG_WOODBLOCK).toMatch(/smoothstep\(0\.08, 0\.35, duskLowSun\)/);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("atlasGlare");
+    expect(OCEAN_FRAG).not.toContain("uWbGoldDeep");
+    // no detached floating ovals: v3 lamp glints are columns from the lamp's foot; the pool taps sit 0.4..1.4 stepV out
+    expect(OCEAN_FRAG).toContain("stepV * pos.y - pos.xz");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("stepV * pos.y - pos.xz");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("stepV * (0.4 + float(j) * 0.5)");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("min(light / (1.0 + light), vec3(0.55))");
+    expect(OCEAN_FRAG).toContain("stepV * (0.76 + float(j) * 2.3)");
+    // the night Shoals: moonlit celadon-ivory, never a neon pool
+    expect(SHOALS_NIGHT_VALUE).toBeLessThanOrEqual(0.3);
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("mix(1.0, 0.55, uNight)");
+    // three razor-fine feathered suhama rings, fainter outward, quiet round the timber finger piers
+    expect(SUHAMA_RINGS_M).toHaveLength(3);
+    expect([...SUHAMA_WEIGHTS]).toEqual([...SUHAMA_WEIGHTS].sort((a, b) => b - a));
+    const suhama = OCEAN_FRAG_WOODBLOCK.slice(OCEAN_FRAG_WOODBLOCK.indexOf("vec2 wbSuhama"), OCEAN_FRAG_WOODBLOCK.indexOf("float wbFairway"));
+    expect(suhama).toContain("smoothstep(0.35 * px, 1.1 * px");
+    expect(suhama).toContain("pier");
+    // the thin-land probe runs at all pitches (crosses a finger pier but not an island); v2 never probes
+    expect(SUHAMA_PIER_HUSH).toBeGreaterThanOrEqual(0.75);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain(`(max(c0, 0.0) + ${SUHAMA_THIN_LAND_M.toFixed(1)})`);
+    expect(OCEAN_FRAG).not.toContain("thinK");
+    // the storm sea dissolves into the painted horizon's mist
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("uHorizonDepr");
+  });
+
+  it("puts the v3 sea's horizon on radial distance and skips the Atlas contours outside the Atlas", () => {
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float farV = clamp(d * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toContain("dot(front, view) / uHorizonDist");
+    // the legacy sea keeps its forward depth byte for byte
+    expect(OCEAN_FRAG).toContain("float farK = dot(front, view) / uHorizonDist;");
+    const gate = OCEAN_FRAG_WOODBLOCK.indexOf("if (uAtlasMix > 0.05) {");
+    expect(gate).toBeGreaterThan(0);
+    for (const call of ["wbSuhama(coastPig", "wbSeaStreams(coastPig", "wbFairway(uv)"]) {
+      expect(OCEAN_FRAG_WOODBLOCK.indexOf(call)).toBeGreaterThan(gate);
+    }
+    expect(OCEAN_FRAG_WOODBLOCK.indexOf("}", OCEAN_FRAG_WOODBLOCK.indexOf("rake * 0.55);"))).toBeLessThan(OCEAN_FRAG_WOODBLOCK.indexOf("// Broken glint"));
+    // the storm mist on both lines is the world haze (on v3: the dome's horizon ÷ exposure)
+    expect(OCEAN_FRAG_WOODBLOCK.match(/col = mix\(col, uHaze, storm \* 0\.9/g)).toHaveLength(2);
   });
 });
