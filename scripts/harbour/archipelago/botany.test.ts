@@ -40,7 +40,7 @@ function checkTris(r: Recorder) {
     for (const p of t.p) for (const v of p) if (!Number.isFinite(v)) { bad = `non-finite vertex ${v}`; break; }
     if (bad) break;
     if (!t.n) { bad = "missing authored normals"; break; }
-    for (const n of t.n) if (Math.abs(Math.hypot(...n) - 1) >= 1e-6) { bad = `unnormalised normal ${n}`; break; }
+    for (const n of t.n) if (!(Math.abs(Math.hypot(...n) - 1) < 1e-6)) { bad = `unnormalised normal ${n}`; break; }
     if (bad) break;
     if (!t.s) { bad = "missing authored AO"; break; }
     for (const s of t.s) if (!(s >= 0.4 && s <= 1)) { bad = `AO out of [0.4, 1]: ${s}`; break; }

@@ -198,3 +198,15 @@ describe("single-buffer bbox archipelago rasteriser", () => {
     }
   }, 30_000);
 });
+
+describe("pier deck buckets", () => {
+  it("finds a translated deck wherever it lies, not just inside the packed-key range", () => {
+    for (const z of [0, 65_536, -65_536]) {
+      const pier = { id: "p", chain: "Test", kind: "finger", gate: [4, z], berths: [], berthCounts: {}, segments: [{ a: [0, z], b: [8, z], width: 4, kind: "finger" }] };
+      const L = buildSimLayout({ piers: [pier] } as unknown as HarbourLayout);
+      expect(L.field, String(z)).toBeNull();
+      expect(L.hard(4, z), String(z)).toBe(-2);
+      expect(L.hard(4, z + 10), String(z)).toBe(8);
+    }
+  });
+});

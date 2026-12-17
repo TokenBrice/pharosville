@@ -6,14 +6,15 @@ export type ParamEvent =
   | { kind: "target"; time: number; value: number; tau: number }
   | { kind: "curve"; time: number; dur: number; curve: Float32Array };
 
-/** The clock params read their computed `value` from (a browser reports the value at currentTime). */
-let clock: () => number = () => 0;
+/** What a param reads its computed `value` at: its owning context's clock (a browser reports the value at currentTime). */
+export interface ParamClock { readonly currentTime: number }
+const UNOWNED: ParamClock = { currentTime: 0 };
 
 export class FakeParam {
   events: ParamEvent[] = [];
-  private readonly now = clock;
-  constructor(private base: number) {}
-  get value(): number { return this.events.length ? this.at(this.now()) : this.base; }
+  /** `clock` is the owning node's context; never a shared clock, so interleaved contexts each read their own time. */
+  constructor(private base: number, private readonly clock: ParamClock = UNOWNED) {}
+  get value(): number { return this.events.length ? this.at(this.clock.currentTime) : this.base; }
   set value(v: number) { this.base = v; }
   private add(e: ParamEvent) {
     for (const c of this.events) {
@@ -75,12 +76,12 @@ export class FakeNode {
   disconnect() { this.disconnects++; this.out.clear(); }
 }
 
-export class FakeGain extends FakeNode { readonly gain = new FakeParam(1); }
+export class FakeGain extends FakeNode { readonly gain = new FakeParam(1, this.ctx); }
 export class FakeBiquad extends FakeNode {
-  type = "lowpass"; readonly frequency = new FakeParam(350); readonly Q = new FakeParam(1); readonly gain = new FakeParam(0); readonly detune = new FakeParam(0);
+  type = "lowpass"; readonly frequency = new FakeParam(350, this.ctx); readonly Q = new FakeParam(1, this.ctx); readonly gain = new FakeParam(0, this.ctx); readonly detune = new FakeParam(0, this.ctx);
 }
-export class FakePanner extends FakeNode { readonly pan = new FakeParam(0); }
-export class FakeDelay extends FakeNode { readonly delayTime = new FakeParam(0); }
+export class FakePanner extends FakeNode { readonly pan = new FakeParam(0, this.ctx); }
+export class FakeDelay extends FakeNode { readonly delayTime = new FakeParam(0, this.ctx); }
 export class FakeSource extends FakeNode {
   started: number | null = null; stoppedAt: number | null = null; offset = 0; onended: (() => void) | null = null; ended = false;
   start(t = 0, offset = 0) { if (this.started !== null) throw new Error("InvalidStateError: started twice"); this.started = t; this.offset = offset; }
@@ -88,11 +89,11 @@ export class FakeSource extends FakeNode {
   end() { if (this.ended || this.started === null) return; this.ended = true; this.onended?.(); }
 }
 export class FakeOsc extends FakeSource {
-  readonly frequency = new FakeParam(440); readonly detune = new FakeParam(0); wave: unknown = null;
+  readonly frequency = new FakeParam(440, this.ctx); readonly detune = new FakeParam(0, this.ctx); wave: unknown = null;
   setPeriodicWave(w: unknown) { this.wave = w; }
 }
 export class FakeBufferSource extends FakeSource {
-  buffer: FakeBuffer | null = null; loop = false; readonly playbackRate = new FakeParam(1); readonly detune = new FakeParam(0);
+  buffer: FakeBuffer | null = null; loop = false; readonly playbackRate = new FakeParam(1, this.ctx); readonly detune = new FakeParam(0, this.ctx);
 }
 export class FakeBuffer {
   readonly data: Float32Array[];
@@ -109,7 +110,6 @@ export class FakeContext {
   readonly waves: { re: Float32Array; im: Float32Array }[] = [];
   readonly destination: FakeGain;
   constructor(readonly sampleRate = 48000) {
-    clock = () => this.currentTime;
     this.destination = new FakeGain(this, "destination");
   }
   createGain() { return new FakeGain(this, "gain"); }

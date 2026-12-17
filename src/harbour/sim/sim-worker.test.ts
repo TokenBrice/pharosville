@@ -81,7 +81,8 @@ describe("boot work off the main thread (sim/warm-legs)", () => {
 
 describe("prepared plans and held poses", () => {
   it("hydrates a transferred plan and every pose field exactly without a main-thread planner", () => {
-    const worker = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
+    // The transfer oracle plans for real, never starting hydrated from an earlier test's cached boats.
+    const worker = new HarbourSim(model, layout, T0_MS, null, buildPlan);
     const { now, soon } = worker.pathRequests(T0_MS);
     const base = worker.layout.slots.length - worker.rafts().length;
     const paths = [...now, ...soon].map(([from, to, cls, loop, loa, beam]): [string, PathRec, boolean] => {
@@ -158,7 +159,8 @@ describe("prepared plans and held poses", () => {
 
 describe("prepared refresh parity", () => {
   it("preserves real replan voyages and poses exactly when allocation arrives from a worker", () => {
-    const direct = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
+    // The direct arm's replan for `next` is the oracle: plan it for real rather than hydrate a cached plan.
+    const direct = new HarbourSim(model, layout, T0_MS, null, buildPlan);
     const prepared = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
     const at = T0_MS + 60_000;
     direct.poseAt(at); prepared.poseAt(at);

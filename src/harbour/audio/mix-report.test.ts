@@ -3,6 +3,7 @@ import {
   centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, laptop, loudnessRange, meter, meterFull, octaveBands,
   monoFoldLoss, onsets, peaks, perceptualMetrics, phraseSpans, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
 } from "../../../scripts/audio/loudness.mjs";
+import { parseMixReportArgs } from "../../../scripts/audio/mix-report-args.mjs";
 import { SCENES } from "../../../scripts/audio/mix-scenes";
 import { STAGE_REQUIRED_SCENES, mixTargets, type MixRow, type MixStage } from "../../../scripts/audio/mix-targets.mjs";
 import { runScoreSim } from "../../../scripts/audio/score-sim.mjs";
@@ -1015,6 +1016,8 @@ describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
       "register-and-velocity", "time-sane", "layer-c-grounded",
     ];
     expect(report.invariants.map((inv) => inv.id)).toEqual(ids);
+    // fast mode replays the first seed only, and says how many replays the law rests on
+    expect(report.invariants.find((inv) => inv.id === "deterministic")?.detail).toMatch(/^0\/1 seed replays differed/);
     for (const inv of report.invariants) expect(inv.pass, `${inv.id}: ${inv.detail}`).toBe(true);
     expect(report.pass).toBe(true);
     for (const seed of report.seedReports) {
@@ -1052,6 +1055,8 @@ describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
     expect(seed?.peakVoices).toBeLessThanOrEqual(20);
     expect(seed?.peakVoices).toBeLessThanOrEqual(MUSIC_POLYPHONY);
     expect(report.invariants.find((inv) => inv.id === "voice-cap")).toMatchObject({ pass: true });
+    // no replays, no determinism claim (never a vacuous "0 seed replays differed" pass)
+    expect(report.invariants.some((inv) => inv.id === "deterministic")).toBe(false);
     expect(report.pass).toBe(true);
   });
 });
@@ -1123,5 +1128,19 @@ describe("offline mix gate: review renderer", () => {
     const multi = renderSpectrogramPng(miniReport, panels);
     expect(multi.readUInt32BE(20)).toBe(4 * spec.readUInt32BE(20));
     expect(renderSpectrogramPng(miniReport, panels.reverse()).equals(multi)).toBe(false);
+  });
+});
+
+describe("mix-report command line", () => {
+  it("parses value flags and bare switches", () => {
+    expect(parseMixReportArgs(["--stage", "p4-garden", "--hybrid", "--wav", "out/wav", "--audit"])).toEqual({
+      args: { stage: "p4-garden", hybrid: true, wav: "out/wav", audit: true }, error: null,
+    });
+  });
+
+  it("refuses the retired --procedural-only (alone or with --hybrid) instead of silently rendering hybrid", () => {
+    for (const argv of [["--procedural-only"], ["--hybrid", "--procedural-only"], ["--stage", "p4-garden", "--hybrid", "--audit", "--procedural-only"]]) {
+      expect(parseMixReportArgs(argv).error, argv.join(" ")).toMatch(/--procedural-only is retired/);
+    }
   });
 });

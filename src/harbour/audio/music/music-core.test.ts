@@ -257,13 +257,13 @@ describe("score kit", () => {
                 if (resolve && line.length >= 2) {
                   kyuLines++;
                   const prev = line[line.length - 2], last = line[line.length - 1];
-                  if (Math.abs(last - prev) > MAX_LANDING_APPROACH) bad.push(`${c.id}#${v} ${mood}/${f}: approach ${Math.abs(last - prev)}`);
+                  if (!(Math.abs(last - prev) <= MAX_LANDING_APPROACH)) bad.push(`${c.id}#${v} ${mood}/${f}: approach ${Math.abs(last - prev)}`);
                   if (prev - last === 1) bad.push(`${c.id}#${v} ${mood}/${f}: falling semitone ${prev}→${last}`);
                 }
                 if (ok[v]) {
                   admitted++;
                   const leap = maxLeap(line);
-                  if (leap > MAX_MELODIC_LEAP) bad.push(`${c.id}#${v} ${mood}/${f}: leap ${leap}`);
+                  if (!(leap <= MAX_MELODIC_LEAP)) bad.push(`${c.id}#${v} ${mood}/${f}: leap ${leap}`);
                 }
               }
             }

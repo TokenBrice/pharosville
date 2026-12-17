@@ -808,6 +808,18 @@ describe("reed air — the five-pipe shō pad", () => {
     reed.dispose();
   });
 
+  it("reads each stub param's value on its own context's clock, even with contexts interleaved", () => {
+    const a = new FakeContext(), b = new FakeContext();                     // b is newer: a shared clock would read b's time
+    a.currentTime = 1; b.currentTime = 0;
+    const ga = a.createGain().gain, gb = b.createGain().gain;
+    for (const g of [ga, gb]) { g.setValueAtTime(0, 0); g.linearRampToValueAtTime(1, 1); }
+    expect(ga.value).toBe(1);
+    expect(gb.value).toBe(0);
+    b.currentTime = 0.5;
+    expect(ga.value).toBe(1);
+    expect(gb.value).toBeCloseTo(0.5, 12);
+  });
+
   it("holdRamp falls back to the ramp's analytical value when cancelAndHoldAtTime is missing", () => {
     const p = new FakeParam(0), param = p as unknown as AudioParam;
     expect((p as unknown as { cancelAndHoldAtTime?: unknown }).cancelAndHoldAtTime).toBeUndefined();

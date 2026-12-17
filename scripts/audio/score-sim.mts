@@ -601,7 +601,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
   const movementTotals = new Map<string, {
     seconds: number; runs: number; longestRunSec: number; bSilentSec: number; bcSilentSec: number;
   }>();
-  let deterministicFails = 0, awakeningFails = 0;
+  let deterministicFails = 0, replayedSeeds = 0, awakeningFails = 0;
   let fgSilenceViolations = 0, airDutyViolations = 0;
   let minSilence = Infinity, maxSilence = -Infinity, maxFgGap = 0;
   let minBSilence = Infinity, maxBSilence = -Infinity, maxLayerBGap = 0;
@@ -615,6 +615,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     const sim = simulate(seed, hours, seasons, startHour);
     if (replayMode === true || (replayMode === "first" && i === 0)) {
       const replay = simulate(seed, hours, seasons, startHour);
+      replayedSeeds++;
       if (sim.serialization !== replay.serialization || sim.digest !== replay.digest || sim.notes !== replay.notes) {
         deterministicFails++;
       }
@@ -756,10 +757,11 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
       id: "voice-cap", pass: maxPeakVoices <= MUSIC_POLYPHONY,
       detail: `peak ${maxPeakVoices} simultaneous pitched music voices (MUSIC_POLYPHONY ${MUSIC_POLYPHONY}, VOICE_CAP ${VOICE_CAP})`,
     },
-    {
+    // Only a run that replayed seeds can vouch for determinism: `replay: false` omits the law rather than pass it vacuously.
+    ...(replayedSeeds > 0 ? [{
       id: "deterministic", pass: deterministicFails === 0,
-      detail: `${deterministicFails} seed replays differed (exact JSON of notes, cell plays, air targets, frames and phrases)`,
-    },
+      detail: `${deterministicFails}/${replayedSeeds} seed replays differed (exact JSON of notes, cell plays, air targets, frames and phrases)`,
+    }] : []),
     {
       id: "awakening-first", pass: awakeningFails === 0,
       detail: `${awakeningFails} seeds did not open with a foreground Awakening note by ${AWAKENING_MAX_SEC} s`,
