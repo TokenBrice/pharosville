@@ -134,6 +134,8 @@ void main() {
   float pxFade = 1.0 - smoothstep(0.55, 1.25, fp);
   vec4 nW = texture2D(uNoise, vWorld.xz * 0.14 + vec2(uTime * 0.012, -uTime * 0.009));
   vec4 nFine = texture2D(uNoise, vWorld.xz * 0.36 - vec2(uTime * 0.02, uTime * 0.015));
+  // the bow's advected lace tap too: hoisted out of the moveK branch, before the first discard
+  float advN = texture2D(uNoise, vec2(vLocal.x * 0.30 + uTime * vMeta.z * 0.22, vLocal.y * 0.38)).b;
   if (distFade * edgeFade <= 0.004) discard;
 
   vec2 q = vLocal;
@@ -174,7 +176,6 @@ void main() {
     float outerArm = exp(-oU * oU) * smoothstep(0.15, hl * 0.45, s) * aftFade * fastK * 0.46;
     vec2 nose = vec2((q.x - hl * 0.98) / max(hl * 0.15, 0.35), q.y / max(hb * 0.44, 0.34));
     float bowCurl = exp(-dot(nose, nose)) * 0.88;
-    float advN = texture2D(uNoise, vec2(q.x * 0.30 + uTime * spd * 0.22, q.y * 0.38)).b;
     float lacy = 0.28 + 0.72 * smoothstep(0.28, 0.80, advN * 0.60 + nFine.g * 0.50);
     if (uWbPress > 0.5) {
       // P2-08 dry-brush: the whiskers break into short dashes down their length (a gap ≤ 0.35 of a dash), the

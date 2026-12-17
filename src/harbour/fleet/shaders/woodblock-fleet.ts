@@ -28,7 +28,7 @@
  *   - Waterline horizon hygiene: a parked hull's widened rig hairlines past WB_RIG_FAR m, seen from a low elevation,
  *     recede (standing rigging struck, spars thinner and fainter) instead of combing the skyline.
  */
-import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
+import { linearOf, WB_INK_GLSL, WB_SCARLET_GUARD_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 import { ATLAS_GLYPH_RAMP, ATLAS_SAIL_BROADEN } from "../atlas-glyph";
 import { WB_NIGHT_CLOTH, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP } from "../livery";
@@ -136,6 +136,7 @@ uniform vec3 uWbClothSun, uWbClothShade, uWbBattenInk, uWbMonInk, uWbLampAmber;
 uniform float uAtlasMix;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
+${WB_SCARLET_GUARD_GLSL}
 `;
 
 export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
@@ -236,6 +237,15 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       outgoingLight *= mix(1.0, min(1.0, ${f3(WB_NIGHT_CLOTH.maxY)} / max(wbSailY, 1e-4)), wbCapK);
     }
     outgoingLight = wbAizuri(outgoingLight, wbSail ? uAizuriSat : mix(1.0, uAizuriSat, 0.5));
+    // One Scarlet guard on the lit decorative hull and fittings (V4: a close gilt prow under warm dusk light printed
+    // scarlet): the shared wbScarletGuard on the display RGB (x exposure, normalised so a hot highlight keeps its
+    // scale), then back ÷ exposure. Never the lamps' amber glass (their own ladder) or the brand cloth (the livery's
+    // firewall); the Shoals inversion and the distress chequer (house-flags.ts) print after / apart from it.
+    if (!wbSail && !wbLamp) {
+      vec3 wbDisp = outgoingLight * wbExp;
+      float wbDispK = max(max(wbDisp.r, max(wbDisp.g, wbDisp.b)), 1.0);
+      outgoingLight = wbScarletGuard(wbDisp / wbDispK) * wbDispK / wbExp;
+    }
     // the Shoals: figure-ground inversion against the luminous reef, after the aizuri-e so it prints crisp. A hull
     // aground there (P0-07: the analytical bit, all 20 slots, outer ring included) inverts whole; the disc only eases
     // a hull drifting in across its rim

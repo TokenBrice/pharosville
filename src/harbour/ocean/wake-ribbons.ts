@@ -457,15 +457,18 @@ export class WakeRibbons {
   /**
    * Age/prune tracks, rebuild dynamic ribbon geometry, clear the RGBA16F target to `(0, 0, 0, 0)`,
    * and render all active wakes in 1 indexed draw call (restoring renderer state in `finally`).
+   * `motionLive` is the ocean motion clock's live share (MotionClock.live: 0 under reduced motion): the wakes age on
+   * that clock, so a printed V-wake holds still on the water (never fades or expires) while motion is reduced and
+   * resumes ageing smoothly as the clock eases back in.
    */
-  render(renderer: THREE.WebGLRenderer, targetX: number, targetZ: number, camDist: number, dt: number): void {
+  render(renderer: THREE.WebGLRenderer, targetX: number, targetZ: number, camDist: number, dt: number, motionLive = 1): void {
     const b = wakeRibbonBoundsFor(targetX, targetZ, camDist, this.boundsScratch);
     this.uniforms.uLiveBounds.value.set(b[0], b[1], b[2], b[3]);
     this.wbPress.value = woodblockLiveryActive() ? 1 : 0;
     this.wbStroke.value = Math.max(WB_WAKE_STROKE.floor, camDist * WB_WAKE_STROKE.perCamM);
     if (!this.active || !this.rt) return;
 
-    const stepDt = Math.max(0, dt);
+    const stepDt = Math.max(0, dt) * Math.min(1, Math.max(0, motionLive));
     this.ageAndPrune(stepDt);
     const idxCount = this.buildMesh();
     if (idxCount === 0 && !this.rtDirty) return;

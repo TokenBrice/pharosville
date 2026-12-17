@@ -155,6 +155,20 @@ describe("P2-08 v3 calligraphic collars (WB_COLLAR_STROKE)", () => {
     expect(WAKE_COLLAR_FRAG).not.toMatch(/#define|#if/);
   });
 
+  it("takes EVERY implicit texture tap and derivative in main() before its first discard and first branch", () => {
+    const main = WAKE_COLLAR_FRAG.slice(WAKE_COLLAR_FRAG.indexOf("void main()"));
+    const firstDiscard = main.indexOf("discard;");
+    const firstBranch = main.search(/\bif\s*\(/);
+    expect(firstDiscard).toBeGreaterThan(0);
+    expect(firstBranch).toBeGreaterThan(0);
+    const fence = Math.min(firstDiscard, firstBranch);
+    const taps = [...main.matchAll(/\b(texture2D|texture|fwidth|dFdx|dFdy)\s*\(/g)].map((m) => m.index!);
+    expect(taps.length).toBeGreaterThanOrEqual(4);   // fwidth + the three noise taps (incl. the bow's advected lace)
+    for (const i of taps) expect(i).toBeLessThan(fence);
+    // the advected lace tap is hoisted out of the moveK branch (varyings, not the branch's locals)
+    expect(main).toContain("float advN = texture2D(uNoise, vec2(vLocal.x * 0.30 + uTime * vMeta.z * 0.22, vLocal.y * 0.38)).b;");
+  });
+
   it("prints flat-stepped cream ink, dry-brush whisker dashes and a Prussian trough behind the press branch only", () => {
     expect(WAKE_COLLAR_FRAG).toContain("uniform float uWbPress, uWbExposure, uWbLadderRef;");
     expect(WAKE_COLLAR_FRAG).toContain("if (uWbPress > 0.5) foamLit = wbWakeInk(uWbInk);");
