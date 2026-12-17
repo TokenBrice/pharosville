@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
   AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, BED_TRIM, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
-  HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SOFTEN_DB, type AmbienceInputs, type AmbienceOptions,
+  HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
+  SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
@@ -11,8 +12,8 @@ import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
 import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
-import { Feeder } from "./feed";
-import { MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
+import { attentionFor, deepAttentionFor, Feeder } from "./feed";
+import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
 import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { compileCell, LEAD_CEILING_MIDI } from "./music/score-kit";
@@ -676,20 +677,101 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     expect(DEFAULTS.deepAttention).toBe(1);
   });
 
-  it("two-tier idle settle: the deep tier falls at the existing rate and blooms back with tau 2.0 s", () => {
+  it("two-tier idle settle: a falling tier tapers with tau 8.0 s, a rising one blooms back with tau 2.0 s, the breath alone 0.5 s", () => {
+    expect([SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC, SETTLE_BREATH_TAU_SEC]).toEqual([8.0, 2.0, 0.5]);
+    expect(settleTierDb(1, 1)).toBe(0);
+    expect(settleTierDb(0, 1)).toBeCloseTo(-3, 12);
+    expect(settleTierDb(0, 0)).toBeCloseTo(-6, 12);
     const { ac, amb, g } = ambience({ attention: 1, deepAttention: 1 });
     run(ac, amb, 0, 1);
     const target = g.ambIn.gain.setTargetAtTime;
-    // the deep tier drops while attention is still 1: settle falls at the existing 0.5 s rate
-    amb.set({ deepAttention: 0 });
-    ac.currentTime = 2;
-    amb.step();
-    expect(target.mock.calls.at(-1)![2]).toBe(0.5);
-    // the visitor returns: settle rises and blooms back with tau 2.0 s
-    amb.set({ deepAttention: 1 });
-    ac.currentTime = 3;
-    amb.step();
-    expect(target.mock.calls.at(-1)![2]).toBe(2.0);
+    const lastTau = () => target.mock.calls.at(-1)![2];
+    const at = (t: number, i: Partial<AmbienceInputs>) => { amb.set(i); ac.currentTime = t; amb.step(); };
+    // attention 1 → 0: the first tier tapers slowly
+    at(2, { attention: 0 });
+    expect(lastTau()).toBe(8.0);
+    // the deep tier follows (attention still 0): still a slow taper
+    at(40, { deepAttention: 0 });
+    expect(lastTau()).toBe(8.0);
+    // any input: both tiers come back at once with a ~2 s bloom
+    at(80, { attention: 1, deepAttention: 1 });
+    expect(lastTau()).toBe(2.0);
+    // the deep tier alone falling, while attention is 1: tapers at 8.0 s, then blooms back at 2.0 s
+    at(120, { deepAttention: 0 });
+    expect(lastTau()).toBe(8.0);
+    at(160, { deepAttention: 1 });
+    expect(lastTau()).toBe(2.0);
+    // with the tiers still, only the ±1.5 dB breath moves the settle: its normal 0.5 s glide
+    const n = target.mock.calls.length;
+    run(ac, amb, 200, 260);
+    expect(target.mock.calls.length).toBeGreaterThan(n);
+    for (const c of target.mock.calls.slice(n)) expect(c[2]).toBe(0.5);
+  });
+
+  it("the idle settle reaches the music ONCE: music and ambience each −3 dB at 4 min and −6 dB at 20 min (never −6 / −12)", () => {
+    const { ac, amb, g, graph } = ambience({ attention: 1, deepAttention: 1 });
+    const m = new Music(ac as unknown as BaseAudioContext, amb.musicIn(), 7, { manual: true, layerC: false });
+    const setAttention = vi.spyOn(graph, "setAttention");
+    const phase = (amb as unknown as { breathPhase: number }).breathPhase;
+    const breathOnly = (t: number) => dbToGain(settleDb(1, t, phase, 1));
+    const ambTier = (t: number) => 20 * Math.log10(g.ambIn.gain.setTargetAtTime.mock.calls.at(-1)![0] / breathOnly(t));
+    const musicTier = (t: number) => 20 * Math.log10(setAttention.mock.calls.at(-1)![0] / breathOnly(t));
+    const idleUntil = (from: number, to: number) => {
+      for (let t = from; t < to; t += 1) {
+        const i = { attention: attentionFor(t), deepAttention: deepAttentionFor(t) };
+        amb.set(i);
+        m.set(i);
+        ac.currentTime = t;
+        amb.step();
+      }
+    };
+    idleUntil(0, 300);                       // attention reached 0 at 4 min (+ a minute of τ 8 s taper)
+    expect(ambTier(299)).toBeCloseTo(-3, 0);
+    expect(Math.abs(ambTier(299) + 3)).toBeLessThan(0.15);
+    expect(Math.abs(musicTier(299) + 3)).toBeLessThan(0.15);
+    idleUntil(300, 1300);                    // and the deep tier at 20 min
+    expect(Math.abs(ambTier(1299) + 6)).toBeLessThan(0.15);
+    expect(Math.abs(musicTier(1299) + 6)).toBeLessThan(0.15);
+    // the music's own output never applies a second idle cut: it holds its master trim throughout
+    const out = asNode(m.musicOut).gain;
+    expect(out.value).toBe(DEFAULT_MASTER_GAIN);
+    expect(out.setTargetAtTime).not.toHaveBeenCalled();
+    expect(out.linearRampToValueAtTime).not.toHaveBeenCalled();
+    void m.dispose(false);
+  });
+
+  it("a fade, a steal or a release stops EVERY source of a multi-source voice through its stop()", () => {
+    const ac = new Ctx();
+    const pool = new VoicePool(() => ac.currentTime);
+    const stops: Array<[number, number | undefined]> = [];
+    const multi = (id: number, lane: VoiceLane = "music", priority = 1, startedAt = 0) => ({ ...spec(ac, lane, priority, startedAt), stop: (at?: number) => { stops.push([id, at]); } });
+    ac.currentTime = 1;
+    const a = pool.admit(multi(1))!;
+    a.retract(0.5);
+    expect(stops).toEqual([[1, 1.5]]);
+    // a steal (music lane full): the oldest, quietest voice's sources stop when its 30 ms fade ends
+    stops.length = 0;
+    for (let i = 0; i < VOICE_LANES.music; i++) pool.admit(multi(10 + i, "music", 1, 2 + i));
+    expect(stops).toEqual([]);
+    pool.admit(multi(99, "music", 1.5, 20));
+    expect(stops).toHaveLength(1);
+    expect(stops[0]![0]).toBe(10);
+    expect(stops[0]![1]).toBeCloseTo(1 + 0.03, 9);
+    // releaseLanes / releaseAll / dispose stop at once
+    stops.length = 0;
+    pool.admit(multi(200, "ceremonial", 3));
+    expect(pool.releaseLanes(["ceremonial"])).toBe(1);
+    expect(stops).toEqual([[200, undefined]]);
+    stops.length = 0;
+    const n = pool.size;
+    expect(pool.releaseAll()).toBeGreaterThanOrEqual(n);
+    // every voice, active or still fading (1 and the stolen 10 included), has all its sources stopped now
+    expect(stops.map(([id]) => id).sort((x, y) => x - y)).toEqual([1, 10, 11, 12, 13, 14, 15, 16, 17, 99]);
+    for (const [, at] of stops) expect(at).toBeUndefined();
+    stops.length = 0;
+    pool.admit(multi(300));
+    pool.dispose();
+    expect(stops).toEqual([[300, undefined]]);
   });
 
   it("lets the world borrow idle music seats (13 with the music off), and the music takes them back, never past 20", () => {

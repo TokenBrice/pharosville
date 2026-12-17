@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { place } from "../engine/spatial";
+import { D4_HZ, ONE_THIRD_HZ as CLOCK_ONE_THIRD_HZ } from "../music/music-clock";
 import { pitchClassFromD } from "./reed-air";
 import { SILK_D3_HZ, velocityGain } from "./silk-pluck";
 import {
@@ -120,8 +122,7 @@ class FakeBuffer {
 }
 class FakeContext {
   currentTime = 0;
-  constructor() { clock = () => this.currentTime; }
-  readonly sampleRate = 48000;
+  constructor(readonly sampleRate = 48000) { clock = () => this.currentTime; }
   readonly nodes: FakeNode[] = [];
   readonly waves: { re: Float32Array; im: Float32Array }[] = [];
   readonly destination = new FakeGain(this, "destination");
@@ -250,6 +251,55 @@ describe("Phase 2B-A bakes", () => {
       checked++;
     }
     expect(checked).toBe(WOOD_MARIMBA_ROOTS.length + WATER_HARP_ROOTS.length);
+  });
+
+  it("keeps the struck bronze and the water harp's drops soft at 3–5 kHz (numeric harshness)", () => {
+    const harsh = (pcm: Float32Array, sr: number) => { const p = spectrum(pcm); return 10 * Math.log10(band(p, sr, 3000, 5000) / band(p, sr, 0, sr)); };
+    // the felt-struck rin: its 8.77 mode is the only partial near 3–5 kHz, and felt and the 3.4 kHz LP tame it
+    for (let i = 0; i < RIN_ROOTS.length; i++) expect(harsh(bakeNow(rinSynth(i)), RIN_RATE), `rin ${i}`).toBeLessThanOrEqual(-45);
+    // the bonshō strike: baked under its 1.4 kHz LP
+    expect(harsh(bakeNow(bonshoSynth(7)), BONSHO_RATE)).toBeLessThanOrEqual(-60);
+    // the water harp as it drops: one grain (× WATER_GRAIN_LEVEL) then the cavity, before the voice's own LP
+    for (let c = 0; c < WATER_HARP_ROOTS.length; c++) {
+      const cav = bakeNow(waterCavitySynth(c));
+      expect(harsh(cav, WATER_HARP_RATE), `cavity ${c}`).toBeLessThanOrEqual(-20);
+      for (let g = 0; g < WATER_GRAINS; g++) {
+        const grain = bakeNow(waterGrainSynth(g, 7)), drop = new Float32Array(cav.length + 192);
+        for (let i = 0; i < grain.length; i++) drop[i] += WATER_GRAIN_LEVEL * grain[i];
+        for (let i = 0; i < cav.length; i++) drop[i + 128] += cav[i];                 // 8 ms later
+        expect(harsh(drop, WATER_HARP_RATE), `grain ${g} + cavity ${c}`).toBeLessThanOrEqual(-20);
+      }
+    }
+  });
+
+  it.each([44100, 96000])("bakes and plays the same at a %i Hz context: rates, lengths, bytes, filters under Nyquist", (sr) => {
+    const ctx = new FakeContext(sr);
+    const marimba = createWoodMarimbaBank(asAc(ctx)), water = createWaterHarpBank(asAc(ctx), 7), bronze = createStruckBronzeBank(asAc(ctx), 7);
+    for (const b of [marimba, water, bronze]) b.bakeAllSync();
+    expect(marimba.bytes + water.bytes + bronze.bytes).toBe(woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes());
+    const bufs = ofKind(ctx, FakeBufferSource).length;
+    expect(bufs).toBe(0);
+    const from = ctx.nodes.length;
+    const voices = [
+      marimba.trigger(1, WOOD_MARIMBA_ROOTS[2], 0.5, 0.7, { destination: dest(ctx) }),
+      water.trigger(1, WATER_HARP_ROOTS[2], 0.9, 0.7, { destination: dest(ctx) }),
+      bronze.trigger(1, RIN_ROOTS[1], 1, 0.7, { destination: dest(ctx), kind: "rin" }),
+      bronze.trigger(1, BONSHO_HZ, 22, 0.7, { destination: dest(ctx), kind: "bonsho" }),
+    ];
+    for (const v of voices) expect(v).not.toBeNull();
+    const sources = ofKind(ctx, FakeBufferSource, from);
+    expect(sources.map((s) => s.buffer?.sampleRate)).toEqual([WOOD_MARIMBA_RATE, WATER_HARP_RATE, WATER_HARP_RATE, RIN_RATE, BONSHO_RATE]);
+    for (const s of sources) {
+      expect(s.buffer!.length).toBeGreaterThan(0);
+      let peak = 0;
+      for (const x of s.buffer!.getChannelData(0)) { expect(Number.isFinite(x)).toBe(true); peak = Math.max(peak, Math.abs(x)); }
+      expect(peak).toBeGreaterThan(0.1);
+    }
+    for (const f of ofKind(ctx, FakeBiquad, from)) {
+      expect(f.frequency.value).toBeGreaterThan(0);
+      expect(f.frequency.value).toBeLessThanOrEqual(sr * 0.45);
+    }
+    expect(waterHarpLpHz(WATER_HARP_ROOTS[2], sr)).toBe(3000);
   });
 
   it("rings in tune (marimba and cavity fundamentals within 5¢)", () => {
@@ -437,7 +487,7 @@ describe("struck bronze", () => {
       expect(outOf(v).at(3.01)).toBeCloseTo(velocityGain(vel) * BONSHO_GAIN_SCALE, 9);
       expect(outOf(v).at(3 + 22 - 0.15)).toBeCloseTo(velocityGain(vel) * BONSHO_GAIN_SCALE, 9);
       expect(outOf(v).at(3 + 22)).toBe(0);
-      expect(created(ctx, from).length).toBeLessThanOrEqual(6);
+      expect(created(ctx, from).length).toBeLessThanOrEqual(7);
       const nodes = created(ctx, from);
       ctx.endAll();
       expect(ALL_DISCONNECTED(nodes)).toBe(true);
@@ -446,15 +496,39 @@ describe("struck bronze", () => {
     const long = bank.trigger(0, 110, 1, 1, { destination: dest(ctx), tailSec: 90 });   // < 120 Hz: a bonshō
     expect(long!.stopAt).toBeCloseTo(32.005, 9);
     expect(ofKind(ctx, FakeOsc)[1].frequency.value - ofKind(ctx, FakeOsc)[0].frequency.value).toBeCloseTo(0.75, 9);
-    const from = ctx.nodes.length;
+    let from = ctx.nodes.length;
     bank.trigger(0, BONSHO_HZ * 4, 1, 1, { destination: dest(ctx), kind: "bonsho" });     // folded to D2
     expect(ofKind(ctx, FakeOsc, from)[0].frequency.value).toBeCloseTo(BONSHO_HZ, 9);
+    // an explicit rin never becomes the Wreck Cove bonshō, however low it is asked to ring
+    from = ctx.nodes.length;
+    const rin = bank.trigger(0, 100, 1, 1, { destination: dest(ctx), kind: "rin" });
+    expect(rin).not.toBeNull();
+    expect(ofKind(ctx, FakeOsc, from).map((o) => o.frequency.value)).toEqual([100]);   // the rin's lone stand-in, no hum pair
+    expect(rin!.stopAt).toBeLessThanOrEqual(RIN_MAX_SEC + 0.005 + 1e-9);
+  });
+
+  it("bonshō: placed in the scene through its own panner (out → panner → destination), released with the voice", () => {
+    const ctx = new FakeContext(), bank = createStruckBronzeBank(asAc(ctx), 1);
+    bank.bakeAllSync();
+    const from = ctx.nodes.length;
+    const v = bank.trigger(0, BONSHO_HZ, 22, 0.8, { destination: dest(ctx), kind: "bonsho", pan: -0.5 });
+    const [pn] = ofKind(ctx, FakePanner, from);
+    expect(pn).toBeDefined();
+    expect(pn.pan.value).toBe(place({ pan: -0.5, distanceNorm: 0, f0Hz: BONSHO_HZ }).pan);     // the bass-pan law holds
+    expect((v!.gain as unknown as FakeGain).out.has(pn)).toBe(true);
+    expect(pn.out.has(ctx.destination)).toBe(true);
+    expect(v!.nodes).toContain(pn as unknown as AudioNode);
+    ctx.endAll();
+    expect(pn.disconnects).toBeGreaterThan(0);
   });
 
   it("One Third: a delicate live 1468.3 / 1469.0 Hz pair and a −24 dB octave, 0 B PCM, cleaned up", () => {
     const ctx = new FakeContext(), v = triggerOneThird(asAc(ctx), 4, dest(ctx));
     const oscs = ctx.oscs();
-    expect(oscs.map((o) => o.frequency.value)).toEqual([1468.3, expect.closeTo(1469.0, 9), 2 * 1468.3]);
+    expect(ONE_THIRD_HZ).toBe(CLOCK_ONE_THIRD_HZ);
+    expect(ONE_THIRD_HZ).toBe(5 * D4_HZ);
+    expect(ONE_THIRD_HZ).toBeCloseTo(1468.3, 9);
+    expect(oscs.map((o) => o.frequency.value)).toEqual([ONE_THIRD_HZ, expect.closeTo(1469.0, 9), 2 * ONE_THIRD_HZ]);
     expect(ofKind(ctx, FakeBufferSource)).toHaveLength(0);
     const over = ofKind(ctx, FakeGain).find((g) => oscs[2].out.has(g)) as FakeGain;
     expect(20 * Math.log10(over.gain.value)).toBeCloseTo(-24, 6);

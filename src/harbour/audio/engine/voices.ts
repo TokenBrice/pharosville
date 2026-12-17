@@ -5,7 +5,8 @@
  * takes back (stealing a borrowed world voice) the moment it needs its own share. When full,
  * the lowest-priority, oldest voice (of priority ≤ the newcomer) is stolen with a 30 ms fade. A voice's
  * primary source `onended` disconnects every node it owns, and `sweep` is the watchdog for anything that
- * outlives `expectedEnd + 2 s`.
+ * outlives `expectedEnd + 2 s`. A multi-source one-shot (a hum pair, a beating pair, a grain and its cavity) passes
+ * `stop`, so a fade, a steal or a release silences EVERY one of its sources, not only the primary.
  */
 
 import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "./mix";
@@ -22,6 +23,8 @@ export interface VoiceSpec {
   readonly nodes: readonly AudioNode[];
   /** Primary source: its `onended` releases the voice. */
   readonly source?: AudioScheduledSourceNode | null;
+  /** Stops every source the voice owns at `at` (default now): called on every fade, steal and release. */
+  readonly stop?: (at?: number) => void;
 }
 
 export interface Voice {
@@ -33,6 +36,7 @@ export interface Voice {
   readonly gainNode: GainNode;
   readonly nodes: readonly AudioNode[];
   readonly source: AudioScheduledSourceNode | null;
+  readonly stop: ((at?: number) => void) | null;
   released: boolean;
   retract(fadeSec?: number): void;
 }
@@ -124,6 +128,7 @@ export class VoicePool {
       gainNode: spec.gainNode,
       nodes: spec.nodes,
       source: spec.source ?? null,
+      stop: spec.stop ?? null,
       released: false,
       retract(fadeSec = 0.5) { fade(voice, fadeSec); },
     };
@@ -136,6 +141,9 @@ export class VoicePool {
     const t = this.now();
     const fade = Math.max(0.005, fadeSec);
     const g = voice.gainNode.gain;
+    // every source of the voice stops when the fade ends; called first, so the pool's ramp below (which cancels
+    // anything scheduled from `t` on) is the gain trajectory that sounds
+    try { voice.stop?.(t + fade); } catch { /* ignore */ }
     try {
       g.cancelScheduledValues(t);
       g.setValueAtTime(g.value, t);
@@ -147,6 +155,12 @@ export class VoicePool {
   }
 
   private steal(v: Voice): void { this.fade(v, VOICE_STEAL_FADE_SEC); }
+
+  /** Stops every source of a voice now (its own `stop` and the primary source). */
+  private stopNow(v: Voice): void {
+    try { v.stop?.(); } catch { /* ignore */ }
+    try { v.source?.stop(); } catch { /* never started / already stopped */ }
+  }
 
   /** Disconnects every node the voice owns and forgets it. Idempotent. */
   release(voice: Voice): void {
@@ -186,7 +200,7 @@ export class VoicePool {
     let n = 0;
     for (const v of [...this.active.values(), ...this.retiring.values()]) {
       if (!lanes.includes(v.lane)) continue;
-      try { v.source?.stop(); } catch { /* never started / already stopped */ }
+      this.stopNow(v);
       this.release(v);
       n++;
     }
@@ -206,7 +220,7 @@ export class VoicePool {
   releaseAll(): number {
     let n = 0;
     for (const v of [...this.active.values(), ...this.retiring.values()]) {
-      try { v.source?.stop(); } catch { /* never started / already stopped */ }
+      this.stopNow(v);
       this.release(v);
       n++;
     }
@@ -214,6 +228,9 @@ export class VoicePool {
   }
 
   dispose(): void {
-    for (const v of [...this.active.values(), ...this.retiring.values()]) this.release(v);
+    for (const v of [...this.active.values(), ...this.retiring.values()]) {
+      this.stopNow(v);
+      this.release(v);
+    }
   }
 }

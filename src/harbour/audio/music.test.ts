@@ -8,7 +8,7 @@ import { CORE_MOVEMENTS } from "./music/movements-core";
 import { EXT_MOVEMENTS } from "./music/movements-ext";
 import type { ScheduledNote } from "./music/score-kit";
 import {
-  DEFAULT_MASTER_GAIN, daySeed, directorInput, idleMusicGain, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
+  DEFAULT_MASTER_GAIN, daySeed, directorInput, Music, MUSIC_CUE_PRIORITY, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
   MUSIC_RESUME_RESET_MS, type MusicOptions,
 } from "./music";
 import { silkBankBytes, SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
@@ -207,15 +207,25 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     const scale = d.scaleAt(at);
     const offMidi = [62, 63, 64, 65, 66, 67, 68, 69, 70, 71].find((m) => !scale.includes(relOfMidi(m)))!;
     const queue = (d as unknown as { queue: { push(notes: ScheduledNote[]): void } }).queue;
+    const movement = d.movementAt(at)!;
     queue.push([{
       t: at, dur: 0.9, voice: "waterHarp", midi: offMidi, vel: 0.2, pan: 0.3, isForeground: false,
-      movement: "layer-c-test", cellId: "layer-c-water",
+      movement, cellId: "layer-c-test-water",
     }]);
     const res = d.poll(1801, 1802, calm(9.5));
-    const snapped = res.notes.find((n) => n.movement === "layer-c-test");
+    const snapped = res.notes.find((n) => n.cellId === "layer-c-test-water");
     expect(snapped).toBeDefined();
     expect(snapped!.midi).not.toBe(offMidi);
     expect(d.scaleAt(snapped!.t)).toContain(relOfMidi(snapped!.midi));
+    expect(snapped!.midi).toBeGreaterThanOrEqual(74);
+    expect(snapped!.midi).toBeLessThanOrEqual(86);
+    for (const a of res.air.midis) expect([1, 11]).not.toContain((((snapped!.midi - a) % 12) + 12) % 12);
+    // a queued Layer C note whose movement is no longer the one playing at its onset is dropped, not played
+    queue.push([{
+      t: 1802.5, dur: 0.9, voice: "waterHarp", midi: 74, vel: 0.2, pan: 0.3, isForeground: false,
+      movement: "a-stale-movement", cellId: "layer-c-water",
+    }]);
+    expect(d.poll(1802, 1803, calm(9.5)).notes.some((n) => n.movement === "a-stale-movement")).toBe(false);
   });
 
   it("RegisterBag rotates the lead seat by chapter with its cooldown, and resume keeps the seat but resets Layer C", () => {
@@ -241,35 +251,111 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     d.resetForResume(8000);
     expect(reset).toHaveBeenCalledWith(8000);
     expect(d.registerSeat.id).toBe(before);
+    // the resumed Awakening's jo keeps the interrupted chapter's seat (no rotation for it) ...
+    d.poll(8000, 8002, calm(11.3));
+    expect(d.registerSeat.id).toBe(before);
+    // ... and the bag moves on, honouring its cooldown, only when that chapter's valley gives way to the next jo
+    let t = 8002;
+    while (d.registerSeat.id === before && t < 8000 + 1200) { d.poll(t, t + 2, calm(11.3)); t += 2; }
+    expect(d.registerSeat.id).not.toBe(before);
     expect(new MusicDirector(0x2b0c0002, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], { layerC: true }).registerSeat.id).toBe(seats[0]);
   });
 
-  it("two-tier idle settling: idleMusicGain stacks −3 dB tiers; full attention never touches musicOut.gain", () => {
-    expect(idleMusicGain(1, 1)).toBeCloseTo(1, 12);
-    expect(idleMusicGain(0, 1)).toBeCloseTo(dbToGain(-3), 12);
-    expect(idleMusicGain(1, 0)).toBeCloseTo(dbToGain(-3), 12);
-    expect(idleMusicGain(0, 0)).toBeCloseTo(dbToGain(-6), 12);
+  it("idle settling is applied once (by the graph's music-bus trim): musicOut never takes a second idle cut", () => {
     expect(deepAttentionFor(0)).toBe(1);
     expect(deepAttentionFor(600)).toBe(1);
     expect(deepAttentionFor(1200)).toBe(0);
     const { ac, m } = music();
     const gain = m.musicOut.gain as unknown as Param;
     m.set({ hour: 10, attention: 1, deepAttention: 1 });
-    expect(gain.calls.filter((c) => c[0] === "target")).toHaveLength(0);
+    for (const [t, attention, deepAttention] of [[10, 0, 1], [20, 0, 0], [30, 1, 1]] as const) {
+      ac.currentTime = t;
+      m.set({ attention, deepAttention });
+    }
+    expect(gain.calls).toHaveLength(0);
+    expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
+    // the −3 dB / −6 dB tiers themselves are the ambience's settle (ambience.settleTierDb, the mix suite's
+    // connected-graph test); a full −6 dB here would stack to −12 dB
+    expect(dbToGain(-6)).toBeCloseTo(0.501, 3);
+  });
+
+  it("admits Phase 3's One Third, bonshō and rin to the ceremonial lane at priority 3: no melody note can steal them", () => {
+    const ac = new Ctx();
+    const pool = new VoicePool(() => ac.currentTime);
+    const admit = vi.spyOn(pool, "admit");
+    const m = new Music(ac as unknown as BaseAudioContext, new Node() as unknown as AudioNode, 11, { manual: true, voices: pool });
+    made.push(m);
+    expect(MUSIC_CUE_PRIORITY).toBe(3);
+    const cues = [m.triggerOneThird(0.1), m.triggerBonsho(0.1), m.triggerRin(0.1)];
+    for (const c of cues) expect(c).toBeTruthy();
+    for (const [spec] of admit.mock.calls) {
+      expect(spec.lane).toBe("ceremonial");
+      expect(spec.priority).toBe(MUSIC_CUE_PRIORITY);
+      expect(typeof spec.stop).toBe("function");
+    }
+    expect(pool.laneCount("ceremonial")).toBe(3);
+    // the music lane fills and overflows with foreground notes (priority 1.5): they steal among themselves only
+    m.set({ hour: 9 });
+    const play = (m as unknown as { play(n: ScheduledNote): void }).play.bind(m);
+    for (let i = 0; i < 2 * VOICE_LANES.music; i++) {
+      play({ t: 0.2 + i * 0.01, dur: 4, voice: "feltTine", midi: 69, vel: 0.5, isForeground: true, movement: "t", cellId: "t" });
+      expect(pool.laneCount("ceremonial")).toBe(3);
+    }
+    expect(pool.laneCount("music")).toBe(VOICE_LANES.music);
+    expect(pool.size).toBeLessThanOrEqual(VOICE_CAP);
+    // and a stolen multi-source cue would stop every source: the pool holds each cue's own stop()
+    const stop = vi.spyOn(cues[0]!, "stop");
+    pool.retractLanes(["ceremonial"], 0.1);
+    expect(stop).toHaveBeenCalledWith(expect.closeTo(0.1, 9));
+  });
+
+  it("plays the everyday struckBronze note as a rin, however low (never the Wreck Cove bonshō)", () => {
+    const { ac, m } = music();
+    const bronze = (m as unknown as { bronze: { trigger: (...a: unknown[]) => unknown } }).bronze;
+    const trigger = vi.spyOn(bronze, "trigger");
+    const fn = (m as unknown as { triggers: Map<string, (...a: unknown[]) => unknown> }).triggers.get("struckBronze")!;
+    fn(ac, 1, 98, { t: 1, dur: 2, voice: "struckBronze", midi: 43, vel: 0.5, isForeground: true, movement: "t", cellId: "t" }, m.musicOut);
+    expect(trigger).toHaveBeenCalledOnce();
+    expect((trigger.mock.calls[0]![4] as { kind?: string }).kind).toBe("rin");
+  });
+
+  it("a pause retracts every cue scheduled ahead (baren, One Third, bonshō, rin): none fires late on resume", () => {
+    const ac = new Ctx();
+    const pool = new VoicePool(() => ac.currentTime);
+    const m = new Music(ac as unknown as BaseAudioContext, new Node() as unknown as AudioNode, 11, { manual: true, voices: pool });
+    made.push(m);
     ac.currentTime = 10;
-    m.set({ attention: 0, deepAttention: 1 });
-    let calls = gain.calls.filter((c) => c[0] === "target");
-    expect(calls).toHaveLength(1);
-    expect(calls[0]![1]).toBeCloseTo(DEFAULT_MASTER_GAIN * dbToGain(-3), 12);
-    expect(calls[0]![3]).toBe(8.0);
-    ac.currentTime = 20;
-    m.set({ attention: 1, deepAttention: 1 });
-    calls = gain.calls.filter((c) => c[0] === "target");
-    expect(calls).toHaveLength(2);
-    expect(calls[1]![1]).toBeCloseTo(DEFAULT_MASTER_GAIN, 12);
-    expect(calls[1]![3]).toBe(2.0);
-    m.set({ attention: 1, deepAttention: 1 });
-    expect(gain.calls.filter((c) => c[0] === "target")).toHaveLength(2);
+    const ahead = [m.triggerBaren(11), m.triggerOneThird(11.5), m.triggerBonsho(12), m.triggerRin(12)];
+    const now = m.triggerRin(10);
+    for (const h of [...ahead, now]) expect(h).toBeTruthy();
+    const requeue = vi.spyOn(m.director, "requeue");
+    const stops = ahead.map((h) => vi.spyOn(h!, "stop"));
+    const nowStop = vi.spyOn(now!, "stop");
+    m.pause();
+    for (const s of stops) expect(s).toHaveBeenCalled();
+    expect(nowStop).not.toHaveBeenCalled();
+    expect(requeue.mock.calls[0]![0]).toEqual([]);
+    expect(pool.laneCount("ceremonial") + pool.laneCount("music")).toBe(1);
+    const held = (m as unknown as { held: Set<unknown> }).held;
+    expect(held.size).toBe(1);
+  });
+
+  it("bakes bank by bank: one failing bank never abandons the banks after it; a disposed music holds 0 B", async () => {
+    const { m } = music();
+    const ok = { work: vi.fn(() => true), bakeAllSync: vi.fn() };
+    const bad = { work: vi.fn(() => { throw new Error("no buffers"); }), bakeAllSync: vi.fn() };
+    const internals = m as unknown as { bakeQueue: unknown[]; bakeIndex: number; baked: boolean; tick(): void };
+    internals.bakeQueue = [bad, ok];
+    internals.bakeIndex = 0;
+    internals.baked = false;
+    vi.spyOn(m, "step").mockImplementation(() => {});
+    internals.tick();
+    expect(bad.work).toHaveBeenCalledOnce();
+    expect(ok.work).toHaveBeenCalledOnce();
+    expect(internals.baked).toBe(true);
+    expect(m.bytes).toBeGreaterThan(0);
+    await m.dispose(false);
+    expect(m.bytes).toBe(0);
   });
 
   it("exposes Phase 3's One Third, bonshō and rin helpers on the music bus", async () => {

@@ -10,9 +10,12 @@
  * This module is the Web Audio half: the pure MusicDirector (music/music-director.ts) plans the score on the
  * audio clock; `step()` polls it 1.5 s ahead and hands each note to its procedural voice (silk pluck, felt tine,
  * bamboo flute, baren; Phase 2B registers four more through `registerVoice`), at exact 3-limit lattice pitches.
- * Every one-shot is admitted into the engine's one VoicePool (lane "music"), so VOICE_CAP holds across the
- * ambience and the music. The reed air (Layer A) follows the director's target, and whenever a cell sings
- * (Layer B) the ambience carves its 561 Hz pocket (`onPhraseActive`).
+ * Every one-shot is admitted into the engine's one VoicePool (lane "music"; Phase 3's One Third, bonshō and rin
+ * into "ceremonial", where no melody note can steal them), so VOICE_CAP holds across the ambience and the music.
+ * The idle settle (−3 dB after a few unwatched minutes, −3 dB more after ten to twenty) is applied ONCE, by the
+ * graph's music-bus trim that the ambience steers (graph.setAttention); musicOut carries only the master trim.
+ * The reed air (Layer A) follows the director's target, and whenever a cell sings (Layer B) the ambience carves
+ * its 561 Hz pocket (`onPhraseActive`).
  */
 
 import { MusicDirector, type DirectorInput, type PollResult } from "./music/music-director";
@@ -20,14 +23,14 @@ import { CORE_MOVEMENTS } from "./music/movements-core";
 import { EXT_MOVEMENTS } from "./music/movements-ext";
 import { midiToLatticeHz, type MusicClock } from "./music/music-clock";
 import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
-import { dbToGain } from "./engine/mix";
+import type { VoiceLane } from "./engine/mix";
 import type { Voice, VoicePool } from "./engine/voices";
 import { triggerBambooFlute } from "./synth/bamboo-flute";
 import { sharedPinkBuffer, SHARED_PINK_RATE, SHARED_PINK_SEC, triggerBaren } from "./synth/baren";
 import { triggerFeltTine } from "./synth/felt-tine";
 import { createReedAir, type ReedAir } from "./synth/reed-air";
 import {
-  createSilkPluckBank, holdParam, retarget, type SilkPluckBank, type SynthVoice,
+  createSilkPluckBank, holdParam, type SilkPluckBank, type SynthVoice,
 } from "./synth/silk-pluck";
 import {
   BONSHO_HZ, ONE_THIRD_SEC, RIN_MAX_SEC, RIN_ROOTS, createStruckBronzeBank, triggerOneThird as triggerOneThirdVoice,
@@ -98,7 +101,10 @@ export interface MusicStateInput {
   garden?: number;
   /** Pan of the Stroll Garden in the scene (-1..1). */
   gardenPan?: number;
-  /** The deeper ten-to-twenty-minute attention tier (1 → 0): the second −3 dB settle of the music. */
+  /**
+   * The deeper ten-to-twenty-minute attention tier (1 → 0). Informational here: both settle tiers reach the music
+   * once, through the graph's music-bus trim (the ambience's settle), never twice.
+   */
   deepAttention?: number;
 }
 
@@ -132,14 +138,6 @@ export const KENTO_CENTS = 5;
 const clamp01 = (x: number): number => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
 const num = (x: number | undefined, fallback: number): number => (typeof x === "number" && Number.isFinite(x) ? x : fallback);
 
-/**
- * The music's idle settle trim: −3 dB after a few unwatched minutes (attention → 0), a further −3 dB after
- * ten-to-twenty minutes (deepAttention → 0). Both at 1 is unity.
- */
-export function idleMusicGain(attention: number, deepAttention: number): number {
-  return dbToGain(-3 * (1 - clamp01(attention)) - 3 * (1 - clamp01(deepAttention)));
-}
-
 /** The director's full input from a (possibly partial, possibly legacy) music state. */
 export function directorInput(s: MusicStateInput): DirectorInput {
   const night = clamp01(num(s.night, 0));
@@ -169,7 +167,16 @@ export function directorInput(s: MusicStateInput): DirectorInput {
 const airKey = (a: PollResult["air"]): string =>
   `${a.active ? 1 : 0}|${a.midis.join(",")}|${a.gain.toFixed(4)}|${a.darkness.toFixed(3)}`;
 
-interface Held { readonly handle: SynthVoice; readonly pooled: Voice | null; readonly note: ScheduledNote | null }
+interface Held {
+  readonly handle: SynthVoice;
+  readonly pooled: Voice | null;
+  readonly note: ScheduledNote | null;
+  /** When the voice was scheduled to begin (audio clock). */
+  readonly scheduledAt: number;
+}
+
+/** Phase 3's cues (One Third, bonshō, rin) sit in the ceremonial lane above every melody note. */
+export const MUSIC_CUE_PRIORITY = 3;
 
 /** A registered voice's resources: its PCM (counted in `Music.bytes`) and its release (run by `dispose`). */
 export interface MusicVoiceMeta {
@@ -203,7 +210,6 @@ export class Music {
   private disposed = false;
   private baked = false;
   private bakeIndex = 0;
-  private settleGain = 1;
   private phraseActive: boolean | null = null;
   private airSig = "";
   private kento = 0;
@@ -272,7 +278,7 @@ export class Music {
       water ? water.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.waterHarp, destination: dest }) : null,
     { bytes: () => water?.bytes ?? 0, dispose: () => { water?.dispose(); } });
     this.registerVoice("struckBronze", (_a, at, hz, n, dest) =>
-      bronze ? bronze.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null,
+      bronze ? bronze.trigger(at, hz, n.dur, n.vel, { kind: "rin", pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null,
     { bytes: () => bronze?.bytes ?? 0, dispose: () => { bronze?.dispose(); } });
 
     if (!this.manual) this.timer = window.setInterval(() => this.tick(), TICK_MS);
@@ -280,6 +286,7 @@ export class Music {
 
   /** PCM held: every registered voice's (the baked silk roots, Phase 2B's banks) and the shared pink buffer. */
   get bytes(): number {
+    if (this.disposed) return 0;
     let b = this.pink ? MUSIC_PINK_BYTES : 0;
     for (const m of this.metas.values()) b += m.bytes?.() ?? 0;
     return b;
@@ -291,14 +298,6 @@ export class Music {
   set(partial: MusicStateInput): void {
     for (const [k, v] of Object.entries(partial)) if (v !== undefined) (this.raw as Record<string, unknown>)[k] = v;
     this.state = directorInput(this.raw);
-    const target = idleMusicGain(num(this.raw.attention, 1), num(this.raw.deepAttention, 1));
-    if (target !== this.settleGain) {
-      const rising = target > this.settleGain;
-      this.settleGain = target;
-      if (!this.disposed) {
-        retarget(this.musicOut.gain, this.masterGain * target, this.ac.currentTime, rising ? 2.0 : 8.0);
-      }
-    }
   }
 
   /** Phase 2B: more movements for the director. */
@@ -338,7 +337,7 @@ export class Music {
     const t = Math.max(at, this.ac.currentTime);
     try {
       const h = triggerOneThirdVoice(this.ac, t, destination ?? this.musicOut);
-      return this.admit(h, t, ONE_THIRD_SEC, 1, null);
+      return this.admit(h, t, ONE_THIRD_SEC, MUSIC_CUE_PRIORITY, null, "ceremonial");
     } catch { return null; }
   }
 
@@ -348,7 +347,7 @@ export class Music {
     const t = Math.max(at, this.ac.currentTime);
     try {
       const h = this.bronze.trigger(t, BONSHO_HZ, 22, vel, { kind: "bonsho", pan, destination: destination ?? this.musicOut });
-      return this.admit(h, t, 22, 1.5, null);
+      return this.admit(h, t, 22, MUSIC_CUE_PRIORITY, null, "ceremonial");
     } catch { return null; }
   }
 
@@ -367,7 +366,7 @@ export class Music {
       const h = this.bronze.trigger(t, freqHz, RIN_MAX_SEC, vel, {
         kind: "rin", pan, flageolet, destination: destination ?? this.musicOut,
       });
-      return this.admit(h, t, RIN_MAX_SEC, 1, null);
+      return this.admit(h, t, RIN_MAX_SEC, MUSIC_CUE_PRIORITY, null, "ceremonial");
     } catch { return null; }
   }
 
@@ -428,13 +427,14 @@ export class Music {
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     this.reed?.pause();
     // notes handed out ahead of the clock but not yet begun go back to the score: nothing sounds while paused,
-    // and a short pause resumes them on time (resume() rewinds the cursor to the clock)
+    // and a short pause resumes them on time (resume() rewinds the cursor to the clock). A cue scheduled ahead
+    // (a baren, the One Third, a bonshō, a rin: no note to requeue) is retracted, never fired late on resume.
     const now = this.ac.currentTime, back: ScheduledNote[] = [];
     for (const h of this.held) {
-      if (!h.note || h.note.t < now + MUSIC_LATE_SEC) continue;
+      if (h.scheduledAt < now + MUSIC_LATE_SEC) continue;
       this.release(h);
       this.held.delete(h);
-      back.push(h.note);
+      if (h.note) back.push(h.note);
     }
     this.director.requeue(back);
   }
@@ -482,16 +482,17 @@ export class Music {
 
   private tick(): void {
     if (!this.baked) {
-      try {
-        const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
-        const t0 = now();
-        while (this.bakeIndex < this.bakeQueue.length) {
-          const left = BAKE_SLICE_MS - (now() - t0);
-          if (left <= 0) break;
-          if (this.bakeQueue[this.bakeIndex]!.work(left)) this.bakeIndex++;
-        }
-        this.baked = this.bakeIndex >= this.bakeQueue.length;
-      } catch { this.baked = true; }
+      const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const t0 = now();
+      while (this.bakeIndex < this.bakeQueue.length) {
+        const left = BAKE_SLICE_MS - (now() - t0);
+        if (left <= 0) break;
+        // one failing bank (its live stand-in plays instead) never abandons the banks after it
+        let done: boolean;
+        try { done = this.bakeQueue[this.bakeIndex]!.work(left); } catch { done = true; }
+        if (done) this.bakeIndex++;
+      }
+      this.baked = this.bakeIndex >= this.bakeQueue.length;
     }
     this.step();
   }
@@ -505,15 +506,18 @@ export class Music {
     this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1, n);
   }
 
-  /** Into the shared pool's music lane; a voice the pool refuses is stopped at once. */
-  private admit(h: SynthVoice | null, at: number, dur: number, priority: number, note: ScheduledNote | null): SynthVoice | null {
+  /** Into the shared pool (the music lane unless told otherwise); a voice the pool refuses is stopped at once. */
+  private admit(
+    h: SynthVoice | null, at: number, dur: number, priority: number, note: ScheduledNote | null, lane: VoiceLane = "music",
+  ): SynthVoice | null {
     if (!h) return null;
     let pooled: Voice | null = null;
     const pool = this.options.voices;
     if (pool) {
       const own = h.source.onended;
       pooled = pool.admit({
-        lane: "music", priority, startedAt: at, expectedEnd: Math.max(h.stopAt, at + dur), gainNode: h.gain, nodes: h.nodes, source: h.source,
+        lane, priority, startedAt: at, expectedEnd: Math.max(h.stopAt, at + dur), gainNode: h.gain, nodes: h.nodes, source: h.source,
+        stop: (t) => h.stop(t),
       });
       if (!pooled) { h.stop(); return null; }
       // the pool claimed `onended`: run the voice's own release too
@@ -523,7 +527,7 @@ export class Music {
         poolEnded?.call(this, ev);
       };
     }
-    this.held.add({ handle: h, pooled, note });
+    this.held.add({ handle: h, pooled, note, scheduledAt: at });
     return h;
   }
 

@@ -206,6 +206,11 @@ export interface CellPick {
 
 /** The flute's weight among a phase's cells (it sighs about one note-on in ten). */
 export const FLUTE_WEIGHT = 1;
+/**
+ * How often the register seat's own voice may answer itself (instead of the strict silk ↔ tine call-and-response),
+ * so a seat's lean genuinely moves the voice share. Never the same cell twice in a row.
+ */
+export const PREFERRED_REPEAT_CHANCE = 0.35;
 
 export interface PickOptions {
   avoidVoice: VoiceId | null;
@@ -218,6 +223,10 @@ export interface PickOptions {
   resolveFinal?: boolean;
   /** Register-bag lean: multiplies a candidate voice's weight (default 1 for every voice). */
   voiceWeight?: (voice: VoiceId) => number;
+  /** The movement's forbidden falls (MovementSpec.forbidFalls): variants taking one are skipped. */
+  forbidFalls?: readonly (readonly [number, number])[];
+  /** The octave lean each cell will be compiled with (the register seat's), so admissibility judges that line. */
+  octaveBiasFor?: (cell: Cell) => number;
 }
 
 /**
@@ -236,12 +245,19 @@ export function pickCell(
   const scale = opts.scale;
   const okOf = (c: Cell): ((i: number) => boolean) | undefined => {
     if (!scale) return undefined;
-    const ok = admissibleVariants(c, scale, opts.finalRel ?? 0, !!opts.resolveFinal);
+    const ok = admissibleVariants(c, scale, opts.finalRel ?? 0, !!opts.resolveFinal, {
+      ...(opts.forbidFalls ? { forbidFalls: opts.forbidFalls } : {}),
+      octaveBias: opts.octaveBiasFor ? opts.octaveBiasFor(c) : 0,
+    });
     return (i) => ok[i] === true;
   };
   let pool = cells.filter((c) => c.voice !== "bambooFlute" || opts.allowFlute);
   if (pool.length === 0) pool = [...cells];
-  const answer = pool.filter((c) => c.voice !== opts.avoidVoice && c.id !== opts.avoidCell);
+  // the seat's own voice may answer itself now and then (a draw only when it is the voice to avoid)
+  const avoid = opts.avoidVoice;
+  const keepPreferred = avoid !== null && opts.voiceWeight !== undefined && opts.voiceWeight(avoid) > 1
+    && rng() < PREFERRED_REPEAT_CHANCE;
+  const answer = pool.filter((c) => (keepPreferred || c.voice !== avoid) && c.id !== opts.avoidCell);
   if (answer.length > 0) pool = answer;
   const fresh = pool.filter((c) => memory.available(movement, c.id, variantCount(c), t, okOf(c)) > 0);
   if (fresh.length > 0) pool = fresh;

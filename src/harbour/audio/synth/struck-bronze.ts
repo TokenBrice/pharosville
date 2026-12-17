@@ -13,6 +13,7 @@
 
 import { BUTTERWORTH_Q_DB, createHighpass, createLowpass } from "../engine/filters";
 import { streamRng } from "../engine/rng";
+import { ONE_THIRD_HZ } from "../music/music-clock";
 import { feltMalletGain, recursiveOsc } from "./kit";
 import { SILK_D3_HZ, armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
 import {
@@ -44,7 +45,8 @@ export const BONSHO_HUM_BEAT_HZ = 0.75;
 export const BONSHO_MAX_TAIL_SEC = 32;
 const BONSHO_HUM = 0.5, STANDIN = 0.6;
 
-export const ONE_THIRD_HZ = 1468.3;
+/** The One Third: the music clock's own constant (5 · D4 = 1468.3 Hz), never re-declared here. */
+export { ONE_THIRD_HZ };
 export const ONE_THIRD_BEAT_HZ = 0.7;
 export const ONE_THIRD_SEC = 6.5;
 
@@ -72,7 +74,7 @@ export function bonshoSynth(seed: number): Generator<void, Pcm> {
 }
 
 export interface StruckBronzeOptions {
-  /** "bonsho" (or any freqHz < 120): the temple bell; otherwise the rin. */
+  /** "bonsho" (or, when `kind` is omitted, any freqHz < 120): the temple bell; "rin" is always the rin. */
   readonly kind?: "rin" | "bonsho";
   /** Rin only: a soft, bodyless octave-up harmonic ping (Phase 3 anniversary). */
   readonly flageolet?: boolean;
@@ -88,7 +90,7 @@ export function createStruckBronzeBank(ac: BaseAudioContext, seed: number): Bake
     { sr: BONSHO_RATE, make: () => bonshoSynth(seed) },
   ];
   return bakedBank(ac, jobs, (bufs, start, freqHz, _dur, v, opts) => {
-    if (opts.kind === "bonsho" || freqHz < 120) {
+    if (opts.kind === "bonsho" || (opts.kind === undefined && freqHz < 120)) {
       let f = freqHz;
       while (f >= 120) f /= 2;
       const level = velocityGain(v) * BONSHO_GAIN_SCALE, buf = bufs[RIN_ROOTS.length];
@@ -96,14 +98,14 @@ export function createStruckBronzeBank(ac: BaseAudioContext, seed: number): Bake
       const tail = Math.min(Number.isFinite(opts.tailSec) && (opts.tailSec as number) > 0 ? (opts.tailSec as number) : 22, BONSHO_MAX_TAIL_SEC);
       const rate = f / BONSHO_HZ, end = start + Math.max(BONSHO_SEC / rate, tail), stopAt = end + 0.005;
       const lp = createLowpass(ac, Math.min(BONSHO_LP_HZ, ac.sampleRate * 0.45), BUTTERWORTH_Q_DB);
-      const out = fadeGain(ac, level, start, end, 0.15);
+      const out = fadeGain(ac, level, start, end, 0.15), pn = placedPanner(ac, opts.pan ?? 0, f);
       const hum = decayEnv(ac, start, 0.018, tail, BONSHO_HUM, start + 0.02), a = sine(ac, f), b = sine(ac, f + BONSHO_HUM_BEAT_HZ);
       a.connect(hum); b.connect(hum);
-      hum.connect(lp).connect(out).connect(opts.destination);
+      hum.connect(lp).connect(out).connect(pn).connect(opts.destination);
       const srcs: AudioScheduledSourceNode[] = [a, b];
       if (buf) { const s = bufferSource(ac, buf, rate); s.connect(lp); srcs.unshift(s); }
       for (const s of srcs) { s.start(start); s.stop(stopAt); }
-      return armOneShot(ac, srcs, [...srcs, hum, lp, out], out, stopAt);
+      return armOneShot(ac, srcs, [...srcs, hum, lp, out, pn], out, stopAt);
     }
     const fl = opts.flageolet === true, f = fl ? 2 * freqHz : freqHz;
     const level = velocityGain(v) * STRUCK_BRONZE_GAIN_SCALE * (fl ? 0.35 : 1);

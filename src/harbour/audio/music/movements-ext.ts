@@ -5,7 +5,8 @@
  * PURE: no Web Audio, no DOM. Degrees as in movements-core (0 = D, 2 = G, 3 = A, 5 = D an octave up). Silk and
  * tine carry the line; the marimba strikes single mallets, the warm bass anchors only on D, G and A (degrees
  * 0, 2, 3 and their lower octaves), the bamboo flute sighs about one note-on in ten. Snow Stillness never
- * authors the cliché semitone falls E♭→D or B♭→A.
+ * authors the cliché semitone falls E♭→D or B♭→A, and no variant that would sound one is admitted
+ * (`forbidFalls`); Bokashi Hour breathes a gentle phrase-arched rubato (`rubato`).
  */
 
 import type { Cell, MovementSpec, NoteToken, VoiceId } from "./score-kit";
@@ -200,6 +201,9 @@ const BH_KYU: readonly Cell[] = [
 
 // --- Snow Stillness · Open Fourths & Frost ---------------------------------------------------------------------
 
+/** The cliché "Japanese" semitone falls the winter mode would otherwise take: E♭→D and B♭→A. */
+const SS_FORBID_FALLS: readonly (readonly [number, number])[] = [[1, 0], [8, 7]];
+
 const SS_JO: readonly Cell[] = [
   c("ss-j-frost", T, 4, 0.44, [[3, 2], M, [5, 1.5], [null, 1], [3, 2.5], M, [0, 3]], [
     [[0, 2], M, [3, 1.5], [null, 1], [5, 2.5], M, [3, 3]],
@@ -264,10 +268,11 @@ export const EXT_MOVEMENTS: readonly MovementSpec[] = [
   },
   {
     id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"],
-    bpm: 56, maRangeSec: [4.5, 9.5], chapterSec: [180, 320], weight: 1, jo: BH_JO, ha: BH_HA, kyu: BH_KYU,
+    bpm: 56, maRangeSec: [4.5, 9.5], chapterSec: [180, 320], weight: 1, rubato: 0.06, jo: BH_JO, ha: BH_HA, kyu: BH_KYU,
   },
   {
     id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"],
-    bpm: 40, maRangeSec: [6.5, 13], chapterSec: [180, 300], weight: 1, jo: SS_JO, ha: SS_HA, kyu: SS_KYU,
+    bpm: 40, maRangeSec: [13, 22], chapterSec: [180, 300], weight: 1, forbidFalls: SS_FORBID_FALLS,
+    jo: SS_JO, ha: SS_HA, kyu: SS_KYU,
   },
 ];

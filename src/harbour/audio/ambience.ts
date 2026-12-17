@@ -260,11 +260,21 @@ const HORN_COOLDOWN = 25;
  * stationary. In dB.
  */
 export function settleDb(attention: number, t: number, phase = 0, deepAttention = 1): number {
-  const a = Math.max(0, Math.min(1, attention));
-  const d = Math.max(0, Math.min(1, deepAttention));
   const breath = 0.6 * Math.sin((2 * Math.PI * t) / 150 + phase) + 0.4 * Math.sin((2 * Math.PI * t) / 233 + 2.1 * phase + 1);
-  return -3 * (1 - a) - 3 * (1 - d) + 1.5 * breath;
+  return settleTierDb(attention, deepAttention) + 1.5 * breath;
 }
+
+/** The settle's two idle tiers alone (dB, without the breath): 0, −3 or −6 (and anything between). */
+export function settleTierDb(attention: number, deepAttention = 1): number {
+  const a = Math.max(0, Math.min(1, Number.isFinite(attention) ? attention : 1));
+  const d = Math.max(0, Math.min(1, Number.isFinite(deepAttention) ? deepAttention : 1));
+  return -3 * (1 - a) - 3 * (1 - d) + 0;   // + 0: full attention is +0 dB, never −0
+}
+
+/** The settle's glide: any input blooms it back (τ 2 s), an idle tier tapers it slowly (τ 8 s), the breath 0.5 s. */
+export const SETTLE_RISE_TAU_SEC = 2.0;
+export const SETTLE_FALL_TAU_SEC = 8.0;
+export const SETTLE_BREATH_TAU_SEC = 0.5;
 
 /** 0 → 1 over [a, b], 1 until c, → 0 over [c, d] (hours). */
 const trap = (h: number, a: number, b: number, c: number, d: number) =>
@@ -410,7 +420,12 @@ export class Ambience {
   private readonly breathPhase: number;
   private readonly aims = new Map<AudioParam, number>();
   private attnAim = -1;
-  private settleTarget = -1;
+  /** The music bus's settle trim as it glides (the graph's own glide is 0.5 s: the taper is shaped here). */
+  private attnLevel = -1;
+  /** The breath-free settle tier (dB) last stepped, and the tier glide held until `tierUntil`. */
+  private tierDb: number | null = null;
+  private tierTau = SETTLE_BREATH_TAU_SEC;
+  private tierUntil = -Infinity;
   private moodKey = "";
   private snowAim = -1;
   /** the eaves' wetness: a leaky integrator of the rendered rain (rise τ 8 s, decay τ 45 s) */
@@ -747,13 +762,22 @@ export class Ambience {
     const near = clamp01(1 - zoom);
     const s = I.seaAvailable ? clamp01((I.sea[0] - 0.1) / 0.75) : 0;
     // the settle: the mix eases down and thins after a few idle minutes, then a further 3 dB after ten to twenty
-    // minutes; any input brings it back with a ~2 s bloom (tau 2.0 s), settling slowly (tau 8.0 s) when falling
-    const att = clamp01(I.attention), thin = settleRate(att);
-    const settle = dbToGain(settleDb(att, now, this.breathPhase, clamp01(I.deepAttention)));
-    const settleTau = this.settleTarget >= 0 && settle > this.settleTarget ? 2.0 : (att > 0.99 ? 0.5 : 2);
-    this.settleTarget = settle;
+    // minutes. Only the breath-free TIER steers the glide: any input brings it back with a ~2 s bloom (τ 2.0 s),
+    // an idle tier tapers slowly (τ 8.0 s), and the ±1.5 dB breath alone moves at 0.5 s. The same settle reaches
+    // the music once, through the graph's music-bus trim (the music applies no idle cut of its own).
+    const att = clamp01(I.attention), thin = settleRate(att), deep = clamp01(I.deepAttention);
+    const tier = settleTierDb(att, deep);
+    if (this.tierDb === null) this.tierDb = tier;
+    else if (Math.abs(tier - this.tierDb) > 1e-6) {
+      this.tierTau = tier > this.tierDb ? SETTLE_RISE_TAU_SEC : SETTLE_FALL_TAU_SEC;
+      this.tierUntil = now + 3 * this.tierTau;
+      this.tierDb = tier;
+    }
+    const settleTau = now < this.tierUntil ? this.tierTau : SETTLE_BREATH_TAU_SEC;
+    const settle = dbToGain(settleDb(att, now, this.breathPhase, deep));
     this.aim(this.ambIn.gain, settle, settleTau);
-    if (Math.abs(settle - this.attnAim) > 0.01) { this.attnAim = settle; graph.setAttention(settle, now); }
+    this.attnLevel = this.attnLevel < 0 ? settle : this.attnLevel + (settle - this.attnLevel) * (1 - Math.exp(-dt / settleTau));
+    if (Math.abs(this.attnLevel - this.attnAim) > 0.004) { this.attnAim = this.attnLevel; graph.setAttention(this.attnLevel, now); }
     // altitude: from the overview the quay's detail falls away
     const alt = clamp01((zoom - 0.8) / 0.2), point = 1 - 0.5 * alt;
 

@@ -1,6 +1,6 @@
 /**
  * Layer C: grounded counter-gestures between the phrases — koi-lagoon ripples on the water harp (more of them
- * near the Stroll Garden) and sparse silk harmonics — as a Poisson stream that thins under the melody and
+ * near the Stroll Garden) and sparse silk harmonics (written D4–A5, sounding D5–A6) — as a Poisson stream that thins under the melody and
  * carries the room across silent valleys.
  *
  * PURE: no Web Audio, no DOM. Deterministic from the seed and the poll windows.
@@ -32,6 +32,13 @@ export const LAYER_C_RATE = 0.085;
 export const LAYER_C_PHASE_RATE: Readonly<Record<FramePhase, number>> = { ma: 1, jo: 0.3, ha: 0.3, kyu: 0.3, valley: 1.4 };
 /** A poll this far past the last one starts fresh (no catch-up burst). */
 export const LAYER_C_JUMP_SEC = 30;
+/** The water harp's ripples (MIDI, sounding). */
+export const LAYER_C_WATER_RANGE: readonly [number, number] = [74, 86];
+/**
+ * The silk harmonics' WRITTEN range: the silk's "h" ornament sounds an octave up, so D4–A5 written rings D5–A6
+ * (74–93), never past the harmonic ceiling.
+ */
+export const LAYER_C_HARM_RANGE: readonly [number, number] = [62, 81];
 
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
 const fold = (m: number, lo: number, hi: number): number => {
@@ -60,7 +67,11 @@ export class LayerCPlanner {
   }
 
   poll(fromSec: number, toSec: number, ctx: LayerCContext): ScheduledNote[] {
-    if (this.cursor === null || fromSec - this.cursor > LAYER_C_JUMP_SEC || this.cursor > toSec) this.cursor = fromSec;
+    // an empty window, or one already planned (a requeued lookahead after a short pause): nothing new, and no
+    // draw from the stream, so a pause never shifts what follows
+    if (!(toSec > fromSec)) return [];
+    if (this.cursor !== null && this.cursor >= toSec && fromSec - this.cursor <= LAYER_C_JUMP_SEC) return [];
+    if (this.cursor === null || fromSec - this.cursor > LAYER_C_JUMP_SEC) this.cursor = fromSec;
     const out: ScheduledNote[] = [];
     const rate = this.rate(ctx);
     if (rate > 0) {
@@ -94,7 +105,7 @@ export class LayerCPlanner {
       for (let i = 0; i < n; i++) {
         if (i > 0) at += 0.18 + r() * 0.44;
         out.push({
-          t: at, dur: 0.9, voice: "waterHarp", midi: this.pitch(74, 86, ctx, r() < 0.5), vel: (0.18 + r() * 0.1) * ctx.velScale,
+          t: at, dur: 0.9, voice: "waterHarp", midi: this.pitch(LAYER_C_WATER_RANGE[0], LAYER_C_WATER_RANGE[1], ctx, r() < 0.5), vel: (0.18 + r() * 0.1) * ctx.velScale,
           pan: Math.max(-1, Math.min(1, pan + (r() - 0.5) * 0.28)), isForeground: false, movement, cellId: "layer-c-water",
         });
       }
@@ -104,7 +115,7 @@ export class LayerCPlanner {
       for (let i = 0; i < n; i++) {
         if (i > 0) at += 0.9 + r() * 0.9;
         out.push({
-          t: at, dur: 2.2, voice: "silkPluck", midi: this.pitch(74, 93, ctx, false), vel: (0.14 + r() * 0.08) * ctx.velScale,
+          t: at, dur: 2.2, voice: "silkPluck", midi: this.pitch(LAYER_C_HARM_RANGE[0], LAYER_C_HARM_RANGE[1], ctx, false), vel: (0.14 + r() * 0.08) * ctx.velScale,
           orn: "h", pan: -0.42 + r() * 0.24, isForeground: false, movement, cellId: "layer-c-harm",
         });
       }

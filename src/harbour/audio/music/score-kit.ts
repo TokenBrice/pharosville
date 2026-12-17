@@ -54,6 +54,13 @@ export interface MovementSpec {
   chapterSec: readonly [number, number];
   weight: number;
   rainOnly?: boolean;
+  /**
+   * Falls the movement never sounds between consecutive notes of a line: `[from, to]` pitch classes (semitones
+   * above D), e.g. `[1, 0]` E♭→D and `[8, 7]` B♭→A. Variants whose compiled line holds one are not admissible.
+   */
+  forbidFalls?: readonly (readonly [number, number])[];
+  /** Phrase-arched rubato depth (0 = strict tempo): brisker mid-phrase, broadening into ma and the final note. */
+  rubato?: number;
   jo: readonly Cell[];
   ha: readonly Cell[];
   kyu: readonly Cell[];
@@ -258,6 +265,26 @@ export interface CompileOptions {
   landingAt?: number | null;
   velScale?: number;
   rng?: Rng;
+  /** Octave lean of the cell (the register seat's): added to its base octave, then folded into the voice's range. */
+  octaveBias?: number;
+  /** Phrase-arched rubato depth (MovementSpec.rubato); deterministic from the token index (no RNG drawn). */
+  rubato?: number;
+}
+
+/**
+ * The phrase arch's beat stretch for token `i` of `tokens` at rubato depth `r`: broad at the phrase's edges and
+ * brisker through its middle (1 + r·cos 2πx), and a further +r on the note that leans into a ma or closes the cell.
+ * 1 everywhere when `r` is 0.
+ */
+export function rubatoScale(tokens: readonly NoteToken[], i: number, r: number): number {
+  if (!(r > 0)) return 1;
+  const n = tokens.length;
+  const x = n > 1 ? i / (n - 1) : 0;
+  let f = 1 + r * Math.cos(2 * Math.PI * x);
+  const next = tokens[i + 1];
+  const last = tokens.slice(i + 1).every((tok) => tok[0] === null);
+  if (tokens[i][0] !== null && (last || (next !== undefined && next[0] === null && next[2] === "ma"))) f += r;
+  return f;
 }
 
 export interface CompiledCell {
@@ -355,7 +382,9 @@ export function compileCellDetailed(
 ): CompiledCell {
   const tokens = resolveVariant(cell, variantIdx);
   const spb = (60 / bpm) * (options.ritard ?? 1);
-  const base = 12 * (cell.baseOctave + 1) + 2;
+  const bias = Number.isFinite(options.octaveBias) ? Math.round(options.octaveBias as number) : 0;
+  const base = 12 * (cell.baseOctave + bias + 1) + 2;
+  const rubato = Math.max(0, Math.min(0.3, Number.isFinite(options.rubato) ? (options.rubato as number) : 0));
   const rng = options.rng;
   const jitter = (amount: number): number => (rng ? (rng() - 0.5) * amount : 0);
   const velScale = options.velScale ?? 1;
@@ -385,14 +414,15 @@ export function compileCellDetailed(
 
   for (let i = 0; i < tokens.length; i++) {
     const [deg, beats, mark] = tokens[i];
+    const beatSec = spb * rubatoScale(tokens, i, rubato);
     if (deg === null) {
-      t += mark === "ma" ? beats * options.maSec : beats * spb;
+      t += mark === "ma" ? beats * options.maSec : beats * beatSec;
       endSec = Math.max(endSec, t);
       continue;
     }
     const orn: Ornament | undefined = mark === "ma" ? undefined : mark;
     const midi = midis[i] as number;
-    let dur = beats * spb;
+    let dur = beats * beatSec;
     const landing = i === landingIdx;
     if (landing) {
       if (options.landingAt !== undefined && options.landingAt !== null && options.landingAt > t) t = options.landingAt;
@@ -415,7 +445,7 @@ export function compileCellDetailed(
     } else {
       push(t, dur, midi, vel, orn);
     }
-    t += landing ? dur : beats * spb;
+    t += landing ? dur : beats * beatSec;
     endSec = Math.max(endSec, t);
   }
   return { notes, endSec, landingT, line };
@@ -428,25 +458,51 @@ export function maxLeap(line: readonly number[]): number {
   return m;
 }
 
+/** How many of a line's consecutive steps fall along one of `falls` (`[from, to]` pitch classes, rel D). */
+export function bannedFalls(line: readonly number[], falls: readonly (readonly [number, number])[] | undefined): number {
+  if (!falls || falls.length === 0) return 0;
+  let n = 0;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1], b = line[i];
+    if (b >= a) continue;
+    const ra = relOfMidi(a), rb = relOfMidi(b);
+    if (falls.some(([f, g]) => ((f % 12) + 12) % 12 === ra && ((g % 12) + 12) % 12 === rb)) n++;
+  }
+  return n;
+}
+
 const ADMISSIBLE = new WeakMap<Cell, Map<string, boolean[]>>();
+
+/** Optional constraints on which variants are admissible (beyond the leap law). */
+export interface AdmissibleOptions {
+  /** Falls the line may never take (MovementSpec.forbidFalls). */
+  forbidFalls?: readonly (readonly [number, number])[];
+  /** The cell's octave lean (a register seat's): the line is judged where it will actually sound. */
+  octaveBias?: number;
+}
 
 /**
  * Which of a cell's variants keep their melodic line within MAX_MELODIC_LEAP over `scale` (and, for kyu, with the
- * landing on `finalRel`). Cached per cell, scale and final. The canonical variant 0 is authored to always pass.
+ * landing on `finalRel`), never taking a forbidden fall. Cached per cell, scale, final and constraints. The
+ * canonical variant 0 is authored to always pass.
  */
-export function admissibleVariants(cell: Cell, scale: readonly number[], finalRel: FinalRel, resolveFinal: boolean): readonly boolean[] {
+export function admissibleVariants(
+  cell: Cell, scale: readonly number[], finalRel: FinalRel, resolveFinal: boolean, options: AdmissibleOptions = {},
+): readonly boolean[] {
   let byKey = ADMISSIBLE.get(cell);
   if (!byKey) {
     byKey = new Map();
     ADMISSIBLE.set(cell, byKey);
   }
-  const key = `${scale.join(",")}|${finalRel}|${resolveFinal ? 1 : 0}`;
+  const falls = options.forbidFalls ?? [];
+  const bias = Number.isFinite(options.octaveBias) ? Math.round(options.octaveBias as number) : 0;
+  const key = `${scale.join(",")}|${finalRel}|${resolveFinal ? 1 : 0}|${bias}|${falls.map((f) => f.join(">")).join(",")}`;
   let ok = byKey.get(key);
   if (!ok) {
     ok = [];
     for (let i = 0; i < variantCount(cell); i++) {
-      const c = compileCellDetailed(cell, i, 0, 60, scale, finalRel, { movement: "", maSec: 1, resolveFinal });
-      ok.push(maxLeap(c.line) <= MAX_MELODIC_LEAP);
+      const c = compileCellDetailed(cell, i, 0, 60, scale, finalRel, { movement: "", maSec: 1, resolveFinal, octaveBias: bias });
+      ok.push(maxLeap(c.line) <= MAX_MELODIC_LEAP && bannedFalls(c.line, falls) === 0);
     }
     byKey.set(key, ok);
   }

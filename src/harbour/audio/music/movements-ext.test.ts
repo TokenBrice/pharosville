@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { LayerCPlanner, type LayerCContext } from "./layer-c";
+import { daySeed, directorInput } from "../music";
+import { LAYER_C_HARM_RANGE, LayerCPlanner, type LayerCContext } from "./layer-c";
 import { CORE_MOVEMENTS } from "./movements-core";
 import { EXT_MOVEMENTS } from "./movements-ext";
 import {
@@ -15,10 +16,14 @@ import {
   type MoodId,
 } from "./music-clock";
 import { MusicDirector, type CellPlay, type DirectorInput } from "./music-director";
-import { REGISTER_COOLDOWN, REGISTER_SEATS, RegisterBag, voiceWeightForSeat } from "./register-bag";
+import { octaveBiasForSeat, REGISTER_COOLDOWN, REGISTER_SEATS, RegisterBag, voiceWeightForSeat } from "./register-bag";
+import { MUSIC_POLYPHONY } from "./sequencer";
 import {
   admissibleVariants,
+  bannedFalls,
   compileCellDetailed,
+  LEAD_CEILING_MIDI,
+  rubatoScale,
   MAX_LANDING_APPROACH,
   MAX_MELODIC_LEAP,
   maxLeap,
@@ -31,13 +36,14 @@ const isFSharpOrF = (m: number): boolean => m % 12 === 5 || m % 12 === 6;
 
 describe("extended movements: authoring", () => {
   it("declares the four movements' metadata", () => {
-    const meta = EXT_MOVEMENTS.map(({ id, title, subtitle, moods, bpm, maRangeSec, chapterSec, weight, rainOnly }) =>
-      ({ id, title, subtitle, moods, bpm, maRangeSec, chapterSec, weight, rainOnly }));
+    const meta = EXT_MOVEMENTS.map(({ id, title, subtitle, moods, bpm, maRangeSec, chapterSec, weight, rainOnly, forbidFalls, rubato }) =>
+      ({ id, title, subtitle, moods, bpm, maRangeSec, chapterSec, weight, rainOnly, forbidFalls, rubato }));
+    const none = { rainOnly: undefined, forbidFalls: undefined, rubato: undefined };
     expect(meta).toEqual([
-      { id: "pine-wind-mole", title: "Pine Wind on the Mole", subtitle: "Single-Mallet 5/4", moods: ["dawn", "noon"], bpm: 64, maRangeSec: [3.8, 7.5], chapterSec: [180, 300], weight: 1, rainOnly: undefined },
-      { id: "eight-ports", title: "Eight Ports", subtitle: "Midday 6/8", moods: ["noon"], bpm: 70, maRangeSec: [4.2, 8.2], chapterSec: [180, 320], weight: 1, rainOnly: undefined },
-      { id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"], bpm: 56, maRangeSec: [4.5, 9.5], chapterSec: [180, 320], weight: 1, rainOnly: undefined },
-      { id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"], bpm: 40, maRangeSec: [6.5, 13], chapterSec: [180, 300], weight: 1, rainOnly: undefined },
+      { id: "pine-wind-mole", title: "Pine Wind on the Mole", subtitle: "Single-Mallet 5/4", moods: ["dawn", "noon"], bpm: 64, maRangeSec: [3.8, 7.5], chapterSec: [180, 300], weight: 1, ...none },
+      { id: "eight-ports", title: "Eight Ports", subtitle: "Midday 6/8", moods: ["noon"], bpm: 70, maRangeSec: [4.2, 8.2], chapterSec: [180, 320], weight: 1, ...none },
+      { id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"], bpm: 56, maRangeSec: [4.5, 9.5], chapterSec: [180, 320], weight: 1, ...none, rubato: 0.06 },
+      { id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"], bpm: 40, maRangeSec: [13, 22], chapterSec: [180, 300], weight: 1, ...none, forbidFalls: [[1, 0], [8, 7]] },
     ]);
     const ids = ALL.flatMap((m) => [...m.jo, ...m.ha, ...m.kyu].map((c) => c.id));
     expect(new Set(ids).size).toBe(ids.length);
@@ -91,7 +97,7 @@ describe("extended movements: authoring", () => {
             for (const f of MODE_FINALS[mood]) {
               const resolve = phase === "kyu";
               const scale = MODE_SCALES[mood];
-              const ok = admissibleVariants(c, scale, f, resolve);
+              const ok = admissibleVariants(c, scale, f, resolve, m.forbidFalls ? { forbidFalls: m.forbidFalls } : {});
               expect(ok[0], `${c.id} v0 in ${mood}/${f}`).toBe(true);
               expect(ok.filter(Boolean).length, `${c.id} in ${mood}/${f}`).toBeGreaterThanOrEqual(5);
               for (let v = 0; v < variantCount(c); v++) {
@@ -108,7 +114,10 @@ describe("extended movements: authoring", () => {
                   expect(prev - home).not.toBe(1);
                   expect(relOfMidi(home)).toBe(f);
                 }
-                if (ok[v]) expect(maxLeap(line)).toBeLessThanOrEqual(MAX_MELODIC_LEAP);
+                if (ok[v]) {
+                  expect(maxLeap(line)).toBeLessThanOrEqual(MAX_MELODIC_LEAP);
+                  expect(bannedFalls(line, m.forbidFalls), `${c.id}#${v} ${mood}/${f}`).toBe(0);
+                }
               }
             }
           }
@@ -116,6 +125,99 @@ describe("extended movements: authoring", () => {
       }
     }
     expect(lines).toBeGreaterThan(10000);
+  });
+
+  it("Snow Stillness never sounds E♭→D or B♭→A: every admissible compiled line, at every seat's octave lean, ≥ 5 variants and v0", () => {
+    const snow = EXT_MOVEMENTS.find((m) => m.id === "snow-stillness")!;
+    expect(bannedFalls([63, 62, 70, 69], snow.forbidFalls)).toBe(2);                 // E♭4→D4, B♭4→A4
+    expect(bannedFalls([62, 63, 69, 70, 74, 62, 70, 74], snow.forbidFalls)).toBe(0);  // rises and other falls pass
+    let lines = 0;
+    for (const phase of ["jo", "ha", "kyu"] as const) {
+      for (const c of snow[phase]) {
+        for (const mood of MOODS) {
+          for (const f of MODE_FINALS[mood]) {
+            for (const bias of [-1, 0, 1]) {
+              const resolve = phase === "kyu";
+              const ok = admissibleVariants(c, MODE_SCALES[mood], f, resolve, { forbidFalls: snow.forbidFalls!, octaveBias: bias });
+              expect(ok[0], `${c.id} v0 ${mood}/${f} bias ${bias}`).toBe(true);
+              expect(ok.filter(Boolean).length, `${c.id} ${mood}/${f} bias ${bias}`).toBeGreaterThanOrEqual(5);
+              for (let v = 0; v < ok.length; v++) {
+                if (!ok[v]) continue;
+                const { line } = compileCellDetailed(c, v, 0, snow.bpm, MODE_SCALES[mood], f, {
+                  movement: snow.id, maSec: 1, resolveFinal: resolve, octaveBias: bias,
+                });
+                expect(bannedFalls(line, snow.forbidFalls), `${c.id}#${v} ${mood}/${f} bias ${bias}`).toBe(0);
+                lines++;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(lines).toBeGreaterThan(3000);
+  });
+
+  it("every cell keeps v0 and ≥ 5 admissible variants at its register seat's octave lean, never past A5", () => {
+    for (const m of ALL) {
+      for (const phase of ["jo", "ha", "kyu"] as const) {
+        for (const c of m[phase]) {
+          for (const seat of REGISTER_SEATS) {
+            const bias = octaveBiasForSeat(c.voice, seat);
+            for (const mood of MOODS) {
+              for (const f of MODE_FINALS[mood]) {
+                const ok = admissibleVariants(c, MODE_SCALES[mood], f, phase === "kyu", { ...(m.forbidFalls ? { forbidFalls: m.forbidFalls } : {}), octaveBias: bias });
+                expect(ok[0], `${c.id} ${seat.id} ${mood}/${f}`).toBe(true);
+                expect(ok.filter(Boolean).length, `${c.id} ${seat.id} ${mood}/${f}`).toBeGreaterThanOrEqual(5);
+                for (const n of compileCellDetailed(c, 0, 0, m.bpm, MODE_SCALES[mood], f, { movement: m.id, maSec: 1, resolveFinal: phase === "kyu", octaveBias: bias }).notes) {
+                  if (n.orn !== "h") expect(n.midi, `${c.id} ${seat.id}`).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
+                  expect(n.midi, `${c.id} ${seat.id}`).toBeGreaterThanOrEqual(c.voice === "bambooFlute" ? 62 : 43);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("Bokashi Hour breathes a deterministic phrase-arched rubato: brisker mid-phrase, broader into ma and the final note", () => {
+    const bh = EXT_MOVEMENTS.find((m) => m.id === "bokashi-hour")!;
+    expect(bh.rubato).toBe(0.06);
+    // each note's beat length against the strict tempo's (the same notes, in the same order)
+    const ratios = (rubato: number): number[] => {
+      const out: number[] = [];
+      for (const c of [...bh.jo, ...bh.ha]) {
+        for (let v = 0; v < 1 + (c.variants?.length ?? 0); v++) {
+          const strict = compileCellDetailed(c, v, 0, bh.bpm, MODE_SCALES.dusk, 0, { movement: bh.id, maSec: 2 }).notes;
+          const free = compileCellDetailed(c, v, 0, bh.bpm, MODE_SCALES.dusk, 0, { movement: bh.id, maSec: 2, rubato }).notes;
+          expect(free.map((n) => n.midi)).toEqual(strict.map((n) => n.midi));
+          free.forEach((n, i) => out.push(n.dur / strict[i]!.dur));
+        }
+      }
+      return out;
+    };
+    const strict = ratios(0), rubato = ratios(bh.rubato!);
+    for (const r of strict) expect(r).toBeCloseTo(1, 9);
+    const mean = rubato.reduce((a, b) => a + b, 0) / rubato.length;
+    const sd = Math.sqrt(rubato.reduce((a, b) => a + (b - mean) ** 2, 0) / rubato.length);
+    expect(sd).toBeGreaterThan(0.03);                       // a strict tempo's IOI spread is 0
+    expect(Math.min(...rubato)).toBeGreaterThanOrEqual(1 - 0.06 - 1e-9);
+    expect(Math.max(...rubato)).toBeLessThanOrEqual(1 + 0.12 + 1e-9);
+    expect(Math.abs(mean - 1)).toBeLessThan(0.06);
+    // the arch itself: the middle of a phrase is brisker than its edges; the note into a ma and the last broaden
+    const tok = bh.jo[0]!.tokens;
+    const mid = Math.floor((tok.length - 1) / 2);
+    expect(rubatoScale(tok, mid, 0.06)).toBeLessThan(1);
+    expect(rubatoScale(tok, 0, 0.06)).toBeGreaterThan(1);
+    expect(rubatoScale(tok, tok.length - 1, 0.06)).toBeCloseTo(1 + 0.06 + 0.06, 9);
+    const intoMa = tok.findIndex((t, i) => t[0] !== null && tok[i + 1]?.[2] === "ma");
+    const arch = 1 + 0.06 * Math.cos((2 * Math.PI * intoMa) / (tok.length - 1));
+    expect(intoMa).toBeGreaterThan(0);
+    expect(rubatoScale(tok, intoMa, 0.06) - arch).toBeCloseTo(0.06, 9);
+    expect(rubatoScale(tok, 3, 0)).toBe(1);
+    // deterministic (no RNG drawn), so a cell compiles the same twice
+    const a = compileCellDetailed(bh.ha[0]!, 3, 10, bh.bpm, MODE_SCALES.dusk, 5, { movement: bh.id, maSec: 3, rubato: 0.06 });
+    expect(compileCellDetailed(bh.ha[0]!, 3, 10, bh.bpm, MODE_SCALES.dusk, 5, { movement: bh.id, maSec: 3, rubato: 0.06 })).toEqual(a);
   });
 });
 
@@ -319,8 +421,11 @@ describe("Layer C: grounded counter-gestures", () => {
           expect(n.voice).toBe("silkPluck");
           expect(n.orn).toBe("h");
           expect(n.cellId).toBe("layer-c-harm");
-          expect(n.midi).toBeGreaterThanOrEqual(74);
-          expect(n.midi).toBeLessThanOrEqual(93);
+          // written D4–A5: the harmonic ("h") sounds an octave up, D5–A6
+          expect(n.midi).toBeGreaterThanOrEqual(LAYER_C_HARM_RANGE[0]);
+          expect(n.midi).toBeLessThanOrEqual(LAYER_C_HARM_RANGE[1]);
+          expect(n.midi + 12).toBeGreaterThanOrEqual(74);
+          expect(n.midi + 12).toBeLessThanOrEqual(93);
         }
         for (const av of [50, 57, 64]) expect([1, 11], `${n.midi} rubs ${av}`).not.toContain((((n.midi - av) % 12) + 12) % 12);
       }
@@ -367,6 +472,21 @@ describe("Layer C: grounded counter-gestures", () => {
     const r = p.poll(6000, 6001.5, ctx);
     for (const n of r) expect(n.t).toBeGreaterThanOrEqual(6000);
   });
+
+  it("an empty or already-planned window draws nothing from its stream (a pause never shifts what follows)", () => {
+    const ctx: LayerCContext = { frame: frame("valley"), attention: 1, reduced: false, velScale: 1 };
+    const a = new LayerCPlanner(9), b = new LayerCPlanner(9);
+    const outA: ScheduledNote[] = [], outB: ScheduledNote[] = [];
+    for (let t = 0; t < 600; t += 1.5) {
+      outA.push(...a.poll(t, t + 1.5, ctx));
+      outB.push(...b.poll(t, t + 1.5, ctx));
+      // b re-polls the window it already planned (a requeued lookahead), and an empty one
+      expect(b.poll(t, t + 1.5, ctx)).toEqual([]);
+      expect(b.poll(t + 1.5, t + 1.5, ctx)).toEqual([]);
+      expect(b.poll(t + 0.5, t + 1, ctx)).toEqual([]);
+    }
+    expect(outB).toEqual(outA);
+  });
 });
 
 // --- Register bag -------------------------------------------------------------------------------------------------
@@ -396,5 +516,187 @@ describe("register bag", () => {
     const seat = REGISTER_SEATS[0];
     expect(voiceWeightForSeat("silkPluck", seat)).toBe(1.35);
     for (const v of ["feltTine", "bambooFlute", "warmBass", "woodMarimba"] as const) expect(voiceWeightForSeat(v, seat)).toBe(1);
+  });
+});
+
+// --- the whole score with Layer C: 4 seeds × 8 h, every season ----------------------------------------------------
+
+/** The score simulation's world: the hour moves, rain every 50 min, stale data from 2.5 to 2.67 h. */
+function worldAt(t: number, startHour: number, seasons: readonly [number, number, number, number]): DirectorInput {
+  const hour = (startHour + t / 3600) % 24;
+  const rainy = t % 3000 >= 2400;
+  const stale = t >= 9000 && t < 9600;
+  return directorInput({
+    hour, night: hour >= 20 || hour < 5 ? 1 : 0, seasons, storm: rainy ? 0.5 : 0.05, rain: rainy ? 0.4 : 0, snow: 0,
+    fog: stale ? 0.5 : 0, attention: (Math.floor(t / 900) % 3) === 2 ? 0.2 : 1, dewsKnown: true, psiLit: true, stale,
+  });
+}
+
+interface FullRun {
+  name: string;
+  notes: ScheduledNote[];
+  plays: CellPlay[];
+  /** The movement playing each second. */
+  movementAt: (string | null)[];
+  offScale: number;
+  rubs: number;
+  stale: number;
+}
+
+const FULL_HOURS = 8;
+const FULL: { name: string; date: Date; seasons: readonly [number, number, number, number]; start: number }[] = [
+  { name: "2026-01-04 summer 07:00", date: new Date(2026, 0, 4, 12), seasons: [0, 1, 0, 0], start: 7 },
+  { name: "2026-01-02 spring 14:00", date: new Date(2026, 0, 2, 12), seasons: [1, 0, 0, 0], start: 14 },
+  { name: "2026-01-03 autumn 07:00", date: new Date(2026, 0, 3, 12), seasons: [0, 0, 1, 0], start: 7 },
+  { name: "2026-02-06 winter 14:00", date: new Date(2026, 1, 6, 12), seasons: [0, 0, 0, 1], start: 14 },
+];
+
+function fullRun(seed: number, inputAt: (t: number) => DirectorInput, seconds: number, name: string): FullRun {
+  const plays: CellPlay[] = [];
+  const d = new MusicDirector(seed, ALL, { onCell: (p) => plays.push(p), layerC: true });
+  const notes: ScheduledNote[] = [];
+  const movementAt: (string | null)[] = [];
+  let offScale = 0, rubs = 0, stale = 0;
+  for (let t = 0; t < seconds; t += 1) {
+    const r = d.poll(t, t + 1, inputAt(t));
+    movementAt.push(d.movementAt(t));
+    for (const n of r.notes) {
+      notes.push(n);
+      if (!d.scaleAt(n.t).includes(relOfMidi(n.midi)) || !ALLOWED_MIDI_PCS.includes(n.midi % 12)) offScale++;
+      if (!n.cellId.startsWith("layer-c-")) continue;
+      for (const a of r.air.midis) if ([1, 11].includes((((n.midi - a) % 12) + 12) % 12)) rubs++;
+      if (n.movement !== d.movementAt(n.t)) stale++;
+    }
+  }
+  return { name, notes, plays, movementAt, offScale, rubs, stale };
+}
+
+function peakVoices(notes: readonly ScheduledNote[]): number {
+  const ev: [number, number][] = [];
+  for (const n of notes) if (n.voice !== "baren") ev.push([n.t, 1], [n.t + n.dur, -1]);
+  ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let k = 0, peak = 0;
+  for (const [, d] of ev) { k += d; peak = Math.max(peak, k); }
+  return peak;
+}
+
+/** Per movement: the share of its seconds (quarter-second resolution) free of Layer B (and, with `c`, of Layer C). */
+function maByMovement(runs: readonly FullRun[], withC: boolean): Map<string, number> {
+  const acc = new Map<string, [number, number]>();
+  for (const r of runs) {
+    const H = r.movementAt.length, cov = new Uint8Array(H * 4);
+    for (const n of r.notes) {
+      if (!n.isForeground && !(withC && n.cellId.startsWith("layer-c-"))) continue;
+      for (let i = Math.max(0, Math.floor(n.t * 4)); i < Math.min(H * 4, Math.ceil((n.t + n.dur) * 4)); i++) cov[i] = 1;
+    }
+    for (let i = 0; i < H * 4; i++) {
+      const mv = r.movementAt[i >> 2];
+      if (!mv) continue;
+      const a = acc.get(mv) ?? [0, 0];
+      a[0] += cov[i] ? 0 : 1;
+      a[1]++;
+      acc.set(mv, a);
+    }
+  }
+  return new Map([...acc].map(([k, [free, all]]) => [k, free / all]));
+}
+
+describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, stale data", () => {
+  const runs = FULL.map((s) => fullRun(daySeed(s.date), (t) => worldAt(t, s.start, s.seasons), FULL_HOURS * 3600, s.name));
+
+  it("never leaves the scale, never sounds F or F♯, never rubs the air with Layer C, never plays a stale movement", () => {
+    for (const r of runs) {
+      expect(r.offScale, r.name).toBe(0);
+      expect(r.notes.filter((n) => isFSharpOrF(n.midi)), r.name).toHaveLength(0);
+      expect(r.rubs, r.name).toBe(0);
+      expect(r.stale, r.name).toBe(0);
+      const harm = r.notes.filter((n) => n.cellId === "layer-c-harm");
+      expect(harm.length, r.name).toBeGreaterThan(0);
+      for (const n of harm) { expect(n.midi + 12).toBeGreaterThanOrEqual(74); expect(n.midi + 12).toBeLessThanOrEqual(93); }
+    }
+  });
+
+  it(`never rings more than MUSIC_POLYPHONY (${MUSIC_POLYPHONY}) pitched voices at once, 2026-02-06 included`, () => {
+    for (const r of runs) expect(peakVoices(r.notes), r.name).toBeLessThanOrEqual(MUSIC_POLYPHONY);
+  });
+
+  it("keeps silk + tine ≥ 70 % and the flute at 5–15 % of the foreground in EVERY complete hour", () => {
+    for (const r of runs) {
+      for (let h = 0; h < FULL_HOURS; h++) {
+        const fg = r.notes.filter((n) => n.isForeground && n.t >= h * 3600 && n.t < (h + 1) * 3600);
+        const share = (...v: string[]) => fg.filter((n) => v.includes(n.voice)).length / fg.length;
+        expect(share("silkPluck", "feltTine"), `${r.name} hour ${h}`).toBeGreaterThanOrEqual(0.7);
+        expect(share("bambooFlute"), `${r.name} hour ${h}`).toBeGreaterThanOrEqual(0.05);
+        expect(share("bambooFlute"), `${r.name} hour ${h}`).toBeLessThanOrEqual(0.15);
+      }
+    }
+  });
+
+  it("leaves Snow Stillness its stillness (ma ≥ 0.72, ≥ 0.67 with Layer C) and Eight Ports room to breathe (≥ 0.45)", () => {
+    const b = maByMovement(runs, false), bc = maByMovement(runs, true);
+    expect(b.get("snow-stillness")).toBeGreaterThanOrEqual(0.72);
+    expect(bc.get("snow-stillness")).toBeGreaterThanOrEqual(0.67);
+    expect(b.get("eight-ports")).toBeGreaterThanOrEqual(0.45);
+    expect(bc.get("eight-ports")).toBeGreaterThanOrEqual(0.45);
+    for (const [mv, ma] of bc) expect(ma, mv).toBeGreaterThanOrEqual(0.4);
+  });
+
+  it("each register seat genuinely moves the lead: its register (mean MIDI) and its voice's share", () => {
+    const stats = new Map<string, { n: number; midi: number; silk: number }>();
+    for (const r of runs) {
+      const byCell = new Map<string, CellPlay[]>();
+      for (const p of r.plays) byCell.set(p.cellId, [...(byCell.get(p.cellId) ?? []), p]);
+      for (const n of r.notes) {
+        if (!n.isForeground || (n.voice !== "silkPluck" && n.voice !== "feltTine")) continue;
+        const play = (byCell.get(n.cellId) ?? []).filter((p) => p.t <= n.t + 1e-9).at(-1);
+        if (!play) continue;
+        const s = stats.get(play.seat) ?? { n: 0, midi: 0, silk: 0 };
+        s.n++;
+        s.midi += n.midi;
+        if (n.voice === "silkPluck") s.silk++;
+        stats.set(play.seat, s);
+      }
+    }
+    expect(new Set(stats.keys())).toEqual(new Set(REGISTER_SEATS.map((s) => s.id)));
+    const mean = (id: string) => stats.get(id)!.midi / stats.get(id)!.n;
+    const silk = (id: string) => stats.get(id)!.silk / stats.get(id)!.n;
+    expect(mean("high-tine")).toBeGreaterThan(mean("mid-tine") + 1);
+    expect(mean("low-silk")).toBeLessThan(mean("mid-silk") - 3);
+    for (const s of ["mid-silk", "low-silk"]) for (const t of ["mid-tine", "high-tine"]) expect(silk(s), `${s} vs ${t}`).toBeGreaterThan(silk(t) + 0.05);
+  });
+
+  it("a short pause's requeued lookahead never shifts the score (Layer C draws nothing twice)", () => {
+    const seed = daySeed(new Date(2026, 1, 6, 12)), input = (t: number) => worldAt(t, 14, [0, 0, 0, 1]);
+    const plain = new MusicDirector(seed, ALL, { layerC: true }), paused = new MusicDirector(seed, ALL, { layerC: true });
+    const a: ScheduledNote[] = [], b: ScheduledNote[] = [];
+    for (let t = 0; t < 1800; t += 1.5) {
+      a.push(...plain.poll(t, t + 1.5, input(t)).notes);
+      const r = paused.poll(t, t + 1.5, input(t));
+      if (Math.round(t / 1.5) % 37 === 5) {
+        // the clock froze with this window handed out ahead of it: it goes back, and the window is polled again
+        paused.requeue(r.notes);
+        b.push(...paused.poll(t, t + 1.5, input(t)).notes);
+      } else b.push(...r.notes);
+    }
+    expect(b.length).toBeGreaterThan(100);
+    expect(b.map((n) => `${n.t}|${n.midi}|${n.cellId}`)).toEqual(a.map((n) => `${n.t}|${n.midi}|${n.cellId}`));
+  });
+
+  it("a shelter swap's cut: no Layer C note of the old movement lands at or after it (seed 366)", () => {
+    for (const seed of [366, daySeed(new Date(2026, 1, 6, 12))]) {
+      const d = new MusicDirector(seed, ALL, { layerC: true });
+      const cuts: number[] = [];
+      let prev: string | null = null;
+      for (let t = 0; t < 7200; t += 1) {
+        // the weather flips often, so many swaps cut a phrase short
+        const rain = Math.floor(t / 97) % 2 === 1 ? 0.4 : 0;
+        const r = d.poll(t, t + 1, calm({ hour: 9 + t / 3600, rain }));
+        for (const n of r.notes) if (n.cellId.startsWith("layer-c-")) expect(n.movement, `${seed} @${n.t}`).toBe(d.movementAt(n.t));
+        const mv = d.movementAt(t);
+        if (prev !== null && mv !== prev) cuts.push(t);
+        prev = mv;
+      }
+      expect(cuts.length, `${seed}`).toBeGreaterThan(10);
+    }
   });
 });
