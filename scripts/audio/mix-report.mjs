@@ -216,6 +216,7 @@ try {
   }
 
   const scenes = {};
+  const rawScenes = {};
   let sampleRate = null;
   for (const name of want) {
     const t0 = Date.now();
@@ -242,45 +243,81 @@ try {
     }
     const m = metrics.meter;
     sampleRate = metrics.sr;
-    const row = {
-      seconds: metrics.length / metrics.sr, integrated: r1(m.integrated), laptop: r1(m.laptop), momentaryMax: r1(m.momentaryMax),
-      shortTermMax: r1(m.shortTermMax), shortTermMin: r1(m.shortTermMin), lra: r1(m.lra), samplePeak: r1(m.samplePeak), truePeak: m.truePeak,
-      breaths: info.breaths.length, strikes: info.strikes.length, phrases: info.phrases.map(r1), ms: Date.now() - t0,
+    // Gating inputs stay fully raw/unrounded (mixTargets compares these); the report row below is the rounded
+    // compact display copy. Never pre-round a boundary value before a gate sees it.
+    const rawRow = {
+      seconds: metrics.length / metrics.sr, integrated: m.integrated, laptop: m.laptop, momentaryMax: m.momentaryMax,
+      shortTermMax: m.shortTermMax, shortTermMin: m.shortTermMin, lra: m.lra, samplePeak: m.samplePeak, truePeak: m.truePeak,
+      breaths: info.breaths.length, strikes: info.strikes.length, phrases: info.phrases, notesCount: info.notesCount, ms: Date.now() - t0,
       octaveBands: m.octaveBands.map((b) => ({ hz: b.hz, power: b.power, db: b.db })),
-      centroid: r1(m.centroid), flatness: r3(m.flatness), crest: r1(m.crest),
-      stereo: { sm: r1(m.stereo.sm), corr: r3(m.stereo.corr) },
-      chroma12: m.chroma12.map(r3), chromaInScale: r3(metrics.chromaInScale), sirenCount: m.sirenCount,
+      centroid: m.centroid, flatness: m.flatness, crest: m.crest,
+      stereo: { sm: m.stereo.sm, corr: m.stereo.corr },
+      chroma12: m.chroma12, chromaInScale: metrics.chromaInScale, sirenCount: m.sirenCount,
       ambienceSirenCount: metrics.ambienceSirenCount,
-      energyAbove250: r3(metrics.energyAbove250),
-      firstOnsetSec: r3(metrics.onsets.firstOnsetSec), arrivalCentroidHz: r1(metrics.onsets.arrivalCentroidHz),
-      onsets: { firstOnsetSec: r3(metrics.onsets.firstOnsetSec), arrivalCentroidHz: r1(metrics.onsets.arrivalCentroidHz) },
-      laptopLoss: r1(metrics.laptopLoss), monoFoldLoss: r1(metrics.monoFoldLoss),
+      energyAbove250: metrics.energyAbove250,
+      firstOnsetSec: metrics.onsets.firstOnsetSec, arrivalCentroidHz: metrics.onsets.arrivalCentroidHz,
+      onsets: { firstOnsetSec: metrics.onsets.firstOnsetSec, arrivalCentroidHz: metrics.onsets.arrivalCentroidHz },
+      laptopLoss: metrics.laptopLoss, monoFoldLoss: metrics.monoFoldLoss,
       limiterMode: metrics.limiterMode ?? info.limiterMode ?? null,
-      stems: Object.fromEntries(Object.entries(metrics.stems ?? {}).map(([stem, lufs]) => [stem, r1(lufs)])),
+      stems: Object.fromEntries(Object.entries(metrics.stems ?? {})),
       stemSnr: metrics.stemSnr
-        ? { integratedDiff: r1(metrics.stemSnr.integratedDiff), activeDiff: r1(metrics.stemSnr.activeDiff), activeShare: r3(metrics.stemSnr.activeShare) }
+        ? { integratedDiff: metrics.stemSnr.integratedDiff, activeDiff: metrics.stemSnr.activeDiff, activeShare: metrics.stemSnr.activeShare }
         : null,
-      // raw unrounded shares so mixTargets evaluates the true numbers, never pre-rounded boundary values
       pocketShare: metrics.pocketShare,
       fatigueShareDb: metrics.fatigueShareDb,
     };
     if (name === "storm-near") {
-      row.nearClaps = info.log.filter((e) => e.kind === "thunder" && e.ok).length;
+      rawRow.nearClaps = info.log.filter((e) => e.kind === "thunder" && e.ok).length;
     }
     if (info.horns.length && metrics.cue) {
       // the stale cue over the harbour it sounds over (S1): the floor from the end of the on-ramp, clear of every blast
-      row.horns = info.horns.map(r1); row.hornFloor = r1(metrics.cue.floor); row.hornLevels = metrics.cue.levels.map(r1); row.hornOverFloor = r1(metrics.cue.over);
+      rawRow.horns = info.horns; rawRow.hornFloor = metrics.cue.floor; rawRow.hornLevels = metrics.cue.levels; rawRow.hornOverFloor = metrics.cue.over;
     }
-    if (name.startsWith("breath-") && metrics.duty != null) row.duty = r3(metrics.duty);
+    if (name.startsWith("breath-") && metrics.duty != null) rawRow.duty = metrics.duty;
     if (info.log.length) {
-      const first = (k) => r1(info.log.filter((e) => e.kind === k && e.ok).map((e) => e.at).sort((a, b) => a - b)[0] ?? NaN);
+      const first = (k) => info.log.filter((e) => e.kind === k && e.ok).map((e) => e.at).sort((a, b) => a - b)[0] ?? NaN;
       const washes = info.log.filter((e) => e.kind === "shore" && e.ok).map((e) => e.at).sort((a, b) => a - b);
-      row.onramp = {
+      rawRow.onramp = {
         firstLap: first("lap"), firstWash: first("shore"), firstGull: first("gull"),
-        washes: washes.map(r1), bells: info.log.filter((e) => e.kind === "bell" && e.ok).map((e) => r1(e.at)),
+        washes, bells: info.log.filter((e) => e.kind === "bell" && e.ok).map((e) => e.at),
         failedPlays: info.log.filter((e) => !e.ok).length,
         // momentary loudness (400 ms ending at t) through the first seconds
-        momentary: Object.fromEntries([0.5, 1, 1.5, 2, 3, 5, 8].map((t) => [t, r1(m.momentary[Math.round(t * 10) - 4])])),
+        momentary: Object.fromEntries([0.5, 1, 1.5, 2, 3, 5, 8].map((t) => [t, m.momentary[Math.round(t * 10) - 4]])),
+      };
+    }
+    rawScenes[name] = rawRow;
+    // Compact report copy: rounded numbers only for display/JSON readability, never fed back into mixTargets.
+    const row = {
+      ...rawRow,
+      integrated: r1(rawRow.integrated), laptop: r1(rawRow.laptop), momentaryMax: r1(rawRow.momentaryMax),
+      shortTermMax: r1(rawRow.shortTermMax), shortTermMin: r1(rawRow.shortTermMin), lra: r1(rawRow.lra),
+      samplePeak: r1(rawRow.samplePeak), truePeak: r3(rawRow.truePeak),
+      phrases: rawRow.phrases.map(r1),
+      centroid: r1(rawRow.centroid), flatness: r3(rawRow.flatness), crest: r1(rawRow.crest),
+      stereo: { sm: r1(rawRow.stereo.sm), corr: r3(rawRow.stereo.corr) },
+      chroma12: rawRow.chroma12.map(r3), chromaInScale: r3(rawRow.chromaInScale),
+      energyAbove250: r3(rawRow.energyAbove250),
+      firstOnsetSec: r3(rawRow.firstOnsetSec), arrivalCentroidHz: r1(rawRow.arrivalCentroidHz),
+      onsets: { firstOnsetSec: r3(rawRow.onsets.firstOnsetSec), arrivalCentroidHz: r1(rawRow.onsets.arrivalCentroidHz) },
+      laptopLoss: r1(rawRow.laptopLoss), monoFoldLoss: r1(rawRow.monoFoldLoss),
+      stems: Object.fromEntries(Object.entries(rawRow.stems).map(([stem, lufs]) => [stem, r1(lufs)])),
+      stemSnr: rawRow.stemSnr
+        ? { integratedDiff: r1(rawRow.stemSnr.integratedDiff), activeDiff: r1(rawRow.stemSnr.activeDiff), activeShare: r3(rawRow.stemSnr.activeShare) }
+        : null,
+    };
+    if (rawRow.horns) {
+      row.horns = rawRow.horns.map(r1);
+      row.hornFloor = r1(rawRow.hornFloor);
+      row.hornLevels = rawRow.hornLevels.map(r1);
+      row.hornOverFloor = r1(rawRow.hornOverFloor);
+    }
+    if (rawRow.duty !== undefined) row.duty = r3(rawRow.duty);
+    if (rawRow.onramp) {
+      row.onramp = {
+        ...rawRow.onramp,
+        firstLap: r1(rawRow.onramp.firstLap), firstWash: r1(rawRow.onramp.firstWash), firstGull: r1(rawRow.onramp.firstGull),
+        washes: rawRow.onramp.washes.map(r1), bells: rawRow.onramp.bells.map(r1),
+        momentary: Object.fromEntries(Object.entries(rawRow.onramp.momentary).map(([t, v]) => [t, r1(v)])),
       };
     }
     scenes[name] = row;
@@ -293,7 +330,7 @@ try {
   }
   const bank = await page.evaluate(() => window.__mix.bankTiming());
 
-  const T = mixTargets(scenes, explicitScenes ? { stage, requiredScenes: want } : { stage });
+  const T = mixTargets(rawScenes, explicitScenes ? { stage, requiredScenes: want } : { stage });
   const report = {
     label, stage, mute, url: base, date: new Date().toISOString(), browser: browser.version(), checkout: identity, apiRequests: api,
     ephemeralServer: spawned, seed: await page.evaluate(() => window.__mix.SEED), sampleRate, scenes, bank, targets: T,

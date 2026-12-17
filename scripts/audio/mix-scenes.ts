@@ -74,7 +74,7 @@ const REACH = snapshot("heart").beam.reach;
 const day = (snap: SnapshotName, level: number, step: number, showers = true) => (t: number): Partial<AmbienceInputs> => {
   const s = snapshot(snap);
   return {
-    ...s.inputs, ...dews(level, t, showers), sea: sea(step), seaAvailable: true,
+    ...s.inputs, ...dews(level, t, showers), sea: sea(step), seaAvailable: true, dewsKnown: true, psiLit: true,
     paw: gust(s.ear[0], s.ear[2], s.gustT0 + t, s.downwind[0], s.downwind[1]),
   };
 };
@@ -98,11 +98,14 @@ export const SCENES: Record<string, Scene> = {
     seconds: 40, stepped: true, inputs: (t) => ({
       ...day("heart", 0, 0)(t), ...weatherInputs(undefined, { weights: [0, 0, 1, 0] }, 0.3, 0),
       fog: 1, sea: NEUTRAL_SEA, seaAvailable: false, mintAvailable: false, burnRate: 0,
-      fire: 0, firePan: 0, psiLit: false,
+      fire: 0, firePan: 0, dewsKnown: false, psiLit: false,
     }),
   },
   night: { seconds: 40, stepped: true, inputs: (t) => ({ ...day("heart", 0, 0)(t), night: 1, hour: 23, clock: 23 }), breath: beam },
-  "music-on": { seconds: 40, stepped: true, inputs: day("heart", 0, 0), breath: beam, music: true },
+  // 240 s spans the Awakening plus jo → ha → kyu → valley, matching music-alone's programme horizon
+  "music-on": { seconds: 240, stepped: true, inputs: day("heart", 0, 0), breath: beam, music: true },
+  // DANGER storm with the music running: the music stem must stay audible (never muted/hidden by weather)
+  "storm-music": { seconds: 60, stepped: true, inputs: day("heart", 4, 0), lightning: 4, breath: beam, music: true },
   "music-alone": { seconds: 240, stepped: false, inputs: silent(), music: true },
   "breath-12": { seconds: 40, stepped: false, inputs: () => ({ ...silent()(), night: 1 }), breath: { period: 12, reach: REACH, first: 3.5 } },
   "breath-4": { seconds: 20, stepped: false, inputs: () => ({ ...silent()(), night: 1 }), breath: { period: 4, reach: REACH, first: 3.5 } },
@@ -146,7 +149,10 @@ export interface Rendered {
   log: Array<{ kind: string; at: number; ok: boolean; level: number }>;
   breaths: number[];
   strikes: Array<{ t: number; km: number; intensity: number }>;
+  /** onPhraseActive active transitions (phrase starts) that fall inside the scene */
   phrases: number[];
+  /** every note handed to a voice (note telemetry) */
+  notesCount: number;
   /** when each foghorn blast began (the stale cue) */
   horns: number[];
 }
@@ -220,7 +226,7 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   dest.channelCount = STEM_ORDER.length * 2;
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
-  const out: Rendered = { sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], horns: [] };
+  const out: Rendered = { sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, horns: [] };
   const amb = new Ambience(ac, {
     manual: true, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
     onHorn: (t) => { out.horns.push(t); },
@@ -244,8 +250,11 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     music = new Music(ac, amb.musicIn(), daySeed(MUSIC_DAY), {
       manual: true,
       voices: amb.engine.voices,
-      onPhraseActive: (a, t) => amb.setPhraseActive(a, t),
-      onNote: (n) => { out.phrases.push(n.t); },
+      onPhraseActive: (active, t) => {
+        amb.setPhraseActive(active, t);
+        if (active && t < S.seconds) out.phrases.push(t);
+      },
+      onNote: () => { out.notesCount += 1; },
     });
   }
   // the controller's feed, four times a second (the music hears the light and the weather)
