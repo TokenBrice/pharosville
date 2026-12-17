@@ -246,13 +246,13 @@ describe("P1-02 RT1 layout v2: b7 valid · b6 gold · b5 thin · b4 inShadow · 
     }
   });
 
-  it("scans src/harbour for wbInkTexel(: one 6-argument definition, 8 writers, LUT literal inks, inShadow only from the press", () => {
+  it("scans src/harbour for wbInkTexel(: one 6-argument definition, 9 writers, LUT literal inks, inShadow only from the press", () => {
     const calls = harbourSources.flatMap(({ file, src }) => callArgs(src, "wbInkTexel").map((c) => ({ file, src, ...c })));
     const defs = calls.filter((c) => /vec4\s+$/.test(c.src.slice(Math.max(0, c.at - 8), c.at)));
     expect(defs.map((d) => d.file)).toEqual([join("world", "shaders", "woodblock.ts")]);
     expect(defs[0]!.args.map((a) => a.split(/\s+/).pop())).toEqual(["viewNormal", "objectId", "ink", "thin", "gold", "inShadow"]);
     const writers = calls.filter((c) => !defs.includes(c) && !/^\s*\*/.test(c.src.slice(c.src.lastIndexOf("\n", c.at) + 1, c.at)));
-    expect(writers).toHaveLength(8);   // the press itself + fleet, waterfalls, solids, sky, crests, sea, koi-lagoon
+    expect(writers).toHaveLength(9);   // the press itself + fleet, waterfalls, solids, sky, crests, sea, koi-lagoon, house-flags
     for (const w of writers) {
       expect(w.args, `${w.file}: ${w.args.join(", ")}`).toHaveLength(6);
       for (const v of numericLiterals(w.args[2]!)) expect(inLut(v), `${w.file} ink ${v}`).toBe(true);
