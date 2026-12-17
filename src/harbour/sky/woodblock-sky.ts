@@ -16,7 +16,8 @@
  *    whose star points sit on the sky shell, never clipped by a cell wall: sparse cream-gold first magnitudes, crisp
  *    silver seconds, fine blue-silver dust on High), with Subaru and Canopus on High; every star held on the star rung
  *    (≤ STAR_RUNG × the finished beacon), hushed round the moon;
- *  - a rayless graded apricot sun disc (#fce2b8 → #f7dcb0 → #f0b78a → #f0a878: every stop outside One Scarlet),
+ *  - a rayless graded apricot-gold sun disc (#fce2b8 → #f7dcb0 → #e1bd86 → #dbba84: every stop outside One Scarlet and
+ *    inside the One Warm-Hue rule, H >= 36°),
  *    veiled under cover and storm; the real calendar moon, 2.2× hero scale, its lit face held on the moon rung
  *    (≤ MOON_LIT_RUNG × the finished beacon) and its dark limb a faint indigo earthshine, in a shin-hanga celadon-ivory
  *    aureole;
@@ -39,7 +40,7 @@
  */
 import * as THREE from "three";
 import { BACKDROP_VERT } from "./backdrop-glsl";
-import { PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { HORIZON_PAPER, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
 import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER, type TierPreparationScope } from "../engine/types";
 
@@ -95,15 +96,27 @@ export function moonLit(x: number, y: number, illum: number, waxing: boolean): b
  * The four receding *shakkei* ranges, far to near: distance (m, parallax), mean height (rad), ridge amplitude (rad),
  * aerial mix toward the horizon paper, ink share, the pigment's hue (sRGB; its luminance always comes from the mood,
  * so a night range never glows), its crag share (P1-07: ridged spires, softest on the far range, crispest on the
- * near coast) and its valley-mist reach (share of its crest height the One Horizon haze climbs: far ranges stand in
- * more air). The far range carries the twin sanctuary peak.
+ * near coast), its valley-mist reach (share of its crest's relief above the common apparent sea edge the One Horizon
+ * haze climbs: far ranges stand in more air), the valley fade's minimum angular width `fade` (rad: a low crest never
+ * collapses the mist into an ink stripe on the sea) and the relief `taper` (rad) over which a near layer's alpha eases
+ * in (0: none), so a ridge barely clearing the sea edge prints as air, never as a dark wedge. The far range carries
+ * the twin sanctuary peak.
  */
 export const WASHES = [
-  { dist: 9000, h: 0.018, amp: 0.012, air: 0.6, ink: 0, tint: "#e9dcc0", crag: 0.35, mist: 0.74, name: "sunlit parchment" },
-  { dist: 6600, h: 0.013, amp: 0.010, air: 0.44, ink: 0, tint: "#8fb5a6", crag: 0.55, mist: 0.7, name: "pale celadon" },
-  { dist: 5000, h: 0.009, amp: 0.008, air: 0.28, ink: 0.1, tint: "#5d6484", crag: 0.8, mist: 0.66, name: "misty violet-slate" },
-  { dist: 3800, h: 0.0055, amp: 0.0065, air: 0.1, ink: 0.4, tint: "#1f3a5c", crag: 1, mist: 0.62, name: "deep Prussian-indigo" },
+  { dist: 9000, h: 0.018, amp: 0.012, air: 0.6, ink: 0, tint: "#e9dcc0", crag: 0.35, mist: 0.78, fade: 0.0025, taper: 0, name: "sunlit parchment" },
+  { dist: 6600, h: 0.013, amp: 0.010, air: 0.44, ink: 0, tint: "#8fb5a6", crag: 0.55, mist: 0.76, fade: 0.003, taper: 0, name: "pale celadon" },
+  { dist: 5000, h: 0.009, amp: 0.008, air: 0.28, ink: 0.1, tint: "#5d6484", crag: 0.8, mist: 0.74, fade: 0.0045, taper: 0.003, name: "misty violet-slate" },
+  { dist: 3800, h: 0.0055, amp: 0.0065, air: 0.1, ink: 0.4, tint: "#1f3a5c", crag: 1, mist: 0.72, fade: 0.0065, taper: 0.006, name: "deep Prussian-indigo" },
 ] as const;
+/**
+ * The common apparent sea edge (m) every range's valley mist is anchored to: where the projected-grid sea ends (its
+ * horizon distance, at least 3600 m, × 1.05; a farther sea edge only lengthens the full-haze band under it). The ranges'
+ * feet ride their own anchored parallax (RANGE_HORIZON_ANCHOR: the near foot at a ~5100 m depression, the far at
+ * 9000 m), so measuring each valley from its own foot left the sea-side base of a low near crest un-misted, a dark
+ * Prussian stripe between the sea and the mountains; the mist now always reaches the sea's edge fully and climbs
+ * over the crest's whole relief above it.
+ */
+export const SHAKKEI_SEA_EDGE_M = 3600 * 1.05;
 /**
  * P1-07 tier detail (uWbDetail: 0 Low, 0.5 Medium, 1 High): the crags scale with it (Low keeps the smooth ridges), and
  * below LOW_RANGES_DETAIL the dome prints only the far and the near range (a crisp two-plane Low print).
@@ -173,6 +186,28 @@ export function rangeFootDepression(i: number, camY: number): number {
   return i === 0 ? own : own + (far - own) * RANGE_HORIZON_ANCHOR;
 }
 
+/** A range crest's projected relief (rad) above the common apparent sea edge, for its top over its own foot. */
+export function rangeRelief(i: number, top: number, camY: number): number {
+  return top - (rangeFootDepression(i, camY) - camY / SHAKKEI_SEA_EDGE_M);
+}
+
+/**
+ * CPU mirror of a range's valley mist (0..1 weight of the One Horizon haze over its pigment) at elevation `el` (rad,
+ * true horizon) for its crest `top` (over its own foot) and camera height `camY`: 1 at and under the common apparent
+ * sea edge, easing to 0 at `mist` of the crest's relief above it (never over less than the range's `fade`).
+ */
+export function rangeValleyMist(i: number, el: number, top: number, camY: number): number {
+  const w = WASHES[i]!, elE = el + camY / SHAKKEI_SEA_EDGE_M;
+  const v = 1 - glslSmooth(0, Math.max(rangeRelief(i, top, camY) * w.mist, w.fade), elE);
+  return v * (0.55 + 0.45 * v);
+}
+
+/** CPU mirror of a near layer's relief taper (its alpha share, 0..1): a crest barely over the sea edge prints as air. */
+export function rangeReliefTaper(i: number, top: number, camY: number): number {
+  const w = WASHES[i]!;
+  return w.taper > 0 ? glslSmooth(0, w.taper, rangeRelief(i, top, camY)) : 1;
+}
+
 /**
  * Silhouette top (rad above the range's own horizon) of wash `i` at world azimuth `az`, for a camera at (x, z) and a
  * tier detail (uWbDetail; 1 = High, the tallest crags): the CPU mirror of the dome's ranges (parallax shift, crags,
@@ -192,8 +227,11 @@ export function rangeTop(i: number, az: number, camX = 0, camZ = 0, saddleAz = 0
 
 // ------------------------------------------------------------------------------------------------ sun, moon, birds
 
-/** The rayless graded apricot sun disc, centre → rim (sRGB). Every stop stays outside the One Scarlet band. */
-export const SUN_DISC_RAMP = { highlight: "#fce2b8", core: "#f7dcb0", edge: "#f0b78a", rim: "#f0a878" } as const;
+/**
+ * The rayless graded apricot-gold sun disc, centre → rim (sRGB). Every stop stays outside the One Scarlet band and inside
+ * the One Warm-Hue rule (H >= 36°: the old #f0b78a / #f0a878 edge and rim sat at 26.5° / 24° with S 0.77 / 0.8).
+ */
+export const SUN_DISC_RAMP = { highlight: "#fce2b8", core: "#f7dcb0", edge: "#e1bd86", rim: "#dbba84" } as const;
 /** Sun disc angular radius (rad). */
 export const SUN_RADIUS = 0.028;
 /** The hero moon: 2.2× the former 0.02 rad disc, with a shin-hanga celadon-ivory aureole. */
@@ -209,6 +247,12 @@ export const MOON_TINT = "#f3ead2";
  * by the same exposure before the softclip (1:1 below its knee), so the pigment IS the finished display-linear value.
  */
 export const MOON_LIT_RUNG = 0.55;
+/**
+ * The moon shader's own ceiling (× uWbLadderRef): MOON_LIT_RUNG less ~0.04 B (0.034 Y) of headroom for the post-FXAA
+ * washi tooth (≤ +5 %) and the ±1/255 dither, which lifted the old 0.55 B cap to a finished 0.4703 Y (> 0.4675 =
+ * 0.55 B) in the Waterline night. The finished pixel after the paper stays strictly under the 0.55 B rung.
+ */
+export const MOON_SHADER_CAP = 0.51;
 export const STAR_RUNG = 0.2;
 /**
  * The dark limb: the sky and aureole behind the disc (minus the stars it occludes) × EARTHSHINE.keep, plus a faint
@@ -226,11 +270,12 @@ export function lumaOf(hex: string): number {
 }
 /**
  * CPU mirror of the dome's moon rung: the finished display-linear luminance of the brightest lit-moon pixel (maria
- * and limb both peak at 1) for a ladder reference (uWbLadderRef).
+ * and limb both peak at 1) for a ladder reference (uWbLadderRef), before the washi (held at MOON_SHADER_CAP, under the
+ * MOON_LIT_RUNG ladder rung by the paper's headroom).
  */
 export function moonLitPeakY(ladderRef: number): number {
   const y = lumaOf(MOON_TINT);
-  return y * Math.min(1, (MOON_LIT_RUNG * ladderRef) / y);
+  return y * Math.min(1, (MOON_SHADER_CAP * ladderRef) / y);
 }
 
 // ------------------------------------------------------------------------------------------------ clouds
@@ -239,15 +284,30 @@ export function moonLitPeakY(ladderRef: number): number {
  * P1-08 the two sculpted *kumogata* planes: `cells` banks round the circle (an integer, so the wrap at ±π is seamless),
  * flat-shelf lip elevation `base` (+ up to `baseVar`), the bank's half-width as a share of its cell (`span`), its
  * width ÷ height (`aspect`, before the season's area-kept stretch), drift gain, and presence on a calm day / at full
- * cover (fraction of cells holding a bank). Each bank is a flat-bottomed Edo cloud scroll: 3–5 round crown lobes (the
- * middle ones fullest) cut by one flat underside shelf, ~6:1 / ~7:1 wide, never the old ~17.5:1 surfboard. The mid
- * plane's shelf rides low enough (0.022 rad) to grace the Passage's narrow sky as well as the Waterline's. The high
- * scrolls print on High only (uWbDetail > CLOUD_HIGH_DETAIL); Medium and Low keep the one mid plane.
+ * cover (fraction of cells holding a bank). Each bank is a flat-bottomed Edo cloud scroll (KUMOGATA): 3–5 crown lobes
+ * whose heights swell toward an off-centre crown and ease down to low, long, flattened end shoulders, overlapping and
+ * joined by a smooth union (no cusp, no normal snap at a join) and cut by one flat underside shelf, ~6.5:1 / ~7:1 wide,
+ * never the old ~17.5:1 surfboard nor a row of equal half-disc igloos. P1 remediation: the mid plane (17 smaller banks,
+ * shelf 0.020–0.026 rad) holds its whole sculpted silhouette, even as the summer's taller cumulus (stretch 0.85), under
+ * the top of the Heart / Passage sky slice (~0.061 rad: MID_CLOUD_TOP), where the old 11-cell banks (crowns to 0.11 rad)
+ * printed as cropped trapezoids. The high scrolls print on High only (uWbDetail > CLOUD_HIGH_DETAIL); Medium and Low
+ * keep the one mid plane.
  */
 export const CLOUD_LAYERS = [
   { name: "high kumogata scrolls", cells: 14, base: 0.1, baseVar: 0.3, span: 0.25, aspect: 7, drift: 0.55, calm: 0.55, full: 0.88 },
-  { name: "mid kumogata banks", cells: 11, base: 0.022, baseVar: 0.022, span: 0.31, aspect: 6, drift: 1, calm: 0.45, full: 0.92 },
+  { name: "mid kumogata banks", cells: 17, base: 0.02, baseVar: 0.006, span: 0.2, aspect: 6.5, drift: 1, calm: 0.45, full: 0.92 },
 ] as const;
+/** The Heart / Passage sky slice's top (rad above the horizon): every mid bank's crown, summer included, sits under it. */
+export const MID_CLOUD_TOP = 0.058;
+/**
+ * The Edo *kumogata* scroll's sculpture (shares of the bank): lobe half-width as a share of the lobe spacing (`lobeW`),
+ * the crown envelope's fall toward the ends (`envK`: 1 − envK·d² over the bank, d from the off-centre crown, which is
+ * displaced by up to ±`skew`/2, normalised on each side so both shoulders fall to the same low floor: an asymmetric
+ * scroll, a steeper side and a longer side, never one shoulder raised to the crown), the end shoulders' height floor (`top0` of the crown), the lobes' vertical radius as a
+ * share of their top (`ryF`, deepening by `ryEnd` at the ends so a shoulder meets the shelf at a shallow taper), the
+ * end shoulders' extra width (`endW`: longer, flatter), and the smooth union's width (`blend` × the crown height).
+ */
+export const KUMOGATA = { lobeW: 0.62, envK: 0.45, top0: 0.5, ryF: 0.85, ryEnd: 0.5, endW: 0.6, blend: 0.1, skew: 0.5 } as const;
 /** uWbDetail above which the high scrolls (and the mackerel scales, the interior lobe keylines) print: High only. */
 export const CLOUD_HIGH_DETAIL = 0.75;
 /** The most crown lobes a bank holds (3 + a hashed 0..2). */
@@ -268,27 +328,34 @@ export function cloudCell(az: number, drift: number, cells: number): { cell: num
   return { cell: ((fl % cells) + cells) % cells, u: x - fl };
 }
 
-export interface KumogataLobe { x: number; y: number; r: number }
+/** One crown lobe: centre (x, y above the shelf), vertical radius r, horizontal flattening fx (rx = r·fx), union width k. */
+export interface KumogataLobe { x: number; y: number; r: number; fx: number; k: number }
 
 /**
  * A bank's crown lobes at the season-neutral shape (centre x across the cell from its middle, centre y above the
- * shelf, radius; all rad) for a layer, the cell's hashes `j` (0..1: x, y lobe jitter, z lobe count) and the presence
- * ease `fade` (0..1: a bank swells from a small wisp). CPU mirror of the shader's lobe loop; the season stretch is
- * applied by kumogataSdf.
+ * shelf, vertical radius, flattening; all rad) for a layer, the cell's hashes `j` (0..1: x, y lobe jitter and crown
+ * offset, z lobe count) and the presence ease `fade` (0..1: a bank swells from a small wisp). CPU mirror of the
+ * shader's lobe loop; the season stretch is applied by kumogataSdf.
  */
 export function kumogataLobes(layer: number, j: { x: number; y: number; z: number }, fade = 1): KumogataLobe[] {
-  const l = CLOUD_LAYERS[layer]!;
+  const l = CLOUD_LAYERS[layer]!, K = KUMOGATA;
   const cellRad = (2 * Math.PI) / l.cells;
   const W = l.span * cellRad * (0.55 + 0.45 * fade);
   const H = (2 * W) / l.aspect;
   const n = 3 + Math.floor(j.z * 2.999);
-  const R = W / (0.62 * n + 0.6);
+  const s = (2 * W) / (n - 1 + 2 * K.lobeW * (1 + K.endW * K.envK));
+  const rxEnd = K.lobeW * s * (1 + K.endW * K.envK);
+  const u0 = (j.y - 0.5) * K.skew;
   const fract = (v: number) => v - Math.floor(v);
   const lobes: KumogataLobe[] = [];
   for (let k = 0; k < n; k++) {
-    const t = k / (n - 1);
-    const r = R * (0.78 + 0.22 * Math.sin((Math.PI * (k + 0.5)) / n)) * (0.92 + 0.16 * fract(j.x * (k + 1) * 7.31 + j.y * 3.17));
-    lobes.push({ x: (2 * t - 1) * (W - 0.8 * R) + (fract(j.y * (k + 2) * 5.17) - 0.5) * 0.2 * R, y: H - R, r });
+    const u = (2 * k) / (n - 1) - 1;
+    const d = (u - u0) / (1 - u0 * Math.sign(u - u0));
+    const env = 1 - K.envK * d * d;
+    const top = H * (K.top0 + (1 - K.top0) * env) * (0.92 + 0.16 * fract(j.x * (k + 1) * 7.31 + j.y * 3.17));
+    const ry = top * (K.ryF + (K.ryEnd * (1 - env)) / K.envK);
+    const rx = K.lobeW * s * (1 + K.endW * (1 - env));
+    lobes.push({ x: u * (W - rxEnd) + (fract(j.y * (k + 2) * 5.17) - 0.5) * 0.25 * s, y: top - ry, r: ry, fx: rx / ry, k: K.blend * H });
   }
   return lobes;
 }
@@ -296,16 +363,21 @@ export function kumogataLobes(layer: number, j: { x: number; y: number; z: numbe
 /**
  * Signed distance (rad; > 0 inside) of a point (x across the bank's middle, y above its shelf) to a bank's outline,
  * under the season `stretch` s: the neutral bank read at (x ÷ s, y × s), so it is s wider and s lower with its area
- * kept exactly; each lobe's distance is divided by the stretch's gradient, so the edge stays one true pixel.
+ * kept exactly; each elliptical lobe's distance is divided by its gradient (the stretch and its flattening), so the
+ * edge stays one true pixel, and the lobes join in a smooth union (log-sum-exp over k), never a cusp.
  */
 export function kumogataSdf(x: number, y: number, lobes: readonly KumogataLobe[], stretch = 1): number {
   const qx = x / stretch, qy = y * stretch;
-  let best = -Infinity;
+  let eMax = -1e4, sw = 0;
+  const k = lobes[0]?.k ?? 1;
   for (const l of lobes) {
-    const dx = qx - l.x, dy = qy - l.y, dl = Math.max(Math.hypot(dx, dy), 1e-9);
-    best = Math.max(best, (l.r - dl) / Math.hypot(dx / dl / stretch, (dy / dl) * stretch));
+    const sx = (qx - l.x) / l.fx, sy = qy - l.y, dl = Math.max(Math.hypot(sx, sy), 1e-9);
+    const e = (l.r - dl) / Math.hypot(sx / dl / (l.fx * stretch), (sy / dl) * stretch);
+    const m2 = Math.max(eMax, e);
+    sw = sw * Math.exp((eMax - m2) / k) + Math.exp((e - m2) / k);
+    eMax = m2;
   }
-  return Math.min(best, y);
+  return Math.min(eMax + k * Math.log(Math.max(sw, 1e-30)), y);
 }
 
 /** How far (0..1) a cloud whose cell hash is `hash` has eased in at a layer presence: CPU mirror of the shader. */
@@ -381,6 +453,16 @@ export const SKY_DECORATIVE_HEXES: readonly string[] = [
  * descends into the mountain-mist band, so the storm sky meets the sea without a pale stripe between them.
  */
 export const STORM_TIERS = [0.016, 0.058, 0.104, 0.17] as const;
+/**
+ * The luminous breaks under each storm deck's lip open where cos(3 (1 + i) a + φ) passes through this feathered window
+ * (whole harmonics: seamless round the circle; open ~60 % of the azimuth, as the retired fract() ≥ 0.38 gate was, but
+ * eased over ~0.04–0.07 rad at both ends instead of toggled in one pixel). CPU mirror: stormBreak().
+ */
+export const STORM_BREAK = { open: [-0.55, -0.15] } as const;
+/** CPU mirror of the storm break's azimuth window for deck `i` at azimuth `a` (rad, drift included). */
+export function stormBreak(i: number, a: number): number {
+  return glslSmooth(STORM_BREAK.open[0], STORM_BREAK.open[1], Math.cos(a * 3 * (1 + i) + i * 2.3248));
+}
 /** Heavy storm (DEWS WARNING+ deck): above this grade the mist horizon deepens toward the slate. */
 export const STORM_HEAVY = 0.65;
 /** How far the mist horizon deepens toward the slate under a full heavy storm. */
@@ -432,8 +514,11 @@ vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, 
     vec3 deck = mix(mix(slate * 1.18, slate, fi / 3.0), mix(slate, ink, 0.48 + 0.17 * fi), pow(within, 0.7));
     // a thin luminous break just under the lip, broken along the azimuth
     float under = lip - el;
-    // (a soft luminous band, never a hairline silver wire)
-    float gap = step(0.0, under) * (1.0 - smoothstep(aa, aa + 0.018, under)) * step(0.38, fract(a * (1.0 + fi) * 0.4775 + fi * 0.37));
+    // (a soft luminous band, never a hairline silver wire). Its azimuth window is one smooth periodic cosine of
+    // 3 (1 + i) whole harmonics round the circle, feathered at both of its ends (never a binary fract() gate, whose
+    // toggle cut a vertical seam through the break), and its top eases in at the lip itself (no step at under = 0)
+    float brk = smoothstep(${f(STORM_BREAK.open[0])}, ${f(STORM_BREAK.open[1])}, cos(a * 3.0 * (1.0 + fi) + fi * 2.3248));
+    float gap = smoothstep(-aa, aa, under) * (1.0 - smoothstep(aa, aa + 0.018, under)) * brk;
     c = mix(c, silver, gap * open * 0.4);
     c = mix(c, deck, m);
   }
@@ -641,11 +726,13 @@ float wbStarLayer(vec3 dir, float scale, float share, float seed, float sizePx, 
   return (1.0 - smoothstep(0.45 * sizePx * px, rad, length(q - sp))) * step(1.0 - share, h) * inside;
 }
 // P1-08 one sculpted kumogata plane: integer cells round the circle (seamless at ±π), each a flat-bottomed Edo cloud
-// scroll of 3..5 round crown lobes (the middle fullest) cut by one flat shelf, built as a signed distance in radians
-// (aa = one pixel, no derivatives here). stretch: the season's width ×s / height ÷s, the neutral bank read at
-// (x ÷ s, y × s) so its area is kept exactly, each lobe's distance divided by that gradient. Returns x coverage,
-// y the lit share (each lobe lit from above and from the low sun's side sunL, bellies cool), z the sumi hairline under
-// the shelf, w the interior lobe keylines (only where an arc lies well inside the bank).
+// scroll (KUMOGATA) of 3..5 elliptical crown lobes swelling toward an off-centre crown and easing down to low, long,
+// flattened end shoulders, cut by one flat shelf, built as a signed distance in radians (aa = one pixel, no
+// derivatives here). The lobes join in a smooth union (log-sum-exp over kS) and their normals blend by the same
+// softmax weights, so a lobe join never creases nor snaps the lighting. stretch: the season's width ×s / height ÷s,
+// the neutral bank read at (x ÷ s, y × s) so its area is kept exactly, each lobe's distance divided by its gradient.
+// Returns x coverage, y the lit share (lit from above and from the low sun's side sunL, bellies cool), z the sumi
+// hairline under the shelf, w the interior lobe keylines (only where an arc lies well inside the bank).
 vec4 wbKumogata(float az, float el, float cells, float drift, float base, float baseVar, float span, float aspect,
                 float present, float seed, float stretch, float aa, vec2 sunL, float scales) {
   float x = (az + drift) * (cells / 6.28318531);
@@ -659,24 +746,40 @@ vec4 wbKumogata(float az, float el, float cells, float drift, float base, float 
   float W = span * cellRad * (0.55 + 0.45 * fade);
   float H = 2.0 * W / aspect;
   float n = 3.0 + floor(r.z * 2.999);
-  float R = W / (0.62 * n + 0.6);
+  // lobe spacing, the end shoulders' half-width, the crown's offset and the smooth union's width (KUMOGATA)
+  float sp = 2.0 * W / (n - 1.0 + ${f(2 * KUMOGATA.lobeW * (1 + KUMOGATA.endW * KUMOGATA.envK))});
+  float rxEnd = ${f(KUMOGATA.lobeW * (1 + KUMOGATA.endW * KUMOGATA.envK))} * sp;
+  float u0 = (j.y - 0.5) * ${f(KUMOGATA.skew)};
+  float kS = ${f(KUMOGATA.blend)} * H;
   vec2 p = vec2((x - fl - 0.5 - (j.z - 0.5) * 0.12) * cellRad, el - (base + baseVar * r.y));
   vec2 q = vec2(p.x / stretch, p.y * stretch);
-  float best = -1.0, lines = 0.0;
-  vec2 nrm = vec2(0.0, 1.0);
+  float eMax = -1e4, sw = 0.0, lines = 0.0;
+  vec2 nAcc = vec2(0.0);
   for (int k = 0; k < ${CLOUD_LOBES}; k++) {
     float fk = float(k);
     if (fk >= n) break;
-    float rk = R * (0.78 + 0.22 * sin(3.14159265 * (fk + 0.5) / n)) * (0.92 + 0.16 * fract(j.x * (fk + 1.0) * 7.31 + j.y * 3.17));
-    vec2 c = vec2((2.0 * fk / (n - 1.0) - 1.0) * (W - 0.8 * R) + (fract(j.y * (fk + 2.0) * 5.17) - 0.5) * 0.2 * R, H - R);
-    vec2 d = q - c;
+    float u = 2.0 * fk / (n - 1.0) - 1.0;
+    float dc = (u - u0) / (1.0 - u0 * sign(u - u0));
+    float env = 1.0 - ${f(KUMOGATA.envK)} * dc * dc;
+    float top = H * (${f(KUMOGATA.top0)} + ${f(1 - KUMOGATA.top0)} * env) * (0.92 + 0.16 * fract(j.x * (fk + 1.0) * 7.31 + j.y * 3.17));
+    float ry = top * (${f(KUMOGATA.ryF)} + ${f(KUMOGATA.ryEnd / KUMOGATA.envK)} * (1.0 - env));
+    float fx = ${f(KUMOGATA.lobeW)} * sp * (1.0 + ${f(KUMOGATA.endW)} * (1.0 - env)) / ry;
+    vec2 c = vec2(u * (W - rxEnd) + (fract(j.y * (fk + 2.0) * 5.17) - 0.5) * 0.25 * sp, top - ry);
+    vec2 d = (q - c) / vec2(fx, 1.0);
     float dl = max(length(d), 1e-6);
-    vec2 g = vec2(d.x / stretch, d.y * stretch) / dl;
+    vec2 g = vec2(d.x / (fx * stretch), d.y * stretch) / dl;
     float gl = length(g);
-    float e = (rk - dl) / gl;
-    if (e > best) { best = e; nrm = g / gl; }
+    float e = (ry - dl) / gl;
+    // smooth union (online log-sum-exp) and the softmax-blended outward normal: no crease, no snap at a lobe join
+    float m2 = max(eMax, e);
+    float sc = exp((eMax - m2) / kS), w = exp((e - m2) / kS);
+    sw = sw * sc + w;
+    nAcc = nAcc * sc + w * (g / gl);
+    eMax = m2;
     lines = max(lines, (1.0 - smoothstep(0.5 * aa, 1.5 * aa, abs(e))) * step(c.y, q.y));
   }
+  float best = eMax + kS * log(max(sw, 1e-30));
+  vec2 nrm = normalize(nAcc + vec2(0.0, 1e-6));
   float sdf = min(best, p.y);
   float m = smoothstep(-aa, aa, sdf) * fade;
   if (scales > 0.001) {
@@ -724,7 +827,7 @@ void main() {
   vec3 col = mix(sqrt(hor), sqrt(zen), pow(t, 0.62));
   col *= col;
   float foot = 1.0 - smoothstep(0.0, footW, el);
-  col = mix(col, mix(hor, uPaper, 0.45), foot * foot * 0.32 * day * clearK);
+  col = mix(col, mix(hor, uPaper, 0.45), foot * foot * ${f(HORIZON_PAPER.foot)} * day * clearK);
   col = mix(col, mix(hor, uSunTint, 0.6), lowSun * side * side * (1.0 - smoothstep(0.0, mix(${f(SKY_GRADE.warm[0])}, ${f(SKY_GRADE.warm[1])}, passK), el)) * 0.5 * clearK);
   col = mix(col, mix(hor, WB_SKY_MIST, 0.55), night * exp(-wbSq(el / mix(0.075, 0.03, passK))) * 0.45 * clearK);
   col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, mix(${f(SKY_GRADE.haze[0])}, ${f(SKY_GRADE.haze[1])}, passK), el)) * 0.55 * horizonK);
@@ -797,11 +900,12 @@ void main() {
       float disc = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, rr);
       float term = (1.0 - 2.0 * uMoon.z) * sqrt(max(0.0, 1.0 - p.y * p.y));
       float lit = smoothstep(term - 0.06, term + 0.06, p.x * uMoon.w);
-      // P1-11 the lit face on the moon rung (MOON_LIT_RUNG × the finished beacon: the pigment is the finished value),
-      // soft maria and a gentle limb darkening, both peaking at 1 so no pixel passes the rung
+      // P1-11 the lit face under its moon rung (MOON_LIT_RUNG × the finished beacon: the pigment is the finished
+      // value), capped at MOON_SHADER_CAP so the post-FXAA washi and dither never lift a pixel past the rung; soft
+      // maria and a gentle limb darkening, both peaking at 1 so no pixel passes the cap
       float maria = 0.9 + 0.1 * sin(p.x * 5.1 + 1.3) * sin(p.y * 4.3 - 0.6);
       float limb = 0.82 + 0.18 * pow(max(1.0 - rr * rr, 0.0), 0.22);
-      vec3 litCol = uMoonCol * (maria * limb * min(1.0, ${f(MOON_LIT_RUNG)} * uWbLadderRef / max(wbLuma(uMoonCol), 1e-4)));
+      vec3 litCol = uMoonCol * (maria * limb * min(1.0, ${f(MOON_SHADER_CAP)} * uWbLadderRef / max(wbLuma(uMoonCol), 1e-4)));
       // the dark limb: the sky and aureole behind it (minus the stars it occludes) with a faint indigo earthshine,
       // strongest on a thin crescent: never the opaque grey disc of old
       vec3 dark = (col - starCol) * ${f(EARTHSHINE.keep)} + WB_EARTHSHINE * (${f(EARTHSHINE.base)} + ${f(EARTHSHINE.crescent)} * (1.0 - uMoon.z));
@@ -857,10 +961,12 @@ void main() {
   // P1-07 four receding craggy shakkei ranges round the whole horizon (far parchment carrying the twin sanctuary
   // peak → pale celadon → misty violet-slate → deep Prussian-indigo coastal ridges): crisp crests, a sunlit ridgeline
   // at low sun, winter snow on the far summits, and a valley mist that dissolves each foot into the ONE horizon haze
-  float dists[4], hs[4], amps[4], airs[4], inks[4], crags[4], mists[4];
+  float dists[4], hs[4], amps[4], airs[4], inks[4], crags[4], mists[4], fades[4], tapers[4];
   vec3 tints[4];
-${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps[${i}] = ${f(w.amp)}; airs[${i}] = ${f(w.air)}; inks[${i}] = ${f(w.ink)}; crags[${i}] = ${f(w.crag)}; mists[${i}] = ${f(w.mist)}; tints[${i}] = ${L(w.tint)};`).join("\n")}
+${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps[${i}] = ${f(w.amp)}; airs[${i}] = ${f(w.air)}; inks[${i}] = ${f(w.ink)}; crags[${i}] = ${f(w.crag)}; mists[${i}] = ${f(w.mist)}; fades[${i}] = ${f(w.fade)}; tapers[${i}] = ${f(w.taper)}; tints[${i}] = ${L(w.tint)};`).join("\n")}
   vec2 lateral = vec2(cos(az), sin(az));
+  // the common apparent sea edge (SHAKKEI_SEA_EDGE_M): every valley mist is anchored to it, not to a range's own foot
+  float elE = el + uCam.y / ${f(SHAKKEI_SEA_EDGE_M)};
   float cragK = clamp(uWbDetail, 0.0, 1.0);
   for (int i = 0; i < 4; i++) {
     // Low: a crisp two-plane print, the far and the near range only (a uniform skip)
@@ -874,7 +980,10 @@ ${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps
     if (i == 0) top = max(top, twinPeak(wrapA(az + shift - uSaddleAz)));
     float body;
     float m = wash(elI, top, aaEl, body);
-    vec3 c = mix(mix(uCoolShadow, hor, airs[i]) * wbHue(tints[i], 0.55), uInkShadow, inks[i]);
+    // the crest's projected relief above the common sea edge (a near foot sinks under the sea's edge; crest parallax kept)
+    float relief = top - (elI - elE);
+    // a low crest carries less Prussian ink (never a dark sliver where a ridge barely clears the sea)
+    vec3 c = mix(mix(uCoolShadow, hor, airs[i]) * wbHue(tints[i], 0.55), uInkShadow, inks[i] * smoothstep(0.0, hs[i], top));
     if (i == 0) c = mix(c, mix(uCoolShadow, uInkShadow, 0.2), 0.25 * smoothstep(0.03, 0.06, top) * body);
     float rim = 1.0 - smoothstep(0.0, 0.0035 + 0.001 * fi, top - elI);
     c = mix(c, mix(c, uSunTint, 0.7), rim * lowSun * (0.35 + 0.65 * side) * (1.0 - 0.2 * fi) * clearK);
@@ -884,12 +993,15 @@ ${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps
       float snowLine = hs[i] * 1.2 + 0.0015 * sin(37.0 * (az + shift) + seed);
       c = mix(c, mix(hor, uPaper, 0.5 * day), uSeasonSky.w * smoothstep(snowLine - 2.0 * aaEl, snowLine + 2.0 * aaEl, elI) * 0.7);
     }
-    // valley mist: the range's foot dissolves fully into the ONE horizon haze (the sea's far fade and the fog print
-    // the same air), climbing a share of its crest; farther ranges stand in more air, every crest stays crisp ink
-    float valley = 1.0 - smoothstep(0.0, max(top, 0.004) * mists[i], elI);
+    // valley mist: the range dissolves fully into the ONE horizon haze (the sea's far fade and the fog print the same
+    // air) at the common sea edge, climbing a share of its crest's relief above it (never over less than its minimum
+    // fade); farther ranges stand in more air, every crest stays crisp ink
+    float valley = 1.0 - smoothstep(0.0, max(relief * mists[i], fades[i]), elE);
     c = mix(c, uWbHorizonHaze, valley * mix(0.55, 1.0, valley));
-    // In storms the ridges recede into soft indigo mist silhouettes rather than vanishing behind a hard horizontal bar
-    float ridgeAlpha = m * (1.0 - 0.52 * uWeather.x) * horizonK;
+    // In storms the ridges recede into soft indigo mist silhouettes rather than vanishing behind a hard horizontal bar;
+    // a near layer eases in with its relief (a crest barely clearing the sea edge prints as air, never a dark wedge)
+    float taper = tapers[i] > 0.0 ? smoothstep(0.0, max(tapers[i], 1e-4), relief) : 1.0;
+    float ridgeAlpha = m * taper * (1.0 - 0.52 * uWeather.x) * horizonK;
     col = mix(col, c, ridgeAlpha);
   }
   // a few distant harbour seabirds gliding near the horizon by day (gone at night, in a storm and toward the Atlas)
@@ -1097,7 +1209,7 @@ export class WoodblockSkyDome implements TierPreparationScope {
     const haze = c("uHaze");
     const t = this.hzTmp;
     out.copy(hor);
-    out.lerp(t.copy(hor).lerp(c("uPaper"), 0.45), 0.32 * day * clearK);
+    out.lerp(t.copy(hor).lerp(c("uPaper"), 0.45), HORIZON_PAPER.foot * day * clearK);
     out.lerp(t.copy(hor).lerp(SKY_MIST_LINEAR, 0.55), night * 0.45 * clearK);
     const horizonK = horizonFade(pitchRad);
     out.lerp(t.copy(hor).lerp(haze, 0.5), 0.55 * horizonK);
@@ -1226,12 +1338,13 @@ void main() {
   vec3 dir = vec3(sin(az) * cos(el), sin(el), -cos(az) * cos(el));
   vec2 b = wbStarBand(dir, el) * uBand;
   vec3 c = WB_BAND_INDIGO * b.x * ${STAR_BAND_GAIN.toFixed(2)};
-  // fine star dust thickening in the band's core (world-locked cells, one crisp point each)
+  // fine star dust thickening in the band's core (world-locked cells, one crisp point each); the pixel footprint's
+  // fwidth is hoisted above the per-cell branch (uniform control flow: every derivative defined across the 2×2 quad)
   vec3 q = dir * 300.0, cell = floor(q);
+  float px = length(fwidth(q)) + 1e-4;
   float h = wbBandHash(cell);
   if (b.y > 0.02 && h > 0.988 - 0.05 * b.y) {
     vec3 sp = cell + 0.2 + 0.6 * vec3(wbBandHash(cell + 3.1), wbBandHash(cell + 8.4), wbBandHash(cell + 5.5));
-    float px = length(fwidth(q)) + 1e-4;
     float s = 1.0 - smoothstep(0.5 * px, 1.3 * px, length(q - sp));
     c += vec3(0.85, 0.9, 1.0) * s * b.y * 0.5;
   }

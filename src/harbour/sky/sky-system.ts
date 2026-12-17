@@ -8,6 +8,7 @@ import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { cloudShadowUniforms } from "./cloud-shadow";
 import { updateSkyIblTint } from "../world/shaders/lighting";
 import { woodblockGlobals } from "../world/shaders/woodblock";
+import { HORIZON_PAPER } from "../world/woodblock-palette";
 import { updateAerialSun } from "../world/aerial";
 import { applySkyPalette, createSkyPaletteUniforms } from "./palette";
 import { ensureMotionService, MotionClock } from "../ui/services";
@@ -315,8 +316,9 @@ export class SkySystem implements WorldSystem {
     st.zenith.copy(mood.skyZenith);
     st.horizon.copy(mood.skyHorizon);
     // P1-07 one horizon: the paper lift is a day haze; by night the air stays the velvet indigo horizon (#1b3f66), never
-    // a warm-beige band between the sea and the ranges
-    st.haze.copy(mood.skyHorizon).lerp(mood.paperHighlight, 0.35 * (1 - night));
+    // a warm-beige band between the sea and the ranges. Its share is HORIZON_PAPER.haze: one lift split with the dome's
+    // own foot wipe (HORIZON_PAPER.foot), never two stacked paper lifts on the noon horizon
+    st.haze.copy(mood.skyHorizon).lerp(mood.paperHighlight, HORIZON_PAPER.haze * (1 - night));
     st.ink = mood.inkShadow;
     st.cool = mood.coolShadow;
     st.paper = mood.paperHighlight;

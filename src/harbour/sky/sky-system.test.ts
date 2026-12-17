@@ -9,7 +9,7 @@ import { rangeFootDepression, rangeTop, SUN_RADIUS, type WoodblockSkyDome } from
 import { seasonSkyUniform } from "./season-sky";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import { blueHourShare } from "../world/woodblock-materials";
-import { WOODBLOCK_MOODS } from "../world/woodblock-palette";
+import { HORIZON_PAPER, WOODBLOCK_MOODS } from "../world/woodblock-palette";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
@@ -277,7 +277,7 @@ describe("P1-05 / P1-07 / P1-08 / P1-09 the dome reads the live plates, season a
     expect(hor.r).toBeCloseTo(want.r, 3); expect(hor.g).toBeCloseTo(want.g, 3); expect(hor.b).toBeCloseTo(want.b, 3);
     // the paper lift is a day haze: by night the air is the plate's own horizon
     const paper = new THREE.Color(WOODBLOCK_MOODS.blueHour.paperHighlight);
-    const lifted = want.clone().lerp(paper, 0.35 * (1 - night));
+    const lifted = want.clone().lerp(paper, HORIZON_PAPER.haze * (1 - night));
     expect(haze.r).toBeCloseTo(lifted.r, 3); expect(haze.b).toBeCloseTo(lifted.b, 3);
     f.at(23, 15);
     const deep = new THREE.Color(WOODBLOCK_MOODS.night.skyHorizon);

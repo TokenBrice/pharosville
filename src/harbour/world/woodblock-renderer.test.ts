@@ -12,14 +12,15 @@ import { describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import {
   atlasMixFor, aizuri, createWoodblockSurface, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags, unpackInkFlags,
-  WB_RAMP, WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_FRAG, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockAtlasMix,
+  WB_DUSK_TOP_BOUNCE, WB_LANTERN_HONEY, WB_LANTERN_HONEY_PULL, WB_RAMP, WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_FRAG, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockAtlasMix,
   woodblockBand, woodblockGlobals, woodblockObjectId,
 } from "./shaders/woodblock";
 import {
-  aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, emissiveRoleOf, moodWeights, WoodblockMaterials,
+  aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, DUSK_KEY_HOURS, duskKeyShare, emissiveRoleOf, moodWeights,
+  WoodblockMaterials,
 } from "./woodblock-materials";
 import { HarbourMaterials } from "./materials";
-import { DEWS_AIZURI_SAT, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
+import { DEWS_AIZURI_SAT, hexToHsl, inWarmHueGuard, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import {
   bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, SUYARI_CREAM, SUYARI_NOTCH, SUYARI_OPACITY, WASHI_SIZE, WoodblockCompositePass,
   WoodblockFinishEffect, WoodblockMRTPass, woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec, createWashiPaperTexture,
@@ -47,7 +48,7 @@ import type { HarbourLayout, WaterfallAnchorV3 } from "../layout/types";
 import type { EngineContext } from "../engine/types";
 import { duskParchment, WB_NIGHT_VALUE, woodblockValue } from "./woodblock-materials";
 import { WB_DUSK_PARCHMENT } from "./shaders/woodblock";
-import { waterfallValue, WATERFALL_NIGHT_VALUE } from "./waterfalls";
+import { waterfallValue, WATERFALL_NIGHT_VALUE, WATERFALL_RIBBON_FRAG } from "./waterfalls";
 import { STAR_BAND, skyDir, starBandOffsetDeg } from "../sky/woodblock-sky";
 import {
   KEYLINE_PX, SUYARI_CORNER, SUYARI_FEATHER_PX, SUYARI_TIER_STEPS, SUYARI_TIERS, WASHI_RMS, WASHI_TIER_TOOTH, WASHI_TOOTH_NIGHT,
@@ -676,7 +677,7 @@ describe("world-azimuth woodblock sky dome", () => {
     expect(horizonFade(deg(56))).toBeGreaterThan(0);
     expect(horizonFade(deg(56))).toBeLessThan(1);
     expect(horizonFade(deg(64))).toBe(0);
-    expect(WOODBLOCK_SKY_FRAG).toMatch(/ridgeAlpha = m \* \(1\.0 - 0\.52 \* uWeather\.x\) \* horizonK/);
+    expect(WOODBLOCK_SKY_FRAG).toMatch(/ridgeAlpha = m \* taper \* \(1\.0 - 0\.52 \* uWeather\.x\) \* horizonK/);
     expect(WOODBLOCK_SKY_FRAG).toContain("0.55 * horizonK");
   });
 
@@ -1065,7 +1066,7 @@ describe("Wave 2 shin-hanga press surfaces", () => {
     expect(LOW_SUN_TOP).toBe(0.36);
     const n = WOODBLOCK_MOODS.noon;
     expect([n.skyZenith, n.skyHorizon, n.sunPlaneTint, n.coolShadow, n.inkShadow, n.seaDeep, n.seaMid])
-      .toEqual(["#1f6c94", "#f7ebd0", "#faf0d7", "#1b4b63", "#0c2a3a", "#0a4466", "#148f96"]);
+      .toEqual(["#1f6c94", "#dfdfd6", "#faf0d7", "#1b4b63", "#0c2a3a", "#0a4466", "#148f96"]);
     for (const mood of Object.values(WOODBLOCK_MOODS)) for (const hex of Object.values(mood)) expect(isAlarmScarlet(hex), hex).toBe(false);
     for (const hex of [WB_TIDE_INDIGO, WB_CREST_IVORY, WB_SOFFIT_TURQUOISE, WB_SOFFIT_GOLD]) expect(isAlarmScarlet(hex), hex).toBe(false);
     // the shared clock stays continuous across the new low-sun top
@@ -1788,5 +1789,61 @@ describe("P1-13 lived-in windows: the revived amber tint, varied panes", () => {
     expect((em.defaultAttributeValues as Record<string, number[]>).hbWin).toEqual([0, 0, 0, 0]);
     expect((em.defaultAttributeValues as Record<string, number[]>).hbWinC).toEqual([0, 0, 0]);
     em.dispose();
+  });
+});
+
+describe("P1 remediation: dusk warmth, honey lantern glass, uniform control flow", () => {
+  it("prints the summer 18.5 golden key as dusk (the light clock's evening hours), a 16.5 afternoon still noon", () => {
+    // a long summer day lifts the golden key's sun to sunY ≈ 0.21: the sun's height alone printed 38.5 % noon
+    const summer = moodWeights({ night: 0.05, sunY: 0.213, hour: 18.5 });
+    expect(summer.dusk).toBeGreaterThan(0.85);
+    expect(summer.noon).toBeLessThan(0.05);
+    expect(Object.values(summer).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+    expect(moodWeights({ night: 0, sunY: 0.45, hour: 16.5 }).noon).toBe(1);
+    expect(duskKeyShare(DUSK_KEY_HOURS[0])).toBe(0);
+    expect(duskKeyShare(DUSK_KEY_HOURS[1])).toBe(1);
+    expect(duskKeyShare(7)).toBe(0);   // the morning keeps its dawn plate whatever the hour
+    // continuous over the evening hours (no plate snaps on)
+    for (let h = 16; h < 19; h += 0.01) {
+      const a = moodWeights({ night: 0, sunY: 0.3, hour: h }), b = moodWeights({ night: 0, sunY: 0.3, hour: h + 0.01 });
+      expect(Math.abs(a.dusk - b.dusk)).toBeLessThan(0.02);
+    }
+    // the dusk plate's lit tint is the hue-safe warm gold
+    expect(WOODBLOCK_MOODS.dusk.sunPlaneTint).toBe("#f5c77d");
+    expect(inWarmHueGuard("#f5c77d")).toBe(false);
+  });
+
+  it("lifts sunlit horizontal tops at a low sun with a small warm bounce, the Prussian shadow and storm wash untouched", () => {
+    expect(WB_DUSK_TOP_BOUNCE).toBeGreaterThan(0);
+    expect(WB_DUSK_TOP_BOUNCE).toBeLessThanOrEqual(0.2);
+    expect(WOODBLOCK_FRAG).toContain("float topBounce = smoothstep(0.55, 0.9, n.y) * max(duskBounce, uWbDusk * clearSky) * shadowWash");
+    expect(WOODBLOCK_FRAG).toContain(`col += albedo * wbHue(uWbSunTint, 0.85) * (topBounce * ${WB_DUSK_TOP_BOUNCE});`);
+    expect(WOODBLOCK_FRAG).toContain("* smoothstep(-0.1, 0.45, ndl) * shadowWash, 0.75 * topBounce);");
+    // the bounce reads before the storm contraction and never re-lights the cool shadow core's hue (it scales albedo)
+    expect(WOODBLOCK_FRAG.indexOf("float topBounce")).toBeGreaterThan(WOODBLOCK_FRAG.indexOf("float shadowWash"));
+  });
+
+  it("pulls decorative lantern glass toward honey amber at its own luminance, never the Pharos lens", () => {
+    const { hDeg, s } = hexToHsl(WB_LANTERN_HONEY);
+    expect(WB_LANTERN_HONEY).toBe("#ffbe5c");
+    expect(hDeg).toBeGreaterThanOrEqual(36);
+    expect(s).toBeGreaterThan(0.44);
+    expect(isAlarmScarlet(WB_LANTERN_HONEY)).toBe(false);
+    expect(inWarmHueGuard(WB_LANTERN_HONEY)).toBe(false);
+    expect(WB_LANTERN_HONEY_PULL).toBeGreaterThan(0.5);
+    expect(WB_LANTERN_HONEY_PULL).toBeLessThanOrEqual(1);
+    expect(WOODBLOCK_FRAG).toContain("uniform float uWbIsLantern;");
+    expect(WOODBLOCK_FRAG).toContain(
+      `vec3 lampTint = mix(uWbEmissive, WB_LANTERN_HONEY * (wbLuma(uWbEmissive) / wbLuma(WB_LANTERN_HONEY)), ${WB_LANTERN_HONEY_PULL} * uWbIsLantern);`,
+    );
+    // the lighthouse lens patch anchors still match (its black emissive keeps the honey term at zero luminance)
+    expect(WOODBLOCK_FRAG).toContain("col = mix(col, col * 0.35, glow) + e * uWbExposure;");
+  });
+
+  it("keeps every waterfall derivative in uniform control flow (the fray discard after fwidth)", () => {
+    const aa = WATERFALL_RIBBON_FRAG.indexOf("float aa = fwidth(v)"), cut = WATERFALL_RIBBON_FRAG.indexOf("if (frayed) discard;");
+    expect(aa).toBeGreaterThan(0);
+    expect(cut).toBeGreaterThan(aa);
+    expect(WATERFALL_RIBBON_FRAG.slice(0, aa)).not.toContain("discard");
   });
 });

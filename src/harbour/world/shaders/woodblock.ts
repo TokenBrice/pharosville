@@ -74,6 +74,24 @@ export const WB_AERIAL = { heightM: 85, mie: [0.14, 0.34] as const, mieTint: [1.
 export const WB_DUSK_PARCHMENT = "#e8d8b8";
 export const WB_DUSK_PARCHMENT_MIX = 0.7;
 export const WB_DUSK_PARCHMENT_LIFT = 1.06;
+/**
+ * P1 remediation low-sun upward warm bounce (hb_wb_arch / hb_wb_terrain): a low sun grazes the horizontal tops (their
+ * Lambert is the sun's height, under band 0 below ~14°), so at golden dusk a sunlit terrace, coping or roof printed in
+ * the cool shadow core. The golden sky lifts such a top by this share of its albedo in the warm sun tint (and the arch
+ * takes the dusk parchment on it); walls, cast shadows and the shade bands keep their cool Prussian core, and the
+ * storm's bero-ai contraction still follows.
+ */
+export const WB_DUSK_TOP_BOUNCE = 0.14;
+
+/**
+ * P1 remediation: decorative lantern glass (uWbIsLantern > 0.5) prints a rich honey amber (#ffbe5c, H 36.2°, outside
+ * One Scarlet and inside the One Warm-Hue rule: the same honey as the lanterns' wick beads), pulled this share of the
+ * way from its GLB / fallback tint (#ffe7ab paper-rim cream read as a desaturated olive at the 0.21 B housing rung). The
+ * hue moves at the glass's own luminance, so a black-emissive glass (the Pharos lens, lit only by its PSI term) stays
+ * dark and keeps its PSI colour; the GLB emissiveFactor is untouched.
+ */
+export const WB_LANTERN_HONEY = "#ffbe5c";
+export const WB_LANTERN_HONEY_PULL = 0.85;
 
 /**
  * Wave 2 mokuhanga surface craft (hb_wb_arch / hb_wb_terrain / hb_wb_foliage): analytic, fwidth-antialiased carving that
@@ -1098,6 +1116,7 @@ uniform vec3 uWbEmissive;
 uniform float uWbEmissiveCap;
 uniform float uWbIsLantern;
 in vec4 vWbPane;
+const vec3 WB_LANTERN_HONEY = ${v3(linearOf(WB_LANTERN_HONEY))};
 #endif
 uniform float uWbLadderRef;
 uniform float uWbDetail;
@@ -1353,13 +1372,18 @@ void main() {
   float bounceW = duskBounce * smoothstep(-0.3, 0.75, n.y + 0.35) * mix(0.75, 0.35, wbStep(light, ${f(WOODBLOCK_BANDS[1])}) * shadowWash);
   vec3 warmStone = albedo * mix(0.84, 1.06, wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * shadowWash) * wbHue(uWbSunTint, 0.82);
   col = mix(col, warmStone, bounceW * ${f(0.58)});
+  // low-sun upward warm bounce (WB_DUSK_TOP_BOUNCE): sunlit horizontal tops at a low clear sun lift off the shadow core
+  // in the warm sun tint; walls (n.y), cast and cloud shadows (shadowWash) and the lit bands keep their own ramp
+  float topBounce = smoothstep(0.55, 0.9, n.y) * max(duskBounce, uWbDusk * clearSky) * shadowWash * (1.0 - wbStep(light, ${f(WOODBLOCK_BANDS[1])}));
+  col += albedo * wbHue(uWbSunTint, 0.85) * (topBounce * ${f(WB_DUSK_TOP_BOUNCE)});
 #endif
 #ifdef WB_ARCH
   // Alexandrian parchment-ochre at golden dusk: the sunlit and sun-facing ashlar (Pharos, Heptastadion, Acropolis)
   // warms toward ${WB_DUSK_PARCHMENT} at its own value, a touch lifted; the shadow core keeps its cool indigo
   // (uWbDusk is the long evening, from a late-afternoon sun down: the sun-height dusk bounce opens too late for it)
-  float parchK = max(duskBounce, uWbDusk * clearSky) * wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * mix(0.75, 1.0, wbStep(light, ${f(WOODBLOCK_BANDS[1])}))
-    * smoothstep(-0.1, 0.45, ndl) * shadowWash;
+  // (a sunlit top under band 0 at a low sun takes it through its upward bounce: topBounce)
+  float parchK = max(max(duskBounce, uWbDusk * clearSky) * wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * mix(0.75, 1.0, wbStep(light, ${f(WOODBLOCK_BANDS[1])}))
+    * smoothstep(-0.1, 0.45, ndl) * shadowWash, 0.75 * topBounce);
   vec3 parchment = WB_PARCHMENT * (wbLuma(col) / wbLuma(WB_PARCHMENT)) * ${f(WB_DUSK_PARCHMENT_LIFT)};
   col = mix(col, parchment, parchK * ${f(WB_DUSK_PARCHMENT_MIX)});
   // luminous soffits: downward faces (Heptastadion cedar coffers, arch undersides, eaves) catch the sea's warm
@@ -1432,7 +1456,9 @@ void main() {
   // so the brightest pane sits ON the window rung and the facade varies below it, never above
   float pane = vWbPane.w * (1.0 - uWbIsLantern);
   float paneWarm = fract(vWbPane.z * 7.31) * ${f(WB_WINDOW_PANE.warm)};
-  vec3 e = mix(uWbEmissive, ${v3(linearOf(WB_WINDOW_TINT_FLOOR))}, paneWarm * pane) * glow;
+  // decorative lantern glass takes the honey amber (WB_LANTERN_HONEY) at its own luminance: a black lens stays black
+  vec3 lampTint = mix(uWbEmissive, WB_LANTERN_HONEY * (wbLuma(uWbEmissive) / wbLuma(WB_LANTERN_HONEY)), ${f(WB_LANTERN_HONEY_PULL)} * uWbIsLantern);
+  vec3 e = mix(lampTint, ${v3(linearOf(WB_WINDOW_TINT_FLOOR))}, paneWarm * pane) * glow;
   float el = wbLuma(e) * uWbExposure;
   e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));
   e *= mix(1.0, (${f(WB_WINDOW_PANE.dim)} + ${f(1 - WB_WINDOW_PANE.dim)} * vWbPane.z) * (1.0 - ${f(WB_WINDOW_PANE.lowLamp)} * smoothstep(0.25, 1.0, vWbPane.y)), pane);

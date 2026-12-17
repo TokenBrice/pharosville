@@ -106,7 +106,8 @@ void main() {
 }
 `;
 
-const RIBBON_FRAG = /* glsl */ `
+/** The falling sheet's fragment (exported for its uniform-control-flow and compile checks). */
+export const WATERFALL_RIBBON_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 #ifndef HB_LITE
 layout(location = 1) out vec4 gInk;
@@ -122,12 +123,14 @@ void main() {
   // ragged cut edge: the sheet frays a little toward the pool
   float lane = vUv.x * 14.0;
   float fray = 0.04 + 0.1 * vUv.y * h11(floor(lane) + floor(vUv.y * 9.0) * 3.1);
-  if (vUv.x < fray * h11(floor(vUv.y * 23.0)) || vUv.x > 1.0 - fray * h11(floor(vUv.y * 23.0) + 7.0)) discard;
+  bool frayed = vUv.x < fray * h11(floor(vUv.y * 23.0)) || vUv.x > 1.0 - fray * h11(floor(vUv.y * 23.0) + 7.0);
   // streaks: lanes of cream scrolling down at lane speeds; crisp, broken, printed (no smooth gradients)
   float speed = 0.55 + 0.45 * h11(floor(lane));
   float v = vUv.y * 6.0 - uTime * speed * 0.9;
   float dash = fract(v + h11(floor(lane) + 11.0));
   float aa = fwidth(v) + 1e-4;
+  // the fray's cut runs after the last derivative (uniform control flow: fwidth stays defined across every 2×2 quad)
+  if (frayed) discard;
   float streak = smoothstep(0.62 - aa, 0.62 + aa, dash) * (1.0 - smoothstep(0.9 - aa, 0.9 + aa, dash));
   float laneCentre = 1.0 - smoothstep(0.18, 0.32, abs(fract(lane) - 0.5));
   vec3 col = mix(uWater, uStreak, streak * laneCentre * (1.0 - 0.4 * uNight));
@@ -223,7 +226,7 @@ export class Waterfalls implements TierPreparationScope {
     const common = { uTime: this.time, uValue: this.value, uWbExposure: woodblockGlobals.uWbExposure, uNight: this.night, uStorm: this.storm };
     const slate = { value: new THREE.Color(WATERFALL_STORM_SLATE) };
     this.ribbon = new THREE.ShaderMaterial({
-      name: "hb_wb_waterfall", glslVersion: THREE.GLSL3, vertexShader: RIBBON_VERT, fragmentShader: RIBBON_FRAG,
+      name: "hb_wb_waterfall", glslVersion: THREE.GLSL3, vertexShader: RIBBON_VERT, fragmentShader: WATERFALL_RIBBON_FRAG,
       uniforms: {
         ...common, uSeed: { value: 0 }, uAizuriSat: woodblockGlobals.uAizuriSat,
         uWater: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },

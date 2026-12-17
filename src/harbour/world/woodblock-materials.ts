@@ -43,6 +43,18 @@ const smooth = (x: number, a: number, b: number) => { const t = Math.min(1, Math
  */
 export const LOW_SUN_TOP = 0.36;
 /**
+ * P1 remediation: the golden-dusk plate also opens on the LIGHT clock's evening key hours (light hours, season-mapped by
+ * seasonalKeyHour, so it lands on the golden key in every season), not on the sun's height alone. A long summer day
+ * lifts the golden key's sun (its elevation scales with the season's noon sun) to sunY ≈ 0.21, which printed 18.5 at
+ * 38.5 % noon / 56.6 % dusk / 4.9 % night, with horizontal tops under band 0 and cool-grey stone; the evening now holds
+ * the dusk plate from DUSK_KEY_HOURS[1] (a 16.5 afternoon stays crisp noon).
+ */
+export const DUSK_KEY_HOURS = [16.9, 18.2] as const;
+/** The evening light hours' share of the dusk plate (0 before noon). */
+export function duskKeyShare(hour: number): number {
+  return hour >= 12 ? smooth(hour, DUSK_KEY_HOURS[0], DUSK_KEY_HOURS[1]) : 0;
+}
+/**
  * P1-05 Blue Hour (*tasogare*): a brief cobalt plate on the hinge between dusk and night (and before first light). It
  * opens once the light clock's night share passes BLUE_HOUR_NIGHT[0], is full by [1], and closes by [3] (from [2]),
  * so full night (1) and the golden hours (night <= 0.5) keep their own plates.
@@ -54,7 +66,7 @@ export function blueHourShare(night: number): number {
 }
 export function moodWeights(s: { night: number; sunY: number; hour: number; storm?: number; stale?: number }): MoodWeights {
   const night = Math.min(1, Math.max(0, s.night)), day = 1 - night;
-  const low = (1 - smooth(s.sunY, 0.1, LOW_SUN_TOP)) * day;
+  const low = Math.max(1 - smooth(s.sunY, 0.1, LOW_SUN_TOP), duskKeyShare(s.hour)) * day;
   const morning = s.hour < 12 ? 1 : 0;
   // the blue hour takes its share from every hour plate alike (the sum stays 1)
   const bh = blueHourShare(night), keep = 1 - bh;

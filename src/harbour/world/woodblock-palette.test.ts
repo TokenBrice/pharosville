@@ -4,9 +4,11 @@ import {
   ALARM_SCARLET_BAND,
   DAWN_HORIZON_ROSE,
   DEWS_AIZURI_SAT,
+  HORIZON_PAPER,
   NIGHT_HORIZON_INDIGO,
   NIGHT_LUMINANCE_LADDER,
   NIGHT_SNOW_MAX_Y,
+  NOON_HORIZON_PEARL,
   PEG_CLOTH_PALETTE,
   WB_FINISHED_BEACON,
   WOODBLOCK_MOODS,
@@ -39,6 +41,37 @@ describe("woodblock-palette semantic firewall", () => {
         expect(isAlarmScarlet(hex), `WOODBLOCK_MOODS.${mood}.${k} (${hex}) entered alarm scarlet`).toBe(false);
       }
     }
+  });
+
+  it("P1 remediation: holds every decorative token, peg cloth and plate (storm and stale too) inside the One Warm-Hue rule", () => {
+    // Bengara ochre DEFINES the guard's chroma line (S 0.4433, the earth red the warm hues are measured against) and is
+    // baked into the archipelago's byte-identical assets: it is the one sanctioned warm earth, never a light or a sky.
+    const exempt = new Set(["bengaraOchre"]);
+    const all: [string, string][] = [
+      ...Object.entries(WOODBLOCK_TOKENS).filter(([k]) => !exempt.has(k)).map(([k, h]) => [`WOODBLOCK_TOKENS.${k}`, h] as [string, string]),
+      ...Object.entries(PEG_CLOTH_PALETTE).map(([k, h]) => [`PEG_CLOTH_PALETTE.${k}`, h] as [string, string]),
+      ...Object.entries(WOODBLOCK_MOODS).flatMap(([m, pal]) => Object.entries(pal).map(([k, h]) => [`WOODBLOCK_MOODS.${m}.${k}`, h] as [string, string])),
+    ];
+    expect(all.length).toBeGreaterThan(80);
+    for (const [name, hex] of all) {
+      const { hDeg, s } = hexToHsl(hex);
+      expect(isAlarmScarlet(hex), `${name} ${hex}`).toBe(false);
+      expect(inWarmHueGuard(hex), `${name} ${hex} (H ${hDeg.toFixed(1)}°, S ${s.toFixed(3)}) breaks the warm-hue rule`).toBe(false);
+    }
+    // the retired pigments the rule caught (sun-disc edge, blossom, autumn ochre, sea dusk gold)
+    for (const hex of ["#f0b78a", "#f5dcd0", "#855b30", "#c79046", "#f4c278"]) expect(inWarmHueGuard(hex), hex).toBe(true);
+    expect(hexToHsl(WOODBLOCK_TOKENS.bengaraOchre).s).toBeLessThan(0.445);
+  });
+
+  it("P1 remediation: prints the noon One Horizon as a cool pearl under ONE paper lift", () => {
+    const pearl = new THREE.Color(NOON_HORIZON_PEARL), old = new THREE.Color("#f7ebd0");
+    const Y = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    expect(WOODBLOCK_MOODS.noon.skyHorizon).toBe(NOON_HORIZON_PEARL);
+    expect(Y(pearl)).toBeLessThan(Y(old) - 0.08);
+    expect(pearl.b / pearl.r).toBeGreaterThan(old.b / old.r + 0.15);
+    expect(hexToHsl(NOON_HORIZON_PEARL).s).toBeLessThan(0.25);
+    // one paper lift, split between the SkySystem haze and the dome's foot wipe (the old pair was 0.35 + 0.32)
+    expect(HORIZON_PAPER.haze + HORIZON_PAPER.foot).toBeLessThan(0.35);
   });
 
   it("enforces monotonic aizuri-e DEWS desaturation and night luminance ladder", () => {

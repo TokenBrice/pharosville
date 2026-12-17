@@ -11,16 +11,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { hexToHsl, isAlarmScarlet, NIGHT_HORIZON_INDIGO, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { hexToHsl, HORIZON_PAPER, inWarmHueGuard, isAlarmScarlet, NIGHT_HORIZON_INDIGO, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
 import {
   CANOPUS, canopusDir, CLOUD_EASE, CLOUD_HIGH_DETAIL, CLOUD_LAYERS, CLOUD_LOBES, CLOUD_NIGHT_ALPHA, CLOUD_TONES, cloudCell, cloudFade, cloudPresence,
-  COASTAL_RIDGE, CRAG_MEAN, cragNoise, EARTHSHINE, HORIZON_FADE_DEG, horizonFade, kumogataLobes, kumogataSdf, type KumogataLobe, LOW_RANGES_DETAIL,
-  lumaOf, MILKY_SILVER, MOON_AUREOLE, MOON_LIT_RUNG, MOON_RADIUS, MOON_SCALE, MOON_TINT, moonLitPeakY, NIGHT_SKY, RAIN_CURTAINS, RAIN_NEEDLES,
-  RANGE_HORIZON_ANCHOR, rangeFootDepression, rangeTop, rayAzEl, ridgeEnvelope, ridgeNoise, SEABIRDS, SKY_DECORATIVE_HEXES, SKY_GRADE,
-  skyGradePassage, snowSkyK, STAR_LAYERS, STAR_PEAK, STAR_RUNG, SUBARU, subaruDirs, SUN_DISC_RAMP, SUN_RADIUS, twinPeakProfile, TWIN_PEAK,
-  WASHES, WB_STORM_SKY_GLSL, WoodblockSkyDome, WOODBLOCK_SKY_FRAG, WOODBLOCK_SKY_VERT, YUKIZORA, type WoodblockSkyState,
+  COASTAL_RIDGE, CRAG_MEAN, cragNoise, EARTHSHINE, HORIZON_FADE_DEG, horizonFade, KUMOGATA, kumogataLobes, kumogataSdf, type KumogataLobe,
+  LOW_RANGES_DETAIL, lumaOf, MID_CLOUD_TOP, MILKY_SILVER, MOON_AUREOLE, MOON_LIT_RUNG, MOON_RADIUS, MOON_SCALE, MOON_SHADER_CAP, MOON_TINT,
+  moonLitPeakY, NIGHT_SKY, RAIN_CURTAINS, RAIN_NEEDLES, RANGE_HORIZON_ANCHOR, rangeFootDepression, rangeRelief, rangeReliefTaper, rangeTop,
+  rangeValleyMist, rayAzEl, ridgeEnvelope, ridgeNoise, SEABIRDS, SHAKKEI_SEA_EDGE_M, SKY_DECORATIVE_HEXES, SKY_GRADE, skyGradePassage, snowSkyK,
+  STAR_LAYERS, STAR_PEAK, STAR_RUNG, STORM_BREAK, stormBreak, STORM_TIERS, SUBARU, subaruDirs, SUN_DISC_RAMP, SUN_RADIUS, twinPeakProfile,
+  TWIN_PEAK, WASHES, WB_STORM_SKY_GLSL, WoodblockSkyDome, WOODBLOCK_SKY_FRAG, WOODBLOCK_SKY_VERT, YUKIZORA, type WoodblockSkyState,
 } from "./woodblock-sky";
+import { seasonSkyUniform } from "./season-sky";
 
 const TAU = 2 * Math.PI;
 
@@ -29,6 +31,12 @@ describe("One Scarlet firewall (Law 2) across the sky's decorative pigments", ()
     expect(SKY_DECORATIVE_HEXES.length).toBeGreaterThanOrEqual(15);
     for (const hex of SKY_DECORATIVE_HEXES) expect(isAlarmScarlet(hex), hex).toBe(false);
     for (const hex of [WOODBLOCK_TOKENS.sunDiscCore, WOODBLOCK_TOKENS.sunDiscEdge]) expect(isAlarmScarlet(hex)).toBe(false);
+    // P1 remediation: and every one inside the One Warm-Hue rule (H >= 36° or S <= 0.44)
+    for (const hex of [...SKY_DECORATIVE_HEXES, WOODBLOCK_TOKENS.sunDiscCore, WOODBLOCK_TOKENS.sunDiscEdge]) {
+      const { hDeg, s } = hexToHsl(hex);
+      expect(inWarmHueGuard(hex), `${hex} (H ${hDeg.toFixed(1)}°, S ${s.toFixed(2)})`).toBe(false);
+    }
+    expect(WOODBLOCK_TOKENS.sunDiscEdge).toBe(SUN_DISC_RAMP.edge);
   });
 
   it("grades the rayless apricot sun light → warm, every stop paler than the alarm band's lightness cap", () => {
@@ -36,9 +44,12 @@ describe("One Scarlet firewall (Law 2) across the sky's decorative pigments", ()
     const l = ramp.map((h) => hexToHsl(h).l);
     for (let i = 1; i < l.length; i++) expect(l[i]!).toBeLessThan(l[i - 1]!);
     for (const v of l) expect(v).toBeGreaterThan(0.68);
-    // the brief's #ec9a6a rim would print as alarm scarlet (hue 22°, sat 0.77, L 0.671): the rim stays #f0a878
+    // the brief's #ec9a6a rim would print as alarm scarlet (hue 22°, sat 0.77, L 0.671); the old #f0a878 / #f0b78a
+    // rim and edge broke the One Warm-Hue rule (24° / 26.5°): the disc now grades into gold at H >= 36°
     expect(isAlarmScarlet("#ec9a6a")).toBe(true);
-    expect(SUN_DISC_RAMP.rim).toBe("#f0a878");
+    expect(inWarmHueGuard("#f0a878") && inWarmHueGuard("#f0b78a")).toBe(true);
+    expect(SUN_DISC_RAMP.rim).toBe("#dbba84");
+    for (const hex of ramp) expect(hexToHsl(hex).hDeg).toBeGreaterThanOrEqual(36);
     // no rays, no Hinomaru, no cone anywhere in the program
     expect(WOODBLOCK_SKY_FRAG).not.toMatch(/fuji|hinomaru|\brays?\b|sunburst/i);
   });
@@ -119,7 +130,38 @@ describe("four seamless receding ink-wash ranges", () => {
     // near level (the Waterline masthead) the anchor changes nothing visible
     expect(Math.abs(rangeFootDepression(3, 6.5) - 6.5 / WASHES[3].dist)).toBeLessThan(1e-3);
     expect(WOODBLOCK_SKY_FRAG).toContain("float elI = el + mix(uCam.y / dists[i], uCam.y / dists[0], i == 0 ? 0.0 : 0.4500);");
-    expect(WOODBLOCK_SKY_FRAG).toContain("float valley = 1.0 - smoothstep(0.0, max(top, 0.004) * mists[i], elI);");
+    expect(WOODBLOCK_SKY_FRAG).toContain("float valley = 1.0 - smoothstep(0.0, max(relief * mists[i], fades[i]), elE);");
+  });
+
+  it("P1 remediation: anchors every valley mist to the common apparent sea edge (no dark stripe, no dark wedge)", () => {
+    const D = Math.PI / 180;
+    // the projected-grid sea ends at its horizon distance (>= 3600 m) × 1.05: the common edge every range dissolves into
+    expect(SHAKKEI_SEA_EDGE_M).toBeCloseTo(3600 * 1.05, 9);
+    expect(WOODBLOCK_SKY_FRAG).toContain(`float elE = el + uCam.y / ${SHAKKEI_SEA_EDGE_M.toFixed(4)};`);
+    expect(WOODBLOCK_SKY_FRAG).toContain("float relief = top - (elI - elE);");
+    for (const camY of [6.5, 60, 16 + Math.sin(15 * D) * 410]) {
+      const seaEdge = -camY / SHAKKEI_SEA_EDGE_M;
+      for (let i = 0; i < 4; i++) for (const top of [-0.002, 0.001, 0.004, WASHES[i]!.h, 0.03]) {
+        // at (and under) the sea's edge every range is the One Horizon haze, whatever its crest height
+        expect(rangeValleyMist(i, seaEdge, top, camY)).toBe(1);
+        expect(rangeValleyMist(i, seaEdge - 0.004, top, camY)).toBe(1);
+        // the mist climbs over at least the range's minimum fade (a low crest never collapses it into an ink stripe)
+        expect(rangeValleyMist(i, seaEdge + WASHES[i]!.fade * 0.5, top, camY)).toBeGreaterThan(0.25);
+        // and the crest's relief above the sea edge is never less than its crest over its own foot (the feet ride above it)
+        expect(rangeRelief(i, top, camY)).toBeGreaterThanOrEqual(top - 1e-12);
+      }
+    }
+    // the near Prussian ridge: the widest minimum fade, a relief taper, and less ink on a low crest
+    expect(WASHES[3].fade).toBe(Math.max(...WASHES.map((w) => w.fade)));
+    expect(WASHES[3].fade).toBeGreaterThanOrEqual(0.006);
+    expect(rangeReliefTaper(3, -0.01, 6.5)).toBe(0);
+    expect(rangeReliefTaper(3, 0.0001, 6.5)).toBeLessThan(0.1);
+    expect(rangeReliefTaper(3, WASHES[3].h, 6.5)).toBeGreaterThan(0.6);
+    expect(rangeReliefTaper(0, 0.0001, 6.5)).toBe(1);
+    expect(WOODBLOCK_SKY_FRAG).toContain("uInkShadow, inks[i] * smoothstep(0.0, hs[i], top));");
+    expect(WOODBLOCK_SKY_FRAG).toContain("float ridgeAlpha = m * taper * (1.0 - 0.52 * uWeather.x) * horizonK;");
+    // the crest keeps its own parallax (the shift and the anchored foot are untouched)
+    expect(WOODBLOCK_SKY_FRAG).toContain("float shift = dot(uCam.xz, lateral) / dists[i];");
   });
 
   it("P1-07 carves craggy shakkei spires, scaled by the tier (Low keeps smooth ridges and two crisp planes)", () => {
@@ -166,17 +208,13 @@ describe("four seamless receding ink-wash ranges", () => {
   });
 
   it("P1-07 One Horizon: every range foot dissolves into the published uWbHorizonHaze, with no second mist card", () => {
-    // the valley mist reaches the One Horizon haze fully at the foot (CPU mirror of the weight)
-    const weight = (elI: number, top: number, mist: number) => {
-      const t = Math.min(1, Math.max(0, elI / (Math.max(top, 0.004) * mist)));
-      const v = 1 - t * t * (3 - 2 * t);
-      return v * (0.55 + 0.45 * v);
-    };
-    for (const w of WASHES) {
-      expect(weight(0, w.h, w.mist)).toBe(1);
-      expect(weight(-0.01, w.h, w.mist)).toBe(1);
-      expect(weight(w.h * w.mist, w.h, w.mist)).toBe(0);
-    }
+    // the valley mist reaches the One Horizon haze fully at the sea's edge (CPU mirror of the weight), and is gone at
+    // its share of the crest's relief (a level camera: the relief is the crest)
+    WASHES.forEach((w, i) => {
+      expect(rangeValleyMist(i, 0, w.h, 0)).toBe(1);
+      expect(rangeValleyMist(i, -0.01, w.h, 0)).toBe(1);
+      expect(rangeValleyMist(i, Math.max(w.h * w.mist, w.fade), w.h, 0)).toBe(0);
+    });
     expect(WOODBLOCK_SKY_FRAG).toContain("c = mix(c, uWbHorizonHaze, valley * mix(0.55, 1.0, valley));");
     expect(WOODBLOCK_SKY_FRAG).not.toMatch(/footMist|float mist = 1\.0 - smoothstep\(-0\.012/);
     // the night horizon mist is the indigo of the night horizon, no longer the cyan-teal that re-lit the #2175a1 bar
@@ -225,7 +263,7 @@ describe("P1-08 sculpted kumogata banks", () => {
   const hashes = Array.from({ length: 60 }, (_, k) => ({ x: (k * 0.6180339) % 1, y: (k * 0.4142135 + 0.3) % 1, z: (k * 0.7320508 + 0.1) % 1 }));
   /** The bank's silhouette on a grid: covered width, height, area (rad²) under a season stretch. */
   const measure = (lobes: readonly KumogataLobe[], st = 1) => {
-    const x1 = Math.max(...lobes.map((l) => (Math.abs(l.x) + l.r) * st)), top = Math.max(...lobes.map((l) => l.y + l.r)) / st;
+    const x1 = Math.max(...lobes.map((l) => (Math.abs(l.x) + l.r * l.fx) * st)), top = (1.2 * Math.max(...lobes.map((l) => l.y + l.r))) / st;
     const N = 240, M = 120, dx = (2 * x1) / N, dy = top / M;
     let area = 0, lo = Infinity, hi = -Infinity, height = 0;
     for (let a = 0; a <= N; a++) for (let b = 0; b <= M; b++) {
@@ -234,23 +272,92 @@ describe("P1-08 sculpted kumogata banks", () => {
     }
     return { width: hi - lo, height, area };
   };
-  /** The crown's exact top edge at x (season-neutral): the highest lobe arc over it. */
-  const crown = (lobes: readonly KumogataLobe[], x: number) => Math.max(0, ...lobes.map((l) => (Math.abs(x - l.x) < l.r ? l.y + Math.sqrt(l.r * l.r - (x - l.x) ** 2) : 0)));
+  /** The crown's top edge at x (season-neutral, the smooth union): bisected on the bank's signed distance. */
+  const crown = (lobes: readonly KumogataLobe[], x: number) => {
+    if (!(kumogataSdf(x, 1e-9, lobes) > 0)) return 0;
+    let lo = 0, hi = 2 * Math.max(...lobes.map((l) => l.y + l.r));
+    for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes) > 0) lo = mid; else hi = mid; }
+    return lo;
+  };
+  /** Rounded summits along a crown profile standing at least `prom` above the saddles either side. */
+  const summits = (prof: readonly number[], prom: number) => {
+    let c = 0;
+    for (let i = 1; i < prof.length - 1; i++) {
+      if (!(prof[i]! > prof[i - 1]! && prof[i]! >= prof[i + 1]!)) continue;
+      let l = prof[i]!, r = prof[i]!;
+      for (let a = i - 1; a >= 0 && prof[a]! <= prof[i]!; a--) l = Math.min(l, prof[a]!);
+      for (let a = i + 1; a < prof.length && prof[a]! <= prof[i]!; a++) r = Math.min(r, prof[a]!);
+      if (prof[i]! - Math.max(l, r) > prom) c++;
+    }
+    return c;
+  };
 
-  it("are ~6:1 / ~7:1 Edo cloud scrolls, never the old 17.5:1 surfboard, with 3..5 scalloped crowns", () => {
-    expect(CLOUD_LAYERS.map((l) => l.aspect)).toEqual([7, 6]);
+  it("are ~6.5:1 / ~7:1 Edo cloud scrolls, never the old 17.5:1 surfboard, with 3..5 scalloped crowns", () => {
+    expect(CLOUD_LAYERS.map((l) => l.aspect)).toEqual([7, 6.5]);
     for (const layer of [0, 1]) for (const j of hashes.slice(0, 20)) {
       const lobes = kumogataLobes(layer, j);
       expect(lobes.length).toBeGreaterThanOrEqual(3);
       expect(lobes.length).toBeLessThanOrEqual(CLOUD_LOBES);
       const m = measure(lobes);
-      expect(m.width / m.height).toBeGreaterThan(CLOUD_LAYERS[layer]!.aspect * 0.9);
+      expect(m.width / m.height).toBeGreaterThan(CLOUD_LAYERS[layer]!.aspect * 0.85);
       expect(m.width / m.height).toBeLessThan(CLOUD_LAYERS[layer]!.aspect * 1.2);
       expect(m.width / m.height).toBeLessThan(9);
-      // a scalloped crown: one rounded summit per lobe at least two, never a single smooth hump
-      const x1 = Math.max(...lobes.map((l) => Math.abs(l.x) + l.r)), prof = Array.from({ length: 801 }, (_, i) => crown(lobes, -x1 + (i * 2 * x1) / 800));
-      const maxima = prof.filter((v, i) => i > 0 && i < prof.length - 1 && v > prof[i - 1]! && v >= prof[i + 1]!);
-      expect(maxima.length).toBeGreaterThanOrEqual(2);
+      // a scalloped crown: at least two rounded summits (2 % of the height proud), never a single smooth hump
+      const x1 = Math.max(...lobes.map((l) => Math.abs(l.x) + l.r * l.fx)), prof = Array.from({ length: 801 }, (_, i) => crown(lobes, -x1 + (i * 2 * x1) / 800));
+      expect(summits(prof, 0.02 * m.height)).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it("P1 remediation: sculpt graceful flat-bottomed scrolls (low long shoulders, a varied crown, smooth lobe joins)", () => {
+    for (const layer of [0, 1]) for (const j of hashes.slice(0, 30)) {
+      const lobes = kumogataLobes(layer, j);
+      const tops = lobes.map((l) => l.y + l.r), peak = Math.max(...tops);
+      // never a row of equal half-discs: the end shoulders sit well under the crown, and lower than their neighbours
+      expect(tops[0]! / peak).toBeLessThan(0.9);
+      expect(tops[tops.length - 1]! / peak).toBeLessThan(0.9);
+      expect(peak - Math.min(...tops)).toBeGreaterThan(0.12 * peak);
+      // the shoulders are the long flat lobes (the visible cap's half-width at the shelf ÷ its height), the crown the roundest
+      const flat = lobes.map((l) => (l.r * l.fx * (l.y >= 0 ? 1 : Math.sqrt(1 - (l.y / l.r) ** 2))) / (l.y + l.r));
+      const mean = (v: readonly number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+      expect(Math.min(flat[0]!, flat[flat.length - 1]!)).toBeGreaterThan(1.3 * flat[tops.indexOf(peak)]!);
+      expect(Math.min(flat[0]!, flat[flat.length - 1]!)).toBeGreaterThan(flat[tops.indexOf(peak)]!);
+      expect(mean([flat[0]!, flat[flat.length - 1]!])).toBeGreaterThan(mean(flat.slice(1, -1)));
+      // a smooth union: the joins fill softly (the soft distance never under the hard one, never more than its width)
+      for (let k = 0; k <= 40; k++) {
+        const x = (k / 40 - 0.5) * 2 * (Math.abs(lobes[0]!.x) + lobes[0]!.r * lobes[0]!.fx), y = 0.6 * peak;
+        const hard = Math.min(Math.max(...lobes.map((l) => kumogataSdf(x, y, [{ ...l }]))), y);
+        const soft = kumogataSdf(x, y, lobes);
+        expect(soft).toBeGreaterThanOrEqual(hard - 1e-12);
+        expect(soft - hard).toBeLessThanOrEqual(lobes[0]!.k * Math.log(CLOUD_LOBES) + 1e-12);
+      }
+    }
+    // the shader blends the union and its normal with the same softmax weights (no crease, no snap at a join)
+    expect(WOODBLOCK_SKY_FRAG).toContain("float best = eMax + kS * log(max(sw, 1e-30));");
+    expect(WOODBLOCK_SKY_FRAG).toContain("nAcc = nAcc * sc + w * (g / gl);");
+    expect(WOODBLOCK_SKY_FRAG).toContain("vec2 nrm = normalize(nAcc + vec2(0.0, 1e-6));");
+    expect(WOODBLOCK_SKY_FRAG).not.toContain("if (e > best) { best = e; nrm = g / gl; }");
+    expect(WOODBLOCK_SKY_FRAG).toContain(`float kS = ${KUMOGATA.blend.toFixed(4)} * H;`);
+  });
+
+  it("P1 remediation: hold every mid bank's whole silhouette, summer cumulus included, inside the Heart sky slice", () => {
+    // the summer's mid stretch (taller, narrower cumulus) is the season's tallest bank
+    const summer = seasonSkyUniform([0, 1, 0, 0])[0];
+    expect(summer).toBeLessThan(1);
+    const l = CLOUD_LAYERS[1];
+    expect(MID_CLOUD_TOP).toBeLessThan(0.061);
+    for (const j of hashes) for (const st of [summer, 1, 1.22]) {
+      const lobes = kumogataLobes(1, j);
+      const x1 = Math.max(...lobes.map((b) => Math.abs(b.x) + b.r * b.fx)) * st;
+      let crest = 0;
+      for (let k = 0; k <= 200; k++) {
+        const x = -x1 + (k * 2 * x1) / 200;
+        let lo = 0, hi = 0.1;
+        if (!(kumogataSdf(x, 1e-9, lobes, st) > 0)) continue;
+        for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes, st) > 0) lo = mid; else hi = mid; }
+        crest = Math.max(crest, lo);
+      }
+      // the highest shelf (base + baseVar) plus the crown stays under the slice's top
+      expect(l.base + l.baseVar + crest).toBeLessThan(MID_CLOUD_TOP);
     }
   });
 
@@ -268,7 +375,7 @@ describe("P1-08 sculpted kumogata banks", () => {
 
   it("stay inside their own cell in every season (the ±0.06 cell slide included): no bank cut by a cell wall", () => {
     for (const layer of [0, 1]) for (const j of hashes) for (const st of [0.8, 1, 1.25]) {
-      const reach = Math.max(...kumogataLobes(layer, j).map((l) => (Math.abs(l.x) + l.r) * st)) / cellRadOf(layer);
+      const reach = Math.max(...kumogataLobes(layer, j).map((l) => (Math.abs(l.x) + l.r * l.fx) * st)) / cellRadOf(layer);
       expect(reach + 0.06).toBeLessThan(0.5);
     }
     expect(WOODBLOCK_SKY_FRAG).toContain("vec2 p = vec2((x - fl - 0.5 - (j.z - 0.5) * 0.12) * cellRad, el - (base + baseVar * r.y));");
@@ -286,7 +393,7 @@ describe("P1-08 sculpted kumogata banks", () => {
     }
     // the stretch is a domain scale with its gradient divided out (a true one-pixel edge in every season)
     expect(WOODBLOCK_SKY_FRAG).toContain("vec2 q = vec2(p.x / stretch, p.y * stretch);");
-    expect(WOODBLOCK_SKY_FRAG).toContain("float e = (rk - dl) / gl;");
+    expect(WOODBLOCK_SKY_FRAG).toContain("float e = (ry - dl) / gl;");
     // a bank swells from a small wisp as it eases in, and prints nothing before
     const wisp = measure(kumogataLobes(1, hashes[3]!, 0)), full = measure(kumogataLobes(1, hashes[3]!, 1));
     expect(wisp.width / full.width).toBeCloseTo(0.55, 1);
@@ -438,12 +545,19 @@ describe("night sky: hero moon and the organic starfield", () => {
     // the cap bites: the moon's ivory pigment alone would print brighter than the rung (it was 1.09 B)
     expect(lumaOf(MOON_TINT)).toBeGreaterThan(MOON_LIT_RUNG * B);
     expect(moonLitPeakY(B)).toBeLessThanOrEqual(MOON_LIT_RUNG * B + 1e-9);
-    expect(moonLitPeakY(B)).toBeCloseTo(MOON_LIT_RUNG * B, 9);
+    expect(moonLitPeakY(B)).toBeCloseTo(MOON_SHADER_CAP * B, 9);
+    // P1 remediation: ~0.03 Y of headroom under the rung for the post-FXAA washi tooth and the ±1/255 dither, which
+    // lifted the old 0.55 B cap (0.4675) to a finished 0.4703: even at several times that lift the moon holds its rung
+    expect(MOON_SHADER_CAP).toBeLessThanOrEqual(0.51);
+    expect(MOON_SHADER_CAP).toBeGreaterThanOrEqual(0.48);
+    expect((MOON_LIT_RUNG - MOON_SHADER_CAP) * B).toBeGreaterThanOrEqual(0.03);
+    const postLift = 0.4703 / (MOON_LIT_RUNG * B);
+    expect(moonLitPeakY(B) * postLift ** 6).toBeLessThan(MOON_LIT_RUNG * B);
     // before the ladder is published (uWbLadderRef default 1) the face still never passes its own pigment
     expect(moonLitPeakY(1)).toBeLessThanOrEqual(Math.min(lumaOf(MOON_TINT), MOON_LIT_RUNG) + 1e-9);
     expect(MOON_LIT_RUNG).toBeLessThan(1);
     // the rung scales the lit face; maria and limb peak at 1, so no pixel passes it
-    expect(WOODBLOCK_SKY_FRAG).toContain("vec3 litCol = uMoonCol * (maria * limb * min(1.0, 0.5500 * uWbLadderRef / max(wbLuma(uMoonCol), 1e-4)));");
+    expect(WOODBLOCK_SKY_FRAG).toContain("vec3 litCol = uMoonCol * (maria * limb * min(1.0, 0.5100 * uWbLadderRef / max(wbLuma(uMoonCol), 1e-4)));");
     expect(WOODBLOCK_SKY_FRAG).toContain("float maria = 0.9 + 0.1 * sin(");
     expect(WOODBLOCK_SKY_FRAG).toContain("float limb = 0.82 + 0.18 * pow(max(1.0 - rr * rr, 0.0), 0.22);");
     // exposure-proof: the dome writes pigment ÷ uWbExposure and the composite multiplies the same exposure back
@@ -545,6 +659,29 @@ describe("P1-09 rain curtains, never comb teeth; snow never rains", () => {
     expect(WB_STORM_SKY_GLSL).toContain("(1.0 - smoothstep(aa, aa + 0.018, under))");
   });
 
+  it("P1 remediation: feathers the storm decks' luminous breaks (no binary fract() seam, no step at the lip)", () => {
+    expect(WB_STORM_SKY_GLSL).not.toMatch(/step\(0\.38, fract\(/);
+    expect(WB_STORM_SKY_GLSL).not.toContain("step(0.0, under)");
+    expect(WB_STORM_SKY_GLSL).toContain("float gap = smoothstep(-aa, aa, under) * (1.0 - smoothstep(aa, aa + 0.018, under)) * brk;");
+    expect(WB_STORM_SKY_GLSL).toContain("cos(a * 3.0 * (1.0 + fi) + fi * 2.3248)");
+    for (let i = 0; i < STORM_TIERS.length; i++) {
+      // whole harmonics: seamless round the circle, and smooth everywhere (no one-pixel toggle anywhere on it)
+      expect(Math.abs(stormBreak(i, Math.PI) - stormBreak(i, -Math.PI))).toBeLessThan(1e-9);
+      let open = 0, worst = 0;
+      const N = 20000, h = TAU / N;
+      for (let k = 0; k < N; k++) {
+        const a = -Math.PI + k * h, v = stormBreak(i, a);
+        if (v > 0.5) open++;
+        worst = Math.max(worst, Math.abs(stormBreak(i, a + h) - v) / h);
+      }
+      // the retired gate was open over 62 % of the azimuth; each edge now eases over >= 0.035 rad (a slope <= ~1/0.035·1.5)
+      expect(open / N).toBeGreaterThan(0.55);
+      expect(open / N).toBeLessThan(0.68);
+      expect(worst).toBeLessThan(1.5 / 0.035);
+    }
+    expect(STORM_BREAK.open[0]).toBeLessThan(STORM_BREAK.open[1]);
+  });
+
   it("lets falling snow take the rain's share and grey the sky into a quiet cool pearl yukizora", () => {
     expect(snowSkyK(0)).toBe(0);
     expect(snowSkyK(YUKIZORA.snow[0])).toBe(0);
@@ -628,7 +765,7 @@ describe("D3-04 the dome's horizon haze (CPU mirror of the fragment at elevation
     sunDir: new THREE.Vector3(0, 0.6, -1), sunVis: 1, moonDir: new THREE.Vector3(0.5, 0.4, -0.7), moonVis: 0, moonIllum: 1, waxing: true,
     night: 0, storm: 0, rain: 0, lightning: 0, flashAz: 0, stars: 0, time: 0,
     zenith: new THREE.Color(WOODBLOCK_MOODS.noon.skyZenith), horizon: new THREE.Color(WOODBLOCK_MOODS.noon.skyHorizon),
-    haze: new THREE.Color(WOODBLOCK_MOODS.noon.skyHorizon).lerp(new THREE.Color(WOODBLOCK_MOODS.noon.paperHighlight), 0.35),
+    haze: new THREE.Color(WOODBLOCK_MOODS.noon.skyHorizon).lerp(new THREE.Color(WOODBLOCK_MOODS.noon.paperHighlight), HORIZON_PAPER.haze),
     paper: new THREE.Color(WOODBLOCK_MOODS.noon.paperHighlight), sea: new THREE.Color(WOODBLOCK_MOODS.noon.seaDeep),
     ...over,
   });
@@ -639,11 +776,28 @@ describe("D3-04 the dome's horizon haze (CPU mirror of the fragment at elevation
     const s = state();
     dome.update(s);
     const hor = s.horizon, want = hor.clone()
-      .lerp(hor.clone().lerp(s.paper!, 0.45), 0.32)
+      .lerp(hor.clone().lerp(s.paper!, 0.45), HORIZON_PAPER.foot)
       .lerp(hor.clone().lerp(s.haze, 0.5), 0.55);
     const got = dome.horizonHaze(new THREE.Color(), 0.26);
     expect(got.r).toBeCloseTo(want.r, 9); expect(got.g).toBeCloseTo(want.g, 9); expect(got.b).toBeCloseTo(want.b, 9);
-    expect(WOODBLOCK_SKY_FRAG).toContain("col = mix(col, mix(hor, uPaper, 0.45), foot * foot * 0.32 * day * clearK);");
+    expect(WOODBLOCK_SKY_FRAG).toContain(`col = mix(col, mix(hor, uPaper, 0.45), foot * foot * ${HORIZON_PAPER.foot.toFixed(4)} * day * clearK);`);
+    dome.dispose();
+  });
+
+  it("P1 remediation: prints the noon One Horizon cooler and darker, with ONE paper lift (not two stacked)", () => {
+    const dome = new WoodblockSkyDome();
+    const s = state();
+    dome.update(s);
+    const got = dome.horizonHaze(new THREE.Color(), 0.26);
+    // the noon plate's pearl horizon and the halved lift hold the median horizon well under the old Y 0.837
+    expect(lum(got)).toBeLessThan(0.78);
+    expect(lum(got)).toBeGreaterThan(0.6);
+    expect(got.b / got.r).toBeGreaterThan(0.85);   // a pearl (linear B/R); the old parchment horizon printed ~0.7
+    // the two writers of the paper lift sum to ~one lift (the old 0.35 haze + 0.32 foot stacked ~16 % of the paper)
+    const paperShare = 0.45 * HORIZON_PAPER.foot * 0.45 + 0.55 * 0.5 * HORIZON_PAPER.haze;
+    expect(paperShare).toBeLessThan(0.08);
+    expect(HORIZON_PAPER.haze).toBeLessThan(0.35);
+    expect(HORIZON_PAPER.foot).toBeLessThan(0.32);
     expect(WOODBLOCK_SKY_FRAG).toContain("col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, mix(");
     dome.dispose();
   });

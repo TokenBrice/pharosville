@@ -34,9 +34,9 @@ export const WOODBLOCK_TOKENS = {
   bengaraOchre: "#8c4a36",
   bengaraOchreLit: "#a65e46",
   bengaraOchreNight: "#5e3129",
-  /** Rayless graded apricot sun disc (never red, never ray-burst). */
+  /** Rayless graded apricot-gold sun disc (never red, never ray-burst; the edge at H 36.3°, inside the One Warm-Hue rule). */
   sunDiscCore: "#f7dcb0",
-  sunDiscEdge: "#f0b78a",
+  sunDiscEdge: "#e1bd86",
   /** Architectural mineral constants. */
   limestoneLit: "#f4e6c4",
   limestoneShade: "#9c8d74",
@@ -49,9 +49,9 @@ export const WOODBLOCK_TOKENS = {
   pineMid: "#1c5146",
   pineLit: "#498859",
   almondBlossomShade: "#c49488",
-  almondBlossomLit: "#f5dcd0",
-  autumnOchreDark: "#855b30",
-  autumnOchreLit: "#c79046",
+  almondBlossomLit: "#eeded5",
+  autumnOchreDark: "#825c34",
+  autumnOchreLit: "#c59140",
   nileLotusBlue: "#5f89a6",
   /** Sea & analytical Shoals shelf. */
   seaDeepDay: "#0c4663",
@@ -60,8 +60,8 @@ export const WOODBLOCK_TOKENS = {
   seaMidNight: "#143e61",
   shoalsReefTurquoise: "#8ce8d8",
   shoalsReefIvory: "#d9f7ee",
-  /** Dusk broken-gold reflection bars on the sea (their pale crest is paperRim). */
-  seaDuskGold: "#f4c278",
+  /** Dusk broken-gold reflection bars on the sea (their pale crest is paperRim; H 36.4°, inside the One Warm-Hue rule). */
+  seaDuskGold: "#f4c275",
   staleFogDay: "#8d99a0",
   staleFogNight: "#253240",
 } as const;
@@ -181,6 +181,16 @@ export interface WoodblockMoodPalette {
  * The night ladder (NIGHT_LUMINANCE_LADDER, ratios of WB_FINISHED_BEACON) is the P1-12 night calibration above.
  */
 export const DAWN_HORIZON_ROSE = "#d8b9a8";
+/** The noon plate's horizon (and so the noon end of the One Horizon haze, uWbHorizonHaze): a cool pale pearl. */
+export const NOON_HORIZON_PEARL = "#dfdfd6";
+/**
+ * The day's paper lift at the horizon, ONE lift split across its two writers: `haze` is SkySystem's share of the paper
+ * highlight in the dome's haze band (uHaze = horizon → paper), `foot` the dome's own hand-wiped paper wipe at its foot
+ * (WoodblockSkyDome.horizonHaze mirrors both). P1 remediation: 0.35 / 0.32 stacked two paper lifts on the noon
+ * horizon (with the warm #f7ebd0 plate, a median One Horizon Y 0.84, peak 0.95); the pair now lifts it ~7 % of the way
+ * to the paper, not ~16 %.
+ */
+export const HORIZON_PAPER = { haze: 0.15, foot: 0.16 } as const;
 export const NIGHT_HORIZON_INDIGO = "#1b3f66";
 
 export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "blueHour" | "night" | "storm" | "stale", WoodblockMoodPalette> = {
@@ -195,15 +205,17 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "blueHour" | "ni
     seaMid: "#5a8a9e",
     contourCream: "#f3e3c8",
   },
-  // Wave 2 radiant Hiroshige Mediterranean noon: crisp Prussian-cerulean zenith over a luminous parchment horizon,
-  // sunlit ivory limestone and cool saturated Prussian-teal shade (never the warm putty of an overcast afternoon)
+  // Wave 2 radiant Hiroshige Mediterranean noon: crisp Prussian-cerulean zenith over a luminous pale-pearl horizon,
+  // sunlit ivory limestone and cool saturated Prussian-teal shade (never the warm putty of an overcast afternoon).
+  // P1 remediation: the horizon is a cooler, darker pearl (NOON_HORIZON_PEARL, Y 0.73) than the old #f7ebd0
+  // parchment (Y 0.84), which with a doubled paper lift printed the One Horizon at a median Y 0.84 (peak 0.95)
   noon: {
     inkShadow: "#0c2a3a",
     coolShadow: "#1b4b63",
     sunPlaneTint: "#faf0d7",
     paperHighlight: "#fff4d6",
     skyZenith: "#1f6c94",
-    skyHorizon: "#f7ebd0",
+    skyHorizon: NOON_HORIZON_PEARL,
     seaDeep: "#0a4466",
     seaMid: "#148f96",
     contourCream: "#fff1c4",
