@@ -4,7 +4,7 @@ import layout from "../data/layout.json";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, bridgeSightBlocks, bridgedRoadsSpec, fittedLabelViews, letteringDistance, sightGridSteps, type SightBlock } from "./identity-system";
-import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, zoneCrowd, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
+import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, SHOALS_REEF_CLEAR, shoalsReefDisc, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, zoneCrowd, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
 import { VERT_NIGHT_INK } from "./lettering";
 
@@ -217,13 +217,14 @@ describe("chart lettering: collision solver", () => {
     // the Red Passage steps its caps down (9.5/19 -> 7.22/14.44) to fit the channel between the Pharos crag and the acropolis.
     const tilt = readableAngle(0, ARCHIPELAGO_NORTH);
     expect(out.map((s) => ({ id: s.id, anchor: s.anchor, angle: s.angle, caps: s.lines.map((l) => l.cap) }))).toEqual([
-      { id: "shoals", anchor: [-235, -180], angle: tilt, caps: [7.5, 15] },
+      // p3: THE SHOALS sets just off its bright reef plate's rim, on the dark water south of it (a step smaller to fit there)
+      { id: "shoals", anchor: [-235, -258], angle: tilt, caps: [5.7, 11.4] },
       { id: "far-ports", anchor: [10, -500], angle: tilt, caps: [9, 18] },
       { id: "wreck-cove", anchor: [-421, -50], angle: tilt, caps: [14] },
       { id: "reserve-anchorage", anchor: [482, -334], angle: tilt, caps: [10.64] },
       { id: "passage", anchor: [-8, -50], angle: tilt, caps: [7.22, 14.44] },
     ]);
-    for (const s of out) expect(inside(s.anchor, zones.find((z) => z.id === s.id)!.polygon), s.id).toBe(true);
+    for (const s of out.filter((x) => x.id !== "shoals")) expect(inside(s.anchor, zones.find((z) => z.id === s.id)!.polygon), s.id).toBe(true);
     // deterministic: a second solve repeats the first exactly
     expect(placeLabels(labelSpecs(zones), zones, F, { obstacles })).toEqual(out);
     const shoals = specs.find((s) => s.id === "shoals")!;
@@ -231,10 +232,10 @@ describe("chart lettering: collision solver", () => {
     const first = Array.from({ length: 4 }, () => ranked.next().value!);
     expect(first.map((c) => ({ anchor: c.spec.anchor, score: c.score, fit: c.fit }))).toEqual([
       // v3 names level to canonical north, so the solver slides them east–west along their own baseline
-      { anchor: [-235, -180], score: 0.9404298109342668, fit: 0.9404298109342668 },
-      { anchor: [-235, -180], score: 0.9201354936466705, fit: 0.9621354936466705 },
-      { anchor: [-256.2676923076923, -180], score: 0.9192698776098448, fit: 0.9245868006867679 },
-      { anchor: [-213.7323076923077, -180], score: 0.9030616759429659, fit: 0.908378599019889 },
+      { anchor: [-235, -258], score: 0.6844099800193987, fit: 0.7879099800193986 },
+      { anchor: [-235, -76], score: 0.6645825902544009, fit: 0.6905825902544009 },
+      { anchor: [-235, -258], score: 0.6492433919554838, fit: 0.7848174660295578 },
+      { anchor: [-235, -76], score: 0.6463597614570268, fit: 0.7143597614570268 },
     ]);
     // ranked best-first: scores never rise down the list
     for (let i = 1; i < first.length; i++) expect(first[i].score).toBeLessThanOrEqual(first[i - 1].score);
@@ -397,6 +398,43 @@ describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
           expect(ndc![1], `glyph above bridge crown at aspect ${aspect}`).toBeGreaterThan(crownNdc[1]);
         }
       }
+    }
+  });
+});
+
+describe("THE SHOALS off the bright reef plate (p3 07/08/38)", () => {
+  const L = layout as unknown as HarbourLayout;
+  const SAMPLES = [[0.3, 0.3], [0.45, 0.45], [0.6, 0.62], [0.3, 0.62], [0.6, 0.3]] as const;
+  const inkOn = (s: LabelSpec, disc: readonly [number, number, number]) => layoutLabel(s, F).filter((q) => q.slot >= 0).reduce((n, q) => n + SAMPLES.filter(([u, v]) => {
+    const x = q.c[0][0] + (q.c[1][0] - q.c[0][0]) * u + (q.c[3][0] - q.c[0][0]) * v, z = q.c[0][1] + (q.c[1][1] - q.c[0][1]) * u + (q.c[3][1] - q.c[0][1]) * v;
+    return Math.hypot(x - disc[0], z - disc[1]) < disc[2];
+  }).length, 0);
+
+  it("reads the reef plate as a disc past the jade lip (v3 only)", () => {
+    const shoals = zones.find((z) => z.id === "shoals")!, spec = labelSpecs(zones).find((s) => s.id === "shoals")!;
+    const disc = shoalsReefDisc(spec, shoals)!;
+    expect(disc[0]).toBeCloseTo(-235, 0); expect(disc[1]).toBeCloseTo(-180, 0);
+    expect(disc[2]).toBeCloseTo(44 * SHOALS_REEF_CLEAR, 0);
+    expect(SHOALS_REEF_CLEAR).toBeGreaterThan(1.29 + 0.09);   // past the lip (1.29 r) and its drop-off band
+    expect(shoalsReefDisc({}, shoals)).toBeNull();             // v2 names keep their own water
+    expect(shoalsReefDisc(spec, zones.find((z) => z.id === "passage")!)).toBeNull();
+  });
+
+  it("sets THE SHOALS on the dark water off the reef rim in every fitted view, every name still placed", () => {
+    const obstacles: FitObstacle[] = [
+      ...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))),
+      ...bridgeObstacles(L.bridges),
+    ];
+    const shoals = zones.find((z) => z.id === "shoals")!;
+    for (const aspect of [16 / 10, 4 / 3, 720 / 600, 600 / 720]) {
+      const out = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views: fittedLabelViews(L, aspect) });
+      expect(out.map((s) => s.id).sort(), `aspect ${aspect}`).toEqual(["far-ports", "passage", "reserve-anchorage", "shoals", "wreck-cove"]);
+      const s = out.find((x) => x.id === "shoals")!, disc = shoalsReefDisc(s, shoals)!;
+      expect(inkOn(s, disc), `aspect ${aspect}`).toBe(0);
+      // just off the rim, not adrift: the name stays by its reef
+      expect(Math.hypot(s.anchor[0] - disc[0], s.anchor[1] - disc[1])).toBeLessThan(disc[2] + 40);
+      // its authored anchor (where the unweighted solver set it) sits on the plate: the defect this replaces
+      expect(Math.hypot(shoals.labelAnchor[0] - disc[0], shoals.labelAnchor[1] - disc[1])).toBeLessThan(disc[2] - 40);
     }
   });
 });

@@ -25,7 +25,7 @@ import {
   oneHorizonHaze, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG, PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M,
   WB_COVE_GLINT, WB_CREST_CLAW_M, WB_CREST_CLAWS, WB_CREST_DAY_CAP, WB_CREST_DENSITY, WB_CREST_NIGHT, WB_CREST_NIGHT_CAP, WB_GLINT_REACH_M,
   WB_MOON_PATH, WB_NIGHT_REFLECTION_CAP, WB_ONE_HORIZON, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM, WB_SHORE_REACH_M,
-  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush, WB_DUSK_MA, duskMaWeight,
+  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush, WB_DUSK_MA, duskMaWeight, WB_DUSK_GOLD, duskGoldPath,
   WB_KOI_HOLE_INSET, WB_WAKE_DAY_LIN, WB_WAKE_NIGHT_LIN,
 } from "./shaders/surface";
 import { WB_WAKE_INK } from "./wake";
@@ -464,6 +464,40 @@ describe("woodblock sea: dusk ma (P2-v2 real-GPU, quiet tiles 28.3 % → the 35 
     expect(slice(OCEAN_SURFACE_WOODBLOCK, "vec3 glint = uGlintCol", "float atlasGlare")).toContain(`* (1.0 - ${WB_DUSK_MA.glint.toFixed(3)} * wbDuskMa)`);
     expect(slice(OCEAN_SURFACE_WOODBLOCK, "float atlasGlare", "#ifndef HB_LITE")).not.toContain("wbDuskMa");
     expect(OCEAN_SURFACE).not.toContain("wbDuskMa");
+  });
+});
+
+describe("woodblock sea: the calm dusk gold path's narrower shoulders (p3 dusk Heart ma)", () => {
+  const calm = SEA_STATES[0].amp;
+  const area = (amp: number, storm = 0, moon = 0) => { let a = 0; for (let x = 0; x <= 1; x += 0.001) a += duskGoldPath(x, 1, amp, storm, moon) * 0.001; return a; };
+
+  it("draws the calm gold's outer shoulders in, its luminous core at full strength; moon, rough and storm keep the full path", () => {
+    expect(WB_DUSK_GOLD.shoulder).toBeGreaterThan(0);
+    expect(WB_DUSK_GOLD.shoulder).toBeLessThanOrEqual(0.25);           // slightly: the sunset shimmer still runs wide
+    expect(1 - WB_DUSK_GOLD.shoulder).toBeGreaterThan(WB_DUSK_GOLD.core + 0.3);
+    for (const x of [0, 0.2, WB_DUSK_GOLD.core]) expect(duskGoldPath(x, 1, calm)).toBe(1);             // the core untouched
+    expect(duskGoldPath(0.7, 1, calm)).toBeLessThan(duskGoldPath(0.7, 1, calm, 0, 1));
+    expect(duskGoldPath(1 - WB_DUSK_GOLD.shoulder, 1, calm)).toBe(0);
+    // ~a tenth of the gold's lateral reach handed back to quiet water, no more than a sixth
+    const cut = 1 - area(calm) / area(calm, 0, 1);
+    expect(cut).toBeGreaterThan(0.08);
+    expect(cut).toBeLessThan(1 / 6);
+    // the moon path, sea states 2 and 3, and storms keep the full path (the pre-p3 profile)
+    const full = (x: number) => 1 - (x <= WB_DUSK_GOLD.core ? 0 : x >= 1 ? 1 : ((t) => t * t * (3 - 2 * t))((x - WB_DUSK_GOLD.core) / (1 - WB_DUSK_GOLD.core)));
+    for (const x of [0.5, 0.7, 0.9]) {
+      expect(duskGoldPath(x, 1, calm, 0, 1)).toBeCloseTo(full(x), 12);
+      expect(duskGoldPath(x, 1, calm, 1)).toBeCloseTo(full(x), 12);
+      for (const st of [2, 3]) expect(duskGoldPath(x, 1, SEA_STATES[st].amp)).toBeCloseTo(full(x), 12);
+    }
+  });
+
+  it("is the shader's law: the path's outer edge only, never the swell's density or the season", () => {
+    const gold = slice(OCEAN_SURFACE_WOODBLOCK, "float atlasGlare", "#ifndef HB_LITE");
+    expect(gold).toContain(`float goldCalm = (1.0 - smoothstep(${WB_SWELL_FAR_MA.calmAmp[0].toFixed(3)}, ${WB_SWELL_FAR_MA.calmAmp[1].toFixed(3)}, uSea.x)) * (1.0 - storm) * (1.0 - moonMix);`);
+    expect(gold).toContain(`float path = 1.0 - smoothstep(halfW * ${WB_DUSK_GOLD.core.toFixed(3)}, halfW * (1.0 - ${WB_DUSK_GOLD.shoulder.toFixed(3)} * goldCalm), abs(goldSide`);
+    expect(gold.indexOf("float goldCalm")).toBeGreaterThan(gold.indexOf("if (pathK > 0.001"));
+    for (const token of [...SEASON, "fwidth", "dFdx", "dFdy", "#define"]) expect(gold.slice(gold.indexOf("float goldCalm"), gold.indexOf("float path")), token).not.toContain(token);
+    expect(OCEAN_SURFACE).not.toContain("goldCalm");
   });
 });
 

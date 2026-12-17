@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { createSelectionRingMaterial, FleetSystem, nightCapped, SELECTION_RING_BRASS, SELECTION_RING_FRAG } from "./fleet-system";
+import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, SELECTION_RING_BRASS, SELECTION_RING_FRAG } from "./fleet-system";
 import { portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
 
 const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -206,6 +206,20 @@ describe("engraved route marks (VIS-UI-06): ya-jirushi chevrons and port lozenge
       expect(nrm.getY(i)).toBe(0);
     }
     expect([pos.getX(ports[4]), pos.getZ(ports[4])]).toEqual([50, 0]);
+    // every indexed triangle faces up (+Y) once expanded, so FrontSide keeps it from above: a lozenge by its world
+    // corners (aSide.x, aNormal.x), a leg across its normal (aSide.x * aNormal, the shader's screen-space expansion)
+    const at = (i: number) => side.getY(i) > 1.5
+      ? [pos.getX(i) + side.getX(i), pos.getZ(i) + nrm.getX(i)]
+      : [pos.getX(i) + side.getX(i) * nrm.getX(i), pos.getZ(i) + side.getX(i) * nrm.getY(i)];
+    const index = g.getIndex()!;
+    let legTris = 0, portTris = 0;
+    for (let t = 0; t < index.count; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => at(index.getX(t + k)));
+      const ny = (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
+      expect(ny, `triangle ${t / 3}`).toBeGreaterThan(0);
+      if (side.getY(index.getX(t)) > 1.5) portTris++; else legTris++;
+    }
+    expect([legTris > 0, portTris]).toEqual([true, 6]);
     // backing lines have no next stop: every port a plain lozenge
     internal.rebuild({ backing: true, legs: [{ pts: Float32Array.of(0, 0, 50, 0), current: true }], ports: [[50, 0]] });
     const bs = internal.mesh.geometry.getAttribute("aSide");
@@ -225,8 +239,10 @@ describe("engraved route marks (VIS-UI-06): ya-jirushi chevrons and port lozenge
 });
 
 describe("the selection's kento ring (VIS-UI-06)", () => {
-  const ringFor = (source: Record<string, unknown> | undefined, night = 0, wrecked = false) => {
-    const sys = new FleetSystem() as unknown as { ring: THREE.Mesh; selected: string; byId: Map<string, unknown>; updateRing(f: unknown, c: unknown, px: number): void };
+  const CURRENT = { stablecoins: { state: "current" }, pegSummary: { state: "current" }, stress: { state: "current" } };
+  const ringFor = (source: Record<string, unknown> | undefined, night = 0, wrecked = false, truth: unknown = CURRENT) => {
+    const sys = new FleetSystem() as unknown as { ring: THREE.Mesh; selected: string; model: unknown; byId: Map<string, unknown>; updateRing(f: unknown, c: unknown, px: number): void };
+    sys.model = { truth };
     const mat = createSelectionRingMaterial({ value: new THREE.Vector2(800, 2) });
     sys.ring = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     sys.selected = "coin";
@@ -250,6 +266,18 @@ describe("the selection's kento ring (VIS-UI-06)", () => {
     }
     // a dead coin's wreck is never an active alarm
     expect(hexOf(ringFor({ activeDepeg: true, dews: "DANGER" }, 0, true))).toBe(SELECTION_RING_BRASS);
+  });
+
+  it("keeps brass when the alarm's evidence is missing or stale: a retained alarm is not a live one", () => {
+    const stale = (k: string) => ({ ...CURRENT, [k]: { state: "stale" } });
+    expect(hexOf(ringFor({ activeDepeg: true, dews: null }, 0, false, null))).toBe(SELECTION_RING_BRASS);
+    for (const k of ["stablecoins", "pegSummary"]) expect(ringAlarm({ activeDepeg: true, dews: null }, stale(k)), k).toBe(false);
+    for (const k of ["stablecoins", "stress"]) expect(ringAlarm({ activeDepeg: false, dews: "DANGER" }, stale(k)), k).toBe(false);
+    // each alarm answers to its own sources: a stale stress feed does not silence a current depeg
+    expect(ringAlarm({ activeDepeg: true, dews: null }, stale("stress"))).toBe(true);
+    expect(ringAlarm({ activeDepeg: false, dews: "ALERT" }, stale("pegSummary"))).toBe(true);
+    expect(ringAlarm({ activeDepeg: false, dews: "ALERT" }, { stablecoins: { state: "current" } })).toBe(false);
+    expect(ringAlarm(undefined, CURRENT)).toBe(false);
   });
 
   it("stays at or under 0.50 x uWbLadderRef by night, strictly below the selected ship's rung", () => {
