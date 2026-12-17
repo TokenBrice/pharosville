@@ -22,7 +22,10 @@ import {
 } from "./check-doc-paths-and-scripts.mjs";
 import {
   aggregateBudgets as sharedAggregateBudgets,
+  audioJsChunkPattern,
+  checkCoreAudioIsolation,
   evaluateBundleBudgets,
+  forbiddenCoreAudioMarkers,
 } from "./check-bundle-size.mjs";
 import { bundleBudgets as sharedBundleBudgets } from "./bundle-budgets.mjs";
 import {
@@ -317,8 +320,29 @@ assert.equal(sharedBundleBudgets.renderer.required, true);
 assert.equal(sharedBundleBudgets.mountCss.label, "Harbour mount CSS");
 assert.equal(sharedBundleBudgets.mountCss.pattern.test("mount-C9OfkCUK.css"), true);
 assert.equal(sharedBundleBudgets.mountCss.pattern.test("sound-popover-C9OfkCUK.css"), false);
+assert.equal(sharedBundleBudgets.audioWorklet.label, "Audio limiter worklet chunk");
+assert.equal(sharedBundleBudgets.audioWorklet.required, true);
+assert.equal(sharedBundleBudgets.audioWorklet.maxRawBytes, 4_096);
+assert.equal(sharedBundleBudgets.audioWorklet.maxGzipBytes, 2_048);
+assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("audio-limiter.worklet-D3k38M1f.js"), true);
+assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("ambience--SybS837.js"), false);
 assert.equal(sharedAggregateBudgets.maxLazyCssRawBytes, 2_048);
 assert.equal(sharedAggregateBudgets.maxLazyCssGzipBytes, 800);
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 191_357);
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 66_830);
+assert.equal(audioJsChunkPattern.test("ambience--SybS837.js"), true);
+assert.equal(audioJsChunkPattern.test("music-DgN5k15W.js"), true);
+assert.equal(audioJsChunkPattern.test("feed-CH_1L5kX.js"), true);
+assert.equal(audioJsChunkPattern.test("audio-limiter.worklet-D3k38M1f.js"), true);
+assert.equal(audioJsChunkPattern.test("lamp-wave-abc.js"), true);
+assert.equal(audioJsChunkPattern.test("vendor-react-abc.js"), false);
+assert.deepEqual(forbiddenCoreAudioMarkers, [
+  "registerProcessor",
+  "createHarbourAir",
+  "createSilkPluckBank",
+  "MusicDirector",
+  "audio-limiter.worklet",
+]);
 assert.equal(
   validateCsp("default-src 'self'; script-src 'self' https://*.googletagmanager.com").some((finding) => finding.includes("wildcard")),
   true,
@@ -1027,6 +1051,101 @@ assert.equal(
   lazyCssOverCap.errors.some((error) => error.includes("Harbour mount CSS")),
   false,
 );
+
+const audioWorkletBudgets = {
+  entry: {
+    label: "entry chunk",
+    maxGzipBytes: 1_000,
+    maxRawBytes: 10_000,
+    pattern: /^index-.*\.js$/,
+    required: true,
+  },
+  audioWorklet: sharedBundleBudgets.audioWorklet,
+};
+
+const audioWorkletPassing = evaluateBundleBudgets([
+  { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "ambience-abc.js", gzipBytes: 400, rawBytes: 1_000, type: "js" },
+  { fileName: "music-def.js", gzipBytes: 400, rawBytes: 2_000, type: "js" },
+  { fileName: "feed-ghi.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+], {
+  aggregate: { maxAudioJsGzipBytes: 1_600, maxAudioJsRawBytes: 4_000, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  budgets: audioWorkletBudgets,
+});
+assert.deepEqual(audioWorkletPassing.errors, []);
+assert.deepEqual(audioWorkletPassing.audioJs.chunks, [
+  "ambience-abc.js",
+  "music-def.js",
+  "feed-ghi.js",
+  "audio-limiter.worklet-jkl.js",
+]);
+assert.equal(audioWorkletPassing.audioJs.rawBytes, 4_000);
+assert.equal(audioWorkletPassing.audioJs.gzipBytes, 1_200);
+assert.equal(audioWorkletPassing.audioJs.maxRawBytes, 4_000);
+assert.equal(audioWorkletPassing.audioJs.maxGzipBytes, 1_600);
+
+const audioJsOverBudget = evaluateBundleBudgets([
+  { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "ambience-abc.js", gzipBytes: 400, rawBytes: 1_001, type: "js" },
+  { fileName: "music-def.js", gzipBytes: 401, rawBytes: 2_000, type: "js" },
+  { fileName: "feed-ghi.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+], {
+  aggregate: { maxAudioJsGzipBytes: 1_200, maxAudioJsRawBytes: 4_000, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  budgets: audioWorkletBudgets,
+});
+assert.equal(
+  audioJsOverBudget.errors.some((error) => error.includes("Audio JS") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  audioJsOverBudget.errors.some((error) => error.includes("Audio JS") && error.includes("gzip")),
+  true,
+);
+
+const audioWorkletOverBudget = evaluateBundleBudgets([
+  { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 2_049, rawBytes: 4_097, type: "js" },
+], {
+  aggregate: { maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  budgets: audioWorkletBudgets,
+});
+assert.equal(
+  audioWorkletOverBudget.errors.some((error) => error.includes("Audio limiter worklet chunk") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  audioWorkletOverBudget.errors.some((error) => error.includes("Audio limiter worklet chunk") && error.includes("gzip")),
+  true,
+);
+assert.equal(audioWorkletOverBudget.audioJs.maxRawBytes, null);
+assert.equal(audioWorkletOverBudget.audioJs.maxGzipBytes, null);
+
+const cleanCoreIsolation = checkCoreAudioIsolation([
+  { fileName: "index-a1.js", content: "console.log('shell')", type: "js" },
+  { fileName: "harbour-app-b2.js", content: "export const app = 1;", type: "js" },
+  { fileName: "mount-c3.js", content: "export const mount = 1;", type: "js" },
+  { fileName: "music-d4.js", content: "class MusicDirector { registerProcessor() {} }", type: "js" },
+  { fileName: "synthetic-e5.js", path: "/definitely/missing/synthetic-e5.js", type: "js" },
+  { fileName: "mount-c3.css", content: "registerProcessor", type: "css" },
+], "/definitely/missing/dist");
+assert.deepEqual(cleanCoreIsolation.errors, []);
+assert.deepEqual(cleanCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "mount-c3.js"]);
+
+const dirtyCoreIsolation = checkCoreAudioIsolation([
+  { fileName: "index-a1.js", content: "import('audio-limiter.worklet-xyz.js');", type: "js" },
+  { fileName: "harbour-app-b2.js", content: "new MusicDirector();", type: "js" },
+  { fileName: "mount-c3.js", content: "registerProcessor('limiter', {}); createSilkPluckBank();", type: "js" },
+  { fileName: "ambience-d4.js", content: "createHarbourAir();", type: "js" },
+  { fileName: "other-e5.js", content: "createHarbourAir();", type: "js" },
+], "/definitely/missing/dist");
+assert.equal(dirtyCoreIsolation.errors.length, 4);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("index-a1.js") && error.includes("audio-limiter.worklet")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("harbour-app-b2.js") && error.includes("MusicDirector")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("registerProcessor")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("createSilkPluckBank")), true);
+assert.deepEqual(dirtyCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "mount-c3.js"]);
 
 const freshnessSource = {
   producerIntervalSec: 900,

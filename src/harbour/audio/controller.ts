@@ -99,6 +99,9 @@ export function musicStateOf(i: Partial<AmbienceInputs>): MusicStateInput {
     nextBeamAt: i.nextBeamAt ?? null,
     calmPsi: i.calmPsi ?? false,
     reduced: i.reduced ?? false,
+    garden: i.garden ?? 0,
+    gardenPan: i.gardenPan ?? 0,
+    deepAttention: i.deepAttention ?? 1,
   };
 }
 

@@ -353,6 +353,11 @@ export function attentionFor(idleSec: number): number {
   return idleSec < 180 ? 1 : Math.max(0, 1 - (idleSec - 180) / 60);
 }
 
+/** The deeper attention tier: 1 for 10 min, then down to 0 over the next 10 min (20 min total). */
+export function deepAttentionFor(idleSec: number): number {
+  return idleSec < 600 ? 1 : Math.max(0, 1 - (idleSec - 600) / 600);
+}
+
 export class Feeder {
   private src: Sources | null = null;
   private srcFor: unknown = null;
@@ -427,6 +432,7 @@ export class Feeder {
       reduced,
       lean: ctx.services.get("quality")?.tier === "low",
       attention: attentionFor(idleSec),
+      deepAttention: deepAttentionFor(idleSec),
     };
     // thunder answers the weather's lightning (subscribed once the service is there)
     if (!this.unsubStrike && weather?.onLightning) this.unsubStrike = weather.onLightning((e) => this.strike(e)) ?? (() => undefined);

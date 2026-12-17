@@ -7,6 +7,9 @@ import { PCM_BUDGET_BYTES } from "./engine/mix";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
 import { silkBankBytes } from "./synth/silk-pluck";
+import { struckBronzeBankBytes } from "./synth/struck-bronze";
+import { waterHarpBankBytes } from "./synth/water-harp";
+import { woodMarimbaBankBytes } from "./synth/wood-marimba";
 
 const MiB = 1024 * 1024;
 
@@ -67,9 +70,9 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     expect(air).toBeGreaterThan(1.5 * MiB);
     expect(air).toBeLessThan(2 * MiB);
     expect(NOISE_POOL_BYTES).toBeLessThan(2.6 * MiB);
-    // Ink & Air holds the silk pluck's nine roots (~1.55 MiB) and the shared 38 KB pink buffer: inside its budget,
-    // which sits inside the engine's 2.1 MiB music reserve
-    const music = silkBankBytes() + MUSIC_PINK_BYTES;
+    // Ink & Air holds the silk pluck's nine roots, the shared 38 KB pink buffer and Phase 2B's baked voices
+    // (wood marimba, water harp, struck bronze): inside its budget, which sits inside the engine's 2.1 MiB reserve
+    const music = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
     expect(music).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
     expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
     expect(air + NOISE_POOL_BYTES + bank.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(12 * MiB);

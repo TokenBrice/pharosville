@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { anniversaryToday } from "../model/anniversary";
-import { attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, frontThunderDue, momentCue, passAllowed, weatherInputs } from "./feed";
+import {
+  attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, deepAttentionFor,
+  frontThunderDue, momentCue, passAllowed, weatherInputs,
+} from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
 import { initialLastOn, musicStateOf } from "./controller";
 import { directorInput } from "./music";
@@ -92,6 +95,15 @@ describe("harbour sound: the ten-minute settle", () => {
     expect(attentionFor(3600)).toBe(0);
   });
 
+  it("deep attention holds for ten idle minutes, then eases to zero over the next ten", () => {
+    expect(deepAttentionFor(0)).toBe(1);
+    expect(deepAttentionFor(599)).toBe(1);
+    expect(deepAttentionFor(600)).toBe(1);
+    expect(deepAttentionFor(900)).toBeCloseTo(0.5);
+    expect(deepAttentionFor(1200)).toBe(0);
+    expect(deepAttentionFor(3600)).toBe(0);
+  });
+
   it("settled: 3 dB down and ~30 % sparser; the breathing never exceeds ±1.5 dB", () => {
     let lo = Infinity, hi = -Infinity;
     for (let t = 0; t < 3600; t += 1.3) { const d = settleDb(1, t, 0.7); lo = Math.min(lo, d); hi = Math.max(hi, d); }
@@ -101,6 +113,18 @@ describe("harbour sound: the ten-minute settle", () => {
     for (const t of [0, 77, 400]) expect(settleDb(0, t, 0.7) - settleDb(1, t, 0.7)).toBeCloseTo(-3);
     expect(settleRate(1)).toBe(1);
     expect(settleRate(0)).toBeCloseTo(0.7);
+  });
+
+  it("two-tier settle: the second −3 dB at 10–20 min stacks to −6 dB, and defaults to the old 3 dB tier", () => {
+    for (const t of [0, 77, 400]) {
+      expect(settleDb(1, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
+      expect(settleDb(0, t, 0.7, 1) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-3);
+      expect(settleDb(0, t, 0.7, 0) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-6);
+      expect(settleDb(1, t, 0.7)).toBe(settleDb(1, t, 0.7, 1));
+      // 3–4 min: attention 0, deep 1 → −3 dB; 10–20+ min: both 0 → −6 dB
+      expect(settleDb(0, t, 0.7, 1)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
+      expect(settleDb(0, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 6);
+    }
   });
 });
 
@@ -258,15 +282,17 @@ describe("harbour music: what the controller tells the director", () => {
   it("maps the feed's hour, seasons, weather and data truth onto the director's inputs", () => {
     const m = musicStateOf({
       hour: 18.5, night: 0.4, spring: 0.1, summer: 0.2, autumn: 0.7, winter: 0, storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1,
-      attention: 0.5, dewsKnown: true, psiLit: true, pegCurrent: true, seaAvailable: true, stale: false, nextBeamAt: 42.5,
-      calmPsi: true, reduced: true,
+      attention: 0.5, deepAttention: 0.6, garden: 0.4, gardenPan: -0.2, dewsKnown: true, psiLit: true, pegCurrent: true,
+      seaAvailable: true, stale: false, nextBeamAt: 42.5, calmPsi: true, reduced: true,
     });
     expect(m).toEqual({
       hour: 18.5, night: 0.4, seasons: [0.1, 0.2, 0.7, 0], storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1, attention: 0.5,
+      deepAttention: 0.6, garden: 0.4, gardenPan: -0.2,
       dewsKnown: true, psiLit: true, seaAvailable: true, stale: false, nextBeamAt: 42.5, calmPsi: true, reduced: true,
     });
     expect(directorInput(m)).toMatchObject({
       hour: 18.5, seasons: [0.1, 0.2, 0.7, 0], stale: false, seaAvailable: true, nextBeamAt: 42.5, calmPsi: true,
+      garden: 0.4, gardenPan: -0.2,
     });
   });
 
@@ -278,6 +304,7 @@ describe("harbour music: what the controller tells the director", () => {
     expect(musicStateOf({}).stale).toBe(false);
     // …but missing readings still shelter the music (as "awaiting readings"), and a beam is never invented
     expect(musicStateOf({})).toMatchObject({ dewsKnown: false, psiLit: false, seaAvailable: false, nextBeamAt: null, calmPsi: false });
+    expect(musicStateOf({})).toMatchObject({ garden: 0, gardenPan: 0, deepAttention: 1 });
     expect(musicStateOf({ dewsKnown: true, psiLit: true, seaAvailable: false }).seaAvailable).toBe(false);
   });
 

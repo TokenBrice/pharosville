@@ -376,6 +376,7 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
     reduced: false,
     lean: false,
     attention: 1,
+    deepAttention: 1,
     shoreBack: landRings.length ? back(cx, cz) : 0,
     waterfall: waterfallNear,
     waterfallPan,

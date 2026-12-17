@@ -21,8 +21,12 @@
 
 import { dbToGain } from "../engine/mix";
 import { streamRng, type Rng } from "../engine/rng";
+import { LayerCPlanner } from "./layer-c";
 import { AWAKENING_END_SEC, composeAwakening, CORE_MOVEMENTS } from "./movements-core";
-import { MusicClock, nearestRel, selectMood, type FinalRel, type FramePhase, type HarmonicFrame, type MoodId } from "./music-clock";
+import {
+  MusicClock, nearestRel, relOfMidi, selectMood, snapToScale, type FinalRel, type FramePhase, type HarmonicFrame, type MoodId,
+} from "./music-clock";
+import { RegisterBag, voiceWeightForSeat, type RegisterSeat } from "./register-bag";
 import {
   compileCellDetailed,
   LANDING_SEC,
@@ -66,6 +70,10 @@ export interface DirectorInput {
   nextBeamAt?: number | null;
   calmPsi?: boolean;
   reduced?: boolean;
+  /** Nearness of the Stroll Garden (0..1): more koi-lagoon ripples in Layer C. */
+  garden?: number;
+  /** Pan of the Stroll Garden in the scene (-1..1): where Layer C's water ripples sit. */
+  gardenPan?: number;
 }
 
 export interface PollResult {
@@ -88,6 +96,8 @@ export interface CellPlay {
 export interface DirectorOptions {
   startSec?: number;
   onCell?: (play: CellPlay) => void;
+  /** Plan Layer C's grounded counter-gestures (default false: core musical tests stay deterministic). */
+  layerC?: boolean;
 }
 
 type Section = "jo" | "ha" | "kyu" | "valley";
@@ -146,6 +156,8 @@ export class MusicDirector {
   private readonly queue = new NoteQueue();
   private readonly onCell: ((play: CellPlay) => void) | undefined;
   private readonly sessionStart: number;
+  private readonly registerBag: RegisterBag;
+  private readonly layerC: LayerCPlanner | null;
 
   private input: DirectorInput | null = null;
   private started = false;
@@ -179,6 +191,8 @@ export class MusicDirector {
     this.noteRng = streamRng(daySeed, "music:humanize");
     this.air = new AirTimeline(streamRng(daySeed, "music:air"));
     this.clock = new MusicClock(daySeed, "dawn", this.sessionStart);
+    this.registerBag = new RegisterBag(daySeed);
+    this.layerC = options.layerC === true ? new LayerCPlanner(daySeed) : null;
   }
 
   /** Add movements (Phase 2B); ids must be new. */
@@ -191,6 +205,11 @@ export class MusicDirector {
 
   get registered(): readonly MovementSpec[] {
     return this.movements;
+  }
+
+  /** The lead's current register seat (rotation by chapter). */
+  get registerSeat(): RegisterSeat {
+    return this.registerBag.current;
   }
 
   /** The scale (rel D) the notes sounding at `t` were written in. */
@@ -212,9 +231,26 @@ export class MusicDirector {
     }
     while (this.cursor <= toSec) this.planNext();
 
-    const notes = this.queue.take(fromSec, toSec);
     const air = this.airTarget(fromSec, input);
     const frame = this.frameAt(fromSec, air, input);
+    if (this.layerC) {
+      const layerNotes = this.layerC.poll(fromSec, toSec, {
+        frame,
+        attention: input.attention,
+        reduced: !!input.reduced,
+        velScale: this.velScale(input),
+        ...(input.gardenPan !== undefined ? { gardenPan: input.gardenPan } : {}),
+        gardenWeight: input.garden !== undefined ? 0.6 + 1.4 * clamp01(input.garden) : 1,
+        unavailable: isUnavailable(input),
+      });
+      this.queue.push(layerNotes);
+    }
+    const notes = this.queue.take(fromSec, toSec);
+    for (const n of notes) {
+      if (!n.cellId.startsWith("layer-c-")) continue;
+      const scale = this.scaleAt(n.t);
+      if (!scale.includes(relOfMidi(n.midi))) n.midi = snapToScale(n.midi, scale);
+    }
     this.prune(fromSec);
     const inCell = this.cellSpans.some(([a, b]) => a <= fromSec && fromSec < b);
     return { notes, air, phraseActive: inCell, frame, nowSounding: this.nowSounding(fromSec, input) };
@@ -238,6 +274,7 @@ export class MusicDirector {
     this.next = "jo";
     this.lastFgEnd = atSec;
     this.lastVoice = null;
+    this.layerC?.reset(atSec);
     this.resumeCount++;
     this.awakening = { subtle: true };
     if (this.input) this.clock.jumpTo(selectMood(this.input.hour, this.input.seasons, this.input.fog, this.input.rain), atSec);
@@ -310,6 +347,7 @@ export class MusicDirector {
    * merely no longer suits the MOOD plays its chapter out and changes at the next chapter's start.
    */
   private ensureMovement(input: DirectorInput, chapterStart: boolean): void {
+    if (chapterStart && this.chapter > 0) this.registerBag.next();
     const sheltered = isSheltered(input);
     const mood = this.clock.mood;
     const m = this.movement;
@@ -349,6 +387,7 @@ export class MusicDirector {
         avoidCell: this.lastCell,
         scale,
         finalRel,
+        voiceWeight: (v) => voiceWeightForSeat(v, this.registerBag.current),
       });
       const compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
         movement: movement.id,

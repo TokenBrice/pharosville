@@ -43,6 +43,15 @@ function place(ctx: EngineContext, x: number, y: number, z: number): void {
 }
 
 describe("sound feed: independent sea and weather truth", () => {
+  it("feeds both idle attention tiers: 3–4 min and 10–20 min", () => {
+    const { feeder } = world();
+    expect(feeder.feed(0)).toMatchObject({ attention: 1, deepAttention: 1 });
+    expect(feeder.feed(210)).toMatchObject({ attention: expect.closeTo(0.5, 9), deepAttention: 1 });
+    expect(feeder.feed(900)).toMatchObject({ attention: 0, deepAttention: expect.closeTo(0.5, 9) });
+    expect(feeder.feed(1200)).toMatchObject({ attention: 0, deepAttention: 0 });
+    feeder.dispose();
+  });
+
   it.each(SEA_STATES)("passes the eased sea vector for amplitude $amp at every DEWS band", (state) => {
     const { services, feeder, set } = world();
     services.set("model", { readings: { seaState: { step: SEA_STATES.indexOf(state) } }, truth: { stablecoins: { state: "current" } } } as unknown as ServiceMap["model"]);

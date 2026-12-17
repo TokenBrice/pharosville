@@ -130,6 +130,15 @@ export const bundleBudgets = {
     maxGzipBytes: 12_137,
     required: true,
   },
+  audioWorklet: {
+    label: "Audio limiter worklet chunk",
+    pattern: /^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/,
+    // 2026-12-17 Phase 2B-C: the lookahead limiter worklet is its own tiny lazy asset beside the
+    // audio engine; measured 3,999 B raw / 1,420 B gzip. Cap 4 KiB raw / 2 KiB gzip.
+    maxRawBytes: 4_096,
+    maxGzipBytes: 2_048,
+    required: true,
+  },
 };
 
 export const aggregateBudgets = {
@@ -177,6 +186,17 @@ export const aggregateBudgets = {
   // the mount-*.css headroom.
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
+  // 2026-12-17 Phase 2B-C audio bundle guard. Measured audio JS chunks:
+  //   ambience--SybS837.js 86,884 B raw / 30,380 B gzip
+  //   music-DgN5k15W.js 76,372 B raw / 25,582 B gzip
+  //   audio-limiter.worklet-D3k38M1f.js 3,999 B raw / 1,420 B gzip
+  //   feed-CH_1L5kX.js 14,989 B raw / 6,265 B gzip
+  // Total measured audio JS = 182,244 B raw / 63,647 B gzip, above the 153,600 / 51,200 B
+  // floor, so the cap is measured + 5% rounded up: 191,357 / 66,830 B. The entry (9,268 /
+  // 3,929 B), harbour-app (1,149,980 / 378,792 B) and mount (76,655 / 24,714 B) chunks
+  // carry zero audio engine code; aggregate Total JS stays inside 3,525,000 / 1,110,000 B.
+  maxAudioJsRawBytes: 191_357,
+  maxAudioJsGzipBytes: 66_830,
 };
 
 export const forbiddenBundleChunks = [
@@ -184,4 +204,16 @@ export const forbiddenBundleChunks = [
     label: "WebGPU renderer chunk",
     pattern: /^(?:three[.-]webgpu|world-renderer-webgpu|garden-beacon-fire-tsl)-[A-Za-z0-9_-]+\.js$/,
   },
+];
+
+/** The lazy JS chunks that carry the audio engine (and its worklet/helper chunks). */
+export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-limiter\.worklet|lamp-wave)-[A-Za-z0-9_-]+\.js$/;
+
+/** Core audio-engine markers that must stay out of the entry, Harbour app and mount chunks. */
+export const forbiddenCoreAudioMarkers = [
+  "registerProcessor",
+  "createHarbourAir",
+  "createSilkPluckBank",
+  "MusicDirector",
+  "audio-limiter.worklet",
 ];

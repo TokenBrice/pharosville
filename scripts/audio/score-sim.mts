@@ -22,6 +22,7 @@ import { VOICE_CAP } from "../../src/harbour/audio/engine/mix";
 import { daySeed, directorInput, type MusicStateInput } from "../../src/harbour/audio/music";
 import { MusicDirector, type CellPlay } from "../../src/harbour/audio/music/music-director";
 import { CORE_MOVEMENTS } from "../../src/harbour/audio/music/movements-core";
+import { EXT_MOVEMENTS } from "../../src/harbour/audio/music/movements-ext";
 import { ALLOWED_MIDI_PCS, relOfMidi, type HarmonicFrame } from "../../src/harbour/audio/music/music-clock";
 import { AIR_RUN_HARD_MAX_SEC, MUSIC_POLYPHONY } from "../../src/harbour/audio/music/sequencer";
 import {
@@ -67,6 +68,8 @@ export interface ScoreSimSeedReport {
   firstMelodicSec: number | null;
   movements: Record<string, number>;
   voices: Record<string, number>;
+  layerCNotes: number;
+  layerCPerMin: number;
   digest: string;
 }
 
@@ -78,6 +81,7 @@ export interface ScoreSimReport {
   hours: number;
   simulatedHours: number;
   notes: number;
+  layerCNotes: number;
   invariants: ScoreSimInvariant[];
   seedReports: ScoreSimSeedReport[];
   pass: boolean;
@@ -85,7 +89,9 @@ export interface ScoreSimReport {
 
 const WINDOW_SEC = 1;
 const HOUR_SEC = 3600;
-const SIM_START_HOUR = 7;
+// Full days need every mood: starting at 14:00 walks an 8 h run through noon, dusk and night (winter
+// seasons stay winter), so all seven movements — including Bokashi Hour's dusk — can be heard.
+const SIM_START_HOUR = 14;
 const RAIN_CYCLE_SEC = 3000;
 const RAIN_START_SEC = 2400;
 const STALE_START_SEC = 9000;
@@ -214,6 +220,9 @@ interface SimResult {
   firstAirActiveSec: number | null;
   voices: Record<string, number>;
   movements: Record<string, number>;
+  layerCNotes: number;
+  layerCBad: number;
+  playedMovements: string[];
   cellPlays: number;
   faults: SimFaults;
   digest: string;
@@ -223,7 +232,9 @@ interface SimResult {
 function simulate(seed: number, hours: number, seasons: readonly [number, number, number, number]): SimResult {
   const horizon = hours * HOUR_SEC;
   const plays: CellPlay[] = [];
-  const director = new MusicDirector(seed, CORE_MOVEMENTS, { startSec: 0, onCell: (play) => plays.push(play) });
+  const director = new MusicDirector(seed, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], {
+    startSec: 0, onCell: (play) => plays.push(play), layerC: true,
+  });
   const voices: Record<string, number> = {};
   const movements: Record<string, number> = {};
   const allNotes: ScheduledNote[] = [];
@@ -241,6 +252,7 @@ function simulate(seed: number, hours: number, seasons: readonly [number, number
   let notes = 0, foreground = 0, sheltered = 0;
   let rainNotes = 0, stormNotes = 0, staleNotes = 0, rainMovementNotes = 0;
   let silkTineNotes = 0, fluteNotes = 0;
+  let layerCNotes = 0, layerCBad = 0;
   let outOfScaleNotes = 0, outOfScaleAir = 0, forbiddenPc = 0;
   let badRegister = 0, badVel = 0, badDur = 0, badTime = 0;
   let airOn = 0, run = 0, longestAirRunSec = 0;
@@ -282,10 +294,19 @@ function simulate(seed: number, hours: number, seasons: readonly [number, number
     for (const n of res.notes) {
       notes++;
       allNotes.push(n);
+      const isLayerC = n.cellId.startsWith("layer-c-");
+      if (isLayerC) {
+        layerCNotes++;
+        // Layer C is grounded: water-harp ripples or sparse silk harmonics only, always behind the melody.
+        const grounded = n.voice === "waterHarp" || (n.voice === "silkPluck" && n.orn === "h");
+        if (!grounded || n.isForeground) layerCBad++;
+      }
       const pc = mod12(n.midi);
       if (!director.scaleAt(n.t).includes(relOfMidi(n.midi)) || !ALLOWED_MIDI_PCS.includes(pc)) outOfScaleNotes++;
       if (isForbiddenPc(n.midi)) forbiddenPc++;
-      if (n.voice !== "baren" && (n.midi < 43 || n.midi > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI))) badRegister++;
+      // Layer C's water-harp ripples sit in their own foreground-free register (74–86): the lead's A5 ceiling
+      // governs Layer B (and Phase 2B's authored voices), not these background counter-gestures.
+      if (!isLayerC && n.voice !== "baren" && (n.midi < 43 || n.midi > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI))) badRegister++;
       if (!(n.vel > 0 && n.vel <= 1)) badVel++;
       if (!(n.dur > 0 && n.dur < 60)) badDur++;
       if (!(n.t >= from && n.t < to)) badTime++;
@@ -392,6 +413,7 @@ function simulate(seed: number, hours: number, seasons: readonly [number, number
     fluteShare: foreground > 0 ? fluteNotes / foreground : 0,
     silkTineNotes, fluteNotes, peakVoices, firstMelodicSec, firstMelodicAwakening, firstAirActiveSec,
     voices, movements, cellPlays: plays.length,
+    layerCNotes, layerCBad, playedMovements: [...new Set(plays.map((p) => p.movement))],
     faults: { outOfScaleNotes, outOfScaleAir, forbiddenPc, lowM2, badRegister, badVel, badDur, badTime, repeats },
     digest, serialization,
   };
@@ -422,6 +444,8 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
   let totalNotes = 0, totalForeground = 0, totalSilkTine = 0, totalFlute = 0;
   let totalSheltered = 0, totalRain = 0, totalStorm = 0, totalStale = 0, totalRainMovement = 0;
   let totalCellPlays = 0, maxPeakVoices = 0, maxAirRun = 0;
+  let totalLayerC = 0, layerCBadTotal = 0;
+  const playedMovements = new Set<string>();
   let deterministicFails = 0, awakeningFails = 0;
   let fgSilenceViolations = 0, airDutyViolations = 0;
   let minSilence = Infinity, maxSilence = -Infinity, maxFgGap = 0;
@@ -460,6 +484,9 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     totalStale += sim.staleNotes;
     totalRainMovement += sim.rainMovementNotes;
     totalCellPlays += sim.cellPlays;
+    totalLayerC += sim.layerCNotes;
+    layerCBadTotal += sim.layerCBad;
+    for (const id of sim.playedMovements) playedMovements.add(id);
     maxPeakVoices = Math.max(maxPeakVoices, sim.peakVoices);
     maxAirRun = Math.max(maxAirRun, sim.longestAirRunSec);
     maxFgGap = Math.max(maxFgGap, sim.longestForegroundGapSec);
@@ -480,12 +507,14 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
       silkTineShare: r3(sim.silkTineShare), fluteShare: r3(sim.fluteShare), peakVoices: sim.peakVoices,
       repeats: sim.faults.repeats, outOfScale: sim.faults.outOfScaleNotes + sim.faults.outOfScaleAir,
       fPitchClass: sim.faults.forbiddenPc, lowM2: sim.faults.lowM2, firstMelodicSec: sim.firstMelodicSec,
-      movements: sim.movements, voices: sim.voices, digest: sim.digest,
+      movements: sim.movements, voices: sim.voices,
+      layerCNotes: sim.layerCNotes, layerCPerMin: sim.layerCNotes / (hours * 60), digest: sim.digest,
     });
   });
 
   const silkTineShare = totalForeground > 0 ? totalSilkTine / totalForeground : 0;
   const fluteShare = totalForeground > 0 ? totalFlute / totalForeground : 0;
+  const layerCPerMin = totalLayerC / (seeds.length * hours * 60);
   const onScaleEvents = faultTotals.outOfScaleNotes + faultTotals.outOfScaleAir;
 
   const invariants: ScoreSimInvariant[] = [
@@ -547,7 +576,20 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
       id: "time-sane", pass: faultTotals.badTime === 0,
       detail: `${faultTotals.badTime} notes outside their poll window`,
     },
+    {
+      id: "layer-c-grounded",
+      pass: layerCBadTotal === 0 && layerCPerMin >= 1.5 && layerCPerMin <= 18.0,
+      detail: `${totalLayerC} Layer C notes (${layerCPerMin.toFixed(2)}/min, 1.5–18.0/min), ${layerCBadTotal} ungrounded or foreground violations`,
+    },
   ];
+  if (!fast) {
+    const ids = [...CORE_MOVEMENTS, ...EXT_MOVEMENTS].map((m) => m.id);
+    const missing = ids.filter((id) => !playedMovements.has(id));
+    invariants.push({
+      id: "all-movements-heard", pass: missing.length === 0,
+      detail: `${ids.length - missing.length}/${ids.length} movements heard${missing.length ? `; missing: ${missing.join(", ")}` : ""}`,
+    });
+  }
   const pass = invariants.every((inv) => inv.pass);
   return {
     schema: "pharosville.audio.score-sim/2",
@@ -557,6 +599,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     hours,
     simulatedHours: seeds.length * hours,
     notes: totalNotes,
+    layerCNotes: totalLayerC,
     invariants,
     seedReports: reports,
     pass,

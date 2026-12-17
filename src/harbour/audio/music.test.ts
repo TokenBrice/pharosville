@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VOICE_CAP, VOICE_LANES } from "./engine/mix";
+import { dbToGain, VOICE_CAP, VOICE_LANES } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
-import { isLatticeMidi } from "./music/music-clock";
-import { SHELTER_DB } from "./music/music-director";
+import { deepAttentionFor } from "./feed";
+import { isLatticeMidi, relOfMidi } from "./music/music-clock";
+import { MusicDirector, SHELTER_DB, type DirectorInput } from "./music/music-director";
+import { CORE_MOVEMENTS } from "./music/movements-core";
+import { EXT_MOVEMENTS } from "./music/movements-ext";
 import type { ScheduledNote } from "./music/score-kit";
 import {
-  DEFAULT_MASTER_GAIN, daySeed, directorInput, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES, MUSIC_RESUME_RESET_MS,
-  type MusicOptions,
+  DEFAULT_MASTER_GAIN, daySeed, directorInput, idleMusicGain, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
+  MUSIC_RESUME_RESET_MS, type MusicOptions,
 } from "./music";
-import { SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
+import { silkBankBytes, SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
+import { struckBronzeBankBytes } from "./synth/struck-bronze";
+import { waterHarpBankBytes } from "./synth/water-harp";
+import { woodMarimbaBankBytes } from "./synth/wood-marimba";
 
 /** Just enough of a context for the music's voices: every param records its automation. */
 class Param {
@@ -136,13 +142,150 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     const { m } = music();
     const base = m.bytes;
     const dispose = vi.fn(), replaced = vi.fn();
-    m.registerVoice("woodMarimba", () => null, { bytes: () => 1234, dispose: replaced });
+    m.registerVoice("customOneShot", () => null, { bytes: () => 1234, dispose: replaced });
     expect(m.bytes).toBe(base + 1234);
-    m.registerVoice("woodMarimba", () => null, { bytes: () => 4321, dispose });
+    m.registerVoice("customOneShot", () => null, { bytes: () => 4321, dispose });
     expect(replaced).toHaveBeenCalledOnce();
     expect(m.bytes).toBe(base + 4321);
     await m.dispose(false);
     expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("registers all seven movements and the four Phase 2B voices by default; Layer C can be turned off", () => {
+    const { ac, m, notes } = music();
+    expect(m.director.registered.map((x) => x.id)).toEqual([...CORE_MOVEMENTS, ...EXT_MOVEMENTS].map((x) => x.id));
+    const triggers = (m as unknown as { triggers: Map<string, unknown> }).triggers;
+    for (const voice of ["silkPluck", "feltTine", "bambooFlute", "baren", "warmBass", "woodMarimba", "waterHarp", "struckBronze"]) {
+      expect(triggers.has(voice), voice).toBe(true);
+    }
+    expect((m.director as unknown as { layerC: unknown }).layerC).not.toBeNull();
+    m.set({ hour: 10 });
+    run(ac, m, 0, 180);
+    expect(notes.some((n) => n.cellId.startsWith("layer-c-"))).toBe(true);
+    for (const n of notes.filter((x) => x.cellId.startsWith("layer-c-"))) {
+      expect(n.isForeground).toBe(false);
+      expect(n.voice === "waterHarp" || (n.voice === "silkPluck" && n.orn === "h")).toBe(true);
+    }
+    const off = music({ layerC: false });
+    expect((off.m.director as unknown as { layerC: unknown }).layerC).toBeNull();
+    off.m.set({ hour: 10 });
+    run(off.ac, off.m, 0, 120);
+    expect(off.notes.some((n) => n.cellId.startsWith("layer-c-"))).toBe(false);
+  });
+
+  it("Layer C: queued multi-drop bursts never leak past a poll window and off-scale notes snap at onset", () => {
+    const calm = (hour: number): DirectorInput => ({
+      hour, night: 0, seasons: [0.7, 0.3, 0, 0], storm: 0, rain: 0, snow: 0, fog: 0, attention: 1,
+      dewsKnown: true, psiLit: true, stale: false,
+    });
+    const d = new MusicDirector(0x2b0c0001, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], { layerC: true });
+    const all: ScheduledNote[] = [];
+    for (let t = 0; t < 1800; t += 1) {
+      for (const n of d.poll(t, t + 1, calm(9 + t / 3600)).notes) {
+        expect(n.t).toBeGreaterThanOrEqual(t);
+        expect(n.t).toBeLessThan(t + 1);
+        all.push(n);
+      }
+    }
+    const layerCNotes = all.filter((n) => n.cellId.startsWith("layer-c-"));
+    expect(layerCNotes.some((n) => n.voice === "waterHarp")).toBe(true);
+    expect(layerCNotes.some((n) => n.cellId === "layer-c-harm")).toBe(true);
+    for (const n of layerCNotes) {
+      expect(n.isForeground).toBe(false);
+      expect(n.voice === "waterHarp" || (n.voice === "silkPluck" && n.orn === "h")).toBe(true);
+      expect(d.scaleAt(n.t)).toContain(relOfMidi(n.midi));
+    }
+    // a multi-drop water burst split across a 1 s poll boundary: the later drops were queued and returned later
+    const water = layerCNotes.filter((n) => n.voice === "waterHarp").sort((a, b) => a.t - b.t);
+    let splitBursts = 0;
+    for (let i = 1; i < water.length; i++) {
+      if (water[i]!.t - water[i - 1]!.t < 0.65 && Math.floor(water[i]!.t) !== Math.floor(water[i - 1]!.t)) splitBursts++;
+    }
+    expect(splitBursts).toBeGreaterThan(0);
+    // a queued Layer C note with an off-scale pitch snaps to the scale in force at its own onset
+    const at = 1801.5;
+    const scale = d.scaleAt(at);
+    const offMidi = [62, 63, 64, 65, 66, 67, 68, 69, 70, 71].find((m) => !scale.includes(relOfMidi(m)))!;
+    const queue = (d as unknown as { queue: { push(notes: ScheduledNote[]): void } }).queue;
+    queue.push([{
+      t: at, dur: 0.9, voice: "waterHarp", midi: offMidi, vel: 0.2, pan: 0.3, isForeground: false,
+      movement: "layer-c-test", cellId: "layer-c-water",
+    }]);
+    const res = d.poll(1801, 1802, calm(9.5));
+    const snapped = res.notes.find((n) => n.movement === "layer-c-test");
+    expect(snapped).toBeDefined();
+    expect(snapped!.midi).not.toBe(offMidi);
+    expect(d.scaleAt(snapped!.t)).toContain(relOfMidi(snapped!.midi));
+  });
+
+  it("RegisterBag rotates the lead seat by chapter with its cooldown, and resume keeps the seat but resets Layer C", () => {
+    const calm = (hour: number): DirectorInput => ({
+      hour, night: 0, seasons: [0.7, 0.3, 0, 0], storm: 0, rain: 0, snow: 0, fog: 0, attention: 0.5,
+      dewsKnown: true, psiLit: true, stale: false,
+    });
+    const d = new MusicDirector(0x2b0c0002, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], { layerC: true });
+    const seats: string[] = [d.registerSeat.id];
+    for (let t = 0; t < 7200; t += 2) {
+      d.poll(t, t + 2, calm(9 + t / 3600));
+      const id = d.registerSeat.id;
+      if (id !== seats[seats.length - 1]) {
+        if (seats.length >= 2) expect(id).not.toBe(seats[seats.length - 2]);
+        seats.push(id);
+      }
+    }
+    expect(seats.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(seats).size).toBe(4);
+    const before = d.registerSeat.id;
+    const layerC = (d as unknown as { layerC: { reset(t: number): void } }).layerC;
+    const reset = vi.spyOn(layerC, "reset");
+    d.resetForResume(8000);
+    expect(reset).toHaveBeenCalledWith(8000);
+    expect(d.registerSeat.id).toBe(before);
+    expect(new MusicDirector(0x2b0c0002, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], { layerC: true }).registerSeat.id).toBe(seats[0]);
+  });
+
+  it("two-tier idle settling: idleMusicGain stacks −3 dB tiers; full attention never touches musicOut.gain", () => {
+    expect(idleMusicGain(1, 1)).toBeCloseTo(1, 12);
+    expect(idleMusicGain(0, 1)).toBeCloseTo(dbToGain(-3), 12);
+    expect(idleMusicGain(1, 0)).toBeCloseTo(dbToGain(-3), 12);
+    expect(idleMusicGain(0, 0)).toBeCloseTo(dbToGain(-6), 12);
+    expect(deepAttentionFor(0)).toBe(1);
+    expect(deepAttentionFor(600)).toBe(1);
+    expect(deepAttentionFor(1200)).toBe(0);
+    const { ac, m } = music();
+    const gain = m.musicOut.gain as unknown as Param;
+    m.set({ hour: 10, attention: 1, deepAttention: 1 });
+    expect(gain.calls.filter((c) => c[0] === "target")).toHaveLength(0);
+    ac.currentTime = 10;
+    m.set({ attention: 0, deepAttention: 1 });
+    let calls = gain.calls.filter((c) => c[0] === "target");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBeCloseTo(DEFAULT_MASTER_GAIN * dbToGain(-3), 12);
+    expect(calls[0]![3]).toBe(8.0);
+    ac.currentTime = 20;
+    m.set({ attention: 1, deepAttention: 1 });
+    calls = gain.calls.filter((c) => c[0] === "target");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]![1]).toBeCloseTo(DEFAULT_MASTER_GAIN, 12);
+    expect(calls[1]![3]).toBe(2.0);
+    m.set({ attention: 1, deepAttention: 1 });
+    expect(gain.calls.filter((c) => c[0] === "target")).toHaveLength(2);
+  });
+
+  it("exposes Phase 3's One Third, bonshō and rin helpers on the music bus", async () => {
+    const { ac, m } = music();
+    expect(m.triggerOneThird()).toBeTruthy();
+    expect(m.triggerBonsho()).toBeTruthy();
+    expect(m.triggerRin()).toBeTruthy();
+    ac.currentTime = 5;
+    const dest = new Node() as unknown as AudioNode;
+    expect(m.triggerOneThird(6, dest)).toBeTruthy();
+    expect(m.triggerBonsho(6, -0.4, 0.8, dest)).toBeTruthy();
+    expect(m.triggerRin(6, 587.32, 0.4, 0.6, true, dest)).toBeTruthy();
+    await m.dispose(false);
+    expect(m.triggerOneThird()).toBeNull();
+    expect(m.triggerBonsho()).toBeNull();
+    expect(m.triggerRin()).toBeNull();
   });
 
   it("a short pause hands the consumed lookahead back: nothing starts while paused and resume plays it on time", () => {
@@ -167,11 +310,14 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     for (const k of ahead) expect(again).toContain(k);
   });
 
-  it("holds its PCM inside MUSIC_PCM_BUDGET_BYTES: the silk bank (≤ 1.6 MiB) and the shared 38 KB pink buffer", () => {
+  it("holds its whole PCM inside MUSIC_PCM_BUDGET_BYTES: silk + Phase 2B banks + the pink buffer", () => {
     const { m } = music();
     expect(m.bytes).toBeGreaterThan(1.4 * 1024 * 1024);
-    expect(m.bytes).toBeLessThanOrEqual(SILK_PCM_BUDGET_BYTES + MUSIC_PINK_BYTES);
+    expect(silkBankBytes()).toBeLessThanOrEqual(SILK_PCM_BUDGET_BYTES);
+    const expected = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
+    expect(m.bytes).toBe(expected);
     expect(m.bytes).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
+    expect(MUSIC_PCM_BUDGET_BYTES).toBe(2_202_000);
     expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(2.1 * 1024 * 1024);
   });
 

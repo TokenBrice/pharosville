@@ -17,14 +17,25 @@
 
 import { MusicDirector, type DirectorInput, type PollResult } from "./music/music-director";
 import { CORE_MOVEMENTS } from "./music/movements-core";
+import { EXT_MOVEMENTS } from "./music/movements-ext";
 import { midiToLatticeHz, type MusicClock } from "./music/music-clock";
 import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
+import { dbToGain } from "./engine/mix";
 import type { Voice, VoicePool } from "./engine/voices";
 import { triggerBambooFlute } from "./synth/bamboo-flute";
 import { sharedPinkBuffer, SHARED_PINK_RATE, SHARED_PINK_SEC, triggerBaren } from "./synth/baren";
 import { triggerFeltTine } from "./synth/felt-tine";
 import { createReedAir, type ReedAir } from "./synth/reed-air";
-import { createSilkPluckBank, holdParam, type SilkPluckBank, type SynthVoice } from "./synth/silk-pluck";
+import {
+  createSilkPluckBank, holdParam, retarget, type SilkPluckBank, type SynthVoice,
+} from "./synth/silk-pluck";
+import {
+  BONSHO_HZ, ONE_THIRD_SEC, RIN_MAX_SEC, RIN_ROOTS, createStruckBronzeBank, triggerOneThird as triggerOneThirdVoice,
+  type StruckBronzeOptions,
+} from "./synth/struck-bronze";
+import { triggerWarmBass } from "./synth/warm-bass";
+import { createWaterHarpBank, type WaterHarpOptions } from "./synth/water-harp";
+import { createWoodMarimbaBank, type BakedVoiceBank, type WoodMarimbaOptions } from "./synth/wood-marimba";
 
 /** A seed from the visitor's calendar day (local Y-M-D): one piece per day. */
 export function daySeed(d: Date): number {
@@ -35,10 +46,11 @@ export function daySeed(d: Date): number {
 }
 
 /**
- * The music's whole PCM: the silk pluck's nine baked roots (1.59 MiB) and the shared 38 KB pink buffer, with
- * ~0.46 MiB left inside the engine's 2.1 MiB music reserve (bank.ts) for Phase 2B's baked voices.
+ * The music's whole PCM: the silk pluck's nine baked roots, the shared 38 KB pink buffer and Phase 2B's baked
+ * voices (wood marimba, water harp, struck bronze), inside the engine's 2.1 MiB music reserve (bank.ts:
+ * 2,202,009 B).
  */
-export const MUSIC_PCM_BUDGET_BYTES = 1_750_000;
+export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
 /**
@@ -82,6 +94,12 @@ export interface MusicStateInput {
   nextBeamAt?: number | null;
   calmPsi?: boolean;
   reduced?: boolean;
+  /** Nearness of the Stroll Garden (0..1): more Layer C koi-lagoon ripples. */
+  garden?: number;
+  /** Pan of the Stroll Garden in the scene (-1..1). */
+  gardenPan?: number;
+  /** The deeper ten-to-twenty-minute attention tier (1 → 0): the second −3 dB settle of the music. */
+  deepAttention?: number;
 }
 
 /** One voice's trigger: plays `note` at `at` (`hz`, already on the lattice) into `destination`. */
@@ -104,6 +122,8 @@ export interface MusicOptions {
   masterGain?: number;
   /** Let the unavailable-data Kentō detune (+5¢) the air's colour pipe. Off until Phase 3. */
   kentoEnabled?: boolean;
+  /** Plan Layer C's grounded counter-gestures (default true; false keeps core tests Layer-B only). */
+  layerC?: boolean;
 }
 
 /** Kentō's detune of the air's colour pipe (cents) when enabled. */
@@ -111,6 +131,14 @@ export const KENTO_CENTS = 5;
 
 const clamp01 = (x: number): number => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
 const num = (x: number | undefined, fallback: number): number => (typeof x === "number" && Number.isFinite(x) ? x : fallback);
+
+/**
+ * The music's idle settle trim: −3 dB after a few unwatched minutes (attention → 0), a further −3 dB after
+ * ten-to-twenty minutes (deepAttention → 0). Both at 1 is unity.
+ */
+export function idleMusicGain(attention: number, deepAttention: number): number {
+  return dbToGain(-3 * (1 - clamp01(attention)) - 3 * (1 - clamp01(deepAttention)));
+}
 
 /** The director's full input from a (possibly partial, possibly legacy) music state. */
 export function directorInput(s: MusicStateInput): DirectorInput {
@@ -133,6 +161,8 @@ export function directorInput(s: MusicStateInput): DirectorInput {
   if (s.nextBeamAt !== undefined) input.nextBeamAt = s.nextBeamAt;
   if (s.calmPsi !== undefined) input.calmPsi = s.calmPsi;
   if (s.reduced !== undefined) input.reduced = s.reduced;
+  if (s.garden !== undefined) input.garden = clamp01(num(s.garden, 0));
+  if (s.gardenPan !== undefined) input.gardenPan = Math.max(-1, Math.min(1, num(s.gardenPan, 0)));
   return input;
 }
 
@@ -147,10 +177,14 @@ export interface MusicVoiceMeta {
   dispose?: () => void;
 }
 
+type BakeableBank = Pick<BakedVoiceBank<unknown>, "work" | "bakeAllSync">;
+
 export class Music {
   readonly director: MusicDirector;
   readonly musicOut: GainNode;
   private readonly silk: SilkPluckBank;
+  private readonly bronze: BakedVoiceBank<StruckBronzeOptions> | null;
+  private readonly bakeQueue: readonly BakeableBank[];
   private readonly pink: AudioBuffer | null;
   private readonly reed: ReedAir | null;
   private readonly triggers = new Map<string, MusicVoiceTrigger>();
@@ -168,6 +202,8 @@ export class Music {
   private pausedAt: number | null = null;
   private disposed = false;
   private baked = false;
+  private bakeIndex = 0;
+  private settleGain = 1;
   private phraseActive: boolean | null = null;
   private airSig = "";
   private kento = 0;
@@ -183,15 +219,29 @@ export class Music {
     this.masterGain = Math.max(0, num(options.masterGain, DEFAULT_MASTER_GAIN));
     this.kentoEnabled = !!options.kentoEnabled;
     this.cursor = ac.currentTime;
-    this.director = new MusicDirector(seed, CORE_MOVEMENTS, { startSec: ac.currentTime });
+    this.director = new MusicDirector(seed, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], {
+      startSec: ac.currentTime,
+      layerC: options.layerC !== false,
+    });
 
     this.musicOut = ac.createGain();
     this.musicOut.gain.value = this.masterGain;
     this.musicOut.connect(destination);
 
     this.silk = createSilkPluckBank(ac, seed);
+    let marimba: BakedVoiceBank<WoodMarimbaOptions> | null = null;
+    try { marimba = createWoodMarimbaBank(ac); } catch { /* a minimal context: the voice stays silent */ }
+    let water: BakedVoiceBank<WaterHarpOptions> | null = null;
+    try { water = createWaterHarpBank(ac, seed); } catch { /* a minimal context: the voice stays silent */ }
+    let bronze: BakedVoiceBank<StruckBronzeOptions> | null = null;
+    try { bronze = createStruckBronzeBank(ac, seed); } catch { /* a minimal context: the voice stays silent */ }
+    this.bronze = bronze;
+    this.bakeQueue = ([this.silk, marimba, water, bronze] as Array<BakeableBank | null>)
+      .filter((b): b is BakeableBank => b !== null);
     if (this.manual) {
-      try { this.silk.bakeAllSync(); } catch { /* a context without buffers: the live stand-in plays instead */ }
+      for (const bank of this.bakeQueue) {
+        try { bank.bakeAllSync(); } catch { /* a context without buffers: the live stand-in plays instead */ }
+      }
       this.baked = true;
     }
     let pink: AudioBuffer | null = null;
@@ -213,6 +263,17 @@ export class Music {
         pan: n.pan ?? VOICE_PAN.bambooFlute, ...(n.orn ? { orn: n.orn } : {}), destination: dest, ...(noise ? { noiseBuffer: noise } : {}),
       }));
     this.registerVoice("baren", (a, at, _hz, n, dest) => triggerBaren(a, dest, at, { gain: n.vel, ...(noise ? { noiseBuffer: noise } : {}) }));
+    this.registerVoice("warmBass", (a, at, hz, n, dest) =>
+      triggerWarmBass(a, at, hz, n.dur, n.vel, { destination: dest }));
+    this.registerVoice("woodMarimba", (_a, at, hz, n, dest) =>
+      marimba ? marimba.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.woodMarimba, destination: dest }) : null,
+    { bytes: () => marimba?.bytes ?? 0, dispose: () => { marimba?.dispose(); } });
+    this.registerVoice("waterHarp", (_a, at, hz, n, dest) =>
+      water ? water.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.waterHarp, destination: dest }) : null,
+    { bytes: () => water?.bytes ?? 0, dispose: () => { water?.dispose(); } });
+    this.registerVoice("struckBronze", (_a, at, hz, n, dest) =>
+      bronze ? bronze.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null,
+    { bytes: () => bronze?.bytes ?? 0, dispose: () => { bronze?.dispose(); } });
 
     if (!this.manual) this.timer = window.setInterval(() => this.tick(), TICK_MS);
   }
@@ -230,6 +291,14 @@ export class Music {
   set(partial: MusicStateInput): void {
     for (const [k, v] of Object.entries(partial)) if (v !== undefined) (this.raw as Record<string, unknown>)[k] = v;
     this.state = directorInput(this.raw);
+    const target = idleMusicGain(num(this.raw.attention, 1), num(this.raw.deepAttention, 1));
+    if (target !== this.settleGain) {
+      const rising = target > this.settleGain;
+      this.settleGain = target;
+      if (!this.disposed) {
+        retarget(this.musicOut.gain, this.masterGain * target, this.ac.currentTime, rising ? 2.0 : 8.0);
+      }
+    }
   }
 
   /** Phase 2B: more movements for the director. */
@@ -261,6 +330,45 @@ export class Music {
     return this.admit(this.triggers.get("baren")?.(this.ac, t, 0, {
       t, dur: 0.5, voice: "baren", midi: 0, vel: 1, isForeground: false, movement: "", cellId: "baren",
     }, this.musicOut) ?? null, t, 0.5, 1, null);
+  }
+
+  /** Phase 3's recovery One Third (F♯6): a delicate live beating pair on the music bus, 0 B PCM. */
+  triggerOneThird(at = this.ac.currentTime, destination?: AudioNode): SynthVoice | null {
+    if (this.disposed) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    try {
+      const h = triggerOneThirdVoice(this.ac, t, destination ?? this.musicOut);
+      return this.admit(h, t, ONE_THIRD_SEC, 1, null);
+    } catch { return null; }
+  }
+
+  /** Phase 3's distant temple bell (D2 bonshō) on the music bus. */
+  triggerBonsho(at = this.ac.currentTime, pan = VOICE_PAN.struckBronze, vel = 0.7, destination?: AudioNode): SynthVoice | null {
+    if (this.disposed || !this.bronze) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    try {
+      const h = this.bronze.trigger(t, BONSHO_HZ, 22, vel, { kind: "bonsho", pan, destination: destination ?? this.musicOut });
+      return this.admit(h, t, 22, 1.5, null);
+    } catch { return null; }
+  }
+
+  /** Phase 3's felt-struck rin (A4 by default; optional flageolet harmonic ping) on the music bus. */
+  triggerRin(
+    at = this.ac.currentTime,
+    freqHz = RIN_ROOTS[0]!,
+    pan = VOICE_PAN.struckBronze,
+    vel = 0.5,
+    flageolet = false,
+    destination?: AudioNode,
+  ): SynthVoice | null {
+    if (this.disposed || !this.bronze) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    try {
+      const h = this.bronze.trigger(t, freqHz, RIN_MAX_SEC, vel, {
+        kind: "rin", pan, flageolet, destination: destination ?? this.musicOut,
+      });
+      return this.admit(h, t, RIN_MAX_SEC, 1, null);
+    } catch { return null; }
   }
 
   /** The scheduler: poll the director 1.5 s ahead of the audio clock and play what falls due. */
@@ -374,7 +482,16 @@ export class Music {
 
   private tick(): void {
     if (!this.baked) {
-      try { this.baked = this.silk.work(BAKE_SLICE_MS); } catch { this.baked = true; }
+      try {
+        const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+        const t0 = now();
+        while (this.bakeIndex < this.bakeQueue.length) {
+          const left = BAKE_SLICE_MS - (now() - t0);
+          if (left <= 0) break;
+          if (this.bakeQueue[this.bakeIndex]!.work(left)) this.bakeIndex++;
+        }
+        this.baked = this.bakeIndex >= this.bakeQueue.length;
+      } catch { this.baked = true; }
     }
     this.step();
   }

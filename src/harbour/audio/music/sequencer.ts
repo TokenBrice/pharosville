@@ -216,6 +216,8 @@ export interface PickOptions {
   finalRel?: FinalRel;
   /** Kyu: the landing resolves onto the final. */
   resolveFinal?: boolean;
+  /** Register-bag lean: multiplies a candidate voice's weight (default 1 for every voice). */
+  voiceWeight?: (voice: VoiceId) => number;
 }
 
 /**
@@ -246,7 +248,8 @@ export function pickCell(
   const weights = pool.map((c) => {
     const free = memory.available(movement, c.id, variantCount(c), t, okOf(c));
     const unseen = memory.seen(movement, c.id) ? 1 : 3;
-    return (0.5 + free) * unseen * (c.voice === "bambooFlute" ? FLUTE_WEIGHT : 1);
+    return (0.5 + free) * unseen * (c.voice === "bambooFlute" ? FLUTE_WEIGHT : 1)
+      * (opts.voiceWeight ? opts.voiceWeight(c.voice) : 1);
   });
   const total = weights.reduce((a, b) => a + b, 0);
   let r = rng() * total;

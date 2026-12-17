@@ -146,6 +146,8 @@ export interface AmbienceInputs {
   townBack: number;
   /** the visitor's attention 1 … 0 after a few idle minutes (the ten-minute settle: quieter, sparser) */
   attention: number;
+  /** the deeper attention tier 1 … 0 after ten to twenty idle minutes (the second −3 dB settle) */
+  deepAttention: number;
   /**
    * TRUE staleness: the stale-data fog has risen (≥ 0.35) or the stablecoin truth itself is stale (never "not
    * loaded yet"). Optional for older literal callers; DEFAULTS: false.
@@ -165,7 +167,7 @@ export const DEFAULTS: Readonly<AmbienceInputs> = {
   sea: NEUTRAL_SEA, seaAvailable: false,
   fire: 0, firePan: 0, mint: 0, mintPan: 0, mintRate: 0, mintAvailable: false,
   rain: 0, snow: 0, wet: 0, storm: 0, gust: 0.3, paw: -1, spring: 0, summer: 0, autumn: 0, winter: 0, snowCover: 0,
-  town: 0.3, townPan: 0, trees: 0.2, treesPan: 0, land: 0.3, reduced: false, lean: false, attention: 1,
+  town: 0.3, townPan: 0, trees: 0.2, treesPan: 0, land: 0.3, reduced: false, lean: false, attention: 1, deepAttention: 1,
   shoreBack: 0, reefBack: 0, mintBack: 0, townBack: 0, ship: 0, shipPan: 0, shipBack: 0,
   burn: 0, burnPan: 0, burnBack: 0, burnRate: 0, cove: 0, covePan: 0,
   waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
@@ -253,13 +255,15 @@ export const COVE_BELL_RATE = 1;
 const HORN_COOLDOWN = 25;
 
 /**
- * The ten-minute settle: after a while unwatched the whole mix eases down 3 dB, and it always breathes a
- * slow ±1.5 dB (two incommensurate swells, 2.5 and ~3.9 min) so the scene never sits stationary. In dB.
+ * The idle settle: after 3–4 min unwatched the whole mix eases down 3 dB, and after 10–20 min a further 3 dB;
+ * it always breathes a slow ±1.5 dB (two incommensurate swells, 2.5 and ~3.9 min) so the scene never sits
+ * stationary. In dB.
  */
-export function settleDb(attention: number, t: number, phase = 0): number {
+export function settleDb(attention: number, t: number, phase = 0, deepAttention = 1): number {
   const a = Math.max(0, Math.min(1, attention));
+  const d = Math.max(0, Math.min(1, deepAttention));
   const breath = 0.6 * Math.sin((2 * Math.PI * t) / 150 + phase) + 0.4 * Math.sin((2 * Math.PI * t) / 233 + 2.1 * phase + 1);
-  return -3 * (1 - a) + 1.5 * breath;
+  return -3 * (1 - a) - 3 * (1 - d) + 1.5 * breath;
 }
 
 /** 0 → 1 over [a, b], 1 until c, → 0 over [c, d] (hours). */
@@ -406,6 +410,7 @@ export class Ambience {
   private readonly breathPhase: number;
   private readonly aims = new Map<AudioParam, number>();
   private attnAim = -1;
+  private settleTarget = -1;
   private moodKey = "";
   private snowAim = -1;
   /** the eaves' wetness: a leaky integrator of the rendered rain (rise τ 8 s, decay τ 45 s) */
@@ -741,10 +746,13 @@ export class Ambience {
     const I = this.inputs, { zoom, wind, fog, night, storm } = I;
     const near = clamp01(1 - zoom);
     const s = I.seaAvailable ? clamp01((I.sea[0] - 0.1) / 0.75) : 0;
-    // the settle: the mix eases down and thins after a few idle minutes; any input brings it back in ~2 s
+    // the settle: the mix eases down and thins after a few idle minutes, then a further 3 dB after ten to twenty
+    // minutes; any input brings it back with a ~2 s bloom (tau 2.0 s), settling slowly (tau 8.0 s) when falling
     const att = clamp01(I.attention), thin = settleRate(att);
-    const settle = dbToGain(settleDb(att, now, this.breathPhase));
-    this.aim(this.ambIn.gain, settle, att > 0.99 ? 0.5 : 2);
+    const settle = dbToGain(settleDb(att, now, this.breathPhase, clamp01(I.deepAttention)));
+    const settleTau = this.settleTarget >= 0 && settle > this.settleTarget ? 2.0 : (att > 0.99 ? 0.5 : 2);
+    this.settleTarget = settle;
+    this.aim(this.ambIn.gain, settle, settleTau);
     if (Math.abs(settle - this.attnAim) > 0.01) { this.attnAim = settle; graph.setAttention(settle, now); }
     // altitude: from the overview the quay's detail falls away
     const alt = clamp01((zoom - 0.8) / 0.2), point = 1 - 0.5 * alt;

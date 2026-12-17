@@ -724,10 +724,11 @@ describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
     expect(report.hours).toBe(4);
     expect(report.simulatedHours).toBe(8);
     expect(report.notes).toBeGreaterThan(5000);
+    expect(report.layerCNotes).toBeGreaterThan(0);
     const ids = [
       "on-scale", "zero-f-fsharp", "no-low-m2", "fg-silence-ma", "air-duty", "silk-tine-share", "flute-share",
       "no-repeat-60m", "voice-cap", "deterministic", "awakening-first", "weather-never-mutes",
-      "register-and-velocity", "time-sane",
+      "register-and-velocity", "time-sane", "layer-c-grounded",
     ];
     expect(report.invariants.map((inv) => inv.id)).toEqual(ids);
     for (const inv of report.invariants) expect(inv.pass, `${inv.id}: ${inv.detail}`).toBe(true);
@@ -744,6 +745,8 @@ describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
       expect(seed.fPitchClass).toBe(0);
       expect(seed.lowM2).toBe(0);
       expect(seed.peakVoices).toBeLessThanOrEqual(20);
+      expect(seed.layerCPerMin).toBeGreaterThanOrEqual(1.5);
+      expect(seed.layerCPerMin).toBeLessThanOrEqual(18);
     }
   });
 });

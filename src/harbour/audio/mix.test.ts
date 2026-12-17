@@ -17,6 +17,9 @@ import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { compileCell, LEAD_CEILING_MIDI } from "./music/score-kit";
 import { silkBankBytes } from "./synth/silk-pluck";
+import { struckBronzeBankBytes } from "./synth/struck-bronze";
+import { waterHarpBankBytes } from "./synth/water-harp";
+import { woodMarimbaBankBytes } from "./synth/wood-marimba";
 
 /**
  * The harbour mix at the Web Audio boundary, on the Phase 1 engine: the 4-bus graph the ambience feeds, the beds'
@@ -167,8 +170,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(bank.bytes).toBeLessThanOrEqual(bank.budgetBytes);
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
     expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
-    // the music's share, and what Ink & Air actually holds inside it (silk roots + the shared pink buffer)
-    const music = silkBankBytes() + MUSIC_PINK_BYTES;
+    // the music's share, and what Ink & Air actually holds inside it (silk roots + Phase 2B banks + the pink buffer)
+    const music = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
     expect(music).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
     expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
     expect(amb.bytes + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
@@ -670,6 +673,23 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
 
   it("defaults the new truth inputs safely: not stale, no beam foreseen, no calm PSI", () => {
     expect(DEFAULTS).toMatchObject({ stale: false, nextBeamAt: null, calmPsi: false });
+    expect(DEFAULTS.deepAttention).toBe(1);
+  });
+
+  it("two-tier idle settle: the deep tier falls at the existing rate and blooms back with tau 2.0 s", () => {
+    const { ac, amb, g } = ambience({ attention: 1, deepAttention: 1 });
+    run(ac, amb, 0, 1);
+    const target = g.ambIn.gain.setTargetAtTime;
+    // the deep tier drops while attention is still 1: settle falls at the existing 0.5 s rate
+    amb.set({ deepAttention: 0 });
+    ac.currentTime = 2;
+    amb.step();
+    expect(target.mock.calls.at(-1)![2]).toBe(0.5);
+    // the visitor returns: settle rises and blooms back with tau 2.0 s
+    amb.set({ deepAttention: 1 });
+    ac.currentTime = 3;
+    amb.step();
+    expect(target.mock.calls.at(-1)![2]).toBe(2.0);
   });
 
   it("lets the world borrow idle music seats (13 with the music off), and the music takes them back, never past 20", () => {
