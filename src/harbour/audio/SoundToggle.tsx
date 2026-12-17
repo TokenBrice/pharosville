@@ -34,7 +34,21 @@ export function SoundToggle() {
     return store.subscribe(() => {
       const s = store.getSnapshot(), p = prev;
       prev = s;
-      if (s.selected !== p.selected) ctl.cue(!p.selected ? "open" : !s.selected ? "close" : "page");
+      if (s.hover?.id !== p.hover?.id && s.hover) ctl.hover?.();
+      if (s.selected !== p.selected) {
+        if (!s.selected) ctl.cue("close");
+        else if (s.selected.kind === "boat") {
+          const boat = s.model?.boats.find((b) => b.id === s.selected!.id);
+          const b = boat as unknown as { sizeClass?: string; hullClass?: string; tier?: string; supply?: number | null } | undefined;
+          const supply = b?.supply;
+          const cls = b?.sizeClass ?? b?.hullClass ?? b?.tier ?? (supply == null ? "skiff" : supply >= 1e10 ? "flagship" : supply >= 1e9 ? "large" : supply >= 1e8 ? "medium" : supply >= 1e7 ? "small" : "skiff");
+          ctl.selectShip?.({
+            sizeClass: cls === "boat" ? "skiff" : cls,
+            activeDepeg: !!boat?.activeDepeg,
+            pegCurrent: s.model?.truth?.stablecoins?.state === "current",
+          });
+        } else ctl.cue(!p.selected ? "open" : "page");
+      }
       if (s.ledgerOpen !== p.ledgerOpen) ctl.cue(s.ledgerOpen ? "page" : "close");
     });
   }, [store, ctl]);

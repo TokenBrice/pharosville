@@ -8,7 +8,8 @@ import { civicFlows, workLevels } from "../civic/flows";
 import { LifeSystem } from "../life/life-system";
 import { SEA_STATES } from "../ocean/waves";
 import { NEUTRAL_SEA, type Ambience } from "./ambience";
-import { Feeder } from "./feed";
+import { lampWaveUniforms } from "../lights/lamp-wave";
+import { ANNIVERSARY_MA_SEC, DEATH_BONSHO_GAP_SEC, Feeder, type FeederHooks } from "./feed";
 
 const CAM = { minDistance: 90, maxDistance: 1150 };
 const rect = (cx: number, cz: number, hx: number, hz: number): Vec2[] => [
@@ -19,7 +20,7 @@ const anniversaryDate = (): string => {
   return `${today.getFullYear() - 2}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 };
 
-function world(layout?: unknown) {
+function world(layout?: unknown, hooks?: FeederHooks) {
   const services = new Map<string, unknown>() as Services;
   const ctx = {
     services,
@@ -30,9 +31,13 @@ function world(layout?: unknown) {
   const set = vi.fn();
   const cancelBeam = vi.fn(), anniversary = vi.fn(), passing = vi.fn(), prepare = vi.fn(), thunder = vi.fn();
   const coveBell = vi.fn(), launchBell = vi.fn(), conch = vi.fn(), beamPass = vi.fn();
-  const amb = { set, cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass, ac: { currentTime: 0 } } as unknown as Ambience;
-  const feeder = new Feeder(ctx, amb);
-  return { services, feeder, set, ctx, spies: { cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass } };
+  const cameraGlide = vi.fn(), lampChime = vi.fn(), oneThird = vi.fn();
+  const amb = {
+    set, cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass,
+    cameraGlide, lampChime, oneThird, ac: { currentTime: 0 },
+  } as unknown as Ambience;
+  const feeder = new Feeder(ctx, amb, hooks);
+  return { services, feeder, set, ctx, amb, spies: { cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass, cameraGlide, lampChime, oneThird } };
 }
 
 /** Put the listener (45% of the camera ray from target) exactly at (x, y, z) by collapsing target and camera. */
@@ -814,6 +819,294 @@ describe("sound feed: reduced-motion guards", () => {
       listener!({ event: { kind: "death", coinId: "gone" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
     } finally { feeder.dispose(); }
+  });
+});
+
+describe("sound feed: Phase 3B rituals", () => {
+  it("calls the PSI calm only while the camera is still (camSpeed < 2 m/s)", () => {
+    const { services, feeder, ctx } = world();
+    services.set("readings", { psi: { lit: true, reach: 0.5, band: "BEDROCK" }, fog: 0 } as unknown as ServiceMap["readings"]);
+    services.set("motion", { reduced: false } as unknown as ServiceMap["motion"]);
+    let now = 1000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      expect(feeder.feed(0).calmPsi).toBe(true);
+      now += 250;
+      ctx.rig.camera.position.x = 10;                                          // 40 m/s: moving
+      expect(feeder.feed(0).calmPsi).toBe(false);
+      now += 250;
+      expect(feeder.feed(0).calmPsi).toBe(true);                               // stopped
+      now += 250;
+      ctx.rig.camera.position.x = 10.25;                                       // 1 m/s: still calm
+      expect(feeder.feed(0).calmPsi).toBe(true);
+    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+  });
+
+  it("exposes the next beam crossing up to 1.5 s ahead, and null when held, unlit or reduced", () => {
+    const { services, feeder, amb, spies } = world();
+    const lh = { lanternPosition: { x: 0, y: 80, z: 0 }, lit: true, sweepAngle: () => angle };
+    const readings = { psi: { lit: true, reach: 0.8 } as { lit: boolean; reach: number }, fog: 0 };
+    let angle = -1.5;
+    services.set("lighthouse", lh as unknown as ServiceMap["lighthouse"]);
+    services.set("readings", readings as unknown as ServiceMap["readings"]);
+    services.set("beam", { reach: () => 0.8 } as unknown as ServiceMap["beam"]);
+    const at = (t: number, a: number) => {
+      angle = a; (amb as unknown as { ac: { currentTime: number } }).ac.currentTime = t;
+      return feeder.feed(0);
+    };
+    try {
+      expect(at(10, -1.5).nextBeamAt).toBeNull();
+      expect(at(10.25, -1.25).nextBeamAt).toBeNull();
+      expect(at(10.5, -1.0).nextBeamAt).toBeCloseTo(11.5, 6);                  // 1.0 s ahead: the full lookahead
+      expect(at(10.75, -0.75).nextBeamAt).toBeCloseTo(11.5, 6);
+      expect(spies.beamPass).not.toHaveBeenCalled();                           // BEAM_AHEAD 0.5 still gates scheduling
+      expect(at(11.0, -0.5).nextBeamAt).toBeCloseTo(11.5, 6);
+      expect(spies.beamPass).toHaveBeenCalledTimes(1);
+      expect(spies.beamPass.mock.calls[0]![3]).toBeCloseTo(11.5, 6);
+      // held beam: null
+      expect(at(11.25, -0.5).nextBeamAt).toBeNull();
+      // reduced motion: null
+      services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
+      expect(at(11.5, -0.5).nextBeamAt).toBeNull();
+      services.set("motion", { reduced: false } as unknown as ServiceMap["motion"]);
+      // unlit PSI lamp: null
+      readings.psi.lit = false;
+      expect(at(11.75, -0.5).nextBeamAt).toBeNull();
+    } finally { feeder.dispose(); }
+  });
+
+  it("latches the One Third to the recovery rising edge: the first reading seeds it and never fires on load", () => {
+    const onRecovery = vi.fn();
+    const { services, feeder, spies, ctx } = world(undefined, { onRecovery });
+    const line = "Recovered from Warning just now";
+    try {
+      services.set("weather", { state: { level: 0.8 }, recoveryLine: line } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(true);                              // already recovered on page load
+      expect(onRecovery).not.toHaveBeenCalled();
+      feeder.feed(0);
+      expect(onRecovery).not.toHaveBeenCalled();
+      services.set("weather", { state: { level: 0 }, recoveryLine: null } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(false);
+      services.set("weather", { state: { level: 0.8 }, recoveryLine: line } as unknown as ServiceMap["weather"]);
+      expect(feeder.feed(0).recovery).toBe(true);
+      expect(onRecovery).toHaveBeenCalledTimes(1);
+      feeder.feed(0);
+      expect(onRecovery).toHaveBeenCalledTimes(1);
+      // a second recovery edge fires again, at night too
+      services.set("weather", { state: { level: 0 }, recoveryLine: null } as unknown as ServiceMap["weather"]);
+      feeder.feed(0);
+      ctx.uniforms.uNight.value = 1;
+      services.set("weather", { state: { level: 0.8 }, recoveryLine: line } as unknown as ServiceMap["weather"]);
+      feeder.feed(0);
+      expect(onRecovery).toHaveBeenCalledTimes(2);
+      expect(spies.oneThird).not.toHaveBeenCalled();
+    } finally { feeder.dispose(); }
+
+    // without a controller hook the ambience's own oneThird answers
+    const plain = world();
+    try {
+      plain.services.set("weather", { state: { level: 0 }, recoveryLine: null } as unknown as ServiceMap["weather"]);
+      plain.feeder.feed(0);
+      plain.services.set("weather", { state: { level: 0.8 }, recoveryLine: line } as unknown as ServiceMap["weather"]);
+      plain.feeder.feed(0);
+      expect(plain.spies.oneThird).toHaveBeenCalledTimes(1);
+    } finally { plain.feeder.dispose(); }
+  });
+
+  it("coalesces death bonshō to at most 1/h, never letting DEWS DANGER or a second death ring it", () => {
+    const { services, feeder, spies } = world();
+    let now = 50_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    services.set("events", {
+      current: null,
+      onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
+    } as unknown as ServiceMap["events"]);
+    try {
+      services.set("weather", { state: { level: 4, wind: 1 }, precip: { rain: 1 } } as unknown as ServiceMap["weather"]);
+      feeder.feed(0);
+      expect(spies.coveBell).not.toHaveBeenCalled();                           // DEWS DANGER never rings the death bell
+      expect(DEATH_BONSHO_GAP_SEC).toBe(3600);
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+      now += 1000;
+      listener!({ event: { kind: "death", coinId: "gone-again" } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+      listener!({ event: { kind: "dews-band", coinId: null } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(1);
+      now += DEATH_BONSHO_GAP_SEC * 1000 - 1000;                              // exactly one hour since the first death
+      listener!({ event: { kind: "death", coinId: "gone-third" } });
+      expect(spies.coveBell).toHaveBeenCalledTimes(2);
+    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+  });
+
+  it("prefers the Phase 3A bonshō when present for a death moment", () => {
+    const { services, feeder, amb, spies } = world();
+    const bonsho = vi.fn();
+    (amb as unknown as { bonsho: typeof bonsho }).bonsho = bonsho;
+    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    services.set("events", {
+      current: null,
+      onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
+    } as unknown as ServiceMap["events"]);
+    try {
+      feeder.feed(0);
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(bonsho).toHaveBeenCalledTimes(1);
+      expect(spies.coveBell).not.toHaveBeenCalled();
+    } finally { feeder.dispose(); }
+  });
+
+  it("rings the anniversary with the 9 s ma and defers it past a recent death bonshō", () => {
+    expect(ANNIVERSARY_MA_SEC).toBe(9);
+    let now = 50_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const first = world();
+    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    try {
+      (first.feeder as unknown as { startedAt: number }).startedAt = now - 13_000;
+      first.services.set("life", { toro: { count: 2, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
+      first.feeder.feed(0);
+      expect(first.spies.anniversary).toHaveBeenCalledTimes(1);
+      expect(first.spies.anniversary).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), ANNIVERSARY_MA_SEC);
+
+      const w = world();
+      (w.feeder as unknown as { startedAt: number }).startedAt = now - 13_000;
+      w.services.set("events", {
+        current: null,
+        onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
+      } as unknown as ServiceMap["events"]);
+      const toro = { count: 0, clock: 1, checked: true };
+      w.services.set("life", { toro } as unknown as ServiceMap["life"]);
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).not.toHaveBeenCalled();
+      listener!({ event: { kind: "death", coinId: "gone" } });
+      expect(w.spies.coveBell).toHaveBeenCalledTimes(1);
+      toro.count = 2; toro.clock = 2;
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).not.toHaveBeenCalled();                     // within 30 s of death: deferred
+      now += 29_000;
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).not.toHaveBeenCalled();
+      now += 1_000;
+      w.feeder.feed(0);
+      expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
+      expect(w.spies.anniversary).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), ANNIVERSARY_MA_SEC);
+      w.feeder.dispose();
+    } finally { first.feeder.dispose(); nowSpy.mockRestore(); }
+  });
+
+  it("fires sparse Mint/Burn ripples only while displayed activity is near and not banked/reduced", () => {
+    const ripples = vi.fn();
+    const layout = {
+      camera: CAM,
+      civic: [{ kind: "mint", position: [100, 10, 0] }, { kind: "burn", position: [-100, 10, 0] }],
+    };
+    const { services, feeder, ctx } = world(layout, { onCivicRipple: ripples });
+    const civic = {
+      banked: false, mintRate: 0.5, burnRate: 0.6, levels: { mint: 0.5, burn: 0.6 },
+      plots: new Map([["p0", { kind: "mint" }], ["p1", { kind: "burn" }]]), yard: undefined,
+    };
+    services.set("civic", civic as unknown as ServiceMap["civic"]);
+    let now = 100_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      place(ctx, 100, 10, 0);
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(1);
+      expect(ripples).toHaveBeenLastCalledWith("mint", expect.any(Number), 0.5);
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(1);
+      now += 20_000;
+      civic.banked = true;
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(1);                                // banked: silent
+      civic.banked = false;
+      civic.plots = new Map([["p0", { kind: "customs" }]]);
+      place(ctx, -100, 10, 0);
+      now += 20_000;
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(1);                                // unrendered: silent
+      civic.plots = new Map([["p1", { kind: "burn" }]]);
+      now += 20_000;
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(2);
+      expect(ripples).toHaveBeenLastCalledWith("burn", expect.any(Number), 0.6);
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(2);                                // sparse after a quiet gap
+      services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
+      now += 20_000;
+      feeder.feed(0);
+      expect(ripples).toHaveBeenCalledTimes(2);                                // reduced motion: silent
+    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+  });
+
+  it("calls cameraGlide only when moving fast and motion is not reduced", () => {
+    const { services, feeder, ctx, spies } = world();
+    let now = 1000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      feeder.feed(0);
+      expect(spies.cameraGlide).not.toHaveBeenCalled();
+      now += 250;
+      ctx.rig.camera.position.x = 10;                                          // 40 m/s
+      services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
+      feeder.feed(0);
+      expect(spies.cameraGlide).not.toHaveBeenCalled();
+      services.set("motion", { reduced: false } as unknown as ServiceMap["motion"]);
+      now += 250;
+      ctx.rig.camera.position.x = 20;
+      feeder.feed(0);
+      expect(spies.cameraGlide).toHaveBeenCalledTimes(1);
+      expect(spies.cameraGlide.mock.calls[0]![0]).toBeCloseTo(Math.min(1, (40 - 20) / 140), 5);
+    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+  });
+
+  it("polls the lamp wave on feed(): the first poll seeds silently and dusk punctuation dispatches chimes", () => {
+    const layout = {
+      camera: CAM,
+      pharos: { position: [0, 0, 0], rotationY: 0 },
+      archipelago: {
+        portMonuments: Array.from({ length: 7 }, (_, i) => ({
+          id: `m${i}`, slug: `m${i}`, position: [(i + 1) * 60, 4, 20] as [number, number, number], url: "", chain: "", archetype: "", yawRad: 0, footprint: [10, 10],
+        })),
+      },
+      civic: [
+        { kind: "mint", position: [100, 0, 20] as [number, number, number] },
+        { kind: "burn", position: [-100, 0, 20] as [number, number, number] },
+        { kind: "shipyard", position: [50, 0, -80] as [number, number, number] },
+      ],
+    };
+    const wave = { x: 0, z: 0, footY: 0, rMin: 20, rMax: 400, hTop: 92, spread: 0.4, fromEdge: 0 };
+    const notes: unknown[] = [];
+    const w = world(layout, { onLampNote: (ev) => notes.push(ev) });
+    const prevArrive = lampWaveUniforms.uLampArrive.value;
+    lampWaveUniforms.uLampArrive.value = 1;
+    try {
+      w.services.set("lights", { wave } as unknown as ServiceMap["lights"]);
+      const u = w.ctx.uniforms as unknown as { uWindowGlow?: { value: number } };
+      u.uWindowGlow = { value: 0.44 };
+      w.feeder.feed(0);
+      expect(notes).toHaveLength(0);                                           // first poll never dumps chimes
+      u.uWindowGlow.value = 0.56;
+      (w.amb as unknown as { ac: { currentTime: number } }).ac.currentTime = 1;
+      w.feeder.feed(0);
+      expect(notes.length).toBeGreaterThanOrEqual(1);
+      expect(notes[0]).toMatchObject({ kind: "wall" });
+      expect(w.spies.lampChime).not.toHaveBeenCalled();                        // hook takes precedence
+
+      const w2 = world(layout);
+      w2.services.set("lights", { wave } as unknown as ServiceMap["lights"]);
+      const u2 = w2.ctx.uniforms as unknown as { uWindowGlow: { value: number } };
+      u2.uWindowGlow = { value: 0.44 };
+      const before = w2.feeder.feed(0);
+      expect(before).toBeTruthy();
+      u2.uWindowGlow.value = 0.56;
+      w2.feeder.feed(0);
+      expect(w2.spies.lampChime).toHaveBeenCalledTimes(1);
+      expect(typeof w2.spies.lampChime.mock.calls[0]![0]).toBe("number");
+      w2.feeder.dispose();
+    } finally { lampWaveUniforms.uLampArrive.value = prevArrive; w.feeder.dispose(); }
   });
 });
 
