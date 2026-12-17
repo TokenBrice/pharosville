@@ -14,8 +14,10 @@ const UP_Z = new THREE.Vector3(0, 0, 1);
  * (never under `min` metres, never past the diagonal of the shadow bounds, where nothing is left to shadow), so close
  * views (Waterline, Heart) spend the one map's texels on what they show instead of on the whole sea. The woodblock
  * surfaces fade the key shadow out over `fade` (shares of that distance) before the map's edge: no hard clip.
+ * P1-01 / VIS-LIGHT-02 close-up fit: k 2.8 → 1.9 and min 160 → 75 m (~0.07 m per texel at a 160 m Waterline view on
+ * High's 4096²), so railing and rigging shadows stop printing chunky and detached. Zero cost: same map, same cadence.
  */
-export const SHADOW_DISTANCE = { k: 2.8, min: 160, fade: [0.75, 0.94] } as const;
+export const SHADOW_DISTANCE = { k: 1.9, min: 75, fade: [0.75, 0.94] } as const;
 
 /**
  * The shadow distance (m, along the view rays) for a rig distance: clamp(k × rigDistance, min, span), span being the

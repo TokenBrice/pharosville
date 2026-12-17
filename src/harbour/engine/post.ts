@@ -17,7 +17,8 @@ import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
 import { detailForQuality, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass } from "./woodblock-post";
+import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
+import { WASHI_TIER_TOOTH } from "./shaders/washi";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 
 /** The lazily imported woodblock press (engine/woodblock-post.ts); v2 harbours never load it. */
@@ -28,6 +29,8 @@ export interface WoodblockPostPipeline {
   readonly mrt: WoodblockMRTPass;
   readonly composite: WoodblockCompositePass;
   readonly finish: WoodblockFinishEffect;
+  /** P1-03: the washi after FXAA, appended to the shared FXAA pass (off under FSR: the RCAS pass prints it instead). */
+  readonly paperFx: WoodblockPaperEffect;
   /** bloom + finish: replaces the legacy GTAO/god-rays/tilt/AgX/LUT/vignette/ink main pass. */
   readonly main: EffectPass;
   readonly paper: THREE.Texture;
@@ -159,6 +162,8 @@ export class PostChain {
   private fsrActive = false;
   /** The composer's render-resolution DPR while FSR scales it to the display DPR (0 when FSR is off). */
   private renderDpr = 0;
+  /** The display DPR FSR upscales to (the RCAS washi's CSS-pixel scale). */
+  private displayDpr = 1;
   private fsrPrepRegistered = false;
   private fsrBatch: { dispose(): void } | null = null;
   private sealed = false;
@@ -235,6 +240,17 @@ export class PostChain {
       this.fsrPass.enabled = this.fsrActive;
       this.fsrPass.renderToScreen = this.fsrActive;
     }
+    // P1-03: the washi prints exactly once, flipped with the screen pass (uniforms only, never a recompile): the FXAA
+    // pass's paper effect at native DPR, the RCAS pass at display resolution under FSR
+    this.wb?.paperFx.setOn(!this.fsrActive);
+    this.syncFsrPaper();
+  }
+
+  private syncFsrPaper(): void {
+    const wb = this.wb;
+    this.fsrPass?.setPaper(this.fsrActive && wb
+      ? { texture: wb.paper, tooth: wb.paperFx.tooth, night: wb.paperFx.night, dpr: this.displayDpr }
+      : null);
   }
 
   /** The installed woodblock press, or null on legacy (v1/v2) harbours. */
@@ -255,6 +271,11 @@ export class PostChain {
     const paper = mod.createWashiPaperTexture();
     const finish = new mod.WoodblockFinishEffect(paper);
     const main = new EffectPass(this.cam, this.bloom, finish);
+    // P1-03: the washi after the anti-aliasing, merged into the shared FXAA pass (one program, no new pass or target)
+    const paperFx = new mod.WoodblockPaperEffect(paper);
+    const fxaa = this.fxaaPass as unknown as { effects: Effect[]; setEffects(effects: Effect[]): void; recompile(): void };
+    fxaa.setEffects([...fxaa.effects, paperFx]);
+    fxaa.recompile();
     this.composer.addPass(mrt, render ? passes.indexOf(render) + 1 : 0);
     if (render) render.enabled = false;
     this.composer.addPass(composite, passes.indexOf(this.main));
@@ -264,7 +285,7 @@ export class PostChain {
     this.scrub.enabled = false;
     const keyline = new mod.HiddenKeylinePass(), signals = new mod.KeylineSignals();
     mrt.keyline = { pass: keyline, signals: signals.scene };
-    this.wb = { mrt, composite, finish, main, paper, keyline, signals };
+    this.wb = { mrt, composite, finish, paperFx, main, paper, keyline, signals };
     this.wbCtx = ctx;
     ctx.tierScopes?.add(composite);
     if (this.tier) this.applyWoodblockTier(this.tier);
@@ -277,7 +298,7 @@ export class PostChain {
     woodblockGlobals.uWbDetail.value = detailForQuality(tier);
     this.wb.mrt.setLite(tier === "low");
     this.wb.composite.setLite(tier === "low");
-    this.wb.finish.setTooth(tier === "high" ? 1 : tier === "medium" ? 0.7 : 0.35);
+    this.wb.paperFx.setTooth(WASHI_TIER_TOOTH[tier]);
   }
 
   installDepthPrepass(ctx: EngineContext): void {
@@ -427,6 +448,7 @@ export class PostChain {
     }
     this.fsrPass.setResolutions(renderW, renderH, displayW, displayH);
     this.renderDpr = renderDpr;
+    this.displayDpr = displayDpr;
     this.fsrActive = true;
     this.syncScreenPass();
     return true;
@@ -536,11 +558,16 @@ export class PostChain {
     const stale = this.wbCtx?.services.get("readings")?.fog ?? 0;
     // the sumi composite carries the stale bank; the legacy sea-smoke pass would fog twice
     for (const pass of this.wbSuperseded) pass.enabled = false;
-    wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night, rig.seaLevel);
+    // match the compositor's render-resolution buffers, not the FSR display-resolution drawing buffer
+    const dpr = this.renderDpr > 0 ? this.renderDpr : this.renderer.getPixelRatio();
+    // P1-10: the render DPR also sizes the stale keyblock's kentō slip (whole device pixels of the composite)
+    wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night, rig.seaLevel, dpr);
     if (sky) wb.composite.setHorizon(sky.shared.uHorizonDist.value);
     wb.finish.setNight(night);
-    // match the compositor's render-resolution buffers, not the FSR display-resolution drawing buffer
-    wb.finish.setDpr(this.renderDpr > 0 ? this.renderDpr : this.renderer.getPixelRatio());
+    wb.finish.setDpr(dpr);
+    wb.paperFx.setNight(night);
+    wb.paperFx.setDpr(dpr);
+    this.syncFsrPaper();
     this.trackKeylines(rig);
   }
 

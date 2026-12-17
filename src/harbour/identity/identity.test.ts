@@ -75,7 +75,7 @@ describe("identity solids on the woodblock press (Decision #5)", () => {
     expect(marks.mesh.castShadow).toBe(true);   // now a genuine Pass-A caster
     const shader = assembleShader(post);
     expect(shader.vertexShader).toContain("attribute float aTint;");
-    expect(shader.fragmentShader).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);");
+    expect(shader.fragmentShader).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);");
     expect(shader.uniforms.uHbWbInk!.value.x).toBe(woodblockObjectId("identity_pier_marks"));
     expect(assembleShader(panel).uniforms.uHbWbInk!.value.x).toBe(woodblockObjectId("identity_crest_panel"));
     mats.dispose();

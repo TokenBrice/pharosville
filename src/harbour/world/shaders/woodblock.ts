@@ -42,6 +42,32 @@ export const WOODBLOCK_BANDS = [0.24, 0.52, 0.86] as const;
 export const WB_RAMP = { coreInk: 0.3, litGain: 1.04, paperMix: 0.3, rim: 0.48 } as const;
 
 /**
+ * P1-01 shadow / form decoupling: the band steps read the geometric Lambert only; the cast key shadow × cloud shadow
+ * (`s`) then washes the printed ramp toward its shade band (the ramp at min(light, shadeLight)) over smoothstep(s[0],
+ * s[1], s), continuously. RT1's inShadow bit is the key shadow alone below `inShadow`.
+ */
+export const WB_SHADOW_WASH = { s: [0.3, 0.7] as const, shadeLight: 0.45, inShadow: 0.45 } as const;
+/** P1-01 noon arch wrap on hb_wb_arch: wrap k × smoothstep(sunY[0], sunY[1], sun height) (Wave 3: lands with LIGHT-01). */
+export const WB_ARCH_WRAP = { k: 0.18, sunY: [0.35, 0.75] as const } as const;
+
+/** CPU twin of hb_wb_arch's diffuse term: the noon wrap opens with the sun's height (L.y). */
+export function archLambert(ndl: number, sunY: number): number {
+  const w = WB_ARCH_WRAP.k * smoothstep(WB_ARCH_WRAP.sunY[0], WB_ARCH_WRAP.sunY[1], sunY);
+  return Math.min(1, Math.max(0, (ndl + w) / (1 + w)));
+}
+
+/**
+ * P1-06 bero-ai storm curve on the woodblock surfaces: the DEWS contraction's Prussian share runs from `dark` (dark
+ * values) to `pale` over luminance `y`; emissives keep `shelter` × glow of their own saturation (shoji amber in DANGER).
+ */
+export const WB_BERO_AI = { dark: 0.88, pale: 0.35, y: [0.08, 0.65] as const, shelter: 0.65 } as const;
+/**
+ * P1-06 one air (hbAerial's density on the woodblock bokashi): e-folding height (m), and on High only the sun-side Mie
+ * forward scatter's strength [base, low-sun extra] and its warm-cream tint over the horizon haze.
+ */
+export const WB_AERIAL = { heightM: 85, mie: [0.14, 0.34] as const, mieTint: [1.1, 1.0, 0.82] as const } as const;
+
+/**
  * Golden-dusk Alexandrian limestone (hb_wb_arch only): sunlit and sun-facing ashlar warms toward this parchment-ochre at
  * its own value (lifted a touch), never the shadow core, which keeps the mood's cool Prussian indigo.
  */
@@ -272,6 +298,7 @@ export function linearOf(hex: string): [number, number, number] {
 
 const f = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : v.toPrecision(6).replace(/0+$/, "").replace(/\.$/, ".0"));
 const v3 = (c: readonly number[]) => `vec3(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`;
+const glslVec4 = (c: readonly number[]) => `vec4(${c.map(f).join(", ")})`;
 
 /** Prussian indigo (#264863) as a luminance-normalised hue: the aizuri-e pull direction. */
 export const PRUSSIAN_HUE: [number, number, number] = (() => {
@@ -290,20 +317,57 @@ export function aizuri(rgb: readonly [number, number, number], sat: number): [nu
   }) as [number, number, number];
 }
 
-// ----------------------------------------------------------------------------------------------- ink packing
-
-/** RT1.a bit layout: bit 7 valid, bit 6 gold-rim eligible, bit 5 thin/foliage, bits 0-4 ink weight (0..31). */
-export function packInkFlags(ink: number, thin: boolean, gold: boolean): number {
-  const w = Math.floor(Math.min(1, Math.max(0, ink)) * 31 + 0.5);
-  return (128 + (gold ? 64 : 0) + (thin ? 32 : 0) + w) / 255;
+/** CPU mirror of wbBeroAi (P1-06): the aizuri-e contraction with the luminance-weighted Prussian share (WB_BERO_AI). */
+export function beroAi(rgb: readonly [number, number, number], sat: number): [number, number, number] {
+  const y = rgb[0] * LUMA[0] + rgb[1] * LUMA[1] + rgb[2] * LUMA[2];
+  const s = Math.min(1, Math.max(0, sat));
+  const t = Math.min(1, Math.max(0, (y - WB_BERO_AI.y[0]) / (WB_BERO_AI.y[1] - WB_BERO_AI.y[0])));
+  const pull = WB_BERO_AI.dark + (WB_BERO_AI.pale - WB_BERO_AI.dark) * t * t * (3 - 2 * t);
+  return [0, 1, 2].map((i) => {
+    const toward = y * (1 - pull) + y * PRUSSIAN_HUE[i] * pull;
+    return toward + (rgb[i] - toward) * s;
+  }) as [number, number, number];
 }
 
-export function unpackInkFlags(a: number): { valid: boolean; gold: boolean; thin: boolean; ink: number } {
+// ----------------------------------------------------------------------------------------------- ink packing
+
+/**
+ * P1-02 RT1.a layout (v2): b7 valid · b6 gold-rim eligible · b5 thin/foliage · b4 inShadow (cast key shadow) · b3-0 an
+ * index into WB_INK_LUT. v1 spent 5 bits on a linear ink weight (and had no shadow bit); a v1-packed texel misdecodes under
+ * v2, so every writer moved in one change and the GLSL `wbInkTexel` grew a 6th argument (a stale 5-argument call site no
+ * longer compiles).
+ */
+export const WB_RT1_LAYOUT_VERSION = 2;
+/**
+ * The 16 ink weights RT1 can carry. Every authored weight is an exact entry (0 sky / sea, 0.22 ground cover, 0.35
+ * emissive, 0.55 foliage / waterfalls, 0.6 fleet sails / crest flags, 0.72 terrain — the composite's terrain band — 0.85
+ * solid kit, 0.9 fleet hulls, 1 arch); the rest are evenly spaced fill so the fleet's continuous far-ink fade quantises
+ * finely. A weight packs to the nearest entry (midpoint thresholds).
+ */
+export const WB_INK_LUT = [0, 0.12, 0.22, 0.29, 0.35, 0.42, 0.48, 0.55, 0.6, 0.66, 0.72, 0.8, 0.85, 0.9, 0.95, 1] as const;
+const WB_INK_MIDS = WB_INK_LUT.slice(1).map((v, i) => 0.5 * (WB_INK_LUT[i] + v));
+
+/** CPU twin of wbInkIndex: the nearest WB_INK_LUT entry's index (0..15) for an ink weight. */
+export function inkLutIndex(ink: number): number {
+  const k = Math.min(1, Math.max(0, Number.isFinite(ink) ? ink : 0));
+  let idx = 0;
+  for (const m of WB_INK_MIDS) if (k >= m) idx++;
+  return idx;
+}
+
+/** RT1.a (layout v2): bit 7 valid, bit 6 gold-rim eligible, bit 5 thin/foliage, bit 4 in cast shadow, bits 0-3 ink LUT index. */
+export function packInkFlags(ink: number, thin: boolean, gold: boolean, inShadow: boolean): number {
+  return (128 + (gold ? 64 : 0) + (thin ? 32 : 0) + (inShadow ? 16 : 0) + inkLutIndex(ink)) / 255;
+}
+
+export function unpackInkFlags(a: number): { valid: boolean; gold: boolean; thin: boolean; inShadow: boolean; index: number; ink: number } {
   let b = Math.floor(a * 255 + 0.5);
   const valid = b >= 128; if (valid) b -= 128;
   const gold = b >= 64; if (gold) b -= 64;
   const thin = b >= 32; if (thin) b -= 32;
-  return { valid, gold, thin, ink: b / 31 };
+  const inShadow = b >= 16; if (inShadow) b -= 16;
+  const index = Math.min(15, Math.max(0, b));
+  return { valid, gold, thin, inShadow, index, ink: WB_INK_LUT[index] };
 }
 
 /** Octahedral unit-vector encode into [0, 1]² (CPU mirror of wbOctEncode). */
@@ -348,16 +412,38 @@ export function woodblockBand(light: number): 0 | 1 | 2 | 3 {
  * sea, the sky dome, the fleet and the waterfalls so every writer agrees on RT1.
  */
 export const WB_INK_GLSL = /* glsl */ `
+// RT1 layout v${WB_RT1_LAYOUT_VERSION}: rg octahedral view normal, b object id, a = b7 valid | b6 gold | b5 thin | b4 inShadow | b3-0 ink LUT16
+const int WB_RT1_LAYOUT = ${WB_RT1_LAYOUT_VERSION};
 vec2 wbOctEncode(vec3 n) {
   n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1e-5);
   vec2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
   return e * 0.5 + 0.5;
 }
-float wbPackInkFlags(float ink, float thin, float gold) {
-  return (128.0 + 64.0 * step(0.5, gold) + 32.0 * step(0.5, thin) + floor(clamp(ink, 0.0, 1.0) * 31.0 + 0.5)) / 255.0;
+// the nearest WB_INK_LUT entry: count the midpoints at or below the weight (branchless)
+float wbInkIndex(float ink) {
+  vec4 k = vec4(clamp(ink, 0.0, 1.0));
+  return dot(step(${glslVec4(WB_INK_MIDS.slice(0, 4))}, k) + step(${glslVec4(WB_INK_MIDS.slice(4, 8))}, k)
+    + step(${glslVec4(WB_INK_MIDS.slice(8, 12))}, k) + step(${glslVec4([...WB_INK_MIDS.slice(12, 15), 2])}, k), vec4(1.0));
 }
-vec4 wbInkTexel(vec3 viewNormal, float objectId, float ink, float thin, float gold) {
-  return vec4(wbOctEncode(normalize(viewNormal)), clamp(objectId, 0.0, 255.0) / 255.0, wbPackInkFlags(ink, thin, gold));
+float wbPackInkFlags(float ink, float thin, float gold, float inShadow) {
+  return (128.0 + 64.0 * step(0.5, gold) + 32.0 * step(0.5, thin) + 16.0 * step(0.5, inShadow) + wbInkIndex(ink)) / 255.0;
+}
+vec4 wbInkTexel(vec3 viewNormal, float objectId, float ink, float thin, float gold, float inShadow) {
+  return vec4(wbOctEncode(normalize(viewNormal)), clamp(objectId, 0.0, 255.0) / 255.0, wbPackInkFlags(ink, thin, gold, inShadow));
+}
+`;
+
+/** Shared GLSL (the composite, the RT1 reader): unpacks RT1.a layout v2 (unpackInkFlags mirrors it). */
+export const WB_INK_DECODE_GLSL = /* glsl */ `
+const float WB_INK_LUT[16] = float[16](${WB_INK_LUT.map(f).join(", ")});
+// RT1.a layout v${WB_RT1_LAYOUT_VERSION}: x valid, y gold, z thin, w the ink weight (LUT16); inShadow = bit 4 (cast key shadow)
+vec4 wbFlags(float a, out float inShadow) {
+  float b = floor(a * 255.0 + 0.5);
+  float valid = step(128.0, b); b -= 128.0 * valid;
+  float gold = step(64.0, b); b -= 64.0 * gold;
+  float thin = step(32.0, b); b -= 32.0 * thin;
+  inShadow = step(16.0, b); b -= 16.0 * inShadow;
+  return vec4(valid, gold, thin, WB_INK_LUT[int(clamp(b, 0.0, 15.0))]);
 }
 `;
 
@@ -447,20 +533,24 @@ float wbKeyShadow(vec3 wp, vec3 n) {
 // decorative-lantern rung of the night ladder. Needs LAMP_WAVE_GLSL declared before it.
 const vec3 WB_AMBER = ${v3(linearOf("#f2b468"))};
 const vec3 WB_PARCHMENT = ${v3(linearOf(WB_DUSK_PARCHMENT))};
+// Uniform control flow (wbStep takes fwidth): no early return. Out-of-bounds and unlit samples are masked to zero, the
+// pool texture read at clamped UVs. P1-13: the shared pool only lights ground within a few metres under its lamp (pool.a
+// carries the lamp's height), gated BEFORE the arch pool joins it, so a lamp's pool never stains a pine canopy above it.
 vec3 wbLanternPool(vec3 wp) {
   float glow = hbLampGlow(uWindowGlow, hbLampRank(wp, 0.5)) * smoothstep(0.2, 0.85, uNight);
-  if (glow < 0.015) return vec3(0.0);
   vec2 q = (wp.xz - uPoolBounds.xy) * uPoolBounds.zw;
-  if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) return vec3(0.0);
-  vec4 pool = texture(uPoolTex, q);
+  float inPool = step(0.0, min(q.x, q.y)) * step(max(q.x, q.y), 1.0);
+  vec4 pool = texture(uPoolTex, clamp(q, 0.0, 1.0));
+  pool.rgb *= inPool * (1.0 - smoothstep(0.2, 3.5, wp.y - pool.a));
   // the arch lamps light their coffers and deck from their own pool (never the sea's: Law 4, one bridge reflection)
   if (uWbArchPoolB.z > 0.0) {
     vec2 qa = (wp.xz - uWbArchPoolB.xy) * uWbArchPoolB.zw;
-    if (all(greaterThanEqual(qa, vec2(0.0))) && all(lessThanEqual(qa, vec2(1.0)))) pool.rgb += texture(uWbArchPool, qa).rgb;
+    float inArch = step(0.0, min(qa.x, qa.y)) * step(max(qa.x, qa.y), 1.0);
+    pool.rgb += texture(uWbArchPool, clamp(qa, 0.0, 1.0)).rgb * inArch;
   }
   float p = wbLuma(pool.rgb) * glow * uLampFar;
   float steps = 0.25 * smoothstep(0.08, 0.22, p) + 0.45 * wbStep(p, 0.36);
-  return WB_AMBER * steps * 0.55 * (${f(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} / max(wbLuma(WB_AMBER), 1e-3));
+  return WB_AMBER * steps * step(0.015, glow) * 0.55 * (${f(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} / max(wbLuma(WB_AMBER), 1e-3));
 }
 `;
 
@@ -960,6 +1050,7 @@ uniform float uWbEmissiveCap;
 uniform float uWbIsLantern;
 #endif
 uniform float uWbLadderRef;
+uniform float uWbDetail;
 #ifdef WB_PATTERN_ATTR
 in float vWbPattern;
 #endif
@@ -1004,14 +1095,26 @@ vec3 wbPastelCap(vec3 c, float k) {
 #if defined(WB_FOLIAGE) || defined(WB_TERRAIN)
 ${WB_SCARLET_GUARD_GLSL}
 #endif
+// P1-01: the ramp's cool shade band (wbRamp at min(light, ${f(WB_SHADOW_WASH.shadeLight)}), same core and shade pigments): what a cast key
+// shadow or a cloud shadow prints over a lit face, reached through the continuous shadow wash, never a band step
+vec3 wbRampShade(vec3 albedo, float light, vec3 inkShadow, vec3 coolShadow) {
+  vec3 core = mix(albedo * 0.26 * wbHue(coolShadow, 0.7), inkShadow, ${f(WB_RAMP.coreInk)});
+  vec3 shade = albedo * 0.54 * wbHue(coolShadow, 0.48);
+  return mix(core, shade, wbStep(min(light, ${f(WB_SHADOW_WASH.shadeLight)}), ${f(WOODBLOCK_BANDS[0])}));
+}
+// P1-06 bero-ai storm curve (beroAi mirrors it): the DEWS contraction pulls the darks almost wholly into Prussian indigo
+// (${f(WB_BERO_AI.dark)}) and the pale stone less (${f(WB_BERO_AI.pale)}), luminance-weighted, instead of a flat 40 % neutral grey
+vec3 wbBeroAi(vec3 c, float sat) {
+  float y = wbLuma(c);
+  vec3 toward = mix(vec3(y), y * WB_PRUSSIAN_HUE, mix(${f(WB_BERO_AI.dark)}, ${f(WB_BERO_AI.pale)}, smoothstep(${f(WB_BERO_AI.y[0])}, ${f(WB_BERO_AI.y[1])}, y)));
+  return mix(toward, c, clamp(sat, 0.0, 1.0));
+}
 void main() {
   vec4 base = vec4(uWbBase, 1.0) * vec4(vWbColor.rgb, 1.0);
 #ifdef WB_MAP
   base *= texture(uWbMap, vWbUv);
 #endif
-#ifdef WB_ALPHA_CUT
-  if (base.a < uWbAlphaCut) discard;
-#endif
+  // (the WB_ALPHA_CUT cut-out runs at the very end, after the last fwidth: derivatives stay defined across every 2×2 quad)
   vec3 n = normalize(vWbNormal);
   vec3 vn = normalize(vWbViewNormal);
 #ifdef WB_FOLIAGE
@@ -1033,11 +1136,24 @@ void main() {
   // mirrors it), so 12:00 grass prints rich woodblock green, never chalky paper-highlight putty
   float tWrap = ${f(WB_TERRAIN_CRAFT.wrap)} * smoothstep(${f(WB_TERRAIN_CRAFT.wrapSteep[0])}, ${f(WB_TERRAIN_CRAFT.wrapSteep[1])}, 1.0 - abs(n.y));
   float lambert = min(clamp((ndl + tWrap) / (1.0 + tWrap), 0.0, 1.0), mix(1.0, ${f(WB_TERRAIN_CRAFT.lawnCap)}, smoothstep(0.7, 0.85, n.y)));
+#elif defined(WB_ARCH)
+  // P1-01 noon arch wrap (archLambert mirrors it): a high sun grazes the walls (cos 58° = 0.53, a hair over band 2's
+  // ${f(WOODBLOCK_BANDS[1])}), so a gently curved course split between sun plane and shade; under a high sun a wrap of up to
+  // ${f(WB_ARCH_WRAP.k)} lifts every sun-facing wall clear of the edge (a low sun keeps its plain Lambert drama)
+  float aWrap = ${f(WB_ARCH_WRAP.k)} * smoothstep(${f(WB_ARCH_WRAP.sunY[0])}, ${f(WB_ARCH_WRAP.sunY[1])}, L.y);
+  float lambert = clamp((ndl + aWrap) / (1.0 + aWrap), 0.0, 1.0);
 #else
   float lambert = max(ndl, 0.0);
 #endif
-  float shadow = wbKeyShadow(vWbWorld, n) * hbCloudShadow(vWbWorld.xz);
-  float light = lambert * shadow;
+  // P1-01: the crisp band steps (wbStep) see the geometric form light only; the cast key shadow and the drifting cloud
+  // shadow wash over the printed ramp continuously afterwards (shadowWash), so a PCF penumbra or a 100 m-soft cloud
+  // edge never snaps into a 1-px band cliff or a vertical seam down a bridge course
+  float keyShadow = wbKeyShadow(vWbWorld, n);
+  float shadow = keyShadow * hbCloudShadow(vWbWorld.xz);
+  float shadowWash = smoothstep(${f(WB_SHADOW_WASH.s[0])}, ${f(WB_SHADOW_WASH.s[1])}, shadow);
+  // RT1 inShadow bit: the cast key shadow alone (a drifting cloud edge never flips the keyline weight)
+  float inShadow = 1.0 - step(${f(WB_SHADOW_WASH.inShadow)}, keyShadow);
+  float light = lambert;
   vec3 albedo = base.rgb;
   vec3 wp = vWbWorld;
 #ifdef WB_VEG
@@ -1170,21 +1286,22 @@ void main() {
   albedo = mix(albedo, albedo * 1.06 * wbHue(WB_IVORY, 0.6), crestK * 0.45);
 #endif
   vec3 col = wbRamp(albedo, light, uWbInkShadow, uWbCoolShadow, uWbSunTint, uWbPaperHi);
+  col = mix(wbRampShade(albedo, light, uWbInkShadow, uWbCoolShadow), col, shadowWash);
 #if defined(WB_TERRAIN) || defined(WB_ARCH)
   // 45° sumi chisel hatching inside the deep shadow cores (band 0): world-stabilised on the face, thinning out with
   // distance and gone at Atlas altitude, so near shadows print as carved inked block, never flat grey
   vec2 hq = fuv / ${f(WB_CARVE.hatchM)};
   float hx = hq.x + hq.y;
   float hatch = wbSeam(hx, 0.13) * wbCarveFade(fwidth(hx) * 1.3);
-  float coreK = 1.0 - wbStep(light, ${f(WOODBLOCK_BANDS[0])} * 0.8);
+  float coreK = 1.0 - wbStep(light, ${f(WOODBLOCK_BANDS[0])} * 0.8) * shadowWash;
   col = mix(col, uWbInkShadow * 0.85, hatch * coreK * 0.32 * (1.0 - uAtlasMix) * (1.0 - 0.6 * uNight));
 #endif
   // Golden-dusk bounced sky-glow: backlit limestone & cliffs catch warm parchment sunset light instead of cool mint-sage
   float clearSky = smoothstep(0.50, 0.92, uAizuriSat);
   float duskBounce = (1.0 - uNight) * clearSky * (1.0 - smoothstep(0.14, 0.45, uSunDir.y));
 #if defined(WB_ARCH) || defined(WB_TERRAIN)
-  float bounceW = duskBounce * smoothstep(-0.3, 0.75, n.y + 0.35) * mix(0.75, 0.35, wbStep(light, ${f(WOODBLOCK_BANDS[1])}));
-  vec3 warmStone = albedo * mix(0.84, 1.06, wbStep(light, ${f(WOODBLOCK_BANDS[0])})) * wbHue(uWbSunTint, 0.82);
+  float bounceW = duskBounce * smoothstep(-0.3, 0.75, n.y + 0.35) * mix(0.75, 0.35, wbStep(light, ${f(WOODBLOCK_BANDS[1])}) * shadowWash);
+  vec3 warmStone = albedo * mix(0.84, 1.06, wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * shadowWash) * wbHue(uWbSunTint, 0.82);
   col = mix(col, warmStone, bounceW * ${f(0.58)});
 #endif
 #ifdef WB_ARCH
@@ -1192,7 +1309,7 @@ void main() {
   // warms toward ${WB_DUSK_PARCHMENT} at its own value, a touch lifted; the shadow core keeps its cool indigo
   // (uWbDusk is the long evening, from a late-afternoon sun down: the sun-height dusk bounce opens too late for it)
   float parchK = max(duskBounce, uWbDusk * clearSky) * wbStep(light, ${f(WOODBLOCK_BANDS[0])}) * mix(0.75, 1.0, wbStep(light, ${f(WOODBLOCK_BANDS[1])}))
-    * smoothstep(-0.1, 0.45, ndl);
+    * smoothstep(-0.1, 0.45, ndl) * shadowWash;
   vec3 parchment = WB_PARCHMENT * (wbLuma(col) / wbLuma(WB_PARCHMENT)) * ${f(WB_DUSK_PARCHMENT_LIFT)};
   col = mix(col, parchment, parchK * ${f(WB_DUSK_PARCHMENT_MIX)});
   // luminous soffits: downward faces (Heptastadion cedar coffers, arch undersides, eaves) catch the sea's warm
@@ -1265,13 +1382,28 @@ void main() {
   e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));
   col = mix(col, col * 0.35, glow) + e * uWbExposure;
 #endif
-  col = wbAizuri(col, uAizuriSat);
-  // bokashi: the air graded in flat planes toward the horizon (warm apricot air at golden dusk, never clinical mint)
+#ifdef WB_EMISSIVE
+  // P1-06 shelter warmth: a lit shoji or lantern keeps ~70 % of its amber through a DANGER storm (glow-weighted), the
+  // cold contraction falls on the stone around it
+  col = wbBeroAi(col, mix(uAizuriSat, 1.0, ${f(WB_BERO_AI.shelter)} * glow));
+#else
+  col = wbBeroAi(col, uAizuriSat);
+#endif
+  // bokashi: the air graded in flat planes toward the horizon (warm apricot air at golden dusk, never clinical mint).
+  // P1-06 one air (hbAerial's density): it thins with height (exp(-y / ${f(WB_AERIAL.heightM)} m)), so low coasts settle into the
+  // haze while the crags, towers and the Pharos stay crisp
   float dist = length(vWbWorld - cameraPosition);
-  float air = 1.0 - exp(-dist * uWbFog);
+  float air = 1.0 - exp(-dist * uWbFog * exp(-max(vWbWorld.y, 0.0) / ${f(WB_AERIAL.heightM)}));
   air = (floor(air * 4.0) + smoothstep(0.35, 0.65, fract(air * 4.0))) * 0.25;
   // D3-04: uWbHaze is the dome's horizon pigment (before its aizuri-e): contracted here as the dome contracts it
   vec3 hazeCol = wbAizuri(mix(uWbHaze, uWbSunTint * 0.92, duskBounce * 0.55), uAizuriSat);
+  // High only (uWbDetail, a uniform branch: Medium keeps the height decay alone): hbAerial's sun-side Mie forward
+  // scatter warms the air when looking toward a low clear sun (0 at night and in a storm)
+  if (uWbDetail > 0.75) {
+    float mieW = smoothstep(-0.02, 0.08, L.y) * (${f(WB_AERIAL.mie[0])} + ${f(WB_AERIAL.mie[1])} * (1.0 - smoothstep(0.08, 0.55, L.y))) * (1.0 - uNight) * clearSky;
+    float mie = pow(max(dot(-V, L), 0.0), 6.0) * mieW;
+    hazeCol += uWbHaze * ${v3(WB_AERIAL.mieTint)} * mie;
+  }
   float hazeK = air * 0.55;
 #ifdef WB_EMISSIVE
   // Law 4, after the haze: the rung bounds the finished pixel (lit housing, its own lantern pool AND the veil), so
@@ -1292,10 +1424,13 @@ void main() {
   // One Scarlet firewall (mirrors SCARLET_GUARD: 335°–35°, S <= 0.44) applied after dusk tint, band 3 and haze
   col = wbScarletGuard(col);
 #endif
+#ifdef WB_ALPHA_CUT
+  if (base.a < uWbAlphaCut) discard;
+#endif
   gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);
 #ifndef HB_LITE
   float oid = vWbObject >= 0.0 ? vWbObject : uWbObjectId;
-  gInk = wbInkTexel(vn, oid, uWbInk, uWbThin, goldK > 0.5 ? 1.0 : 0.0);
+  gInk = wbInkTexel(vn, oid, uWbInk, uWbThin, goldK > 0.5 ? 1.0 : 0.0, inShadow);
 #endif
 }
 `;

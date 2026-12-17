@@ -469,7 +469,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     const scrub = { enabled: true, dispose: vi.fn() };
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer: {}, composer, cam, worldScene: scene, bloom, main: mainMarker, sealed: false, wb: null, wbCtx: null,
-      fsrPass: null, fxaaPass: { renderToScreen: false }, unregFsrPrep: [], fsrBatch: null,
+      fsrPass: null, fxaaPass: { renderToScreen: false, effects: [], setEffects: vi.fn(), recompile: vi.fn() }, unregFsrPrep: [], fsrBatch: null,
       depthPrepass: undefined, scrub,
     });
     const ctx = { services: new Map(), tierScopes } as unknown as EngineContext;
@@ -483,6 +483,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     pipeline.mrt.dispose();
     pipeline.composite.dispose();
     pipeline.finish.dispose();
+    pipeline.paperFx.dispose();
     bloom.dispose();
   });
 
@@ -507,6 +508,15 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     // scene-linear passes still land ahead of the composite; the scrub slot sits right before it
     expect(passes.indexOf(beam)).toBeLessThan(passes.indexOf(wb.composite));
     expect(passes.indexOf(scrub) + 1).toBe(passes.indexOf(wb.composite));
+    // P1-03: the washi rides the shared FXAA pass, after the anti-aliasing, encoded to display values around it
+    const fxaa = passes.find((pass) => ((pass as unknown as { effects?: unknown[] }).effects ?? []).some((e) => e instanceof FXAAEffect))!;
+    expect((fxaa as unknown as { effects: unknown[] }).effects).toEqual([expect.any(FXAAEffect), wb.paperFx]);
+    const fxaaFrag = (fxaa.fullscreenMaterial as THREE.ShaderMaterial).fragmentShader;
+    const paperCall = fxaaFrag.search(/e1MainImage\(color0, UV, color1\)/);
+    expect(fxaaFrag.search(/e0MainImage\(color0, UV, color1\)/)).toBeLessThan(paperCall);
+    expect(fxaaFrag.lastIndexOf("color0 = sRGBTransferOETF(color0);", paperCall)).toBeGreaterThan(0);
+    expect(fxaaFrag.indexOf("color0 = sRGBToLinear(color0);", paperCall)).toBeGreaterThan(paperCall);
+    expect(wb.paperFx.on).toBe(true);
     const prep = chain.preparationEntries();
     const roots = new Set(prep.entries.map((entry) => entry.root));
     expect(roots.has((scrub as unknown as { scene: THREE.Scene }).scene)).toBe(false);
@@ -524,7 +534,10 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer: { getPixelRatio: () => 1 }, composer: { passes: [] }, bloom: { luminanceMaterial: { threshold: 0 } },
-      wb: { composite, finish: { setNight: vi.fn(), setDpr: vi.fn() }, signals: { track: vi.fn() } }, wbCtx: null, wbSuperseded: [],
+      wb: {
+        composite, finish: { setNight: vi.fn(), setDpr: vi.fn() }, paperFx: { setNight: vi.fn(), setDpr: vi.fn(), setOn: vi.fn() },
+        signals: { track: vi.fn() },
+      }, wbCtx: null, wbSuperseded: [],
       keylineTargets: { selected: null, hovered: null }, renderDpr: 0, focusV: new THREE.Vector3(),
     });
     const rig = { hasAltitudeCurve: false, distance: 1280, seaLevel: 1.5 } as unknown as CameraRig;
@@ -541,7 +554,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
 
   it("publishes the per-tier woodblock detail weight on every tier change (Low 0 -> Medium 0.5 -> High 1)", () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
-    const wb = { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, finish: { setTooth: vi.fn() } };
+    const wb = { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, paperFx: { setTooth: vi.fn() } };
     Object.assign(chain as unknown as Record<string, unknown>, { wb });
     const apply = (tier: "low" | "medium" | "high") => (chain as unknown as { applyWoodblockTier(t: string): void }).applyWoodblockTier(tier);
     const before = woodblockGlobals.uWbDetail.value;
@@ -550,6 +563,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
       for (const tier of ["low", "medium", "high"] as const) { apply(tier); seen.push(woodblockGlobals.uWbDetail.value); }
       expect(seen).toEqual([0, 0.5, 1]);
       expect(wb.mrt.setLite.mock.calls.map((c) => c[0])).toEqual([true, false, false]);
+      expect(wb.paperFx.setTooth.mock.calls.map((c) => c[0])).toEqual([0.35, 0.7, 1]);   // P1-03: the tooth per tier
       // v2 (no press): the shared weight is left alone
       Object.assign(chain as unknown as Record<string, unknown>, { wb: null });
       apply("low");
@@ -572,15 +586,18 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
   it("passes the composer render DPR to the washi finish, not the FSR display pixel ratio", () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const finish = { setNight: vi.fn(), setDpr: vi.fn() };
-    const fsrPass = { enabled: false, renderToScreen: false, setSize: vi.fn(), setResolutions: vi.fn(), resetResolutions: vi.fn() };
+    const paperFx = { setNight: vi.fn(), setDpr: vi.fn(), setOn: vi.fn(), tooth: 0.7, night: 0 };
+    const fsrPass = {
+      enabled: false, renderToScreen: false, setSize: vi.fn(), setResolutions: vi.fn(), resetResolutions: vi.fn(), setPaper: vi.fn(),
+    };
     const renderer = { setDrawingBufferSize: vi.fn(), getPixelRatio: vi.fn(() => 1.5) };
     const composer = { inputBuffer: { setSize: vi.fn() }, outputBuffer: { setSize: vi.fn() }, passes: [fsrPass] };
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer, composer, fxaaPass: { renderToScreen: true }, fsrPass, fsrReady: true, sealed: true, fsrActive: false,
       bloom: { luminanceMaterial: { threshold: 0 } },
-      wb: { composite: { sync: vi.fn() }, finish, signals: { track: vi.fn() } }, wbCtx: null, wbSuperseded: [],
-      keylineTargets: { selected: null, hovered: null }, renderDpr: 0,
+      wb: { composite: { sync: vi.fn() }, finish, paperFx, paper: "washi", signals: { track: vi.fn() } }, wbCtx: null, wbSuperseded: [],
+      keylineTargets: { selected: null, hovered: null }, renderDpr: 0, displayDpr: 1,
     });
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.5)).toBe(true);
     const tod = new TimeOfDay();
@@ -591,10 +608,18 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     updateWoodblock();
     expect(finish.setDpr).toHaveBeenLastCalledWith(0.8);
     expect(finish.setDpr).not.toHaveBeenCalledWith(1.5);
+    // P1-03: under FSR the FXAA-pass paper is off and RCAS prints the washi once, at the DISPLAY pixel ratio
+    expect(paperFx.setOn).toHaveBeenLastCalledWith(false);
+    expect(paperFx.setDpr).toHaveBeenLastCalledWith(0.8);
+    expect(fsrPass.setPaper).toHaveBeenLastCalledWith({ texture: "washi", tooth: 0.7, night: 0, dpr: 1.5 });
     // without FSR the renderer's own pixel ratio is the composer render DPR again
     chain.disableFsr();
+    expect(paperFx.setOn).toHaveBeenLastCalledWith(true);
+    expect(fsrPass.setPaper).toHaveBeenLastCalledWith(null);
     renderer.getPixelRatio.mockReturnValue(1.25);
     updateWoodblock();
     expect(finish.setDpr).toHaveBeenLastCalledWith(1.25);
+    expect(paperFx.setDpr).toHaveBeenLastCalledWith(1.25);
+    expect(fsrPass.setPaper).toHaveBeenLastCalledWith(null);   // never a double grain
   });
 });

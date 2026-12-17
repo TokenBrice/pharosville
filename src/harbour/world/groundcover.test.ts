@@ -753,7 +753,7 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
     expect(mat.uniforms.uSwayGust).toBeDefined();
     expect(mat.fragmentShader).toContain("layout(location = 0) out vec4 gColor;");
     expect(mat.fragmentShader).toContain("layout(location = 1) out vec4 gInk;");
-    expect(mat.fragmentShader).toContain("gInk = wbInkTexel(vn, oid, uWbInk, uWbThin");
+    expect(mat.fragmentShader).toContain("gInk = wbInkTexel(vn, oid, uWbInk, uWbThin, goldK > 0.5 ? 1.0 : 0.0, inShadow);");
     // the instance frame: an orthogonal TRS whose normals use the exact inverse-transpose, never mat3(instanceMatrix)
     expect(mat.vertexShader).toContain("vec3 gcGeomN = wbGcNormal(gcM, n);");
     expect(mat.vertexShader).toContain("c0 * (n.x / max(dot(c0, c0), 1e-6)) + c1 * (n.y / max(dot(c1, c1), 1e-6)) + c2 * (n.z / max(dot(c2, c2), 1e-6))");

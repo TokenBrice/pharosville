@@ -123,7 +123,7 @@ void main() {
   hbAerial(c, vWorldPos, ${(1 - CREST_AIR).toFixed(2)});
   gl_FragColor = vec4(c, 1.0);
 #ifdef HB_WB_INK_OUT
-  gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);
+  gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);
 #endif
 }`;
 

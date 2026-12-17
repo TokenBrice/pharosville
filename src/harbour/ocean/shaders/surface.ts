@@ -715,7 +715,7 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   if (uDebug == 8.0) col = vec3(shade);
   gl_FragColor = vec4(col, 1.0);${wb ? `
 #ifndef HB_LITE
-  gInk = wbInkTexel(mat3(viewMatrix) * N, 1.0, 0.0, 0.0, 0.0);
+  gInk = wbInkTexel(mat3(viewMatrix) * N, 1.0, 0.0, 0.0, 0.0, 0.0);
 #endif` : ""}
 }`;
 }

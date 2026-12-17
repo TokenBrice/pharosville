@@ -146,14 +146,14 @@ describe("crest flags on the woodblock press (Decision #5)", () => {
     const decl = frag.indexOf("layout(location = 1) out highp vec4 gInk;");
     expect(decl).toBeGreaterThan(frag.indexOf("#ifdef HB_WB_INK_OUT"));
     expect(frag.indexOf("#ifdef HB_WB_INK_OUT")).toBeGreaterThan(0);
-    expect(frag.indexOf("gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);")).toBeGreaterThan(frag.indexOf("gl_FragColor = vec4(c, 1.0);"));
+    expect(frag.indexOf("gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);")).toBeGreaterThan(frag.indexOf("gl_FragColor = vec4(c, 1.0);"));
     const mats = new HarbourMaterials(createWorldUniforms());
     mats.setWoodblockMrt(true);
     expect([cloth.userData.wbMrt, spar.userData.wbMrt]).toEqual([true, true]);
     const full = assembleShader(cloth);
     expect(full.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
     expect((full.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([woodblockObjectId("identity-crest-flags"), CREST_INK]);
-    expect(assembleShader(spar).fragmentShader).toContain("gInk = wbInkTexel(normal,");
+    expect(assembleShader(spar).fragmentShader).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);");
     mats.setLite(true);
     expect(assembleShader(cloth).defines).not.toHaveProperty("HB_WB_INK_OUT");
     mats.dispose();

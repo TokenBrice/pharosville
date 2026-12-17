@@ -50,7 +50,8 @@ import { WB_DUSK_PARCHMENT } from "./shaders/woodblock";
 import { waterfallValue, WATERFALL_NIGHT_VALUE } from "./waterfalls";
 import { STAR_BAND, skyDir, starBandOffsetDeg } from "../sky/woodblock-sky";
 import {
-  KEYLINE_PX, SUYARI_CORNER, SUYARI_FEATHER_PX, SUYARI_TIER_STEPS, SUYARI_TIERS, WASHI_TOOTH, WASHI_TOOTH_NIGHT,
+  KEYLINE_PX, SUYARI_CORNER, SUYARI_FEATHER_PX, SUYARI_TIER_STEPS, SUYARI_TIERS, WASHI_RMS, WASHI_TIER_TOOTH, WASHI_TOOTH_NIGHT,
+  WoodblockPaperEffect,
 } from "../engine/woodblock-post";
 import {
   KIT_PATTERNS, WB_CARVE, WB_CARVE_GLSL, WB_CAUSTIC, WB_CREST_IVORY, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TIDE_INDIGO,
@@ -172,13 +173,16 @@ describe("woodblock surface programs (GLSL3)", () => {
     for (const m of [win, lan, civ, plain]) m.dispose();
   });
 
-  it("packs ink flags (valid bit, gold, thin, 5-bit weight) and octahedral normals losslessly enough", () => {
-    for (const [ink, thin, gold] of [[0, false, false], [1, true, true], [0.55, true, false], [0.35, false, true]] as const) {
-      const u = unpackInkFlags(packInkFlags(ink, thin, gold));
+  it("packs ink flags (valid bit, gold, thin, inShadow, LUT16 weight) and octahedral normals losslessly enough", () => {
+    for (const [ink, thin, gold, shd] of [
+      [0, false, false, false], [1, true, true, true], [0.55, true, false, true], [0.35, false, true, false],
+    ] as const) {
+      const u = unpackInkFlags(packInkFlags(ink, thin, gold, shd));
       expect(u.valid).toBe(true);
       expect(u.thin).toBe(thin);
       expect(u.gold).toBe(gold);
-      expect(Math.abs(u.ink - ink)).toBeLessThanOrEqual(1 / 31 + 1e-6);
+      expect(u.inShadow).toBe(shd);
+      expect(u.ink).toBe(ink);   // every authored weight is a LUT entry: exact
     }
     expect(unpackInkFlags(0).valid).toBe(false);   // a cleared RT1 texel: no woodblock writer
     for (const n of [[0, 0, 1], [0, 1, 0], [0.6, -0.48, 0.64], [-0.3, -0.2, -0.93]] as const) {
@@ -482,17 +486,25 @@ describe("woodblock MRT press and tier fallback", () => {
     mats.dispose(); harbour.dispose();
   });
 
-  it("finish uniforms: screen-locked 512² RG8 washi, Atlas mix shared, tooth per tier", () => {
+  it("finish and paper uniforms: screen-locked 512² RG8 washi, Atlas mix shared, tooth per tier on the paper", () => {
     const paper = createWashiPaperTexture();
     const finish = new WoodblockFinishEffect(paper);
     expect(paper.image.width).toBe(WASHI_SIZE);
     expect(paper.format).toBe(THREE.RGFormat);
     expect(finish.uniforms.get("uAtlasMix")).toBe(woodblockGlobals.uAtlasMix);
-    finish.setTooth(0.35); finish.setDpr(2);
-    expect(finish.uniforms.get("uTooth")!.value).toBe(0.35);
+    finish.setDpr(2);
     expect(finish.uniforms.get("uDpr")!.value).toBe(2);
+    expect(finish.uniforms.has("uTooth")).toBe(false);   // P1-03: the tooth prints after FXAA
     expect(finish.inputColorSpace).toBe(THREE.LinearSRGBColorSpace);   // P0-05: the softclip acts on linear light
-    finish.dispose(); paper.dispose();
+    const paperFx = new WoodblockPaperEffect(paper);
+    paperFx.setTooth(WASHI_TIER_TOOTH.low); paperFx.setDpr(2); paperFx.setNight(0.5); paperFx.setOn(false);
+    expect(paperFx.uniforms.get("uPaperTooth")!.value).toBe(0.35);
+    expect(paperFx.uniforms.get("uPaperDpr")!.value).toBe(2);
+    expect(paperFx.uniforms.get("uPaperNight")!.value).toBe(0.5);
+    expect(paperFx.on).toBe(false);
+    expect(paperFx.paper).toBe(paper);
+    expect(paperFx.inputColorSpace).toBe(THREE.SRGBColorSpace);   // display-referred grain
+    finish.dispose(); paperFx.dispose(); paper.dispose();
   });
 
   it("softclip is 1:1 to the knee, monotone above it, below 1 and hue-preserving", () => {
@@ -1103,11 +1115,11 @@ describe("Wave 2 shin-hanga press surfaces", () => {
     expect(shared().uWbShadowK).toBeDefined();
   });
 
-  it("presses a variable-weight keyblock (0.6–2.2 px) and a silky ~4.5 % washi tooth", () => {
+  it("presses a variable-weight keyblock (0.6–2.2 px) and a silky 2 % RMS washi tooth (P1-03)", () => {
     expect(KEYLINE_PX.min).toBeGreaterThanOrEqual(0.6);
     expect(KEYLINE_PX.max).toBe(2.2);
-    expect(WASHI_TOOTH).toBeGreaterThanOrEqual(0.04);
-    expect(WASHI_TOOTH).toBeLessThanOrEqual(0.05);
+    expect(WASHI_RMS).toBe(0.02);
+    expect([WASHI_TIER_TOOTH.high, WASHI_TIER_TOOTH.medium, WASHI_TIER_TOOTH.low]).toEqual([1, 0.7, 0.35]);
     expect(WASHI_TOOTH_NIGHT).toBeCloseTo(0.35, 6);
     const cam = new THREE.PerspectiveCamera();
     const mrt = new WoodblockMRTPass(new THREE.Scene(), cam);
@@ -1141,7 +1153,7 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
     expect(frag.indexOf("vec3 hazeCol")).toBeLessThan(frag.indexOf("uWbEmissiveCap * uWbLadderRef - wbLuma(veil)"));
     expect(frag).not.toContain("min(1.0, uWbEmissiveCap * uWbLadderRef / max(wbLuma(col), 1e-4))");
     // arch-lamp coffers: their own pool, the shared lantern-pool ceiling (0.25 × 0.55 × 0.7 steps) × the soffit share
-    expect(frag).toContain("texture(uWbArchPool, qa)");
+    expect(frag).toContain("texture(uWbArchPool, clamp(qa, 0.0, 1.0))");
     const poolMax = 0.7 * 0.55 * 0.25;
     expect(poolMax * WB_SOFFIT_LANTERN).toBeGreaterThan(0.06);
     expect(poolMax * WB_SOFFIT_LANTERN + 0.06).toBeLessThanOrEqual(0.13);
@@ -1168,9 +1180,9 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
     expect(WASHI_POOL).toBeLessThanOrEqual(0.012);
     expect(WASHI_MOD_MAX).toBeGreaterThanOrEqual(0.04);
     expect(WASHI_MOD_MAX).toBeLessThanOrEqual(0.06);
-    const finish = new WoodblockFinishEffect(createWashiPaperTexture(16));
-    expect(finish.getFragmentShader()).toContain(`clamp(paperMod, -${WASHI_MOD_MAX.toFixed(3)}, ${WASHI_MOD_MAX.toFixed(3)})`);
-    finish.dispose();
+    const paperFx = new WoodblockPaperEffect(createWashiPaperTexture(16));
+    expect(paperFx.getFragmentShader()).toContain(`clamp(paperMod, -${WASHI_MOD_MAX.toFixed(4)}, ${WASHI_MOD_MAX.toFixed(4)})`);
+    paperFx.paper.dispose(); paperFx.dispose();
   });
 
   it("gives a swollen keyblock its fractional third pixel without ever boxing rigging", () => {
@@ -1178,7 +1190,7 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
     const mrt = new WoodblockMRTPass(new THREE.Scene(), cam);
     const composite = new WoodblockCompositePass(mrt, cam);
     const frag = (composite as unknown as { fullscreenMaterial: THREE.ShaderMaterial }).fullscreenMaterial.fragmentShader;
-    expect(frag).toContain("p + ivec2(3, 0)");
+    expect(frag).toContain("pk + ivec2(3, 0)");   // P1-10: the keyblock's own (kentō-slipped) fetch position
     expect(frag).toContain("clamp(weight - 2.0, 0.0, 1.0) * (1.0 - thin3) * (1.0 - thin2) * (1.0 - thin)");
     expect(frag).toContain("if (weight > 2.0 && thin < 0.5)");
     mrt.dispose(); composite.dispose();

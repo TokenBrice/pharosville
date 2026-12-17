@@ -11,7 +11,7 @@ const STOPS: Array<{ title: string; body: string; target: string; sources: Endpo
   { title: "Boats and piers: supply by chain", body: `${BOATS_GUIDE} Tokenized funds held as reserve backing lie furled in Reserve Anchorage off the Bonded Warehouse, outside core stablecoin totals and Safety Scores.`, target: "far-ports", sources: ["stablecoins"] },
   { title: "The Shoals: off-peg coins", body: `${SAIL_RULE} ${SEA_RULE}`, target: "shoals", sources: ["stablecoins", "pegSummary"] },
   { title: "Weather: early warning", body: `${STATION_RULE} ${BOAT_SIGNALS_RULE}`, target: "storm-mast", sources: ["stablecoins", "stress"] },
-  { title: "The Keeper’s Log: freshness", body: `Fog means stale data. ${FOG_GUIDE}`, target: "keeperslog", sources: [] },
+  { title: "The Keeper’s Log: freshness", body: `Fog means stale data. ${FOG_GUIDE} As the fog thickens, the ink outlines may also print a pixel out of register, like a woodblock slipped off its marks.`, target: "keeperslog", sources: [] },
 ];
 /** The stop that explains a selection: one rule, shared with the store (which glides the camera to each stop). */
 export { guideStopFor };

@@ -94,7 +94,7 @@ export const WB_SOLID_MRT_TONE = /* glsl */ `
 /** After the opaque write: the ink texel (view normal, stable object id, ink weight; never thin, never gold). */
 export const WB_SOLID_MRT_INK = /* glsl */ `
 #if defined(HB_WB_INK_OUT) && !defined(HB_FLEET)
-  gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);
+  gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);
 #endif
 `;
 

@@ -372,7 +372,7 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     expect(full.s.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
     expect(full.active.match(GINK_DECL)).toHaveLength(1);
     expect(full.active.match(GINK_WRITE)).toHaveLength(1);
-    expect(full.active).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);");
+    expect(full.active).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);");
     // the storm grade before the opaque write, the ink after it
     const opaque = full.active.indexOf("#include <opaque_fragment>");
     expect(full.active.indexOf("outgoingLight = hbWbAizuri(")).toBeLessThan(opaque);
@@ -414,7 +414,7 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     expect(s.defines).toHaveProperty("HB_FLEET");
     expect(active.match(GINK_DECL)).toHaveLength(1);
     expect(active.match(GINK_WRITE)).toHaveLength(1);
-    expect(active).toContain(`gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}`);
+    expect(active).toContain(`gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0, 0.0);`);
     expect(active).not.toContain("uHbWbInk");
     expect(active).not.toContain("hbWbAizuri");
     expect(material.customProgramCacheKey()).toContain(mats.kit().customProgramCacheKey());

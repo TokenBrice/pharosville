@@ -13,23 +13,30 @@
  *                           asymmetric 1- and 2-px depth silhouette ring, pressure-modulated to a 0.6-2.2 px calligraphic
  *                           keyblock (shadow undersides swell, sunlit crests thin or break into gilded rim) + RT1 normal
  *                           creases + object-id edges (thin/foliage pixels never box or swell), a 1-px sun-facing
- *                           cream-gold catchlight inside gold-rim edges, and the
- *                           stale-data sumi fog flattened into bokashi planes (Pharos and the PSI beam stay clear).
+ *                           antique-gold rim inside gold-rim (RT1 b6) edges facing the sun, a deeper keyline where
+ *                           the pixel sits in the cast key shadow (b4), and the stale-data sumi fog stratified by
+ *                           height into bokashi planes (Pharos and the PSI beam stay clear) with the keyblock printed
+ *                           one integer pixel out of register (kentō slip; not on Low).
  *                           Low (HB_LITE, no RT1): depth-curvature interior creases from the same five depth taps, and
  *                           no silhouette ink at the painted horizon (uHorizonDist).
  *   WoodblockFinishEffect   in the merged bloom pass: the hue-preserving woodblock softclip on scene-LINEAR light
  *                           (P0-05: exactly 1:1 on [0, 0.85] linear, smooth HDR shoulder above, replacing AgX + the 3D
- *                           LUT), then the display encode by hand and, display-referred after it, the
- *                           screen-locked tactile washi tooth (512² RG8, CSS pixels, ~8 %) and the static crisp cut-washi
- *                           suyari-gasumi at Atlas pitch (gold-leaf lips, an open sky notch over the sun), parting as the
- *                           camera descends.
+ *                           LUT), then the display encode by hand and, display-referred after it, the static crisp
+ *                           cut-washi suyari-gasumi at Atlas pitch (fingered lobes, gold-leaf lips, an open sky notch over
+ *                           the sun, an indigo night palette), parting as the camera descends.
+ *   WoodblockPaperEffect    P1-03, in the FXAA pass AFTER the anti-aliasing: the screen-locked kōzo washi (512² RG8, CSS
+ *                           pixels, ~2 % RMS on High) and the ±1/255 dither on display values. Under FSR it passes
+ *                           through and the RCAS pass prints the same washi at display resolution instead (uPaperOn).
  *
  * GTAO, god rays and tilt-shift live in the legacy main EffectPass, which is disabled in woodblock mode.
  */
 import * as THREE from "three";
 import { BlendFunction, Effect, Pass } from "postprocessing";
 import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
-import { WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_GLSL } from "../world/shaders/woodblock";
+import {
+  WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_DECODE_GLSL, WB_INK_GLSL,
+} from "../world/shaders/woodblock";
+import { WASHI_GLSL } from "./shaders/washi";
 import { PREPARATION_DEFINES, type TierPreparationScope } from "./types";
 import type { HiddenKeylinePass } from "./hidden-keyline";
 export { HiddenKeylinePass, KeylineSignals } from "./hidden-keyline";
@@ -78,7 +85,8 @@ export const WASHI_SIZE = 512;
  * Deterministic and seamless across every edge so it can be sampled screen-locked with REPEAT wrapping. No coarse
  * macro octave (a 32 px blotch read as camouflage in the cerulean sky): the tooth is WASHI_OCTAVES of 16, 4 and 2 px
  * cells, the chain lines are faint (WASHI_CHAIN_GAIN), and both channels are recentred to a mean of exactly 0.5 so the
- * finish's (paper - 0.5) modulation carries no net darkening.
+ * paper's (paper - 0.5) modulation carries no net darkening. P1-03 prints only R (shaders/washi.ts): the periodic laid
+ * lines stay off; the suyari bands still read R for their fibre.
  */
 export const WASHI_OCTAVES: readonly (readonly [cells: number, weight: number])[] = [[32, 0.12], [128, 0.38], [256, 0.5]];
 export const WASHI_CHAIN_GAIN = 0.12;
@@ -450,6 +458,34 @@ export const LITE_CREASE = {
 export const LITE_HORIZON_FADE = [0.85, 0.96] as const;
 /** The composite's horizon distance (m) until the sky publishes one: the sky system's floor (sky-system.ts). */
 export const DEFAULT_HORIZON_DIST = 3600;
+/**
+ * P1-02: the gold rim's antique gold leaf (sRGB hex; H ≈ 39°, so the One Scarlet rule holds: a warm decorative pigment
+ * keeps H ≥ 36°). It prints at its own value (divided by the exposure the composite multiplies back), never a bloom-hot
+ * highlight, and fades out with the night.
+ */
+export const WB_GOLD_RIM = "#e6c27e";
+/** P1-02: the keyblock swells by this many px where RT1 b4 marks the pixel inside the cast key shadow. */
+export const KEYLINE_SHADOW_PX = 0.35;
+/**
+ * P1-10 stale sumi fog, stratified by height above the sea (m): a sea bank under `bank`, a scalloped mid ribbon across
+ * `ribbon` (its edges swing ±`scallop` m along the frame), and the far wash in five flat bokashi planes on log distance
+ * (t = log2(d / logRef) / logSpan). Heights above `clear` stay clear up close (far peaks keep `clearFar` of the wash); the
+ * sky takes a `sky` sumi desaturation (the sumi hue at the sky's own value). Pharos and the PSI beam stay legible.
+ */
+export const STALE_STRATA = {
+  bank: [9, 14] as const, ribbon: [14, 38] as const, scallop: 3.5, clear: [50, 64] as const, clearFar: 0.35,
+  logRef: 95, logSpan: 3.6, sky: 0.28,
+} as const;
+/**
+ * P1-10 kentō slip: from `fog` stale fog on, the keyblock (every ink, depth and normal fetch of the keyline composite)
+ * prints max(1, round(dpr)) whole device pixels out of register against the colour blocks, its keylines softened to
+ * `keyline`. Low (HB_LITE) gets the fog only.
+ */
+export const KENTO = { fog: 0.5, keyline: 0.85 } as const;
+export function kentoPx(stale: number, dpr: number, lite: boolean): number {
+  if (lite || !(stale >= KENTO.fog)) return 0;
+  return Math.max(1, Math.round(Number.isFinite(dpr) ? dpr : 1));
+}
 
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
@@ -459,15 +495,16 @@ uniform highp sampler2D uDepth;
 #ifndef HB_LITE
 uniform sampler2D uInk;
 #endif
-uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat;
-uniform vec3 uInkCol, uRimCol, uStaleCol, uSunView, uUpView;
-#ifdef HB_LITE
-// the painted horizon's horizontal distance (sky uHorizonDist); x, y = tan(half fov) × (aspect, 1), z = camera height
-// above the sea (the land mask)
-uniform float uHorizonDist;
+uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat, uKento;
+uniform vec3 uInkCol, uRimCol, uGoldCol, uStaleCol, uSunView, uUpView;
+// x, y = tan(half fov) × (aspect, 1), z = camera height above the sea (Low's land mask, the stale fog's height strata)
 uniform vec3 uLiteView;
+#ifdef HB_LITE
+// the painted horizon's horizontal distance (sky uHorizonDist)
+uniform float uHorizonDist;
 #endif
 ${WB_INK_GLSL}
+${WB_INK_DECODE_GLSL}
 // P0-03: the NaN scrub, folded into the scene fetch (it was a fullscreen RGBA16F pass and a program of its own). One
 // NaN/Inf pixel from any shader (pow of a negative, a half-float overflow) would be spread by the bloom mip chain over
 // the whole screen; NaN fails every comparison, so the range test catches it even where a driver folds isnan() away.
@@ -487,29 +524,28 @@ vec3 wbOctDecode(vec2 e) {
   if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
   return normalize(n);
 }
-// RT1.a: bit 7 valid, bit 6 gold, bit 5 thin, bits 0-4 ink weight
-vec4 wbFlags(float a) {
-  float b = floor(a * 255.0 + 0.5);
-  float valid = step(128.0, b); b -= 128.0 * valid;
-  float gold = step(64.0, b); b -= 64.0 * gold;
-  float thin = step(32.0, b); b -= 32.0 * thin;
-  return vec4(valid, gold, thin, b / 31.0);
-}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   ivec2 hi = textureSize(uDepth, 0) - 1;
   vec3 col = wbScrub(texelFetch(uScene, p, 0).rgb);
-  float dc = wbDist(p);
+  // P1-10 kentō slip: while the data is stale the keyblock (every ink, depth and normal fetch below) prints uKento whole
+  // device pixels out of register against the colour blocks (the scene fetch above stays at p). Low: the fog only.
+#ifdef HB_LITE
+  ivec2 pk = p;
+#else
+  ivec2 pk = clamp(p + ivec2(-1, 1) * int(uKento + 0.5), ivec2(0), hi);
+#endif
+  float dc = wbDist(pk);
   // asymmetric 5-tap: ink only the NEAR side of a depth step (the occluder's own edge pixel)
-  vec4 dn = vec4(wbDist(clamp(p + ivec2(-1, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(1, 0), ivec2(0), hi)),
-                 wbDist(clamp(p + ivec2(0, -1), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 1), ivec2(0), hi)));
+  vec4 dn = vec4(wbDist(clamp(pk + ivec2(-1, 0), ivec2(0), hi)), wbDist(clamp(pk + ivec2(1, 0), ivec2(0), hi)),
+                 wbDist(clamp(pk + ivec2(0, -1), ivec2(0), hi)), wbDist(clamp(pk + ivec2(0, 1), ivec2(0), hi)));
   vec4 rel = (dn - dc) / max(dc, 1.0);
   float far1 = max(max(rel.x, rel.y), max(rel.z, rel.w));
   float sil = dc < 1e5 ? smoothstep(0.012, 0.05, far1) : 0.0;
   // open space on both sides of one axis = a one-pixel thin element (rigging, needles, reeds)
   float both = max(min(rel.x, rel.y), min(rel.z, rel.w));
   float thinCut = smoothstep(0.004, 0.02, both);
-  float inkW = 0.7, thin = 0.0, gold = 0.0, crease = 0.0, idEdge = 0.0, oid = 0.0;
+  float inkW = 0.7, thin = 0.0, gold = 0.0, shd = 0.0, crease = 0.0, idEdge = 0.0, oid = 0.0;
 #ifdef HB_LITE
   // P0-10 depth-curvature interior ink from the same 5 taps (dn = left, right, down, up), no RT1 and no new fetch.
   // Per axis, one-sided slopes of 1/d (relative, in tan units per pixel) and the angle the surface turns between them.
@@ -528,8 +564,8 @@ void main() {
   crease = land * max(lapCrease, ${LITE_CREASE.lumaK.toFixed(2)} * smoothstep(${LITE_CREASE.luma[0].toFixed(2)}, ${LITE_CREASE.luma[1].toFixed(2)}, lumaStep) * min(same.x, same.y));
 #endif
   // the 2-px ring: the second pixel in from an occluder's edge (the swollen keyblock stroke and the gold catchlight)
-  vec4 d2 = vec4(wbDist(clamp(p + ivec2(-2, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(2, 0), ivec2(0), hi)),
-                 wbDist(clamp(p + ivec2(0, -2), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 2), ivec2(0), hi)));
+  vec4 d2 = vec4(wbDist(clamp(pk + ivec2(-2, 0), ivec2(0), hi)), wbDist(clamp(pk + ivec2(2, 0), ivec2(0), hi)),
+                 wbDist(clamp(pk + ivec2(0, -2), ivec2(0), hi)), wbDist(clamp(pk + ivec2(0, 2), ivec2(0), hi)));
   vec4 rel2 = (d2 - dc) / max(dc, 1.0);
   float sil2 = dc < 1e5 ? smoothstep(0.012, 0.05, max(max(rel2.x, rel2.y), max(rel2.z, rel2.w))) : 0.0;
   // open on both sides within 2 px: an element at most ~3 px thick keeps the single-pixel line (rigging never swells)
@@ -541,14 +577,15 @@ void main() {
   float brush = 0.5 + 0.5 * sin(float(p.x) * 0.0123 + 1.7 * sin(float(p.y) * 0.0091)) * sin(float(p.y) * 0.0157 + 1.3 + 0.8 * sin(float(p.x) * 0.007));
   float tooth = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))));
 #ifndef HB_LITE
-  vec4 c = texelFetch(uInk, p, 0);
-  vec4 fc = wbFlags(c.a);
+  vec4 c = texelFetch(uInk, pk, 0);
+  float shd1, shd2;
+  vec4 fc = wbFlags(c.a, shd);
   if (fc.x > 0.5) {
     inkW = fc.w; gold = fc.y; thin = fc.z; oid = floor(c.b * 255.0 + 0.5);
     vec3 nc = wbOctDecode(c.rg);
-    vec4 r1 = texelFetch(uInk, clamp(p + ivec2(1, 0), ivec2(0), hi), 0);
-    vec4 r2 = texelFetch(uInk, clamp(p + ivec2(0, 1), ivec2(0), hi), 0);
-    vec4 f1 = wbFlags(r1.a), f2 = wbFlags(r2.a);
+    vec4 r1 = texelFetch(uInk, clamp(pk + ivec2(1, 0), ivec2(0), hi), 0);
+    vec4 r2 = texelFetch(uInk, clamp(pk + ivec2(0, 1), ivec2(0), hi), 0);
+    vec4 f1 = wbFlags(r1.a, shd1), f2 = wbFlags(r2.a, shd2);
     float near1 = 1.0 - smoothstep(0.01, 0.03, abs(rel.y)), near2 = 1.0 - smoothstep(0.01, 0.03, abs(rel.w));
     if (f1.x > 0.5) {
       crease = max(crease, near1 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, wbOctDecode(r1.rg))));
@@ -563,8 +600,9 @@ void main() {
     crease *= mix(1.0, ${KEYLINE_CREASE.terrainK.toFixed(2)}, max(terrainInk, thin));
     sunFace = dot(nc, normalize(uSunView));
     float under = smoothstep(0.0, 0.7, -dot(nc, normalize(uUpView)));
-    float lit = smoothstep(0.15, 0.75, sunFace) * clearSky * (1.0 - uNight);
-    weight += 0.75 * under + 0.45 * (1.0 - smoothstep(-0.25, 0.25, sunFace)) - 0.62 * lit
+    // P1-02: inside the cast key shadow (RT1 b4) the keyblock never thins as a sunlit crest and swells a little deeper
+    float lit = smoothstep(0.15, 0.75, sunFace) * clearSky * (1.0 - uNight) * (1.0 - shd);
+    weight += 0.75 * under + 0.45 * (1.0 - smoothstep(-0.25, 0.25, sunFace)) + ${KEYLINE_SHADOW_PX.toFixed(2)} * shd - 0.62 * lit
       + 0.4 * (brush - 0.5) + 0.16 * (tooth - 0.5);
   }
 #endif
@@ -576,8 +614,8 @@ void main() {
   // the outer ring: a stroke swollen past 2 px (to ${KEYLINE_PX.max} on shadow undersides) takes its fractional third pixel; an
   // element at most ~5 px thick (rigging, masts, needles) and every thin pixel keep their line
   if (weight > 2.0 && thin < 0.5) {
-    vec4 d3 = vec4(wbDist(clamp(p + ivec2(-3, 0), ivec2(0), hi)), wbDist(clamp(p + ivec2(3, 0), ivec2(0), hi)),
-                   wbDist(clamp(p + ivec2(0, -3), ivec2(0), hi)), wbDist(clamp(p + ivec2(0, 3), ivec2(0), hi)));
+    vec4 d3 = vec4(wbDist(clamp(pk + ivec2(-3, 0), ivec2(0), hi)), wbDist(clamp(pk + ivec2(3, 0), ivec2(0), hi)),
+                   wbDist(clamp(pk + ivec2(0, -3), ivec2(0), hi)), wbDist(clamp(pk + ivec2(0, 3), ivec2(0), hi)));
     vec4 rel3 = (d3 - dc) / max(dc, 1.0);
     float sil3 = dc < 1e5 ? smoothstep(0.012, 0.05, max(max(rel3.x, rel3.y), max(rel3.z, rel3.w))) : 0.0;
     float thin3 = smoothstep(0.004, 0.02, max(min(rel3.x, rel3.y), min(rel3.z, rel3.w)));
@@ -595,25 +633,51 @@ void main() {
   float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
 #endif
   float edge = max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
-  // sunlit gold-rim crests break the keyblock open into gilded paper where the brush lifts
-  float breakOpen = gold * smoothstep(0.55, 0.85, sunFace) * clearSky * (1.0 - uNight) * smoothstep(0.55, 0.8, brush);
-  vec3 ink = mix(uInkCol, uRimCol, breakOpen * 0.8) / max(uWbExposure, 1e-3);
+#ifndef HB_LITE
+  edge *= mix(1.0, ${KENTO.keyline.toFixed(2)}, step(0.5, uKento));   // the slipped keyblock prints a touch lighter
+#endif
+  // P1-02 gold rim (RT1 b6): sunlit gold-rim crests break the keyblock open into antique gold leaf where the brush
+  // lifts; never inside the cast key shadow (b4), never at night
+  float goldDay = clearSky * (1.0 - uNight) * (1.0 - shd);
+  float breakOpen = gold * smoothstep(0.55, 0.85, sunFace) * goldDay * smoothstep(0.55, 0.8, brush);
+  vec3 ink = mix(uInkCol, uGoldCol, breakOpen * 0.8) / max(uWbExposure, 1e-3);
   col = mix(col, ink, clamp(edge, 0.0, 1.0));
-  // 1-px sun-facing catchlight just inside gold-rim silhouettes (2-px far taps that the 1-px ring missed)
+  // the crisp 1-px antique-gold rim just inside gold-rim silhouettes (2-px far taps that the 1-px ring missed), on the
+  // edge that faces the sun on screen (the outward edge direction from the 2-px ring against the sun's view-space xy)
 #ifndef HB_LITE
   if (gold > 0.5 && sil < 0.5) {
-    float sunCatch = smoothstep(0.1, 0.5, sunFace);
-    col = mix(col, uRimCol / max(uWbExposure, 1e-3), sil2 * sunCatch * (1.0 - smoothstep(0.15, 0.7, uNight)) * clearSky * 0.85);
+    vec2 outward = vec2(rel2.y - rel2.x, rel2.w - rel2.z);
+    vec2 sunXY = uSunView.xy / max(length(uSunView.xy), 1e-4);
+    float toward = smoothstep(-0.2, 0.6, dot(outward / max(length(outward), 1e-4), sunXY));
+    float rim = sil2 * smoothstep(0.1, 0.5, sunFace) * mix(0.3, 1.0, toward) * (1.0 - smoothstep(0.15, 0.7, uNight)) * clearSky * (1.0 - shd);
+    col = mix(col, mix(uGoldCol, uRimCol, 0.3) / max(uWbExposure, 1e-3), rim * 0.85);
   }
 #endif
-  // stale data: sumi-grey fog flattened into bokashi planes; Pharos and the PSI beam stay legible
+  // P1-10 stale data: sumi fog stratified by height above the sea in flat bokashi planes (a sea bank, a scalloped mid
+  // ribbon, the far log-distance wash; heights above ~${STALE_STRATA.clear[1]} m clear up close), a sumi desaturation of the sky;
+  // Pharos and the PSI beam stay legible
   if (uStale > 0.001) {
-    float t = dc >= 1e5 ? 1.0 : clamp((dc - 60.0) / 900.0, 0.0, 1.0);
-    float tq = (floor(t * 5.0) + smoothstep(0.4, 0.6, fract(t * 5.0))) * 0.2;
-    float k = uStale * mix(0.25, 0.85, tq);
+    float yl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    float k = uStale * ${STALE_STRATA.sky.toFixed(2)};
+    vec3 fog = yl * uStaleCol / max(dot(uStaleCol, vec3(0.2126, 0.7152, 0.0722)), 1e-3);   // the sky: sumi hue, its own value
+    if (dc < 1e5) {
+      vec2 ndcF = gl_FragCoord.xy / vec2(hi + 1) * 2.0 - 1.0;
+      float wy = uLiteView.z + dot(vec3(ndcF * uLiteView.xy, -1.0) * dc, normalize(uUpView));
+      float t = clamp(log2(max(dc / ${STALE_STRATA.logRef.toFixed(1)}, 1.0)) / ${STALE_STRATA.logSpan.toFixed(2)}, 0.0, 1.0);
+      float tq = (floor(t * 5.0) + smoothstep(0.4, 0.6, fract(t * 5.0))) * 0.2;
+      // screen-locked scallops (printed on the paper, like the suyari): fingered lobes along the frame
+      float fx = gl_FragCoord.x / float(hi.x + 1);
+      float sc = ${STALE_STRATA.scallop.toFixed(2)} * (0.75 * sin(fx * 23.0 + 2.0 * sin(fx * 7.0)) + 0.25 * sin(fx * 53.0 + 1.3));
+      float bank = 1.0 - smoothstep(${STALE_STRATA.bank[0].toFixed(1)}, ${STALE_STRATA.bank[1].toFixed(1)}, wy);
+      float ribbon = smoothstep(${STALE_STRATA.ribbon[0].toFixed(1)}, ${(STALE_STRATA.ribbon[0] + 4).toFixed(1)}, wy + sc)
+        * (1.0 - smoothstep(${(STALE_STRATA.ribbon[1] - 5).toFixed(1)}, ${STALE_STRATA.ribbon[1].toFixed(1)}, wy + sc));
+      float body = min(mix(0.22, 0.78, tq) + 0.22 * bank + 0.16 * ribbon, 0.9);
+      k = uStale * body * (1.0 - smoothstep(${STALE_STRATA.clear[0].toFixed(1)}, ${STALE_STRATA.clear[1].toFixed(1)}, wy) * (1.0 - ${STALE_STRATA.clearFar.toFixed(2)} * tq));
+      fog = uStaleCol / max(uWbExposure, 1e-3);
+    }
     k *= 1.0 - 0.85 * step(${WOODBLOCK_OBJECT_IDS.pharos - 0.5}, oid);
-    k *= 1.0 - smoothstep(1.0, 2.5, dot(col, vec3(0.2126, 0.7152, 0.0722)) * uWbExposure);
-    col = mix(col, uStaleCol / max(uWbExposure, 1e-3), k);
+    k *= 1.0 - smoothstep(1.0, 2.5, yl * uWbExposure);
+    col = mix(col, fog, k);
   }
   // exposure lands here (AgX is retired): woodblock writers divided their pigment by it, so they print exact
   gColor = vec4(col * uWbExposure, 1.0);
@@ -640,10 +704,11 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
         uInk: { value: mrt.inkTexture },
         uNear: { value: camera.near }, uFar: { value: camera.far },
         uWbExposure: woodblockGlobals.uWbExposure,
-        uStale: { value: 0 }, uNight: { value: 0 }, uInkStrength: { value: 1 },
+        uStale: { value: 0 }, uNight: { value: 0 }, uInkStrength: { value: 1 }, uKento: { value: 0 },
         uAizuriSat: woodblockGlobals.uAizuriSat,
         uInkCol: { value: linear(WOODBLOCK_TOKENS.inkKeyline) },
         uRimCol: { value: linear(WOODBLOCK_TOKENS.paperRim) },
+        uGoldCol: { value: linear(WB_GOLD_RIM) },
         uStaleCol: { value: linear(WOODBLOCK_TOKENS.staleFogDay) },
         uSunView: { value: new THREE.Vector3(0, 1, 0) },
         uUpView: { value: new THREE.Vector3(0, 1, 0) },
@@ -689,8 +754,12 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     if (Number.isFinite(dist) && dist > 0) this.material.uniforms.uHorizonDist.value = dist;
   }
 
-  /** Per frame: sun in view space, night, stale fog and the colour of its sumi at this hour (sea level: Low's land mask). */
-  sync(sunWorld: THREE.Vector3, night: number, stale: number, staleNight: number, seaLevel = 0): void {
+  /**
+   * Per frame: sun in view space, night, stale fog and the colour of its sumi at this hour (sea level: Low's land mask and
+   * the fog's height strata) and the composer's render DPR, which sizes the kentō slip (kentoPx: whole device pixels from
+   * KENTO.fog stale fog on; never on Low).
+   */
+  sync(sunWorld: THREE.Vector3, night: number, stale: number, staleNight: number, seaLevel = 0, dpr = 1): void {
     const u = this.material.uniforms;
     u.uNear.value = this.cam.near; u.uFar.value = this.cam.far;
     // view rays for Low's land mask: projection scale (1 / P00, 1 / P11) and the eye's height above the sea
@@ -700,6 +769,7 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     (u.uUpView.value as THREE.Vector3).copy(this.upTmp.set(0, 1, 0).transformDirection(this.cam.matrixWorldInverse));
     u.uNight.value = night;
     u.uStale.value = stale;
+    u.uKento.value = kentoPx(stale, dpr, this.lite);
     (u.uStaleCol.value as THREE.Color).set(WOODBLOCK_TOKENS.staleFogDay).lerp(linear(WOODBLOCK_TOKENS.staleFogNight), staleNight);
   }
 
@@ -721,6 +791,16 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
 /** Suyari-gasumi pigments: warm parchment washi body, its deeper stepped second tone and the gold-leaf lip (sRGB). */
 export const SUYARI_CREAM = { lit: "#f4e6c4", edge: "#e6d0a2", gold: "#d9b56c" } as const;
 /**
+ * P1-04 the night suyari: deep Prussian-indigo cut washi (body, its stepped second tone) and a dim kindei lip held low
+ * (luma ≤ 0.10), replacing the old ×0.42 dimming of the day cream (brown cardboard). The finish mixes day → night on uNight.
+ */
+export const SUYARI_NIGHT = { lit: "#24354c", edge: "#172438", gold: "#4f4530" } as const;
+/**
+ * P1-04 fingered cut-washi lobes: the inner tiers' margins are flat shelves with round-cut ends (pill fingers) every
+ * `period` of the frame width (`flat` of it level, `round` for each end), `depth` of the band height deep.
+ */
+export const SUYARI_FINGERS = { period: [0.19, 0.15] as const, flat: 0.04, round: 0.025, depth: [0.08, 0.07] as const } as const;
+/**
  * The ribbons are woodblock-cut, not fogged: every tier's cut edge feathers over SUYARI_FEATHER_PX device pixels, in
  * three layered tiers (share of the band's height). The outer tier prints the lit body; the inner tiers step the
  * second, deeper parchment tone (SUYARI_TIER_STEPS: the tone share each tier adds, summing to the full step).
@@ -737,19 +817,22 @@ export const SUYARI_NOTCH = [0.35, 0.68] as const;
  * SUYARI_CORNER.reach of the frame height (the chain islands sit well inside the corners at Atlas pitch).
  */
 export const SUYARI_CORNER = { width: 0.1, reach: 0.035 } as const;
-/** Peak tactile washi tooth (kōzo fibre + laid lines) in warm highlights and midtones; softened at night. */
-export const WASHI_TOOTH = 0.045;
-export const WASHI_TOOTH_NIGHT = 0.35;
-/** Pigment pooling in the washes (a darkening on the paper's low fibres) and the bound of the whole paper modulation. */
-export const WASHI_POOL = 0.012;
-export const WASHI_MOD_MAX = 0.05;
+/** P1-03: the washi tooth moved out of the finish into WoodblockPaperEffect (after FXAA); its calibration lives here. */
+export {
+  WASHI_FIBRE_STD, WASHI_GAIN, WASHI_MOD_MAX, WASHI_POOL, WASHI_RMS, WASHI_TIER_TOOTH, WASHI_TOOTH_NIGHT,
+} from "./shaders/washi";
 
 const FINISH_FRAG = /* glsl */ `
 uniform sampler2D uPaper;
-uniform float uDpr, uAtlasMix, uNight, uTooth;
-uniform vec3 uBandLit, uBandEdge, uBandGold;
+uniform float uDpr, uAtlasMix, uNight;
+uniform vec3 uBandLit, uBandEdge, uBandGold, uBandNightLit, uBandNightEdge, uBandNightGold;
 ${WB_SOFTCLIP_GLSL}
-float wbIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+// P1-04 a fingered cut-washi lobe: a flat shelf with round-cut ends every period of the margin (1 on the shelf, 0 between)
+float wbPill(float x, float period, float phase) {
+  float q = (fract(x / period + phase) - 0.5) * period;
+  float d = max(abs(q) - ${SUYARI_FINGERS.flat.toFixed(3)}, 0.0) / ${SUYARI_FINGERS.round.toFixed(3)};
+  return sqrt(max(1.0 - d * d, 0.0));
+}
 // Static yamato-e suyari-gasumi: crisp woodblock-cut cloud scrolls hugging the top and bottom margins (and gentle
 // side-corner tongues) at Atlas pitch. Lobes part toward the frame edges and withdraw as the camera descends to the
 // Passage. The top band keeps an open sky notch across uv.x ${SUYARI_NOTCH[0].toFixed(2)}..${SUYARI_NOTCH[1].toFixed(2)}, so the sun disc and the twin peaks are never amputated.
@@ -783,10 +866,10 @@ float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out 
   float y = side > 0.5 ? 1.0 - uv.y : uv.y;
   float px = max(fwidth(y), 1e-5);
   float feather = ${SUYARI_FEATHER_PX.toFixed(2)} * px;
-  // three crisp woodblock-cut tiers, each with its own gentle swell along the margin (never a fog blur)
+  // three crisp woodblock-cut tiers; the inner two are fingered, flat-shelved pill lobes (never a fog blur, never a sine)
   float t1 = h * ${SUYARI_TIERS[0].toFixed(2)};
-  float t2 = h * (${SUYARI_TIERS[1].toFixed(2)} + 0.06 * sin(uv.x * 9.0 + side * 2.0));
-  float t3 = h * (${SUYARI_TIERS[2].toFixed(2)} + 0.05 * sin(uv.x * 13.0 + 1.3 + side));
+  float t2 = h * (${SUYARI_TIERS[1].toFixed(2)} + ${SUYARI_FINGERS.depth[0].toFixed(3)} * (wbPill(uv.x, ${SUYARI_FINGERS.period[0].toFixed(3)}, 0.31 * side) - 0.5));
+  float t3 = h * (${SUYARI_TIERS[2].toFixed(2)} + ${SUYARI_FINGERS.depth[1].toFixed(3)} * (wbPill(uv.x, ${SUYARI_FINGERS.period[1].toFixed(3)}, 0.17 + 0.43 * side) - 0.5));
   float outer = 1.0 - smoothstep(t1 - feather, t1, y);
   float mid = 1.0 - smoothstep(t2 - feather, t2, y);
   float inner = 1.0 - smoothstep(t3 - feather, t3, y);
@@ -804,19 +887,11 @@ float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out 
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
   // P0-05: the shoulder acts on scene-linear light (1:1 to the ${SOFTCLIP_KNEE.toFixed(2)} linear knee the authored hexes assume), after the
-  // bloom; then the press encodes by hand: washi tooth, suyari pigments (sRGB uniforms) and the dither stay display-referred
+  // bloom; then the press encodes by hand and prints the suyari pigments (sRGB uniforms) display-referred. P1-03: the
+  // washi tooth and the dither print after the anti-aliasing (WoodblockPaperEffect / RCAS), not here
   vec3 c = sRGBTransferOETF(vec4(wbSoftclip3(inputColor.rgb), 1.0)).rgb;
-  vec2 css = gl_FragCoord.xy / max(uDpr, 0.25);
-  vec2 paper = texture(uPaper, css / ${WASHI_SIZE.toFixed(1)}).rg - 0.5;
-  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  // silky kōzo washi: ~${(WASHI_TOOTH * 100).toFixed(1)} % fine fibre tooth + faint laid lines in warm highlights and midtones, a trace of
-  // pigment pooling in the washes, the whole paper bounded to ±${Math.round(WASHI_MOD_MAX * 100)} %; deep shadows stay clean and the night
-  // softens it to ${Math.round(WASHI_TOOTH_NIGHT * 100)} % so the velvet night stays deep
-  float toothK = uTooth * mix(1.0, ${WASHI_TOOTH_NIGHT.toFixed(2)}, uNight);
-  float paperLit = smoothstep(0.08, 0.35, y) * (1.0 - 0.35 * smoothstep(0.85, 1.0, y));
-  float wash = smoothstep(0.06, 0.25, y) * (1.0 - smoothstep(0.45, 0.7, y));
-  float paperMod = toothK * (paperLit * ${(WASHI_TOOTH * 1.6).toFixed(3)} * (paper.x + 0.4 * paper.y) - wash * ${WASHI_POOL.toFixed(3)} * smoothstep(0.05, 0.35, -paper.x));
-  c *= 1.0 + clamp(paperMod, -${WASHI_MOD_MAX.toFixed(3)}, ${WASHI_MOD_MAX.toFixed(3)});
+  // the bands' own washi fibre (fetched in uniform control flow)
+  float fibre = texture(uPaper, gl_FragCoord.xy / max(uDpr, 0.25) / ${WASHI_SIZE.toFixed(1)}).r - 0.5;
   float k = smoothstep(0.2, 0.55, uAtlasMix);
   float toneB, lipB, etchB, toneT, lipT, etchT;
   float bandB = wbSuyari(uv, k, 0.0, toneB, lipB, etchB), bandT = wbSuyari(uv, k, 1.0, toneT, lipT, etchT);
@@ -824,15 +899,15 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   if (band > 0.0) {
     bool bottom = bandB >= bandT;
     float tone = bottom ? toneB : toneT, lip = bottom ? lipB : lipT, etch = bottom ? etchB : etchT;
-    // stepped 2-tone warm parchment, its washi fibre, the gold-leaf lip and the etched scroll line
-    vec3 cream = mix(uBandLit, uBandEdge, tone) * (0.96 + 0.08 * paper.x);
-    cream = mix(cream, uBandGold * (0.92 + 0.16 * paper.x), lip * 0.85);
-    cream = mix(cream, uBandEdge * 0.78, etch * 0.7);
-    cream *= mix(1.0, 0.42, uNight);
+    // stepped 2-tone cut washi (warm parchment by day, Prussian indigo by night), its fibre, the gold-leaf / kindei lip
+    // and the etched scroll line
+    vec3 lit = mix(uBandLit, uBandNightLit, uNight), edgeCol = mix(uBandEdge, uBandNightEdge, uNight);
+    vec3 cream = mix(lit, edgeCol, tone) * (0.96 + 0.08 * fibre);
+    cream = mix(cream, mix(uBandGold, uBandNightGold, uNight) * (0.92 + 0.16 * fibre), lip * 0.85);
+    cream = mix(cream, edgeCol * 0.78, etch * 0.7);
     c = mix(c, cream, band * ${SUYARI_OPACITY.toFixed(2)});
   }
-  float dither = wbIgn(gl_FragCoord.xy) + wbIgn(gl_FragCoord.xy + vec2(5.588, 7.31)) - 1.0;
-  outputColor = vec4(c + dither / 255.0, inputColor.a);
+  outputColor = vec4(c, inputColor.a);
 }
 `;
 
@@ -847,22 +922,65 @@ export class WoodblockFinishEffect extends Effect {
         ["uDpr", new THREE.Uniform(1)],
         ["uAtlasMix", woodblockGlobals.uAtlasMix as THREE.Uniform],
         ["uNight", new THREE.Uniform(0)],
-        ["uTooth", new THREE.Uniform(1)],
         ["uBandLit", new THREE.Uniform(srgbVec(SUYARI_CREAM.lit))],
         ["uBandEdge", new THREE.Uniform(srgbVec(SUYARI_CREAM.edge))],
         ["uBandGold", new THREE.Uniform(srgbVec(SUYARI_CREAM.gold))],
+        ["uBandNightLit", new THREE.Uniform(srgbVec(SUYARI_NIGHT.lit))],
+        ["uBandNightEdge", new THREE.Uniform(srgbVec(SUYARI_NIGHT.edge))],
+        ["uBandNightGold", new THREE.Uniform(srgbVec(SUYARI_NIGHT.gold))],
       ]),
     });
     // P0-05: linear in (no pre-encode: the softclip sees scene light), display out (the shader encodes after the
-    // softclip, so paper, bands and dither act on printed values; EffectPass appends the decode back to linear). SRC: the
-    // effect's output replaces the bloom composite whole, never a NORMAL mix across the Linear → sRGB change.
+    // softclip, so the bands act on printed values; EffectPass appends the decode back to linear). SRC: the effect's
+    // output replaces the bloom composite whole, never a NORMAL mix across the Linear → sRGB change.
     this.inputColorSpace = THREE.LinearSRGBColorSpace;
     this.outputColorSpace = THREE.SRGBColorSpace;
   }
 
-  setTooth(v: number): void { this.uniforms.get("uTooth")!.value = v; }
   setDpr(v: number): void { this.uniforms.get("uDpr")!.value = v; }
   setNight(v: number): void { this.uniforms.get("uNight")!.value = v; }
+  get paper(): THREE.Texture { return this.uniforms.get("uPaper")!.value as THREE.Texture; }
+}
+
+// ------------------------------------------------------------------------------------------------ paper (P1-03)
+
+const PAPER_FRAG = /* glsl */ `
+uniform sampler2D uPaper;
+uniform float uPaperOn, uPaperTooth, uPaperNight, uPaperDpr;
+${WASHI_GLSL}
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  // display-referred (inputColorSpace sRGB: EffectPass encodes before and decodes after); off under FSR (RCAS prints it)
+  outputColor = vec4(uPaperOn > 0.5 ? wbWashi(inputColor.rgb, gl_FragCoord.xy) : inputColor.rgb, inputColor.a);
+}
+`;
+
+/**
+ * P1-03 the kōzo washi after the anti-aliasing: appended to the FXAA EffectPass (PostChain.enableWoodblock), so FXAA
+ * never smears the grain. sRGB in (EffectPass inserts the encode before it and the decode after it), SRC. uPaperOn is
+ * flipped with the FSR RCAS paper by PostChain.syncScreenPass: exactly one of them prints, and toggling never recompiles.
+ */
+export class WoodblockPaperEffect extends Effect {
+  constructor(paper: THREE.Texture) {
+    super("HbWoodblockPaper", PAPER_FRAG, {
+      blendFunction: BlendFunction.SRC,
+      uniforms: new Map<string, THREE.Uniform>([
+        ["uPaper", new THREE.Uniform(paper)],
+        ["uPaperOn", new THREE.Uniform(1)],
+        ["uPaperTooth", new THREE.Uniform(1)],
+        ["uPaperNight", new THREE.Uniform(0)],
+        ["uPaperDpr", new THREE.Uniform(1)],
+      ]),
+    });
+    this.inputColorSpace = THREE.SRGBColorSpace;
+  }
+
+  setOn(on: boolean): void { this.uniforms.get("uPaperOn")!.value = on ? 1 : 0; }
+  setTooth(v: number): void { this.uniforms.get("uPaperTooth")!.value = v; }
+  setNight(v: number): void { this.uniforms.get("uPaperNight")!.value = v; }
+  setDpr(v: number): void { this.uniforms.get("uPaperDpr")!.value = v; }
+  get on(): boolean { return (this.uniforms.get("uPaperOn")!.value as number) > 0.5; }
+  get tooth(): number { return this.uniforms.get("uPaperTooth")!.value as number; }
+  get night(): number { return this.uniforms.get("uPaperNight")!.value as number; }
   get paper(): THREE.Texture { return this.uniforms.get("uPaper")!.value as THREE.Texture; }
 }
 

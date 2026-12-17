@@ -236,7 +236,7 @@ export const WOODBLOCK_FLEET_INK = /* glsl */ `
     float wbDI = length(wbRelI);
     wbInkW *= 1.0 - ${f3(WB_INK_FAR_FADE)} * smoothstep(${f3(WB_INK_FAR[0])}, ${f3(WB_INK_FAR[1])}, wbDI)
       * (1.0 - smoothstep(${f3(WB_RIG_LOW[0])}, ${f3(WB_RIG_LOW[1])}, wbRelI.y / max(wbDI, 1e-3)));
-    gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0);
+    gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0, 0.0);
   }
 #endif
 `;

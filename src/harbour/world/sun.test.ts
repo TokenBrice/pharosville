@@ -390,8 +390,9 @@ describe("D3-03 shadow distance cap + fade (Decision #6)", () => {
   const SPAN = Math.hypot(1536, 1536);
 
   it("caps at k × rig distance, never under the minimum nor past the bounds' diagonal or 0.9 × far", () => {
-    expect(SHADOW_DISTANCE.k).toBeGreaterThanOrEqual(2.6);
-    expect(SHADOW_DISTANCE.k).toBeLessThanOrEqual(3.0);
+    // P1-01 close-up fit (VIS-LIGHT-02): k 1.9, min 75 m
+    expect(SHADOW_DISTANCE.k).toBe(1.9);
+    expect(SHADOW_DISTANCE.min).toBe(75);
     expect(shadowDistance(136, BOUNDS, 20000)).toBeCloseTo(136 * SHADOW_DISTANCE.k, 9);   // Waterline
     expect(shadowDistance(410, BOUNDS, 20000)).toBeCloseTo(410 * SHADOW_DISTANCE.k, 9);   // Heart / Passage
     expect(shadowDistance(1280, BOUNDS, 20000)).toBeCloseTo(SPAN, 9);                     // Atlas keeps the whole archipelago
