@@ -12,18 +12,26 @@
  *  - a hand-wiped bokashi grade (mixed in a perceptual square-root space, so cerulean never greys into the parchment
  *    horizon), a paper-highlight wipe at the horizon, apricot sun-side warmth at dawn / dusk and, by night, a velvet
  *    Prussian-indigo zenith over a soft celadon-indigo horizon mist (never a black void, never a seam);
- *  - the bokashi star band and a three-magnitude organic starfield (domain-warped, jittered world cells: sparse
- *    cream-gold first magnitudes, crisp silver seconds, fine blue-silver dust; twinkling, hushed round the moon);
+ *  - the bokashi star band (*Ama-no-Gawa*) and a three-magnitude organic starfield (domain-warped, jittered world cells
+ *    whose star points sit on the sky shell, never clipped by a cell wall: sparse cream-gold first magnitudes, crisp
+ *    silver seconds, fine blue-silver dust on High), with Subaru and Canopus on High; every star held on the star rung
+ *    (≤ STAR_RUNG × the finished beacon), hushed round the moon;
  *  - a rayless graded apricot sun disc (#fce2b8 → #f7dcb0 → #f0b78a → #f0a878: every stop outside One Scarlet),
- *    veiled under cover and storm; the real calendar moon, 2.2× hero scale, with a shin-hanga celadon-ivory aureole;
- *  - two depth planes of flat-bottomed scalloped ukiyo-e clouds drifting in world azimuth (high cream scroll bands,
- *    mid scalloped clouds with warm bokashi undersides; indigo-silver veils by night), thickening with cover;
- *  - under DEWS stress the aizuri-e storm sky (WB_STORM_SKY_GLSL) with the strike's flash back-lighting the deck along
- *    its azimuth (Decision #8: the dome paints NO bolt of its own; the one bolt is the weather's branching mesh,
- *    weather/lightning.ts, and both read the same flash envelope, uLightning);
- *  - four receding ink-wash ranges round the whole horizon (sunlit parchment far range carrying the asymmetric twin
- *    sanctuary peak — never a cone — then pale celadon, misty violet-slate and deep Prussian-indigo coastal ridges),
- *    each with a sunlit ridgeline at low sun and a mist bokashi at its foot;
+ *    veiled under cover and storm; the real calendar moon, 2.2× hero scale, its lit face held on the moon rung
+ *    (≤ MOON_LIT_RUNG × the finished beacon) and its dark limb a faint indigo earthshine, in a shin-hanga celadon-ivory
+ *    aureole;
+ *  - sculpted *kumogata* cloud banks drifting in world azimuth (P1-08: flat-shelved Edo cloud scrolls of round crown
+ *    lobes, warm lit crowns and cool shaded bellies, a sumi hairline under the shelf; indigo-silver veils by night),
+ *    thickening with cover; the high scrolls print on High only, the season (uSeasonSky) only reshapes them;
+ *  - under DEWS stress the aizuri-e storm sky (WB_STORM_SKY_GLSL: decks, mist horizon and soft rain curtains, never
+ *    comb-teeth needles; snow never draws rain) with the strike's flash back-lighting the deck along its azimuth
+ *    (Decision #8: the dome paints NO bolt of its own; the one bolt is the weather's branching mesh,
+ *    weather/lightning.ts, and both read the same flash envelope, uLightning); falling snow greys it into a quiet
+ *    pearl *yukizora*;
+ *  - four receding craggy *shakkei* ranges round the whole horizon (sunlit parchment far range carrying the asymmetric
+ *    twin sanctuary peak — never a cone — then pale celadon, misty violet-slate and deep Prussian-indigo coastal
+ *    ridges), each with a sunlit ridgeline at low sun and a valley-mist bokashi that dissolves its foot into the ONE
+ *    horizon haze (woodblockGlobals.uWbHorizonHaze: the sea's far fade and the fog read the same pigment);
  *  - a few distant harbour seabirds gliding by day near the horizon.
  *
  * WoodblockStormVeil / WoodblockStarBand (camera-card overlays) are retained only as GLSL contracts; the runtime no
@@ -84,16 +92,23 @@ export function moonLit(x: number, y: number, illum: number, waxing: boolean): b
 }
 
 /**
- * The four receding ink-wash ranges, far to near: distance (m, parallax), mean height (rad), ridge amplitude (rad),
- * aerial mix toward the horizon paper, and the pigment's hue (sRGB; its luminance always comes from the mood, so a
- * night range never glows). The far range carries the twin sanctuary peak.
+ * The four receding *shakkei* ranges, far to near: distance (m, parallax), mean height (rad), ridge amplitude (rad),
+ * aerial mix toward the horizon paper, ink share, the pigment's hue (sRGB; its luminance always comes from the mood,
+ * so a night range never glows), its crag share (P1-07: ridged spires, softest on the far range, crispest on the
+ * near coast) and its valley-mist reach (share of its crest height the One Horizon haze climbs: far ranges stand in
+ * more air). The far range carries the twin sanctuary peak.
  */
 export const WASHES = [
-  { dist: 9000, h: 0.018, amp: 0.012, air: 0.6, ink: 0, tint: "#e9dcc0", name: "sunlit parchment" },
-  { dist: 6600, h: 0.013, amp: 0.010, air: 0.44, ink: 0, tint: "#8fb5a6", name: "pale celadon" },
-  { dist: 5000, h: 0.009, amp: 0.008, air: 0.28, ink: 0.1, tint: "#5d6484", name: "misty violet-slate" },
-  { dist: 3800, h: 0.0055, amp: 0.0065, air: 0.1, ink: 0.4, tint: "#1f3a5c", name: "deep Prussian-indigo" },
+  { dist: 9000, h: 0.018, amp: 0.012, air: 0.6, ink: 0, tint: "#e9dcc0", crag: 0.35, mist: 0.74, name: "sunlit parchment" },
+  { dist: 6600, h: 0.013, amp: 0.010, air: 0.44, ink: 0, tint: "#8fb5a6", crag: 0.55, mist: 0.7, name: "pale celadon" },
+  { dist: 5000, h: 0.009, amp: 0.008, air: 0.28, ink: 0.1, tint: "#5d6484", crag: 0.8, mist: 0.66, name: "misty violet-slate" },
+  { dist: 3800, h: 0.0055, amp: 0.0065, air: 0.1, ink: 0.4, tint: "#1f3a5c", crag: 1, mist: 0.62, name: "deep Prussian-indigo" },
 ] as const;
+/**
+ * P1-07 tier detail (uWbDetail: 0 Low, 0.5 Medium, 1 High): the crags scale with it (Low keeps the smooth ridges), and
+ * below LOW_RANGES_DETAIL the dome prints only the far and the near range (a crisp two-plane Low print).
+ */
+export const LOW_RANGES_DETAIL = 0.25;
 
 const f = (v: number) => v.toFixed(4);
 
@@ -134,6 +149,17 @@ export function ridgeNoise(az: number, seed: number): number {
   return 0.5 * Math.sin(3 * az + seed) + 0.27 * Math.sin(7 * az + 1.7 * seed) + 0.15 * Math.sin(13 * az + 2.9 * seed) + 0.08 * Math.sin(29 * az + 4.1 * seed);
 }
 
+/** Mean of 1 − |sin|: the crag noise is centred on it, so the crags notch as much as they rise. */
+export const CRAG_MEAN = 1 - 2 / Math.PI;
+/**
+ * P1-07 ridged crags in azimuth: 1 − |sin| harmonics (sharp spires, rounded cols; integer harmonics, so seamless),
+ * zero-mean, within [−CRAG_MEAN, 1 − CRAG_MEAN]. CPU mirror of the shader's crag().
+ */
+export function cragNoise(az: number, seed: number): number {
+  const r = (k: number, s: number) => 1 - Math.abs(Math.sin(k * az + s));
+  return 0.55 * r(5, seed) + 0.3 * r(11, 1.3 * seed) + 0.15 * r(23, 2.1 * seed) - CRAG_MEAN;
+}
+
 /**
  * The ranges' feet ride the perceived horizon: wash i > 0 is depressed below level by only part of its own parallax
  * (camY / dist), pulled this far toward the far range's foot, so a high Passage camera sees all four ranges stack
@@ -148,13 +174,15 @@ export function rangeFootDepression(i: number, camY: number): number {
 }
 
 /**
- * Silhouette top (rad above the range's own horizon) of wash `i` at world azimuth `az`, for a camera at (x, z): the
- * CPU mirror of the dome's ranges (parallax shift, azimuth envelope, the twin peak on the far range only).
+ * Silhouette top (rad above the range's own horizon) of wash `i` at world azimuth `az`, for a camera at (x, z) and a
+ * tier detail (uWbDetail; 1 = High, the tallest crags): the CPU mirror of the dome's ranges (parallax shift, crags,
+ * azimuth envelope, the twin peak on the far range only).
  */
-export function rangeTop(i: number, az: number, camX = 0, camZ = 0, saddleAz = 0): number {
+export function rangeTop(i: number, az: number, camX = 0, camZ = 0, saddleAz = 0, detail = 1): number {
   const w = WASHES[i]!;
   const shift = (camX * Math.cos(az) + camZ * Math.sin(az)) / w.dist;
-  let top = (w.h + w.amp * ridgeNoise(az + shift, i * 2.7 + 1)) * ridgeEnvelope(az + shift, saddleAz);
+  const a = az + shift, seed = i * 2.7 + 1;
+  let top = (w.h + w.amp * (ridgeNoise(a, seed) + w.crag * detail * cragNoise(a, seed))) * ridgeEnvelope(a, saddleAz);
   if (i === 0) {
     const a = Math.atan2(Math.sin(az + shift - saddleAz), Math.cos(az + shift - saddleAz));
     top = Math.max(top, twinPeakProfile(a) + 0.0016 * ridgeNoise(a * 9, 2.3));
@@ -172,27 +200,66 @@ export const SUN_RADIUS = 0.028;
 export const MOON_SCALE = 2.2;
 export const MOON_RADIUS = 0.02 * MOON_SCALE;
 export const MOON_AUREOLE = "#cfe3d2";
+/** The moon's lit pigment (sRGB): its hue only; its value is held on the moon rung. */
+export const MOON_TINT = "#f3ead2";
+/**
+ * P1-11 Law 4 celestial rungs, × the finished beacon B (woodblockGlobals.uWbLadderRef): the lit moon face never prints
+ * brighter than 0.55 B (it was 1.09 B: brighter than the Pharos), every star at most 0.20 B, so the beacon, the
+ * selected ship and then the moon lead the night. The dome writes pigment ÷ uWbExposure and the composite multiplies
+ * by the same exposure before the softclip (1:1 below its knee), so the pigment IS the finished display-linear value.
+ */
+export const MOON_LIT_RUNG = 0.55;
+export const STAR_RUNG = 0.2;
+/**
+ * The dark limb: the sky and aureole behind the disc (minus the stars it occludes) × EARTHSHINE.keep, plus a faint
+ * indigo earthshine (strongest on a thin crescent), never the opaque grey disc the old `+ 0.028 × moon` printed.
+ */
+export const EARTHSHINE = { tint: "#2a3a5e", keep: 0.97, base: 0.006, crescent: 0.012 } as const;
 /** Distant harbour seabirds: the flock's world azimuth (rad, east of the saddle), base elevation (rad), half span (rad). */
 export const SEABIRDS = { az: 0.34, el: 0.046, span: 0.0036, count: 4 } as const;
+
+const LUMA_REC709 = [0.2126, 0.7152, 0.0722] as const;
+/** Linear luminance of an sRGB hex. */
+export function lumaOf(hex: string): number {
+  const c = linearOf(hex);
+  return LUMA_REC709[0] * c[0] + LUMA_REC709[1] * c[1] + LUMA_REC709[2] * c[2];
+}
+/**
+ * CPU mirror of the dome's moon rung: the finished display-linear luminance of the brightest lit-moon pixel (maria
+ * and limb both peak at 1) for a ladder reference (uWbLadderRef).
+ */
+export function moonLitPeakY(ladderRef: number): number {
+  const y = lumaOf(MOON_TINT);
+  return y * Math.min(1, (MOON_LIT_RUNG * ladderRef) / y);
+}
 
 // ------------------------------------------------------------------------------------------------ clouds
 
 /**
- * The two calligraphic cloud planes: `cells` clouds round the circle (an integer, so the wrap at ±π is seamless),
- * lower-lip elevation `base` (+ up to `baseVar`), crown height `h` (rad), drift gain, and presence on a calm day / at
- * full cover (fraction of cells holding a cloud). Sculpted flat-bottomed ukiyo-e clouds (never contrail slivers); the
- * mid plane's lip rides low enough (0.022 rad) to grace the Passage's narrow sky as well as the Waterline's.
+ * P1-08 the two sculpted *kumogata* planes: `cells` banks round the circle (an integer, so the wrap at ±π is seamless),
+ * flat-shelf lip elevation `base` (+ up to `baseVar`), the bank's half-width as a share of its cell (`span`), its
+ * width ÷ height (`aspect`, before the season's area-kept stretch), drift gain, and presence on a calm day / at full
+ * cover (fraction of cells holding a bank). Each bank is a flat-bottomed Edo cloud scroll: 3–5 round crown lobes (the
+ * middle ones fullest) cut by one flat underside shelf, ~6:1 / ~7:1 wide, never the old ~17.5:1 surfboard. The mid
+ * plane's shelf rides low enough (0.022 rad) to grace the Passage's narrow sky as well as the Waterline's. The high
+ * scrolls print on High only (uWbDetail > CLOUD_HIGH_DETAIL); Medium and Low keep the one mid plane.
  */
 export const CLOUD_LAYERS = [
-  { name: "high scroll bands", cells: 10, base: 0.1, baseVar: 0.3, h: 0.028, drift: 0.55, calm: 0.55, full: 0.88 },
-  { name: "mid scalloped clouds", cells: 7, base: 0.022, baseVar: 0.022, h: 0.048, drift: 1, calm: 0.45, full: 0.92 },
+  { name: "high kumogata scrolls", cells: 14, base: 0.1, baseVar: 0.3, span: 0.25, aspect: 7, drift: 0.55, calm: 0.55, full: 0.88 },
+  { name: "mid kumogata banks", cells: 11, base: 0.022, baseVar: 0.022, span: 0.31, aspect: 6, drift: 1, calm: 0.45, full: 0.92 },
 ] as const;
+/** uWbDetail above which the high scrolls (and the mackerel scales, the interior lobe keylines) print: High only. */
+export const CLOUD_HIGH_DETAIL = 0.75;
+/** The most crown lobes a bank holds (3 + a hashed 0..2). */
+export const CLOUD_LOBES = 5;
 /** A cloud eases in over this share of presence as cover rises (never a whole cloud switched on in one frame). */
 export const CLOUD_EASE = 0.14;
 /** Night cloud opacity: soft indigo-silver mist veils, never dark scratches. */
 export const CLOUD_NIGHT_ALPHA = 0.35;
 /** Cloud pigments (sRGB): cream-ivory crowns by day, indigo-silver veils by night. */
 export const CLOUD_TONES = { ivory: "#f6ecd6", nightSilver: "#b8c9e8" } as const;
+/** Autumn *urokogumo*: mackerel scales round the circle (an integer: seamless) and their rows' height ratio. */
+export const MACKEREL = { cells: 220, rows: 1.7, radius: 0.34 } as const;
 
 /** Cloud cell (0..cells-1) and position across it (0..1) at world azimuth `az`: seamless round the circle. */
 export function cloudCell(az: number, drift: number, cells: number): { cell: number; u: number } {
@@ -201,20 +268,44 @@ export function cloudCell(az: number, drift: number, cells: number): { cell: num
   return { cell: ((fl % cells) + cells) % cells, u: x - fl };
 }
 
+export interface KumogataLobe { x: number; y: number; r: number }
+
 /**
- * A cloud's crown height above its flat lower lip at `u` (0..1 across its cell): four full, overlapping rounded
- * scallops of unequal width and height (a sculpted ukiyo-e cloud, never a contrail), their spans jittered by
- * `jitter` / `size` (0..1); 0 at both cell edges. CPU mirror of the shader.
+ * A bank's crown lobes at the season-neutral shape (centre x across the cell from its middle, centre y above the
+ * shelf, radius; all rad) for a layer, the cell's hashes `j` (0..1: x, y lobe jitter, z lobe count) and the presence
+ * ease `fade` (0..1: a bank swells from a small wisp). CPU mirror of the shader's lobe loop; the season stretch is
+ * applied by kumogataSdf.
  */
-export function cloudCrown(u: number, h: number, jitter: number, size: number): number {
-  const sq = (x: number) => x * x;
-  const sh = jitter - 0.5;
-  const l1 = 1 - sq((u - 0.26 - 0.05 * sh) / 0.2);
-  const l2 = 1 - sq((u - 0.45 + 0.04 * sh) / (0.2 + 0.05 * size));
-  const l3 = 1 - sq((u - 0.62 - 0.04 * sh) / 0.18);
-  const l4 = 1 - sq((u - 0.78 + 0.03 * sh) / 0.13);
-  const r = (l: number) => Math.sqrt(Math.max(l, 0));
-  return Math.max(0.68 * r(l1), r(l2), 0.82 * r(l3), 0.5 * r(l4)) * h * (0.7 + 0.6 * size);
+export function kumogataLobes(layer: number, j: { x: number; y: number; z: number }, fade = 1): KumogataLobe[] {
+  const l = CLOUD_LAYERS[layer]!;
+  const cellRad = (2 * Math.PI) / l.cells;
+  const W = l.span * cellRad * (0.55 + 0.45 * fade);
+  const H = (2 * W) / l.aspect;
+  const n = 3 + Math.floor(j.z * 2.999);
+  const R = W / (0.62 * n + 0.6);
+  const fract = (v: number) => v - Math.floor(v);
+  const lobes: KumogataLobe[] = [];
+  for (let k = 0; k < n; k++) {
+    const t = k / (n - 1);
+    const r = R * (0.78 + 0.22 * Math.sin((Math.PI * (k + 0.5)) / n)) * (0.92 + 0.16 * fract(j.x * (k + 1) * 7.31 + j.y * 3.17));
+    lobes.push({ x: (2 * t - 1) * (W - 0.8 * R) + (fract(j.y * (k + 2) * 5.17) - 0.5) * 0.2 * R, y: H - R, r });
+  }
+  return lobes;
+}
+
+/**
+ * Signed distance (rad; > 0 inside) of a point (x across the bank's middle, y above its shelf) to a bank's outline,
+ * under the season `stretch` s: the neutral bank read at (x ÷ s, y × s), so it is s wider and s lower with its area
+ * kept exactly; each lobe's distance is divided by the stretch's gradient, so the edge stays one true pixel.
+ */
+export function kumogataSdf(x: number, y: number, lobes: readonly KumogataLobe[], stretch = 1): number {
+  const qx = x / stretch, qy = y * stretch;
+  let best = -Infinity;
+  for (const l of lobes) {
+    const dx = qx - l.x, dy = qy - l.y, dl = Math.max(Math.hypot(dx, dy), 1e-9);
+    best = Math.max(best, (l.r - dl) / Math.hypot(dx / dl / stretch, (dy / dl) * stretch));
+  }
+  return Math.min(best, y);
 }
 
 /** How far (0..1) a cloud whose cell hash is `hash` has eased in at a layer presence: CPU mirror of the shader. */
@@ -234,24 +325,55 @@ export function cloudPresence(layer: number, cover: number): number {
 
 /**
  * The three star magnitudes: world-cell scale (cells per radian, warped), share of cells holding a star, point radius
- * (px), brightness and pigment (sRGB). Sparse cream-gold firsts, crisp silver-white seconds, fine blue-silver dust.
+ * (px), brightness and pigment (sRGB). Sparse cream-gold firsts, crisp silver-white seconds, fine blue-silver dust
+ * (High only). P1-11: each star's point sits on the sky shell, so a lit cell always shows its star (the old 3D point
+ * printed ~1 in 7); the shares are thinned to keep the sky as quiet as before.
  */
 export const STAR_LAYERS = [
-  { scale: 38, share: 0.1, sizePx: 1.55, gain: 1.0, tint: "#ffe6b0" },
-  { scale: 92, share: 0.065, sizePx: 1.1, gain: 0.62, tint: "#e8eef6" },
-  { scale: 210, share: 0.05, sizePx: 0.8, gain: 0.3, tint: "#b8c9e8" },
+  { scale: 38, share: 0.03, sizePx: 1.55, gain: 1.0, tint: "#ffe6b0" },
+  { scale: 92, share: 0.028, sizePx: 1.1, gain: 0.62, tint: "#e8eef6" },
+  { scale: 210, share: 0.02, sizePx: 0.8, gain: 0.3, tint: "#b8c9e8" },
 ] as const;
-/** Night sky lift: the velvet Prussian-indigo zenith floor and the celadon-indigo horizon mist (sRGB). */
-export const NIGHT_SKY = { velvet: "#0d1d44", mist: "#3e7a86" } as const;
+/** Brightest first-magnitude star before the rung (its pigment × gain): the dome scales every star by rung ÷ this. */
+export const STAR_PEAK = lumaOf(STAR_LAYERS[0].tint) * STAR_LAYERS[0].gain;
+/**
+ * P1-11 High-only celestial extras (world-fixed, deg: azimuth east of north, elevation): *Subaru* (the Pleiades, 2.2×
+ * like the hero moon, NW over the Waterline's left sky) and Canopus, low in the south as Alexandria saw it (~6° at
+ * its culmination: Posidonius measured the Earth by it). Gains are shares of the first-magnitude peak; never
+ * constellation lines, never meteors.
+ */
+export const SUBARU = {
+  azDeg: -38, elDeg: 17, scale: 2.2, sizePx: 1.15, tint: "#dfe8f4",
+  // Alcyone, Atlas, Electra, Maia, Merope, Taygeta, Pleione: (east, north) arcmin from Alcyone, and the rung share
+  stars: [[0, 0, 0.8], [22.8, -3, 0.6], [-35.8, 1, 0.6], [-22.8, 16, 0.55], [-16, -9, 0.5], [-31.3, 22, 0.45], [23.3, 9, 0.35]],
+} as const;
+export const CANOPUS = { azDeg: 180, elDeg: 6, sizePx: 1.6, gain: 0.9, tint: "#f6eedc" } as const;
+/** The Milky Way's faint silver core lane over the indigo band (High only), and its gain. */
+export const MILKY_SILVER = { tint: "#d4dcea", gain: 0.012 } as const;
+/**
+ * Night sky lift: the velvet Prussian-indigo zenith floor and the celadon-indigo horizon mist (sRGB). P1-07: the mist
+ * is a soft indigo-celadon close to the night horizon (#1b3f66), no longer the cyan-teal #3e7a86 that re-lit the
+ * retired #2175a1 bar.
+ */
+export const NIGHT_SKY = { velvet: "#0d1d44", mist: "#2f5878" } as const;
 /** The night horizon mist in linear light (the fragment's WB_SKY_MIST), for the CPU horizon-haze mirror. */
 const SKY_MIST_LINEAR = new THREE.Color().setRGB(...linearOf(NIGHT_SKY.mist));
 /** GLSL smoothstep(e0, e1, x) (argument order as in the shaders). */
 const glslSmooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
+/**
+ * P1-09 falling snow (uSnow, the weather's W.uPrecip.y) never draws rain or wet-rain shading: it takes the rain's share
+ * away (rain ← rain × (1 − snowK)) and greys the sky toward a quiet cool pearl *yukizora* (desaturated `keep`, cool
+ * `tint`, up to `mix` of the way).
+ */
+export const YUKIZORA = { snow: [0.02, 0.35], keep: 0.4, mix: 0.45, tint: [0.97, 1.0, 1.05] } as const;
+/** CPU mirror of the dome's snow share (0..1) from the snow intensity. */
+export function snowSkyK(snow: number): number { return glslSmooth(YUKIZORA.snow[0], YUKIZORA.snow[1], snow); }
+
 /** Every decorative sky pigment (for the One Scarlet firewall tests). */
 export const SKY_DECORATIVE_HEXES: readonly string[] = [
-  ...Object.values(SUN_DISC_RAMP), MOON_AUREOLE, ...Object.values(CLOUD_TONES), ...STAR_LAYERS.map((l) => l.tint),
-  ...Object.values(NIGHT_SKY), ...WASHES.map((w) => w.tint),
+  ...Object.values(SUN_DISC_RAMP), MOON_AUREOLE, MOON_TINT, EARTHSHINE.tint, ...Object.values(CLOUD_TONES), ...STAR_LAYERS.map((l) => l.tint),
+  SUBARU.tint, CANOPUS.tint, MILKY_SILVER.tint, ...Object.values(NIGHT_SKY), ...WASHES.map((w) => w.tint),
 ];
 
 /**
@@ -263,8 +385,14 @@ export const STORM_TIERS = [0.016, 0.058, 0.104, 0.17] as const;
 export const STORM_HEAVY = 0.65;
 /** How far the mist horizon deepens toward the slate under a full heavy storm. */
 export const STORM_MIST_SLATE = 0.42;
-/** Rain needles show above this rain share, or above this storm grade (DEWS WARNING+ squalls). */
-export const RAIN_NEEDLES = { rain: 0.15, storm: 0.55 } as const;
+/**
+ * P1-09 the sky's rain: soft *murasame* curtains hanging from the decks show above this RAIN share only (never the
+ * storm grade, so a snow storm draws none). The old periodic comb-teeth needles are retired: the drops themselves are
+ * the weather's full-height Hiroshige rain sheets (weather/precip.ts). `cells` curtains round the circle (an integer:
+ * seamless), leaning `slant` rad of azimuth per rad of elevation, reaching `top` rad above the horizon at `gain`.
+ */
+export const RAIN_NEEDLES = { rain: 0.15 } as const;
+export const RAIN_CURTAINS = { cells: 60, slant: 0.12, top: 0.3, gain: 0.45 } as const;
 
 /** CPU mirror of the storm sky's coverage: 0 in fair weather, rising with the storm grade (the veil's alpha). */
 export function stormSkyCover(storm: number): number {
@@ -304,24 +432,23 @@ vec4 wbStormSky(float az, float el, float storm, float rain, float t, vec3 ink, 
     vec3 deck = mix(mix(slate * 1.18, slate, fi / 3.0), mix(slate, ink, 0.48 + 0.17 * fi), pow(within, 0.7));
     // a thin luminous break just under the lip, broken along the azimuth
     float under = lip - el;
-    float gap = step(0.0, under) * (1.0 - smoothstep(aa, aa + 0.0045, under)) * step(0.38, fract(a * (1.0 + fi) * 0.4775 + fi * 0.37));
-    c = mix(c, silver, gap * open * 0.55);
+    // (a soft luminous band, never a hairline silver wire)
+    float gap = step(0.0, under) * (1.0 - smoothstep(aa, aa + 0.018, under)) * step(0.38, fract(a * (1.0 + fi) * 0.4775 + fi * 0.37));
+    c = mix(c, silver, gap * open * 0.4);
     c = mix(c, deck, m);
   }
   // the soft mist horizon: decks, distant peaks and sea dissolve smoothly without a pale bar
   float mistK = 1.0 - smoothstep(-0.006, 0.042, el);
   c = mix(c, mix(slate * 0.88, hMist, 0.45), mistK * 0.46);
-  // delicate etched diagonal rain needles: razor lines, broken into dashes, falling
-  float rainK = max(smoothstep(${RAIN_NEEDLES.rain.toFixed(2)}, 0.5, rain), smoothstep(${RAIN_NEEDLES.storm.toFixed(2)}, 0.85, s));
+  // soft murasame rain curtains (rain only: snow never draws rain): non-periodic hashed sheets round the circle,
+  // leaning with the fall, hanging from the decks and dissolving into the mist horizon (0 at el 0: no line there)
+  float rainK = smoothstep(${RAIN_NEEDLES.rain.toFixed(2)}, 0.5, rain);
   if (rainK > 0.001) {
-    float qd = az * 260.0 + el * 95.0 + t * 2.2;
-    float w = fwidth(qd) + 1e-4;
-    float needle = 1.0 - smoothstep(0.3 * w, 1.05 * w, abs(fract(qd) - 0.5));
-    float cell = floor(qd);
-    float dash = step(0.5, wbStormHash(cell + floor(el * 70.0 + wbStormHash(cell) * 5.0) * 0.37));
-    float ground = smoothstep(0.35, 0.85, wbLuma(c) / max(wbLuma(mist), 1e-4));
-    vec3 needleCol = mix(silver, mix(ink, slate, 0.3), ground);
-    c = mix(c, needleCol, needle * dash * rainK * 0.42 * (1.0 - 0.6 * mistK));
+    float cu = (az + el * ${f(RAIN_CURTAINS.slant)} + t * 0.0009) * ${f(RAIN_CURTAINS.cells / (2 * Math.PI))};
+    float ci = floor(cu), cf = fract(cu);
+    float sheet = mix(wbStormHash(mod(ci, ${RAIN_CURTAINS.cells.toFixed(1)}) + 3.1), wbStormHash(mod(ci + 1.0, ${RAIN_CURTAINS.cells.toFixed(1)}) + 3.1), cf * cf * (3.0 - 2.0 * cf));
+    sheet = smoothstep(0.45, 0.9, sheet) * smoothstep(0.0, 0.05, el) * (1.0 - smoothstep(0.1, ${f(RAIN_CURTAINS.top)}, el));
+    c = mix(c, mix(c, slate * 0.82, 0.6), sheet * rainK * ${f(RAIN_CURTAINS.gain)});
   }
   float cover = smoothstep(0.08, 0.5, s);
   return vec4(c, cover);
@@ -411,6 +538,14 @@ void main() { vNdc = position.xy; gl_Position = vec4(position.xy, 1.0, 1.0); }
 const L = (hex: string) => vec3Of(linearOf(hex));
 const CL = CLOUD_LAYERS, SL = STAR_LAYERS;
 
+/** World directions of the Subaru members (arcmin east / north of Alcyone × SUBARU.scale): the shader's const table. */
+export function subaruDirs(): THREE.Vector3[] {
+  const az0 = SUBARU.azDeg * D2R_SKY, el0 = SUBARU.elDeg * D2R_SKY;
+  return SUBARU.stars.map(([e, n]) => skyDir(az0 + ((e / 60) * SUBARU.scale * D2R_SKY) / Math.cos(el0), el0 + (n / 60) * SUBARU.scale * D2R_SKY));
+}
+/** Canopus's world direction (low in the south). */
+export function canopusDir(): THREE.Vector3 { return skyDir(CANOPUS.azDeg * D2R_SKY, CANOPUS.elDeg * D2R_SKY); }
+
 export const WOODBLOCK_SKY_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 #ifndef HB_LITE
@@ -424,8 +559,13 @@ uniform vec4 uSun;      // vis, radius rad, -, -
 uniform vec4 uMoon;     // vis, radius rad, illum 0..1, waxing ±1
 uniform vec4 uWeather;  // storm, rain, lightning, flash azimuth (rad)
 uniform vec4 uCloud;    // cover 0..1, drift (rad), high-band presence, mid-cloud presence
+uniform vec4 uSeasonSky; // P1-08 season shape only: mid stretch, high stretch, autumn mackerel, winter share
 uniform float uNight, uTime, uSaddleAz, uWbExposure, uStars, uBand;
+uniform float uSnow;     // P1-09 snow intensity (the weather's W.uPrecip.y): never rain over a snowfall
 uniform float uSunY;     // the physical sun's height (uSunDir is the painted solar path's direction)
+uniform float uWbDetail;    // tier detail: 0 Low, 0.5 Medium, 1 High (uniform gating, zero #defines)
+uniform float uWbLadderRef; // the finished beacon B (Law 4 rungs are shares of it)
+uniform vec3 uWbHorizonHaze; // P1-07 One Horizon: the air the sea's far fade, the surfaces and the fog all read
 uniform vec3 uZenith, uHorizon, uHaze, uInkShadow, uCoolShadow, uPaper, uSunTint, uSea;
 uniform vec3 uSunHi, uSunCore, uSunEdge, uSunRim, uMoonCol, uStormZen, uStormHor;
 ${WB_INK_GLSL}
@@ -435,11 +575,21 @@ ${WB_STAR_BAND_GLSL}
 const vec3 WB_SKY_VELVET = ${L(NIGHT_SKY.velvet)};
 const vec3 WB_SKY_MIST = ${L(NIGHT_SKY.mist)};
 const vec3 WB_MOON_AUREOLE = ${L(MOON_AUREOLE)};
+const vec3 WB_EARTHSHINE = ${L(EARTHSHINE.tint)};
 const vec3 WB_CLOUD_IVORY = ${L(CLOUD_TONES.ivory)};
 const vec3 WB_CLOUD_SILVER = ${L(CLOUD_TONES.nightSilver)};
 const vec3 WB_STAR_TINT0 = ${L(SL[0].tint)};
 const vec3 WB_STAR_TINT1 = ${L(SL[1].tint)};
 const vec3 WB_STAR_TINT2 = ${L(SL[2].tint)};
+const vec3 WB_YUKI_TINT = ${vec3Of(YUKIZORA.tint)};
+#ifndef HB_LITE
+const vec3 WB_SUBARU[7] = vec3[7](${subaruDirs().map(vec3Of).join(", ")});
+const float WB_SUBARU_K[7] = float[7](${SUBARU.stars.map((s) => f(s[2])).join(", ")});
+const vec3 WB_SUBARU_TINT = ${L(SUBARU.tint)};
+const vec3 WB_CANOPUS = ${vec3Of(canopusDir())};
+const vec3 WB_CANOPUS_TINT = ${L(CANOPUS.tint)};
+const vec3 WB_MILKY_SILVER = ${L(MILKY_SILVER.tint)};
+#endif
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 vec3 hash33(vec3 p) {
   p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -451,6 +601,10 @@ float wrapA(float a) { return atan(sin(a), cos(a)); }
 // periodic ridge noise in azimuth (integer harmonics: seamless around the full circle)
 float ridge(float az, float seed) {
   return 0.5 * sin(3.0 * az + seed) + 0.27 * sin(7.0 * az + 1.7 * seed) + 0.15 * sin(13.0 * az + 2.9 * seed) + 0.08 * sin(29.0 * az + 4.1 * seed);
+}
+// P1-07 ridged crags: 1 - |sin| harmonics (sharp spires, rounded cols; integer harmonics: seamless), zero-mean
+float crag(float az, float seed) {
+  return 0.55 * (1.0 - abs(sin(5.0 * az + seed))) + 0.3 * (1.0 - abs(sin(11.0 * az + 1.3 * seed))) + 0.15 * (1.0 - abs(sin(23.0 * az + 2.1 * seed))) - ${f(CRAG_MEAN)};
 }
 float lobe(float d, float h, float wIn, float wOut, bool westward) {
   float w = (westward ? d < 0.0 : d > 0.0) ? wOut : wIn;
@@ -466,48 +620,75 @@ float twinPeak(float a) {
 }
 // full height toward the saddle, the soft coastal ridges' share opposite it (seamless: one cosine harmonic)
 float ridgeEnvelope(float az) { return ${f(COASTAL_RIDGE)} + ${f(1 - COASTAL_RIDGE)} * (0.5 + 0.5 * cos(az - uSaddleAz)); }
-// a hard-edged print silhouette (one pixel of anti-aliasing at its crest)
-float wash(float el, float top, out float body) {
-  float aa = fwidth(el) * 1.2 + 1e-5;
+// a hard-edged print silhouette: one pixel of anti-aliasing at its crest (aa from the hoisted fwidth(el): every
+// derivative stays in uniform control flow, outside the range loop)
+float wash(float el, float top, float aa, out float body) {
   float m = 1.0 - smoothstep(top - aa, top + aa, el);
   body = clamp((top - el) / max(top + 0.02, 1e-3), 0.0, 1.0);
   return m;
 }
-// one star magnitude: domain-warped, jittered world cells (the lattice bends, so no row or grid ever reads)
+// one star magnitude: domain-warped, jittered world cells (the lattice bends, so no row or grid ever reads). P1-11:
+// the cell's star point is projected onto the warped sky shell (|q|), so every lit cell can show its star, and only a
+// star whose whole disc lies inside its own cell prints (never a half disc clipped by a cell wall)
 float wbStarLayer(vec3 dir, float scale, float share, float seed, float sizePx, float pxDir, out float h) {
   vec3 q = dir * scale + 0.45 * sin(dir.yzx * (scale * 0.17) + seed);
   vec3 cell = floor(q);
   h = hash13(cell + seed);
-  vec3 sp = cell + 0.15 + 0.7 * hash33(cell + seed * 1.37);
-  float px = pxDir * scale;
-  return (1.0 - smoothstep(0.45 * sizePx * px, 1.25 * sizePx * px, length(q - sp))) * step(1.0 - share, h);
+  vec3 sp = normalize(cell + 0.15 + 0.7 * hash33(cell + seed * 1.37)) * length(q);
+  float px = pxDir * scale, rad = 1.25 * sizePx * px;
+  vec3 fp = sp - cell, gp = 1.0 - fp;
+  float inside = step(rad, min(min(min(fp.x, fp.y), fp.z), min(min(gp.x, gp.y), gp.z)));
+  return (1.0 - smoothstep(0.45 * sizePx * px, rad, length(q - sp))) * step(1.0 - share, h) * inside;
 }
-// one calligraphic cloud plane: integer cells round the circle (seamless at ±π), each a flat-bottomed cloud whose
-// crown is three unequal rounded scallops. x = coverage, y = height share above the flat lip, z = crown keyline.
-vec3 wbCloudLayer(float az, float el, float cells, float drift, float base, float baseVar, float h, float present, float seed) {
+// P1-08 one sculpted kumogata plane: integer cells round the circle (seamless at ±π), each a flat-bottomed Edo cloud
+// scroll of 3..5 round crown lobes (the middle fullest) cut by one flat shelf, built as a signed distance in radians
+// (aa = one pixel, no derivatives here). stretch: the season's width ×s / height ÷s, the neutral bank read at
+// (x ÷ s, y × s) so its area is kept exactly, each lobe's distance divided by that gradient. Returns x coverage,
+// y the lit share (each lobe lit from above and from the low sun's side sunL, bellies cool), z the sumi hairline under
+// the shelf, w the interior lobe keylines (only where an arc lies well inside the bank).
+vec4 wbKumogata(float az, float el, float cells, float drift, float base, float baseVar, float span, float aspect,
+                float present, float seed, float stretch, float aa, vec2 sunL, float scales) {
   float x = (az + drift) * (cells / 6.28318531);
   float fl = floor(x);
-  float u = x - fl;
   float cell = mod(fl, cells);
   vec3 r = hash33(vec3(cell * 7.13 + seed, seed * 3.7, cell + 11.0));
-  float sh = fract(r.x * 13.7) - 0.5;
-  float l1 = 1.0 - wbSq((u - 0.26 - 0.05 * sh) / 0.2);
-  float l2 = 1.0 - wbSq((u - 0.45 + 0.04 * sh) / (0.2 + 0.05 * r.z));
-  float l3 = 1.0 - wbSq((u - 0.62 - 0.04 * sh) / 0.18);
-  float l4 = 1.0 - wbSq((u - 0.78 + 0.03 * sh) / 0.13);
-  // presence eases each cloud in (it swells from a low wisp as cover rises): never a whole cloud switched on
+  vec3 j = hash33(vec3(cell * 3.31 + seed, cell + 5.0, seed * 1.9));
+  // presence eases each bank in (it swells from a small wisp as cover rises): never a whole cloud switched on
   float fade = smoothstep(r.x - ${f(CLOUD_EASE)}, r.x, present);
-  float crown = max(max(0.68 * sqrt(max(l1, 0.0)), sqrt(max(l2, 0.0))), max(0.82 * sqrt(max(l3, 0.0)), 0.5 * sqrt(max(l4, 0.0))))
-    * h * (0.7 + 0.6 * r.z) * (0.55 + 0.45 * fade);
-  float y = el - (base + baseVar * r.y);
-  float d = crown - y;
-  // by night the lip and crown soften into mist edges
-  float aaY = fwidth(el) + 1e-5 + uNight * 0.0025, aaD = fwidth(d) + 1e-5 + uNight * 0.004;
-  // feathered endpoints: where the crown thins under a few pixels (each end of the cloud, and between scallops where
-  // it falls to 0) the cloud melts away, so no faint hairline of lip ever prints along the bare cell
-  float tip = smoothstep(1.5 * aaY, 5.0 * aaY, crown);
-  float m = smoothstep(-aaY, aaY, y) * smoothstep(-aaD, aaD, d) * fade * tip;
-  return vec3(m, clamp(y / max(crown, 1e-4), 0.0, 1.0), 1.0 - smoothstep(aaD, 2.5 * aaD, d));
+  float cellRad = 6.28318531 / cells;
+  float W = span * cellRad * (0.55 + 0.45 * fade);
+  float H = 2.0 * W / aspect;
+  float n = 3.0 + floor(r.z * 2.999);
+  float R = W / (0.62 * n + 0.6);
+  vec2 p = vec2((x - fl - 0.5 - (j.z - 0.5) * 0.12) * cellRad, el - (base + baseVar * r.y));
+  vec2 q = vec2(p.x / stretch, p.y * stretch);
+  float best = -1.0, lines = 0.0;
+  vec2 nrm = vec2(0.0, 1.0);
+  for (int k = 0; k < ${CLOUD_LOBES}; k++) {
+    float fk = float(k);
+    if (fk >= n) break;
+    float rk = R * (0.78 + 0.22 * sin(3.14159265 * (fk + 0.5) / n)) * (0.92 + 0.16 * fract(j.x * (fk + 1.0) * 7.31 + j.y * 3.17));
+    vec2 c = vec2((2.0 * fk / (n - 1.0) - 1.0) * (W - 0.8 * R) + (fract(j.y * (fk + 2.0) * 5.17) - 0.5) * 0.2 * R, H - R);
+    vec2 d = q - c;
+    float dl = max(length(d), 1e-6);
+    vec2 g = vec2(d.x / stretch, d.y * stretch) / dl;
+    float gl = length(g);
+    float e = (rk - dl) / gl;
+    if (e > best) { best = e; nrm = g / gl; }
+    lines = max(lines, (1.0 - smoothstep(0.5 * aa, 1.5 * aa, abs(e))) * step(c.y, q.y));
+  }
+  float sdf = min(best, p.y);
+  float m = smoothstep(-aa, aa, sdf) * fade;
+  if (scales > 0.001) {
+    // autumn urokogumo: the high scrolls break into staggered mackerel scales (integer cells round the circle)
+    vec2 g = vec2((az + drift) * ${f(MACKEREL.cells / (2 * Math.PI))}, el * ${f((MACKEREL.cells * MACKEREL.rows) / (2 * Math.PI))});
+    g.x += 0.5 * mod(floor(g.y), 2.0);
+    float sa = aa * ${f(MACKEREL.cells / (2 * Math.PI))};
+    float sc = 1.0 - smoothstep(${f(MACKEREL.radius)} - sa, ${f(MACKEREL.radius)} + sa, length(fract(g) - 0.5));
+    m *= mix(1.0, 0.2 + 0.8 * sc, scales);
+  }
+  float lit = smoothstep(0.3, 0.7, 0.5 + 0.5 * dot(nrm, sunL) + 0.35 * (q.y / max(H, 1e-4) - 0.5));
+  return vec4(m, lit, 1.0 - smoothstep(0.8 * aa, 2.2 * aa, p.y), lines * step(2.0 * aa, sdf));
 }
 void main() {
   vec4 v = uInvProj * vec4(vNdc, 1.0, 1.0);
@@ -515,11 +696,17 @@ void main() {
   float az = atan(dir.x, -dir.z);
   float el = asin(clamp(dir.y, -1.0, 1.0));
   float pxDir = length(fwidth(dir)) + 1e-6;   // one pixel, in radians of world direction
+  float aaEl = fwidth(el) * 1.2 + 1e-5;       // the ranges' crest anti-aliasing (hoisted: uniform control flow)
   // the camera's own pitch (positive looking down): horizon, ranges and clouds dissolve toward the Atlas
   vec3 camFwd = -normalize(uCamWorld[2].xyz);
   float camPitch = asin(clamp(-camFwd.y, -1.0, 1.0));
   float horizonK = 1.0 - smoothstep(radians(${HORIZON_FADE_DEG[0].toFixed(1)}), radians(${HORIZON_FADE_DEG[1].toFixed(1)}), camPitch);
   float storm = uWeather.x, night = uNight, day = 1.0 - uNight, clearK = 1.0 - storm;
+  // P1-09: falling snow takes the rain's share, so a snowfall never prints rain curtains or wet-rain shading
+  float snowK = smoothstep(${f(YUKIZORA.snow[0])}, ${f(YUKIZORA.snow[1])}, uSnow);
+  float rain = uWeather.y * (1.0 - snowK);
+  // High-only extras (uWbDetail is a uniform: no #define, no divergent branch)
+  float hiK = step(${f(CLOUD_HIGH_DETAIL)}, uWbDetail);
   // the light clock: the low sun's warmth (dawn / dusk), and which side of the sky faces it
   float lowSun = (1.0 - smoothstep(0.06, 0.4, uSunY)) * smoothstep(-0.16, 0.0, uSunY) * day;
   vec2 sunH = normalize(uSunDir.xz + vec2(1e-5, 0.0)), dirH = normalize(dir.xz + vec2(1e-5, 0.0));
@@ -541,15 +728,20 @@ void main() {
   col = mix(col, mix(hor, uSunTint, 0.6), lowSun * side * side * (1.0 - smoothstep(0.0, mix(${f(SKY_GRADE.warm[0])}, ${f(SKY_GRADE.warm[1])}, passK), el)) * 0.5 * clearK);
   col = mix(col, mix(hor, WB_SKY_MIST, 0.55), night * exp(-wbSq(el / mix(0.075, 0.03, passK))) * 0.45 * clearK);
   col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, mix(${f(SKY_GRADE.haze[0])}, ${f(SKY_GRADE.haze[1])}, passK), el)) * 0.55 * horizonK);
-  // the bokashi star band: a wide soft Prussian-indigo arch on clear dark nights (world-locked, up and east)
+  // the bokashi star band (Ama-no-Gawa): a wide soft Prussian-indigo arch on clear dark nights (world-locked, up and
+  // east); on High a faint silver core lane rides it
   vec2 band = vec2(0.0);
   if (uBand > 0.001) {
     band = wbStarBand(dir, el) * uBand * clearK;
     col += WB_BAND_INDIGO * band.x * ${STAR_BAND_GAIN.toFixed(2)};
+#ifndef HB_LITE
+    col += WB_MILKY_SILVER * band.x * band.y * ${f(MILKY_SILVER.gain)} * hiK;
+#endif
   }
   vec3 md = normalize(uMoonDir);
   float moonD = acos(clamp(dot(dir, md), -1.0, 1.0));
   // three star magnitudes, clumped into soft star clouds, hushed round the moon's aureole
+  vec3 starCol = vec3(0.0);
   float starK = uStars * smoothstep(0.02, 0.12, el) * clearK * mix(1.0, smoothstep(uMoon.y * 2.0, uMoon.y * 8.0, moonD), uMoon.x);
   if (starK > 0.001) {
     float clump = 0.6 + 0.4 * sin(dot(dir, vec3(4.1, 2.3, -3.7)) + 1.3) * sin(dot(dir, vec3(-2.2, 5.3, 1.9)));
@@ -559,10 +751,21 @@ void main() {
     s = wbStarLayer(dir, ${f(SL[1].scale)}, ${f(SL[1].share)} * (0.7 + 0.6 * clump), 5.3, ${f(SL[1].sizePx)}, pxDir, h);
     stars += WB_STAR_TINT1 * s * ${f(SL[1].gain)} * (0.6 + 0.4 * fract(h * 57.3)) * (0.85 + 0.15 * sin(uTime * (1.7 + 2.9 * fract(h * 17.7)) + h * 63.0));
 #ifndef HB_LITE
-    s = wbStarLayer(dir, ${f(SL[2].scale)}, (${f(SL[2].share * 0.7)} + 0.06 * band.y) * clump, 9.1, ${f(SL[2].sizePx)}, pxDir, h);
-    stars += WB_STAR_TINT2 * s * ${f(SL[2].gain)} * (0.5 + 0.5 * fract(h * 57.3));
+    if (uWbDetail > ${f(CLOUD_HIGH_DETAIL)}) {
+      // High only: the fine dust (gathering in the band's core), Subaru and Canopus low in the south
+      s = wbStarLayer(dir, ${f(SL[2].scale)}, (${f(SL[2].share * 0.7)} + 0.03 * band.y) * clump, 9.1, ${f(SL[2].sizePx)}, pxDir, h);
+      stars += WB_STAR_TINT2 * s * ${f(SL[2].gain)} * (0.5 + 0.5 * fract(h * 57.3));
+      float sr = ${f(SUBARU.sizePx)} * pxDir;
+      for (int i = 0; i < 7; i++) stars += WB_SUBARU_TINT * WB_SUBARU_K[i] * (1.0 - smoothstep(0.45 * sr, 1.25 * sr, length(dir - WB_SUBARU[i])));
+      float cr = ${f(CANOPUS.sizePx)} * pxDir;
+      stars += WB_CANOPUS_TINT * ${f(CANOPUS.gain)} * (1.0 - smoothstep(0.45 * cr, 1.25 * cr, length(dir - WB_CANOPUS)));
+    }
 #endif
-    col += stars * starK;
+    // P1-11 Law 4: the first magnitudes print on the star rung (STAR_RUNG × the finished beacon), the rest below it,
+    // and no star pixel ever passes the rung over the sky behind it (always dimmer than the moon)
+    starCol = stars * (starK * ${f(STAR_RUNG / STAR_PEAK)} * uWbLadderRef);
+    starCol *= min(1.0, max(${f(STAR_RUNG)} * uWbLadderRef - wbLuma(col), 0.0) / max(wbLuma(starCol), 1e-5));
+    col += starCol;
   }
   // sun: a rayless graded apricot disc (highlight → core → edge → rim), paling into the veil under cover and storm
   if (uSun.x > 0.001) {
@@ -593,75 +796,98 @@ void main() {
       float aa = pxDir / r + 1e-4;
       float disc = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, rr);
       float term = (1.0 - 2.0 * uMoon.z) * sqrt(max(0.0, 1.0 - p.y * p.y));
-      float lit = smoothstep(term - 0.035, term + 0.035, p.x * uMoon.w);
-      // a soft maria wash on the lit face; the dark limb is additive earthshine over the sky and aureole behind it
-      // (never an opaque disc darker than the night it sits in)
+      float lit = smoothstep(term - 0.06, term + 0.06, p.x * uMoon.w);
+      // P1-11 the lit face on the moon rung (MOON_LIT_RUNG × the finished beacon: the pigment is the finished value),
+      // soft maria and a gentle limb darkening, both peaking at 1 so no pixel passes the rung
       float maria = 0.9 + 0.1 * sin(p.x * 5.1 + 1.3) * sin(p.y * 4.3 - 0.6);
-      vec3 dark = col + uMoonCol * 0.028;
-      col = mix(col, mix(dark, uMoonCol * maria, lit), disc * uMoon.x);
+      float limb = 0.82 + 0.18 * pow(max(1.0 - rr * rr, 0.0), 0.22);
+      vec3 litCol = uMoonCol * (maria * limb * min(1.0, ${f(MOON_LIT_RUNG)} * uWbLadderRef / max(wbLuma(uMoonCol), 1e-4)));
+      // the dark limb: the sky and aureole behind it (minus the stars it occludes) with a faint indigo earthshine,
+      // strongest on a thin crescent: never the opaque grey disc of old
+      vec3 dark = (col - starCol) * ${f(EARTHSHINE.keep)} + WB_EARTHSHINE * (${f(EARTHSHINE.base)} + ${f(EARTHSHINE.crescent)} * (1.0 - uMoon.z));
+      col = mix(col, mix(dark, litCol, lit), disc * uMoon.x);
     }
   }
-  // two planes of flat-bottomed scalloped clouds drifting in world azimuth: cream-ivory crowns with warm bokashi
-  // undersides by day and dusk, indigo-silver veils by night, slate under the storm
+  // P1-08 sculpted kumogata drifting in world azimuth: lit crowns warm ivory (taking the low sun's warmth at dawn and
+  // dusk), shaded bellies cool, a sumi hairline under the shelf; indigo-silver veils by night, slate under the storm;
+  // the winter share greys them toward pearl stratus (the season shapes the banks, never the cover)
   vec3 crownDay = mix(mix(uPaper, WB_CLOUD_IVORY, 0.4), hor, 0.18);
-  // the underside: a cool zenith-tinted bokashi by day, warming to apricot as the sun lowers
-  vec3 underDay = mix(mix(crownDay, mix(zen, hor, 0.55), 0.4), mix(uSunTint, hor, 0.35), 0.15 + 0.6 * lowSun);
+  crownDay = mix(crownDay, mix(uSunTint, uPaper, 0.35), 0.45 * lowSun);
+  vec3 bellyDay = mix(crownDay, mix(zen, uCoolShadow, 0.35), 0.4);
+  crownDay = mix(crownDay, vec3(wbLuma(crownDay)) * WB_YUKI_TINT, 0.3 * uSeasonSky.w);
+  bellyDay = mix(bellyDay, vec3(wbLuma(bellyDay)) * WB_YUKI_TINT, 0.3 * uSeasonSky.w);
   // night veils only ever lighten the sky (additive indigo-silver over the velvet zenith): never dark scratches
   vec3 crownNight = zen + WB_CLOUD_SILVER * (0.03 + 0.05 * uMoon.z * uMoon.x);
   vec3 underNight = zen + WB_CLOUD_SILVER * 0.014;
   vec3 sSlate = mix(uCoolShadow, uStormHor, 0.45);
   vec3 crown = mix(mix(crownDay, crownNight, night), mix(sSlate, hor, 0.3), storm);
-  vec3 under = mix(mix(underDay, underNight, night), mix(sSlate, uInkShadow, 0.4), storm);
+  vec3 under = mix(mix(bellyDay, underNight, night), mix(sSlate, uInkShadow, 0.4), storm);
   vec3 keyCol = mix(mix(crown, mix(zen, uCoolShadow, 0.5), 0.5), crownNight + WB_CLOUD_SILVER * 0.02, night * clearK);
   float cloudA = mix(0.94, ${f(CLOUD_NIGHT_ALPHA)}, night);
   // the low sun burns through the cloud that crosses it (fair weather only): the disc is never lost behind a lip
   float sunD = acos(clamp(dot(dir, normalize(uSunDir)), -1.0, 1.0));
   float sunGap = uSun.x * clearK * (1.0 - smoothstep(0.4, 0.85, uCloud.x)) * (1.0 - smoothstep(uSun.y * 1.1, uSun.y * 2.6, sunD));
   cloudA *= 1.0 - 0.8 * sunGap;
+  // each lobe is lit from above and from the low sun's side (the painted sun's azimuth against this bearing)
+  vec2 sunL = normalize(vec2(0.6 * lowSun * sin(atan(uSunDir.x, -uSunDir.z) - az), 1.0));
+  vec4 cl;
   vec3 cTone;
 #ifndef HB_LITE
-  vec3 cl = wbCloudLayer(az, el, ${f(CL[0].cells)}, uCloud.y * ${f(CL[0].drift)}, ${f(CL[0].base)}, ${f(CL[0].baseVar)}, ${f(CL[0].h)}, uCloud.z, 3.1);
-  cTone = mix(mix(under, crown, smoothstep(0.0, 0.75, cl.y)), keyCol, cl.z * 0.3);
-  cTone = mix(cTone, max(cTone, col), night * clearK);
-  col = mix(col, cTone, cl.x * cloudA * 0.9);
-#else
-  vec3 cl;
+  if (uWbDetail > ${f(CLOUD_HIGH_DETAIL)}) {
+    // High only: the high scrolls (autumn breaks them into urokogumo scales)
+    cl = wbKumogata(az, el, ${f(CL[0].cells)}, uCloud.y * ${f(CL[0].drift)}, ${f(CL[0].base)}, ${f(CL[0].baseVar)}, ${f(CL[0].span)}, ${f(CL[0].aspect)}, uCloud.z, 3.1, uSeasonSky.y, pxDir, sunL, uSeasonSky.z);
+    cTone = mix(mix(under, crown, cl.y), keyCol, max(cl.z * 0.3, cl.w * 0.25));
+    cTone = mix(cTone, max(cTone, col), night * clearK);
+    col = mix(col, cTone, cl.x * cloudA * 0.9);
+  }
 #endif
-  cl = wbCloudLayer(az, el, ${f(CL[1].cells)}, uCloud.y * ${f(CL[1].drift)}, ${f(CL[1].base)}, ${f(CL[1].baseVar)}, ${f(CL[1].h)}, uCloud.w, 7.9);
-  cTone = mix(mix(under, crown, smoothstep(0.0, 0.75, cl.y)), keyCol, cl.z * 0.45);
+  cl = wbKumogata(az, el, ${f(CL[1].cells)}, uCloud.y * ${f(CL[1].drift)}, ${f(CL[1].base)}, ${f(CL[1].baseVar)}, ${f(CL[1].span)}, ${f(CL[1].aspect)}, uCloud.w, 7.9, uSeasonSky.x, pxDir, sunL, 0.0);
+  cTone = mix(mix(under, crown, cl.y), keyCol, max(cl.z * 0.45, cl.w * 0.3 * hiK));
   cTone = mix(cTone, max(cTone, col), night * clearK);
   col = mix(col, cTone, cl.x * cloudA);
-  // DEWS aizuri-e storm sky: tiered Prussian-indigo / slate bokashi decks, mist horizon, etched rain needles
+  // DEWS aizuri-e storm sky: tiered Prussian-indigo / slate bokashi decks, mist horizon, soft rain curtains (rain only)
   // Painted BEFORE the distant mountain washes so silhouettes loom gently through the storm mist instead of disappearing behind a flat stripe
-  if (storm > 0.001 || uWeather.y > 0.001) {
+  if (storm > 0.001 || rain > 0.001) {
     vec3 sInk = mix(uInkShadow, uStormZen, 0.5), sMist = mix(uStormHor, uHaze, 0.55);
-    vec4 st = wbStormSky(az, el, storm, uWeather.y, uTime, sInk, sSlate, sMist);
-    col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, uWeather.y) * 0.35));
+    vec4 st = wbStormSky(az, el, storm, rain, uTime, sInk, sSlate, sMist);
+    col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, rain) * 0.35));
   }
-  // four receding ink-wash ranges round the whole horizon (far parchment carrying the twin sanctuary peak → pale
-  // celadon → misty violet-slate → deep Prussian-indigo coastal ridges): crisp crests, a sunlit ridgeline at low sun,
-  // and a mist bokashi at each range's foot
-  float dists[4], hs[4], amps[4], airs[4], inks[4];
+  // P1-09 falling snow: a quiet cool pearl yukizora (greyed and softened, never wet-rain shading)
+  if (snowK > 0.001) col = mix(col, mix(vec3(wbLuma(col)), col, ${f(YUKIZORA.keep)}) * WB_YUKI_TINT, snowK * ${f(YUKIZORA.mix)});
+  // P1-07 four receding craggy shakkei ranges round the whole horizon (far parchment carrying the twin sanctuary
+  // peak → pale celadon → misty violet-slate → deep Prussian-indigo coastal ridges): crisp crests, a sunlit ridgeline
+  // at low sun, winter snow on the far summits, and a valley mist that dissolves each foot into the ONE horizon haze
+  float dists[4], hs[4], amps[4], airs[4], inks[4], crags[4], mists[4];
   vec3 tints[4];
-${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps[${i}] = ${f(w.amp)}; airs[${i}] = ${f(w.air)}; inks[${i}] = ${f(w.ink)}; tints[${i}] = ${L(w.tint)};`).join("\n")}
+${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps[${i}] = ${f(w.amp)}; airs[${i}] = ${f(w.air)}; inks[${i}] = ${f(w.ink)}; crags[${i}] = ${f(w.crag)}; mists[${i}] = ${f(w.mist)}; tints[${i}] = ${L(w.tint)};`).join("\n")}
   vec2 lateral = vec2(cos(az), sin(az));
-  vec3 footMistCol = mix(hor, uHaze, 0.5);
+  float cragK = clamp(uWbDetail, 0.0, 1.0);
   for (int i = 0; i < 4; i++) {
+    // Low: a crisp two-plane print, the far and the near range only (a uniform skip)
+    if (uWbDetail < ${f(LOW_RANGES_DETAIL)} && (i == 1 || i == 2)) continue;
     float fi = float(i);
     float shift = dot(uCam.xz, lateral) / dists[i];
     // the far range keeps its true parallax; nearer feet ride toward the perceived horizon (RANGE_HORIZON_ANCHOR)
     float elI = el + mix(uCam.y / dists[i], uCam.y / dists[0], i == 0 ? 0.0 : ${f(RANGE_HORIZON_ANCHOR)});
-    float top = (hs[i] + amps[i] * ridge(az + shift, fi * 2.7 + 1.0)) * ridgeEnvelope(az + shift);
+    float seed = fi * 2.7 + 1.0;
+    float top = (hs[i] + amps[i] * (ridge(az + shift, seed) + crags[i] * cragK * crag(az + shift, seed))) * ridgeEnvelope(az + shift);
     if (i == 0) top = max(top, twinPeak(wrapA(az + shift - uSaddleAz)));
     float body;
-    float m = wash(elI, top, body);
+    float m = wash(elI, top, aaEl, body);
     vec3 c = mix(mix(uCoolShadow, hor, airs[i]) * wbHue(tints[i], 0.55), uInkShadow, inks[i]);
     if (i == 0) c = mix(c, mix(uCoolShadow, uInkShadow, 0.2), 0.25 * smoothstep(0.03, 0.06, top) * body);
     float rim = 1.0 - smoothstep(0.0, 0.0035 + 0.001 * fi, top - elI);
     c = mix(c, mix(c, uSunTint, 0.7), rim * lowSun * (0.35 + 0.65 * side) * (1.0 - 0.2 * fi) * clearK);
-    // the foot mist is a bokashi that keeps grading below the range's own horizon (never a flat band)
-    float mist = 1.0 - smoothstep(-0.012, max(top, 0.004) * 0.75, elI);
-    c = mix(c, footMistCol, mist * (0.5 - 0.08 * fi));
+    // winter: snow above a ragged snowline on the far summits (decoration; the mood sets its value, so night snow
+    // is a pale indigo, dusk snow takes the gold)
+    if (i < 2) {
+      float snowLine = hs[i] * 1.2 + 0.0015 * sin(37.0 * (az + shift) + seed);
+      c = mix(c, mix(hor, uPaper, 0.5 * day), uSeasonSky.w * smoothstep(snowLine - 2.0 * aaEl, snowLine + 2.0 * aaEl, elI) * 0.7);
+    }
+    // valley mist: the range's foot dissolves fully into the ONE horizon haze (the sea's far fade and the fog print
+    // the same air), climbing a share of its crest; farther ranges stand in more air, every crest stays crisp ink
+    float valley = 1.0 - smoothstep(0.0, max(top, 0.004) * mists[i], elI);
+    c = mix(c, uWbHorizonHaze, valley * mix(0.55, 1.0, valley));
     // In storms the ridges recede into soft indigo mist silhouettes rather than vanishing behind a hard horizontal bar
     float ridgeAlpha = m * (1.0 - 0.52 * uWeather.x) * horizonK;
     col = mix(col, c, ridgeAlpha);
@@ -718,6 +944,10 @@ export interface WoodblockSkyState {
   stars: number;
   /** v3 bokashi star band strength (0..1: clear dark night, moon and season); 0 when omitted */
   band?: number | undefined;
+  /** P1-09 snow intensity (the weather's W.uPrecip.y): snow takes the rain's share and greys the sky; 0 when omitted */
+  snow?: number | undefined;
+  /** P1-08 live season shape (season-sky seasonSkyUniform: mid stretch, high stretch, mackerel, winter); neutral when omitted */
+  season?: readonly [number, number, number, number] | undefined;
   /** smoothed DEWS cloud cover (0..1) and the clouds' accumulated world-azimuth drift (rad); 0.3 / 0 when omitted */
   cover?: number | undefined;
   cloudDrift?: number | undefined;
@@ -733,6 +963,8 @@ export interface WoodblockSkyState {
   sunTint?: THREE.Color | undefined;
   sea?: THREE.Color | undefined;
 }
+
+const NEUTRAL_SEASON = [1, 1, 0, 0] as const;
 
 export class WoodblockSkyDome implements TierPreparationScope {
   readonly mesh: THREE.Mesh;
@@ -759,8 +991,10 @@ export class WoodblockSkyDome implements TierPreparationScope {
         uSun: { value: new THREE.Vector4(0, SUN_RADIUS, 0, 0) }, uMoon: { value: new THREE.Vector4(0, MOON_RADIUS, 1, 1) },
         uWeather: { value: new THREE.Vector4() },
         uCloud: { value: new THREE.Vector4(0.3, 0, cloudPresence(0, 0.3), cloudPresence(1, 0.3)) },
+        uSeasonSky: { value: new THREE.Vector4(1, 1, 0, 0) }, uSnow: { value: 0 },
         uNight: { value: 0 }, uTime: { value: 0 }, uSunY: { value: 0.3 }, uSaddleAz: { value: saddleAzRad }, uStars: { value: 0 }, uBand: { value: 0 },
         uWbExposure: woodblockGlobals.uWbExposure, uAizuriSat: woodblockGlobals.uAizuriSat,
+        uWbDetail: woodblockGlobals.uWbDetail, uWbLadderRef: woodblockGlobals.uWbLadderRef, uWbHorizonHaze: woodblockGlobals.uWbHorizonHaze,
         uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uHaze: { value: new THREE.Color() },
         uInkShadow: { value: new THREE.Color(WOODBLOCK_TOKENS.inkKeyline) }, uCoolShadow: { value: new THREE.Color(WOODBLOCK_TOKENS.slateRoofDeep) },
         uPaper: { value: new THREE.Color(noon.paperHighlight) }, uSunTint: { value: new THREE.Color(noon.sunPlaneTint) },
@@ -768,7 +1002,7 @@ export class WoodblockSkyDome implements TierPreparationScope {
         uSunHi: { value: new THREE.Color(SUN_DISC_RAMP.highlight) },
         uSunCore: { value: new THREE.Color(WOODBLOCK_TOKENS.sunDiscCore) }, uSunEdge: { value: new THREE.Color(WOODBLOCK_TOKENS.sunDiscEdge) },
         uSunRim: { value: new THREE.Color(SUN_DISC_RAMP.rim) },
-        uMoonCol: { value: new THREE.Color("#f3ead2") },
+        uMoonCol: { value: new THREE.Color(MOON_TINT) },
         uStormZen: { value: new THREE.Color("#0f1f30") }, uStormHor: { value: new THREE.Color("#475f6e") },
       },
       depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, side: THREE.DoubleSide,
@@ -831,6 +1065,9 @@ export class WoodblockSkyDome implements TierPreparationScope {
     u.uNight.value = s.night;
     u.uStars.value = s.stars;
     u.uBand.value = s.band ?? 0;
+    u.uSnow.value = s.snow ?? 0;
+    const season = s.season ?? NEUTRAL_SEASON;
+    (u.uSeasonSky.value as THREE.Vector4).set(season[0], season[1], season[2], season[3]);
     u.uTime.value = s.time;
     (u.uZenith.value as THREE.Color).copy(s.zenith);
     (u.uHorizon.value as THREE.Color).copy(s.horizon);
@@ -843,16 +1080,18 @@ export class WoodblockSkyDome implements TierPreparationScope {
   }
 
   /**
-   * D3-04 one horizon: the linear pigment this dome prints at the horizon (elevation 0, before its aizuri-e) for the
-   * uniforms of the last update() and a camera pitch (rad, + looking down): the hand-wiped grade's foot, the paper
-   * wipe, the night mist, the haze band, the storm sky's mist horizon and the Atlas dissolve, as WOODBLOCK_SKY_FRAG
-   * mixes them (the sun-side warmth, clouds, ranges and the strike's glow are local, not the air). SkySystem publishes
-   * it as the surfaces' and the sea's one horizon haze.
+   * D3-04 / P1-07 one horizon: the linear pigment this dome prints at the horizon (elevation 0, before its aizuri-e)
+   * for the uniforms of the last update() and a camera pitch (rad, + looking down): the hand-wiped grade's foot, the
+   * paper wipe, the night mist, the haze band, the storm sky's mist horizon (rain only: snow takes the rain's share),
+   * the snow's pearl yukizora and the Atlas dissolve, as WOODBLOCK_SKY_FRAG mixes them (the sun-side warmth, clouds and
+   * the strike's glow are local, not the air). SkySystem publishes it as woodblockGlobals.uWbHorizonHaze: the
+   * surfaces' and the sea's one horizon haze, and the air every range's valley mist dissolves into.
    */
   horizonHaze(out: THREE.Color, pitchRad = 0): THREE.Color {
     const u = this.material.uniforms;
     const w = u.uWeather.value as THREE.Vector4;
-    const storm = w.x, rain = w.y, night = u.uNight.value as number, day = 1 - night, clearK = 1 - storm;
+    const snowK = snowSkyK(u.uSnow.value as number);
+    const storm = w.x, rain = w.y * (1 - snowK), night = u.uNight.value as number, day = 1 - night, clearK = 1 - storm;
     const c = (k: string) => u[k]!.value as THREE.Color;
     const hor = this.hzHor.copy(c("uHorizon")).lerp(c("uStormHor"), storm);
     const haze = c("uHaze");
@@ -873,6 +1112,11 @@ export class WoodblockSkyDome implements TierPreparationScope {
       const mistK = 1 - glslSmooth(-0.006, 0.042, 0);
       st.lerp(this.hzDeck.copy(slate).multiplyScalar(0.88).lerp(hMist, 0.45), mistK * 0.46);
       out.lerp(st, Math.max(glslSmooth(0.08, 0.5, s), glslSmooth(0.15, 0.5, rain) * 0.35));
+    }
+    if (snowK > 0.001) {
+      // the pearl yukizora: mix(vec3(luma), col, keep) × tint, snowK × mix of the way
+      const y = LUMA_REC709[0] * out.r + LUMA_REC709[1] * out.g + LUMA_REC709[2] * out.b, k = YUKIZORA.keep, [tr, tg, tb] = YUKIZORA.tint;
+      out.lerp(t.setRGB((y + (out.r - y) * k) * tr, (y + (out.g - y) * k) * tg, (y + (out.b - y) * k) * tb), snowK * YUKIZORA.mix);
     }
     // the Floating Atlas dissolve toward the deep sea tone
     return out.lerp(t.copy(c("uSea")).lerp(hor, 0.18), 1 - horizonK);

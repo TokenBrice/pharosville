@@ -1,7 +1,7 @@
 import { sceneParams } from "../readings/scene-params";
 import { SkyCameraFrame } from "./camera-frame";
 import * as THREE from "three";
-import { styleCDirection } from "../engine/time-of-day";
+import { DAWN_DUSK_SUN_SPLIT, dawnDuskSunOffsetDeg, styleCDirection } from "../engine/time-of-day";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { extraEnabled } from "../engine/extras";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
@@ -16,6 +16,7 @@ import {
 } from "../season/calendar";
 import { sunElevationDeg, twilightWindow } from "./twilight";
 import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
+import { seasonSkyUniform } from "./season-sky";
 import type { LinearMood } from "../world/woodblock-materials";
 import type { HarbourLayout } from "../layout/types";
 
@@ -74,6 +75,8 @@ export interface SkyFront { coverFrom: number; coverTo: number; rainTo: number; 
 const stormOf = (cover: number) => THREE.MathUtils.smoothstep(cover, 0.38, 0.75);
 
 const D2R = Math.PI / 180;
+/** Season weights when no season service runs (spring, summer, autumn, winter). */
+const SUMMER = [0, 1, 0, 0] as const;
 /** The legacy card is gone; SkyCameraFrame.update only writes `mesh.visible`, so a sink keeps its horizon geometry live. */
 const NO_SKY_CARD = { visible: false } as unknown as THREE.Mesh;
 
@@ -106,23 +109,31 @@ export function domeMoonStationAz(layout: HarbourLayout | undefined): number | n
 
 /**
  * v3 dome: the painted solar path. The physical key light (W.uSunDir) stays true for shadows and the light clock; the
- * painted sun disc, its sea glint / liquid-gold ribbons and the god-ray anchor all share this one art-directed world
- * direction instead, so the low sun sets where the eye looks: in the open saddle beyond the twin peak's east flank
- * (north-north-east of the Pharos as the Passage frames it, well inside its ±28° field), sliding east → west across the
- * day (dawn at `dawnAzDeg`, dusk at `duskAzDeg`, world azimuth east of north) and descending through `lowEl`..`highEl`
- * rad: strictly above the horizon and the far ranges, and below the Passage's ~3.5° sky ceiling at golden dusk.
- * Like domeMoonStationAz it is a world-fixed station (it turns truthfully under the 360° orbit).
+ * painted sun disc, its sky glow, its sea glint / liquid-gold ribbons and the god-ray anchor all share this one
+ * art-directed world direction instead, so the low sun rises and sets where the eye looks. P1-05 dawn / dusk split
+ * (DAWN_DUSK_SUN_SPLIT, Wave 2 D6-A): it rises 30° east of the Pharos and sets 20° west of it as the fitted Heart
+ * home() frames the tower (`pharosAzDeg`: world azimuth east of north, fitPresetToAspect at 16:10, D5-A), sliding
+ * across the day with dawnDuskSunOffsetDeg(hour), so the morning and evening plates glow on opposite sides of the
+ * Pharos instead of mirroring into one picture; both stay inside the 16:10 Heart field (±28.2°). It descends through
+ * `lowEl`..`highEl` rad: strictly above the horizon and every range (crags included), and below the Passage's ~3.5°
+ * sky ceiling at golden dusk. Like domeMoonStationAz it is a world-fixed station (it turns truthfully under the
+ * 360° orbit).
  */
-export const DOME_SUN_PATH = { dawnAzDeg: 16, duskAzDeg: 12, lowEl: 0.027, highEl: 0.28, rise: 6, set: 19.85 } as const;
+export const DOME_SUN_PATH = { pharosAzDeg: -5.75, lowEl: 0.027, highEl: 0.28 } as const;
+/** The painted sun's world azimuth (deg east of north) at a light (keyframe) hour. */
+export function domeSunAzDeg(hour: number): number {
+  return DOME_SUN_PATH.pharosAzDeg + dawnDuskSunOffsetDeg(hour);
+}
 
 /** The painted sun's world direction at a light (keyframe) hour, given the physical sun's height (sunDir.y). */
 export function domeSunPaintedDir(hour: number, sunY: number, out = new THREE.Vector3()): THREE.Vector3 {
   const P = DOME_SUN_PATH;
-  const f = THREE.MathUtils.smoothstep(hour, P.rise, P.set);
-  const az = THREE.MathUtils.lerp(P.dawnAzDeg, P.duskAzDeg, f) * D2R;
+  const az = domeSunAzDeg(hour) * D2R;
   const el = THREE.MathUtils.lerp(P.lowEl, P.highEl, THREE.MathUtils.smoothstep(sunY, 0.16, 0.38));
   return out.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
 }
+/** The painted sun's day: it rises and sets with the dawn / dusk split's own hours. */
+export const DOME_SUN_DAY = { rise: DAWN_DUSK_SUN_SPLIT.rise, set: DAWN_DUSK_SUN_SPLIT.set } as const;
 
 /** Narrow (kakemono) frames: the moon stays this far (deg) inside the card's edge, yet never nearer the lantern than half the offset. */
 const MOON_EDGE_DEG = 2.6;
@@ -286,7 +297,9 @@ export class SkySystem implements WorldSystem {
     st.waxing = (ph.x < Math.PI) === (ph.y > 0);
     st.night = night;
     st.storm = storm;
+    // P1-09: the weather's rain and snow; the dome lets snow take the rain's share (never rain over a snowfall)
     st.rain = W.uPrecip.value.x;
+    st.snow = W.uPrecip.value.y;
     st.lightning = W.uLightning.value;
     st.flashAz = ctx.services.get("weather")?.flash.azimuth ?? 0;
     const clear = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.3);
@@ -294,10 +307,16 @@ export class SkySystem implements WorldSystem {
     st.band = this.bandK;
     st.cover = this.coverS;
     st.cloudDrift = this.domeCloudDrift;
+    // P1-08 the live season reshapes the banks (area kept), the autumn mackerel and the winter pearl / snow caps; how
+    // much cloud there is stays DEWS (the calm share comes from the cover, never the season)
+    const calm = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.55);
+    st.season = seasonSkyUniform(ctx.services.get("season")?.weights ?? SUMMER, calm);
     st.time = this.decorativeTime.value;
     st.zenith.copy(mood.skyZenith);
     st.horizon.copy(mood.skyHorizon);
-    st.haze.copy(mood.skyHorizon).lerp(mood.paperHighlight, 0.35);
+    // P1-07 one horizon: the paper lift is a day haze; by night the air stays the velvet indigo horizon (#1b3f66), never
+    // a warm-beige band between the sea and the ranges
+    st.haze.copy(mood.skyHorizon).lerp(mood.paperHighlight, 0.35 * (1 - night));
     st.ink = mood.inkShadow;
     st.cool = mood.coolShadow;
     st.paper = mood.paperHighlight;
@@ -325,7 +344,7 @@ export class SkySystem implements WorldSystem {
     const night = ctx.uniforms.uNight.value;
     const clear = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.3);
     const dark = THREE.MathUtils.smoothstep(night, 0.6, 0.95) * clear;
-    const w = ctx.services.get("season")?.weights ?? [0, 1, 0, 0];
+    const w = ctx.services.get("season")?.weights ?? SUMMER;
     const seasonK = 0.7 * w[0] + 1 * w[1] + 0.7 * w[2] + 0.45 * w[3];
     // clear moonlit nights keep a calm celestial whisper (0.24 floor); dark new-moon nights blaze at full richness
     const moonDim = THREE.MathUtils.lerp(1, 0.24, THREE.MathUtils.smoothstep(this.moonIllum, 0.15, 0.55));
