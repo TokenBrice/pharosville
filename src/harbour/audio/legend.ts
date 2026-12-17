@@ -3,7 +3,7 @@
  * Dependency-free so the overlay can import it without loading the audio runtime.
  */
 export const SOUND_SURF = "Surf follows sea state: the share of supply off peg, easing to stillness when unavailable.";
-export const SOUND_WEATHER = "Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A single bright glass-bronze harmonic marks stress easing, not depeg resolution.";
+export const SOUND_WEATHER = "Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A rising glass-bronze bloom marks stress easing, not depeg resolution.";
 export const SOUND_FOG = "The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data.";
 export const SOUND_PHAROS = "The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo.";
 export const SOUND_FLOW = "Mint and Burn ripples follow their displayed activity and stop when banked.";
