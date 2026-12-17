@@ -1080,27 +1080,38 @@ describe("offline mix gate: staged mix targets", () => {
     expect(target(p2Scenes(), "lamp-wave-cues")).toBeUndefined();
   });
 
-  it("passes the 8-scene deploy-gate set with storm and no missing-scene FAILs", () => {
+  it("passes the 12-scene p4-garden deploy-gate set with storm and no missing-scene FAILs", () => {
     expect(AUDIO_GATE_SCENES).toEqual([
-      "calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm", "storm-music",
+      "calm", "music-on", "music-alone", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
+      "storm", "storm-music", "first10s-with-music", "stroll-garden", "night-summer",
     ]);
+    const stereoBands = Object.fromEntries(["20-120", "250-500", "500-1k", "1k-2k", "2k-4k"]
+      .map((band) => [band, { corr: band === "20-120" ? 1 : 0.45, sm: null }]));
     const gateScenes: Record<string, MixRow> = {
-      calm: goodRow({ integrated: -33, fatigueShareDb: -16 }),
-      storm: goodRow({ integrated: -28, fatigueShareDb: -15 }),
+      calm: goodRow({ integrated: -39, fatigueShareDb: -24, perceptual: { bandsDb: { "60-120": -12, "2k-4k": -23 } } }),
+      storm: goodRow({ integrated: -31, fatigueShareDb: -25 }),
       "music-on": goodRow({
-        integrated: -23, flatness: 0.2, chromaInScale: 0.75, sirenCount: 0, ambienceSirenCount: 0,
-        stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 }, stems: { music: -25 },
+        integrated: -21, flatness: 0.01, sirenCount: 0, ambienceSirenCount: 0,
+        stemSnr: { integratedDiff: 17, activeDiff: 17, activeShare: 1 }, stems: { music: -22, air: -27 },
+        perceptual: { stereoBands, p90MinusP10: 6 },
+      }),
+      "music-alone": goodRow({
+        integrated: -21, flatness: 0.01, sirenCount: 0, ambienceSirenCount: 0,
+        perceptual: { bandsDb: { "60-120": -7, "120-250": -10 }, activeFlatness: 0.003, fracBelowP90_20: 0.01, attackRiseP99Db: 2.0 },
       }),
       "storm-music": goodRow({
-        integrated: -23, flatness: 0.2, chromaInScale: 0.75, sirenCount: 0, ambienceSirenCount: 0,
-        stems: { music: -28, ambience: -26 },
+        integrated: -25, flatness: 0.03, sirenCount: 0, ambienceSirenCount: 0,
+        stems: { music: -27, ambience: -33 },
       }),
-      unavailable: goodRow({ integrated: -33, sirenCount: 0, ambienceSirenCount: 0, stems: { music: -40 } }),
-      "stale-kento": goodRow({ integrated: -33, sirenCount: 0, ambienceSirenCount: 0, stems: { music: -40 } }),
-      "recovery-one-third": goodRow({ integrated: -33, sirenCount: 0, ambienceSirenCount: 0, oneThirdCount: 1 }),
-      "lamp-wave": goodRow({ integrated: -33, sirenCount: 0, ambienceSirenCount: 0, lampNoteCount: 6 }),
+      unavailable: goodRow({ integrated: -27, sirenCount: 0, ambienceSirenCount: 0, stems: { music: -28 } }),
+      "stale-kento": goodRow({ integrated: -27, sirenCount: 0, ambienceSirenCount: 0, stems: { music: -28 } }),
+      "recovery-one-third": goodRow({ integrated: -22, sirenCount: 0, ambienceSirenCount: 0, oneThirdCount: 1 }),
+      "lamp-wave": goodRow({ integrated: -22, sirenCount: 0, ambienceSirenCount: 0, lampNoteCount: 6 }),
+      "first10s-with-music": goodRow({ phrases: [2.25], stems: { music: -22 }, ambienceSirenCount: 0 }),
+      "stroll-garden": goodRow({ integrated: -39, perceptual: { bandsDb: { "60-120": -16, "2k-4k": -19 } } }),
+      "night-summer": goodRow({ integrated: -42 }),
     };
-    const targets = mixTargets(gateScenes, { stage: "p3-full", requiredScenes: AUDIO_GATE_SCENES });
+    const targets = mixTargets(gateScenes, { stage: "p4-garden", requiredScenes: AUDIO_GATE_SCENES });
     expect(targets.filter((t) => t.pass === false)).toEqual([]);
     expect(targets.filter((t) => t.id.endsWith("-missing"))).toEqual([]);
     expect(targets.find((t) => t.id === "storm-non-mute")?.pass).toBe(true);

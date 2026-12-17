@@ -183,9 +183,9 @@ opened) and keeps JSON/WAV/spectrogram evidence under `outputs/audio/`:
 | `npm run audio:capture` | run `scripts/audio/mix-report.mjs` (`--stage`, `--scenes`, `--wav`, `--snapshot`, `--audit`) |
 | `npm run audio:report` | render fixed-scale `summary.png`, spectrogram/band heatmap, `normalized.json` and `index.md` from a report |
 | `npm run audio:sim` | full 4 seeds × 8 h pure-Node score simulation (`scripts/audio/score-sim.mts`) |
-| `npm run audio:gate` | full 26-scene `p3-full` gate with snapshot verification |
+| `npm run audio:gate` | full 29-scene `p4-garden` gate with snapshot verification (pass `-- --hybrid` for Option C) |
 | `npm run audio:gate:p1` / `npm run audio:gate:p2` | stage-only ambience or music gates |
-| `npm run audio:audit` | `p3-full` audit with 32-bit float WAVs under `outputs/audio-review/audit` |
+| `npm run audio:audit` | `p4-garden` hybrid audit with 32-bit float WAVs under `outputs/audio-review/audit` |
 | `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build the `?worker&url` worklet spike and verify production headers/CSP |
 
 The offline probe renders through `OfflineAudioContext(10)`: five stereo pairs
@@ -206,8 +206,8 @@ with a 4 s parallel-Vitest guard) in `src/harbour/audio/mix-report.test.ts`,
 while `npm run audio:sim` runs the full 4 seeds × 8 h simulation in Node.
 
 **Deploy-gate audio arm.** `scripts/pharosville/validate-deploy-gate.mjs` runs
-the fast 1-seed audio gate (`mix-report.mjs --stage p3-full --scenes
-calm,music-on,unavailable,stale-kento,recovery-one-third,lamp-wave,storm,storm-music
+the fast 1-seed audio gate (`mix-report.mjs --stage p4-garden --hybrid --scenes
+calm,music-on,music-alone,unavailable,stale-kento,recovery-one-third,lamp-wave,storm,storm-music,first10s-with-music,stroll-garden,night-summer
 --out outputs/perf/deploy-gate/audio-gate.json`) inside its perf tripwire. It is
 scoped to audio changes (`hasAudioChanges(cwd)` checks the branch diff against
 `origin/main`/`main` and the working tree, failing closed to true when a

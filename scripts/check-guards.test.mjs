@@ -517,7 +517,8 @@ assert.match(deployGateSource, /"scripts\/audio\/mix-report\.mjs"/);
 assert.match(deployGateSource, /"audio-only": \{ type: "boolean" \}/);
 assert.match(deployGateSource, /audio: \{ type: "boolean" \}/);
 assert.deepEqual(AUDIO_GATE_SCENES, [
-  "calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm", "storm-music",
+  "calm", "music-on", "music-alone", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
+  "storm", "storm-music", "first10s-with-music", "stroll-garden", "night-summer",
 ]);
 
 // Audio changes are scoped: docs/UI-only diffs skip, audio-scoped paths gate; a non-git tree fails cleanly.

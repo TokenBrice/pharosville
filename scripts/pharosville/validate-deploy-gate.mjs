@@ -38,8 +38,11 @@ const PERF_TRIPWIRES = [
 
 /** Paths whose change can alter the harbour's sound: sources, audio-wired UI, smoke/perf scripts, Vite split, headers, budgets. */
 const AUDIO_CHANGE_PATTERN = /^(?:src\/harbour\/audio\/|scripts\/audio\/|vite\.config\.ts|public\/_headers|scripts\/bundle-budgets\.mjs|src\/harbour\/ui\/KeyList\.tsx|src\/harbour\/ui\/Slip\.tsx|src\/harbour\/ui\/CornerMark\.tsx|scripts\/harbour\/arrival-smoke\.mjs|scripts\/harbour\/links-smoke\.mjs|scripts\/perf\/soak-scenarios\.mjs)/;
-/** The fast 1-seed audio gate: the truth/ritual scenes plus calm, music-on, storm and storm-music. */
-export const AUDIO_GATE_SCENES = ["calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm", "storm-music"];
+/** The fast 1-seed p4-garden audio gate: truth/ritual scenes plus music, arrival, garden, night and storm. */
+export const AUDIO_GATE_SCENES = [
+  "calm", "music-on", "music-alone", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
+  "storm", "storm-music", "first10s-with-music", "stroll-garden", "night-summer",
+];
 
 /** A missing real GPU is not a pass, and must never be reported as one. */
 const PREVIEW_SKIP_EXIT_CODE = 78;
@@ -179,7 +182,8 @@ async function runAudioGate({ cwd, out, force = false }) {
   await mkdir(out, { recursive: true });
   const reportPath = resolve(out, "audio-gate.json");
   const code = await runPerfCommand(cwd, "scripts/audio/mix-report.mjs", [
-    "--stage", "p3-full",
+    "--stage", "p4-garden",
+    "--hybrid",
     "--scenes", AUDIO_GATE_SCENES.join(","),
     "--out", reportPath,
   ]);
