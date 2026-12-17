@@ -68,11 +68,33 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const soundButton = () => screen.getByLabelText("Sound");
+const caretButton = () => screen.getByLabelText("Sound options");
+const queryDialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Sound"]');
+
 async function openPopover() {
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-  await screen.findByRole("radiogroup", { name: "Sound mode" });
+  fireEvent.click(caretButton());
+  await screen.findByLabelText("Sound mode");
   return screen.getByRole("dialog", { name: "Sound" });
 }
+
+it("closes the Suspense loading shell on Escape without bubbling to a parent handler", async () => {
+  const parentKeyDown = vi.fn();
+  render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
+  const caret = caretButton();
+  fireEvent.click(caret);
+  const note = screen.getByText("Loading…");
+  const shell = note.closest<HTMLElement>("#hb-sound-popover")!;
+  expect(shell.getAttribute("role")).toBe("dialog");
+  expect(shell.getAttribute("tabindex")).toBe("-1");
+  shell.focus();
+  expect(document.activeElement).toBe(shell);
+  fireEvent.keyDown(shell, { key: "Escape" });
+  expect(queryDialog()).toBeNull();
+  expect(document.activeElement).toBe(caret);
+  expect(parentKeyDown).not.toHaveBeenCalled();
+  await act(async () => {});
+});
 
 it("shows the exact By ear contract on demand without starting sound or changing its preference", async () => {
   expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A rising glass-bronze bloom marks stress easing, not depeg resolution. The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data. The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo. Mint and Burn ripples follow their displayed activity and stop when banked. Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative. A distant temple bell marks a coin newly towed to Wreck Cove (at most once an hour, never for storm warnings); a soft high bell marks a wreck’s anniversary. Garden water, songbirds, crickets, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.");
@@ -116,7 +138,7 @@ it("opens on the checked mode, moves through all four modes live, and restores c
   fireEvent.keyDown(off, { key: "ArrowUp" });
   expect(harness.ctl.setMode).toHaveBeenLastCalledWith("ambience");
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   expect(document.activeElement).toBe(caret);
 });
 
@@ -192,7 +214,7 @@ it("the unavailable speaker retries the selected mode and the popover keeps Try 
 it.each(["music", "harbour-music"] as const)("only replaces the far wave with a note for audible %s", (mode) => {
   harness.ctl.snapshot = fresh({ mode, status: "playing" });
   render(<SoundToggle />);
-  const speaker = screen.getByRole("button", { name: "Sound" });
+  const speaker = soundButton();
   expect(speaker.querySelector(".hb-sound-note")).toBeTruthy();
   expect(speaker.querySelectorAll(".hb-sound-waves path")).toHaveLength(1);
   for (const patch of [{ musicFailed: true }, { volume: 0 }, { musicLoading: true }, { status: "paused" }] as const) {
@@ -206,7 +228,7 @@ it.each(["music", "harbour-music"] as const)("only replaces the far wave with a 
 it("reads the live controller status on speaker click instead of the rendered closure", () => {
   harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "starting" });
   render(<SoundToggle />);
-  const sound = screen.getByRole("button", { name: "Sound" });
+  const sound = soundButton();
   expect(sound.getAttribute("data-status")).toBe("starting");
   harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing" });
   fireEvent.click(sound);
@@ -218,36 +240,19 @@ it("reads the live controller status on speaker click instead of the rendered cl
 it("closes on Escape from the caret and speaker without bubbling to a parent handler", async () => {
   const parentKeyDown = vi.fn();
   render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
-  const caret = screen.getByRole("button", { name: "Sound options" });
-  const sound = screen.getByRole("button", { name: "Sound" });
+  const caret = caretButton();
+  const sound = soundButton();
   await openPopover();
   caret.focus();
   fireEvent.keyDown(caret, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   expect(document.activeElement).toBe(caret);
   expect(parentKeyDown).not.toHaveBeenCalled();
   await openPopover();
   fireEvent.keyDown(sound, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   expect(document.activeElement).toBe(caret);
   expect(parentKeyDown).not.toHaveBeenCalled();
-});
-
-it("closes the Suspense loading shell on Escape without bubbling to a parent handler", async () => {
-  const parentKeyDown = vi.fn();
-  render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
-  const caret = screen.getByRole("button", { name: "Sound options" });
-  fireEvent.click(caret);
-  const note = screen.getByText("Loading…");
-  const shell = note.closest<HTMLElement>("#hb-sound-popover")!;
-  expect(shell.getAttribute("tabindex")).toBe("-1");
-  shell.focus();
-  expect(document.activeElement).toBe(shell);
-  fireEvent.keyDown(shell, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
-  expect(document.activeElement).toBe(caret);
-  expect(parentKeyDown).not.toHaveBeenCalled();
-  await act(async () => {});
 });
 
 it("closes the ErrorBoundary fallback on Escape without bubbling and restores caret focus", async () => {
@@ -258,7 +263,7 @@ it("closes the ErrorBoundary fallback on Escape without bubbling and restores ca
     Object.defineProperty(bad, "balance", { get() { throw new Error("snapshot exploded"); } });
     harness.ctl.snapshot = bad;
     render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
-    const caret = screen.getByRole("button", { name: "Sound options" });
+    const caret = caretButton();
     fireEvent.click(caret);
     const note = await screen.findByText("Sound options could not load.");
     const shell = note.closest<HTMLElement>("#hb-sound-popover")!;
@@ -266,7 +271,7 @@ it("closes the ErrorBoundary fallback on Escape without bubbling and restores ca
     shell.focus();
     expect(document.activeElement).toBe(shell);
     fireEvent.keyDown(shell, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+    expect(queryDialog()).toBeNull();
     expect(document.activeElement).toBe(caret);
     expect(parentKeyDown).not.toHaveBeenCalled();
   } finally {
@@ -277,7 +282,7 @@ it("closes the ErrorBoundary fallback on Escape without bubbling and restores ca
 it("keeps focus inside the popover on keyboard retry and returns to the caret on Escape", async () => {
   harness.ctl.snapshot = fresh({ mode: "music", status: "unavailable" });
   render(<SoundToggle />);
-  const caret = screen.getByRole("button", { name: "Sound options" });
+  const caret = caretButton();
   const dialog = await openPopover();
   const retry = within(dialog).getByRole("button", { name: "Try sound again" });
   retry.focus();
@@ -288,7 +293,7 @@ it("keeps focus inside the popover on keyboard retry and returns to the caret on
   expect(document.activeElement).toBe(checked);
   expect(dialog.contains(document.activeElement)).toBe(true);
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   expect(document.activeElement).toBe(caret);
 });
 
@@ -319,14 +324,14 @@ it("emergency-mutes from the speaker whenever sound is playing, even if only the
   for (const s of [fresh({ mode: "harbour-music", status: "playing" }), fresh({ mode: "music", status: "playing", musicFailed: true })]) {
     harness.ctl.snapshot = s;
     const ui = render(<SoundToggle />);
-    const sound = screen.getByRole("button", { name: "Sound" });
+    const sound = soundButton();
     expect(sound.getAttribute("title")).toContain("(M)");
     await openPopover();
     fireEvent.click(sound);
     expect(harness.ctl.setMode).toHaveBeenCalledExactlyOnceWith("off");
     expect(harness.ctl.retry).not.toHaveBeenCalled();
     expect(harness.ctl.toggle).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+    expect(queryDialog()).toBeNull();
     ui.unmount();
     vi.clearAllMocks();
   }
@@ -369,22 +374,22 @@ it("closes on outside pointerdown/focusin and when a panel, ledger or search ope
   render(<SoundToggle />);
   await openPopover();
   fireEvent.pointerDown(document.body);
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   await openPopover();
   const outside = document.createElement("button");
   document.body.append(outside);
   act(() => { outside.focus(); });
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   outside.remove();
   await openPopover();
   act(() => harness.store.set({ ...harness.store.getSnapshot(), selected: { kind: "landmark", id: "pharos" } }));
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   await openPopover();
   act(() => harness.store.set({ ...harness.store.getSnapshot(), selected: null, ledgerOpen: true }));
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
   await openPopover();
   act(() => harness.store.set({ ...harness.store.getSnapshot(), ledgerOpen: false, searchOpen: true }));
-  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(queryDialog()).toBeNull();
 });
 
 it("renders the compact mute pill only when the engine has services and sound is playing", () => {

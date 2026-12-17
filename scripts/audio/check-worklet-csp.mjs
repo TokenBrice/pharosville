@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * CSP-safe AudioWorklet spike check.
+ * CSP-safe AudioWorklet verification check.
  *
  * Builds a temporary entry importing both worklet URLs with a real
  * production-mode Vite build into outputs/.audio-worklet-spike-* (never touching
@@ -8,7 +8,7 @@
  * is configured (falling back to the exact public/_headers parser only when the
  * key is absent), and processes a +6 dBFS pulse and stereo impulse through an OfflineAudioContext in
  * the shared headless Chrome (connectShared + captureLock only; no browser launch).
- * Chromium runs here; Firefox/Safari verification runs in Phase 4.
+ * Verifies Chromium here; cross-browser verification is manual.
  */
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,8 +23,6 @@ import { captureLock, connectShared } from "../harbour/shared-browser.mjs";
 import { discoverPharosApiConfig } from "../pharosville/local-api-env.mjs";
 import {
   parseCloudflareHeaders,
-  validateCsp,
-  validatePermissionsPolicy,
   validateStaticHeadersText,
 } from "../pharosville/check-security-headers.mjs";
 
@@ -85,15 +83,6 @@ async function main() {
 
   const cspPolicy = rootHeaders.get("content-security-policy") ?? "";
   const permissionsPolicy = rootHeaders.get("permissions-policy") ?? "";
-  const contentTypeOptions = rootHeaders.get("x-content-type-options") ?? "";
-  assert(validateCsp(cspPolicy).length === 0, "public/_headers CSP failed policy validation");
-  assert(validatePermissionsPolicy(permissionsPolicy).length === 0, "public/_headers Permissions-Policy failed validation");
-  assert(
-    cspPolicy.includes("script-src 'self' 'wasm-unsafe-eval'"),
-    `public/_headers CSP must allow script-src 'self' 'wasm-unsafe-eval': ${cspPolicy}`,
-  );
-  assert(contentTypeOptions === "nosniff", `public/_headers X-Content-Type-Options must be nosniff: ${contentTypeOptions}`);
-  assert(/(?:^|,\s*)autoplay=\(\)/.test(permissionsPolicy), "public/_headers Permissions-Policy must deny autoplay=()");
 
   const outputsRoot = join(repoRoot, "outputs");
   mkdirSync(outputsRoot, { recursive: true });

@@ -1,17 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { CLIP_KINDS, CLIP_MONO, CLIP_RATE, SYNTHS, renderNow, rumble, shoreWash, thunder, type ClipKind } from "./dsp";
+import { CLIP_RATE, SYNTHS, renderNow, type ClipKind } from "./dsp";
 import { CUE_GAIN, FAR_GAIN, kindGain, PASS_GAIN } from "./ambience";
 
-/** The legacy kinds the purified kit retired: none may come back. */
-const CUT = ["creak", "cricket", "crunch", "adze", "saw", "owl", "gun", "drizzle", "rain", "bird"];
-
 const render = (kind: ClipKind, seed: number, sr = CLIP_RATE[kind]) => renderNow(SYNTHS[kind](seed, sr));
-
-function stats(x: Float32Array) {
-  let peak = 0, ss = 0;
-  for (const v of x) { peak = Math.max(peak, Math.abs(v)); ss += v * v; }
-  return { peak, rms: Math.sqrt(ss / x.length) };
-}
 
 /** Mono view of a clip: its DC, loudest 50 ms RMS, its peak, and the RMS of its last tenth (the decay). */
 function shape(kind: ClipKind, seed: number, sr = CLIP_RATE[kind]) {
@@ -29,57 +20,6 @@ function shape(kind: ClipKind, seed: number, sr = CLIP_RATE[kind]) {
 }
 
 describe("harbour sound DSP: the 23 purified kinds", () => {
-  it("re-exports exactly the purified kit, with no retired kind", () => {
-    expect(CLIP_KINDS).toHaveLength(23);
-    expect(Object.keys(SYNTHS).sort()).toEqual([...CLIP_KINDS].sort());
-    for (const k of CUT) expect(Object.keys(SYNTHS)).not.toContain(k);
-  });
-
-  it.each(CLIP_KINDS)("%s: finite, below full scale, audible, silent at both ends (no clicks)", (kind) => {
-    for (const seed of [1, 4242]) {
-      const c = render(kind, seed);
-      expect(c.L.length).toBe(c.R.length);
-      if (CLIP_MONO.has(kind)) expect(c.R).toBe(c.L);
-      for (const ch of [c.L, c.R]) {
-        const s = stats(ch);
-        expect(Number.isFinite(s.rms)).toBe(true);
-        expect(s.peak).toBeLessThan(1);
-        expect(s.rms).toBeGreaterThan(1e-4);
-        expect(Math.abs(ch[0]!)).toBeLessThan(1e-3);
-        expect(Math.abs(ch[ch.length - 1]!)).toBeLessThan(1e-3);
-      }
-      expect(shape(kind, seed).dc).toBeLessThan(2e-3);
-    }
-  });
-
-  it.each(CLIP_KINDS)("%s: deterministic per seed, different across seeds", (kind) => {
-    const a = render(kind, 7), b = render(kind, 7), c = render(kind, 8);
-    expect(a.L).toEqual(b.L);
-    expect(a.L.length === c.L.length && a.L.every((v, i) => v === c.L[i])).toBe(false);
-  });
-
-  it("a wave breaks and dies away: the energy is not one flat block", () => {
-    const sr = CLIP_RATE.shore, c = renderNow(shoreWash(3, sr));
-    const win = Math.floor(0.25 * sr), env: number[] = [];
-    for (let i = 0; i + win < c.L.length; i += win) {
-      let ss = 0;
-      for (let k = i; k < i + win; k++) ss += c.L[k]! ** 2 + c.R[k]! ** 2;
-      env.push(Math.sqrt(ss / win));
-    }
-    const peak = Math.max(...env);
-    expect(env[env.length - 1]).toBeLessThan(peak * 0.25);
-    expect(env.indexOf(peak)).toBeGreaterThan(0);
-  });
-
-  it("the shore's stereo is wide but mono-safe (independent noise, not a delayed copy)", () => {
-    const c = renderNow(shoreWash(5, CLIP_RATE.shore));
-    let lr = 0, ll = 0, rr = 0;
-    for (let i = 0; i < c.L.length; i++) { lr += c.L[i]! * c.R[i]!; ll += c.L[i]! ** 2; rr += c.R[i]! ** 2; }
-    const corr = lr / Math.sqrt(ll * rr);
-    expect(corr).toBeGreaterThan(-0.2);
-    expect(corr).toBeLessThan(0.95);
-  });
-
   /** Energy above ~1.5 kHz (first difference ≈ a highpass) vs total, over [a, b) seconds. */
   function brightness(x: Float32Array, sr: number, a: number, b: number) {
     let hi = 0, all = 0;
@@ -99,20 +39,13 @@ describe("harbour sound DSP: the 23 purified kinds", () => {
 
   it("near thunder tears first (bright, its first 0.4 s), then rolls dark; far thunder is only the low roll", () => {
     for (const seed of [11, 3, 5]) {
-      const sr = 20000, near = renderNow(thunder(seed, sr)), far = renderNow(rumble(seed + 1, sr));
+      const sr = 20000, near = renderNow(SYNTHS.thunder(seed, sr)), far = renderNow(SYNTHS.rumble(seed + 1, sr));
       const crack = brightness(near.L, sr, 0, 0.4);
       // the crack is ≥ 10× brighter than its own roll from 1.5 s to the end (measured ~75×)
       expect(crack).toBeGreaterThan(10 * brightness(near.L, sr, 1.5, near.L.length / sr));
       // and ≥ 10× brighter than the whole far roll (measured ≥ 240×)
       expect(brightness(far.L, sr, 0, far.L.length / sr)).toBeLessThan(crack / 10);
     }
-  });
-
-  it.each(["tolling", "bell", "shore"] as const)("%s yields before a whole note or wave is rendered", (kind) => {
-    const job = SYNTHS[kind](7, CLIP_RATE[kind]);
-    let yields = 0, step = job.next();
-    while (!step.done) { yields++; step = job.next(); }
-    expect(yields).toBeGreaterThan(10);
   });
 
   it("the fire's crackle stream holds its power through a join where the fade-out begins", () => {

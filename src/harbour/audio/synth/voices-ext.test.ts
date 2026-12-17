@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  ALL_DISCONNECTED, asAc, asNode, band, cents, created, FakeBiquad, FakeBufferSource, FakeContext, FakeGain,
+  FakeOsc, FakePanner, ofKind, outOf, pitch, spectrum,
+} from "../__fixtures__/fake-audio";
+import { sameSamples } from "../__fixtures__/pcm";
 import { place } from "../engine/spatial";
 import { D4_HZ, ONE_THIRD_HZ as CLOCK_ONE_THIRD_HZ } from "../music/music-clock";
 import { SHARED_PINK_RATE, SHARED_PINK_SEC } from "./baren";
@@ -18,177 +23,6 @@ import {
   WOOD_MARIMBA_GAIN_SCALE, WOOD_MARIMBA_PCM_BUDGET, WOOD_MARIMBA_RATE, WOOD_MARIMBA_ROOTS, bakeNow, createWoodMarimbaBank, nearestRoot,
   woodMarimbaBankBytes, woodMarimbaLpHz, woodMarimbaSamples, woodMarimbaSynth, woodMarimbaT60,
 } from "./wood-marimba";
-// ---------------------------------------------------------------------------------------------------------
-// a lightweight AudioContext stub that records automation and connections
-// ---------------------------------------------------------------------------------------------------------
-
-type ParamEvent =
-  | { kind: "set"; time: number; value: number }
-  | { kind: "linear" | "exp"; time: number; value: number }
-  | { kind: "target"; time: number; value: number; tau: number }
-  | { kind: "curve"; time: number; dur: number; curve: Float32Array };
-
-/** The clock params read their computed `value` from (a browser reports the value at currentTime). */
-let clock: () => number = () => 0;
-class FakeParam {
-  events: ParamEvent[] = [];
-  private readonly now = clock;
-  constructor(private base: number) {}
-  get value(): number { return this.events.length ? this.at(this.now()) : this.base; }
-  set value(v: number) { this.base = v; }
-  private add(e: ParamEvent) {
-    for (const c of this.events) {
-      if (c.kind === "curve" && e.time > c.time && e.time < c.time + c.dur) throw new Error("NotSupportedError: event inside a curve");
-      if (e.kind === "curve" && c.time >= e.time && c.time < e.time + e.dur) throw new Error("NotSupportedError: curve over an event");
-    }
-    this.events.push(e);
-    this.events.sort((a, b) => a.time - b.time);
-    return this;
-  }
-  setValueAtTime(value: number, time: number) { return this.add({ kind: "set", time, value }); }
-  linearRampToValueAtTime(value: number, time: number) { return this.add({ kind: "linear", time, value }); }
-  exponentialRampToValueAtTime(value: number, time: number) {
-    if (!(value !== 0)) throw new RangeError("exponential ramp to 0");
-    return this.add({ kind: "exp", time, value });
-  }
-  setTargetAtTime(value: number, time: number, tau: number) { return this.add({ kind: "target", time, value, tau }); }
-  setValueCurveAtTime(curve: Float32Array, time: number, dur: number) { return this.add({ kind: "curve", time, dur, curve: Float32Array.from(curve) }); }
-  cancelScheduledValues(time: number) { this.events = this.events.filter((e) => e.time < time); return this; }
-  /** Approximate Web Audio automation value at `t`. */
-  at(t: number): number {
-    let v = this.base, lastT = 0, target: { value: number; tau: number; t0: number; v0: number } | null = null;
-    const tgt = (x: number) => (target ? target.value + (target.v0 - target.value) * Math.exp(-(x - target.t0) / target.tau) : v);
-    for (const e of this.events) {
-      if (e.kind === "linear" || e.kind === "exp") {
-        const v0 = tgt(lastT);
-        if (e.time > t) {
-          const x = (t - lastT) / (e.time - lastT || 1);
-          return e.kind === "linear" ? v0 + (e.value - v0) * x : v0 * Math.pow(e.value / v0, x);
-        }
-        v = e.value; lastT = e.time; target = null;
-        continue;
-      }
-      if (e.time > t) break;
-      v = tgt(e.time); target = null;
-      if (e.kind === "set") v = e.value;
-      else if (e.kind === "target") target = { value: e.value, tau: e.tau, t0: e.time, v0: v };
-      else {
-        const c = e as Extract<ParamEvent, { kind: "curve" }>;
-        if (t < c.time + c.dur) {
-          const x = ((t - c.time) / c.dur) * (c.curve.length - 1), i = Math.floor(x);
-          return c.curve[i] + (c.curve[Math.min(i + 1, c.curve.length - 1)] - c.curve[i]) * (x - i);
-        }
-        v = c.curve[c.curve.length - 1]; lastT = c.time + c.dur;
-        continue;
-      }
-      lastT = e.time;
-    }
-    return tgt(t);
-  }
-}
-
-class FakeNode {
-  readonly out = new Set<unknown>();
-  disconnects = 0;
-  constructor(readonly ctx: FakeContext, readonly kind: string) { ctx.nodes.push(this); }
-  connect<T>(dest: T): T { this.out.add(dest); return dest; }
-  disconnect() { this.disconnects++; this.out.clear(); }
-}
-class FakeGain extends FakeNode { readonly gain = new FakeParam(1); }
-class FakeBiquad extends FakeNode {
-  type = "lowpass"; readonly frequency = new FakeParam(350); readonly Q = new FakeParam(1); readonly gain = new FakeParam(0); readonly detune = new FakeParam(0);
-}
-class FakePanner extends FakeNode { readonly pan = new FakeParam(0); }
-class FakeSource extends FakeNode {
-  started: number | null = null; stoppedAt: number | null = null; offset = 0; onended: (() => void) | null = null; ended = false;
-  start(t = 0, offset = 0) { if (this.started !== null) throw new Error("InvalidStateError: started twice"); this.started = t; this.offset = offset; }
-  stop(t = 0) { if (this.started === null) throw new Error("InvalidStateError: not started"); this.stoppedAt = t; }
-  end() { if (this.ended || this.started === null) return; this.ended = true; this.onended?.(); }
-}
-class FakeOsc extends FakeSource {
-  readonly frequency = new FakeParam(440); readonly detune = new FakeParam(0); wave: unknown = null;
-  setPeriodicWave(w: unknown) { this.wave = w; }
-}
-class FakeBufferSource extends FakeSource {
-  buffer: FakeBuffer | null = null; loop = false; readonly playbackRate = new FakeParam(1); readonly detune = new FakeParam(0);
-}
-class FakeBuffer {
-  readonly data: Float32Array[];
-  constructor(readonly numberOfChannels: number, readonly length: number, readonly sampleRate: number) {
-    this.data = Array.from({ length: numberOfChannels }, () => new Float32Array(length));
-  }
-  get duration() { return this.length / this.sampleRate; }
-  copyToChannel(src: Float32Array, ch: number) { this.data[ch].set(src); }
-  getChannelData(ch: number) { return this.data[ch]; }
-}
-class FakeContext {
-  currentTime = 0;
-  constructor(readonly sampleRate = 48000) { clock = () => this.currentTime; }
-  readonly nodes: FakeNode[] = [];
-  readonly waves: { re: Float32Array; im: Float32Array }[] = [];
-  readonly destination = new FakeGain(this, "destination");
-  createGain() { return new FakeGain(this, "gain"); }
-  createBiquadFilter() { return new FakeBiquad(this, "biquad"); }
-  createStereoPanner() { return new FakePanner(this, "panner"); }
-  createOscillator() { return new FakeOsc(this, "osc"); }
-  createBufferSource() { return new FakeBufferSource(this, "buffer-source"); }
-  createBuffer(ch: number, len: number, sr: number) { return new FakeBuffer(ch, len, sr); }
-  createPeriodicWave(re: Float32Array, im: Float32Array) { const w = { re: Float32Array.from(re), im: Float32Array.from(im) }; this.waves.push(w); return w; }
-  sources() { return this.nodes.filter((n): n is FakeSource => n instanceof FakeSource); }
-  oscs() { return this.nodes.filter((n): n is FakeOsc => n instanceof FakeOsc); }
-  endAll() { for (const s of this.sources()) s.end(); }
-}
-const asAc = (c: FakeContext) => c as unknown as BaseAudioContext;
-const asNode = (n: FakeNode) => n as unknown as AudioNode;
-/** A voice's output gain, as the stub param. */
-const outOf = (v: { gain: GainNode } | null | undefined) => (v?.gain.gain as unknown as FakeParam);
-const ofKind = <T extends FakeNode>(ctx: FakeContext, cls: new (...a: never[]) => T, from = 0) => ctx.nodes.slice(from).filter((n): n is T => n instanceof cls);
-/** Every node created since `from`, except the destination. */
-const created = (ctx: FakeContext, from: number) => ctx.nodes.slice(from).filter((n) => n !== ctx.destination);
-const ALL_DISCONNECTED = (ns: FakeNode[]) => ns.every((n) => n.disconnects > 0);
-// ---------------------------------------------------------------------------------------------------------
-// analysis helpers
-// ---------------------------------------------------------------------------------------------------------
-
-function spectrum(x: Float32Array): Float64Array {
-  const N = 1024, p = new Float64Array(N / 2);
-  for (let o = 0; o + N <= x.length; o += N / 2) {
-    const re = new Float64Array(N), im = new Float64Array(N);
-    for (let i = 0; i < N; i++) re[i] = x[o + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
-    for (let i = 1, j = 0; i < N; i++) {
-      let b = N >> 1;
-      for (; j & b; b >>= 1) j ^= b;
-      j ^= b;
-      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
-    }
-    for (let len = 2; len <= N; len <<= 1) {
-      const a = (-2 * Math.PI) / len, h = len >> 1;
-      for (let i = 0; i < N; i += len) for (let k = 0; k < h; k++) {
-        const c = Math.cos(a * k), s = Math.sin(a * k), u = i + k + h;
-        const xr = re[u] * c - im[u] * s, xi = re[u] * s + im[u] * c;
-        re[u] = re[i + k] - xr; im[u] = im[i + k] - xi; re[i + k] += xr; im[i + k] += xi;
-      }
-    }
-    for (let k = 0; k < N / 2; k++) p[k] += re[k] ** 2 + im[k] ** 2;
-  }
-  return p;
-}
-function band(p: Float64Array, sr: number, lo: number, hi: number): number {
-  let s = 0;
-  const df = sr / 1024;
-  for (let k = 0; k < p.length; k++) if (k * df >= lo && k * df < hi) s += p[k];
-  return s;
-}
-/** Autocorrelation pitch over [a, b) s near `f` (± 6 %), parabolic peak. */
-function pitch(x: Float32Array, sr: number, a: number, b: number, f: number): number {
-  const i0 = Math.floor(a * sr), i1 = Math.floor(b * sr);
-  const ac = (lag: number) => { let s = 0; for (let i = i0; i + lag < i1; i++) s += x[i] * x[i + lag]; return s; };
-  let best = 0, bestV = -Infinity;
-  for (let lag = Math.floor(sr / f / 1.06); lag <= Math.ceil((sr / f) * 1.06); lag++) { const v = ac(lag); if (v > bestV) { bestV = v; best = lag; } }
-  const y0 = ac(best - 1), y2 = ac(best + 1), d = (y0 - y2) / (2 * (y0 - 2 * bestV + y2));
-  return sr / (best + (Number.isFinite(d) ? d : 0));
-}
-const cents = (a: number, b: number) => 1200 * Math.log2(a / b);
 const is3Limit = (f: number) => {
   for (let a = -3; a <= 4; a++) for (let b = -4; b <= 5; b++) if (Math.abs(f - SILK_D3_HZ * 3 ** a * 2 ** b) < 1e-9) return [0, 5, 7, 2, 9].includes(pitchClassFromD(f));
   return false;
@@ -233,11 +67,17 @@ describe("Phase 2B-A bakes", () => {
     expect(pitchClassFromD(ONE_THIRD_HZ)).toBe(4);                        // F♯: reserved for Phase 3 alone
   });
 
-  it.each(BAKES.map((b) => [b.name, b] as const))("%s: 8–48 kHz, finite, zero mean, exact-zero ends, peak ≤ 0.85", (_n, b) => {
+  it.each(BAKES.map((b) => [b.name, b] as const))("%s: 8–48 kHz, finite, zero mean, exact-zero ends, peak ≤ 0.85", (name, b) => {
     expect(b.sr).toBeGreaterThanOrEqual(8000);
     expect(b.sr).toBeLessThanOrEqual(48000);
-    let mean = 0, peak = 0;
-    for (const v of b.pcm) { expect(Number.isFinite(v)).toBe(true); mean += v; peak = Math.max(peak, Math.abs(v)); }
+    let mean = 0, peak = 0, nonFinite = 0;
+    for (const v of b.pcm) {
+      if (!Number.isFinite(v)) nonFinite++;
+      mean += v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+    expect(nonFinite, name).toBe(0);
     expect(Math.abs(mean / b.pcm.length)).toBeLessThan(1e-4);
     expect(peak).toBeGreaterThan(0.5);
     expect(peak).toBeLessThanOrEqual(0.85);
@@ -296,8 +136,13 @@ describe("Phase 2B-A bakes", () => {
     expect(sources.map((s) => s.buffer?.sampleRate)).toEqual([WOOD_MARIMBA_RATE, WATER_HARP_RATE, WATER_HARP_RATE, RIN_RATE, BONSHO_RATE]);
     for (const s of sources) {
       expect(s.buffer!.length).toBeGreaterThan(0);
-      let peak = 0;
-      for (const x of s.buffer!.getChannelData(0)) { expect(Number.isFinite(x)).toBe(true); peak = Math.max(peak, Math.abs(x)); }
+      let peak = 0, nonFinite = 0;
+      for (const x of s.buffer!.getChannelData(0)) {
+        if (!Number.isFinite(x)) nonFinite++;
+        const a = Math.abs(x);
+        if (a > peak) peak = a;
+      }
+      expect(nonFinite).toBe(0);
       expect(peak).toBeGreaterThan(0.1);
     }
     for (const f of ofKind(ctx, FakeBiquad, from)) {
@@ -314,9 +159,9 @@ describe("Phase 2B-A bakes", () => {
   });
 
   it("is deterministic per seed (grains, bonshō contact)", () => {
-    expect(bakeNow(waterGrainSynth(2, 7))).toEqual(bakeNow(waterGrainSynth(2, 7)));
-    expect(bakeNow(waterGrainSynth(2, 7))).not.toEqual(bakeNow(waterGrainSynth(2, 8)));
-    expect(bakeNow(bonshoSynth(3))).not.toEqual(bakeNow(bonshoSynth(4)));
+    expect(sameSamples(bakeNow(waterGrainSynth(2, 7)), bakeNow(waterGrainSynth(2, 7)))).toBe(true);
+    expect(sameSamples(bakeNow(waterGrainSynth(2, 7)), bakeNow(waterGrainSynth(2, 8)))).toBe(false);
+    expect(sameSamples(bakeNow(bonshoSynth(3)), bakeNow(bonshoSynth(4)))).toBe(false);
   });
 });
 

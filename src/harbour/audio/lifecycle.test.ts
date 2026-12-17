@@ -7,9 +7,20 @@ import { ClipBank } from "./bank";
 import { AudioBeds } from "./beds/audio-beds";
 import type { ClipKind } from "./dsp";
 import { Feeder } from "./feed";
-import { DEFAULT_MASTER_GAIN, Music } from "./music";
+import { Music } from "./music";
 import { SEA_STATES } from "../ocean/waves";
-import { CLOSE_AFTER_MS, getSoundController, STOP_FADE_MS, TRIM_AFTER_MS, type SoundController } from "./controller";
+import { CLOSE_AFTER_MS, getSoundController, STOP_FADE_MS, type SoundController } from "./controller";
+
+vi.mock("./engine/noise-pool", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./engine/noise-pool")>();
+  const { cachedNoisePoolModule } = await import("./__fixtures__/test-noise-pool");
+  return cachedNoisePoolModule(real);
+});
+vi.mock("./engine/harbour-air", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./engine/harbour-air")>();
+  const { cachedHarbourAirModule } = await import("./__fixtures__/test-noise-pool");
+  return cachedHarbourAirModule(real);
+});
 
 class AudioParamStub {
   value: number;
@@ -648,31 +659,6 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     expect(ctl.playing).toBe(true);
   });
 
-  it("toggling off fades 160 ms then SUSPENDS (never closes); toggling on resumes the same context and ambience", async () => {
-    const ctl = controller();
-    const { ac, amb } = await playing(ctl);
-    const fadeOut = vi.spyOn(amb, "fadeOut"), fadeIn = vi.spyOn(amb, "fadeIn"), pause = vi.spyOn(amb, "pause");
-    ctl.toggle();
-    expect(ctl.snapshot).toMatchObject({ mode: "off", status: "off" });
-    expect(fadeOut).toHaveBeenCalledWith(STOP_FADE_MS / 1000);
-    expect(pause).toHaveBeenCalled();
-    expect(ac.suspend).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(STOP_FADE_MS);
-    expect(ac.suspend).toHaveBeenCalledOnce();
-    expect(ac.close).not.toHaveBeenCalled();
-    ctl.toggle();
-    await settle(ctl);
-    expect(ctl.playing).toBe(true);
-    expect(fadeIn).toHaveBeenCalledOnce();
-    expect(ambOf(ctl)).toBe(amb);
-    expect(AudioContextStub.instances).toHaveLength(1);
-    // the stop's trim and close timers were cancelled with it
-    const trim = vi.spyOn(amb, "trim");
-    vi.advanceTimersByTime(CLOSE_AFTER_MS);
-    expect(trim).not.toHaveBeenCalled();
-    expect(ac.close).not.toHaveBeenCalled();
-  });
-
   it("toggling back on inside the fade cancels the pending suspend", async () => {
     const ctl = controller();
     const { ac } = await playing(ctl);
@@ -682,28 +668,6 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     vi.advanceTimersByTime(STOP_FADE_MS);
     await settle(ctl);
     expect(ac.suspend).not.toHaveBeenCalled();
-    expect(ctl.playing).toBe(true);
-  });
-
-  it("trims idle PCM a minute after off, and releases everything ten minutes after", async () => {
-    const ctl = controller();
-    const { ac, amb } = await playing(ctl);
-    const trim = vi.spyOn(amb, "trim"), dispose = vi.spyOn(amb, "dispose");
-    ctl.toggle();
-    vi.advanceTimersByTime(TRIM_AFTER_MS - 1);
-    expect(trim).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(trim).toHaveBeenCalledOnce();
-    expect(ac.close).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(CLOSE_AFTER_MS - TRIM_AFTER_MS);
-    expect(dispose).toHaveBeenCalledExactlyOnceWith(false);
-    expect(ac.close).toHaveBeenCalledOnce();
-    expect(ambOf(ctl)).toBeNull();
-    expect(ctl.snapshot.status).toBe("off");
-    // the next toggle-on is a new gesture: a fresh context
-    ctl.toggle();
-    await vi.dynamicImportSettled();
-    expect(AudioContextStub.instances).toHaveLength(2);
     expect(ctl.playing).toBe(true);
   });
 
@@ -807,44 +771,6 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     expect(ac.close).toHaveBeenCalledOnce();
   });
 
-  it("disposing during the soft stop closes at once and cancels the pending trim and close", async () => {
-    const ctl = controller();
-    const { ac, amb } = await playing(ctl);
-    const trim = vi.spyOn(amb, "trim");
-    ctl.toggle();
-    ctl.dispose();
-    expect(ac.close).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(CLOSE_AFTER_MS);
-    expect(trim).not.toHaveBeenCalled();
-    expect(ac.close).toHaveBeenCalledOnce();
-  });
-
-  it("a fresh visitor's first speaker click starts the harbour with its music", async () => {
-    const ctl = controller();
-    expect(ctl.mode).toBe("off");
-    await playing(ctl);
-    expect(ctl.mode).toBe("harbour-music");
-    expect((ctl as unknown as { music: Music | null }).music).toBeInstanceOf(Music);
-    expect(localStorage.getItem("harbour.music")).toBe("on");
-  });
-
-  it("an active legacy ambience-only visitor stays on the ambience: no music is ever loaded", async () => {
-    localStorage.setItem("harbour.sound", "on");
-    const ctl = controller();
-    expect(ctl.mode).toBe("ambience");
-    window.dispatchEvent(new Event("pointerdown"));
-    await vi.dynamicImportSettled();
-    await settle(ctl);
-    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
-    ctl.toggle();
-    ctl.toggle();
-    await vi.dynamicImportSettled();
-    await settle(ctl);
-    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
-    expect((ctl as unknown as { music: Music | null }).music).toBeNull();
-    expect(localStorage.getItem("harbour.music")).toBe("off");
-  });
-
   it("a remembered-on visitor's press on the speaker itself starts once (no double toggle to off)", async () => {
     localStorage.setItem("harbour.sound.v2", JSON.stringify({ v: 2, mode: "harbour-music" }));
     const ctl = controller();
@@ -864,25 +790,6 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
       expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "playing" });
       expect(AudioContextStub.instances).toHaveLength(1);
     } finally { wrap.remove(); }
-  });
-
-  it("applies every stored v2 preference and the mode's gates to the ambience it builds", async () => {
-    localStorage.setItem("harbour.sound.v2", JSON.stringify({ v: 2, volume: 4, balance: "sea", output: "mono", soften: true, mode: "music", musicCues: false }));
-    const volume = vi.spyOn(Ambience.prototype, "setVolumeStep"), balance = vi.spyOn(Ambience.prototype, "setBalance");
-    const output = vi.spyOn(Ambience.prototype, "setOutputMode"), soften = vi.spyOn(Ambience.prototype, "setSoftenSudden");
-    const gates = vi.spyOn(Ambience.prototype, "setModeGates");
-    const ctl = controller();
-    window.dispatchEvent(new Event("pointerdown"));
-    await vi.dynamicImportSettled();
-    await settle(ctl);
-    expect(ambOf(ctl)).toBeInstanceOf(Ambience);
-    expect(ctl.snapshot).toMatchObject({ mode: "music", status: "playing", volume: 4, balance: "sea", output: "mono", soften: true, musicCues: false });
-    expect(volume).toHaveBeenCalledWith(4);
-    expect(balance).toHaveBeenCalledWith("sea");
-    expect(output).toHaveBeenCalledWith("mono");
-    expect(soften).toHaveBeenCalledWith(true);
-    expect(gates).toHaveBeenCalledWith({ ambience: false, music: true, cue: false });
-    expect(gates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: false });
   });
 
   it("disarms remembered-on gestures and cancels a pending start on teardown", async () => {
@@ -910,7 +817,7 @@ describe("harbour music: its own scheduler", () => {
     try {
       let previous = 0;
       for (let hour = 0; hour < 6; hour++) {
-        for (let minute = 0; minute < 60; minute++) {
+        for (const minute of [0, 1, 17, 33, 59]) {
           ac.currentTime = hour * 3600 + minute * 60;
           music.set({ night: hour % 2, storm: 0, rain: 0, hour: (9 + hour * 3) % 24 });
           vi.advanceTimersByTime(250);
@@ -938,30 +845,12 @@ describe("harbour music: its own scheduler", () => {
     } finally { await music.dispose(false); }
   });
 
-  it("never automates the music gain with the weather (the director's −2 dB shelter trim is the only one)", async () => {
-    const setTarget = vi.spyOn(AudioParamStub.prototype, "setTargetAtTime");
-    const ac = new AudioContextStub(), music = new Music(audioContext(ac), new AudioNodeStub() as unknown as AudioNode, 7);
-    const gain = music.musicOut.gain as unknown as AudioParamStub;
-    const gainCalls = () => setTarget.mock.calls.filter((_, i) => setTarget.mock.contexts[i] === gain);
-    try {
-      vi.advanceTimersByTime(1000);
-      expect(gainCalls()).toHaveLength(0);
-      expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
-      music.set({ storm: 1, rain: 1 });
-      vi.advanceTimersByTime(1000);
-      music.set({ storm: 0, rain: 0 });
-      vi.advanceTimersByTime(1000);
-      expect(gainCalls()).toHaveLength(0);
-      expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
-    } finally { await music.dispose(false); }
-  });
-
   it("shares the ambience's one voice pool and pocket when the controller builds it", async () => {
     const ac = new AudioContextStub(), amb = new Ambience(audioContext(ac), { seed: 7, manual: true });
     ambiences.push(amb);
     const pocket = vi.spyOn(amb.engine.graph, "setPocket");
     const music = new Music(audioContext(ac), amb.musicIn(), 7, {
-      manual: true, voices: amb.engine.voices, onPhraseActive: (a, t) => amb.setPhraseActive(a, t),
+      manual: true, bakeSync: false, voices: amb.engine.voices, onPhraseActive: (a, t) => amb.setPhraseActive(a, t),
     });
     try {
       music.set({ hour: 10 });

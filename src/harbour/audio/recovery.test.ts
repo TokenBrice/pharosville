@@ -388,6 +388,25 @@ describe("the soft stop keeps one context per mount", () => {
     expect(amb.dispose).toHaveBeenCalledOnce();
     expect(ac.close).toHaveBeenCalledOnce();
     expect(localStorage.getItem("harbour.sound")).toBe("off");
+    // the next toggle-on after close is a fresh context
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(Context.instances).toHaveLength(2);
+    expect(ctl.playing).toBe(true);
+  });
+
+  it("disposing during the soft stop closes at once and cancels the pending trim and close", async () => {
+    const { CLOSE_AFTER_MS } = await import("./controller");
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0], amb = harness.Ambience.mock.results[0].value;
+    ctl.toggle();
+    ctl.dispose();
+    expect(ac.close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(CLOSE_AFTER_MS);
+    expect(amb.trim).not.toHaveBeenCalled();
+    expect(ac.close).toHaveBeenCalledOnce();
   });
 
   it("re-enabling resumes the same context and ambience and cancels the trim and close", async () => {

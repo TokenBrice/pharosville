@@ -576,7 +576,6 @@ export interface SceneMetrics {
   ambienceSirenCount: number;
   energyAbove250: number;
   duty: number | null;
-  masterDuty: number | null;
   cue: { floor: number | null; levels: Array<number | null>; over: number | null } | null;
   chromaInScale: number;
   onsets: { firstOnsetSec: number | null; arrivalCentroidHz: number | null };
@@ -612,7 +611,6 @@ export function meterScene(name: string): SceneMetrics {
   // Measure breath-only overlap on the dry cue stem so the 4.2 s FDN tail and -8 dB night beam taper
   // (which pushed breath-1.2 master duty to 0.988) do not mask whether the breaths themselves overlap.
   const d = rec.info.breaths.length ? duty(name.startsWith("breath-") ? rec.stems.cue : channels, SR, rec.info.breaths[0]) : null;
-  const masterDuty = rec.info.breaths.length && name.startsWith("breath-") ? duty(channels, SR, rec.info.breaths[0]) : null;
   const cueRaw = rec.info.horns.length ? cueOverFloor(m.momentary, m.shortTerm, rec.info.horns, HORN_SPAN, 2) : null;
   const cue = cueRaw ? { floor: fin(cueRaw.floor), levels: cueRaw.levels.map(fin), over: fin(cueRaw.over) } : null;
   const onset = onsets(channels, SR);
@@ -643,7 +641,6 @@ export function meterScene(name: string): SceneMetrics {
     ambienceSirenCount,
     energyAbove250: energy,
     duty: d,
-    masterDuty,
     cue,
     chromaInScale: inScaleShare(m.chroma12, MUSIC_SCALE_PCS),
     onsets: { firstOnsetSec: fin(onset.firstOnsetSec), arrivalCentroidHz: fin(onset.arrivalCentroidHz) },

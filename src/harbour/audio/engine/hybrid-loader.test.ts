@@ -15,8 +15,11 @@ const a = sample("a"), b = sample("b"), c = sample("c");
 const take = manifest(a, b, c);
 
 function buffer(length = 160, sampleRate = 16000, numberOfChannels = 1): AudioBuffer {
-  const data = Array.from({ length: numberOfChannels }, (_, ch) =>
-    Float32Array.from({ length }, (_, i) => ch * 1000 + i));
+  const data = Array.from({ length: numberOfChannels }, (_, ch) => {
+    const out = new Float32Array(length);
+    for (let i = 0; i < length; i++) out[i] = ch * 1000 + i;
+    return out;
+  });
   return {
     length, sampleRate, numberOfChannels, duration: length / sampleRate, getChannelData: (ch: number) => data[ch],
   } as AudioBuffer;

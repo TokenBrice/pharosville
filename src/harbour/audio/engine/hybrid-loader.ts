@@ -2,7 +2,8 @@
 export const HYBRID_MANIFEST_URL = "/harbour/audio/manifest.json";
 export const HYBRID_TIERS = ["b", "c"] as const;
 export type HybridTier = (typeof HYBRID_TIERS)[number];
-export type HybridKind = "nature" | "piano" | "flute" | "koto" | "bell";
+export const HYBRID_KINDS = ["nature", "piano", "flute", "koto", "bell"] as const;
+export type HybridKind = (typeof HYBRID_KINDS)[number];
 export type HybridNatureRole = "birds" | "crickets" | "brook";
 
 export interface HybridManifestEntry {
