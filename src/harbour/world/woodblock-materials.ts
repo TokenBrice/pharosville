@@ -407,7 +407,8 @@ export class WoodblockMaterials implements TierPreparationScope {
     const p = this.shared.uWbShadowP.value as THREE.Vector4;
     if (sun && map) {
       this.shared.uWbShadow.value = map;
-      (this.shared.uWbShadowMat.value as THREE.Matrix4).copy(sun.key.shadow.matrix);
+      // by reference: SunRig.finalize (scene.onBeforeRender) and three's shadow pass update it after this, before the draw
+      this.shared.uWbShadowMat.value = sun.key.shadow.matrix;
       p.set(1, (sun.key.shadow.radius * 0.8) / Math.max(1, sun.key.shadow.mapSize.x), 0, sun.key.shadow.intensity);
       // bounded receiver bias from the fit's world texel; 8-tap rotated Poisson on High, 4-tap on Medium / Lite; and
       // the D3-03 shadow-distance fade (camera distance where the key shadow starts / ends fading out)

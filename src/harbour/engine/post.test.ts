@@ -14,6 +14,7 @@ import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
 import { beamPassActive } from "../beam/beam-system";
 import type { SkyService } from "../sky/sky-system";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -536,6 +537,26 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     expect(composite.sync.mock.lastCall![4]).toBe(1.5);
     update(undefined);   // no sky service: the composite keeps its last (or default) horizon
     expect(composite.setHorizon).toHaveBeenCalledTimes(1);
+  });
+
+  it("publishes the per-tier woodblock detail weight on every tier change (Low 0 -> Medium 0.5 -> High 1)", () => {
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    const wb = { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, finish: { setTooth: vi.fn() } };
+    Object.assign(chain as unknown as Record<string, unknown>, { wb });
+    const apply = (tier: "low" | "medium" | "high") => (chain as unknown as { applyWoodblockTier(t: string): void }).applyWoodblockTier(tier);
+    const before = woodblockGlobals.uWbDetail.value;
+    try {
+      const seen: number[] = [];
+      for (const tier of ["low", "medium", "high"] as const) { apply(tier); seen.push(woodblockGlobals.uWbDetail.value); }
+      expect(seen).toEqual([0, 0.5, 1]);
+      expect(wb.mrt.setLite.mock.calls.map((c) => c[0])).toEqual([true, false, false]);
+      // v2 (no press): the shared weight is left alone
+      Object.assign(chain as unknown as Record<string, unknown>, { wb: null });
+      apply("low");
+      expect(woodblockGlobals.uWbDetail.value).toBe(1);
+    } finally {
+      woodblockGlobals.uWbDetail.value = before;
+    }
   });
 
   it("bindPreparation binds the preparation service for woodblock boots", () => {

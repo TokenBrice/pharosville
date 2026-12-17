@@ -9,8 +9,15 @@ import { TIERS } from "../engine/quality";
 import { SEA_SHADOW_MASK_MAX, SeaShadowMask, seaShadowMaskSize, sunShadowUniforms } from "./sun-shadow";
 import { castFadeUniforms } from "./shadow-casters";
 import { createShadowTarget, SHADOW_DISTANCE, shadowDistance, SunRig } from "./sun";
+import { IslandSystem } from "./island-system";
+import { WoodblockMaterials } from "./woodblock-materials";
+import type { FrameState } from "../engine/types";
 
-afterEach(() => vi.restoreAllMocks());
+/** The archipelago's handoff (its woodblock materials), stubbed so IslandSystem.update can be driven alone. */
+const handoff = vi.hoisted(() => ({ current: null as null | { materials: { update(ctx: unknown): void } } }));
+vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.current }));
+
+afterEach(() => { vi.restoreAllMocks(); handoff.current = null; });
 
 describe("sea-shadow consumer ownership", () => {
   it("does no low-tier allocation/resolve/mips and resumes only with a completed matching map", () => {
@@ -209,6 +216,61 @@ describe("P0-04 shadow target: R8 colour beside three's PCF depth texture", () =
     expect(resolve).not.toHaveBeenCalled();
     expect(sunShadowUniforms.uKeyShadowP.value.x).toBe(0);
     s.rig.dispose();
+  });
+});
+
+describe("woodblock key-shadow binding follows the live shadow target", () => {
+  it("cold start and High -> Medium -> Low bind the rig's live depth texture and matrix, never a stale or disposed one", () => {
+    const island = new IslandSystem(), rig = island.sun, uniforms = createWorldUniforms();
+    const mats = new WoodblockMaterials(uniforms);
+    handoff.current = { materials: mats };
+    const quality = { settings: TIERS.medium };
+    const renderer = { shadowMap: { needsUpdate: false, autoUpdate: true }, domElement: { clientHeight: 1000 } };
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(25, 1.6, 1, 20000);
+    camera.position.set(410, 285, 410); camera.lookAt(-110, 20, -99); camera.updateMatrixWorld();
+    const ctx = { uniforms, services: new Map<string, unknown>([["quality", quality], ["sun", rig]]) as unknown as Services,
+      renderer, camera, scene, rig: { distance: 650 }, timeOfDay: { hour: 12 } } as unknown as EngineContext;
+    scene.add(rig.group);
+    // a disposed target takes its depth texture with it (three's deallocateRenderTarget)
+    const disposed = new Set<THREE.Texture>(), watched = new Set<THREE.RenderTarget>();
+    const watch = () => {
+      const target = rig.key.shadow.map!;
+      if (watched.has(target)) return;
+      watched.add(target);
+      target.addEventListener("dispose", () => disposed.add(target.depthTexture!));
+    };
+    watch();
+    const initial = rig.key.shadow.map!.depthTexture!;   // the constructor's 4096² target (version 0, never drawn)
+    expect(initial.image.width).toBe(4096);
+    const frame = () => {
+      island.update({ delta: 1 / 60 } as FrameState, ctx);   // the engine's v3 order: archipelago (no binding), then island
+      watch();
+      const live = rig.key.shadow.map!.depthTexture!;
+      expect(mats.shared.uWbShadow.value).toBe(live);
+      expect(disposed.has(mats.shared.uWbShadow.value as THREE.Texture)).toBe(false);
+      expect(mats.shared.uWbShadowMat.value).toBe(rig.key.shadow.matrix);   // by reference: finalize updates it in place
+      expect((mats.shared.uWbShadowP.value as THREE.Vector4).x).toBe(1);
+      beforeRender(scene, renderer, camera);
+      return live;
+    };
+    // cold start on Medium: the rig swaps the 4096² target for 2048² before the surfaces read it
+    const cold = frame();
+    expect(cold).not.toBe(initial);
+    expect(disposed.has(initial)).toBe(true);
+    expect(cold.image.width).toBe(TIERS.medium.shadowMapSize);
+    for (const tier of ["high", "medium", "low"] as const) {
+      const before = rig.key.shadow.map!.depthTexture!;
+      quality.settings = TIERS[tier];
+      const live = frame();
+      expect(live.image.width).toBe(TIERS[tier].shadowMapSize);
+      if (TIERS[tier].shadowMapSize !== before.image.width) {
+        expect(live).not.toBe(before);
+        expect(disposed.has(before)).toBe(true);
+      }
+      frame();   // a held frame keeps the same live binding
+    }
+    rig.dispose();
+    mats.dispose();
   });
 });
 

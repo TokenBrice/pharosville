@@ -649,8 +649,6 @@ ${WB_SWELL_STROKES_M.map((m, o) => `  {
   // uHaze IS the dome's horizon pigment ÷ uWbExposure (SkySystem publishHorizonHaze), so this scene-linear sea meets
   // the sky 1:1 after the composite's exposure, night storms included
   col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));
-  // P0-10: fade smoothly into the exposure-matched horizon haze beyond uHorizonDist (eliminates the Low staticGeo khaki bar)
-  col = mix(col, uHaze, smoothstep(0.94, 1.05, farK));
   // DEWS aizuri-e on the decorative sea; then the analytical layers it must never touch
   col = wbAizuri(col, uAizuriSat);
   // the engraved PSI compass arc: warm-gold twin hairline, then the Prussian-ink hairline and its degree ticks

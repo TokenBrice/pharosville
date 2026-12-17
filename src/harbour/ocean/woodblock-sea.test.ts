@@ -305,12 +305,15 @@ describe("woodblock sea: sheltered-cove glint (Wave 3B)", () => {
     expect(OCEAN_SURFACE).not.toContain("smoothstep(0.600, 0.880, wbShore)");
   });
 
-  it("skips the legacy un-exposed horizon tint on v3 and blends smoothly into uHaze beyond uHorizonDist (P0-10)", () => {
+  it("skips the legacy un-exposed horizon tint on v3 and never paints an unconditional far haze band over calm water", () => {
     const legacy = "mix(vec3(0.36, 0.54, 0.49), vec3(0.82, 0.45, 0.26), lowSun) * daylight, smoothstep(0.942, 1.0, farK)";
     expect(OCEAN_SURFACE).toContain(legacy);
     expect(OCEAN_SURFACE_WOODBLOCK).not.toContain(legacy);
-    const fade = OCEAN_SURFACE_WOODBLOCK.indexOf("col = mix(col, uHaze, smoothstep(0.94, 1.05, farK));");
-    expect(fade).toBeGreaterThan(OCEAN_SURFACE_WOODBLOCK.indexOf("storm * 0.9 * smoothstep(0.5, 1.0, farV)"));
-    expect(fade).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = wbAizuri(col, uAizuriSat);"));
+    // the storm fades stay (near-field rain air, then the painted storm sky's mist); an unweighted farK haze mix would
+    // print a bright pale strip across a calm sea, so the only uHaze mixes are storm-gated
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("col = mix(col, uHaze, storm * 0.93 * smoothstep(0.88, 1.0, farK));");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));");
+    expect(OCEAN_SURFACE_WOODBLOCK).not.toContain("col = mix(col, uHaze, smoothstep(0.94, 1.05, farK));");
+    for (const m of OCEAN_SURFACE_WOODBLOCK.matchAll(/col = mix\(col, uHaze, ([^;]+)\);/g)) expect(m[1]).toMatch(/^storm \* /);
   });
 });

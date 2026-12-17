@@ -16,7 +16,7 @@ import { abortable } from "./transport";
 import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
-import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
+import { detailForQuality, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass } from "./woodblock-post";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 
@@ -274,6 +274,7 @@ export class PostChain {
 
   private applyWoodblockTier(tier: QualitySettings["tier"]): void {
     if (!this.wb) return;
+    woodblockGlobals.uWbDetail.value = detailForQuality(tier);
     this.wb.mrt.setLite(tier === "low");
     this.wb.composite.setLite(tier === "low");
     this.wb.finish.setTooth(tier === "high" ? 1 : tier === "medium" ? 0.7 : 0.35);

@@ -381,7 +381,7 @@ export class ArchipelagoSystem implements WorldSystem {
 
   update(frame: FrameState, ctx: EngineContext): void {
     if (!this.active) return;
-    this.materials?.update(ctx);
+    // the woodblock materials update after the sun rig (IslandSystem.update): it binds the key light's live shadow map
     if (this.portMonuments) {
       const wind = ctx.services.get("life")?.wind ?? 0.35;
       this.portMonuments.update(frame.delta, wind, ensureMotionService(ctx).reduced);
