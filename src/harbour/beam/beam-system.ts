@@ -129,6 +129,13 @@ void main() {
 /** The shared effect pass (shimmer + shaft) runs only while either has something to draw. */
 export const beamPassActive = (intensity: number, shimmer: number): boolean => intensity > 0.002 || shimmer > 0.001;
 
+/**
+ * Volumetric shaft ray-march steps per tier. D2=A (Master Plan §5 Medium iGPU guardrail): Medium 20 → 16 steps funds
+ * the Phase 1 Medium additions; High and Low are unchanged.
+ */
+export const BEAM_STEPS: Readonly<Record<QualitySettings["tier"], number>> = { high: 28, medium: 16, low: 14 };
+export const beamSteps = (tier: QualitySettings["tier"]): number => BEAM_STEPS[tier];
+
 export class BeamSystem implements WorldSystem {
   readonly name = "beam";
   private effect!: BeamEffect;
@@ -251,7 +258,7 @@ export class BeamSystem implements WorldSystem {
     if (p.has("lamp")) svc.setColor(Number(p.get("lamp")) as 0 | 1 | 2);
     else svc.setColor(0);
     const applyQuality = (q: QualitySettings) => {
-      this.U.uSteps.value = q.tier === "high" ? 28 : q.tier === "medium" ? 20 : 14;
+      this.U.uSteps.value = beamSteps(q.tier);
     };
     const quality = ctx.services.get("quality");
     if (quality) {

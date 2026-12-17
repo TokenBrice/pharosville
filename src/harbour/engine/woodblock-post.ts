@@ -46,6 +46,16 @@ export { HiddenKeylinePass, KeylineSignals } from "./hidden-keyline";
 /** Knee of the woodblock softclip: values at or below pass through exactly. */
 export const SOFTCLIP_KNEE = 0.85;
 
+/**
+ * D1=B beacon-only HDR rolloff (P1-12): above an exposed linear max channel of `from` (1.2) the softclip first mixes the
+ * colour toward its own max channel (white at the same max) by up to `k` (45 %, reached at `full` = 3.0), so the
+ * Pharos's warm-gold HDR core lifts into B ≈ 0.85 instead of sitting at its hue's chroma-capped ceiling. Only the beacon
+ * core (and the sun disc / lightning) carries m > 1.2: every night rung sits far below the 0.85 knee, so on [0, 1.2]
+ * the softclip stays strictly hue-preserving, monotone and < 1.0. The max channel itself is untouched by the mix, so
+ * the output max stays < 1.0 everywhere.
+ */
+export const WB_BEACON_ROLLOFF = { from: 1.2, full: 3.0, k: 0.45 } as const;
+
 /** Scalar shoulder: identity on [0, knee], C¹ at the knee, asymptotic to 1. */
 export function woodblockSoftclip(x: number, knee = SOFTCLIP_KNEE): number {
   if (x <= knee) return x;
@@ -53,12 +63,33 @@ export function woodblockSoftclip(x: number, knee = SOFTCLIP_KNEE): number {
   return knee + r * (y / (y + r));
 }
 
-/** Hue-preserving: the max channel goes through the shoulder, the other channels keep their ratios to it. */
+const smooth01 = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+/**
+ * Hue-preserving below the D1=B rolloff: the max channel goes through the shoulder, the other channels keep their ratios
+ * to it; past m = 1.2 (beacon-only HDR) they first ease toward the max channel (WB_BEACON_ROLLOFF). CPU twin of
+ * wbSoftclip3.
+ */
 export function woodblockSoftclipRgb(c: readonly [number, number, number], knee = SOFTCLIP_KNEE): [number, number, number] {
   const m = Math.max(c[0], c[1], c[2]);
   if (m <= knee) return [c[0], c[1], c[2]];
+  const t = smooth01(WB_BEACON_ROLLOFF.from, WB_BEACON_ROLLOFF.full, m) * WB_BEACON_ROLLOFF.k;
   const k = woodblockSoftclip(m, knee) / m;
-  return [c[0] * k, c[1] * k, c[2] * k];
+  return [(c[0] + (m - c[0]) * t) * k, (c[1] + (m - c[1]) * t) * k, (c[2] + (m - c[2]) * t) * k];
+}
+
+/**
+ * P1-12 analytical beacon model behind WB_FINISHED_BEACON: the PSI lens core `#FFE0A8` (LENS_STEADY) at an exposed
+ * linear max channel of `m` (the scene core × the night exposure + the ADD bloom over it), through wbSoftclip3.
+ */
+export const WB_BEACON_CORE = { hex: "#FFE0A8", m: 2.6 } as const;
+
+/** Finished linear Y of the beacon core `hex` at exposed linear max `m` (woodblockSoftclipRgb, Rec. 709 luma). */
+export function woodblockFinishedBeaconY(m: number = WB_BEACON_CORE.m, hex: string = WB_BEACON_CORE.hex): number {
+  const c = new THREE.Color(hex);   // sRGB hex → linear working space
+  const max = Math.max(c.r, c.g, c.b);
+  const f = woodblockSoftclipRgb([c.r / max * m, c.g / max * m, c.b / max * m]);
+  return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
 }
 
 export const WB_SOFTCLIP_GLSL = /* glsl */ `
@@ -72,6 +103,8 @@ vec3 wbSoftclip3(vec3 c) {
   c = max(c, vec3(0.0));
   float m = max(max(c.r, c.g), c.b);
   if (m <= ${SOFTCLIP_KNEE.toFixed(2)}) return c;
+  // D1=B beacon-only HDR rolloff: past m ${WB_BEACON_ROLLOFF.from.toFixed(1)} the core eases toward white at its own max (the max channel is kept)
+  c = mix(c, vec3(m), smoothstep(${WB_BEACON_ROLLOFF.from.toFixed(1)}, ${WB_BEACON_ROLLOFF.full.toFixed(1)}, m) * ${WB_BEACON_ROLLOFF.k.toFixed(2)});
   return c * (wbSoftclip(m) / m);
 }
 `;

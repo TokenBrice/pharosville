@@ -2,9 +2,11 @@ import type { Services } from "../engine/services";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ARCH_LAMP_MIN_Y, DECOR_BEAM_LIFT, DECOR_HOUSING_CAP, DECOR_LANTERN_CAP, DECOR_REFLECTION_CAP, DECOR_SPRITE_CAP, LightsSystem, OVERVIEW_LAMPS,
-  POINT_BUDGET, decorativeSpriteGain, isArchLamp, lampFar, pointBudget,
+  BEAD_RINGS, DECOR_BEAM_LIFT, DECOR_HOUSING_CAP, DECOR_LANTERN_CAP, DECOR_OUTER_CAP, DECOR_REFLECTION_CAP, DECOR_WICK_CAP,
+  GLINT_ATLAS_RESERVE, GLINT_REACH_M, LightsSystem, OCEAN_GLINT_FOLD, OVERVIEW_LAMPS, POINT_BUDGET, WICK_CORE_PX, beadAttr,
+  decorativeSpriteGain, glintLumaCap, isArchLamp, lampFar, pointBudget,
 } from "./lights-system";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, WB_DECOR_RUNG, WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
 import { woodblockSoftclipRgb } from "../engine/woodblock-post";
 import { getLightsStore, KINDS } from "./lights-service";
@@ -411,7 +413,9 @@ describe("D11 analytical lights skip the lamp round and the arrival beat", () =>
     for (const name of ["harbour-light-sprites", "harbour-light-pillars"]) {
       const mesh = ctx.scene.getObjectByName(name) as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
       const flag = mesh.geometry.getAttribute("iAna");
-      expect(ids.map((id) => flag.getX(id))).toEqual([0, 1, 0, 1, 0, 0]);
+      // 1 = analytical; a decorative light carries minus its bead rung (P1-12: the 0.28 B wick core by default)
+      expect(ids.map((id) => flag.getX(id) > 0.5)).toEqual([false, true, false, true, false, false]);
+      for (const i of [0, 2, 4, 5]) expect(flag.getX(ids[i]!)).toBeCloseTo(-DECOR_WICK_CAP, 6);
       const vertex = mesh.material.vertexShader;
       expect(vertex).toContain("attribute float iAna;");
       expect(vertex).toContain("float g = analytic > 0.5 ? uWindowGlow : hbLampGlow(uWindowGlow, hbLampRank(pos, hbLampJitter(pos.xz)));");
@@ -552,49 +556,80 @@ describe("Phase 0 nocturnal fidelity: close pillar retirement and painted night 
   });
 });
 
-describe("Law 4 decorative lantern beads (v3 woodblock press)", () => {
-  it("keeps a decorative bead on its sprite share of the finished rung at any source peak, the beam lift included", () => {
-    expect(DECOR_SPRITE_CAP).toBeLessThanOrEqual(0.05);
+describe("Law 4 decorative lantern beads (v3 woodblock press, P1-12 ratio ladder)", () => {
+  const B = WB_FINISHED_BEACON;
+  const finishedY = (c: readonly [number, number, number]) => {
+    const f = woodblockSoftclipRgb(c);
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+  };
+
+  it("holds a decorative wick core on its 0.28 B rung at any source peak, the beam lift included", () => {
+    expect(DECOR_WICK_CAP).toBe(NIGHT_LUMINANCE_LADDER.wickCore);
     for (const peak of [0.02, 0.05, 0.3, 1, 4, 40]) {
-      for (const beam of [0, 0.5, 1]) expect(peak * decorativeSpriteGain(peak, beam)).toBeLessThanOrEqual(DECOR_SPRITE_CAP + 1e-9);
+      for (const beam of [0, 0.5, 1]) expect(peak * decorativeSpriteGain(peak, beam)).toBeLessThanOrEqual(DECOR_WICK_CAP * B + 1e-9);
     }
+    // without the beam the core rests at 0.28 / 1.25 = 0.224 B: still over its 0.21 B glass, so the MAX pass shows it
+    expect(40 * decorativeSpriteGain(40, 0)).toBeCloseTo(DECOR_WICK_CAP / (1 + DECOR_BEAM_LIFT) * B, 9);
+    expect(DECOR_WICK_CAP / (1 + DECOR_BEAM_LIFT)).toBeGreaterThan(DECOR_HOUSING_CAP);
+    // ratio-only: the absolute level follows the ladder reference (uWbLadderRef = B)
+    expect(40 * decorativeSpriteGain(40, 1, DECOR_WICK_CAP, 1)).toBeCloseTo(DECOR_WICK_CAP, 9);
     // a dim lamp is never brightened (the gain only ever attenuates without the beam)
     expect(decorativeSpriteGain(0.02)).toBe(1);
   });
 
-  it("prints every decorative lamp at <= 0.25 × the finished beacon: housing + bead stacked, after haze and softclip", () => {
-    const finishedY = (c: readonly [number, number, number]) => {
-      const f = woodblockSoftclipRgb(c);
-      return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
-    };
-    const ceiling = 0.25 * WB_FINISHED_BEACON;
-    expect(DECOR_LANTERN_CAP).toBeLessThanOrEqual(0.165);
-    expect(DECOR_LANTERN_CAP).toBeLessThanOrEqual(ceiling);
-    // the lantern role prints its housing on the housing share; the pass split never sums past the ceiling
+  it("orders the decorative rungs under the windows: water/outer 0.18 < glass 0.21 < footprint 0.235 < wick 0.28 < window 0.32 < civic 0.42", () => {
+    expect([DECOR_REFLECTION_CAP, DECOR_OUTER_CAP, DECOR_HOUSING_CAP, DECOR_LANTERN_CAP, DECOR_WICK_CAP]).toEqual([0.18, 0.18, 0.21, 0.235, 0.28]);
     expect(EMISSIVE_CAPS[EMISSIVE_ROLES.lantern]).toBe(DECOR_HOUSING_CAP);
-    expect(DECOR_HOUSING_CAP + DECOR_SPRITE_CAP).toBeLessThanOrEqual(DECOR_LANTERN_CAP + 1e-12);
-    expect(DECOR_REFLECTION_CAP).toBeLessThan(DECOR_LANTERN_CAP);
+    expect(EMISSIVE_CAPS[EMISSIVE_ROLES.window]).toBe(0.32);
+    expect(EMISSIVE_CAPS[EMISSIVE_ROLES.civic]).toBe(0.42);
+    expect(DECOR_WICK_CAP).toBeLessThan(EMISSIVE_CAPS[EMISSIVE_ROLES.window]);
     expect(WB_DECOR_RUNG.finished).toBe(DECOR_LANTERN_CAP);
+    expect(DECOR_HOUSING_CAP).toBeLessThanOrEqual(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
+    // the bokashi rings print only off the glass (MAX under the 0.21 B housing): no bulb, no second bloom
+    expect(BEAD_RINGS[0][1] * DECOR_WICK_CAP).toBeLessThan(DECOR_HOUSING_CAP);
+    expect(BEAD_RINGS[1][1]).toBeLessThan(BEAD_RINGS[0][1]);
+    expect(WICK_CORE_PX).toBeLessThanOrEqual(3);
+    // the iAna attribute: 1 analytical, else minus the bead rung (wick by default, the outer lantern's own 0.18 B)
+    expect(beadAttr(true, 0.18)).toBe(1);
+    expect(beadAttr(false, undefined)).toBe(-DECOR_WICK_CAP);
+    expect(beadAttr(false, KINDS.outer_lantern!.rung)).toBe(-DECOR_OUTER_CAP);
+  });
+
+  it("prints the housing on 0.21 B after haze and softclip; MAX-blended with its wick core it stays under the window rung", () => {
     const amber: [number, number, number] = [0.89, 0.45, 0.14];
     const amberY = 0.2126 * amber[0] + 0.7152 * amber[1] + 0.0722 * amber[2];
-    // a white-hot housing body (its own lantern pool under it), any haze veil from velvet night to a warm dusk
     for (const body of [[4, 3, 2], [1, 0.8, 0.5], [0.3, 0.2, 0.1]] as [number, number, number][]) {
       for (const [haze, hazeK] of [[[0.01, 0.015, 0.03], 0.55], [[0.05, 0.04, 0.03], 0.275], [[0, 0, 0], 0]] as [[number, number, number], number][]) {
-        const housing = emissiveAfterHaze(body, haze, hazeK, EMISSIVE_CAPS[EMISSIVE_ROLES.lantern]);
-        expect(finishedY(housing)).toBeLessThanOrEqual(DECOR_HOUSING_CAP + 1e-9);
-        // worst case: the brightest bead (any source peak, the beam passing over it) ADDED on the housing (it is MAX-blended)
+        const housing = emissiveAfterHaze(body, haze, hazeK, EMISSIVE_CAPS[EMISSIVE_ROLES.lantern] * B);
+        expect(finishedY(housing)).toBeLessThanOrEqual(DECOR_HOUSING_CAP * B + 1e-9);
+        // the brightest core (any source peak, the beam passing over it), MAX-blended (never added) over the housing
         const beadY = Math.max(...[0.3, 4, 40].map((peak) => peak * decorativeSpriteGain(peak, 1)));
-        const stacked = housing.map((v, i) => v + amber[i]! * beadY / amberY) as [number, number, number];
-        expect(finishedY(stacked)).toBeLessThanOrEqual(ceiling);
-        expect(finishedY(stacked)).toBeLessThanOrEqual(0.165);
+        const stacked = housing.map((v, i) => Math.max(v, amber[i]! * beadY / amberY)) as [number, number, number];
+        expect(finishedY(stacked)).toBeLessThan(EMISSIVE_CAPS[EMISSIVE_ROLES.window] * B);
       }
     }
     // a bright dusk veil alone never darkens the lamp below the veil, and haze never lifts it past its rung
-    const veiled = emissiveAfterHaze([2, 1.5, 1], [0.6, 0.5, 0.4], 0.55, DECOR_HOUSING_CAP);
+    const veiled = emissiveAfterHaze([2, 1.5, 1], [0.6, 0.5, 0.4], 0.55, DECOR_HOUSING_CAP * B);
     const veilY = (0.2126 * 0.6 + 0.7152 * 0.5 + 0.0722 * 0.4) * 0.55;
     expect(finishedY(veiled)).toBeCloseTo(veilY, 9);
-    // beam lift stays inside the sprite share
-    expect(DECOR_SPRITE_CAP / (1 + DECOR_BEAM_LIFT) * (1 + DECOR_BEAM_LIFT)).toBeCloseTo(DECOR_SPRITE_CAP, 12);
+  });
+
+  it("pins the wick core and the bokashi rings in the bead pass, derivatives before the branch", () => {
+    const { ctx } = lightContext();
+    (ctx.services as Map<string, unknown>).set("layout", { version: 3, lights: [], bounds: { min: [-500, 0, -500], max: [500, 0, 500] } });
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const beads = ctx.scene.getObjectByName("harbour-light-beads") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    const { vertexShader: vs, fragmentShader: fs } = beads.material;
+    expect(vs).toContain("vCore = min(0.36, 1.5 * 2.0 * max(d * uPx, 1e-5) / max(size, 1e-5));");
+    expect(vs).toContain("if (vBead > 0.5) vC *= lhDecorGain(vC, beamK, lhRung(iAna));");
+    expect(vs).toContain(`float lhRung(float analytic) { return analytic < -0.001 ? -analytic : ${DECOR_WICK_CAP.toFixed(4)}; }`);
+    expect(vs).toContain("cap / 1.25 * uWbLadderRef / max(peak, 1e-4)");
+    expect(fs.indexOf("aa = fwidth(r)")).toBeGreaterThan(-1);
+    expect(fs.indexOf("aa = fwidth(r)")).toBeLessThan(fs.indexOf("if (vBead > 0.5)"));
+    expect(fs).toContain("gl_FragColor = vec4(vC * max(core, max(ring1, ring2)), 0.0);");
+    expect(beads.material.uniforms.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
+    lights.dispose(ctx);
   });
 
   it("prints v3 decorative beads in a MAX-blended pass so a bead never stacks on its lamp glass; v2 keeps one additive pass", () => {
@@ -622,12 +657,14 @@ describe("Law 4 decorative lantern beads (v3 woodblock press)", () => {
 });
 
 describe("v3 Heptastadion arch lamps: one water reflection (wbArchMirror), coffers keep their own pool", () => {
-  it("classifies only v3 lamps hung above the arch line", () => {
-    expect(isArchLamp(3, "lamp", ARCH_LAMP_MIN_Y + 2)).toBe(true);
-    expect(isArchLamp(3, "lamp", 6)).toBe(false);
-    expect(isArchLamp(3, "pierhead", 30)).toBe(false);
-    expect(isArchLamp(2, "lamp", 30)).toBe(false);
-    expect(isArchLamp(undefined, "lamp", 30)).toBe(false);
+  it("classifies only the explicit v3 arch_lamp kind, never by height (outer-port and Acropolis lamps stay lamps)", () => {
+    expect(isArchLamp(3, "arch_lamp")).toBe(true);
+    expect(isArchLamp(3, "lamp")).toBe(false);          // the old y > 18 heuristic caught elevated plain lamps
+    expect(isArchLamp(3, "outer_lantern")).toBe(false); // the port plazas stand 19-27 m up
+    expect(isArchLamp(3, "pierhead")).toBe(false);
+    expect(isArchLamp(2, "arch_lamp")).toBe(false);
+    expect(isArchLamp(undefined, "arch_lamp")).toBe(false);
+    expect(KINDS.arch_lamp).toEqual(KINDS.lamp);
   });
 
   it("drops arch lamps from the night glints, the sea pool and the pillars on v3 only, and bakes them into the arch pool", () => {
@@ -643,23 +680,26 @@ describe("v3 Heptastadion arch lamps: one water reflection (wbArchMirror), coffe
       const lights = new LightsSystem();
       lights.init(ctx);
       const store = getLightsStore(ctx);
-      // a 2 × 7 grid of hanging bridge lamps over the water, and two low waterfront lamps (Acropolis / garden)
-      for (let row = 0; row < 2; row++) for (let i = 0; i < 7; i++) store.add("lamp", [-30 + i * 10, 21, -4 - row * 6]);
+      // a 2 × 7 grid of hanging bridge lamps over the water, two low waterfront lamps (garden) and one elevated plain
+      // lamp (an Acropolis-height 22.5 m waterfront lamp: NOT an arch lamp, whatever its height)
+      for (let row = 0; row < 2; row++) for (let i = 0; i < 7; i++) store.add("arch_lamp", [-30 + i * 10, 21, -4 - row * 6]);
       store.add("lamp", [40, 4, -1]);
       store.add("lamp", [50, 4, -1]);
+      store.add("lamp", [60, 22.5, -1]);
       ctx.uniforms.uWindowGlow.value = 1;
       lampWaveUniforms.uLampArrive.value = 1;
       lights.update({ elapsed: 0.016, delta: 0.016, nowMs: 16 }, ctx);
       const [posArr, , count] = bindNightGlints.mock.calls.at(-1) as [THREE.Vector4[], THREE.Vector4[], number];
       const ys = posArr.slice(0, count).map((p) => p.y);
       if (version === 3) {
-        expect(ys.every((y) => y <= ARCH_LAMP_MIN_Y)).toBe(true);
+        expect(ys.includes(21)).toBe(false);
         expect(ys.filter((y) => y === 4)).toHaveLength(2);   // the low waterfront lamps keep their glints
-      } else expect(ys.some((y) => y > ARCH_LAMP_MIN_Y)).toBe(true);
+        expect(ys).toContain(22.5);                           // and so does the elevated plain lamp
+      } else expect(ys).toContain(21);
       const pools = (lights as unknown as { poolGeo: THREE.InstancedBufferGeometry }).poolGeo;
-      const arch = [...(pools.getAttribute("iArch").array as Float32Array).slice(0, 16)];
+      const arch = [...(pools.getAttribute("iArch").array as Float32Array).slice(0, 17)];
       expect(arch.slice(0, 14).every((v) => v === (version === 3 ? 1 : 0))).toBe(true);
-      expect(arch.slice(14)).toEqual([0, 0]);
+      expect(arch.slice(14)).toEqual([0, 0, 0]);
       // pillars: an arch lamp is never a pillar thrower (pool w > 0); the low lamps still are
       const par = pools.getAttribute("iPar").array as Float32Array;
       expect(par[0 * 4 + 3]! < 0).toBe(version !== 3);
@@ -675,6 +715,71 @@ describe("v3 Heptastadion arch lamps: one water reflection (wbArchMirror), coffe
       lights.dispose(ctx);
       expect(woodblockGlobals.uWbArchPoolB.value.z).toBe(0);
       expect(woodblockGlobals.uWbArchPool.value.name).not.toBe("HarbourArchPool");
+    }
+  });
+});
+
+describe("P1-13 / P1-14 pools, outer lanterns and Atlas night glints", () => {
+  it("keeps the pool's MAX-alpha height off the faded pool corners (no lamp height written where f is ~0)", () => {
+    const { ctx } = lightContext();
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const pool = (lights as unknown as { poolMat: THREE.ShaderMaterial }).poolMat;
+    expect(pool.fragmentShader).toContain("gl_FragColor = vec4(vC * f, f > 0.001 ? vH : 0.0);");
+    lights.dispose(ctx);
+  });
+
+  it("caps every glint's luminance so its folded reflection stays on the 0.18 B water rung", () => {
+    const B = WB_FINISHED_BEACON;
+    for (const E of [0.6, 1, 1.4, 2.2, 4]) {
+      const cap = glintLumaCap(E, B);
+      const fold = (L: number) => Math.min(L / (1 + L), OCEAN_GLINT_FOLD.ceiling) * OCEAN_GLINT_FOLD.gain * E;
+      if (Number.isFinite(cap)) {
+        expect(fold(cap)).toBeCloseTo(NIGHT_LUMINANCE_LADDER.waterReflection * B, 9);
+        expect(fold(cap * 0.5)).toBeLessThan(NIGHT_LUMINANCE_LADDER.waterReflection * B);
+      } else expect(fold(1e6)).toBeLessThanOrEqual(NIGHT_LUMINANCE_LADDER.waterReflection * B + 1e-12);
+    }
+  });
+
+  it("reserves 4 (High) / 2 (Med) of the glint slots for the outer ports past Atlas Night, every glint reaching >= 85 m and capped on v3", () => {
+    const atlas = woodblockGlobals.uAtlasMix.value, exposure = woodblockGlobals.uWbExposure.value;
+    try {
+      const { ctx, publish } = lightContext("high");
+      const bindNightGlints = vi.fn();
+      ctx.services.set("ocean", { bindNightGlints } as never);
+      (ctx.services as Map<string, unknown>).set("layout", { version: 3, lights: [], bounds: { min: [-800, 0, -800], max: [800, 0, 800] } });
+      const lights = new LightsSystem();
+      lights.init(ctx);
+      const store = getLightsStore(ctx);
+      // twenty bright pierheads around the Heart (near the focus) and six far out in the chain harbours (>= 340 m)
+      for (let i = 0; i < 20; i++) store.add("pierhead", [-40 + i * 4, 5, -6]);
+      for (let i = 0; i < 6; i++) store.add("pierhead", [420 + i * 20, 5, -10]);
+      ctx.uniforms.uWindowGlow.value = 1;
+      lampWaveUniforms.uLampArrive.value = 1;
+      woodblockGlobals.uWbExposure.value = 2.2;
+      const outerIn = () => {
+        const [posArr, colArr, count] = bindNightGlints.mock.calls.at(-1) as [THREE.Vector4[], THREE.Vector4[], number];
+        const lumCap = glintLumaCap(2.2, woodblockGlobals.uWbLadderRef.value);
+        for (let i = 0; i < count; i++) {
+          expect(posArr[i]!.w).toBeGreaterThanOrEqual(GLINT_REACH_M);
+          const c = colArr[i]!;
+          expect(0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z).toBeLessThanOrEqual(lumCap + 1e-6);
+        }
+        return { count, outer: posArr.slice(0, count).filter((p) => p.x >= 400).length };
+      };
+      for (const [tier, slots, reserve] of [["high", 16, GLINT_ATLAS_RESERVE.high], ["medium", 8, GLINT_ATLAS_RESERVE.medium]] as const) {
+        publish(TIERS[tier]);
+        woodblockGlobals.uAtlasMix.value = 0;
+        lights.update({ elapsed: 0.016, delta: 0.016, nowMs: 16 }, ctx);
+        expect(outerIn()).toEqual({ count: slots, outer: 0 });          // the Heart's lamps win the plain pick
+        woodblockGlobals.uAtlasMix.value = GLINT_ATLAS_RESERVE.atlasMix + 0.2;
+        lights.update({ elapsed: 0.032, delta: 0.016, nowMs: 32 }, ctx);
+        expect(outerIn()).toEqual({ count: slots, outer: reserve });    // Atlas Night: the outer coves keep theirs
+      }
+      lights.dispose(ctx);
+    } finally {
+      woodblockGlobals.uAtlasMix.value = atlas;
+      woodblockGlobals.uWbExposure.value = exposure;
     }
   });
 });

@@ -60,7 +60,8 @@ import {
 import { DUSK_PARCHMENT_TOP, LOW_SUN_TOP, recoverPatternIds, WB_PATTERN_ATTR, woodblockShadowTaps } from "./woodblock-materials";
 import { AIZURI_EASE_S, easeAizuriSat } from "./woodblock-materials";
 import {
-  EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_WINDOW_TINT,
+  EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_POOL_AMBER,
+  WB_WINDOW_PANE, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, windowPane, windowPaneHash, WOODBLOCK_VERT,
 } from "./shaders/woodblock";
 import { KEYLINE_CREASE, WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
 import {
@@ -145,18 +146,21 @@ describe("woodblock surface programs (GLSL3)", () => {
   });
 
   it("calibrates inhabited windows and civic glass against the finished beacon, on an explicit lantern flag", () => {
-    // Law 4 against the ~0.654 finished beacon (not the ladder's nominal 1.0): windows <= 33 %, civic fire <= 42 %
-    const BEACON = 0.654;
+    // P1-12 ratio-only Law 4: the caps are ratios of the finished beacon B, printed × uWbLadderRef (= B): windows 0.32 B,
+    // civic fire 0.42 B
+    const B = WB_FINISHED_BEACON;
+    expect(woodblockGlobals.uWbLadderRef.value).toBe(B);
     expect(EMISSIVE_CAPS[EMISSIVE_ROLES.window]).toBe(WB_LIVED_RUNG.window);
-    expect(WB_LIVED_RUNG.window / BEACON).toBeLessThanOrEqual(0.33);
+    expect(WB_LIVED_RUNG.window).toBe(0.32);
     expect(WB_LIVED_RUNG.window).toBeGreaterThan(EMISSIVE_CAPS[EMISSIVE_ROLES.lantern]);
     expect(EMISSIVE_CAPS[EMISSIVE_ROLES.civic]).toBe(WB_LIVED_RUNG.civic);
-    expect(WB_LIVED_RUNG.civic / BEACON).toBeLessThanOrEqual(0.42);
+    expect(WB_LIVED_RUNG.civic).toBe(0.42);
     expect(WB_LIVED_RUNG.civic).toBeGreaterThan(WB_LIVED_RUNG.window);
+    expect(WOODBLOCK_FRAG).toContain("e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));");
     // after haze and softclip the window body never prints past its rung
     for (const hazeK of [0, 0.275, 0.55]) {
-      const lit = emissiveAfterHaze([6, 4, 2], [0.03, 0.035, 0.06], hazeK, WB_LIVED_RUNG.window);
-      expect(0.2126 * lit[0] + 0.7152 * lit[1] + 0.0722 * lit[2]).toBeLessThanOrEqual(WB_LIVED_RUNG.window + 1e-9);
+      const lit = emissiveAfterHaze([6, 4, 2], [0.03, 0.035, 0.06], hazeK, WB_LIVED_RUNG.window * B);
+      expect(0.2126 * lit[0] + 0.7152 * lit[1] + 0.0722 * lit[2]).toBeLessThanOrEqual(WB_LIVED_RUNG.window * B + 1e-9);
     }
     // the lamp-wave role is an explicit flag: a window cap under the old 0.251 threshold never joins the lantern wave
     const sh = shared();
@@ -516,10 +520,17 @@ describe("woodblock MRT press and tier fallback", () => {
       expect(y).toBeLessThan(1);
       prev = y;
     }
-    const [r, g, b] = woodblockSoftclipRgb([2.4, 1.2, 0.6]);
+    // strictly hue-preserving up to the D1=B beacon rolloff (m <= 1.2)
+    const [r, g, b] = woodblockSoftclipRgb([1.2, 0.6, 0.3]);
     expect(r / g).toBeCloseTo(2, 6);
     expect(g / b).toBeCloseTo(2, 6);
     expect(woodblockSoftclipRgb([0.5, 0.3, 0.1])).toEqual([0.5, 0.3, 0.1]);
+    // above it only the beacon's HDR core rolls toward its own white-hot max channel (never past 45 %), still below 1
+    const [r2, g2, b2] = woodblockSoftclipRgb([2.4, 1.2, 0.6]);
+    expect(r2 / g2).toBeLessThan(2);
+    expect(r2 / g2).toBeGreaterThan(1);
+    expect(g2).toBeGreaterThan(b2);
+    expect(Math.max(r2, g2, b2)).toBeLessThan(1);
   });
 
   it("washi paper is a tileable 512² two-channel field", () => {
@@ -1140,12 +1151,16 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
   it("prints the lantern housing at <= 0.25 × the finished beacon after haze and softclip; coffers stay gently lit", () => {
     const lantern = EMISSIVE_CAPS[EMISSIVE_ROLES.lantern];
     expect(lantern).toBe(WB_DECOR_RUNG.housing);
-    expect(WB_DECOR_RUNG.housing + WB_DECOR_RUNG.sprite).toBeLessThanOrEqual(WB_DECOR_RUNG.finished + 1e-12);
-    expect(WB_DECOR_RUNG.finished).toBeLessThanOrEqual(0.25 * WB_FINISHED_BEACON);
+    // P1-12 MaxEquation split: the glass prints on 0.21 B, the MAX-blended wick core (<= 3 px) rises to 0.28 B over it,
+    // the lamp's footprint stays under 0.235 B (the two never add)
+    expect(WB_DECOR_RUNG.housing).toBeLessThan(WB_DECOR_RUNG.finished);
+    expect(WB_DECOR_RUNG.finished).toBeLessThan(WB_DECOR_RUNG.wick);
+    expect(WB_DECOR_RUNG.wick).toBeLessThan(WB_LIVED_RUNG.window);
+    expect(WB_DECOR_RUNG.finished).toBeLessThanOrEqual(0.25);
     for (const hazeK of [0, 0.1375, 0.275, 0.55]) {
-      const lit = emissiveAfterHaze([6, 4, 2], [0.03, 0.035, 0.06], hazeK, lantern);
+      const lit = emissiveAfterHaze([6, 4, 2], [0.03, 0.035, 0.06], hazeK, lantern * WB_FINISHED_BEACON);
       expect(lum(woodblockSoftclipRgb(lit))).toBeLessThanOrEqual(0.25 * WB_FINISHED_BEACON);
-      expect(lum(woodblockSoftclipRgb(lit))).toBeLessThanOrEqual(WB_DECOR_RUNG.housing + 1e-9);
+      expect(lum(woodblockSoftclipRgb(lit))).toBeLessThanOrEqual(WB_DECOR_RUNG.housing * WB_FINISHED_BEACON + 1e-9);
     }
     // the clamp runs after the haze (and after the lantern pool), on the lamp's own body only
     const frag = WOODBLOCK_FRAG;
@@ -1724,4 +1739,54 @@ uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographi
       }
     });
   }
+});
+
+describe("P1-13 lived-in windows: the revived amber tint, varied panes", () => {
+  const hue = (hex: string) => hexToHsl(hex).hDeg;
+  it("keeps every new warm window/pool pigment out of the One Scarlet band (H >= 36°)", () => {
+    for (const hex of [WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, WB_POOL_AMBER]) {
+      expect(hue(hex)).toBeGreaterThanOrEqual(36);
+      expect(isAlarmScarlet(hex)).toBe(false);
+    }
+  });
+
+  it("overrides a GLB's own window emissive with WB_WINDOW_TINT and prepares per-pane attributes", () => {
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    const geo = new THREE.BoxGeometry(1, 1, 0.1);
+    const glass = new THREE.MeshStandardMaterial({ name: "window_glass", emissive: new THREE.Color("#ff2000") });
+    const root = new THREE.Group().add(new THREE.Mesh(geo, glass));
+    const name = "window_glass";
+    root.children[0]!.name = name;
+    mats.apply(root);
+    const m = (root.children[0] as THREE.Mesh).material as THREE.ShaderMaterial;
+    expect(emissiveRoleOf(name)).toBe("window");
+    expect((m.uniforms.uWbEmissive!.value as THREE.Color).getHexString()).toBe(WB_WINDOW_TINT.slice(1));
+    expect(m.uniforms.uWbEmissiveCap!.value).toBe(EMISSIVE_CAPS[EMISSIVE_ROLES.window]);
+    expect(geo.getAttribute("hbWin")).toBeDefined();
+    expect(geo.getAttribute("hbWinC")).toBeDefined();
+    mats.dispose();
+  });
+
+  it("varies each pane between the tint and its jitter floor, dimmer or warmer, never past the window rung; lanterns untouched", () => {
+    expect(WOODBLOCK_FRAG).toContain("uniform float uWbIsLantern;");
+    expect(WOODBLOCK_FRAG).toContain("float pane = vWbPane.w * (1.0 - uWbIsLantern);");
+    expect(WOODBLOCK_VERT).toContain("in vec4 hbWin;");
+    expect(WOODBLOCK_VERT).toContain("vWbPane = vec4(hbWin.xy");
+    // the pane variation runs after the rung clamp only ever as a dimming (<= 1)
+    for (let j = 0; j < 1; j += 0.0625) {
+      const { tint, k } = windowPane(j);
+      expect(k).toBeGreaterThanOrEqual(WB_WINDOW_PANE.dim);
+      expect(k).toBeLessThanOrEqual(1);
+      expect(tint[0]).toBeGreaterThan(tint[1]);
+      expect(tint[1]).toBeGreaterThan(tint[2]);
+    }
+    const hs = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => windowPaneHash(i * 3.1, 2.4, -i * 1.7));
+    for (const h of hs) { expect(h).toBeGreaterThanOrEqual(0); expect(h).toBeLessThan(1); }
+    expect(new Set(hs.map((h) => Math.round(h * 8))).size).toBeGreaterThan(3);
+    // a mesh without the pane attributes reads them as zero: no pane variation, no extra define
+    const em = createWoodblockSurface({ kind: "emissive", shared: {}, emissive: { color: new THREE.Color(WB_WINDOW_TINT), role: "window" } });
+    expect((em.defaultAttributeValues as Record<string, number[]>).hbWin).toEqual([0, 0, 0, 0]);
+    expect((em.defaultAttributeValues as Record<string, number[]>).hbWinC).toEqual([0, 0, 0]);
+    em.dispose();
+  });
 });

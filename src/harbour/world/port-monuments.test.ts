@@ -7,9 +7,11 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import { isAlarmScarlet } from "./woodblock-palette";
 import { WB_PATTERN_ATTR, WoodblockMaterials } from "./woodblock-materials";
+import { KINDS, LightsStore } from "../lights/lights-service";
+import { NIGHT_LUMINANCE_LADDER } from "./woodblock-palette";
 import {
-  PORT_MONUMENT_MAX_BYTES, PORT_MONUMENT_MAX_TRIANGLES, PORT_MONUMENT_SLUGS, PORT_MONUMENT_SPECS, PortMonuments,
-  WINDMILL_SAIL_NODES, firstFleetFramed, portMonumentUrl, windmillSpinRate,
+  OUTER_LANTERNS, PORT_MONUMENT_MAX_BYTES, PORT_MONUMENT_MAX_TRIANGLES, PORT_MONUMENT_SLUGS, PORT_MONUMENT_SPECS, PortMonuments,
+  WINDMILL_SAIL_NODES, firstFleetFramed, outerLanternFogScale, outerLanternPositions, portMonumentUrl, windmillSpinRate,
   type PortMonumentAnchorV3, type PortMonumentContext, type PortMonumentSlug,
 } from "./port-monuments";
 
@@ -335,5 +337,91 @@ describe("PortMonuments lazy loader", () => {
     await pm.startLazyLoad({ ...ctx, signal: ac.signal }, ANCHORS, null);
     expect(pm.loaded).toHaveLength(0);
     pm.dispose();
+  });
+});
+
+describe("P1-13 outer-port lantern constellation", () => {
+  function lightsCtx(fog = 0) {
+    const store = new LightsStore();
+    const readings = { fog };
+    const services = { get: (k: string) => (k === "lights" ? store : k === "readings" ? readings : undefined) };
+    const { ctx } = fakeCtx();
+    return { ctx: { ...ctx, services } as unknown as PortMonumentContext, store, readings };
+  }
+  const alive = (store: LightsStore) => store.lights.filter((l) => l?.alive);
+
+  it("a fixed 4 corner lanterns per port, symmetric about the monument axes on the paved plaza rim (Solana included)", () => {
+    expect(OUTER_LANTERNS.perPort).toBe(4);
+    for (const a of ANCHORS) {
+      const ps = outerLanternPositions(a);
+      expect(ps).toHaveLength(4);
+      const [W, D] = a.footprint;
+      const c = Math.cos(a.yawRad), s = Math.sin(a.yawRad);
+      const loc = ps.map(([x, y, z]) => {
+        const dx = x - a.position[0], dz = z - a.position[2];
+        return [dx * c - dz * s, y - a.position[1], dx * s + dz * c];
+      });
+      for (const [lx, ly, lz] of loc) {
+        // inside the paved top (footprint/2 + 1 m), outside the monument seat
+        expect(Math.abs(lx)).toBeCloseTo(W / 2 + OUTER_LANTERNS.inset, 6);
+        expect(Math.abs(lz)).toBeCloseTo(D / 2 + OUTER_LANTERNS.inset, 6);
+        expect(Math.abs(lx)).toBeLessThan(W / 2 + 1);
+        expect(Math.abs(lz)).toBeLessThan(D / 2 + 1);
+        expect(ly).toBeCloseTo(OUTER_LANTERNS.height, 6);
+      }
+      // centroid = the plaza centre: the four are symmetric
+      const cx = ps.reduce((t, p) => t + p[0], 0) / 4, cz = ps.reduce((t, p) => t + p[2], 0) / 4;
+      expect(cx).toBeCloseTo(a.position[0], 6);
+      expect(cz).toBeCloseTo(a.position[2], 6);
+    }
+  });
+
+  it("outer_lantern: 0.18 B rung, a pool, never a PointLight, warm pigment outside the Scarlet guard", () => {
+    const k = KINDS.outer_lantern!;
+    expect(k.point).toBe(0);
+    expect(k.pool).toBeGreaterThan(0);
+    expect(k.rung).toBe(NIGHT_LUMINANCE_LADDER.outerPort);
+    expect(NIGHT_LUMINANCE_LADDER.outerPort).toBe(0.18);
+    expect(isAlarmScarlet(k.color)).toBe(false);
+  });
+
+  it("registers 4 × 7 lanterns at init before any GLB byte, fog-dims them, and dispose() removes every one", () => {
+    const { ctx, store, readings } = lightsCtx();
+    const pm = new PortMonuments({ firstFleetFramed: () => false });
+    pm.init(ctx, ANCHORS, null);
+    expect(pm.lanterns).toHaveLength(4 * ANCHORS.length);
+    expect(alive(store)).toHaveLength(28);
+    expect(alive(store).every((l) => l.kind === "outer_lantern" && l.k === 1)).toBe(true);
+    // re-init never double-registers
+    pm.init(ctx, ANCHORS, null);
+    expect(alive(store)).toHaveLength(28);
+
+    readings.fog = 1;
+    pm.update(0.016, 0, true);
+    expect(alive(store).every((l) => Math.abs(l.k - outerLanternFogScale(1)) < 1e-9)).toBe(true);
+    expect(outerLanternFogScale(1)).toBeCloseTo(1 - OUTER_LANTERNS.fogDim, 9);
+    expect(outerLanternFogScale(Number.NaN)).toBe(1);
+    readings.fog = 0;
+    pm.update(0.016, 0, true);
+    expect(alive(store).every((l) => l.k === 1)).toBe(true);
+
+    pm.dispose();
+    expect(alive(store)).toHaveLength(0);
+    expect(pm.lanterns).toHaveLength(0);
+  });
+
+  it("registers late when the lights store arrives after init", () => {
+    const store = new LightsStore();
+    let ready = false;
+    const services = { get: (k: string) => (k === "lights" && ready ? store : undefined) };
+    const { ctx } = fakeCtx();
+    const pm = new PortMonuments({ firstFleetFramed: () => false });
+    pm.init({ ...ctx, services } as unknown as PortMonumentContext, ANCHORS, null);
+    expect(pm.lanterns).toHaveLength(0);
+    ready = true;
+    pm.update(0.016, 0, true);
+    expect(alive(store)).toHaveLength(28);
+    pm.dispose();
+    expect(alive(store)).toHaveLength(0);
   });
 });

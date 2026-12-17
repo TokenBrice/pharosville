@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { BloomEffect, EffectComposer, EffectPass, FXAAEffect, type Pass, RenderPass, TiltShiftEffect, VignetteEffect } from "postprocessing";
+import { BlendFunction, BloomEffect, EffectComposer, EffectPass, FXAAEffect, MipmapBlurPass, type Pass, RenderPass, TiltShiftEffect, VignetteEffect } from "postprocessing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HarbourBloomEffect, PostChain, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post";
+import { HarbourBloomEffect, PostChain, TILT_MARGIN, TILT_OPACITY, WB_BLOOM, tiltBand } from "./post";
 import type { EngineContext } from "./types";
 import type { WorldUniforms } from "./uniforms";
 import { DEFAULT_KEYFRAMES, styleCDirection, TimeOfDay } from "./time-of-day";
@@ -14,7 +14,7 @@ import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
 import { beamPassActive } from "../beam/beam-system";
 import type { SkyService } from "../sky/sky-system";
-import { woodblockGlobals } from "../world/shaders/woodblock";
+import { WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
 
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -555,13 +555,21 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
   it("publishes the per-tier woodblock detail weight on every tier change (Low 0 -> Medium 0.5 -> High 1)", () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
     const wb = { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, paperFx: { setTooth: vi.fn() } };
-    Object.assign(chain as unknown as Record<string, unknown>, { wb });
+    const bloom = { mipmapBlurPass: new MipmapBlurPass() };
+    Object.assign(chain as unknown as Record<string, unknown>, { wb, bloom });
     const apply = (tier: "low" | "medium" | "high") => (chain as unknown as { applyWoodblockTier(t: string): void }).applyWoodblockTier(tier);
     const before = woodblockGlobals.uWbDetail.value;
     try {
-      const seen: number[] = [];
-      for (const tier of ["low", "medium", "high"] as const) { apply(tier); seen.push(woodblockGlobals.uWbDetail.value); }
+      const seen: number[] = [], levels: number[] = [];
+      for (const tier of ["low", "medium", "high"] as const) {
+        apply(tier);
+        seen.push(woodblockGlobals.uWbDetail.value);
+        levels.push(bloom.mipmapBlurPass.levels);
+      }
       expect(seen).toEqual([0, 0.5, 1]);
+      // P1-12: the press's bloom mip chain per tier (5 Low / 5 Medium / 6 High), set on the same tier change
+      expect(levels).toEqual([WB_BLOOM.levels.low, WB_BLOOM.levels.medium, WB_BLOOM.levels.high]);
+      expect(levels).toEqual([5, 5, 6]);
       expect(wb.mrt.setLite.mock.calls.map((c) => c[0])).toEqual([true, false, false]);
       expect(wb.paperFx.setTooth.mock.calls.map((c) => c[0])).toEqual([0.35, 0.7, 1]);   // P1-03: the tooth per tier
       // v2 (no press): the shared weight is left alone
@@ -605,7 +613,11 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     const uniforms = { uNight: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) } } as unknown as WorldUniforms;
     const updateWoodblock = () => (chain as unknown as { updateWoodblock(t: TimeOfDay, r: CameraRig, u?: WorldUniforms): void })
       .updateWoodblock(tod, rig, uniforms);
+    woodblockGlobals.uWbLadderRef.value = 0.5;
     updateWoodblock();
+    // P1-12: one beacon-only bloom threshold (0.90 exposed linear), never the time of day's, and the ladder pinned to B
+    expect((chain as unknown as { bloom: { luminanceMaterial: { threshold: number } } }).bloom.luminanceMaterial.threshold).toBe(0.9);
+    expect(woodblockGlobals.uWbLadderRef.value).toBe(WB_FINISHED_BEACON);
     expect(finish.setDpr).toHaveBeenLastCalledWith(0.8);
     expect(finish.setDpr).not.toHaveBeenCalledWith(1.5);
     // P1-03: under FSR the FXAA-pass paper is off and RCAS prints the washi once, at the DISPLAY pixel ratio
@@ -621,5 +633,16 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     expect(finish.setDpr).toHaveBeenLastCalledWith(1.25);
     expect(paperFx.setDpr).toHaveBeenLastCalledWith(1.25);
     expect(fsrPass.setPaper).toHaveBeenLastCalledWith(null);   // never a double grain
+  });
+});
+
+describe("P1-12 single atomic night calibration: the press's bloom", () => {
+  it("adds (never screens) a beacon-only bloom over threshold 0.90 on a 6 / 5 / 5 mip chain", () => {
+    expect(WB_BLOOM.blend).toBe(BlendFunction.ADD);
+    expect(WB_BLOOM.threshold).toBe(0.9);
+    expect(WB_BLOOM.levels).toEqual({ high: 6, medium: 5, low: 5 });
+    // the threshold sits above every non-beacon night rung (selected ship 0.60 B, the brightest) and under the beacon
+    expect(0.6 * WB_FINISHED_BEACON).toBeLessThan(WB_BLOOM.threshold);
+    expect(WB_FINISHED_BEACON).toBe(0.85);
   });
 });

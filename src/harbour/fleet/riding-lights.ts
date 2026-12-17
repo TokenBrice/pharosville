@@ -2,16 +2,19 @@ import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { LAMP_WAVE_GLSL, lampWaveUniforms } from "../lights/lamp-wave";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * v3 woodblock nav-light book (Laws 3 and 4). The press prints no neon: under way a hull shows one restrained
  * warm-parchment masthead bead (decorative) and, with a peg reading, her amber stern lantern (analytical, D11); at
  * anchor or on her mooring the amber riding lantern. No red or green sidelight dots at all (the sidelights are
  * navigation decoration, and red would trespass on the One Scarlet). Every bead is capped on the night ladder:
- * WOODBLOCK_NAV_CAP for the fleet's lamps, WOODBLOCK_NAV_SELECTED_CAP for the selected ship's own.
+ * WOODBLOCK_NAV_CAP for the fleet's lamps, WOODBLOCK_NAV_SELECTED_CAP for the selected ship's own. P1-12: both are
+ * ratios of the finished beacon B; a laddered lamp prints at most cap × uWbLadderRef (= B) finished linear Y
+ * (navLight 0.21 B: the lantern-housing rung, no longer the nominal 0.25 that sat 2.3× over the shore housings).
  */
 export const WOODBLOCK_NAV_LAMPS = { masthead: "#f6e0b2", stern: "#eab26a", anchor: "#e6bb7c" } as const;
-export const WOODBLOCK_NAV_CAP: number = NIGHT_LUMINANCE_LADDER.decorativeLanternMax;
+export const WOODBLOCK_NAV_CAP: number = NIGHT_LUMINANCE_LADDER.navLight;
 export const WOODBLOCK_NAV_SELECTED_CAP: number = NIGHT_LUMINANCE_LADDER.selectedShip;
 /** A lamp sprite's peak over its colour: core + halo (1 + 0.35) × the warmest oil jitter (≤ 1.06) × flicker (≤ 1). */
 export const RIDING_PEAK_GAIN = 1.35 * 1.06;
@@ -160,12 +163,13 @@ export class RidingLights {
   /**
    * A lamp (and its streak when `streak`) at (x,y,z) over water at height wy. `analytic`: a peg-reading stern / anchor
    * lamp (D11), lit on the clock alone; the default is decorative (the lamp round and the arrival beat). Laddered
-   * (woodblock), the lamp is held at `cap` display luminance at its peak (WOODBLOCK_NAV_CAP by default).
+   * (woodblock), the lamp is held at `cap` × uWbLadderRef display luminance at its peak (`cap` a ratio of the finished
+   * beacon: WOODBLOCK_NAV_CAP by default).
    */
   add(x: number, y: number, z: number, r: number, g: number, b: number, size: number, wy: number, streak: number, analytic = false, cap: number = WOODBLOCK_NAV_CAP): void {
     if (this.n + 2 > this.max) return;
     if (this.ladderExposure) {
-      const k = ladderScale(r, g, b, cap, this.ladderExposure.value);
+      const k = ladderScale(r, g, b, cap * woodblockGlobals.uWbLadderRef.value, this.ladderExposure.value);
       r *= k; g *= k; b *= k;
     }
     const a = analytic ? 1 : 0;

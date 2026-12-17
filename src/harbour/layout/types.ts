@@ -142,7 +142,7 @@ export interface Mooring {
   swingRadius: number;
 }
 
-export type LayoutLightKind = "window" | "lamp" | "pierhead" | "harbourlight" | "hearth";
+export type LayoutLightKind = "window" | "lamp" | "arch_lamp" | "pierhead" | "harbourlight" | "hearth";
 
 export interface LayoutLight {
   kind: LayoutLightKind;

@@ -18,8 +18,10 @@ import { WASHI_FIBRE_STD, WASHI_GAIN, WASHI_GLSL, WASHI_RMS } from "./shaders/wa
 import {
   bakeWashiPaper, createWashiPaperTexture, DEFAULT_HORIZON_DIST, KENTO, kentoPx, KEYLINE_SHADOW_PX, LITE_CREASE,
   LITE_HORIZON_FADE, SOFTCLIP_KNEE, STALE_STRATA, SUYARI_FINGERS, SUYARI_NIGHT, WB_GOLD_RIM, WoodblockCompositePass,
-  WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect,
+  WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect, WB_BEACON_CORE, WB_BEACON_ROLLOFF, WB_SOFTCLIP_GLSL,
+  woodblockFinishedBeaconY, woodblockSoftclipRgb,
 } from "./woodblock-post";
+import { WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import {
   inkLutIndex, packInkFlags, unpackInkFlags, WB_GC_INK, WB_INK_LUT, WB_RT1_LAYOUT_VERSION, WOODBLOCK_KIND_FLAGS,
 } from "../world/shaders/woodblock";
@@ -485,5 +487,48 @@ void main() { vec4 o; mainImage(vec4(0.6, 0.5, 0.3, 1.0), gl_FragCoord.xy / 512.
     const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n#define varying in\n#define texture2D texture
 out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n${FSR_RCAS_FRAG}\n`;
     expect(compile("rcas.frag", src)).toBe("");
+  });
+});
+
+describe("P1-12 D1=B beacon-only HDR rolloff and the analytic finished beacon", () => {
+  const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+
+  it("ships the rolloff in wbSoftclip3 after the knee (mix toward the max channel, smoothstep(1.2, 3.0, m) × 0.45)", () => {
+    expect(WB_BEACON_ROLLOFF).toEqual({ from: 1.2, full: 3, k: 0.45 });
+    expect(WB_SOFTCLIP_GLSL).toContain("c = mix(c, vec3(m), smoothstep(1.2, 3.0, m) * 0.45);");
+    expect(WB_SOFTCLIP_GLSL.indexOf("if (m <= 0.85) return c;")).toBeLessThan(WB_SOFTCLIP_GLSL.indexOf("smoothstep(1.2, 3.0, m)"));
+  });
+
+  it("is strictly hue-preserving to m = 1.2, monotone in m and < 1 everywhere", () => {
+    const base = [1, 0.55, 0.2];
+    let prevY = 0, prevMax = 0;
+    for (let m = 0.05; m < 40; m *= 1.07) {
+      const f = woodblockSoftclipRgb(base.map((v) => v * m) as [number, number, number]);
+      if (m <= WB_BEACON_ROLLOFF.from) {
+        expect(f[1]! / f[0]!).toBeCloseTo(0.55, 9);
+        expect(f[2]! / f[0]!).toBeCloseTo(0.2, 9);
+      }
+      expect(Math.max(...f)).toBeLessThan(1);
+      expect(Math.max(...f)).toBeGreaterThanOrEqual(prevMax - 1e-12);
+      expect(Y(f)).toBeGreaterThan(prevY);
+      prevY = Y(f); prevMax = Math.max(...f);
+      // channel order is kept: the rolloff only ever pulls toward the max channel
+      expect(f[0]!).toBeGreaterThanOrEqual(f[1]!);
+      expect(f[1]!).toBeGreaterThanOrEqual(f[2]!);
+    }
+  });
+
+  it("derives WB_FINISHED_BEACON = 0.85 from the beacon core (#FFE0A8 at exposed max 2.6) through the shipped curve", () => {
+    const model = woodblockFinishedBeaconY();
+    expect(WB_BEACON_CORE.m).toBe(2.6);
+    expect(model).toBeGreaterThan(0.84);
+    expect(model).toBeLessThan(0.88);
+    expect(Math.abs(model - WB_FINISHED_BEACON)).toBeLessThan(0.005);
+    // the rolloff is what lifts the beacon over every pure-shoulder print of the same core
+    const c = new THREE.Color(WB_BEACON_CORE.hex), mx = Math.max(c.r, c.g, c.b);
+    const pure = [c.r, c.g, c.b].map((v) => (v / mx) * (0.85 + 0.15 * ((2.6 - 0.85) / (2.6 - 0.85 + 0.15))));
+    expect(model).toBeGreaterThan(Y(pure));
+    // robust to the measured core level: anywhere in 2.5..8 the finished beacon stays within 0.85 ± 0.03
+    for (const m of [2.5, 3, 4, 8]) expect(Math.abs(woodblockFinishedBeaconY(m) - WB_FINISHED_BEACON)).toBeLessThan(0.03);
   });
 });

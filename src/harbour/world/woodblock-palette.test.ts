@@ -6,12 +6,15 @@ import {
   DEWS_AIZURI_SAT,
   NIGHT_HORIZON_INDIGO,
   NIGHT_LUMINANCE_LADDER,
+  NIGHT_SNOW_MAX_Y,
   PEG_CLOTH_PALETTE,
+  WB_FINISHED_BEACON,
   WOODBLOCK_MOODS,
   WOODBLOCK_TOKENS,
   hexToHsl,
   inWarmHueGuard,
   isAlarmScarlet,
+  nightRungY,
 } from "./woodblock-palette";
 import { BLUE_HOUR_NIGHT, blueHourShare, moodWeights } from "./woodblock-materials";
 
@@ -126,5 +129,38 @@ describe("P1-05 the light clock's blue hour", () => {
       }
     }
     for (const n of BLUE_HOUR_NIGHT) expect(n).toBeGreaterThan(0.45);
+  });
+});
+
+describe("P1-12 ratio-only Law 4 night ladder (Master §3)", () => {
+  it("lists every rung as a ratio of the finished beacon B, in strict order", () => {
+    const L = NIGHT_LUMINANCE_LADDER;
+    expect(WB_FINISHED_BEACON).toBe(0.85);
+    expect(L).toMatchObject({
+      beamLamp: 1.0, selectedShip: 0.6, moonLit: 0.55, selectionRing: 0.5, civicDataFire: 0.42, hoverWash: 0.38,
+      inhabitedWindow: 0.32, wickCore: 0.28, lanternHousing: 0.21, navLight: 0.21, toro: 0.205, outerPort: 0.18,
+      waterReflection: 0.18, nightSnow: 0.16, stormCrest: 0.08, firefly: 0.07,
+    });
+    const order = [L.beamLamp, L.selectedShip, L.moonLit, L.selectionRing, L.civicDataFire, L.hoverWash, L.inhabitedWindow,
+      L.wickCore, L.decorativeLanternMax, L.lanternHousing, L.toro, L.outerPort, L.nightSnow, L.stormCrest, L.firefly];
+    for (let i = 1; i < order.length; i++) expect(order[i]!).toBeLessThan(order[i - 1]!);
+    expect(L.lanternHousing).toBeLessThanOrEqual(0.235);
+    expect(L.navLight).toBeLessThanOrEqual(0.235);
+  });
+
+  it("prints a rung at ratio × B, night snow capped at min(0.135, 0.16 B)", () => {
+    expect(nightRungY("inhabitedWindow")).toBeCloseTo(0.32 * 0.85, 12);
+    expect(nightRungY("beamLamp")).toBe(WB_FINISHED_BEACON);
+    expect(nightRungY("nightSnow")).toBeCloseTo(Math.min(NIGHT_SNOW_MAX_Y, 0.16 * 0.85), 12);
+    expect(nightRungY("nightSnow", 1)).toBe(NIGHT_SNOW_MAX_Y);
+    expect(nightRungY("outerPort", 2)).toBeCloseTo(0.36, 12);
+  });
+
+  it("keeps every new warm lamp pigment out of One Scarlet (H >= 36°)", () => {
+    for (const hex of ["#e6b25a", "#db9d3e", "#f2bb68", "#ffd38a"]) {
+      expect(hexToHsl(hex).hDeg).toBeGreaterThanOrEqual(36);
+      expect(isAlarmScarlet(hex)).toBe(false);
+      expect(inWarmHueGuard(hex)).toBe(false);
+    }
   });
 });

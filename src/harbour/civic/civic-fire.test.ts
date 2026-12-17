@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import { isAlarmScarlet } from "../world/woodblock-palette";
-import { EMISSIVE_CAPS, EMISSIVE_ROLES, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
+import { EMISSIVE_CAPS, EMISSIVE_ROLES, WB_FINISHED_BEACON, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
 import type { LoadedPlot } from "./assemble";
 import { BURN_GLOW_WB, BurnFurnace } from "./burn";
 import { HarbourMaterials } from "../world/materials";
@@ -12,12 +12,13 @@ import {
 import { MINT_GLOW_WB, MintWorks } from "./mint";
 
 /**
- * Law 4 on the v3 civic fires: against the calibrated finished beacon (~0.654 finished linear Y), the composited Burn
- * and Mint fire (coal bed / furnace glow + flame cards + sparks / glints, stacked) never print above 0.28 linear Y.
+ * Law 4 on the v3 civic fires (P1-12 ratio ladder): against the finished beacon B (WB_FINISHED_BEACON), the composited
+ * Burn and Mint fire (coal bed / furnace glow + flame cards + sparks / glints, stacked) never print above 0.428 B (the
+ * old 0.28 linear Y against the 0.654 beacon, kept as a ratio).
  */
 const LUMA = [0.2126, 0.7152, 0.0722] as const;
 const lumaOf = (c: THREE.Color) => c.r * LUMA[0] + c.g * LUMA[1] + c.b * LUMA[2];
-const LIMIT = 0.28;
+const LIMIT = (0.28 / 0.654) * WB_FINISHED_BEACON;
 const EXPOSURES = [0.55, 1, 1.9];
 
 function plot(kind: string, nodes: Array<{ name: string; origin: [number, number, number] }>): LoadedPlot {
@@ -56,21 +57,20 @@ afterEach(() => { woodblockGlobals.uWbExposure.value = 1; setWoodblockCivicFire(
 
 describe("v3 civic fire (Law 4)", () => {
   it("breathes with the live flow and the flicker, above the window rung, never above the civic cap", () => {
-    expect(CIVIC_FIRE_CAP).toBe(WB_LIVED_RUNG.civic);
-    expect(CIVIC_FIRE_CAP).toBeLessThanOrEqual(0.27);
-    expect(CIVIC_FIRE_CAP / 0.654).toBeLessThanOrEqual(0.42);
+    expect(CIVIC_FIRE_CAP).toBeCloseTo(WB_LIVED_RUNG.civic * WB_FINISHED_BEACON, 12);
+    expect(CIVIC_FIRE_CAP / WB_FINISHED_BEACON).toBeLessThanOrEqual(0.42 + 1e-12);
     let prev = 0;
     for (let flow = 0; flow <= 1.0001; flow += 0.1) {
       for (let f = -1; f <= 1.0001; f += 0.25) {
         const y = civicFireLuma(flow, f, false);
         expect(y).toBeLessThanOrEqual(CIVIC_FIRE_CAP);
-        expect(y).toBeGreaterThan(EMISSIVE_CAPS[EMISSIVE_ROLES.window]);   // the fire leads the windows
+        expect(y).toBeGreaterThan(EMISSIVE_CAPS[EMISSIVE_ROLES.window] * WB_FINISHED_BEACON);   // the fire leads the windows
       }
       const mid = civicFireLuma(flow, 0, false);
       expect(mid).toBeGreaterThan(prev);                                      // the live flow still reads in it
       prev = mid;
     }
-    expect(civicFireLuma(1, 1, true)).toBeLessThan(EMISSIVE_CAPS[EMISSIVE_ROLES.lantern]);   // banked: a dull bed
+    expect(civicFireLuma(1, 1, true)).toBeLessThan(EMISSIVE_CAPS[EMISSIVE_ROLES.lantern] * WB_FINISHED_BEACON);   // banked: a dull bed
     for (const hex of [...Object.values(CIVIC_FIRE_WB), BURN_GLOW_WB, MINT_GLOW_WB]) expect(isAlarmScarlet(hex), hex).toBe(false);
   });
 
@@ -95,7 +95,7 @@ describe("v3 civic fire (Law 4)", () => {
     }
   });
 
-  it("keeps the composited v3 Burn (coal bed + flame cards + sparks + smoke belly) <= 0.28 linear Y", () => {
+  it("keeps the composited v3 Burn (coal bed + flame cards + sparks + smoke belly) <= 0.428 B linear Y", () => {
     const burn = new BurnFurnace(burnPlot(), new THREE.Texture(), { woodblock: true });
     const u = createWorldUniforms(), cam = new THREE.PerspectiveCamera(30, 1.6, 1, 4000);
     const coalHex = new THREE.Color(BURN_GLOW_WB);
@@ -129,11 +129,11 @@ describe("v3 civic fire (Law 4)", () => {
       }
     }
     // a working fire still out-burns the inhabited windows at night
-    expect(peakNight).toBeGreaterThan(WB_LIVED_RUNG.window);
+    expect(peakNight).toBeGreaterThan(WB_LIVED_RUNG.window * WB_FINISHED_BEACON);
     burn.dispose();
   });
 
-  it("keeps the composited v3 Mint (furnace glow + struck glints + smoke belly) <= 0.28 linear Y", () => {
+  it("keeps the composited v3 Mint (furnace glow + struck glints + smoke belly) <= 0.428 B linear Y", () => {
     setWoodblockCivicFire(true);                     // the archipelago's live press mode picks the v3 programs
     const mint = new MintWorks(mintPlot(), new THREE.Texture());
     expect(mint.woodblock).toBe(true);
@@ -154,7 +154,7 @@ describe("v3 civic fire (Law 4)", () => {
             const glow = lumaOf(furnace) * mint.glow.value * exposure, glint = mint.glints.u.uCap.value;
             const belly = lumaOf(mint.smoke.u.uUnder.value) * exposure;
             for (const v of [glow, glint, belly]) expect(v).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
-            // Unlit v3 glow + <=0.055 overlapping furnace light sprite stays cleanly <= 0.28 (Law 4 <= 45% of 0.654 beacon)
+            // Unlit v3 glow + <=0.055 overlapping furnace light sprite stays cleanly <= 0.428 B (Law 4)
             expect(glow + 0.055).toBeLessThanOrEqual(LIMIT);
             for (const alphas of [[1], [0.6]]) expect(composite(glow, [glint, glint], alphas)).toBeLessThanOrEqual(LIMIT);
           }

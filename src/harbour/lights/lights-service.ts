@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import { lampJitter, lampRank, type LampWaveParams } from "./lamp-wave";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 
 /**
  * 'lights' service: the harbour's many small lights (windows, quay lamps, pier heads, harbour lights,
@@ -11,7 +12,9 @@ import { lampJitter, lampRank, type LampWaveParams } from "./lamp-wave";
  * Pure data store; the LightsSystem owns the GPU side. Registered early (by the island system) so any
  * later system (fleet riding lights) can add lights during its own init.
  */
-export type LightKind = "window" | "lamp" | "pierhead" | "harbourlight" | "riding" | "signal" | "hearth" | "brazier" | "cove_lantern" | (string & {});
+export type LightKind =
+  | "window" | "lamp" | "arch_lamp" | "pierhead" | "harbourlight" | "riding" | "signal" | "hearth" | "brazier" | "cove_lantern"
+  | "outer_lantern" | (string & {});
 
 export interface LightsService {
   add(kind: LightKind, position: THREE.Vector3Like | [number, number, number], color?: string | THREE.Color, radius?: number): number;
@@ -47,11 +50,22 @@ export interface KindSpec {
    * they fall.
    */
   analytic?: true;
+  /**
+   * P1-13 the bead's night-ladder rung (a ratio of the finished beacon B) when it is not the decorative wick core
+   * (NIGHT_LUMINANCE_LADDER.wickCore): the outer-port constellation prints its beads on the outer-port rung.
+   */
+  rung?: number;
 }
 
 export const KINDS: Record<string, KindSpec> = {
   window: { color: "#FFAE57", pool: 4.2, poolK: 0.22, sprite: 0, spriteK: 0, point: 0, mount: 2.6 },
   lamp: { color: "#FFAE57", pool: 6.5, poolK: 0.42, sprite: 0.55, spriteK: 14, point: 26, mount: 4.6 },
+  /**
+   * P1-13 the Heptastadion's hanging bridge lanterns (layout kind "arch_lamp", world.ts): a `lamp` in every visual and
+   * pool respect, named explicitly so the lights system routes ONLY these into the arch pool and the sea's one
+   * wbArchMirror reflection (never an elevated outer-port or Acropolis lamp that merely hangs above 18 m).
+   */
+  arch_lamp: { color: "#FFAE57", pool: 6.5, poolK: 0.42, sprite: 0.55, spriteK: 14, point: 26, mount: 4.6 },
   pierhead: { color: "#FFD9A0", pool: 6.0, poolK: 0.42, sprite: 0.6, spriteK: 16, point: 26, mount: 4.6 },
   harbourlight: { color: "#FF5A3C", pool: 4.0, poolK: 0.35, sprite: 1.0, spriteK: 26, point: 30, mount: 4.0 },
   riding: { color: "#FFF2D6", pool: 0, poolK: 0, sprite: 0.32, spriteK: 18, point: 0, mount: 0 },
@@ -72,6 +86,12 @@ export const KINDS: Record<string, KindSpec> = {
    * station's PBR whitewash 0.6 m away. (The 16 slots stay mounted for the town's lamps; nothing recompiles.)
    */
   cove_lantern: { color: "#FFB36B", pool: 4.5, poolK: 0.18, sprite: 0.28, spriteK: 6, point: 0, mount: 4.6 },
+  /**
+   * P1-13 the outer-port night constellation (port-monuments.ts: a fixed 4 bronze lychnos lamps on each monument plaza's
+   * corners): a quiet warm pool and a bead on the outer-port rung (0.18 B), never a real point light (MAX_POINT stays
+   * 16 for the town), dimmed by the stale-data fog and never keyed to supply. #ffd38a: H 37.4°, outside the warm guard.
+   */
+  outer_lantern: { color: "#ffd38a", pool: 5.0, poolK: 0.2, sprite: 0.5, spriteK: 10, point: 0, mount: 2.4, rung: NIGHT_LUMINANCE_LADDER.outerPort },
 };
 const DEFAULT_KIND = KINDS.lamp;
 

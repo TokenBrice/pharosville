@@ -18,9 +18,10 @@ import { removeStaticDepth } from "./depth-prepass";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { swayUniforms } from "./sway";
+import { prepareWindowGeometry } from "./shaders/window-geometry";
 import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
-  createWoodblockSurface, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
+  createWoodblockSurface, WB_WINDOW_TINT, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
 } from "./shaders/woodblock";
 
 export type MoodKey = keyof typeof WOODBLOCK_MOODS;
@@ -290,7 +291,10 @@ export class WoodblockMaterials implements TierPreparationScope {
     if (!m) {
       m = createWoodblockSurface({
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
-        emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
+        // P1-13: a window always prints WB_WINDOW_TINT (never the GLB's own emissive or the cream fallback)
+        emissive: kind === "emissive"
+          ? { color: opts.role === "window" ? new THREE.Color(WB_WINDOW_TINT) : opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" }
+          : undefined,
         lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
         // hb_wb_terrain shares the world season (uFoliage) for its winter lawns
         veg: opts.veg || opts.gc || kind === "terrain" ? this.vegUniforms : undefined,
@@ -353,10 +357,13 @@ export class WoodblockMaterials implements TierPreparationScope {
       const alphaCut = src?.alphaTest ? src.alphaTest : kind === "foliage" && src?.map && src.transparent ? 0.5 : undefined;
       const windowBase = opts?.legacyColors && (src?.name === "hb_window" || (kind === "emissive" && /window/i.test(label)))
         ? new THREE.Color("#2a3a4c") : src?.color;
+      const role = kind === "emissive" ? emissiveRoleOf(label) : undefined;
+      // P1-13: every connected piece of a window mesh is one pane (hbWin / hbWinC): its own warmth and brightness
+      if (role === "window" && mesh.geometry?.getAttribute?.("position")) prepareWindowGeometry(mesh.geometry);
       const material = this.surface(kind, {
-        base: windowBase, map: src?.map ?? null, alphaCut, objectId,
-        role: kind === "emissive" ? emissiveRoleOf(label) : undefined,
-        emissive: kind === "emissive" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
+        base: windowBase, map: src?.map ?? null, alphaCut, objectId, role,
+        // P1-13: role "window" overrides a non-zero GLB emissive, so WB_WINDOW_TINT (and its pane jitter) runs
+        emissive: kind === "emissive" && role !== "window" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
         side: kind === "foliage" ? THREE.DoubleSide : src?.side,
         objectAttr: !!mesh.geometry?.getAttribute?.("_objectid"),
         patternAttr: kind === "arch" && !!mesh.geometry?.getAttribute?.(WB_PATTERN_ATTR),

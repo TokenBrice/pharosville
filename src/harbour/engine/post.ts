@@ -3,7 +3,7 @@ export { SCRUB_FRAG } from "./shaders/scrub";
 import type { Fsr1Pass } from "./shaders/fsr1";
 import * as THREE from "three";
 import {
-  BloomEffect, type Effect, EffectComposer, EffectPass, KernelSize, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
+  BlendFunction, BloomEffect, type Effect, EffectComposer, EffectPass, KernelSize, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
   TiltShiftEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect,
 } from "postprocessing";
 import type { CameraRig } from "./camera-rig";
@@ -16,7 +16,7 @@ import { abortable } from "./transport";
 import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
-import { detailForQuality, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
+import { detailForQuality, WB_FINISHED_BEACON, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
 import { WASHI_TIER_TOOTH } from "./shaders/washi";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
@@ -101,6 +101,20 @@ function setBloomLevels(pass: MipmapBlurPass, levels: number): void {
   }
   mip.setSize(mip.resolution.x, mip.resolution.y);
 }
+
+/**
+ * P1-12 the woodblock press's beacon-only bloom (frozen with the night ladder: WB_FINISHED_BEACON is measured through
+ * it). BlendFunction.ADD (postprocessing@6.39.5's default SCREEN, dst + src - min(dst·src, 1), SUBTRACTS from an HDR
+ * dst > 1, i.e. from the beacon core itself); a fixed exposed-linear luminance threshold of 0.90, which only the beacon
+ * core, the sun disc and lightning cross (every night lamp rung sits under 0.32 B ≈ 0.27: zero lamp bloom); and fewer
+ * mips (6 High / 5 Medium / 5 Low, against the legacy 8 / 7 / 6), a tighter halo that also trims Medium's bloom cost.
+ * The per-frame time-of-day intensity is unchanged, and none of this depends on the tier but the levels.
+ */
+export const WB_BLOOM = {
+  blend: BlendFunction.ADD,
+  threshold: 0.9,
+  levels: { high: 6, medium: 5, low: 5 } as Readonly<Record<QualitySettings["tier"], number>>,
+} as const;
 
 /** The dependency scales only Bloom.Target; its luminance and mip sources need explicit sizes. */
 export class HarbourBloomEffect extends BloomEffect {
@@ -270,6 +284,10 @@ export class PostChain {
     const composite = new mod.WoodblockCompositePass(mrt, this.cam);
     const paper = mod.createWashiPaperTexture();
     const finish = new mod.WoodblockFinishEffect(paper);
+    // P1-12: beacon-only ADD bloom (the legacy main pass, disabled here, keeps its SCREEN look byte-for-byte on v2)
+    this.bloom.blendMode.blendFunction = WB_BLOOM.blend;
+    this.bloom.luminanceMaterial.threshold = WB_BLOOM.threshold;
+    woodblockGlobals.uWbLadderRef.value = WB_FINISHED_BEACON;
     const main = new EffectPass(this.cam, this.bloom, finish);
     // P1-03: the washi after the anti-aliasing, merged into the shared FXAA pass (one program, no new pass or target)
     const paperFx = new mod.WoodblockPaperEffect(paper);
@@ -296,6 +314,7 @@ export class PostChain {
   private applyWoodblockTier(tier: QualitySettings["tier"]): void {
     if (!this.wb) return;
     woodblockGlobals.uWbDetail.value = detailForQuality(tier);
+    if (this.bloom) setBloomLevels(this.bloom.mipmapBlurPass, WB_BLOOM.levels[tier]);
     this.wb.mrt.setLite(tier === "low");
     this.wb.composite.setLite(tier === "low");
     this.wb.paperFx.setTooth(WASHI_TIER_TOOTH[tier]);
@@ -336,7 +355,8 @@ export class PostChain {
     if (this.tier === q.tier) return;
     this.tier = q.tier;
     this.bloom.setLite(q.tier === "low");
-    setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
+    // the woodblock press keeps its own beacon-only levels (applyWoodblockTier); v2 keeps the tier's
+    if (!this.wb) setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
     this.applyWoodblockTier(q.tier);
   }
 
@@ -518,8 +538,8 @@ export class PostChain {
     }
     this.renderer.toneMappingExposure = Math.pow(2, tod.exposure);
     this.bloom.intensity = tod.bloomIntensity;
-    this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;
     if (this.wb) { this.updateWoodblock(tod, rig, uniforms, sky); return; }
+    this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;
     // Tilt-shift: opt-in miniature cue at overview zoom (off by default, Decision A3); z still drives vignette.
     const z = THREE.MathUtils.smoothstep(rig.distance, this.tiltNear, this.tiltFar);
     this.tiltShift.blendMode.opacity.value = this.tiltShiftEnabled ? z * TILT_OPACITY : 0;
@@ -550,8 +570,10 @@ export class PostChain {
     const wb = this.wb!;
     const exposure = Math.pow(2, tod.exposure);
     woodblockGlobals.uWbExposure.value = exposure;
-    // bloom now reads exposed values: keep the same scene-linear threshold
-    this.bloom.luminanceMaterial.threshold = tod.bloomThreshold * exposure;
+    // P1-12: the one beacon-only bloom threshold on exposed linear light (never the time of day's), and the night ladder's
+    // reference: every rung prints as a ratio of the finished beacon
+    this.bloom.luminanceMaterial.threshold = WB_BLOOM.threshold;
+    woodblockGlobals.uWbLadderRef.value = WB_FINISHED_BEACON;
     // semantic altitude (v3 knots: distance / fitScale), so a portrait kakemono backed out in the Passage stays Passage
     woodblockGlobals.uAtlasMix.value = woodblockAtlasMix(rig);
     const night = uniforms?.uNight.value ?? 0;

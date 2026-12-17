@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
-import { WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
+import { WB_FINISHED_BEACON, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * Civic effects, all motion in the shaders (the CPU sets a handful of uniforms per frame):
@@ -23,8 +23,10 @@ let woodblockCivicFire = false;
 export function setWoodblockCivicFire(on: boolean): void { woodblockCivicFire = on; }
 export function woodblockCivicFireActive(): boolean { return woodblockCivicFire; }
 
-/** Law 4: the composited civic fire's finished linear Y ceiling on v3 (~40 % of the ~0.654 finished beacon). */
-export const CIVIC_FIRE_CAP = WB_LIVED_RUNG.civic;
+/** Law 4 (P1-12 ratio ladder): the composited civic fire's finished linear Y ceiling on v3, 0.42 × the finished beacon. */
+export const CIVIC_FIRE_CAP = WB_LIVED_RUNG.civic * WB_FINISHED_BEACON;
+/** The inhabited-window rung's finished linear Y (0.32 B): a working civic fire always burns above it. */
+const WINDOW_Y = WB_LIVED_RUNG.window * WB_FINISHED_BEACON;
 /** v3 civic fire pigments: amber-gold firelight, every one outside the One Scarlet band (Law 3). */
 export const CIVIC_FIRE_WB = {
   soot: "#4a3020", tip: "#e39432", body: "#f0aa48", gold: "#f6cc72", white: "#fff0c8",
@@ -41,7 +43,9 @@ const lumaOf = (c: THREE.Color) => c.r * LUMA_W[0] + c.g * LUMA_W[1] + c.b * LUM
 export function civicFireLuma(flow01: number, flickerN: number, banked: boolean): number {
   const f = THREE.MathUtils.clamp(flickerN, -1, 1);
   if (banked) return 0.05 + 0.008 * f;
-  return Math.min(CIVIC_FIRE_CAP, 0.222 + 0.03 * THREE.MathUtils.clamp(flow01, 0, 1) + 0.012 * f);
+  // between the window rung and the civic cap: the live flow sets the level, the flicker breathes in it
+  const t = 0.3 + 0.45 * THREE.MathUtils.clamp(flow01, 0, 1) + 0.2 * f;
+  return Math.min(CIVIC_FIRE_CAP, WINDOW_Y + (CIVIC_FIRE_CAP - WINDOW_Y) * t);
 }
 
 /** v3: the coal bed / furnace glow level whose emissive prints at `finishedY` (MeshStandard emissive × level × exposure). */
