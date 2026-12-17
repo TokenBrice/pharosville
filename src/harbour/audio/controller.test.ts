@@ -110,26 +110,26 @@ describe("harbour sound: the ten-minute settle", () => {
     expect(deepAttentionFor(3600)).toBe(0);
   });
 
-  it("settled: 3 dB down and ~30 % sparser; the breathing never exceeds ±1.5 dB", () => {
+  it("settled: 1.5 dB down and ~30 % sparser; the breathing never exceeds ±1.5 dB", () => {
     let lo = Infinity, hi = -Infinity;
     for (let t = 0; t < 3600; t += 1.3) { const d = settleDb(1, t, 0.7); lo = Math.min(lo, d); hi = Math.max(hi, d); }
     expect(hi).toBeLessThanOrEqual(1.5 + 1e-9);
     expect(lo).toBeGreaterThanOrEqual(-1.5 - 1e-9);
     expect(hi - lo).toBeGreaterThan(2);          // it does breathe
-    for (const t of [0, 77, 400]) expect(settleDb(0, t, 0.7) - settleDb(1, t, 0.7)).toBeCloseTo(-3);
+    for (const t of [0, 77, 400]) expect(settleDb(0, t, 0.7) - settleDb(1, t, 0.7)).toBeCloseTo(-1.5);
     expect(settleRate(1)).toBe(1);
     expect(settleRate(0)).toBeCloseTo(0.7);
   });
 
-  it("two-tier settle: the second −3 dB at 10–20 min stacks to −6 dB, and defaults to the old 3 dB tier", () => {
+  it("two-tier settle: the second −1.5 dB at 10–20 min stacks to −3 dB and defaults to awake", () => {
     for (const t of [0, 77, 400]) {
-      expect(settleDb(1, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
-      expect(settleDb(0, t, 0.7, 1) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-3);
-      expect(settleDb(0, t, 0.7, 0) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-6);
+      expect(settleDb(1, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 1.5);
+      expect(settleDb(0, t, 0.7, 1) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-1.5);
+      expect(settleDb(0, t, 0.7, 0) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-3);
       expect(settleDb(1, t, 0.7)).toBe(settleDb(1, t, 0.7, 1));
-      // 3–4 min: attention 0, deep 1 → −3 dB; 10–20+ min: both 0 → −6 dB
-      expect(settleDb(0, t, 0.7, 1)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
-      expect(settleDb(0, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 6);
+      // 3–4 min: attention 0, deep 1 → −1.5 dB; 10–20+ min: both 0 → −3 dB
+      expect(settleDb(0, t, 0.7, 1)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 1.5);
+      expect(settleDb(0, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
     }
   });
 });

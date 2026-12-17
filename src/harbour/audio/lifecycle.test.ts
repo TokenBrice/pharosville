@@ -170,6 +170,26 @@ describe("harbour sound: the scheduler on the beds", () => {
     }
   });
 
+  it("keeps koi silent at a distance, with reduced motion, while paused and after teardown", async () => {
+    const { ac, amb } = scene({ garden: 0.14 });
+    const oscillator = vi.spyOn(ac, "createOscillator");
+    amb.triggerKoiRipple();
+    amb.set({ garden: 1, reduced: true });
+    amb.triggerKoiRipple();
+    amb.set({ reduced: false });
+    amb.pause();
+    amb.triggerKoiRipple();
+    expect(oscillator).not.toHaveBeenCalled();
+    amb.resume();
+    amb.triggerKoiRipple();
+    expect(oscillator).toHaveBeenCalledTimes(2);
+    amb.pause();
+    expect(amb.engine.voices.size).toBe(0);
+    await amb.dispose(false);
+    amb.triggerKoiRipple();
+    expect(oscillator).toHaveBeenCalledTimes(2);
+  });
+
   it("passes lagoon proximity to the beds independently of the nearest waterfall", () => {
     const { amb, beds } = scene({ garden: 0.8, waterfall: 0.45, waterfallPan: -0.3, zoom: 0 });
     amb.step();

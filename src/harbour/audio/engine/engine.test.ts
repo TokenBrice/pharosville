@@ -149,7 +149,7 @@ describe("mix", () => {
     expect(volumeGain(0)).toBe(0);
     expect(volumeGain(-3)).toBe(0);
     expect(volumeGain(42)).toBe(1);
-    expect(VOLUME_DEFAULT_STEP).toBe(9);
+    expect(VOLUME_DEFAULT_STEP).toBe(10);
   });
 
   it("lanes sum to the cap and the PCM budget is 12 MiB", () => {
@@ -1113,16 +1113,16 @@ describe("graph", () => {
     expect(n.pocket!.gain.last()!.v).toBe(-7);
   });
 
-  it("chains masterSum → OutputStage → Limiter → userVolume (step 9 = −3.6 dB) → fadeGate → destination", () => {
+  it("chains masterSum → OutputStage → Limiter → userVolume (unity by default) → fadeGate → destination", () => {
     const { ac, g, n } = build();
     expect(n.masterSum!.targets()).toEqual([fakeNode(g.output.input)]);
     expect(fakeNode(g.output.output).targets()).toEqual([fakeNode(g.limiter.input)]);
     expect(fakeNode(g.limiter.output).targets()).toEqual([n.userVolume]);
-    expect(db(n.userVolume!.gain.value)).toBeCloseTo(-3.6, 9);
+    expect(n.userVolume!.gain.value).toBe(1);
     expect(n.userVolume!.targets()).toEqual([n.fadeGate]);
     expect(n.fadeGate!.targets()).toEqual([ac.destination]);
     expect(build({ destination: null }).n.fadeGate!.targets()).toEqual([]);
-    expect(build({ volumeStep: 10 }).n.userVolume!.gain.value).toBe(1);
+    expect(db(build({ volumeStep: 9 }).n.userVolume!.gain.value)).toBeCloseTo(-3.6, 9);
   });
 
   it("balance moves the bus faders; ducks land on duckM/duckA only; the veil follows fog and staleness", () => {

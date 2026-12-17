@@ -1,7 +1,7 @@
 /**
  * Baren (Phase 2A-B): the printer's rubbing pad, one 500 ms circular stroke across the paper. Pink noise through
  * a bandpass (Q 1.1) whose centre circles 1.2 → 2.0 → 1.4 kHz, a gentle 2.5 Hz pressure swell, cosine fade in
- * and out to exact silence, a soft 2.6 kHz lowpass, very delicate (about −36 LUFS). Every node is disconnected
+ * and out to exact silence, a soft 1.3 kHz lowpass, very delicate (about −36 LUFS). Every node is disconnected
  * on `onended`.
  *
  * Also owns the compact shared pink-noise buffer (0.6 s at 16 kHz, 38 KB per context) the bamboo flute's
@@ -98,7 +98,7 @@ export function triggerBaren(ac: BaseAudioContext, destination: AudioNode, at: n
     centre[i] = x < 0.5 ? 1200 + 800 * Math.sin(Math.PI * x) ** 2 : 1400 + 600 * Math.sin(Math.PI * x) ** 2;
   }
   bp.frequency.setValueCurveAtTime(centre, start, BAREN_SEC);
-  const lp = createLowpass(ac, 2600, BUTTERWORTH_Q_DB);
+  const lp = createLowpass(ac, 1300, BUTTERWORTH_Q_DB);
   const env = ac.createGain();
   env.gain.value = 0;
   env.gain.setValueCurveAtTime(barenEnvelope(), start, BAREN_SEC);

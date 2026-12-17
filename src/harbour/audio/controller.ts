@@ -114,7 +114,11 @@ const ATTENTION_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as c
 const MODES: readonly SoundMode[] = ["off", "harbour-music", "music", "ambience"];
 const BALANCES: readonly BalanceMode[] = ["music", "balanced", "sea"];
 const OUTPUTS: readonly OutputMode[] = ["speakers", "headphones", "mono"];
-const DEFAULTS: SoundPrefs = { v: 2, mode: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false };
+const DEFAULTS: SoundPrefs = {
+  v: 2, mode: "off",
+  volume: 10, // matches VOLUME_DEFAULT_STEP in engine/mix.ts (kept literal for lazy-chunk isolation)
+  balance: "balanced", output: "speakers", soften: false, musicCues: false,
+};
 const clampVolume = (v: unknown): number =>
   typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(10, Math.round(v))) : DEFAULTS.volume;
 const hasMusic = (mode: SoundMode): boolean => mode === "harbour-music" || mode === "music";

@@ -14,8 +14,9 @@
  *   solution at f0, η = sin θ / sin(ω0 − θ) with θ = (1 − Δ) ω0 / 2, which is Thiran's η = (1 − Δ)/(1 + Δ) as
  *   ω0 → 0 and lands the loop phase on exactly 2π at f0 (the fundamental is in tune to well under 1¢).
  *
- * Excitation: 0.6 × a one-period pink burst (LP 5 kHz) + 0.4 × a 1.2 ms triangular *tsume* pick, through the
- * pick-position comb e[n] − 0.9 · e[n − ⌊0.14 N⌋] (60% wet). A lighter sympathetic string at 2 f0 + 2¢ is fed 0.015 of the
+ * Excitation: 0.6 × a one-period pink burst (LP 5 kHz) + 0.4 × a 1.2 ms triangular *tsume* pick +
+ * 0.45 × one cycle of the fundamental, through the
+ * pick-position comb e[n] − 0.9 · e[n − ⌊0.14 N⌋] (60% wet). A lighter sympathetic string at 2 f0 + 2¢ is fed 0.0075 of the
  * main string. Then the *kiri* body (HP 90 Hz, +4 dB @ 260 Hz Q 1.4, +3 dB @ 580 Hz Q 2, +2.5 dB @ 1.15 kHz Q 2.5,
  * −3 dB @ 3.2 kHz) and a 4th-order plectrum-felt lowpass (4.8 kHz; 2.4 · f0 for G5/A5, whose 4th and 5th
  * partials fall in 3–5 kHz), DC block, a cos² tail to exact zero and RMS normalisation with peak limiting.
@@ -237,17 +238,20 @@ function excitation(N: number, sr: number, seed: number, rootHz: number): Float6
   let peak = 0;
   for (let k = 0; k < N; k++) { burst[k] = lp2.run(lp1.run(pink.run(r() * 2 - 1))); peak = Math.max(peak, Math.abs(burst[k])); }
   const tri = Math.max(2, Math.round(0.0012 * sr)), M = Math.max(1, Math.floor(0.14 * N));
-  const len = Math.max(N, tri) + M, e = new Float64Array(len);
-  // Some seeded bursts nearly cancel the pick at f0. Choose the low string's burst polarity
-  // by projecting it onto the fundamental centred on the triangular pick.
+  const period = sr / rootHz;
+  const len = Math.max(Math.round(period), tri) + M, e = new Float64Array(len);
+  // Match the burst polarity to the pick, then reinforce f0 with a single cycle
+  // centred on the pick. The comb and sympathetic string both favour 2f0.
+  const fundamental = (k: number) => Math.cos(TAU * (k - (tri - 1) / 2) / period);
   let projection = 0;
   for (let k = 0; k < N; k++) {
     const edge = Math.min(1, (k + 1) / 4, (N - k) / 4);           // no hard step at the burst's ends
     e[k] += (0.6 * burst[k] * edge) / (peak || 1);
-    if (rootHz < 270) projection += e[k] * Math.cos(TAU * rootHz * (k - (tri - 1) / 2) / sr);
+    projection += e[k] * fundamental(k);
   }
   if (projection < 0) for (let k = 0; k < N; k++) e[k] = -e[k];
   for (let k = 0; k < tri; k++) e[k] += 0.4 * (1 - Math.abs((2 * (k + 0.5)) / tri - 1));
+  for (let k = 0; k < Math.round(period); k++) e[k] += 0.45 * fundamental(k);
   // 40% dry + 60% combed: only the delayed subtraction changes.
   for (let k = len - 1; k >= M; k--) e[k] -= 0.6 * 0.9 * e[k - M];
   return e;
@@ -275,14 +279,14 @@ export function* silkPluckSynth(rootHz: number, seed: number): Generator<void, S
   const lpA = Biquad.make("lowpass", warm, Math.SQRT1_2, sr), lpB = Biquad.make("lowpass", warm, Math.SQRT1_2, sr);
   for (let i = 0; i < n; i++) {
     const y = s1(i < e.length ? e[i] : 0);
-    let v = y + s2(0.015 * y);
+    let v = y + s2(0.0075 * y);
     for (const b of body) v = b.run(v);
     out[i] = lpB.run(lpA.run(v));
     if (i % SLICE === SLICE - 1) yield;
   }
   dcBlock(out, sr);
   cos2Tail(out, Math.floor(0.35 * n));
-  seal(out, Math.round(0.0035 * sr), 1);
+  seal(out, Math.round(0.004 * sr), 1);
   let energy = 0;
   for (let i = 0; i < n; i++) energy += out[i] ** 2;
   const k = energy > 0 ? SILK_RMS / Math.sqrt(energy / n) : 0;
@@ -351,6 +355,23 @@ function standInWave(ac: BaseAudioContext, K: number): PeriodicWave {
 /** Stand-in level relative to the baked roots (rough loudness match). */
 const STANDIN_LEVEL = 0.55;
 
+/** The dry string and a quiet opposite-side body reflection share the final fade, including on retract. */
+function placeString(ac: BaseAudioContext, lp: AudioNode, out: GainNode, f: number, opts: SilkTriggerOptions): AudioNode[] {
+  const pan = opts.pan ?? 0, dry = placedPanner(ac, pan, f);
+  if (typeof ac.createDelay !== "function") {
+    lp.connect(out).connect(dry).connect(opts.destination);
+    return [dry];
+  }
+  const delay = ac.createDelay(0.01), body = createLowpass(ac, 1400), tap = ac.createGain();
+  const wet = placedPanner(ac, pan > 0 ? -0.45 : 0.45, f);
+  delay.delayTime.value = 0.009;
+  tap.gain.value = 10 ** (-14 / 20);
+  lp.connect(dry).connect(out);
+  lp.connect(delay).connect(body).connect(tap).connect(wet).connect(out);
+  out.connect(opts.destination);
+  return [dry, delay, body, tap, wet];
+}
+
 const now = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPluckBank {
@@ -393,11 +414,11 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
       out.gain.setValueAtTime(level, Math.max(start, end - 0.06));
       out.gain.linearRampToValueAtTime(0, end);
     }
-    const pn = placedPanner(ac, opts.pan ?? 0, f);
-    src.connect(lp).connect(out).connect(pn).connect(opts.destination);
+    src.connect(lp);
+    const placement = placeString(ac, lp, out, f, opts);
     src.start(start);
     src.stop(end + 0.005);
-    return armOneShot(ac, [src], [src, lp, out, pn], out, end + 0.005);
+    return armOneShot(ac, [src], [src, lp, out, ...placement], out, end + 0.005);
   };
 
   const playStandIn = (start: number, f: number, rootHz: number, dur: number, v: number, level: number, pure: boolean,
@@ -413,19 +434,19 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     lp.frequency.setTargetAtTime(Math.max(600, Math.min(fc, 2.5 * f)), start + 0.01, 0.25);   // the string darkens
     const env = ac.createGain();
     env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(1, start + 0.003);
-    env.gain.setTargetAtTime(0, start + 0.003, t60 / 6.908);
+    env.gain.linearRampToValueAtTime(1, start + 0.004);
+    env.gain.setTargetAtTime(0, start + 0.004, t60 / 6.908);
     const out = ac.createGain();
     // exactly as long as the baked root will ring at this rate (no length jump once it is baked)
     const end = start + Math.min(Math.max(0.05, dur) + 2.5, silkBakeSamples(rootHz) / silkRate(rootHz) / (f / rootHz));
     out.gain.setValueAtTime(level * STANDIN_LEVEL, start);
     out.gain.setValueAtTime(level * STANDIN_LEVEL, Math.max(start + 0.004, end - 0.06));
     out.gain.linearRampToValueAtTime(0, end);
-    const pn = placedPanner(ac, opts.pan ?? 0, f);
-    osc.connect(env).connect(lp).connect(out).connect(pn).connect(opts.destination);
+    osc.connect(env).connect(lp);
+    const placement = placeString(ac, lp, out, f, opts);
     osc.start(start);
     osc.stop(end + 0.005);
-    return armOneShot(ac, [osc], [osc, env, lp, out, pn], out, end + 0.005);
+    return armOneShot(ac, [osc], [osc, env, lp, out, ...placement], out, end + 0.005);
   };
 
   return {

@@ -125,8 +125,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(ac.ofKind("compressor")).toHaveLength(1);
     expect(ac.ofKind("shaper")).toHaveLength(1);
     expect(ac.nodes.some((n) => n.kind === "delay")).toBe(false);
-    // every looping source is a bed (sea, foam ×2, shoals, low wind, pine wind, rain, droplets)
-    expect(ac.ofKind("source").filter((s) => s.loop)).toHaveLength(8);
+    // every looping source is a bed (sea, foam ×2, shoals, low wind, pine wind, rain, droplets ×2)
+    expect(ac.ofKind("source").filter((s) => s.loop)).toHaveLength(9);
   });
 
   it("routes the beds through a 0.18/0.2 trim into the ambience bus, and the horn and breath into the cue bus", () => {
@@ -143,6 +143,25 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(g.musicGate.to).toEqual([graph.input.music]);
     expect(amb.taps).toBe(graph.taps);
     expect(g.beds).toBeInstanceOf(AudioBeds);
+  });
+
+  it("plays a koi ring as two damped modes in one quiet world voice with only ambience enabled", () => {
+    const { ac, amb, g } = ambience({ garden: 0.5 });
+    amb.setModeGates({ music: false, ambience: true, cue: false });
+    const bytes = amb.bytes, before = ac.nodes.length;
+    amb.triggerKoiRipple(-0.4);
+    const nodes = ac.nodes.slice(before), modes = nodes.filter((n) => n.kind === "oscillator");
+    expect(modes.map((o) => o.frequency.value)).toEqual([587.32, 1174.64]);
+    for (const o of modes) expect(asNode(o.to[0]).gain.linearRampToValueAtTime).toHaveBeenCalledWith(expect.any(Number), 0.008);
+    expect(nodes.find((n) => n.to.includes(g.ambIn))?.pan.value).toBeCloseTo(-0.4);
+    const voices = amb.engine.voices.voices();
+    expect(voices).toHaveLength(1);
+    expect(voices[0]).toMatchObject({ lane: "world", priority: 0.6 });
+    expect(asNode(voices[0].gainNode).gain.setValueAtTime).toHaveBeenCalledWith(0.016, 0);
+    expect(amb.bytes).toBe(bytes);
+    modes.forEach((o) => o.onended?.());
+    expect(amb.engine.voices.size).toBe(0);
+    for (const n of nodes) expect(n.disconnect).toHaveBeenCalled();
   });
 
   it("sends to the Air post-EQ and post-duck from each bus fader, and keeps the ui bus dry", () => {
@@ -395,8 +414,8 @@ describe("harbour sound: the composed arrival (E32)", () => {
 
   it("shelters both shore washes and the reef by 9 dB in the garden, leaving laps alone", () => {
     expect([kindGain("shore"), kindGain("reef")]).toEqual([0.12, 0.12]);
-    const levels = (garden: number) => {
-      const { ac, amb, g } = ambience({ seaAvailable: true, garden });
+    const levels = (garden: number, night = 0) => {
+      const { ac, amb, g } = ambience({ seaAvailable: true, garden, night, autumn: 1 });
       vi.spyOn(g, "rnd").mockReturnValue(0.5);
       const play = vi.spyOn(g, "play").mockReturnValue(1);
       ac.currentTime = 19;
@@ -410,6 +429,11 @@ describe("harbour sound: the composed arrival (E32)", () => {
       open(kind).forEach((level, i) => expect(sheltered(kind)[i]).toBeCloseTo(level * dbToGain(-9), 9));
     }
     expect(sheltered("lap")).toEqual(open("lap"));
+    const afterDark = levels(1, 1);
+    for (const kind of ["shore", "reef", "lap", "rustle"] as const) {
+      expect(sheltered(kind).length).toBeGreaterThan(0);
+      sheltered(kind).forEach((level, i) => expect(afterDark(kind)[i]).toBeCloseTo(level * dbToGain(-3), 9));
+    }
   });
 
   it("a swell waits for its wash's clip, and a lap for its own, rather than pass unheard", () => {
@@ -606,9 +630,12 @@ describe("harbour sound: the Pharos's breath (E33)", () => {
     amb.set({ attention: 0 });
     amb.beamPass(0.05, 0, 12, 30);
     expect(breathe.mock.calls[1]![0]).toBeCloseTo(0.05 * 0.7);
+    amb.set({ attention: 1, night: 1 });
+    amb.beamPass(0.05, 0, 12, 40);
+    expect(breathe.mock.calls[2]![0]).toBeCloseTo(0.05 * dbToGain(-8), 8);
     amb.set({ reduced: true });
     amb.beamPass(0.05, 0, 12, 50);
-    expect(breathe).toHaveBeenCalledTimes(2);
+    expect(breathe).toHaveBeenCalledTimes(3);
   });
 
   it("queues a breath that comes before the beds, and cancelBeam drops it", async () => {
@@ -801,8 +828,8 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
   it("two-tier idle settle: a falling tier tapers with tau 8.0 s, a rising one blooms back with tau 2.0 s, the breath alone 0.5 s", () => {
     expect([SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC, SETTLE_BREATH_TAU_SEC]).toEqual([8.0, 2.0, 0.5]);
     expect(settleTierDb(1, 1)).toBe(0);
-    expect(settleTierDb(0, 1)).toBeCloseTo(-3, 12);
-    expect(settleTierDb(0, 0)).toBeCloseTo(-6, 12);
+    expect(settleTierDb(0, 1)).toBeCloseTo(-1.5, 12);
+    expect(settleTierDb(0, 0)).toBeCloseTo(-3, 12);
     const { ac, amb, g } = ambience({ attention: 1, deepAttention: 1 });
     run(ac, amb, 0, 1);
     const target = g.ambIn.gain.setTargetAtTime;
@@ -829,7 +856,7 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     for (const c of target.mock.calls.slice(n)) expect(c[2]).toBe(0.5);
   });
 
-  it("the idle settle reaches the music ONCE: music and ambience each −3 dB at 4 min and −6 dB at 20 min (never −6 / −12)", () => {
+  it("the idle settle reaches the music ONCE: music and ambience each −1.5 dB at 4 min and −3 dB at 20 min", () => {
     const { ac, amb, g, graph } = ambience({ attention: 1, deepAttention: 1 });
     const m = new Music(ac as unknown as BaseAudioContext, amb.musicIn(), 7, { manual: true, layerC: false });
     const setAttention = vi.spyOn(graph, "setAttention");
@@ -847,12 +874,12 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
       }
     };
     idleUntil(0, 300);                       // attention reached 0 at 4 min (+ a minute of τ 8 s taper)
-    expect(ambTier(299)).toBeCloseTo(-3, 0);
-    expect(Math.abs(ambTier(299) + 3)).toBeLessThan(0.15);
-    expect(Math.abs(musicTier(299) + 3)).toBeLessThan(0.15);
+    expect(ambTier(299)).toBeCloseTo(-1.5, 0);
+    expect(Math.abs(ambTier(299) + 1.5)).toBeLessThan(0.15);
+    expect(Math.abs(musicTier(299) + 1.5)).toBeLessThan(0.15);
     idleUntil(300, 1300);                    // and the deep tier at 20 min
-    expect(Math.abs(ambTier(1299) + 6)).toBeLessThan(0.15);
-    expect(Math.abs(musicTier(1299) + 6)).toBeLessThan(0.15);
+    expect(Math.abs(ambTier(1299) + 3)).toBeLessThan(0.15);
+    expect(Math.abs(musicTier(1299) + 3)).toBeLessThan(0.15);
     // the music's own output never applies a second idle cut: it holds its master trim throughout
     const out = asNode(m.musicOut).gain;
     expect(out.value).toBe(DEFAULT_MASTER_GAIN);

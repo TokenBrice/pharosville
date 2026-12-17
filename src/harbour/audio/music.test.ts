@@ -13,6 +13,7 @@ import {
   KENTO_EASE_CENTS, KENTO_RECOVERY_MIN_SEC, Music, MUSIC_CUE_PRIORITY, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
   MUSIC_RESUME_RESET_MS, MUSIC_START_LEAD_SEC, type MusicOptions,
 } from "./music";
+import * as flute from "./synth/bamboo-flute";
 import { RIN_ROOTS } from "./synth/struck-bronze";
 import { silkBankBytes, SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
 import { struckBronzeBankBytes } from "./synth/struck-bronze";
@@ -131,6 +132,20 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     expect(admit).toHaveBeenCalled();
     expect(notes).toHaveLength(0);
     expect(active).toEqual([false]);
+  });
+
+  it("passes the previous pitch in Hz to the bamboo flute only for connected notes", () => {
+    const trigger = vi.spyOn(flute, "triggerBambooFlute").mockReturnValue(null);
+    const { m } = music();
+    const play = (m as unknown as { play(n: ScheduledNote): void }).play.bind(m);
+    const first: ScheduledNote = {
+      t: 1, dur: 1, voice: "bambooFlute", midi: 69, vel: 0.5, isForeground: true, layer: "B2", movement: "m", cellId: "flute",
+    };
+    play(first);
+    play({ ...first, t: 2, midi: 71, prevMidi: first.midi });
+    expect(trigger).toHaveBeenCalledTimes(2);
+    expect(trigger.mock.calls[0]![5]).not.toHaveProperty("prevFreqHz");
+    expect(trigger.mock.calls[1]![5]).toHaveProperty("prevFreqHz", midiToHz(first.midi));
   });
 
   it("switches from pluck to held drone at 1.5 seconds of bass", () => {

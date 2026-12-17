@@ -25,7 +25,7 @@ type TestSnap = {
   } | null;
 };
 const fresh = (patch: Partial<SoundSnapshot> = {}): SoundSnapshot => ({
-  mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false, ...patch,
+  mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false, ...patch,
 });
 const harness = vi.hoisted(() => {
   let snapshot: TestSnap = { hover: null, selected: null, ledgerOpen: false, searchOpen: false, model: null };
@@ -43,7 +43,7 @@ const harness = vi.hoisted(() => {
     ctl: {
       get playing() { return this.snapshot.status === "playing"; },
       snapshot: {
-        mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false,
+        mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false,
       } as SoundSnapshot,
       retry: vi.fn(),
       subscribe: (fn: () => void) => { ctlListeners.add(fn); return () => { ctlListeners.delete(fn); }; },
