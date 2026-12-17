@@ -212,6 +212,7 @@ export class Music {
   private silkReleased = false;
   private readonly pinnedKoto = new Set<string>();
   private hybridPrefetched = false;
+  private pauseEpoch = 0;
   private readonly bronze: BakedVoiceBank<StruckBronzeOptions> | null;
   private readonly bakeQueue: readonly BakeableBank[];
   private readonly pink: AudioBuffer | null;
@@ -357,7 +358,7 @@ export class Music {
     if (!store) return fallback;
     const trigger = kind === "flute" ? triggerSampledSustained : triggerSampledOneShot;
     return (a, at, hz, n, dest) => {
-      const hit = pickNearestSample(store.entries(kind), store, n.midi, 24);
+      const hit = pickNearestSample(store.entries(kind), store, n.midi, 12);
       if (hit) {
         const basePan = n.pan ?? VOICE_PAN[n.voice] ?? 0;
         const voice = trigger(a, hit.buffer, hit.entry, at, n.midi, n.dur, n.vel, {
@@ -375,10 +376,14 @@ export class Music {
     const store = this.hybrid;
     if (this.disposed || this.paused || this.manual || this.hybridPrefetched || !store) return;
     this.hybridPrefetched = true;
+    const epoch = this.pauseEpoch;
     void store.prefetchTier("c").then(() => {
       if (this.disposed) return;
       this.checkKotoSwap();
-      if (this.paused) this.hybridPrefetched = false;
+      if (this.paused || epoch !== this.pauseEpoch) {
+        this.hybridPrefetched = false;
+        if (!this.paused) this.prefetchHybrid();
+      }
     });
   }
 
@@ -579,6 +584,7 @@ export class Music {
   pause(): void {
     if (this.disposed || this.paused) return;
     this.paused = true;
+    this.pauseEpoch++;
     this.pausedAt = Date.now();
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     this.reed?.pause();

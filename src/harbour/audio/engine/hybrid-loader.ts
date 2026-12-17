@@ -64,6 +64,8 @@ export interface HybridSampleStore {
   prefetchTier(tier: HybridTier): Promise<void>;
   setPinned(id: string, pinned: boolean): void;
   evict(id: string): void;
+  /** Evict the oldest unpinned cached sample (e.g. when a data-coupled clip needs PCM room). */
+  evictOldest?(): boolean;
   setPaused(paused: boolean): void;
   subscribe?(listener: (id: string, entry: HybridManifestEntry) => void): () => void;
   dispose(): void;
@@ -91,17 +93,31 @@ function validManifest(value: unknown): value is HybridManifest {
   });
 }
 
-/** Xing-aware decoders already removed the encoder delay. Only skip it if a full take remains. */
+/** ISO/MPEG-2 Layer III synthesis-filterbank decoder delay retained by FFmpeg/Chromium after stripping Xing. */
+const MP3_DECODER_DELAY = 529;
+
+/** Strip Xing encoder delay and/or MPEG synthesis-filterbank decoder delay without double-stripping. */
 function trim(ac: BaseAudioContext, entry: HybridManifestEntry, decoded: AudioBuffer): AudioBuffer | null {
   if (!(decoded.length > 0)) return null;
   const expected = Math.max(1, Math.round(entry.durationSec * decoded.sampleRate));
-  const delay = Math.round(entry.delaySamples * (decoded.sampleRate / entry.sampleRate));
-  const offset = delay > 0 && decoded.length >= expected + delay ? delay : 0;
-  if (!offset && decoded.length <= expected + 16) return decoded;
+  const scale = decoded.sampleRate / entry.sampleRate;
+  const delay = Math.round(entry.delaySamples * scale);
+  const decoderDelay = entry.delaySamples > 0 ? Math.round(MP3_DECODER_DELAY * scale) : 0;
+  const extra = decoded.length - expected;
+  const offset = delay > 0 && extra >= delay + decoderDelay
+    ? delay + decoderDelay
+    : delay > 0 && extra >= delay
+      ? delay
+      : decoderDelay > 0 && extra >= decoderDelay
+        ? decoderDelay
+        : 0;
+  if (!offset && extra <= 16) return decoded;
+  const length = Math.min(expected, decoded.length - offset);
+  if (!(length > 0)) return null;
   try {
-    const buf = ac.createBuffer(decoded.numberOfChannels, expected, decoded.sampleRate);
+    const buf = ac.createBuffer(decoded.numberOfChannels, length, decoded.sampleRate);
     for (let c = 0; c < decoded.numberOfChannels; c++) {
-      buf.getChannelData(c).set(decoded.getChannelData(c).subarray(offset, offset + expected));
+      buf.getChannelData(c).set(decoded.getChannelData(c).subarray(offset, offset + length));
     }
     return buf;
   } catch {
@@ -318,6 +334,15 @@ export function createHybridLoader(
     evict(id) {
       pinned.delete(id);
       if (cache.delete(id)) release(id);
+    },
+    evictOldest() {
+      for (const id of cache.keys()) {
+        if (pinned.has(id)) continue;
+        cache.delete(id);
+        release(id);
+        return true;
+      }
+      return false;
     },
     setPaused(value) {
       if (disposed || paused === value) return;

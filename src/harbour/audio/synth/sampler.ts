@@ -47,7 +47,10 @@ function pitch(
   const targetHz = opts.freqHz ?? midiToHz(midi);
   const rootHz = midiToHz(entry.rootMidi ?? midi);
   if (!Number.isFinite(targetHz) || targetHz <= 0 || !Number.isFinite(rootHz) || rootHz <= 0) return null;
-  return { targetHz, rate: clamp(targetHz / rootHz, 0.5, 2) };
+  const r = targetHz / rootHz;
+  // Never clamp beyond ±12 semitones: return null so the caller falls back to the in-tune procedural voice.
+  if (r < 0.5 || r > 2) return null;
+  return { targetHz, rate: r };
 }
 
 function output(
@@ -79,6 +82,9 @@ function output(
   return { env, lp, out, nodes };
 }
 
+const tailMarginOf = (opts: SampleVoiceOptions) =>
+  Math.max(0.02, opts.bodyTapDb !== undefined ? Math.max(0, opts.bodyTapSec ?? 0.009) + 0.005 : 0);
+
 export function triggerSampledOneShot(
   ac: BaseAudioContext, buffer: AudioBuffer, entry: HybridManifestEntry, at: number, midi: number, dur: number,
   vel: number, opts: SampleVoiceOptions,
@@ -86,11 +92,12 @@ export function triggerSampledOneShot(
   const tuning = pitch(buffer, entry, at, midi, dur, vel, opts);
   if (!tuning) return null;
   const harmonic = opts.orn === "h";
-  const rate = harmonic ? Math.min(2.5, tuning.rate * 2) : tuning.rate;
+  const rate = harmonic ? tuning.rate * 2 : tuning.rate;
   const start = Math.max(at, ac.currentTime);
   const attack = Math.max(0, opts.attackSec ?? 0.008), release = Math.max(0, opts.releaseSec ?? 0.22);
-  const relStart = start + Math.max(attack, Math.min(dur, buffer.duration / rate - release));
-  const end = relStart + release, stopAt = end + 0.02;
+  const end = start + Math.max(0.001, Math.min(Math.max(attack, dur) + release, buffer.duration / rate));
+  const relStart = Math.max(start + Math.min(attack, (end - start) * 0.5), end - release);
+  const stopAt = end + tailMarginOf(opts);
   const { env, out, nodes } = output(ac, entry, opts, tuning.targetHz, vel, start, attack, relStart, end,
     harmonic ? 0.65 : 1, harmonic ? 0.5 : 1);
   const src = ac.createBufferSource();
@@ -143,8 +150,8 @@ export function triggerSampledSustained(
   const step = (le - ls) / rate - fade;
   const firstEnd = le / rate;
   const playable = loop ? firstEnd + (MAX_SEGMENTS - 1) * step : buffer.duration / rate;
-  const end = start + Math.min(dur + release, playable), noteEnd = end + 0.02;
-  const relStart = Math.max(start, end - release);
+  const end = start + Math.min(dur + release, playable), noteEnd = end + tailMarginOf(opts);
+  const relStart = Math.max(start + Math.min(attack, (end - start) * 0.5), end - release);
   const { env, out, nodes } = output(ac, entry, opts, targetHz, vel, start, attack, relStart, end,
     opts.orn === "s" ? 0.72 : 1, 1);
   const sources: AudioBufferSourceNode[] = [];

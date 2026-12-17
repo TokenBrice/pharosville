@@ -268,6 +268,10 @@ export interface Rendered extends RitualHandleCounts {
   limiterMode: LimiterMode;
   airMode: AirMode;
   hybridMode: "hybrid" | "procedural";
+  hybridBytes: number;
+  hybridSamplesLoaded: number;
+  hybridKotoSwapped: boolean;
+  hybridBedsStarted: number;
   log: Array<{ kind: string; at: number; ok: boolean; level: number }>;
   breaths: number[];
   strikes: Array<{ t: number; km: number; intensity: number }>;
@@ -358,7 +362,9 @@ export async function render(name: string, mute: readonly string[] = [], options
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
   const out: Rendered = {
-    sr: SR, length: ac.length, limiterMode: "native", airMode: "native", hybridMode, log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
+    sr: SR, length: ac.length, limiterMode: "native", airMode: "native", hybridMode,
+    hybridBytes: 0, hybridSamplesLoaded: 0, hybridKotoSwapped: false, hybridBedsStarted: 0,
+    log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
     oneThirdCount: 0, lampNoteCount: 0,
   };
   const jobs = new Map<number, Array<() => void>>();
@@ -454,9 +460,16 @@ export async function render(name: string, mute: readonly string[] = [], options
     const buf = await ac.startRendering();
     if (hookFailed) throw hookError;
     out.layerB = phraseSpans(foreground);
-    // Read both modes after rendering to catch a mid-render processor fault.
+    // Read both modes and observed hybrid activity after rendering to catch faults or silent fallbacks.
     out.limiterMode = a.limiterMode;
     out.airMode = a.engine.airMode;
+    if (a.hybrid) {
+      out.hybridBytes = a.hybrid.bytes;
+      out.hybridSamplesLoaded = a.hybrid.entries().filter((e) => a.hybrid!.get(e.id) !== null).length;
+    }
+    out.hybridKotoSwapped = Boolean((music as unknown as { silkReleased?: boolean } | null)?.silkReleased);
+    out.hybridBedsStarted = ((a as unknown as { hybridBeds?: Map<string, unknown> }).hybridBeds?.size ?? 0)
+      + ((a as unknown as { fadingBeds?: Set<unknown> }).fadingBeds?.size ?? 0);
     const stems = Object.fromEntries(
       STEM_ORDER.map((stem) => {
         const [l, r] = STEM_CHANNELS[stem];

@@ -270,6 +270,38 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(amb.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   }, 120000);
 
+  it("reclaims unpinned hybrid PCM so lazy storm clips still load inside 12 MiB", () => {
+    vi.mocked(ClipBank.prototype.work).mockRestore();
+    vi.mocked(ClipBank.prototype.ready).mockRestore();
+    const ac = new AirCtx();
+    ac.sampleRate = 48000;
+    const makeBuf = (len: number, sr: number) => ac.createBuffer(1, len, sr) as unknown as AudioBuffer;
+    const manifest = {
+      version: 1 as const,
+      license: "CC0-1.0" as const,
+      entries: [
+        { id: "garden-birds", kind: "nature" as const, tier: "b" as const, role: "birds" as const, path: "/harbour/audio/garden-birds.mp3", sampleRate: 24000, channels: 1, delaySamples: 0, durationSec: 10.5, bytes: 1, sha256: "0".repeat(64), trimDb: -31 },
+        { id: "garden-brook", kind: "nature" as const, tier: "b" as const, role: "brook" as const, path: "/harbour/audio/garden-brook.mp3", sampleRate: 16000, channels: 1, delaySamples: 0, durationSec: 7.0, bytes: 1, sha256: "0".repeat(64), trimDb: -22 },
+      ],
+    };
+    const predecoded = new Map([["garden-birds", makeBuf(252000, 24000)], ["garden-brook", makeBuf(112000, 16000)]]);
+    const { amb } = ambience({ garden: 1, waterfall: 0.8 }, { hybrid: { manifest, predecoded } }, ac);
+    // Reserve almost all remaining headroom so storm clips must evict an unpinned nature bed.
+    const filler = Math.max(0, PCM_BUDGET_BYTES - amb.engine.bytes - 16_384);
+    expect(amb.engine.reserveExternal("tight", filler)).toBe(true);
+    const beforeHybrid = amb.hybrid!.bytes;
+    expect(beforeHybrid).toBeGreaterThan(0);
+    amb.prepare("thunder");
+    amb.prepare("rumble");
+    amb.prepare("drip");
+    const bank = (amb as unknown as { bank: ClipBank }).bank;
+    expect(bank.ready("thunder")).toBe(true);
+    expect(bank.ready("rumble")).toBe(true);
+    expect(bank.ready("drip")).toBe(true);
+    expect(amb.hybrid!.bytes).toBeLessThan(beforeHybrid);
+    expect(amb.engine.bytes).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
+
   it("exposes the limiter's mode and readiness, and the noise pool's", async () => {
     const { amb } = ambience({}, { waitForWorklet: true });
     await expect(amb.limiterReady).resolves.toBe("native");

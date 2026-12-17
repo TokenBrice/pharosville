@@ -237,6 +237,14 @@ try {
     if (info.hybridMode !== hybridMode) {
       throw new Error(`mix-report: scene ${name} rendered with hybridMode=${info.hybridMode ?? "null"} (expected "${hybridMode}")`);
     }
+    if (useHybrid && !name.startsWith("breath-")) {
+      if (!(info.hybridBytes > 0) || !(info.hybridSamplesLoaded > 0)) {
+        throw new Error(`mix-report: scene ${name} ran --hybrid with no loaded samples (bytes=${info.hybridBytes}, loaded=${info.hybridSamplesLoaded})`);
+      }
+      if ((name === "music-on" || name === "music-alone") && !info.hybridKotoSwapped) {
+        throw new Error(`mix-report: scene ${name} ran --hybrid without swapping koto/silk`);
+      }
+    }
     if (info.limiterMode !== "worklet" && !allowNativeLimiter) {
       throw new Error(`mix-report: scene ${name} rendered with limiterMode=${info.limiterMode ?? "null"} (expected "worklet"; pass --allow-native-limiter only for diagnostics)`);
     }
@@ -281,6 +289,10 @@ try {
       limiterMode: metrics.limiterMode ?? info.limiterMode ?? null,
       airMode: info.airMode ?? null,
       hybridMode: info.hybridMode,
+      hybridBytes: info.hybridBytes ?? 0,
+      hybridSamplesLoaded: info.hybridSamplesLoaded ?? 0,
+      hybridKotoSwapped: Boolean(info.hybridKotoSwapped),
+      hybridBedsStarted: info.hybridBedsStarted ?? 0,
       stems: Object.fromEntries(Object.entries(metrics.stems ?? {})),
       stemSnr: metrics.stemSnr
         ? { integratedDiff: metrics.stemSnr.integratedDiff, activeDiff: metrics.stemSnr.activeDiff, activeShare: metrics.stemSnr.activeShare }

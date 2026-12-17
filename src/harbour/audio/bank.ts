@@ -38,6 +38,8 @@ export interface ClipBankOptions {
   readonly budgetBytes?: number;
   /** Register actual clip PCM with the owning engine as the bank grows and shrinks. */
   readonly ledger?: Pick<HarbourAudio, "reserveExternal" | "releaseExternal">;
+  /** Optional callback to evict one lower-priority external buffer (e.g. hybrid sample) when the ledger refuses. */
+  readonly reclaim?: () => boolean;
 }
 
 const bytesOf = (b: AudioBuffer) => b.length * b.numberOfChannels * 4;
@@ -91,6 +93,7 @@ export class ClipBank {
   private readonly born = new Map<AudioBuffer, number>();
   private made = 0;
   private readonly ledger: ClipBankOptions["ledger"];
+  private readonly reclaim: ClipBankOptions["reclaim"];
   private readonly ledgerKey = Symbol("clips");
   readonly budgetBytes: number;
   /** Buffers evicted to stay inside the budget (diagnostics, tests). */
@@ -99,6 +102,7 @@ export class ClipBank {
   constructor(private readonly ac: BaseAudioContext, seed: number, options: ClipBankOptions = {}) {
     this.seed = seed >>> 0;
     this.ledger = options.ledger;
+    this.reclaim = options.reclaim;
     this.budgetBytes = Math.max(0, options.budgetBytes ?? CLIP_BANK_BUDGET_BYTES);
     this.queueEager();
   }
@@ -206,7 +210,15 @@ export class ClipBank {
       removedByKind.set(v.kind, (removedByKind.get(v.kind) ?? 0) + 1);
       projected -= bytesOf(v.buf);
     }
-    if (this.ledger && !this.ledger.reserveExternal(this.ledgerKey, projected)) return;
+    while (this.ledger && !this.ledger.reserveExternal(this.ledgerKey, projected)) {
+      if (this.reclaim?.()) continue;
+      const v = this.victim(kind, replaced, excluded, removedByKind);
+      if (!v) return;
+      planned.push(v);
+      excluded.add(v.buf);
+      removedByKind.set(v.kind, (removedByKind.get(v.kind) ?? 0) + 1);
+      projected -= bytesOf(v.buf);
+    }
     for (const v of planned) this.evict(v.kind, v.buf, false);
     // A same-kind eviction may have shifted the replacement to an earlier slot.
     const i = replaced ? list.indexOf(replaced) : list.length;

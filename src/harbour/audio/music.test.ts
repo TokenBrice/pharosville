@@ -149,6 +149,24 @@ describe("Ink & Air: progressive instruments", () => {
     expect(hybrid.prefetchTier).toHaveBeenCalledExactlyOnceWith("c");
   });
 
+  it("retries tier-c prefetch after an in-flight call settles following pause and resume", async () => {
+    vi.stubGlobal("window", globalThis);
+    let resolveFirst!: () => void;
+    const { hybrid } = samples();
+    vi.mocked(hybrid.prefetchTier).mockImplementationOnce(() => new Promise<void>((r) => { resolveFirst = r; }));
+    const { m } = music({ hybrid, manual: false });
+    m.pause();
+    await Promise.resolve();
+    m.resume();
+    expect(hybrid.prefetchTier).toHaveBeenCalledTimes(1);
+    m.pause();
+    m.resume();
+    expect(hybrid.prefetchTier).toHaveBeenCalledTimes(1);
+    resolveFirst();
+    await Promise.resolve();
+    expect(hybrid.prefetchTier).toHaveBeenCalledTimes(2);
+  });
+
   it("pins all koto roots together, frees silk, and releases the smaller reservation on disposal", async () => {
     const { hybrid, ready, ledger } = samples();
     const { ac, m } = music({ hybrid, ledger });

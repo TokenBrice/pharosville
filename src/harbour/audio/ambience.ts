@@ -270,6 +270,7 @@ interface HybridBed {
   sources: AudioBufferSourceNode[];
   gain: GainNode;
   nodes: AudioNode[];
+  evictId?: string | undefined;
 }
 /** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
 const PAUSE_RETRACT_SEC = 0.03;
@@ -598,6 +599,11 @@ export class Ambience {
     this.bank = new ClipBank(ac, bankSeed, {
       budgetBytes: Math.min(budget, Math.max(0, headroom)),
       ledger: this.engine,
+      reclaim: () => {
+        if (!this.hybrid?.evictOldest?.()) return false;
+        this.hybridRetryAt = this.ac.currentTime + 15;
+        return true;
+      },
     });
 
     const gain = (v: number) => { const g = ac.createGain(); g.gain.value = v; return g; };
@@ -752,9 +758,15 @@ export class Ambience {
   pause(): void {
     if (!this.disposed) {
       this.hybrid?.setPaused(true);
-      for (const bed of this.hybridBeds.values()) this.disconnectHybridBed(bed);
-      this.hybridBeds.clear();
-      for (const bed of this.fadingBeds) this.disconnectHybridBed(bed);
+      const liveFade = !this.manual && this.ac.state === "running";
+      if (liveFade) {
+        for (const bed of this.fadingBeds) bed.evictId = undefined;
+        for (const role of [...this.hybridBeds.keys()]) this.fadeHybridBed(role);
+      } else {
+        for (const bed of this.hybridBeds.values()) { bed.evictId = undefined; this.disconnectHybridBed(bed); }
+        this.hybridBeds.clear();
+        for (const bed of [...this.fadingBeds]) { bed.evictId = undefined; this.disconnectHybridBed(bed); }
+      }
       this.hybridWanted = "";
       this.manifestRequested = false;
       this.engine.pause();
@@ -783,6 +795,7 @@ export class Ambience {
   /** Stop and release every ambience one-shot now (the beds stay; the music's lane is the music's own). */
   private releaseVoices(): void {
     if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
+    for (const bed of [...this.fadingBeds]) { bed.evictId = undefined; this.disconnectHybridBed(bed); }
     this.voices.releaseLanes(AMBIENCE_LANES);
   }
 
@@ -832,6 +845,11 @@ export class Ambience {
     }
     this.pause();
     this.disposed = true;
+    for (const bed of [...this.hybridBeds.values(), ...this.fadingBeds]) {
+      bed.evictId = undefined;
+      this.disconnectHybridBed(bed);
+    }
+    this.hybridBeds.clear();
     this.hybrid?.dispose();
     if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
     this.bank.dispose();
@@ -885,9 +903,16 @@ export class Ambience {
     const next = night < 0.45 ? "birds" : night >= 0.55 ? "crickets" : this.hybridDiurnal ?? (night < 0.5 ? "birds" : "crickets");
     const other = next === "birds" ? "crickets" : "birds";
     // A download for the previous time of day may also finish after the switch.
-    if (this.hybridDiurnal !== next || store.get(NATURE_IDS[other])) {
-      this.fadeHybridBed(other);
-      store.evict(NATURE_IDS[other]);
+    const otherId = NATURE_IDS[other];
+    const otherFading = [...this.fadingBeds].some((b) => b.id === otherId);
+    if (this.hybridDiurnal !== next || (!otherFading && store.get(otherId))) {
+      if (!this.manual && this.ac.state === "running" && this.hybridBeds.has(other)) {
+        // Gentle ~3 s twilight crossfade; evict once the outgoing bed finishes fading out.
+        this.fadeHybridBed(other, 0.7, 3, otherId);
+      } else {
+        this.fadeHybridBed(other);
+        store.evict(otherId);
+      }
       this.hybridDiurnal = next;
     }
     const roles: HybridNatureRole[] = [next];
@@ -950,21 +975,24 @@ export class Ambience {
     return bed;
   }
 
-  private fadeHybridBed(role: HybridNatureRole): void {
+  private fadeHybridBed(role: HybridNatureRole, tau = 0.005, stopSec = PAUSE_RETRACT_SEC, evictId?: string): void {
     const bed = this.hybridBeds.get(role);
     if (!bed) return;
     this.hybridBeds.delete(role);
+    bed.evictId = evictId;
     this.fadingBeds.add(bed);
     const t = this.ac.currentTime, param = bed.gain.gain;
     param.cancelScheduledValues(t);
-    param.setTargetAtTime(0, t, 0.005);
+    param.setTargetAtTime(0, t, tau);
     bed.sources[0]!.onended = () => this.disconnectHybridBed(bed);
-    try { for (const src of bed.sources) src.stop(t + PAUSE_RETRACT_SEC); }
+    try { for (const src of bed.sources) src.stop(t + stopSec); }
     catch { this.disconnectHybridBed(bed); }
   }
 
   private disconnectHybridBed(bed: HybridBed): void {
     this.fadingBeds.delete(bed);
+    const evictId = bed.evictId;
+    bed.evictId = undefined;
     this.aims.delete(bed.gain.gain);
     bed.gain.gain.cancelScheduledValues(this.ac.currentTime);
     bed.gain.gain.value = 0;
@@ -974,6 +1002,9 @@ export class Ambience {
       try { src.buffer = null; } catch { /* already released */ }
     }
     for (const node of bed.nodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
+    if (evictId && !this.disposed && ![...this.hybridBeds.values()].some((b) => b.buf === bed.buf) && this.hybrid?.get(evictId) === bed.buf) {
+      this.hybrid.evict(evictId);
+    }
   }
 
   /** The beds' inputs: the sea state, the wind, the RENDERED weather and where things lie. */

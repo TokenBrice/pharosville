@@ -85,17 +85,20 @@ describe("sparse multi-sampler", () => {
     expect(pickNearestSample([other, missing], store, 61, 1)).toBeNull();
   });
 
-  it("uses the measured root, D3 tuning and exact override, with bounds on transposition", () => {
+  it("uses the measured root, D3 tuning and exact override, returning null beyond ±12 semitones", () => {
     const { ac, sources, destination } = context();
     const entry = { ...root, rootMidi: 59.97 };
     triggerSampledOneShot(ac, buffer, entry, 2, 62, 1, 1, { destination });
     triggerSampledOneShot(ac, buffer, root, 2, 62, 1, 1, { destination, freqHz: 220 });
-    triggerSampledOneShot(ac, buffer, root, 2, 22, 1, 1, { destination });
-    triggerSampledSustained(ac, buffer, root, 2, 98, 1, 1, { destination });
+    triggerSampledOneShot(ac, buffer, root, 2, 50, 1, 1, { destination });
+    triggerSampledSustained(ac, buffer, root, 2, 74, 0.5, 1, { destination });
+    expect(triggerSampledOneShot(ac, buffer, root, 2, 22, 1, 1, { destination })).toBeNull();
+    expect(triggerSampledSustained(ac, buffer, root, 2, 98, 1, 1, { destination })).toBeNull();
+    expect(sources.length).toBe(4);
     expect(sources[0].playbackRate.value).toBeCloseTo(midiToHz(62) / midiToHz(59.97), 10);
     expect(sources[1].playbackRate.value).toBeCloseTo(220 / (2 * 146.83), 10);
-    expect(sources[2].playbackRate.value).toBe(0.5);
-    expect(sources[3].playbackRate.value).toBe(2);
+    expect(sources[2].playbackRate.value).toBeCloseTo(0.5, 10);
+    expect(sources[3].playbackRate.value).toBeCloseTo(2, 10);
   });
 
   it("schedules a warm one-shot with a reflected body tap and retracts every node", () => {
@@ -195,5 +198,21 @@ describe("sparse multi-sampler", () => {
     const voice = triggerSampledSustained(ac, buffer, root, 1, 62, 1e8, 1, { destination })!;
     expect(sources.length).toBe(32);
     expect(voice.stopAt).toBeCloseTo(1 + 1.95 + 31 * 0.92 + 0.02, 9);
+  });
+
+  it("keeps high harmonics in tune, avoids truncating short buffers, and covers long body taps", () => {
+    const { ac, destination, sources, gains } = context();
+    const hi = triggerSampledOneShot(ac, buffer, root, 2, 70, 0.5, 1, { destination, orn: "h", bodyTapDb: -7, bodyTapSec: 0.023 })!;
+    const rate = 2 * 2 ** (8 / 12);
+    expect(sources[0].playbackRate.value).toBeCloseTo(rate, 9);
+    expect(hi.stopAt).toBeCloseTo(2 + 0.72 + 0.028, 9);
+    const tiny = { ...buffer, duration: 0.08, length: 1280 };
+    const before = gains.length;
+    const one = triggerSampledOneShot(ac, tiny, root, 2, 62, 0.5, 1, { destination, attackSec: 0.05, releaseSec: 0.2 })!;
+    expect(one.stopAt).toBeCloseTo(2.08 + 0.02, 9);
+    expect(gains[before].gain.events[1][2]).toBeCloseTo(2.04, 9);
+    const susBefore = gains.length;
+    triggerSampledSustained(ac, tiny, { ...root, loopEndSec: 0.08 }, 2, 62, 0.02, 1, { destination, attackSec: 0.05, releaseSec: 0.2 });
+    expect(gains[susBefore].gain.events[1][2]).toBeCloseTo(2.04, 9);
   });
 });

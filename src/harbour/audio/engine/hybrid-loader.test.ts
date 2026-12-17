@@ -144,6 +144,31 @@ describe("hybrid sample store", () => {
     expect(store.bytes).toBe((160 + 176 + 160 + 640) * 4);
   });
 
+  it("strips the 529-sample MP3 decoder delay when Xing is already stripped, and evictOldest skips pinned", () => {
+    const koto = sample("koto", { sampleRate: 16000, delaySamples: 576, durationSec: 1.8 });
+    const both = sample("both", { sampleRate: 16000, delaySamples: 576, durationSec: 1.8 });
+    const birds = sample("birds", { sampleRate: 24000, delaySamples: 576, durationSec: 10.5 });
+    const predecoded = new Map([
+      ["koto", buffer(28800 + 529, 16000)],
+      ["both", buffer(28800 + 576 + 529, 16000)],
+      ["birds", buffer(252000 + 529, 24000)],
+    ]);
+    const store = createHybridLoader(context(), new Ledger(), {
+      manifest: manifest(koto, both, birds), predecoded,
+    });
+    store.materialize(["koto", "both", "birds"]);
+    expect(store.get("koto")!.length).toBe(28800);
+    expect(store.get("koto")!.getChannelData(0)[0]).toBe(529);
+    expect(store.get("both")!.length).toBe(28800);
+    expect(store.get("both")!.getChannelData(0)[0]).toBe(576 + 529);
+    expect(store.get("birds")!.length).toBe(252000);
+    expect(store.get("birds")!.getChannelData(0)[0]).toBe(529);
+    store.setPinned("koto", true);
+    expect(store.evictOldest?.()).toBe(true);
+    expect(store.get("koto")).not.toBeNull();
+    expect(store.get("both")).toBeNull();
+  });
+
   it("reserves at the source rate before decode and tightens to exact PCM on a 192 kHz device", async () => {
     const ledger = new Ledger();
     const log: number[][] = [];
