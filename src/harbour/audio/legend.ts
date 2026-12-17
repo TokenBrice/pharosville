@@ -9,7 +9,7 @@ export const SOUND_PHAROS = "The Pharos breath and lantern fire follow the beamâ
 export const SOUND_FLOW = "Mint and Burn ripples follow their displayed activity and stop when banked.";
 export const SOUND_SELECT = "Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative.";
 export const SOUND_COVE = "A distant temple bell marks a coin newly towed to Wreck Cove (at most once an hour, never for storm warnings); a soft high bell marks a wreckâ€™s anniversary.";
-export const SOUND_DECORATIVE = "Garden water, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.";
+export const SOUND_DECORATIVE = "Garden water, songbirds, crickets, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.";
 export const BY_EAR = [SOUND_SURF, SOUND_WEATHER, SOUND_FOG, SOUND_PHAROS, SOUND_FLOW, SOUND_SELECT, SOUND_COVE, SOUND_DECORATIVE].join(" ");
 
 /** Every data-coupled cue id mapped to the By ear clause that explains it. */

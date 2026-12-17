@@ -459,6 +459,8 @@ class Controller implements SoundController {
       const layers = typeof currentAmb.musicLayers === "function" ? currentAmb.musicLayers() : undefined;
       this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()), {
         voices: currentAmb.engine.voices,
+        hybrid: currentAmb.hybrid ?? null,
+        ledger: typeof currentAmb.engine?.reserveExternal === "function" ? currentAmb.engine : null,
         ...(layers ? { layers } : {}),
         kentoEnabled: true,
         onPhraseActive: (active, at) => currentAmb.setPhraseActive(active, at),

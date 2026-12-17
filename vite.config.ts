@@ -172,7 +172,9 @@ function desktopChunkModulePreload(): Plugin {
       staging = mkdtempSync(resolve(tmpdir(), "pv-assets-"));
       execFileSync(process.execPath, [resolve(root, "scripts/harbour/build-asset-registry.mjs"), "--output", staging], { stdio: "inherit" });
       registry = JSON.parse(readFileSync(resolve(staging, "asset-registry.json"), "utf8")) as Registry;
-      return { define: { __PV_ASSET_REGISTRY__: JSON.stringify({ urls: registry.urls, models: registry.models }) } };
+      // Only the lazy loader needs the audio manifest. Keep the full registry for rewriting and pruning.
+      const eagerUrls = Object.fromEntries(Object.entries(registry.urls).filter(([url]) => !url.startsWith("/harbour/audio/")));
+      return { define: { __PV_ASSET_REGISTRY__: JSON.stringify({ urls: eagerUrls, models: registry.models }) } };
     },
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
@@ -472,11 +474,11 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id) {
             const normalizedId = id.replace(/\\/g, "/");
-            // Shared audio-only helpers (engine filters/mix/one-third/rng/spatial, the purified synth
+            // Shared audio-only helpers (engine filters/hybrid-loader/mix/one-third/rng/spatial, the purified synth
             // kit and the music clock), imported exclusively by the lazy ambience/music/feed entries.
             // Naming the shared chunk keeps it accounted once in audioJsChunkPattern and never in
             // index/harbour-app/mount.
-            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|mix|one-third|rng|spatial)|synth\/kit|music\/music-clock)\.ts(?:\?|$)/.test(normalizedId)) {
+            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|hybrid-loader|mix|one-third|rng|spatial)|synth\/kit|music\/music-clock)\.ts(?:\?|$)/.test(normalizedId)) {
               return "audio-shared";
             }
             if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/")) {

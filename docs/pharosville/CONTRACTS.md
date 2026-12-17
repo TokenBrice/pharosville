@@ -91,15 +91,15 @@ Sound is opt-in and same-origin only. First paint loads **0 B** of core audio
 JavaScript or media. Only a user gesture can start the `AudioContext` and
 autoplay stays disabled.
 
-The procedural baseline (Option A) must play the full `audio-garden-v2` score.
-Option C can add a stereo hall impulse response, garden recordings
-and sparse multisamples of flute, felt piano, koto and bronze driven by the
-score. Record verified provenance for each asset (CC0, public domain or
-MIT explicitly covering the recording). Place assets in the planned `audio/`
-subdirectory of `public/harbour/` and content-address them at build time.
-Fetch them only after explicit Sound opt-in, skip them with `Save-Data` and
-abort pending requests on mute. The procedural version plays immediately
-while assets load and remains available on failure.
+Option A plays the full score immediately. Option B adds garden recordings.
+Option C adds progressive multisamples of piano, flute, koto and hand bell
+under the same score. All 22 MP3s in `public/harbour/audio/manifest.json`
+are CC0-1.0 and documented in [Audio provenance](./AUDIO_PROVENANCE.md).
+The build content-addresses both the manifest and its samples. Fetch them
+only after explicit Sound opt-in, skip them with `Save-Data` and abort
+pending requests on mute, pause or disposal. The procedural voices cover
+missing samples immediately if loading, decoding or memory allocation fails.
+Decoded samples and procedural audio share one 12 MiB PCM budget.
 
 Coverage includes `src/harbour/audio/controller.test.ts`,
 `src/harbour/audio/music.test.ts`, `src/harbour/audio/mix-report.test.ts`,
@@ -129,32 +129,22 @@ Coverage includes `src/harbour/audio/controller.test.ts`,
   reading is current. Hover brushes stay unpitched. The legend contract test
   checks that `DATA_CUE_CLAUSES` in `src/harbour/audio/legend.ts` maps each
   of the 18 data-coupled cue IDs to its *By ear* clause.
-- **Harmony.** *Current (Phase 0):* a zero-`F`/`F♯` 3-limit lattice rooted at
-  `D3 = 146.83 Hz` (4 modes × 2 admissible finals, no root transposition;
-  Hirajoshi and Iwato clichés banned). *Target (Phase 1, pending `score-sim`
-  `p4-garden` gate):* keys rooted from `D3 = 146.83 Hz` may shift between
-  chapters across the seven movements while still avoiding Hirajoshi and Iwato
-  modes/cliché half-step falls; voice-led chords change every 4–8 s and may
-  include chord-local thirds, sevenths and ninths; an evolving stereo harmonic
-  bed sounds for 95–100% of the music, reserving *ma* for rests between
-  foreground solo phrases.
-- **Recovery.** *Current (Phase 0):* the single `F♯6` (`1468.3 Hz`, just 5:4)
-  One Third sounds once on the rising edge of `weather.state.recovery` (never
-  on page load). *Target (Phase 1):* reserve a rising glass-bronze bloom
-  (`D4–A4–E5–F♯5–A5`) for the rising edge of `weather.state.recovery` once per
-  recovery (never on page load), allowing `F` and `F♯` elsewhere. In both
-  states, *By ear* identifies the gesture as stress easing, not depeg
-  resolution.
-- **Maritime garden.** *Current (Phase 0):* gentle, glassy harbour water in
-  calm conditions, two independent jade waterfalls, koi-lagoon water-harp, pine
-  wind, restrained daytime gulls/plovers, rain and thunder; literal props such
-  as *shishi-odoshi* and *fūrin* require a visible source. *Target (Phases
-  2–3):* add *life-system*-coupled koi-lagoon ripples, seasonal daytime
-  songbirds and twilight/night *suzumushi* crickets (verified CC0/PD/MIT lazy
-  post-click beds), and update *By ear* alongside those voices.
-  Note: during Phases 0–2 on the feature branch, `p3-full` loudness/LRA/stem
-  gates remain transitional until Phase 1–2 continuity and `p4-garden`
-  calibration land prior to merging to `main`.
+- **Harmony.** The seven movements change keys by chapter while keeping
+  `D3 = 146.83 Hz` as the tuning anchor. Voice-led chords change every 4–8 s
+  and can include thirds, sevenths and ninths. The stereo harmonic bed covers
+  95–100% of the music, leaving *ma* between foreground phrases. Avoid
+  Hirajoshi and Iwato clichés and their characteristic half-step falls.
+- **Recovery.** The One Third is a rising glass-bronze bloom
+  (`D4–A4–E5–F♯5–A5`). It sounds once on the rising edge of
+  `weather.state.recovery`. The first reading seeds the latch silently.
+  *By ear* identifies the gesture as easing stress. It makes no claim about
+  depeg resolution.
+- **Maritime garden.** Gentle harbour water, two independent jade waterfalls,
+  koi-lagoon water harp, pine wind, restrained gulls and plovers, rain and
+  thunder form the procedural garden. The life system's `koiRipples` trigger
+  droplets. A brook and seasonal daytime songbirds or twilight and night
+  *suzumushi* crickets add decorative recordings. Literal props such as
+  *shishi-odoshi* and *fūrin* require a visible source.
 - **Titans.** All 10 live Titans (`Object.keys(TITANS)`, superseding D-5) sound
   the docking conch (`A3→D4` scoop, ≤ 1.2 s, ≥ 70% wet) under one 180 s
   governor cap, silenced when `fog ≥ 0.35` so the stale foghorn stays

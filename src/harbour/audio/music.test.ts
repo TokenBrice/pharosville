@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HybridManifest, HybridSampleStore } from "./engine/hybrid-loader";
 import { dbToGain, VOICE_CAP, VOICE_LANES } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { deepAttentionFor } from "./feed";
@@ -14,6 +16,8 @@ import {
   MUSIC_RESUME_RESET_MS, MUSIC_START_LEAD_SEC, type MusicOptions,
 } from "./music";
 import * as flute from "./synth/bamboo-flute";
+import * as tine from "./synth/felt-tine";
+import * as sampler from "./synth/sampler";
 import { RIN_ROOTS } from "./synth/struck-bronze";
 import { silkBankBytes, SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
 import { struckBronzeBankBytes } from "./synth/struck-bronze";
@@ -83,6 +87,92 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("Ink & Air: progressive instruments", () => {
+  function samples() {
+    const manifest = JSON.parse(readFileSync("public/harbour/audio/manifest.json", "utf8")) as HybridManifest;
+    const ready = new Map<string, AudioBuffer>();
+    const hybrid: HybridSampleStore = {
+      manifest, enabled: true, bytes: 0,
+      entries: (kind) => manifest.entries.filter((e) => !kind || e.kind === kind),
+      entry: (id) => manifest.entries.find((e) => e.id === id),
+      get: (id) => ready.get(id) ?? null,
+      materialize: vi.fn(), setPinned: vi.fn(), evict: vi.fn(), setPaused: vi.fn(), dispose: vi.fn(),
+      loadManifest: async () => manifest, request: async () => {}, prefetchTier: vi.fn(async () => {}),
+    };
+    const ledger = { reserveExternal: vi.fn((_key: string | symbol, bytes: number) => Number.isSafeInteger(bytes)), releaseExternal: vi.fn() };
+    return { hybrid, ready, ledger };
+  }
+
+  const note: ScheduledNote = {
+    t: 1, dur: 1, voice: "feltTine", midi: 50, vel: 0.5, isForeground: true, movement: "m", cellId: "test",
+  };
+
+  it("plays immediately without a store or a cached root and falls back if the sampler declines", () => {
+    const procedural = vi.spyOn(tine, "triggerFeltTine");
+    const sampled = vi.spyOn(sampler, "triggerSampledOneShot");
+    const { hybrid, ready } = samples();
+    const plain = music();
+    (plain.m as unknown as { play(n: ScheduledNote): void }).play(note);
+    expect(plain.notes).toEqual([note]);
+    const { ac, m, notes } = music({ hybrid });
+    const play = (m as unknown as { play(n: ScheduledNote): void }).play.bind(m);
+    play(note);
+    expect(notes).toEqual([note]);
+    expect(procedural).toHaveBeenCalledTimes(2);
+    expect(sampled).not.toHaveBeenCalled();
+    const root = hybrid.entries("piano")[0], buffer = ac.createBuffer(1, 32000, 16000) as AudioBuffer;
+    ready.set(root.id, buffer);
+    play({ ...note, t: 2, orn: "r" });
+    expect(sampled).toHaveBeenCalledOnce();
+    expect(sampled.mock.calls[0][1]).toBe(buffer);
+    expect(sampled.mock.calls[0][7]).toMatchObject({ freqHz: 146.83, destination: m.musicOut, gainScale: 0.42 });
+    expect(sampled.mock.calls[0][7]).not.toHaveProperty("orn");
+    expect(procedural).toHaveBeenCalledTimes(2);
+    sampled.mockReturnValueOnce(null);
+    play({ ...note, t: 3 });
+    expect(procedural).toHaveBeenCalledTimes(3);
+    expect(notes).toHaveLength(3);
+  });
+
+  it("defers live prefetch through an initial pause and starts it only once", async () => {
+    vi.stubGlobal("window", globalThis);
+    const { hybrid } = samples();
+    const { m } = music({ hybrid, manual: false });
+    m.pause();
+    await Promise.resolve();
+    expect(hybrid.prefetchTier).not.toHaveBeenCalled();
+    m.resume();
+    m.pause();
+    m.resume();
+    expect(hybrid.prefetchTier).toHaveBeenCalledExactlyOnceWith("c");
+  });
+
+  it("pins all koto roots together, frees silk, and releases the smaller reservation on disposal", async () => {
+    const { hybrid, ready, ledger } = samples();
+    const { ac, m } = music({ hybrid, ledger });
+    const ids = hybrid.entries("koto").map((e) => e.id);
+    expect(hybrid.materialize).toHaveBeenNthCalledWith(1, ids);
+    expect(hybrid.materialize).toHaveBeenNthCalledWith(2, hybrid.entries().filter((e) => e.tier === "c" && e.kind !== "koto").map((e) => e.id));
+    const key = ledger.reserveExternal.mock.calls[0][0], initial = m.bytes;
+    expect(ledger.reserveExternal).toHaveBeenCalledWith(key, MUSIC_PCM_BUDGET_BYTES);
+    const buf = ac.createBuffer(1, 32000, 16000) as AudioBuffer;
+    for (const id of ids.slice(1)) ready.set(id, buf);
+    m.step();
+    expect(hybrid.setPinned).not.toHaveBeenCalled();
+    expect(m.bytes).toBe(initial);
+    ready.set(ids[0], buf);
+    m.step();
+    for (const id of ids) expect(hybrid.setPinned).toHaveBeenCalledWith(id, true);
+    expect(m.bytes).toBe(initial - silkBankBytes());
+    const reduced = Math.ceil(MUSIC_PCM_BUDGET_BYTES - SILK_PCM_BUDGET_BYTES);
+    expect(ledger.reserveExternal).toHaveBeenLastCalledWith(key, reduced);
+    expect(m.bytes).toBeLessThanOrEqual(reduced);
+    await m.dispose(false);
+    for (const id of ids) expect(hybrid.setPinned).toHaveBeenCalledWith(id, false);
+    expect(ledger.releaseExternal).toHaveBeenCalledExactlyOnceWith(key);
+  });
 });
 
 describe("Ink & Air: the music engine (Phase 2A)", () => {

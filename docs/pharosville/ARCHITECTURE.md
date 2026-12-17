@@ -252,30 +252,40 @@ A later rising edge triggers the one-shot
 cue in `src/harbour/audio/engine/one-third.ts`. UI foley stays observer-only
 (`src/harbour/audio/engine/ui-foley.ts`).
 
-**`audio-garden-v2` roadmap.** Phases 0 and 1 have landed on the
-[sound contract](./CONTRACTS.md#sound-and-reduced-motion); Phases 2–3 remain.
+The [sound contract](./CONTRACTS.md#sound-and-reduced-motion) covers three
+layers of the hybrid score.
 
-- **Shipped (Phase 1) — Option A foundation & FDN space:** Voice-led chords
-  change every 4–8 s within seven chapter keys, with thirds, sevenths and
-  ninths. An evolving stereo shō pad and equal-power crossfaded warm bass cover
-  95–100% of the music beneath solo rests. A rising glass-bronze bloom
-  (`D4–A4–E5–F♯5–A5`) marks recovery while preserving its latch and meaning of
-  easing stress. The lazy 8-line modulated FDN reverb worklet (`audio-reverb.worklet`)
-  and per-layer sends provide the shared room with a compact convolution fallback.
-- **Planned (Phase 2) — Revoiced synths & sheltered veranda:** Warmer felt-piano,
-  breathy legato flute and balanced silk-pluck procedural voices, quieter calm
-  2–4 kHz shore/waterfall beds, `koiRipples` droplets, stereo Pharos breath and
-  unity default volume.
-- **Planned (Phase 3) — Option C hybrid assets:** Verified CC0/PD/MIT garden
-  recordings (songbirds, nocturnal crickets, brook, optional rain) and sparse
-  flute, felt piano, koto and bronze samples under generative score control.
-  The build must verify provenance and content-address the files. Only
-  explicit Sound opt-in permits media requests. Skip them with `Save-Data`,
-  abort on mute and keep Option A available immediately.
-- The `p4-garden` mix target allows up to 3.5 LU of mono fold-down loss
-  with a separate mono audibility check. The proposed waiver for 17 LU
-  loudness range and music 13 LU above ambience was rejected. Once the
-  bed is continuous, target −21 to −19 LUFS for the full program.
+- **Option A** plays the complete score procedurally. Voice-led chords change
+  every 4–8 s within seven chapter keys, with thirds, sevenths and ninths.
+  An evolving stereo shō pad and crossfaded warm bass cover 95–100% of the
+  music beneath solo rests. The lead rotates through felt piano, breathy
+  legato flute and silk pluck. Quieter 2–4 kHz shore and waterfall beds leave
+  room for `koiRipples` droplets and the stereo Pharos breath. The default
+  volume is unity (step 10). A rising
+  glass-bronze bloom (`D4–A4–E5–F♯5–A5`) marks easing stress.
+- **Option B** adds a brook and one diurnal bed. Ambience swaps songbirds
+  for crickets when the night weight reaches 0.55 and restores birds below
+  0.45. Keeping the current bed between thresholds avoids repeated swaps at
+  twilight.
+- **Option C** progressively loads sparse multisamples of koto, piano, flute
+  and hand bell. Music pins the complete koto set and releases the procedural
+  silk bank once koto can take over. All samples decode at their source rate
+  (16 or 24 kHz) and share the engine's 12 MiB PCM ledger. If a sample fails
+  to load or fit, the procedural voice plays immediately.
+
+The build hashes the 22 CC0-1.0 MP3s (599,598 B), rewrites their paths in
+`public/harbour/audio/manifest.json` and hashes the resulting manifest.
+[Audio provenance](./AUDIO_PROVENANCE.md) records each source. Only the lazy
+`audio-shared` chunk carries the manifest URL. The loader waits for Sound
+opt-in, skips requests with `Save-Data` and aborts pending work on pause or
+disposal. First paint includes 0 B of audio media.
+
+The offline mix gate uses procedural audio by default (`--procedural-only`).
+Run `npm run audio:gate -- --hybrid` to decode the full set once per page
+before rendering. The `p4-garden` gate checks program loudness at −20 ± 1.5
+LUFS and allows up to 3.5 LU of mono fold-down loss with a separate mono
+audibility check. The proposed waiver for 17 LU loudness range and music
+13 LU above ambience was rejected.
 
 ## Browser-local reading
 

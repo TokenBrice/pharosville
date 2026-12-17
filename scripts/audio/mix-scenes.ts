@@ -17,6 +17,7 @@ import { ClipBank } from "../../src/harbour/audio/bank";
 import { makeRng, type ClipKind } from "../../src/harbour/audio/dsp";
 import { STEM_ORDER, wireStemProbe } from "../../src/harbour/audio/engine/graph";
 import type { AirMode } from "../../src/harbour/audio/engine/harbour-air";
+import { HYBRID_MANIFEST_URL, type HybridManifest, type HybridPreload } from "../../src/harbour/audio/engine/hybrid-loader";
 import type { LimiterMode } from "../../src/harbour/audio/engine/limiter";
 import { beamBreathPeak, weatherInputs } from "../../src/harbour/audio/feed";
 import { musicStateOf } from "../../src/harbour/audio/controller";
@@ -228,12 +229,45 @@ function at(ac: OfflineAudioContext, jobs: Map<number, Array<() => void>>, t: nu
   list.push(fn);
 }
 
+export interface RenderOptions {
+  readonly hybrid?: boolean;
+}
+
+let hybridCache: Promise<HybridPreload> | null = null;
+
+async function fetchAudio(path: string): Promise<Response> {
+  const response = await fetch(path, { mode: "same-origin" });
+  if (!response.ok) throw new Error(`Hybrid preload failed for ${path} (HTTP ${response.status})`);
+  return response;
+}
+
+/** Decode once per page at the source rates, before any offline render clock starts. */
+async function loadHybridPreload(): Promise<HybridPreload> {
+  hybridCache ??= (async () => {
+    const manifest: HybridManifest = await (await fetchAudio(HYBRID_MANIFEST_URL)).json();
+    if (!manifest.entries.length) throw new Error("Hybrid preload has no samples");
+    const buffers = await Promise.all(manifest.entries.map(async (entry) => {
+      const response = await fetchAudio(entry.path);
+      const bytes = await response.arrayBuffer();
+      const decoder = new OfflineAudioContext(entry.channels, 1, entry.sampleRate);
+      try {
+        return [entry.id, await decoder.decodeAudioData(bytes)] as const;
+      } catch (cause) {
+        throw new Error(`Hybrid decode failed for ${entry.path}`, { cause });
+      }
+    }));
+    return { manifest, predecoded: new Map(buffers) };
+  })();
+  return hybridCache;
+}
+
 export interface Rendered extends RitualHandleCounts {
   sr: number;
   length: number;
   /** Which master limiter the offline render actually used ("worklet" is required by the gate). */
   limiterMode: LimiterMode;
   airMode: AirMode;
+  hybridMode: "hybrid" | "procedural";
   log: Array<{ kind: string; at: number; ok: boolean; level: number }>;
   breaths: number[];
   strikes: Array<{ t: number; km: number; intensity: number }>;
@@ -311,10 +345,12 @@ export function validateMuteTargets(mute: readonly string[]): void {
  * `mute` (a tuning diagnostic) names supported bus faders, graph nodes or bed voices to disconnect,
  * e.g. ["needle", "formant"] or ["ambience", "music"].
  */
-export async function render(name: string, mute: readonly string[] = []): Promise<Rendered> {
+export async function render(name: string, mute: readonly string[] = [], options: RenderOptions = {}): Promise<Rendered> {
   const S = SCENES[name];
   if (!S) throw new Error(`unknown scene ${name}`);
   validateMuteTargets(mute);
+  const hybridMode = options.hybrid ? "hybrid" : "procedural";
+  const preload = options.hybrid ? await loadHybridPreload() : false;
   const ac = new OfflineAudioContext(STEM_ORDER.length * 2, Math.round(S.seconds * SR), SR);
   // Chrome must copy the 10-channel stem merger through without a speaker downmix.
   const dest = ac.destination;
@@ -322,7 +358,7 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
   const out: Rendered = {
-    sr: SR, length: ac.length, limiterMode: "native", airMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
+    sr: SR, length: ac.length, limiterMode: "native", airMode: "native", hybridMode, log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
     oneThirdCount: 0, lampNoteCount: 0,
   };
   const jobs = new Map<number, Array<() => void>>();
@@ -337,11 +373,12 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   };
   try {
     const a = new Ambience(ac, {
-      manual: true, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
+      manual: true, hybrid: preload, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
       onHorn: (t) => { out.horns.push(t); },
       ...(S.log ? { onPlay: (e: Rendered["log"][number]) => { out.log.push(e); } } : {}),
     });
     amb = a;
+    if (preload && !a.hybrid?.enabled) throw new Error(`Hybrid samples disabled in scene ${name}`);
     probe = wireStemProbe(ac, a.taps);
     if (!S.stepped) {
       // a never-stepped scene carries only the music or the beam breath: the Phase 1C beds start with neutral
@@ -352,11 +389,13 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     }
     let I = S.inputs(0);
     a.set(I);
-    // the music runs manual (no wall-clock timer, the silk bank baked at once) and is stepped on the render clock,
+    // the music runs on the render clock without a wall-clock timer,
     // sharing the ambience's one voice pool and opening its 561 Hz pocket while a phrase sings
     if (S.music) {
       music = new Music(ac, a.musicIn(), daySeed(MUSIC_DAY), {
         manual: true,
+        hybrid: a.hybrid,
+        ledger: a.engine,
         voices: a.engine.voices,
         layers: a.musicLayers(),
         kentoEnabled: S.kento === true,
@@ -500,6 +539,7 @@ export interface SceneMetrics {
   length: number;
   limiterMode: LimiterMode;
   airMode: AirMode;
+  hybridMode: Rendered["hybridMode"];
   meter: {
     perceptual: MeterFull["perceptual"];
     integrated: number | null; laptop: number | null;
@@ -581,6 +621,7 @@ export function meterScene(name: string): SceneMetrics {
     length: L.length,
     limiterMode: rec.info.limiterMode,
     airMode: rec.info.airMode,
+    hybridMode: rec.info.hybridMode,
     meter: cleanMeter(m),
     stems,
     stemSnr: stemSnrMetrics,
