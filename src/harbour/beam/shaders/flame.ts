@@ -77,14 +77,78 @@ void main() {
 }`;
 
 /**
- * v3 woodblock press (LighthouseSystem swaps it in): the steady fire keeps its luminance profile (each stop's linear Y
- * within 0.01 of the legacy one) but its three cool stops leave the One Scarlet band: smoky umber, deep amber and molten
- * honey (display H 38.7°, 36.5°, 36.7°) instead of the legacy soot-red, crimson and orange (H <= 35°), so no blend of the
- * ramp through the softclip prints alarm scarlet on a calm PSI. The PSI band tint (uTint) still reddens the whole fire
- * on an alarm reading. The legacy v2 program is untouched.
+ * P2-10 sculpted hono (shared by the v3 Pharos fire and the v3 Burn / Mint flames): three clean flame tongues on a
+ * card (u -0.5..0.5, v 0..1), a tall centre blade and two shorter flanking tongues curling outward, each a tapered blade
+ * with a full belly and a fine flicked tip. Returns the inset (card units, > 0 inside; the union is continuous, so its
+ * fwidth stays well defined) and the winning tongue's height share (0 root .. 1 tip, for the dry-brush tip).
+ */
+export const HONO_GLSL = /* glsl */ `
+vec2 honoBlade(vec2 p, float cx, float h, float w, float curl) {
+  float t = clamp(p.y / h, 0.0, 1.0);
+  float hw = w * pow(1.0 - t, 0.85) * (0.72 + 0.5 * sin(3.1416 * min(t * 1.3, 1.0)));
+  return vec2(min(hw - abs(p.x - cx - curl * t * t), (h - p.y) * 0.5), p.y / h);
+}
+vec2 honoTongues(vec2 p, vec3 seed, float time, float wob) {
+  float ph = seed.x * 6.2831, lean = seed.y < 0.5 ? -1.0 : 1.0;
+  vec2 a = honoBlade(vec2(p.x - wob * p.y, p.y), 0.0, 0.97, 0.34, 0.07 * lean);
+  vec2 b = honoBlade(p, -0.16, 0.56 + 0.07 * sin(time * (3.1 + seed.y) + ph), 0.2, -0.13);
+  vec2 c = honoBlade(p, 0.17, 0.5 + 0.07 * sin(time * (3.7 + seed.y) + ph * 1.7), 0.18, 0.14);
+  vec2 m = a.x >= b.x ? a : b;
+  return m.x >= c.x ? m : c;
+}
+// the stepped bands of a tongue: x inside its sumi border, y the flame band, z the heart; w the dry-brush tip alpha
+vec4 honoBands(vec2 tg, float hair) {
+  float d = tg.x;
+  float aa = fwidth(d) + 1e-3;
+  float tip = smoothstep(0.58, 1.0, tg.y);
+  float dry = hair + 0.02 - 0.62 * tip;
+  float aaH = fwidth(dry) + 1e-3;
+  float bw = clamp(1.2 * aa, 0.025, 0.05);
+  float a = smoothstep(-aa, aa, d) * smoothstep(-aaH, aaH, dry) * (1.0 - 0.45 * tip * tip);
+  return vec4(smoothstep(bw - aa, bw + aa, d), smoothstep(bw + 0.05 - aa, bw + 0.05 + aa, d), smoothstep(bw + 0.11 - aa, bw + 0.11 + aa, d), a);
+}
+`;
+
+/**
+ * v3 woodblock press (LighthouseSystem swaps it in): the steady fire as sculpted hono tongues (HONO_GLSL), carved in
+ * stepped flat bands inside a thin sumi-umber border with a soft dry-brush tip, instead of the noise-torn licks. Its
+ * three cool stops sit outside the One Scarlet band: smoky umber, deep amber and molten honey (display H 38.7°, 36.3°,
+ * 36.7°, each stop's linear Y within 0.01 of the legacy soot-red, crimson and orange), so no blend through the softclip
+ * prints alarm scarlet on a calm PSI; the luminance profile (heat) keeps the legacy curve. The PSI band tint (uTint)
+ * still reddens the whole fire on an alarm reading. All derivatives come before the one discard. The legacy v2 program
+ * is untouched.
  */
 export const FLAME_STOPS_WOODBLOCK = { soot: "#7a5a20", crimson: "#c9933f", orange: "#f0b860" } as const;
-export const FLAME_FRAG_WOODBLOCK = FLAME_FRAG
-  .replace("vec3 soot = vec3(0.48, 0.03, 0.005);", "vec3 soot = vec3(0.1946, 0.1022, 0.0144);")
-  .replace("vec3 crimson = vec3(0.95, 0.18, 0.02);", "vec3 crimson = vec3(0.5841, 0.2918, 0.0497);")
-  .replace("vec3 orange = vec3(1.0, 0.44, 0.06);", "vec3 orange = vec3(0.8714, 0.4793, 0.1170);");
+export const FLAME_FRAG_WOODBLOCK = /* glsl */ `
+uniform sampler2D uNoise;
+uniform float uFireT;
+uniform float uLevel;
+uniform float uGain;
+uniform vec3 uTint;
+varying vec2 vUv;
+varying vec3 vSeed;
+${HONO_GLSL}
+void main() {
+  float u = vUv.x - 0.5, v = vUv.y;
+  float sp = 0.58 + 0.36 * vSeed.y;
+  // the centre blade licks sideways on a slow wander; lengthwise hairs scroll up the tongues for the dry-brush tip
+  float wob = texture2D(uNoise, vec2(v * 0.3 + vSeed.x, uFireT * 0.24 * sp + vSeed.y)).r - 0.5;
+  float hair = texture2D(uNoise, vec2(u * 2.4 + vSeed.x, v * 0.42 - uFireT * (0.5 * sp + 0.12))).g;
+  vec4 b = honoBands(honoTongues(vec2(u, v), vSeed, uFireT, wob * 0.32), hair);
+  float a = b.w * smoothstep(0.0, 0.05, v);
+  if (a < 0.01) discard;
+  vec3 soot = vec3(0.1946, 0.1022, 0.0144);
+  vec3 crimson = vec3(0.5841, 0.2918, 0.0497);
+  vec3 orange = vec3(0.8714, 0.4793, 0.1170);
+  vec3 gold = vec3(1.0, 0.76, 0.26);
+  vec3 white = vec3(1.0, 0.95, 0.76);
+  // flat stepped bands: the sumi-umber border, the amber flame, the honey body, the gold heart (a bokashi to white at the root)
+  vec3 col = mix(soot, crimson, b.x);
+  col = mix(col, orange, b.y);
+  col = mix(col, mix(gold, white, 1.0 - smoothstep(0.1, 0.34, v)), b.z);
+  float heat = 0.1 + 0.3 * b.x + 0.3 * b.y + 0.3 * b.z;
+  col *= mix(0.48, 1.08, smoothstep(0.08, 0.48, heat));
+  col *= uTint;
+  float k = a * uLevel;
+  gl_FragColor = vec4(col * k * uGain * (0.62 + 0.98 * heat), k * 0.78);
+}`;

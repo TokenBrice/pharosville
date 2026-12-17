@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +11,8 @@ vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.curre
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import * as textures from "../ocean/textures";
-import { COURTYARD_COAL, LighthouseSystem, PHAROS_CORE, pharosCoreColor, type LighthouseService } from "./lighthouse-system";
+import { COURTYARD_COAL, LighthouseSystem, PHAROS_CORE, PHAROS_DRUM, pharosCoreColor, type LighthouseService } from "./lighthouse-system";
+import { getBeamUniforms } from "../beam/uniforms";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "./woodblock-palette";
 import { WB_BEACON_CORE, woodblockFinishedBeaconY } from "../engine/woodblock-post";
 import { SHAFT_RUNG } from "../beam/shaders/shaft";
@@ -195,6 +200,72 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
     expect(FLAME_FRAG_WOODBLOCK).toContain("col *= uTint;");     // an alarm PSI still reddens the whole fire
   });
 
+  it("P2-10 the Fresnel drum: stepped brass ring catch from BEAM_LIGHT_GLSL, before the housing clamp, strictly on a lit PSI", async () => {
+    const uniforms = createWorldUniforms();
+    const mats = new WoodblockMaterials(uniforms);
+    handoff.current = { materials: mats };
+    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
+    const root = new THREE.Group();
+    const lantern = new THREE.Object3D();
+    lantern.name = "lantern";
+    lantern.position.set(0, 88, 0);
+    root.add(lantern);
+    const services = new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]);
+    const ctx = {
+      scene: new THREE.Scene(), uniforms, services,
+      camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
+      assets: { gltf: vi.fn(async () => ({ scene: root })) },
+    } as unknown as EngineContext;
+    const system = new LighthouseSystem();
+    await system.init(ctx);
+    const glass = root.getObjectByName("beacon_glass") as THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+    // D1=B kept: the smooth sphere core, its focus, and uWbIsLantern verbatim
+    expect(glass.geometry.parameters).toMatchObject({ radius: 1.35, widthSegments: 14, heightSegments: 10 });
+    expect(PHAROS_CORE.focus).toEqual([0.55, 0.85]);
+    const mat = glass.material, fs = mat.fragmentShader;
+    expect(fs).toContain("uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
+    expect(fs).toContain("uniform float uPharosDrum;");
+    expect(fs).toContain("vec3 hbPharosFire(vec3 p, vec3 n)");
+    expect(fs).toContain(`(p.y - uBeamPos.y) / ${PHAROS_DRUM.ringM.toFixed(2)}`);
+    // the ring catch joins the glass before the 0.60 B housing clamp (never lifting it past its rung); the core after it
+    const drumAt = fs.indexOf("hbDrumCatch(vWbWorld, n, V) * uPharosDrum");
+    const clampAt = fs.indexOf("col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;");
+    expect(drumAt).toBeGreaterThan(-1);
+    expect(drumAt).toBeLessThan(clampAt);
+    // no derivative after a discard in the drum's path (it runs in main's uniform control flow)
+    expect(fs.slice(0, drumAt)).not.toMatch(/\bdiscard\b/);
+    // the beam's own uniforms (shared with the shaft and the kit), never copies
+    const bu = getBeamUniforms(ctx);
+    for (const k of ["uBeamPos", "uBeamAngle", "uPharosFire", "uPharosAxis"] as const) expect(mat.uniforms[k]).toBe(bu[k]);
+    const drum = () => mat.uniforms.uPharosDrum!.value as number;
+    const service = services.get("lighthouse") as LighthouseService;
+    service.setLens?.("#FFE0A8", 1, 0, 0);
+    uniforms.uNight.value = 1;
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(drum()).toBe(0);                                        // boot / untried PSI: no catch
+    services.set("readings", { psi: { lit: false } });
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(drum()).toBe(0);                                        // unlit / stale: no catch
+    services.set("readings", { psi: { lit: true } });
+    system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+    expect(drum()).toBeCloseTo(PHAROS_DRUM.gain, 9);
+    // no new lights: the scene keeps the fire's two point lights
+    let points = 0;
+    (ctx.scene as THREE.Scene).traverse((o) => { if ((o as THREE.PointLight).isPointLight) points++; });
+    expect(points).toBe(2);
+    // the brass of the catch is a warm pigment outside the One Scarlet
+    const brass = `#${new THREE.Color().setRGB(...PHAROS_DRUM.brass, THREE.LinearSRGBColorSpace).getHexString()}`;
+    expect(isAlarmScarlet(brass)).toBe(false);
+    expect(inWarmHueGuard(brass)).toBe(false);
+    if (GLSLANG) {
+      const d = Object.entries({ USE_COLOR: "", ...(mat.defines as Record<string, string>) }).map(([k, v]) => `#define ${k} ${v}`).join("\n");
+      const head = "\n#define varying in\n#define texture2D texture\nprecision highp float;\nprecision highp int;\nprecision highp sampler2DShadow;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;\n";
+      expect(compileGlsl("lens.frag", `#version 300 es\n${d}${head}${fs}`)).toBe("");
+    }
+    system.dispose(ctx);
+    mats.dispose();
+  });
+
   it("swaps the v3 Pharos flames onto the One-Scarlet-safe program", async () => {
     const uniforms = createWorldUniforms();
     const mats = new WoodblockMaterials(uniforms);
@@ -216,3 +287,18 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
     mats.dispose();
   });
 });
+
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+function compileGlsl(name: string, src: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "wb-lens-glsl-"));
+  try {
+    const file = join(dir, name);
+    writeFileSync(file, src);
+    execFileSync("glslangValidator", [file], { stdio: "pipe" });
+    return "";
+  } catch (err) {
+    return String((err as { stdout?: Buffer }).stdout ?? err);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}

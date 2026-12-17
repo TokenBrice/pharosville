@@ -1,4 +1,8 @@
 import type { Services } from "../engine/services";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
@@ -10,10 +14,15 @@ import { woodblockGlobals } from "../world/shaders/woodblock";
 import { woodblockSoftclipRgb } from "../engine/woodblock-post";
 import { NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import {
-  emberStrength, EMBER_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, PharosFire, PLUME_FRAG_WOODBLOCK, PLUME_VERT_WOODBLOCK, WB_EMBER, WB_EMBER_CAP, WB_EMBER_COUNT,
-  WB_PUFFS, WB_SMOKE,
+  emberStrength, EMBER_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, PharosFire, PLUME_FRAG, PLUME_FRAG_WOODBLOCK, PLUME_VERT, PLUME_VERT_WOODBLOCK, smokeCap, WB_EMBER,
+  WB_EMBER_CAP, WB_EMBER_COUNT, WB_RIBBON_PHAROS, WB_RIBBON_STRANDS, WB_SMOKE, WB_SMOKE_CAP,
 } from "./fire";
-import { isAlarmScarlet } from "../world/woodblock-palette";
+import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
+import {
+  INK_RIBBON_CACHE_KEY, INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_NIGHT_RUNG, INK_RIBBON_TONES, INK_RIBBON_UNDER, INK_RIBBON_VERT, InkRibbonClock,
+  ribbonCap,
+} from "./shaders/ink-ribbon";
+import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_VERT } from "./shaders/flame";
 
 interface BeamHarness { SH: { uShAmt: THREE.Uniform<number> }; U: { uIntensity: THREE.Uniform<number> }; pass: { enabled: boolean } }
 
@@ -303,25 +312,30 @@ describe("continuous lantern level", () => {
 });
 
 describe("v3 curling smoke and night embers", () => {
-  it("prints the smoke scrolls and embers in non-scarlet pigments, the embers under the civic-fire rung", () => {
-    // airy parchment-and-celadon by day, never a heavy dark ribbed column
+  it("prints the ink ribbon and embers in non-scarlet pigments, the embers under the civic-fire rung", () => {
+    // warm ivory over pale sumi by day, never a heavy dark ribbed column
+    expect(WB_SMOKE).toBe(INK_RIBBON_TONES);
     expect(WB_SMOKE.day.lit).toBe("#f2ead6");
     expect(WB_SMOKE.day.shade).toBe("#aebcc4");
     expect(WB_SMOKE.day.ink).toBe("#6c7e8c");
-    expect(WB_PUFFS).toBeLessThanOrEqual(16);
-    expect(PLUME_FRAG_WOODBLOCK).toContain("contour * 0.22");
-    expect(PLUME_VERT_WOODBLOCK).toContain("float rise = (26.0 - 8.0 * w)");
-    expect(PLUME_VERT_WOODBLOCK).toContain("vec2(0.6, 0.0)");      // the eastward crosswind arc
-    for (const tone of Object.values(WB_SMOKE)) for (const hex of Object.values(tone)) expect(isAlarmScarlet(hex), hex).toBe(false);
-    for (const hex of Object.values(WB_EMBER)) expect(isAlarmScarlet(hex), hex).toBe(false);
+    expect(WB_RIBBON_STRANDS).toBeLessThanOrEqual(3);
+    // P2-09: the Pharos plume IS the shared ink ribbon (one program with the Burn and the Mint smoke)
+    expect(PLUME_VERT_WOODBLOCK).toBe(INK_RIBBON_VERT);
+    expect(PLUME_FRAG_WOODBLOCK).toBe(INK_RIBBON_FRAG);
+    expect(WB_RIBBON_PHAROS.east).toBe(0.6);                      // the eastward crosswind arc
+    expect(INK_RIBBON_VERT).toContain("normalize(uWind.xy + vec2(uRibbonWidth.w, 0.0)");
+    // the One Warm-Hue rule on every decorative warm pigment (H >= 36° or S <= 0.44), never the alarm scarlet
+    for (const hex of [...Object.values(WB_SMOKE).flatMap((t) => Object.values(t)), ...Object.values(WB_EMBER), INK_RIBBON_UNDER]) {
+      const { hDeg, s } = hexToHsl(hex);
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+      expect(inWarmHueGuard(hex), `${hex} (H ${hDeg.toFixed(1)}°, S ${s.toFixed(2)})`).toBe(false);
+    }
     // Law 4: the Pharos sparks under the 0.294 civic-fire allowance (~40 % of the ~0.654 finished beacon)
     expect(WB_EMBER_CAP).toBeLessThanOrEqual(0.26);
     expect(WB_EMBER_COUNT).toBeGreaterThanOrEqual(18);
     expect(WB_EMBER_COUNT).toBeLessThanOrEqual(28);
     expect(EMBER_FRAG_WOODBLOCK).toContain("uEmberCap / max(dot(c, vec3(0.2126, 0.7152, 0.0722))");
     expect(EMBER_VERT_WOODBLOCK).toContain("uEmberK");
-    // a carved scroll stroke and a sumi contour, both fading as the smoke rises
-    for (const token of ["scroll", "contour", "inkK", "fwidth", "uSmokeCap"]) expect(PLUME_FRAG_WOODBLOCK).toContain(token);
   });
 
   it("lights the embers at dusk and night only, never by day, banked or under reduced motion", () => {
@@ -357,11 +371,168 @@ describe("v3 curling smoke and night embers", () => {
     // the banked smoke still rises without a lit reading
     v3.update(1 / 60, { ...state, level: 0, banked: 1, psiLit: false }, u, cam, 900);
     expect(v3.group.children.find((o) => (o as THREE.Mesh).material && ((o as THREE.Mesh).material as THREE.Material).name === "hb_pharos_plume_wb")!.visible).toBe(true);
-    // v3 thins the scrolls to a sparse train; v2 keeps its 40-puff column
+    // v3 banked: the lead stroke alone; lit, the lead and its companion; v2 keeps its 40-puff column
     const plume = (f: PharosFire) => f.group.children.find((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.name?.startsWith("hb_pharos_plume")) as THREE.Mesh;
-    expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(WB_PUFFS);
+    expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(1);
+    v3.update(1 / 60, state, u, cam, 900);
+    expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(WB_RIBBON_STRANDS);
     expect((plume(v2).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(40);
     v2.dispose(); v3.dispose();
+  });
+});
+
+describe("P2-09 the unified ink ribbon (v3 smoke)", () => {
+  const make = (woodblock: boolean) => new PharosFire(new THREE.Vector3(0, 87, 0), new THREE.Vector3(0, 96, 0), new THREE.Vector3(0, 90, 0),
+    new THREE.Texture(), new THREE.PointLight(), { woodblock });
+  const plumeOf = (f: PharosFire) => f.group.children.find((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.name?.startsWith("hb_pharos_plume")) as THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+
+  it("caps the dry-brush edge at 0.35, carves the karakusa on a uniform (no #define), holds the night on 0.16 × uWbLadderRef", () => {
+    expect(INK_RIBBON_EDGE_INK_MAX).toBe(0.35);
+    expect(INK_RIBBON_FRAG).toContain("clamp(uEdgeInk, 0.0, 0.35)");
+    expect(INK_RIBBON_FRAG).toContain("clamp(uKarakusa, 0.0, 1.0) * 0.3");
+    expect(INK_RIBBON_FRAG).toContain(`float cap = mix(uRibbonCap.x, ${INK_RIBBON_NIGHT_RUNG.toFixed(2)} * uWbLadderRef, uRibbonCap.y);`);
+    for (const src of [INK_RIBBON_VERT, INK_RIBBON_FRAG]) expect(src).not.toMatch(/#(define|ifdef|if)\b/);
+    // uniform control flow: every derivative before the one discard, none after it
+    const discardAt = INK_RIBBON_FRAG.indexOf("discard");
+    expect(discardAt).toBeGreaterThan(0);
+    expect(INK_RIBBON_FRAG.slice(discardAt)).not.toMatch(/fwidth|dFdx|dFdy/);
+    expect(INK_RIBBON_FRAG.slice(0, discardAt).match(/fwidth/g)!.length).toBeGreaterThanOrEqual(5);
+    // Law 4 by night: 0.16 B (<= 0.136 finished Y), the CPU twin agrees, and the woodblock-renderer bound (<= 0.2) holds
+    expect(WB_SMOKE_CAP.night).toBeCloseTo(INK_RIBBON_NIGHT_RUNG * WB_FINISHED_BEACON, 12);
+    expect(smokeCap(1)).toBeCloseTo(INK_RIBBON_NIGHT_RUNG * WB_FINISHED_BEACON, 12);
+    expect(ribbonCap(1)).toBeLessThanOrEqual(0.16 * WB_FINISHED_BEACON + 1e-12);
+    expect(smokeCap(0)).toBe(WB_SMOKE_CAP.day);
+    // the night tones are a quiet cool sumi (under the night ceiling before any light), never a pale grey puff
+    const Y = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    for (const hex of Object.values(INK_RIBBON_TONES.night)) {
+      expect(Y(hex)).toBeLessThan(INK_RIBBON_NIGHT_RUNG * WB_FINISHED_BEACON);
+      const c = new THREE.Color(hex);
+      expect(c.b).toBeGreaterThan(c.r);                            // cool
+    }
+  });
+
+  it("compiles the Pharos plume as the ONE shared program (cache key, source), karakusa on the Pharos only, v2 untouched", () => {
+    const v2 = make(false), v3 = make(true);
+    const m3 = plumeOf(v3).material, m2 = plumeOf(v2).material;
+    expect(m3.vertexShader).toBe(INK_RIBBON_VERT);
+    expect(m3.fragmentShader).toBe(INK_RIBBON_FRAG);
+    expect(m3.customProgramCacheKey()).toBe(INK_RIBBON_CACHE_KEY);
+    expect(m3.uniforms.uKarakusa!.value).toBeGreaterThan(0);
+    expect(m3.uniforms.uEdgeInk!.value).toBeLessThanOrEqual(INK_RIBBON_EDGE_INK_MAX);
+    expect(m3.uniforms.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
+    expect(m3.uniforms.uWbExposure).toBe(woodblockGlobals.uWbExposure);
+    expect(m3.depthWrite).toBe(false);
+    // v2 keeps its cotton-ball column, its own program
+    expect(m2.vertexShader).toBe(PLUME_VERT);
+    expect(m2.fragmentShader).toBe(PLUME_FRAG);
+    expect(m2.name).toBe("hb_pharos_plume");
+    // the beam binding reaches the ribbon
+    const beam = { uBeamPos: { value: new THREE.Vector3(1, 2, 3) }, uBeamAngle: { value: 0.5 }, uBeamLight: { value: new THREE.Color(1, 1, 1) } };
+    v3.bindBeam(beam);
+    expect(m3.uniforms.uBeamPos).toBe(beam.uBeamPos);
+    expect(m3.uniforms.uBeamLight).toBe(beam.uBeamLight);
+    v2.dispose(); v3.dispose();
+  });
+
+  it("keeps the night ribbon a quiet sumi: tones, cap and the coal-amber belly (an alarm PSI still reddens it)", () => {
+    const v3 = make(true), u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
+    const m = plumeOf(v3).material;
+    const state = { level: 1, lamp: new THREE.Color(1, 0.86, 0.62), windTo: [1, 0] as const, wind: 0.3, reduced: false, psiLit: true };
+    u.uNight.value = 1; v3.update(1 / 60, state, u, cam, 900);
+    expect((m.uniforms.uRibbonCap!.value as THREE.Vector2).y).toBe(1);
+    const under = m.uniforms.uRibbonUnder!.value as THREE.Color;
+    expect(under.r).toBeGreaterThan(under.g);
+    const coal = new THREE.Color(INK_RIBBON_UNDER);
+    expect(under.g / under.r).toBeCloseTo(coal.g / coal.r, 6);      // the steady lamp: the coal amber itself
+    v3.update(1 / 60, { ...state, lamp: new THREE.Color(1, 0.3, 0.2) }, u, cam, 900);
+    expect(under.g / under.r).toBeLessThan(coal.g / coal.r);        // the red PSI tint reaches the belly
+    u.uNight.value = 0; v3.update(1 / 60, state, u, cam, 900);
+    expect((m.uniforms.uRibbonCap!.value as THREE.Vector2).y).toBe(0);
+    expect((m.uniforms.uRibbonLit!.value as THREE.Color).getHexString()).toBe(new THREE.Color(WB_SMOKE.day.lit).getHexString());
+    v3.dispose();
+  });
+
+  it("eases the flow to a halt under reduced motion (still from the first frame) and never jumps when the rate changes", () => {
+    const still = new InkRibbonClock();
+    for (let i = 0; i < 30; i++) still.advance(1 / 60, false, 0.05, 40);
+    expect(still.flow.x).toBe(0);
+    expect(still.flow.y).toBe(0);
+    const c = new InkRibbonClock();
+    for (let i = 0; i < 60; i++) c.advance(1 / 60, true, 0.05, 40);
+    const x0 = c.flow.x;
+    expect(x0).toBeCloseTo(0.05, 6);
+    expect(c.flow.y).toBeCloseTo(0.05 * 40, 6);
+    // reduced motion: a smooth deceleration (each step smaller than the last), then frozen
+    let prev = c.flow.x, last = Infinity;
+    for (let i = 0; i < 120; i++) {
+      c.advance(1 / 60, false, 0.05, 40);
+      const step = c.flow.x - prev; prev = c.flow.x;
+      expect(step).toBeLessThanOrEqual(last + 1e-12);
+      last = step;
+    }
+    expect(c.motion).toBeLessThan(0.02);
+    for (let i = 0; i < 200; i++) c.advance(1 / 60, false, 0.05, 40);
+    const frozen = c.flow.x;
+    c.advance(1 / 60, false, 0.5, 400);
+    expect(c.flow.x).toBe(frozen);
+    // a rate / length change moves the stroke by at most one step's worth
+    const d = new InkRibbonClock();
+    d.advance(1 / 60, true, 0.05, 40);
+    for (let i = 0; i < 600; i++) d.advance(1 / 60, true, 0.05, 40);
+    const y0 = d.flow.y;
+    d.advance(1 / 60, true, 0.15, 80);
+    expect(d.flow.y - y0).toBeLessThanOrEqual(0.15 * 80 / 60 + 1e-9);
+  });
+
+  it("freezes the Pharos ribbon's flow under reduced motion", () => {
+    const v3 = make(true), u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
+    const m = plumeOf(v3).material, flow = m.uniforms.uRibbonFlow!.value as THREE.Vector2;
+    const state = { level: 1, lamp: new THREE.Color(1, 0.86, 0.62), windTo: [1, 0] as const, wind: 0.3, reduced: true, psiLit: true };
+    for (let i = 0; i < 20; i++) v3.update(1 / 60, state, u, cam, 900);
+    expect(flow.x).toBe(0);
+    for (let i = 0; i < 20; i++) v3.update(1 / 60, { ...state, reduced: false }, u, cam, 900);
+    expect(flow.x).toBeGreaterThan(0);
+    v3.dispose();
+  });
+});
+
+describe("P2-10 the sculpted hono Pharos flame", () => {
+  it("carves three tongues in stepped bands inside a sumi border, the dry-brush tip, derivatives before the discard", () => {
+    for (const token of ["honoTongues", "honoBands", "col *= uTint;", "fwidth"]) expect(FLAME_FRAG_WOODBLOCK).toContain(token);
+    expect(FLAME_FRAG_WOODBLOCK.match(/honoBlade\(/g)!.length).toBeGreaterThanOrEqual(4);   // one definition + three tongues
+    const main = FLAME_FRAG_WOODBLOCK.slice(FLAME_FRAG_WOODBLOCK.indexOf("void main()"));
+    expect(main.indexOf("honoBands(")).toBeLessThan(main.indexOf("discard"));
+    expect(main.slice(main.indexOf("discard"))).not.toMatch(/fwidth|dFdx|dFdy|honoBands/);
+    expect(FLAME_FRAG).not.toContain("hono");                       // v2 untouched
+  });
+});
+
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("the v3 smoke ribbon and hono flame compile under glslangValidator (GLSL ES 3.00, three's prefix)", () => {
+  const VERT = "#version 300 es\n#define attribute in\n#define varying out\n#define texture2D texture\nprecision highp float;\nprecision highp int;\n"
+    + "uniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nuniform mat3 normalMatrix;\nuniform vec3 cameraPosition;\nin vec3 position;\n";
+  const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
+    + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
+  const compile = (name: string, src: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-ribbon-glsl-"));
+    try {
+      const file = join(dir, name);
+      writeFileSync(file, src);
+      execFileSync("glslangValidator", [file], { stdio: "pipe" });
+      return "";
+    } catch (err) {
+      return String((err as { stdout?: Buffer }).stdout ?? err);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  it("INK_RIBBON_VERT / INK_RIBBON_FRAG", () => {
+    expect(compile("ribbon.vert", VERT + INK_RIBBON_VERT)).toBe("");
+    expect(compile("ribbon.frag", FRAG + INK_RIBBON_FRAG)).toBe("");
+  });
+  it("FLAME_VERT + FLAME_FRAG_WOODBLOCK", () => {
+    expect(compile("flame.vert", VERT + FLAME_VERT)).toBe("");
+    expect(compile("flame.frag", FRAG + FLAME_FRAG_WOODBLOCK)).toBe("");
   });
 });
 

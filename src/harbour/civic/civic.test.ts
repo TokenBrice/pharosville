@@ -10,6 +10,7 @@ import { castsInPassA, CivicSystem, clearMovingCivicShadows } from "./civic-syst
 import { Shipyard } from "./shipyard";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
+import { BLOCK_SWAY, blockSway } from "./office-works";
 
 const hour = (mintUsd: number, burnUsd: number, i = 0) => ({ hourTs: i * 3600, netUsd: mintUsd - burnUsd, mintUsd, burnUsd, valuation: "complete" as const });
 const flows = (hourly: ReturnType<typeof hour>[], extra: Partial<{ stale: boolean; available: boolean }> = {}) => ({
@@ -331,5 +332,22 @@ describe("Burn plume lee routing (P0-09)", () => {
     expect(dot(pw.to, unitTo([150, -78]))).toBeLessThan(-0.5); // away from Customs House & stairs
     expect(dot(pw.to, unitTo([152, -14]))).toBeLessThan(0.1);  // off the Mint
     expect(dot(pw.to, unitTo([168, 52]))).toBeLessThan(0.5);   // off the Shipyard
+  });
+});
+
+describe("P2-10 office works: the hanging block sways with the treadwheel", () => {
+  it("rests plumb at the wheel's start, swings a few degrees, and loops seamlessly at the turn's wrap", () => {
+    expect(blockSway(0).x).toBeCloseTo(0, 12);
+    expect(blockSway(0).z).toBeCloseTo(0, 12);
+    let peak = 0;
+    for (let t = 0; t < 60; t += 0.05) { const s = blockSway(t); peak = Math.max(peak, Math.abs(s.x), Math.abs(s.z)); }
+    expect(peak).toBeGreaterThan(0.01);
+    expect(peak).toBeLessThanOrEqual(2 * Math.max(BLOCK_SWAY.amp, BLOCK_SWAY.ampCross) + 1e-12);   // under ~4°
+    // the update wraps the turn at 200π: both pendulum rates land on whole cycles there
+    const a = blockSway(3.21), b = blockSway(3.21 + Math.PI * 200);
+    expect(b.x).toBeCloseTo(a.x, 9);
+    expect(b.z).toBeCloseTo(a.z, 9);
+    // slow: under ~0.15 Hz at the wheel's walking pace (0.3 rad/s)
+    expect((0.3 * Math.max(BLOCK_SWAY.rate, BLOCK_SWAY.rateCross)) / (2 * Math.PI)).toBeLessThan(0.15);
   });
 });

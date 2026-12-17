@@ -6,6 +6,7 @@ import { PharosFire } from "../beam/fire";
 import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
 import { WB_BEACON_CORE } from "./woodblock-palette";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
+import { BEAM_LIGHT_GLSL, beamLightUniforms } from "../beam/beam-light-glsl";
 import { getHarbourMaterials } from "./materials";
 import { archipelagoHandoff } from "./archipelago-system";
 import { limewash } from "./limewash";
@@ -71,6 +72,28 @@ const PHAROS_LENS_CAP = 0.6;
  * (`night`: smoothstep of uNight) and strictly on a lit PSI reading: unknown, untried or stale PSI keeps it dark.
  */
 export const PHAROS_CORE = { m: WB_BEACON_CORE.m, focus: [0.55, 0.85], night: [0.15, 0.8] } as const;
+
+/**
+ * P2-10 the Fresnel drum on the beacon glass: stepped leaded rings (`ringM` metres apart about the lantern height) whose
+ * upper lips catch the fire from above (BEAM_LIGHT_GLSL hbPharosFire, so dusk / night only and in the PSI band colour) in
+ * three brass steps, brightest where the glass faces the swinging beam and at the drum's rim. Strictly on a lit PSI
+ * reading (uPharosDrum = 0 otherwise); added before the 0.60 B housing clamp, so it never lifts the glass past its rung;
+ * rings finer than a pixel settle to their mean (fwidth, in uniform control flow). No new light, no new program.
+ */
+export const PHAROS_DRUM = { ringM: 0.42, lipMean: 0.34, brass: [1.0, 0.84, 0.56], gain: 0.55 } as const;
+const PHAROS_DRUM_GLSL = /* glsl */ `
+vec3 hbDrumCatch(vec3 p, vec3 n, vec3 V) {
+  float rings = (p.y - uBeamPos.y) / ${PHAROS_DRUM.ringM.toFixed(2)};
+  float rw = fwidth(rings) + 1e-4;
+  float band = fract(rings);
+  float lip = smoothstep(0.52 - rw, 0.52 + rw, band) * (1.0 - smoothstep(0.86 - rw, 0.86 + rw, band));
+  lip = mix(lip, ${PHAROS_DRUM.lipMean.toFixed(2)}, smoothstep(0.25, 0.5, rw));
+  vec2 bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
+  float az = max(dot(normalize(n.xz + vec2(1e-4, 0.0)), bd), 0.0);
+  float rim = 1.0 - clamp(dot(n, V), 0.0, 1.0);
+  return hbPharosFire(p, n) * vec3(${PHAROS_DRUM.brass.map((v) => v.toFixed(2)).join(", ")}) * lip * (0.35 + 0.65 * floor(az * 3.0 + 0.5) / 3.0) * (0.55 + 0.45 * rim);
+}
+`;
 
 /** The core's exposed linear colour: the PSI band colour at max channel `m` × `gate` (0 = dark); written into `out`. */
 export function pharosCoreColor(out: THREE.Color, lens: THREE.Color, gate: number): THREE.Color {
@@ -221,7 +244,7 @@ export class LighthouseSystem implements WorldSystem {
       });
       // The turning mirror (and its hb_opaque frame) stays shadowless across the woodblock swap: the tower keeps casting.
       this.mirror?.traverse((o) => { o.castShadow = false; });
-      this.bindLensGlass(wbMats, root);
+      this.bindLensGlass(wbMats, root, this.bu);
     }
 
     this.fx = await acquireFxTextures(ctx);
@@ -271,7 +294,7 @@ export class LighthouseSystem implements WorldSystem {
    * (uPharosLens) independent of the night window-glow gate, so the glass can flash by day and go dark when PSI is
    * unknown or stale. It shares the woodblock program's MRT/ink path and the tier-generation cache.
    */
-  private bindLensGlass(wbMats: WoodblockMaterials, root: THREE.Object3D): void {
+  private bindLensGlass(wbMats: WoodblockMaterials, root: THREE.Object3D, bu: BeamUniforms): void {
     const mat = wbMats.surface("emissive", {
       key: "pharos-beacon-glass", base: new THREE.Color("#3B3A33"),
       emissive: new THREE.Color(0, 0, 0), role: "lantern",
@@ -281,11 +304,14 @@ export class LighthouseSystem implements WorldSystem {
     mat.uniforms.uWbEmissiveCap = { value: PHAROS_LENS_CAP };
     mat.uniforms.uPharosLens = { value: new THREE.Color(0, 0, 0) };
     mat.uniforms.uPharosCore = { value: new THREE.Color(0, 0, 0) };
+    // P2-10 the Fresnel drum's ring catch: the beam's light chunk (its uniforms shared with the shaft), gated on a lit PSI
+    mat.uniforms.uPharosDrum = { value: 0 };
+    Object.assign(mat.uniforms, beamLightUniforms(bu));
     const src = mat.fragmentShader;
-    const declared = src.replace("uniform float uWbIsLantern;", "uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
+    const declared = src.replace("uniform float uWbIsLantern;", `uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;\nuniform float uPharosDrum;\n${BEAM_LIGHT_GLSL}\n${PHAROS_DRUM_GLSL}`);
     const body = declared.replace(
       "col = mix(col, col * 0.35, glow) + e * uWbExposure;",
-      "col = mix(col, col * 0.35, glow) + e * uWbExposure + uPharosLens;",
+      "col = mix(col, col * 0.35, glow) + e * uWbExposure + uPharosLens + hbDrumCatch(vWbWorld, n, V) * uPharosDrum;",
     );
     // the D1=B core joins after the housing's Law 4 clamp (so the 0.60 B cap never holds it under the shaft)
     const rung = "col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;";
@@ -337,6 +363,8 @@ export class LighthouseSystem implements WorldSystem {
       (this.lensMat.uniforms.uPharosLens.value as THREE.Color).copy(this.lensColor).multiplyScalar(gain);
       const coreGate = psiLit ? this.lensLit * THREE.MathUtils.smoothstep(nightK, PHAROS_CORE.night[0], PHAROS_CORE.night[1]) : 0;
       pharosCoreColor(this.lensMat.uniforms.uPharosCore.value as THREE.Color, this.lensColor, coreGate);
+      // the drum's ring catch: strictly on a lit PSI reading (hbPharosFire keeps it to dusk / night and the fire's level)
+      this.lensMat.uniforms.uPharosDrum.value = psiLit ? this.lensLit * PHAROS_DRUM.gain : 0;
     }
     // arrival kindling (camera lane, via the beam service): the fire grows to its true level
     const intro = ctx.services.get("beam")?.introScale ?? 1;

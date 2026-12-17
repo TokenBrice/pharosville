@@ -1,3 +1,5 @@
+import { INK_RIBBON_FRAG, INK_RIBBON_VERT } from "./ink-ribbon";
+
 export const PLUME_VERT = /* glsl */ `
 attribute vec4 aSeed;        // x slot 0..1, y rand, z rand, w rand
 uniform vec3 uOrigin;
@@ -84,114 +86,11 @@ void main() {
 }`;
 
 /**
- * v3 woodblock press: the Pharos smoke as delicate Hiroshige curling cloud scrolls (the v2 cotton-ball column above
- * stays exactly as it was). A sparse train of billows lifts off the finial and the crosswind (biased east) lays it over
- * into one low sinuous arc that stays inside the frame, widening as it ages; each billow is a hand-cut silhouette
- * (fwidth-antialiased, never a gaussian) printed in two airy tones (sunlit parchment over a pale celadon-grey
- * underside), carved with one faint spiral scroll stroke and a hairline contour that both fade as the smoke thins.
+ * P2-09 v3 woodblock press: the Pharos smoke is the shared calligraphic ink ribbon (ink-ribbon.ts), one program with the
+ * Burn and the Mint smoke. These names stay as aliases of it; the v2 cotton-ball column above stays exactly as it was.
  */
-export const PLUME_VERT_WOODBLOCK = /* glsl */ `
-attribute vec4 aSeed;        // x slot 0..1, y rand, z rand, w rand
-uniform vec3 uOrigin;
-uniform float uSmokeT;
-uniform vec4 uWind;
-uniform float uPlumeScale;   // 1 the lit column; ~0.5 the banked fire's thin wisp
-varying vec2 vUv;
-varying float vAlpha;
-varying float vLife;
-varying vec2 vSeed;
-varying vec3 vWp;
-varying vec2 vCurl;          // the scroll's eye in billow space (rotates slowly as the billow rolls)
-void main() {
-  vSeed = aSeed.yw;
-  float life = fract(uSmokeT * 0.028 + aSeed.x);
-  float w = uWind.z;
-  // a low, airy rise that the crosswind lays over into a long graceful arc, kept inside the frame (never a tall column
-  // clipped by the top edge): the breeze carries the curls east as much as up
-  float rise = (26.0 - 8.0 * w) * (1.0 - exp(-life * 2.1));
-  vec2 dir = normalize(uWind.xy + vec2(0.6, 0.0) + vec2(1e-4, 0.0));
-  float drift = (14.0 + 46.0 * w) * life * life + 9.0 * life;
-  vec3 c = uOrigin + vec3(dir.x * drift, rise, dir.y * drift);
-  // one sinuous S across the wind (two opposed lobes up the column), each billow rolling a little off the spine
-  vec2 side = vec2(-dir.y, dir.x);
-  float s = sin(uSmokeT * 0.07 + life * 5.4 + aSeed.y * 0.5);
-  c.xz += side * s * (0.8 + 5.2 * life) + (aSeed.zw - 0.5) * 2.2 * life;
-  c.y += 1.4 * sin(life * 9.0 + aSeed.w * 6.2831) * life;
-  float size = (2.2 + 9.6 * life) * (0.78 + 0.44 * aSeed.z) * uPlumeScale;
-  vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-  vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-  // each billow a slightly flattened cushion, widening as it ages
-  vec3 wp = c + (right * position.x * (1.0 + 0.6 * life) + up * position.y * 0.74) * size;
-  vWp = wp;
-  vUv = position.xy;
-  vLife = life;
-  float roll = aSeed.y * 6.2831 + life * 1.6 * (aSeed.w < 0.5 ? -1.0 : 1.0);
-  vCurl = vec2(cos(roll), sin(roll)) * 0.22 + vec2(0.0, 0.06);
-  vAlpha = smoothstep(0.03, 0.14, life) * (1.0 - smoothstep(0.48, 0.92, life));
-  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
-}`;
-
-export const PLUME_FRAG_WOODBLOCK = /* glsl */ `
-uniform vec3 uWbSmokeLit;
-uniform vec3 uWbSmokeShade;
-uniform vec3 uWbSmokeInk;
-uniform vec3 uFireUnder;
-uniform float uOpacity;
-uniform float uWbExposure;
-uniform float uSmokeCap;
-uniform sampler2D uNoise;
-uniform vec3 uBeamPos;
-uniform float uBeamAngle;
-uniform vec3 uBeamLight;
-varying vec2 vUv;
-varying float vAlpha;
-varying float vLife;
-varying vec2 vSeed;
-varying vec3 vWp;
-varying vec2 vCurl;
-float plumeBeam(vec3 p) {
-  vec2 rel = p.xz - uBeamPos.xz;
-  vec2 bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
-  float along = dot(rel, bd);
-  float lat = abs(rel.x * bd.y - rel.y * bd.x);
-  float w = 5.2 + max(along, 0.0) * 0.12;
-  return exp(-lat * lat / (w * w)) * smoothstep(-2.0, 10.0, along) * exp(-max(p.y - uBeamPos.y, 0.0) / 48.0);
-}
-void main() {
-  float r = length(vUv);
-  if (r > 1.0) discard;
-  // a hand-cut billow: a cushion lobed by slow grain and two scalloped bumps, cut to a crisp fwidth-antialiased edge
-  float n = texture2D(uNoise, vUv * 0.2 + vSeed + vLife * 0.15).r;
-  float ang = atan(vUv.y, vUv.x);
-  float lobes = 0.07 * sin(ang * 3.0 + vSeed.x * 6.2831) + 0.04 * sin(ang * 5.0 - vSeed.y * 4.0);
-  float d = 1.0 - r * r + (n - 0.5) * 0.36 + lobes - 0.2 * vLife;
-  float aa = fwidth(d) + 1e-3;
-  float body = smoothstep(0.34 - aa, 0.34 + aa, d);
-  if (body < 0.01) discard;
-  // two flat tones, stepped on a wavy terminator: sunlit cream outer curl over the slate-indigo shaded underside
-  float term = vUv.y + 0.22 + 0.12 * sin(vUv.x * 3.4 + vSeed.y * 6.2831) + (n - 0.5) * 0.24;
-  float upper = smoothstep(-aa, aa, term);
-  vec3 col = mix(uWbSmokeShade, uWbSmokeLit, upper);
-  // the carved scroll: one spiral stroke curling round the billow's eye (in the upper half of most billows)
-  vec2 q = vUv - vCurl;
-  float rc = length(q);
-  float sp = rc * 4.2 - atan(q.y, q.x) / 6.2831;
-  float spW = fwidth(rc * 4.2) + 1e-3;
-  float spD = abs(fract(sp + 0.5) - 0.5);
-  float scroll = (1.0 - smoothstep(0.07 - spW, 0.07 + spW, spD)) * (1.0 - smoothstep(0.34, 0.46, rc)) * step(0.3, fract(vSeed.x * 5.3));
-  // the hand-cut sumi contour just inside the silhouette; contour and scroll fade as the smoke rises and thins
-  float contour = 1.0 - smoothstep(0.34 + 2.0 * aa, 0.34 + 4.0 * aa, d);
-  float inkK = 1.0 - smoothstep(0.18, 0.72, vLife);
-  col = mix(col, uWbSmokeInk, max(contour * 0.22, scroll * 0.3 * upper) * inkK);
-  // the fire's breath warms the youngest billows' bellies (brazier foot); the beam swings under the column
-  vec3 light = uFireUnder * (1.0 - smoothstep(0.0, 0.32, vLife)) * (1.0 - 0.7 * upper) * 0.4;
-  if (dot(uBeamLight, vec3(1.0)) > 1e-4) light += uBeamLight * plumeBeam(vWp) * 0.35;
-  col += light * uWbExposure;
-  // Law 4: never above its rung (moonlit indigo by night, far under the PSI beam)
-  float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col *= min(1.0, uSmokeCap / max(l, 1e-4));
-  gl_FragColor = vec4(col / max(uWbExposure, 1e-3), body * vAlpha * uOpacity);
-}`;
+export const PLUME_VERT_WOODBLOCK = INK_RIBBON_VERT;
+export const PLUME_FRAG_WOODBLOCK = INK_RIBBON_FRAG;
 
 /**
  * v3 woodblock press: the lantern's night embers (the v2 EMBER program stays exactly as it was). A sparse stream of
