@@ -186,17 +186,22 @@ export const aggregateBudgets = {
   // the mount-*.css headroom.
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
-  // 2026-12-17 Phase 2B-C audio bundle guard. Measured audio JS chunks:
-  //   ambience--SybS837.js 86,884 B raw / 30,380 B gzip
-  //   music-DgN5k15W.js 76,372 B raw / 25,582 B gzip
-  //   audio-limiter.worklet-D3k38M1f.js 3,999 B raw / 1,420 B gzip
-  //   feed-CH_1L5kX.js 14,989 B raw / 6,265 B gzip
-  // Total measured audio JS = 182,244 B raw / 63,647 B gzip, above the 153,600 / 51,200 B
-  // floor, so the cap is measured + 5% rounded up: 191,357 / 66,830 B. The entry (9,268 /
-  // 3,929 B), harbour-app (1,149,980 / 378,792 B) and mount (76,655 / 24,714 B) chunks
-  // carry zero audio engine code; aggregate Total JS stays inside 3,525,000 / 1,110,000 B.
-  maxAudioJsRawBytes: 191_357,
-  maxAudioJsGzipBytes: 66_830,
+  // 2026-12-17 Phase 2B-R2B audio bundle guard (shared audio chunk + pre-minification isolation).
+  // Measured audio JS chunks (all matching audioJsChunkPattern, no duplicated modules):
+  //   ambience 86,889 B raw / 30,384 B gzip
+  //   music 76,377 B raw / 25,586 B gzip
+  //   audio-shared 5,020 B raw / 2,337 B gzip
+  //   feed 14,994 B raw / 6,268 B gzip
+  //   audio-limiter.worklet 3,999 B raw / 1,420 B gzip
+  // Total measured audio JS = 187,279 B raw / 65,995 B gzip. The Wave 2 150 KB / 50 KB
+  // estimate is exceeded by 23 purified clip synths, the 16-file 4-bus engine, 7 movements,
+  // 8 voices and the v3 feed, with zero duplicated modules; this is pending operator waiver on
+  // the local audio-enhancement review. Cap = measured + 5%, rounded up: 196,643 / 69,295 B.
+  // The entry (9,268 / 3,933 B), harbour-app (1,149,980 / 378,788 B) and mount (76,660 / 24,711 B)
+  // chunks carry zero audio engine modules, and aggregate Total JS (3,461,942 / 1,092,363 B)
+  // stays inside 3,525,000 / 1,110,000 B.
+  maxAudioJsRawBytes: 196_643,
+  maxAudioJsGzipBytes: 69_295,
 };
 
 export const forbiddenBundleChunks = [
@@ -206,14 +211,19 @@ export const forbiddenBundleChunks = [
   },
 ];
 
-/** The lazy JS chunks that carry the audio engine (and its worklet/helper chunks). */
-export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-limiter\.worklet|lamp-wave)-[A-Za-z0-9_-]+\.js$/;
+/** The lazy JS chunks that carry the audio engine (and its worklet/shared-helper chunks). */
+export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
 
-/** Core audio-engine markers that must stay out of the entry, Harbour app and mount chunks. */
+/**
+ * Core audio-engine markers that must stay out of the entry, Harbour app and mount chunks.
+ * Every marker is a string literal that survives Terser identifier mangling in the built audio chunks.
+ */
 export const forbiddenCoreAudioMarkers = [
   "registerProcessor",
-  "createHarbourAir",
-  "createSilkPluckBank",
-  "MusicDirector",
+  "pharos-lookahead-limiter",
   "audio-limiter.worklet",
+  "rain-stone-garden",
+  "pine-wind-mole",
+  "snow-stillness",
+  "layer-c-water",
 ];

@@ -189,12 +189,25 @@ export function checkCoreAudioIsolation(chunks, distRoot = resolve(process.cwd()
       }
       for (const candidate of candidates) {
         if (existsSync(candidate)) {
-          source = readFileSync(candidate, "utf8");
+          try {
+            source = readFileSync(candidate, "utf8");
+          } catch (error) {
+            errors.push(
+              `Core JS chunk ${fileName} cannot be read at ${candidate}: ${
+                error instanceof Error ? error.message : String(error)
+              }.`,
+            );
+          }
           break;
         }
       }
     }
-    if (source === null) continue;
+    if (source === null) {
+      if (!errors.some((error) => error.includes(`Core JS chunk ${fileName} cannot be read`))) {
+        errors.push(`Core JS chunk ${fileName} could not be read for the core audio isolation check.`);
+      }
+      continue;
+    }
     checked.push(fileName);
     for (const marker of forbiddenCoreAudioMarkers) {
       if (source.includes(marker)) {
