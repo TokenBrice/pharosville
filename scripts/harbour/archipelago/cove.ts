@@ -610,6 +610,10 @@ export function composeCove(ground = new CoveGround()) {
   prop("wreck_cove_driftwood", -0.36, 18.5, 1, alongShore(-0.36) + 0.3);
   prop("wreck_cove_driftwood", 1.02, 15, 1, alongShore(1.02) - 0.4);
   prop("wreck_cove_flotsam", 0.6, 17.5, 1, face(0.6) - 0.5);
+  // P2-11 storm wrack: a driftwood tangle and flotsam thrown up to the back-slope foot under the basalt boulders, on the
+  // level terrace behind the strand (d >= 24: clear of every wreck slot, the memorial arc and its pennants)
+  prop("wreck_cove_driftwood", -0.78, 26, 1, alongShore(-0.78) + 0.7);
+  prop("wreck_cove_flotsam", 1.04, 24.5, 1, face(1.04) + 0.4);
   prop("wreck_cove_tidepool", 1.42, 1.2, 1, face(1.42));
   prop("wreck_cove_gull_perches", -1.46, 1.4, 1, face(-1.46));
 

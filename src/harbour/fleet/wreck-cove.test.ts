@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import type { HullClass } from "../layout/types";
-import { isAlarmScarlet } from "../world/woodblock-palette";
+import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { WB_SOLID_MRT_INK } from "../world/materials";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import { inScarletGuard } from "./livery";
 import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
@@ -9,7 +11,8 @@ import layout from "../data/layout.json";
 import { causeFamily } from "../ui/cemetery-classify";
 import {
   buildWreath, composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
-  TORO_PIGMENTS, TORO_PREVIEW, toroAt, toroCount, ToroNagashi, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
+  TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_VERT, TORO_SCALE,
+  toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
 
 // peak caps under the $1B hero line (the hero rule has its own tests below)
@@ -287,5 +290,88 @@ describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () =>
 
   it("is cedar and kinari washi: never the alarm scarlet", () => {
     for (const hex of Object.values(TORO_PIGMENTS)) expect(isAlarmScarlet(hex)).toBe(false);
+  });
+
+  it("P2-11: glows honey on the tōrō rung, ÷ the press exposure, its paper un-inked, drawn large enough to read", () => {
+    expect(TORO_GLOW).toBe(NIGHT_LUMINANCE_LADDER.toro);
+    expect(TORO_GLOW).toBeCloseTo(0.205, 6);
+    expect(TORO_SCALE).toBe(2.6);
+    expect(TORO_PIGMENTS.glow).toBe("#ffbe5c");
+    expect(inWarmHueGuard(TORO_PIGMENTS.glow)).toBe(false);
+    expect(TORO_EMISSIVE).toContain("max(uToroExposure, 1e-3)");
+    expect(TORO_EMISSIVE).toContain("uToroLadder");
+    expect(TORO_EMISSIVE).toContain("step(0.5, vToroPaper)");
+    // the solid-MRT ink write the lantern rewrites is still the one the kit emits
+    expect(WB_SOLID_MRT_INK).toContain(TORO_INK_ANCHOR);
+    expect(TORO_INK_PAPERLESS).toContain("uHbWbInk.y * (1.0 - step(0.5, vToroPaper))");
+    // a chained material's own hook runs, then the paper faces drop the keyline weight
+    const toro = new ToroNagashi(site, () => {
+      const m = new THREE.MeshStandardMaterial();
+      m.onBeforeCompile = (sh) => { sh.fragmentShader += `\n${WB_SOLID_MRT_INK}`; };
+      return m;
+    });
+    const shader = { fragmentShader: "", vertexShader: "", uniforms: {} } as unknown as THREE.WebGLProgramParametersWithUniforms;
+    (toro.mesh.material as THREE.Material).onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    expect(shader.fragmentShader).toContain(TORO_INK_PAPERLESS);
+    expect(shader.fragmentShader).not.toContain(TORO_INK_ANCHOR);
+    toro.dispose();
+  });
+
+  it("P2-11: one instanced draw of water-reflection strokes under the lanterns: capped, High + Medium only, disposed with them", () => {
+    const detail = woodblockGlobals.uWbDetail.value;
+    try {
+      const toro = new ToroNagashi(site);
+      expect(toro.reflection.parent).toBe(toro.mesh);
+      expect(toro.reflection.material).toBeInstanceOf(THREE.RawShaderMaterial);
+      expect((toro.reflection.material as THREE.RawShaderMaterial).glslVersion).toBe(THREE.GLSL3);
+      toro.setCount(6);
+      expect(toro.reflection.count).toBe(6);
+      woodblockGlobals.uWbDetail.value = 1;
+      toro.update(1 / 60, true, 1);
+      expect(toro.reflection.visible).toBe(true);
+      toro.update(1 / 60, true, 0); // by day the strokes are not drawn
+      expect(toro.reflection.visible).toBe(false);
+      woodblockGlobals.uWbDetail.value = 0.5;
+      toro.update(1 / 60, true, 1);
+      expect(toro.reflection.visible).toBe(true);
+      woodblockGlobals.uWbDetail.value = 0; // Low: hidden
+      toro.update(1 / 60, true, 1);
+      expect(toro.reflection.visible).toBe(false);
+      toro.dispose();
+    } finally {
+      woodblockGlobals.uWbDetail.value = detail;
+    }
+    expect(TORO_REFLECT_CAP).toBeLessThanOrEqual(0.14);
+    expect(TORO_REFLECT_CAP).toBeLessThan(TORO_GLOW);
+    expect(TORO_REFLECT_FRAG).toContain(`${TORO_REFLECT_CAP.toFixed(2)} * uToroLadder`);
+    expect(TORO_REFLECT_FRAG).toContain("max(uToroExposure, 1e-3)");
+    expect(TORO_REFLECT_VERT).toContain("step(0.25, uWbDetail)");
+    // no derivatives anywhere in the strokes (uniform control flow is trivially kept)
+    expect(TORO_REFLECT_FRAG).not.toMatch(/fwidth|dFd[xy]|discard/);
+  });
+
+  it("P2-11: exposes deterministic release times (the audio rin hook) that hold under reduced motion", () => {
+    const toro = new ToroNagashi(site);
+    toro.setCount(9);
+    expect(toro.releasedAtSec).toHaveLength(9);
+    for (let i = 0; i < 9; i++) expect(toro.releasedAtSec[i]).toBeLessThanOrEqual(toro.clock);
+    // one full crossing later, every lantern has been set adrift again, inside the elapsed window
+    const crossing = (2 * site.rz) / 0.35;
+    for (let k = 0; k < 40; k++) toro.update(crossing / 40, true, 1);
+    for (let i = 0; i < 9; i++) {
+      expect(toro.releasedAtSec[i]).toBeGreaterThanOrEqual(0);
+      expect(toro.releasedAtSec[i]).toBeLessThanOrEqual(toro.clock + 1e-6);
+      expect(toro.releasedAtSec[i]).toBeCloseTo(toroReleasedAt(site, i, toro.clock), 6);
+    }
+    const held = [...toro.releasedAtSec], clock = toro.clock;
+    toro.update(30, false, 1);
+    expect(toro.clock).toBe(clock);
+    expect([...toro.releasedAtSec]).toEqual(held);
+    // the release instant is where the lantern's fade starts from zero
+    const i = 2, t0 = toroReleasedAt(site, i, 500);
+    expect(toroAt(site, i, 9, t0 + 1e-3)[2]).toBeLessThan(0.01);
+    toro.setCount(0);
+    expect(toro.releasedAtSec).toHaveLength(0);
+    toro.dispose();
   });
 });

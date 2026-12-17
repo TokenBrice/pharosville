@@ -321,10 +321,12 @@ export class IdentitySystem implements WorldSystem {
         yield;
         const ocean = ctx.services.get("ocean");
         const sea = layout.seaLevel ?? 0;
+        // (a finger wharf's timber deck is narrower than a ground texel: its posts stand on the layout's deck height)
+        const deckY = (layout as { deckY?: number }).deckY ?? sea + 1.2;
         const sites = markSites(piers, ocean ? (x, z) => ocean.coastAt(x, z) > -5 : undefined)
-          .map((m) => ({ ...m, y: ground.heightAt(m.x, m.z) }))
+          .map((m) => ({ ...m, y: m.deck ? Math.max(ground.heightAt(m.x, m.z), deckY) : ground.heightAt(m.x, m.z) }))
           .filter((m) => m.y > sea + 0.4);
-        if (sites.length) { this.marks = new PierMarks(sites, atlas.chains); ctx.scene.add(this.marks.mesh); }
+        if (sites.length) { this.marks = new PierMarks(sites, atlas.chains, { piers, deckY, seaY: sea }); ctx.scene.add(this.marks.mesh); }
       }
       const labels = () => this.labels;
       const dresser = this.dresser;
