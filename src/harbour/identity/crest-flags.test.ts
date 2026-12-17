@@ -186,7 +186,7 @@ describe("crest flags keep the One Scarlet on the v3 press (p3 19b: Tron's backl
     expect(mrt).toBeGreaterThan(0);
     expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeGreaterThan(mrt);
     expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeLessThan(ink);
-    const apply = src.indexOf("c = wbScarletGuard(d / k) * k / e;");
+    const apply = src.indexOf("c = wbScarletGuard(d / k) / e;");
     expect(apply).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
     expect(apply).toBeLessThan(src.indexOf("gl_FragColor = vec4(c, 1.0);"));
     expect(src.lastIndexOf("#ifdef HB_WB_MRT", apply)).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));

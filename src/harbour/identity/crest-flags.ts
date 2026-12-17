@@ -131,7 +131,7 @@ void main() {
   float e = max(uWbExposure, 1e-3);
   vec3 d = c * e;
   float k = max(1.0, max(d.r, max(d.g, d.b)));
-  c = wbScarletGuard(d / k) * k / e;
+  c = wbScarletGuard(d / k) / e;
 #endif
   gl_FragColor = vec4(c, 1.0);
 #ifdef HB_WB_INK_OUT

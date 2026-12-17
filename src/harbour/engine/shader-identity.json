@@ -2203,13 +2203,13 @@
   },
   "woodblock/house-flags/full": {
     "vertex": "3ef4bd15bf5a6775078d3ee7591babb433ddc4de77e85da4264e69d83e4fcb9e",
-    "fragment": "de3e1a58f9cd084ad3f95952dd8a2f62e3e679978036b81ccc0d6fa9080ec1cf",
+    "fragment": "7d27dffde627fb28ddeabc5910e516e0425bc7dc37c17a8d76a5077310781838",
     "defines": "11d7e91ea2881b2311869ffeefc841d15f44916f5ff70c6d42cd3a6018f1f58d",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt1"
   },
   "woodblock/house-flags/low": {
     "vertex": "3ef4bd15bf5a6775078d3ee7591babb433ddc4de77e85da4264e69d83e4fcb9e",
-    "fragment": "de3e1a58f9cd084ad3f95952dd8a2f62e3e679978036b81ccc0d6fa9080ec1cf",
+    "fragment": "7d27dffde627fb28ddeabc5910e516e0425bc7dc37c17a8d76a5077310781838",
     "defines": "3ac2a2639683613793b0d54872fec9b9833706e18626c71e98efe93f1eff1abd",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt0"
   }

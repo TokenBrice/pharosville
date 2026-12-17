@@ -155,7 +155,7 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
     expect(main.lastIndexOf("hbFlagGuard(c)")).toBeGreaterThan(main.lastIndexOf("hbAerial(c, vWorldP"));
     expect(main.indexOf("hbFlagGuard(c)")).toBeGreaterThan(main.indexOf("hbAerial(c, vWorldP"));
     expect(v3).toContain("vec3 d = c * e;");
-    expect(v3).toContain("return wbScarletGuard(d / k) * k / e;");
+    expect(v3).toContain("return wbScarletGuard(d / k) / e;");
     expect(main).toContain("isDistress ? c : hbFlagGuard(c)");
     // CPU twin: an orange house flag (H ~28°, legal pigment) under the golden dusk sun's warm wash lands in the alarm
     // band unguarded; guarded (at the press's exposures) it keeps its hue at HSL S <= 0.44, outside One Scarlet
@@ -165,9 +165,16 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
     expect(isAlarmScarlet(hex(lit))).toBe(true);
     for (const e of [1, 1.4, 0.8]) {
       const d = lit.map((v) => v * e), k = Math.max(...d, 1);
-      const out = scarletGuard(d.map((v) => v / k) as [number, number, number]).map((v) => v * k / e);
+      const out = scarletGuard(d.map((v) => v / k) as [number, number, number]).map((v) => v / e);
       const shown = hex(out.map((v) => v * e));
       expect(isAlarmScarlet(shown), `${e}`).toBe(false);
+      expect(hexToHsl(shown).s).toBeLessThanOrEqual(0.45);
+    }
+    // HDR case (P3-v2 19c (1019,282)): linear d above 1.0 must not restore k and undo the saturation clamp
+    {
+      const d = [1.4414, 0.3658, 0.026] as const, k = Math.max(...d, 1);
+      const shown = hex(scarletGuard(d.map((v) => v / k) as [number, number, number]));
+      expect(isAlarmScarlet(shown)).toBe(false);
       expect(hexToHsl(shown).s).toBeLessThanOrEqual(0.45);
     }
     // a distress flag of the reserved scarlet is untouched by construction, and still reads as One Scarlet
