@@ -67,6 +67,20 @@ const SET_FROM_LOA = 0.5, SET_FULL_LOA = 2.0, FURL_FROM_LOA = 2.6, FURL_BY_LOA =
 const CAST_OFF_LOA = 1.5;
 const scratchX: number[] = [];
 const scratchZ: number[] = [];
+let sCum = new Float64Array(0);
+let sR1X = new Float64Array(0), sR1Z = new Float64Array(0);
+let sR2X = new Float64Array(0), sR2Z = new Float64Array(0);
+let sWgt = new Float64Array(0), sTx = new Float64Array(0), sTz = new Float64Array(0);
+let sX0 = new Float64Array(0), sZ0 = new Float64Array(0);
+let sRadius = new Float32Array(0), sOw = new Float32Array(0), sSm = new Float32Array(0);
+let sBadA = new Int32Array(0), sBadB = new Int32Array(0);
+let rcNeed = new Float64Array(0), rcMob = new Float64Array(0), rcDx = new Float64Array(0), rcDz = new Float64Array(0);
+let rcCheck = new Uint8Array(0), rcNext = new Uint8Array(0);
+let apP = new Float64Array(0), apW = new Float64Array(0), apTmp = new Float64Array(0), apVMax = new Float64Array(0);
+const growF64 = (a: Float64Array<ArrayBuffer>, n: number): Float64Array<ArrayBuffer> => (a.length >= n ? a : new Float64Array(n));
+const growF32 = (a: Float32Array<ArrayBuffer>, n: number): Float32Array<ArrayBuffer> => (a.length >= n ? a : new Float32Array(n));
+const growI32 = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> => (a.length >= n ? a : new Int32Array(n));
+const growU8 = (a: Uint8Array<ArrayBuffer>, n: number): Uint8Array<ArrayBuffer> => (a.length >= n ? a : new Uint8Array(n));
 
 function dedupe(points: readonly Vec2[]): Vec2[] {
   const out: Vec2[] = [];
@@ -105,10 +119,11 @@ function mergeClose(pts: Vec2[], head: number, tail: number, minGap: number, isP
 function clearSegments(pts: Vec2[], head: number, tail: number, field: ObstacleField, need: number, keepOff: ObstacleField | null = null, needK = 0, isPin?: (p: Vec2) => boolean): Vec2[] {
   const out: Vec2[] = [pts[0]];
   const lastFree = pts.length - 1 - tail;
+  const clFn = clearance;
   // clearance in units of "need": hard structure, and (softer, interior only) still hulls / no-go zones
   const cl = (x: number, z: number) => {
-    const c = clearance(field, x, z) / need;
-    return keepOff ? Math.min(c, (clearance(keepOff, x, z) + 0.5) / needK) : c;
+    const c = clFn(field, x, z) / need;
+    return keepOff ? Math.min(c, (clFn(keepOff, x, z) + 0.5) / needK) : c;
   };
   const fix = (a: Vec2, b: Vec2, depth: number): void => {
     const len = hypot(b[0] - a[0], b[1] - a[1]);
@@ -143,13 +158,16 @@ function clearSegments(pts: Vec2[], head: number, tail: number, field: ObstacleF
 }
 
 /** Uniform resample of a polyline (xs, zs) at ~`step` metres. */
-function resample(xs: ArrayLike<number>, zs: ArrayLike<number>, m: number, step: number, maxN: number): { x: Float64Array; z: Float64Array; n: number; ds: number; length: number } {
-  const cum = new Float64Array(m);
-  for (let i = 1; i < m; i++) cum[i] = cum[i - 1] + hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+function resample(xs: ArrayLike<number>, zs: ArrayLike<number>, m: number, step: number, maxN: number, outX?: Float64Array, outZ?: Float64Array): { x: Float64Array; z: Float64Array; n: number; ds: number; length: number } {
+  const cum = (sCum = growF64(sCum, m));
+  const hyp = hypot;
+  cum[0] = 0;
+  for (let i = 1; i < m; i++) cum[i] = cum[i - 1] + hyp(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
   const length = Math.max(cum[m - 1], 1e-3);
   const n = Math.min(maxN, Math.max(2, Math.ceil(length / step) + 1));
   const ds = length / (n - 1);
-  const x = new Float64Array(n), z = new Float64Array(n);
+  const x = outX && outX.length >= n ? outX : new Float64Array(n);
+  const z = outZ && outZ.length >= n ? outZ : new Float64Array(n);
   let j = 0;
   for (let i = 0; i < n; i++) {
     const s = i * ds;
@@ -205,7 +223,8 @@ function relaxClear(x: Float64Array, z: Float64Array, n: number, ds: number, har
   if (n < 3) return;
   const span = Math.max(3, Math.round(Math.max(12, loa * 1.5) / ds));
   const total = (n - 1) * ds;
-  const need = new Float64Array(n), mob = new Float64Array(n), dx = new Float64Array(n), dz = new Float64Array(n);
+  const need = (rcNeed = growF64(rcNeed, n)), mob = (rcMob = growF64(rcMob, n));
+  const dx = (rcDx = growF64(rcDx, n)), dz = (rcDz = growF64(rcDz, n));
   // the start heading (the hull's own) and the final run in along the berth axis are held
   const hold = Math.min(loa * 0.25, total * 0.1);
   for (let i = 0; i < n; i++) {
@@ -215,23 +234,27 @@ function relaxClear(x: Float64Array, z: Float64Array, n: number, ds: number, har
     mob[i] = b * b * (3 - 2 * b);
     if (held) mob[i] *= held[i];
   }
+  const clFn = clearance, hcFn = hullClearance;
+  const checkLimit = loa / 2 + 3;
   // samples to (re)check: all at first, then only round the last pushes
-  let check = new Uint8Array(n).fill(1);
+  let check = (rcCheck = growU8(rcCheck, n));
+  let next = (rcNext = growU8(rcNext, n));
+  check.fill(1, 0, n);
   for (let it = 0; it < 40; it++) {
-    dx.fill(0); dz.fill(0);
-    const next = new Uint8Array(n);
+    dx.fill(0, 0, n); dz.fill(0, 0, n);
+    next.fill(0, 0, n);
     let any = false;
     for (let i = 0; i < n; i++) {
       if (!check[i]) continue;
-      if (field && clearance(field, x[i], z[i]) > loa / 2 + 3) continue;
+      if (field && clFn(field, x[i], z[i]) > checkLimit) continue;
       const hi = headingAt(x, z, n, i) + (astern ? Math.PI : 0);
-      let c = hullClearance(hard, x[i], z[i], hi, loa, beam, WORST), px = WORST[0], pz = WORST[1];
+      let c = hcFn(hard, x[i], z[i], hi, loa, beam, WORST), px = WORST[0], pz = WORST[1];
       // a sharp turn here (she yaws between this sample and the next): the hull swept through it
       if (i < n - 1) {
         let dh = headingAt(x, z, n, i + 1) + (astern ? Math.PI : 0) - hi;
         dh = Math.atan2(Math.sin(dh), Math.cos(dh));
         for (let k = 1, m = Math.ceil(Math.abs(dh) / 0.2); k < m; k++) {
-          const cs = hullClearance(hard, x[i], z[i], hi + (dh * k) / m, loa, beam, WORST);
+          const cs = hcFn(hard, x[i], z[i], hi + (dh * k) / m, loa, beam, WORST);
           if (cs < c) { c = cs; px = WORST[0]; pz = WORST[1]; }
         }
       }
@@ -253,14 +276,75 @@ function relaxClear(x: Float64Array, z: Float64Array, n: number, ds: number, har
     }
     if (!any) return;
     for (let j = 0; j < n; j++) { x[j] += dx[j] * mob[j]; z[j] += dz[j] * mob[j]; }
-    check = next;
+    const swap = check; check = next; next = swap;
+  }
+}
+
+function turnExceeds(x: Float64Array, z: Float64Array, i: number, maxTurn: number, tanLo: number, tanHi: number): boolean {
+  const ax = x[i] - x[i - 1], az = z[i] - z[i - 1], bx = x[i + 1] - x[i], bz = z[i + 1] - z[i];
+  const cross = ax * bz - az * bx, dot = ax * bx + az * bz;
+  if (dot > 0 && tanLo >= 0) {
+    const ac = cross < 0 ? -cross : cross;
+    if (ac < dot * tanLo) return false;
+    if (ac > dot * tanHi) return true;
+  }
+  return Math.abs(Math.atan2(cross, dot)) > maxTurn;
+}
+
+/** Locally diffuse vertices whose bend exceeds `maxTurn` (preserves strictly ascending queue order). */
+function smoothCurvature(x: Float64Array, z: Float64Array, tx: Float64Array, tz: Float64Array, wgt: Float64Array, held: Float64Array | null, n1: number, maxTurn: number): void {
+  const tanLo = maxTurn < 1.5 ? Math.tan(maxTurn) * (1 - 1e-12) : -1;
+  const tanHi = maxTurn < 1.5 ? Math.tan(maxTurn) * (1 + 1e-12) : -1;
+  const last = n1 - 2;
+  let bad = (sBadA = growI32(sBadA, n1)), nextBad = (sBadB = growI32(sBadB, n1));
+  let badLen = 0;
+  for (let i = 1; i <= last; i++) if (wgt[i] > 0.02 && turnExceeds(x, z, i, maxTurn, tanLo, tanHi)) bad[badLen++] = i;
+  for (let pass = 0; pass < 300 && badLen > 0; pass++) {
+    let changed = false;
+    for (let bi = 0; bi < badLen; bi++) {
+      const i = bad[bi];
+      const j0 = i > 3 ? i - 2 : 1, j1 = i + 2 <= last ? i + 2 : last;
+      const wi4 = wgt[i] * 4;
+      const wi = 0.15 * (wi4 < 1 ? wi4 : 1);
+      if (held) {
+        for (let j = j0; j <= j1; j++) {
+          const w = (wgt[j] > wi ? wgt[j] : wi) * held[j];
+          tx[j] = x[j] + (0.25 * x[j - 1] + 0.25 * x[j + 1] - 0.5 * x[j]) * w;
+          tz[j] = z[j] + (0.25 * z[j - 1] + 0.25 * z[j + 1] - 0.5 * z[j]) * w;
+        }
+      } else {
+        for (let j = j0; j <= j1; j++) {
+          const w = wgt[j] > wi ? wgt[j] : wi;
+          tx[j] = x[j] + (0.25 * x[j - 1] + 0.25 * x[j + 1] - 0.5 * x[j]) * w;
+          tz[j] = z[j] + (0.25 * z[j - 1] + 0.25 * z[j + 1] - 0.5 * z[j]) * w;
+        }
+      }
+      for (let j = j0; j <= j1; j++) {
+        if (tx[j] !== x[j] || tz[j] !== z[j]) changed = true;
+        x[j] = tx[j]; z[j] = tz[j];
+      }
+    }
+    if (!changed) return;
+    // `bad` is strictly ascending, so the sliding window [i - 3, i + 3] visits each j once when clamped to `prevMax + 1`.
+    let prevMax = 0, nextLen = 0;
+    for (let bi = 0; bi < badLen; bi++) {
+      const i = bad[bi];
+      const lo = i - 3, j0 = lo > prevMax + 1 ? lo : prevMax + 1;
+      const hi = i + 3, j1 = hi <= last ? hi : last;
+      if (j0 > j1) continue;
+      for (let j = j0; j <= j1; j++) {
+        if (wgt[j] > 0.02 && turnExceeds(x, z, j, maxTurn, tanLo, tanHi)) nextBad[nextLen++] = j;
+      }
+      prevMax = j1;
+    }
+    const swap = bad; bad = nextBad; nextBad = swap; badLen = nextLen;
   }
 }
 
 function subPath(points: readonly Vec2[], step = 0.5, fix: ((x: Float64Array, z: Float64Array, n: number, ds: number) => void) | null = null): SubPath {
   const xs = points.map((p) => p[0]), zs = points.map((p) => p[1]);
-  let r = resample(xs, zs, points.length, step, 400);
-  if (fix) { fix(r.x, r.z, r.n, r.ds); r = resample(r.x, r.z, r.n, step, 400); }
+  let r = resample(xs, zs, points.length, step, 400, (sR1X = growF64(sR1X, 400)), (sR1Z = growF64(sR1Z, 400)));
+  if (fix) { fix(r.x, r.z, r.n, r.ds); r = resample(r.x, r.z, r.n, step, 400, (sR2X = growF64(sR2X, 400)), (sR2Z = growF64(sR2Z, 400))); }
   const pts = new Float32Array(r.n * 2);
   for (let i = 0; i < r.n; i++) { pts[i * 2] = r.x[i]; pts[i * 2 + 1] = r.z[i]; }
   const hdg = new Float32Array(r.n);
@@ -316,11 +400,11 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
   // 1 m resample, then diffuse away kinks the fillets could not (short control segments). The start
   // heading and the final berth run are held, with the smoothing easing in past them (no kink where
   // a held stretch meets a smoothed one).
-  const r1 = resample(scratchX, scratchZ, scratchX.length, 1.0, 2500);
+  const r1 = resample(scratchX, scratchZ, scratchX.length, 1.0, 2500, (sR1X = growF64(sR1X, 2500)), (sR1Z = growF64(sR1Z, 2500)));
   const n1 = r1.n, ds1 = r1.ds;
   const holdS = Math.min(loa * 0.6, r1.length * 0.12), holdE = Math.min(loa * 1.0, r1.length * 0.15);
   const taper = Math.max(4, cornerR * 1.2);
-  const wgt = new Float64Array(n1);
+  const wgt = (sWgt = growF64(sWgt, n1));
   for (let i = 0; i < n1; i++) {
     const sa = Math.min(1, Math.max(0, (i * ds1 - holdS) / taper)), sb = Math.min(1, Math.max(0, (r1.length - holdE - i * ds1) / taper));
     wgt[i] = sa * sa * (3 - 2 * sa) * sb * sb * (3 - 2 * sb);
@@ -331,12 +415,15 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
   // ~Gaussian smoothing (3 box passes, running sums: O(n) whatever the width)
   const sigma = (cornerR * 0.45) / ds1;
   const rad = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2));
-  const x = r1.x, z = r1.z, tx = new Float64Array(n1), tz = new Float64Array(n1);
-  const x0 = Float64Array.from(x), z0 = Float64Array.from(z);
+  const x = r1.x, z = r1.z, tx = (sTx = growF64(sTx, n1)), tz = (sTz = growF64(sTz, n1));
+  const x0 = (sX0 = growF64(sX0, n1)), z0 = (sZ0 = growF64(sZ0, n1));
+  x0.set(x.subarray(0, n1)); z0.set(z.subarray(0, n1));
   for (let pass = 0; pass < 3; pass++) {
-    for (const [src, dst] of [[x, tx], [z, tz]] as const) {
+    for (let axis = 0; axis < 2; axis++) {
+      const src = axis === 0 ? x : z, dst = axis === 0 ? tx : tz;
       let sum = 0, cnt = 0;
-      for (let j = 0; j <= Math.min(n1 - 1, rad); j++) { sum += src[j]; cnt++; }
+      const hi0 = Math.min(n1 - 1, rad);
+      for (let j = 0; j <= hi0; j++) { sum += src[j]; cnt++; }
       for (let i = 0; i < n1; i++) {
         dst[i] = sum / cnt;
         const out = i - rad, inn = i + rad + 1;
@@ -349,27 +436,9 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
   for (let i = 0; i < n1; i++) { x[i] = x0[i] + (x[i] - x0[i]) * wgt[i]; z[i] = z0[i] + (z[i] - z0[i]) * wgt[i]; }
   // curvature limit: wherever the hull would still turn tighter than ~1 LOA, diffuse locally
   // (held samples move only as much as their weight lets them)
-  const maxTurn = ds1 / Math.max(4, loa * 1.0);
-  const turnAt = (i: number) => {
-    const ax = x[i] - x[i - 1], az = z[i] - z[i - 1], bx = x[i + 1] - x[i], bz = z[i + 1] - z[i];
-    return Math.abs(Math.atan2(ax * bz - az * bx, ax * bx + az * bz));
-  };
-  let bad: number[] = [];
-  for (let i = 1; i < n1 - 1; i++) if (wgt[i] > 0.02 && turnAt(i) > maxTurn) bad.push(i);
-  for (let pass = 0; pass < 300 && bad.length; pass++) {
-    const next = new Set<number>();
-    for (const i of bad) {
-      for (let j = Math.max(1, i - 2); j <= Math.min(n1 - 2, i + 2); j++) {
-        const w = held ? Math.max(wgt[j], 0.15 * Math.min(1, wgt[i] * 4)) * held[j] : Math.max(wgt[j], 0.15 * Math.min(1, wgt[i] * 4));
-        tx[j] = x[j] + (0.25 * x[j - 1] + 0.25 * x[j + 1] - 0.5 * x[j]) * w; tz[j] = z[j] + (0.25 * z[j - 1] + 0.25 * z[j + 1] - 0.5 * z[j]) * w;
-      }
-      for (let j = Math.max(1, i - 2); j <= Math.min(n1 - 2, i + 2); j++) { x[j] = tx[j]; z[j] = tz[j]; }
-    }
-    for (const i of bad) for (let j = Math.max(1, i - 3); j <= Math.min(n1 - 2, i + 3); j++) if (wgt[j] > 0.02 && turnAt(j) > maxTurn) next.add(j);
-    bad = [...next];
-  }
+  smoothCurvature(x, z, tx, tz, wgt, held, n1, ds1 / Math.max(4, loa * 1.0));
   if (extras.hard) relaxClear(x, z, n1, ds1, extras.hard, field, loa, beam, hullMargin(loa), false, held);
-  const r2 = resample(x, z, r1.n, 1.0, MAX_SAMPLES);
+  const r2 = resample(x, z, r1.n, 1.0, MAX_SAMPLES, (sR2X = growF64(sR2X, MAX_SAMPLES)), (sR2Z = growF64(sR2Z, MAX_SAMPLES)));
   const n = r2.n, ds = r2.ds, length = r2.length;
   const out = new Float32Array(n * 2);
   for (let i = 0; i < n; i++) { out[i * 2] = r2.x[i]; out[i * 2 + 1] = r2.z[i]; }
@@ -382,25 +451,26 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
   // ~1.8 LOA), faster offshore (low-passed over ~60 m, so no surges), gentle acceleration, and a
   // monotonic slow-down over the final approach.
   const rRef = Math.max(6, loa * 1.8);
-  const radius = new Float32Array(n), vrel = new Float32Array(n), ow = new Float32Array(n);
+  const radius = (sRadius = growF32(sRadius, n)), vrel = new Float32Array(n), ow = (sOw = growF32(sOw, n));
+  const owf = openWaterFactor;
   for (let i = 0; i < n; i++) {
     const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2);
     const k = Math.abs(wrapAngle(hdg[b] - hdg[a])) / Math.max(1e-6, (b - a) * ds);
     radius[i] = 1 / Math.max(1e-6, k);
-    ow[i] = openWaterFactor(field, out[i * 2], out[i * 2 + 1]);
+    ow[i] = owf(field, out[i * 2], out[i * 2 + 1]);
   }
   const owr = Math.max(1, Math.round(30 / ds));
   {
     let sum = 0, cnt = 0;
     for (let j = 0; j <= Math.min(n - 1, owr); j++) { sum += ow[j]; cnt++; }
-    const sm = new Float32Array(n);
+    const sm = (sSm = growF32(sSm, n));
     for (let i = 0; i < n; i++) {
       sm[i] = sum / cnt;
       const o = i - owr, inn = i + owr + 1;
       if (o >= 0) { sum -= ow[o]; cnt--; }
       if (inn < n) { sum += ow[inn]; cnt++; }
     }
-    ow.set(sm);
+    ow.set(sm.subarray(0, n));
   }
   const win = Math.max(1, Math.round(loa / ds)), w2 = Math.max(1, Math.round(3 / ds));
   for (let i = 0; i < n; i++) {
@@ -494,45 +564,104 @@ export function polar(theta: number): number {
  */
 function applyPolar(vrel: Float32Array, hdg: Float32Array, n: number, ds: number, loa: number, windFrom: number): void {
   const length = (n - 1) * ds;
-  const P = new Float64Array(n), w = new Float64Array(n);
+  const P = (apP = growF64(apP, n)), w = (apW = growF64(apW, n));
   for (let i = 0; i < n; i++) P[i] = polar(wrapAngle(windFrom - hdg[i]));
   // box-smooth the polar over ±20 m (two passes)
-  const r = Math.max(1, Math.round(20 / ds)), tmp = new Float64Array(n);
+  const r = Math.max(1, Math.round(20 / ds)), tmp = (apTmp = growF64(apTmp, n));
+  const hi0 = Math.min(n - 1, r);
   for (let pass = 0; pass < 2; pass++) {
     let sum = 0, cnt = 0;
-    for (let j = 0; j <= Math.min(n - 1, r); j++) { sum += P[j]; cnt++; }
+    for (let j = 0; j <= hi0; j++) { sum += P[j]; cnt++; }
     for (let i = 0; i < n; i++) {
       tmp[i] = sum / cnt;
       const o = i - r, inn = i + r + 1;
       if (o >= 0) { sum -= P[o]; cnt--; }
       if (inn < n) { sum += P[inn]; cnt++; }
     }
-    P.set(tmp);
+    P.set(tmp.subarray(0, n));
   }
-  let any = false;
+  let first = -1, last = -1;
   for (let i = 0; i < n; i++) {
     const e = Math.min(i * ds, length - i * ds);
     const t = Math.min(1, Math.max(0, (e - 2 * loa) / (3 * loa)));
-    w[i] = t * t * (3 - 2 * t);
-    if (w[i] > 0) any = true;
+    const wi = t * t * (3 - 2 * t);
+    w[i] = wi;
+    if (wi > 0) { if (first < 0) first = i; last = i; }
   }
-  if (!any) return;
-  const effort = (k: number, out: Float32Array | null): number => {
-    let q = 0, prev = 0;
-    for (let i = 0; i < n; i++) {
-      const v0 = vrel[i], v = Math.min(Math.max(OPEN_WATER_MAX, v0), v0 * (1 + (k * P[i] - 1) * w[i]));
-      if (out) out[i] = v;
-      if (i > 0) q += (ds * 2) / (v + prev);
+  if (first < 0) return;
+  const owMax = OPEN_WATER_MAX, ds2 = ds * 2;
+  const vMax = (apVMax = growF64(apVMax, n));
+  for (let i = first; i <= last; i++) { const v0 = vrel[i]; vMax[i] = owMax > v0 ? owMax : v0; }
+  let qPre = 0;
+  for (let i = 1; i < first; i++) qPre += ds2 / (vrel[i] + vrel[i - 1]);
+  let q0 = qPre;
+  for (let i = Math.max(1, first); i < n; i++) q0 += ds2 / (vrel[i] + vrel[i - 1]);
+  const effort = (k: number, stopAbove = Infinity): number => {
+    let q = qPre, prev: number, start: number;
+    if (first === 0) {
+      const v0 = vrel[0];
+      prev = Math.min(vMax[0], v0 * (1 + (k * P[0] - 1) * w[0]));
+      start = 1;
+    } else {
+      prev = vrel[first - 1];
+      start = first;
+    }
+    for (let i = start; i <= last; i++) {
+      const v0 = vrel[i], v = Math.min(vMax[i], v0 * (1 + (k * P[i] - 1) * w[i]));
+      q += ds2 / (v + prev);
+      if (q > stopAbove) return q;
+      prev = v;
+    }
+    for (let i = last + 1; i < n; i++) {
+      const v = vrel[i];
+      q += ds2 / (v + prev);
+      if (q > stopAbove) return q;
       prev = v;
     }
     return q;
   };
-  let q0 = 0;
-  for (let i = 1; i < n; i++) q0 += (ds * 2) / (vrel[i] + vrel[i - 1]);
+  let kLo = 0.3, kHi = 3;
+  const qHi = effort(kHi);
+  if (qHi > q0) return; // (the cap leaves no room: keep the plain profile)
+  const qLo = effort(kLo);
+  if (qLo < q0) return;
+  // effort(k) is IEEE-754 monotone non-increasing on [0.3, 3] (all factors positive, P >= 0.55)
+  // and roughly linear in 1/k. Shrink [kLo, kHi] with Illinois/secant in 1/k while preserving
+  // effort(kLo) > q0 and effort(kHi) <= q0, then replay the exact 48-step bisection grid.
+  let loStrict = qLo > q0;
+  if (!loStrict) {
+    kHi = kLo;
+  } else if (kHi - kLo > 1e-14) {
+    let uLo = 1 / kLo, uHi = 1 / kHi;
+    let sLo = qLo - q0, sHi = qHi - q0, lastSide = 0;
+    for (let it = 0; it < 16 && kHi - kLo > 1e-14 && sLo !== sHi; it++) {
+      const km = 1 / (uLo + ((uHi - uLo) * sLo) / (sLo - sHi));
+      if (!(km > kLo && km < kHi)) break;
+      const qm = effort(km), fm = qm - q0;
+      if (qm > q0) {
+        kLo = km; uLo = 1 / km; sLo = fm;
+        if (lastSide === 1) sHi *= 0.5;
+        lastSide = 1;
+      } else {
+        kHi = km; uHi = 1 / km; sHi = fm;
+        if (lastSide === -1) sLo *= 0.5;
+        lastSide = -1;
+      }
+    }
+  }
   let lo = 0.3, hi = 3;
-  if (effort(hi, null) > q0 || effort(lo, null) < q0) return; // (the cap leaves no room: keep the plain profile)
-  for (let it = 0; it < 48; it++) { const m = (lo + hi) / 2; if (effort(m, null) > q0) lo = m; else hi = m; }
-  effort((lo + hi) / 2, vrel);
+  for (let it = 0; it < 48; it++) {
+    const m = (lo + hi) / 2;
+    if (loStrict && m <= kLo) { lo = m; continue; }
+    if (m >= kHi) { hi = m; continue; }
+    if (effort(m, q0) > q0) { lo = m; if (m > kLo) { kLo = m; loStrict = true; } }
+    else { hi = m; if (m < kHi) kHi = m; }
+  }
+  const k = (lo + hi) / 2;
+  for (let i = first; i <= last; i++) {
+    const v0 = vrel[i];
+    vrel[i] = Math.min(vMax[i], v0 * (1 + (k * P[i] - 1) * w[i]));
+  }
 }
 
 export function wrapAngle(a: number): number {

@@ -65,20 +65,40 @@ function laneDistance(L: SimLayout, x: number, z: number): number {
   let f = LANES.get(L);
   if (!f) {
     const g = L.graph, F = L.field!;
-    const segs: number[] = [];
-    for (let a = 0; a < g.n; a++) for (let b = 0; b < g.n; b++) if (a !== b && g.next[a * g.n + b] === b) segs.push(g.x[a], g.z[a], g.x[b], g.z[b]);
+    const raw: number[] = [];
+    for (let a = 0; a < g.n; a++) for (let b = 0; b < g.n; b++) if (a !== b && g.next[a * g.n + b] === b) {
+      const ax = g.x[a], az = g.z[a], bx = g.x[b], bz = g.z[b], dx = bx - ax, dz = bz - az;
+      raw.push(ax, az, dx, dz, dx * dx + dz * dz, ax < bx ? ax : bx, ax > bx ? ax : bx, az < bz ? az : bz, az > bz ? az : bz);
+    }
+    const segs = Float64Array.from(raw), slen = segs.length;
     const nx = Math.ceil((F.nx * F.cell) / LANE_CELL), nz = Math.ceil((F.nz * F.cell) / LANE_CELL);
     const d = new Float32Array(nx * nz);
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      const px = F.minX + (i + 0.5) * LANE_CELL, pz = F.minZ + (j + 0.5) * LANE_CELL;
-      let best = Infinity;
-      for (let k = 0; k < segs.length; k += 4) {
-        const ax = segs[k], az = segs[k + 1], dx = segs[k + 2] - ax, dz = segs[k + 3] - az, l2 = dx * dx + dz * dz;
-        const t = l2 > 0 ? Math.min(1, Math.max(0, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
-        const q = (px - ax - dx * t) ** 2 + (pz - az - dz * t) ** 2;
-        if (q < best) best = q;
+    let lastK = 0;
+    for (let j = 0; j < nz; j++) {
+      const pz = F.minZ + (j + 0.5) * LANE_CELL, row = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const px = F.minX + (i + 0.5) * LANE_CELL;
+        let best = Infinity;
+        if (slen > 0) {
+          const ax = segs[lastK], az = segs[lastK + 1], dx = segs[lastK + 2], dz = segs[lastK + 3], l2 = segs[lastK + 4];
+          const t = l2 > 0 ? Math.min(1, Math.max(0, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+          best = (px - ax - dx * t) ** 2 + (pz - az - dz * t) ** 2;
+        }
+        for (let k = 0; k < slen; k += 9) {
+          if (k === lastK) continue;
+          const z0 = segs[k + 7], z1 = segs[k + 8];
+          const mdz = pz < z0 ? z0 - pz : pz > z1 ? pz - z1 : 0;
+          if (mdz * mdz >= best) continue;
+          const x0 = segs[k + 5], x1 = segs[k + 6];
+          const mdx = px < x0 ? x0 - px : px > x1 ? px - x1 : 0;
+          if (mdx * mdx + mdz * mdz >= best) continue;
+          const ax = segs[k], az = segs[k + 1], dx = segs[k + 2], dz = segs[k + 3], l2 = segs[k + 4];
+          const t = l2 > 0 ? Math.min(1, Math.max(0, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+          const q = (px - ax - dx * t) ** 2 + (pz - az - dz * t) ** 2;
+          if (q < best) { best = q; lastK = k; }
+        }
+        d[row + i] = Math.sqrt(best);
       }
-      d[j * nx + i] = Math.sqrt(best);
     }
     LANES.set(L, (f = { minX: F.minX, minZ: F.minZ, nx, nz, d }));
   }

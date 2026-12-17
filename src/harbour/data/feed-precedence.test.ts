@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { HarbourFeed, type Fetcher } from "../data/fetch";
+import { HarbourFeed, type Fetcher } from "./fetch";
 
 const response = (id: string) => ({ data: { peggedAssets: [{ id, pegType: "peggedUSD", circulating: { peggedUSD: 1_000_000 }, chains: [] }] }, meta: null });
 function pendingResponse() {

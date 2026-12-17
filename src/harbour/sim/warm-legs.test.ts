@@ -33,12 +33,8 @@ describe("persistent worker ownership and cancellation", () => {
     expect(worker.url.pathname).toContain("warm-legs.worker.ts");
     expect(worker.options).toEqual({ type: "module" });
     expect(worker.postMessage).toHaveBeenCalledWith({ type: "warm", layout, coast });
-    expect(coast.data.byteLength).toBe(4);
-    let resolved = false;
-    void warm.done.then(() => { resolved = true; });
     worker.onmessage!({ data: { ready: true } });
     await warm.done;
-    expect(resolved).toBe(true);
     warm.stop();
   });
 

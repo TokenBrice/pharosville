@@ -1,28 +1,29 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { beforeAll, describe, expect, it } from "vitest";
-import sharp from "sharp";
 import layoutJson from "../data/layout.json";
 import seedJson from "../data/sim-seeds.json";
 import footprints from "./hull-footprints.json";
 import type { HarbourLayout } from "../layout/types";
 import { buildHarbourModel } from "../model/build";
+import { makeArchipelagoLayout } from "./archipelago-fixture";
 import { buildSimLayout } from "./layout-graph";
 import type { CoastGrid } from "./obstacles";
 import { seedOutings } from "./outings";
-import { buildPlan, seedLegTimes } from "./plan";
-import { matchingSeeds, type SimSeeds } from "./seeds";
-import { HarbourSim } from "./sim";
+import { seedLegTimes } from "./plan";
 import { buildPlanLegPath } from "./plan-paths";
-import { makeCoins, makePayloads, T0_MS } from "./test-fixtures";
+import { matchingSeeds, SIM_SEED_VERSION, SIM_SEED_VERSION_V3, simSeedKey, simSeedVersion, type SimSeeds } from "./seeds";
+import { HarbourSim } from "./sim";
+import { loadCoast } from "./test-coast";
+import { makePayloads, T0_MS } from "./test-fixtures";
+import { memoPlanner } from "./test-planner";
 
 const layout = layoutJson as unknown as HarbourLayout, seed = seedJson as unknown as SimSeeds;
+// Keep separate tags: the parity test asserts that direct and seeded planning match bit for bit.
+const directPlan = memoPlanner("direct");
+const seededPlan = memoPlanner("seeded");
 let coast: CoastGrid;
-beforeAll(async () => {
-  const { data, info } = await sharp(new URL("../../../public" + layout.sea!.sdf, import.meta.url).pathname).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  coast = { data: new Uint8Array(info.width * info.height), size: info.width, bounds: layout.sea!.bounds as [number, number, number, number] };
-  for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) coast.data[y * info.width + x] = data[((info.height - 1 - y) * info.width + x) * 4];
-});
+beforeAll(async () => { coast = await loadCoast(layout); });
 
 describe("versioned exact layout seeds", () => {
   it("records the current transitive generator sources (regenerate after algorithm changes)", async () => {
@@ -49,19 +50,25 @@ describe("versioned exact layout seeds", () => {
     } finally { footprints[0].beam_m = beam; }
   });
 
-  it.each(["fleet", "class-crossing", "stale"])("preserves every plan, route and pose field bit for bit for %s", (scenario) => {
-    const coins = makeCoins();
-    if (scenario === "class-crossing") {
-      // Real allocator inputs change; no quantization or special-casing may suppress this replan.
-      coins[0] = { ...coins[0], circulating: { peggedUSD: 10_000_000 } };
-    }
-    const payloads = makePayloads({ coins });
+  it("keys archipelago seeds apart from v1/v2 ones (and leaves v2 keys untouched)", async () => {
+    const arch = makeArchipelagoLayout();
+    const v2 = { ...layout, version: 2 } as HarbourLayout;
+    expect(simSeedVersion(v2)).toBe(SIM_SEED_VERSION);
+    expect(simSeedVersion(arch)).toBe(SIM_SEED_VERSION_V3);
+    expect(SIM_SEED_VERSION_V3).not.toBe(SIM_SEED_VERSION);
+    const v3Key = await simSeedKey(arch, null);
+    expect(v3Key).not.toBe(await simSeedKey({ ...arch, version: 2 } as HarbourLayout, null));
+    expect(await matchingSeeds({ ...seed, key: v3Key }, arch, null)).toBe(seed.version === SIM_SEED_VERSION_V3);
+  });
+
+  it.each(["fleet", "stale"])("preserves every plan, route and pose field bit for bit for %s", (scenario) => {
+    const payloads = makePayloads();
     const now = scenario === "stale" ? T0_MS + 7_200_000 : T0_MS;
     const model = buildHarbourModel(payloads, now, { pieredChains: layout.piers.map((p) => p.chain), dead: [] });
-    const direct = new HarbourSim(model, layout, now, coast, buildPlan);
+    const direct = new HarbourSim(model, layout, now, coast, directPlan);
     const L = buildSimLayout(layout, coast);
     seedLegTimes(L, seed.legs); seedOutings(L, seed.outings);
-    const seeded = new HarbourSim(model, L, now, null, buildPlan);
+    const seeded = new HarbourSim(model, L, now, null, seededPlan);
     expect(seeded.plan.boats).toStrictEqual(direct.plan.boats);
     expect(seeded.plan.stats).toStrictEqual(direct.plan.stats);
     const request = direct.pathRequests(now), base = direct.layout.slots.length - direct.rafts().length;

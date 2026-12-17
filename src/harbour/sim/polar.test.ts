@@ -34,8 +34,8 @@ describe("points of sail (07-M1)", () => {
     expect(at(sail, sail.length - 5)).toBeCloseTo(at(plain, plain.length - 5), 5);
   });
 
-  it("heel peaks on a beam reach and is continuous through head to wind", () => {
-    const model = buildHarbourModel(makePayloads(), T0_MS, { pieredChains: PIERED });
+  it("keeps heel below 0.3 rad across the fleet over a 30 min sweep", () => {
+    const model = buildHarbourModel(makePayloads({ n: 300 }), T0_MS, { pieredChains: PIERED });
     const sim = new HarbourSim(model, makeLayout(), T0_MS, null, buildPlan);
     let maxH = 0;
     for (let s = 0; s < 1800; s += 3) {

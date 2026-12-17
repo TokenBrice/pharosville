@@ -1,4 +1,3 @@
-import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout, Vec2 } from "../layout/types";
@@ -10,6 +9,7 @@ import {
   buildObstacleField, clearance, coastDistance, copyObstacleFieldData,
   restoreKeepOffField, restoreObstacleField, type CoastGrid, type ObstacleField,
 } from "./obstacles";
+import { loadCoast } from "./test-coast";
 
 const CELL = 2;
 
@@ -135,13 +135,7 @@ function sameBits(a: Float32Array, b: Float32Array): boolean {
   return true;
 }
 
-async function realCoast(): Promise<CoastGrid> {
-  const layout = layoutJson as unknown as HarbourLayout;
-  const { data, info } = await sharp(new URL("../../../public/harbour/sea-sdf.webp", import.meta.url).pathname).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const coast = new Uint8Array(info.width * info.height);
-  for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) coast[y * info.width + x] = data[((info.height - 1 - y) * info.width + x) * 4];
-  return { data: coast, size: info.width, bounds: layout.sea!.bounds as [number, number, number, number] };
-}
+const realCoast = () => loadCoast(layoutJson as unknown as HarbourLayout);
 
 describe("single-buffer bbox archipelago rasteriser", () => {
   it("matches the legacy per-polygon obstacle field bit-for-bit on the shipped v3 layout", async () => {
