@@ -719,16 +719,16 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
     }
   });
 
-  it("folds tiny 220 m cells into prototype parent pools with exact 753-instance preservation", async () => {
+  it("folds tiny 220 m cells into prototype parent pools with exact 748-instance preservation", async () => {
     const gltf = await loadVegetation();
     const parsed = parseVegetationInstances(floraBytes());
-    expect(parsed.count).toBe(753);
+    expect(parsed.count).toBe(748);
     const material = new THREE.MeshBasicMaterial();
     const built = buildVegetationPools(gltf.scene, parsed, material, null, { cellSize: VEG_CELL_SIZE });
     const reference = buildVegetationPools(gltf.scene, parsed, material, null, { cellSize: VEG_CELL_SIZE, cellMinPool: 0 });
     try {
       expect(VEG_CELL_MIN_POOL).toBe(8);
-      expect(reference.pools).toHaveLength(114);
+      expect(reference.pools).toHaveLength(115);
       expect(built.pools.length).toBeGreaterThanOrEqual(35);
       expect(built.pools.length).toBeLessThanOrEqual(45);
       expect(built.pools.some((p) => p.mesh.name.endsWith("_pool"))).toBe(true);
@@ -750,7 +750,7 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
         return { total, byProto };
       };
       const a = signatures(built.pools), b = signatures(reference.pools);
-      expect(a.total).toBe(753);
+      expect(a.total).toBe(748);
       expect(a.byProto).toEqual(b.byProto);
     } finally {
       for (const builtPools of [built, reference]) {
