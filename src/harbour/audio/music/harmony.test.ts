@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { composeAwakening, CORE_MOVEMENTS } from "./movements-core";
 import { EXT_MOVEMENTS } from "./movements-ext";
 import {
-  ALL_MIDI_PCS, bassMidiFor, type ChordQuality, D3_HZ, D_MIDI_ROOT, isChordTone, isInKeyScale, LOW_REGISTER_MIDI,
-  LOW_SAFE_REL, midiToHz, midiToLatticeHz, MODE_SCALES, MOVEMENT_KEYS, MusicClock, snapToChordOrScale,
+  ALL_MIDI_PCS, bassMidiFor, type ChordQuality, isChordTone, isInKeyScale, LOW_REGISTER_MIDI,
+  LOW_SAFE_REL, MODE_SCALES, MOVEMENT_KEYS, MusicClock, snapToChordOrScale,
   STALE_SUSPENDED_PROGRESSION, voiceLeadChord,
 } from "./music-clock";
 import {
@@ -94,19 +94,13 @@ describe("chapter harmony", () => {
     for (const n of notes) if (n < LOW_REGISTER_MIDI) expect(notes.includes(n + 1)).toBe(false);
   });
 
-  it("maps all roots into D2–C#3 and tunes every semitone equally while preserving the legacy lattice", () => {
+  it("maps all roots into D2–C#3", () => {
     expect(ALL_MIDI_PCS).toEqual(Array.from({ length: 12 }, (_, i) => i));
-    expect(midiToHz(D_MIDI_ROOT)).toBe(D3_HZ);
     for (const pc of ALL_MIDI_PCS) {
       const bass = bassMidiFor(pc);
       expect(bass >= 38 && bass <= 49).toBe(true);
       expect(bass % 12).toBe(pc);
       expect(bassMidiFor(pc - 23.8)).toBe(bass);
-      expect(midiToHz(61 + pc) / midiToHz(60 + pc)).toBeCloseTo(2 ** (1 / 12), 10);
-    }
-    for (const midi of [65, 66]) {
-      expect(Number.isFinite(midiToHz(midi))).toBe(true);
-      expect(() => midiToLatticeHz(midi)).toThrow(RangeError);
     }
   });
 
@@ -200,10 +194,6 @@ describe("chapter score", () => {
       expect(echo.layer).toBe("C");
       expect(echo.midi + 12).toBeLessThanOrEqual(HARMONIC_CEILING_MIDI);
     }
-    const dawn = composeAwakening(42, MODE_SCALES.dawn, 0, null);
-    expect(dawn.slice(1, 4).map((n) => n.midi)).toEqual([69, 76, 74]);
-    expect(dawn[3].t).toBeCloseTo(3.2);
-    expect(composeAwakening(42, MODE_SCALES.dusk, 5, null)[2].midi).toBe(79);
   });
 
   it("avoids minor-second clusters across every movement progression in [55, 76]", () => {

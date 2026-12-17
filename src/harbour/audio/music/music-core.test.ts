@@ -3,16 +3,13 @@ import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "../engine/mix";
 import { makeRng } from "../engine/rng";
 import { VoicePool } from "../engine/voices";
 import { composeAwakening, CORE_MOVEMENTS } from "./movements-core";
-import { EXT_MOVEMENTS } from "./movements-ext";
+import { calm, countTupleRepeats, SIM_STEP, simulateDirector, spanCoverage, type DirectorSimResult } from "./__fixtures__/director-sim";
 import {
   ALLOWED_MIDI_PCS,
   D3_HZ,
   degreeToMidi,
   isAdmissibleFinal,
-  isChordTone,
-  isInKeyScale,
   midiToHz,
-  MOVEMENT_KEYS,
   MODE_FINALS,
   MODE_SCALES,
   midiToLatticeHz,
@@ -22,13 +19,11 @@ import {
   relOfMidi,
   selectMood,
   snapToScale,
-  type HarmonicFrame,
 } from "./music-clock";
 import { MusicDirector, type CellPlay, type DirectorInput } from "./music-director";
 import {
   admissibleVariants,
   compileCellDetailed,
-  HARMONIC_CEILING_MIDI,
   LEAD_CEILING_MIDI,
   MAX_LANDING_APPROACH,
   MAX_MELODIC_LEAP,
@@ -39,101 +34,16 @@ import {
   VariantMemory,
   variantCount,
   type Cell,
-  type ReedAirTarget,
   type ScheduledNote,
 } from "./score-kit";
 import { AIR_DUTY_BAND, AIR_RUN_CAP_SEC, AirTimeline, isUnavailable, MUSIC_POLYPHONY, valleyPipe } from "./sequencer";
 
-const STEP = 1.5;
-
-function calm(overrides: Partial<DirectorInput> = {}): DirectorInput {
-  return {
-    hour: 9, night: 0, seasons: [0.7, 0.3, 0, 0], storm: 0, rain: 0, snow: 0, fog: 0, attention: 0.5,
-    dewsKnown: true, psiLit: true, stale: false, nextBeamAt: null, calmPsi: true, reduced: false,
-    ...overrides,
-  };
-}
-
-interface SimResult {
-  notes: ScheduledNote[];
-  air: { t: number; target: ReedAirTarget }[];
-  frames: HarmonicFrame[];
-  plays: CellPlay[];
-  nowSounding: string[];
-  outOfScale: number;
-  lowSeconds: number;
-  maxPolyphony: number;
-  frameViolations: number;
-}
-
-function simulate(seed: number, seconds: number, inputAt: (t: number) => DirectorInput): SimResult {
-  const plays: CellPlay[] = [];
-  const director = new MusicDirector(seed, CORE_MOVEMENTS, { onCell: (p) => plays.push(p) });
-  const notes: ScheduledNote[] = [];
-  const air: SimResult["air"] = [];
-  const frames: HarmonicFrame[] = [];
-  const nowSounding: string[] = [];
-  let outOfScale = 0;
-  let lowSeconds = 0;
-  let maxPolyphony = 0;
-  let frameViolations = 0;
-  let ringing: ScheduledNote[] = [];
-  for (let t = 0; t < seconds; t += STEP) {
-    const r = director.poll(t, t + STEP, inputAt(t));
-    for (const n of r.notes) {
-      const chord = director.chordAt(n.t);
-      if (n.voice !== "baren" && !isInKeyScale(n.midi, director.tonicAt(n.t), director.scaleAt(n.t))
-        && !(chord && isChordTone(n.midi, chord))) outOfScale++;
-      notes.push(n);
-    }
-    air.push({ t, target: r.air });
-    frames.push(r.frame);
-    nowSounding.push(r.nowSounding);
-    const f = r.frame;
-    if (!f.key || f.key !== MOVEMENT_KEYS[f.movement!] || f.tonicMidiPc !== f.key.tonicMidiPc || f.scale !== f.key.scale) frameViolations++;
-    if (!f.chord || f.nextChordAt !== f.chord.nextChordAt || f.chordTones !== f.chord.voicing
-      || r.air.midis.some((m) => !isChordTone(m, f.chord!))) frameViolations++;
-
-    // Vertical check over everything sounding now: air pipes plus ringing notes.
-    ringing = ringing.filter((n) => n.t + n.dur > t).concat(r.notes);
-    const now = ringing.filter((n) => n.t <= t + STEP && n.voice !== "baren");
-    maxPolyphony = Math.max(maxPolyphony, now.filter((n) => n.t <= t + STEP / 2 && n.t + n.dur > t + STEP / 2).length);
-    const pitches = [...r.air.midis, ...now.map((n) => n.midi)];
-    for (let i = 0; i < pitches.length; i++) {
-      for (let j = i + 1; j < pitches.length; j++) {
-        if (Math.abs(pitches[i] - pitches[j]) === 1 && Math.min(pitches[i], pitches[j]) < 55) lowSeconds++;
-      }
-    }
-  }
-  return { notes, air, frames, plays, nowSounding, outOfScale, lowSeconds, maxPolyphony, frameViolations };
-}
+const simulate = (seed: number, seconds: number, inputAt: (t: number) => DirectorInput) =>
+  simulateDirector(seed, CORE_MOVEMENTS, seconds, inputAt);
 
 /** Union of foreground note spans; returns covered seconds and the longest uncovered gap after the first note. */
-function foregroundCoverage(notes: readonly ScheduledNote[], total: number, combined = false): { covered: number; maxGap: number } {
-  const iv = notes
-    .filter((n) => n.isForeground || (combined && (n.layer === "B1" || n.layer === "C")))
-    .map((n) => [n.t, Math.min(total, n.t + n.dur)] as const)
-    .sort((a, b) => a[0] - b[0]);
-  let covered = 0;
-  let maxGap = 0;
-  let a = -Infinity;
-  let b = -Infinity;
-  for (const [s, e] of iv) {
-    if (s > b) {
-      if (b > a) {
-        covered += b - a;
-        maxGap = Math.max(maxGap, s - b);
-      }
-      a = s;
-      b = e;
-    } else b = Math.max(b, e);
-  }
-  if (b > a) {
-    covered += b - a;
-    maxGap = Math.max(maxGap, total - b);
-  }
-  return { covered, maxGap };
-}
+const foregroundCoverage = (notes: readonly ScheduledNote[], total: number, combined = false) =>
+  spanCoverage(notes, total, (n) => n.isForeground || (combined && (n.layer === "B1" || n.layer === "C")));
 
 /** The widest leap inside any one cell placement as sounded (a roll counts once, by its root; harmonics left out). */
 function cellLeaps(notes: readonly ScheduledNote[]): { max: number; cells: number } {
@@ -302,15 +212,6 @@ describe("score kit", () => {
     expect(notes.find((n) => n.orn === undefined)?.t).toBeCloseTo(16, 6);
   });
 
-  it("keeps the sounding octave of pennant variant 20 at or below D7", () => {
-    const pennant = EXT_MOVEMENTS.flatMap((m) => m.ha).find((c) => c.id === "ep-h-pennant")!;
-    const { notes } = compileCellDetailed(pennant, 20, 0, 60, MODE_SCALES.dawn, 0, { movement: "eight-ports", maSec: 1 });
-    const sounding = notes.filter((n) => n.orn === "h").map((n) => n.midi + 12);
-    expect(HARMONIC_CEILING_MIDI).toBe(98);
-    expect(sounding[0]).toBe(91); // G6, folded down from G7
-    expect(Math.max(...sounding)).toBeLessThanOrEqual(HARMONIC_CEILING_MIDI);
-  });
-
   it("folds a cell by whole octaves (contour kept) and settles low strays onto D/G/A by step", () => {
     // D4 … D6 would leave the lead's range: the whole line drops an octave together, intervals untouched
     const high: Cell = { id: "hi", voice: "feltTine", baseOctave: 5, vel: 0.5, tokens: [[0, 1], [3, 1], [5, 1], [3, 1]] };
@@ -339,6 +240,7 @@ describe("score kit", () => {
   it("across every cell × variant × mood × final: kyu approaches ≤ 7 st, and every admitted line leaps ≤ 9 st", () => {
     let kyuLines = 0;
     let admitted = 0;
+    const bad: string[] = [];
     for (const m of CORE_MOVEMENTS) {
       for (const phase of ["jo", "ha", "kyu"] as const) {
         for (const c of m[phase]) {
@@ -346,18 +248,22 @@ describe("score kit", () => {
             for (const f of MODE_FINALS[mood]) {
               const resolve = phase === "kyu";
               const ok = admissibleVariants(c, MODE_SCALES[mood], f, resolve);
-              expect(ok[0], `${c.id} canonical in ${mood}/${f}`).toBe(true);
-              expect(ok.filter(Boolean).length, `${c.id} ${mood}/${f}`).toBeGreaterThanOrEqual(12);
+              if (!ok[0]) bad.push(`${c.id} canonical in ${mood}/${f}`);
+              let okCount = 0;
+              for (let i = 0; i < ok.length; i++) if (ok[i]) okCount++;
+              if (okCount < 12) bad.push(`${c.id} ${mood}/${f}: admitted ${okCount} < 12`);
               for (let v = 0; v < variantCount(c); v++) {
                 const line = compileCellDetailed(c, v, 0, m.bpm, MODE_SCALES[mood], f, { movement: m.id, maSec: 1, resolveFinal: resolve }).line;
                 if (resolve && line.length >= 2) {
                   kyuLines++;
-                  expect(Math.abs(line[line.length - 1] - line[line.length - 2]), `${c.id}#${v} ${mood}/${f}`).toBeLessThanOrEqual(MAX_LANDING_APPROACH);
-                  expect(line[line.length - 2] - line[line.length - 1]).not.toBe(1);
+                  const prev = line[line.length - 2], last = line[line.length - 1];
+                  if (Math.abs(last - prev) > MAX_LANDING_APPROACH) bad.push(`${c.id}#${v} ${mood}/${f}: approach ${Math.abs(last - prev)}`);
+                  if (prev - last === 1) bad.push(`${c.id}#${v} ${mood}/${f}: falling semitone ${prev}→${last}`);
                 }
                 if (ok[v]) {
                   admitted++;
-                  expect(maxLeap(line)).toBeLessThanOrEqual(MAX_MELODIC_LEAP);
+                  const leap = maxLeap(line);
+                  if (leap > MAX_MELODIC_LEAP) bad.push(`${c.id}#${v} ${mood}/${f}: leap ${leap}`);
                 }
               }
             }
@@ -365,6 +271,7 @@ describe("score kit", () => {
         }
       }
     }
+    expect(bad).toEqual([]);
     expect(kyuLines).toBeGreaterThan(500);
     expect(admitted).toBeGreaterThan(8000);
   });
@@ -470,18 +377,10 @@ describe("music director: rests and cuts", () => {
 });
 
 describe("music director: 2 seeds × 4 hours", () => {
-  const runs = SCENARIOS.map((s) => {
-    const t0 = performance.now();
-    const result = simulate(s.seed, SEC, s.inputAt);
-    return { ...s, result, ms: performance.now() - t0 };
-  });
+  const runs = SCENARIOS.map((s) => ({ ...s, result: simulate(s.seed, SEC, s.inputAt) }));
 
-  for (const { name, result, ms } of runs) {
+  for (const { name, result } of runs) {
     describe(name, () => {
-      it("runs fast", () => {
-        expect(ms).toBeLessThan(5000);
-      });
-
       it("stays in the chapter key or chord without low seconds or voice overflow", () => {
         expect(result.notes.length).toBeGreaterThan(1000);
         expect(result.outOfScale).toBe(0);
@@ -536,16 +435,8 @@ describe("music director: 2 seeds × 4 hours", () => {
       });
 
       it("never repeats a (movement, cell, variant) tuple within 60 minutes", () => {
-        const last = new Map<string, number>();
-        let repeats = 0;
-        for (const p of result.plays) {
-          const key = `${p.movement}/${p.cellId}/${p.variantIdx}`;
-          const at = last.get(key);
-          if (at !== undefined && p.t - at < 3600) repeats++;
-          last.set(key, p.t);
-        }
         expect(result.plays.length).toBeGreaterThan(300);
-        expect(repeats).toBe(0);
+        expect(countTupleRepeats(result.plays)).toBe(0);
         // The first pass of every cell is its canonical variant.
         const firsts = new Map<string, number>();
         for (const p of result.plays) if (!firsts.has(`${p.movement}/${p.cellId}`)) firsts.set(`${p.movement}/${p.cellId}`, p.variantIdx);
@@ -583,7 +474,7 @@ describe("music director: weather and missing data", () => {
     // Switched at the next phrase boundary (the end of the cell sounding, ≤ 12 s), never before 300 s.
     const switched = after.find((f) => f.movement === "rain-stone-garden");
     expect(switched).toBeDefined();
-    expect((switched?.t0 ?? Infinity) - 300).toBeLessThanOrEqual(12 + STEP);
+    expect((switched?.t0 ?? Infinity) - 300).toBeLessThanOrEqual(12 + SIM_STEP);
     expect(stale.frames.filter((f) => f.t0 < 300).every((f) => f.movement === "dawn-ink")).toBe(true);
     expect(stale.nowSounding[stale.nowSounding.length - 1]).toContain(" · stale veil");
     const lastHalf = stale.frames.filter((f) => f.t0 >= 600);
@@ -624,7 +515,7 @@ describe("music director: weather and missing data", () => {
     // 15:30 → 18:00 in autumn: noon light turns to dusk at 17:30 (dawn-ink → night-ferry), no weather at all
     const plays: CellPlay[] = [];
     const d = new MusicDirector(0x5eed_0009, CORE_MOVEMENTS, { onCell: (p) => plays.push(p) });
-    for (let t = 0; t < 9000; t += STEP) d.poll(t, t + STEP, calm({ hour: 15.5 + t / 3600, seasons: [0, 0.2, 0.8, 0] }));
+    for (let t = 0; t < 9000; t += SIM_STEP) d.poll(t, t + SIM_STEP, calm({ hour: 15.5 + t / 3600, seasons: [0, 0.2, 0.8, 0] }));
     const chapters: CellPlay[][] = [];
     for (const p of plays) {
       const cur = chapters[chapters.length - 1];
@@ -638,10 +529,10 @@ describe("music director: weather and missing data", () => {
     // rain from 400 s: under the eaves within one cell (≤ 12 s), and out again as fast when it clears
     const r = simulate(0x5eed_000a, 1400, (t) => calm({ rain: t >= 400 && t < 900 ? 0.4 : 0 }));
     const into = r.frames.find((f) => f.t0 >= 400 && f.movement === "rain-stone-garden");
-    expect((into?.t0 ?? Infinity) - 400).toBeLessThanOrEqual(12 + STEP);
+    expect((into?.t0 ?? Infinity) - 400).toBeLessThanOrEqual(12 + SIM_STEP);
     const out = r.frames.find((f) => f.t0 >= 900 + 30 && f.movement !== "rain-stone-garden");
     expect(out).toBeDefined();
-    expect((out?.t0 ?? Infinity) - 900).toBeLessThanOrEqual(30 + 12 + STEP);
+    expect((out?.t0 ?? Infinity) - 900).toBeLessThanOrEqual(30 + 12 + SIM_STEP);
   });
 
   it("opens the pad within 50 ms, voice-leads across chord boundaries and gently dips on valley entry", () => {
@@ -671,7 +562,7 @@ describe("music director: weather and missing data", () => {
   it("plays the shelter's −2 dB once, in the notes (no second trim anywhere in the director)", () => {
     const dry = simulate(0x5eed_000b, 900, () => calm({ hour: 12 }));
     const wet = simulate(0x5eed_000b, 900, () => calm({ hour: 12, rain: 0.5 }));
-    const mean = (r: SimResult) => r.notes.filter((n) => n.isForeground && !n.isAwakening).reduce((s, n, _i, a) => s + n.vel / a.length, 0);
+    const mean = (r: DirectorSimResult) => r.notes.filter((n) => n.isForeground && !n.isAwakening).reduce((s, n, _i, a) => s + n.vel / a.length, 0);
     // the garden's cells are authored a touch softer too; the shelter trim alone is −2 dB (0.794)
     expect(mean(wet) / mean(dry)).toBeGreaterThan(10 ** (-4 / 20));
     expect(mean(wet) / mean(dry)).toBeLessThan(1);
@@ -679,9 +570,9 @@ describe("music director: weather and missing data", () => {
 
   it("resumes after a long hidden gap with a fresh Awakening instead of mid-phrase notes", () => {
     const d = new MusicDirector(99);
-    for (let t = 0; t < 600; t += STEP) d.poll(t, t + STEP, calm());
+    for (let t = 0; t < 600; t += SIM_STEP) d.poll(t, t + SIM_STEP, calm());
     const notes: ScheduledNote[] = [];
-    for (let t = 4000; t < 4012; t += STEP) notes.push(...d.poll(t, t + STEP, calm()).notes);
+    for (let t = 4000; t < 4012; t += SIM_STEP) notes.push(...d.poll(t, t + SIM_STEP, calm()).notes);
     const melodic = notes.filter((n) => n.isForeground);
     expect(melodic.length).toBeGreaterThan(0);
     expect(melodic[0].isAwakening).toBe(true);

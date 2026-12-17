@@ -9,6 +9,7 @@
  */
 import layoutJson from "../../src/harbour/data/layout.json";
 import type { AmbienceInputs } from "../../src/harbour/audio/ambience";
+import { gust as gustAt } from "../../src/harbour/weather/gust";
 
 type Vec2 = [number, number];
 type Vec3 = [number, number, number];
@@ -197,13 +198,33 @@ export function polygonCentroid(poly: readonly Vec2[]): Vec2 {
 
 const behindOf = (dx: number, dz: number, fx: number, fz: number) => clamp(-(dx * fx + dz * fz) / (Math.hypot(dx, dz) + 40), 0, 1);
 
-/** The shared weather gust field at (x, z, t): formula mirrored from src/harbour/weather/gust.ts (pure). */
-function gustAt(x: number, z: number, t: number, dirX: number, dirZ: number): number {
-  const u = x * dirX + z * dirZ - 6 * t, v = -x * dirZ + z * dirX;
-  const n = 0.6 * Math.sin(u * 0.021 + 1.6 * Math.sin(v * 0.0093 + 0.4)) * Math.sin(v * 0.017 + 1.1 * Math.sin(u * 0.012))
-    + 0.4 * Math.sin(u * 0.034 - v * 0.013 + 2.1) * Math.sin(v * 0.027 + u * 0.008);
-  const t01 = clamp01((n - 0.12) / (0.6 - 0.12));
-  return t01 * t01 * (3 - 2 * t01);
+function ringArea(ring: readonly Vec2[]): number {
+  let a = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+  }
+  return a / 2;
+}
+
+function islandCentre(isl: IslandLike): Vec2 | null {
+  if (isl.center && Number.isFinite(isl.center[0]) && Number.isFinite(isl.center[1])) return [isl.center[0], isl.center[1]];
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of isl.land ?? []) for (const [x, z] of p.outer ?? []) {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+  }
+  return Number.isFinite(x0) && Number.isFinite(x1) && Number.isFinite(z0) && Number.isFinite(z1) ? [(x0 + x1) / 2, (z0 + z1) / 2] : null;
+}
+
+/** Forest anchor: area centroid of the island's largest outer land ring, matching feed.ts's islandTreeAnchor. */
+function islandTreeAnchor(isl: IslandLike): Vec2 | null {
+  let best: Vec2[] | null = null, bestArea = -1;
+  for (const part of isl.land ?? []) {
+    const outer = part.outer ?? [];
+    if (!outer.length) continue;
+    const area = Math.abs(ringArea(outer));
+    if (area > bestArea) { bestArea = area; best = outer; }
+  }
+  return (best ? polygonCentroid(best) : null) ?? islandCentre(isl);
 }
 
 const pharosPosition: Vec3 | null = L.pharos?.position ?? L.landmarks?.find((l) => l.id === "pharos")?.position ?? null;
@@ -246,10 +267,19 @@ const gardenPoint: Vec2 | null = gardenHole?.length
 const reservePoly = L.zones?.reserveAnchorage?.polygon ?? [];
 const reservePoint: Vec2 | null = reservePoly.length ? polygonCentroid(reservePoly) : null;
 const monumentPoints: Vec3[] = (L.archipelago?.portMonuments ?? []).map((m) => m.position);
-const treePoints: Vec2[] = [
-  ...(gardenPoint ? [gardenPoint] : []),
-  ...(L.islands ?? []).filter((i) => i.id !== "pharos-crag" && i.id !== "wreck-cove").map((i) => [i.center[0], i.center[1]] as Vec2),
-];
+const treePoints: Vec2[] = (() => {
+  const out: Vec2[] = [];
+  if (gardenIsland) {
+    const c = islandTreeAnchor(gardenIsland);
+    if (c) out.push(c);
+  }
+  for (const isl of L.islands ?? []) {
+    if (isl === gardenIsland || isl.id === "pharos-crag" || isl.id === "wreck-cove") continue;
+    const c = islandTreeAnchor(isl);
+    if (c) out.push(c);
+  }
+  return out;
+})();
 const landRings = (L.islands ?? []).flatMap((i) => (i.land ?? []).map((l) => ({ outer: l.outer, holes: l.holes ?? [] })));
 if (L.island?.coast?.length) landRings.push({ outer: L.island.coast, holes: [] });
 
@@ -279,19 +309,10 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
   for (const ring of landRings) {
     const outer = ring.outer;
     if (outer.length > 2 && inside(lx, lz, outer) && !ring.holes.some((h) => h.length > 2 && inside(lx, lz, h))) onLand = true;
+    // Ocean surf follows outer coasts only (feed.ts parity); the koi lagoon has its own garden proximity.
     for (let i = 0; i < outer.length; i++) {
       const d = segDist(lx, lz, outer[i], outer[(i + 1) % outer.length]);
       if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
-    }
-    // inside an island its lagoon holes are shore too (feed.ts parity)
-    if (ring.holes.length && outer.length > 2 && inside(lx, lz, outer)) {
-      for (let h = 0; h < ring.holes.length; h++) {
-        const hole = ring.holes[h];
-        for (let i = 0; i < hole.length; i++) {
-          const d = segDist(lx, lz, hole[i], hole[(i + 1) % hole.length]);
-          if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
-        }
-      }
     }
   }
   let db = Infinity;
@@ -526,17 +547,6 @@ function maxElevationOf(island: IslandLike | undefined): number {
 }
 
 export const V3_SNAPSHOTS: Record<SnapshotName, V3Snapshot> = buildSnapshots();
-/** Alias kept short for scripts that read the snapshot table directly. */
-export const SNAPSHOTS = V3_SNAPSHOTS;
-
-export function getV3Snapshot(name: SnapshotName): V3Snapshot {
-  return V3_SNAPSHOTS[name];
-}
-
-/** Pure builder entry point (returns the same deterministic snapshot table). */
-export function buildV3Snapshots(): Record<SnapshotName, V3Snapshot> {
-  return V3_SNAPSHOTS;
-}
 
 /** A compact serialisable receipt, written by `npm run audio:snapshot` and `mix-report --snapshot`. */
 export function snapshotReceipt(): Record<string, unknown> {

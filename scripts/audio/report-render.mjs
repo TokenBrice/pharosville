@@ -15,12 +15,13 @@ import { deflateSync } from "node:zlib";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fft, hann, OCTAVE_CENTERS } from "./loudness.mts";
 
 export const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 export const LOUDNESS_SCALE = { min: -48, max: -6 };
 export const TRUEPEAK_SCALE = { min: -12, max: 0 };
 export const SPECTRUM_SCALE = { min: -100, max: -20 };
-export const OCTAVE_CENTERS = [63, 125, 250, 500, 1000, 2000, 4000, 8000];
+export { OCTAVE_CENTERS };
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -198,28 +199,6 @@ export function parseWav(buffer) {
   return { format, channels, sampleRate, bits, frames, read };
 }
 
-function fftInPlace(re, im) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const a = (-2 * Math.PI) / len, wr = Math.cos(a), wi = Math.sin(a);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1, ci = 0;
-      for (let k = 0; k < len / 2; k++) {
-        const p = i + k, q = p + len / 2;
-        const tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
-        re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
-        const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
-      }
-    }
-  }
-}
-
 // Five columns per glyph, low bit at the top. Keep review labels independent of host fonts.
 const glyphs = {
   A: "7e0909097e", B: "7f49494936", C: "3e41414122", D: "7f4141221c", E: "7f49494941",
@@ -253,7 +232,7 @@ function drawWavSpectrogram(c, name, wav, top) {
   label(c, 12, top + 11, name);
   label(c, 300, top + 11, `TIME 0-${(wav.frames / wav.sampleRate).toFixed(2)} S   FREQ 0-8 KHZ   -100 TO -20 DBFS`);
   const n = 1024;
-  const w = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+  const w = hann(n);
   let U = 0;
   for (let i = 0; i < n; i++) U += w[i] * w[i];
   U /= n;
@@ -266,7 +245,7 @@ function drawWavSpectrogram(c, name, wav, top) {
     for (let ch = 0; ch < wav.channels; ch++) {
       const re = new Float64Array(n), im = new Float64Array(n);
       for (let i = 0; i < n && start + i < wav.frames; i++) re[i] = wav.read(start + i, ch) * w[i];
-      fftInPlace(re, im);
+      fft(re, im);
       for (let k = 0; k <= maxBin; k++) powerByBin[k] += (re[k] * re[k] + im[k] * im[k]) / wav.channels;
     }
     for (let y = 0; y < height; y++) {
@@ -356,7 +335,7 @@ export function normalizeReport(report) {
   })) : [];
   return {
     schema: "pharosville.audio.mix-normalized/1",
-    stage: report?.stage ?? "p3-full",
+    stage: report?.stage ?? "p4-garden",
     label: report?.label ?? "",
     pass: report?.pass === true,
     seed: Number.isFinite(report?.seed) ? report.seed : null,
@@ -376,7 +355,7 @@ export function renderMarkdown(report) {
   lines.push("# PharosVille audio review");
   lines.push("");
   lines.push(`**Result:** ${report?.pass ? "PASS" : "FAIL"}  `);
-  lines.push(`**Stage:** ${report?.stage ?? "p3-full"}  `);
+  lines.push(`**Stage:** ${report?.stage ?? "p4-garden"}  `);
   if (report?.label) lines.push(`**Label:** ${report.label}  `);
   if (report?.date) lines.push(`**Captured:** ${report.date}  `);
   if (report?.snapshot?.digest) lines.push(`**Layout v3 digest:** \`${report.snapshot.digest}\`  `);

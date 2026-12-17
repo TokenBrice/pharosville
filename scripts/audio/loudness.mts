@@ -165,7 +165,7 @@ export function peaks(channels: readonly ArrayLike<number>[], factor = 4): { sam
 }
 
 /** In-place iterative radix-2 FFT. */
-function fft(re: Float64Array, im: Float64Array): void {
+export function fft(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;
@@ -187,7 +187,7 @@ function fft(re: Float64Array, im: Float64Array): void {
   }
 }
 
-const hann = (n: number) => Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+export const hann = (n: number) => Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
 
 /** Welch power spectrum (Hann, 50 % overlap) summed over the channels: power per bin of width sr / n. */
 export function spectrum(channels: readonly ArrayLike<number>[], n = 8192): Float64Array {
@@ -316,9 +316,6 @@ function flatnessFromSpectrum(p: Float64Array, sr: number, n: number, loHz: numb
 export function flatness(channels: readonly ArrayLike<number>[], sr: number, loHz = 100, hiHz = 4000, n = 8192): number | null {
   return flatnessFromSpectrum(powerSpectrum(channels, n), sr, n, loHz, hiHz);
 }
-
-const PITCH_CLASS_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
-export { PITCH_CLASS_NAMES };
 
 function chromaFromSpectrum(p: Float64Array, sr: number, n: number, loHz: number, hiHz: number): number[] {
   const chroma = new Array<number>(12).fill(0);

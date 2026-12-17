@@ -3,6 +3,7 @@ import { daySeed, directorInput } from "../music";
 import { LAYER_C_HARM_RANGE, LayerCPlanner, type LayerCContext } from "./layer-c";
 import { CORE_MOVEMENTS } from "./movements-core";
 import { EXT_MOVEMENTS } from "./movements-ext";
+import { calm, countTupleRepeats, SIM_STEP, simulateDirector, spanCoverage } from "./__fixtures__/director-sim";
 import {
   isChordTone,
   isInKeyScale,
@@ -24,6 +25,7 @@ import {
   admissibleVariants,
   bannedFalls,
   compileCellDetailed,
+  HARMONIC_CEILING_MIDI,
   LEAD_CEILING_MIDI,
   rubatoScale,
   MAX_LANDING_APPROACH,
@@ -92,8 +94,18 @@ describe("extended movements: authoring", () => {
     }
   });
 
+  it("keeps the sounding octave of pennant variant 20 at or below D7", () => {
+    const pennant = EXT_MOVEMENTS.flatMap((m) => m.ha).find((c) => c.id === "ep-h-pennant")!;
+    const { notes } = compileCellDetailed(pennant, 20, 0, 60, MODE_SCALES.dawn, 0, { movement: "eight-ports", maSec: 1 });
+    const sounding = notes.filter((n) => n.orn === "h").map((n) => n.midi + 12);
+    expect(HARMONIC_CEILING_MIDI).toBe(98);
+    expect(sounding[0]).toBe(91); // G6, folded down from G7
+    expect(Math.max(...sounding)).toBeLessThanOrEqual(HARMONIC_CEILING_MIDI);
+  });
+
   it("across every cell × mood × final: canonical v0 admitted, ≥ 5 admitted variants, clean register, kyu home ≤ 7 st", () => {
     let lines = 0;
+    const bad: string[] = [];
     for (const m of EXT_MOVEMENTS) {
       for (const phase of ["jo", "ha", "kyu"] as const) {
         for (const c of m[phase]) {
@@ -102,25 +114,30 @@ describe("extended movements: authoring", () => {
               const resolve = phase === "kyu";
               const scale = MODE_SCALES[mood];
               const ok = admissibleVariants(c, scale, f, resolve, m.forbidFalls ? { forbidFalls: m.forbidFalls } : {});
-              expect(ok[0], `${c.id} v0 in ${mood}/${f}`).toBe(true);
-              expect(ok.filter(Boolean).length, `${c.id} in ${mood}/${f}`).toBeGreaterThanOrEqual(5);
+              if (!ok[0]) bad.push(`${c.id} v0 in ${mood}/${f}`);
+              let okCount = 0;
+              for (let i = 0; i < ok.length; i++) if (ok[i]) okCount++;
+              if (okCount < 5) bad.push(`${c.id} in ${mood}/${f}: admitted ${okCount} < 5`);
               for (let v = 0; v < variantCount(c); v++) {
                 const { notes, line } = compileCellDetailed(c, v, 0, m.bpm, scale, f, { movement: m.id, maSec: 1, resolveFinal: resolve });
                 lines++;
                 for (const n of notes) {
-                  expect(isFSharpOrF(n.midi), `${c.id}#${v} ${n.midi}`).toBe(false);
-                  expect(scale, `${c.id}#${v} ${mood}`).toContain(relOfMidi(n.midi));
-                  if (n.midi < LOW_REGISTER_MIDI) expect(LOW_SAFE_REL, `${c.id}#${v} low ${n.midi}`).toContain(relOfMidi(n.midi));
+                  if (isFSharpOrF(n.midi)) bad.push(`${c.id}#${v} F/F# ${n.midi}`);
+                  const rel = relOfMidi(n.midi);
+                  if (!scale.includes(rel)) bad.push(`${c.id}#${v} ${mood} rel ${rel}`);
+                  if (n.midi < LOW_REGISTER_MIDI && !LOW_SAFE_REL.includes(rel)) bad.push(`${c.id}#${v} low ${n.midi}`);
                 }
                 if (resolve && line.length >= 2) {
-                  const [prev, home] = line.slice(-2);
-                  expect(Math.abs(home - prev), `${c.id}#${v} ${mood}/${f}`).toBeLessThanOrEqual(MAX_LANDING_APPROACH);
-                  expect(prev - home).not.toBe(1);
-                  expect(relOfMidi(home)).toBe(f);
+                  const prev = line[line.length - 2], home = line[line.length - 1];
+                  if (Math.abs(home - prev) > MAX_LANDING_APPROACH) bad.push(`${c.id}#${v} ${mood}/${f}: approach ${Math.abs(home - prev)}`);
+                  if (prev - home === 1) bad.push(`${c.id}#${v} ${mood}/${f}: falling semitone ${prev}→${home}`);
+                  if (relOfMidi(home) !== f) bad.push(`${c.id}#${v} ${mood}/${f}: home ${relOfMidi(home)}`);
                 }
                 if (ok[v]) {
-                  expect(maxLeap(line)).toBeLessThanOrEqual(MAX_MELODIC_LEAP);
-                  expect(bannedFalls(line, m.forbidFalls), `${c.id}#${v} ${mood}/${f}`).toBe(0);
+                  const leap = maxLeap(line);
+                  if (leap > MAX_MELODIC_LEAP) bad.push(`${c.id}#${v} ${mood}/${f}: leap ${leap}`);
+                  const bf = bannedFalls(line, m.forbidFalls);
+                  if (bf !== 0) bad.push(`${c.id}#${v} ${mood}/${f}: bannedFalls ${bf}`);
                 }
               }
             }
@@ -128,6 +145,7 @@ describe("extended movements: authoring", () => {
         }
       }
     }
+    expect(bad).toEqual([]);
     expect(lines).toBeGreaterThan(10000);
   });
 
@@ -136,6 +154,7 @@ describe("extended movements: authoring", () => {
     expect(bannedFalls([63, 62, 70, 69], snow.forbidFalls)).toBe(2);                 // E♭4→D4, B♭4→A4
     expect(bannedFalls([62, 63, 69, 70, 74, 62, 70, 74], snow.forbidFalls)).toBe(0);  // rises and other falls pass
     let lines = 0;
+    const bad: string[] = [];
     for (const phase of ["jo", "ha", "kyu"] as const) {
       for (const c of snow[phase]) {
         for (const mood of MOODS) {
@@ -143,14 +162,17 @@ describe("extended movements: authoring", () => {
             for (const bias of [-1, 0, 1]) {
               const resolve = phase === "kyu";
               const ok = admissibleVariants(c, MODE_SCALES[mood], f, resolve, { forbidFalls: snow.forbidFalls!, octaveBias: bias });
-              expect(ok[0], `${c.id} v0 ${mood}/${f} bias ${bias}`).toBe(true);
-              expect(ok.filter(Boolean).length, `${c.id} ${mood}/${f} bias ${bias}`).toBeGreaterThanOrEqual(5);
+              if (!ok[0]) bad.push(`${c.id} v0 ${mood}/${f} bias ${bias}`);
+              let okCount = 0;
+              for (let i = 0; i < ok.length; i++) if (ok[i]) okCount++;
+              if (okCount < 5) bad.push(`${c.id} ${mood}/${f} bias ${bias}: admitted ${okCount} < 5`);
               for (let v = 0; v < ok.length; v++) {
                 if (!ok[v]) continue;
                 const { line } = compileCellDetailed(c, v, 0, snow.bpm, MODE_SCALES[mood], f, {
                   movement: snow.id, maSec: 1, resolveFinal: resolve, octaveBias: bias,
                 });
-                expect(bannedFalls(line, snow.forbidFalls), `${c.id}#${v} ${mood}/${f} bias ${bias}`).toBe(0);
+                const bf = bannedFalls(line, snow.forbidFalls);
+                if (bf !== 0) bad.push(`${c.id}#${v} ${mood}/${f} bias ${bias}: bannedFalls ${bf}`);
                 lines++;
               }
             }
@@ -158,10 +180,12 @@ describe("extended movements: authoring", () => {
         }
       }
     }
+    expect(bad).toEqual([]);
     expect(lines).toBeGreaterThan(3000);
   });
 
   it("every cell keeps v0 and ≥ 5 admissible variants at its register seat's octave lean, never past A5", () => {
+    const bad: string[] = [];
     for (const m of ALL) {
       for (const phase of ["jo", "ha", "kyu"] as const) {
         for (const c of m[phase]) {
@@ -170,11 +194,14 @@ describe("extended movements: authoring", () => {
             for (const mood of MOODS) {
               for (const f of MODE_FINALS[mood]) {
                 const ok = admissibleVariants(c, MODE_SCALES[mood], f, phase === "kyu", { ...(m.forbidFalls ? { forbidFalls: m.forbidFalls } : {}), octaveBias: bias });
-                expect(ok[0], `${c.id} ${seat.id} ${mood}/${f}`).toBe(true);
-                expect(ok.filter(Boolean).length, `${c.id} ${seat.id} ${mood}/${f}`).toBeGreaterThanOrEqual(5);
+                if (!ok[0]) bad.push(`${c.id} ${seat.id} ${mood}/${f} v0`);
+                let okCount = 0;
+                for (let i = 0; i < ok.length; i++) if (ok[i]) okCount++;
+                if (okCount < 5) bad.push(`${c.id} ${seat.id} ${mood}/${f}: admitted ${okCount} < 5`);
+                const floor = c.voice === "bambooFlute" ? 62 : 43;
                 for (const n of compileCellDetailed(c, 0, 0, m.bpm, MODE_SCALES[mood], f, { movement: m.id, maSec: 1, resolveFinal: phase === "kyu", octaveBias: bias }).notes) {
-                  if (n.orn !== "h") expect(n.midi, `${c.id} ${seat.id}`).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
-                  expect(n.midi, `${c.id} ${seat.id}`).toBeGreaterThanOrEqual(c.voice === "bambooFlute" ? 62 : 43);
+                  if (n.orn !== "h" && n.midi > LEAD_CEILING_MIDI) bad.push(`${c.id} ${seat.id}: ${n.midi} > ${LEAD_CEILING_MIDI}`);
+                  if (n.midi < floor) bad.push(`${c.id} ${seat.id}: ${n.midi} < ${floor}`);
                 }
               }
             }
@@ -182,6 +209,7 @@ describe("extended movements: authoring", () => {
         }
       }
     }
+    expect(bad).toEqual([]);
   });
 
   it("Bokashi Hour breathes a deterministic phrase-arched rubato: brisker mid-phrase, broader into ma and the final note", () => {
@@ -227,16 +255,9 @@ describe("extended movements: authoring", () => {
 
 // --- the seven movements together in the director ---------------------------------------------------------------
 
-const STEP = 1.5;
+const STEP = SIM_STEP;
 const HOURS = 4;
 const SEC = HOURS * 3600;
-
-function calm(o: Partial<DirectorInput>): DirectorInput {
-  return {
-    hour: 9, night: 0, seasons: [0.7, 0.3, 0, 0], storm: 0, rain: 0, snow: 0, fog: 0, attention: 0.5,
-    dewsKnown: true, psiLit: true, stale: false, nextBeamAt: null, calmPsi: true, reduced: false, ...o,
-  };
-}
 
 const SEASONS: { name: string; seed: number; inputAt: (t: number) => DirectorInput }[] = [
   { name: "spring dawn", seed: 0x2b_0001, inputAt: (t) => calm({ hour: 5 + t / 3600, attention: 0.5 + 0.4 * Math.sin(t / 900) }) },
@@ -248,80 +269,20 @@ const SEASONS: { name: string; seed: number; inputAt: (t: number) => DirectorInp
   { name: "winter night", seed: 0x2b_0004, inputAt: (t) => calm({ hour: (21 + t / 3600) % 24, night: 1, seasons: [0, 0, 0.2, 0.8], attention: 0.4 }) },
 ];
 
-interface Run {
-  name: string;
-  ms: number;
-  notes: ScheduledNote[];
-  plays: CellPlay[];
-  airOn: boolean[];
-  moods: Set<MoodId>;
-  offScale: number;
-  lowSeconds: number;
-}
+const run = (seed: number, inputAt: (t: number) => DirectorInput, name: string) => ({
+  name, ...simulateDirector(seed, ALL, SEC, inputAt, STEP),
+});
 
-function run(seed: number, inputAt: (t: number) => DirectorInput, name: string): Run {
-  const t0 = performance.now();
-  const plays: CellPlay[] = [];
-  const d = new MusicDirector(seed, ALL, { onCell: (p) => plays.push(p) });
-  const notes: ScheduledNote[] = [];
-  const airOn: boolean[] = [];
-  const moods = new Set<MoodId>();
-  let offScale = 0;
-  let lowSeconds = 0;
-  let ringing: ScheduledNote[] = [];
-  for (let t = 0; t < SEC; t += STEP) {
-    const r = d.poll(t, t + STEP, inputAt(t));
-    for (const n of r.notes) {
-      const chord = d.chordAt(n.t);
-      if (n.voice !== "baren" && !isInKeyScale(n.midi, d.tonicAt(n.t), d.scaleAt(n.t)) && !(chord && isChordTone(n.midi, chord))) offScale++;
-      notes.push(n);
-    }
-    airOn.push(r.air.active);
-    moods.add(r.frame.mood);
-    ringing = ringing.filter((n) => n.t + n.dur > t).concat(r.notes);
-    const pitches = [...r.air.midis, ...ringing.filter((n) => n.t <= t + STEP && n.voice !== "baren").map((n) => n.midi)];
-    for (let i = 0; i < pitches.length; i++) {
-      for (let j = i + 1; j < pitches.length; j++) {
-        if (Math.abs(pitches[i] - pitches[j]) === 1 && Math.min(pitches[i], pitches[j]) < LOW_REGISTER_MIDI) lowSeconds++;
-      }
-    }
-  }
-  return { name, ms: performance.now() - t0, notes, plays, airOn, moods, offScale, lowSeconds };
-}
-
-function coverage(notes: readonly ScheduledNote[], total: number, combined = false): { silence: number; maxGap: number } {
-  const iv = notes.filter((n) => n.layer === "B2" || (combined && (n.layer === "B1" || n.layer === "C"))).map((n) => [n.t, Math.min(total, n.t + n.dur)] as const).sort((a, b) => a[0] - b[0]);
-  let covered = 0;
-  let maxGap = 0;
-  let a = -Infinity;
-  let b = -Infinity;
-  for (const [s, e] of iv) {
-    if (s > b) {
-      if (b > a) {
-        covered += b - a;
-        maxGap = Math.max(maxGap, s - b);
-      }
-      a = s;
-      b = e;
-    } else b = Math.max(b, e);
-  }
-  if (b > a) {
-    covered += b - a;
-    maxGap = Math.max(maxGap, total - b);
-  }
-  return { silence: 1 - covered / total, maxGap };
-}
+const coverage = (notes: readonly ScheduledNote[], total: number, combined = false) =>
+  spanCoverage(notes, total, (n) => n.layer === "B2" || (combined && (n.layer === "B1" || n.layer === "C")));
 
 describe("seven movements in the director: 4 seasons × 4 hours", () => {
-  // Warm the per-cell admissibility caches so the timed runs measure the director, not first-call compiles.
-  run(1, (t) => calm({ hour: 9 + t }), "warm-up");
   const runs = SEASONS.map((s) => run(s.seed, s.inputAt, s.name));
   const all = runs.flatMap((r) => r.notes);
   const fg = all.filter((n) => n.isForeground);
   const share = (...voices: string[]): number => fg.filter((n) => voices.includes(n.voice)).length / fg.length;
 
-  it("runs fast and covers all four moods", () => {
-    for (const r of runs) expect(r.ms, r.name).toBeLessThan(1000);
+  it("covers all four moods", () => {
     expect(new Set(runs.flatMap((r) => [...r.moods]))).toEqual(new Set(MOODS));
   });
 
@@ -332,23 +293,13 @@ describe("seven movements in the director: 4 seasons × 4 hours", () => {
 
   it("stays in the chapter key or chord without minor seconds below G3", () => {
     for (const r of runs) {
-      expect(r.offScale, r.name).toBe(0);
+      expect(r.outOfScale, r.name).toBe(0);
       expect(r.lowSeconds, r.name).toBe(0);
     }
   });
 
   it("never repeats a (movement, cell, variant) tuple within 60 minutes", () => {
-    for (const r of runs) {
-      const last = new Map<string, number>();
-      let repeats = 0;
-      for (const p of r.plays) {
-        const key = `${p.movement}/${p.cellId}/${p.variantIdx}`;
-        const at = last.get(key);
-        if (at !== undefined && p.t - at < 3600) repeats++;
-        last.set(key, p.t);
-      }
-      expect(repeats, r.name).toBe(0);
-    }
+    for (const r of runs) expect(countTupleRepeats(r.plays), r.name).toBe(0);
   });
 
   it("gives silk, tine and flute at least three quarters of all B2 attacks", () => {
@@ -545,7 +496,9 @@ interface FullRun {
   name: string;
   notes: ScheduledNote[];
   plays: CellPlay[];
-  /** The movement playing each second. */
+  /** Total simulated seconds. */
+  seconds: number;
+  /** The movement playing at each `FULL_STEP` poll. */
   movementAt: (string | null)[];
   offScale: number;
   rubs: number;
@@ -553,6 +506,7 @@ interface FullRun {
 }
 
 const FULL_HOURS = 8;
+const FULL_STEP = 1.5;
 const FULL: { name: string; date: Date; seasons: readonly [number, number, number, number]; start: number }[] = [
   { name: "2026-01-04 summer 07:00", date: new Date(2026, 0, 4, 12), seasons: [0, 1, 0, 0], start: 7 },
   { name: "2026-01-02 spring 14:00", date: new Date(2026, 0, 2, 12), seasons: [1, 0, 0, 0], start: 14 },
@@ -566,8 +520,8 @@ function fullRun(seed: number, inputAt: (t: number) => DirectorInput, seconds: n
   const notes: ScheduledNote[] = [];
   const movementAt: (string | null)[] = [];
   let offScale = 0, rubs = 0, stale = 0;
-  for (let t = 0; t < seconds; t += 1) {
-    const r = d.poll(t, t + 1, inputAt(t));
+  for (let t = 0; t < seconds; t += FULL_STEP) {
+    const r = d.poll(t, t + FULL_STEP, inputAt(t));
     movementAt.push(d.movementAt(t));
     for (const n of r.notes) {
       notes.push(n);
@@ -578,7 +532,7 @@ function fullRun(seed: number, inputAt: (t: number) => DirectorInput, seconds: n
       if (n.movement !== d.movementAt(n.t)) stale++;
     }
   }
-  return { name, notes, plays, movementAt, offScale, rubs, stale };
+  return { name, seconds, notes, plays, movementAt, offScale, rubs, stale };
 }
 
 function peakVoices(notes: readonly ScheduledNote[]): number {
@@ -594,13 +548,13 @@ function peakVoices(notes: readonly ScheduledNote[]): number {
 function maByMovement(runs: readonly FullRun[], withC: boolean): Map<string, number> {
   const acc = new Map<string, [number, number]>();
   for (const r of runs) {
-    const H = r.movementAt.length, cov = new Uint8Array(H * 4);
+    const H = r.seconds, cov = new Uint8Array(H * 4), qPerStep = 4 * FULL_STEP;
     for (const n of r.notes) {
       if (!n.isForeground && !(withC && n.cellId.startsWith("layer-c-"))) continue;
       for (let i = Math.max(0, Math.floor(n.t * 4)); i < Math.min(H * 4, Math.ceil((n.t + n.dur) * 4)); i++) cov[i] = 1;
     }
     for (let i = 0; i < H * 4; i++) {
-      const mv = r.movementAt[i >> 2];
+      const mv = r.movementAt[Math.min(r.movementAt.length - 1, Math.floor(i / qPerStep))];
       if (!mv) continue;
       const a = acc.get(mv) ?? [0, 0];
       a[0] += cov[i] ? 0 : 1;

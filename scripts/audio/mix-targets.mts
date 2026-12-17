@@ -1,17 +1,10 @@
 /**
  * The offline mix targets, kept pure so the gate can be checked without a browser.
  *
- * Stages:
- *   p1-ambience  — OPUS-AMB-1 ambience table (calm −33 ± 1.5 LUFS, locked danger ceilings, pocket and
- *                  fatigue shares, worklet limiter) + arrival onset, sirenScan, mix flatness, LRA,
- *                  stereo correlation and storm non-mute. Laptop/mono-fold losses are INFO for the
- *                  deliberately mono low sea bed; they gate on music/program scenes from p2-music on.
- *   p2-music     — p1 + program loudness, music/ambience separation, music flatness, in-scale chroma and a
- *                  DANGER-storm music stem that stays audible (never muted).
- *   p3-full     — p2 over the complete scene set (core + music + focus snapshots + Phase 3 truth/ritual
- *                  scenes: unavailable, stale-kento, recovery-one-third, lamp-wave), plus the honest
- *                  unavailable veil differing from music-on. p3-full is the default stage.
- *   p4-garden   — full scenes plus arrival and summer diagnostics, with garden reference targets.
+ * Stage:
+ *   p4-garden — the shipped garden gate (default and sole stage): all 26 core/music/focus/ritual scenes
+ *               plus the 3 garden arrival and summer diagnostics, with garden reference targets.
+ *               (Legacy p1-ambience, p2-music and p3-full tiers had disjoint targets and are retired.)
  *
  * Two loopholes are closed in EVERY stage: a null truePeak always FAILs, and a required scene
  * absent from the report always emits an explicit FAIL target.
@@ -19,7 +12,7 @@
 
 import type { PerceptualMetrics } from "./loudness.mjs";
 
-export type MixStage = "p1-ambience" | "p2-music" | "p3-full" | "p4-garden";
+export type MixStage = "p4-garden";
 
 export interface MixRow {
   perceptual?: Partial<PerceptualMetrics> | null;
@@ -86,45 +79,16 @@ const finite = (v: number | null | undefined): v is number => v != null && Numbe
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
-const P1_REQUIRED = [
+const BASE_REQUIRED = [
   "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
-  "breath-12", "breath-4", "breath-2.5", "breath-1.2",
-] as const;
-const P2_REQUIRED = [...P1_REQUIRED, "music-alone", "music-on", "storm-music"] as const;
-const P3_REQUIRED = [
-  ...P2_REQUIRED, "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview",
+  "breath-12", "breath-4", "breath-2.5", "breath-1.2", "music-alone", "music-on", "storm-music",
+  "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview",
   "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
 ] as const;
 
 export const STAGE_REQUIRED_SCENES: Record<MixStage, readonly string[]> = {
-  "p1-ambience": P1_REQUIRED,
-  "p2-music": P2_REQUIRED,
-  "p3-full": P3_REQUIRED,
-  "p4-garden": [...P3_REQUIRED, "first10s-with-music", "garden-summer", "night-summer"],
+  "p4-garden": [...BASE_REQUIRED, "first10s-with-music", "garden-summer", "night-summer"],
 };
-
-/** Phase 2A's zero-F/F♯ 3-limit lattice (pitch classes, root D = 2). */
-export const MUSIC_SCALE_PHASE2A = [0, 2, 3, 4, 7, 9, 10, 11] as const;
-
-function chromaShare(row: MixRow): number | null | undefined {
-  const fromChroma = (scale: readonly number[]): number | null | undefined => {
-    if (!Array.isArray(row.chroma12) || row.chroma12.length < 12) return undefined;
-    let total = 0, inScale = 0;
-    for (let i = 0; i < 12; i++) {
-      const v = row.chroma12[i] ?? 0;
-      if (!(v > 0)) continue;
-      total += v;
-      if (scale.includes(i)) inScale += v;
-    }
-    return total > 0 ? inScale / total : 0;
-  };
-  // Phase 2A's zero-F/F♯ lattice is the scale that matters once the music stage gates chroma
-  const phase2a = fromChroma(MUSIC_SCALE_PHASE2A);
-  if (phase2a !== undefined) return phase2a;
-  if (row.chromaInScale !== undefined) return row.chromaInScale;
-  if (row.chromaScaleShare !== undefined) return row.chromaScaleShare;
-  return undefined;
-}
 
 function onsetOf(row: MixRow | undefined): { firstOnsetSec?: number | null; arrivalCentroidHz?: number | null } {
   if (!row) return {};
@@ -148,18 +112,13 @@ function laptopLossOf(row: MixRow): number | null | undefined {
   return undefined;
 }
 
-function programRow(scenes: Record<string, MixRow>, stage: MixStage): MixRow | undefined {
-  if (stage === "p1-ambience") return scenes.calm ?? scenes.first10s ?? Object.values(scenes)[0];
-  return scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"] ?? Object.values(scenes)[0];
-}
-
 interface OverCalmLimits {
   breeze: number; warning: number; storm: number; rough: number; stormRough: number;
 }
-/** OPUS-AMB-1 locked table: calm −33 LUFS; breeze +4, warning +8, storm +9 (danger −24), rough +6, storm-rough +10. */
-const P1_OVER_CALM: OverCalmLimits = { breeze: 4, warning: 8, storm: 9, rough: 6, stormRough: 10 };
-/** Scenes that carry the music programme: laptop/mono-fold losses gate here once music ships (p2/p3). */
-const MUSIC_PROGRAM_SCENES = new Set(["music-on", "calm-harbour-music", "program"]);
+/** Locked danger ceilings over calm: breeze +4, warning +8, storm +9, rough +6, storm-rough +10. */
+const OVER_CALM: OverCalmLimits = { breeze: 4, warning: 8, storm: 9, rough: 6, stormRough: 10 };
+/** Scenes that carry the music programme: laptop/mono-fold losses gate here. */
+const MUSIC_PROGRAM_SCENES = new Set(["music-on", "program"]);
 /** Sustained musical tones (music-only and the D–A beam breaths) are not sirens. */
 const isSirenExempt = (scene: string): boolean => scene === "music-alone" || scene.startsWith("breath-");
 /** Scenes that actually carry the ambience beds (the music-only and beam-breath scenes have a silent ambience). */
@@ -179,13 +138,13 @@ function addCoreGates(
     if (scenes[s] && calm != null) {
       const v = scenes[s].integrated;
       const over = v == null ? null : Number(v) - calm;
-      target(`${s}-over-calm`, `≤ calm + ${P1_OVER_CALM[s]} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= P1_OVER_CALM[s]);
+      target(`${s}-over-calm`, `≤ calm + ${OVER_CALM[s]} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= OVER_CALM[s]);
     }
   }
   if (scenes["storm-rough"] && calm != null) {
     const v = scenes["storm-rough"].integrated;
     const over = v == null ? null : Number(v) - calm;
-    target("storm-rough-over-calm", `both storms at once ≤ calm + ${P1_OVER_CALM.stormRough} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= P1_OVER_CALM.stormRough);
+    target("storm-rough-over-calm", `both storms at once ≤ calm + ${OVER_CALM.stormRough} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= OVER_CALM.stormRough);
   }
   const near = scenes["storm-near"]?.integrated, storm = scenes.storm?.integrated;
   if (near != null && storm != null) target("storm-near-over-storm", "LU over storm (reported)", r1(near - storm), null);
@@ -206,11 +165,9 @@ function addCoreGates(
   }
 }
 
-function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget, stage: MixStage): void {
+function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget): void {
   const calm = scenes.calm?.integrated ?? null;
-  if (stage === "p4-garden") {
-    target("calm-loudness", "calm −39 ± 2.5 LUFS", calm == null ? null : r1(calm), calm != null && calm >= -41.5 && calm <= -36.5);
-  } else target("calm-loudness", "calm −33 ± 1.5 LUFS", calm == null ? null : r1(calm), calm != null && Number.isFinite(calm) && calm >= -34.5 && calm <= -31.5);
+  target("calm-loudness", "calm −39 ± 2.5 LUFS", calm == null ? null : r1(calm), calm != null && Number.isFinite(calm) && calm >= -41.5 && calm <= -36.5);
   const onsetRow = [scenes.first10s, scenes.calm, ...Object.values(scenes)].find((r) => r && onsetOf(r).firstOnsetSec !== undefined);
   const onset = onsetOf(onsetRow).firstOnsetSec;
   target("arrival-onset", "arrival onset ≤ 4.0 s", onset == null ? null : r3(onset), onset != null && onset <= 4.0);
@@ -235,19 +192,16 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget, stag
     target(`${s}-flatness-mix`, "100–4k flatness ≤ 0.40 (mix)", flat == null ? null : r3(flat), flat != null && Number.isFinite(flat) && flat <= 0.40);
     const laptopLoss = laptopLossOf(row);
     const monoLoss = row.monoFoldLoss;
-    if (stage === "p1-ambience" || !MUSIC_PROGRAM_SCENES.has(s)) {
+    if (!MUSIC_PROGRAM_SCENES.has(s)) {
       // ambience-only beds are deliberately mono below 180 Hz and naturally lose > 1.5 LU on a 200 Hz laptop HPF
       target(`${s}-laptop-loss`, "laptop loss (LU, reported)", laptopLoss == null ? null : r1(laptopLoss), null);
       target(`${s}-mono-fold-loss`, "mono-fold loss (LU, reported)", monoLoss == null ? null : r1(monoLoss), null);
     } else {
       target(`${s}-laptop-loss`, "laptop loss ≤ 1.5 LU", laptopLoss == null ? null : r1(laptopLoss), laptopLoss != null && Number.isFinite(laptopLoss) && laptopLoss <= 1.5);
-      const maxFold = stage === "p4-garden" ? 3.5 : 1;
-      target(`${s}-mono-fold-loss`, `mono-fold loss ≤ ${maxFold.toFixed(1)} LU`, monoLoss == null ? null : r1(monoLoss), monoLoss != null && Number.isFinite(monoLoss) && monoLoss <= maxFold);
-      if (stage === "p3-full" || stage === "p4-garden") {
-        // monoFoldLoss is the raw difference between stereo and dual-mono integrated LUFS.
-        const mono = row.integrated != null && monoLoss != null ? row.integrated - monoLoss : null;
-        target(`${s}-mono-audible`, "dual mono > −40 LUFS", mono == null ? null : r1(mono), mono != null && Number.isFinite(mono) && mono > -40);
-      }
+      target(`${s}-mono-fold-loss`, "mono-fold loss ≤ 3.5 LU", monoLoss == null ? null : r1(monoLoss), monoLoss != null && Number.isFinite(monoLoss) && monoLoss <= 3.5);
+      // monoFoldLoss is the raw difference between stereo and dual-mono integrated LUFS.
+      const mono = row.integrated != null && monoLoss != null ? row.integrated - monoLoss : null;
+      target(`${s}-mono-audible`, "dual mono > −40 LUFS", mono == null ? null : r1(mono), mono != null && Number.isFinite(mono) && mono > -40);
     }
     const corr = stereoCorrOf(row) ?? null;
     target(`${s}-stereo-corr`, "stereo correlation ≥ +0.2", corr == null ? null : r3(corr), corr != null && corr >= 0.2);
@@ -266,31 +220,14 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget, stag
       : null;
     target("fatigue-storm-delta", "storm 2.5–4.5 kHz share ≤ calm + 3 dB", delta == null ? null : r1(delta), delta != null && Number.isFinite(delta) && delta <= 3);
   }
-  const program = programRow(scenes, stage);
-  const lra = stage === "p4-garden" ? scenes["music-on"]?.lra
-    : program?.lra ?? scenes.calm?.lra ?? scenes["music-alone"]?.lra ?? Object.values(scenes).find((r) => r.lra != null)?.lra;
-  // The proposed 17 LU LRA and +13 LU stem separation waiver was rejected.
-  const lraMax = stage === "p2-music" || stage === "p3-full" ? 14 : 10;
-  target("program-lra", `LRA 3 … ${lraMax} LU`, lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= lraMax);
+  const lra = scenes["music-on"]?.lra;
+  target("program-lra", "LRA 3 … 10 LU", lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= 10);
   const storm = scenes.storm?.integrated;
   target("storm-non-mute", "storm audibly present (non-muted)", storm == null ? null : r1(storm), storm != null && Number.isFinite(storm) && storm > -60);
   if (scenes["storm-rough"]) {
     const sr = scenes["storm-rough"].integrated;
     target("storm-rough-non-mute", "storm-rough audibly present (non-muted)", sr == null ? null : r1(sr), sr != null && Number.isFinite(sr) && sr > -60);
   }
-}
-
-function addMusicStage(scenes: Record<string, MixRow>, target: AddTarget): void {
-  const program = scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"];
-  const pInt = program?.integrated;
-  target("program-loudness", "program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
-  target("calm-harbour-music", "calm harbour music program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
-  const stemRow = scenes["music-on"] ?? scenes["music-alone"] ?? scenes.calm;
-  const diff = stemRow?.stemSnr?.integratedDiff;
-  target("music-ambience-integrated", "music − ambience +3 … +9 LU integrated", diff == null || !Number.isFinite(diff) ? null : r1(diff), diff != null && Number.isFinite(diff) && diff >= 3 && diff <= 9);
-  const chromaRow = scenes["music-alone"] ?? scenes["music-on"] ?? program;
-  const share = chromaRow ? chromaShare(chromaRow) : undefined;
-  target("chroma-in-scale", "200–2k chroma ≥ 60 % in scale", share == null ? null : r3(share), share != null && share >= 0.6);
 }
 
 function addMusicCommon(scenes: Record<string, MixRow>, target: AddTarget): void {
@@ -397,7 +334,7 @@ function addGardenGates(scenes: Record<string, MixRow>, target: AddTarget): void
 }
 
 export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOptions = {}): MixTarget[] {
-  const stage: MixStage = options.stage ?? "p3-full";
+  const stage: MixStage = options.stage ?? "p4-garden";
   if (!Object.hasOwn(STAGE_REQUIRED_SCENES, stage)) throw new Error(`unknown mix stage ${String(stage)}`);
   const T: MixTarget[] = [];
   const target = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => T.push({ id, goal, value, pass });
@@ -409,11 +346,9 @@ export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOpt
   }
 
   addCoreGates(scenes, target);
-  addStagedCommon(scenes, target, stage);
-  // The garden references replace the old programme level, integrated separation and fixed-scale chroma.
-  if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target);
-  if (stage !== "p1-ambience") addMusicCommon(scenes, target);
-  if (stage === "p3-full" || stage === "p4-garden") addP3FullGates(scenes, target);
-  if (stage === "p4-garden") addGardenGates(scenes, target);
+  addStagedCommon(scenes, target);
+  addMusicCommon(scenes, target);
+  addP3FullGates(scenes, target);
+  addGardenGates(scenes, target);
   return T;
 }

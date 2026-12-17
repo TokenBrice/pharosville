@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sameSamples } from "../__fixtures__/pcm";
 import { ClipBank } from "../bank";
 import { LIMITER_LOOKAHEAD_SECONDS, LIMITER_PROCESSOR_NAME } from "../worklets/audio-limiter.worklet";
 import { createHarbourAudio } from "./audio-core";
@@ -34,6 +35,9 @@ type Ev = { type: "set" | "lin" | "target" | "exp"; v: number; t: number; tau?: 
 
 class FakeParam implements DuckParam {
   events: Ev[] = [];
+  private sortedRef: Ev[] | null = null;
+  private sortedLen = -1;
+  private sorted: Ev[] = [];
   constructor(public value = 0) {}
   setValueAtTime(v: number, t: number) { this.events.push({ type: "set", v, t }); return this; }
   linearRampToValueAtTime(v: number, t: number) { this.events.push({ type: "lin", v, t }); return this; }
@@ -43,8 +47,13 @@ class FakeParam implements DuckParam {
   cancelAndHoldAtTime(t: number) { return this.cancelScheduledValues(t); }
   /** Evaluates set/linear-ramp automation (enough for the duck splice). */
   at(t: number): number {
+    if (this.sortedRef !== this.events || this.sortedLen !== this.events.length) {
+      this.sorted = [...this.events].sort((a, b) => a.t - b.t);
+      this.sortedRef = this.events;
+      this.sortedLen = this.events.length;
+    }
     let v = this.value, tPrev = 0;
-    for (const e of [...this.events].sort((a, b) => a.t - b.t)) {
+    for (const e of this.sorted) {
       if (e.type === "set") { if (e.t > t) return v; v = e.v; tPrev = e.t; continue; }
       if (e.type === "lin") {
         if (t < e.t) return t <= tPrev ? v : v + ((e.v - v) * (t - tPrev)) / (e.t - tPrev);
@@ -241,7 +250,6 @@ describe("spatial", () => {
 describe("noise pool", () => {
   it("fits ≤ 2.6 MiB, rates ≥ 8 kHz, lengths co-prime in tenths", () => {
     expect(NOISE_POOL_BYTES).toBeLessThanOrEqual(2.6 * 1024 * 1024);
-    expect(NOISE_POOL_BYTES).toBeLessThanOrEqual(3 * 1024 * 1024);
     const tenths = NOISE_SPECS.map((s) => Math.round(s.seconds * 10));
     const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
     for (let i = 0; i < tenths.length; i++) for (let j = i + 1; j < tenths.length; j++) expect(gcd(tenths[i]!, tenths[j]!)).toBe(1);
@@ -264,31 +272,59 @@ describe("noise pool", () => {
     for (const s of NOISE_SPECS) {
       const b = pool.get(s.kind)!;
       expect([b.numberOfChannels, b.length, b.sampleRate]).toEqual([1, noiseFrames(s), s.sampleRate]);
+      if (s.colour === "brown") {
+        // Brown noise wanders, so seam power is checked within ±6 dB on seed 11 (ported from retired noise.test.ts).
+        const x = b.getChannelData(0);
+        const fade = Math.round(NOISE_SEAM_SEC * s.sampleRate);
+        let seam = 0;
+        for (let i = 0; i < fade; i++) seam += x[i]! * x[i]!;
+        expect(Math.abs(10 * Math.log10(seam / fade / NOISE_RMS ** 2))).toBeLessThan(6);
+      }
     }
     const again = buildNoisePoolSync(asAc(ac), 11);
-    expect(again.get("seaBrown")!.getChannelData(0)).toEqual(pool.get("seaBrown")!.getChannelData(0));
+    expect(sameSamples(again.get("seaBrown")!.getChannelData(0), pool.get("seaBrown")!.getChannelData(0))).toBe(true);
     pool.dispose();
     expect(pool.bytes).toBe(0);
   });
 
   it("wraps seamlessly: the loop seam is no larger than an interior step and keeps its power", () => {
+    let checkedPinkP999 = false;
+    let firstSeed3: Float32Array | null = null;
     for (const spec of NOISE_SPECS) {
       const gen = synthNoiseLoop(spec, 3);
       let r = gen.next();
       while (!r.done) r = gen.next();
       const x = r.value;
+      if (!firstSeed3) firstSeed3 = x;
       let maxStep = 0, ss = 0;
-      for (let i = 1; i < x.length; i++) maxStep = Math.max(maxStep, Math.abs(x[i]! - x[i - 1]!));
+      const wrap = Math.abs(x[0]! - x[x.length - 1]!);
+      let stepsLeWrap = 0;
+      for (let i = 1; i < x.length; i++) {
+        const step = Math.abs(x[i]! - x[i - 1]!);
+        if (step > maxStep) maxStep = step;
+        if (step <= wrap) stepsLeWrap++;
+      }
       for (let i = 0; i < x.length; i++) ss += x[i]! * x[i]!;
       expect(Math.sqrt(ss / x.length)).toBeCloseTo(NOISE_RMS, 6);
-      const wrap = Math.abs(x[0]! - x[x.length - 1]!);
       expect(wrap).toBeLessThanOrEqual(maxStep);
-      // seam region power within ±1.5 dB of the whole (equal-power crossfade of independent noise)
-      const fade = Math.round(NOISE_SEAM_SEC * spec.sampleRate);
-      let seam = 0;
-      for (let i = 0; i < fade; i++) seam += x[i]! * x[i]!;
-      if (spec.colour === "pink") expect(Math.abs(10 * Math.log10(seam / fade / (ss / x.length)))).toBeLessThan(1.5);
+      // exact O(n) p999 wrap check on one pink spec (stricter than ≤ maxStep, without sorting)
+      if (!checkedPinkP999 && spec.colour === "pink") {
+        expect(stepsLeWrap).toBeLessThanOrEqual(Math.floor((x.length - 1) * 0.999));
+        checkedPinkP999 = true;
+      }
+      // seam region power within ±1.5 dB for pink
+      if (spec.colour === "pink") {
+        const fade = Math.round(NOISE_SEAM_SEC * spec.sampleRate);
+        let seam = 0;
+        for (let i = 0; i < fade; i++) seam += x[i]! * x[i]!;
+        expect(Math.abs(10 * Math.log10(seam / fade / (ss / x.length)))).toBeLessThan(1.5);
+      }
     }
+    expect(checkedPinkP999).toBe(true);
+    const otherGen = synthNoiseLoop(NOISE_SPECS[0]!, 4);
+    let other = otherGen.next();
+    while (!other.done) other = otherGen.next();
+    expect(sameSamples(firstSeed3!, other.value)).toBe(false);
   });
 });
 
@@ -413,10 +449,10 @@ describe("harbour air: velvet IRs", () => {
       expect(Math.abs(lr)).toBeLessThan(0.2);
     }
     const again = generateVelvetIr({ sampleRate: 48000, ...AIR_DAY });
-    expect(again[0]).toEqual(day48[0]);
-    expect(again[1]).toEqual(day48[1]);
+    expect(sameSamples(again[0], day48[0])).toBe(true);
+    expect(sameSamples(again[1], day48[1])).toBe(true);
     const other = generateVelvetIr({ sampleRate: 48000, ...AIR_DAY, seed: AIR_DAY.seed + 1 });
-    expect(other[0]).not.toEqual(day48[0]);
+    expect(sameSamples(other[0], day48[0])).toBe(false);
   });
 
   it("keeps |H| at the D3 lattice partials balanced within ±2 dB, L/R and day/night, at 44.1 and 48 kHz", () => {
@@ -480,7 +516,7 @@ describe("harbour air: node", () => {
     let r = steps.next(), n = 0;
     while (!r.done) { r = steps.next(); n++; }
     expect(n).toBeGreaterThan(20);
-    expect((day!.buffer as FakeBuffer).getChannelData(0)).toEqual(r.value[0]);
+    expect(sameSamples((day!.buffer as FakeBuffer).getChannelData(0), r.value[0])).toBe(true);
     expect(air.heldBytes).toBe(velvetFrames(AIR_DAY.durationSec, 8000) * 2 * 4);
     air.dispose();
   });
@@ -853,12 +889,18 @@ describe("duck scheduler", () => {
     d.apply(p, 0.9, 0.92, 7);
     let prev = p.at(0);
     let maxStep = 0;
+    let maxErr = 0;
     for (let t = 0.0001; t < 8; t += 0.0001) {
       const v = p.at(t);
-      maxStep = Math.max(maxStep, Math.abs(v - prev));
+      const step = Math.abs(v - prev);
+      if (step > maxStep || !Number.isFinite(step)) maxStep = step;
       prev = v;
-      if (t > 0.03) expect(Math.abs(v - d.valueAt(t))).toBeLessThan(1e-6);
+      if (t > 0.03) {
+        const err = Math.abs(v - d.valueAt(t));
+        if (err > maxErr || !Number.isFinite(err)) maxErr = err;
+      }
     }
+    expect(maxErr).toBeLessThan(1e-6);
     expect(maxStep).toBeLessThan(1e-3);
     // the splice is a linear ramp (no setValueAtTime jump) when t0 is in the future
     expect(p.events.filter((e) => e.type === "set")).toHaveLength(0);
@@ -1183,7 +1225,14 @@ describe("graph", () => {
       g.duck("nearThunder", now);
       expect(Math.abs(param.at(now) - before)).toBeLessThan(1e-3);
       let prev = param.at(now);
-      for (let t = now; t <= now + 3; t += 1e-4) { const v = param.at(t); expect(Math.abs(v - prev)).toBeLessThan(1e-3); prev = v; }
+      let maxStep = 0;
+      for (let t = now; t <= now + 3; t += 1e-4) {
+        const v = param.at(t);
+        const step = Math.abs(v - prev);
+        if (step > maxStep || !Number.isFinite(step)) maxStep = step;
+        prev = v;
+      }
+      expect(maxStep).toBeLessThan(1e-3);
       // a fresh duck lands at the splice, not before it
       if (!second) expect(param.at(now + DUCK_SPLICE_SEC)).toBeCloseTo(before, 9);
       expect(Math.min(...param.events.map((e) => e.v))).toBeCloseTo(dbToGain(-6), 9);

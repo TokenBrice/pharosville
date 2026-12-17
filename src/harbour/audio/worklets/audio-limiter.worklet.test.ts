@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { allFinite } from "../__fixtures__/pcm";
 import {
   LIMITER_CEILING,
   LIMITER_CEILING_DB,
@@ -74,8 +75,8 @@ describe("pharos lookahead limiter DSP", () => {
     expect(peak).toBeGreaterThan(0.5);
     expect(peak).toBeLessThanOrEqual(LIMITER_CEILING + 1e-6);
     expect(peakDb).toBeLessThanOrEqual(-1.5 + 1e-4);
-    for (const channel of output) {
-      for (const value of channel) expect(Number.isFinite(value)).toBe(true);
+    for (let c = 0; c < output.length; c += 1) {
+      expect(allFinite(output[c]), `ch ${c}`).toBe(true);
     }
 
     // The quiet right channel is pulled down with the hot left transient:
@@ -100,14 +101,22 @@ describe("pharos lookahead limiter DSP", () => {
     const output = runBlocks(limiter, [left, right]);
     const delay = limiter.lookaheadSamples;
 
+    let preDelayNonZeroL = 0, preDelayNonZeroR = 0;
     for (let frame = 0; frame < delay; frame += 1) {
-      expect(output[0][frame]).toBe(0);
-      expect(output[1][frame]).toBe(0);
+      if (output[0][frame] !== 0) preDelayNonZeroL += 1;
+      if (output[1][frame] !== 0) preDelayNonZeroR += 1;
     }
+    expect(preDelayNonZeroL).toBe(0);
+    expect(preDelayNonZeroR).toBe(0);
+    let maxErrL = 0, maxErrR = 0;
     for (let frame = delay; frame < frameCount; frame += 1) {
-      expect(Math.abs(output[0][frame] - left[frame - delay])).toBeLessThan(1e-6);
-      expect(Math.abs(output[1][frame] - right[frame - delay])).toBeLessThan(1e-6);
+      const errL = Math.abs(output[0][frame] - left[frame - delay]);
+      const errR = Math.abs(output[1][frame] - right[frame - delay]);
+      if (errL > maxErrL || !Number.isFinite(errL)) maxErrL = errL;
+      if (errR > maxErrR || !Number.isFinite(errR)) maxErrR = errR;
     }
+    expect(maxErrL).toBeLessThan(1e-6);
+    expect(maxErrR).toBeLessThan(1e-6);
   });
 
   it("produces smooth gain transitions without NaN or clicks", () => {
@@ -127,10 +136,15 @@ describe("pharos lookahead limiter DSP", () => {
     expect(peak).toBeLessThanOrEqual(LIMITER_CEILING + 1e-6);
     for (let channelIndex = 0; channelIndex < output.length; channelIndex += 1) {
       const channel = output[channelIndex];
+      let nonFinite = Number.isFinite(channel[0]) ? 0 : 1;
+      let maxStep = 0;
       for (let frame = 1; frame < channel.length; frame += 1) {
-        expect(Number.isFinite(channel[frame])).toBe(true);
-        expect(Math.abs(channel[frame] - channel[frame - 1])).toBeLessThan(0.15);
+        if (!Number.isFinite(channel[frame])) nonFinite += 1;
+        const step = Math.abs(channel[frame] - channel[frame - 1]);
+        if (step > maxStep) maxStep = step;
       }
+      expect(nonFinite, `ch ${channelIndex}`).toBe(0);
+      expect(maxStep, `ch ${channelIndex}`).toBeLessThan(0.15);
     }
   });
 
@@ -155,8 +169,8 @@ describe("pharos lookahead limiter DSP", () => {
     const monoPeak = peakOf(stereoOut);
     expect(Number.isFinite(monoPeak)).toBe(true);
     expect(monoPeak).toBeLessThanOrEqual(LIMITER_CEILING + 1e-6);
-    for (const channel of stereoOut) {
-      for (const value of channel) expect(Number.isFinite(value)).toBe(true);
+    for (let c = 0; c < stereoOut.length; c += 1) {
+      expect(allFinite(stereoOut[c]), `mono ch ${c}`).toBe(true);
     }
 
     const processor = new PharosLookaheadLimiterProcessor();

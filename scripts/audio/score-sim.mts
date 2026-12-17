@@ -30,6 +30,8 @@ export interface ScoreSimOptions {
   seasons?: readonly (readonly [number, number, number, number])[];
   /** Optional per-seed start hour (0–24); defaults [14, 7, 14, 14] for summer/spring/autumn/winter. */
   startHours?: readonly number[];
+  /** Determinism replay mode: `true` replays every seed (default in full/CLI mode), `"first"` replays seed 0 only (default in fast mode), `false` skips replays. */
+  replay?: boolean | "first";
 }
 
 export interface ScoreSimInvariant {
@@ -244,7 +246,6 @@ interface SimResult {
   peakVoices: number;
   firstMelodicSec: number | null;
   firstMelodicAwakening: boolean;
-  firstAirActiveSec: number | null;
   voices: Record<string, number>;
   movements: Record<string, number>;
   movementSilence: Record<string, MovementSilenceStats>;
@@ -305,7 +306,6 @@ function simulate(
   let airOn = 0, run = 0, longestAirRunSec = 0;
   let firstMelodicSec: number | null = null;
   let firstMelodicAwakening = false;
-  let firstAirActiveSec: number | null = null;
 
   for (let from = 0; from < horizon; from += WINDOW_SEC) {
     const to = Math.min(from + WINDOW_SEC, horizon);
@@ -328,7 +328,6 @@ function simulate(
       hourOn[hourIndex] += dt;
       run += dt;
       longestAirRunSec = Math.max(longestAirRunSec, run);
-      if (firstAirActiveSec === null) firstAirActiveSec = from;
     } else {
       run = 0;
     }
@@ -555,7 +554,7 @@ function simulate(
     leadSeconds, fluteSeconds, tonics: [...tonics], chordSymbols: [...chordSymbols],
     silkTineNotes, fluteNotes,
     hourlyForeground: hourForeground, hourlySilkTine: hourSilkTine, hourlyFlute: hourFlute, hourSpan,
-    peakVoices, firstMelodicSec, firstMelodicAwakening, firstAirActiveSec,
+    peakVoices, firstMelodicSec, firstMelodicAwakening,
     voices, movements, movementSilence, cellPlays: plays.length,
     layerCNotes, layerCWaterNotes, layerCHarmNotes, layerCGestureStarts,
     playedMovements: [...new Set(plays.map((p) => p.movement))],
@@ -581,6 +580,7 @@ const pct = (x: number): string => `${(x * 100).toFixed(1)} %`;
 
 export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
   const fast = options.fast === true;
+  const replayMode = options.replay ?? (fast ? "first" : true);
   const hours = options.hours ?? (fast ? 4 : 8);
   if (!Number.isFinite(hours) || hours <= 0) throw new RangeError("score-sim: hours must be a positive finite number");
   const seeds = options.seeds && options.seeds.length > 0 ? [...options.seeds] : buildSeeds(fast ? 2 : 4);
@@ -613,9 +613,11 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     const startHour = options.startHours?.[i] ?? START_HOURS[i % START_HOURS.length]!;
     if (!Number.isFinite(startHour)) throw new RangeError("score-sim: startHours must be finite numbers");
     const sim = simulate(seed, hours, seasons, startHour);
-    const replay = simulate(seed, hours, seasons, startHour);
-    if (sim.serialization !== replay.serialization || sim.digest !== replay.digest || sim.notes !== replay.notes) {
-      deterministicFails++;
+    if (replayMode === true || (replayMode === "first" && i === 0)) {
+      const replay = simulate(seed, hours, seasons, startHour);
+      if (sim.serialization !== replay.serialization || sim.digest !== replay.digest || sim.notes !== replay.notes) {
+        deterministicFails++;
+      }
     }
 
     // Per-seed raw gates
@@ -854,7 +856,7 @@ async function main(): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  const result = runScoreSim({ fast: cli.fast });
+  const result = runScoreSim({ fast: cli.fast, replay: true });
   await mkdir(dirname(cli.out), { recursive: true });
   await writeFile(cli.out, `${JSON.stringify(result, null, 2)}\n`);
   if (cli.json) {
