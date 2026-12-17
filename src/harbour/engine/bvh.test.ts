@@ -23,6 +23,49 @@ function quad(
   return [ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz];
 }
 
+type BuiltBVH = ReturnType<typeof buildOcclusionBVH>;
+
+/** Minimal legacy v1 (raw float32) fixture packer for `deserializeOcclusionBVH` decode coverage (encoder is v2-only). */
+function packV1(bvh: BuiltBVH): Uint8Array {
+  const buf = new ArrayBuffer(16 + bvh.nodes.length * 32 + bvh.triangleCount * 36);
+  const v = new DataView(buf);
+  v.setUint32(0, 0x48564250, true); v.setUint32(4, 1, true); v.setUint32(8, bvh.nodes.length, true); v.setUint32(12, bvh.triangleCount, true);
+  let off = 16;
+  for (const n of bvh.nodes) {
+    v.setFloat32(off, n.minX, true); v.setFloat32(off + 4, n.minY, true); v.setFloat32(off + 8, n.minZ, true);
+    v.setFloat32(off + 12, n.maxX, true); v.setFloat32(off + 16, n.maxY, true); v.setFloat32(off + 20, n.maxZ, true);
+    v.setInt32(off + 24, n.leftOrFirst, true); v.setInt32(off + 28, n.count, true);
+    off += 32;
+  }
+  for (let i = 0; i < bvh.triangleCount * 9; i++) v.setFloat32(off + i * 4, bvh.triangles[i], true);
+  return new Uint8Array(buf);
+}
+
+function expectConservative(q: BuiltBVH, exact: BuiltBVH, step?: readonly [number, number, number]): void {
+  let bad = 0;
+  const contain = (idx: number): number => {
+    const n = q.nodes[idx], e = exact.nodes[idx];
+    // exact: floor / ceil of the unsnapped source bounds, so not even a sub-millimetre inward shrink
+    if (n.minX > e.minX || n.minY > e.minY || n.minZ > e.minZ || n.maxX < e.maxX || n.maxY < e.maxY || n.maxZ < e.maxZ) bad++;
+    if (step && (e.minX - n.minX > step[0] || n.maxX - e.maxX > step[0] || e.minY - n.minY > step[1] || n.maxY - e.maxY > step[1]
+      || e.minZ - n.minZ > step[2] || n.maxZ - e.maxZ > step[2])) bad++;
+    if (n.count > 0) {
+      const first = -(n.leftOrFirst + 1);
+      for (let o = first * 9; o < (first + n.count) * 9; o += 3) {
+        if (q.triangles[o] < n.minX || q.triangles[o] > n.maxX || q.triangles[o + 1] < n.minY || q.triangles[o + 1] > n.maxY
+          || q.triangles[o + 2] < n.minZ || q.triangles[o + 2] > n.maxZ) bad++;
+      }
+      return n.count;
+    }
+    for (const c of [q.nodes[n.leftOrFirst], q.nodes[n.leftOrFirst + 1]]) {
+      if (c.minX < n.minX || c.maxX > n.maxX || c.minY < n.minY || c.maxY > n.maxY || c.minZ < n.minZ || c.maxZ > n.maxZ) bad++;
+    }
+    return contain(n.leftOrFirst) + contain(n.leftOrFirst + 1);
+  };
+  expect(contain(0)).toBe(exact.triangleCount);
+  expect(bad).toBe(0);
+}
+
 describe("OcclusionBVH", () => {
   it("allows picking rays cleanly beneath an overhead arch while blocking solid piers and deck", () => {
     // Simple arch across x ∈ [-30, 30] at z = 0: deck sits at y ∈ [30, 34], piers at x ∈ [-36,-28] and [28,36]
@@ -60,8 +103,7 @@ describe("OcclusionBVH", () => {
   it("decodes legacy v1 float32 binaries alongside v2", () => {
     const tris = new Float32Array(quad(-10, 0, 0, 10, 0, 0, 10, 20, 0, -10, 20, 0));
     const bvh = buildOcclusionBVH(tris);
-    const v1 = serializeOcclusionBVH(bvh, 1);
-    expect(new DataView(v1.buffer).getUint32(4, true)).toBe(1);
+    const v1 = packV1(bvh);
     const decoded = deserializeOcclusionBVH(v1);
     expect(Array.from(decoded.triangles)).toEqual(Array.from(bvh.triangles));
     expect(decoded.nodes).toEqual(bvh.nodes.map((n) => ({ ...n })));
@@ -92,18 +134,16 @@ describe("OcclusionBVH", () => {
       soup.push(...quad(x, y, z, x + w, y, z, x + w, y + h, z, x, y + h, z));
     }
     const exact = buildOcclusionBVH(new Float32Array(soup));
-    const v1 = serializeOcclusionBVH(exact, 1);
+    const v1ByteLength = 16 + exact.nodes.length * 32 + exact.triangleCount * 36;
     const v2 = serializeOcclusionBVH(exact);
     const q = deserializeOcclusionBVH(v2);
 
     it("is at least 45% smaller than v1, deterministic, with the documented layout", () => {
       expect(v2.byteLength).toBe(BVH_V2_HEADER_BYTES + exact.nodes.length * BVH_V2_NODE_BYTES + exact.triangleCount * BVH_V2_TRI_BYTES);
-      expect(v2.byteLength).toBeLessThan(v1.byteLength * 0.55);
+      expect(v2.byteLength).toBeLessThan(v1ByteLength * 0.55);
       expect(Buffer.from(serializeOcclusionBVH(exact)).equals(Buffer.from(v2))).toBe(true);
       // a decoded v2 BVH re-serialises to its source bytes (the compiler's round-trip check)
       expect(Buffer.from(serializeOcclusionBVH(q)).equals(Buffer.from(v2))).toBe(true);
-      // and a decoded v1 BVH re-encodes as v1 exactly
-      expect(Buffer.from(serializeOcclusionBVH(deserializeOcclusionBVH(v1), 1)).equals(Buffer.from(v1))).toBe(true);
     });
 
     it("round-trips topology exactly and positions within half a quantisation step", () => {
@@ -121,30 +161,8 @@ describe("OcclusionBVH", () => {
 
     it("keeps every decoded AABB conservative (contains its exact box, its children and its decoded triangles)", () => {
       const view = new DataView(v2.buffer, v2.byteOffset);
-      const step = [view.getFloat32(28, true), view.getFloat32(32, true), view.getFloat32(36, true)];
-      let bad = 0;
-      const contain = (idx: number): number => {
-        const n = q.nodes[idx], e = exact.nodes[idx];
-        // exact: floor / ceil of the unsnapped source bounds, so not even a sub-millimetre inward shrink
-        if (n.minX > e.minX || n.minY > e.minY || n.minZ > e.minZ || n.maxX < e.maxX || n.maxY < e.maxY || n.maxZ < e.maxZ) bad++;
-        // and never looser than one step past the source
-        if (e.minX - n.minX > step[0] || n.maxX - e.maxX > step[0] || e.minY - n.minY > step[1] || n.maxY - e.maxY > step[1]
-          || e.minZ - n.minZ > step[2] || n.maxZ - e.maxZ > step[2]) bad++;
-        if (n.count > 0) {
-          const first = -(n.leftOrFirst + 1);
-          for (let o = first * 9; o < (first + n.count) * 9; o += 3) {
-            if (q.triangles[o] < n.minX || q.triangles[o] > n.maxX || q.triangles[o + 1] < n.minY || q.triangles[o + 1] > n.maxY
-              || q.triangles[o + 2] < n.minZ || q.triangles[o + 2] > n.maxZ) bad++;
-          }
-          return n.count;
-        }
-        for (const c of [q.nodes[n.leftOrFirst], q.nodes[n.leftOrFirst + 1]]) {
-          if (c.minX < n.minX || c.maxX > n.maxX || c.minY < n.minY || c.maxY > n.maxY || c.minZ < n.minZ || c.maxZ > n.maxZ) bad++;
-        }
-        return contain(n.leftOrFirst) + contain(n.leftOrFirst + 1);
-      };
-      expect(contain(0)).toBe(exact.triangleCount);
-      expect(bad).toBe(0);
+      const step: [number, number, number] = [view.getFloat32(28, true), view.getFloat32(32, true), view.getFloat32(36, true)];
+      expectConservative(q, exact, step);
     });
 
     it("matches float32 raycasts, segment occlusion and swept-sphere clearance", () => {
@@ -189,77 +207,51 @@ describe("OcclusionBVH", () => {
         // deterministic re-emission, from the source and from the decoded structure
         expect(Buffer.from(serializeOcclusionBVH(exact)).equals(Buffer.from(bytes))).toBe(true);
         expect(Buffer.from(serializeOcclusionBVH(q)).equals(Buffer.from(bytes))).toBe(true);
-        let bad = 0;
-        q.nodes.forEach((n, i) => {
-          const e = exact.nodes[i];
-          if (n.minX > e.minX || n.minY > e.minY || n.minZ > e.minZ || n.maxX < e.maxX || n.maxY < e.maxY || n.maxZ < e.maxZ) bad++;
-          if (n.count > 0) {
-            const first = -(n.leftOrFirst + 1);
-            for (let o = first * 9; o < (first + n.count) * 9; o += 3) {
-              if (q.triangles[o] < n.minX || q.triangles[o] > n.maxX || q.triangles[o + 1] < n.minY || q.triangles[o + 1] > n.maxY
-                || q.triangles[o + 2] < n.minZ || q.triangles[o + 2] > n.maxZ) bad++;
-            }
-          } else {
-            for (const c of [q.nodes[n.leftOrFirst], q.nodes[n.leftOrFirst + 1]]) {
-              if (c.minX < n.minX || c.maxX > n.maxX || c.minY < n.minY || c.maxY > n.maxY || c.minZ < n.minZ || c.maxZ > n.maxZ) bad++;
-            }
-          }
-        });
-        expect(bad).toBe(0);
+        expectConservative(q, exact);
       });
     }
   });
 
-  describe("rejects malformed buffers before returning them (v1 and v2)", () => {
+  describe("rejects malformed buffers before returning them (v2 + legacy v1 decode guards)", () => {
     const base = buildOcclusionBVH(new Float32Array(Array.from({ length: 16 }, (_, k) => quad(-10, 0, 3 * k, 10, 0, 3 * k, 10, 20, 3 * k, -10, 20, 3 * k)).flat()));
     expect(base.nodes[0].count).toBe(0);
     expect(base.nodes.some((n, i) => i > 0 && n.count === 0)).toBe(true);
     const leaf = base.nodes.findIndex((n) => n.count > 0);
-    for (const version of [1, 2] as const) {
-      const nodeBytes = version === 1 ? 32 : BVH_V2_NODE_BYTES, header = version === 1 ? 16 : BVH_V2_HEADER_BYTES;
-      const triOff = header + base.nodes.length * nodeBytes;
-      const mutate = (fn: (v: DataView) => void) => {
-        const b = serializeOcclusionBVH(base, version).slice();
-        fn(new DataView(b.buffer));
-        return b;
-      };
-      const at = (i: number) => header + i * nodeBytes;
-      const left = version === 1 ? 24 : 12, cnt = version === 1 ? 28 : 16;
-      const setCount = (v: DataView, i: number, c: number) => (version === 1 ? v.setInt32(at(i) + cnt, c, true) : v.setUint16(at(i) + cnt, c, true));
-      it(`v${version}: accepts the well-formed buffer`, () => {
-        expect(deserializeOcclusionBVH(serializeOcclusionBVH(base, version)).nodes).toHaveLength(base.nodes.length);
-      });
-      it(`v${version}: self-referencing root (count 0, leftOrFirst 0)`, () => {
-        expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(0) + left, 0, true)))).toThrow(/child pair|topology/);
-      });
-      it(`v${version}: child pair past the node array`, () => {
-        expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(0) + left, base.nodes.length - 1, true)))).toThrow(/child pair/);
-      });
-      it(`v${version}: cycle / shared child`, () => {
-        // point the root's right subtree back at the root's own child pair → a node reached twice
-        const inner = base.nodes.findIndex((n, i) => i > 0 && n.count === 0);
-        expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(inner) + left, base.nodes[0].leftOrFirst, true)))).toThrow(/topology/);
-      });
-      it(`v${version}: leaf triangle range past the triangle array`, () => {
-        expect(() => deserializeOcclusionBVH(mutate((v) => setCount(v, leaf, base.triangleCount + 1)))).toThrow(/triangle range/);
-      });
-      it(`v${version}: inverted box`, () => {
-        expect(() => deserializeOcclusionBVH(mutate((v) => {
-          if (version === 1) { v.setFloat32(at(0), 100, true); v.setFloat32(at(0) + 12, -100, true); } else { v.setUint16(at(0), 60000, true); v.setUint16(at(0) + 6, 10, true); }
-        }))).toThrow(/inverted/);
-      });
-      if (version === 1) {
-        it("v1: non-finite box and triangle corner", () => {
-          expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(at(1) + 4, NaN, true)))).toThrow(/non-finite/);
-          expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(triOff + 8, Infinity, true)))).toThrow(/triangle corner/);
-        });
-      } else {
-        it("v2: non-positive or non-finite frame steps and origins", () => {
-          for (const bad of [0, -0.01, NaN, Infinity]) expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(32, bad, true)))).toThrow(/frame step/);
-          expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(16, NaN, true)))).toThrow(/frame origin/);
-        });
-      }
-    }
+    const mutate = (fn: (v: DataView) => void) => {
+      const b = serializeOcclusionBVH(base).slice();
+      fn(new DataView(b.buffer));
+      return b;
+    };
+    const at = (i: number) => BVH_V2_HEADER_BYTES + i * BVH_V2_NODE_BYTES;
+    it("accepts the well-formed v2 buffer", () => {
+      expect(deserializeOcclusionBVH(serializeOcclusionBVH(base)).nodes).toHaveLength(base.nodes.length);
+    });
+    it("rejects self-referencing root (count 0, leftOrFirst 0)", () => {
+      expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(0) + 12, 0, true)))).toThrow(/child pair|topology/);
+    });
+    it("rejects child pair past the node array", () => {
+      expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(0) + 12, base.nodes.length - 1, true)))).toThrow(/child pair/);
+    });
+    it("rejects cycle / shared child", () => {
+      const inner = base.nodes.findIndex((n, i) => i > 0 && n.count === 0);
+      expect(() => deserializeOcclusionBVH(mutate((v) => v.setInt32(at(inner) + 12, base.nodes[0].leftOrFirst, true)))).toThrow(/topology/);
+    });
+    it("rejects leaf triangle range past the triangle array", () => {
+      expect(() => deserializeOcclusionBVH(mutate((v) => v.setUint16(at(leaf) + 16, base.triangleCount + 1, true)))).toThrow(/triangle range/);
+    });
+    it("rejects inverted box", () => {
+      expect(() => deserializeOcclusionBVH(mutate((v) => { v.setUint16(at(0), 60000, true); v.setUint16(at(0) + 6, 10, true); }))).toThrow(/inverted/);
+    });
+    it("rejects non-positive or non-finite frame steps and origins", () => {
+      for (const bad of [0, -0.01, NaN, Infinity]) expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(32, bad, true)))).toThrow(/frame step/);
+      expect(() => deserializeOcclusionBVH(mutate((v) => v.setFloat32(16, NaN, true)))).toThrow(/frame origin/);
+    });
+    it("rejects non-finite v1 box and triangle corner", () => {
+      const triOff = 16 + base.nodes.length * 32;
+      const mutateV1 = (fn: (v: DataView) => void) => { const b = packV1(base); fn(new DataView(b.buffer)); return b; };
+      expect(() => deserializeOcclusionBVH(mutateV1((v) => v.setFloat32(16 + 32 + 4, NaN, true)))).toThrow(/non-finite/);
+      expect(() => deserializeOcclusionBVH(mutateV1((v) => v.setFloat32(triOff + 8, Infinity, true)))).toThrow(/triangle corner/);
+    });
   });
 
   describe("sphereIntersectsOcclusionBVH & pointInsideOcclusionBVH", () => {

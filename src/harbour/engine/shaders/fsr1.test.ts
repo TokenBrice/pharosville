@@ -4,38 +4,9 @@ import {
   FSR_DEFAULT_SHARPNESS,
   FSR_EASU_FRAG,
   FSR_RCAS_FRAG,
-  FSR_VERT,
   Fsr1Pass,
   fsrRcasSharpnessGain,
 } from "./fsr1";
-
-/** Extract GLSL calls for B07/C04 verification matching shader-math.test.ts. */
-function glslCalls(source: string, name: string): string[][] {
-  const out: string[][] = [];
-  const re = new RegExp(`(?<![\\w.])${name}\\s*\\(`, "g");
-  for (let m = re.exec(source); m; m = re.exec(source)) {
-    const args: string[] = [];
-    let depth = 0;
-    let cur = "";
-    for (let i = m.index + m[0].length; i < source.length; i++) {
-      const c = source[i];
-      if (c === "(" || c === "[") depth++;
-      else if (c === ")" || c === "]") {
-        if (depth === 0) break;
-        depth--;
-      }
-      if (c === "," && depth === 0) {
-        args.push(cur.trim());
-        cur = "";
-      } else {
-        cur += c;
-      }
-    }
-    args.push(cur.trim());
-    out.push(args);
-  }
-  return out;
-}
 
 function makeMockRenderer(opts: { failOnRender?: number; autoClear?: boolean } = {}) {
   let currentTarget: THREE.WebGLRenderTarget | null = null;
@@ -104,31 +75,13 @@ describe("FSR 1.0 shaders (B07/C04 & AMD contract)", () => {
     expect(fsrRcasSharpnessGain(0.6)).toBeGreaterThan(fsrRcasSharpnessGain(0.3));
   });
 
-  it("strictly obeys B07/C04 GLSL math (ascending smoothstep only, zero pow(x, 2.0), required uniforms)", () => {
-    const shaders = [
-      ["FSR_VERT", FSR_VERT],
-      ["FSR_EASU_FRAG", FSR_EASU_FRAG],
-      ["FSR_RCAS_FRAG", FSR_RCAS_FRAG],
-    ] as const;
-
-    for (const [label, src] of shaders) {
-      for (const args of glslCalls(src, "smoothstep")) {
-        const [e0, e1] = args.map(Number);
-        if (Number.isFinite(e0) && Number.isFinite(e1)) {
-          expect(e0 < e1, `${label}: smoothstep(${args.join(", ")})`).toBe(true);
-        }
-      }
-      const squares = glslCalls(src, "pow").filter((args) => /^2(\.0*)?$/.test(args[1] ?? ""));
-      expect(squares, `${label} must not use pow(..., 2.0)`).toEqual([]);
-    }
-
+  it("declares required EASU/RCAS uniforms, clamps and 12 EASU taps (B07/C04 scanned in shader-math.test.ts)", () => {
     // EASU contract: 12 taps, uniforms, anti-ringing clamp
     expect(FSR_EASU_FRAG).toContain("uniform sampler2D uInput;");
     expect(FSR_EASU_FRAG).toContain("uniform vec2 uInputSize;");
     expect(FSR_EASU_FRAG).toContain("uniform vec2 uOutputSize;");
     expect(FSR_EASU_FRAG).toContain("clamp(aC / max(aW, 1e-5), min4, max4)");
-    const tapCalls = glslCalls(FSR_EASU_FRAG, "easuTap").filter((args) => !args[0].startsWith("inout"));
-    expect(tapCalls).toHaveLength(12);
+    expect(FSR_EASU_FRAG.match(/^\s+easuTap\(/gm)).toHaveLength(12);
 
     // RCAS contract: 5-tap cross, uniforms, exp2(-stops) attenuation, lobe clamp
     expect(FSR_RCAS_FRAG).toContain("uniform sampler2D uInput;");

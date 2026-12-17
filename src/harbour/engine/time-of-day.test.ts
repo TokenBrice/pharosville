@@ -1,11 +1,32 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  DAWN_DUSK_SUN_SPLIT, DAWN_KEY_COLORS, DAY_AIR, DEFAULT_KEYFRAMES, dawnDuskSunOffsetDeg, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay,
+  DAWN_DUSK_SUN_SPLIT, DAWN_KEY_COLORS, DAY_AIR, DEFAULT_KEYFRAMES, dawnDuskSunOffsetDeg, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, styleCDirection, TimeOfDay,
   seasonalKeyHour, type LightPreset,
 } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
+
+describe("time of day", () => {
+  it("keyframes are ordered and wrap 0 → 24", () => {
+    const hours = DEFAULT_KEYFRAMES.map((k) => k.hour);
+    expect(hours[0]).toBe(0);
+    expect(hours[hours.length - 1]).toBe(24);
+    for (let i = 1; i < hours.length; i++) expect(hours[i]).toBeGreaterThan(hours[i - 1]);
+  });
+
+  it("style C light angles keep their relation to the camera (Blender cam az 225° ↔ runtime yaw 45°)", () => {
+    // a light at the camera's own azimuth must point back toward the runtime camera (+x, +z)
+    const d = styleCDirection(225, 0);
+    expect(d.x).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(d.z).toBeCloseTo(Math.SQRT1_2, 5);
+    // golden sun (az 288°, el 9°) sits 63° off the camera azimuth
+    const g = styleCDirection(288, 9);
+    const ang = Math.acos((g.x * Math.SQRT1_2 + g.z * Math.SQRT1_2) / Math.hypot(g.x, g.z)) * 180 / Math.PI;
+    expect(ang).toBeCloseTo(63, 3);
+    expect(Math.asin(g.y) * 180 / Math.PI).toBeCloseTo(9, 3);
+  });
+});
 
 describe("local hour cache", () => {
   beforeEach(() => vi.stubGlobal("location", { search: "", hash: "" }));

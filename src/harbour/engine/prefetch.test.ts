@@ -7,7 +7,7 @@ import { CIVIC_BASE } from "../civic/assemble";
 import { KIT_BASE } from "../fleet/hull-kit";
 import { LIGHTHOUSE_URL } from "../world/lighthouse-system";
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(async () => { await vi.dynamicImportSettled(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function fixture() {
   const layout = deferred<Response>();
@@ -44,29 +44,7 @@ describe("arrival request frontier", () => {
     expect(f.prefetch.mock.calls.flat()).toEqual(expect.arrayContaining([LIGHTHOUSE_URL, "/harbour/archipelago-west.glb", KIT_BASE + "hull-lod.glb", KIT_BASE + "prop.glb"]));
     expect(f.prefetch.mock.calls.flat()).not.toContain(KIT_BASE + "hull.glb");
     expect(f.prefetch.mock.calls.flat().filter((url) => url.startsWith(CIVIC_BASE))).toEqual([CIVIC_BASE + "mint.glb"]);
-    // Flora and ground-cover payloads stay off the first frame; consumeBinary still fetches and consumes them once.
-    expect(f.fetcher.mock.calls.map(([u]) => u)).not.toContain(ARCHIPELAGO_FLORA_URL);
-    expect(f.fetcher.mock.calls.map(([u]) => u)).not.toContain(ARCHIPELAGO_GROUNDCOVER_URL);
-    const flora = await consumeBinary(f.assets, ARCHIPELAGO_FLORA_URL);
-    expect(flora?.byteLength).toBe(4);
-    expect(f.fetcher.mock.calls.filter(([url]) => url === ARCHIPELAGO_FLORA_URL)).toHaveLength(1);
-    const gc = await consumeBinary(f.assets, ARCHIPELAGO_GROUNDCOVER_URL);
-    expect(gc?.byteLength).toBe(4);
-    expect(f.fetcher.mock.calls.filter(([url]) => url === ARCHIPELAGO_GROUNDCOVER_URL)).toHaveLength(1);
-    expect(f.fetcher.mock.calls.filter(([url]) => url === layoutUrl)).toHaveLength(1);
-    expect(f.fetcher.mock.calls.filter(([url]) => url === "/harbour/occlusion.bvh")).toHaveLength(1);
-    f.assets.dispose();
-  });
-
-  it("never fetches retired v2 island/terrain/flora assets on v3", async () => {
-    const f = fixture();
-    prefetchHarbour(f.assets);
-    f.layout.resolve(Response.json({
-      version: 3,
-      civic: [{ kind: "mint" }],
-      archipelago: { cells: ["/harbour/archipelago-west.glb"], occlusionBvh: "/harbour/occlusion.bvh" },
-    }));
-    await vi.waitFor(() => expect(f.prefetch).toHaveBeenCalledWith(KIT_BASE + "hull-lod.glb"));
+    // Retired v2 island/terrain/flora assets are never fetched on v3.
     const prefetched = f.prefetch.mock.calls.flat();
     expect(prefetched).not.toContain("/harbour/island.glb");
     expect(prefetched).not.toContain("/harbour/flora/vegetation.glb");
@@ -76,6 +54,17 @@ describe("arrival request frontier", () => {
     expect(fetched).not.toContain("/harbour/groundcover.bin");
     expect(fetched).not.toContain("/harbour/terrain-splat.webp");
     expect(fetched).not.toContain("/harbour/terrain-topo.webp");
+    // Flora and ground-cover payloads stay off the first frame; consumeBinary still fetches and consumes them once.
+    expect(fetched).not.toContain(ARCHIPELAGO_FLORA_URL);
+    expect(fetched).not.toContain(ARCHIPELAGO_GROUNDCOVER_URL);
+    const flora = await consumeBinary(f.assets, ARCHIPELAGO_FLORA_URL);
+    expect(flora?.byteLength).toBe(4);
+    expect(f.fetcher.mock.calls.filter(([url]) => url === ARCHIPELAGO_FLORA_URL)).toHaveLength(1);
+    const gc = await consumeBinary(f.assets, ARCHIPELAGO_GROUNDCOVER_URL);
+    expect(gc?.byteLength).toBe(4);
+    expect(f.fetcher.mock.calls.filter(([url]) => url === ARCHIPELAGO_GROUNDCOVER_URL)).toHaveLength(1);
+    expect(f.fetcher.mock.calls.filter(([url]) => url === layoutUrl)).toHaveLength(1);
+    expect(f.fetcher.mock.calls.filter(([url]) => url === "/harbour/occlusion.bvh")).toHaveLength(1);
     f.assets.dispose();
   });
 
@@ -101,12 +90,24 @@ describe("arrival request frontier", () => {
       spray: vi.fn(() => ({})),
       monuments: vi.fn(() => ({})),
     };
+    const extraPaths = [
+      "../engine/woodblock-post",
+      "../world/woodblock-materials",
+      "../world/waterfalls",
+      "../sky/woodblock-sky",
+      "../ocean/ocean-material",
+      "../ocean/sail-reflections",
+      "../weather/precip",
+      "../weather/lightning",
+      "../weather/rainbow",
+    ];
     vi.doMock("../ocean/shaders/surface", mods.surface);
     vi.doMock("../ocean/wake-collars", mods.collars);
     vi.doMock("../ocean/projected-grid", mods.grid);
     vi.doMock("../ocean/wake-ribbons", mods.ribbons);
     vi.doMock("../ocean/spray-system", mods.spray);
     vi.doMock("../world/port-monuments", mods.monuments);
+    for (const path of extraPaths) vi.doMock(path, () => ({}));
     try {
       const f = fixture();
       f.layout.resolve(Response.json({ version: 3, civic: [{ kind: "mint" }], archipelago: { cells: [], occlusionBvh: "/harbour/occlusion.bvh" } }));
@@ -130,7 +131,7 @@ describe("arrival request frontier", () => {
       expect(mods.spray).toHaveBeenCalled();
       f.assets.dispose(); high.assets.dispose();
     } finally {
-      for (const path of ["../ocean/shaders/surface", "../ocean/wake-collars", "../ocean/projected-grid", "../ocean/wake-ribbons", "../ocean/spray-system", "../world/port-monuments"]) vi.doUnmock(path);
+      for (const path of ["../ocean/shaders/surface", "../ocean/wake-collars", "../ocean/projected-grid", "../ocean/wake-ribbons", "../ocean/spray-system", "../world/port-monuments", ...extraPaths]) vi.doUnmock(path);
       vi.resetModules();
     }
   });

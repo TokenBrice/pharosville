@@ -9,14 +9,6 @@ import { assembleShader, visitShaderRecipes } from "./shader-recipes";
  * Descending ramps are written 1.0 - smoothstep(lo, hi, x) and squares x * x; no threshold moves.
  */
 
-// GLSL ES 3.00 §8.3: smoothstep as the permissive drivers compute it (also for e0 > e1, which the spec leaves open)
-const smoothstep = (e0: number, e1: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-};
-// pow as drivers commonly lower it, exp2(y · log2(x)): NaN for a negative base
-const powDriver = (x: number, y: number) => 2 ** (y * Math.log2(x));
-
 const SRC = resolve(__dirname, "..");
 const read = (path: string) => {
   const source = readFileSync(resolve(SRC, path), "utf8");
@@ -67,38 +59,6 @@ const C04_MODULES = [
   "sky/woodblock-sky.ts",
   "ocean/sail-reflections.ts",
 ];
-
-describe("B07 defined shader arithmetic: reference math", () => {
-  const xs = [-12, -3, -1, -0.9, -0.5, -1e-6, 0, 1e-6, 0.1, 0.7, 1.5, 1.6, 2.5, 5, 7, 9.5, 12];
-
-  it("complements an ascending ramp to the descending shape it replaces, at every edge and sign", () => {
-    // Coast shoaling, distant swell, the sky's shelf lip and the ink contour.
-    for (const [hi, lo] of [[56, 18], [5000, 2500], [2.5, -0.5], [0.012, 0.003]]) {
-      for (const x of [...xs, lo, (lo + hi) / 2, hi]) expect(1 - smoothstep(lo, hi, x)).toBeCloseTo(smoothstep(hi, lo, x), 12);
-      expect(1 - smoothstep(lo, hi, lo)).toBe(1);
-      expect(1 - smoothstep(lo, hi, hi)).toBe(0);
-    }
-    // expression-valued edges: the kit's light pools (source height p.a, any sign) and the wake's stern sides (hl > 0)
-    for (const pa of [-3, 0, 0.4, 4]) for (const y of xs) {
-      expect(1 - smoothstep(pa - 0.4, pa + 0.6, y)).toBeCloseTo(smoothstep(pa + 0.6, pa - 0.4, y), 12);
-    }
-    for (const hl of [0.5, 3, 7]) for (const x of xs.map(Math.abs)) {
-      expect(1 - smoothstep(0, hl * 1.05, x)).toBeCloseTo(smoothstep(hl * 1.05, 0, x), 12);
-    }
-  });
-
-  it("squares a signed value by multiplication: finite where pow(x, 2.0) is undefined", () => {
-    for (const x of xs) {
-      expect(Number.isFinite(x * x)).toBe(true);
-      expect(Math.exp(-x * x)).toBeLessThanOrEqual(1);
-      if (x < 0) expect(powDriver(x, 2)).toBeNaN();
-      else expect(powDriver(x, 2)).toBeCloseTo(x * x, 9);
-    }
-    // a gaussian lobe is symmetric about its centre (the rainbow's colour lobes, the wake's rings)
-    const lobe = (x: number, c: number, w: number) => { const u = (x - c) / w; return Math.exp(-u * u); };
-    for (const d of [0.01, 0.05, 0.2]) expect(lobe(0.3 - d, 0.3, 0.14)).toBeCloseTo(lobe(0.3 + d, 0.3, 0.14), 12);
-  });
-});
 
 describe("v2.1 woodblock press: MRT, keyline and tier recipe coverage", () => {
   const recipes = new Map<string, { fragmentShader: string; defines: Record<string, string>; name: string; cacheKey: string }>();

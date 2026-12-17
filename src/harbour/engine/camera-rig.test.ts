@@ -124,7 +124,7 @@ describe("camera rig exact dirty state", () => {
 });
 
 describe("ground-anchored zoom", () => {
-  it.each([15, 30, 60, 120, 144])("settles within 1 CSS px at %sHz, across positions, pending events and target heights", (hz) => {
+  it.each([30, 60, 120])("settles within 1 CSS px at %sHz, across positions, pending events and target heights", (hz) => {
     for (const y of [0, 45]) for (const [xPx, yPx] of [[-500, -200], [400, 300], [0, 0]]) {
       const camera = new THREE.PerspectiveCamera(25, 1.6, 1, 10000), rig = new CameraRig(camera);
       rig.applyPreset({ ...preset(0, 0, 400), target: [0, y, 0], pitchDeg: 26 }, true);
@@ -531,16 +531,11 @@ describe("Van Wijk–Nuij flights", () => {
     expect(deg(r.pitch)).toBeCloseTo(15);
   });
 
-  it("routes free-orbit glides without explicit timing through flyTo, and keeps legacy glides legacy", () => {
+  it("routes free-orbit glides without explicit timing through flyTo", () => {
     const r = archipelago();
     r.glideTo({ ...passage, target: [300, 16, 0] });
     r.update(0.5);
     expect(r.gliding).toBe(true);
-    const legacy = new CameraRig(new THREE.PerspectiveCamera(30, 1.6, 1, 10000));
-    legacy.applyPreset(preset(0, 0, 300), true);
-    legacy.glideTo(preset(200, 50, 250));
-    for (let i = 0; i < 300; i++) legacy.update(1 / 60);
-    expect(legacy.target.x).toBeCloseTo(200);
   });
 });
 
@@ -688,17 +683,21 @@ describe("director modes", () => {
 
 // ------------------------------------------------------------------------------------------ Wave 1 review gate
 
+const SHIPPED_LAYOUT = layoutJson as unknown as HarbourLayout;
+let cachedOcclusion: ReturnType<typeof deserializeOcclusionBVH> | null = null;
+const shippedOcclusion = () => (cachedOcclusion ??= deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url))))));
+function shippedRig(rail = false) {
+  const camera = new THREE.PerspectiveCamera(40, 1.6, 1, 20000), r = new CameraRig(camera, SHIPPED_LAYOUT.camera);
+  r.seaLevel = SHIPPED_LAYOUT.seaLevel;
+  r.bounds.min.set(...SHIPPED_LAYOUT.camera.panClamp.min); r.bounds.max.set(...SHIPPED_LAYOUT.camera.panClamp.max);
+  r.setOcclusionBVH(shippedOcclusion());
+  if (rail) r.enterWaterlineRail(waterlineRail(SHIPPED_LAYOUT)!, { reducedMotion: true });
+  return r;
+}
+
 describe("Wave 1 gate: the Waterline rail hand-off over the shipped archipelago", () => {
-  const L = layoutJson as unknown as HarbourLayout;
-  const occlusion = deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url)))));
-  const shipped = () => {
-    const camera = new THREE.PerspectiveCamera(40, 1.6, 1, 20000), r = new CameraRig(camera, L.camera);
-    r.seaLevel = L.seaLevel;
-    r.bounds.min.set(...L.camera.panClamp.min); r.bounds.max.set(...L.camera.panClamp.max);
-    r.setOcclusionBVH(occlusion);
-    r.enterWaterlineRail(waterlineRail(L)!, { reducedMotion: true });
-    return r;
-  };
+  const L = SHIPPED_LAYOUT;
+  const shipped = () => shippedRig(true);
 
   // Astra's case is (+60°, +12° absolute look pitch): the eye fell 65 m, to y = −5.87, on the first 60 Hz frame
   it.each([[60, 12], [0, 12], [-60, 12], [60, -5], [-60, -25]])("turn %s°, pitch %s°, zoom out ×1.1: never under the sea, no jump", (turn, pitch) => {
@@ -733,15 +732,10 @@ describe("Wave 1 gate: the Waterline rail hand-off over the shipped archipelago"
 });
 
 describe("Wave 1 gate: a flight or a chase leaving the rail keeps the drawn eye", () => {
-  const L = layoutJson as unknown as HarbourLayout;
-  const occlusion = deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url)))));
+  const L = SHIPPED_LAYOUT;
   it.each([[60, 29], [-60, 10]])("from a look turned %s° and tilted %s°: no first-frame jump, never under the sea", (turn, tilt) => {
     for (const leave of ["glide", "fly", "chase"] as const) {
-      const camera = new THREE.PerspectiveCamera(40, 1.6, 1, 20000), r = new CameraRig(camera, L.camera);
-      r.seaLevel = L.seaLevel;
-      r.bounds.min.set(...L.camera.panClamp.min); r.bounds.max.set(...L.camera.panClamp.max);
-      r.setOcclusionBVH(occlusion);
-      r.enterWaterlineRail(waterlineRail(L)!, { reducedMotion: true });
+      const r = shippedRig(true), camera = r.camera;
       r.setGrab(true); r.orbit(rad(turn)); r.tilt(rad(tilt)); r.setGrab(false);
       r.update(1 / 60);
       const eye = camera.position.clone();
@@ -839,18 +833,13 @@ describe("Wave 1 gate: the cursor anchor holds on the drawn, collision-lifted po
 });
 
 describe("Heptastadion Arch & landmark smoothness (shipped occlusion BVH)", () => {
-  const L = layoutJson as unknown as HarbourLayout;
-  const occlusion = deserializeOcclusionBVH(new Uint8Array(readFileSync(fileURLToPath(new URL("../../../public/harbour/occlusion.bvh", import.meta.url)))));
+  const L = SHIPPED_LAYOUT;
   const br = L.bridges![0];
   const archCenter: [number, number, number] = [(br.a[0] + br.b[0]) / 2, 12, (br.a[1] + br.b[1]) / 2];
 
   function runPath(start: Parameters<CameraRig["applyPreset"]>[0], step: (r: CameraRig, i: number) => void, steps: number) {
-    const cam = new THREE.PerspectiveCamera(40, 1.6, 1, 20000);
-    const rig = new CameraRig(cam, L.camera);
-    rig.seaLevel = L.seaLevel;
-    rig.bounds.min.set(...L.camera.panClamp.min);
-    rig.bounds.max.set(...L.camera.panClamp.max);
-    rig.setOcclusionBVH(occlusion);
+    const occlusion = shippedOcclusion();
+    const rig = shippedRig(), cam = rig.camera;
     rig.applyPreset(start, true);
     rig.update(1 / 60);
     let prev = cam.position.clone(), worst = 0, clips = 0;

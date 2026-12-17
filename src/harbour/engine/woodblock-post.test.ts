@@ -5,13 +5,12 @@
  * post-FXAA washi (P1-03), the night suyari (P1-04) and the stale fog strata + kentō slip (P1-10). glslangValidator
  * compiles the composite (Full / Low), the finish, the paper effect and the FSR RCAS (GLSL ES 3.00) where it is installed.
  */
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as THREE from "three";
 import { BlendFunction, BloomEffect, EffectPass, FXAAEffect } from "postprocessing";
 import { describe, expect, it } from "vitest";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 import { SCRUB_FRAG } from "./shaders/scrub";
 import { Fsr1Pass, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import { WASHI_FIBRE_STD, WASHI_GAIN, WASHI_GLSL, WASHI_RMS } from "./shaders/washi";
@@ -436,27 +435,12 @@ describe("P1-04 night suyari-gasumi: Prussian-indigo cut washi, fingered lobes",
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the press programs compile under glslangValidator (GLSL ES 3.00)", () => {
-  const compile = (name: string, src: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "wb-post-glsl-"));
-    try {
-      const file = join(dir, name);
-      writeFileSync(file, src);
-      execFileSync("glslangValidator", [file], { stdio: "pipe" });
-      return "";
-    } catch (err) {
-      return String((err as { stdout?: Buffer }).stdout ?? err);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
-
   for (const lite of [false, true]) {
     it(`composite${lite ? " (HB_LITE)" : ""}`, () => {
       const c = compositeOf(lite);
       const defs = Object.keys(c.material.defines).map((k) => `#define ${k}`).join("\n");
-      expect(compile("composite.frag", `#version 300 es\n${defs}\nprecision highp float;\nprecision highp int;\n${c.material.fragmentShader}`)).toBe("");
+      expect(compileGlsl("composite.frag", `#version 300 es\n${defs}\nprecision highp float;\nprecision highp int;\n${c.material.fragmentShader}`)).toBe("");
       c.dispose();
     });
   }
@@ -468,7 +452,7 @@ describe.skipIf(!GLSLANG)("the press programs compile under glslangValidator (GL
 out vec4 fragColor;
 void main() { vec4 o; mainImage(vec4(1.2, 0.8, 0.3, 1.0), gl_FragCoord.xy / 512.0, o); fragColor = o; }
 `;
-    expect(compile("finish.frag", src)).toBe("");
+    expect(compileGlsl("finish.frag", src)).toBe("");
     finish.dispose(); paper.dispose();
   });
 
@@ -479,14 +463,14 @@ void main() { vec4 o; mainImage(vec4(1.2, 0.8, 0.3, 1.0), gl_FragCoord.xy / 512.
 out vec4 fragColor;
 void main() { vec4 o; mainImage(vec4(0.6, 0.5, 0.3, 1.0), gl_FragCoord.xy / 512.0, o); fragColor = o; }
 `;
-    expect(compile("paper.frag", src)).toBe("");
+    expect(compileGlsl("paper.frag", src)).toBe("");
     paperFx.dispose(); paper.dispose();
   });
 
   it("FSR RCAS with the washi (three's GLSL1 → ES 3.00 shims)", () => {
     const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n#define varying in\n#define texture2D texture
 out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n${FSR_RCAS_FRAG}\n`;
-    expect(compile("rcas.frag", src)).toBe("");
+    expect(compileGlsl("rcas.frag", src)).toBe("");
   });
 });
 

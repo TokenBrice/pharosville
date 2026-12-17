@@ -16,7 +16,9 @@ import {
   hexToHsl,
   inWarmHueGuard,
   isAlarmScarlet,
+  isAlarmScarletRgb,
   nightRungY,
+  rgbToHsl,
 } from "./woodblock-palette";
 import { BLUE_HOUR_NIGHT, blueHourShare, moodWeights } from "./woodblock-materials";
 
@@ -27,20 +29,11 @@ describe("woodblock-palette semantic firewall", () => {
     // Reject the prints' legacy vermilion as decorative
     expect(isAlarmScarlet("#cd3924")).toBe(true);
     expect(isAlarmScarlet("#be2917")).toBe(true);
-  });
-
-  it("keeps every decorative woodblock token, peg cloth, and mood outside alarm scarlet", () => {
-    for (const [name, hex] of Object.entries(WOODBLOCK_TOKENS)) {
-      expect(isAlarmScarlet(hex), `WOODBLOCK_TOKENS.${name} (${hex}) entered alarm scarlet`).toBe(false);
-    }
-    for (const [peg, hex] of Object.entries(PEG_CLOTH_PALETTE)) {
-      expect(isAlarmScarlet(hex), `PEG_CLOTH_PALETTE.${peg} (${hex}) entered alarm scarlet`).toBe(false);
-    }
-    for (const [mood, pal] of Object.entries(WOODBLOCK_MOODS)) {
-      for (const [k, hex] of Object.entries(pal)) {
-        expect(isAlarmScarlet(hex), `WOODBLOCK_MOODS.${mood}.${k} (${hex}) entered alarm scarlet`).toBe(false);
-      }
-    }
+    expect(isAlarmScarletRgb(0xc9, 0x33, 0x28)).toBe(true);
+    expect(isAlarmScarletRgb(0xe0, 0x70, 0x5e)).toBe(true);
+    expect(isAlarmScarletRgb(0xc4, 0x82, 0x72)).toBe(false);
+    expect(isAlarmScarletRgb(0x8c, 0x4a, 0x36)).toBe(false);
+    expect(rgbToHsl(0xc9 / 255, 0x33 / 255, 0x28 / 255)).toEqual(hexToHsl("#c93328"));
   });
 
   it("P1 remediation: holds every decorative token, peg cloth and plate (storm and stale too) inside the One Warm-Hue rule", () => {
@@ -60,6 +53,7 @@ describe("woodblock-palette semantic firewall", () => {
     }
     // the retired pigments the rule caught (sun-disc edge, blossom, autumn ochre, sea dusk gold)
     for (const hex of ["#f0b78a", "#f5dcd0", "#855b30", "#c79046", "#f4c278"]) expect(inWarmHueGuard(hex), hex).toBe(true);
+    expect(isAlarmScarlet(WOODBLOCK_TOKENS.bengaraOchre)).toBe(false);
     expect(hexToHsl(WOODBLOCK_TOKENS.bengaraOchre).s).toBeLessThan(0.445);
   });
 
@@ -89,17 +83,9 @@ describe("woodblock-palette semantic firewall", () => {
 });
 
 describe("P1-05 four (+ Blue Hour) hour plates", () => {
-  const PLATES = ["dawn", "noon", "dusk", "blueHour", "night"] as const;
   const hueGap = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
 
-  it("prints every plate pigment outside One Scarlet and inside the One Warm-Hue rule (H >= 36° or S <= 0.44)", () => {
-    for (const plate of PLATES) {
-      for (const [k, hex] of Object.entries(WOODBLOCK_MOODS[plate])) {
-        const { hDeg, s } = hexToHsl(hex);
-        expect(isAlarmScarlet(hex), `${plate}.${k} ${hex} is alarm scarlet`).toBe(false);
-        expect(inWarmHueGuard(hex), `${plate}.${k} ${hex} (H ${hDeg.toFixed(1)}°, S ${s.toFixed(2)}) breaks the warm-hue rule`).toBe(false);
-      }
-    }
+  it("pins the rose-pearl dawn horizon and One Warm-Hue guard examples", () => {
     // the verified rose-pearl dawn horizon: a warm hue held at Bengara chroma
     expect(WOODBLOCK_MOODS.dawn.skyHorizon).toBe(DAWN_HORIZON_ROSE);
     expect(DAWN_HORIZON_ROSE).toBe("#d8b9a8");

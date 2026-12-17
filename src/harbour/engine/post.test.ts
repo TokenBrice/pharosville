@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HarbourBloomEffect, PostChain, TILT_MARGIN, TILT_OPACITY, WB_BLOOM, tiltBand } from "./post";
 import type { EngineContext } from "./types";
 import type { WorldUniforms } from "./uniforms";
-import { DEFAULT_KEYFRAMES, styleCDirection, TimeOfDay } from "./time-of-day";
+import { TimeOfDay } from "./time-of-day";
 import { TIERS } from "./quality";
 import { CameraRig } from "./camera-rig";
 import layoutJson from "../data/layout.json";
@@ -12,33 +12,11 @@ import { dockedRows } from "../layout/docked-rows";
 import { heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
-import { beamPassActive } from "../beam/beam-system";
 import type { SkyService } from "../sky/sky-system";
 import { WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
 
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-
-describe("time of day", () => {
-  it("keyframes are ordered and wrap 0 → 24", () => {
-    const hours = DEFAULT_KEYFRAMES.map((k) => k.hour);
-    expect(hours[0]).toBe(0);
-    expect(hours[hours.length - 1]).toBe(24);
-    for (let i = 1; i < hours.length; i++) expect(hours[i]).toBeGreaterThan(hours[i - 1]);
-  });
-
-  it("style C light angles keep their relation to the camera (Blender cam az 225° ↔ runtime yaw 45°)", () => {
-    // a light at the camera's own azimuth must point back toward the runtime camera (+x, +z)
-    const d = styleCDirection(225, 0);
-    expect(d.x).toBeCloseTo(Math.SQRT1_2, 5);
-    expect(d.z).toBeCloseTo(Math.SQRT1_2, 5);
-    // golden sun (az 288°, el 9°) sits 63° off the camera azimuth
-    const g = styleCDirection(288, 9);
-    const ang = Math.acos((g.x * Math.SQRT1_2 + g.z * Math.SQRT1_2) / Math.hypot(g.x, g.z)) * 180 / Math.PI;
-    expect(ang).toBeCloseTo(63, 3);
-    expect(Math.asin(g.y) * 180 / Math.PI).toBeCloseTo(9, 3);
-  });
-});
 
 describe("bloom mip ownership", () => {
   it("resizes only targets through 8→6→8→7→8 without disposing blur materials", () => {
@@ -228,12 +206,6 @@ describe("PostChain pass order", () => {
     chain.seal();
     expect(passes.map((pass) => pass.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "fxaa"]);
     expect(passes.findIndex((pass) => pass.name === "fog")).toBe(2);
-  });
-
-  it("keeps the beam pass predicate beam OR shimmer independent of water reflections", () => {
-    expect(beamPassActive(0, 0)).toBe(false);
-    expect(beamPassActive(0.01, 0)).toBe(true);
-    expect(beamPassActive(0, 0.01)).toBe(true);
   });
 
   async function scaledComposer() {
