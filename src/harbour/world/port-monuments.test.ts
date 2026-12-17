@@ -80,12 +80,18 @@ describe("port monument GLBs (build_ports.py)", () => {
     const opaque = root.getObjectByName(slug) as THREE.Mesh;
     expect(opaque?.isMesh).toBe(true);
     expect((opaque.material as THREE.Material).name).toBe("hb_opaque");
-    const extra = { tron: "_lamps", polygon: "_lamps", base: "_windows", arbitrum: "_windows", bsc: "_windows", hyperliquid: "_windows" } as
-      Partial<Record<PortMonumentSlug, string>>;
-    if (extra[slug]) {
-      const m = root.getObjectByName(slug + extra[slug]) as THREE.Mesh;
-      expect(m?.isMesh).toBe(true);
-      expect((m.material as THREE.Material).name).toBe(extra[slug] === "_lamps" ? "hb_emissive" : "hb_window");
+    // P4-06: every port carries lamp glass (bronze tripod lychnos flames, hung lanterns); Solana gained its night meshes
+    const lit = ["_windows", "_lamps"];
+    const extra: Record<PortMonumentSlug, string[]> = {
+      tron: ["_lamps"], polygon: ["_lamps"], solana: lit, base: lit, arbitrum: lit, bsc: lit, hyperliquid: lit,
+    };
+    for (const suffix of extra[slug]) {
+      const m = root.getObjectByName(slug + suffix) as THREE.Mesh;
+      expect(m?.isMesh, slug + suffix).toBe(true);
+      const mat = m.material as THREE.MeshStandardMaterial;
+      expect(mat.name).toBe(suffix === "_lamps" ? "hb_emissive" : "hb_window");
+      // the lamp glass glows the cell lantern gold (#ffe7ab), the only emissive the monuments carry
+      if (suffix === "_lamps") expect(mat.emissive.getHexString(THREE.SRGBColorSpace)).toBe("ffe7ab");
     }
     let tris = 0;
     for (const m of meshes(root)) tris += (m.geometry.index?.count ?? m.geometry.getAttribute("position").count) / 3;

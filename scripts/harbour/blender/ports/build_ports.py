@@ -1,6 +1,7 @@
 """PharosVille 2.1 Wave 4 - the seven hero port monuments of the Middle Sea (public/harbour/ports/<slug>.glb + .gz).
 
     blender -b --factory-startup -P scripts/harbour/blender/ports/build_ports.py [-- --only tron,solana] [--no-ao]
+        [--no-compress]   (skip the .glb.gz sibling: `npm run harbour:compress` writes it)
 
 One bespoke Mediterranean monument per outer chain island, each standing on the levelled ashlar plaza the archipelago
 compiler authors for it (layout.archipelago.portMonuments, PortMonumentAnchorV3). The runtime (src/harbour/world/
@@ -14,6 +15,15 @@ port-monuments.ts) loads them lazily after the first fleet frame, so none of the
     polygon      Samothrace Rose-Granite Obelisk [16, 16]  34 m  galley-prow plinth, 34 m obelisk, electrum pyramidion
     hyperliquid  Ortygia Basalt Observatory Drum [20, 18]  26 m  cantilevered basalt bastion, octagonal drum, bronze dome
 
+P4-06 hero pass (Mediterranean nouns only, D4=A): bronze tripod / lychnos lamps (never a toro) on the plaza corners and
+decks of every port; Solana's mills gain lit windows (solana_windows), door lanterns (solana_lamps), cantilevered cedar
+balcony rings and a raised ashlar terrace kerb; Polygon a Doric colonnade plinth with a shaded recessed portico, a bronze
+meridian arch over the galley prow, an inlaid meridian ring and two tripod torch-altars; Tron hung arcade lanterns in
+its vaulted gallery, cornice dentils and twin tripod braziers at the gate stair; Thera roof parapets and loggia
+capitals; Canopus a marble dentil course on its frieze; Zakros a Minoan disc frieze; Ortygia drum-cornice dentils. The
+lamp glass is geometry on hb_emissive / hb_window (lit by the woodblock lantern / window rungs): the outer-port
+LightsStore constellation stays a FIXED 4 lanterns per port (port-monuments.ts OUTER_LANTERNS), never more lights.
+
 Contract (checked by contract() before anything public is written, re-checked on the compressed GLB):
   - Blender x = right, y = BACK, z = up (civic kit axes); glTF +x right, +y up, +z FRONT (seaward, Blender -y).
   - origin (0, 0, 0) at the plaza centre, base flush on z = 0, every vertex inside |x| <= W/2, |y| <= D/2, the crest at
@@ -25,9 +35,11 @@ Contract (checked by contract() before anything public is written, re-checked on
   - materials (civic kit / Pharos v3 convention, swapped at runtime by WoodblockMaterials.apply(.., {legacyColors})):
       hb_opaque    COLOR_0 rgb = albedo (+ baked AO), a = pattern id / 16 (recoverPatternIds -> _wbpattern)
       hb_window    COLOR_0 r = lit, g = warmth, b = window kind (1 plain opening)
-      hb_emissive  warm lamp glass (the "lamp" name puts it on the <= 25 % lantern rung, Law 4)
+      hb_emissive  warm lamp glass (the "lamp" name puts it on the <= 25 % lantern rung, Law 4); emissiveFactor is the
+                   lantern gold #FFE7AB (the cell LANTERN_GOLD lock)
   - One Scarlet: every hb_opaque / hb_emissive COLOR_0 corner (after the AO bake), every palette entry and every material
-    base colour passes !isAlarmScarlet() (src/harbour/world/woodblock-palette.ts ALARM_SCARLET_BAND).
+    base colour passes !isAlarmScarlet() (src/harbour/world/woodblock-palette.ts ALARM_SCARLET_BAND) AND the warm-hue
+    guard (src/harbour/fleet/livery.ts SCARLET_GUARD: H >= 36 deg or HSL S <= 0.44).
 Pipeline: Blender glTF export (outputs/harbour/ports/<slug>.raw.glb) -> scripts/harbour/meshopt.mjs (the repo's locked
 EXT_meshopt_compression encoder, gltfpack-equivalent) -> gltf-validator (0 errors) -> gzip -9 -n sibling.
 """
@@ -46,6 +58,7 @@ ONLY = None
 if '--only' in ARGV:
     ONLY = set(ARGV[ARGV.index('--only') + 1].split(','))
 NO_AO = '--no-ao' in ARGV
+NO_GZ = '--no-compress' in ARGV
 RAW = os.path.join(ROOT, 'outputs', 'harbour', 'ports')
 PUB = os.path.join(ROOT, 'public', 'harbour', 'ports')
 TRI_CEILING = 6500
@@ -62,19 +75,20 @@ SPEC = {   # slug: (chain, archetype, [W, D], height)
     'polygon': ('Polygon', 'samothrace-obelisk', (16, 16), 34.0),
     'hyperliquid': ('Hyperliquid L1', 'ortygia-bastion', (20, 18), 26.0),
 }
+LIT = {'_windows': 'hb_window', '_lamps': 'hb_emissive'}
 NEED = {   # extra named meshes (suffix: material) each monument must carry
-    'tron': {'_lamps': 'hb_emissive'}, 'solana': {}, 'base': {'_windows': 'hb_window'},
-    'arbitrum': {'_windows': 'hb_window'}, 'bsc': {'_windows': 'hb_window'}, 'polygon': {'_lamps': 'hb_emissive'},
-    'hyperliquid': {'_windows': 'hb_window'},
+    'tron': {'_lamps': 'hb_emissive'}, 'solana': LIT, 'base': LIT, 'arbitrum': LIT, 'bsc': LIT,
+    'polygon': {'_lamps': 'hb_emissive'}, 'hyperliquid': LIT,
 }
 MILL_X = (-9.0, 0.0, 9.0)
 
 HEX = {
-    # shared limestone ladder, slate, Bengara, cedar, metals
+    # shared limestone ladder, slate, Bengara, cedar, metals (P4-06: Bengara, Minoan red and bronze held at S <= ~0.38 so
+    # every AO-darkened, jittered corner stays inside the warm-hue guard; the lamp glass moved to H ~40 deg)
     'lime_lit': '#F2E5C6', 'lime': '#E4D6B6', 'lime_mid': '#D4C5A3', 'lime_shade': '#C4B391', 'ashlar_dark': '#968A74',
     'slate': '#2A4A52', 'slate_dark': '#1E3238', 'eave_trim': '#FFE7AB',
-    'bengara': '#8C4A36', 'bengara_dark': '#6A3628', 'cedar': '#564133', 'cedar_dark': '#3E2F25', 'timber': '#7A5A3E',
-    'bronze': '#8A6234', 'bronze_dark': '#4A3826', 'gilt': '#D9AB4A', 'void': '#2A2724', 'shade': '#4A443C',
+    'bengara': '#864D3C', 'bengara_dark': '#64392E', 'cedar': '#564133', 'cedar_dark': '#3E2F25', 'timber': '#7A5A3E',
+    'bronze': '#83623B', 'bronze_dark': '#4A3826', 'gilt': '#D9AB4A', 'void': '#2A2724', 'shade': '#4A443C',
     # tron: Carthaginian red tuff
     'tuff': '#9E6B58', 'tuff_dark': '#7D4D3F',
     # solana: Rhodian honey sandstone, slate/cedar roofs, violet-teal & kinari jibs
@@ -85,15 +99,17 @@ HEX = {
     # arbitrum: pale-grey marble
     'marble': '#D6D0C6', 'marble_lit': '#E6E1D8',
     # bsc: golden-ochre ashlar, Minoan red-ochre columns (outside One Scarlet), dark capitals
-    'ochre': '#D4B06A', 'ochre_dark': '#B08A48', 'minoan': '#96523A', 'minoan_cap': '#3B302A',
-    # polygon: violet-grey polygonal masonry, rose granite, electrum
+    'ochre': '#D4B06A', 'ochre_dark': '#B08A48', 'minoan': '#905540', 'minoan_cap': '#3B302A',
+    # polygon: violet-grey polygonal masonry, rose granite, electrum, the shaded portico recess
     'violet': '#7A7888', 'violet_dark': '#646274', 'rose': '#A6887C', 'rose_dark': '#8F7168', 'electrum': '#D9B45A',
+    'portico': '#3C3A46',
     # hyperliquid: obsidian basalt, pale limestone, jade verdigris
     'basalt': '#2E3740', 'basalt_lit': '#3E4954', 'hl_lime': '#E4DAC6', 'jade': '#467C74', 'jade_dark': '#36615A',
-    # hb_emissive lamp glass (warm amber, never scarlet)
-    'lamp': '#FFC27A',
+    # hb_emissive lamp glass (warm amber-gold, H ~40 deg: never scarlet, outside the warm-hue guard band)
+    'lamp': '#FFD98F',
 }
 C = {k: lin(v) for k, v in HEX.items()}
+LAMP_EMISSIVE = '#FFE7AB'   # hb_emissive emissiveFactor (mesh-gen.ts LANTERN_GOLD, validate.ts cell lock)
 
 
 # ------------------------------------------------------------------ One Scarlet (woodblock-palette.ts isAlarmScarlet)
@@ -114,6 +130,13 @@ def is_alarm_scarlet(h):
     return (hd >= 350 or hd <= 30) and s >= 0.55 and d >= 0.30 and l <= 0.68
 
 
+def in_warm_guard(h):
+    """The warm-hue guard (livery.ts SCARLET_GUARD, read strictly as `H >= 36 deg || S <= 0.44`): a decorative colour in
+    the buffered One Scarlet band [335, 36) deg above Bengara-ochre chroma fails."""
+    hd, s, l, d = hex_hsl(h)
+    return d >= 1e-6 and (hd >= 335 or hd < 36) and s > 0.44
+
+
 def srgb_hex(c):
     out = []
     for x in c[:3]:
@@ -125,11 +148,12 @@ def srgb_hex(c):
 
 def palette_check(objs):
     """Every COLOR_0 corner of every colour-bearing mesh (hb_window's COLOR_0 is a lit/warmth/kind encoding) and every
-    material base colour, linear -> 8-bit sRGB hex -> isAlarmScarlet(). Returns the number of corners checked."""
+    material base colour, linear -> 8-bit sRGB hex -> isAlarmScarlet() and the warm-hue guard. Returns the number of
+    corners checked."""
     import numpy as np
     bad, n = [], 0
-    for k, v in HEX.items():
-        if is_alarm_scarlet(v):
+    for k, v in list(HEX.items()) + [('lamp_emissive', LAMP_EMISSIVE)]:
+        if is_alarm_scarlet(v) or in_warm_guard(v):
             bad.append(f'palette {k} {v}')
     for o in objs:
         if o.type != 'MESH':
@@ -139,7 +163,7 @@ def palette_check(objs):
             if m.use_nodes and m.node_tree and m.node_tree.nodes.get('Principled BSDF'):
                 bc = tuple(m.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value)
             for c in (tuple(m.diffuse_color), bc):
-                if c is not None and is_alarm_scarlet(srgb_hex(c)):
+                if c is not None and (is_alarm_scarlet(srgb_hex(c)) or in_warm_guard(srgb_hex(c))):
                     bad.append(f'material {m.name} {srgb_hex(c)}')
         if o.data.materials[0].name == 'hb_window':
             continue
@@ -149,9 +173,9 @@ def palette_check(objs):
         seen = {srgb_hex(tuple(x)) for x in c.reshape(-1, 4)[:, :3].astype(np.float64)}
         n += len(col.data)
         for hx in seen:
-            if is_alarm_scarlet(hx):
+            if is_alarm_scarlet(hx) or in_warm_guard(hx):
                 bad.append(f'{o.name} corner {hx}')
-    assert not bad, 'alarm scarlet in decorative colours: ' + '; '.join(bad[:12])
+    assert not bad, 'alarm scarlet / warm-hue guard in decorative colours: ' + '; '.join(sorted(bad)[:12])
     return n
 
 
@@ -368,6 +392,110 @@ def lantern(k, x, y, z, s=0.32, wall=None):
         rod(S, wall, (x, y, z + s * 1.45), 0.07, C['bronze_dark'], 4, pat=PT['metal'], smooth=False)
 
 
+# ------------------------------------------------------------------ P4-06 hero-pass kit (Mediterranean nouns only)
+def cone(S, n, cx, cy, z0, a0, z1, col, pat=PT['plain']):
+    """A pointed n-gon cone on ONE apex vertex (no degenerate quads): a flame tip, a hood."""
+    base = [S.vert(p) for p in ring_pts(n, cx, cy, z0, a0)]
+    apex = S.vert((cx, cy, z1))
+    for i in range(n):
+        S.face((base[i], base[(i + 1) % n], apex), col, pat)
+
+
+def flame(k, x, y, z, a):
+    """A warm oil flame on hb_emissive (<slug>_lamps): a six-sided teardrop whose foot sinks 0.1 m into its bowl; the
+    tip stands z + 2.2 a."""
+    ngon(k.E, 6, x, y, z - 0.1, z + a * 0.5, a * 0.75, a, C['lamp'], top=False)
+    cone(k.E, 6, x, y, z + a * 0.5, a, z + a * 2.2, C['lamp'])
+
+
+def tripod(k, x, y, z, h=2.0, bowl=0.4, splay=0.42, yaw=0.0):
+    """A bronze tripod lychnos lamp (the outer-port Mediterranean noun, never a toro): three splayed bronze legs, a
+    shallow hexagonal phiale and its oil flame. Stands on z (feet within `splay` of (x, y)); the tip reaches
+    z + h + 1.32 bowl."""
+    S = k.S
+    zb = z + h - 0.3
+    for j in range(3):
+        a = yaw + math.pi / 2 + TAU * j / 3
+        d = Vector((math.cos(a), math.sin(a), 0))
+        rod(S, Vector((x, y, z)) + d * splay, Vector((x, y, zb + 0.08)) + d * bowl * 0.5, 0.075, C['bronze'], 3,
+            r2=0.05, smooth=False, pat=PT['metal'])
+    ngon(S, 6, x, y, zb, z + h, bowl * 0.3, bowl, C['bronze'], PT['metal'], top=True)
+    flame(k, x, y, z + h, bowl * 0.6)
+
+
+def hanging_lamp(k, x, y, z, s=0.2, hang=None):
+    """A small hung bronze lantern: square warm glass (hb_emissive) under a pyramidal bronze hood, on a bronze rod from
+    `hang` (a wall or arch point)."""
+    ngon(k.E, 4, x, y, z - s, z + s * 0.9, s * 0.7, s * 0.85, C['lamp'], top=False, bot=True)
+    pyramid(k.S, x, y, z + s * 0.9, z + s * 1.7, s * 1.15, s * 1.15, C['bronze'], PT['metal'])
+    if hang is not None:
+        rod(k.S, hang, (x, y, z + s * 1.55), 0.04, C['bronze_dark'], 3, smooth=False, pat=PT['metal'])
+
+
+def dentils(S, a, b, z0, z1, n, out, depth=0.18, col=None, fill=0.55, under=False):
+    """A dentil course of n teeth along the wall line a -> b (z0..z1), standing `depth` proud toward `out`: front faces
+    and tops (or soffits when `under` a corona that hides the tops)."""
+    a, b, out = Vector((a[0], a[1], z0)), Vector((b[0], b[1], z0)), Vector(out).normalized()
+    col = col or C['lime_lit']
+    step = (b - a) / n
+    h = UP * (z1 - z0)
+    for i in range(n):
+        p0 = a + step * (i + (1 - fill) / 2)
+        p1 = p0 + step * fill
+        f0, f1 = p0 + out * depth, p1 + out * depth
+        poly(S, [f0, f1, f1 + h, f0 + h], col, PT['plain'], out=out)
+        if under:
+            poly(S, [p0, p1, f1, f0], col, PT['plain'], out=-UP)
+        else:
+            poly(S, [p0 + h, p1 + h, f1 + h, f0 + h], col, PT['plain'], out=UP)
+
+
+def annulus(S, n, cx, cy, z, a_in, a_out, col, pat=PT['plain']):
+    """A flat upward-facing n-gon ring (an inlay, a deck)."""
+    strip(S, ring_pts(n, cx, cy, z, a_out), ring_pts(n, cx, cy, z, a_in), col, pat)
+
+
+def hoop(S, centre, u, v, r, t0, t1, n, rr, col, pat=PT['metal'], segs=4):
+    """A bronze tube of radius rr along the arc centre + r (u cos t + v sin t), t0..t1 in n steps (a meridian ring)."""
+    centre, u, v = Vector(centre), Vector(u).normalized(), Vector(v).normalized()
+    N = u.cross(v).normalized()
+    rings, axis = [], []
+    for i in range(n + 1):
+        t = t0 + (t1 - t0) * i / n
+        rad = u * math.cos(t) + v * math.sin(t)
+        axis.append(centre + rad * r)
+        rings.append([centre + rad * r + rr * (N * math.cos(TAU * j / segs) + rad * math.sin(TAU * j / segs))
+                      for j in range(segs)])
+    for i in range(n):
+        mid = (axis[i] + axis[i + 1]) / 2
+        for j in range(segs):
+            q = [rings[i][j], rings[i][(j + 1) % segs], rings[i + 1][(j + 1) % segs], rings[i + 1][j]]
+            poly(S, q, col, pat, out=sum(q, Vector()) / 4 - mid)
+
+
+def doric(S, x, y, z0, z1, a, col, cap):
+    """A Hellenistic Doric column (no base): a tapering hexagonal shaft, a flared echinus and a square abacus."""
+    ngon(S, 6, x, y, z0, z1 - 0.34, a, a * 0.84, col, PT['plain'], top=False, smooth=True)
+    ngon(S, 6, x, y, z1 - 0.34, z1 - 0.16, a * 0.84, a * 1.3, cap, PT['plain'], top=False)
+    w = a * 1.42
+    box(S, x - w, y - w, z1 - 0.16, x + w, y + w, z1, cap, PT['plain'])
+
+
+def balcony(S, n, cx, cy, z, a_in, a_out, rail=0.75, struts=()):
+    """A cantilevered cedar gallery ring: plank deck, a dark fascia, a two-faced weathered-timber balustrade band and
+    raking struts (at the given angles) back to the wall."""
+    annulus(S, n, cx, cy, z, a_in, a_out, C['timber'], PT['boards'])
+    strip(S, ring_pts(n, cx, cy, z - 0.22, a_out), ring_pts(n, cx, cy, z, a_out), C['cedar_dark'], PT['boards'])
+    r = a_out - 0.06
+    lo, hi = ring_pts(n, cx, cy, z, r), ring_pts(n, cx, cy, z + rail, r)
+    strip(S, lo, hi, C['timber'], PT['boards'])
+    strip(S, hi, lo, C['cedar'], PT['boards'])
+    for ang in struts:
+        d = Vector((math.cos(ang), math.sin(ang), 0))
+        rod(S, Vector((cx, cy, z - 1.1)) + d * (a_in + 0.05), Vector((cx, cy, z - 0.2)) + d * (a_out - 0.3), 0.07,
+            C['cedar_dark'], 3, smooth=False)
+
+
 class Kit:
     def __init__(s, seed):
         s.S, s.W, s.E = MB(seed), MB(seed + 1), MB(seed + 2)
@@ -438,6 +566,25 @@ def build_tron(k):
     for sx in (-1, 1):
         lantern(k, sx * 3.25, -5.45, 7.0, 0.32, wall=(sx * 3.25, -4.6, 7.9))
         lantern(k, sx * 1.6, -2.6, 13.2, 0.26, wall=(sx * 1.6, -2.6, 15.1))
+    # P4-06: a bronze lantern hung in each of the six recessed arcade bays of the vaulted gallery (tron_lamps)
+    for sy in (-1, 1):
+        for u in (-2.2, 0.0, 2.2):
+            hanging_lamp(k, u, sy * (Y + 0.34), 17.15, 0.2, hang=(u, sy * (Y + 0.02), 18.55))
+    # limestone dentil courses under each pylon's cavetto cornice (sea, outer and landward faces) and the gallery's
+    for sx in (-1, 1):
+        cx = sx * 6.6
+        hx, hy = half(22.62)
+        dentils(S, (cx - hx, -hy), (cx + hx, -hy), 22.62, 22.97, 9, (0, -1, 0))
+        dentils(S, (cx + hx, hy), (cx - hx, hy), 22.62, 22.97, 9, (0, 1, 0))
+        dentils(S, (cx + sx * hx, -hy), (cx + sx * hx, hy), 22.62, 22.97, 11, (sx, 0, 0))
+    for sy in (-1, 1):
+        dentils(S, (-3.3, sy * Y), (3.3, sy * Y), 19.7, 20.0, 8, (0, sy, 0), depth=0.22, under=True)
+    # the gate stair (a limestone half step) and its twin bronze tripod braziers on ashlar cheek blocks
+    box(S, -2.9, -7.75, 0.5, 2.9, -7.4, 0.75, C['lime_lit'], PT['ashlar'])
+    for sx in (-1, 1):
+        x = sx * 3.4
+        box(S, x - 0.45, -7.4, 1.0, x + 0.45, -6.5, 1.75, C['lime_shade'], PT['ashlar'])
+        tripod(k, x, -6.95, 1.75, h=1.55, bowl=0.55, splay=0.4)
 
 
 # ------------------------------------------------------------------ 2. solana: Rhodes Mandraki Windmills [26, 12] 24 m
@@ -448,8 +595,14 @@ def build_solana(k):
     S = k.S
     box(S, -13, -6, 0, 13, 6, 1.2, C['sandstone_dark'], PT['ashlar'])
     box(S, -12.4, -5.4, 1.2, 12.4, 5.4, 2.4, C['sandstone'], PT['ashlar'])
-    box(S, -12.5, -5.5, 2.4, 12.5, -4.9, 2.62, C['lime_lit'], PT['plain'])
-    for i, (mx, top, cone, fin) in enumerate(((-9.0, 14.6, 18.4, 19.0), (0.0, 19.2, 23.4, 24.0), (9.0, 14.6, 18.4, 19.0))):
+    # P4-06 the raised ashlar terrace kerb: honey-sandstone kerb runs under a limestone coping, the sea run open on the
+    # central axis (the seaward sightline), the flanks stopping short of the twin harbour columns' bases
+    for x0, y0, x1, y1 in ((-11.1, -5.5, -1.4, -4.95), (1.4, -5.5, 11.1, -4.95), (-12.4, 4.95, 12.4, 5.5),
+                           (-12.4, -3.7, -11.95, 4.95), (11.95, -3.7, 12.4, 4.95)):
+        box(S, x0, y0, 2.4, x1, y1, 2.88, C['sandstone_dark'], PT['ashlar'])
+        box(S, x0 - 0.06, y0 - 0.06, 2.88, x1 + 0.06, y1 + 0.06, 3.0, C['lime_lit'], PT['plain'])
+    for i, (mx, top, cone, fin, zb) in enumerate(((-9.0, 14.6, 18.4, 19.0, 7.4), (0.0, 19.2, 23.4, 24.0, 9.8),
+                                                   (9.0, 14.6, 18.4, 19.0, 7.4))):
         my, n = 1.2, 16
         a = lambda z: 3.0 + (2.6 - 3.0) * (z - 2.4) / (top - 2.4)
         ngon(S, n, mx, my, 2.4, (2.4 + top) / 2, 3.0, a((2.4 + top) / 2), C['sandstone'], PT['ashlar'], top=False, smooth=True)
@@ -460,12 +613,20 @@ def build_solana(k):
         lathe(S, n, mx, my, [(2.98, top + 0.35), (2.2, top + 0.35 + (cone - top) * 0.38), (1.1, cone - 0.9), (0.0, cone)],
               C['roof_slate'], PT['slate'], smooth=True)
         rod(S, (mx, my, cone - 0.4), (mx, my, fin), 0.13, C['cedar'], 6, cap=True, smooth=False)
-        # door and small deep windows (dark openings) on the sea face, one each side
+        # the cedar door on the sea face and a bronze bracket lantern over it (solana_lamps), clear under the balcony
         opening(S, (mx, my - a(3.8) - 0.06, 3.8), (0, -1, 0), 0.6, 1.3, 0.5, col=C['cedar_dark'], kind='panel', pat=PT['boards'])
-        for zw in ((top + 2.4) * 0.48, top - 3.2):
-            opening(S, (mx, my - a(zw) - 0.06, zw), (0, -1, 0), 0.32, 0.45, 0.25, col=C['void'], kind='panel')
+        lantern(k, mx, my - a(6.15) - 0.55, 6.15, 0.28, wall=(mx, my - a(6.65) + 0.05, 6.65))
+        # P4-06 lit windows (solana_windows): balcony doors to the sea and both flanks, an upper sea window with a
+        # limestone sill and a landward window - every one below the wheel's swept disc or behind it on the wall
+        zd = zb + 1.0
+        window(k, (mx, my - a(zd), zd), (0, -1, 0), 0.42, 0.72, 0.3, sill=False, frame=C['lime_lit'])
         for sx in (-1, 1):
-            opening(S, (mx + sx * (a(8.0) + 0.06), my, 8.0), (sx, 0, 0), 0.3, 0.45, 0.25, col=C['void'], kind='panel')
+            window(k, (mx + sx * a(zd), my, zd), (sx, 0, 0), 0.38, 0.68, 0.28, sill=False, frame=C['lime_lit'])
+        window(k, (mx, my - a(top - 3.2), top - 3.2), (0, -1, 0), 0.32, 0.45, 0.25, frame=C['lime_lit'])
+        zl = (zb + top) / 2 + 0.6
+        window(k, (mx, my + a(zl), zl), (0, 1, 0), 0.32, 0.5, 0.25, sill=False, frame=C['lime_lit'])
+        # the cantilevered cedar balcony ring (its rail stays under the wheel's swept disc)
+        balcony(S, 12, mx, my, zb, a(zb) - 0.1, a(zb) + 1.0, struts=[math.radians(d) for d in (-45, -135, 0, 180, 60, 120)])
         # the horizontal timber shaft out of the cap, toward the sea (+Z glTF = Blender -y)
         hz = top - 1.3
         hy = my - a(hz) - 0.95
@@ -479,6 +640,9 @@ def build_solana(k):
         column(S, x, y, 3.0, 11.4, 0.48, 0.4, C['lime'], cap=C['lime_lit'])
         ngon(S, 8, x, y, 11.4, 11.8, 0.5, 0.36, C['bronze'], PT['metal'])
         lathe(S, 8, x, y, [(0.0, 11.8), (0.32, 12.05), (0.3, 12.35), (0.0, 12.6)], C['gilt'], PT['metal'])
+    # P4-06 bronze tripod lychnos lamps: the two landward terrace corners and the two sea bays between the mills
+    for x, y, yaw in ((-11.4, 4.4, math.pi), (11.4, 4.4, math.pi), (-4.5, -4.3, 0.0), (4.5, -4.3, 0.0)):
+        tripod(k, x, y, 2.4, h=1.9, bowl=0.38, yaw=yaw)
 
 
 def build_wheel(i, hub):
@@ -542,6 +706,8 @@ def cube(k, x0, y0, x1, y1, z1, rows=(), doors=(), shutters=True, loggia=False, 
         for i in range(4):
             xc = x0 + 0.6 + (w - 1.2) * i / 3
             box(S, xc - 0.22, y0 - 0.3, zl - 1.5, xc + 0.22, y0, zl + 1.6, C['white'], PT['render'])
+            # P4-06 a crisp moulded capital on each loggia pier
+            box(S, xc - 0.34, y0 - 0.42, zl + 1.36, xc + 0.34, y0, zl + 1.6, C['white_shade'], PT['plain'], skip=('+y',))
 
 
 def build_base(k):
@@ -586,6 +752,15 @@ def build_base(k):
     ngon(S, 8, cx, cy, zt - 0.05, zt + 0.9, 0.62, 0.55, C['gilt'], PT['metal'], top=False)
     lathe(S, 8, cx, cy, [(0.72, zt + 0.9), (0.55, zt + 1.05), (0.0, zt + 1.6)], C['gilt'], PT['metal'])
     rod(S, (cx, cy, zt + 1.4), (cx, cy, 30.0), 0.08, C['gilt'], 6, cap=True, smooth=False, pat=PT['metal'])
+    # P4-06 whitewashed roof-terrace parapets on the three sea cubes (the east run stops short of the stair head)
+    for x0, y0, x1, y1 in ((-11.62, -6.62, -4.38, -6.32), (-11.62, -6.32, -11.32, -1.12), (-4.68, -6.32, -4.38, -1.12)):
+        box(S, x0, y0, 7.28, x1, y1, 7.72, C['white'], PT['render'])
+    box(S, -4.5, -6.62, 5.78, 3.0, -6.32, 6.2, C['white'], PT['render'])
+    for x0, y0, x1, y1 in ((2.88, -6.62, 9.3, -6.32), (2.88, -6.32, 3.18, -1.62)):
+        box(S, x0, y0, 8.28, x1, y1, 8.72, C['white'], PT['render'])
+    # bronze tripod lychnos lamps: the sea-terrace ends and the loggia cube's roof terrace
+    for x, y, z in ((-11.2, -7.6, 2.0), (11.2, -7.6, 2.0), (-3.7, -5.6, 5.78), (2.2, -5.6, 5.78)):
+        tripod(k, x, y, z, h=1.8, bowl=0.36)
 
 
 # ------------------------------------------------------------------ 4. arbitrum: Canopus Signal Belvedere [18, 16] 32 m
@@ -637,6 +812,14 @@ def build_arbitrum(k):
         for j in range(12):
             rod(S, pts[j], pts[(j + 1) % 12], 0.05, C['gilt'], 3, smooth=False, pat=PT['metal'])
     lathe(S, 8, cx, cy, [(0.0, zc - 0.28), (0.26, zc - 0.12), (0.26, zc + 0.12), (0.0, zc + 0.28)], C['gilt'], PT['metal'])
+    # P4-06 a dentil course of marble teeth on the Bengara frieze, under the cornice slab (sea face and both flanks)
+    dentils(S, (-7.05, -6.35), (7.05, -6.35), 9.92, 10.2, 16, (0, -1, 0), depth=0.2, col=C['marble_lit'], under=True)
+    for sx in (-1, 1):
+        dentils(S, (sx * 7.05, -6.35), (sx * 7.05, 6.25), 9.92, 10.2, 14, (sx, 0, 0), depth=0.2, col=C['marble_lit'],
+                under=True)
+    # bronze tripod lychnos lamps on the four corners of the upper marble tier
+    for x, y, yaw in ((-7.3, -6.35, 0.0), (7.3, -6.35, 0.0), (-7.3, 6.3, math.pi), (7.3, 6.3, math.pi)):
+        tripod(k, x, y, 2.4, h=1.9, bowl=0.38, yaw=yaw)
 
 
 # ------------------------------------------------------------------ 5. bsc: Zakros Minoan Palace [32, 16] 28 m
@@ -700,6 +883,20 @@ def build_bsc(k):
     box(S, -2.9, -2.9, 25.2, 2.9, 2.9, 25.9, C['ochre_dark'], PT['ashlar'], skip=())
     box(S, -2.95, -2.95, 25.35, 2.95, 2.95, 25.75, C['minoan'], PT['plain'], skip=())
     horns(S, 0.0, 0.0, 25.9, 1.0, top=28.0)
+    # P4-06 the Minoan disc frieze: limestone beam-end discs along the red entablature bands of both stoa wings and the
+    # throne pavilion's porch
+    def discs(x0, x1, y, n, r=0.2, z=9.85):
+        for i in range(n):
+            xc = x0 + (x1 - x0) * (i + 0.5) / n
+            poly(S, [(xc + r * math.cos(TAU * j / 6), y, z + r * math.sin(TAU * j / 6)) for j in range(6)], C['lime_lit'],
+                 PT['plain'], out=(0, -1, 0))
+    for sx in (-1, 1):
+        xa, xb = sorted((sx * 5.2, sx * 15.0))
+        discs(xa - 0.2, xb + 0.2, -6.69, 9)
+    discs(-3.2, 3.2, -7.79, 5)
+    # bronze tripod lychnos lamps on the four corners of the upper ochre terrace
+    for x, y, yaw in ((-14.85, -6.9, 0.0), (14.85, -6.9, 0.0), (-14.85, 6.95, math.pi), (14.85, 6.95, math.pi)):
+        tripod(k, x, y, 2.0, h=1.9, bowl=0.38, yaw=yaw)
 
 
 # ------------------------------------------------------------------ 6. polygon: Samothrace Rose-Granite Obelisk [16, 16] 34 m
@@ -742,6 +939,41 @@ def build_polygon(k):
             box(S, x - 0.5, y - 0.5, 8.0, x + 0.5, y + 0.5, 8.3, C['rose'], PT['plain'], skip=())
             ngon(k.S, 8, x, y, 8.3, 8.75, 0.25, 0.45, C['bronze'], PT['metal'])
             lathe(k.E, 6, x, y, [(0.34, 8.7), (0.26, 9.0), (0.0, 9.5)], C['lamp'], PT['plain'], smooth=False)
+    # P4-06 the Hellenistic colonnade plinth: a marble Doric peristyle on the lower step at the eight drum corners, a
+    # shaded recessed portico on the seven landward faces behind it, and an architrave carried round those seven faces;
+    # the seaward bay stays open on the galley prow, framed by the two front-corner columns
+    corner = lambda j: -math.pi / 2 + math.pi / 8 + TAU * j / 8     # ring_pts corners: 7 and 0 flank the prow face
+    for j in range(8):
+        doric(S, 6.95 * math.cos(corner(j)), 6.95 * math.sin(corner(j)), 0.6, 4.55, 0.3, C['lime'], C['lime_lit'])
+    apo = lambda z: 6.3 + (5.8 - 6.3) * (z - 0.6) / 4.0              # the battered drum's apothem at z
+    for j in range(7):
+        lo, hi = ring_pts(8, 0, 0, 0.95, apo(0.95) + 0.03), ring_pts(8, 0, 0, 4.3, apo(4.3) + 0.03)
+        pts = [lo[j].lerp(lo[j + 1], 0.12), lo[j].lerp(lo[j + 1], 0.88), hi[j].lerp(hi[j + 1], 0.88),
+               hi[j].lerp(hi[j + 1], 0.12)]
+        mid = sum(pts, Vector()) / 4
+        poly(S, pts, C['portico'], PT['plain'], out=(mid.x, mid.y, 0))
+    O0, O1 = ring_pts(8, 0, 0, 4.55, 6.85), ring_pts(8, 0, 0, 5.0, 6.85)
+    I0, I1 = ring_pts(8, 0, 0, 4.55, 5.8), ring_pts(8, 0, 0, 5.0, 5.8)
+    for j in range(7):
+        rad = (O0[j] + O0[j + 1]) / 2 - Vector((0, 0, 4.55))
+        poly(S, [O0[j], O0[j + 1], O1[j + 1], O1[j]], C['lime_lit'], PT['plain'], out=rad)
+        poly(S, [O1[j], O1[j + 1], I1[j + 1], I1[j]], C['lime'], PT['plain'], out=UP)
+        poly(S, [I0[j], I0[j + 1], O0[j + 1], O0[j]], C['lime_shade'], PT['plain'], out=-UP)
+    for c, d in ((0, 1), (7, 6)):   # the architrave's two ends, facing into the open prow bay
+        poly(S, [I0[c], O0[c], O1[c], I1[c]], C['lime_lit'], PT['plain'], out=O0[c] - O0[d])
+    # bronze meridian rings: an upright meridian arch over the forecastle framing the prow, and an inlaid meridian
+    # ring with its meridian line on the deck round the obelisk's plinth (the obelisk as gnomon)
+    hoop(S, (0, -6.4, 4.85), (1, 0, 0), (0, 0, 1), 1.7, 0.0, math.pi, 10, 0.09, C['bronze'])
+    annulus(S, 16, 0, 0, 5.012, 3.92, 4.16, C['bronze'], PT['metal'])
+    for y0, y1 in ((-5.55, -2.72), (2.72, 5.9)):
+        poly(S, [(-0.09, y0, 5.012), (0.09, y0, 5.012), (0.09, y1, 5.012), (-0.09, y1, 5.012)], C['bronze'], PT['metal'],
+             out=UP)
+    # two rose-granite torch-altars on the plaza flanking the prow, each crowned by a bronze tripod lychnos
+    for sx in (-1, 1):
+        x, y = sx * 4.35, -7.0
+        box(S, x - 0.45, y - 0.45, 0.0, x + 0.45, y + 0.45, 1.0, C['rose_dark'], PT['ashlar'])
+        box(S, x - 0.55, y - 0.55, 1.0, x + 0.55, y + 0.55, 1.14, C['rose'], PT['plain'])
+        tripod(k, x, y, 1.14, h=1.45, bowl=0.42, splay=0.4)
 
 
 # ------------------------------------------------------------------ 7. hyperliquid: Ortygia Basalt Observatory Drum [20, 18] 26 m
@@ -800,6 +1032,17 @@ def build_hyperliquid(k):
     zt = prof[-1][1]
     ngon(S, 8, 0, cy, zt - 0.05, zt + 0.7, 0.62, 0.55, C['bronze'], PT['metal'])
     rod(S, (0, cy, zt + 0.6), (0, cy, 26.0), 0.09, C['gilt'], 6, cap=True, smooth=False, pat=PT['metal'])
+    # P4-06 limestone dentils under the drum cornice on its five seaward faces
+    for j in (-2, -1, 0, 1, 2):
+        th = -math.pi / 2 + j * TAU / 8
+        n = Vector((math.cos(th), math.sin(th), 0))
+        t = Vector((-n.y, n.x, 0))
+        c = Vector((0, cy, 0)) + n * 4.855
+        hw = 4.855 * math.tan(math.pi / 8) * 0.86
+        dentils(S, c - t * hw, c + t * hw, 16.08, 16.4, 6, n, depth=0.18, col=C['hl_lime'], under=True)
+    # bronze tripod lychnos lamps along the cantilevered sea deck
+    for x in (-7.9, -3.6, 3.6, 7.9):
+        tripod(k, x, -7.4, 6.0, h=1.9, bowl=0.38)
 
 
 BUILD = dict(tron=build_tron, solana=build_solana, base=build_base, arbitrum=build_arbitrum, bsc=build_bsc,
@@ -822,6 +1065,9 @@ def export_materials():
             p.inputs['Roughness'].default_value = 0.8
             if nm == 'hb_emissive':
                 p.inputs['Base Color'].default_value = (*C['lamp'], 1.0)
+                # emissiveFactor = the lantern gold (strength 1: no KHR_materials_emissive_strength)
+                p.inputs['Emission Color' if 'Emission Color' in p.inputs else 'Emission'].default_value = (*lin(LAMP_EMISSIVE), 1.0)
+                p.inputs['Emission Strength'].default_value = 1.0
             elif nm == 'hb_window':
                 p.inputs['Base Color'].default_value = (*lin('#2A3A4C'), 1.0)
         m.use_backface_culling = True
@@ -905,6 +1151,14 @@ def verify_glb(slug, path):
     assert 'EXT_meshopt_compression' in g.get('extensionsUsed', []), f'{slug}: not meshopt-compressed'
     tris = sum(g['accessors'][p['indices']]['count'] // 3 for m in g['meshes'] for p in m['primitives'])
     assert tris <= TRI_CEILING
+    gold = lin(LAMP_EMISSIVE)
+    for m in g.get('materials', []):
+        ef = m.get('emissiveFactor', [0, 0, 0])
+        if m.get('name') == 'hb_emissive':
+            assert all(abs(a - b) <= 1e-3 for a, b in zip(ef, gold)), f'{slug}: hb_emissive emissiveFactor {ef} != {LAMP_EMISSIVE}'
+            assert 'KHR_materials_emissive_strength' not in m.get('extensions', {}), f'{slug}: emissive strength'
+        else:
+            assert not any(ef), f'{slug}: {m.get("name")} carries an emissiveFactor {ef}'
     if slug == 'solana':
         for n in g['nodes']:
             if n.get('name', '').startswith('windmill_sail_') and not n['name'].endswith('_wheel'):
@@ -942,10 +1196,11 @@ def export(slug, root):
     r = subprocess.run(['node', 'scripts/harbour/meshopt.mjs', raw, out, 'high'], capture_output=True, text=True,
                        timeout=600, cwd=ROOT)
     assert r.returncode == 0, f'meshopt failed: {r.stderr[-800:]}'
-    with open(out + '.gz', 'wb') as fh:
-        subprocess.run(['gzip', '-9', '-n', '-c', out], stdout=fh, check=True)
+    if not NO_GZ:
+        with open(out + '.gz', 'wb') as fh:
+            subprocess.run(['gzip', '-9', '-n', '-c', out], stdout=fh, check=True)
     rep = verify_glb(slug, out)
-    rep.update(bytes_gz=os.path.getsize(out + '.gz'), kb_raw=round(os.path.getsize(raw) / 1024, 1))
+    rep.update(bytes_gz=None if NO_GZ else os.path.getsize(out + '.gz'), kb_raw=round(os.path.getsize(raw) / 1024, 1))
     return rep
 
 
