@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import type { HarbourModel } from "../model/types";
-import { scarletSafe } from "../fleet/livery";
+import type { Freshness, HarbourModel } from "../model/types";
+import { mineralPigment, scarletSafe } from "../fleet/livery";
 import { money } from "./format";
 import { useStore, useUISlice } from "./hooks";
 import { archipelagoIslands, CHAIN_COLOR, islandChainAt, placeName } from "./places";
@@ -39,14 +39,36 @@ export function nextPort(model: HarbourModel | null, chain: string, dir: 1 | -1 
   return ports[j].chain;
 }
 
-/** A chain's crest pigment on the chart: its house colour through the One Scarlet firewall (Tron prints red ochre). */
-export const crestInk = (chain: string): string => { const c = CHAIN_COLOR[chain]; return c ? scarletSafe(c) : "var(--fill-chain)"; };
+const CREST = new Map<string, string>();
+/**
+ * A chain's crest pigment on the chart (P3-07, D3=A): its house colour through the One Scarlet firewall, then the
+ * fleet's mineral pigment envelope (OKLCH hue kept, chroma capped, lightness banded), so the rail's pips print as muted
+ * woodblock roundels, never full-saturation brand swatches (Tron prints red ochre). Memoised: one per house colour.
+ */
+export const crestInk = (chain: string): string => {
+  const c = CHAIN_COLOR[chain];
+  if (!c) return "var(--fill-chain)";
+  let ink = CREST.get(c);
+  if (!ink) CREST.set(c, ink = mineralPigment(scarletSafe(c)));
+  return ink;
+};
 
 /** The short chart name a port wears on the rail ("Hyperliquid L1" → "Hyperliquid"). */
 export const shortPort = (chain: string): string => chain.replace(/ L1$/, "");
 
-/** "Ethereum harbour · $128B · 42 vessels": a port's whole name for assistive tech and titles. */
-export const portLabel = (p: Port): string => `${p.chain} harbour · ${money(p.supplyUsd)} · ${p.visitors} ${p.visitors === 1 ? "vessel" : "vessels"}`;
+/** The register's three-letter port codes, in portolan order (an unknown harbour takes its first three letters). */
+export const PORT_CODES: Readonly<Record<string, string>> = {
+  Polygon: "POL", Arbitrum: "ARB", Base: "BAS", Ethereum: "ETH", Solana: "SOL", BSC: "BSC", Tron: "TRX", "Hyperliquid L1": "HPL",
+};
+export const portCode = (chain: string): string => PORT_CODES[chain] ?? shortPort(chain).replace(/[^a-z0-9]/gi, "").slice(0, 3).toUpperCase();
+
+/**
+ * "Ethereum harbour · $128B · 42 vessels": a port's whole name for assistive tech and titles. With the supply reading's
+ * freshness (the strip passes it) the name ends "· supply current" or "· supply stale", so the figure is never read as
+ * current when it is not.
+ */
+export const portLabel = (p: Port, supply?: Freshness): string =>
+  `${p.chain} harbour · ${money(p.supplyUsd)} · ${p.visitors} ${p.visitors === 1 ? "vessel" : "vessels"}${supply ? ` · supply ${supply}` : ""}`;
 
 /** v3 civic set-pieces: an island (or the arch) the panels name, with their own folio card. */
 export const SET_PIECES: Record<string, { name: string; island?: string }> = {
@@ -118,9 +140,10 @@ function useCrumbs(store: HarbourUIStore): Crumb[] {
 }
 
 /**
- * The Archipelago Portolan Strip (bottom-left): an engraved chart rail of the eight chain islands in their geographic
- * arc, each a crest pip and a hairline tick proportional to its reported supply, then the civic marks (Pharos ·
- * Shoals · Wreck Cove). At rest a 30 px rail (`Ports · 8` and the pips); hover, focus or the toggle unrolls the names;
+ * The Archipelago Portolan Strip (bottom-left): an engraved port register of the eight chain islands in their
+ * geographic arc, each a mineral crest pip, its three-letter code and a hairline tick proportional to its reported
+ * supply (dashed in the stale ink while the supply reading is not current, as each port's name says), then the civic
+ * marks (Pharos · Shoals · Wreck Cove). At rest a slim rail (the pips and codes); hover, focus or the toggle unrolls the names;
  * one press selects the port and glides there. Compact windows (≤ 960 px) fold it to a single `Ports · 8` button
  * whose sheet opens upward, clear of the sun and the Pharos. Over it, a quiet Focus Breadcrumb
  * (`Archipelago › Solana › USDC`). v3 only: an older harbour has no archipelago to chart.
@@ -146,6 +169,8 @@ export function PortolanStrip() {
   const max = Math.max(...ports.map((p) => p.supplyUsd), 1);
   const go = (hit: PickHit) => { setOpen(false); selectPlace(store, hit); };
   const current = selected?.kind === "harbour" ? selected.id : null;
+  // the ports' supply comes from the stablecoin register (model/build.ts byChainSupply): its freshness is theirs
+  const supply: Freshness = model?.truth.stablecoins?.state ?? "unavailable";
   return (
     <nav ref={root} className="hb-portolan" aria-label="Archipelago ports" data-open={open}
       onKeyDown={(e) => { if (e.key === "Escape" && open) { e.preventDefault(); setOpen(false); toggle.current?.focus({ preventScroll: true }); } }}>
@@ -162,10 +187,12 @@ export function PortolanStrip() {
         <ol className="hb-portolan-ports" id={listId}>
           {ports.map((p) => (
             <li key={p.chain}>
-              <button type="button" className="hb-port" aria-label={portLabel(p)} title={portLabel(p)} aria-current={current === p.chain ? "location" : undefined}
+              <button type="button" className="hb-port" aria-label={portLabel(p, supply)} title={portLabel(p, supply)} aria-current={current === p.chain ? "location" : undefined}
                 onClick={() => go({ kind: "harbour", id: p.chain })}
                 style={{ "--crest": crestInk(p.chain), "--k": Math.sqrt(p.supplyUsd / max).toFixed(3) } as CSSProperties}>
-                <i className="hb-port-pip" aria-hidden="true" /><span className="hb-port-name">{shortPort(p.chain)}</span><i className="hb-port-tick" aria-hidden="true" />
+                <i className="hb-port-pip" aria-hidden="true" /><span className="hb-port-code hb-sc" aria-hidden="true">{portCode(p.chain)}</span>
+                <span className="hb-port-name">{shortPort(p.chain)}</span>
+                <i className={supply === "current" ? "hb-port-tick" : "hb-port-tick hb-port-stale"} aria-hidden="true" />
               </button>
             </li>
           ))}

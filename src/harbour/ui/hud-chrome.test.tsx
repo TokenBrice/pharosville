@@ -76,11 +76,25 @@ describe("the Portolan Strip", () => {
     expect(goToView).toHaveBeenCalledWith("atlas");
   });
 
-  it("keeps the largest collapsed supply tick 2 px clear of the 24 px rail's inner edge", () => {
-    const m = /\.hb-portolan:not\(:hover, :focus-within, \[data-open="true"\]\) \.hb-port-tick \{ position: absolute; left: (\d+)px; width: calc\((\d+)px \+ var\(--k, 0\) \* (\d+)px\);/.exec(css);
+  it("engraves the largest collapsed supply tick as a 1 px rule under the port's code, never past the narrowest code", () => {
+    const m = /\.hb-portolan:not\(:hover, :focus-within, \[data-open="true"\]\) \.hb-port-tick \{ position: absolute; left: (\d+)px; bottom: \d+px; height: 1px; width: calc\((\d+)px \+ var\(--k, 0\) \* (\d+)px\);/.exec(css);
     expect(m).toBeTruthy();
     const [left, base, span] = m!.slice(1).map(Number);
-    expect(css).toContain('.hb-portolan:not(:hover, :focus-within, [data-open="true"]) .hb-port { width: 24px; }');
-    expect(left + base + span).toBeLessThanOrEqual(22); // --k = 1, the largest harbour
+    // the code starts after the 4 px pad, the 9 px pip and the 8 px gap; three tracked 11.5 px capitals run ≥ 24 px
+    const port = /\.hb-port \{[^}]*gap: (\d+)px;[^}]*padding: 0 \d+px 0 (\d+)px;/.exec(css)!, pip = /\.hb-port-pip \{[^}]*width: (\d+)px;/.exec(css)!;
+    expect(left).toBe(Number(port[2]) + Number(pip[1]) + Number(port[1]));
+    expect(base + span).toBeLessThanOrEqual(24); // --k = 1, the largest harbour
+    // the names unroll in the codes' place; a stale supply's tick is a dashed rule in the stale mark
+    expect(css).toContain('.hb-portolan:is(:hover, :focus-within, [data-open="true"]) .hb-port-code { display: none; }');
+    expect(css).toMatch(/\.hb-port-stale \{[^}]*border-top: 1px dashed var\(--stale\);/);
+  });
+
+  it("gives every neat sheet the double neatline and four registration marks, and never the collapsed rail", () => {
+    expect(css).toMatch(/\.hb-paper\.hb-neat::before \{[^}]*inset: 4px;[^}]*box-shadow: inset 0 0 0 2\.5px var\(--paper\), inset 0 0 0 3px var\(--neat\);/);
+    expect(css).toMatch(/\.hb-paper\.hb-neat::after \{[^}]*background-size: 9px 1px, 1px 9px, 9px 1px, 1px 9px, 9px 1px, 1px 9px, 9px 1px, 1px 9px;/);
+    expect(css).not.toContain(".hb-panel.hb-neat");
+    const strip = readFileSync(resolve(process.cwd(), "src/harbour/ui/PortolanStrip.tsx"), "utf8");
+    expect(strip).toContain('className="hb-portolan-rail hb-paper"');
+    expect(strip).not.toMatch(/hb-portolan-rail[^"]*hb-neat/);
   });
 });

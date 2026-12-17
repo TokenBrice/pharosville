@@ -41,6 +41,7 @@ it("opens a native modal immediately, blocks duplicates, focuses Save and revoke
   fireEvent.click(opener);
   expect(screen.getByRole("status").textContent).toBe("Pulling a print…");
   expect(screen.getByRole("heading", { name: "Pull a Print" })).toBeTruthy();
+  expect(screen.getByRole("dialog").className).toBe("hb-postcard hb-paper hb-neat"); // the neat sheet: double neatline, registration marks
   expect((screen.getByRole("dialog") as HTMLDialogElement).open).toBe(true); await scanDialog();
   act(() => f.store.requestPostcard()); expect(capture).toHaveBeenCalledOnce();
   await act(async () => resolve(captured()));
