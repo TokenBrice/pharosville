@@ -16,6 +16,9 @@ import { FSR_VERT, FSR_EASU_FRAG, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import { FULLSCREEN_VERT } from "../ocean/gpu-bake";
 import { BeamEffect, BeamSystem, ShimmerEffect, HALO_VERT, HALO_FRAG } from "../beam/beam-system";
 import { FLAME_VERT, FLAME_FRAG, EMBER_VERT, EMBER_FRAG, GLOW_VERT, GLOW_FRAG, PLUME_VERT, PLUME_FRAG } from "../beam/fire";
+import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
+import { createInkRibbonMaterial, createInkRibbonUniforms } from "../beam/shaders/ink-ribbon";
+import { CIVIC_FLAME_VERT, FLAME_FRAG_WOODBLOCK as CIVIC_FLAME_FRAG_WOODBLOCK } from "../civic/fx";
 import { SCRUB_FRAG } from "./post";
 import { chainedKitMaterial, posedDepthMaterial } from "../life/figure-kit";
 import { CONTACT_FRAG, CONTACT_VERT } from "../world/contact-shadows";
@@ -127,6 +130,12 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     for (const [name, vertex, fragment] of [
       ["flame", FLAME_VERT, FLAME_FRAG], ["ember", EMBER_VERT, EMBER_FRAG], ["glow", GLOW_VERT, GLOW_FRAG], ["plume", PLUME_VERT, PLUME_FRAG],
     ]) raw(`beam/${name}`, vertex, fragment);
+    // P2-10 v3 sculpted hono flames: the Pharos fire (its v2 vertex stage) and the Burn / Mint fire
+    raw("woodblock/flame-pharos", FLAME_VERT, FLAME_FRAG_WOODBLOCK);
+    raw("woodblock/flame-civic", CIVIC_FLAME_VERT, CIVIC_FLAME_FRAG_WOODBLOCK);
+    // P2-09 v3 ink ribbon: ONE program for the Pharos plume and the Burn / Mint smoke (the material both sites build)
+    const ribbon = createInkRibbonMaterial(createInkRibbonUniforms(texture), "hb_wb_ink_ribbon");
+    emit("woodblock/ink-ribbon", ribbon); ribbon.dispose();
     raw("world/contact-shadows", CONTACT_VERT, CONTACT_FRAG);
     raw("post/scrub", "varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }", SCRUB_FRAG);
     const camera = new THREE.PerspectiveCamera();

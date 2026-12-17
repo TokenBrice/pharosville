@@ -15,17 +15,35 @@ import { CIVIC_BASE, type CivicManifest } from "./assemble";
  *   neutral as built.
  * Changes ease over EASE_SEC (the scaffold rises from the ground, the awning rolls); on the first reading and under
  * reduced motion they are simply there, and the treadwheel stands still. ~1k tris and 3 draws per office under works.
+ * P2-10 craft: the ashlar block hanging under the jib sways a little on its rope as the treadwheel turns (one motion
+ * channel with the wheel: still whenever the wheel is), pivoting on the rope top (the manifest's works_block origin).
  */
 const EASE_SEC = 3;
 /** The treadwheel's turn (rad/s): a walker's pace, slow. */
 const WHEEL_RATE = 0.3;
+/** The hanging block's sway on its rope (rad) and its rates against the wheel's turn: a slow ~0.1 Hz pendulum. */
+export const BLOCK_SWAY = { amp: 0.035, ampCross: 0.02, rate: 2.1, rateCross: 1.3 } as const;
 /** REVIEW #7: the kit stands a quarter larger than built (scaffold ~11 m, up past the eaves), so works read at heart. */
 const KIT_SCALE = 1.25;
 const slugOf = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
 interface CivicPlots { readonly plots?: ReadonlyMap<string, { kind: string; root: THREE.Object3D }> }
 
-interface Site { chain: string; group: THREE.Group; wheel: THREE.Object3D | null; works: number; furl: number }
+interface Site {
+  chain: string; group: THREE.Group; wheel: THREE.Object3D | null; block: THREE.Object3D | null; block0: THREE.Euler; turn: number; works: number; furl: number;
+}
+
+/** The hanging block's pendulum pose for the wheel's accumulated turn (rad): small, smooth, zero at rest. */
+export function blockSway(turn: number): { x: number; z: number } {
+  return { x: BLOCK_SWAY.ampCross * Math.sin(turn * BLOCK_SWAY.rateCross + 0.7) - BLOCK_SWAY.ampCross * Math.sin(0.7), z: BLOCK_SWAY.amp * Math.sin(turn * BLOCK_SWAY.rate) };
+}
+
+/** Re-pivot a part the material port baked in place onto its manifest origin (so it turns / swings about it). */
+function pivotOn(part: THREE.Mesh | undefined, origin: readonly number[] | undefined): void {
+  if (!part?.isMesh || !origin || part.position.lengthSq() !== 0) return;
+  part.geometry.translate(-origin[0], -origin[1], -origin[2]);
+  part.position.set(origin[0], origin[1], origin[2]);
+}
 
 export class OfficeWorksSystem implements WorldSystem {
   readonly name = "office-works";
@@ -45,13 +63,11 @@ export class OfficeWorksSystem implements WorldSystem {
       const src = (await ctx.assets.gltf(CIVIC_BASE + spec.file)).scene;
       ctx.signal?.throwIfAborted();
       getHarbourMaterials(ctx).apply(src);
-      // the wheel turns about its axle: re-pivot it on the manifest origin (the material port baked it in place)
-      const axle = spec.nodes.find((n) => n.name === "works_wheel")?.origin;
-      const w0 = src.getObjectByName("works_wheel") as THREE.Mesh | undefined;
-      if (w0?.isMesh && axle && w0.position.lengthSq() === 0) {
-        w0.geometry.translate(-axle[0], -axle[1], -axle[2]);
-        w0.position.set(axle[0], axle[1], axle[2]);
-      }
+      // the wheel turns about its axle and the block swings from its rope top: re-pivot both on their manifest origins
+      // (the material port baked them in place)
+      const origin = (name: string) => spec.nodes.find((n) => n.name === name)?.origin;
+      pivotOn(src.getObjectByName("works_wheel") as THREE.Mesh | undefined, origin("works_wheel"));
+      pivotOn(src.getObjectByName("works_block") as THREE.Mesh | undefined, origin("works_block"));
       src.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = m.name === "works_body"; m.receiveShadow = true; } });
       for (const p of plots.values()) {
         if (!p.kind.startsWith("harbour-office:")) continue;
@@ -65,7 +81,10 @@ export class OfficeWorksSystem implements WorldSystem {
         group.add(kit);
         group.visible = false;
         p.root.add(group);
-        this.sites.set(chain, { chain, group, wheel: kit.getObjectByName("works_wheel") ?? null, works: 0, furl: 0 });
+        const block = kit.getObjectByName("works_block") ?? null;
+        this.sites.set(chain, {
+          chain, group, wheel: kit.getObjectByName("works_wheel") ?? null, block, block0: block?.rotation.clone() ?? new THREE.Euler(), turn: 0, works: 0, furl: 0,
+        });
       }
       this.state = "ready";
     } catch (e) {
@@ -98,7 +117,11 @@ export class OfficeWorksSystem implements WorldSystem {
       const we = s.works * s.works * (3 - 2 * s.works);
       s.group.visible = we > 0.001;
       s.group.scale.set(KIT_SCALE, KIT_SCALE * Math.max(0.001, we), KIT_SCALE);
-      if (s.wheel && s.group.visible && !reduced) s.wheel.rotation.x += WHEEL_RATE * frame.delta;
+      if (s.wheel && s.group.visible && !reduced) {
+        s.wheel.rotation.x += WHEEL_RATE * frame.delta;
+        s.turn = (s.turn + WHEEL_RATE * frame.delta) % (Math.PI * 200);
+        if (s.block) { const sw = blockSway(s.turn); s.block.rotation.x = s.block0.x + sw.x; s.block.rotation.z = s.block0.z + sw.z; }
+      }
       identity?.furl(s.chain, s.furl * s.furl * (3 - 2 * s.furl));
     }
   }

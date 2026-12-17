@@ -1,6 +1,11 @@
 import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { WB_FINISHED_BEACON, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
+import { HONO_GLSL } from "../beam/shaders/flame";
+import {
+  createInkRibbonGeometry, createInkRibbonMaterial, createInkRibbonUniforms, INK_RIBBON_DAY_CAP, InkRibbonClock, inkRibbonTones, ribbonNightK,
+  type InkRibbonUniforms,
+} from "../beam/shaders/ink-ribbon";
 
 /**
  * Civic effects, all motion in the shaders (the CPU sets a handful of uniforms per frame):
@@ -13,7 +18,9 @@ import { WB_FINISHED_BEACON, WB_LIVED_RUNG, woodblockGlobals } from "../world/sh
  * v3 woodblock press (`woodblock` option; the v2 programs below are untouched): the flames, embers and glints print on
  * the Law 4 civic-fire rung. Every layer is a bounded (premultiplied-over / alpha) blend of a colour whose finished
  * linear Y is capped, so however the coal bed, the flame cards and the sparks stack, the composited fire never rises
- * above the cap (a convex mix of the cap and what lies behind it).
+ * above the cap (a convex mix of the cap and what lies behind it); each program also holds its cap under
+ * 0.42 × uWbLadderRef. P2-09: the v3 smoke is the shared ink ribbon (one program with the Pharos plume); P2-10: the v3
+ * flames are sculpted hono tongues (HONO_GLSL).
  */
 
 // ------------------------------------------------------------------ v3 Law 4 civic fire
@@ -29,8 +36,8 @@ export const CIVIC_FIRE_CAP = WB_LIVED_RUNG.civic * WB_FINISHED_BEACON;
 const WINDOW_Y = WB_LIVED_RUNG.window * WB_FINISHED_BEACON;
 /** v3 civic fire pigments: amber-gold firelight, every one outside the One Scarlet band (Law 3). */
 export const CIVIC_FIRE_WB = {
-  soot: "#4a3020", tip: "#e39432", body: "#f0aa48", gold: "#f6cc72", white: "#fff0c8",
-  emberHot: "#f4c26a", emberCool: "#b9803a", glint: "#f2c66a",
+  soot: "#4a3020", tip: "#c9933f", body: "#f0b860", gold: "#f6cc72", white: "#fff0c8",
+  emberHot: "#f4c26a", emberCool: "#b98a3e", glint: "#f2c66a",
 } as const;
 const LUMA_W = [0.2126, 0.7152, 0.0722] as const;
 const lumaOf = (c: THREE.Color) => c.r * LUMA_W[0] + c.g * LUMA_W[1] + c.b * LUMA_W[2];
@@ -60,6 +67,7 @@ export function capUnderLight(under: THREE.Color, maxY: number, exposure = woodb
 }
 
 const glslRgb = (hex: string) => { const c = new THREE.Color(hex); return `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`; };
+const f4 = (v: number) => v.toFixed(4);
 const LUMA_GLSL = "vec3(0.2126, 0.7152, 0.0722)";
 
 const QUAD = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0];
@@ -139,6 +147,9 @@ void main() {
   gl_FragColor = vec4(col, a * vAlpha * uOpacity * (1.0 - 0.36 * vLife));
 }`;
 
+/** The v3 smoke stroke (ink ribbon) options: strokes per flue, metres per carved lobe, the dry-brush edge (<= 0.35). */
+export interface SmokeOptions extends CivicFxOptions { strands?: number; grain?: number; edgeInk?: number }
+
 export interface SmokeLook {
   rate: number; rise: number; size0: number; size1: number; drift: number;
   /** Lean from the start (0 default: the column rises, then bends downwind). */
@@ -158,11 +169,29 @@ export class Smoke {
     uLit: { value: new THREE.Color() }, uShade: { value: new THREE.Color() }, uRim: { value: new THREE.Color() }, uUnder: { value: new THREE.Color(0, 0, 0) },
     uOpacity: { value: 0.3 }, uNoise: { value: null as THREE.Texture | null },
   };
+  /** v3: the shared ink ribbon's uniforms (its wind, noise, opacity and under-light are the ones in `u`); null on v2. */
+  readonly ribbon: InkRibbonUniforms | null = null;
+  readonly woodblock: boolean;
   private t = 0;
   private readonly tmp = new THREE.Color();
+  private readonly clock = new InkRibbonClock();
+  private readonly tone = { lit: new THREE.Color(), shade: new THREE.Color(), ink: new THREE.Color() };
 
-  constructor(origins: readonly THREE.Vector3[], puffs: number, noise: THREE.Texture, seed = 11) {
+  constructor(origins: readonly THREE.Vector3[], puffs: number, noise: THREE.Texture, seed = 11, opts: SmokeOptions = {}) {
+    this.woodblock = opts.woodblock === true;
     this.u.uNoise.value = noise;
+    if (this.woodblock) {
+      // P2-09: one calligraphic ink stroke per flue (and its companions), the same program as the Pharos plume; the
+      // Burn and the Mint never carve the karakusa scroll (uKarakusa stays 0: the Pharos alone)
+      this.ribbon = createInkRibbonUniforms(noise, { uWind: this.u.uWind, uNoise: this.u.uNoise, uOpacity: this.u.uOpacity, uRibbonUnder: this.u.uUnder });
+      this.ribbon.uRibbonGrain.value = opts.grain ?? 2;
+      this.ribbon.uEdgeInk.value = Math.min(opts.edgeInk ?? 0.28, 0.35);
+      this.ribbon.uKarakusa.value = 0;
+      this.mesh = new THREE.Mesh(createInkRibbonGeometry(origins, opts.strands ?? 1, seed), createInkRibbonMaterial(this.ribbon, "hb_civic_smoke_wb"));
+      this.mesh.frustumCulled = false;
+      this.mesh.renderOrder = 3;
+      return;
+    }
     const g = new THREE.InstancedBufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(QUAD, 3));
     g.setIndex([0, 1, 2, 0, 2, 3]);
@@ -191,8 +220,10 @@ export class Smoke {
     this.mesh.renderOrder = 3;
   }
 
-  update(dt: number, look: SmokeLook, windTo: readonly [number, number], wind: number, u: WorldUniforms): void {
-    this.t += dt;
+  /** `moving` false (reduced motion): the v2 puffs hold still at once, the v3 stroke eases to a halt. */
+  update(dt: number, look: SmokeLook, windTo: readonly [number, number], wind: number, u: WorldUniforms, moving = true): void {
+    if (this.ribbon) { this.updateRibbon(this.ribbon, dt, look, windTo, wind, u, moving); return; }
+    this.t += moving ? dt : 0;
     const U = this.u;
     U.uT.value = this.t;
     U.uRate.value = look.rate; U.uRise.value = look.rise; U.uSize0.value = look.size0; U.uSize1.value = look.size1;
@@ -215,12 +246,33 @@ export class Smoke {
     this.mesh.visible = look.opacity > 0.005;
   }
 
+  /**
+   * v3: the look as one sculpted stroke. The puff sizes become the stroke's root and crown half-widths, the puff rate a
+   * calm flow (integrated: a level that swells never jumps the stroke), the darkness a soot tint over the shared tones;
+   * the ceiling is the ribbon's (0.16 × uWbLadderRef by night) and the opacity one printed layer (no puff stacking).
+   */
+  private updateRibbon(R: InkRibbonUniforms, dt: number, look: SmokeLook, windTo: readonly [number, number], wind: number, u: WorldUniforms, moving: boolean): void {
+    const night = u.uNight.value;
+    this.u.uWind.value.set(windTo[0], windTo[1], wind, 0);
+    R.uRibbonShape.value.set(look.rise, look.drift, look.bend ?? 0, 0.35 * look.size1);
+    R.uRibbonWidth.value.set(0.45 * look.size0, 0.55 * look.size1, 0.5 * look.size1, 0);
+    R.uRibbonFlow.value.copy(this.clock.advance(dt, moving, 0.6 * look.rate, look.rise + 0.5 * look.drift));
+    const t = inkRibbonTones(this.tone, night, look.darkness);
+    R.uRibbonLit.value.copy(t.lit);
+    R.uRibbonShade.value.copy(t.shade);
+    R.uRibbonInk.value.copy(t.ink);
+    R.uRibbonCap.value.set(INK_RIBBON_DAY_CAP, ribbonNightK(night));
+    this.u.uOpacity.value = look.opacity > 0.005 ? Math.min(0.8, 1.35 * look.opacity) : 0;
+    this.u.uUnder.value.copy(look.under ?? this.tmp.setRGB(0, 0, 0));
+    this.mesh.visible = look.opacity > 0.005;
+  }
+
   dispose(): void { this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose(); }
 }
 
 // ------------------------------------------------------------------ flames
 
-const FLAME_VERT = /* glsl */ `
+export const CIVIC_FLAME_VERT = /* glsl */ `
 attribute vec4 aCard;        // x, z offset (m, unscaled), width, height
 attribute vec3 aSeed;        // x phase, y rand, z yaw offset (crossed sheets)
 uniform vec3 uOrigin;
@@ -280,39 +332,38 @@ void main() {
   gl_FragColor = vec4(col * k * uGain * (0.65 + 0.95 * heat), k * 0.76);
 }`;
 
-// v3: the same tongues in amber-gold pigments, each fragment's finished Y capped at uCap (the white-hot core prints at
-// it), premultiplied-over so stacked cards stay a convex mix of the cap and what is behind them
+// v3 (P2-10): sculpted hono tongues (HONO_GLSL) in flat stepped amber-gold bands inside a thin sumi border, the soft
+// dry-brush tip; the white-gold heart prints at the cap and the pigments step down from it (no muddying ramp), each
+// fragment's finished Y capped at uCap (never above 0.42 × uWbLadderRef), premultiplied-over so stacked cards stay a
+// convex mix of the cap and what is behind them. All derivatives come before the one discard.
 export const FLAME_FRAG_WOODBLOCK = /* glsl */ `
 uniform sampler2D uNoise;
 uniform float uFireT;
 uniform float uLevel;
 uniform float uCap;
 uniform float uWbExposure;
+uniform float uWbLadderRef;
 varying vec2 vUv;
 varying vec3 vSeed;
+${HONO_GLSL}
 void main() {
   float u = vUv.x - 0.5, v = vUv.y;
   float sp = 0.56 + 0.34 * vSeed.y;
   float wob = texture2D(uNoise, vec2(v * 0.38 + vSeed.x, uFireT * 0.25 * sp + vSeed.y)).r - 0.5;
-  float hw = mix(0.47, 0.05, pow(max(v, 0.0), 0.74));
-  float uShift = u - wob * 0.32 * v;
-  float env = 1.0 - smoothstep(hw * 0.45, hw, abs(uShift));
-  vec2 nuv = vec2(uShift * 1.05 + vSeed.x, v * 0.38 - uFireT * (0.58 * sp + 0.18));
-  float n = texture2D(uNoise, nuv).g * 0.58 + texture2D(uNoise, nuv * 2.2 + vec2(0.37, -uFireT * 0.18)).b * 0.44;
-  float a = env * smoothstep(v * 1.06 - 0.07, v * 1.06 + 0.16, n * 1.28 + 0.14) * smoothstep(0.0, 0.06, v);
+  float hair = texture2D(uNoise, vec2(u * 2.4 + vSeed.x, v * 0.4 - uFireT * (0.5 * sp + 0.14))).g;
+  vec4 b = honoBands(honoTongues(vec2(u, v), vSeed, uFireT, wob * 0.3), hair);
+  float a = b.w * smoothstep(0.0, 0.06, v);
   if (a < 0.01) discard;
-  float core = (1.0 - smoothstep(0.0, 0.42, abs(uShift) / max(hw, 0.05))) * (1.0 - smoothstep(0.05, 0.56, v));
-  float heat = clamp(a * pow(clamp(1.0 - v, 0.0, 1.0), 0.78) * 0.8 + core * 0.58 - 0.05, 0.0, 1.0);
   vec3 soot = ${glslRgb(CIVIC_FIRE_WB.soot)}, tip = ${glslRgb(CIVIC_FIRE_WB.tip)}, body2 = ${glslRgb(CIVIC_FIRE_WB.body)};
   vec3 gold = ${glslRgb(CIVIC_FIRE_WB.gold)}, white = ${glslRgb(CIVIC_FIRE_WB.white)};
-  vec3 col = heat < 0.25 ? mix(soot, tip, heat / 0.25)
-    : heat < 0.55 ? mix(tip, body2, (heat - 0.25) / 0.3)
-    : heat < 0.8 ? mix(body2, gold, (heat - 0.55) / 0.25)
-    : mix(gold, white, (heat - 0.8) / 0.2);
-  // the hierarchy inside the fire: the white-hot core at the cap, the body and tips stepping down from it
-  col *= uCap * (0.5 + 0.5 * heat) / max(dot(white, ${LUMA_GLSL}), 1e-4);
+  vec3 col = mix(soot, tip, b.x);
+  col = mix(col, body2, b.y);
+  col = mix(col, mix(gold, white, 1.0 - smoothstep(0.1, 0.34, v)), b.z);
+  // the hierarchy inside the fire rides on the pigments: the white-hot heart on the cap, the honey body and amber tongues under it
+  float cap = min(uCap, ${f4(WB_LIVED_RUNG.civic)} * uWbLadderRef);
+  col *= cap / max(dot(white, ${LUMA_GLSL}), 1e-4);
   // Law 4: no fragment's finished Y above the civic-fire rung
-  col *= min(1.0, uCap / max(dot(col, ${LUMA_GLSL}), 1e-4));
+  col *= min(1.0, cap / max(dot(col, ${LUMA_GLSL}), 1e-4));
   float k = a * min(uLevel, 1.0) * 0.9;
   gl_FragColor = vec4(col / max(uWbExposure, 1e-3) * k, k);
 }`;
@@ -327,8 +378,8 @@ export class Flames {
   readonly u = {
     uOrigin: { value: new THREE.Vector3() }, uFireT: { value: 0 }, uLevel: { value: 1 }, uGain: { value: 3 },
     uScale: { value: 1 }, uNoise: { value: null as THREE.Texture | null },
-    // v3 only (the v2 program never reads them): the finished-Y cap and the press exposure
-    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure,
+    // v3 only (the v2 program never reads them): the finished-Y cap, the press exposure and the ladder reference
+    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure, uWbLadderRef: woodblockGlobals.uWbLadderRef,
   };
   readonly woodblock: boolean;
   private t = 0;
@@ -354,7 +405,7 @@ export class Flames {
     g.setAttribute("aSeed", new THREE.InstancedBufferAttribute(sa, 3));
     g.instanceCount = cards;
     const m = new THREE.ShaderMaterial({
-      vertexShader: FLAME_VERT, fragmentShader: this.woodblock ? FLAME_FRAG_WOODBLOCK : FLAME_FRAG, uniforms: this.u,
+      vertexShader: CIVIC_FLAME_VERT, fragmentShader: this.woodblock ? FLAME_FRAG_WOODBLOCK : FLAME_FRAG, uniforms: this.u,
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
@@ -427,6 +478,7 @@ void main() {
 export const EMBER_FRAG_WOODBLOCK = /* glsl */ `
 uniform float uCap;
 uniform float uWbExposure;
+uniform float uWbLadderRef;
 varying float vA;
 varying float vLife;
 void main() {
@@ -435,9 +487,10 @@ void main() {
   float aa = fwidth(d) + 1e-3;
   float al = (1.0 - smoothstep(0.62 - aa, 0.62 + aa, d)) * clamp(vA, 0.0, 1.0);
   if (al < 0.004) discard;
+  float cap = min(uCap, ${f4(WB_LIVED_RUNG.civic)} * uWbLadderRef);
   vec3 c = mix(${glslRgb(CIVIC_FIRE_WB.emberHot)}, ${glslRgb(CIVIC_FIRE_WB.emberCool)}, smoothstep(0.0, 0.72, vLife));
-  c *= uCap / max(dot(${glslRgb(CIVIC_FIRE_WB.emberHot)}, ${LUMA_GLSL}), 1e-4);
-  c *= min(1.0, uCap / max(dot(c, ${LUMA_GLSL}), 1e-4));
+  c *= cap / max(dot(${glslRgb(CIVIC_FIRE_WB.emberHot)}, ${LUMA_GLSL}), 1e-4);
+  c *= min(1.0, cap / max(dot(c, ${LUMA_GLSL}), 1e-4));
   gl_FragColor = vec4(c / max(uWbExposure, 1e-3), al);
 }`;
 
@@ -447,7 +500,7 @@ export class Embers {
     uOrigin: { value: new THREE.Vector3() }, uT: { value: 0 }, uLevel: { value: 1 }, uRadius: { value: 1 }, uHeight: { value: 10 },
     uWind: { value: new THREE.Vector4(0.8, -0.5, 0.3, 0) }, uPx: { value: 800 }, uGain: { value: 4 },
     uColor: { value: new THREE.Color(1.0, 0.42, 0.09) },
-    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure,
+    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure, uWbLadderRef: woodblockGlobals.uWbLadderRef,
   };
   readonly woodblock: boolean;
   private t = 0;
@@ -518,6 +571,7 @@ void main() {
 export const GLINT_FRAG_WOODBLOCK = /* glsl */ `
 uniform float uCap;
 uniform float uWbExposure;
+uniform float uWbLadderRef;
 varying vec2 vQ;
 varying float vK;
 void main() {
@@ -527,7 +581,7 @@ void main() {
   float al = smoothstep(-aa, aa, d) * clamp(vK, 0.0, 1.0);
   if (al < 0.004) discard;
   vec3 c = ${glslRgb(CIVIC_FIRE_WB.glint)};
-  c *= uCap / max(dot(c, ${LUMA_GLSL}), 1e-4);
+  c *= min(uCap, ${f4(WB_LIVED_RUNG.civic)} * uWbLadderRef) / max(dot(c, ${LUMA_GLSL}), 1e-4);
   gl_FragColor = vec4(c / max(uWbExposure, 1e-3), al);
 }`;
 
@@ -536,7 +590,7 @@ export class Glints {
   private readonly k: THREE.InstancedBufferAttribute;
   readonly u = {
     uSize: { value: 1.6 }, uCol: { value: new THREE.Color(1.0, 0.72, 0.28) },
-    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure,
+    uCap: { value: CIVIC_FIRE_CAP as number }, uWbExposure: woodblockGlobals.uWbExposure, uWbLadderRef: woodblockGlobals.uWbLadderRef,
   };
   readonly woodblock: boolean;
 
