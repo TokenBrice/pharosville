@@ -2,14 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
-  AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, ANNIVERSARY_MA_SEC, BED_TRIM, coveHush, dgaHz, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
+  AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, ANNIVERSARY_MA_SEC, BED_TRIM, CONCH_WET, cueWetSend, coveHush, dgaHz, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
   HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
-import { AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
+import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { ONE_THIRD_HZ } from "./engine/one-third";
@@ -76,9 +76,9 @@ class AirCtx extends Ctx { createConvolver = (() => { const n = new Node("convol
 
 interface Internals {
   rnd(): number;
-  play(kind: ClipKind, at: number, level: number, pan?: number, rate?: number, dist?: number, back?: number): number;
+  play(kind: ClipKind, at: number, level: number, pan?: number, rate?: number, dist?: number, back?: number, wet?: number): number;
   next: { wave: number; lap: number; gull: number; horn: number };
-  bedTrim: Node; ambIn: Node; ambGate: Node; cueGate: Node; musicGate: Node;
+  bedTrim: Node; ambIn: Node; ambGate: Node; cueGate: Node; cueWetGate: Node | null; musicGate: Node;
   beds: AudioBeds | null;
   voices: { size: number };
   wetness: number;
@@ -264,6 +264,90 @@ describe("harbour sound: voices", () => {
     expect(src!.start).toHaveBeenCalledOnce();
     amb.cue("evening-gun");
     expect(ac.nodes.length).toBe(from + 2);
+  });
+});
+
+describe("harbour sound: the titan's conch sits mostly in the Air", () => {
+  /**
+   * Linear amplitude from `n` to masterSum, split into the dry share and the share returning through the Air
+   * (unit convolvers; only gain nodes scale: a filter's `gain` is dB).
+   */
+  function toMaster(n: Node, master: unknown, airIn: unknown, viaAir = false, k = 1, out = { dry: 0, wet: 0 }, depth = 0) {
+    if (depth > 64) throw new Error("cycle");
+    if (n === master) { out[viaAir ? "wet" : "dry"] += k; return out; }
+    const g = n.kind === "gain" ? n.gain.value : 1;
+    for (const x of n.to) if (x instanceof Node) toMaster(x, master, airIn, viaAir || x === airIn, k * g, out, depth + 1);
+    return out;
+  }
+  const conchTail = (ac: Ctx, from: number) => ac.nodes.slice(from).find((n) => n.kind === "panner")!;
+
+  it("delivers 80 % of the conch's amplitude at masterSum through the Air (≥ 70 % wet), the dry share on the cue bus", () => {
+    const { ac, g, graph } = ambience({}, {}, new AirCtx());
+    expect(graph.input.air).toBe(graph.air!.input);
+    expect(g.cueWetGate!.to).toEqual([graph.input.air]);
+    clips(ac);
+    const from = ac.nodes.length;
+    expect(g.play("conch", 1, 1, 0.3, 1, 0.8, 0, CONCH_WET)).toBeGreaterThan(0);
+    const tail = conchTail(ac, from);
+    const [dry, send] = tail.to as Node[];
+    expect(dry!.gain.value).toBeCloseTo(1 - CONCH_WET, 9);
+    expect(dry!.to).toEqual([g.cueGate]);
+    expect(send!.gain.value).toBeCloseTo(cueWetSend(CONCH_WET), 9);
+    expect(send!.to).toEqual([g.cueWetGate]);
+    const a = toMaster(tail, graph.nodes.masterSum, graph.air!.input);
+    expect(a.dry).toBeCloseTo(1 - CONCH_WET, 6);
+    expect(a.wet).toBeCloseTo(CONCH_WET, 6);
+    expect(a.wet / (a.dry + a.wet)).toBeGreaterThanOrEqual(0.7);
+    expect(a.wet ** 2 / (a.dry ** 2 + a.wet ** 2)).toBeGreaterThan(0.9);
+    // the send formula: the dry share's own cue-bus send is counted in
+    expect((1 - CONCH_WET) * AIR_SENDS.cue * AIR_RETURN_GAIN + cueWetSend(CONCH_WET) * AIR_RETURN_GAIN).toBeCloseTo(CONCH_WET, 9);
+  });
+
+  it("the voice pool releases the split's gains with the voice", () => {
+    const { ac, g } = ambience({}, {}, new AirCtx());
+    clips(ac);
+    const from = ac.nodes.length;
+    g.play("conch", 1, 1, 0, 1, 0.8, 0, CONCH_WET);
+    const [dry, send] = conchTail(ac, from).to as Node[];
+    ac.nodes.slice(from).find((n) => n.kind === "source")!.onended!();
+    expect(dry!.disconnect).toHaveBeenCalled();
+    expect(send!.disconnect).toHaveBeenCalled();
+  });
+
+  it("conch() asks for the wet placement; every other cue keeps its plain cue-bus routing", () => {
+    const { ac, amb, g } = ambience({}, {}, new AirCtx());
+    clips(ac);
+    const play = vi.spyOn(g, "play");
+    amb.conch(1, 0.4);
+    run(ac, amb, 0.12, 1.2);
+    expect(play.mock.calls.filter((c) => c[0] === "conch").map((c) => c[7])).toEqual([CONCH_WET]);
+    const from = ac.nodes.length;
+    g.play("bell", 1, 1, 0.2, 1, 0.4);
+    g.play("tolling", 1, 1, -0.2, 1, 0.7);
+    const fresh = ac.nodes.slice(from);
+    for (const pn of fresh.filter((n) => n.kind === "panner")) expect(pn.to).toEqual([g.cueGate]);
+    expect(fresh.some((n) => n.to.includes(g.cueWetGate))).toBe(false);
+  });
+
+  it("the cue mode gate silences the wet branch too (Music only without music cues)", () => {
+    const { amb, g } = ambience({}, {}, new AirCtx());
+    amb.setModeGates({ ambience: false, music: true, cue: false });
+    expect(g.cueGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 0, expect.any(Number));
+    expect(g.cueWetGate!.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 0, expect.any(Number));
+    amb.setModeGates({ cue: true });
+    expect(g.cueWetGate!.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 0, expect.any(Number));
+    amb.setModeGates({ music: false });
+    expect(g.cueWetGate!.gain.setTargetAtTime).toHaveBeenCalledTimes(2);
+  });
+
+  it("without a live Air (no convolver) the conch falls back to the dry cue bus", () => {
+    const { ac, g, graph } = ambience();
+    expect(graph.input.air).toBeNull();
+    expect(g.cueWetGate).toBeNull();
+    clips(ac);
+    const from = ac.nodes.length;
+    g.play("conch", 1, 1, 0.3, 1, 0.8, 0, CONCH_WET);
+    expect(conchTail(ac, from).to).toEqual([g.cueGate]);
   });
 });
 

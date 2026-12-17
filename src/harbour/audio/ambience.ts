@@ -34,7 +34,7 @@ import type { CueGovernor, CueTier } from "./engine/governor";
 import type { AudioTaps } from "./engine/graph";
 import type { LimiterMode } from "./engine/limiter";
 import {
-  AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type OutputMode, type VoiceLane,
+  AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type OutputMode, type VoiceLane,
 } from "./engine/mix";
 import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
 import { admitLive, armLive, triggerOneThird } from "./engine/one-third";
@@ -218,6 +218,14 @@ export type CueName = "open" | "close" | "page" | "evening-gun";
 const CUE_KIND: Partial<Record<CueName, ClipKind>> = { open: "unroll", close: "latch", page: "flick" };
 /** The far event cues' gain (a titan's conch): under the bell buoy (dsp.test.ts). */
 export const FAR_GAIN = 0.1;
+/** The titan's conch sits mostly in the Air: 80 % of its amplitude at masterSum is wet (power ≈ 0.94). */
+export const CONCH_WET = 0.8;
+/**
+ * The direct Air send that makes a cue's wet amplitude at masterSum equal `wet` (dry share 1 − wet): the dry
+ * share already reaches the Air through the cue bus's own send (AIR_SENDS.cue × AIR_RETURN_GAIN), the rest goes
+ * straight in and comes back through AIR_RETURN_GAIN.
+ */
+export const cueWetSend = (wet: number): number => Math.max(0, (wet - (1 - wet) * AIR_SENDS.cue * AIR_RETURN_GAIN) / AIR_RETURN_GAIN);
 /** The passing hulls' gain (bow wash and a sail's flog): under a near lap (dsp.test.ts). */
 export const PASS_GAIN = 0.15;
 /** The foghorn's gain: the beds' calibrated horn, its held tone +5.5 LU over the stale-data floor. */
@@ -462,6 +470,8 @@ export class Ambience {
   private readonly ambIn: GainNode;
   private readonly ambGate: GainNode;
   private readonly cueGate: GainNode;
+  /** The cue bus's direct Air send (mirrors cueGate's mode gate); null without a live Air. */
+  private readonly cueWetGate: GainNode | null;
   private readonly musicGate: GainNode;
   private music: MusicInput | null = null;
   private phraseActive: boolean | null = null;
@@ -548,6 +558,8 @@ export class Ambience {
     this.ambIn = gain(1); this.ambIn.connect(this.ambGate);
     this.bedTrim = gain(BED_TRIM); this.bedTrim.connect(this.ambIn);
     this.cueGate = gain(1); this.cueGate.connect(graph.input.cue);
+    this.cueWetGate = graph.input.air ? gain(1) : null;
+    if (this.cueWetGate && graph.input.air) this.cueWetGate.connect(graph.input.air);
     this.musicGate = gain(1); this.musicGate.connect(graph.input.music);
     // nothing sounds until the beds start their on-ramp (the gate's intended level is still unity)
     graph.holdGate(ONRAMP_FLOOR, 1);
@@ -619,6 +631,7 @@ export class Ambience {
       this.ambGate.gain.setTargetAtTime(gates.ambience ? AMBIENCE_TRIM : 0, t, 0.08);
     }
     glide(this.cueGate.gain, gates.cue);
+    if (this.cueWetGate) glide(this.cueWetGate.gain, gates.cue);
   }
   /** Soften sudden sounds: thunder and bells step down SOFTEN_DB. */
   setSoftenSudden(on: boolean): void { this.softenSudden = on; }
@@ -759,7 +772,7 @@ export class Ambience {
     this.beds?.dispose();
     this.beds = null;
     this.engine.dispose(); // its voice pool (ours) and governor with it
-    for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.musicGate, this.music]) {
+    for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.cueWetGate, this.musicGate, this.music]) {
       try { n?.disconnect(); } catch { /* ignore */ }
     }
     this.aims.clear();
@@ -1051,8 +1064,11 @@ export class Ambience {
   /**
    * Play a bank clip as one voice: source → gain → (distance lowpass) → panner → its bus. Admitted by the voice
    * pool (which disconnects it on `onended`), placed by place(). Returns its duration (s), 0 when not played.
+   * `wet` (cue bus only, 0..1) places a cue mostly in the Air: its tail splits into a dry share (1 − wet) on the
+   * cue bus and a direct Air send sized so the wet amplitude reaching masterSum is `wet` (the dry share's own
+   * cue-bus Air send counted in). Undefined keeps the plain cue-bus routing; without a live Air it falls back dry.
    */
-  private play(kind: ClipKind, at: number, level: number, pan = 0, rate = 1, dist = 0, back = 0): number {
+  private play(kind: ClipKind, at: number, level: number, pan = 0, rate = 1, dist = 0, back = 0, wet?: number): number {
     const buf = this.bank.pick(kind, this.rnd);
     if (!buf || !(level > 0) || this.disposed) { this.onPlay?.({ kind, at, ok: false, level }); return 0; }
     const spec = KIND[kind], ac = this.ac, start = Math.max(at, ac.currentTime), dur = buf.duration / rate;
@@ -1074,7 +1090,16 @@ export class Ambience {
       const pn = ac.createStereoPanner(); pn.pan.value = p.pan;
       tail.connect(pn); tail = pn; nodes.push(pn);
     }
-    tail.connect(this.busIn(spec.bus));
+    if (wet !== undefined && spec.bus === "cue" && this.cueWetGate) {
+      const w = clamp01(wet);
+      const dry = ac.createGain(); dry.gain.value = 1 - w;
+      const send = ac.createGain(); send.gain.value = cueWetSend(w);
+      tail.connect(dry); dry.connect(this.cueGate);
+      tail.connect(send); send.connect(this.cueWetGate);
+      nodes.push(dry, send);
+    } else {
+      tail.connect(this.busIn(spec.bus));
+    }
     const voice = this.voices.admit({ lane: spec.lane, priority: spec.priority, startedAt: start, expectedEnd: start + dur, gainNode: amp, nodes, source: src });
     if (!voice) {
       for (const n of [...nodes, amp]) { try { n.disconnect(); } catch { /* ignore */ } }
@@ -1311,7 +1336,7 @@ export class Ambience {
     if (this.disposed || this.paused) return;
     this.need("conch");
     const lvl = clamp01(level) * settleRate(this.inputs.attention), p = clampPan(pan, 0.8);
-    this.event("conch", "ceremonial", this.ac.currentTime + 0.3, (t) => { this.play("conch", t, lvl, p, 1, 0.8); }, { clip: "conch", wait: 2 });
+    this.event("conch", "ceremonial", this.ac.currentTime + 0.3, (t) => { this.play("conch", t, lvl, p, 1, 0.8, 0, CONCH_WET); }, { clip: "conch", wait: 2 });
   }
 
   /**

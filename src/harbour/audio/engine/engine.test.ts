@@ -1053,6 +1053,17 @@ describe("graph", () => {
     expect(g.air).toBeNull();
     expect(g.bytes).toBe(0);
     expect(n.musicFader!.targets()).toEqual([n.masterSum]);
+    expect(g.input.air).toBeNull();
+  });
+
+  it("exposes the live Air's input as input.air (a cue's direct wet send), null when the Air is bypassed", () => {
+    const { g } = build();
+    expect(g.input.air).toBe(g.air!.input);
+    const ac = new FakeContext(8000);
+    (ac as unknown as { createConvolver?: unknown }).createConvolver = undefined;
+    const bypassed = createAudioGraph(asAc(ac), { manual: true });
+    expect(bypassed.air!.bypassed).toBe(true);
+    expect(bypassed.input.air).toBeNull();
   });
 });
 

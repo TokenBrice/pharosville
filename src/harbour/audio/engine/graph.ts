@@ -8,6 +8,7 @@
  *   cueIn → worldCueFader ─┬→ masterSum
  *                          └→ cueAirSend → Air
  *   uiIn → HPF 120 → uiFoleyFader → masterSum                    (always dry, never ducked)
+ *   (input.air: a cue's own wet send straight into the Air, e.g. the titan's conch; null without a live Air)
  *   Air.output → masterSum
  *   masterSum → OutputStage → Limiter → userVolume → fadeGate → destination
  *
@@ -85,6 +86,8 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   const masterSum = gain();
   const air = options.skipAir ? null : new HarbourAir(ac, options.manual !== undefined ? { manual: options.manual } : {});
   const airIn: AudioNode | null = air ? air.input : null;
+  /** A direct wet send into the Air (a cue placed mostly in the reverb); null without a live Air (skipAir, no convolver). */
+  const airDirect: AudioNode | null = air && !air.bypassed ? air.input : null;
 
   // ambience bus
   const ambienceIn = gain();
@@ -181,7 +184,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   let disposed = false;
   return {
     ac,
-    input: { ambience: ambienceIn, music: musicIn, cue: cueIn, ui: uiIn } as const,
+    input: { ambience: ambienceIn, music: musicIn, cue: cueIn, ui: uiIn, air: airDirect } as const,
     nodes: {
       masterSum, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, ambienceAirSend,
       musicShelf, musicVeil, attnTrim, duckM, musicFader, musicAirSend, worldCueFader, cueAirSend,

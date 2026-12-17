@@ -506,18 +506,30 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     expect(c.music).toBeNull();
   });
 
-  it("emergency-mutes while playing even when only the music failed", () => {
-    const { ctl, c } = modeRig();
-    ctl.setMode("music");
-    expect(ctl.snapshot.status).toBe("playing");
-    c.snapshot = { ...ctl.snapshot, musicFailed: true };
+  it("emergency-mutes while playing even when only the music failed", async () => {
+    // the music's lazy chunk fails to load: the controller's own catch raises musicFailed
+    vi.doMock("./music", () => { throw new Error("music chunk failed"); });
+    try {
+      const { ctl, c } = modeRig();
+      c.musicLoading = false;
+      ctl.setMode("music");
+      await vi.dynamicImportSettled();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      expect(c.musicFailed).toBe(true);
+      expect(ctl.snapshot).toMatchObject({ mode: "music", status: "playing", musicFailed: true });
+      await emergencyMute(ctl);
+    } finally {
+      vi.doUnmock("./music");
+    }
+  });
+  async function emergencyMute(ctl: SoundController) {
     const setMode = vi.spyOn(ctl, "setMode"), retry = vi.spyOn(ctl, "retry");
     ctl.toggle();
     expect(setMode).toHaveBeenCalledExactlyOnceWith("off");
     expect(retry).not.toHaveBeenCalled();
     expect(ctl.mode).toBe("off");
     expect(ctl.snapshot.status).toBe("off");
-  });
+  }
 
   it("setMode('off') works even when the status is unavailable or paused", () => {
     const { ctl, c } = modeRig();
@@ -552,5 +564,54 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     expect(retry).toHaveBeenCalledOnce();
     window.dispatchEvent(new Event("pointerdown"));
     expect(retry).toHaveBeenCalledTimes(2);
+  });
+  describe("arm() leaves the explicit sound controls to their own handlers", () => {
+    const armed = () => {
+      localStorage.setItem("harbour.sound", "on");
+      document.documentElement.setAttribute("data-pv-live", "");
+      const ctl = mk(), retry = vi.spyOn(ctl, "retry").mockImplementation(() => {});
+      return { ctl, retry };
+    };
+    const fire = (target: EventTarget, type: string) => {
+      const ev = type === "keydown" ? new KeyboardEvent(type, { key: "Enter", bubbles: true })
+        : type === "click" ? new MouseEvent(type, { bubbles: true }) : new Event(type, { bubbles: true });
+      target.dispatchEvent(ev);
+    };
+    afterEach(() => { document.body.replaceChildren(); });
+
+    it.each([".hb-sound-wrap", ".hb-sound-pill"])("ignores every armed event inside %s, nested SVG and text included", (sel) => {
+      const { retry } = armed();
+      const wrap = document.createElement("div");
+      wrap.className = sel.slice(1);
+      const button = document.createElement("button");
+      button.textContent = "Sound";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      svg.append(path); button.append(svg); wrap.append(button); document.body.append(wrap);
+      for (const target of [wrap, button, svg, path, button.firstChild!]) {
+        for (const type of ["pointerdown", "pointerup", "click", "keydown"]) fire(target, type);
+      }
+      expect(retry).not.toHaveBeenCalled();
+      // the rest of the page still arms the sound
+      const outside = document.createElement("div");
+      document.body.append(outside);
+      fire(outside, "click");
+      expect(retry).toHaveBeenCalledOnce();
+    });
+
+    it("a press started on the controls and released outside does not retry; the next outside press does", () => {
+      const { retry } = armed();
+      const wrap = document.createElement("div");
+      wrap.className = "hb-sound-wrap";
+      const outside = document.createElement("div");
+      document.body.append(wrap, outside);
+      fire(wrap, "pointerdown");
+      fire(outside, "pointerup");
+      expect(retry).not.toHaveBeenCalled();
+      fire(outside, "pointerdown");
+      expect(retry).toHaveBeenCalledOnce();
+      fire(outside, "pointerup");
+      expect(retry).toHaveBeenCalledTimes(2);
+    });
   });
 });

@@ -815,6 +815,46 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     expect(localStorage.getItem("harbour.music")).toBe("off");
   });
 
+  it("a remembered-on visitor's press on the speaker itself starts once (no double toggle to off)", async () => {
+    localStorage.setItem("harbour.sound.v2", JSON.stringify({ v: 2, mode: "harbour-music" }));
+    const ctl = controller();
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "paused" });
+    const wrap = document.createElement("div");
+    wrap.className = "hb-sound-wrap";
+    const button = document.createElement("button");
+    button.className = "hb-sound";
+    button.addEventListener("click", () => { if (ctl.snapshot.status === "paused") ctl.retry(); else ctl.toggle(); });
+    wrap.append(button);
+    document.body.append(wrap);
+    try {
+      for (const type of ["pointerdown", "pointerup"]) button.dispatchEvent(new Event(type, { bubbles: true }));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await vi.dynamicImportSettled();
+      await settle(ctl);
+      expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "playing" });
+      expect(AudioContextStub.instances).toHaveLength(1);
+    } finally { wrap.remove(); }
+  });
+
+  it("applies every stored v2 preference and the mode's gates to the ambience it builds", async () => {
+    localStorage.setItem("harbour.sound.v2", JSON.stringify({ v: 2, volume: 4, balance: "sea", output: "mono", soften: true, mode: "music", musicCues: false }));
+    const volume = vi.spyOn(Ambience.prototype, "setVolumeStep"), balance = vi.spyOn(Ambience.prototype, "setBalance");
+    const output = vi.spyOn(Ambience.prototype, "setOutputMode"), soften = vi.spyOn(Ambience.prototype, "setSoftenSudden");
+    const gates = vi.spyOn(Ambience.prototype, "setModeGates");
+    const ctl = controller();
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.dynamicImportSettled();
+    await settle(ctl);
+    expect(ambOf(ctl)).toBeInstanceOf(Ambience);
+    expect(ctl.snapshot).toMatchObject({ mode: "music", status: "playing", volume: 4, balance: "sea", output: "mono", soften: true, musicCues: false });
+    expect(volume).toHaveBeenCalledWith(4);
+    expect(balance).toHaveBeenCalledWith("sea");
+    expect(output).toHaveBeenCalledWith("mono");
+    expect(soften).toHaveBeenCalledWith(true);
+    expect(gates).toHaveBeenCalledWith({ ambience: false, music: true, cue: false });
+    expect(gates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: false });
+  });
+
   it("disarms remembered-on gestures and cancels a pending start on teardown", async () => {
     localStorage.setItem("harbour.sound", "on");
     controller().dispose();

@@ -199,6 +199,14 @@ export const CLOSE_AFTER_MS = 600_000;
  * PCM stay, so the next toggle-on is instant and click-free), trims idle PCM after a minute and only closes after
  * ten minutes off. Engine teardown (dispose) releases everything at once.
  */
+const SOUND_CONTROLS = ".hb-sound-wrap, .hb-sound-pill";
+/** Whether an event target (an element, nested SVG or text node) sits inside the explicit sound controls. */
+function isSoundControl(target: EventTarget | null): boolean {
+  if (typeof Element === "undefined" || typeof Node === "undefined") return false;
+  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  return !!el?.closest(SOUND_CONTROLS);
+}
+
 class Controller implements SoundController {
   private prefs: SoundPrefs = readPrefs();
   mode: SoundMode = this.prefs.mode;
@@ -229,7 +237,14 @@ class Controller implements SoundController {
   private readonly listeners = new Set<() => void>();
   private lastInput = 0;
   private readonly onInput = () => { this.lastInput = performance.now(); };
+  /** a press began on the sound controls: its pointerup (wherever it lands) is theirs, not a retry gesture */
+  private ignoreNextPointerUp = false;
   private readonly onGesture = (e: Event) => {
+    // the sound controls run their own toggle/retry: a gesture on them must not also retry (a double toggle)
+    const onControls = isSoundControl(e.target);
+    if (e.type === "pointerdown") this.ignoreNextPointerUp = onControls;
+    else if (e.type === "pointerup" && this.ignoreNextPointerUp) { this.ignoreNextPointerUp = false; return; }
+    if (onControls) return;
     if (isAwaitingReveal()) return;
     if (e instanceof KeyboardEvent && ["m", "M", "Escape", "Tab"].includes(e.key)) return;
     if (this.on) this.retry();
@@ -373,7 +388,7 @@ class Controller implements SoundController {
       const m = this.music; this.music = null;
       this.nowSounding = "";
       this.wireRitualHooks();
-      if (m) void m.dispose(!this.disposed && !document.hidden);
+      if (m) void m.dispose(!this.disposed && !document.hidden).catch(() => undefined);
       return;
     }
     const amb = this.amb, ac = this.ac;
@@ -482,6 +497,7 @@ class Controller implements SoundController {
     addEventListener("keydown", this.onGesture, { capture: true });
   }
   private disarm(): void {
+    this.ignoreNextPointerUp = false;
     removeEventListener("pointerdown", this.onGesture, { capture: true });
     removeEventListener("pointerup", this.onGesture, { capture: true });
     removeEventListener("click", this.onGesture, { capture: true });
@@ -635,8 +651,8 @@ class Controller implements SoundController {
     this.failed = false;
     this.musicFailed = false;
     ac?.removeEventListener("statechange", this.onState);
-    if (music) void music.dispose(false);
-    if (amb) void amb.dispose(false);
+    if (music) void music.dispose(false).catch(() => undefined);
+    if (amb) void amb.dispose(false).catch(() => undefined);
     if (ac && ac.state !== "closed") void ac.close().catch(() => undefined);
     this.emit();
   }
@@ -644,6 +660,7 @@ class Controller implements SoundController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.ignoreNextPointerUp = false;
     this.disarm();
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.teardown();
