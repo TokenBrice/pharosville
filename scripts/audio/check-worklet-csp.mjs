@@ -175,6 +175,9 @@ async function main() {
       !/(?:data:|blob:)[^"'`\s]*audio-(?:limiter|reverb)\.worklet/.test(mainSource),
       "Emitted entry chunk contains a data:/blob: audio worklet URL",
     );
+    const spikeEntryAsset = "spike-entry.js";
+    assert(mainAssetName !== spikeEntryAsset, `Unexpected entry chunk name collision: ${mainAssetName}`);
+    writeFileSync(join(assetsDir, spikeEntryAsset), mainSource);
 
     const html = [
       "<!doctype html>",
@@ -182,7 +185,7 @@ async function main() {
       "<head><meta charset=\"utf-8\"><title>AudioWorklet CSP spike</title></head>",
       "<body>",
       '<script src="/probe.js"></script>',
-      `<script type="module" src="/assets/${mainAssetName}"></script>`,
+      '<script type="module" src="/assets/spike-entry.js"></script>',
       "</body>",
       "</html>",
       "",
@@ -244,7 +247,7 @@ async function main() {
           }
           if (pathname.startsWith("/assets/")) {
             const assetName = pathname.slice("/assets/".length);
-            if (!assetNames.includes(assetName)) {
+            if (assetName !== spikeEntryAsset && !assetNames.includes(assetName)) {
               response.statusCode = 404;
               response.end("not found");
               return;
@@ -260,8 +263,10 @@ async function main() {
           response.statusCode = 404;
           response.end("not found");
         } catch (error) {
+          console.error("worklet CSP spike server error:", error instanceof Error ? error.message : String(error));
           response.statusCode = 500;
-          response.end(error instanceof Error ? error.message : String(error));
+          response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          response.end("internal server error");
         }
       });
       await new Promise((resolveListen, rejectListen) => {
