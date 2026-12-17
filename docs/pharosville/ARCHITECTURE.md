@@ -198,11 +198,12 @@ measurement tooling, not an alternate rendering mode.
 
 ## Sound and music
 
-Sound is opt-in and lazy: the core audio modules under `src/harbour/audio/`
-never load until the visitor's first Sound click, `M`, popover mode selection,
-or a remembered-on gesture outside the sound controls (Permissions-Policy
-denies autoplay, so the `AudioContext` starts only inside user activation).
-The mixer is a 4-bus engine (`src/harbour/audio/engine/`):
+Sound is opt-in. First paint loads 0 B of core audio JavaScript or media.
+Permissions-Policy denies autoplay. A Sound click, `M`, a popover mode
+selection or a remembered-on gesture outside the controls can start the
+`AudioContext` and load the core modules under `src/harbour/audio/`.
+
+The current mixer is a 4-bus engine (`src/harbour/audio/engine/`):
 ambience (HPF 45 Hz, 561 Hz pocket, 3.35 kHz fatigue cut, snow shelf and
 stale/fog veil), music (160 Hz low shelf, veil, attention trim), world cue and
 a dry ui-foley bus (HPF 120 Hz, never ducked) into one master chain with a
@@ -220,26 +221,50 @@ The build splits audio into five audited lazy chunks (`ambience`, `music`,
 `feed`, `audio-shared`, `audio-limiter.worklet`). `enforceCoreAudioIsolation()`
 in `vite.config.ts` fails the build if a core audio module lands in any other
 chunk, and `src/harbour/audio/legend.ts` stays dependency-free for the overlay.
-Music is *Nagasaki-e — The Inked Air*: `MusicDirector` plays 7 movements
-(`src/harbour/audio/music/`) over the beat-free zero-`F`/`F♯` 3-limit lattice
-rooted at `D3 = 146.83 Hz` (`music-clock.ts`), with 8 grounded pure-procedural
-voices (`src/harbour/audio/synth/`: silk pluck, felt tine, bamboo flute, reed
-air, warm bass, wood marimba, water harp, struck bronze), a `RegisterBag` lead
-rotation (`register-bag.ts`) and grounded Layer C lagoon/harmony gestures
-(`layer-c.ts`) around `jo-ha-kyū` silent valleys.
+The overlay and *By ear* share the same 18 data-coupled cue mappings.
+`src/harbour/audio/SoundToggle.tsx` owns the speaker control. During playback
+both the speaker and `M` mute. When paused or unavailable, the speaker retries
+and `M` turns sound off. `src/harbour/audio/controller.ts` persists the four
+modes and settings in `harbour.sound.v2` with lossless migration from
+`harbour.sound` and `harbour.music`. The `SoundPopover.tsx` menu and its
+stylesheet load on first open.
 
-Phase 3 binds sound to the live world: Lamp-Wave chimes
-(`src/harbour/audio/lamp-wave.ts`), refined *Kentō* on stale/unavailable data
-(single-pipe reed `+5¢`, easing to `+1.5¢` after 10 min; static under reduced
-motion), the one-shot One Third `F♯6` recovery cue
-(`src/harbour/audio/engine/one-third.ts`), the docking conch for all 10 live
-Titans (`fog < 0.35`, 180 s cap), and observer-only tactile foley
-(`src/harbour/audio/engine/ui-foley.ts`) wired from the sound UI rather than
-from UI components. `src/harbour/audio/SoundToggle.tsx` owns the always-ready
-speaker/emergency-mute control, while `src/harbour/audio/controller.ts` owns
-settings persistence (`harbour.sound.v2` with lossless legacy
-`harbour.sound`/`harbour.music` migration); the `SoundPopover.tsx` mode menu
-and its stylesheet are lazy-loaded on first open.
+`MusicDirector` plays the seven movements of *Nagasaki-e — The Inked Air*
+(`src/harbour/audio/music/`). `RegisterBag` rotates the lead and Layer C adds
+lagoon and harmony gestures. The eight procedural voices in
+`src/harbour/audio/synth/` are silk pluck, felt tine, bamboo flute, reed air,
+warm bass, wood marimba, water harp and struck bronze.
+
+`src/harbour/audio/feed.ts` connects the world to Lamp-Wave chimes
+(`src/harbour/audio/lamp-wave.ts`) and the docking conch for all 10 live
+Titans (`fog < 0.35`, 180 s cap). On stale or unavailable data the *Kentō*
+reed drifts by `+5¢`, easing to `+1.5¢` after 10 minutes. Under reduced
+motion it stays static. The first reading seeds the recovery latch silently.
+A later rising edge triggers the one-shot
+cue in `src/harbour/audio/engine/one-third.ts`. UI foley stays observer-only
+(`src/harbour/audio/engine/ui-foley.ts`).
+
+**`audio-garden-v2` roadmap.** Phase 0 sets the
+[sound contract](./CONTRACTS.md#sound-and-reduced-motion). Phases 1–3 target
+the following upgrades.
+
+- Option A keeps the entire score playable procedurally. Voice-led chords
+  change every 4–8 s within chapter keys, with thirds, sevenths and ninths.
+  An evolving stereo bed covers 95–100% of the music beneath solo rests.
+  The planned rising glass-bronze bloom replaces the single recovery tone
+  but keeps its latch and meaning of easing stress.
+- A separate lazy reverb worklet would extend the room sound with a modulated
+  feedback delay network and per-layer sends. The native `HarbourAir`
+  convolution remains active today.
+- Option C adds a stereo hall impulse response, garden recordings and sparse
+  flute, felt piano, koto and bronze samples under generative score control.
+  The build must verify provenance and content-address the files. Only
+  explicit Sound opt-in permits media requests. Skip them with `Save-Data`,
+  abort on mute and keep Option A available immediately.
+- The `p4-garden` mix target allows up to 3.5 LU of mono fold-down loss
+  with a separate mono audibility check. The proposed waiver for 17 LU
+  loudness range and music 13 LU above ambience was rejected. Once the
+  bed is continuous, target −21 to −19 LUFS for the full program.
 
 ## Browser-local reading
 

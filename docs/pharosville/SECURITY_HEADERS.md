@@ -33,6 +33,8 @@ Every Permissions-Policy feature is denied with `()` except two, which are same-
 
 Opt-in sound adds no header source. Its `AudioContext` is created only inside user activation — a Sound click, `M`, popover mode selection, or a remembered-on gesture outside the sound controls — and its lazy procedural chunks are same-origin script. The AudioWorklet lookahead limiter (`src/harbour/audio/worklets/audio-limiter.worklet.ts`) loads through Vite's `?worker&url` as a hashed same-origin static module asset under `/assets/` (served with the `/assets/*` headers): zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers` relaxation, because `script-src 'self'` already admits it. `npm run audio:csp` builds a spike and verifies the asset, MIME/nosniff, CSP headers and a limiter render under `scripts/perf/origin.mjs` (or the exact `public/_headers` parser when no local API key is configured). Verify sound on the deployed site after any `autoplay` policy change; that path has not been measured under production headers.
 
+After explicit Sound opt-in, `default-src 'self'` and `connect-src 'self'` already permit optional same-origin files from `/harbour/audio/` (hashed into `/harbour/_immutable/*` at build time) without CSP changes, `blob:`, `data:`, `SharedArrayBuffer` or third-party origins.
+
 PharosVille ships no usage analytics or RUM. The dormant Google Analytics integration and external analytics CSP hosts have been removed. Dashboard-injected scripts must also remain disabled; the document policy permits no external script or connection origin.
 
 Static cache policy in `public/_headers`:
