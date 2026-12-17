@@ -14,12 +14,12 @@ import { CLOSE_AFTER_MS, getSoundController, STOP_FADE_MS, TRIM_AFTER_MS, type S
 class AudioParamStub {
   value: number;
   constructor(v = 0) { this.value = v; }
-  setValueAtTime = vi.fn();
-  linearRampToValueAtTime = vi.fn();
-  exponentialRampToValueAtTime = vi.fn();
-  setTargetAtTime = vi.fn();
-  cancelScheduledValues = vi.fn();
-  setValueCurveAtTime = vi.fn();
+  setValueAtTime(..._args: unknown[]) { return this; }
+  linearRampToValueAtTime(..._args: unknown[]) { return this; }
+  exponentialRampToValueAtTime(..._args: unknown[]) { return this; }
+  setTargetAtTime(..._args: unknown[]) { return this; }
+  cancelScheduledValues(..._args: unknown[]) { return this; }
+  setValueCurveAtTime(..._args: unknown[]) { return this; }
 }
 
 class AudioNodeStub {
@@ -47,7 +47,7 @@ class AudioNodeStub {
   disconnect = vi.fn();
   start = vi.fn();
   stop = vi.fn();
-  setPeriodicWave = vi.fn();
+  setPeriodicWave() {}
   connect<T>(node: T): T { return node; }
 }
 
@@ -378,6 +378,8 @@ describe("harbour sound: the scheduler on the beds", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(amb.engine.noiseSlices).toBe(0);
     expect(graph.beds).toBeNull();
+    const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
+    const expRamp = vi.spyOn(fade, "exponentialRampToValueAtTime");
     ac.currentTime = 5;
     amb.step();
     amb.resume();
@@ -385,8 +387,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     expect(graph.beds).toBeInstanceOf(AudioBeds);
     expect(graph.born).toBe(5);
     for (const [key, at] of Object.entries(deadlines)) expect(graph.next[key as keyof typeof deadlines]).toBeCloseTo(at + 5);
-    const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
-    expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, 5 + ONRAMP);
+    expect(expRamp).toHaveBeenCalledExactlyOnceWith(1, 5 + ONRAMP);
     for (const bed of ac.sources.filter((s) => s.loop)) expect(bed.start.mock.calls[0]![0]).toBe(5);
   });
 
@@ -917,15 +918,16 @@ describe("harbour music: its own scheduler", () => {
   it("never automates the music gain with the weather (the director's −2 dB shelter trim is the only one)", async () => {
     const ac = new AudioContextStub(), music = new Music(audioContext(ac), new AudioNodeStub() as unknown as AudioNode, 7);
     const gain = music.musicOut.gain as unknown as AudioParamStub;
+    const setTarget = vi.spyOn(gain, "setTargetAtTime");
     try {
       vi.advanceTimersByTime(1000);
-      expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(setTarget).not.toHaveBeenCalled();
       expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
       music.set({ storm: 1, rain: 1 });
       vi.advanceTimersByTime(1000);
       music.set({ storm: 0, rain: 0 });
       vi.advanceTimersByTime(1000);
-      expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(setTarget).not.toHaveBeenCalled();
       expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
     } finally { await music.dispose(false); }
   });
@@ -940,8 +942,8 @@ describe("harbour music: its own scheduler", () => {
     try {
       music.set({ hour: 10 });
       for (let t = 0; t < 120; t += 0.25) { ac.currentTime = t; music.step(); }
-      expect(amb.engine.voices.lanes.music).toBe(8);
-      expect(amb.engine.voices.cap).toBe(20);
+      expect(amb.engine.voices.lanes.music).toBe(20);
+      expect(amb.engine.voices.cap).toBe(32);
       expect(pocket.mock.calls.map((c) => c[0])).toContain(1);
       // idempotent: the pocket only moves on a change
       const levels = pocket.mock.calls.map((c) => c[0]);

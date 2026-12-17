@@ -262,6 +262,7 @@ try {
       onsets: { firstOnsetSec: metrics.onsets.firstOnsetSec, arrivalCentroidHz: metrics.onsets.arrivalCentroidHz },
       laptopLoss: metrics.laptopLoss, monoFoldLoss: metrics.monoFoldLoss,
       limiterMode: metrics.limiterMode ?? info.limiterMode ?? null,
+      airMode: info.airMode ?? null,
       stems: Object.fromEntries(Object.entries(metrics.stems ?? {})),
       stemSnr: metrics.stemSnr
         ? { integratedDiff: metrics.stemSnr.integratedDiff, activeDiff: metrics.stemSnr.activeDiff, activeShare: metrics.stemSnr.activeShare }
@@ -330,7 +331,7 @@ try {
     const sirenText = row.ambienceSirenCount !== row.sirenCount
       ? `siren ${row.sirenCount} ambiSiren ${row.ambienceSirenCount}`
       : `siren ${row.sirenCount}`;
-    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  ${sirenText}  lim=${row.limiterMode ?? "none"}  pocket ${r3(row.pocketShare)}  fat ${r1(row.fatigueShareDb)}  stems[${stemText}]  (${row.ms} ms)`);
+    console.log(`${name.padEnd(12)} I ${String(row.integrated).padStart(6)}  laptop ${String(row.laptop).padStart(6)}  Mmax ${String(row.momentaryMax).padStart(6)}  LRA ${String(row.lra).padStart(4)}  TP ${String(r1(row.truePeak)).padStart(6)}  flat ${String(row.flatness).padStart(5)}  ${sirenText}  lim=${row.limiterMode ?? "none"} air=${row.airMode ?? "none"}  pocket ${r3(row.pocketShare)}  fat ${r1(row.fatigueShareDb)}  stems[${stemText}]  (${row.ms} ms)`);
     if (row.horns) console.log(`${"".padEnd(12)} foghorn at ${row.horns.join(", ")} s: ${row.hornLevels.join(" / ")} LUFS over a floor of ${row.hornFloor} → +${row.hornOverFloor} LU`);
   }
   const bank = await page.evaluate(() => window.__mix.bankTiming());

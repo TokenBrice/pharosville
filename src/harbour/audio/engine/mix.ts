@@ -51,10 +51,10 @@ export const AIR_SENDS = { music: 0.65, ambience: 0.14, cue: 0.4 } as const;
 
 export type MusicLayerName = "pad" | "lead" | "accomp" | "bass";
 export const MUSIC_LAYER_SENDS: Readonly<Record<MusicLayerName, { readonly dry: number; readonly wet: number }>> = {
-  pad: { dry: 0.60, wet: 1.05 },
-  lead: { dry: 0.72, wet: 0.95 },
-  accomp: { dry: 0.85, wet: 0.50 },
-  bass: { dry: 1.0, wet: 0.14 },
+  pad: { dry: 0.62, wet: 0.64 },
+  lead: { dry: 0.78, wet: 0.56 },
+  accomp: { dry: 0.88, wet: 0.30 },
+  bass: { dry: 1.0, wet: 0.09 },
 };
 
 /** The ambience "pocket": a gentle dip where the music's fundamentals live, deeper while a phrase sounds. */

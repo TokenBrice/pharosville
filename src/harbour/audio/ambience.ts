@@ -31,10 +31,10 @@ import { makeRng, type ClipKind } from "./dsp";
 import { createHarbourAudio, type HarbourAudio, type HarbourAudioOptions } from "./engine/audio-core";
 import { createLowpass } from "./engine/filters";
 import type { CueGovernor, CueTier } from "./engine/governor";
-import type { AudioTaps } from "./engine/graph";
+import type { AudioTaps, MusicLayerInputs } from "./engine/graph";
 import type { LimiterMode } from "./engine/limiter";
 import {
-  AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type OutputMode, type VoiceLane,
+  AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type MusicLayerName, type OutputMode, type VoiceLane,
 } from "./engine/mix";
 import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
 import { admitLive, armLive, triggerOneThird } from "./engine/one-third";
@@ -473,6 +473,7 @@ export class Ambience {
   /** The cue bus's direct Air send (mirrors cueGate's mode gate); null without a live Air. */
   private readonly cueWetGate: GainNode | null;
   private readonly musicGate: GainNode;
+  private readonly musicLayerGates: Record<MusicLayerName, GainNode>;
   private music: MusicInput | null = null;
   private phraseActive: boolean | null = null;
   /** The music's formant hint (setMusicFormantHz); null when none. */
@@ -562,6 +563,12 @@ export class Ambience {
     this.cueWetGate = graph.input.air ? gain(1) : null;
     if (this.cueWetGate && graph.input.air) this.cueWetGate.connect(graph.input.air);
     this.musicGate = gain(1); this.musicGate.connect(graph.input.music);
+    const layerGate = (name: MusicLayerName) => {
+      const g = gain(MUSIC_TRIM);
+      g.connect(graph.input.musicLayers[name]);
+      return g;
+    };
+    this.musicLayerGates = { pad: layerGate("pad"), lead: layerGate("lead"), accomp: layerGate("accomp"), bass: layerGate("bass") };
     // nothing sounds until the beds start their on-ramp (the gate's intended level is still unity)
     graph.holdGate(ONRAMP_FLOOR, 1);
 
@@ -626,6 +633,12 @@ export class Ambience {
       p.setTargetAtTime(on ? 1 : 0, t, 0.08);
     };
     glide(this.musicGate.gain, gates.music);
+    if (gates.music !== undefined) {
+      for (const g of Object.values(this.musicLayerGates)) {
+        g.gain.cancelScheduledValues(t);
+        g.gain.setTargetAtTime(gates.music ? MUSIC_TRIM : 0, t, 0.08);
+      }
+    }
     if (gates.ambience !== undefined) {
       this.ambGate.gain.cancelScheduledValues(t);
       this.ambGate.gain.setTargetAtTime(gates.ambience ? AMBIENCE_TRIM : 0, t, 0.08);
@@ -772,7 +785,7 @@ export class Ambience {
     this.beds?.dispose();
     this.beds = null;
     this.engine.dispose(); // its voice pool (ours) and governor with it
-    for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.cueWetGate, this.musicGate, this.music]) {
+    for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.cueWetGate, this.musicGate, ...Object.values(this.musicLayerGates), this.music]) {
       try { n?.disconnect(); } catch { /* ignore */ }
     }
     this.aims.clear();
@@ -1355,6 +1368,9 @@ export class Ambience {
     }
     return this.music;
   }
+
+  /** Gated per-layer music inputs (pad, lead, accomp, bass) feeding the graph's lockstep dry/wet sends. */
+  musicLayers(): MusicLayerInputs { return this.musicLayerGates; }
 
   /** The world cue bus (dry/Air, never ducked): where staged cues outside the ambience join. */
   cueIn(): AudioNode { return this.cueGate; }

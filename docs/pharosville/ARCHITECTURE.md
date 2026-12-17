@@ -217,8 +217,8 @@ limiter and hot-swaps to a CSP-safe `?worker&url` AudioWorklet lookahead limiter
 with zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers`
 relaxation.
 
-The build splits audio into five audited lazy chunks (`ambience`, `music`,
-`feed`, `audio-shared`, `audio-limiter.worklet`). `enforceCoreAudioIsolation()`
+The build splits audio into six audited lazy chunks (`ambience`, `music`,
+`feed`, `audio-shared`, `audio-limiter.worklet`, `audio-reverb.worklet`). `enforceCoreAudioIsolation()`
 in `vite.config.ts` fails the build if a core audio module lands in any other
 chunk, and `src/harbour/audio/legend.ts` stays dependency-free for the overlay.
 The overlay and *By ear* share the same 18 data-coupled cue mappings.

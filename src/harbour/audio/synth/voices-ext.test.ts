@@ -4,7 +4,7 @@ import { D4_HZ, ONE_THIRD_HZ as CLOCK_ONE_THIRD_HZ } from "../music/music-clock"
 import { pitchClassFromD } from "./reed-air";
 import { SILK_D3_HZ, velocityGain } from "./silk-pluck";
 import {
-  BONSHO_GAIN_SCALE, BONSHO_HZ, BONSHO_RATE, BONSHO_SEC, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, RIN_MAX_SEC, RIN_RATE, RIN_ROOTS,
+  BONSHO_GAIN_SCALE, BONSHO_HZ, BONSHO_RATE, BONSHO_SEC, ONE_THIRD_BLOOM_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, RIN_MAX_SEC, RIN_RATE, RIN_ROOTS,
   STRUCK_BRONZE_GAIN_SCALE, STRUCK_BRONZE_PCM_BUDGET, bonshoSynth, createStruckBronzeBank, rinSamples, rinSynth, struckBronzeBankBytes,
   triggerOneThird,
 } from "./struck-bronze";
@@ -522,19 +522,19 @@ describe("struck bronze", () => {
     expect(pn.disconnects).toBeGreaterThan(0);
   });
 
-  it("One Third: a delicate live 1468.3 / 1469.0 Hz pair and a −24 dB octave, 0 B PCM, cleaned up", () => {
+  it("One Third: rising glass-bronze bloom (5 ascending pairs + −22 dB octave), 0 B PCM, cleaned up", () => {
     const ctx = new FakeContext(), v = triggerOneThird(asAc(ctx), 4, dest(ctx));
     const oscs = ctx.oscs();
     expect(ONE_THIRD_HZ).toBe(CLOCK_ONE_THIRD_HZ);
     expect(ONE_THIRD_HZ).toBe(5 * D4_HZ);
     expect(ONE_THIRD_HZ).toBeCloseTo(1468.3, 9);
-    expect(oscs.map((o) => o.frequency.value)).toEqual([ONE_THIRD_HZ, expect.closeTo(1469.0, 9), 2 * ONE_THIRD_HZ]);
+    const expected = ONE_THIRD_BLOOM_HZ.flatMap((f, i) => [f, expect.closeTo(f + 0.6 + 0.05 * i, 9), expect.closeTo(2 * f, 9)]);
+    expect(oscs.map((o) => o.frequency.value)).toEqual(expected);
     expect(ofKind(ctx, FakeBufferSource)).toHaveLength(0);
     const over = ofKind(ctx, FakeGain).find((g) => oscs[2].out.has(g)) as FakeGain;
-    expect(20 * Math.log10(over.gain.value)).toBeCloseTo(-24, 6);
-    expect(v!.stopAt).toBeCloseTo(4 + 6.5 + 0.005, 9);
+    expect(20 * Math.log10(over.gain.value)).toBeCloseTo(-22, 6);
+    expect(v!.stopAt).toBeCloseTo(4 + 7.6 + 0.005, 9);
     expect(outOf(v).at(4.01)).toBeCloseTo(ONE_THIRD_GAIN_SCALE, 9);
-    expect(created(ctx, 0).length).toBeLessThanOrEqual(6);
     ctx.endAll();
     expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
     expect(triggerOneThird(asAc(ctx), 0, dest(ctx), { gain: 0 })).toBeNull();
@@ -550,7 +550,7 @@ describe("warm bass", () => {
     expect(osc.frequency.value).toBe(f);
     expect(Array.from(ctx.waves[0].im.slice(1))).toEqual(Array.from(Float32Array.from(WARM_BASS_HARMONICS)));
     expect(WARM_BASS_HARMONICS.slice(0, 6)).toEqual([1, 0.45, 0.16, 0.06, 0.025, 0]);
-    expect(WARM_BASS_GAIN_SCALE).toBe(0.44);
+    expect(WARM_BASS_GAIN_SCALE).toBe(0.095);
     expect(WARM_BASS_HPF_HZ).toBe(42);
     const [hp, lp] = ofKind(ctx, FakeBiquad);
     expect([hp.type, hp.frequency.value]).toEqual(["highpass", WARM_BASS_HPF_HZ]);
@@ -579,8 +579,8 @@ describe("warm bass", () => {
     expect(env.gain.at(1.45)).toBeCloseTo(1, 6);
     expect(env.gain.at(5)).toBe(1);
     expect(env.gain.at(5.45)).toBe(0);
-    expect(outOf(v).at(5.42)).toBeCloseTo(0.44, 9);
-    expect(outOf(v).at(5.46)).toBeCloseTo(0.22, 9);
+    expect(outOf(v).at(5.42)).toBeCloseTo(WARM_BASS_GAIN_SCALE, 9);
+    expect(outOf(v).at(5.46)).toBeCloseTo(WARM_BASS_GAIN_SCALE * 0.5, 9);
     expect(outOf(v).at(5.5)).toBe(0);
     expect(osc.stoppedAt).toBeCloseTo(5.505, 9);
     const swell = [...env.out][0] as FakeGain;

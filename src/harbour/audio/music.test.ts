@@ -205,7 +205,7 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
   });
 
   it("calibrates its output at DEFAULT_MASTER_GAIN, and an explicit masterGain still wins", () => {
-    expect(DEFAULT_MASTER_GAIN).toBe(1.6);
+    expect(DEFAULT_MASTER_GAIN).toBe(2.15);
     expect(music().m.musicOut.gain.value).toBe(DEFAULT_MASTER_GAIN);
     expect(music({ masterGain: 0.5 }).m.musicOut.gain.value).toBe(0.5);
   });

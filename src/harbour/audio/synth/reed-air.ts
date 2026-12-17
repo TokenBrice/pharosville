@@ -12,7 +12,7 @@ import { clamp01 } from "./kit";
 import { SILK_D3_HZ, contextCache, holdParam, retarget } from "./silk-pluck";
 
 /** Master gain = target.gain × this. */
-export const REED_AIR_GAIN_SCALE = 0.26;
+export const REED_AIR_GAIN_SCALE = 0.19;
 export const REED_PIPE_PANS: readonly number[] = [-0.78, -0.52, 0, 0.52, 0.78];
 export const REED_BREATH_PERIODS: readonly number[] = [23.7, 29.3, 37.1, 43.9, 53.1];
 export const REED_BREATH_DEPTH = 0.22;

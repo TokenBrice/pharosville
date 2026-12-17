@@ -57,7 +57,7 @@ export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
 /** Common trim for the music bus and any individually routed layers. */
-export const DEFAULT_MASTER_GAIN = 1.6;
+export const DEFAULT_MASTER_GAIN = 2.15;
 /** The director is polled this far ahead of the audio clock. */
 export const MUSIC_LOOKAHEAD_SEC = 1.5;
 /** Notes due sooner than this are dropped (never played late). */
@@ -512,6 +512,25 @@ export class Music {
       this.timer = window.setInterval(() => this.tick(), TICK_MS);
       if (!this.polled) this.step(); // the first feed may have arrived while suspended
     }
+  }
+
+  /** Fade out (15 ms) or disconnect all music outputs (main + per-layer) when a replacement score opens the gate. */
+  silence(immediate = false): void {
+    const outputs = [this.musicOut, ...Object.values(this.layerOut)];
+    if (immediate) {
+      for (const output of outputs) { try { output.disconnect(); } catch { /* ignore */ } }
+      return;
+    }
+    const now = this.ac.currentTime;
+    for (const output of outputs) {
+      try {
+        holdParam(output.gain, now);
+        output.gain.linearRampToValueAtTime(0, now + 0.015);
+      } catch { /* ignore */ }
+    }
+    setTimeout(() => {
+      for (const output of outputs) { try { output.disconnect(); } catch { /* ignore */ } }
+    }, 20);
   }
 
   /** Fade out when running, or finish immediately on teardown, suspended context, replacement or a second call with fade=false. */

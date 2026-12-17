@@ -15,7 +15,7 @@ import { armOneShot, contextCache, velocityGain, type SynthVoice } from "./silk-
 import { decayEnv, fadeGain } from "./wood-marimba";
 
 /** One-line loudness trim (linear, after the velocity law). */
-export const WARM_BASS_GAIN_SCALE = 0.44;
+export const WARM_BASS_GAIN_SCALE = 0.095;
 export const WARM_BASS_HPF_HZ = 42;
 export const WARM_BASS_TAU_SEC = 0.9;
 export const WARM_BASS_MAX_SEC = 5;

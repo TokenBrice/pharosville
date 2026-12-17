@@ -636,7 +636,7 @@ describe("reed air — the five-pipe shō pad", () => {
       .toEqual(["highpass", 90, "peaking", REED_POCKET_HZ, REED_POCKET_Q, "lowpass"]);
     expect([REED_POCKET_HZ, REED_POCKET_Q]).toEqual([520, 0.8]);
     expect(pocket.out.has(seat)).toBe(true); // one stereo filter when splitter/merger are unavailable
-    expect(REED_AIR_GAIN_SCALE).toBe(0.26);
+    expect(REED_AIR_GAIN_SCALE).toBe(0.19);
     expect(REED_PIPE_PANS).toEqual([-0.78, -0.52, 0, 0.52, 0.78]);
     expect(reedPipePan(0, 164.9)).toBe(0);
     expect(reedPipePan(0, 165)).toBeCloseTo(-0.78 * 25 / 110, 9);

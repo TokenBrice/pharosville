@@ -216,8 +216,14 @@ export const aggregateBudgets = {
   // approved this waiver on 2026-12-17. Cap = measured + 5%, rounded up: 215,036 / 76,222 B.
   // The entry (9,268 / 3,931 B) and harbour-app (1,149,989 / 378,808 B) chunks carry zero audio
   // engine modules, and aggregate Total JS (3,482,213 / 1,100,025 B) stays inside 3,525,000 / 1,110,000 B.
-  maxAudioJsRawBytes: 215_036,
-  maxAudioJsGzipBytes: 76_222,
+  // Re-baselined 2026-12-17 for audio-garden-v2 Phase 1 (7-key chapter harmony & 14 voice-led
+  // progressions, stereo unison/chorus pad, 3-layer director, 8-line modulated FDN reverb worklet,
+  // lockstep per-layer music sends, rising glass-bronze recovery bloom): measured across all six
+  // audited lazy audio chunks (ambience 100,773 / 35,133, music 87,275 / 29,347, feed 20,810 / 8,373,
+  // audio-shared 13,308 / 5,523, audio-reverb.worklet 4,234 / 1,947, audio-limiter.worklet 3,857 / 1,410)
+  // = 230,257 B raw / 81,733 B gzip (0 B added to entry or harbour-app). Cap = measured + 5%, rounded up.
+  maxAudioJsRawBytes: 241_770,
+  maxAudioJsGzipBytes: 85_820,
 };
 
 export const forbiddenBundleChunks = [

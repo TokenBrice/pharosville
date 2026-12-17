@@ -400,10 +400,16 @@ class Controller implements SoundController {
     this.musicLoading = false;
   }
 
-  /** Fade out any retiring score's output over 15 ms before reopening the gate (or disconnect immediately on teardown). */
+  /** Fade out any retiring score's outputs over 15 ms before reopening the gate (or disconnect immediately on teardown). */
   private silenceRetiringMusic(immediate = false): void {
-    const out = this.retiringMusic?.musicOut;
+    const retiring = this.retiringMusic;
     this.retiringMusic = null;
+    if (!retiring) return;
+    if (typeof retiring.silence === "function") {
+      retiring.silence(immediate);
+      return;
+    }
+    const out = retiring.musicOut;
     if (!out) return;
     const g = (out as { gain?: AudioParam }).gain;
     if (immediate || !g || typeof g.linearRampToValueAtTime !== "function") {
@@ -446,8 +452,10 @@ class Controller implements SoundController {
       const currentAmb = this.amb, currentAc = this.ac;
       if (this.disposed || this.stopped || !hasMusic(this.mode) || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
       this.nowSounding = "";
+      const layers = typeof currentAmb.musicLayers === "function" ? currentAmb.musicLayers() : undefined;
       this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()), {
         voices: currentAmb.engine.voices,
+        ...(layers ? { layers } : {}),
         kentoEnabled: true,
         onPhraseActive: (active, at) => currentAmb.setPhraseActive(active, at),
         onNowSounding: (label) => { this.nowSounding = label; this.emit(); },

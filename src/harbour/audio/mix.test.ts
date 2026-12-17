@@ -12,7 +12,7 @@ import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
 import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
-import { ONE_THIRD_HZ } from "./engine/one-third";
+import { ONE_THIRD_BLOOM_HZ } from "./engine/one-third";
 import { attentionFor, deepAttentionFor, Feeder } from "./feed";
 import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
 import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
@@ -887,7 +887,8 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     const n = pool.size;
     expect(pool.releaseAll()).toBeGreaterThanOrEqual(n);
     // every voice, active or still fading (1 and the stolen 10 included), has all its sources stopped now
-    expect(stops.map(([id]) => id).sort((x, y) => x - y)).toEqual([1, 10, 11, 12, 13, 14, 15, 16, 17, 99]);
+    const expectedIds = [1, ...Array.from({ length: VOICE_LANES.music }, (_, i) => 10 + i), 99];
+    expect(stops.map(([id]) => id).sort((x, y) => x - y)).toEqual(expectedIds);
     for (const [, at] of stops) expect(at).toBeUndefined();
     stops.length = 0;
     pool.admit(multi(300));
@@ -895,14 +896,15 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     expect(stops).toEqual([[300, undefined]]);
   });
 
-  it("lets the world borrow idle music seats (13 with the music off), and the music takes them back, never past 20", () => {
+  it("lets the world borrow idle music seats with the music off, and the music takes them back, never past VOICE_CAP", () => {
     const ac = new Ctx();
     const pool = new VoicePool(() => ac.currentTime);
-    for (let i = 0; i < VOICE_LANES.world + VOICE_LANES.music; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
-    expect(pool.laneCount("world")).toBe(13);
-    // the 14th world voice steals within the world (no more borrowing), never grows the lane
-    expect(pool.admit(spec(ac, "world", 2, 20))).not.toBeNull();
-    expect(pool.laneCount("world")).toBe(13);
+    const shared = VOICE_LANES.world + VOICE_LANES.music;
+    for (let i = 0; i < shared; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(shared);
+    // the next world voice steals within the world (no more borrowing), never grows the lane
+    expect(pool.admit(spec(ac, "world", 2, shared))).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(shared);
     // ceremonial and ui keep their own shares
     for (let i = 0; i < VOICE_LANES.ceremonial; i++) expect(pool.admit(spec(ac, "ceremonial", 3, 30 + i))).not.toBeNull();
     for (let i = 0; i < VOICE_LANES.ui; i++) expect(pool.admit(spec(ac, "ui", 0, 40 + i))).not.toBeNull();
@@ -988,7 +990,8 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
     amb.oneThird(1);
     run(ac, amb, 0.12, 1.5);
     const o = oscs(ac, from);
-    expect(o.map((x) => x.frequency.value)).toEqual([ONE_THIRD_HZ, expect.closeTo(ONE_THIRD_HZ + 0.7, 9), 2 * ONE_THIRD_HZ]);
+    const expectedBloom = ONE_THIRD_BLOOM_HZ.flatMap((f, i) => [f, expect.closeTo(f + 0.6 + 0.05 * i, 9), expect.closeTo(2 * f, 9)]);
+    expect(o.map((x) => x.frequency.value)).toEqual(expectedBloom);
     expect(o.every((x) => reaches(x, amb.cueIn()))).toBe(true);
     expect(admit).toHaveBeenCalledWith(expect.objectContaining({ lane: "ceremonial", priority: 3 }));
   });

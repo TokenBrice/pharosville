@@ -358,6 +358,7 @@ export async function render(name: string, mute: readonly string[] = []): Promis
       music = new Music(ac, a.musicIn(), daySeed(MUSIC_DAY), {
         manual: true,
         voices: a.engine.voices,
+        layers: a.musicLayers(),
         kentoEnabled: S.kento === true,
         onPhraseActive: (active, t) => {
           a.setPhraseActive(active, t);
