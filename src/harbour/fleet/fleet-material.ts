@@ -94,7 +94,7 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
   const wb = woodblockFleets.get(mats);
   const wbUniforms = wb ? {
     uWbShoals: { value: new THREE.Vector4(...(wb.shoals ?? [0, 0, 1]), wb.shoals ? 1 : 0) },
-    uWbExposure: woodblockGlobals.uWbExposure, uAizuriSat: woodblockGlobals.uAizuriSat,
+    uWbExposure: woodblockGlobals.uWbExposure, uWbLadderRef: woodblockGlobals.uWbLadderRef, uAizuriSat: woodblockGlobals.uAizuriSat,
     uWbRimWarm: { value: new THREE.Color(WOODBLOCK_FLEET_RIM.warm) }, uWbRimCool: { value: new THREE.Color(WOODBLOCK_FLEET_RIM.cool) },
     uWbShoalsCanvas: { value: new THREE.Color(WOODBLOCK_SHOALS_INVERSION.canvas) }, uWbShoalsHull: { value: new THREE.Color(WOODBLOCK_SHOALS_INVERSION.hull) },
     uWbClothSun: { value: new THREE.Color(WOODBLOCK_CLOTH.sun) }, uWbClothShade: { value: new THREE.Color(WOODBLOCK_CLOTH.shade) },

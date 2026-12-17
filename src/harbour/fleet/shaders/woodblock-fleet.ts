@@ -122,7 +122,7 @@ layout(location = 1) out highp vec4 gInk;
 #endif
 uniform vec4 uWbShoals;
 flat varying float vFleetShoaled;   // P0-07: aground on the Shoals (texel 0.w +4, pose.ts hbFleetShoaled)
-uniform float uWbExposure;
+uniform float uWbExposure, uWbLadderRef;
 uniform vec3 uWbRimWarm, uWbRimCool, uWbShoalsCanvas, uWbShoalsHull;
 uniform vec3 uWbClothSun, uWbClothShade, uWbBattenInk, uWbMonInk, uWbLampAmber;
 uniform float uAtlasMix;
@@ -196,7 +196,7 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       float wbY = wbLuma(outgoingLight);
       outgoingLight = mix(outgoingLight, uWbLampAmber * (wbY / max(wbLuma(uWbLampAmber), 1e-4)), ${f3(WB_LAMP_AMBER_PULL)});
       float wbCap = vFleetMisc.x > 0.05 ? ${f3(WB_FLEET_LAMP_CAPS.selected)} : vFleetMisc.z > 4.5 ? ${f3(WB_FLEET_LAMP_CAPS.window)} : ${f3(WB_FLEET_LAMP_CAPS.lantern)};
-      outgoingLight *= min(1.0, wbCap / max(wbY * wbExp, 1e-4));
+      outgoingLight *= min(1.0, wbCap * uWbLadderRef / max(wbY * wbExp, 1e-4));
     }
     // VIS-COVE-A3: an unselected wreck piece or hulk, not its lantern glass or windows (WB_WRECK_NIGHT)
     float wbWreck = (!wbSail && vFleetMisc.z < 3.5 && (vFleetBrand.a < -8.5 || abs(vFleetBrand.a + 2.0) < 0.5))

@@ -144,8 +144,8 @@ export function oneHorizonHaze(farK: number, atlasMix = 0): number {
  * the ivory sandbar's (one moonlit plate), so the dark distressed hulls moored on it keep >= 3:1 (Law 5): the jade lip
  * the bows reach prints >= SHOALS_NIGHT_FLOOR display Y even on the plate's dim side, after the ±SHOALS_MOON_BOKASHI.
  */
-export const SHOALS_NIGHT_VALUE = 0.27;
-export const SHOALS_NIGHT_PLATE = 0.90;
+export const SHOALS_NIGHT_VALUE = 0.26;
+export const SHOALS_NIGHT_PLATE = 0.94;
 export const SHOALS_NIGHT_FLOOR = 0.145;
 /** Law 5 moon bokashi: by moonlight the plate brightens toward the moon and dims away from it, by this share. */
 export const SHOALS_MOON_BOKASHI = 0.18;
