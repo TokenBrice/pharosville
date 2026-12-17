@@ -15,7 +15,7 @@ import { WOODBLOCK_TOKENS as ink } from "../../../src/harbour/world/woodblock-pa
 import {
   ARCH_RIBS, axis, box, cells, strip, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
   REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type World,
-  bannerMasts, CANOPUS, GARDEN_LAMPS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, type Archetype,
+  bannerMasts, CANOPUS, GARDEN_LAMPS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, RETIRED_MASTS, type Archetype,
 } from "./world";
 import { coveBoulders, coveMesh, propFootprint, slotFootprint, type CoveProp, type CoveSlotSpec } from "./cove";
 import { encodeHBGC, GROUNDCOVER_FILE, scatterGroundCover, Surface, type ScatterResult } from "./groundcover";
@@ -68,6 +68,8 @@ const MESHOPT = { quantizePosition: 16, quantizeColor: 16, quantizationVolume: "
 const P = {
   lime: "#ebe2cf", limeShade: "#c7bb9e", paving: "#d9cfb4", ashlar: "#b3a68a", ashlarDeep: "#9c8d74",
   plaster: ink.plasterWarm, slate: "#212b3a", slateLit: "#3e4c5d", cedar: "#564133", cedarLit: ink.cedarTimber,
+  /** the finger wharves' sun-weathered cedar planking (H 28°, S 0.27: inside the One Warm-Hue rule) */
+  cedarDeck: "#8a6b50",
   bengara: ink.bengaraOchre, bengaraLit: ink.bengaraOchreLit, bengaraDark: "#6e3b2d", gold: LANTERN_GOLD,
   /** warm ochre voussoirs alternating with the limestone (ablaq) and the lanterns' brass */
   ochre: "#c39a5e", ochreSoft: "#cfae78", brass: "#c9a056", brassLit: "#d8b36a",
@@ -2507,7 +2509,9 @@ function piers(m: Mesher, w: World) {
       const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1], l = Math.hypot(dx, dz), yaw = Math.atan2(dx, dz);
       const c: Vec2 = [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2];
       if (s.kind === "quay") m.box(c, yaw, s.width, l, -4, 2.39, i => i % 2 ? P.ashlar : P.ashlarDeep, P.paving);
-      else m.box(c, yaw, s.width, l, 0.35, w.deckY, P.cedar, P.cedarLit);
+      // (P2-12 cedar wharves: a sun-weathered plank deck over dark cedar sides; the runtime PierMarks stands the fingers
+      // on instanced cedar pilings with a twin dolphin pair off each tip and seats the pierhead light on a post)
+      else m.box(c, yaw, s.width, l, 0.35, w.deckY, P.cedar, P.cedarDeck);
     }
   }
 }
@@ -2561,41 +2565,28 @@ function monumentPlaza(m: Mesher, g: Ground, plaza: PortMonumentAnchorV3) {
 }
 
 /**
- * A 25 m cedar-and-brass Chain Banner Mast: an ashlar footing, a tapered cedar mast bound in brass, a horizontal
- * cross-yard across the facing, a swallow-tailed banner of the chain's mineral cloth hanging from it (both faces), a
- * brass finial and one tiny amber masthead lantern (emissive: Law 4's decorative-lantern rung).
+ * P2-12 herm-pillar beacon (Mediterranean, never a miotsukushi or a tōrō): an ashlar footing and limestone plinth, a
+ * square tapered limestone shaft bound by bronze collars, a moulded limestone abacus, a bronze lamp seat, one tiny amber
+ * lantern (emissive: Law 4's decorative-lantern rung) under a hooded bronze cap, and a bronze finial. No cloth: the
+ * office's animated crest flag is the port's one heraldic flag.
  */
-function bannerMast(m: Mesher, g: Ground, cell: number, at: Vec2, yaw: number, cloth: string) {
+function hermBeacon(m: Mesher, g: Ground, cell: number, at: Vec2, yaw: number) {
   const y = g.top(at[0], at[1]);
-  if (!(y > 0.5)) throw Error("Banner mast off land at " + at.join(","));
-  const top = y + MAST_HEIGHT, X = (u: number, h: number): Vec3 => v3(local(at, yaw, [u, 0]), h);
+  if (!(y > 0.5)) throw Error("Herm beacon off land at " + at.join(","));
+  const top = y + MAST_HEIGHT, neck = top - 2.1;
   m.begin(cell, "ornament");
   m.box(at, yaw, 2.6, 2.6, y - 0.8, y + 0.7, i => i % 2 ? P.ashlar : P.ashlarDeep, P.limeShade);
   m.box(at, yaw, 1.7, 1.7, y + 0.7, y + 1.5, P.lime, P.paving);
-  const lo = orient(box(at, yaw, 0.8, 0.8)).map(q => v3(q, y + 1.5)), hi = orient(box(at, yaw, 0.34, 0.34)).map(q => v3(q, top - 0.4));
-  m.band(lo, hi, i => i % 2 ? P.cedar : P.cedarLit);
-  for (const h of [y + 1.5, y + 9, y + 16]) m.box(at, yaw, 0.86 - (h - y) * 0.018, 0.86 - (h - y) * 0.018, h, h + 0.35, P.brass, null);
-  // the cross-yard across the facing, then the banner hanging from it toward the sea
-  const yard = top - 3.6;
-  m.box(at, yaw + Math.PI / 2, 0.28, 7.4, yard - 0.14, yard + 0.14, P.cedarLit, P.brassLit);
-  const t0 = yard - 0.2, t1 = yard - 7.6;
-  const banner: Vec3[] = [X(-2.7, t0), X(2.7, t0), X(2.7, t1), X(0, t1 + 1.6), X(-2.7, t1)];
-  const front = local([0, 0], yaw, [0, 1]), n: Vec3 = [front[0], 0, front[1]], back: Vec3 = [-front[0], 0, -front[1]];
-  const shade = rgbShade(cloth);
-  for (const [a, b, c] of [[0, 1, 2], [0, 2, 3], [0, 3, 4]]) {
-    const A = banner[a], B = banner[b], C = banner[c], off = (p: Vec3, k: number): Vec3 => [p[0] + front[0] * k, p[1], p[2] + front[1] * k];
-    m.triH(off(A, 0.25), off(B, 0.25), off(C, 0.25), cloth, n);
-    m.triH(off(A, 0.18), off(B, 0.18), off(C, 0.18), shade, back);
-  }
-  m.box(at, yaw, 0.5, 0.5, top - 0.4, top + 0.5, P.brassLit, P.brass);
-  m.as("emissive").box(at, yaw, 0.42, 0.42, top + 0.5, top + 0.95, P.gold);
+  const lo = orient(box(at, yaw, 0.96, 0.96)).map(q => v3(q, y + 1.5)), hi = orient(box(at, yaw, 0.6, 0.6)).map(q => v3(q, neck));
+  m.band(lo, hi, i => i % 2 ? P.lime : P.limeShade);
+  for (const h of [y + 1.5, neck - 0.45]) { const k = 1.04 - (h - y) * 0.031; m.box(at, yaw, k, k, h, h + 0.28, P.brass, null); }
+  m.box(at, yaw, 1.08, 1.08, neck, neck + 0.42, P.limeShade, P.paving);
+  m.box(at, yaw, 0.62, 0.62, neck + 0.42, neck + 0.8, P.brass, P.brassLit);
+  m.as("emissive").box(at, yaw, 0.42, 0.42, neck + 0.8, neck + 1.28, P.gold);
   m.as("ornament");
+  m.pyramid(at, yaw, 0.98, 0.98, neck + 1.28, top - 0.32, P.brassLit);
+  m.pyramid(at, yaw, 0.22, 0.22, top - 0.36, top + 0.02, P.brass);
   return { p: at, r: 3.5 };
-}
-/** The banner's back face: the same cloth a shade deeper. */
-function rgbShade(hex: string) {
-  const c = new Color(hex);
-  return "#" + c.multiplyScalar(0.78).getHexString();
 }
 
 /**
@@ -3021,7 +3012,7 @@ export async function generateMeshes(w: World, dir: string) {
   koiBridge(m, koi);
   piers(m, w);
 
-  // 2. seat the garden lantern walk, the monument plazas, the banner masts and the obelisks on the built ground
+  // 2. seat the garden lantern walk, the monument plazas, the herm-pillar beacons and the obelisks on the built ground
   let g = Ground.from(m);
   gardenPaths(m, g);
   for (const l of w.lights.filter(l => l.kind === "lamp" && l.position[1] < 20)) {
@@ -3042,7 +3033,9 @@ export async function generateMeshes(w: World, dir: string) {
     if (h.port.isle!.archetype === "canopus-canal") canopusArch(m, g, h);
   }
   const seats = [
-    ...bannerMasts(w).map(b => bannerMast(m, g, b.chain === "Ethereum" ? 1 : 2, b.position, harbours.find(h => h.port.chain === b.chain)!.port.facing, b.cloth)),
+    // (a retired seat keeps its footprint: the crown and the planting stay as authored around it)
+    ...bannerMasts(w).map(b => RETIRED_MASTS.has(b.chain) ? { p: b.position, r: 3.5 }
+      : hermBeacon(m, g, b.chain === "Ethereum" ? 1 : 2, b.position, harbours.find(h => h.port.chain === b.chain)!.port.facing)),
     ...harbourObelisks(m, g, harbours[0]),
   ];
   const nearBuilt = (q: Vec2) => plazas.some(p => inside(p, q)) || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 3)

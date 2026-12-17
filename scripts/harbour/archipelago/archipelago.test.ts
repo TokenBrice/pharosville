@@ -9,7 +9,7 @@ import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import {
-  ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
+  ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, RETIRED_MASTS, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
   marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
 } from "./world";
 import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
@@ -864,10 +864,11 @@ describe("Archipelago v3 offline compiler", () => {
     expect(() => checkMonuments(bvh, wide, coast)).toThrow(/footprint/i);
   });
 
-  it("raises eight 25 m Chain Banner Masts with non-scarlet cloth and a single amber masthead lantern each", async () => {
+  it("P2-12: raises a Mediterranean herm-pillar beacon (no cloth) with one hooded amber lantern on every port seat but Hyperliquid's", async () => {
     const masts = bannerMasts(w), bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
     expect(masts.map(m => m.chain).sort()).toEqual(ports.map(p => p.chain).sort());
-    expect(MAST_HEIGHT).toBe(25);
+    expect(MAST_HEIGHT).toBe(14);
+    expect([...RETIRED_MASTS]).toEqual(["Hyperliquid L1"]);
     const ornament: Float32Array[] = [], emissive: Float32Array[] = [];
     for (const cell of ["archipelago-east", "archipelago-outer"]) {
       const doc = await readCell(await readFile(join(pub, cell + ".glb")));
@@ -884,10 +885,20 @@ describe("Archipelago v3 offline compiler", () => {
       expect(coastDistance(coast, ...m.position)).toBeLessThan(-3);
       const ground = raycastOcclusionBVH(bvh, m.position[0], 200, m.position[1], 0, -1, 0, 260)!;
       const y = 200 - ground.distance, mast = near(ornament, m.position, 1.2), lamp = near(emissive, m.position, 0.5);
+      if (RETIRED_MASTS.has(m.chain)) {
+        // the blank teal slab beside Hyperliquid's office is gone: nothing stands on the seat
+        expect(near(ornament, m.position, 3.5).count, m.chain).toBe(0);
+        expect(lamp.count, m.chain).toBe(0);
+        continue;
+      }
       expect(mast.top - y, m.chain).toBeGreaterThanOrEqual(MAST_HEIGHT);
-      // exactly one tiny lantern box (5 faces, 10 triangles) above the masthead
+      expect(mast.top - y, m.chain).toBeLessThan(MAST_HEIGHT + 0.5);
+      // exactly one tiny lantern box (5 faces, 10 triangles) under the bronze hood, near the head
       expect(lamp.count, m.chain).toBe(30);
-      expect(lamp.top - y).toBeGreaterThan(MAST_HEIGHT);
+      expect(lamp.top - y).toBeGreaterThan(MAST_HEIGHT - 1.5);
+      expect(lamp.top).toBeLessThan(mast.top);
+      // no cloth or cross-yard: nothing of the beacon reaches past its ashlar footing's half-diagonal (1.84 m)
+      expect(near(ornament, m.position, 3.5).count, m.chain).toBe(near(ornament, m.position, 1.9).count);
     }
     expect(result.bannerMasts).toBe(8);
     // Alexandria's twin 16 m limestone-and-gilt obelisks frame the grand marina's arm-0 mouth
@@ -1015,7 +1026,7 @@ describe("Wreck Cove (Wave 2)", () => {
     expect(COVE_REGISTER.filter((d) => isHero(d.peakMcap))).toHaveLength(5);
     expect(cove.memorialArc).toHaveLength(COVE_POSTS);
     expect(cove.props.map((p) => p.kind).sort()).toEqual([
-      "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_gull_perches",
+      "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_flotsam", "wreck_cove_gull_perches",
       "wreck_cove_lifeboat_station", "wreck_cove_lobster_pots", "wreck_cove_pennants", "wreck_cove_pennants", "wreck_cove_tidepool", "wreck_cove_warden_hut",
     ]);
     const report = checkWreckCove(w);

@@ -191,8 +191,17 @@ export const PORT_STYLE: Record<string, PortStyle> = {
 };
 /** A plaza's stepped ashlar courses step out this far (m) beyond the [W, D] seat on every side (outermost course). */
 export const PLAZA_STEP = 3.5;
-/** The Chain Banner Masts stand this tall (m) above their footing. */
-export const MAST_HEIGHT = 25;
+/**
+ * The chain ports' herm-pillar beacons (P2-12: the old 25 m Chain Banner Masts, their blank cloth slabs retired; the
+ * office's animated CrestFlags stay each port's single heraldic flag) stand this tall (m) above their footing, the
+ * bronze finial included.
+ */
+export const MAST_HEIGHT = 14;
+/**
+ * Ports whose beacon seat is left bare (its footprint still reserved, so the crown and planting stay as authored):
+ * Hyperliquid's crowded headland, where the mast's blank teal slab collided with the harbour office.
+ */
+export const RETIRED_MASTS: ReadonlySet<string> = new Set(["Hyperliquid L1"]);
 
 export function frame(p: { origin: Vec2; facing: number }) {
   const n: Vec2 = [Math.sin(p.facing), Math.cos(p.facing)], u: Vec2 = [Math.cos(p.facing), -Math.sin(p.facing)];
@@ -639,9 +648,10 @@ export const BANNER_CLOTH: Record<string, string> = {
 };
 
 /**
- * One 25 m cedar-and-brass Chain Banner Mast per chain port: on each outer island's headland knob (walked inland from
- * its tip until the footing stands 4 m clear of the coast and of the monument plaza), and on the Acropolis' quay
- * headland past Ethereum's last finger.
+ * One beacon seat per chain port (the herm-pillar beacons, RETIRED_MASTS left bare): on each outer island's headland
+ * knob (walked inland from its tip until the footing stands 4 m clear of the coast and of the monument plaza), and on
+ * the Acropolis' quay headland past Ethereum's last finger. `cloth` is the chain's mineral hue (kept for the palette
+ * guard; the beacons themselves fly no cloth).
  */
 export function bannerMasts(w: Pick<World, "islands" | "archipelago">): Array<{ chain: string; position: Vec2; cloth: string }> {
   const out: Array<{ chain: string; position: Vec2; cloth: string }> = [];

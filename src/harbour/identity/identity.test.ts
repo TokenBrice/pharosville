@@ -7,7 +7,8 @@ import { woodblockObjectId } from "../world/shaders/woodblock";
 import layout from "../data/layout.json";
 import crests from "../../../public/harbour/crests.json";
 import { furlAwning, FURL_DEPTH, nearestChain, OfficeDresser, officePlots } from "./offices";
-import { chainSlug, markSites, PierMarks, type MarkPier } from "./pier-marks";
+import { chainSlug, FINGER_BOLLARD_STEP, markSites, PierMarks, PIERHEAD_LAMP_Y, PILING_PIGMENTS, wharfPilings, type MarkPier } from "./pier-marks";
+import { inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import type { CivicPlot, CrestAtlas } from "./types";
 
 const civic = (layout as unknown as { civic: CivicPlot[] }).civic;
@@ -45,6 +46,61 @@ describe("harbour heraldry", () => {
     }
   });
 });
+
+describe("P2-12 finger wharves: the PierMarks hook reaches the v3 piers", () => {
+  const piers = (layout as unknown as { piers: MarkPier[] }).piers;
+  const lights = (layout as unknown as { lights: Array<{ kind: string; position: [number, number, number] }> }).lights;
+  const fingers = piers.filter((p) => p.kind !== "grand").flatMap((p) => p.segments.filter((s) => s.kind === "finger").map((s) => ({ chain: chainSlug(p.chain), s })));
+
+  it("seats a crisp pierhead post under every finger's pierhead light and bollards down its deck", () => {
+    expect(fingers.length).toBeGreaterThan(10);
+    const sites = markSites(piers);
+    for (const { chain, s } of fingers) {
+      const heads = sites.filter((m) => m.pierhead && m.chain === chain && Math.hypot(m.x - s.b[0], m.z - s.b[1]) < 0.5);
+      expect(heads, `${chain} finger tip`).toHaveLength(1);
+      expect(heads[0].deck && heads[0].beacon).toBe(true);
+      // the layout's floating pierhead light hangs right over the post
+      const lamp = lights.find((l) => l.kind === "pierhead" && Math.hypot(l.position[0] - s.b[0], l.position[2] - s.b[1]) < 0.01);
+      expect(lamp?.position[1]).toBe(PIERHEAD_LAMP_Y);
+      const L = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]);
+      const deck = sites.filter((m) => m.deck && !m.beacon && m.chain === chain && segDist(m, s) < s.width / 2);
+      if (L > 2 * 3 + FINGER_BOLLARD_STEP) expect(deck.length, `${chain} finger bollards`).toBeGreaterThanOrEqual(2);
+    }
+    // a finger harbour no longer doubles its pierhead posts with quay-end beacons
+    for (const p of piers.filter((x) => x.kind !== "grand" && x.segments.some((g) => g.kind === "finger"))) {
+      expect(sites.filter((m) => m.chain === chainSlug(p.chain) && m.beacon && !m.pierhead), p.chain).toHaveLength(0);
+    }
+  });
+
+  it("raises the posts to the light on the deck and stands the wharves on cedar pilings, on the posts' own program", () => {
+    const atlas = crests as unknown as CrestAtlas;
+    const chain = fingers[0].chain;
+    const marks = new PierMarks([{ x: 0, z: 0, y: 1.2, beacon: true, deck: true, pierhead: true, chain }], atlas.chains, { piers, deckY: 1.2, seaY: 0 });
+    const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+    marks.mesh.getMatrixAt(0, m); m.decompose(p, q, sc);
+    expect(p.y + sc.y).toBeLessThan(PIERHEAD_LAMP_Y);
+    expect(p.y + sc.y).toBeGreaterThan(PIERHEAD_LAMP_Y - 0.4);
+    const pilings = marks.pilings!;
+    expect(pilings.parent).toBe(marks.mesh);
+    expect(pilings.material).toBe(marks.mesh.material);
+    expect(pilings.instanceColor).not.toBeNull();
+    expect(Object.keys(pilings.geometry.attributes).sort()).toEqual(Object.keys(marks.mesh.geometry.attributes).sort());
+    expect(pilings.count).toBe(wharfPilings(piers, 1.2).length);
+    // every finger stands on pilings both sides, and a twin dolphin pair off its tip
+    expect(pilings.count).toBeGreaterThan(fingers.length * 4);
+    pilings.getMatrixAt(0, m); m.decompose(p, q, sc);
+    expect(p.y).toBeLessThan(0);
+    expect(p.y + sc.y).toBeGreaterThan(1.2);
+    for (const hex of Object.values(PILING_PIGMENTS)) { expect(isAlarmScarlet(hex), hex).toBe(false); expect(inWarmHueGuard(hex), hex).toBe(false); }
+    marks.dispose();
+  });
+});
+
+function segDist(m: { x: number; z: number }, s: { a: [number, number]; b: [number, number] }): number {
+  const dx = s.b[0] - s.a[0], dz = s.b[1] - s.a[1], l2 = dx * dx + dz * dz;
+  const t = Math.max(0, Math.min(1, ((m.x - s.a[0]) * dx + (m.z - s.a[1]) * dz) / l2));
+  return Math.hypot(m.x - (s.a[0] + dx * t), m.z - (s.a[1] + dz * t));
+}
 
 describe("T6 furled awning", () => {
   it("rolls the awning back toward its wall to FURL_DEPTH, about the back-top edge, in the plot frame", () => {
