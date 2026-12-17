@@ -623,7 +623,7 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     const { ac, amb } = await playing(ctl);
     const fadeOut = vi.spyOn(amb, "fadeOut"), fadeIn = vi.spyOn(amb, "fadeIn"), pause = vi.spyOn(amb, "pause");
     ctl.toggle();
-    expect(ctl.snapshot).toEqual({ mode: "off", status: "off" });
+    expect(ctl.snapshot).toMatchObject({ mode: "off", status: "off" });
     expect(fadeOut).toHaveBeenCalledWith(STOP_FADE_MS / 1000);
     expect(pause).toHaveBeenCalled();
     expect(ac.suspend).not.toHaveBeenCalled();
@@ -735,7 +735,7 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     const pause = vi.spyOn(amb, "pause");
     ac.change("interrupted");
     // a fresh visitor's first click is the harbour with its music (Phase 2A)
-    expect(ctl.snapshot).toEqual({ mode: "music", status: "paused" });
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "paused" });
     expect(pause).toHaveBeenCalled();
     vi.advanceTimersByTime(5000);
     expect(ac.resume).toHaveBeenCalledOnce();
@@ -793,7 +793,7 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     const ctl = controller();
     expect(ctl.mode).toBe("off");
     await playing(ctl);
-    expect(ctl.mode).toBe("music");
+    expect(ctl.mode).toBe("harbour-music");
     expect((ctl as unknown as { music: Music | null }).music).toBeInstanceOf(Music);
     expect(localStorage.getItem("harbour.music")).toBe("on");
   });
@@ -801,16 +801,16 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
   it("an active legacy ambience-only visitor stays on the ambience: no music is ever loaded", async () => {
     localStorage.setItem("harbour.sound", "on");
     const ctl = controller();
-    expect(ctl.mode).toBe("ambient");
+    expect(ctl.mode).toBe("ambience");
     window.dispatchEvent(new Event("pointerdown"));
     await vi.dynamicImportSettled();
     await settle(ctl);
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
     ctl.toggle();
     ctl.toggle();
     await vi.dynamicImportSettled();
     await settle(ctl);
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
     expect((ctl as unknown as { music: Music | null }).music).toBeNull();
     expect(localStorage.getItem("harbour.music")).toBe("off");
   });

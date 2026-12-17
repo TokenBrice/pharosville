@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { SoundToggle } from "./SoundToggle";
+import { SoundMutePill, SoundToggle } from "./SoundToggle";
 import { BY_EAR } from "./legend";
 import type { SoundSnapshot } from "./controller";
 
@@ -15,39 +15,60 @@ type TestSnap = {
   hover: TestHit;
   selected: TestHit;
   ledgerOpen: boolean;
+  searchOpen?: boolean;
   model: {
     boats: TestBoat[];
     truth: { stablecoins: TestTruthState; pegSummary?: TestTruthState };
   } | null;
 };
+const fresh = (patch: Partial<SoundSnapshot> = {}): SoundSnapshot => ({
+  mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false, ...patch,
+});
 const harness = vi.hoisted(() => {
-  let snapshot: TestSnap = { hover: null, selected: null, ledgerOpen: false, model: null };
+  let snapshot: TestSnap = { hover: null, selected: null, ledgerOpen: false, searchOpen: false, model: null };
   const listeners = new Set<() => void>();
   return {
     store: {
-      motion: { reduced: false, still: false, subscribe: () => () => undefined, setStill: vi.fn() }, ctx: {},
+      motion: { reduced: false, still: false, subscribe: () => () => undefined, setStill: vi.fn() },
+      ctx: {} as { services?: Map<string, unknown> },
       subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
       getSnapshot: () => snapshot,
       set: (next: TestSnap) => { snapshot = next; for (const fn of [...listeners]) fn(); },
-      reset: () => { snapshot = { hover: null, selected: null, ledgerOpen: false, model: null }; },
+      reset: () => { snapshot = { hover: null, selected: null, ledgerOpen: false, searchOpen: false, model: null }; },
     },
     ctl: {
-      snapshot: { mode: "off", status: "off" } as SoundSnapshot, retry: vi.fn(), subscribe: () => () => undefined,
-      toggle: vi.fn(), setMode: vi.fn(), cue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(),
+      snapshot: {
+        mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false,
+      } as SoundSnapshot,
+      retry: vi.fn(), subscribe: () => () => undefined, toggle: vi.fn(), setMode: vi.fn(), cue: vi.fn(), hover: vi.fn(),
+      selectShip: vi.fn(), setVolume: vi.fn(), setBalance: vi.fn(), setOutput: vi.fn(), setSoften: vi.fn(), setMusicCues: vi.fn(),
     },
   };
 });
 vi.mock("../ui/hooks", () => ({ useStore: () => harness.store }));
 vi.mock("./controller", () => ({ getSoundController: () => harness.ctl }));
 
-afterEach(() => { cleanup(); harness.ctl.snapshot = { mode: "off", status: "off" }; harness.store.reset(); vi.clearAllMocks(); });
+afterEach(() => {
+  cleanup();
+  harness.ctl.snapshot = fresh();
+  harness.store.reset();
+  harness.store.ctx = {};
+  harness.store.motion.reduced = false;
+  vi.clearAllMocks();
+});
 
-it("shows the exact By ear contract on demand without starting sound or changing its preference", () => {
+async function openPopover() {
+  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
+  await screen.findByRole("radiogroup", { name: "Sound mode" });
+  return screen.getByRole("dialog", { name: "Sound" });
+}
+
+it("shows the exact By ear contract on demand without starting sound or changing its preference", async () => {
   expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A single bright glass-bronze harmonic marks stress easing, not depeg resolution. The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data. The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo. Mint and Burn ripples follow their displayed activity and stop when banked. Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative. A distant temple bell marks a coin newly towed to Wreck Cove (at most once an hour, never for storm warnings); a soft high bell marks a wreck’s anniversary. Garden water, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.");
   render(<SoundToggle />);
   expect(screen.queryByText(BY_EAR)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-  const help = screen.getByRole("menuitem", { name: "How to read the sounds" });
+  const dialog = await openPopover();
+  const help = within(dialog).getByRole("button", { name: "How to read the sounds" });
   expect(help.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(help);
   expect(screen.getByText(BY_EAR)).toBeTruthy();
@@ -59,86 +80,191 @@ it("shows the exact By ear contract on demand without starting sound or changing
   expect(screen.queryByText(BY_EAR)).toBeNull();
 });
 
-it("includes the reading entry in menu keyboard navigation and restores caret focus on Escape", () => {
+it("opens on the checked mode, moves through all four modes live, and restores caret focus on Escape", async () => {
   render(<SoundToggle />);
   const caret = screen.getByRole("button", { name: "Sound options" });
+  expect(screen.getByRole("button", { name: "Sound" }).getAttribute("title")).toContain("(M)");
   fireEvent.keyDown(caret, { key: "ArrowDown" });
-  const off = screen.getByRole("menuitemradio", { name: "Sound off" });
-  const help = screen.getByRole("menuitem", { name: "How to read the sounds" });
+  await screen.findByRole("radiogroup", { name: "Sound mode" });
+  const dialog = screen.getByRole("dialog", { name: "Sound" });
+  const modes = within(dialog).getByRole("radiogroup", { name: "Sound mode" });
+  expect(within(modes).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Off", "Harbour & Music", "Music only", "Ambience only"]);
+  const off = within(modes).getByRole("radio", { name: "Off" });
+  expect(document.activeElement).toBe(off);
+  expect(off.getAttribute("aria-checked")).toBe("true");
+  expect(off.getAttribute("tabindex")).toBe("0");
+  fireEvent.keyDown(off, { key: "ArrowDown" });
+  expect(harness.ctl.setMode).toHaveBeenLastCalledWith("harbour-music");
+  expect(document.activeElement).toBe(within(modes).getByRole("radio", { name: "Harbour & Music" }));
+  fireEvent.keyDown(document.activeElement!, { key: "End" });
+  expect(harness.ctl.setMode).toHaveBeenLastCalledWith("ambience");
+  expect(document.activeElement).toBe(within(modes).getByRole("radio", { name: "Ambience only" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Home" });
+  expect(harness.ctl.setMode).toHaveBeenLastCalledWith("off");
   expect(document.activeElement).toBe(off);
   fireEvent.keyDown(off, { key: "ArrowUp" });
-  expect(document.activeElement).toBe(help);
-  fireEvent.keyDown(help, { key: "ArrowDown" });
-  expect(document.activeElement).toBe(off);
-  fireEvent.keyDown(off, { key: "End" });
-  expect(document.activeElement).toBe(help);
-  fireEvent.click(help);
-  fireEvent.keyDown(help, { key: "Escape" });
-  expect(screen.queryByRole("menu")).toBeNull();
+  expect(harness.ctl.setMode).toHaveBeenLastCalledWith("ambience");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
   expect(document.activeElement).toBe(caret);
 });
 
-it.each([["paused", "Resume sound"], ["unavailable", "Try sound again"]] as const)("keeps the preference selected while %s and exposes a keyboard retry", (status, label) => {
-  harness.ctl.snapshot = { mode: "music", status };
+it.each([["paused", "Resume sound"], ["unavailable", "Try sound again"]] as const)("keeps the preference selected while %s and exposes a keyboard retry", async (status, label) => {
+  harness.ctl.snapshot = fresh({ mode: "music", status });
   render(<SoundToggle />);
   const sound = screen.getByRole("button", { name: "Sound", pressed: true });
   expect(sound.getAttribute("data-status")).toBe(status);
   expect(screen.getByRole("status").textContent).toBe(status === "paused" ? "Sound paused" : "Sound unavailable");
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-  const selected = screen.getByRole("menuitemradio", { name: "Ambient sound and music" });
+  const dialog = await openPopover();
+  const selected = within(dialog).getByRole("radio", { name: "Music only" });
   expect(selected.getAttribute("aria-checked")).toBe("true");
-  fireEvent.keyDown(selected, { key: "Home" });
-  const retry = screen.getByRole("menuitem", { name: label });
-  expect(document.activeElement).toBe(retry);
-  fireEvent.click(retry);
+  expect(document.activeElement).toBe(selected);
+  const state = dialog.querySelector(".hb-sound-state")!;
+  expect(state.textContent).toBe(status === "paused" ? "Sound paused" : "Sound unavailable");
+  expect(state.getAttribute("aria-hidden")).toBe("true");
+  expect(state.nextElementSibling).toBe(within(dialog).getByRole("button", { name: label }));
+  fireEvent.click(within(dialog).getByRole("button", { name: label }));
   expect(harness.ctl.retry).toHaveBeenCalledOnce();
   expect(harness.ctl.toggle).not.toHaveBeenCalled();
+  expect(harness.ctl.setMode).not.toHaveBeenCalled();
 });
 
-it.each([["paused", "Sound paused", "Resume sound"], ["unavailable", "Sound unavailable", "Try sound again"]] as const)("the %s menu opens on the status in words over its way back", (status, words, label) => {
-  harness.ctl.snapshot = { mode: "ambient", status };
-  render(<SoundToggle />);
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-  const state = screen.getByRole("menu").querySelector(".hb-sound-state")!;
-  expect(state.textContent).toBe(words);
-  expect(state.getAttribute("aria-hidden")).toBe("true");
-  expect(state.nextElementSibling).toBe(screen.getByRole("menuitem", { name: label }));
-});
-
-it("names no status in the menu while the sound plays or is off", () => {
-  for (const snapshot of [{ mode: "ambient", status: "playing" }, { mode: "off", status: "off" }] as const) {
-    harness.ctl.snapshot = snapshot;
+it("names no status while playing or off, and shows Now sounding only while music plays", async () => {
+  for (const s of [
+    fresh({ mode: "harbour-music", status: "playing", nowSounding: "Dawn Ink · a test" }),
+    fresh(),
+  ]) {
+    harness.ctl.snapshot = s;
     const ui = render(<SoundToggle />);
-    fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-    expect(screen.getByRole("menu").querySelector(".hb-sound-state")).toBeNull();
+    const dialog = await openPopover();
+    expect(dialog.querySelector(".hb-sound-state")).toBeNull();
+    const now = dialog.querySelector(".hb-sound-now");
+    if (s.nowSounding && s.status === "playing") {
+      expect(now?.textContent).toBe("Dawn Ink · a test");
+      expect(now?.getAttribute("aria-live")).toBeNull();
+    } else expect(now).toBeNull();
     ui.unmount();
   }
+  harness.ctl.snapshot = fresh({ mode: "music", status: "paused", nowSounding: "Far Shore · hidden" });
+  const ui = render(<SoundToggle />);
+  const dialog = await openPopover();
+  expect(dialog.querySelector(".hb-sound-now")).toBeNull();
+  ui.unmount();
 });
 
-it.each(["paused", "unavailable"] as const)("the %s speaker retries in one click and keeps Sound off in the menu", (status) => {
-  harness.ctl.snapshot = { mode: "music", status };
+it.each(["paused", "unavailable"] as const)("the %s speaker retries in one click and keeps Sound off in the popover", async (status) => {
+  harness.ctl.snapshot = fresh({ mode: "music", status });
   render(<SoundToggle />);
   fireEvent.click(screen.getByRole("button", { name: "Sound" }));
   expect(harness.ctl.retry).toHaveBeenCalledOnce();
   expect(harness.ctl.toggle).not.toHaveBeenCalled();
   expect(harness.ctl.setMode).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Sound off" }));
+  const dialog = await openPopover();
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Off" }));
   expect(harness.ctl.setMode).toHaveBeenCalledWith("off");
 });
 
-it("offers a keyboard music retry while reporting that ambience still plays", () => {
-  harness.ctl.snapshot = { mode: "music", status: "playing", musicFailed: true };
+it("offers a music retry while reporting that ambience still plays", async () => {
+  harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing", musicFailed: true });
   render(<SoundToggle />);
   expect(screen.getByRole("status").textContent).toBe("Sound playing. Music unavailable");
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
-  expect(screen.getByRole("menu").querySelector(".hb-sound-state")?.textContent).toBe("Music unavailable");
-  fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "Ambient sound and music" }), { key: "Home" });
-  const retry = screen.getByRole("menuitem", { name: "Try again" });
-  expect(document.activeElement).toBe(retry);
-  fireEvent.click(retry);
+  const dialog = await openPopover();
+  expect(dialog.querySelector(".hb-sound-state")?.textContent).toBe("Music unavailable");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Try music again" }));
   expect(harness.ctl.retry).toHaveBeenCalledOnce();
   expect(harness.ctl.setMode).not.toHaveBeenCalled();
+});
+
+it("emergency-mutes from the speaker whenever sound is playing, even if only the music failed", async () => {
+  for (const s of [fresh({ mode: "harbour-music", status: "playing" }), fresh({ mode: "music", status: "playing", musicFailed: true })]) {
+    harness.ctl.snapshot = s;
+    const ui = render(<SoundToggle />);
+    const sound = screen.getByRole("button", { name: "Sound" });
+    expect(sound.getAttribute("title")).toContain("(M)");
+    await openPopover();
+    fireEvent.click(sound);
+    expect(harness.ctl.setMode).toHaveBeenCalledExactlyOnceWith("off");
+    expect(harness.ctl.retry).not.toHaveBeenCalled();
+    expect(harness.ctl.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+    ui.unmount();
+    vi.clearAllMocks();
+  }
+});
+
+it("renders volume, balance, More output and checkboxes, and reduced-motion copy, all live", async () => {
+  harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing", volume: 6, balance: "sea", output: "mono", soften: true, musicCues: true });
+  harness.store.motion.reduced = true;
+  render(<SoundToggle />);
+  const dialog = await openPopover();
+  const vol = within(dialog).getByRole("slider", { name: "Volume" });
+  expect((vol as HTMLInputElement).value).toBe("6");
+  fireEvent.change(vol, { target: { value: "2" } });
+  expect(harness.ctl.setVolume).toHaveBeenCalledWith(2);
+  expect(dialog.querySelector(".hb-sound-val")?.textContent).toBe("6");
+  const balance = within(dialog).getByRole("radiogroup", { name: "Balance" });
+  expect(within(balance).getByRole("radio", { name: "Sea" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(within(balance).getByRole("radio", { name: "Music" }));
+  expect(harness.ctl.setBalance).toHaveBeenCalledWith("music");
+  fireEvent.keyDown(within(balance).getByRole("radio", { name: "Sea" }), { key: "ArrowRight" });
+  expect(harness.ctl.setBalance).toHaveBeenLastCalledWith("music");
+  expect(document.activeElement).toBe(within(balance).getByRole("radio", { name: "Music" }));
+  expect(dialog.querySelector("details.hb-sound-fold > summary")?.textContent).toBe("More");
+  const output = within(dialog).getByRole("radiogroup", { name: "Output" });
+  expect(within(output).getByRole("radio", { name: "Mono" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(within(output).getByRole("radio", { name: "Headphones" }));
+  expect(harness.ctl.setOutput).toHaveBeenCalledWith("headphones");
+  const soften = within(dialog).getByRole("checkbox", { name: "Soften sudden sounds" });
+  expect((soften as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(soften);
+  expect(harness.ctl.setSoften).toHaveBeenCalledWith(false);
+  const cues = within(dialog).getByRole("checkbox", { name: "Harbour cues in Music only" });
+  expect((cues as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(cues);
+  expect(harness.ctl.setMusicCues).toHaveBeenCalledWith(false);
+  expect(within(dialog).getByText("Motion is still. Beam, ship, glide, and drift cues stay quiet while readings update.")).toBeTruthy();
+});
+
+it("closes on outside pointerdown/focusin and when a panel, ledger or search opens", async () => {
+  render(<SoundToggle />);
+  await openPopover();
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  await openPopover();
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  act(() => { outside.focus(); });
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  outside.remove();
+  await openPopover();
+  act(() => harness.store.set({ ...harness.store.getSnapshot(), selected: { kind: "landmark", id: "pharos" } }));
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  await openPopover();
+  act(() => harness.store.set({ ...harness.store.getSnapshot(), selected: null, ledgerOpen: true }));
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  await openPopover();
+  act(() => harness.store.set({ ...harness.store.getSnapshot(), ledgerOpen: false, searchOpen: true }));
+  expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+});
+
+it("renders the compact mute pill only when the engine has services and sound is playing", () => {
+  harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing" });
+  harness.store.ctx = {};
+  let ui = render(<SoundMutePill />);
+  expect(screen.queryByRole("button", { name: "Mute sound" })).toBeNull();
+  ui.unmount();
+  harness.store.ctx = { services: new Map() };
+  ui = render(<SoundMutePill />);
+  const pill = screen.getByRole("button", { name: "Mute sound" });
+  expect(pill.className).toBe("hb-sound-pill");
+  expect(pill.getAttribute("title")).toBe("Mute sound (M)");
+  fireEvent.click(pill);
+  expect(harness.ctl.setMode).toHaveBeenCalledWith("off");
+  ui.unmount();
+  harness.ctl.snapshot = fresh({ mode: "off", status: "off" });
+  ui = render(<SoundMutePill />);
+  expect(screen.queryByRole("button", { name: "Mute sound" })).toBeNull();
+  ui.unmount();
 });
 
 it("watches hover and selection in the existing effect: hover brushes and boat selectShip, places keep foley cues", () => {
@@ -193,7 +319,6 @@ it("gates pegCurrent on current pegSummary + stablecoins + observations and a no
   expect(select({ boats: [{ ...boats[0]!, nullPeg: true }], truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } }).pegCurrent).toBe(false);
   expect(select({ boats: [{ ...boats[0]!, pegDeviationBps: null }], truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } }).pegCurrent).toBe(false);
   expect(select({ boats, truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } }).pegCurrent).toBe(true);
-  // minimal store mocks missing truth must not throw
   const bare = { boats, truth: undefined } as unknown as TestSnap["model"];
   expect(select(bare).pegCurrent).toBe(false);
 });

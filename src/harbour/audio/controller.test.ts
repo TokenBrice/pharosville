@@ -8,7 +8,10 @@ import {
   frontThunderDue, momentCue, passAllowed, STALE_FOG, weatherInputs,
 } from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
-import { CLOSE_AFTER_MS, getSoundController, initialLastOn, musicStateOf, TRIM_AFTER_MS, type SoundController } from "./controller";
+import {
+  CLOSE_AFTER_MS, getSoundController, initialLastOn, musicStateOf, SOUND_STORAGE_KEY, TRIM_AFTER_MS,
+  type SoundController, type SoundMode, type SoundSnapshot,
+} from "./controller";
 import { directorInput } from "./music";
 
 describe("harbour sound: weather and season inputs", () => {
@@ -315,9 +318,10 @@ describe("harbour music: what the controller tells the director", () => {
   });
 
   it("the speaker's one click opens the music, except for an active ambience-only visitor", () => {
-    expect(initialLastOn("off")).toBe("music");
+    expect(initialLastOn("off")).toBe("harbour-music");
+    expect(initialLastOn("harbour-music")).toBe("harbour-music");
     expect(initialLastOn("music")).toBe("music");
-    expect(initialLastOn("ambient")).toBe("ambient");
+    expect(initialLastOn("ambience")).toBe("ambience");
   });
 });
 
@@ -386,5 +390,167 @@ describe("harbour sound: the controller's Phase 3 routing (injected fakes)", () 
     expect(amb.trim).toHaveBeenCalledOnce();
     vi.advanceTimersByTime(CLOSE_AFTER_MS);
     expect(ac.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("harbour sound: v2 storage, four modes and emergency guards", () => {
+  const made: SoundController[] = [];
+  const mk = () => { const c = getSoundController({ services: new Map() } as unknown as EngineContext); made.push(c); return c; };
+  afterEach(() => { for (const c of made.splice(0)) c.dispose(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it("defaults a fresh visitor to off with the harbour and music ready and full default preferences", () => {
+    const ctl = mk();
+    expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    expect(initialLastOn(ctl.mode)).toBe("harbour-music");
+  });
+
+  it.each([
+    ["on", "on", "harbour-music"],
+    ["on", "off", "ambience"],
+    ["on", null, "ambience"],
+    ["off", "on", "off"],
+    ["off", "off", "off"],
+    [null, null, "off"],
+  ] as const)("migrates legacy harbour.sound=%s / harbour.music=%s to %s losslessly", (sound, music, expected) => {
+    if (sound) localStorage.setItem("harbour.sound", sound);
+    if (music) localStorage.setItem("harbour.music", music);
+    const ctl = mk();
+    expect(ctl.mode).toBe(expected);
+    expect(ctl.snapshot).toMatchObject({ mode: expected, volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+  });
+
+  it("parses, clamps and validates harbour.sound.v2, falling back to defaults on malformed JSON", () => {
+    localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify({ v: 2, mode: "music", volume: 99, balance: "sea", output: "mono", soften: true, musicCues: true }));
+    let ctl = mk();
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "paused", volume: 10, balance: "sea", output: "mono", soften: true, musicCues: true });
+    localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify({ v: 2, mode: "bogus", volume: -4.7, balance: "left", output: "tv", soften: "yes", musicCues: 0 }));
+    ctl = mk();
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 0, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    localStorage.setItem(SOUND_STORAGE_KEY, "{not json");
+    localStorage.setItem("harbour.sound", "on");
+    ctl = mk();
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+  });
+
+  it("persists every setting to v2, notifies subscribers and keeps legacy keys in sync", () => {
+    const ctl = mk(), changed = vi.fn();
+    ctl.subscribe(changed);
+    ctl.setMode("music");
+    ctl.setVolume(4); ctl.setBalance("sea"); ctl.setOutput("headphones"); ctl.setSoften(true); ctl.setMusicCues(true);
+    expect(changed).toHaveBeenCalledTimes(6);
+    expect(JSON.parse(localStorage.getItem(SOUND_STORAGE_KEY)!)).toEqual({
+      v: 2, mode: "music", volume: 4, balance: "sea", output: "headphones", soften: true, musicCues: true,
+    });
+    expect(ctl.snapshot).toMatchObject({ volume: 4, balance: "sea", output: "headphones", soften: true, musicCues: true });
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["on", "on"]);
+    ctl.setMode("ambience");
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["on", "off"]);
+    ctl.setMode("harbour-music");
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["on", "on"]);
+    ctl.setMode("off");
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["off", "off"]);
+  });
+
+  type Rig = {
+    amb: Record<string, unknown> | null; music: unknown; ac: unknown; mode: SoundMode; snapshot: SoundSnapshot;
+    prefs: unknown; musicLoading: boolean; musicFailed: boolean; failed: boolean; stopped: boolean; feeder: unknown;
+    tune(): void;
+  };
+  function modeRig() {
+    vi.useFakeTimers();
+    const ctl = mk();
+    const amb = {
+      ac: { currentTime: 1 }, cueIn: () => ({}), onAnniversary: null, onBonsho: null, onLampNote: null, onCivicRipple: null,
+      setVolumeStep: vi.fn(), setBalance: vi.fn(), setOutputMode: vi.fn(), setSoftenSudden: vi.fn(), setModeGates: vi.fn(),
+      fadeIn: vi.fn(), fadeOut: vi.fn(), pause: vi.fn(), resume: vi.fn(), trim: vi.fn(), dispose: vi.fn(async () => {}),
+      cue: vi.fn(), panelCue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(), musicIn: () => ({}), setPhraseActive: vi.fn(),
+      engine: { voices: {} },
+    };
+    const music = {
+      dispose: vi.fn(async () => {}), pause: vi.fn(), resume: vi.fn(), clock: { scale: [0, 2, 5, 7, 9] }, finalRel: 0,
+      triggerRin: vi.fn(() => ({})), triggerBonsho: vi.fn(() => ({})), triggerOneThird: vi.fn(() => ({})), triggerLampNote: vi.fn(),
+      triggerCivicRipple: vi.fn(), set: vi.fn(),
+    };
+    const ac = {
+      state: "running", currentTime: 1, resume: vi.fn(async () => {}), suspend: vi.fn(async () => {}),
+      close: vi.fn(async () => {}), removeEventListener: vi.fn(), addEventListener: vi.fn(),
+    };
+    const c = ctl as unknown as Rig;
+    c.amb = amb; c.ac = ac; c.musicLoading = true;
+    return { ctl, c, amb, music, ac };
+  }
+
+  it("applies stored preferences and each mode's gate plan to the loaded ambience", () => {
+    const { ctl, c, amb, music } = modeRig();
+    ctl.setMode("harbour-music");
+    expect(amb.setVolumeStep).toHaveBeenLastCalledWith(9);
+    expect(amb.setBalance).toHaveBeenLastCalledWith("balanced");
+    expect(amb.setOutputMode).toHaveBeenLastCalledWith("speakers");
+    expect(amb.setSoftenSudden).toHaveBeenLastCalledWith(false);
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: true, music: true, cue: true });
+    ctl.setMusicCues(true);
+    ctl.setMode("music");
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: true });
+    ctl.setMusicCues(false);
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: false });
+    ctl.setVolume(3); ctl.setBalance("sea"); ctl.setOutput("mono"); ctl.setSoften(true);
+    expect(amb.setVolumeStep).toHaveBeenLastCalledWith(3);
+    expect(amb.setBalance).toHaveBeenLastCalledWith("sea");
+    expect(amb.setOutputMode).toHaveBeenLastCalledWith("mono");
+    expect(amb.setSoftenSudden).toHaveBeenLastCalledWith(true);
+    c.music = music;
+    ctl.setMode("ambience");
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: true, music: false, cue: true });
+    expect(music.dispose).toHaveBeenCalledOnce();
+    expect(c.music).toBeNull();
+  });
+
+  it("emergency-mutes while playing even when only the music failed", () => {
+    const { ctl, c } = modeRig();
+    ctl.setMode("music");
+    expect(ctl.snapshot.status).toBe("playing");
+    c.snapshot = { ...ctl.snapshot, musicFailed: true };
+    const setMode = vi.spyOn(ctl, "setMode"), retry = vi.spyOn(ctl, "retry");
+    ctl.toggle();
+    expect(setMode).toHaveBeenCalledExactlyOnceWith("off");
+    expect(retry).not.toHaveBeenCalled();
+    expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot.status).toBe("off");
+  });
+
+  it("setMode('off') works even when the status is unavailable or paused", () => {
+    const { ctl, c } = modeRig();
+    ctl.setMode("ambience");
+    c.snapshot = { ...ctl.snapshot, status: "paused" };
+    ctl.setMode("off");
+    expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot.status).toBe("off");
+    const broken = mk();
+    broken.setMode("music");
+    expect(broken.snapshot.status).toBe("unavailable");
+    broken.setMode("off");
+    expect(broken.mode).toBe("off");
+    expect(broken.snapshot.status).toBe("off");
+  });
+
+  it("arm() ignores the arrival reveal and the m / M / Escape / Tab keys", () => {
+    localStorage.setItem("harbour.sound", "on");
+    const ctl = mk(), retry = vi.spyOn(ctl, "retry").mockImplementation(() => {});
+    const arrival = document.createElement("div");
+    arrival.className = "pv-arrival";
+    document.body.append(arrival);
+    document.documentElement.removeAttribute("data-pv-live");
+    window.dispatchEvent(new Event("pointerdown"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(retry).not.toHaveBeenCalled();
+    arrival.remove();
+    document.documentElement.setAttribute("data-pv-live", "");
+    for (const key of ["m", "M", "Escape", "Tab"]) window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    expect(retry).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(retry).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event("pointerdown"));
+    expect(retry).toHaveBeenCalledTimes(2);
   });
 });

@@ -27,12 +27,14 @@ export async function mountOverlayHarness(element: HTMLElement) {
   let mode: SoundMode = "off";
   let postcardFailure = false;
   const postcards = new Set<() => void>();
-  let soundSnapshot: SoundSnapshot = { mode, status: "off" };
+  const soundDefaults = { volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false } as const;
+  let soundSnapshot: SoundSnapshot = { mode, status: "off", ...soundDefaults };
   const sound: SoundController = {
     get snapshot() { return soundSnapshot; }, retry() {},
     get mode() { return mode; }, get on() { return mode !== "off"; }, get playing() { return false; },
-    setMode(next) { mode = next; soundSnapshot = { mode, status: mode === "off" ? "off" : "paused" }; soundListeners.forEach((fn) => fn()); },
-    toggle() { sound.setMode(mode === "off" ? "ambient" : "off"); },
+    setMode(next) { mode = next; soundSnapshot = { mode, status: mode === "off" ? "off" : "paused", ...soundDefaults }; soundListeners.forEach((fn) => fn()); },
+    setVolume() {}, setBalance() {}, setOutput() {}, setSoften() {}, setMusicCues() {},
+    toggle() { sound.setMode(mode === "off" ? "harbour-music" : "off"); },
     subscribe(fn) { soundListeners.add(fn); return () => { soundListeners.delete(fn); }; },
     cue() {}, stop() {}, dispose() {},
   };

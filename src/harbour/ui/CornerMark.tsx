@@ -8,6 +8,7 @@ import { usePanelSpace } from "./panel-space";
 import { PharosSeal } from "./PharosSeal";
 import { DispatchSlip } from "./DispatchSlip";
 import { isAwaitingReveal } from "../engine/input";
+import { SoundMutePill } from "../audio/SoundToggle";
 
 /**
  * Top-left of the Three-Point Maritime Folio: the engraved colophon (the indigo seal, the wordmark and one live dot),
@@ -55,6 +56,7 @@ export function CornerMark() {
             <span aria-hidden="true">?</span>
           </button>
         </span>
+        <SoundMutePill />
       </div>
       <DispatchSlip />
     </div>

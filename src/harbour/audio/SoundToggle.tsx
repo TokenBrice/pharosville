@@ -1,33 +1,36 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { SectionErrorBoundary } from "../../components/section-error-boundary";
 import { useStore } from "../ui/hooks";
 import { hasObservations } from "../ui/source-state";
 import { getSoundController, type SoundMode, type SoundSnapshot, type SoundStatus } from "./controller";
-import { BY_EAR } from "./legend";
 import "./sound-toggle.css";
 
-const MODES: ReadonlyArray<[SoundMode, string]> = [["off", "Sound off"], ["ambient", "Ambient sound"], ["music", "Ambient sound and music"]];
-const OFF: SoundSnapshot = { mode: "off", status: "off" };
+const SAY: Record<SoundMode, string> = { off: "off", "harbour-music": "harbour and music", music: "music only", ambience: "ambience only" };
+const OFF: SoundSnapshot = { mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false };
 const STATUS: Record<SoundStatus, string> = { off: "Sound off", starting: "Starting sound", playing: "Sound playing", paused: "Sound paused", unavailable: "Sound unavailable" };
-const SAY: Record<SoundMode, string> = { off: "off", ambient: "ambient sound", music: "ambient sound and music" };
+const loadPopover = () => import("./SoundPopover");
 
 /**
- * The speaker beside the wordmark: opt-in sound (D13), off by default, remembered per visitor. One click on
- * the speaker turns the sound on or off (back to the visitor's last choice: the ambience, or the ambience with
- * music); the small caret beside it opens the menu of the three states (D-7). Drawn in the chart voice: a thin
- * ink speaker; sound waves while it plays, a hairline cross when off, a small note in place of the far wave when the
- * music plays, two bars while paused and dotted waves when unavailable (C10: the menu then opens on the status in
- * words and its way back).
+ * The speaker beside the instruments: opt-in sound (D13), off by default, remembered per visitor. One click on the
+ * speaker turns the sound on or off (back to the visitor's last choice: the harbour with music, unless they kept
+ * music only or ambience only); while anything plays it is ALWAYS an emergency mute. The small caret opens the
+ * compact lazy SoundPopover (four modes, volume, balance and more). Drawn in the chart voice: a thin ink speaker;
+ * sound waves while it plays, a hairline cross when off, a small note in place of the far wave when the music plays,
+ * two bars while paused and dotted waves when unavailable (C10).
  */
 export function SoundToggle() {
   const store = useStore();
   const ctl = useMemo(() => getSoundController(store.ctx), [store]);
-  const { mode, status, musicFailed } = useSyncExternalStore(ctl.subscribe, () => ctl.snapshot, () => OFF);
+  const snap = useSyncExternalStore(ctl.subscribe, () => ctl.snapshot, () => OFF);
+  const { mode, status, musicFailed } = snap;
   const soundRetry = status === "paused" || status === "unavailable";
   const words = `${STATUS[status]}${musicFailed ? ". Music unavailable" : ""}`;
   const reduced = useSyncExternalStore(store.motion.subscribe, () => store.motion.reduced);
   const [open, setOpen] = useState(false);
-  const [reading, setReading] = useState(false);
-  const btn = useRef<HTMLButtonElement>(null), caret = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
+  const [Popover, setPopover] = useState(() => lazy(loadPopover));
+  const caret = useRef<HTMLButtonElement>(null), wrap = useRef<HTMLSpanElement>(null);
+  const openRef = useRef(false);
+  useEffect(() => { openRef.current = open; }, [open]);
   // the chart table's foley: a panel opened / closed / turned to another place, the ledger opened / closed
   // (watched here, so no UI file carries a sound hook; cue() is a no-op unless the sound is playing)
   useEffect(() => {
@@ -35,6 +38,9 @@ export function SoundToggle() {
     return store.subscribe(() => {
       const s = store.getSnapshot(), p = prev;
       prev = s;
+      if ((s.selected && !p.selected) || (s.ledgerOpen && !p.ledgerOpen) || (s.searchOpen && !p.searchOpen)) {
+        if (openRef.current) setOpen(false);
+      }
       if (s.hover?.id !== p.hover?.id && s.hover) ctl.hover?.();
       if (s.selected !== p.selected) {
         if (!s.selected) ctl.cue("close");
@@ -56,34 +62,29 @@ export function SoundToggle() {
       if (s.ledgerOpen !== p.ledgerOpen) ctl.cue(s.ledgerOpen ? "page" : "close");
     });
   }, [store, ctl]);
-  // focus the checked item on open; close on a click elsewhere
+  // close on a press or focus move outside the wrap (no onBlur: Safari blurs the popover while its controls re-render)
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
-    const away = (e: PointerEvent) => { if (!btn.current?.parentElement?.contains(e.target as Node)) setOpen(false); };
-    addEventListener("pointerdown", away, { capture: true });
-    return () => removeEventListener("pointerdown", away, { capture: true });
+    const away = (e: Event) => {
+      const t = e.target;
+      if (!(t instanceof Node) || wrap.current?.contains(t)) return;
+      const active = document.activeElement;
+      if (e.type === "focusin" && active instanceof Node && wrap.current?.contains(active)) return;
+      setOpen(false);
+    };
+    document.addEventListener("focusin", away);
+    document.addEventListener("pointerdown", away, { capture: true });
+    return () => { document.removeEventListener("focusin", away); document.removeEventListener("pointerdown", away, { capture: true }); };
   }, [open]);
 
-  const close = (refocus: boolean) => { setOpen(false); if (refocus) caret.current?.focus(); };
-  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"], input') ?? [])];
-    const i = items.indexOf(document.activeElement as HTMLElement);
-    const go = (k: number) => { e.preventDefault(); e.stopPropagation(); items[(k + items.length) % items.length]?.focus(); };
-    if (e.key === "ArrowDown") go(i + 1);
-    else if (e.key === "ArrowUp") go(i - 1);
-    else if (e.key === "Home") go(0);
-    else if (e.key === "End") go(items.length - 1);
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
-    else if (e.key === "Tab") close(false);
-  };
+  const close = (refocus = false) => { setOpen(false); if (refocus) caret.current?.focus(); };
 
   return (
-    <span className="hb-sound-wrap">
+    <span ref={wrap} className="hb-sound-wrap">
       <button
-        ref={btn} type="button" className="hb-sound" data-mode={mode} data-status={status} aria-pressed={mode !== "off"}
-        aria-label="Sound" aria-describedby="hb-sound-status" title={`Sound: ${SAY[mode]}. ${words}`}
-        onClick={() => { setOpen(false); if (soundRetry) ctl.retry(); else ctl.toggle(); }}
+        type="button" className="hb-sound" data-mode={mode} data-status={status} aria-pressed={mode !== "off"}
+        aria-label="Sound" aria-describedby="hb-sound-status" title={`Sound: ${SAY[mode]}. ${words} (M)`}
+        onClick={() => { setOpen(false); if (status === "playing") ctl.setMode("off"); else if (soundRetry) ctl.retry(); else ctl.toggle(); }}
       >
         <svg viewBox="0 0 20 16" width="20" height="16" aria-hidden="true">
           <path className="hb-sound-body" d="M2.5 5.6h2.8L9.2 2.3v11.4L5.3 10.4H2.5z" />
@@ -97,8 +98,8 @@ export function SoundToggle() {
         </svg>
       </button>
       <button
-        ref={caret} type="button" className="hb-sound-more" aria-haspopup="menu" aria-expanded={open}
-        aria-controls={open ? "hb-sound-menu" : undefined} aria-label="Sound options" title="Sound options"
+        ref={caret} type="button" className="hb-sound-more" aria-haspopup="dialog" aria-expanded={open}
+        aria-controls={open ? "hb-sound-popover" : undefined} aria-label="Sound options" title="Sound options"
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setOpen(true); } }}
       >
@@ -106,31 +107,31 @@ export function SoundToggle() {
       </button>
       <span id="hb-sound-status" className="hb-sr" role="status">{words}</span>
       {open && (
-        <div ref={menu} id="hb-sound-menu" role="menu" aria-label="Sound" className="hb-sound-menu hb-paper hb-neat" onKeyDown={onMenuKey}>
-          {(soundRetry || musicFailed) && mode !== "off" && (<>
-            {/* the status in words, in the corner's state-word voice, above its way back (C10); the polite status line
-                below already speaks it */}
-            <p className="hb-mark-state hb-sound-state" aria-hidden="true">{soundRetry ? STATUS[status] : "Music unavailable"}</p>
-            <button type="button" role="menuitem" className="hb-sound-retry" tabIndex={-1} onClick={() => { ctl.retry(); close(true); }}>
-              {status === "unavailable" ? "Try sound again" : soundRetry ? "Resume sound" : "Try again"}
-            </button>
-          </>)}
-          {MODES.map(([m, label]) => (
-            <button
-              key={m} type="button" role="menuitemradio" aria-checked={mode === m} tabIndex={mode === m ? 0 : -1}
-              onClick={() => { ctl.setMode(m); close(true); }}
-            >
-              {label}
-            </button>
-          ))}
-          <button type="button" role="menuitem" tabIndex={-1} aria-expanded={reading} aria-controls={reading ? "hb-sound-reading" : undefined}
-            aria-describedby={reading ? "hb-sound-reading" : undefined} onClick={() => setReading((r) => !r)}>
-            How to read the sounds
-          </button>
-          {reduced && <p className="hb-sound-reading">Motion is still. Readings continue to update.</p>}
-          {reading && <p id="hb-sound-reading" className="hb-sound-reading">{BY_EAR}</p>}
-        </div>
+        <SectionErrorBoundary name="sound-popover" onRetry={() => setPopover(() => lazy(loadPopover))}
+          fallback={(retry) => <div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Sound options could not load.</p><button type="button" className="hb-sound-retry" onClick={retry}>Try again</button></div>}>
+          <Suspense fallback={<div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Loading…</p></div>}>
+            <Popover ctl={ctl} snap={snap} reduced={reduced} onClose={close} />
+          </Suspense>
+        </SectionErrorBoundary>
       )}
     </span>
+  );
+}
+
+/** Compact mute pill in the CornerMark row while sound is actually playing (emergency mute beside the colophon). */
+export function SoundMutePill() {
+  const store = useStore();
+  const ctx = store.ctx;
+  const ctl = useMemo(() => (ctx?.services ? getSoundController(ctx) : null), [ctx]);
+  const subscribe = useMemo(() => (fn: () => void) => (ctl ? ctl.subscribe(fn) : () => undefined), [ctl]);
+  const status = useSyncExternalStore(subscribe, () => ctl?.snapshot.status ?? "off", () => "off");
+  if (!ctl || status !== "playing") return null;
+  return (
+    <button type="button" className="hb-sound-pill" aria-label="Mute sound" title="Mute sound (M)" onClick={() => ctl.setMode("off")}>
+      <svg viewBox="0 0 20 16" width="17" height="14" aria-hidden="true">
+        <path className="hb-sound-body" d="M2.5 5.6h2.8L9.2 2.3v11.4L5.3 10.4H2.5z" />
+        <path d="M12.4 5.6l4.6 4.8M17 5.6l-4.6 4.8" />
+      </svg>
+    </button>
   );
 }
