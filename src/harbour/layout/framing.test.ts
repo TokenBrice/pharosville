@@ -175,8 +175,6 @@ describe("E02: the card's painted ridges are the only far land", () => {
     const camera = new THREE.PerspectiveCamera(heart.fovDeg, aspect, 1, 20000);
     const rig = new CameraRig(camera), frame = new SkyCameraFrame();
     const ctx = { camera, rig, uniforms: { uResolution: { value: new THREE.Vector2(1000 * aspect, 1000) } }, services: new Map([["layout", L]]) } as unknown as EngineContext;
-    const bd = { uCam: { value: new THREE.Vector3() }, uFwdAzV: { value: 0 }, uR: { value: 0 }, uSpan: { value: 0 }, uYBot: { value: 0 }, uYTop: { value: 0 }, uPxDeg: { value: 0 } };
-    const card = new THREE.Mesh(), parallax = { value: new THREE.Vector4() };
     const landing = fitPresetToAspect(heart, aspect, hero, foot);
     const far = Math.max(L.camera.maxDistance ?? 0, landing.distance * 1.15);
     const pans = [[min[0], min[1]], [min[0], max[1]], [max[0], min[1]], [max[0], max[1]]];
@@ -185,7 +183,7 @@ describe("E02: the card's painted ridges are the only far land", () => {
     for (const view of views) {
       rig.applyPreset(view, true);
       camera.updateMatrixWorld(true);
-      frame.update(ctx, card, bd, parallax);
+      frame.update(ctx);
       const R = frame.geometry.R, fwd = camera.getWorldDirection(new THREE.Vector3()), fl = Math.hypot(fwd.x, fwd.z);
       for (const [x, z] of land) {
         const s = new THREE.Vector3(x, 0, z).project(camera);
@@ -195,9 +193,8 @@ describe("E02: the card's painted ridges are the only far land", () => {
       }
       // the ridges sit on screen, in the frame's upper part
       const horizon = new THREE.Vector3(camera.position.x + (fwd.x / fl) * R, 0, camera.position.z + (fwd.z / fl) * R).project(camera);
-      // the band is in frame; on v3 the dome paints it and the legacy card itself never shows
+      // the band is in frame; on v3 the dome paints it (the legacy card is retired)
       expect(frame.geometry.bandInFrame).toBe(true);
-      expect(card.visible).toBe(false);
       expect(horizon.y).toBeGreaterThan(0.5);
       expect(horizon.y).toBeLessThan(1);
     }

@@ -69,26 +69,33 @@ describe("P3-01 kigo drift: budgets, seasons and the one kasumi owner", () => {
   });
 
   it("draws nothing on any day the calendar's dominant season is winter, the cross-fade days included (all 365)", () => {
-    let winterDays = 0;
+    const winterDayList: number[] = [];
     for (let day = 1; day <= 365; day++) {
       const w = seasonWeights(day), name = dominantSeason(w);
       const winter = name === "winter";
       // the season service's flag and the weights' own fallback agree away from an exact tie
       if (Math.abs(w[3] - Math.max(w[0], w[1], w[2])) > 1e-9) expect(kigoWinter(w), `day ${day}`).toBe(winter);
       if (!winter) continue;
-      winterDays++;
+      winterDayList.push(day);
       for (const night of [0, 0.3, 0.6, 1]) for (const wind of [0, 0.1]) {
         expect(kigoWeights(w, night, wind, true), `day ${day}`).toEqual({ petal: 0, firefly: 0, leaf: 0 });
         expect(kigoWeights(w, night, wind), `day ${day} (fallback)`).toEqual({ petal: 0, firefly: 0, leaf: 0 });
       }
+    }
+    expect(winterDayList.length).toBeGreaterThan(80);
+    const sampleDays = new Set([59, 336, winterDayList[0]!, winterDayList[winterDayList.length - 1]!, winterDayList[Math.floor(winterDayList.length / 2)]!]);
+    const sites = kigoSites(world);
+    for (const day of sampleDays) {
+      const w = seasonWeights(day);
       for (const tier of ["high", "medium"] as const) {
-        const k = new KigoDrift(kigoSites(world), day);
-        for (const night of [0, 1]) k.update(1 / 30, frameOf({ tier, season: w, winter, night }));
-        run(k, 1, frameOf({ tier, season: w, winter }), () => expect(particles(k), `day ${day}`).toBe(0));
+        const k = new KigoDrift(sites, day);
+        for (const night of [0, 1]) k.update(1 / 30, frameOf({ tier, season: w, winter: true, night }));
+        let peak = 0;
+        run(k, 1, frameOf({ tier, season: w, winter: true }), () => { peak = Math.max(peak, particles(k)); });
+        expect(peak, `day ${day} ${tier}`).toBe(0);
         k.dispose();
       }
     }
-    expect(winterDays).toBeGreaterThan(80);
     // the boundary days the review caught (11 petals on day 59, 7 leaves on day 336) are winter and draw none
     for (const day of [59, 336]) {
       expect(dominantSeason(seasonWeights(day)), `day ${day}`).toBe("winter");

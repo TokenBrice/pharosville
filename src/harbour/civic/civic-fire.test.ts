@@ -128,7 +128,8 @@ describe("v3 civic fire (Law 4)", () => {
     expect([flames.blendSrc, flames.blendDst]).toEqual([THREE.OneFactor, THREE.OneMinusSrcAlphaFactor]);
     expect(embers.fragmentShader).toBe(EMBER_FRAG_WOODBLOCK);
     expect(embers.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);   // bounded, never additive on v3
-    let peakNight = 0;
+    const burnAlphas = [[1], [0.9, 0.4], [0.3]];
+    let peakNight = 0, maxCap = -Infinity, maxCapAt = "", maxComposite = -Infinity, maxCompositeAt = "";
     for (const exposure of EXPOSURES) {
       woodblockGlobals.uWbExposure.value = exposure;
       for (const night of [0, 0.5, 1]) {
@@ -139,16 +140,19 @@ describe("v3 civic fire (Law 4)", () => {
             const coal = lumaOf(coalHex) * burn.glow.value * exposure;
             const flame = burn.flames.u.uCap.value, spark = burn.embers.u.uCap.value;
             const belly = lumaOf(burn.smoke.ribbon!.uRibbonUnder.value) * exposure;
-            for (const v of [coal, flame, spark, belly]) expect(v).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
-            for (const alphas of [[1], [0.9, 0.4], [0.3]]) {
+            const cap = Math.max(coal, flame, spark, belly);
+            if (!(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            for (const alphas of burnAlphas) {
               const y = composite(coal, [flame, flame, spark, flame], alphas);
-              expect(y).toBeLessThanOrEqual(LIMIT);
-              if (night === 1 && !banked) peakNight = Math.max(peakNight, y);
+              if (!(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
+              if (night === 1 && !banked && !(y <= peakNight)) peakNight = y;
             }
           }
         }
       }
     }
+    expect(maxCap, maxCapAt).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
+    expect(maxComposite, maxCompositeAt).toBeLessThanOrEqual(LIMIT);
     // a working fire still out-burns the inhabited windows at night
     expect(peakNight).toBeGreaterThan(WB_LIVED_RUNG.window * WB_FINISHED_BEACON);
     burn.dispose();
@@ -165,6 +169,8 @@ describe("v3 civic fire (Law 4)", () => {
     const mintMat = (mint as unknown as { glowMat: THREE.MeshBasicMaterial }).glowMat;
     expect(mintMat.name).toBe("hb_civic_glow_wb");
     expect(isAlarmScarlet(`#${mintMat.color.getHexString()}`)).toBe(false);
+    const mintAlphas = [[1], [0.6]];
+    let maxCap = -Infinity, maxCapAt = "", maxMintGlow = -Infinity, maxGlowAt = "", maxComposite = -Infinity, maxCompositeAt = "";
     for (const exposure of EXPOSURES) {
       woodblockGlobals.uWbExposure.value = exposure;
       for (const night of [0, 1]) {
@@ -174,14 +180,21 @@ describe("v3 civic fire (Law 4)", () => {
             mint.update(1 / 30, level, banked, true, [1, 0], 0.4, u);
             const glow = lumaOf(furnace) * mint.glow.value * exposure, glint = mint.glints.u.uCap.value;
             const belly = lumaOf(mint.smoke.ribbon!.uRibbonUnder.value) * exposure;
-            for (const v of [glow, glint, belly]) expect(v).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
-            // Unlit v3 glow + <=0.055 overlapping furnace light sprite stays cleanly <= 0.428 B (Law 4)
-            expect(glow + 0.055).toBeLessThanOrEqual(LIMIT);
-            for (const alphas of [[1], [0.6]]) expect(composite(glow, [glint, glint], alphas)).toBeLessThanOrEqual(LIMIT);
+            const cap = Math.max(glow, glint, belly);
+            if (!(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            if (!(glow <= maxMintGlow)) { maxMintGlow = glow; maxGlowAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            for (const alphas of mintAlphas) {
+              const y = composite(glow, [glint, glint], alphas);
+              if (!(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
+            }
           }
         }
       }
     }
+    expect(maxCap, maxCapAt).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
+    // Unlit v3 glow + <=0.055 overlapping furnace light sprite stays cleanly <= 0.428 B (Law 4)
+    expect(maxMintGlow + 0.055, maxGlowAt).toBeLessThanOrEqual(LIMIT);
+    expect(maxComposite, maxCompositeAt).toBeLessThanOrEqual(LIMIT);
     mint.dispose();
   });
 

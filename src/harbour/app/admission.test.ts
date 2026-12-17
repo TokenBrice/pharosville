@@ -49,13 +49,9 @@ describe("React-free admission", () => {
       expect(document.getElementById("root")?.childElementCount).toBe(0);
       const page = document.getElementById("pv-welcome")!;
       expect(page.dataset.screenCapable).toBe(String(sw !== 390));
-      expect(page.querySelectorAll("nav a")).toHaveLength(5);
-      expect(page.querySelectorAll(".pharosville-narrow__guide dd")).toHaveLength(3);
-      expect(page.textContent).toContain(sw === 390 ? "open a larger screen" : "Give this window at least 720×600 CSS pixels");
       expect(document.getElementById("pv-poster")).toBeNull();
-      // the welcome's own module (Copy harbour link, the gauge) wires up; nothing of the world loads
+      // the welcome's own module (Copy harbour link, the gauge) wires up; welcome copy/counts are owned by client.test.tsx
       expect(page.querySelector<HTMLButtonElement>("[data-pv-copy]")?.hidden).toBe(false);
-      expect(page.querySelectorAll(".pharosville-gauge__side")).toHaveLength(2);
     },
   );
 

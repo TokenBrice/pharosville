@@ -84,7 +84,7 @@ describe("T6 chain office (change30dPct, a fraction)", () => {
     expect(officeWorks(OFFICE_FURL_ON + 1e-9)).toBe("neutral");
     expect(officeWorks(0)).toBe("neutral");
   });
-  it("hysteresis: works holds down to +6 %, then lets go; neutral needs +8 % to start", () => {
+  it("hysteresis: works holds down to +6 % and furled up to −6 %, then lets go; neutral needs ±8 % to start", () => {
     expect(officeWorks(0.07, "works")).toBe("works");
     expect(officeWorks(OFFICE_WORKS_HOLD, "works")).toBe("works");
     expect(officeWorks(OFFICE_WORKS_HOLD - 1e-9, "works")).toBe("neutral");
@@ -94,12 +94,6 @@ describe("T6 chain office (change30dPct, a fraction)", () => {
     expect(officeWorks(OFFICE_FURL_HOLD + 1e-9, "furled")).toBe("neutral");
     expect(officeWorks(-0.07, "neutral")).toBe("neutral");
     expect(officeWorks(0.07, "furled")).toBe("neutral");
-  });
-  it("hysteresis (symmetric): furled holds up to −6 %, then lets go; neutral needs −8 % to furl", () => {
-    expect(officeWorks(-0.07, "furled")).toBe("furled");
-    expect(officeWorks(OFFICE_FURL_HOLD, "furled")).toBe("furled");
-    expect(officeWorks(OFFICE_FURL_HOLD + 1e-9, "furled")).toBe("neutral");
-    expect(officeWorks(-0.07, "neutral")).toBe("neutral");
     expect(officeWorks(-0.07, "works")).toBe("neutral");
   });
   it("neutral when /api/chains is not current or the figure is missing", () => {
@@ -134,5 +128,27 @@ describe("dev cue overrides", () => {
     expect(o.maidens).toEqual(["a", "b"]);
     expect(o.offices.Tron).toBe("furled");
     expect(t.stormFlags).toEqual([]);
+  });
+});
+
+describe("tide gauge DOM twin (/api/chains global change, FRACTIONS)", () => {
+  const chains = (data: object, status: "fresh" | "stale" = "fresh"): HarbourPayloads =>
+    ({ chains: snap({ chains: [], ...data }, status) }) as HarbourPayloads;
+
+  it("carries 24 h / 7 d / 30 d as the fractions the feed sends", () => {
+    const t = buildHarbourModel(chains({ globalChange24hPct: -0.0006, globalChange7dPct: -0.0038, globalChange30dPct: 0.0039 }), NOW, { dead: [] }).readings.tide;
+    expect(t).toEqual({ change24h: -0.0006, change7d: -0.0038, change30d: 0.0039, available: true, stale: false });
+  });
+  it("is unknown (never slack) without a payload, and labels a stale one", () => {
+    const none = buildHarbourModel({}, NOW, { dead: [] });
+    expect(none.readings.tide.available).toBe(false);
+    const stale = buildHarbourModel(chains({ globalChange7dPct: 0.012 }, "stale"), NOW, { dead: [] });
+    expect(stale.readings.tide.stale).toBe(true);
+  });
+  it("non-finite weekly change reads as missing", () => {
+    const m = buildHarbourModel(chains({ globalChange7dPct: -0.0038 }), NOW, { dead: [] });
+    expect(m.readings.tide.change7d).toBeCloseTo(-0.0038, 6);
+    const bad = buildHarbourModel(chains({ globalChange7dPct: Number.NaN }), NOW, { dead: [] });
+    expect(bad.readings.tide.change7d).toBeNull();
   });
 });

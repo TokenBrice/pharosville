@@ -7,8 +7,10 @@ import type { PanelEndpointKey } from "@shared/lib/pharosville-panel-endpoints";
 export const PANEL_NOW = Date.UTC(2026, 10, 9, 12);
 export const PANEL_COIN_ID = "usdc-circle";
 
-/** Credential-free upstream fixtures, parsed before they reach the standalone projector. */
-export function panelUpstreamFixtures(nowMs = PANEL_NOW): Record<PanelEndpointKey, Record<string, ProjectionJson>> {
+type PanelUpstreamFixtures = Record<PanelEndpointKey, Record<string, ProjectionJson>>;
+let defaultPanelTemplate: PanelUpstreamFixtures | undefined;
+
+function buildPanelUpstreamFixtures(nowMs: number): PanelUpstreamFixtures {
   const asOf = Math.floor(nowMs / 1000) - 60;
   const depegEvents = DepegEventsResponseSchema.parse({
     events: Array.from({ length: 30 }, (_, i) => ({
@@ -38,5 +40,11 @@ export function panelUpstreamFixtures(nowMs = PANEL_NOW): Record<PanelEndpointKe
     lockedLiquidityPct: null, methodologyVersion: "liquidity-v3",
   }])));
   const _meta = { updatedAt: asOf, ageSeconds: 60, status: "fresh" };
-  return JSON.parse(JSON.stringify({ depegEvents: { ...depegEvents, _meta }, stablecoinReserves: { ...stablecoinReserves, _meta }, dexLiquidity: { ...dexLiquidity, _meta } })) as Record<PanelEndpointKey, Record<string, ProjectionJson>>;
+  return JSON.parse(JSON.stringify({ depegEvents: { ...depegEvents, _meta }, stablecoinReserves: { ...stablecoinReserves, _meta }, dexLiquidity: { ...dexLiquidity, _meta } })) as PanelUpstreamFixtures;
+}
+
+/** Credential-free upstream fixtures, parsed before they reach the standalone projector. */
+export function panelUpstreamFixtures(nowMs = PANEL_NOW): PanelUpstreamFixtures {
+  if (nowMs === PANEL_NOW) return structuredClone((defaultPanelTemplate ??= buildPanelUpstreamFixtures(PANEL_NOW)));
+  return buildPanelUpstreamFixtures(nowMs);
 }

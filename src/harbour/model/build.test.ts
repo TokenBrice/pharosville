@@ -8,6 +8,16 @@ import { isCoreBoat, isTokenizedFund, type CoinRow, type HarbourPayloads } from 
 
 const opts = { pieredChains: PIERED, dead: [] };
 
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== "object" || Object.isFrozen(value) || ArrayBuffer.isView(value)) return value;
+  Object.freeze(value);
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  return value;
+}
+
+let cachedBase: ReturnType<typeof buildHarbourModel> | undefined;
+const baseModel = () => (cachedBase ??= deepFreeze(buildHarbourModel(makePayloads(), T0_MS, opts)));
+
 describe("buildHarbourModel", () => {
   it.each([-1, Infinity, NaN, 9e15])("omits an unrepresentable PSI computation time (%s)", (computedAt) => {
     const payloads = makePayloads();
@@ -16,7 +26,7 @@ describe("buildHarbourModel", () => {
   });
 
   it("makes one boat per payload coin, eligibility from the payload alone", () => {
-    const m = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const m = baseModel();
     expect(m.payloadCount).toBe(625);
     expect(m.boats.length).toBe(625);
     expect(new Set(m.boats.map((b) => b.id)).size).toBe(625);
@@ -61,7 +71,7 @@ describe("buildHarbourModel", () => {
   });
 
   it("builds circuits: ≤ 4 piered stops + Far Ports, dock shares quantized and summing to 1", () => {
-    const m = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const m = baseModel();
     for (const b of m.boats) {
       expect(b.circuit.filter((s) => s.chain !== null).length).toBeLessThanOrEqual(4);
       expect(b.circuit.reduce((a, s) => a + s.share, 0)).toBeCloseTo(1, 9);
@@ -86,7 +96,7 @@ describe("buildHarbourModel", () => {
   });
 
   it("depegs go to the Shoals (and do not move the plan key)", () => {
-    const quiet = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const quiet = baseModel();
     const m = buildHarbourModel(makePayloads({ depegIds: ["coin-small-3", "coin-large-1"] }), T0_MS, opts);
     expect(m.boats.find((b) => b.id === "coin-small-3")!.state).toBe("shoals");
     expect(m.readings.shoals.map((s) => s.id).sort()).toEqual(["coin-large-1", "coin-small-3"]);
@@ -101,7 +111,7 @@ describe("buildHarbourModel", () => {
     expect(noPsi.readings.psi.lamp).toBeNull();
     const oddBand = buildHarbourModel(makePayloads({ psi: { score: 90, band: "WHATEVER" } }), T0_MS, opts);
     expect(oddBand.readings.psi.lit).toBe(false);
-    const lit = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const lit = baseModel();
     expect(lit.readings.psi).toMatchObject({ lit: true, band: "BEDROCK", sweepSec: 12, lamp: "white" });
 
     const p = makePayloads();
@@ -134,7 +144,7 @@ describe("buildHarbourModel", () => {
   });
 
   it("readings: weather by supply-weighted DEWS, cones per ALERT+, 24 hourly flow bars with gaps", () => {
-    const m = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const m = baseModel();
     expect(m.readings.stormCones).toEqual({ count: 4, shown: 4, extra: 0 });
     expect(m.readings.weather.level).toBeGreaterThan(0);
     expect(m.readings.weather.coverage).toBeGreaterThan(0);
@@ -147,7 +157,7 @@ describe("buildHarbourModel", () => {
   });
 
   it("harbours reconcile with the boats' chain supply", () => {
-    const m = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const m = baseModel();
     const fromBoats = m.boats.reduce((a, b) => a + b.chainShares.reduce((x, s) => x + s.usd, 0), 0);
     const fromHarbours = m.harbours.reduce((a, h) => a + h.supplyUsd, 0);
     expect(fromHarbours).toBeCloseTo(fromBoats, -2);

@@ -1,12 +1,23 @@
-// @vitest-environment jsdom
 import * as THREE from "three";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReadingsSystem, type ReadingsService } from "./readings-system";
 import { buildHarbourModel } from "../model/build";
 import { createWorldUniforms } from "../engine/uniforms";
 import { ensureMotionService } from "../ui/services";
 import type { EngineContext } from "../engine/types";
 import type { HarbourPayloads } from "../model/types";
+
+beforeEach(() => {
+  const doc = new EventTarget() as EventTarget & { hidden: boolean };
+  doc.hidden = false;
+  const loc = { search: "" };
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("location", loc);
+  vi.stubGlobal("history", {
+    replaceState: (_s: unknown, _t: string, url?: string | URL | null) => { loc.search = url ? new URL(String(url), "http://localhost").search : ""; },
+  });
+});
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it("holds fog/cone decoration while source ages and installed readings keep updating", async () => {
   const now = 1_790_000_000_000, camera = new THREE.PerspectiveCamera();
@@ -45,7 +56,7 @@ it("flies the storm signal's first installed reading at once, on a fresh load an
   ]);
   const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
   const motion = ensureMotionService(ctx); // live motion (not reduced): only an installed reading may skip the haul
-  window.history.replaceState(null, "", "/?dews=DANGER");
+  history.replaceState(null, "", "/?dews=DANGER");
   let tabHidden = false;
   Object.defineProperty(document, "hidden", { configurable: true, get: () => tabHidden });
   const readings = new ReadingsSystem();
@@ -87,7 +98,7 @@ it("flies the storm signal's first installed reading at once, on a fresh load an
   } finally {
     readings.dispose(ctx); motion.dispose();
     delete (document as { hidden?: boolean }).hidden; // back to the prototype's
-    window.history.replaceState(null, "", "/");
+    history.replaceState(null, "", "/");
   }
 });
 

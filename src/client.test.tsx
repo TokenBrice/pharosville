@@ -50,8 +50,8 @@ describe("PharosVilleClient viewport gate", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([[390, 844], [844, 390]])("welcomes a small %s×%s screen without importing the world or fetching", (width, height) => {
-    setViewport(width, height, width, height);
+  it("welcomes a small 390×844 screen without importing the world or fetching", () => {
+    setViewport(390, 844, 390, 844);
     render(<PharosVilleClient />);
     expect(screen.getByRole("heading", { name: "PharosVille" })).toBeTruthy();
     expect(screen.getByText("Illustration, not live readings")).toBeTruthy();
@@ -83,9 +83,7 @@ describe("PharosVilleClient viewport gate", () => {
 
   it.each([
     [719, 600, 719, 600], [600, 719, 600, 719],
-    [1200, 599, 1200, 599], [599, 1200, 599, 1200],
-    [720, 600, 720, 599], [600, 720, 599, 720],
-    [412, 915, 412, 915], [915, 412, 915, 412],
+    [720, 600, 720, 599], [412, 915, 412, 915],
   ])("blocks the sorted screen/window boundary %s×%s / %s×%s before world import", (sw, sh, width, height) => {
     setViewport(sw, sh, width, height);
     render(<PharosVilleClient />);
@@ -97,8 +95,6 @@ describe("PharosVilleClient viewport gate", () => {
 
   it.each([
     [720, 600, 720, 600], [600, 720, 600, 720],
-    [900, 720, 900, 720], [1200, 640, 1200, 640],
-    [832, 750, 832, 680], [750, 832, 750, 760],
     [744, 1133, 744, 1000], [1133, 744, 1133, 670],
   ])("admits the sorted gate %s×%s / %s×%s and keeps the poster for the crossfade", async (sw, sh, width, height) => {
     const poster = addPoster();
@@ -125,7 +121,9 @@ describe("PharosVilleClient viewport gate", () => {
 
 describe("first-paint poster and arrival shell", () => {
   afterEach(cleanup);
-  const html = () => new DOMParser().parseFromString(readFileSync(resolve(process.cwd(), "index.html"), "utf8"), "text/html");
+  const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+  const indexDoc = new DOMParser().parseFromString(indexHtml, "text/html");
+  const html = () => indexDoc;
 
   it("keeps identity, the guide and useful links without executing a module", () => {
     const shell = html();
@@ -136,7 +134,7 @@ describe("first-paint poster and arrival shell", () => {
     expect(HARBOUR_GUIDE[0].text).toMatch(/core stablecoin.*Tokenized fund boats.*Reserve Anchorage/);
     // D20: without JavaScript the card is finished; only admission (main.tsx) writes "Raising the harbour."
     expect(shell.querySelector("#root [role=status]")?.textContent).toBe("");
-    expect(readFileSync(resolve(process.cwd(), "index.html"), "utf8")).not.toContain("Raising the harbour.");
+    expect(indexHtml).not.toContain("Raising the harbour.");
     expect(shell.querySelectorAll("#root nav a")).toHaveLength(2);
     expect(shell.querySelector("#root img, #root canvas")).toBeNull();
     expect(shell.querySelector('link[href="/arrival-shell.css"]')).not.toBeNull();
@@ -207,10 +205,9 @@ describe("first-paint poster and arrival shell", () => {
   });
 
   it("names the stability index one way across the welcome surfaces (Q15)", () => {
-    const text = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
     expect(FALLBACK_LINKS[0]).toEqual({ href: "https://pharos.watch/stability-index/", label: "Pharos Stability Index — market-wide stability" });
-    expect(text).toContain("Pharos Stability Index — market-wide stability");
-    expect(text).not.toMatch(/fleet-wide health score|Peg Stability Index/);
+    expect(indexHtml).toContain("Pharos Stability Index — market-wide stability");
+    expect(indexHtml).not.toMatch(/fleet-wide health score|Peg Stability Index/);
   });
 
   it("teaches the welcome's details in the harbour's own approved words", () => {

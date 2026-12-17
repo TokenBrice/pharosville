@@ -12,7 +12,7 @@ import layout from "../data/layout.json";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
-import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle } from "./labels";
+import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle, type LabelSpec } from "./labels";
 import type { ChartFont, SeaZone } from "./types";
 
 describe("chart lettering atlas", () => {
@@ -164,14 +164,22 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   const L = layout as unknown as HarbourLayout, F = font as unknown as ChartFont;
   const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
   const noonSea = lin("#0a4466");
+  const PORTRAIT = 600 / 720;
+  let portraitSolved: { placed: LabelSpec[]; views: ReturnType<typeof fittedLabelViews>; scale: number; camDist: number } | undefined;
+  const getPortrait = () => {
+    if (!portraitSolved) {
+      const fitted = fitPresetToAspect(L.camera.presets.overview, PORTRAIT, heroPoints(L), footPoints(L));
+      const scale = atlasFitScale(L, PORTRAIT), camDist = letteringDistance(fitted.distance, scale);
+      const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
+      const views = fittedLabelViews(L, PORTRAIT);
+      const placed = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views });
+      portraitSolved = { placed, views, scale, camDist };
+    }
+    return portraitSolved;
+  };
   /** TS twin of VERT_NIGHT_INK's vA and FRAG_SHIRO's fade by day (edge and coast clear), the faintest grain. */
-  const composite = (aspect: number, id: string, useFit = true) => {
-    const fitted = fitPresetToAspect(L.camera.presets.overview, aspect, heroPoints(L), footPoints(L));
-    const scale = atlasFitScale(L, aspect), camDist = letteringDistance(fitted.distance, scale);
+  const composite = (spec: LabelSpec, views: ReturnType<typeof fittedLabelViews>, scale: number, camDist: number, useFit = true) => {
     const fit = useFit ? mix(1, Math.max(scale, 1), smoothstep(460, 1000, camDist)) : 1;
-    const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
-    const views = fittedLabelViews(L, aspect);
-    const spec = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views }).find((x) => x.id === id)!;
     const box = labelFootprint(spec, F).at(-1)!, [ex, ey, ez] = views[0].eye;
     const cx = box.reduce((a, c) => a + c[0], 0) / 4, cz = box.reduce((a, c) => a + c[1], 0) / 4;
     const h = Math.hypot(ex - cx, ez - cz), sinEl = ey / Math.hypot(h, ey);
@@ -194,13 +202,15 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   });
 
   it("composites THE FAR PORTS and RESERVE ANCHORAGE at >= 4.5:1 over deep water at 600×720", () => {
+    const { placed, views, scale, camDist } = getPortrait();
     for (const id of ["far-ports", "reserve-anchorage"]) {
-      const { a, h, scale } = composite(600 / 720, id);
+      const spec = placed.find((x) => x.id === id)!;
+      const { a, h } = composite(spec, views, scale, camDist);
       expect(scale).toBeGreaterThan(1.6);
       expect(h).toBeGreaterThan(1300);   // the raw distance the far fade would read
       expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), a), noonSea), id).toBeGreaterThanOrEqual(4.5);
       // the raw distance halved the print: the defect this replaces
-      expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), composite(600 / 720, id, false).a), noonSea), id).toBeLessThan(4.5);
+      expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), composite(spec, views, scale, camDist, false).a), noonSea), id).toBeLessThan(4.5);
     }
   });
 

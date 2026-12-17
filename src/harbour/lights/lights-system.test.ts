@@ -39,6 +39,26 @@ function lightContext(tier: keyof typeof TIERS = "medium") {
   return { ctx, unsubscribe, publish: (settings: QualitySettings) => { quality.settings = settings; changed?.(settings, 1); } };
 }
 
+function setLayout(ctx: EngineContext, version: 2 | 3, half = 500, lights: unknown[] = []) {
+  (ctx.services as Map<string, unknown>).set("layout", { version, lights, bounds: { min: [-half, 0, -half], max: [half, 0, half] } });
+}
+
+function nightGlintContext(opts: { version?: 2 | 3; half?: number; ground?: boolean; tier?: keyof typeof TIERS } = {}) {
+  const base = lightContext(opts.tier ?? "high");
+  const bindNightGlints = vi.fn();
+  base.ctx.services.set("ocean", { bindNightGlints } as never);
+  if (opts.ground !== false) {
+    // Ground field: z <= 0 is open water (-2 m), z > 0 is inland (+4 m)
+    base.ctx.services.set("ground", {
+      texture: new THREE.DataTexture(new Uint8Array(4), 1, 1),
+      bounds: [-200, -200, 200, 200],
+      heightAt: (_x: number, z: number) => (z <= 0 ? -2 : 4),
+    } as never);
+  }
+  if (opts.version !== undefined) setLayout(base.ctx, opts.version, opts.half ?? 200);
+  return { ...base, bindNightGlints };
+}
+
 describe("light quality and zero glow visibility", () => {
   it("keeps sixteen shader slots while promoting only the tier budget with identical light values", () => {
     const { ctx, publish, unsubscribe } = lightContext();
@@ -505,15 +525,7 @@ describe("Phase 0 nocturnal fidelity: close pillar retirement and painted night 
   });
 
   it("selects up to 16 (High) / 8 (Med) / 0 (Low) waterfront, beacon and dynamic fleet/Titan hero glints, excludes inland riding lamps, and clears by day", () => {
-    const { ctx, publish } = lightContext("high");
-    const bindNightGlints = vi.fn();
-    ctx.services.set("ocean", { bindNightGlints } as never);
-    // Ground field: z <= 0 is open water (-2 m), z > 0 is inland (+4 m)
-    ctx.services.set("ground", {
-      texture: new THREE.DataTexture(new Uint8Array(4), 1, 1),
-      bounds: [-200, -200, 200, 200],
-      heightAt: (_x: number, z: number) => (z <= 0 ? -2 : 4),
-    } as never);
+    const { ctx, publish, bindNightGlints } = nightGlintContext();
     const lights = new LightsSystem();
     lights.init(ctx);
     const store = getLightsStore(ctx);
@@ -628,7 +640,7 @@ describe("Law 4 decorative lantern beads (v3 woodblock press, P1-12 ratio ladder
 
   it("pins the wick core and the bokashi rings in the bead pass, derivatives before the branch", () => {
     const { ctx } = lightContext();
-    (ctx.services as Map<string, unknown>).set("layout", { version: 3, lights: [], bounds: { min: [-500, 0, -500], max: [500, 0, 500] } });
+    setLayout(ctx, 3);
     const lights = new LightsSystem();
     lights.init(ctx);
     const beads = ctx.scene.getObjectByName("harbour-light-beads") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -655,7 +667,7 @@ describe("Law 4 decorative lantern beads (v3 woodblock press, P1-12 ratio ladder
   it("prints v3 decorative beads in a MAX-blended pass so a bead never stacks on its lamp glass; v2 keeps one additive pass", () => {
     for (const version of [2, 3] as const) {
       const { ctx } = lightContext();
-      (ctx.services as Map<string, unknown>).set("layout", { version, lights: [], bounds: { min: [-500, 0, -500], max: [500, 0, 500] } });
+      setLayout(ctx, version);
       const lights = new LightsSystem();
       lights.init(ctx);
       const sprites = ctx.scene.getObjectByName("harbour-light-sprites") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -689,14 +701,7 @@ describe("v3 Heptastadion arch lamps: one water reflection (wbArchMirror), coffe
 
   it("drops arch lamps from the night glints, the sea pool and the pillars on v3 only, and bakes them into the arch pool", () => {
     for (const version of [2, 3] as const) {
-      const { ctx } = lightContext("high");
-      const bindNightGlints = vi.fn();
-      ctx.services.set("ocean", { bindNightGlints } as never);
-      ctx.services.set("ground", {
-        texture: new THREE.DataTexture(new Uint8Array(4), 1, 1), bounds: [-200, -200, 200, 200],
-        heightAt: (_x: number, z: number) => (z <= 0 ? -2 : 4),
-      } as never);
-      (ctx.services as Map<string, unknown>).set("layout", { version, lights: [], bounds: { min: [-200, 0, -200], max: [200, 0, 200] } });
+      const { ctx, bindNightGlints } = nightGlintContext({ version });
       const lights = new LightsSystem();
       lights.init(ctx);
       const store = getLightsStore(ctx);
@@ -764,10 +769,7 @@ describe("P1-13 / P1-14 pools, outer lanterns and Atlas night glints", () => {
   it("reserves 4 (High) / 2 (Med) of the glint slots for the outer ports past Atlas Night, every glint reaching >= 85 m and capped on v3", () => {
     const atlas = woodblockGlobals.uAtlasMix.value, exposure = woodblockGlobals.uWbExposure.value;
     try {
-      const { ctx, publish } = lightContext("high");
-      const bindNightGlints = vi.fn();
-      ctx.services.set("ocean", { bindNightGlints } as never);
-      (ctx.services as Map<string, unknown>).set("layout", { version: 3, lights: [], bounds: { min: [-800, 0, -800], max: [800, 0, 800] } });
+      const { ctx, publish, bindNightGlints } = nightGlintContext({ version: 3, half: 800, ground: false });
       const lights = new LightsSystem();
       lights.init(ctx);
       const store = getLightsStore(ctx);
@@ -819,11 +821,10 @@ describe("Phase 1 remediation: honey lanterns, Atlas outer constellation, fog af
     // v3 layout lamps and arch lamps take the kind's honey over the layout's pale cream; v2 keeps the layout colour
     for (const version of [2, 3] as const) {
       const { ctx } = lightContext();
-      (ctx.services as Map<string, unknown>).set("layout", {
-        version, bounds: { min: [-200, 0, -200], max: [200, 0, 200] },
-        lights: [{ kind: "lamp", position: [1, 4, 1], color: "#ffe7ab" }, { kind: "arch_lamp", position: [5, 21, 1], color: "#ffe7ab" },
-          { kind: "pierhead", position: [9, 4, 1], color: "#ffe7ab" }],
-      });
+      setLayout(ctx, version, 200, [
+        { kind: "lamp", position: [1, 4, 1], color: "#ffe7ab" }, { kind: "arch_lamp", position: [5, 21, 1], color: "#ffe7ab" },
+        { kind: "pierhead", position: [9, 4, 1], color: "#ffe7ab" },
+      ]);
       const lights = new LightsSystem();
       lights.init(ctx);
       const [lamp, arch, pier] = getLightsStore(ctx).lights;
@@ -873,7 +874,7 @@ describe("Phase 1 remediation: honey lanterns, Atlas outer constellation, fog af
     const { ctx } = lightContext();
     const readings = { fog: 0 };
     (ctx.services as Map<string, unknown>).set("readings", readings);
-    (ctx.services as Map<string, unknown>).set("layout", { version: 3, lights: [], bounds: { min: [-500, 0, -500], max: [500, 0, 500] } });
+    setLayout(ctx, 3);
     const lights = new LightsSystem();
     lights.init(ctx);
     const store = getLightsStore(ctx);
@@ -934,14 +935,7 @@ describe("Phase 1 remediation: honey lanterns, Atlas outer constellation, fog af
     expect(glintReachFor("unknown-kind", 2)).toBe(LEGACY_GLINT_REACH.other);
     for (const kind of ["pierhead", "harbourlight", "brazier"]) expect(glintReachFor(kind, 2)).toBe(glintReachFor(kind, 3));
     for (const version of [2, 3] as const) {
-      const { ctx } = lightContext("high");
-      const bindNightGlints = vi.fn();
-      ctx.services.set("ocean", { bindNightGlints } as never);
-      ctx.services.set("ground", {
-        texture: new THREE.DataTexture(new Uint8Array(4), 1, 1), bounds: [-200, -200, 200, 200],
-        heightAt: (_x: number, z: number) => (z <= 0 ? -2 : 4),
-      } as never);
-      (ctx.services as Map<string, unknown>).set("layout", { version, lights: [], bounds: { min: [-200, 0, -200], max: [200, 0, 200] } });
+      const { ctx, bindNightGlints } = nightGlintContext({ version });
       const lights = new LightsSystem();
       lights.init(ctx);
       getLightsStore(ctx).add("lamp", [40, 4, -1]);
