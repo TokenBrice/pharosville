@@ -2,7 +2,7 @@
  * The sculpted acoustic beds (Phase 1B): the ground (ji) the harbour's figures are drawn on.
  *
  *   Bed A — Ōnami sea: a MONO brown core (LP 180 Hz, Butterworth) breathing on a 1.5 s surge / 4.5 s undertow
- *           swell, stereo-decorrelated foam (two reads of one pink loop 5.3 s apart, HP 2 kHz → LP 4.5 kHz),
+ *           swell, stereo-decorrelated foam (two reads of one pink loop half a cycle apart, HP 2 kHz → LP 4.5 kHz),
  *           surge-gated, and the far Shoals (LP 450 Hz) placed where they lie.
  *   Bed B — Matsukaze pine wind: a sub-gust (LP 140 Hz), the needle band (BP 1600 Hz, swept ±18 % by two
  *           co-prime slow drifts, frozen under reduced motion) and a quiet scale-locked formant (D6 fair → A6 storm).
@@ -14,11 +14,11 @@
  *   Wreck Cove breath (D3) and the Burn's breath; the stale-data foghorn (D2 + A2) and the Pharos beam breath
  *   (D3 A3 D4 A4, pure 3-limit) into the cue destination.
  *
- * Structural inputs only (no engine imports): the NoisePool's loops arrive as a BedNoiseSet. Every voice is
- * a few native nodes; nothing runs per sample on the main thread. The level model (bedLevels + estimateBedLufs)
- * is the same function the graph is driven by, so its calibration is the graph's.
+ * The NoisePool's loops arrive as a BedNoiseSet. Each voice uses a few native nodes. The level model
+ * (bedLevels + estimateBedLufs) uses the same gains and filters as the graph.
  */
 
+import { FOAM_STEREO_OFFSET_SEC } from "../engine/noise-pool";
 import { NOISE_RMS, Svf, TAU, makeRng, minnaertBubble } from "../synth/kit";
 
 export interface BedNoiseSet {
@@ -36,6 +36,7 @@ export interface BedInputs {
   windNow: number; windPan: number; gust: number;
   rain: number; snow: number; precipGate: number; land: number;
   waterfall: number; waterfallPan: number;
+  garden?: number;
   burn: number; burnPan: number; burnRate: number;
   fire: number; firePan: number;
   fog: number; night: number; storm: number; zoom: number;
@@ -96,6 +97,8 @@ const c01 = (x: number) => (x <= 0 || !Number.isFinite(x) ? 0 : x >= 1 ? 1 : x);
 /** Loudness grows fast through the first stresses and saturates toward danger (warning ≈ danger). */
 const sat = (x: number) => 1 - (1 - x) * (1 - x);
 const cpan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(x) ? x : 0));
+/** The garden shelters the listener from ocean surf by up to 9 dB. */
+export const gardenSurfGain = (garden = 0) => db(-9 * c01(garden));
 
 /** Bed reference amplitudes (unity output). Calibrated with estimateBedLufs against BED_SCENES. */
 const A = {
@@ -128,15 +131,16 @@ export function formantTarget(i: BedInputs): number {
 export function bedLevels(i: BedInputs): BedLevels {
   const seaAmp = c01(i.seaAmp), wind = c01(i.windNow), storm = c01(i.storm);
   const sea = i.seaAvailable;
+  const surf = gardenSurfGain(i.garden);
   const renderedRain = sat(c01(i.rain) * c01(i.precipGate));
   const needle = A.needle * Math.sqrt(wind) * (1 - 0.3 * c01(i.snow));
   const fall = c01(i.waterfall);
   const taki = fall < 0.01 || i.lean ? 0 : A.taki * fall * db(-3 * c01(i.night));
   return {
     // the storm grows the warm undertow and the sub-gust (never the bright static)
-    seaCore: sea ? A.sea * (0.34 + 0.66 * sat(seaAmp)) * (1 + 0.8 * sat(storm)) : A.hush,
-    foam: sea ? A.foam * (0.45 + 0.55 * sat(c01(i.seaCaps))) * (0.4 + 0.6 * c01(i.shore)) * db(-6 * c01(i.reserve)) * db(-4 * c01(i.cove)) : 0,
-    shoals: sea ? A.shoals * c01(i.reef) * (0.5 + 0.5 * seaAmp) * (1 - 0.3 * c01(i.zoom)) : 0,
+    seaCore: sea ? surf * A.sea * (0.34 + 0.66 * sat(seaAmp)) * (1 + 0.8 * sat(storm)) : A.hush,
+    foam: sea ? surf * A.foam * (0.45 + 0.55 * sat(c01(i.seaCaps))) * (0.4 + 0.6 * c01(i.shore)) * db(-6 * c01(i.reserve)) * db(-4 * c01(i.cove)) : 0,
+    shoals: sea ? surf * A.shoals * c01(i.reef) * (0.5 + 0.5 * seaAmp) * (1 - 0.3 * c01(i.zoom)) : 0,
     subGust: A.sub * (wind > 0 ? 0.05 + 0.95 * sat(wind) : 0) * (0.6 + 0.4 * sat(c01(i.gust))) * (1 + 0.5 * sat(storm)),
     needle,
     formant: i.lean ? 0 : A.needle * db(FORMANT_UNDER_DB) * wind * wind,
@@ -219,8 +223,9 @@ export function bedPowers(i: BedInputs): Record<BedVoice, number> {
     rainHiss: l.rainHiss ** 2 * voicePower("pink", [F.rainHiss]),
     droplets: l.droplets ** 2 * NOISE_RMS ** 2 * DROPLET_K,
     landPatter: l.landPatter ** 2 * voicePower("pink", [F.land]),
-    taki: l.taki ** 2 * 0.5 * voicePower("pink", [F.takiSheet, ["lowpass", l.takiLpHz, BUTTER_DB]]),
-    takiPlunge: l.takiPlunge ** 2 * 0.5 * voicePower("pink", [F.takiPlunge]),
+    // Both independent reads contribute full power to each branch.
+    taki: l.taki ** 2 * 2 * voicePower("pink", [F.takiSheet, ["lowpass", l.takiLpHz, BUTTER_DB]]),
+    takiPlunge: l.takiPlunge ** 2 * 2 * voicePower("pink", [F.takiPlunge]),
     coveBreath: l.coveBreath ** 2 * voicePower("brown", [F.cove]),
     burnBreath: l.burnBreath ** 2 * voicePower("brown", [F.burn]),
   };
@@ -325,7 +330,6 @@ export interface BedState {
 const SMOOTH = 0.6;
 const NEEDLE_SWEEP = 0.18, SWEEP_A = 0.055, SWEEP_B = 0.097;
 const FORMANT_GLIDE = 4;
-const FOAM_OFFSET = 5.3;
 /** The widest pan a voice whose body lies under 250 Hz may take (the low end stays centred). */
 export const LOW_PAN = 0.15;
 
@@ -336,8 +340,13 @@ export class AudioBeds {
   private readonly seaSwell: GainNode; private readonly foamSwell: GainNode;
   private readonly foamLp: BiquadFilterNode; private readonly needle: BiquadFilterNode; private readonly formant: BiquadFilterNode;
   private readonly foamPan: [StereoPannerNode, StereoPannerNode];
-  private readonly pans: Record<"shoals" | "needle" | "cove" | "burn" | "taki", StereoPannerNode>;
-  private readonly takiLp: BiquadFilterNode; private readonly takiIn: GainNode;
+  private readonly pans: Record<"shoals" | "needle" | "cove" | "burn", StereoPannerNode>;
+  private readonly takiLp: BiquadFilterNode;
+  private readonly takiReads: ReadonlyArray<{
+    buf: AudioBuffer; rate: number; off: number; input: GainNode; pan: AudioParam; spread: number;
+  }>;
+  private formantFrom = D6;
+  private formantStart = 0;
   private taki: AudioBufferSourceNode[] = [];
   private readonly rnd: () => number;
   private nextSwell = 0;
@@ -346,7 +355,7 @@ export class AudioBeds {
   private readonly live = new Set<AudioNode>();
   readonly state: BedState;
 
-  constructor(private readonly ac: BaseAudioContext, private readonly noise: BedNoiseSet, private readonly dest: BedDestinations, seed: number) {
+  constructor(private readonly ac: BaseAudioContext, noise: BedNoiseSet, private readonly dest: BedDestinations, seed: number) {
     this.rnd = makeRng(seed >>> 0, 7);
     const at = ac.currentTime;
     const gain = (v = 0) => { const n = ac.createGain(); n.gain.value = v; return this.keep(n); };
@@ -358,20 +367,20 @@ export class AudioBeds {
       seaCore: gain(), foam: gain(), shoals: gain(), subGust: gain(), needle: gain(), formant: gain(),
       rainHiss: gain(), droplets: gain(), landPatter: gain(), taki: gain(), takiPlunge: gain(), coveBreath: gain(), burnBreath: gain(),
     };
-    this.pans = { shoals: pan(), needle: pan(), cove: pan(), burn: pan(), taki: pan() };
+    this.pans = { shoals: pan(), needle: pan(), cove: pan(), burn: pan() };
 
     // ---- Bed A: the mono sea body on its swell
     this.seaSwell = gain(SWELL_FLOOR);
     const core = mono(filt(F.seaCore));
     this.loop(noise.seaBrown, 1, 0, at, true).connect(core).connect(this.seaSwell).connect(this.g.seaCore).connect(centre);
-    // foam: two reads of one pink loop FOAM_OFFSET s apart, panned either side of the shore
+    // foam: two reads of one pink loop, panned either side of the shore
     this.foamPan = [ac.createStereoPanner(), ac.createStereoPanner()];
     const foamSum = gain(1), foamHp = filt(F.foamHp);
     this.foamLp = filt(F.foamLp);
     this.foamSwell = gain(FOAM_FLOOR);
     for (const [k, p] of this.foamPan.entries()) {
       this.keep(p);
-      this.loop(noise.foamPink, 1, k * FOAM_OFFSET, at, false).connect(p).connect(foamSum);
+      this.loop(noise.foamPink, 1, k * FOAM_STEREO_OFFSET_SEC, at, false).connect(p).connect(foamSum);
     }
     foamSum.connect(foamHp).connect(this.foamLp).connect(this.foamSwell).connect(this.g.foam).connect(dest.ambience);
     // the far Shoals: the sea loop read slower, elsewhere, darker
@@ -401,15 +410,18 @@ export class AudioBeds {
     this.loop(drops, 1, 0, at, false).connect(this.g.droplets).connect(centre);
 
     // ---- Bed D: Taki (its sources are built only while a fall is in earshot)
-    this.takiIn = gain(1);
     this.takiLp = filt(["lowpass", 900, BUTTER_DB]);
     const sheet = filt(F.takiSheet), plunge = mono(filt(F.takiPlunge));
-    this.takiIn.connect(sheet).connect(this.takiLp);
-    this.takiLp.connect(this.g.taki).connect(this.pans.taki);
-    // the plunge is all under 250 Hz: centred, never panned
-    this.takiIn.connect(plunge).connect(this.g.takiPlunge).connect(centre);
-
-    this.takiIn.gain.value = noise.rainPink.numberOfChannels > 1 ? Math.SQRT1_2 : 1;
+    const fallRead = (buf: AudioBuffer, rate: number, off: number, spread: number) => {
+      const input = mono(gain(buf.numberOfChannels > 1 ? Math.SQRT2 : 1));
+      const panner = this.keep(ac.createStereoPanner());
+      input.connect(panner).connect(sheet);
+      input.connect(plunge); // only the low plunge sums to mono
+      return { buf, rate, off, input, pan: panner.pan, spread };
+    };
+    this.takiReads = [fallRead(noise.rainPink, 0.93, 0, -0.55), fallRead(noise.foamPink, 1.07, 2.7, 0.55)];
+    sheet.connect(this.takiLp).connect(this.g.taki).connect(dest.ambience);
+    plunge.connect(this.g.takiPlunge).connect(centre);
     this.state = { levels: bedLevels(STALE_SCENE), needleHz: F.needle[1], formantHz: D6, takiRunning: false, swellsScheduled: 0, breathEnd: 0, disposed: false };
   }
 
@@ -442,7 +454,8 @@ export class AudioBeds {
     this.pans.needle.pan.setTargetAtTime(cpan(i.windPan, 0.5), at, SMOOTH);
     this.pans.cove.pan.setTargetAtTime(cpan(i.covePan, LOW_PAN), at, SMOOTH);
     this.pans.burn.pan.setTargetAtTime(cpan(i.burnPan, LOW_PAN), at, SMOOTH);
-    this.pans.taki.pan.setTargetAtTime(cpan(i.waterfallPan, 0.85), at, SMOOTH);
+    const fallPan = cpan(i.waterfallPan);
+    for (const { pan, spread } of this.takiReads) pan.setTargetAtTime(cpan(fallPan + spread, 0.9), at, SMOOTH);
     const sp = cpan(i.shorePan, 0.6);
     this.foamPan[0].pan.setTargetAtTime(cpan(sp - 0.35), at, SMOOTH);
     this.foamPan[1].pan.setTargetAtTime(cpan(sp + 0.35), at, SMOOTH);
@@ -457,8 +470,11 @@ export class AudioBeds {
     // the formant glides to its scale-locked target over 4 s (frozen under reduced motion)
     if (!i.reduced && Math.abs(l.formantHz - this.state.formantHz) > 0.01) {
       const f = this.formant.frequency;
+      const progress = c01((at - this.formantStart) / FORMANT_GLIDE);
+      this.formantFrom += (this.state.formantHz - this.formantFrom) * progress;
+      this.formantStart = at;
       f.cancelScheduledValues(at);
-      f.setValueAtTime(this.state.formantHz, at);
+      f.setValueAtTime(this.formantFrom, at);
       f.linearRampToValueAtTime(l.formantHz, at + FORMANT_GLIDE);
       this.state.formantHz = l.formantHz;
     }
@@ -494,10 +510,10 @@ export class AudioBeds {
   private fall(on: boolean, lpHz: number, at: number): void {
     this.takiLp.frequency.setTargetAtTime(lpHz, at, SMOOTH);
     if (on && !this.taki.length) {
-      for (const [buf, rate, off] of [[this.noise.rainPink, 0.93, 0], [this.noise.foamPink, 1.07, 2.7]] as const) {
+      for (const { buf, rate, off, input } of this.takiReads) {
         const s = this.ac.createBufferSource();
         s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
-        s.connect(this.takiIn);
+        s.connect(input);
         s.start(at, buf.duration > 0 ? off % buf.duration : 0);
         this.taki.push(s);
       }

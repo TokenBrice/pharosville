@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FOAM_STEREO_OFFSET_SEC } from "../engine/noise-pool";
 import {
   CLIP_FIRST, CLIP_LAZY, CLIP_MONO, CLIP_PLAN, CLIP_RATE, CLIP_REFRESH, CLIP_SECONDS, CLIP_WARM, CONCH_A3, CONCH_D4,
   PURIFIED_SYNTHS, estimateClipBankBytes, renderClipNow, type PurifiedClipKind,
@@ -7,7 +8,7 @@ import { LOOP_SEAM_SEC, NOISE_RMS, bakeNoiseLoop, feltMalletGain, limit, recursi
 import {
   A2, A3, A4, BEAM_BREATH, BED_LUFS_TARGET, BED_SCENES, BRIGHT_VOICES, D2, D3, D4, D6, A6, DROPLET_RATE, DROPLET_SEC,
   FOGHORN_LU_OVER_FLOOR, HORN_LEVEL, LOW_PAN, ROUGH_SEA_LUFS_TARGET, ROUGH_SEA_SCENE, STALE_SCENE, bakeDroplets, bedLevels, bedPowers, createAudioBeds, estimateBedLufs,
-  hornPower, type BedInputs, type BedNoiseSet, type HeartScene,
+  hornPower, voicePower, type BedInputs, type BedNoiseSet, type HeartScene,
 } from "./audio-beds";
 
 const KINDS = Object.keys(PURIFIED_SYNTHS) as PurifiedClipKind[];
@@ -140,7 +141,7 @@ describe("purified clip kit: the 23 grounded kinds", () => {
 });
 
 describe("purified clip kit: the shapes that matter", () => {
-  it("shore: a surge, a break, an undertow (not one flat block), its sub-thump and foam under a dark roll-off", () => {
+  it("shore: a surge, a break and an undertow with a soft low end and dark foam", () => {
     for (const seed of [3, 8, 21]) {
       const c = render("shore", seed), sr = c.sr, win = Math.floor(0.25 * sr), env: number[] = [];
       for (let i = 0; i + win <= c.L.length; i += win) {
@@ -155,6 +156,8 @@ describe("purified clip kit: the shapes that matter", () => {
       expect(at * 0.25).toBeLessThan(1.75);
       expect(env[Math.floor(env.length * 0.6)]).toBeLessThan(peak * 0.7);
       const p = spectrum(c.L);
+      expect(stats(c.L).peak).toBeLessThanOrEqual(0.65 + 1e-6);
+      expect(band(p, sr, 60, 110)).toBeLessThan(band(p, sr, 110, 1200) * 0.35);
       expect(band(p, sr, 3000, 8000)).toBeLessThan(band(p, sr, 50, 1200) * 10 ** (-15 / 10));
     }
   });
@@ -308,13 +311,13 @@ function beds(seed = 5) {
 const scene = (over: Partial<BedInputs> = {}): BedInputs => ({ ...BED_SCENES.calm, ...over });
 
 describe("sculpted beds: the graph", () => {
-  it("builds every bed into the ambience destination, the sea body mono, the foam reads 5.3 s apart", () => {
+  it("builds the beds into ambience with a mono sea body and the pool's stereo foam offset", () => {
     const { ac, b, ambience, cue } = beds();
     const sources = ac.of("source");
     expect(sources.length).toBe(8);                      // sea ×2, foam ×2, low wind, pink wind, rain, droplets
     for (const s of sources) { expect(s.loop).toBe(true); expect(s.started.length).toBe(1); }
     const foam = sources.filter((s) => (s.buffer as AudioBuffer).duration === 7.1);
-    expect(foam.map((s) => s.started[0])).toEqual([[0, 0], [0, 5.3]]);
+    expect(foam.map((s) => s.started[0])).toEqual([[0, 0], [0, FOAM_STEREO_OFFSET_SEC]]);
     const into = ac.nodes.filter((n) => n.out.includes(ambience));
     expect(into.length).toBeGreaterThan(4);
     expect(ac.nodes.some((n) => n.out.includes(cue))).toBe(false);
@@ -361,6 +364,35 @@ describe("sculpted beds: the graph", () => {
     b.dispose();
   });
 
+  it("retargets repeated formant glides from their interpolated pitch", () => {
+    const { ac, b } = beds();
+    const f = ac.of("biquad").find((n) => n.type === "bandpass" && n.Q.value === 8)!.frequency;
+    b.update(scene({ formantHz: A6 }), 5);
+    b.update(scene({ formantHz: D6 }), 6);
+    const quarter = D6 + (A6 - D6) / 4;
+    expect(f.last("set")).toEqual(["set", quarter, 6]);
+    b.update(scene({ formantHz: A6 }), 8);
+    expect(f.last("set")?.[1]).toBeCloseTo((quarter + D6) / 2, 9);
+    expect(f.last("linear")).toEqual(["linear", A6, 12]);
+    b.update(scene({ formantHz: D6 }), 14);
+    expect(f.last("set")?.[1]).toBeCloseTo(A6, 9);
+    b.dispose();
+  });
+
+  it("shelters ocean beds smoothly in the garden and preserves rough-sea contrast", () => {
+    const open = bedLevels(scene());
+    expect(bedLevels(scene({ garden: 0 }))).toEqual(open);
+    for (const garden of [0.5, 1]) {
+      const calm = bedLevels(scene({ garden }));
+      const rough = bedLevels({ ...ROUGH_SEA_SCENE, garden });
+      for (const k of ["seaCore", "foam", "shoals"] as const) {
+        expect(20 * Math.log10(calm[k] / open[k])).toBeCloseTo(-9 * garden, 6);
+        expect(rough[k]).toBeGreaterThan(calm[k]);
+      }
+      expect(calm.taki).toBe(open.taki);
+    }
+  });
+
   it("no sea data: a neutral flat hush (never a calm sea), no foam, no Shoals", () => {
     const { b } = beds();
     b.update(scene({ seaAvailable: false, seaAmp: 0 }), 1);
@@ -396,6 +428,11 @@ describe("sculpted beds: the graph", () => {
     expect(b.state.takiRunning).toBe(true);
     const taki = ac.of("source").slice(-2);
     expect(taki.map((s) => s.playbackRate.value)).toEqual([0.93, 1.07]);
+    const pans = taki.map((s) => s.out[0].out.find((n) => n.kind === "panner")!);
+    expect(pans.map((n) => n.pan.last("target")?.[1])).toEqual([-0.55, 0.55]);
+    const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 900)!;
+    for (const pan of pans) expect(pan.out).toContain(sheet);
+    expect(sheet.channelCountMode).toBe("max");
     const day = bedLevels(scene({ waterfall: 0.8 }));
     expect(20 * Math.log10(bedLevels(scene({ waterfall: 0.8, night: 1 })).taki / day.taki)).toBeCloseTo(-3, 6);
     // the storm rides the plunge, never the bright sheet
@@ -415,18 +452,18 @@ describe("sculpted beds: the graph", () => {
     b.update(scene({ reefPan: -1, covePan: 1, burnPan: -1, waterfallPan: 1, waterfall: 0.8, cove: 1, burn: 1 }), 1);
     const pans = ac.of("panner").filter((p) => before.has(p));
     const targets = pans.map((p) => (p.pan.last("target")?.[1] as number | undefined) ?? p.pan.value);
-    // the Shoals, the Cove and the Burn: at most ±LOW_PAN; the sheet keeps its place (0.85)
+    // the Shoals, the Cove and the Burn: at most ±LOW_PAN; the sheet spreads around its bearing
     expect(LOW_PAN).toBe(0.15);
     expect(targets.filter((v) => Math.abs(v) === LOW_PAN)).toHaveLength(3);
-    expect(targets).toContain(0.85);
-    // the plunge (LP 220 Hz) runs into a centred panner; the sheet (BP 900 Hz, Q 0.7) into the placed one
+    expect(targets).toContain(0.9);
+    expect(targets).toContainEqual(expect.closeTo(0.45, 9));
+    // the plunge (LP 220 Hz) runs into a centred panner
     const plunge = ac.of("biquad").find((f) => f.type === "lowpass" && f.frequency.value === 220)!;
     const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 900)!;
     expect(sheet.Q.value).toBe(0.7);
     const follow = (n: NodeStub): NodeStub => (n.kind === "panner" ? n : follow(n.out[0]!));
     expect(follow(plunge).pan.value).toBe(0);
     expect(follow(plunge).pan.events).toHaveLength(0);
-    expect(follow(sheet).pan.last("target")?.[1]).toBe(0.85);
     // the rain hiss band sits inside the 12 kHz rain loop's Nyquist
     const hiss = ac.of("biquad").find((f) => f.type === "bandpass" && f.Q.value === 0.9)!;
     expect(hiss.frequency.value).toBe(4200);
@@ -517,6 +554,14 @@ describe("sculpted beds: the graph", () => {
 });
 
 describe("sculpted beds: loudness (level model, ambience alone at unity)", () => {
+  it("counts the power of both independent waterfall reads in the sheet and plunge", () => {
+    const i = scene({ waterfall: 1, storm: 1 }), l = bedLevels(i), p = bedPowers(i);
+    const sheet = voicePower("pink", [["bandpass", 900, 0.7], ["lowpass", l.takiLpHz, -3.01]]);
+    const plunge = voicePower("pink", [["lowpass", 220, -3.01]]);
+    expect(p.taki / (l.taki ** 2 * sheet)).toBeCloseTo(2, 9);
+    expect(p.takiPlunge / (l.takiPlunge ** 2 * plunge)).toBeCloseTo(2, 9);
+  });
+
   const scenes = Object.keys(BED_LUFS_TARGET) as HeartScene[];
   it.each(scenes)("%s lands near its target", (k) => {
     expect(Math.abs(estimateBedLufs(BED_SCENES[k]) - BED_LUFS_TARGET[k])).toBeLessThanOrEqual(1.25);

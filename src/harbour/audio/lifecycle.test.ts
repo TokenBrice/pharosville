@@ -2,7 +2,7 @@
 import type { ServiceMap, Services } from "../engine/services";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
-import { Ambience, type AmbienceInputs } from "./ambience";
+import { Ambience, ONRAMP, type AmbienceInputs } from "./ambience";
 import { ClipBank } from "./bank";
 import { AudioBeds } from "./beds/audio-beds";
 import type { ClipKind } from "./dsp";
@@ -144,10 +144,12 @@ afterEach(async () => {
 describe("harbour sound: the scheduler on the beds", () => {
   it("surf size, period and the beds' sea follow all four sea states independently of DEWS", () => {
     const sizes: number[] = [], periods: number[] = [];
+    const now = 19; // beyond even the latest seeded calm arrival
     for (const state of SEA_STATES) {
       const sea: AmbienceInputs["sea"] = [state.amp, state.chop, state.caps, state.bands];
       const calm = scene({ sea, seaAvailable: true, storm: 0, wind: 0, rain: 0 });
       const storm = scene({ sea, seaAvailable: true, storm: 1, wind: 1, rain: 1, precipGate: 1 });
+      calm.ac.currentTime = storm.ac.currentTime = now;
       calm.amb.step(); storm.amb.step();
       const surf = (s: typeof calm) => s.play.mock.calls.filter(([k]) => k === "shore" || k === "reef");
       expect(surf(storm)).toEqual(surf(calm));
@@ -155,17 +157,23 @@ describe("harbour sound: the scheduler on the beds", () => {
       expect(sea0(storm)).toEqual(sea0(calm));
       expect(storm.graph.next.wave).toBe(calm.graph.next.wave);
       const s = (state.amp - 0.1) / 0.75;
-      expect(calm.graph.next.wave - 10).toBeCloseTo(7.75 * (1 - 0.12 * s));
+      expect(calm.graph.next.wave - now).toBeCloseTo(7.75 * (1 - 0.12 * s));
       expect(calm.beds.mock.calls.at(-1)![0].seaAmp).toBeCloseTo(0.25 + 0.75 * s);
       // the storm reaches the beds as wind and rendered rain, never as sea
       expect(storm.beds.mock.calls.at(-1)![0]).toMatchObject({ windNow: 1, rain: 1, storm: 1 });
       sizes.push(calm.play.mock.calls.find(([k]) => k === "shore")![2]);
-      periods.push(calm.graph.next.wave - 10);
+      periods.push(calm.graph.next.wave - now);
     }
     for (let i = 1; i < sizes.length; i++) {
       expect(sizes[i]).toBeGreaterThan(sizes[i - 1]!);
       expect(periods[i]).toBeLessThan(periods[i - 1]!);
     }
+  });
+
+  it("passes lagoon proximity to the beds independently of the nearest waterfall", () => {
+    const { amb, beds } = scene({ garden: 0.8, waterfall: 0.45, waterfallPan: -0.3, zoom: 0 });
+    amb.step();
+    expect(beds.mock.calls.at(-1)![0]).toMatchObject({ garden: 0.8, waterfall: 0.45, waterfallPan: -0.3 });
   });
 
   it("mutes analytical surf by default and when sea truth is lost, with neutral decorative laps", () => {
@@ -378,7 +386,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     expect(graph.born).toBe(5);
     for (const [key, at] of Object.entries(deadlines)) expect(graph.next[key as keyof typeof deadlines]).toBeCloseTo(at + 5);
     const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
-    expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, 5 + 1.4);
+    expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, 5 + ONRAMP);
     for (const bed of ac.sources.filter((s) => s.loop)) expect(bed.start.mock.calls[0]![0]).toBe(5);
   });
 

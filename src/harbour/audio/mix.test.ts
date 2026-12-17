@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
   AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, ANNIVERSARY_MA_SEC, BED_TRIM, CONCH_WET, cueWetSend, coveHush, dgaHz, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
-  HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
+  HORN_FOG, kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
@@ -352,44 +352,80 @@ describe("harbour sound: the titan's conch sits mostly in the Air", () => {
 });
 
 describe("harbour sound: the composed arrival (E32)", () => {
-  it("rises dB-linearly from a floor 24 dB down to unity in 1.4 s as the beds start", () => {
+  it("rises dB-linearly from a floor 24 dB down to unity in 4 s as the beds start", () => {
     const { graph } = ambience();
     const fade = graph.nodes.fadeGate.gain as unknown as Param;
+    expect(ONRAMP).toBe(4);
     expect(fade.setValueAtTime).toHaveBeenCalledWith(ONRAMP_FLOOR, 0);
     expect(fade.exponentialRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(1, ONRAMP);
     expect(20 * Math.log10(ONRAMP_FLOOR)).toBeCloseTo(-24);
   });
 
-  it("composes the arrival: a lap first, a full wash at 1.5 s, a gull near 4 s, the buoy on the second swell", () => {
+  it("opens calm water with a lap, a gull near 4 s and an unaccented wash at 8–18 s", () => {
     const { ac, amb, g } = ambience({ seaAvailable: true, sea: [0.1, 0.35, 0, 0.8] });
-    vi.spyOn(g, "rnd").mockReturnValue(0.5);
+    const first = g.next.wave;
+    expect(first).toBeGreaterThanOrEqual(8);
+    expect(first).toBeLessThanOrEqual(18);
+    expect(ambience({}, { seed: 7 }).g.next.wave).toBe(first);
+    expect(ambience({}, { seed: 8 }).g.next.wave).not.toBe(first);
+    vi.spyOn(g, "rnd").mockReturnValue(0.1); // would trigger a 1.25× set on rough water
     const play = vi.spyOn(g, "play").mockReturnValue(1);
-    run(ac, amb, 0.12, 16);
+    run(ac, amb, 0.12, 18);
     const at = (k: ClipKind) => play.mock.calls.filter((c) => c[0] === k).map((c) => c[1]).sort((a, b) => a - b);
     expect(at("lap")[0]).toBeCloseTo(0.3);
     expect(at("lap")[0]).toBeLessThan(Math.min(...at("shore"), ...at("gull"), ...at("bell")));
     const wash = play.mock.calls.find((c) => c[0] === "shore")!;
-    expect(wash[1]).toBeCloseTo(1.5);
-    expect(wash[2]).toBeCloseTo(0.9 * 0.85);
+    expect(wash[1]).toBeCloseTo(first);
+    expect(wash[2]).toBeCloseTo(0.9 * (0.55 + 0.45 * 0.1) * 0.85);
     // a governed cue sounds once its coalescing window (180 ms) has closed
     expect(at("gull")[0]).toBeGreaterThanOrEqual(3.7);
     expect(at("gull")[0]).toBeLessThanOrEqual(4.3 + 0.18 + 0.13);
-    const second = at("shore").filter((t) => t > wash[1] + 5)[0]!;
-    expect(at("bell")[0]).toBeGreaterThan(second);
+  });
+
+  it("keeps the early wash and the second-swell buoy on rough water", () => {
+    const { ac, amb, g } = ambience({ seaAvailable: true, sea: [0.85, 1, 1, 1.35] });
+    vi.spyOn(g, "rnd").mockReturnValue(0.5);
+    const play = vi.spyOn(g, "play").mockReturnValue(1);
+    run(ac, amb, 0.12, 16);
+    const washes = play.mock.calls.filter(([k]) => k === "shore").map((c) => c[1]);
+    expect(washes[0]).toBeCloseTo(1.5);
+    const second = washes.find((t) => t > washes[0] + 5)!;
+    expect(play.mock.calls.find(([k]) => k === "bell")![1]).toBeGreaterThan(second);
+  });
+
+  it("shelters both shore washes and the reef by 9 dB in the garden, leaving laps alone", () => {
+    expect([kindGain("shore"), kindGain("reef")]).toEqual([0.12, 0.12]);
+    const levels = (garden: number) => {
+      const { ac, amb, g } = ambience({ seaAvailable: true, garden });
+      vi.spyOn(g, "rnd").mockReturnValue(0.5);
+      const play = vi.spyOn(g, "play").mockReturnValue(1);
+      ac.currentTime = 19;
+      amb.step();
+      return (kind: ClipKind) => play.mock.calls.filter(([k]) => k === kind).map((c) => c[2]);
+    };
+    const open = levels(0), sheltered = levels(1);
+    expect(open("shore")).toHaveLength(2);
+    expect(open("reef")).toHaveLength(1);
+    for (const kind of ["shore", "reef"] as const) {
+      open(kind).forEach((level, i) => expect(sheltered(kind)[i]).toBeCloseTo(level * dbToGain(-9), 9));
+    }
+    expect(sheltered("lap")).toEqual(open("lap"));
   });
 
   it("a swell waits for its wash's clip, and a lap for its own, rather than pass unheard", () => {
     const { ac, amb, g } = ambience({ seaAvailable: true });
     let ready = false;
     const play = vi.spyOn(g, "play").mockImplementation((kind) => (ready || (kind !== "shore" && kind !== "lap") ? 1 : 0));
-    run(ac, amb, 0.12, 3);
-    expect(g.next.wave).toBe(1.5);
+    const first = g.next.wave;
+    run(ac, amb, 0.12, 19);
+    expect(g.next.wave).toBe(first);
     expect(g.next.lap).toBeCloseTo(0.3);
     ready = true;
     play.mockClear();
-    run(ac, amb, 3.12, 3.2);
-    expect(play.mock.calls.filter((c) => c[0] === "shore")[0]![1]).toBeCloseTo(3.12);
-    expect(g.next.wave).toBeGreaterThan(9);
+    run(ac, amb, 19.12, 19.2);
+    expect(play.mock.calls.find((c) => c[0] === "shore")![1]).toBeCloseTo(19.12);
+    expect(play.mock.calls.some(([kind, at]) => kind === "lap" && at === 19.12)).toBe(true);
+    expect(g.next.wave).toBeGreaterThan(25);
   });
 });
 

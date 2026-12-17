@@ -24,7 +24,7 @@
 
 import { ClipBank, clipBankBudgetFor } from "./bank";
 import {
-  BEAM_BREATH, BEAM_BREATH_PEAK, BEAM_BREATH_SEC, createAudioBeds, DROPLET_RATE, DROPLET_SEC, HORN_LEVEL, HORN_SEC,
+  BEAM_BREATH, BEAM_BREATH_PEAK, BEAM_BREATH_SEC, createAudioBeds, DROPLET_RATE, DROPLET_SEC, gardenSurfGain, HORN_LEVEL, HORN_SEC,
   type AudioBeds, type BedInputs, type BedNoiseSet,
 } from "./beds/audio-beds";
 import { makeRng, type ClipKind } from "./dsp";
@@ -198,7 +198,7 @@ export interface AmbienceOptions {
 }
 
 /** The on-ramp (E32): the master rises dB-linearly over ONRAMP s from a floor 24 dB down once the beds start. */
-export const ONRAMP = 1.4, ONRAMP_FLOOR = 10 ** (-24 / 20);
+export const ONRAMP = 4, ONRAMP_FLOOR = 10 ** (-24 / 20);
 /** The composed arrival: the bell buoy answers the second swell if it comes this soon (s) after the start. */
 const ARRIVAL = 20;
 /** The ambience's dip while a music phrase plays (E34): the graph's musicPhrase duck. */
@@ -398,9 +398,9 @@ export interface RitualHooks {
 
 /** Every kind's bus, voice lane, priority and level. Levels are Phase 1C's first calibration (1D meters them). */
 const KIND: Readonly<Record<ClipKind, KindSpec>> = {
-  shore: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.32 },
+  shore: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.12 },
   lap: { bus: "ambience", lane: "world", priority: 1, gain: 0.25 },
-  reef: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.35, f0: 120 },
+  reef: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.12, f0: 120 },
   crackle: { bus: "ambience", lane: "world", priority: 1, gain: 0.22 },
   press: { bus: "ambience", lane: "world", priority: 1, gain: 0.12 },
   halyard: { bus: "ambience", lane: "world", priority: 1, gain: 0.25 },
@@ -564,12 +564,11 @@ export class Ambience {
     // nothing sounds until the beds start their on-ramp (the gate's intended level is still unity)
     graph.holdGate(ONRAMP_FLOOR, 1);
 
-    // the composed arrival (E32): a lap first, the first full wash at 1.5 s, a gull near 4 s and the bell buoy
-    // on the second swell; deadlines move with the beds' start (startBeds)
+    // A gentle lap first, a gull near 4 s, then a seeded wash in calm water. All move with startBeds.
     const now = ac.currentTime, t = now + 0.3, r = this.rnd;
     this.born = now;
     this.next = {
-      wave: now + 1.5, lap: t, reef: t + 1.5, gull: now + 3.7 + r() * 0.6, tap: t + 1.5, horn: t + 3,
+      wave: now + 8 + 10 * r(), lap: t, reef: t + 1.5, gull: now + 3.7 + r() * 0.6, tap: t + 1.5, horn: t + 3,
       crackle: t, press: t + 0.5, refresh: t + 20, drip: t + 1, cicada: t + 2 + r() * 6, rustle: t + 2,
       ship: t + 2, burn: t, nightjar: t + 30 + r() * 60,
     };
@@ -799,7 +798,7 @@ export class Ambience {
       seaCaps: I.seaAvailable ? clamp01(0.1 + 0.9 * clamp01(I.sea[2])) : 0,
       seaAvailable: I.seaAvailable,
       shore: I.shore, shorePan: I.shorePan, reef: I.reef, reefPan: I.reefPan,
-      reserve: I.reserve, cove: I.cove, covePan: I.covePan,
+      garden: I.garden, reserve: I.reserve, cove: I.cove, covePan: I.covePan,
       windNow: I.wind, windPan: clampPan(I.treesPan * 0.3), gust: I.paw >= 0 ? clamp01(0.4 * I.gust + 0.6 * clamp01(I.paw)) : I.gust,
       rain: I.rain, snow: I.snow, precipGate: I.precipGate, land: I.land,
       waterfall: I.waterfall * (1 - NEAR_THIN * airFar(I.zoom) ** 2), waterfallPan: I.waterfallPan,
@@ -884,19 +883,22 @@ export class Ambience {
     const N = this.next;
     // ---- the swell: one wave per period, in sets; the shore, the laps and the bell buoy answer it. A wave
     // whose wash is still being synthesised waits for it (E32), with its laps and bell: never spent unheard
-    if (N.wave < ahead) {
-      const at = Math.max(N.wave, now);
-      if (this.setLeft <= 0 && r() < 0.18 + 0.3 * s) this.setLeft = 3;
-      const big = this.setLeft > 0 ? 1.25 : 1;
-      // (the arrival's first wash is a full one)
-      const size = (this.swells ? 0.55 + 0.45 * r() : 1) * big * (0.85 + 0.3 * s) * (1 + 0.35 * s);
+    const surf = gardenSurfGain(I.garden);
+    const calm = s < 0.25; // the two low-swell sea states, independent of DEWS
+    const waveAt = !this.swells && !calm ? this.born + 1.5 : N.wave;
+    if (waveAt < ahead) {
+      const at = Math.max(waveAt, now);
+      if (!calm && this.setLeft <= 0 && r() < 0.18 + 0.3 * s) this.setLeft = 3;
+      const big = !calm && this.setLeft > 0 ? 1.25 : 1;
+      const size = (calm || this.swells ? 0.55 + 0.45 * r() : 1) * big * (0.85 + 0.3 * s) * (1 + 0.35 * s);
+      const wash = size * surf;
       const deep = 1 - 0.08 * s;
       const lean = I.shorePan * 0.6 * I.shore;
       const dist = 1 - I.shore * (1 - 0.4 * zoom);
-      if (!I.seaAvailable || this.play("shore", at, 0.9 * size, lean + (r() - 0.5) * (1.2 - 0.6 * I.shore), (0.94 + r() * 0.1) * deep, dist, I.shoreBack)) {
+      if (!I.seaAvailable || this.play("shore", at, 0.9 * wash, lean + (r() - 0.5) * (1.2 - 0.6 * I.shore), (0.94 + r() * 0.1) * deep, dist, I.shoreBack)) {
         this.setLeft--;
         const swell = ++this.swells;
-        if (I.seaAvailable && r() < 0.6 + 0.3 * s) this.play("shore", at + 0.8 + r() * 2.4, 0.3 * size * (0.6 + 0.4 * r()), r() * 1.6 - 0.8, (0.9 + r() * 0.12) * deep, Math.min(1, dist + 0.15), I.shoreBack);
+        if (I.seaAvailable && r() < 0.6 + 0.3 * s) this.play("shore", at + 0.8 + r() * 2.4, 0.3 * wash * (0.6 + 0.4 * r()), r() * 1.6 - 0.8, (0.9 + r() * 0.12) * deep, Math.min(1, dist + 0.15), I.shoreBack);
         // a cluster of laps as the swell runs through the moorings (darker by the Cove)
         const laps = 2 + Math.floor(r() * 3);
         for (let k = 0; k < laps; k++) this.play("lap", at + 0.9 + k * (0.22 + r() * 0.5), (0.5 + 0.5 * r()) * size * point * nearField, r() * 1.6 - 0.8, 0.85 + r() * 0.3, clamp01(1 - I.harbour + 0.3 * I.cove));
@@ -921,7 +923,7 @@ export class Ambience {
     }
     if (I.seaAvailable && N.reef < ahead) {
       const at = Math.max(N.reef, now);
-      this.play("reef", at, 0.6 + 0.4 * r(), I.reefPan * 0.8 + r() * 0.3 - 0.15, 0.9 + r() * 0.15, 1 - 0.7 * I.reef, I.reefBack);
+      this.play("reef", at, surf * (0.6 + 0.4 * r()), I.reefPan * 0.8 + r() * 0.3 - 0.15, 0.9 + r() * 0.15, 1 - 0.7 * I.reef, I.reefBack);
       N.reef = at + 6.5 + r() * 5;
     } else if (!I.seaAvailable) N.reef = Math.max(N.reef, now);
     // halyard taps against the masts, livelier in the wind

@@ -167,7 +167,7 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
     wL.run(N()); wR.run(N());
     l += wL.bp * draw; rr += wR.bp * draw;
     // the 85 Hz sub-thump: centred (no low end is ever panned)
-    const ut = t - tBreak + 0.06, th = ut < 0 ? 0 : smoothstep(ut / 0.03) * Math.exp(-ut / 0.32) * 0.5 * size;
+    const ut = t - tBreak + 0.06, th = ut < 0 ? 0 : smoothstep(ut / 0.03) * Math.exp(-ut / 0.32) * 0.08 * size;
     const s = thump.next() * th;
     L[i] = l + s; R[i] = rr + s;
     if (due(i)) yield;
@@ -181,9 +181,16 @@ export function* shore(seed: number, sr: number): Generator<void, Clip> {
   }
   // smooth dark roll-off: no harsh hiss, ever
   yield* lowpass(L, sr, 2600, 0.6); yield* lowpass(R, sr, 2600, 0.6);
-  dcBlock(L, sr); dcBlock(R, sr); yield;
+  // Leave the deep undertow to the continuous sea bed.
+  for (const channel of [L, R]) {
+    const hp = new Svf(sr).set(95, Math.SQRT1_2);
+    for (let i = 0; i < n; i++) {
+      hp.run(channel[i]); channel[i] = hp.hp;
+      if (due(i)) yield;
+    }
+  }
   limit([L, R], 0.94);
-  normPeak([L, R], 0.7 * (0.75 + 0.25 * size)); yield;
+  normPeak([L, R], 0.65 * (0.75 + 0.25 * size)); yield;
   seal(L, 0.02 * sr, 0.4 * sr); seal(R, 0.02 * sr, 0.4 * sr);
   return { sr, L, R };
 }
