@@ -29,12 +29,22 @@ import type { QualityTier } from "../engine/quality";
 import { abortable } from "../engine/transport";
 import { MAX_NIGHT_GLINTS } from "../lights/dyn-pool";
 import { woodblockGlobals } from "../world/shaders/woodblock";
-import { WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { lagoonFrom } from "../life/koi";
+import { DAWN_HORIZON_ROSE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
 import type { SkyShared } from "../sky/sky-system";
 import type { SHOALS_PIGMENTS } from "./shaders/surface";
 
 export type SeaState = 0 | 1 | 2 | 3;
+
+/** The Koi Lagoon's ellipse the v3 sea cuts its hole for (OceanSystem.setKoiLagoon). */
+export interface KoiHole { x: number; z: number; rx: number; rz: number }
+
+/** uWbKoiHole for a lagoon: (centre x, z, 1/rx, 1/rz), all zero (disabled: 1/rx = 0) for none or a degenerate one. */
+export function koiHoleUniform(lagoon: KoiHole | null | undefined, out = new THREE.Vector4()): THREE.Vector4 {
+  const ok = lagoon && [lagoon.x, lagoon.z, lagoon.rx, lagoon.rz].every(Number.isFinite) && lagoon.rx > 0 && lagoon.rz > 0;
+  return ok ? out.set(lagoon.x, lagoon.z, 1 / lagoon.rx, 1 / lagoon.rz) : out.set(0, 0, 0, 0);
+}
 
 export interface OceanService {
   preparationScope(tierOrLite: QualityTier | boolean): () => void;
@@ -47,6 +57,11 @@ export interface OceanService {
   dampAt(x: number, z: number): number;
   bindDynPool?(tex: THREE.Texture | null, intensity: number, bounds?: Bounds4): void;
   bindNightGlints?(posArr: readonly THREE.Vector4[], colArr: readonly THREE.Vector4[], count: number): void;
+  /**
+   * The Koi Lagoon's ellipse (centre x, z; semi-axes rx, rz, m) the v3 woodblock sea discards inside (the flat printed
+   * lagoon disc owns that water), or null for none. v3 seeds it from the layout's Stroll Garden hole; v2 ignores it.
+   */
+  setKoiLagoon?(lagoon: KoiHole | null): void;
   readonly shared: {
     uTime: THREE.IUniform<number>;
     uSea: THREE.IUniform<THREE.Vector4>;
@@ -87,7 +102,7 @@ export function archMirrorParams(layout: Pick<HarbourLayout, "bridges" | "lights
   // the parapet: the arch lamps over the span (stations along s; each rail keeps its own lateral offset)
   const ss: number[] = [], ys: number[] = [], lats: number[] = [];
   for (const l of layout.lights ?? []) {
-    if (l.kind !== "lamp") continue;
+    if (l.kind !== "lamp" && l.kind !== "arch_lamp") continue;
     const px = l.position[0] - bridge.a[0], pz = l.position[2] - bridge.a[1];
     const s = px * ux + pz * uz, lat = -px * uz + pz * ux;
     if (Math.abs(lat) > 12 || s < sp.startM - 2 || s > sp.endM + 2) continue;
@@ -125,6 +140,43 @@ export function psiArcOn(psi: { lit: boolean; score: number | null; reach: numbe
  * map is uploaded flipped (the SDF decoder flips its rows the same way).
  */
 export const FAIRWAYS_FLIP_Y = true;
+
+const smooth01 = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/**
+ * The dawn plate's weight on the light clock (woodblock-materials moodWeights().dawn with no storm or stale share:
+ * the solar ribbon already dies under a storm), mirrored here so the main-chunk ocean need not load the lazy
+ * woodblock-materials module: a low sun (under LOW_SUN_TOP 0.36) before noon, less the blue hour's share.
+ */
+export function dawnRibbonShare(s: { night: number; sunY: number; hour: number }): number {
+  const night = Math.min(1, Math.max(0, s.night));
+  const blue = smooth01(0.5, 0.8, night) * (1 - smooth01(0.86, 0.94, night));
+  return (1 - smooth01(0.1, 0.36, s.sunY)) * (1 - night) * (s.hour < 12 ? 1 : 0) * (1 - blue);
+}
+const ribbonHsl = { h: 0, s: 0, l: 0 }, roseHsl = { h: 0, s: 0, l: 0 };
+/** Pale crest of the dawn ribbon: dawn's rose-pearl (DAWN_HORIZON_ROSE, S 0.38) lifted toward paper at its own hue and S. */
+const DAWN_PALE_LIFT = 0.45;
+/**
+ * The solar reflection ribbon's deep and pale pigments for the dawn plate's weight (0: dusk's liquid gold over paperRim;
+ * 1: dawn's #d8b9a8 rose-pearl). The blend walks HSL in two legs so every in-between pigment keeps the One Warm-Hue
+ * rule (H >= 36°, or S <= 0.44): first it settles to S 0.40 at a hue held >= 36.5°, then turns to the rose's hue.
+ */
+export function solarRibbonPigments(dawn: number, deep: THREE.Color, pale: THREE.Color): void {
+  const w = Math.min(1, Math.max(0, dawn));
+  const rose = new THREE.Color(DAWN_HORIZON_ROSE).getHSL(roseHsl, THREE.SRGBColorSpace);
+  const leg = (out: THREE.Color, from: string, toL: number) => {
+    out.set(from);
+    if (w <= 0) return;
+    out.getHSL(ribbonHsl, THREE.SRGBColorSpace);
+    const a = Math.min(1, w / 0.5), b = Math.max(0, (w - 0.5) / 0.5);
+    const hA = Math.max(ribbonHsl.h, 38.0 / 360);
+    const h = hA + (rose.h - hA) * b;
+    const sat = b > 0 ? 0.4 + (rose.s - 0.4) * b : ribbonHsl.s + (Math.min(ribbonHsl.s, 0.4) - ribbonHsl.s) * a;
+    const l = ribbonHsl.l + (toL - ribbonHsl.l) * a;
+    out.setHSL(h, sat, l, THREE.SRGBColorSpace);
+  };
+  leg(deep, WOODBLOCK_TOKENS.seaDuskGold, rose.l);
+  leg(pale, WOODBLOCK_TOKENS.paperRim, rose.l + (1 - rose.l) * DAWN_PALE_LIFT);
+}
 
 /** The fairways.png texel (column, image row) the woodblock sea samples at world (x, z), for a size² map over bounds. */
 export function fairwayTexel(x: number, z: number, bounds: Bounds4, size: number): [number, number] {
@@ -292,10 +344,10 @@ export class OceanSystem implements WorldSystem {
     this.sdfTex.flipY = false;
     this.sdfTex.needsUpdate = true;
 
-    const wakeRes = Math.min(2048, THREE.MathUtils.ceilPowerOfTwo(Math.ceil(Math.max(this.bounds[2] - this.bounds[0], this.bounds[3] - this.bounds[1]) / 0.55)));
+    // P0-04 / PERF-06: cap the persistent wake field at 1024² on all tiers (High 2048² → 1024²).
+    const wakeRes = Math.min(1024, THREE.MathUtils.ceilPowerOfTwo(Math.ceil(Math.max(this.bounds[2] - this.bounds[0], this.bounds[3] - this.bounds[1]) / 0.55)));
     const initWakeMode: WakeMode = initTier === "low" ? "r16f" : "rgba16f";
-    const initWakeRes = initTier === "high" ? wakeRes : Math.min(1024, wakeRes);
-    this.wake = new WakeField(this.bounds, initWakeRes, initWakeRes, initWakeMode);
+    this.wake = new WakeField(this.bounds, wakeRes, wakeRes, initWakeMode);
 
     if (projMod) this.projectedGrid = new projMod.ProjectedGrid();
     if (ribMod) this.wakeRibbons = new ribMod.WakeRibbons();
@@ -449,9 +501,8 @@ export class OceanSystem implements WorldSystem {
 
       this.wakeRibbons?.setTier(tier);
       const wantWakeMode: WakeMode = low ? "r16f" : "rgba16f";
-      const wantWakeSize = high ? wakeRes : Math.min(1024, wakeRes);
       if (allowResize && ctx.renderer) {
-        this.wake.setMode(ctx.renderer, wantWakeMode, wantWakeSize, rebindWakeTextures);
+        this.wake.setMode(ctx.renderer, wantWakeMode, wakeRes, rebindWakeTextures);
       } else {
         rebindWakeTextures();
       }
@@ -471,7 +522,7 @@ export class OceanSystem implements WorldSystem {
       const target = renderer.getRenderTarget();
       if (this.inPreparation || !this.wakeRibbons?.active || !ctx.rig?.target || camera !== ctx.camera ||
           (target !== ctx.composer?.inputBuffer && (!this.woodblock || target !== ctx.services.get("post")?.woodblock?.mrt.target))) return;
-      this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt);
+      this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt, this.clock ? this.clock.live : 1);
       this.material.uniforms.uWakeLive.value = this.wakeRibbons.texture;
     };
 
@@ -544,6 +595,7 @@ export class OceanSystem implements WorldSystem {
         }
         this.material.uniforms.uNightGlintCount.value = n;
       },
+      setKoiLagoon: (lagoon) => this.setKoiLagoon(lagoon),
       shared,
     };
 
@@ -629,6 +681,13 @@ export class OceanSystem implements WorldSystem {
       uAtlasMix: woodblockGlobals.uAtlasMix,
       uWbExposure: woodblockGlobals.uWbExposure,
       uAizuriSat: woodblockGlobals.uAizuriSat,
+      // P1-14 / P1-15 / P1-07: the night ladder's reference (one reflection cap, the crests' night cap), the tier's
+      // decorative detail (High-only claws and refraction, uniform gating) and the dome's horizon pigment (One Horizon)
+      uWbLadderRef: woodblockGlobals.uWbLadderRef,
+      uWbDetail: woodblockGlobals.uWbDetail,
+      uWbHorizonHaze: woodblockGlobals.uWbHorizonHaze,
+      // the rig's zoom distance (m): the storm crests' claws only print zoomed in past the Heart (updateWoodblock)
+      uWbRigDist: { value: 1e4 },
       uFairwaysOn: { value: 0 },
       uFairways: { value: (this.fairwaysTex = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true })) },
       uPsiOn: { value: 0 },
@@ -642,13 +701,23 @@ export class OceanSystem implements WorldSystem {
       uWbShelfB: { value: new THREE.Color(shoals.sandbar) },
       uWbGoldDeep: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDuskGold) },
       uWbGoldPale: { value: new THREE.Color(WOODBLOCK_TOKENS.paperRim) },
+      // the solar reflection ribbon's deep pigment (dusk gold … dawn rose-pearl, updateWoodblock); the PSI arc keeps uWbGoldDeep
+      uWbRibbonDeep: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDuskGold) },
       uHorizonDepr: sky?.uHorizonDepr ?? { value: 0.05 },
       uWbArch: { value: arch.arch },
       uWbArchSpan: { value: arch.span },
       uWbArchProf: { value: arch.prof },
       uWbArchLamp: { value: arch.lamp },
       uWbArchRail: { value: arch.rail },
+      // the Koi Lagoon's hole (setKoiLagoon): seeded from the Stroll Garden's hole, the same ellipse the lagoon disc uses
+      uWbKoiHole: { value: koiHoleUniform(lagoonFrom(layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes?.[0] ?? [])) },
     };
+  }
+
+  /** The v3 sea's Koi Lagoon hole (see OceanService.setKoiLagoon); a no-op on v2, whose sea has no such uniform. */
+  setKoiLagoon(lagoon: KoiHole | null): void {
+    const u = this.material?.uniforms.uWbKoiHole as THREE.IUniform<THREE.Vector4> | undefined;
+    if (u) koiHoleUniform(lagoon, u.value);
   }
 
   /** Static undirected fairway map (R: distance to the axis, B: strength): optional, the sea is whole without it. */
@@ -924,6 +993,13 @@ export class OceanSystem implements WorldSystem {
     (u.uWbContourCream.value as THREE.Color).set(WOODBLOCK_MOODS.noon.contourCream).lerp(this.nightCream.set(WOODBLOCK_MOODS.night.contourCream), night);
     // the engraved PSI arc follows the live reading every frame (unknown, stale, banked: off; recovered: back on)
     u.uPsiOn.value = psiArcOn(ctx.services.get("readings")?.psi);
+    u.uWbRigDist.value = ctx.rig?.distance ?? 1e4;
+    // dawn's rose-pearl solar ribbon vs dusk's liquid gold, by the dawn plate's weight on the one light clock
+    const dawn = dawnRibbonShare({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+    if (dawn !== this.ribbonDawn) {
+      this.ribbonDawn = dawn;
+      solarRibbonPigments(dawn, u.uWbRibbonDeep.value as THREE.Color, u.uWbGoldPale.value as THREE.Color);
+    }
     if (this.sailReflections && this.readSails && ctx.camera) {
       // the mirrored cloth warms on the same solar dusk as the stone and the sea's gold ribbons
       const dusk = this.sailReflections.solarDusk({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
@@ -932,6 +1008,7 @@ export class OceanSystem implements WorldSystem {
   }
 
   private readonly nightCream = new THREE.Color();
+  private ribbonDawn = 0;
 
   dispose(ctx: EngineContext): void {
     this.disposed = true;

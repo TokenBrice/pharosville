@@ -12,7 +12,7 @@ import {
 } from "./director";
 import type { Lightning, StrikeEvent } from "./lightning";
 import type { PrecipBudget, Precipitation } from "./precip";
-import type { Rainbow } from "./rainbow";
+import type { Rainbow, RainbowApex } from "./rainbow";
 import type { StormSprayTarget } from "../ocean/spray-system";
 import { ensureGustService } from "./gust";
 import { dewRime, dewUniforms } from "./dew";
@@ -23,7 +23,8 @@ import { moonAge, moonIllumination, parseMoonOverride } from "../season/calendar
  * ('season' service; the visitor's local date otherwise) into the harbour's weather, eased over 20–60 s:
  * the sky's cloud deck and wind, the overcast and Danger's darkened light, rain or snow (type = season,
  * intensity = DEWS), rain rings on the sea, storm spray off the surf, lightning with thunder events, and
- * the recovery rainbow. No random weather: a storm always means data.
+ * the recovery rainbow (P3-03: by night a moonbow, or the new-moon clearing veil; never on stale readings, and its
+ * crown is the service's `rainbowApex`). No random weather: a storm always means data.
  *
  * Writes the shared uniforms uWetness, uPrecip (rain, snow), uLightning, uWindVec (wind on xz, with gusts).
  * Service 'weather' (WeatherService). Registered right after 'readings' and before 'sky', so the sky, the
@@ -50,6 +51,8 @@ export interface WeatherService {
   readonly wind: THREE.Vector2;
   /** W07 / D11: "Recovered from Alert 3 min ago" while the recovery bow's window lasts, else null. */
   readonly recoveryLine: string | null;
+  /** P3-03 the recovery bow's (or night clearing veil's) crown in NDC and world azimuth / elevation; null while none shows. */
+  readonly rainbowApex: Readonly<RainbowApex> | null;
   /** A lightning strike (for thunder: play it `thunderDelaySec` later). Returns an unsubscribe. */
   onLightning(cb: (e: StrikeEvent) => void): () => void;
 }
@@ -165,6 +168,7 @@ export class WeatherSystem implements WorldSystem {
       get flash() { return sys.flash; },
       get wind() { return sys.windVec; },
       get recoveryLine() { return recoveryLine(sys.director.state.recovery, sys.elapsed); },
+      get rainbowApex() { return sys.rainbow?.apex.visible ? sys.rainbow.apex : null; },
       onLightning: (cb) => this.lightning?.onStrike(cb) ?? (() => {}),
     };
     ctx.services.set("weather", svc);
@@ -258,6 +262,8 @@ export class WeatherSystem implements WorldSystem {
     const input = this.input;
     input.level = fLevel ?? (w ? w.level : null); input.band = fLevel != null ? (fq as WeatherBand) : w?.band ?? null;
     input.snowShare = share; input.sunUp = sunUp; input.moonUp = moonUp; input.time = this.elapsed;
+    // P3-03 a recovery is never celebrated on stale readings (the sea fog rolls in from 0.5)
+    input.night = U.uNight.value; input.stale = (readings?.fog ?? 0) >= 0.5;
     input.forceRainbow = this.q.get("rainbow") === "1";
     input.still = this.clock.live < 0.5;
     input.frontPin = fLevel != null && fAt != null && Number.isFinite(Number(fAt)) ? Number(fAt) : undefined;
@@ -372,11 +378,15 @@ export class WeatherSystem implements WorldSystem {
     this.precip.update({
       camera: cam, distance: rig.distance, target: this.target, rain: s.rain, snow: s.snow, wind: this.windVec,
       spray, stormSea, flash: this.lightning.flash, ambient: this.amb, time: ptime, viewport: this.viewport, budget: this.precipBudget[tier],
+      // reduced motion: a static density print (the DEWS count and alpha stay, the phase holds)
+      reduced,
       ...this.sheets(ctx, frame, tier),
     });
 
-    // ---- the recovery rainbow
-    this.rainbow.update(s.rainbow, cam, U.uSunDir.value, U.uSunColor.value, rig.distance, horizon, sunUp > 0.15 ? 0 : 1);
+    // ---- the recovery rainbow (by night under a dim / new moon: the clearing veil in the bow's place)
+    const moonbow = sunUp > 0.15 ? 0 : 1;
+    this.rainbow.update(s.rainbow, cam, U.uSunDir.value, U.uSunColor.value, rig.distance, horizon, moonbow,
+      moonbow * (1 - THREE.MathUtils.smoothstep(this.moonIllum, 0.35, 0.5)));
   }
 
   /**

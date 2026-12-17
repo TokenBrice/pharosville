@@ -31,6 +31,8 @@ export class GpuPassProfiler {
   private discarded = 0;
   private skipped = 0;
   private label = "boot";
+  /** > 0 while three renders the shadow map: every draw inside stays attributed to "shadow". */
+  private shadowDepth = 0;
   private composerLabel = "";
   private readonly invalidFrames = new Set<number>();
   private readonly targets = new WeakMap<THREE.WebGLRenderTarget, string>();
@@ -109,6 +111,9 @@ export class GpuPassProfiler {
           };
           object.onAfterShadow = (...args) => { afterShadow.apply(object, args); this.materialLabel = "unattributed"; };
           object.onBeforeRender = (...args) => {
+            // three's BatchedMesh.onBeforeShadow calls this.onBeforeRender (its multi-draw prep): inside the shadow
+            // pass, run the original only, or the fleet relabels every later caster draw away from "shadow"
+            if (this.shadowDepth > 0) { before.apply(object, args); return; }
             const material = args[4] as THREE.Material;
             this.materialLabel = `${material.name || material.type}#${material.uuid}${object.castShadow ? "/caster" : ""}`;
             let group = object;
@@ -137,6 +142,7 @@ export class GpuPassProfiler {
           : n === "hb_godrays_blur" ? "godrays-blur"
           : n === "hb_fsr_easu" ? "fsr1-easu"
           : n === "hb_fsr_rcas" ? "fsr1-rcas"
+          : n === "SeaShadowMask" ? "SeaShadowMask"
           : u?.uLobes ? "cloud-atlas"
           : u?.uSpread && u?.uPrev ? "wake-decay"
           : u?.uTrail ? (u.uTrail.value ? "wake-trail" : "wake-live")
@@ -153,7 +159,8 @@ export class GpuPassProfiler {
     renderer.shadowMap.render = (...args) => {
       const previous = this.label;
       this.label = "shadow";
-      try { return shadow.apply(renderer.shadowMap, args); } finally { this.label = previous; }
+      this.shadowDepth++;
+      try { return shadow.apply(renderer.shadowMap, args); } finally { this.shadowDepth--; this.label = previous; }
     };
     this.undo.push(() => { renderer.shadowMap.render = shadow; });
     for (const pass of composer.passes) {

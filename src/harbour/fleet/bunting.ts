@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mineralPigment, woodblockLiveryActive } from "./livery";
 
 /**
  * DA-07 maiden bunting: a hull "dressed overall" — a line of small signal flags from the stem up to the masthead
@@ -10,6 +11,8 @@ import * as THREE from "three";
  * A launch's dressing runs up the line from the bow over DRESS_SEC (the "short dressing"); maidens present on the
  * first reading and everything under reduced motion are simply dressed. ONE draw: re-posed on the CPU into one
  * dynamic kit-material geometry (≤ MAX_DRESSED hulls).
+ * P2-07 (One Scarlet): on the v3 press her colour flies in the OKLCH mineral pigment of her sail (livery
+ * mineralPigment, firewalled), never the raw brand hex: a red or neon brand can never dress a hull in alarm scarlet.
  */
 export const MAX_DRESSED = 16;
 const FLAGS_PER_LEG = 16; // REVIEW #7: dense enough to read as a dressed line at the heart view
@@ -51,6 +54,8 @@ export class Bunting {
   private readonly col = new THREE.Color();
   private readonly dye = new THREE.Color();
   private readonly cam = new THREE.Vector3();
+  /** v3 mineral pigment per brand (sRGB 24-bit key → linear colour): at most one entry per coin brand. */
+  private readonly pigments = new Map<number, THREE.Color>();
 
   constructor(material: THREE.Material) {
     // per flag: a triangle (3 verts) hanging under the line; both faces (the kit material is double-sided)
@@ -119,9 +124,10 @@ export class Bunting {
     const mastW = this.b.copy(mast).applyMatrix4(m);
     const sternW = this.c.copy(stern).applyMatrix4(m).addScaledVector(this.up, 0.7);
     const f = buntingFlagSize(loa, pxPerM);
-    // her colour, lifted when dark (luma below MIN_LUMA) so the line reads; never past the dye (no glow)
-    const luma = 0.2126 * brand.r + 0.7152 * brand.g + 0.0722 * brand.b;
-    const dye = this.dye.copy(brand).lerp(CREAM, luma < MIN_LUMA ? (MIN_LUMA - luma) / Math.max(1e-3, 0.9 - luma) : 0);
+    // her colour (v3: her mineral pigment), lifted when dark (luma below MIN_LUMA) so the line reads; never past the dye (no glow)
+    const pig = this.pigment(brand);
+    const luma = 0.2126 * pig.r + 0.7152 * pig.g + 0.0722 * pig.b;
+    const dye = this.dye.copy(pig).lerp(CREAM, luma < MIN_LUMA ? (MIN_LUMA - luma) / Math.max(1e-3, 0.9 - luma) : 0);
     const shown = d.p * FLAGS; // flags run up from the bow, along the line to the stern
     const sway = 0.18 + 0.35 * wind;
     let v = d.slot * FLAGS * 3;
@@ -178,6 +184,15 @@ export class Bunting {
     this.geo.attributes.position.needsUpdate = true;
     this.geo.attributes.normal.needsUpdate = true;
     this.geo.attributes.color.needsUpdate = true;
+  }
+
+  /** The brand (linear) as dressing pigment: v3 prints it through the mineral envelope and the firewall (cached). */
+  pigment(brand: THREE.Color): THREE.Color {
+    if (!woodblockLiveryActive()) return brand;
+    const key = brand.getHex();
+    let c = this.pigments.get(key);
+    if (!c) { c = new THREE.Color(mineralPigment(`#${brand.getHexString()}`)); this.pigments.set(key, c); }
+    return c;
   }
 
   private lineAt(A: THREE.Vector3, B: THREE.Vector3, s: number, sag: number, out: THREE.Vector3): THREE.Vector3 {

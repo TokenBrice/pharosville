@@ -85,28 +85,38 @@ const NIGHT: Omit<TimeKeyframe, "hour"> = {
   grade: { lift: [0.975, 1.002, 1.028], gamma: [0.98, 1.0, 1.02], gain: [1.05, 1.0, 0.96], saturation: 1.08, contrast: 1.30, shadowSat: 0.66, blueSat: 0.92, warmSat: 1.12 },
 };
 
+/**
+ * P1-05: the dawn keys' pearl-rose light (first light 5.5, dawn 6.4); the dusk keys keep their amber gold. Every warm key,
+ * horizon and haze hex obeys the One Warm-Hue rule (H >= 36°, or HSL S <= 0.44; woodblock-palette inWarmHueGuard): the
+ * dawn rose is held at pearl chroma (S 0.43; the old #F4A88E / #FFBE9C sat at 15° / 21° and S 0.82 / 1.0), the dusk
+ * gold turned to H >= 36°, each re-solved at its old linear luminance so the keys' light (Y × intensity) is unchanged.
+ */
+export const DAWN_KEY_COLORS = { firstLight: "#DAB1A3", dawn: "#E3C7B8" } as const;
+
 export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
   { hour: 0, ...NIGHT, windowOcc: 0.2 },
   { hour: 4.6, ...NIGHT, night: 0.95, windowGlow: 0.85, windowOcc: 0.12 },
   // polish #6 first light (~35 min before sunrise): the mirror of dusk, a rose-peach band on the horizon under a
-  // clear blue zenith, the sun's glow just warming the tower tops, lamps still lit; cool blue shade, not lavender-grey
-  { hour: 5.5, sunColor: "#FF875A", sunIntensity: 1.7, sunAz: 60, sunEl: 1.5,
+  // clear blue zenith, the sun's glow just warming the tower tops, lamps still lit; cool blue shade, not lavender-grey.
+  // P1-05: the dawn key is a pearl-rose (DAWN_KEY_COLORS), lower in chroma than dusk's amber, so the sea ribbons and
+  // sunlit faces print a different hour, not the evening mirrored (intensity re-solved for the same key luminance Y)
+  { hour: 5.5, sunColor: DAWN_KEY_COLORS.firstLight, sunIntensity: 1.36, sunAz: 60, sunEl: 1.5,
     fillColor: "#647EC8", fillIntensity: 0.32, fillAz: 200, fillEl: 35,
     hemiSky: "#4E65A8", hemiGround: "#9A8484", worldK: 0.72,
-    ambient: "#4E65A8", zenith: "#32478B", horizon: "#F4A88A", haze: "#96889A",
+    ambient: "#4E65A8", zenith: "#32478B", horizon: "#DAB1A1", haze: "#96889A",
     fogDensity: 0.0011, night: 0.5, windowGlow: 0.62, exposure: 0.36, bloom: [0.76, 1.08], lamp: 18, lens: 9,
     windowOcc: 0.42, nightLift: 0.03,
     grade: { lift: [0.985, 0.99, 1.05], gamma: [1, 1, 1.02], gain: [1.055, 1.0, 0.945], saturation: 1.18, contrast: 1.32, shadowSat: 0.86, blueSat: 0.93, warmSat: 1.12 } },
   // dawn: low warm sun behind the island (back light). Polish #6: the golden hour's warm/cool split at the other end
   // of the day: a peach key and warm sunlit side against clear cool-blue shade and sky, no lavender-grey wash
-  { hour: 6.4, sunColor: "#FFA470", sunIntensity: 4.3, sunAz: 62, sunEl: 5,
+  { hour: 6.4, sunColor: DAWN_KEY_COLORS.dawn, sunIntensity: 3.48, sunAz: 62, sunEl: 5,
     fillColor: "#7290D8", fillIntensity: 0.36, fillAz: 200, fillEl: 35,
     hemiSky: "#708BC4", hemiGround: "#C49E90", worldK: 0.6,
-    ambient: "#708BC4", zenith: "#4B6DB0", horizon: "#FAC8A4", haze: "#D2B2A6",
+    ambient: "#708BC4", zenith: "#4B6DB0", horizon: "#E5CEBD", haze: "#D2B2A6",
     fogDensity: 0.0011, night: 0.25, windowGlow: 0.35, exposure: 0.28, bloom: [0.62, 1.25], lamp: 6, lens: 6,
     windowOcc: 0.3, nightLift: 0.012,
     grade: { lift: [0.985, 0.995, 1.045], gamma: [1, 1, 1], gain: [1.055, 1.0, 0.945], saturation: 1.22, contrast: 1.30, blueSat: 0.91, warmSat: 1.10 } },
-  { hour: 8.5, sunColor: "#FFE4C6", sunIntensity: 4.9, sunAz: 110, sunEl: 30,
+  { hour: 8.5, sunColor: "#FFE5BB", sunIntensity: 4.9, sunAz: 110, sunEl: 30,
     fillColor: "#9ABCEB", fillIntensity: 0.4, fillAz: 250, fillEl: 40,
     hemiSky: "#7EA2CA", hemiGround: "#C8C8BE", worldK: 0.58,
     ambient: "#7EA2CA", zenith: "#4E88CC", horizon: dayAir("#E6EEF0", MORNING_AIR), haze: dayAir("#C2D3DC", MORNING_AIR),
@@ -122,32 +132,32 @@ export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
   { hour: 16, sunColor: "#FFE4BB", sunIntensity: 5.0, sunAz: 240, sunEl: 30,
     fillColor: "#88A4DF", fillIntensity: 0.46, fillAz: 80, fillEl: 38,
     hemiSky: "#849DC8", hemiGround: "#C8C2B8", worldK: 0.65,
-    ambient: "#7D97C2", zenith: "#4C78BE", horizon: dayAir("#F2E6D6"), haze: dayAir("#C9C6C8"),
+    ambient: "#7D97C2", zenith: "#4C78BE", horizon: dayAir("#F1E6D4"), haze: dayAir("#C9C6C8"),
     fogDensity: 0.0008, night: 0, windowGlow: 0, exposure: 0.08, bloom: [0.36, 1.75], lamp: 0.8, lens: 3.5,
     grade: { lift: [0.982, 0.988, 1.015], gamma: [1, 1, 1], gain: [1.035, 1, 0.968], saturation: 1.15, contrast: 1.32, blueSat: 0.89, warmSat: 1.03 } },
   // Keep warmth on the sunlit ridges, with cool fill across shaded roofs and canvas.
-  { hour: 18.5, sunColor: "#FFAE64", sunIntensity: 5.52, sunAz: 288, sunEl: 9,
+  { hour: 18.5, sunColor: "#FFB033", sunIntensity: 5.52, sunAz: 288, sunEl: 9,
     fillColor: "#859EE2", fillIntensity: 0.58, fillAz: 110, fillEl: 35,
     hemiSky: "#779DCA", hemiGround: "#A69898", worldK: 0.72,
-    ambient: "#7288C2", zenith: "#385991", horizon: "#FFD8A8", haze: "#E2B3AC",
+    ambient: "#7288C2", zenith: "#385991", horizon: "#FFD99C", haze: "#DFB4AE",
     fogDensity: 0.0009, night: 0.05, windowGlow: 0.2, exposure: 0.24, bloom: [0.50, 1.35], lamp: 4.5, lens: 5.5,
     windowOcc: 0.5,
     grade: { lift: [0.99, 1.008, 1.048], gamma: [1, 1.02, 1.03], gain: [1.042, 1, 0.979], saturation: 1.17, contrast: 1.30, shadowSat: 0.87, blueSat: 0.93, warmSat: 1.0 } },
   // 01-A8 golden hold: the warm key lasts until ~40 min before sunset, the sun lower and deeper (real hours: see
   // seasonalKeyHour), so the most screenshot-worthy light is a window, not an instant
-  { hour: 19.2, sunColor: "#FF9B53", sunIntensity: 5.0, sunAz: 293, sunEl: 5,
+  { hour: 19.2, sunColor: "#FF9D03", sunIntensity: 5.0, sunAz: 293, sunEl: 5,
     fillColor: "#7590D6", fillIntensity: 0.48, fillAz: 115, fillEl: 35,
     hemiSky: "#6B88BE", hemiGround: "#A48A8B", worldK: 0.68,
-    ambient: "#687EBA", zenith: "#3C5394", horizon: "#FFCB98", haze: "#C9A59E",
+    ambient: "#687EBA", zenith: "#3C5394", horizon: "#FFCD7E", haze: "#C9A59E",
     fogDensity: 0.001, night: 0.1, windowGlow: 0.32, exposure: 0.26, bloom: [0.56, 1.28], lamp: 8, lens: 6.5,
     windowOcc: 0.56,
     grade: { lift: [0.985, 0.995, 1.045], gamma: [1, 1, 1], gain: [1.048, 1.0, 0.96], saturation: 1.17, contrast: 1.31, blueSat: 0.91, warmSat: 1.035 } },
   // dusk: sun on the horizon, windows coming on. 01-A8 warm/cool split: the lit limewash stays warm under a
   // stronger low key, the shade and sky light go cool blue rather than violet, so the frame is not one magenta
-  { hour: 19.7, sunColor: "#FF6E40", sunIntensity: 2.35, sunAz: 298, sunEl: 1.5,
+  { hour: 19.7, sunColor: "#DE8700", sunIntensity: 2.35, sunAz: 298, sunEl: 1.5,
     fillColor: "#5A72C2", fillIntensity: 0.32, fillAz: 120, fillEl: 35,
     hemiSky: "#485E9C", hemiGround: "#8E7A7C", worldK: 0.72,
-    ambient: "#485E9C", zenith: "#243574", horizon: "#F09A78", haze: "#6E7890", // E11: cool dusk haze
+    ambient: "#485E9C", zenith: "#243574", horizon: "#D4A592", haze: "#6E7890", // E11: cool dusk haze
     fogDensity: 0.0011, night: 0.45, windowGlow: 0.7, exposure: 0.35, bloom: [0.74, 1.0], lamp: 22, lens: 10.5,
     windowOcc: 0.74, nightLift: 0.028,
     grade: { lift: [0.985, 0.99, 1.05], gamma: [1, 1, 1.02], gain: [1.05, 1.0, 0.95], saturation: 1.14, contrast: 1.32, shadowSat: 0.84, blueSat: 0.92, warmSat: 1.10 } },
@@ -157,6 +167,20 @@ export const DEFAULT_KEYFRAMES: TimeKeyframe[] = [
   { hour: 22, ...NIGHT },
   { hour: 24, ...NIGHT, windowOcc: 0.2 },
 ];
+
+/**
+ * P1-05 dawn / dusk split (Wave 2 D6-A): the painted sun's station relative to the Pharos as the Heart frames it,
+ * +30° east at dawn and −20° west at dusk, so the morning and evening plates rise and set on opposite sides of the
+ * tower instead of mirroring into one picture. The physical key keeps its own split (dawn keys az 60–62, dusk keys
+ * az 288–298 either side of the noon az 160). The dome's DOME_SUN_PATH (sky-system.ts) reads these offsets when the
+ * One Horizon / sky pass (P1B-1) lands.
+ */
+export const DAWN_DUSK_SUN_SPLIT = { dawnDeg: 30, duskDeg: -20, rise: 6, set: 19.85 } as const;
+/** The painted sun's offset (deg, + = east) from the Pharos bearing at a light (keyframe) hour. */
+export function dawnDuskSunOffsetDeg(hour: number): number {
+  const S = DAWN_DUSK_SUN_SPLIT;
+  return THREE.MathUtils.lerp(S.dawnDeg, S.duskDeg, THREE.MathUtils.smoothstep(hour, S.rise, S.set));
+}
 
 function readParam(name: string): string | null {
   const search = new URLSearchParams(location.search);

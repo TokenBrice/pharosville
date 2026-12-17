@@ -18,9 +18,10 @@ import { removeStaticDepth } from "./depth-prepass";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { swayUniforms } from "./sway";
+import { prepareWindowGeometry } from "./shaders/window-geometry";
 import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
-  createWoodblockSurface, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
+  createWoodblockSurface, WB_WINDOW_TINT, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
 } from "./shaders/woodblock";
 
 export type MoodKey = keyof typeof WOODBLOCK_MOODS;
@@ -41,11 +42,37 @@ const smooth = (x: number, a: number, b: number) => { const t = Math.min(1, Math
  * stone, sea and sky always print in the same hour.
  */
 export const LOW_SUN_TOP = 0.36;
+/**
+ * P1 remediation: the golden-dusk plate also opens on the LIGHT clock's evening key hours (light hours, season-mapped by
+ * seasonalKeyHour, so it lands on the golden key in every season), not on the sun's height alone. A long summer day
+ * lifts the golden key's sun (its elevation scales with the season's noon sun) to sunY ≈ 0.21, which printed 18.5 at
+ * 38.5 % noon / 56.6 % dusk / 4.9 % night, with horizontal tops under band 0 and cool-grey stone; the evening now holds
+ * the dusk plate from DUSK_KEY_HOURS[1] (a 16.5 afternoon stays crisp noon).
+ */
+export const DUSK_KEY_HOURS = [16.9, 18.2] as const;
+/** The evening light hours' share of the dusk plate (0 before noon). */
+export function duskKeyShare(hour: number): number {
+  return hour >= 12 ? smooth(hour, DUSK_KEY_HOURS[0], DUSK_KEY_HOURS[1]) : 0;
+}
+/**
+ * P1-05 Blue Hour (*tasogare*): a brief cobalt plate on the hinge between dusk and night (and before first light). It
+ * opens once the light clock's night share passes BLUE_HOUR_NIGHT[0], is full by [1], and closes by [3] (from [2]),
+ * so full night (1) and the golden hours (night <= 0.5) keep their own plates.
+ */
+export const BLUE_HOUR_NIGHT = [0.5, 0.8, 0.86, 0.94] as const;
+export function blueHourShare(night: number): number {
+  const B = BLUE_HOUR_NIGHT;
+  return smooth(night, B[0], B[1]) * (1 - smooth(night, B[2], B[3]));
+}
 export function moodWeights(s: { night: number; sunY: number; hour: number; storm?: number; stale?: number }): MoodWeights {
   const night = Math.min(1, Math.max(0, s.night)), day = 1 - night;
-  const low = (1 - smooth(s.sunY, 0.1, LOW_SUN_TOP)) * day;
+  const low = Math.max(1 - smooth(s.sunY, 0.1, LOW_SUN_TOP), duskKeyShare(s.hour)) * day;
   const morning = s.hour < 12 ? 1 : 0;
-  const w: MoodWeights = { dawn: low * morning, dusk: low * (1 - morning), noon: day - low, night, storm: 0, stale: 0 };
+  // the blue hour takes its share from every hour plate alike (the sum stays 1)
+  const bh = blueHourShare(night), keep = 1 - bh;
+  const w: MoodWeights = {
+    dawn: low * morning * keep, dusk: low * (1 - morning) * keep, noon: (day - low) * keep, blueHour: bh, night: night * keep, storm: 0, stale: 0,
+  };
   const storm = Math.min(1, Math.max(0, s.storm ?? 0)) * 0.85, stale = Math.min(1, Math.max(0, s.stale ?? 0)) * 0.8;
   for (const k of MOOD_KEYS) w[k] *= (1 - storm) * (1 - stale);
   w.storm += storm * (1 - stale);
@@ -216,6 +243,11 @@ export class WoodblockMaterials implements TierPreparationScope {
   readonly shared: WoodblockUniforms;
   /** The world uniforms only the WB_VEG flora reads (wind sway and the season), same objects as the kit's. */
   readonly vegUniforms: WoodblockUniforms;
+  /**
+   * P2-04 the world season (uFoliage, uSeasonPhase) every hb_wb_terrain and hb_wb_foliage program reads, the base
+   * foliage program included (the baked hero niwaki take the year there and stay off WB_VEG).
+   */
+  readonly seasonUniforms: WoodblockUniforms;
   /** The WB_GC ground cover's own uniforms: the seasonal wildflower scale (GroundCoverSystem writes it). */
   readonly gcUniforms: { uWbFlowerScale: THREE.IUniform<number> } = { uWbFlowerScale: { value: 1 } };
   private readonly mood = blendMood({ noon: 1 });
@@ -263,6 +295,7 @@ export class WoodblockMaterials implements TierPreparationScope {
     this.vegUniforms = {
       uSwayWind: world.uWindVec, uSwayTime: world.uTime, uFoliage: world.uFoliage, uSeasonPhase: world.uSeasonPhase, ...swayUniforms,
     };
+    this.seasonUniforms = { uFoliage: world.uFoliage, uSeasonPhase: world.uSeasonPhase };
   }
 
   get isLite(): boolean { return this.lite; }
@@ -276,11 +309,16 @@ export class WoodblockMaterials implements TierPreparationScope {
     if (!m) {
       m = createWoodblockSurface({
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
-        emissive: kind === "emissive" ? { color: opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" } : undefined,
+        // P1-13: a window always prints WB_WINDOW_TINT (never the GLB's own emissive or the cream fallback)
+        emissive: kind === "emissive"
+          ? { color: opts.role === "window" ? new THREE.Color(WB_WINDOW_TINT) : opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" }
+          : undefined,
         lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
         // hb_wb_terrain shares the world season (uFoliage) for its winter lawns
         veg: opts.veg || opts.gc || kind === "terrain" ? this.vegUniforms : undefined,
         gc: opts.gc ? this.gcUniforms : undefined,
+        // P2-04: every terrain and foliage program reads the season (never `veg` for a plain crown: no WB_VEG for them)
+        season: kind === "terrain" || kind === "foliage" ? this.seasonUniforms : undefined,
       });
       this.attachPreparation(m);
       this.materials.set(key, m);
@@ -339,10 +377,13 @@ export class WoodblockMaterials implements TierPreparationScope {
       const alphaCut = src?.alphaTest ? src.alphaTest : kind === "foliage" && src?.map && src.transparent ? 0.5 : undefined;
       const windowBase = opts?.legacyColors && (src?.name === "hb_window" || (kind === "emissive" && /window/i.test(label)))
         ? new THREE.Color("#2a3a4c") : src?.color;
+      const role = kind === "emissive" ? emissiveRoleOf(label) : undefined;
+      // P1-13: every connected piece of a window mesh is one pane (hbWin / hbWinC): its own warmth and brightness
+      if (role === "window" && mesh.geometry?.getAttribute?.("position")) prepareWindowGeometry(mesh.geometry);
       const material = this.surface(kind, {
-        base: windowBase, map: src?.map ?? null, alphaCut, objectId,
-        role: kind === "emissive" ? emissiveRoleOf(label) : undefined,
-        emissive: kind === "emissive" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
+        base: windowBase, map: src?.map ?? null, alphaCut, objectId, role,
+        // P1-13: role "window" overrides a non-zero GLB emissive, so WB_WINDOW_TINT (and its pane jitter) runs
+        emissive: kind === "emissive" && role !== "window" && src?.emissive && src.emissive.getHex() !== 0 ? src.emissive : undefined,
         side: kind === "foliage" ? THREE.DoubleSide : src?.side,
         objectAttr: !!mesh.geometry?.getAttribute?.("_objectid"),
         patternAttr: kind === "arch" && !!mesh.geometry?.getAttribute?.(WB_PATTERN_ATTR),
@@ -407,7 +448,8 @@ export class WoodblockMaterials implements TierPreparationScope {
     const p = this.shared.uWbShadowP.value as THREE.Vector4;
     if (sun && map) {
       this.shared.uWbShadow.value = map;
-      (this.shared.uWbShadowMat.value as THREE.Matrix4).copy(sun.key.shadow.matrix);
+      // by reference: SunRig.finalize (scene.onBeforeRender) and three's shadow pass update it after this, before the draw
+      this.shared.uWbShadowMat.value = sun.key.shadow.matrix;
       p.set(1, (sun.key.shadow.radius * 0.8) / Math.max(1, sun.key.shadow.mapSize.x), 0, sun.key.shadow.intensity);
       // bounded receiver bias from the fit's world texel; 8-tap rotated Poisson on High, 4-tap on Medium / Lite; and
       // the D3-03 shadow-distance fade (camera distance where the key shadow starts / ends fading out)

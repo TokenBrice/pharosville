@@ -7,7 +7,7 @@ import type { HarbourPayloads } from "../model/types";
 import { projectedFixtures, TRUTH_NOW, upstreamFixtures } from "../__fixtures__/projection";
 import { TimeOfDay } from "../engine/time-of-day";
 import { createWorldUniforms } from "../engine/uniforms";
-import { composePostcard, headlineFigures, lightMood, marketLine, postcardCaption, postcardReceipt, printScale, PRINT_INKS, PRINT_MAX_PX, PRINT_MIN_PX } from "./postcard";
+import { composePostcard, headlineFigures, lightMood, marketLine, postcardCaption, postcardReceipt, printPalette, printScale, PRINT_INKS, PRINT_MAX_PX, PRINT_MIN_PX, registrationMarks } from "./postcard";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import { readingSentence } from "./source-state";
 
@@ -158,6 +158,68 @@ describe("postcard receipt", () => {
     expect(marketLine(postcardReceipt(null, 12, NOW, COMPLETE, null, false))).toBe("Harbour readings: DEWS alerts unavailable · off-peg count unavailable · tracked supply unavailable.");
     const frozen = postcardReceipt(model(), 12, NOW, COMPLETE, null, false);
     expect(Object.isFrozen(frozen)).toBe(true);
+  });
+
+  it("prints on the paper of its light: day at noon, the evening parchment at dawn and dusk, night paper after dark", () => {
+    expect((["Dawn", "Noon", "Golden Dusk", "Night"] as const).map(printPalette)).toEqual(["dusk", "day", "dusk", "night"]);
+    expect(postcardCaption(postcardReceipt(model(), 17.5, NOW, COMPLETE, null, false)).palette).toBe("dusk");
+    expect(postcardCaption(postcardReceipt(model(), 12, NOW, COMPLETE, null, false)).palette).toBe("day");
+    expect(postcardCaption(postcardReceipt(model(), 23, NOW, COMPLETE, null, false)).palette).toBe("night");
+    expect(PRINT_INKS.dusk).toMatchObject({ paper: "#ede1ca", ink: "#1d2a36", seal: "#1d3b5c", sealCut: "#ede1ca" });
+    const lum = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((y, c, i) => y + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const contrast = (x: string, y: string) => { const [a, b] = [lum(x), lum(y)].sort((p, q) => q - p); return (a + 0.05) / (b + 0.05); };
+    for (const [name, inks] of Object.entries(PRINT_INKS)) {
+      for (const k of ["ink", "note", "stale"] as const) expect(contrast(inks[k], inks.paper), `${name} ${k}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(inks.seal, inks.paper), `${name} seal`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("sets four clean corner registration marks outside the plate, one L per corner", () => {
+    const marks = registrationMarks(100, 50, 800, 600, 20, 30);
+    expect(marks).toHaveLength(4);
+    expect(marks.map((m) => m[1])).toEqual([[80, 30], [920, 30], [80, 670], [920, 670]]);
+    for (const [a, corner, b] of marks) {
+      expect(Math.hypot(a[0] - corner[0], a[1] - corner[1])).toBe(30);
+      expect(Math.hypot(b[0] - corner[0], b[1] - corner[1])).toBe(30);
+      expect(a[1] === corner[1] && b[0] === corner[0]).toBe(true); // one horizontal arm, one vertical
+    }
+  });
+
+  it("inks each stale or missing feed's own line in the stale ink, never the whole receipt and never a calm gap", () => {
+    const m = model();
+    m.truth.stress = { state: "stale", ageSec: 7200, sourceUpdatedAtMs: TRUTH_NOW - 7200000, serverStatus: null };
+    const cap = postcardCaption(postcardReceipt(m, 12, NOW, COMPLETE, null, false));
+    expect(cap.gaps).toHaveLength(cap.lines.length);
+    const flagged = cap.lines.filter((_, i) => cap.gaps[i]);
+    expect(flagged).toContain(marketLine(postcardReceipt(m, 12, NOW, COMPLETE, null, false)));
+    expect(flagged.some((line) => line.startsWith("Stress readings: stale"))).toBe(true);
+    expect(flagged).not.toContain(cap.lines[0]);
+    expect(flagged.some((line) => line.startsWith("Supply: current"))).toBe(false);
+    expect(cap.gaps[cap.lines.length - 1]).toBe(false); // the source link
+    const empty = postcardCaption(postcardReceipt(null, 12, NOW, COMPLETE, null, false));
+    expect(empty.gaps[empty.lines.indexOf("PSI: unavailable.")]).toBe(true);
+  });
+
+  it("rules the colophon bar with the UTC stamp at left and the scene time at right, still printing only the caption", async () => {
+    const calls: Array<{ text: string; x: number; align: string; fill: string }> = [];
+    const known: Record<string, unknown> = { measureText: (line: string) => ({ width: line.length * 7 }), textAlign: "start", fillStyle: "",
+      fillText(this: Record<string, string>, text: string, x: number) { calls.push({ text, x, align: this.textAlign, fill: this.fillStyle }); },
+      createRadialGradient: () => ({ addColorStop() {} }) };
+    const context = new Proxy(known, { get: (t, k: string) => k in t ? t[k] : () => {}, set: (t, k: string, v) => { t[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+    const frame = document.createElement("canvas"); frame.width = 1600; frame.height = 1000;
+    const m = model();
+    m.truth.stress = { state: "stale", ageSec: 7200, sourceUpdatedAtMs: TRUTH_NOW - 7200000, serverStatus: null };
+    const cap = postcardCaption(postcardReceipt(m, 17.5, NOW, COMPLETE, null, false));
+    await composePostcard(frame, cap);
+    expect(calls.map((c) => c.text).join("").replace(/\s/g, "")).toBe(cap.text.replace(/\s/g, ""));
+    const stamp = calls.find((c) => c.text === cap.lines[0])!, scene = calls.find((c) => c.text === cap.lines[1])!;
+    expect([stamp.align, scene.align]).toEqual(["left", "right"]);
+    expect(stamp.x).toBeLessThan(scene.x);
+    const stress = calls.find((c) => c.text.startsWith("Stress readings: stale"))!, supply = calls.find((c) => c.text.startsWith("Supply: current"))!;
+    expect(stress.fill).toBe(PRINT_INKS.dusk.stale);
+    expect(supply.fill).toBe(PRINT_INKS.dusk.note);
   });
 
   it("keeps every print ink, the Indigo Pharos Press seal included, off the alarm scarlet", () => {

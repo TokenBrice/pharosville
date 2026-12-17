@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { Pass } from "postprocessing";
 import type { PreparationEntry } from "../types";
+import { WASHI_GLSL } from "./washi";
 
 /**
  * Default RCAS sharpening intensity `[0.0, 1.0]`: crisp limestone masonry and rigging
@@ -197,9 +198,14 @@ uniform sampler2D uInput;
 uniform vec2 uTexelSize;
 uniform float uSharpness;
 uniform float uOutputLinear;
+// P1-03: under FSR the press's washi prints here, once, at display resolution after the sharpening (uniforms only:
+// PostChain.syncScreenPass flips uPaperOn here and on the FXAA-pass paper effect together, never a recompile)
+uniform sampler2D uPaper;
+uniform float uPaperOn, uPaperTooth, uPaperNight, uPaperDpr;
 varying vec2 vUv;
 
 const float FSR_RCAS_LIMIT = 0.1875;
+${WASHI_GLSL}
 
 float rcasLuma(vec3 c) {
   return dot(c, vec3(0.25, 0.5, 0.25));
@@ -214,42 +220,40 @@ vec3 fsrSrgbToLinear(vec3 c) {
 void main() {
   vec3 e = texture2D(uInput, vUv).rgb;
   float s = clamp(uSharpness, 0.0, 1.0);
-  if (s <= 0.001) {
-    vec3 outCol = uOutputLinear > 0.5 ? fsrSrgbToLinear(e) : e;
-    gl_FragColor = vec4(outCol, 1.0);
-    return;
+  vec3 color = e;
+  if (s > 0.001) {
+    vec3 b = texture2D(uInput, clamp(vUv + vec2(0.0, -uTexelSize.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 d = texture2D(uInput, clamp(vUv + vec2(-uTexelSize.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+    vec3 f = texture2D(uInput, clamp(vUv + vec2(uTexelSize.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+    vec3 h = texture2D(uInput, clamp(vUv + vec2(0.0, uTexelSize.y), vec2(0.0), vec2(1.0))).rgb;
+
+    float bL = rcasLuma(b);
+    float dL = rcasLuma(d);
+    float eL = rcasLuma(e);
+    float fL = rcasLuma(f);
+    float hL = rcasLuma(h);
+
+    float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    float maxL = max(max(max(bL, dL), max(fL, hL)), eL);
+    float minL = min(min(min(bL, dL), min(fL, hL)), eL);
+    nz = clamp(abs(nz) / max(maxL - minL, 1e-5), 0.0, 1.0);
+    nz = -0.5 * nz + 1.0;
+
+    vec3 mn4 = min(min(b, d), min(f, h));
+    vec3 mx4 = max(max(b, d), max(f, h));
+
+    vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1e-5));
+    vec3 hitMax = (vec3(1.0) - max(mx4, e)) / max(4.0 * (vec3(1.0) - mn4), vec3(1e-5));
+    vec3 lobeRGB = max(-hitMin, -hitMax);
+    float lobe = max(-FSR_RCAS_LIMIT, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
+
+    float stops = (1.0 - s) * 2.0;
+    float sharp = exp2(-stops) * smoothstep(0.0, 0.05, s);
+    float w = lobe * sharp * nz;
+    float rcpL = 1.0 / max(1.0 + 4.0 * w, 1e-4);
+    color = clamp((e + w * (b + d + f + h)) * rcpL, 0.0, 1.0);
   }
-
-  vec3 b = texture2D(uInput, clamp(vUv + vec2(0.0, -uTexelSize.y), vec2(0.0), vec2(1.0))).rgb;
-  vec3 d = texture2D(uInput, clamp(vUv + vec2(-uTexelSize.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
-  vec3 f = texture2D(uInput, clamp(vUv + vec2(uTexelSize.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
-  vec3 h = texture2D(uInput, clamp(vUv + vec2(0.0, uTexelSize.y), vec2(0.0), vec2(1.0))).rgb;
-
-  float bL = rcasLuma(b);
-  float dL = rcasLuma(d);
-  float eL = rcasLuma(e);
-  float fL = rcasLuma(f);
-  float hL = rcasLuma(h);
-
-  float nz = 0.25 * (bL + dL + fL + hL) - eL;
-  float maxL = max(max(max(bL, dL), max(fL, hL)), eL);
-  float minL = min(min(min(bL, dL), min(fL, hL)), eL);
-  nz = clamp(abs(nz) / max(maxL - minL, 1e-5), 0.0, 1.0);
-  nz = -0.5 * nz + 1.0;
-
-  vec3 mn4 = min(min(b, d), min(f, h));
-  vec3 mx4 = max(max(b, d), max(f, h));
-
-  vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1e-5));
-  vec3 hitMax = (vec3(1.0) - max(mx4, e)) / max(4.0 * (vec3(1.0) - mn4), vec3(1e-5));
-  vec3 lobeRGB = max(-hitMin, -hitMax);
-  float lobe = max(-FSR_RCAS_LIMIT, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
-
-  float stops = (1.0 - s) * 2.0;
-  float sharp = exp2(-stops) * smoothstep(0.0, 0.05, s);
-  float w = lobe * sharp * nz;
-  float rcpL = 1.0 / max(1.0 + 4.0 * w, 1e-4);
-  vec3 color = clamp((e + w * (b + d + f + h)) * rcpL, 0.0, 1.0);
+  if (uPaperOn > 0.5) color = wbWashi(color, gl_FragCoord.xy);
   if (uOutputLinear > 0.5) color = fsrSrgbToLinear(color);
   gl_FragColor = vec4(color, 1.0);
 }`;
@@ -326,6 +330,11 @@ export class Fsr1Pass extends Pass {
         uTexelSize: { value: new THREE.Vector2(1, 1) },
         uSharpness: { value: this._sharpness },
         uOutputLinear: { value: 0.0 },
+        uPaper: { value: this.fallbackTex },
+        uPaperOn: { value: 0.0 },
+        uPaperTooth: { value: 1.0 },
+        uPaperNight: { value: 0.0 },
+        uPaperDpr: { value: 1.0 },
       },
       blending: THREE.NoBlending,
       depthWrite: false,
@@ -349,6 +358,20 @@ export class Fsr1Pass extends Pass {
   setSharpness(v: number): void {
     this._sharpness = THREE.MathUtils.clamp(Number.isFinite(v) ? v : FSR_DEFAULT_SHARPNESS, 0, 1);
     this.rcasMat.uniforms.uSharpness.value = this._sharpness;
+  }
+
+  /**
+   * P1-03: the washi under FSR (`null` = off). The paper texture, its tooth (tier × strength), the night softening and
+   * the DISPLAY device-pixel ratio (the grain stays one texel per CSS pixel at display resolution).
+   */
+  setPaper(paper: { texture: THREE.Texture; tooth: number; night: number; dpr: number } | null): void {
+    const u = this.rcasMat.uniforms;
+    u.uPaperOn.value = paper ? 1.0 : 0.0;
+    if (!paper) return;
+    u.uPaper.value = paper.texture;
+    u.uPaperTooth.value = paper.tooth;
+    u.uPaperNight.value = paper.night;
+    u.uPaperDpr.value = paper.dpr;
   }
 
   /**

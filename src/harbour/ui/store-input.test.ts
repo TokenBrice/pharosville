@@ -253,7 +253,8 @@ describe("2.1 navigation: place keys, the focus stack and landings", () => {
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import { HARBOUR_FOCUS_RANGE } from "./place-index";
-import { VANTAGES, type WatchStop } from "./watch";
+import { eightViews, LIGHT_FIELD, VANTAGES, type WatchStop } from "./watch";
+import { TRUTH_NOW } from "../__fixtures__/projection";
 
 describe("Wave 1 gate: the director, the Eight Views, double-click and the Red Passage", () => {
   const L = prodLayout as unknown as HarbourLayout;
@@ -333,6 +334,78 @@ describe("Wave 1 gate: the director, the Eight Views, double-click and the Red P
     expect(f.store.getSnapshot().watch?.symbol).toBe(stops[0].name);
     f.store.stopWatch();
     expect(f.rig.mode).not.toBe("watch");
+  });
+
+  it("P3-06 a print lands on its HAKKEI_POSE (Still Water in Stroll Garden), not the stray orbit", () => {
+    const f = gate();
+    f.archipelago();
+    vi.mocked(f.store.picking.worldPosition).mockRestore();
+    const v = VANTAGES.find((x) => x.stop.id === "stroll-garden")!;
+    (f.store as unknown as { watchStops(): WatchStop[] }).watchStops = () => [{ ...v.stop, reason: "vantage", line: "still water", hakkeiTitle: v.title } as WatchStop];
+    f.rig.orbit(1.1);
+    f.store.startWatch();
+    expect(f.store.getSnapshot().watchTitle).toBe("Still Water in Stroll Garden");
+    expect(f.rig.isAt({ target: [-158, 6, 70], distance: 125, pitchDeg: 18, yawDeg: -12, fovDeg: 40 })).toBe(true);
+    f.store.stopWatch();
+  });
+
+  it("P3-06 eightViews → watchGo: ranked Shoals and Storm Mast stops land on their place's print, not the bare selection", () => {
+    const f = gate();
+    f.archipelago();
+    vi.mocked(f.store.picking.worldPosition).mockRestore();
+    // a live peg wobble (two boats off peg) and hoisted shapes: the Shoals and the Storm Mast are ranked conditions
+    f.model.readings.shoals = [{ id: "a", bps: -140, supply: 1e8 }, { id: "b", bps: -90, supply: 1e8 }];
+    f.model.readings.weather.band = "ALERT";
+    const views = eightViews(f.model, TRUTH_NOW);
+    expect(views).toHaveLength(8);
+    const shoals = views.find((v) => v.reason === "shoals")!, mast = views.find((v) => v.reason === "station")!;
+    expect(shoals).toMatchObject({ id: "shoals", hakkeiTitle: "Reefed Canvas on The Shoals" });
+    expect(mast).toMatchObject({ id: "storm-mast", hakkeiTitle: "Squall Warning at The Storm Mast" });
+    const s = f.store as unknown as { watchGo(stop: WatchStop): boolean; moveTo(p: CameraPreset): void };
+    const moves = vi.spyOn(s, "moveTo").mockImplementation(() => {});
+    const land = (stop: WatchStop) => { moves.mockClear(); expect(s.watchGo(stop)).toBe(true); return moves.mock.calls[0][0]; };
+    // every view of the tour is framed
+    for (const v of views) if (!v.view) land(v);
+    const twin = (title: string) => { const v = VANTAGES.find((x) => x.title === title)!; return { ...v.stop, reason: "vantage", line: "", hakkeiTitle: title } as WatchStop; };
+    const reefed = land(shoals), geese = land(twin("Wild Geese over The Shoals"));
+    expect(reefed).toEqual(geese);
+    expect(reefed).toMatchObject({ pitchDeg: 6, fovDeg: 46 });
+    const plain = f.pose({ kind: "landmark", id: "shoals" })!;
+    expect(reefed.fovDeg).not.toBe(plain.fovDeg);
+    expect(land(mast)).toEqual(land(twin("Clearing Weather at The Storm Mast")));
+    expect(land(mast)).not.toEqual(f.pose({ kind: "landmark", id: "storm-mast" }));
+  });
+
+  it("P3-06 Autumn Moon over Reserve Anchorage faces the PAINTED moon on the night key, not the shadow key", () => {
+    const f = gate();
+    f.archipelago();
+    vi.mocked(f.store.picking.worldPosition).mockRestore();
+    const r = Math.PI / 180, dir = (azDeg: number, elDeg: number) =>
+      new THREE.Vector3(Math.sin(azDeg * r) * Math.cos(elDeg * r), Math.sin(elDeg * r), -Math.cos(azDeg * r) * Math.cos(elDeg * r));
+    // solar 22: the shadow key stands at −50°, the painted moon disc at −6.1°, 11° up
+    f.ctx.uniforms.uSunDir.value.copy(dir(-50, 30));
+    const moon = dir(-6.1, 11);
+    f.ctx.services.set("sky", { shared: { uGlintDir: { value: moon } } } as never);
+    const v = VANTAGES.find((x) => x.title === "Autumn Moon over Reserve Anchorage")!;
+    const s = f.store as unknown as { watchGo(stop: WatchStop): boolean; moveTo(p: CameraPreset): void };
+    const moves = vi.spyOn(s, "moveTo").mockImplementation(() => {});
+    expect(s.watchGo({ ...v.stop, reason: "vantage", line: "moored", hakkeiTitle: v.title } as WatchStop)).toBe(true);
+    const p = moves.mock.calls[0][0];
+    // the lens looks along −(sin yaw, cos yaw): toward the painted moon's bearing (the rig's yaw range permitting)
+    const want = Math.atan2(-moon.x, -moon.z), got = p.yawDeg * r;
+    const permitted = (f.store as unknown as { landingYaw(y: number): number }).landingYaw(want);
+    expect(got).toBeCloseTo(permitted, 6);
+    if (Math.abs(Math.atan2(Math.sin(permitted - want), Math.cos(permitted - want))) < 1e-6) {
+      const bearing = Math.atan2(-Math.sin(got), Math.cos(got)) / r;
+      expect(bearing).toBeCloseTo(-6.1, 3);
+    }
+    // and the disc stands inside the upper field: elevation + pitch within LIGHT_FIELD of the half-field
+    expect(11 + p.pitchDeg).toBeLessThanOrEqual(LIGHT_FIELD * (p.fovDeg / 2) + 1e-6);
+    // without the sky service the shadow key is the fallback
+    f.ctx.services.delete("sky");
+    moves.mockClear();
+    s.watchGo({ ...v.stop, reason: "vantage", line: "moored", hakkeiTitle: v.title } as WatchStop);
+    expect(moves.mock.calls[0][0].yawDeg).not.toBeCloseTo(p.yawDeg, 3);
   });
 
   it("double-click in the Atlas keeps the clicked water under the pointer once landed, though pitch and lens change", () => {

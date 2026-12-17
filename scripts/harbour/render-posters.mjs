@@ -70,6 +70,8 @@ const VARIANTS = {
 };
 /** Encoder settings: inside the v1.2 day poster's byte budgets (scripts/perf/budgets.json) at about 0.5 bit per pixel. */
 const AVIF = ["-s", "2", "-q", "48", "-y", "444", "-d", "8", "--ignore-exif", "--ignore-xmp", "--ignore-icc"];
+/** Day 960 AVIF needs tighter chroma/quantization to stop gold reflection edges from ringing into One Scarlet (<= 0.01%). */
+const AVIF_DAY_960 = ["-s", "0", "-q", "58", "-y", "444", "-d", "8", "--ignore-exif", "--ignore-xmp", "--ignore-icc"];
 const WEBP = ["-quiet", "-q", "62", "-m", "6", "-sharp_yuv", "-metadata", "none"];
 
 const variants = Object.entries(VARIANTS).filter(([key]) => !values.only || values.only === key);
@@ -92,6 +94,7 @@ try {
     execFileSync(process.execPath, [resolve(root, "scripts/perf/golden.mjs"), "--record-snapshot", resolve(snapshot), "--origin", `${base.replace(/\/$/, "")}/`],
       { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
   }
+  const encoded = [];
   mkdirSync(values.masters, { recursive: true });
   for (const [, v] of variants) {
     const master = resolve(values.masters, `${v.name}-master.png`);
@@ -110,13 +113,24 @@ try {
     execFileSync("magick", [master, "-filter", "Lanczos", "-resize", "960x600!", "-strip", small]);
     for (const [size, png] of [[1600, master], [960, small]]) {
       const out = resolve(root, `public/harbour/${v.name}-${size}`);
-      execFileSync("avifenc", [...AVIF, png, `${out}.avif`], { stdio: "ignore" });
+      const avifFlags = v.name === "poster" && size === 960 ? AVIF_DAY_960 : AVIF;
+      execFileSync("avifenc", [...avifFlags, png, `${out}.avif`], { stdio: "ignore" });
       execFileSync("cwebp", [...WEBP, png, "-o", `${out}.webp`]);
       for (const ext of ["avif", "webp"]) {
-        const key = `/harbour/${v.name}-${size}.${ext}`, bytes = statSync(`${out}.${ext}`).size, ceiling = budgets[key];
+        const key = `/harbour/${v.name}-${size}.${ext}`, file = `${out}.${ext}`, bytes = statSync(file).size, ceiling = budgets[key];
         const verdict = ceiling == null ? "NO BUDGET: add measured + 5 %" : bytes <= ceiling ? "fits its ceiling" : "OVER: re-budget at measured + 5 %";
         console.log(`${key}: ${bytes} B (measured + 5 % = ${Math.ceil(bytes * 1.05)}; ceiling ${ceiling ?? "none"}) ${verdict}`);
+        encoded.push(file);
       }
+    }
+  }
+  const guards = resolve(root, "scripts/harbour/check-visual-guards.mjs");
+  if (encoded.length) {
+    const raw = execFileSync(process.execPath, [guards, "--json", ...encoded], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const parsed = JSON.parse(raw);
+    for (const r of parsed.results ?? [parsed]) {
+      const lim = Math.floor(r.totalPixels * (parsed.maxScarlet ?? 0.0001));
+      console.log(`scarlet ${r.path.slice(root.length + 1)}: ${r.scarletPixels}/${lim} (${r.scarletPixels <= lim ? "ok" : "OVER"})`);
     }
   }
 } finally {

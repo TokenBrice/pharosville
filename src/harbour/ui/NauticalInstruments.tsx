@@ -62,6 +62,19 @@ function useScale(store: HarbourUIStore) {
   return { at, t, lo, hi };
 }
 
+/** Engraved radial ticks from `r1` in to `r0` (or `r30` every `major`th step) every `step`°, skipping `skip`° multiples (0: none). */
+const engrave = (step: number, r1: number, r0: number, major: number, r30: number, skip = 0) => Array.from({ length: 360 / step }, (_, i) => i * step)
+  .filter((deg) => !skip || deg % skip).map((deg) => {
+    const a = deg * Math.PI / 180, s = Math.sin(a), c = -Math.cos(a), r = deg % (step * major) ? r0 : r30;
+    return `M${(r1 * s).toFixed(2)} ${(r1 * c).toFixed(2)}L${(r * s).toFixed(2)} ${(r * c).toFixed(2)}`;
+  }).join("");
+/** The rose's degree steps: a hairline every 10°, longer every 30° (the cardinals and intercardinals keep their own). */
+const ROSE_DEGREES = engrave(10, 16.5, 15.4, 3, 14.6, 90);
+/** The astrolabe's hours: a hairline each hour, the four quarter-days (00, 06, 12, 18) cut deeper. */
+const ASTRO_HOURS = engrave(15, 12.5, 11.7, 6, 10.6);
+/** Engraving hairlines: thinner than the rule, on the instruments' own existing classes (no stylesheet change). */
+const HAIRLINE = { strokeWidth: 0.35, strokeLinecap: "butt" } as const;
+
 /** The stop nearest the camera's present height (in log distance). */
 function nearestStop(at: Partial<Record<Stop, number>>, d: number): Stop | null {
   let best: Stop | null = null, gap = Infinity;
@@ -224,6 +237,7 @@ function CompassRose({ store }: { store: HarbourUIStore }) {
         <circle className="hb-compass-ring" r="16.5" />
         <circle className="hb-compass-ring" r="13" />
         <g className="hb-compass-card">
+          <path className="hb-compass-ticks" d={ROSE_DEGREES} style={HAIRLINE} />
           <path className="hb-compass-ticks" d="M0-16.5v2.6M16.5 0h-2.6M0 16.5v-2.6M-16.5 0h2.6M11.7-11.7l-1.6 1.6M11.7 11.7l-1.6-1.6M-11.7 11.7l1.6-1.6M-11.7-11.7l1.6 1.6" />
           <path className="hb-compass-star" d="M0-11L2.2-2.2 11 0 2.2 2.2 0 11-2.2 2.2-11 0-2.2-2.2z" />
           <path className="hb-compass-north" d="M0-11L2.2-2.2H-2.2z" />
@@ -268,6 +282,7 @@ function Astrolabe({ store, onLightPreview }: { store: HarbourUIStore; onLightPr
         data-preview={hour != null} title={hour == null ? "Light: live clock" : `Light preview: ${active.label}`} onClick={() => setOpen((o) => !o)}>
         <svg viewBox="-14 -14 28 28" width="28" height="28" aria-hidden="true">
           <circle className="hb-astro-ring" r="12.5" />
+          <path className="hb-astro-ring" d={ASTRO_HOURS} style={HAIRLINE} />
           <path className="hb-astro-horizon" d="M-12.5 0h25" />
           <g transform={`translate(${(-Math.sin(a) * 8.4).toFixed(2)} ${(Math.cos(a) * 8.4).toFixed(2)})`}>
             {night ? <path className="hb-astro-moon" d="M1.4-3.6a3.8 3.8 0 1 0 0 7.2 3 3 0 0 1 0-7.2z" /> : <circle className="hb-astro-sun" r="3.1" />}

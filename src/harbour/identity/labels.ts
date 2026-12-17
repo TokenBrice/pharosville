@@ -208,6 +208,31 @@ export function layoutLabel(spec: LabelSpec, font: ChartFont): GlyphQuad[] {
 
 export interface FitObstacle { a: [number, number]; b: [number, number]; halfWidth: number }
 
+/** Clear water (m) an anchored hull keeps round her in the crowd, by class (a bare slot or buoy: 6 m). */
+const CROWD_HALF: Record<string, number> = { flagship: 12, large: 9, medium: 7, small: 6, boat: 5, skiff: 4 };
+
+/**
+ * The sea zones' anchored crowd (layout.zones.*): slots/buoys [x, y, z], reef rocks [x, z, r], and VIS-CART-03 the
+ * Far Ports' anchored rows (`rows[].slots`, each hull by its class, plus the row's line when it has one), so THE FAR
+ * PORTS and its neighbours print on clear water beside the 16 rows, not over them.
+ */
+export function zoneCrowd(zones: Readonly<Record<string, unknown>> | undefined): FitObstacle[] {
+  const crowd: FitObstacle[] = [];
+  const at = (q: unknown, half: number) => { if (Array.isArray(q) && q.length >= 3) crowd.push({ a: [q[0], q[2]], b: [q[0], q[2]], halfWidth: half }); };
+  const list = (v: unknown) => (Array.isArray(v) ? v : []) as unknown[];
+  for (const zv of Object.values(zones ?? {}) as Array<Record<string, unknown> | null>) {
+    if (!zv || typeof zv !== "object") continue;
+    for (const q of [...list(zv.slots), ...list(zv.buoys)]) at(q, 6);
+    for (const q of list(zv.rocks) as number[][]) if (q.length >= 3) crowd.push({ a: [q[0], q[1]], b: [q[0], q[1]], halfWidth: q[2] + 1 });
+    for (const row of list(zv.rows) as Array<{ cls?: string; line?: number[][]; slots?: unknown[] }>) {
+      const half = CROWD_HALF[row.cls ?? ""] ?? 6, L = row.line ?? [];
+      for (const q of row.slots ?? []) at(q, half);
+      for (let i = 1; i < L.length; i++) crowd.push({ a: [L[i - 1][0], L[i - 1][1]], b: [L[i][0], L[i][1]], halfWidth: half });
+    }
+  }
+  return crowd;
+}
+
 function inPoly(x: number, z: number, poly: ReadonlyArray<[number, number]>): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -221,6 +246,23 @@ function polyDist(x: number, z: number, poly: ReadonlyArray<[number, number]>): 
   let d = Infinity;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) d = Math.min(d, segDist(x, z, { a: poly[j], b: poly[i], halfWidth: 0 }));
   return d;
+}
+
+/**
+ * v3 THE SHOALS: the reef plate the woodblock sea prints round the zone (sandbar, sea-glass reef, the jade lip at 1.29 r,
+ * its drop-off and the spit, out to ~1.55 r of the zone's own radius) is the brightest water in the harbour: cream on it
+ * reads ~1.2:1. The plate is the name's own water, its rim the zone edge for the near-zone credit (a gentler slope: the
+ * dark water just off the rim is the Shoals' too), but glyph ink landing on it costs REEF_COST per share, so the name sets
+ * on the dark water off the rim (p3 07/08/38).
+ */
+export const SHOALS_REEF_CLEAR = 1.55;
+const REEF_COST = 3;
+
+/** The v3 Shoals' reef plate as a disc (centroid, SHOALS_REEF_CLEAR × the polygon's radius), or null. */
+export function shoalsReefDisc(spec: Pick<LabelSpec, "north">, zone: SeaZone): [number, number, number] | null {
+  if (zone.kind !== "shoals" || spec.north !== ARCHIPELAGO_NORTH || zone.polygon.length < 3) return null;
+  const n = zone.polygon.length, cx = zone.polygon.reduce((a, p) => a + p[0], 0) / n, cz = zone.polygon.reduce((a, p) => a + p[1], 0) / n;
+  return [cx, cz, SHOALS_REEF_CLEAR * Math.max(...zone.polygon.map((p) => Math.hypot(p[0] - cx, p[1] - cz)))];
 }
 
 /** Metres of water kept between a name's ink and the shore. */
@@ -417,6 +459,7 @@ function* rankSteps(spec: LabelSpec, zone: SeaZone, font: ChartFont, env: PlaceE
   const occluded = env.heightAt ? views.map((v) => makeOccluded(v, env.heightAt!, sea)) : [];
   const nearPier = env.obstacles?.length ? obstacleMask(env.obstacles) : null;
   const crowded = env.crowd?.length ? obstacleMask(env.crowd) : null;
+  const reef = shoalsReefDisc(spec, zone);
   let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
   for (const [x, z] of zone.polygon) {
     minX = Math.min(minX, x); minZ = Math.min(minZ, z);
@@ -429,7 +472,7 @@ function* rankSteps(spec: LabelSpec, zone: SeaZone, font: ChartFont, env: PlaceE
   const FINE = [0.3, 0.45, 0.6].flatMap((s) => [0.3, 0.45, 0.62].map((t) => [s, t] as const));
   const COARSE = [[0.3, 0.3] as const, [0.6, 0.62] as const];
   const judge = (cand: LabelSpec, geometry: readonly LocalGlyphQuad[], du: number, dv: number, k: number, fine: boolean): { score: number; fit: number } => {
-    let inside = 0, clash = 0, busy = 0, n = 0;
+    let inside = 0, clash = 0, busy = 0, onReef = 0, n = 0;
     inF.fill(0); offF.fill(0); occ.fill(0);
     for (const q of geometry) {
       if (q.slot < 0) continue;
@@ -444,8 +487,11 @@ function* rankSteps(spec: LabelSpec, zone: SeaZone, font: ChartFont, env: PlaceE
         const bx = corners[0] + (corners[2] - corners[0]) * s, bz = corners[1] + (corners[3] - corners[1]) * s;
         const x = bx + (corners[6] + (corners[4] - corners[6]) * s - bx) * t, z = bz + (corners[7] + (corners[5] - corners[7]) * s - bz) * t;
         n++;
+        // v3 Shoals: the reef plate is its water (ink on it pays REEF_COST below); the near-zone credit runs from its rim
+        const rd = reef ? Math.hypot(x - reef[0], z - reef[1]) - reef[2] : 0;
+        if (reef) { if (rd < 0) { inside++; onReef++; } else if (rd < NEAR_ZONE) inside += 0.85 - 0.2 * (rd / NEAR_ZONE); }
         // Beyond the expanded bounding box neither containment nor the near-zone discount can contribute.
-        if (x >= minX - NEAR_ZONE && x <= maxX + NEAR_ZONE && z >= minZ - NEAR_ZONE && z <= maxZ + NEAR_ZONE) {
+        else if (x >= minX - NEAR_ZONE && x <= maxX + NEAR_ZONE && z >= minZ - NEAR_ZONE && z <= maxZ + NEAR_ZONE) {
           if (inPoly(x, z, zone.polygon)) inside++;
           else { const d = polyDist(x, z, zone.polygon); if (d < NEAR_ZONE) inside += 0.85 - 0.45 * (d / NEAR_ZONE); }
         }
@@ -466,7 +512,7 @@ function* rankSteps(spec: LabelSpec, zone: SeaZone, font: ChartFont, env: PlaceE
     // the open-sea names are about broad water: their zone bounds are a hint, the land is the rule
     const fit = (spec.cls === "open" ? 0.3 + 0.7 * (inside / n) : inside / n) - (clash / n) * 2.5;
     // print over a crowd of hulls reads poorly: clear water beside them is better, where there is any
-    let score = fit - (busy / n) * 1.2 - (1 - k) * 0.35 - (Math.hypot(du, dv) / 400) * 0.1;
+    let score = fit - (busy / n) * 1.2 - (onReef / n) * REEF_COST - (1 - k) * 0.35 - (Math.hypot(du, dv) / 400) * 0.1;
     views.forEach((v, vi) => {
       const f = inF[vi] / n, off = offF[vi] / n, edge = 1 - f - off;
       // never cut by the frame edge; "whole" would rather be on screen, but wholly off beats cut

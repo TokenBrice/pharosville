@@ -4,6 +4,7 @@ import type { LoadedPlot } from "./assemble";
 import { toWorld } from "./assemble";
 import { woodblockSolid } from "../world/materials";
 import { capUnderLight, civicFireLuma, Embers, Flames, glowMaterial, Smoke, woodblockCivicFireActive, woodblockGlowLevel, type CivicFxOptions } from "./fx";
+import { INK_RIBBON_UNDER } from "../beam/shaders/ink-ribbon";
 
 /**
  * THE BURN (D19): coins go down the chute into the great fire bowl; the kiln smokes. Fire size, embers, the
@@ -12,23 +13,36 @@ import { capUnderLight, civicFireLuma, Embers, Flames, glowMaterial, Smoke, wood
  * falls to a red bed of embers, no coins, no smoke.
  *
  * v3 woodblock press: the composited fire (coal bed, flame cards, sparks) prints on the Law 4 civic-fire rung
- * (civicFireLuma, <= CIVIC_FIRE_CAP finished linear Y) with the live flow and the flicker still breathing in it.
+ * (civicFireLuma, <= CIVIC_FIRE_CAP finished linear Y) with the live flow and the flicker still breathing in it. P2-10:
+ * the coal bed is honey coal (#f0b860) over a cooler amber grate (#c9933f), breathing on its own slow ember pulse
+ * (BURN_COAL_PULSE: < 0.25 Hz, never above 0.8 of the fire's level) while the hono tongues carry the quick flicker;
+ * P2-09: the plume is the shared ink ribbon, still turned into the lee off the Customs House stairs (P0-09).
  */
 
 const COINS = 10;
 const BURN_GLOW = "#FF6A22";
-/** v3 woodblock press coal-bed & bowl-light amber (hue ~36°, safely outside ALARM_SCARLET_BAND). */
-export const BURN_GLOW_WB = "#E6A23C";
+/** v3 woodblock press honey coal bed & bowl-light amber (#f0b860, H 36.7°: outside the One Scarlet and the warm-hue guard). */
+export const BURN_GLOW_WB = "#f0b860";
+/** v3 the grate's cooler coals round the bed (#c9933f, H 36.5°): the bed cools outward. */
+export const BURN_GRATE_WB = "#c9933f";
+/** v3 the coal bed's slow ember pulse: frequency (Hz, under 0.25) and depth (the bed dips at most this share). */
+export const BURN_COAL_PULSE = { hz: 0.16, depth: 0.1 } as const;
+/** v3 the coal bed's share of the fire's level (a step under the flame cores). */
+const COAL_SHARE = 0.8;
 
 /**
- * The lee side for the Burn's plume: the horizontal direction (camera right or left, from the default view's yaw)
- * that carries smoke AWAY from the Pharos on screen. Seen from the heart camera the Pharos stands just behind and
- * left of the Burn, so a plume rising straight up or leaning toward it veils the tower's face.
+ * The lee side for the Burn's plume: the horizontal seaward direction (south-southwest toward the open water of the
+ * Red Passage at default yaw = 0) that carries smoke away from the Customs House stairs, Mint, Shipyard and Pharos.
  */
 export function plumeLee(burn: readonly [number, number], pharos: readonly [number, number], yawRad: number): [number, number] {
   const rx = Math.cos(yawRad), rz = -Math.sin(yawRad);
+  const sx = Math.sin(yawRad), sz = Math.cos(yawRad);
   const side = Math.sign((burn[0] - pharos[0]) * rx + (burn[1] - pharos[1]) * rz) || 1;
-  return [rx * side, rz * side];
+  // Bias seaward (+camera-toward) and gently away from the Acropolis slope (-0.5 * side * camera-right).
+  const x = sx * 0.866 - rx * side * 0.5;
+  const z = sz * 0.866 - rz * side * 0.5;
+  const l = Math.hypot(x, z) || 1;
+  return [x / l, z / l];
 }
 
 /** The wind the plume follows: the real wind, turned toward the lee when it would carry smoke toward the Pharos. */
@@ -42,6 +56,15 @@ export function plumeWind(windTo: readonly [number, number], wind: number, lee: 
   return { to: [x / l, z / l], k: Math.max(wind, 0.55) };
 }
 
+/**
+ * The Burn plume's sculpted shape at work level `s` (0..1.4) and Burn dominance `dom` (0..1): rise, girth and drift (m).
+ * v3 remediation: a slimmer crown and a shorter downwind run under a taller climb, so the plume (turned seaward, toward
+ * the camera, by plumeWind) stays a rising tapered wisp instead of laying over flat toward the eye and folding into a fan.
+ */
+export function burnPlumeShape(s: number, dom: number): { rise: number; size0: number; size1: number; drift: number } {
+  return { rise: 30 + 20 * s + 14 * dom, size0: 2.6 + 1.0 * dom, size1: 6.0 + 3.5 * s + 2.5 * dom, drift: 15 + 9 * s };
+}
+
 export class BurnFurnace {
   readonly group = new THREE.Group();
   readonly flames: Flames;
@@ -53,6 +76,8 @@ export class BurnFurnace {
   private readonly core: THREE.Object3D | null;
   private readonly coreScale = new THREE.Vector3(1, 1, 1);
   private readonly glowMat: THREE.Material;
+  /** v3: the grate's cooler coals (the same level, the same program as the bed); null on v2. */
+  private readonly grateMat: THREE.Material | null = null;
   private readonly coins: THREE.InstancedMesh;
   private readonly chute: [THREE.Vector3, THREE.Vector3];
   private readonly coinT = new Float32Array(COINS).fill(-1);
@@ -81,18 +106,19 @@ export class BurnFurnace {
     };
     this.bowl = at("fire_core") ?? toWorld(root, [0, 5, 0]);
     this.glowMat = glowMaterial(this.glow, this.woodblock ? BURN_GLOW_WB : BURN_GLOW, "#3A1A10", this.woodblock);
+    if (this.woodblock) this.grateMat = glowMaterial(this.glow, BURN_GRATE_WB, "#3A1A10", true);
     this.core = nodes.get("fire_core") ?? null;
     if (this.core) this.coreScale.copy(this.core.scale);
     for (const name of ["fire_core", "grate_glow"]) {
       const m = nodes.get(name) as THREE.Mesh | undefined;
-      if (m?.isMesh) { m.material = this.glowMat; m.castShadow = false; }
+      if (m?.isMesh) { m.material = name === "grate_glow" && this.grateMat ? this.grateMat : this.glowMat; m.castShadow = false; }
     }
     // the flames stand in the bowl, the embers fly from its lip
     this.flames = new Flames(this.bowl.clone().add(new THREE.Vector3(0, 0.6, 0)), noise, 15, 53, fx);
     this.flames.mesh.name = "burn-flames";
     this.embers = new Embers(at("fire_emitter") ?? this.bowl, 140, 61, fx);
     this.embers.points.name = "burn-embers";
-    this.smoke = new Smoke([at("smoke_emitter", 0.5) ?? this.bowl.clone().setY(this.bowl.y + 18)], 34, noise, 83);
+    this.smoke = new Smoke([at("smoke_emitter", 0.5) ?? this.bowl.clone().setY(this.bowl.y + 18)], 34, noise, 83, { ...fx, strands: 2, grain: 2.4, edgeInk: 0.3 });
     this.smoke.mesh.name = "burn-smoke";
 
     // coins down the chute: little gold discs
@@ -138,7 +164,9 @@ export class BurnFurnace {
     if (this.woodblock) {
       this.flames.u.uCap.value = fireY;
       this.embers.u.uCap.value = 0.94 * fireY;
-      this.glow.value = woodblockGlowLevel(BURN_GLOW_WB, 0.8 * fireY);
+      // the coal bed breathes on its own slow pulse (the flames carry the quick flicker), a step under the flame cores
+      const pulse = 1 - BURN_COAL_PULSE.depth * (0.5 + 0.5 * Math.sin(t * 2 * Math.PI * BURN_COAL_PULSE.hz));
+      this.glow.value = woodblockGlowLevel(BURN_GLOW_WB, COAL_SHARE * civicFireLuma(Math.min(1.4, L) / 1.4, 0, banked) * pulse);
     }
     if (this.core) {
       // the modelled flame is only the glowing bed under the live flames (the cards carry the fire itself)
@@ -150,12 +178,12 @@ export class BurnFurnace {
     const s = Math.min(1.4, L);
     const pw = plumeWind(windTo, wind, lee);
     const duskNight = THREE.MathUtils.smoothstep(night, 0.22, 0.88);
-    this.smoke.update(moving ? dt : 0, {
-      rate: 0.055 + 0.075 * s, rise: 19 + 16 * s + 14 * burnDom, size0: 2.8 + 1.2 * burnDom, size1: 11.5 + 7.5 * s + 5 * burnDom, drift: 44 + 28 * s,
-      bend: lee ? 0.34 : 0,
+    this.smoke.update(dt, {
+      rate: 0.055 + 0.075 * s, ...burnPlumeShape(s, burnDom),
+      bend: lee ? 0.12 : 0,
       opacity: banked ? 0 : (0.26 + 0.31 * Math.min(1, s) + 0.14 * burnDom) * (1 - 0.16 * night), darkness: 0.24 + 0.56 * burnDom,
-      under: this.underLight(this.under.setRGB(1.0, 0.44, 0.13).multiplyScalar((0.02 + 0.78 * duskNight) * fl * Math.min(1.15, s)), fireY),
-    }, pw.to, pw.k, u);
+      under: this.underLight((this.woodblock ? this.under.set(INK_RIBBON_UNDER) : this.under.setRGB(1.0, 0.44, 0.13)).multiplyScalar((0.02 + 0.78 * duskNight) * fl * Math.min(1.15, s)), fireY),
+    }, pw.to, pw.k, u, moving);
 
     // coins: one every 1/rate s while the burn works
     const rate = banked ? 0 : 0.3 + 2.4 * Math.min(1.3, L);
@@ -186,7 +214,7 @@ export class BurnFurnace {
   private underLight(c: THREE.Color, fireY: number): THREE.Color { return this.woodblock ? capUnderLight(c, 0.35 * fireY) : c; }
 
   dispose(): void {
-    this.flames.dispose(); this.embers.dispose(); this.smoke.dispose(); this.glowMat.dispose();
+    this.flames.dispose(); this.embers.dispose(); this.smoke.dispose(); this.glowMat.dispose(); this.grateMat?.dispose();
     this.coins.geometry.dispose(); (this.coins.material as THREE.Material).dispose();
   }
 }

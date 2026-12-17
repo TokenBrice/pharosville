@@ -710,8 +710,8 @@ describe("Wave 1 gate: the Waterline rail hand-off over the shipped archipelago"
     r.update(1 / 60);
     expect(r.mode).toBe("rail");
     expect(deg(r.pitch)).toBeCloseTo(pitch, 6);
-    const eye = r.camera.position.clone();
-    expect(eye.y).toBeCloseTo(6.5, 1);
+    const eye = r.camera.position.clone(), wl = L.camera.presets.waterline;
+    expect(eye.y).toBeCloseTo(wl.target[1] + wl.distance * Math.sin(rad(wl.pitchDeg)), 1);
     r.zoom(1.1);
     expect(r.mode).toBe("free");
     // the free pivot is on (or above) the water, ahead of the drawn eye

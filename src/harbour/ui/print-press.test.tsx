@@ -5,6 +5,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import { HarbourUI } from "./App";
+import { PharosSeal } from "./PharosSeal";
+import { crestInk, portCode, portLabel, PORTOLAN_ORDER } from "./PortolanStrip";
+import { CHAIN_COLOR } from "./places";
 import { StoreContext } from "./hooks";
 import { accessFixture } from "./access-test-support";
 
@@ -17,9 +20,9 @@ const lum = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 
 const contrast = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
 describe("the print-press tokens and sheet", () => {
-  it("inks the seal in indigo, never scarlet, at 3:1 or more on the paper by day and by night", () => {
-    for (const b of [block(".hb-ui"), block('.hb-ui[data-palette="night"]')]) {
-      const seal = token(b, "--seal"), paper = token(b, "--paper");
+  it("inks the seal in indigo, never scarlet, at 3:1 or more on the paper by day, at dusk and by night", () => {
+    for (const b of [block(".hb-ui"), block('.hb-ui[data-palette="dusk"]'), block('.hb-ui[data-palette="night"]')]) {
+      const seal = token(b, "--seal") || token(block(".hb-ui"), "--seal"), paper = token(b, "--paper");
       expect(isAlarmScarlet(seal), seal).toBe(false);
       expect(contrast(seal, paper)).toBeGreaterThanOrEqual(3);
     }
@@ -44,6 +47,43 @@ describe("the print-press tokens and sheet", () => {
     expect(css).toContain(".hb-portolan-toggle { display: none; }");
     // the sound menu opens upward from the instruments
     expect(css).toMatch(/\.hb-instruments \.hb-sound-wrap > \.hb-sound-popover \{ top: auto; bottom: calc\(100% \+ 10px\);/);
+  });
+});
+
+describe("the seal and the port register (P3-07)", () => {
+  afterEach(cleanup);
+
+  it("cuts the seal on whole units of its 14-unit grid, every cut a unit clear of the paper hairline", () => {
+    const { container } = render(<PharosSeal />);
+    const d = container.querySelector("path")!.getAttribute("d")!;
+    const nums = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    expect(nums.every((n) => Number.isInteger(n) && n >= 0 && n <= 14)).toBe(true);
+    // the cuts (every subpath after the rim, hairline and field) stay inside the field's 3..11 interior
+    const cuts = d.split(/(?=M)/).slice(3).flatMap((p) => p.match(/\d+/g)!.map(Number));
+    expect(cuts.length).toBeGreaterThan(0);
+    expect(Math.min(...cuts)).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...cuts)).toBeLessThanOrEqual(11);
+    expect(container.querySelector("svg")!.getAttribute("shape-rendering")).toBe("crispEdges");
+  });
+
+  it("prints each port's crest as a mineral pigment (never full-saturation, never alarm scarlet) with a three-letter code", () => {
+    const sat = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255); const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2; return mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1)); };
+    expect(PORTOLAN_ORDER.map(portCode)).toEqual(["POL", "ARB", "BAS", "ETH", "SOL", "BSC", "TRX", "HPL"]);
+    expect(portCode("Avalanche C-Chain")).toBe("AVA");
+    for (const chain of PORTOLAN_ORDER) {
+      const ink = crestInk(chain);
+      expect(ink).toMatch(/^#[0-9a-f]{6}$/);
+      expect(isAlarmScarlet(ink), chain).toBe(false);
+      expect(sat(ink), chain).toBeLessThan(sat(CHAIN_COLOR[chain]));
+    }
+    expect(crestInk("Nowhere")).toBe("var(--fill-chain)");
+  });
+
+  it("names the supply reading's freshness, and keeps the plain name where no freshness is given", () => {
+    const p = { chain: "Ethereum", supplyUsd: 1.28e11, share: 0.5, visitors: 42 };
+    expect(portLabel(p)).toBe("Ethereum harbour · $128.0B · 42 vessels");
+    expect(portLabel(p, "current")).toBe("Ethereum harbour · $128.0B · 42 vessels · supply current");
+    expect(portLabel({ ...p, visitors: 1 }, "stale")).toBe("Ethereum harbour · $128.0B · 1 vessel · supply stale");
   });
 });
 
@@ -85,6 +125,14 @@ describe("the colophon, the instruments and the watch's title", () => {
     expect(order.length).toBeGreaterThan(0);
     expect(order).toEqual(["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Tron", "Hyperliquid"].filter((c) => order.includes(c)));
     expect([...list.querySelectorAll<HTMLElement>(".hb-port-place")].map((n) => n.dataset.place)).toEqual(["pharos", "shoals", "wreck-cove"]);
+    // the register: a code beside each mineral pip, a freshness-bearing name, a plain tick while the supply is current
+    const harbours = [...list.querySelectorAll<HTMLElement>(".hb-port:not(.hb-port-place)")];
+    for (const b of harbours) {
+      expect(b.querySelector(".hb-port-code")!.textContent).toMatch(/^[A-Z]{3}$/);
+      expect(b.querySelector(".hb-port-code")!.getAttribute("aria-hidden")).toBe("true");
+      expect(b.getAttribute("aria-label")).toMatch(/ · supply current$/);
+      expect(b.querySelector(".hb-port-tick")!.classList.contains("hb-port-stale")).toBe(false);
+    }
 
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
@@ -102,6 +150,21 @@ describe("the colophon, the instruments and the watch's title", () => {
     fireEvent.click(toggle); expect(ports.dataset.open).toBe("true");
     fireEvent.pointerDown(document.body);
     expect(ports.dataset.open).toBe("false");
+    await act(async () => {});
+  });
+
+  it("dashes every port's supply tick and names it stale while the supply reading is not current", async () => {
+    f = accessFixture();
+    f.model.truth.stablecoins = { ...f.model.truth.stablecoins, state: "stale" };
+    render(<StoreContext.Provider value={f.store}><HarbourUI /></StoreContext.Provider>);
+    const ports = screen.getByRole("navigation", { name: "Archipelago ports" });
+    const harbours = [...ports.querySelectorAll<HTMLElement>(".hb-port:not(.hb-port-place)")];
+    expect(harbours.length).toBeGreaterThan(0);
+    for (const b of harbours) {
+      expect(b.getAttribute("aria-label")).toMatch(/ · supply stale$/);
+      expect(b.title).toBe(b.getAttribute("aria-label"));
+      expect(b.querySelector(".hb-port-tick")!.classList.contains("hb-port-stale")).toBe(true);
+    }
     await act(async () => {});
   });
 

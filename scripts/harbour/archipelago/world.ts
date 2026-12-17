@@ -191,8 +191,17 @@ export const PORT_STYLE: Record<string, PortStyle> = {
 };
 /** A plaza's stepped ashlar courses step out this far (m) beyond the [W, D] seat on every side (outermost course). */
 export const PLAZA_STEP = 3.5;
-/** The Chain Banner Masts stand this tall (m) above their footing. */
-export const MAST_HEIGHT = 25;
+/**
+ * The chain ports' herm-pillar beacons (P2-12: the old 25 m Chain Banner Masts, their blank cloth slabs retired; the
+ * office's animated CrestFlags stay each port's single heraldic flag) stand this tall (m) above their footing, the
+ * bronze finial included.
+ */
+export const MAST_HEIGHT = 14;
+/**
+ * Ports whose beacon seat is left bare (its footprint still reserved, so the crown and planting stay as authored):
+ * Hyperliquid's crowded headland, where the mast's blank teal slab collided with the harbour office.
+ */
+export const RETIRED_MASTS: ReadonlySet<string> = new Set(["Hyperliquid L1"]);
 
 export function frame(p: { origin: Vec2; facing: number }) {
   const n: Vec2 = [Math.sin(p.facing), Math.cos(p.facing)], u: Vec2 = [Math.cos(p.facing), -Math.sin(p.facing)];
@@ -639,9 +648,10 @@ export const BANNER_CLOTH: Record<string, string> = {
 };
 
 /**
- * One 25 m cedar-and-brass Chain Banner Mast per chain port: on each outer island's headland knob (walked inland from
- * its tip until the footing stands 4 m clear of the coast and of the monument plaza), and on the Acropolis' quay
- * headland past Ethereum's last finger.
+ * One beacon seat per chain port (the herm-pillar beacons, RETIRED_MASTS left bare): on each outer island's headland
+ * knob (walked inland from its tip until the footing stands 4 m clear of the coast and of the monument plaza), and on
+ * the Acropolis' quay headland past Ethereum's last finger. `cloth` is the chain's mineral hue (kept for the palette
+ * guard; the beacons themselves fly no cloth).
  */
 export function bannerMasts(w: Pick<World, "islands" | "archipelago">): Array<{ chain: string; position: Vec2; cloth: string }> {
   const out: Array<{ chain: string; position: Vec2; cloth: string }> = [];
@@ -918,9 +928,12 @@ export function buildWorld(): World {
   ];
   const passage = { target: [-6, 16, -56] as Vec3, distance: 410, pitchDeg: 15, yawDeg: 0, fovDeg: 37 };
   const atlas = { target: [0, 0, 15] as Vec3, distance: 1280, pitchDeg: 58, yawDeg: 0, fovDeg: 44 };
-  // A boat's-eye frame ~6.5 m above the Red Passage, looking under the coffered arch at the whole Pharos (centre left)
-  // with >= 12% finial headroom beneath the soffit rib AND >= 22% foreground dark sea for passing sails & reflections.
-  const waterline = { target: [-49.2, 46.26, -10.4] as Vec3, distance: 136, pitchDeg: -17, yawDeg: 21.0, fovDeg: 58 };
+  // P3-06 a boat's-eye frame ~4 m above the Red Passage (eye ≈ [-7.7, 4, 113.9]) looking under the coffered arch at the
+  // whole Pharos (Under Mannen Bridge): the west pier wholly framed (springings NDC x -0.66 / -0.85), the east intrados
+  // at the right edge (0.985; it was 1.18), 14% finial headroom beneath the soffit rib (was 13.3%) AND >= 20% foreground
+  // dark sea for passing sails & reflections. The symmetric W2 pose ([-46,40,-30], 170, -12°, 20°, 56°) centres the
+  // crown (x 0.006, y 0.75) and cannot keep validate.ts's crown-right / soffit-headroom contract.
+  const waterline = { target: [-53, 48, -44] as Vec3, distance: 170, pitchDeg: -15, yawDeg: 16, fovDeg: 63 };
   const names: Record<string, [string, string]> = {
     stormstation: ["storm-mast", "Storm Station"], shipyard: ["slipway", "The Shipyard"],
     customs: ["customs-house", "Customs House"], warehouse: ["warehouse", "Bonded Warehouse"],
@@ -960,7 +973,9 @@ export function buildWorld(): World {
       ...piers.flatMap(p => p.segments.filter(s => s.kind === "finger").map(s =>
         ({ kind: "pierhead" as const, position: at(s.b, 3.6), color: "#ffe7ab" }))),
       ...GARDEN_LAMPS.map(position => ({ kind: "lamp" as const, position, color: "#ffe7ab" })),
-      ...bridges().filter(b => b.spans.length).flatMap(lantern).map(position => ({ kind: "lamp" as const, position, color: "#ffe7ab" })),
+      // the Heptastadion parapet lanterns: an explicit "arch_lamp" kind (the arch pool and the arch mirror key on it, never
+      // on height — elevated outer-port and Acropolis lamps stay plain lamps)
+      ...bridges().filter(b => b.spans.length).flatMap(lantern).map(position => ({ kind: "arch_lamp" as const, position, color: "#ffe7ab" })),
     ],
     waterfalls: [
       { id: "garden", top: GARDEN_FALL.top, bottom: GARDEN_FALL.bottom, widthM: 3.5, mistOrigin: GARDEN_FALL.mist },

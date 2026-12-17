@@ -1,11 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { CREST_AIR, CREST_GLOW_REACH, CREST_INK, CrestFlags } from "./crest-flags";
 import { createWorldUniforms } from "../engine/uniforms";
 import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
-import { woodblockObjectId } from "../world/shaders/woodblock";
+import { woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
 import { CREST_GLOW, CREST_NIGHT_DIM, crestFarScale, FLAG_SCALE, FLAG_TOPMAST } from "./identity-system";
+
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
 
 const site = { x: 3, y: 12, z: -7, rect: [0, 0, 1, 1] as [number, number, number, number], phase: 0.8, scale: 1.65 };
 
@@ -146,17 +154,66 @@ describe("crest flags on the woodblock press (Decision #5)", () => {
     const decl = frag.indexOf("layout(location = 1) out highp vec4 gInk;");
     expect(decl).toBeGreaterThan(frag.indexOf("#ifdef HB_WB_INK_OUT"));
     expect(frag.indexOf("#ifdef HB_WB_INK_OUT")).toBeGreaterThan(0);
-    expect(frag.indexOf("gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);")).toBeGreaterThan(frag.indexOf("gl_FragColor = vec4(c, 1.0);"));
+    expect(frag.indexOf("gInk = wbInkTexel(mat3(viewMatrix) * N, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);")).toBeGreaterThan(frag.indexOf("gl_FragColor = vec4(c, 1.0);"));
     const mats = new HarbourMaterials(createWorldUniforms());
     mats.setWoodblockMrt(true);
     expect([cloth.userData.wbMrt, spar.userData.wbMrt]).toEqual([true, true]);
     const full = assembleShader(cloth);
     expect(full.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
     expect((full.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([woodblockObjectId("identity-crest-flags"), CREST_INK]);
-    expect(assembleShader(spar).fragmentShader).toContain("gInk = wbInkTexel(normal,");
+    expect(assembleShader(spar).fragmentShader).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);");
     mats.setLite(true);
     expect(assembleShader(cloth).defines).not.toHaveProperty("HB_WB_INK_OUT");
     mats.dispose();
     crests.dispose(); texture.dispose();
+  });
+});
+
+describe("crest flags keep the One Scarlet on the v3 press (p3 19b: Tron's backlit banner)", () => {
+  const frag = () => {
+    const texture = new THREE.Texture(), crests = new CrestFlags(texture);
+    const cloth = (crests.group.getObjectByName("identity-crest-flags") as THREE.InstancedMesh).material as THREE.ShaderMaterial;
+    const out = { src: cloth.fragmentShader, exposure: cloth.uniforms.uWbExposure };
+    crests.dispose(); texture.dispose();
+    return out;
+  };
+
+  it("guards the lit cloth after the air on Full and Lite (HB_WB_MRT), on the display RGB, leaving v2 untouched", () => {
+    const { src, exposure } = frag();
+    expect(exposure).toBe(woodblockGlobals.uWbExposure);
+    const mrt = src.indexOf("#ifdef HB_WB_MRT"), ink = src.indexOf("#ifdef HB_WB_INK_OUT");
+    // the guard's declarations sit behind the MRT define, outside the Full-only ink block
+    expect(mrt).toBeGreaterThan(0);
+    expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeGreaterThan(mrt);
+    expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeLessThan(ink);
+    const apply = src.indexOf("c = wbScarletGuard(d / k) / e;");
+    expect(apply).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
+    expect(apply).toBeLessThan(src.indexOf("gl_FragColor = vec4(c, 1.0);"));
+    expect(src.lastIndexOf("#ifdef HB_WB_MRT", apply)).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
+    expect(src.indexOf("#endif", apply)).toBeLessThan(src.indexOf("gl_FragColor = vec4(c, 1.0);"));
+    expect(src).toContain("float k = max(1.0, max(d.r, max(d.g, d.b)));");
+    // v2 (no press defines): every guard line strips out
+    const v2 = src.replace(/#ifdef HB_WB_(MRT|INK_OUT)[\s\S]*?#endif\n/g, "");
+    expect(v2).not.toMatch(/wbScarletGuard|uWbExposure/);
+  });
+
+  it.skipIf(!GLSLANG)("compiles v3 Full, v3 Lite and v2 under glslangValidator (GLSL ES 3.00)", () => {
+    const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define varying in
+layout(location = 0) out highp vec4 pc_fragColor;
+#define gl_FragColor pc_fragColor
+#define texture2D texture
+`;
+    const { src } = frag();
+    const dir = mkdtempSync(join(tmpdir(), "hb-crest-glsl-"));
+    try {
+      for (const [name, defs] of [["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]] as const) {
+        const file = join(dir, `${name}.frag`);
+        writeFileSync(file, `#version 300 es\n${defs}${PRE}${src}`);
+        let err = "";
+        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
+        expect(err, name).toBe("");
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

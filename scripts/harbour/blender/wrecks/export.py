@@ -3,6 +3,9 @@
     blender -b --factory-startup -P scripts/harbour/blender/wrecks/export.py [-- --only great_hulk,cove_bell] [--no-compress]
     npm run harbour:compress        # then: .glb -> .glb.gz next to each file
 
+--only rebuilds just those items and merges their entries into the shipped "wreck_kit" (same order, every other item
+and key byte-identical); --no-compress stops at the raw GLBs (nothing in public/ or the manifest changes).
+
 Raw GLBs -> outputs/harbour/wrecks/raw/ (scratch)
 Runtime  -> public/harbour/kit/wreck_<id>.glb (EXT_meshopt_compression)
 Manifest -> public/harbour/kit/manifest.json, key "wreck_kit" ONLY (hulls/lods/props are left untouched; note that
@@ -27,9 +30,15 @@ COMPRESS = '--no-compress' not in ARGV
 PROP_BUDGET = 600
 
 
+def num(x, nd=3):
+    """A manifest number as JSON.stringify writes it: integral values bare (3, not 3.0), never -0."""
+    x = round(x, nd) + 0.0
+    return int(x) if x.is_integer() else x
+
+
 def gl(v):
     """Blender (x, y, z) -> glTF (x, z, -y)"""
-    return [round(v[0], 3), round(v[2], 3), round(-v[1], 3)]
+    return [num(v[0]), num(v[2]), num(-v[1])]
 
 
 def export(root, fname):
@@ -83,7 +92,7 @@ def node_info(root):
 
 
 def compress(src, dst):
-    cmd = ['npx', '-y', '@gltf-transform/cli@4.1.1', 'meshopt', src, dst, '--level', 'medium']
+    cmd = ['node', os.path.join(ROOT, 'scripts', 'harbour', 'meshopt.mjs'), src, dst, 'medium']    # the repo's locked encoder
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0:
         print('COMPRESS FAIL', dst, r.stderr[-800:])
@@ -128,10 +137,28 @@ print('OVER BUDGET:', [r for r in report if r[1] > r[2]])
 if COMPRESS:
     for e in entries:
         compress(os.path.join(RAW, e['file']), os.path.join(KIT, e['file']))
-        e['kb'] = round(os.path.getsize(os.path.join(KIT, e['file'])) / 1024, 1)
+        e['kb'] = num(os.path.getsize(os.path.join(KIT, e['file'])) / 1024, 1)
 
+
+def write_manifest(path, M):
+    """The manifest's own format (JSON.stringify(m, null, 2) + newline): a round trip leaves other lanes' bytes alone."""
+    with open(path, 'w') as f:
+        f.write(json.dumps(M, indent=2, ensure_ascii=False) + '\n')
+
+
+mpath = os.path.join(KIT, 'manifest.json')
+if ONLY and COMPRESS:
+    with open(mpath) as f:
+        M = json.load(f)
+    items = M['wreck_kit']['items']
+    byid = {e['id']: e for e in entries}
+    missing = set(byid) - {it['id'] for it in items}
+    if missing:
+        raise SystemExit(f'--only: not in the shipped wreck_kit, run a full export: {sorted(missing)}')
+    M['wreck_kit']['items'] = [byid.get(it['id'], it) for it in items]
+    write_manifest(mpath, M)
+    print('manifest items merged', sorted(byid))
 if not ONLY and COMPRESS:
-    mpath = os.path.join(KIT, 'manifest.json')
     with open(mpath) as f:
         M = json.load(f)
     M['wreck_kit'] = dict(
@@ -156,7 +183,11 @@ if not ONLY and COMPRESS:
                   'faces: keep backface culling ON.',
         items=entries,
     )
-    with open(mpath, 'w') as f:
-        json.dump(M, f, indent=1)
+    write_manifest(mpath, M)
     print('manifest merged', mpath)
+if COMPRESS:
+    # capacities for the rebuilt items (they come in without one), then back to the manifest's own format
     subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/wreck-capacity.mjs')], cwd=ROOT, check=True)
+    with open(mpath) as f:
+        write_manifest(mpath, json.load(f))
+    subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/wreck-capacity.mjs'), '--check'], cwd=ROOT, check=True)

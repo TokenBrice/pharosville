@@ -1,15 +1,18 @@
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  DOME_MOON_CLEAR_DEG, DOME_MOON_SWING_DEG, domeMoonStationAz, DOME_SUN_PATH, domeSunPaintedDir, publishHorizonHaze, SkySystem,
-  WOODBLOCK_MOON_EAST_DEG,
+  DOME_MOON_CLEAR_DEG, DOME_MOON_SWING_DEG, domeMoonStationAz, DOME_SUN_DAY, DOME_SUN_PATH, domeSunAzDeg, domeSunPaintedDir, publishHorizonHaze,
+  SkySystem, WOODBLOCK_MOON_EAST_DEG,
 } from "./sky-system";
-import { LIGHT_PREVIEW_HOURS } from "../engine/time-of-day";
+import { DAWN_DUSK_SUN_SPLIT, dawnDuskSunOffsetDeg, LIGHT_PREVIEW_HOURS, TimeOfDay } from "../engine/time-of-day";
 import { rangeFootDepression, rangeTop, SUN_RADIUS, type WoodblockSkyDome } from "./woodblock-sky";
+import { seasonSkyUniform } from "./season-sky";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { blueHourShare } from "../world/woodblock-materials";
+import { HORIZON_PAPER, WOODBLOCK_MOODS } from "../world/woodblock-palette";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
-import { TimeOfDay } from "../engine/time-of-day";
 import { TIER_PREPARATION_OWNER, type EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import * as textures from "../ocean/textures";
@@ -73,7 +76,7 @@ describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", (
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function skyFixture() {
+async function skyFixture(season?: { weights: [number, number, number, number] }) {
   vi.stubGlobal("location", { search: "", hash: "" });
   const release = vi.fn();
   const acquire = vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
@@ -82,6 +85,7 @@ async function skyFixture() {
   const layout = { version: 3, landmarks: [{ id: "pharos", position: [-20, 0, -120] }] };
   const weather = { state: { breaks: 0, wind: 0.3, windNow: 0.3 }, flash: { azimuth: 0.4, elevation: 10 }, gloom: 0 };
   const services = new Map<string, unknown>([["motion", { reduced: false }], ["quality", { tier: "high" }], ["weather", weather], ["layout", layout]]);
+  if (season) services.set("season", { southern: false, ...season });
   const timeOfDay = new TimeOfDay(), uniforms = createWorldUniforms(), sky = new SkySystem();
   const ctx = { scene, camera, rig: { target, distance: 410 }, uniforms, services, timeOfDay } as unknown as EngineContext;
   await sky.init(ctx);
@@ -93,7 +97,8 @@ async function skyFixture() {
     timeOfDay.update(0, 0, uniforms);
     sky.update({ elapsed: 0, nowMs: 0, delta: 0.1 }, ctx);
   };
-  return { scene, at, service: ctx.services.get("sky")!, uniforms, acquire, release, dispose: () => sky.dispose(ctx) };
+  const dome = () => scene.getObjectByName("sky-woodblock-dome") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  return { scene, at, dome, service: ctx.services.get("sky")!, uniforms, acquire, release, dispose: () => sky.dispose(ctx) };
 }
 
 describe("v3: the woodblock dome is the only sky", () => {
@@ -178,35 +183,134 @@ describe("v3 dome hero moon station", () => {
   });
 });
 
-describe("v3 dome painted solar path", () => {
+describe("v3 dome painted solar path (P1-05 dawn / dusk split)", () => {
   const D = Math.PI / 180;
-  // the Passage preset camera (layout.json: target (-6, 16, -56), distance 410, pitch 15°, yaw 0, fov 37°)
-  const cam = { x: -6, y: 16 + Math.sin(15 * D) * 410, z: -56 + Math.cos(15 * D) * 410 };
-  const topRay = (-15 + 37 / 2) * D;
+  const layout = layoutJson as unknown as HarbourLayout;
+  const pharos = layout.landmarks.find((l) => l.id === "pharos")!.position;
+  /** A preset camera's position and its Passage-strip top ray (rad above level) at an aspect. */
+  const camOf = (aspect: number | null) => {
+    const base = layout.camera.presets.heart!;
+    const q = aspect === null ? base : fitPresetToAspect(base, aspect, heroPoints(layout), footPoints(layout));
+    const p = q.pitchDeg * D, y = q.yawDeg * D;
+    return {
+      x: q.target[0] + Math.sin(y) * Math.cos(p) * q.distance, y: q.target[1] + Math.sin(p) * q.distance,
+      z: q.target[2] + Math.cos(y) * Math.cos(p) * q.distance, topRay: (-q.pitchDeg + q.fovDeg / 2) * D,
+      halfH: Math.atan(Math.tan((q.fovDeg / 2) * D) * (aspect ?? 1.6)) / D,
+    };
+  };
+  const passage = camOf(null), fitted = camOf(1.6);
 
-  it("sets the low sun in the open saddle NE of the Pharos, and lifts midday sun cleanly above the Passage ceiling", () => {
-    for (let hour = DOME_SUN_PATH.rise; hour <= DOME_SUN_PATH.set; hour += 0.25) for (const sunY of [0.02, 0.12]) {
+  it("anchors the split on the Pharos as the fitted 16:10 Heart frames it: dawn 30° east of it, dusk 20° west", () => {
+    const pharosAz = Math.atan2(pharos[0] - fitted.x, -(pharos[2] - fitted.z)) / D;
+    expect(Math.abs(DOME_SUN_PATH.pharosAzDeg - pharosAz)).toBeLessThan(0.5);
+    expect(domeSunAzDeg(DOME_SUN_DAY.rise)).toBeCloseTo(DOME_SUN_PATH.pharosAzDeg + DAWN_DUSK_SUN_SPLIT.dawnDeg, 9);
+    expect(domeSunAzDeg(DOME_SUN_DAY.set)).toBeCloseTo(DOME_SUN_PATH.pharosAzDeg + DAWN_DUSK_SUN_SPLIT.duskDeg, 9);
+    for (let hour = 0; hour < 24; hour += 0.25) expect(domeSunAzDeg(hour)).toBeCloseTo(DOME_SUN_PATH.pharosAzDeg + dawnDuskSunOffsetDeg(hour), 9);
+    // the golden hours rise and set on opposite sides of the tower, both discs inside the fitted Heart's 16:10 field
+    const dawn = domeSunPaintedDir(LIGHT_PREVIEW_HOURS.dawn, 0.06), dusk = domeSunPaintedDir(LIGHT_PREVIEW_HOURS.dusk, Math.sin(7 * D));
+    const azOf = (d: THREE.Vector3) => Math.atan2(d.x, -d.z) / D;
+    expect(azOf(dawn)).toBeGreaterThan(DOME_SUN_PATH.pharosAzDeg + 20);
+    expect(azOf(dusk)).toBeLessThan(DOME_SUN_PATH.pharosAzDeg - 15);
+    for (const hour of [DOME_SUN_DAY.rise, LIGHT_PREVIEW_HOURS.dawn, LIGHT_PREVIEW_HOURS.dusk, DOME_SUN_DAY.set]) {
+      expect(Math.abs(domeSunAzDeg(hour)) + SUN_RADIUS / D).toBeLessThan(fitted.halfH);
+    }
+  });
+
+  it("keeps the low painted sun clear above every craggy range all day, from the Passage preset and the fitted Heart", () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const tod = new TimeOfDay(), u = createWorldUniforms();
+    let lowHours = 0;
+    for (let hour = 4.5; hour <= 21.5; hour += 0.05) {
+      tod.setHour(hour); tod.update(0, 0, u);
+      const sunY = u.uSunDir.value.y, sunEl = Math.asin(sunY);
+      // the disc only shows while the sun is up (sky-system's sunVis)
+      if (THREE.MathUtils.smoothstep(sunEl, -0.06, 0.04) * (1 - THREE.MathUtils.smoothstep(u.uNight.value, 0.35, 0.7)) <= 0) continue;
       const d = domeSunPaintedDir(hour, sunY);
       const az = Math.atan2(d.x, -d.z), el = Math.asin(d.y);
-      expect(az / D).toBeGreaterThanOrEqual(8);
-      expect(az / D).toBeLessThanOrEqual(16);
-      expect(el).toBeGreaterThanOrEqual(0.025);
-      expect(el).toBeLessThanOrEqual(0.048);
-      // the low disc centre stands clear above every range (the twin peak included) as the Passage sees it
-      let ridge = -Infinity;
-      for (let i = 0; i < 4; i++) ridge = Math.max(ridge, rangeTop(i, az, cam.x, cam.z) - rangeFootDepression(i, cam.y));
-      expect(el - ridge).toBeGreaterThan(SUN_RADIUS * 0.4);
+      expect(el).toBeGreaterThanOrEqual(DOME_SUN_PATH.lowEl - 1e-9);
+      if (el - SUN_RADIUS > passage.topRay) continue;
+      lowHours++;
+      for (const cam of [passage, fitted]) {
+        let ridge = -Infinity;
+        for (let i = 0; i < 4; i++) ridge = Math.max(ridge, rangeTop(i, az, cam.x, cam.z) - rangeFootDepression(i, cam.y));
+        expect(el - ridge, `hour ${hour.toFixed(2)}`).toBeGreaterThan(SUN_RADIUS * 0.4);
+      }
     }
+    expect(lowHours).toBeGreaterThan(20);
     // midday sun (sunY >= 0.38): lifts cleanly above Passage's top ray so noon skies have zero clipped sunset ball
     const noon = domeSunPaintedDir(12, 0.48);
-    expect(Math.asin(noon.y) - SUN_RADIUS).toBeGreaterThan(topRay);
+    expect(Math.asin(noon.y) - SUN_RADIUS).toBeGreaterThan(passage.topRay);
     // golden dusk: low, and its whole centre + most of the disc under the Passage's top ray
     const dusk = domeSunPaintedDir(LIGHT_PREVIEW_HOURS.dusk, Math.sin(7 * D));
     expect(Math.asin(dusk.y)).toBeLessThan(0.03);
-    expect(Math.asin(dusk.y) + SUN_RADIUS).toBeLessThan(topRay);
+    expect(Math.asin(dusk.y) + SUN_RADIUS).toBeLessThan(passage.topRay);
     // dawn rises east of where dusk sets (the path slides east → west across the day)
     const dawn = domeSunPaintedDir(LIGHT_PREVIEW_HOURS.dawn, 0.06);
     expect(Math.atan2(dawn.x, -dawn.z)).toBeGreaterThan(Math.atan2(dusk.x, -dusk.z));
+  });
+
+  it("splits the dome's sun-side glow with the disc: the uniform follows the painted dawn and dusk stations", async () => {
+    const f = await skyFixture();
+    f.service.setCloudCover(0.1, true);
+    const u = f.dome().material.uniforms;
+    f.at(LIGHT_PREVIEW_HOURS.dawn, 15);
+    const dawnAz = Math.atan2((u.uSunDir!.value as THREE.Vector3).x, -(u.uSunDir!.value as THREE.Vector3).z);
+    f.at(LIGHT_PREVIEW_HOURS.dusk, 15);
+    const duskAz = Math.atan2((u.uSunDir!.value as THREE.Vector3).x, -(u.uSunDir!.value as THREE.Vector3).z);
+    expect(dawnAz / D).toBeGreaterThan(DOME_SUN_PATH.pharosAzDeg);
+    expect(duskAz / D).toBeLessThan(DOME_SUN_PATH.pharosAzDeg);
+    expect((dawnAz - duskAz) / D).toBeGreaterThan(40);
+    f.dispose();
+  });
+});
+
+describe("P1-05 / P1-07 / P1-08 / P1-09 the dome reads the live plates, season and precipitation", () => {
+  it("prints the blue-hour plate on the dome and keeps the night horizon haze free of the day's paper lift", async () => {
+    const f = await skyFixture();
+    f.service.setCloudCover(0.1, true);
+    const u = f.dome().material.uniforms;
+    f.at(20.7, 15);
+    const night = f.uniforms.uNight.value;
+    expect(blueHourShare(night)).toBeGreaterThan(0.99);
+    const want = new THREE.Color(WOODBLOCK_MOODS.blueHour.skyHorizon);
+    const hor = u.uHorizon!.value as THREE.Color, haze = u.uHaze!.value as THREE.Color;
+    expect(hor.r).toBeCloseTo(want.r, 3); expect(hor.g).toBeCloseTo(want.g, 3); expect(hor.b).toBeCloseTo(want.b, 3);
+    // the paper lift is a day haze: by night the air is the plate's own horizon
+    const paper = new THREE.Color(WOODBLOCK_MOODS.blueHour.paperHighlight);
+    const lifted = want.clone().lerp(paper, HORIZON_PAPER.haze * (1 - night));
+    expect(haze.r).toBeCloseTo(lifted.r, 3); expect(haze.b).toBeCloseTo(lifted.b, 3);
+    f.at(23, 15);
+    const deep = new THREE.Color(WOODBLOCK_MOODS.night.skyHorizon);
+    expect(haze.r).toBeCloseTo(deep.r, 3); expect(haze.g).toBeCloseTo(deep.g, 3); expect(haze.b).toBeCloseTo(deep.b, 3);
+    f.dispose();
+  });
+
+  it("wires the weather's snow (W.uPrecip.y) next to its rain", async () => {
+    const f = await skyFixture();
+    const u = f.dome().material.uniforms;
+    f.uniforms.uPrecip.value.set(0.4, 0.75);
+    f.at(12, 15);
+    expect((u.uWeather!.value as THREE.Vector4).y).toBeCloseTo(0.4, 9);
+    expect(u.uSnow!.value).toBeCloseTo(0.75, 9);
+    f.uniforms.uPrecip.value.set(0, 0);
+    f.at(12, 15);
+    expect(u.uSnow!.value).toBe(0);
+    f.dispose();
+  });
+
+  it("wires the live season (season-sky.ts) into the dome's uSeasonSky: shape only, the cover stays DEWS", async () => {
+    for (const weights of [[0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0], [1, 0, 0, 0]] as [number, number, number, number][]) {
+      const f = await skyFixture({ weights });
+      f.service.setCloudCover(0.3, true);
+      f.at(12, 15);
+      const u = f.dome().material.uniforms;
+      const calm = 1 - THREE.MathUtils.smoothstep(0.3, 0.2, 0.55);
+      const want = seasonSkyUniform(weights, calm);
+      expect((u.uSeasonSky!.value as THREE.Vector4).toArray().map((v) => +v.toFixed(9))).toEqual(want.map((v) => +v.toFixed(9)));
+      // the cover (and so every bank's presence) is the same in every season
+      expect((u.uCloud!.value as THREE.Vector4).x).toBeCloseTo(0.3, 9);
+      f.dispose();
+    }
   });
 });
 

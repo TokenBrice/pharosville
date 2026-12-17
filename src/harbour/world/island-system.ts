@@ -66,6 +66,9 @@ export class IslandSystem implements WorldSystem {
 
   update(frame: FrameState, ctx: EngineContext): void {
     this.sun.update(ctx, frame.delta);
+    // after the rig: a tier change has just replaced the key light's shadow target, and the woodblock surfaces must
+    // bind that live depth texture (ArchipelagoSystem updates first, and would bind the disposed / never-drawn one)
+    archipelagoHandoff(ctx)?.materials.update(ctx);
     updateSway(ctx); // 08-T3: reduced motion stills the leaf / cloth sway
     if (ctx.scene.background === this.fallbackBg) this.fallbackBg.copy(ctx.uniforms.uHorizon.value).lerp(ctx.uniforms.uZenith.value, 0.25);
     if (this.fallbackSea) (this.fallbackSea.material as THREE.MeshBasicMaterial).color.set("#143F55").multiplyScalar(1 - 0.75 * ctx.uniforms.uNight.value);

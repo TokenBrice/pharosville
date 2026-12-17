@@ -6,7 +6,7 @@ import { ARCHIPELAGO_FLORA_URL, consumeBinary, VEGETATION_URL } from "../engine/
 import { decodeInto, setBounds } from "../engine/static-merge";
 import { pinePrototypes } from "./garden/trees";
 import { archipelagoHandoff } from "./archipelago-system";
-import { WB_VEG_LEAF } from "./shaders/woodblock";
+import { WB_VEG_LEAF, wbInkIn } from "./shaders/woodblock";
 
 export { ARCHIPELAGO_FLORA_URL, VEGETATION_URL };
 
@@ -679,6 +679,9 @@ export class VegetationSystem implements WorldSystem {
   private unsubQuality: (() => void) | null = null;
   private woodblock = false;
   private disposed = false;
+  /** P3-04: the flora program's bokashi ink-in and the seconds since the crowns attached (null once printed). */
+  private inkIn: THREE.IUniform<number> | null = null;
+  private inkT = 0;
 
   async init(ctx: EngineContext): Promise<void> {
     ctx.signal?.throwIfAborted();
@@ -741,7 +744,18 @@ export class VegetationSystem implements WorldSystem {
     ctx.scene.add(group);
     this.root = group;
     this.woodblock = true;
+    // P3-04: the crowns print in (bokashi ink-in over WB_INK_IN.seconds; an instant cut under reduced motion)
+    this.inkIn = (material.uniforms as Record<string, THREE.IUniform<number>>).uWbInkIn ?? null;
+    this.inkT = 0;
+    this.stepInkIn(0, ctx);
     this.watchQuality(ctx);
+  }
+
+  private stepInkIn(dt: number, ctx: EngineContext): void {
+    if (!this.inkIn) return;
+    this.inkT += dt;
+    this.inkIn.value = wbInkIn(this.inkT, ctx.services.get("motion")?.reduced ?? false);
+    if (this.inkIn.value >= 1) this.inkIn = null;
   }
 
   private watchQuality(ctx: EngineContext): void {
@@ -771,15 +785,18 @@ export class VegetationSystem implements WorldSystem {
     }
   }
 
-  update(_frame: FrameState, ctx: EngineContext): void {
+  update(frame: FrameState, ctx: EngineContext): void {
     // Wind sway uniforms are updated once per frame by IslandSystem via updateSway(ctx).
     this.applyLod(ctx.camera);
+    this.stepInkIn(frame.delta, ctx);
   }
 
   dispose(ctx: EngineContext): void {
     this.unsubQuality?.();
     this.unsubQuality = null;
     this.disposed = true;
+    if (this.inkIn) this.inkIn.value = 1;
+    this.inkIn = null;
     const mats = this.woodblock ? undefined : ctx.services.get("materials");
     for (const mesh of this.root?.children ?? []) mats?.staticDepth.remove(mesh as THREE.Mesh);
     for (const pool of this.pools) {

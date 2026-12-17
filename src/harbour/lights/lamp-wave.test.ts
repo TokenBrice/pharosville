@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   glslFloat, lampArrive, lampGlow, lampJitter, lampRank, lampWaveUniforms, LAMP_ARRIVE_WIDTH, LAMP_RAMP, LAMP_WAVE_GLSL,
-  LAMP_WAVE_SPREAD, LAMP_WAVE_START, TOWER_BAND, type LampWaveParams,
+  LAMP_WAVE_SPREAD, LAMP_WAVE_START, setLampWave, TOWER_BAND, type LampWaveParams,
 } from "./lamp-wave";
 
 const P: LampWaveParams = { x: 0, z: 0, footY: 6, rMin: 20, rMax: 600, hTop: 92, spread: LAMP_WAVE_SPREAD, fromEdge: 0 };
@@ -128,6 +128,131 @@ describe("E29 the arrival beat (uLampArrive)", () => {
     for (const a of [0, 0.3, 0.7, 1]) for (const g of [0, 0.5, 1]) {
       expect(lampGlow(g, 0.4, 0, a)).toBeLessThanOrEqual(g + 1e-12);
       expect(lampGlow(g, 0.4, LAMP_WAVE_SPREAD, a)).toBeLessThanOrEqual(g + 1e-12);
+    }
+  });
+});
+
+/**
+ * P3-05 the frozen lamp round: LAMP_WAVE_GLSL and its CPU twins (lampJitter / lampRank / lampArrive / lampGlow) are one
+ * formula, read by the woodblock windows and lanterns (GPU), LightsStore.rankOf and the audio's D–G–A arrival cascade
+ * (CPU). The shader's literal constants are parsed out of the GLSL and a GLSL-semantics reference evaluates them through
+ * the packed uniforms (setLampWave); both it and the CPU twins are pinned to a golden table of v3 world points (1e-5).
+ * Any drift (a constant, the packing, the formula) fails here. Re-pin ONLY together with the audio cascade.
+ * (The GPU evaluates hbLampJitter's sin-hash in float32, so on the GPU a lamp's jitter may differ from the CPU twin's;
+ * that moves its rank by at most JITTER = 0.04, proven below; the golden pins the formula, not the GPU's rounding.)
+ */
+describe("P3-05 lampRank(): frozen GLSL ↔ TS golden parity", () => {
+  /** The v3 wave as lights-system.ts sets it: the Pharos axis and foot, rMin 20, hTop 92, rMax 0.95 × the furthest light. */
+  const V3: LampWaveParams = { x: -108, z: -86, footY: 26, rMin: 20, rMax: 677.5786, hTop: 92, spread: LAMP_WAVE_SPREAD, fromEdge: 0 };
+  // [name, x, y, z, fromEdge, glow g, arrive] → [jitter, rank, arrive k, lamp glow]
+  const GOLDEN: Array<[string, number, number, number, number, number, number, number, number, number, number]> = [
+    ["pharos top lancet", -108, 110, -78, 0, 0.7, 1, 0.8193228, 0.0377816, 1, 0.7],
+    ["pharos mid drum", -98, 70, -86, 0, 0.7, 1, 0.7644222, 0.0606291, 1, 0.7],
+    ["pharos base tier", -108, 34, -98, 0, 0.7, 1, 0.457554, 0.0708935, 1, 0.7],
+    ["courtyard brazier", -93, 33, -71, 0, 0.7, 1, 0.8308466, 0.0924988, 1, 0.7],
+    ["arch lamp", -44.376, 36.332, 79.024, 0, 0.7, 1, 0.1992172, 0.2808346, 1, 0.7],
+    ["keeperslog window", -104, 17, -29.5, 0, 0.7, 1, 0.7730632, 0.1388058, 1, 0.7],
+    ["civic quay window", 133.5, 37, -78, 0, 0.7, 1, 0.6879707, 0.3892667, 1, 0.7],
+    ["outer pierhead", 262, 3.6, 49.33, 0, 0.7, 1, 0.2722523, 0.5816951, 1, 0.7],
+    ["outer port window", 597.057, 7.4, 21.737, 0, 0.7, 1, 0.4963094, 0.9798524, 1, 0],
+    ["fromEdge pharos top", -108, 110, -78, 1, 0.7, 1, 0.8193228, 0.9622184, 1, 0],
+    ["fromEdge outer port", 597.057, 7.4, 21.737, 1, 0.7, 1, 0.4963094, 0.0201476, 1, 0.7],
+    ["arrive 0 arch", -44.376, 36.332, 79.024, 0, 0.95, 0, 0.1992172, 0.2808346, 0, 0],
+    ["arrive 0.5 arch", -44.376, 36.332, 79.024, 0, 0.95, 0.5, 0.1992172, 0.2808346, 1, 0.95],
+    ["arrive 0.5 civic", 133.5, 37, -78, 0, 0.95, 0.5, 0.6879707, 0.3892667, 1, 0.95],
+    ["arrive 0.5 pharos", -108, 110, -78, 0, 0.95, 0.5, 0.8193228, 0.0377816, 1, 0.95],
+  ];
+
+  /** The GLSL's literal constants, parsed (a reworded expression fails here, before any number is compared). */
+  function glslConstants(src: string) {
+    const num = (re: RegExp) => {
+      const m = re.exec(src);
+      if (!m) throw new Error(`LAMP_WAVE_GLSL drifted from ${re}`);
+      return m.slice(1).map(Number);
+    };
+    const [hashScale, hashX, hashZ, hashK] = num(/fract\(sin\(dot\(floor\(xz \* ([\d.]+)\), vec2\(([\d.]+), ([\d.]+)\)\)\) \* ([\d.]+)\)/);
+    const [tower] = num(/\? ([\d.]+) \* \(1\.0 - clamp\(\(p\.y - uLampWaveR\.z\) \/ max\(uLampWaveR\.w, 1\.0\), 0\.0, 1\.0\)\)/);
+    const [outerBase, outerSpan] = num(/: ([\d.]+) \+ ([\d.]+) \* clamp\(\(r - uLampWaveR\.x\) \* uLampWaveR\.y, 0\.0, 1\.0\);/);
+    const [keep, jitter] = num(/rank = clamp\(rank \* ([\d.]+) \+ jitter \* ([\d.]+), 0\.0, 1\.0\);/);
+    const [arriveAt] = num(/float a = rank \* ([\d.]+);/);
+    const [arriveW] = num(/return smoothstep\(a, a \+ ([\d.]+), uLampArrive\);/);
+    const [start] = num(/float d = ([\d.]+) \+ uLampWave\.z \* rank;/);
+    const [ramp] = num(/return smoothstep\(d, d \+ ([\d.]+), g\) \* g \* arrive;/);
+    expect(src).toMatch(/return mix\(rank, 1\.0 - rank, uLampWave\.w\);/);
+    expect(src).toMatch(/if \(uLampArrive >= 1\.0\) return 1\.0;/);
+    expect(src).toMatch(/if \(uLampWave\.z <= 0\.0\) return g \* arrive;/);
+    return { hashScale, hashX, hashZ, hashK, tower, outerBase, outerSpan, keep, jitter, arriveAt, arriveW, start, ramp };
+  }
+
+  /** A GLSL-semantics reference of LAMP_WAVE_GLSL over the packed uniforms (the shader's own reads). */
+  function glslReference(c: ReturnType<typeof glslConstants>) {
+    const fract = (v: number) => v - Math.floor(v);
+    const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+    const smoothstep = (e0: number, e1: number, v: number) => { const t = clamp((v - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+    const mix = (a: number, b: number, t: number) => a * (1 - t) + b * t;
+    const W = lampWaveUniforms.uLampWave.value, R = lampWaveUniforms.uLampWaveR.value;
+    const jit = (x: number, z: number) => fract(Math.sin(Math.floor(x * c.hashScale) * c.hashX + Math.floor(z * c.hashScale) * c.hashZ) * c.hashK);
+    const rank = (x: number, y: number, z: number, j: number) => {
+      const r = Math.hypot(x - W.x, z - W.y);
+      let k = r < R.x ? c.tower * (1 - clamp((y - R.z) / Math.max(R.w, 1), 0, 1)) : c.outerBase + c.outerSpan * clamp((r - R.x) * R.y, 0, 1);
+      k = clamp(k * c.keep + j * c.jitter, 0, 1);
+      return mix(k, 1 - k, W.w);
+    };
+    const arrive = (k: number, a: number) => (a >= 1 ? 1 : smoothstep(k * c.arriveAt, k * c.arriveAt + c.arriveW, a));
+    const glow = (g: number, k: number, a: number) => {
+      const ar = arrive(k, a);
+      if (W.z <= 0) return g * ar;
+      const d = c.start + W.z * k;
+      return smoothstep(d, d + c.ramp, g) * g * ar;
+    };
+    return { jit, rank, arrive, glow };
+  }
+
+  it("pins the shader's literal constants to the TS exports", () => {
+    const c = glslConstants(LAMP_WAVE_GLSL);
+    expect(c).toMatchObject({
+      tower: TOWER_BAND, outerBase: TOWER_BAND, outerSpan: 1 - TOWER_BAND, keep: 0.96, jitter: 0.04,
+      arriveAt: 1 - LAMP_ARRIVE_WIDTH, arriveW: LAMP_ARRIVE_WIDTH, start: LAMP_WAVE_START, ramp: LAMP_RAMP,
+      hashScale: 2, hashX: 12.9898, hashZ: 78.233, hashK: 43758.5453,
+    });
+    expect(GOLDEN.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it("evaluates the golden table identically on the CPU twins and the parsed GLSL (≤ 1e-5)", () => {
+    const saved = { w: lampWaveUniforms.uLampWave.value.clone(), r: lampWaveUniforms.uLampWaveR.value.clone() };
+    const ref = glslReference(glslConstants(LAMP_WAVE_GLSL));
+    try {
+      for (const [name, x, y, z, fromEdge, g, a, jitter, rank, arrive, glow] of GOLDEN) {
+        const p = { ...V3, fromEdge };
+        setLampWave(p);
+        const j = lampJitter(x, z), k = lampRank(x, y, z, j, p);
+        // the CPU twins
+        expect(j, `${name} jitter`).toBeCloseTo(jitter, 5);
+        expect(k, `${name} rank`).toBeCloseTo(rank, 5);
+        expect(lampArrive(k, a), `${name} arrive`).toBeCloseTo(arrive, 5);
+        expect(lampGlow(g, k, p.spread, a), `${name} glow`).toBeCloseTo(glow, 5);
+        // the shader, constant for constant, through its packed uniforms
+        expect(ref.jit(x, z), `${name} glsl jitter`).toBeCloseTo(jitter, 5);
+        expect(ref.rank(x, y, z, ref.jit(x, z)), `${name} glsl rank`).toBeCloseTo(rank, 5);
+        expect(ref.arrive(rank, a), `${name} glsl arrive`).toBeCloseTo(arrive, 5);
+        expect(ref.glow(g, rank, a), `${name} glsl glow`).toBeCloseTo(glow, 5);
+      }
+    } finally {
+      lampWaveUniforms.uLampWave.value.copy(saved.w);
+      lampWaveUniforms.uLampWaveR.value.copy(saved.r);
+    }
+  });
+
+  it("ranks the Pharos tower (inside rMin) top-down within TOWER_BAND ahead of the town; a hash moves a rank ≤ JITTER", () => {
+    const keep = 1 - 0.04;
+    // pre-jitter: the lantern gallery, the drum and the battered tier-1 corner (half 12 → r 17) all rank in [0, TOWER_BAND]
+    for (const [x, y, z] of [[-108, 26 + 84.2, -86], [-100, 70, -86], [-96, 34, -74]]) {
+      expect(lampRank(x, y, z, 0, V3)).toBeLessThanOrEqual(TOWER_BAND * keep + 1e-12);
+    }
+    expect(lampRank(-108, 110, -86, 0, V3)).toBeLessThan(lampRank(-108, 34, -86, 0, V3));
+    expect(lampRank(-108, 34, -86, 0, V3)).toBeLessThanOrEqual(lampRank(-108 + 21, 3, -86, 0, V3));
+    for (const [x, y, z] of GOLDEN.map((g) => [g[1], g[2], g[3]])) {
+      expect(Math.abs(lampRank(x, y, z, 1, V3) - lampRank(x, y, z, 0, V3))).toBeLessThanOrEqual(0.04 + 1e-12);
     }
   });
 });

@@ -74,3 +74,67 @@ describe("Decision #8: one synchronized strike on the woodblock press", () => {
     expect(WOODBLOCK_BOLT_K_MAX * 3.4).toBeLessThan(6);
   });
 });
+
+describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
+  /** General flashes (a rise then a fall of at least `delta` of the full flash), as onset times (s). */
+  function flashes(series: number[], dt: number, delta = 0.1): number[] {
+    const out: number[] = [];
+    let high = false, lo = series[0] ?? 0, hi = lo;
+    series.forEach((v, i) => {
+      if (!high) { lo = Math.min(lo, v); if (v - lo >= delta) { out.push(i * dt); high = true; hi = v; } }
+      else { hi = Math.max(hi, v); if (hi - v >= delta) { high = false; lo = v; } }
+    });
+    return out;
+  }
+  const maxInAnySecond = (t: number[]) => t.reduce((m, a, i) => Math.max(m, t.filter((b, j) => j >= i && b - a < 1).length), 0);
+  const frame = (dt: number, o: Partial<LightningFrame> = {}): LightningFrame => ({
+    dt, rate: 7.5, strikeKm: [2.5, 9], suppressed: false, camera: new THREE.PerspectiveCamera(), horizon: 1500,
+    halfFovDeg: 25, bandTopDeg: 5, fwdAz: 0, night: 1, avoidTh: -8, woodblock: true, ...o,
+  });
+
+  it("never flashes more than three (by design two) times in any sliding second at DANGER, at any frame rate", () => {
+    for (const fps of [30, 60, 144]) for (const o of [{}, { rate: 60 }, { backlightTh: 2 }, { night: 0 }] as Partial<LightningFrame>[]) {
+      const l = new Lightning();
+      l.forced = true;
+      const dt = 1 / fps, series: number[] = [];
+      for (let i = 0; i < fps * 240; i++) { l.update(frame(dt, o)); series.push(l.flash); }
+      const t = flashes(series, dt);
+      expect(t.length, `${fps} fps ${JSON.stringify(o)}`).toBeGreaterThan(10);
+      expect(maxInAnySecond(t), `${fps} fps ${JSON.stringify(o)}`).toBeLessThanOrEqual(2);
+      // strikes keep their floor: a new main stroke at least 3.5 s after the last
+      const strikes = t.filter((a, i) => i === 0 || a - t[i - 1] > 0.5);
+      for (let i = 1; i < strikes.length; i++) expect(strikes[i] - strikes[i - 1]).toBeGreaterThanOrEqual(3.4);
+      l.dispose();
+    }
+  });
+
+  it("bounds the flash under DANGER (never past 1) and prints none under reduced motion", () => {
+    const l = new Lightning();
+    l.forced = true;
+    let peak = 0;
+    for (let i = 0; i < 60 * 120; i++) { l.update(frame(1 / 60)); peak = Math.max(peak, l.flash); expect(l.flash).toBeGreaterThanOrEqual(0); }
+    expect(peak).toBeGreaterThan(0.3);
+    expect(peak).toBeLessThanOrEqual(1);
+    const r = new Lightning();
+    r.forced = true;
+    for (let i = 0; i < 60 * 120; i++) {
+      r.update(frame(1 / 60, { suppressed: true, rate: 60 }));
+      expect(r.flash).toBe(0);
+      expect(r.mesh.visible).toBe(false);
+    }
+    // reduced motion arriving mid-strike: no new flash starts and the afterglow only decays
+    l.strikeNow();
+    l.update(frame(1 / 60));
+    let last = l.flash;
+    const series: number[] = [];
+    for (let i = 0; i < 60 * 30; i++) {
+      l.update(frame(1 / 60, { suppressed: true, rate: 60 }));
+      expect(l.flash).toBeLessThanOrEqual(last + 1e-12);
+      last = l.flash;
+      series.push(l.flash);
+    }
+    expect(flashes(series, 1 / 60)).toEqual([]);
+    expect(last).toBeLessThan(1e-6);
+    l.dispose(); r.dispose();
+  });
+});

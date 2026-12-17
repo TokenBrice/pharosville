@@ -6,13 +6,16 @@ setback eave over a Bengara-ochre timber bracket gallery (an eave, never a pagod
 between). Built for the woodblock press: big clean planes, crisp creases and deep undercuts, no micro-facets.
 
     plinth    0..8 m    46 m battered ashlar bastion on a two-step krepis, crenellated parapet, four projecting
-                        corner turrets carrying stone tripod braziers (brazier_0..3, courtyard_embers), a 20-step
-                        grand stair up the front (causeway_gate at its foot) through a pylon gate onto the deck
-    tier 1    8..48 m   battered square 24 -> 18 m: alternating quoins, two string courses, deeply recessed lancets,
-                        lancet portal (door); stone cornice + Bengara bracket gallery + square slate eave (47..50 m,
-                        apothem 13.95: a bold upturned woodblock flare with a warm #FFE7AB ridge trim)
-    tier 2    50..76 m  octagonal drum (circumradius 8.4 -> 8.0): corner ribs, string course, two lancet rows;
-                        stone cornice + Bengara bracket gallery + octagonal slate eave (75..78 m, 4 m reach, trimmed)
+                        corner turrets carrying stone tripod braziers (brazier_0..3, courtyard_embers) and bronze
+                        pigna (pine-cone) finials on their outer merlons, a 20-step grand stair up the front
+                        (causeway_gate at its foot) through a pylon gate (a blind round arch sunk in each pier's face)
+    tier 1    8..48 m   battered square 24 -> 18 m: alternating quoins, two string courses with chamfered bed
+                        mouldings, deeply recessed lancets, lancet portal (door); stone cornice + a 1.35 m Bengara
+                        bracket collar + square slate eave (47..50 m, apothem 13.95: a bold upturned woodblock flare,
+                        a warm #FFE7AB ridge trim and a 0.72 m fascia ending in a gilt drip-fillet)
+    tier 2    50..76 m  octagonal drum (circumradius 8.4 -> 8.0): quoined corner ribs, string course, two lancet
+                        rows; stone cornice + 1.35 m Bengara bracket collar + octagonal slate eave (75..78 m, 4 m
+                        reach, trimmed, 0.72 m fascia with its gilt drip-fillet)
     tier 3    78..94 m  cylindrical tholos: lancet podium (78..85), gallery floor + parapet at Z_GAL 85.0, eight
                         fluted limestone columns at r 5.4 framing the fire, brazier and turning bronze mirror
     cupola    94..101 m slate eave collar, a dark vent ring (smoke_emitter 96.35 m sits in it), ribbed slate dome
@@ -24,8 +27,15 @@ Runtime contract (export.py contract(), scripts/harbour/check-civic-contract.mjs
 lantern 88.2, mirror 87.4 (no tilt), fire_emitter 87.55, smoke_emitter 96.35, Z_GAL 85.0, statue top 108.225.
 Blender units = metres, Z up, origin = the plinth centre at krepis foot, FRONT (door, stair) = -Y.
 Every hb_opaque colour sits outside the One Scarlet alarm band (woodblock-palette.ts isAlarmScarlet()).
+
+AO border quads (pharos_bake.py): every setback joint (krepis, bastion foot, courtyard deck at the socle and the
+parapet, the socle steps, each tier's foot, the gallery floor, the stair's treads) is laid as a strip <= 1.5 m wide
+whose corners carry a weight (MB paint, _PAINT = 1 + w): the bake darkens the joint corner at full strength and fades
+to the authored colour at the strip's far edge, so the AO grounds each step without bleeding up the sunlit planes. A
+border corner that would sit inside a neighbouring solid (a turret, a pylon, a rib) gets weight 0, never black AO.
 """
 import math
+from contextlib import contextmanager
 from mathutils import Vector
 from hb_lib import MB, box, box2, rod, lin, to_object, empty
 import pharos_geo as v1
@@ -46,8 +56,8 @@ HEX3 = {
     # metals: gilt ribs, finial gilt (tuned to classify as gilt in metal.ts), highlight, bronze
     'gilt_rib': '#C9A056', 'gilt': '#D9AB4A', 'gilt_hi': '#FFE7AB', 'gilt_deep': '#A77D38',
     'bronze': '#8A6234', 'bronze_dark': '#4A3826',
-    # non-opaque materials (the runtime swaps them by name)
-    'coal': '#2A1F1A', 'ember': '#FFB04A', 'mirror': '#E2B060',
+    # non-opaque materials (the runtime swaps them by name; the ember sits at H >= 36 deg like every other pigment)
+    'coal': '#2A1F1A', 'ember': '#FFBC4A', 'mirror': '#E2B060',
 }
 C = {k: lin(v) for k, v in HEX3.items()}
 
@@ -64,10 +74,17 @@ STAIR_Y0 = STAIR_Y1 - STAIR_N * STAIR_RUN          # -33.2: the causeway meets t
 
 T1_Z0, T1_Z1 = 8.0, 48.0
 T1_H0, T1_H1 = 12.0, 9.0
-T1_WALL_TOP = 46.6
+T1_WALL_TOP = 46.1                                 # v3.2: was 46.6, the cornice steps down for the 1.35 m collar
+T1_COLLAR = (46.75, 48.1)                          # Bengara bracket collar (v3.1: 47.25..48.1, 0.85 m)
 T1_STRINGS = (21.0, 34.0)
-T2_Z0, T2_Z1, T2_WALL_TOP = 50.0, 76.0, 75.0
+T2_Z0, T2_Z1, T2_WALL_TOP = 50.0, 76.0, 74.45      # v3.2: wall top was 75.0
+T2_BATTER_TOP = 75.0                               # the drum's batter keeps its v3.1 run (the lancets stay put)
+T2_COLLAR = (74.95, 76.3)                          # (v3.1: 75.5..76.3, 0.8 m)
 T2_R0, T2_R1 = 8.4, 8.0                            # octagon circumradius
+FASCIA = 0.72                                      # setback eave fascia depth (v3.1: 0.55 / 0.48)
+FILLET = (0.12, 0.07)                              # gilt drip-fillet at the fascia's foot: height, projection
+COLLAR_PROUD = 0.2                                 # the collar band stands this far proud of the wall top
+AO_H = 1.2                                         # AO border band height / width at a joint (<= 1.5 m)
 # setback eaves: v3.0 projected 3.6 m (tier 1, to apothem 12.7) and 3.0 m (tier 2) past the cornice; v3.1 reaches
 # ~30-35 % further so the three-stage silhouette steps read at the 410 m Passage and the 1,280 m Atlas
 T1_EAVE_OUT, T1_GAL_OUT = 13.95, 12.6              # apothems of the tier-1 eave fascia / bracket heads
@@ -88,7 +105,7 @@ def h1(z):
 
 
 def r2(z):
-    return T2_R0 + (T2_R1 - T2_R0) * (z - T2_Z0) / (T2_WALL_TOP - T2_Z0)
+    return T2_R0 + (T2_R1 - T2_R0) * (z - T2_Z0) / (T2_BATTER_TOP - T2_Z0)
 
 
 def bas_h(z):
@@ -130,11 +147,130 @@ def lathe(S, prof, col, pat=PT['plain'], segs=16, smooth=False, cx=0.0, cy=0.0, 
             S.face((rings[i][k], rings[i][k2], rings[i + 1][k2], rings[i + 1][k]), c, pat, smooth=smooth)
 
 
+# ------------------------------------------------------------------ AO border quads, oriented faces
+def _key(p):
+    return (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+
+
+def oface(S, pts, col, pat=PT['plain'], nrm=None, ws=None):
+    """A face on its own vertices, wound so its normal points along nrm (when given). ws: per-corner AO border
+    weights in [0, 1] (_PAINT = 1 + w; pharos_bake.bake_ao bakes the face whatever its size and fades the shade to
+    the authored colour where w = 0)."""
+    pts, ws = [Vector(p) for p in pts], (list(ws) if ws is not None else None)
+    keep = [i for i in range(len(pts)) if (pts[i] - pts[i - 1]).length > 1e-5]      # mitred ends: drop repeats
+    pts, ws = [pts[i] for i in keep], ([ws[i] for i in keep] if ws is not None else None)
+    if len(pts) < 3:
+        return
+    if nrm is not None:
+        n = Vector((0.0, 0.0, 0.0))
+        for i, p in enumerate(pts):
+            q = pts[(i + 1) % len(pts)]
+            n += Vector(((p.y - q.y) * (p.z + q.z), (p.z - q.z) * (p.x + q.x), (p.x - q.x) * (p.y + q.y)))
+        if n.dot(Vector(nrm)) < 0:
+            pts = pts[::-1]
+            ws = ws[::-1] if ws else ws
+    ids = [S.vert(tuple(p)) for p in pts]
+    paint = None
+    if ws is not None:
+        wm = {_key(p): 1.0 + max(0.0, min(1.0, w)) for p, w in zip(pts, ws)}
+        paint = lambda v: wm[_key(v)]
+    S.face(ids, col, pat, paint=paint)
+
+
+@contextmanager
+def ao_by_z(S, z0, h, w=1.0):
+    """Faces built inside are AO border faces weighted by height: w at z0 (the joint), 0 from z0 + h up."""
+    S.paint = lambda v: 1.0 + w * max(0.0, min(1.0, 1.0 - (v.z - z0) / h))
+    try:
+        yield
+    finally:
+        S.paint = 0.0
+
+
+def _pieces(lo0, hi0, lo1, hi1, seg):
+    """Split the interval [lo0, hi0] (at one edge) / [lo1, hi1] (at the other) into <= seg pieces."""
+    n = max(1, math.ceil(max(hi0 - lo0, hi1 - lo1) / seg - 1e-6)) if seg else 1
+    for j in range(n):
+        yield (lo0 + (hi0 - lo0) * j / n, lo0 + (hi0 - lo0) * (j + 1) / n,
+               lo1 + (hi1 - lo1) * j / n, lo1 + (hi1 - lo1) * (j + 1) / n)
+
+
+def hring(S, n, z, a_in, a_out, col, pat=PT['plain'], w_in=1.0, w_out=0.0, spans=None, seg=None, mask=None, ao=True):
+    """A level ring on a regular n-gon (faces centred on TAU*k/n, like ngf) between apothems a_in..a_out at z: a
+    tread, a deck strip. As AO border quads (ao) the corners at a_in weigh w_in and those at a_out w_out, 0 where
+    mask(dv, u, a) is False. spans(dv) -> [(u0, u1)] intervals along the side (u along the side's tangent; default
+    the whole side, mitred at the corners), each cut into pieces <= seg m."""
+    tn = math.tan(math.pi / n)
+    for k in range(n):
+        a = TAU * k / n
+        dv = Vector((math.cos(a), math.sin(a), 0)); tv = Vector((-math.sin(a), math.cos(a), 0))
+        P = lambda u, r: dv * r + tv * u + Vector((0, 0, z))
+        sp = spans(dv) if spans else None
+        for u0, u1 in (sp if sp is not None else [(-1e9, 1e9)]):
+            lo0, hi0, lo1, hi1 = max(u0, -a_in * tn), min(u1, a_in * tn), max(u0, -a_out * tn), min(u1, a_out * tn)
+            if hi0 - lo0 < 1e-4 and hi1 - lo1 < 1e-4:
+                continue
+            for i0, i1, o0, o1 in _pieces(lo0, max(hi0, lo0), lo1, max(hi1, lo1), seg):
+                pts = [P(i0, a_in), P(i1, a_in), P(o1, a_out), P(o0, a_out)]
+                ws = None
+                if ao:
+                    ws = [w if mask is None or mask(dv, u, r) else 0.0
+                          for w, u, r in ((w_in, i0, a_in), (w_in, i1, a_in), (w_out, o1, a_out), (w_out, o0, a_out))]
+                oface(S, pts, col, pat, nrm=(0, 0, 1), ws=ws)
+
+
+def vband(S, pt, z0, z1, col, pat=PT['ashlar'], w0=1.0, w1=0.0, spans=((-1e9, 1e9),), seg=6.0, mask=None,
+          inward=False):
+    """A wall strip z0..z1 on the plane pt(u, z, e) (e outward; see wall()) laid as AO border quads: weight w0 at z0,
+    w1 at z1, 0 where mask(u) is False; spans = [(u0, u1)] intervals, each cut into pieces <= seg m. inward: the
+    face looks the other way (a parapet's courtyard face)."""
+    for u0, u1 in spans:
+        for a0, b0, a1, b1 in _pieces(u0, u1, u0, u1, seg):
+            pts = [pt(a0, z0, 0), pt(b0, z0, 0), pt(b1, z1, 0), pt(a1, z1, 0)]
+            ws = [w0 if mask is None or mask(u) else 0.0 for u in (a0, b0)] + \
+                 [w1 if mask is None or mask(u) else 0.0 for u in (b1, a1)]
+            if inward:
+                pts, ws = pts[::-1], ws[::-1]
+            oface(S, pts, col, pat, ws=ws)
+
+
+def soffit_fn(n, z_out, a_out, lift, thick, z_sof, a_sof, m, ext, flare):
+    """The height of an eave()'s soffit at tangential offset u (from a face's centre) and apothem a: the plane from
+    the gallery top (z_sof at a_sof) down/out to the fascia foot, following the corner upsweep (piecewise linear over
+    the eave's m samples per side, as eave() lays it), so the bracket arms meet it cleanly."""
+    tn = math.tan(math.pi / n)
+
+    def w_at(s):
+        x = min(max(s, 0.0), 1.0) * m
+        j = min(int(x), m - 1)
+        w0, w1 = abs(2 * j / m - 1) ** flare, abs(2 * (j + 1) / m - 1) ** flare
+        return w0 + (w1 - w0) * (x - j)
+
+    def z(u, a):
+        w = w_at(0.5 + u / (2 * a * tn))
+        zb = z_out + lift * w - thick * (1 - 0.3 * w)
+        return z_sof + (zb - z_sof) * (a - a_sof) / (a_out * (1 + ext * w) - a_sof)
+    return z
+
+
+def bed(S, n, z0, a0, z1, a1):
+    """A chamfered bed moulding under a string course on a regular n-gon: a sloped ring from the wall (apothem a0
+    at z0) out to the course's lower outer edge (a1 at z1), facing down and out."""
+    kc, rot = 1.0 / math.cos(math.pi / n), math.pi / n
+    for k in range(n):
+        p = [Vector((a * kc * math.cos(rot + TAU * j / n), a * kc * math.sin(rot + TAU * j / n), z))
+             for j, a, z in ((k, a0, z0), (k + 1, a0, z0), (k + 1, a1, z1), (k, a1, z1))]
+        mid = (p[0] + p[1]) / 2
+        oface(S, p, C['lime_mid'], PT['plain'], nrm=Vector((mid.x, mid.y, 0)).normalized() - Vector((0, 0, 1)))
+
+
 # ------------------------------------------------------------------ walls, lancets, eaves
-def wall(S, pt, half, z0, z1, holes, col, pat=PT['ashlar']):
+def wall(S, pt, half, z0, z1, holes, col, pat=PT['ashlar'], border=None):
     """A planar wall face u in [-half(z), half(z)] x z0..z1 described by pt(u, z, e), with rectangular holes
-    (uc, hw, za, zb) cut out. col may be a function of the band's bottom z."""
-    cuts = sorted({z0, z1, *[h[2] for h in holes], *[h[3] for h in holes]})
+    (uc, hw, za, zb) cut out. col may be a function of the band's bottom z. border = (h, w, seg, ucuts, mask): the
+    foot z0..z0+h is laid as AO border quads (weight w at z0, 0 at z0 + h), cut at the u values ucuts and into
+    pieces <= seg m, a corner weighing 0 where mask(u) is False (buried in a rib)."""
+    cuts = sorted({z0, z1, *[h[2] for h in holes], *[h[3] for h in holes], *([z0 + border[0]] if border else [])})
     for za, zb in zip(cuts, cuts[1:]):
         act = sorted((h for h in holes if h[2] <= za + 1e-6 and zb <= h[3] + 1e-6), key=lambda h: h[0])
         edges = [(-half(za), -half(zb))]
@@ -145,7 +281,20 @@ def wall(S, pt, half, z0, z1, holes, col, pat=PT['ashlar']):
         c = col(za) if callable(col) else col
         for i in range(0, len(edges), 2):
             (ua0, ua1), (ub0, ub1) = edges[i], edges[i + 1]
-            if ub0 - ua0 > 1e-4:
+            if ub0 - ua0 <= 1e-4:
+                continue
+            if border and zb <= z0 + border[0] + 1e-6:
+                h, w, seg, ucuts, mask = border
+                wz = lambda z: w * max(0.0, min(1.0, 1.0 - (z - z0) / h))
+                ks = [ua0] + sorted(u for u in (ucuts or ()) if ua0 + 1e-3 < u < ub0 - 1e-3) + [ub0]
+                f0 = lambda u: (u - ua0) / (ub0 - ua0)                   # the same split at the band's top edge
+                for p0, p1 in zip(ks, ks[1:]):
+                    q0, q1 = ua1 + (ub1 - ua1) * f0(p0), ua1 + (ub1 - ua1) * f0(p1)
+                    for a0, b0, a1, b1 in _pieces(p0, p1, q0, q1, seg):
+                        m = lambda u: 1.0 if mask is None or mask(u) else 0.0
+                        oface(S, [pt(a0, za, 0), pt(b0, za, 0), pt(b1, zb, 0), pt(a1, zb, 0)], c, pat,
+                              ws=[wz(za) * m(a0), wz(za) * m(b0), wz(zb) * m(b1), wz(zb) * m(a1)])
+            else:
                 quad(S, pt(ua0, za, 0), pt(ub0, za, 0), pt(ub1, zb, 0), pt(ua1, zb, 0), c, pat)
 
 
@@ -185,14 +334,15 @@ def lancet(S, W, pt, uc, hw, z0, zs, peak, depth, rng, sill=True, pane=True, bac
 
 
 def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.07, ridges=True, tips=True,
-         trim=0.0, flare=3.0):
+         trim=0.0, flare=3.0, fillet=None):
     """A dark-slate setback eave on a regular n-gon (apothems a_*): a pitched slate skirt from the wall (z_in) down to
     a fascia (z_out) whose corners sweep up by `lift` and out by `ext` (the woodblock upturn; `flare` is the sweep's
     exponent - lower spreads the lift further along each side), a dark fascia, a flat soffit back to the bracket
     gallery (z_sof, a_sof), raised hip ridges on every corner and small gilt tips. trim > 0 runs a crisp warm
     #FFE7AB ridge strip along the whole eave edge: a band `trim` deep down the fascia's face (at most 60 % of it) and
     a ~2.5 x trim drip-edge band on the skirt's lip, so the silhouette step reads (>= 2 px at the 410 m Passage)
-    against both an apricot dusk and a starry night."""
+    against both an apricot dusk and a starry night. fillet = (height, projection) ends the fascia in a narrow
+    gilt drip-fillet: a #FFE7AB catch-line on its top edge, a gilt (#D9AB4A, metal) face, a gilt-shadow drip."""
     kc = 1.0 / math.cos(math.pi / n)
     rot = math.pi / n
 
@@ -222,16 +372,31 @@ def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.0
             po, pi_ = S.v[outs[i]], S.v[ins[i]]
             mids.append(S.vert((po.x, po.y, po.z - min(trim, thick * 0.6))))
             lips.append(S.vert(tuple(po.lerp(pi_, min(0.35, 2.5 * trim / max((po - pi_).length, 1e-3))))))
+    foot = bots
+    if fillet:
+        # the fillet: its top edge on the fascia (fts), its catch-line edge (fos) and drip (fbs) proud by fillet[1]
+        fts, fos, fbs = [], [], []
+        for i in range(N):
+            pb = S.v[bots[i]]
+            r = Vector((pb.x, pb.y, 0.0)).normalized() * fillet[1]
+            fts.append(S.vert((pb.x, pb.y, pb.z + fillet[0])))
+            fos.append(S.vert((pb.x + r.x, pb.y + r.y, pb.z + fillet[0])))
+            fbs.append(S.vert((pb.x + r.x, pb.y + r.y, pb.z)))
+        foot = fts
     for i in range(N):
         i2 = (i + 1) % N
+        if fillet:
+            S.face((fts[i], fos[i], fos[i2], fts[i2]), C['eave_trim'], PT['plain'])        # catch-line (up)
+            S.face((fbs[i], fbs[i2], fos[i2], fos[i]), C['gilt'], PT['metal'])             # gilt face (out)
+            S.face((bots[i], bots[i2], fbs[i2], fbs[i]), C['gilt_deep'], PT['metal'])      # drip (down)
         if trim > 0.0:
             S.face((lips[i], lips[i2], ins[i2], ins[i]), C['slate'], PT['slate'])
             S.face((outs[i], outs[i2], lips[i2], lips[i]), C['eave_trim'], PT['plain'])
             S.face((mids[i], mids[i2], outs[i2], outs[i]), C['eave_trim'], PT['plain'])
-            S.face((bots[i], bots[i2], mids[i2], mids[i]), C['slate_dark'], PT['plain'])
+            S.face((foot[i], foot[i2], mids[i2], mids[i]), C['slate_dark'], PT['plain'])
         else:
             S.face((outs[i], outs[i2], ins[i2], ins[i]), C['slate'], PT['slate'])
-            S.face((bots[i], bots[i2], outs[i2], outs[i]), C['slate_dark'], PT['plain'])
+            S.face((foot[i], foot[i2], outs[i2], outs[i]), C['slate_dark'], PT['plain'])
         S.face((sofs[i], sofs[i2], bots[i2], bots[i]), C['slate_dark'], PT['plain'])
     for k in range(n):
         i = k * m
@@ -246,52 +411,118 @@ def eave(S, n, z_in, a_in, z_out, a_out, lift, thick, z_sof, a_sof, m=4, ext=0.0
                          cx=p1.x + d.x * 0.05, cy=p1.y + d.y * 0.05, top=False)
 
 
-def bracket_gallery(S, n, z0, z1, a_wall, a_band, a_out, per_side, half_fn):
-    """Bengara red-ochre timber frieze band (z0..z1) over a deep Bengara shadow course, with stepped corbel brackets
-    (dark lower block, lacquered upper arm) carrying the eave soffit at z1."""
+def bracket_gallery(S, n, z0, z1, a_band, a_out, per_side, half, soffit):
+    """The Bengara bracket collar (z0..z1) under a setback eave: a red-ochre timber frieze band over a deep Bengara
+    shadow course, with stepped corbel brackets (a dark lower block, a lacquered upper arm) whose arms rise to meet
+    the eave soffit cleanly (soffit(u, a) -> z: its plane, upswept toward the corners)."""
     zd = z0 + 0.3 * (z1 - z0)
     ngf(S, n, z0, zd, a_band, a_band, C['bengara_deep'], PT['boards'], top=False)
     ngf(S, n, zd, z1, a_band, a_band, C['bengara'], PT['boards'], top=False)
     zm = z0 + 0.45 * (z1 - z0)
+    mid = a_band + (a_out - a_band) * 0.3
     for k in range(n):
         a = TAU * k / n
         dv = Vector((math.cos(a), math.sin(a), 0)); tv = Vector((-math.sin(a), math.cos(a), 0))
         ax = (-tv, dv, Vector((0, 0, 1)))
-        half = half_fn - 0.6
         for i in range(per_side):
             u = -half + (2 * half) * (i + 0.5) / per_side
-            mid = a_band + (a_out - a_band) * 0.3
             box(S, dv * (a_band + (mid - a_band) / 2 + 0.05) + tv * u + Vector((0, 0, (z0 + zm) / 2 + 0.1)),
                 (0.42, mid - a_band + 0.1, zm - z0 - 0.1), C['bengara_dark'], PT['boards'], axes=ax, skip=('-y',))
-            box(S, dv * (a_band + (a_out - a_band) / 2) + tv * u + Vector((0, 0, (zm + z1) / 2)),
-                (0.46, a_out - a_band, z1 - zm), C['bengara'], PT['boards'], axes=ax, skip=('-y', '+z'))
+            # the upper arm: from the band out to a_out, its top on the soffit (+2 cm into it: no sliver of sky)
+            P = lambda s, r, top: dv * r + tv * (u + 0.23 * s) + Vector((0, 0, soffit(u + 0.23 * s, r) + 0.02 if top else zm))
+            c = C['bengara']
+            oface(S, [P(-1, a_out, 0), P(1, a_out, 0), P(1, a_out, 1), P(-1, a_out, 1)], c, PT['boards'], nrm=dv)
+            for s in (-1, 1):
+                oface(S, [P(s, a_band, 0), P(s, a_out, 0), P(s, a_out, 1), P(s, a_band, 1)], c, PT['boards'], nrm=tv * s)
+            oface(S, [P(-1, a_band, 0), P(1, a_band, 0), P(1, a_out, 0), P(-1, a_out, 0)], c, PT['boards'],
+                  nrm=(0, 0, -1))
+
+
+def pigna(S, x, y, z):
+    """A bronze pigna (pine-cone) finial, the Mediterranean crown of a pier: a dark bronze plinth, a cone of
+    hexagonal rings each turned half a facet so its zig-zag of up/down facets prints as overlapping scales (bronze lips over
+    dark bronze shadows), a gilt tip."""
+    ngon_frustum(S, 4, z, z + 0.14, 0.46, 0.42, C['bronze_dark'], PT['metal'], rot=math.pi / 4, cx=x, cy=y)
+    n, z0 = 6, z + 0.14
+    prof = [(0.2, 0.0), (0.44, 0.34), (0.36, 0.76), (0.15, 1.06)]
+    rings = [[S.vert((x + r * math.cos(TAU * (k + 0.5 * i) / n), y + r * math.sin(TAU * (k + 0.5 * i) / n), z0 + h))
+              for k in range(n)] for i, (r, h) in enumerate(prof)]
+    for a, b in zip(rings, rings[1:]):
+        for k in range(n):
+            k2 = (k + 1) % n
+            S.face((a[k], a[k2], b[k]), C['bronze'], PT['metal'])           # b[k] sits between a[k] and a[k + 1]
+            S.face((b[k], a[k2], b[k2]), C['bronze_dark'], PT['metal'])
+    tip = S.vert((x, y, z0 + 1.22))
+    for k in range(n):
+        S.face((rings[-1][k], rings[-1][(k + 1) % n], tip), C['gilt_rib'], PT['metal'])
 
 
 # ------------------------------------------------------------------ the fortress courtyard plinth
 def build_plinth(S, W, CE, rng):
     lit, lime, mid, shade, dark = C['lime_lit'], C['lime'], C['lime_mid'], C['lime_shade'], C['ashlar_dark']
-    for z0, z1, h in KREPIS:
-        sqf(S, z0, z1, h, h - 0.05, shade if z0 == 0 else mid, PT['ashlar'])
-    # battered bastion: dark rusticated base course, warm ashlar walls with two course bands, lit string course
-    sqf(S, BAS_Z0, BAS_Z0 + 0.9, BAS_H0 + 0.25, BAS_H0 + 0.2, dark, PT['ashlar'], top=True)
+    front = lambda dv: dv.y < -0.5
+    # what stands on the plinth's joints: the turrets (base course faces at +-18.55 m, walls at ~18.9 m), the gate
+    # pylons (|x| 5.1..8.9 m, the stair and its cheeks between). AO border corners inside them weigh 0.
+    TB, TW, PY = TUR_C - TUR_H0 - 0.25, TUR_C - TUR_H0 + 0.12 * (DECK - 1.9) / 6.4, 8.9
+    sides = lambda e, gate: (lambda dv: [(-e - 0.15, -e + 0.05), (-e + 0.05, -gate - 0.05), (-gate - 0.05, -gate + 0.25),
+                                         (gate - 0.25, gate + 0.05), (gate + 0.05, e - 0.05), (e - 0.05, e + 0.15)]
+                             if front(dv) else [(-e - 0.15, -e + 0.05), (-e + 0.05, e - 0.05), (e - 0.05, e + 0.15)])
+    clear = lambda e, gate: (lambda u, fr: abs(u) <= e - 0.02 and (not fr or abs(u) >= gate + 0.02))
+    # two-step krepis: the treads are AO borders against the next riser (the turrets' and the bastion's feet)
+    sqf(S, 0.0, 0.5, 25.6, 25.55, shade, PT['ashlar'], top=False)
+    hring(S, 4, 0.5, 25.0, 25.55, shade, PT['ashlar'])
+    with ao_by_z(S, 0.5, 0.5):
+        sqf(S, 0.5, 1.0, 25.0, 24.95, mid, PT['ashlar'], top=False)
+    hring(S, 4, 1.0, BAS_H0 + 0.25, 24.95, mid, PT['ashlar'], spans=sides(TB, PY), seg=12.5,
+          mask=lambda dv, u, r: clear(TB, PY)(u, front(dv)))
+    hring(S, 4, 1.0, BAS_H0 + 0.25, 24.95, mid, PT['ashlar'], spans=lambda dv: [(-PY + 0.25, PY - 0.25)] if front(dv) else [],
+          ao=False)                                                                    # under the stair and pylons
+    # battered bastion: dark rusticated base course (its foot an AO border between turrets and pylons), warm ashlar
+    # walls with two course bands, lit string course
+    for k in range(4):
+        d, t = face_frame(k)
+        pt = lambda u, z, e, d=d, t=t: d * (BAS_H0 + 0.25 - 0.05 * (z - BAS_Z0) / 0.9 + e) + t * u + Vector((0, 0, z))
+        dv = d
+        vband(S, pt, BAS_Z0, BAS_Z0 + 0.9, dark, PT['ashlar'], spans=sides(TB, PY)(dv), seg=12.5,
+              mask=lambda u, fr=front(dv): clear(TB, PY)(u, fr))
+    quad(S, (-BAS_H0 - 0.2, -BAS_H0 - 0.2, BAS_Z0 + 0.9), (BAS_H0 + 0.2, -BAS_H0 - 0.2, BAS_Z0 + 0.9),
+         (BAS_H0 + 0.2, BAS_H0 + 0.2, BAS_Z0 + 0.9), (-BAS_H0 - 0.2, BAS_H0 + 0.2, BAS_Z0 + 0.9), dark, PT['ashlar'])
     sqf(S, BAS_Z0 + 0.9, 3.6, bas_h(BAS_Z0 + 0.9), bas_h(3.6), mid, PT['ashlar'], top=False)
     sqf(S, 3.6, 3.85, bas_h(3.6) + 0.12, bas_h(3.85) + 0.12, lime, PT['plain'], top=True, bot=True)
     sqf(S, 3.85, 6.6, bas_h(3.85), bas_h(6.6), mid, PT['ashlar'], top=False)
     sqf(S, 6.6, DECK, bas_h(6.6) + 0.35, BAS_H1 + 0.35, lit, PT['plain'], top=False, bot=True)
-    # courtyard deck + processional paving
-    quad(S, (-BAS_H1 - 0.35, -BAS_H1 - 0.35, DECK), (BAS_H1 + 0.35, -BAS_H1 - 0.35, DECK),
-         (BAS_H1 + 0.35, BAS_H1 + 0.35, DECK), (-BAS_H1 - 0.35, BAS_H1 + 0.35, DECK), C['paving'], PT['cobble'])
-    for x0, y0, x1, y1 in ((-3.2, -BAS_H1, 3.2, -12.6), (-BAS_H1 + 1.0, -16.2, BAS_H1 - 1.0, -15.0),
-                           (-16.2, -BAS_H1 + 1.0, -15.0, BAS_H1 - 1.0), (15.0, -BAS_H1 + 1.0, 16.2, BAS_H1 - 1.0),
-                           (-BAS_H1 + 1.0, 15.0, BAS_H1 - 1.0, 16.2)):
+    # courtyard deck: AO borders at the tier-1 socle's foot and along the parapet's courtyard face (between the
+    # turrets and the gate pylons), plain paving between, the gate threshold, the ledge outside the parapet
+    pav, cob = C['paving'], PT['cobble']
+    SOC, PAR, PYD = T1_H0 + 0.95, BAS_H1 - 0.9, 8.7                  # socle foot, parapet face, pylon at the deck
+    hring(S, 4, DECK, SOC, SOC + AO_H, pav, cob, spans=lambda dv: [(-1e9, -3.2), (3.2, 1e9)] if front(dv) else None,
+          seg=6.0, mask=lambda dv, u, r: not front(dv) or abs(u) >= 3.25)       # (the processional band: |x| < 3.2)
+    hring(S, 4, DECK, SOC + AO_H, PAR - AO_H, pav, cob, ao=False)
+    hring(S, 4, DECK, PAR - AO_H, PAR - 0.01, pav, cob, w_in=0.0, w_out=0.85, spans=sides(TW, PYD), seg=13.0,
+          mask=lambda dv, u, r: clear(TW, PYD)(u, front(dv)))
+    g = PYD - 0.25
+    quad(S, (-g, -BAS_H1 - 0.35, DECK), (g, -BAS_H1 - 0.35, DECK), (g, -PAR + AO_H, DECK), (-g, -PAR + AO_H, DECK),
+         pav, cob)
+    hring(S, 4, DECK, BAS_H1, BAS_H1 + 0.35, pav, cob, ao=False,
+          spans=lambda dv: [(-1e9, -g), (g, 1e9)] if front(dv) else None)
+    # processional paving bands (stopping short of the parapet's AO border)
+    for x0, y0, x1, y1 in ((-3.2, -BAS_H1, 3.2, -12.6), (-PAR + AO_H + 0.05, -16.2, PAR - AO_H - 0.05, -15.0),
+                           (-16.2, -PAR + AO_H + 0.05, -15.0, PAR - AO_H - 0.05),
+                           (15.0, -PAR + AO_H + 0.05, 16.2, PAR - AO_H - 0.05),
+                           (-PAR + AO_H + 0.05, 15.0, PAR - AO_H - 0.05, 16.2)):
         box2(S, x0, y0, DECK, x1, y1, DECK + 0.06, C['paving_band'], PT['plain'], skip=('-z',))
-    # crenellated parapet (front split for the gate), coping and merlons
+    # crenellated parapet (front split for the gate): both faces AO borders at the deck, coping and merlons over
     th, pz1 = 0.9, DECK + 1.3
     o = BAS_H1
     runs = [((-o, -o, -8.0, -o + th)), ((8.0, -o, o, -o + th)), ((-o, o - th, o, o)),
             ((-o, -o + th, -o + th, o - th)), ((o - th, -o + th, o, o - th))]
+    for k in range(4):
+        d, t = face_frame(k)
+        for a, inward in ((o - th, True), (o, False)):
+            pt = lambda u, z, e, d=d, t=t, a=a: d * (a + e) + t * u + Vector((0, 0, z))
+            vband(S, pt, DECK, pz1, lime, PT['ashlar'], w0=0.85, spans=sides(TW, PYD)(d), seg=13.0,
+                  mask=lambda u, fr=k == 0: clear(TW, PYD)(u, fr), inward=inward)
     for x0, y0, x1, y1 in runs:
-        box2(S, x0, y0, DECK, x1, y1, pz1, lime, PT['ashlar'], skip=('-z',))
         box2(S, x0 - 0.15, y0 - 0.15, pz1, x1 + 0.15, y1 + 0.15, pz1 + 0.3, lit, PT['plain'])
     zc = pz1 + 0.3
     for x0, y0, x1, y1 in runs:
@@ -330,6 +561,8 @@ def build_plinth(S, W, CE, rng):
             for qy in (-1, 1):
                 mx, my = cx + qx * (TUR_H1 - 0.35), cy + qy * (TUR_H1 - 0.35)
                 box2(S, mx - 0.5, my - 0.5, TUR_Z1 + 0.15, mx + 0.5, my + 0.5, TUR_Z1 + 1.15, lime, PT['ashlar'], skip=('-z',))
+                if (qx, qy) == (sx, sy):
+                    pigna(S, mx, my, TUR_Z1 + 1.15)          # the bastion's outermost corners
         z = TUR_Z1 + 0.15
         # stone tripod brazier: octagonal socle, three splayed limestone legs, a dark bronze bowl, the coal bed
         # the socle stands on this turret's cap, under its tripod (not at the origin, buried in tier 1, which left the
@@ -353,15 +586,51 @@ def build_plinth(S, W, CE, rng):
     return braziers
 
 
+def blind_arch(S, pt, half, z0, z1, uc, hw, za, zs, depth, segs=6):
+    """A wall face (pt, half as wall()) from z0 to z1 with a blind round arch sunk `depth` into it: jambs from za,
+    the semicircular head springing at zs, a keyed voussoir crown. The recess (jambs, sill, intrados, back) is laid
+    as AO border faces (w 1): the bake shades it as a sculpted niche, whatever its size."""
+    zc = zs + hw
+    wall(S, pt, half, z0, z1, [(uc, hw, za, zc)], C['lime'], PT['ashlar'])
+    arc = [(uc + hw * math.cos(math.pi * j / segs), zs + hw * math.sin(math.pi * j / segs)) for j in range(segs + 1)]
+    out = pt(uc, za, 1.0) - pt(uc, za, 0.0)
+    for corner, js in (((uc + hw, zc), range(0, segs // 2)), ((uc - hw, zc), range(segs // 2, segs))):
+        for j in js:                                                            # the head's spandrels
+            oface(S, [pt(*arc[j], 0), pt(*arc[j + 1], 0), pt(*corner, 0)], C['lime'], PT['ashlar'], nrm=out)
+    one = lambda n: [1.0] * n
+    for j in range(segs):                                                       # intrados
+        (u0, v0), (u1, v1) = arc[j], arc[j + 1]
+        inward = pt(uc, zs, 0) - pt((u0 + u1) / 2, (v0 + v1) / 2, 0)
+        oface(S, [pt(u0, v0, 0), pt(u1, v1, 0), pt(u1, v1, -depth), pt(u0, v0, -depth)], C['reveal'], PT['plain'],
+              nrm=inward, ws=one(4))
+    for s in (-1, 1):                                                           # jambs
+        u = uc + s * hw
+        oface(S, [pt(u, za, 0), pt(u, za, -depth), pt(u, zs, -depth), pt(u, zs, 0)], C['reveal'], PT['plain'],
+              nrm=pt(uc, za, 0) - pt(u, za, 0), ws=one(4))
+    oface(S, [pt(uc - hw, za, 0), pt(uc + hw, za, 0), pt(uc + hw, za, -depth), pt(uc - hw, za, -depth)],
+          C['lime_lit'], PT['plain'], nrm=(0, 0, 1), ws=one(4))                 # sill
+    back = [pt(uc - hw, za, -depth), pt(uc + hw, za, -depth)] + [pt(u, v, -depth) for u, v in arc]
+    oface(S, back, C['lime_shade'], PT['ashlar'], nrm=out, ws=one(len(back)))
+    kc = pt(uc, zc + 0.3, 0.06)                                                 # keystone, proud of the face
+    box(S, kc, (0.5, 0.12, 0.7), C['lime_lit'], PT['plain'], axes=(Vector((1, 0, 0)), -out.normalized(), Vector((0, 0, 1))),
+        skip=('+y',))
+
+
 def build_stair_gate(S):
     """20-step grand stair from the causeway (y = STAIR_Y0, z = 0) to the deck, stepped cheek walls with newel
     pedestals, and a battered pylon gate with a cavetto cap over the threshold."""
     lit, lime, mid, dark = C['lime_lit'], C['lime'], C['lime_mid'], C['ashlar_dark']
     rise = DECK / STAIR_N
+    X = STAIR_W - 0.01                      # 1 cm shy of the cheek walls: no tread corner inside them
     for i in range(STAIR_N):
-        y0 = STAIR_Y0 + i * STAIR_RUN
-        box2(S, -STAIR_W, y0, i * rise, STAIR_W, STAIR_Y1 + 0.2, (i + 1) * rise,
-             lit if i % 2 == 0 else lime, PT['plain'], skip=('-z', '+y', '-x', '+x'))
+        # riser + tread, AO borders: each tread darkens toward the next riser's foot, each riser toward its tread
+        y0, z0, z1 = STAIR_Y0 + i * STAIR_RUN, i * rise, (i + 1) * rise
+        y1 = y0 + STAIR_RUN if i < STAIR_N - 1 else -BAS_H1 - 0.35          # the last tread meets the deck's edge
+        c, wr, wt = lit if i % 2 == 0 else lime, 0.8 if i else 0.0, 0.8 if i < STAIR_N - 1 else 0.0
+        oface(S, [(-X, y0, z0), (X, y0, z0), (X, y0, z1), (-X, y0, z1)], c, PT['plain'], nrm=(0, -1, 0),
+              ws=[wr, wr, 0.0, 0.0])
+        oface(S, [(-X, y0, z1), (X, y0, z1), (X, y1, z1), (-X, y1, z1)], c, PT['plain'], nrm=(0, 0, 1),
+              ws=[0.0, 0.0, wt, wt])
     # cheek walls: sloped prisms
     for sd in (-1, 1):
         xa, xb = sd * STAIR_W, sd * (STAIR_W + 1.2)
@@ -388,9 +657,13 @@ def build_stair_gate(S):
                                 (cx + hx - b, -BAS_H1 + hy - b, z), (cx - hx + b, -BAS_H1 + hy - b, z)]
         A = [S.vert(p) for p in corners(KREPIS[-1][1], -0.1)]
         B = [S.vert(p) for p in corners(12.4, 0.35)]
-        for k in range(4):
+        for k in range(1, 4):
             k2 = (k + 1) % 4
             S.face((A[k], A[k2], B[k2], B[k]), lime, PT['ashlar'])
+        # the pier's battered face to the causeway, a blind round arch sunk in it
+        b = lambda z: -0.1 + 0.45 * (z - KREPIS[-1][1]) / (12.4 - KREPIS[-1][1])
+        pt = lambda u, z, e: Vector((cx + u, -BAS_H1 - hy + b(z) - e, z))
+        blind_arch(S, pt, lambda z: hx - b(z), KREPIS[-1][1], 12.4, 0.0, 0.85, 2.3, 7.35, 0.42)
         # torus roll + cavetto cap
         c0 = B
         c1 = [S.vert(p) for p in corners(12.75, -0.35)]
@@ -408,9 +681,15 @@ def build_stair_gate(S):
 # ------------------------------------------------------------------ tier 1: battered square tower
 def tier1(S, W, rng):
     lit, lime, mid = C['lime_lit'], C['lime'], C['lime_mid']
-    # stepped socle on the deck
-    sqf(S, DECK, DECK + 0.5, T1_H0 + 0.95, T1_H0 + 0.95, mid, PT['ashlar'], top=True)
-    sqf(S, DECK + 0.5, T1_Z0, T1_H0 + 0.45, T1_H0 + 0.45, lime, PT['ashlar'], top=True)
+    # stepped socle on the deck: risers and treads AO borders down to the deck, the tower's foot on the top tread
+    QC = T1_H0 - 1.95                                  # the quoins' reach along a face from its corner (long block)
+    cut_q = lambda dv: [(-1e9, -QC), (-QC, QC), (QC, 1e9)]
+    with ao_by_z(S, DECK, 0.5):
+        sqf(S, DECK, DECK + 0.5, T1_H0 + 0.95, T1_H0 + 0.95, mid, PT['ashlar'], top=False)
+    hring(S, 4, DECK + 0.5, T1_H0 + 0.45, T1_H0 + 0.95, mid, PT['ashlar'], seg=13.0)
+    with ao_by_z(S, DECK + 0.5, 0.5):
+        sqf(S, DECK + 0.5, T1_Z0, T1_H0 + 0.45, T1_H0 + 0.45, lime, PT['ashlar'], top=False)
+    hring(S, 4, T1_Z0, T1_H0, T1_H0 + 0.45, lime, PT['ashlar'], spans=cut_q, seg=6.0)
     band = lambda z: C['lime_mid'] if z < T1_STRINGS[0] else C['lime'] if z < T1_STRINGS[1] else C['lime_lit']
     for k in range(4):
         pt = lambda u, z, e, k=k: (lambda d, t: d * (h1(z) + e) + t * u + Vector((0, 0, z)))(*face_frame(k))
@@ -422,7 +701,7 @@ def tier1(S, W, rng):
         wins += [(-3.4, 0.5, 24.5, 28.6 + 0.75, 'w'), (3.4, 0.5, 24.5, 28.6 + 0.75, 'w')]
         wins += [(-3.0, 0.45, 37.4, 41.6 + 0.7, 'w'), (0.0, 0.5, 37.0, 42.2 + 0.8, 'w'), (3.0, 0.45, 37.4, 41.6 + 0.7, 'w')]
         holes = [(uc, hw, z0, z1) for uc, hw, z0, z1, _ in wins]
-        wall(S, pt, h1, T1_Z0, T1_WALL_TOP, holes, band, PT['ashlar'])
+        wall(S, pt, h1, T1_Z0, T1_WALL_TOP, holes, band, PT['ashlar'], border=(AO_H, 1.0, 6.0, (-QC, QC), None))
         for uc, hw, z0, zt, kind in wins:
             if kind == 'door':
                 lancet(S, W, pt, uc, hw, z0, 13.2, 1.5, 1.5, rng, sill=False, pane=False, back_col=C['bengara'])
@@ -445,9 +724,10 @@ def tier1(S, W, rng):
             for i in range(2):
                 box2(S, -2.6 + i * 0.25, -h1(T1_Z0) - 1.6 + i * 0.6, DECK + 0.5 * i, 2.6 - i * 0.25,
                      -h1(T1_Z0) - 0.4, DECK + 0.5 * (i + 1), lit, PT['plain'], skip=('-z', '+y'))
-    # string courses following the batter
+    # string courses following the batter, each over a chamfered bed moulding (a crisp shadow line beneath)
     for zs in T1_STRINGS:
-        sqf(S, zs, zs + 0.45, h1(zs) + 0.42, h1(zs + 0.45) + 0.42, lit, PT['plain'], top=False, bot=True)
+        bed(S, 4, zs - 0.3, h1(zs - 0.3), zs, h1(zs) + 0.42)
+        sqf(S, zs, zs + 0.45, h1(zs) + 0.42, h1(zs + 0.45) + 0.42, lit, PT['plain'], top=False)
         sqf(S, zs + 0.45, zs + 0.65, h1(zs + 0.45) + 0.42, h1(zs + 0.65) + 0.05, lit, PT['plain'], top=True)
     # alternating long/short quoins on the four corners (the long block swaps faces every course)
     zq, i, Q = T1_Z0, 0, 0.36
@@ -462,23 +742,33 @@ def tier1(S, W, rng):
                 box(S, (sx * (hm + Q - Lx / 2), sy * (hm + Q / 2), zm), (Lx, Q, dz), col, PT['plain'])
                 box(S, (sx * (hm + Q / 2), sy * (hm - (Ly - Q) / 2), zm), (Q, Ly - Q, dz), col, PT['plain'])
         zq, i = z1, i + 1
-    # stone cornice, Bengara bracket gallery, the square slate setback eave
+    # stone cornice, the 1.35 m Bengara bracket collar, the square slate setback eave (0.72 m fascia, gilt fillet)
     hc = h1(T1_WALL_TOP)
+    z0, z1 = T1_COLLAR
     sqf(S, T1_WALL_TOP, T1_WALL_TOP + 0.3, hc + 0.2, hc + 0.55, lit, PT['plain'], top=False, bot=True)
-    sqf(S, T1_WALL_TOP + 0.3, 47.25, hc + 0.55, hc + 0.55, lit, PT['plain'], top=True)
-    bracket_gallery(S, 4, 47.25, 48.1, hc, hc + 0.1, T1_GAL_OUT, 7, hc + 0.1)
-    sqf(S, 48.1, 49.5, T1_H1 + 0.05, T1_H1 + 0.05, C['slate_dark'], PT['plain'], top=True)
-    eave(S, 4, 49.5, T1_H1 + 0.05, 48.45, T1_EAVE_OUT, 1.45, 0.55, 48.1, hc + 0.1, m=6, ext=0.1, trim=0.26, flare=2.4)
+    sqf(S, T1_WALL_TOP + 0.3, z0, hc + 0.55, hc + 0.55, lit, PT['plain'], top=True)
+    ab = hc + COLLAR_PROUD
+    ev = dict(z_out=48.45, a_out=T1_EAVE_OUT, lift=1.45, thick=FASCIA, z_sof=z1, a_sof=ab, m=6, ext=0.1, flare=2.4)
+    bracket_gallery(S, 4, z0, z1, ab, T1_GAL_OUT, 7, ab - 0.6, soffit_fn(4, **ev))
+    sqf(S, z1, 49.5, T1_H1 + 0.05, T1_H1 + 0.05, C['slate_dark'], PT['plain'], top=True)
+    eave(S, 4, 49.5, T1_H1 + 0.05, trim=0.26, fillet=FILLET, **ev)
 
 
 # ------------------------------------------------------------------ tier 2: the octagonal drum
 def tier2(S, W, rng):
     lit, lime = C['lime_lit'], C['lime']
     cos8, tan8 = math.cos(math.pi / 8), math.tan(math.pi / 8)
-    # plinth moulding (starts below the eave's inner edge so it seats into the slate)
-    ngf(S, 8, 49.2, 49.7, (T2_R0 + 0.6) * cos8, (T2_R0 + 0.6) * cos8, C['lime_mid'], PT['ashlar'], top=True)
-    ngf(S, 8, 49.7, T2_Z0, (T2_R0 + 0.3) * cos8, (T2_R0 + 0.3) * cos8, lit, PT['plain'], top=True)
     apo = lambda z: r2(z) * cos8
+    # plinth moulding (starts below the eave's inner edge so it seats into the slate); its tread, upper step and
+    # tread are AO borders down to the drum's foot. The corner ribs' base blocks stand on the top tread: their
+    # 0.7 m around each corner weighs 0 (no AO corner buried in a block).
+    rib = apo(T2_Z0) * tan8 - 0.75
+    ngf(S, 8, 49.2, 49.7, (T2_R0 + 0.6) * cos8, (T2_R0 + 0.6) * cos8, C['lime_mid'], PT['ashlar'], top=False)
+    hring(S, 8, 49.7, (T2_R0 + 0.3) * cos8, (T2_R0 + 0.6) * cos8, C['lime_mid'], PT['ashlar'])
+    with ao_by_z(S, 49.7, 0.3):
+        ngf(S, 8, 49.7, T2_Z0, (T2_R0 + 0.3) * cos8, (T2_R0 + 0.3) * cos8, lit, PT['plain'], top=False)
+    hring(S, 8, T2_Z0, apo(T2_Z0), (T2_R0 + 0.3) * cos8, lit, PT['plain'],
+          spans=lambda dv: [(-1e9, -rib), (-rib, rib), (rib, 1e9)], mask=lambda dv, u, r: abs(u) <= rib + 0.05)
     for k in range(8):
         a = TAU * k / 8
         dv = Vector((math.cos(a), math.sin(a), 0)); tv = Vector((-math.sin(a), math.cos(a), 0))
@@ -486,32 +776,46 @@ def tier2(S, W, rng):
         half = lambda z: apo(z) * tan8
         wins = [(0.0, 0.48, 54.0, 59.2 + 0.75), (0.0, 0.42, 66.0, 70.4 + 0.65)]
         band = lambda z: C['lime'] if z < 62.5 else C['lime_lit']
-        wall(S, pt, half, T2_Z0, T2_WALL_TOP, wins, band, PT['ashlar'])
+        wall(S, pt, half, T2_Z0, T2_WALL_TOP, wins, band, PT['ashlar'],
+             border=(AO_H, 1.0, None, (-rib, rib), lambda u: abs(u) <= rib + 0.05))
         for uc, hw, z0, zt in wins:
             peak = 0.75 if hw > 0.45 else 0.65
             lancet(S, W, pt, uc, hw, z0, zt - peak, peak, 0.75, rng)
-    # articulated corner ribs
+    # articulated corner ribs, quoined: every other 2.2 m course a long block stands proud of the rib (the octagon's
+    # answer to tier 1's alternating quoins), skipping the string course
+    zs = 62.5
     for k in range(8):
         a = math.pi / 8 + TAU * k / 8
         dv = Vector((math.cos(a), math.sin(a), 0)); tv = Vector((-math.sin(a), math.cos(a), 0))
-        p0, p1 = dv * (T2_R0 + 0.05) + Vector((0, 0, T2_Z0)), dv * (T2_R1 + 0.05) + Vector((0, 0, T2_WALL_TOP))
+        p0, p1 = dv * (T2_R0 + 0.05) + Vector((0, 0, T2_Z0)), dv * (r2(T2_WALL_TOP) + 0.05) + Vector((0, 0, T2_WALL_TOP))
         up = (p1 - p0).normalized()
         ax = (tv, up.cross(tv).normalized(), up)
         if ax[0].cross(ax[1]).dot(ax[2]) < 0:
             ax = (-tv, ax[1], up)
         box(S, (p0 + p1) / 2, (1.0, 0.55, (p1 - p0).length), lit, PT['plain'], axes=ax, skip=('-z', '+z'))
         box(S, p0 + up * 0.45, (1.3, 0.8, 0.9), lime, PT['plain'], axes=ax, skip=('-z',))
-    # string course
-    zs = 62.5
-    ngf(S, 8, zs, zs + 0.4, apo(zs) + 0.45, apo(zs) + 0.45, lit, PT['plain'], top=False, bot=True)
+        L = (p1 - p0).length
+        for i in range(1, int((L - 0.9) / 2.2), 2):
+            c0, c1 = 0.9 + 2.2 * i + 0.04, 0.9 + 2.2 * (i + 1) - 0.04
+            if c1 > L - 0.3 or (c0 - 0.4 < zs + 0.6 - T2_Z0 and c1 + 0.1 > zs - T2_Z0):
+                continue
+            box(S, p0 + up * ((c0 + c1) / 2) - ax[1] * 0.06, (1.32, 0.55, c1 - c0), lime, PT['plain'], axes=ax,
+                skip=('+y', '-z'))                                      # ax[1] points into the drum
+    # string course over a chamfered bed moulding
+    bed(S, 8, zs - 0.3, apo(zs - 0.3), zs, apo(zs) + 0.45)
+    ngf(S, 8, zs, zs + 0.4, apo(zs) + 0.45, apo(zs) + 0.45, lit, PT['plain'], top=False)
     ngf(S, 8, zs + 0.4, zs + 0.6, apo(zs) + 0.45, apo(zs) + 0.1, lit, PT['plain'], top=True)
-    # cornice, Bengara bracket gallery, the octagonal slate setback eave
+    # cornice, the 1.35 m Bengara bracket collar, the octagonal slate setback eave (0.72 m fascia, gilt fillet)
     ac = apo(T2_WALL_TOP)
+    z0, z1 = T2_COLLAR
     ngf(S, 8, T2_WALL_TOP, T2_WALL_TOP + 0.25, ac + 0.15, ac + 0.5, lit, PT['plain'], top=False, bot=True)
-    ngf(S, 8, T2_WALL_TOP + 0.25, 75.5, ac + 0.5, ac + 0.5, lit, PT['plain'], top=True)
-    bracket_gallery(S, 8, 75.5, 76.3, ac, ac + 0.05, ac + T2_GAL_REACH, 3, (ac + 0.05) * tan8)
-    ngf(S, 8, 76.3, 77.6, 6.55, 6.55, C['slate_dark'], PT['plain'], top=True)
-    eave(S, 8, 77.6, 6.55, 76.65, ac + T2_EAVE_REACH, 1.15, 0.48, 76.3, ac + 0.05, m=3, ext=0.09, trim=0.22, flare=2.4)
+    ngf(S, 8, T2_WALL_TOP + 0.25, z0, ac + 0.5, ac + 0.5, lit, PT['plain'], top=True)
+    ab = ac + COLLAR_PROUD
+    ev = dict(z_out=76.65, a_out=ac + T2_EAVE_REACH, lift=1.15, thick=FASCIA, z_sof=z1, a_sof=ab, m=3, ext=0.09,
+              flare=2.4)
+    bracket_gallery(S, 8, z0, z1, ab, ac + T2_GAL_REACH, 3, ab * tan8 - 0.6, soffit_fn(8, **ev))
+    ngf(S, 8, z1, 77.6, 6.55, 6.55, C['slate_dark'], PT['plain'], top=True)
+    eave(S, 8, 77.6, 6.55, trim=0.22, fillet=FILLET, **ev)
 
 
 # ------------------------------------------------------------------ tier 3: the tholos lantern, cupola
@@ -519,22 +823,30 @@ def tier3(S, W, rng):
     lit, lime, mid = C['lime_lit'], C['lime'], C['lime_mid']
     n = 16
     cs = math.cos(math.pi / n)
-    # podium: moulded base, lancet wall, cornice, gallery floor (Z_GAL) and a low parapet
-    ngf(S, n, 77.3, 78.0, (T3_R + 0.6) * cs, (T3_R + 0.6) * cs, mid, PT['ashlar'], top=True)
-    ngf(S, n, 78.0, 78.4, (T3_R + 0.3) * cs, (T3_R + 0.3) * cs, lit, PT['plain'], top=True)
+    # podium: moulded base (its treads and upper step AO borders down to the podium's foot), lancet wall, cornice,
+    # gallery floor (Z_GAL; an AO border along the parapet's foot) and a low parapet flush with the cornice
     apo = T3_R * cs
+    ngf(S, n, 77.3, 78.0, (T3_R + 0.6) * cs, (T3_R + 0.6) * cs, mid, PT['ashlar'], top=False)
+    hring(S, n, 78.0, (T3_R + 0.3) * cs, (T3_R + 0.6) * cs, mid, PT['ashlar'])
+    with ao_by_z(S, 78.0, 0.4):
+        ngf(S, n, 78.0, 78.4, (T3_R + 0.3) * cs, (T3_R + 0.3) * cs, lit, PT['plain'], top=False)
+    hring(S, n, 78.4, apo, (T3_R + 0.3) * cs, lit, PT['plain'])
     for k in range(n):
         a = TAU * k / n
         dv = Vector((math.cos(a), math.sin(a), 0)); tv = Vector((-math.sin(a), math.cos(a), 0))
         pt = lambda u, z, e, dv=dv, tv=tv: dv * (apo + e) + tv * u + Vector((0, 0, z))
         half = lambda z: apo * math.tan(math.pi / n)
         wins = [(0.0, 0.36, 79.8, 82.4 + 0.5)] if k % 2 == 0 else []
-        wall(S, pt, half, 78.4, 84.2, wins, lime, PT['ashlar'])
+        wall(S, pt, half, 78.4, 84.2, wins, lime, PT['ashlar'], border=(AO_H, 1.0, None, (), None))
         for uc, hw, z0, zt in wins:
             lancet(S, W, pt, uc, hw, z0, zt - 0.5, 0.5, 0.55, rng, sill=False)
     ngf(S, n, 84.2, 84.6, apo + 0.1, apo + 0.75, lit, PT['plain'], top=False, bot=True)
-    ngf(S, n, 84.6, Z_GAL, apo + 0.75, apo + 0.75, lit, PT['plain'], top=True)
-    v2.ngon_ring(S, n, Z_GAL, Z_GAL + 0.95, (apo + 0.7) / cs, (apo + 0.35) / cs, lime, PT['ashlar'], rot=math.pi / n, bot=False)
+    ngf(S, n, 84.6, Z_GAL, apo + 0.75, apo + 0.75, lit, PT['plain'], top=False)
+    hring(S, n, Z_GAL, apo + 0.35 - AO_H, apo + 0.35, lit, PT['plain'], w_in=0.0, w_out=1.0)
+    k16 = [S.vert(((apo + 0.35 - AO_H) / cs * math.cos(math.pi / n + TAU * k / n),
+                   (apo + 0.35 - AO_H) / cs * math.sin(math.pi / n + TAU * k / n), Z_GAL)) for k in range(n)]
+    S.face(k16, lit, PT['plain'])
+    v2.ngon_ring(S, n, Z_GAL, Z_GAL + 0.95, (apo + 0.75) / cs, (apo + 0.35) / cs, lime, PT['ashlar'], rot=math.pi / n, bot=False)
     v2.ngon_ring(S, n, Z_GAL + 0.95, Z_GAL + 1.15, (apo + 0.8) / cs, (apo + 0.25) / cs, lit, PT['plain'], rot=math.pi / n)
     # eight fluted limestone columns
     for k in range(8):

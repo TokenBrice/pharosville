@@ -1,11 +1,28 @@
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import prelaunchProjection from "virtual:pharosville-prelaunch";
 import book from "../data/prelaunch.json";
+import { createWorldUniforms } from "../engine/uniforms";
+import { WoodblockMaterials } from "../world/woodblock-materials";
 import { mergeStatic } from "./assemble";
-import { castsInPassA, clearMovingCivicShadows } from "./civic-system";
+import { plumeLee, plumeWind } from "./burn";
+import { castsInPassA, CivicSystem, clearMovingCivicShadows } from "./civic-system";
+import { Shipyard } from "./shipyard";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
+import { BLOCK_SWAY, blockSway } from "./office-works";
+import layoutJson from "../data/layout.json";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { HarbourLayout } from "../layout/types";
+import { inWarmHueGuard, isAlarmScarlet, nightRungY } from "../world/woodblock-palette";
+import { HarbourMaterials } from "../world/materials";
+import { WB_SNOW } from "../world/shaders/woodblock";
+import { assembleShader } from "../engine/shader-recipes";
+import { NodeIO } from "@gltf-transform/core";
+import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import { MeshoptDecoder } from "meshoptimizer";
+import { COATS, EMISSIVE, fillStaffage, LANTERNA_CAP, LANTERNA_HEX, LANTERNA_RUNG, STAFFAGE, STAFFAGE_CAP, staffageStations, Workers, type WorkerSlot } from "./workers";
 
 const hour = (mintUsd: number, burnUsd: number, i = 0) => ({ hourTs: i * 3600, netUsd: mintUsd - burnUsd, mintUsd, burnUsd, valuation: "complete" as const });
 const flows = (hourly: ReturnType<typeof hour>[], extra: Partial<{ stale: boolean; available: boolean }> = {}) => ({
@@ -259,5 +276,237 @@ describe("civic SunRig caster hygiene (Decision #5)", () => {
     mesh.material = mrt; mesh.castShadow = false;
     expect(castsInPassA(mesh, press)).toBe(false);
     mesh.geometry.dispose();
+  });
+});
+
+describe("Shipyard Pass-A woodblock skinning (P0-08)", () => {
+  it("skins deferred shipyard hulls onto Pass A via wbMats while preserving castShadow and leaving sawdust Points untouched", async () => {
+    vi.stubGlobal("location", { search: "" });
+    const wbMats = new WoodblockMaterials(createWorldUniforms());
+    const sys = new CivicSystem();
+    const internal = sys as unknown as {
+      wbMats: WoodblockMaterials | null;
+      boards: { stage(): Promise<void> } | null;
+      buildYard(...args: unknown[]): Promise<void>;
+    };
+    internal.wbMats = wbMats;
+    internal.boards = { stage: async () => {} };
+
+    const group = new THREE.Group();
+    group.name = "shipyard";
+    const geo = new THREE.BoxGeometry(2, 2, 2);
+    geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 4).fill(1), 4));
+    const kitMat = new THREE.MeshStandardMaterial();
+    kitMat.name = "hb_kit";
+    const hullsMesh = new THREE.Mesh(geo, kitMat);
+    hullsMesh.name = "shipyard-hulls";
+    hullsMesh.castShadow = true;
+    const dustPts = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial());
+    dustPts.name = "shipyard-sawdust";
+    group.add(hullsMesh, dustPts);
+
+    const fakeYard = { group, hulls: [], setLaunched: vi.fn(), dispose: vi.fn() };
+    const spy = vi.spyOn(Shipyard, "build").mockResolvedValue(fakeYard as unknown as Shipyard);
+    try {
+      await internal.buildYard({}, {}, { zones: {} }, {}, {});
+      expect((hullsMesh.material as THREE.Material).userData.wbMrt).toBe(true);
+      expect(hullsMesh.castShadow).toBe(true);
+      expect(dustPts.material).toBeInstanceOf(THREE.PointsMaterial);
+    } finally {
+      spy.mockRestore();
+      wbMats.dispose();
+      geo.dispose();
+      kitMat.dispose();
+      dustPts.geometry.dispose();
+      (dustPts.material as THREE.Material).dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("Burn plume lee routing (P0-09)", () => {
+  it("steers Burn smoke seaward into the Red Passage and off the Customs House stairs, Mint and Shipyard", () => {
+    const burn: [number, number] = [84, -38];
+    const pharos: [number, number] = [-108, -86];
+    const lee = plumeLee(burn, pharos, 0);
+    expect(Math.hypot(lee[0], lee[1])).toBeCloseTo(1, 5);
+    // South-southwest seaward bias (not east [+1, 0])
+    expect(lee[0]).toBeLessThan(0);
+    expect(lee[1]).toBeGreaterThan(0.7);
+
+    // Default ENE wind [0.84, -0.54] previously aimed straight at Customs [150, -78]; verify it now turns seaward
+    const pw = plumeWind([0.84, -0.54], 0.35, lee);
+    const unitTo = (p: [number, number]) => {
+      const dx = p[0] - burn[0], dz = p[1] - burn[1], l = Math.hypot(dx, dz);
+      return [dx / l, dz / l] as const;
+    };
+    const dot = (a: readonly [number, number], b: readonly [number, number]) => a[0] * b[0] + a[1] * b[1];
+    expect(dot(pw.to, unitTo([150, -78]))).toBeLessThan(-0.5); // away from Customs House & stairs
+    expect(dot(pw.to, unitTo([152, -14]))).toBeLessThan(0.1);  // off the Mint
+    expect(dot(pw.to, unitTo([168, 52]))).toBeLessThan(0.5);   // off the Shipyard
+  });
+});
+
+describe("P2-10 office works: the hanging block sways with the treadwheel", () => {
+  it("rests plumb at the wheel's start, swings a few degrees, and loops seamlessly at the turn's wrap", () => {
+    expect(blockSway(0).x).toBeCloseTo(0, 12);
+    expect(blockSway(0).z).toBeCloseTo(0, 12);
+    let peak = 0;
+    for (let t = 0; t < 60; t += 0.05) { const s = blockSway(t); peak = Math.max(peak, Math.abs(s.x), Math.abs(s.z)); }
+    expect(peak).toBeGreaterThan(0.01);
+    expect(peak).toBeLessThanOrEqual(2 * Math.max(BLOCK_SWAY.amp, BLOCK_SWAY.ampCross) + 1e-12);   // under ~4°
+    // the update wraps the turn at 200π: both pendulum rates land on whole cycles there
+    const a = blockSway(3.21), b = blockSway(3.21 + Math.PI * 200);
+    expect(b.x).toBeCloseTo(a.x, 9);
+    expect(b.z).toBeCloseTo(a.z, 9);
+    // slow: under ~0.15 Hz at the wheel's walking pace (0.3 rad/s)
+    expect((0.3 * Math.max(BLOCK_SWAY.rate, BLOCK_SWAY.rateCross)) / (2 * Math.PI)).toBeLessThan(0.15);
+  });
+});
+
+describe("P4-08 Mediterranean staffage (petasos, himation, lanterna)", () => {
+  const layout = layoutJson as unknown as HarbourLayout;
+  const kinds = (JSON.parse(readFileSync(resolve(process.cwd(), "public/harbour/civic/manifest.json"), "utf8")) as { kinds: Record<string, { anchors?: Record<string, unknown> }> }).kinds;
+  const plots = (layout as unknown as { civic: Array<{ kind: string; position: number[]; rotationY: number; footprint: [number, number] }> }).civic;
+  const island = (id: string) => layout.islands!.find((i) => i.id === id)!;
+  const inside = (x: number, z: number, poly: ReadonlyArray<readonly number[]>) => {
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, zi] = poly[i], [xj, zj] = poly[j];
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  const slots = (n: number): WorkerSlot[] => Array.from({ length: n }, () => ({ x: 0, y: 0, z: 0, h: 0, gait: 0, hammer: 0, tempo: 1, visible: false }));
+
+  it("dresses every figure in mineral woodblock pigments, never the One Scarlet nor a hot warm hue", () => {
+    expect(COATS).toEqual(["#EFE5CF", "#274159", "#7E8F76", "#C9B79A", "#5F788C", "#8C5A3C"]);
+    // every hex the figure is built from (its geometry, the himation pigments), read from the source itself
+    const hexes = readFileSync(resolve(process.cwd(), "src/harbour/civic/workers.ts"), "utf8").match(/#[0-9a-f]{6}\b/gi)!;
+    expect(hexes.length).toBeGreaterThanOrEqual(15);
+    for (const hex of new Set([...COATS, ...hexes])) {
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+      expect(inWarmHueGuard(hex), hex).toBe(false);
+    }
+  });
+
+  it("holds the lanterna's finished glow on the housing rung (0.21 B), after the light, the pools and the haze", () => {
+    expect(LANTERNA_HEX).toBe("#ffe7ab");
+    expect(LANTERNA_RUNG).toBe(0.21);
+    const c = new THREE.Color(LANTERNA_HEX), luma = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // the shader's literal is that colour, normalised by its own luminance onto the ceiling (rung × B less the washi)
+    const [r, g, b, , , norm] = EMISSIVE.match(/\d+\.\d+/g)!.map(Number);
+    for (const [v, w] of [[r, c.r], [g, c.g], [b, c.b]]) expect(v).toBeCloseTo(w, 3);
+    expect(norm).toBeCloseTo(luma(c.r, c.g, c.b), 4);
+    const ceil = `(0.21 * uWkLadder - ${WB_SNOW.washi.toFixed(3)})`;
+    expect(EMISSIVE).toContain(`uWkLamp * vWkLamp * ${ceil} / (${norm.toFixed(4)} * max(uWkExposure, 1e-3))`);
+    expect(LANTERNA_CAP).toContain(`min(1.0, ${ceil} / max(wkY, 1e-4)), uWkLamp * step(0.5, vWkLamp))`);
+    // CPU twin of EMISSIVE + LANTERNA_CAP: the glass's exposed luminance plus whatever the ambient, direct light, the
+    // lantern pools and the haze added (litY, display-linear), then the cap; the post-FXAA washi adds ≤ WB_SNOW.washi
+    const finished = (litY: number, lamp: number, exposure: number, B: number) => {
+      const cap = LANTERNA_RUNG * B - WB_SNOW.washi, exp = Math.max(exposure, 1e-3);
+      const glass = luma(c.r, c.g, c.b) * lamp * cap / (norm * exp);   // scene-linear luminance of the emissive
+      const scene = glass + litY / exp, y = scene * exp;                // the composite multiplies the exposure back
+      return scene * (1 + (Math.min(1, cap / Math.max(y, 1e-4)) - 1) * lamp) * exp + WB_SNOW.washi;
+    };
+    for (const B of [0.85, 0.7, 1]) for (const exposure of [0.6, 1, 1.8]) for (const litY of [0, 0.02, 0.1, 0.4, 2]) {
+      // full night: strictly on or under the rung, relative to B (0.21 × 0.85 = nightRungY("lanternHousing"))
+      expect(finished(litY, 1, exposure, B)).toBeLessThanOrEqual(nightRungY("lanternHousing", B) + 1e-9);
+    }
+    expect(finished(0, 1, 1, 0.85)).toBeCloseTo(nightRungY("lanternHousing"), 9);
+    // by day (no lamp) the brass is never dimmed nor clamped
+    expect(finished(0.4, 0, 1, 0.85)).toBeCloseTo(0.4 + WB_SNOW.washi, 9);
+    // the cap is the chained kit's last word: after the aerial haze and the storm grade, just before the opaque write,
+    // in the one worker program (no new define, the same cache key)
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const crew = new Workers(mats, 2, 17), mat = crew.mesh.material as THREE.Material;
+    for (const mrt of [false, true]) {
+      mats.setWoodblockMrt(mrt);
+      const frag = assembleShader(mat).fragmentShader;
+      const at = (t: string) => frag.indexOf(t);
+      expect(frag.split("float wkY").length).toBe(2);
+      expect(at("hbAerial(outgoingLight, vHbWorld, 0.0);")).toBeLessThan(at("float wkY"));
+      if (mrt) expect(at("outgoingLight = hbWbAizuri(")).toBeLessThan(at("float wkY"));
+      expect(at("float wkY")).toBeLessThan(at("#include <opaque_fragment>"));
+      expect(frag).toContain("uniform float uWkLamp, uWkExposure, uWkLadder;");
+    }
+    expect(mat.customProgramCacheKey()).toMatch(/^hb_life_civic_worker_/);
+    crew.dispose(); mats.dispose();
+  });
+
+  it("caps the visible staffage at 8 / 5 / 2 (High / Medium / Low), a still tableau with no gait or hammer", () => {
+    expect(STAFFAGE_CAP).toEqual({ high: 8, medium: 5, low: 2 });
+    const stations = staffageStations(plots, kinds);
+    expect(stations).toHaveLength(STAFFAGE);
+    for (const [tier, cap] of Object.entries(STAFFAGE_CAP)) {
+      const out = slots(STAFFAGE);
+      fillStaffage(out, stations, cap);
+      expect(out.filter((s) => s.visible).length, tier).toBe(cap);
+      expect(out.every((s) => s.gait === 0 && s.hammer === 0)).toBe(true);
+    }
+    // fewer stations than slots (one dropped off a terrace edge): the spare slots hide
+    const out = slots(STAFFAGE);
+    fillStaffage(out, stations.slice(0, 3), STAFFAGE_CAP.high);
+    expect(out.filter((s) => s.visible).length).toBe(3);
+  });
+
+  it("stands every staffage figure on real tread: both soles of all 8 stations within 0.02 m of the shipped geometry", async () => {
+    // the decoded east cell and the shipped civic meshes, in world space (the plots' position and rotationY)
+    await MeshoptDecoder.ready;
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ "meshopt.decoder": MeshoptDecoder });
+    const tris: number[] = [], v = new THREE.Vector3(), m = new THREE.Matrix4(), el: number[] = [];
+    const add = async (file: string, frame: THREE.Matrix4) => {
+      for (const node of (await io.readBinary(readFileSync(resolve(process.cwd(), file)))).getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        m.fromArray(node.getWorldMatrix()).premultiply(frame);
+        for (const prim of mesh.listPrimitives()) {
+          const pos = prim.getAttribute("POSITION")!, idx = prim.getIndices(), n = idx ? idx.getCount() : pos.getCount();
+          for (let i = 0; i < n; i++) { pos.getElement(idx ? idx.getScalar(i) : i, el); v.set(el[0], el[1], el[2]).applyMatrix4(m); tris.push(v.x, v.y, v.z); }
+        }
+      }
+    };
+    await add("public/harbour/archipelago-east.glb", new THREE.Matrix4());
+    for (const kind of ["customs", "registry", "harbourmaster", "chartroom"]) {
+      const p = plots.find((q) => q.kind === kind)!;
+      const frame = new THREE.Matrix4().makeRotationY(p.rotationY).setPosition(p.position[0], p.position[1], p.position[2]);
+      await add(`public/harbour/civic/${(kinds[kind] as { file: string }).file}`, frame);
+    }
+    const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
+    const ground = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const ray = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0);
+    const stations = staffageStations(plots, kinds);
+    expect(stations).toHaveLength(STAFFAGE);
+    // the Harbourmaster's raised stoop holds its sill; the Customs and Registry forecourts lie a step below theirs
+    expect(stations.map((s) => s[1])).toEqual([33.5825, 20.578, 21.5, 33.5825, 10.988, 20.578, 33.5825, 21.5].map((y) => expect.closeTo(y, 6)));
+    for (const [i, [x, y, z, h]] of stations.entries()) {
+      // each sole (workerGeometry: x ±0.095, heel z −0.085 … toe z 0.13), cast from knee height, under any eave
+      for (const sx of [-0.095, 0.095]) for (const sz of [-0.085, 0.0225, 0.13]) {
+        const wx = x + sx * Math.cos(h) + sz * Math.sin(h), wz = z - sx * Math.sin(h) + sz * Math.cos(h);
+        ray.set(v.set(wx, y + 1, wz), down);
+        const hit = ray.intersectObject(ground)[0];
+        expect(hit, `station ${i} sole (${sx}, ${sz})`).toBeDefined();
+        expect(Math.abs(hit.point.y - y), `station ${i} sole (${sx}, ${sz}) at ${wx.toFixed(1)}, ${wz.toFixed(1)}`).toBeLessThanOrEqual(0.02);
+      }
+    }
+    geo.dispose();
+  });
+
+  it("keeps the Stroll Garden strictly solitary: every figure stands on the Civic Acropolis, every crew far off the garden", () => {
+    const garden = island("stroll-garden"), acropolis = island("civic-acropolis");
+    const outsideGarden = (x: number, z: number) => !inside(x, z, garden.land[0].outer)
+      && (x < garden.bounds.min[0] || x > garden.bounds.max[0] || z < garden.bounds.min[2] || z > garden.bounds.max[2]);
+    for (const [x, , z] of staffageStations(plots, kinds)) {
+      expect(outsideGarden(x, z), `staffage at ${x.toFixed(1)}, ${z.toFixed(1)}`).toBe(true);
+      expect(inside(x, z, acropolis.land[0].outer), `staffage at ${x.toFixed(1)}, ${z.toFixed(1)} on the Acropolis`).toBe(true);
+    }
+    // the working crews: the Mint's loop and the whole Shipyard footprint lie wholly off the garden
+    const mint = plots.find((p) => p.kind === "mint")!, path = kinds.mint.anchors!.worker_path as number[][];
+    const c = Math.cos(mint.rotationY), s = Math.sin(mint.rotationY);
+    for (const [x, , z] of path) expect(outsideGarden(mint.position[0] + x * c + z * s, mint.position[2] - x * s + z * c)).toBe(true);
+    const yard = plots.find((p) => p.kind === "shipyard")!;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      expect(outsideGarden(yard.position[0] + (sx * yard.footprint[0]) / 2, yard.position[2] + (sz * yard.footprint[1]) / 2)).toBe(true);
+    }
   });
 });

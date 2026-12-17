@@ -11,8 +11,9 @@
  * The level is continuous (2.4 sits between Alert and Warning). The SEASON (calendar, declared
  * decorative) picks only the precipitation TYPE; its INTENSITY is the band. Everything eases over
  * 20–60 s (no popping); precipitation lingers and wetness dries slowly after the rain. A recovery from
- * ≥ Alert to ≤ Watch seen during the visit hangs a rainbow over the harbour for a few minutes (daylight
- * only): honest recovery, never replayed on load.
+ * ≥ Alert to ≤ Watch seen during the visit hangs a rainbow over the harbour for a few minutes (by day; a
+ * moonbow, or under a dim moon the new-moon clearing veil, by night): honest recovery, never replayed on load,
+ * and never on stale or missing readings (P3-03: `stale` suppresses and clears it; missing data never reads as calm).
  */
 
 export const DEWS_LEVELS = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 } as const;
@@ -214,6 +215,10 @@ export interface DirectorInput {
   time: number;
   /** W07: 0 … 1 a bright moon up at night (illumination gated): a recovery at night hangs a moonbow. */
   moonUp?: number;
+  /** P3-03: 0 day … 1 night; a night recovery under a dim moon prints the new-moon clearing veil (never sound-only). */
+  night?: number;
+  /** P3-03: the readings are stale (fog ≥ 0.5, or stress not current): no recovery latches, a live one is cleared. */
+  stale?: boolean;
   /** ?rainbow=1 */
   forceRainbow?: boolean;
   /** Reduced motion: no sweeping front, the weather eases in place. */
@@ -246,6 +251,8 @@ export class WeatherDirector {
   private hadReading = false;
   private rejoin: RejoinState | null = null;
   private rainbowLeft = 0;
+  /** `breaks` eased without the recovery's contribution (a stale / missing reading cuts `breaks` back to it). */
+  private stormBreaks = 0;
   private snowS = 0;
   private gust = 0;
   private readonly targets = targetsForLevel(0);
@@ -301,6 +308,7 @@ export class WeatherDirector {
       s.strikeKm[1] = ease(s.strikeKm[1], 18, dt, TAU.cloud);
       s.precip = ease(s.precip, 0, dt, TAU.precipDown);
       s.breaks = ease(s.breaks, 0, dt, 5);
+      this.stormBreaks = ease(this.stormBreaks, 0, dt, 5);
       s.squall.pos = ease(s.squall.pos, 0, dt, TAU.cloud);
       s.squall.k = ease(s.squall.k, 0, dt, TAU.cloud);
     } else {
@@ -342,8 +350,11 @@ export class WeatherDirector {
       const bandLevel = DEWS_LEVELS[band];
       if (this.lastBandLevel != null && this.lastBandLevel >= 2 && bandLevel <= 1) {
         const lastBand = this.lastBandLevel;
-        this.rainbowLeft = RAINBOW_SEC;
-        s.recovery = { fromBand: bandOfLevel(Math.max(this.peakBandLevel, lastBand)), atSec: input.time };
+        // P3-03 a crossing seen on stale readings is consumed, never celebrated
+        if (!input.stale) {
+          this.rainbowLeft = RAINBOW_SEC;
+          s.recovery = { fromBand: bandOfLevel(Math.max(this.peakBandLevel, lastBand)), atSec: input.time };
+        }
         this.peakBandLevel = 0;
       } else if (bandLevel >= 2) {
         this.peakBandLevel = Math.max(this.peakBandLevel, bandLevel);
@@ -352,6 +363,9 @@ export class WeatherDirector {
       }
       this.lastBandLevel = bandLevel;
     }
+    // P3-03 stale or missing readings clear a live recovery (its bow, sunbreaks and DOM line) at once
+    const invalid = input.stale === true || input.level == null;
+    if (input.stale) { this.rainbowLeft = 0; s.recovery = null; }
     if (this.shown != null) {
       const t = targetsForLevel(this.shown, this.targets);
       const rejoin = this.rejoin;
@@ -374,8 +388,11 @@ export class WeatherDirector {
       s.precip = ease(s.precip, goal, dt, goal > s.precip ? TAU.precipUp : TAU.precipDown);
       // W03: breaks open while the rain falls away faster than it lingers (or a recovery is fresh)
       const easing = smoothstep(0.03, 0.15, s.precip - goal) * smoothstep(0.02, 0.1, s.precip + s.wetness * 0.3);
-      const wantBreaks = Math.max(easing, this.rainbowLeft > 0 || input.forceBreaks ? 1 : 0) * (1 - smoothstep(0.8, 0.95, t.cloud));
+      const deck = 1 - smoothstep(0.8, 0.95, t.cloud);
+      const wantBreaks = Math.max(easing, this.rainbowLeft > 0 || input.forceBreaks ? 1 : 0) * deck;
       s.breaks = ease(s.breaks, wantBreaks, dt, 5);
+      // the same breaks without the recovery's share (what a stale / missing reading cuts back to at once)
+      this.stormBreaks = ease(this.stormBreaks, Math.max(easing, input.forceBreaks ? 1 : 0) * deck, dt, 5);
       // W09: the squall walks in with the shower cell's rise and away with its fall
       const env = showerEnvelope(input.time, t.showerOn), next = showerEnvelope(input.time + 1, t.showerOn);
       const squallPos = input.squallPin ?? (next >= env ? env : 2 - env);
@@ -396,9 +413,18 @@ export class WeatherDirector {
       ? ease(s.wetness, Math.min(1, 0.35 + rainNow), dt, TAU.wetUp / (0.4 + rainNow))
       : ease(s.wetness, 0, dt, TAU.dry);
     this.split(input);
-    // rainbow: the recovery window (or the dev switch), daylight only, once the rain has thinned
+    // rainbow: the recovery window (or the dev switch) by day, a moonbow or the new-moon clearing veil by night, once
+    // the rain has thinned
     this.rainbowLeft = Math.max(0, this.rainbowLeft - dt);
-    const want = (input.forceRainbow || this.rainbowLeft > 0 ? 1 : 0) * Math.max(smoothstep(0.15, 0.5, input.sunUp), input.moonUp ?? 0) *
+    if (invalid) {
+      // the very first invalid frame drops the bow (and ?rainbow=1) and only the recovery's share of the sunbreaks:
+      // nothing celebrates a recovery the readings can no longer vouch for (the storm's own breaks ease on)
+      s.rainbow = 0;
+      s.breaks = Math.min(s.breaks, this.stormBreaks);
+      return s;
+    }
+    const want = (input.forceRainbow || this.rainbowLeft > 0 ? 1 : 0) *
+      Math.max(smoothstep(0.15, 0.5, input.sunUp), input.moonUp ?? 0, smoothstep(0.5, 0.9, input.night ?? 0)) *
       (input.forceRainbow ? 1 : 1 - smoothstep(0.25, 0.5, s.precip)) * (1 - smoothstep(0.55, 0.75, s.cloud));
     s.rainbow = ease(s.rainbow, want, dt, want > s.rainbow ? TAU.rainbowIn : TAU.rainbowOut);
     if (s.rainbow < 1e-3 && want === 0) s.rainbow = 0;

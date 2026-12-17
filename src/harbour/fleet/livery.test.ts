@@ -1,17 +1,35 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import brandColors from "../../../data/brand-colors.json";
+import crests from "../../../public/harbour/crests.json";
 import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
   BRAND_SAIL, brandFieldPigment, composedClothHex, HOVER_DYE_CHROMA, inScarletGuard, SCARLET_GUARD, scarletSafe, brandSailCloth, DECK, DYE_MAX_SAT, farChromaLift, hexDistance, INDIGO_SEAS, linear, liveryFor,
+  flagPigment, hexToOklch, linearToOklab, MINERAL_ACHROMATIC_C, MINERAL_NEUTRAL_L, MINERAL_PIGMENT_BANDS, mineralBandFor, mineralEnvelopeAt, mineralPigment, oklabToLinear, oklchToHex,
   packSailBits, PALE_CANVAS, PEG_HEADER_FAMILIES, pegHeaderFor, SAIL_CREAM, SAIL_MOTIF_GEOMETRY, SAIL_MOTIFS, sailDye, sailMotifAt,
   setWoodblockLivery, SUMI_CLOTH, TITAN_MINERAL_LIVERY, TOPSIDE, TRIM, WB_NIGHT_CLOTH, WOODBLOCK_SHOALS_INVERSION, woodblockSailDye,
 } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
 import { FAR_BRAND_CHROMA } from "./fleet-far";
 import { TITANS } from "./titans";
+import { Bunting } from "./bunting";
 
 const ids = Array.from({ length: 400 }, (_, i) => `coin-${i}`);
+/** OKLCH tolerances for an 8-bit hex and the firewall's HSL step (scarletSafe) after the envelope. */
+const C_EPS = 0.004, L_EPS = 0.02;
+/**
+ * The envelope's (L, C) law on one output: chroma under its own hue band's ceiling, lightness in the band the envelope
+ * applied (the input's), or the output's when the firewall's HSL step carried the hue across a band edge.
+ */
+function expectInBand(input: string, out: string, label: string, opts: { lightness?: boolean } = {}): void {
+  const o = hexToOklch(out);
+  if (o.C < MINERAL_ACHROMATIC_C) return;
+  const bin = mineralBandFor(hexToOklch(input).h), bout = mineralBandFor(o.h);
+  expect(o.C, `${label} ${out} C`).toBeLessThanOrEqual(Math.min(bin.cMax, bout.cMax) + C_EPS);
+  if (opts.lightness === false) return;
+  expect(o.L, `${label} ${out} L`).toBeGreaterThanOrEqual(Math.min(bin.l[0], bout.l[0]) - L_EPS);
+  expect(o.L, `${label} ${out} L`).toBeLessThanOrEqual(Math.max(bin.l[1], bout.l[1]) + L_EPS);
+}
 
 describe("liveryFor", () => {
   it("is deterministic per coin and valid", () => {
@@ -121,20 +139,18 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
     }
   });
 
-  it("dyes the field in crisp mineral pigment: chroma ≤ 0.62, lightness [0.40, 0.68], navies ≥ 0.46", () => {
+  it("dyes the field in OKLCH mineral pigment: chroma under its hue band's ceiling, lightness in its band (P2-07)", () => {
     for (const b of BRANDS) {
       const src = hexToHsl(b.primary);
       if (src.l > BRAND_SAIL.paleL || src.s < BRAND_SAIL.greyS || src.chroma < BRAND_SAIL.greyChroma) continue;
-      const f = hexToHsl(brandFieldPigment(b.primary));
-      expect(f.s, b.id).toBeLessThanOrEqual(BRAND_SAIL.maxSat + 0.01);
-      expect(f.l, b.id).toBeGreaterThanOrEqual(BRAND_SAIL.l[0] - 0.01);
-      expect(f.l, b.id).toBeLessThanOrEqual(BRAND_SAIL.l[1] + 0.01);
-      if (src.hDeg >= 190 && src.hDeg <= 260) expect(f.l, b.id).toBeGreaterThanOrEqual(BRAND_SAIL.blueMinL - 0.01);
+      expectInBand(b.primary, brandFieldPigment(b.primary), b.id);
     }
-    // the brand stays the brand: hue kept (outside the scarlet fold)
+    // the brand stays the brand: its OKLCH hue is kept (outside the scarlet fold), and its HSL hue stays close
     for (const hex of ["#2775ca", "#26a17b", "#8a2be2", "#f5ac37"]) {
-      const a = hexToHsl(hex).hDeg, b = hexToHsl(brandFieldPigment(hex)).hDeg;
+      const a = hexToOklch(hex).h, b = hexToOklch(brandFieldPigment(hex)).h;
       expect(Math.min(Math.abs(a - b), 360 - Math.abs(a - b)), hex).toBeLessThan(3);
+      const ha = hexToHsl(hex).hDeg, hb = hexToHsl(brandFieldPigment(hex)).hDeg;
+      expect(Math.min(Math.abs(ha - hb), 360 - Math.abs(ha - hb)), hex).toBeLessThan(12);
     }
   });
 
@@ -256,7 +272,9 @@ describe("woodblock brand sails (v3, Wave 1A)", () => {
 const lumaY = (hex: string) => { const c = linear(hex); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
 
 describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)", () => {
-  it("guards a buffered hue band at Bengara-ochre chroma: [345°..360°) ∪ [0°..35°], S ≤ 0.44", () => {
+  it("guards a buffered hue band at Bengara-ochre chroma: [335°..360°) ∪ [0°..35°], S ≤ 0.44", () => {
+    expect(SCARLET_GUARD.minHueDeg).toBe(335);
+    expect(SCARLET_GUARD.maxHueDeg).toBe(35);
     expect(SCARLET_GUARD.minHueDeg).toBeLessThan(ALARM_SCARLET_BAND.minHueDeg);
     expect(SCARLET_GUARD.maxHueDeg).toBeGreaterThan(ALARM_SCARLET_BAND.maxHueDeg);
     expect(SCARLET_GUARD.maxSaturation).toBeLessThanOrEqual(0.44);
@@ -272,6 +290,33 @@ describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)"
     expect(Math.abs(ochre.hDeg - src.hDeg)).toBeLessThan(3);
     expect(Math.abs(ochre.l - src.l)).toBeLessThan(0.02);
     expect(isAlarmScarlet(WOODBLOCK_TOKENS.bengaraOchre)).toBe(false);
+  });
+
+  it("P0-06: closes the 335°–345° crimson-rose leak (klarnausd, sparkusdc, meusd print outside the guard)", () => {
+    for (const id of ["klarnausd-klarna", "sparkusdc-spark", "meusd-mezo"]) {
+      const b = BRANDS.find((x) => x.id === id);
+      expect(b, id).toBeDefined();
+      // the raw brand hex sits in the widened guard band (the old 345° edge let it through) ...
+      const { hDeg } = hexToHsl(b!.primary);
+      expect(hDeg, id).toBeGreaterThanOrEqual(335);
+      expect(hDeg, id).toBeLessThan(345);
+      expect(inScarletGuard(b!.primary), id).toBe(true);
+      // ... and the firewall clamps it, and every printed cloth, out of it
+      expect(inScarletGuard(scarletSafe(b!.primary)), id).toBe(false);
+      for (const fam of FAMILIES) {
+        const w = woodblockSailDye(b!.primary, fam, { secondary: b!.secondary, id });
+        for (const hex of [w.cloth, w.accent]) expect(inScarletGuard(hex), `${id}/${fam} ${hex}`).toBe(false);
+      }
+    }
+  });
+
+  it("P0-06: every chain crest field prints outside the One Scarlet (Tron is Bengara red ochre, not crimson)", () => {
+    const chains = (crests as unknown as { chains: Record<string, { color: string }> }).chains;
+    expect(chains.tron.color.toLowerCase()).toBe("#944e3d");
+    for (const [slug, c] of Object.entries(chains)) {
+      expect(isAlarmScarlet(c.color), slug).toBe(false);
+      expect(inScarletGuard(c.color), slug).toBe(false);
+    }
   });
 
   it("sweeps all brands: 0 / N composed near, far, hovered, sunlit and night cloth enter the One Scarlet band", () => {
@@ -313,6 +358,241 @@ describe("One Scarlet firewall through sun, far lift and hover (Gate 1 blocker)"
   });
 });
 
+// ------------------------------------------------------------------------------------------------ P2-07 OKLCH envelope
+
+const oklchHex = (L: number, C: number, h: number) => oklchToHex(L, C, h);
+const hslHex = (h: number, s: number, l: number) => `#${new THREE.Color().setHSL(h / 360, s, l, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
+const hueGap = (a: number, b: number) => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
+
+describe("P2-07 360° OKLCH hue-banded mineral pigment envelope (D3=A)", () => {
+  it("converts sRGB ↔ OKLab ↔ OKLCH exactly (CSS Color 4 reference values, 8-bit round trip)", () => {
+    const red = hexToOklch("#ff0000");
+    expect(red.L).toBeCloseTo(0.62796, 4);
+    expect(red.C).toBeCloseTo(0.25768, 4);
+    expect(red.h).toBeCloseTo(29.2339, 2);
+    const blue = hexToOklch("#0000ff");
+    expect(blue.L).toBeCloseTo(0.45201, 4);
+    expect(blue.h).toBeCloseTo(264.052, 2);
+    expect(hexToOklch("#ffffff").L).toBeCloseTo(1, 6);
+    expect(hexToOklch("#ffffff").C).toBeLessThan(1e-6);
+    expect(hexToOklch("#000000").L).toBe(0);
+    for (const rgb of [[0.2, 0.5, 0.8], [1, 0, 0], [0.04, 0.9, 0.31]] as const) {
+      const back = oklabToLinear(linearToOklab(rgb));
+      back.forEach((v, i) => expect(v).toBeCloseTo(rgb[i], 6));
+    }
+    for (let i = 0; i < 400; i++) {
+      const hex = `#${((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, "0")}`;
+      const o = hexToOklch(hex);
+      expect(oklchToHex(o.L, o.C, o.h), hex).toBe(hex);
+    }
+    // out of gamut: chroma comes down at constant lightness and hue (never a clipped channel's hue swing)
+    const g = hexToOklch(oklchToHex(0.6, 0.4, 130));
+    expect(g.L).toBeCloseTo(0.6, 2);
+    expect(hueGap(g.h, 130)).toBeLessThan(1);
+  });
+
+  it("covers the full circle with contiguous bands at Edo mineral strength", () => {
+    expect(MINERAL_PIGMENT_BANDS[0].from).toBe(0);
+    expect(MINERAL_PIGMENT_BANDS.at(-1)!.to).toBe(360);
+    for (let i = 1; i < MINERAL_PIGMENT_BANDS.length; i++) expect(MINERAL_PIGMENT_BANDS[i].from).toBe(MINERAL_PIGMENT_BANDS[i - 1].to);
+    for (const b of MINERAL_PIGMENT_BANDS) {
+      expect(b.cMax).toBeLessThanOrEqual(0.11);
+      expect(b.l[0]).toBeGreaterThanOrEqual(0.42);
+      expect(b.l[1]).toBeLessThanOrEqual(0.78);
+    }
+    // the Wave 3 hole: 100°–135° uguisu / olive (the 22 neon-lime and chartreuse brands)
+    expect(mineralBandFor(100)).toMatchObject({ from: 100, to: 135, cMax: 0.085, l: [0.48, 0.7] });
+    expect(mineralBandFor(134.9).from).toBe(100);
+    // rose / magenta (330°–360°, 0°–35°) muted suō / plum; ai indigo, rokushō verdigris, ōdo ochre, murasaki plum
+    for (const h of [330, 345, 359.9, 0, 20, 34.9]) expect(mineralBandFor(h).cMax, `${h}°`).toBeLessThanOrEqual(0.085);
+    expect(mineralBandFor(264).cMax).toBeLessThanOrEqual(0.11);
+    expect(mineralBandFor(160).cMax).toBeLessThanOrEqual(0.095);
+    expect(mineralBandFor(85).cMax).toBeLessThanOrEqual(0.105);
+    expect(mineralBandFor(300).cMax).toBeLessThanOrEqual(0.09);
+    expect(mineralBandFor(-10)).toBe(mineralBandFor(350));
+    expect(mineralBandFor(370)).toBe(mineralBandFor(10));
+  });
+
+  it("sweeps 360 hues × 3 chroma levels: every pigment and sail is mineral, outside the guard and the One Scarlet", () => {
+    let n = 0;
+    for (let h = 0; h < 360; h++) for (const C of [0.06, 0.14, 0.32]) for (const L of [0.3, 0.62, 0.9]) {
+      const hex = oklchHex(L, C, h);
+      if (hexToOklch(hex).C < MINERAL_ACHROMATIC_C) continue;
+      const out = mineralPigment(hex);
+      expect(isAlarmScarlet(out), `${hex} → ${out}`).toBe(false);
+      expect(inScarletGuard(out), `${hex} → ${out}`).toBe(false);
+      expectInBand(hex, out, `${h}° C${C} L${L}`);
+      // hue identity: the coin's OKLCH hue survives (the firewall may turn a red a few degrees toward ochre)
+      if (C >= 0.06 && hexToOklch(out).C > 0.03) expect(hueGap(hexToOklch(out).h, hexToOklch(hex).h), `${hex} → ${out}`).toBeLessThan(12);
+      n++;
+    }
+    expect(n).toBeGreaterThan(2500);
+    // the same 360° × 3 saturation sweep through the sail book (field and trim, both pass the envelope)
+    for (let h = 0; h < 360; h++) for (const S of [0.45, 0.75, 1]) {
+      const hex = hslHex(h, S, 0.5), sec = hslHex((h + 137) % 360, S, 0.45);
+      const w = woodblockSailDye(hex, "usd", { secondary: sec, id: hex });
+      for (const out of [w.cloth, w.accent]) {
+        expect(isAlarmScarlet(out), `${hex} → ${out}`).toBe(false);
+        expect(inScarletGuard(out), `${hex} → ${out}`).toBe(false);
+      }
+      expectInBand(hex, w.cloth, `cloth ${h}° S${S}`);
+      const a = hexToOklch(w.accent);
+      if (a.C >= MINERAL_ACHROMATIC_C) expect(a.C, `accent ${h}° S${S} ${w.accent}`).toBeLessThanOrEqual(mineralBandFor(a.h).cMax + C_EPS);
+    }
+  });
+
+  it("prints every brand in the book as mineral pigment: zero neon lime, zero neon magenta (field AND trim)", () => {
+    for (const b of BRANDS) {
+      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      for (const out of [w.cloth, w.accent]) {
+        const o = hexToOklch(out);
+        if (o.C >= MINERAL_ACHROMATIC_C) expect(o.C, `${b.id} ${out}`).toBeLessThanOrEqual(mineralBandFor(o.h).cMax + C_EPS);
+      }
+    }
+  });
+
+  it("regressions: klarnausd, sparkusdc (rose-crimson) print muted suō; cgusd, syzusd (neon lime) print rokushō / uguisu", () => {
+    const brand = (id: string) => BRANDS.find((x) => x.id === id)!;
+    expect(brand("klarnausd-klarna").primary.toLowerCase()).toBe("#fa2e65");
+    expect(brand("sparkusdc-spark").primary.toLowerCase()).toBe("#bf0333");
+    expect(brand("cgusd-cygnus-finance").primary.toLowerCase()).toBe("#01f764");
+    expect(brand("syzusd-yuzu").primary.toLowerCase()).toBe("#81de2f");
+    for (const id of ["klarnausd-klarna", "sparkusdc-spark", "cgusd-cygnus-finance", "syzusd-yuzu", "autousd-auto-finance", "deusd-elixir", "mantrausd-mantra"]) {
+      const b = brand(id);
+      expect(b, id).toBeDefined();
+      for (const fam of FAMILIES) {
+        const w = woodblockSailDye(b.primary, fam, { secondary: b.secondary, id });
+        for (const out of [w.cloth, w.accent]) {
+          expect(isAlarmScarlet(out), `${id}/${fam} ${out}`).toBe(false);
+          expect(inScarletGuard(out), `${id}/${fam} ${out}`).toBe(false);
+        }
+        expectInBand(b.primary, w.cloth, `${id}/${fam}`);
+      }
+    }
+    // klarnausd #fa2e65 (OKLCH 12.6°, C 0.234) → the Wave 2 table's muted rose #bb787f, hue kept
+    const klarna = brandFieldPigment("#fa2e65"), k = hexToOklch(klarna);
+    expect(klarna).toBe("#bb787f");
+    expect(k.C).toBeLessThanOrEqual(0.085 + C_EPS);
+    expect(hueGap(k.h, hexToOklch("#fa2e65").h)).toBeLessThan(3);
+    // sparkusdc #bf0333 → a deep plum-rose earth, never crimson
+    const spark = hexToOklch(brandFieldPigment("#bf0333"));
+    expect(spark.C).toBeLessThanOrEqual(0.085 + C_EPS);
+    expect(hexToHsl(brandFieldPigment("#bf0333")).s).toBeLessThanOrEqual(SCARLET_GUARD.maxSaturation + 0.005);
+    // syzusd #81de2f sits in the 100°–135° uguisu band: C ≤ 0.085, L ∈ [0.48, 0.70]
+    const yuzu = hexToOklch(brandFieldPigment("#81de2f"));
+    expect(mineralBandFor(hexToOklch("#81de2f").h).from).toBe(100);
+    expect(yuzu.C).toBeLessThanOrEqual(0.085 + C_EPS);
+    expect(yuzu.L).toBeGreaterThanOrEqual(0.48 - L_EPS);
+    expect(yuzu.L).toBeLessThanOrEqual(0.7 + L_EPS);
+    // cgusd #01f764 (C 0.248) → rokushō verdigris: C ≤ 0.095, L ≤ 0.70, still green
+    const cg = hexToOklch(brandFieldPigment("#01f764"));
+    expect(cg.C).toBeLessThanOrEqual(0.095 + C_EPS);
+    expect(cg.L).toBeLessThanOrEqual(0.7 + L_EPS);
+    expect(hueGap(cg.h, 148)).toBeLessThan(4);
+  });
+
+  it("holds every real brand's PRINTED 8-bit hex strictly inside its envelope (no 8-bit rounding past a cap)", () => {
+    /** strict: chroma under the ceiling and lightness inside the range of every band at the aimed and printed hue */
+    const strict = (input: string, out: string, label: string, lightness: readonly [number, number] | null) => {
+      expect(isAlarmScarlet(out), `${label} ${out}`).toBe(false);
+      expect(inScarletGuard(out), `${label} ${out}`).toBe(false);
+      const o = hexToOklch(out);
+      if (o.C < MINERAL_ACHROMATIC_C) {
+        if (lightness) expect(o.L, `${label} ${out} L`).toBeGreaterThanOrEqual(lightness[0]);
+        if (lightness) expect(o.L, `${label} ${out} L`).toBeLessThanOrEqual(lightness[1]);
+        return;
+      }
+      const envs = [mineralEnvelopeAt(hexToOklch(input).h), mineralEnvelopeAt(o.h)];
+      for (const e of envs) {
+        expect(o.C, `${label} ${out} C`).toBeLessThanOrEqual(e.cMax);
+        if (!lightness) continue;
+        expect(o.L, `${label} ${out} L`).toBeGreaterThanOrEqual(e.l[0]);
+        expect(o.L, `${label} ${out} L`).toBeLessThanOrEqual(e.l[1]);
+      }
+    };
+    let n = 0;
+    for (const b of BRANDS) {
+      const pin = hexToOklch(b.primary);
+      if (pin.C < MINERAL_ACHROMATIC_C) continue;
+      strict(b.primary, mineralPigment(b.primary), `${b.id} pigment`, [0, 1]);
+      strict(b.primary, mineralPigment(b.primary, { lightness: false }), `${b.id} pigment (own L)`, null);
+      strict(b.primary, brandFieldPigment(b.primary), `${b.id} field`, [0, 1]);
+      const w = woodblockSailDye(b.primary, "usd", { secondary: b.secondary, id: b.id });
+      strict(b.primary, w.cloth, `${b.id} cloth`, [0, 1]);
+      n++;
+    }
+    expect(n).toBeGreaterThan(400);
+    // the reviewer's case: luausd-lumi-finance's pigment printed #97a76a (C 0.08522, L 0.70085), just past 0.085 / 0.70
+    const lumi = BRANDS.find((x) => x.id === "luausd-lumi-finance")!;
+    const out = mineralPigment(lumi.primary), o = hexToOklch(out);
+    expect(out).not.toBe("#97a76a");
+    expect(mineralBandFor(o.h).from).toBe(100);
+    expect(o.C).toBeLessThanOrEqual(0.085);
+    expect(o.L).toBeLessThanOrEqual(0.7);
+    expect(o.L).toBeGreaterThan(0.69);
+    expect(hueGap(o.h, hexToOklch(lumi.primary).h)).toBeLessThan(3);
+    // an achromatic brand field holds the neutral range
+    for (const grey of ["#111111", "#808080", "#eeeeee"]) {
+      const g = hexToOklch(brandFieldPigment(grey));
+      expect(g.L, grey).toBeGreaterThanOrEqual(MINERAL_NEUTRAL_L[0] - 0.02);
+      expect(g.L, grey).toBeLessThanOrEqual(MINERAL_NEUTRAL_L[1] + 0.02);
+    }
+  });
+
+  it("lowers the far lift to 0.04 (a distant cluster harmonises like ink, not confetti)", () => {
+    expect(BRAND_SAIL.farChroma).toBeCloseTo(0.04, 9);
+    expect(FAR_BRAND_CHROMA).toBeCloseTo(0.04, 9);
+  });
+
+  it("Titan serenity: bespoke liveries inside the mineral book, no far or hover chroma pop", () => {
+    for (const [key, l] of Object.entries(TITAN_MINERAL_LIVERY)) {
+      for (const hex of [l.cloth, l.accent]) {
+        const o = hexToOklch(hex);
+        if (o.C >= MINERAL_ACHROMATIC_C) expect(o.C, `${key} ${hex}`).toBeLessThanOrEqual(mineralBandFor(o.h).cMax + C_EPS);
+        expect(inScarletGuard(hex), `${key} ${hex}`).toBe(false);
+      }
+      const w = woodblockSailDye("#2775ca", "usd", { titan: key });
+      expect(w.farLift, key).toBe(false);
+      expect(Math.floor(w.ext![3] / 128) % 2, key).toBe(0);
+    }
+    // Reserve Anchorage: linen, no tint, no lift
+    expect(woodblockSailDye("#fa2e65", "usd", { reserve: true }).farLift).toBe(false);
+  });
+
+  it("bunting dresses a hull in her mineral pigment on the v3 press (no raw red or neon brand), v2 untouched", () => {
+    const bunting = new Bunting(new THREE.MeshBasicMaterial());
+    const raw = new THREE.Color("#e0301e");
+    expect(bunting.pigment(raw)).toBe(raw);
+    setWoodblockLivery(true);
+    try {
+      for (const hex of ["#e0301e", "#c8282e", "#fa2e65", "#01f764", "#81de2f"]) {
+        const out = `#${bunting.pigment(new THREE.Color(hex)).getHexString(THREE.SRGBColorSpace)}`;
+        expect(out, hex).toBe(mineralPigment(hex));
+        expect(isAlarmScarlet(out), `${hex} → ${out}`).toBe(false);
+        expect(inScarletGuard(out), `${hex} → ${out}`).toBe(false);
+      }
+      // cached per brand: the same colour object frame after frame (zero per-frame allocation)
+      expect(bunting.pigment(new THREE.Color("#e0301e"))).toBe(bunting.pigment(new THREE.Color("#e0301e")));
+    } finally {
+      setWoodblockLivery(false);
+      bunting.dispose();
+    }
+  });
+
+  it("flags fly the same mineral pigment on the v3 press; the v2 flag dye is untouched", () => {
+    const v2 = flagPigment("#fa2e65").getHexString(THREE.SRGBColorSpace);
+    setWoodblockLivery(true);
+    try {
+      for (const hex of ["#fa2e65", "#01f764", "#81de2f", "#2775ca", "#ffffff", "#1a1a1a"]) {
+        expect(`#${flagPigment(hex).getHexString(THREE.SRGBColorSpace)}`, hex).toBe(mineralPigment(hex));
+      }
+    } finally {
+      setWoodblockLivery(false);
+    }
+    expect(flagPigment("#fa2e65").getHexString(THREE.SRGBColorSpace)).toBe(v2);
+  });
+});
+
 describe("Law 4 night sails (Gate 1 blocker)", () => {
   it("lowers the night floor and caps an unselected sail's luminance at 0.15 linear Y, under the inhabited windows", () => {
     expect(WB_NIGHT_CLOTH.floor).toBeCloseTo(0.2, 9);
@@ -337,7 +617,8 @@ describe("Law 4 night sails (Gate 1 blocker)", () => {
     for (const brand of ["#1fbf5a", "#26a17b", "#7b3fe4", "#8a2be2", "#f5ac37"]) {
       const w = woodblockSailDye(brand, "usd", { id: brand });
       const day = hexToHsl(composedClothHex(w.cloth, { sun: true })), night = hexToHsl(composedClothHex(w.cloth, { sun: true, night: 1, selected: true }));
-      expect(night.chroma, brand).toBeLessThan(day.chroma * 0.6);
+      // (P2-07: the mineral envelope already holds the day cloth near half its old chroma, so the ratio is looser)
+      expect(night.chroma, brand).toBeLessThan(day.chroma * 0.7);
       expect(night.s, brand).toBeLessThan(0.6);
     }
     // the moonlit sun step is cool: the pale canvas reads blue of neutral by night, warm by day

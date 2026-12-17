@@ -46,7 +46,7 @@ import { pinePrototypes } from "./garden/trees";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { isAlarmScarlet } from "./woodblock-palette";
 import { swayUniforms } from "./sway";
-import { WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
+import { WB_INK_IN, WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
 import { BOTANY_PIGMENTS, DOME_BLEND } from "../../../scripts/harbour/archipelago/botany";
 import { LazyVegetationSystem } from "../systems";
 
@@ -231,43 +231,59 @@ describe("prototype dequantization to true metres", () => {
     src.geometry.dispose();
   });
 
-  it("loads the shipped public/harbour/flora/vegetation.glb, matches all 18 LOD0 + 18 *_lod LOD1 prototypes, and dequantizes to metre scale", async () => {
+  it("loads the shipped public/harbour/flora/vegetation.glb: a node per HBVG prototype, LOD1 only where archipelago-flora.bin plants it, metre scale", async () => {
     const gltf = await loadVegetation();
     const prototypes = indexPrototypeMeshes(gltf.scene);
+    const planted = parseVegetationInstances(floraBytes()).buckets.map((b) => b.length);
 
+    // The trained pines are procedural (pinePrototypes): their nodes share one 4-triangle stub, with no `_lod`.
+    const stub = prototypes.get("pine_broad")?.geometry;
+    expect(stub?.index!.count).toBe(12);
     let totalLod0Tris = 0;
     let totalLod1Tris = 0;
-    for (const name of VEG_PROTOTYPE_NAMES) {
+    let shelf = 0;
+    for (const [id, name] of VEG_PROTOTYPE_NAMES.entries()) {
       const mesh = prototypes.get(name);
       const lodMesh = prototypes.get(`${name}_lod`);
       expect(mesh, `missing prototype ${name}`).toBeDefined();
-      expect(lodMesh, `missing LOD1 prototype ${name}_lod`).toBeDefined();
+      if (name.startsWith("pine_")) {
+        expect(mesh!.geometry, `${name} rides the shared runtime stub`).toBe(stub);
+        expect(lodMesh, `${name}_lod`).toBeUndefined();
+        continue;
+      }
       const baked = dequantizePrototypeGeometry(mesh!);
-      const bakedLod = dequantizePrototypeGeometry(lodMesh!);
       const pos = baked.attributes.position as THREE.BufferAttribute;
       expect(pos.array).toBeInstanceOf(Float32Array);
       expect(pos.normalized).toBe(false);
       const height = baked.boundingBox!.max.y - baked.boundingBox!.min.y;
-      // Vine rows are ~1.6 m tall; sanctuary cypress / tall plane reach ~12.7 m
+      // Vine rows are ~1.6 m tall; sanctuary cypress / tall plane reach ~12.7 m (unplanted shelf meshes keep full LOD0)
       expect(height).toBeGreaterThan(1.4);
       expect(height).toBeLessThan(14.0);
       expect(baked.attributes._sway).toBeDefined();
       expect(baked.attributes.color).toBeDefined();
+      const t0 = baked.index!.count / 3;
+      baked.dispose();
+
+      // Unplanted prototypes ship one mesh (drawn at every distance if a later compile plants them); planted ones pair LOD1.
+      if (planted[id] === 0) {
+        expect(lodMesh, `unplanted ${name} ships no _lod`).toBeUndefined();
+        shelf++;
+        continue;
+      }
+      expect(lodMesh, `missing LOD1 prototype ${name}_lod`).toBeDefined();
+      const bakedLod = dequantizePrototypeGeometry(lodMesh!);
       expect(bakedLod.attributes._sway).toBeDefined();
       expect(bakedLod.attributes.color).toBeDefined();
-
-      const t0 = baked.index!.count / 3;
       const t1 = bakedLod.index!.count / 3;
       totalLod0Tris += t0;
       totalLod1Tris += t1;
       expect(t1 / t0, `${name}_lod triangle reduction ratio`).toBeGreaterThanOrEqual(0.30);
       expect(t1 / t0, `${name}_lod triangle reduction ratio`).toBeLessThanOrEqual(0.60);
-
-      baked.dispose();
       bakedLod.dispose();
     }
-    expect(totalLod1Tris).toBeGreaterThanOrEqual(6000);
-    expect(totalLod1Tris).toBeLessThanOrEqual(7800);
+    expect(shelf).toBe(5);
+    expect(totalLod1Tris).toBeGreaterThanOrEqual(3000);
+    expect(totalLod1Tris).toBeLessThanOrEqual(4200);
     expect(totalLod1Tris / totalLod0Tris).toBeLessThan(0.50);
     gltf.scene.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -680,6 +696,18 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
       expect(material.uniforms.uWbValue).toBe(materials.shared.uWbValue); // Law 4: the night value ladder
       // the plain foliage program (baked cells) stays a separate, non-instanced variant
       expect(materials.surface("foliage").defines).not.toHaveProperty("WB_VEG");
+      // P3-04: the crowns ink in from 0 over WB_INK_IN.seconds, then hold printed; reduced motion cuts straight to 1
+      const inkIn = material.uniforms.uWbInkIn!;
+      expect(inkIn.value).toBe(0);
+      const step = (delta: number) => sys.update({ elapsed: 1, delta, nowMs: 0 } as FrameState, ctx);
+      step(WB_INK_IN.seconds / 4);
+      expect(inkIn.value).toBeGreaterThan(0);
+      expect(inkIn.value).toBeLessThan(0.5);
+      (services as unknown as Map<string, unknown>).set("motion", { reduced: true });
+      step(0.016);
+      expect(inkIn.value).toBe(1);
+      step(0.016);
+      expect(inkIn.value).toBe(1);
       materials.setLite(true);
       expect(material.defines).toHaveProperty("HB_LITE");
       sys.dispose(ctx);
@@ -691,16 +719,16 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
     }
   });
 
-  it("folds tiny 220 m cells into prototype parent pools with exact 753-instance preservation", async () => {
+  it("folds tiny 220 m cells into prototype parent pools with exact 748-instance preservation", async () => {
     const gltf = await loadVegetation();
     const parsed = parseVegetationInstances(floraBytes());
-    expect(parsed.count).toBe(753);
+    expect(parsed.count).toBe(748);
     const material = new THREE.MeshBasicMaterial();
     const built = buildVegetationPools(gltf.scene, parsed, material, null, { cellSize: VEG_CELL_SIZE });
     const reference = buildVegetationPools(gltf.scene, parsed, material, null, { cellSize: VEG_CELL_SIZE, cellMinPool: 0 });
     try {
       expect(VEG_CELL_MIN_POOL).toBe(8);
-      expect(reference.pools).toHaveLength(114);
+      expect(reference.pools).toHaveLength(115);
       expect(built.pools.length).toBeGreaterThanOrEqual(35);
       expect(built.pools.length).toBeLessThanOrEqual(45);
       expect(built.pools.some((p) => p.mesh.name.endsWith("_pool"))).toBe(true);
@@ -722,7 +750,7 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
         return { total, byProto };
       };
       const a = signatures(built.pools), b = signatures(reference.pools);
-      expect(a.total).toBe(753);
+      expect(a.total).toBe(748);
       expect(a.byProto).toEqual(b.byProto);
     } finally {
       for (const builtPools of [built, reference]) {

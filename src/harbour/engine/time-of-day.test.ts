@@ -1,7 +1,11 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DAY_AIR, DEFAULT_KEYFRAMES, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay, seasonalKeyHour, type LightPreset } from "./time-of-day";
+import {
+  DAWN_DUSK_SUN_SPLIT, DAWN_KEY_COLORS, DAY_AIR, DEFAULT_KEYFRAMES, dawnDuskSunOffsetDeg, LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, MORNING_AIR, TimeOfDay,
+  seasonalKeyHour, type LightPreset,
+} from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
+import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 
 describe("local hour cache", () => {
   beforeEach(() => vi.stubGlobal("location", { search: "", hash: "" }));
@@ -80,7 +84,7 @@ describe("E03a hero value lock", () => {
   it("sets the day keys' horizon and haze DAY_AIR below their authored colours (linear), one air for sky, sea and fog", () => {
     expect(DAY_AIR).toBeLessThanOrEqual(0.85);
     close(key(12).horizon, "#E8F1F4"); close(key(12).haze, "#BCD3DF");
-    close(key(16).horizon, "#F2E6D6"); close(key(16).haze, "#C9C6C8");
+    close(key(16).horizon, "#F1E6D4"); close(key(16).haze, "#C9C6C8");
   });
 
   it("clears the back-lit morning's air a step below noon's and lifts its key no higher than the afternoon's", () => {
@@ -92,12 +96,63 @@ describe("E03a hero value lock", () => {
   });
 
   it("leaves the dawn, golden and night keys their own light", () => {
-    expect(key(6.4).horizon).toBe("#FAC8A4");
-    expect(key(18.5).horizon).toBe("#FFD8A8");
+    expect(key(6.4).horizon).toBe("#E5CEBD");
+    expect(key(18.5).horizon).toBe("#FFD99C");
     expect(key(22).horizon).toBe("#1D2740");
     expect(key(22).haze).toBe("#151C30");
   });
 
+  it("P1-05 splits dawn from dusk: opposite sun azimuths, a pearl-rose dawn key vs an amber dusk, the same key luminance", () => {
+    const dawnKeys = [key(5.5), key(6.4)], duskKeys = [key(18.5), key(19.2), key(19.7)];
+    const NOON_AZ = key(12).sunAz!;
+    const side = (az: number) => Math.sign(((az - NOON_AZ + 540) % 360) - 180);
+    // the physical key rises on one side of the noon azimuth and sets on the other, well apart
+    for (const d of dawnKeys) for (const e of duskKeys) {
+      expect(side(d.sunAz!)).toBe(-1);
+      expect(side(e.sunAz!)).toBe(1);
+      expect(Math.abs(((e.sunAz! - d.sunAz! + 540) % 360) - 180)).toBeGreaterThan(90);
+    }
+    // the painted sun's station: +30° east of the Pharos at dawn, −20° west at dusk (Wave 2 D6-A)
+    expect(DAWN_DUSK_SUN_SPLIT.dawnDeg).toBe(30);
+    expect(DAWN_DUSK_SUN_SPLIT.duskDeg).toBe(-20);
+    expect(dawnDuskSunOffsetDeg(LIGHT_PREVIEW_HOURS.dawn)).toBeGreaterThan(25);
+    expect(dawnDuskSunOffsetDeg(LIGHT_PREVIEW_HOURS.dusk)).toBeLessThan(-15);
+    expect(dawnDuskSunOffsetDeg(4)).toBe(30);
+    expect(dawnDuskSunOffsetDeg(21)).toBe(-20);
+    // the ribbons' light: dawn's key is a lower-chroma, rosier hue than dusk's amber gold
+    const hsl = (hex: string) => new THREE.Color(hex).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+    const chroma = (hex: string) => { const c = new THREE.Color(hex).convertLinearToSRGB(); return Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b); };
+    expect(key(5.5).sunColor).toBe(DAWN_KEY_COLORS.firstLight);
+    expect(key(6.4).sunColor).toBe(DAWN_KEY_COLORS.dawn);
+    for (const d of dawnKeys) for (const e of duskKeys) expect(chroma(d.sunColor)).toBeLessThan(chroma(e.sunColor));
+    // …and rosier than the golden hold's gold (the 19.7 sunset key is the deepest, darkest gold)
+    for (const d of dawnKeys) for (const e of [key(18.5), key(19.2)]) expect(hsl(d.sunColor).h).toBeLessThan(hsl(e.sunColor).h);
+    // re-solved intensities keep the dawn keys' luminance (Y × intensity) where the old amber keys had it
+    const Y = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    expect(Y(key(5.5).sunColor) * key(5.5).sunIntensity).toBeCloseTo(Y("#FF875A") * 1.7, 2);
+    expect(Y(key(6.4).sunColor) * key(6.4).sunIntensity).toBeCloseTo(Y("#FFA470") * 4.3, 2);
+  });
+
+});
+
+describe("P1 remediation: the One Warm-Hue rule across every time-of-day key", () => {
+  it("prints every warm key, horizon, haze and fill hex at H >= 36° or S <= 0.44, never One Scarlet", () => {
+    let warm = 0;
+    for (const k of DEFAULT_KEYFRAMES) for (const [name, v] of Object.entries(k)) {
+      if (typeof v !== "string" || !v.startsWith("#")) continue;
+      const { hDeg, s } = hexToHsl(v);
+      if (hDeg < 60 || hDeg >= 300) warm++;
+      expect(isAlarmScarlet(v), `${k.hour} ${name} ${v}`).toBe(false);
+      expect(inWarmHueGuard(v), `${k.hour} ${name} ${v} (H ${hDeg.toFixed(1)}°, S ${s.toFixed(2)}) breaks the warm-hue rule`).toBe(false);
+    }
+    expect(warm).toBeGreaterThan(15);
+    // the dawn keys hold their pearl-rose hue at pearl chroma (S <= 0.44); the retired keys broke the rule
+    for (const hex of Object.values(DAWN_KEY_COLORS)) {
+      expect(hexToHsl(hex).hDeg).toBeLessThan(36);
+      expect(hexToHsl(hex).s).toBeLessThanOrEqual(0.44);
+    }
+    for (const old of ["#F4A88E", "#FFBE9C", "#FF6E40", "#FFAE64", "#F09A78"]) expect(inWarmHueGuard(old), old).toBe(true);
+  });
 });
 
 describe("decorative light preview", () => {

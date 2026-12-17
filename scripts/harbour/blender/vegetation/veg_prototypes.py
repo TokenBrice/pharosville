@@ -2574,6 +2574,68 @@ def build_all(mat=None, collection=None, include_lod=False):
     return objs
 
 
+# ------------------------------------------------------------------ shipped kit (public/harbour/flora/vegetation.glb)
+# The runtime (src/harbour/world/vegetation-system.ts) looks up one GLB node per HBVG protoId name (0..17) and an
+# optional `<name>_lod`, but only the prototypes archipelago-flora.bin actually plants need sculpted geometry:
+#  * The stone pines are built at runtime by `pinePrototypes()` (src/harbour/world/garden/trees.ts: the trained niwaki,
+#    LOD0 + LOD1). vegetation-system.ts only checks that their node exists, and the archipelago suite's floraLeaves()
+#    measures the procedural pair, so the four pine nodes share ONE closed 4-triangle stub mesh. The sculpted
+#    build_pine_* kits above stay for render_lineup.py only.
+#  * Prototypes with zero records in archipelago-flora.bin ship their full LOD0 alone, with no `_lod`: the runtime draws
+#    it at every distance should a later compile plant one (olive_young is still a FLORA_SPECIES.olive candidate), and
+#    the archipelago suite measures their leaves against FLORA_PROTOTYPE_DIMS (an LOD1 stand-in would lose ~6% of the
+#    planes' reach and the vines' crest, outside its 5% / 3% tolerance).
+# export.py re-reads archipelago-flora.bin and fails if a shelf prototype gains an instance (give it back its `_lod`).
+RUNTIME_PROCEDURAL_PROTOTYPES = ('pine_broad', 'pine_tiered', 'pine_sheared', 'pine_young')
+SHELF_PROTOTYPES = ('olive_young', 'plane_tall', 'plane_broad', 'vine_row_short', 'vine_row_long')
+RUNTIME_STUB_MESH = 'pine_runtime_stub'
+
+
+def build_runtime_stub(mat, names=RUNTIME_PROCEDURAL_PROTOTYPES, collection=None):
+    """One closed, smooth 4-triangle tetrahedron (0.4 m tall at the origin) shared by every runtime-procedural node."""
+    bm = bmesh.new()
+    s = 0.25
+    vs = [bm.verts.new(p) for p in ((0.0, 0.0, 0.4), (s, 0.0, 0.0), (-0.5 * s, 0.866 * s, 0.0), (-0.5 * s, -0.866 * s, 0.0))]
+    for f in ((0, 1, 2), (0, 2, 3), (0, 3, 1), (1, 3, 2)):
+        bm.faces.new([vs[i] for i in f])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(RUNTIME_STUB_MESH)
+    bm.to_mesh(me)
+    bm.free()
+    me.polygons.foreach_set('use_smooth', [True] * len(me.polygons))
+    col = PINE_FOL_MID
+    col_attr = me.color_attributes.new('Col', 'FLOAT_COLOR', 'POINT')
+    col_attr.data.foreach_set('color', [c for _ in me.vertices for c in (col.x, col.y, col.z, PID_EVERGREEN / 16.0)])
+    # Rooted base, swaying apex: an all-zero _sway would fall inside [-1, 1] and the meshopt quantizer would
+    # normalize it, unlike the raw FLOAT32 [0..100] stream every other prototype ships.
+    sway_attr = me.attributes.new('_sway', 'INT8', 'POINT')
+    sway_attr.data.foreach_set('value', [60 if v.co.z > 0.0 else 0 for v in me.vertices])
+    me.materials.append(mat)
+    me.update()
+    coll = collection or bpy.context.scene.collection
+    objs = []
+    for name in names:
+        ob = bpy.data.objects.new(name, me)
+        coll.objects.link(ob)
+        objs.append(ob)
+    return objs
+
+
+def build_shipped(mat=None, collection=None):
+    """Objects exported to vegetation.glb: sculpted LOD0 + `_lod` LOD1 for planted prototypes, LOD0 alone for unplanted
+    (shelf) ones, and the shared stub for the runtime-procedural pines."""
+    mat = mat or ensure_export_material()
+    objs = []
+    for name in PROTOTYPE_NAMES:
+        if name in RUNTIME_PROCEDURAL_PROTOTYPES:
+            continue
+        objs.append(build_prototype(name, mat=mat, collection=collection, lod=0))
+        if name not in SHELF_PROTOTYPES:
+            objs.append(build_prototype(name, mat=mat, collection=collection, lod=1))
+    objs.extend(build_runtime_stub(mat, collection=collection))
+    return objs
+
+
 def compute_stats(ob):
     me = ob.data
     me.calc_loop_triangles()

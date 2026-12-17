@@ -6,12 +6,17 @@ import { isCoreBoat, isTokenizedFund, type EndpointKey } from "../model/types";
 import { getFeed, type PickHit } from "./services";
 import { guideStopFor } from "./store";
 
+/** The Shoals stop: how a coin aground prints (P1-15 Moonlit Shoals: every slot inverts, >= 3:1 on the moonlit plate). */
+export const SHOALS_PLATE = "A coin aground prints as a dark, inverted hull on the pale reef, by day and by moonlight. The reef charts 20 berths and finds more on a bad day.";
+/** The Weather stop: the moments that only honest, current readings earn (never stale or missing data). */
+export const WEATHER_MOMENTS = "A rainbow, or by night a faint clearing of the sky, appears only when current readings recover during your visit from Alert or worse to Watch or calmer. Seasonal petals and fireflies drift only on current Calm readings, never while data is stale or missing.";
+
 const STOPS: Array<{ title: string; body: string; target: string; sources: EndpointKey[] }> = [
   { title: "The Pharos: market-wide stability", body: PHAROS_GUIDE, target: "pharos", sources: ["stability"] },
   { title: "Boats and piers: supply by chain", body: `${BOATS_GUIDE} Tokenized funds held as reserve backing lie furled in Reserve Anchorage off the Bonded Warehouse, outside core stablecoin totals and Safety Scores.`, target: "far-ports", sources: ["stablecoins"] },
-  { title: "The Shoals: off-peg coins", body: `${SAIL_RULE} ${SEA_RULE}`, target: "shoals", sources: ["stablecoins", "pegSummary"] },
-  { title: "Weather: early warning", body: `${STATION_RULE} ${BOAT_SIGNALS_RULE}`, target: "storm-mast", sources: ["stablecoins", "stress"] },
-  { title: "The Keeper’s Log: freshness", body: `Fog means stale data. ${FOG_GUIDE}`, target: "keeperslog", sources: [] },
+  { title: "The Shoals: off-peg coins", body: `${SAIL_RULE} ${SEA_RULE} ${SHOALS_PLATE}`, target: "shoals", sources: ["stablecoins", "pegSummary"] },
+  { title: "Weather: early warning", body: `${STATION_RULE} ${BOAT_SIGNALS_RULE} ${WEATHER_MOMENTS}`, target: "storm-mast", sources: ["stablecoins", "stress"] },
+  { title: "The Keeper’s Log: freshness", body: `Fog means stale data. ${FOG_GUIDE} As the fog thickens, the ink outlines may also print a pixel out of register, like a woodblock slipped off its marks.`, target: "keeperslog", sources: [] },
 ];
 /** The stop that explains a selection: one rule, shared with the store (which glides the camera to each stop). */
 export { guideStopFor };

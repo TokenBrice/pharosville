@@ -3,6 +3,7 @@ import type { WorldUniforms } from "../engine/uniforms";
 import type { LoadedPlot } from "./assemble";
 import { pieceCentres, toWorld } from "./assemble";
 import { capUnderLight, civicFireLuma, Glints, glowMaterial, Smoke, woodblockCivicFireActive, woodblockGlowLevel, type CivicFxOptions } from "./fx";
+import { INK_RIBBON_UNDER } from "../beam/shaders/ink-ribbon";
 import type { WorkerSlot } from "./workers";
 
 /**
@@ -16,7 +17,8 @@ import type { WorkerSlot } from "./workers";
  * Banked (stale / no reading): the furnaces fall to embers, the presses and the wheel stop, the chimneys go quiet.
  *
  * v3 woodblock press: the furnace glow and the struck-coin glints print on the Law 4 civic-fire rung (civicFireLuma,
- * <= CIVIC_FIRE_CAP finished linear Y), still breathing with the live flow and the flicker.
+ * <= CIVIC_FIRE_CAP finished linear Y), still breathing with the live flow and the flicker. P2-09: each kiln flue
+ * breathes one slim ink-ribbon stroke (the Pharos plume's program), paler with a light dry-brush edge and no karakusa.
  */
 
 const PRESS_DROP = 0.3, PRESS_TURN = 0.7;
@@ -24,6 +26,8 @@ const MINT_GLOW = "#FF7A2A";
 /** v3 woodblock press forge-gold furnace & light amber (hue ~38°, safely outside ALARM_SCARLET_BAND). */
 export const MINT_GLOW_WB = "#EBB048";
 export const MINT_WORKERS = 12;
+/** v3 the Mint flues' metres per carved lobe (was 1.3: ~47 lobes packed a 28-segment stroke into a ladder). */
+export const MINT_SMOKE_GRAIN = 3.5;
 
 interface Press { node: THREE.Object3D; base: THREE.Vector3; phase: number; glint: number; last: number }
 
@@ -59,7 +63,8 @@ export class MintWorks {
     this.heading = p.plot.rotationY;
     // chimneys: emitters a little above each mouth
     const chimneys = spec.nodes.filter((n) => /^chimney_\d+$/.test(n.name)).map((n) => toWorld(root, [n.origin[0], n.origin[1] + 0.6, n.origin[2]]));
-    this.smoke = new Smoke(chimneys, 16, noise, 29);
+    // a carved lobe every MINT_SMOKE_GRAIN m (about the Pharos's lobe count over the stroke, never a caterpillar)
+    this.smoke = new Smoke(chimneys, 16, noise, 29, { woodblock: this.woodblock, strands: 1, grain: MINT_SMOKE_GRAIN, edgeInk: 0.16 });
     this.smoke.mesh.name = "mint-smoke";
 
     // furnace glow: its own level (a furnace burns by day too)
@@ -129,13 +134,13 @@ export class MintWorks {
     // kiln flues (10-16 m, not 30 m stacks): slim plumes that climb steeply, so they clear the treasury's roof instead
     // of rolling over it
     const s = Math.min(L, 1.4);
-    this.smoke.update(moving ? dt : 0, {
+    this.smoke.update(dt, {
       rate: 0.05 + 0.08 * s, rise: 26 + 22 * s, size0: 1.2 + 0.4 * s, size1: 3.5 + 4 * s, drift: 16 + 10 * s,
       opacity: banked ? 0 : 0.14 + 0.3 * Math.min(1, s), darkness: 0.45 + 0.2 * Math.min(1, s),
       under: this.woodblock
-        ? capUnderLight(this.under.setRGB(1.0, 0.45, 0.15).multiplyScalar(0.12 * night * Math.min(1, s)), 0.35 * fireY)
+        ? capUnderLight(this.under.set(INK_RIBBON_UNDER).multiplyScalar(0.12 * night * Math.min(1, s)), 0.35 * fireY)
         : this.under.setRGB(1.0, 0.45, 0.15).multiplyScalar(0.12 * night * Math.min(1, s)),
-    }, windTo, wind, u);
+    }, windTo, wind, u, moving);
 
     // presses: tempo 0.1 … 1 Hz; banked = still, raised
     const hz = banked ? 0 : 0.1 + 0.85 * Math.min(1, L);

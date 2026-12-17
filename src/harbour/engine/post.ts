@@ -3,7 +3,7 @@ export { SCRUB_FRAG } from "./shaders/scrub";
 import type { Fsr1Pass } from "./shaders/fsr1";
 import * as THREE from "three";
 import {
-  BloomEffect, type Effect, EffectComposer, EffectPass, KernelSize, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
+  BlendFunction, BloomEffect, type Effect, EffectComposer, EffectPass, KernelSize, type MipmapBlurPass, Pass, RenderPass, FXAAEffect,
   TiltShiftEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect,
 } from "postprocessing";
 import type { CameraRig } from "./camera-rig";
@@ -16,8 +16,9 @@ import { abortable } from "./transport";
 import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
-import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass } from "./woodblock-post";
+import { detailForQuality, WB_FINISHED_BEACON, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
+import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
+import { WASHI_TIER_TOOTH } from "./shaders/washi";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 
 /** The lazily imported woodblock press (engine/woodblock-post.ts); v2 harbours never load it. */
@@ -28,6 +29,8 @@ export interface WoodblockPostPipeline {
   readonly mrt: WoodblockMRTPass;
   readonly composite: WoodblockCompositePass;
   readonly finish: WoodblockFinishEffect;
+  /** P1-03: the washi after FXAA, appended to the shared FXAA pass (off under FSR: the RCAS pass prints it instead). */
+  readonly paperFx: WoodblockPaperEffect;
   /** bloom + finish: replaces the legacy GTAO/god-rays/tilt/AgX/LUT/vignette/ink main pass. */
   readonly main: EffectPass;
   readonly paper: THREE.Texture;
@@ -44,7 +47,8 @@ export interface PostPreparation {
 /**
  * The WebGL2 post chain (NaN scrub, one merged EffectPass + FXAA):
  *   scrub → tilt-shift → bloom → AgX → vignette → FXAA.
- * On v3 the woodblock press replaces RenderPass/Main with the MRT press and bloom + finish.
+ * On v3 the woodblock press replaces RenderPass/Main with the MRT press and bloom + finish, and the composite scrubs its
+ * own scene fetch (P0-03): this pass stays in the list, disabled and never compiled, as the scene-linear insertion anchor.
  */
 export class NanScrubPass extends Pass {
   private readonly mat: THREE.ShaderMaterial;
@@ -97,6 +101,20 @@ function setBloomLevels(pass: MipmapBlurPass, levels: number): void {
   }
   mip.setSize(mip.resolution.x, mip.resolution.y);
 }
+
+/**
+ * P1-12 the woodblock press's beacon-only bloom (frozen with the night ladder: WB_FINISHED_BEACON is measured through
+ * it). BlendFunction.ADD (postprocessing@6.39.5's default SCREEN, dst + src - min(dst·src, 1), SUBTRACTS from an HDR
+ * dst > 1, i.e. from the beacon core itself); a fixed exposed-linear luminance threshold of 0.90, which only the beacon
+ * core, the sun disc and lightning cross (every night lamp rung sits under 0.32 B ≈ 0.27: zero lamp bloom); and fewer
+ * mips (6 High / 5 Medium / 5 Low, against the legacy 8 / 7 / 6), a tighter halo that also trims Medium's bloom cost.
+ * The per-frame time-of-day intensity is unchanged, and none of this depends on the tier but the levels.
+ */
+export const WB_BLOOM = {
+  blend: BlendFunction.ADD,
+  threshold: 0.9,
+  levels: { high: 6, medium: 5, low: 5 } as Readonly<Record<QualitySettings["tier"], number>>,
+} as const;
 
 /** The dependency scales only Bloom.Target; its luminance and mip sources need explicit sizes. */
 export class HarbourBloomEffect extends BloomEffect {
@@ -158,6 +176,8 @@ export class PostChain {
   private fsrActive = false;
   /** The composer's render-resolution DPR while FSR scales it to the display DPR (0 when FSR is off). */
   private renderDpr = 0;
+  /** The display DPR FSR upscales to (the RCAS washi's CSS-pixel scale). */
+  private displayDpr = 1;
   private fsrPrepRegistered = false;
   private fsrBatch: { dispose(): void } | null = null;
   private sealed = false;
@@ -234,6 +254,17 @@ export class PostChain {
       this.fsrPass.enabled = this.fsrActive;
       this.fsrPass.renderToScreen = this.fsrActive;
     }
+    // P1-03: the washi prints exactly once, flipped with the screen pass (uniforms only, never a recompile): the FXAA
+    // pass's paper effect at native DPR, the RCAS pass at display resolution under FSR
+    this.wb?.paperFx.setOn(!this.fsrActive);
+    this.syncFsrPaper();
+  }
+
+  private syncFsrPaper(): void {
+    const wb = this.wb;
+    this.fsrPass?.setPaper(this.fsrActive && wb
+      ? { texture: wb.paper, tooth: wb.paperFx.tooth, night: wb.paperFx.night, dpr: this.displayDpr }
+      : null);
   }
 
   /** The installed woodblock press, or null on legacy (v1/v2) harbours. */
@@ -253,15 +284,26 @@ export class PostChain {
     const composite = new mod.WoodblockCompositePass(mrt, this.cam);
     const paper = mod.createWashiPaperTexture();
     const finish = new mod.WoodblockFinishEffect(paper);
+    // P1-12: beacon-only ADD bloom (the legacy main pass, disabled here, keeps its SCREEN look byte-for-byte on v2)
+    this.bloom.blendMode.blendFunction = WB_BLOOM.blend;
+    this.bloom.luminanceMaterial.threshold = WB_BLOOM.threshold;
+    woodblockGlobals.uWbLadderRef.value = WB_FINISHED_BEACON;
     const main = new EffectPass(this.cam, this.bloom, finish);
+    // P1-03: the washi after the anti-aliasing, merged into the shared FXAA pass (one program, no new pass or target)
+    const paperFx = new mod.WoodblockPaperEffect(paper);
+    const fxaa = this.fxaaPass as unknown as { effects: Effect[]; setEffects(effects: Effect[]): void; recompile(): void };
+    fxaa.setEffects([...fxaa.effects, paperFx]);
+    fxaa.recompile();
     this.composer.addPass(mrt, render ? passes.indexOf(render) + 1 : 0);
     if (render) render.enabled = false;
     this.composer.addPass(composite, passes.indexOf(this.main));
     this.composer.addPass(main, passes.indexOf(this.main));
     this.main.enabled = false;
+    // P0-03: the composite folds the NaN scrub into its scene fetch (−1 fullscreen RGBA16F pass, −1 program)
+    this.scrub.enabled = false;
     const keyline = new mod.HiddenKeylinePass(), signals = new mod.KeylineSignals();
     mrt.keyline = { pass: keyline, signals: signals.scene };
-    this.wb = { mrt, composite, finish, main, paper, keyline, signals };
+    this.wb = { mrt, composite, finish, paperFx, main, paper, keyline, signals };
     this.wbCtx = ctx;
     ctx.tierScopes?.add(composite);
     if (this.tier) this.applyWoodblockTier(this.tier);
@@ -271,9 +313,11 @@ export class PostChain {
 
   private applyWoodblockTier(tier: QualitySettings["tier"]): void {
     if (!this.wb) return;
+    woodblockGlobals.uWbDetail.value = detailForQuality(tier);
+    if (this.bloom) setBloomLevels(this.bloom.mipmapBlurPass, WB_BLOOM.levels[tier]);
     this.wb.mrt.setLite(tier === "low");
     this.wb.composite.setLite(tier === "low");
-    this.wb.finish.setTooth(tier === "high" ? 1 : tier === "medium" ? 0.7 : 0.35);
+    this.wb.paperFx.setTooth(WASHI_TIER_TOOTH[tier]);
   }
 
   installDepthPrepass(ctx: EngineContext): void {
@@ -311,7 +355,8 @@ export class PostChain {
     if (this.tier === q.tier) return;
     this.tier = q.tier;
     this.bloom.setLite(q.tier === "low");
-    setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
+    // the woodblock press keeps its own beacon-only levels (applyWoodblockTier); v2 keeps the tier's
+    if (!this.wb) setBloomLevels(this.bloom.mipmapBlurPass, q.bloomLevels);
     this.applyWoodblockTier(q.tier);
   }
 
@@ -423,6 +468,7 @@ export class PostChain {
     }
     this.fsrPass.setResolutions(renderW, renderH, displayW, displayH);
     this.renderDpr = renderDpr;
+    this.displayDpr = displayDpr;
     this.fsrActive = true;
     this.syncScreenPass();
     return true;
@@ -453,7 +499,8 @@ export class PostChain {
     };
     this.worldPrepared = true;
     for (const pass of this.composer.passes) {
-      if (this.wb && pass === this.main) continue;   // retired in woodblock mode (GTAO, god rays, tilt, AgX, LUT)
+      // retired in woodblock mode: GTAO, god rays, tilt, AgX, LUT, and the scrub the composite folds in
+      if (this.wb && (pass === this.main || pass === this.scrub)) continue;
       if (!(pass instanceof RenderPass) && !(pass instanceof StaticDepthPass) && pass !== this.fsrPass) {
         add(pass, () => pass === this.fxaaPass || pass.renderToScreen ? null : this.composer.outputBuffer);
       }
@@ -479,7 +526,7 @@ export class PostChain {
     return { entries, dispose: () => geometry.dispose() };
   }
 
-  update(_delta: number, tod: TimeOfDay, rig: CameraRig, _sky?: SkyService, uniforms?: WorldUniforms, _reducedMotion = false): void {
+  update(_delta: number, tod: TimeOfDay, rig: CameraRig, sky?: SkyService, uniforms?: WorldUniforms, _reducedMotion = false): void {
     // EffectPass snapshots the clip planes on creation. The rig moves them
     // with zoom and idle breathing. Refresh late-added fog and beam passes
     // too, without copyCameraSettings() invalidating the program every frame.
@@ -491,8 +538,8 @@ export class PostChain {
     }
     this.renderer.toneMappingExposure = Math.pow(2, tod.exposure);
     this.bloom.intensity = tod.bloomIntensity;
+    if (this.wb) { this.updateWoodblock(tod, rig, uniforms, sky); return; }
     this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;
-    if (this.wb) { this.updateWoodblock(tod, rig, uniforms); return; }
     // Tilt-shift: opt-in miniature cue at overview zoom (off by default, Decision A3); z still drives vignette.
     const z = THREE.MathUtils.smoothstep(rig.distance, this.tiltNear, this.tiltFar);
     this.tiltShift.blendMode.opacity.value = this.tiltShiftEnabled ? z * TILT_OPACITY : 0;
@@ -515,23 +562,34 @@ export class PostChain {
     this.vignette.darkness = 0.32 + 0.12 * z;
   }
 
-  /** Woodblock mode: exposure (applied by the composite), altitude, stale sumi fog, night and the sun in view. */
-  private updateWoodblock(tod: TimeOfDay, rig: CameraRig, uniforms?: WorldUniforms): void {
+  /**
+   * Woodblock mode: exposure (applied by the composite), altitude, stale sumi fog, night, the sun in view, and the painted
+   * horizon (P0-10: where Low's silhouettes fade out; the sky's horizontal horizon distance, not camera.far).
+   */
+  private updateWoodblock(tod: TimeOfDay, rig: CameraRig, uniforms?: WorldUniforms, sky?: SkyService): void {
     const wb = this.wb!;
     const exposure = Math.pow(2, tod.exposure);
     woodblockGlobals.uWbExposure.value = exposure;
-    // bloom now reads exposed values: keep the same scene-linear threshold
-    this.bloom.luminanceMaterial.threshold = tod.bloomThreshold * exposure;
+    // P1-12: the one beacon-only bloom threshold on exposed linear light (never the time of day's), and the night ladder's
+    // reference: every rung prints as a ratio of the finished beacon
+    this.bloom.luminanceMaterial.threshold = WB_BLOOM.threshold;
+    woodblockGlobals.uWbLadderRef.value = WB_FINISHED_BEACON;
     // semantic altitude (v3 knots: distance / fitScale), so a portrait kakemono backed out in the Passage stays Passage
     woodblockGlobals.uAtlasMix.value = woodblockAtlasMix(rig);
     const night = uniforms?.uNight.value ?? 0;
     const stale = this.wbCtx?.services.get("readings")?.fog ?? 0;
     // the sumi composite carries the stale bank; the legacy sea-smoke pass would fog twice
     for (const pass of this.wbSuperseded) pass.enabled = false;
-    wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night);
-    wb.finish.setNight(night);
     // match the compositor's render-resolution buffers, not the FSR display-resolution drawing buffer
-    wb.finish.setDpr(this.renderDpr > 0 ? this.renderDpr : this.renderer.getPixelRatio());
+    const dpr = this.renderDpr > 0 ? this.renderDpr : this.renderer.getPixelRatio();
+    // P1-10: the render DPR also sizes the stale keyblock's kentō slip (whole device pixels of the composite)
+    wb.composite.sync(uniforms?.uSunDir.value ?? this.focusV.set(0, 1, 0), night, stale * stale * (3 - 2 * stale), night, rig.seaLevel, dpr);
+    if (sky) wb.composite.setHorizon(sky.shared.uHorizonDist.value);
+    wb.finish.setNight(night);
+    wb.finish.setDpr(dpr);
+    wb.paperFx.setNight(night);
+    wb.paperFx.setDpr(dpr);
+    this.syncFsrPaper();
     this.trackKeylines(rig);
   }
 

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
-import { Color, LinearSRGBColorSpace, PerspectiveCamera, Vector3 } from "three";
+import { Color, LinearSRGBColorSpace, Matrix4, PerspectiveCamera, Vector3 } from "three";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH, type OcclusionBVH } from "../../../src/harbour/engine/bvh";
@@ -9,21 +9,23 @@ import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
 import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import {
-  ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
-  marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
+  ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, buildWorld, RETIRED_MASTS, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
+  box, marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
 } from "./world";
-import { ALARM_SCARLET_BAND, isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
+import { ALARM_SCARLET_BAND, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, readCoast, SIZE } from "./sdf-gen";
+import { SDF_DEPTH_RANGE, SDF_STRUCT_RANGE } from "../../../src/harbour/ocean/sea-sdf";
 import {
-  ARCADE, bakeAO, BALUSTRADE, FLORA_FILE, Mesher, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, KINDS, LANTERN_CAGE, LANTERN_GOLD, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK,
-  OBELISK_HEIGHT, PORT_PALETTE, smoothNormals, STILT_PAVILIONS, SUMMIT_HERO, SUMMIT_OUTCROP, type AOBucket,
+  ARCADE, bakeAO, BALUSTRADE, BELT, CLEAVE, FLORA_FILE, FORECOURT, Mesher, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, ISHIBASHI, KINDS, LANTERN_CAGE, LANTERN_GOLD, LANTERN_ROD,
+  NEWEL_EVERY, NIWAKI_BELLY, NIWAKI_DOME, NIWAKI_TRUNK, OBELISK_HEIGHT, ORTYGIA_BENCH, plazaStairPath, POCKET_PINES, POLY_TERRACE, PORT_PALETTE, smoothNormals, STILT_PAVILIONS, SUMMIT_HERO,
+  SUMMIT_OUTCROP, VOUSSOIR_STEP, type AOBucket,
 } from "./mesh-gen";
 import { classify, encodeHBGC, FLOWER_VARIANTS, flowerVariantsOf, GC_ARCHETYPES, GC_CAPS, GROUNDCOVER_FILE, type GcAnchor } from "./groundcover";
 import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import {
   BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, visibleBVH, checkLinearColor,
   checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
-  navigation, near, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
+  navigation, near, polygonGap, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
 import { checkStage, compile, installStage, layout, manifest, root } from "./stage";
@@ -37,7 +39,8 @@ import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
 import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 import {
-  BOARD_CLEAR, COVE, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveMesh, coveOutline, coveStackRings,
+  BOARD_CLEAR, COVE, COVE_BOULDERS, COVE_GAP, COVE_LEAN, COVE_PINE_POCKETS, COVE_POCKET_Y, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveBoulders,
+  coveFrame, coveLean, coveMesh, coveOutline, coveStackRings, dirAt,
   DECREE_RANKS, epitaphPose, familiesFor, LAMP_CLEAR, pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
 } from "./cove";
 import { checkWreckCove, onShelf, registerPosts, ringGap } from "./validate";
@@ -111,6 +114,46 @@ describe("Archipelago v3 offline compiler", () => {
     const mask = new Uint8Array(64);
     mask[0] = 1;
     expect(distanceTransform(mask, 8)[8 * 3 + 4]).toBe(5);
+  });
+
+  it("P1-15: bakes warped bathymetry (0 on land), keeps stone quays out of the contact channel and ships an exact WebP", async () => {
+    const { data } = await sharp(join(stage, "assets/harbour/sea-sdf.png")).raw().toBuffer({ resolveWithObject: true });
+    const webp = await sharp(join(pub, "sea-sdf.webp")).ensureAlpha().raw().toBuffer();
+    expect(webp.equals(data)).toBe(true);
+    const at = (x: number, z: number) => 4 * (Math.floor((768 - z) / 0.75) * SIZE + Math.floor((x + 768) / 0.75));
+    // the coast stays exact: no bathymetry on land
+    let wet = 0;
+    for (let i = 0; i < SIZE * SIZE; i++) if (data[4 * i] < 128 && data[4 * i + 1] !== 0) wet++;
+    expect(wet).toBe(0);
+    // round Hyperliquid's island the depth at one coast distance is no longer one value (the retired rings)
+    const hl = w.islands.find(i => i.id.includes("hyperliquid"))!;
+    const [cx, cz] = [(hl.bounds.min[0] + hl.bounds.max[0]) / 2, (hl.bounds.min[2] + hl.bounds.max[2]) / 2];
+    const ring: number[] = [];
+    for (let z = cz - 170; z <= cz + 170; z += 0.75) for (let x = cx - 170; x <= cx + 170; x += 0.75) {
+      const i = at(x, z), coastM = (data[i] / 255 - 0.5) * 128;
+      if (Math.abs(coastM - 15) < 0.3) ring.push(data[i + 1] / 255 * SDF_DEPTH_RANGE);
+    }
+    const mean = ring.reduce((a, b) => a + b, 0) / ring.length;
+    expect(Math.sqrt(ring.reduce((a, b) => a + (b - mean) ** 2, 0) / ring.length)).toBeGreaterThan(0.75);
+    // B (pierK): timber fingers are in contact; a landing quay (it straddles its finger's root) is not, away from the finger
+    const segDist = ([px, pz]: number[], a: number[], b: number[]) => {
+      const dx = b[0] - a[0], dz = b[1] - a[1], t = Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+      return Math.hypot(px - a[0] - dx * t, pz - a[1] - dz * t);
+    };
+    const contact = w.piers.flatMap(p => p.segments.filter(s => s.kind !== "quay"));
+    const quays = w.piers.flatMap(p => p.segments.filter(s => s.kind === "quay"));
+    expect(quays.length).toBeGreaterThan(0);
+    for (const f of contact.filter(s => s.kind === "finger")) expect(data[at((f.a[0] + f.b[0]) / 2, (f.a[1] + f.b[1]) / 2) + 2]).toBeLessThanOrEqual(2);
+    let clear = 0;
+    for (const q of quays) for (const t of [0.08, 0.92]) {
+      const mid = [q.a[0] + (q.b[0] - q.a[0]) * t, q.a[1] + (q.b[1] - q.a[1]) * t];
+      const near = Math.min(...contact.map(s => segDist(mid, s.a, s.b) - s.width / 2),
+        ...w.bridges.flatMap(b => b.piers.flatMap(p => p.outer.map(v => Math.hypot(v[0] - mid[0], v[1] - mid[1])))));
+      if (near < 4) continue;
+      clear++;
+      expect(data[at(mid[0], mid[1]) + 2] / 255 * SDF_STRUCT_RANGE).toBeGreaterThan(2);
+    }
+    expect(clear).toBeGreaterThan(0);
   });
 
   it("keeps fairway phase independent of lane orientation", () => {
@@ -576,7 +619,7 @@ describe("Archipelago v3 offline compiler", () => {
     expect(BALUSTRADE).toEqual({ height: 2.2, pitch: 2.2 });
     expect(LANTERN_CAGE).toBe(1.35);
     // the hanging lamps stay exactly where the ocean mirror and layout lights expect them: 1.6 m outboard, 3.4 m under the deck
-    const grand = w.bridges[0], { length, point } = axis(grand), lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    const grand = w.bridges[0], { length, point } = axis(grand), lamps = w.lights.filter(l => l.kind === "arch_lamp");
     expect(lamps).toHaveLength(14);
     for (const [k, s] of LANTERN_STATIONS.entries()) for (const [j, side] of [-1, 1].entries()) {
       const [x, z] = point(length / 2 + s, side * (grand.width / 2 + 1.6)), p = lamps[2 * k + j].position;
@@ -605,7 +648,7 @@ describe("Archipelago v3 offline compiler", () => {
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
       return ny / (Math.hypot(nx, ny, nz) || 1);
     };
-    const lamps = w.lights.filter(l => l.kind === "lamp" && l.position[1] > 20);
+    const lamps = w.lights.filter(l => l.kind === "arch_lamp");
     expect(lamps).toHaveLength(14);
     for (const { position: [x, y, z] } of lamps) {
       const corbel = y + 3.4 - 1.05, tip = y + LANTERN_CAGE / 2 + 0.36;
@@ -823,10 +866,245 @@ describe("Archipelago v3 offline compiler", () => {
     expect(() => checkMonuments(bvh, wide, coast)).toThrow(/footprint/i);
   });
 
-  it("raises eight 25 m Chain Banner Masts with non-scarlet cloth and a single amber masthead lantern each", async () => {
+  /** World positions and sRGB colours of one woodblock kind of a shipped cell (e.g. `archipelago-west_ornament`). */
+  const cellColours = async (cell: string, kind: string) => {
+    const doc = await readCell(await readFile(join(pub, cell + ".glb"))), out: Array<{ p: Vector3; hex: string }> = [], c = new Color(), el: number[] = [];
+    for (const node of doc.getRoot().listNodes()) {
+      const mesh = node.getMesh();
+      if (!mesh || node.getName() !== kind) continue;
+      const mat = new Matrix4().fromArray(node.getWorldMatrix());
+      for (const prim of mesh.listPrimitives()) {
+        const pos = prim.getAttribute("POSITION")!, col = prim.getAttribute("COLOR_0")!;
+        for (let i = 0; i < pos.getCount(); i++) {
+          col.getElement(i, el);
+          c.setRGB(el[0], el[1], el[2], LinearSRGBColorSpace);
+          const hex = "#" + c.getHexString();
+          pos.getElement(i, el);
+          out.push({ p: new Vector3(el[0], el[1], el[2]).applyMatrix4(mat), hex });
+        }
+      }
+    }
+    return out;
+  };
+  const near255 = (a: string, b: string, tol = 6) => [1, 3, 5].every(i => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)) <= tol);
+
+  it("P4-02/03: keeps Bengara lacquer off the Stroll Garden and the Heptastadion, and carves the causeway's belt, joints, newels and braces", async () => {
+    // (master plan Ban 2) no Bengara pigment on any garden or causeway vertex: the slab bridge, pavilion and balustrade
+    // are cedar and limestone, the soffit trim ochre and ashlar
+    const garden = w.islands.find(i => i.id === "stroll-garden")!.land.map(l => l.outer), grand = w.bridges[0], { length } = axis(grand);
+    const onCauseway = (x: number, z: number) => {
+      const dx = (grand.b[0] - grand.a[0]) / length, dz = (grand.b[1] - grand.a[1]) / length, s = (x - grand.a[0]) * dx + (z - grand.a[1]) * dz;
+      return s > -2 && s < length + 2 && Math.abs((z - grand.a[1]) * dx - (x - grand.a[0]) * dz) < grand.width / 2 + 3;
+    };
+    const lacquer = ["#8c4a36", "#a65e46", "#6e3b2d"];
+    let checked = 0;
+    for (const kind of ["archipelago-west_arch", "archipelago-west_ornament"]) for (const { p, hex } of await cellColours("archipelago-west", kind)) {
+      if (!onCauseway(p.x, p.z) && !garden.some(r => pointInZone(r, [p.x, p.z]))) continue;
+      checked++;
+      expect(lacquer.some(l => near255(hex, l)), `Bengara ${hex} at ${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}`).toBe(false);
+    }
+    expect(checked).toBeGreaterThan(5000);
+    expect(ISHIBASHI.rise).toBeLessThanOrEqual(0.6);
+    expect(ISHIBASHI.spans).toBeGreaterThanOrEqual(3);
+    // P4-03: a 0.28 m belt course under the parapet, +-0.06 m stepped voussoirs, a solid newel every third post, a
+    // 0.10 m rod under every lantern
+    expect(BELT.proud).toBeCloseTo(0.28, 6);
+    expect(BELT.lo).toBeGreaterThan(BELT.hi);
+    expect(VOUSSOIR_STEP).toBeCloseTo(0.06, 6);
+    expect(NEWEL_EVERY).toBe(3);
+    expect(LANTERN_ROD).toBeLessThanOrEqual(0.1);
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-west.glb"))), "archipelago-west_ornament");
+    const mid = length / 2, half = grand.width / 2, dx = (grand.b[0] - grand.a[0]) / length, dz = (grand.b[1] - grand.a[1]) / length;
+    const sOff = (x: number, z: number) => [(x - grand.a[0]) * dx + (z - grand.a[1]) * dz, (z - grand.a[1]) * dx - (x - grand.a[0]) * dz];
+    let belt = 0, joints = 0;
+    for (let i = 0; i < tris.length; i += 9) {
+      const vs = [0, 3, 6].map(k => [...sOff(tris[i + k], tris[i + k + 2]), tris[i + k + 1]]);
+      const o = Math.abs(vs[0][1]);
+      // the belt's outer face: one offset plane BELT.proud past the parapet, between deck - BELT.lo and deck - BELT.hi
+      if (vs.every(v => Math.abs(Math.abs(v[1]) - (half + BELT.proud)) < 0.02 && v[2] <= heptaDeck(v[0], length) - BELT.hi + 0.03 && v[2] >= heptaDeck(v[0], length) - BELT.lo - 0.03)) belt++;
+      // the voussoirs' radial joints: faces running across the arch ring (constant s), between the two voussoir planes
+      if (vs.every(v => Math.abs(v[0] - vs[0][0]) < 0.01 && Math.abs(v[0] - mid) < 40) && o > half + 0.2 && o < half + 0.5 && vs.some(v => Math.abs(Math.abs(v[1]) - o) > 0.03)) joints++;
+    }
+    expect(belt).toBeGreaterThan(20);
+    expect(joints).toBeGreaterThan(10);
+  });
+
+  it("P4-03: keeps every decoded stone, ochre and brass vertex outside the One Warm-Hue guard and the alarm band", async () => {
+    // the shipped linear COLOR_0, decoded back to 8-bit sRGB: the soffit trim, lotus corbel and pylon band ochre
+    // (H 38.6°), the soft ochre voussoirs (37.2°) and the brass must clear H 36° with a 1° margin against quantisation
+    // drift, never sit in the scarlet band; only the east cell's Bengara lacquer (the guard's own S 0.44 chroma
+    // reference, H 14°) is exempt
+    const warm = (hex: string) => { const { hDeg, s } = hexToHsl(hex); return s > 0.44 && (hDeg >= 335 || hDeg < 37); };
+    let checked = 0, ochre = 0;
+    for (const cell of cells) for (const kind of ["arch", "ornament"]) for (const { hex } of await cellColours(cell, `${cell}_${kind}`)) {
+      checked++;
+      expect(isAlarmScarlet(hex), `${cell}_${kind} ${hex}`).toBe(false);
+      if (hex === WOODBLOCK_TOKENS.bengaraOchre && cell !== "archipelago-west") continue;
+      expect(inWarmHueGuard(hex), `${cell}_${kind} ${hex}`).toBe(false);
+      expect(warm(hex), `${cell}_${kind} ${hex} within 1° of the guard`).toBe(false);
+      const { hDeg, s } = hexToHsl(hex);
+      if (s > 0.44 && hDeg < 40) ochre++;
+    }
+    expect(checked).toBeGreaterThan(20_000);
+    expect(ochre).toBeGreaterThan(800);
+  });
+
+  it("P4-03: closes every Heptastadion newel head under its pigna (no deck showing through the rim)", async () => {
+    const grand = w.bridges[0], { length, point } = axis(grand), half = grand.width / 2, H = BALUSTRADE.height;
+    const tris = cellTriangles(await readCell(await readFile(join(pub, "archipelago-west.glb"))), "archipelago-west_ornament");
+    // every hit of a vertical ray dropped at (x, z): its height and its face's upward normal component
+    const drop = (x: number, z: number) => {
+      const hits: Array<{ y: number; ny: number }> = [];
+      for (let i = 0; i < tris.length; i += 9) {
+        const [ax, ay, az, bx, by, bz, cx, cy, cz] = tris.slice(i, i + 9);
+        const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(d) < 1e-9) continue;
+        const u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+        if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+        const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        hits.push({ y: u * ay + v * by + (1 - u - v) * cy, ny: ny / (Math.hypot(nx, ny, nz) || 1) });
+      }
+      return hits.sort((a, b) => b.y - a.y);
+    };
+    const n = Math.round(length / BALUSTRADE.pitch);
+    let newels = 0;
+    for (const sd of [-1, 1]) for (let k = 0; k <= n; k += NEWEL_EVERY) {
+      const s = length * k / n, top = heptaDeck(s, length) + H + 0.18, oc = sd * (half - 0.03);
+      newels++;
+      // the pigna's axis, and four points inside the 0.34 x 0.38 m rim but clear of the 0.2 m diamond-set seat
+      for (const [ds, dof] of [[0, 0], [-0.14, -0.16], [0.14, -0.16], [0.14, 0.16], [-0.14, 0.16]]) {
+        const [x, z] = point(s + ds, oc + dof), hits = drop(x, z), where = `newel ${k}/${sd} (${ds}, ${dof})`;
+        expect(hits.length, where).toBeGreaterThan(0);
+        // the first face a downward ray meets is the head or the bronze on it, never the deck below
+        expect(hits[0].y, where).toBeGreaterThan(top - 0.02);
+        // and a solid upward-facing limestone cap closes the head at `top`, under the pigna too
+        expect(hits.some(h => Math.abs(h.y - top) < 0.01 && h.ny > 0.99), where).toBe(true);
+        if (ds) expect(Math.abs(hits[0].y - top), where).toBeLessThan(0.01);
+      }
+    }
+    expect(newels).toBe(56);
+  });
+
+  it("P4-05: dresses the Acropolis' western forecourt with a basalt runner, a gnomon basin and two moss parterres, >= 65% open stone", async () => {
+    const plinths = w.civic.map(c => box([c.position[0], c.position[2]], c.rotationY, c.footprint[0] + 4, c.footprint[1] + 4));
+    const rectOf = ([x0, z0, x1, z1]: number[]): Array<[number, number]> => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+    const { c, size } = FORECOURT.basin, basin = [c[0] - size / 2, c[1] - size / 2, c[0] + size / 2, c[1] + size / 2];
+    const pieces = [...FORECOURT.runner, basin, ...FORECOURT.parterres];
+    for (const r of pieces) for (const q of plinths) expect(polygonGap(rectOf(r), q), `forecourt ${r} vs a plinth`).toBeGreaterThanOrEqual(1);
+    // the court's dressing leaves at least 65% of it open paving
+    const area = ([x0, z0, x1, z1]: number[]) => (x1 - x0) * (z1 - z0), court = FORECOURT.court;
+    expect(1 - [basin, ...FORECOURT.parterres].reduce((a, r) => a + area(r), 0) / area(court)).toBeGreaterThanOrEqual(0.65);
+    for (const r of [basin, ...FORECOURT.parterres]) expect(r[0] >= court[0] && r[1] >= court[1] && r[2] <= court[2] && r[3] <= court[3], `${r} in the court`).toBe(true);
+    // the runner climbs from the lower stair's head to the Pylon's axis and through its gate to the grand stair's foot
+    const [, ns] = FORECOURT.runner, ew = FORECOURT.runner[1];
+    expect(ns[1] < -78 && ns[3] >= -78).toBe(true);
+    expect(ew[2]).toBeGreaterThanOrEqual(109);
+    expect(Math.max(Math.abs(ew[1] + 78), Math.abs(ew[3] + 78)) + 1).toBeLessThanOrEqual(7);
+    // the gnomon stands at the basin's centre on its dial island, carved ornament over the terrace's own paving
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
+    const down = (x: number, z: number) => 300 - raycastOcclusionBVH(bvh, x, 300, z, 0, -1, 0, 320)!.distance;
+    expect(down(c[0], c[1])).toBeCloseTo(20, 1);
+    expect(FORECOURT.gnomon.apex).toBeGreaterThan(FORECOURT.gnomon.top);
+    expect(FORECOURT.gnomon.top - FORECOURT.dial.top).toBeGreaterThan(2.5);
+    const orn = cellTriangles(await readCell(await readFile(join(pub, "archipelago-east.glb"))), "archipelago-east_ornament");
+    let apex = -Infinity;
+    for (let i = 0; i < orn.length; i += 3) if (Math.hypot(orn[i] - c[0], orn[i + 2] - c[1]) < 0.05) apex = Math.max(apex, orn[i + 1]);
+    expect(apex).toBeCloseTo(FORECOURT.gnomon.apex, 2);
+    const east = await cellColours("archipelago-east", "archipelago-east_ornament");
+    // bronze: the brass and lit brass pigments
+    expect(east.some(({ p, hex }) => Math.hypot(p.x - c[0], p.z - c[1]) < 0.3 && p.y > 21 && (near255(hex, "#c9a056") || near255(hex, "#d8b36a")))).toBe(true);
+  });
+
+  it("P4-07: leans the cove's crescent, crowns its horns with boulders and plants two rocky pine pockets clear of the memorial", async () => {
+    // a low-order lean: the north arm fuller, broader and higher, the bay's axis (psi 0) where it was
+    expect(Math.abs(coveLean(0))).toBeLessThan(1e-9);
+    expect(coveLean(1.2) - coveLean(-1.2)).toBeGreaterThan(3);
+    expect(COVE_LEAN.shore[0]).toBeLessThanOrEqual(3);
+    // the horn boulders crown both bluff jaws, solid
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh"))), ground = new CoveGround();
+    const horns = COVE_BOULDERS.filter(([psi]) => Math.abs(psi) > 1.85);
+    expect(horns.filter(([psi]) => psi > 0)).toHaveLength(1);
+    expect(horns.filter(([psi]) => psi < 0)).toHaveLength(1);
+    // (the shipped BVH quantises its triangles: within the parity gate's poke allowance of the cove's own mesh)
+    for (const { c } of coveBoulders()) {
+      const hit = raycastOcclusionBVH(bvh, c[0], 60, c[1], 0, -1, 0, 80);
+      expect(hit, `boulder at ${c}`).toBeTruthy();
+      expect(Math.abs(60 - hit!.distance - ground.at(c[0], c[1])), `boulder at ${c}`).toBeLessThan(0.45);
+    }
+    // the pockets: off the memorial arc, the warden's hut, the props and every wreck, each with its knot of pines
+    const flora = readFlora(await readFile(join(pub, FLORA_FILE))).buckets.flat();
+    const cove = w.zones.wreckCove! as unknown as { memorialArc: Array<{ position: number[] }>; props: Array<{ kind: string; position: number[] }>; slots: Array<{ id: string; position: number[] }> };
+    for (const [psi, d, r] of COVE_PINE_POCKETS) {
+      const [px, pz] = coveAt(psi, d);
+      for (const a of cove.memorialArc) expect(Math.hypot(a.position[0] - px, a.position[2] - pz)).toBeGreaterThan(r + 4);
+      for (const q of [...cove.props, ...cove.slots]) expect(Math.hypot(q.position[0] - px, q.position[2] - pz), `pocket ${psi} vs ${"kind" in q ? q.kind : q.id}`).toBeGreaterThan(r + 4);
+      const pines = flora.filter(t => Math.hypot(t.x - px, t.z - pz) < r);
+      expect(pines.length, `pines in the pocket at ${psi}`).toBeGreaterThanOrEqual(2);
+      expect(pines.length).toBeLessThanOrEqual(POCKET_PINES + 1);
+      for (const t of pines) expect(t.y).toBeGreaterThan(COVE_POCKET_Y);
+    }
+  });
+
+  it("P4-04: benches Ortygia, terraces Polygon in <= 2.4 m polygonal courses and climbs every office's stair to its monument", async () => {
+    expect(ORTYGIA_BENCH.cliff).toBeCloseTo(0.925, 6);
+    expect(POLY_TERRACE.riser).toBeLessThanOrEqual(2.4);
+    expect(CLEAVE.lo).toBeGreaterThanOrEqual(0.04);
+    expect(CLEAVE.hi).toBeLessThanOrEqual(0.55);
+    const bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh"))), seen = await visibleBVH(pub);
+    const down = (t: OcclusionBVH, x: number, z: number) => { const h = raycastOcclusionBVH(t, x, 300, z, 0, -1, 0, 320); return h ? 300 - h.distance : -Infinity; };
+    // Polygon: walking out from the plaza away from the office, the ground falls over flat treads in risers (runs of
+    // > 3 m/m) of at most 2.4 m (plus the BVH's quantisation), at least three of them over 1.6 m
+    const poly = w.archipelago.portMonuments!.find(m => m.slug === "polygon")!, office = w.civic.find(c => c.id === "harbour-office-polygon")!;
+    const away = Math.atan2(poly.position[2] - office.position[2], poly.position[0] - office.position[0]);
+    let tall = 0;
+    for (const da of [-0.5, 0, 0.5]) {
+      let last = NaN, riser = 0, steps = 0;
+      for (let r = 14; r < 40; r += 0.1) {
+        const y = down(bvh, poly.position[0] + r * Math.cos(away + da), poly.position[2] + r * Math.sin(away + da));
+        if (!(y > 3)) break;
+        if (last - y > 0.3) riser += last - y;
+        else {
+          expect(riser, `Polygon riser before ${r.toFixed(1)} m`).toBeLessThanOrEqual(POLY_TERRACE.riser + 0.35);
+          if (riser > 1.6) steps++;
+          riser = 0;
+        }
+        last = y;
+      }
+      tall = Math.max(tall, steps);
+    }
+    expect(tall).toBeGreaterThanOrEqual(3);
+    // every outer office's processional stair: treads all the way from the office's foot to the plaza's top course,
+    // never under the visible ground
+    const orn = cellTriangles(await readCell(await readFile(join(pub, "archipelago-outer.glb"))), "archipelago-outer_ornament");
+    for (const p of w.archipelago.portMonuments!) {
+      const island = w.islands.find(i => i.chain === p.chain)!, off = w.civic.find(c => c.kind === "harbour-office:" + island.id.slice(7))!;
+      const { L, at } = plazaStairPath(off, p);
+      expect(L, p.chain).toBeGreaterThan(5);
+      let hits = 0;
+      for (let k = 1; k < 10; k++) {
+        const [x, z] = at(L * k / 10, 0.4), skin = down(seen, x, z);
+        let tread = -Infinity;
+        for (let i = 0; i < orn.length; i += 9) {
+          const ys = [orn[i + 1], orn[i + 4], orn[i + 7]];
+          if (Math.max(...ys) - Math.min(...ys) > 0.01) continue;
+          const xs = [orn[i], orn[i + 3], orn[i + 6]], zs = [orn[i + 2], orn[i + 5], orn[i + 8]];
+          const d = (xs[1] - xs[0]) * (zs[2] - zs[0]) - (xs[2] - xs[0]) * (zs[1] - zs[0]);
+          if (Math.abs(d) < 1e-9) continue;
+          const l1 = ((xs[1] - x) * (zs[2] - z) - (xs[2] - x) * (zs[1] - z)) / d, l2 = ((xs[2] - x) * (zs[0] - z) - (xs[0] - x) * (zs[2] - z)) / d;
+          if (l1 >= -1e-6 && l2 >= -1e-6 && l1 + l2 <= 1 + 1e-6) tread = Math.max(tread, ys[0]);
+        }
+        if (tread > -Infinity) { hits++; expect(tread, `${p.chain} stair at ${k}/10`).toBeGreaterThanOrEqual(skin - 0.12); }
+      }
+      expect(hits, p.chain).toBeGreaterThanOrEqual(7);
+    }
+  });
+
+  it("P2-12: raises a Mediterranean herm-pillar beacon (no cloth) with one hooded amber lantern on every port seat but Hyperliquid's", async () => {
     const masts = bannerMasts(w), bvh = deserializeOcclusionBVH(await readFile(join(pub, "occlusion.bvh")));
     expect(masts.map(m => m.chain).sort()).toEqual(ports.map(p => p.chain).sort());
-    expect(MAST_HEIGHT).toBe(25);
+    expect(MAST_HEIGHT).toBe(14);
+    expect([...RETIRED_MASTS]).toEqual(["Hyperliquid L1"]);
     const ornament: Float32Array[] = [], emissive: Float32Array[] = [];
     for (const cell of ["archipelago-east", "archipelago-outer"]) {
       const doc = await readCell(await readFile(join(pub, cell + ".glb")));
@@ -843,10 +1121,20 @@ describe("Archipelago v3 offline compiler", () => {
       expect(coastDistance(coast, ...m.position)).toBeLessThan(-3);
       const ground = raycastOcclusionBVH(bvh, m.position[0], 200, m.position[1], 0, -1, 0, 260)!;
       const y = 200 - ground.distance, mast = near(ornament, m.position, 1.2), lamp = near(emissive, m.position, 0.5);
+      if (RETIRED_MASTS.has(m.chain)) {
+        // the blank teal slab beside Hyperliquid's office is gone: nothing stands on the seat
+        expect(near(ornament, m.position, 3.5).count, m.chain).toBe(0);
+        expect(lamp.count, m.chain).toBe(0);
+        continue;
+      }
       expect(mast.top - y, m.chain).toBeGreaterThanOrEqual(MAST_HEIGHT);
-      // exactly one tiny lantern box (5 faces, 10 triangles) above the masthead
+      expect(mast.top - y, m.chain).toBeLessThan(MAST_HEIGHT + 0.5);
+      // exactly one tiny lantern box (5 faces, 10 triangles) under the bronze hood, near the head
       expect(lamp.count, m.chain).toBe(30);
-      expect(lamp.top - y).toBeGreaterThan(MAST_HEIGHT);
+      expect(lamp.top - y).toBeGreaterThan(MAST_HEIGHT - 1.5);
+      expect(lamp.top).toBeLessThan(mast.top);
+      // no cloth or cross-yard: nothing of the beacon reaches past its ashlar footing's half-diagonal (1.84 m)
+      expect(near(ornament, m.position, 3.5).count, m.chain).toBe(near(ornament, m.position, 1.9).count);
     }
     expect(result.bannerMasts).toBe(8);
     // Alexandria's twin 16 m limestone-and-gilt obelisks frame the grand marina's arm-0 mouth
@@ -974,13 +1262,13 @@ describe("Wreck Cove (Wave 2)", () => {
     expect(COVE_REGISTER.filter((d) => isHero(d.peakMcap))).toHaveLength(5);
     expect(cove.memorialArc).toHaveLength(COVE_POSTS);
     expect(cove.props.map((p) => p.kind).sort()).toEqual([
-      "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_gull_perches",
+      "wreck_cove_anchor", "wreck_cove_bell", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_driftwood", "wreck_cove_flotsam", "wreck_cove_flotsam", "wreck_cove_gull_perches",
       "wreck_cove_lifeboat_station", "wreck_cove_lobster_pots", "wreck_cove_pennants", "wreck_cove_pennants", "wreck_cove_tidepool", "wreck_cove_warden_hut",
     ]);
     const report = checkWreckCove(w);
     expect(report.slots).toBe(slots.length);
-    expect(report.sand).toBe(30);
-    expect(report.water).toBe(105);
+    expect(report.sand).toBe(34);
+    expect(report.water).toBe(101);
     expect(report.heroes).toBe(5);
     expect(report.boards).toBe(135);
     expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
@@ -1005,10 +1293,12 @@ describe("Wreck Cove (Wave 2)", () => {
   it("stands every wreck's own epitaph board and lantern above the ground (Gate 2: the buried BEAN board)", () => {
     const ground = new CoveGround(), g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
     // Wave 2 shipped rank 41 (BEAN) here: her keel rested, but her post stood into the strand's rise, its board
-    // centre ~0.5 m and its lantern under the ground
-    const bean: CoveSlotSpec = { id: "wreck-41", class: "boat", position: [-473.65, -0.71, -155.66], headingRad: -3.1, rank: 41, kit: "wreck_skiff", scale: 0.58, sits: "sand" };
+    // centre ~0.5 m and its lantern under the ground (her Wave 2 point carried out with the P4-07 lean of the shore, so
+    // she keeps her place on the strand)
+    const [psi] = coveFrame([-473.65, -155.66]), [ux, uz] = dirAt(psi), bx = -473.65 + ux * coveLean(psi), bz = -155.66 + uz * coveLean(psi);
+    const bean: CoveSlotSpec = { id: "wreck-41", class: "boat", position: [bx, -0.71, bz], headingRad: -3.1, rank: 41, kit: "wreck_skiff", scale: 0.58, sits: "sand" };
     expect(slotPostMargin(g, bean)).toBeLessThan(-1);
-    const sc = 0.58 * 1.15, y = pieceY(g, "wreck_skiff", -473.65, -155.66, -3.1, sc, false), pose = epitaphPose("wreck_skiff", sc, -473.65, y, -155.66, -3.1)!;
+    const sc = 0.58 * 1.15, y = pieceY(g, "wreck_skiff", bx, bz, -3.1, sc, false), pose = epitaphPose("wreck_skiff", sc, bx, y, bz, -3.1)!;
     expect(pose.lamp[1]).toBeLessThan(g(pose.lamp[0], pose.lamp[2]));
     expect(pose.board.filter(([x, by, z]) => by < g(x, z)).length).toBeGreaterThanOrEqual(3);
     // the post is the kit's: its lantern where the manifest puts it (glTF +x along the heading, +z to its front)
@@ -1026,10 +1316,13 @@ describe("Wreck Cove (Wave 2)", () => {
     expect(report.boards).toBe(COVE_REGISTER.length);
     expect(report.boardLow).toBeGreaterThanOrEqual(BOARD_CLEAR);
     expect(report.lampLow).toBeGreaterThanOrEqual(LAMP_CLEAR);
-    // put the Wave 2 BEAN slot back: the validator refuses it
+    // the lean carried the strand out under wreck-38, so turn the dinghy that now lies at BEAN's Wave 2 berth to her
+    // Wave 2 heading instead: the validator refuses it
     const buried = structuredClone(w), list = buried.zones.wreckCove!.slots as CoveSlotSpec[];
-    list[list.findIndex((s) => s.rank === 41)] = bean;
-    expect(() => checkWreckCove(buried)).toThrow(/wreck-41 buries its epitaph post/);
+    const berth = list.findIndex((s) => s.kit === "wreck_dinghy" && Math.hypot(s.position[0] - bx, s.position[2] - bz) < 7);
+    expect(berth).toBeGreaterThanOrEqual(0);
+    list[berth] = { ...list[berth], headingRad: -3.1 };
+    expect(() => checkWreckCove(buried)).toThrow(new RegExp(`${list[berth].id} buries its epitaph post`));
   });
 
   it("makes the sea stacks solid (BVH, CoveGround) and keeps them inside the cove's zone", async () => {

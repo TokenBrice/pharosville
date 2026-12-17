@@ -177,8 +177,10 @@ vec3 hbPrint(vec3 c, vec3 fam, vec4 t, float a, float k, bool letters) {
   vec3 inkSoft = max(ink + 0.26 * (dot(soft, vec3(0.2126, 0.7152, 0.0722)) - dot(ink, vec3(0.2126, 0.7152, 0.0722))), vec3(0.0));
   return mix(c, mix(mix(inkSoft, ink, k), mix(mix(soft, ground, 0.35), ground, k), paper), a);
 }
-// livery (decorative, per coin): painted topsides with a sheer stripe and a name board, deck tone, trim
-void hbFleetPaint(inout vec3 c) {
+// livery (decorative, per coin): painted topsides with a sheer stripe and a name board, deck tone, trim. pw: the
+// paint's screen widths (fwidth of the margin |2w - 1|, the sheer t and the board u), taken by the caller in uniform
+// control flow (this runs under varying branches and early returns)
+void hbFleetPaint(inout vec3 c, vec3 pw) {
   float mode = vPaintA.w;
   if (mode < 0.5) return;
   if (mode > 4.5) {
@@ -189,7 +191,7 @@ void hbFleetPaint(inout vec3 c) {
   if (mode > 2.5 && mode < 3.5) {
     c = vPaintA.rgb * clamp(c / vec3(0.552, 0.356, 0.168), 0.85, 1.15);
     // painted margin boards / inside of the bulwarks: from above, each hull is outlined in its own paint
-    float s = abs(vPaintB.w * 2.0 - 1.0), as = fwidth(s) + 1e-4;
+    float s = abs(vPaintB.w * 2.0 - 1.0), as = pw.x + 1e-4;
     // (wider far away, where a hull is a few pixels across and the margin is all that can carry its colour)
     float edge = mix(0.74, 0.4, vPaintC.z);
     c = mix(c, vPaintB.rgb, smoothstep(edge - as, edge + as, s));
@@ -198,7 +200,7 @@ void hbFleetPaint(inout vec3 c) {
   c = vPaintA.rgb;
   if (mode < 1.5) return;
   float t = vPaintB.w;
-  float aa = fwidth(t) + 1e-4;
+  float aa = pw.y + 1e-4;
   // Pitch below the first course and a sun-bleached plank beneath the rail.
   hbFleetWaterline = 1.0 - smoothstep(0.04 - aa, 0.22 + aa, t);
   c *= 1.0 - 0.38 * hbFleetWaterline + 0.14 * smoothstep(0.65 - aa, 0.72 + aa, t);
@@ -208,7 +210,7 @@ void hbFleetPaint(inout vec3 c) {
   }
   if (vPaintC.y > 0.5) {
     // a name board on each bow quarter: a contrasting board, a run of lettering on it
-    float u = vPaintC.x, au = fwidth(u) + 1e-4;
+    float u = vPaintC.x, au = pw.z + 1e-4;
     float bx = smoothstep(0.46 - au, 0.46 + au, u) * (1.0 - smoothstep(0.66 - au, 0.66 + au, u));
     float by = smoothstep(0.50 - aa, 0.50 + aa, t) * (1.0 - smoothstep(0.84 - aa, 0.84 + aa, t));
     float board = bx * by;
@@ -235,6 +237,7 @@ void hbFleetColor(inout vec3 c) {
   vec2 su = vFleetUV.xy;
   vec2 sx2 = dFdx(su), sy2 = dFdy(su);
   vec2 sw = abs(sx2) + abs(sy2) + 1e-4;
+  vec3 pw = vec3(fwidth(abs(vPaintB.w * 2.0 - 1.0)), fwidth(vPaintB.w), fwidth(vPaintC.x));
   float fine = 1.0 - smoothstep(0.02, 0.08, max(sw.x, sw.y));
   float er = length(e - 0.5), era = fwidth(er) + 1e-5;
   // the roundel is clamped to the sail outline with a small margin (1.5% of its size, ≥ 1 px): px to the luff,
@@ -375,7 +378,7 @@ void hbFleetColor(inout vec3 c) {
       hbFleetBump = sin(su.x * 24.0 + su.y * 14.0) * 0.003 * fine;
     #endif
   } else {
-    hbFleetPaint(c);
+    hbFleetPaint(c, pw);
     c = mix(c, vFleetBrand.rgb, vFleetMisc.w);           // boot-top
     // E04: a mooring buoy (slot -3) weathered: red paint to the ochre of texel 1, white band to earthen limewash
     if (abs(hbFleetSlot() + 3.0) < 0.5) {
@@ -391,7 +394,8 @@ uniform vec2 uRunup;
 float hbHullWaveY(vec2 p, float t, float amp) {
   return (${HULL_WAVE_SUM}) * amp;
 }
-void hbHullWaterline(inout vec3 c, vec3 worldPos) {
+// aa: the waterline's screen width (fwidth of worldPos.y), from hbHullWaterline's uniform scope
+void hbHullWaterlineAa(inout vec3 c, vec3 worldPos, float aa) {
   if (vFleetMisc.z > 0.5 || vFleetRig.z > 0.5 || vPaintA.w >= 4.5) return;
   float hSlot = hbFleetSlot();
   if (hSlot < -1.5 && abs(hSlot + 3.0) > 0.5) return;
@@ -400,11 +404,14 @@ void hbHullWaterline(inout vec3 c, vec3 worldPos) {
   if (afloat <= 0.001) return;
   float waveH = hbHullWaveY(worldPos.xz, uRunup.y, uRunup.x * vHullSea.y);
   float wlH = worldPos.y - waveH - 0.04;
-  float aa = fwidth(worldPos.y) + 1e-3;
   // A single dark stroke follows the actual swell. Keep the branded boot-top in its own hue.
   float wet = (1.0 - smoothstep(0.015 - aa, 0.21 + aa, wlH)) * afloat;
   hbFleetWaterline = max(hbFleetWaterline, wet);
   c = mix(c, mix(vec3(0.009, 0.031, 0.035), c * 0.62, vFleetMisc.w), 0.72 * wet);
+}
+// called at main()'s top level (fleet-material.ts): the derivative is taken here, before any branch or early return
+void hbHullWaterline(inout vec3 c, vec3 worldPos) {
+  hbHullWaterlineAa(c, worldPos, fwidth(worldPos.y) + 1e-3);
 }
 // adjusts roughness & bump height after hbPattern for woven sails, covers, pennants & wet-varnish hull waterlines
 void hbFleetSurface(inout float rough, inout float bumpH) {

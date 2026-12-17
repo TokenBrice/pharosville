@@ -113,12 +113,29 @@
 }
 .hb-ui.hb-reduced { transition-duration: 0s; }
 
+/* P3-07 tasogare paper: the warm evening parchment of the golden and blue hours (palette.ts: a twilight weight above
+   0.45, back below 0.30; the night bridge still wins). Only the tokens that differ from the day chart: three paper
+   steps no darker than #e2d3b7, the five inks that would fall under AA on them darkened along their own hue, the alarm
+   scarlet deepened inside One Scarlet. Every text ink keeps 4.5:1 on --paper, --paper-2, --paper-3 and each wash over
+   the paper (worst: ink-3 4.6, up 4.6, stale-ink 4.6, brass-ink 4.6, down 5.1), rule 3.1 (tokens.test.ts). */
+.hb-ui[data-palette="dusk"] {
+  --paper:#ede1ca;
+  --paper-2:#e6d8be;
+  --paper-3:#e2d3b7;
+  --ink-3:#4b5c6d;
+  --brass-ink:#66583b;
+  --rule:#8a7d61;
+  --up:#386349;
+  --down:#982f23;
+  --stale-ink:#7a5212;
+}
+
 /* The night bridge (O8-I1, S-52 style): deep Prussian-indigo chart, dim warm parchment ink, slate-brass rules, so the
    Pharos keeps the brightest pixels after dusk. palette.ts sets data-palette="night" on the .hb-ui root at the 1 Hz tick
    from uNight (night above 0.55, day below 0.45). Every ink stays under the night scene's brightest lights (a night
    frame's brightest 0.7 % begins near luminance 0.35-0.4; the ink is 0.335) yet reads on the paper as drawn (grain and
-   sheen lift it to about 0.02): contrast on --paper ink 6.3, ink-2 6.0, ink-3 6.0, brass-ink 5.8, link 5.8, up 5.6,
-   down 5.5, stale-ink 5.5; marks rule 5.2, focus 5.9, live 5.8, stale 5.5, unavail 4.8; the seal 4.6. The three inks
+   sheen lift it to about 0.02): contrast on --paper ink 6.3, ink-2 5.8, ink-3 5.3, brass-ink 5.8, link 5.8, up 5.6,
+   down 5.4, stale-ink 5.5; marks rule 5.2, focus 5.9, live 5.8, stale 5.5, unavail 4.8; the seal 4.6. The three inks
    sit close at night (S-52 practice); size, weight and italics carry the hierarchy. The dim inks leave little
    headroom, so the hover, pressed and selected grounds stay close to the paper (every ink keeps 4.5:1 on them; a
    lighter pressed ground would drop the alarm ink under it). */
@@ -127,8 +144,8 @@
   --paper-2:#1c273a;
   --paper-3:#1e293d;
   --ink:#a39c8d;
-  --ink-2:#9f988a;
-  --ink-3:#9f988a;
+  --ink-2:#9c9586;
+  --ink-3:#968f81;
   --brass-ink:#a8946c;
   --rule:#9c8c68;
   --neat:rgba(196,180,140,.26);
@@ -140,7 +157,7 @@
   --face:rgba(255,255,255,.05);
   --link:#719db2;
   --up:#6f9e7d;
-  --down:#c48272;
+  --down:#e0705e;
   --focus:#6a9cc8;
   --live:#58a676;
   --stale:#b88a37;
@@ -183,8 +200,10 @@
   box-shadow: var(--lift);
   position: relative;
 }
+/* a neat sheet (folio, ledger, help, guide, chooser, popovers): a double neatline and four corner registration marks
+   (the collapsed 30 px Portolan rail is never neat: it stays a bare strip) */
 .hb-paper.hb-neat::before {
-  content: ""; position: absolute; inset: 4px; border: 0.5px solid var(--neat); pointer-events: none;
+  content: ""; position: absolute; inset: 4px; border: 0.5px solid var(--neat); pointer-events: none; box-shadow: inset 0 0 0 2.5px var(--paper), inset 0 0 0 3px var(--neat);
 }
 
 /* fades; presence hook toggles data-shown after mount. Reduced motion (the OS preference or Still world, motion.reduced
@@ -323,15 +342,19 @@
 .hb-port-place .hb-port-pip { border-radius: 0; transform: rotate(45deg) scale(0.8); background: var(--rule); }
 .hb-port-place[data-place="shoals"] .hb-port-pip { background: none; box-shadow: inset 0 0 0 1.5px var(--rule); }
 .hb-port-tick { flex: none; height: 2px; width: calc(3px + var(--k, 0) * 11px); background: var(--rule); margin-left: auto; }
+/* a stale or missing supply reading: the tick is a dashed stale rule, never a calm one (the label says it too) */
+.hb-port-stale { min-width: 9px; background: none; border-top: 1px dashed var(--stale); }
 .hb-port[aria-current] { color: var(--ink); font-weight: 600; }
 .hb-port[aria-current] .hb-port-pip { box-shadow: 0 0 0 1px var(--paper), 0 0 0 2px var(--ink); }
 .hb-port-rule { height: 0; margin: 4px 5px; border-top: 0.5px solid var(--neat); }
-/* at rest the rail is the pips alone (30 px); the names unroll beside them on hover, focus or a press */
+/* at rest the rail is a register: each port's mineral pip and its three-letter code (POL, ETH, HPL); the full names
+   unroll in their place on hover, focus or a press */
 .hb-port-name { display: none; font-size: var(--fs-small); }
 .hb-portolan:is(:hover, :focus-within, [data-open="true"]) .hb-port-name { display: inline; }
-/* the collapsed supply tick spans 16 → 22 px of the 24 px port at most: a 2 px margin to the rail's inner edge */
-.hb-portolan:not(:hover, :focus-within, [data-open="true"]) .hb-port-tick { position: absolute; left: 16px; width: calc(2px + var(--k, 0) * 4px); margin: 0; }
-.hb-portolan:not(:hover, :focus-within, [data-open="true"]) .hb-port { width: 24px; }
+.hb-portolan:is(:hover, :focus-within, [data-open="true"]) .hb-port-code { display: none; }
+/* the collapsed supply tick: a 1 px engraved rule under the code (21 px in: 4 px pad, 9 px pip, 8 px gap), at most
+   22 px long, inside the narrowest code */
+.hb-portolan:not(:hover, :focus-within, [data-open="true"]) .hb-port-tick { position: absolute; left: 21px; bottom: 3px; height: 1px; width: calc(2px + var(--k, 0) * 20px); margin: 0; }
 
 /* the instruments: the vernier and the rose over a row of keys */
 .hb-instruments { right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); align-items: flex-end; }
@@ -448,7 +471,7 @@
 
 /* ------------------------------------------------------------------ the printed cartouche
    A title slip set like a print's cartouche: washi paper, a double hairline (the slip's edge and a neat line inside
-   it) and kento corner ticks, the registration marks of the block. Crisp at any water brightness: the contrast is the
+   it) and corner registration marks. Crisp at any water brightness: the contrast is the
    paper's own, never a glow. Used by the hover tag, the chart labels and the watch's title; the slip must be positioned. */
 .hb-cartouche::before { content: ""; position: absolute; inset: 2px; border: 0.5px solid var(--neat); pointer-events: none; }
 .hb-cartouche::after, .hb-label::before {
@@ -505,16 +528,15 @@
 .hb-why { margin: var(--s3) 0 0; line-height: 1.42; color: var(--ink-2); }
 .hb-where { display: inline-flex; align-items: center; gap: 7px; margin-top: 10px; font-size: var(--fs-small); }
 .hb-where::before { content: ""; width: 5px; height: 5px; transform: rotate(45deg); background: var(--rule); }
-/* the folio card (v2.1): a double neatline and kento corners at the sheet's corners, the seal at the kicker, and the
-   subject's spatial actions printed as a ribbon under the title */
-.hb-panel.hb-neat::after {
+/* the neat sheet's registration marks (the folio card's since v2.1); the folio's seal at the kicker, and the subject's
+   spatial actions printed as a ribbon under the title */
+.hb-paper.hb-neat::after {
   content: ""; position: absolute; inset: 1px; pointer-events: none; background-repeat: no-repeat;
   background-image: linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)),
     linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule)), linear-gradient(var(--rule), var(--rule));
   background-size: 9px 1px, 1px 9px, 9px 1px, 1px 9px, 9px 1px, 1px 9px, 9px 1px, 1px 9px;
   background-position: 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%;
 }
-.hb-panel.hb-neat::before { box-shadow: inset 0 0 0 2.5px var(--paper), inset 0 0 0 3px var(--neat); }
 .hb-folio-seal { display: inline-block; width: 11px; margin-right: 7px; vertical-align: -1px; color: var(--seal); }
 /* a vessel's four actions (Follow her · Show voyage · Prev · Next) keep one row in the 364 px drawer (~292 of its
    316 px, ~308 while "Following her") */
@@ -595,7 +617,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 /* a legend's linked name sits flush left with its plain rows ("93 other chains"), never centred in its cell */
 .hb-split-legend .hb-textbtn { text-align: left; justify-self: start; }
 .hb-caption { font-style: italic; font-size: var(--fs-note); color: var(--ink-3); margin: 6px 0 0; }
-.hb-dev-override { margin: 0 40px 6px 0; padding: 4px 8px; border: 1px dashed var(--down); color: var(--down); font-style: normal; }
+.hb-dev-override { margin: 0 144px 6px 0; padding: 4px 8px; border: 1px dashed var(--down); color: var(--down); font-style: normal; } /* clear of the Close + Copy link pair, as the kicker */
 
 .hb-band { display: inline-flex; align-items: center; gap: 6px; }
 .hb-band::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--band, var(--unavail)); box-shadow: inset 0 0 0 1px var(--ring); }
@@ -701,7 +723,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 .hb-search-hint { flex: none; padding: 8px 18px 10px; font-size: var(--fs-note); color: var(--ink-3); font-style: italic; border-top: 0.5px solid var(--neat); }
 
 /* ------------------------------------------------------------------ chart labels
-   Printed title cartouches (Phase 4): each name on its own washi slip with a double hairline and kento corner ticks, so
+   Printed title cartouches (Phase 4): each name on its own washi slip with a double hairline and registration marks, so
    it reads by the paper's own contrast over roofs, bright water and the night alike (the soft text-shadow glow is
    retired). The slip takes the active palette, so by night it is the dark chart and the dim ink. */
 .hb-labels { position: fixed; inset: 0; pointer-events: none; }
@@ -711,7 +733,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
   padding: 2px 8px; line-height: 1.25; color: var(--ink); background-color: var(--paper); border: 1px solid var(--edge); border-radius: var(--r-sheet);
   box-shadow: inset 0 0 0 1.5px var(--paper), inset 0 0 0 2px var(--neat);
 }
-/* the corner ticks stand just outside the slip, as a block's kento marks do */
+/* the registration marks stand just outside the slip */
 .hb-label::before { inset: -3px; }
 .hb-label[data-kind="landmark"] { font-size: var(--fs-note); font-weight: 600; letter-spacing: 0.15em; text-transform: uppercase; padding-inline: 9px 8px; }
 .hb-label[data-on="false"] { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--t-fast) var(--ease), visibility 0s var(--t-fast); }

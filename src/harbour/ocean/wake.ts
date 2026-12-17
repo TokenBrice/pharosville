@@ -32,6 +32,33 @@ import type { PreparationEntry } from "../engine/types";
  */
 export type WakeMode = "r16f" | "rgba16f";
 
+/**
+ * P2-08 the v3 woodblock wake & spray ink (WakeCollars, SpraySystem; the press only, v2 never reads it): foam prints as
+ * bare washi-cream paper by day and a cool moonlit grey-blue by night (H 41° / 199°: both outside the One Scarlet
+ * guard), ÷ the woodblock exposure, and by night it is held under `nightCap` × the finished beacon B (uWbLadderRef)
+ * display luminance (Law 4, ratio-only): a printed stroke, never a glowing neon white.
+ */
+export const WB_WAKE_INK = { day: "#efe5cf", night: "#8fb0bf", nightCap: 0.12 } as const;
+
+/**
+ * GLSL for {@link WB_WAKE_INK}: `wbWakeInk(ink)` → the linear colour to print (÷ exposure, night-capped). Needs
+ * `uNight`, `uWbExposure` and `uWbLadderRef` declared before it (uniforms only: no derivatives, any control flow).
+ */
+export const WB_WAKE_INK_GLSL = /* glsl */ `
+vec3 wbWakeInk(vec3 ink) {
+  vec3 c = ink / max(uWbExposure, 1e-3);
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722)) * uWbExposure;
+  return c * mix(1.0, min(1.0, ${WB_WAKE_INK.nightCap.toFixed(2)} * uWbLadderRef / max(y, 1e-4)), clamp(uNight, 0.0, 1.0));
+}`;
+
+const WB_INK_DAY = new THREE.Color(WB_WAKE_INK.day);
+const WB_INK_NIGHT = new THREE.Color(WB_WAKE_INK.night);
+/** The linear {@link WB_WAKE_INK} pigment for a night level 0 … 1 (written into `out`, zero allocation). */
+export function wbWakeInkColor(out: THREE.Color, night: number): THREE.Color {
+  const k = Number.isFinite(night) ? Math.min(1, Math.max(0, night)) : 0;
+  return out.copy(WB_INK_DAY).lerp(WB_INK_NIGHT, k);
+}
+
 export interface WakeService {
   clear(renderer: THREE.WebGLRenderer): void;
   preparationEntries(): PreparationEntry[];
