@@ -18,7 +18,7 @@ import { terrainOccludes } from "./pick-visibility";
 import { UIPicking } from "./picking";
 import { civicTop, inPoly, INSPECTABLE_PLACES, islandAt, placeName, plotFor, seaZones, zoneFor } from "./places";
 import { boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, inBounds, parseSubjectAliases, placeFor, SUBJECT_ALIAS_PARAMS, type PlaceEntry } from "./place-index";
-import { eightViews, HAKKEI_POSE, hakkeiFrame, idleBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
+import { eightViews, hakkeiFrame, hakkeiPoseFor, idleBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
 import { truthCopy } from "./truth-copy";
 import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
@@ -1226,13 +1226,15 @@ export class HarbourUIStore {
     if (!viewed) {
       if (!hit) return false;
       // a ship is framed from WATCH_DIST and kept in view; a place is framed as its selection would be (as its print,
-      // HAKKEI_POSE, where it has one), and holds still
+      // HAKKEI_POSE by title or by place: hakkeiPoseFor, where it has one), and holds still
       let pose = stop.kind !== "boat" ? this.selectionPose(hit) : null;
-      const print = pose && HAKKEI_POSE[stop.hakkeiTitle ?? ""], anchor = print && this.subjectBounds(hit)?.center;
+      const print = pose && hakkeiPoseFor(stop), anchor = print && this.subjectBounds(hit)?.center;
       if (pose && print && anchor) {
-        const el = this.ctx.renderer.domElement, sun = this.ctx.uniforms.uSunDir.value;
+        // turned to the light = to the painted disc (the glint's virtual light: the dome's sun, or its moon at night),
+        // not the shadow key, which can stand well off the painted moon
+        const el = this.ctx.renderer.domElement, light = this.ctx.services.get("sky")?.shared.uGlintDir.value ?? this.ctx.uniforms.uSunDir.value;
         pose = hakkeiFrame(pose, anchor, print, {
-          minDistance: rig.minDistance, maxDistance: rig.maxDistance, bounds: rig.bounds, light: sun, yaw: (y) => this.landingYaw(y),
+          minDistance: rig.minDistance, maxDistance: rig.maxDistance, bounds: rig.bounds, light, yaw: (y) => this.landingYaw(y),
           aspect: (el.clientWidth || innerWidth) / Math.max(1, el.clientHeight || innerHeight),
         });
       }

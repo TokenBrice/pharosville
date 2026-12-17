@@ -251,6 +251,8 @@ export class WeatherDirector {
   private hadReading = false;
   private rejoin: RejoinState | null = null;
   private rainbowLeft = 0;
+  /** `breaks` eased without the recovery's contribution (a stale / missing reading cuts `breaks` back to it). */
+  private stormBreaks = 0;
   private snowS = 0;
   private gust = 0;
   private readonly targets = targetsForLevel(0);
@@ -306,6 +308,7 @@ export class WeatherDirector {
       s.strikeKm[1] = ease(s.strikeKm[1], 18, dt, TAU.cloud);
       s.precip = ease(s.precip, 0, dt, TAU.precipDown);
       s.breaks = ease(s.breaks, 0, dt, 5);
+      this.stormBreaks = ease(this.stormBreaks, 0, dt, 5);
       s.squall.pos = ease(s.squall.pos, 0, dt, TAU.cloud);
       s.squall.k = ease(s.squall.k, 0, dt, TAU.cloud);
     } else {
@@ -360,7 +363,8 @@ export class WeatherDirector {
       }
       this.lastBandLevel = bandLevel;
     }
-    // P3-03 stale readings clear a live recovery (its bow, sunbreaks and DOM line) at once
+    // P3-03 stale or missing readings clear a live recovery (its bow, sunbreaks and DOM line) at once
+    const invalid = input.stale === true || input.level == null;
     if (input.stale) { this.rainbowLeft = 0; s.recovery = null; }
     if (this.shown != null) {
       const t = targetsForLevel(this.shown, this.targets);
@@ -384,8 +388,11 @@ export class WeatherDirector {
       s.precip = ease(s.precip, goal, dt, goal > s.precip ? TAU.precipUp : TAU.precipDown);
       // W03: breaks open while the rain falls away faster than it lingers (or a recovery is fresh)
       const easing = smoothstep(0.03, 0.15, s.precip - goal) * smoothstep(0.02, 0.1, s.precip + s.wetness * 0.3);
-      const wantBreaks = Math.max(easing, this.rainbowLeft > 0 || input.forceBreaks ? 1 : 0) * (1 - smoothstep(0.8, 0.95, t.cloud));
+      const deck = 1 - smoothstep(0.8, 0.95, t.cloud);
+      const wantBreaks = Math.max(easing, this.rainbowLeft > 0 || input.forceBreaks ? 1 : 0) * deck;
       s.breaks = ease(s.breaks, wantBreaks, dt, 5);
+      // the same breaks without the recovery's share (what a stale / missing reading cuts back to at once)
+      this.stormBreaks = ease(this.stormBreaks, Math.max(easing, input.forceBreaks ? 1 : 0) * deck, dt, 5);
       // W09: the squall walks in with the shower cell's rise and away with its fall
       const env = showerEnvelope(input.time, t.showerOn), next = showerEnvelope(input.time + 1, t.showerOn);
       const squallPos = input.squallPin ?? (next >= env ? env : 2 - env);
@@ -409,6 +416,13 @@ export class WeatherDirector {
     // rainbow: the recovery window (or the dev switch) by day, a moonbow or the new-moon clearing veil by night, once
     // the rain has thinned
     this.rainbowLeft = Math.max(0, this.rainbowLeft - dt);
+    if (invalid) {
+      // the very first invalid frame drops the bow (and ?rainbow=1) and only the recovery's share of the sunbreaks:
+      // nothing celebrates a recovery the readings can no longer vouch for (the storm's own breaks ease on)
+      s.rainbow = 0;
+      s.breaks = Math.min(s.breaks, this.stormBreaks);
+      return s;
+    }
     const want = (input.forceRainbow || this.rainbowLeft > 0 ? 1 : 0) *
       Math.max(smoothstep(0.15, 0.5, input.sunUp), input.moonUp ?? 0, smoothstep(0.5, 0.9, input.night ?? 0)) *
       (input.forceRainbow ? 1 : 1 - smoothstep(0.25, 0.5, s.precip)) * (1 - smoothstep(0.55, 0.75, s.cloud));

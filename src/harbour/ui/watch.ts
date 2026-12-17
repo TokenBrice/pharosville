@@ -187,6 +187,8 @@ export const VANTAGES: ReadonlyArray<{ title: string; stop: Omit<WatchStop, "rea
   { title: "Clearing Weather at The Storm Mast", stop: { id: "storm-mast", kind: "landmark", name: PLACE_NAME["storm-mast"] }, skip: "station" },
   { title: "Night Rain on The Far Ports", stop: { id: "far-ports", kind: "landmark", name: PLACE_NAME["far-ports"] } },
   { title: "Autumn Moon over Reserve Anchorage", stop: { id: "reserve-anchorage", kind: "landmark", name: PLACE_NAME["reserve-anchorage"] } },
+  // ninth: offered only when a vantage above has nothing to say; its print (HAKKEI_POSE) also frames the live Shoals
+  // condition, which is keyed to it by place (hakkeiPoseFor)
   { title: "Wild Geese over The Shoals", stop: { id: "shoals", kind: "landmark", name: PLACE_NAME.shoals }, skip: "shoals" },
 ];
 
@@ -211,16 +213,34 @@ export const HAKKEI_POSE: Readonly<Partial<Record<string, HakkeiPose>>> = {
   "Wild Geese over The Shoals": { pitchDeg: 6, fovDeg: 46 },
 };
 
+/**
+ * A stop's print framing: its own title's pose, else (a place, not a ship) the pose of that place's vantage, so a
+ * live condition at a place shares the place's print (Reefed Canvas on The Shoals → Wild Geese over The Shoals,
+ * Squall Warning at The Storm Mast → Clearing Weather at The Storm Mast). A named-view vantage keeps its view.
+ */
+export function hakkeiPoseFor(stop: Pick<WatchStop, "id" | "kind" | "hakkeiTitle">): HakkeiPose | undefined {
+  const own = HAKKEI_POSE[stop.hakkeiTitle ?? ""];
+  if (own || stop.kind === "boat") return own;
+  const v = VANTAGES.find((x) => x.stop.kind === stop.kind && x.stop.id === stop.id && !x.stop.view);
+  return v && HAKKEI_POSE[v.title];
+}
+
 /** What a print's framing must respect: the rig's zoom limits and pan clamp (x, z), the viewport and the light. */
 export interface HakkeiEnv {
   minDistance: number; maxDistance: number; bounds: { min: { x: number; y: number }; max: { x: number; y: number } };
   /** Viewport width / height. */
   aspect: number;
-  /** Direction to the sun (to the moon at night), world. */
-  light?: { x: number; z: number };
+  /**
+   * Direction to the painted sun disc (the painted moon at night), world; with `y`, a print turned to the light also
+   * keeps the disc inside the frame's upper field (its pitch looks no lower than the disc's elevation allows).
+   */
+  light?: { x: number; y?: number; z: number };
   /** The heading the rig may take for a wanted one (radians): the store's landingYaw. */
   yaw?: (want: number) => number;
 }
+
+/** A print turned to the light keeps the painted disc within this share of the vertical half-field (clear of the top). */
+export const LIGHT_FIELD = 0.8;
 
 /**
  * A print's framing from the stop's selection framing `base` about its subject `anchor`: the authored fields replace
@@ -249,9 +269,15 @@ export function hakkeiFrame(base: CameraPreset, anchor: readonly [number, number
     const w = (-pose.third / 3) * distance * half(fovDeg) * env.aspect;
     x += w * Math.cos(yaw); z -= w * Math.sin(yaw);
   }
+  let pitchDeg = clamp(pose.pitchDeg ?? base.pitchDeg, 0, 80);
+  if (pose.towardLight && l?.y != null && Math.hypot(l.x, l.z) > 0.05) {
+    // the disc stands (elevation + pitch) above the frame's centre: keep it within LIGHT_FIELD of the half-field
+    const elevDeg = Math.atan2(l.y, Math.hypot(l.x, l.z)) / rad, room = LIGHT_FIELD * (fovDeg / 2) - elevDeg;
+    if (elevDeg > 0 && room >= 0) pitchDeg = Math.min(pitchDeg, room);
+  }
   return {
     ...base, target: [clamp(x, env.bounds.min.x, env.bounds.max.x), y, clamp(z, env.bounds.min.y, env.bounds.max.y)],
-    distance, fovDeg, pitchDeg: clamp(pose.pitchDeg ?? base.pitchDeg, 0, 80), yawDeg: yaw / rad,
+    distance, fovDeg, pitchDeg, yawDeg: yaw / rad,
   };
 }
 
