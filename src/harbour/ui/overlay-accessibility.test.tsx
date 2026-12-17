@@ -79,8 +79,11 @@ it("scans search, core and reserve vessels and landmark panels", async () => {
 
 it("scans the sound and help controls", async () => {
   mountChart();
-  fireEvent.click(screen.getByRole("button", { name: "Sound options" })); await scan();
-  fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "Sound off" }), { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
+  await screen.findByRole("dialog", { name: "Sound" });
+  await screen.findByRole("radio", { name: "Off" });
+  await scan();
+  fireEvent.keyDown(screen.getByRole("radio", { name: "Off" }), { key: "Escape" });
   fireEvent.click(screen.getByRole("button", { name: /Help and controls/ })); await scan();
   fireEvent.click(screen.getByText("Explore further")); fireEvent.click(screen.getByText("View controls")); await scan();
 });

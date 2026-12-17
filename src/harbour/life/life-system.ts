@@ -47,6 +47,8 @@ export interface LifeService {
   readonly wind: number;
   /** downwind unit vector (x, z) */
   readonly windTo: readonly [number, number];
+  /** the cove's anniversary lanterns: how many drift, a monotonic clock, and whether the model was read yet */
+  readonly toro?: { readonly count: number; readonly clock: number; readonly checked: boolean };
 }
 
 /**
@@ -71,6 +73,7 @@ export class LifeSystem implements WorldSystem {
   private koi: Koi | null = null;
   private toro: ToroNagashi | null = null;
   private toroWait = 0;
+  private readonly toroState = { count: 0, clock: 0, checked: false };
   /** dev `?toro=1`: preview the anniversary lanterns without faking a death date */
   private readonly toroPreview = import.meta.env.DEV && new URLSearchParams(location.search).get("toro") === "1";
 
@@ -79,6 +82,7 @@ export class LifeSystem implements WorldSystem {
     const svc: LifeService = {
       get wind() { return sys.wind; },
       get windTo() { return sys.windTo; },
+      get toro() { return sys.toroState; },
     };
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- the service getters read live state
     const sys = this;
@@ -166,9 +170,16 @@ export class LifeSystem implements WorldSystem {
       if (this.toroWait <= 0) {
         this.toroWait = TORO_RECHECK_S;
         const model = ctx.services.get("model");
-        const live = new Set(model?.boats.map((b) => b.id) ?? []);
-        const dead = (model?.readings?.wrecks ?? []).filter((w) => !live.has(w.id));
-        this.toro.setCount(toroCount(dead, worldToday(), this.toroPreview));
+        if (model) {
+          const live = new Set(model.boats.map((b) => b.id) ?? []);
+          const dead = (model.readings?.wrecks ?? []).filter((w) => !live.has(w.id));
+          const next = toroCount(dead, worldToday(), this.toroPreview);
+          const changed = this.toro.count !== next;
+          if (changed) this.toro.setCount(next);
+          this.toroState.count = next;
+          if (!this.toroState.checked || changed) this.toroState.clock++;
+          this.toroState.checked = true;
+        }
       }
       if (this.toro.count) {
         const ocean = ctx.services.get("ocean");

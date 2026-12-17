@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { getSoundController } from "../audio/controller";
 import { useStore } from "./hooks";
 import type { HarbourUIStore } from "./store";
 
@@ -17,6 +18,7 @@ export const ACTIONS = {
   reading: { label: "How to read the harbour", keys: [], cap: "" },
   watch: { label: "Start watch", keys: ["w"], cap: "W" },
   postcard: { label: "Postcard", keys: ["p"], cap: "P" },
+  sound: { label: "Mute or unmute sound", keys: ["m"], cap: "M" },
   previous: { label: "Previous ship", keys: ["["], cap: "[" },
   next: { label: "Next ship", keys: ["]"], cap: "]" },
   follow: { label: "Follow ship", keys: ["f"], cap: "F" },
@@ -42,6 +44,7 @@ export function performAction(store: HarbourUIStore, action: HarbourAction): voi
   else if (action === "orbitLeft" || action === "orbitRight") store.orbitStep(action === "orbitRight" ? 1 : -1);
   else if (action === "watch") store.toggleWatch();
   else if (action === "postcard") store.requestPostcard();
+  else if (action === "sound" && store.ctx?.services) getSoundController(store.ctx).toggle();
   else if (action === "previous" || action === "next") store.stepHull(action === "next" ? 1 : -1);
   else if (action === "follow") store.toggleFollow();
   else if (action === "zoomIn" || action === "zoomOut") store.keyZoom(action === "zoomIn" ? 1 : -1);

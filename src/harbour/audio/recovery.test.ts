@@ -8,10 +8,12 @@ const harness = vi.hoisted(() => ({
   Ambience: vi.fn(class {
     constructor(readonly ac: AudioContext) {}
     pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {});
-    musicIn = vi.fn(() => ({})); cue = vi.fn();
+    fadeIn = vi.fn(); fadeOut = vi.fn(); trim = vi.fn(() => 0);
+    musicIn = vi.fn(() => ({})); cue = vi.fn(); setPhraseActive = vi.fn();
+    engine = { voices: {} };
   }),
   Music: vi.fn(class {
-    constructor(readonly ac: AudioContext, readonly destination: unknown) {}
+    constructor(readonly ac: AudioContext, readonly destination: unknown, readonly seed: number, readonly options: unknown) {}
     pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {}); set = vi.fn();
   }),
   Feeder: vi.fn(class { feed = vi.fn(); dispose = vi.fn(); }),
@@ -145,7 +147,7 @@ describe("sound recovery follows the current opted-in owner", () => {
   it.each(["interrupted", "suspended"])("reports %s honestly and resumes the same context synchronously from a retry", async (state) => {
     const ctl = await controller(), changed = vi.fn();
     ctl.subscribe(changed);
-    ctl.setMode("ambient");
+    ctl.setMode("ambience");
     expect(Context.instances).toHaveLength(1);
     expect(Context.instances[0].resume).toHaveBeenCalledOnce();
     expect(ctl.snapshot.status).toBe("starting");
@@ -156,7 +158,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     ac.change("running");
     expect(ctl.snapshot).toBe(playing);
     ac.change(state);
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "paused" });
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "paused" });
     expect(ctl.playing).toBe(false);
     expect(amb.pause).toHaveBeenCalled();
     ctl.cue("open");
@@ -177,15 +179,15 @@ describe("sound recovery follows the current opted-in owner", () => {
 
   it("exposes a rejected resume and retries the existing session without changing preference", async () => {
     const ctl = await controller();
-    ctl.setMode("ambient");
+    ctl.setMode("ambience");
     await vi.dynamicImportSettled();
     const ac = Context.instances[0];
     ac.change("interrupted");
     ac.resume.mockRejectedValueOnce(new Error("gesture needed"));
     ctl.retry();
     await vi.dynamicImportSettled();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "unavailable" });
-    ctl.setMode("ambient");
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "unavailable" });
+    ctl.setMode("ambience");
     expect(ac.resume).toHaveBeenCalledTimes(3);
     await vi.dynamicImportSettled();
     expect(ctl.playing).toBe(true);
@@ -195,8 +197,9 @@ describe("sound recovery follows the current opted-in owner", () => {
   it("handles construction failure visibly and recreates a closed context only on a gesture", async () => {
     vi.stubGlobal("AudioContext", class { constructor() { throw new Error("device unavailable"); } });
     const ctl = await controller();
+    // a fresh visitor's speaker opens the harbour with its music (Phase 2A default)
     expect(() => ctl.toggle()).not.toThrow();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "unavailable" });
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "unavailable" });
     vi.stubGlobal("AudioContext", Context);
     ctl.retry();
     await vi.dynamicImportSettled();
@@ -218,7 +221,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     vi.stubGlobal("AudioContext", undefined);
     const ctl = await controller();
     ctl.toggle();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "unavailable" });
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "unavailable" });
     class RejectedContext extends Context {
       resume = vi.fn(async () => this.change("running")).mockRejectedValueOnce(new Error("unlock denied"));
     }
@@ -249,7 +252,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     expect(ctl.playing).toBe(true);
     reject(new Error("superseded unlock"));
     await vi.dynamicImportSettled();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "playing" });
     expect(Context.instances).toHaveLength(1);
   });
 
@@ -261,25 +264,28 @@ describe("sound recovery follows the current opted-in owner", () => {
     Context.instances[0].resume.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
     ctl.retry();
     ctl.setMode("off");
-    ctl.setMode("ambient");
+    ctl.setMode("ambience");
     await vi.dynamicImportSettled();
     reject(new Error("obsolete"));
     await vi.dynamicImportSettled();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
   });
 
-  it.each(["music", "off", "dispose"])("reconciles a deferred music import after off/on, ending in %s", async (finish) => {
+  it.each(["music", "off", "dispose"])("reconciles a deferred music import after off/on on the one context, ending in %s", async (finish) => {
     let resolve: () => void = () => {};
     harness.ready = new Promise<void>((done) => { resolve = done; });
     const ctl = await controller();
-    ctl.setMode("ambient");
+    ctl.setMode("ambience");
     await vi.dynamicImportSettled();
     ctl.setMode("music");
     await vi.waitFor(() => expect(harness.loading).toBe(true));
     ctl.setMode("off");
     ctl.setMode("music");
-    await vi.waitFor(() => expect(harness.Ambience).toHaveBeenCalledTimes(2));
-    const current = Context.instances[1];
+    await vi.dynamicImportSettled();
+    // the soft stop kept the context and the ambience: switching back on resumes them, never rebuilds
+    expect(harness.Ambience).toHaveBeenCalledOnce();
+    expect(Context.instances).toHaveLength(1);
+    const current = Context.instances[0];
     if (finish === "dispose") ctl.dispose();
     else if (finish === "off") ctl.setMode("off");
     resolve();
@@ -287,13 +293,133 @@ describe("sound recovery follows the current opted-in owner", () => {
     if (finish === "music") {
       expect(harness.Music).toHaveBeenCalledOnce();
       expect(harness.Music.mock.calls[0][0]).toBe(current);
-      expect(ctl.snapshot).toEqual({ mode: "music", status: "playing" });
+      expect(ctl.snapshot).toMatchObject({ mode: "music", status: "playing" });
       ctl.setMode("music");
       expect(harness.Music).toHaveBeenCalledOnce();
     } else {
       expect(harness.Music).not.toHaveBeenCalled();
       expect(ctl.playing).toBe(false);
     }
-    expect(Context.instances).toHaveLength(2);
+    expect(Context.instances).toHaveLength(1);
+  });
+});
+
+describe("the first click's default (Phase 2A, decision #1)", () => {
+  it("a fresh visitor's speaker opens the harbour WITH its music, built on the shared pool and the pocket", async () => {
+    const ctl = await controller();
+    expect(ctl.snapshot).toMatchObject({ mode: "off", status: "off" });
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "playing" });
+    expect(harness.Music).toHaveBeenCalledOnce();
+    const amb = harness.Ambience.mock.results[0].value;
+    const [, , , options] = harness.Music.mock.calls[0] as unknown as [unknown, unknown, number, {
+      voices: unknown; onPhraseActive(a: boolean, t: number): void; onNowSounding(l: string): void;
+    }];
+    expect(options.voices).toBe(amb.engine.voices);
+    options.onPhraseActive(true, 3);
+    expect(amb.setPhraseActive).toHaveBeenCalledWith(true, 3);
+    options.onNowSounding("Dawn Ink · a test");
+    expect(ctl.snapshot).toMatchObject({ mode: "harbour-music", status: "playing", nowSounding: "Dawn Ink · a test" });
+    expect(localStorage.getItem("harbour.sound")).toBe("on");
+    expect(localStorage.getItem("harbour.music")).toBe("on");
+    // off and on again: back to the music; the label leaves with it
+    ctl.toggle();
+    expect(ctl.snapshot).toMatchObject({ mode: "off", status: "off" });
+    ctl.toggle();
+    expect(ctl.mode).toBe("harbour-music");
+  });
+
+  it.each([[null], ["off"]])("an ACTIVE legacy ambience-only visitor (harbour.music = %s) stays on the ambience: zero surprise music", async (music) => {
+    localStorage.setItem("harbour.sound", "on");
+    if (music) localStorage.setItem("harbour.music", music);
+    const ctl = await controller();
+    expect(ctl.mode).toBe("ambience");
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
+    ctl.toggle();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "playing" });
+    expect(harness.Music).not.toHaveBeenCalled();
+    expect(localStorage.getItem("harbour.music")).not.toBe("on");
+  });
+
+  it("a returning music visitor comes back to the music; one who turned the sound off gets the music on the next click", async () => {
+    localStorage.setItem("harbour.sound", "on");
+    localStorage.setItem("harbour.music", "on");
+    let ctl = await controller();
+    expect(ctl.mode).toBe("harbour-music");
+    ctl.dispose();
+    vi.resetModules();
+    localStorage.setItem("harbour.sound", "off");
+    localStorage.setItem("harbour.music", "off");
+    ctl = await controller();
+    expect(ctl.mode).toBe("off");
+    ctl.toggle();
+    expect(ctl.mode).toBe("harbour-music");
+  });
+});
+
+describe("the soft stop keeps one context per mount", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("fades, then suspends after 160 ms, trims after a minute and closes after ten", async () => {
+    const { CLOSE_AFTER_MS, STOP_FADE_MS, TRIM_AFTER_MS } = await import("./controller");
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0], amb = harness.Ambience.mock.results[0].value;
+    expect(ctl.playing).toBe(true);
+    ctl.toggle();
+    expect(amb.fadeOut).toHaveBeenCalledWith(STOP_FADE_MS / 1000);
+    expect(amb.pause).toHaveBeenCalled();
+    expect(ac.suspend).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(STOP_FADE_MS);
+    expect(ac.suspend).toHaveBeenCalledOnce();
+    expect(ac.state).toBe("suspended");
+    expect(ctl.snapshot).toMatchObject({ mode: "off", status: "off" });
+    await vi.advanceTimersByTimeAsync(TRIM_AFTER_MS - STOP_FADE_MS);
+    expect(amb.trim).toHaveBeenCalledOnce();
+    expect(ac.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(CLOSE_AFTER_MS - TRIM_AFTER_MS);
+    expect(amb.dispose).toHaveBeenCalledOnce();
+    expect(ac.close).toHaveBeenCalledOnce();
+    expect(localStorage.getItem("harbour.sound")).toBe("off");
+  });
+
+  it("re-enabling resumes the same context and ambience and cancels the trim and close", async () => {
+    const { CLOSE_AFTER_MS } = await import("./controller");
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0], amb = harness.Ambience.mock.results[0].value;
+    ctl.toggle();
+    await vi.advanceTimersByTimeAsync(1000);
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(ctl.playing).toBe(true);
+    expect(amb.fadeIn).toHaveBeenCalledOnce();
+    expect(amb.resume).toHaveBeenCalled();
+    expect(harness.Ambience).toHaveBeenCalledOnce();
+    expect(Context.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(CLOSE_AFTER_MS);
+    expect(amb.trim).not.toHaveBeenCalled();
+    expect(ac.close).not.toHaveBeenCalled();
+    expect(ctl.playing).toBe(true);
+  });
+
+  it("does not loop resumes while Safari holds the context interrupted", async () => {
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const ac = Context.instances[0];
+    const resumes = ac.resume.mock.calls.length;
+    ac.change("interrupted");
+    expect(ctl.snapshot.status).toBe("paused");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ac.resume).toHaveBeenCalledTimes(resumes);
   });
 });

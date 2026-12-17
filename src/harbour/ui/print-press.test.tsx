@@ -43,7 +43,7 @@ describe("the print-press tokens and sheet", () => {
     // wide windows print the 30 px rail itself and draw no drawer toggle
     expect(css).toContain(".hb-portolan-toggle { display: none; }");
     // the sound menu opens upward from the instruments
-    expect(css).toMatch(/\.hb-instruments \.hb-sound-wrap > \.hb-sound-menu \{ top: auto; bottom: calc\(100% \+ 10px\);/);
+    expect(css).toMatch(/\.hb-instruments \.hb-sound-wrap > \.hb-sound-popover \{ top: auto; bottom: calc\(100% \+ 10px\);/);
   });
 });
 

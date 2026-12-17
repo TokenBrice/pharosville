@@ -240,6 +240,54 @@ function desktopChunkModulePreload(): Plugin {
   };
 }
 
+const mountedAudioUiModules = new Set([
+  "controller.ts",
+  "legend.ts",
+  "SoundToggle.tsx",
+  "SoundPopover.tsx",
+  "sound-toggle.css",
+  "sound-popover.css",
+]);
+
+/**
+ * True for every module under `src/harbour/audio/` except the mounted sound UI surface
+ * (controller, legend, SoundToggle/SoundPopover and their stylesheets). Core engine, bank, synth,
+ * feed and music modules may only live in lazy audio chunks, never in index/harbour-app/mount.
+ */
+export function isCoreAudioModuleId(id: string): boolean {
+  const match = id.replace(/\\/g, "/").match(/(?:^|\/)src\/harbour\/audio\/(.+)$/);
+  if (!match) return false;
+  const relativePath = match[1]!.split("?")[0]!;
+  return !mountedAudioUiModules.has(relativePath);
+}
+
+const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
+
+/**
+ * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):
+ * any core audio module must live in one of the five audited lazy audio chunks, so neither the
+ * entry/Harbour/mount chunks nor an unlisted audio chunk can escape the Audio JS budget.
+ */
+export function enforceCoreAudioIsolation(): Plugin {
+  return {
+    name: "pharosville-enforce-core-audio-isolation",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type !== "chunk") continue;
+        const coreAudioModules = output.moduleIds.filter(isCoreAudioModuleId);
+        if (coreAudioModules.length > 0 && !audioChunkFileName.test(output.fileName)) {
+          this.error(
+            `Core audio module(s) landed in unlisted JS chunk ${output.fileName}: ${coreAudioModules.join(", ")}. ` +
+              "Keep audio engine/bank/synth/feed/music modules in the five audited audio chunks " +
+              "(ambience, music, feed, audio-shared, audio-limiter.worklet) so the Audio JS cap covers them.",
+          );
+        }
+      }
+    },
+  };
+}
+
 function listFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   const files: string[] = [];
@@ -396,6 +444,7 @@ export default defineConfig(({ mode }) => {
         ...(env.PHAROS_API_KEY !== undefined ? { PHAROS_API_KEY: env.PHAROS_API_KEY } : {}),
       }),
       desktopChunkModulePreload(),
+      enforceCoreAudioIsolation(),
       react(),
     ],
     resolve: {
@@ -422,6 +471,14 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            const normalizedId = id.replace(/\\/g, "/");
+            // Shared audio-only helpers (engine filters/mix/one-third/rng/spatial, the purified synth
+            // kit and the music clock), imported exclusively by the lazy ambience/music/feed entries.
+            // Naming the shared chunk keeps it accounted once in audioJsChunkPattern and never in
+            // index/harbour-app/mount.
+            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|mix|one-third|rng|spatial)|synth\/kit|music\/music-clock)\.ts(?:\?|$)/.test(normalizedId)) {
+              return "audio-shared";
+            }
             if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/")) {
               return "vendor-react";
             }

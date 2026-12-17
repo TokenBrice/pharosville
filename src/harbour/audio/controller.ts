@@ -1,26 +1,79 @@
+import { isAwaitingReveal } from "../engine/input";
 import type { EngineContext } from "../engine/types";
 import { worldToday } from "../model/anniversary";
-import type { Ambience, CueName } from "./ambience";
+import type { AmbienceInputs, Ambience, CueName } from "./ambience";
+import type { BalanceMode, OutputMode } from "./engine/mix";
+import type { SelectFoley, ShipClass } from "./engine/ui-foley";
 import type { Feeder } from "./feed";
-import type { Music } from "./music";
+import type { LampEvent } from "./lamp-wave";
+import type { Music, MusicStateInput } from "./music";
+
+export type { BalanceMode, OutputMode } from "./engine/mix";
 
 /**
- * The opt-in sound switch (D13). Off by default; the visitor's choice is remembered per browser.
+ * The opt-in sound switch (D13) with four modes: off, harbour & music, music only, ambience only. Off by default;
+ * the visitor's choices are remembered per browser in harbour.sound.v2 (with lossless migration from the legacy
+ * harbour.sound / harbour.music keys). The speaker's one-click toggle opens the harbour WITH its music for a fresh
+ * visitor (Phase 2A, decision #1); a returning visitor who chose ambience only or music only keeps exactly that.
  *
  * Autoplay: the page's Permissions-Policy denies autoplay, so the AudioContext is only ever created inside a
  * user gesture: the toggle's own click, or — when the visitor left sound on last time — their first
  * click / key press on this visit. The synth (ambience.ts) and its world reader (feed.ts) are loaded lazily on
- * that first start; the music (music.ts) only when the visitor picks it.
+ * that first start; the music (music.ts) only when the chosen mode includes it.
  */
 
-const KEY = "harbour.sound";
-/** The music's own remembered choice (D-7): off unless the visitor picked "ambient sound and music". */
+export const SOUND_STORAGE_KEY = "harbour.sound.v2";
+/** Legacy keys, still read once when v2 is absent and written on every save so older readers stay in sync. */
+const SOUND_KEY = "harbour.sound";
 const MUSIC_KEY = "harbour.music";
 
-/** The three sound states: off → the ambience → the ambience with music. */
-export type SoundMode = "off" | "ambient" | "music";
+/** The four sound states: off → ambience only → music only → harbour & music. */
+export type SoundMode = "off" | "harbour-music" | "music" | "ambience";
 export type SoundStatus = "off" | "starting" | "playing" | "paused" | "unavailable";
-export interface SoundSnapshot { readonly mode: SoundMode; readonly status: SoundStatus; readonly musicFailed?: boolean }
+
+export interface SoundPrefs {
+  readonly v: 2;
+  readonly mode: SoundMode;
+  readonly volume: number;
+  readonly balance: BalanceMode;
+  readonly output: OutputMode;
+  readonly soften: boolean;
+  readonly musicCues: boolean;
+}
+
+export interface SoundSnapshot {
+  readonly mode: SoundMode;
+  readonly status: SoundStatus;
+  readonly volume: number;
+  readonly balance: BalanceMode;
+  readonly output: OutputMode;
+  readonly soften: boolean;
+  readonly musicCues: boolean;
+  readonly musicFailed?: boolean;
+  /** What the music is playing ("Title · subtitle"), only while the music plays. */
+  readonly nowSounding?: string;
+}
+
+/** What selecting a ship tells the sound (the sawari buzz only when depeg + current peg reading). */
+export interface ShipSelectOptions {
+  sizeClass: string;
+  activeDepeg?: boolean;
+  pegCurrent?: boolean;
+}
+
+/** The foley's five ship classes; unknown size labels fall back to the medium hull like ui-foley's table. */
+function shipClassOf(sizeClass: string): ShipClass {
+  switch (sizeClass) {
+    case "flagship":
+    case "large":
+    case "medium":
+    case "small":
+    case "skiff":
+      return sizeClass;
+    default:
+      return "medium";
+  }
+}
 
 export interface SoundController {
   /** the visitor's choice: any sound at all */
@@ -29,18 +82,27 @@ export interface SoundController {
   readonly mode: SoundMode;
   /** Call from a click handler (it may create the AudioContext). */
   setMode(mode: SoundMode): void;
+  setVolume(step: number): void;
+  setBalance(b: BalanceMode): void;
+  setOutput(o: OutputMode): void;
+  setSoften(on: boolean): void;
+  setMusicCues(on: boolean): void;
   /** audio is actually running (on, and started by a gesture) */
   readonly playing: boolean;
-  /** Call from a click handler: off ↔ the visitor's last sound choice (the ambience unless they picked music). */
+  /** Call from a click handler: off ↔ the visitor's last sound choice (music, unless they kept the ambience alone). */
   toggle(): void;
   readonly snapshot: SoundSnapshot;
   /** Gesture-bound retry that preserves the selected mode. */
   retry(): void;
   subscribe(fn: () => void): () => void;
-  /** Stop and release the audio (the choice stays). */
+  /** Fade and suspend the audio (released after ten minutes off; the choice stays). */
   stop(): void;
   /** A UI foley cue (panel open/close, ledger page): a no-op unless the sound is playing. */
   cue(name: CueName): void;
+  /** A decorative hover brush: a no-op unless the sound is playing. */
+  hover?(): void;
+  /** A vessel was selected (size class + peg truth): a no-op unless the sound is playing. */
+  selectShip?(opts: ShipSelectOptions): void;
   /** Engine-owned teardown: removes listeners and releases audio immediately, without changing the choice. */
   dispose(): void;
 }
@@ -48,53 +110,151 @@ export interface SoundController {
 /** Inputs that count as watching (pointer moves included: a hand on the mouse is attention). */
 const ATTENTION_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
 
+const MODES: readonly SoundMode[] = ["off", "harbour-music", "music", "ambience"];
+const BALANCES: readonly BalanceMode[] = ["music", "balanced", "sea"];
+const OUTPUTS: readonly OutputMode[] = ["speakers", "headphones", "mono"];
+const DEFAULTS: SoundPrefs = { v: 2, mode: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false };
+const clampVolume = (v: unknown): number =>
+  typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(10, Math.round(v))) : DEFAULTS.volume;
+const hasMusic = (mode: SoundMode): boolean => mode === "harbour-music" || mode === "music";
 
-function readChoice(): SoundMode {
+function readPrefs(): SoundPrefs {
   try {
-    if (localStorage.getItem(KEY) !== "on") return "off";
-    return localStorage.getItem(MUSIC_KEY) === "on" ? "music" : "ambient";
-  } catch { return "off"; }
+    const raw = localStorage.getItem(SOUND_STORAGE_KEY);
+    if (raw !== null) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch { return { ...DEFAULTS }; }
+      const r = (parsed && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
+      return {
+        v: 2,
+        mode: MODES.includes(r.mode as SoundMode) ? (r.mode as SoundMode) : DEFAULTS.mode,
+        volume: clampVolume(r.volume),
+        balance: BALANCES.includes(r.balance as BalanceMode) ? (r.balance as BalanceMode) : DEFAULTS.balance,
+        output: OUTPUTS.includes(r.output as OutputMode) ? (r.output as OutputMode) : DEFAULTS.output,
+        soften: typeof r.soften === "boolean" ? r.soften : DEFAULTS.soften,
+        musicCues: typeof r.musicCues === "boolean" ? r.musicCues : DEFAULTS.musicCues,
+      };
+    }
+    const mode: SoundMode = localStorage.getItem(SOUND_KEY) === "on"
+      ? (localStorage.getItem(MUSIC_KEY) === "on" ? "harbour-music" : "ambience")
+      : "off";
+    return { ...DEFAULTS, mode };
+  } catch { return { ...DEFAULTS }; }
 }
-/** The music's remembered choice survives "off", so the speaker turns back on to what the visitor last chose. */
-function readMusic(): boolean {
-  try { return localStorage.getItem(MUSIC_KEY) === "on"; } catch { return false; }
-}
-function writeChoice(mode: SoundMode): void {
+
+function writePrefs(p: SoundPrefs): void {
   try {
-    localStorage.setItem(KEY, mode !== "off" ? "on" : "off");
-    if (mode !== "off") localStorage.setItem(MUSIC_KEY, mode === "music" ? "on" : "off");
+    localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify(p));
+    localStorage.setItem(SOUND_KEY, p.mode !== "off" ? "on" : "off");
+    localStorage.setItem(MUSIC_KEY, hasMusic(p.mode) ? "on" : "off");
   } catch { /* private window: not remembered */ }
 }
 
+/**
+ * What the speaker turns on: the remembered ambience-only or music-only choice of an ACTIVE visitor stays that
+ * mode (no surprise music); everyone else, fresh or off, gets the harbour with its music.
+ */
+export function initialLastOn(mode: SoundMode): SoundMode {
+  return mode === "ambience" || mode === "music" ? mode : "harbour-music";
+}
+
+/**
+ * The music's view of the world: the controller's feed mapped to the director's inputs (decorative only). The
+ * truth flags pass through as they are: `stale` is TRUE staleness (fog risen or stale truth, from the feed), while
+ * readings not loaded yet (no DEWS reading, an unlit PSI lamp, no current sea) are "awaiting readings" — both
+ * shelter the music, but only true staleness is called a stale veil.
+ */
+export function musicStateOf(i: Partial<AmbienceInputs>): MusicStateInput {
+  return {
+    hour: i.hour ?? 9,
+    night: i.night ?? 0,
+    seasons: [i.spring ?? 0, i.summer ?? 0, i.autumn ?? 0, i.winter ?? 0],
+    storm: i.storm ?? 0,
+    rain: i.rain ?? 0,
+    snow: i.snow ?? 0,
+    fog: i.fog ?? 0,
+    attention: i.attention ?? 1,
+    dewsKnown: i.dewsKnown ?? false,
+    psiLit: i.psiLit ?? false,
+    seaAvailable: i.seaAvailable ?? false,
+    stale: i.stale ?? false,
+    nextBeamAt: i.nextBeamAt ?? null,
+    calmPsi: i.calmPsi ?? false,
+    reduced: i.reduced ?? false,
+    garden: i.garden ?? 0,
+    gardenPan: i.gardenPan ?? 0,
+    deepAttention: i.deepAttention ?? 1,
+  };
+}
+
+/** The toggle-off fade before the context is suspended (ms). */
+export const STOP_FADE_MS = 160;
+/** After this long off, the ambience drops its lazy PCM (the context stays, suspended). */
+export const TRIM_AFTER_MS = 60_000;
+/** After this long off, the audio is released and the context closed (the next toggle-on makes a new one). */
+export const CLOSE_AFTER_MS = 600_000;
+
+/**
+ * One AudioContext per mount: toggling off fades for STOP_FADE_MS and SUSPENDS the context (beds, deadlines and
+ * PCM stay, so the next toggle-on is instant and click-free), trims idle PCM after a minute and only closes after
+ * ten minutes off. Engine teardown (dispose) releases everything at once.
+ */
+const SOUND_CONTROLS = ".hb-sound-wrap, .hb-sound-pill";
+/** Whether an event target (an element, nested SVG or text node) sits inside the explicit sound controls. */
+function isSoundControl(target: EventTarget | null): boolean {
+  if (typeof Element === "undefined" || typeof Node === "undefined") return false;
+  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  return !!el?.closest(SOUND_CONTROLS);
+}
+
 class Controller implements SoundController {
-  mode = readChoice();
+  private prefs: SoundPrefs = readPrefs();
+  mode: SoundMode = this.prefs.mode;
   /** the last sound chosen this visit (or remembered), for the speaker's one-click toggle */
-  private lastOn: SoundMode = readMusic() ? "music" : "ambient";
+  private lastOn: SoundMode = initialLastOn(this.mode);
   private amb: Ambience | null = null;
   private music: Music | null = null;
   private musicLoading = false;
   private musicFailed = false;
+  private nowSounding = "";
   private ac: AudioContext | null = null;
   private poll = 0;
   private starting = false;
   private failed = false;
-  snapshot: SoundSnapshot = { mode: this.mode, status: this.on ? "paused" : "off" };
+  snapshot: SoundSnapshot = {
+    mode: this.mode, status: this.on ? "paused" : "off", volume: this.prefs.volume, balance: this.prefs.balance,
+    output: this.prefs.output, soften: this.prefs.soften, musicCues: this.prefs.musicCues,
+  };
   private feeder: Feeder | null = null;
   private contextTask: Promise<void> = Promise.resolve();
   private transition = 0;
   private disposed = false;
-  private readonly retiring = new Set<Ambience>();
+  /** stop() ran and no start() since: the soft stop's trim and close may proceed */
+  private stopped = false;
+  /** the soft stop's pending steps: the end of its fade (suspend), the idle trim, the final close */
+  private stopTimers: { fade: number; trim: number; close: number } | null = null;
+  private listening = false;
   private readonly listeners = new Set<() => void>();
   private lastInput = 0;
   private readonly onInput = () => { this.lastInput = performance.now(); };
-  private readonly onGesture = () => { if (this.on) this.retry(); };
+  /** a press began on the sound controls: its pointerup (wherever it lands) is theirs, not a retry gesture */
+  private ignoreNextPointerUp = false;
+  private readonly onGesture = (e: Event) => {
+    // the sound controls run their own toggle/retry: a gesture on them must not also retry (a double toggle)
+    const onControls = isSoundControl(e.target);
+    if (e.type === "pointerdown") this.ignoreNextPointerUp = onControls;
+    else if (e.type === "pointerup" && this.ignoreNextPointerUp) { this.ignoreNextPointerUp = false; return; }
+    if (onControls) return;
+    if (isAwaitingReveal()) return;
+    if (e instanceof KeyboardEvent && ["m", "M", "Escape", "Tab"].includes(e.key)) return;
+    if (this.on) this.retry();
+  };
   private readonly onState = () => { this.reconcile(); };
   private readonly onVisibility = () => {
     if (this.disposed) return;
     this.reconcile();
-    if (document.hidden) for (const amb of this.retiring) void amb.dispose(false);
     const ac = this.ac;
-    if (!ac) return;
+    if (!ac || !this.on || this.stopped) return;
     const transition = ++this.transition;
     // Serialize native transitions: a late suspend must not defeat a newer visible session.
     this.contextTask = this.contextTask.then(async () => {
@@ -116,29 +276,42 @@ class Controller implements SoundController {
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private emit(): void {
+    const p = this.prefs;
     const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
-      : this.starting ? "starting" : this.amb && this.ac?.state === "running" && !document.hidden ? "playing" : "paused";
-    const musicFailed = this.mode === "music" && this.musicFailed;
-    if (this.snapshot.mode === this.mode && this.snapshot.status === status && !!this.snapshot.musicFailed === musicFailed) return;
-    this.snapshot = { mode: this.mode, status, ...(musicFailed ? { musicFailed: true } : {}) };
+      : this.starting ? "starting" : this.amb && !this.stopped && this.ac?.state === "running" && !document.hidden ? "playing" : "paused";
+    const musicFailed = hasMusic(this.mode) && this.musicFailed;
+    const nowSounding = hasMusic(this.mode) && status === "playing" && this.music ? this.nowSounding : "";
+    const prev = this.snapshot;
+    if (prev.mode === this.mode && prev.status === status && prev.volume === p.volume && prev.balance === p.balance
+      && prev.output === p.output && prev.soften === p.soften && prev.musicCues === p.musicCues
+      && !!prev.musicFailed === musicFailed && (prev.nowSounding ?? "") === nowSounding) return;
+    this.snapshot = {
+      mode: this.mode, status, volume: p.volume, balance: p.balance, output: p.output, soften: p.soften, musicCues: p.musicCues,
+      ...(musicFailed ? { musicFailed: true } : {}), ...(nowSounding ? { nowSounding } : {}),
+    };
     for (const fn of this.listeners) fn();
   }
 
   private reconcile(): void {
     if (this.disposed) return;
-    if (this.on && !this.failed && this.ac?.state === "running" && !document.hidden) {
+    const state = this.ac?.state as string | undefined;
+    if (this.on && !this.stopped && !this.failed && state === "running" && !document.hidden) {
       this.disarm();
       // Refresh event bindings while still paused: cues missed during an interruption stay silent.
       this.feed();
       this.amb?.resume();
       this.music?.resume();
+      this.listen(true);
       this.startPolling();
     } else {
+      // suspended, interrupted (Safari: a call, Siri, another tab's audio), hidden, failed or off: JS work stops
+      // and nothing retries by itself; a gesture or the page becoming visible again resumes
       this.pausePolling();
       this.amb?.pause();
       this.music?.pause();
-      if (this.failed && this.ac?.state === "running") {
-        const ac = this.ac;
+      if (this.on && !this.failed && state === "suspended" && !document.hidden) this.arm();
+      if (this.failed && state === "running") {
+        const ac = this.ac!;
         void ac.suspend().then(() => {
           // A late failure suspension must not defeat a newer successful gesture.
           if (this.ac === ac && !this.failed && !document.hidden) this.onVisibility();
@@ -151,32 +324,71 @@ class Controller implements SoundController {
   retry(): void {
     if (this.disposed || !this.on) return;
     const musicOnly = this.playing && this.musicFailed;
-    if (this.ac?.state === "closed") this.stop();
+    if (this.ac?.state === "closed") this.teardown();
     this.failed = false;
     this.musicFailed = false;
     if (!musicOnly) this.start();
+    this.applyPrefs();
     this.tune();
     this.emit();
   }
 
-  toggle(): void { this.setMode(this.on ? "off" : this.lastOn); }
+  toggle(): void {
+    // Emergency mute: while anything is actually playing, the speaker always silences it (even if only the music
+    // failed). Otherwise it toggles off ↔ the last chosen mode.
+    if (this.snapshot.status === "playing") { this.setMode("off"); return; }
+    this.setMode(this.on ? "off" : this.lastOn);
+  }
 
   setMode(mode: SoundMode): void {
     if (this.disposed) return;
     if (mode === this.mode) { if (this.on && (!this.playing || this.musicFailed)) this.retry(); return; }
     this.mode = mode;
     if (mode !== "off") this.lastOn = mode;
-    writeChoice(mode);
+    this.prefs = { ...this.prefs, mode, v: 2 };
+    writePrefs(this.prefs);
     if (mode === "off") this.stop();
     else this.retry();
     this.emit();
   }
 
+  private setPrefs(patch: Partial<Pick<SoundPrefs, "volume" | "balance" | "output" | "soften" | "musicCues">>): void {
+    if (this.disposed) return;
+    this.prefs = { ...this.prefs, ...patch, mode: this.mode, v: 2 };
+    writePrefs(this.prefs);
+    this.applyPrefs();
+    this.emit();
+  }
+
+  setVolume(step: number): void { this.setPrefs({ volume: clampVolume(step) }); }
+  setBalance(b: BalanceMode): void { this.setPrefs({ balance: b }); }
+  setOutput(o: OutputMode): void { this.setPrefs({ output: o }); }
+  setSoften(on: boolean): void { this.setPrefs({ soften: on }); }
+  setMusicCues(on: boolean): void { this.setPrefs({ musicCues: on }); }
+
+  /** Apply the stored preferences and the mode's bus gates to a loaded ambience (a no-op before load). */
+  private applyPrefs(): void {
+    const amb = this.amb;
+    if (!amb || this.disposed) return;
+    const a = amb as Partial<Pick<Ambience, "setVolumeStep" | "setBalance" | "setOutputMode" | "setSoftenSudden" | "setModeGates">>;
+    a.setVolumeStep?.(this.prefs.volume);
+    a.setBalance?.(this.prefs.balance);
+    a.setOutputMode?.(this.prefs.output);
+    a.setSoftenSudden?.(this.prefs.soften);
+    if (this.mode !== "off") {
+      a.setModeGates?.(this.mode === "harbour-music" ? { ambience: true, music: true, cue: true }
+        : this.mode === "music" ? { ambience: false, music: true, cue: this.prefs.musicCues }
+        : { ambience: true, music: false, cue: true });
+    }
+  }
+
   /** The music follows the choice: loaded (its own lazy chunk) once the ambience runs, released when not wanted. */
   private tune(): void {
-    if (this.mode !== "music" || this.disposed) {
+    if (!hasMusic(this.mode) || this.disposed || this.stopped) {
       const m = this.music; this.music = null;
-      if (m) void m.dispose(!this.disposed && !document.hidden);
+      this.nowSounding = "";
+      this.wireRitualHooks();
+      if (m) void m.dispose(!this.disposed && !document.hidden).catch(() => undefined);
       return;
     }
     const amb = this.amb, ac = this.ac;
@@ -185,18 +397,99 @@ class Controller implements SoundController {
     void import("./music").then(({ Music, daySeed }) => {
       this.musicLoading = false;
       const currentAmb = this.amb, currentAc = this.ac;
-      if (this.disposed || this.mode !== "music" || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
-      this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()));
+      if (this.disposed || this.stopped || !hasMusic(this.mode) || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
+      this.nowSounding = "";
+      this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()), {
+        voices: currentAmb.engine.voices,
+        kentoEnabled: true,
+        onPhraseActive: (active, at) => currentAmb.setPhraseActive(active, at),
+        onNowSounding: (label) => { this.nowSounding = label; this.emit(); },
+      });
+      this.wireRitualHooks();
       this.reconcile();
     }).catch(() => {
       this.musicLoading = false;
-      if (!this.disposed && this.mode === "music") { this.musicFailed = true; this.emit(); }
+      if (!this.disposed && hasMusic(this.mode)) { this.musicFailed = true; this.emit(); }
     });
   }
 
-  cue(name: CueName): void { if (this.playing) this.amb?.cue(name); }
+  /** While the music is loaded, the ambience's Phase 3 rituals sound through the music (else its own chimes). */
+  private wireRitualHooks(): void {
+    const amb = this.amb;
+    if (!amb) return;
+    const music = this.music;
+    if (!music) {
+      amb.onAnniversary = null;
+      amb.onBonsho = null;
+      amb.onLampNote = null;
+      amb.onCivicRipple = null;
+      return;
+    }
+    // the struck rin and its flageolet 0.6 s later, dry on the cue bus (never veiled or ducked with the music)
+    amb.onAnniversary = (level, pan, t) => {
+      const rin = music.triggerRin(t, undefined, pan, level, false, amb.cueIn());
+      return music.triggerRin(t + 0.6, undefined, pan, 0.35 * level, true, amb.cueIn()) ?? rin;
+    };
+    amb.onBonsho = (level, pan, at) => music.triggerBonsho(at, pan, level, amb.cueIn());
+    amb.onLampNote = (freqHz, pan, vel, at) => { music.triggerLampNote(freqHz, pan, vel, at); };
+    amb.onCivicRipple = (kind, pan, level, at) => { music.triggerCivicRipple(kind, pan, level, at); };
+  }
 
-  /** Remembered "on": wait for the first gesture of this visit. */
+  private finalRel(): number {
+    return this.music?.finalRel ?? 0;
+  }
+
+  private forwardLamp(ev: LampEvent): void {
+    const amb = this.amb;
+    if (!amb || this.disposed) return;
+    const at = amb.ac.currentTime + ev.atOffsetSec;
+    amb.lampChime(ev.freqHz, ev.pan, ev.vel, at);
+  }
+
+  private forwardCivic(kind: "mint" | "burn", pan: number, level: number): void {
+    const amb = this.amb;
+    if (!amb || this.disposed) return;
+    amb.civicRipple(kind, pan, level);
+  }
+
+  private forwardRecovery(): void {
+    // the feeder's latch has already moved on: a recovery missed while paused never plays on resume
+    if (this.disposed || !this.amb || !this.playing) return;
+    const at = this.amb.ac.currentTime;
+    if (this.music) this.music.triggerOneThird(at, this.amb.cueIn());
+    else this.amb.oneThird(at);
+  }
+
+  private forwardBonsho(level: number, pan: number): void {
+    if (this.disposed || !this.amb) return;
+    this.amb.bonsho(level, pan);
+  }
+
+  cue(name: CueName): void {
+    if (!this.playing || !this.amb) return;
+    // structural test doubles may omit the Phase 3 foley surface; the retired gun falls back to a no-op cue
+    if (name === "evening-gun" || typeof this.amb.panelCue !== "function") this.amb.cue(name);
+    else this.amb.panelCue(name, this.finalRel(), this.music?.clock.scale);
+  }
+
+  hover(): void {
+    if (!this.playing) return;
+    this.amb?.hover();
+  }
+
+  selectShip(opts: ShipSelectOptions): void {
+    if (!this.playing || !this.amb) return;
+    const scale = this.music?.clock.scale;
+    const foley: SelectFoley = {
+      ...opts,
+      sizeClass: shipClassOf(opts.sizeClass),
+      finalRel: this.finalRel(),
+      ...(scale ? { scale } : {}),
+    };
+    this.amb.selectShip(foley);
+  }
+
+  /** Remembered "on" (or a context left suspended): wait for the next gesture of this visit. */
   private arm(): void {
     addEventListener("pointerdown", this.onGesture, { capture: true });
     addEventListener("pointerup", this.onGesture, { capture: true });
@@ -204,39 +497,67 @@ class Controller implements SoundController {
     addEventListener("keydown", this.onGesture, { capture: true });
   }
   private disarm(): void {
+    this.ignoreNextPointerUp = false;
     removeEventListener("pointerdown", this.onGesture, { capture: true });
     removeEventListener("pointerup", this.onGesture, { capture: true });
     removeEventListener("click", this.onGesture, { capture: true });
     removeEventListener("keydown", this.onGesture, { capture: true });
   }
 
-  /** Must run inside a user gesture: the context is created and resumed synchronously here. */
+  /** The visitor's attention (pointer, keys, wheel) feeds the ten-minute settle while the sound plays. */
+  private listen(on: boolean): void {
+    if (on === this.listening) return;
+    this.listening = on;
+    for (const t of ATTENTION_EVENTS) {
+      if (on) addEventListener(t, this.onInput, { capture: true, passive: true });
+      else removeEventListener(t, this.onInput, { capture: true });
+    }
+  }
+
+  /** Must run inside a user gesture: the context is created (once per mount) and resumed synchronously here. */
   private start(): void {
     if (this.disposed) return;
-    if (this.ac) { this.resumeContext(this.ac); return; }
-    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    let ac: AudioContext;
-    try {
-      if (!Ctor) throw new Error("Audio unavailable");
-      ac = new Ctor({ latencyHint: "playback" });
-    } catch { this.failed = true; this.emit(); return; }
-    this.ac = ac;
-    ac.addEventListener("statechange", this.onState);
-    this.starting = true;
+    this.stopped = false;
+    this.cancelStop();
+    let ac = this.ac;
+    if (!ac) {
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      try {
+        if (!Ctor) throw new Error("Audio unavailable");
+        // the hardware rate (no sampleRate option: resampling a whole graph costs more than it saves)
+        ac = new Ctor({ latencyHint: "playback" });
+      } catch { this.failed = true; this.emit(); return; }
+      this.ac = ac;
+      ac.addEventListener("statechange", this.onState);
+    }
     this.resumeContext(ac);
+    if (this.amb) this.amb.fadeIn();
+    else if (!this.starting) this.load(ac);
+  }
+
+  /** Loads the synth and its world reader (lazy chunks) and builds the ambience on `ac`. */
+  private load(ac: AudioContext): void {
+    this.starting = true;
+    this.emit();
     void Promise.all([import("./ambience"), import("./feed")]).then(([{ Ambience }, { Feeder }]) => {
-      if (this.ac !== ac) return;
+      if (this.ac !== ac || this.disposed || this.amb) return;
       this.starting = false;
-      if (this.disposed || !this.on) { this.stop(); return; }
+      // switched off while loading: the next toggle-on builds it
+      if (!this.on) { this.emit(); return; }
       this.amb = new Ambience(ac, { paused: document.hidden || ac.state !== "running" || this.failed });
-      this.feeder = new Feeder(this.ctx, this.amb);
+      this.feeder = new Feeder(this.ctx, this.amb, {
+        onLampNote: (ev) => this.forwardLamp(ev),
+        onCivicRipple: (kind, pan, level) => this.forwardCivic(kind, pan, level),
+        onRecovery: () => this.forwardRecovery(),
+        onBonsho: (level, pan) => this.forwardBonsho(level, pan),
+      });
       this.lastInput = performance.now();
-      for (const t of ATTENTION_EVENTS) addEventListener(t, this.onInput, { capture: true, passive: true });
+      this.applyPrefs();
       this.tune();
       this.reconcile();
     }).catch(() => {
       if (this.ac !== ac) return;
-      this.stop();
+      this.teardown();
       this.failed = true;
       this.emit();
     });
@@ -263,41 +584,86 @@ class Controller implements SoundController {
     clearInterval(this.poll); this.poll = 0;
   }
 
-  /** World → sound (feed.ts), four times a second; the music hears only the light and the weather. */
+  /** World → sound (feed.ts), four times a second; the music hears the hour, the season and the weather. */
   private feed(): void {
     if (!this.amb || this.disposed || this.failed || this.ac?.state !== "running" || document.hidden) return;
     const i = this.feeder?.feed((performance.now() - this.lastInput) / 1000);
-    if (i) this.music?.set({ night: i.night ?? 0, storm: i.storm ?? 0, rain: i.rain ?? 0, attention: i.attention ?? 1 });
+    if (i) this.music?.set(musicStateOf(i));
   }
 
+  private cancelStop(): void {
+    const t = this.stopTimers;
+    if (!t) return;
+    clearTimeout(t.fade); clearTimeout(t.trim); clearTimeout(t.close);
+    this.stopTimers = null;
+  }
+
+  /**
+   * The visitor turned the sound off: fade STOP_FADE_MS, pause every JS clock, then SUSPEND the context (never
+   * close it here). A minute later the ambience trims its idle PCM; ten minutes later everything is released.
+   * Turning the sound back on before then cancels both and resumes the same context.
+   */
   stop(): void {
+    if (this.disposed) return;
     this.transition++;
     this.disarm();
     this.pausePolling();
-    for (const t of ATTENTION_EVENTS) removeEventListener(t, this.onInput, { capture: true });
+    this.listen(false);
+    this.failed = false;
+    this.musicFailed = false;
+    this.stopped = true;
+    // the music is released now, whatever the mode (the master fade covers it); the ambience, its beds and the bank stay
+    this.tune();
+    const ac = this.ac;
+    if (!ac) { this.emit(); return; }
+    this.cancelStop();
+    const running = ac.state === "running" && !document.hidden;
+    if (running) this.amb?.fadeOut(STOP_FADE_MS / 1000);
+    this.amb?.pause();
+    const idle = () => !this.on || this.stopped;
+    const fade = window.setTimeout(() => {
+      if (!idle() || this.ac !== ac || ac.state === "closed") return;
+      void ac.suspend().catch(() => undefined);
+    }, running ? STOP_FADE_MS : 0);
+    const trim = window.setTimeout(() => { if (idle()) this.amb?.trim(); }, TRIM_AFTER_MS);
+    const close = window.setTimeout(() => { if (idle()) this.teardown(); }, CLOSE_AFTER_MS);
+    this.stopTimers = { fade, trim, close };
+    this.emit();
+  }
+
+  /** Releases the ambience, the music, the feeder and the context, at once and without a fade. */
+  private teardown(): void {
+    this.transition++;
+    this.cancelStop();
+    this.pausePolling();
+    this.listen(false);
     this.feeder?.dispose(); this.feeder = null;
     const amb = this.amb, ac = this.ac, music = this.music;
     this.amb = null; this.ac = null; this.music = null;
+    if (amb) {
+      amb.onAnniversary = null;
+      amb.onBonsho = null;
+      amb.onLampNote = null;
+      amb.onCivicRipple = null;
+    }
+    this.nowSounding = "";
     this.starting = false;
     this.failed = false;
     this.musicFailed = false;
     ac?.removeEventListener("statechange", this.onState);
-    const fade = !this.disposed && !document.hidden;
-    if (music) void music.dispose(fade);
-    if (amb) {
-      this.retiring.add(amb);
-      void amb.dispose(fade).finally(() => this.retiring.delete(amb));
-    } else if (ac) void ac.close().catch(() => undefined);
+    if (music) void music.dispose(false).catch(() => undefined);
+    if (amb) void amb.dispose(false).catch(() => undefined);
+    if (ac && ac.state !== "closed") void ac.close().catch(() => undefined);
     this.emit();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.ignoreNextPointerUp = false;
     this.disarm();
     document.removeEventListener("visibilitychange", this.onVisibility);
-    this.stop();
-    for (const amb of this.retiring) void amb.dispose(false);
+    this.teardown();
     this.listeners.clear();
     if (this.ctx.services.get("sound") === this) this.ctx.services.delete("sound");
   }
