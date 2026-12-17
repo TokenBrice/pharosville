@@ -240,6 +240,52 @@ function desktopChunkModulePreload(): Plugin {
   };
 }
 
+const mountedAudioUiModules = new Set([
+  "controller.ts",
+  "legend.ts",
+  "SoundToggle.tsx",
+  "SoundPopover.tsx",
+  "sound-toggle.css",
+  "sound-popover.css",
+]);
+
+/**
+ * True for every module under `src/harbour/audio/` except the mounted sound UI surface
+ * (controller, legend, SoundToggle/SoundPopover and their stylesheets). Core engine, bank, synth,
+ * feed and music modules may only live in lazy audio chunks, never in index/harbour-app/mount.
+ */
+export function isCoreAudioModuleId(id: string): boolean {
+  const match = id.replace(/\\/g, "/").match(/(?:^|\/)src\/harbour\/audio\/(.+)$/);
+  if (!match) return false;
+  const relativePath = match[1]!.split("?")[0]!;
+  return !mountedAudioUiModules.has(relativePath);
+}
+
+/**
+ * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):
+ * fail if any core audio module lands in the entry, Harbour app or mount chunk.
+ */
+export function enforceCoreAudioIsolation(): Plugin {
+  return {
+    name: "pharosville-enforce-core-audio-isolation",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type !== "chunk") continue;
+        const fileName = output.fileName.split("/").pop() ?? output.fileName;
+        if (!/^(?:index|harbour-app|mount)-/.test(fileName)) continue;
+        const leaked = output.moduleIds.filter(isCoreAudioModuleId);
+        if (leaked.length > 0) {
+          this.error(
+            `Core chunk ${fileName} pulls in core audio module(s): ${leaked.join(", ")}. ` +
+              "Keep audio engine/bank/synth/feed/music modules in the lazy ambience/music/feed audio chunks.",
+          );
+        }
+      }
+    },
+  };
+}
+
 function listFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   const files: string[] = [];
@@ -396,6 +442,7 @@ export default defineConfig(({ mode }) => {
         ...(env.PHAROS_API_KEY !== undefined ? { PHAROS_API_KEY: env.PHAROS_API_KEY } : {}),
       }),
       desktopChunkModulePreload(),
+      enforceCoreAudioIsolation(),
       react(),
     ],
     resolve: {
@@ -422,6 +469,13 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            const normalizedId = id.replace(/\\/g, "/");
+            // Shared audio-only helpers (engine filters/mix/rng/spatial and the purified synth kit),
+            // imported exclusively by the lazy ambience/music/feed entries. Naming the shared chunk
+            // keeps it accounted once in audioJsChunkPattern and never in index/harbour-app/mount.
+            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|mix|rng|spatial)|synth\/kit)\.ts(?:\?|$)/.test(normalizedId)) {
+              return "audio-shared";
+            }
             if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/")) {
               return "vendor-react";
             }

@@ -136,6 +136,10 @@ function resolveApiPathBase(apiPathsSource, method) {
 
 function parseBundleFacts() {
   return {
+    audioJs: {
+      maxGzipBytes: aggregateBudgets.maxAudioJsGzipBytes,
+      maxRawBytes: aggregateBudgets.maxAudioJsRawBytes,
+    },
     chunks: Object.keys(bundleBudgets).map((key) => {
       const budget = bundleBudgets[key];
       return {
@@ -145,6 +149,10 @@ function parseBundleFacts() {
         maxRawBytes: budget.maxRawBytes,
       };
     }),
+    lazyCss: {
+      maxGzipBytes: aggregateBudgets.maxLazyCssGzipBytes,
+      maxRawBytes: aggregateBudgets.maxLazyCssRawBytes,
+    },
     totalJs: {
       maxGzipBytes: aggregateBudgets.maxJsGzipBytes,
       maxRawBytes: aggregateBudgets.maxJsRawBytes,
@@ -255,6 +263,8 @@ export function buildRuntimeFactsMarkdown({ repoRoot = process.cwd() } = {}) {
     "",
     ...bundle.chunks.map((chunk) => `- ${chunk.label}: raw <= ${formatBytes(chunk.maxRawBytes)}, gzip <= ${formatBytes(chunk.maxGzipBytes)}`),
     `- Total JS: raw <= ${formatBytes(bundle.totalJs.maxRawBytes)}, gzip <= ${formatBytes(bundle.totalJs.maxGzipBytes)}`,
+    `- Audio JS: raw <= ${formatBytes(bundle.audioJs.maxRawBytes)}, gzip <= ${formatBytes(bundle.audioJs.maxGzipBytes)}`,
+    `- Lazy CSS: raw <= ${formatBytes(bundle.lazyCss.maxRawBytes)}, gzip <= ${formatBytes(bundle.lazyCss.maxGzipBytes)}`,
     "",
     "## Workflow Gates",
     "",
