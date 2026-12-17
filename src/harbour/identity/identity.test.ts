@@ -56,11 +56,9 @@ describe("P2-12 finger wharves: the PierMarks hook reaches the v3 piers", () => 
   // every v3 finger, the grand Ethereum pier's five ordinary fingers included
   const fingers = piers.flatMap((p) => p.segments.filter((s) => s.kind === "finger").map((s) => ({ chain: chainSlug(p.chain), s })));
 
-  it("supports all 20 generated pierhead lights (Ethereum's 5 grand-pier fingers too) with a post and cedar pilings", () => {
+  it("supports every generated pierhead light (Ethereum's grand-pier fingers too) with a post and cedar pilings", () => {
+    // 20/8/≥2 finger & pierhead counts are owned by layout/mole-lamps.test.ts
     const heads = lights.filter((l) => l.kind === "pierhead");
-    expect(heads).toHaveLength(20);
-    expect(fingers).toHaveLength(20);
-    expect(fingers.filter((f) => f.chain === "ethereum")).toHaveLength(5);
     const sites = markSites(piers), pilings = wharfPilings(piers, 1.2);
     for (const l of heads) {
       const [x, , z] = l.position;

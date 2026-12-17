@@ -19,7 +19,7 @@ import {
 } from "./fire";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import {
-  INK_RIBBON_CACHE_KEY, INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_NIGHT_RUNG, INK_RIBBON_TONES, INK_RIBBON_UNDER, INK_RIBBON_VERT, InkRibbonClock,
+  INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_NIGHT_RUNG, INK_RIBBON_TONES, INK_RIBBON_UNDER, INK_RIBBON_VERT, InkRibbonClock,
   ribbonCap,
 } from "./shaders/ink-ribbon";
 import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_VERT } from "./shaders/flame";
@@ -62,10 +62,14 @@ async function beamWorld(opts: { lit?: boolean; litLevel?: number; reduced?: boo
 }
 /** A camera `d` metres from the lantern, a little above it, facing it. */
 const at = (d: number): [number, number, number] => [0, 90 + d * 0.3, d * Math.sqrt(1 - 0.09)];
+const makeFire = (woodblock: boolean) => new PharosFire(new THREE.Vector3(0, 87, 0), new THREE.Vector3(0, 96, 0), new THREE.Vector3(0, 90, 0),
+  new THREE.Texture(), new THREE.PointLight(), { woodblock });
+const plumeOf = (f: PharosFire) => f.group.children.find((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.name?.startsWith("hb_pharos_plume")) as THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+
+beforeEach(() => vi.stubGlobal("location", { search: "" }));
+afterEach(() => vi.unstubAllGlobals());
 
 describe("E07 heat shimmer over the beacon", () => {
-  beforeEach(() => vi.stubGlobal("location", { search: "" }));
-  afterEach(() => vi.unstubAllGlobals());
 
   it("is a close-range read: full near (<= 120 m), easing out by 290 m, gone at Heart distance (PB-09 / P0-04)", () => {
     expect(SHIMMER_RANGE_M).toEqual({ full: 120, gone: 290 });
@@ -137,82 +141,71 @@ describe("E07 heat shimmer over the beacon", () => {
 });
 
 it("holds beam intensity and decorative clocks under reduction while still accepting analytical reach", async () => {
-  vi.stubGlobal("location", { search: "" });
-  try {
-    const f = await beamWorld({ reduced: true, night: 1 });
-    f.look(at(100));
-    const h = f.beam as unknown as { U: { uTime: THREE.Uniform<number>; uIntensity: THREE.Uniform<number> }; SH: { uShT: THREE.Uniform<number>; uShAmt: THREE.Uniform<number> } };
-    const level = h.U.uIntensity.value;
-    const lighthouse = f.ctx.services.get("lighthouse") as { flicker: number };
-    for (let i = 0; i < 240; i++) {
-      lighthouse.flicker = (i % 10) / 10;
-      f.beam.update({ elapsed: i + 10, delta: 1 / 30, nowMs: i * 1000 }, f.ctx);
-      expect(h.U.uIntensity.value).toBe(level);
-      expect(h.U.uTime.value).toBe(0); expect(h.SH.uShT.value).toBe(0); expect(h.SH.uShAmt.value).toBe(0);
-    }
-    (f.ctx.services.get("beam") as { setReach(v: number): void }).setReach(0);
-    f.beam.update({ elapsed: 300, delta: 1, nowMs: 300_000 }, f.ctx);
-    expect(h.U.uIntensity.value).toBeLessThan(level);
-    f.beam.dispose(f.ctx);
-  } finally { vi.unstubAllGlobals(); }
+  const f = await beamWorld({ reduced: true, night: 1 });
+  f.look(at(100));
+  const h = f.beam as unknown as { U: { uTime: THREE.Uniform<number>; uIntensity: THREE.Uniform<number> }; SH: { uShT: THREE.Uniform<number>; uShAmt: THREE.Uniform<number> } };
+  const level = h.U.uIntensity.value;
+  const lighthouse = f.ctx.services.get("lighthouse") as { flicker: number };
+  for (let i = 0; i < 240; i++) {
+    lighthouse.flicker = (i % 10) / 10;
+    f.beam.update({ elapsed: i + 10, delta: 1 / 30, nowMs: i * 1000 }, f.ctx);
+    expect(h.U.uIntensity.value).toBe(level);
+    expect(h.U.uTime.value).toBe(0); expect(h.SH.uShT.value).toBe(0); expect(h.SH.uShAmt.value).toBe(0);
+  }
+  (f.ctx.services.get("beam") as { setReach(v: number): void }).setReach(0);
+  f.beam.update({ elapsed: 300, delta: 1, nowMs: 300_000 }, f.ctx);
+  expect(h.U.uIntensity.value).toBeLessThan(level);
+  f.beam.dispose(f.ctx);
 });
 
 it("scales volumetric shaft raymarch steps with quality tier and unsubscribes on dispose", async () => {
-  vi.stubGlobal("location", { search: "" });
-  try {
-    let listener: ((s: QualitySettings, dpr: number) => void) | undefined;
-    const unsubscribe = vi.fn();
-    const quality = { settings: TIERS.high, onChange: (fn: typeof listener) => { listener = fn; return unsubscribe; } };
-    const f = await beamWorld({ night: 1 });
-    f.beam.dispose(f.ctx);
-    f.ctx.services.set("quality", quality as unknown as QualityService);
-    const beam = new BeamSystem();
-    await beam.init(f.ctx);
-    const uSteps = (beam as unknown as { U: { uSteps: THREE.Uniform<number> } }).U.uSteps;
-    expect(uSteps.value).toBe(28);
-    // D2=A: Medium marches 16 steps (was 20); High and Low unchanged
-    listener?.(TIERS.medium, 1.5);
-    expect(uSteps.value).toBe(16);
-    listener?.(TIERS.low, 1);
-    expect(uSteps.value).toBe(14);
-    beam.dispose(f.ctx);
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-  } finally { vi.unstubAllGlobals(); }
+  let listener: ((s: QualitySettings, dpr: number) => void) | undefined;
+  const unsubscribe = vi.fn();
+  const quality = { settings: TIERS.high, onChange: (fn: typeof listener) => { listener = fn; return unsubscribe; } };
+  const f = await beamWorld({ night: 1 });
+  f.beam.dispose(f.ctx);
+  f.ctx.services.set("quality", quality as unknown as QualityService);
+  const beam = new BeamSystem();
+  await beam.init(f.ctx);
+  const uSteps = (beam as unknown as { U: { uSteps: THREE.Uniform<number> } }).U.uSteps;
+  expect(uSteps.value).toBe(28);
+  // D2=A: Medium marches 16 steps (was 20); High and Low unchanged
+  listener?.(TIERS.medium, 1.5);
+  expect(uSteps.value).toBe(16);
+  listener?.(TIERS.low, 1);
+  expect(uSteps.value).toBe(14);
+  beam.dispose(f.ctx);
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
 it("wires uPrecip rain/snow moisture scatter into the Pharos beam shaft while preserving B07/C04 & optical depth cap", async () => {
-  vi.stubGlobal("location", { search: "" });
-  try {
-    const f = await beamWorld({ night: 1 });
-    const h = f.beam as unknown as { U: { uPrecip: THREE.Uniform<number> } };
-    expect(h.U.uPrecip.value).toBe(0);
+  const f = await beamWorld({ night: 1 });
+  const h = f.beam as unknown as { U: { uPrecip: THREE.Uniform<number> } };
+  expect(h.U.uPrecip.value).toBe(0);
 
-    f.ctx.uniforms.uPrecip.value.set(0.62, 0.18);
-    f.look(at(330));
-    expect(h.U.uPrecip.value).toBeCloseTo(0.8, 5);
+  f.ctx.uniforms.uPrecip.value.set(0.62, 0.18);
+  f.look(at(330));
+  expect(h.U.uPrecip.value).toBeCloseTo(0.8, 5);
 
-    expect(BEAM_FRAG).toContain("uPrecip");
-    expect(BEAM_FRAG).toContain("smoothstep(0.25, 0.90, uPrecip)");
-    expect(BEAM_FRAG).toContain("1.0 - exp(-acc.x * 0.74)");
+  expect(BEAM_FRAG).toContain("uPrecip");
+  expect(BEAM_FRAG).toContain("smoothstep(0.25, 0.90, uPrecip)");
+  expect(BEAM_FRAG).toContain("1.0 - exp(-acc.x * 0.74)");
 
-    // B07 / C04 checks on BEAM_FRAG: ascending literal smoothstep only, zero pow(..., 2.0)
-    const smoothRe = /(?<![\w.])smoothstep\s*\(([^,]+),([^,]+),/g;
-    for (let m = smoothRe.exec(BEAM_FRAG); m; m = smoothRe.exec(BEAM_FRAG)) {
-      const e0 = Number(m[1]!.trim());
-      const e1 = Number(m[2]!.trim());
-      if (Number.isFinite(e0) && Number.isFinite(e1)) {
-        expect(e0 < e1, `smoothstep(${m[1]}, ${m[2]})`).toBe(true);
-      }
+  // B07 / C04 checks on BEAM_FRAG: ascending literal smoothstep only, zero pow(..., 2.0)
+  const smoothRe = /(?<![\w.])smoothstep\s*\(([^,]+),([^,]+),/g;
+  for (let m = smoothRe.exec(BEAM_FRAG); m; m = smoothRe.exec(BEAM_FRAG)) {
+    const e0 = Number(m[1]!.trim());
+    const e1 = Number(m[2]!.trim());
+    if (Number.isFinite(e0) && Number.isFinite(e1)) {
+      expect(e0 < e1, `smoothstep(${m[1]}, ${m[2]})`).toBe(true);
     }
-    expect(BEAM_FRAG).not.toMatch(/\bpow\s*\([^)]*,\s*2(?:\.0*)?\s*\)/);
+  }
+  expect(BEAM_FRAG).not.toMatch(/\bpow\s*\([^)]*,\s*2(?:\.0*)?\s*\)/);
 
-    f.beam.dispose(f.ctx);
-  } finally { vi.unstubAllGlobals(); }
+  f.beam.dispose(f.ctx);
 });
 
 describe("v3 bronze-mirror heliograph", () => {
-  beforeEach(() => vi.stubGlobal("location", { search: "" }));
-  afterEach(() => vi.unstubAllGlobals());
 
   it("pulses only by day, facing the viewer, and is dark whenever the PSI lamp is unlit", () => {
     expect(heliographPulse(1, 1, true, 0)).toBeCloseTo(1, 6);
@@ -280,8 +273,6 @@ describe("v3 bronze-mirror heliograph", () => {
 });
 
 describe("continuous lantern level", () => {
-  beforeEach(() => vi.stubGlobal("location", { search: "" }));
-  afterEach(() => vi.unstubAllGlobals());
 
   it("multiplies shaft, halo and sea swath visibility by litLevel instead of snapping at lit > 0.5", async () => {
     const full = await beamWorld({ night: 1, lit: true, litLevel: 1 });
@@ -347,9 +338,7 @@ describe("v3 curling smoke and night embers", () => {
   });
 
   it("adds the ember stream to the v3 fire only", () => {
-    const make = (woodblock: boolean) => new PharosFire(new THREE.Vector3(0, 87, 0), new THREE.Vector3(0, 96, 0), new THREE.Vector3(0, 90, 0),
-      new THREE.Texture(), new THREE.PointLight(), { woodblock });
-    const v2 = make(false), v3 = make(true);
+    const v2 = makeFire(false), v3 = makeFire(true);
     expect(v2.group.getObjectByName("pharos-embers-wb")).toBeUndefined();
     const embers = v3.group.getObjectByName("pharos-embers-wb") as THREE.Points;
     expect(embers).toBeTruthy();
@@ -370,21 +359,17 @@ describe("v3 curling smoke and night embers", () => {
     expect(embers.visible).toBe(false);
     // the banked smoke still rises without a lit reading
     v3.update(1 / 60, { ...state, level: 0, banked: 1, psiLit: false }, u, cam, 900);
-    expect(v3.group.children.find((o) => (o as THREE.Mesh).material && ((o as THREE.Mesh).material as THREE.Material).name === "hb_pharos_plume_wb")!.visible).toBe(true);
+    expect(plumeOf(v3).visible).toBe(true);
     // v3 banked: the lead stroke alone; lit, the lead and its companion; v2 keeps its 40-puff column
-    const plume = (f: PharosFire) => f.group.children.find((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.name?.startsWith("hb_pharos_plume")) as THREE.Mesh;
-    expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(1);
+    expect(plumeOf(v3).geometry.instanceCount).toBe(1);
     v3.update(1 / 60, state, u, cam, 900);
-    expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(WB_RIBBON_STRANDS);
-    expect((plume(v2).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(40);
+    expect(plumeOf(v3).geometry.instanceCount).toBe(WB_RIBBON_STRANDS);
+    expect(plumeOf(v2).geometry.instanceCount).toBe(40);
     v2.dispose(); v3.dispose();
   });
 });
 
 describe("P2-09 the unified ink ribbon (v3 smoke)", () => {
-  const make = (woodblock: boolean) => new PharosFire(new THREE.Vector3(0, 87, 0), new THREE.Vector3(0, 96, 0), new THREE.Vector3(0, 90, 0),
-    new THREE.Texture(), new THREE.PointLight(), { woodblock });
-  const plumeOf = (f: PharosFire) => f.group.children.find((o) => ((o as THREE.Mesh).material as THREE.Material | undefined)?.name?.startsWith("hb_pharos_plume")) as THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
 
   it("caps the dry-brush edge at 0.35, carves the karakusa on a uniform (no #define), holds the night on 0.16 × uWbLadderRef", () => {
     expect(INK_RIBBON_EDGE_INK_MAX).toBe(0.35);
@@ -411,22 +396,16 @@ describe("P2-09 the unified ink ribbon (v3 smoke)", () => {
     }
   });
 
-  it("keeps the Pharos stroke's own treatment: civic-only lighting, arc and terminator terms switch off at uKarakusa > 0.5", () => {
+  it("keeps the Pharos stroke's own treatment: civic-only arc and yaw switch off at uKarakusa > 0.5", () => {
     expect(WB_RIBBON_PHAROS.karakusa).toBeGreaterThan(0.5);
-    // every civic-only term is a uniform mix by civ (0 on the Pharos), never a #define or a second program
-    expect(INK_RIBBON_VERT).toContain("float civ = 1.0 - step(0.5, uKarakusa);");
+    // shared program identity & civic lighting/terminator strings are owned by civic-fire.test.ts
     expect(INK_RIBBON_VERT).toContain("mix(ease, s, 0.45 * civ)");
     expect(INK_RIBBON_VERT).toContain("float yaw = civ * 0.24 * (aSeed.y - 0.5);");
-    expect(INK_RIBBON_VERT).toContain("vLit = position.x * mix(lit, edge * (0.6 + 0.3 * abs(lit)), civ);");
-    expect(INK_RIBBON_FRAG).toContain("mix(0.07, 0.2, step(0.5, uKarakusa))");
   });
 
-  it("compiles the Pharos plume as the ONE shared program (cache key, source), karakusa on the Pharos only, v2 untouched", () => {
-    const v2 = make(false), v3 = make(true);
+  it("compiles the Pharos plume with karakusa and shared woodblock bindings, v2 untouched", () => {
+    const v2 = makeFire(false), v3 = makeFire(true);
     const m3 = plumeOf(v3).material, m2 = plumeOf(v2).material;
-    expect(m3.vertexShader).toBe(INK_RIBBON_VERT);
-    expect(m3.fragmentShader).toBe(INK_RIBBON_FRAG);
-    expect(m3.customProgramCacheKey()).toBe(INK_RIBBON_CACHE_KEY);
     expect(m3.uniforms.uKarakusa!.value).toBeGreaterThan(0);
     expect(m3.uniforms.uEdgeInk!.value).toBeLessThanOrEqual(INK_RIBBON_EDGE_INK_MAX);
     expect(m3.uniforms.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
@@ -445,7 +424,7 @@ describe("P2-09 the unified ink ribbon (v3 smoke)", () => {
   });
 
   it("keeps the night ribbon a quiet sumi: tones, cap and the coal-amber belly (an alarm PSI still reddens it)", () => {
-    const v3 = make(true), u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
+    const v3 = makeFire(true), u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
     const m = plumeOf(v3).material;
     const state = { level: 1, lamp: new THREE.Color(1, 0.86, 0.62), windTo: [1, 0] as const, wind: 0.3, reduced: false, psiLit: true };
     u.uNight.value = 1; v3.update(1 / 60, state, u, cam, 900);
@@ -495,7 +474,7 @@ describe("P2-09 the unified ink ribbon (v3 smoke)", () => {
   });
 
   it("freezes the Pharos ribbon's flow under reduced motion", () => {
-    const v3 = make(true), u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
+    const v3 = makeFire(true), u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
     const m = plumeOf(v3).material, flow = m.uniforms.uRibbonFlow!.value as THREE.Vector2;
     const state = { level: 1, lamp: new THREE.Color(1, 0.86, 0.62), windTo: [1, 0] as const, wind: 0.3, reduced: true, psiLit: true };
     for (let i = 0; i < 20; i++) v3.update(1 / 60, state, u, cam, 900);
@@ -589,17 +568,14 @@ describe("v3 shaft: soft bound edge, one-horizon sky blend and the 0.92 B rung (
   });
 
   it("binds the woodblock exposure, ladder and horizon globals to the v3 shaft only", async () => {
-    vi.stubGlobal("location", { search: "" });
-    try {
-      for (const v3 of [false, true]) {
-        const f = await beamWorld({ night: 1, v3 });
-        const effect = (f.beam as unknown as { effect: { uniforms: Map<string, THREE.IUniform> } }).effect;
-        for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) {
-          if (v3) expect(effect.uniforms.get(k)).toBe(woodblockGlobals[k]);
-          else expect(effect.uniforms.has(k)).toBe(false);
-        }
-        f.beam.dispose(f.ctx);
+    for (const v3 of [false, true]) {
+      const f = await beamWorld({ night: 1, v3 });
+      const effect = (f.beam as unknown as { effect: { uniforms: Map<string, THREE.IUniform> } }).effect;
+      for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) {
+        if (v3) expect(effect.uniforms.get(k)).toBe(woodblockGlobals[k]);
+        else expect(effect.uniforms.has(k)).toBe(false);
       }
-    } finally { vi.unstubAllGlobals(); }
+      f.beam.dispose(f.ctx);
+    }
   });
 });

@@ -98,7 +98,7 @@ describe("P3-02 the archipelago's cast (chidori, sagi, tobi, kari) in the one gu
     let most = 0;
     g.passGeese(-2.36);
     expect(g.geeseOut).toBe(true);
-    run(g, 90, { each: () => { most = Math.max(most, shown(g)); expect(shown(g)).toBeLessThanOrEqual(6); } });
+    run(g, 90, { each: () => { most = Math.max(most, shown(g)); } });
     expect(most).toBe(6);
     expect(g.geeseOut).toBe(false);
     expect(scaleOf(g, 3)).toBe(0);
@@ -106,7 +106,9 @@ describe("P3-02 the archipelago's cast (chidori, sagi, tobi, kari) in the one gu
     for (const [share, cap] of [[5 / 6, 5], [3 / 6, 3]] as const) {
       const t = make();
       t.passGeese(-2.36);
-      run(t, 80, { share, each: () => expect(shown(t)).toBeLessThanOrEqual(cap) });
+      let maxShown = 0;
+      run(t, 80, { share, each: () => { maxShown = Math.max(maxShown, shown(t)); } });
+      expect(maxShown, `share ${share}`).toBeLessThanOrEqual(cap);
     }
   });
 
@@ -116,14 +118,12 @@ describe("P3-02 the archipelago's cast (chidori, sagi, tobi, kari) in the one gu
     for (const share of [1, 5 / 6, 3 / 6]) {
       const g = new Gulls({ ...sites(), cast, maxShown: 6 }, mats, 6);
       g.passGeese(-2.36); g.liftDoves(); g.fly(-Math.PI / 4); g.murmur();
-      let most = 0;
+      let maxShown = 0;
       for (let k = 0; k < 90 * 30; k++) {
         g.update(1 / 30, true, share, 0, 1);
-        const n = shown(g);
-        expect(n, `share ${share}`).toBeLessThanOrEqual(6);
-        most = Math.max(most, n);
+        maxShown = Math.max(maxShown, shown(g));
       }
-      expect(most).toBe(6);
+      expect(maxShown, `share ${share}`).toBe(6);
     }
     // the cap keeps the first in instance order: the cast before the swallows and the score's flocks
     const g = new Gulls({ ...sites(), cast, maxShown: 6 }, mats, 6);

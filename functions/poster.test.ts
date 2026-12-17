@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -90,12 +89,14 @@ describe("the night shell", () => {
   const night = nightShell(SHELL_HTML);
 
   it("names the night poster everywhere the day poster was named, before any image request", () => {
-    const doc = new DOMParser().parseFromString(night, "text/html");
-    expect(doc.documentElement.getAttribute("data-pv-hour")).toBe("night");
+    const attr = (tag: string, name: string) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
+    expect(night).toMatch(/<html\b[^>]*\sdata-pv-hour="night"/);
+    const preload = night.match(/<link\b[^>]*\brel="preload"[^>]*>/g)?.find((t) => attr(t, "as") === "image") ?? "";
+    const poster = night.match(/<div\s+id="pv-poster"[\s\S]*?<\/div>/)?.[0] ?? "";
     const urls = [
-      doc.querySelector('link[rel="preload"][as="image"]')?.getAttribute("imagesrcset"),
-      ...[...doc.querySelectorAll("#pv-poster source")].map((s) => s.getAttribute("srcset")),
-      doc.querySelector("#pv-poster img")?.getAttribute("src"),
+      attr(preload, "imagesrcset"),
+      ...(poster.match(/<source\b[^>]*>/g) ?? []).map((s) => attr(s, "srcset")),
+      attr(poster.match(/<img\b[^>]*>/)?.[0] ?? "", "src"),
     ];
     expect(urls).toEqual([
       "/harbour/poster-night-960.avif 960w, /harbour/poster-night-1600.avif 1600w",
@@ -104,10 +105,11 @@ describe("the night shell", () => {
       "/harbour/poster-night-1600.webp",
     ]);
     // the welcome is first-byte HTML beside the arrival (D20), no longer a template
-    const welcome = doc.getElementById("pv-welcome")!;
-    expect(welcome.querySelector("img")?.getAttribute("src")).toBe("/harbour/poster-night-960.webp");
-    expect(welcome.querySelector("img")?.getAttribute("alt")).toMatch(/^The PharosVille harbour at night: .*Illustration, not live readings\.$/);
-    expect([...welcome.querySelectorAll("source")].map((s) => s.getAttribute("srcset"))).toEqual(urls.slice(1, 3));
+    const welcome = night.match(/<div\s+id="pv-welcome"[\s\S]*?<\/section>\s*<\/div>/)?.[0] ?? "";
+    const welcomeImg = welcome.match(/<img\b[^>]*>/)?.[0] ?? "";
+    expect(attr(welcomeImg, "src")).toBe("/harbour/poster-night-960.webp");
+    expect(attr(welcomeImg, "alt")).toMatch(/^The PharosVille harbour at night: .*Illustration, not live readings\.$/);
+    expect((welcome.match(/<source\b[^>]*>/g) ?? []).map((s) => attr(s, "srcset"))).toEqual(urls.slice(1, 3));
     // no day poster is named anywhere, and no marker attribute is left behind
     expect(night).not.toMatch(/poster-(?:960|1600)\./);
     expect(night).not.toMatch(/data-pv-night/);

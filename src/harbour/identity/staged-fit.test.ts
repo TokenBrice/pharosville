@@ -35,12 +35,13 @@ function referenceGrid(g: ReturnType<typeof ground>, pharos: readonly number[], 
       if (h > out[k]) out[k] = h;
     }
   }
+  const rotated = tall.map((b) => ({ ...b, c: Math.cos(b.r), s: Math.sin(b.r) }));
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const x = minX + (i + 0.5) * cell, z = minZ + (j + 0.5) * cell;
     let h = Math.max(Math.abs(x - pharos[0]), Math.abs(z - pharos[2])) < 22 ? 100 : -Infinity;
-    for (const b of tall) {
-      const dx = x - b.x, dz = z - b.z, c = Math.cos(b.r), s = Math.sin(b.r);
-      if (Math.abs(dx * c - dz * s) < b.hx && Math.abs(dx * s + dz * c) < b.hz) h = Math.max(h, b.h);
+    for (const b of rotated) {
+      const dx = x - b.x, dz = z - b.z;
+      if (Math.abs(dx * b.c - dz * b.s) < b.hx && Math.abs(dx * b.s + dz * b.c) < b.hz) h = Math.max(h, b.h);
     }
     if (h > out[j * nx + i]) out[j * nx + i] = h;
   }

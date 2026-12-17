@@ -5,12 +5,6 @@ import type { HarbourLayout } from "../layout/types";
 const BAND_FRAC = 0.232;               // pretend horizon sits this fraction of the frame below the top
 const D2R = Math.PI / 180;
 
-interface BackdropUniforms {
-  uCam: THREE.IUniform<THREE.Vector3>;
-  uFwdAzV: THREE.IUniform<number>; uR: THREE.IUniform<number>; uSpan: THREE.IUniform<number>;
-  uYBot: THREE.IUniform<number>; uYTop: THREE.IUniform<number>; uPxDeg: THREE.IUniform<number>;
-}
-
 export class SkyCameraFrame {
   private landPts: Array<[number, number]> = [];
   private layout: HarbourLayout | undefined;
@@ -38,7 +32,7 @@ export class SkyCameraFrame {
   }
 
   /** Geometry depends only on the immutable layout, camera frame, target and drawing size, not sky lighting/weather. */
-  update(ctx: EngineContext, mesh: THREE.Mesh, bd: BackdropUniforms, parallax: THREE.IUniform<THREE.Vector4>): boolean {
+  update(ctx: EngineContext): boolean {
     const { camera, rig, uniforms: W } = ctx;
     const layout = ctx.services.get("layout");
     if (layout !== this.layout) this.syncLayout(layout);
@@ -69,17 +63,8 @@ export class SkyCameraFrame {
     const depr = Math.atan(camY / R);
     // The top ray can point above horizontal in a low camera. Keep its signed angle and the usual overscan.
     const yTop = camY - R * Math.tan(pitch - vfov / 2 - 0.06);
-    bd.uCam.value.copy(camera.position);
-    bd.uFwdAzV.value = fwdAz; bd.uR.value = R; bd.uSpan.value = span;
-    bd.uYBot.value = -4; bd.uYTop.value = Math.max(yTop, 20);
-    bd.uPxDeg.value = camera.fov / Math.max(1, W.uResolution.value.y);
-    // v3 woodblock archipelago: the seamless world-azimuth dome is the ONLY sky. The legacy flat card (its Hinomaru
-    // sun, symmetric cone and rectangular top seam) must never come back on, at any pitch; the horizon geometry above
-    // stays live for horizonDistance() and the sea.
-    mesh.visible = yTop > 0 && this.layout?.version !== 3;
     const rightX = Math.cos(fwdAz), rightZ = Math.sin(fwdAz);
     const lateral = rig.target.x * rightX + rig.target.z * rightZ;
-    parallax.value.set((lateral / 9000) * (180 / Math.PI), (lateral / 5200) * (180 / Math.PI), (lateral / 3000) * (180 / Math.PI), (lateral / 7000) * (180 / Math.PI));
     const geometry = this.geometry;
     geometry.fwdAz = fwdAz; geometry.vfov = vfov; geometry.halfH = halfH; geometry.pitch = pitch;
     geometry.R = R; geometry.depr = depr; geometry.rightX = rightX; geometry.rightZ = rightZ;

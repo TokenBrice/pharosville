@@ -17,20 +17,6 @@ import { KOI_LAGOON_LIFT, KoiLagoonSurface } from "../world/koi-lagoon";
 import type { TierPreparationScope } from "../engine/types";
 import { ToroNagashi } from "../fleet/wreck-cove";
 
-// Split-pass contract (Seat 2): ToroNagashi exposes its Pass-B reflection as `reflectMesh`, detached from the MRT lantern
-// mesh. Until that lands, alias the current child stroke so LifeSystem's sibling mount is exercised either way.
-vi.mock("../fleet/wreck-cove", async (importOriginal) => {
-  const mod = await importOriginal<typeof import("../fleet/wreck-cove")>();
-  class Toro extends mod.ToroNagashi {
-    constructor(...args: ConstructorParameters<typeof mod.ToroNagashi>) {
-      super(...args);
-      const self = this as unknown as { reflectMesh?: THREE.Object3D; reflection?: THREE.Object3D };
-      if (!self.reflectMesh && self.reflection) Object.defineProperty(this, "reflectMesh", { value: self.reflection });
-    }
-  }
-  return { ...mod, ToroNagashi: Toro };
-});
-
 const world = layout as unknown as HarbourLayout;
 const mats = { kit: () => new THREE.MeshStandardMaterial(), track: () => undefined } as unknown as HarbourMaterials;
 
@@ -156,10 +142,9 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
       let seen = 0;
       for (let k = 0; k < 40 * 30; k++) {
         sys.update(frame(1 / 30), ctx);
-        const rings = life.koiRipples ?? [];
-        expect(rings.length).toBeLessThanOrEqual(2);
-        seen = Math.max(seen, rings.length);
+        seen = Math.max(seen, (life.koiRipples ?? []).length);
       }
+      expect(seen, `reduced=${reduced}`).toBeLessThanOrEqual(2);
       // 40 s of a moving clock brings a kiss; a held clock never does
       expect(seen > 0).toBe(!reduced);
       expect(life.toro).toEqual({ count: 0, clock: 1, checked: true });
@@ -240,9 +225,7 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
       let most = 0;
       for (let k = 0; k < 45 * 30; k++) {
         sys.update(frame(1 / 30), ctx);
-        const n = shownOf(g);
-        expect(n).toBeLessThanOrEqual(ARCHIPELAGO_GULLS[tier]);
-        most = Math.max(most, n);
+        most = Math.max(most, shownOf(g));
       }
       expect(most).toBe(ARCHIPELAGO_GULLS[tier]);
       sys.dispose(ctx);
@@ -282,7 +265,13 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     }
     // no pod at all without the calm gate (a missing or stormy reading), however long
     const off = new Dolphins(site, mats, null, 53);
-    for (let k = 0; k < 600 * 4; k++) { off.update(0.25, false, true, 0); expect(off.uniforms.uDolT.value).toBe(-1); }
+    let badK = -1, badVal = -1;
+    for (let k = 0; k < 600 * 4; k++) {
+      off.update(0.25, false, true, 0);
+      const v = off.uniforms.uDolT.value;
+      if (badK < 0 && v !== -1) { badK = k; badVal = v; }
+    }
+    expect(badK, `k=${badK} uDolT=${badVal}`).toBe(-1);
     off.dispose();
     // the dev force (?dolphins=now) ignores the cooldown (captures)
     expect(new Dolphins(site, mats, "now").cooldown).toBe(0);

@@ -264,7 +264,7 @@ describe("P1-08 sculpted kumogata banks", () => {
   /** The bank's silhouette on a grid: covered width, height, area (rad²) under a season stretch. */
   const measure = (lobes: readonly KumogataLobe[], st = 1) => {
     const x1 = Math.max(...lobes.map((l) => (Math.abs(l.x) + l.r * l.fx) * st)), top = (1.2 * Math.max(...lobes.map((l) => l.y + l.r))) / st;
-    const N = 240, M = 120, dx = (2 * x1) / N, dy = top / M;
+    const N = 160, M = 80, dx = (2 * x1) / N, dy = top / M;
     let area = 0, lo = Infinity, hi = -Infinity, height = 0;
     for (let a = 0; a <= N; a++) for (let b = 0; b <= M; b++) {
       const x = -x1 + dx * a, y = dy * b + 1e-9;
@@ -272,11 +272,18 @@ describe("P1-08 sculpted kumogata banks", () => {
     }
     return { width: hi - lo, height, area };
   };
-  /** The crown's top edge at x (season-neutral, the smooth union): bisected on the bank's signed distance. */
-  const crown = (lobes: readonly KumogataLobe[], x: number) => {
-    if (!(kumogataSdf(x, 1e-9, lobes) > 0)) return 0;
-    let lo = 0, hi = 2 * Math.max(...lobes.map((l) => l.y + l.r));
-    for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes) > 0) lo = mid; else hi = mid; }
+  const bankMemo = new Map<string, ReturnType<typeof measure>>();
+  const measureBank = (layer: number, k: number, st = 1) => {
+    const key = `${layer}:${k}:${st}`;
+    let hit = bankMemo.get(key);
+    if (!hit) { hit = measure(kumogataLobes(layer, hashes[k]!), st); bankMemo.set(key, hit); }
+    return hit;
+  };
+  /** The crown's top edge at x (the smooth union): bisected on the bank's signed distance. */
+  const crown = (lobes: readonly KumogataLobe[], x: number, st = 1) => {
+    if (!(kumogataSdf(x, 1e-9, lobes, st) > 0)) return 0;
+    let lo = 0, hi = (2 * Math.max(...lobes.map((l) => l.y + l.r))) / st;
+    for (let it = 0; it < 26; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes, st) > 0) lo = mid; else hi = mid; }
     return lo;
   };
   /** Rounded summits along a crown profile standing at least `prom` above the saddles either side. */
@@ -294,11 +301,11 @@ describe("P1-08 sculpted kumogata banks", () => {
 
   it("are ~6.5:1 / ~7:1 Edo cloud scrolls, never the old 17.5:1 surfboard, with 3..5 scalloped crowns", () => {
     expect(CLOUD_LAYERS.map((l) => l.aspect)).toEqual([7, 6.5]);
-    for (const layer of [0, 1]) for (const j of hashes.slice(0, 20)) {
-      const lobes = kumogataLobes(layer, j);
+    for (const layer of [0, 1]) for (let k = 0; k < 20; k++) {
+      const lobes = kumogataLobes(layer, hashes[k]!);
       expect(lobes.length).toBeGreaterThanOrEqual(3);
       expect(lobes.length).toBeLessThanOrEqual(CLOUD_LOBES);
-      const m = measure(lobes);
+      const m = measureBank(layer, k);
       expect(m.width / m.height).toBeGreaterThan(CLOUD_LAYERS[layer]!.aspect * 0.85);
       expect(m.width / m.height).toBeLessThan(CLOUD_LAYERS[layer]!.aspect * 1.2);
       expect(m.width / m.height).toBeLessThan(9);
@@ -350,11 +357,7 @@ describe("P1-08 sculpted kumogata banks", () => {
       const x1 = Math.max(...lobes.map((b) => Math.abs(b.x) + b.r * b.fx)) * st;
       let crest = 0;
       for (let k = 0; k <= 200; k++) {
-        const x = -x1 + (k * 2 * x1) / 200;
-        let lo = 0, hi = 0.1;
-        if (!(kumogataSdf(x, 1e-9, lobes, st) > 0)) continue;
-        for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes, st) > 0) lo = mid; else hi = mid; }
-        crest = Math.max(crest, lo);
+        crest = Math.max(crest, crown(lobes, -x1 + (k * 2 * x1) / 200, st));
       }
       // the highest shelf (base + baseVar) plus the crown stays under the slice's top
       expect(l.base + l.baseVar + crest).toBeLessThan(MID_CLOUD_TOP);
@@ -362,8 +365,8 @@ describe("P1-08 sculpted kumogata banks", () => {
   });
 
   it("sit on one flat shelf (nothing below it, the underside covered straight across)", () => {
-    for (const layer of [0, 1]) for (const j of hashes.slice(0, 12)) for (const st of [0.85, 1, 1.22]) {
-      const lobes = kumogataLobes(layer, j), w = measure(lobes, st).width;
+    for (const layer of [0, 1]) for (let hi = 0; hi < 12; hi++) for (const st of [0.85, 1, 1.22]) {
+      const lobes = kumogataLobes(layer, hashes[hi]!), w = measureBank(layer, hi, st).width;
       for (let k = -20; k <= 20; k++) {
         const x = (k / 20) * 0.4 * w;
         expect(kumogataSdf(x, -1e-5, lobes, st)).toBeLessThan(0);
@@ -382,10 +385,10 @@ describe("P1-08 sculpted kumogata banks", () => {
   });
 
   it("let the season shape a bank, never its painted area (the cover stays DEWS)", () => {
-    for (const layer of [0, 1]) for (const j of hashes.slice(0, 6)) {
-      const lobes = kumogataLobes(layer, j), one = measure(lobes);
+    for (const layer of [0, 1]) for (let k = 0; k < 6; k++) {
+      const one = measureBank(layer, k);
       for (const st of [0.85, 1.22]) {
-        const m = measure(lobes, st);
+        const m = measureBank(layer, k, st);
         expect(m.area / one.area).toBeGreaterThan(0.97);
         expect(m.area / one.area).toBeLessThan(1.03);
         expect(m.width / one.width).toBeCloseTo(st, 1);

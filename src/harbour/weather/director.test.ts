@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { dewRime } from "./dew";
 import { buildBolt, jagged } from "./lightning";
 import {
   FRONT_MIN, FRONT_SEC, moonbowLight, RAINBOW_SEC, recoveryLine, seasonForMonth, stormTrend, showerEnvelope, snowShare, targetsForLevel, WeatherDirector, weightsForSeason, type DirectorInput,
@@ -394,5 +395,24 @@ describe("P3-03 honest recovery: stale-gated, and never sound-only at night", ()
     const s = storm({ sunUp: 0, night: 1 });
     run(s, 120, input(1, "WATCH", { still: true, sunUp: 0, night: 1, stale: true }));
     expect(s.state.rainbow).toBe(0);
+  });
+});
+
+describe("W12 dew and rime: decorative mornings, never mist", () => {
+  const AUTUMN = [0, 0, 1, 0], WINTER = [0, 0, 0, 1], SUMMER = [0, 1, 0, 0];
+
+  it("dew on spring/autumn dawns, burning off as the sun climbs; none in summer or by day", () => {
+    expect(dewRime(AUTUMN, 0.05, 7.4, 7, 10, 0)[0]).toBeGreaterThan(0.6);
+    expect(dewRime(AUTUMN, 0.5, 7.4, 7, 10, 0)[0]).toBe(0);
+    expect(dewRime(AUTUMN, 0.05, 13, 7, 10, 0)[0]).toBe(0);
+    expect(dewRime(SUMMER, 0.05, 6.2, 6, 20, 0)[0]).toBe(0);
+    expect(dewRime(AUTUMN, 0.05, 7.4, 7, 10, 0.8)[0]).toBe(0);   // rain is not dew
+  });
+
+  it("rime on cold winter dawns, melted by 10:00, never when mild", () => {
+    expect(dewRime(WINTER, 0.1, 8, 7.5, 1, 0)[1]).toBeGreaterThan(0.9);
+    expect(dewRime(WINTER, 0.4, 10.5, 7.5, 1, 0)[1]).toBe(0);
+    expect(dewRime(WINTER, 0.1, 8, 7.5, 6, 0)[1]).toBe(0);
+    expect(dewRime(AUTUMN, 0.1, 8, 7.5, 1, 0)[1]).toBe(0);
   });
 });

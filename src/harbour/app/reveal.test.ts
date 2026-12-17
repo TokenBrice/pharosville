@@ -56,12 +56,13 @@ vi.mock("../ui/mount", () => ({
 vi.mock("../ui/details", () => ({ preloadDetails: harness.preload }));
 vi.mock("../../error-reporter", () => ({ reportClientError: vi.fn() }));
 // The sweep's arrival drift-in (wake.ts) drives a real camera rig; this harness has none.
-vi.mock("./wake", () => ({ wantsWake: () => false, startWake: () => () => undefined, arrivalFade: () => ({}), WAKE_PULLBACK: 0.12 }));
+vi.mock("./wake", () => ({ wantsWake: () => false, startWake: () => () => undefined, arrivalFade: () => ({}) }));
 import { readPresentation, presentationCopy } from "../ui/presentation";
 import { HarbourApp, resetGraphicsRemountBudget } from "./harbour-app";
 
 let root: Root | undefined;
 let host: HTMLDivElement;
+let warn: ReturnType<typeof vi.spyOn>;
 const engine = () => harness.engines[harness.engines.length - 1];
 const feed = () => engine().ctx.services.get("feed")! as unknown as { payloads: { stablecoins?: { data: unknown } } };
 const readiness = () => engine().ctx.services.get("readiness")!;
@@ -133,6 +134,7 @@ describe("composer-completed arrival reveal", () => {
     harness.order.length = 0;
     resetGraphicsRemountBudget();
     vi.spyOn(console, "error").mockImplementation(() => {});
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     harness.engines.length = 0;
     Object.defineProperty(window, "screen", { configurable: true, value: { width: 1200, height: 800 } });
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
@@ -219,7 +221,6 @@ describe("composer-completed arrival reveal", () => {
   });
 
   it("restores the poster during fade, remounts once after restoration, and requires action for another loss before a clean reveal", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount(); commit(1, 12); await frame(1, 12);
     expect(shown()).toBe(true);
     const old = engine();
@@ -240,7 +241,6 @@ describe("composer-completed arrival reveal", () => {
     expect(host.querySelector("button")?.textContent).toBe("Retry harbour");
     await act(async () => restored.lifecycle({ state: "BOOTING", code: "context-lost" }));
     expect(engine()).toBe(restored);
-    warn.mockRestore();
   });
 
   it("resets the automatic remount budget once a world reaches a clean complete reveal", async () => {
@@ -267,7 +267,6 @@ describe("composer-completed arrival reveal", () => {
   });
 
   it("does not replenish the remount budget on complete frames and stops repeated post-reveal failures", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount(); commit(1, 12); await frame(1, 12);
     const first = engine();
     await act(async () => first.lifecycle({ state: "RECOVERING", code: "context-lost" }));
@@ -283,7 +282,6 @@ describe("composer-completed arrival reveal", () => {
     expect(host.querySelector("button")?.textContent).toBe("Retry harbour");
     await act(async () => restored.lifecycle({ state: "BOOTING", code: "context-lost" }));
     expect(engine()).toBe(restored);
-    warn.mockRestore();
   });
 
   it("keeps a live world when the overlay fails after startup and retries a bounded mount", async () => {
@@ -418,7 +416,6 @@ describe("composer-completed arrival reveal", () => {
   });
 
   it("reveals after a failed full-pose frame when a later frame culls boats but drawn matches readiness", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount();
     commit(2, 12);
     // The first full-pose frame never reaches onRendered (the engine absorbs up to two failed frames);
@@ -432,7 +429,6 @@ describe("composer-completed arrival reveal", () => {
     expect(shown()).toBe(true);
     expect(warn).not.toHaveBeenCalled();
     expect(harness.preload).toHaveBeenCalledOnce();
-    warn.mockRestore();
   });
 
   it("holds pending data for 2 seconds from first render, then reveals boatless until one complete fleet arrives", async () => {
@@ -472,7 +468,6 @@ describe("composer-completed arrival reveal", () => {
   });
 
   it("reveals a persistently incomplete prepared fleet after more than 3 seconds with honest copy and one warning", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount(); commit(2, 12);
     await frame(2, 11);
     await advance(3000); await frame(2, 11);
@@ -484,11 +479,9 @@ describe("composer-completed arrival reveal", () => {
     expect(engine().listeners.size).toBe(1);
     await frame(2, 11);
     expect(warn).toHaveBeenCalledOnce();
-    warn.mockRestore();
   });
 
   it("does not carry incomplete time across revisions, unprepared states or unmatched rendered revisions", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount(); commit(1, 12);
     await frame(1, 11); await advance(3000);
     commit(2, 12); await frame(2, 10);
@@ -502,16 +495,13 @@ describe("composer-completed arrival reveal", () => {
     expect(shown()).toBe(false); expect(warn).not.toHaveBeenCalled();
     await advance(3001); await frame(2, 11); // Partial progress is still incomplete.
     expect(shown()).toBe(true); expect(warn).toHaveBeenCalledOnce();
-    warn.mockRestore();
   });
 
   it("still reveals a complete revision immediately before the watchdog deadline", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await mount(); commit(1, 12);
     await frame(1, 11); await advance(2999); await frame(1, 12);
     expect(shown()).toBe(true); expect(status()).toBe("The harbour is live.");
     expect(warn).not.toHaveBeenCalled();
-    warn.mockRestore();
   });
 
   it("reveals an unavailable empty model without a feed when layout initialization could not start", async () => {

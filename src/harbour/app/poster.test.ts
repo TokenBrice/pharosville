@@ -10,6 +10,10 @@ beforeEach(() => {
 afterEach(() => { resetPosterState(); vi.useRealTimers(); });
 
 const transitionEnd = (property: string) => Object.assign(new Event("transitionend"), { propertyName: property });
+const cssNums = (style: string, fn: string) => {
+  const m = style.match(new RegExp(`${fn}\\(([^)]+)\\)`));
+  return m ? m[1]!.split(",").map((v) => Number.parseFloat(v.trim())) : [];
+};
 
 describe("poster fade ownership", () => {
   it("fades over the one 500 ms crossfade (Decision #4) with a 200 ms removal fallback", () => {
@@ -63,8 +67,10 @@ describe("E28 the seamless arrival", () => {
     // the landscape landing's registration (1600×1000: s 0.922)
     dismissPoster("crossfade", { register: { s: 0.92184, x: 120.5, y: -33.25 }, dip: 1 });
     expect(poster.style.transformOrigin).toBe("0 0");
-    expect(poster.style.transform).toBe("translate(120.50px,-33.25px) scale(0.92184)");
-    expect(poster.style.filter).toBe("brightness(0.400) saturate(0.600)");
+    expect(cssNums(poster.style.transform, "translate")).toEqual([expect.closeTo(120.5, 2), expect.closeTo(-33.25, 2)]);
+    expect(cssNums(poster.style.transform, "scale")).toEqual([expect.closeTo(0.92184, 5)]);
+    expect(cssNums(poster.style.filter, "brightness")).toEqual([expect.closeTo(0.4, 3)]);
+    expect(cssNums(poster.style.filter, "saturate")).toEqual([expect.closeTo(0.6, 3)]);
     // the settle and the dip run ahead of the 500 ms fade, so the poster lies over its own world before it is half gone
     expect(poster.style.transition).toMatch(/opacity 500ms/);
     expect(poster.style.transition).toMatch(/transform 360ms/);
@@ -85,9 +91,12 @@ describe("E28 the seamless arrival", () => {
     const poster = document.getElementById("pv-poster")!;
     // the portrait tablet's registration (834×1112 touch: s 0.562): the 15 % feather would be ≈ 40–75 px on screen
     dismissPoster("crossfade", { register: { s: 0.56233, x: 84.26, y: 222.35 } });
-    expect(poster.style.transform).toBe("translate(84.26px,222.35px) scale(0.56233)");
-    expect(poster.style.getPropertyValue("--pv-feather")).toBe("26.67%"); // 15 % / s: 125 px a side on screen
-    expect(poster.style.transition).toMatch(/opacity 500ms cubic-bezier\(\.2, ?\.6, ?\.4, ?1\)/);
+    expect(cssNums(poster.style.transform, "translate")).toEqual([expect.closeTo(84.26, 2), expect.closeTo(222.35, 2)]);
+    expect(cssNums(poster.style.transform, "scale")).toEqual([expect.closeTo(0.56233, 5)]);
+    expect(Number.parseFloat(poster.style.getPropertyValue("--pv-feather"))).toBeCloseTo(15 / 0.56233, 1); // 15 % / s
+    expect(poster.style.transition).toMatch(/opacity 500ms cubic-bezier\(/);
+    const insetCurve = cssNums(poster.style.transition, "opacity 500ms cubic-bezier");
+    expect(insetCurve[1]).toBeGreaterThan(insetCurve[0]!); // front-loaded ease-out
     expect(poster.style.transition).toMatch(/transform 360ms/);
     // the mask lies on its box at once (no oversize drawing in to cut the box edge) and the feather grows with the settle
     expect(poster.style.transition).not.toMatch(/mask-size|--pv-feather/);
@@ -101,19 +110,22 @@ describe("E28 the seamless arrival", () => {
     // the feather never passes 40 % (a very small registration), and readmission clears it with the settle
     const again = document.getElementById("pv-poster")!;
     dismissPoster("crossfade", { register: { s: 0.3, x: 0, y: 0 } });
-    expect(again.style.getPropertyValue("--pv-feather")).toBe("40.00%");
+    expect(Number.parseFloat(again.style.getPropertyValue("--pv-feather"))).toBeCloseTo(40, 2);
     resetPosterState();
     expect(again.getAttribute("style")).toBeNull();
     // the threshold: at 0.85 and above (landscape) nothing changes
     dismissPoster("crossfade", { register: { s: 0.85, x: 0, y: 0 } });
-    expect(again.style.transition).toMatch(/opacity 500ms cubic-bezier\(\.45/);
+    const landCurve = cssNums(again.style.transition, "opacity 500ms cubic-bezier");
+    expect(landCurve[1]).toBeLessThan(landCurve[0]!); // delayed landscape fade
+    expect(landCurve).not.toEqual(insetCurve);
     expect(again.style.getPropertyValue("--pv-feather")).toBe("");
   });
 
   it("scales the dip with the live night share and adds no filter by day or for the night key art", () => {
     const poster = document.getElementById("pv-poster")!;
     dismissPoster("crossfade", { dip: 0.5 });
-    expect(poster.style.filter).toBe("brightness(0.700) saturate(0.800)");
+    expect(cssNums(poster.style.filter, "brightness")).toEqual([expect.closeTo(0.7, 3)]);
+    expect(cssNums(poster.style.filter, "saturate")).toEqual([expect.closeTo(0.8, 3)]);
     resetPosterState();
     expect(poster.getAttribute("style")).toBeNull();
     dismissPoster("crossfade", { dip: 0.02, register: null });

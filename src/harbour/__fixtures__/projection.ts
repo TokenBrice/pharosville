@@ -1,7 +1,8 @@
 import { endpointProjector, type ProjectionJson } from "../../../functions/api/_project";
+import { ApiMetaSchema } from "@shared/types/api-meta";
 import { PHAROSVILLE_API_PAYLOAD_SCHEMAS } from "@shared/types/pharosville";
 import { PHAROSVILLE_API_ENDPOINT_KEYS } from "@shared/types/pharosville-endpoint-keys";
-import type { EndpointKey } from "../model/types";
+import type { EndpointKey, HarbourPayloads } from "../model/types";
 
 export const TRUTH_NOW = Date.UTC(2026, 10, 8, 12);
 export const TRUTH_COIN_ID = "usdc-circle";
@@ -29,4 +30,13 @@ export function projectedFixtures(input = upstreamFixtures()): Record<EndpointKe
     const projected = endpointProjector(key)(input[key]);
     return [key, PHAROSVILLE_API_PAYLOAD_SCHEMAS[key].parse(projected)];
   })) as Record<EndpointKey, unknown>;
+}
+
+/** Validates projector output and wraps each endpoint as a feed snapshot (`{ data, meta, fetchedAtMs }`). */
+export function projectedPayloads(input?: UpstreamFixtures, nowMs = TRUTH_NOW): HarbourPayloads {
+  const projected = projectedFixtures(input ?? upstreamFixtures(nowMs));
+  return Object.fromEntries(PHAROSVILLE_API_ENDPOINT_KEYS.map((key) => {
+    const data = projected[key];
+    return [key, { data, meta: ApiMetaSchema.parse((data as { _meta?: unknown })._meta), fetchedAtMs: nowMs }];
+  })) as HarbourPayloads;
 }
