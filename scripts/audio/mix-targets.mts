@@ -237,7 +237,7 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget, stag
       target(`${s}-mono-fold-loss`, "mono-fold loss (LU, reported)", monoLoss == null ? null : r1(monoLoss), null);
     } else {
       target(`${s}-laptop-loss`, "laptop loss ≤ 1.5 LU", laptopLoss == null ? null : r1(laptopLoss), laptopLoss != null && Number.isFinite(laptopLoss) && laptopLoss <= 1.5);
-      const maxFold = stage === "p2-music" ? 1 : 3.5;
+      const maxFold = stage === "p4-garden" ? 3.5 : 1;
       target(`${s}-mono-fold-loss`, `mono-fold loss ≤ ${maxFold.toFixed(1)} LU`, monoLoss == null ? null : r1(monoLoss), monoLoss != null && Number.isFinite(monoLoss) && monoLoss <= maxFold);
       if (stage === "p3-full" || stage === "p4-garden") {
         // monoFoldLoss is the raw difference between stereo and dual-mono integrated LUFS.
@@ -383,8 +383,9 @@ function addGardenGates(scenes: Record<string, MixRow>, target: AddTarget): void
     const delta = finite(calm?.integrated) && finite(other?.integrated) ? Math.abs(calm.integrated - other.integrated) : null;
     const bands: Record<string, number | null> = calm?.perceptual?.bandsDb ?? {};
     const changed = Object.entries(bands).filter(([band, db]) => {
+      if (band === "16k-20k") return false;
       const value = other?.perceptual?.bandsDb?.[band];
-      return finite(db) && finite(value) && Math.abs(db - value) >= 3;
+      return finite(db) && finite(value) && Math.max(db, value) > -45 && Math.abs(db - value) >= 3;
     }).length;
     target(`${name}-differs-from-calm`, "≥ 2 bands differ by ≥ 3 dB or loudness differs by ≥ 2.5 LU",
       delta == null ? null : `${changed} bands, ${r1(delta)} LU`, delta != null && (changed >= 2 || delta >= 2.5));

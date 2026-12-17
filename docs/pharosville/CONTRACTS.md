@@ -129,21 +129,32 @@ Coverage includes `src/harbour/audio/controller.test.ts`,
   reading is current. Hover brushes stay unpitched. The legend contract test
   checks that `DATA_CUE_CLAUSES` in `src/harbour/audio/legend.ts` maps each
   of the 18 data-coupled cue IDs to its *By ear* clause.
-- **Harmony.** Across the seven movements, keys can shift between chapters.
-  Voice-led chords change every 4–8 s and can include chord-local thirds,
-  sevenths and ninths. An evolving stereo harmonic bed sounds for 95–100%
-  of the music. Reserve *ma* for rests between foreground solo phrases.
-- **Recovery.** Reserve the rising glass-bronze bloom
-  (`D4–A4–E5–F♯5–A5`) for the rising edge of `weather.state.recovery`.
-  It sounds once per recovery, never on page load. Both `F` and `F♯` remain
-  available elsewhere. *By ear* identifies the gesture as stress easing,
-  not depeg resolution.
-- **Maritime garden.** The palette includes gentle, glassy harbour water in
-  calm conditions, two independent jade waterfalls, koi-lagoon ripples,
-  pine wind, rain and thunder. Seasonal songbirds belong in the garden by day,
-  gulls and plovers along the shore, and *suzumushi* crickets at twilight and
-  night. Literal props such as *shishi-odoshi* and *fūrin* require a visible
-  source.
+- **Harmony.** *Current (Phase 0):* a zero-`F`/`F♯` 3-limit lattice rooted at
+  `D3 = 146.83 Hz` (4 modes × 2 admissible finals, no root transposition;
+  Hirajoshi and Iwato clichés banned). *Target (Phase 1, pending `score-sim`
+  `p4-garden` gate):* keys rooted from `D3 = 146.83 Hz` may shift between
+  chapters across the seven movements while still avoiding Hirajoshi and Iwato
+  modes/cliché half-step falls; voice-led chords change every 4–8 s and may
+  include chord-local thirds, sevenths and ninths; an evolving stereo harmonic
+  bed sounds for 95–100% of the music, reserving *ma* for rests between
+  foreground solo phrases.
+- **Recovery.** *Current (Phase 0):* the single `F♯6` (`1468.3 Hz`, just 5:4)
+  One Third sounds once on the rising edge of `weather.state.recovery` (never
+  on page load). *Target (Phase 1):* reserve a rising glass-bronze bloom
+  (`D4–A4–E5–F♯5–A5`) for the rising edge of `weather.state.recovery` once per
+  recovery (never on page load), allowing `F` and `F♯` elsewhere. In both
+  states, *By ear* identifies the gesture as stress easing, not depeg
+  resolution.
+- **Maritime garden.** *Current (Phase 0):* gentle, glassy harbour water in
+  calm conditions, two independent jade waterfalls, koi-lagoon water-harp, pine
+  wind, restrained daytime gulls/plovers, rain and thunder; literal props such
+  as *shishi-odoshi* and *fūrin* require a visible source. *Target (Phases
+  2–3):* add *life-system*-coupled koi-lagoon ripples, seasonal daytime
+  songbirds and twilight/night *suzumushi* crickets (verified CC0/PD/MIT lazy
+  post-click beds), and update *By ear* alongside those voices.
+  Note: during Phases 0–2 on the feature branch, `p3-full` loudness/LRA/stem
+  gates remain transitional until Phase 1–2 continuity and `p4-garden`
+  calibration land prior to merging to `main`.
 - **Titans.** All 10 live Titans (`Object.keys(TITANS)`, superseding D-5) sound
   the docking conch (`A3→D4` scoop, ≤ 1.2 s, ≥ 70% wet) under one 180 s
   governor cap, silenced when `fog ≥ 0.35` so the stale foghorn stays

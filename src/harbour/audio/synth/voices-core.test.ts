@@ -836,17 +836,28 @@ describe("baren — the printer's rubbing pad", () => {
     expect(triggerBaren(asAc(ctx), asNode(ctx.destination), 1, { gain: 0 })).toBeNull();
   });
 
-  it("shares one compact 38 KB pink buffer, finite, centred and sealed", () => {
+  it("shares one compact 38 KB pink buffer, finite, centred and seamlessly loopable", () => {
     const pcm = bakeSharedPink();
     expect(pcm.length * 4).toBe(38400);
     let mean = 0;
     for (const v of pcm) { expect(Number.isFinite(v)).toBe(true); mean += v; }
     expect(Math.abs(mean / pcm.length)).toBeLessThan(1e-2);
-    expect(pcm[0]).toBe(0);
-    expect(pcm[pcm.length - 1]).toBe(0);
+    // No 0-sealed dropout across the wrap boundary: seam-window RMS stays comparable to the body.
+    const win = 64;
+    let seamSs = 0, bodySs = 0;
+    for (let i = 0; i < win; i++) {
+      const s = pcm[(pcm.length - win / 2 + i) % pcm.length]!;
+      const b = pcm[Math.floor(pcm.length / 2) + i]!;
+      seamSs += s * s; bodySs += b * b;
+    }
+    expect(Math.sqrt(seamSs / win)).toBeGreaterThan(0.1);
+    expect(Math.abs(Math.sqrt(seamSs / win) - Math.sqrt(bodySs / win))).toBeLessThan(0.15);
     const ctx = new FakeContext();
     triggerBaren(asAc(ctx), asNode(ctx.destination), 0);
     triggerBambooFlute(asAc(ctx), 0, 440.49, 0.3, 0.5, { destination: asNode(ctx.destination) });
+    // A zero-duration injected noise buffer must not pass NaN as the start offset.
+    const empty = { length: 0, sampleRate: SHARED_PINK_RATE, numberOfChannels: 1, duration: 0 } as unknown as AudioBuffer;
+    expect(triggerBambooFlute(asAc(ctx), 1, 440.49, 0.3, 0.5, { destination: asNode(ctx.destination), noiseBuffer: empty })).not.toBeNull();
     const [a, b] = ofKind(ctx, FakeBufferSource);
     expect(a.buffer).toBe(b.buffer);
   });

@@ -100,8 +100,13 @@ const DECLARED_FORMATS = new Map([
 
 const AVIF_BRANDS = new Set(["avif", "avis"]);
 
+function isMpegLayer3Sync(bytes) {
+  if (bytes.length < 3 || bytes[0] !== 0xff || (bytes[1] & 0xe0) !== 0xe0) return false;
+  return (bytes[1] & 0x18) !== 0x08 && (bytes[1] & 0x06) === 0x02 && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c;
+}
+
 function detectMediaFormat(bytes) {
-  if (bytes.toString("latin1", 0, 3) === "ID3" || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return "mp3";
+  if ((bytes.length >= 3 && bytes.toString("latin1", 0, 3) === "ID3") || isMpegLayer3Sync(bytes)) return "mp3";
   if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return "png";
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
   if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {

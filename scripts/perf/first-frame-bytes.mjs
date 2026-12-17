@@ -4,9 +4,11 @@ import { resolve, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync, brotliCompressSync } from "node:zlib";
+import { audioJsChunkPattern } from "../bundle-budgets.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const isAudio = (url) => url.startsWith("/harbour/audio/") || /\.(?:mp3|ogg|opus|m4a|webm)$/i.test(url);
+const isLazyAudioChunk = (url) => url.startsWith("/assets/") && audioJsChunkPattern.test(url.slice("/assets/".length));
 const textFile = /\.(?:js|css|json|html|svg|webmanifest)$/;
 async function exists(path) {
   try { return (await stat(path)).isFile(); } catch { return false; }
@@ -170,6 +172,9 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     const workers = new Set([...source.matchAll(/new\s+(?:Shared)?Worker\(\s*new URL\(\s*["']([^"']+)["']/g)]
       .flatMap((match) => emittedReferences(JSON.stringify(match[1]), dependency.url, emitted)));
     for (const ref of emittedReferences(source, dependency.url, emitted)) {
+      // Lazy post-click audio chunks may reference same-origin audio media without pulling it onto first paint;
+      // those files stay inventoried in ledgers.lazyAudio. Any eager/non-audio chunk still hits checkStartup().
+      if ((isAudio(ref) || audioAliases.has(ref)) && isLazyAudioChunk(dependency.url)) continue;
       add(ref, ref.endsWith(".js") ? "javascript" : ref.endsWith(".css") ? "shell" : "emitted-asset",
         `emitted reference from ${dependency.url}`, workers.has(ref) ? "fleet" : dependency.ledger);
     }

@@ -222,6 +222,7 @@ export class Music {
   private pausedAt: number | null = null;
   private disposed = false;
   private finishFade: (() => void) | null = null;
+  private disposePromise: Promise<void> | null = null;
   private baked = false;
   private bakeIndex = 0;
   private phraseActive: boolean | null = null;
@@ -507,22 +508,22 @@ export class Music {
     }
   }
 
-  /** Fade out, or finish immediately on teardown, replacement or a second call with fade=false. */
+  /** Fade out when running, or finish immediately on teardown, suspended context, replacement or a second call with fade=false. */
   async dispose(fade = true): Promise<void> {
     if (this.disposed) {
       if (!fade) this.finishFade?.();
-      return;
+      return this.disposePromise ?? undefined;
     }
     this.disposed = true;
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     if (this.phraseActive) this.options.onPhraseActive?.(false, this.ac.currentTime);
-    if (fade) {
+    if (fade && this.ac.state === "running") {
       const now = this.ac.currentTime;
       try {
         holdParam(this.musicOut.gain, now);
         this.musicOut.gain.linearRampToValueAtTime(0, now + 0.8);
       } catch { /* ignore */ }
-      return new Promise<void>((resolve) => {
+      this.disposePromise = new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
           this.finishFade = null;
@@ -534,6 +535,7 @@ export class Music {
         this.finishFade = finish;
         Music.fading.set(this.destination, finish);
       });
+      return this.disposePromise;
     }
     this.disconnect();
   }

@@ -187,19 +187,27 @@ export class ClipBank {
     return this.pending;
   }
 
-  /** Puts a finished variant in its slot, first evicting older spare variants if it would break the budget. */
+  /** Puts a finished variant in its slot, planning evictions and reserving ledger room before dropping victims. */
   private store(kind: ClipKind, slot: number, buf: AudioBuffer): void {
     const list = this.clips[kind];
     const bytes = bytesOf(buf);
     if (bytes > this.budgetBytes) return;
     const replaced = list[slot];
     const delta = bytes - (replaced ? bytesOf(replaced) : 0);
-    while (this.bytes + delta > this.budgetBytes) {
-      const v = this.victim(kind, replaced);
+    const planned: Array<{ kind: ClipKind; buf: AudioBuffer }> = [];
+    const excluded = new Set<AudioBuffer>();
+    const removedByKind = new Map<ClipKind, number>();
+    let projected = this.bytes + delta;
+    while (projected > this.budgetBytes) {
+      const v = this.victim(kind, replaced, excluded, removedByKind);
       if (!v) return;
-      this.evict(v.kind, v.buf);
+      planned.push(v);
+      excluded.add(v.buf);
+      removedByKind.set(v.kind, (removedByKind.get(v.kind) ?? 0) + 1);
+      projected -= bytesOf(v.buf);
     }
-    if (this.ledger && !this.ledger.reserveExternal(this.ledgerKey, this.bytes + delta)) return;
+    if (this.ledger && !this.ledger.reserveExternal(this.ledgerKey, projected)) return;
+    for (const v of planned) this.evict(v.kind, v.buf, false);
     // A same-kind eviction may have shifted the replacement to an earlier slot.
     const i = replaced ? list.indexOf(replaced) : list.length;
     if (replaced) this.born.delete(replaced);
@@ -211,7 +219,12 @@ export class ClipBank {
    * The oldest buffer to give up: a spare variant (its kind keeps at least one) of a lazy kind, then of an eager
    * kind; then a lazy kind's last variant (not the one being added). Never `keep` (the slot being replaced).
    */
-  private victim(adding: ClipKind, keep: AudioBuffer | undefined): { kind: ClipKind; buf: AudioBuffer } | null {
+  private victim(
+    adding: ClipKind,
+    keep: AudioBuffer | undefined,
+    excluded?: ReadonlySet<AudioBuffer>,
+    removedByKind?: ReadonlyMap<ClipKind, number>,
+  ): { kind: ClipKind; buf: AudioBuffer } | null {
     const tiers: Array<(k: ClipKind, n: number) => boolean> = [
       (k, n) => BANK_LAZY.has(k) && n > 1,
       (k, n) => !BANK_LAZY.has(k) && n > 1,
@@ -221,9 +234,10 @@ export class ClipBank {
       let best: { kind: ClipKind; buf: AudioBuffer; age: number } | null = null;
       for (const k of KINDS) {
         const list = this.clips[k];
-        if (!list.length || !ok(k, list.length)) continue;
+        const remaining = list.length - (removedByKind?.get(k) ?? 0);
+        if (remaining <= 0 || !ok(k, remaining)) continue;
         for (const b of list) {
-          if (b === keep) continue;
+          if (b === keep || excluded?.has(b)) continue;
           const age = this.born.get(b) ?? -1;
           if (!best || age < best.age) best = { kind: k, buf: b, age };
         }
@@ -233,14 +247,14 @@ export class ClipBank {
     return null;
   }
 
-  private evict(kind: ClipKind, buf: AudioBuffer): void {
+  private evict(kind: ClipKind, buf: AudioBuffer, syncLedger = true): void {
     const list = this.clips[kind];
     const i = list.indexOf(buf);
     if (i < 0) return;
     list.splice(i, 1);
     this.born.delete(buf);
     this.last[kind] = -1;
-    this.ledger?.reserveExternal(this.ledgerKey, this.bytes);
+    if (syncLedger) this.ledger?.reserveExternal(this.ledgerKey, this.bytes);
     this.evictions++;
   }
 

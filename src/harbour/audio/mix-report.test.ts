@@ -858,13 +858,13 @@ describe("offline mix gate: staged mix targets", () => {
     scenes["music-on"] = { ...scenes["music-on"], lra: 17, stemSnr: { integratedDiff: 13, activeShare: 1 } };
     const targets = mixTargets(scenes);
     for (const id of ["program-lra", "music-ambience-integrated"]) expect(targets.find((t) => t.id === id)?.pass).toBe(false);
-    for (const stage of ["p3-full", "p4-garden"] as const) {
+    for (const [stage, maxFold] of [["p3-full", 1], ["p4-garden", 3.5]] as const) {
       const check = (loss: number, level: number, id: string) =>
         mixTargets({ "music-on": goodRow({ integrated: level, monoFoldLoss: loss }) }, { stage }).find((t) => t.id === id)?.pass;
-      expect(check(3.5, -23, "music-on-mono-fold-loss")).toBe(true);
-      expect(check(3.501, -23, "music-on-mono-fold-loss")).toBe(false);
-      expect(check(3.5, -36.5, "music-on-mono-audible")).toBe(false);
-      expect(check(3.5, -36.49, "music-on-mono-audible")).toBe(true);
+      expect(check(maxFold, -23, "music-on-mono-fold-loss")).toBe(true);
+      expect(check(maxFold + 0.001, -23, "music-on-mono-fold-loss")).toBe(false);
+      expect(check(maxFold, -40 + maxFold, "music-on-mono-audible")).toBe(false);
+      expect(check(maxFold, -39.99 + maxFold, "music-on-mono-audible")).toBe(true);
     }
   });
 

@@ -400,10 +400,23 @@ class Controller implements SoundController {
     this.musicLoading = false;
   }
 
-  /** dispose(true) is already in progress and ignores a second dispose. Cut its own output before reopening the gate. */
-  private silenceRetiringMusic(): void {
-    this.retiringMusic?.musicOut?.disconnect();
+  /** Fade out any retiring score's output over 15 ms before reopening the gate (or disconnect immediately on teardown). */
+  private silenceRetiringMusic(immediate = false): void {
+    const out = this.retiringMusic?.musicOut;
     this.retiringMusic = null;
+    if (!out) return;
+    const g = (out as { gain?: AudioParam }).gain;
+    if (immediate || !g || typeof g.linearRampToValueAtTime !== "function") {
+      try { out.disconnect(); } catch { /* ignore */ }
+      return;
+    }
+    const t = (out as { context?: BaseAudioContext }).context?.currentTime ?? this.amb?.ac?.currentTime ?? 0;
+    try {
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0, t + 0.015);
+    } catch { /* ignore */ }
+    window.setTimeout(() => { try { out.disconnect(); } catch { /* ignore */ } }, 20);
   }
 
   /** Fetch the score alongside the graph, but only attach it to the finished graph for this choice. */
@@ -669,7 +682,7 @@ class Controller implements SoundController {
   /** Releases the ambience, the music, the feeder and the context, at once and without a fade. */
   private teardown(): void {
     this.invalidateLoads();
-    this.silenceRetiringMusic();
+    this.silenceRetiringMusic(true);
     this.transition++;
     this.cancelStop();
     this.pausePolling();

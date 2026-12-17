@@ -205,7 +205,7 @@ selection or a remembered-on gesture outside the controls can start the
 
 The current mixer is a 4-bus engine (`src/harbour/audio/engine/`):
 ambience (HPF 45 Hz, 561 Hz pocket, 3.35 kHz fatigue cut, snow shelf and
-stale/fog veil), music (160 Hz low shelf, veil, attention trim), world cue and
+stale/fog veil), music (flat 0 dB 160 Hz low shelf, veil, attention trim), world cue and
 a dry ui-foley bus (HPF 120 Hz, never ducked) into one master chain with a
 20-voice cap and a `≤ 12 MiB` PCM ledger. Dual fixed-seed stereo velvet-noise
 `HarbourAir` convolution (`src/harbour/audio/engine/harbour-air.ts`: 1.8 s Day

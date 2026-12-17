@@ -157,6 +157,6 @@ export function triggerBambooFlute(
 
   const stopAt = end + 0.005;
   osc.start(start); osc.stop(stopAt);
-  noise.start(start, start % buf.duration); noise.stop(stopAt);
+  noise.start(start, buf.duration > 0 ? start % buf.duration : 0); noise.stop(stopAt);
   return armOneShot(ac, [osc, noise], [osc, env, noise, bp, breath, ...(lift ? [lift] : []), seat, out, pn], out, stopAt);
 }

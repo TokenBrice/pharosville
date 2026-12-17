@@ -591,9 +591,9 @@ export class Ambience {
   get limiterReady(): Promise<LimiterMode> { return this.engine.limiterReady; }
   get limiterMode(): LimiterMode { return this.engine.limiterMode; }
   get noiseReady(): Promise<unknown> { return this.engine.noiseReady; }
-  /** PCM held now: the Air's IRs, the noise pool, the clip bank and the beds' droplet loop. */
   /** Scheduling (not disposed, not paused): cues received now can sound. */
   get active(): boolean { return !this.disposed && !this.paused; }
+  /** PCM held now: the Air's IRs, the noise pool, the clip bank and the beds' droplet loop. */
   get bytes(): number {
     return this.engine.bytes + (this.beds ? DROPLET_BYTES : 0);
   }
