@@ -63,7 +63,7 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Detail panels lazy chunk: raw <= 127 KiB, gzip <= 37 KiB
 - Three.js renderer chunk: raw <= 960 KiB, gzip <= 276 KiB
 - Harbour CSS: raw <= 53 KiB, gzip <= 12 KiB
-- Harbour mount CSS: raw <= 53 KiB, gzip <= 12 KiB
+- Harbour mount CSS: raw <= 52 KiB, gzip <= 12 KiB
 - Audio limiter worklet chunk: raw <= 4 KiB, gzip <= 2 KiB
 - Total JS: raw <= 3,442 KiB, gzip <= 1,084 KiB
 - Audio JS: raw <= 210.0 KiB (215,036 B), gzip <= 74.5 KiB (76,222 B)

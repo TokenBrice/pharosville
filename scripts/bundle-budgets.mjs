@@ -120,14 +120,15 @@ export const bundleBudgets = {
   mountCss: {
     label: "Harbour mount CSS",
     pattern: /^mount-[A-Za-z0-9_-]+\.css$/,
-    // 2026-12-16 Phase 0C: the lazy UI mount stylesheet was emitted as
-    // mount-[hash].css and had no budget of its own — it escaped the
-    // harbour-app-*.css rule entirely. Measured 52,506 B raw / 11,833 B gzip
-    // (304 B gzip headroom against the 54,098 / 12,137 B envelope; 1,592 B raw).
-    // Cap matches the existing 54,098 raw / 12,137 gzip envelope (measured +
-    // ~3% raw / ~4% gzip), with no shared headroom for lazy stylesheets.
-    maxRawBytes: 54_098,
-    maxGzipBytes: 12_137,
+    // 2026-12-17 Phase 4 (tightened after R4-B): splitting SoundPopover.tsx and
+    // sound-popover.css out of the mount stylesheet (while keeping shell
+    // positioning in mount CSS) net shrank mount-[hash].css from Phase 0C's
+    // 52,506 B raw / 11,833 B gzip to 51,934 B raw / 11,744 B gzip
+    // (-572 B raw / -89 B gzip; default zlib gzipSync). Tightened from
+    // 54,098 / 12,137 B to measured + ~3% raw / ~2.5% gzip (preserving ~300 B
+    // gzip headroom, with no shared headroom for lazy stylesheets).
+    maxRawBytes: 53_500,
+    maxGzipBytes: 12_040,
     required: true,
   },
   audioWorklet: {
@@ -216,7 +217,7 @@ export const forbiddenBundleChunks = [
 export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
 
 /**
- * Core audio-engine markers that must stay out of the entry, Harbour app and mount chunks.
+ * Core audio-engine markers that must stay out of the entry, Harbour app, mount and KeyList chunks.
  * Every marker is a string literal that survives Terser identifier mangling in the built audio chunks.
  */
 export const forbiddenCoreAudioMarkers = [
