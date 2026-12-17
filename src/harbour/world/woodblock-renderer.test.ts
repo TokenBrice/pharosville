@@ -78,6 +78,7 @@ import {
   WB_GC_PIGMENTS, WB_PINE_TIERS, WB_PROXIMITY, WB_SNOW, WB_VEG_PROTO,
 } from "./shaders/woodblock";
 import { runupUniforms, WB_SWASH_GLSL } from "./runup";
+import { lampGlow, lampRank, type LampWaveParams } from "../lights/lamp-wave";
 import { STRAW } from "./ground-year";
 import { WOODBLOCK_FLORA_CANOPY, WOODBLOCK_FLORA_PIGMENTS } from "./vegetation-system";
 
@@ -180,7 +181,7 @@ describe("woodblock surface programs (GLSL3)", () => {
     // P3-05: a prepared pane joins the lamp wave on its own pane jitter; a plain non-pane window stays on raw uWindowGlow
     expect(WOODBLOCK_FRAG).toContain("uniform float uWbIsLantern;");
     expect(WOODBLOCK_FRAG).toContain("float pane = vWbPane.w * (1.0 - uWbIsLantern);");
-    expect(WOODBLOCK_FRAG).toContain("hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z : hbLampJitter(vWbWorld.xz)))");
+    expect(WOODBLOCK_FRAG).toContain("hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z * towerPane : hbLampJitter(vWbWorld.xz)))");
     expect(WOODBLOCK_FRAG).toContain("uWbIsLantern > 0.5 || pane > 0.5 ? waveG : uWindowGlow");
     expect(WOODBLOCK_FRAG).not.toContain("uWbEmissiveCap <= 0.251");
     // a warm lamplit amber window, not the cold paper-rim cream
@@ -1526,6 +1527,65 @@ describe("Gate 3 fixes (B): noon lawns, winter, night pale ceiling, curved walls
     expect(WOODBLOCK_FRAG).toContain("col *= mix(1.0, min(1.0, 0.15 / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight) * paleK);");
     // the lantern pools add AFTER the ceiling (pool-lit stone still glows)
     expect(WOODBLOCK_FRAG.indexOf("smoothstep(0.3, 0.9, uNight) * paleK)")).toBeLessThan(WOODBLOCK_FRAG.indexOf("vec3 poolAdd = wbLanternPool"));
+  });
+
+  it("P3 holds unlit pale surfaces under the snow's last-word night ceiling too (finished <= 0.135, under the Shoals 0.145)", () => {
+    const F = WOODBLOCK_FRAG;
+    // one weight every program declares (0 on the ground cover and the glass), the pale share set only beside the
+    // WB_NIGHT_PALE ceiling (non-emissive, non-ground-cover), read by the post-lighting / pools / haze / guard cap
+    const decl = F.indexOf("float paleCapK = 0.0;"), set = F.indexOf("paleCapK = paleK;");
+    expect(decl).toBeGreaterThan(0);
+    expect(decl).toBeLessThan(F.indexOf("#ifdef WB_GC\n  // Law 4: the unlit ground cover"));
+    expect(set).toBeGreaterThan(F.indexOf("#elif !defined(WB_EMISSIVE)\n  // Law 4 pale ceiling"));
+    expect(set).toBeLessThan(F.indexOf("float flashY = 0.0;"));
+    const cap = F.indexOf("float snowCeil = min(0.126, 0.15 * uWbLadderRef) + flashY * (1.0 - hazeK);");
+    expect(F).toContain("smoothstep(0.3, 0.9, uNight) * max(clamp(snowK * 10.0, 0.0, 1.0), paleCapK));");
+    for (const before of ["vec3 poolAdd = wbLanternPool", "col = mix(col, hazeCol, hazeK);", "col = wbScarletGuard(col);"]) expect(cap, before).toBeGreaterThan(F.indexOf(before));
+    expect(F.lastIndexOf("#ifndef WB_EMISSIVE", cap)).toBeGreaterThan(F.indexOf("col = mix(col, hazeCol, hazeK);"));
+    // CPU walk of the review's pixels: pale limestone held at 0.15 by WB_NIGHT_PALE, then a lantern pool and a pale veil
+    // lift it (22-winter-night 0.1395, 24-wreck-cove-toro > 0.135); the last word brings it under min(0.126, 0.15 B), and
+    // with the washi grain's headroom the finished pixel stays <= 0.135 < the Shoals' 0.145
+    const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    for (const ref of [WB_FINISHED_BEACON, 0.9, 1, 1.5]) for (const night of [0.9, 1]) for (const paleK of [1, 0.6]) {
+      for (const [pool, haze, hazeK] of [[0, 0, 0], [0.05, 0.14, 0.2], [0.12, 0.2, 0.4]] as const) {
+        const veiled = (WB_NIGHT_PALE.y + pool) * (1 - hazeK) + haze * hazeK;
+        const k = smooth(0.3, 0.9, night) * Math.max(0, paleK);
+        const finished = veiled * (1 + (Math.min(1, snowShaderCap(ref) / veiled) - 1) * k);
+        if (paleK === 1) {
+          expect(finished).toBeLessThanOrEqual(snowShaderCap(ref) + 1e-12);
+          expect(finished + WB_SNOW.washi).toBeLessThanOrEqual(0.135 + 1e-12);
+          expect(finished + WB_SNOW.washi).toBeLessThan(0.145);
+        }
+      }
+    }
+    // the GLSL compile of every variant (glslangValidator) declares paleCapK before its read: see the compile suite
+  });
+
+  it("P3 ranks the Pharos tower's panes top-down on their world height alone (no pane jitter inside uLampWaveR.x)", () => {
+    const F = WOODBLOCK_FRAG;
+    expect(F).toContain("float towerPane = step(uLampWaveR.x, length(vWbWorld.xz - uLampWave.xy));");
+    expect(F).toContain("hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z * towerPane : hbLampJitter(vWbWorld.xz))");
+    // the pane's own pigment and dimming still vary on vWbPane.z
+    expect(F).toContain("float paneWarm = fract(vWbPane.z * 7.31)");
+    expect(F).toContain("* vWbPane.z) * (1.0 - ");
+    // the shared lamp-rank formula is untouched (its jitter term is still there for every other light)
+    expect(F).toContain("rank = clamp(rank * 0.9600 + jitter * 0.0400, 0.0, 1.0);");
+    const p: LampWaveParams = { x: 0, z: 0, footY: 0, rMin: 20, rMax: 420, hTop: 92, spread: 0.4, fromEdge: 0 };
+    // CPU twin of the pane's jitter: 0 on the tower, its own hash outside
+    const paneJ = (x: number, z: number, j: number) => (Math.hypot(x - p.x, z - p.z) >= p.rMin ? j : 0);
+    // lighthouse.glb's floors (+40 m, +81.35 m): the old per-pane jitter could let the lower floor catch first
+    let swapped = false;
+    for (let a = 0; a < 1; a += 0.05) for (let b = 0; b < 1; b += 0.05) if (lampRank(3, 81.35, 2, a, p) > lampRank(3, 40, 2, b, p)) swapped = true;
+    expect(swapped).toBe(true);
+    // now any pane on a higher floor ranks (and so ignites) strictly before any lower one, whatever its pane hash
+    for (let h = 0; h < 91; h += 0.5) for (const [ja, jb] of [[0.99, 0], [0, 0.99], [0.5, 0.5]] as const) {
+      expect(lampRank(3, h + 1, 2, paneJ(3, 2, ja), p), `h ${h}`).toBeLessThan(lampRank(3, h, 2, paneJ(3, 2, jb), p));
+    }
+    const hi = lampRank(3, 81.35, 2, paneJ(3, 2, 0.99), p), lo = lampRank(3, 40, 2, paneJ(3, 2, 0), p);
+    for (const g of [0.452, 0.455, 0.46]) expect(lampGlow(g, hi, p.spread, 1)).toBeGreaterThanOrEqual(lampGlow(g, lo, p.spread, 1));
+    for (const arrive of [0.03, 0.08, 0.12]) expect(lampGlow(1, hi, p.spread, arrive)).toBeGreaterThan(lampGlow(1, lo, p.spread, arrive));
+    // beyond the tower radius the pane's hash still staggers the town's windows
+    expect(paneJ(30, 2, 0.7)).toBe(0.7);
   });
 
   it("narrows the terrain crease band to [0.68, 0.78): terrain inside, fleet sails (0.613) and ground cover outside", () => {

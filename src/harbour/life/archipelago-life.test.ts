@@ -8,7 +8,8 @@ import {
   ARCHIPELAGO_GULLS, archipelagoCast, archipelagoGullCircles, lagoonPlunge, LifeSystem, type LifeService, V3_DOLPHIN_WATER, V3_KITE_ABOVE,
   V3_PHAROS_WHEEL,
 } from "./life-system";
-import { DOLPHIN_GLINT, DOLPHIN_MIN_INTERVAL_S, dolphinGlint, Dolphins } from "./dolphins";
+import { DOLPHIN_GLINT, DOLPHIN_MIN_INTERVAL_S, dolphinForce, dolphinGlint, Dolphins } from "./dolphins";
+import type { KigoDrift } from "./kigo-drift";
 import type { Gulls } from "./gulls";
 import { inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { lagoonFrom } from "./koi";
@@ -284,6 +285,83 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     off.dispose();
     // the dev force (?dolphins=now) ignores the cooldown (captures)
     expect(new Dolphins(site, mats, "now").cooldown).toBe(0);
+  });
+
+  it("forwards ?dolphins= only in a dev build and only as a supported preview value; otherwise the cooldown holds", async () => {
+    expect(dolphinForce("now", true)).toBe("now");
+    expect(dolphinForce("3.5", true)).toBe("3.5");
+    expect(dolphinForce("0", true)).toBe("0");
+    for (const bad of ["", " ", "banana", "NOW", "-2", "1e3", "Infinity", "NaN", "0x10", "3.5s"]) expect(dolphinForce(bad, true), bad).toBeNull();
+    for (const v of ["now", "3.5", "banana"]) expect(dolphinForce(v, false), `production ${v}`).toBeNull();
+    expect(dolphinForce(null, true)).toBeNull();
+    // the constructor ignores an unsupported force too: a pod after a pod still waits the cooldown out
+    const site = { x: 0, z: 0, r: 30 };
+    for (const force of ["banana", "", "-1"]) {
+      const d = new Dolphins(site, mats, force, 53);
+      let started = 0, was = -1;
+      for (let k = 0; k < 600 * 4 && started < 1; k++) { d.update(0.25, true, true, 0); const t = d.uniforms.uDolT.value; if (was < 0 && t >= 0) started++; was = t; }
+      expect(started, force).toBe(1);
+      expect(d.cooldown, force).toBeGreaterThan(DOLPHIN_MIN_INTERVAL_S - 30);
+      d.dispose();
+    }
+    // through the life system (the vitest build is a dev build): "now" forwards, an unknown string is dropped
+    for (const [search, forced] of [["?dolphins=now", "now"], ["?dolphins=banana", null], ["", null]] as const) {
+      vi.stubGlobal("location", { search });
+      const { ctx } = context();
+      const sys = new LifeSystem();
+      await sys.init(ctx);
+      const dol = (sys as unknown as { dolphins: { force: string | null } }).dolphins;
+      expect(dol.force, search).toBe(forced);
+      sys.dispose(ctx);
+    }
+  });
+
+  it("gates the kigo drift and the dolphins' glint on the RAW current reading too: a live front or a stale reading shuts them at once", async () => {
+    const { ctx } = context();
+    const services = ctx.services as unknown as Map<string, unknown>;
+    (ctx.uniforms as unknown as { uNight: { value: number } }).uNight.value = 0;
+    const raw = { level: 0.3 as number | null, band: "CALM" as string | null, stale: false };
+    const model = { boats: [], readings: { wrecks: [], weather: raw }, truth: { stress: { state: "current" } } };
+    services.set("model", model);
+    // the eased weather being shown stays CALM throughout (it lags a live front by tens of seconds)
+    services.set("weather", { state: { level: 0.3, band: "CALM" } });
+    services.set("readings", { fog: 0 });
+    services.set("season", { weights: [1, 0, 0, 0], season: "spring" });
+    const sys = new LifeSystem();
+    await sys.init(ctx);
+    const kigo = (sys as unknown as { kigo: KigoDrift }).kigo;
+    const G = (sys as unknown as { dolphins: Dolphins }).dolphins.uniforms.uDolG.value;
+    const specks = () => kigo.live.petal + kigo.live.firefly + kigo.live.leaf;
+    const settle = () => { for (let k = 0; k < 10 * 30; k++) sys.update(frame(1 / 30), ctx); };
+    settle();
+    expect(specks()).toBeGreaterThan(0);
+    expect(G.w).toBe(1);
+    // CALM → DANGER: the raw reading turns, the shown band is still CALM: both off the very next frame
+    Object.assign(raw, { level: 3.9, band: "DANGER" });
+    sys.update(frame(1 / 30), ctx);
+    expect(specks()).toBe(0);
+    expect(G.w).toBe(0);
+    // back to a fresh CALM: they return
+    Object.assign(raw, { level: 0.3, band: "CALM" });
+    settle();
+    expect(specks()).toBeGreaterThan(0);
+    expect(G.w).toBe(1);
+    // a stale reading, then a missing one: off at once
+    for (const over of [{ stale: true }, { level: null, stale: false }, { band: null, level: 0.3 }] as const) {
+      Object.assign(raw, { level: 0.3, band: "CALM", stale: false }, over);
+      sys.update(frame(1 / 30), ctx);
+      expect(specks(), JSON.stringify(over)).toBe(0);
+      expect(G.w, JSON.stringify(over)).toBe(0);
+      Object.assign(raw, { level: 0.3, band: "CALM", stale: false });
+      settle();
+      expect(specks()).toBeGreaterThan(0);
+    }
+    // no reading at all on the model: closed
+    model.readings = { wrecks: [] } as unknown as typeof model.readings;
+    sys.update(frame(1 / 30), ctx);
+    expect(specks()).toBe(0);
+    expect(G.w).toBe(0);
+    sys.dispose(ctx);
   });
 
   it("glints the dolphins' roll crests only in CALM: sun gold by day, moon silver under 0.18 B by night", () => {

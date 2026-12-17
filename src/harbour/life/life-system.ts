@@ -4,9 +4,9 @@ import type { QualityService, QualityTier } from "../engine/quality";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials } from "../world/materials";
 import { chainedKitMaterial } from "./figure-kit";
-import { Dolphins } from "./dolphins";
+import { dolphinForce, Dolphins } from "./dolphins";
 import { Gulls, type BirdSlot } from "./gulls";
-import { KigoDrift, kigoCalm, kigoSites } from "./kigo-drift";
+import { freshCalmReading, KigoDrift, kigoCalm, kigoSites } from "./kigo-drift";
 import { lagoonFrom, type KoiLagoon, type KoiRipple } from "./koi";
 import { rng } from "./rng";
 import { KoiLagoonSurface } from "../world/koi-lagoon";
@@ -19,7 +19,8 @@ import type { HarbourLayout } from "../layout/types";
 /**
  * Phase 4 v3 ARCHIPELAGO LIFE: the archipelago has no walkways.json (v2-only), so its life is placed from the layout
  * alone. P3-02: the birds out per quality tier (high / medium / low), never more than 6 at once (W3-01 M10): the first
- * ARCHIPELAGO_GULLS[tier] slots of archipelagoCast.
+ * ARCHIPELAGO_GULLS[tier] slots of archipelagoCast, the whole sky's one bird budget (Gulls `maxShown`; the woodblock
+ * sky dome paints no seabirds of its own).
  */
 export const ARCHIPELAGO_GULLS: Record<QualityTier, number> = { high: 6, medium: 5, low: 3 };
 /** P3-02 the kite's thermal over the Pharos foot (m): above the tower's top, so no wheel ever crosses it. */
@@ -173,7 +174,7 @@ export class LifeSystem implements WorldSystem {
 
     // P3-02 the birds: the kite, the egret, the plovers and the geese (<= 6 out at once, in the one gull draw)
     const perches = (layout.lights ?? []).filter((l) => l.kind === "pierhead").map((l) => new THREE.Vector3(l.position[0], l.position[1] + 0.42, l.position[2]));
-    this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches, cast: archipelagoCast(layout) }, mats, ARCHIPELAGO_GULLS.high);
+    this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches, cast: archipelagoCast(layout), maxShown: ARCHIPELAGO_GULLS.high }, mats, ARCHIPELAGO_GULLS.high);
     this.gulls.busy = new URLSearchParams(location.search).get("gulls") === "busy";
     this.group.add(this.gulls.mesh);
 
@@ -182,7 +183,7 @@ export class LifeSystem implements WorldSystem {
     this.dolphins = new Dolphins({
       x: (W.x0 + W.x1) / 2, z: (W.z0 + W.z1) / 2, r: Math.min(W.x1 - W.x0, W.z1 - W.z0) / 2,
       clear: (x, z) => x > W.x0 && x < W.x1 && z > W.z0 && z < W.z1 && (!ocean || ocean.coastAt(x, z) > 14),
-    }, mats, new URLSearchParams(location.search).get("dolphins"));
+    }, mats, dolphinForce(new URLSearchParams(location.search).get("dolphins"), import.meta.env.DEV));
     this.group.add(this.dolphins.mesh);
 
     // the Koi Lagoon (the garden island's hole in the coast): one opaque printed still-water disc with its eight koi,
@@ -225,17 +226,21 @@ export class LifeSystem implements WorldSystem {
     ctx.scene.add(this.group);
   }
 
-  /** P3-01: the drift's frame: the strict calm gate (a current CALM reading, no fog, motion) and the world it reads. */
+  /**
+   * P3-01: the drift's frame: the strict calm gate (the shown AND the raw current CALM reading, current stress, no fog,
+   * motion), the season service's dominant winter and the world it reads.
+   */
   private updateKigo(dt: number, ctx: EngineContext, moving: boolean, night: number): void {
     const weather = ctx.services.get("weather"), readings = ctx.services.get("readings"), ground = ctx.services.get("ground");
+    const model = ctx.services.get("model"), season = ctx.services.get("season");
     const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
     this.kigo!.update(dt, {
       tier: this.quality?.tier ?? "high", moving, night, wind: this.wind, windTo: this.windTo,
       calm: kigoCalm({
-        level: weather?.state.level, band: weather?.state.band, stress: ctx.services.get("model")?.truth?.stress?.state,
-        fog: readings?.fog, reduced: !moving,
+        level: weather?.state.level, band: weather?.state.band, reading: model?.readings?.weather,
+        stress: model?.truth?.stress?.state, fog: readings?.fog, reduced: !moving,
       }),
-      season: ctx.services.get("season")?.weights ?? null, fog: readings?.fog ?? 0,
+      season: season?.weights ?? null, winter: season ? season.season === "winter" : undefined, fog: readings?.fog ?? 0,
       storm: THREE.MathUtils.smoothstep(cover, 0.38, 0.75), atlasMix: woodblockGlobals.uAtlasMix.value,
       viewH: ctx.renderer?.domElement?.height, heightAt: ground ? (x, z) => ground.heightAt(x, z) : undefined,
     });
@@ -294,8 +299,10 @@ export class LifeSystem implements WorldSystem {
     const weather = ctx.services.get("weather")?.state;
     const level = weather?.level ?? null;
     const calm = level !== null && level < 1.5 && (ctx.services.get("readings")?.fog ?? 0) < 0.05;
-    // P3-02: the roll crests glint only in the CALM band (WATCH keeps its pods, dull)
-    this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"), weather?.band === "CALM", night);
+    // P3-02: the roll crests glint only in the CALM band (WATCH keeps its pods, dull), shown AND freshly read: a live
+    // front or a stale / missing reading dulls them the frame it lands, never after the eased band catches up
+    const glint = weather?.band === "CALM" && freshCalmReading(ctx.services.get("model")?.readings?.weather);
+    this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"), glint, night);
     this.lagoon?.update(dt, moving);
     if (this.toro) {
       // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)

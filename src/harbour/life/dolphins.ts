@@ -23,6 +23,19 @@ import { woodblockGlobals } from "../world/shaders/woodblock";
  * a moon-silver one by night held under DOLPHIN_GLINT.nightRung × B (with the dark back, well under 0.18 B).
  */
 export const DOLPHIN_MIN_INTERVAL_S = 120;
+
+/**
+ * The dev `?dolphins=` preview force, or null: only in a dev build (`dev`), and only an explicit supported value:
+ * "now" (a pod every 20 s) or a non-negative finite pod clock in seconds (one pod frozen there). Production and any
+ * other string keep the DOLPHIN_MIN_INTERVAL_S cooldown.
+ */
+export function dolphinForce(raw: string | null | undefined, dev: boolean): string | null {
+  if (!dev || raw == null) return null;
+  const v = raw.trim();
+  if (v === "now") return v;
+  return /^\d+(\.\d+)?$/.test(v) && Number.isFinite(Number(v)) ? v : null;
+}
+
 /** The roll-crest glint: sun gold (H 44°, never the scarlet) by day, moon silver by night; peak finished luminance. */
 export const DOLPHIN_GLINT = { sun: "#f6dfa0", moon: "#c8d4dc", dayLuma: 0.3, nightRung: 0.12 } as const;
 const GLINT_SUN = new THREE.Color(DOLPHIN_GLINT.sun), GLINT_MOON = new THREE.Color(DOLPHIN_GLINT.moon);
@@ -179,13 +192,17 @@ export class Dolphins {
   /** seconds since the last pod surfaced (no pod yet = long enough) */
   private since = Infinity;
   private readonly glint = new THREE.Color();
+  /** the dev preview force (dolphinForce: "now", a frozen pod clock, or null = the honest cooldown) */
+  private readonly force: string | null;
 
   /**
-   * @param force dev `?dolphins=`: "now" = a pod every 20 s from 2 s in; a number = one pod frozen at that clock (s)
+   * @param force dev `?dolphins=`: "now" = a pod every 20 s from 2 s in; a number = one pod frozen at that clock (s);
+   *   anything else is ignored (the caller gates it to dev builds, dolphinForce)
    */
-  constructor(private readonly site: DolphinSite, mats: HarbourMaterials, private readonly force: string | null = null, seed = 53) {
+  constructor(private readonly site: DolphinSite, mats: HarbourMaterials, force: string | null = null, seed = 53) {
+    this.force = dolphinForce(force, true);
     this.r = rng(seed);
-    this.wait = force === "now" ? 2 : 40 + this.r() * 80;
+    this.wait = this.force === "now" ? 2 : 40 + this.r() * 80;
     const geo = dolphinGeometry();
     const a = new Float32Array((POD + 1) * 4);
     FORMATION.forEach(([lat, along, delay], i) => { a[i * 4] = lat; a[i * 4 + 1] = along; a[i * 4 + 2] = delay; });

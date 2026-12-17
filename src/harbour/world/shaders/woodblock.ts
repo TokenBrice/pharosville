@@ -1726,6 +1726,8 @@ void main() {
   col *= mix(0.62 * wbHue(uWbCoolShadow, 0.5), vec3(1.0), smoothstep(0.15, 0.85, ao));
 #endif
   col *= uWbValue;
+  // the Law 4 pale share the last-word night ceiling also holds (0 on the ground cover and the emissive glass)
+  float paleCapK = 0.0;
 #ifdef WB_GC
   // Law 4: the unlit ground cover sinks under ${f(WB_GC_NIGHT_Y)} finished linear Y at night (groundCoverNight mirrors it)
   col *= mix(1.0, min(1.0, ${f(WB_GC_NIGHT_Y)} / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight));
@@ -1737,6 +1739,7 @@ void main() {
   paleK = max(paleK, blossom);
 #endif
   col *= mix(1.0, min(1.0, ${f(WB_NIGHT_PALE.y)} / max(wbLuma(col), 1e-4)), smoothstep(${f(WB_NIGHT_PALE.night[0])}, ${f(WB_NIGHT_PALE.night[1])}, uNight) * paleK);
+  paleCapK = paleK;
 #endif
   float flashY = 0.0;
 #ifndef WB_EMISSIVE
@@ -1769,7 +1772,10 @@ void main() {
   // so the brightest pane sits ON the window rung and the facade varies below it, never above. P3-05: a prepared pane
   // joins the wave at its own pane-seeded rank (the Pharos tower's windows top-down first); beacons stay on the clock
   float pane = vWbPane.w * (1.0 - uWbIsLantern);
-  float waveG = hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z : hbLampJitter(vWbWorld.xz)));
+  // a tower pane (inside uLampWaveR.x of the Pharos axis) ranks on its world height alone (no jitter), so a higher
+  // floor always catches strictly before a lower one; vWbPane.z still varies its pigment and dimming below
+  float towerPane = step(uLampWaveR.x, length(vWbWorld.xz - uLampWave.xy));
+  float waveG = hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z * towerPane : hbLampJitter(vWbWorld.xz)));
   float glow = smoothstep(0.02, 0.6, uWbIsLantern > 0.5 || pane > 0.5 ? waveG : uWindowGlow);
   float paneWarm = fract(vWbPane.z * 7.31) * ${f(WB_WINDOW_PANE.warm)};
   // decorative lantern glass takes the honey amber (WB_LANTERN_HONEY) at its own luminance: a black lens stays black
@@ -1827,9 +1833,10 @@ void main() {
   // never prints above min(${f(WB_SNOW.shaderY)}, ${f(WB_SNOW.shaderRatio)} B) display-linear Y at night, ${f(WB_SNOW.washi)} under the finished
   // min(${f(WB_SNOW.nightY)}, ${f(WB_SNOW.nightRatio)} B) rung so the post-FXAA washi grain stays under it too (snowShaderCap mirrors it), strictly
   // under the Shoals plate's 0.145 floor. A partial mantle edge is held as firmly (snowCapWeight); only the deliberate
-  // lightning flash (its veiled share) rides above the ceiling
+  // lightning flash (its veiled share) rides above the ceiling. Phase 3: the same last word holds the unlit PALE
+  // surfaces (paleK: limestone, pale roofs and sand), whose WB_NIGHT_PALE ceiling came before the pools and the haze
   float snowCeil = min(${f(WB_SNOW.shaderY)}, ${f(WB_SNOW.shaderRatio)} * uWbLadderRef) + flashY * (1.0 - hazeK);
-  col *= mix(1.0, min(1.0, snowCeil / max(wbLuma(col), 1e-4)), smoothstep(${f(WB_NIGHT_PALE.night[0])}, ${f(WB_NIGHT_PALE.night[1])}, uNight) * clamp(snowK * 10.0, 0.0, 1.0));
+  col *= mix(1.0, min(1.0, snowCeil / max(wbLuma(col), 1e-4)), smoothstep(${f(WB_NIGHT_PALE.night[0])}, ${f(WB_NIGHT_PALE.night[1])}, uNight) * max(clamp(snowK * 10.0, 0.0, 1.0), paleCapK));
 #endif
 #ifdef WB_ALPHA_CUT
   if (base.a < uWbAlphaCut) discard;

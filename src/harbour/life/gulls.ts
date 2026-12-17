@@ -169,6 +169,16 @@ vec3 gullPose(vec3 p, float dir) {
 
 type Mode = "circle" | "transit" | "perch" | "follow";
 
+/** Collapse every drawn instance past the first `cap` shown (a zero-scale record draws nothing). */
+function capShown(e: Float32Array, count: number, cap: number): void {
+  let shown = 0;
+  for (let i = 0; i < count; i++) {
+    const o = i * 16;
+    if (e[o] * e[o] + e[o + 1] * e[o + 1] + e[o + 2] * e[o + 2] <= 1e-12) continue;
+    if (++shown > cap) e.fill(0, o, o + 16);
+  }
+}
+
 /** The fleet as the gulls see it (the sim's pose buffer: ids, positions, headings, phases). */
 export interface GullShips {
   readonly count: number;
@@ -221,6 +231,11 @@ export interface GullSites {
   skies?: ScoreSkies | null;
   /** P3-02: the archipelago's cast; when given, its slots replace the gulls (one instance each, in priority order) */
   cast?: readonly BirdSlot[] | null;
+  /**
+   * W3-01 M10 the hard cap on birds drawn at once (every kind, the geese included; the first in instance order win):
+   * the one bird budget the whole sky shares (the dome paints none of its own).
+   */
+  maxShown?: number;
 }
 
 /** Where the rare skies fly: the crane V's line, and the murmuration's cloud, entry and roost. */
@@ -494,6 +509,7 @@ export class Gulls {
     const count = stars ? this.starBase + this.starlings.length : cranes ? this.starBase : doves ? this.craneBase : this.base;
     if (!doves && count > this.doveBase) e.fill(0, this.doveBase * 16, this.craneBase * 16);
     if (!cranes && count > this.craneBase) e.fill(0, this.craneBase * 16, this.starBase * 16);
+    if (this.sites.maxShown != null) capShown(e, count, this.sites.maxShown);
     this.mesh.count = count;
     this.wing.clearUpdateRanges(); this.wing.addUpdateRange(0, count * 4);
     this.mesh.instanceMatrix.clearUpdateRanges(); this.mesh.instanceMatrix.addUpdateRange(0, count * 16);

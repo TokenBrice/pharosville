@@ -8,10 +8,11 @@ import layout from "../data/layout.json";
 import type { QualityTier } from "../engine/quality";
 import type { HarbourLayout } from "../layout/types";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woodblock-palette";
+import { dominantSeason, seasonWeights } from "../season/calendar";
 import {
-  createKigoDriftMaterial, fireflyBreath, kasumiAlpha, kasumiNightCap, KIGO_BUDGET, KIGO_DRIFT_FRAG, KIGO_DRIFT_VERT, KIGO_FIREFLY,
-  KIGO_KIND, KIGO_MIST, KIGO_PIGMENTS, kigoCalm, kigoCounts, KigoDrift, type KigoFrame, type KigoSeason, kigoSites, type KigoTruth,
-  kigoWeights,
+  archMistAlpha, archMistFrame, archMistWidthFade, createKigoDriftMaterial, fireflyBreath, fireflyPhase, freshCalmReading, kasumiAlpha,
+  kasumiNightCap, KIGO_BUDGET, KIGO_DRIFT_FRAG, KIGO_DRIFT_VERT, KIGO_FIREFLY, KIGO_KASUMI_ARCH, KIGO_KIND, KIGO_MIST, KIGO_PIGMENTS, kigoCalm,
+  kigoCounts, KigoDrift, type KigoFrame, type KigoSeason, kigoSites, type KigoTruth, kigoWeights, kigoWinter,
 } from "./kigo-drift";
 
 const world = layout as unknown as HarbourLayout;
@@ -67,6 +68,51 @@ describe("P3-01 kigo drift: budgets, seasons and the one kasumi owner", () => {
     }
   });
 
+  it("draws nothing on any day the calendar's dominant season is winter, the cross-fade days included (all 365)", () => {
+    let winterDays = 0;
+    for (let day = 1; day <= 365; day++) {
+      const w = seasonWeights(day), name = dominantSeason(w);
+      const winter = name === "winter";
+      // the season service's flag and the weights' own fallback agree away from an exact tie
+      if (Math.abs(w[3] - Math.max(w[0], w[1], w[2])) > 1e-9) expect(kigoWinter(w), `day ${day}`).toBe(winter);
+      if (!winter) continue;
+      winterDays++;
+      for (const night of [0, 0.3, 0.6, 1]) for (const wind of [0, 0.1]) {
+        expect(kigoWeights(w, night, wind, true), `day ${day}`).toEqual({ petal: 0, firefly: 0, leaf: 0 });
+        expect(kigoWeights(w, night, wind), `day ${day} (fallback)`).toEqual({ petal: 0, firefly: 0, leaf: 0 });
+      }
+      for (const tier of ["high", "medium"] as const) {
+        const k = new KigoDrift(kigoSites(world), day);
+        for (const night of [0, 1]) k.update(1 / 30, frameOf({ tier, season: w, winter, night }));
+        run(k, 1, frameOf({ tier, season: w, winter }), () => expect(particles(k), `day ${day}`).toBe(0));
+        k.dispose();
+      }
+    }
+    expect(winterDays).toBeGreaterThan(80);
+    // the boundary days the review caught (11 petals on day 59, 7 leaves on day 336) are winter and draw none
+    for (const day of [59, 336]) {
+      expect(dominantSeason(seasonWeights(day)), `day ${day}`).toBe("winter");
+      expect(kigoWeights(seasonWeights(day), 0, 0)).toEqual({ petal: 0, firefly: 0, leaf: 0 });
+    }
+  });
+
+  it("clears a populated spring the very frame winter dominates (no petal lives out into it); the kasumi stays", () => {
+    const k = new KigoDrift(kigoSites(world), 21);
+    run(k, 10, frameOf({ season: seasonWeights(70), winter: false }));
+    expect(k.live.petal).toBeGreaterThan(20);
+    k.update(1 / 30, frameOf({ season: seasonWeights(59), winter: true }));
+    expect(particles(k)).toBe(0);
+    expect(k.live.kasumi).toBe(KIGO_MIST.cards);
+    const K = k.mesh.geometry.getAttribute("aK").array as Float32Array;
+    for (let i = 0; i < k.mesh.geometry.instanceCount; i++) expect(K[i * 4]).toBeGreaterThanOrEqual(KIGO_KIND.kasumi);
+    // the season service's flag wins over the weights (an exact tie the calendar calls spring stays spring)
+    run(k, 10, frameOf({ season: [0.5, 0, 0, 0.5], winter: false }));
+    expect(k.live.petal).toBeGreaterThan(0);
+    k.update(1 / 30, frameOf({ season: [0.5, 0, 0, 0.5], winter: true }));
+    expect(particles(k)).toBe(0);
+    k.dispose();
+  });
+
   it("owns at most 3 kasumi cards a frame: under the Heptastadion arch and at each waterfall foot", () => {
     const sites = kigoSites(world);
     expect(sites.mist.length).toBe(KIGO_MIST.cards);
@@ -90,15 +136,21 @@ describe("P3-01 kigo drift: budgets, seasons and the one kasumi owner", () => {
 });
 
 describe("P3-01 kigo drift: honesty (missing / stale data never reads as calm)", () => {
-  const base: KigoTruth = { level: 0.4, band: "CALM", stress: "current", fog: 0, reduced: false };
-  it("needs a DEWS level, the CALM band, current stress truth, no fog and motion", () => {
+  const base: KigoTruth = { level: 0.4, band: "CALM", reading: { level: 0.4, band: "CALM", stale: false }, stress: "current", fog: 0, reduced: false };
+  it("needs a DEWS level, the shown AND the raw current CALM band, current stress truth, no fog and motion", () => {
     expect(kigoCalm(base)).toBe(true);
     const closed: Array<Partial<KigoTruth>> = [
       { level: null }, { level: undefined }, { band: "WATCH" }, { band: "ALERT" }, { band: null },
+      // the raw reading: a live front (the eased band still CALM), a stale or a missing reading
+      { reading: { level: 4, band: "DANGER", stale: false } }, { reading: { level: 1, band: "WATCH" } },
+      { reading: { level: 0.4, band: "CALM", stale: true } }, { reading: { level: null, band: "CALM" } }, { reading: { level: 0.4, band: null } },
+      { reading: null }, { reading: undefined },
       { stress: "stale" }, { stress: "unknown" }, { stress: "unavailable" }, { stress: null }, { stress: undefined },
       { fog: 0.01 }, { fog: 1 }, { fog: null }, { fog: undefined }, { reduced: true },
     ];
     for (const c of closed) expect(kigoCalm({ ...base, ...c }), JSON.stringify(c)).toBe(false);
+    expect(freshCalmReading({ level: 0.2, band: "CALM" })).toBe(true);
+    expect(freshCalmReading({ level: 0.2, band: "CALM", stale: true })).toBe(false);
   });
 
   it("cuts petals, hotaru and leaves at once when the gate closes; the kasumi stays (neutral air), held under reduced motion", () => {
@@ -143,6 +195,12 @@ describe("P3-01 kigo drift: Law 4 night and the One Warm-Hue", () => {
     expect(kigoWeights(SUMMER, 0, 0).firefly).toBe(0);
     expect(kigoWeights(SUMMER, 1, 0).firefly).toBe(1);
     expect(kigoWeights(SUMMER, 1, KIGO_FIREFLY.wind).firefly).toBe(0);
+    // the close-view floor: a share of a grown speck's coverage near the garden view, never past full coverage
+    expect(KIGO_FIREFLY.closeFloor).toBeGreaterThan(0);
+    expect(KIGO_FIREFLY.closeFloor).toBeLessThanOrEqual(1);
+    expect(KIGO_FIREFLY.closeM[0]).toBeGreaterThan(115);
+    expect(KIGO_DRIFT_VERT).toContain("vK.z = aK.z * max(1.0 / (grow * grow), floorK);");
+    expect(KIGO_DRIFT_VERT).toContain(`float floorK = hotaru ? ${KIGO_FIREFLY.closeFloor} * (1.0 - smoothstep(${KIGO_FIREFLY.closeM[0]}.0, ${KIGO_FIREFLY.closeM[1]}.0, depth)) : 0.0;`);
     const k = new KigoDrift(kigoSites(world), 13);
     run(k, 12, frameOf({ season: SUMMER, night: 1 }));
     expect(k.live.firefly).toBeGreaterThan(0);
@@ -150,6 +208,82 @@ describe("P3-01 kigo drift: Law 4 night and the One Warm-Hue", () => {
     run(k, 2, frameOf({ season: SUMMER, night: 0 }));
     expect(k.live.firefly).toBe(0);
     k.dispose();
+  });
+
+  it("never lets the hotaru go dark together: phases staggered apart from their periods, some lit through t = 11-12 s", () => {
+    // the phase no longer follows the period's seed: the same seed in neighbouring slots breathes apart
+    const phases = Array.from({ length: 16 }, (_, j) => fireflyPhase(j, 0.42));
+    expect(new Set(phases.map((p) => Math.floor(p * 8))).size).toBeGreaterThanOrEqual(6);
+    for (const p of phases) { expect(p).toBeGreaterThanOrEqual(0); expect(p).toBeLessThan(1); }
+    for (const tier of ["high", "medium"] as const) for (const seed of [13, 5, 97, 31]) {
+      const k = new KigoDrift(kigoSites(world), seed);
+      const f = frameOf({ tier, season: SUMMER, night: 1, wind: 0 });
+      run(k, 11, f);
+      for (let i = 0; i < 30; i++) {
+        k.update(1 / 30, f);
+        const K = k.mesh.geometry.getAttribute("aK").array as Float32Array;
+        let lit = 0;
+        for (let n = 0; n < k.mesh.geometry.instanceCount; n++) if (K[n * 4] === KIGO_KIND.firefly && K[n * 4 + 2] > 0.02) lit++;
+        expect(lit, `${tier} seed ${seed} t ${(k.material.uniforms.uTime!.value as number).toFixed(2)}`).toBeGreaterThan(0);
+      }
+      k.dispose();
+    }
+  });
+
+  it("lays the arch kasumi along the bridge's span: two offset tapered wisps, smooth, at half alpha, gone as it fills the view", () => {
+    const sites = kigoSites(world), arch = sites.mist[0]!;
+    const frame = archMistFrame(world.bridges![0], world.seaLevel ?? 0)!;
+    expect(arch.axis).toEqual(frame.axis);
+    expect(sites.mist.slice(1).every((c) => c.axis === undefined)).toBe(true);
+    const k = new KigoDrift(sites, 23);
+    for (const night of [0, 0.15, 0.5, 1]) {
+      k.update(1 / 30, frameOf({ calm: false, night }));
+      const K = k.mesh.geometry.getAttribute("aK").array as Float32Array;
+      expect(k.mesh.geometry.instanceCount).toBe(KIGO_MIST.cards);
+      expect(K[0]).toBe(KIGO_KASUMI_ARCH);
+      // the heading (turns) is the span axis, never the eye's
+      const th = K[1]! * 2 * Math.PI;
+      expect(Math.cos(th)).toBeCloseTo(frame.axis[0], 5);
+      expect(Math.sin(th)).toBeCloseTo(frame.axis[1], 5);
+      // half the cards' alpha: <= 0.10 by day, <= 0.05 at night; the fall cards keep theirs
+      expect(K[2]).toBeCloseTo(archMistAlpha(K[6]!), 6);
+      expect(K[2]).toBeLessThanOrEqual(KIGO_MIST.archMax + 1e-6);
+      if (night === 1) expect(K[2]).toBeLessThanOrEqual(0.05 + 1e-6);
+      for (const c of [1, 2]) expect(K[c * 4]).toBe(KIGO_KIND.kasumi);
+    }
+    k.dispose();
+    for (let n = 0; n <= 1.0001; n += 0.05) {
+      expect(archMistAlpha(kasumiAlpha(n, 0))).toBeLessThanOrEqual(0.1 + 1e-12);
+      if (n > 0.95) expect(archMistAlpha(kasumiAlpha(n, 0))).toBeLessThanOrEqual(0.05 + 1e-12);
+    }
+    // the projected-width fade: whole at a modest span, gone as it fills the screen (the Waterline close-up)
+    expect(archMistWidthFade(0.3)).toBe(1);
+    expect(archMistWidthFade(KIGO_MIST.archWide[1])).toBe(0);
+    expect(archMistWidthFade(0.75)).toBeGreaterThan(0);
+    expect(archMistWidthFade(0.75)).toBeLessThan(1);
+    // the shader: the span axis (no eye-facing turn), the width fade, two unequal wisps and a smooth (unstepped) cover
+    const vArch = KIGO_DRIFT_VERT.slice(KIGO_DRIFT_VERT.indexOf("if (aK.x > 3.5)"), KIGO_DRIFT_VERT.indexOf("} else if (aK.x > 2.5)"));
+    expect(vArch).toContain("vec3 ax = vec3(cos(th), 0.0, sin(th)) * aP.w;");
+    expect(vArch).not.toContain("cameraPosition");
+    expect(vArch).toContain(`smoothstep(${KIGO_MIST.archWide[0]}, ${KIGO_MIST.archWide[1]}.0, wide)`);
+    const fArch = KIGO_DRIFT_FRAG.slice(KIGO_DRIFT_FRAG.indexOf("if (kind > 3.5)"), KIGO_DRIFT_FRAG.indexOf("} else if (kind > 2.5)"));
+    expect(fArch).toContain("cov = max(wa, wb)");
+    expect(fArch).not.toMatch(/floor\(|fract\(/);
+    expect(fArch).toContain("float ta = (q.x + 0.46) / 0.46, tb = (q.x - 0.44) / 0.34;");
+    // a CPU mirror of the two wisps (drift at its peak): unequal, broken at the centre, zero at the card's edges
+    const sm = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    const cov = (x: number, y: number) => {
+      const ta = (x + 0.46) / 0.46, tb = (x - 0.44) / 0.34;
+      const da = (y + 0.18) / (0.30 * Math.max(1 - 0.55 * ta * ta, 0) + 0.02), db = (y - 0.24) / (0.22 * Math.max(1 - 0.55 * tb * tb, 0) + 0.02);
+      const wa = (1 - sm(0.3, 1, Math.abs(ta))) * Math.exp(-da * da), wb = 0.7 * (1 - sm(0.25, 1, Math.abs(tb))) * Math.exp(-db * db);
+      return Math.max(wa, wb) * (1 - sm(0.7, 1, Math.abs(y)));
+    };
+    const peak = (x0: number, x1: number) => { let m = 0; for (let x = x0; x <= x1; x += 0.01) for (let y = -1; y <= 1; y += 0.02) m = Math.max(m, cov(x, y)); return m; };
+    expect(peak(-0.9, -0.1)).toBeGreaterThan(0.9);
+    expect(peak(0.15, 0.75)).toBeGreaterThan(0.6);
+    expect(peak(0.15, 0.75)).toBeLessThan(0.75);
+    expect(peak(-0.02, 0.1)).toBeLessThan(0.25);
+    for (let t = -1; t <= 1; t += 0.05) { expect(cov(t, 1)).toBe(0); expect(cov(t, -1)).toBe(0); expect(cov(1, t)).toBe(0); expect(cov(-1, t)).toBe(0); }
   });
 
   it("holds the kasumi at alpha <= 0.10 and paper <= 0.15 B at night (<= 0.24 alpha by day), fading with the Atlas", () => {
@@ -167,7 +301,7 @@ describe("P3-01 kigo drift: Law 4 night and the One Warm-Hue", () => {
     k.update(1 / 30, frameOf({ calm: false, night: 1 }));
     const K = k.mesh.geometry.getAttribute("aK").array as Float32Array;
     for (let c = 0; c < k.live.kasumi; c++) {
-      expect(K[c * 4]).toBe(KIGO_KIND.kasumi);
+      expect(K[c * 4]).toBe(c === 0 ? KIGO_KASUMI_ARCH : KIGO_KIND.kasumi);
       expect(K[c * 4 + 2]).toBeLessThanOrEqual(0.1 + 1e-6);
     }
     k.dispose();

@@ -302,6 +302,9 @@ export class LighthouseSystem implements WorldSystem {
     });
     mat.name = "hb_pharos_lens_wb";
     mat.uniforms.uWbEmissiveCap = { value: PHAROS_LENS_CAP };
+    // the PSI lens is no decorative lantern: its own uWbIsLantern 0 keeps the lamp wave and its arrival beat (waveG,
+    // uLampArrive) off the glass, which answers the reading alone (uPharosLens / uPharosCore) and the night clock
+    mat.uniforms.uWbIsLantern = { value: 0 };
     mat.uniforms.uPharosLens = { value: new THREE.Color(0, 0, 0) };
     mat.uniforms.uPharosCore = { value: new THREE.Color(0, 0, 0) };
     // P2-10 the Fresnel drum's ring catch: the beam's light chunk (its uniforms shared with the shaft), gated on a lit PSI

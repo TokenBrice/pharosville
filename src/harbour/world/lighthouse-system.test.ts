@@ -20,6 +20,7 @@ import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_STOPS_WOODBLOCK } from "../beam
 import { WoodblockMaterials } from "./woodblock-materials";
 import { KINDS } from "../lights/lights-service";
 import { inScarletGuard } from "../fleet/livery";
+import { lampGlow, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -198,6 +199,64 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
       expect(FLAME_FRAG).toContain(`vec3 ${name} = vec3(${legacy[name].map(String).join(", ").replace("1, ", "1.0, ")});`);
     }
     expect(FLAME_FRAG_WOODBLOCK).toContain("col *= uTint;");     // an alarm PSI still reddens the whole fire
+  });
+
+  it("exempts the PSI lens from the lamp wave: its own uWbIsLantern 0, so the glass holds across uLampArrive 0 → 1", async () => {
+    const uniforms = createWorldUniforms();
+    const mats = new WoodblockMaterials(uniforms);
+    handoff.current = { materials: mats };
+    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
+    const root = new THREE.Group();
+    const lantern = new THREE.Object3D();
+    lantern.name = "lantern";
+    lantern.position.set(0, 88, 0);
+    root.add(lantern);
+    const services = new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]);
+    const ctx = {
+      scene: new THREE.Scene(), uniforms, services,
+      camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
+      assets: { gltf: vi.fn(async () => ({ scene: root })) },
+    } as unknown as EngineContext;
+    const system = new LighthouseSystem();
+    await system.init(ctx);
+    const glass = root.getObjectByName("beacon_glass") as THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+    const mat = glass.material, fs = mat.fragmentShader;
+    // its own override (never a shared lantern flag), the explicit 0.60 B cap and the declaration kept verbatim
+    expect(mat.uniforms.uWbIsLantern!.value).toBe(0);
+    expect(mat.uniforms.uWbEmissiveCap!.value).toBe(0.6);
+    expect(fs).toContain("uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
+    // the sphere carries no pane attributes (vWbPane.w = 0), so the glass glow reads the night clock, never waveG
+    expect(glass.geometry.getAttribute("hbWin")).toBeUndefined();
+    expect(fs).toContain("float pane = vWbPane.w * (1.0 - uWbIsLantern);");
+    expect(fs).toContain("float glow = smoothstep(0.02, 0.6, uWbIsLantern > 0.5 || pane > 0.5 ? waveG : uWindowGlow);");
+    // CPU twin of that selection across the arrival beat: a lantern's glow climbs with uLampArrive, the lens's holds
+    const before = lampWaveUniforms.uLampArrive.value;
+    const glowOf = (isLantern: number, pane: number, g: number, arrive: number) =>
+      isLantern > 0.5 || pane > 0.5 ? lampGlow(g, lampRank(0, 88, 0, 0, { x: 0, z: 0, footY: 0, rMin: 20, rMax: 420, hTop: 92, spread: 0.4, fromEdge: 0 }), 0.4, arrive) : g;
+    const lens: number[] = [], lan: number[] = [];
+    for (const arrive of [0, 0.25, 0.5, 0.75, 1]) {
+      lampWaveUniforms.uLampArrive.value = arrive;
+      lens.push(glowOf(mat.uniforms.uWbIsLantern!.value as number, 0, 0.9, arrive));
+      lan.push(glowOf(1, 0, 0.9, arrive));
+    }
+    lampWaveUniforms.uLampArrive.value = before;
+    expect(new Set(lens).size).toBe(1);
+    expect(lens[0]).toBe(0.9);
+    expect(lan[0]).toBe(0);
+    expect(lan[4]).toBeGreaterThan(0);
+    // and the PSI terms the binder drives stay the reading's alone (uPharosLens set through the service)
+    const service = services.get("lighthouse") as LighthouseService;
+    const lensCol = mat.uniforms.uPharosLens!.value as THREE.Color;
+    const sums: number[] = [];
+    for (const arrive of [0, 0.5, 1]) {
+      lampWaveUniforms.uLampArrive.value = arrive;
+      service.setLens?.("#FFB04A", 1, 0, 0);
+      system.update({ delta: 1 / 60, elapsed: 0, nowMs: 0 }, ctx);
+      sums.push(lensCol.r + lensCol.g + lensCol.b);
+    }
+    lampWaveUniforms.uLampArrive.value = before;
+    expect(sums[0]).toBeGreaterThan(0);
+    expect(new Set(sums.map((v) => v.toFixed(9))).size).toBe(1);
   });
 
   it("P2-10 the Fresnel drum: stepped brass ring catch from BEAM_LIGHT_GLSL, before the housing clamp, strictly on a lit PSI", async () => {

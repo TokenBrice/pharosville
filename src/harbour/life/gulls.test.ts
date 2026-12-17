@@ -110,6 +110,28 @@ describe("P3-02 the archipelago's cast (chidori, sagi, tobi, kari) in the one gu
     }
   });
 
+  it("enforces the sky's one bird budget (maxShown 6): the cast, the geese and any other flock together never pass it", () => {
+    // a cast of 6 beside swallows, doves and the rare skies: on every tier share, by day and at dusk, with the geese and
+    // every score flock out, at most 6 birds are drawn in any frame
+    for (const share of [1, 5 / 6, 3 / 6]) {
+      const g = new Gulls({ ...sites(), cast, maxShown: 6 }, mats, 6);
+      g.passGeese(-2.36); g.liftDoves(); g.fly(-Math.PI / 4); g.murmur();
+      let most = 0;
+      for (let k = 0; k < 90 * 30; k++) {
+        g.update(1 / 30, true, share, 0, 1);
+        const n = shown(g);
+        expect(n, `share ${share}`).toBeLessThanOrEqual(6);
+        most = Math.max(most, n);
+      }
+      expect(most).toBe(6);
+    }
+    // the cap keeps the first in instance order: the cast before the swallows and the score's flocks
+    const g = new Gulls({ ...sites(), cast, maxShown: 6 }, mats, 6);
+    g.liftDoves();
+    run(g, 6);
+    for (const i of [0, 1, 2]) expect(scaleOf(g, i), `slot ${i}`).toBeGreaterThan(0);
+  });
+
   it("keeps the plovers low over their water, the kite high on its thermal and the egret at its stand", () => {
     const g = make();
     let kiteLow = Infinity, ploverFar = 0, ploverHigh = -Infinity, ploverLow = Infinity;

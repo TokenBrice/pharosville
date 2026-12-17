@@ -637,11 +637,10 @@ describe("night sky: hero moon and the organic starfield", () => {
     expect(lumaOf(MILKY_SILVER.tint) * MILKY_SILVER.gain).toBeLessThan(STAR_RUNG * 0.1);
   });
 
-  it("keeps world-locked content (no screen-space hashing) and a few seabirds only by day", () => {
+  it("keeps world-locked content (no screen-space hashing) and paints no seabirds (the gull draw's <= 6 is the sky's budget)", () => {
     expect(WOODBLOCK_SKY_FRAG).not.toMatch(/gl_FragCoord|vNdc\s*\*\s*\d/);
-    expect(SEABIRDS.count).toBeGreaterThanOrEqual(3);
-    expect(SEABIRDS.count).toBeLessThanOrEqual(5);
-    expect(WOODBLOCK_SKY_FRAG).toMatch(/float birdK = day \* /);
+    expect(SEABIRDS.count).toBe(0);
+    expect(WOODBLOCK_SKY_FRAG).not.toMatch(/birdK|gull's shallow M|SEABIRDS/);
   });
 });
 

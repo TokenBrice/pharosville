@@ -15,9 +15,9 @@ import { rng } from "./rng";
  * waterfall foot) that retire the old arch sea-mist volume and the falls' own mist cards. Winter is deliberately EMPTY:
  * its snow is DEWS precipitation (sky/precip.ts) and stillness, never a kigo particle.
  *
- * Honesty: petals, fireflies and leaves need a CURRENT reading of a CALM sea (kigoCalm: a DEWS level, the CALM band,
- * current stress truth, no stale fog, motion allowed); a missing, stale or stormy reading shows none. The kasumi claims
- * nothing (neutral air): it thins under fog and the storm deck, fades by the Atlas, holds still under reduced motion and
+ * Honesty: petals, fireflies and leaves need a CURRENT reading of a CALM sea (kigoCalm: a DEWS level, the shown AND
+ * the raw current reading's CALM band, current stress truth, no stale fog, motion allowed); a missing, stale or stormy
+ * reading shows none, and a live front shuts them the frame its reading lands. The kasumi claims nothing (neutral air): it thins under fog and the storm deck, fades by the Atlas, holds still under reduced motion and
  * keeps Law 4 at night (alpha <= KIGO_MIST.nightAlpha, paper <= KIGO_MIST.nightRung B), so over a plunge foot (<= 0.16 B)
  * the composite never lifts it.
  *
@@ -32,6 +32,11 @@ export const KIGO_BUDGET: Readonly<Record<QualityTier, number>> = { high: 64, me
 export const KIGO_KIND_CAP = { petal: 48, firefly: 16, leaf: 32 } as const;
 /** The per-instance kind (aK.x). There is no winter kind. */
 export const KIGO_KIND = { petal: 0, firefly: 1, leaf: 2, kasumi: 3 } as const;
+/**
+ * The arch kasumi's aK.x (a kasumi card, > 2.5, laid along the bridge's span instead of turned toward the eye); its
+ * aK.y carries the span axis's heading (turns, atan2(z, x) / 2π), which also seeds its drift.
+ */
+export const KIGO_KASUMI_ARCH = 4;
 /**
  * The pigments (sRGB), every one outside the One Warm-Hue guard (H >= 36° or S <= 0.44): pale almond cream and blush
  * (never a neon sakura or a scarlet), golden ginkgo and ochre (never a red maple), the hotaru's pale yellow-green (68°,
@@ -49,7 +54,17 @@ export const KIGO_PIGMENTS = {
  * Hotaru: Law 4 night rung (× uWbLadderRef), the breath's period range (s: always under 0.25 Hz) and duty, and the
  * wind above which they stay in the reeds.
  */
-export const KIGO_FIREFLY = { rung: 0.07, periodS: [4.6, 6.2] as const, duty: 0.35, wind: 0.25 } as const;
+export const KIGO_FIREFLY = {
+  rung: 0.07, periodS: [4.6, 6.2] as const, duty: 0.35, wind: 0.25,
+  /**
+   * The close-view coverage floor: a sub-pixel speck (grown to its pixel floor) keeps at least `closeFloor` of its
+   * coverage inside `closeM[0]` m of the eye (the Stroll Garden close view, ~115 m), gone by `closeM[1]`; coverage
+   * stays <= 1, so the light never passes rung × B.
+   */
+  closeFloor: 0.3, closeM: [150, 220] as const,
+} as const;
+/** The golden-ratio stagger of the hotaru's breaths across their slots (their phase never follows their period). */
+const GOLDEN = 0.6180339887;
 /**
  * Kasumi: at most `cards` a frame; peak alpha `dayAlpha` at dawn / dusk, `middayAlpha` by full day, `nightAlpha` at night;
  * the paper's night ceiling `nightRung` B; gone by `atlasOff` uAtlasMix. The arch card sits strictly inside the
@@ -58,23 +73,49 @@ export const KIGO_FIREFLY = { rung: 0.07, periodS: [4.6, 6.2] as const, duty: 0.
  */
 export const KIGO_MIST = {
   cards: 3, dayAlpha: 0.24, middayAlpha: 0.16, nightAlpha: 0.1, nightRung: 0.15, atlasOff: 0.25, topM: 5.5, insetM: 4,
+  /**
+   * The arch card alone: its alpha `archK` of the cards' (never past `archMax`: <= 0.10 by day, <= 0.05 at night),
+   * thinned away as its projected span grows from `archWide[0]` to `archWide[1]` of the screen (the Waterline close-up).
+   */
+  archK: 0.5, archMax: 0.1, archWide: [0.5, 1.0] as const,
 } as const;
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
-/** The strict honesty gate's inputs: the DEWS reading, the stress truth, the stale fog and the motion preference. */
-export interface KigoTruth {
+/** The raw (un-eased) DEWS reading as the model holds it: its level, band and staleness. */
+export interface KigoReading {
   level: number | null | undefined;
   band: string | null | undefined;
+  stale?: boolean | null | undefined;
+}
+
+/**
+ * The raw current reading is CALM right now: a level, the CALM band, not stale. The eased weather band lags a live
+ * front by tens of seconds (CALM → DANGER still shows CALM while the front sweeps in); this never does.
+ */
+export function freshCalmReading(r: KigoReading | null | undefined): boolean {
+  return r != null && r.level != null && r.band === "CALM" && r.stale !== true;
+}
+
+/** The strict honesty gate's inputs: the shown DEWS weather, the raw reading, the stress truth, the stale fog, motion. */
+export interface KigoTruth {
+  /** the eased weather being shown (weather.state) */
+  level: number | null | undefined;
+  band: string | null | undefined;
+  /** the raw current DEWS reading (model.readings.weather): must be CALM too */
+  reading: KigoReading | null | undefined;
   stress: Freshness | null | undefined;
   fog: number | null | undefined;
   reduced: boolean;
 }
 
-/** Petals, fireflies and leaves only on a current CALM reading with no fog and motion allowed (missing = none). */
+/**
+ * Petals, fireflies and leaves only while BOTH the shown weather and the raw current reading are CALM, with current
+ * stress truth, no fog and motion allowed (missing = none).
+ */
 export function kigoCalm(t: KigoTruth): boolean {
-  return t.level != null && t.band === "CALM" && t.stress === "current" && t.fog === 0 && !t.reduced;
+  return t.level != null && t.band === "CALM" && freshCalmReading(t.reading) && t.stress === "current" && t.fog === 0 && !t.reduced;
 }
 
 /** Season weights in contract order: spring, summer, autumn, winter. */
@@ -83,11 +124,21 @@ export interface KigoWeights { petal: number; firefly: number; leaf: number }
 const NONE: KigoWeights = { petal: 0, firefly: 0, leaf: 0 };
 
 /**
- * Each kind's share 0..1 from the calendar (decorative), the night share and the wind: petals in spring by day and
- * dusk in light air, hotaru on summer nights in near-still air, leaves in autumn by day and dusk. Winter weighs nothing.
+ * Winter dominates: the season service's own `season === "winter"` when given, else winter's weight is the largest
+ * (a tie counts as winter). Winter draws no petal, hotaru or leaf at all, even on the cross-fade days either side.
  */
-export function kigoWeights(season: KigoSeason | null, night: number, wind: number): KigoWeights {
-  if (!season) return NONE;
+export function kigoWinter(season: KigoSeason | null, name?: string | null): boolean {
+  if (name != null) return name === "winter";
+  return !!season && season[3] >= Math.max(season[0], season[1], season[2]);
+}
+
+/**
+ * Each kind's share 0..1 from the calendar (decorative), the night share and the wind: petals in spring by day and
+ * dusk in light air, hotaru on summer nights in near-still air, leaves in autumn by day and dusk. Winter (dominant,
+ * kigoWinter) weighs nothing.
+ */
+export function kigoWeights(season: KigoSeason | null, night: number, wind: number, winter = kigoWinter(season)): KigoWeights {
+  if (!season || winter) return NONE;
   const day = 1 - smooth(0.45, 0.8, night);
   return {
     petal: smooth(0.3, 0.6, season[0]) * day * (1 - smooth(0.35, 0.45, wind)),
@@ -106,6 +157,15 @@ export function kigoCounts(tier: QualityTier, w: KigoWeights, cards: number): Ki
   const room = Math.max(0, budget - cards), sum = petal + firefly + leaf;
   if (sum > room) { const s = room / sum; petal = Math.floor(petal * s); firefly = Math.floor(firefly * s); leaf = Math.floor(leaf * s); }
   return { petal, firefly, leaf };
+}
+
+/**
+ * A hotaru's breath phase (0..1) from its slot and seed: a golden-ratio stagger across the slots plus a hash of the
+ * seed, independent of the period (which the seed alone sets), so the swarm never goes dark together.
+ */
+export function fireflyPhase(slot: number, seed: number): number {
+  const h = Math.sin(seed * 91.7 + 3.1) * 43758.5453;
+  return (slot * GOLDEN + 0.5 * (h - Math.floor(h))) % 1;
 }
 
 /** A hotaru's breath 0..1 at time t: one soft pulse a period (>= 4.6 s, so under 0.25 Hz) lit for KIGO_FIREFLY.duty of it. */
@@ -160,8 +220,21 @@ export function archMistFrame(bridge: BridgeV3 | undefined, seaLevel = 0): ArchM
   };
 }
 
-/** A kasumi card: centre (world), half width and half height (m). */
-export interface KasumiCard { x: number; y: number; z: number; hw: number; hh: number }
+/** The arch card's strength 0..1 at its projected span (share of the screen width): gone as it fills the view. */
+export function archMistWidthFade(screenShare: number): number {
+  return 1 - smooth(KIGO_MIST.archWide[0], KIGO_MIST.archWide[1], screenShare);
+}
+
+/** The arch card's alpha from the cards' kasumiAlpha: halved, never past KIGO_MIST.archMax. */
+export function archMistAlpha(cardAlpha: number): number {
+  return Math.min(cardAlpha * KIGO_MIST.archK, KIGO_MIST.archMax);
+}
+
+/**
+ * A kasumi card: centre (world), half width and half height (m). `axis` (unit x, z) lays it along a horizontal world
+ * tangent (the arch's span) instead of turning it toward the eye.
+ */
+export interface KasumiCard { x: number; y: number; z: number; hw: number; hh: number; axis?: readonly [number, number] }
 
 /** Where the kigo drift: blossom and leaf zones (x, z, r), the Koi Lagoon (hotaru) and the kasumi cards. */
 export interface KigoSites {
@@ -189,7 +262,7 @@ export function kigoSites(layout: Pick<HarbourLayout, "islands" | "bridges" | "w
   const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
   const mist: KasumiCard[] = [];
   const arch = archMistFrame(layout.bridges?.[0], sea);
-  if (arch) mist.push({ x: arch.center[0], y: sea + 2, z: arch.center[1], hw: arch.halfLength, hh: (arch.top - sea) * 0.4 });
+  if (arch) mist.push({ x: arch.center[0], y: sea + 2, z: arch.center[1], hw: arch.halfLength, hh: (arch.top - sea) * 0.4, axis: arch.axis });
   for (const f of layout.waterfalls ?? []) {
     mist.push({ x: f.mistOrigin[0], y: f.mistOrigin[1] + f.widthM * 0.55, z: f.mistOrigin[2], hw: f.widthM * 2.2, hh: f.widthM * 0.6 });
   }
@@ -210,7 +283,17 @@ void main() {
   vQ = q;
   vK = aK;
   vec4 mv;
-  if (aK.x > 2.5) {
+  if (aK.x > 3.5) {
+    // the arch kasumi: laid along the bridge's span (a horizontal world tangent, never turned toward the eye), thinned
+    // away as its projected span fills the screen (the Waterline close-up), or with an end behind the eye
+    float th = aK.y * 6.2831853;
+    vec3 ax = vec3(cos(th), 0.0, sin(th)) * aP.w;
+    vec4 c0 = projectionMatrix * viewMatrix * vec4(aP.xyz - ax, 1.0);
+    vec4 c1 = projectionMatrix * viewMatrix * vec4(aP.xyz + ax, 1.0);
+    float wide = c0.w > 0.05 && c1.w > 0.05 ? 0.5 * length(c1.xy / c1.w - c0.xy / c0.w) : 4.0;
+    vK.z = aK.z * (1.0 - smoothstep(${glsl(KIGO_MIST.archWide[0])}, ${glsl(KIGO_MIST.archWide[1])}, wide));
+    mv = viewMatrix * vec4(aP.xyz + ax * q.x + vec3(0.0, q.y * aK.w, 0.0), 1.0);
+  } else if (aK.x > 2.5) {
     // kasumi: a horizontal card turned about the vertical toward the eye
     vec2 to = cameraPosition.xz - aP.xz;
     vec2 f = dot(to, to) > 1e-6 ? normalize(to) : vec2(0.0, 1.0);
@@ -220,8 +303,11 @@ void main() {
     float depth = max(-mv.z, 0.1);
     // a pixel floor (2 px hotaru, 2.2 px petals and leaves): a sub-floor speck grows and fades to its own coverage
     float px = aP.w * projectionMatrix[1][1] * uViewH * 0.5 / depth;
-    float grow = max((aK.x > 0.5 && aK.x < 1.5 ? 1.0 : 1.1) / max(px, 1e-4), 1.0);
-    vK.z = aK.z / (grow * grow);
+    bool hotaru = aK.x > 0.5 && aK.x < 1.5;
+    float grow = max((hotaru ? 1.0 : 1.1) / max(px, 1e-4), 1.0);
+    // the hotaru's close-view floor (the garden view): a grown speck keeps a share of its coverage, never past 1
+    float floorK = hotaru ? ${glsl(KIGO_FIREFLY.closeFloor)} * (1.0 - smoothstep(${glsl(KIGO_FIREFLY.closeM[0])}, ${glsl(KIGO_FIREFLY.closeM[1])}, depth)) : 0.0;
+    vK.z = aK.z * max(1.0 / (grow * grow), floorK);
     // the tumble: a spin in the view plane, one axis squashed as a petal or a leaf turns edge-on
     float rate = aK.x > 1.5 ? 0.6 + 0.8 * aK.y : 0.25 + 0.3 * aK.y;
     float ang = (uTime * rate + aK.y) * 6.2831853;
@@ -253,7 +339,18 @@ void main() {
   vec2 q = vQ;
   float kind = vK.x, cov;
   vec3 col;
-  if (kind > 2.5) {
+  if (kind > 3.5) {
+    // the arch kasumi: two unequal, offset wisps tapering softly to points, the centre broken between them; smooth
+    // coverage (no plateaus), drifting slowly along the span (held under reduced motion)
+    float drift = 0.5 + 0.5 * sin(q.x * 3.7 + uTime * 0.17 + vK.y * 6.2831853);
+    float ta = (q.x + 0.46) / 0.46, tb = (q.x - 0.44) / 0.34;
+    float da = (q.y + 0.18) / (0.30 * max(1.0 - 0.55 * ta * ta, 0.0) + 0.02);
+    float db = (q.y - 0.24) / (0.22 * max(1.0 - 0.55 * tb * tb, 0.0) + 0.02);
+    float wa = (1.0 - smoothstep(0.3, 1.0, abs(ta))) * exp(-da * da);
+    float wb = 0.7 * (1.0 - smoothstep(0.25, 1.0, abs(tb))) * exp(-db * db);
+    cov = max(wa, wb) * (0.75 + 0.25 * drift) * (1.0 - smoothstep(0.7, 1.0, abs(q.y)));
+    col = uMist * min(1.0, ${glsl(KIGO_MIST.nightRung)} * uWbLadderRef / max(uNight * uNight, 1e-3) / max(kLuma(uMist), 1e-4));
+  } else if (kind > 2.5) {
     // suyari-gasumi: a soft horizontal band in flat bokashi steps, drifting slowly sideways (held under reduced motion)
     float v = q.y * 0.5 + 0.5;
     float body = smoothstep(0.0, 0.45, v) * (1.0 - smoothstep(0.55, 1.0, v)) * (1.0 - smoothstep(0.5, 1.0, abs(q.x)));
@@ -316,6 +413,8 @@ export interface KigoFrame {
   wind: number;
   windTo: readonly [number, number];
   season: KigoSeason | null;
+  /** the season service's dominant season is winter (`season === "winter"`); absent: kigoWinter on the weights */
+  winter?: boolean | undefined;
   /** stale fog 0..1 and the storm deck 0..1 (the kasumi thins under either) */
   fog: number;
   storm: number;
@@ -423,10 +522,13 @@ export class KigoDrift {
     const mistA = cards ? kasumiAlpha(night, f.atlasMix, f.fog, f.storm) : 0;
     if (mistA > 0.002) this.mistTone(night, u.uMist!.value as THREE.Color);
     // the season's particles: only through the strict gate (a current CALM reading, no fog, motion allowed)
-    const want = kigoCounts(f.tier, f.calm ? kigoWeights(f.season, night, f.wind) : NONE, cards);
+    // winter (dominant) draws none, and clears every slot the frame it begins (no petal lives its life out into it)
+    const winter = f.winter ?? kigoWinter(f.season);
+    const open = f.calm && !winter;
+    const want = kigoCounts(f.tier, open ? kigoWeights(f.season, night, f.wind, false) : NONE, cards);
     const room = Math.max(0, budget - cards), leafEnd = want.petal + want.leaf, flyEnd = leafEnd + want.firefly;
     for (let j = 0; j < CAP; j++) {
-      if (!f.calm || j >= room) { this.kind[j] = OFF; continue; }
+      if (!open || j >= room) { this.kind[j] = OFF; continue; }
       const desired = j < want.petal ? KIGO_KIND.petal : j < leafEnd ? KIGO_KIND.leaf : j < flyEnd ? KIGO_KIND.firefly : OFF;
       if (this.kind[j] === OFF) { if (desired !== OFF) this.spawn(j, desired, f); }
       else {
@@ -444,7 +546,12 @@ export class KigoDrift {
       for (let c = 0; c < cards; c++, n++) {
         const m = this.sites.mist[c]!, o = n * 4;
         P[o] = m.x; P[o + 1] = m.y; P[o + 2] = m.z; P[o + 3] = m.hw;
-        K[o] = KIGO_KIND.kasumi; K[o + 1] = c * 0.37; K[o + 2] = mistA; K[o + 3] = m.hh;
+        if (m.axis) {
+          // the arch card: laid along its span (the heading in turns), at half the cards' alpha
+          const turns = Math.atan2(m.axis[1], m.axis[0]) / (2 * Math.PI);
+          K[o] = KIGO_KASUMI_ARCH; K[o + 1] = turns - Math.floor(turns); K[o + 2] = archMistAlpha(mistA);
+        } else { K[o] = KIGO_KIND.kasumi; K[o + 1] = c * 0.37; K[o + 2] = mistA; }
+        K[o + 3] = m.hh;
         L.kasumi++;
       }
     }
@@ -455,7 +562,7 @@ export class KigoDrift {
       let a = smooth(0, 0.8, t) * (1 - smooth(life - 1, life, t));
       if (k === KIGO_KIND.firefly) {
         const [p0, p1] = KIGO_FIREFLY.periodS;
-        a *= fireflyBreath(this.time, p0 + (p1 - p0) * s, s);
+        a *= fireflyBreath(this.time, p0 + (p1 - p0) * s, fireflyPhase(j, s));
         L.firefly++;
       } else if (k === KIGO_KIND.petal) L.petal++; else L.leaf++;
       P[o] = this.px[j]; P[o + 1] = this.py[j]; P[o + 2] = this.pz[j];

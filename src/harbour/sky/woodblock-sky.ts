@@ -32,8 +32,8 @@
  *  - four receding craggy *shakkei* ranges round the whole horizon (sunlit parchment far range carrying the asymmetric
  *    twin sanctuary peak — never a cone — then pale celadon, misty violet-slate and deep Prussian-indigo coastal
  *    ridges), each with a sunlit ridgeline at low sun and a valley-mist bokashi that dissolves its foot into the ONE
- *    horizon haze (woodblockGlobals.uWbHorizonHaze: the sea's far fade and the fog read the same pigment);
- *  - a few distant harbour seabirds gliding by day near the horizon.
+ *    horizon haze (woodblockGlobals.uWbHorizonHaze: the sea's far fade and the fog read the same pigment).
+ * It paints NO seabirds: every bird in the sky is the life layer's one gull draw (<= 6 at once, W3-01 M10).
  *
  * WoodblockStormVeil / WoodblockStarBand (camera-card overlays) are retained only as GLSL contracts; the runtime no
  * longer creates them: everything they printed is painted natively and seamlessly by the dome.
@@ -259,8 +259,11 @@ export const STAR_RUNG = 0.2;
  * indigo earthshine (strongest on a thin crescent), never the opaque grey disc the old `+ 0.028 × moon` printed.
  */
 export const EARTHSHINE = { tint: "#2a3a5e", keep: 0.97, base: 0.006, crescent: 0.012 } as const;
-/** Distant harbour seabirds: the flock's world azimuth (rad, east of the saddle), base elevation (rad), half span (rad). */
-export const SEABIRDS = { az: 0.34, el: 0.046, span: 0.0036, count: 4 } as const;
+/**
+ * Phase 3 retired the dome's painted horizon seabirds: the life layer's Gulls draw owns the sky's one bird budget
+ * (<= 6 at once, the geese included), so the dome adds none on any tier.
+ */
+export const SEABIRDS = { count: 0 } as const;
 
 const LUMA_REC709 = [0.2126, 0.7152, 0.0722] as const;
 /** Linear luminance of an sRGB hex. */
@@ -1004,23 +1007,7 @@ ${WASHES.map((w, i) => `  dists[${i}] = ${f(w.dist)}; hs[${i}] = ${f(w.h)}; amps
     float ridgeAlpha = m * taper * (1.0 - 0.52 * uWeather.x) * horizonK;
     col = mix(col, c, ridgeAlpha);
   }
-  // a few distant harbour seabirds gliding near the horizon by day (gone at night, in a storm and toward the Atlas)
-  float birdK = day * (1.0 - smoothstep(0.08, 0.35, storm)) * (1.0 - smoothstep(0.55, 0.85, uCloud.x)) * horizonK;
-  float bda = wrapA(az - ${f(SEABIRDS.az)});
-  if (birdK > 0.001 && abs(bda) < 0.06 && el > 0.0 && el < 0.11) {
-    float ink = 0.0;
-    for (int i = 0; i < ${SEABIRDS.count}; i++) {
-      float fi = float(i);
-      vec2 o = vec2(0.016 * sin(fi * 2.4 + 0.7) + 0.004 * sin(uTime * 0.05 + fi), 0.009 * fract(fi * 0.618 + 0.21) + 0.0015 * sin(uTime * 0.13 + fi * 1.9));
-      vec2 p = vec2(bda, el - ${f(SEABIRDS.el)}) - o;
-      float s = ${f(SEABIRDS.span)} * (0.75 + 0.25 * fract(fi * 0.43 + 0.1));
-      float ax = abs(p.x) / s;
-      // a gull's shallow M: the wings lift from the body, then droop toward the tips, breathing slowly as it glides
-      float wing = s * (0.95 * ax - (0.75 + 0.18 * sin(uTime * 0.9 + fi * 2.1)) * ax * ax);
-      ink = max(ink, (1.0 - smoothstep(0.45 * pxDir, 1.15 * pxDir, abs(p.y - wing))) * step(ax, 1.0));
-    }
-    col = mix(col, mix(uInkShadow, hor, 0.38), ink * birdK * 0.85);
-  }
+  // (no painted seabirds: the sky's birds are the life layer's one gull draw, <= 6 at once on every tier, W3-01 M10)
   // lightning (Decision #8: ONE synchronized strike): no painted fissure here — the weather's branching mesh bolt is
   // the only bolt; the dome lights the cloud sheet along the strike's azimuth on the same flash envelope
   if (uWeather.z > 0.001) {
