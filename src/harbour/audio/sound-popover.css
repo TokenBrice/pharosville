@@ -1,10 +1,11 @@
-.hb-sound-wrap > .hb-sound-popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 3; width: 252px; max-height: min(460px, calc(100vh - 96px)); overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 4px; padding: 6px; font-size: var(--fs-note); color: var(--ink-2); }
-.hb-instruments .hb-sound-popover{top:auto;bottom:calc(100% + 10px);right:-4px}
+.hb-sound-wrap > .hb-sound-popover { max-height: min(460px, calc(100vh - 96px)); overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 4px; padding: 6px; font-size: var(--fs-note); color: var(--ink-2); }
 .hb-sound-popover :focus-visible{outline-offset:-1px}
 .hb-sound-popover :is(button,summary):hover{background:var(--wash-2);color:var(--ink)}
-.hb-sound-popover :is(button,summary){display:block;padding:5px 7px;border-radius:var(--r-ctl);text-align:left}
+.hb-sound-popover :is(button,summary){padding:5px 7px;border-radius:var(--r-ctl);text-align:left}
+.hb-sound-popover button{display:block}
+.hb-sound-popover summary{display:list-item;cursor:pointer}
 .hb-sound-popover [aria-checked=true]{color:var(--ink)}
-.hb-sound-now { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; font-size: var(--fs-cap); }
+.hb-sound-now { margin: 0; padding: 0 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; font-size: var(--fs-cap); }
 .hb-sound-state{margin:0;padding:2px 6px 0}
 .hb-sound-retry{color:var(--ink)}
 .hb-sound-radios,.hb-sound-fold{display:grid;gap:1px}

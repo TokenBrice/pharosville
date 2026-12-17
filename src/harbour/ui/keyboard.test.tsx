@@ -26,6 +26,7 @@ it("leaves consumed/composite/editable navigation alone and always releases held
   expect(pan).not.toHaveBeenCalled(); expect(home).not.toHaveBeenCalled();
   fireEvent.keyDown(offRadio, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Sound options" }));
   fireEvent.keyDown(window, { key: "?" });
   fireEvent.click(screen.getByRole("checkbox", { name: "Character shortcuts" }));
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
@@ -55,6 +56,26 @@ it("maps M to the sound toggle on range and checkbox controls but never in text 
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   fireEvent.keyDown(window, { key: "m" }); expect(toggle).toHaveBeenCalledTimes(3);
   expect(localStorage.getItem(SHORTCUTS_KEY)).toBe("false");
+  await act(async () => {});
+});
+it("closes the sound popover on Escape from the caret without reaching the window handler, and leaves Escape alone while closed", async () => {
+  setup();
+  const windowKey = vi.fn();
+  window.addEventListener("keydown", windowKey);
+  try {
+    const caret = screen.getByRole("button", { name: "Sound options" });
+    fireEvent.keyDown(caret, { key: "Escape" });
+    expect(windowKey).toHaveBeenCalledTimes(1);
+    windowKey.mockClear();
+    fireEvent.click(caret);
+    await screen.findByRole("radio", { name: "Off" });
+    fireEvent.keyDown(caret, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Sound" })).toBeNull();
+    expect(document.activeElement).toBe(caret);
+    expect(windowKey).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", windowKey);
+  }
   await act(async () => {});
 });
 it("reloads the preference and falls back safely when storage is denied", () => {
