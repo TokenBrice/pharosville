@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../world/aerial";
 import { woodblockSolid } from "../world/materials";
-import { WB_INK_GLSL } from "../world/shaders/woodblock";
+import { WB_INK_GLSL, WB_SCARLET_GUARD_GLSL, woodblockGlobals } from "../world/shaders/woodblock";
 import type { EmblemAtlas } from "./emblems";
 import { linear, mineralPigment } from "./livery";
 import { PRINT_FULL_PX, PRINT_INK_SAT, PRINT_SOFT_PX } from "./shaders/print";
@@ -105,8 +105,21 @@ export const WB_FLAG_INK = 0.6;
 /** The v3 flags' woodblock object name (woodblockSolid hashes its object id from it). */
 export const WB_FLAG_OBJECT = "fleet-house-flags";
 
-/** v3 only: the ink attachment and ONE ink writer (both the streamer's early exit and the flags' end call it). */
+/**
+ * v3 only: the ink attachment and ONE ink writer (both the streamer's early exit and the flags' end call it), and the
+ * One Scarlet guard on the post-lighting cloth (P2-v2 19b: an orange house flag under golden dusk light printed in the
+ * alarm band): the shared wbScarletGuard on the display RGB (× exposure, normalised so a highlight keeps its scale, as
+ * the hulls do), then back ÷ exposure. Every flag and streamer but the distress chequer, whose scarlet is the signal.
+ */
 const WB_FLAG_INK_PARS = /* glsl */ `
+uniform float uWbExposure;
+${WB_SCARLET_GUARD_GLSL}
+vec3 hbFlagGuard(vec3 c) {
+  float e = max(uWbExposure, 1e-3);
+  vec3 d = c * e;
+  float k = max(max(d.r, max(d.g, d.b)), 1.0);
+  return wbScarletGuard(d / k) * k / e;
+}
 #ifdef HB_WB_INK_OUT
 layout(location = 1) out highp vec4 gInk;
 uniform vec2 uHbWbInk;
@@ -130,8 +143,8 @@ export function houseFlagFragment(opts: HouseFlagOptions = {}): string {
   return FRAG.replace(DISTRESS_RED_GLSL, `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`)
     .replace(RESERVE_BARS_GLSL, glslLinear(WB_RESERVE_ENSIGN.bars))
     .replace(CLOTH_DECL, `${CLOTH_DECL}\n${WB_FLAG_INK_PARS}`)
-    .replace(STREAMER_OUT, "    gl_FragColor = vec4(c, 1.0);\n    hbWbFlagInk(fN, 1.0);\n    return;")
-    .replace(FLAG_OUT, "  gl_FragColor = vec4(c, 1.0);\n  hbWbFlagInk(fN, 0.0);\n}");
+    .replace(STREAMER_OUT, "    gl_FragColor = vec4(hbFlagGuard(c), 1.0);\n    hbWbFlagInk(fN, 1.0);\n    return;")
+    .replace(FLAG_OUT, "  gl_FragColor = vec4(isDistress ? c : hbFlagGuard(c), 1.0);\n  hbWbFlagInk(fN, 0.0);\n}");
 }
 
 const FRAG = /* glsl */ `
@@ -307,6 +320,7 @@ export class HouseFlags {
         uFleetScreen: screen, uEmblemLetters: { value: atlas.letterSlot ?? 1e9 },
         ...aerialUniforms, uAerialDensity: u.uFogDensity ?? { value: 0 }, uAerialHaze: u.uHaze ?? { value: new THREE.Color() },
         uHorizon: u.uHorizon ?? { value: new THREE.Color() },
+        ...(this.woodblock ? { uWbExposure: woodblockGlobals.uWbExposure } : {}),
       },
       vertexShader: VERT, fragmentShader: houseFlagFragment(opts), side: THREE.DoubleSide,
     });

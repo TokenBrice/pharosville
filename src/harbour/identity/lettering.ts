@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import type { OceanService } from "../ocean/ocean-system";
 import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import { labelFootprint, layoutLabel, type LabelSpec } from "./labels";
 import type { ChartFont } from "./types";
 
@@ -126,6 +127,48 @@ void main() {
 #endif
 }`;
 
+/**
+ * VIS-CART-02 *shiro-nuki* (v3): on the dark sea block the printer reserves the names, so by day and dusk they print as
+ * washi `paper` cut from the sea at `dayDens` inside a crisp sumi-indigo `keyline` (the halo pass, ~1 px past the glyph
+ * edge), and after sunset cool to a muted moon parchment held under Law 4: `nightCap` × uWbLadderRef display Y.
+ */
+export const SHIRO_NUKI = { paper: "#f3ead4", moon: "#c8d0dc", keyline: "#0f2436", dayDens: 0.66, nightDens: 0.42, keyA: 0.85, nightCap: 0.21 } as const;
+const f3 = (v: number) => v.toFixed(3);
+
+/** v3 lettering: *shiro-nuki* (atlas fetch and derivatives hoisted above every branch and discard: uniform control flow). */
+export const FRAG_SHIRO = /* glsl */ `
+uniform sampler2D uAtlas;
+uniform float uNight, uCamDist, uHalo, uWbLadderRef, uWbExposure;
+uniform vec3 uCameraPos, uInkDay, uInkNight, uHaloCol, uSunDir;
+varying vec2 vUv;
+varying float vA, vRule, vCoast;
+varying vec3 vWorld;
+void main() {
+  float d = texture2D(uAtlas, vUv).r;
+  float fd = fwidth(d), w = max(fd * 0.75, 0.012), wy = fwidth(vUv.y) * 2.0 + 1e-4;
+  if (vA < 0.004) discard;
+  float th = 0.45 - 0.07 * smoothstep(450.0, 1000.0, uCamDist);
+  // the paper cut and, round it, the sumi keyline (~1 px past the edge; a rule: its inner half on its whole width)
+  float kw = th - clamp(1.1 * fd, 0.06, 0.3), a = smoothstep(th - w, th + w, d), key = smoothstep(kw - w, kw + w, d);
+  if (vRule > 0.5) {
+    float across = abs(vUv.y - 0.5) * 2.0, thin = clamp(0.5 / wy, 0.25, 1.0) * smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
+    a = (1.0 - smoothstep(0.55 - wy, 0.55 + wy, across)) * thin;
+    key = (1.0 - smoothstep(1.0 - wy, 1.0 + wy, across)) * thin;
+  }
+  float fade = smoothstep(1.5, 7.0, vCoast) * (1.0 - smoothstep(1500.0, 2300.0, length(vWorld.xz - uCameraPos.xz))) * vA;
+  float silver = smoothstep(0.5, 0.65, uNight);
+#ifdef HALO_PASS
+  gl_FragColor = vec4(uHaloCol / max(uWbExposure, 1e-3), key * uHalo * mix(1.0, 0.5, silver) * fade);
+#else
+  float grain = 0.91 + 0.09 * sin(vWorld.x * 0.9 + sin(vWorld.z * 0.7) * 2.0);
+  float golden = (1.0 - smoothstep(0.06, 0.36, uSunDir.y)) * smoothstep(-0.02, 0.04, uSunDir.y) * (1.0 - silver);
+  float dens = mix(${f3(SHIRO_NUKI.dayDens)}, ${f3(SHIRO_NUKI.nightDens)}, silver) * grain * (1.0 + 0.20 * golden);
+  // noon washi cools through the evening to the moon parchment, at night held under ${SHIRO_NUKI.nightCap} x uWbLadderRef (Law 4)
+  vec3 moon = uInkNight * min(1.0, ${f3(SHIRO_NUKI.nightCap)} * uWbLadderRef / max(dot(uInkNight, vec3(0.2126, 0.7152, 0.0722)), 1e-3));
+  gl_FragColor = vec4(mix(uInkDay, moon, smoothstep(0.0, 0.65, uNight)) / max(uWbExposure, 1e-3), min(1.0, a * dens * fade));
+#endif
+}`;
+
 export class ChartLettering {
   /** Halo pass + ink pass (same geometry). */
   readonly mesh = new THREE.Group();
@@ -196,7 +239,7 @@ export class ChartLettering {
     atlas.needsUpdate = true;
     const sh = ocean?.shared;
     this.mat = new THREE.ShaderMaterial({
-      vertexShader: night ? VERT_NIGHT_INK : VERT, fragmentShader: FRAG,
+      vertexShader: night ? VERT_NIGHT_INK : VERT, fragmentShader: night ? FRAG_SHIRO : FRAG,
       uniforms: {
         uTime: sh?.uTime ?? { value: 0 },
         uSea: sh?.uSea ?? { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -211,11 +254,12 @@ export class ChartLettering {
         uNight: u.uNight,
         uCameraPos: u.uCameraPos,
         uSunDir: u.uSunDir,
-        uInkDay: { value: new THREE.Color("#193B40") },
-        uInkNight: { value: new THREE.Color("#B8C5D4") },
-        uHaloCol: { value: new THREE.Color("#DDD8C8") },
-        // a faint knock-out: on the deeper day sea a stronger wash reads as a pale rim round the print
-        uHalo: { value: 0.04 },
+        uInkDay: { value: new THREE.Color(night ? SHIRO_NUKI.paper : "#193B40") },
+        uInkNight: { value: new THREE.Color(night ? SHIRO_NUKI.moon : "#B8C5D4") },
+        uHaloCol: { value: new THREE.Color(night ? SHIRO_NUKI.keyline : "#DDD8C8") },
+        // v2: a faint knock-out (on the deeper day sea a stronger wash reads as a pale rim round the print); v3: the keyline
+        uHalo: { value: night ? SHIRO_NUKI.keyA : 0.04 },
+        uWbLadderRef: woodblockGlobals.uWbLadderRef, uWbExposure: woodblockGlobals.uWbExposure,
       },
       transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,

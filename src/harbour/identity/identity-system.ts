@@ -8,7 +8,7 @@ import type { OceanService } from "../ocean/ocean-system";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { runIdleSteps } from "../engine/idle-steps";
 import { CrestFlags } from "./crest-flags";
-import { labelSpecs, lineWidth, placeLabelSteps, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
+import { labelSpecs, lineWidth, placeLabelSteps, zoneCrowd, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import { ChartLettering } from "./lettering";
 import { OfficeDresser, officePlots } from "./offices";
 import { markSites, PierMarks, type MarkPier } from "./pier-marks";
@@ -412,12 +412,8 @@ export class IdentitySystem implements WorldSystem {
     ];
     const pharos = (layout as { pharos?: { position: [number, number, number] } }).pharos?.position;
     const heightAt = ground ? yield* sightGridSteps(ground, tall, pharos) : undefined;
-    // anchored hulls, buoys and reef rocks of the sea zones (layout.zones.*: slots/buoys [x, y, z], rocks [x, z, r])
-    const crowd: FitObstacle[] = [];
-    for (const zv of Object.values((layout as { zones?: Record<string, Record<string, unknown>> }).zones ?? {})) {
-      for (const key of ["slots", "buoys"]) for (const q of (Array.isArray(zv[key]) ? zv[key] : []) as number[][]) if (q.length >= 3) crowd.push({ a: [q[0], q[2]], b: [q[0], q[2]], halfWidth: 6 });
-      for (const q of (Array.isArray(zv.rocks) ? zv.rocks : []) as number[][]) if (q.length >= 3) crowd.push({ a: [q[0], q[1]], b: [q[0], q[1]], halfWidth: q[2] + 1 });
-    }
+    // anchored hulls, buoys and reef rocks of the sea zones, the Far Ports' 16 anchored rows among them (zoneCrowd)
+    const crowd = zoneCrowd((layout as { zones?: Record<string, unknown> }).zones);
     const zoneById = new Map(zones.map((z) => [z.id, z]));
     const specs = labelSpecs(zones).map((s) => {
       const z = zoneById.get(s.id);

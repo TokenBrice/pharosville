@@ -60,6 +60,22 @@ describe("steering from the instruments", () => {
     await act(async () => {});
   });
 
+  it("engraves the rose's degree steps and the astrolabe's hours as hairlines inside aria-hidden art", async () => {
+    const { instruments } = setup();
+    const rose = within(instruments).getByRole("button", { name: "Compass: return to North" });
+    expect(rose.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
+    const [fine, cardinal] = Array.from(rose.querySelectorAll<SVGPathElement>(".hb-compass-card > path.hb-compass-ticks"));
+    // 10° hairlines, longer every 30°, the cardinals (and intercardinals) keeping their own heavier ticks
+    expect(fine.getAttribute("d")!.match(/M/g)).toHaveLength(32);
+    expect(fine.style.strokeWidth).toBe("0.35");
+    expect(cardinal.getAttribute("d")).toContain("M0-16.5v2.6");
+    const astro = within(instruments).getByRole("button", { name: "Light preview" });
+    const hours = astro.querySelector<SVGPathElement>("path.hb-astro-ring")!;
+    expect(hours.getAttribute("d")!.match(/M/g)).toHaveLength(24);
+    expect(hours.style.strokeWidth).toBe("0.35");
+    await act(async () => {});
+  });
+
   it("dragging the vernier ends the Watch tour but keeps the Follow", async () => {
     const { instruments } = setup();
     act(() => f.store.set({ follow: "usdt" }));

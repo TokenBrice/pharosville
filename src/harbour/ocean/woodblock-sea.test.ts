@@ -25,7 +25,7 @@ import {
   oneHorizonHaze, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG, PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M,
   WB_COVE_GLINT, WB_CREST_CLAW_M, WB_CREST_CLAWS, WB_CREST_DAY_CAP, WB_CREST_DENSITY, WB_CREST_NIGHT, WB_CREST_NIGHT_CAP, WB_GLINT_REACH_M,
   WB_MOON_PATH, WB_NIGHT_REFLECTION_CAP, WB_ONE_HORIZON, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM, WB_SHORE_REACH_M,
-  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush,
+  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush, WB_DUSK_MA, duskMaWeight,
   WB_KOI_HOLE_INSET, WB_WAKE_DAY_LIN, WB_WAKE_NIGHT_LIN,
 } from "./shaders/surface";
 import { WB_WAKE_INK } from "./wake";
@@ -428,6 +428,42 @@ describe("woodblock sea: quiet ma far out on a calm sea", () => {
     for (const token of SEASON) expect(head).not.toContain(token);
     // the quiet-ma patches themselves are untouched (density follows the sea alone)
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("wbCarve *= wbOpen;");
+  });
+});
+
+describe("woodblock sea: dusk ma (P2-v2 real-GPU, quiet tiles 28.3 % → the 35 % aim)", () => {
+  const calm = SEA_STATES[0].amp, lowSun = 0.05, noonSun = 0.8;
+  it("broadens the mid/far dusk gouges and calm glint on a calm sea only, never near, at noon, at night, rough or stormy", () => {
+    expect(WB_DUSK_MA.near).toBeGreaterThanOrEqual(180);
+    expect(WB_DUSK_MA.hush).toBeLessThanOrEqual(0.5);   // a softening, not a blank: the strokes still print
+    expect(WB_DUSK_MA.glint).toBeLessThanOrEqual(0.5);
+    for (const d of [0, 100, WB_DUSK_MA.near]) expect(duskMaWeight(d, calm, lowSun, 0)).toBe(0);          // near sea intact
+    expect(duskMaWeight(WB_DUSK_MA.far, calm, lowSun, 0)).toBe(1);
+    expect(duskMaWeight(600, calm, noonSun, 0)).toBe(0);                                                // noon untouched
+    expect(duskMaWeight(600, calm, lowSun, 1)).toBe(0);                                                 // night untouched
+    for (const st of [2, 3]) expect(duskMaWeight(600, SEA_STATES[st].amp, lowSun, 0)).toBe(0);          // rough seas keep all
+    expect(duskMaWeight(600, calm, lowSun, 0, 1)).toBe(0);                                              // storms keep all
+    let prev = 0;
+    for (let d = 0; d <= 800; d += 5) {
+      const w = duskMaWeight(d, calm, lowSun, 0);
+      expect(w).toBeGreaterThanOrEqual(prev);
+      expect(w - prev).toBeLessThan(0.03);   // smooth: no visible ring on the water
+      prev = w;
+    }
+    // with the far calm hush, the distant dusk gouges still print (no blank band), the near ones untouched
+    expect(swellFarHush(800, calm) * (1 - WB_DUSK_MA.hush * duskMaWeight(800, calm, lowSun, 0))).toBeGreaterThan(0.05);
+  });
+
+  it("is the shader's law: the gouge contrast and the glint column only, the gold path and season untouched", () => {
+    const head = slice(OCEAN_SURFACE_WOODBLOCK, "float wbDuskMa", "col *= 1.0 - 0.3 * min(wbCarve.x, 1.0) * wbStrokeK;");
+    expect(head).toContain("(1.0 - smoothstep(0.10, 0.36, uSunDir.y)) * (1.0 - uNight)");
+    expect(head).toContain(`smoothstep(${WB_DUSK_MA.near.toFixed(1)}, ${WB_DUSK_MA.far.toFixed(1)}, d)`);
+    expect(head).toContain("* (1.0 - storm)");
+    expect(head).toContain(`float wbStrokeK = wbFarMa * (1.0 - ${WB_DUSK_MA.hush.toFixed(3)} * wbDuskMa)`);
+    for (const token of SEASON) expect(head).not.toContain(token);
+    expect(slice(OCEAN_SURFACE_WOODBLOCK, "vec3 glint = uGlintCol", "float atlasGlare")).toContain(`* (1.0 - ${WB_DUSK_MA.glint.toFixed(3)} * wbDuskMa)`);
+    expect(slice(OCEAN_SURFACE_WOODBLOCK, "float atlasGlare", "#ifndef HB_LITE")).not.toContain("wbDuskMa");
+    expect(OCEAN_SURFACE).not.toContain("wbDuskMa");
   });
 });
 
