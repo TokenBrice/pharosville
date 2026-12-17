@@ -864,7 +864,7 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
   it("opens the 4-band ramp: Prussian core, warm apricot dusk sun plane, stronger gold rim — all outside One Scarlet", () => {
     expect(WOODBLOCK_MOODS.dusk.inkShadow).toBe("#092032");
     expect(WOODBLOCK_MOODS.dusk.coolShadow).toBe("#1e324a");
-    expect(WOODBLOCK_MOODS.dusk.sunPlaneTint).toBe("#f5c17d");
+    expect(WOODBLOCK_MOODS.dusk.sunPlaneTint).toBe("#f5c77d");
     expect(WOODBLOCK_MOODS.dusk.paperHighlight).toBe("#ffe7ab");
     expect(WOODBLOCK_MOODS.noon.sunPlaneTint).toBe("#faf0d7");
     expect(WB_RAMP.rim).toBe(0.48);
