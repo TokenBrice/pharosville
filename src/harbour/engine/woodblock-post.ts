@@ -80,7 +80,9 @@ export function woodblockSoftclipRgb(c: readonly [number, number, number], knee 
 
 /**
  * P1-12 analytical beacon model behind WB_FINISHED_BEACON: the PSI lens core `#FFE0A8` (LENS_STEADY) at an exposed
- * linear max channel of `m` (the scene core × the night exposure + the ADD bloom over it), through wbSoftclip3.
+ * linear max channel of `m`, through wbSoftclip3. The Pharos glass prints that core after its 0.60 B housing clamp at
+ * exactly `m` (lighthouse-system PHAROS_CORE: it writes col ÷ uWbExposure and the composite multiplies it back); the ADD
+ * bloom only lifts it, and the D1=B rolloff holds the finished Y in [0.853, 0.876] for every m >= 2.6.
  */
 export const WB_BEACON_CORE = { hex: "#FFE0A8", m: 2.6 } as const;
 

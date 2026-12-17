@@ -5,7 +5,10 @@ import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import { TIERS, type QualityService, type QualitySettings } from "../engine/quality";
 import { BEAM_FRAG, BeamSystem, beamPassActive, HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, heliographPulse, SHIMMER_RANGE_M, shimmerAmount } from "./beam-system";
-import { BEAM_FRAG_WOODBLOCK } from "./shaders/shaft";
+import { BEAM_FRAG_WOODBLOCK, SHAFT_BOUND_FADE, SHAFT_RUNG, SHAFT_SKY_BLEND } from "./shaders/shaft";
+import { woodblockGlobals } from "../world/shaders/woodblock";
+import { woodblockSoftclipRgb } from "../engine/woodblock-post";
+import { NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import {
   emberStrength, EMBER_FRAG_WOODBLOCK, EMBER_VERT_WOODBLOCK, PharosFire, PLUME_FRAG_WOODBLOCK, PLUME_VERT_WOODBLOCK, WB_EMBER, WB_EMBER_CAP, WB_EMBER_COUNT,
   WB_PUFFS, WB_SMOKE,
@@ -359,5 +362,63 @@ describe("v3 curling smoke and night embers", () => {
     expect((plume(v3).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(WB_PUFFS);
     expect((plume(v2).geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(40);
     v2.dispose(); v3.dispose();
+  });
+});
+
+describe("v3 shaft: soft bound edge, one-horizon sky blend and the 0.92 B rung (Phase 1 remediation)", () => {
+  it("fades the accumulated shaft to zero over [0.8, 1] × boundR (early-out kept) on v3; v2 is untouched", () => {
+    expect(SHAFT_BOUND_FADE).toBe(0.8);
+    expect(BEAM_FRAG_WOODBLOCK).toContain("return acc * viewK * (1.0 - smoothstep(0.80 * boundR, boundR, dist));");
+    expect(BEAM_FRAG_WOODBLOCK).toContain("if (dist > boundR) return vec2(0.0);");
+    expect(BEAM_FRAG).toContain("  return acc * viewK;");
+    // continuous at the early-out: the fade reaches exactly 0 at dist = boundR
+    const fade = (u: number) => 1 - THREE.MathUtils.smoothstep(u, SHAFT_BOUND_FADE, 1);
+    expect(fade(1)).toBe(0);
+    expect(fade(SHAFT_BOUND_FADE)).toBe(1);
+  });
+
+  it("thins the shaft over the sky against the woodblock horizon pigment (÷ exposure), eased in over the far sea", () => {
+    expect(BEAM_FRAG_WOODBLOCK).toContain("float sky = max(dot(uWbHorizonHaze, vec3(0.2126, 0.7152, 0.0722)) / max(uWbExposure, 1e-3), 1e-3);");
+    expect(BEAM_FRAG_WOODBLOCK).toContain(`smoothstep(${SHAFT_SKY_BLEND.toFixed(2)} * uSkyT, uSkyT, tMax)`);
+    expect(BEAM_FRAG_WOODBLOCK).not.toContain("if (tMax > uSkyT)");
+    expect(BEAM_FRAG).toContain("if (tMax > uSkyT)");
+    expect(BEAM_FRAG).not.toContain("uWbHorizonHaze");
+  });
+
+  it("caps the finished shaft on its 0.92 B rung (<= 0.78 Y, under the bloom threshold) and never adds over a brighter pixel", () => {
+    expect(SHAFT_RUNG).toBe(NIGHT_LUMINANCE_LADDER.beamShaft);
+    expect(BEAM_FRAG_WOODBLOCK).toContain("float shaftRoom = max(0.92 * uWbLadderRef / max(uWbExposure, 1e-3) - dot(inputColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0);");
+    expect(BEAM_FRAG).not.toContain("shaftRoom");
+    // CPU twin of the cap through the composite's exposure and the woodblock softclip
+    const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+    const cap = SHAFT_RUNG * WB_FINISHED_BEACON;
+    expect(cap).toBeLessThanOrEqual(0.782);
+    for (const E of [0.7, 1, 1.34, 2]) {
+      for (const bg of [[0, 0, 0], [0.05, 0.04, 0.03], [0.3, 0.2, 0.1], [2, 1.5, 0.8]]) {
+        for (const shaft of [[0.2, 0.12, 0.04], [1.5, 1.2, 0.8], [6, 4.5, 3]]) {
+          const room = Math.max(cap / E - Y(bg), 0);
+          const k = Math.min(1, room / Math.max(Y(shaft), 1e-6));
+          const out = bg.map((v, i) => (v + shaft[i]! * k) * E) as [number, number, number];
+          const finished = Y(woodblockSoftclipRgb(out));
+          expect(finished).toBeLessThanOrEqual(Math.max(cap, Y(bg.map((v) => v * E))) + 1e-9);
+          if (Y(bg) * E >= cap) expect(k).toBe(0);
+        }
+      }
+    }
+  });
+
+  it("binds the woodblock exposure, ladder and horizon globals to the v3 shaft only", async () => {
+    vi.stubGlobal("location", { search: "" });
+    try {
+      for (const v3 of [false, true]) {
+        const f = await beamWorld({ night: 1, v3 });
+        const effect = (f.beam as unknown as { effect: { uniforms: Map<string, THREE.IUniform> } }).effect;
+        for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) {
+          if (v3) expect(effect.uniforms.get(k)).toBe(woodblockGlobals[k]);
+          else expect(effect.uniforms.has(k)).toBe(false);
+        }
+        f.beam.dispose(f.ctx);
+      }
+    } finally { vi.unstubAllGlobals(); }
   });
 });

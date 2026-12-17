@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { Effect, EffectAttribute, BlendFunction } from "postprocessing";
+import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 
 export const BEAM_FRAG = /* glsl */ `
 uniform mat4 uCamWorld;
@@ -132,14 +133,64 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   outputColor = vec4(inputColor.rgb + beamCol * a * uIntensity, inputColor.a);
 }`;
 
+/** v3 woodblock shaft patches (each must match exactly once, or the module throws at load). */
+function patchOnce(src: string, from: string, to: string): string {
+  const at = src.indexOf(from);
+  if (at < 0 || src.indexOf(from, at + 1) >= 0) throw new Error(`beam shaft patch failed: ${from.slice(0, 60)}`);
+  return src.slice(0, at) + to + src.slice(at + from.length);
+}
+
+/** The shaft's Law 4 rung (a ratio of the finished beacon B): the PSI lens core (D1=B, ~0.85 Y) always outshines it. */
+export const SHAFT_RUNG = NIGHT_LUMINANCE_LADDER.beamShaft;
+/** v3: the shaft fades out over [0.8, 1] × its bound radius instead of being cut by the early-out sphere. */
+export const SHAFT_BOUND_FADE = 0.8;
+/** v3: the cloud-bank attenuation eases in over [0.75, 1] × uSkyT of view-ray distance (no hard step on the far sea). */
+export const SHAFT_SKY_BLEND = 0.75;
+
 /**
- * v3 woodblock press: smooth radial edge-zeroing on tholosGlow well inside the max(Rn*3.5, 11.0) cutoff sphere so no hard
- * "glass bubble" circular aura edge ever appears behind the Pharos lantern at night or Waterline zoom.
+ * v3 woodblock press:
+ *  - smooth radial edge-zeroing on tholosGlow well inside the max(Rn*3.5, 11.0) cutoff sphere, so no hard "glass bubble"
+ *    circular aura edge ever appears behind the Pharos lantern at night or Waterline zoom;
+ *  - the widening cone (and the storm mist around it) still scatters behind the axis point nearest the ray, so the
+ *    accumulated radiance fades to zero over [SHAFT_BOUND_FADE, 1] × boundR (the early-out stays): no semicircular cliff;
+ *  - the cloud-bank thinning compares the sky with the woodblock sky's own horizon pigment (uWbHorizonHaze ÷ exposure,
+ *    scene-linear: one horizon), eased in over the far sea instead of switching on at uSkyT (a horizontal step);
+ *  - Law 4: the shaft adds at most up to SHAFT_RUNG × B finished luminance (exposed, so ≤ 0.78 Y through the softclip
+ *    and under the 0.90 bloom threshold), never over a brighter pixel: the lens core stays the brightest beacon pixel.
  */
-export const BEAM_FRAG_WOODBLOCK = BEAM_FRAG.replace(
-  "float tholosGlow = exp(-dot(q, q) / 145.0) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.26;",
-  "float tholosR2 = dot(q, q); float tholosGlow = exp(-tholosR2 / 56.0) * (1.0 - smoothstep(28.0, 104.0, tholosR2)) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.22;",
-);
+export const BEAM_FRAG_WOODBLOCK = [
+  [
+    "uniform float R0, TANA;",
+    "uniform float R0, TANA;\nuniform float uWbExposure, uWbLadderRef;\nuniform vec3 uWbHorizonHaze;",
+  ],
+  [
+    "float tholosGlow = exp(-dot(q, q) / 145.0) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.26;",
+    "float tholosR2 = dot(q, q); float tholosGlow = exp(-tholosR2 / 56.0) * (1.0 - smoothstep(28.0, 104.0, tholosR2)) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.22;",
+  ],
+  [
+    "  return acc * viewK;",
+    `  return acc * viewK * (1.0 - smoothstep(${SHAFT_BOUND_FADE.toFixed(2)} * boundR, boundR, dist));`,
+  ],
+  [
+    `  if (tMax > uSkyT) {
+    float sky = max(dot(uSkyRef, vec3(0.2126, 0.7152, 0.0722)), 1e-3);
+    float bg = dot(inputColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    a *= 1.0 - 0.45 * smoothstep(1.4, 3.2, bg / sky);
+  }`,
+    `  {
+    float sky = max(dot(uWbHorizonHaze, vec3(0.2126, 0.7152, 0.0722)) / max(uWbExposure, 1e-3), 1e-3);
+    float bg = dot(inputColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    a *= 1.0 - 0.45 * smoothstep(1.4, 3.2, bg / sky) * smoothstep(${SHAFT_SKY_BLEND.toFixed(2)} * uSkyT, uSkyT, tMax);
+  }`,
+  ],
+  [
+    "  outputColor = vec4(inputColor.rgb + beamCol * a * uIntensity, inputColor.a);",
+    `  vec3 shaftAdd = beamCol * a * uIntensity;
+  float shaftRoom = max(${SHAFT_RUNG.toFixed(2)} * uWbLadderRef / max(uWbExposure, 1e-3) - dot(inputColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+  shaftAdd *= min(1.0, shaftRoom / max(dot(shaftAdd, vec3(0.2126, 0.7152, 0.0722)), 1e-6));
+  outputColor = vec4(inputColor.rgb + shaftAdd, inputColor.a);`,
+  ],
+].reduce((src, [from, to]) => patchOnce(src, from!, to!), BEAM_FRAG);
 
 export class BeamEffect extends Effect {
   constructor(uniforms: Map<string, THREE.Uniform>, woodblock = false) {
