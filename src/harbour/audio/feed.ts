@@ -1,8 +1,13 @@
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2, Vec3 } from "../layout/types";
 import { anniversaryToday, worldToday } from "../model/anniversary";
+import { TITANS } from "../fleet/titans";
 import { FRONT_HERE, FRONT_MIN, targetsForLevel } from "../weather/director";
+import { lampWaveUniforms } from "../lights/lamp-wave";
 import { BREATH_PEAK, NEUTRAL_SEA, type Ambience, type AmbienceInputs } from "./ambience";
+import {
+  buildLampAnchors, LampWaveTracker, type LampAnchor, type LampEvent, type LampWaveParams,
+} from "./lamp-wave";
 
 /**
  * World → sound, loaded lazily with the ambience (none of this is in the main chunk): every 250 ms the
@@ -45,6 +50,27 @@ export interface SimLike {
     readonly count: number; readonly ids?: ReadonlyArray<string>;
     readonly position: Float32Array; readonly heading: Float32Array; readonly speed: Float32Array; readonly phase: Uint8Array;
   };
+}
+
+/** Phase 3A ambience additions, read structurally and optionally until the parallel branch merges. */
+export interface Phase3Ambience {
+  oneThird?(): void;
+  bonsho?(level: number, pan: number): void;
+  anniversary?(level: number, pan: number, afterMaSec?: number): void;
+  lampChime?(freqHz: number, pan: number, vel: number, at?: number): void;
+  civicRipple?(kind: "mint" | "burn", pan: number, level?: number, at?: number): void;
+  hover?(): void;
+  selectShip?(opts: { sizeClass: string; activeDepeg?: boolean; pegCurrent?: boolean; finalRel?: number; scale?: readonly number[] | undefined }): void;
+  panelCue?(kind: string, finalRel?: number): void;
+  cameraGlide?(speed: number): void;
+}
+
+/** Controller callbacks the Feeder can forward (optional: older callers keep the direct ambience path). */
+export interface FeederHooks {
+  onLampNote?(ev: LampEvent): void;
+  onCivicRipple?(kind: "mint" | "burn", pan: number, level: number): void;
+  onRecovery?(): void;
+  onBonsho?(level: number, pan: number): void;
 }
 
 const BAND_LEVEL: Record<string, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
@@ -285,6 +311,8 @@ export function beamBreathPeak(reach: number, lit: boolean, night: number, fog: 
 const wrapPi = (a: number) => a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
 /** The breath foresees a crossing this far (s) ahead: two 4 Hz readings, so one late reading misses none. */
 const BEAM_AHEAD = 0.5;
+/** The music's director is polled this far ahead: `nextBeamAt` exposes crossings inside this lookahead. */
+export const BEAM_LOOKAHEAD_SEC = 1.5;
 /** Stale-data fog at or above this is TRUE staleness (the music's stale veil). */
 export const STALE_FOG = 0.35;
 /** Below this turn across the camera (rad/s) the beam is held (reduced motion): no crossing, no breath. */
@@ -319,6 +347,11 @@ export function frontThunderDue(f: FrontLike | null | undefined): number {
 
 /** The titans' conch: at most one per this many seconds, whatever the dockings. */
 export const CONCH_GAP_SEC = 180;
+/** Wreck Cove's `death` bonshō coalesces to at most one per hour. */
+export const DEATH_BONSHO_GAP_SEC = 3600;
+/** The anniversary bell's *ma*: the silence after which the answer rin/ping lands (s). */
+export const ANNIVERSARY_MA_SEC = 9;
+const ANNIVERSARY_DEATH_GUARD_SEC = 30;
 
 /** The staged-moment kinds the harbour answers by ear (depeg and recovery deliberately none: never alarming). */
 export type MomentCue = "launch-bell" | "cove-bell" | null;
@@ -326,15 +359,16 @@ export function momentCue(kind: string): MomentCue {
   return kind === "launch" ? "launch-bell" : kind === "death" ? "cove-bell" : null;
 }
 
-/** D-5: the conch stays bound to the original four Titans regardless of fleet roster additions. */
-const CONCH_TITANS: ReadonlySet<string> = new Set(["usdt-tether", "usdc-circle", "usde-ethena", "usds-sky"]);
+/** D-5: all ten live Titans sound the conch. */
+export const CONCH_TITANS: ReadonlySet<string> = new Set(Object.keys(TITANS));
 
 /**
- * A titan home at her berth (sim docking of one of the four CONCH_TITANS): the conch sounds unless one sounded in
- * the last CONCH_GAP_SEC, or a staged moment holds the stage (the scheduler's moment is never talked over).
+ * A titan home at her berth (sim docking of one of the ten CONCH_TITANS): the conch sounds unless one sounded in
+ * the last CONCH_GAP_SEC, a staged moment holds the stage (the scheduler's moment is never talked over), or stale
+ * fog owns the voice.
  */
-export function conchDue(id: string, nowSec: number, lastSec: number, staging: boolean): boolean {
-  return CONCH_TITANS.has(id) && !staging && !(nowSec - lastSec < CONCH_GAP_SEC);
+export function conchDue(id: string, nowSec: number, lastSec: number, staging: boolean, fog = 0): boolean {
+  return CONCH_TITANS.has(id) && !staging && fog <= STALE_FOG && !(nowSec - lastSec < CONCH_GAP_SEC);
 }
 
 /** A ship passes the listener within this (m, on the water), under way at least PASS_MIN_SPEED (m/s). */
@@ -383,13 +417,29 @@ export class Feeder {
   private unsubMoment: (() => void) | null = null;
   private unsubSim: (() => void) | null = null;
   private conchAt = -Infinity;
+  /** lamp-wave chimes: tracker, cached anchors and the layout/wave key they were ranked for */
+  private readonly lampWave = new LampWaveTracker();
+  private lampAnchors: readonly LampAnchor[] = [];
+  private lampFor: unknown = null;
+  private lampWaveKey = "";
+  /** camera motion: previous position and wall timestamp for the calm cadence and the glide voice */
+  private prevCam: { x: number; y: number; z: number } | null = null;
+  private prevCamAt = 0;
+  /** the beam crossing exposed to the music inside its 1.5 s lookahead */
+  private nextBeamSec: number | null = null;
+  /** the One Third recovery edge latch: the first reading only seeds it */
+  private prevRecovery: boolean | null = null;
+  /** the last `death` bonshō (wall seconds), coalesced to one per hour */
+  private lastDeathAt = -Infinity;
+  /** the next sparse Mint/Burn ripple (wall seconds) */
+  private nextCivicAt = 0;
   /** each hull's last distance from the listener (passing hulls), its last-seen generation, and the recent passes' times */
   private passD = new Map<string, number>();
   private readonly passGenMap = new Map<string, number>();
   private passGen = 0;
   private passes: number[] = [];
 
-  constructor(private readonly ctx: EngineContext, private readonly amb: Ambience) {}
+  constructor(private readonly ctx: EngineContext, private readonly amb: Ambience, private readonly hooks: FeederHooks = {}) {}
 
   /**
    * World → sound: zoom, wind (DEWS), stale fog, night, and where the sources lie. The listener sits on the
@@ -398,6 +448,18 @@ export class Feeder {
    */
   feed(idleSec: number): Partial<AmbienceInputs> {
     const { ctx, amb } = this;
+    const nowMs = performance.now();
+    const camPos = ctx.rig.camera?.position;
+    let camSpeed = 0;
+    if (camPos) {
+      if (this.prevCam) {
+        const dt = (nowMs - this.prevCamAt) / 1000;
+        if (dt > 1e-4) camSpeed = Math.hypot(camPos.x - this.prevCam.x, camPos.y - this.prevCam.y, camPos.z - this.prevCam.z) / dt;
+      }
+      this.prevCam = { x: camPos.x, y: camPos.y, z: camPos.z };
+      this.prevCamAt = nowMs;
+    }
+    const cameraStill = camSpeed < 2.0;
     const L = ctx.services.get("layout");
     const lo = L?.camera.minDistance ?? 90, hi = L?.camera.maxDistance ?? 1150;
     const zoom = Math.max(0, Math.min(1, (ctx.rig.distance - lo) / (hi - lo)));
@@ -419,7 +481,7 @@ export class Feeder {
     const reduced = !!ctx.services.get("motion")?.reduced;
     // TRUE staleness only (the fog has risen or the truth says stale): data not loaded yet is not "stale"
     const stale = fog >= STALE_FOG || model?.truth?.stablecoins?.state === "stale";
-    const calmPsi = psiLit && !reduced && (psi?.band === "BEDROCK" || psi?.band === "STEADY");
+    const calmPsi = psiLit && !reduced && cameraStill && (psi?.band === "BEDROCK" || psi?.band === "STEADY");
     const inputs: Partial<AmbienceInputs> = {
       zoom: Math.sqrt(zoom), fog, night: ctx.uniforms.uNight.value, hour: ctx.timeOfDay.hour, clock: ctx.timeOfDay.clockHour,
       sea: seaAvailable && sea ? [sea.x, sea.y, sea.z, sea.w] : NEUTRAL_SEA, seaAvailable,
@@ -527,11 +589,40 @@ export class Feeder {
       if (S.reserve) { inputs.reserve = near(Math.hypot(S.reserve[0] - lx, S.reserve[1] - lz), ly, 160); inputs.reservePan = pan(S.reserve[0], S.reserve[1]); }
       const m3 = S.monument.length ? nearest3(S.monument, 140) : null;
       if (m3) { inputs.monument = m3.near; inputs.monumentPan = m3.pan; }
+      // the lamps' dusk/dawn wave and arrival cascade chime softly (decorative, quiet at night)
+      const wave = (ctx.services.get("lights") as { wave?: LampWaveParams } | undefined)?.wave;
+      if (wave) {
+        const key = `${wave.x}|${wave.z}|${wave.footY}|${wave.rMin}|${wave.rMax}|${wave.hTop}|${wave.fromEdge}`;
+        if (this.lampFor !== L || this.lampWaveKey !== key) {
+          this.lampFor = L; this.lampWaveKey = key;
+          this.lampAnchors = buildLampAnchors(L, wave);
+        }
+        const events = this.lampWave.step({
+          nowSec: amb.ac.currentTime,
+          windowGlow: ctx.uniforms.uWindowGlow?.value ?? 0,
+          lampArrive: lampWaveUniforms.uLampArrive.value,
+          wave, reduced: !!inputs.reduced, anchors: this.lampAnchors, panOf: pan,
+        });
+        for (const ev of events) this.lampNote(amb, ev);
+      }
+    }
+    this.civicRipples(inputs, nowMs / 1000);
+    const rec = !!inputs.recovery;
+    if (this.prevRecovery === null) this.prevRecovery = rec;
+    else {
+      if (!this.prevRecovery && rec) {
+        if (this.hooks.onRecovery) this.hooks.onRecovery();
+        else (amb as unknown as Phase3Ambience).oneThird?.();
+      }
+      this.prevRecovery = rec;
+    }
+    if (!inputs.reduced && camSpeed > 28) {
+      (amb as unknown as Phase3Ambience).cameraGlide?.(Math.min(1, (camSpeed - 20) / 140));
     }
     this.beam(amb, inputs);
-    // the foreseen beam crossing (the music's kyu and its Awakening may land on it)
+    // the foreseen beam crossing (the music's kyu and its Awakening may land on it, up to 1.5 s ahead)
     const now = amb.ac.currentTime;
-    inputs.nextBeamAt = Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null;
+    inputs.nextBeamAt = this.nextBeamSec ?? (Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null);
     amb.set(inputs);
     this.last = inputs;
     this.listen();
@@ -569,7 +660,7 @@ export class Feeder {
       this.unsubSim = sim.onEvent((e) => {
         if (e.kind !== "docking") return;
         const t = performance.now() / 1000;
-        if (!conchDue(e.id, t, this.conchAt, !!ctx.services.get("events")?.current)) return;
+        if (!conchDue(e.id, t, this.conchAt, !!ctx.services.get("events")?.current, this.last.fog ?? 0)) return;
         this.conchAt = t;
         const p = this.place(e.x, e.z, 160);
         this.amb.conch(0.45 + 0.4 * p.near, p.pan * 0.7);
@@ -616,8 +707,19 @@ export class Feeder {
   private moment(kind: string, coinId: string | null): void {
     if (this.last.reduced) return;
     const cue = momentCue(kind), I = this.last;
-    if (cue === "cove-bell") this.amb.coveBell(0.45 + 0.4 * (I.cove ?? 0), (I.covePan ?? 0) * 0.6);
-    else if (cue === "launch-bell") {
+    if (cue === "cove-bell") {
+      // a `death` is coalesced to at most one bonshō per hour; weather/DANGER never triggers it
+      const nowWall = performance.now() / 1000;
+      if (nowWall - this.lastDeathAt < DEATH_BONSHO_GAP_SEC) return;
+      this.lastDeathAt = nowWall;
+      const lvl = 0.45 + 0.4 * (I.cove ?? 0), pan = (I.covePan ?? 0) * 0.6;
+      if (this.hooks.onBonsho) this.hooks.onBonsho(lvl, pan);
+      else {
+        const p3 = this.amb as unknown as Phase3Ambience;
+        if (p3.bonsho) p3.bonsho(lvl, pan);
+        else this.amb.coveBell(lvl, pan);
+      }
+    } else if (cue === "launch-bell") {
       const sim = this.ctx.services.get("sim");
       const i = coinId && sim?.indexOf ? sim.indexOf(coinId) : -1, pos = sim?.pose?.position;
       this.amb.launchBell(i >= 0 && pos ? this.place(pos[i * 3], pos[i * 3 + 2], 160).pan * 0.6 : (I.shipPan ?? 0) * 0.6);
@@ -643,6 +745,7 @@ export class Feeder {
   /** A dead coin's anniversary today (the panel's "anniversary today"): the cove's bell, once per visit. */
   private knell(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
     if (this.rang) return;
+    const nowWall = performance.now() / 1000;
     const toro = this.ctx.services.get("life")?.toro;
     if (toro) {
       // wait for the visuals' first model read, then stay armed while the lanterns are dark: a later count bump rings
@@ -650,10 +753,11 @@ export class Feeder {
       if (toro.count <= 0) { this.lastToroClock = toro.clock; return; }
       // after a dark checked read, only a newer clock (a fresh recheck) may bring the lanterns
       if (toro.clock <= this.lastToroClock) return;
+      if (nowWall - this.lastDeathAt < ANNIVERSARY_DEATH_GUARD_SEC) return;
       this.lastToroClock = toro.clock;
       // the visuals' anniversary lanterns are the one truth: ring iff lanterns are adrift
       this.rang = true;
-      amb.anniversary(0.55 + 0.45 * (inputs.cove ?? 0), (inputs.covePan ?? 0) * 0.6);
+      this.ringAnniversary(amb, inputs);
       return;
     }
     if (performance.now() - this.startedAt < 12_000) return;
@@ -662,9 +766,38 @@ export class Feeder {
     if (!wrecks?.length) return;
     const liveIds = new Set(model?.boats?.map((b) => b.id) ?? []);
     const today = worldToday();
+    if (nowWall - this.lastDeathAt < ANNIVERSARY_DEATH_GUARD_SEC) return;
     this.rang = true;
     if (!wrecks.some((w) => !liveIds.has(w.id) && anniversaryToday(w.deathDate, today))) return;
-    amb.anniversary(0.55 + 0.45 * (inputs.cove ?? 0), (inputs.covePan ?? 0) * 0.6);
+    this.ringAnniversary(amb, inputs);
+  }
+
+  private ringAnniversary(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
+    const lvl = 0.55 + 0.45 * (inputs.cove ?? 0), pan = (inputs.covePan ?? 0) * 0.6;
+    const p3 = amb as unknown as Phase3Ambience;
+    if (p3.anniversary) p3.anniversary(lvl, pan, ANNIVERSARY_MA_SEC);
+    else amb.anniversary(lvl, pan);
+  }
+
+  /** Sparse Mint/Burn ripples: at most one every 10–17 s, only while displayed activity is near and audible. */
+  private civicRipples(inputs: Partial<AmbienceInputs>, nowWall: number): void {
+    if (inputs.reduced) return;
+    if (this.nextCivicAt === 0) this.nextCivicAt = nowWall;
+    if (nowWall < this.nextCivicAt) return;
+    const mint = !!inputs.mintAvailable && (inputs.mintRate ?? 0) > 0.08 && (inputs.mint ?? 0) > 0.12;
+    const burn = (inputs.burnRate ?? 0) > 0.08 && (inputs.burn ?? 0) > 0.12;
+    if (!mint && !burn) return;
+    this.nextCivicAt = Math.max(this.nextCivicAt + 10 + (nowWall % 8), nowWall + 10);
+    if (this.hooks.onCivicRipple) {
+      if (mint) this.hooks.onCivicRipple("mint", inputs.mintPan ?? 0, inputs.mintRate ?? 0);
+      else this.hooks.onCivicRipple("burn", inputs.burnPan ?? 0, inputs.burnRate ?? 0);
+    }
+  }
+
+  /** Dispatch one lamp-wave chime: the controller/music route first, else the ambience's own chime. */
+  private lampNote(amb: Ambience, ev: LampEvent): void {
+    if (this.hooks.onLampNote) { this.hooks.onLampNote(ev); return; }
+    (amb as unknown as Phase3Ambience).lampChime?.(ev.freqHz, ev.pan, ev.vel, amb.ac.currentTime + ev.atOffsetSec);
   }
 
   /**
@@ -683,6 +816,7 @@ export class Feeder {
     const peak = beamBreathPeak(reach, lit, inputs.night ?? 0, inputs.fog ?? 0);
     if (inputs.reduced || !lh?.sweepAngle || !lp || !(peak > 1e-4)) {
       this.beamDelta = this.beamAngle = Number.NaN; this.beamAt = -Infinity;
+      this.nextBeamSec = null;
       amb.cancelBeam();
       return;
     }
@@ -694,18 +828,22 @@ export class Feeder {
     this.beamDelta = d; this.beamTime = now;
     if (!turning) {
       this.beamDelta = Number.NaN; this.beamAt = -Infinity;
+      this.nextBeamSec = null;
       amb.cancelBeam();
       return;
     }
     // the sweep's turn across the camera since the last reading (rad/s), ~0 while held; after a gap, start afresh
     const w = dt > 0 && dt < 0.6 ? wrapPi(d - prev) / dt : Number.NaN;
-    if (!(w > BEAM_TURNING)) return;
+    if (!(w > BEAM_TURNING)) { this.beamAt = -Infinity; this.nextBeamSec = null; return; }
     const period = (2 * Math.PI) / w, next = (d < 0 ? -d : 2 * Math.PI - d) / w;
     const at = next <= BEAM_AHEAD ? now + next : beamCrossed(prev, d) ? now : Number.NaN;
     // (that crossing already has its breath)
-    if (!(at >= this.beamAt + 0.5 * period)) return;
-    this.beamAt = at;
-    amb.beamPass(peak, (inputs.firePan ?? 0) * 0.5, period, at);
+    if (at >= this.beamAt + 0.5 * period) {
+      this.beamAt = at;
+      amb.beamPass(peak, (inputs.firePan ?? 0) * 0.5, period, at);
+    }
+    this.nextBeamSec = next <= BEAM_LOOKAHEAD_SEC ? now + next
+      : Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null;
   }
 
   /** A lightning strike: its thunder, delayed by its distance, from where it struck (azimuth 0 = -z, +π/2 = +x). */
@@ -721,5 +859,6 @@ export class Feeder {
     this.unsubStrike?.(); this.unsubStrike = null;
     this.unsubMoment?.(); this.unsubMoment = null;
     this.unsubSim?.(); this.unsubSim = null;
+    this.lampWave.reset();
   }
 }

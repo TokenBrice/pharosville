@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { TITANS } from "../fleet/titans";
 import { anniversaryToday } from "../model/anniversary";
 import {
   attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, deepAttentionFor,
-  frontThunderDue, momentCue, passAllowed, weatherInputs,
+  frontThunderDue, momentCue, passAllowed, STALE_FOG, weatherInputs,
 } from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
 import { initialLastOn, musicStateOf } from "./controller";
@@ -253,13 +254,15 @@ describe("harbour sound: event cues", () => {
     expect(momentCue("death")).toBe("cove-bell");
     for (const k of ["depeg", "recovery", "psi-band", "dews-band", "flow-hour", "hull-class", "grade"]) expect(momentCue(k)).toBeNull();
   });
-  it("the conch: only the four original titans (D-5), at most one per three minutes, never over a staged moment", () => {
-    expect(conchDue("usdt-tether", 1000, -Infinity, false)).toBe(true);
-    expect(conchDue("usds-sky", 1000, -Infinity, false)).toBe(true);
-    expect(conchDue("usde-ethena", 1000, -Infinity, false)).toBe(true);
-    for (const id of ["dai-makerdao", "rlusd-ripple", "usd1-world-liberty-financial", "xaut-tether", "usdg-paxos", "pyusd-paypal"]) {
-      expect(conchDue(id, 1000, -Infinity, false)).toBe(false);
+  it("the conch: all ten live titans (D-5), at most one per three minutes, never over a staged moment or stale fog", () => {
+    const live = Object.keys(TITANS);
+    expect(live).toHaveLength(10);
+    for (const id of live) {
+      expect(conchDue(id, 1000, -Infinity, false, 0)).toBe(true);
+      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG)).toBe(true);
+      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG + 1e-6)).toBe(false);
     }
+    expect(conchDue("not-a-titan", 1000, -Infinity, false)).toBe(false);
     expect(conchDue("usdc-circle", 1000, 1000 - CONCH_GAP_SEC + 1, false)).toBe(false);
     expect(conchDue("usdc-circle", 1000, 1000 - CONCH_GAP_SEC, false)).toBe(true);
     expect(conchDue("usde-ethena", 1000, -Infinity, true)).toBe(false);

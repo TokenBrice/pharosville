@@ -2,15 +2,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dbToGain, VOICE_CAP, VOICE_LANES } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { deepAttentionFor } from "./feed";
-import { isLatticeMidi, relOfMidi } from "./music/music-clock";
+import { isLatticeMidi, midiToLatticeHz, relOfMidi } from "./music/music-clock";
 import { MusicDirector, SHELTER_DB, type DirectorInput } from "./music/music-director";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { EXT_MOVEMENTS } from "./music/movements-ext";
 import type { ScheduledNote } from "./music/score-kit";
 import {
-  DEFAULT_MASTER_GAIN, daySeed, directorInput, Music, MUSIC_CUE_PRIORITY, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
+  CIVIC_RIPPLE_PRIORITY, DEFAULT_MASTER_GAIN, daySeed, directorInput, KENTO_BAREN_VEL, KENTO_CENTS, KENTO_EASE_AFTER_SEC,
+  KENTO_EASE_CENTS, KENTO_RECOVERY_MIN_SEC, Music, MUSIC_CUE_PRIORITY, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES,
   MUSIC_RESUME_RESET_MS, type MusicOptions,
 } from "./music";
+import { RIN_ROOTS } from "./synth/struck-bronze";
 import { silkBankBytes, SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
 import { struckBronzeBankBytes } from "./synth/struck-bronze";
 import { waterHarpBankBytes } from "./synth/water-harp";
@@ -505,5 +507,105 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     const m = new Music(bare, new Node() as unknown as AudioNode, 3, { manual: true });
     made.push(m);
     expect(() => { m.set({ hour: 10 }); m.step(); m.pause(); m.resume(); }).not.toThrow();
+  });
+});
+
+describe("Ink & Air: the refined Kentō and Phase 3's civic notes", () => {
+  const kentoSpy = (m: Music) =>
+    vi.spyOn((m as unknown as { reed: { setKentoDetuneCents(c: number, t: number): void } }).reed, "setKentoDetuneCents");
+  const cents = (spy: ReturnType<typeof kentoSpy>) => spy.mock.calls.map((c) => c[0]);
+
+  it("slips +5¢ while readings are unavailable and eases to +1.5¢ after ten minutes", () => {
+    expect([KENTO_CENTS, KENTO_EASE_CENTS, KENTO_EASE_AFTER_SEC, KENTO_RECOVERY_MIN_SEC]).toEqual([5, 1.5, 600, 3]);
+    const { ac, m } = music({ kentoEnabled: true });
+    const k = kentoSpy(m);
+    m.set({ hour: 10, dewsKnown: false });
+    run(ac, m, 0, 60);
+    expect(cents(k)).toEqual([5]);
+    run(ac, m, 60, KENTO_EASE_AFTER_SEC - 5);
+    expect(cents(k)).toEqual([5]);
+    run(ac, m, KENTO_EASE_AFTER_SEC - 5, KENTO_EASE_AFTER_SEC + 5);
+    expect(cents(k)).toEqual([5, 1.5]);
+  });
+
+  it("locks back to 0¢ with ONE soft baren on recovery, only after ≥ 3 s of outage", () => {
+    const { ac, m } = music({ kentoEnabled: true });
+    const k = kentoSpy(m), baren = vi.spyOn(m, "triggerBaren");
+    m.set({ hour: 10, stale: true });
+    run(ac, m, 0, 10);
+    m.set({ stale: false });
+    run(ac, m, 10, 20);
+    expect(cents(k)).toEqual([5, 0]);
+    expect(baren).toHaveBeenCalledOnce();
+    expect(baren.mock.calls[0]![1]).toBe(KENTO_BAREN_VEL);
+    // a blip under 3 s: the detune comes and goes, but no stroke
+    baren.mockClear();
+    m.set({ stale: true });
+    run(ac, m, 20, 21.5);
+    m.set({ stale: false });
+    run(ac, m, 21.5, 30);
+    expect(cents(k)).toEqual([5, 0, 5, 0]);
+    expect(baren).not.toHaveBeenCalled();
+  });
+
+  it("stays static at 0¢ under reduced motion, and toggling it mid-outage never fires a surprise baren", () => {
+    const { ac, m } = music({ kentoEnabled: true });
+    const k = kentoSpy(m), baren = vi.spyOn(m, "triggerBaren");
+    m.set({ hour: 10, stale: true, reduced: true });
+    run(ac, m, 0, 30);
+    expect(k).not.toHaveBeenCalled();
+    m.set({ reduced: false });
+    run(ac, m, 30, 40);
+    m.set({ reduced: true });
+    run(ac, m, 40, 50);
+    m.set({ stale: false, reduced: false });
+    run(ac, m, 50, 60);
+    expect(cents(k)).toEqual([5, 0]);
+    expect(baren).not.toHaveBeenCalled();
+  });
+
+  it("civic ripples: a rising silk D4 → A4 (mint), a falling marimba A4 → D4 (burn), soft, on scale, never stealing melody", () => {
+    const ac = new Ctx();
+    const pool = new VoicePool(() => ac.currentTime);
+    const m = new Music(ac as unknown as BaseAudioContext, new Node() as unknown as AudioNode, 5, { manual: true, voices: pool });
+    made.push(m);
+    const triggers = (m as unknown as { triggers: Map<string, (...a: unknown[]) => unknown> }).triggers;
+    const silk = vi.fn(triggers.get("silkPluck")!), marimba = vi.fn(triggers.get("woodMarimba")!);
+    triggers.set("silkPluck", silk); triggers.set("woodMarimba", marimba);
+    const admit = vi.spyOn(pool, "admit");
+    m.triggerCivicRipple("mint", 0.4, 1, 1);
+    m.triggerCivicRipple("burn", -0.4, 0, 2);
+    const notes = (fn: typeof silk) => fn.mock.calls.map((c) => c[3] as ScheduledNote);
+    expect(notes(silk).map((n) => n.midi)).toEqual([62, 69]);
+    expect(notes(marimba).map((n) => n.midi)).toEqual([69, 62]);
+    expect(silk.mock.calls.map((c) => c[2])).toEqual([midiToLatticeHz(62), midiToLatticeHz(69)]);
+    for (const n of [...notes(silk), ...notes(marimba)]) {
+      expect(isLatticeMidi(n.midi)).toBe(true);
+      expect(m.clock.scale).toContain(relOfMidi(n.midi));
+      expect(n.vel).toBeGreaterThanOrEqual(0.14 * 0.85 - 1e-9);
+      expect(n.vel).toBeLessThanOrEqual(0.24 + 1e-9);
+      expect(n.isForeground).toBe(false);
+    }
+    expect(notes(silk)[1]!.t).toBeGreaterThan(notes(silk)[0]!.t);
+    for (const [spec] of admit.mock.calls) expect(spec).toMatchObject({ lane: "music", priority: CIVIC_RIPPLE_PRIORITY });
+    // a lane full of melody: a ripple is refused, never a melody note stolen
+    pool.releaseLanes(["music"]);
+    const play = (m as unknown as { play(n: ScheduledNote): void }).play.bind(m);
+    for (let i = 0; i < VOICE_LANES.music; i++) {
+      play({ t: 3 + i * 0.01, dur: 4, voice: "feltTine", midi: 69, vel: 0.5, isForeground: true, movement: "t", cellId: "t" });
+    }
+    const melody = [...(pool as unknown as { active: Map<number, { priority: number; released: boolean }> }).active.values()];
+    m.triggerCivicRipple("mint", 0, 1, 3.2);
+    expect(pool.laneCount("music")).toBe(VOICE_LANES.music);
+    expect(melody.every((v) => !v.released && v.priority === 1.5)).toBe(true);
+    expect(m.finalRel).toBe(m.clock.finalRel);
+  });
+
+  it("a lamp's note is the music's rin (ceremonial, priority 3) at the lamp's pitch", () => {
+    const { m } = music();
+    const rin = vi.spyOn(m, "triggerRin");
+    expect(m.triggerLampNote(RIN_ROOTS[1]!, 0.3, 0.4, 2)).toBeTruthy();
+    expect(rin).toHaveBeenCalledWith(2, RIN_ROOTS[1], 0.3, 0.4, false);
+    expect(MUSIC_CUE_PRIORITY).toBe(3);
   });
 });

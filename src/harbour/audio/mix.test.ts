@@ -2,16 +2,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
-  AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, BED_TRIM, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
+  AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, ANNIVERSARY_MA_SEC, BED_TRIM, coveHush, dgaHz, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
   HORN_FOG, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
-import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
+import { AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
+import { ONE_THIRD_HZ } from "./engine/one-third";
 import { attentionFor, deepAttentionFor, Feeder } from "./feed";
 import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
 import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
@@ -802,5 +803,176 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     expect(pool.laneCount("music")).toBe(0);
     expect(pool.retractLanes(["world", "ui"], 0.1)).toBe(VOICE_LANES.world + VOICE_LANES.ui);
     expect(pool.size).toBe(VOICE_LANES.ceremonial);
+  });
+});
+
+describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
+  /** Every node downstream of `n` (its connections, transitively). */
+  const reaches = (n: Node, target: unknown, seen = new Set<unknown>()): boolean => {
+    if (n === target) return true;
+    if (seen.has(n)) return false;
+    seen.add(n);
+    return n.to.some((x) => x instanceof Node && reaches(x, target, seen)) || n.to.includes(target);
+  };
+  const oscs = (ac: Ctx, from: number) => ac.nodes.slice(from).filter((n) => n.kind === "oscillator");
+
+  it("Zoom → Air: the ambience's send holds 0.12 to zoom 0.25 and rises to 0.34 at the Atlas; the music's never moves", () => {
+    expect(ambienceAirSendFor(0)).toBe(AIR_SENDS.ambience);
+    expect(ambienceAirSendFor(0.25)).toBe(AIR_SENDS.ambience);
+    expect(ambienceAirSendFor(1)).toBeCloseTo(AMBIENCE_AIR_FAR, 9);
+    expect(ambienceAirSendFor(0.625)).toBeCloseTo((AIR_SENDS.ambience + AMBIENCE_AIR_FAR) / 2, 9);
+    const near = ambience({ zoom: 0.2 });
+    const send = vi.spyOn(near.graph, "setAmbienceAirSend");
+    run(near.ac, near.amb, 0.12, 3);
+    expect(send).not.toHaveBeenCalled();
+    near.amb.set({ zoom: 1 });
+    run(near.ac, near.amb, 3, 4);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0]).toBeCloseTo(0.34, 9);
+    const music = near.graph.nodes.musicAirSend.gain as unknown as Param;
+    const amb = near.graph.nodes.ambienceAirSend.gain as unknown as Param;
+    expect(amb.setTargetAtTime).toHaveBeenCalledWith(expect.closeTo(0.34, 9), expect.any(Number), 0.6);
+    expect(music.setTargetAtTime).not.toHaveBeenCalled();
+    near.graph.setAmbienceAirSend(9);
+    expect(amb.setTargetAtTime).toHaveBeenLastCalledWith(0.5, expect.any(Number), 0.6);
+  });
+
+  it("thins the near-field laps toward the Atlas and hushes cicadas and halyards by Wreck Cove", () => {
+    const lapLevels = (zoom: number) => {
+      const { ac, amb, g } = ambience({ zoom, harbour: 0.5 });
+      vi.spyOn(g, "rnd").mockReturnValue(0.5);
+      const play = vi.spyOn(g, "play").mockReturnValue(1);
+      run(ac, amb, 0.12, 1);
+      return play.mock.calls.filter((c) => c[0] === "lap").map((c) => c[2]);
+    };
+    const [heart] = lapLevels(0.25), [atlas] = lapLevels(0.79);
+    expect(atlas! / heart!).toBeLessThan(1);
+    expect(atlas! / heart!).toBeGreaterThan(0.65);
+    expect(coveHush(0)).toBe(1);
+    expect(coveHush(0.2)).toBe(1);
+    expect(coveHush(0.7)).toBeCloseTo(0.3, 9);
+    const taps = (cove: number) => {
+      const { ac, amb, g } = ambience({ cove, harbour: 1 });
+      vi.spyOn(g, "rnd").mockReturnValue(0.5);
+      const play = vi.spyOn(g, "play").mockReturnValue(1);
+      run(ac, amb, 0.12, 3);
+      return play.mock.calls.find((c) => c[0] === "halyard")![2];
+    };
+    expect(taps(0.9) / taps(0)).toBeCloseTo(0.3, 6);
+  });
+
+  it("the One Third rings dry into the cue bus, in the ceremonial lane", () => {
+    const { ac, amb } = ambience();
+    const admit = vi.spyOn(amb.engine.voices, "admit");
+    const from = ac.nodes.length;
+    amb.oneThird(1);
+    run(ac, amb, 0.12, 1.5);
+    const o = oscs(ac, from);
+    expect(o.map((x) => x.frequency.value)).toEqual([ONE_THIRD_HZ, expect.closeTo(ONE_THIRD_HZ + 0.7, 9), 2 * ONE_THIRD_HZ]);
+    expect(o.every((x) => reaches(x, amb.cueIn()))).toBe(true);
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ lane: "ceremonial", priority: 3 }));
+  });
+
+  it("the bonshō ducks music −4 dB and ambience −3 dB: the music's when hooked, else the Cove's tolling", () => {
+    const { ac, amb, graph } = ambience();
+    const duck = vi.spyOn(graph, "duck"), cove = vi.spyOn(amb, "coveBell");
+    ac.currentTime = 5;
+    amb.bonsho(0.8, -0.3);
+    expect(duck).toHaveBeenCalledWith("bonsho", expect.closeTo(5.2, 9), 1.5);
+    expect(DUCK_TABLE.bonsho).toMatchObject({ musicDb: -4, ambienceDb: -3 });
+    expect(cove).toHaveBeenCalledWith(0.8, -0.3);
+    const hook = vi.fn();
+    amb.onBonsho = hook;
+    cove.mockClear();
+    amb.bonsho(1, 0);
+    expect(hook).toHaveBeenCalledWith(1, 0, expect.closeTo(5.2, 9));
+    expect(cove).not.toHaveBeenCalled();
+  });
+
+  it("the anniversary waits its 9 s of ma, then a soft high rin and its flageolet: never the bonshō's toll", () => {
+    const { ac, amb, g } = ambience();
+    const play = vi.spyOn(g, "play");
+    const from = ac.nodes.length;
+    ac.currentTime = 1;
+    amb.anniversary(1, 0.2);
+    run(ac, amb, 1, 1 + ANNIVERSARY_MA_SEC - 0.3);
+    expect(oscs(ac, from)).toHaveLength(0);
+    run(ac, amb, 1 + ANNIVERSARY_MA_SEC - 0.3, 1 + ANNIVERSARY_MA_SEC + 1);
+    const hz = oscs(ac, from).map((x) => x.frequency.value);
+    expect(hz.length).toBe(8);   // three rin partials and the flageolet, each a beating pair
+    expect(Math.min(...hz)).toBeCloseTo(440.49 - 0.35, 6);
+    expect(hz.some((f) => Math.abs(f - 2 * 440.49) < 1)).toBe(true);
+    expect(oscs(ac, from).every((x) => reaches(x, amb.cueIn()))).toBe(true);
+    expect(play.mock.calls.some(([k]) => k === "tolling")).toBe(false);
+    // the music voices it when loaded, handed the ma to wait
+    const hook = vi.fn();
+    amb.onAnniversary = hook;
+    amb.anniversary(0.5, 0.1);
+    amb.anniversary(0.5, 0.1, 2);
+    expect(hook.mock.calls).toEqual([[0.5, 0.1, ANNIVERSARY_MA_SEC], [0.5, 0.1, 2]]);
+  });
+
+  it("lamps chime on D, G or A (the music's rin when hooked); civic ripples rise for a mint and fall for a burn", () => {
+    expect(dgaHz(300)).toBeCloseTo(293.66, 6);
+    expect(dgaHz(400)).toBeCloseTo(391.547, 2);
+    expect(dgaHz(430)).toBeCloseTo(440.49, 6);
+    expect(dgaHz(900)).toBeCloseTo(880.98, 6);
+    const { ac, amb } = ambience();
+    let from = ac.nodes.length;
+    amb.lampChime(430, 0, 0.5, 1);
+    expect(oscs(ac, from).map((x) => x.frequency.value)).toEqual([expect.closeTo(440.14, 6), expect.closeTo(440.84, 6)]);
+    const lamp = vi.fn();
+    amb.onLampNote = lamp;
+    amb.lampChime(430, 0, 0.5, 2);
+    expect(lamp).toHaveBeenCalledWith(430, 0, 0.5, 2);
+    from = ac.nodes.length;
+    amb.civicRipple("mint", 0.2, 1);
+    run(ac, amb, 2, 2.5);
+    const mint = oscs(ac, from);
+    expect(mint.map((x) => Math.round(x.frequency.value))).toEqual([293, 294, 440, 441]);
+    expect(mint[2]!.start.mock.calls[0]![0]).toBeGreaterThan(mint[0]!.start.mock.calls[0]![0]);
+    const civic = vi.fn();
+    amb.onCivicRipple = civic;
+    run(ac, amb, 2.5, 6);
+    amb.civicRipple("burn", -0.2, 0.5);
+    run(ac, amb, 6, 6.5);
+    expect(civic).toHaveBeenCalledWith("burn", -0.2, 0.5, expect.any(Number));
+  });
+
+  it("the tactile foley rides the dry ui bus (lazily built); the camera's breath is silent under reduced motion", () => {
+    const { ac, amb, graph } = ambience();
+    let from = ac.nodes.length;
+    amb.hover();
+    const hover = ac.nodes.slice(from);
+    expect(hover.some((n) => n.kind === "oscillator")).toBe(false);
+    expect(hover.find((n) => n.kind === "source")).toBeDefined();
+    expect(reaches(hover.find((n) => n.kind === "source")!, graph.input.ui)).toBe(true);
+    from = ac.nodes.length;
+    amb.selectShip({ sizeClass: "flagship", activeDepeg: true, pegCurrent: true });
+    amb.panelCue("open", 5);
+    expect(oscs(ac, from).every((x) => reaches(x, graph.input.ui))).toBe(true);
+    amb.set({ reduced: true });
+    from = ac.nodes.length;
+    amb.cameraGlide(1);
+    expect(ac.nodes.length).toBe(from);
+    amb.set({ reduced: false });
+    amb.cameraGlide(1);
+    expect(ac.nodes.length).toBeGreaterThan(from);
+  });
+
+  it("missing readings veil the ambience (unavailable ≠ calm), but only real fog sounds the foghorn", () => {
+    const horns: number[] = [];
+    const { ac, amb, graph } = ambience({ dewsKnown: false, psiLit: false, seaAvailable: false, fog: 0 }, { onHorn: (t) => horns.push(t) });
+    const mood = vi.spyOn(graph, "setMood");
+    run(ac, amb, 0.12, 60);
+    expect(mood.mock.calls[0]![0]).toMatchObject({ stale: 0.6 });
+    expect(horns).toHaveLength(0);
+    const calm = ambience({ dewsKnown: true, psiLit: true, seaAvailable: true, fog: 0 });
+    const calmMood = vi.spyOn(calm.graph, "setMood");
+    run(calm.ac, calm.amb, 0.12, 1);
+    expect(calmMood.mock.calls[0]![0]).toMatchObject({ stale: 0 });
+    amb.set({ fog: HORN_FOG });
+    run(ac, amb, 60, 70);
+    expect(horns.length).toBeGreaterThan(0);
   });
 });

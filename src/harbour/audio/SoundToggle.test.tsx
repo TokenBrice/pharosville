@@ -5,20 +5,40 @@ import { SoundToggle } from "./SoundToggle";
 import { BY_EAR } from "./legend";
 import type { SoundSnapshot } from "./controller";
 
+type TestHit = { kind: string; id: string } | null;
+type TestSnap = {
+  hover: TestHit;
+  selected: TestHit;
+  ledgerOpen: boolean;
+  model: {
+    boats: Array<{ id: string; hullClass?: string; supply?: number | null; activeDepeg?: boolean }>;
+    truth: { stablecoins: { state: string } };
+  } | null;
+};
 const harness = vi.hoisted(() => {
-  const snapshot = { selected: null, ledgerOpen: false };
+  let snapshot: TestSnap = { hover: null, selected: null, ledgerOpen: false, model: null };
+  const listeners = new Set<() => void>();
   return {
-    store: { motion: { reduced: false, still: false, subscribe: () => () => undefined, setStill: vi.fn() }, ctx: {}, subscribe: () => () => undefined, getSnapshot: () => snapshot },
-    ctl: { snapshot: { mode: "off", status: "off" } as SoundSnapshot, retry: vi.fn(), subscribe: () => () => undefined, toggle: vi.fn(), setMode: vi.fn(), cue: vi.fn() },
+    store: {
+      motion: { reduced: false, still: false, subscribe: () => () => undefined, setStill: vi.fn() }, ctx: {},
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+      getSnapshot: () => snapshot,
+      set: (next: TestSnap) => { snapshot = next; for (const fn of [...listeners]) fn(); },
+      reset: () => { snapshot = { hover: null, selected: null, ledgerOpen: false, model: null }; },
+    },
+    ctl: {
+      snapshot: { mode: "off", status: "off" } as SoundSnapshot, retry: vi.fn(), subscribe: () => () => undefined,
+      toggle: vi.fn(), setMode: vi.fn(), cue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(),
+    },
   };
 });
 vi.mock("../ui/hooks", () => ({ useStore: () => harness.store }));
 vi.mock("./controller", () => ({ getSoundController: () => harness.ctl }));
 
-afterEach(() => { cleanup(); harness.ctl.snapshot = { mode: "off", status: "off" }; vi.clearAllMocks(); });
+afterEach(() => { cleanup(); harness.ctl.snapshot = { mode: "off", status: "off" }; harness.store.reset(); vi.clearAllMocks(); });
 
 it("shows the exact By ear contract on demand without starting sound or changing its preference", () => {
-  expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. The sea veil and foghorn mean stale data. The Pharos breath follows the beam’s reach and falls silent when its reading is unavailable or stale. Mint and Burn sounds follow their displayed activity and stop when banked. Garden water, passing ships, harbour ceremonies and the diurnal, seasonal score are decorative.");
+  expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. A single bright glass-bronze harmonic marks stress easing, not depeg resolution. The sea veil, foghorn and a gentle single-pipe beating drift mean stale or unavailable data. The Pharos breath and lantern fire follow the beam’s reach and fall silent when its reading is unavailable or stale; calm bands only let phrase endings align with a passing sweep, never its tempo. Mint and Burn ripples follow their displayed activity and stop when banked. Selecting a vessel adds a soft buzz overtone only when an active depeg is shown with a current peg reading; hover brushes are unpitched and decorative. Garden water, passing ships, lamp waves, harbour ceremonies, the wreck-cove bell and the diurnal, seasonal score are decorative.");
   render(<SoundToggle />);
   expect(screen.queryByText(BY_EAR)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
@@ -114,4 +134,45 @@ it("offers a keyboard music retry while reporting that ambience still plays", ()
   fireEvent.click(retry);
   expect(harness.ctl.retry).toHaveBeenCalledOnce();
   expect(harness.ctl.setMode).not.toHaveBeenCalled();
+});
+
+it("watches hover and selection in the existing effect: hover brushes and boat selectShip, places keep foley cues", () => {
+  render(<SoundToggle />);
+  harness.store.set({ hover: { kind: "boat", id: "a" }, selected: null, ledgerOpen: false, model: null });
+  expect(harness.ctl.hover).toHaveBeenCalledTimes(1);
+  harness.store.set({ hover: { kind: "boat", id: "b" }, selected: null, ledgerOpen: false, model: null });
+  expect(harness.ctl.hover).toHaveBeenCalledTimes(2);
+  harness.store.set({ hover: { kind: "boat", id: "b" }, selected: null, ledgerOpen: false, model: null });
+  expect(harness.ctl.hover).toHaveBeenCalledTimes(2);
+  const model = {
+    boats: [{ id: "b", hullClass: "flagship", supply: 2e10, activeDepeg: true }],
+    truth: { stablecoins: { state: "current" } },
+  };
+  harness.store.set({ hover: null, selected: { kind: "boat", id: "b" }, ledgerOpen: false, model });
+  expect(harness.ctl.selectShip).toHaveBeenCalledWith({ sizeClass: "flagship", activeDepeg: true, pegCurrent: true });
+  expect(harness.ctl.cue).not.toHaveBeenCalled();
+  harness.store.set({ hover: null, selected: null, ledgerOpen: false, model });
+  expect(harness.ctl.cue).toHaveBeenCalledWith("close");
+  harness.store.set({ hover: null, selected: { kind: "landmark", id: "pharos" }, ledgerOpen: false, model });
+  expect(harness.ctl.cue).toHaveBeenLastCalledWith("open");
+  harness.store.set({ hover: null, selected: { kind: "landmark", id: "shoals" }, ledgerOpen: false, model });
+  expect(harness.ctl.cue).toHaveBeenLastCalledWith("page");
+  harness.store.set({ hover: null, selected: { kind: "landmark", id: "shoals" }, ledgerOpen: true, model });
+  expect(harness.ctl.cue).toHaveBeenLastCalledWith("page");
+});
+
+it("gates the ship sawari inputs: stale peg reading, missing hull class fallback and depeg flag", () => {
+  render(<SoundToggle />);
+  const stale = {
+    boats: [{ id: "x", hullClass: "boat", supply: 5e6, activeDepeg: true }],
+    truth: { stablecoins: { state: "stale" } },
+  };
+  harness.store.set({ hover: null, selected: { kind: "boat", id: "x" }, ledgerOpen: false, model: stale });
+  expect(harness.ctl.selectShip).toHaveBeenLastCalledWith({ sizeClass: "skiff", activeDepeg: true, pegCurrent: false });
+  const fallback = {
+    boats: [{ id: "y", supply: 2e9 }],
+    truth: { stablecoins: { state: "current" } },
+  };
+  harness.store.set({ hover: null, selected: { kind: "boat", id: "y" }, ledgerOpen: false, model: fallback });
+  expect(harness.ctl.selectShip).toHaveBeenLastCalledWith({ sizeClass: "large", activeDepeg: false, pegCurrent: true });
 });

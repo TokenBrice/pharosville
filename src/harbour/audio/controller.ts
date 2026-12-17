@@ -1,7 +1,8 @@
 import type { EngineContext } from "../engine/types";
 import { worldToday } from "../model/anniversary";
 import type { AmbienceInputs, Ambience, CueName } from "./ambience";
-import type { Feeder } from "./feed";
+import type { Feeder, Phase3Ambience } from "./feed";
+import type { LampEvent } from "./lamp-wave";
 import type { Music, MusicStateInput } from "./music";
 
 /**
@@ -30,6 +31,23 @@ export interface SoundSnapshot {
   readonly nowSounding?: string;
 }
 
+/** Phase 3A music additions, read structurally and optionally until the parallel branch merges. */
+export interface Phase3Music {
+  triggerOneThird?(at?: number): unknown;
+  triggerBonsho?(at?: number, pan?: number, vel?: number): unknown;
+  triggerLampNote?(freqHz: number, pan: number, vel: number, at?: number): unknown;
+  triggerCivicRipple?(kind: "mint" | "burn", pan: number, level?: number, at?: number): unknown;
+  finalRel?: number;
+  clock?: { readonly scale?: readonly number[]; readonly finalRel?: number };
+}
+
+/** What selecting a ship tells the sound (the sawari buzz only when depeg + current peg reading). */
+export interface ShipSelectOptions {
+  sizeClass: string;
+  activeDepeg?: boolean;
+  pegCurrent?: boolean;
+}
+
 export interface SoundController {
   /** the visitor's choice: any sound at all */
   readonly on: boolean;
@@ -49,6 +67,10 @@ export interface SoundController {
   stop(): void;
   /** A UI foley cue (panel open/close, ledger page): a no-op unless the sound is playing. */
   cue(name: CueName): void;
+  /** A decorative hover brush: a no-op unless the sound is playing. */
+  hover?(): void;
+  /** A vessel was selected (size class + peg truth): a no-op unless the sound is playing. */
+  selectShip?(opts: ShipSelectOptions): void;
   /** Engine-owned teardown: removes listeners and releases audio immediately, without changing the choice. */
   dispose(): void;
 }
@@ -250,6 +272,7 @@ class Controller implements SoundController {
       this.nowSounding = "";
       this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()), {
         voices: currentAmb.engine.voices,
+        kentoEnabled: true,
         onPhraseActive: (active, at) => currentAmb.setPhraseActive(active, at),
         onNowSounding: (label) => { this.nowSounding = label; this.emit(); },
       });
@@ -260,7 +283,71 @@ class Controller implements SoundController {
     });
   }
 
-  cue(name: CueName): void { if (this.playing) this.amb?.cue(name); }
+  private finalRel(): number {
+    const m = this.music as unknown as Phase3Music | null;
+    return m?.finalRel ?? m?.clock?.finalRel ?? 0;
+  }
+
+  private forwardLamp(ev: LampEvent): void {
+    const amb = this.amb;
+    if (!amb || this.disposed) return;
+    const at = amb.ac.currentTime + ev.atOffsetSec;
+    const m = this.music as unknown as Phase3Music | null;
+    if (m?.triggerLampNote) m.triggerLampNote(ev.freqHz, ev.pan, ev.vel, at);
+    else (amb as unknown as Phase3Ambience).lampChime?.(ev.freqHz, ev.pan, ev.vel, at);
+  }
+
+  private forwardCivic(kind: "mint" | "burn", pan: number, level: number): void {
+    const amb = this.amb;
+    if (!amb || this.disposed) return;
+    const at = amb.ac.currentTime;
+    const m = this.music as unknown as Phase3Music | null;
+    if (m?.triggerCivicRipple) m.triggerCivicRipple(kind, pan, level, at);
+    else (amb as unknown as Phase3Ambience).civicRipple?.(kind, pan, level, at);
+  }
+
+  private forwardRecovery(): void {
+    if (this.disposed || !this.amb) return;
+    const m = this.music as unknown as Phase3Music | null;
+    if (m?.triggerOneThird) m.triggerOneThird(this.amb.ac.currentTime);
+    else (this.amb as unknown as Phase3Ambience).oneThird?.();
+  }
+
+  private forwardBonsho(level: number, pan: number): void {
+    const amb = this.amb;
+    if (!amb || this.disposed) return;
+    const m = this.music as unknown as Phase3Music | null;
+    if (m) {
+      m.triggerBonsho?.(amb.ac.currentTime, pan, level);
+      (amb as unknown as Phase3Ambience).bonsho?.(level, pan);
+    } else {
+      const p3 = amb as unknown as Phase3Ambience;
+      if (p3.bonsho) p3.bonsho(level, pan);
+      else amb.coveBell(level, pan);
+    }
+  }
+
+  cue(name: CueName): void {
+    if (!this.playing) return;
+    const amb = this.amb as unknown as Phase3Ambience | null;
+    if (amb?.panelCue) amb.panelCue(name, this.finalRel());
+    else this.amb?.cue(name);
+  }
+
+  hover(): void {
+    if (!this.playing) return;
+    (this.amb as unknown as Phase3Ambience | null)?.hover?.();
+  }
+
+  selectShip(opts: ShipSelectOptions): void {
+    if (!this.playing) return;
+    const m = this.music as unknown as Phase3Music | null;
+    (this.amb as unknown as Phase3Ambience | null)?.selectShip?.({
+      ...opts,
+      finalRel: this.finalRel(),
+      scale: m?.clock?.scale,
+    });
+  }
 
   /** Remembered "on" (or a context left suspended): wait for the next gesture of this visit. */
   private arm(): void {
@@ -316,7 +403,12 @@ class Controller implements SoundController {
       // switched off while loading: the next toggle-on builds it
       if (!this.on) { this.emit(); return; }
       this.amb = new Ambience(ac, { paused: document.hidden || ac.state !== "running" || this.failed });
-      this.feeder = new Feeder(this.ctx, this.amb);
+      this.feeder = new Feeder(this.ctx, this.amb, {
+        onLampNote: (ev) => this.forwardLamp(ev),
+        onCivicRipple: (kind, pan, level) => this.forwardCivic(kind, pan, level),
+        onRecovery: () => this.forwardRecovery(),
+        onBonsho: (level, pan) => this.forwardBonsho(level, pan),
+      });
       this.lastInput = performance.now();
       this.tune();
       this.reconcile();
