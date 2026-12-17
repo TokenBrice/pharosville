@@ -29,6 +29,7 @@ const defaultNow = () => (typeof performance !== "undefined" ? performance.now()
 export class SampleBank {
   budgetBytes: number;
   private readonly entries = new Map<string, Entry>();
+  private readonly retired = new Set<Entry>();
   private readonly now: () => number;
   private total = 0;
 
@@ -41,20 +42,28 @@ export class SampleBank {
   get size(): number { return this.entries.size; }
   has(key: string): boolean { return this.entries.has(key); }
 
-  put(key: string, buffer: AudioBuffer, options: { pinned?: boolean } = {}): void {
-    const old = this.entries.get(key);
+  /** Reject an insertion atomically if even evicting every spare buffer would leave it over budget. */
+  put(key: string, buffer: AudioBuffer, options: { pinned?: boolean } = {}): boolean {
     const bytes = bufferBytes(buffer);
-    if (old) {
-      this.total += bytes - old.bytes;
-      old.buffer = buffer;
-      old.bytes = bytes;
-      old.pinned = old.pinned || options.pinned === true;
+    if (bytes > this.budgetBytes) return false;
+    const old = this.entries.get(key);
+    if (old?.buffer === buffer) {
+      old.pinned ||= options.pinned === true;
       old.lastUsed = this.now();
-    } else {
-      this.entries.set(key, { buffer, bytes, pinned: options.pinned === true, refs: 0, lastUsed: this.now() });
-      this.total += bytes;
+      return true;
     }
-    this.evictToBudget(key);
+    const extra = bytes - (old && !old.refs ? old.bytes : 0);
+    const target = this.budgetBytes - extra;
+    if (this.total > target) {
+      const candidates = this.evictable(key);
+      if (this.total - candidates.reduce((sum, [, e]) => sum + e.bytes, 0) > target) return false;
+      this.evict(candidates, target);
+    }
+    // A voice may still own the previous generation. Its release closes over that entry.
+    if (old?.refs) this.retired.add(old);
+    this.entries.set(key, { buffer, bytes, pinned: old?.pinned || options.pinned === true, refs: 0, lastUsed: this.now() });
+    this.total += extra;
+    return true;
   }
 
   /** Looks a buffer up and marks it used (does not lock it). */
@@ -86,7 +95,8 @@ export class SampleBank {
     return () => {
       if (released) return;
       released = true;
-      e.refs = Math.max(0, e.refs - 1);
+      e.refs--;
+      if (!e.refs && this.retired.delete(e)) this.total -= e.bytes;
       e.lastUsed = this.now();
     };
   }
@@ -103,13 +113,19 @@ export class SampleBank {
 
   /** Evicts least-recently-used unpinned, unreferenced buffers until within budget. Returns evicted keys. */
   evictToBudget(keep?: string): string[] {
-    const evicted: string[] = [];
-    if (this.total <= this.budgetBytes) return evicted;
-    const candidates = [...this.entries.entries()]
+    return this.total > this.budgetBytes ? this.evict(this.evictable(keep), this.budgetBytes) : [];
+  }
+
+  private evictable(keep?: string) {
+    return [...this.entries.entries()]
       .filter(([k, e]) => k !== keep && !e.pinned && e.refs === 0)
       .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+  }
+
+  private evict(candidates: [string, Entry][], target: number): string[] {
+    const evicted: string[] = [];
     for (const [k, e] of candidates) {
-      if (this.total <= this.budgetBytes) break;
+      if (this.total <= target) break;
       this.entries.delete(k);
       this.total -= e.bytes;
       evicted.push(k);
@@ -133,6 +149,7 @@ export class SampleBank {
 
   clear(): void {
     this.entries.clear();
+    this.retired.clear();
     this.total = 0;
   }
 }

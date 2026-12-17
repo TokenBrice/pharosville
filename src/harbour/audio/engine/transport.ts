@@ -1,6 +1,6 @@
 /**
  * Lookahead transport: wakes every 250 ms and schedules everything due within the next 1.5 s onto the audio
- * clock, so main-thread jank never reaches the sound. Events already overdue (< now + 10 ms) are dropped, not
+ * clock, so main-thread jank never reaches the sound. Events already overdue (< now + 5 ms) are dropped, not
  * played late, and producers resume from "now" after a stall — there is never a burst of catch-up.
  *
  * `manual` transports never start a timer; offline renders call `tick(now)` themselves.
@@ -8,8 +8,8 @@
 
 export const TRANSPORT_WAKE_MS = 250;
 export const TRANSPORT_LOOKAHEAD_SEC = 1.5;
-export const TRANSPORT_DROP_BEFORE_SEC = 0.01;
 export const TRANSPORT_NOW_PAD_SEC = 0.005;
+export const TRANSPORT_DROP_BEFORE_SEC = TRANSPORT_NOW_PAD_SEC;
 
 export type Producer = (from: number, to: number) => void;
 
@@ -45,7 +45,7 @@ export class Transport {
   }
 
   /** Earliest safe start time for something played "now". */
-  get now(): number { return this.clock() + TRANSPORT_NOW_PAD_SEC; }
+  get now(): number { return this.clock() + Math.max(TRANSPORT_NOW_PAD_SEC, this.dropBeforeSec); }
   /** End of the current lookahead window. */
   get ahead(): number { return this.clock() + this.lookaheadSec; }
   get running(): boolean { return this.timer !== null; }

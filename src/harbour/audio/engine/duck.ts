@@ -49,6 +49,8 @@ const trapAt = (p: Trap, t: number): number => {
 
 export class DuckScheduler {
   private traps: Trap[] = [];
+  /** Duty accounting needs only time spans, never historical ramps in the intersection loop. */
+  private history: [number, number][] = [];
   private lastNow = 0;
 
   get count(): number { return this.traps.length; }
@@ -75,7 +77,8 @@ export class DuckScheduler {
   envelopePoints(t0: number, horizon: number): EnvelopePoint[] {
     const t1 = t0 + Math.max(0, horizon);
     const cuts = new Set<number>([t0, t1]);
-    for (const p of this.traps) for (const c of [p.from, p.down, p.until, p.end]) if (c > t0 && c < t1) cuts.add(c);
+    const active = this.traps.filter((p) => p.end > t0 && p.from < t1);
+    for (const p of active) for (const c of [p.from, p.down, p.until, p.end]) if (c > t0 && c < t1) cuts.add(c);
     const sorted = [...cuts].sort((a, b) => a - b);
     const times: number[] = [];
     for (let i = 0; i < sorted.length; i++) {
@@ -84,7 +87,8 @@ export class DuckScheduler {
       const b = sorted[i + 1];
       if (b === undefined || b - a <= 1e-12) continue;
       // every trapezoid (and the unity line) is straight on [a, b]: add their pairwise crossings
-      const lines: [number, number][] = [[1, 1], ...this.traps.map((p): [number, number] => [trapAt(p, a), trapAt(p, b)])];
+      const lines: [number, number][] = [[1, 1]];
+      for (const p of active) if (p.end > a && p.from < b) lines.push([trapAt(p, a), trapAt(p, b)]);
       for (let x = 0; x < lines.length; x++) {
         for (let y = x + 1; y < lines.length; y++) {
           const da = lines[x]![0] - lines[y]![0];
@@ -136,15 +140,24 @@ export class DuckScheduler {
   /** Forgets ducks fully released before `beforeSec` (keep an hour for duty accounting). */
   prune(beforeSec: number): void {
     this.lastNow = Math.max(this.lastNow, beforeSec);
-    this.traps = this.traps.filter((p) => p.end >= beforeSec);
+    const cutoff = beforeSec - 3600;
+    // Pruned batches arrive in release order. Avoid copying the hour on every new cue.
+    if (this.history.length && this.history[0]![1] <= cutoff) {
+      this.history = this.history.filter(([, end]) => end > cutoff);
+    }
+    this.traps = this.traps.filter((p) => {
+      if (p.end >= beforeSec) return true;
+      if (p.end > cutoff) this.history.push([p.from, p.end]);
+      return false;
+    });
   }
 
   /** Fraction of the trailing window (default one hour, ending at the latest known time) spent ducked. */
   hourlyDutyFraction(windowSec = 3600, now: number = this.lastNow): number {
     if (!(windowSec > 0)) return 0;
     const lo = now - windowSec;
-    const spans = this.traps
-      .map((p): [number, number] => [Math.max(lo, p.from), Math.min(now, p.end)])
+    const spans = this.history.concat(this.traps.map((p): [number, number] => [p.from, p.end]))
+      .map(([a, b]): [number, number] => [Math.max(lo, a), Math.min(now, b)])
       .filter(([a, b]) => b > a)
       .sort((x, y) => x[0] - y[0]);
     let covered = 0, curA = -Infinity, curB = -Infinity;

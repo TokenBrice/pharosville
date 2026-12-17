@@ -1,16 +1,18 @@
 import {
   CLIP_FIRST, CLIP_LAZY, CLIP_MONO, CLIP_PLAN, CLIP_RATE, CLIP_REFRESH, SYNTHS, makeRng, type Clip, type ClipKind,
 } from "./dsp";
+import type { HarbourAudio } from "./engine/audio-core";
+import { UI_GRAIN_BYTES } from "./engine/mix";
 
 /**
  * The clip bank: a few seeded variants of each of the 23 purified one-shots, synthesised in small slices off
  * the critical path and slowly REPLACED while the sound plays, so no wave is ever heard twice in the same form
  * (no loop to spot).
  *
- * Rates, variant counts, mono storage, the lazy set and the first-queue all come from synth/clips.ts, so the
+ * Rates, variant counts, mono storage and the first queue all come from synth/clips.ts, so the
  * bank's PCM ceiling is the kit's: every kind warmed at once stays ≤ CLIP_BANK_BUDGET_BYTES (5.5 MiB). The
  * bank's live budget is what the engine leaves (clipBankBudgetFor: 12 MiB − the Air's IRs − the noise pool − the
- * droplet loop − the music's reserve), so at 96 kHz (larger IRs) it shrinks, and the bank holds to it by
+ * droplet loop − the UI grain − the music's reserve), so at 96 kHz (larger IRs) it shrinks, and the bank holds to it by
  * evicting its oldest spare variants (lazy kinds first) before it adds one. Lazy kinds (weather, season, events) are synthesised only once the scene asks (want()),
  * retired two minutes after it stops asking, and all dropped by trim() once the sound has been off a while.
  */
@@ -24,24 +26,25 @@ export const MUSIC_PCM_RESERVE_BYTES = 2.1 * 1024 * 1024;
 
 /**
  * The bank's budget given everything else the engine holds: min(5.5 MiB, max(2 MiB, total − air − noise −
- * droplets − music reserve)). With the IRs compact above 48 kHz the sum stays ≤ the total at 48 and 96 kHz.
+ * droplets − UI grain − music reserve)). With the IRs compact above 48 kHz the sum stays ≤ the total at 48 and 96 kHz.
  */
 export function clipBankBudgetFor(o: { totalBytes: number; airBytes: number; noiseBytes: number; dropletBytes: number; musicBytes?: number }): number {
-  const left = o.totalBytes - o.airBytes - o.noiseBytes - o.dropletBytes - (o.musicBytes ?? MUSIC_PCM_RESERVE_BYTES);
+  const left = o.totalBytes - o.airBytes - o.noiseBytes - o.dropletBytes - UI_GRAIN_BYTES - (o.musicBytes ?? MUSIC_PCM_RESERVE_BYTES);
   return Math.floor(Math.min(CLIP_BANK_BUDGET_BYTES, Math.max(CLIP_BANK_FLOOR_BYTES, left)));
 }
 
 export interface ClipBankOptions {
   /** The most PCM the bank may hold (default CLIP_BANK_BUDGET_BYTES). */
   readonly budgetBytes?: number;
+  /** Register actual clip PCM with the owning engine as the bank grows and shrinks. */
+  readonly ledger?: Pick<HarbourAudio, "reserveExternal" | "releaseExternal">;
 }
 
 const bytesOf = (b: AudioBuffer) => b.length * b.numberOfChannels * 4;
 
-/** The replacement rotation: the kit's plus the fire's crackle and the chart table's foley. */
-export const BANK_REFRESH: readonly ClipKind[] = [
-  ...CLIP_REFRESH, ...(["crackle", "unroll", "latch", "flick"] as const).filter((k) => !CLIP_REFRESH.includes(k)),
-];
+/** The chart table now uses live UI foley. Its older clips remain available on demand. */
+export const BANK_LAZY: ReadonlySet<ClipKind> = new Set<ClipKind>([...CLIP_LAZY, "unroll", "latch", "flick"]);
+export const BANK_REFRESH: readonly ClipKind[] = CLIP_REFRESH;
 
 const KINDS = Object.keys(CLIP_PLAN) as ClipKind[];
 const ACTIVE_SECONDS = 30;
@@ -87,12 +90,15 @@ export class ClipBank {
   /** When each held buffer was made (eviction order: oldest first). */
   private readonly born = new Map<AudioBuffer, number>();
   private made = 0;
+  private readonly ledger: ClipBankOptions["ledger"];
+  private readonly ledgerKey = Symbol("clips");
   readonly budgetBytes: number;
   /** Buffers evicted to stay inside the budget (diagnostics, tests). */
   evictions = 0;
 
   constructor(private readonly ac: BaseAudioContext, seed: number, options: ClipBankOptions = {}) {
     this.seed = seed >>> 0;
+    this.ledger = options.ledger;
     this.budgetBytes = Math.max(0, options.budgetBytes ?? CLIP_BANK_BUDGET_BYTES);
     this.queueEager();
   }
@@ -101,12 +107,12 @@ export class ClipBank {
     const filled = byKind(() => 0);
     for (const k of KINDS) filled[k] = this.clips[k].length;
     for (const k of CLIP_FIRST) if (filled[k] < CLIP_PLAN[k]) this.queue.push({ kind: k, slot: filled[k]++ });
-    for (const k of KINDS) if (!CLIP_LAZY.has(k)) while (filled[k] < CLIP_PLAN[k]) this.queue.push({ kind: k, slot: filled[k]++ });
+    for (const k of KINDS) if (!BANK_LAZY.has(k)) while (filled[k] < CLIP_PLAN[k]) this.queue.push({ kind: k, slot: filled[k]++ });
   }
 
   /** Ask for a lazy kind: queues its variants the first time (true), refreshes its lease after. */
   want(kind: ClipKind): boolean {
-    if (!CLIP_LAZY.has(kind)) return false;
+    if (!BANK_LAZY.has(kind)) return false;
     const wanted = this.wanted.has(kind);
     this.wanted.set(kind, this.ac.currentTime);
     if (wanted) return false;
@@ -133,6 +139,7 @@ export class ClipBank {
     this.wanted.delete(kind);
     for (const b of this.clips[kind]) this.born.delete(b);
     this.clips[kind].length = 0;
+    this.ledger?.reserveExternal(this.ledgerKey, this.bytes);
     this.last[kind] = -1;
     for (let i = this.queue.length - 1; i >= 0; i--) if (this.queue[i]!.kind === kind) this.queue.splice(i, 1);
     if (this.job?.kind === kind) this.job = null;
@@ -156,7 +163,7 @@ export class ClipBank {
    */
   trim(): number {
     const before = this.bytes;
-    for (const kind of KINDS) if (CLIP_LAZY.has(kind)) this.drop(kind);
+    for (const kind of KINDS) if (BANK_LAZY.has(kind)) this.drop(kind);
     return before - this.bytes;
   }
 
@@ -183,17 +190,19 @@ export class ClipBank {
   /** Puts a finished variant in its slot, first evicting older spare variants if it would break the budget. */
   private store(kind: ClipKind, slot: number, buf: AudioBuffer): void {
     const list = this.clips[kind];
-    const at = Math.min(slot, list.length);
-    const replaced = list[at];
-    let over = this.bytes - (replaced ? bytesOf(replaced) : 0) + bytesOf(buf) - this.budgetBytes;
-    while (over > 0) {
+    const bytes = bytesOf(buf);
+    if (bytes > this.budgetBytes) return;
+    const replaced = list[slot];
+    const delta = bytes - (replaced ? bytesOf(replaced) : 0);
+    while (this.bytes + delta > this.budgetBytes) {
       const v = this.victim(kind, replaced);
-      if (!v) return; // nothing spare to give up: keep what we have rather than break the budget
-      over -= bytesOf(v.buf);
+      if (!v) return;
       this.evict(v.kind, v.buf);
     }
-    const i = Math.min(slot, list.length);
-    if (list[i]) this.born.delete(list[i]!);
+    if (this.ledger && !this.ledger.reserveExternal(this.ledgerKey, this.bytes + delta)) return;
+    // A same-kind eviction may have shifted the replacement to an earlier slot.
+    const i = replaced ? list.indexOf(replaced) : list.length;
+    if (replaced) this.born.delete(replaced);
     list[i] = buf;
     this.born.set(buf, this.made++);
   }
@@ -204,9 +213,9 @@ export class ClipBank {
    */
   private victim(adding: ClipKind, keep: AudioBuffer | undefined): { kind: ClipKind; buf: AudioBuffer } | null {
     const tiers: Array<(k: ClipKind, n: number) => boolean> = [
-      (k, n) => CLIP_LAZY.has(k) && n > 1,
-      (k, n) => !CLIP_LAZY.has(k) && n > 1,
-      (k) => CLIP_LAZY.has(k) && k !== adding,
+      (k, n) => BANK_LAZY.has(k) && n > 1,
+      (k, n) => !BANK_LAZY.has(k) && n > 1,
+      (k) => BANK_LAZY.has(k) && k !== adding,
     ];
     for (const ok of tiers) {
       let best: { kind: ClipKind; buf: AudioBuffer; age: number } | null = null;
@@ -231,6 +240,7 @@ export class ClipBank {
     list.splice(i, 1);
     this.born.delete(buf);
     this.last[kind] = -1;
+    this.ledger?.reserveExternal(this.ledgerKey, this.bytes);
     this.evictions++;
   }
 
@@ -250,6 +260,7 @@ export class ClipBank {
     this.queue.length = 0;
     this.wanted.clear();
     this.born.clear();
+    this.ledger?.releaseExternal(this.ledgerKey);
     for (const kind of KINDS) this.clips[kind].length = 0;
   }
 }
