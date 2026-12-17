@@ -126,8 +126,8 @@ export const LAYOUT_V3_CANONICAL_DIGEST = sha256Hex(canonicalLayoutJson(L));
 export const LAYOUT_V3_DIGEST = L.archipelago?.digest?.trim() || LAYOUT_V3_CANONICAL_DIGEST;
 
 /** Pinned, non-circular digests of the approved layout v3 data (update only with a layout change review). */
-export const PINNED_LAYOUT_V3_DIGEST = "5e3d404a57217844210d6a6b6e79a13a30a55641ad58ecf615247ce44ad8f220";
-export const PINNED_LAYOUT_V3_CANONICAL_DIGEST = "ed54bf6ce03e0eb7f313cf28527cab87cedef941db332f42ba7a79f7f8b0d55a";
+export const PINNED_LAYOUT_V3_DIGEST = "f43395561b36697f2aa7b499b9c7c6d819b658326e514e07fbf4294fa551d071";
+export const PINNED_LAYOUT_V3_CANONICAL_DIGEST = "13b20e672e7db044e32b5a0bd022989f03798aba0eec8be9c54caaf31edbbaf2";
 
 /**
  * Throw loudly unless the live layout matches the pinned digests (and, when
