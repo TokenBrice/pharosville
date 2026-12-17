@@ -14,8 +14,10 @@ const UP_Z = new THREE.Vector3(0, 0, 1);
  * (never under `min` metres, never past the diagonal of the shadow bounds, where nothing is left to shadow), so close
  * views (Waterline, Heart) spend the one map's texels on what they show instead of on the whole sea. The woodblock
  * surfaces fade the key shadow out over `fade` (shares of that distance) before the map's edge: no hard clip.
+ * P1-01 / VIS-LIGHT-02 close-up fit: k 2.8 → 1.9 and min 160 → 75 m (~0.07 m per texel at a 160 m Waterline view on
+ * High's 4096²), so railing and rigging shadows stop printing chunky and detached. Zero cost: same map, same cadence.
  */
-export const SHADOW_DISTANCE = { k: 2.8, min: 160, fade: [0.75, 0.94] } as const;
+export const SHADOW_DISTANCE = { k: 1.9, min: 75, fade: [0.75, 0.94] } as const;
 
 /**
  * The shadow distance (m, along the view rays) for a rig distance: clamp(k × rigDistance, min, span), span being the
@@ -26,6 +28,27 @@ export function shadowDistance(rigDistance: number | undefined, bounds: THREE.Ve
   const span = Math.min(far * 0.9, Math.max(SHADOW_DISTANCE.min, Math.hypot(bounds.z - bounds.x, bounds.w - bounds.y)));
   if (rigDistance === undefined || !(rigDistance > 0)) return span;
   return THREE.MathUtils.clamp(rigDistance * SHADOW_DISTANCE.k, Math.min(SHADOW_DISTANCE.min, span), span);
+}
+
+/**
+ * P0-04: the key light's shadow target, as three's PCF WebGLShadowMap would build it (r186 WebGLShadowMap.render:
+ * DepthTexture UnsignedIntType / DepthFormat, compare LessEqual or GreaterEqual on a reversed depth buffer, linear
+ * filters, `<light>.shadowMap` name), but with a 1-byte R8 colour attachment instead of its unused RGBA8 one. Three
+ * samples the depth texture (only a RGFormat VSM map reads `.texture`) and needs a colour attachment (`count >= 1`),
+ * so R8 is the smallest legal one: −48 / −12 / −3 MiB on High / Medium / Low. three keeps an assigned map (it builds its
+ * own only while `shadow.map === null` or the shadow type changed).
+ */
+export function createShadowTarget(size: number, name: string, reversedDepth = false): THREE.WebGLRenderTarget {
+  const target = new THREE.WebGLRenderTarget(size, size, { format: THREE.RedFormat, type: THREE.UnsignedByteType });
+  target.texture.name = `${name}.shadowMapColor`;
+  const depth = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
+  depth.format = THREE.DepthFormat;
+  depth.name = `${name}.shadowMap`;
+  depth.compareFunction = reversedDepth ? THREE.GreaterEqualCompare : THREE.LessEqualCompare;
+  depth.minFilter = THREE.LinearFilter;
+  depth.magFilter = THREE.LinearFilter;
+  target.depthTexture = depth;
+  return target;
 }
 
 /**
@@ -70,9 +93,16 @@ export class SunRig {
   /** E05: what the map holds, and the contact quads far casters hand their shadow over to */
   readonly casters = new ShadowCasters();
   readonly contacts = new ContactShadows();
-  /** E05 diagnostics (dev captures): map renders asked vs frames held, and why the last render was asked */
-  readonly stats = { renders: 0, holds: 0, live: false, reason: "" };
+  /**
+   * E05 diagnostics (dev captures): map renders asked vs frames held, why the last render was asked, and the running
+   * count per reason (P0-02: the idle / orbiting histogram the High 30 Hz cadence bank is measured from)
+   */
+  readonly stats = { renders: 0, holds: 0, live: false, reason: "", byReason: { tier: 0, fit: 0, casters: 0, live: 0 } };
   private ctx: EngineContext | null = null;
+  /** The depth compare the shadow target was built for (a reversed depth buffer compares GreaterEqual). */
+  private mapReversed = false;
+  /** Our last target until a render of it is asked (finalize): it holds no map yet, so the sea mask never resolves it. */
+  private unrendered: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene | null = null;
   private sceneBeforeRender: THREE.Object3D["onBeforeRender"] | null = null;
   /** update() → finalize(): a forced (tier) or moved (fit / sun) map, and the tier cadence having elapsed */
@@ -104,12 +134,21 @@ export class SunRig {
     k.shadow.bias = -0.00025;
     k.shadow.camera.near = 1;
     k.shadow.camera.far = 2000;
+    this.assignShadowTarget(false);
     this.fill.castShadow = false;
     this.group.add(k, k.target, this.fill, this.fill.target, this.hemi, this.contacts.mesh);
     this.group.name = "harbour-sun-rig";
   }
 
   preparationEntry(): PreparationEntry { return this.seaMask.preparationEntry(); }
+
+  /** P0-04: (re)build the key light's R8 shadow target at the current map size (see createShadowTarget). */
+  private assignShadowTarget(reversedDepth: boolean): void {
+    const shadow = this.key.shadow as { map: THREE.WebGLRenderTarget | null };
+    shadow.map?.dispose();   // disposes its depth texture too (three's deallocateRenderTarget)
+    shadow.map = this.unrendered = createShadowTarget(this.mapSize, this.key.name, reversedDepth);
+    this.mapReversed = reversedDepth;
+  }
 
   /** Follow this scene: census its casters, watch the depth twin's uniforms, and finalize each frame before its render. */
   private attach(scene: THREE.Scene, u: WorldUniforms): void {
@@ -136,9 +175,10 @@ export class SunRig {
   /**
    * Shadow-map caching: the map is re-rendered only when the fitted light frustum moved (pan/zoom, sun
    * drift beyond ~0.1°), when the quality tier changed, when what it holds changed (finalize), or on the
-   * tier's refresh interval while a dynamic caster is in it (boats, figures near the camera). High
-   * refreshes every frame then; Medium/Low at 30/15 Hz while the camera is still, and never two frames
-   * running on the interval alone (at 15-30 fps the interval would otherwise elapse every frame).
+   * tier's refresh interval while a dynamic caster is in it (boats, figures near the camera). High/Medium
+   * refresh at 30 Hz then (P0-02), Low at 15 Hz while the camera is still, and never two frames running on
+   * the interval alone (at 15-30 fps the interval would otherwise elapse every frame). A fit (pan / zoom /
+   * sun step) still re-renders at once on every tier.
    */
   update(ctx: EngineContext, delta = 0): void {
     const u = ctx.uniforms;
@@ -150,11 +190,17 @@ export class SunRig {
       this.quality = q;
       if (this.key.shadow.mapSize.x !== q.shadowMapSize) {
         this.key.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
-        this.key.shadow.map?.dispose();
-        (this.key.shadow as { map: THREE.WebGLRenderTarget | null }).map = null;
         this.mapSize = q.shadowMapSize;
+        this.assignShadowTarget(this.mapReversed);
         this.seaMaskValid = false;
       }
+      force = true;
+    }
+    // P0-04: three left with no target would build its RGBA8 default; a reversed depth buffer needs the other compare
+    const reversed = ctx.renderer.state?.buffers.depth.getReversed() === true;
+    if (!this.key.shadow.map || reversed !== this.mapReversed) {
+      this.assignShadowTarget(reversed);
+      this.seaMaskValid = false;
       force = true;
     }
     this.key.color.copy(u.uSunColor.value);
@@ -183,7 +229,8 @@ export class SunRig {
     sm.autoUpdate = false;
     // 02-L1: the sea reads the same map through a resolved mask (world/sun-shadow.ts); 4 taps on High, 1 on Medium/Low.
     // three clears needsUpdate once it rendered the map we asked for (last frame): resolve it before asking again
-    const ss = sunShadowUniforms, map = this.key.shadow.map?.depthTexture ?? null;
+    const target = this.key.shadow.map;
+    const ss = sunShadowUniforms, map = target && target !== this.unrendered ? target.depthTexture : null;
     const consumer = ctx.services.has("ocean") && q?.tier !== "low";
     ss.uKeyShadowP.value.set(0, (this.key.shadow.radius * 0.8) / this.mapSize, q?.tier === "high" ? 4 : 1, this.key.shadow.intensity);
     if (!consumer) {
@@ -216,8 +263,9 @@ export class SunRig {
     const sm = ctx.renderer.shadowMap;
     if (reason) {
       sm.needsUpdate = true; this.seaMaskDirty = true; this.sinceShadow = 0; this.framesSinceShadow = 0;
+      this.unrendered = null;   // three draws it before the next update; until then needsUpdate holds the mask back
       this.casters.drawn(view);
-      this.stats.renders++; this.stats.reason = reason;
+      this.stats.renders++; this.stats.reason = reason; this.stats.byReason[reason]++;
     } else this.stats.holds++;
     this.stats.live = this.wasLive = s.live;
     p.force = p.moved = false;

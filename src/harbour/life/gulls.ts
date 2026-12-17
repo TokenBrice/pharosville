@@ -49,6 +49,29 @@ const SPAN_IN = 0.55, SPAN_OUT = 1.2;
 /** Drawn larger than life so a gull reads as a bird, not a speck, at harbour zoom (key-art licence). */
 const GULL_SCALE = 1.35;
 
+/**
+ * P3-02 the archipelago's cast (W3-01 M10: at most 6 birds out at once): each slot of this one draw plays a role, told
+ * apart only by the kit's kind tint, scale, wing beat and wheel (0 new GLBs, 0 new programs):
+ *   chidori  shore plovers skimming low and brisk in a zigzag over the Koi Lagoon and the Shoals (small, gull-white)
+ *   sagi     a white egret wading at the lagoon's edge, now and then a slow regal glide high over the garden
+ *   tobi     a black kite soaring a lazy thermal high beside the Pharos (sumi, broad, hardly a beat)
+ *   kari     wild geese: a quiet V-pair crossing on autumn / winter passage (ash, long-necked), hidden otherwise
+ * Reduced motion: the egret stands, the kite holds still, the plovers and geese are hidden. At night the kite and the
+ * plovers roost (hidden) and the egret stands.
+ */
+export type BirdRole = "chidori" | "sagi" | "tobi" | "kari";
+/** One slot of the cast: its role and where it lives (plover wheel, egret's stand, kite's thermal, geese mid-crossing). */
+export interface BirdSlot { readonly role: BirdRole; readonly at: THREE.Vector3 }
+/** Per role: kind tint, scale, body stretch, wing-beat rate, glide flap and burst, wheel speed (m/s). */
+export const BIRD_ROLES: Readonly<Record<BirdRole, { kind: number; scale: number; long: number; rate: number; flap: number; burst: number; v: number }>> = {
+  chidori: { kind: 0, scale: 0.62, long: 1, rate: 15, flap: 0.42, burst: 0.25, v: 9.5 },
+  sagi: { kind: K_DOVE, scale: 1.55, long: 1.35, rate: 3.2, flap: 0.12, burst: 0.4, v: 5 },
+  tobi: { kind: K_STARLING, scale: 2.1, long: 1, rate: 2.6, flap: 0.03, burst: 0.12, v: 6.5 },
+  kari: { kind: K_CRANE, scale: 1.6, long: 1.5, rate: 4.6, flap: 0.36, burst: 0, v: 11 },
+};
+/** The geese's crossing: ground speed (m/s), metres from mid-crossing they are drawn, the pair's spacing back / aside. */
+const KARI_HALF = 420, KARI_BACK = 6, KARI_SIDE = 5;
+
 const smooth = (x: number) => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
 
 /** Write a yaw (about y) · roll (about the flight line) · uniform scale matrix into the instance buffer (no Euler). */
@@ -146,6 +169,16 @@ vec3 gullPose(vec3 p, float dir) {
 
 type Mode = "circle" | "transit" | "perch" | "follow";
 
+/** Collapse every drawn instance past the first `cap` shown (a zero-scale record draws nothing). */
+function capShown(e: Float32Array, count: number, cap: number): void {
+  let shown = 0;
+  for (let i = 0; i < count; i++) {
+    const o = i * 16;
+    if (e[o] * e[o] + e[o + 1] * e[o + 1] + e[o + 2] * e[o + 2] <= 1e-12) continue;
+    if (++shown > cap) e.fill(0, o, o + 16);
+  }
+}
+
 /** The fleet as the gulls see it (the sim's pose buffer: ids, positions, headings, phases). */
 export interface GullShips {
   readonly count: number;
@@ -173,6 +206,8 @@ interface Gull {
   flap: number; fold: number; rate: number; phase: number;
   r01: () => number;
   visible: boolean;
+  /** P3-02: the cast role (null = a plain gull), where it lives, its rank among the geese and its eased presence 0..1 */
+  role: BirdRole | null; home: THREE.Vector3 | null; rank: number; show: number;
 }
 
 interface Crane { rank: number; side: number; ph: number }
@@ -194,6 +229,13 @@ export interface GullSites {
   roost?: THREE.Vector3 | null;
   /** O7-I11: the score's skies (none = no cranes or starlings) */
   skies?: ScoreSkies | null;
+  /** P3-02: the archipelago's cast; when given, its slots replace the gulls (one instance each, in priority order) */
+  cast?: readonly BirdSlot[] | null;
+  /**
+   * W3-01 M10 the hard cap on birds drawn at once (every kind, the geese included; the first in instance order win):
+   * the one bird budget the whole sky shares (the dome paints none of its own).
+   */
+  maxShown?: number;
 }
 
 /** Where the rare skies fly: the crane V's line, and the murmuration's cloud, entry and roost. */
@@ -221,6 +263,9 @@ export class Gulls {
   /** seconds into the crane V's crossing / the murmuration (-1 = none); the V's heading (rad) */
   private craneT = -1;
   private craneH = 0;
+  /** P3-02 seconds into the geese's crossing (-1 = none) and their heading (rad) */
+  private geeseT = -1;
+  private geeseH = 0;
   private murT = -1;
   private readonly wing: THREE.InstancedBufferAttribute;
   readonly uniforms = { uLifeT: { value: 0 } };
@@ -231,8 +276,9 @@ export class Gulls {
   private readonly s = new THREE.Vector3();
   private readonly tmp = new THREE.Vector3();
 
-  constructor(private readonly sites: GullSites, mats: HarbourMaterials, n: number, seed = 31) {
+  constructor(private readonly sites: GullSites, mats: HarbourMaterials, count: number, seed = 31) {
     const r = rng(seed);
+    const cast = sites.cast ?? null, n = cast ? cast.length : count;
     this.taken = new Int8Array(sites.perches.length);
     const geo = gullGeometry();
     const sq = sites.squares?.length ? sites.squares : [];
@@ -276,21 +322,28 @@ export class Gulls {
         p1: sr() * 6.28, p2: sr() * 6.28, h: 3 + sr() * 4, rank: sr(), pos: new THREE.Vector3(), prev: new THREE.Vector3(), yaw: 0, roll: 0,
       });
     }
-    geo.setAttribute("aKind", new THREE.InstancedBufferAttribute(kind, 1));
+    let geese = 0;
     for (let i = 0; i < n; i++) {
       const gr = rng(seed * 733 + i * 97);
+      const slot = cast?.[i], role = slot?.role ?? null;
       const g: Gull = {
         mode: "circle", t: 0, cx: 0, cz: 0, cy: 0, r: 0, ang: gr() * Math.PI * 2, dir: gr() < 0.5 ? -1 : 1,
         p0: new THREE.Vector3(), c: new THREE.Vector3(), p1: new THREE.Vector3(), dur: 1, u: 0, next: "circle",
         perch: -1, mast: -1, mastId: "", fi: -1, fid: "", fb: 0, fs: 0, fh: 0, pos: new THREE.Vector3(), prev: new THREE.Vector3(), yaw: 0, roll: 0, pitch: 0,
-        flap: 0, fold: 0, rate: 7 + gr() * 2, phase: gr() * 6.28, r01: gr, visible: true,
+        flap: 0, fold: 0, rate: role ? BIRD_ROLES[role].rate * (0.92 + gr() * 0.16) : 7 + gr() * 2, phase: gr() * 6.28, r01: gr, visible: true,
+        role, home: slot?.at.clone() ?? null, rank: role === "kari" ? geese++ : 0, show: role === "kari" ? 0 : 1,
       };
-      // a third start perched, the rest on the wing
-      if (i % 3 === 2 && this.perchAt(g)) { g.mode = "perch"; g.t = 10 + gr() * 50; g.pos.copy(sites.perches[g.perch]); g.fold = 1; }
+      if (role) kind[i] = BIRD_ROLES[role].kind;
+      // the egret starts wading at its stand; the geese wait for their passage
+      if (role === "sagi") { g.mode = "perch"; g.t = 20 + gr() * 60; g.pos.copy(g.home!); g.fold = 1; }
+      else if (role === "kari") g.pos.copy(g.home!);
+      // a third of the plain gulls start perched, the rest on the wing
+      else if (!role && i % 3 === 2 && this.perchAt(g)) { g.mode = "perch"; g.t = 10 + gr() * 50; g.pos.copy(sites.perches[g.perch]); g.fold = 1; }
       else this.startCircle(g, true);
       g.prev.copy(g.pos);
       this.gulls.push(g);
     }
+    geo.setAttribute("aKind", new THREE.InstancedBufferAttribute(kind, 1));
     void r;
     const mat = chainedKitMaterial(mats, "gull", {
       vertexHead: VERTEX_HEAD, vertexPose: "transformed = gullPose(transformed, 0.0);", normalPose: "objectNormal = normalize(gullPose(objectNormal, 1.0));",
@@ -318,7 +371,7 @@ export class Gulls {
     this.taken = taken;
     for (let i = 0, k = 0; i < this.gulls.length && k < Math.min(seat, points.length); i++) {
       const g = this.gulls[i];
-      if (g.mode === "perch") continue;
+      if (g.mode === "perch" || g.role) continue;
       g.perch = at + k; this.taken[at + k] = 1; k++;
       g.mode = "perch"; g.t = 60 + g.r01() * 90; g.pos.copy(this.sites.perches[g.perch]); g.prev.copy(g.pos); g.fold = 1; g.flap = 0;
     }
@@ -335,11 +388,26 @@ export class Gulls {
   }
 
   private startCircle(g: Gull, place: boolean): void {
-    const C = this.sites.circles;
-    const c = C[Math.floor(g.r01() * C.length)];
-    g.cx = c.x + (g.r01() - 0.5) * 30; g.cz = c.z + (g.r01() - 0.5) * 30; g.cy = c.y + g.r01() * 16;
-    g.r = 18 + g.r01() * 30;
-    g.t = 18 + g.r01() * 40;
+    const h = g.home;
+    if (h && g.role === "chidori") {
+      // a tight low wheel, skimming 2-3 m over the water (≤ 9.5 m from home, zigzag included)
+      g.cx = h.x + (g.r01() - 0.5) * 3; g.cz = h.z + (g.r01() - 0.5) * 3; g.cy = h.y + g.r01() * 0.8;
+      g.r = 4 + g.r01() * 2; g.t = 16 + g.r01() * 24;
+    } else if (h && g.role === "sagi") {
+      // a slow regal round high over the garden's crowns, back to the stand after
+      g.cx = h.x + (g.r01() - 0.5) * 6; g.cz = h.z + (g.r01() - 0.5) * 6; g.cy = h.y + 24 + g.r01() * 4;
+      g.r = 10 + g.r01() * 4; g.t = 18 + g.r01() * 14;
+    } else if (h && g.role === "tobi") {
+      // the kite's thermal: high, wide and lazy, all day
+      g.cx = h.x + (g.r01() - 0.5) * 16; g.cz = h.z + (g.r01() - 0.5) * 16; g.cy = h.y + g.r01() * 10;
+      g.r = 38 + g.r01() * 8; g.t = Infinity;
+    } else {
+      const C = this.sites.circles;
+      const c = C[Math.floor(g.r01() * C.length)];
+      g.cx = c.x + (g.r01() - 0.5) * 30; g.cz = c.z + (g.r01() - 0.5) * 30; g.cy = c.y + g.r01() * 16;
+      g.r = 18 + g.r01() * 30;
+      g.t = 18 + g.r01() * 40;
+    }
     if (place) { g.mode = "circle"; g.pos.set(g.cx + Math.cos(g.ang) * g.r, g.cy, g.cz + Math.sin(g.ang) * g.r); }
   }
 
@@ -349,7 +417,8 @@ export class Gulls {
     g.p0.copy(g.pos); g.p1.copy(to);
     const d = g.p0.distanceTo(g.p1);
     g.c.copy(g.p0).add(g.p1).multiplyScalar(0.5);
-    g.c.y = Math.max(g.p0.y, g.p1.y) + 6 + d * 0.08;
+    // (the plovers hop low from wheel to wheel)
+    g.c.y = Math.max(g.p0.y, g.p1.y) + (g.role === "chidori" ? 1.5 : 6 + d * 0.08);
     g.dur = Math.max(3, d / 10.5);
     g.u = 0;
   }
@@ -376,7 +445,7 @@ export class Gulls {
     for (let i = 0; i < S.count; i++) if (S.phase[i] === PH_CASTING_OFF) casting.push(i);
     if (!casting.length) { this.followWait = 8; return; }
     const hi = casting[Math.floor(this.fr() * casting.length)];
-    const free = this.gulls.filter((g) => g.visible && g.mode === "circle");
+    const free = this.gulls.filter((g) => g.visible && g.mode === "circle" && !g.role);
     const n = Math.min(free.length, 2 + (this.fr() < 0.5 ? 1 : 0));
     for (let k = 0; k < n; k++) {
       const g = free.splice(Math.floor(this.fr() * free.length), 1)[0];
@@ -411,9 +480,12 @@ export class Gulls {
     const e = this.mesh.instanceMatrix.array as Float32Array;
     const T = this.uniforms.uLifeT.value;
     if (moving) this.maybeFollow(dt);
+    if (this.geeseT >= 0) this.geeseT = moving ? this.geeseT + dt : -1;
+    if (this.geeseT > (2 * KARI_HALF + KARI_BACK) / BIRD_ROLES.kari.v) this.geeseT = -1;
     for (let i = 0; i < this.gulls.length; i++) {
       const g = this.gulls[i];
       g.visible = i < Math.ceil(this.gulls.length * visibleShare);
+      if (g.role) { this.stepCast(g, i, dt, T, moving, w, e); continue; }
       if (moving && g.visible) this.step(g, dt, T);
       if (!moving) {
         // reduced motion: everyone perches (the ones without a free perch rest where they are, wings folded)
@@ -437,11 +509,58 @@ export class Gulls {
     const count = stars ? this.starBase + this.starlings.length : cranes ? this.starBase : doves ? this.craneBase : this.base;
     if (!doves && count > this.doveBase) e.fill(0, this.doveBase * 16, this.craneBase * 16);
     if (!cranes && count > this.craneBase) e.fill(0, this.craneBase * 16, this.starBase * 16);
+    if (this.sites.maxShown != null) capShown(e, count, this.sites.maxShown);
     this.mesh.count = count;
     this.wing.clearUpdateRanges(); this.wing.addUpdateRange(0, count * 4);
     this.mesh.instanceMatrix.clearUpdateRanges(); this.mesh.instanceMatrix.addUpdateRange(0, count * 16);
     this.wing.needsUpdate = true;
     this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** P3-02: the wild geese's V-pair crosses now, bound along `heading` (rad), through their mid-crossing point. */
+  passGeese(heading: number): void {
+    if (this.geeseT < 0 && this.gulls.some((g) => g.role === "kari")) { this.geeseT = 0; this.geeseH = heading; }
+  }
+  /** The geese are crossing (captures, tests). */
+  get geeseOut(): boolean { return this.geeseT >= 0; }
+
+  /** One cast bird (P3-02): its role's presence, flight and wing record, scale and body stretch. */
+  private stepCast(g: Gull, i: number, dt: number, T: number, moving: boolean, w: Float32Array, e: Float32Array): void {
+    const spec = BIRD_ROLES[g.role!];
+    const roost = this.night > 0.6;
+    // presence: the egret always (standing), the kite and plovers by day, the geese only on their passage; reduced
+    // motion hides the flocks at once and holds the rest
+    const want = !g.visible ? 0 : g.role === "sagi" ? 1 : g.role === "kari" ? (this.geeseT >= 0 ? 1 : 0)
+      : g.role === "chidori" ? (moving && !roost ? 1 : 0) : roost ? 0 : 1;
+    g.show = moving && want > 0 ? g.show + (want - g.show) * Math.min(1, dt * 1.5) : want > 0 ? g.show : 0;
+    if (g.show < 0.01 && want === 0) g.show = 0;
+    let fade = 1;
+    if (g.role === "kari") {
+      if (this.geeseT >= 0 && g.home) {
+        const dx = Math.sin(this.geeseH), dz = Math.cos(this.geeseH);
+        const along = spec.v * this.geeseT - KARI_HALF - g.rank * KARI_BACK, side = g.rank * KARI_SIDE;
+        g.prev.copy(g.pos);
+        g.pos.set(g.home.x + dx * along + dz * side, g.home.y + 0.6 * Math.sin(0.4 * this.geeseT + g.rank), g.home.z + dz * along - dx * side);
+        g.yaw = this.geeseH; g.roll = 0; g.pitch = 0; g.fold = 0; g.flap = spec.flap;
+        fade = smooth((KARI_HALF - Math.abs(along)) / 60);
+      }
+    }
+    if (!moving) {
+      // reduced motion: the egret stands at its stand, the kite holds its thermal, every wing still
+      if (g.role === "sagi" && g.mode !== "perch" && g.home) { g.pos.copy(g.home); g.mode = "perch"; g.t = 30; g.fold = 1; }
+      g.flap = 0; g.roll = 0; g.pitch = 0;
+    } else if (g.role !== "kari" && g.show > 0) {
+      // by night the egret keeps to its stand (a glide under way finishes and comes home)
+      if (roost && g.role === "sagi" && g.mode === "perch") g.t = Math.max(g.t, 1);
+      this.step(g, dt, T);
+    }
+    w[i * 4] = g.flap; w[i * 4 + 1] = g.phase + g.rank * 0.55; w[i * 4 + 2] = g.fold; w[i * 4 + 3] = g.rate;
+    const sc = spec.scale * g.show * fade;
+    this.e.set(g.pitch, g.yaw, g.roll, "YXZ");
+    this.q.setFromEuler(this.e);
+    this.s.set(sc, sc, sc * spec.long);
+    this.m4.compose(g.pos, this.q, this.s);
+    this.m4.toArray(e, i * 16);
   }
 
   /** O7-I11: a crane V crosses now, bound along `heading` (rad; spring north-east, autumn south-west). */
@@ -564,17 +683,20 @@ export class Gulls {
     g.t -= dt;
     g.prev.copy(g.pos);
     if (g.mode === "circle") {
-      const v = 8.5;
-      g.ang += (g.dir * v / g.r) * dt;
-      // a slow breathing of the circle and the height: thermals, not rails
-      const rr = g.r * (1 + 0.12 * Math.sin(T * 0.13 + g.phase));
-      g.pos.set(g.cx + Math.cos(g.ang) * rr, g.cy + 2.5 * Math.sin(T * 0.21 + g.phase), g.cz + Math.sin(g.ang) * rr);
-      // mostly gliding; a few flaps now and then
+      const spec = g.role ? BIRD_ROLES[g.role] : null, low = g.role === "chidori";
+      g.ang += (g.dir * (spec?.v ?? 8.5) / g.r) * dt;
+      // a slow breathing of the circle and the height: thermals, not rails; the plovers zigzag low instead (±1.5 m
+      // across the line every 7 m of it, the whole flock turning together)
+      const rr = low ? g.r + 1.5 * Math.sin((g.ang * g.r * 2 * Math.PI) / 7) : g.r * (1 + 0.12 * Math.sin(T * 0.13 + g.phase));
+      g.pos.set(g.cx + Math.cos(g.ang) * rr, g.cy + (low ? 0.25 : 2.5) * Math.sin(T * 0.21 + g.phase), g.cz + Math.sin(g.ang) * rr);
+      // mostly gliding; a few flaps now and then (each role its own glide and beat)
       const burst = Math.max(0, Math.sin(T * 0.37 + g.phase * 3)) ** 6;
-      g.flap += ((0.08 + 0.55 * burst) - g.flap) * Math.min(1, dt * 3);
+      g.flap += ((spec ? spec.flap + spec.burst * burst : 0.08 + 0.55 * burst) - g.flap) * Math.min(1, dt * 3);
       g.fold += (0 - g.fold) * Math.min(1, dt * 4);
-      g.roll += ((g.dir * 0.32) - g.roll) * Math.min(1, dt * 2);
-      if (g.t <= 0) {
+      g.roll += ((g.dir * (low ? 0.5 : 0.32)) - g.roll) * Math.min(1, dt * 2);
+      if (g.t <= 0 && g.role === "sagi" && g.home) this.transit(g, g.home, "perch");
+      else if (g.t <= 0 && g.role) { const from = g.pos.clone(); this.startCircle(g, false); const to = new THREE.Vector3(g.cx + Math.cos(g.ang) * g.r, g.cy, g.cz + Math.sin(g.ang) * g.r); g.pos.copy(from); this.transit(g, to, "circle"); }
+      else if (g.t <= 0) {
         const roll = g.r01();
         const mi = roll < 0.45 && g.r01() < (this.busy ? 0.9 : 0.35) ? this.pickMast(g) : -1;
         if (mi >= 0 && this.masts) {

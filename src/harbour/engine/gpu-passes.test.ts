@@ -59,3 +59,76 @@ it("records material and caster submissions, target sizes and capability metadat
   expect(mesh.onBeforeRender).toBe(before); expect(mesh.onBeforeShadow).toBe(beforeShadow);
   target.dispose(); mesh.geometry.dispose(); mesh.material.dispose();
 });
+
+it("P0-01: keeps every draw inside the shadow pass attributed to \"shadow\" when a BatchedMesh-style caster calls onBeforeRender", () => {
+  /** three r186 BatchedMesh.onBeforeShadow runs this.onBeforeRender (its multi-draw prep) with the depth material. */
+  class BatchedCaster extends THREE.Mesh {
+    override onBeforeShadow(renderer: THREE.WebGLRenderer, _object: THREE.Object3D, _camera: THREE.Camera, shadowCamera: THREE.Camera,
+      geometry: THREE.BufferGeometry, depthMaterial: THREE.Material): void {
+      this.onBeforeRender(renderer, null as unknown as THREE.Scene, shadowCamera, geometry, depthMaterial, null as unknown as THREE.Group);
+    }
+  }
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const fleet = new BatchedCaster(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+  const group = new THREE.Group();
+  group.name = "harbour-fleet"; fleet.name = "fleet"; hull.name = "hull";
+  fleet.castShadow = hull.castShadow = true;
+  group.add(fleet); scene.add(group, hull);
+  const prep = vi.fn();
+  fleet.onBeforeRender = prep;   // the batched multi-draw preparation must still run inside the shadow pass
+  const gl = {
+    RENDERER: 1, VERSION: 2, QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4,
+    getExtension: (name: string) => name === "EXT_disjoint_timer_query_webgl2" ? { TIME_ELAPSED_EXT: 5, GPU_DISJOINT_EXT: 6 } : null,
+    getParameter: (name: number) => name === 6 ? false : "test",
+    getSupportedExtensions: () => [],
+    createQuery: () => ({}), beginQuery: vi.fn(), endQuery: vi.fn(), deleteQuery: vi.fn(),
+    getQueryParameter: (_q: unknown, name: number) => name === 3 ? true : 1000000,
+    drawElements: vi.fn(), drawArrays: vi.fn(), drawArraysInstanced: vi.fn(), drawElementsInstanced: vi.fn(), clear: vi.fn(), blitFramebuffer: vi.fn(), generateMipmap: vi.fn(),
+  };
+  const depthMaterial = new THREE.MeshDepthMaterial();
+  const casters = [fleet, hull, fleet];   // the batched fleet first: every later caster draw must stay "shadow"
+  const r = renderer();
+  function renderer() {
+    const self = {
+      getContext: () => gl, getRenderTarget: () => null, getPixelRatio: () => 1,
+      domElement: { width: 1600, height: 1000 },
+      shadowMap: {
+        render() {
+          for (const c of casters) {
+            c.onBeforeShadow(self as unknown as THREE.WebGLRenderer, scene, camera, camera, c.geometry, depthMaterial, new THREE.Group());
+            gl.drawElements();
+            c.onAfterShadow(self as unknown as THREE.WebGLRenderer, scene, camera, camera, c.geometry, depthMaterial, new THREE.Group());
+          }
+        },
+      },
+      render(_scene: THREE.Scene, _camera: THREE.Camera) {
+        self.shadowMap.render();
+        for (const c of [fleet, hull]) {
+          c.onBeforeRender(self as unknown as THREE.WebGLRenderer, scene, camera, c.geometry, c.material as THREE.Material, new THREE.Group());
+          gl.drawElements();
+          c.onAfterRender(self as unknown as THREE.WebGLRenderer, scene, camera, c.geometry, c.material as THREE.Material, new THREE.Group());
+        }
+      },
+    };
+    return self;
+  }
+  vi.stubGlobal("window", { __harbour: { ctx: { scene } }, __harbourStats: { quality: "high" } });
+  const composer = { passes: [], render: () => r.render(scene, camera) };
+  const profile = new GpuPassProfiler(r as unknown as THREE.WebGLRenderer, composer as unknown as EffectComposer);
+  for (let i = 0; i < 24; i++) composer.render();
+  const snapshot = profile.snapshot();
+  expect(snapshot.sampledFrames).toBeGreaterThan(0);
+  for (const sample of snapshot.samples) {
+    const draws = (prefix: string) => Object.entries(sample.submissions).filter(([k]) => k.startsWith(prefix)).reduce((a, [, n]) => a + n, 0);
+    expect(draws("shadow/")).toBe(3);
+    expect(draws("scene/harbour-fleet/")).toBe(1);   // its own colour draw only
+    expect(draws("scene/hull/")).toBe(1);
+    expect(Object.keys(sample.submissions).some((k) => k.startsWith("shadow/") && k.includes("caster:fleet"))).toBe(true);
+  }
+  expect(snapshot.passes.shadow.activeSamples).toBe(snapshot.sampledFrames);
+  expect(prep).toHaveBeenCalledTimes(24 * 3);   // 2 shadow casts + 1 colour draw a frame
+  profile.dispose();
+  fleet.geometry.dispose(); hull.geometry.dispose(); depthMaterial.dispose();
+  (fleet.material as THREE.Material).dispose(); (hull.material as THREE.Material).dispose();
+});

@@ -114,7 +114,6 @@ describe("v2.1 woodblock press: MRT, keyline and tier recipe coverage", () => {
       "woodblock/sky/full", "woodblock/sky/low",
       "sail-reflections/full", "sail-reflections/low",
       "waterfalls/ribbon/full", "waterfalls/ribbon/low",
-      "waterfalls/mist/full", "waterfalls/mist/low",
     ];
     for (const id of mrt) {
       const recipe = recipes.get(id);
@@ -136,6 +135,9 @@ describe("v2.1 woodblock press: MRT, keyline and tier recipe coverage", () => {
     expect(recipes.get("woodblock-post/composite/full")!.defines.HB_LITE).toBeUndefined();
     expect(recipes.get("woodblock-post/composite/low")!.defines.HB_LITE).toBe("");
     expect(recipes.get("woodblock-post/keyline")!.name).toBe("hb_wb_hidden_keyline");
+    expect(recipes.has("woodblock/kigo-drift")).toBe(true);
+    expect(recipes.has("weather/rainbow")).toBe(true);
+    expect(recipes.has("fleet/selection-ring")).toBe(true);
   });
 
   it("guards the ink attachment, composite keyline inputs and hidden-keyline depth recovery", () => {
@@ -185,7 +187,8 @@ describe("B07 defined shader arithmetic: source guards", () => {
     expect(kit).toContain("float band = exp(-dy * dy);");
     expect(rain).toContain("float rd1 = (d - 0.84) / rw;");
     expect(rain).toContain("exp(-rd1 * rd1)");
-    expect(read("weather/rainbow.ts")).toContain("float rbLobe(float x, float c, float w) { float u = (x - c) / w; return exp(-u * u); }");
+    expect(read("weather/rainbow.ts")).toContain("RAINBOW_BANDS");
+    expect(read("weather/rainbow.ts")).not.toMatch(/\bpow\s*\(/);
     expect(read("ocean/wake.ts")).toContain("float stern = exp(-dot(st, st));");
   });
 });

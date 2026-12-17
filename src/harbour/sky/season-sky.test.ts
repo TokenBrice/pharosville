@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bankReveal, seasonBankShape, type SkySeasonWeights } from "./season-sky";
+import { bankReveal, seasonBankShape, seasonHighCloud, seasonSkyUniform, type SkySeasonWeights } from "./season-sky";
 
 const SEASONS: SkySeasonWeights[] = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 0.5, 0.5]];
 
@@ -33,5 +33,30 @@ describe("W10 seasonal sky: shapes only, cover stays DEWS", () => {
       const a0 = area(SEASONS[0]);
       for (const w of SEASONS) expect(area(w)).toBeCloseTo(a0, 6);
     }
+  });
+});
+
+describe("P1-08 the dome's live season uniform (uSeasonSky): shape and pigment only", () => {
+  it("passes each layer's area-kept bank stretch, the autumn mackerel and the winter share", () => {
+    for (const w of SEASONS) for (const calm of [0, 1]) {
+      const [mid, high, mackerel, winter] = seasonSkyUniform(w, calm);
+      // the dome stretches a bank w × s and h ÷ s: the same shape the painted banks take (area kept)
+      expect(mid).toBeCloseTo(seasonBankShape({ w: 1, h: 1 }, w, 1, calm).w, 12);
+      expect(high).toBeCloseTo(seasonBankShape({ w: 1, h: 1 }, w, 0, calm).w * Math.sqrt(seasonHighCloud(w)[0]), 12);
+      expect(mackerel).toBe(w[2]);
+      expect(winter).toBe(w[3]);
+      // gentle stretches only: every bank stays inside its cell (the dome's containment holds for 0.8..1.25)
+      for (const s of [mid, high]) { expect(s).toBeGreaterThanOrEqual(0.8); expect(s).toBeLessThanOrEqual(1.25); }
+    }
+    // summer towers (narrower, taller), winter lies long and flat, calm shortens the autumn runs
+    expect(seasonSkyUniform([0, 1, 0, 0])[0]).toBeLessThan(1);
+    expect(seasonSkyUniform([0, 0, 0, 1])[0]).toBeGreaterThan(1);
+    expect(seasonSkyUniform([0, 0, 1, 0], 1)[0]).toBeLessThan(seasonSkyUniform([0, 0, 1, 0], 0)[0]);
+  });
+
+  it("keeps a blended season near the neutral bank shape", () => {
+    const [mid, high] = seasonSkyUniform([0.25, 0.25, 0.25, 0.25]);
+    expect(Math.abs(mid - 1)).toBeLessThan(0.15);
+    expect(Math.abs(high - 1)).toBeLessThan(0.15);
   });
 });

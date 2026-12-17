@@ -1,25 +1,46 @@
 /**
- * Generative modal music (D-7): the harbour's third sound state (off → ambience → ambience + music), off by
- * default even when the ambience is on, and loaded as its own lazy chunk only when the visitor picks it.
+ * *Ink & Air* (Phase 2A): the harbour's music, the third sound state (off → ambience → ambience + music), loaded
+ * as its own lazy chunk only when the visitor picks it.
  *
- * DECORATIVE ONLY. The piece is seeded by the world's day (the visitor's calendar date), never by market data;
- * its mode follows the light (Dorian on D by day, Phrygian on D at night). The weather may only MUTE it: from a
- * WARNING storm up, or in rain, the music stops, because the scene already says so.
+ * DECORATIVE ONLY. The piece is seeded by the visitor's calendar day, never by market data; its mood follows the
+ * hour, the season and the weather the scene already shows. The weather NEVER mutes it: rain, storm, fog or stale
+ * data move it under the eaves (Rain on the Stone Garden) and it steps back 2 dB (the director's shelter trim on
+ * every note's velocity: the only one), nothing more.
  *
- * Three voices, quiet but heard (about 6 LU under the harbour, E34): a plucked lyre (Karplus-Strong, rendered
- * once per base pitch and transposed by a couple of semitones), a breathy aulos (a live double pipe: a reed line
- * over a held drone, with breath), and now and then a soft frame drum on a phrase's downbeat. A phrase every
- * 20–60 s, the rest silence (≥ 60 %); while one plays, the harbour's beds step back 2 dB to let it through.
- * A day's piece is three motifs, varied (moved along the mode, turned back, cut short).
+ * This module is the Web Audio half: the pure MusicDirector (music/music-director.ts) plans the score on the
+ * audio clock; `step()` polls it 1.5 s ahead. Sampled instruments take over from their procedural voices
+ * note by note as roots arrive, in the chapter key.
+ * Every one-shot is admitted into the engine's one VoicePool (lane "music"; Phase 3's One Third, bonshō and rin
+ * into "ceremonial", where no melody note can steal them), so VOICE_CAP holds across the ambience and the music.
+ * The idle settle (−3 dB after a few unwatched minutes, −3 dB more after ten to twenty) is applied ONCE, by the
+ * graph's music-bus trim that the ambience steers (graph.setAttention); musicOut carries only the master trim.
+ * The reed air (Layer A) follows the director's target, and whenever a cell sings (Layer B) the ambience carves
+ * its 561 Hz pocket (`onPhraseActive`).
  */
 
-import type { MusicInput } from "./ambience";
-import { makeRng, type Rng } from "./dsp";
-
-export const DORIAN = [0, 2, 3, 5, 7, 9, 10] as const;
-export const PHRYGIAN = [0, 1, 3, 5, 7, 8, 10] as const;
-/** D3: the mode's root; the lyre and the aulos both play an octave up, around D4, above the sea's low roar. */
-const ROOT = 50;
+import { MusicDirector, type DirectorInput, type PollResult } from "./music/music-director";
+import { CORE_MOVEMENTS } from "./music/movements-core";
+import { EXT_MOVEMENTS } from "./music/movements-ext";
+import { midiToHz, type FinalRel, type MusicClock } from "./music/music-clock";
+import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
+import type { HybridKind, HybridLedger, HybridSampleStore } from "./engine/hybrid-loader";
+import type { MusicLayerName, VoiceLane } from "./engine/mix";
+import type { Voice, VoicePool } from "./engine/voices";
+import { triggerBambooFlute } from "./synth/bamboo-flute";
+import { sharedPinkBuffer, SHARED_PINK_RATE, SHARED_PINK_SEC, triggerBaren } from "./synth/baren";
+import { triggerFeltTine } from "./synth/felt-tine";
+import { createReedAir, type ReedAir } from "./synth/reed-air";
+import { pickNearestSample, triggerSampledOneShot, triggerSampledSustained, type SampleVoiceOptions } from "./synth/sampler";
+import {
+  createSilkPluckBank, holdParam, SILK_PCM_BUDGET_BYTES, type SilkPluckBank, type SynthVoice,
+} from "./synth/silk-pluck";
+import {
+  BONSHO_HZ, ONE_THIRD_SEC, RIN_MAX_SEC, RIN_ROOTS, createStruckBronzeBank, triggerOneThird as triggerOneThirdVoice,
+  type StruckBronzeOptions,
+} from "./synth/struck-bronze";
+import { triggerWarmBass } from "./synth/warm-bass";
+import { createWaterHarpBank, type WaterHarpOptions } from "./synth/water-harp";
+import { createWoodMarimbaBank, type BakedVoiceBank, type WoodMarimbaOptions } from "./synth/wood-marimba";
 
 /** A seed from the visitor's calendar day (local Y-M-D): one piece per day. */
 export function daySeed(d: Date): number {
@@ -29,274 +50,747 @@ export function daySeed(d: Date): number {
   return h;
 }
 
-/** Scale degree (any integer, 7 per octave) → MIDI note in the mode. */
-export function degreeToMidi(deg: number, mode: readonly number[], root = ROOT): number {
-  const o = Math.floor(deg / 7), k = deg - 7 * o;
-  return root + 12 * o + mode[k];
+/**
+ * The music's whole PCM: the silk pluck's nine baked roots, the shared 38 KB pink buffer and Phase 2B's baked
+ * voices (wood marimba, water harp, struck bronze), inside the engine's 2.1 MiB music reserve (bank.ts:
+ * 2,202,009 B).
+ */
+export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
+/** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
+export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
+/** Common trim for the music bus and any individually routed layers. */
+export const DEFAULT_MASTER_GAIN = 2.46;
+/** The director is polled this far ahead of the audio clock. */
+export const MUSIC_LOOKAHEAD_SEC = 1.5;
+/** Notes due sooner than this are dropped (never played late). */
+export const MUSIC_LATE_SEC = 0.01;
+/** The first poll opens this far ahead of the clock. */
+export const MUSIC_START_LEAD_SEC = 0.05;
+/** A hidden gap longer than this restarts with a fresh, gentle Awakening instead of resuming mid-phrase. */
+export const MUSIC_RESUME_RESET_MS = 10_000;
+const TICK_MS = 250;
+/** Silk bake slice per tick (ms): the whole bank is ~45 ms of work, so it is ready a few seconds in. */
+const BAKE_SLICE_MS = 4;
+
+/**
+ * What the controller (or a render) tells the music. The legacy `{ night, storm, rain, attention }` still works:
+ * every other field has a safe default (a fair, current, lit harbour at the hour the light implies).
+ */
+export interface MusicStateInput {
+  night?: number;
+  storm?: number;
+  rain?: number;
+  attention?: number;
+  hour?: number;
+  /** [spring, summer, autumn, winter] weights. */
+  seasons?: readonly [number, number, number, number];
+  snow?: number;
+  fog?: number;
+  dewsKnown?: boolean;
+  psiLit?: boolean;
+  /** A current sea reading (missing: the music shelters, "awaiting readings"). */
+  seaAvailable?: boolean;
+  /** TRUE staleness (fog or stale truth): the stale veil. */
+  stale?: boolean;
+  nextBeamAt?: number | null;
+  calmPsi?: boolean;
+  reduced?: boolean;
+  /** Nearness of the Stroll Garden (0..1): more Layer C koi-lagoon ripples. */
+  garden?: number;
+  /** Pan of the Stroll Garden in the scene (-1..1). */
+  gardenPan?: number;
+  /**
+   * The deeper ten-to-twenty-minute attention tier (1 → 0). Informational here: both settle tiers reach the music
+   * once, through the graph's music-bus trim (the ambience's settle), never twice.
+   */
+  deepAttention?: number;
 }
 
-export interface MusicEvent { t: number; dur: number; voice: "lyre" | "aulos" | "drone" | "drum"; midi: number; vel: number }
-interface Motif { deg: number[]; len: number[] }
+/** One voice's trigger: plays `note` at `at` (`hz`, already tuned) into `destination`. */
+export type MusicVoiceTrigger = (
+  ac: BaseAudioContext, at: number, hz: number, note: ScheduledNote, destination: AudioNode,
+) => SynthVoice | null;
 
-/** A motif: 4–7 notes, mostly stepwise, an occasional leap, ending on a stable degree (the root or the fifth). */
-export function makeMotif(r: Rng): Motif {
-  const n = 4 + Math.floor(r() * 4), deg: number[] = [], len: number[] = [];
-  let d = r() < 0.5 ? 4 : 2;
-  for (let i = 0; i < n - 1; i++) {
-    deg.push(d);
-    len.push([1, 1, 0.5, 1.5, 2][Math.floor(r() * 5)]);
-    const step = r() < 0.75 ? (r() < 0.5 ? -1 : 1) : (r() < 0.5 ? -2 : 3);
-    d = Math.max(0, Math.min(9, d + step));
-  }
-  deg.push(r() < 0.6 ? 0 : 4); len.push(2);
-  return { deg, len };
-}
-
-/** Sounding time of a phrase's events (their union), and its span (first start → last end). */
-export function sounding(ev: readonly MusicEvent[]): { busy: number; span: number } {
-  const iv = ev.map((e) => [e.t, e.t + e.dur] as const).sort((a, b) => a[0] - b[0]);
-  let busy = 0, a = -Infinity, b = -Infinity;
-  for (const [s, e] of iv) {
-    if (s > b) { if (b > a) busy += b - a; a = s; b = e; } else b = Math.max(b, e);
-  }
-  if (b > a) busy += b - a;
-  return { busy, span: iv.length ? Math.max(...iv.map((x) => x[1])) - iv[0][0] : 0 };
-}
-
-/** One phrase from the day's motifs: lyre (most often), the aulos alone, or both over a drone; a rare drum. */
-export function composePhrase(r: Rng, motifs: readonly Motif[], night: boolean): MusicEvent[] {
-  const mode = night ? PHRYGIAN : DORIAN;
-  const m = motifs[Math.floor(r() * motifs.length)];
-  // a variation: moved along the mode, sometimes turned back or cut short (still ending on its own last note)
-  const shift = [0, 0, 2, -3, 4][Math.floor(r() * 5)];
-  let deg = m.deg.map((d) => d + shift), len = m.len.slice();
-  if (r() < 0.25) { deg = [...deg.slice(0, -1).reverse(), deg[deg.length - 1]]; len = [...len.slice(0, -1).reverse(), len[len.length - 1]]; }
-  if (r() < 0.25 && deg.length > 4) { deg = deg.slice(-4); len = len.slice(-4); }
-  const kind = r(), ev: MusicEvent[] = [];
-  const lyre = kind < 0.55 || kind >= 0.8, aulos = kind >= 0.55;
-  if (lyre) {
-    const beat = 0.5 + r() * 0.2;
-    let t = 0;
-    deg.forEach((d, i) => {
-      ev.push({ t, dur: 2.2, voice: "lyre", midi: degreeToMidi(d, mode) + 12, vel: 0.6 + 0.3 * r() * (i === 0 ? 1.2 : 1) });
-      t += len[i] * beat;
-    });
-    if (aulos) ev.push({ t: 0, dur: t + 1.2, voice: "drone", midi: degreeToMidi(r() < 0.5 ? 7 : 4, mode), vel: 0.5 });
-  } else {
-    const beat = 1.1 + r() * 0.4;
-    let t = 0;
-    deg.forEach((d, i) => {
-      const dur = len[i] * beat;
-      ev.push({ t, dur, voice: "aulos", midi: degreeToMidi(d + 7, mode), vel: 0.7 + 0.2 * r() });
-      t += dur;
-    });
-  }
-  // the frame drum, rarely, on the downbeat (and once more halfway)
-  if (r() < 0.2) {
-    ev.push({ t: 0, dur: 0.7, voice: "drum", midi: 0, vel: 0.6 + 0.2 * r() });
-    if (r() < 0.5) ev.push({ t: 2 * (0.6 + 0.6 * r()), dur: 0.7, voice: "drum", midi: 0, vel: 0.4 });
-  }
-  return ev;
-}
-
-/** Silence after a phrase: 20–60 s, never less than 1.5× the phrase (≥ 60 % of the time is silence). */
-export function phraseGap(r: Rng, span: number): number {
-  return Math.max(20 + 40 * r(), 1.5 * span);
-}
-
-/** Muting by the weather the scene already shows: none in fair weather, full from a WARNING storm and in rain. */
-export function musicMute(storm: number, rain: number): number {
-  const s = Math.max(0, Math.min(1, (storm - 0.6) / 0.15)), w = Math.max(0, Math.min(1, rain * 8));
-  return (1 - s * s * (3 - 2 * s)) * (1 - w);
+export interface MusicOptions {
+  readonly hybrid?: HybridSampleStore | null;
+  readonly ledger?: HybridLedger | null;
+  layers?: Partial<Record<MusicLayerName, AudioNode>>;
+  /** No timers: the caller drives step(); the silk bank is baked at once (offline renders). */
+  manual?: boolean;
+  /** The engine's one voice pool: every one-shot is admitted to its "music" lane. */
+  voices?: VoicePool;
+  /** Layer B started or stopped singing (the ambience's 561 Hz pocket follows). */
+  onPhraseActive?: (active: boolean, at: number) => void;
+  /** Every score note successfully admitted (renders, probes). */
+  onNote?: (note: ScheduledNote) => void;
+  /** The "now sounding" label changed. */
+  onNowSounding?: (label: string) => void;
+  /** The music's output trim. Default DEFAULT_MASTER_GAIN. */
+  masterGain?: number;
+  /** Let the unavailable-data Kentō detune (+5¢) the air's colour pipe. Off until Phase 3. */
+  kentoEnabled?: boolean;
+  /** Plan Layer C's grounded counter-gestures (default true; false keeps core tests Layer-B only). */
+  layerC?: boolean;
 }
 
 /**
- * A plucked gut string (Karplus-Strong): a soft noise burst in a tuned delay loop (a two-point average for the
- * string's loss of brightness, a first-order allpass for the fractional delay), T60 ≈ 2 s at any pitch.
- * Mono, starts and ends at silence, peak 0.5.
+ * Kentō (Decision #4): while readings are unavailable the air's colour pipe slips +5¢ (a ~1 Hz beat); after ten
+ * minutes it eases to +1.5¢ (~0.3 Hz) so a long outage never nags. On recovery after ≥ 3 s it locks back to 0¢
+ * with one soft baren stroke (the block pressed back into register). Reduced motion: held static at 0¢.
  */
-export function lyreString(midi: number, sr: number, seed: number): Float32Array {
-  const r = makeRng(seed), f = 440 * Math.pow(2, (midi - 69) / 12);
-  const T = 2.6, n = Math.ceil(T * sr), out = new Float32Array(n);
-  const P = sr / f, N = Math.max(2, Math.floor(P - 0.6)), d = P - 0.5 - N, C = (1 - d) / (1 + d);
-  const loop = new Float32Array(N), g = Math.pow(10, -3 / (2.0 * f));
-  // the pluck: noise, softened (a finger, not a plectrum), with the pluck point's comb
-  let lp = 0;
-  for (let i = 0; i < N; i++) { lp += 0.45 * (r() * 2 - 1 - lp); loop[i] = lp; }
-  const pk = Math.max(1, Math.floor(N * 0.18));
-  for (let i = N - 1; i >= pk; i--) loop[i] -= loop[i - pk];
-  let idx = 0, prev = 0, apIn = 0, apOut = 0, mean = 0;
-  for (let i = 0; i < N; i++) mean += loop[i] / N;
-  for (let i = 0; i < N; i++) loop[i] -= mean;
-  for (let i = 0; i < n; i++) {
-    const x = loop[idx];
-    out[i] = x;
-    const avg = 0.5 * (x + prev); prev = x;
-    const ap = C * avg + apIn - C * apOut; apIn = avg; apOut = ap;
-    loop[idx] = ap * g;
-    if (++idx === N) idx = 0;
-  }
-  return seal(out, sr, 0.002, 0.25, 0.5);
+export const KENTO_CENTS = 5;
+export const KENTO_EASE_CENTS = 1.5;
+export const KENTO_EASE_AFTER_SEC = 600;
+export const KENTO_RECOVERY_MIN_SEC = 3;
+/** The lock-back baren's velocity: a soft press, under the Awakening's. */
+export const KENTO_BAREN_VEL = 0.6;
+/** A civic ripple (a mint's or a burn's two-note answer) sits under every melody note in the music lane. */
+export const CIVIC_RIPPLE_PRIORITY = 0.6;
+
+const clamp01 = (x: number): number => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
+const num = (x: number | undefined, fallback: number): number => (typeof x === "number" && Number.isFinite(x) ? x : fallback);
+
+/** The director's full input from a (possibly partial, possibly legacy) music state. */
+export function directorInput(s: MusicStateInput): DirectorInput {
+  const night = clamp01(num(s.night, 0));
+  const seasons = s.seasons && s.seasons.length === 4 ? s.seasons : ([0, 1, 0, 0] as const);
+  const input: DirectorInput = {
+    hour: num(s.hour, night >= 0.5 ? 22 : 12),
+    night,
+    seasons: [clamp01(seasons[0]), clamp01(seasons[1]), clamp01(seasons[2]), clamp01(seasons[3])],
+    storm: clamp01(num(s.storm, 0)),
+    rain: clamp01(num(s.rain, 0)),
+    snow: clamp01(num(s.snow, 0)),
+    fog: clamp01(num(s.fog, 0)),
+    attention: clamp01(num(s.attention, 1)),
+    dewsKnown: s.dewsKnown ?? true,
+    psiLit: s.psiLit ?? true,
+    stale: s.stale ?? false,
+  };
+  if (s.seaAvailable !== undefined) input.seaAvailable = s.seaAvailable;
+  if (s.nextBeamAt !== undefined) input.nextBeamAt = s.nextBeamAt;
+  if (s.calmPsi !== undefined) input.calmPsi = s.calmPsi;
+  if (s.reduced !== undefined) input.reduced = s.reduced;
+  if (s.garden !== undefined) input.garden = clamp01(num(s.garden, 0));
+  if (s.gardenPan !== undefined) input.gardenPan = Math.max(-1, Math.min(1, num(s.gardenPan, 0)));
+  return input;
 }
 
-/** A frame drum struck softly with the hand: a low falling tone, a skin slap, a short ring. Mono, peak 0.5. */
-export function frameDrum(sr: number, seed: number): Float32Array {
-  const r = makeRng(seed), T = 0.7, n = Math.ceil(T * sr), out = new Float32Array(n);
-  let ph = 0, ph2 = 0, lp = 0;
-  const f0 = 68 + 10 * r();
-  for (let i = 0; i < n; i++) {
-    const t = i / sr;
-    ph += (2 * Math.PI * f0 * (1 + 0.35 * Math.exp(-t / 0.04))) / sr;
-    ph2 += (2 * Math.PI * f0 * 2.6) / sr;
-    lp += 0.25 * (r() * 2 - 1 - lp);
-    out[i] = Math.sin(ph) * Math.exp(-t / 0.22) + 0.15 * Math.sin(ph2) * Math.exp(-t / 0.09) + lp * 0.5 * Math.exp(-t / 0.012);
-  }
-  return seal(out, sr, 0.001, 0.1, 0.5);
+const airKey = (a: PollResult["air"]): string =>
+  `${a.active ? 1 : 0}|${a.midis.join(",")}|${a.gain.toFixed(4)}|${a.darkness.toFixed(3)}`;
+
+interface Held {
+  readonly handle: SynthVoice;
+  readonly pooled: Voice | null;
+  readonly note: ScheduledNote | null;
+  /** When the voice was scheduled to begin (audio clock). */
+  readonly scheduledAt: number;
 }
 
-/** Fade both ends to exact zero, remove any DC, scale to `peak`. */
-function seal(x: Float32Array, sr: number, a: number, b: number, peak: number): Float32Array {
-  const n = x.length, na = Math.max(1, Math.floor(a * sr)), nb = Math.max(1, Math.floor(b * sr));
-  let mean = 0;
-  for (let i = 0; i < n; i++) mean += x[i] / n;
-  for (let i = 0; i < n; i++) x[i] -= mean;
-  for (let i = 0; i < na; i++) x[i] *= i / na;
-  for (let i = 0; i < nb; i++) x[n - 1 - i] *= i / nb;
-  let p = 0;
-  for (let i = 0; i < n; i++) p = Math.max(p, Math.abs(x[i]));
-  if (p > 0) for (let i = 0; i < n; i++) x[i] *= peak / p;
-  return x;
+/** Phase 3's cues (One Third, bonshō, rin) sit in the ceremonial lane above every melody note. */
+export const MUSIC_CUE_PRIORITY = 3;
+
+/** A registered voice's resources: its PCM (counted in `Music.bytes`) and its release (run by `dispose`). */
+export interface MusicVoiceMeta {
+  bytes?: () => number;
+  dispose?: () => void;
 }
 
-export interface MusicInputs { night: number; storm: number; rain: number; attention: number }
-
-/**
- * The music's bus gain: +9 dB on the first harbour mix (0.1), which the sea masked (13 LU under it); a phrase now
- * sits about 6 LU under the calm harbour (the offline mix gate, scripts/audio/mix-report.mjs).
- */
-export const MUSIC_GAIN = 0.2;
-const SR = 16000;
-/** the lyre is rendered at these pitches and transposed at most ±2.5 semitones */
-const BASES = [57, 62, 67, 72, 77, 82];
+type BakeableBank = Pick<BakedVoiceBank<unknown>, "work" | "bakeAllSync">;
 
 export class Music {
-  private readonly bus: GainNode;
-  private readonly tone: BiquadFilterNode;
-  private readonly rnd: Rng;
-  private readonly motifs: Motif[];
-  private readonly strings = new Map<number, AudioBuffer>();
-  private drum: AudioBuffer | null = null;
-  private noise: AudioBuffer | null = null;
-  private readonly inputs: MusicInputs = { night: 0, storm: 0, rain: 0, attention: 1 };
-  private next: number;
+  /** A replacement on the same bus finishes the outgoing player's fade before scheduling new notes. */
+  private static readonly fading = new WeakMap<AudioNode, () => void>();
+  readonly director: MusicDirector;
+  readonly musicOut: GainNode;
+  private readonly layerOut: Partial<Record<MusicLayerName, GainNode>> = {};
+  private readonly silk: SilkPluckBank;
+  private readonly hybrid: HybridSampleStore | null;
+  private unsubscribeHybrid: (() => void) | null = null;
+  private readonly ledger: HybridLedger | null;
+  private readonly ledgerKey = Symbol("music-pcm");
+  private silkReleased = false;
+  private readonly pinnedKoto = new Set<string>();
+  private hybridPrefetched = false;
+  private pauseEpoch = 0;
+  private readonly bronze: BakedVoiceBank<StruckBronzeOptions> | null;
+  private readonly bakeQueue: readonly BakeableBank[];
+  private readonly pink: AudioBuffer | null;
+  private readonly reed: ReedAir | null;
+  private readonly triggers = new Map<string, MusicVoiceTrigger>();
+  private readonly metas = new Map<string, MusicVoiceMeta>();
+  private readonly held = new Set<Held>();
+  private readonly manual: boolean;
+  private readonly masterGain: number;
+  private readonly kentoEnabled: boolean;
+  private readonly raw: MusicStateInput = {};
+  private state: DirectorInput = directorInput({});
+  private cursor: number;
+  private polled = false;
   private timer = 0;
-  private gainTarget: number | null = null;
+  private paused = false;
+  private pausedAt: number | null = null;
   private disposed = false;
+  private finishFade: (() => void) | null = null;
+  private disposePromise: Promise<void> | null = null;
+  private baked = false;
+  private bakeIndex = 0;
+  private phraseActive: boolean | null = null;
+  private airSig = "";
+  private kento = 0;
+  /** Audio time the director's Kentō began (null: readings current), and whether it lasted long enough to lock back. */
+  private kentoSince: number | null = null;
+  private kentoLatched = false;
+  /** readings were seen available at least once (a cold boot awaiting its first data never locks back) */
+  private kentoSeenAvailable = false;
+  private label = "";
 
-  constructor(private readonly ac: BaseAudioContext, private readonly dest: MusicInput, seed: number) {
-    this.rnd = makeRng(seed);
-    const pr = makeRng(seed ^ 0x9e3779b9);
-    this.motifs = [makeMotif(pr), makeMotif(pr), makeMotif(pr)];
-    this.bus = ac.createGain();
-    this.bus.gain.setValueAtTime(0, ac.currentTime);
-    this.bus.gain.linearRampToValueAtTime(MUSIC_GAIN, ac.currentTime + 4);
-    this.tone = ac.createBiquadFilter(); this.tone.type = "lowpass"; this.tone.frequency.value = 3200; this.tone.Q.value = 0.5;
-    this.tone.connect(this.bus).connect(dest);
-    // the first phrase comes after a breath of silence, not on the click
-    this.next = ac.currentTime + 6 + this.rnd() * 6;
-    this.timer = window.setInterval(() => this.step(), 250);
-  }
+  constructor(
+    private readonly ac: BaseAudioContext,
+    private readonly destination: AudioNode,
+    seed: number,
+    private readonly options: MusicOptions = {},
+  ) {
+    Music.fading.get(destination)?.();
+    this.manual = !!options.manual;
+    this.masterGain = Math.max(0, num(options.masterGain, DEFAULT_MASTER_GAIN));
+    this.kentoEnabled = !!options.kentoEnabled;
+    this.cursor = ac.currentTime;
+    this.director = new MusicDirector(seed, [...CORE_MOVEMENTS, ...EXT_MOVEMENTS], {
+      startSec: ac.currentTime,
+      layerC: options.layerC !== false,
+    });
 
-  set(i: Partial<MusicInputs>): void { Object.assign(this.inputs, i); }
-
-  /** A hidden tab: no JS timer while the owner's audio clock is suspended (phrases keep their times on it). */
-  pause(): void { clearInterval(this.timer); this.timer = 0; }
-  resume(): void { if (!this.disposed && !this.timer) this.timer = window.setInterval(() => this.step(), 250); }
-
-  private string(midi: number): { buf: AudioBuffer; rate: number } {
-    const base = BASES.reduce((b, x) => (Math.abs(midi - x) < Math.abs(midi - b) ? x : b), BASES[0]);
-    let buf = this.strings.get(base);
-    if (!buf) {
-      const d = lyreString(base, SR, base * 7919);
-      buf = this.ac.createBuffer(1, d.length, SR); buf.copyToChannel(d as Float32Array<ArrayBuffer>, 0);
-      this.strings.set(base, buf);
+    this.musicOut = ac.createGain();
+    this.musicOut.gain.value = this.masterGain;
+    this.musicOut.connect(destination);
+    for (const layer of ["pad", "lead", "accomp", "bass"] as const) {
+      const input = options.layers?.[layer];
+      if (!input) continue;
+      const output = ac.createGain();
+      output.gain.value = this.masterGain;
+      output.connect(input);
+      this.layerOut[layer] = output;
     }
-    return { buf, rate: Math.pow(2, (midi - base) / 12) };
+
+    this.silk = createSilkPluckBank(ac, seed);
+    this.hybrid = options.hybrid ?? null;
+    this.ledger = options.ledger ?? null;
+    if (this.manual && this.hybrid?.manifest) this.hybrid.materialize(this.allKotoIds());
+    this.checkKotoSwap();
+    if (!this.silkReleased) this.syncLedger();
+    if (this.manual && this.hybrid?.manifest) {
+      const rest = this.hybrid.entries().filter((e) => e.tier === "c" && e.kind !== "koto");
+      this.hybrid.materialize(rest.map((e) => e.id));
+    }
+    let marimba: BakedVoiceBank<WoodMarimbaOptions> | null = null;
+    try { marimba = createWoodMarimbaBank(ac); } catch { /* a minimal context: the voice stays silent */ }
+    let water: BakedVoiceBank<WaterHarpOptions> | null = null;
+    try { water = createWaterHarpBank(ac, seed); } catch { /* a minimal context: the voice stays silent */ }
+    let bronze: BakedVoiceBank<StruckBronzeOptions> | null = null;
+    try { bronze = createStruckBronzeBank(ac, seed); } catch { /* a minimal context: the voice stays silent */ }
+    this.bronze = bronze;
+    this.bakeQueue = ([this.silk, marimba, water, bronze] as Array<BakeableBank | null>)
+      .filter((b): b is BakeableBank => b !== null);
+    if (this.manual) {
+      for (const bank of this.bakeQueue) {
+        if (bank === this.silk && this.silkReleased) continue;
+        try { bank.bakeAllSync(); } catch { /* a context without buffers: the live stand-in plays instead */ }
+      }
+      this.baked = true;
+    }
+    let pink: AudioBuffer | null = null;
+    try { pink = sharedPinkBuffer(ac); } catch { /* a context without buffers: the flute and baren bring their own */ }
+    this.pink = pink;
+    let reed: ReedAir | null = null;
+    try { reed = createReedAir(ac, this.layerOut.pad ?? this.musicOut, seed); } catch { /* a minimal context: no air, the cells still sing */ }
+    this.reed = reed;
+
+    const noise = pink ?? undefined;
+    const silk = this.silk;
+    this.registerVoice("silkPluck", this.withSamples("koto", {
+      gainScale: 1.00, lpHz: 2100, lpVelHz: 1400, attackSec: 0.075, releaseSec: 0.34, bodyTapDb: -7, bodyTapSec: 0.017,
+    }, (_ac, at, hz, n, dest) => this.silkReleased ? null :
+      silk.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.silkPluck, ...(n.orn ? { orn: n.orn } : {}), destination: dest })),
+    { bytes: () => silk.bytes, dispose: () => { if (!this.silkReleased) silk.dispose(); } });
+    this.registerVoice("feltTine", this.withSamples("piano", {
+      gainScale: 1.44, lpHz: 1650, lpVelHz: 1100, attackSec: 0.095, releaseSec: 0.42, bodyTapDb: -7, bodyTapSec: 0.021,
+    }, (a, at, hz, n, dest) =>
+      triggerFeltTine(a, at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.feltTine, ...(n.orn ? { orn: n.orn } : {}), destination: dest })));
+    this.registerVoice("bambooFlute", this.withSamples("flute", {
+      gainScale: 1.72, lpHz: 2400, lpVelHz: 1200, attackSec: 0.22, releaseSec: 0.30, bodyTapDb: -7, bodyTapSec: 0.023,
+    }, (a, at, hz, n, dest) =>
+      triggerBambooFlute(a, at, hz, n.dur, n.vel, {
+        pan: n.pan ?? VOICE_PAN.bambooFlute, ...(n.orn ? { orn: n.orn } : {}), destination: dest, ...(noise ? { noiseBuffer: noise } : {}),
+        ...(n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
+      })));
+    this.registerVoice("baren", (a, at, _hz, n, dest) => triggerBaren(a, dest, at, { gain: n.vel, ...(noise ? { noiseBuffer: noise } : {}) }));
+    this.registerVoice("warmBass", (a, at, hz, n, dest) =>
+      triggerWarmBass(a, at, hz, n.dur, n.vel, { mode: n.layer === "bass" || n.dur >= 1.5 ? "drone" : "pluck", destination: dest }));
+    this.registerVoice("woodMarimba", (_a, at, hz, n, dest) =>
+      marimba ? marimba.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.woodMarimba, destination: dest }) : null,
+    { bytes: () => marimba?.bytes ?? 0, dispose: () => { marimba?.dispose(); } });
+    this.registerVoice("waterHarp", (_a, at, hz, n, dest) =>
+      water ? water.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.waterHarp, destination: dest }) : null,
+    { bytes: () => water?.bytes ?? 0, dispose: () => { water?.dispose(); } });
+    this.registerVoice("struckBronze", this.withSamples("bell", {
+      gainScale: 0.76, lpHz: 3000, lpVelHz: 1500, attackSec: 0.030, releaseSec: 0.42, bodyTapDb: -7, bodyTapSec: 0.015,
+    }, (_a, at, hz, n, dest) =>
+      bronze ? bronze.trigger(at, hz, n.dur, n.vel, { kind: "rin", pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null),
+    { bytes: () => bronze?.bytes ?? 0, dispose: () => { bronze?.dispose(); } });
+
+    if (this.hybrid?.subscribe) {
+      this.unsubscribeHybrid = this.hybrid.subscribe((_id, entry) => {
+        if (!this.disposed && entry.kind === "koto") this.checkKotoSwap();
+      });
+    }
+    if (!this.manual) {
+      this.timer = window.setInterval(() => this.tick(), TICK_MS);
+      // Let the controller reconcile a hidden or suspended context before starting any downloads.
+      if (this.hybrid) queueMicrotask(() => this.prefetchHybrid());
+    }
   }
 
-  private step(): void {
+  private withSamples(
+    kind: Exclude<HybridKind, "nature">, settings: Omit<SampleVoiceOptions, "destination">, fallback: MusicVoiceTrigger,
+  ): MusicVoiceTrigger {
+    const store = this.hybrid;
+    if (!store) return fallback;
+    const trigger = kind === "flute" ? triggerSampledSustained : triggerSampledOneShot;
+    return (a, at, hz, n, dest) => {
+      const hit = pickNearestSample(store.entries(kind), store, n.midi, 12);
+      if (hit) {
+        const basePan = n.pan ?? VOICE_PAN[n.voice] ?? 0;
+        const voice = trigger(a, hit.buffer, hit.entry, at, n.midi, n.dur, n.vel, {
+          ...settings, destination: dest, freqHz: hz, pan: Math.max(-0.55, Math.min(0.55, basePan * 1.45)),
+          ...(kind !== "bell" && (n.orn === "s" || n.orn === "p" || n.orn === "h") ? { orn: n.orn } : {}),
+          ...(kind === "flute" && n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
+        });
+        if (voice) return voice;
+      }
+      return fallback(a, at, hz, n, dest);
+    };
+  }
+
+  private prefetchHybrid(): void {
+    const store = this.hybrid;
+    if (this.disposed || this.paused || this.manual || this.hybridPrefetched || !store) return;
+    this.hybridPrefetched = true;
+    const epoch = this.pauseEpoch;
+    void store.prefetchTier("c").then(() => {
+      if (this.disposed) return;
+      this.checkKotoSwap();
+      if (this.paused || epoch !== this.pauseEpoch) {
+        this.hybridPrefetched = false;
+        if (!this.paused) this.prefetchHybrid();
+      }
+    });
+  }
+
+  private allKotoIds(): string[] {
+    return (this.hybrid?.entries("koto") ?? []).map((e) => e.id);
+  }
+
+  private checkKotoSwap(): void {
+    const store = this.hybrid;
+    if (!store || this.silkReleased) return;
+    const ids = this.allKotoIds();
+    if (!ids.length || !ids.every((id) => store.get(id) !== null)) return;
+    for (const id of ids) {
+      store.setPinned(id, true);
+      this.pinnedKoto.add(id);
+    }
+    this.silk.dispose();
+    this.silkReleased = true;
+    this.syncLedger();
+  }
+
+  private syncLedger(): void {
+    if (!this.ledger || this.disposed) return;
+    // The silk ceiling is fractional in bytes. The ledger only accepts integers.
+    const reserve = this.silkReleased ? Math.ceil(MUSIC_PCM_BUDGET_BYTES - SILK_PCM_BUDGET_BYTES) : MUSIC_PCM_BUDGET_BYTES;
+    if (this.ledger.reserveExternal(this.ledgerKey, reserve) || !this.hybrid) return;
+    // A returning score can find its headroom occupied by unpinned samples from an earlier visit.
+    for (const { id } of this.hybrid.entries()) {
+      if (this.pinnedKoto.has(id) || !this.hybrid.get(id)) continue;
+      this.hybrid.evict(id);
+      if (this.ledger.reserveExternal(this.ledgerKey, reserve)) break;
+    }
+  }
+
+  /** PCM held: every registered voice's (the baked silk roots, Phase 2B's banks) and the shared pink buffer. */
+  get bytes(): number {
+    if (this.disposed) return 0;
+    let b = this.pink ? MUSIC_PINK_BYTES : 0;
+    for (const m of this.metas.values()) b += m.bytes?.() ?? 0;
+    return b;
+  }
+  get clock(): MusicClock { return this.director.clock; }
+  get nowSounding(): string { return this.label; }
+  /** The clock's current final (0 D, 5 G, 7 A): the UI foley's panels open on it. */
+  get finalRel(): FinalRel { return this.director.clock.finalRel; }
+
+  /** New inputs; fields left out keep their last value. */
+  set(partial: MusicStateInput): void {
+    for (const [k, v] of Object.entries(partial)) if (v !== undefined) (this.raw as Record<string, unknown>)[k] = v;
+    this.state = directorInput(this.raw);
+    if (!this.manual && !this.polled) this.step();
+  }
+
+  /** Phase 2B: more movements for the director. */
+  registerMovements(extra: readonly MovementSpec[]): void { this.director.registerMovements(extra); }
+
+  /**
+   * Phase 2B: a voice for `id` (replaces any earlier one, releasing its resources). Notes for an unregistered
+   * voice are skipped. `meta` lets a voice's own PCM count in `bytes` and be released by `dispose`.
+   */
+  registerVoice(id: VoiceId | string, fn: MusicVoiceTrigger, meta?: MusicVoiceMeta): void {
+    const prev = this.metas.get(id);
+    if (prev?.dispose && prev.dispose !== meta?.dispose) { try { prev.dispose(); } catch { /* ignore */ } }
+    this.triggers.set(id, fn);
+    if (meta) this.metas.set(id, meta);
+    else this.metas.delete(id);
+  }
+
+  /** Detune the air's colour pipe (Kentō, Phase 3). */
+  setKentoCents(cents: number, at = this.ac.currentTime): void {
+    const c = Number.isFinite(cents) ? cents : 0;
+    this.kento = c;
+    if (!this.disposed) this.reed?.setKentoDetuneCents(c, at);
+  }
+
+  /** A lone baren stroke (a hanko's press) on the music bus. */
+  triggerBaren(at = this.ac.currentTime, vel = 1): SynthVoice | null {
+    if (this.disposed) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    return this.admit(this.triggers.get("baren")?.(this.ac, t, 0, {
+      t, dur: 0.5, voice: "baren", midi: 0, vel, isForeground: false, movement: "", cellId: "baren",
+    }, this.musicOut) ?? null, t, 0.5, 1, null);
+  }
+
+  /** Recovery bloom on the ceremonial lane, 0 B PCM. */
+  triggerOneThird(at = this.ac.currentTime, destination?: AudioNode): SynthVoice | null {
+    if (this.disposed || this.paused) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    try {
+      const h = triggerOneThirdVoice(this.ac, t, destination ?? this.musicOut);
+      return this.admit(h, t, ONE_THIRD_SEC, MUSIC_CUE_PRIORITY, null, "ceremonial");
+    } catch { return null; }
+  }
+
+  /** Phase 3's distant temple bell (D2 bonshō) on the music bus. */
+  triggerBonsho(at = this.ac.currentTime, pan = VOICE_PAN.struckBronze, vel = 0.7, destination?: AudioNode): SynthVoice | null {
+    if (this.disposed || !this.bronze) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    try {
+      const h = this.bronze.trigger(t, BONSHO_HZ, 22, vel, { kind: "bonsho", pan, destination: destination ?? this.musicOut });
+      return this.admit(h, t, 22, MUSIC_CUE_PRIORITY, null, "ceremonial");
+    } catch { return null; }
+  }
+
+  /** Phase 3's felt-struck rin (A4 by default; optional flageolet harmonic ping) on the music bus. */
+  triggerRin(
+    at = this.ac.currentTime,
+    freqHz = RIN_ROOTS[0]!,
+    pan = VOICE_PAN.struckBronze,
+    vel = 0.5,
+    flageolet = false,
+    destination?: AudioNode,
+  ): SynthVoice | null {
+    if (this.disposed || !this.bronze) return null;
+    const t = Math.max(at, this.ac.currentTime);
+    try {
+      const h = this.bronze.trigger(t, freqHz, RIN_MAX_SEC, vel, {
+        kind: "rin", pan, flageolet, destination: destination ?? this.musicOut,
+      });
+      return this.admit(h, t, RIN_MAX_SEC, MUSIC_CUE_PRIORITY, null, "ceremonial");
+    } catch { return null; }
+  }
+
+  /**
+   * A civic ripple (Phase 3): a mint answers with a soft rising silk D4 → A4, a burn with a falling marimba
+   * A4 → D4, snapped to the clock's scale, very soft (vel 0.14–0.24) and at priority 0.6, so it never steals melody.
+   */
+  triggerCivicRipple(kind: "mint" | "burn", pan: number, level: number, at = this.ac.currentTime): void {
     if (this.disposed) return;
-    const now = this.ac.currentTime, I = this.inputs;
-    const mute = musicMute(I.storm, I.rain);
-    const gain = MUSIC_GAIN * mute;
-    if (gain !== this.gainTarget) {
-      this.bus.gain.setTargetAtTime(gain, now, 1.5);
-      this.gainTarget = gain;
+    const voice = kind === "mint" ? "silkPluck" : "woodMarimba", fn = this.triggers.get(voice);
+    if (!fn) return;
+    const t0 = Math.max(at, this.ac.currentTime), vel = 0.14 + 0.1 * clamp01(level), p = Math.max(-1, Math.min(1, num(pan, 0)));
+    const midis = kind === "mint" ? [62, 69] : [69, 62];
+    midis.forEach((m, i) => {
+      const midi = this.clock.snap(m), t = t0 + 0.32 * i;
+      const n: ScheduledNote = { t, dur: 1.2, voice, midi, vel: vel * (i ? 0.85 : 1), pan: p, isForeground: false, movement: "", cellId: `civic-${kind}` };
+      let h: SynthVoice | null;
+      try { h = fn(this.ac, t, midiToHz(midi), n, this.musicOut); } catch { h = null; }
+      this.admit(h, t, n.dur, CIVIC_RIPPLE_PRIORITY, null);
+    });
+  }
+
+  /** A lamp's note (Phase 3): a felt-struck rin at `freqHz` in the ceremonial lane. */
+  triggerLampNote(freqHz: number, pan: number, vel: number, at = this.ac.currentTime): SynthVoice | null {
+    return this.triggerRin(at, freqHz, pan, vel, false);
+  }
+
+  /** The scheduler: poll the director 1.5 s ahead of the audio clock and play what falls due. */
+  step(): void {
+    if (this.disposed || this.paused) return;
+    this.checkKotoSwap();
+    const now = this.ac.currentTime;
+    const to = now + MUSIC_LOOKAHEAD_SEC;
+    // no catch-up: a late tick starts from now, never replays what it missed; the first poll (and the first
+    // after a reset) opens a breath ahead, so the Awakening's baren on its very first instant is not dropped
+    const from = Math.min(Math.max(this.cursor, now + (this.polled ? 0 : MUSIC_START_LEAD_SEC)), to);
+    this.polled = true;
+    const res = this.director.poll(from, to, this.state);
+    this.cursor = to;
+    const at = Math.max(now, from);
+
+    for (const n of res.notes) {
+      if (n.t < now + MUSIC_LATE_SEC) continue;
+      this.play(n);
     }
-    if (this.next > now + 0.4) return;
-    const r = this.rnd, thin = 0.7 + 0.3 * Math.max(0, Math.min(1, I.attention));
-    if (mute < 0.2) { this.next = now + 10; return; }
-    const ev = composePhrase(r, this.motifs, I.night > 0.5);
-    const at = Math.max(this.next, now + 0.1);
-    for (const e of ev) this.voice(e, at);
-    this.dest.pocket?.(at, sounding(ev).span);
-    this.next = at + sounding(ev).span + phraseGap(r, sounding(ev).span) / thin;
+
+    if (this.reed) {
+      const sig = airKey(res.air);
+      if (sig !== this.airSig) {
+        this.airSig = sig;
+        this.reed.setTarget({
+          active: res.air.active, freqsHz: res.air.midis.map(midiToHz), gain: res.air.gain,
+          darkness: res.air.darkness, transitionSec: res.air.transitionSec,
+        }, Math.max(at, res.frame.chord?.startedAt ?? at));
+      }
+      this.reed.update(now, 4);
+    }
+
+    // Kentō follows the director only when enabled (Phase 3); otherwise it holds whatever setKentoCents set (0)
+    if (this.kentoEnabled) this.followKento(res.air.kento, now, at);
+
+    const active = res.phraseActive && this.melodyAt(at);
+    if (active !== this.phraseActive) {
+      this.phraseActive = active;
+      this.reed?.setMelodyActive(active, at);
+      this.options.onPhraseActive?.(active, at);
+    }
+
+    if (res.nowSounding !== this.label) {
+      this.label = res.nowSounding;
+      this.options.onNowSounding?.(res.nowSounding);
+    }
+
+    this.prune(now);
   }
 
-  private voice(e: MusicEvent, at: number): void {
-    const ac = this.ac, t = at + e.t;
-    if (e.voice === "lyre") {
-      const { buf, rate } = this.string(e.midi);
-      const s = ac.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate;
-      const g = ac.createGain(); g.gain.value = e.vel;
-      s.connect(g).connect(this.tone); s.start(t);
-    } else if (e.voice === "drum") {
-      this.drum ??= this.buffer(frameDrum(SR, 77));
-      const s = ac.createBufferSource(); s.buffer = this.drum;
-      const g = ac.createGain(); g.gain.value = e.vel * 0.8;
-      s.connect(g).connect(this.tone); s.start(t);
-    } else this.pipe(e, t);
+  /** A hidden tab or the sound switched off: no JS timer while the owner's audio clock is suspended. */
+  pause(): void {
+    if (this.disposed || this.paused) return;
+    this.paused = true;
+    this.pauseEpoch++;
+    this.pausedAt = Date.now();
+    if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+    this.reed?.pause();
+    // notes handed out ahead of the clock but not yet begun go back to the score: nothing sounds while paused,
+    // and a short pause resumes them on time (resume() rewinds the cursor to the clock). A cue scheduled ahead
+    // (a baren, the One Third, a bonshō, a rin: no note to requeue) is retracted, never fired late on resume.
+    const now = this.ac.currentTime, back: ScheduledNote[] = [];
+    for (const h of this.held) {
+      if (h.scheduledAt < now + MUSIC_LATE_SEC) continue;
+      this.release(h);
+      this.held.delete(h);
+      if (h.note) back.push(h.note);
+    }
+    this.director.requeue(back);
   }
 
-  /** One pipe of the aulos: a reed tone (a sawtooth, darkened) with breath and a slow vibrato, swelled in and out. */
-  private pipe(e: MusicEvent, t: number): void {
-    const ac = this.ac, f = 440 * Math.pow(2, (e.midi - 69) / 12), end = t + e.dur;
-    const peak = (e.voice === "drone" ? 0.1 : 0.17) * e.vel;
-    const env = ac.createGain();
-    env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(peak, t + Math.min(0.35, e.dur * 0.3));
-    env.gain.setValueAtTime(peak, Math.max(t + 0.35, end - 0.4));
-    env.gain.linearRampToValueAtTime(0, end);
-    const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = Math.min(1800, f * 4); lp.Q.value = 0.7;
-    const o = ac.createOscillator(); o.type = "sawtooth"; o.frequency.value = f;
-    const vib = ac.createOscillator(); vib.frequency.value = 4.6 + this.rnd(); const vd = ac.createGain(); vd.gain.value = 7;
-    vib.connect(vd).connect(o.detune);
-    o.connect(lp).connect(env).connect(this.tone);
-    // breath in the reed
-    this.noise ??= this.buffer(Float32Array.from({ length: SR * 2 }, () => this.rnd() * 2 - 1));
-    const n = ac.createBufferSource(); n.buffer = this.noise; n.loop = true;
-    const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = Math.min(3000, f * 3); bp.Q.value = 1.2;
-    const ng = ac.createGain(); ng.gain.value = 0.18;
-    n.connect(bp).connect(ng).connect(env);
-    for (const s of [o, vib, n]) { s.start(t); s.stop(end + 0.05); }
+  resume(): void {
+    if (this.disposed || !this.paused) return;
+    this.paused = false;
+    this.prefetchHybrid();
+    const now = this.ac.currentTime;
+    if (this.pausedAt !== null && Date.now() - this.pausedAt > MUSIC_RESUME_RESET_MS && this.polled) {
+      // a long hidden gap: open with a fresh, gentle hanko rather than whatever was planned
+      this.director.resetForResume(now + MUSIC_START_LEAD_SEC);
+      this.cursor = now + MUSIC_START_LEAD_SEC;
+      // the Awakening's own baren opens it: a recovery while hidden never adds a second
+      this.kentoLatched = false; this.kentoSince = null;
+    } else {
+      // a short pause: pick up from the clock, so the lookahead consumed before it (requeued) is played, not skipped
+      this.cursor = Math.min(this.cursor, now);
+    }
+    this.pausedAt = null;
+    this.reed?.resume();
+    if (!this.manual && !this.timer) {
+      this.timer = window.setInterval(() => this.tick(), TICK_MS);
+      if (!this.polled) this.step(); // the first feed may have arrived while suspended
+    }
   }
 
-  private buffer(d: Float32Array): AudioBuffer {
-    const b = this.ac.createBuffer(1, d.length, SR); b.copyToChannel(d as Float32Array<ArrayBuffer>, 0); return b;
+  /** Fade out (15 ms) or disconnect all music outputs (main + per-layer) when a replacement score opens the gate. */
+  silence(immediate = false): void {
+    const outputs = [this.musicOut, ...Object.values(this.layerOut)];
+    if (immediate) {
+      for (const output of outputs) { try { output.disconnect(); } catch { /* ignore */ } }
+      return;
+    }
+    const now = this.ac.currentTime;
+    for (const output of outputs) {
+      try {
+        holdParam(output.gain, now);
+        output.gain.linearRampToValueAtTime(0, now + 0.015);
+      } catch { /* ignore */ }
+    }
+    setTimeout(() => {
+      for (const output of outputs) { try { output.disconnect(); } catch { /* ignore */ } }
+    }, 20);
   }
 
-  /** Fade out (unless `fade` is false: engine teardown, a hidden tab), then release. */
+  /** Fade out when running, or finish immediately on teardown, suspended context, replacement or a second call with fade=false. */
   async dispose(fade = true): Promise<void> {
-    if (this.disposed) return;
-    this.disposed = true;
-    clearInterval(this.timer); this.timer = 0;
-    if (fade) {
-      const now = this.ac.currentTime;
-      this.bus.gain.cancelScheduledValues(now);
-      this.bus.gain.setValueAtTime(this.bus.gain.value, now);
-      this.bus.gain.linearRampToValueAtTime(0, now + 0.8);
-      await new Promise((r) => setTimeout(r, 900));
+    if (this.disposed) {
+      if (!fade) this.finishFade?.();
+      return this.disposePromise ?? undefined;
     }
-    this.bus.disconnect();
+    this.disposed = true;
+    if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+    if (this.phraseActive) this.options.onPhraseActive?.(false, this.ac.currentTime);
+    if (fade && this.ac.state === "running") {
+      const now = this.ac.currentTime;
+      for (const output of [this.musicOut, ...Object.values(this.layerOut)]) {
+        try {
+          holdParam(output.gain, now);
+          output.gain.linearRampToValueAtTime(0, now + 0.8);
+        } catch { /* ignore */ }
+      }
+      this.disposePromise = new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.finishFade = null;
+          if (Music.fading.get(this.destination) === finish) Music.fading.delete(this.destination);
+          this.disconnect();
+          resolve();
+        };
+        const timer = setTimeout(finish, 900);
+        this.finishFade = finish;
+        Music.fading.set(this.destination, finish);
+      });
+      return this.disposePromise;
+    }
+    this.disconnect();
+  }
+
+  private disconnect(): void {
+    for (const h of this.held) this.release(h);
+    this.held.clear();
+    this.reed?.dispose();
+    for (const m of this.metas.values()) { try { m.dispose?.(); } catch { /* ignore */ } }
+    this.metas.clear();
+    this.unsubscribeHybrid?.();
+    this.unsubscribeHybrid = null;
+    for (const id of this.pinnedKoto) this.hybrid?.setPinned(id, false);
+    this.pinnedKoto.clear();
+    this.ledger?.releaseExternal(this.ledgerKey);
+    for (const output of [this.musicOut, ...Object.values(this.layerOut)]) {
+      try { output.disconnect(); } catch { /* ignore */ }
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------
+
+  private tick(): void {
+    if (!this.baked) {
+      this.checkKotoSwap();
+      const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const t0 = now();
+      while (this.bakeIndex < this.bakeQueue.length) {
+        if (this.silkReleased && this.bakeQueue[this.bakeIndex] === this.silk) { this.bakeIndex++; continue; }
+        const left = BAKE_SLICE_MS - (now() - t0);
+        if (left <= 0) break;
+        // one failing bank (its live stand-in plays instead) never abandons the banks after it
+        let done: boolean;
+        try { done = this.bakeQueue[this.bakeIndex]!.work(left); } catch { done = true; }
+        if (done) this.bakeIndex++;
+      }
+      this.baked = this.bakeIndex >= this.bakeQueue.length;
+    }
+    this.step();
+  }
+
+  /** `now` (the audio clock) measures the outage; `at` (the lookahead cursor) only schedules. */
+  private followKento(unavailable: boolean, now: number, at: number): void {
+    if (unavailable && !this.state.reduced) {
+      this.kentoSince ??= now;
+      const e = now - this.kentoSince;
+      if (e >= KENTO_RECOVERY_MIN_SEC && this.kentoSeenAvailable) this.kentoLatched = true;
+      const cents = e >= KENTO_EASE_AFTER_SEC ? KENTO_EASE_CENTS : KENTO_CENTS;
+      if (cents !== this.kento) this.setKentoCents(cents, at);
+      return;
+    }
+    if (!unavailable) this.kentoSeenAvailable = true;
+    if (this.kento !== 0) this.setKentoCents(0, at);
+    // fresh readings after a real outage: one soft baren locks the block back; reduced motion never surprises
+    if (!unavailable && this.kentoLatched && !this.state.reduced) this.triggerBaren(at, KENTO_BAREN_VEL);
+    this.kentoSince = null;
+    this.kentoLatched = false;
+  }
+
+  private play(n: ScheduledNote): void {
+    const trigger = this.triggers.get(n.voice);
+    if (!trigger) return;
+    let h: SynthVoice | null;
+    const output = n.layer === "A" ? this.layerOut.pad
+      : n.layer === "B1" ? this.layerOut.accomp
+      : n.layer === "bass" || n.voice === "warmBass" ? this.layerOut.bass
+      : n.layer === "B2" || n.voice === "bambooFlute" ? this.layerOut.lead : undefined;
+    const priority = n.layer === "B2" ? 1.8 : n.layer === "bass" ? 1.6
+      : n.layer === "B1" ? 1.1 : n.layer === "C" ? 0.8 : 1;
+    try { h = trigger(this.ac, n.t, midiToHz(n.midi), n, output ?? this.musicOut); } catch { h = null; }
+    if (this.admit(h, n.t, n.dur, priority, n)) this.options.onNote?.(n);
+  }
+
+  /** A planned melody may have missed admission, been stolen, or exhausted its sample. */
+  private melodyAt(at: number): boolean {
+    for (const { note, handle, pooled } of this.held) {
+      if (note?.isForeground && !pooled?.released && note.t <= at && at < Math.min(note.t + note.dur, handle.stopAt)) return true;
+    }
+    return false;
+  }
+
+  /** Into the shared pool (the music lane unless told otherwise); a voice the pool refuses is stopped at once. */
+  private admit(
+    h: SynthVoice | null, at: number, dur: number, priority: number, note: ScheduledNote | null, lane: VoiceLane = "music",
+  ): SynthVoice | null {
+    if (!h) return null;
+    let pooled: Voice | null = null;
+    const pool = this.options.voices;
+    if (pool) {
+      const own = h.source.onended;
+      pooled = pool.admit({
+        lane, priority, startedAt: at, expectedEnd: Math.max(h.stopAt, at + dur), gainNode: h.gain, nodes: h.nodes, source: h.source,
+        stop: (t) => h.stop(t),
+      });
+      if (!pooled) { h.stop(); return null; }
+      // the pool claimed `onended`: run the voice's own release too
+      const poolEnded = h.source.onended;
+      h.source.onended = function (this: AudioScheduledSourceNode, ev: Event) {
+        own?.call(this, ev);
+        poolEnded?.call(this, ev);
+      };
+    }
+    this.held.add({ handle: h, pooled, note, scheduledAt: at });
+    return h;
+  }
+
+  private release(h: Held): void {
+    try { h.handle.stop(); } catch { /* ignore */ }
+    if (h.pooled) this.options.voices?.release(h.pooled);
+    else for (const n of h.handle.nodes) { try { n.disconnect(); } catch { /* ignore */ } }
+  }
+
+  /** Forget voices that have ended (or that the pool has released). */
+  private prune(now: number): void {
+    for (const h of this.held) {
+      if (h.handle.stopAt >= now - 1 && !h.pooled?.released) continue;
+      if (h.pooled && !h.pooled.released) this.options.voices?.release(h.pooled);
+      this.held.delete(h);
+    }
   }
 }

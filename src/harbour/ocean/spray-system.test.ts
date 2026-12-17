@@ -1,5 +1,12 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setWoodblockLivery } from "../fleet/livery";
+import { woodblockGlobals } from "../world/shaders/woodblock";
+import { WB_WAKE_INK, wbWakeInkColor } from "./wake";
 import {
   MAX_SPRAY_BOWS,
   OAR_SPRAY_MAX_DIST,
@@ -336,5 +343,71 @@ describe("SpraySystem (Phase 3 Workstream 3-B)", () => {
     expect(stbdSeen).toBeGreaterThan(30);
     expect(Math.abs(portSeen - stbdSeen)).toBeLessThanOrEqual(4);
     spray.dispose();
+  });
+});
+
+describe("P2-08 v3 shibuki spray (the woodblock press)", () => {
+  afterEach(() => setWoodblockLivery(false));
+
+  it("quantises droplets and plumes at smoothstep(0.45, 0.52) behind one uniform branch, High detail by uWbDetail", () => {
+    expect(SPRAY_FRAG).toContain("uniform float uWbPress, uWbExposure, uWbLadderRef, uWbDetail;");
+    const open = SPRAY_FRAG.indexOf("if (uWbPress > 0.5) {");
+    const alpha = SPRAY_FRAG.indexOf("float alpha = clamp(shape * baseAlpha * waterFade, 0.0, 0.76);");
+    expect(open).toBeGreaterThan(0);
+    expect(alpha).toBeGreaterThan(open);
+    const branch = SPRAY_FRAG.slice(open, alpha);
+    expect(branch).toContain("float hi = uWbDetail > 0.75 ? 1.0 : 0.0;");
+    expect(branch.match(/smoothstep\(0\.45, 0\.52, /g)?.length).toBeGreaterThanOrEqual(3);
+    expect(SPRAY_FRAG).toContain("if (uWbPress > 0.5) col = wbWakeInk(uWbInk)");
+    // no derivatives (any control flow is safe), no clock (reduced motion freezes the CPU sim), zero new #defines
+    expect(SPRAY_FRAG).not.toMatch(/\b(fwidth|dFdx|dFdy|uTime)\b|#define|#if/);
+  });
+
+  it("binds the shared exposure, ladder and tier detail; step() sets the press and the night / storm ink", () => {
+    const spray = new SpraySystem();
+    const u = spray.mesh.material.uniforms;
+    expect(u.uWbExposure).toBe(woodblockGlobals.uWbExposure);
+    expect(u.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
+    expect(u.uWbDetail).toBe(woodblockGlobals.uWbDetail);
+    spray.step(0.016, 0, 0.3, 0, 0, SUN, AMB, 1, false);
+    expect(u.uWbPress!.value).toBe(0);
+    setWoodblockLivery(true);
+    spray.step(0.016, 0, 0.3, 0, 0, SUN, AMB, 1, false);
+    expect(u.uWbPress!.value).toBe(1);
+    expect((u.uWbInk!.value as THREE.Color).equals(new THREE.Color(WB_WAKE_INK.night))).toBe(true);
+    // a v3 storm tints the pressed ink toward the slate foam exactly as it tints the lit spray
+    spray.setStorm(1);
+    spray.step(0.016, 0, 0.3, 0, 0, SUN, AMB, 0, false);
+    const ink = u.uWbInk!.value as THREE.Color;
+    const day = wbWakeInkColor(new THREE.Color(), 0);
+    expect(ink.equals(day)).toBe(false);
+    expect(ink.b / ink.r).toBeGreaterThan(day.b / day.r);
+    spray.dispose();
+  });
+});
+
+/** glslangValidator compile check of SPRAY_FRAG (GLSL ES 3.00, three's GLSL1 → GLSL3 shims emulated). */
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("spray program compiles under glslangValidator (GLSL ES 3.00)", () => {
+  it("compiles SPRAY_FRAG", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-spray-glsl-"));
+    try {
+      const file = join(dir, "spray.frag");
+      writeFileSync(file, `#version 300 es
+precision highp float;
+precision highp int;
+uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define varying in
+layout(location = 0) out highp vec4 pc_fragColor;
+#define gl_FragColor pc_fragColor
+${SPRAY_FRAG}`);
+      let log = "";
+      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (err) { log = String((err as { stdout?: Buffer }).stdout ?? err); }
+      expect(log).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

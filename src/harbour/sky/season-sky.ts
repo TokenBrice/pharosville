@@ -38,3 +38,18 @@ export function bankReveal(cover: number, slot: number, maxBanks: number): numbe
 export function seasonHighCloud(weights: SkySeasonWeights): [number, number] {
   return [1 + 0.35 * weights[0] - 0.15 * weights[3], weights[2]];
 }
+
+/**
+ * P1-08 the dome's live season uniform (uSeasonSky), shape and pigment only: x the mid banks' width stretch and y the
+ * high scrolls' (the shader widens a bank by it and lowers it by its inverse, so every bank keeps its painted area),
+ * z the autumn *urokogumo* mackerel band (high scrolls, High tier), w the winter share (pearl stratus, snow caps on the
+ * far ranges). Spring's extra cirrus lengthens the high scrolls into thin streaks instead of adding any. `calm` (0..1)
+ * comes from the DEWS cover only; how much cloud the sky holds never reads the season.
+ */
+export function seasonSkyUniform(weights: SkySeasonWeights, calm = 0): [number, number, number, number] {
+  const unit = { w: 1, h: 1 };
+  const [cirrus, mackerel] = seasonHighCloud(weights);
+  const mid = seasonBankShape(unit, weights, 1, calm).w;
+  const high = seasonBankShape(unit, weights, 0, calm).w * Math.sqrt(cirrus);
+  return [mid, high, mackerel, weights[3]];
+}

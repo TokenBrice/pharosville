@@ -68,14 +68,17 @@ const BEAM_LIGHT_GAIN = 0.8;
 /** The daylight heliograph coin (05-P2): × the sun colour; a dappled patch, not a spotlight. */
 const HELIO_GAIN = 0.2;
 
+/** Heat shimmer distance fade (m): full near the cupola, gone before Heart distance (~415–438 m) so daytime Heart skips the pass (PB-09). */
+export const SHIMMER_RANGE_M = { full: 120, gone: 290 } as const;
+
 /**
- * E07 the heat shimmer's strength: a close-range read, full inside 140 m of the lantern and gone by 520 m (the
- * lantern must be big enough on screen to bend), only while the fire burns and the lantern is on screen; never
- * under reduced motion (the distortion IS movement). `breath` is the fire's damped flicker.
+ * E07 / P0-04 the heat shimmer's strength: a close-range read, full inside 120 m of the lantern and gone by 290 m (the
+ * lantern must be big enough on screen to bend), only while the fire burns and the lantern is on screen; never under
+ * reduced motion (the distortion IS movement). `breath` is the fire's damped flicker.
  */
 export function shimmerAmount(dCam: number, lit: boolean, onScreen: boolean, breath: number, reduced: boolean): number {
   if (!lit || !onScreen || reduced) return 0;
-  return (1 - THREE.MathUtils.smoothstep(dCam, 140, 520)) * (0.7 + 0.3 * breath);
+  return (1 - THREE.MathUtils.smoothstep(dCam, SHIMMER_RANGE_M.full, SHIMMER_RANGE_M.gone)) * (0.7 + 0.3 * breath);
 }
 
 /**
@@ -125,6 +128,13 @@ void main() {
 
 /** The shared effect pass (shimmer + shaft) runs only while either has something to draw. */
 export const beamPassActive = (intensity: number, shimmer: number): boolean => intensity > 0.002 || shimmer > 0.001;
+
+/**
+ * Volumetric shaft ray-march steps per tier. D2=A (Master Plan §5 Medium iGPU guardrail): Medium 20 → 16 steps funds
+ * the Phase 1 Medium additions; High and Low are unchanged.
+ */
+export const BEAM_STEPS: Readonly<Record<QualitySettings["tier"], number>> = { high: 28, medium: 16, low: 14 };
+export const beamSteps = (tier: QualitySettings["tier"]): number => BEAM_STEPS[tier];
 
 export class BeamSystem implements WorldSystem {
   readonly name = "beam";
@@ -196,7 +206,12 @@ export class BeamSystem implements WorldSystem {
     this.U.uNoise.value = this.fx.noise;
     const woodblock = ctx.services.get("layout")?.version === 3;
     this.woodblock = woodblock;
-    this.effect = new BeamEffect(new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>, woodblock);
+    // v3: the shaft's Law 4 rung, its one-horizon sky reference and the exposure read the shared woodblock globals
+    const shaftUniforms = new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>;
+    if (woodblock) {
+      for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) shaftUniforms.set(k, woodblockGlobals[k] as THREE.Uniform);
+    }
+    this.effect = new BeamEffect(shaftUniforms, woodblock);
     this.SH.uShNoise.value = this.fx.noise;
     this.shimmer = new ShimmerEffect(new Map(Object.entries(this.SH)) as Map<string, THREE.Uniform>);
     this.pass = new EffectPass(ctx.camera, this.shimmer, this.effect);
@@ -248,7 +263,7 @@ export class BeamSystem implements WorldSystem {
     if (p.has("lamp")) svc.setColor(Number(p.get("lamp")) as 0 | 1 | 2);
     else svc.setColor(0);
     const applyQuality = (q: QualitySettings) => {
-      this.U.uSteps.value = q.tier === "high" ? 28 : q.tier === "medium" ? 20 : 14;
+      this.U.uSteps.value = beamSteps(q.tier);
     };
     const quality = ctx.services.get("quality");
     if (quality) {
@@ -323,14 +338,18 @@ export class BeamSystem implements WorldSystem {
     U.uPrecip.value = ctx.uniforms.uPrecip.value.x + ctx.uniforms.uPrecip.value.y;
     U.uCamWorld.value.copy(ctx.camera.matrixWorld);
     U.uInvProj.value.copy(ctx.camera.projectionMatrixInverse);
-    // heat shimmer: a close-range read (the lantern must be big enough on screen to bend)
-    const lp2 = this.ndc.copy(this.lantern).project(ctx.camera);
+    // heat shimmer: a close-range read (skipped past SHIMMER_RANGE_M.gone so daytime Heart disables the pass)
     const dCam = this.lantern.distanceTo(cam);
-    const pxPerM = 1 / (2 * dCam * Math.tan(THREE.MathUtils.degToRad(ctx.camera.fov) / 2));
-    this.SH.uShC.value.set(lp2.x * 0.5 + 0.5, lp2.y * 0.5 + 0.5 + 6 * pxPerM);
-    this.SH.uShR.value.set(5.5 * pxPerM / ctx.camera.aspect, 5.5 * pxPerM);
-    const onScreen = lp2.z < 1 && Math.abs(lp2.x) < 1.3 && lp2.y > -1.3 && lp2.y < 1.6;
-    this.SH.uShAmt.value = shimmerAmount(dCam, lit, onScreen, breath, reduced) * litLevel;
+    if (dCam >= SHIMMER_RANGE_M.gone || !lit || reduced) {
+      this.SH.uShAmt.value = 0;
+    } else {
+      const lp2 = this.ndc.copy(this.lantern).project(ctx.camera);
+      const pxPerM = 1 / (2 * dCam * Math.tan(THREE.MathUtils.degToRad(ctx.camera.fov) / 2));
+      this.SH.uShC.value.set(lp2.x * 0.5 + 0.5, lp2.y * 0.5 + 0.5 + 6 * pxPerM);
+      this.SH.uShR.value.set(5.5 * pxPerM / ctx.camera.aspect, 5.5 * pxPerM);
+      const onScreen = lp2.z < 1 && Math.abs(lp2.x) < 1.3 && lp2.y > -1.3 && lp2.y < 1.6;
+      this.SH.uShAmt.value = shimmerAmount(dCam, lit, onScreen, breath, reduced) * litLevel;
+    }
     this.SH.uShT.value = time;
     this.pass.enabled = beamPassActive(U.uIntensity.value, this.SH.uShAmt.value);
 

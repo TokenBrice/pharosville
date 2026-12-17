@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import type { PreparationEntry } from "../engine/types";
 import type { Bounds4 } from "./sea-sdf";
+import { woodblockLiveryActive } from "../fleet/livery";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * Target-centered curved RGBA16F world-space wake ribbons (`wake-ribbons.ts`, Phase 2 §5.5, H1 / H2 / H4).
@@ -16,6 +18,9 @@ import type { Bounds4 } from "./sea-sdf";
  * - B: live moving hull footprint occlusion right at the head (`arcDist ∈ [-hl, +hl]`)
  * - A: raw signed Kelvin divergent + transverse wave height (metres, `[-0.35, +0.45]`) summed linearly across
  *      crossing wakes via `AddEquation` in `RGBA16F` alpha!
+ *
+ * v3 (P2-08, WB_WAKE_STROKE): the same channels print a woodblock Kelvin V — crisp tapered dry-brush strokes in R, a thin
+ * Prussian trough in B, pared churn in G — behind one uniform branch (`uWbPress`), zero `#define`s and zero new programs.
  *
  * Zero per-frame heap allocations: all track ring buffers, vertex attributes, index buffers, and scratch
  * vectors are pre-allocated once at construction.
@@ -37,6 +42,17 @@ const MIN_MOVE_SPEED = 0.25;
 const TAU = Math.PI * 2;
 
 export type WakeRibbonTier = "high" | "medium" | "low";
+
+/**
+ * P2-08 v3 calligraphic Kelvin V-wakes (the woodblock press only; v2 never enters the branch). Each Kelvin arm prints
+ * as ONE tapered brush stroke in the R foam channel: pressed in at the bow, thinning toward a hairline at its lift-off
+ * (`taper` of the stroke lost by then), broken into short dry-brush dashes whose gaps never exceed `dryGap` of a dash
+ * (the anti-cliché dry-brush bound), with bristle lanes on High (`uWbDetail`). Its half-width never falls below `floor`
+ * or `perCamM` × camera distance, so the V still reads at Heart distance. A thin Prussian trough is printed on each
+ * stroke's outer flank through B (the sea's contact darkening, ≤ `trough`), and the turquoise churn keeps `churn` of
+ * its weight so the wedge never reads as an opaque blurred ribbon. A (the signed Kelvin height) is untouched.
+ */
+export const WB_WAKE_STROKE = { floor: 0.56, perCamM: 0.0022, taper: 0.78, dryGap: 0.35, trough: 0.26, churn: 0.35 } as const;
 
 export interface WakeRibbonUniforms {
   uLiveBounds: THREE.IUniform<THREE.Vector4>;
@@ -78,6 +94,7 @@ void main() {
 }`;
 
 export const WAKE_RIBBON_FRAG = /* glsl */ `
+uniform float uWbPress, uWbStroke, uWbDetail;
 varying vec4 vA;
 varying vec4 vB;
 void main() {
@@ -146,6 +163,35 @@ void main() {
   float hAmp = clamp(0.20 + 0.24 * smoothstep(2.0, 12.0, hl), 0.20, 0.46) * sp * min(str, 1.25);
   float signedKelvinH = clamp((divWave * 0.85 + transWave + bowSurge + hullTrough) * hAmp * edgeFade, -0.35, 0.45);
 
+  // ---- P2-08 v3 press (uWbPress: a uniform branch; v2 never enters it, WB_WAKE_STROKE): each Kelvin arm is ONE tapered
+  //      calligraphic stroke, pressed in at the bow and lifted off down the arm, broken into short dry-brush dashes keyed
+  //      to the track's own arc length (no clock: reduced motion holds it still), a thin Prussian trough on its outer
+  //      flank (B, the sea's contact darkening), and the churn pared back: never an opaque blurred ribbon
+  if (uWbPress > 0.5) {
+    float bT = clamp(uPos / max(wl * 1.1, 6.0), 0.0, 1.0);
+    float bW = max(armW, uWbStroke) * (0.30 + 0.70 * smoothstep(0.0, 0.10, bT)) * (1.0 - ${WB_WAKE_STROKE.taper.toFixed(2)} * smoothstep(0.10, 1.0, bT));
+    float bS = absLat - armR;
+    float bCore = 1.0 - smoothstep(bW * 0.70, bW, abs(bS));
+    float dU = uPos / max(hb * 0.8 + 0.9, 1.4) + seed * 5.3;
+    float dR = fract(sin(floor(dU) * 12.9898 + seed * 78.233) * 43758.5453);
+    float dGap = ${WB_WAKE_STROKE.dryGap.toFixed(2)} * (0.25 + 0.75 * bT) * (0.55 + 0.45 * dR);
+    float dash = smoothstep(dGap, dGap + 0.05, fract(dU));
+    float dry = 1.0;
+    if (uWbDetail > 0.75) {
+      float lane = abs(fract(bS / max(bW, 0.05) * 1.6 + dR) - 0.5) * 2.0;
+      dry = 1.0 - ${WB_WAKE_STROKE.dryGap.toFixed(2)} * smoothstep(0.35, 0.80, bT) * (1.0 - smoothstep(0.10, 0.20, lane));
+    }
+    float strokeInk = bCore * dash * dry * fall * (0.88 + 0.12 * ech);
+    float crossInk = insideWedge * smoothstep(0.90, 0.97, tCos) * fall * dash * 0.55;
+    float bowInk = (1.0 - smoothstep(0.80, 0.95, length(vec2(bx, by)))) * headLive;
+    float sternInk = (1.0 - smoothstep(0.45, 0.70, abs(sy))) * smoothstep(hl * 0.35, hl * 1.05, arc)
+      * exp(-max(arc - hl * 0.8, 0.0) / max(wl * 0.40, 2.6)) * ageFade * dash * 0.8;
+    foam = clamp(max(max(strokeInk, crossInk), max(bowInk, sternInk)) * sp * str * edgeFade * 1.3, 0.0, 2.0);
+    float trough = smoothstep(bW, bW * 1.2 + 0.08, bS) * (1.0 - smoothstep(bW * 1.7, bW * 2.4 + 0.2, bS));
+    hullOcc = max(hullOcc, trough * dash * fall * sp * min(str, 1.0) * edgeFade * ${WB_WAKE_STROKE.trough.toFixed(2)});
+    churn *= ${WB_WAKE_STROKE.churn.toFixed(2)};
+  }
+
   gl_FragColor = vec4(foam, churn, hullOcc, signedKelvinH);
 }`;
 
@@ -190,6 +236,9 @@ export class WakeRibbons {
   private readonly cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly boundsScratch: Bounds4 = [0, 0, 0, 0];
   private readonly prevClear = new THREE.Color();
+  /** P2-08: 1 while the v3 woodblock press is on (WB_WAKE_STROKE), and the stroke's camera-distance half-width floor (m). */
+  private readonly wbPress: THREE.IUniform<number> = { value: 0 };
+  private readonly wbStroke: THREE.IUniform<number> = { value: WB_WAKE_STROKE.floor };
 
   // Pre-allocated SoA ring-buffer pool (zero per-frame heap allocations)
   private readonly trackId = new Int32Array(MAX_RIBBONS_HIGH).fill(-1);
@@ -251,7 +300,7 @@ export class WakeRibbons {
       name: "hb_wake_ribbon",
       vertexShader: WAKE_RIBBON_VERT,
       fragmentShader: WAKE_RIBBON_FRAG,
-      uniforms: { uLiveBounds: this.uniforms.uLiveBounds },
+      uniforms: { uLiveBounds: this.uniforms.uLiveBounds, uWbPress: this.wbPress, uWbStroke: this.wbStroke, uWbDetail: woodblockGlobals.uWbDetail },
       transparent: true,
       depthTest: false,
       depthWrite: false,
@@ -408,13 +457,18 @@ export class WakeRibbons {
   /**
    * Age/prune tracks, rebuild dynamic ribbon geometry, clear the RGBA16F target to `(0, 0, 0, 0)`,
    * and render all active wakes in 1 indexed draw call (restoring renderer state in `finally`).
+   * `motionLive` is the ocean motion clock's live share (MotionClock.live: 0 under reduced motion): the wakes age on
+   * that clock, so a printed V-wake holds still on the water (never fades or expires) while motion is reduced and
+   * resumes ageing smoothly as the clock eases back in.
    */
-  render(renderer: THREE.WebGLRenderer, targetX: number, targetZ: number, camDist: number, dt: number): void {
+  render(renderer: THREE.WebGLRenderer, targetX: number, targetZ: number, camDist: number, dt: number, motionLive = 1): void {
     const b = wakeRibbonBoundsFor(targetX, targetZ, camDist, this.boundsScratch);
     this.uniforms.uLiveBounds.value.set(b[0], b[1], b[2], b[3]);
+    this.wbPress.value = woodblockLiveryActive() ? 1 : 0;
+    this.wbStroke.value = Math.max(WB_WAKE_STROKE.floor, camDist * WB_WAKE_STROKE.perCamM);
     if (!this.active || !this.rt) return;
 
-    const stepDt = Math.max(0, dt);
+    const stepDt = Math.max(0, dt) * Math.min(1, Math.max(0, motionLive));
     this.ageAndPrune(stepDt);
     const idxCount = this.buildMesh();
     if (idxCount === 0 && !this.rtDirty) return;

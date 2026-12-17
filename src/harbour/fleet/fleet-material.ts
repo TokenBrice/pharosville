@@ -38,7 +38,7 @@ export function fleetUniformsOf(material: THREE.Material | THREE.Material[] | nu
  * every hull. Per-instance state lives in `uFleetData` (3 RGBA32F texels per batch instance, FLEET_DATA_TEXELS):
  *   texel 0 = (furl 0..1, signed boom swing rad (>0 = port tack, mirrored rig), highlight 0..1,
  *              pennant: sign = flies (>0) or struck (<0); |w| = 1 + far (0..1: spars recede far away), + 2 when
- *              the CPU struck the rig (see STRUCK))
+ *              the CPU struck the rig (see STRUCK), + 4 when she lies aground on the Shoals (P0-07, vFleetShoaled))
  *   texel 1 = (brand r, g, b linear, emblem slot or -1; -2 = a v1 hulk; ≤ -9 = a wreck kit v2 piece, -10 - n = nameboard n)
  *   (wreck kit v2 pieces: texel 0.x = their lantern lit 0..1; kinds 3 = epitaph board, 4 = lantern glass)
  *   texel 2 = motion (F-fleet3, written by fleet-system writeMotion; all 0 = a still, unbellied rig):
@@ -94,7 +94,7 @@ export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, f
   const wb = woodblockFleets.get(mats);
   const wbUniforms = wb ? {
     uWbShoals: { value: new THREE.Vector4(...(wb.shoals ?? [0, 0, 1]), wb.shoals ? 1 : 0) },
-    uWbExposure: woodblockGlobals.uWbExposure, uAizuriSat: woodblockGlobals.uAizuriSat,
+    uWbExposure: woodblockGlobals.uWbExposure, uWbLadderRef: woodblockGlobals.uWbLadderRef, uAizuriSat: woodblockGlobals.uAizuriSat,
     uWbRimWarm: { value: new THREE.Color(WOODBLOCK_FLEET_RIM.warm) }, uWbRimCool: { value: new THREE.Color(WOODBLOCK_FLEET_RIM.cool) },
     uWbShoalsCanvas: { value: new THREE.Color(WOODBLOCK_SHOALS_INVERSION.canvas) }, uWbShoalsHull: { value: new THREE.Color(WOODBLOCK_SHOALS_INVERSION.hull) },
     uWbClothSun: { value: new THREE.Color(WOODBLOCK_CLOTH.sun) }, uWbClothShade: { value: new THREE.Color(WOODBLOCK_CLOTH.shade) },

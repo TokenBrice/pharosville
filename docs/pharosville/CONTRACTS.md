@@ -1,6 +1,6 @@
 # PharosVille Runtime and Analytical Contracts
 
-Last updated: 2026-12-12
+Last updated: 2026-12-17
 
 This file owns runtime, truth, access and resource limits for The Harbour.
 [The art brief](./ART_DIRECTION.md) records the visual language, fixed views
@@ -84,6 +84,76 @@ and criteria for reviewing each change. Change a contract only with explicit int
   labels. Settled-pixel equivalence does not approve its arrival timing; both
   approved trials still need the operator's normal-motion filmstrip acceptance.
   See `src/harbour/app/README.md` and `TESTING.md`.
+
+## Sound and reduced motion
+
+Sound is opt-in and same-origin only. First paint loads **0 B** of core audio
+JavaScript or media. Only a user gesture can start the `AudioContext` and
+autoplay stays disabled.
+
+Option A plays the full score immediately. Option B adds garden recordings.
+Option C adds progressive multisamples of piano, flute, koto and hand bell
+under the same score. All 22 MP3s in `public/harbour/audio/manifest.json`
+are CC0-1.0 and documented in [Audio provenance](./AUDIO_PROVENANCE.md).
+The build content-addresses both the manifest and its samples. Fetch them
+only after explicit Sound opt-in, skip them with `Save-Data` and abort
+pending requests on mute, pause or disposal. The procedural voices cover
+missing samples immediately if loading, decoding or memory allocation fails.
+Decoded samples and procedural audio share one 12 MiB PCM budget.
+
+Coverage includes `src/harbour/audio/controller.test.ts`,
+`src/harbour/audio/music.test.ts`, `src/harbour/audio/mix-report.test.ts`,
+`src/harbour/audio/legend-contract.test.ts`.
+
+- **Modes and emergency mute.** `SoundController` has four modes — Off,
+  Harbour & Music, Music only and Ambience only — stored in `harbour.sound.v2`
+  with lossless migration from the legacy `harbour.sound` keys. A fresh
+  visitor's first speaker click or `M` starts Harbour & Music. Returning
+  visitors keep their chosen mode. While playing, the speaker and `M` both
+  mute even if `musicFailed`. While `paused` or `unavailable`, the speaker
+  retries the previous mode and `M` turns sound off. The popover also offers
+  retry.
+- **One dimension per signal.** In clear weather, scale/mode and tempo are
+  decorative diurnal/seasonal only — never encoding a numeric metric or PSI
+  tempo. Outside winter, `fog ≥ 0.35` or `rain ≥ 0.5` shifts the mode to
+  Dusk/Fog (`D E♭ G A C`), and `rain ≥ 0.12`, `fog ≥ 0.35`, `storm ≥ 0.45` or
+  unavailable readings shift to the solemn 40 BPM shelter movement (*Rain on
+  the Stone Garden*, never a hard mute). PSI drives the truth-gated Pharos breath, PSI-gated
+  lantern fire and calm BEDROCK/STEADY phrasal alignment (never tempo lock).
+  Off-peg sea state drives sculpted surf and shoals wash only. DEWS stress
+  drives weather beds and solemn musical weight/density (never a hard mute).
+  Stale or unavailable readings drive the sumi veil, `D2+A2` foghorn and
+  *Kentō*. Missing data is never calm. Mint/Burn ripples follow
+  displayed plot-gated `workLevels` and stop when banked. Selecting a vessel
+  adds the soft *sawari* overtone only when `activeDepeg` is true and the peg
+  reading is current. Hover brushes stay unpitched. The legend contract test
+  checks that `DATA_CUE_CLAUSES` in `src/harbour/audio/legend.ts` maps each
+  of the 18 data-coupled cue IDs to its *By ear* clause.
+- **Harmony.** The seven movements change keys by chapter while keeping
+  `D3 = 146.83 Hz` as the tuning anchor. Voice-led chords change every 4–8 s
+  and can include thirds, sevenths and ninths. The stereo harmonic bed covers
+  95–100% of the music, leaving *ma* between foreground phrases. Avoid
+  Hirajoshi and Iwato clichés and their characteristic half-step falls.
+- **Recovery.** The One Third is a rising glass-bronze bloom
+  (`D4–A4–E5–F♯5–A5`). It sounds once on the rising edge of
+  `weather.state.recovery`. The first reading seeds the latch silently.
+  *By ear* identifies the gesture as easing stress. It makes no claim about
+  depeg resolution.
+- **Maritime garden.** Gentle harbour water, two independent jade waterfalls,
+  koi-lagoon water harp, pine wind, restrained gulls and plovers, rain and
+  thunder form the procedural garden. The life system's `koiRipples` trigger
+  droplets. A brook and seasonal daytime songbirds or twilight and night
+  *suzumushi* crickets add decorative recordings. Literal props such as
+  *shishi-odoshi* and *fūrin* require a visible source.
+- **Titans.** All 10 live Titans (`Object.keys(TITANS)`, superseding D-5) sound
+  the docking conch (`A3→D4` scoop, ≤ 1.2 s, ≥ 70% wet) under one 180 s
+  governor cap, silenced when `fog ≥ 0.35` so the stale foghorn stays
+  unambiguous.
+- **Reduced motion.** Pharos beam breaths and cadence alignment are silent/off;
+  passing hulls, front thunder, staged moments and the camera-glide breath are
+  silent; *Kentō* stays static at `0¢` with no lock-back *baren*; Lamp-Wave
+  collapses its D–G–A punctuation and arrival cascade to a single `D–A` dyad;
+  Layer C drops emit single notes instead of bursts.
 
 
 ## Standalone API representation

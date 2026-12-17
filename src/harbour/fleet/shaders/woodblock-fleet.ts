@@ -13,6 +13,7 @@
  *     with distance and toward the Atlas (WB_BATTEN_CRISP);
  *   - a crisp double concentric mon-crest ring around the emblem roundel (sumi ink, or pale kinari on dark cloth);
  *   - a subtle sunlit paper-gold (#ffe7ab) rim on the leech and crest, by day under a clear sky only;
+ *   - backlit shōji linen (P2-07): looking toward the sun by day, the cloth glows a little toward its sunlit step;
  *   - a night silhouette rim, warm paper-gold (#ffe7ab) toward the key light and cool moon-cyan (#9ad2de) away; DEWS
  *     storms (uAizuriSat) take the gold out of both rims, so no yellow rim prints in a storm;
  *   - the fleet's own lamps (lantern glass, Titan windows, the USDS brazier) in amber and on the night ladder;
@@ -27,7 +28,7 @@
  *   - Waterline horizon hygiene: a parked hull's widened rig hairlines past WB_RIG_FAR m, seen from a low elevation,
  *     recede (standing rigging struck, spars thinner and fainter) instead of combing the skyline.
  */
-import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
+import { linearOf, WB_INK_GLSL, WB_SCARLET_GUARD_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 import { ATLAS_GLYPH_RAMP, ATLAS_SAIL_BROADEN } from "../atlas-glyph";
 import { WB_NIGHT_CLOTH, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP } from "../livery";
@@ -43,6 +44,13 @@ export { WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP };
  * tint, never the One Scarlet), and the rib-derivative / uAtlasMix bands over which the crispening fades out.
  */
 export const WB_BATTEN_CRISP = { ink: 0.8, lip: 0.18, timber: "#9a6a40", timberMix: 0.45, nearQw: [0.04, 0.12], atlas: [0.3, 0.8] } as const;
+/**
+ * P2-07 backlit shōji linen: looking toward the sun by day (pow(max(dot(-V, sun), 0), `power`) × (1 − uNight) × clear
+ * sky) the light comes through the cloth, and the cloth is lifted up to `lift` of the way toward its own warm kinari
+ * sunlit step (uWbClothSun): never past it, so the step the CPU twin (composedClothHex, sun) clears of the One Scarlet
+ * bounds it, and by night (uNight) it is gone before the Law 4 cloth cap.
+ */
+export const WB_SHOJI_BACKLIGHT = { lift: 0.42, power: 3 } as const;
 /** Day leech / crest rim strength and the uAizuriSat over which it (and the night rim's gold) fades in. */
 export const WOODBLOCK_SAIL_RIM = 0.22;
 export const WOODBLOCK_RIM_CLEAR: readonly [number, number] = [0.7, 0.95];
@@ -69,8 +77,20 @@ export const WB_FLEET_LAMP_CAPS = {
   selected: NIGHT_LUMINANCE_LADDER.selectedShip,
 } as const;
 export const WOODBLOCK_LAMP_AMBER: string = WOODBLOCK_NAV_LAMPS.stern;
+/**
+ * VIS-COVE-A3 / P0-14 (Law 4): a wreck by night is a dark hull under the moon, never a warm orange-tan glow with no
+ * light source. An unselected wreck piece (the cove's v2 kit, slot ≤ -9, and a v1 hulk, slot -2; never its lantern
+ * glass or windows) holds its display luminance at or under `maxY` (under an unselected sail's WB_NIGHT_CLOTH.maxY),
+ * takes `indigo` of the moonlit-indigo chroma pull and a cool-only night rim. Gentle: weighted by uNight.
+ */
+export const WB_WRECK_NIGHT = { maxY: 0.12, indigo: 0.45 } as const;
 /** Share of a lamp's colour pulled to the amber hue (at its own luminance). */
 export const WB_LAMP_AMBER_PULL = 0.85;
+/**
+ * Law 5 (P1-15 Moonlit Shoals): both Shoals inversion tones (canvas and hull) print at or under this display-linear Y,
+ * so every one of the 20 slots keeps >= 3:1 against the moonlit plate's 0.145 floor ((0.145 + 0.05) / (0.015 + 0.05)).
+ */
+export const WB_SHOALS_INK_MAX_Y = 0.015;
 
 const f3 = (v: number) => v.toFixed(3);
 const glslColor = (hex: string) => `vec3(${linearOf(hex).map(f3).join(", ")})`;
@@ -109,12 +129,14 @@ export const WOODBLOCK_FLEET_PARS = /* glsl */ `
 layout(location = 1) out highp vec4 gInk;
 #endif
 uniform vec4 uWbShoals;
-uniform float uWbExposure;
+flat varying float vFleetShoaled;   // P0-07: aground on the Shoals (texel 0.w +4, pose.ts hbFleetShoaled)
+uniform float uWbExposure, uWbLadderRef;
 uniform vec3 uWbRimWarm, uWbRimCool, uWbShoalsCanvas, uWbShoalsHull;
 uniform vec3 uWbClothSun, uWbClothShade, uWbBattenInk, uWbMonInk, uWbLampAmber;
 uniform float uAtlasMix;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
+${WB_SCARLET_GUARD_GLSL}
 `;
 
 export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
@@ -146,6 +168,10 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       vec3 cloth = mix(mix(shade, mid, wbMid), sun, wbSun) * mix(1.0, mix(${f3(WB_NIGHT_CLOTH.floor)}, ${f3(WB_NIGHT_CLOTH.dark)}, wbDark), uNight);
       // Law 4: the night pulls the cloth's chroma toward moonlit indigo (constant luminance)
       cloth = wbAizuri(cloth, 1.0 - ${f3(WB_NIGHT_CLOTH.indigo)} * uNight);
+      // P2-07 backlit shōji linen: toward the sun by day the light shines through the cloth, a warm translucent lift
+      // toward its own kinari sunlit step (never past it), clear sky only; gone by night
+      float wbShoji = pow(max(dot(-wbV, normalize(uSunDir)), 0.0), ${WB_SHOJI_BACKLIGHT.power.toFixed(1)}) * (1.0 - uNight) * wbClear;
+      cloth = mix(cloth, c0 * ${f3(WOODBLOCK_CLOTH_RAMP.sun)} * wbHue(uWbClothSun, ${f3(WOODBLOCK_CLOTH_RAMP.sunHue)}), ${f3(WB_SHOJI_BACKLIGHT.lift)} * wbShoji);
       // bold curved batten ribs: cool sumi-indigo strokes
       float e = abs(fract(q + 0.5) - 0.5), w = min(qw * 1.2, 0.25) + 1e-3;
       float seam = (1.0 - smoothstep(0.045, 0.045 + w, e)) * (1.0 - smoothstep(0.15, 0.3, qw));
@@ -179,16 +205,31 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     // the fleet's lamps: amber, never the One Scarlet's red-orange, and held on the night ladder
     bool wbFire = vFleetMisc.z < 0.5 && vPaintA.w < 0.5 && vFleetRig.z < 0.5 && vFleetMisc.w < 0.01 && vHbLocal.y > 3.5
       && ((hbVc.r > 0.78 && hbVc.g > 0.14 && hbVc.g < 0.42 && hbVc.b < 0.06) || (hbVc.r > 0.94 && hbVc.g > 0.52 && hbVc.g < 0.78 && hbVc.b < 0.16));
-    if (vFleetMisc.z > 3.5 || wbFire) {
+    bool wbLamp = vFleetMisc.z > 3.5 || wbFire;
+    if (wbLamp) {
       float wbY = wbLuma(outgoingLight);
       outgoingLight = mix(outgoingLight, uWbLampAmber * (wbY / max(wbLuma(uWbLampAmber), 1e-4)), ${f3(WB_LAMP_AMBER_PULL)});
-      float wbCap = vFleetMisc.x > 0.05 ? ${f3(WB_FLEET_LAMP_CAPS.selected)} : vFleetMisc.z > 4.5 ? ${f3(WB_FLEET_LAMP_CAPS.window)} : ${f3(WB_FLEET_LAMP_CAPS.lantern)};
-      outgoingLight *= min(1.0, wbCap / max(wbY * wbExp, 1e-4));
     }
-    // night silhouette rim light (no gold in a storm)
-    float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight);
-    vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear);
+    // VIS-COVE-A3: an unselected wreck piece or hulk, not its lantern glass or windows (WB_WRECK_NIGHT)
+    float wbWreck = (!wbSail && vFleetMisc.z < 3.5 && (vFleetBrand.a < -8.5 || abs(vFleetBrand.a + 2.0) < 0.5))
+      ? 1.0 - smoothstep(0.05, 0.25, vFleetMisc.x) : 0.0;
+    float wbWreckK = wbWreck * uNight;
+    if (wbWreck > 0.0) outgoingLight = wbAizuri(outgoingLight, 1.0 - ${f3(WB_WRECK_NIGHT.indigo)} * wbWreckK);
+    // night silhouette rim light (no gold in a storm; a wreck's is cool only, no warm source lights her)
+    // (never on the lamps' glass, windows or fire: they hold their own rung, WB_FLEET_LAMP_CAPS)
+    float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight) * (wbLamp ? 0.0 : 1.0);
+    vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear * (1.0 - wbWreck));
     outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;
+    // the lamps' night-ladder cap is the last word on their luminance: after the rim, on the recomputed display Y
+    if (wbLamp) {
+      float wbCap = vFleetMisc.x > 0.05 ? ${f3(WB_FLEET_LAMP_CAPS.selected)} : vFleetMisc.z > 4.5 ? ${f3(WB_FLEET_LAMP_CAPS.window)} : ${f3(WB_FLEET_LAMP_CAPS.lantern)};
+      outgoingLight *= min(1.0, wbCap * uWbLadderRef / max(wbLuma(outgoingLight) * wbExp, 1e-4));
+    }
+    // the wreck's cap holds after the rim (a grazing cool rim alone adds ~0.13 display Y)
+    if (wbWreck > 0.0) {
+      float wbWreckY = wbLuma(outgoingLight) * wbExp;
+      outgoingLight *= mix(1.0, min(1.0, ${f3(WB_WRECK_NIGHT.maxY)} / max(wbWreckY, 1e-4)), wbWreckK);
+    }
     // Law 4: an unselected sail by night is lit cloth, never a lamp: its display luminance stays under WB_NIGHT_CLOTH.maxY
     if (wbSail) {
       float wbSailY = wbLuma(outgoingLight) * wbExp;
@@ -196,11 +237,25 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       outgoingLight *= mix(1.0, min(1.0, ${f3(WB_NIGHT_CLOTH.maxY)} / max(wbSailY, 1e-4)), wbCapK);
     }
     outgoingLight = wbAizuri(outgoingLight, wbSail ? uAizuriSat : mix(1.0, uAizuriSat, 0.5));
-    // the Shoals: figure-ground inversion against the luminous reef, after the aizuri-e so it prints crisp
+    // One Scarlet guard on the lit decorative hull and fittings (V4: a close gilt prow under warm dusk light printed
+    // scarlet): the shared wbScarletGuard on the display RGB (x exposure, normalised so a hot highlight keeps its
+    // scale), then back ÷ exposure. Never the lamps' amber glass (their own ladder) or the brand cloth (the livery's
+    // firewall); the Shoals inversion and the distress chequer (house-flags.ts) print after / apart from it.
+    if (!wbSail && !wbLamp) {
+      vec3 wbDisp = outgoingLight * wbExp;
+      float wbDispK = max(max(wbDisp.r, max(wbDisp.g, wbDisp.b)), 1.0);
+      outgoingLight = wbScarletGuard(wbDisp / wbDispK) * wbDispK / wbExp;
+    }
+    // the Shoals: figure-ground inversion against the luminous reef, after the aizuri-e so it prints crisp. A hull
+    // aground there (P0-07: the analytical bit, all 20 slots, outer ring included) inverts whole; the disc only eases
+    // a hull drifting in across its rim
     if (uWbShoals.w > 0.5) {
-      float wbIn = 1.0 - smoothstep(0.92, 1.0, length(vHbWorld.xz - uWbShoals.xy) / max(uWbShoals.z, 1.0));
+      float wbIn = max(vFleetShoaled, 1.0 - smoothstep(0.92, 1.0, length(vHbWorld.xz - uWbShoals.xy) / max(uWbShoals.z, 1.0)));
       if (wbIn > 0.001) {
-        vec3 inv = (wbSail ? uWbShoalsCanvas : uWbShoalsHull) * (0.75 + 0.25 * step(0.5, wbLuma(outgoingLight) * wbExp));
+        // Law 5: both inverted tones print at <= ${f3(WB_SHOALS_INK_MAX_Y)} display Y (>= 3:1 on the moonlit plate's floor)
+        vec3 wbInvB = wbSail ? uWbShoalsCanvas : uWbShoalsHull;
+        wbInvB *= min(1.0, ${f3(WB_SHOALS_INK_MAX_Y)} / max(wbLuma(wbInvB), 1e-4));
+        vec3 inv = wbInvB * (0.75 + 0.25 * step(0.5, wbLuma(outgoingLight) * wbExp));
         outgoingLight = mix(outgoingLight, inv / wbExp, wbIn);
       }
     }
@@ -216,7 +271,7 @@ export const WOODBLOCK_FLEET_INK = /* glsl */ `
     float wbDI = length(wbRelI);
     wbInkW *= 1.0 - ${f3(WB_INK_FAR_FADE)} * smoothstep(${f3(WB_INK_FAR[0])}, ${f3(WB_INK_FAR[1])}, wbDI)
       * (1.0 - smoothstep(${f3(WB_RIG_LOW[0])}, ${f3(WB_RIG_LOW[1])}, wbRelI.y / max(wbDI, 1e-3)));
-    gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0);
+    gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0, 0.0);
   }
 #endif
 `;

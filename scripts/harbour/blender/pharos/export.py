@@ -101,8 +101,9 @@ def srgb8(lin):
 
 def palette_check(objs):
     """One Scarlet (src/harbour/world/woodblock-palette.ts isAlarmScarlet(), ALARM_SCARLET_BAND): no decorative
-    colour may print as alarm scarlet. Every COLOR_0 corner of every colour-bearing mesh (hb_window's COLOR_0 is a
-    lit/warmth/kind encoding, not a colour) is taken linear -> sRGB (8-bit, as hex) -> HSL and tested."""
+    colour may print as alarm scarlet; and the One Warm-Hue rule (inWarmHueGuard: H >= 36 deg or HSL S <= 0.44).
+    Every COLOR_0 corner of every colour-bearing mesh (hb_window's COLOR_0 is a lit/warmth/kind encoding, not a
+    colour) is taken linear -> sRGB (8-bit, as hex) -> HSL and tested."""
     import numpy as np
     bad, n = [], 0
     for o in objs:
@@ -121,11 +122,13 @@ def palette_check(objs):
                      np.where(mx == g, (b - r) / np.maximum(d, 1e-9) + 2, (r - g) / np.maximum(d, 1e-9) + 4))
         h = np.mod(h * 60 + 360, 360)
         alarm = (d >= 1e-6) & ((h >= 350) | (h <= 30)) & (s >= 0.55) & (d >= 0.30) & (l <= 0.68)
+        warm = (d >= 0.02) & ((h >= 335) | (h < 36)) & (s > 0.44)
         n += len(rgb)
-        if alarm.any():
-            k = int(np.argmax(alarm))
-            bad.append(f'{o.name}: {int(alarm.sum())} corners, e.g. #{"".join(f"{int(round(x * 255)):02X}" for x in rgb[k])}')
-    assert not bad, 'alarm scarlet in decorative colours: ' + '; '.join(bad)
+        for what, m in (('alarm scarlet', alarm), ('warm-hue guard', warm)):
+            if m.any():
+                k = int(np.argmax(m))
+                bad.append(f'{o.name}: {int(m.sum())} {what} corners, e.g. #{"".join(f"{int(round(x * 255)):02X}" for x in rgb[k])}')
+    assert not bad, 'decorative colours break One Scarlet / the warm-hue rule: ' + '; '.join(bad)
     return n
 
 
@@ -138,11 +141,16 @@ objs = descendants(root)
 st = geo.stats(root)
 contract(root, info, st)
 ao = {}
+import pharos_bake
 if not V1 and '--no-ao' not in ARGV:
-    import pharos_bake
     ao = pharos_bake.bake_ao([o for o in objs if o.name == 'tower'])     # the gilt Helios stays bright (no AO)
+for o in objs:                                                          # the AO border weights never ship
+    if o.type == 'MESH' and '_PAINT' in o.data.attributes:
+        o.data.attributes.remove(o.data.attributes['_PAINT'])
+warm = pharos_bake.warm_safe(objs) if V3 else None                      # stored 8-bit colours, after the AO shade
 palette = palette_check(objs) if V3 else None                           # after the bake: AO shade is checked too
-print('PHAROS_CONTRACT ok', json.dumps(dict(version=VERSION, tris=st['total'], ceiling=TRI_CEILING, palette_corners=palette)))
+print('PHAROS_CONTRACT ok', json.dumps(dict(version=VERSION, tris=st['total'], ceiling=TRI_CEILING, palette_corners=palette,
+                                            warm_safe=warm)))
 bpy.ops.object.select_all(action='DESELECT')
 for o in objs:
     o.select_set(True)
@@ -172,7 +180,7 @@ if ms:
     lo = [round(min(p[i] for p in pts), 3) for i in range(3)]
     hi = [round(max(p[i] for p in pts), 3) for i in range(3)]
     bbox = dict(min=lo, max=hi, size=[round(b - a, 3) for a, b in zip(lo, hi)])
-report = dict(version=VERSION, tris=st, nodes=nodes, ao=ao, bbox_blender_m=bbox,
+report = dict(version=VERSION, tris=st, nodes=nodes, ao=ao, warm_safe=warm, bbox_blender_m=bbox,
               bytes=os.path.getsize(out), bytes_gz=os.path.getsize(out + '.gz') if os.path.exists(out + '.gz') else None,
               info={k: (round(v, 2) if isinstance(v, float) else v) for k, v in info.items()},
               kb=round(os.path.getsize(out) / 1024, 1), kb_raw=round(os.path.getsize(raw) / 1024, 1))

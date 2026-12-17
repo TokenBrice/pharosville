@@ -10,8 +10,8 @@ Regenerate with `npm run docs:runtime-facts`; verify with `npm run check:runtime
 - World: The Harbour, one three.js WebGL2 Engine (`src/harbour/engine/`) mounted by `src/harbour/app/harbour-app.tsx`
 - Renderer failure fallback: the first-paint poster stays up with the arrival guide and Pharos links; no alternate renderer
 - Runtime media namespace: `/harbour/`
-- Latest app version: `v2.1.0` (`sailsAndShores`)
-- Latest changelog entry: `2026-12-14-sails-and-shores` / `v2.1.0` / 2026-12-14 / Sails and Shores
+- Latest app version: `v2.2.0` (`inkAndAir`)
+- Latest changelog entry: `2026-12-17-ink-and-air` / `v2.2.0` / 2026-12-17 / Ink and Air
 
 ## Viewport Gate
 
@@ -63,7 +63,12 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Detail panels lazy chunk: raw <= 127 KiB, gzip <= 37 KiB
 - Three.js renderer chunk: raw <= 960 KiB, gzip <= 276 KiB
 - Harbour CSS: raw <= 53 KiB, gzip <= 12 KiB
-- Total JS: raw <= 3,442 KiB, gzip <= 1,084 KiB
+- Harbour mount CSS: raw <= 52 KiB, gzip <= 12 KiB
+- Audio reverb worklet chunk: raw <= 12 KiB, gzip <= 5 KiB
+- Audio limiter worklet chunk: raw <= 4 KiB, gzip <= 2 KiB
+- Total JS: raw <= 3,715 KiB, gzip <= 1,181 KiB
+- Audio JS: raw <= 256.5 KiB (262,646 B), gzip <= 91.2 KiB (93,348 B)
+- Lazy CSS: raw <= 2.0 KiB (2,048 B), gzip <= 0.8 KiB (800 B)
 
 ## Workflow Gates
 

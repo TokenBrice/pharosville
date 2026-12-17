@@ -2,6 +2,7 @@
 import "./check-request-classifier.test.mjs";
 import "./check-scenario-replay.test.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -20,7 +21,13 @@ import {
   findOnboardingDocFindings,
   findPathReferencesInMarkdown,
 } from "./check-doc-paths-and-scripts.mjs";
-import { evaluateBundleBudgets } from "./check-bundle-size.mjs";
+import {
+  aggregateBudgets as sharedAggregateBudgets,
+  audioJsChunkPattern,
+  checkCoreAudioIsolation,
+  evaluateBundleBudgets,
+  forbiddenCoreAudioMarkers,
+} from "./check-bundle-size.mjs";
 import { bundleBudgets as sharedBundleBudgets } from "./bundle-budgets.mjs";
 import {
   discoverPharosApiConfig,
@@ -50,8 +57,10 @@ import {
   buildRuntimeFactsMarkdown,
 } from "./pharosville/generate-runtime-facts.mjs";
 import {
+  AUDIO_GATE_SCENES,
   evaluateHarbourLoad,
   formatGateVerdict,
+  hasAudioChanges,
 } from "./pharosville/validate-deploy-gate.mjs";
 import {
   MAX_SVG_BYTES,
@@ -308,9 +317,52 @@ const runtimeFactsMarkdown = buildRuntimeFactsMarkdown();
 assert.match(runtimeFactsMarkdown, /^# PharosVille Runtime Facts/);
 assert.match(runtimeFactsMarkdown, /## API Allowlist/);
 assert.match(runtimeFactsMarkdown, /## Bundle Budgets/);
+assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= /);
+assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= /);
+assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
+assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
+assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= 256\.5 KiB \(262,646 B\), gzip <= 91\.2 KiB \(93,348 B\)/);
 assert.equal(sharedBundleBudgets.desktop.label, "Harbour lazy chunk");
 assert.equal(sharedBundleBudgets.renderer.label, "Three.js renderer chunk");
 assert.equal(sharedBundleBudgets.renderer.required, true);
+assert.equal(sharedBundleBudgets.mountCss.label, "Harbour mount CSS");
+assert.equal(sharedBundleBudgets.mountCss.pattern.test("mount-C9OfkCUK.css"), true);
+assert.equal(sharedBundleBudgets.mountCss.pattern.test("sound-popover-C9OfkCUK.css"), false);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.label, "Audio reverb worklet chunk");
+assert.equal(sharedBundleBudgets.audioReverbWorklet.required, true);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.maxRawBytes, 12_288);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.maxGzipBytes, 5_120);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.pattern.test("audio-reverb.worklet-D3k38M1f.js"), true);
+assert.equal(sharedBundleBudgets.audioReverbWorklet.pattern.test("audio-limiter.worklet-D3k38M1f.js"), false);
+assert.equal(audioJsChunkPattern.test("audio-reverb.worklet-D3k38M1f.js"), true);
+assert.equal(sharedBundleBudgets.audioWorklet.label, "Audio limiter worklet chunk");
+assert.equal(sharedBundleBudgets.audioWorklet.required, true);
+assert.equal(sharedBundleBudgets.audioWorklet.maxRawBytes, 4_096);
+assert.equal(sharedBundleBudgets.audioWorklet.maxGzipBytes, 2_048);
+assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("audio-limiter.worklet-D3k38M1f.js"), true);
+assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("ambience--SybS837.js"), false);
+assert.equal(sharedAggregateBudgets.maxLazyCssRawBytes, 2_048);
+assert.equal(sharedAggregateBudgets.maxLazyCssGzipBytes, 800);
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 262_646);
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 93_348);
+assert.equal(audioJsChunkPattern.test("ambience--SybS837.js"), true);
+assert.equal(audioJsChunkPattern.test("music-DgN5k15W.js"), true);
+assert.equal(audioJsChunkPattern.test("feed-CH_1L5kX.js"), true);
+assert.equal(audioJsChunkPattern.test("audio-shared-abc.js"), true);
+assert.equal(audioJsChunkPattern.test("audio-limiter.worklet-D3k38M1f.js"), true);
+assert.equal(audioJsChunkPattern.test("lamp-wave-abc.js"), false);
+assert.equal(audioJsChunkPattern.test("vendor-react-abc.js"), false);
+assert.deepEqual(forbiddenCoreAudioMarkers, [
+  "registerProcessor",
+  "pharos-lookahead-limiter",
+  "audio-limiter.worklet",
+  "pharos-fdn-reverb",
+  "audio-reverb.worklet",
+  "rain-stone-garden",
+  "pine-wind-mole",
+  "snow-stillness",
+  "layer-c-water",
+]);
 assert.equal(
   validateCsp("default-src 'self'; script-src 'self' https://*.googletagmanager.com").some((finding) => finding.includes("wildcard")),
   true,
@@ -455,6 +507,110 @@ assert.match(deployGateSource, /check:security-headers:static/);
 assert.doesNotMatch(deployGateSource, /check:security-headers(?!:static)/);
 assert.match(deployGateSource, /check:pharos-watch-sync/);
 assert.match(deployGateSource, /test:script-tests/);
+assert.ok(deployGateSource.includes(
+  "const AUDIO_CHANGE_PATTERN = /^(?:src\\/harbour\\/audio\\/|scripts\\/audio\\/|vite\\.config\\.ts|public\\/_headers|scripts\\/bundle-budgets\\.mjs|src\\/harbour\\/ui\\/KeyList\\.tsx|src\\/harbour\\/ui\\/Slip\\.tsx|src\\/harbour\\/ui\\/CornerMark\\.tsx|scripts\\/harbour\\/arrival-smoke\\.mjs|scripts\\/harbour\\/links-smoke\\.mjs|scripts\\/perf\\/soak-scenarios\\.mjs)/;",
+));
+assert.match(deployGateSource, /SKIP_AUDIO_UNCHANGED/);
+assert.match(deployGateSource, /SKIP_AUDIO_NO_CHROME/);
+assert.match(deployGateSource, /SKIP_AUDIO_CI/);
+assert.match(deployGateSource, /"scripts\/audio\/mix-report\.mjs"/);
+assert.match(deployGateSource, /"audio-only": \{ type: "boolean" \}/);
+assert.match(deployGateSource, /audio: \{ type: "boolean" \}/);
+assert.deepEqual(AUDIO_GATE_SCENES, [
+  "calm", "music-on", "music-alone", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
+  "storm", "storm-music", "first10s-with-music", "stroll-garden", "night-summer",
+]);
+
+// Audio changes are scoped: docs/UI-only diffs skip, audio-scoped paths gate; a non-git tree fails cleanly.
+{
+  const notGit = mkdtempSync(join(tmpdir(), "pharosville-no-git-"));
+  try {
+    assert.equal(hasAudioChanges(notGit), false);
+  } finally {
+    rmSync(notGit, { recursive: true, force: true });
+  }
+  const repo = mkdtempSync(join(tmpdir(), "pharosville-audio-scope-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "ignore" });
+    const track = (rel) => {
+      mkdirSync(resolve(repo, rel, ".."), { recursive: true });
+      writeFileSync(resolve(repo, rel), "x\n");
+      execFileSync("git", ["add", rel], { cwd: repo, stdio: "ignore" });
+    };
+    track("src/harbour/keep");
+    track("scripts/keep");
+    track("public/keep");
+    assert.equal(hasAudioChanges(repo), false);
+    const touch = (rel) => {
+      mkdirSync(resolve(repo, rel, ".."), { recursive: true });
+      writeFileSync(resolve(repo, rel), "x\n");
+      return hasAudioChanges(repo);
+    };
+    assert.equal(touch("docs/only.md"), false);
+    assert.equal(touch("src/harbour/audio/engine/scope.ts"), true);
+    rmSync(resolve(repo, "src"), { recursive: true, force: true });
+    assert.equal(hasAudioChanges(repo), false);
+    assert.equal(touch("scripts/audio/scope.mjs"), true);
+    rmSync(resolve(repo, "scripts"), { recursive: true, force: true });
+    assert.equal(touch("vite.config.ts"), true);
+    rmSync(resolve(repo, "vite.config.ts"), { force: true });
+    assert.equal(touch("public/_headers"), true);
+    rmSync(resolve(repo, "public"), { recursive: true, force: true });
+    assert.equal(touch("scripts/bundle-budgets.mjs"), true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+
+  // A committed branch with a `main` ref evaluates working-tree status without the
+  // leading-space porcelain bug; tracked modifications/deletions and audio-wired UI files gate.
+  const mainRepo = mkdtempSync(join(tmpdir(), "pharosville-audio-main-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/main"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: mainRepo, stdio: "ignore" });
+    const write = (rel, content = "x\n") => {
+      mkdirSync(resolve(mainRepo, rel, ".."), { recursive: true });
+      writeFileSync(resolve(mainRepo, rel), content);
+    };
+    write("src/harbour/audio/tracked.ts");
+    write("src/harbour/audio/deleted.ts");
+    write("docs.md");
+    execFileSync("git", ["add", "src/harbour/audio/tracked.ts", "src/harbour/audio/deleted.ts", "docs.md"], {
+      cwd: mainRepo, stdio: "ignore",
+    });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: mainRepo, stdio: "ignore" });
+    assert.equal(hasAudioChanges(mainRepo), false, "clean committed tree skips");
+    // (a) tracked unstaged modification: porcelain ` M src/harbour/audio/tracked.ts`
+    write("src/harbour/audio/tracked.ts", "changed\n");
+    assert.equal(hasAudioChanges(mainRepo), true, "unstaged tracked audio modification gates");
+    write("src/harbour/audio/tracked.ts");
+    // (b) tracked unstaged deletion: porcelain ` D src/harbour/audio/deleted.ts`
+    rmSync(resolve(mainRepo, "src/harbour/audio/deleted.ts"));
+    assert.equal(hasAudioChanges(mainRepo), true, "unstaged tracked audio deletion gates");
+    write("src/harbour/audio/deleted.ts");
+    // (c) audio-wired UI file
+    write("src/harbour/ui/KeyList.tsx");
+    assert.equal(hasAudioChanges(mainRepo), true, "audio-wired UI file gates");
+  } finally {
+    rmSync(mainRepo, { recursive: true, force: true });
+  }
+
+  // (d) A committed branch with no main/origin/main ref fails closed to true.
+  const orphanBranch = mkdtempSync(join(tmpdir(), "pharosville-audio-nobase-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/topic"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: orphanBranch, stdio: "ignore" });
+    writeFileSync(resolve(orphanBranch, "docs.md"), "x\n");
+    execFileSync("git", ["add", "docs.md"], { cwd: orphanBranch, stdio: "ignore" });
+    execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: orphanBranch, stdio: "ignore" });
+    assert.equal(hasAudioChanges(orphanBranch), true, "committed branch without base refs fails closed");
+  } finally {
+    rmSync(orphanBranch, { recursive: true, force: true });
+  }
+}
 
 // A skipped perf tripwire still exits 0 — CI has no GPU to measure — but the
 // run must never read as if the frame time had been checked.
@@ -939,6 +1095,238 @@ const failingBundle = evaluateBundleBudgets([
 });
 assert.equal(failingBundle.errors.some((error) => error.includes("entry chunk")), true);
 assert.equal(failingBundle.errors.some((error) => error.includes("Total JS")), true);
+
+const mountCssBudgets = {
+  css: {
+    label: "Harbour CSS",
+    maxGzipBytes: 12_137,
+    maxRawBytes: 54_098,
+    pattern: /^harbour-app-.*\.css$/,
+    required: true,
+  },
+  mountCss: {
+    label: "Harbour mount CSS",
+    maxGzipBytes: 12_137,
+    maxRawBytes: 54_098,
+    pattern: /^mount-.*\.css$/,
+    required: true,
+  },
+};
+const mountCssAtCap = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_833, rawBytes: 52_506, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.deepEqual(mountCssAtCap.errors, []);
+assert.deepEqual(mountCssAtCap.lazyCss.chunks, []);
+
+const mountCssOverBudget = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-hot.css", gzipBytes: 12_138, rawBytes: 54_099, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.equal(
+  mountCssOverBudget.errors.some((error) => error.includes("Harbour mount CSS mount-hot.css") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  mountCssOverBudget.errors.some((error) => error.includes("Harbour mount CSS mount-hot.css") && error.includes("gzip")),
+  true,
+);
+assert.equal(
+  mountCssOverBudget.errors.some((error) => error.includes("Lazy CSS")),
+  false,
+);
+
+const lazyCssWithinCap = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_833, rawBytes: 52_506, type: "css" },
+  { fileName: "sound-popover-abc123.css", gzipBytes: 700, rawBytes: 1_900, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.deepEqual(lazyCssWithinCap.errors, []);
+assert.deepEqual(lazyCssWithinCap.lazyCss.chunks, ["sound-popover-abc123.css"]);
+assert.equal(lazyCssWithinCap.lazyCss.rawBytes, 1_900);
+assert.equal(lazyCssWithinCap.lazyCss.gzipBytes, 700);
+
+const lazyCssOverCap = evaluateBundleBudgets([
+  { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
+  { fileName: "mount-C9OfkCUK.css", gzipBytes: 11_833, rawBytes: 52_506, type: "css" },
+  { fileName: "sound-popover-abc123.css", gzipBytes: 801, rawBytes: 2_049, type: "css" },
+], {
+  aggregate: { maxJsGzipBytes: 100, maxJsRawBytes: 500, maxLazyCssGzipBytes: 800, maxLazyCssRawBytes: 2_048 },
+  budgets: mountCssBudgets,
+});
+assert.equal(
+  lazyCssOverCap.errors.some((error) => error.includes("Lazy CSS") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  lazyCssOverCap.errors.some((error) => error.includes("Lazy CSS") && error.includes("gzip")),
+  true,
+);
+assert.equal(
+  lazyCssOverCap.errors.some((error) => error.includes("Harbour mount CSS")),
+  false,
+);
+
+const audioWorkletBudgets = {
+  entry: {
+    label: "entry chunk",
+    maxGzipBytes: 1_000,
+    maxRawBytes: 10_000,
+    pattern: /^index-.*\.js$/,
+    required: true,
+  },
+  audioWorklet: sharedBundleBudgets.audioWorklet,
+  audioReverbWorklet: sharedBundleBudgets.audioReverbWorklet,
+};
+
+const audioWorkletPassing = evaluateBundleBudgets([
+  { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "ambience-abc.js", gzipBytes: 400, rawBytes: 1_000, type: "js" },
+  { fileName: "music-def.js", gzipBytes: 400, rawBytes: 2_000, type: "js" },
+  { fileName: "feed-ghi.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-shared-xyz.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-reverb.worklet-mno.js", gzipBytes: 300, rawBytes: 900, type: "js" },
+  { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "lamp-wave-light.js", gzipBytes: 900, rawBytes: 3_000, type: "js" },
+], {
+  aggregate: { maxAudioJsGzipBytes: 1_700, maxAudioJsRawBytes: 5_400, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  budgets: audioWorkletBudgets,
+});
+assert.deepEqual(audioWorkletPassing.errors, []);
+assert.deepEqual(audioWorkletPassing.audioJs.chunks, [
+  "ambience-abc.js",
+  "music-def.js",
+  "feed-ghi.js",
+  "audio-shared-xyz.js",
+  "audio-reverb.worklet-mno.js",
+  "audio-limiter.worklet-jkl.js",
+]);
+assert.equal(audioWorkletPassing.audioJs.rawBytes, 5_400);
+assert.equal(audioWorkletPassing.audioJs.gzipBytes, 1_700);
+assert.equal(audioWorkletPassing.audioJs.maxRawBytes, 5_400);
+assert.equal(audioWorkletPassing.audioJs.maxGzipBytes, 1_700);
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, Math.ceil(250_139 * 1.05));
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, Math.ceil(88_902 * 1.05));
+
+const audioJsOverBudget = evaluateBundleBudgets([
+  { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "ambience-abc.js", gzipBytes: 400, rawBytes: 1_001, type: "js" },
+  { fileName: "music-def.js", gzipBytes: 401, rawBytes: 2_000, type: "js" },
+  { fileName: "feed-ghi.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-shared-xyz.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+  { fileName: "audio-reverb.worklet-mno.js", gzipBytes: 300, rawBytes: 900, type: "js" },
+  { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 200, rawBytes: 500, type: "js" },
+], {
+  aggregate: { maxAudioJsGzipBytes: 1_200, maxAudioJsRawBytes: 4_000, maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  budgets: audioWorkletBudgets,
+});
+assert.equal(
+  audioJsOverBudget.errors.some((error) => error.includes("Audio JS") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  audioJsOverBudget.errors.some((error) => error.includes("Audio JS") && error.includes("gzip")),
+  true,
+);
+
+const audioWorkletOverBudget = evaluateBundleBudgets([
+  { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
+  { fileName: "audio-reverb.worklet-mno.js", gzipBytes: 5_121, rawBytes: 12_289, type: "js" },
+  { fileName: "audio-limiter.worklet-jkl.js", gzipBytes: 2_049, rawBytes: 4_097, type: "js" },
+], {
+  aggregate: { maxJsGzipBytes: 10_000, maxJsRawBytes: 100_000 },
+  budgets: audioWorkletBudgets,
+});
+assert.equal(
+  audioWorkletOverBudget.errors.some((error) => error.includes("Audio limiter worklet chunk") && error.includes("raw")),
+  true,
+);
+assert.equal(
+  audioWorkletOverBudget.errors.some((error) => error.includes("Audio limiter worklet chunk") && error.includes("gzip")),
+  true,
+);
+for (const size of ["raw", "gzip"]) {
+  assert.ok(audioWorkletOverBudget.errors.some((error) => error.includes("Audio reverb worklet chunk") && error.includes(size)));
+}
+assert.equal(audioWorkletOverBudget.audioJs.maxRawBytes, null);
+assert.equal(audioWorkletOverBudget.audioJs.maxGzipBytes, null);
+
+const cleanCoreIsolation = checkCoreAudioIsolation([
+  { fileName: "index-a1.js", content: "console.log('shell')", type: "js" },
+  { fileName: "harbour-app-b2.js", content: "export const app = 1;", type: "js" },
+  { fileName: "KeyList-d6.js", content: "export const keys = 1;", type: "js" },
+  { fileName: "mount-c3.js", content: "export const mount = 1;", type: "js" },
+  { fileName: "music-d4.js", content: 'const t="rain-stone-garden"; registerProcessor("limiter", {});', type: "js" },
+  { fileName: "synthetic-e5.js", path: "/definitely/missing/synthetic-e5.js", type: "js" },
+  { fileName: "mount-c3.css", content: "registerProcessor", type: "css" },
+], "/definitely/missing/dist");
+assert.deepEqual(cleanCoreIsolation.errors, []);
+assert.deepEqual(cleanCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "mount-c3.js"]);
+
+const dirtyCoreIsolation = checkCoreAudioIsolation([
+  { fileName: "index-a1.js", content: "import('audio-limiter.worklet-xyz.js');", type: "js" },
+  { fileName: "harbour-app-b2.js", content: 'const t="rain-stone-garden";', type: "js" },
+  { fileName: "KeyList-d6.js", content: 'const t="pine-wind-mole";', type: "js" },
+  { fileName: "mount-c3.js", content: 'registerProcessor("limiter", {}); const t="layer-c-water";', type: "js" },
+  { fileName: "ambience-d4.js", content: 'pharos-lookahead-limiter', type: "js" },
+  { fileName: "other-e5.js", content: 'pine-wind-mole', type: "js" },
+], "/definitely/missing/dist");
+assert.equal(dirtyCoreIsolation.errors.length, 5);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("index-a1.js") && error.includes("audio-limiter.worklet")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("harbour-app-b2.js") && error.includes("rain-stone-garden")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("KeyList-d6.js") && error.includes("pine-wind-mole")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("registerProcessor")), true);
+assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("layer-c-water")), true);
+assert.deepEqual(dirtyCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "mount-c3.js"]);
+
+// Every forbidden marker survives Terser as a string literal; minified core chunks (mangled identifiers,
+// unchanged strings) must still be rejected.
+for (const marker of forbiddenCoreAudioMarkers) {
+  const minifiedLeak = checkCoreAudioIsolation([
+    { fileName: "harbour-app-min.js", content: `const n=1,t=${JSON.stringify(marker)};function e(){return t}`, type: "js" },
+  ], "/definitely/missing/dist");
+  assert.equal(minifiedLeak.errors.length, 1, `minified core chunk must trip marker ${marker}`);
+  assert.equal(minifiedLeak.errors[0].includes(marker), true);
+}
+
+// A core chunk on disk is read when present, and an unreadable/missing core chunk fails instead of
+// silently passing the isolation check.
+const coreIsolationTemp = mkdtempSync(join(tmpdir(), "pv-core-audio-"));
+try {
+  const readableCorePath = join(coreIsolationTemp, "mount-hash.js");
+  writeFileSync(readableCorePath, "export const ok = 1;");
+  const pathOnlyIsolation = checkCoreAudioIsolation([
+    { fileName: "mount-hash.js", path: readableCorePath, type: "js" },
+  ], "/definitely/missing/dist");
+  assert.deepEqual(pathOnlyIsolation.errors, []);
+  assert.deepEqual(pathOnlyIsolation.checked, ["mount-hash.js"]);
+
+  const blockedCorePath = join(coreIsolationTemp, "index-blocked.js");
+  mkdirSync(blockedCorePath);
+  const unreadableCoreIsolation = checkCoreAudioIsolation([
+    { fileName: "index-blocked.js", path: blockedCorePath, type: "js" },
+  ], "/definitely/missing/dist");
+  assert.equal(unreadableCoreIsolation.errors.length, 1);
+  assert.match(unreadableCoreIsolation.errors[0], /index-blocked\.js cannot be read/);
+  assert.deepEqual(unreadableCoreIsolation.checked, []);
+} finally {
+  rmSync(coreIsolationTemp, { recursive: true, force: true });
+}
+
+const missingCorePathIsolation = checkCoreAudioIsolation([
+  { fileName: "harbour-app-missing.js", path: "/definitely/missing/harbour-app-missing.js", type: "js" },
+], "/definitely/missing/dist");
+assert.equal(missingCorePathIsolation.errors.length, 1);
+assert.match(missingCorePathIsolation.errors[0], /could not be read/);
 
 const freshnessSource = {
   producerIntervalSec: 900,

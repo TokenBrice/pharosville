@@ -3,7 +3,10 @@ import { mergeStaticMeshes } from "../engine/static-merge";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { PharosFire } from "../beam/fire";
+import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
+import { WB_BEACON_CORE } from "./woodblock-palette";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
+import { BEAM_LIGHT_GLSL, beamLightUniforms } from "../beam/beam-light-glsl";
 import { getHarbourMaterials } from "./materials";
 import { archipelagoHandoff } from "./archipelago-system";
 import { limewash } from "./limewash";
@@ -13,6 +16,8 @@ import { WOODBLOCK_OBJECT_IDS } from "./shaders/woodblock";
 import type { WoodblockMaterials } from "./woodblock-materials";
 
 export const LIGHTHOUSE_URL = "/harbour/lighthouse.glb";
+/** P0-06: the courtyard braziers' coal glow: amber (H 36.7°), outside the One Scarlet (was #FF7424, H 20°, an alarm-band orange). */
+export const COURTYARD_COAL = "#f0b860";
 
 /**
  * THE PHAROS OF ALEXANDRIA (D15/D16): the three-tier tower (scripts/harbour/blender/pharos), the beacon fire
@@ -58,6 +63,44 @@ const STEADY_LAMP = new THREE.Color(1.0, 0.86, 0.62);
 const LENS_STEADY = "#FFE0A8";
 /** Cap of the v3 woodblock lens body below the finished beacon (~0.685), keeping the PSI glass legible. */
 const PHAROS_LENS_CAP = 0.6;
+/**
+ * D1=B the PSI lens core (v3 woodblock beacon glass): a small view-facing core (`focus`: smoothstep of n·V, the central
+ * ~quarter of the lens radius at full strength) printed AFTER the glass's 0.60 B housing clamp, at the exposed linear
+ * max channel `m` = WB_BEACON_CORE.m (2.6). The glass writes col ÷ uWbExposure and the composite multiplies it back,
+ * so the core lands on screen exactly as written; the ADD bloom only lifts it, and wbSoftclip3's m > 1.2 rolloff prints
+ * it on WB_FINISHED_BEACON (Y 0.853 at m 2.6, ≤ 0.876 at any m), above the beam shaft's 0.92 B rung. Night only
+ * (`night`: smoothstep of uNight) and strictly on a lit PSI reading: unknown, untried or stale PSI keeps it dark.
+ */
+export const PHAROS_CORE = { m: WB_BEACON_CORE.m, focus: [0.55, 0.85], night: [0.15, 0.8] } as const;
+
+/**
+ * P2-10 the Fresnel drum on the beacon glass: stepped leaded rings (`ringM` metres apart about the lantern height) whose
+ * upper lips catch the fire from above (BEAM_LIGHT_GLSL hbPharosFire, so dusk / night only and in the PSI band colour) in
+ * three brass steps, brightest where the glass faces the swinging beam and at the drum's rim. Strictly on a lit PSI
+ * reading (uPharosDrum = 0 otherwise); added before the 0.60 B housing clamp, so it never lifts the glass past its rung;
+ * rings finer than a pixel settle to their mean (fwidth, in uniform control flow). No new light, no new program.
+ */
+export const PHAROS_DRUM = { ringM: 0.42, lipMean: 0.34, brass: [1.0, 0.84, 0.56], gain: 0.55 } as const;
+const PHAROS_DRUM_GLSL = /* glsl */ `
+vec3 hbDrumCatch(vec3 p, vec3 n, vec3 V) {
+  float rings = (p.y - uBeamPos.y) / ${PHAROS_DRUM.ringM.toFixed(2)};
+  float rw = fwidth(rings) + 1e-4;
+  float band = fract(rings);
+  float lip = smoothstep(0.52 - rw, 0.52 + rw, band) * (1.0 - smoothstep(0.86 - rw, 0.86 + rw, band));
+  lip = mix(lip, ${PHAROS_DRUM.lipMean.toFixed(2)}, smoothstep(0.25, 0.5, rw));
+  vec2 bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
+  float az = max(dot(normalize(n.xz + vec2(1e-4, 0.0)), bd), 0.0);
+  float rim = 1.0 - clamp(dot(n, V), 0.0, 1.0);
+  return hbPharosFire(p, n) * vec3(${PHAROS_DRUM.brass.map((v) => v.toFixed(2)).join(", ")}) * lip * (0.35 + 0.65 * floor(az * 3.0 + 0.5) / 3.0) * (0.55 + 0.45 * rim);
+}
+`;
+
+/** The core's exposed linear colour: the PSI band colour at max channel `m` × `gate` (0 = dark); written into `out`. */
+export function pharosCoreColor(out: THREE.Color, lens: THREE.Color, gate: number): THREE.Color {
+  const max = Math.max(lens.r, lens.g, lens.b);
+  const k = max > 1e-6 && gate > 0 ? (PHAROS_CORE.m * Math.min(gate, 1)) / max : 0;
+  return out.setRGB(lens.r * k, lens.g * k, lens.b * k);
+}
 
 export class LighthouseSystem implements WorldSystem {
   readonly name = "lighthouse";
@@ -163,7 +206,7 @@ export class LighthouseSystem implements WorldSystem {
         // Dark charred coal by day and at arrival beat (uLampArrive = 0); driven by lampGlow() in update().
         this.courtyardEmberMat ??= new THREE.MeshStandardMaterial({
           color: new THREE.Color("#22140F"), roughness: 0.92, metalness: 0.04,
-          emissive: new THREE.Color("#FF7424"), emissiveIntensity: 0,
+          emissive: new THREE.Color(COURTYARD_COAL), emissiveIntensity: 0,
         });
         this.courtyardEmberMat.name = "hb_pharos_courtyard_embers";
         mesh.material = this.courtyardEmberMat;
@@ -201,7 +244,7 @@ export class LighthouseSystem implements WorldSystem {
       });
       // The turning mirror (and its hb_opaque frame) stays shadowless across the woodblock swap: the tower keeps casting.
       this.mirror?.traverse((o) => { o.castShadow = false; });
-      this.bindLensGlass(wbMats, root);
+      this.bindLensGlass(wbMats, root, this.bu);
     }
 
     this.fx = await acquireFxTextures(ctx);
@@ -210,6 +253,13 @@ export class LighthouseSystem implements WorldSystem {
     this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
       { woodblock: this.woodblock });
     this.fire.bindBeam(getBeamUniforms(ctx));
+    // v3: the steady flame's cool stops sit outside the One Scarlet (amber, H >= 36°); the PSI tint still reddens an alarm
+    if (this.woodblock) {
+      this.fire.group.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined;
+        if (m?.name === "hb_pharos_flames") { m.fragmentShader = FLAME_FRAG_WOODBLOCK; m.needsUpdate = true; }
+      });
+    }
     ctx.scene.add(this.fire.group);
   }
 
@@ -244,7 +294,7 @@ export class LighthouseSystem implements WorldSystem {
    * (uPharosLens) independent of the night window-glow gate, so the glass can flash by day and go dark when PSI is
    * unknown or stale. It shares the woodblock program's MRT/ink path and the tier-generation cache.
    */
-  private bindLensGlass(wbMats: WoodblockMaterials, root: THREE.Object3D): void {
+  private bindLensGlass(wbMats: WoodblockMaterials, root: THREE.Object3D, bu: BeamUniforms): void {
     const mat = wbMats.surface("emissive", {
       key: "pharos-beacon-glass", base: new THREE.Color("#3B3A33"),
       emissive: new THREE.Color(0, 0, 0), role: "lantern",
@@ -252,19 +302,30 @@ export class LighthouseSystem implements WorldSystem {
     });
     mat.name = "hb_pharos_lens_wb";
     mat.uniforms.uWbEmissiveCap = { value: PHAROS_LENS_CAP };
+    // the PSI lens is no decorative lantern: its own uWbIsLantern 0 keeps the lamp wave and its arrival beat (waveG,
+    // uLampArrive) off the glass, which answers the reading alone (uPharosLens / uPharosCore) and the night clock
+    mat.uniforms.uWbIsLantern = { value: 0 };
     mat.uniforms.uPharosLens = { value: new THREE.Color(0, 0, 0) };
+    mat.uniforms.uPharosCore = { value: new THREE.Color(0, 0, 0) };
+    // P2-10 the Fresnel drum's ring catch: the beam's light chunk (its uniforms shared with the shaft), gated on a lit PSI
+    mat.uniforms.uPharosDrum = { value: 0 };
+    Object.assign(mat.uniforms, beamLightUniforms(bu));
     const src = mat.fragmentShader;
-    const declared = src.replace("uniform float uWbIsLantern;", "uniform float uWbIsLantern;\nuniform vec3 uPharosLens;");
-    const patched = declared.replace(
+    const declared = src.replace("uniform float uWbIsLantern;", `uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;\nuniform float uPharosDrum;\n${BEAM_LIGHT_GLSL}\n${PHAROS_DRUM_GLSL}`);
+    const body = declared.replace(
       "col = mix(col, col * 0.35, glow) + e * uWbExposure;",
-      "col = mix(col, col * 0.35, glow) + e * uWbExposure + uPharosLens;",
+      "col = mix(col, col * 0.35, glow) + e * uWbExposure + uPharosLens + hbDrumCatch(vWbWorld, n, V) * uPharosDrum;",
     );
-    if (declared === src || patched === declared) throw new Error("Pharos lens shader patch failed");
+    // the D1=B core joins after the housing's Law 4 clamp (so the 0.60 B cap never holds it under the shaft)
+    const rung = "col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;";
+    const patched = body.replace(rung, `${rung}
+  col = max(col, uPharosCore * smoothstep(${PHAROS_CORE.focus[0].toFixed(2)}, ${PHAROS_CORE.focus[1].toFixed(2)}, dot(n, V)));`);
+    if (declared === src || body === declared || patched === body) throw new Error("Pharos lens shader patch failed");
     mat.fragmentShader = patched;
     mat.needsUpdate = true;
     this.lensMat = mat;
     const local = root.worldToLocal(this.lantern.clone());
-    const glass = new THREE.Mesh(new THREE.IcosahedronGeometry(1.35, 1), mat);
+    const glass = new THREE.Mesh(new THREE.SphereGeometry(1.35, 14, 10), mat);
     glass.name = "beacon_glass";
     glass.position.set(local.x, local.y - 0.65, local.z);
     glass.castShadow = false;
@@ -295,18 +356,22 @@ export class LighthouseSystem implements WorldSystem {
     const life = ctx.services.get("life");
     const reduced = ctx.services.get("motion")?.reduced ?? false;
     const night = ctx.uniforms.uNight.value;
+    // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark,
+    // glint or light the lens core on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
+    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
     if (this.lensMat) {
       const nightK = THREE.MathUtils.clamp(Number.isFinite(night) ? night : 0, 0, 1);
       const day = 1 - nightK;
       const gain = this.lensLit * (0.5 - 0.15 * day + this.lensAlert * (0.18 + 0.42 * this.lensFlash));
       (this.lensMat.uniforms.uPharosLens.value as THREE.Color).copy(this.lensColor).multiplyScalar(gain);
+      const coreGate = psiLit ? this.lensLit * THREE.MathUtils.smoothstep(nightK, PHAROS_CORE.night[0], PHAROS_CORE.night[1]) : 0;
+      pharosCoreColor(this.lensMat.uniforms.uPharosCore.value as THREE.Color, this.lensColor, coreGate);
+      // the drum's ring catch: strictly on a lit PSI reading (hbPharosFire keeps it to dusk / night and the fire's level)
+      this.lensMat.uniforms.uPharosDrum.value = psiLit ? this.lensLit * PHAROS_DRUM.gain : 0;
     }
     // arrival kindling (camera lane, via the beam service): the fire grows to its true level
     const intro = ctx.services.get("beam")?.introScale ?? 1;
     const level = this.level * intro;
-    // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark
-    // or glint on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
-    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
     if (this.fire) {
       const resY = ctx.uniforms.uResolution?.value?.y ?? 0;
       const vh = (resY > 1 ? resY : ctx.renderer.domElement.height) || 1000;

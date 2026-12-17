@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { getSoundController } from "../audio/controller";
 import type { StagedMoment } from "../model/event-hub";
 import { dayBookLine } from "../model/events";
 import { useStore, useUISlice } from "./hooks";
@@ -91,8 +92,8 @@ export function Slip({ helpOpen }: { helpOpen?: boolean }) {
 
 /** How long the first-visit whisper stays before it fades by itself. */
 export const WHISPER_MS = 9000;
-export const WHISPER_LINE = "Drag to explore · Scroll to climb to the 8-island Atlas · Click any sail, island, or beacon — or press W for Eight Views.";
-const WHISPER_TOUCH = "Drag to explore · Pinch to climb to the 8-island Atlas · Tap any sail, island, or beacon — or open Eight Views.";
+export const WHISPER_LINE = "Drag to explore · Scroll to the Atlas · Click any sail or beacon · W for Eight Views, M for music.";
+const WHISPER_TOUCH = "Drag to explore · Pinch to the Atlas · Tap any sail or beacon · Open Eight Views for a tour.";
 /** Once a page: a dismissed whisper never returns (a size-gate remount included). */
 let whispered = false;
 
@@ -123,8 +124,14 @@ function whisperEligible(): boolean {
 export function Whisper() {
   const store = useStore();
   const live = useSyncExternalStore(subscribeLive, isLive, () => false);
+  const subscribeSound = useCallback((fn: () => void) => (store.ctx?.services ? getSoundController(store.ctx).subscribe(fn) : () => {}), [store]);
+  const soundOn = useSyncExternalStore(subscribeSound, () => {
+    if (!store.ctx?.services) return false;
+    const { mode, status } = getSoundController(store.ctx).snapshot;
+    return status === "playing" || mode !== "off";
+  }, () => false);
   const busy = useUISlice((s) => !!(s.selected || s.ledgerOpen || s.searchOpen || s.watch || s.chartMode || s.capturing || s.linkNotice
-    || s.still || s.guideStop != null || s.shipChoices?.length));
+    || s.still || s.guideStop != null || s.shipChoices?.length)) || soundOn;
   const [phase, setPhase] = useState<"wait" | "on" | "fading" | "off">(() => (whisperEligible() ? "wait" : "off"));
   if (phase === "wait" && live) setPhase(busy ? "off" : "on");
   else if (phase === "on" && busy) setPhase("fading");
@@ -137,7 +144,7 @@ export function Whisper() {
     if (phase !== "on") return;
     markWhispered();
     const off = () => setPhase((p) => (p === "on" ? "fading" : p));
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") off(); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" || e.key === "m" || e.key === "M") off(); };
     const timer = setTimeout(off, WHISPER_MS);
     const epoch = store.ctx.rig?.inputEpoch;
     // a drag or zoom on the canvas bumps the rig's input epoch: let go on the next frame (never set state in it)

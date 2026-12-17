@@ -1,6 +1,6 @@
 /** Test-only resource tracking and serialized mounted/remount scenario. No production fault switches. */
 export function trackResources() {
-  try { localStorage.setItem("harbour.sound", "off"); } catch { /* private window */ }
+  try { localStorage.setItem("harbour.sound", "off"); localStorage.setItem("harbour.sound.v2", '{"v":2,"mode":"off","volume":9,"balance":"balanced","output":"speakers","soften":false,"musicCues":false}'); } catch { /* private window */ }
   const workers = new Map(), audio = new Map();
   let workerId = 0, audioId = 0;
   const audioSupported = !!window.AudioContext;

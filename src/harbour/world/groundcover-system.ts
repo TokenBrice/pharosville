@@ -16,6 +16,7 @@ import {
   createWoodblockRockDepthMaterial,
 } from "./groundcover-shader";
 import { archipelagoHandoff } from "./archipelago-system";
+import { wbInkIn } from "./shaders/woodblock";
 
 /**
  * Phase 4A — Frame-1 Instanced Ground-Cover & Biome Ecosystem runtime loader and system.
@@ -457,6 +458,9 @@ export class GroundCoverSystem implements WorldSystem {
   /** v3: drawn by the shared hb_wb_groundcover program (owned by WoodblockMaterials, never disposed here). */
   private woodblock = false;
   private disposed = false;
+  /** P3-04: the lawns' bokashi ink-in and the seconds since they attached (null once printed). */
+  private inkIn: THREE.IUniform<number> | null = null;
+  private inkT = 0;
 
   constructor(opts: GroundCoverSystemOptions = {}) {
     this.customUrl = opts.url;
@@ -569,6 +573,17 @@ export class GroundCoverSystem implements WorldSystem {
     if (this.disposed) return;
     ctx.scene.add(this.root);
     ctx.services.get("sun")?.casters.invalidate();
+    // P3-04: the lawns print in (bokashi ink-in over WB_INK_IN.seconds; an instant cut under reduced motion)
+    this.inkIn = (material.uniforms as Record<string, THREE.IUniform<number>>).uWbInkIn ?? null;
+    this.inkT = 0;
+    this.stepInkIn(0, ctx);
+  }
+
+  private stepInkIn(dt: number, ctx: EngineContext): void {
+    if (!this.inkIn) return;
+    this.inkT += dt;
+    this.inkIn.value = wbInkIn(this.inkT, ctx.services.get("motion")?.reduced ?? false);
+    if (this.inkIn.value >= 1) this.inkIn = null;
   }
 
   /** Apply O(1) stratum instance count & rock shadow casting toggle for the active quality rung. */
@@ -607,8 +622,9 @@ export class GroundCoverSystem implements WorldSystem {
     this.uFlowerScale.value = flowerScaleForSeason(weights, phase);
   }
 
-  update(_frame: FrameState, ctx: EngineContext): void {
+  update(frame: FrameState, ctx: EngineContext): void {
     if (this.slots.length === 0) return;
+    this.stepInkIn(frame.delta, ctx);
     this.syncFlowerScale(ctx);
     const far = groundCoverFarLevel(ctx.rig.distance);
     if (far !== this.lastFarCull) {
@@ -624,6 +640,8 @@ export class GroundCoverSystem implements WorldSystem {
     this.disposed = true;
     this.unsubQuality?.();
     this.unsubQuality = null;
+    if (this.inkIn) this.inkIn.value = 1;
+    this.inkIn = null;
     if (this.root.parent) {
       ctx.scene.remove(this.root);
     }

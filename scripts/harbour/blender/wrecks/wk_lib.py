@@ -498,9 +498,13 @@ def epitaph(seed=0, lean=0.05):
     return mb, lamp, bc, lc
 
 
-def attach_epitaph(root, at, seed, coll=None):
-    """Node 'epitaph' (hb_opaque, origin at the post base) + child 'epitaph_lamp' (hb_emissive) + empty 'epitaph_light'."""
+def attach_epitaph(root, at, seed, coll=None, dress=None):
+    """Node 'epitaph' (hb_opaque, origin at the post base) + child 'epitaph_lamp' (hb_emissive) + empty 'epitaph_light'.
+    dress(mb, bc, lc): optional extra carpentry on the post mesh (the memorial row's standalone post); every face it adds
+    is UV-outside (-4, -4), so the board front stays the only name region. The wrecks' own posts pass none."""
     mb, lamp, bc, lc = epitaph(seed)
+    if dress:
+        dress(mb, bc, lc)
     at = Vector(at)
     for m in (mb, lamp):
         xform(m, Matrix.Translation(at))

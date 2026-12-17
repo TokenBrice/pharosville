@@ -6,7 +6,9 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { preparationMaterial } from "../engine/prepare";
 import { TIERS, type QualitySettings } from "../engine/quality";
 import { WakeRibbons } from "./wake-ribbons";
-import { MAX_NIGHT_GLINTS, OceanSystem } from "./ocean-system";
+import { dawnRibbonShare, MAX_NIGHT_GLINTS, OceanSystem, solarRibbonPigments } from "./ocean-system";
+import { moodWeights } from "../world/woodblock-materials";
+import { DAWN_HORIZON_ROSE, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { SDF_COAST_RANGE, sdfMainlandFade } from "./sea-sdf";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
 import { OCEAN_FRAG } from "./ocean-material";
@@ -96,14 +98,14 @@ describe("ocean feature preparation", () => {
     const system = new OceanSystem(); await system.init(ctx);
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const wake = ctx.services.get("wake")!, ocean = ctx.services.get("ocean")!, sizeOf = (texture: THREE.Texture) => (texture.image as { width: number }).width;
-    expect(sizeOf(wake.texture)).toBe(tier === "high" ? 2048 : 1024);
+    expect(sizeOf(wake.texture)).toBe(1024);
     expect(material.uniforms.uWakeRgba.value).toBe(tier === "low" ? 0 : 1);
     const blit = vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
     for (const targetTier of ["low", "medium", "high", "low"] as const) {
       await ocean.prepareTier?.(targetTier);
       quality.tier = targetTier;
       for (const listener of listeners) listener(TIERS[targetTier]);
-      expect(sizeOf(wake.texture)).toBe(targetTier === "high" ? 2048 : 1024);
+      expect(sizeOf(wake.texture)).toBe(1024);
       expect(material.uniforms.uWake.value).toBe(wake.texture);
       expect(material.uniforms.uWakeRgba.value).toBe(targetTier === "low" ? 0 : 1);
       expect(material.uniforms.uRibbonsOn.value).toBe(targetTier === "low" ? 0 : 1);
@@ -535,6 +537,30 @@ describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
   });
 });
 
+describe("woodblock sea: the Koi Lagoon hole", () => {
+  it("seeds uWbKoiHole from the Stroll Garden's hole and follows setKoiLagoon (null disables: 1/rx = 0)", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const hole: Array<[number, number]> = [[-178, 80], [-160, 68], [-142, 80], [-160, 92]];
+    const services = new Map<string, unknown>([
+      ["layout", { version: 3, bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] },
+        islands: [{ id: "stroll-garden", land: [{ holes: [hole] }] }] }],
+    ]);
+    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: services as Services } as unknown as EngineContext;
+    const system = new OceanSystem(); await system.init(ctx);
+    const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
+    const u = () => (material.uniforms.uWbKoiHole!.value as THREE.Vector4).toArray();
+    expect(u()).toEqual([-160, 80, 1 / 18, 1 / 12]);
+    const svc = ctx.services.get("ocean")!;
+    svc.setKoiLagoon!(null);
+    expect(u()).toEqual([0, 0, 0, 0]);
+    svc.setKoiLagoon!({ x: 5, z: -4, rx: 10, rz: 4 });
+    expect(u()).toEqual([5, -4, 0.1, 0.25]);
+    svc.setKoiLagoon!({ x: 5, z: -4, rx: 0, rz: 4 });                 // degenerate: off, never an infinite hole
+    expect(u()[2]).toBe(0);
+    system.dispose(ctx);
+  });
+});
+
 describe("worker-decoded SDF mip binding", () => {
   it("binds the exact returned mip chain and mip-2 bytes to GPU and CPU with generation disabled", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
@@ -556,5 +582,43 @@ describe("worker-decoded SDF mip binding", () => {
     expect(priv.coastMip2Data).toBe(mips[2]!.data);
     expect(priv.coastMip2Size).toBe(1);
     system.dispose(ctx);
+  });
+});
+
+describe("woodblock solar reflection ribbon: dawn rose-pearl vs dusk gold", () => {
+  it("weighs dawn's pigment by the light clock's dawn plate (moodWeights().dawn, no storm)", () => {
+    for (const night of [0, 0.2, 0.55, 0.7, 0.9, 1]) for (const sunY of [-0.05, 0.05, 0.12, 0.2, 0.3, 0.36, 0.6]) for (const hour of [6, 11.9, 12, 18]) {
+      expect(dawnRibbonShare({ night, sunY, hour })).toBeCloseTo(moodWeights({ night, sunY, hour }).dawn, 9);
+    }
+  });
+
+  it("prints a distinct ribbon at equal sun elevations, dawn vs dusk, every in-between pigment One Warm-Hue safe", () => {
+    const deep = new THREE.Color(), pale = new THREE.Color();
+    for (const sunY of [0.05, 0.15, 0.25]) {
+      solarRibbonPigments(dawnRibbonShare({ night: 0, sunY, hour: 18 }), deep, pale);
+      const dusk = [deep.getHexString(), pale.getHexString()];
+      solarRibbonPigments(dawnRibbonShare({ night: 0, sunY, hour: 6.5 }), deep, pale);
+      const dawn = [deep.getHexString(), pale.getHexString()];
+      // dusk keeps its liquid gold over paperRim exactly; dawn turns toward the rose-pearl
+      expect(`#${dusk[0]}`).toBe(WOODBLOCK_TOKENS.seaDuskGold);
+      expect(`#${dusk[1]}`).toBe(WOODBLOCK_TOKENS.paperRim);
+      expect(dawn[0]).not.toBe(dusk[0]);
+      expect(dawn[1]).not.toBe(dusk[1]);
+      expect(hexToHsl(`#${dawn[0]}`).s).toBeLessThan(hexToHsl(WOODBLOCK_TOKENS.seaDuskGold).s);   // settling toward the pearl
+    }
+    // a full dawn plate prints dawn's own #d8b9a8 (S 0.38), and a paler pearl crest at its hue
+    solarRibbonPigments(1, deep, pale);
+    expect(`#${deep.getHexString()}`).toBe(DAWN_HORIZON_ROSE);
+    expect(Math.abs(hexToHsl(`#${pale.getHexString()}`).hDeg - hexToHsl(DAWN_HORIZON_ROSE).hDeg)).toBeLessThan(1.5);
+    expect(hexToHsl(`#${pale.getHexString()}`).s).toBeLessThanOrEqual(0.44);
+    // the whole blend (0 < w <= 1) stays outside the warm-hue guard and the One Scarlet band
+    for (let w = 0.01; w <= 1.0001; w += 0.01) {
+      solarRibbonPigments(w, deep, pale);
+      for (const c of [deep, pale]) {
+        const hex = `#${c.getHexString()}`;
+        expect(inWarmHueGuard(hex), `${w.toFixed(2)} ${hex}`).toBe(false);
+        expect(isAlarmScarlet(hex)).toBe(false);
+      }
+    }
   });
 });

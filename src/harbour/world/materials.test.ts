@@ -5,7 +5,6 @@ import { chainedKitMaterial } from "../life/figure-kit";
 import { assembleShader } from "../engine/shader-recipes";
 import { PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_POND, PATTERN_STONE, PATTERN_TILE, PATTERN_TIMBER } from "./shaders/constants";
 import { GLSL_LEAF_FALL } from "./shaders/season";
-import { STONE_LAMP_HEIGHT, STONE_LAMPS } from "./garden/site";
 import { runupUniforms } from "./runup";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import {
@@ -76,23 +75,16 @@ describe("evergreen classifier", () => {
   });
 });
 
-describe("pond", () => {
-  it("keeps the pond on the reduced-motion sea clock and fades the fish before overview", () => {
+describe("pond (retired: P2-02 prints the Koi Lagoon on its own Pass-A disc)", () => {
+  it("no longer carries the dead v2 pond painting in the kit program", () => {
     const mats = new HarbourMaterials(createWorldUniforms());
     const shader = assembleShader(mats.kit());
     expect(shader.uniforms.uRunup).toBe(runupUniforms.uRunup);
-    expect(shader.fragmentShader).toContain(`hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) > 0.5`);
-    expect(shader.fragmentShader).toMatch(/#ifndef HB_LITE\s+float detail = 1.0 - smoothstep\(.+dW\);\s+if \(detail > 0.0\) \{\s+float t = uRunup.y;\s+hbKoi/);
-    mats.dispose();
-  });
-  it("reflects the authored lamp positions and shares the dusk arrival wave", () => {
-    const mats = new HarbourMaterials(createWorldUniforms());
-    const shader = assembleShader(mats.kit());
-    const lamps = shader.fragmentShader.split("const vec3 lamps[")[1].split(");")[0];
-    const positions = Array.from(lamps.matchAll(/vec3\(([^)]+)\)/g), m => m[1].split(",").map(Number));
-    expect(positions).toEqual(STONE_LAMPS.map(([x, y, z]) => [x, Number((y + STONE_LAMP_HEIGHT).toFixed(4)), z]));
+    for (const gone of ["hbPond(", "hbKoi(", "hbReflection", `hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) > 0.5`]) {
+      expect(shader.fragmentShader, gone).not.toContain(gone);
+    }
+    // the kit still shares the dusk arrival wave with the lamps it lights
     expect(shader.uniforms.uLampArrive).toBe(lampWaveUniforms.uLampArrive);
-    expect(shader.fragmentShader).toContain("hbLampGlow(uWindowGlow, hbLampRank(lamp, hbLampJitter(lamp.xz)))");
     mats.dispose();
   });
 });
@@ -372,7 +364,7 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     expect(full.s.defines).toMatchObject({ HB_WB_MRT: "", HB_WB_INK_OUT: "" });
     expect(full.active.match(GINK_DECL)).toHaveLength(1);
     expect(full.active.match(GINK_WRITE)).toHaveLength(1);
-    expect(full.active).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0);");
+    expect(full.active).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);");
     // the storm grade before the opaque write, the ink after it
     const opaque = full.active.indexOf("#include <opaque_fragment>");
     expect(full.active.indexOf("outgoingLight = hbWbAizuri(")).toBeLessThan(opaque);
@@ -414,7 +406,7 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     expect(s.defines).toHaveProperty("HB_FLEET");
     expect(active.match(GINK_DECL)).toHaveLength(1);
     expect(active.match(GINK_WRITE)).toHaveLength(1);
-    expect(active).toContain(`gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}`);
+    expect(active).toContain(`gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0, 0.0);`);
     expect(active).not.toContain("uHbWbInk");
     expect(active).not.toContain("hbWbAizuri");
     expect(material.customProgramCacheKey()).toContain(mats.kit().customProgramCacheKey());

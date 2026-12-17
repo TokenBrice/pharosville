@@ -45,8 +45,8 @@ test("real search, ledger tabs, coin/landmark details and sound support keyboard
     await page.keyboard.press("Escape"); await expect(search).toBeFocused();
   }
   const options = page.getByRole("button", { name: "Sound options" }); await options.focus(); await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitemradio", { name: "Sound off", exact: true })).toBeFocused(); await scan(page);
-  await page.keyboard.press("ArrowDown"); await expect(page.getByRole("menuitemradio", { name: "Ambient sound", exact: true })).toBeFocused();
+  await expect(page.getByRole("radio", { name: "Off", exact: true })).toBeFocused(); await scan(page);
+  await page.keyboard.press("ArrowDown"); await expect(page.getByRole("radio", { name: "Harbour & Music", exact: true })).toBeFocused();
   await page.keyboard.press("Escape"); await expect(options).toBeFocused();
   expect(errors).toEqual([]);
 });

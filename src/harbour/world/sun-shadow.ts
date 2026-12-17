@@ -10,7 +10,7 @@ import type { PreparationEntry } from "../engine/types";
  * PERF: the sea does not tap the depth map itself. Read from the sea plane, a 2048-4096² depth map is heavily
  * minified across the mid and far water and every tap misses the texture cache (≈ 5 ms of a laptop iGPU frame for
  * ONE tap). Instead SeaShadowMask resolves the map's verdict for the y = 0 plane into a small mipmapped R8 texture
- * (half the map's resolution, in shadow-uv space) each time the map is re-rendered, and the sea reads that with one
+ * (half the map's resolution, at most 1024², in shadow-uv space) each time the map is re-rendered, and the sea reads that with one
  * filtered tap. The mask carries the matrix it was resolved with, so it stays world-anchored (at most one frame old).
  */
 /** bound until the first shadow render: a compare-mode depth texture, so the shadow sampler always matches */
@@ -94,6 +94,16 @@ void main() {
 }
 `;
 
+/**
+ * P0-02: the mask's edge (texels). Half the map's resolution, capped at 1024²: the sea samples it at blur mips only
+ * (hbSeaSunShadow adds 1.1..3.4 to log2(texels/m)), so High's 2048² mask bought no visible edge (−4 MiB, −1 resolve).
+ */
+export const SEA_SHADOW_MASK_MAX = 1024;
+export const seaShadowMaskSize = (mapSize: number): number => Math.max(256, Math.min(SEA_SHADOW_MASK_MAX, mapSize / 2));
+
+/** The GPU profiler and the dev captures attribute the resolve by this name (material and target). */
+const MASK_NAME = "SeaShadowMask";
+
 /** Resolves the key light's depth map for the sea plane into sunShadowUniforms.uSeaShadow (see the note above). */
 export class SeaShadowMask {
   private rt: THREE.WebGLRenderTarget | null = null;
@@ -104,11 +114,13 @@ export class SeaShadowMask {
     uKeyShadow: { value: NO_SHADOW }, uPlane: { value: this.plane }, uKeyShadowP: sunShadowUniforms.uKeyShadowP,
   });
 
+  constructor() { this.pass.material.name = MASK_NAME; }
+
   preparationEntry(): PreparationEntry { return this.pass.preparationEntry(() => this.rt ?? this.compilationTarget); }
 
   /** After the map was (re-)rendered with `matrix` (three's light.shadow.matrix): resolve the mask. */
   resolve(renderer: THREE.WebGLRenderer, map: THREE.Texture, mapSize: number, matrix: THREE.Matrix4): boolean {
-    const size = Math.max(256, Math.min(2048, mapSize / 2));
+    const size = seaShadowMaskSize(mapSize);
     if (!this.rt || this.rt.width !== size) {
       this.rt?.dispose();
       this.rt = new THREE.WebGLRenderTarget(size, size, {
@@ -116,6 +128,7 @@ export class SeaShadowMask {
         minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
         wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping,
       });
+      this.rt.texture.name = MASK_NAME;
     }
     // world (x, 0, z) → (u, v, depth) is affine; invert its xz block to write depth as a function of (u, v)
     const e = matrix.elements;   // column-major: row r, column c = e[c * 4 + r]

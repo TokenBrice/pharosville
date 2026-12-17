@@ -5,6 +5,7 @@ import { HarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { createWorldUniforms } from "./uniforms";
 import { seasonWeights } from "../season/calendar";
 import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
+import { createSelectionRingMaterial } from "../fleet/fleet-system";
 import { HouseFlags } from "../fleet/house-flags";
 import { OCEAN_VERT, OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { WAKE_DECAY_RGBA_FRAG, WAKE_STATIONARY_VERT, WAKE_STATIONARY_FRAG } from "../ocean/wake";
@@ -12,12 +13,17 @@ import { WAKE_COLLAR_VERT, WAKE_COLLAR_FRAG } from "../ocean/wake-collars";
 import { WAKE_RIBBON_VERT, WAKE_RIBBON_FRAG } from "../ocean/wake-ribbons";
 import { SPRAY_VERT, SPRAY_FRAG } from "../ocean/spray-system";
 import { SQUALL_VERT, SQUALL_FRAG } from "../weather/precip";
+import { RAINBOW_VERT, RAINBOW_FRAG } from "../weather/rainbow";
 import { FSR_VERT, FSR_EASU_FRAG, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import { FULLSCREEN_VERT } from "../ocean/gpu-bake";
 import { BeamEffect, BeamSystem, ShimmerEffect, HALO_VERT, HALO_FRAG } from "../beam/beam-system";
 import { FLAME_VERT, FLAME_FRAG, EMBER_VERT, EMBER_FRAG, GLOW_VERT, GLOW_FRAG, PLUME_VERT, PLUME_FRAG } from "../beam/fire";
+import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
+import { createInkRibbonMaterial, createInkRibbonUniforms } from "../beam/shaders/ink-ribbon";
+import { CIVIC_FLAME_VERT, FLAME_FRAG_WOODBLOCK as CIVIC_FLAME_FRAG_WOODBLOCK } from "../civic/fx";
 import { SCRUB_FRAG } from "./post";
 import { chainedKitMaterial, posedDepthMaterial } from "../life/figure-kit";
+import { createKigoDriftMaterial } from "../life/kigo-drift";
 import { CONTACT_FRAG, CONTACT_VERT } from "../world/contact-shadows";
 import { createGroundCoverMaterial } from "../world/groundcover-shader";
 import { WoodblockMaterials } from "../world/woodblock-materials";
@@ -25,7 +31,10 @@ import { WoodblockSkyDome } from "../sky/woodblock-sky";
 import { HiddenKeylinePass, WoodblockCompositePass, WoodblockMRTPass } from "./woodblock-post";
 import { SailReflectionSystem } from "../ocean/sail-reflections";
 import { Waterfalls } from "../world/waterfalls";
+import { createKoiLagoonMaterial } from "../world/koi-lagoon";
+import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/wreck-cove";
 import type { WaterfallAnchorV3 } from "../layout/types";
+import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 
 export type GeometryMode = "static" | "instanced" | "batched";
 export interface ShaderRecipe {
@@ -127,6 +136,12 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     for (const [name, vertex, fragment] of [
       ["flame", FLAME_VERT, FLAME_FRAG], ["ember", EMBER_VERT, EMBER_FRAG], ["glow", GLOW_VERT, GLOW_FRAG], ["plume", PLUME_VERT, PLUME_FRAG],
     ]) raw(`beam/${name}`, vertex, fragment);
+    // P2-10 v3 sculpted hono flames: the Pharos fire (its v2 vertex stage) and the Burn / Mint fire
+    raw("woodblock/flame-pharos", FLAME_VERT, FLAME_FRAG_WOODBLOCK);
+    raw("woodblock/flame-civic", CIVIC_FLAME_VERT, CIVIC_FLAME_FRAG_WOODBLOCK);
+    // P2-09 v3 ink ribbon: ONE program for the Pharos plume and the Burn / Mint smoke (the material both sites build)
+    const ribbon = createInkRibbonMaterial(createInkRibbonUniforms(texture), "hb_wb_ink_ribbon");
+    emit("woodblock/ink-ribbon", ribbon); ribbon.dispose();
     raw("world/contact-shadows", CONTACT_VERT, CONTACT_FRAG);
     raw("post/scrub", "varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }", SCRUB_FRAG);
     const camera = new THREE.PerspectiveCamera();
@@ -199,11 +214,34 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     try {
       for (const lite of [false, true]) {
         falls.setLite(lite);
-        for (const material of falls.materials) {
-          const part = material.name === "hb_wb_mist" ? "mist" : "ribbon";
-          emit(`waterfalls/${part}/${lite ? "low" : "full"}`, material);
-        }
+        for (const material of falls.materials) emit(`waterfalls/ribbon/${lite ? "low" : "full"}`, material);
       }
     } finally { falls.dispose(); }
+    for (const lite of [false, true]) {
+      const mat = createKoiLagoonMaterial({ x: -160, z: 78, rx: 18, rz: 12, y: 0 }, { lite });
+      emit(`woodblock/koi-lagoon/${lite ? "low" : "full"}`, mat);
+      mat.dispose();
+    }
+    const toroRef = new THREE.RawShaderMaterial({ vertexShader: TORO_REFLECT_VERT, fragmentShader: TORO_REFLECT_FRAG, glslVersion: THREE.GLSL3 });
+    emit("woodblock/toro-reflect", toroRef, "instanced");
+    toroRef.dispose();
+    const kigo = createKigoDriftMaterial();
+    emit("woodblock/kigo-drift", kigo, "instanced");
+    kigo.dispose();
+    raw("weather/rainbow", RAINBOW_VERT, RAINBOW_FRAG);
+    const ring = createSelectionRingMaterial({ value: new THREE.Vector2(1000, 1) });
+    emit("fleet/selection-ring", ring);
+    ring.dispose();
+    // P2-07 v3 house flags: an opaque Pass-A woodblock solid (its own GLSL), colour + ink on Full, colour only on Low.
+    // Last, so the press's MRT state it needs never leaks into an earlier recipe.
+    const wbFlags = new HouseFlags(u, { texture, grid: fleet.uEmblemGrid.value } as unknown as ConstructorParameters<typeof HouseFlags>[1], 1,
+      undefined, { distress: ALARM_SCARLET_BAND.distressFlagHex });
+    mats.setWoodblockMrt(true);
+    try {
+      for (const lite of [false, true]) {
+        mats.setLite(lite);
+        emit(`woodblock/house-flags/${lite ? "low" : "full"}`, wbFlags.mesh.material as THREE.Material, "instanced");
+      }
+    } finally { mats.setWoodblockMrt(false); wbFlags.dispose(); }
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }
 }

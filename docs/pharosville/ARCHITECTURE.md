@@ -1,6 +1,6 @@
 # PharosVille Architecture
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 PharosVille is The Harbour: a desktop-gated React shell around one imperative
 three.js WebGL2 world (`src/harbour/`), printed as a woodblock. The v3 world is
@@ -195,6 +195,97 @@ can still finish compilation synchronously on first use.
 
 `?prof=gpu` enables per-pass GPU profiling with reusable query rings; it is
 measurement tooling, not an alternate rendering mode.
+
+## Sound and music
+
+Sound is opt-in. First paint loads 0 B of core audio JavaScript or media.
+Permissions-Policy denies autoplay. A Sound click, `M`, a popover mode
+selection or a remembered-on gesture outside the controls can start the
+`AudioContext` and load the core modules under `src/harbour/audio/`.
+
+The current mixer is a 4-bus engine (`src/harbour/audio/engine/`):
+ambience (HPF 45 Hz, 561 Hz pocket, 3.35 kHz fatigue cut, snow shelf and
+stale/fog veil), music (flat 0 dB 160 Hz low shelf, veil, attention trim), world cue and
+a dry ui-foley bus (HPF 120 Hz, never ducked) into one master chain with a
+32-voice cap (20 music, 5 world with up to 8 idle music seats borrowed when
+music is off, 2 ui, 5 ceremonial) and a `≤ 12 MiB` PCM ledger. Four per-layer
+music sends (`pad`, `lead`, `accomp`, `bass` with a 180 Hz wet HPF) run through
+a lockstep mirrored wet bus (subtracting the legacy dry music send once). The
+primary room is a CSP-safe `?worker&url` 8-line modulated Hadamard FDN reverb
+worklet (`src/harbour/audio/worklets/audio-reverb.worklet.ts`, URL from
+`src/harbour/audio/worklets/reverb-url.ts`: 4.2 s Day Pavilion ↔ 5.8 s
+Night/Mist with Jot frequency-dependent damping at 8 kHz) behind a 150 Hz
+shared Air HPF (`src/harbour/audio/engine/harbour-air.ts`), falling back lazily
+to compact mono-summed stereo velvet-noise convolution (1.4 s day ↔ 2.2 s
+night; full 1.8 s ↔ 3.0 s when native is forced at `≤ 48 kHz`). The output stage
+starts on a native limiter and hot-swaps to a CSP-safe `?worker&url`
+AudioWorklet lookahead limiter
+(`src/harbour/audio/worklets/audio-limiter.worklet.ts`, URL from
+`src/harbour/audio/worklets/limiter-url.ts`): a same-origin static module asset
+with zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers`
+relaxation.
+
+The build splits audio into six audited lazy chunks (`ambience`, `music`,
+`feed`, `audio-shared`, `audio-limiter.worklet`, `audio-reverb.worklet`). `enforceCoreAudioIsolation()`
+in `vite.config.ts` fails the build if a core audio module lands in any other
+chunk, and `src/harbour/audio/legend.ts` stays dependency-free for the overlay.
+The overlay and *By ear* share the same 18 data-coupled cue mappings.
+`src/harbour/audio/SoundToggle.tsx` owns the speaker control. During playback
+both the speaker and `M` mute. When paused or unavailable, the speaker retries
+and `M` turns sound off. `src/harbour/audio/controller.ts` persists the four
+modes and settings in `harbour.sound.v2` with lossless migration from
+`harbour.sound` and `harbour.music`. The `SoundPopover.tsx` menu and its
+stylesheet load on first open.
+
+`MusicDirector` plays the seven movements of *Nagasaki-e — The Inked Air*
+(`src/harbour/audio/music/`). `RegisterBag` rotates the lead and Layer C adds
+lagoon and harmony gestures. The eight procedural voices in
+`src/harbour/audio/synth/` are silk pluck, felt tine, bamboo flute, reed air,
+warm bass, wood marimba, water harp and struck bronze.
+
+`src/harbour/audio/feed.ts` connects the world to Lamp-Wave chimes
+(`src/harbour/audio/lamp-wave.ts`) and the docking conch for all 10 live
+Titans (`fog < 0.35`, 180 s cap). On stale or unavailable data the *Kentō*
+reed drifts by `+5¢`, easing to `+1.5¢` after 10 minutes. Under reduced
+motion it stays static. The first reading seeds the recovery latch silently.
+A later rising edge triggers the one-shot
+cue in `src/harbour/audio/engine/one-third.ts`. UI foley stays observer-only
+(`src/harbour/audio/engine/ui-foley.ts`).
+
+The [sound contract](./CONTRACTS.md#sound-and-reduced-motion) covers three
+layers of the hybrid score.
+
+- **Option A** plays the complete score procedurally. Voice-led chords change
+  every 4–8 s within seven chapter keys, with thirds, sevenths and ninths.
+  An evolving stereo shō pad and crossfaded warm bass cover 95–100% of the
+  music beneath solo rests. The lead rotates through felt piano, breathy
+  legato flute and silk pluck. Quieter 2–4 kHz shore and waterfall beds leave
+  room for `koiRipples` droplets and the stereo Pharos breath. The default
+  volume is unity (step 10). A rising
+  glass-bronze bloom (`D4–A4–E5–F♯5–A5`) marks easing stress.
+- **Option B** adds a brook and one diurnal bed. Ambience swaps songbirds
+  for crickets when the night weight reaches 0.55 and restores birds below
+  0.45. Keeping the current bed between thresholds avoids repeated swaps at
+  twilight.
+- **Option C** progressively loads sparse multisamples of koto, piano, flute
+  and hand bell. Music pins the complete koto set and releases the procedural
+  silk bank once koto can take over. All samples decode at their source rate
+  (16 or 24 kHz) and share the engine's 12 MiB PCM ledger. If a sample fails
+  to load or fit, the procedural voice plays immediately.
+
+The build hashes the 22 CC0-1.0 MP3s (599,598 B), rewrites their paths in
+`public/harbour/audio/manifest.json` and hashes the resulting manifest.
+[Audio provenance](./AUDIO_PROVENANCE.md) records each source. Only the lazy
+`audio-shared` chunk carries the manifest URL. The loader waits for Sound
+opt-in, skips requests with `Save-Data` and aborts pending work on pause or
+disposal. First paint includes 0 B of audio media.
+
+The offline mix gate uses procedural audio by default (`--procedural-only`).
+Run `npm run audio:gate -- --hybrid` to decode the full set once per page
+before rendering. The `p4-garden` gate checks program loudness at −20 ± 1.5
+LUFS and allows up to 3.5 LU of mono fold-down loss with a separate mono
+audibility check. The proposed waiver for 17 LU loudness range and music
+13 LU above ambience was rejected.
 
 ## Browser-local reading
 

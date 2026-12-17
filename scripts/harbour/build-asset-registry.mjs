@@ -140,8 +140,9 @@ export async function buildAssetRegistry(output) {
     }
     registry.urls[base + "manifest.json"] = await emit((base + "manifest.json").slice(1), Buffer.from(JSON.stringify(manifest)));
   }
-  for (const file of publicFiles.filter((file) => file.endsWith(".json") && !file.endsWith("/manifest.json"))) {
+  for (const file of publicFiles.filter((file) => file.endsWith(".json"))) {
     const original = "/" + relative(resolve(root, "public"), file).split("\\").join("/");
+    if (original === "/harbour/kit/manifest.json" || original === "/harbour/civic/manifest.json") continue;
     let text = await readFile(file, "utf8");
     for (const [from, to] of Object.entries(registry.urls)) text = text.replaceAll(JSON.stringify(from), JSON.stringify(to));
     registry.urls[original] = await emit(original.slice(1), Buffer.from(text));
