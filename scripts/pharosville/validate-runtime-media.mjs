@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -433,6 +434,7 @@ function validateHarbourMedia() {
     if (!referencedHarbourMedia.has(required) && validatePublicFileExists(required, "Harbour runtime")) referencedHarbourMedia.add(required);
   }
   validateManifestGlbs();
+  validateAudioManifest();
   // Authoring/development inventory: production transports are generated and roundtrip-checked by
   // build-asset-registry.mjs; verify-asset-registry.mjs additionally checks the built representation.
   if (existsSync(join(publicRoot, "harbour/sea-sdf.png"))) errors.push("public/harbour/sea-sdf.png would deploy unused: it belongs in assets/harbour/");
@@ -443,13 +445,6 @@ function validateHarbourMedia() {
   }
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
   const inventory = walk(join(publicRoot, "harbour"));
-  // Include samples named dynamically by a bank, even when no literal URL appears in the source.
-  for (const file of inventory) {
-    const url = "/" + relative(publicRoot, file).split(sep).join("/");
-    if (url.startsWith("/harbour/audio/") && /\.mp3$/i.test(url) && !referencedHarbourMedia.has(url)) {
-      if (validatePublicPath(url, "Harbour audio")) referencedHarbourMedia.add(url);
-    }
-  }
   // Unbuilt development fetches each GLB's gzip sibling.
   for (const glb of inventory.filter((f) => f.endsWith(".glb"))) {
     const gz = `${glb}.gz`, name = relative(publicRoot, gz);
@@ -514,6 +509,82 @@ function validateManifestGlbs() {
       validateGlbHeader(mediaPath, path);
     }
   }
+}
+
+/** The manifest is the complete inventory of optional, same-origin post-click audio. */
+function validateAudioManifest() {
+  const dir = join(publicRoot, "harbour/audio");
+  const manifestPath = "/harbour/audio/manifest.json";
+  if (!validatePublicFileExists(manifestPath, "Harbour audio")) return;
+  referencedHarbourMedia.add(manifestPath);
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  } catch (error) {
+    errors.push(`${manifestPath} is not valid JSON: ${error.message}`);
+    return;
+  }
+  if (manifest?.version !== 1 || manifest.license !== "CC0-1.0" || !Array.isArray(manifest.entries) || !manifest.entries.length) {
+    errors.push(`${manifestPath} requires version 1, license CC0-1.0 and a non-empty entries array`);
+    return;
+  }
+
+  const doc = "docs/pharosville/AUDIO_PROVENANCE.md";
+  const provenance = existsSync(doc) ? readFileSync(doc, "utf8") : "";
+  if (!provenance.includes(manifest.license)) errors.push(`${doc} must document CC0-1.0`);
+  const files = new Set();
+  for (const file of readdirSync(dir, { withFileTypes: true })) {
+    if (file.isFile() && file.name === "manifest.json") continue;
+    if (file.isFile() && file.name.endsWith(".mp3")) files.add(`/harbour/audio/${file.name}`);
+    else errors.push(`Unexpected file or directory in public/harbour/audio: ${file.name}`);
+  }
+
+  const ids = new Set();
+  const paths = new Set();
+  let totalBytes = 0;
+  for (const [index, entry] of manifest.entries.entries()) {
+    const label = `${manifestPath} entries[${index}]`;
+    if (typeof entry?.id !== "string" || !entry.id.trim() || ids.has(entry.id)) {
+      errors.push(`${label} needs a unique non-empty id`);
+      continue;
+    }
+    ids.add(entry.id);
+    if (!provenance.includes(`\`${entry.id}\``)) errors.push(`${doc} is missing ${entry.id}`);
+    const checks = {
+      kind: ["nature", "piano", "flute", "koto", "bell"].includes(entry.kind),
+      tier: ["b", "c"].includes(entry.tier),
+      sampleRate: [16000, 22050, 24000, 44100, 48000].includes(entry.sampleRate),
+      channels: entry.channels === 1 || entry.channels === 2,
+      delaySamples: Number.isInteger(entry.delaySamples) && entry.delaySamples >= 0,
+      durationSec: Number.isFinite(entry.durationSec) && entry.durationSec > 0,
+      trimDb: Number.isFinite(entry.trimDb),
+      bytes: Number.isInteger(entry.bytes) && entry.bytes > 0,
+      sha256: typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256),
+    };
+    for (const [field, valid] of Object.entries(checks)) {
+      if (!valid) errors.push(`${label} (${entry.id}) has invalid ${field}`);
+    }
+    const path = entry.path;
+    if (typeof path !== "string" || !/^\/harbour\/audio\/[a-z0-9-]+\.mp3$/.test(path)) {
+      errors.push(`${label} (${entry.id}) needs a same-origin /harbour/audio/ MP3 path`);
+      continue;
+    }
+    if (!files.has(path)) {
+      errors.push(`${label} references missing MP3: ${path}`);
+      continue;
+    }
+    const data = readFileSync(join(publicRoot, path.slice(1)));
+    if (!paths.has(path)) totalBytes += data.length;
+    paths.add(path);
+    referencedHarbourMedia.add(path);
+    if (data.length !== entry.bytes) errors.push(`${path} has ${data.length} bytes, expected ${entry.bytes}`);
+    if (createHash("sha256").update(data).digest("hex") !== entry.sha256) errors.push(`${path} SHA-256 mismatch`);
+    for (const problem of findMediaFileProblems(path, data)) errors.push(`${path} ${problem}`);
+  }
+  for (const path of files) {
+    if (!paths.has(path)) errors.push(`Orphan MP3 missing from ${manifestPath}: ${path}`);
+  }
+  if (totalBytes > 2 * 1024 * 1024) errors.push(`Harbour MP3s exceed 2 MiB (${totalBytes} bytes)`);
 }
 
 function validatePublicFileExists(mediaPath, source) {
