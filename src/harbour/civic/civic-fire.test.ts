@@ -8,13 +8,13 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import { EMISSIVE_CAPS, EMISSIVE_ROLES, WB_FINISHED_BEACON, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
 import type { LoadedPlot } from "./assemble";
-import { BURN_COAL_PULSE, BURN_GLOW_WB, BURN_GRATE_WB, BurnFurnace, plumeLee, plumeWind } from "./burn";
+import { BURN_COAL_PULSE, BURN_GLOW_WB, BURN_GRATE_WB, BurnFurnace, burnPlumeShape, plumeLee, plumeWind } from "./burn";
 import { HarbourMaterials } from "../world/materials";
 import {
   CIVIC_FIRE_CAP, CIVIC_FIRE_WB, CIVIC_FLAME_VERT, civicFireLuma, EMBER_FRAG_WOODBLOCK, FLAME_FRAG_WOODBLOCK, GLINT_FRAG_WOODBLOCK, setWoodblockCivicFire,
 } from "./fx";
-import { MINT_GLOW_WB, MintWorks } from "./mint";
-import { PharosFire } from "../beam/fire";
+import { MINT_GLOW_WB, MINT_SMOKE_GRAIN, MintWorks } from "./mint";
+import { PharosFire, WB_RIBBON_PHAROS } from "../beam/fire";
 import { INK_RIBBON_CACHE_KEY, INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_UNDER, INK_RIBBON_VERT } from "../beam/shaders/ink-ribbon";
 import { FLAME_STOPS_WOODBLOCK } from "../beam/shaders/flame";
 
@@ -255,6 +255,44 @@ describe("P2-09 one ink-ribbon program for the Pharos, the Burn and the Mint (v3
     expect(burn.smoke.ribbon!.uRibbonShape.value.z).toBeGreaterThan(0);   // the lean from the start
     const under = burn.smoke.ribbon!.uRibbonUnder.value, coal = new THREE.Color(INK_RIBBON_UNDER);
     expect(under.g / under.r).toBeCloseTo(coal.g / coal.r, 6);
+    burn.dispose();
+  });
+
+  it("Phase 2 remediation: the civic smoke is a steady tapered wisp (no tone ladder, no end-on fan, the companion fades out)", () => {
+    // the civic stroke (uKarakusa < 0.5) lights one edge for the whole strip, never a sign that flips with the local slope
+    expect(INK_RIBBON_VERT).toContain("float civ = 1.0 - step(0.5, uKarakusa);");
+    expect(INK_RIBBON_VERT).toContain("vLit = position.x * mix(lit, edge * (0.6 + 0.3 * abs(lit)), civ);");
+    // the periodic terminator swing is gentler on the civic smoke (0.07) than on the Pharos (0.2, unchanged)
+    expect(INK_RIBBON_FRAG).toContain("mix(0.07, 0.2, step(0.5, uKarakusa)) * sin(");
+    // the strip tapers where it turns end-on to the eye; the companion fades on its own strip (position.y), placed by s
+    expect(INK_RIBBON_VERT).toContain("hw *= 1.0 - 0.85 * smoothstep(0.72, 0.96, endOn);");
+    expect(INK_RIBBON_VERT).toContain("vUv = vec2(position.x, position.y);");
+    expect(INK_RIBBON_VERT).toContain("float s = position.y * mix(0.66 + 0.22 * aSeed.z, 1.0, lead);");
+    // the Mint's lobes sit about as far apart (lobes per stroke) as the Pharos's, not a 47-lobe caterpillar
+    expect(MINT_SMOKE_GRAIN).toBeGreaterThanOrEqual(3.5);
+    const pharosLobes = (WB_RIBBON_PHAROS.rise + 0.5 * WB_RIBBON_PHAROS.drift) / WB_RIBBON_PHAROS.grain;
+    const mint = new MintWorks(mintPlot(), new THREE.Texture(), { woodblock: true });
+    const u = createWorldUniforms();
+    mint.update(1 / 30, 0.7, false, true, [1, 0], 0.3, u);
+    const R = mint.smoke.ribbon!, mintLobes = (R.uRibbonShape.value.x + 0.5 * R.uRibbonShape.value.y) / R.uRibbonGrain.value;
+    expect(R.uRibbonGrain.value).toBe(MINT_SMOKE_GRAIN);
+    expect(mintLobes).toBeLessThan(1.3 * pharosLobes);
+    expect(mintLobes).toBeGreaterThan(0.6 * pharosLobes);
+    expect(R.uKarakusa.value).toBe(0);
+    mint.dispose();
+    // the Burn: a slim crown and a short downwind run under a tall climb, at every level and dominance
+    for (const s of [0, 0.7, 1.4]) for (const dom of [0, 1]) {
+      const b = burnPlumeShape(s, dom);
+      expect(b.drift / b.rise, `s ${s} dom ${dom}`).toBeLessThan(0.55);
+      expect(0.5 * b.size1, `crown s ${s} dom ${dom}`).toBeLessThan(7);   // (was up to 10.2 m)
+    }
+    const burn = new BurnFurnace(burnPlot(), new THREE.Texture(), { woodblock: true });
+    burn.update(1 / 30, 1, -1, false, true, [1, 0], 0.3, u, new THREE.PerspectiveCamera(), 900, plumeLee([10, 0], [0, 0], 0));
+    const W = burn.smoke.ribbon!.uRibbonWidth.value, S = burn.smoke.ribbon!.uRibbonShape.value;
+    expect(W.y).toBeLessThan(6.5);                                   // crown half-width (was up to ~9 m)
+    expect(W.z).toBeLessThan(0.7 * W.y);                             // the companion stays close
+    expect(S.y).toBeLessThan(0.55 * S.x);                            // drift under the climb
+    expect(S.z).toBeGreaterThan(0);                                  // P0-09's lean from the start, kept
     burn.dispose();
   });
 

@@ -14,6 +14,8 @@ import { woodblockSolid } from "../world/materials";
  * cedar deck and a crisp pierhead post at its tip, seated right under the layout's floating pierhead light (world.ts
  * puts it at the tip, PIERHEAD_LAMP_Y). Under the deck stand weathered cedar pilings (wharfPilings: wet-dark below the
  * tide band, a twin dolphin pair off the tip): a second instanced draw on the SAME program (no new WebGLProgram).
+ * The grand Ethereum pier's five ordinary v3 fingers are processed too (before its legacy grand-quay exclusion): every
+ * one of the layout's pierhead lights stands on a post and pilings.
  */
 export interface MarkPier {
   chain: string;
@@ -42,10 +44,7 @@ export function chainSlug(name: string): string { return name.toLowerCase().trim
 export function markSites(piers: readonly MarkPier[], atWater?: (x: number, z: number) => boolean): Array<MarkSite & { chain: string }> {
   const out: Array<MarkSite & { chain: string }> = [];
   for (const p of piers) {
-    // the grand Ethereum moles carry their own harbour lights and a town quay; leave them be
-    if (p.kind === "grand") continue;
     const chain = chainSlug(p.chain);
-    const heads = p.segments.filter((s) => s.kind === "thead");
     // a row of bollards along a line, offset to one side (side +1/-1), both sides staggered (side 0), or on it (off 0)
     const row = (a: [number, number], b: [number, number], off: number, side: number, step: number, skipEnds: number, deck = false) => {
       const dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz);
@@ -65,6 +64,17 @@ export function markSites(piers: readonly MarkPier[], atWater?: (x: number, z: n
       const x = a[0] + (dx / L) * k, z = a[1] + (dz / L) * k;
       if (!atWater || atWater(x, z)) out.push({ chain, x, z, beacon: true });
     };
+    // v3 finger wharves (a = the landward root, b = the seaward tip): staggered deck bollards, a pierhead post at the tip.
+    // Every finger, the grand Ethereum pier's ordinary fingers included: each carries a floating pierhead light.
+    const fingers = p.segments.filter((s) => s.kind === "finger");
+    for (const f of fingers) {
+      row(f.a, f.b, f.width / 2 - 0.3, 0, FINGER_BOLLARD_STEP, 3, true);
+      const dx = f.b[0] - f.a[0], dz = f.b[1] - f.a[1], L = Math.hypot(dx, dz) || 1, k = Math.min(0.3, L / 4);
+      out.push({ chain, x: f.b[0] - (dx / L) * k, z: f.b[1] - (dz / L) * k, beacon: true, deck: true, pierhead: true });
+    }
+    // the grand Ethereum moles carry their own harbour lights and a town quay; leave the rest of them be
+    if (p.kind === "grand") continue;
+    const heads = p.segments.filter((s) => s.kind === "thead");
     const arms = p.segments.filter((s) => s.kind === "arm");
     for (const h of heads) {
       // the pier head already stands between chain-banded dolphins and lamps: bollards on its seaward edge only
@@ -76,13 +86,6 @@ export function markSites(piers: readonly MarkPier[], atWater?: (x: number, z: n
       row(h.a, h.b, h.width / 2 - 0.45, side, 6.8, 2.6);
     }
     for (const s of arms) row(s.a, s.b, s.width / 2 - 0.3, 0, 6.5, 3);
-    // v3 finger wharves (a = the landward root, b = the seaward tip): staggered deck bollards, a pierhead post at the tip
-    const fingers = p.segments.filter((s) => s.kind === "finger");
-    for (const f of fingers) {
-      row(f.a, f.b, f.width / 2 - 0.3, 0, FINGER_BOLLARD_STEP, 3, true);
-      const dx = f.b[0] - f.a[0], dz = f.b[1] - f.a[1], L = Math.hypot(dx, dz) || 1, k = Math.min(0.3, L / 4);
-      out.push({ chain, x: f.b[0] - (dx / L) * k, z: f.b[1] - (dz / L) * k, beacon: true, deck: true, pierhead: true });
-    }
     if (!heads.length) {
       // a quay-only harbour: bollards along the quay edge and beacons at its seaward ends
       const quays = p.segments.filter((s) => s.kind === "quay");
@@ -104,7 +107,7 @@ export interface PilingSite { x: number; z: number; r: number; top: number }
 export function wharfPilings(piers: readonly MarkPier[], deckY: number): PilingSite[] {
   const out: PilingSite[] = [];
   for (const p of piers) {
-    if (p.kind === "grand") continue;
+    // every v3 finger, the grand Ethereum pier's ordinary fingers included (its legacy moles and quay stay unpiled)
     for (const f of p.segments) {
       if (f.kind !== "finger") continue;
       const dx = f.b[0] - f.a[0], dz = f.b[1] - f.a[1], L = Math.hypot(dx, dz);

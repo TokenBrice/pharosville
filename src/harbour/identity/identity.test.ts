@@ -50,7 +50,25 @@ describe("harbour heraldry", () => {
 describe("P2-12 finger wharves: the PierMarks hook reaches the v3 piers", () => {
   const piers = (layout as unknown as { piers: MarkPier[] }).piers;
   const lights = (layout as unknown as { lights: Array<{ kind: string; position: [number, number, number] }> }).lights;
-  const fingers = piers.filter((p) => p.kind !== "grand").flatMap((p) => p.segments.filter((s) => s.kind === "finger").map((s) => ({ chain: chainSlug(p.chain), s })));
+  // every v3 finger, the grand Ethereum pier's five ordinary fingers included
+  const fingers = piers.flatMap((p) => p.segments.filter((s) => s.kind === "finger").map((s) => ({ chain: chainSlug(p.chain), s })));
+
+  it("supports all 20 generated pierhead lights (Ethereum's 5 grand-pier fingers too) with a post and cedar pilings", () => {
+    const heads = lights.filter((l) => l.kind === "pierhead");
+    expect(heads).toHaveLength(20);
+    expect(fingers).toHaveLength(20);
+    expect(fingers.filter((f) => f.chain === "ethereum")).toHaveLength(5);
+    const sites = markSites(piers), pilings = wharfPilings(piers, 1.2);
+    for (const l of heads) {
+      const [x, , z] = l.position;
+      expect(sites.filter((m) => m.pierhead && Math.hypot(m.x - x, m.z - z) < 0.5), `post under ${x},${z}`).toHaveLength(1);
+      // the tip's twin dolphins (and the deck pilings) stand right by the light
+      expect(pilings.filter((q) => Math.hypot(q.x - x, q.z - z) < 4).length, `pilings at ${x},${z}`).toBeGreaterThanOrEqual(4);
+    }
+    // the grand pier's legacy quay stays bare: no quay-row bollards or quay-end beacons on Ethereum
+    const eth = sites.filter((m) => m.chain === "ethereum");
+    expect(eth.every((m) => m.deck)).toBe(true);
+  });
 
   it("seats a crisp pierhead post under every finger's pierhead light and bollards down its deck", () => {
     expect(fingers.length).toBeGreaterThan(10);
@@ -67,7 +85,7 @@ describe("P2-12 finger wharves: the PierMarks hook reaches the v3 piers", () => 
       if (L > 2 * 3 + FINGER_BOLLARD_STEP) expect(deck.length, `${chain} finger bollards`).toBeGreaterThanOrEqual(2);
     }
     // a finger harbour no longer doubles its pierhead posts with quay-end beacons
-    for (const p of piers.filter((x) => x.kind !== "grand" && x.segments.some((g) => g.kind === "finger"))) {
+    for (const p of piers.filter((x) => x.segments.some((g) => g.kind === "finger"))) {
       expect(sites.filter((m) => m.chain === chainSlug(p.chain) && m.beacon && !m.pierhead), p.chain).toHaveLength(0);
     }
   });
