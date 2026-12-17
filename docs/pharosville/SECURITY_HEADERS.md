@@ -1,6 +1,6 @@
 # PharosVille Security Headers Policy
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 ## Scope
 
@@ -31,7 +31,7 @@ The document carries no inline script, so `script-src` pins no `'sha256-…'` so
 
 Every Permissions-Policy feature is denied with `()` except two, which are same-origin only with `(self)`: `fullscreen` and `screen-wake-lock`. They are kept for the Garden-era Stay mode (fullscreen, screen awake), which the Harbour has not ported yet; tighten them to `()` only together with the validator. Under `()` the deployed site refused both requests; the dev server sends no headers, so Stay only worked locally. No other origin may use either feature. The static validator (`SELF_ONLY_PERMISSIONS_POLICY_FEATURES` in `scripts/pharosville/check-security-headers.mjs`) requires `(self)` for these two and `()` for everything else. The JSON API and `/_log` responses add the same Permissions-Policy string from `BASE_SECURITY_RESPONSE_HEADERS` in `functions/_shared.ts`, together with HSTS, `nosniff`, `X-Frame-Options: DENY`, the referrer policy and CORP `same-origin`; they serve no document, so the two `(self)` grants are inert there.
 
-Opt-in sound adds no header source. Its `AudioContext` is created inside the Sound switch's own click (user activation), and its lazy procedural chunk is same-origin script. Verify sound on the deployed site after any `autoplay` policy change; that path has not been measured under production headers.
+Opt-in sound adds no header source. Its `AudioContext` is created inside the Sound switch's own click (user activation), and its lazy procedural chunks are same-origin script. The AudioWorklet lookahead limiter (`src/harbour/audio/worklets/audio-limiter.worklet.ts`) loads through Vite's `?worker&url` as a hashed same-origin static module asset under `/assets/` (served with the `/assets/*` headers): zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers` relaxation, because `script-src 'self'` already admits it. `npm run audio:csp` builds a spike and verifies the asset, MIME/nosniff, CSP headers and a limiter render under `scripts/perf/origin.mjs` (or the exact `public/_headers` parser when no local API key is configured). Verify sound on the deployed site after any `autoplay` policy change; that path has not been measured under production headers.
 
 PharosVille ships no usage analytics or RUM. The dormant Google Analytics integration and external analytics CSP hosts have been removed. Dashboard-injected scripts must also remain disabled; the document policy permits no external script or connection origin.
 

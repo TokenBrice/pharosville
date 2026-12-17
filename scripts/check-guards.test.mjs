@@ -2,6 +2,7 @@
 import "./check-request-classifier.test.mjs";
 import "./check-scenario-replay.test.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -56,8 +57,10 @@ import {
   buildRuntimeFactsMarkdown,
 } from "./pharosville/generate-runtime-facts.mjs";
 import {
+  AUDIO_GATE_SCENES,
   evaluateHarbourLoad,
   formatGateVerdict,
+  hasAudioChanges,
 } from "./pharosville/validate-deploy-gate.mjs";
 import {
   MAX_SVG_BYTES,
@@ -495,6 +498,57 @@ assert.match(deployGateSource, /check:security-headers:static/);
 assert.doesNotMatch(deployGateSource, /check:security-headers(?!:static)/);
 assert.match(deployGateSource, /check:pharos-watch-sync/);
 assert.match(deployGateSource, /test:script-tests/);
+assert.match(deployGateSource, /AUDIO_CHANGE_PATTERN = \/\^\(\?:src\\\/harbour\\\/audio\\\/\|scripts\\\/audio\\\/\|vite\\\.config\\\.ts\|public\\\/_headers\|scripts\\\/bundle-budgets\\\.mjs\)\//);
+assert.match(deployGateSource, /SKIP_AUDIO_UNCHANGED/);
+assert.match(deployGateSource, /SKIP_AUDIO_NO_CHROME/);
+assert.match(deployGateSource, /SKIP_AUDIO_CI/);
+assert.match(deployGateSource, /"scripts\/audio\/mix-report\.mjs"/);
+assert.match(deployGateSource, /"audio-only": \{ type: "boolean" \}/);
+assert.match(deployGateSource, /audio: \{ type: "boolean" \}/);
+assert.deepEqual(AUDIO_GATE_SCENES, [
+  "calm", "music-on", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave", "storm-music",
+]);
+
+// Audio changes are scoped: docs/UI-only diffs skip, audio-scoped paths gate; a non-git tree fails cleanly.
+{
+  const notGit = mkdtempSync(join(tmpdir(), "pharosville-no-git-"));
+  try {
+    assert.equal(hasAudioChanges(notGit), false);
+  } finally {
+    rmSync(notGit, { recursive: true, force: true });
+  }
+  const repo = mkdtempSync(join(tmpdir(), "pharosville-audio-scope-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "ignore" });
+    const track = (rel) => {
+      mkdirSync(resolve(repo, rel, ".."), { recursive: true });
+      writeFileSync(resolve(repo, rel), "x\n");
+      execFileSync("git", ["add", rel], { cwd: repo, stdio: "ignore" });
+    };
+    track("src/harbour/keep");
+    track("scripts/keep");
+    track("public/keep");
+    assert.equal(hasAudioChanges(repo), false);
+    const touch = (rel) => {
+      mkdirSync(resolve(repo, rel, ".."), { recursive: true });
+      writeFileSync(resolve(repo, rel), "x\n");
+      return hasAudioChanges(repo);
+    };
+    assert.equal(touch("docs/only.md"), false);
+    assert.equal(touch("src/harbour/audio/engine/scope.ts"), true);
+    rmSync(resolve(repo, "src"), { recursive: true, force: true });
+    assert.equal(hasAudioChanges(repo), false);
+    assert.equal(touch("scripts/audio/scope.mjs"), true);
+    rmSync(resolve(repo, "scripts"), { recursive: true, force: true });
+    assert.equal(touch("vite.config.ts"), true);
+    rmSync(resolve(repo, "vite.config.ts"), { force: true });
+    assert.equal(touch("public/_headers"), true);
+    rmSync(resolve(repo, "public"), { recursive: true, force: true });
+    assert.equal(touch("scripts/bundle-budgets.mjs"), true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
 
 // A skipped perf tripwire still exits 0 — CI has no GPU to measure — but the
 // run must never read as if the frame time had been checked.
