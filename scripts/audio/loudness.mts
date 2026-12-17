@@ -82,12 +82,22 @@ export function windows(seg: Float64Array, w: number): number[] {
   return out;
 }
 
-/** BS.1770-4 integrated loudness of 400 ms block mean squares: absolute gate −70 LUFS, relative gate −10 LU. */
-export function integrated(blocks: readonly number[]): number {
+/** BS.1770-4 absolute and relative gates, evaluated only on the original programme. */
+function gatedIndices(blocks: readonly number[]): number[] {
   const abs = blocks.filter((z) => lufs(z) > -70);
-  if (!abs.length) return -Infinity;
-  const rel = lufs(mean(abs)) - 10;
-  return lufs(mean(abs.filter((z) => lufs(z) > rel)));
+  if (!abs.length) return [];
+  const gate = Math.max(-70, lufs(mean(abs)) - 10);
+  const indices: number[] = [];
+  for (let i = 0; i < blocks.length; i++) if (lufs(blocks[i]) > gate) indices.push(i);
+  return indices;
+}
+
+function gatedLoudness(blocks: readonly number[], indices: readonly number[]): number {
+  return indices.length ? lufs(mean(indices.map((i) => blocks[i]))) : -Infinity;
+}
+
+export function integrated(blocks: readonly number[]): number {
+  return gatedLoudness(blocks, gatedIndices(blocks));
 }
 
 /** EBU Tech 3342 loudness range of 3 s short-term mean squares: gates −70 LUFS and −20 LU, 10th–95th percentile. */
@@ -126,14 +136,14 @@ function interpolator(factor: number, taps: number, beta = 8.6): Float64Array[] 
 }
 
 /**
- * Sample and true peak (BS.1770-4 Annex 2: 4× oversampled) of the channels, in dBFS / dBTP. Only the
- * stretches within 6 dB of the loudest sample are oversampled (an inter-sample over never exceeds that).
+ * Sample and true peak (BS.1770-4 Annex 2: 4× oversampled) of the channels, in dBFS / dBTP. Scan even
+ * blocks 6 dB below the sample peak. The 32-tap interpolator can more than double alternating samples.
  */
 export function peaks(channels: readonly ArrayLike<number>[], factor = 4): { sample: number; truePeak: number } {
   let sp = 0;
   for (const ch of channels) for (let i = 0; i < ch.length; i++) sp = Math.max(sp, Math.abs(ch[i]));
   if (sp === 0) return { sample: -Infinity, truePeak: -Infinity };
-  const phases = interpolator(factor, 32), T = phases[0].length, B = 1024, floor = sp * 10 ** (-6 / 20);
+  const phases = interpolator(factor, 32), T = phases[0].length, B = 1024, floor = sp * 0.2;
   let tp = sp;
   for (const ch of channels) {
     for (let b0 = 0; b0 < ch.length; b0 += B) {
@@ -142,7 +152,8 @@ export function peaks(channels: readonly ArrayLike<number>[], factor = 4): { sam
       if (bp < floor) continue;
       // every output sample of this stretch (and the filter's reach on either side)
       for (let m = Math.max(0, b0 - T); m < Math.min(ch.length + T, b0 + B + T); m++) {
-        for (const ph of phases) {
+        for (let phase = 1; phase < phases.length; phase++) {
+          const ph = phases[phase]; // phase zero is already covered by the sample peak
           let y = 0;
           for (let k = 0; k < ph.length; k++) { const j = m - k; if (j >= 0 && j < ch.length) y += ph[k] * ch[j]; }
           tp = Math.max(tp, Math.abs(y));
@@ -176,9 +187,11 @@ function fft(re: Float64Array, im: Float64Array): void {
   }
 }
 
+const hann = (n: number) => Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+
 /** Welch power spectrum (Hann, 50 % overlap) summed over the channels: power per bin of width sr / n. */
 export function spectrum(channels: readonly ArrayLike<number>[], n = 8192): Float64Array {
-  const p = new Float64Array(n / 2 + 1), w = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+  const p = new Float64Array(n / 2 + 1), w = hann(n);
   for (const ch of channels) {
     for (let s = 0; s + n <= ch.length; s += n / 2) {
       const re = new Float64Array(n), im = new Float64Array(n);
@@ -207,53 +220,38 @@ export function energyAbove(channels: readonly ArrayLike<number>[], sr: number, 
  * Calibrated Welch power spectrum (Hann, 50 % overlap, mean over channels and frames): sum of the
  * returned bins is the channel-averaged mean square (a full-scale sine reads 10·log10(0.5) = −3.01 dB).
  */
-function powerSpectrum(channels: readonly ArrayLike<number>[], n = 8192): Float64Array {
+function powerSpectrum(
+  channels: readonly ArrayLike<number>[], n = 8192,
+  observeStereo?: (lr: Float64Array, li: Float64Array, rr: Float64Array, ri: Float64Array) => void,
+): Float64Array {
   const out = new Float64Array(n / 2 + 1);
-  if (!channels.length) return out;
-  const w = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
-  let U = 0;
-  for (let i = 0; i < n; i++) U += w[i] * w[i];
-  U /= n;
+  const fullWindow = hann(n);
+  const inputs = channels.map((ch) => {
+    const len = Math.min(n, ch.length);
+    const w = len === n ? fullWindow : len === 1 ? Float64Array.of(1) : hann(len);
+    const norm = len ? 1 / (n * w.reduce((sum, v) => sum + v * v, 0)) : 0;
+    return { ch, len, w, norm, re: new Float64Array(n), im: new Float64Array(n) };
+  });
   let frames = 0;
-  for (const ch of channels) {
-    const len = ch.length;
-    if (len <= 0) continue;
-    if (len < n) {
-      // one zero-padded frame with its own Hann window: short excerpts (an arrival onset) still
-      // get a usable, calibrated spectrum without slicing an 8192-pt window prefix
-      const wShort = len === 1
-        ? Float64Array.from([1])
-        : Float64Array.from({ length: len }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / len));
-      let uShort = 0;
-      for (let i = 0; i < len; i++) uShort += wShort[i] * wShort[i];
-      uShort /= len;
-      const re = new Float64Array(n), im = new Float64Array(n);
-      for (let i = 0; i < len; i++) re[i] = ch[i] * wShort[i];
-      fft(re, im);
-      const norm = 1 / (n * len * uShort);
-      for (let k = 0; k <= n / 2; k++) {
-        const scale = k === 0 || k === n / 2 ? 1 : 2;
-        out[k] += norm * scale * (re[k] * re[k] + im[k] * im[k]);
-      }
-      frames++;
-      continue;
-    }
-    const norm = 1 / (n * n * U);
-    for (let s = 0; s + n <= len; s += n / 2) {
-      const re = new Float64Array(n), im = new Float64Array(n);
-      for (let i = 0; i < n; i++) re[i] = ch[s + i] * w[i];
+  for (let start = 0; ; start += n / 2) {
+    let count = 0;
+    for (const { ch, len, w, norm, re, im } of inputs) {
+      if (!len || start + len > ch.length) continue;
+      im.fill(0);
+      // Short excerpts get one zero-padded frame with a Hann of their own length.
+      for (let i = 0; i < len; i++) re[i] = ch[start + i] * w[i];
       fft(re, im);
       for (let k = 0; k <= n / 2; k++) {
         const scale = k === 0 || k === n / 2 ? 1 : 2;
         out[k] += norm * scale * (re[k] * re[k] + im[k] * im[k]);
       }
-      frames++;
+      count++;
     }
+    if (!count) break;
+    frames += count;
+    if (observeStereo && count === 2) observeStereo(inputs[0].re, inputs[0].im, inputs[1].re, inputs[1].im);
   }
-  if (frames > 0) {
-    const invFrames = 1 / frames;
-    for (let k = 0; k < out.length; k++) out[k] *= invFrames;
-  }
+  if (frames) for (let k = 0; k < out.length; k++) out[k] /= frames;
   return out;
 }
 
@@ -531,7 +529,9 @@ export function sirenScan(channels: readonly ArrayLike<number>[], sr: number): S
   let len = 0;
   for (const ch of channels) len = Math.max(len, ch.length);
   if (!channels.length || len < n) return { count: 0, hits: [] };
-  const w = Float64Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
+  const w = hann(n);
+  // One-sided power per bin, averaged across channels. The periodic Hann has mean square 3/8.
+  const minPower = 10 ** (-60 / 10) * channels.length * n * n * (3 / 8) / 2;
   const binHz = sr / n;
   const loBin = Math.max(1, Math.ceil(500 / binHz));
   const hiBin = Math.min(n / 2 - 1, Math.floor(4000 / binHz));
@@ -578,7 +578,7 @@ export function sirenScan(channels: readonly ArrayLike<number>[], sr: number): S
     }
     const peaks: Array<{ hz: number; prom: number; power: number }> = [];
     for (let k = loBin; k <= hiBin; k++) {
-      if (!(p[k] > 0) || p[k] < p[k - 1] || p[k] < p[k + 1]) continue;
+      if (!(p[k] >= minPower) || p[k] < p[k - 1] || p[k] < p[k + 1]) continue;
       const neigh: number[] = [];
       const a = Math.max(loBin, k - radius), b = Math.min(hiBin, k + radius);
       for (let j = a; j <= b; j++) if (Math.abs(j - k) > guard && p[j] > 0) neigh.push(p[j]);
@@ -664,17 +664,117 @@ export interface Meter {
 export function meter(channels: readonly ArrayLike<number>[], sr: number): Meter {
   const seg = segments(channels, sr), blocks = windows(seg, 4), short = windows(seg, 30);
   const lap = windows(segments(channels, sr, laptop(sr)), 4);
+  const mask = gatedIndices(blocks);
   const st = short.map(lufs).filter((l) => l > -70);
   const pk = peaks(channels);
   return {
-    integrated: integrated(blocks), laptop: integrated(lap),
+    integrated: gatedLoudness(blocks, mask), laptop: gatedLoudness(lap, mask),
     momentaryMax: Math.max(...blocks.map(lufs)), shortTermMax: st.length ? Math.max(...st) : -Infinity,
     shortTermMin: st.length ? Math.min(...st) : -Infinity, lra: loudnessRange(short),
     samplePeak: pk.sample, truePeak: pk.truePeak, momentary: blocks.map(lufs), shortTerm: short.map(lufs),
   };
 }
 
+const OCTAVES = {
+  "250-500": [250, 500], "500-1k": [500, 1000], "1k-2k": [1000, 2000],
+  "2k-4k": [2000, 4000], "4k-8k": [4000, 8000],
+};
+const ENERGY_BANDS = {
+  "20-60": [20, 60], "60-120": [60, 120], "120-250": [120, 250], ...OCTAVES,
+  "8k-16k": [8000, 16000], "16k-20k": [16000, 20000],
+};
+const STEREO_BANDS = { "20-120": [20, 120], ...OCTAVES };
+
+export interface PerceptualMetrics {
+  /** dB relative to 20 Hz–20 kHz power. Unmeasurable values and infinite side/mid ratios serialize as null. */
+  bandsDb: Record<string, number | null>;
+  stereoBands: Record<string, { corr: number | null; sm: number | null }>;
+  p10: number | null;
+  p50: number | null;
+  p90: number | null;
+  p90MinusP10: number | null;
+  fracBelowP90_15: number | null;
+  fracBelowP90_20: number | null;
+  attackRiseP99Db: number | null;
+  activeFlatness: number | null;
+}
+
+const percentile = (sorted: number[], p: number): number | null =>
+  sorted.length ? sorted[Math.round((sorted.length - 1) * p)] : null;
+
+/** Both RMS envelopes use the same 25 ms power sums. Count silence in the tails, even below the LUFS gate. */
+function dynamics(left: ArrayLike<number>, right: ArrayLike<number>, sr: number) {
+  if (!(sr >= 40) || !Number.isFinite(sr)) throw new RangeError("Invalid sample rate for 25 ms frames");
+  const len = Math.min(left.length, right.length), power: number[] = [];
+  const sample = (i: number) => Math.round(i * sr / 40);
+  for (let k = 0; sample(k + 1) <= len; k++) {
+    let sum = 0;
+    const end = sample(k + 1);
+    for (let i = sample(k); i < end; i++) sum += left[i] * left[i] + right[i] * right[i];
+    power.push(sum / (2 * (end - sample(k))));
+  }
+  // A finite numerical floor keeps rises from digital silence measurable.
+  const rmsDb = (p: number) => db10(Math.max(1e-15, p));
+  const frames = Float64Array.from(power);
+  const levels = windows(frames, 16).filter((_, i) => i % 4 === 0).map(rmsDb).sort((a, b) => a - b);
+  const p10 = percentile(levels, 0.1), p50 = percentile(levels, 0.5), p90 = percentile(levels, 0.9);
+  const below = (db: number) => p90 == null ? null : levels.filter((x) => x < p90 - db).length / levels.length;
+  const short = windows(frames, 2).map(rmsDb);
+  const rises = short.slice(1).map((v, i) => v - short[i]).filter((d) => d > 0).sort((a, b) => a - b);
+  return {
+    p10, p50, p90, p90MinusP10: p90 == null || p10 == null ? null : p90 - p10,
+    fracBelowP90_15: below(15), fracBelowP90_20: below(20),
+    attackRiseP99Db: short.length < 2 ? null : percentile(rises, 0.99) ?? 0,
+  };
+}
+
+/** Share the calibrated Welch pass with the legacy meters. Cross power keeps the L/R phase information. */
+function analyzeStereo(left: ArrayLike<number>, right: ArrayLike<number>, sr: number) {
+  const n = 8192, bins = n / 2 + 1;
+  const ll = new Float64Array(bins), rr = new Float64Array(bins), lr = new Float64Array(bins);
+  const frame = new Float64Array(bins);
+  const flat: Array<{ power: number; value: number }> = [];
+  let peak = 0;
+  const spectrum = powerSpectrum([left, right], n, (a, b, c, d) => {
+    let power = 0;
+    for (let k = 1; k < bins; k++) {
+      const l = a[k] * a[k] + b[k] * b[k], r = c[k] * c[k] + d[k] * d[k];
+      ll[k] += l;
+      rr[k] += r;
+      lr[k] += a[k] * c[k] + b[k] * d[k];
+      frame[k] = l + r;
+      power += frame[k];
+    }
+    peak = Math.max(peak, power);
+    const value = flatnessFromSpectrum(frame, sr, n, 100, 4000);
+    if (value != null) flat.push({ power, value });
+  });
+  const active = flat.filter((f) => f.power >= peak * 0.001).map((f) => f.value).sort((a, b) => a - b);
+  const energy = (p: Float64Array, lo: number, hi: number) =>
+    p.subarray(Math.ceil(lo * n / sr), Math.ceil(hi * n / sr)).reduce((sum, v) => sum + v, 0);
+  const total = energy(spectrum, 20, 20000);
+  const bandsDb: PerceptualMetrics["bandsDb"] = {}, stereoBands: PerceptualMetrics["stereoBands"] = {};
+  for (const [name, [lo, hi]] of Object.entries(ENERGY_BANDS)) {
+    const band = energy(spectrum, lo, hi);
+    bandsDb[name] = band > 0 ? db10(band / total) : null;
+  }
+  for (const [name, [lo, hi]] of Object.entries(STEREO_BANDS)) {
+    const l = energy(ll, lo, hi), r = energy(rr, lo, hi), cross = energy(lr, lo, hi);
+    const mid = l + r + 2 * cross, side = l + r - 2 * cross;
+    stereoBands[name] = {
+      corr: l > 0 && r > 0 ? Math.max(-1, Math.min(1, cross / Math.sqrt(l * r))) : null,
+      sm: mid > 0 && side > 0 ? db10(side / mid) : null,
+    };
+  }
+  return { spectrum, perceptual: { bandsDb, stereoBands, activeFlatness: percentile(active, 0.5), ...dynamics(left, right, sr) } };
+}
+
+export function perceptualMetrics(left: ArrayLike<number>, right: ArrayLike<number>, sr: number): PerceptualMetrics {
+  return analyzeStereo(left, right, sr).perceptual;
+}
+
 export interface MeterFull extends Meter {
+  perceptual: PerceptualMetrics;
   octaveBands: OctaveBand[];
   centroid: number;
   flatness: number | null;
@@ -687,11 +787,12 @@ export interface MeterFull extends Meter {
 /** The v3 extended meter: meter() plus bands, centroid, flatness, crest, stereo, chroma and siren count. */
 export function meterFull(channels: readonly ArrayLike<number>[], sr: number): MeterFull {
   const base = meter(channels, sr);
-  const p = powerSpectrum(channels);
+  const { spectrum, perceptual } = analyzeStereo(channels[0], channels[1] ?? channels[0], sr);
+  const p = channels.length > 2 ? powerSpectrum(channels) : spectrum;
   const bands = bandsFromSpectrum(p, sr, 8192);
   const chroma = chromaFromSpectrum(p, sr, 8192, 200, 2000);
   return {
-    ...base,
+    ...base, perceptual,
     octaveBands: bands,
     centroid: centroidFromSpectrum(p, sr, 8192),
     flatness: flatnessFromSpectrum(p, sr, 8192, 100, 4000),

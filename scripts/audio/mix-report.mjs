@@ -8,7 +8,7 @@
  *
  *   node scripts/audio/mix-report.mjs --out outputs/audio/mix-report.json
  *     [--url http://localhost:5203]      use this dev server instead of spawning an ephemeral Vite below
- *     [--stage p1-ambience|p2-music|p3-full]   target stage (default p3-full)
+ *     [--stage p1-ambience|p2-music|p3-full|p4-garden]   target stage (default p3-full)
  *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
  *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
@@ -27,10 +27,10 @@ import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureLock, connectShared } from "../harbour/shared-browser.mjs";
-import { mixTargets } from "./mix-targets.mts";
+import { mixTargets, STAGE_REQUIRED_SCENES } from "./mix-targets.mts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const VALID_STAGES = new Set(["p1-ambience", "p2-music", "p3-full"]);
+const VALID_STAGES = new Set(Object.keys(STAGE_REQUIRED_SCENES));
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
@@ -39,7 +39,7 @@ for (let i = 2; i < process.argv.length; i++) {
   if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
 }
 const stage = String(args.stage ?? "p3-full");
-if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected p1-ambience|p2-music|p3-full)`); process.exit(2); }
+if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected p1-ambience|p2-music|p3-full|p4-garden)`); process.exit(2); }
 const explicitUrl = typeof args.url === "string" ? args.url.replace(/\/$/, "") : null;
 const out = resolve(String(args.out ?? "outputs/audio/mix-report.json"));
 const label = String(args.label ?? "");
@@ -195,7 +195,9 @@ try {
   });
   await page.evaluate((m) => window.__mix.validateMuteTargets(m), mute);
   const explicitScenes = typeof args.scenes === "string" && args.scenes.trim().length > 0;
-  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : names;
+  // Preserve the original 26-scene run for earlier stages.
+  const defaults = stage === "p4-garden" ? names : names.filter((name) => STAGE_REQUIRED_SCENES["p3-full"].includes(name));
+  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : defaults;
 
   let snapshotReceipt = null;
   if (wantSnapshot) {
@@ -250,6 +252,7 @@ try {
       shortTermMax: m.shortTermMax, shortTermMin: m.shortTermMin, lra: m.lra, samplePeak: m.samplePeak, truePeak: m.truePeak,
       breaths: info.breaths.length, strikes: info.strikes.length, phrases: info.phrases, notesCount: info.notesCount, ms: Date.now() - t0,
       octaveBands: m.octaveBands.map((b) => ({ hz: b.hz, power: b.power, db: b.db })),
+      perceptual: m.perceptual,
       centroid: m.centroid, flatness: m.flatness, crest: m.crest,
       stereo: { sm: m.stereo.sm, corr: m.stereo.corr },
       chroma12: m.chroma12, chromaInScale: metrics.chromaInScale, sirenCount: m.sirenCount,

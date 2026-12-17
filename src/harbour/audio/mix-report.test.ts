@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, loudnessRange, meter, meterFull, octaveBands,
-  monoFoldLoss, onsets, peaks, phraseSpans, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
+  centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, laptop, loudnessRange, meter, meterFull, octaveBands,
+  monoFoldLoss, onsets, peaks, perceptualMetrics, phraseSpans, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
 } from "../../../scripts/audio/loudness.mjs";
 import { SCENES } from "../../../scripts/audio/mix-scenes";
 import { STAGE_REQUIRED_SCENES, mixTargets, type MixRow, type MixStage } from "../../../scripts/audio/mix-targets.mjs";
@@ -121,6 +121,18 @@ describe("offline mix gate: forced near clap", () => {
       dewsKnown: false, psiLit: false, seaAvailable: false, fire: 0, firePan: 0,
     });
     for (const name of ["stale", "stale-kento", "unavailable"] as const) expect(fogged(name), name).toBe(true);
+  });
+
+  it("adds music arrival and summer diagnostics only to the garden stage", () => {
+    expect(STAGE_REQUIRED_SCENES["p4-garden"]).toEqual([
+      ...STAGE_REQUIRED_SCENES["p3-full"], "first10s-with-music", "garden-summer", "night-summer",
+    ]);
+    expect(SCENES["first10s-with-music"]).toMatchObject({ seconds: 10, music: true, log: true, breath: SCENES.first10s.breath });
+    expect(SCENES["first10s-with-music"].inputs(1)).toEqual(SCENES.first10s.inputs(1));
+    expect(SCENES["garden-summer"]).toMatchObject({ seconds: 40, music: false });
+    expect(SCENES["garden-summer"].inputs(2)).toMatchObject({ summer: 1, autumn: 0, trees: SCENES["stroll-garden"].inputs(2).trees });
+    expect(SCENES["night-summer"]).toMatchObject({ seconds: 60, music: false });
+    expect(SCENES["night-summer"].inputs(49)).toMatchObject({ summer: 1, autumn: 0, hour: 19.25, night: 0.9 });
   });
 
   it("adds the Phase 3 truth and ritual scenes: unavailable, stale-kento, recovery-one-third and lamp-wave", () => {
@@ -298,6 +310,26 @@ describe("offline mix gate: BS.1770-4 meters", () => {
     expect(q.truePeak).toBeGreaterThanOrEqual(q.sample);
   });
 
+  it("catches a +0.176 dBTP over in a block more than 6 dB below the sample peak", () => {
+    const x = new Float32Array(3072);
+    x[0] = 1;
+    // Alternating lobes with a like-signed central pair reinforce the half-sample sinc.
+    for (let i = 0; i < 32; i++) x[2000 + i] = (i < 16 ? -1 : 1) * (-1) ** i * 0.43118;
+    expect(peaks([x]).truePeak).toBeCloseTo(0.176, 3);
+  });
+
+  it("measures laptop loss on the original blocks even when independent gating discards the bass", () => {
+    const x = tones([[-20, 6]], 100);
+    x.set(tones([[-20, 2]], 1000));
+    const m = meter(stereo(x), SR);
+    const filtered = windows(segments(stereo(x), SR, laptop(SR)), 4);
+    expect(integrated(filtered)).toBeGreaterThan(m.integrated);
+    // All original blocks pass, so the matched laptop value is the full filtered mean.
+    const expected = -0.691 + 10 * Math.log10(filtered.reduce((sum, v) => sum + v, 0) / filtered.length);
+    expect(m.laptop).toBeCloseTo(expected, 8);
+    expect(m.integrated - m.laptop).toBeGreaterThan(3);
+  });
+
   it("the laptop view drops the low end but leaves the mids", () => {
     const mid = meter(stereo(tones([[-20, 5]], 1000)), SR), low = meter(stereo(tones([[-20, 5]], 100)), SR);
     expect(Math.abs(mid.laptop - mid.integrated)).toBeLessThan(0.3);
@@ -451,6 +483,33 @@ describe("offline mix gate: v3 extended meters", () => {
     expect(sirenScan([sine(100, 3, -12)], SR).count).toBe(0);
   });
 
+  it("applies the −60 dBFS bin power floor to sirens and decay tails", () => {
+    // At a bin centre, a Hann-windowed sine puts one third of peak amplitude squared in that bin.
+    expect(sirenScan(stereo(sine(937.5, 3, -55)), SR).count).toBe(1);
+    expect(sirenScan(stereo(sine(937.5, 3, -56)), SR).count).toBe(0);
+    expect(sirenScan([tones([[-20, 1], [-80, 3]], 937.5)], SR).count).toBe(0);
+  });
+
+  it("measures normalized power, stereo phase, ungated dynamics and active flatness", () => {
+    const bass = tones([[-40, 2], [-16, 2]], 80);
+    const mid = tones([[-40, 2], [-16, 2]], 400);
+    const left = bass.map((v, i) => v + mid[i]), right = bass.map((v, i) => v - mid[i]);
+    const m = perceptualMetrics(left, right, SR);
+    expect(Object.keys(m.bandsDb)).toHaveLength(10);
+    expect(m.bandsDb["60-120"]).toBeCloseTo(-3.01, 1);
+    expect(m.bandsDb["250-500"]).toBeCloseTo(-3.01, 1);
+    expect(m.stereoBands["20-120"].corr).toBeCloseTo(1, 2);
+    expect(m.stereoBands["250-500"].corr).toBeCloseTo(-1, 2);
+    expect(m.p10).toBeCloseTo(-40, 2);
+    expect(m.p90).toBeCloseTo(-16, 2);
+    expect(m.p90MinusP10).toBeCloseTo(24, 2);
+    expect(m.fracBelowP90_20).toBeCloseTo(17 / 37, 5);
+    expect(m.attackRiseP99Db).toBeGreaterThan(15);
+    expect(m.activeFlatness).toBeLessThan(0.001);
+    const silence = new Float32Array(SR);
+    expect(perceptualMetrics(silence, silence, SR).activeFlatness).toBeNull();
+  });
+
   it("sirenScan tracks gliding tones and wailing frequency modulation across frames", () => {
     const partialSamples = Math.round(SR * 3);
     const glide = new Float32Array(partialSamples);
@@ -490,6 +549,7 @@ describe("offline mix gate: v3 extended meters", () => {
     expect(mf.chroma12).toHaveLength(12);
     expect(Math.max(...mf.chroma12)).toBeGreaterThan(0.8);
     expect(mf.sirenCount).toBe(1);
+    expect(mf.perceptual.p50).toBeCloseTo(-26.01, 2);
   });
 });
 
@@ -610,7 +670,7 @@ describe("offline mix gate: staged mix targets", () => {
   });
 
   it("defaults to p3-full, requires the full scene set including the Phase 3 scenes, and rejects legacy", () => {
-    expect(Object.keys(STAGE_REQUIRED_SCENES)).toEqual(["p1-ambience", "p2-music", "p3-full"]);
+    expect(Object.keys(STAGE_REQUIRED_SCENES)).toEqual(["p1-ambience", "p2-music", "p3-full", "p4-garden"]);
     expect(STAGE_REQUIRED_SCENES["p3-full"]).toEqual([
       "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
       "breath-12", "breath-4", "breath-2.5", "breath-1.2", "music-alone", "music-on", "storm-music",
@@ -746,8 +806,8 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("calm", { flatness: null }, "calm-flatness-mix")).toBe(false);
     expect(check("music-alone", { chromaInScale: 0.5 }, "chroma-in-scale")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 1, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
-    expect(check("music-on", { stemSnr: { integratedDiff: 13, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(true);
-    expect(check("music-on", { stemSnr: { integratedDiff: 14, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
+    expect(check("music-on", { stemSnr: { integratedDiff: 9, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(true);
+    expect(check("music-on", { stemSnr: { integratedDiff: 13, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
     expect(check("music-on", { stemSnr: null }, "music-ambience-integrated")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 5, activeDiff: 2, activeShare: 0.8 } }, "music-ambience-active-lu")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.2 } }, "music-ambience-active-share")).toBe(false);
@@ -766,8 +826,8 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("music-on", { limiterMode: "native" }, "music-on-limiter-mode")).toBe(false);
     expect(check("calm", { stereo: { sm: -4, corr: 0.1 } }, "calm-stereo-corr")).toBe(false);
     expect(check("music-on", { lra: 12 }, "program-lra")).toBe(true);
-    expect(check("music-on", { lra: 17 }, "program-lra")).toBe(true);
-    expect(check("music-on", { lra: 18 }, "program-lra")).toBe(false);
+    expect(check("music-on", { lra: 14 }, "program-lra")).toBe(true);
+    expect(check("music-on", { lra: 17 }, "program-lra")).toBe(false);
     expect(mixTargets({ ...p1Scenes(), calm: goodRow({ integrated: -33, lra: 10 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "program-lra")?.pass).toBe(true);
     expect(mixTargets({ ...p1Scenes(), calm: goodRow({ integrated: -33, lra: 11 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "program-lra")?.pass).toBe(false);
     expect(check("first10s", { firstOnsetSec: 5 }, "arrival-onset")).toBe(false);
@@ -791,6 +851,55 @@ describe("offline mix gate: staged mix targets", () => {
     const fullMissing = mixTargets({ calm: goodRow() }, { stage: "p3-full" });
     expect(fullMissing.find((t) => t.id === "stroll-garden-missing")?.pass).toBe(false);
     expect(fullMissing.find((t) => t.id === "overview-missing")?.pass).toBe(false);
+  });
+
+  it("rejects the p3 waiver and checks both mono level and fold loss in p3 and p4", () => {
+    const scenes = p2Scenes();
+    scenes["music-on"] = { ...scenes["music-on"], lra: 17, stemSnr: { integratedDiff: 13, activeShare: 1 } };
+    const targets = mixTargets(scenes);
+    for (const id of ["program-lra", "music-ambience-integrated"]) expect(targets.find((t) => t.id === id)?.pass).toBe(false);
+    for (const stage of ["p3-full", "p4-garden"] as const) {
+      const check = (loss: number, level: number, id: string) =>
+        mixTargets({ "music-on": goodRow({ integrated: level, monoFoldLoss: loss }) }, { stage }).find((t) => t.id === id)?.pass;
+      expect(check(3.5, -23, "music-on-mono-fold-loss")).toBe(true);
+      expect(check(3.501, -23, "music-on-mono-fold-loss")).toBe(false);
+      expect(check(3.5, -36.5, "music-on-mono-audible")).toBe(false);
+      expect(check(3.5, -36.49, "music-on-mono-audible")).toBe(true);
+    }
+  });
+
+  it("p4-garden rejects mono octaves, missing air, silent music and cloned garden/night ambience", () => {
+    const scenes = p2Scenes();
+    const stereoBands = (corr: number) => Object.fromEntries(["20-120", "250-500", "500-1k", "1k-2k", "2k-4k"]
+      .map((band) => [band, { corr: band === "20-120" ? 1 : corr, sm: null }]));
+    scenes.calm = goodRow({ integrated: -39, perceptual: { bandsDb: { "60-120": -12, "2k-4k": -23 } } });
+    scenes.storm = goodRow({ integrated: -31 });
+    scenes["music-on"] = {
+      ...scenes["music-on"], integrated: -20, stems: { music: -21, air: -30 },
+      perceptual: { stereoBands: stereoBands(0.4), p90MinusP10: 6 },
+    };
+    scenes["music-alone"] = goodRow({
+      integrated: -21, flatness: 0.1, perceptual: { bandsDb: { "60-120": -12, "120-250": -10 }, activeFlatness: 0.01, fracBelowP90_20: 0.05, attackRiseP99Db: 3.2 },
+    });
+    scenes["first10s-with-music"] = goodRow({ phrases: [3.5], stems: { music: -27 }, ambienceSirenCount: 0 });
+    scenes["stroll-garden"] = goodRow({ integrated: -39, perceptual: { bandsDb: { "60-120": -15, "2k-4k": -20 } } });
+    scenes["night-summer"] = goodRow({ integrated: -41.5 });
+    const failures = () => mixTargets(scenes, { stage: "p4-garden", requiredScenes: Object.keys(scenes) })
+      .filter((t) => t.pass === false).map((t) => t.id);
+    expect(failures()).toEqual([]);
+    scenes["music-on"] = {
+      ...scenes["music-on"], stems: { music: -21, air: null },
+      perceptual: { stereoBands: stereoBands(1), p90MinusP10: 6 },
+    };
+    scenes["music-alone"] = { ...scenes["music-alone"], integrated: null, truePeak: null };
+    scenes["stroll-garden"] = scenes.calm;
+    scenes["night-summer"] = scenes.calm;
+    scenes["first10s-with-music"] = { ...scenes["first10s-with-music"], phrases: [3.501], stems: { music: -50 } };
+    expect(failures()).toEqual(expect.arrayContaining([
+      "music-on-corr-250-500", "music-on-corr-500-1k", "music-on-corr-1k-2k", "music-on-corr-2k-4k",
+      "music-on-air-minus-music", "music-alone-audible", "stroll-garden-differs-from-calm", "night-summer-differs-from-calm",
+      "arrival-music-audible", "arrival-first-phrase",
+    ]));
   });
 
   it("requires storm-music in p2-music and p3-full and gates its music stem > −50 LUFS", () => {
@@ -829,8 +938,8 @@ describe("offline mix gate: staged mix targets", () => {
       .toMatchObject({ value: 0.7, pass: false });
     expect(withStem({ integratedDiff: 2.96, activeDiff: 5, activeShare: 0.8 }).find((t) => t.id === "music-ambience-integrated"))
       .toMatchObject({ value: 3, pass: false });
-    expect(withStem({ integratedDiff: 13.04, activeDiff: 5, activeShare: 0.8 }).find((t) => t.id === "music-ambience-integrated"))
-      .toMatchObject({ value: 13, pass: false });
+    expect(withStem({ integratedDiff: 9.04, activeDiff: 5, activeShare: 0.8 }).find((t) => t.id === "music-ambience-integrated"))
+      .toMatchObject({ value: 9, pass: false });
     const exact = withStem({ integratedDiff: 5, activeDiff: 4, activeShare: 0.7 });
     expect(exact.find((t) => t.id === "music-ambience-active-lu")?.pass).toBe(true);
     expect(exact.find((t) => t.id === "music-ambience-active-share")?.pass).toBe(true);
@@ -1130,5 +1239,9 @@ describe("offline mix gate: review renderer", () => {
     }
     const spec = renderSpectrogramPng(miniReport, wav);
     expect(spec.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    const panels = ["music-on", "calm", "stroll-garden", "night-summer"].map((name) => ({ name, buffer: wav }));
+    const multi = renderSpectrogramPng(miniReport, panels);
+    expect(multi.readUInt32BE(20)).toBe(4 * spec.readUInt32BE(20));
+    expect(renderSpectrogramPng(miniReport, panels.reverse()).equals(multi)).toBe(false);
   });
 });

@@ -91,6 +91,10 @@ const day = (snap: SnapshotName, level: number, step: number, showers = true) =>
 const beam: Breath = beamFor("heart");
 const silent = (snap: SnapshotName = "heart") => () => ({ ...snapshot(snap).inputs, seaAvailable: true, dewsKnown: true, psiLit: true, stale: false });
 
+const summer = (snap: SnapshotName, hour: number, night: number) => (t: number): Partial<AmbienceInputs> => ({
+  ...day(snap, 0, 0)(t), spring: 0, summer: 1, autumn: 0, winter: 0, hour, clock: hour, night,
+});
+
 export const SCENES: Record<string, Scene> = {
   first10s: { seconds: 10, stepped: true, inputs: day("heart", 0, 0), breath: beam, log: true },
   calm: { seconds: 40, stepped: true, inputs: day("heart", 0, 0), breath: beam },
@@ -180,6 +184,10 @@ export const SCENES: Record<string, Scene> = {
       },
     }],
   },
+  "first10s-with-music": { seconds: 10, stepped: true, inputs: day("heart", 0, 0), breath: beam, music: true, log: true },
+  "garden-summer": { seconds: 40, stepped: true, inputs: summer("stroll-garden", 5.75, 0.25), breath: beamFor("stroll-garden"), music: false },
+  // Seed 150 schedules the first nightjar near 49 s. Keep twilight cicadas active too.
+  "night-summer": { seconds: 60, stepped: true, inputs: summer("heart", 19.25, 0.9), breath: beam, music: false },
 };
 
 /** Lightning as the weather's Lightning draws it at that DEWS level: Poisson-ish, never closer than 3.5 s. */
@@ -488,6 +496,7 @@ export interface SceneMetrics {
   length: number;
   limiterMode: LimiterMode;
   meter: {
+    perceptual: MeterFull["perceptual"];
     integrated: number | null; laptop: number | null;
     momentaryMax: number | null; shortTermMax: number | null; shortTermMin: number | null; lra: number | null;
     samplePeak: number | null; truePeak: number | null;
@@ -518,6 +527,7 @@ export interface SceneMetrics {
 
 function cleanMeter(m: MeterFull): SceneMetrics["meter"] {
   return {
+    perceptual: m.perceptual,
     integrated: fin(m.integrated), laptop: fin(m.laptop),
     momentaryMax: fin(m.momentaryMax), shortTermMax: fin(m.shortTermMax), shortTermMin: fin(m.shortTermMin), lra: fin(m.lra),
     samplePeak: fin(m.samplePeak), truePeak: fin(m.truePeak),

@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { gzipSync, brotliCompressSync } from "node:zlib";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const isAudio = (url) => url.startsWith("/harbour/audio/") || /\.(?:mp3|ogg|opus|m4a|webm)$/i.test(url);
 const textFile = /\.(?:js|css|json|html|svg|webmanifest)$/;
 async function exists(path) {
   try { return (await stat(path)).isFile(); } catch { return false; }
@@ -16,7 +17,7 @@ function localUrl(value, base = "/") {
   return decodeURIComponent(url.pathname);
 }
 function attrs(tag) {
-  return Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3]]));
+  return Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3] ?? m[4]]));
 }
 async function walk(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -47,6 +48,10 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   let registry = { urls: {}, models: {} };
   if (await exists(resolve(dist, "asset-registry.json"))) registry = JSON.parse(await readFile(resolve(dist, "asset-registry.json"), "utf8"));
   const dependencies = new Map(), preloads = [], preloadAudit = [];
+  const audioAliases = new Set(Object.entries(registry.urls).filter(([url]) => isAudio(url)).map(([, url]) => url));
+  const checkStartup = (url, reason) => {
+    if (isAudio(url) || audioAliases.has(url)) throw new Error(`First-frame audio forbidden (${reason}): ${url}`);
+  };
   const locate = async (url) => {
     for (const base of [dist, publicDir]) {
       const file = resolve(base, `.${url}`);
@@ -57,7 +62,9 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   };
   const add = (url, category, reason, ledger = "base") => {
     url = localUrl(url);
-    url = registry.models[url]?.url ?? registry.urls[url] ?? url;
+    const mapped = registry.models[url]?.url ?? registry.urls[url];
+    checkStartup(url, reason);
+    if (mapped) { checkStartup(mapped, reason); url = mapped; }
     const existing = dependencies.get(url);
     if (existing) { existing.reasons.push(reason); return; }
     dependencies.set(url, { url, category, ledger, reasons: [reason] });
@@ -82,6 +89,9 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
       note: a["data-pv-preload"] ? "Activated by bootstrap after screen AND viewport admission"
         : a.media ? "Viewport media predicate only; physical-screen gate must be audited separately" : "Unconditional hint",
     });
+    if (rel === "preload" && a.imagesrcset) {
+      for (const item of a.imagesrcset.split(",")) checkStartup(localUrl(item.trim().split(/\s+/)[0]), "responsive preload");
+    }
     if (rel === "modulepreload" || (a.type === "module" && a.src)) add(a.href ?? a.src, "javascript", "entry/modulepreload");
     if (rel === "stylesheet") add(a.href, "shell", "stylesheet");
     if (rel === "preload") {
@@ -139,13 +149,19 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
     }
   }
   // Fleet slot metadata is awaited, unlike the large emblem image and deferred crests/lettering.
-  const emblemMap = (await walk(resolve(publicDir, "harbour"))).find((file) => /(?:^|\/)emblems(?:[.-][^/]*)?\.json$/.test(file));
+  const harbourFiles = await walk(resolve(publicDir, "harbour"));
+  const emblemMap = harbourFiles.find((file) => /(?:^|\/)emblems(?:[.-][^/]*)?\.json$/.test(file));
   if (!emblemMap) throw new Error("Missing fleet emblem metadata");
   add("/" + relative(publicDir, emblemMap).split(sep).join("/"), "metadata", "fleet emblem slots", "fleet");
   const legacyUrls = new Set(dependencies.keys());
   // Deferred full-hull packs belong to the complete fleet ledger, not the first-frame frontier.
   for (const [url, entry] of deferredPacks) add(url, "geometry", entry.reason, "fleet");
   const emitted = new Set((await walk(dist)).map((file) => "/" + relative(dist, file).split(sep).join("/")));
+  // Include public audio even for builds that serve it separately from dist.
+  for (const file of harbourFiles) {
+    const url = "/" + relative(publicDir, file).split(sep).join("/");
+    if (isAudio(url)) emitted.add(url);
+  }
   const visited = new Set();
   for (const dependency of dependencies.values()) {
     if (visited.has(dependency.url) || !/\.(?:js|css|html)$/.test(dependency.url)) continue;
@@ -167,8 +183,8 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   }
   files.sort((a, b) => a.url.localeCompare(b.url));
   const media = [];
-  for (const file of await walk(resolve(publicDir, "harbour"))) {
-    if (!/\.(?:glb(?:\.(?:gz|br))?|webp|avif|png|jpe?g|ktx2|bin|bvh|pack)$/.test(file)) continue;
+  for (const file of harbourFiles) {
+    if (!/\.(?:glb(?:\.(?:gz|br))?|webp|avif|png|jpe?g|ktx2|bin|bvh|pack|mp3|ogg|opus|m4a|webm)$/i.test(file)) continue;
     media.push({ url: "/" + relative(publicDir, file).split(sep).join("/"), storedBytes: (await stat(file)).size });
   }
   media.sort((a, b) => a.url.localeCompare(b.url));
@@ -182,12 +198,22 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
   const legacyTotals = { firstFrameStoredBytes: sums(legacy, "storedBytes"), firstFrameGzipBodyBytes: sums(legacy, "gzipBodyBytes"), firstFrameBrotliBodyBytes: sums(legacy, "brotliBodyBytes"), harbourMediaStoredBytes: totals.harbourMediaStoredBytes };
   const legacyCategories = Object.fromEntries([...new Set(legacy.map((file) => file.category))].map((category) => [category,
     sums(legacy.filter((file) => file.category === category), "gzipBodyBytes")]));
-  const decorative = media.filter((item) => !dependencies.has(registry.models[item.url]?.url ?? registry.urls[item.url] ?? item.url))
+  const deferred = media.filter((item) => !dependencies.has(registry.models[item.url]?.url ?? registry.urls[item.url] ?? item.url))
     .map((item) => ({ ...item, gzipBodyBytes: item.storedBytes, brotliBodyBytes: item.storedBytes }));
-  const ledgers = { base: ledger(files.filter((file) => file.ledger === "base")), fleet: ledger(files.filter((file) => file.ledger === "fleet")), decorative: ledger(decorative) };
-  return { schemaVersion: 2, legacyTotals, legacyCategories, ledgers, dist, publicDir, totals, categories, files, media, preloads, preloadAudit,
+  const ledgers = {
+    base: ledger(files.filter((file) => file.ledger === "base")),
+    fleet: ledger(files.filter((file) => file.ledger === "fleet")),
+    decorative: ledger(deferred.filter((file) => !isAudio(file.url))),
+    lazyAudio: ledger(deferred.filter((file) => isAudio(file.url))),
+  };
+  const audio = {
+    firstFramePreloads: preloadAudit.filter((hint) => hint.href && isAudio(localUrl(hint.href))).length,
+    firstFrameStoredBytes: sums(files.filter((file) => isAudio(file.url)), "storedBytes"),
+  };
+  return { schemaVersion: 2, legacyTotals, legacyCategories, ledgers, audio, dist, publicDir, totals, categories, files, media, preloads, preloadAudit,
     notes: ["Static immutable dependency ledger, not completed-before-frame network bytes. Includes shell/poster/font lead; includes emitted worker/seed/CSS/font dependencies; excludes live API payloads. Decorative media inventory is separate and may contain alternate transports.",
       "gzip/Brotli body estimates compress text only; binary transport bytes follow manifest URLs. No HTTP headers, latency, partial-response timing or CDN negotiation is modeled.",
+      "Lazy audio is a separate post-click inventory. Any audio preload or startup dependency fails collection.",
       "Media inventory includes decoded source GLBs and encoded siblings, including deferred assets; it is stored bytes, not startup traffic."] };
 }
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -211,6 +237,7 @@ if (isMain) {
       for (const check of checks) check.pass = Number.isFinite(check.bytes) && Number.isFinite(check.max) && check.bytes <= check.max;
       const failed = checks.filter((check) => !check.pass);
       ledger.checks = checks; ledger.status = failed.length ? "FAIL" : "PASS";
+      console.log(`First-frame audio: ${ledger.audio.firstFramePreloads} preloads, ${ledger.audio.firstFrameStoredBytes} B`);
       for (const [name, bytes] of Object.entries(ledger.legacyTotals)) console.log(`${name}: ${bytes.toLocaleString("en-US")} B (budget ${budgets.totals[name]?.toLocaleString("en-US")} B)`);
       for (const [name, { storedBytes, gzipBodyBytes }] of Object.entries(ledger.ledgers)) console.log(`complete ${name} ledger (reported, not budgeted): ${storedBytes.toLocaleString("en-US")} B stored, ${gzipBodyBytes.toLocaleString("en-US")} B gzip`);
       for (const check of failed) console.error(`OVER BUDGET: ${check.name}: ${check.bytes} B > ${check.max ?? "no baseline"}`);
