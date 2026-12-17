@@ -1,6 +1,6 @@
 # PharosVille Runtime and Analytical Contracts
 
-Last updated: 2026-12-12
+Last updated: 2026-12-17
 
 This file owns runtime, truth, access and resource limits for The Harbour.
 [The art brief](./ART_DIRECTION.md) records the visual language, fixed views
@@ -84,6 +84,52 @@ and criteria for reviewing each change. Change a contract only with explicit int
   labels. Settled-pixel equivalence does not approve its arrival timing; both
   approved trials still need the operator's normal-motion filmstrip acceptance.
   See `src/harbour/app/README.md` and `TESTING.md`.
+
+## Sound and reduced motion
+
+Sound is opt-in and pure procedural (0 KB external audio files), with no
+speaker until a user gesture. Coverage: `src/harbour/audio/controller.test.ts`,
+`src/harbour/audio/music.test.ts`, `src/harbour/audio/mix-report.test.ts`,
+`src/harbour/audio/legend-contract.test.ts`.
+
+- **Modes and emergency mute.** `SoundController` has four modes — Off,
+  Harbour & Music, Music only and Ambience only — stored in `harbour.sound.v2`
+  with lossless migration from the legacy `harbour.sound` keys. A fresh
+  visitor's first click (or `M`) starts Harbour & Music immediately; an active
+  returning visitor who chose ambience only keeps Ambience only. The primary
+  speaker button and `M` always mute while playing, even when `musicFailed`
+  (retry stays in the popover).
+- **One dimension per signal.** Scale/mode and tempo are decorative
+  diurnal/seasonal only. PSI drives the truth-gated Pharos breath, PSI-gated
+  lantern fire and calm BEDROCK/STEADY phrasal alignment (never tempo lock).
+  Off-peg sea state drives sculpted surf and shoals wash only. DEWS stress
+  drives weather beds and solemn musical weight/density (never a hard mute),
+  with One Third on recovery. Stale/unavailable drives the sumi veil, `D2+A2`
+  foghorn and *Kentō*; missing data is never calm. Mint/Burn ripples follow
+  displayed plot-gated `workLevels` and stop when banked. Selecting a vessel
+  adds the soft *sawari* overtone only when `activeDepeg` is true and the peg
+  reading is current; hover brushes stay unpitched. Every data-coupled cue id
+  maps to its *By ear* clause in `src/harbour/audio/legend.ts`
+  (`DATA_CUE_CLAUSES`), enforced by its contract test.
+- **Lattice and palette.** The everyday score is a zero-`F`/`F♯` 3-limit
+  lattice rooted at `D3 = 146.83 Hz` (4 modes × 2 admissible finals, no root
+  transposition; Hirajoshi and Iwato banned). Nature and fauna use a grounded
+  maritime-garden palette only (sculpted sea, two inland jade waterfalls,
+  koi-lagoon water-harp, pine wind, restrained daytime gulls/plovers, twilight
+  cicadas, rain and thunder); unanchored literal soundmarks (*shishi-odoshi*,
+  *fūrin*, *uguisu*) are cut. The single `F♯6` (`1468.3 Hz`, just 5:4) One
+  Third fires once on the `weather.state.recovery` latch (never page load, day
+  or night) and is disclosed in *By ear* as stress easing, not depeg
+  resolution.
+- **Titans.** All 10 live Titans (`Object.keys(TITANS)`, superseding D-5) sound
+  the docking conch (`A3→D4` scoop, ≤ 1.2 s, ≥ 70% wet) under one 180 s
+  governor cap, silenced when `fog ≥ 0.35` so the stale foghorn stays
+  unambiguous.
+- **Reduced motion.** Pharos beam breaths and cadence alignment are silent/off;
+  passing hulls, front thunder, staged moments and the camera-glide breath are
+  silent; *Kentō* stays static at `0¢` with no lock-back *baren*; Lamp-Wave
+  collapses its D–G–A punctuation and arrival cascade to a single `D–A` dyad;
+  Layer C drops emit single notes instead of bursts.
 
 
 ## Standalone API representation
