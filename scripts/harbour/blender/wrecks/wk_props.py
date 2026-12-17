@@ -66,6 +66,63 @@ def info(root, parts):
     return root, dict(tris=t)
 
 
+# ------------------------------------------------------------------ memorial stonework + hewn timber (P4-07)
+# Silvered, never warm: every pigment here keeps HSL S <= 0.44 (One Warm-Hue rule) and far from the alarm scarlet.
+STONE = {'river': lin('#9D988D'), 'river_pale': lin('#BBB5A8'), 'river_dark': lin('#7D786F'), 'cap': lin('#CCC6B7'),
+         'lime': lin('#C9C0AC'), 'lime_shade': lin('#AAA190')}
+STAIN = lin('#6E5646')          # a nail's iron stain (the rust streak, desaturated into the One Warm-Hue rule)
+BELL_BRONZE = lin('#8A6B3F')    # old bronze (S 0.37): weathered toward verdigris, never a hot copper
+
+
+def slab(mb, c, rx, ry, h, rng, col, n=6, bevel=0.4, rot=None, pat=PT['rock'], top=None):
+    """A flat river stone / cairn course: an irregular n-gon prism with a bevelled top (no underside, it sits on
+    something). Returns the z of its top. Unweathered (wk 0): the stone carries its own light-and-shade."""
+    c = Vector(c)
+    rot = rng.uniform(0, 6.28) if rot is None else rot
+    js = [rng.uniform(0.86, 1.1) for _ in range(n)]
+
+    def ring(f, z):
+        return [mb.vert(c + Vector((math.cos(rot + 2 * math.pi * k / n) * rx * f * js[k],
+                                    math.sin(rot + 2 * math.pi * k / n) * ry * f * js[k], z))) for k in range(n)]
+    r0, r1, r2 = ring(1.0, -0.02), ring(1.0, h * (1 - bevel)), ring(1 - bevel * 0.55, h)
+    s0 = len(mb.f)
+    side, crown = mul(col, 0.86), top or mix(col, STONE['cap'], 0.35)
+    for a, b, cc in ((r0, r1, side), (r1, r2, col)):
+        for k in range(n):
+            k2 = (k + 1) % n
+            mb.face((a[k], a[k2], b[k2], b[k]), cc, pat, jitter=0.05)
+    mb.face(r2, crown, pat, jitter=0.04)
+    tag(mb, s0, wk=0.0)
+    return c.z + h
+
+
+def pebble_cairn(mb, c, rng, sizes, n=5):
+    """A stacked memorial cairn: flat beach pebbles balanced one on another, each a little smaller and off-centre."""
+    c = Vector(c)
+    z = c.z
+    cols = (STONE['river_dark'], STONE['river'], STONE['river_pale'], STONE['cap'])
+    for k, (r, h) in enumerate(sizes):
+        off = Vector((rng.uniform(-0.25, 0.25) * r, rng.uniform(-0.25, 0.25) * r, 0))
+        z = slab(mb, Vector((c.x, c.y, z)) + off, r, r * rng.uniform(0.75, 0.9), h, rng, cols[min(k, 3)], n=n, bevel=0.45) - 0.01
+
+
+def hewn(mb, a, b, r, col, pat=PT['boards']):
+    """A squared, adze-hewn timber a->b (4 flat faces, crisp edges) of half-side ~0.7 r."""
+    rod(mb, a, b, r, col, 4, pat=pat, smooth=False, twist=math.pi / 4)
+
+
+def rib_arc(mb, c, R, a0, a1, y, r, col, rng, n=4, broken=False):
+    """An old ship's frame rib lying in the plane y = const: an arc about c (x, z) of radius R from angle a0 to a1
+    (degrees, 180 = -x), squared and slightly tapering; a broken rib ends in splinters."""
+    pts = [Vector((c[0] + R * math.cos(math.radians(a0 + (a1 - a0) * k / n)), y + rng.uniform(-0.03, 0.03),
+                   c[1] + R * math.sin(math.radians(a0 + (a1 - a0) * k / n)))) for k in range(n + 1)]
+    for k, (p, q) in enumerate(zip(pts, pts[1:])):
+        rod(mb, p, q, r * (1 - 0.08 * k), col, 4, r2=r * (1 - 0.08 * (k + 1)), pat=PT['boards'], smooth=False, twist=math.pi / 4)
+    if broken:
+        splinters(mb, pts[-1], pts[-1] - pts[-2], r * 0.9, 0.16, PAL['bleach_light'], rng, 3)
+    return pts
+
+
 # ------------------------------------------------------------------ 1. driftwood piles
 def driftwood(coll=None):
     rng = random.Random(1001)
@@ -87,6 +144,13 @@ def driftwood(coll=None):
     sag_line(mb, (-0.5, 0.0, 0.7), (1.2, 2.6, 0.04), 0.1, 0.03, PAL['rope'], n=3, floor=0.03)
     for k in range(3):
         kelp(mb, (rng.uniform(-2, 2), rng.uniform(-2, -1.4), 0), (rng.uniform(-1, 1), -1), rng.uniform(0.8, 1.4), 0.16, rng)
+    # P4-07 (own rng: the shipped logs keep their draws, so the pile's plan bounds hold): the two halves of an old
+    # hull's frame, squared and silvered, arching out of the sand behind the pile and snapped short of meeting, and a
+    # memorial cairn of stacked beach pebbles someone balanced at the pile's seaward end
+    mr = random.Random(2001)
+    rib_arc(mb, (-1.45, -0.25), 1.2, 186, 98, 2.2, 0.1, PAL['bleach_light'], mr, broken=True)
+    rib_arc(mb, (-1.45, -0.25), 1.2, -6, 58, 2.32, 0.09, PAL['drift'], mr, n=3, broken=True)
+    pebble_cairn(mb, (2.72, 1.12, 0.0), mr, ((0.34, 0.13), (0.25, 0.11), (0.18, 0.1), (0.12, 0.09)))
     root = root_of('wreck_cove_driftwood', 'driftwood', coll)
     out(root, mb, coll, 1)
     return info(root, [mb])
@@ -378,6 +442,11 @@ def flotsam(coll=None):
     sag_line(mb, (0.5, -1.1, 0.3), (-0.2, -1.8, 0.03), 0.05, 0.02, PAL['rope'], n=2, floor=0.03)
     for k in range(3):
         kelp(mb, (rng.uniform(-1.5, 1.5), rng.uniform(-1.6, -1.2), 0), (rng.uniform(-1, 1), -1), rng.uniform(0.6, 1.1), 0.14, rng)
+    # P4-07 (own rng: the shipped scatter keeps its draws and plan bounds): a broken hull knee, squared and silvered,
+    # half-sunk in the sand, and a small cairn of stacked pebbles raised among the wreckage
+    mr = random.Random(2012)
+    rib_arc(mb, (-1.15, -0.32), 0.95, 186, 104, 1.22, 0.09, PAL['bleach_light'], mr, n=3, broken=True)
+    pebble_cairn(mb, (-1.86, -1.05, 0.0), mr, ((0.28, 0.12), (0.2, 0.1), (0.14, 0.09), (0.09, 0.08)))
     root = root_of('wreck_cove_flotsam', 'flotsam', coll)
     out(root, mb, coll, 7)
     return info(root, [mb])
@@ -385,38 +454,79 @@ def flotsam(coll=None):
 
 # ------------------------------------------------------------------ 8. the wreck bell
 def wreck_bell(coll=None):
-    """A ship's bell (salvaged, verdigris on bronze) in a driftwood A-frame on the strand; node 'bell' swings
-    about its pivot (local +x of the headstock, glTF +x) - tolled when a coin goes down."""
+    """A ship's bell (salvaged, verdigris on old bronze) hung in a hewn-timber belfry on a stepped limestone plinth
+    (P4-07): squared shear-legs half-lapped into a notched headbeam (wedged), their tips crossing above it, knee
+    braces, and a low pedimented board roof gable-on to the sea (never a lintel over two posts: no torii read); the
+    bell on a timber yoke with iron straps, its gudgeons riding in two iron hangers.
+    Node 'bell' swings about its pivot (local +x of the headstock, glTF +x) - tolled when a coin goes down."""
     rng = random.Random(1013)
+    vr = random.Random(2013)            # the bronze's verdigris (the shipped stones keep rng's draws: KIT_PLAN holds)
     mb, bm = MB(1013), MB(1014)
     Hh = 3.2
+    # the stepped limestone plinth
+    s0 = len(mb.f)
+    box2(mb, -1.25, -0.66, -0.2, 1.25, 0.66, 0.14, STONE['lime_shade'], PT['ashlar'], skip=('-z',))     # KIT_PLAN x edge
+    box2(mb, -0.72, -0.42, 0.14, 0.72, 0.42, 0.28, STONE['lime'], PT['ashlar'], skip=('-z',))
+    tag(mb, s0, wk=0.25)
+    # hewn shear-legs from the lower step, crossing past the apex (their tips stand proud of the headbeam)
+
+    def leg(sx, sy, t):
+        return Vector((sx * (1.0 - 0.15 * t), sy * 0.55 * (1 - t), 0.14 + (Hh - 0.14) * t))
     for sx in (-1, 1):
         for sy in (-1, 1):
-            rod(mb, (sx * 1.0, sy * 0.55, -0.3), (sx * 0.85, 0, Hh), 0.11, PAL['drift'], 5)
-        rod(mb, (sx * 1.0, -0.55, 0.9), (sx * 1.0, 0.55, 0.9), 0.06, PAL['drift'], 4)
-    rod(mb, (-1.15, 0, Hh), (1.15, 0, Hh), 0.13, PAL['drift'], 5, cap=True)
-    box(mb, (0, 0, Hh + 0.24), (2.5, 0.5, 0.06), PAL['roof_tar'], PT['boards'])
-    # bell: lathe profile, pivot at the headstock
+            hewn(mb, leg(sx, sy, 0.0), leg(sx, sy, 1.06), 0.1, PAL['drift'])
+            # knee brace from the headbeam's underside to the leg
+            hewn(mb, Vector((sx * 0.5, sy * 0.05, Hh - 0.1)), leg(sx, sy, 0.8), 0.05, PAL['drift_dark'])
+        # the side rail, bolted across the outer faces of the legs
+        hewn(mb, (sx * 1.075, -0.5, 0.95), (sx * 1.075, 0.5, 0.95), 0.065, PAL['drift'])
+    # the headbeam, cut off flush with the legs; dark oak wedges driven into its half-lap notches front and back
+    box2(mb, -0.97, -0.1, Hh - 0.11, 0.97, 0.1, Hh + 0.11, PAL['timber_grey'], PT['boards'])
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            box(mb, (sx * 0.72, sy * 0.115, Hh), (0.1, 0.03, 0.12), PAL['timber_dark'], PT['boards'], skip=('+y',) if sy < 0 else ('-y',))
+        # iron hanger strap under the beam: the bell's gudgeon rides in it
+        box2(mb, sx * 0.355 - 0.02, -0.03, Hh - 0.24, sx * 0.355 + 0.02, 0.03, Hh - 0.11, PAL['iron'], PT['metal'])
+    # a low pedimented roof, gable-on to the sea: two tarred boards pitched across the beam, the pediments boarded
+    ridge, run, rise, half = Vector((0, 0, Hh + 0.52)), 1.18, 0.36, 0.34
+    for sx in (-1, 1):
+        d = Vector((sx * run, 0, -rise))
+        ax0 = d.normalized()
+        box(mb, ridge + d * 0.5, (d.length + 0.03, 2 * half, 0.045), PAL['roof_tar'], PT['boards'], axes=(ax0, Y, ax0.cross(Y)))
+    for yy in (-half + 0.03, half - 0.03):
+        tri = [mb.vert(Vector((x, yy, z))) for x, z in ((-run + 0.12, Hh + 0.2), (run - 0.12, Hh + 0.2), (0, Hh + 0.49))]
+        mb.face(tri, PAL['timber_grey'], PT['boards'])
+        mb.face(tri[::-1], PAL['timber_grey'], PT['boards'])
+    # the bell: lathe profile with a thickened sound-bow and lip, pivot at the headstock
     piv = Vector((0, 0, Hh - 0.2))
-    prof = [(0.06, 0.0), (0.2, -0.05), (0.24, -0.25), (0.28, -0.5), (0.4, -0.66), (0.37, -0.7)]
+    prof = [(0.06, 0.0), (0.16, -0.025), (0.21, -0.09), (0.225, -0.25), (0.26, -0.45), (0.31, -0.57), (0.39, -0.65),
+            (0.41, -0.7), (0.35, -0.71)]
     segs = 10
     rows = [[bm.vert(piv + Vector((math.cos(2 * math.pi * k / segs) * r, math.sin(2 * math.pi * k / segs) * r, z))) for k in range(segs)] for r, z in prof]
-    for r0, r1 in zip(rows, rows[1:]):
+    for b, (r0, r1) in enumerate(zip(rows, rows[1:])):
+        col = mul(BELL_BRONZE, 1.12) if b == 5 else mul(BELL_BRONZE, 0.8) if b == 7 else BELL_BRONZE   # bright sound-bow, dark lip
         for k in range(segs):
             k2 = (k + 1) % segs
-            bm.face((r0[k2], r0[k], r1[k], r1[k2]), PAL['bronze'] if 'bronze' in PAL else PAL['brass'], PT['metal'], smooth=True)
+            bm.face((r0[k2], r0[k], r1[k], r1[k2]), col, PT['metal'], smooth=True)
     bm.face(rows[0], PAL['brass'], PT['metal'])
     for f in bm.f:
-        f['col'] = mix(f['col'], PAL['verdigris'], 0.35 * rng.random())
-        f['wk'] = 0.0
-    box(bm, piv + Vector((0, 0, 0.06)), (0.3, 0.14, 0.14), PAL['iron'], PT['metal'])
+        f['col'] = mix(f['col'], PAL['verdigris'], 0.35 * vr.random())
+    for _ in range(51):                 # the v1 bell's 51 verdigris draws: the stones below lie where they always lay
+        rng.random()
+    # the yoke: a timber headstock, two iron straps over it onto the crown, gudgeon pins at its ends
+    box(bm, piv + Vector((0, 0, 0.035)), (0.62, 0.17, 0.1), PAL['timber_dark'], PT['boards'])
+    for sx in (-1, 1):
+        box(bm, piv + Vector((sx * 0.13, 0, 0.0)), (0.04, 0.2, 0.15), PAL['iron'], PT['metal'])
+        rod(bm, piv + Vector((sx * 0.31, 0, 0.03)), piv + Vector((sx * 0.39, 0, 0.03)), 0.03, PAL['iron'], 4, smooth=False)
     rod(bm, piv + Vector((0, 0, -0.1)), piv + Vector((0.02, 0, -0.62)), 0.03, PAL['iron'], 3)
     rod(bm, piv + Vector((0.02, 0, -0.66)), piv + Vector((0.06, -0.05, -1.9)), 0.03, PAL['rope'], 3)
     tag(bm, 0, wk=0.0)
+    # stones left on the plinth (and the sand) by those who rang her
     for k in range(3):
-        rock(mb, (rng.uniform(-1.3, 1.3), rng.uniform(-0.8, 0.8), 0.0), rng.uniform(0.2, 0.32), rng, segs=5)
+        x, y, r = rng.uniform(-1.3, 1.3), rng.uniform(-0.8, 0.8), rng.uniform(0.2, 0.32)
+        z = 0.28 if abs(x) < 0.72 and abs(y) < 0.42 else 0.14 if abs(x) < 1.16 and abs(y) < 0.66 else 0.0
+        rock(mb, (x, y, z), r, rng, segs=5)
     box(mb, (0, -0.6, 0.55), (0.6, 0.06, 0.3), PAL['board'], PT['boards'])        # a small plaque on a stake
-    rod(mb, (0, -0.58, -0.2), (0, -0.58, 0.45), 0.04, PAL['drift'], 4)
+    rod(mb, (0, -0.58, 0.1), (0, -0.58, 0.45), 0.04, PAL['drift'], 4)
     root = root_of('wreck_cove_bell', 'bell', coll)
     out(root, mb, coll, 8)
     finish(bm, 'bell', 'hb_opaque', root, 8, origin=piv, coll=coll)
@@ -491,9 +601,48 @@ def gull_perches(coll=None):
 
 
 # ------------------------------------------------------------------ 11. standalone epitaph (memorial row)
+def memorial_dress(mb, bc, lc):
+    """The memorial row's post (P4-07), dressed on top of the shared wk_lib.epitaph (the wrecks' own posts stay as
+    they are): a stepped cairn of river stones round its foot and a crisp two-board timber hood over the nameboard.
+    The hood is flush with the board's ends and stops short of the lantern, so the board, its name UVs, the lantern
+    glass and its light keep exactly where they were; every added face is UV-outside (-4, -4)."""
+    mr = random.Random(2005)
+    # the nails' stains, desaturated into the One Warm-Hue rule (the shared post's rust_streak runs hot)
+    rr = PAL['rust']
+    for f in mb.f:
+        c = f['col']
+        k = c[0] / rr[0]
+        if all(abs(c[i] - rr[i] * k) < 1e-5 for i in range(3)):
+            f['col'] = mul(STAIN, k)
+    # a stepped cairn: three courses of flat river stone, the post rising through them, two pebbles left on the steps
+    slab(mb, (0.0, -0.01, 0.0), 0.27, 0.21, 0.11, mr, STONE['river_dark'], n=7, bevel=0.35)
+    slab(mb, (0.015, 0.0, 0.1), 0.2, 0.16, 0.09, mr, STONE['river'], n=7)
+    slab(mb, (0.0, 0.01, 0.18), 0.14, 0.13, 0.08, mr, STONE['river_pale'], n=6)
+    rock(mb, (0.19, -0.15, 0.1), 0.06, mr, squash=0.7, col=STONE['cap'], segs=4)
+    rock(mb, (-0.2, -0.11, 0.1), 0.05, mr, squash=0.7, col=STONE['river_pale'], segs=4)
+    # the hood: two thin boards pitched over the board's top edge, flush with its left end, cut back for the lantern
+    front = next(f for f in mb.f if f.get('uv_in'))
+    cs = [mb.v[i] for i in front['i']]
+    x0, x1 = min(p.x for p in cs), min(max(p.x for p in cs), lc.x - 0.13)
+    zt, yf = max(p.z for p in cs), min(p.y for p in cs)
+    ridge = Vector(((x0 + x1) / 2, yf + 0.07, zt + 0.13))
+    s0 = len(mb.f)
+    ends = []
+    for dy in (-0.145, 0.13):
+        d = Vector((0, dy, -0.09))
+        ax1 = d.normalized()
+        box(mb, ridge + d * 0.5, (x1 - x0, d.length + 0.03, 0.035), PAL['timber_dark'], PT['boards'], axes=(X, ax1, X.cross(ax1)))
+        ends.append(ridge + d)
+    for x in (x0 + 0.01, x1 - 0.01):    # the gable ends, closed (two-sided)
+        tri = [mb.vert(Vector((x, p.y, p.z - 0.02))) for p in (ends[0], ridge, ends[1])]
+        mb.face(tri, PAL['timber_dark'], PT['boards'])
+        mb.face(tri[::-1], PAL['timber_dark'], PT['boards'])
+    tag(mb, s0, wk=0.6, salt=False)
+
+
 def epitaph_post(coll=None):
     root = root_of('wreck_cove_epitaph', 'epitaph', coll)
-    _, t = attach_epitaph(root, (0, 0, 0), 5, coll=coll)
+    _, t = attach_epitaph(root, (0, 0, 0), 5, coll=coll, dress=memorial_dress)
     return root, dict(tris=t)
 
 

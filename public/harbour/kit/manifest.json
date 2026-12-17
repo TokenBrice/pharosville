@@ -8706,7 +8706,7 @@
         "file": "wreck_cove_driftwood.glb",
         "kind": "cove",
         "size_class": "driftwood",
-        "tris": 235,
+        "tris": 401,
         "budget": 600,
         "nodes": [
           {
@@ -8718,14 +8718,14 @@
               0
             ],
             "material": "hb_opaque",
-            "tris": 235
+            "tris": 401
           }
         ],
-        "kb": 8.2,
+        "kb": 11.6,
         "capacity": {
           "full": {
-            "vertices": 463,
-            "indices": 705
+            "vertices": 809,
+            "indices": 1203
           }
         }
       },
@@ -8966,7 +8966,7 @@
         "file": "wreck_cove_flotsam.glb",
         "kind": "cove",
         "size_class": "flotsam",
-        "tris": 384,
+        "tris": 509,
         "budget": 600,
         "nodes": [
           {
@@ -8978,14 +8978,14 @@
               0
             ],
             "material": "hb_opaque",
-            "tris": 384
+            "tris": 509
           }
         ],
-        "kb": 11.5,
+        "kb": 14,
         "capacity": {
           "full": {
-            "vertices": 740,
-            "indices": 1152
+            "vertices": 995,
+            "indices": 1527
           }
         }
       },
@@ -8994,7 +8994,7 @@
         "file": "wreck_cove_bell.glb",
         "kind": "cove",
         "size_class": "bell",
-        "tris": 311,
+        "tris": 529,
         "budget": 600,
         "nodes": [
           {
@@ -9006,7 +9006,7 @@
               0
             ],
             "material": "hb_opaque",
-            "tris": 132,
+            "tris": 232,
             "anim": "swings about its origin (the headstock) around local glTF +x: toll +/-0.5 rad when a coin is wrecked"
           },
           {
@@ -9018,14 +9018,14 @@
               0
             ],
             "material": "hb_opaque",
-            "tris": 179
+            "tris": 297
           }
         ],
-        "kb": 11,
+        "kb": 14.8,
         "capacity": {
           "full": {
-            "vertices": 629,
-            "indices": 933
+            "vertices": 1069,
+            "indices": 1587
           }
         }
       },
@@ -9126,7 +9126,7 @@
         "file": "wreck_cove_epitaph.glb",
         "kind": "cove",
         "size_class": "epitaph",
-        "tris": 157,
+        "tris": 317,
         "budget": 600,
         "nodes": [
           {
@@ -9138,7 +9138,7 @@
               0
             ],
             "material": "hb_opaque",
-            "tris": 145,
+            "tris": 305,
             "uv": "TEXCOORD_0",
             "anim": "driftwood post + nameboard; TEXCOORD_0 [0,1]^2 on the board front = the coin-name region, (-4,-4) elsewhere"
           },
@@ -9166,11 +9166,11 @@
             "anim": "lantern centre: point light / glow sprite"
           }
         ],
-        "kb": 7.7,
+        "kb": 10.9,
         "capacity": {
           "full": {
-            "vertices": 335,
-            "indices": 471
+            "vertices": 657,
+            "indices": 951
           }
         }
       }
