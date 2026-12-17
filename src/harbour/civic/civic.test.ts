@@ -11,6 +11,12 @@ import { Shipyard } from "./shipyard";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
 import { BLOCK_SWAY, blockSway } from "./office-works";
+import layoutJson from "../data/layout.json";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { HarbourLayout } from "../layout/types";
+import { inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
+import { COATS, EMISSIVE, fillStaffage, LANTERNA_HEX, LANTERNA_PEAK, STAFFAGE, STAFFAGE_CAP, staffageStations, type WorkerSlot } from "./workers";
 
 const hour = (mintUsd: number, burnUsd: number, i = 0) => ({ hourTs: i * 3600, netUsd: mintUsd - burnUsd, mintUsd, burnUsd, valuation: "complete" as const });
 const flows = (hourly: ReturnType<typeof hour>[], extra: Partial<{ stale: boolean; available: boolean }> = {}) => ({
@@ -349,5 +355,76 @@ describe("P2-10 office works: the hanging block sways with the treadwheel", () =
     expect(b.z).toBeCloseTo(a.z, 9);
     // slow: under ~0.15 Hz at the wheel's walking pace (0.3 rad/s)
     expect((0.3 * Math.max(BLOCK_SWAY.rate, BLOCK_SWAY.rateCross)) / (2 * Math.PI)).toBeLessThan(0.15);
+  });
+});
+
+describe("P4-08 Mediterranean staffage (petasos, himation, lanterna)", () => {
+  const layout = layoutJson as unknown as HarbourLayout;
+  const kinds = (JSON.parse(readFileSync(resolve(process.cwd(), "public/harbour/civic/manifest.json"), "utf8")) as { kinds: Record<string, { anchors?: Record<string, unknown> }> }).kinds;
+  const plots = (layout as unknown as { civic: Array<{ kind: string; position: number[]; rotationY: number; footprint: [number, number] }> }).civic;
+  const island = (id: string) => layout.islands!.find((i) => i.id === id)!;
+  const inside = (x: number, z: number, poly: ReadonlyArray<readonly number[]>) => {
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, zi] = poly[i], [xj, zj] = poly[j];
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  const slots = (n: number): WorkerSlot[] => Array.from({ length: n }, () => ({ x: 0, y: 0, z: 0, h: 0, gait: 0, hammer: 0, tempo: 1, visible: false }));
+
+  it("dresses every figure in mineral woodblock pigments, never the One Scarlet nor a hot warm hue", () => {
+    expect(COATS).toEqual(["#EFE5CF", "#274159", "#7E8F76", "#C9B79A", "#5F788C", "#8C5A3C"]);
+    // every hex the figure is built from (its geometry, the himation pigments), read from the source itself
+    const hexes = readFileSync(resolve(process.cwd(), "src/harbour/civic/workers.ts"), "utf8").match(/#[0-9a-f]{6}\b/gi)!;
+    expect(hexes.length).toBeGreaterThanOrEqual(15);
+    for (const hex of new Set([...COATS, ...hexes])) {
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+      expect(inWarmHueGuard(hex), hex).toBe(false);
+    }
+  });
+
+  it("keeps the lanterna's glow the contract lamp amber and under the 0.21 bloom floor", () => {
+    expect(LANTERNA_HEX).toBe("#ffe7ab");
+    const c = new THREE.Color(LANTERNA_HEX);
+    expect((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) * LANTERNA_PEAK).toBeLessThanOrEqual(0.21);
+    // the shader's literal is that colour at that gain
+    const [r, g, b, k] = EMISSIVE.match(/\d+\.\d+/g)!.map(Number);
+    for (const [v, w] of [[r, c.r], [g, c.g], [b, c.b]]) expect(v).toBeCloseTo(w, 3);
+    expect(k).toBe(LANTERNA_PEAK);
+  });
+
+  it("caps the visible staffage at 8 / 5 / 2 (High / Medium / Low), a still tableau with no gait or hammer", () => {
+    expect(STAFFAGE_CAP).toEqual({ high: 8, medium: 5, low: 2 });
+    const stations = staffageStations(plots, kinds);
+    expect(stations).toHaveLength(STAFFAGE);
+    for (const [tier, cap] of Object.entries(STAFFAGE_CAP)) {
+      const out = slots(STAFFAGE);
+      fillStaffage(out, stations, cap);
+      expect(out.filter((s) => s.visible).length, tier).toBe(cap);
+      expect(out.every((s) => s.gait === 0 && s.hammer === 0)).toBe(true);
+    }
+    // fewer stations than slots (one dropped off a terrace edge): the spare slots hide
+    const out = slots(STAFFAGE);
+    fillStaffage(out, stations.slice(0, 3), STAFFAGE_CAP.high);
+    expect(out.filter((s) => s.visible).length).toBe(3);
+  });
+
+  it("keeps the Stroll Garden strictly solitary: every figure stands on the Civic Acropolis, every crew far off the garden", () => {
+    const garden = island("stroll-garden"), acropolis = island("civic-acropolis");
+    const outsideGarden = (x: number, z: number) => !inside(x, z, garden.land[0].outer)
+      && (x < garden.bounds.min[0] || x > garden.bounds.max[0] || z < garden.bounds.min[2] || z > garden.bounds.max[2]);
+    for (const [x, , z] of staffageStations(plots, kinds)) {
+      expect(outsideGarden(x, z), `staffage at ${x.toFixed(1)}, ${z.toFixed(1)}`).toBe(true);
+      expect(inside(x, z, acropolis.land[0].outer), `staffage at ${x.toFixed(1)}, ${z.toFixed(1)} on the Acropolis`).toBe(true);
+    }
+    // the working crews: the Mint's loop and the whole Shipyard footprint lie wholly off the garden
+    const mint = plots.find((p) => p.kind === "mint")!, path = kinds.mint.anchors!.worker_path as number[][];
+    const c = Math.cos(mint.rotationY), s = Math.sin(mint.rotationY);
+    for (const [x, , z] of path) expect(outsideGarden(mint.position[0] + x * c + z * s, mint.position[2] - x * s + z * c)).toBe(true);
+    const yard = plots.find((p) => p.kind === "shipyard")!;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      expect(outsideGarden(yard.position[0] + (sx * yard.footprint[0]) / 2, yard.position[2] + (sz * yard.footprint[1]) / 2)).toBe(true);
+    }
   });
 });

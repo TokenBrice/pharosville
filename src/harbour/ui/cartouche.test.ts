@@ -2,12 +2,16 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
-import { ISLAND_LIFT, islandRim, leaderGeometry, marinaShore, placeCartouche, type CartoucheSpot } from "./ChartLabels";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { buildLabels, CrestLozenge, ISLAND_LIFT, islandRim, leaderGeometry, marinaShore, PinDiamond, placeCartouche, type CartoucheSpot } from "./ChartLabels";
+import { isAlarmScarlet } from "../world/woodblock-palette";
+import type { HarbourUIStore } from "./store";
 import { cullLabels, type LabelBox } from "./cull";
 import { money } from "./format";
 import { overlaps } from "./measurements";
 import { chainIslands } from "./places";
-import { shortPort } from "./PortolanStrip";
+import { crestInk, shortPort } from "./PortolanStrip";
 import type { ScreenPoint } from "./services";
 
 const L = layout as unknown as HarbourLayout;
@@ -96,5 +100,43 @@ describe("outer island cartouches: fall back before ever culling", () => {
     }
     // and the cull keeps every one of them (none overlaps another)
     expect(cullLabels(boxes, 6, VP)).toEqual(boxes.map(() => true));
+  });
+});
+
+describe("P4-08 engraved island cartouches: crest ink, pinhead, spoken freshness", () => {
+  const store = { ctx: { services: new Map<string, unknown>([["layout", L]]) } } as unknown as HarbourUIStore;
+  const model = (state: string) => ({
+    harbours: chainIslands(L).map((i, k) => ({ chain: i.chain!, supplyUsd: (k + 1) * 1e9, share: 0.1, visitors: k + 1 })),
+    truth: { stablecoins: { state } }, boats: [],
+  }) as unknown as Parameters<typeof buildLabels>[1];
+
+  it("engraves each island's crest lozenge and pinhead in its scarlet-safe mineral crest ink", () => {
+    for (const isl of chainIslands(L)) {
+      const ink = crestInk(isl.chain!);
+      expect(isAlarmScarlet(ink), isl.chain ?? "").toBe(false);
+      const lozenge = renderToStaticMarkup(createElement(CrestLozenge, { ink }));
+      expect(lozenge).toContain(`fill="${ink}"`);
+      expect(lozenge).toContain('aria-hidden="true"');
+      expect(lozenge).toMatch(/width="7" height="7"/);
+      const pin = renderToStaticMarkup(createElement(PinDiamond, { ink }));
+      expect(pin).toContain(`fill="${ink}"`);
+      expect(pin).toContain('aria-hidden="true"');
+    }
+  });
+
+  it("speaks every island's supply and its freshness, and pins the diamond only on the outer islands' rim leaders", () => {
+    for (const state of ["current", "stale"]) {
+      const islands = buildLabels(store, model(state)).labels.filter((l) => l.kind === "island");
+      expect(islands).toHaveLength(8);
+      for (const l of islands) {
+        const chain = l.hit.id;
+        expect(l.label).toMatch(new RegExp(`^${chain} harbour · \\$[\\d.]+B · \\d+ vessels? · supply ${state}$`));
+        expect(l.crest).toBe(crestInk(chain));
+        expect(!!l.rim?.length).toBe(chain !== "Ethereum");
+      }
+    }
+    // no model yet: the bare harbour name, still crested
+    const bare = buildLabels(store, null).labels.filter((l) => l.kind === "island");
+    expect(bare.every((l) => l.label === `${l.hit.id} harbour` && l.crest === crestInk(l.hit.id))).toBe(true);
   });
 });
