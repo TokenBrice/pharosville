@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { endpointChecks, findFreshnessProblems } from "./smoke-live.mjs";
+import {
+  FRESHNESS_INTERVAL_MULTIPLIER,
+  endpointChecks,
+  findFreshnessProblems,
+  parseProducerIntervalsByKey,
+  reportAvailabilityWarnings,
+  reportFreshness,
+  reportPayloadWarnings,
+} from "./smoke-live.mjs";
 
 const now = Date.UTC(2026, 10, 9, 12) / 1000;
 const depeg = endpointChecks.find(({ path }) => path.startsWith("/api/depeg-events"));
@@ -36,4 +44,181 @@ assert.throws(() => liquidity.validate({ "usdc-circle": { ...row, totalTvlUsd: n
 assert.throws(() => liquidity.validate({ "usdc-circle": { ...row, liquidityEvidenceClass: "healthy" } }));
 assert.throws(() => liquidity.validate({ "usdc-circle": { ...row, methodologyVersion: Array.from({ length: 40_000 }, (_, i) => i.toString(36)).join(",") } }), /30 KB gzip budget/);
 assert.equal(liquidity.validate({}).length, 1);
-console.log("Panel smoke shape and freshness self-check passed");
+
+const freshnessSource = {
+  producerIntervalSec: 900,
+  readUpdatedAt: (json) => json.updatedAt,
+};
+const freshNow = 1_785_060_000;
+
+assert.deepEqual(
+  findFreshnessProblems("/api/chains", { updatedAt: freshNow - 600 }, freshnessSource, freshNow),
+  [],
+);
+assert.deepEqual(
+  findFreshnessProblems("/api/chains", { updatedAt: freshNow - 2700 }, freshnessSource, freshNow),
+  [],
+  "exactly the budget still passes",
+);
+
+const stalePayload = findFreshnessProblems(
+  "/api/chains",
+  { updatedAt: freshNow - 86_400 },
+  freshnessSource,
+  freshNow,
+);
+assert.equal(stalePayload.length, 1);
+assert.equal(stalePayload[0].includes("over the 2700s budget"), true);
+
+assert.equal(
+  findFreshnessProblems("/api/chains", {}, freshnessSource, freshNow)[0].includes("no publication timestamp"),
+  true,
+);
+
+const staleMeta = findFreshnessProblems(
+  "/api/stablecoins",
+  { updatedAt: freshNow - 60, _meta: { status: "stale", ageSeconds: 90_000 } },
+  freshnessSource,
+  freshNow,
+);
+assert.equal(staleMeta.length, 2);
+assert.equal(staleMeta.some((problem) => problem.includes('_meta.status "stale"')), true);
+assert.equal(staleMeta.some((problem) => problem.includes("_meta.ageSeconds 90000")), true);
+
+assert.deepEqual(
+  findFreshnessProblems(
+    "/api/stablecoins",
+    { updatedAt: freshNow - 60, _meta: { status: "degraded", ageSeconds: 60 } },
+    freshnessSource,
+    freshNow,
+  ),
+  [],
+  "degraded within budget is not a canary finding",
+);
+
+assert.equal(FRESHNESS_INTERVAL_MULTIPLIER, 3);
+
+assert.deepEqual(
+  parseProducerIntervalsByKey(
+    [
+      "export const REGISTRY = {",
+      '  alpha: { key: "alpha", queryKey: ["alpha"], producerIntervalSec: CRON_INTERVALS["sync-alpha"] },',
+      '  beta: { key: "beta", queryKey: ["beta"], producerIntervalSec: CRON_INTERVALS["sync-beta"] },',
+      "};",
+    ].join("\n"),
+    { "sync-alpha": 900, "sync-beta": 1800 },
+  ),
+  { alpha: 900, beta: 1800 },
+);
+
+assert.throws(
+  () => parseProducerIntervalsByKey(
+    '  alpha: { producerIntervalSec: CRON_INTERVALS["sync-alpha"] },',
+    {},
+  ),
+  /unknown cron job: sync-alpha/,
+);
+assert.throws(
+  () => parseProducerIntervalsByKey("export const REGISTRY = {};", {}),
+  /Could not parse producer intervals/,
+);
+
+const withGithubActions = (value, run) => {
+  const previous = process.env.GITHUB_ACTIONS;
+  if (value === undefined) delete process.env.GITHUB_ACTIONS;
+  else process.env.GITHUB_ACTIONS = value;
+  try {
+    run();
+  } finally {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  }
+};
+
+const freshnessLog = [];
+assert.equal(reportFreshness([], false, (line) => freshnessLog.push(line)), "fresh");
+assert.deepEqual(freshnessLog, [], "a clean run stays quiet");
+
+withGithubActions(undefined, () => {
+  assert.equal(
+    reportFreshness(["/api/chains is stale"], false, (line) => freshnessLog.push(line)),
+    "1 freshness warning(s)",
+    "warning tier reports without failing",
+  );
+  assert.equal(freshnessLog.some((line) => line.includes("WARNING (1)")), true);
+  assert.equal(freshnessLog.includes("- /api/chains is stale"), true);
+
+  assert.throws(
+    () => reportFreshness(["/api/chains is stale"], true, (line) => freshnessLog.push(line)),
+    /1 stale endpoint\(s\) under --strict-freshness/,
+    "strict tier fails the canary",
+  );
+  assert.equal(freshnessLog.some((line) => line.includes("FAILED (1)")), true);
+});
+
+withGithubActions("true", () => {
+  const annotatedLog = [];
+  reportFreshness(["/api/chains is stale"], false, (line) => annotatedLog.push(line));
+  assert.equal(annotatedLog.includes("::warning::/api/chains is stale"), true);
+  assert.throws(
+    () => reportFreshness(["/api/chains is stale"], true, (line) => annotatedLog.push(line)),
+    /1 stale endpoint\(s\) under --strict-freshness/,
+  );
+  assert.equal(annotatedLog.includes("::error::/api/chains is stale"), true);
+});
+
+const mintBurnCheck = endpointChecks.find((check) => check.path === "/api/mint-burn-flows");
+assert.ok(mintBurnCheck, "the smoke allowlist must still cover /api/mint-burn-flows");
+assert.deepEqual(
+  mintBurnCheck.validate({
+    hourly: [{ hourTs: 1_785_060_000, netFlowUsd: null, mintVolumeUsd: 4, burnVolumeUsd: 0 }],
+    coins: [{ stablecoinId: "usdc-circle", mintVolume24hUsd: 4, burnVolume24hUsd: 0, netFlow24hUsd: null, netFlow7dUsd: 4, coverage: { status: "partial-history" } }],
+    scope: { chainIds: ["1"] },
+  }),
+  [],
+);
+
+const mintBurnWarnings = mintBurnCheck.validate({ hourly: [], coins: [] });
+assert.equal(mintBurnWarnings.length, 2);
+assert.equal(mintBurnWarnings.some((warning) => warning.includes("no coins")), true);
+assert.equal(mintBurnWarnings.some((warning) => warning.includes("scope.chainIds")), true);
+
+assert.throws(() => mintBurnCheck.validate({ coins: [] }), /hourly must be an array/);
+assert.throws(() => mintBurnCheck.validate({ hourly: [] }), /coins must be an array/);
+
+const payloadWarningLog = [];
+assert.equal(reportPayloadWarnings([], false, (line) => payloadWarningLog.push(line)), "payloads clean");
+assert.deepEqual(payloadWarningLog, [], "a clean run stays quiet");
+assert.equal(
+  reportPayloadWarnings(mintBurnWarnings, false, (line) => payloadWarningLog.push(line)),
+  "2 payload warning(s)",
+  "contract-legal findings report without failing",
+);
+assert.equal(payloadWarningLog.some((line) => line.includes("payload WARNING (2)")), true);
+
+assert.throws(
+  () => reportPayloadWarnings(mintBurnWarnings, true, (line) => payloadWarningLog.push(line)),
+  /2 payload warning\(s\) under --strict-freshness/,
+  "the strict flag enforces payload findings too",
+);
+assert.equal(payloadWarningLog.some((line) => line.includes("payload FAILED (2)")), true);
+
+const safetyGradesCheck = endpointChecks.find((check) => check.path === "/api/safety-grades");
+assert.equal(safetyGradesCheck?.warningOnly, true, "safety grades stay probed as warning-tier enrichment");
+assert.equal(
+  endpointChecks.find((check) => check.path === "/api/chains")?.warningOnly,
+  false,
+  "essential feeds remain hard failures",
+);
+const availabilityWarningLog = [];
+assert.equal(
+  reportAvailabilityWarnings(["/api/safety-grades is unavailable"], false, (line) => availabilityWarningLog.push(line)),
+  "1 availability warning(s)",
+);
+assert.equal(availabilityWarningLog.some((line) => line.includes("enrichment availability WARNING (1)")), true);
+assert.throws(
+  () => reportAvailabilityWarnings(["/api/safety-grades is unavailable"], true, (line) => availabilityWarningLog.push(line)),
+  /1 unavailable enrichment feed\(s\) under --strict-freshness/,
+);
+
+console.log("Smoke live shape, freshness and reporting self-checks passed.");

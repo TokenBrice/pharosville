@@ -4,37 +4,18 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompress, brotliDecompressSync, constants } from "node:zlib";
 import sharp from "sharp";
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
+import { glbCapacity } from "./glb-json.mjs";
 import { assertRigAirDrafts } from "./rig-air-draft.mts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const br = (bytes) => brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } });
-/** Exact baked-geometry vertex/index footprint of one GLB (the same per-primitive accessor counts GLTFLoader reads). */
-function glbCapacity(bytes) {
-  if (bytes.length < 20 || bytes.readUInt32LE(0) !== 0x46546c67) throw new Error("Not a GLB");
-  const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString("utf8"));
-  let vertices = 0, indices = 0;
-  const addMesh = (meshIndex) => {
-    for (const primitive of json.meshes?.[meshIndex]?.primitives ?? []) {
-      const position = primitive.attributes?.POSITION;
-      if (position === undefined) continue;
-      vertices += json.accessors[position].count;
-      indices += json.accessors[primitive.indices ?? position].count;
-    }
-  };
-  const walk = (nodeIndex) => {
-    const node = json.nodes?.[nodeIndex];
-    if (!node) return;
-    if (node.mesh !== undefined) addMesh(node.mesh);
-    for (const child of node.children ?? []) walk(child);
-  };
-  for (const nodeIndex of json.scenes?.[json.scene ?? 0]?.nodes ?? []) walk(nodeIndex);
-  return { vertices, indices };
-}
+const brotliCompressAsync = promisify(brotliCompress);
+const br = (bytes) => brotliCompressAsync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } });
 async function walk(dir) {
   return (await Promise.all((await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
     .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
@@ -46,17 +27,21 @@ export async function buildAssetRegistry(output) {
   // hull's real peak (set + furled, full + LOD) and refuse to ship a kit where any rig tops its class's bridge clearance.
   await assertRigAirDrafts(root);
   const registry = { version: 1, release: "", urls: {}, models: {}, preloads: [], files: [] };
-  const emit = async (name, bytes, encoding = null, type = null) => {
+  const writeObject = async (name, bytes, encoding = null, type = null) => {
     const digest = sha(bytes), url = `/harbour/_immutable/${digest.slice(0, 24)}/${name}`;
     const path = resolve(output, `.${url}`);
     await mkdir(dirname(path), { recursive: true }); await writeFile(path, bytes);
-    if (!registry.files.some((f) => f.url === url)) registry.files.push({ url, sha256: digest, bytes: bytes.length, encoding, type });
-    return url;
+    return { url, sha256: digest, bytes: bytes.length, encoding, type };
   };
-  const emitBr = async (name, bytes, type) => {
-    const encoded = br(bytes);
+  const record = (entry) => {
+    if (!registry.files.some((f) => f.url === entry.url)) registry.files.push(entry);
+    return entry.url;
+  };
+  const emit = async (name, bytes, encoding = null, type = null) => record(await writeObject(name, bytes, encoding, type));
+  const writeBrObject = async (name, bytes, type) => {
+    const encoded = await br(bytes);
     if (!brotliDecompressSync(encoded).equals(bytes)) throw new Error(`Brotli roundtrip failed: ${name}`);
-    return emit(name + ".br", encoded, "br", type);
+    return writeObject(name + ".br", encoded, "br", type);
   };
   const kit = JSON.parse(await readFile(resolve(root, "public/harbour/kit/manifest.json"), "utf8"));
   const civic = JSON.parse(await readFile(resolve(root, "public/harbour/civic/manifest.json"), "utf8"));
@@ -78,8 +63,12 @@ export async function buildAssetRegistry(output) {
   if (kitLodFiles.length !== 38 || new Set(kitLodFiles).size !== 38
     || kitFullFiles.length !== 34 || new Set(kitFullFiles).size !== 34
     || civicFiles.length !== 17 || new Set(civicFiles).size !== 17) throw new Error("Unexpected pack membership");
-  const packUrls = {};
-  for (const [name, files] of [["kit-lod.pack", kitLodFiles], ["kit-full.pack", kitFullFiles], ["civic.pack", civicFiles]]) {
+  const packSpecs = [["kit-lod.pack", kitLodFiles], ["kit-full.pack", kitFullFiles], ["civic.pack", civicFiles]];
+  const packedModels = new Set(packSpecs.flatMap(([, files]) => files));
+  const publicFiles = [...await walk(resolve(root, "public/harbour")), ...await walk(resolve(root, "public/fonts"))];
+  // Compress/write packs, standalone files, and the sea NSD1 blob concurrently on the libuv pool,
+  // then record into `registry` in deterministic order so `registry.release` stays byte-identical.
+  const packsPromise = Promise.all(packSpecs.map(async ([name, files]) => {
     const parts = [], rows = []; let offset = 0;
     for (const url of files) {
       const bytes = await readFile(resolve(root, "public" + url));
@@ -93,44 +82,64 @@ export async function buildAssetRegistry(output) {
       const [start, length] = parsed.entries[files[i]];
       if (!Buffer.from(parsed.bytes, start, length).equals(parts[i])) throw new Error(`Pack roundtrip failed: ${files[i]}`);
     }
-    const url = await emitBr(name, bytes, "application/octet-stream");
-    packUrls[name] = url;
-    for (const file of files) registry.models[file] = { url, entry: file };
-  }
-  const publicFiles = [...await walk(resolve(root, "public/harbour")), ...await walk(resolve(root, "public/fonts"))];
+    return { name, files, entry: await writeBrObject(name, bytes, "application/octet-stream") };
+  }));
   // Do not deploy authoring GLBs, gzip siblings or the superseded image in the immutable set.
+  const publicTasks = [];
   for (const file of publicFiles) {
     const original = "/" + relative(resolve(root, "public"), file).split("\\").join("/");
     if (original.endsWith(".gz") || original.endsWith(".json") || original.endsWith("/sea-sdf.webp")) continue;
     if (original.endsWith(".glb")) {
-      if (!registry.models[original]) registry.models[original] = { url: await emitBr(original.slice(1), await readFile(file), "model/gltf-binary") };
+      if (!packedModels.has(original)) {
+        publicTasks.push(readFile(file).then((bytes) => writeBrObject(original.slice(1), bytes, "model/gltf-binary"))
+          .then((entry) => ({ kind: "model", original, entry })));
+      }
     } else if (original.endsWith(".bin")) {
-      registry.urls[original] = await emitBr(original.slice(1), await readFile(file), "application/octet-stream");
+      publicTasks.push(readFile(file).then((bytes) => writeBrObject(original.slice(1), bytes, "application/octet-stream"))
+        .then((entry) => ({ kind: "url", original, entry })));
     } else if (original.endsWith(".bvh")) {
       // Ride the existing `/harbour/_immutable/:hash/*.bin.br` header rule (octet-stream + Content-Encoding: br).
-      registry.urls[original] = await emitBr(original.slice(1) + ".bin", await readFile(file), "application/octet-stream");
-    } else registry.urls[original] = await emit(original.slice(1), await readFile(file));
-  }
-  const { data: rgba, info } = await sharp(resolve(root, "assets/harbour/sea-sdf.png")).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const webp = await sharp(resolve(root, "public/harbour/sea-sdf.webp")).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  if (info.width !== webp.info.width || info.height !== webp.info.height || !rgba.equals(webp.data)) throw new Error("Sea source/WebP differ");
-  const count = info.width * info.height, sea = Buffer.alloc(12 + count * 3);
-  sea.write("NSD1"); sea.writeUInt32LE(info.width, 4); sea.writeUInt32LE(info.height, 8);
-  for (let channel = 0; channel < 3; channel++) for (let y = 0; y < info.height; y++) {
-    let previous = 0;
-    for (let x = 0; x < info.width; x++) {
-      const i = y * info.width + x, value = rgba[i * 4 + channel];
-      if (rgba[i * 4 + 3] !== 255) throw new Error("Sea alpha must be opaque");
-      sea[12 + channel * count + i] = (value - previous) & 255; previous = value;
+      publicTasks.push(readFile(file).then((bytes) => writeBrObject(original.slice(1) + ".bin", bytes, "application/octet-stream"))
+        .then((entry) => ({ kind: "url", original, entry })));
+    } else {
+      publicTasks.push(readFile(file).then((bytes) => writeObject(original.slice(1), bytes))
+        .then((entry) => ({ kind: "url", original, entry })));
     }
   }
-  const decoded = decodeSdfBytes(sea.buffer.slice(sea.byteOffset, sea.byteOffset + sea.byteLength));
-  for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
-    const a = (y * info.width + x) * 4, b = ((info.height - 1 - y) * info.width + x) * 4;
-    for (let c = 0; c < 4; c++) if (decoded.data[b + c] !== rgba[a + c]) throw new Error("Sea RGBA roundtrip failed");
-    if (decoded.coast[b / 4] !== rgba[a]) throw new Error("Sea coast roundtrip failed");
+  // Pixel-exact parity between sea-sdf.png and sea-sdf.webp is verified by compress-assets.mjs.
+  const seaPromise = (async () => {
+    const { data: rgba, info } = await sharp(resolve(root, "assets/harbour/sea-sdf.png")).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const count = info.width * info.height, sea = Buffer.alloc(12 + count * 3);
+    sea.write("NSD1"); sea.writeUInt32LE(info.width, 4); sea.writeUInt32LE(info.height, 8);
+    for (let channel = 0; channel < 3; channel++) for (let y = 0; y < info.height; y++) {
+      let previous = 0;
+      for (let x = 0; x < info.width; x++) {
+        const i = y * info.width + x, value = rgba[i * 4 + channel];
+        if (rgba[i * 4 + 3] !== 255) throw new Error("Sea alpha must be opaque");
+        sea[12 + channel * count + i] = (value - previous) & 255; previous = value;
+      }
+    }
+    const decoded = decodeSdfBytes(sea.buffer.slice(sea.byteOffset, sea.byteOffset + sea.byteLength));
+    for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+      const a = (y * info.width + x) * 4, b = ((info.height - 1 - y) * info.width + x) * 4;
+      for (let c = 0; c < 4; c++) if (decoded.data[b + c] !== rgba[a + c]) throw new Error("Sea RGBA roundtrip failed");
+      if (decoded.coast[b / 4] !== rgba[a]) throw new Error("Sea coast roundtrip failed");
+    }
+    return writeBrObject("sea-sdf.bin", sea, "application/octet-stream");
+  })();
+  const [packResults, publicResults, seaEntry] = await Promise.all([packsPromise, Promise.all(publicTasks), seaPromise]);
+  const packUrls = {};
+  for (const { name, files, entry } of packResults) {
+    const url = record(entry);
+    packUrls[name] = url;
+    for (const file of files) registry.models[file] = { url, entry: file };
   }
-  registry.urls["/harbour/sea-sdf.webp"] = await emitBr("sea-sdf.bin", sea, "application/octet-stream");
+  for (const { kind, original, entry } of publicResults) {
+    const url = record(entry);
+    if (kind === "model") registry.models[original] = { url };
+    else registry.urls[original] = url;
+  }
+  registry.urls["/harbour/sea-sdf.webp"] = record(seaEntry);
   // Rewrite references before hashing JSON. Original file/node fields remain the authoring/parser contract;
   // transport names the same hashed objects selected by AssetStore, including packed LODs.
   for (const [manifest, base] of [[kit, "/harbour/kit/"], [civic, "/harbour/civic/"]]) {

@@ -35,12 +35,20 @@ export default defineConfig({
           "tests/qa/**/*.test.mjs",
         ],
       } },
-      // The archipelago compiler and botany kit build whole worlds and GLB manifests;
-      // keep their explicit 300 s budget so slower GitHub Actions runners never flake.
+      // The archipelago and botany tests validate the committed world in parallel with
+      // `suite` (`groupOrder: 1`); keep their 300 s budget for slower GitHub Actions runners.
       { extends: true, test: {
         name: "archipelago",
-        sequence: { groupOrder: 2 },
+        sequence: { groupOrder: 1 },
         include: archipelagoTests,
+        testTimeout: 300_000,
+        hookTimeout: 300_000,
+      } },
+      // Opt-in fresh-compile lane (`npm run test:world`); excluded from default `npm test`
+      // via explicit `--project` selection and executed in the CI `world` job when inputs change.
+      { extends: true, test: {
+        name: "world-compile",
+        include: ["scripts/harbour/archipelago/compile.test.ts"],
         testTimeout: 300_000,
         hookTimeout: 300_000,
       } },

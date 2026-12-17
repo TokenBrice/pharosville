@@ -8,7 +8,6 @@
  * Usage:
  *   node scripts/harbour/shot.mjs --url http://localhost:5190/harbour.html --out agents/.../x.png
  *     [--width 1600 --height 1000] [--dpr 1] [--wait 4000] [--seconds 5]
- *     [--webgpu]            enable WebGPU (default operator Chrome on Linux exposes NO adapter)
  *     [--eval "js"]         run in page after load, before measuring (e.g. set time of day); a JSON-able
  *                           return value (a Promise is awaited) is reported as `evalResult`
  *     [--burst N --interval ms]   extra frames <out>-NN.png
@@ -16,7 +15,6 @@
  *     [--paced]             use display pacing, including when --uncapped is also supplied
  *     [--snapshot FILE]     replay/hash a golden API snapshot and anchor Date/RNG (live API latency is unavailable)
  *     [--uncapped]          remove vsync/rAF caps; pacing still includes submission/back-pressure and is NOT GPU time
- *     [--mobile]            emulate a mobile browser (CDP Emulation mobile flag: viewport meta, overlay scrollbars)
  *     [--touch]             emulate a touch screen (CDP Emulation.setTouchEmulationEnabled: touch events,
  *                           maxTouchPoints, (pointer: coarse)/(hover: none)); --eval code may then drive raw CDP
  *                           input through `await window.__cdp(method, params)`, e.g.
@@ -49,12 +47,7 @@
  *                           intro card play as for a visitor. By default captures report it, so they skip both.
  *     [--init-script "js"] page.addInitScript before navigation (observers for --eval to read back)
  *     [--init-script-file path] read a large init script from disk (e.g. embedded immutable API snapshot)
- *     [--profile f.cpuprofile] V8 CPU profile (Profiler domain) of the main thread, navigation -> first frame + --wait;
- *                           [--profile-us N] sampling interval (default 200 us)
- *     [--steady-profile f.cpuprofile] V8 CPU profile over the --seconds frame-timing window only (steady state)
- *     [--heap-sample f.json] V8 sampling heap profile (HeapProfiler, incl. objects minor/major GC collected) over
- *                           the same window: who allocates per frame
- *     [--trace f.json]      Chrome trace (Tracing domain: devtools.timeline, gpu, v8, blink) over the same window
+ *     [--profile f.cpuprofile] V8 CPU profile (Profiler domain) of the main thread, navigation -> first frame + --wait (200 us sampling)
  *     [--waterfall]         per-request CDP timeline (`waterfall`: start/resp/end ms from the document request,
  *                           initial priority, wire bytes, cache-control, content-encoding, cached, protocol)
  *     [--ready-timeout s]   how long to wait for the first frame (default 60; use more under throttling)
@@ -66,7 +59,6 @@
  *     [--fitted]            apply the fitted preset (home unless --preset names one) after load; conflicts with --raw-preset;
  *                           page exposes window.__harbourFittedPreset(name, overrides) to --eval/--frame-eval scripts
  *     [--raw-preset]        opt out of aspect fitting (applies raw layout.camera.presets[name] instead of fitted home)
- *     [--gpu-drain-timeout ms] async query drain after timing (default 15000); pending counts remain in the report
  *     [--cdp]              expose window.__cdp(method, params) to --eval without touch emulation
  *
  * Report: GPU identity, WebGPU availability, frame-time p50/p95/max over --seconds (rAF deltas),
@@ -78,7 +70,7 @@ import { classifyGpu, drainGovernor } from "./capture-provenance.mjs";
 import { observeLongTasks } from "./long-tasks.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { captureLock, connectShared } from "./shared-browser.mjs";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -291,7 +283,7 @@ const waitMs = Number(args.wait ?? 4000);
 const seconds = Number(args.seconds ?? 4);
 // One persistent capture browser per profile (scripts/harbour/shared-browser.mjs): every capture is a
 // TAB in the same long-lived window, never a new window. Captures are serialised by a lock.
-const profileName = args.igpu ? ((args.uncapped && !args.paced) ? "igpu-uncapped" : "igpu") : args.webgpu ? "webgpu" : (args.uncapped && !args.paced) ? "uncapped" : "standard";
+const profileName = args.igpu ? ((args.uncapped && !args.paced) ? "igpu-uncapped" : "igpu") : (args.uncapped && !args.paced) ? "uncapped" : "standard";
 const THROTTLES = {
   "3g": { downMbps: 1.6, upMbps: 0.75, rttMs: 400 },
   fast4g: { downMbps: 9, upMbps: 1.5, rttMs: 40 },
@@ -313,10 +305,10 @@ await page.addInitScript(installFittedPresetHelper, { rawPreset: !!args["raw-pre
 await page.setViewportSize({ width, height });
 const [screenWidth, screenHeight] = typeof args.screen === "string" ? args.screen.split("x").map(Number) : [];
 const cdp = await context.newCDPSession(page);
-const emulateMetrics = dpr !== 1 || args.mobile || args.touch || screenWidth;
-// The device-metrics override (DPR, mobile, touch, screen); capture() below keeps every frame under it.
+const emulateMetrics = dpr !== 1 || args.touch || screenWidth;
+// The device-metrics override (DPR, touch, screen); capture() below keeps every frame under it.
 const applyMetrics = () => cdp.send("Emulation.setDeviceMetricsOverride", {
-  width, height, deviceScaleFactor: dpr, mobile: !!args.mobile,
+  width, height, deviceScaleFactor: dpr, mobile: false,
   ...(screenWidth && screenHeight ? { screenWidth, screenHeight } : {}),
 });
 if (emulateMetrics) {
@@ -364,11 +356,11 @@ if (throttle) {
   });
 }
 if (args["cpu-throttle"]) await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(args["cpu-throttle"]) });
-// --profile out.cpuprofile [--profile-us 200]: V8 sampling profile of the page's main thread from navigation until the
+// --profile out.cpuprofile: V8 sampling profile of the page's main thread from navigation until the
 // measurement starts (first frame + --wait): open it in DevTools > Performance, or aggregate its nodes by self time
 if (args.profile) {
   await cdp.send("Profiler.enable");
-  await cdp.send("Profiler.setSamplingInterval", { interval: Number(args["profile-us"] ?? 200) });
+  await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
   await cdp.send("Profiler.start");
 }
 // --waterfall: per-request CDP timeline (ms from the document request): start, response, end, priority, wire bytes,
@@ -448,13 +440,15 @@ if (args["warm-seed"]) {
 // --no-world: the gate's welcome mounts no engine, so the GPU is read from a throwaway probe canvas instead.
 async function captureWithoutWorld() {
   await page.waitForTimeout(waitMs);
-  const gpu = await page.evaluate(() => {
+  const probe = await page.evaluate(() => {
     const gl = document.createElement("canvas").getContext("webgl");
     const ext = gl?.getExtension("WEBGL_debug_renderer_info");
     const renderer = gl && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "none";
+    const backend = gl ? String(gl.getParameter(gl.VERSION)) : "none";
     gl?.getExtension("WEBGL_lose_context")?.loseContext();
-    return renderer;
+    return { renderer, backend };
   });
+  const gpu = probe.renderer;
   if (classifyGpu(gpu) !== "hardware") {
     console.error(`REFUSED: unknown or software renderer (${gpu}). Not a real-GPU frame.`);
     await finish(78);
@@ -470,21 +464,31 @@ async function captureWithoutWorld() {
     await capture(path);
   };
   await frame(outPath, 0);
-  for (let i = 0; i < Number(args.burst ?? 0); i++) {
+  const burst = Number(args.burst ?? 0);
+  for (let i = 0; i < burst; i++) {
     await page.waitForTimeout(Number(args.interval ?? 600));
     await frame(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.png`), i + 1);
   }
+  const capturedRequests = args["log-requests"] ? [...requests] : null;
+  const captureViewport = await page.evaluate(() => ({
+    width: innerWidth, height: innerHeight,
+    backingWidth: Math.round(innerWidth * devicePixelRatio), backingHeight: Math.round(innerHeight * devicePixelRatio),
+    touch: navigator.maxTouchPoints > 0,
+  }));
+  const provenance = { ...(await collectBaseProvenance(gpu, probe.backend)), world: false, viewport: captureViewport, dpr, displayDpr: dpr, effectiveState: null };
   const report = {
-    url, out: outPath, viewport: `${width}x${height}@${dpr}${args.mobile ? " mobile" : ""}${args.touch ? " touch" : ""}`, world: false, gpu,
+    url, out: outPath, viewport: `${width}x${height}@${dpr}${args.touch ? " touch" : ""}`, world: false, gpu, provenance,
     navigations, consoleErrors: consoleErrors.slice(0, 20), browserNotices: browserNotices.slice(0, 20),
     ...(evalResult === undefined ? {} : { evalResult }),
-    ...(args["log-requests"] ? {
-      apiRequests: requests.filter((r) => new URL(r.url).pathname.startsWith("/api/")).map((r) => r.url),
-      transferBytes: requests.reduce((sum, r) => sum + (r.bytes ?? 0), 0),
-      requests,
+    ...(capturedRequests ? {
+      apiRequests: capturedRequests.filter((r) => new URL(r.url).pathname.startsWith("/api/")).map((r) => r.url),
+      transferBytes: capturedRequests.reduce((sum, r) => sum + (r.bytes ?? 0), 0),
+      requests: capturedRequests,
     } : {}),
   };
   console.log(JSON.stringify(report, null, 1));
+  await writeFile(outPath.replace(/\.png$/, "") + ".provenance.json", JSON.stringify(provenance, null, 2));
+  for (let i = 0; i < burst; i++) await writeFile(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.provenance.json`), JSON.stringify({ ...provenance, frameIndex: i + 1 }, null, 2));
   if (args.json) { await mkdir(dirname(resolve(args.json)), { recursive: true }); await writeFile(resolve(args.json), JSON.stringify(report, null, 1)); }
   await finish(0);
 }
@@ -541,20 +545,6 @@ if (args.igpu && !/amd|radeon/i.test(identity.webgl)) {
   await finish(78);
 }
 
-if (args["steady-profile"]) {
-  await cdp.send("Profiler.enable");
-  await cdp.send("Profiler.setSamplingInterval", { interval: Number(args["profile-us"] ?? 200) });
-  await cdp.send("Profiler.start");
-}
-if (args["heap-sample"]) {
-  await cdp.send("HeapProfiler.enable");
-  await cdp.send("HeapProfiler.startSampling", { samplingInterval: 16384, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-}
-let traceDone = null;
-if (args.trace) {
-  traceDone = new Promise((r) => cdp.once("Tracing.tracingComplete", r));
-  await cdp.send("Tracing.start", { transferMode: "ReturnAsStream", traceConfig: { includedCategories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "toplevel", "gpu", "v8", "blink", "cc", "viz", "disabled-by-default-v8.gc"] } });
-}
 const timing = await page.evaluate((secs) => new Promise((done, fail) => {
   const engine = window.__harbour;
   if (!engine) throw new Error("Harbour engine disappeared before measurement");
@@ -585,31 +575,7 @@ const timing = await page.evaluate((secs) => new Promise((done, fail) => {
   }
   requestAnimationFrame(tick);
 }), seconds);
-// End trace before profiler/heap teardown, so sampler-induced GC is outside the steady window.
-if (args.trace) {
-  await cdp.send("Tracing.end");
-  const { stream } = await traceDone;
-  await mkdir(dirname(resolve(args.trace)), { recursive: true });
-  const file = await open(resolve(args.trace), "w");
-  try {
-    for (;;) {
-      const chunk = await cdp.send("IO.read", { handle: stream, size: 1024 * 1024 });
-      await file.writeFile(chunk.base64Encoded ? Buffer.from(chunk.data, "base64") : chunk.data);
-      if (chunk.eof) break;
-    }
-  } finally { await file.close(); await cdp.send("IO.close", { handle: stream }); }
-}
-if (args["steady-profile"]) {
-  const { profile } = await cdp.send("Profiler.stop");
-  await mkdir(dirname(resolve(args["steady-profile"])), { recursive: true });
-  await writeFile(resolve(args["steady-profile"]), JSON.stringify(profile));
-}
-if (args["heap-sample"]) {
-  const { profile } = await cdp.send("HeapProfiler.stopSampling");
-  await mkdir(dirname(resolve(args["heap-sample"])), { recursive: true });
-  await writeFile(resolve(args["heap-sample"]), JSON.stringify(profile));
-}
-const drainTimeout = Number(args["gpu-drain-timeout"] ?? 15000);
+const drainTimeout = 15000;
 const gpuPasses = await page.evaluate(async (timeout) => {
   const p = window.__gpuPasses;
   if (!p) return null;
@@ -650,7 +616,7 @@ async function beforeCapture(index) {
         revision: window.__harbourStats?.renderedRevision, boats: window.__harbourStats?.renderedBoats, readings: e.ctx.services.get("readings") ?? null } };
   }));
 }
-// With emulated metrics (--dpr, --mobile, --touch, --screen), capture through our own CDP session: it honours the
+// With emulated metrics (--dpr, --touch, --screen), capture through our own CDP session: it honours the
 // override and returns device pixels (a --dpr 2 frame is 2× the viewport). Playwright's page.screenshot re-applies the
 // context's own DPR-1 metrics, which silently dropped every --dpr 2 capture back to DPR 1.
 async function capture(path) {
@@ -667,45 +633,48 @@ for (let i = 0; i < burst; i++) {
   await capture(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.png`));
 }
 // Build identification is outside the timed window and uses the serving checkout or fetched build bytes.
-const build = await page.evaluate(async () => {
+async function collectBaseProvenance(gpu, fallbackBackend) {
+  const build = await page.evaluate(async () => {
+    try {
+      const r = await fetch("/__pharosville/checkout");
+      if (r.ok && r.headers.get("content-type")?.includes("json")) {
+        const checkout = await r.json();
+        if (checkout.sourceHash) return { sourceHash: checkout.sourceHash };
+      }
+    } catch { /* production has no dev checkout endpoint */ }
+    const resources = [...new Set([...performance.getEntriesByType("resource").map((r) => r.name), location.href])]
+      .filter((url) => new URL(url).origin === location.origin && (/\.(?:js|css)(?:[?#]|$)/.test(url) || url === location.href)).sort();
+    const content = [];
+    for (const url of resources) { const r = await fetch(url); if (!r.ok) throw new Error(`Cannot identify build: ${url}`); content.push([new URL(url).pathname, await r.text()]); }
+    return { content };
+  });
+  let driver = null;
   try {
-    const r = await fetch("/__pharosville/checkout");
-    if (r.ok && r.headers.get("content-type")?.includes("json")) {
-      const checkout = await r.json();
-      if (checkout.sourceHash) return { sourceHash: checkout.sourceHash };
-    }
-  } catch { /* production has no dev checkout endpoint */ }
-  const resources = [...new Set([...performance.getEntriesByType("resource").map((r) => r.name), location.href])]
-    .filter((url) => new URL(url).origin === location.origin && (/\.(?:js|css)(?:[?#]|$)/.test(url) || url === location.href)).sort();
-  const content = [];
-  for (const url of resources) { const r = await fetch(url); if (!r.ok) throw new Error(`Cannot identify build: ${url}`); content.push([new URL(url).pathname, await r.text()]); }
-  return { content };
-});
-let driver = null;
-try {
-  const system = await browser.newBrowserCDPSession();
-  try {
-    const info = await system.send("SystemInfo.getInfo");
-    driver = info.gpu.devices.map((device) => ({ vendor: device.driverVendor ?? null, version: device.driverVersion ?? null }));
-  } finally { await system.detach(); }
-} catch { /* driver details are not exposed on every CDP backend */ }
-const deliveryIdentity = await page.evaluate(async () => {
-  const hash = async (path) => {
-    const response = await fetch(path);
-    if (!response.ok || (path.endsWith("json") && !response.headers.get("content-type")?.includes("json"))) return null;
-    return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()))].map((n) => n.toString(16).padStart(2, "0")).join("");
-  };
-  return { documentHash: await hash("/"), assetRegistryHash: await hash("/asset-registry.json") };
-});
-const device = await page.evaluate(() => ({ platform: navigator.platform, userAgent: navigator.userAgent,
-  input: navigator.maxTouchPoints > 0 ? "touch" : "pointer", reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches }));
-const baseProvenance = { schemaVersion: 1, gpu: identity.webgl, backend: identity.webgl.match(/Vulkan|Metal|Direct3D\d*|D3D\d*|OpenGL(?: ES)?/i)?.[0] ?? identity.backend,
-  buildHashKind: build.sourceHash ? "serving-source" : deliveryIdentity.documentHash && deliveryIdentity.assetRegistryHash ? "document-registry" : "loaded-content",
-  device, deliveryIdentity, browser: await browser.version(), driver, driverAvailability: driver?.some((device) => device.version) ? "CDP SystemInfo" : "unavailable",
-  buildHash: build.sourceHash ?? createHash("sha256").update(JSON.stringify(deliveryIdentity.documentHash && deliveryIdentity.assetRegistryHash ? deliveryIdentity : build.content)).digest("hex"), fixtureHash };
+    const system = await browser.newBrowserCDPSession();
+    try {
+      const info = await system.send("SystemInfo.getInfo");
+      driver = info.gpu.devices.map((device) => ({ vendor: device.driverVendor ?? null, version: device.driverVersion ?? null }));
+    } finally { await system.detach(); }
+  } catch { /* driver details are not exposed on every CDP backend */ }
+  const deliveryIdentity = await page.evaluate(async () => {
+    const hash = async (path) => {
+      const response = await fetch(path);
+      if (!response.ok || (path.endsWith("json") && !response.headers.get("content-type")?.includes("json"))) return null;
+      return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()))].map((n) => n.toString(16).padStart(2, "0")).join("");
+    };
+    return { documentHash: await hash("/"), assetRegistryHash: await hash("/asset-registry.json") };
+  });
+  const device = await page.evaluate(() => ({ platform: navigator.platform, userAgent: navigator.userAgent,
+    input: navigator.maxTouchPoints > 0 ? "touch" : "pointer", reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches }));
+  return { schemaVersion: 1, gpu, backend: gpu.match(/Vulkan|Metal|Direct3D\d*|D3D\d*|OpenGL(?: ES)?/i)?.[0] ?? fallbackBackend,
+    buildHashKind: build.sourceHash ? "serving-source" : deliveryIdentity.documentHash && deliveryIdentity.assetRegistryHash ? "document-registry" : "loaded-content",
+    device, deliveryIdentity, browser: await browser.version(), driver, driverAvailability: driver?.some((device) => device.version) ? "CDP SystemInfo" : "unavailable",
+    buildHash: build.sourceHash ?? createHash("sha256").update(JSON.stringify(deliveryIdentity.documentHash && deliveryIdentity.assetRegistryHash ? deliveryIdentity : build.content)).digest("hex"), fixtureHash };
+}
+const baseProvenance = await collectBaseProvenance(identity.webgl, identity.backend);
 const provenance = { ...baseProvenance, ...captureStates[0] };
 const report = {
-  url, out: outPath, viewport: `${width}x${height}@${dpr}${args.mobile ? " mobile" : ""}${args.touch ? " touch" : ""}`, gpu: identity.webgl, webgpuAdapter: identity.webgpu,
+  url, out: outPath, viewport: `${width}x${height}@${dpr}${args.touch ? " touch" : ""}`, gpu: identity.webgl, webgpuAdapter: identity.webgpu,
   frames: timing.deltas.length, fps: timing.elapsedMs > 0 ? +(timing.deltas.length * 1000 / timing.elapsedMs).toFixed(2) : null,
   p50: pct(0.5), p95: pct(0.95), max: sorted.at(-1) ?? null,
   gpuSampleDistribution,

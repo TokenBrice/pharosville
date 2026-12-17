@@ -1,6 +1,6 @@
 # PharosVille Releases
 
-Last updated: 2026-12-13
+Last updated: 2026-12-17
 
 This is the canonical runbook for versioned releases. A PharosVille version is
 released only when all three records exist and agree:
@@ -39,17 +39,20 @@ changelog and version files.
 3. Run focused checks while editing, then run:
 
    ```bash
-   npm run check:release-contract
    npm run validate:release
    ```
 
 4. Merge only through the protected pull request path after `validate` and
-   `visual` pass. `validate` owns typecheck, lint, unit/contract tests, guards,
-   the production build, and bundle budgets; `visual` runs the built artifact's
-   DOM/accessibility contract in Chromium and Firefox.
+   `visual` pass (the `build` job produces `dist/` for `visual`, and the
+   advisory `world` job runs `npm run test:world` when archipelago files change
+   and gates `deploy` on `main`). `validate` owns static checks, typecheck,
+   lint, and unit/contract tests (`validate:verify`); `build` owns the
+   production build, bundle budgets, and `perf:bytes` (`validate:build`);
+   `visual` runs the built artifact's DOM/accessibility/subject-links contract
+   in Chromium and Firefox.
    Required approvals are zero only while the repository has a single
-   write-capable collaborator; `npm run check:branch-protection` enforces a
-   viable review policy and requires approval once another reviewer exists.
+   write-capable collaborator; `npm run check:branch-protection` manually verifies
+   a viable review policy and requires approval once another reviewer exists.
 5. Wait for the `Deploy to Cloudflare Pages` push run for the merge commit to
    pass, including live smoke.
 6. The successful deploy automatically triggers `Publish GitHub Release`.

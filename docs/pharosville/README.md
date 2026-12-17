@@ -1,6 +1,6 @@
 # PharosVille Maintenance Guide
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 Current code and route contracts win over historical plans. Use this directory
 for durable operational guidance; use `agents/` for plans and handoffs, not as
@@ -19,7 +19,7 @@ an alternative source of runtime truth.
 | Deploy, monitor, recover, or rotate credentials | `OPERATIONS.md` |
 | Create a versioned release | `RELEASES.md` |
 
-`CHANGE_CHECKLIST.md` is the compact pre-edit and handoff checklist.
+Use `AGENT_ONBOARDING.md` and `TESTING.md` for pre-edit and handoff checks.
 `SECURITY_HEADERS.md` and `GITHUB_MEDIA.md` are focused reference material.
 
 ## Runtime summary

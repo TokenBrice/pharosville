@@ -62,7 +62,6 @@ export function changedValidationUpdatesFromPrePushInput(input) {
 
 export function isDocsLikePath(path) {
   if (path.endsWith(".md")) return true;
-  if (path === "README.md" || path === "AGENTS.md" || path === "CLAUDE.md") return true;
   if (path.startsWith("docs/")) return true;
   if (path.startsWith("agents/")) return true;
   return false;

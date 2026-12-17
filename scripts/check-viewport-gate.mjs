@@ -16,7 +16,7 @@ const gateModulePath = resolve(repoRoot, "src/systems/viewport-gate.ts");
 const entryModulePath = resolve(repoRoot, "src/main.tsx");
 const welcomeModulePath = resolve(repoRoot, "src/welcome-handoff.ts");
 
-function extractGateConstants(source) {
+export function extractGateConstants(source) {
   const longMatch = source.match(/export\s+const\s+MIN_LONG_SIDE_PX\s*=\s*(\d+)/);
   const shortMatch = source.match(/export\s+const\s+MIN_SHORT_SIDE_PX\s*=\s*(\d+)/);
   if (!longMatch || !shortMatch) {

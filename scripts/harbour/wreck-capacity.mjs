@@ -3,28 +3,15 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { glbCapacity, readGlbJson } from "./glb-json.mjs";
 
 const kit = resolve(dirname(fileURLToPath(import.meta.url)), "../../public/harbour/kit");
 const path = resolve(kit, "manifest.json");
 let source = readFileSync(path, "utf8");
 const manifest = JSON.parse(source);
 for (const item of manifest.wreck_kit.items) {
-  const buffer = readFileSync(resolve(kit, item.file));
-  const gltf = JSON.parse(buffer.subarray(20, 20 + buffer.readUInt32LE(12)).toString("utf8"));
-  const count = (bare) => {
-    let vertices = 0, indices = 0;
-    const walk = (i) => {
-      const node = gltf.nodes[i];
-      if (bare && node.name === "epitaph") return;
-      if (node.mesh !== undefined) for (const primitive of gltf.meshes[node.mesh].primitives) {
-        vertices += gltf.accessors[primitive.attributes.POSITION].count;
-        indices += gltf.accessors[primitive.indices ?? primitive.attributes.POSITION].count;
-      }
-      for (const child of node.children ?? []) walk(child);
-    };
-    for (const root of gltf.scenes[gltf.scene ?? 0].nodes) walk(root);
-    return { vertices, indices };
-  };
+  const gltf = readGlbJson(readFileSync(resolve(kit, item.file)));
+  const count = (bare) => glbCapacity(gltf, bare ? { skipNode: (node) => node.name === "epitaph" } : undefined);
   const capacity = { full: count(false), ...(item.kind === "wreck" && item.nodes.some((n) => n.name === "epitaph") ? { bare: count(true) } : {}) };
   if (process.argv.includes("--check")) {
     if (JSON.stringify(item.capacity) !== JSON.stringify(capacity)) throw new Error(`Stale wreck capacity: ${item.id}`);

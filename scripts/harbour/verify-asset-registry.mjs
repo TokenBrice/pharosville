@@ -14,32 +14,13 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
+import { glbCapacity, readGlbJson } from "./glb-json.mjs";
 import { retainAssets } from "./retain-assets.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), dist = resolve(process.argv[2] ?? "dist");
 const registry = JSON.parse(await readFile(resolve(dist, "asset-registry.json"), "utf8"));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const packs = new Map(), loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-function glbCapacity(bytes) {
-  const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString("utf8"));
-  let vertices = 0, indices = 0;
-  const addMesh = (meshIndex) => {
-    for (const primitive of json.meshes?.[meshIndex]?.primitives ?? []) {
-      const position = primitive.attributes?.POSITION;
-      if (position === undefined) continue;
-      vertices += json.accessors[position].count;
-      indices += json.accessors[primitive.indices ?? position].count;
-    }
-  };
-  const walk = (nodeIndex) => {
-    const node = json.nodes?.[nodeIndex];
-    if (!node) return;
-    if (node.mesh !== undefined) addMesh(node.mesh);
-    for (const child of node.children ?? []) walk(child);
-  };
-  for (const nodeIndex of json.scenes?.[json.scene ?? 0]?.nodes ?? []) walk(nodeIndex);
-  return { vertices, indices };
-}
 for (const file of registry.files) {
   const stored = await readFile(resolve(dist, `.${file.url}`));
   assert.equal(hash(stored), file.sha256, file.url); assert.equal(stored.length, file.bytes);
@@ -103,7 +84,7 @@ for (const [original, transport] of Object.entries(registry.models)) {
   } else bytes = brotliDecompressSync(await readFile(resolve(dist, `.${transport.url}`)));
   assert.ok(bytes.equals(await readFile(resolve(root, "public" + original))), original);
   const gltf = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), "");
-  const jsonLength = bytes.readUInt32LE(12), json = JSON.parse(bytes.subarray(20, 20 + jsonLength).toString());
+  const json = readGlbJson(bytes);
   const actualNames = new Set(); gltf.scene.traverse((node) => actualNames.add(node.name));
   for (const node of json.nodes ?? []) if (node.name) assert.ok(actualNames.has(PropertyBinding.sanitizeNodeName(node.name)), `${original}: ${node.name}`);
   parsed++;

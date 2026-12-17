@@ -1,6 +1,6 @@
 # PharosVille Operations
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 This runbook covers the standalone Cloudflare Pages app at
 `https://pharosville.pharos.watch/`.
@@ -72,49 +72,25 @@ not production recovery targets.
 
 ### Immutable media and the two-release window
 
-The Vite asset/preload plugin runs `scripts/harbour/build-asset-registry.mjs` during every production
-build. One generated `/asset-registry.json` supplies HTML hints, rewritten static media references,
-runtime loaders and manifest transport references. Objects live under
-`/harbour/_immutable/<24-character SHA-256 prefix>/...`; the registry records their full SHA-256 and
-stored byte size. Fonts, arrival CSS and posters use this namespace too. Stable HTML and the registry
-revalidate; only content-addressed objects receive one-year immutable caching.
+Production builds emit `/asset-registry.json` and immutable content-hashed assets
+under `/harbour/_immutable/<24-char SHA-256>/...` (including pre-compressed
+`.glb.br`, `.pack.br` and `.bin.br` served with `Content-Encoding: br` — no JS
+Brotli inflater or `DecompressionStream("br")`). See `RUNTIME_FACTS.md` for
+current asset inventories and pack counts.
 
 The deploy job runs `node scripts/harbour/retain-assets.mjs dist https://pharosville.pharos.watch`
-immediately before Pages upload. It downloads the live registry without cache, copies **that release's
-own** hashed files into the new artifact, verifies each stored-body hash and size, and records the
-previous release in the new registry. It does not traverse `previous.previous`: production retains the
-current and immediately preceding release, not an ever-growing history. A missing registry/HTML fallback
-is accepted only for the initial migration; malformed registries, missing objects and hash mismatches fail
-the deployment. Redeploying the live asset generation (a fresh build of release B over live B, e.g. a
-code-only change) copies live B's own retained previous generation instead, so A tabs keep their A-only
-lazy assets; the fixture in `node scripts/harbour/verify-asset-registry.mjs dist` exercises A→B→B. The
-registry's `files` always describes
-only its own release, never the retained union.
+immediately before Pages upload. It downloads the live registry without cache,
+copies that release's own raw hashed objects (verifying SHA-256 and byte size),
+and records it as `previous` so production keeps only the current and immediately
+preceding release (redeploying an unchanged asset generation carries forward the
+live release's own `previous` so open tabs retain their lazy assets). Malformed
+registries, missing objects or hash mismatches fail the deploy.
 
-Production `.glb.br`, `.pack.br` and `.bin.br` objects carry real `Content-Encoding: br` and the appropriate
-GLB/octet-stream MIME in `_headers`. The browser HTTP stack decompresses them; there is **no JavaScript
-Brotli inflater** and no dependency on `DecompressionStream("br")`. Retention uses raw HTTP downloads to
-preserve compressed bytes across encoder upgrades. Development still uses the existing gzip+JS-inflate
-GLB siblings and exact WebP sea source. The build emits three indexed packs: `kit-lod.pack` (38 LOD
-hulls and props, eager preload), `kit-full.pack` (34 full-detail hulls, deferred until after reveal
-or a close-view LOD miss) and `civic.pack` (17 civic GLBs, eager preload). The dinghy, hull stages,
-wreck pieces, port monuments and world cells stay independent. `public/harbour/` holds 124 runtime
-GLBs; the pruned production `dist/` is about 22 MB (raw copies of hashed media and mapped logo
-originals are removed). Packing changes no model or texture bytes.
-
-For an asset-changing rollback that must preserve both supported releases, rebuild the target release
-artifact, run the same retention command against the currently live release, and publish that artifact
-through the authorized production recovery path. A dashboard rollback selects an **immutable older
-deployment**: it cannot add newer-release objects to it and therefore does not preserve a newer tab's
-never-fetched lazy hashes. Use dashboard rollback only with that limitation explicitly accepted, never
-as proof of the two-release retention contract. Preview deployments are not production rollback targets.
-
-Release acceptance: in a production-faithful two-release A→B fixture, leave an A tab open, request an
-A-only lazy asset for the first time after B deploys, then republish A with B retained and request a
-B-only lazy asset. Verify exact hashes, MIME, encoding, validators and immutable policy in both directions,
-and that a third release drops the oldest generation. Repeat through Pages and run live smoke after the
-actual production rollback. Latest-two Chrome/Edge, Firefox and Safari must decode the addressed Brotli
-representations without JS Brotli support; missing hardware/browser evidence is SKIP, not PASS.
+For an asset-changing rollback that preserves both generations, rebuild the
+target release, run `retain-assets.mjs` against the currently live release, and
+publish via the authorized recovery path. A dashboard rollback selects an
+immutable older deployment and does not retain newer-release lazy hashes; use it
+only with that limitation accepted. Preview deployments are not rollback targets.
 
 Targeted asset checks (no frame-time or visual claim):
 
@@ -123,11 +99,10 @@ node scripts/harbour/verify-asset-registry.mjs dist
 node scripts/harbour/check-asset-delivery.mjs dist https://YOUR-PREVIEW.pharosville.pages.dev
 ```
 
-The first checks every stored hash, every shipped GLB with the shipped parser, the 38/34/17 pack bounds,
-the pruned `dist/`,
-full-resolution RGBA/coast equality and a bounded two-release/rollback fixture. The second uses the
-maintained shared Chrome to fetch every object with JavaScript DecompressionStream removed.
-It does not substitute for the Firefox/Safari or production rollback release checks.
+The first checks every stored hash, shipped GLB, pack bounds, pruned `dist/` and
+a bounded two-release/rollback fixture (A→B→B). The second fetches every object
+in Chromium with `DecompressionStream` removed; it does not substitute for
+Firefox/Safari or live rollback checks.
 
 ## Pre-push hook
 
@@ -254,8 +229,8 @@ check upstream publication/provenance and server logs before changing a projecto
 
 ## External monitoring
 
-**Operator action. This cannot be configured from the repository** — both
-options live in a third-party dashboard. The settings below are exact; apply
+**Operator action. This cannot be configured from the repository** — the
+monitor lives in a third-party dashboard. The settings below are exact; apply
 them as written unless the stated reasoning no longer holds.
 
 ### What to probe
@@ -313,7 +288,7 @@ Until that check exists, mark external degradation monitoring **not configured**
 canary is additional evidence, not independent five-minute coverage. Exercise failure and recovery
 once, retain the notification receipt and name the alert owner; repository tests cannot prove it.
 
-### Option A — third-party monitor (primary)
+### Third-party monitor (primary)
 
 Use the operator's UptimeRobot availability monitors, or an external service that supports
 these settings. Confirm plan support for three-failure/two-success hysteresis; do not claim the
@@ -328,27 +303,12 @@ it is the only one outside both GitHub's and Cloudflare's failure domains.
 - [ ] Alerts: operator email plus one non-email channel (push or webhook).
 - [ ] Verify the alert path once by pausing a monitor or pointing it at a deliberately bad path, then restore it.
 
-### Option B — Cloudflare Health Checks (secondary, Pro plan or above)
-
-Not available on the Free plan. These run from Cloudflare's own edge network
-against the address you give, so they share a failure domain with the thing
-they monitor: they will catch a broken Pages project, Function, or upstream,
-but they are the wrong tool for a Cloudflare-wide outage. Add them for faster
-detection, not as a replacement for Option A.
-
-- [ ] Type `HTTPS`, address `pharosville.pharos.watch`, port `443`, method `GET`.
-- [ ] One check with path `/`, expected codes `200`.
-- [ ] One check with path `/api/chains`, expected codes `200`, expected body `"chains"`.
-- [ ] `interval` **60**, `timeout` **10**, `retries` **2**, `consecutive_fails` **3**, `consecutive_successes` **2**.
-- [ ] Check regions: at least three across continents (for example `WEU`, `ENAM`, `SEAS`).
-- [ ] Route notifications to the operator address, not to a GitHub-dependent inbox.
-
 ### Why these values
 
 - **Interval.** The Actions canary runs once a day, so today's worst-case
   detection is a day plus queue latency. A 5-minute external probe with a
-  3-failure threshold bounds detection to roughly 15 minutes; 60 seconds on
-  Cloudflare bounds it to about 3. Going below 1 minute buys nothing —
+  3-failure threshold bounds detection to roughly 15 minutes. Going below
+  1 minute buys nothing —
   Pages deploys propagate in seconds, and sub-minute alerting mostly reports
   normal deploy churn.
 - **Failure threshold of 3.** The Function aborts a slow upstream at 8 s and
@@ -638,8 +598,10 @@ deploys or pushes to `main`. Operator setup, once:
 3. Settings → Actions → General → Workflow permissions: enable "Allow GitHub
    Actions to create and approve pull requests".
 
-A pull request opened with `GITHUB_TOKEN` does not start other workflows:
-close and reopen it (or push to its branch) to run the deploy validation.
+Because pull requests opened with `GITHUB_TOKEN` do not emit `pull_request`
+events, `sync-pharos-data.yml` automatically triggers `deploy-cloudflare.yml`
+via `workflow_dispatch` on the `sync/pharos-watch` branch whenever a sync PR is
+opened or updated (and skips the rebuild/PR when no synced files changed).
 
 ## References
 
@@ -648,4 +610,3 @@ close and reopen it (or push to its branch) to run the deploy validation.
 - https://developers.cloudflare.com/pages/functions/bindings/
 - https://developers.cloudflare.com/pages/functions/debugging-and-logging/
 - https://developers.cloudflare.com/pages/configuration/rollbacks/
-- https://developers.cloudflare.com/health-checks/

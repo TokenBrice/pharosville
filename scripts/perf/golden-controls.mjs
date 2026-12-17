@@ -23,7 +23,21 @@ export function initializeCapture(controls) {
   if (document.documentElement) disableAnimations(); else document.addEventListener("DOMContentLoaded", disableAnimations, { once: true });
 }
 
-export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, interval, emptyFixture, risingFront }) {
+export function verifyEmblemTile({ image, meta, logoCount, canvas, createCanvas = () => document.createElement("canvas") }) {
+  const { cols, ids, width, height } = meta;
+  const size = canvas.width / cols, rows = logoCount / cols, srcRow = height / rows;
+  const slot = Math.min(...Object.values(ids)), row = Math.floor(slot / cols), x = slot % cols * size, y = row * size;
+  const reference = createCanvas();
+  reference.width = canvas.width; reference.height = size;
+  const context = reference.getContext("2d");
+  // Match stageLogos' full-row scaling; metadata slots describe the source, not the runtime atlas.
+  context.drawImage(image, 0, row * srcRow, width, srcRow, 0, 0, reference.width, size);
+  const expected = context.getImageData(x, 0, size, size).data;
+  const actual = canvas.getContext("2d").getImageData(x, y, size, size).data;
+  if (!expected.some((value, i) => i % 4 === 3 && value > 0) || !actual.every((value, i) => value === expected[i])) throw new Error("Golden atlas does not contain the decoded logo tile");
+}
+
+export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, interval, emptyFixture, risingFront }, verifyTile) {
   const e = window.__harbour;
   if (!e) throw new Error("No Harbour engine");
   const data = e.systems.find((s) => s.name === "data");
@@ -78,17 +92,7 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   }
   if (!image) throw new Error("Golden emblem image did not decode");
   try {
-    const { cols, ids, width, height } = fleet.atlas.meta;
-    const size = logoTexture.image.width / cols, rows = logoCount / cols, srcRow = height / rows;
-    const slot = Math.min(...Object.values(ids)), row = Math.floor(slot / cols), x = slot % cols * size, y = row * size;
-    const reference = document.createElement("canvas");
-    reference.width = logoTexture.image.width; reference.height = size;
-    const context = reference.getContext("2d");
-    // Match stageLogos' full-row scaling; metadata slots describe the source, not the runtime atlas.
-    context.drawImage(image, 0, row * srcRow, width, srcRow, 0, 0, reference.width, size);
-    const expected = context.getImageData(x, 0, size, size).data;
-    const actual = logoTexture.image.getContext("2d").getImageData(x, y, size, size).data;
-    if (!expected.some((value, i) => i % 4 === 3 && value > 0) || !actual.every((value, i) => value === expected[i])) throw new Error("Golden atlas does not contain the decoded logo tile");
+    verifyTile({ image, meta: fleet.atlas.meta, logoCount, canvas: logoTexture.image });
   } finally { image.close(); }
   const atlases = { emblemSlots: logoCount, crestFlags: identity.flags.flags.count, combinedAtlas, logoVerified: true };
   await document.fonts.ready;

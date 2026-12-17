@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { runShot } from "../perf/frame.mjs";
-import { initializeCapture, freezeCapture } from "../perf/golden-controls.mjs";
+import { initializeCapture, freezeCapture, verifyEmblemTile } from "../perf/golden-controls.mjs";
 import { replayInitScript } from "../../tests/helpers/scenario.ts";
 import { classifyGpu } from "./capture-provenance.mjs";
 
@@ -81,7 +81,7 @@ async function main() {
       const frames = entry.risingFront ? Math.max(3, filmstrip) : filmstrip;
       const report = await runShot(["--url", captureUrl(a.origin, entry, frames), "--fixture-hash", fixtureHash,
         "--width", String(entry.width), "--height", String(entry.height), "--screen", `${entry.width}x${entry.height}`, ...(entry.touch ? ["--touch"] : []),
-        "--init-script-file", init, "--eval", `(${freezeCapture.toString()})(${JSON.stringify({ ...controls, filmstrip: frames, band: entry.query.dews, risingFront: !!entry.risingFront })})`,
+        "--init-script-file", init, "--eval", `(${freezeCapture.toString()})(${JSON.stringify({ ...controls, filmstrip: frames, band: entry.query.dews, risingFront: !!entry.risingFront })}, ${verifyEmblemTile.toString()})`,
         "--eval-wait", "0", "--wait", entry.risingFront ? "8000" : "0", "--seconds", "0", "--ready-timeout", "120",
         "--frame-eval", "window.__goldenRender(window.__captureFrameIndex)", ...(frames > 1 ? ["--burst", String(frames - 1), "--interval", "0"] : [])], resolve(out, entry.id));
       assertEffective(entry, report);

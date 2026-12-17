@@ -423,30 +423,52 @@ export const endpointChecks = [...PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS, ...PHAR
   };
 });
 
+const PROBE_CONCURRENCY = 8;
+
+async function mapPool(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const count = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: count }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
+
 async function main() {
   const root = await expectOk("/");
   const rootContentType = root.headers.get("content-type") ?? "";
   assert(rootContentType.includes("text/html"), `/ returned non-HTML content-type: ${rootContentType || "missing"}`);
 
   const nowSec = Date.now() / 1000;
-  const availabilityWarnings = [];
-  const freshnessProblems = [];
-  const payloadWarnings = [];
-  for (const endpoint of endpointChecks) {
+  const endpointResults = await mapPool(endpointChecks, PROBE_CONCURRENCY, async (endpoint) => {
     try {
       const { json, response } = await expectJson(endpoint.path);
-      payloadWarnings.push(...(endpoint.validate(json) ?? []));
-      freshnessProblems.push(...findFreshnessProblems(endpoint.path, json, endpoint.freshness, nowSec, response.headers));
+      return {
+        availability: [],
+        payload: endpoint.validate(json) ?? [],
+        freshness: findFreshnessProblems(endpoint.path, json, endpoint.freshness, nowSec, response.headers),
+      };
     } catch (error) {
       if (!endpoint.warningOnly) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      availabilityWarnings.push(`${endpoint.path} enrichment is unavailable: ${message}`);
+      return {
+        availability: [`${endpoint.path} enrichment is unavailable: ${message}`],
+        payload: [],
+        freshness: [],
+      };
     }
-  }
+  });
+  const availabilityWarnings = endpointResults.flatMap((result) => result.availability);
+  const freshnessProblems = endpointResults.flatMap((result) => result.freshness);
+  const payloadWarnings = endpointResults.flatMap((result) => result.payload);
 
-  for (const blocked of PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS) {
+  await mapPool(PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS, PROBE_CONCURRENCY, async (blocked) => {
     await expectBlocked(blocked.path, blocked.statuses, blocked.init);
-  }
+  });
 
   const availability = reportAvailabilityWarnings(availabilityWarnings, strictFreshness);
   const payloads = reportPayloadWarnings(payloadWarnings, strictFreshness);

@@ -39,7 +39,7 @@ npm run perf:soak -- --help
 npm run perf:compare -- --help
 ```
 
-Frame matrices, deterministic still/motion pairs and lifecycle soaks are **manual real-GPU lanes**. Inspect images/filmstrips; numerical comparisons do not authorize scenery changes. Follow the lane-specific help for pinned inputs, hardware metadata and comparisons. CI has no GPU: GPU lanes report **SKIP (78), never PASS**, while `perf:bytes` runs after bundle budgets in `validate`.
+Frame matrices, deterministic still/motion pairs and lifecycle soaks are **manual real-GPU lanes**. Inspect images/filmstrips; numerical comparisons do not authorize scenery changes. Follow the lane-specific help for pinned inputs, hardware metadata and comparisons. CI has no GPU: GPU lanes report **SKIP (78), never PASS**, while `perf:bytes` runs after bundle budgets in `validate:build`.
 
 Golden capture requires `--snapshot FILE`; use `--record-snapshot FILE` once to freeze API data, then reuse that snapshot for both arms. `--filmstrip N --interval MS` captures fixed simulation-step normal motion. Weather matrices assert the **effective** requested weather band: production ignores development weather overrides, so use matching frozen API data or an appropriate development origin rather than label an unchanged production scene “storm.” Frame lanes expose `--prof gpu|none`, `--quality auto` and `--timerless`; see their help for the full matrix.
 
@@ -121,11 +121,12 @@ and `index.html` links to native PNGs/optional fixed-step filmstrips. The rising
 case always includes three frames. Production ignores these DEV overrides; refusing
 an ineffective state is intentional. No thumbnails constitute art approval.
 
-Analysis boxes are **physical pixel** `[x,y,width,height]`. Defaults in the command
-above are starting regions for the 1600×1000 heart view; check the lit tower face,
-background band, fire/lantern and open basin against the native image, and supply
-explicit boxes for other views/sizes. No automatic landmark detection or scaling:
-reports retain all boxes. Transparent input is converted to sRGB with alpha removed.
+Analysis boxes are **physical pixel** `[x,y,width,height]`. All four flags
+(`--tower`, `--band`, `--fire`, `--region`) are required — there are no default
+boxes. Inspect the native image for the lit tower face, background band,
+fire/lantern and open basin and pass explicit boxes for each view/size. No
+automatic landmark detection or scaling: reports retain all boxes. Transparent
+input is converted to sRGB with alpha removed.
 
 - **Hero band share:** convert sRGB to linear relative luminance (Rec.709 coefficients),
   average the tower box, then count band pixels at or above that mean, excluding tower
@@ -142,7 +143,7 @@ Browser-free checks: `node scripts/perf/first-frame-bytes.test.mjs`,
 `node scripts/harbour/analyze-frame.test.mjs`, `node scripts/harbour/capture-provenance.test.mjs`
 and `node scripts/harbour/capture-hooks.test.mjs`. Engine profiler checks live in Vitest.
 
-## Lamplighter assertion gates and release receipt
+## Lamplighter assertion gates and live smoke receipt
 
 Run `npx vitest run tests/qa` for browser-free verdict and serialized-hook checks.
 The commands below are for the orchestrator on the shared real RTX browser. No
@@ -195,22 +196,12 @@ readiness.boats` at the same revision, completed poster removal and zero console
 errors/warnings. It exits **0/1/78** for PASS/FAIL/no real GPU. `validate:release`
 runs this through the local non-CI GPU arm beside the existing load tripwire.
 
-After canonical deployment, extend the existing smoke rather than repeating asset
-transport verification:
+After canonical deployment, record a live smoke receipt rather than repeating
+asset transport verification:
 
 ```bash
 npm run smoke:live -- --url https://pharosville.pharos.watch --sha FULL_COMMIT_SHA --receipt outputs/perf/canonical.json
-node scripts/pharosville/release-receipt.mjs --smoke outputs/perf/canonical.json --evidence outputs/perf/evidence.json --out outputs/perf/release-receipt.json
 ```
-
-Evidence JSON contains `{sha, buildHash, fixtures: [fixtureHash], checks: [{id,file}],
-art: {status,reviewer,evidence}}`. Paths are relative to that JSON. Required IDs are
-`arrival`, `soak` (30+ minutes mounted, panels/wake/worker/context outcomes),
-`soak-remount`, `steady` (GPU profiler), `steady-cpu4` (CPU profiler at ×4), and
-`steady-control` (profiler off). Each references its existing summary. Raw summaries
-are embedded and re-evaluated; archive referenced capture JSON/logs alongside the
-receipt. Art PASS is a named review of native evidence, independently recorded.
-Missing required evidence is UNVERIFIED/78; measured failure remains FAIL/1.
 
 Canonical smoke records SHA, document/asset-registry identity, header/endpoint
 checks and freshness/availability warnings. Built capture identity uses the same
@@ -218,5 +209,5 @@ document+registry digest, independent of which lazy panels a run opened. Capture
 must identify the same build/fixtures and match canonical delivery identity. DEV
 source hashes remain diagnostic; use the actual built artifact for release evidence.
 RTX rows are measured; Apple/D14, iGPU and other device/browser rows explicitly SKIP
-under PLAN §3. Emulation grants no physical-device claim. Receipt assembly is local
-evidence tooling; `.github/workflows/release.yml` retains sole publication ownership.
+under PLAN §3. Emulation grants no physical-device claim. `.github/workflows/release.yml`
+retains sole publication ownership.

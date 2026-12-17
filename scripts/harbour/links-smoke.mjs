@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { evidenceUrl } from "../perf/extras-budget.mjs";
 import { classifyGpu } from "./capture-provenance.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
+import { CHROME_PATH } from "./shared-browser.mjs";
 import { pinCaptureClock, replaySnapshot } from "../perf/snapshot-replay.mjs";
 
 const CANONICAL = "https://pharosville.pharos.watch/";
@@ -53,8 +54,7 @@ export function evaluateLinks(input) {
 export async function runLinksSmoke({ url, canary, name, second, secondName, snapshot, timeoutMs = 120000 }) {
   const urls = linkSmokeUrls(url, canary, second), consoleErrors = [], observation = { canonical: urls.canonical };
   if ((process.env.CI && process.env.CI !== "false") || process.env.GITHUB_ACTIONS === "true") return { status: "SKIP", exitCode: 78, reasons: ["CI has no operator real-GPU browser"] };
-  const chrome = process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/opt/google/chrome/chrome";
-  if (!existsSync(chrome)) return { status: "SKIP", exitCode: 78, reasons: ["Operator Chrome unavailable"] };
+  if (!existsSync(CHROME_PATH)) return { status: "SKIP", exitCode: 78, reasons: ["Operator Chrome unavailable"] };
   const { captureLock, connectShared } = await import("./shared-browser.mjs");
   const release = await captureLock();
   const pages = [];

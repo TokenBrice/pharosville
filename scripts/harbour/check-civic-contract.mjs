@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readGlbJson } from "./glb-json.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const civicDir = join(root, "public/harbour/civic");
@@ -46,12 +47,7 @@ const HULL = {
   furled: ["sail_main", "sail_cover"],
 };
 
-function readGltf(file) {
-  const b = readFileSync(file);
-  if (b.readUInt32LE(0) !== 0x46546c67) throw new Error("not a GLB");
-  const len = b.readUInt32LE(12);
-  return JSON.parse(b.subarray(20, 20 + len).toString("utf8"));
-}
+const readGltf = (file) => readGlbJson(readFileSync(file));
 
 const nodeNames = (gltf) => new Set((gltf.nodes ?? []).map((n) => n.name).filter(Boolean));
 const rel = (f) => f.slice(root.length + 1);
