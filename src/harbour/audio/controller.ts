@@ -50,6 +50,7 @@ export interface SoundSnapshot {
   readonly soften: boolean;
   readonly musicCues: boolean;
   readonly musicFailed?: boolean;
+  readonly musicLoading?: boolean;
   /** What the music is playing ("Title · subtitle"), only while the music plays. */
   readonly nowSounding?: string;
 }
@@ -214,6 +215,8 @@ class Controller implements SoundController {
   private lastOn: SoundMode = initialLastOn(this.mode);
   private amb: Ambience | null = null;
   private music: Music | null = null;
+  private retiringMusic: Music | null = null;
+  private generation = 0;
   private musicLoading = false;
   private musicFailed = false;
   private nowSounding = "";
@@ -277,17 +280,19 @@ class Controller implements SoundController {
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private emit(): void {
     const p = this.prefs;
-    const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
-      : this.starting ? "starting" : this.amb && !this.stopped && this.ac?.state === "running" && !document.hidden ? "playing" : "paused";
+    const running = this.amb && !this.stopped && this.ac?.state === "running" && !document.hidden;
     const musicFailed = hasMusic(this.mode) && this.musicFailed;
-    const nowSounding = hasMusic(this.mode) && status === "playing" && this.music ? this.nowSounding : "";
+    const musicLoading = hasMusic(this.mode) && !this.music && !musicFailed && !this.failed && (this.starting || !!running);
+    const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
+      : this.starting || (this.mode === "music" && musicLoading) ? "starting" : running ? "playing" : "paused";
+    const nowSounding = hasMusic(this.mode) && status === "playing" && this.music && p.volume > 0 ? this.nowSounding : "";
     const prev = this.snapshot;
     if (prev.mode === this.mode && prev.status === status && prev.volume === p.volume && prev.balance === p.balance
       && prev.output === p.output && prev.soften === p.soften && prev.musicCues === p.musicCues
-      && !!prev.musicFailed === musicFailed && (prev.nowSounding ?? "") === nowSounding) return;
+      && !!prev.musicFailed === musicFailed && !!prev.musicLoading === musicLoading && (prev.nowSounding ?? "") === nowSounding) return;
     this.snapshot = {
       mode: this.mode, status, volume: p.volume, balance: p.balance, output: p.output, soften: p.soften, musicCues: p.musicCues,
-      ...(musicFailed ? { musicFailed: true } : {}), ...(nowSounding ? { nowSounding } : {}),
+      ...(musicFailed ? { musicFailed: true } : {}), ...(musicLoading ? { musicLoading: true } : {}), ...(nowSounding ? { nowSounding } : {}),
     };
     for (const fn of this.listeners) fn();
   }
@@ -309,7 +314,7 @@ class Controller implements SoundController {
       this.pausePolling();
       this.amb?.pause();
       this.music?.pause();
-      if (this.on && !this.failed && state === "suspended" && !document.hidden) this.arm();
+      if (this.on && !this.stopped && !this.failed && (state === "suspended" || state === "interrupted") && !document.hidden) this.arm();
       if (this.failed && state === "running") {
         const ac = this.ac!;
         void ac.suspend().then(() => {
@@ -327,9 +332,12 @@ class Controller implements SoundController {
     if (this.ac?.state === "closed") this.teardown();
     this.failed = false;
     this.musicFailed = false;
+    this.silenceRetiringMusic();
     if (!musicOnly) this.start();
-    this.applyPrefs();
-    this.tune();
+    if (this.amb) {
+      this.applyPrefs();
+      this.tune();
+    }
     this.emit();
   }
 
@@ -348,7 +356,10 @@ class Controller implements SoundController {
     this.prefs = { ...this.prefs, mode, v: 2 };
     writePrefs(this.prefs);
     if (mode === "off") this.stop();
-    else this.retry();
+    else {
+      this.invalidateLoads();
+      this.retry();
+    }
     this.emit();
   }
 
@@ -382,19 +393,39 @@ class Controller implements SoundController {
     }
   }
 
-  /** The music follows the choice: loaded (its own lazy chunk) once the ambience runs, released when not wanted. */
-  private tune(): void {
+  private invalidateLoads(): void {
+    this.generation++;
+    this.starting = false;
+    this.musicLoading = false;
+  }
+
+  /** dispose(true) is already in progress and ignores a second dispose. Cut its own output before reopening the gate. */
+  private silenceRetiringMusic(): void {
+    this.retiringMusic?.musicOut?.disconnect();
+    this.retiringMusic = null;
+  }
+
+  /** Fetch the score alongside the graph, but only attach it to the finished graph for this choice. */
+  private tune(graph?: Promise<void>): void {
     if (!hasMusic(this.mode) || this.disposed || this.stopped) {
       const m = this.music; this.music = null;
       this.nowSounding = "";
       this.wireRitualHooks();
-      if (m) void m.dispose(!this.disposed && !document.hidden).catch(() => undefined);
+      if (m) {
+        this.retiringMusic = m;
+        void m.dispose(!this.disposed && !document.hidden).catch(() => undefined).finally(() => {
+          if (this.retiringMusic === m) this.retiringMusic = null;
+        });
+      }
       return;
     }
-    const amb = this.amb, ac = this.ac;
-    if (!amb || !ac || this.music || this.musicLoading || this.musicFailed) return;
+    if (this.music || this.musicLoading || this.musicFailed) return;
+    const generation = this.generation;
     this.musicLoading = true;
-    void import("./music").then(({ Music, daySeed }) => {
+    void Promise.allSettled([graph, import("./music")]).then(([, score]) => {
+      if (generation !== this.generation) return;
+      if (score.status === "rejected") throw score.reason;
+      const { Music, daySeed } = score.value;
       this.musicLoading = false;
       const currentAmb = this.amb, currentAc = this.ac;
       if (this.disposed || this.stopped || !hasMusic(this.mode) || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
@@ -408,6 +439,7 @@ class Controller implements SoundController {
       this.wireRitualHooks();
       this.reconcile();
     }).catch(() => {
+      if (generation !== this.generation) return;
       this.musicLoading = false;
       if (!this.disposed && hasMusic(this.mode)) { this.musicFailed = true; this.emit(); }
     });
@@ -537,13 +569,11 @@ class Controller implements SoundController {
 
   /** Loads the synth and its world reader (lazy chunks) and builds the ambience on `ac`. */
   private load(ac: AudioContext): void {
+    const generation = this.generation;
     this.starting = true;
-    this.emit();
-    void Promise.all([import("./ambience"), import("./feed")]).then(([{ Ambience }, { Feeder }]) => {
-      if (this.ac !== ac || this.disposed || this.amb) return;
+    const graph = Promise.all([import("./ambience"), import("./feed")]).then(([{ Ambience }, { Feeder }]) => {
+      if (generation !== this.generation || this.ac !== ac || ac.state === "closed") return;
       this.starting = false;
-      // switched off while loading: the next toggle-on builds it
-      if (!this.on) { this.emit(); return; }
       this.amb = new Ambience(ac, { paused: document.hidden || ac.state !== "running" || this.failed });
       this.feeder = new Feeder(this.ctx, this.amb, {
         onLampNote: (ev) => this.forwardLamp(ev),
@@ -553,14 +583,15 @@ class Controller implements SoundController {
       });
       this.lastInput = performance.now();
       this.applyPrefs();
-      this.tune();
       this.reconcile();
     }).catch(() => {
-      if (this.ac !== ac) return;
+      if (generation !== this.generation) return;
       this.teardown();
       this.failed = true;
       this.emit();
     });
+    this.tune(graph);
+    this.emit();
   }
 
   private resumeContext(ac: AudioContext): void {
@@ -605,6 +636,7 @@ class Controller implements SoundController {
    */
   stop(): void {
     if (this.disposed) return;
+    this.invalidateLoads();
     this.transition++;
     this.disarm();
     this.pausePolling();
@@ -633,6 +665,8 @@ class Controller implements SoundController {
 
   /** Releases the ambience, the music, the feeder and the context, at once and without a fade. */
   private teardown(): void {
+    this.invalidateLoads();
+    this.silenceRetiringMusic();
     this.transition++;
     this.cancelStop();
     this.pausePolling();
@@ -647,7 +681,6 @@ class Controller implements SoundController {
       amb.onCivicRipple = null;
     }
     this.nowSounding = "";
-    this.starting = false;
     this.failed = false;
     this.musicFailed = false;
     ac?.removeEventListener("statechange", this.onState);
