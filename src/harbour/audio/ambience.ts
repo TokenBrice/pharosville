@@ -1,6 +1,6 @@
 /**
  * The harbour's OPT-IN ambient sound (D13, refined D23), rebuilt on the Phase 1 engine (1C): off by default,
- * started only from the visitor's own toggle. Everything is synthesised, nothing is downloaded.
+ * started only from the visitor's own toggle. Optional CC0 nature loops join the synthesised beds as they load.
  *
  *   - the ENGINE (engine/audio-core.ts): the 4-bus graph (ambience · music · world cue · ui), the shared
  *     Harbour Air, the output stage, the lookahead limiter bridge, click-free ducks and the noise pool;
@@ -22,7 +22,7 @@
  * slap-back and the eleven raw continuous noise loops (the beds and the Air replace them).
  */
 
-import { ClipBank, clipBankBudgetFor } from "./bank";
+import { ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import {
   BEAM_BREATH, BEAM_BREATH_PEAK, BEAM_BREATH_SEC, createAudioBeds, DROPLET_RATE, DROPLET_SEC, gardenSurfGain, HORN_LEVEL, HORN_SEC,
   type AudioBeds, type BedInputs, type BedNoiseSet,
@@ -32,9 +32,10 @@ import { createHarbourAudio, type HarbourAudio, type HarbourAudioOptions } from 
 import { createLowpass } from "./engine/filters";
 import type { CueGovernor, CueTier } from "./engine/governor";
 import type { AudioTaps, MusicLayerInputs } from "./engine/graph";
+import { createHybridLoader, type HybridNatureRole, type HybridPreload, type HybridSampleStore } from "./engine/hybrid-loader";
 import type { LimiterMode } from "./engine/limiter";
 import {
-  AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type MusicLayerName, type OutputMode, type VoiceLane,
+  AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type MusicLayerName, type OutputMode, type VoiceLane,
 } from "./engine/mix";
 import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
 import { admitLive, armLive, triggerOneThird } from "./engine/one-third";
@@ -180,6 +181,8 @@ export const DEFAULTS: Readonly<AmbienceInputs> = {
 };
 
 export interface AmbienceOptions {
+  /** Lazy CC0 samples by default live, disabled by default offline, or predecoded for a deterministic render. */
+  readonly hybrid?: boolean | HybridPreload;
   /** No timers: the caller drives step() (offline rendering); the noise pool and the bank are built at once. */
   manual?: boolean;
   seed?: number;
@@ -259,6 +262,15 @@ export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = VOICE_LA
 export const AMBIENCE_LANES: readonly VoiceLane[] = ["world", "ceremonial", "ui"];
 /** The droplet loop's PCM (the beds bake it once). */
 export const DROPLET_BYTES = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+const DROPLET_KEY = Symbol("droplets");
+const NATURE_IDS = { birds: "garden-birds", crickets: "night-crickets", brook: "garden-brook" };
+interface HybridBed {
+  id: string;
+  buf: AudioBuffer;
+  sources: AudioBufferSourceNode[];
+  gain: GainNode;
+  nodes: AudioNode[];
+}
 /** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
 const PAUSE_RETRACT_SEC = 0.03;
 /** The Cove's bell plays the tolling clip at its own pitch (D2, in key). */
@@ -372,6 +384,20 @@ export function birdThinning(cicada: number): number {
   return 1 - 0.65 * Math.max(0, Math.min(1, cicada));
 }
 
+function natureLevel(role: HybridNatureRole, inputs: AmbienceInputs): number {
+  const { night, storm, rain, snow, garden, summer, autumn, hour, waterfall } = inputs;
+  const fair = (1 - 0.85 * storm) * (1 - 0.8 * rain);
+  if (role === "birds") {
+    return clamp01((0.8 - night) / 0.35) * fair * (0.25 + 0.75 * garden) * (0.4 + 0.6 * (1 - snow))
+      * birdThinning(cicadaLevel(summer, hour)) * (0.6 + 0.4 * dayClock(hour).chorus);
+  }
+  if (role === "crickets") {
+    return clamp01((night - 0.25) / 0.35) * fair * (0.3 + 0.7 * Math.min(1, summer + autumn))
+      * (1 - snow) * (0.35 + 0.65 * garden);
+  }
+  return Math.max(waterfall, 0.5 * garden) * (1 - 0.7 * snow) * (1 - 0.5 * night) * (1 - 0.6 * storm);
+}
+
 type Bus = "ambience" | "cue" | "ui";
 interface KindSpec {
   readonly bus: Bus;
@@ -450,6 +476,14 @@ const clampPan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(
 
 export class Ambience {
   readonly engine: HarbourAudio;
+  readonly hybrid: HybridSampleStore | null;
+  private dropletsReserved = false;
+  private hybridDiurnal: "birds" | "crickets" | null = null;
+  private readonly hybridBeds = new Map<HybridNatureRole, HybridBed>();
+  private readonly fadingBeds = new Set<HybridBed>();
+  private manifestRequested = false;
+  private hybridWanted = "";
+  private hybridRetryAt = 0;
   /** Phase 3's ritual hooks (the controller sets them while the music is loaded). */
   onAnniversary: NonNullable<RitualHooks["onAnniversary"]> | null = null;
   onBonsho: NonNullable<RitualHooks["onBonsho"]> | null = null;
@@ -545,13 +579,24 @@ export class Ambience {
       ...(opts.waitForWorklet !== undefined ? { waitForWorklet: opts.waitForWorklet } : {}),
     };
     this.engine = createHarbourAudio(ac, engineOptions);
+    const preload = typeof opts.hybrid === "object" ? opts.hybrid : undefined;
+    this.hybrid = opts.hybrid === false || (opts.hybrid === undefined && this.manual) ? null
+      : createHybridLoader(ac, this.engine, {
+        ...(preload ? { manifest: preload.manifest, predecoded: preload.predecoded } : {}),
+        onReady: () => this.syncHybridBeds(),
+      });
+    if (this.paused) this.hybrid?.setPaused(true);
     const graph = this.engine.graph;
     // one pool, one governor: the engine's (the music joins the same ones, so VOICE_CAP is never split)
     this.voices = this.engine.voices;
     this.governor = this.engine.governor;
     // the bank gets what the Air (at this context's rate), the noise pool, the droplets and the music leave
+    const budget = clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: graph.bytes, noiseBytes: NOISE_POOL_BYTES, dropletBytes: DROPLET_BYTES });
+    // Even a late switch to native Air must fit, including at 192 kHz where the usual bank floor is too large.
+    const headroom = PCM_BUDGET_BYTES - Math.max(graph.bytes, graph.air?.nativeBytes ?? 0)
+      - NOISE_POOL_BYTES - DROPLET_BYTES - UI_GRAIN_BYTES - MUSIC_PCM_RESERVE_BYTES;
     this.bank = new ClipBank(ac, bankSeed, {
-      budgetBytes: clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: graph.bytes, noiseBytes: NOISE_POOL_BYTES, dropletBytes: DROPLET_BYTES }),
+      budgetBytes: Math.min(budget, Math.max(0, headroom)),
       ledger: this.engine,
     });
 
@@ -600,9 +645,9 @@ export class Ambience {
   get noiseReady(): Promise<unknown> { return this.engine.noiseReady; }
   /** Scheduling (not disposed, not paused): cues received now can sound. */
   get active(): boolean { return !this.disposed && !this.paused; }
-  /** PCM held now: the Air's IRs, the noise pool, the clip bank and the beds' droplet loop. */
+  /** Shared PCM ledger, including the droplet loop even if its reservation was refused. */
   get bytes(): number {
-    return this.engine.bytes + (this.beds ? DROPLET_BYTES : 0);
+    return this.engine.bytes + (this.beds && !this.dropletsReserved ? DROPLET_BYTES : 0);
   }
 
   /** A music phrase is (or stops) sounding: the ambience's 561 Hz pocket deepens under it. Idempotent. */
@@ -677,6 +722,17 @@ export class Ambience {
     if (!b.seaBrown || !b.windLowBrown || !b.foamPink || !b.windPink || !b.rainPink) return;
     const set: BedNoiseSet = { seaBrown: b.seaBrown, windLowBrown: b.windLowBrown, foamPink: b.foamPink, windPink: b.windPink, rainPink: b.rainPink };
     this.beds = createAudioBeds(this.ac, set, { ambience: this.bedTrim, cue: this.cueGate }, this.seed);
+    this.dropletsReserved = this.engine.reserveExternal(DROPLET_KEY, DROPLET_BYTES);
+    // A warm sample cache can fill before the sliced noise build finishes on high-rate live contexts.
+    if (!this.dropletsReserved && this.hybrid) {
+      for (const { id, kind } of this.hybrid.entries()) {
+        if (kind === "koto" || !this.hybrid.get(id)) continue;
+        this.hybrid.evict(id);
+        this.dropletsReserved = this.engine.reserveExternal(DROPLET_KEY, DROPLET_BYTES);
+        if (this.dropletsReserved) break;
+      }
+      this.syncHybridBeds();
+    }
     const start = this.ac.currentTime, delay = start - this.born;
     this.born = start;
     for (const key of Object.keys(this.next) as Array<keyof typeof this.next>) this.next[key] += delay;
@@ -695,6 +751,12 @@ export class Ambience {
    */
   pause(): void {
     if (!this.disposed) {
+      this.hybrid?.setPaused(true);
+      for (const bed of this.hybridBeds.values()) this.disconnectHybridBed(bed);
+      this.hybridBeds.clear();
+      for (const bed of this.fadingBeds) this.disconnectHybridBed(bed);
+      this.hybridWanted = "";
+      this.manifestRequested = false;
       this.engine.pause();
       // the ambience's own lanes only: the music pauses (and releases) its voices itself
       this.voices.retractLanes(AMBIENCE_LANES, PAUSE_RETRACT_SEC);
@@ -731,6 +793,8 @@ export class Ambience {
     this.engine.resume();
     // the noise pool may have finished (or finish) while paused: the beds start now, not while paused
     if (!this.beds && this.engine.noisePool) this.startBeds(this.engine.noisePool);
+    this.hybrid?.setPaused(false);
+    this.syncHybridBeds();
     this.governor.flush(this.ac.currentTime);
     if (this.manual) return;
     this.timer = window.setInterval(() => this.step(), TICK_MS);
@@ -768,6 +832,7 @@ export class Ambience {
     }
     this.pause();
     this.disposed = true;
+    this.hybrid?.dispose();
     if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
     this.bank.dispose();
     this.disposal = this.release(fade);
@@ -784,6 +849,7 @@ export class Ambience {
     }
     this.beds?.dispose();
     this.beds = null;
+    if (this.dropletsReserved) this.engine.releaseExternal(DROPLET_KEY);
     this.engine.dispose(); // its voice pool (ours) and governor with it
     for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.cueWetGate, this.musicGate, ...Object.values(this.musicLayerGates), this.music]) {
       try { n?.disconnect(); } catch { /* ignore */ }
@@ -801,6 +867,112 @@ export class Ambience {
     Object.assign(this.inputs, i);
     if (i.reduced !== undefined) this.governor.setReduced(i.reduced);
     if (this.inputs.reduced) this.cancelBeam();
+    this.syncHybridBeds();
+  }
+
+  private syncHybridBeds(): void {
+    const store = this.hybrid;
+    if (!this.active || !store?.enabled) return;
+    if (!store.manifest) {
+      if (!this.manifestRequested) {
+        this.manifestRequested = true;
+        void store.loadManifest().then((manifest) => { if (manifest) this.syncHybridBeds(); });
+      }
+      return;
+    }
+
+    const { night, garden, waterfall } = this.inputs, t = this.ac.currentTime;
+    const next = night < 0.45 ? "birds" : night >= 0.55 ? "crickets" : this.hybridDiurnal ?? (night < 0.5 ? "birds" : "crickets");
+    const other = next === "birds" ? "crickets" : "birds";
+    // A download for the previous time of day may also finish after the switch.
+    if (this.hybridDiurnal !== next || store.get(NATURE_IDS[other])) {
+      this.fadeHybridBed(other);
+      store.evict(NATURE_IDS[other]);
+      this.hybridDiurnal = next;
+    }
+    const roles: HybridNatureRole[] = [next];
+    if (waterfall > 0.05 || garden > 0.1) roles.push("brook");
+    else this.fadeHybridBed("brook");
+
+    const ids = roles.map((role) => NATURE_IDS[role]), wanted = ids.join(",");
+    // Record the request before materialize, whose onReady can run synchronously. Back off on a refused cache fill.
+    if (wanted !== this.hybridWanted || (t >= this.hybridRetryAt && ids.some((id) => !store.get(id)))) {
+      this.hybridWanted = wanted;
+      this.hybridRetryAt = t + 10;
+      if (this.manual) store.materialize(ids);
+      else void store.request(ids);
+    }
+    for (const role of roles) {
+      const id = NATURE_IDS[role], buf = store.get(id), entry = store.entry(id);
+      let bed = this.hybridBeds.get(role);
+      if (bed && bed.buf !== buf) {
+        this.fadeHybridBed(role);
+        bed = undefined;
+      }
+      if (!buf || !entry) continue;
+      const target = clamp01(natureLevel(role, this.inputs)) * dbToGain(entry.trimDb) * Math.SQRT1_2;
+      if (!bed && target > 1e-5) bed = this.startHybridBed(role, id, buf, t);
+      if (!bed) continue;
+      const param = bed.gain.gain;
+      if (this.aims.get(param) === target) continue;
+      this.aims.set(param, target);
+      param.cancelScheduledValues(t);
+      param.setTargetAtTime(target, t, this.manual && t <= this.born + 0.05 ? 0.05 : 2);
+    }
+  }
+
+  private startHybridBed(role: HybridNatureRole, id: string, buf: AudioBuffer, t: number): HybridBed | undefined {
+    const gain = this.ac.createGain();
+    gain.gain.value = 0;
+    gain.connect(this.ambIn);
+    const bed: HybridBed = { id, buf, sources: [], gain, nodes: [gain] };
+    try {
+      for (const right of [false, true]) {
+        const src = this.ac.createBufferSource();
+        bed.sources.push(src);
+        bed.nodes.push(src);
+        src.buffer = buf;
+        src.loop = true;
+        src.playbackRate.value = right ? 1.008 : 1;
+        if (typeof this.ac.createStereoPanner === "function") {
+          const pan = this.ac.createStereoPanner();
+          bed.nodes.push(pan);
+          pan.pan.value = right ? 0.55 : -0.55;
+          src.connect(pan).connect(gain);
+        } else src.connect(gain);
+        src.start(t, right ? (0.41 * buf.duration) % buf.duration : 0);
+      }
+    } catch {
+      this.disconnectHybridBed(bed);
+      return undefined;
+    }
+    this.hybridBeds.set(role, bed);
+    return bed;
+  }
+
+  private fadeHybridBed(role: HybridNatureRole): void {
+    const bed = this.hybridBeds.get(role);
+    if (!bed) return;
+    this.hybridBeds.delete(role);
+    this.fadingBeds.add(bed);
+    const t = this.ac.currentTime, param = bed.gain.gain;
+    param.cancelScheduledValues(t);
+    param.setTargetAtTime(0, t, 0.005);
+    bed.sources[0]!.onended = () => this.disconnectHybridBed(bed);
+    try { for (const src of bed.sources) src.stop(t + PAUSE_RETRACT_SEC); }
+    catch { this.disconnectHybridBed(bed); }
+  }
+
+  private disconnectHybridBed(bed: HybridBed): void {
+    this.fadingBeds.delete(bed);
+    this.aims.delete(bed.gain.gain);
+    bed.gain.gain.cancelScheduledValues(this.ac.currentTime);
+    bed.gain.gain.value = 0;
+    for (const src of bed.sources) {
+      src.onended = null;
+      try { src.stop(); } catch { /* already ended or never started */ }
+    }
+    for (const node of bed.nodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
   }
 
   /** The beds' inputs: the sea state, the wind, the RENDERED weather and where things lie. */
@@ -833,6 +1005,7 @@ export class Ambience {
 
   /** Scheduler: the beds and the graph follow the inputs; events are queued a little ahead of the audio clock. */
   step(): void {
+    this.syncHybridBeds();
     if (this.disposed || this.paused || !this.beds) return;
     const ac = this.ac, graph = this.engine.graph, now = ac.currentTime, ahead = now + LOOKAHEAD, r = this.rnd;
     const dt = this.lastStep < 0 ? 0 : Math.max(0, Math.min(60, now - this.lastStep));

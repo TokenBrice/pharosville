@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
@@ -9,7 +10,8 @@ import {
 import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
-import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
+import type { HybridManifest } from "./engine/hybrid-loader";
+import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { ONE_THIRD_BLOOM_HZ } from "./engine/one-third";
@@ -181,7 +183,68 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(asNode(n.uiFoleyFader).to).toEqual([n.masterSum]);
   });
 
-  it.each([48000, 96000])("accounts its PCM at %i Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", (sr) => {
+  it("switches the stereo garden beds with hysteresis and disconnects both reads on pause and teardown", async () => {
+    const ac = new Ctx();
+    const manifest = JSON.parse(readFileSync("public/harbour/audio/manifest.json", "utf8")) as HybridManifest;
+    const predecoded = new Map<string, AudioBuffer>();
+    for (const e of manifest.entries.filter((e) => e.kind === "nature")) {
+      predecoded.set(e.id, ac.createBuffer(e.channels, Math.round(e.durationSec * e.sampleRate), e.sampleRate) as AudioBuffer);
+    }
+    const { amb, g } = ambience({ night: 0, hour: 6, garden: 1 }, { hybrid: { manifest, predecoded } }, ac);
+    const store = amb.hybrid!;
+    const reads = (id: string) => ac.ofKind("source").filter((s) => s.loop && s.buffer === store.get(id));
+    const birds = reads("garden-birds"), brook = reads("garden-brook");
+    expect(store.get("night-crickets")).toBeNull();
+    expect(brook).toHaveLength(2);
+    expect(birds.map((s) => s.playbackRate.value)).toEqual([1, 1.008]);
+    expect(birds[0].start).toHaveBeenCalledWith(0, 0);
+    expect(birds[1].start).toHaveBeenCalledWith(0, 0.41 * store.get("garden-birds")!.duration);
+    const pans = birds.map((s) => asNode(s.to[0]));
+    expect(pans.map((p) => p.pan.value)).toEqual([-0.55, 0.55]);
+    const bus = asNode(pans[0].to[0]);
+    expect(pans[1].to[0]).toBe(bus);
+    expect(bus.to[0]).toBe(g.ambIn);
+    expect(bus.gain.setTargetAtTime).toHaveBeenCalledWith(dbToGain(store.entry("garden-birds")!.trimDb) * Math.SQRT1_2, 0, 0.05);
+    expect(amb.bytes).toBe(amb.engine.bytes);
+    amb.set({ night: 0.54 });
+    expect(birds[0].stop).not.toHaveBeenCalled();
+    amb.set({ night: 0.55 });
+    expect(store.get("garden-birds")).toBeNull();
+    for (const s of birds) expect(s.stop).toHaveBeenCalled();
+    const crickets = reads("night-crickets");
+    expect(crickets).toHaveLength(2);
+    amb.set({ night: 0.45 });
+    expect(crickets[0].stop).not.toHaveBeenCalled();
+    amb.pause();
+    for (const s of [...birds, ...brook, ...crickets]) {
+      expect(s.stop).toHaveBeenCalled();
+      expect(s.disconnect).toHaveBeenCalled();
+    }
+    amb.set({ night: 0.44, garden: 0 });
+    expect(store.get("garden-birds")).toBeNull();
+    amb.resume();
+    expect(store.get("night-crickets")).toBeNull();
+    const resumed = reads("garden-birds").filter((s) => !s.stop.mock.calls.length);
+    expect(resumed).toHaveLength(2);
+    await amb.dispose(false);
+    for (const s of resumed) {
+      expect(s.stop).toHaveBeenCalled();
+      expect(s.disconnect).toHaveBeenCalled();
+    }
+    expect(amb.bytes).toBe(0);
+  });
+
+  it("leaves room for native Air and the music reserve even at 192 kHz", () => {
+    const ac = new AirCtx();
+    ac.sampleRate = 192000;
+    const { amb, graph } = ambience({}, {}, ac);
+    const bank = (amb as unknown as { bank: ClipBank }).bank;
+    const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    expect(bank.budgetBytes + Math.max(graph.bytes, graph.air!.nativeBytes) + NOISE_POOL_BYTES
+      + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
+
+  it.each([44100, 48000, 96000])("accounts its PCM at %i Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", (sr) => {
     // this one synthesises for real: no stubbed bank
     vi.mocked(ClipBank.prototype.work).mockRestore();
     vi.mocked(ClipBank.prototype.ready).mockRestore();
@@ -196,6 +259,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(bank.bytes).toBeGreaterThan(1.5 * 1024 * 1024);
     expect(bank.bytes).toBeLessThanOrEqual(bank.budgetBytes);
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    expect(amb.hybrid).toBeNull();
+    expect(amb.engine.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
     expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
     // the music's share, and what Ink & Air actually holds inside it (silk roots + Phase 2B banks + the pink buffer)
     const music = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
