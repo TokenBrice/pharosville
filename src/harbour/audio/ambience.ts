@@ -992,7 +992,8 @@ export class Ambience {
   /** The stale-data foghorn (the beds' D2 + A2 reed): ducks the music and the ambience −3 dB under it. */
   private horn(at: number, pan: number): void {
     if (!this.beds || this.disposed) return;
-    this.beds.triggerFoghorn(at, pan, 1);
+    // Compensates for the ambience bus stale-veil/EQ (−4.4 dB) so the horn lands ~+5.3 LU over the veiled floor (≤ +8 LU).
+    this.beds.triggerFoghorn(at, pan, 0.6);
     this.engine.graph.duck("foghorn", at, HORN_SEC);
     this.onHorn?.(at);
   }
