@@ -617,7 +617,7 @@ summary.hb-sec-h::before { content: ""; border: 4px solid transparent; border-le
 /* a legend's linked name sits flush left with its plain rows ("93 other chains"), never centred in its cell */
 .hb-split-legend .hb-textbtn { text-align: left; justify-self: start; }
 .hb-caption { font-style: italic; font-size: var(--fs-note); color: var(--ink-3); margin: 6px 0 0; }
-.hb-dev-override { margin: 0 40px 6px 0; padding: 4px 8px; border: 1px dashed var(--down); color: var(--down); font-style: normal; }
+.hb-dev-override { margin: 0 144px 6px 0; padding: 4px 8px; border: 1px dashed var(--down); color: var(--down); font-style: normal; } /* clear of the Close + Copy link pair, as the kicker */
 
 .hb-band { display: inline-flex; align-items: center; gap: 6px; }
 .hb-band::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--band, var(--unavail)); box-shadow: inset 0 0 0 1px var(--ring); }

@@ -15,8 +15,14 @@ import layoutJson from "../data/layout.json";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { HarbourLayout } from "../layout/types";
-import { inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
-import { COATS, EMISSIVE, fillStaffage, LANTERNA_HEX, LANTERNA_PEAK, STAFFAGE, STAFFAGE_CAP, staffageStations, type WorkerSlot } from "./workers";
+import { inWarmHueGuard, isAlarmScarlet, nightRungY } from "../world/woodblock-palette";
+import { HarbourMaterials } from "../world/materials";
+import { WB_SNOW } from "../world/shaders/woodblock";
+import { assembleShader } from "../engine/shader-recipes";
+import { NodeIO } from "@gltf-transform/core";
+import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import { MeshoptDecoder } from "meshoptimizer";
+import { COATS, EMISSIVE, fillStaffage, LANTERNA_CAP, LANTERNA_HEX, LANTERNA_RUNG, STAFFAGE, STAFFAGE_CAP, staffageStations, Workers, type WorkerSlot } from "./workers";
 
 const hour = (mintUsd: number, burnUsd: number, i = 0) => ({ hourTs: i * 3600, netUsd: mintUsd - burnUsd, mintUsd, burnUsd, valuation: "complete" as const });
 const flows = (hourly: ReturnType<typeof hour>[], extra: Partial<{ stale: boolean; available: boolean }> = {}) => ({
@@ -384,14 +390,48 @@ describe("P4-08 Mediterranean staffage (petasos, himation, lanterna)", () => {
     }
   });
 
-  it("keeps the lanterna's glow the contract lamp amber and under the 0.21 bloom floor", () => {
+  it("holds the lanterna's finished glow on the housing rung (0.21 B), after the light, the pools and the haze", () => {
     expect(LANTERNA_HEX).toBe("#ffe7ab");
-    const c = new THREE.Color(LANTERNA_HEX);
-    expect((0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) * LANTERNA_PEAK).toBeLessThanOrEqual(0.21);
-    // the shader's literal is that colour at that gain
-    const [r, g, b, k] = EMISSIVE.match(/\d+\.\d+/g)!.map(Number);
+    expect(LANTERNA_RUNG).toBe(0.21);
+    const c = new THREE.Color(LANTERNA_HEX), luma = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // the shader's literal is that colour, normalised by its own luminance onto the ceiling (rung × B less the washi)
+    const [r, g, b, , , norm] = EMISSIVE.match(/\d+\.\d+/g)!.map(Number);
     for (const [v, w] of [[r, c.r], [g, c.g], [b, c.b]]) expect(v).toBeCloseTo(w, 3);
-    expect(k).toBe(LANTERNA_PEAK);
+    expect(norm).toBeCloseTo(luma(c.r, c.g, c.b), 4);
+    const ceil = `(0.21 * uWkLadder - ${WB_SNOW.washi.toFixed(3)})`;
+    expect(EMISSIVE).toContain(`uWkLamp * vWkLamp * ${ceil} / (${norm.toFixed(4)} * max(uWkExposure, 1e-3))`);
+    expect(LANTERNA_CAP).toContain(`min(1.0, ${ceil} / max(wkY, 1e-4)), uWkLamp * step(0.5, vWkLamp))`);
+    // CPU twin of EMISSIVE + LANTERNA_CAP: the glass's exposed luminance plus whatever the ambient, direct light, the
+    // lantern pools and the haze added (litY, display-linear), then the cap; the post-FXAA washi adds ≤ WB_SNOW.washi
+    const finished = (litY: number, lamp: number, exposure: number, B: number) => {
+      const cap = LANTERNA_RUNG * B - WB_SNOW.washi, exp = Math.max(exposure, 1e-3);
+      const glass = luma(c.r, c.g, c.b) * lamp * cap / (norm * exp);   // scene-linear luminance of the emissive
+      const scene = glass + litY / exp, y = scene * exp;                // the composite multiplies the exposure back
+      return scene * (1 + (Math.min(1, cap / Math.max(y, 1e-4)) - 1) * lamp) * exp + WB_SNOW.washi;
+    };
+    for (const B of [0.85, 0.7, 1]) for (const exposure of [0.6, 1, 1.8]) for (const litY of [0, 0.02, 0.1, 0.4, 2]) {
+      // full night: strictly on or under the rung, relative to B (0.21 × 0.85 = nightRungY("lanternHousing"))
+      expect(finished(litY, 1, exposure, B)).toBeLessThanOrEqual(nightRungY("lanternHousing", B) + 1e-9);
+    }
+    expect(finished(0, 1, 1, 0.85)).toBeCloseTo(nightRungY("lanternHousing"), 9);
+    // by day (no lamp) the brass is never dimmed nor clamped
+    expect(finished(0.4, 0, 1, 0.85)).toBeCloseTo(0.4 + WB_SNOW.washi, 9);
+    // the cap is the chained kit's last word: after the aerial haze and the storm grade, just before the opaque write,
+    // in the one worker program (no new define, the same cache key)
+    const mats = new HarbourMaterials(createWorldUniforms());
+    const crew = new Workers(mats, 2, 17), mat = crew.mesh.material as THREE.Material;
+    for (const mrt of [false, true]) {
+      mats.setWoodblockMrt(mrt);
+      const frag = assembleShader(mat).fragmentShader;
+      const at = (t: string) => frag.indexOf(t);
+      expect(frag.split("float wkY").length).toBe(2);
+      expect(at("hbAerial(outgoingLight, vHbWorld, 0.0);")).toBeLessThan(at("float wkY"));
+      if (mrt) expect(at("outgoingLight = hbWbAizuri(")).toBeLessThan(at("float wkY"));
+      expect(at("float wkY")).toBeLessThan(at("#include <opaque_fragment>"));
+      expect(frag).toContain("uniform float uWkLamp, uWkExposure, uWkLadder;");
+    }
+    expect(mat.customProgramCacheKey()).toMatch(/^hb_life_civic_worker_/);
+    crew.dispose(); mats.dispose();
   });
 
   it("caps the visible staffage at 8 / 5 / 2 (High / Medium / Low), a still tableau with no gait or hammer", () => {
@@ -408,6 +448,48 @@ describe("P4-08 Mediterranean staffage (petasos, himation, lanterna)", () => {
     const out = slots(STAFFAGE);
     fillStaffage(out, stations.slice(0, 3), STAFFAGE_CAP.high);
     expect(out.filter((s) => s.visible).length).toBe(3);
+  });
+
+  it("stands every staffage figure on real tread: both soles of all 8 stations within 0.02 m of the shipped geometry", async () => {
+    // the decoded east cell and the shipped civic meshes, in world space (the plots' position and rotationY)
+    await MeshoptDecoder.ready;
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ "meshopt.decoder": MeshoptDecoder });
+    const tris: number[] = [], v = new THREE.Vector3(), m = new THREE.Matrix4(), el: number[] = [];
+    const add = async (file: string, frame: THREE.Matrix4) => {
+      for (const node of (await io.readBinary(readFileSync(resolve(process.cwd(), file)))).getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        m.fromArray(node.getWorldMatrix()).premultiply(frame);
+        for (const prim of mesh.listPrimitives()) {
+          const pos = prim.getAttribute("POSITION")!, idx = prim.getIndices(), n = idx ? idx.getCount() : pos.getCount();
+          for (let i = 0; i < n; i++) { pos.getElement(idx ? idx.getScalar(i) : i, el); v.set(el[0], el[1], el[2]).applyMatrix4(m); tris.push(v.x, v.y, v.z); }
+        }
+      }
+    };
+    await add("public/harbour/archipelago-east.glb", new THREE.Matrix4());
+    for (const kind of ["customs", "registry", "harbourmaster", "chartroom"]) {
+      const p = plots.find((q) => q.kind === kind)!;
+      const frame = new THREE.Matrix4().makeRotationY(p.rotationY).setPosition(p.position[0], p.position[1], p.position[2]);
+      await add(`public/harbour/civic/${(kinds[kind] as { file: string }).file}`, frame);
+    }
+    const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
+    const ground = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const ray = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0);
+    const stations = staffageStations(plots, kinds);
+    expect(stations).toHaveLength(STAFFAGE);
+    // the Harbourmaster's raised stoop holds its sill; the Customs and Registry forecourts lie a step below theirs
+    expect(stations.map((s) => s[1])).toEqual([33.5825, 20.578, 21.5, 33.5825, 10.988, 20.578, 33.5825, 21.5].map((y) => expect.closeTo(y, 6)));
+    for (const [i, [x, y, z, h]] of stations.entries()) {
+      // each sole (workerGeometry: x ±0.095, heel z −0.085 … toe z 0.13), cast from knee height, under any eave
+      for (const sx of [-0.095, 0.095]) for (const sz of [-0.085, 0.0225, 0.13]) {
+        const wx = x + sx * Math.cos(h) + sz * Math.sin(h), wz = z - sx * Math.sin(h) + sz * Math.cos(h);
+        ray.set(v.set(wx, y + 1, wz), down);
+        const hit = ray.intersectObject(ground)[0];
+        expect(hit, `station ${i} sole (${sx}, ${sz})`).toBeDefined();
+        expect(Math.abs(hit.point.y - y), `station ${i} sole (${sx}, ${sz}) at ${wx.toFixed(1)}, ${wz.toFixed(1)}`).toBeLessThanOrEqual(0.02);
+      }
+    }
+    geo.dispose();
   });
 
   it("keeps the Stroll Garden strictly solitary: every figure stands on the Civic Acropolis, every crew far off the garden", () => {

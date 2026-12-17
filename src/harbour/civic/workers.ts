@@ -1,12 +1,15 @@
 import * as THREE from "three";
 import type { HarbourMaterials } from "../world/materials";
 import { ball, box, buildGeometry, chainedKitMaterial, newPartMesh, posedDepthMaterial, prism } from "../life/figure-kit";
+import { patch } from "../engine/shader-patch";
+import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { WB_SNOW, woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * Workers — mint hands, shipwrights and the Acropolis staffage: tiny Alexandrian figures (Nagasaki-e covenant: the
  * noun stays Mediterranean) in a kinari chiton, a himation draped over the left shoulder in one mineral pigment, a
  * wide-brimmed petasos, and — for half of them — a small brass lanterna hanging from the left hand that warms with
- * the town's lamps at dusk (vertex-masked emissive, ≤ 0.21 linear luminance: it never reaches the bloom). One
+ * the town's lamps at dusk (vertex-masked emissive held on the Law 4 housing rung, 0.21 B: it never reaches the bloom). One
  * instanced draw, one program. The CPU places each (instance matrix); the vertex shader poses them: a walking gait,
  * or a hammer swung in a rhythm (shipwrights at a hull, minters at a bench). Their number and tempo carry the
  * yard's / the mint's activity; the staffage (staffageStations) only gives the quarter its scale.
@@ -21,9 +24,15 @@ const HIP = 0.86, SHOULDER = 1.38, LEG_X = 0.095, ARM_X = 0.27;
 const SKIN = "#D8BC9C", CHITON = "#EFE5CF", PETASOS = "#B49A72", BRASS = "#B08D57";
 /** The himation pigments: kinari, indigo, sage, ochre, slate-blue, muted terracotta-ochre (all pass the warm-hue guard). */
 export const COATS = ["#EFE5CF", "#274159", "#7E8F76", "#C9B79A", "#5F788C", "#8C5A3C"] as const;
-/** The lanterna's warm lamp hex (the harbour's contract lamp amber) and its peak emissive gain (0.25 × L(#ffe7ab) ≈ 0.20). */
+/** The lanterna's warm lamp hex (the harbour's contract lamp amber) and its night rung (Law 4: the lantern housing, × B). */
 export const LANTERNA_HEX = "#ffe7ab";
-export const LANTERNA_PEAK = 0.25;
+export const LANTERNA_RUNG = NIGHT_LUMINANCE_LADDER.lanternHousing;
+/** Linear #ffe7ab and its luminance (the emissive is normalised by it, so the glass lands ON the rung). */
+const AMBER = [1.0, 0.7991, 0.4072] as const;
+const LUMA = [0.2126, 0.7152, 0.0722] as const;
+const AMBER_Y = AMBER[0] * LUMA[0] + AMBER[1] * LUMA[1] + AMBER[2] * LUMA[2];
+/** Finished display-linear Y ceiling: the rung × B (uWkLadder) less the post-FXAA washi grain's headroom (WB_SNOW.washi). */
+const CEIL = `(${LANTERNA_RUNG.toFixed(2)} * uWkLadder - ${WB_SNOW.washi.toFixed(3)})`;
 
 function workerGeometry(): THREE.BufferGeometry {
   const m = newPartMesh();
@@ -96,9 +105,20 @@ const COLOR = /* glsl */ `
   if (abs(aPart - 2.25) < 0.1) vColor.rgb *= aTint;
   #endif
   vWkLamp = step(7.5, aPart);`;
-const FRAG_HEAD = /* glsl */ `uniform float uWkLamp;\nvarying float vWkLamp;`;
-/** Additive and non-blooming: linear #ffe7ab × LANTERNA_PEAK stays under the 0.21 bloom floor (civic.test.ts). */
-export const EMISSIVE = /* glsl */ `totalEmissiveRadiance += vec3(1.0, 0.7991, 0.4072) * (0.25 * uWkLamp * vWkLamp);`;
+const FRAG_HEAD = /* glsl */ `uniform float uWkLamp, uWkExposure, uWkLadder;\nvarying float vWkLamp;`;
+/**
+ * The glass at full glow: linear #ffe7ab whose exposed (display) luminance is exactly the ceiling, so the brightest
+ * lanterna sits ON the housing rung. Scene-linear: divided by the press exposure the composite multiplies back.
+ */
+export const EMISSIVE = /* glsl */ `totalEmissiveRadiance += vec3(${AMBER.map((v) => v.toFixed(4)).join(", ")}) * (uWkLamp * vWkLamp * ${CEIL} / (${AMBER_Y.toFixed(4)} * max(uWkExposure, 1e-3)));`;
+/**
+ * Law 4, the last word on a lanterna (after the ambient and direct light, the lantern pools, the haze and the storm
+ * grade, just before the opaque write): its finished display Y is scaled, hue kept, under the ceiling. Weighted by the
+ * lamp (uWkLamp) like the woodblock glass: by day (uWkLamp = 0) the brass is untouched; by night it never passes it.
+ */
+export const LANTERNA_CAP = /* glsl */ `
+  float wkY = dot(outgoingLight, vec3(${LUMA.join(", ")})) * max(uWkExposure, 1e-3);
+  outgoingLight *= mix(1.0, min(1.0, ${CEIL} / max(wkY, 1e-4)), uWkLamp * step(0.5, vWkLamp));`;
 
 export interface WorkerSlot {
   /** World position of the feet and heading (layout convention: facing along (sin h, cos h)). */
@@ -116,7 +136,7 @@ export class Workers {
   readonly mesh: THREE.InstancedMesh;
   readonly slots: WorkerSlot[];
   private readonly anim: THREE.InstancedBufferAttribute;
-  private readonly u = { uWorkT: { value: 0 }, uWkLamp: { value: 0 } };
+  private readonly u = { uWorkT: { value: 0 }, uWkLamp: { value: 0 }, uWkExposure: woodblockGlobals.uWbExposure, uWkLadder: woodblockGlobals.uWbLadderRef };
   private t = 0;
   private readonly m4 = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
@@ -145,7 +165,13 @@ export class Workers {
     g.setAttribute("aAnim", this.anim);
     const hooks = { vertexHead: HEAD, vertexPose: POSE, uniforms: this.u };
     const lit = { ...hooks, vertexHead: `${HEAD}\nvarying float vWkLamp;`, normalPose: NORMAL, colorPose: COLOR, fragmentHead: FRAG_HEAD, emissive: EMISSIVE };
-    this.mesh = new THREE.InstancedMesh(g, chainedKitMaterial(mats, "civic_worker", lit), count);
+    const mat = chainedKitMaterial(mats, "civic_worker", lit), chained = mat.onBeforeCompile.bind(mat);
+    // the lanterna's night cap, in this same program (no new define, no new program): the chained kit's last word
+    mat.onBeforeCompile = (shader, renderer) => {
+      chained(shader, renderer);
+      shader.fragmentShader = patch(shader.fragmentShader, "#include <opaque_fragment>", `${LANTERNA_CAP}\n  #include <opaque_fragment>`, { id: "civic.worker.lanterna-cap" });
+    };
+    this.mesh = new THREE.InstancedMesh(g, mat, count);
     this.mesh.customDepthMaterial = posedDepthMaterial("civic_worker", hooks);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
@@ -215,6 +241,12 @@ export const STAFFAGE = STAFFAGE_CAP.high;
  * Garden: only these four civic kinds ever host a figure.
  */
 const SPOT_KINDS = ["customs", "registry", "harbourmaster", "chartroom"];
+/**
+ * Each kind's tread under its stations, metres off the entrance anchor (the door sill): the Customs and Registry
+ * forecourts lie a step below their sills, the Chartroom's a hair below, the Harbourmaster's raised stoop at its sill.
+ * Measured on the shipped east cell + civic meshes; civic.test.ts re-casts both soles of every station (≤ 0.02 m).
+ */
+const TREAD = [-0.4175, -0.422, 0, -0.012];
 const SPOTS = [
   [0, -0.9, 1.6, 0.9], [1, 0.6, 1.4, 0], [2, 0.4, 1.4, 0], [0, 0.9, 1.6, -0.9],
   [3, 0, 1.4, 0], [1, -0.8, 1.6, 0.8], [0, 3.6, 1.8, -0.3], [2, -1.4, 1.6, 0.9],
@@ -230,7 +262,7 @@ export function staffageStations(
     const kind = SPOT_KINDS[k], p = plots.find((q) => q.kind === kind), e = kinds[kind]?.anchors?.entrance as number[] | undefined;
     if (!p || !Array.isArray(e)) continue;
     const c = Math.cos(p.rotationY), s = Math.sin(p.rotationY), x = e[0] + ox, z = e[2] + oz;
-    out.push([p.position[0] + x * c + z * s, p.position[1] + e[1], p.position[2] - x * s + z * c, p.rotationY + turn]);
+    out.push([p.position[0] + x * c + z * s, p.position[1] + e[1] + TREAD[k], p.position[2] - x * s + z * c, p.rotationY + turn]);
   }
   return out;
 }
