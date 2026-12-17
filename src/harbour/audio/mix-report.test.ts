@@ -221,7 +221,7 @@ describe("offline mix gate: forced near clap", () => {
   it("core gates fail silent storm/music renders and no longer emit music-under-calm", () => {
     const base: MixRow = {
       integrated: -33, truePeak: -2, laptop: -34, laptopLoss: 1, monoFoldLoss: 0.3, lra: 5, flatness: 0.3,
-      sirenCount: 0, firstOnsetSec: 1.5, stereo: { sm: -4, corr: 0.6 }, limiterMode: "worklet",
+      sirenCount: 0, firstOnsetSec: 1.5, stereo: { sm: -4, corr: 0.6 }, limiterMode: "worklet", airMode: "worklet",
       pocketShare: 0.09, fatigueShareDb: -16,
     };
     const targets = mixTargets({
@@ -640,7 +640,7 @@ describe("offline mix gate: staged mix targets", () => {
   const goodRow = (over: Partial<MixRow> = {}): MixRow => ({
     integrated: -26, truePeak: -2, laptop: -27, laptopLoss: 1, monoFoldLoss: 0.3, lra: 5,
     flatness: 0.3, chromaInScale: 0.7, sirenCount: 0, firstOnsetSec: 1.5, stereo: { sm: -4, corr: 0.6 },
-    limiterMode: "worklet", pocketShare: 0.09, fatigueShareDb: -16,
+    limiterMode: "worklet", airMode: "worklet", pocketShare: 0.09, fatigueShareDb: -16,
     octaveBands: [{ hz: 1000, db: -20 }], ...over,
   });
   const p1Scenes = (): Record<string, MixRow> => ({
@@ -708,10 +708,13 @@ describe("offline mix gate: staged mix targets", () => {
     const flatnessTarget = nullFlatness.find((t) => t.id === "calm-flatness-mix");
     expect(flatnessTarget?.value).toBeNull();
     expect(flatnessTarget?.pass).toBe(false);
-    // every rendered scene must have run the AudioWorklet limiter
+    // every rendered scene must have run the AudioWorklet limiter and FDN reverb
     expect(T.find((t) => t.id === "calm-limiter-mode")?.pass).toBe(true);
     expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, limiterMode: "native" } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-limiter-mode")?.pass).toBe(false);
     expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, limiterMode: null } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-limiter-mode")?.pass).toBe(false);
+    expect(T.find((t) => t.id === "calm-air-mode")?.pass).toBe(true);
+    expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, airMode: "native" } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-air-mode")?.pass).toBe(false);
+    expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, airMode: null } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-air-mode")?.pass).toBe(false);
     // OPUS-AMB-1 pocket and fatigue-share gates
     expect(T.find((t) => t.id === "calm-pocket-share")?.pass).toBe(true);
     expect(mixTargets({ ...p1Scenes(), calm: { ...p1Scenes().calm, pocketShare: 0.15 } }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "calm-pocket-share")?.pass).toBe(true);
@@ -824,6 +827,7 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("music-on", { monoFoldLoss: 1.5 }, "music-on-mono-fold-loss")).toBe(false);
     expect(check("music-alone", { laptopLoss: 2 }, "music-alone-laptop-loss")).toBeNull();
     expect(check("music-on", { limiterMode: "native" }, "music-on-limiter-mode")).toBe(false);
+    expect(check("music-on", { airMode: "native" }, "music-on-air-mode")).toBe(false);
     expect(check("calm", { stereo: { sm: -4, corr: 0.1 } }, "calm-stereo-corr")).toBe(false);
     expect(check("music-on", { lra: 12 }, "program-lra")).toBe(true);
     expect(check("music-on", { lra: 14 }, "program-lra")).toBe(true);

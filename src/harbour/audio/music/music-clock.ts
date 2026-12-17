@@ -253,7 +253,7 @@ export function voiceLeadChord(
       const keep = previous.includes(n) ? -1000 : 0;
       const centre = Math.abs(n - (lo + hi) / 2) * 0.01;
       notes.push(n);
-      search(i + 1, cost + keep + centre + (second ? 200 : 0));
+      search(i + 1, cost + keep + centre + (second ? 2500 : 0));
       notes.pop();
     }
   }

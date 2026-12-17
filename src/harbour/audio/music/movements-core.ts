@@ -9,7 +9,7 @@
 
 import { makeRng } from "../engine/rng";
 import type { FinalRel } from "./music-clock";
-import { HARMONIC_CEILING_MIDI, ROLL_SPREAD_SEC, type Cell, type MovementSpec, type ScheduledNote } from "./score-kit";
+import { HARMONIC_CEILING_MIDI, LEAD_CEILING_MIDI, ROLL_SPREAD_SEC, type Cell, type MovementSpec, type ScheduledNote } from "./score-kit";
 
 // --- Dawn Ink · Silk & Morning Mist ---------------------------------------------------------------------------
 
@@ -476,8 +476,10 @@ export function composeAwakening(
   if (nextBeamAt !== null && nextBeamAt >= startSec + 2.5 && nextBeamAt <= startSec + 8) landing = nextBeamAt - startSec;
   const first = 1.8;
   const middle = first + (landing - first) * 0.5;
-  const root = 60 + tonicMidiPc;
-  const upper = root + (scale.includes(2) ? 14 : 17);
+  const upperOffset = scale.includes(2) ? 14 : 17;
+  const rawRoot = 60 + tonicMidiPc;
+  const root = rawRoot + upperOffset > LEAD_CEILING_MIDI ? rawRoot - 12 : rawRoot;
+  const upper = root + upperOffset;
   const echoFifth = finalRel === 7 || (finalRel === 5 && rng() >= 0.5);
   const echo = root + (echoFifth ? 19 : 12);
   const echoMidi = echo + 12 > HARMONIC_CEILING_MIDI ? echo - 12 : echo;
@@ -496,11 +498,11 @@ export function composeAwakening(
     tine(landing, 3.2, root + 12, 0.55),
     ...[0, 7, 12].map((offset, i): ScheduledNote => ({
       ...tine(landing + i * ROLL_SPREAD_SEC, 3.2, root - 12 + offset, 0.34),
-      cellId: "hanko-pad", layer: "A", orn: "r", pan: 0,
+      cellId: "hanko-pad", layer: "A", isForeground: false, orn: "r", pan: 0,
     })),
     {
       t: startSec + echoAt, dur: 3, voice: "silkPluck", midi: echoMidi, vel: 0.3 + rng() * 0.06, orn: "h",
-      pan: -0.3, isForeground: true, isAwakening: true, movement: mv, cellId: "hanko-echo", layer: "C",
+      pan: -0.3, isForeground: false, isAwakening: true, movement: mv, cellId: "hanko-echo", layer: "C",
     },
   ];
 }

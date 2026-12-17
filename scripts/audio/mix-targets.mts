@@ -55,6 +55,8 @@ export interface MixRow {
   activeDiff?: number | null;
   /** "worklet" when the offline render ran the lookahead limiter; "native" or null is a FAIL in staged gates */
   limiterMode?: string | null;
+  /** "worklet" when the offline render ran the FDN reverb worklet; "native" or null is a FAIL in staged gates */
+  airMode?: string | null;
   /** integrated LUFS of each post-fader stem */
   stems?: { master?: number | null; music?: number | null; ambience?: number | null; cue?: number | null; air?: number | null } | null;
   /** non-null handle admissions recorded by the recovery-one-third / lamp-wave ritual cues */
@@ -227,6 +229,8 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget, stag
     }
     const limiterMode = row.limiterMode;
     target(`${s}-limiter-mode`, 'limiterMode === "worklet"', limiterMode ?? null, limiterMode === "worklet");
+    const airMode = row.airMode;
+    target(`${s}-air-mode`, 'airMode === "worklet"', airMode ?? null, airMode === "worklet");
     const flat = row.flatness;
     target(`${s}-flatness-mix`, "100–4k flatness ≤ 0.40 (mix)", flat == null ? null : r3(flat), flat != null && Number.isFinite(flat) && flat <= 0.40);
     const laptopLoss = laptopLossOf(row);

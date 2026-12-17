@@ -385,7 +385,7 @@ export class HarbourAir {
     this.input = ac.createGain();
     this.output = ac.createGain();
     this.manual = options.manual ?? isOffline(ac);
-    this.hpf = createHighpass(ac, 90);
+    this.hpf = createHighpass(ac, 150);
     this.input.connect(this.hpf);
     this.output.gain.value = AIR_RETURN_GAIN;
     this.loading = !options.forceNative && typeof ac.audioWorklet?.addModule === "function"
@@ -467,6 +467,8 @@ export class HarbourAir {
     const make = (preset: AirPreset, weight: number): Lane => {
       const conv = ac.createConvolver();
       conv.normalize = false; // must precede .buffer
+      conv.channelCount = 1;
+      conv.channelCountMode = "explicit";
       const gain = ac.createGain();
       gain.gain.value = weight;
       conv.connect(gain);

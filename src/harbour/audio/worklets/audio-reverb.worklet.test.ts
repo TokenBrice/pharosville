@@ -74,14 +74,38 @@ describe("modulated stereo FDN", () => {
     for (const rate of [44100, 48000, 96000, 192000]) {
       for (const mood of [0, 1]) {
         const { dsp, l, r } = impulse(rate, mood, 8);
+        // Fixed-frequency 8 kHz Jot damping trims the ultrasonic band of a Kronecker impulse at 96/192 kHz.
         for (const ch of [l, r]) {
-          expect(energy(ch)).toBeGreaterThan(0.75);
+          expect(energy(ch)).toBeGreaterThan(0.5);
           expect(energy(ch)).toBeLessThan(1.25);
           expect(energy(ch.subarray(7 * rate))).toBe(0);
         }
         expect(dsp.isIdle).toBe(true);
       }
     }
+  });
+
+  it("keeps 3–5 kHz damping decay closely matched between 48 kHz and 96 kHz", () => {
+    const dropDb = (rate: number) => {
+      const { l } = impulse(rate, 0, 2.2);
+      const band = (start: number, end: number) => {
+        let e = 0;
+        for (let f = 3000; f <= 5000; f += 200) {
+          const w = (2 * Math.PI * f) / rate;
+          let re = 0, im = 0;
+          for (let i = start; i < end; i++) {
+            re += l[i] * Math.cos(w * i);
+            im += l[i] * Math.sin(w * i);
+          }
+          e += re * re + im * im;
+        }
+        return e;
+      };
+      return 10 * Math.log10(band(Math.round(0.2 * rate), Math.round(0.8 * rate)) / band(Math.round(1.4 * rate), Math.round(2.0 * rate)));
+    };
+    const d48 = dropDb(48000), d96 = dropDb(96000);
+    // Modulated linear interpolation adds a couple dB more loss at 48 kHz than 96 kHz; Jot pole keeps the band aligned.
+    expect(Math.abs(d48 - d96)).toBeLessThan(6);
   });
 
   it("preserves anti-phase input, scales wet and drains through disconnected render quanta", () => {

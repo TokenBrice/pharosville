@@ -15,6 +15,7 @@
  *     [--snapshot]                       verify the v3 layout snapshot and write its receipt
  *     [--audit]                          record extended run metadata in the report
  *     [--allow-native-limiter]           diagnostic only: do not abort when limiterMode !== "worklet"
+ *     [--allow-native-air]               diagnostic only: do not abort when airMode !== "worklet"
  *
  * Without --url the script spawns an ephemeral Vite dev server on an available local port and tears it down
  * on exit. The page opens at 400×700, under the desktop gate: the world never mounts and no /api request is made.
@@ -50,8 +51,9 @@ const wavArg = typeof args.wav === "string" ? args.wav : typeof args.wav16 === "
 const wavDir = wavArg ? resolve(wavArg) : null;
 const wantSnapshot = args.snapshot === true;
 const audit = args.audit === true;
-/** a diagnostic escape hatch: renders must run the AudioWorklet limiter unless the operator asks otherwise */
+/** a diagnostic escape hatch: renders must run the AudioWorklet limiter/reverb unless the operator asks otherwise */
 const allowNativeLimiter = args["allow-native-limiter"] === true;
+const allowNativeAir = args["allow-native-air"] === true;
 const CHUNK = 1 << 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -225,6 +227,9 @@ try {
     const info = await page.evaluate(([n, m]) => window.__mix.render(n, m), [name, mute]);
     if (info.limiterMode !== "worklet" && !allowNativeLimiter) {
       throw new Error(`mix-report: scene ${name} rendered with limiterMode=${info.limiterMode ?? "null"} (expected "worklet"; pass --allow-native-limiter only for diagnostics)`);
+    }
+    if (info.airMode !== "worklet" && !allowNativeAir) {
+      throw new Error(`mix-report: scene ${name} rendered with airMode=${info.airMode ?? "null"} (expected "worklet"; pass --allow-native-air only for diagnostics)`);
     }
     const metrics = await page.evaluate((n) => window.__mix.meterScene(n), name);
     let pcm = null;

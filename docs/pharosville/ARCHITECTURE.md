@@ -207,11 +207,19 @@ The current mixer is a 4-bus engine (`src/harbour/audio/engine/`):
 ambience (HPF 45 Hz, 561 Hz pocket, 3.35 kHz fatigue cut, snow shelf and
 stale/fog veil), music (flat 0 dB 160 Hz low shelf, veil, attention trim), world cue and
 a dry ui-foley bus (HPF 120 Hz, never ducked) into one master chain with a
-20-voice cap and a `≤ 12 MiB` PCM ledger. Dual fixed-seed stereo velvet-noise
-`HarbourAir` convolution (`src/harbour/audio/engine/harbour-air.ts`: 1.8 s Day
-Pavilion ↔ 3.0 s Night/Mist; above 48 kHz the compact presets are 1.4 s day
-↔ 2.2 s night) gives the air. The output stage starts on a native
-limiter and hot-swaps to a CSP-safe `?worker&url` AudioWorklet lookahead limiter
+32-voice cap (20 music, 5 world with up to 8 idle music seats borrowed when
+music is off, 2 ui, 5 ceremonial) and a `≤ 12 MiB` PCM ledger. Four per-layer
+music sends (`pad`, `lead`, `accomp`, `bass` with a 180 Hz wet HPF) run through
+a lockstep mirrored wet bus (subtracting the legacy dry music send once). The
+primary room is a CSP-safe `?worker&url` 8-line modulated Hadamard FDN reverb
+worklet (`src/harbour/audio/worklets/audio-reverb.worklet.ts`, URL from
+`src/harbour/audio/worklets/reverb-url.ts`: 4.2 s Day Pavilion ↔ 5.8 s
+Night/Mist with Jot frequency-dependent damping at 8 kHz) behind a 150 Hz
+shared Air HPF (`src/harbour/audio/engine/harbour-air.ts`), falling back lazily
+to compact mono-summed stereo velvet-noise convolution (1.4 s day ↔ 2.2 s
+night; full 1.8 s ↔ 3.0 s when native is forced at `≤ 48 kHz`). The output stage
+starts on a native limiter and hot-swaps to a CSP-safe `?worker&url`
+AudioWorklet lookahead limiter
 (`src/harbour/audio/worklets/audio-limiter.worklet.ts`, URL from
 `src/harbour/audio/worklets/limiter-url.ts`): a same-origin static module asset
 with zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers`
@@ -244,19 +252,22 @@ A later rising edge triggers the one-shot
 cue in `src/harbour/audio/engine/one-third.ts`. UI foley stays observer-only
 (`src/harbour/audio/engine/ui-foley.ts`).
 
-**`audio-garden-v2` roadmap.** Phase 0 sets the
-[sound contract](./CONTRACTS.md#sound-and-reduced-motion). Phases 1–3 target
-the following upgrades.
+**`audio-garden-v2` roadmap.** Phases 0 and 1 have landed on the
+[sound contract](./CONTRACTS.md#sound-and-reduced-motion); Phases 2–3 remain.
 
-- Option A keeps the entire score playable procedurally. Voice-led chords
-  change every 4–8 s within chapter keys, with thirds, sevenths and ninths.
-  An evolving stereo bed covers 95–100% of the music beneath solo rests.
-  The planned rising glass-bronze bloom replaces the single recovery tone
-  but keeps its latch and meaning of easing stress.
-- A separate lazy reverb worklet would extend the room sound with a modulated
-  feedback delay network and per-layer sends. The native `HarbourAir`
-  convolution remains active today.
-- Option C adds a stereo hall impulse response, garden recordings and sparse
+- **Shipped (Phase 1) — Option A foundation & FDN space:** Voice-led chords
+  change every 4–8 s within seven chapter keys, with thirds, sevenths and
+  ninths. An evolving stereo shō pad and equal-power crossfaded warm bass cover
+  95–100% of the music beneath solo rests. A rising glass-bronze bloom
+  (`D4–A4–E5–F♯5–A5`) marks recovery while preserving its latch and meaning of
+  easing stress. The lazy 8-line modulated FDN reverb worklet (`audio-reverb.worklet`)
+  and per-layer sends provide the shared room with a compact convolution fallback.
+- **Planned (Phase 2) — Revoiced synths & sheltered veranda:** Warmer felt-piano,
+  breathy legato flute and balanced silk-pluck procedural voices, quieter calm
+  2–4 kHz shore/waterfall beds, `koiRipples` droplets, stereo Pharos breath and
+  unity default volume.
+- **Planned (Phase 3) — Option C hybrid assets:** Verified CC0/PD/MIT garden
+  recordings (songbirds, nocturnal crickets, brook, optional rain) and sparse
   flute, felt piano, koto and bronze samples under generative score control.
   The build must verify provenance and content-address the files. Only
   explicit Sound opt-in permits media requests. Skip them with `Save-Data`,

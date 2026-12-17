@@ -180,8 +180,8 @@ function createChorus(ac: BaseAudioContext, input: GainNode, master: GainNode) {
   const stop = () => {
     for (const osc of lfos) {
       osc.onended = null;
-      osc.stop();
-      osc.disconnect();
+      try { osc.stop(); } catch { /* already stopped */ }
+      try { osc.disconnect(); } catch { /* already gone */ }
     }
     lfos.clear();
     stopping = false;
@@ -201,7 +201,7 @@ function createChorus(ac: BaseAudioContext, input: GainNode, master: GainNode) {
     },
     pause(at: number) {
       // Keep the modulation running through the master fade to avoid a step in delay time.
-      for (const osc of lfos) osc.stop(at);
+      for (const osc of lfos) { try { osc.stop(at); } catch { /* already stopped */ } }
       stopping = true;
     },
     dispose() {
@@ -350,16 +350,23 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
 
   // A single setValueCurveAtTime cannot be interrupted mid-bloom on browsers without cancelAndHoldAtTime.
   const bloom: Ramp[] = [];
-  const holdMaster = (t: number) => {
+  const holdMaster = (t: number): number => {
     const r = bloom.find((r) => r.t1 >= t) ?? bloom.at(-1);
+    const held = r ? rampAt(r, t) : master.gain.value;
     if (r && t >= r.t0) holdRamp(master.gain, r, t);
     else holdParam(master.gain, t);
     bloom.length = 0;
+    return held;
   };
   const release = (t: number, sec: number) => {
-    holdMaster(t);
-    master.gain.exponentialRampToValueAtTime(FLOOR, t + sec);
-    master.gain.setValueAtTime(0, t + sec);
+    const held = holdMaster(t);
+    if (held <= FLOOR) {
+      master.gain.setValueAtTime(Math.max(0, held), t);
+      master.gain.linearRampToValueAtTime(0, t + sec);
+    } else {
+      master.gain.exponentialRampToValueAtTime(FLOOR, t + sec);
+      master.gain.setValueAtTime(0, t + sec);
+    }
     for (const s of slots) {
       if (!s.pipe) continue;
       stopPipe(s.pipe, t + sec + 0.05);

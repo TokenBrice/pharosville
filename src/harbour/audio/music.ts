@@ -619,7 +619,8 @@ export class Music {
     const trigger = this.triggers.get(n.voice);
     if (!trigger) return;
     let h: SynthVoice | null;
-    const output = n.layer === "B1" ? this.layerOut.accomp
+    const output = n.layer === "A" ? this.layerOut.pad
+      : n.layer === "B1" ? this.layerOut.accomp
       : n.layer === "bass" || n.voice === "warmBass" ? this.layerOut.bass
       : n.layer === "B2" || n.voice === "bambooFlute" ? this.layerOut.lead : undefined;
     const priority = n.layer === "B2" ? 1.8 : n.layer === "bass" ? 1.6

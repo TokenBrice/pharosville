@@ -278,7 +278,7 @@ const MUTE_RESOLVERS: Record<string, MuteResolver> = {
   musicVeil: (a) => [a.engine.graph.nodes.musicVeil, a.engine.graph.nodes.musicWetVeil!],
   ambGate: (a) => internals(a).ambGate,
   cueGate: (a) => internals(a).cueGate,
-  musicGate: (a) => internals(a).musicGate,
+  musicGate: (a) => [internals(a).musicGate, ...Object.values(a.musicLayers())],
   bedTrim: (a) => internals(a).bedTrim,
   seaCore: bedVoice("seaCore"),
   foam: bedVoice("foam"),

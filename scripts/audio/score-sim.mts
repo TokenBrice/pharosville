@@ -353,15 +353,20 @@ function simulate(
       const exactWater = n.cellId === "layer-c-water";
       const exactHarm = n.cellId === "layer-c-harm";
       const baren = n.voice === "baren" && n.cellId === "baren" && n.isAwakening === true;
+      const awakeningAux = n.isAwakening === true && ((n.cellId === "hanko-pad" && n.layer === "A") || (n.cellId === "hanko-echo" && n.layer === "C"));
       const bass = n.layer === "bass" && n.cellId === "bass-drone" && n.voice === "warmBass";
       const accomp = n.layer === "B1" && n.cellId === "b1-accomp" && (n.voice === "feltTine" || n.voice === "silkPluck");
       if (n.isForeground) {
         if (n.layer !== "B2" || n.cellId.startsWith("layer-c-")) layerCIdBad++;
-        if (n.midi < 43 || n.midi > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI)) badRegister++;
+        const sounding = n.midi + (n.orn === "h" ? 12 : 0);
+        if (n.midi < 43 || sounding > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI)) badRegister++;
       } else if (bass) {
         if (n.midi < 38 || n.midi > 55) badRegister++;
       } else if (accomp) {
         if (n.midi < 48 || n.midi > 81) badRegister++;
+      } else if (awakeningAux) {
+        const sounding = n.midi + (n.orn === "h" ? 12 : 0);
+        if (n.midi < 43 || sounding > (n.orn === "h" ? HARMONIC_CEILING_MIDI : LEAD_CEILING_MIDI)) badRegister++;
       } else if (!baren) {
         const water = exactWater && n.voice === "waterHarp" && n.orn === undefined;
         const harm = exactHarm && n.voice === "silkPluck" && n.orn === "h";
@@ -414,8 +419,10 @@ function simulate(
         }
       }
       if (n.voice !== "baren") {
-        pitchSpans.push({ start: n.t, end: n.t + n.dur, midi: n.midi });
-        voiceEvents.push({ t: n.t, delta: 1 }, { t: n.t + n.dur, delta: -1 });
+        // bass-drone adds a 450 ms equal-power release tail inside triggerWarmBass.
+        const endAt = n.t + n.dur + (bass ? 0.45 : 0);
+        pitchSpans.push({ start: n.t, end: endAt, midi: n.midi });
+        voiceEvents.push({ t: n.t, delta: 1 }, { t: endAt, delta: -1 });
       }
       voices[n.voice] = (voices[n.voice] ?? 0) + 1;
       movements[n.movement] = (movements[n.movement] ?? 0) + 1;

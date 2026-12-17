@@ -189,6 +189,8 @@ export class MusicDirector {
   private pendingCut: number | null = null;
   /** Pitched notes drive polyphony. Only foreground intervals count as active melody. */
   private spans: [start: number, end: number, foreground: boolean][] = [];
+  /** Started bass-drone windows (including their 450 ms release tail) so shelter cuts never crossfade a semitone apart. */
+  private bassSpans: [start: number, end: number, midi: number][] = [];
   /** Foreground notes placed (onset, flute?): the flute's hourly steering. */
   private fgLog: { t: number; dur: number; flute: boolean }[] = [];
 
@@ -360,6 +362,7 @@ export class MusicDirector {
   private dropPlannedFrom(t: number): void {
     this.queue.dropFrom(t);
     this.spans = this.spans.filter(([a]) => a < t);
+    this.bassSpans = this.bassSpans.filter(([a]) => a < t);
     this.fgLog = this.fgLog.filter((e) => e.t < t);
   }
 
@@ -375,6 +378,7 @@ export class MusicDirector {
   resetForResume(atSec: number): void {
     this.queue.clear();
     this.spans = this.spans.filter(([a]) => a < atSec);
+    this.bassSpans = this.bassSpans.filter(([a]) => a < atSec);
     this.fgLog = this.fgLog.filter((e) => e.t < atSec);
     this.pendingCut = null;
     // the interrupted chapter's seat keeps leading the fresh Awakening (the bag only advances at a chapter's end)
@@ -573,19 +577,17 @@ export class MusicDirector {
     while (t < until) {
       const spec = this.progression[this.chordIndex++ % this.progression.length];
       const previous = this.air.segments.at(-1)?.chord;
-      const voiced = voiceLeadChord(spec, previous?.voicing ?? [], [48, 76]);
+      // Voice-lead above G3 (55) so the voice leader's own minor-second penalty keeps the low register open
+      // without needing an unguarded post-voicing octave lift that can create E4–F4 clusters.
+      const voiced = voiceLeadChord(spec, previous?.voicing ?? [], [55, 76]);
       const voicing = valley ? [voiced[0], voiced[Math.floor(voiced.length / 2)], voiced[voiced.length - 1]] : [...voiced];
-      // The old drone rings through the change. Use a chord inversion if the roots would beat a semitone apart.
+      // The old drone rings through the change (and across shelter cuts). Use a chord inversion if roots would beat a semitone apart.
+      const clashesBass = (m: number) =>
+        (previous !== undefined && Math.abs(previous.bassMidi - m) === 1)
+        || this.bassSpans.some(([, endAt, prev]) => endAt > t && Math.abs(prev - m) === 1);
       let bassMidi = spec.bassMidi ?? bassMidiFor(spec.rootPc);
-      if (previous && Math.abs(previous.bassMidi - bassMidi) === 1) {
-        bassMidi = spec.pcs.map(bassMidiFor).find((m) => Math.abs(m - previous.bassMidi) !== 1) ?? bassMidi;
-      }
-      // Open the low register where a sustained pipe could rub a passing scale tone or the bass.
-      for (let i = 0; i < voicing.length; i++) {
-        const m = voicing[i];
-        if (m >= 55) continue;
-        const rubsLead = [m - 1, m + 1].some((n) => isInKeyScale(n, this.key.tonicMidiPc, this.key.scale));
-        if (m === 54 || m <= 50 || rubsLead) voicing[i] += 12;
+      if (clashesBass(bassMidi)) {
+        bassMidi = spec.pcs.map(bassMidiFor).find((m) => !clashesBass(m)) ?? bassMidi;
       }
       voicing.sort((a, b) => a - b);
       // Keep the first chord through the opening accompaniment roll at six seconds.
@@ -601,11 +603,17 @@ export class MusicDirector {
       chords.push(chord);
       t = nextChordAt;
     }
-    this.enqueue(chords.map((chord) => ({
-      t: Math.max(chord.startedAt, 0.08), dur: chord.nextChordAt - chord.startedAt + 0.45,
-      voice: "warmBass", midi: chord.bassMidi, vel: (valley ? 0.36 : 0.52) * velScale * (soft ? 0.8 : 1),
-      pan: 0, isForeground: false, layer: "bass", movement: movement.id, cellId: "bass-drone",
-    })));
+    // triggerWarmBass appends its own 450 ms equal-power release tail after `dur`, so pass hold only.
+    this.enqueue(chords.map((chord) => {
+      const startAt = Math.max(chord.startedAt, 0.08);
+      const dur = Math.max(0.5, chord.nextChordAt - startAt);
+      this.bassSpans.push([startAt, startAt + dur + 0.45, chord.bassMidi]);
+      return {
+        t: startAt, dur,
+        voice: "warmBass", midi: chord.bassMidi, vel: (valley ? 0.36 : 0.52) * velScale * (soft ? 0.8 : 1),
+        pan: 0, isForeground: false, layer: "bass", movement: movement.id, cellId: "bass-drone",
+      };
+    }));
     return chords;
   }
 
@@ -670,7 +678,7 @@ export class MusicDirector {
         this.key.scale, this.key.finalRel, beam, start, this.key.tonicMidiPc,
       );
       for (const n of notes) {
-        if (n.isForeground) n.layer = "B2";
+        if (n.isForeground && !n.layer) n.layer = "B2";
         if (n.midi > LEAD_CEILING_MIDI && n.orn !== "h") n.midi -= 12;
         if (subtle) n.vel *= n.voice === "baren" ? 0.55 : 0.8;
       }
@@ -740,16 +748,29 @@ export class MusicDirector {
     let compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, { ...opts, rng: humanRng });
     const natural = compiled.landingT;
     const beam = input.nextBeamAt ?? null;
+    let landingAt: number | undefined;
     if (input.calmPsi && !input.reduced && beam !== null && natural !== null && beam > natural && beam <= natural + 12) {
+      landingAt = beam;
       const again = streamRng((this.daySeed ^ Math.floor(humanize * 0xffffffff)) >>> 0, "music:kyu");
       compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
         ...opts,
-        landingAt: beam,
+        landingAt,
         rng: again,
       });
     }
-    this.place("kyu", movement, pick.cell, pick.variantIdx, t, compiled.notes, compiled.endSec);
     chords.push(...this.planChords(chords.at(-1)!.nextChordAt, compiled.endSec, movement));
+    const landingChord = compiled.landingT !== null ? this.chordAt(compiled.landingT) : undefined;
+    if (landingChord && landingChord.pcs.join(",") !== chordPcs.join(",")) {
+      const again = streamRng((this.daySeed ^ Math.floor(humanize * 0xffffffff)) >>> 0, "music:kyu");
+      compiled = compileCellDetailed(pick.cell, pick.variantIdx, t, movement.bpm, scale, finalRel, {
+        ...opts,
+        chordPcs: landingChord.pcs,
+        ...(landingAt !== undefined ? { landingAt } : {}),
+        rng: again,
+      });
+      chords.push(...this.planChords(chords.at(-1)!.nextChordAt, compiled.endSec, movement));
+    }
+    this.place("kyu", movement, pick.cell, pick.variantIdx, t, compiled.notes, compiled.endSec);
     const end = chords.at(-1)!.nextChordAt;
     this.planAccomp(start, end, movement, chords, vel, false);
     return end;
@@ -856,6 +877,7 @@ export class MusicDirector {
   private prune(t: number): void {
     if (this.cellSpans.length > 64) this.cellSpans = this.cellSpans.filter(([, b]) => b >= t - 30);
     if (this.spans.length > 32) this.spans = this.spans.filter(([, b]) => b > t);
+    if (this.bassSpans.length > 32) this.bassSpans = this.bassSpans.filter(([, b]) => b > t);
     const hourStart = this.sessionStart + Math.floor((t - this.sessionStart) / HOUR_SEC) * HOUR_SEC;
     if (this.fgLog.length > 0 && this.fgLog[0].t < hourStart - HOUR_SEC) this.fgLog = this.fgLog.filter((e) => e.t >= hourStart - HOUR_SEC);
     this.air.prune(t - 3700);

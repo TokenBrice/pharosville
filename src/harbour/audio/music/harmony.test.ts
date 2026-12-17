@@ -185,14 +185,16 @@ describe("chapter score", () => {
       const notes = composeAwakening(42, scale, 7, 106, 100, tonicMidiPc);
       expect(notes[0]).toMatchObject({ t: 100, voice: "baren", vel: 0.45, isForeground: false });
       const seal = notes.filter((n) => n.cellId === "hanko");
-      expect(seal.map((n) => n.midi)).toEqual([67, 74, 72].map((n) => n + tonicMidiPc));
+      const upperOffset = scale.includes(2) ? 14 : 17;
+      const root = 60 + tonicMidiPc + upperOffset > 81 ? 48 + tonicMidiPc : 60 + tonicMidiPc;
+      expect(seal.map((n) => n.midi)).toEqual([root + 7, root + upperOffset, root + 12]);
       expect(seal[0].t).toBeCloseTo(101.8);
       expect(seal.every((n) => n.isForeground && n.isAwakening && n.layer === "B2")).toBe(true);
       const pad = notes.filter((n) => n.cellId === "hanko-pad");
-      expect(pad.map((n) => n.midi)).toEqual([48, 55, 60].map((n) => n + tonicMidiPc));
+      expect(pad.map((n) => n.midi)).toEqual([root - 12, root - 5, root]);
       pad.forEach((n, i) => {
         expect(n.t).toBeCloseTo(106 + i * ROLL_SPREAD_SEC);
-        expect(n).toMatchObject({ voice: "feltTine", orn: "r", vel: 0.34, isForeground: true, isAwakening: true });
+        expect(n).toMatchObject({ voice: "feltTine", orn: "r", vel: 0.34, isForeground: false, isAwakening: true, layer: "A" });
       });
       const echo = notes[notes.length - 1];
       expect(echo.layer).toBe("C");
@@ -202,5 +204,16 @@ describe("chapter score", () => {
     expect(dawn.slice(1, 4).map((n) => n.midi)).toEqual([69, 76, 74]);
     expect(dawn[3].t).toBeCloseTo(3.2);
     expect(composeAwakening(42, MODE_SCALES.dusk, 5, null)[2].midi).toBe(79);
+  });
+
+  it("avoids minor-second clusters across every movement progression in [55, 76]", () => {
+    for (const [id, key] of Object.entries(MOVEMENT_KEYS)) {
+      let prev: readonly number[] = [];
+      for (const chord of key.progressions.flat()) {
+        const v = voiceLeadChord(chord, prev, [55, 76]);
+        for (let i = 1; i < v.length; i++) expect(v[i] - v[i - 1], `${id} ${chord.symbol} ${v}`).toBeGreaterThan(1);
+        prev = v;
+      }
+    }
   });
 });

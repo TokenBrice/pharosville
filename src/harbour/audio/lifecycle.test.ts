@@ -369,6 +369,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     vi.stubGlobal("requestIdleCallback", vi.fn(() => 1));
     vi.stubGlobal("cancelIdleCallback", vi.fn());
     const ac = new AudioContextStub();
+    const expRamp = vi.spyOn(AudioParamStub.prototype, "exponentialRampToValueAtTime");
     const amb = new Ambience(audioContext(ac), { seed: 7, paused: true });
     ambiences.push(amb);
     const graph = amb as unknown as Graph;
@@ -379,7 +380,6 @@ describe("harbour sound: the scheduler on the beds", () => {
     expect(amb.engine.noiseSlices).toBe(0);
     expect(graph.beds).toBeNull();
     const fade = amb.engine.graph.nodes.fadeGate.gain as unknown as AudioParamStub;
-    const expRamp = vi.spyOn(fade, "exponentialRampToValueAtTime");
     ac.currentTime = 5;
     amb.step();
     amb.resume();
@@ -387,7 +387,8 @@ describe("harbour sound: the scheduler on the beds", () => {
     expect(graph.beds).toBeInstanceOf(AudioBeds);
     expect(graph.born).toBe(5);
     for (const [key, at] of Object.entries(deadlines)) expect(graph.next[key as keyof typeof deadlines]).toBeCloseTo(at + 5);
-    expect(expRamp).toHaveBeenCalledExactlyOnceWith(1, 5 + ONRAMP);
+    const fadeCalls = expRamp.mock.calls.filter((_, i) => expRamp.mock.contexts[i] === fade);
+    expect(fadeCalls).toEqual([[1, 5 + ONRAMP]]);
     for (const bed of ac.sources.filter((s) => s.loop)) expect(bed.start.mock.calls[0]![0]).toBe(5);
   });
 
@@ -916,18 +917,19 @@ describe("harbour music: its own scheduler", () => {
   });
 
   it("never automates the music gain with the weather (the director's −2 dB shelter trim is the only one)", async () => {
+    const setTarget = vi.spyOn(AudioParamStub.prototype, "setTargetAtTime");
     const ac = new AudioContextStub(), music = new Music(audioContext(ac), new AudioNodeStub() as unknown as AudioNode, 7);
     const gain = music.musicOut.gain as unknown as AudioParamStub;
-    const setTarget = vi.spyOn(gain, "setTargetAtTime");
+    const gainCalls = () => setTarget.mock.calls.filter((_, i) => setTarget.mock.contexts[i] === gain);
     try {
       vi.advanceTimersByTime(1000);
-      expect(setTarget).not.toHaveBeenCalled();
+      expect(gainCalls()).toHaveLength(0);
       expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
       music.set({ storm: 1, rain: 1 });
       vi.advanceTimersByTime(1000);
       music.set({ storm: 0, rain: 0 });
       vi.advanceTimersByTime(1000);
-      expect(setTarget).not.toHaveBeenCalled();
+      expect(gainCalls()).toHaveLength(0);
       expect(gain.value).toBe(DEFAULT_MASTER_GAIN);
     } finally { await music.dispose(false); }
   });

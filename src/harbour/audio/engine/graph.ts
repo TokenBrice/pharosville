@@ -121,11 +121,11 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   // once on the mirrored path so each layer reaches Air at its specified wet
   // gain, and the legacy send cannot leak unfiltered bass around the HPF.
   const wetBus = airIn ? {
-    input: gain(), veil: createLowpass(ac, musicVeil.frequency.value), attention: gain(),
+    input: gain(), shelf: createLowShelf(ac, 160, 0), veil: createLowpass(ac, musicVeil.frequency.value), attention: gain(),
     duck: gain(), fader: gain(dbToGain(balance.musicDb)), subtractDry: gain(-AIR_SENDS.music),
   } : null;
   if (airIn && wetBus) {
-    chain(wetBus.subtractDry, wetBus.input, wetBus.veil, wetBus.attention, wetBus.duck, wetBus.fader, airIn);
+    chain(wetBus.subtractDry, wetBus.input, wetBus.shelf, wetBus.veil, wetBus.attention, wetBus.duck, wetBus.fader, airIn);
   }
   const layerNodes: AudioNode[] = [];
   const layer = (name: MusicLayerName) => {
@@ -224,8 +224,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       const horizon = Math.max(0, d.settlesAt - t0) + 0.05;
       out[which] = d.apply(node.gain, now, t0, horizon);
       if (which === "music" && wetBus) {
-        wetBus.duck.gain.cancelScheduledValues(t0);
-        for (const p of out.music) wetBus.duck.gain.linearRampToValueAtTime(p.v, p.t);
+        d.apply(wetBus.duck.gain, now, t0, horizon);
       }
     }
     return out;
@@ -238,7 +237,7 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     nodes: {
       masterSum, ambHpf, pocket, fatigue, snowShelf, ambVeil, duckA, ambienceFader, ambienceAirSend,
       musicShelf, musicVeil, attnTrim, duckM, musicFader, musicAirSend, worldCueFader, cueAirSend,
-      musicWetIn: wetBus?.input ?? null, musicWetVeil: wetBus?.veil ?? null, musicWetAttn: wetBus?.attention ?? null,
+      musicWetIn: wetBus?.input ?? null, musicWetShelf: wetBus?.shelf ?? null, musicWetVeil: wetBus?.veil ?? null, musicWetAttn: wetBus?.attention ?? null,
       musicWetDuck: wetBus?.duck ?? null, musicWetFader: wetBus?.fader ?? null,
       uiHpf, uiFoleyFader, userVolume, fadeGate,
     },

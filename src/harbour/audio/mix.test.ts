@@ -899,16 +899,16 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
   it("lets the world borrow idle music seats with the music off, and the music takes them back, never past VOICE_CAP", () => {
     const ac = new Ctx();
     const pool = new VoicePool(() => ac.currentTime);
-    const shared = VOICE_LANES.world + VOICE_LANES.music;
-    for (let i = 0; i < shared; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
-    expect(pool.laneCount("world")).toBe(shared);
-    // the next world voice steals within the world (no more borrowing), never grows the lane
-    expect(pool.admit(spec(ac, "world", 2, shared))).not.toBeNull();
-    expect(pool.laneCount("world")).toBe(shared);
+    const maxWorld = VOICE_LANES.world + Math.min(8, VOICE_LANES.music);
+    for (let i = 0; i < maxWorld; i++) expect(pool.admit(spec(ac, "world", 2, i)), `world ${i}`).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(maxWorld);
+    // the next world voice steals within the world (no more borrowing past the 8-seat cap), never grows the lane
+    expect(pool.admit(spec(ac, "world", 2, maxWorld))).not.toBeNull();
+    expect(pool.laneCount("world")).toBe(maxWorld);
     // ceremonial and ui keep their own shares
     for (let i = 0; i < VOICE_LANES.ceremonial; i++) expect(pool.admit(spec(ac, "ceremonial", 3, 30 + i))).not.toBeNull();
     for (let i = 0; i < VOICE_LANES.ui; i++) expect(pool.admit(spec(ac, "ui", 0, 40 + i))).not.toBeNull();
-    expect(pool.size).toBe(VOICE_CAP);
+    expect(pool.size).toBe(maxWorld + VOICE_LANES.ceremonial + VOICE_LANES.ui);
     // the music comes in: every seat it asks for is reclaimed from the borrowed world voices
     for (let i = 0; i < VOICE_LANES.music; i++) {
       expect(pool.admit(spec(ac, "music", 1, 50 + i)), `music ${i}`).not.toBeNull();

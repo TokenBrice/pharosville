@@ -436,7 +436,7 @@ describe("harbour air: velvet IRs", () => {
 });
 
 describe("harbour air: node", () => {
-  it("wires HPF → stereo convolvers (normalize=false before buffer) → equal-power mix → return 0.55", () => {
+  it("wires HPF → mono-summed stereo convolvers (normalize=false before buffer) → equal-power mix → return 0.55", () => {
     const ac = new FakeContext(48000);
     const air = new HarbourAir(asAc(ac), { manual: true });
     expect(air.heldBytes).toBe(air.bytes);
@@ -446,10 +446,11 @@ describe("harbour air: node", () => {
     for (const c of convs) {
       expect(c.log).toEqual(["normalize", "buffer"]);
       expect(c.normalize).toBe(false);
-      expect(c.channelCount).toBe(2);
+      expect(c.channelCount).toBe(1);
+      expect(c.channelCountMode).toBe("explicit");
     }
     const hpf = ac.ofKind("biquad")[0]!;
-    expect([hpf.type, hpf.frequency.value, hpf.Q.value]).toEqual(["highpass", 90, BUTTERWORTH_Q_DB]);
+    expect([hpf.type, hpf.frequency.value, hpf.Q.value]).toEqual(["highpass", 150, BUTTERWORTH_Q_DB]);
     expect(fakeNode(air.input).targets()).toEqual([hpf]);
     expect(fakeNode(air.output).gain.value).toBe(AIR_RETURN_GAIN);
     // day lane fed, night lane dormant from the start (it has never been excited)
@@ -1053,7 +1054,7 @@ describe("graph", () => {
   it("routes independent layer sends, high-passes bass wet only and mirrors all bus automation", () => {
     const { g, n } = build({ balance: "music" });
     const layers = g.input.musicLayers;
-    const wetChain = [n.musicWetIn!, n.musicWetVeil!, n.musicWetAttn!, n.musicWetDuck!, n.musicWetFader!, fakeNode(g.input.air)];
+    const wetChain = [n.musicWetIn!, n.musicWetShelf!, n.musicWetVeil!, n.musicWetAttn!, n.musicWetDuck!, n.musicWetFader!, fakeNode(g.input.air)];
     for (let i = 1; i < wetChain.length; i++) expect(wetChain[i - 1]!.targets()).toEqual([wetChain[i]]);
     g.setAirSends({ music: 0.4 }, 0.3);
     for (const name of ["pad", "lead", "accomp", "bass"] as const) {
@@ -1339,6 +1340,19 @@ describe("audio core", () => {
     core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 0 });
     expect(core.governor.drain(1)).toHaveLength(1);
     expect(core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 26 })).toBe(true); // 25 s, not 45 s
+    core.dispose();
+  });
+
+  it("caps world voice borrowing at 8 idle music seats (13 total when music is off)", () => {
+    const ac = new FakeContext(8000);
+    const core = createHarbourAudio(asAc(ac), { noise: "none", manual: true, skipAir: true });
+    for (let i = 0; i < 20; i++) {
+      core.voices.admit({
+        lane: "world", priority: 1, startedAt: i, expectedEnd: 100,
+        gainNode: asAc(ac).createGain(), nodes: [],
+      });
+    }
+    expect(core.voices.laneCount("world")).toBe(13);
     core.dispose();
   });
 

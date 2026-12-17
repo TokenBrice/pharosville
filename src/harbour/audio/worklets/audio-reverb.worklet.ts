@@ -107,13 +107,19 @@ export class ModulatedFdnReverb {
   private tune(mood: number): void {
     if (Math.abs(mood - this.lastMood) <= 1e-4) return;
     this.lastMood = mood;
+    const rtDc = 4.2 + 1.6 * mood;
+    const rtHf = 2.4 + 0.9 * mood;
+    const fRef = Math.min(8000, 0.45 * this.sr);
+    const cosW = Math.cos(TAU * fRef / this.sr);
     for (let i = 0; i < 8; i++) {
       const l = this.lines[i];
       const exponent = -3 * l.length / this.sr;
-      const dc = Math.min(0.9994, 10 ** (exponent / (4.2 + 1.6 * mood)));
-      const nyq = 10 ** (exponent / (1.6 + 0.6 * mood));
+      const dc = Math.min(0.9994, 10 ** (exponent / rtDc));
+      const hf = 10 ** (exponent / rtHf);
+      const r = Math.min(0.999999, (hf / dc) ** 2);
+      const b = (1 - r * cosW) / (1 - r);
       l.gain = dc;
-      l.pole = Math.max(0, Math.min(0.92, (dc - nyq) / (dc + nyq)));
+      l.pole = Math.max(0, Math.min(0.92, b - Math.sqrt(Math.max(0, b * b - 1))));
     }
   }
 
@@ -190,7 +196,7 @@ export class ModulatedFdnReverb {
       let peak = Math.max(Math.abs(l), Math.abs(r));
       for (let i = 0; i < 8; i++) {
         const d = lines[i];
-        d.state = flush(d.gain * ((1 - d.pole) * x[i] + d.pole * d.state));
+        d.state = flush(d.gain * (1 - d.pole) * x[i] + d.pole * d.state);
         const value = flush(d.state + (i & 1 ? injectR : injectL));
         d.ring[d.pos] = value;
         if (++d.pos === d.ring.length) d.pos = 0;
