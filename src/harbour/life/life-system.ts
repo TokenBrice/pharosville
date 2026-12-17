@@ -5,19 +5,28 @@ import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials } from "../world/materials";
 import { chainedKitMaterial } from "./figure-kit";
 import { Dolphins } from "./dolphins";
-import { Gulls } from "./gulls";
+import { Gulls, type BirdSlot } from "./gulls";
+import { KigoDrift, kigoCalm, kigoSites } from "./kigo-drift";
 import { lagoonFrom, type KoiLagoon, type KoiRipple } from "./koi";
+import { rng } from "./rng";
 import { KoiLagoonSurface } from "../world/koi-lagoon";
+import { shoalsDisc } from "../world/archipelago-system";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import { toroCount, toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/wreck-cove";
 import { worldToday } from "../model/anniversary";
 import type { HarbourLayout } from "../layout/types";
 
 /**
  * Phase 4 v3 ARCHIPELAGO LIFE: the archipelago has no walkways.json (v2-only), so its life is placed from the layout
- * alone. Gulls per quality tier (high / medium / low), their wheels relative to the landmarks they ride: one beside the
- * Pharos (offset seaward so no circle ever crosses the tower), one over the Red Passage, one over the Stroll Garden.
+ * alone. P3-02: the birds out per quality tier (high / medium / low), never more than 6 at once (W3-01 M10): the first
+ * ARCHIPELAGO_GULLS[tier] slots of archipelagoCast.
  */
-export const ARCHIPELAGO_GULLS: Record<QualityTier, number> = { high: 14, medium: 10, low: 6 };
+export const ARCHIPELAGO_GULLS: Record<QualityTier, number> = { high: 6, medium: 5, low: 3 };
+/** P3-02 the kite's thermal over the Pharos foot (m): above the tower's top, so no wheel ever crosses it. */
+export const V3_KITE_ABOVE = 100;
+/** P3-02 the wild geese: at most one passage per this many seconds (autumn / winter, by day or dusk), their heading. */
+export const GEESE_EVERY_S = 720;
+const GEESE_HEADING = -2.36;
 /**
  * Pharos wheel: its centre east (+x) and south (+z, toward the landing camera) of the tower axis, and its height (m):
  * beside the tower, under the lantern gallery. 92 m off the axis, no wheel (≤ 48 m, ±15 m jitter) reaches the tower,
@@ -40,6 +49,28 @@ export function archipelagoGullCircles(layout: Pick<HarbourLayout, "pharos" | "l
   if (garden) out.push(new THREE.Vector3(garden.center[0] + 48, 24, garden.center[1] + 16));
   if (!out.length) out.push(new THREE.Vector3(0, 30, 0));
   return out;
+}
+
+/**
+ * P3-02 the archipelago's cast, in priority order (a tier draws the first ARCHIPELAGO_GULLS[tier]): the black kite's
+ * thermal high beside the Pharos, the egret wading at the Koi Lagoon's east edge, a plover wheel over the lagoon (clear
+ * of the garden fall), the wild geese's V-pair crossing over the Shoals, a second plover wheel over the Shoals.
+ */
+export function archipelagoCast(layout: HarbourLayout): BirdSlot[] {
+  const sea = layout.seaLevel ?? 0, V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const wheel = archipelagoGullCircles(layout)[0]!;
+  const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
+  const L = hole ? lagoonFrom(hole, sea) : null;
+  const [sx, sz] = shoalsDisc(layout);
+  const shoal = V(sx, sea + 2.8, sz);
+  return [
+    { role: "tobi", at: V(wheel.x, (layout.pharos?.position[1] ?? 0) + V3_KITE_ABOVE, wheel.z) },
+    { role: "sagi", at: L ? V(L.x + L.rx * 0.8, sea + 0.5, L.z) : shoal.clone().setY(sea + 0.5) },
+    { role: "chidori", at: L ? V(L.x + 5, sea + 2.2, L.z) : shoal },
+    { role: "kari", at: V(sx, sea + 72, sz) },
+    { role: "kari", at: V(sx, sea + 72, sz) },
+    { role: "chidori", at: shoal },
+  ];
 }
 
 /** The tōrō-nagashi the ambience layer listens to: how many are adrift, their drift clock and each one's release (s). */
@@ -79,14 +110,20 @@ export function lagoonPlunge(lagoon: KoiLagoon, falls: HarbourLayout["waterfalls
 }
 
 /**
- * LIFE — the declared-decorative inhabitants of the archipelago: gulls beside the Pharos and over the Red Passage and
- * Stroll Garden, dolphins in the Red Passage, the printed koi of the Koi Lagoon's still-water disc and tōrō-nagashi
- * lanterns in Wreck Cove on an anniversary. Nothing here carries or implies data. Honours reduced motion and the tier.
+ * LIFE — the declared-decorative inhabitants of the archipelago: the kite, egret, plovers and wild geese (P3-02),
+ * dolphins in the Red Passage, the printed koi of the Koi Lagoon's still-water disc, the season's kigo drift and the
+ * kasumi (P3-01), and tōrō-nagashi lanterns in Wreck Cove on an anniversary. Nothing here carries or implies data (the
+ * drift's petals, hotaru and leaves show only on a current CALM reading). Honours reduced motion and the tier.
  */
 export class LifeSystem implements WorldSystem {
   readonly name = "life";
   private gulls: Gulls | null = null;
   private dolphins: Dolphins | null = null;
+  /** P3-01 the season's drift and the one kasumi owner (one Pass-B draw) */
+  private kigo: KigoDrift | null = null;
+  private readonly unregPrep: Array<() => void> = [];
+  /** P3-02 seconds to the next look for the wild geese's passage */
+  private geeseWait = 60 + rng(7)() * 120;
   private motion: MotionService | null = null;
   private quality: QualityService | null = null;
   readonly group = new THREE.Group();
@@ -134,9 +171,9 @@ export class LifeSystem implements WorldSystem {
     const sea = layout.seaLevel ?? 0;
     const ocean = ctx.services.get("ocean");
 
-    // gulls: wheeling beside the Pharos, over the Red Passage and the Stroll Garden; they settle on the pierheads
+    // P3-02 the birds: the kite, the egret, the plovers and the geese (<= 6 out at once, in the one gull draw)
     const perches = (layout.lights ?? []).filter((l) => l.kind === "pierhead").map((l) => new THREE.Vector3(l.position[0], l.position[1] + 0.42, l.position[2]));
-    this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches }, mats, ARCHIPELAGO_GULLS.high);
+    this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches, cast: archipelagoCast(layout) }, mats, ARCHIPELAGO_GULLS.high);
     this.gulls.busy = new URLSearchParams(location.search).get("gulls") === "busy";
     this.group.add(this.gulls.mesh);
 
@@ -179,7 +216,39 @@ export class LifeSystem implements WorldSystem {
       const toroReflect = (this.toro as { reflectMesh?: THREE.Object3D }).reflectMesh;
       if (toroReflect) { this.group.add(toroReflect); this.toroReflect = toroReflect; }
     }
+
+    // P3-01 kigo drift: petals, hotaru, leaves and the kasumi cards in one Pass-B draw, its program prepared in idle turns
+    this.kigo = new KigoDrift(kigoSites(layout));
+    this.group.add(this.kigo.mesh);
+    const prep = ctx.services.get("preparation");
+    if (prep) for (const entry of this.kigo.preparationEntries()) this.unregPrep.push(prep.register(entry));
     ctx.scene.add(this.group);
+  }
+
+  /** P3-01: the drift's frame: the strict calm gate (a current CALM reading, no fog, motion) and the world it reads. */
+  private updateKigo(dt: number, ctx: EngineContext, moving: boolean, night: number): void {
+    const weather = ctx.services.get("weather"), readings = ctx.services.get("readings"), ground = ctx.services.get("ground");
+    const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
+    this.kigo!.update(dt, {
+      tier: this.quality?.tier ?? "high", moving, night, wind: this.wind, windTo: this.windTo,
+      calm: kigoCalm({
+        level: weather?.state.level, band: weather?.state.band, stress: ctx.services.get("model")?.truth?.stress?.state,
+        fog: readings?.fog, reduced: !moving,
+      }),
+      season: ctx.services.get("season")?.weights ?? null, fog: readings?.fog ?? 0,
+      storm: THREE.MathUtils.smoothstep(cover, 0.38, 0.75), atlasMix: woodblockGlobals.uAtlasMix.value,
+      viewH: ctx.renderer?.domElement?.height, heightAt: ground ? (x, z) => ground.heightAt(x, z) : undefined,
+    });
+  }
+
+  /** P3-02: now and then (>= GEESE_EVERY_S apart) the wild geese cross on autumn / winter passage, by day or dusk. */
+  private updateGeese(dt: number, ctx: EngineContext, night: number): void {
+    if ((this.geeseWait -= dt) > 0 || !this.gulls) return;
+    const w = ctx.services.get("season")?.weights;
+    if (w && w[2] + w[3] > 0.35 && night < 0.75) {
+      this.gulls.passGeese(GEESE_HEADING);
+      this.geeseWait = this.gulls.busy ? 120 : GEESE_EVERY_S;
+    } else this.geeseWait = 60;
   }
 
   /**
@@ -218,11 +287,15 @@ export class LifeSystem implements WorldSystem {
     }
     const sim = ctx.services.get("sim");
     this.gulls?.setShips(sim?.pose ?? null, ctx.services.get("mastheads") ?? null);
+    if (moving) this.updateGeese(dt, ctx, night);
     this.gulls?.update(dt, moving, ARCHIPELAGO_GULLS[tier] / ARCHIPELAGO_GULLS.high, night, 0);
+    if (this.kigo) this.updateKigo(dt, ctx, moving, night);
     // dolphins only in the calm bands of a fresh reading (the honest sea has none in a storm or without a reading)
-    const level = ctx.services.get("weather")?.state.level ?? null;
+    const weather = ctx.services.get("weather")?.state;
+    const level = weather?.level ?? null;
     const calm = level !== null && level < 1.5 && (ctx.services.get("readings")?.fog ?? 0) < 0.05;
-    this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"));
+    // P3-02: the roll crests glint only in the CALM band (WATCH keeps its pods, dull)
+    this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"), weather?.band === "CALM", night);
     this.lagoon?.update(dt, moving);
     if (this.toro) {
       // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)
@@ -249,9 +322,10 @@ export class LifeSystem implements WorldSystem {
     this.removeLagoonScope?.(); this.removeLagoonScope = null;
     this.lagoonSea?.setKoiLagoon?.(null); this.lagoonSea = null;
     this.toroReflect?.removeFromParent(); this.toroReflect = null;
-    this.gulls?.dispose(); this.dolphins?.dispose();
+    for (const off of this.unregPrep.splice(0)) off();
+    this.gulls?.dispose(); this.dolphins?.dispose(); this.kigo?.dispose();
     this.lagoon?.dispose(); this.toro?.dispose();
-    this.gulls = null; this.dolphins = null; this.lagoon = null; this.toro = null;
+    this.gulls = null; this.dolphins = null; this.kigo = null; this.lagoon = null; this.toro = null;
     this.initialized = false;
   }
 }

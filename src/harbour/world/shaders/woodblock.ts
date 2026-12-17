@@ -135,6 +135,17 @@ export const WB_MIZU_AKARI = { soffitNy: 0.25, bandM: 9, low: 0.8, high: 0.45, d
  */
 export const WB_PROXIMITY = { near: 220, far: 300 } as const;
 /**
+ * P3-04 deferred flora / ground-cover bokashi ink-in (uWbInkIn): a lazily attached crown or lawn prints in over
+ * `seconds` (an instant cut under reduced motion); its dissolve front darkens toward `ink` over an `edge` of the noise.
+ */
+export const WB_INK_IN = { seconds: 0.65, edge: 0.06, ink: 0.42 } as const;
+/** The ink-in after `t` s since attach (smoothstep over WB_INK_IN.seconds); 1 at once under reduced motion. */
+export function wbInkIn(t: number, reduced: boolean): number {
+  if (reduced) return 1;
+  const k = Math.min(1, Math.max(0, t / WB_INK_IN.seconds));
+  return k * k * (3 - 2 * k);
+}
+/**
  * P2-01 Alexandrian flagstone paving on flat up-facing stone (hb_wb_arch: Acropolis and Heptastadion terraces, plazas):
  * a stoneM running bond on world XZ with a kerb course every kerbEvery courses. At the Heart only the kerb joints print
  * (kerb, every tier); the slab joints (joint) and per-slab mineral bias (slabVar) reveal under WB_PROXIMITY on High.
@@ -1270,6 +1281,10 @@ float wbVegFall() { return clamp(uFoliage.w + uFoliage.z * smoothstep(0.84, 0.93
 #ifdef WB_GC
 in vec3 vWbGc;   // x bladeT, y rigid (rock / pot / curb), z per-instance variation
 #endif
+#if defined(WB_VEG) || defined(WB_GC)
+// P3-04 bokashi ink-in: 0 unprinted … 1 printed (the flora / ground-cover owner eases it as its lazy meshes attach)
+uniform float uWbInkIn;
+#endif
 #ifdef WB_TERRAIN
 const vec3 WB_LAWN_AUTUMN = ${v3(linearOf(WB_LAWN_YEAR.autumn))};
 ${DRY_SEASON_GLSL}
@@ -1742,12 +1757,13 @@ void main() {
 #ifdef WB_EMISSIVE
   // windows, lanterns, civic fires: decorative lanterns follow the lamp wave (uLampArrive / hbLampGlow) so housings,
   // sprites and water bars ignite together; capped on the night ladder (display-referred)
-  float waveG = hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, hbLampJitter(vWbWorld.xz)));
-  float glow = smoothstep(0.02, 0.6, uWbIsLantern > 0.5 ? waveG : uWindowGlow);
   // P1-13 windows (a prepared pane: vWbPane.w = 1; lanterns and civic glass carry none): each pane leans toward the
   // floor tint by its own hash and keeps a share of the rung, with the lamp low in the pane; the rung clamp comes first
-  // so the brightest pane sits ON the window rung and the facade varies below it, never above
+  // so the brightest pane sits ON the window rung and the facade varies below it, never above. P3-05: a prepared pane
+  // joins the wave at its own pane-seeded rank (the Pharos tower's windows top-down first); beacons stay on the clock
   float pane = vWbPane.w * (1.0 - uWbIsLantern);
+  float waveG = hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z : hbLampJitter(vWbWorld.xz)));
+  float glow = smoothstep(0.02, 0.6, uWbIsLantern > 0.5 || pane > 0.5 ? waveG : uWindowGlow);
   float paneWarm = fract(vWbPane.z * 7.31) * ${f(WB_WINDOW_PANE.warm)};
   // decorative lantern glass takes the honey amber (WB_LANTERN_HONEY) at its own luminance: a black lens stays black
   vec3 lampTint = mix(uWbEmissive, WB_LANTERN_HONEY * (wbLuma(uWbEmissive) / wbLuma(WB_LANTERN_HONEY)), ${f(WB_LANTERN_HONEY_PULL)} * uWbIsLantern);
@@ -1810,6 +1826,15 @@ void main() {
 #endif
 #ifdef WB_ALPHA_CUT
   if (base.a < uWbAlphaCut) discard;
+#endif
+#if defined(WB_VEG) || defined(WB_GC)
+  // P3-04 bokashi ink-in, beside the alpha cut (after the last derivative): an interleaved-gradient-noise dissolve whose
+  // front prints a crisp sumi band first; a uniform branch, skipped once printed
+  if (uWbInkIn < 0.999) {
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (ign > uWbInkIn) discard;
+    col *= mix(1.0, ${f(WB_INK_IN.ink)}, 1.0 - smoothstep(0.0, ${f(WB_INK_IN.edge)}, uWbInkIn - ign));
+  }
 #endif
   gColor = vec4(col / max(uWbExposure, 1e-3), 1.0);
 #ifndef HB_LITE
@@ -1884,6 +1909,8 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uWbInk: { value: gc ? WB_GC_INK : flags.ink },
     uWbThin: { value: flags.thin },
     uWbGold: { value: flags.gold },
+    // P3-04: the flora / ground-cover program's own ink-in (printed by default; its owner eases it on attach)
+    ...(opts.veg || gc ? { uWbInkIn: { value: 1 } } : {}),
   };
   // hb_wb_terrain and every hb_wb_foliage read the season (P2-04): the world's when the owner shares it, else midsummer
   if (p.kind === "terrain" || p.kind === "foliage") {

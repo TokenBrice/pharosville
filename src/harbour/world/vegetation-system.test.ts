@@ -46,7 +46,7 @@ import { pinePrototypes } from "./garden/trees";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { isAlarmScarlet } from "./woodblock-palette";
 import { swayUniforms } from "./sway";
-import { WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
+import { WB_INK_IN, WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
 import { BOTANY_PIGMENTS, DOME_BLEND } from "../../../scripts/harbour/archipelago/botany";
 import { LazyVegetationSystem } from "../systems";
 
@@ -680,6 +680,18 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
       expect(material.uniforms.uWbValue).toBe(materials.shared.uWbValue); // Law 4: the night value ladder
       // the plain foliage program (baked cells) stays a separate, non-instanced variant
       expect(materials.surface("foliage").defines).not.toHaveProperty("WB_VEG");
+      // P3-04: the crowns ink in from 0 over WB_INK_IN.seconds, then hold printed; reduced motion cuts straight to 1
+      const inkIn = material.uniforms.uWbInkIn!;
+      expect(inkIn.value).toBe(0);
+      const step = (delta: number) => sys.update({ elapsed: 1, delta, nowMs: 0 } as FrameState, ctx);
+      step(WB_INK_IN.seconds / 4);
+      expect(inkIn.value).toBeGreaterThan(0);
+      expect(inkIn.value).toBeLessThan(0.5);
+      (services as unknown as Map<string, unknown>).set("motion", { reduced: true });
+      step(0.016);
+      expect(inkIn.value).toBe(1);
+      step(0.016);
+      expect(inkIn.value).toBe(1);
       materials.setLite(true);
       expect(material.defines).toHaveProperty("HB_LITE");
       sys.dispose(ctx);

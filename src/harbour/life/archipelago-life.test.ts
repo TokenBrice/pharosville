@@ -4,7 +4,13 @@ import layout from "../data/layout.json";
 import type { EngineContext, FrameState } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import type { HarbourMaterials } from "../world/materials";
-import { ARCHIPELAGO_GULLS, archipelagoGullCircles, lagoonPlunge, LifeSystem, type LifeService, V3_DOLPHIN_WATER, V3_PHAROS_WHEEL } from "./life-system";
+import {
+  ARCHIPELAGO_GULLS, archipelagoCast, archipelagoGullCircles, lagoonPlunge, LifeSystem, type LifeService, V3_DOLPHIN_WATER, V3_KITE_ABOVE,
+  V3_PHAROS_WHEEL,
+} from "./life-system";
+import { DOLPHIN_GLINT, DOLPHIN_MIN_INTERVAL_S, dolphinGlint, Dolphins } from "./dolphins";
+import type { Gulls } from "./gulls";
+import { inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { lagoonFrom } from "./koi";
 import { KOI_LAGOON_LIFT, KoiLagoonSurface } from "../world/koi-lagoon";
 import type { TierPreparationScope } from "../engine/types";
@@ -58,12 +64,12 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     await sys.init(ctx);
     expect(json).not.toHaveBeenCalled();
     expect(scene.children).toContain(sys.group);
-    for (const name of ["life-gulls", "life-dolphins", "life-koi-lagoon", "cove-toro-nagashi"]) expect(named(sys, name), name).toBeDefined();
+    for (const name of ["life-gulls", "life-dolphins", "life-koi-lagoon", "cove-toro-nagashi", "life-kigo-drift"]) expect(named(sys, name), name).toBeDefined();
     // the submerged 3D koi are retired: the koi are printed on the lagoon's one opaque disc (P2-02)
     expect(named(sys, "life-koi")).toBeUndefined();
-    // no townsfolk, smoke, flags, drift or herds: the v2 walkway life is retired (the tōrō's Pass-B reflection is its own
-    // sibling)
-    expect(sys.group.children.length).toBe(5);
+    // no townsfolk, smoke, flags or herds: the v2 walkway life is retired (the tōrō's Pass-B reflection is its own
+    // sibling; the P3-01 kigo drift is one Pass-B draw)
+    expect(sys.group.children.length).toBe(6);
     sys.update(frame(1 / 60), ctx);
     sys.dispose(ctx);
     expect(scene.children).not.toContain(sys.group);
@@ -195,20 +201,51 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     expect([circles[2].x, circles[2].y, circles[2].z]).toEqual([-112, 24, 96]);
   });
 
-  it("thins the gulls by quality tier (14 / 10 / 6) and perches them all under reduced motion", async () => {
-    expect(ARCHIPELAGO_GULLS).toEqual({ high: 14, medium: 10, low: 6 });
+  it("casts the kite above the Pharos tower, the egret and a plover wheel at the Koi Lagoon, the geese and plovers at the Shoals", () => {
+    const cast = archipelagoCast(world);
+    expect(cast.map((c) => c.role)).toEqual(["tobi", "sagi", "chidori", "kari", "kari", "chidori"]);
+    expect(cast.length).toBe(ARCHIPELAGO_GULLS.high);
+    const [px, py, pz] = world.pharos!.position;
+    // the kite's thermal (r <= 46 m about a centre jittered ±8 m, breathing 12 %) never reaches the tower, and rides above it
+    expect(Math.hypot(cast[0]!.at.x - px, cast[0]!.at.z - pz) - 46 * 1.12 - 8 * Math.SQRT2).toBeGreaterThan(12);
+    expect(cast[0]!.at.y).toBe(py + V3_KITE_ABOVE);
+    expect(cast[0]!.at.y - 2.5).toBeGreaterThan(py + 88);
+    type Island = { id: string; land: Array<{ holes: Array<Array<[number, number]>> }> };
+    const hole = (world as unknown as { islands: Island[] }).islands.find((i) => i.id === "stroll-garden")!.land[0].holes[0];
+    const L = lagoonFrom(hole, world.seaLevel ?? 0)!;
+    for (const k of [1, 2]) expect(Math.hypot((cast[k]!.at.x - L.x) / L.rx, (cast[k]!.at.z - L.z) / L.rz), cast[k]!.role).toBeLessThan(1);
+    // the egret wades (just over the water), the plovers skim 2-3 m above it
+    expect(cast[1]!.at.y - (world.seaLevel ?? 0)).toBeLessThan(1);
+    for (const k of [2, 5]) expect(cast[k]!.at.y - (world.seaLevel ?? 0)).toBeLessThanOrEqual(3);
+  });
+
+  it("draws at most 6 / 5 / 3 birds by tier (W3-01 M10), the geese included, and holds them still under reduced motion", async () => {
+    expect(ARCHIPELAGO_GULLS).toEqual({ high: 6, medium: 5, low: 3 });
+    const shownOf = (g: THREE.InstancedMesh) => {
+      const e = g.instanceMatrix.array as Float32Array;
+      let n = 0;
+      for (let i = 0; i < g.count; i++) if (Math.hypot(e[i * 16], e[i * 16 + 1], e[i * 16 + 2]) > 1e-6) n++;
+      return n;
+    };
     for (const tier of ["high", "medium", "low"] as const) {
       const { ctx } = context({}, tier);
+      (ctx.uniforms as unknown as { uNight: { value: number } }).uNight.value = 0;
       const sys = new LifeSystem();
       await sys.init(ctx);
-      for (let k = 0; k < 30; k++) sys.update(frame(1 / 30), ctx);
-      const g = named(sys, "life-gulls")!, e = g.instanceMatrix.array as Float32Array;
-      let shown = 0;
-      for (let i = 0; i < ARCHIPELAGO_GULLS.high; i++) if (Math.hypot(e[i * 16], e[i * 16 + 1], e[i * 16 + 2]) > 1e-6) shown++;
-      expect(shown).toBe(ARCHIPELAGO_GULLS[tier]);
+      const g = named(sys, "life-gulls")!;
+      expect(g.count).toBe(ARCHIPELAGO_GULLS.high);
+      (sys as unknown as { gulls: Gulls }).gulls.passGeese(-2.36);
+      let most = 0;
+      for (let k = 0; k < 45 * 30; k++) {
+        sys.update(frame(1 / 30), ctx);
+        const n = shownOf(g);
+        expect(n).toBeLessThanOrEqual(ARCHIPELAGO_GULLS[tier]);
+        most = Math.max(most, n);
+      }
+      expect(most).toBe(ARCHIPELAGO_GULLS[tier]);
       sys.dispose(ctx);
     }
-    // reduced motion: the gulls settle and hold still, the dolphins stay under, the koi hold their pose
+    // reduced motion: the birds settle and hold still, the dolphins stay under, the koi hold their pose
     const { ctx } = context({}, "high", true);
     const sys = new LifeSystem();
     await sys.init(ctx);
@@ -216,10 +253,59 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     const g = named(sys, "life-gulls")!, before = Float32Array.from(g.instanceMatrix.array as Float32Array);
     for (let k = 0; k < 60; k++) sys.update(frame(1 / 30), ctx);
     expect(Array.from(g.instanceMatrix.array as Float32Array)).toEqual(Array.from(before));
+    expect(shownOf(g)).toBeLessThanOrEqual(ARCHIPELAGO_GULLS.high);
     expect(named(sys, "life-dolphins")!.visible).toBe(false);
     const lagoon = named(sys, "life-koi-lagoon")!.material as THREE.ShaderMaterial;
     expect(lagoon.uniforms.uKoiT!.value).toBe(0);
     sys.dispose(ctx);
+  });
+
+  it("never rolls two dolphin pods within DOLPHIN_MIN_INTERVAL_S (the score's splash waits its turn too)", () => {
+    expect(DOLPHIN_MIN_INTERVAL_S).toBeGreaterThanOrEqual(120);
+    const site = { x: 0, z: 0, r: 30 };
+    for (const seed of [53, 7, 101]) {
+      const d = new Dolphins(site, mats, null, seed);
+      const starts: number[] = [];
+      let was = -1;
+      for (let k = 0; k < 1500 * 4; k++) {
+        if (k % 40 === 0) d.armSplash();          // the score asking often
+        d.update(0.25, true, true, 0);
+        const t = d.uniforms.uDolT.value;
+        if (was < 0 && t >= 0) starts.push(k * 0.25);
+        was = t;
+      }
+      expect(starts.length, `seed ${seed}`).toBeGreaterThanOrEqual(5);
+      for (let i = 1; i < starts.length; i++) expect(starts[i]! - starts[i - 1]!, `seed ${seed}`).toBeGreaterThanOrEqual(DOLPHIN_MIN_INTERVAL_S - 0.25);
+      d.dispose();
+    }
+    // no pod at all without the calm gate (a missing or stormy reading), however long
+    const off = new Dolphins(site, mats, null, 53);
+    for (let k = 0; k < 600 * 4; k++) { off.update(0.25, false, true, 0); expect(off.uniforms.uDolT.value).toBe(-1); }
+    off.dispose();
+    // the dev force (?dolphins=now) ignores the cooldown (captures)
+    expect(new Dolphins(site, mats, "now").cooldown).toBe(0);
+  });
+
+  it("glints the dolphins' roll crests only in CALM: sun gold by day, moon silver under 0.18 B by night", () => {
+    const d = new Dolphins({ x: 0, z: 0, r: 30 }, mats, null, 53);
+    const G = d.uniforms.uDolG.value;
+    d.update(0.1, true, true, 0, undefined, true, 0);
+    expect(G.w).toBe(1);
+    d.update(0.1, true, true, 0, undefined, false, 0);     // WATCH: the pod may roll, dull
+    expect(G.w).toBe(0);
+    d.update(0.1, false, true, 0, undefined, true, 0);     // no pod allowed: no glint either
+    expect(G.w).toBe(0);
+    d.dispose();
+    const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    for (const exposure of [0.6, 1, 1.4]) for (const ref of [0.7, WB_FINISHED_BEACON, 1]) {
+      const night = dolphinGlint(1, exposure, ref);
+      expect(luma(night) * exposure).toBeCloseTo(DOLPHIN_GLINT.nightRung * ref, 9);
+      // the glint and the dark back's own (moonlit) value together stay under 0.18 B
+      const back = new THREE.Color("#3A4650");
+      expect(luma(night) * exposure + luma(back) * 0.5).toBeLessThanOrEqual(0.18 * ref);
+      expect(luma(dolphinGlint(0, exposure, ref)) * exposure).toBeCloseTo(DOLPHIN_GLINT.dayLuma, 9);
+    }
+    for (const hex of [DOLPHIN_GLINT.sun, DOLPHIN_GLINT.moon]) { expect(inWarmHueGuard(hex), hex).toBe(false); expect(isAlarmScarlet(hex), hex).toBe(false); }
   });
 
   it("rolls the dolphins only in the Red Passage's open water, clear of the islands and the Heptastadion piers", () => {

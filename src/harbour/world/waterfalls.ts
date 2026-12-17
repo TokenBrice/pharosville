@@ -1,5 +1,5 @@
 /**
- * v3 archipelago waterfalls: carved jade *taki* (P2-03), inland-notch ribbons that end in soft mist.
+ * v3 archipelago waterfalls: carved jade *taki* (P2-03), inland-notch ribbons whose foot mist is the kigo drift's.
  *
  * Each `WaterfallAnchorV3` becomes one opaque ribbon (a free-fall arc from the notch lip `top` to the pool `bottom`,
  * widening a little as it falls) printed as a carved woodblock cascade, after Hokusai's and Hiroshige's falls: three or
@@ -10,9 +10,8 @@
  * scroll in lockstep; at night the sheet settles under WATERFALL_NIGHT_RUNG × uWbLadderRef (never a glowing white
  * ribbon). The scroll clock is the caller's MotionClock: under reduced motion the falls hold as a still carved print.
  * It writes the ink buffer as a thin waterfall object so the composite keylines it without boxing.
- * At the inland `mistOrigin` a single translucent billboard of soft mist rises and thins (kept quiet; P3-01 owns the
- * mist cards): at night its paper value is held under WATERFALL_MIST_NIGHT_RUNG × uWbLadderRef and its alpha under
- * WATERFALL_MIST_NIGHT_ALPHA, so the card composited over the plunge foot never lifts it past the sheet's own rung.
+ * P3-01: the falls draw no mist of their own. The one decorative kasumi owner (life/kigo-drift.ts) hangs a soft card at
+ * each inland `mistOrigin`, held at night under 0.15 × uWbLadderRef at alpha <= 0.10, so the plunge foot stays <= 0.16 B.
  * A fall that plunges into the Koi Lagoon (the garden fall) yields its sheet's plunge rings to the lagoon's printed
  * ones while the lagoon prints them (Full / Medium); on Low (the lagoon's HB_LITE program has no rings) it keeps them. There are deliberately NO sea-level foam or breaker rings under the falls: the pools are inland, and
  * the sea's own shore treatment stays the only foam in the frame.
@@ -27,9 +26,6 @@ import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } fro
 export const WATERFALL_SEGMENTS = 24;
 /** Width gain from lip to pool (the sheet spreads as it falls). */
 export const WATERFALL_SPREAD = 0.28;
-/** The mist billboard: size and rise as multiples of the fall width. */
-export const MIST_SIZE = 2.4;
-export const MIST_RISE = 0.55;
 /**
  * Law 4 night and storm falls: the sheet's value at full night (~60 % dimmer than by day, never a neon-cyan ribbon in
  * the dark) and under a full storm deck, where it also contracts into moody aizuri-e mist-slate.
@@ -40,15 +36,6 @@ export const WATERFALL_STORM_VALUE = 0.62;
 export const WATERFALL_NIGHT_RUNG = 0.16;
 /** Plunge-pool foam rings: births per second at the foot of each fall (<= 1), each ring living two periods. */
 export const WATERFALL_PLUNGE_RATE = 0.8;
-/**
- * Law 4, the local mist card at full night: its display value never above this ratio of the finished beacon B
- * (× uWbLadderRef, opening as night² falls away like the sheet's cap) and its alpha never above
- * WATERFALL_MIST_NIGHT_ALPHA, so over the plunge foot (≤ WATERFALL_NIGHT_RUNG B) the composite stays ≤ that rung.
- */
-export const WATERFALL_MIST_NIGHT_RUNG = 0.15;
-export const WATERFALL_MIST_NIGHT_ALPHA = 0.1;
-/** The mist card's day opacity. */
-export const WATERFALL_MIST_OPACITY = 0.42;
 /** The plunge rings' reach on the sheet, as a share of the fall's lip width. */
 export const WATERFALL_PLUNGE_REACH = 0.62;
 /** The wet-rock gaps parting the strands (strand-space half-width at the lip; they close toward the plunge). */
@@ -61,18 +48,6 @@ export const WATERFALL_MOON_SILVER = "#9fb3bb";
 export function waterfallNightCap(night: number, ladderRef = WB_FINISHED_BEACON): number {
   const n = Math.min(1, Math.max(0, night));
   return (WATERFALL_NIGHT_RUNG * ladderRef) / Math.max(n * n, 1e-3);
-}
-
-/** CPU twin of the mist card's night value ceiling (display-linear Y) at night share n. */
-export function waterfallMistNightCap(night: number, ladderRef = WB_FINISHED_BEACON): number {
-  const n = Math.min(1, Math.max(0, night));
-  return (WATERFALL_MIST_NIGHT_RUNG * ladderRef) / Math.max(n * n, 1e-3);
-}
-
-/** CPU twin of the mist card's peak alpha at night share n (its plume shape scaled, never clipped). */
-export function waterfallMistAlpha(night: number, opacity = WATERFALL_MIST_OPACITY): number {
-  const n = Math.min(1, Math.max(0, night));
-  return opacity * (1 + (Math.min(1, WATERFALL_MIST_NIGHT_ALPHA / Math.max(opacity, 1e-3)) - 1) * n);
 }
 
 /** True when the fall plunges inside the lagoon's ellipse: its plunge rings are the lagoon's to print. */
@@ -251,58 +226,6 @@ void main() {
 }
 `;
 
-const MIST_VERT = /* glsl */ `
-uniform vec3 uCentre;
-uniform float uSize;
-out vec2 vUv;
-void main() {
-  vUv = uv;
-  // a camera-facing card (billboard about the mist centre)
-  vec4 mv = viewMatrix * vec4(uCentre, 1.0);
-  mv.xy += position.xy * uSize;
-  gl_Position = projectionMatrix * mv;
-}
-`;
-
-const MIST_FRAG = /* glsl */ `
-layout(location = 0) out vec4 gColor;
-#ifndef HB_LITE
-layout(location = 1) out vec4 gInk;
-#endif
-in vec2 vUv;
-uniform float uTime, uSeed, uValue, uWbExposure, uOpacity, uNight, uStorm, uWbLadderRef;
-uniform vec3 uMist, uSlate;
-float n2(vec2 p) {
-  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  float a = fract(sin(dot(i, vec2(12.9898, 78.233)) + uSeed) * 43758.5453);
-  float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(12.9898, 78.233)) + uSeed) * 43758.5453);
-  float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(12.9898, 78.233)) + uSeed) * 43758.5453);
-  float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(12.9898, 78.233)) + uSeed) * 43758.5453);
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-void main() {
-  vec2 p = vUv * 2.0 - 1.0;
-  // soft rising plume: rounder below, thinning upward; no ring, no rim
-  float r = length(vec2(p.x * (1.0 + 0.4 * max(p.y, 0.0)), p.y * 0.9 + 0.1));
-  float body = 1.0 - smoothstep(0.25, 1.0, r);
-  float tex = n2(vUv * vec2(3.0, 2.2) + vec2(0.0, -uTime * 0.12)) * 0.6 + n2(vUv * 6.0 + vec2(uTime * 0.05, -uTime * 0.2)) * 0.4;
-  float a = body * smoothstep(0.25, 0.75, tex) * uOpacity * (1.0 - 0.5 * smoothstep(0.0, 1.0, p.y));
-  // Law 4 night: the plume's peak alpha scales to ${WATERFALL_MIST_NIGHT_ALPHA.toFixed(2)} (its soft shape kept, never clipped)
-  a *= mix(1.0, min(1.0, ${WATERFALL_MIST_NIGHT_ALPHA.toFixed(2)} / max(uOpacity, 1e-3)), uNight);
-  if (a < 0.004) discard;
-  // night: a faint moonlit breath; storm: the spray greys into the mist-slate deck
-  vec3 mist = mix(uMist, uSlate, 0.6 * uStorm) * uValue;
-  // calibrated night: the paper never above ${WATERFALL_MIST_NIGHT_RUNG.toFixed(2)} B (ratio × uWbLadderRef), display-referred before the
-  // exposure divide, so over the plunge foot the composite stays under the sheet's ${WATERFALL_NIGHT_RUNG.toFixed(2)} B rung
-  float capY = ${WATERFALL_MIST_NIGHT_RUNG.toFixed(2)} * uWbLadderRef / max(uNight * uNight, 1e-3);
-  mist *= min(1.0, capY / max(dot(mist, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
-  gColor = vec4(mist / max(uWbExposure, 1e-3), a);
-#ifndef HB_LITE
-  gInk = vec4(0.0);   // alpha 0: the blend leaves the ink buffer exactly as the pool below wrote it
-#endif
-}
-`;
-
 function lite(material: THREE.ShaderMaterial, on: boolean): void {
   const has = "HB_LITE" in (material.defines ?? {});
   if (has === on) return;
@@ -313,18 +236,17 @@ function lite(material: THREE.ShaderMaterial, on: boolean): void {
 }
 
 /**
- * The archipelago's falls: one ribbon + one mist card per anchor, in one group. Every ribbon has its own material (its
- * own uSeed and size) over ONE shared program: same source, same defines, same cache key.
+ * The archipelago's falls: one ribbon per anchor, in one group (no mist card: P3-01's kigo drift owns the foot mist).
+ * Every ribbon has its own material (its own uSeed and size) over ONE shared program: same source, same defines, same
+ * cache key.
  */
 export class Waterfalls implements TierPreparationScope {
   readonly group = new THREE.Group();
   private readonly ribbons: THREE.ShaderMaterial[] = [];
-  private readonly mists: THREE.ShaderMaterial[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private liveLite = false;
   private preparationLite: boolean | null = null;
   private readonly time = { value: 0 };
-  private readonly value = { value: 1 };
   private readonly night = { value: 0 };
   private readonly storm = { value: 0 };
 
@@ -334,7 +256,7 @@ export class Waterfalls implements TierPreparationScope {
   /** @param opts.lagoon the Koi Lagoon footprint: a fall plunging inside it yields its sheet's rings to the lagoon's */
   constructor(anchors: readonly WaterfallAnchorV3[], opts: { lagoon?: KoiLagoon | null } = {}) {
     this.group.name = "archipelago-waterfalls";
-    const common = { uTime: this.time, uValue: this.value, uWbExposure: woodblockGlobals.uWbExposure, uNight: this.night, uStorm: this.storm };
+    const common = { uTime: this.time, uWbExposure: woodblockGlobals.uWbExposure, uNight: this.night, uStorm: this.storm };
     const slate = { value: new THREE.Color(WATERFALL_STORM_SLATE) };
     const pigments = {
       uWater: { value: new THREE.Color(WOODBLOCK_TOKENS.seaJadeDay) },
@@ -342,9 +264,7 @@ export class Waterfalls implements TierPreparationScope {
       uShade: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDeepDay) },
       uSlate: slate, uMoon: { value: new THREE.Color(WATERFALL_MOON_SILVER) },
     };
-    const quad = new THREE.PlaneGeometry(1, 1);
-    this.geometries.push(quad);
-    anchors.forEach((a, i) => {
+    for (const a of anchors) {
       const g = waterfallRibbonGeometry(a);
       this.geometries.push(g);
       const f = waterfallFrame(a);
@@ -369,30 +289,13 @@ export class Waterfalls implements TierPreparationScope {
       sheet.castShadow = false;
       sheet.receiveShadow = false;
       this.group.add(sheet);
-      const mistMat = new THREE.ShaderMaterial({
-        name: "hb_wb_mist", glslVersion: THREE.GLSL3, vertexShader: MIST_VERT, fragmentShader: MIST_FRAG,
-        uniforms: {
-          ...common, uSeed: { value: i * 7.31 }, uOpacity: { value: WATERFALL_MIST_OPACITY }, uWbLadderRef: woodblockGlobals.uWbLadderRef,
-          uCentre: { value: new THREE.Vector3(a.mistOrigin[0], a.mistOrigin[1] + a.widthM * MIST_RISE, a.mistOrigin[2]) },
-          uSize: { value: a.widthM * MIST_SIZE },
-          uMist: { value: new THREE.Color(WOODBLOCK_TOKENS.paperDay) }, uSlate: slate,
-        },
-        transparent: true, depthWrite: false, fog: false, toneMapped: false,
-      });
-      mistMat.userData.wbMrt = true;
-      this.mists.push(mistMat);
-      const mist = new THREE.Mesh(quad, mistMat);
-      mist.name = `waterfall-mist-${a.id}`;
-      mist.frustumCulled = false;   // the card is placed in the vertex shader
-      mist.renderOrder = 2;
-      this.group.add(mist);
-    });
+    }
     for (const material of this.materials) {
       (material as unknown as Record<PropertyKey, unknown>)[PREPARATION_DEFINES] = () => this.variantDefines(material);
     }
   }
 
-  get materials(): readonly THREE.ShaderMaterial[] { return [...this.ribbons, ...this.mists]; }
+  get materials(): readonly THREE.ShaderMaterial[] { return this.ribbons; }
 
   private targetLite(): boolean { return this.preparationLite ?? this.liveLite; }
 
@@ -421,8 +324,6 @@ export class Waterfalls implements TierPreparationScope {
     this.time.value = time;
     this.night.value = Math.min(1, Math.max(0, night));
     this.storm.value = Math.min(1, Math.max(0, storm));
-    // the mist card keeps the night/storm value; the ribbon prints its own (waterfallValue) in the shader
-    this.value.value = waterfallValue(night, storm);
   }
 
   dispose(): void {
@@ -431,6 +332,5 @@ export class Waterfalls implements TierPreparationScope {
     for (const m of this.materials) m.dispose();
     this.geometries.length = 0;
     this.ribbons.length = 0;
-    this.mists.length = 0;
   }
 }

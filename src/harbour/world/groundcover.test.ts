@@ -21,7 +21,7 @@ import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
 import {
   groundCoverNight, groundCoverPigment, WB_GC_EVERGREEN, WB_GC_FADE, WB_GC_GROUND, WB_GC_INK, WB_GC_NIGHT_Y, WB_GC_PIGMENTS,
   WB_GC_PROGRAM, WB_GC_ROOT_AO, WB_GC_SEASON,
-  WB_GC_STIFFNESS, WOODBLOCK_FRAG, WOODBLOCK_OBJECT_IDS, WOODBLOCK_VERT,
+  WB_GC_STIFFNESS, WB_INK_IN, wbInkIn, WOODBLOCK_FRAG, WOODBLOCK_OBJECT_IDS, WOODBLOCK_VERT,
 } from "./shaders/woodblock";
 import { inGarden, POND_CENTER } from "./garden/site";
 import { swayUniforms } from "./sway";
@@ -765,10 +765,18 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
     expect(WB_GC_STIFFNESS[GROUNDCOVER_ARCHETYPES.indexOf("urban")]).toBe(0);
     expect(WB_GC_FADE).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => GROUNDCOVER_FADE[a]));
     expect([...WB_GC_STIFFNESS]).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => GROUNDCOVER_STIFFNESS[a]));
-    // no noisy winter discard: whole tufts re-print in their winter pigment
-    expect(mat.defines).not.toHaveProperty("WB_ALPHA_CUT"); // the press's only discard is the alpha cut
-    expect(WOODBLOCK_FRAG.match(/discard/g)).toHaveLength(1);
+    // no noisy winter discard: whole tufts re-print in their winter pigment. The press's only discards are the alpha
+    // cut and, beside it, the P3-04 ink-in dissolve (a uniform branch skipped once printed: never a season's noise)
+    expect(mat.defines).not.toHaveProperty("WB_ALPHA_CUT");
+    expect(WOODBLOCK_FRAG.match(/discard/g)).toHaveLength(2);
     expect(WOODBLOCK_FRAG).toContain("#ifdef WB_ALPHA_CUT\n  if (base.a < uWbAlphaCut) discard;");
+    expect(WOODBLOCK_FRAG).toContain("if (uWbInkIn < 0.999) {");
+    // the lawn printed in at attach: 0 → eases to 1 over WB_INK_IN.seconds, then left alone (printed)
+    expect(mat.uniforms.uWbInkIn!.value).toBe(0);
+    sys.update({ ...frame, delta: WB_INK_IN.seconds / 2 }, ctx);
+    expect(mat.uniforms.uWbInkIn!.value).toBeCloseTo(0.5, 6);
+    sys.update({ ...frame, delta: WB_INK_IN.seconds }, ctx);
+    expect(mat.uniforms.uWbInkIn!.value).toBe(1);
 
     // rocks cast the key shadow through a posed depth twin; nothing else does, and only off the Low tier
     const rocks = sys.meshes.find((m) => m.name === "gc-rocks")!;
@@ -799,6 +807,41 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
     sys.dispose(ctx);
     expect(disposeSpy).not.toHaveBeenCalled();
     expect(scene.children).not.toContain(sys.root);
+    materials.dispose();
+    assets.dispose();
+  });
+
+  it("P3-04 inks the lawns in on attach (an instant cut under reduced motion) through uWbInkIn, after every derivative", async () => {
+    expect(wbInkIn(0, false)).toBe(0);
+    expect(wbInkIn(WB_INK_IN.seconds, false)).toBe(1);
+    expect(wbInkIn(WB_INK_IN.seconds * 2, false)).toBe(1);
+    expect(wbInkIn(0, true)).toBe(1);
+    expect(WB_INK_IN.seconds).toBeCloseTo(0.65, 6);
+    let prev = 0;
+    for (let t = 0; t <= WB_INK_IN.seconds; t += 0.05) { const v = wbInkIn(t, false); expect(v).toBeGreaterThanOrEqual(prev); prev = v; }
+    // the dissolve sits beside the alpha cut: after the last derivative of main, before the colour write
+    const main = WOODBLOCK_FRAG.slice(WOODBLOCK_FRAG.indexOf("void main()"));
+    const cut = main.indexOf("if (uWbInkIn < 0.999) {");
+    let last = -1;
+    for (const d of ["fwidth(", "dFdx(", "dFdy("]) last = Math.max(last, main.lastIndexOf(d, cut));
+    expect(last).toBeGreaterThan(0);
+    expect(main.slice(cut)).not.toMatch(/fwidth\(|dFdx\(|dFdy\(/);
+    expect(cut).toBeGreaterThan(main.indexOf("if (base.a < uWbAlphaCut) discard;"));
+    expect(cut).toBeLessThan(main.indexOf("gColor = vec4(col"));
+    expect(main.slice(cut, main.indexOf("gColor = vec4(col"))).toContain("fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))");
+    const decl = WOODBLOCK_FRAG.indexOf("uniform float uWbInkIn;");
+    expect(WOODBLOCK_FRAG.lastIndexOf("#if defined(WB_VEG) || defined(WB_GC)", decl)).toBeGreaterThan(WOODBLOCK_FRAG.lastIndexOf("#endif", decl));
+    // reduced motion: printed at once
+    const { ctx, materials, assets } = v3Ctx(okBin);
+    (ctx.services as unknown as Map<string, unknown>).set("motion", { reduced: true });
+    const sys = new GroundCoverSystem({ buffer: encodeGroundCover(makeTestAnchors()) });
+    await sys.init(ctx);
+    const mat = materials.groundCover();
+    expect(mat.uniforms.uWbInkIn!.value).toBe(1);
+    sys.dispose(ctx);
+    // the plain kinds carry no ink-in at all (one program per kind; no new define)
+    expect(materials.surface("arch").uniforms.uWbInkIn).toBeUndefined();
+    expect(materials.surface("foliage").uniforms.uWbInkIn).toBeUndefined();
     materials.dispose();
     assets.dispose();
   });

@@ -6,10 +6,10 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
 import type { WaterfallAnchorV3 } from "../layout/types";
+import { kasumiAlpha, kasumiNightCap, KIGO_MIST, KIGO_PIGMENTS } from "../life/kigo-drift";
 import { lagoonFrom } from "../life/koi";
 import {
-  plungesIntoLagoon, WATERFALL_MIST_NIGHT_ALPHA, WATERFALL_MIST_NIGHT_RUNG, WATERFALL_MIST_OPACITY, WATERFALL_NIGHT_RUNG,
-  WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT, Waterfalls, waterfallMistAlpha, waterfallMistNightCap,
+  plungesIntoLagoon, WATERFALL_NIGHT_RUNG, WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT, Waterfalls,
   waterfallNightCap, waterfallSeed, waterfallValue,
 } from "./waterfalls";
 import { WB_FINISHED_BEACON, WOODBLOCK_TOKENS } from "./woodblock-palette";
@@ -42,8 +42,9 @@ describe("P2-03 carved jade taki", () => {
       expect(sheet.material).toBe(ribbons[i]);
       expect((ribbons[i].uniforms.uSize!.value as THREE.Vector2).x).toBe(f.widthM);
     });
-    // no new mist cards (P3-01 owns them) and no ring meshes: the plunge rings are painted on the sheet
-    expect(w.group.children.filter((o) => o.name.startsWith("waterfall-mist"))).toHaveLength(falls.length);
+    // no mist cards (P3-01: the kigo drift is the one kasumi owner) and no ring meshes: the plunge rings are painted on the sheet
+    expect(w.group.children.filter((o) => /mist/i.test(o.name))).toHaveLength(0);
+    expect(w.materials.map((m) => m.name)).toEqual(falls.map(() => "hb_wb_waterfall"));
     expect(w.group.children.some((o) => /foam|ring|breaker/i.test(o.name))).toBe(false);
     w.setLite(true);
     expect(w.materials.every((m) => "HB_LITE" in m.defines)).toBe(true);
@@ -92,31 +93,24 @@ describe("P2-03 carved jade taki", () => {
     expect(WATERFALL_RIBBON_FRAG).toContain("gInk = wbInkTexel(normalize(vViewN) * (gl_FrontFacing ? 1.0 : -1.0), 4.0, 0.55, 1.0, 0.0, 0.0);");
   });
 
-  it("caps the local mist card at night (value <= 0.15 B, alpha <= 0.10): the composited plunge foot stays <= 0.16 B", () => {
-    expect(WATERFALL_MIST_NIGHT_RUNG).toBeLessThanOrEqual(0.15);
-    expect(WATERFALL_MIST_NIGHT_ALPHA).toBeLessThanOrEqual(0.1);
-    expect(waterfallMistNightCap(1)).toBeCloseTo(0.15 * WB_FINISHED_BEACON, 9);
-    expect(waterfallMistAlpha(1)).toBeCloseTo(WATERFALL_MIST_NIGHT_ALPHA, 9);
-    expect(waterfallMistAlpha(0)).toBe(WATERFALL_MIST_OPACITY);
-    for (const ref of [0.7, 0.85, 1, WB_FINISHED_BEACON, 1.5]) {
-      // the old card: paper × the night value, alpha 0.42 × 0.6 over a foot already at the sheet's rung
-      const paper = new THREE.Color(WOODBLOCK_TOKENS.paperDay), y = 0.2126 * paper.r + 0.7152 * paper.g + 0.0722 * paper.b;
-      const mistY = Math.min(y * waterfallValue(1), waterfallMistNightCap(1, ref)), foot = waterfallNightCap(1, ref);
-      const a = waterfallMistAlpha(1);
-      expect(mistY).toBeLessThanOrEqual(0.15 * ref + 1e-12);
-      expect(a).toBeLessThanOrEqual(0.1 + 1e-12);
-      expect((1 - a) * foot + a * mistY).toBeLessThanOrEqual(0.16 * ref + 1e-12);
-    }
+  it("hands the plunge-foot mist to the kigo kasumi: <= 0.15 B paper at alpha <= 0.10 keeps the composited foot <= 0.16 B", () => {
     const w = new Waterfalls(falls);
-    const mist = w.materials.find((m) => m.name === "hb_wb_mist")!;
-    expect(mist.uniforms.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
-    expect(mist.uniforms.uOpacity!.value).toBe(WATERFALL_MIST_OPACITY);
-    const frag = mainOf(mist.fragmentShader);
-    expect(frag).toContain(`a *= mix(1.0, min(1.0, ${WATERFALL_MIST_NIGHT_ALPHA.toFixed(2)} / max(uOpacity, 1e-3)), uNight);`);
-    expect(frag).toContain(`float capY = ${WATERFALL_MIST_NIGHT_RUNG.toFixed(2)} * uWbLadderRef / max(uNight * uNight, 1e-3);`);
-    expect(frag.indexOf("mist *= min(1.0, capY")).toBeLessThan(frag.indexOf("gColor ="));
-    expect(frag).not.toContain("mix(1.0, 0.6, uNight)");
+    expect(w.materials.some((m) => m.name === "hb_wb_mist")).toBe(false);
     w.dispose();
+    expect(KIGO_MIST.nightRung).toBeLessThanOrEqual(0.15);
+    expect(KIGO_MIST.nightAlpha).toBeLessThanOrEqual(0.1);
+    expect(kasumiAlpha(1, 0)).toBeCloseTo(KIGO_MIST.nightAlpha, 9);
+    for (const ref of [0.7, 0.85, 1, WB_FINISHED_BEACON, 1.5]) {
+      expect(kasumiNightCap(1, ref)).toBeCloseTo(KIGO_MIST.nightRung * ref, 9);
+      // the brightest paper the card could carry (day paper, or the dusk pearl) under its night ceiling
+      for (const hex of [WOODBLOCK_TOKENS.paperDay, KIGO_PIGMENTS.mistDusk, KIGO_PIGMENTS.mistDay]) {
+        const c = new THREE.Color(hex), y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        const mistY = Math.min(y * waterfallValue(1), kasumiNightCap(1, ref)), foot = waterfallNightCap(1, ref);
+        const a = kasumiAlpha(1, 0);
+        expect(mistY).toBeLessThanOrEqual(0.15 * ref + 1e-12);
+        expect((1 - a) * foot + a * mistY).toBeLessThanOrEqual(0.16 * ref + 1e-12);
+      }
+    }
   });
 
   it("yields the garden fall's plunge rings to the Koi Lagoon on Full / Medium (0.8 / s, never 1.6 / s), keeps them on Low", () => {
@@ -186,10 +180,6 @@ uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographi
       try {
         expect(compile(dir, "ribbon.vert", `#version 300 es\n${d}${VERT_PREFIX}${WATERFALL_RIBBON_VERT}`)).toBe("");
         expect(compile(dir, "ribbon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${WATERFALL_RIBBON_FRAG}`)).toBe("");
-        for (const m of w.materials.filter((x) => x.name === "hb_wb_mist")) {
-          expect(compile(dir, "mist.vert", `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}`)).toBe("");
-          expect(compile(dir, "mist.frag", `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}`)).toBe("");
-        }
       } finally {
         rmSync(dir, { recursive: true, force: true });
         w.dispose();

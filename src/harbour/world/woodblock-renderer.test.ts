@@ -42,8 +42,9 @@ import {
   COASTAL_RIDGE, horizonFade, moonLit, rayAzEl, RAIN_NEEDLES, ridgeEnvelope, stormSkyCover, STORM_TIERS, twinPeakProfile, TWIN_PEAK, WASHES,
   WB_STORM_SKY_GLSL, WoodblockSkyDome, WoodblockStormVeil, WOODBLOCK_SKY_FRAG, WOODBLOCK_STORM_VEIL_FRAG, worldRayFromNdc,
 } from "../sky/woodblock-sky";
-import { MIST_RISE, waterfallFrame, waterfallRibbonGeometry, Waterfalls, WATERFALL_SEGMENTS } from "./waterfalls";
-import { ARCH_MIST, ArchMist, archMistFrame, archMistPresence, archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
+import { waterfallFrame, waterfallRibbonGeometry, Waterfalls, WATERFALL_SEGMENTS } from "./waterfalls";
+import { archipelagoHandoff, ArchipelagoSystem, isArchipelagoLayout, SHOALS_DEFAULT, shoalsDisc } from "./archipelago-system";
+import { archMistFrame, archMistPresence, kasumiAlpha, KIGO_MIST, KIGO_PIGMENTS, kigoSites } from "../life/kigo-drift";
 import type { HarbourLayout, WaterfallAnchorV3 } from "../layout/types";
 import type { EngineContext } from "../engine/types";
 import { duskParchment, WB_NIGHT_VALUE, woodblockValue } from "./woodblock-materials";
@@ -176,7 +177,11 @@ describe("woodblock surface programs (GLSL3)", () => {
     const lan = createWoodblockSurface({ kind: "emissive", shared: sh, emissive: { color: new THREE.Color(1, 0.8, 0.5), role: "lantern" } });
     const civ = createWoodblockSurface({ kind: "emissive", shared: sh, emissive: { color: new THREE.Color(1, 0.8, 0.5), role: "civic" } });
     expect([win, lan, civ].map((m) => m.uniforms.uWbIsLantern!.value)).toEqual([0, 1, 0]);
-    expect(WOODBLOCK_FRAG).toContain("uWbIsLantern > 0.5 ? waveG : uWindowGlow");
+    // P3-05: a prepared pane joins the lamp wave on its own pane jitter; a plain non-pane window stays on raw uWindowGlow
+    expect(WOODBLOCK_FRAG).toContain("uniform float uWbIsLantern;");
+    expect(WOODBLOCK_FRAG).toContain("float pane = vWbPane.w * (1.0 - uWbIsLantern);");
+    expect(WOODBLOCK_FRAG).toContain("hbLampGlow(uWindowGlow, hbLampRank(vWbWorld, pane > 0.5 ? vWbPane.z : hbLampJitter(vWbWorld.xz)))");
+    expect(WOODBLOCK_FRAG).toContain("uWbIsLantern > 0.5 || pane > 0.5 ? waveG : uWindowGlow");
     expect(WOODBLOCK_FRAG).not.toContain("uWbEmissiveCap <= 0.251");
     // a warm lamplit amber window, not the cold paper-rim cream
     const plain = createWoodblockSurface({ kind: "emissive", shared: sh });
@@ -747,13 +752,14 @@ describe("archipelago waterfalls and system", () => {
     g.dispose();
   });
 
-  it("ends in inland mist, never sea-level foam rings", () => {
+  it("ends in inland kasumi (the kigo drift's card at its foot), never sea-level foam rings", () => {
     const falls = new Waterfalls([anchor]);
-    const mist = falls.group.children.find((o) => o.name.startsWith("waterfall-mist"))! as THREE.Mesh;
-    const centre = (mist.material as THREE.ShaderMaterial).uniforms.uCentre!.value as THREE.Vector3;
-    expect(centre.y).toBeCloseTo(anchor.mistOrigin[1] + anchor.widthM * MIST_RISE, 6);
+    // P3-01: the fall draws no mist of its own; the kigo drift hangs one kasumi card over its foot
+    expect(falls.group.children.some((o) => /mist/i.test(o.name))).toBe(false);
     expect(falls.group.children.some((o) => /foam|ring|breaker/i.test(o.name))).toBe(false);
-    expect((mist.material as THREE.ShaderMaterial).depthWrite).toBe(false);
+    const card = kigoSites({ islands: [], bridges: [], waterfalls: [anchor], seaLevel: 0 }).mist[0]!;
+    expect([card.x, card.z]).toEqual([anchor.mistOrigin[0], anchor.mistOrigin[2]]);
+    expect(card.y).toBeGreaterThan(anchor.mistOrigin[1]);
     const sheet = falls.group.children.find((o) => o.name === "waterfall-wf1") as THREE.Mesh;
     expect((sheet.material as THREE.ShaderMaterial).fragmentShader).toContain(WOODBLOCK_OBJECT_IDS.waterfall.toFixed(1));
     falls.setLite(true);
@@ -1334,42 +1340,24 @@ describe("Waterline soffit caustics and the arch sea-mist (Wave 3)", () => {
     expect(archMistFrame(undefined)).toBeNull();
   });
 
-  it("fades out by the Atlas, holds Law 4 at night and stays out of the scarlet band", () => {
+  it("fades the kasumi out by the Atlas, holds Law 4 at night and stays out of the scarlet band", () => {
     expect(archMistPresence(0)).toBe(1);
-    expect(archMistPresence(ARCH_MIST.atlasOff)).toBe(0);
+    expect(archMistPresence(KIGO_MIST.atlasOff)).toBe(0);
     expect(archMistPresence(0.6)).toBe(0);
-    expect(ARCH_MIST.nightCap).toBeLessThan(0.1);
-    // a subtle translucent sea-celadon breath, never an opaque milky smudge
-    expect(ARCH_MIST.maxAlpha).toBeLessThanOrEqual(0.16);
-    expect(ARCH_MIST.dayK).toBeLessThanOrEqual(0.55);
-    expect(ARCH_MIST.day).toBe("#b8d4d6");
-    for (const hex of [ARCH_MIST.day, ARCH_MIST.dusk, ARCH_MIST.night, ARCH_MIST.ember]) expect(isAlarmScarlet(hex), hex).toBe(false);
-    const mist = new ArchMist(archMistFrame(L.bridges![0], L.seaLevel)!, L.seaLevel);
-    const u = (mist.materials[0].uniforms) as Record<string, THREE.IUniform>;
-    const far = new THREE.Vector3(0, 400, 900);
-    mist.update(0, 1, 0, far);
-    expect(mist.mesh.visible).toBe(true);
-    expect(u.uMistCap.value).toBeCloseTo(ARCH_MIST.nightCap, 6);
-    expect(mist.mesh.material).toBe(mist.materials[0]);
-    // the Waterline rail's 6.5 m eye stays above the mist (front faces: it looks down onto thin streaks, never through
-    // a wash); a camera down in the spray sees the volume from within (back faces)
-    const eye = mist.mesh.position.clone().setY(6.5);
-    mist.update(0, 0, 0, eye);
-    expect(mist.mesh.material).toBe(mist.materials[0]);
-    expect(u.uMistK.value).toBeCloseTo(ARCH_MIST.dayK, 6);
-    const inside = mist.mesh.position.clone().setY(3);
-    mist.update(0, 0, 0, inside);
-    expect(mist.mesh.material).toBe(mist.materials[1]);
-    expect(u.uMistCap.value).toBeCloseTo(ARCH_MIST.dayCap, 6);
-    // wispy pier-hugging streaks: the density leaves the middle of the span clear
-    const frag = mist.materials[0].fragmentShader;
-    expect(frag).toContain("smoothstep(0.12, 0.6, ax)");
-    expect(frag).toContain("float streak =");
-    expect(frag).toContain("min(a, 0.16)");
-    mist.update(0, 0, 0.5, far);
-    expect(mist.mesh.visible).toBe(false);
-    expect(mist.materials[0].fragmentShader).not.toMatch(/texture/);
-    mist.dispose();
+    expect(kasumiAlpha(0.2, KIGO_MIST.atlasOff)).toBe(0);
+    // a subtle translucent breath, never an opaque milky smudge: <= 0.24 at dawn / dusk, <= 0.10 at night
+    for (let n = 0; n <= 1; n += 0.05) expect(kasumiAlpha(n, 0)).toBeLessThanOrEqual(KIGO_MIST.dayAlpha + 1e-9);
+    expect(kasumiAlpha(1, 0)).toBeLessThanOrEqual(0.1 + 1e-9);
+    expect(KIGO_PIGMENTS.mistDay).toBe("#b8d4d6");
+    for (const hex of [KIGO_PIGMENTS.mistDay, KIGO_PIGMENTS.mistDusk, KIGO_PIGMENTS.mistNight]) expect(isAlarmScarlet(hex), hex).toBe(false);
+    // the arch card sits in the frame: inside the span, under the Waterline rail's eye
+    const sites = kigoSites(L);
+    const frame = archMistFrame(L.bridges![0], L.seaLevel)!;
+    const arch = sites.mist[0]!;
+    expect([arch.x, arch.z]).toEqual(frame.center);
+    expect(arch.hw).toBe(frame.halfLength);
+    expect(arch.y + arch.hh).toBeLessThanOrEqual(frame.top);
+    expect(sites.mist.length).toBeLessThanOrEqual(KIGO_MIST.cards);
   });
 
   it("classifies static merged civic decorative lamps onto the <=25% lantern rung (Law 4)", () => {

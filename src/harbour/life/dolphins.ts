@@ -3,9 +3,10 @@ import type { WakeService } from "../ocean/wake";
 import type { HarbourMaterials } from "../world/materials";
 import { buildGeometry, chainedKitMaterial, newPartMesh, type PartMesh } from "./figure-kit";
 import { rng } from "./rng";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
- * DOLPHINS (09-L4) — declared decorative. Now and then (every 90–150 s, on a timer, NEVER on a data event) a pod of
+ * DOLPHINS (09-L4) — declared decorative. Now and then (every 120–150 s, on a timer, NEVER on a data event) a pod of
  * three rolls through the harbour mouth between the Pharos and the breakwater head: each surfaces three times in
  * turn, an arching roll (back and fin, then gone), and about one pod in five has one that clears the water. Only in
  * the calm weather bands (DEWS CALM / WATCH): the honest sea has no dolphins in a storm, and an unknown reading
@@ -16,7 +17,27 @@ import { rng } from "./rng";
  *
  * One instanced draw (3 instances). The whole roll is posed in the vertex shader from the pod clock; the CPU only
  * schedules the pod and mirrors the timing for the foam rings.
+ *
+ * P3-02: never two pods within DOLPHIN_MIN_INTERVAL_S of each other (a rare sight stays rare; the score's armed splash
+ * waits its turn too), and in the CALM band the crest of each roll catches the light: a brief sun-gold glint by day,
+ * a moon-silver one by night held under DOLPHIN_GLINT.nightRung × B (with the dark back, well under 0.18 B).
  */
+export const DOLPHIN_MIN_INTERVAL_S = 120;
+/** The roll-crest glint: sun gold (H 44°, never the scarlet) by day, moon silver by night; peak finished luminance. */
+export const DOLPHIN_GLINT = { sun: "#f6dfa0", moon: "#c8d4dc", dayLuma: 0.3, nightRung: 0.12 } as const;
+const GLINT_SUN = new THREE.Color(DOLPHIN_GLINT.sun), GLINT_MOON = new THREE.Color(DOLPHIN_GLINT.moon);
+const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+
+/**
+ * The glint's emissive colour (linear, pre-divided by the exposure) at a night factor: its finished luminance is
+ * mix(dayLuma, nightRung × ladderRef, night), the night end anchored to the beacon (Law 4).
+ */
+export function dolphinGlint(night: number, exposure = woodblockGlobals.uWbExposure.value, ladderRef = woodblockGlobals.uWbLadderRef.value, out = new THREE.Color()): THREE.Color {
+  const n = THREE.MathUtils.clamp(night, 0, 1);
+  out.copy(GLINT_SUN).lerp(GLINT_MOON, n);
+  const target = THREE.MathUtils.lerp(DOLPHIN_GLINT.dayLuma, DOLPHIN_GLINT.nightRung * ladderRef, n);
+  return out.multiplyScalar(target / Math.max(luma(out), 1e-4) / Math.max(exposure, 1e-3));
+}
 
 const P_BODY = 0, P_TAIL = 1, P_RING_IN = 2, P_RING_OUT = 3;
 const POD = 3;
@@ -90,6 +111,7 @@ uniform vec4 uDolA;           // start x, z; heading unit x, z
 uniform vec4 uDolB;           // speed, sea level, scale, -
 uniform vec4 uDolR;           // splash ring: centre x, z, start (pod clock, s), on (1)
 varying float vDolY;
+varying float vDolBody;
 vec3 dlRotX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
 vec3 dlRotY(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c); }
 vec3 dolPose(vec3 p, float dir) {
@@ -143,6 +165,8 @@ export class Dolphins {
     uDolA: { value: new THREE.Vector4(0, 0, 0, 1) },
     uDolB: { value: new THREE.Vector4(SPEED, 0, SCALE, 0) },
     uDolR: { value: new THREE.Vector4(0, 0, 0, 0) },
+    /** the roll-crest glint: emissive colour (rgb, at most the ladder's cap) × strength (w, 0 outside CALM) */
+    uDolG: { value: new THREE.Vector4(0, 0, 0, 0) },
   };
   /** seconds left for an armed splash (the score's call), 0 = none */
   private armed = 0;
@@ -152,6 +176,9 @@ export class Dolphins {
   /** seconds to the next pod */
   private wait: number;
   private t = -1;
+  /** seconds since the last pod surfaced (no pod yet = long enough) */
+  private since = Infinity;
+  private readonly glint = new THREE.Color();
 
   /**
    * @param force dev `?dolphins=`: "now" = a pod every 20 s from 2 s in; a number = one pod frozen at that clock (s)
@@ -167,10 +194,11 @@ export class Dolphins {
     geo.setAttribute("aDol", this.dol);
     const mat = chainedKitMaterial(mats, "dolphin", {
       vertexHead: VERTEX_HEAD,
-      vertexPose: "transformed = dolPose(transformed, 0.0); vDolY = transformed.y - uDolB.y;",
+      vertexPose: "transformed = dolPose(transformed, 0.0); vDolY = transformed.y - uDolB.y; vDolBody = aPart < 1.5 && aDol.w < 1.5 ? 1.0 : 0.0;",
       // the sea is drawn see-through: what is under the surface is simply not there (the roll shows back and fin only)
-      fragmentHead: "varying float vDolY;",
-      emissive: "if (vDolY < -0.04) discard;",
+      fragmentHead: "uniform vec4 uDolG;\nvarying float vDolY;\nvarying float vDolBody;",
+      // P3-02: only the crest of the arch (well clear of the water, i.e. the roll's apex) catches the glint
+      emissive: "if (vDolY < -0.04) discard;\ntotalEmissiveRadiance += uDolG.rgb * (uDolG.w * vDolBody * smoothstep(0.1, 0.34, vDolY));",
       normalPose: "objectNormal = normalize(dolPose(objectNormal, 1.0));",
       uniforms: this.uniforms,
     }, THREE.DoubleSide);
@@ -225,16 +253,27 @@ export class Dolphins {
     if (this.t < 0) this.wait = Math.min(this.wait, 4);
   }
 
+  /** Seconds until the cooldown lets a new pod surface (0 = free; the dev force modes ignore it). */
+  get cooldown(): number {
+    return this.force !== null ? 0 : Math.max(0, DOLPHIN_MIN_INTERVAL_S - this.since);
+  }
+
   /**
    * @param allowed calm weather (DEWS CALM / WATCH) with a reading; false = no new pod (a pod under way finishes)
    * @param moving false under reduced motion: hidden
+   * @param glint the CALM band (a fresh reading): the roll crests catch the sun or the moon
+   * @param night 0 day … 1 night: the glint's colour and its ladder cap
    */
-  update(dt: number, allowed: boolean, moving: boolean, seaY: number, wake?: WakeService): void {
+  update(dt: number, allowed: boolean, moving: boolean, seaY: number, wake?: WakeService, glint = false, night = 0): void {
     const U = this.uniforms;
     U.uDolB.value.y = seaY;
+    const G = U.uDolG.value;
+    dolphinGlint(night, undefined, undefined, this.glint);
+    G.set(this.glint.r, this.glint.g, this.glint.b, glint && allowed ? 1 : 0);
     const frozen = this.force !== null && this.force !== "now" && Number.isFinite(Number(this.force));
     if (!moving) { this.mesh.visible = false; this.armed = 0; if (!frozen) { this.t = -1; U.uDolT.value = -1; } return; }
     this.armed = Math.max(0, this.armed - dt);
+    this.since += dt;
     if (frozen) {
       // (an armed splash re-plans the frozen pod, so captures can hold the ring at an age)
       if ((this.t < 0 || this.armed > 0) && allowed && this.plan()) this.t = Number(this.force);
@@ -244,7 +283,9 @@ export class Dolphins {
     } else {
       this.wait -= dt;
       if (this.wait <= 0) {
-        if (allowed && this.plan()) this.t = 0;
+        // P3-02: never within DOLPHIN_MIN_INTERVAL_S of the last pod (wait the rest out, then look again)
+        if (this.cooldown > 0) this.wait = this.cooldown;
+        else if (allowed && this.plan()) { this.t = 0; this.since = 0; }
         else this.wait = 15 + this.r() * 20;      // look again a little later
       }
     }
