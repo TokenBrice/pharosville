@@ -25,7 +25,7 @@ import {
 } from "./riding-lights";
 import { WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
-import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH } from "./livery";
+import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
 import { DEPTH_VERT_PARS, FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, VERT_PARS } from "./shaders/pose";
 import { FLEET_LIGHTING } from "./shaders/lighting";
@@ -274,8 +274,29 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
     expect(FLEET_LIGHTING).not.toContain("wbWreck");
     const v3 = compile(true).shader.fragmentShader, v2 = compile(false).shader.fragmentShader;
     expect(v3).toContain(cap);
-    expect(v3.indexOf(cap)).toBeLessThan(v3.indexOf("outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;"));
+    // the indigo pull prints before the rim; the luminance cap holds after it (the rim is additive)
+    const rim = v3.indexOf("outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;");
+    expect(v3.indexOf(`wbAizuri(outgoingLight, 1.0 - ${WB_WRECK_NIGHT.indigo.toFixed(3)} * wbWreckK)`)).toBeLessThan(rim);
+    expect(v3.indexOf(cap)).toBeGreaterThan(rim);
+    expect(v3.indexOf(cap)).toBeLessThan(v3.indexOf("if (wbSail) {\n      float wbSailY"));
     expect(v2).not.toContain("wbWreck");
+  });
+
+  it("VIS-COVE-A3: a grazing night rim cannot lift an unselected wreck over its cap", () => {
+    // display-space model of the finish at full night: hull at the cap, then the cool rim at grazing incidence (rim = 1)
+    const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const cool = new THREE.Color(WOODBLOCK_FLEET_RIM.cool);
+    const rimY = luma([cool.r, cool.g, cool.b]) * 1 * 0.22;
+    expect(rimY).toBeGreaterThan(WB_WRECK_NIGHT.maxY);          // the rim alone would breach the cap
+    const capAt = (y: number, k: number) => y * (1 + (Math.min(1, WB_WRECK_NIGHT.maxY / Math.max(y, 1e-4)) - 1) * k);
+    for (const hullY of [0, 0.05, WB_WRECK_NIGHT.maxY, 0.4]) {
+      const unselected = capAt(hullY + rimY, 1);               // wbWreck = 1, uNight = 1
+      expect(unselected).toBeLessThanOrEqual(WB_WRECK_NIGHT.maxY + 1e-9);
+      // the old order (cap, then the rim) let it through
+      expect(capAt(hullY, 1) + rimY).toBeGreaterThan(WB_WRECK_NIGHT.maxY);
+    }
+    // a selected wreck (vFleetMisc.x ≥ 0.25) is exempt: wbWreck = 0
+    expect(capAt(0.3, 0)).toBe(0.3);
   });
 
   it("partly exempts Atlas-enlarged sails from the haze on v3; v2 keeps its own exemption", () => {

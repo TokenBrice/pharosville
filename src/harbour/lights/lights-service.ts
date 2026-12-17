@@ -63,8 +63,9 @@ export const KINDS: Record<string, KindSpec> = {
   // well under the town's lamps, never promoted to a point light
   hearth: { color: "#FF9A48", pool: 3.2, poolK: 0.16, sprite: 0.34, spriteK: 8, point: 0, mount: 1.8 },
   /** Ceremonial Pharos courtyard braziers (decorative, non-analytic): restrained warm amber pools and tight ember cores
-   *  (amber like the hearths, never the harbour light's or the storm signal's red). */
-  brazier: { color: "#FF9040", pool: 14.0, poolK: 0.30, sprite: 0.16, spriteK: 1.35, point: 18, mount: 2.8 },
+   *  (the courtyard coal's own amber, world/lighthouse-system COURTYARD_COAL: hue ≥ 36°, outside the One Scarlet guard,
+   *  never the harbour light's or the storm signal's red). */
+  brazier: { color: "#f0b860", pool: 14.0, poolK: 0.30, sprite: 0.16, spriteK: 1.35, point: 18, mount: 2.8 },
   /**
    * P0-14 / VIS-COVE-A1: Wreck Cove's memorial-post, warden's-hut and lifeboat-station lanterns. A quiet warm pool and
    * bead, never a real point light: as `lamp`s the 22 of them took all 16 PointLight slots and blew out the lifeboat

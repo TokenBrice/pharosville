@@ -196,16 +196,17 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     // VIS-COVE-A3: an unselected wreck piece or hulk, not its lantern glass or windows (WB_WRECK_NIGHT)
     float wbWreck = (!wbSail && vFleetMisc.z < 3.5 && (vFleetBrand.a < -8.5 || abs(vFleetBrand.a + 2.0) < 0.5))
       ? 1.0 - smoothstep(0.05, 0.25, vFleetMisc.x) : 0.0;
-    if (wbWreck > 0.0) {
-      float wbWreckK = wbWreck * uNight;
-      outgoingLight = wbAizuri(outgoingLight, 1.0 - ${f3(WB_WRECK_NIGHT.indigo)} * wbWreckK);
-      float wbWreckY = wbLuma(outgoingLight) * wbExp;
-      outgoingLight *= mix(1.0, min(1.0, ${f3(WB_WRECK_NIGHT.maxY)} / max(wbWreckY, 1e-4)), wbWreckK);
-    }
+    float wbWreckK = wbWreck * uNight;
+    if (wbWreck > 0.0) outgoingLight = wbAizuri(outgoingLight, 1.0 - ${f3(WB_WRECK_NIGHT.indigo)} * wbWreckK);
     // night silhouette rim light (no gold in a storm; a wreck's is cool only, no warm source lights her)
     float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight);
     vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear * (1.0 - wbWreck));
     outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;
+    // the wreck's cap holds after the rim (a grazing cool rim alone adds ~0.13 display Y)
+    if (wbWreck > 0.0) {
+      float wbWreckY = wbLuma(outgoingLight) * wbExp;
+      outgoingLight *= mix(1.0, min(1.0, ${f3(WB_WRECK_NIGHT.maxY)} / max(wbWreckY, 1e-4)), wbWreckK);
+    }
     // Law 4: an unselected sail by night is lit cloth, never a lamp: its display luminance stays under WB_NIGHT_CLOTH.maxY
     if (wbSail) {
       float wbSailY = wbLuma(outgoingLight) * wbExp;

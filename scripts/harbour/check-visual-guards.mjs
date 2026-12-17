@@ -5,8 +5,13 @@
  *   - Ma (negative space) tile metric (W3-01 §1): fraction of 32x32 px tiles with 8-bit luma sigma < 6 AND
  *     4-neighbor Laplacian variance < 60, plus mean Laplacian variance (meanHfEnergy) across tiles.
  *
+ * `passed` (JSON) is the verdict against every budget, scarlet included, whatever the exit policy; `--fail-scarlet`
+ * only decides whether a scarlet overrun also exits non-zero. `--mask MASK.png` (same size; white = audited) limits
+ * the scarlet count to the masked pixels; an unmasked run counts every pixel, sanctioned scarlet included, so its
+ * scarletPct is a conservative upper bound (`scarletScope` says which).
+ *
  * Usage:
- *   node scripts/harbour/check-visual-guards.mjs [--json] [--fail-scarlet] [--max-scarlet 0.0001]
+ *   node scripts/harbour/check-visual-guards.mjs [--json] [--fail-scarlet] [--max-scarlet 0.0001] [--mask MASK.png]
  *     [--min-quiet 0.33] [--tile-size 32] [--quiet-sigma 6] [--quiet-lap-var 60] IMAGE.png [IMAGE2.png ...]
  */
 import sharp from "sharp";
@@ -33,11 +38,15 @@ export function isAlarmScarletRgb(r8, g8, b8) {
 
 /**
  * Audit packed 8-bit sRGB pixels (length === width * height * 3) for One Scarlet pixels and 32x32 ma quiet tiles.
+ * `options.mask` (width * height bytes, non-zero = audited) limits the scarlet count to the masked pixels; the ma
+ * tiles always read the whole frame.
  */
 export function auditVisualPixels(data, width, height, options = {}) {
   if (!(width > 0 && height > 0) || data.length !== width * height * 3) {
     throw new Error("Expected packed 8-bit RGB pixels (width * height * 3)");
   }
+  const mask = options.mask ?? null;
+  if (mask && mask.length !== width * height) throw new Error("Expected a mask of width * height bytes");
   const tileSize = options.tileSize ?? 32;
   const quietSigmaMax = options.quietSigmaMax ?? 6;
   const quietLapVarMax = options.quietLapVarMax ?? 60;
@@ -46,11 +55,15 @@ export function auditVisualPixels(data, width, height, options = {}) {
   const totalPixels = width * height;
   const luma = new Float64Array(totalPixels);
   let scarletPixels = 0;
+  let auditedPixels = 0;
 
   for (let i = 0; i < totalPixels; i++) {
     const o = i * 3;
     const r = data[o], g = data[o + 1], b = data[o + 2];
-    if (isAlarmScarletRgb(r, g, b)) scarletPixels++;
+    if (!mask || mask[i]) {
+      auditedPixels++;
+      if (isAlarmScarletRgb(r, g, b)) scarletPixels++;
+    }
     luma[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
@@ -103,8 +116,10 @@ export function auditVisualPixels(data, width, height, options = {}) {
     width,
     height,
     totalPixels,
+    auditedPixels,
     scarletPixels,
-    scarletPct: scarletPixels / totalPixels,
+    scarletPct: auditedPixels > 0 ? scarletPixels / auditedPixels : 0,
+    scarletScope: mask ? "masked" : "unmasked (conservative upper bound)",
     quietTiles,
     totalTiles,
     quietTilePct: totalTiles > 0 ? quietTiles / totalTiles : 0,
@@ -113,11 +128,36 @@ export function auditVisualPixels(data, width, height, options = {}) {
   };
 }
 
-/** Decode an image file (or PNG Buffer) via sharp and run auditVisualPixels. */
+/** Decode a mask image (file or Buffer) to width * height bytes: 1 where its luma is ≥ 50 %, else 0. */
+export async function loadVisualMask(input, width, height) {
+  const { data, info } = await sharp(input).removeAlpha().greyscale().raw().toBuffer({ resolveWithObject: true });
+  if (info.width !== width || info.height !== height) {
+    throw new Error(`Mask is ${info.width}x${info.height}, image is ${width}x${height}`);
+  }
+  const mask = new Uint8Array(width * height);
+  for (let i = 0; i < mask.length; i++) mask[i] = data[i * info.channels] >= 128 ? 1 : 0;
+  return mask;
+}
+
+/** Decode an image file (or PNG Buffer) via sharp and run auditVisualPixels (`options.maskPath`: see loadVisualMask). */
 export async function auditVisualFile(input, options = {}) {
   const { data, info } = await sharp(input).toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
-  const metrics = auditVisualPixels(data, info.width, info.height, options);
-  return typeof input === "string" ? { path: input, ...metrics } : metrics;
+  const { maskPath, ...rest } = options;
+  const mask = maskPath ? await loadVisualMask(maskPath, info.width, info.height) : rest.mask;
+  const metrics = auditVisualPixels(data, info.width, info.height, { ...rest, mask });
+  return typeof input === "string" ? { path: input, ...(maskPath ? { mask: maskPath } : {}), ...metrics } : metrics;
+}
+
+/**
+ * The verdict for a set of audits: `passed` is false whenever any image is over a budget (scarlet always counts);
+ * `exitCode` is non-zero for a quiet-tile miss, and for a scarlet overrun only with `failScarlet`.
+ */
+export function visualGuardVerdict(results, { maxScarlet, minQuiet = null, failScarlet = false }) {
+  const scarletPassed = !results.some((r) => r.scarletPct > maxScarlet);
+  const quietPassed = minQuiet === null || !results.some((r) => r.quietTilePct < minQuiet);
+  const passed = scarletPassed && quietPassed;
+  const exitCode = (failScarlet && !scarletPassed) || !quietPassed ? 1 : 0;
+  return { passed, scarletPassed, quietPassed, exitCode };
 }
 
 const USAGE = [
@@ -125,6 +165,8 @@ const USAGE = [
   "  --json                 output JSON (default)",
   "  --fail-scarlet         exit non-zero if any image exceeds --max-scarlet",
   "  --max-scarlet <frac>   maximum allowed One Scarlet pixel fraction (default 0.0001 = 0.01%)",
+  "  --mask <png>           audit scarlet only where this same-size mask is white (default: every pixel,",
+  "                         a conservative upper bound); JSON passed is false over budget either way",
   "  --min-quiet <frac>     optional minimum allowed quietTilePct (0..1); exits non-zero if below",
   "  --tile-size <px>       tile size in pixels (default 32)",
   "  --quiet-sigma <n>      8-bit luma std-dev ceiling for quiet tiles (default 6)",
@@ -140,6 +182,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       json: { type: "boolean" },
       "fail-scarlet": { type: "boolean" },
       "max-scarlet": { type: "string" },
+      mask: { type: "string" },
       "min-quiet": { type: "string" },
       "tile-size": { type: "string" },
       "quiet-sigma": { type: "string" },
@@ -164,16 +207,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 
       const results = [];
       for (const file of positionals) {
-        results.push(await auditVisualFile(file, { tileSize, quietSigmaMax, quietLapVarMax }));
+        results.push(await auditVisualFile(file, { tileSize, quietSigmaMax, quietLapVarMax, maskPath: a.mask }));
       }
-      const scarletFailed = !!a["fail-scarlet"] && results.some((r) => r.scarletPct > maxScarlet);
-      const quietFailed = minQuiet !== null && results.some((r) => r.quietTilePct < minQuiet);
-      const passed = !scarletFailed && !quietFailed;
-      const payload = results.length === 1
-        ? { ...results[0], maxScarlet, passed, results }
-        : { maxScarlet, passed, results };
+      const { passed, scarletPassed, quietPassed, exitCode } = visualGuardVerdict(results, { maxScarlet, minQuiet, failScarlet: !!a["fail-scarlet"] });
+      const verdict = { maxScarlet, passed, scarletPassed, quietPassed, failScarlet: !!a["fail-scarlet"] };
+      const payload = results.length === 1 ? { ...results[0], ...verdict, results } : { ...verdict, results };
       console.log(JSON.stringify(payload, null, 2));
-      if (!passed) process.exitCode = 1;
+      if (exitCode) process.exitCode = exitCode;
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;

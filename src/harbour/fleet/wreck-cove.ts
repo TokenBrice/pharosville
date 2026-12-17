@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { HullClass } from "../layout/types";
 import { hash01 } from "./variants";
+import { scarletSafe } from "./livery";
 import { daysSinceDeath } from "../model/obituary";
 import { anniversaryToday } from "../model/anniversary";
 import { formFor, heroForm, heroSpread, isHero, ITEM_LOA, TIER_SPREAD } from "./wreck-forms";
@@ -508,6 +509,9 @@ export function freshDeath<T extends { deathDate: string }>(dead: readonly T[], 
   return age != null && age >= -31 && age <= days ? best : null;
 }
 
+/** P0-06: the wreath's Bengara ribbon (bow, tails), through the One Scarlet firewall (raw S 0.443 / 0.447 > 0.44). */
+export const WREATH_RIBBON = { bow: scarletSafe("#8c4a36"), tails: scarletSafe("#6e392a") } as const;
+
 /**
  * A laurel wreath (evergreen ring, a red ribbon bow and its tails), 1 m across, standing in the xy plane facing +z;
  * vertex colours, one mesh. Made only while a death is fresh.
@@ -534,10 +538,10 @@ export function buildWreath(): THREE.Mesh {
   }
   // the bow at the foot and two ribbon tails
   const bow = new THREE.SphereGeometry(0.1, 6, 4); bow.scale(1.6, 0.9, 0.7); bow.translate(0, -0.42, 0.1);
-  parts.push(paint(bow, "#8c4a36"));   // P0-06: Bengara ribbon, never the alarm scarlet
+  parts.push(paint(bow, WREATH_RIBBON.bow));   // P0-06: Bengara ribbon, never the alarm scarlet
   for (const sx of [-1, 1]) {
     const t = new THREE.BoxGeometry(0.06, 0.34, 0.02); t.rotateZ(sx * 0.32); t.translate(sx * 0.07, -0.6, 0.11);
-    parts.push(paint(t, "#6e392a"));
+    parts.push(paint(t, WREATH_RIBBON.tails));
   }
   const geo = mergeGeometries(parts.map((p) => { p.deleteAttribute("uv"); return p; }))!;
   for (const p of parts) p.dispose();

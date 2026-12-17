@@ -9,8 +9,8 @@ import { runInNewContext } from "node:vm";
 import sharp from "sharp";
 import { observeLongTasks } from "./long-tasks.mjs";
 import { acquireDirLock } from "./shared-browser.mjs";
-import { installFittedPresetHelper } from "./shot.mjs";
-import { auditVisualFile, auditVisualPixels, isAlarmScarletRgb } from "./check-visual-guards.mjs";
+import { installFittedPresetHelper, presetPlan } from "./shot.mjs";
+import { auditVisualFile, auditVisualPixels, isAlarmScarletRgb, visualGuardVerdict } from "./check-visual-guards.mjs";
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -204,11 +204,32 @@ test("check-visual-guards audits One Scarlet pixels, 32px ma quiet tiles, HF ene
     const { stdout: helpOut } = await execFileAsync(process.execPath, [scriptPath, "--help"]);
     assert.match(helpOut, /--fail-scarlet/);
 
-    // Without --fail-scarlet, exits 0 and emits JSON
+    // Without --fail-scarlet, exits 0 and emits JSON, but still reports the overrun as passed: false
     const { stdout: okOut } = await execFileAsync(process.execPath, [scriptPath, "--json", pngPath]);
     const parsed = JSON.parse(okOut);
     assert.equal(parsed.scarletPixels, 2);
-    assert.equal(parsed.passed, true);
+    assert.equal(parsed.passed, false);
+    assert.equal(parsed.scarletPassed, false);
+    assert.equal(parsed.failScarlet, false);
+    assert.match(parsed.scarletScope, /unmasked.*upper bound/);
+
+    // --mask: black over the two sanctioned scarlet pixels audits the rest of the frame only
+    const mask = Buffer.alloc(w * h, 255);
+    mask[0] = 0; mask[1] = 0;
+    const maskPath = join(root, "mask.png");
+    await sharp(mask, { raw: { width: w, height: h, channels: 1 } }).png().toFile(maskPath);
+    const masked = await auditVisualFile(pngPath, { maskPath });
+    assert.equal(masked.scarletPixels, 0);
+    assert.equal(masked.auditedPixels, w * h - 2);
+    assert.equal(masked.scarletScope, "masked");
+    const { stdout: maskOut } = await execFileAsync(process.execPath, [scriptPath, "--json", "--fail-scarlet", "--mask", maskPath, pngPath]);
+    assert.equal(JSON.parse(maskOut).passed, true);
+    const tiny = join(root, "tiny.png");
+    await sharp(Buffer.alloc(4, 255), { raw: { width: 2, height: 2, channels: 1 } }).png().toFile(tiny);
+    await assert.rejects(auditVisualFile(pngPath, { maskPath: tiny }), /Mask is 2x2, image is 64x32/);
+    assert.deepEqual(visualGuardVerdict([{ scarletPct: 0.5, quietTilePct: 1 }], { maxScarlet: 0.0001 }), { passed: false, scarletPassed: false, quietPassed: true, exitCode: 0 });
+    assert.equal(visualGuardVerdict([{ scarletPct: 0.5, quietTilePct: 1 }], { maxScarlet: 0.0001, failScarlet: true }).exitCode, 1);
+    assert.equal(visualGuardVerdict([{ scarletPct: 0, quietTilePct: 0.1 }], { maxScarlet: 0.0001, minQuiet: 0.33 }).exitCode, 1);
 
     // With --fail-scarlet --max-scarlet 0.0001, exits non-zero with passed: false
     let failedCode = 0;
@@ -224,4 +245,13 @@ test("check-visual-guards audits One Scarlet pixels, 32px ma quiet tiles, HF ene
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("shot presetPlan applies a preset for --preset, --fitted or --raw-preset and rejects --fitted with --raw-preset", () => {
+  assert.deepEqual(presetPlan({}), { apply: false, preset: "home", raw: false });
+  assert.deepEqual(presetPlan({ fitted: true }), { apply: true, preset: "home", raw: false });
+  assert.deepEqual(presetPlan({ fitted: true, preset: "atlas" }), { apply: true, preset: "atlas", raw: false });
+  assert.deepEqual(presetPlan({ preset: "heart" }), { apply: true, preset: "heart", raw: false });
+  assert.deepEqual(presetPlan({ "raw-preset": true }), { apply: true, preset: "home", raw: true });
+  assert.throws(() => presetPlan({ fitted: true, "raw-preset": true }), /--fitted and --raw-preset conflict/);
 });

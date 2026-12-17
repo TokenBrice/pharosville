@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import type { HullClass } from "../layout/types";
 import { isAlarmScarlet } from "../world/woodblock-palette";
+import { inScarletGuard } from "./livery";
 import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
 import { causeFamily } from "../ui/cemetery-classify";
 import {
   buildWreath, composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
-  TORO_PIGMENTS, TORO_PREVIEW, toroAt, toroCount, ToroNagashi, toroSiteFrom, type CoveDead, type CoveSlot,
+  TORO_PIGMENTS, TORO_PREVIEW, toroAt, toroCount, ToroNagashi, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
 
 // peak caps under the $1B hero line (the hero rule has its own tests below)
@@ -186,9 +187,16 @@ describe("Wreck Cove stories", () => {
     const c = new THREE.Color();
     const hexes = new Set<string>();
     for (let i = 0; i < col.count; i++) hexes.add(`#${c.setRGB(col.getX(i), col.getY(i), col.getZ(i)).getHexString(THREE.SRGBColorSpace)}`);
-    expect(hexes).toContain("#8c4a36");
-    expect(hexes).toContain("#6e392a");
+    expect(hexes).toContain(WREATH_RIBBON.bow);
+    expect(hexes).toContain(WREATH_RIBBON.tails);
     for (const hex of hexes) expect(isAlarmScarlet(hex), hex).toBe(false);
+    // both ribbon colours sit outside the buffered guard band too (the raw Bengara pair was S 0.443 / 0.447)
+    expect(inScarletGuard("#8c4a36")).toBe(true);
+    for (const hex of [WREATH_RIBBON.bow, WREATH_RIBBON.tails]) {
+      expect(inScarletGuard(hex), hex).toBe(false);
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+    }
+    for (const hex of hexes) expect(inScarletGuard(hex), hex).toBe(false);
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
   });

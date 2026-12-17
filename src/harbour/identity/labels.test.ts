@@ -3,7 +3,7 @@ import font from "../../../public/harbour/chart-lettering.json";
 import layout from "../data/layout.json";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
-import { bridgeObstacles, bridgeSightBlocks, bridgedRoadsSpec, fittedLabelViews, sightGridSteps, type SightBlock } from "./identity-system";
+import { atlasFitScale, bridgeObstacles, bridgeSightBlocks, bridgedRoadsSpec, fittedLabelViews, letteringDistance, sightGridSteps, type SightBlock } from "./identity-system";
 import { ARCHIPELAGO_NIGHT_INK, ARCHIPELAGO_NORTH, ARCHIPELAGO_ZONE_FADE, fitLabel, footprintsOverlap, isArchipelagoZones, labelFootprint, labelSpecs, layoutLabel, lineBases, lineWidth, placeLabels, rankPlacements, readableAngle, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
 import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
 import { VERT_NIGHT_INK } from "./lettering";
@@ -77,6 +77,28 @@ describe("chart lettering: v3 Atlas depth and north", () => {
       expect(alpha(spec.fade, 1500)).toBe(1);
       expect(alpha(spec.fade, 410)).toBe(1);
     }
+  });
+
+  it("prints the sea names at the fitted Atlas's own distance in a portrait window (fit-normalised fade)", () => {
+    const L = layout as unknown as HarbourLayout;
+    const hero = heroPoints(L), foot = footPoints(L);
+    const specs = labelSpecs(zones);
+    for (const aspect of [600 / 720, 720 / 600, 4 / 3, 16 / 10]) {
+      const fitted = fitPresetToAspect(L.camera.presets.overview, aspect, hero, foot).distance;
+      const scale = atlasFitScale(L, aspect);
+      expect(scale).toBeGreaterThanOrEqual(1);
+      const d = letteringDistance(fitted, scale);
+      for (const spec of specs) expect(alpha(spec.fade, d)).toBeGreaterThan(0.99);
+    }
+    // 600×720 stands the Atlas past the far fade's end: the raw distance would blank every name
+    const portrait = fitPresetToAspect(L.camera.presets.overview, 600 / 720, hero, foot).distance;
+    expect(portrait).toBeGreaterThan(ARCHIPELAGO_ZONE_FADE[3]);
+    expect(alpha(ARCHIPELAGO_ZONE_FADE, portrait)).toBe(0);
+    // the heart stays lettered too, and a wide window keeps its raw distance
+    const heart = fitPresetToAspect(L.camera.presets.heart, 600 / 720, hero, foot).distance;
+    expect(alpha(ARCHIPELAGO_ZONE_FADE, letteringDistance(heart, atlasFitScale(L, 600 / 720)))).toBeGreaterThan(0.99);
+    expect(letteringDistance(900, 0.8)).toBe(900);
+    expect(atlasFitScale({ ...L, version: 2 } as unknown as HarbourLayout, 600 / 720)).toBe(1);
   });
 
   it("keeps v2 lettering on its own fade and bearing, and honours an explicit choice", () => {
