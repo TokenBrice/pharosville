@@ -1,10 +1,17 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWoodblockLivery } from "../fleet/livery";
+import { woodblockGlobals } from "../world/shaders/woodblock";
+import { WB_WAKE_INK, wbWakeInkColor } from "./wake";
 import type { Services } from "../engine/services";
 import type { EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { TIERS, type QualitySettings } from "../engine/quality";
-import { WAKE_COLLAR_FRAG, WAKE_COLLAR_VERT, WakeCollars } from "./wake-collars";
+import { WAKE_COLLAR_FRAG, WAKE_COLLAR_VERT, WB_COLLAR_STROKE, WakeCollars } from "./wake-collars";
 import { OceanSystem } from "./ocean-system";
 
 vi.mock("../engine/extras", () => ({ extraEnabled: () => false }));
@@ -131,5 +138,76 @@ describe("WakeCollars (§6.2.2, High-only D-7)", () => {
     ocean.dispose(ctx);
     expect(ctx.services.get("wakeCollars")).toBeUndefined();
     expect(ctx.scene.getObjectByName("ocean-wake-collars")).toBeUndefined();
+  });
+});
+
+describe("P2-08 v3 calligraphic collars (WB_COLLAR_STROKE)", () => {
+  afterEach(() => setWoodblockLivery(false));
+
+  it("keeps fwidth and the noise taps before the first discard (uniform control flow)", () => {
+    const firstDiscard = WAKE_COLLAR_FRAG.indexOf("discard;");
+    expect(firstDiscard).toBeGreaterThan(0);
+    const fw = [...WAKE_COLLAR_FRAG.matchAll(/\b(fwidth|dFdx|dFdy)\s*\(/g)].map((m) => m.index!);
+    expect(fw.length).toBeGreaterThan(0);
+    for (const i of fw) expect(i).toBeLessThan(firstDiscard);
+    expect(WAKE_COLLAR_FRAG.indexOf("texture2D(uNoise, vWorld.xz * 0.14")).toBeLessThan(firstDiscard);
+    expect(WAKE_COLLAR_FRAG.indexOf("texture2D(uNoise, vWorld.xz * 0.36")).toBeLessThan(firstDiscard);
+    expect(WAKE_COLLAR_FRAG).not.toMatch(/#define|#if/);
+  });
+
+  it("prints flat-stepped cream ink, dry-brush whisker dashes and a Prussian trough behind the press branch only", () => {
+    expect(WAKE_COLLAR_FRAG).toContain("uniform float uWbPress, uWbExposure, uWbLadderRef;");
+    expect(WAKE_COLLAR_FRAG).toContain("if (uWbPress > 0.5) foamLit = wbWakeInk(uWbInk);");
+    expect(WAKE_COLLAR_FRAG).toContain("menA = max(menA, wbTrough * distFade * edgeFade);");
+    expect(WAKE_COLLAR_FRAG).toContain(`smoothstep(${WB_COLLAR_STROKE.step[0].toFixed(2)}, ${WB_COLLAR_STROKE.step[1].toFixed(2)}, bowFoam * 0.82)`);
+    expect(WB_COLLAR_STROKE.dryGap).toBeLessThanOrEqual(0.35);
+    // the moored lap ring and the oar rings stay soft: never flat-stepped into crisp concentric rings
+    expect(WAKE_COLLAR_FRAG).not.toMatch(/smoothstep\([^)]*lapFoam/);
+    expect(WAKE_COLLAR_FRAG).not.toMatch(/smoothstep\([^)]*oarFoam/);
+    // v2 lighting kept verbatim for the unpressed path
+    expect(WAKE_COLLAR_FRAG).toContain("vec3 foamLit = mix(uFoamCol, uFoamNight, uNight * 0.6)");
+  });
+
+  it("binds the shared exposure and ladder, and sets the press and the night ink on flush", () => {
+    const collars = makeCollars();
+    const u = collars.mesh.material.uniforms;
+    expect(u.uWbExposure).toBe(woodblockGlobals.uWbExposure);
+    expect(u.uWbLadderRef).toBe(woodblockGlobals.uWbLadderRef);
+    collars.flush();
+    expect(u.uWbPress!.value).toBe(0);
+    setWoodblockLivery(true);
+    u.uNight!.value = 1;
+    collars.flush();
+    expect(u.uWbPress!.value).toBe(1);
+    expect((u.uWbInk!.value as THREE.Color).equals(wbWakeInkColor(new THREE.Color(), 1))).toBe(true);
+    expect((u.uWbInk!.value as THREE.Color).equals(new THREE.Color(WB_WAKE_INK.night))).toBe(true);
+    collars.dispose();
+  });
+});
+
+/** glslangValidator compile check of WAKE_COLLAR_FRAG (GLSL ES 3.00, three's GLSL1 → GLSL3 shims emulated). */
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("wake collar program compiles under glslangValidator (GLSL ES 3.00)", () => {
+  it("compiles WAKE_COLLAR_FRAG", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-collar-glsl-"));
+    try {
+      const file = join(dir, "collar.frag");
+      writeFileSync(file, `#version 300 es
+precision highp float;
+precision highp int;
+uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define varying in
+layout(location = 0) out highp vec4 pc_fragColor;
+#define gl_FragColor pc_fragColor
+#define texture2D texture
+${WAKE_COLLAR_FRAG}`);
+      let log = "";
+      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (err) { log = String((err as { stdout?: Buffer }).stdout ?? err); }
+      expect(log).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

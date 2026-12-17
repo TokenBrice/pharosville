@@ -1,5 +1,11 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWoodblockLivery } from "../fleet/livery";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 import {
   MAX_RIBBONS_HIGH,
   MAX_RIBBONS_MED,
@@ -10,6 +16,7 @@ import {
   RIBBON_SNAP_M,
   WAKE_RIBBON_FRAG,
   WAKE_RIBBON_VERT,
+  WB_WAKE_STROKE,
   WakeRibbons,
   wakeRibbonBoundsFor,
 } from "./wake-ribbons";
@@ -303,5 +310,100 @@ describe("WakeRibbons (Phase 2 WS-B: H1 / H2 / H4)", () => {
     expect(r.getClearAlpha()).toBe(0.75);
 
     ribbons.dispose();
+  });
+});
+
+describe("P2-08 v3 calligraphic Kelvin V-wakes (WB_WAKE_STROKE)", () => {
+  afterEach(() => setWoodblockLivery(false));
+  const ss = (e0: number, e1: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  it("prints behind one uniform branch before the pinned write, with no derivative, clock or #define", () => {
+    expect(WAKE_RIBBON_FRAG).toContain("uniform float uWbPress, uWbStroke, uWbDetail;");
+    const open = WAKE_RIBBON_FRAG.indexOf("if (uWbPress > 0.5) {");
+    const write = WAKE_RIBBON_FRAG.indexOf("gl_FragColor = vec4(foam, churn, hullOcc, signedKelvinH);");
+    expect(open).toBeGreaterThan(WAKE_RIBBON_FRAG.indexOf("float signedKelvinH"));
+    expect(write).toBeGreaterThan(open);
+    const branch = WAKE_RIBBON_FRAG.slice(open, write);
+    expect(branch).toContain("if (uWbDetail > 0.75) {");                         // bristle lanes: High only
+    expect(branch).toContain("hullOcc = max(hullOcc, trough");                    // the Prussian trough rides B
+    expect(branch).toContain(`churn *= ${WB_WAKE_STROKE.churn.toFixed(2)};`);
+    expect(branch).not.toContain("signedKelvinH");                                // A (the Kelvin height) untouched
+    expect(WAKE_RIBBON_FRAG).not.toMatch(/\b(fwidth|dFdx|dFdy|uTime)\b|#define|#if/);
+    expect(WB_WAKE_STROKE.dryGap).toBeLessThanOrEqual(0.35);                      // anti-cliché dry-brush bound
+  });
+
+  it("binds the press, the camera-distance stroke floor and the shared tier detail, set on every render()", () => {
+    const ribbons = new WakeRibbons("high");
+    const u = ribbons.mesh.material.uniforms;
+    expect(u.uWbDetail).toBe(woodblockGlobals.uWbDetail);
+    const r = fakeRenderer() as unknown as THREE.WebGLRenderer;
+    ribbons.render(r, 0, 0, 200, 0.016);
+    expect(u.uWbPress!.value).toBe(0);                                             // v2: never enters the branch
+    expect(u.uWbStroke!.value).toBeCloseTo(WB_WAKE_STROKE.floor, 9);
+    setWoodblockLivery(true);
+    ribbons.render(r, 0, 0, 800, 0.016);
+    expect(u.uWbPress!.value).toBe(1);
+    expect(u.uWbStroke!.value).toBeCloseTo(800 * WB_WAKE_STROKE.perCamM, 9);       // reads at Heart distance
+    ribbons.dispose();
+  });
+
+  it("TS twin: a crisp tapered stroke (solid at the bow, thin at lift-off) with its trough outside it", () => {
+    // a fresh skiff wake: spd 3 m/s, hl 6, str 1, ageFrac 0 (WAKE_RIBBON_FRAG's own terms; at a dash centre, hb only sets armR and the dash period)
+    const spd = 3, hl = 6;
+    const sp = ss(0.35, 1.25, spd) * (0.48 + 0.52 * ss(1.25, 3.8, spd)) * Math.min(1, Math.max(0.62, hl / 4.5));
+    const wl = hl * (3.2 + 4.4 * ss(1.2, 6.0, spd));
+    const stroke = (uPos: number, bS: number, camD = 200) => {
+      const armW = 0.56 + uPos * 0.025;
+      const fall = Math.exp(-uPos / Math.max(wl * 0.54, 2.4)) * ss(0, hl * 0.35, uPos);
+      const bT = Math.min(1, Math.max(0, uPos / Math.max(wl * 1.1, 6)));
+      const bW = Math.max(armW, Math.max(WB_WAKE_STROKE.floor, camD * WB_WAKE_STROKE.perCamM))
+        * (0.3 + 0.7 * ss(0, 0.1, bT)) * (1 - WB_WAKE_STROKE.taper * ss(0.1, 1, bT));
+      const core = 1 - ss(bW * 0.7, bW, Math.abs(bS));
+      const trough = ss(bW, bW * 1.2 + 0.08, bS) * (1 - ss(bW * 1.7, bW * 2.4 + 0.2, bS));
+      return { bW, ink: core * fall * 0.88 * sp * 1.3, trough: trough * fall * sp * WB_WAKE_STROKE.trough };
+    };
+    // near the bow the stroke prints solid even on the weakest fleck (surface: smoothstep(0.16, 0.52, R × 0.55))
+    expect(stroke(3, 0).ink * 0.55).toBeGreaterThan(0.36);
+    // crisp: nothing past its own edge
+    for (const uPos of [3, 12, 40]) {
+      const { bW } = stroke(uPos, 0);
+      expect(stroke(uPos, bW * 1.001).ink).toBe(0);
+      expect(stroke(uPos, -bW * 1.001).ink).toBe(0);
+      // the trough sits only outside the V and is subtle (≤ WB_WAKE_STROKE.trough of B)
+      expect(stroke(uPos, -bW * 1.5).trough).toBe(0);
+      expect(stroke(uPos, bW * 1.5).trough).toBeGreaterThan(0);
+      expect(stroke(uPos, bW * 1.5).trough).toBeLessThanOrEqual(WB_WAKE_STROKE.trough);
+    }
+    // tapered: pressed in at the bow, thinning toward the lift-off
+    expect(stroke(1, 0).bW).toBeLessThan(stroke(5, 0).bW);
+    expect(stroke(wl * 1.1, 0).bW).toBeLessThan(stroke(5, 0).bW * 0.5);
+  });
+});
+
+/** glslangValidator compile check of WAKE_RIBBON_FRAG (GLSL ES 3.00, three's GLSL1 → GLSL3 shims emulated). */
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("wake ribbon program compiles under glslangValidator (GLSL ES 3.00)", () => {
+  it("compiles WAKE_RIBBON_FRAG", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-ribbon-glsl-"));
+    try {
+      const file = join(dir, "ribbon.frag");
+      writeFileSync(file, `#version 300 es
+precision highp float;
+precision highp int;
+#define varying in
+layout(location = 0) out highp vec4 pc_fragColor;
+#define gl_FragColor pc_fragColor
+${WAKE_RIBBON_FRAG}`);
+      let log = "";
+      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (err) { log = String((err as { stdout?: Buffer }).stdout ?? err); }
+      expect(log).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

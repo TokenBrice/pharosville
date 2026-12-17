@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import type { PreparationEntry } from "../engine/types";
 import { SWELL_DIR, swellPhase } from "./waves";
+import { WB_WAKE_INK_GLSL, wbWakeInkColor } from "./wake";
+import { woodblockLiveryActive } from "../fleet/livery";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * Unified 1-Draw SoA Ocean Spray System (`hb_ocean_spray`, Phase 3 Workstream 3-B).
@@ -14,6 +17,11 @@ import { SWELL_DIR, swellPhase } from "./waves";
  *  3. Close galley oar-catch splash droplets (`kind = 2`), strictly gated to `camDist < 140 m`.
  *
  * B07/C04 arithmetic contract: strictly ascending `smoothstep(lo, hi, x)` and squaring by multiplication.
+ *
+ * v3 (P2-08 *shibuki*, the woodblock press: `uWbPress`, a uniform branch, zero `#define`s): every droplet cluster and
+ * plume is quantised at `smoothstep(0.45, 0.52)` into crisp flat-stepped woodblock beads (High adds a thrown crescent arc
+ * and the plume's second tone through `uWbDetail`; Medium keeps its 600-particle budget and the plain beads), printed
+ * in WB_WAKE_INK ÷ exposure and held by night under 0.12 B (uWbLadderRef). No derivatives anywhere (any control flow).
  */
 
 export type SprayTier = "high" | "medium" | "low";
@@ -37,7 +45,7 @@ export const REEF_SPRAY_MIN_AMP = 0.14;
  * v3 weather sets a storm level (setStorm); at 0 — every v2 frame — nothing here runs and nothing is tinted.
  */
 export const MAX_STORM_STACKS = 48;
-/** The storm plumes' pale slate-foam (sRGB), reached by the spray's light uniforms only (SPRAY_FRAG unchanged). */
+/** The storm plumes' pale slate-foam (sRGB), reached by the spray's light uniforms (and, on the v3 press, its ink) only. */
 export const STORM_FOAM_HEX = "#c8dce0";
 /** The spray's nominal day foam tint (SPRAY_FRAG), the white the slate-foam is measured against. */
 const FOAM_WHITE = [0.92, 0.96, 0.99] as const;
@@ -172,11 +180,14 @@ export const SPRAY_FRAG = /* glsl */ `
 uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform float uNight;
+uniform float uWbPress, uWbExposure, uWbLadderRef, uWbDetail;
+uniform vec3 uWbInk;
 
 varying vec2 vUv;
 varying vec4 vMeta;
 varying vec3 vWorld;
 varying float vWaterY;
+${WB_WAKE_INK_GLSL}
 
 float spHash(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -234,6 +245,20 @@ void main() {
     float crispMix = kind > 1.5 ? 0.78 : 0.62;
     shape = clamp(halo * (1.0 - crispMix * 0.35) + beads * crispMix, 0.0, 1.0) * edgeMask;
   }
+  if (uWbPress > 0.5) {
+    // ---- P2-08 shibuki: the same shapes quantised into crisp flat-stepped woodblock prints
+    float hi = uWbDetail > 0.75 ? 1.0 : 0.0;
+    if (kind > 0.5 && kind < 1.5) {
+      // reef plume: a flat inner tone over a paler outer one (High), one flat tone (Medium)
+      shape = mix(1.0, 0.62, hi) * smoothstep(0.45, 0.52, shape * 1.9) + 0.38 * hi * smoothstep(0.45, 0.52, shape * 3.4);
+    } else {
+      // bow & oar: hard-edged beads, and on High a thin crescent arc thrown off the cluster (seeded bearing)
+      float sB = fract(seed * 7.31) * 6.2831853;
+      float rim = 1.0 - smoothstep(0.045, 0.085, abs(r - 0.68));
+      float arcK = smoothstep(0.45, 0.52, 0.5 + 0.5 * dot(vUv / max(r, 1e-3), vec2(cos(sB), sin(sB))));
+      shape = max(smoothstep(0.45, 0.52, shape * 1.6), rim * arcK * hi * 0.85);
+    }
+  }
 
   float alpha = clamp(shape * baseAlpha * waterFade, 0.0, 0.76);
   if (alpha < 0.003) discard;
@@ -244,6 +269,8 @@ void main() {
   vec3 rawL = uAmbient * mix(1.08, 0.86, uNight) + uSunColor * mix(0.42, 0.14, uNight);
   vec3 softL = rawL / (1.0 + rawL * 0.38);
   vec3 col = tint * (softL + vec3(0.035, 0.045, 0.055) * (1.0 - uNight * 0.65)) * topShade;
+  // v3: flat cream ink, the lower half one step deeper (a two-block print, never a lit gradient)
+  if (uWbPress > 0.5) col = wbWakeInk(uWbInk) * (vUv.y < -0.2 ? 0.9 : 1.0);
 
   gl_FragColor = vec4(col, alpha);
 }
@@ -368,6 +395,11 @@ export class SpraySystem implements SprayService, StormSprayTarget {
         uSunColor: { value: new THREE.Color(1, 0.95, 0.85) },
         uAmbient: { value: new THREE.Color(0.35, 0.4, 0.5) },
         uNight: { value: 0 },
+        uWbPress: { value: 0 },
+        uWbInk: { value: new THREE.Color() },
+        uWbExposure: woodblockGlobals.uWbExposure,
+        uWbLadderRef: woodblockGlobals.uWbLadderRef,
+        uWbDetail: woodblockGlobals.uWbDetail,
       },
       transparent: true,
       depthWrite: false,
@@ -608,11 +640,15 @@ export class SpraySystem implements SprayService, StormSprayTarget {
     (u.uSunColor.value as THREE.Color).copy(sunColor);
     (u.uAmbient.value as THREE.Color).copy(ambient);
     u.uNight.value = clamp01(night);
+    const press = woodblockLiveryActive();
+    u.uWbPress.value = press ? 1 : 0;
+    if (press) wbWakeInkColor(u.uWbInk.value as THREE.Color, u.uNight.value as number);
     if (this.storm > 1e-3) {
-      // v3 storm: the foam reads pale slate (#c8dce0), by the light uniforms alone (zero shader change)
+      // v3 storm: the foam reads pale slate (#c8dce0), by the light uniforms (and, pressed, the ink) alone
       const k = 0.6 * this.storm, t = this.foamTint;
       (u.uSunColor.value as THREE.Color).multiply(this.tmpTint.setRGB(1 + (t.r - 1) * k, 1 + (t.g - 1) * k, 1 + (t.b - 1) * k));
       (u.uAmbient.value as THREE.Color).multiply(this.tmpTint);
+      if (press) (u.uWbInk.value as THREE.Color).multiply(this.tmpTint);
     }
 
     if (!this.enabled) {

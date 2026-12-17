@@ -23,7 +23,7 @@ import { decorativeLiveryHexes, scarletSafe } from "./livery";
 import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
-import { WB_FLEET_LAMP_CAPS, WB_SHOALS_INK_MAX_Y, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
+import { WB_FLEET_LAMP_CAPS, WB_SHOALS_INK_MAX_Y, WB_SHOJI_BACKLIGHT, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
 import { WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
 import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
@@ -183,7 +183,7 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
   });
 
   it("lifts far brand cloth chroma instead of only dimming it, firewalled by the CPU's lift bit", () => {
-    expect(FAR_BRAND_CHROMA).toBeCloseTo(0.15, 9);
+    expect(FAR_BRAND_CHROMA).toBeCloseTo(0.04, 9);   // P2-07 (D3=A): 0.15 → 0.04
     expect(FAR_BRAND_DIM).toBeLessThan(0.2);
     expect(FLEET_FAR_FRAG).toContain("if (vSailDye.w > 2.5)");
     // Law 4: the far lift is gated by (1 − uNight), so a night sail never boosts its chroma
@@ -215,6 +215,26 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
     expect(v3).toContain("float wbCapK = uNight * (1.0 - smoothstep(0.05, 0.25, vFleetMisc.x));");
     expect(v2).not.toContain("wbDark");
     expect(v2).not.toContain("wbSailY");
+  });
+
+  it("P2-07 backlit shōji sails: toward the sun by day, lifted at most to the sunlit step, before the battens and every cap", () => {
+    const v3 = compile(true).shader.fragmentShader, v2 = compile(false).shader.fragmentShader;
+    expect(v3).toContain("float wbShoji = pow(max(dot(-wbV, normalize(uSunDir)), 0.0), 3.0) * (1.0 - uNight) * wbClear;");
+    const lift = `cloth = mix(cloth, c0 * ${WOODBLOCK_CLOTH_RAMP.sun.toFixed(3)} * wbHue(uWbClothSun, ${WOODBLOCK_CLOTH_RAMP.sunHue.toFixed(3)}), ${WB_SHOJI_BACKLIGHT.lift.toFixed(3)} * wbShoji);`;
+    expect(v3).toContain(lift);
+    expect(WB_SHOJI_BACKLIGHT.lift).toBeLessThanOrEqual(0.5);
+    // inside the sail block, after the night indigo pull, before the battens, the night cloth cap, the lamps and the Shoals
+    const at = v3.indexOf(lift);
+    expect(at).toBeGreaterThan(v3.indexOf("if (wbSail) {"));
+    expect(at).toBeGreaterThan(v3.indexOf("cloth = wbAizuri(cloth, 1.0 - "));
+    expect(at).toBeLessThan(v3.indexOf("// bold curved batten ribs"));
+    expect(at).toBeLessThan(v3.indexOf("float wbSailY = wbLuma(outgoingLight) * wbExp;"));
+    expect(at).toBeLessThan(v3.indexOf("if (uWbShoals.w > 0.5) {"));
+    // every derivative stays ahead of the varying sail branch; the ink texel is untouched (6 args, LUT16)
+    expect(WOODBLOCK_FLEET_FINISH.indexOf("fwidth(")).toBeLessThan(WOODBLOCK_FLEET_FINISH.indexOf("if (wbSail) {"));
+    expect(WOODBLOCK_FLEET_FINISH.slice(WOODBLOCK_FLEET_FINISH.indexOf("if (wbSail) {"))).not.toMatch(/fwidth|dFd[xy]|wbStep/);
+    expect(v3).toContain("gInk = wbInkTexel(normal, ");
+    expect(v2).not.toContain("wbShoji");
   });
 
   it("P0-07: packs the analytical Shoals bit as +4 on |texel 0.w| and strips it before the far / struck decode", () => {
