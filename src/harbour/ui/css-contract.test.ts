@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import { ISLAND_LIFT } from "./ChartLabels";
-import { decl, mediaCss, rule, uiCss } from "./__fixtures__/css";
+import { decl, mediaCss, parseRules, rule, uiCss } from "./__fixtures__/css";
 
 const lum = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
   .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
@@ -62,10 +62,12 @@ describe("the print-press tokens and sheet", () => {
     expect(markRow.get("display")).toBe("flex");
     expect(markRow.get("align-items")).toBe("center");
     expect(markRow.get("white-space")).toBe("nowrap");
+    expect(markRow.get("height")).toBe("38px");
     // wide windows print the rail itself and draw no drawer toggle
     expect(decl(".hb-portolan-toggle", "display")).toBe("none");
 
     const compact = mediaCss("(max-width: 960px)");
+    expect(decl(".hb-mark-row", "height", compact)).toBe("36px");
     expect(decl(".hb-key-word", "display", compact)).toBe("none");
     expect(decl(".hb-instr-word", "display", compact)).toBe("none");
     expect(decl(".hb-portolan-toggle", "display", compact)).toBe("inline-flex");
@@ -103,11 +105,46 @@ describe("cartouche leaders, portolan ticks and neatlines", () => {
     expect(decl(".hb-port-stale", "border-top")).toBe("1px dashed var(--stale)");
   });
 
+  it("engraves the largest collapsed supply tick under the port's code, never past the narrowest code", () => {
+    const tick = rule('.hb-portolan:not(:hover, :focus-within, [data-open="true"]) .hb-port-tick');
+    const left = /^(\d+)px$/.exec(tick.get("left") ?? "");
+    const width = /^calc\((\d+)px \+ var\(--k, 0\) \* (\d+)px\)$/.exec(tick.get("width") ?? "");
+    expect(left, tick.get("left")).not.toBeNull();
+    expect(width, tick.get("width")).not.toBeNull();
+    // the code starts after the left pad, the pip and the gap; three tracked 11.5 px capitals run >= 24 px
+    const port = rule(".hb-port");
+    const padLeft = /^0 \d+px 0 (\d+)px$/.exec(port.get("padding") ?? "");
+    expect(padLeft, port.get("padding")).not.toBeNull();
+    const px = (v: string | undefined) => { const m = /^(\d+)px$/.exec(v ?? ""); expect(m, v).not.toBeNull(); return Number(m![1]); };
+    expect(Number(left![1])).toBe(Number(padLeft![1]) + px(decl(".hb-port-pip", "width")) + px(port.get("gap")));
+    expect(Number(width![1]) + Number(width![2])).toBeLessThanOrEqual(24); // --k = 1, the largest harbour
+  });
+
   it("gives neat sheets the double neatline and registration marks, and never declares .hb-panel.hb-neat", () => {
     const before = rule(".hb-paper.hb-neat::before");
     expect(before.get("inset")).toBe("4px");
     expect(before.get("box-shadow")).toBe("inset 0 0 0 2.5px var(--paper), inset 0 0 0 3px var(--neat)");
-    expect(decl(".hb-paper.hb-neat::after", "background-size")).toBeTruthy();
+    expect(decl(".hb-paper.hb-neat::after", "background-size")).toBe(Array(4).fill("9px 1px, 1px 9px").join(", "));
     expect(uiCss()).not.toContain(".hb-panel.hb-neat");
+  });
+});
+
+describe("the CSS fixture parser", () => {
+  it("drops a whole rule whose selector list has an empty member, as a browser does", () => {
+    for (const css of [".hb-pill, {background:none}", ", .hb-pill {background:none}", ".a, , .hb-pill {background:none}", ".hb-pill, {background:none}\n.hb-pill {color:red}"]) {
+      expect(rule(".hb-pill", css).get("background"), css).toBeUndefined();
+    }
+    expect(parseRules(".hb-pill, {background:none} .b {color:red}").map((r) => r.selector)).toEqual([".b"]);
+    expect(rule(".hb-pill", ".a, .hb-pill {background:none}").get("background")).toBe("none");
+  });
+
+  it("lets !important beat a later normal declaration, in a rule and across rules, and a later !important win", () => {
+    expect(rule(".a", ".a { color: red !important; color: blue; }").get("color")).toBe("red");
+    expect(rule(".a", ".a { color: red ! IMPORTANT } .a { color: blue }").get("color")).toBe("red");
+    expect(rule(".a", ".a { color: red } .a { color: blue !important }").get("color")).toBe("blue");
+    expect(rule(".a", ".a { color: red !important } .a { color: blue !important }").get("color")).toBe("blue");
+    expect(rule(".a", ".a { color: red } .a { color: blue }").get("color")).toBe("blue");
+    const [r] = parseRules(".a { color: red !important; width: 1px }");
+    expect([...r.important]).toEqual(["color"]);
   });
 });

@@ -24,7 +24,7 @@ describe("season calendar", () => {
     let maxSumErr = -Infinity, maxSumDay = 0;
     for (let d = 1; d <= 365; d++) {
       const err = Math.abs(sum(seasonWeights(d)) - 1);
-      if (!(err <= maxSumErr)) { maxSumErr = err; maxSumDay = d; }
+      if (!Number.isNaN(maxSumErr) && !(err <= maxSumErr)) { maxSumErr = err; maxSumDay = d; }
     }
     expect(maxSumErr, `day ${maxSumDay}`).toBeLessThan(0.5e-6);
   });
@@ -41,7 +41,7 @@ describe("season calendar", () => {
       const a = seasonWeights(d - 1), b = seasonWeights(d);
       for (let s = 0; s < 4; s++) {
         const jump = Math.abs(a[s] - b[s]);
-        if (!(jump <= maxJump)) { maxJump = jump; maxJumpAt = `day ${d} s=${s}`; }
+        if (!Number.isNaN(maxJump) && !(jump <= maxJump)) { maxJump = jump; maxJumpAt = `day ${d} s=${s}`; }
       }
     }
     expect(maxJump, maxJumpAt).toBeLessThan(0.2);

@@ -1,7 +1,9 @@
 import { projectedPayloads, upstreamFixtures, TRUTH_NOW, type UpstreamFixtures } from "./projection";
+import { sanitizePayload } from "../data/fetch";
 import { buildHarbourModel } from "../model/build";
+import type { EndpointKey, HarbourPayloads } from "../model/types";
 
-/** Upstream → production projector → standalone schemas → model; no fields restored after projection. */
+/** Upstream → production projector → standalone schemas → feed sanitizer → model; no fields restored after projection. */
 export function reportFixture(mutate: (input: UpstreamFixtures) => void = () => {}, nowMs = TRUTH_NOW) {
   const upstream = upstreamFixtures(nowMs);
   const asOf = nowMs / 1000 - 60;
@@ -14,6 +16,9 @@ export function reportFixture(mutate: (input: UpstreamFixtures) => void = () => 
     { date: asOf - 86400, score: 90, methodologyVersion: "psi-1" },
   ];
   mutate(upstream);
-  const payloads = projectedPayloads(upstream, nowMs);
+  const projected = projectedPayloads(upstream, nowMs);
+  const payloads = Object.fromEntries((Object.keys(projected) as EndpointKey[]).map((key) => [key, {
+    ...projected[key]!, data: sanitizePayload(key, projected[key]!.data),
+  }])) as HarbourPayloads;
   return { upstream, payloads, model: buildHarbourModel(payloads, nowMs, { dead: [] }), nowMs };
 }

@@ -87,11 +87,23 @@ describe("the night key art follows the harbour's own clock", () => {
 
 describe("the night shell", () => {
   const night = nightShell(SHELL_HTML);
+  // an attribute name starts after HTML whitespace and ends at `=`: `data-as` and `data-rel` are not `as` and `rel`
+  const attr = (tag: string, name: string) => tag.match(new RegExp(`(?<=\\s)${name}\\s*=\\s*"([^"]*)"`))?.[1];
+  const imagePreload = (html: string) => (html.match(/<link\b[^>]*>/g) ?? []).find((t) => attr(t, "rel") === "preload" && attr(t, "as") === "image") ?? "";
+
+  it("reads only exact attribute names, never a data-* lookalike", () => {
+    const real = '<link rel="preload" as="image" imagesrcset="/real.avif 960w">';
+    expect(imagePreload(`<link data-rel="preload" as="image" imagesrcset="/fake.avif 960w">${real}`)).toBe(real);
+    expect(imagePreload(`<link rel="preload" data-as="image" imagesrcset="/fake.avif 960w">${real}`)).toBe(real);
+    expect(imagePreload('<link data-rel="preload" data-as="image" imagesrcset="/fake.avif 960w">')).toBe("");
+    expect(attr('<link data-imagesrcset="/fake" imagesrcset="/real">', "imagesrcset")).toBe("/real");
+    expect(attr('<img data-src="/fake">', "src")).toBeUndefined();
+  });
 
   it("names the night poster everywhere the day poster was named, before any image request", () => {
-    const attr = (tag: string, name: string) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
     expect(night).toMatch(/<html\b[^>]*\sdata-pv-hour="night"/);
-    const preload = night.match(/<link\b[^>]*\brel="preload"[^>]*>/g)?.find((t) => attr(t, "as") === "image") ?? "";
+    const preload = imagePreload(night);
+    expect(preload).not.toBe("");
     const poster = night.match(/<div\s+id="pv-poster"[\s\S]*?<\/div>/)?.[0] ?? "";
     const urls = [
       attr(preload, "imagesrcset"),

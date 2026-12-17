@@ -138,11 +138,11 @@ describe("v3 civic fire (Law 4)", () => {
             const flame = burn.flames.u.uCap.value, spark = burn.embers.u.uCap.value;
             const belly = lumaOf(burn.smoke.ribbon!.uRibbonUnder.value) * exposure;
             const cap = Math.max(coal, flame, spark, belly);
-            if (!(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            if (!Number.isNaN(maxCap) && !(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
             for (const alphas of burnAlphas) {
               const y = composite(coal, [flame, flame, spark, flame], alphas);
-              if (!(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
-              if (night === 1 && !banked && !(y <= peakNight)) peakNight = y;
+              if (!Number.isNaN(maxComposite) && !(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
+              if (night === 1 && !banked && !Number.isNaN(peakNight) && !(y <= peakNight)) peakNight = y;
             }
           }
         }
@@ -178,11 +178,11 @@ describe("v3 civic fire (Law 4)", () => {
             const glow = lumaOf(furnace) * mint.glow.value * exposure, glint = mint.glints.u.uCap.value;
             const belly = lumaOf(mint.smoke.ribbon!.uRibbonUnder.value) * exposure;
             const cap = Math.max(glow, glint, belly);
-            if (!(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
-            if (!(glow <= maxMintGlow)) { maxMintGlow = glow; maxGlowAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            if (!Number.isNaN(maxCap) && !(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            if (!Number.isNaN(maxMintGlow) && !(glow <= maxMintGlow)) { maxMintGlow = glow; maxGlowAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
             for (const alphas of mintAlphas) {
               const y = composite(glow, [glint, glint], alphas);
-              if (!(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
+              if (!Number.isNaN(maxComposite) && !(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
             }
           }
         }

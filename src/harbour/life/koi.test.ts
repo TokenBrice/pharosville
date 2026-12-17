@@ -31,7 +31,7 @@ describe("the Stroll Garden's koi (v3 archipelago life, printed in the Koi Lagoo
       for (let t = 0; t < 3600; t += 7.3) {
         const [x, z] = koiAt(l, p, t);
         const e = Math.hypot((x - l.x) / (l.rx - reach), (z - l.z) / (l.rz - reach));
-        if (!(e <= maxE)) { maxE = e; maxEAt = `t=${t}`; }
+        if (!Number.isNaN(maxE) && !(e <= maxE)) { maxE = e; maxEAt = `t=${t}`; }
       }
     }
     expect(maxE, maxEAt).toBeLessThan(1);
@@ -69,10 +69,10 @@ describe("the Stroll Garden's koi (v3 archipelago life, printed in the Koi Lagoo
       for (const r of ritual.ripples) {
         births.add(r.t0);
         const age = t - r.t0;
-        if (!(age <= maxAge)) { maxAge = age; maxAgeAt = `t=${t}`; }
+        if (!Number.isNaN(maxAge) && !(age <= maxAge)) { maxAge = age; maxAgeAt = `t=${t}`; }
         // each ring sits where a koi was, inside the water
         const e = Math.hypot((r.x - l.x) / l.rx, (r.z - l.z) / l.rz);
-        if (!(e <= maxRingE)) { maxRingE = e; maxRingAt = `t=${t}`; }
+        if (!Number.isNaN(maxRingE) && !(e <= maxRingE)) { maxRingE = e; maxRingAt = `t=${t}`; }
         if (!badPigment && !pigments.has(r.pigment)) badPigment = r.pigment;
       }
     }

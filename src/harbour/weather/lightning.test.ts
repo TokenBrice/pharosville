@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, type LightningFrame } from "./lightning";
 import { WOODBLOCK_SKY_FRAG } from "../sky/woodblock-sky";
+import { RAIN_FLASH_LIFT } from "./precip";
 
 const CAM = new THREE.PerspectiveCamera();
 
@@ -17,10 +18,10 @@ describe("E24 safe strikes: lightning never seems to hit the Pharos", () => {
     for (const span of [4, 8, 17, 25, 30]) for (let i = 0; i < 2000; i++) {
       const avoid = (R() * 2 - 1) * (span + 6), th = strikeTh(R(), span, avoid);
       const clear = Math.abs(th - avoid);
-      if (!(clear >= minClear)) { minClear = clear; minClearAt = `span=${span} i=${i}`; }
+      if (!Number.isNaN(minClear) && !(clear >= minClear)) { minClear = clear; minClearAt = `span=${span} i=${i}`; }
       if (2 * span - (Math.min(span, avoid + PHAROS_CLEAR_DEG) - Math.max(-span, avoid - PHAROS_CLEAR_DEG)) > 1e-6) {
         const overrun = Math.abs(th) - span;
-        if (!(overrun <= maxOverrun)) { maxOverrun = overrun; maxOverrunAt = `span=${span} i=${i} th=${th}`; }
+        if (!Number.isNaN(maxOverrun) && !(overrun <= maxOverrun)) { maxOverrun = overrun; maxOverrunAt = `span=${span} i=${i} th=${th}`; }
       }
     }
     expect(minClear, minClearAt).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
@@ -39,10 +40,14 @@ describe("E24 safe strikes: lightning never seems to hit the Pharos", () => {
       fenceBolts(bolts, avoid, th);
       for (let bi = 0; bi < bolts.length; bi++) for (let pi = 0; pi < bolts[bi].pts.length; pi++) {
         const clear = Math.abs(bolts[bi].pts[pi][0] - avoid);
-        if (!(clear >= minBoltClear)) { minBoltClear = clear; minBoltAt = `i=${i} bolt=${bi} pt=${pi}`; }
+        if (!Number.isNaN(minBoltClear) && !(clear >= minBoltClear)) { minBoltClear = clear; minBoltAt = `i=${i} bolt=${bi} pt=${pi}`; }
       }
     }
     expect(minBoltClear, minBoltAt).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
+  });
+
+  it("lifts the falling drops by 1.2 in a flash (was 2.2): the strike flashes, not every drop", () => {
+    expect(RAIN_FLASH_LIFT).toBe(1.2);
   });
 });
 
@@ -102,8 +107,8 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
     let peak = -Infinity, minFlash = Infinity, minFlashAt = -1;
     for (let i = 0; i < 60 * 120; i++) {
       l.update(f);
-      if (!(l.flash <= peak)) peak = l.flash;
-      if (!(l.flash >= minFlash)) { minFlash = l.flash; minFlashAt = i; }
+      if (!Number.isNaN(peak) && !(l.flash <= peak)) peak = l.flash;
+      if (!Number.isNaN(minFlash) && !(l.flash >= minFlash)) { minFlash = l.flash; minFlashAt = i; }
     }
     expect(minFlash, `frame ${minFlashAt}`).toBeGreaterThanOrEqual(0);
     expect(peak).toBeGreaterThan(0.3);
@@ -127,7 +132,7 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
     for (let i = 0; i < 60 * 30; i++) {
       l.update(sup);
       const rise = l.flash - last;
-      if (!(rise <= maxRise)) { maxRise = rise; maxRiseAt = i; }
+      if (!Number.isNaN(maxRise) && !(rise <= maxRise)) { maxRise = rise; maxRiseAt = i; }
       last = l.flash;
       series.push(l.flash);
     }

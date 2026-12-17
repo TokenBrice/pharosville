@@ -6,8 +6,8 @@ describe("gust field (F-wind)", () => {
     let on = 0, any = 0, n = 0, lo = Infinity, hi = -Infinity;
     for (let x = -800; x <= 800; x += 10) for (let z = -800; z <= 800; z += 10) {
       const g = gust(x, z, 123, 0.6, 0.8);
-      if (!(g >= lo)) lo = g;
-      if (!(g <= hi)) hi = g;
+      if (!Number.isNaN(lo) && !(g >= lo)) lo = g;
+      if (!Number.isNaN(hi) && !(g <= hi)) hi = g;
       if (g > 0.5) on++;
       if (g > 0.01) any++;
       n++;

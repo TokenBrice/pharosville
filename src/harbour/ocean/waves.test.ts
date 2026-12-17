@@ -134,7 +134,7 @@ describe("E14 one swell phase", () => {
     for (let n = 0; n < 500; n++) {
       const x = (r() - 0.5) * 6000, z = (r() - 0.5) * 6000, t = r() * 2e4;
       const err = Math.abs(k * (dx * x + dz * z) - w * t - swellPhase(x, z, t));
-      if (!(err <= worstGlsl)) worstGlsl = err;
+      if (!Number.isNaN(worstGlsl) && !(err <= worstGlsl)) worstGlsl = err;
     }
     expect(worstGlsl).toBeLessThan(0.02);
   });
@@ -183,7 +183,7 @@ describe("E14 one swell phase", () => {
       if (!(next[0] <= next[1])) filmExceedsWet = true;
       for (let k = 0; k < 2; k++) {
         const step = Math.abs(next[k] - last[k]);
-        if (!(step <= maxStep)) maxStep = step;
+        if (!Number.isNaN(maxStep) && !(step <= maxStep)) maxStep = step;
       }
       last = next;
     }
