@@ -392,12 +392,12 @@ describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
           for (let d = 3; d < reach; d += 3) {
             const f = d / hd;
             const margin = 0.5 + rise * d - heightAt(x + (ex - x) * f, z + (ez - z) * f);
-            if (!(margin >= minMargin)) { minMargin = margin; minMarginAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)}) d=${d}`; }
+            if (!Number.isNaN(minMargin) && !(margin >= minMargin)) { minMargin = margin; minMarginAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)}) d=${d}`; }
           }
           const ndc = heart.project(x, 0, z);
           if (ndc === null) { if (!nullNdcAt) nullNdcAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`; continue; }
           const diff = ndc[1] - crownNdc[1];
-          if (!(diff >= minNdcDiff)) { minNdcDiff = diff; minNdcAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`; }
+          if (!Number.isNaN(minNdcDiff) && !(diff >= minNdcDiff)) { minNdcDiff = diff; minNdcAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`; }
         }
       }
       expect(minMargin, minMarginAt).toBeGreaterThanOrEqual(0);

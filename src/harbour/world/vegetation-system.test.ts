@@ -623,7 +623,7 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
           for (let k = 0; k < 3; k++) {
             a.fromBufferAttribute(nor, v[k]!); b.fromBufferAttribute(nor, v[(k + 1) % 3]!);
             const dev = Math.abs(a.length() - 1);
-            if (!(dev <= maxDev)) maxDev = dev;
+            if (!Number.isNaN(maxDev) && !(dev <= maxDev)) maxDev = dev;
             mn = Math.min(mn, a.dot(b));
           }
           if (mn > 0.9999) flat++;

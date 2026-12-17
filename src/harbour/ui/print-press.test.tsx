@@ -159,13 +159,21 @@ describe("the colophon, the instruments and the watch's title", () => {
       await act(async () => {});
     });
 
-    it("draws the rose's degree steps and the astrolabe's hours inside aria-hidden art", async () => {
+    it("engraves the rose's degree steps and the astrolabe's hours as hairlines inside aria-hidden art", async () => {
       const { instruments } = setupInstruments();
       const rose = within(instruments).getByRole("button", { name: "Compass: return to North" });
       expect(rose.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
-      expect(rose.querySelectorAll(".hb-compass-card > path.hb-compass-ticks")).toHaveLength(2);
+      const ticks = Array.from(rose.querySelectorAll<SVGPathElement>(".hb-compass-card > path.hb-compass-ticks"));
+      expect(ticks).toHaveLength(2);
+      const [fine, cardinal] = ticks;
+      // 10° hairlines, longer every 30°, the cardinals (and intercardinals) keeping their own heavier ticks
+      expect(fine.getAttribute("d")!.match(/M/g)).toHaveLength(32);
+      expect(fine.style.strokeWidth).toBe("0.35");
+      expect(cardinal.getAttribute("d")).toContain("M0-16.5v2.6");
       const astro = within(instruments).getByRole("button", { name: "Light preview" });
-      expect(astro.querySelector("path.hb-astro-ring")).toBeTruthy();
+      const hours = astro.querySelector<SVGPathElement>("path.hb-astro-ring")!;
+      expect(hours.getAttribute("d")!.match(/M/g)).toHaveLength(24);
+      expect(hours.style.strokeWidth).toBe("0.35");
       await act(async () => {});
     });
 

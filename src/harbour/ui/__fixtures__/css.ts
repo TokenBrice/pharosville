@@ -5,8 +5,10 @@ export interface CssRule {
   selector: string;
   /** Normalized individual selectors split on top-level commas. */
   selectors: string[];
-  /** Parsed declarations in source order (custom properties keep case; standard properties are lowercased). */
+  /** Parsed declarations after the in-rule cascade, `!important` stripped (custom properties keep case; standard properties are lowercased). */
   decls: Map<string, string>;
+  /** Properties declared `!important` in this rule. */
+  important: Set<string>;
   /** Raw rule text including selector and braces (from the comment-stripped source). */
   raw: string;
 }
@@ -117,8 +119,19 @@ function findMatchingBrace(css: string, openIndex: number): number {
   return -1;
 }
 
-function parseDeclarations(body: string): Map<string, string> {
-  const decls = new Map<string, string>();
+const IMPORTANT = /\s*!\s*important\s*$/i;
+
+/** Parsed declarations with their priority; `!important` is stripped from the value. */
+type Declared = Map<string, { value: string; important: boolean }>;
+
+/** Cascade one declaration: a normal declaration never overrides an earlier `!important` one. */
+function cascade(into: Declared, prop: string, value: string, important: boolean): void {
+  if (!important && into.get(prop)?.important) return;
+  into.set(prop, { value, important });
+}
+
+function parseDeclarations(body: string): Declared {
+  const decls: Declared = new Map();
   for (const entry of splitTopLevel(body, ";")) {
     const trimmed = entry.trim();
     if (!trimmed) continue;
@@ -126,11 +139,14 @@ function parseDeclarations(body: string): Map<string, string> {
     if (colon === -1) continue;
     const rawProp = trimmed.slice(0, colon).trim();
     const prop = rawProp.startsWith("--") ? rawProp : rawProp.toLowerCase();
-    const value = normalizeWhitespace(trimmed.slice(colon + 1));
-    decls.set(prop, value);
+    const rawValue = normalizeWhitespace(trimmed.slice(colon + 1));
+    const important = IMPORTANT.test(rawValue);
+    cascade(decls, prop, important ? rawValue.replace(IMPORTANT, "") : rawValue, important);
   }
   return decls;
 }
+
+const plain = (decls: Declared) => new Map([...decls].map(([prop, d]) => [prop, d.value]));
 
 /** Read a CSS file (relative to `fromUrl`, defaulting to this module) with block comments stripped. */
 export function readCss(pathOrUrl: string | URL, fromUrl: string = import.meta.url): string {
@@ -199,8 +215,12 @@ export function parseRules(css: string = uiCss()): CssRule[] {
   const rules: CssRule[] = [];
   for (const b of scanTopLevelBlocks(css)) {
     if (!b.prelude || b.prelude.startsWith("@")) continue;
-    const selectors = splitTopLevel(b.prelude, ",").map(normalizeWhitespace).filter(Boolean);
-    rules.push({ selector: b.prelude, selectors, decls: parseDeclarations(b.body), raw: b.raw });
+    const selectors = splitTopLevel(b.prelude, ",").map(normalizeWhitespace);
+    // a selector list with an empty member is invalid, and a browser drops the whole rule
+    if (selectors.some((sel) => !sel)) continue;
+    const decls = parseDeclarations(b.body);
+    const important = new Set([...decls].filter(([, d]) => d.important).map(([prop]) => prop));
+    rules.push({ selector: b.prelude, selectors, decls: plain(decls), important, raw: b.raw });
   }
   if (css === cachedUiCss) cachedUiRules = rules;
   return rules;
@@ -222,11 +242,11 @@ function matchingRules(selector: string, css: string): CssRule[] {
 
 /** Merged declaration map for all top-level rules matching `selector` (whitespace- and order-tolerant). */
 export function rule(selector: string, css: string = uiCss()): Map<string, string> {
-  const merged = new Map<string, string>();
+  const merged: Declared = new Map();
   for (const r of matchingRules(selector, css)) {
-    for (const [prop, value] of r.decls) merged.set(prop, value);
+    for (const [prop, value] of r.decls) cascade(merged, prop, value, r.important.has(prop));
   }
-  return merged;
+  return plain(merged);
 }
 
 /** Raw text of the first top-level rule whose selector matches `selector`. */

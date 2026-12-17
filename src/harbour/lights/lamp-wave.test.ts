@@ -77,7 +77,7 @@ describe("E26 the visible lamp round", () => {
     for (const rank of [0, 0.13, 0.5, 0.97, 1]) for (let g = 0; g <= 1.0001; g += 0.0007) {
       const d = LAMP_WAVE_START + LAMP_WAVE_SPREAD * rank;
       const err = Math.abs(lampGlow(g, rank, LAMP_WAVE_SPREAD, 1) - smooth(d, d + LAMP_RAMP, g) * g);
-      if (!(err <= maxErr)) { maxErr = err; maxErrAt = `rank=${rank} g=${g}`; }
+      if (!Number.isNaN(maxErr) && !(err <= maxErr)) { maxErr = err; maxErrAt = `rank=${rank} g=${g}`; }
     }
     expect(maxErr, maxErrAt).toBeLessThan(0.5e-12);
   });

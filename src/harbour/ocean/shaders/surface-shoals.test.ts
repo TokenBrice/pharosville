@@ -179,7 +179,7 @@ describe("woodblock Shoals reef", () => {
       const v = shoalsNightShoulder(y, B);
       if (!(v >= prev)) monotone = false;
       const step = v - prev;
-      if (!(step <= maxStep)) maxStep = step;
+      if (!Number.isNaN(maxStep) && !(step <= maxStep)) maxStep = step;
       prev = v;
     }
     expect(monotone).toBe(true);
