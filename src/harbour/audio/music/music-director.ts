@@ -506,7 +506,9 @@ export class MusicDirector {
     const end = start + len;
     if (!this.nextValleySilent) {
       const last = this.air.segments[this.air.segments.length - 1];
-      const pipe = last && last.kind === "colour" ? last.midis : [valleyPipe(this.clock.scale, this.rng, last?.midis ?? [])];
+      const inScale = (m: number) => this.clock.scale.includes(((m - 50) % 12 + 12) % 12);
+      const keep = last && last.kind === "colour" && last.midis.length > 0 && last.midis.every(inScale);
+      const pipe = keep ? last.midis : [valleyPipe(this.clock.scale, this.rng, (last?.midis ?? []).filter(inScale))];
       this.air.add(start, start + len * (0.35 + this.rng() * 0.3), pipe, "colour");
     }
     // A lone dew note keeps the longest foreground silence under ~45 s.

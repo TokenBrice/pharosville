@@ -144,7 +144,7 @@ export const SILK_BAKE_ORDER: readonly number[] = [3, 5, 2, 4, 6, 0, 1, 7, 8];
 export const SILK_BAKE_MAX_SEC = 2.2;
 export const SILK_PCM_BUDGET_BYTES = 1.6 * 1024 * 1024;
 /** One-line loudness trim for Phase 2A-C (linear, applied after the velocity law). */
-export const SILK_PLUCK_GAIN_SCALE = 0.9;
+export const SILK_PLUCK_GAIN_SCALE = 0.615;
 /** Peak every baked root is normalised to. */
 export const SILK_PEAK = 0.8;
 

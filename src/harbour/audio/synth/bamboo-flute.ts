@@ -19,7 +19,7 @@ import { clamp01 } from "./kit";
 import { armOneShot, contextCache, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
 
 /** One-line loudness trim for Phase 2A-C (linear, after the velocity law). */
-export const BAMBOO_FLUTE_GAIN_SCALE = 0.17;
+export const BAMBOO_FLUTE_GAIN_SCALE = 0.123;
 export const BAMBOO_BASE_WEIGHTS: readonly number[] = [1, 0.22, 0.12, 0.06, 0.035, 0.02, 0.012, 0.008];
 export const BAMBOO_BORE: readonly { readonly hz: number; readonly db: number; readonly q: number }[] = [
   { hz: 650, db: 4, q: 2 },

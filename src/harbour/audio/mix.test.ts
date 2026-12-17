@@ -623,13 +623,13 @@ describe("harbour sound: Phase 2A remediation (calibration, lanes, the music's f
     };
   };
 
-  it("retires the legacy 0.63 music trim (+4.0 dB) and lifts the ambience's output +0.8 dB", () => {
+  it("retires the legacy 0.63 music trim (+4.0 dB) and lifts the ambience's output +1.3 dB", () => {
     const { amb, g } = ambience();
     expect(MUSIC_TRIM).toBe(1);
     expect(asNode(amb.musicIn()).gain.value).toBe(1);
     expect(20 * Math.log10(1 / 0.63)).toBeCloseTo(4.0, 1);
-    expect(AMBIENCE_TRIM_DB).toBe(0.8);
-    expect(g.ambGate.gain.value).toBeCloseTo(dbToGain(0.8), 9);
+    expect(AMBIENCE_TRIM_DB).toBe(1.3);
+    expect(g.ambGate.gain.value).toBeCloseTo(dbToGain(1.3), 9);
     amb.setModeGates({ ambience: false });
     expect(g.ambGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 0, expect.any(Number));
     amb.setModeGates({ ambience: true });

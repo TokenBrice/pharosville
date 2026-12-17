@@ -27,7 +27,7 @@ import { clamp01 } from "./kit";
 import { SILK_D3_HZ, contextCache, holdParam, retarget } from "./silk-pluck";
 
 /** One-line loudness trim for Phase 2A-C: masterGain = target.gain × this. */
-export const REED_AIR_GAIN_SCALE = 0.12;
+export const REED_AIR_GAIN_SCALE = 0.215;
 export const REED_PIPE_PANS: readonly number[] = [-0.22, -0.11, 0, 0.11, 0.22];
 export const REED_BREATH_PERIODS: readonly number[] = [23.7, 29.3, 37.1, 43.9, 53.1];
 export const REED_BREATH_DEPTH = 0.16;

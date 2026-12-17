@@ -7,7 +7,7 @@
  * rain spells and a stale-data spell. It GATES the score laws the engine relies on: every pitched note and
  * active air pipe on the active scale, zero F/F♯ pitch classes, no simultaneous low-register minor second,
  * foreground ma share 45–75 % with no gap past 45 s, reed-air hourly duty 50–65 % with no unbroken run past
- * 6 min, silk + tine ≥ 70 % and flute 1–20 % of foreground notes, no 60-minute tuple repeat, bounded
+ * 6 min, silk + tine ≥ 70 % and flute 5–15 % of foreground notes, no 60-minute tuple repeat, bounded
  * simultaneous pitched voices, and byte-identical replay of the full scheduled score, cell plays, air targets
  * and frames/phrases.
  *
@@ -99,7 +99,7 @@ const FG_SILENCE_RANGE: readonly [number, number] = [0.45, 0.75];
 const FG_MAX_GAP_SEC = 45;
 const AIR_DUTY_RANGE: readonly [number, number] = [0.50, 0.65];
 const SILK_TINE_MIN = 0.70;
-const FLUTE_RANGE: readonly [number, number] = [0.01, 0.20];
+const FLUTE_RANGE: readonly [number, number] = [0.05, 0.15];
 const AWAKENING_MAX_SEC = 3.5;
 /** Below MIDI 55 (G3) two simultaneous notes a semitone apart are forbidden. */
 const LOW_M2_LIMIT_MIDI = 55;
@@ -515,7 +515,7 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
     },
     {
       id: "flute-share", pass: fluteShare >= FLUTE_RANGE[0] && fluteShare <= FLUTE_RANGE[1],
-      detail: `bamboo flute ${(fluteShare * 100).toFixed(2)} % of ${totalForeground} foreground notes (1–20 %; 5–15 % after R2A-A)`,
+      detail: `bamboo flute ${(fluteShare * 100).toFixed(2)} % of ${totalForeground} foreground notes (5–15 %)`,
     },
     {
       id: "no-repeat-60m", pass: faultTotals.repeats === 0,

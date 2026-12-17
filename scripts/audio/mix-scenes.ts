@@ -79,7 +79,7 @@ const day = (snap: SnapshotName, level: number, step: number, showers = true) =>
   };
 };
 const beam: Breath = beamFor("heart");
-const silent = (snap: SnapshotName = "heart") => () => ({ ...snapshot(snap).inputs });
+const silent = (snap: SnapshotName = "heart") => () => ({ ...snapshot(snap).inputs, seaAvailable: true, dewsKnown: true, psiLit: true, stale: false });
 
 export const SCENES: Record<string, Scene> = {
   first10s: { seconds: 10, stepped: true, inputs: day("heart", 0, 0), breath: beam, log: true },

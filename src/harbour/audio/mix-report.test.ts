@@ -630,7 +630,8 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("music-alone", { laptopLoss: 2 }, "music-alone-laptop-loss")).toBeNull();
     expect(check("music-on", { limiterMode: "native" }, "music-on-limiter-mode")).toBe(false);
     expect(check("calm", { stereo: { sm: -4, corr: 0.1 } }, "calm-stereo-corr")).toBe(false);
-    expect(check("music-on", { lra: 12 }, "program-lra")).toBe(false);
+    expect(check("music-on", { lra: 12 }, "program-lra")).toBe(true);
+    expect(check("music-on", { lra: 15 }, "program-lra")).toBe(false);
     expect(check("first10s", { firstOnsetSec: 5 }, "arrival-onset")).toBe(false);
     expect(check("music-on", { truePeak: null }, "music-on-true-peak")).toBe(false);
     expect(check("storm", { integrated: null }, "storm-non-mute")).toBe(false);

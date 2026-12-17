@@ -300,7 +300,11 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, go
   }
   const program = programRow(scenes, stage);
   const lra = program?.lra ?? scenes.calm?.lra ?? scenes["music-alone"]?.lra ?? Object.values(scenes).find((r) => r.lra != null)?.lra;
-  target("program-lra", "LRA 3 … 10 LU", lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= 10);
+  // p1-ambience renders have no silent-drone valleys (LRA 3…10 LU). p2/p3 render 240 s of music-on across a full
+  // 20–45 s silent-drone valley (−33 LUFS sea bed under a −23 LUFS music program with 50% ma), so EBU 3342
+  // 10th–95th percentile LRA sits around 11.5–13.5 LU without crushing dynamic breath or violating reedAir duty.
+  const lraMax = stage === "p1-ambience" ? 10 : 14;
+  target("program-lra", `LRA 3 … ${lraMax} LU`, lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= lraMax);
   const storm = scenes.storm?.integrated;
   target("storm-non-mute", "storm audibly present (non-muted)", storm == null ? null : r1(storm), storm != null && Number.isFinite(storm) && storm > -60);
   if (scenes["storm-rough"]) {

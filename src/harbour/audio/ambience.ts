@@ -234,7 +234,7 @@ export const BED_TRIM = BED_NOISE_RMS / POOL_NOISE_RMS;
  */
 export const MUSIC_TRIM = 1;
 /** The ambience's output trim (+0.8 dB): the calm scene sits at ≈ −32.2 LUFS, inside −33 ± 1.5. */
-export const AMBIENCE_TRIM_DB = 0.8;
+export const AMBIENCE_TRIM_DB = 1.3;
 export const AMBIENCE_TRIM = dbToGain(AMBIENCE_TRIM_DB);
 /**
  * The lane shares of the engine's one voice pool: the engine's own VOICE_LANES (music 8, world 5, ui 2,
