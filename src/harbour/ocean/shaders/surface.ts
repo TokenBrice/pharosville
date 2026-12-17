@@ -82,6 +82,19 @@ export const WB_SWELL_REFRACT_REACH_M = 36;
  */
 export const WB_SWELL_MA = { calm: 0.49, rough: 0.475, soft: 0.04 } as const;
 /**
+ * Quiet *ma* far out on a calm sea (a Hiroshige bokashi): past `near` m from the camera the gouge strokes' contrast
+ * fades smoothly, by `hush` at `far` m and beyond, so the distant calm sea lies broad and serene. Only on a calm sea
+ * (uSea.x under `calmAmp[0]`, gone by `calmAmp[1]`: sea states 2 and 3 keep every stroke) and never under a storm;
+ * the near and middle sea keep their strokes, and nothing reads the season (no winter thinning: data honesty).
+ */
+export const WB_SWELL_FAR_MA = { near: 320, far: 650, hush: 0.85, calmAmp: [0.24, 0.5] as const } as const;
+/** CPU twin of the far calm hush: the stroke-contrast multiplier at distance d (m), sea amplitude and storm share. */
+export function swellFarHush(d: number, seaAmp: number, storm = 0): number {
+  const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const F = WB_SWELL_FAR_MA, calm = (1 - ss(F.calmAmp[0], F.calmAmp[1], seaAmp)) * (1 - Math.min(1, Math.max(0, storm)));
+  return 1 - F.hush * calm * ss(F.near, F.far, d);
+}
+/**
  * P1-15 calligraphic storm crests (woodblock only; they replace the un-exposed legacy caps). On every crest of the one
  * crest clock, cells WB_CREST_CELL_M long across the swell may each carry one lipped cream spine (half-width
  * WB_CREST_SPINE_M at its belly, spanning WB_CREST_LEN of the cell) over a dark Prussian lee trough
@@ -127,10 +140,11 @@ export const WB_GLINT_REACH_M = 85;
 export const WB_MOON_PATH = { deep: "#8fb4cc", pale: "#cbe0eb" } as const;
 /**
  * P1-07 One Horizon: calm or storm, the far sea dissolves into the dome's own horizon pigment (uWbHorizonHaze) on a
- * wide squared smoothstep of the radial share d / uHorizonDist from `start`, landing on exactly 1 at uHorizonDist (Low's
- * 7 km static grid merges into the air) — never a narrow strip — and fading out over the top-down Atlas `atlas` range.
+ * squared smoothstep of the radial share d / uHorizonDist from `start` (the outer third: the daytime sea's upper frame
+ * keeps its pigment — at 0.15 the fade washed ~30% paper in by 0.6 and ~74% by 0.8), landing on exactly 1 at
+ * uHorizonDist (Low's 7 km static grid merges into the air), and fading out over the top-down Atlas `atlas` range.
  */
-export const WB_ONE_HORIZON = { start: 0.15, atlas: [0.35, 0.8] as const } as const;
+export const WB_ONE_HORIZON = { start: 0.68, atlas: [0.35, 0.8] as const } as const;
 /** CPU twin of the One Horizon haze weight at radial share farK = d / uHorizonDist (Atlas mix 0). */
 export function oneHorizonHaze(farK: number, atlasMix = 0): number {
   const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -147,6 +161,17 @@ export function oneHorizonHaze(farK: number, atlasMix = 0): number {
 export const SHOALS_NIGHT_VALUE = 0.26;
 export const SHOALS_NIGHT_PLATE = 0.94;
 export const SHOALS_NIGHT_FLOOR = 0.145;
+/**
+ * Law 4 bright-side soft shoulder: by night, after the bokashi, keylines and curls, everything inside the lip is held
+ * under the decorative-lantern rung (0.235 × uWbLadderRef, display-linear Y) by a smooth exponential shoulder opening
+ * at SHOALS_NIGHT_KNEE of that ceiling — the 0.145 trough and the ~0.158 sea-glass floor lie under the knee, untouched.
+ */
+export const SHOALS_NIGHT_KNEE = 0.85;
+/** CPU twin of the shoulder: display Y in, display Y out (B = the finished beacon, uWbLadderRef). */
+export function shoalsNightShoulder(y: number, beacon: number): number {
+  const cap = NIGHT_LUMINANCE_LADDER.decorativeLanternMax * beacon, knee = SHOALS_NIGHT_KNEE * cap, room = cap - knee;
+  return y <= knee ? y : Math.min(y, knee + room * (1 - Math.exp(-(y - knee) / room)));
+}
 /** Law 5 moon bokashi: by moonlight the plate brightens toward the moon and dims away from it, by this share. */
 export const SHOALS_MOON_BOKASHI = 0.18;
 /**
@@ -269,7 +294,7 @@ uniform float uWbLadderRef, uWbDetail, uWbRigDist;
 uniform vec3 uWbHorizonHaze;
 uniform vec2 uPsiSector;
 uniform vec4 uWbShoals, uWbArch, uWbArchSpan, uWbArchProf, uWbArchLamp;
-uniform vec3 uWbContourCream, uWbContourJade, uWbInk, uWbShelfA, uWbShelfB, uWbGoldDeep, uWbGoldPale;
+uniform vec3 uWbContourCream, uWbContourJade, uWbInk, uWbShelfA, uWbShelfB, uWbGoldDeep, uWbGoldPale, uWbRibbonDeep;
 uniform sampler2D uFairways;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
@@ -632,7 +657,11 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   }`;
   }).join("\n")}
   wbCarve *= wbOpen;
-  float wbStrokeK = mix(1.0, 0.4, uNight) * (1.0 - 0.7 * storm) * (1.0 - 0.76 * slick) * (1.0 - 0.58 * zones.a) * (1.0 - 0.6 * smoothstep(0.3, 0.8, uAtlasMix));
+  // quiet ma far out on a calm sea: the gouges' contrast fades past ${f1(WB_SWELL_FAR_MA.near)} m (by ${f3(WB_SWELL_FAR_MA.hush)} at ${f1(WB_SWELL_FAR_MA.far)} m), never at
+  // sea state 2+ or under a storm, never by season
+  float wbFarMa = 1.0 - ${f3(WB_SWELL_FAR_MA.hush)} * (1.0 - smoothstep(${f3(WB_SWELL_FAR_MA.calmAmp[0])}, ${f3(WB_SWELL_FAR_MA.calmAmp[1])}, uSea.x)) * (1.0 - storm)
+    * smoothstep(${f1(WB_SWELL_FAR_MA.near)}, ${f1(WB_SWELL_FAR_MA.far)}, d);
+  float wbStrokeK = wbFarMa * mix(1.0, 0.4, uNight) * (1.0 - 0.7 * storm) * (1.0 - 0.76 * slick) * (1.0 - 0.58 * zones.a) * (1.0 - 0.6 * smoothstep(0.3, 0.8, uAtlasMix));
   col *= 1.0 - 0.3 * min(wbCarve.x, 1.0) * wbStrokeK;
   col = mix(col, col * 1.35 + uWbContourCream * 0.03 * daylight / uWbExposure, min(wbCarve.y, 1.0) * 0.5 * wbStrokeK);` : "col += vec3(0.053, 0.144, 0.136) * stroke * (0.39 + 0.23 * shallow + 0.42 * distanceTint) * daylight;"}
   float cloud = hbCloudShadow(xz);
@@ -745,7 +774,9 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
     vec3 rib = wbRibbons(goldQ, crestPh, goldAa);
     float brk = 0.6 + 0.4 * smoothstep(0.3, 0.7, dapple.g + 0.3 * (fleck.b - 0.5));
     float paleK = clamp(0.8 * rib.y + 0.2 * smoothstep(0.5, 0.95, farV), 0.0, 1.0);
-    vec3 goldC = mix(uWbGoldDeep, uWbGoldPale, paleK);
+    // the solar ribbon's own pigments (OceanSystem: dusk gold, dawn's rose-pearl by the dawn plate's weight); the PSI
+    // arc's gold twin keeps uWbGoldDeep
+    vec3 goldC = mix(uWbRibbonDeep, uWbGoldPale, paleK);
     vec3 moonC = mix(${glslVec3(WB_MOON_PATH.deep)}, ${glslVec3(WB_MOON_PATH.pale)}, paleK);
     goldC = mix(goldC, moonC * (wbReflCap / wbLuma(moonC)), moonMix);
     float gw = path * brk * pathK * mix(0.5, 1.0, shade) * mix(1.0, cloud, 0.6) * smoothstep(0.02, 0.12, farV);
@@ -879,7 +910,13 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   curl = max(curl, 0.6 * (1.0 - smoothstep(0.35 * rpx, 1.3 * rpx, abs(dLip - ${SHOALS_CURL_RANK.toFixed(3)} - 0.04 * ph2 * ph2))) * step(ph2, 0.7));
   float sPh = fract(shA * ${((SHOALS_CURLS * 1.5) / (2 * Math.PI)).toFixed(4)} + 0.18 * coast + 0.3 * coarse.b);
   curl = max(curl, (1.0 - smoothstep(0.4 * cpx, 1.4 * cpx, abs(coast - 1.8 - 3.0 * sPh * sPh))) * step(sPh, 0.72) * inLip * (1.0 - smoothstep(6.0, 9.0, coast)));
-  col = mix(col, uWbContourCream * mix(1.0, 0.35, uNight) / uWbExposure, curl * 0.85 * (1.0 - storm * 0.6) * smoothstep(0.0, 0.35, uAtlasMix + 0.25));` : ""}
+  col = mix(col, uWbContourCream * mix(1.0, 0.35, uNight) / uWbExposure, curl * 0.85 * (1.0 - storm * 0.6) * smoothstep(0.0, 0.35, uAtlasMix + 0.25));
+  // Law 4 bright-side soft shoulder (after the bokashi, keylines and curls): by night nothing inside the lip prints
+  // over the decorative-lantern rung; an exponential shoulder from ${SHOALS_NIGHT_KNEE} of it, the trough and glass floor untouched
+  float shCap = ${f3(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} * uWbLadderRef, shKnee = ${f3(SHOALS_NIGHT_KNEE)} * shCap, shRoom = shCap - shKnee;
+  float shY = wbLuma(col) * uWbExposure;
+  float shTo = shKnee + shRoom * (1.0 - exp(-max(shY - shKnee, 0.0) / max(shRoom, 1e-4)));
+  col *= mix(1.0, min(shY, shTo) / max(shY, 1e-5), inLip * uNight);` : ""}
   if (uDebug == 1.0) col = vec3(trail, live.r, live.g);
   if (uDebug == 2.0) col = sdf;
   if (uDebug == 3.0) col = jade;

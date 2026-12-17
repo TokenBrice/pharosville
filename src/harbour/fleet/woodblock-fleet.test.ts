@@ -23,7 +23,8 @@ import { decorativeLiveryHexes, scarletSafe } from "./livery";
 import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
-import { WB_SHOALS_INK_MAX_Y, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
+import { WB_FLEET_LAMP_CAPS, WB_SHOALS_INK_MAX_Y, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
+import { WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
 import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
@@ -314,6 +315,37 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
     }
     // a selected wreck (vFleetMisc.x ≥ 0.25) is exempt: wbWreck = 0
     expect(capAt(0.3, 0)).toBe(0.3);
+  });
+
+  it("Law 4: a grazing night rim cannot lift a lamp (plain lantern, window, selected) over its rung", () => {
+    const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const warm = new THREE.Color(WOODBLOCK_FLEET_RIM.warm), cool = new THREE.Color(WOODBLOCK_FLEET_RIM.cool);
+    // the grazing rim (rim = 1) alone adds ~0.13 … 0.2 display Y: enough to breach a rung
+    const rimY = Math.max(luma([warm.r, warm.g, warm.b]), luma([cool.r, cool.g, cool.b])) * 0.22;
+    expect(rimY).toBeGreaterThan(0.1);
+    const B = WB_FINISHED_BEACON;
+    const pixels = { plain: WB_FLEET_LAMP_CAPS.lantern, window: WB_FLEET_LAMP_CAPS.window, selected: WB_FLEET_LAMP_CAPS.selected };
+    // CPU twin of the finish at full night: the lamp's rim is struck (wbLamp), then the rung's cap on the recomputed Y
+    const finish = (y: number, cap: number, lamp: boolean) => {
+      const lit = y + (lamp ? 0 : rimY);
+      return lamp ? lit * Math.min(1, (cap * B) / Math.max(lit, 1e-4)) : lit;
+    };
+    for (const [name, cap] of Object.entries(pixels)) for (const y of [0.02, cap * B, 0.5, 2]) {
+      expect(finish(y, cap, true), name).toBeLessThanOrEqual(cap * B + 1e-9);
+      // the old order (cap, then the rim) let a grazing pixel through by the rim's whole weight
+      if (y >= cap * B) expect(Math.min(y, cap * B) + rimY, name).toBeGreaterThan(cap * B);
+    }
+    expect(WB_FLEET_LAMP_CAPS.window).toBeLessThan(WB_FLEET_LAMP_CAPS.selected);
+    expect(WB_FLEET_LAMP_CAPS.lantern).toBeLessThan(WB_FLEET_LAMP_CAPS.window);
+    // the shader: the lamps take no rim, and their cap follows the rim on the recomputed display Y
+    const f = WOODBLOCK_FLEET_FINISH;
+    expect(f).toContain("bool wbLamp = vFleetMisc.z > 3.5 || wbFire;");
+    expect(f).toContain("smoothstep(0.2, 0.8, uNight) * (wbLamp ? 0.0 : 1.0);");
+    const rim = f.indexOf("outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;");
+    const cap = f.indexOf("outgoingLight *= min(1.0, wbCap * uWbLadderRef / max(wbLuma(outgoingLight) * wbExp, 1e-4));");
+    expect(cap).toBeGreaterThan(rim);
+    expect(cap).toBeLessThan(f.indexOf("outgoingLight = wbAizuri(outgoingLight, wbSail ?"));
+    expect(f.match(/wbCap \* uWbLadderRef/g)).toHaveLength(1);
   });
 
   it("partly exempts Atlas-enlarged sails from the haze on v3; v2 keeps its own exemption", () => {

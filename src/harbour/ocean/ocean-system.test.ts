@@ -6,7 +6,9 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { preparationMaterial } from "../engine/prepare";
 import { TIERS, type QualitySettings } from "../engine/quality";
 import { WakeRibbons } from "./wake-ribbons";
-import { MAX_NIGHT_GLINTS, OceanSystem } from "./ocean-system";
+import { dawnRibbonShare, MAX_NIGHT_GLINTS, OceanSystem, solarRibbonPigments } from "./ocean-system";
+import { moodWeights } from "../world/woodblock-materials";
+import { DAWN_HORIZON_ROSE, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { SDF_COAST_RANGE, sdfMainlandFade } from "./sea-sdf";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
 import { OCEAN_FRAG } from "./ocean-material";
@@ -556,5 +558,43 @@ describe("worker-decoded SDF mip binding", () => {
     expect(priv.coastMip2Data).toBe(mips[2]!.data);
     expect(priv.coastMip2Size).toBe(1);
     system.dispose(ctx);
+  });
+});
+
+describe("woodblock solar reflection ribbon: dawn rose-pearl vs dusk gold", () => {
+  it("weighs dawn's pigment by the light clock's dawn plate (moodWeights().dawn, no storm)", () => {
+    for (const night of [0, 0.2, 0.55, 0.7, 0.9, 1]) for (const sunY of [-0.05, 0.05, 0.12, 0.2, 0.3, 0.36, 0.6]) for (const hour of [6, 11.9, 12, 18]) {
+      expect(dawnRibbonShare({ night, sunY, hour })).toBeCloseTo(moodWeights({ night, sunY, hour }).dawn, 9);
+    }
+  });
+
+  it("prints a distinct ribbon at equal sun elevations, dawn vs dusk, every in-between pigment One Warm-Hue safe", () => {
+    const deep = new THREE.Color(), pale = new THREE.Color();
+    for (const sunY of [0.05, 0.15, 0.25]) {
+      solarRibbonPigments(dawnRibbonShare({ night: 0, sunY, hour: 18 }), deep, pale);
+      const dusk = [deep.getHexString(), pale.getHexString()];
+      solarRibbonPigments(dawnRibbonShare({ night: 0, sunY, hour: 6.5 }), deep, pale);
+      const dawn = [deep.getHexString(), pale.getHexString()];
+      // dusk keeps its liquid gold over paperRim exactly; dawn turns toward the rose-pearl
+      expect(`#${dusk[0]}`).toBe(WOODBLOCK_TOKENS.seaDuskGold);
+      expect(`#${dusk[1]}`).toBe(WOODBLOCK_TOKENS.paperRim);
+      expect(dawn[0]).not.toBe(dusk[0]);
+      expect(dawn[1]).not.toBe(dusk[1]);
+      expect(hexToHsl(`#${dawn[0]}`).s).toBeLessThan(hexToHsl(WOODBLOCK_TOKENS.seaDuskGold).s);   // settling toward the pearl
+    }
+    // a full dawn plate prints dawn's own #d8b9a8 (S 0.38), and a paler pearl crest at its hue
+    solarRibbonPigments(1, deep, pale);
+    expect(`#${deep.getHexString()}`).toBe(DAWN_HORIZON_ROSE);
+    expect(Math.abs(hexToHsl(`#${pale.getHexString()}`).hDeg - hexToHsl(DAWN_HORIZON_ROSE).hDeg)).toBeLessThan(1.5);
+    expect(hexToHsl(`#${pale.getHexString()}`).s).toBeLessThanOrEqual(0.44);
+    // the whole blend (0 < w <= 1) stays outside the warm-hue guard and the One Scarlet band
+    for (let w = 0.01; w <= 1.0001; w += 0.01) {
+      solarRibbonPigments(w, deep, pale);
+      for (const c of [deep, pale]) {
+        const hex = `#${c.getHexString()}`;
+        expect(inWarmHueGuard(hex), `${w.toFixed(2)} ${hex}`).toBe(false);
+        expect(isAlarmScarlet(hex)).toBe(false);
+      }
+    }
   });
 });

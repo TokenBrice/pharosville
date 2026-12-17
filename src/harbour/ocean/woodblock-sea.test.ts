@@ -25,7 +25,7 @@ import {
   oneHorizonHaze, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG, PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M,
   WB_COVE_GLINT, WB_CREST_CLAW_M, WB_CREST_CLAWS, WB_CREST_DAY_CAP, WB_CREST_DENSITY, WB_CREST_NIGHT, WB_CREST_NIGHT_CAP, WB_GLINT_REACH_M,
   WB_MOON_PATH, WB_NIGHT_REFLECTION_CAP, WB_ONE_HORIZON, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM, WB_SHORE_REACH_M,
-  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_MA, WB_SWELL_STROKES_M,
+  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_FAR_MA, WB_SWELL_MA, WB_SWELL_STROKES_M, swellFarHush,
 } from "./shaders/surface";
 import { SEA_STATES, swellPhase, WAVES } from "./waves";
 
@@ -396,6 +396,37 @@ describe("woodblock sea: broken swells (P1-15)", () => {
   });
 });
 
+describe("woodblock sea: quiet ma far out on a calm sea", () => {
+  it("fades the distant calm gouges smoothly past ~320 m, never the near sea, a rough sea or a storm, never by season", () => {
+    expect(WB_SWELL_FAR_MA.near).toBeGreaterThanOrEqual(320);
+    expect(WB_SWELL_FAR_MA.far).toBeLessThanOrEqual(650);
+    const calm = SEA_STATES[0].amp, rough = SEA_STATES[2].amp;
+    for (const d of [0, 100, 250, WB_SWELL_FAR_MA.near]) expect(swellFarHush(d, calm)).toBe(1);   // near / mid strokes intact
+    expect(swellFarHush(WB_SWELL_FAR_MA.far, calm)).toBeCloseTo(1 - WB_SWELL_FAR_MA.hush, 9);     // broad, serene bokashi
+    expect(swellFarHush(2000, SEA_STATES[1].amp)).toBeCloseTo(1 - WB_SWELL_FAR_MA.hush, 9);
+    let prev = 1;
+    for (let d = 0; d <= 1000; d += 5) {
+      const v = swellFarHush(d, calm);
+      expect(v).toBeLessThanOrEqual(prev);
+      expect(prev - v).toBeLessThan(0.02);   // smooth: no visible step
+      prev = v;
+    }
+    // data honesty: a rough sea (state 2, 3) and a storm keep every distant stroke
+    for (const d of [400, 650, 2000]) {
+      expect(swellFarHush(d, rough)).toBe(1);
+      expect(swellFarHush(d, SEA_STATES[3].amp)).toBe(1);
+      expect(swellFarHush(d, calm, 1)).toBe(1);
+    }
+    const head = slice(OCEAN_SURFACE_WOODBLOCK, "float wbFarMa", "col *= 1.0 - 0.3 * min(wbCarve.x, 1.0) * wbStrokeK;");
+    expect(head).toContain(`smoothstep(${WB_SWELL_FAR_MA.near.toFixed(1)}, ${WB_SWELL_FAR_MA.far.toFixed(1)}, d)`);
+    expect(head).toContain("* (1.0 - storm)");
+    expect(head).toContain("float wbStrokeK = wbFarMa * ");
+    for (const token of SEASON) expect(head).not.toContain(token);
+    // the quiet-ma patches themselves are untouched (density follows the sea alone)
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("wbCarve *= wbOpen;");
+  });
+});
+
 describe("woodblock sea: calligraphic storm crests (P1-15)", () => {
   const crests = slice(OCEAN_SURFACE_WOODBLOCK, "float crRow", "// ---- woodblock sea: suhama rings");
 
@@ -453,11 +484,18 @@ describe("woodblock sea: One Horizon (P1-07)", () => {
     expect(oneHorizonHaze(1)).toBe(1);
     expect(oneHorizonHaze(1.6)).toBe(1);                                  // Low's 7 km static grid ends in the air
     expect(oneHorizonHaze(WB_ONE_HORIZON.start)).toBe(0);
-    expect(oneHorizonHaze(1) - oneHorizonHaze(0.995)).toBeLessThan(1e-3);  // zero slope at the horizon: no seam
-    // never a narrow strip (the reverted Phase 0 band ran 0.94 … 1.05): 10% … 90% spans over a third of the way
+    expect(oneHorizonHaze(1) - oneHorizonHaze(0.997)).toBeLessThan(1e-3);  // zero slope at the horizon: no seam
+    // the daytime sea's upper frame keeps its pigment: the fade opens in the outer third (0.65 … 0.75), so at 0.6 no
+    // paper and at 0.8 under 15% (the old 0.15 start washed in ~30% by 0.6 and ~74% by 0.8)
+    expect(WB_ONE_HORIZON.start).toBeGreaterThanOrEqual(0.65);
+    expect(WB_ONE_HORIZON.start).toBeLessThanOrEqual(0.75);
+    expect(oneHorizonHaze(0.5)).toBe(0);
+    expect(oneHorizonHaze(0.6)).toBe(0);
+    expect(oneHorizonHaze(0.8)).toBeLessThan(0.15);
+    // never a narrow strip (the reverted Phase 0 band ran 0.94 … 1.05): 10% … 90% spans well over that band
     const at = (w: number) => { let k = 0; while (oneHorizonHaze(k) < w) k += 0.001; return k; };
-    expect(at(0.9) - at(0.1)).toBeGreaterThan(0.35);
-    expect(oneHorizonHaze(0.5)).toBeLessThan(0.25);                       // the near and middle sea keep their pigment
+    expect(at(0.9) - at(0.1)).toBeGreaterThan(0.13);
+    for (let k = 0; k < 1; k += 0.01) expect(oneHorizonHaze(k + 0.01)).toBeGreaterThanOrEqual(oneHorizonHaze(k));
     expect(oneHorizonHaze(1, WB_ONE_HORIZON.atlas[1])).toBe(0);           // never across the top-down Atlas chart
     const line = "col = mix(col, uWbHorizonHaze / max(uWbExposure, 1e-3), hzK * hzK);";
     expect(OCEAN_SURFACE_WOODBLOCK).toContain(line);
@@ -476,6 +514,9 @@ describe("woodblock sea: unified night reflections (P1-14)", () => {
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("float pathK = max(goldK, moonK);");
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("if (pathK > 0.001 && dot(view, ray) > 0.0)");
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("goldC = mix(goldC, moonC * (wbReflCap / wbLuma(moonC)), moonMix);");
+    // the solar ribbon takes its own deep pigment (dawn rose-pearl … dusk gold); the PSI arc's gold twin keeps uWbGoldDeep
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("vec3 goldC = mix(uWbRibbonDeep, uWbGoldPale, paleK);");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("col = mix(col, uWbGoldDeep * mix(1.0, 0.45, uNight) / uWbExposure, psiGold * 0.7);");
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("wbRibbons(goldQ, crestPh, goldAa)");   // the derivative is taken outside the branch
     expect(OCEAN_SURFACE_WOODBLOCK.indexOf("float goldAa = fwidth(goldQ.y);")).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("if (pathK > 0.001"));
     expect(slice(OCEAN_SURFACE_WOODBLOCK, "vec3 glint = uGlintCol", "float atlasGlare")).toContain("* (1.0 - smoothstep(0.35, 0.8, uNight))");

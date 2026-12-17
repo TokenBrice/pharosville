@@ -29,7 +29,7 @@ import type { QualityTier } from "../engine/quality";
 import { abortable } from "../engine/transport";
 import { MAX_NIGHT_GLINTS } from "../lights/dyn-pool";
 import { woodblockGlobals } from "../world/shaders/woodblock";
-import { WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { DAWN_HORIZON_ROSE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
 import type { SkyShared } from "../sky/sky-system";
 import type { SHOALS_PIGMENTS } from "./shaders/surface";
@@ -125,6 +125,43 @@ export function psiArcOn(psi: { lit: boolean; score: number | null; reach: numbe
  * map is uploaded flipped (the SDF decoder flips its rows the same way).
  */
 export const FAIRWAYS_FLIP_Y = true;
+
+const smooth01 = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/**
+ * The dawn plate's weight on the light clock (woodblock-materials moodWeights().dawn with no storm or stale share:
+ * the solar ribbon already dies under a storm), mirrored here so the main-chunk ocean need not load the lazy
+ * woodblock-materials module: a low sun (under LOW_SUN_TOP 0.36) before noon, less the blue hour's share.
+ */
+export function dawnRibbonShare(s: { night: number; sunY: number; hour: number }): number {
+  const night = Math.min(1, Math.max(0, s.night));
+  const blue = smooth01(0.5, 0.8, night) * (1 - smooth01(0.86, 0.94, night));
+  return (1 - smooth01(0.1, 0.36, s.sunY)) * (1 - night) * (s.hour < 12 ? 1 : 0) * (1 - blue);
+}
+const ribbonHsl = { h: 0, s: 0, l: 0 }, roseHsl = { h: 0, s: 0, l: 0 };
+/** Pale crest of the dawn ribbon: dawn's rose-pearl (DAWN_HORIZON_ROSE, S 0.38) lifted toward paper at its own hue and S. */
+const DAWN_PALE_LIFT = 0.45;
+/**
+ * The solar reflection ribbon's deep and pale pigments for the dawn plate's weight (0: dusk's liquid gold over paperRim;
+ * 1: dawn's #d8b9a8 rose-pearl). The blend walks HSL in two legs so every in-between pigment keeps the One Warm-Hue
+ * rule (H >= 36°, or S <= 0.44): first it settles to S 0.40 at a hue held >= 36.5°, then turns to the rose's hue.
+ */
+export function solarRibbonPigments(dawn: number, deep: THREE.Color, pale: THREE.Color): void {
+  const w = Math.min(1, Math.max(0, dawn));
+  const rose = new THREE.Color(DAWN_HORIZON_ROSE).getHSL(roseHsl, THREE.SRGBColorSpace);
+  const leg = (out: THREE.Color, from: string, toL: number) => {
+    out.set(from);
+    if (w <= 0) return;
+    out.getHSL(ribbonHsl, THREE.SRGBColorSpace);
+    const a = Math.min(1, w / 0.5), b = Math.max(0, (w - 0.5) / 0.5);
+    const hA = Math.max(ribbonHsl.h, 36.5 / 360);
+    const h = hA + (rose.h - hA) * b;
+    const sat = b > 0 ? 0.4 + (rose.s - 0.4) * b : ribbonHsl.s + (Math.min(ribbonHsl.s, 0.4) - ribbonHsl.s) * a;
+    const l = ribbonHsl.l + (toL - ribbonHsl.l) * a;
+    out.setHSL(h, sat, l, THREE.SRGBColorSpace);
+  };
+  leg(deep, WOODBLOCK_TOKENS.seaDuskGold, rose.l);
+  leg(pale, WOODBLOCK_TOKENS.paperRim, rose.l + (1 - rose.l) * DAWN_PALE_LIFT);
+}
 
 /** The fairways.png texel (column, image row) the woodblock sea samples at world (x, z), for a size² map over bounds. */
 export function fairwayTexel(x: number, z: number, bounds: Bounds4, size: number): [number, number] {
@@ -648,6 +685,8 @@ export class OceanSystem implements WorldSystem {
       uWbShelfB: { value: new THREE.Color(shoals.sandbar) },
       uWbGoldDeep: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDuskGold) },
       uWbGoldPale: { value: new THREE.Color(WOODBLOCK_TOKENS.paperRim) },
+      // the solar reflection ribbon's deep pigment (dusk gold … dawn rose-pearl, updateWoodblock); the PSI arc keeps uWbGoldDeep
+      uWbRibbonDeep: { value: new THREE.Color(WOODBLOCK_TOKENS.seaDuskGold) },
       uHorizonDepr: sky?.uHorizonDepr ?? { value: 0.05 },
       uWbArch: { value: arch.arch },
       uWbArchSpan: { value: arch.span },
@@ -931,6 +970,12 @@ export class OceanSystem implements WorldSystem {
     // the engraved PSI arc follows the live reading every frame (unknown, stale, banked: off; recovered: back on)
     u.uPsiOn.value = psiArcOn(ctx.services.get("readings")?.psi);
     u.uWbRigDist.value = ctx.rig?.distance ?? 1e4;
+    // dawn's rose-pearl solar ribbon vs dusk's liquid gold, by the dawn plate's weight on the one light clock
+    const dawn = dawnRibbonShare({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+    if (dawn !== this.ribbonDawn) {
+      this.ribbonDawn = dawn;
+      solarRibbonPigments(dawn, u.uWbRibbonDeep.value as THREE.Color, u.uWbGoldPale.value as THREE.Color);
+    }
     if (this.sailReflections && this.readSails && ctx.camera) {
       // the mirrored cloth warms on the same solar dusk as the stone and the sea's gold ribbons
       const dusk = this.sailReflections.solarDusk({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
@@ -939,6 +984,7 @@ export class OceanSystem implements WorldSystem {
   }
 
   private readonly nightCream = new THREE.Color();
+  private ribbonDawn = 0;
 
   dispose(ctx: EngineContext): void {
     this.disposed = true;
