@@ -162,7 +162,8 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
       }
       // 40 s of a moving clock brings a kiss; a held clock never does
       expect(seen > 0).toBe(!reduced);
-      expect(life.toro).toEqual({ count: 0, clock: 0, releasedAtSec: [] });
+      expect(life.toro).toEqual({ count: 0, clock: 1, checked: true });
+      expect(life.toroDrift).toEqual({ count: 0, clock: 0, releasedAtSec: [] });
       sys.dispose(ctx);
     }
   });

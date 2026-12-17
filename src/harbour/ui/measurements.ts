@@ -84,7 +84,7 @@ export function tagPlacement(x: number, y: number, w: number, h: number, viewpor
   return { left, top, below };
 }
 
-const SURFACES = ".hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-guide, .hb-watch, .hb-slip, .hb-sound-menu, .hb-back-controls, .hb-mark, dialog[open]";
+const SURFACES = ".hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-guide, .hb-watch, .hb-slip, .hb-sound-popover, .hb-back-controls, .hb-mark, dialog[open]";
 
 /** Layout reads are batched on changes, never repeated in the engine's frame loop. */
 export function useOverlayRects(root: RefObject<HTMLElement | null>) {

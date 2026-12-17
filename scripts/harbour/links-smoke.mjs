@@ -25,7 +25,7 @@ export function linkSmokeUrls(origin, canary, second = "place.pharos") {
 export function clipboardStub() {
   window.__linksCopied = [];
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text) => { window.__linksCopied.push(text); } } });
-  try { localStorage.setItem("harbour.sound", "off"); localStorage.setItem("pv:intro-seen", "1"); } catch { /* optional storage */ }
+  try { localStorage.setItem("harbour.sound", "off"); localStorage.setItem("harbour.sound.v2", '{"v":2,"mode":"off","volume":9,"balance":"balanced","output":"speakers","soften":false,"musicCues":false}'); localStorage.setItem("pv:intro-seen", "1"); } catch { /* optional storage */ }
 }
 export function evaluateLinks(input) {
   if (classifyGpu(input?.provenance?.gpu) !== "hardware") return { status: "SKIP", exitCode: 78, reasons: ["No real-GPU link smoke evidence"] };

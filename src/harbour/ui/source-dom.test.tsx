@@ -38,7 +38,7 @@ vi.mock("./hooks", () => ({
   useFrame: () => {}, useFrameWrite: () => {}, touchFirst: () => false,
 }));
 vi.mock("./measurements", () => ({ useMeasurements: () => ({ invalidate: () => {} }), setStyle: () => {} }));
-vi.mock("../audio/SoundToggle", () => ({ SoundToggle: () => null }));
+vi.mock("../audio/SoundToggle", () => ({ SoundToggle: () => null, SoundMutePill: () => null }));
 
 const feeds: HarbourFeed[] = [];
 const keys = Object.keys(PHAROSVILLE_ENDPOINT_REGISTRY) as EndpointKey[];

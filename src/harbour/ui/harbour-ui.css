@@ -273,7 +273,7 @@
    focused plaque link can hand its focus to it); no paper, dot, keys, dispatch, corner, label or slip shows round it,
    and nothing takes a press or a key (App.tsx awaitingReveal). At the reveal the HUD rises with the poster's fade. */
 :root:not([data-pv-live]):has(.pv-arrival) .hb-ui > :not(.hb-mark),
-:root:not([data-pv-live]):has(.pv-arrival) .hb-mark :is(.hb-mark-state, .hb-keys, .hb-dot, .hb-dispatch) { opacity: 0; visibility: hidden; }
+:root:not([data-pv-live]):has(.pv-arrival) .hb-mark :is(.hb-mark-state, .hb-keys, .hb-dot, .hb-dispatch, .hb-sound-pill) { opacity: 0; visibility: hidden; }
 :root:not([data-pv-live]):has(.pv-arrival) .hb-mark-row { background: none; border-color: transparent; box-shadow: none; }
 :root:not([data-pv-live]):has(.pv-arrival) :is(.hb-mark-row, .hb-mark-btn) { pointer-events: none; }
 :root:has(.pv-arrival) .hb-ui > *,
@@ -367,7 +367,7 @@
 .hb-instr-btn[aria-pressed="true"] { color: var(--ink); box-shadow: inset 0 -1px 0 var(--rule); }
 .hb-instr-btn kbd { margin-left: 1px; }
 .hb-instruments .hb-sound-wrap { align-self: center; height: 30px; }
-.hb-instruments .hb-sound-wrap > .hb-sound-menu { top: auto; bottom: calc(100% + 10px); right: -4px; left: auto; }
+.hb-instruments .hb-sound-wrap > .hb-sound-popover { top: auto; bottom: calc(100% + 10px); right: -4px; left: auto; z-index: 3; }
 /* the brass altitude vernier: a ruled track, the live needle and the three notches across it, all inside the card's
    36 px column; the stops' names hang as tags to the card's left only while the dial is hovered or keyboard-focused */
 .hb-vernier { position: relative; width: 36px; height: 112px; flex: none; }
@@ -434,12 +434,12 @@
   .hb-portolan .hb-port-tick { position: static; margin-left: auto; }
   .hb-instruments-row { height: 36px; }
   .hb-instr-btn { padding: 0 6px; }
-  .hb-instr-btn kbd { display: none; }
+  .hb-instruments-row kbd { display: none; }
   .hb-vernier { height: 92px; }
 }
 @media (hover: none) { :is(.hb-keys, .hb-instruments) kbd { display: none; } }
 /* a bottom sheet or the ledger takes the corner it covers */
-@media (max-width: 899.98px) { .hb-panel ~ :is(.hb-portolan, .hb-instruments) { display: none; } }
+@media (max-width: 899.98px) { .hb-panel ~ :is(.hb-portolan, .hb-instruments) { display: none; } .hb-ui:has(> .hb-panel) .hb-sound-pill { display: inline-flex; } }
 .hb-ledger:not([hidden]) ~ .hb-portolan { display: none; }
 
 /* ------------------------------------------------------------------ hover tag */
@@ -917,7 +917,7 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
   /* the three corners' own rows (the colophon, the dispatch, the ports, the instruments and the vernier) keep WCAG 2.2's
      24 px compact targets (decision 12), so a 44 px box never spills out of a 36-38 px row or crowds the 92 px dial;
      the menus that open from them keep 44 px */
-  .hb-ui :is(.hb-mark-row, .hb-dispatch-row, .hb-portolan-rail, .hb-instruments-row, .hb-instruments-dial) :is(button, a):not(:is(.hb-sound-menu, .hb-astrolabe-pop) *) { min-height: var(--s6); min-width: var(--s6); }
+  .hb-ui :is(.hb-mark-row, .hb-dispatch-row, .hb-portolan-rail, .hb-instruments-row, .hb-instruments-dial) :is(button, a):not(:is(.hb-sound-popover, .hb-astrolabe-pop) *) { min-height: var(--s6); min-width: var(--s6); }
   .hb-keys { margin-right: 0; }
   .hb-keys button { padding: 0 9px; }
   /* a short symbol ("DAI") still makes a 44 px target: the ellipsis rule's min-width: 0 out-ranks the rule above */
@@ -968,7 +968,7 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 /* the slip, the watch and the whisper stand clear of the instruments wherever the corners could meet them */
 @media (max-width: 1279.98px) { :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(var(--instruments-clear) + env(safe-area-inset-bottom, 0px)); } }
 @media (min-width: 900px) { .hb-panel ~ :is(.hb-slip, .hb-watch, .hb-whisper) { bottom: calc(var(--instruments-clear) + env(safe-area-inset-bottom, 0px)); } }
-@media (max-width: 1099.98px) { .hb-ledger:not([hidden]) ~ .hb-instruments { display: none; } }
+@media (max-width: 1099.98px) { .hb-ledger:not([hidden]) ~ .hb-instruments { display: none; } .hb-ui:has(> .hb-ledger:not([hidden])) .hb-sound-pill { display: inline-flex; } }
 @media (forced-colors: active) {
   .hb-ui :focus-visible { outline: 2px solid Highlight; }
   .hb-ui :is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"]) { outline: 2px solid Highlight; outline-offset: -2px; }

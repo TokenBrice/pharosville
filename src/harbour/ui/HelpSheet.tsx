@@ -31,7 +31,7 @@ export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
       <p>Explore at your pace.</p>
       <div className="hb-help-actions">{button("search", Search)}{button("ledger", BookOpen)}{button("home", House)}{button("reading", CircleHelp)}<WatchStartButton onStart={onClose} /></div>
       <details><summary>Explore further</summary>
-        <div className="hb-help-actions">{button("postcard", Camera)}{button("previous")}{button("next")}
+        <div className="hb-help-actions">{button("postcard", Camera)}{button("sound")}{button("previous")}{button("next")}
           {selected?.kind === "boat" && button("follow")}</div>
         <details><summary>View controls</summary><div className="hb-help-actions">
           {isArchipelago(store.ctx) && (["waterline", "passage", "atlas", "orbitLeft", "orbitRight"] as const).map((id) => button(id))}

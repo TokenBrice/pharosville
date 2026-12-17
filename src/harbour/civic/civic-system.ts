@@ -59,6 +59,8 @@ export interface CivicService {
   readonly mintRate: number;
   /** The Burn's activity 0..1 (the audio layer's furnace; 0 while banked / stale). */
   readonly burnRate: number;
+  /** The displayed work levels (workLevels(flows)): the audio layer reads the same numbers the scene draws. */
+  readonly levels?: { readonly mint: number; readonly burn: number };
   readonly shipyard: ReadonlyArray<{ id: string; symbol: string; name: string; phase: string | null; expectedLaunchDate: string | null; milestones: PrelaunchMilestone[]; slot: string | null; stage: HullStage; launched: boolean }>;
   /** The UI's yard book (ui/yard.ts reads coins + hullPosition); absent until the deferred shipyard finishes building. */
   readonly yard: { coins: unknown[]; hullPosition(id: string): readonly [number, number, number] | null } | undefined;
@@ -121,6 +123,7 @@ export class CivicSystem implements WorldSystem {
   private staffGrounded = false;
   private motion: MotionService | null = null;
   private flows: CivicFlows = civicFlows(null);
+  private flowLevels: { mint: number; burn: number } = workLevels(this.flows);
   private model: HarbourModel | null = null;
   private readingsVersion = -1;
   private version = 0;
@@ -158,6 +161,7 @@ export class CivicSystem implements WorldSystem {
       get banked() { return sys.flows.banked; },
       get mintRate() { return sys.flows.mint.activity; },
       get burnRate() { return sys.flows.burn.activity; },
+      get levels() { return sys.flowLevels; },
       get shipyard() { return sys.shipyardRows(); },
       get yard() { return sys.yardBook(); },
       get pickables() { return sys.pickables; },
@@ -365,6 +369,7 @@ export class CivicSystem implements WorldSystem {
       let c = civicFlows(f ? { ...f, available: f.available && this.model?.truth.mintBurn.state === "current", stale: f.stale || (readings?.flows.stale ?? false) } : null);
       if (this.dev) c = applyFlowOverrides(c, this.q);
       this.flows = c;
+      this.flowLevels = workLevels(c);
       if (fresh && this.yard && this.model) {
         this.yard.setLaunched(launchedIds(this.book, this.model.boats));
         this.buildPickables();
@@ -375,7 +380,7 @@ export class CivicSystem implements WorldSystem {
 
     const life = ctx.services.get("life");
     const windTo = life?.windTo ?? [0.84, -0.54], wind = life?.wind ?? 0.35;
-    const levels = workLevels(this.flows);
+    const levels = this.flowLevels;
     const banked = this.flows.banked;
     const renderDpr = ctx.services.get("quality")?.dpr ?? ctx.renderer.getPixelRatio();
     const resY = u.uResolution?.value?.y ?? 0;

@@ -17,7 +17,7 @@
  * The hull is identity (decorative); the D9 size ladder holds (USDT 32 m > USDC 28.5 m > kit flagship 26 m >
  * 8 large Titans 21–22 m > kit large 18 m > medium 13 m). Each GLB is built at drawn size so the fleet draws a titan
  * at scale 1 (its manifest loa_m). Titans keep their own paint (no per-coin livery) and never strike their rig far away.
- * (D-5: audio/feed.ts keeps the conch bound to the original four Titans through its own CONCH_TITANS constant.)
+ * (D-5: audio/feed.ts lets all ten live Titans sound the conch under a 180 s cap when stale fog <= 0.35.)
  */
 export const TITANS: Readonly<Record<string, string>> = {
   "usdt-tether": "titan_usdt",

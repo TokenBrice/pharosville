@@ -25,8 +25,10 @@ import { isAwaitingReveal } from "../engine/input";
 /** Arrow keys pan. (No WASD: W is the opt-in watch, D-5, and half a WASD set would only confuse.) */
 const PAN_KEYS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
-const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
-const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], .hb-panel, .hb-ledger, .hb-search, .hb-help');
+/** Text fields swallow every key; range/checkbox/radio inputs let the single-key M sound shortcut through. */
+const typing = (t: EventTarget | null, key = "") => t instanceof HTMLElement && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName)
+  || (t.tagName === "INPUT" && !(/^(?:range|checkbox|radio)$/.test((t as HTMLInputElement).type) && (key === "m" || key === "M"))));
+const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], [role="dialog"], [role="radiogroup"], .hb-sound-wrap, .hb-panel, .hb-ledger, .hb-search, .hb-help');
 /**
  * The overlay. `onLightPreview` receives the Sun–Moon Astrolabe's decorative hour (null = the live clock); without it
  * the astrolabe pins the engine's decorative clock itself (NauticalInstruments.applyLightPreview).
@@ -140,8 +142,8 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
         e.preventDefault();
         return;
       }
-      if (s.shipChoices?.length || typing(e.target)) return;
-      if ((PAN_KEYS[e.key] || e.key === "Home") && ownsNavigation(e.target)) return;
+      if (s.shipChoices?.length || typing(e.target, e.key)) return;
+      if ((PAN_KEYS[e.key] || e.key === "Home" || e.key === "End") && ownsNavigation(e.target)) return;
       if (e.key.length === 1 && !shortcuts) return;
       if (PAN_KEYS[e.key]) {
         e.preventDefault();

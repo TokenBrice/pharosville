@@ -1,7 +1,18 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EngineContext } from "../engine/types";
+import { TITANS } from "../fleet/titans";
 import { anniversaryToday } from "../model/anniversary";
-import { attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, frontThunderDue, momentCue, passAllowed, weatherInputs } from "./feed";
+import {
+  attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, deepAttentionFor,
+  frontThunderDue, momentCue, passAllowed, STALE_FOG, weatherInputs,
+} from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
+import {
+  CLOSE_AFTER_MS, getSoundController, initialLastOn, musicStateOf, SOUND_STORAGE_KEY, TRIM_AFTER_MS,
+  type SoundController, type SoundMode, type SoundSnapshot,
+} from "./controller";
+import { directorInput } from "./music";
 
 describe("harbour sound: weather and season inputs", () => {
   it("absent services read as fair weather with no season colour", () => {
@@ -22,6 +33,44 @@ describe("harbour sound: weather and season inputs", () => {
       { weights: [0, 0, 0.2, 0.8], snowCover: 0.9 }, 0.3, 0,
     );
     expect(i).toMatchObject({ rain: 0, snow: 0.62, wind: 0.8, wet: 0.7, autumn: 0.2, winter: 0.8, snowCover: 0.9 });
+  });
+
+  it("prefers the eased gusting windNow, and exposes dewsKnown, recovery and the precipitation gate", () => {
+    const i = weatherInputs(
+      { state: { level: 1.2, wind: 0.2, windNow: 0.77, recovery: { fromBand: "WARNING", atSec: 100 } }, recoveryLine: "Recovered from Warning just now", precip: { rain: 0.15, snow: 0 } },
+      undefined, 0.3, 0,
+    );
+    expect(i).toMatchObject({ wind: 0.77, dewsKnown: true, recovery: true });
+    expect(i.precipGate).toBeCloseTo(0.5, 6);
+    expect(weatherInputs({ state: { level: null, wind: 0.4, recovery: null } }, undefined, 0.3, 0))
+      .toMatchObject({ wind: 0.4, dewsKnown: false, recovery: false, precipGate: 0 });
+    expect(weatherInputs({ state: { level: null }, band: "ALERT" }, undefined, 0.3, 0).dewsKnown).toBe(true);
+    // the gate follows rain + 0.6 * snow through smoothstep(x, 0.05, 0.25)
+    expect(weatherInputs({ precip: { rain: 0.05, snow: 0 } }, undefined, 0.3, 0).precipGate).toBe(0);
+    expect(weatherInputs({ precip: { rain: 0.25, snow: 0 } }, undefined, 0.3, 0).precipGate).toBe(1);
+    expect(weatherInputs({ precip: { rain: 0.15, snow: 0 } }, undefined, 0.3, 0).precipGate).toBeCloseTo(0.5, 6);
+    expect(weatherInputs({ precip: { rain: 0, snow: 1 } }, undefined, 0.3, 0).precipGate).toBe(1);
+    expect(weatherInputs({ precip: { rain: 0.15, snow: 0.5 } }, undefined, 0.3, 0).precipGate)
+      .toBeGreaterThan(weatherInputs({ precip: { rain: 0.15, snow: 0 } }, undefined, 0.3, 0).precipGate!);
+  });
+
+  it("recovery follows the live 210 s recoveryLine, clearing on expiry or when a new storm rises", () => {
+    const line = "Recovered from Warning just now";
+    expect(weatherInputs({ state: { level: 1.5 }, recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(true);
+    expect(weatherInputs({ state: { level: null }, recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(true);
+    // a new storm (level > 1.5) silences the recovery tone even if the line has not expired yet
+    expect(weatherInputs({ state: { level: 1.6 }, recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(false);
+    expect(weatherInputs({
+      state: { level: 2, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: line,
+    }, undefined, 0.3, 0).recovery).toBe(false);
+    // expired window (recoveryLine null) clears recovery even while state.recovery still lingers
+    expect(weatherInputs({
+      state: { level: 0, recovery: { fromBand: "WARNING", atSec: 10 } }, recoveryLine: null,
+    }, undefined, 0.3, 0).recovery).toBe(false);
+    expect(weatherInputs({ state: { level: 0 } }, undefined, 0.3, 0).recovery).toBe(false);
+    // band-only levels obey the same <= 1.5 rule
+    expect(weatherInputs({ state: { level: null }, band: "WATCH", recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(true);
+    expect(weatherInputs({ state: { level: null }, band: "ALERT", recoveryLine: line }, undefined, 0.3, 0).recovery).toBe(false);
   });
 });
 
@@ -52,6 +101,15 @@ describe("harbour sound: the ten-minute settle", () => {
     expect(attentionFor(3600)).toBe(0);
   });
 
+  it("deep attention holds for ten idle minutes, then eases to zero over the next ten", () => {
+    expect(deepAttentionFor(0)).toBe(1);
+    expect(deepAttentionFor(599)).toBe(1);
+    expect(deepAttentionFor(600)).toBe(1);
+    expect(deepAttentionFor(900)).toBeCloseTo(0.5);
+    expect(deepAttentionFor(1200)).toBe(0);
+    expect(deepAttentionFor(3600)).toBe(0);
+  });
+
   it("settled: 3 dB down and ~30 % sparser; the breathing never exceeds ±1.5 dB", () => {
     let lo = Infinity, hi = -Infinity;
     for (let t = 0; t < 3600; t += 1.3) { const d = settleDb(1, t, 0.7); lo = Math.min(lo, d); hi = Math.max(hi, d); }
@@ -61,6 +119,18 @@ describe("harbour sound: the ten-minute settle", () => {
     for (const t of [0, 77, 400]) expect(settleDb(0, t, 0.7) - settleDb(1, t, 0.7)).toBeCloseTo(-3);
     expect(settleRate(1)).toBe(1);
     expect(settleRate(0)).toBeCloseTo(0.7);
+  });
+
+  it("two-tier settle: the second −3 dB at 10–20 min stacks to −6 dB, and defaults to the old 3 dB tier", () => {
+    for (const t of [0, 77, 400]) {
+      expect(settleDb(1, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
+      expect(settleDb(0, t, 0.7, 1) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-3);
+      expect(settleDb(0, t, 0.7, 0) - settleDb(1, t, 0.7, 1)).toBeCloseTo(-6);
+      expect(settleDb(1, t, 0.7)).toBe(settleDb(1, t, 0.7, 1));
+      // 3–4 min: attention 0, deep 1 → −3 dB; 10–20+ min: both 0 → −6 dB
+      expect(settleDb(0, t, 0.7, 1)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 3);
+      expect(settleDb(0, t, 0.7, 0)).toBeCloseTo(settleDb(1, t, 0.7, 1) - 6);
+    }
   });
 });
 
@@ -80,6 +150,16 @@ describe("harbour sound: the Burn's furnace", () => {
     expect(burnRateOf({ banked: false })).toBe(0);
     expect(burnRateOf(undefined)).toBe(0);
     expect(burnRateOf({ burnRate: Number.NaN })).toBe(0);
+  });
+
+  it("reads displayed levels and gates on the exposed plot map", () => {
+    expect(burnRateOf({ burnRate: 0.2, levels: { mint: 0.4, burn: 0.8 }, banked: false })).toBeCloseTo(0.8);
+    expect(burnRateOf({ burnRate: 0.2, levels: { mint: 0.4, burn: 0.8 }, banked: true })).toBe(0);
+    const plots = (...kinds: string[]) => new Map(kinds.map((kind) => [kind, { kind }]));
+    expect(burnRateOf({ burnRate: 0.8, banked: false, plots: plots("burn") })).toBeCloseTo(0.8);
+    expect(burnRateOf({ levels: { mint: 0.4, burn: 0.8 }, banked: false, plots: plots("burn") })).toBeCloseTo(0.8);
+    expect(burnRateOf({ burnRate: 0.8, banked: false, plots: plots("mint") })).toBe(0);
+    expect(burnRateOf({ burnRate: 0.8, banked: false, plots: plots() })).toBe(0);
   });
 });
 
@@ -179,13 +259,16 @@ describe("harbour sound: event cues", () => {
     expect(momentCue("death")).toBe("cove-bell");
     for (const k of ["depeg", "recovery", "psi-band", "dews-band", "flow-hour", "hull-class", "grade"]) expect(momentCue(k)).toBeNull();
   });
-  it("the conch: only the four original titans (D-5), at most one per three minutes, never over a staged moment", () => {
-    expect(conchDue("usdt-tether", 1000, -Infinity, false)).toBe(true);
-    expect(conchDue("usds-sky", 1000, -Infinity, false)).toBe(true);
-    expect(conchDue("usde-ethena", 1000, -Infinity, false)).toBe(true);
-    for (const id of ["dai-makerdao", "rlusd-ripple", "usd1-world-liberty-financial", "xaut-tether", "usdg-paxos", "pyusd-paypal"]) {
-      expect(conchDue(id, 1000, -Infinity, false)).toBe(false);
+  it("the conch: all ten live titans (D-5), at most one per three minutes, never over a staged moment or stale fog", () => {
+    const live = Object.keys(TITANS);
+    expect(live).toHaveLength(10);
+    for (const id of live) {
+      expect(conchDue(id, 1000, -Infinity, false, 0)).toBe(true);
+      // zero overlap with the stale veil and its foghorn (both at fog ≥ STALE_FOG)
+      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG - 1e-6)).toBe(true);
+      expect(conchDue(id, 1000, -Infinity, false, STALE_FOG)).toBe(false);
     }
+    expect(conchDue("not-a-titan", 1000, -Infinity, false)).toBe(false);
     expect(conchDue("usdc-circle", 1000, 1000 - CONCH_GAP_SEC + 1, false)).toBe(false);
     expect(conchDue("usdc-circle", 1000, 1000 - CONCH_GAP_SEC, false)).toBe(true);
     expect(conchDue("usde-ethena", 1000, -Infinity, true)).toBe(false);
@@ -201,5 +284,334 @@ describe("harbour sound: passing hulls", () => {
     const r2 = [0, 1];
     expect(passAllowed(r2, 9.9)).toBe(false);
     expect(passAllowed(r2, 10)).toBe(true);
+  });
+});
+
+describe("harbour music: what the controller tells the director", () => {
+  it("maps the feed's hour, seasons, weather and data truth onto the director's inputs", () => {
+    const m = musicStateOf({
+      hour: 18.5, night: 0.4, spring: 0.1, summer: 0.2, autumn: 0.7, winter: 0, storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1,
+      attention: 0.5, deepAttention: 0.6, garden: 0.4, gardenPan: -0.2, dewsKnown: true, psiLit: true, pegCurrent: true,
+      seaAvailable: true, stale: false, nextBeamAt: 42.5, calmPsi: true, reduced: true,
+    });
+    expect(m).toEqual({
+      hour: 18.5, night: 0.4, seasons: [0.1, 0.2, 0.7, 0], storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1, attention: 0.5,
+      deepAttention: 0.6, garden: 0.4, gardenPan: -0.2,
+      dewsKnown: true, psiLit: true, seaAvailable: true, stale: false, nextBeamAt: 42.5, calmPsi: true, reduced: true,
+    });
+    expect(directorInput(m)).toMatchObject({
+      hour: 18.5, seasons: [0.1, 0.2, 0.7, 0], stale: false, seaAvailable: true, nextBeamAt: 42.5, calmPsi: true,
+      garden: 0.4, gardenPan: -0.2,
+    });
+  });
+
+  it("forwards TRUE staleness only: fog alone or a peg reading not yet current is not a stale veil", () => {
+    // the feed decides staleness (fog ≥ 0.35 or stale truth); the controller no longer re-derives it from fog or peg
+    expect(musicStateOf({ stale: true }).stale).toBe(true);
+    expect(musicStateOf({ fog: 0.35, pegCurrent: true }).stale).toBe(false);
+    expect(musicStateOf({ fog: 0, pegCurrent: false }).stale).toBe(false);
+    expect(musicStateOf({}).stale).toBe(false);
+    // …but missing readings still shelter the music (as "awaiting readings"), and a beam is never invented
+    expect(musicStateOf({})).toMatchObject({ dewsKnown: false, psiLit: false, seaAvailable: false, nextBeamAt: null, calmPsi: false });
+    expect(musicStateOf({})).toMatchObject({ garden: 0, gardenPan: 0, deepAttention: 1 });
+    expect(musicStateOf({ dewsKnown: true, psiLit: true, seaAvailable: false }).seaAvailable).toBe(false);
+  });
+
+  it("the speaker's one click opens the music, except for an active ambience-only visitor", () => {
+    expect(initialLastOn("off")).toBe("harbour-music");
+    expect(initialLastOn("harbour-music")).toBe("harbour-music");
+    expect(initialLastOn("music")).toBe("music");
+    expect(initialLastOn("ambience")).toBe("ambience");
+  });
+});
+
+describe("harbour sound: the controller's Phase 3 routing (injected fakes)", () => {
+  type Internals = {
+    amb: unknown; music: unknown; ac: unknown; mode: string; snapshot: { mode: string; status: string };
+    wireRitualHooks(): void; forwardRecovery(): void;
+  };
+  const made: SoundController[] = [];
+  afterEach(() => { for (const c of made.splice(0)) c.dispose(); vi.useRealTimers(); });
+  function rig() {
+    const ctl = getSoundController({ services: new Map() } as unknown as EngineContext);
+    made.push(ctl);
+    const cue = { bus: "cue" };
+    const amb = {
+      ac: { currentTime: 3 }, cueIn: () => cue, onAnniversary: null as unknown, onBonsho: null as unknown, onLampNote: null as unknown,
+      onCivicRipple: null as unknown, oneThird: vi.fn(), pause: vi.fn(), resume: vi.fn(), fadeOut: vi.fn(), trim: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    };
+    const music = {
+      triggerRin: vi.fn(() => ({})), triggerBonsho: vi.fn(() => ({})), triggerOneThird: vi.fn(() => ({})),
+      dispose: vi.fn(async () => {}), pause: vi.fn(), resume: vi.fn(), clock: { scale: [0, 2, 5, 7, 9] },
+    };
+    const ac = { state: "running", suspend: vi.fn(async () => {}), resume: vi.fn(async () => {}), close: vi.fn(async () => {}), removeEventListener: vi.fn() };
+    const c = ctl as unknown as Internals;
+    c.amb = amb; c.music = music; c.ac = ac;
+    return { ctl, c, amb, music, ac, cue };
+  }
+
+  it("the anniversary sounds BOTH the struck rin and its flageolet 0.6 s later, and the bonshō, dry on the cue bus", () => {
+    const { c, amb, music, cue } = rig();
+    c.wireRitualHooks();
+    const handle = (amb.onAnniversary as (l: number, p: number, t: number) => unknown)(0.8, 0.2, 10);
+    expect(handle).toBeTruthy();
+    expect(music.triggerRin.mock.calls).toEqual([
+      [10, undefined, 0.2, 0.8, false, cue],
+      [10.6, undefined, 0.2, expect.closeTo(0.28, 9), true, cue],
+    ]);
+    expect((amb.onBonsho as (l: number, p: number, t: number) => unknown)(0.7, -0.1, 4)).toBeTruthy();
+    expect(music.triggerBonsho).toHaveBeenCalledWith(4, -0.1, 0.7, cue);
+  });
+
+  it("a recovery One Third sounds only while the sound is playing (a recovery missed while paused never replays)", () => {
+    const { c, amb, music, cue } = rig();
+    c.snapshot = { mode: "music", status: "paused" };
+    c.forwardRecovery();
+    expect(music.triggerOneThird).not.toHaveBeenCalled();
+    expect(amb.oneThird).not.toHaveBeenCalled();
+    c.snapshot = { mode: "music", status: "playing" };
+    c.forwardRecovery();
+    expect(music.triggerOneThird).toHaveBeenCalledWith(3, cue);
+  });
+
+  it("stop() while the music is chosen still releases the music and its ritual hooks, then trims and closes", () => {
+    vi.useFakeTimers();
+    const { ctl, c, amb, music, ac } = rig();
+    c.mode = "music";
+    c.wireRitualHooks();
+    expect(amb.onAnniversary).toBeTruthy();
+    ctl.stop();
+    expect(music.dispose).toHaveBeenCalledOnce();
+    expect(c.music).toBeNull();
+    expect([amb.onAnniversary, amb.onBonsho, amb.onLampNote, amb.onCivicRipple]).toEqual([null, null, null, null]);
+    expect(ctl.playing).toBe(false);
+    vi.advanceTimersByTime(TRIM_AFTER_MS);
+    expect(amb.trim).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(CLOSE_AFTER_MS);
+    expect(ac.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("harbour sound: v2 storage, four modes and emergency guards", () => {
+  const made: SoundController[] = [];
+  const mk = () => { const c = getSoundController({ services: new Map() } as unknown as EngineContext); made.push(c); return c; };
+  afterEach(() => { for (const c of made.splice(0)) c.dispose(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it("defaults a fresh visitor to off with the harbour and music ready and full default preferences", () => {
+    const ctl = mk();
+    expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    expect(initialLastOn(ctl.mode)).toBe("harbour-music");
+  });
+
+  it.each([
+    ["on", "on", "harbour-music"],
+    ["on", "off", "ambience"],
+    ["on", null, "ambience"],
+    ["off", "on", "off"],
+    ["off", "off", "off"],
+    [null, null, "off"],
+  ] as const)("migrates legacy harbour.sound=%s / harbour.music=%s to %s losslessly", (sound, music, expected) => {
+    if (sound) localStorage.setItem("harbour.sound", sound);
+    if (music) localStorage.setItem("harbour.music", music);
+    const ctl = mk();
+    expect(ctl.mode).toBe(expected);
+    expect(ctl.snapshot).toMatchObject({ mode: expected, volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+  });
+
+  it("parses, clamps and validates harbour.sound.v2, falling back to defaults on malformed JSON", () => {
+    localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify({ v: 2, mode: "music", volume: 99, balance: "sea", output: "mono", soften: true, musicCues: true }));
+    let ctl = mk();
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "paused", volume: 10, balance: "sea", output: "mono", soften: true, musicCues: true });
+    localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify({ v: 2, mode: "bogus", volume: -4.7, balance: "left", output: "tv", soften: "yes", musicCues: 0 }));
+    ctl = mk();
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 0, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    localStorage.setItem(SOUND_STORAGE_KEY, "{not json");
+    localStorage.setItem("harbour.sound", "on");
+    ctl = mk();
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+  });
+
+  it("persists every setting to v2, notifies subscribers and keeps legacy keys in sync", () => {
+    const ctl = mk(), changed = vi.fn();
+    ctl.subscribe(changed);
+    ctl.setMode("music");
+    ctl.setVolume(4); ctl.setBalance("sea"); ctl.setOutput("headphones"); ctl.setSoften(true); ctl.setMusicCues(true);
+    expect(changed).toHaveBeenCalledTimes(6);
+    expect(JSON.parse(localStorage.getItem(SOUND_STORAGE_KEY)!)).toEqual({
+      v: 2, mode: "music", volume: 4, balance: "sea", output: "headphones", soften: true, musicCues: true,
+    });
+    expect(ctl.snapshot).toMatchObject({ volume: 4, balance: "sea", output: "headphones", soften: true, musicCues: true });
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["on", "on"]);
+    ctl.setMode("ambience");
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["on", "off"]);
+    ctl.setMode("harbour-music");
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["on", "on"]);
+    ctl.setMode("off");
+    expect([localStorage.getItem("harbour.sound"), localStorage.getItem("harbour.music")]).toEqual(["off", "off"]);
+  });
+
+  type Rig = {
+    amb: Record<string, unknown> | null; music: unknown; ac: unknown; mode: SoundMode; snapshot: SoundSnapshot;
+    prefs: unknown; musicLoading: boolean; musicFailed: boolean; failed: boolean; stopped: boolean; feeder: unknown;
+    tune(): void;
+  };
+  function modeRig() {
+    vi.useFakeTimers();
+    const ctl = mk();
+    const amb = {
+      ac: { currentTime: 1 }, cueIn: () => ({}), onAnniversary: null, onBonsho: null, onLampNote: null, onCivicRipple: null,
+      setVolumeStep: vi.fn(), setBalance: vi.fn(), setOutputMode: vi.fn(), setSoftenSudden: vi.fn(), setModeGates: vi.fn(),
+      fadeIn: vi.fn(), fadeOut: vi.fn(), pause: vi.fn(), resume: vi.fn(), trim: vi.fn(), dispose: vi.fn(async () => {}),
+      cue: vi.fn(), panelCue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(), musicIn: () => ({}), setPhraseActive: vi.fn(),
+      engine: { voices: {} },
+    };
+    const music = {
+      dispose: vi.fn(async () => {}), pause: vi.fn(), resume: vi.fn(), clock: { scale: [0, 2, 5, 7, 9] }, finalRel: 0,
+      triggerRin: vi.fn(() => ({})), triggerBonsho: vi.fn(() => ({})), triggerOneThird: vi.fn(() => ({})), triggerLampNote: vi.fn(),
+      triggerCivicRipple: vi.fn(), set: vi.fn(),
+    };
+    const ac = {
+      state: "running", currentTime: 1, resume: vi.fn(async () => {}), suspend: vi.fn(async () => {}),
+      close: vi.fn(async () => {}), removeEventListener: vi.fn(), addEventListener: vi.fn(),
+    };
+    const c = ctl as unknown as Rig;
+    c.amb = amb; c.ac = ac; c.musicLoading = true;
+    return { ctl, c, amb, music, ac };
+  }
+
+  it("applies stored preferences and each mode's gate plan to the loaded ambience", () => {
+    const { ctl, c, amb, music } = modeRig();
+    ctl.setMode("harbour-music");
+    expect(amb.setVolumeStep).toHaveBeenLastCalledWith(9);
+    expect(amb.setBalance).toHaveBeenLastCalledWith("balanced");
+    expect(amb.setOutputMode).toHaveBeenLastCalledWith("speakers");
+    expect(amb.setSoftenSudden).toHaveBeenLastCalledWith(false);
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: true, music: true, cue: true });
+    ctl.setMusicCues(true);
+    ctl.setMode("music");
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: true });
+    ctl.setMusicCues(false);
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: false });
+    ctl.setVolume(3); ctl.setBalance("sea"); ctl.setOutput("mono"); ctl.setSoften(true);
+    expect(amb.setVolumeStep).toHaveBeenLastCalledWith(3);
+    expect(amb.setBalance).toHaveBeenLastCalledWith("sea");
+    expect(amb.setOutputMode).toHaveBeenLastCalledWith("mono");
+    expect(amb.setSoftenSudden).toHaveBeenLastCalledWith(true);
+    c.music = music;
+    ctl.setMode("ambience");
+    expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: true, music: false, cue: true });
+    expect(music.dispose).toHaveBeenCalledOnce();
+    expect(c.music).toBeNull();
+  });
+
+  it("emergency-mutes while playing even when only the music failed", async () => {
+    // the music's lazy chunk fails to load: the controller's own catch raises musicFailed
+    vi.doMock("./music", () => { throw new Error("music chunk failed"); });
+    try {
+      const { ctl, c } = modeRig();
+      c.musicLoading = false;
+      ctl.setMode("music");
+      await vi.dynamicImportSettled();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      expect(c.musicFailed).toBe(true);
+      expect(ctl.snapshot).toMatchObject({ mode: "music", status: "playing", musicFailed: true });
+      await emergencyMute(ctl);
+    } finally {
+      vi.doUnmock("./music");
+    }
+  });
+  async function emergencyMute(ctl: SoundController) {
+    const setMode = vi.spyOn(ctl, "setMode"), retry = vi.spyOn(ctl, "retry");
+    ctl.toggle();
+    expect(setMode).toHaveBeenCalledExactlyOnceWith("off");
+    expect(retry).not.toHaveBeenCalled();
+    expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot.status).toBe("off");
+  }
+
+  it("setMode('off') works even when the status is unavailable or paused", () => {
+    const { ctl, c } = modeRig();
+    ctl.setMode("ambience");
+    c.snapshot = { ...ctl.snapshot, status: "paused" };
+    ctl.setMode("off");
+    expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot.status).toBe("off");
+    const broken = mk();
+    broken.setMode("music");
+    expect(broken.snapshot.status).toBe("unavailable");
+    broken.setMode("off");
+    expect(broken.mode).toBe("off");
+    expect(broken.snapshot.status).toBe("off");
+  });
+
+  it("arm() ignores the arrival reveal and the m / M / Escape / Tab keys", () => {
+    localStorage.setItem("harbour.sound", "on");
+    const ctl = mk(), retry = vi.spyOn(ctl, "retry").mockImplementation(() => {});
+    const arrival = document.createElement("div");
+    arrival.className = "pv-arrival";
+    document.body.append(arrival);
+    document.documentElement.removeAttribute("data-pv-live");
+    window.dispatchEvent(new Event("pointerdown"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(retry).not.toHaveBeenCalled();
+    arrival.remove();
+    document.documentElement.setAttribute("data-pv-live", "");
+    for (const key of ["m", "M", "Escape", "Tab"]) window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    expect(retry).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(retry).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event("pointerdown"));
+    expect(retry).toHaveBeenCalledTimes(2);
+  });
+  describe("arm() leaves the explicit sound controls to their own handlers", () => {
+    const armed = () => {
+      localStorage.setItem("harbour.sound", "on");
+      document.documentElement.setAttribute("data-pv-live", "");
+      const ctl = mk(), retry = vi.spyOn(ctl, "retry").mockImplementation(() => {});
+      return { ctl, retry };
+    };
+    const fire = (target: EventTarget, type: string) => {
+      const ev = type === "keydown" ? new KeyboardEvent(type, { key: "Enter", bubbles: true })
+        : type === "click" ? new MouseEvent(type, { bubbles: true }) : new Event(type, { bubbles: true });
+      target.dispatchEvent(ev);
+    };
+    afterEach(() => { document.body.replaceChildren(); });
+
+    it.each([".hb-sound-wrap", ".hb-sound-pill"])("ignores every armed event inside %s, nested SVG and text included", (sel) => {
+      const { retry } = armed();
+      const wrap = document.createElement("div");
+      wrap.className = sel.slice(1);
+      const button = document.createElement("button");
+      button.textContent = "Sound";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      svg.append(path); button.append(svg); wrap.append(button); document.body.append(wrap);
+      for (const target of [wrap, button, svg, path, button.firstChild!]) {
+        for (const type of ["pointerdown", "pointerup", "click", "keydown"]) fire(target, type);
+      }
+      expect(retry).not.toHaveBeenCalled();
+      // the rest of the page still arms the sound
+      const outside = document.createElement("div");
+      document.body.append(outside);
+      fire(outside, "click");
+      expect(retry).toHaveBeenCalledOnce();
+    });
+
+    it("a press started on the controls and released outside does not retry; the next outside press does", () => {
+      const { retry } = armed();
+      const wrap = document.createElement("div");
+      wrap.className = "hb-sound-wrap";
+      const outside = document.createElement("div");
+      document.body.append(wrap, outside);
+      fire(wrap, "pointerdown");
+      fire(outside, "pointerup");
+      expect(retry).not.toHaveBeenCalled();
+      fire(outside, "pointerdown");
+      expect(retry).toHaveBeenCalledOnce();
+      fire(outside, "pointerup");
+      expect(retry).toHaveBeenCalledTimes(2);
+    });
   });
 });
