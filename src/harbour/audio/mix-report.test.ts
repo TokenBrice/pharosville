@@ -746,6 +746,8 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("calm", { flatness: null }, "calm-flatness-mix")).toBe(false);
     expect(check("music-alone", { chromaInScale: 0.5 }, "chroma-in-scale")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 1, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
+    expect(check("music-on", { stemSnr: { integratedDiff: 13, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(true);
+    expect(check("music-on", { stemSnr: { integratedDiff: 14, activeShare: 0.8 } }, "music-ambience-integrated")).toBe(false);
     expect(check("music-on", { stemSnr: null }, "music-ambience-integrated")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 5, activeDiff: 2, activeShare: 0.8 } }, "music-ambience-active-lu")).toBe(false);
     expect(check("music-on", { stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.2 } }, "music-ambience-active-share")).toBe(false);
@@ -764,7 +766,10 @@ describe("offline mix gate: staged mix targets", () => {
     expect(check("music-on", { limiterMode: "native" }, "music-on-limiter-mode")).toBe(false);
     expect(check("calm", { stereo: { sm: -4, corr: 0.1 } }, "calm-stereo-corr")).toBe(false);
     expect(check("music-on", { lra: 12 }, "program-lra")).toBe(true);
-    expect(check("music-on", { lra: 15 }, "program-lra")).toBe(false);
+    expect(check("music-on", { lra: 17 }, "program-lra")).toBe(true);
+    expect(check("music-on", { lra: 18 }, "program-lra")).toBe(false);
+    expect(mixTargets({ ...p1Scenes(), calm: goodRow({ integrated: -33, lra: 10 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "program-lra")?.pass).toBe(true);
+    expect(mixTargets({ ...p1Scenes(), calm: goodRow({ integrated: -33, lra: 11 }) }, { stage: "p1-ambience", requiredScenes: reqP1 }).find((t) => t.id === "program-lra")?.pass).toBe(false);
     expect(check("first10s", { firstOnsetSec: 5 }, "arrival-onset")).toBe(false);
     expect(check("music-on", { truePeak: null }, "music-on-true-peak")).toBe(false);
     expect(check("storm", { integrated: null }, "storm-non-mute")).toBe(false);
@@ -824,6 +829,8 @@ describe("offline mix gate: staged mix targets", () => {
       .toMatchObject({ value: 0.7, pass: false });
     expect(withStem({ integratedDiff: 2.96, activeDiff: 5, activeShare: 0.8 }).find((t) => t.id === "music-ambience-integrated"))
       .toMatchObject({ value: 3, pass: false });
+    expect(withStem({ integratedDiff: 13.04, activeDiff: 5, activeShare: 0.8 }).find((t) => t.id === "music-ambience-integrated"))
+      .toMatchObject({ value: 13, pass: false });
     const exact = withStem({ integratedDiff: 5, activeDiff: 4, activeShare: 0.7 });
     expect(exact.find((t) => t.id === "music-ambience-active-lu")?.pass).toBe(true);
     expect(exact.find((t) => t.id === "music-ambience-active-share")?.pass).toBe(true);

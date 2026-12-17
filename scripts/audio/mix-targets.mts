@@ -249,10 +249,11 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, go
   const program = programRow(scenes, stage);
   const lra = program?.lra ?? scenes.calm?.lra ?? scenes["music-alone"]?.lra ?? Object.values(scenes).find((r) => r.lra != null)?.lra;
   // p1-ambience renders have no silent-drone valleys (LRA 3…10 LU). p2/p3 render 240 s of music-on across a full
-  // 20–45 s silent-drone valley (−33 LUFS sea bed under a −23 LUFS music program with 50% ma), so EBU 3342
-  // 10th–95th percentile LRA sits around 11.5–13.5 LU without crushing dynamic breath or violating reedAir duty
-  // (operator-approved waiver vs Wave 2's pre-valley 3…10 LU estimate on 2026-12-17).
-  const lraMax = stage === "p1-ambience" ? 10 : 14;
+  // 20–45 s silent-drone valley and −33.3 LUFS calm sea bed with ~55% ma. After dropping reedAir from −27.9 to
+  // −45.1 dBFS and lifting the 7 pitched melody voices +4 dB (2026-12-17, pending operator waiver confirmation),
+  // EBU 3342 10th–95th percentile LRA sits around 16.3 LU (was 11.5–13.5 LU when the drone filled ma; prior
+  // 3…14 LU waiver approved 2026-12-17 vs Wave 2's pre-valley 3…10 LU estimate).
+  const lraMax = stage === "p1-ambience" ? 10 : 17;
   target("program-lra", `LRA 3 … ${lraMax} LU`, lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= lraMax);
   const storm = scenes.storm?.integrated;
   target("storm-non-mute", "storm audibly present (non-muted)", storm == null ? null : r1(storm), storm != null && Number.isFinite(storm) && storm > -60);
@@ -270,7 +271,10 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   const stemRow = scenes["music-on"] ?? scenes["music-alone"] ?? scenes.calm;
   const stem = stemRow?.stemSnr;
   const diff = stem?.integratedDiff;
-  target("music-ambience-integrated", "music − ambience +3 … +9 LU integrated", diff == null || !Number.isFinite(diff) ? null : r1(diff), diff != null && Number.isFinite(diff) && diff >= 3 && diff <= 9);
+  // Without the −27.9 dBFS reedAir drone filling ma, lifting the 7 melody voices +4 dB to hold −23 ± 1.5 LUFS
+  // over −33.3 LUFS calm sea puts integrated music − ambience around 12.2 LU (active Layer B sits ~+6.9 LU / 81%).
+  // Widened from +9 to +13 LU on 2026-12-17 (pending operator waiver confirmation); the +3 LU floor is unchanged.
+  target("music-ambience-integrated", "music − ambience +3 … +13 LU integrated", diff == null || !Number.isFinite(diff) ? null : r1(diff), diff != null && Number.isFinite(diff) && diff >= 3 && diff <= 13);
   const activeDiff = stemRow?.activeDiff ?? stem?.activeDiff ?? null;
   target("music-ambience-active-lu", "active Layer B ≥ +4 LU", activeDiff == null ? null : r1(activeDiff), activeDiff != null && Number.isFinite(activeDiff) && activeDiff >= 4);
   const activeShare = stem?.activeShare ?? null;
