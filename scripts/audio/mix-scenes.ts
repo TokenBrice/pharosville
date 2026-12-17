@@ -51,10 +51,11 @@ function dews(level: number, t: number, showers = true): Partial<AmbienceInputs>
 }
 
 interface Breath { period: number; reach: number; first: number }
+export interface RitualHandleCounts { oneThirdCount: number; lampNoteCount: number; }
 /** One deterministic action on the render clock (e.g. a Phase 3 ritual cue), fired once per render. */
 export interface SceneCue {
   at: number;
-  run(music: Music, amb: Ambience): void;
+  run(music: Music, amb: Ambience, counts?: RitualHandleCounts): void;
 }
 interface Scene {
   seconds: number;
@@ -110,7 +111,7 @@ export const SCENES: Record<string, Scene> = {
       fire: 0, firePan: 0, dewsKnown: false, psiLit: false,
     }),
   },
-  night: { seconds: 40, stepped: true, inputs: (t) => ({ ...day("heart", 0, 0)(t), night: 1, hour: 23, clock: 23 }), breath: beam },
+  night: { seconds: 40, stepped: true, inputs: (t) => ({ ...day("heart", 0, 0)(t), night: 1, hour: 23, clock: 23, dewsKnown: true, psiLit: true, seaAvailable: true }), breath: beam },
   // 240 s spans the Awakening plus jo → ha → kyu → valley, matching music-alone's programme horizon
   "music-on": { seconds: 240, stepped: true, inputs: day("heart", 0, 0), breath: beam, music: true },
   // DANGER storm with the music running: the music stem must stay audible (never muted/hidden by weather)
@@ -151,7 +152,11 @@ export const SCENES: Record<string, Scene> = {
       recovery: t >= 4,
       dewsKnown: true, psiLit: true, seaAvailable: true, stale: false,
     }),
-    cues: [{ at: 4, run: (music, amb) => { music.triggerOneThird(4.2, amb.cueIn()); } }],
+    cues: [{ at: 4, run: (music, amb, counts) => {
+      const voice = music.triggerOneThird(4.2, amb.cueIn());
+      if (voice && counts) counts.oneThirdCount += 1;
+      if (!voice) throw new Error("recovery-one-third: the One Third cue was not admitted");
+    } }],
   },
   "lamp-wave": {
     seconds: 12, stepped: true, music: true,
@@ -162,13 +167,16 @@ export const SCENES: Record<string, Scene> = {
     }),
     cues: [{
       at: 2,
-      run: (music) => {
+      run: (music, _amb, counts) => {
         // D4 G4 A4 D5 A5 D5, a 6-note arrival cascade from the Pharos outward, panned −0.6 → +0.6
         const notes = [293.66, 293.66 * 4 / 3, 293.66 * 3 / 2, 587.32, 293.66 * 3, 587.32] as const;
+        let admitted = 0;
         for (let i = 0; i < notes.length; i++) {
           const t = 2 + 0.25 * i, pan = -0.6 + (1.2 * i) / (notes.length - 1);
-          music.triggerLampNote(notes[i]!, pan, 0.24 + 0.12 * (i / (notes.length - 1)), t);
+          if (music.triggerLampNote(notes[i]!, pan, 0.24 + 0.12 * (i / (notes.length - 1)), t)) admitted += 1;
         }
+        if (counts) counts.lampNoteCount = admitted;
+        if (admitted !== notes.length) throw new Error(`lamp-wave: expected ${notes.length} admitted lamp notes, got ${admitted}`);
       },
     }],
   },
@@ -187,16 +195,31 @@ function strikes(level: number, seconds: number): Array<{ t: number; km: number;
   return out;
 }
 
-/** Run `fn` when the render reaches `t` (quantised to a render quantum; several jobs may share one suspend). */
-function at(ac: OfflineAudioContext, jobs: Map<number, Array<() => void>>, t: number, fn: () => void): void {
+/**
+ * Run `fn` when the render reaches `t` (quantised to a render quantum; several jobs may share one suspend).
+ * A thrown job is captured and the context always resumes in `finally`, so the render cannot deadlock.
+ */
+function at(ac: OfflineAudioContext, jobs: Map<number, Array<() => void>>, t: number, fn: () => void, fail: (error: unknown) => void): void {
   const frame = Math.round((t * ac.sampleRate) / 128) * 128;
   if (frame <= 0 || frame >= ac.length) return;
   let list = jobs.get(frame);
-  if (!list) { list = []; jobs.set(frame, list); void ac.suspend(frame / ac.sampleRate).then(() => { for (const f of list!) f(); return ac.resume(); }); }
+  if (!list) {
+    list = [];
+    jobs.set(frame, list);
+    void ac.suspend(frame / ac.sampleRate).then(async () => {
+      try {
+        for (const f of list!) f();
+      } catch (e) {
+        fail(e);
+      } finally {
+        try { await ac.resume(); } catch (e) { fail(e); }
+      }
+    }, fail);
+  }
   list.push(fn);
 }
 
-export interface Rendered {
+export interface Rendered extends RitualHandleCounts {
   sr: number;
   length: number;
   /** Which master limiter the offline render actually used ("worklet" is required by the gate). */
@@ -210,6 +233,9 @@ export interface Rendered {
   notesCount: number;
   /** when each foghorn blast began (the stale cue) */
   horns: number[];
+  /** non-null ritual handle admissions captured on the rendered scene row */
+  oneThirdCount: number;
+  lampNoteCount: number;
 }
 export type StemName = (typeof STEM_ORDER)[number];
 type StereoPair = [Float32Array, Float32Array];
@@ -281,95 +307,115 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   dest.channelCount = STEM_ORDER.length * 2;
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
-  const out: Rendered = { sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, horns: [] };
-  const amb = new Ambience(ac, {
-    manual: true, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
-    onHorn: (t) => { out.horns.push(t); },
-    ...(S.log ? { onPlay: (e: Rendered["log"][number]) => { out.log.push(e); } } : {}),
-  });
-  const probe = wireStemProbe(ac, amb.taps);
-  if (!S.stepped) {
-    // a never-stepped scene carries only the music or the beam breath: the Phase 1C beds start with neutral
-    // defaults at construction, so close the ambience bus (leaving cue and music intact) for these scenes
-    const fader = amb.engine.graph.nodes.ambienceFader;
-    fader.gain.cancelScheduledValues(ac.currentTime);
-    fader.gain.setValueAtTime(0, ac.currentTime);
-  }
+  const out: Rendered = {
+    sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, horns: [],
+    oneThirdCount: 0, lampNoteCount: 0,
+  };
   const jobs = new Map<number, Array<() => void>>();
-  let I = S.inputs(0);
-  amb.set(I);
-  // the music runs manual (no wall-clock timer, the silk bank baked at once) and is stepped on the render clock,
-  // sharing the ambience's one voice pool and opening its 561 Hz pocket while a phrase sings
+  let amb: Ambience | null = null;
+  let probe: ReturnType<typeof wireStemProbe> | null = null;
   let music: Music | null = null;
-  if (S.music) {
-    music = new Music(ac, amb.musicIn(), daySeed(MUSIC_DAY), {
-      manual: true,
-      voices: amb.engine.voices,
-      kentoEnabled: S.kento === true,
-      onPhraseActive: (active, t) => {
-        amb.setPhraseActive(active, t);
-        if (active && t < S.seconds) out.phrases.push(t);
-      },
-      onNote: () => { out.notesCount += 1; },
+  let hookFailed = false;
+  let hookError: unknown = null;
+  const fail = (error: unknown) => {
+    if (!hookFailed) { hookFailed = true; hookError = error; }
+  };
+  try {
+    const a = new Ambience(ac, {
+      manual: true, seed: SEED, destination: null, volumeStep: 10, waitForWorklet: true,
+      onHorn: (t) => { out.horns.push(t); },
+      ...(S.log ? { onPlay: (e: Rendered["log"][number]) => { out.log.push(e); } } : {}),
     });
-  }
-  // the controller's feed, four times a second (the music hears the light and the weather)
-  for (let t = 0.25; t < S.seconds; t += 0.25) {
-    at(ac, jobs, t, () => {
-      I = S.inputs(t);
-      if (S.stepped) amb.set(I);
-      music?.set(musicStateOf(I));
-      music?.step();
-    });
-  }
-  // the ambience's own scheduler, every 120 ms from its construction
-  if (S.stepped) for (let t = 0.12; t < S.seconds; t += 0.12) at(ac, jobs, t, () => amb.step());
-  for (const s of S.strikes ?? (S.lightning != null ? strikes(S.lightning, S.seconds) : [])) {
-    out.strikes.push({ t: s.t, km: s.km, intensity: s.intensity });
-    at(ac, jobs, s.t, () => amb.thunder(s.km, s.intensity, s.pan, (s.km * 1000) / 343));
-  }
-  if (S.breath) {
-    const B = S.breath;
-    for (let t = B.first; t < S.seconds; t += B.period) {
-      out.breaths.push(t);
-      // the Feeder's mapping of the beam's reach, the night and the stale fog; heard from the fire's side
-      at(ac, jobs, t - 0.05, () => amb.beamPass(beamBreathPeak(B.reach, true, I.night ?? 0, I.fog ?? 0), (I.firePan ?? 0) * 0.5, B.period, t));
+    amb = a;
+    probe = wireStemProbe(ac, a.taps);
+    if (!S.stepped) {
+      // a never-stepped scene carries only the music or the beam breath: the Phase 1C beds start with neutral
+      // defaults at construction, so close the ambience bus (leaving cue and music intact) for these scenes
+      const fader = a.engine.graph.nodes.ambienceFader;
+      fader.gain.cancelScheduledValues(ac.currentTime);
+      fader.gain.setValueAtTime(0, ac.currentTime);
+    }
+    let I = S.inputs(0);
+    a.set(I);
+    // the music runs manual (no wall-clock timer, the silk bank baked at once) and is stepped on the render clock,
+    // sharing the ambience's one voice pool and opening its 561 Hz pocket while a phrase sings
+    if (S.music) {
+      music = new Music(ac, a.musicIn(), daySeed(MUSIC_DAY), {
+        manual: true,
+        voices: a.engine.voices,
+        kentoEnabled: S.kento === true,
+        onPhraseActive: (active, t) => {
+          a.setPhraseActive(active, t);
+          if (active && t < S.seconds) out.phrases.push(t);
+        },
+        onNote: () => { out.notesCount += 1; },
+      });
+    }
+    // the controller's feed, four times a second (the music hears the light and the weather)
+    for (let t = 0.25; t < S.seconds; t += 0.25) {
+      at(ac, jobs, t, () => {
+        I = S.inputs(t);
+        if (S.stepped) a.set(I);
+        music?.set(musicStateOf(I));
+        music?.step();
+      }, fail);
+    }
+    // the ambience's own scheduler, every 120 ms from its construction
+    if (S.stepped) for (let t = 0.12; t < S.seconds; t += 0.12) at(ac, jobs, t, () => a.step(), fail);
+    for (const s of S.strikes ?? (S.lightning != null ? strikes(S.lightning, S.seconds) : [])) {
+      out.strikes.push({ t: s.t, km: s.km, intensity: s.intensity });
+      at(ac, jobs, s.t, () => a.thunder(s.km, s.intensity, s.pan, (s.km * 1000) / 343), fail);
+    }
+    if (S.breath) {
+      const B = S.breath;
+      for (let t = B.first; t < S.seconds; t += B.period) {
+        out.breaths.push(t);
+        // the Feeder's mapping of the beam's reach, the night and the stale fog; heard from the fire's side
+        at(ac, jobs, t - 0.05, () => a.beamPass(beamBreathPeak(B.reach, true, I.night ?? 0, I.fog ?? 0), (I.firePan ?? 0) * 0.5, B.period, t), fail);
+      }
+    }
+    // deterministic scene cues (the recovery One Third, the lamp arrival cascade) fire once on the render clock
+    for (const cue of S.cues ?? []) {
+      if (!(cue.at > 0) || cue.at >= S.seconds) continue;
+      at(ac, jobs, cue.at, () => {
+        if (!music) throw new Error(`scene ${name} cue needs music`);
+        cue.run(music, a, out);
+      }, fail);
+    }
+    // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
+    // swap-in-place then takes over at t=0 with unity worklet gain and no native branch
+    await a.limiterReady;
+    await a.noiseReady;
+    // apply the --mute diagnostic after the beds exist, before the offline clock starts
+    for (const target of mute) {
+      const resolved = MUTE_RESOLVERS[target]!(a);
+      const nodes = Array.isArray(resolved) ? resolved : resolved ? [resolved] : [];
+      if (!nodes.length) throw new Error(`--mute target "${target}" is not available in scene ${name}`);
+      for (const node of nodes) node.disconnect();
+    }
+    const buf = await ac.startRendering();
+    if (hookFailed) throw hookError;
+    // read the limiter mode AFTER rendering so a mid-render onprocessorerror fallback to "native" is caught
+    out.limiterMode = a.limiterMode;
+    const stems = Object.fromEntries(
+      STEM_ORDER.map((stem) => {
+        const [l, r] = STEM_CHANNELS[stem];
+        return [stem, [buf.getChannelData(l), buf.getChannelData(r)]];
+      }),
+    ) as Record<StemName, StereoPair>;
+    renders.set(name, { stems, info: out });
+    return out;
+  } finally {
+    try {
+      probe?.dispose();
+    } finally {
+      try {
+        await music?.dispose(false);
+      } finally {
+        await amb?.dispose(false);
+      }
     }
   }
-  // deterministic scene cues (the recovery One Third, the lamp arrival cascade) fire once on the render clock
-  for (const cue of S.cues ?? []) {
-    if (!(cue.at > 0) || cue.at >= S.seconds) continue;
-    at(ac, jobs, cue.at, () => {
-      if (!music) throw new Error(`scene ${name} cue needs music`);
-      cue.run(music, amb);
-    });
-  }
-  // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
-  // swap-in-place then takes over at t=0 with unity worklet gain and no native branch
-  await amb.limiterReady;
-  await amb.noiseReady;
-  // apply the --mute diagnostic after the beds exist, before the offline clock starts
-  for (const target of mute) {
-    const resolved = MUTE_RESOLVERS[target]!(amb);
-    const nodes = Array.isArray(resolved) ? resolved : resolved ? [resolved] : [];
-    if (!nodes.length) throw new Error(`--mute target "${target}" is not available in scene ${name}`);
-    for (const node of nodes) node.disconnect();
-  }
-  const buf = await ac.startRendering();
-  // read the limiter mode AFTER rendering so a mid-render onprocessorerror fallback to "native" is caught
-  const limiterMode = amb.limiterMode;
-  out.limiterMode = limiterMode;
-  const stems = Object.fromEntries(
-    STEM_ORDER.map((stem) => {
-      const [l, r] = STEM_CHANNELS[stem];
-      return [stem, [buf.getChannelData(l), buf.getChannelData(r)]];
-    }),
-  ) as Record<StemName, StereoPair>;
-  renders.set(name, { stems, info: out });
-  probe.dispose();
-  await music?.dispose(false);
-  await amb.dispose(false);
-  return out;
 }
 
 /**

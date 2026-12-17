@@ -329,7 +329,7 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
     zoom,
     wind: 0.35,
     sea: [0.1, 0.35, 0, 0.8],
-    seaAvailable: false,
+    seaAvailable: true,
     fog: 0,
     night: 0,
     hour: 11.5,

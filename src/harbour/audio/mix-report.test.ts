@@ -97,13 +97,28 @@ describe("offline mix gate: forced near clap", () => {
     expect(SCENES["music-alone"].seconds).toBe(240);
   });
 
-  it("passes explicit current-data flags on day scenes and clears them on stale", () => {
-    for (const name of ["first10s", "calm", "storm", "music-on", "storm-music", "stroll-garden"] as const) {
+  it("passes explicit current-data flags on every fair-weather scene and sounds the horn only on stale/unavailable", () => {
+    const fairWeather = [
+      "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "night",
+      "music-on", "storm-music", "music-alone", "breath-12", "breath-4", "breath-2.5", "breath-1.2",
+      "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview", "recovery-one-third", "lamp-wave",
+    ] as const;
+    const fogged = (name: string) => {
+      const i = SCENES[name]!.inputs(1);
+      return !i.dewsKnown || !i.psiLit || !i.seaAvailable || (i.fog ?? 0) >= 0.35;
+    };
+    for (const name of fairWeather) {
       expect(SCENES[name].inputs(1), name).toMatchObject({ dewsKnown: true, psiLit: true, seaAvailable: true });
+      expect(fogged(name), name).toBe(false);
+    }
+    for (const name of Object.keys(SCENES)) {
+      if (["stale", "stale-kento", "unavailable"].includes(name)) continue;
+      expect(fogged(name), name).toBe(false);
     }
     expect(SCENES.stale.inputs(1)).toMatchObject({
       dewsKnown: false, psiLit: false, seaAvailable: false, fire: 0, firePan: 0,
     });
+    for (const name of ["stale", "stale-kento", "unavailable"] as const) expect(fogged(name), name).toBe(true);
   });
 
   it("adds the Phase 3 truth and ritual scenes: unavailable, stale-kento, recovery-one-third and lamp-wave", () => {
@@ -124,11 +139,21 @@ describe("offline mix gate: forced near clap", () => {
     expect(recovery.at).toBe(4);
     const oneThird: unknown[][] = [];
     const cueNode = { cue: true };
+    const handle = { admitted: true };
+    const counts = { oneThirdCount: 0, lampNoteCount: 0 };
     recovery.run(
-      { triggerOneThird: (...args: unknown[]) => { oneThird.push(args); return null; } } as never,
+      { triggerOneThird: (...args: unknown[]) => { oneThird.push(args); return handle; } } as never,
       { cueIn: () => cueNode } as never,
+      counts,
     );
     expect(oneThird).toEqual([[4.2, cueNode]]);
+    expect(counts.oneThirdCount).toBe(1);
+    expect(() => recovery.run(
+      { triggerOneThird: (..._args: unknown[]) => null } as never,
+      { cueIn: () => cueNode } as never,
+      counts,
+    )).toThrow(/recovery-one-third/);
+    expect(counts.oneThirdCount).toBe(1);
 
     expect(SCENES["lamp-wave"]).toMatchObject({ seconds: 12, stepped: true, music: true });
     expect(SCENES["lamp-wave"].inputs(1)).toMatchObject({ hour: 18.8, night: 0.6 });
@@ -136,8 +161,14 @@ describe("offline mix gate: forced near clap", () => {
     const lampCue = SCENES["lamp-wave"].cues![0]!;
     expect(lampCue.at).toBe(2);
     const notes: Array<[number, number, number, number]> = [];
-    lampCue.run({ triggerLampNote: (...args: [number, number, number, number]) => { notes.push(args); return null; } } as never, {} as never);
+    const lampCounts = { oneThirdCount: 0, lampNoteCount: 0 };
+    lampCue.run(
+      { triggerLampNote: (...args: [number, number, number, number]) => { notes.push(args); return handle; } } as never,
+      {} as never,
+      lampCounts,
+    );
     expect(notes).toHaveLength(6);
+    expect(lampCounts.lampNoteCount).toBe(6);
     const hz = [293.66, (293.66 * 4) / 3, (293.66 * 3) / 2, 587.32, 293.66 * 3, 587.32];
     for (let i = 0; i < hz.length; i++) {
       const [freqHz, pan, vel, at] = notes[i]!;
@@ -148,6 +179,14 @@ describe("offline mix gate: forced near clap", () => {
     }
     expect(notes[0]![1]).toBeCloseTo(-0.6, 6);
     expect(notes[5]![1]).toBeCloseTo(0.6, 6);
+    const partialCounts = { oneThirdCount: 0, lampNoteCount: 0 };
+    let calls = 0;
+    expect(() => lampCue.run(
+      { triggerLampNote: (..._args: [number, number, number, number]) => { calls += 1; return calls === 1 ? null : handle; } } as never,
+      {} as never,
+      partialCounts,
+    )).toThrow(/lamp-wave/);
+    expect(partialCounts.lampNoteCount).toBe(5);
   });
 
   it("gates the near-clap true peak at −1 dBTP and reports its integrated LU over storm", () => {
@@ -500,6 +539,7 @@ describe("offline mix gate: v3 snapshots", () => {
       expect(s.layoutDigest).toBe(LAYOUT_V3_DIGEST);
       expect(s.inputs.autumn + s.inputs.spring + s.inputs.summer + s.inputs.winter).toBeCloseTo(1, 6);
       expect(Number.isFinite(s.inputs.paw)).toBe(true);
+      expect(s.inputs).toMatchObject({ dewsKnown: true, psiLit: true, seaAvailable: true });
     }
   });
 });
@@ -517,7 +557,7 @@ describe("offline mix gate: staged mix targets", () => {
   const p2Scenes = (): Record<string, MixRow> => ({
     ...p1Scenes(),
     "music-alone": goodRow({ integrated: -24, truePeak: -3, laptop: -25, flatness: 0.15, chromaInScale: 0.8, stereo: { sm: -3, corr: 0.5 } }),
-    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, sirenCount: 4, ambienceSirenCount: 0, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 } }),
+    "music-on": goodRow({ integrated: -23, laptop: -24, flatness: 0.28, chromaInScale: 0.75, sirenCount: 4, ambienceSirenCount: 0, stemSnr: { integratedDiff: 5, activeDiff: 5, activeShare: 0.8 }, stems: { music: -25 } }),
     "storm-music": goodRow({
       integrated: -23, truePeak: -3, laptop: -24, flatness: 0.28, chromaInScale: 0.75,
       sirenCount: 4, ambienceSirenCount: 0, stems: { music: -28, ambience: -26 },
@@ -801,7 +841,7 @@ describe("offline mix gate: staged mix targets", () => {
     expect(targetOf(withSameLevel)?.pass).toBe(true);
 
     const withCentroid = p2Scenes();
-    withCentroid.unavailable = goodRow({ integrated: -23, centroid: 800, sirenCount: 3, ambienceSirenCount: 0 });
+    withCentroid.unavailable = goodRow({ integrated: -23, centroid: 800, sirenCount: 3, ambienceSirenCount: 0, stems: { music: -25 } });
     withCentroid["music-on"] = { ...withCentroid["music-on"], centroid: 840 };
     expect(targetOf(withCentroid)?.pass).toBe(true);
 
@@ -826,6 +866,66 @@ describe("offline mix gate: staged mix targets", () => {
 
     const p2 = mixTargets(scenes, { stage: "p2-music", requiredScenes: [] });
     expect(p2.find((t) => t.id === "unavailable-differs-from-calm")).toBeUndefined();
+    const p2Stems = p2.find((t) => t.id === "unavailable-stem-audible" || t.id === "stale-kento-stem-audible");
+    expect(p2Stems).toBeUndefined();
+  });
+
+  it("p3-full rejects ambience-only substitutions for unavailable, stale-kento and the ritual cues", () => {
+    const target = (scenes: Record<string, MixRow>, id: string) =>
+      mixTargets(scenes, { stage: "p3-full", requiredScenes: [] }).find((t) => t.id === id);
+    const p2 = p2Scenes();
+    expect(target(p2, "unavailable-stem-audible")).toMatchObject({ value: -40, pass: true });
+    expect(target(p2, "stale-kento-stem-audible")).toBeUndefined();
+
+    // an ambience-only calm row substituted for unavailable has no audible music stem, so it FAILS even with a loud level gap
+    const calmSub = p2Scenes();
+    calmSub.unavailable = { ...calmSub.calm };
+    expect(target(calmSub, "unavailable-stem-audible")?.pass).toBe(false);
+    expect(target(calmSub, "unavailable-differs-from-calm")).toMatchObject({ value: null, pass: false });
+    const calmNullStem = p2Scenes();
+    calmNullStem.unavailable = goodRow({ integrated: -33, sirenCount: 3, ambienceSirenCount: 0, stems: { music: null } });
+    expect(target(calmNullStem, "unavailable-stem-audible")?.pass).toBe(false);
+    expect(target(calmNullStem, "unavailable-differs-from-calm")).toMatchObject({ value: null, pass: false });
+
+    const withStale = (stems: NonNullable<MixRow["stems"]> | null) => {
+      const scenes = p2Scenes();
+      scenes["stale-kento"] = goodRow({ stems });
+      return target(scenes, "stale-kento-stem-audible");
+    };
+    expect(withStale({ music: -40 })).toMatchObject({ value: -40, pass: true });
+    expect(withStale({ music: -50 })?.pass).toBe(false);
+    expect(withStale({ music: -60 })?.pass).toBe(false);
+    expect(withStale({ music: null })?.pass).toBe(false);
+    expect(withStale(null)?.pass).toBe(false);
+    const missingStem = p2Scenes();
+    missingStem["stale-kento"] = goodRow();
+    expect(target(missingStem, "stale-kento-stem-audible")?.pass).toBe(false);
+
+    const recoveryRow = (over: Partial<MixRow>) => {
+      const scenes = p2Scenes();
+      scenes["recovery-one-third"] = goodRow(over);
+      return scenes;
+    };
+    expect(target(recoveryRow({ oneThirdCount: 1 }), "recovery-one-third-cue")).toMatchObject({ value: 1, pass: true });
+    expect(target(recoveryRow({ oneThirdCount: 0 }), "recovery-one-third-cue")).toMatchObject({ value: 0, pass: false });
+    expect(target(recoveryRow({ oneThirdCount: null }), "recovery-one-third-cue")).toMatchObject({ value: null, pass: false });
+    const recoverySub = p2Scenes();
+    recoverySub["recovery-one-third"] = { ...recoverySub["music-on"] };
+    expect(target(recoverySub, "recovery-one-third-cue")).toMatchObject({ value: null, pass: false });
+    expect(target(p2Scenes(), "recovery-one-third-cue")).toBeUndefined();
+
+    const lampRow = (over: Partial<MixRow>) => {
+      const scenes = p2Scenes();
+      scenes["lamp-wave"] = goodRow(over);
+      return scenes;
+    };
+    expect(target(lampRow({ lampNoteCount: 6 }), "lamp-wave-cues")).toMatchObject({ value: 6, pass: true });
+    expect(target(lampRow({ lampNoteCount: 5 }), "lamp-wave-cues")).toMatchObject({ value: 5, pass: false });
+    expect(target(lampRow({ lampNoteCount: null }), "lamp-wave-cues")).toMatchObject({ value: null, pass: false });
+    const lampSub = p2Scenes();
+    lampSub["lamp-wave"] = { ...lampSub["music-on"] };
+    expect(target(lampSub, "lamp-wave-cues")).toMatchObject({ value: null, pass: false });
+    expect(target(p2Scenes(), "lamp-wave-cues")).toBeUndefined();
   });
 });
 

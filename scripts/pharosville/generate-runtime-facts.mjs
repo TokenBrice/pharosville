@@ -19,6 +19,11 @@ function formatBytes(bytes) {
   return `${(bytes / 1024).toLocaleString("en-US", { maximumFractionDigits: 0 })} KiB`;
 }
 
+function formatPreciseBytes(bytes) {
+  const kib = Math.ceil(bytes / 102.4) / 10;
+  return `${kib.toFixed(1)} KiB (${bytes.toLocaleString("en-US")} B)`;
+}
+
 function matchRequired(source, pattern, label) {
   const match = source.match(pattern);
   if (!match) throw new Error(`Could not parse ${label}.`);
@@ -263,8 +268,8 @@ export function buildRuntimeFactsMarkdown({ repoRoot = process.cwd() } = {}) {
     "",
     ...bundle.chunks.map((chunk) => `- ${chunk.label}: raw <= ${formatBytes(chunk.maxRawBytes)}, gzip <= ${formatBytes(chunk.maxGzipBytes)}`),
     `- Total JS: raw <= ${formatBytes(bundle.totalJs.maxRawBytes)}, gzip <= ${formatBytes(bundle.totalJs.maxGzipBytes)}`,
-    `- Audio JS: raw <= ${formatBytes(bundle.audioJs.maxRawBytes)}, gzip <= ${formatBytes(bundle.audioJs.maxGzipBytes)}`,
-    `- Lazy CSS: raw <= ${formatBytes(bundle.lazyCss.maxRawBytes)}, gzip <= ${formatBytes(bundle.lazyCss.maxGzipBytes)}`,
+    `- Audio JS: raw <= ${formatPreciseBytes(bundle.audioJs.maxRawBytes)}, gzip <= ${formatPreciseBytes(bundle.audioJs.maxGzipBytes)}`,
+    `- Lazy CSS: raw <= ${formatPreciseBytes(bundle.lazyCss.maxRawBytes)}, gzip <= ${formatPreciseBytes(bundle.lazyCss.maxGzipBytes)}`,
     "",
     "## Workflow Gates",
     "",
