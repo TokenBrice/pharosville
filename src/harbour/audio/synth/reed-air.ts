@@ -278,6 +278,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     if (breathSrc === s) breathSrc = null;
     retiringBreath.delete(s);
     try { s.disconnect(); } catch { /* already gone */ }
+    try { s.buffer = null; } catch { /* already gone */ }
   };
   const stopBreath = (at?: number) => {
     if (at === undefined) {

@@ -59,7 +59,7 @@ export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
 /** Common trim for the music bus and any individually routed layers. */
-export const DEFAULT_MASTER_GAIN = 2.15;
+export const DEFAULT_MASTER_GAIN = 2.46;
 /** The director is polled this far ahead of the audio clock. */
 export const MUSIC_LOOKAHEAD_SEC = 1.5;
 /** Notes due sooner than this are dropped (never played late). */
@@ -206,6 +206,7 @@ export class Music {
   private readonly layerOut: Partial<Record<MusicLayerName, GainNode>> = {};
   private readonly silk: SilkPluckBank;
   private readonly hybrid: HybridSampleStore | null;
+  private unsubscribeHybrid: (() => void) | null = null;
   private readonly ledger: HybridLedger | null;
   private readonly ledgerKey = Symbol("music-pcm");
   private silkReleased = false;
@@ -307,16 +308,16 @@ export class Music {
     const noise = pink ?? undefined;
     const silk = this.silk;
     this.registerVoice("silkPluck", this.withSamples("koto", {
-      gainScale: 0.50, lpHz: 2400, lpVelHz: 1500, attackSec: 0.005, releaseSec: 0.28, bodyTapDb: -14, bodyTapSec: 0.009,
+      gainScale: 1.00, lpHz: 2100, lpVelHz: 1400, attackSec: 0.075, releaseSec: 0.34, bodyTapDb: -7, bodyTapSec: 0.017,
     }, (_ac, at, hz, n, dest) => this.silkReleased ? null :
       silk.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.silkPluck, ...(n.orn ? { orn: n.orn } : {}), destination: dest })),
     { bytes: () => silk.bytes, dispose: () => { if (!this.silkReleased) silk.dispose(); } });
     this.registerVoice("feltTine", this.withSamples("piano", {
-      gainScale: 0.42, lpHz: 1850, lpVelHz: 1200, attackSec: 0.022, releaseSec: 0.35,
+      gainScale: 1.44, lpHz: 1650, lpVelHz: 1100, attackSec: 0.095, releaseSec: 0.42, bodyTapDb: -7, bodyTapSec: 0.021,
     }, (a, at, hz, n, dest) =>
       triggerFeltTine(a, at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.feltTine, ...(n.orn ? { orn: n.orn } : {}), destination: dest })));
     this.registerVoice("bambooFlute", this.withSamples("flute", {
-      gainScale: 0.52, lpHz: 2600, lpVelHz: 1200, attackSec: 0.085, releaseSec: 0.24,
+      gainScale: 1.72, lpHz: 2400, lpVelHz: 1200, attackSec: 0.22, releaseSec: 0.30, bodyTapDb: -7, bodyTapSec: 0.023,
     }, (a, at, hz, n, dest) =>
       triggerBambooFlute(a, at, hz, n.dur, n.vel, {
         pan: n.pan ?? VOICE_PAN.bambooFlute, ...(n.orn ? { orn: n.orn } : {}), destination: dest, ...(noise ? { noiseBuffer: noise } : {}),
@@ -332,11 +333,16 @@ export class Music {
       water ? water.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.waterHarp, destination: dest }) : null,
     { bytes: () => water?.bytes ?? 0, dispose: () => { water?.dispose(); } });
     this.registerVoice("struckBronze", this.withSamples("bell", {
-      gainScale: 0.34, lpHz: 3400, lpVelHz: 1600, attackSec: 0.004, releaseSec: 0.40,
+      gainScale: 0.76, lpHz: 3000, lpVelHz: 1500, attackSec: 0.030, releaseSec: 0.42, bodyTapDb: -7, bodyTapSec: 0.015,
     }, (_a, at, hz, n, dest) =>
       bronze ? bronze.trigger(at, hz, n.dur, n.vel, { kind: "rin", pan: n.pan ?? VOICE_PAN.struckBronze, destination: dest }) : null),
     { bytes: () => bronze?.bytes ?? 0, dispose: () => { bronze?.dispose(); } });
 
+    if (this.hybrid?.subscribe) {
+      this.unsubscribeHybrid = this.hybrid.subscribe((_id, entry) => {
+        if (!this.disposed && entry.kind === "koto") this.checkKotoSwap();
+      });
+    }
     if (!this.manual) {
       this.timer = window.setInterval(() => this.tick(), TICK_MS);
       // Let the controller reconcile a hidden or suspended context before starting any downloads.
@@ -353,8 +359,9 @@ export class Music {
     return (a, at, hz, n, dest) => {
       const hit = pickNearestSample(store.entries(kind), store, n.midi, 24);
       if (hit) {
+        const basePan = n.pan ?? VOICE_PAN[n.voice] ?? 0;
         const voice = trigger(a, hit.buffer, hit.entry, at, n.midi, n.dur, n.vel, {
-          ...settings, destination: dest, freqHz: hz, pan: n.pan ?? VOICE_PAN[n.voice],
+          ...settings, destination: dest, freqHz: hz, pan: Math.max(-0.55, Math.min(0.55, basePan * 1.45)),
           ...(kind !== "bell" && (n.orn === "s" || n.orn === "p" || n.orn === "h") ? { orn: n.orn } : {}),
           ...(kind === "flute" && n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
         });
@@ -365,9 +372,14 @@ export class Music {
   }
 
   private prefetchHybrid(): void {
-    if (this.disposed || this.paused || this.manual || this.hybridPrefetched || !this.hybrid) return;
+    const store = this.hybrid;
+    if (this.disposed || this.paused || this.manual || this.hybridPrefetched || !store) return;
     this.hybridPrefetched = true;
-    void this.hybrid.prefetchTier("c").then(() => { if (!this.disposed) this.checkKotoSwap(); });
+    void store.prefetchTier("c").then(() => {
+      if (this.disposed) return;
+      this.checkKotoSwap();
+      if (this.paused) this.hybridPrefetched = false;
+    });
   }
 
   private allKotoIds(): string[] {
@@ -665,6 +677,8 @@ export class Music {
     this.reed?.dispose();
     for (const m of this.metas.values()) { try { m.dispose?.(); } catch { /* ignore */ } }
     this.metas.clear();
+    this.unsubscribeHybrid?.();
+    this.unsubscribeHybrid = null;
     for (const id of this.pinnedKoto) this.hybrid?.setPinned(id, false);
     this.pinnedKoto.clear();
     this.ledger?.releaseExternal(this.ledgerKey);

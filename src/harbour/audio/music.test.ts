@@ -127,7 +127,7 @@ describe("Ink & Air: progressive instruments", () => {
     play({ ...note, t: 2, orn: "r" });
     expect(sampled).toHaveBeenCalledOnce();
     expect(sampled.mock.calls[0][1]).toBe(buffer);
-    expect(sampled.mock.calls[0][7]).toMatchObject({ freqHz: 146.83, destination: m.musicOut, gainScale: 0.42 });
+    expect(sampled.mock.calls[0][7]).toMatchObject({ freqHz: 146.83, destination: m.musicOut, gainScale: 1.44 });
     expect(sampled.mock.calls[0][7]).not.toHaveProperty("orn");
     expect(procedural).toHaveBeenCalledTimes(2);
     sampled.mockReturnValueOnce(null);
@@ -310,7 +310,7 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
   });
 
   it("calibrates its output at DEFAULT_MASTER_GAIN, and an explicit masterGain still wins", () => {
-    expect(DEFAULT_MASTER_GAIN).toBe(2.15);
+    expect(DEFAULT_MASTER_GAIN).toBe(2.46);
     expect(music().m.musicOut.gain.value).toBe(DEFAULT_MASTER_GAIN);
     expect(music({ masterGain: 0.5 }).m.musicOut.gain.value).toBe(0.5);
   });

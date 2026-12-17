@@ -66,6 +66,16 @@ function output(
   out.gain.value = velocityGain(vel) * dbToGain(entry.trimDb) * (opts.gainScale ?? 1) * level;
   env.connect(lp).connect(pan).connect(out).connect(opts.destination);
   const nodes: AudioNode[] = [env, lp, pan, out];
+  if (opts.bodyTapDb !== undefined && typeof ac.createDelay === "function") {
+    const delay = ac.createDelay(), tap = ac.createGain();
+    delay.delayTime.value = opts.bodyTapSec ?? 0.009;
+    tap.gain.value = dbToGain(opts.bodyTapDb);
+    const p = opts.pan ?? 0;
+    const opp = Math.abs(p) < 0.35 ? (p >= 0 ? -0.58 : 0.58) : -p;
+    const opposite = placedPanner(ac, opp, targetHz);
+    lp.connect(delay).connect(tap).connect(opposite).connect(out);
+    nodes.push(delay, tap, opposite);
+  }
   return { env, lp, out, nodes };
 }
 
@@ -81,7 +91,7 @@ export function triggerSampledOneShot(
   const attack = Math.max(0, opts.attackSec ?? 0.008), release = Math.max(0, opts.releaseSec ?? 0.22);
   const relStart = start + Math.max(attack, Math.min(dur, buffer.duration / rate - release));
   const end = relStart + release, stopAt = end + 0.02;
-  const { env, lp, out, nodes } = output(ac, entry, opts, tuning.targetHz, vel, start, attack, relStart, end,
+  const { env, out, nodes } = output(ac, entry, opts, tuning.targetHz, vel, start, attack, relStart, end,
     harmonic ? 0.65 : 1, harmonic ? 0.5 : 1);
   const src = ac.createBufferSource();
   src.buffer = buffer;
@@ -92,14 +102,6 @@ export function triggerSampledOneShot(
   }
   src.connect(env);
   nodes.push(src);
-  if (opts.bodyTapDb !== undefined && typeof ac.createDelay === "function") {
-    const delay = ac.createDelay(), tap = ac.createGain();
-    delay.delayTime.value = opts.bodyTapSec ?? 0.009;
-    tap.gain.value = dbToGain(opts.bodyTapDb);
-    const opposite = placedPanner(ac, -(opts.pan ?? 0), tuning.targetHz);
-    lp.connect(delay).connect(tap).connect(opposite).connect(out);
-    nodes.push(delay, tap, opposite);
-  }
   src.start(start);
   src.stop(stopAt);
   return armOneShot(ac, [src], nodes, out, stopAt);
@@ -137,7 +139,7 @@ export function triggerSampledSustained(
   const xf = entry.xfadeSec ?? 0.28;
   const loop = dur + release > le / rate && ls >= 0 && xf > 0 && le - ls > xf * 1.1;
   // Keep the two automation curves on each segment disjoint, even for a narrow loop window.
-  const fade = Math.min(xf, (le - ls) / 2) / rate;
+  const fade = Math.min(xf, (le - ls) * 0.49) / rate;
   const step = (le - ls) / rate - fade;
   const firstEnd = le / rate;
   const playable = loop ? firstEnd + (MAX_SEGMENTS - 1) * step : buffer.duration / rate;

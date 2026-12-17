@@ -926,6 +926,8 @@ describe("harbour music: its own scheduler", () => {
         expect(ac.sources).toHaveLength(previous);
         music.resume(); music.resume();
         expect(vi.getTimerCount()).toBe(1);
+        for (const source of ac.sources.slice(previous)) expect(source.start.mock.calls[0]![0]).toBeGreaterThanOrEqual(ac.currentTime);
+        previous = ac.sources.length;
       }
       await music.dispose(false);
       music.resume();

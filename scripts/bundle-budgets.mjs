@@ -222,8 +222,14 @@ export const aggregateBudgets = {
   // audited lazy audio chunks (ambience 100,773 / 35,133, music 87,275 / 29,347, feed 20,810 / 8,373,
   // audio-shared 13,308 / 5,523, audio-reverb.worklet 4,234 / 1,947, audio-limiter.worklet 3,857 / 1,410)
   // = 230,257 B raw / 81,733 B gzip (0 B added to entry or harbour-app). Cap = measured + 5%, rounded up.
-  maxAudioJsRawBytes: 241_770,
-  maxAudioJsGzipBytes: 85_820,
+  // Re-baselined 2026-12-17 for audio-garden-v2 Phase 3 (Option B/C lazy CC0-1.0 hybrid loader,
+  // multi-sampled one-shot & crossfaded sustained voice engine, diurnal nature bed crossfading,
+  // unified 12 MiB PCM ledger handoff): measured across all six audited lazy audio chunks
+  // (ambience 105,653 / 36,902, music 96,598 / 32,479, feed 21,272 / 8,544, audio-shared 18,399 / 7,569,
+  // audio-reverb.worklet 4,360 / 1,998, audio-limiter.worklet 3,857 / 1,410) = 250,139 B raw / 88,902 B gzip
+  // (0 B added to entry or harbour-app). Cap = measured + 5%, rounded up.
+  maxAudioJsRawBytes: 262_646,
+  maxAudioJsGzipBytes: 93_348,
 };
 
 export const forbiddenBundleChunks = [

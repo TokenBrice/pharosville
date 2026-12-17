@@ -65,6 +65,7 @@ export interface HybridSampleStore {
   setPinned(id: string, pinned: boolean): void;
   evict(id: string): void;
   setPaused(paused: boolean): void;
+  subscribe?(listener: (id: string, entry: HybridManifestEntry) => void): () => void;
   dispose(): void;
 }
 
@@ -160,6 +161,7 @@ export function createHybridLoader(
   const reserved = new Map<string, number>();
   const cache = new Map<string, AudioBuffer>();
   const pinned = new Set<string>();
+  const listeners = new Set<(id: string, entry: HybridManifestEntry) => void>();
   let bytes = 0;
 
   function reserveWithLru(id: string, size: number): boolean {
@@ -198,6 +200,9 @@ export function createHybridLoader(
     if (!buf || !reserveWithLru(e.id, buf.length * buf.numberOfChannels * 4)) return;
     cache.set(e.id, buf);
     try { opts.onReady?.(e.id, e); } catch { /* a listener cannot invalidate committed PCM */ }
+    for (const listener of [...listeners]) {
+      try { listener(e.id, e); } catch { /* a listener cannot invalidate committed PCM */ }
+    }
   }
 
   function materialize(ids: readonly string[]): void {
@@ -320,10 +325,16 @@ export function createHybridLoader(
       if (paused) abortSession();
       else session = new AbortController();
     },
+    subscribe(listener) {
+      if (disposed) return () => undefined;
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
       abortSession();
+      listeners.clear();
       cache.clear();
       pinned.clear();
       reserved.clear();

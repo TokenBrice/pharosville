@@ -461,7 +461,7 @@ describe("felt piano — beating strings and shared pink hammer", () => {
     expect(a.wave).toBe(b.wave);
     const env = [...a.out][0] as FakeGain;
     expect(b.out.has(env)).toBe(true);
-    const attack = start + 0.028 - 0.008 * vel;
+    const attack = start + 0.044 - 0.01 * vel;
     expect(env.gain.at(start)).toBe(0);
     expect(env.gain.at(attack)).toBeCloseTo(1, 9);
     expect(env.gain.at(attack + 0.4)).toBeCloseTo(0.42 + 0.58 / Math.E, 9);

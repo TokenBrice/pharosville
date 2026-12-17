@@ -321,7 +321,7 @@ assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
-assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= 236\.2 KiB \(241,770 B\), gzip <= 83\.9 KiB \(85,820 B\)/);
+assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= 256\.5 KiB \(262,646 B\), gzip <= 91\.2 KiB \(93,348 B\)/);
 assert.equal(sharedBundleBudgets.desktop.label, "Harbour lazy chunk");
 assert.equal(sharedBundleBudgets.renderer.label, "Three.js renderer chunk");
 assert.equal(sharedBundleBudgets.renderer.required, true);
@@ -343,8 +343,8 @@ assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("audio-limiter.workle
 assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("ambience--SybS837.js"), false);
 assert.equal(sharedAggregateBudgets.maxLazyCssRawBytes, 2_048);
 assert.equal(sharedAggregateBudgets.maxLazyCssGzipBytes, 800);
-assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 241_770);
-assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 85_820);
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 262_646);
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 93_348);
 assert.equal(audioJsChunkPattern.test("ambience--SybS837.js"), true);
 assert.equal(audioJsChunkPattern.test("music-DgN5k15W.js"), true);
 assert.equal(audioJsChunkPattern.test("feed-CH_1L5kX.js"), true);
@@ -1213,8 +1213,8 @@ assert.equal(audioWorkletPassing.audioJs.rawBytes, 5_400);
 assert.equal(audioWorkletPassing.audioJs.gzipBytes, 1_700);
 assert.equal(audioWorkletPassing.audioJs.maxRawBytes, 5_400);
 assert.equal(audioWorkletPassing.audioJs.maxGzipBytes, 1_700);
-assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, Math.ceil(230_257 * 1.05));
-assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, Math.ceil(81_733 * 1.05));
+assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, Math.ceil(250_139 * 1.05));
+assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, Math.ceil(88_902 * 1.05));
 
 const audioJsOverBudget = evaluateBundleBudgets([
   { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },

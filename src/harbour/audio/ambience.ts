@@ -971,6 +971,7 @@ export class Ambience {
     for (const src of bed.sources) {
       src.onended = null;
       try { src.stop(); } catch { /* already ended or never started */ }
+      try { src.buffer = null; } catch { /* already released */ }
     }
     for (const node of bed.nodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
   }
