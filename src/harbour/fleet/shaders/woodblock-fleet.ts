@@ -78,6 +78,11 @@ export const WOODBLOCK_LAMP_AMBER: string = WOODBLOCK_NAV_LAMPS.stern;
 export const WB_WRECK_NIGHT = { maxY: 0.12, indigo: 0.45 } as const;
 /** Share of a lamp's colour pulled to the amber hue (at its own luminance). */
 export const WB_LAMP_AMBER_PULL = 0.85;
+/**
+ * Law 5 (P1-15 Moonlit Shoals): both Shoals inversion tones (canvas and hull) print at or under this display-linear Y,
+ * so every one of the 20 slots keeps >= 3:1 against the moonlit plate's 0.145 floor ((0.145 + 0.05) / (0.015 + 0.05)).
+ */
+export const WB_SHOALS_INK_MAX_Y = 0.015;
 
 const f3 = (v: number) => v.toFixed(3);
 const glslColor = (hex: string) => `vec3(${linearOf(hex).map(f3).join(", ")})`;
@@ -220,7 +225,10 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     if (uWbShoals.w > 0.5) {
       float wbIn = max(vFleetShoaled, 1.0 - smoothstep(0.92, 1.0, length(vHbWorld.xz - uWbShoals.xy) / max(uWbShoals.z, 1.0)));
       if (wbIn > 0.001) {
-        vec3 inv = (wbSail ? uWbShoalsCanvas : uWbShoalsHull) * (0.75 + 0.25 * step(0.5, wbLuma(outgoingLight) * wbExp));
+        // Law 5: both inverted tones print at <= ${f3(WB_SHOALS_INK_MAX_Y)} display Y (>= 3:1 on the moonlit plate's floor)
+        vec3 wbInvB = wbSail ? uWbShoalsCanvas : uWbShoalsHull;
+        wbInvB *= min(1.0, ${f3(WB_SHOALS_INK_MAX_Y)} / max(wbLuma(wbInvB), 1e-4));
+        vec3 inv = wbInvB * (0.75 + 0.25 * step(0.5, wbLuma(outgoingLight) * wbExp));
         outgoingLight = mix(outgoingLight, inv / wbExp, wbIn);
       }
     }

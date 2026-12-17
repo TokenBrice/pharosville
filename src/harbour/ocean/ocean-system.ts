@@ -628,6 +628,13 @@ export class OceanSystem implements WorldSystem {
       uAtlasMix: woodblockGlobals.uAtlasMix,
       uWbExposure: woodblockGlobals.uWbExposure,
       uAizuriSat: woodblockGlobals.uAizuriSat,
+      // P1-14 / P1-15 / P1-07: the night ladder's reference (one reflection cap, the crests' night cap), the tier's
+      // decorative detail (High-only claws and refraction, uniform gating) and the dome's horizon pigment (One Horizon)
+      uWbLadderRef: woodblockGlobals.uWbLadderRef,
+      uWbDetail: woodblockGlobals.uWbDetail,
+      uWbHorizonHaze: woodblockGlobals.uWbHorizonHaze,
+      // the rig's zoom distance (m): the storm crests' claws only print zoomed in past the Heart (updateWoodblock)
+      uWbRigDist: { value: 1e4 },
       uFairwaysOn: { value: 0 },
       uFairways: { value: (this.fairwaysTex = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true })) },
       uPsiOn: { value: 0 },
@@ -923,6 +930,7 @@ export class OceanSystem implements WorldSystem {
     (u.uWbContourCream.value as THREE.Color).set(WOODBLOCK_MOODS.noon.contourCream).lerp(this.nightCream.set(WOODBLOCK_MOODS.night.contourCream), night);
     // the engraved PSI arc follows the live reading every frame (unknown, stale, banked: off; recovered: back on)
     u.uPsiOn.value = psiArcOn(ctx.services.get("readings")?.psi);
+    u.uWbRigDist.value = ctx.rig?.distance ?? 1e4;
     if (this.sailReflections && this.readSails && ctx.camera) {
       // the mirrored cloth warms on the same solar dusk as the stone and the sea's gold ribbons
       const dusk = this.sailReflections.solarDusk({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
