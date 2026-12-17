@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
 import { makeArchipelagoLayout } from "../sim/archipelago-fixture";
-import { archipelagoIslands, CHAIN_COLOR, chainColor, chainIslands, islandAt, islandChainAt, officeChain } from "./places";
+import { PANEL_LANDMARKS } from "./facts";
+import {
+  archipelagoIslands, bridgeAt, CHAIN_COLOR, chainColor, chainIslands, CIVIC_TOP,
+  civicPlots, inPlot, INSPECTABLE_PLACES, islandAt, islandChainAt, officeChain,
+  PLACE_NAME, placeName, seaZones, zoneFor,
+} from "./places";
 
 const v3 = makeArchipelagoLayout();
 
@@ -49,11 +54,8 @@ describe("v3 archipelago places", () => {
   });
 });
 
-import prodLayout from "../data/layout.json";
-import { bridgeAt, CIVIC_TOP, INSPECTABLE_PLACES, PLACE_NAME, placeName, zoneFor } from "./places";
-
 describe("v3 place lookups (production layout)", () => {
-  const L = prodLayout as unknown as HarbourLayout;
+  const L = layoutJson as unknown as HarbourLayout;
 
   it("finds the Red Passage by its panel id (the v3 zone is 'passage')", () => {
     expect(zoneFor(L, "the-roads")?.id).toBe("passage");
@@ -78,5 +80,23 @@ describe("v3 place lookups (production layout)", () => {
     expect(bridgeAt(L, (-92 + 76) / 2, (105 + 42) / 2)?.id).toBe("bridge-heptastadion");
     expect(bridgeAt(L, -92, 105)?.id).toBe("bridge-heptastadion");
     expect(bridgeAt(L, 0, -300)).toBeNull();
+  });
+
+  it("reads the civic plots and sea zones from the layout", () => {
+    expect(civicPlots(L).length).toBeGreaterThanOrEqual(17);
+    expect(seaZones(L).some((z) => z.kind === "roads")).toBe(true);
+    expect(officeChain(L, "harbour-office:hyperliquid-l1")).toBe("Hyperliquid L1");
+    expect(officeChain(L, "mint")).toBeNull();
+    expect(placeName(L, "the-roads")).toBe("The Red Passage");
+    expect(placeName(L, "warehouse")).toBe("Bonded Warehouse");
+    expect(placeName(L, "reserve-anchorage")).toBe("Reserve Anchorage");
+    for (const id of ["mint", "burn", "slipway", "chartroom", "keeperslog", "the-roads", "warehouse", "reserve-anchorage"]) expect(PANEL_LANDMARKS.has(id)).toBe(true);
+  });
+
+  it("tests a point against a rotated plot", () => {
+    const p = { id: "p", kind: "mint", position: [0, 0, 0] as [number, number, number], rotationY: Math.PI / 2, footprint: [40, 10] as [number, number] };
+    // rotated a quarter turn, the 40 m side runs along z
+    expect(inPlot(p, 0, 18)).toBe(true);
+    expect(inPlot(p, 18, 0)).toBe(false);
   });
 });

@@ -3,8 +3,7 @@ import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { canonicalSubjectUrl } from "@shared/lib/selection-link";
 import { buildHarbourModel } from "../model/build";
-import type { HarbourPayloads } from "../model/types";
-import { projectedFixtures, TRUTH_NOW, upstreamFixtures } from "../__fixtures__/projection";
+import { projectedPayloads, TRUTH_NOW, upstreamFixtures } from "../__fixtures__/projection";
 import { TimeOfDay } from "../engine/time-of-day";
 import { createWorldUniforms } from "../engine/uniforms";
 import { composePostcard, headlineFigures, lightMood, marketLine, postcardCaption, postcardReceipt, printPalette, printScale, PRINT_INKS, PRINT_MAX_PX, PRINT_MIN_PX, registrationMarks } from "./postcard";
@@ -14,10 +13,7 @@ import { readingSentence } from "./source-state";
 const NOW = Date.UTC(2026, 9, 24, 17, 10, 9);
 const COMPLETE = { status: "complete", revision: 7, displayed: 1, expected: 1 } as const;
 function model(input = upstreamFixtures()) {
-  const payloads = Object.fromEntries(Object.entries(projectedFixtures(input)).map(([key, data]) => [key,
-    { data, meta: (data as { _meta?: unknown })._meta, fetchedAtMs: TRUTH_NOW },
-  ])) as HarbourPayloads;
-  return buildHarbourModel(payloads, TRUTH_NOW);
+  return buildHarbourModel(projectedPayloads(input), TRUTH_NOW);
 }
 const receipt = (m = model()) => postcardReceipt(m, 17, NOW, COMPLETE, null, false);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });

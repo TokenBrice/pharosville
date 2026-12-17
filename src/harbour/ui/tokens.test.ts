@@ -1,23 +1,23 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isAlarmScarlet } from "../world/woodblock-palette";
+import { decl, parseRules, readCss, rule, ruleRaw, uiCss } from "./__fixtures__/css";
 
 /**
  * The Pilot's Chart contract (O8-I2): the overlay CSS sets every colour and every type size through tokens, and
  * every `[data-palette="..."]` block re-inks surfaces by tokens alone while keeping WCAG AA contrast and One Scarlet.
  */
-const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-const ui = read("./harbour-ui.css");
-const sound = read("../audio/sound-toggle.css");
-const popover = read("../audio/sound-popover.css");
-const chooser = read("./camera-controls.css");
-const block = (selector: string) => { const at = ui.indexOf(`${selector} {`); return ui.slice(at, ui.indexOf("\n}", at) + 2); };
-const tokens = (b: string) => new Map([...b.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-const day = block(".hb-ui");
-const DAY = tokens(day);
-const paletteBlocks = [...ui.matchAll(/\.hb-ui\[data-palette="([^"]+)"\]\s*\{[\s\S]*?\n\}/g)].map((m) => {
-  const own = tokens(m[0]);
-  return { name: m[1], raw: m[0], own, resolved: new Map([...DAY, ...own]) };
+const ui = uiCss();
+const sound = readCss("../audio/sound-toggle.css", import.meta.url);
+const popover = readCss("../audio/sound-popover.css", import.meta.url);
+const chooser = readCss("./camera-controls.css", import.meta.url);
+const tokens = (decls: Map<string, string>) => new Map([...decls].filter(([k]) => k.startsWith("--")));
+const day = ruleRaw(".hb-ui");
+const DAY = tokens(rule(".hb-ui"));
+const paletteBlocks = parseRules(ui).flatMap((r) => {
+  const m = /^\.hb-ui\[data-palette="([^"]+)"\]$/.exec(r.selector);
+  if (!m) return [];
+  const own = tokens(r.decls);
+  return [{ name: m[1], raw: r.raw, own, resolved: new Map([...DAY, ...own]) }];
 });
 const NIGHT = paletteBlocks.find((p) => p.name === "night")!.own;
 const PALETTES: Array<[string, Map<string, string>]> = [["day", DAY], ...paletteBlocks.map((p): [string, Map<string, string>] => [p.name, p.resolved])];
@@ -113,9 +113,9 @@ describe("Pilot's Chart tokens", () => {
   });
 
   it("keeps .hb-pill unwashed so active search rows and night panels never double-stack or drop below 4.5:1", () => {
-    const pill = ui.match(/\.hb-pill\s*\{[^}]*\}/)?.[0] ?? "";
-    expect(pill).toContain("background: none;");
-    expect(pill).not.toMatch(/background:\s*var\(--wash/);
+    const bg = decl(".hb-pill", "background") ?? "";
+    expect(bg).toBe("none");
+    expect(bg).not.toMatch(/var\(--wash/);
     expect(contrast(DAY.get("--brass-ink")!, over(DAY.get("--wash-2")!, DAY.get("--paper")!))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(NIGHT.get("--brass-ink")!, NIGHT.get("--paper")!)).toBeGreaterThanOrEqual(4.5);
   });

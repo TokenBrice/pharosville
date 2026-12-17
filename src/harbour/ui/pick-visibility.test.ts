@@ -3,26 +3,20 @@ import { describe, expect, it, vi } from "vitest";
 import { buildOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
 import type { EngineContext } from "../engine/types";
 import { isPointOccluded, occlusionSources, PICK_OCCLUSION_TOLERANCE, terrainOccludes, vesselSampleHeights, vesselVisibility } from "./pick-visibility";
+import { boxesSoup } from "./__fixtures__/bvh-boxes";
 
-type V3 = [number, number, number];
-/** Two triangles per axis-aligned box face, all six faces. */
-function box(out: number[], [x0, y0, z0]: V3, [x1, y1, z1]: V3): void {
-  const c: V3[] = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
-  for (const [a, b, cc, d] of [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]) {
-    out.push(...c[a], ...c[b], ...c[cc], ...c[a], ...c[cc], ...c[d]);
-  }
-}
 /**
  * The camera looks north (−z) along x = 25 at (25, 10, 100). At z = 50 stand: a cliff (x −30…−10, up
  * to 15 m) and an arch (pillars x 10…14 and 36…40 up to 20 m, deck 16…20 m): open water beneath it.
  */
 function scene(): { bvh: OcclusionBVH; eye: THREE.Vector3 } {
-  const tri: number[] = [];
-  box(tri, [-30, 0, 49], [-10, 15, 51]);
-  box(tri, [10, 0, 49], [14, 20, 51]);
-  box(tri, [36, 0, 49], [40, 20, 51]);
-  box(tri, [10, 16, 49], [40, 20, 51]);
-  return { bvh: buildOcclusionBVH(new Float32Array(tri)), eye: new THREE.Vector3(25, 10, 100) };
+  const tri = boxesSoup(
+    [[-30, 0, 49], [-10, 15, 51]],
+    [[10, 0, 49], [14, 20, 51]],
+    [[36, 0, 49], [40, 20, 51]],
+    [[10, 16, 49], [40, 20, 51]],
+  );
+  return { bvh: buildOcclusionBVH(tri), eye: new THREE.Vector3(25, 10, 100) };
 }
 
 describe("exact BVH pick visibility", () => {

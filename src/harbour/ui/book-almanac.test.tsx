@@ -24,13 +24,14 @@ const mount = (child: React.ReactNode) => render(<StoreContext.Provider value={f
 
 describe("Day book evidence and announcements", () => {
   it("paginates 200 retained entries and exposes UTC dates, source, from/to and unstaged status", () => {
-    events(Array.from({ length: 200 }, (_, i) => entry(200 - i))); mount(<DayBook />);
-    expect(screen.getAllByRole("listitem")).toHaveLength(40);
-    fireEvent.click(screen.getByText("Show earlier entries")); expect(screen.getAllByRole("listitem")).toHaveLength(80);
+    events(Array.from({ length: 200 }, (_, i) => entry(200 - i))); const { container } = mount(<DayBook />);
+    expect(container.querySelectorAll("li")).toHaveLength(40);
+    fireEvent.click(screen.getByText("Show earlier entries")); expect(container.querySelectorAll("li")).toHaveLength(80);
     for (let i = 0; i < 3; i++) fireEvent.click(screen.getByText("Show earlier entries"));
-    expect(screen.getAllByRole("listitem")).toHaveLength(200);
+    expect(container.querySelectorAll("li")).toHaveLength(200);
     expect(screen.getByText("Showing 200 of 200 retained entries; 1 earlier entries discarded.")).toBeTruthy();
-    const row = screen.getAllByRole("listitem")[0]; fireEvent.click(within(row).getByText("Observation details"));
+    expect(screen.queryByText("Show earlier entries")).toBeNull();
+    const row = container.querySelector<HTMLElement>("li")!; fireEvent.click(within(row).getByText("Observation details"));
     expect(row.textContent).toContain("First observed 2026-11-08 23:59:00 UTC; confirmed 2026-11-09 00:01:00 UTC.");
     expect(row.textContent).toContain("Source: Safety grades. grade: B → A. Recorded without a ceremony.");
   });
