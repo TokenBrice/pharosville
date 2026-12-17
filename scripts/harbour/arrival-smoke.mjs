@@ -57,7 +57,7 @@ async function main() {
   await mkdir(out, { recursive: true });
   let report, verdict;
   try {
-    report = await runShot(["--url", a.url, "--human", "--wait", "0", "--seconds", "0", "--ready-timeout", String(timeout), "--timeout", String(timeout * 2 + 60), "--init-script", "try { localStorage.setItem('harbour.sound', 'off'); } catch {}", "--eval", `(${observeArrival.toString()})(${timeout * 1000})`, "--eval-wait", "0", ...(a.snapshot ? ["--snapshot", a.snapshot] : [])], resolve(out, "capture"));
+    report = await runShot(["--url", a.url, "--human", "--wait", "0", "--seconds", "0", "--ready-timeout", String(timeout), "--timeout", String(timeout * 2 + 60), "--init-script", `try { localStorage.setItem('harbour.sound', 'off'); localStorage.setItem('harbour.sound.v2', '{"v":2,"mode":"off","volume":9,"balance":"balanced","output":"speakers","soften":false,"musicCues":false}'); } catch {}`, "--eval", `(${observeArrival.toString()})(${timeout * 1000})`, "--eval-wait", "0", ...(a.snapshot ? ["--snapshot", a.snapshot] : [])], resolve(out, "capture"));
     verdict = evaluateArrival(report);
   } catch (error) { verdict = { status: error.exitCode === 78 ? "SKIP" : "FAIL", exitCode: error.exitCode === 78 ? 78 : 1, reasons: [error.message] }; }
   await writeFile(resolve(out, "summary.json"), JSON.stringify({ ...verdict, provenance: report?.provenance ?? null, observation: report?.evalResult ?? null, consoleErrors: report?.consoleErrors ?? null }, null, 2) + "\n");
