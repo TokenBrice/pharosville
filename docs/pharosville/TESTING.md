@@ -30,7 +30,7 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | Node script tests | `npm run test:script-tests` | request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (guards live in `npm run test:guard-scripts`; static checks run in parallel via `scripts/run-static-checks.mjs` inside `npm run validate:verify`) |
 | Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
 | Playwright dist suite | `npm run test:visual:dist` | built `dist/` visual specs (Chromium by default) |
-| Playwright dist CI lane | `npm run test:visual:dist:ci` | Chromium + Firefox `harbour-dom.spec.ts`, `overlay-accessibility.spec.ts`, and `subject-links.spec.ts` (`--grep-invert @hardware-required --workers=2`; wired into CI `visual` job) |
+| Playwright dist CI lane | `npm run test:visual:dist:ci` | Chromium + Firefox `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` (`--grep-invert @hardware-required --workers=2`; 36 tests; wired into CI `visual` job). `subject-links.spec.ts` is tagged `@hardware-required`, so it is excluded here and runs only as local hardware coverage |
 | Playwright dist accessibility (Firefox) | `npm run test:visual:dist:accessibility:firefox` | Firefox `@visual-accessibility` run in the local deploy gate |
 
 **GLSL compile check.** `src/harbour/world/woodblock-renderer.test.ts` compiles
@@ -61,8 +61,10 @@ only, never pixels:
 - an admitted desktop viewport mounts the world canvas, or, without WebGL2,
   keeps the poster with an honest failure message and the links.
 
-`npm run test:visual:dist:ci` runs the non-hardware DOM, accessibility and
-subject-links specs against `dist/` in Chromium and Firefox.
+`npm run test:visual:dist:ci` runs the non-hardware DOM and accessibility specs
+(`harbour-dom.spec.ts`, `overlay-accessibility.spec.ts`; 36 tests) against `dist/`
+in Chromium and Firefox. `subject-links.spec.ts` is tagged `@hardware-required`,
+so CI excludes it; it runs only as local hardware coverage.
 
 ## Looks and frame time: real GPU only
 
@@ -127,8 +129,9 @@ and controls sheet with its preferences and the native postcard dialog, with
 keyboard, Escape and focus-return assertions, and checks that search and the
 sheet fit 600×720, 720×600 and 1100×640 in normal and reduced motion. It works
 against either dev or dist and adds no production route. `test:visual:dist:ci`
-runs it beside `harbour-dom.spec.ts` and `subject-links.spec.ts` in Chromium and
-Firefox for CI's `visual` job; the local deploy gate runs `test:visual:dist`
+runs it beside `harbour-dom.spec.ts` in Chromium and Firefox for CI's `visual`
+job (36 tests; the `@hardware-required` `subject-links.spec.ts` is local hardware
+coverage only); the local deploy gate runs `test:visual:dist`
 (Chromium) and `test:visual:dist:accessibility:firefox`.
 
 `tests/fixtures/scenarios/` holds shared `{epoch, steps:[{atMs,responses}]}`

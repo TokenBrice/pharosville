@@ -16,6 +16,7 @@ import { RUNTIME_ACTIVE_IDS, RUNTIME_SLIM } from "./sync-runtime.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const MAX_AGE_DAYS = 30;
+const SYNC_COMMAND = "`npm run sync:pharos-watch -- --source <pharos-watch checkout>`";
 const readJson = (rel) => JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
 const SLUG_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -52,14 +53,14 @@ function main() {
   try { stamp = readJson("data/pharos-watch-sync.json"); } catch { /* reported below */ }
   const age = stamp?.syncedAt ? Math.floor((Date.now() - Date.parse(`${stamp.syncedAt}T00:00:00Z`)) / 86_400_000) : null;
   if (age === null || Number.isNaN(age)) {
-    console.warn("WARN pharos-watch sync stamp missing: run `npm run sync:pharos-watch -- --source <pharos-watch checkout>`");
+    console.warn(`WARN pharos-watch sync stamp missing: run ${SYNC_COMMAND}`);
   } else if (age > MAX_AGE_DAYS) {
-    console.warn(`WARN pharos-watch data last changed by a sync ${age} days ago (${stamp.syncedAt}, source ${String(stamp.commit).slice(0, 12)}): run \`npm run sync:pharos-watch\` (no diff simply means it is still current)`);
+    console.warn(`WARN pharos-watch data last changed by a sync ${age} days ago (${stamp.syncedAt}, source ${String(stamp.commit).slice(0, 12)}): run ${SYNC_COMMAND} (no diff simply means it is still current)`);
   }
 
   // Validate Listing Policy 2.0 catalog
   let policy = null;
-  try { policy = readJson(LISTING_POLICY_PATH); } catch { errors.push(`${LISTING_POLICY_PATH} is missing or unreadable: run \`npm run sync:pharos-watch\``); }
+  try { policy = readJson(LISTING_POLICY_PATH); } catch { errors.push(`${LISTING_POLICY_PATH} is missing or unreadable: run ${SYNC_COMMAND}`); }
   let activeIdSet = new Set();
   let activeIds = [];
   try {
@@ -67,7 +68,7 @@ function main() {
     activeIdSet = checkUniqueSlugArray(activeIds, RUNTIME_ACTIVE_IDS, errors);
     if (activeIdSet.size === 0) errors.push(`${RUNTIME_ACTIVE_IDS} must be non-empty`);
   } catch {
-    errors.push(`${RUNTIME_ACTIVE_IDS} is missing or invalid JSON: run \`npm run sync:pharos-watch\``);
+    errors.push(`${RUNTIME_ACTIVE_IDS} is missing or invalid JSON: run ${SYNC_COMMAND}`);
   }
 
   let fundSet = new Set();
@@ -218,7 +219,7 @@ function main() {
       for (const id of slimPreIds) if (!prelaunchIds.has(id)) errors.push(`${RUNTIME_SLIM} pre-launch entry ${id} missing from src/harbour/data/prelaunch.json`);
     }
   } catch {
-    errors.push(`${RUNTIME_SLIM} is missing or invalid JSON: run \`npm run sync:pharos-watch\``);
+    errors.push(`${RUNTIME_SLIM} is missing or invalid JSON: run ${SYNC_COMMAND}`);
   }
 
   // Validate social-cards.json (edge identity table for functions/index.ts)
@@ -247,7 +248,7 @@ function main() {
       checkMap(cards.yard, "yard", prelaunchIds);
     }
   } catch {
-    errors.push(`${SOCIAL_CARDS_PATH} is missing or invalid JSON: run \`npm run sync:pharos-watch\``);
+    errors.push(`${SOCIAL_CARDS_PATH} is missing or invalid JSON: run ${SYNC_COMMAND}`);
   }
 
   if (errors.length) {

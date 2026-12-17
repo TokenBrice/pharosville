@@ -3,7 +3,7 @@ description: Install the pinned Node version and (optionally) a cached PharosVil
 
 inputs:
   install-deps:
-    description: Install npm dependencies into node_modules (cached by OS release, arch, Node version, and lockfile).
+    description: Install npm dependencies into node_modules (cached by OS release, arch, Node version, and package.json/lockfile/.npmrc).
     required: false
     default: "true"
 
@@ -25,7 +25,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: node_modules
-        key: ${{ runner.os }}-${{ steps.os.outputs.version-id }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}
+        key: ${{ runner.os }}-${{ steps.os.outputs.version-id }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package.json', 'package-lock.json', '.npmrc') }}
     - name: Install dependencies
       if: inputs.install-deps == 'true' && steps.node-modules-cache.outputs.cache-hit != 'true'
       shell: bash
