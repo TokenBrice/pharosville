@@ -401,7 +401,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
   it("defaults a fresh visitor to off with the harbour and music ready and full default preferences", () => {
     const ctl = mk();
     expect(ctl.mode).toBe("off");
-    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false });
     expect(initialLastOn(ctl.mode)).toBe("harbour-music");
   });
 
@@ -417,7 +417,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     if (music) localStorage.setItem("harbour.music", music);
     const ctl = mk();
     expect(ctl.mode).toBe(expected);
-    expect(ctl.snapshot).toMatchObject({ mode: expected, volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    expect(ctl.snapshot).toMatchObject({ mode: expected, volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false });
   });
 
   it("parses, clamps and validates harbour.sound.v2, falling back to defaults on malformed JSON", () => {
@@ -430,7 +430,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     localStorage.setItem(SOUND_STORAGE_KEY, "{not json");
     localStorage.setItem("harbour.sound", "on");
     ctl = mk();
-    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false });
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false });
   });
 
   it("persists every setting to v2, notifies subscribers and keeps legacy keys in sync", () => {
@@ -486,7 +486,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     const { ctl, c, amb, music } = modeRig();
     c.music = music;
     ctl.setMode("harbour-music");
-    expect(amb.setVolumeStep).toHaveBeenLastCalledWith(9);
+    expect(amb.setVolumeStep).toHaveBeenLastCalledWith(10);
     expect(amb.setBalance).toHaveBeenLastCalledWith("balanced");
     expect(amb.setOutputMode).toHaveBeenLastCalledWith("speakers");
     expect(amb.setSoftenSudden).toHaveBeenLastCalledWith(false);

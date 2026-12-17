@@ -169,8 +169,8 @@ describe("mix", () => {
     expect(AIR_RETURN_GAIN).toBe(0.55);
     expect(AIR_SENDS).toEqual({ music: 0.65, ambience: 0.14, cue: 0.4 });
     expect(MUSIC_LAYER_SENDS).toEqual({
-      pad: { dry: 0.62, wet: 0.64 }, lead: { dry: 0.78, wet: 0.56 },
-      accomp: { dry: 0.88, wet: 0.3 }, bass: { dry: 1, wet: 0.09 },
+      pad: { dry: 0.6, wet: 0.68 }, lead: { dry: 0.76, wet: 0.6 },
+      accomp: { dry: 0.85, wet: 0.33 }, bass: { dry: 1, wet: 0.09 },
     });
   });
 });

@@ -5,14 +5,15 @@
  * Kentō shifts one colour pipe relative to the lowest note, preserving the unison spacing.
  */
 
-import { BUTTERWORTH_Q_DB, createHighpass, createLowpass, createPeaking } from "../engine/filters";
+import { BUTTERWORTH_Q_DB, createBandpass, createHighpass, createLowpass, createPeaking } from "../engine/filters";
 import { streamRng } from "../engine/rng";
 import { place } from "../engine/spatial";
+import { sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
 import { SILK_D3_HZ, contextCache, holdParam, retarget } from "./silk-pluck";
 
 /** Master gain = target.gain × this. */
-export const REED_AIR_GAIN_SCALE = 0.19;
+export const REED_AIR_GAIN_SCALE = 0.25;
 export const REED_PIPE_PANS: readonly number[] = [-0.78, -0.52, 0, 0.52, 0.78];
 export const REED_BREATH_PERIODS: readonly number[] = [23.7, 29.3, 37.1, 43.9, 53.1];
 export const REED_BREATH_DEPTH = 0.22;
@@ -260,6 +261,51 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
   if (!stereo) pocket.connect(seats[0].filter).connect(duck);
   const chorus = stereo && typeof ac.createDelay === "function" ? createChorus(ac, duck, master) : null;
   if (!chorus) duck.connect(master);
+  // Subtle continuous shō-pipe breath noise (0 B extra PCM, reuses the seamless shared pink loop).
+  let breathSrc: AudioBufferSourceNode | null = null;
+  const retiringBreath = new Set<AudioBufferSourceNode>();
+  const breathNodes: AudioNode[] = [];
+  const breathFilter = typeof ac.createBuffer === "function" && typeof ac.createBufferSource === "function"
+    ? createBandpass(ac, 950, 0.55) : null;
+  const breathGain = breathFilter ? ac.createGain() : null;
+  if (breathFilter && breathGain) {
+    breathGain.gain.value = 0.1;
+    breathFilter.connect(breathGain).connect(master);
+    breathNodes.push(breathFilter, breathGain);
+  }
+  const freeBreath = (s: AudioBufferSourceNode) => {
+    s.onended = null;
+    if (breathSrc === s) breathSrc = null;
+    retiringBreath.delete(s);
+    try { s.disconnect(); } catch { /* already gone */ }
+  };
+  const stopBreath = (at?: number) => {
+    const list = at === undefined ? [...(breathSrc ? [breathSrc] : []), ...retiringBreath] : (breathSrc ? [breathSrc] : []);
+    if (breathSrc) {
+      if (at !== undefined) retiringBreath.add(breathSrc);
+      breathSrc = null;
+    }
+    for (const s of list) {
+      if (at === undefined) {
+        try { s.stop(); } catch { /* already stopped */ }
+        freeBreath(s);
+      } else {
+        s.onended = () => freeBreath(s);
+        try { s.stop(at); } catch { /* already stopped */ }
+      }
+    }
+  };
+  const startBreath = (at: number) => {
+    if (!breathFilter || breathSrc) return;
+    const buf = sharedPinkBuffer(ac);
+    const s = ac.createBufferSource();
+    s.buffer = buf;
+    s.loop = true;
+    s.connect(breathFilter);
+    s.onended = () => freeBreath(s);
+    s.start(at, buf.duration > 0 ? at % buf.duration : 0);
+    breathSrc = s;
+  };
   master.connect(destination);
   const slots: Slot[] = REED_PIPE_PANS.map((_, index) => {
     const breath = ac.createGain();
@@ -372,6 +418,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       stopPipe(s.pipe, t + sec + 0.05);
       s.pipe = null;
     }
+    stopBreath(t + sec + 0.05);
     awake = false;
   };
 
@@ -388,6 +435,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
 
   const wake = (freqs: number[], level: number, t: number) => {
     chorus?.start();
+    startBreath(t);
     // silence whatever is still fading, then bloom from zero
     holdMaster(t);
     master.gain.linearRampToValueAtTime(0, t + REED_WAKE_DELAY_SEC);
@@ -506,7 +554,8 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
         freePipe(p);
       }
       chorus?.dispose();
-      disconnect([sum, hpf, pocket, ...seatNodes, duck, master, ...slots.map((s) => s.breath)]);
+      stopBreath();
+      disconnect([sum, hpf, pocket, ...seatNodes, ...breathNodes, duck, master, ...slots.map((s) => s.breath)]);
       awake = false;
     },
     pipes: () => slots.filter((s) => s.pipe).map((s) => ({ slot: s.index, freqHz: (s.pipe as Pipe).freq, detuneCents: (s.pipe as Pipe).detune })),

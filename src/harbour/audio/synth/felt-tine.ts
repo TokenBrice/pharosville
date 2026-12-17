@@ -4,7 +4,7 @@ import { sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
 import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
 
-export const FELT_TINE_GAIN_SCALE = 0.25;
+export const FELT_TINE_GAIN_SCALE = 0.165;
 export const FELT_TINE_PAN_MIN = -0.45;
 export const FELT_TINE_PAN_MAX = 0.5;
 export const FELT_TINE_MAX_SEC = 6;
@@ -46,7 +46,7 @@ export function triggerFeltTine(
   const trim = Math.min(1.4, Math.max(1, (freqHz / 520) ** 0.4));
   const level = velocityGain(v) * FELT_TINE_GAIN_SCALE * trim * (harmonic ? 0.5 : 1);
   if (!(level > 0)) return null;
-  const start = Math.max(at, ac.currentTime), attack = start + 0.016 - 0.006 * v;
+  const start = Math.max(at, ac.currentTime), attack = start + 0.028 - 0.008 * v;
   const end = start + Math.min(Math.max(0.05, dur) + 2.5, FELT_TINE_MAX_SEC), stopAt = end + 0.005;
   const env = ac.createGain();
   env.gain.setValueAtTime(0, start);
@@ -89,7 +89,7 @@ export function triggerFeltTine(
     const tip = ac.createGain(), puff = ac.createGain();
     tip.gain.value = 0.25;
     puff.gain.setValueAtTime(0, start);
-    puff.gain.linearRampToValueAtTime(0.32 * feltTineIndex(f, v), start + 0.005);
+    puff.gain.linearRampToValueAtTime(0.16 * feltTineIndex(f, v), start + 0.008);
     puff.gain.linearRampToValueAtTime(0, start + 0.02);
     noise.connect(thock).connect(puff);
     noise.connect(brush).connect(tip).connect(puff);

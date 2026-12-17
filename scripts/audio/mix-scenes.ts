@@ -555,7 +555,8 @@ export function meterScene(name: string): SceneMetrics {
   const channels = rec.stems.master;
   const m = meterFull(channels, SR);
   const energy = energyAbove(channels, SR, 250);
-  const d = rec.info.breaths.length ? duty(channels, SR, rec.info.breaths[0]) : null;
+  // Measure breath-only scenes on the dry cue stem so the 4.2 s FDN room tail does not count as overlapping breaths.
+  const d = rec.info.breaths.length ? duty(name.startsWith("breath-") ? rec.stems.cue : channels, SR, rec.info.breaths[0]) : null;
   const cueRaw = rec.info.horns.length ? cueOverFloor(m.momentary, m.shortTerm, rec.info.horns, HORN_SPAN, 2) : null;
   const cue = cueRaw ? { floor: fin(cueRaw.floor), levels: cueRaw.levels.map(fin), over: fin(cueRaw.over) } : null;
   const onset = onsets(channels, SR);

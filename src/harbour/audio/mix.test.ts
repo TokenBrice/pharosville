@@ -38,8 +38,14 @@ class Param {
 }
 class Node {
   readonly to: unknown[] = [];
-  gain = new Param(1); frequency = new Param(350); Q = new Param(1); detune = new Param(); pan = new Param(); playbackRate = new Param(1);
-  threshold = new Param(); knee = new Param(); ratio = new Param(); attack = new Param(); release = new Param(); offset = new Param();
+  private readonly params = new Map<string, Param>();
+  private p(k: string, v = 0): Param { let x = this.params.get(k); if (!x) { x = new Param(v); this.params.set(k, x); } return x; }
+  get gain() { return this.p("gain", 1); } get frequency() { return this.p("frequency", 350); }
+  get Q() { return this.p("Q", 1); } get detune() { return this.p("detune"); }
+  get pan() { return this.p("pan"); } get playbackRate() { return this.p("playbackRate", 1); }
+  get threshold() { return this.p("threshold"); } get knee() { return this.p("knee"); }
+  get ratio() { return this.p("ratio"); } get attack() { return this.p("attack"); }
+  get release() { return this.p("release"); } get offset() { return this.p("offset"); }
   type = ""; curve: Float32Array | null = null; oversample = "none"; buffer: unknown = null; loop = false; normalize = true;
   channelCount = 2; channelCountMode = "max"; channelInterpretation = "speakers";
   onended: (() => void) | null = null;

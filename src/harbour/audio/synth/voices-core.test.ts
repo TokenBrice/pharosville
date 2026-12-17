@@ -461,7 +461,7 @@ describe("felt piano — beating strings and shared pink hammer", () => {
     expect(a.wave).toBe(b.wave);
     const env = [...a.out][0] as FakeGain;
     expect(b.out.has(env)).toBe(true);
-    const attack = start + 0.016 - 0.006 * vel;
+    const attack = start + 0.028 - 0.008 * vel;
     expect(env.gain.at(start)).toBe(0);
     expect(env.gain.at(attack)).toBeCloseTo(1, 9);
     expect(env.gain.at(attack + 0.4)).toBeCloseTo(0.42 + 0.58 / Math.E, 9);
@@ -481,7 +481,7 @@ describe("felt piano — beating strings and shared pink hammer", () => {
     expect(tip.gain.value).toBeLessThan(1);
     expect(tip.out.has(puff) && puff.out.has(hp)).toBe(true);
     expect(puff.gain.at(start)).toBe(0);
-    expect(puff.gain.at(start + 0.005)).toBeCloseTo(0.32 * feltTineIndex(f, vel), 9);
+    expect(puff.gain.at(start + 0.008)).toBeCloseTo(0.16 * feltTineIndex(f, vel), 9);
     expect(puff.gain.at(start + 0.02)).toBe(0);
     const end = start + 0.8 + 2.5, level = velocityGain(vel) * FELT_TINE_GAIN_SCALE;
     expect(outOf(v).at(start + 0.01)).toBeCloseTo(level, 9);
@@ -732,7 +732,7 @@ describe("reed air — the five-pipe shō pad", () => {
       .toEqual(["highpass", 90, "peaking", REED_POCKET_HZ, REED_POCKET_Q, "lowpass"]);
     expect([REED_POCKET_HZ, REED_POCKET_Q]).toEqual([520, 0.8]);
     expect(pocket.out.has(seat)).toBe(true); // one stereo filter when splitter/merger are unavailable
-    expect(REED_AIR_GAIN_SCALE).toBe(0.19);
+    expect(REED_AIR_GAIN_SCALE).toBe(0.25);
     expect(REED_PIPE_PANS).toEqual([-0.78, -0.52, 0, 0.52, 0.78]);
     expect(reedPipePan(0, 164.9)).toBe(0);
     expect(reedPipePan(0, 165)).toBeCloseTo(-0.78 * 25 / 110, 9);

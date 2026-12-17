@@ -6,7 +6,7 @@ import { getSoundController, type SoundMode, type SoundSnapshot, type SoundStatu
 import "./sound-toggle.css";
 
 const SAY: Record<SoundMode, string> = { off: "off", "harbour-music": "harbour and music", music: "music only", ambience: "ambience only" };
-const OFF: SoundSnapshot = { mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false };
+const OFF: SoundSnapshot = { mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false };
 const STATUS: Record<SoundStatus, string> = { off: "Sound off", starting: "Starting sound", playing: "Sound playing", paused: "Sound paused", unavailable: "Sound unavailable" };
 const loadPopover = () => import("./SoundPopover");
 

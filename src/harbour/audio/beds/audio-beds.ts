@@ -604,6 +604,7 @@ export class AudioBeds {
     if (this.air && this.air.duration > 0) {
       const air = ac.createBufferSource(), bp = ac.createBiquadFilter();
       air.buffer = this.air;
+      air.loop = true;
       bp.type = "bandpass"; bp.frequency.value = 1040; bp.Q.value = 0.87; // ~600–1800 Hz
       air.connect(bp);
       breathe(bp, db(-24), 0.49, centre);
@@ -632,7 +633,7 @@ export class AudioBeds {
       gate.gain.cancelScheduledValues(now);
       gate.gain.setValueAtTime(1, now);
       gate.gain.linearRampToValueAtTime(0, now + 0.03);
-      for (const s of sources) s.stop(now + 0.03);
+      for (const s of sources) { try { s.stop(now + 0.03); } catch { /* already stopped */ } }
     }
     this.breaths = [];
     this.state.breathEnd = Math.min(this.state.breathEnd, now + 0.03);
