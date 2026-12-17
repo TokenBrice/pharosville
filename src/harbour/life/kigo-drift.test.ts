@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
@@ -10,10 +6,11 @@ import type { HarbourLayout } from "../layout/types";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { dominantSeason, seasonWeights } from "../season/calendar";
 import {
-  archMistAlpha, archMistFrame, archMistWidthFade, createKigoDriftMaterial, fireflyBreath, fireflyPhase, freshCalmReading, kasumiAlpha,
+  archMistAlpha, archMistFrame, archMistPresence, archMistWidthFade, createKigoDriftMaterial, fireflyBreath, fireflyPhase, freshCalmReading, kasumiAlpha,
   kasumiNightCap, KIGO_BUDGET, KIGO_DRIFT_FRAG, KIGO_DRIFT_VERT, KIGO_FIREFLY, KIGO_KASUMI_ARCH, KIGO_KIND, KIGO_MIST, KIGO_PIGMENTS, kigoCalm,
   kigoCounts, KigoDrift, type KigoFrame, type KigoSeason, kigoSites, type KigoTruth, kigoWeights, kigoWinter,
 } from "./kigo-drift";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const world = layout as unknown as HarbourLayout;
 const SPRING: KigoSeason = [1, 0, 0, 0], SUMMER: KigoSeason = [0, 1, 0, 0], AUTUMN: KigoSeason = [0, 0, 1, 0], WINTER: KigoSeason = [0, 0, 0, 1];
@@ -366,9 +363,6 @@ describe("P3-01 kigo drift: one Pass-B program", () => {
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the kigo drift compiles under glslangValidator (GLSL ES 3.00)", () => {
   const VERT_PREFIX = `
 precision highp float;
@@ -383,17 +377,41 @@ precision highp int;
 uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
 `;
   it("vertex and fragment", () => {
-    const dir = mkdtempSync(join(tmpdir(), "kigo-glsl-"));
-    const compile = (name: string, src: string) => {
-      const file = join(dir, name);
-      writeFileSync(file, src);
-      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); return ""; } catch (err) { return String((err as { stdout?: Buffer }).stdout ?? err); }
-    };
-    try {
-      expect(compile("kigo.vert", `#version 300 es\n${VERT_PREFIX}${KIGO_DRIFT_VERT}`)).toBe("");
-      expect(compile("kigo.frag", `#version 300 es\n${FRAG_PREFIX}${KIGO_DRIFT_FRAG}`)).toBe("");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(compileGlsl("kigo.vert", `#version 300 es\n${VERT_PREFIX}${KIGO_DRIFT_VERT}`)).toBe("");
+    expect(compileGlsl("kigo.frag", `#version 300 es\n${FRAG_PREFIX}${KIGO_DRIFT_FRAG}`)).toBe("");
+  });
+});
+
+describe("the arch sea-mist frame and presence (moved from the woodblock renderer suite)", () => {
+  const L = layout as unknown as HarbourLayout;
+  it("hangs the mist strictly inside the Heptastadion central arch span, under the Waterline's 6.5 m eye", () => {
+    const bridge = L.bridges![0], span = bridge.spans[0];
+    const frame = archMistFrame(bridge, L.seaLevel)!;
+    expect(frame.top - L.seaLevel).toBe(5.5);
+    expect(frame.top - L.seaLevel).toBeLessThan(6.5);
+    expect(frame.halfWidth).toBeLessThanOrEqual(bridge.width / 2);
+    const len = Math.hypot(bridge.b[0] - bridge.a[0], bridge.b[1] - bridge.a[1]);
+    const along = ((frame.center[0] - bridge.a[0]) * (bridge.b[0] - bridge.a[0]) + (frame.center[1] - bridge.a[1]) * (bridge.b[1] - bridge.a[1])) / len;
+    expect(along - frame.halfLength).toBeGreaterThan(span.startM);
+    expect(along + frame.halfLength).toBeLessThan(span.endM);
+    // the arch underside stays far above the mist everywhere along it (no mist through the cedar)
+    for (const [d, y] of span.underside) if (Math.abs(d - along) <= frame.halfLength) expect(y).toBeGreaterThan(frame.top + 10);
+    expect(archMistFrame(L.bridges![1])).toBeNull();     // the koi-garden footbridge has no arch
+    expect(archMistFrame(undefined)).toBeNull();
+  });
+
+  it("fades the kasumi out by the Atlas, holds Law 4 at night and stays out of the scarlet band", () => {
+    expect(archMistPresence(0)).toBe(1);
+    expect(archMistPresence(KIGO_MIST.atlasOff)).toBe(0);
+    expect(archMistPresence(0.6)).toBe(0);
+    expect(KIGO_PIGMENTS.mistDay).toBe("#b8d4d6");
+    // the arch card sits in the frame: inside the span, under the Waterline rail's eye
+    const sites = kigoSites(L);
+    const frame = archMistFrame(L.bridges![0], L.seaLevel)!;
+    const arch = sites.mist[0]!;
+    expect([arch.x, arch.z]).toEqual(frame.center);
+    expect(arch.hw).toBe(frame.halfLength);
+    expect(arch.y + arch.hh).toBeLessThanOrEqual(frame.top);
+    expect(sites.mist.length).toBeLessThanOrEqual(KIGO_MIST.cards);
   });
 });

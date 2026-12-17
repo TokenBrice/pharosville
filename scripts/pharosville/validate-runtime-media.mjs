@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { HYBRID_TIERS } from "../../src/harbour/audio/engine/hybrid-loader.ts";
+import { HYBRID_KINDS, HYBRID_TIERS } from "../../src/harbour/audio/engine/hybrid-loader.ts";
 import { isCompleteGlb } from "../harbour/glb-json.mjs";
 
 const repoRoot = process.cwd();
@@ -553,7 +553,7 @@ function validateAudioManifest() {
     ids.add(entry.id);
     if (!provenance.includes(`\`${entry.id}\``)) errors.push(`${doc} is missing ${entry.id}`);
     const checks = {
-      kind: ["nature", "piano", "flute", "koto", "bell"].includes(entry.kind),
+      kind: HYBRID_KINDS.includes(entry.kind),
       tier: HYBRID_TIERS.includes(entry.tier),
       sampleRate: [16000, 22050, 24000, 44100, 48000].includes(entry.sampleRate),
       channels: entry.channels === 1 || entry.channels === 2,

@@ -26,7 +26,7 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | Suite | Command | Covers |
 | --- | --- | --- |
 | Vitest suite (`pose-budget`, `suite`, `archipelago`) | `npm test` | `src/**`, `functions/**`, `shared/**`, `tests/qa/**`, and `scripts/harbour/archipelago/{archipelago,botany}.test.ts` (including `woodblock-renderer.test.ts` and the 700-hull pose budget) |
-| Archipelago world compile (`world-compile`) | `npm run test:world` | Full archipelago compiler suite (run on affected PRs and before deploy in CI `world` job) |
+| Archipelago world compile (`world-compile`) | `npm run test:world` | Full archipelago compiler suite, `scripts/harbour/archipelago/compile.test.ts` (run on affected PRs and before deploy in CI `world` job) |
 | Node script tests | `npm run test:script-tests` | request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (guards live in `npm run test:guard-scripts`; static checks run in parallel via `scripts/run-static-checks.mjs` inside `npm run validate:verify`) |
 | Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
 | Playwright dist suite | `npm run test:visual:dist` | built `dist/` visual specs (Chromium by default) |
@@ -173,7 +173,7 @@ opened) and keeps JSON/WAV/spectrogram evidence under `outputs/audio/`:
 | `npm run audio:sim` | full 4 seeds × 8 h pure-Node score simulation (`scripts/audio/score-sim.mts`) |
 | `npm run audio:gate` | full 29-scene `p4-garden` gate with snapshot verification (pass `-- --hybrid` for Option C) |
 | `npm run audio:audit` | `p4-garden` hybrid audit with 32-bit float WAVs under `outputs/audio-review/audit` |
-| `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build the `?worker&url` worklet spike and verify production headers/CSP |
+| `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build a throwaway `?worker&url` worklet page and verify production headers/CSP |
 
 The offline probe renders through `OfflineAudioContext(10)`: five stereo pairs
 (master, music, ambience, cue, air) split and merged by `wireStemProbe` so each
@@ -189,7 +189,7 @@ deploy-gate arm stays fast.
 
 The score laws run two ways: Vitest drives `runScoreSim({ fast: true })`
 (2 seeds × 4 h; the plan budget is `< 2 s` isolated locally and `< 8 s` in CI,
-with a 4 s parallel-Vitest guard) in `src/harbour/audio/mix-report.test.ts`,
+with no wall-clock assertion) in `src/harbour/audio/mix-report.test.ts`,
 while `npm run audio:sim` runs the full 4 seeds × 8 h simulation in Node.
 
 **Deploy-gate audio arm.** `scripts/pharosville/validate-deploy-gate.mjs` runs

@@ -280,7 +280,7 @@ The build hashes the 22 CC0-1.0 MP3s (599,598 B), rewrites their paths in
 opt-in, skips requests with `Save-Data` and aborts pending work on pause or
 disposal. First paint includes 0 B of audio media.
 
-The offline mix gate uses procedural audio by default (`--procedural-only`).
+The offline mix gate uses procedural synthesis alone by default.
 Run `npm run audio:gate -- --hybrid` to decode the full set once per page
 before rendering. The `p4-garden` gate checks program loudness at −20 ± 1.5
 LUFS and allows up to 3.5 LU of mono fold-down loss with a separate mono

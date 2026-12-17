@@ -1,13 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, SELECTION_RING_BRASS, SELECTION_RING_FRAG } from "./fleet-system";
 import { portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
@@ -302,9 +299,6 @@ describe("the selection's kento ring (VIS-UI-06)", () => {
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("selection marks compile under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles the route line's and the kento ring's fragment programs", () => {
     const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition;
@@ -312,15 +306,8 @@ describe.skipIf(!GLSLANG)("selection marks compile under glslangValidator (GLSL 
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 `;
-    const dir = mkdtempSync(join(tmpdir(), "hb-route-glsl-"));
-    try {
-      for (const [name, frag] of [["route", ROUTE_FRAG], ["ring", SELECTION_RING_FRAG]] as const) {
-        const file = join(dir, `${name}.frag`);
-        writeFileSync(file, `#version 300 es\n${PRE}${frag}`);
-        let err = "";
-        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
-        expect(err, name).toBe("");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    for (const [name, frag] of [["route", ROUTE_FRAG], ["ring", SELECTION_RING_FRAG]] as const) {
+      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${PRE}${frag}`), name).toBe("");
+    }
   });
 });

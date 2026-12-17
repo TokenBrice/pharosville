@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import font from "../../../public/harbour/chart-lettering.json";
@@ -14,6 +12,7 @@ import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
 import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle, type LabelSpec } from "./labels";
 import type { ChartFont, SeaZone } from "./types";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 describe("chart lettering atlas", () => {
   it("decodes the lossless runtime WebP to the original PNG's exact pixels and dimensions", async () => {
@@ -136,9 +135,6 @@ describe("v3 shiro-nuki: day names cut white from the sea block (VIS-CART-02)", 
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the v3 lettering compiles under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles FRAG_SHIRO's keyline (halo) and paper passes", () => {
     const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition;
@@ -147,16 +143,9 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-    const dir = mkdtempSync(join(tmpdir(), "hb-lettering-glsl-"));
-    try {
-      for (const [name, defs] of [["halo", "#define HALO_PASS 1\n"], ["ink", ""]] as const) {
-        const file = join(dir, `${name}.frag`);
-        writeFileSync(file, `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}`);
-        let err = "";
-        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
-        expect(err, name).toBe("");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    for (const [name, defs] of [["halo", "#define HALO_PASS 1\n"], ["ink", ""]] as const) {
+      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}`), name).toBe("");
+    }
   });
 });
 

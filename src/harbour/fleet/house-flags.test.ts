@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { assembleShader } from "../engine/shader-recipes";
@@ -15,6 +11,7 @@ import {
   WB_RESERVE_ENSIGN,
 } from "./house-flags";
 import { inScarletGuard, linear, mineralPigment } from "./livery";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const atlas = {
   texture: new THREE.Texture(),
@@ -205,9 +202,6 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
 });
 
 /** glslangValidator compile check of the flag programs (GLSL ES 3.00, three's GLSL1 → 3 shims emulated). */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the house-flag programs compile under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles v3 Full (colour + ink), v3 Low (colour only) and v2", () => {
     const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
@@ -216,20 +210,13 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-    const dir = mkdtempSync(join(tmpdir(), "hb-flags-glsl-"));
-    try {
-      const cases = [
-        ["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
-        ["v3-low", "#define HB_WB_MRT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
-        ["v2", "", houseFlagFragment()],
-      ] as const;
-      for (const [name, defs, frag] of cases) {
-        const file = join(dir, `${name}.frag`);
-        writeFileSync(file, `#version 300 es\n${defs}${PRE}${frag}`);
-        let err = "";
-        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
-        expect(err, name).toBe("");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    const cases = [
+      ["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
+      ["v3-low", "#define HB_WB_MRT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
+      ["v2", "", houseFlagFragment()],
+    ] as const;
+    for (const [name, defs, frag] of cases) {
+      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${frag}`), name).toBe("");
+    }
   });
 });

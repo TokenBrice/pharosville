@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
@@ -17,6 +13,7 @@ import { MINT_GLOW_WB, MINT_SMOKE_GRAIN, MintWorks } from "./mint";
 import { PharosFire, WB_RIBBON_PHAROS } from "../beam/fire";
 import { INK_RIBBON_CACHE_KEY, INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_UNDER, INK_RIBBON_VERT } from "../beam/shaders/ink-ribbon";
 import { FLAME_STOPS_WOODBLOCK } from "../beam/shaders/flame";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 /**
  * Law 4 on the v3 civic fires (P1-12 ratio ladder): against the finished beacon B (WB_FINISHED_BEACON), the composited
@@ -335,29 +332,15 @@ describe("P2-09 one ink-ribbon program for the Pharos, the Burn and the Mint (v3
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the v3 civic fire programs compile under glslangValidator (GLSL ES 3.00, three's prefix)", () => {
   const VERT = "#version 300 es\n#define attribute in\n#define varying out\n#define texture2D texture\nprecision highp float;\nprecision highp int;\n"
     + "uniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nuniform mat3 normalMatrix;\nuniform vec3 cameraPosition;\nin vec3 position;\n";
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
     + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
-  const compile = (name: string, src: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "wb-civic-glsl-"));
-    try {
-      const file = join(dir, name);
-      writeFileSync(file, src);
-      execFileSync("glslangValidator", [file], { stdio: "pipe" });
-      return "";
-    } catch (err) {
-      return String((err as { stdout?: Buffer }).stdout ?? err);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
   it("the hono civic flame (vertex + fragment), embers and glints", () => {
-    expect(compile("flame.vert", VERT + CIVIC_FLAME_VERT)).toBe("");
+    expect(compileGlsl("flame.vert", VERT + CIVIC_FLAME_VERT)).toBe("");
     for (const [name, src] of [["flame", FLAME_FRAG_WOODBLOCK], ["ember", EMBER_FRAG_WOODBLOCK], ["glint", GLINT_FRAG_WOODBLOCK]] as const) {
-      expect(compile(`${name}.frag`, FRAG + src), name).toBe("");
+      expect(compileGlsl(`${name}.frag`, FRAG + src), name).toBe("");
     }
   });
 });

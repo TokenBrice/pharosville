@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it } from "vitest";
 import { setWoodblockLivery } from "../fleet/livery";
@@ -17,6 +13,7 @@ import {
   SpraySystem,
 } from "./spray-system";
 import { SWELL_DIR, WAVES, swellPhase } from "./waves";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const SUN = new THREE.Color(1.0, 0.95, 0.85);
 const AMB = new THREE.Color(0.35, 0.42, 0.52);
@@ -386,15 +383,9 @@ describe("P2-08 v3 shibuki spray (the woodblock press)", () => {
 });
 
 /** glslangValidator compile check of SPRAY_FRAG (GLSL ES 3.00, three's GLSL1 → GLSL3 shims emulated). */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("spray program compiles under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles SPRAY_FRAG", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hb-spray-glsl-"));
-    try {
-      const file = join(dir, "spray.frag");
-      writeFileSync(file, `#version 300 es
+    const log = compileGlsl("spray.frag", `#version 300 es
 precision highp float;
 precision highp int;
 uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
@@ -402,11 +393,6 @@ uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographi
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 ${SPRAY_FRAG}`);
-      let log = "";
-      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (err) { log = String((err as { stdout?: Buffer }).stdout ?? err); }
-      expect(log).toBe("");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(log).toBe("");
   });
 });
