@@ -260,10 +260,8 @@ function snapPeriod(minSec: number): number {
 }
 
 /** Larger berths a hull may take when its own class is full (never more than two sizes up). */
-function ladder(cls: HullClass): HullClass[] {
-  const i = CLASS_ORDER.indexOf(cls);
-  return [cls, ...CLASS_ORDER.slice(Math.max(0, i - 2), i).reverse()];
-}
+const LADDERS = Object.fromEntries(CLASS_ORDER.map((cls, i) => [cls, [cls, ...CLASS_ORDER.slice(Math.max(0, i - 2), i).reverse()]])) as Record<HullClass, HullClass[]>;
+const LADDERS_REV = Object.fromEntries(CLASS_ORDER.map((cls) => [cls, [...LADDERS[cls]].reverse()])) as Record<HullClass, HullClass[]>;
 
 export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<string, { path: PathRec; bad: boolean }>): Plan {
   const timelines: Timeline[] = [];
@@ -362,13 +360,10 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
    * The exact boat-local intervals the hull of leg `i` spends in each zone, as the sim will sail it
    * (sim.ensureLeg's early/late borrowing and legTiming's holds included).
    */
-  const legWindows = (segs: Seg[], i: number, path: PathRec, loa: number): Array<{ zone: number; a: number; b: number }> => {
-    const ranges = pathZoneRanges(zones, path.pts, path.n, loa / 2 + 1);
-    if (!ranges.length) return [];
+  const legWindows = (segs: Seg[], i: number, path: PathRec, loa: number, ranges: ReadonlyArray<{ zone: number; i0: number; i1: number }>, minD: number): Array<{ zone: number; a: number; b: number }> => {
     const nS = segs.length, sg = segs[i], pd = segs[(i - 1 + nS) % nS], nd = segs[(i + 1) % nS];
     const from = L.slots[sg.from], to = L.slots[sg.slot], D = sg.e - sg.a;
-    const tm = legTiming(path, 1e9, loa, zoneTm, from.heading, to.heading);
-    const extra = Math.max(0, tm.minD - D);
+    const extra = Math.max(0, minD - D);
     const capE = 0.25 * (pd.e - pd.a), capL = 0.25 * (nd.e - nd.a);
     const late0 = Math.min(capL, extra / 2), early = Math.min(capE, extra - late0), late = Math.min(capL, extra - early);
     const legD = D + early + late;
@@ -381,14 +376,18 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       b: t0 + (r.i1 === path.n - 1 ? legD : pre + forwardClock(zoneTm, path.q[r.i1])) + ZONE_PAD_S,
     }));
   };
-  const windowsFree = (w: ReadonlyArray<{ zone: number; a: number; b: number }>, offset: number) => w.every((x) => zoneTl[x.zone].isFree(x.a - offset, x.b - offset));
+  const windowsFree = (w: ReadonlyArray<{ zone: number; a: number; b: number }>, offset: number) => {
+    for (let wi = 0; wi < w.length; wi++) if (!zoneTl[w[wi].zone].isFree(w[wi].a - offset, w[wi].b - offset)) return false;
+    return true;
+  };
   /** A dock window of this hull grows by [a, b) (boat-local): its slot and conflicting neighbours must be free then. */
   const dockGrows = (slot: number, a: number, b: number, offset: number, foot: HullFootprint, isHero: boolean): boolean => {
     if (b <= a) return true;
     const ga = a - offset, gb = b - offset;
     if (!tl(slot).isFree(ga, gb) || (titanBlocks[slot] && !titanBlocks[slot].isFree(ga, gb))) return false;
     const cf = isHero ? titanConf(slot, foot) : L.slots[slot].conflicts;
-    return !cf.some((c) => !tl(c).isFree(ga, gb));
+    for (let ci = 0; ci < cf.length; ci++) if (!tl(cf[ci]).isFree(ga, gb)) return false;
+    return true;
   };
   const reserveZones = (id: string, cls: HullClass, segs: Seg[], offset: number, foot: HullFootprint, isHero: boolean): void => {
     const nS = segs.length;
@@ -399,8 +398,11 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
         && !gateRouteNearZone(L.slots[sg.from].outNode, L.slots[sg.slot].inNode, cls, foot)) continue;
       const leg = legPath(sg.from, sg.slot, cls, sg.scenic, foot);
       if (leg.bad) continue; // never sailed: the sim holds her clear (reservePlanHolds)
-      let w = legWindows(segs, i, leg.path, foot.loa);
-      if (!w.length || windowsFree(w, offset)) { commitZones(id, i, w, offset); continue; }
+      const ranges = pathZoneRanges(zones, leg.path.pts, leg.path.n, foot.loa / 2 + 1);
+      if (!ranges.length) continue;
+      const minD = legTiming(leg.path, 1e9, foot.loa, zoneTm, L.slots[sg.from].heading, L.slots[sg.slot].heading).minD;
+      let w = legWindows(segs, i, leg.path, foot.loa, ranges, minD);
+      if (windowsFree(w, offset)) { commitZones(id, i, w, offset); continue; }
       const pd = segs[i - 1], nd = segs[(i + 1) % nS];
       let done = false;
       // retime: hold at the departure berth (+) or cast off early (-), so she waits outside every zone.
@@ -416,7 +418,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
           if (later ? !dockGrows(pd.slot, pd.e + RESERVE_OUT_S, pd.e + dt + RESERVE_OUT_S, offset, foot, isHero) : !wrap && !dockGrows(nd.slot, nd.a + dt - RESERVE_IN_S, nd.a - RESERVE_IN_S, offset, foot, isHero)) continue;
           pd.e += dt; sg.a += dt;
           if (!wrap) { sg.e += dt; nd.a += dt; }
-          const w2 = legWindows(segs, i, leg.path, foot.loa);
+          const w2 = legWindows(segs, i, leg.path, foot.loa, ranges, minD);
           if (windowsFree(w2, offset)) {
             if (later) commitSlot(pd.slot, pd.e - dt + RESERVE_OUT_S - offset, pd.e + RESERVE_OUT_S - offset, foot, isHero);
             else if (!wrap) commitSlot(nd.slot, nd.a - RESERVE_IN_S - offset, nd.a - dt - RESERVE_IN_S - offset, foot, isHero);
@@ -448,11 +450,17 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   const findSlot = (where: string, cls: HullClass, a: number, b: number, seed: string, avoid: ReadonlyArray<[number, number, number]>, foot: HullFootprint, isHero: boolean): number => {
     const byCls = L.pools.get(where);
     if (!byCls) return -1;
-    const blocked = new Set<number>();
-    for (const [slot, start, end] of avoid) if (slot >= 0 && a < end && start < b) blocked.add(slot);
-    const avoided = (slot: number) => blocked.has(slot);
-    const classes = isHero && b - a < CYCLE_S && foot.loa > capacities.get(cls)!.loa ? [...ladder(cls)].reverse() : ladder(cls);
-    for (const k of classes) {
+    let blocked: Set<number> | null = null;
+    for (let ai = 0; ai < avoid.length; ai++) {
+      const av = avoid[ai];
+      if (av[0] >= 0 && a < av[2] && av[1] < b) {
+        if (!blocked) blocked = new Set<number>();
+        blocked.add(av[0]);
+      }
+    }
+    const classes = isHero && b - a < CYCLE_S && foot.loa > capacities.get(cls)!.loa ? LADDERS_REV[cls] : LADDERS[cls];
+    for (let ki = 0; ki < classes.length; ki++) {
+      const k = classes[ki];
       const capacity = capacities.get(k)!;
       if (!isHero && (capacity.loa < foot.loa || capacity.beam < foot.beam)) continue;
       const list = byCls.get(k);
@@ -462,13 +470,18 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
         const s = list[(start + j) % list.length];
         if (!tl(s).isFree(a, b)) continue;
         if (titanBlocks[s] && !titanBlocks[s].isFree(a, b)) continue;
-        if (avoided(s)) continue;
+        if (blocked && blocked.has(s)) continue;
         // a neighbour whose hull would overlap this one's is busy then: skip
         const cf = isHero ? titanConf(s, foot) : L.slots[s].conflicts;
-        if (cf.length && cf.some((c) => !tl(c).isFree(a, b) || avoided(c))) continue;
+        let cfBusy = false;
+        for (let ci = 0; ci < cf.length; ci++) {
+          const c = cf[ci];
+          if (!tl(c).isFree(a, b) || (blocked && blocked.has(c))) { cfBusy = true; break; }
+        }
+        if (cfBusy) continue;
         if (isHero) {
           let titanOverlap = false;
-          for (const av of blocked) if (slotsOverlap(L.slots[s], foot, L.slots[av], foot)) { titanOverlap = true; break; }
+          if (blocked) for (const av of blocked) if (slotsOverlap(L.slots[s], foot, L.slots[av], foot)) { titanOverlap = true; break; }
           if (!titanOverlap) for (const tb of titanBookings.values()) {
             if (!tb.tl.isFree(a, b) && slotsOverlap(L.slots[s], foot, L.slots[tb.slot], tb.foot)) { titanOverlap = true; break; }
           }
@@ -478,7 +491,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
         let fit = fits.get(key);
         if (fit === undefined) {
           const slot = L.slots[s], h = slot.heading;
-          fit = hullClearance(L.hard, slot.x - Math.sin(h) * slot.swing, slot.z - Math.cos(h) * slot.swing, h, foot.loa, foot.beam) >= -0.15;
+          fit = hullClearance(L.hard, slot.x - Math.sin(h) * slot.swing, slot.z - Math.cos(h) * slot.swing, h, foot.loa, foot.beam, undefined, -0.15) >= -0.15;
           fits.set(key, fit);
         }
         if (!fit) continue;
@@ -528,17 +541,15 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   // her gate (two off together would sail out as twins, and a scenic leg sails the same loops)
   const outDep = new Map<number, Uint8Array>();
   const depB = (node: number) => { let d = outDep.get(node); if (!d) outDep.set(node, (d = new Uint8Array(NB))); return d; };
-  const depClear = (node: number, g: number) => { const d = depB(node), i = bucketOf(g); return d[i] === 0 && d[(i + 1) % NB] === 0 && d[(i + NB - 1) % NB] === 0; };
-  const gateClear = (where: string, g: number) => {
-    const bk = buckets(where), i = bucketOf(g);
-    return bk[i] === 0 && bk[(i + 1) % NB] === 0 && bk[(i + NB - 1) % NB] === 0;
-  };
 
   // hulls under way per cycle minute, so phase offsets can spread the traffic evenly
   const uwMin = new Uint16Array(CYCLE_S / 60);
+  let uwMax = 0;
   const overload = (offset: number, T: number, reps: number, legsLocal: Array<{ a: number; e: number }>): number => {
+    if (uwMax < UNDER_WAY_SOFT_CAP) return 0;
     let over = 0;
-    for (let r = 0; r < reps; r++) for (const lg of legsLocal) {
+    for (let r = 0; r < reps; r++) for (let li = 0; li < legsLocal.length; li++) {
+      const lg = legsLocal[li];
       for (let t = lg.a; t < lg.e; t += 60) {
         const m = Math.floor((((r * T + t - offset) % CYCLE_S) + CYCLE_S) % CYCLE_S / 60);
         if (uwMin[m] >= UNDER_WAY_SOFT_CAP) over++;
@@ -607,25 +618,28 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     }
     const base = u01(b.id + "#phase") * T;
     const legsLocal = local.filter((x) => x.kind === SEG_LEG);
+    const docksLocal = local.filter((x) => x.kind === SEG_DOCK);
+    const stopBuckets = merged.map((m) => buckets(m.where));
+    const foot = feet.get(b.id)!, isHero = heroes.has(b.id);
     let best: { offset: number; slots: number[]; score: number } | null = null;
     for (let k = 0; k < OFFSET_TRIES; k++) {
       const offset = (base + k * (T / OFFSET_TRIES) + (k ? u01(b.id + "#j" + k) * 7 : 0)) % T;
       // contested gates: arrivals/departures closer than a bucket to another hull's at that harbour
       let gateBad = 0;
-      for (let r = 0; r < reps; r++) for (const sgm of local) {
-        if (sgm.kind !== SEG_DOCK) continue;
-        const w = merged[sgm.stop].where;
-        if (!gateClear(w, r * T + sgm.a - offset)) gateBad++;
-        if (!gateClear(w, r * T + sgm.e - offset)) gateBad++;
+      for (let r = 0; r < reps; r++) for (let di = 0; di < docksLocal.length; di++) {
+        const sgm = docksLocal[di], bk = stopBuckets[sgm.stop];
+        const ia = bucketOf(r * T + sgm.a - offset);
+        if (bk[ia] !== 0 || bk[(ia + 1) % NB] !== 0 || bk[(ia + NB - 1) % NB] !== 0) gateBad++;
+        const ie = bucketOf(r * T + sgm.e - offset);
+        if (bk[ie] !== 0 || bk[(ie + 1) % NB] !== 0 || bk[(ie + NB - 1) % NB] !== 0) gateBad++;
       }
       const over = overload(offset, T, reps, legsLocal);
       if (best && gateBad + over * 0.25 >= best.score) continue;
       const chosen: number[] = [];
       const avoid: Array<[number, number, number]> = [];
       let fails = 0;
-      const foot = feet.get(b.id)!, isHero = heroes.has(b.id);
-      for (let r = 0; r < reps; r++) for (const sgm of local) {
-        if (sgm.kind !== SEG_DOCK) continue;
+      for (let r = 0; r < reps; r++) for (let di = 0; di < docksLocal.length; di++) {
+        const sgm = docksLocal[di];
         const w = merged[sgm.stop].where;
         const a = r * T + sgm.a - offset - RESERVE_IN_S, e = r * T + sgm.e - offset + RESERVE_OUT_S;
         const s = findSlot(w, b.hullClass, a, e, `${b.id}#${r}#${sgm.stop}`, avoid, foot, isHero);
@@ -643,7 +657,6 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     // commit: reservations, gate events, overflow rafts
     let si = 0;
     const segs: Array<{ kind: number; a: number; e: number; slot: number; from: number; scenic: number }> = [];
-    const foot = feet.get(b.id)!, isHero = heroes.has(b.id);
     for (let r = 0; r < reps; r++) for (const sgm of local) {
       if (sgm.kind !== SEG_DOCK) { segs.push({ kind: SEG_LEG, a: r * T + sgm.a, e: r * T + sgm.e, slot: -1, from: -1, scenic: scenic[sgm.stop] }); continue; }
       const w = merged[sgm.stop].where;
@@ -658,7 +671,9 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       segs.push({ kind: SEG_DOCK, a: r * T + sgm.a, e: r * T + sgm.e, slot: s, from: s, scenic: 0 });
     }
     for (let r = 0; r < reps; r++) for (const lg of legsLocal) for (let t = lg.a; t < lg.e; t += 60) {
-      uwMin[Math.floor((((r * T + t - offset) % CYCLE_S) + CYCLE_S) % CYCLE_S / 60)]++;
+      const mi = Math.floor((((r * T + t - offset) % CYCLE_S) + CYCLE_S) % CYCLE_S / 60);
+      const nv = ++uwMin[mi];
+      if (nv > uwMax) uwMax = nv;
     }
     for (let i = 0; i < segs.length; i++) {
       if (segs[i].kind !== SEG_LEG) continue;
@@ -685,21 +700,23 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   // 3. harbour outings (D22, decorative): a single-chain hull casts off, sails a loop and comes back to
   //    the berth she holds all cycle (no reservation to make). Phase offsets keep departures and
   //    arrivals at one gate apart and spread the outings over the cycle.
-  let nOuting = 0, expOuting = 0;
+  let nOuting = 0, expOuting = 0, owMax = 0;
   const owMin = new Uint16Array(CYCLE_S / 60);
   const trackMin = new Map<unknown, Uint16Array>();
+  const trackMax = new Map<unknown, number>();
   // the plan's overflow rafts lie off the gates in open water: a track whose loops run through them is not sailed
   const raftSlots = L.slots.filter((sl) => sl.kind === "raft");
   const raftFree = new Map<unknown, boolean>();
   // (an outing keeps a bucket clear of other events at a basin's gate, hulls ~60 m apart in its
   // fairway; a mooring field's or the Far Ports' lane node lies in open water and takes two)
-  const nodeClear = (node: number, g: number, cap: number) => nodeB(node)[bucketOf(g)] < cap;
   for (const { b } of ordered) {
     const p = plans.get(b.id)!;
     if (p.kind !== "static" || p.staticSlot < 0) continue;
     const slot = L.slots[p.staticSlot];
     if (slot.kind === "raft" || u01(b.id + "#outing") >= OUTING_SHARE) continue;
     const where = slot.where, outN = slot.outNode, inN = slot.inNode, cap = slot.kind === "berth" ? 1 : 2;
+    const outNb = outN >= 0 ? nodeB(outN) : null, outDb = outN >= 0 ? depB(outN) : null, inNb = inN >= 0 ? nodeB(inN) : null;
+    const owHasFull = owMax >= OUTING_SOFT_CAP;
     // her gate's tracks, the least sailed first: hulls out on one track at once, about one per
     // TRACK_SPACING metres of the water it covers
     const tracks = outingVariants(L, p.staticSlot).filter((v) => {
@@ -715,54 +732,68 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       let load = 0;
       for (let k = 0; k < on.length; k++) load += on[k];
       const full = Math.max(2, Math.floor(tr.metres / TRACK_SPACING));
-      return { v, on, full, load: load / full };
+      return { v, track: tr.track, on, full, load: load / full };
     }).sort((a, b) => a.load - b.load || a.v - b.v);
     // a gate takes one event (out or home, circuit or outing) at a time: when most of her outings would
     // contest one whatever the phase, she goes out less often (a busy gate's later hulls take longer
     // periods) or on another track, and failing that stays in (a busy basin's fairway never fills up)
     // (the outings are spread over the cycle too: each rep's share of minutes already at the soft cap)
-    let pick: { v: number; on: Uint16Array; T: number; D: number; offset: number } | null = null;
+    let pick: { v: number; track: unknown; on: Uint16Array; T: number; D: number; offset: number } | null = null;
+    const phaseHash = u01(b.id + "#outing-phase");
     for (const tk of tracks) {
       const m = outingMetres(L, p.staticSlot, b.hullClass, tk.v);
       if (m < 0) continue;
       const D = Math.round(m / SPEED[b.hullClass] + MANOEUVRE_S * Math.sqrt(L.loa[b.hullClass] / L.loa.medium) + 20);
+      const stepGate = 60 / D, tkOn = tk.on, tkFull = tk.full;
+      const scanMins = owHasFull || (trackMax.get(tk.track) ?? 0) >= tkFull;
       // (a basin's fairway is shared with the circuits that berth there: its hulls go out less often)
       const T0 = snapPeriod(Math.max(OUTING_PERIOD_MIN[b.hullClass] * 60 * (slot.kind === "berth" ? OUTING_BERTH_FACTOR : 1), D / OUTING_MAX_FRAC));
       for (let pi = ALLOWED_PERIODS_MIN.indexOf(T0 / 60), tries = 0; pi >= 0 && pi < ALLOWED_PERIODS_MIN.length && tries < OUTING_PERIOD_TRIES; pi++, tries++) {
         const T = ALLOWED_PERIODS_MIN[pi] * 60, dock = T - D, reps = CYCLE_S / T;
-        const base = u01(b.id + "#outing-phase") * T;
-        let best = { offset: base, score: Infinity, gate: Infinity };
-        for (let k = 0; k < OUTING_OFFSET_TRIES && best.score > 0; k++) {
+        const base = phaseHash * T;
+        let bestOffset = base, bestScore = Infinity, bestGate = Infinity;
+        for (let k = 0; k < OUTING_OFFSET_TRIES && bestScore > 0; k++) {
           const offset = (base + (k * T) / OUTING_OFFSET_TRIES) % T;
           let gate = 0, over = 0;
-          for (let r = 0; r < reps && gate + (over * 60) / D < best.score; r++) {
+          for (let r = 0; r < reps && gate + (over * 60) / D < bestScore; r++) {
             const dep = r * T + dock - offset, arr = r * T + T - offset;
-            if (outN >= 0 && (!nodeClear(outN, dep, cap) || !depClear(outN, dep))) gate += 1;
-            if (inN >= 0 && !nodeClear(inN, arr, cap)) gate += 1;
-            for (let t = dep; t < arr; t += 60) {
-              const mi = Math.floor((((t % CYCLE_S) + CYCLE_S) % CYCLE_S) / 60);
-              if (owMin[mi] >= OUTING_SOFT_CAP) over++;
-              // a full track counts as a contested gate, by the share of the outing spent on it
-              if (tk.on[mi] >= tk.full) gate += 60 / D;
+            if (outNb) {
+              const di = bucketOf(dep);
+              if (outNb[di] >= cap || outDb![di] !== 0 || outDb![(di + 1) % NB] !== 0 || outDb![(di + NB - 1) % NB] !== 0) gate += 1;
+            }
+            if (inNb && inNb[bucketOf(arr)] >= cap) gate += 1;
+            if (scanMins) {
+              for (let t = dep; t < arr; t += 60) {
+                const mi = Math.floor((((t % CYCLE_S) + CYCLE_S) % CYCLE_S) / 60);
+                if (owMin[mi] >= OUTING_SOFT_CAP) over++;
+                // a full track counts as a contested gate, by the share of the outing spent on it
+                if (tkOn[mi] >= tkFull) gate += stepGate;
+              }
             }
           }
           const score = gate + (over * 60) / D;
-          if (score < best.score) best = { offset, score, gate };
+          if (score < bestScore) { bestOffset = offset; bestScore = score; bestGate = gate; }
         }
-        if (best.gate <= reps * OUTING_CONTEST + 0.5) { pick = { v: tk.v, on: tk.on, T, D, offset: best.offset }; break; }
+        if (bestGate <= reps * OUTING_CONTEST + 0.5) { pick = { v: tk.v, track: tk.track, on: tk.on, T, D, offset: bestOffset }; break; }
       }
       if (pick) break;
     }
     if (!pick) continue;
     const { T, D, offset } = pick, dock = T - D, reps = CYCLE_S / T;
     const segs: Array<{ kind: number; a: number; e: number }> = [];
+    let curTkMax = trackMax.get(pick.track) ?? 0;
     for (let r = 0; r < reps; r++) {
       segs.push({ kind: SEG_DOCK, a: r * T, e: r * T + dock }, { kind: SEG_LEG, a: r * T + dock, e: (r + 1) * T });
       const dep = r * T + dock - offset, arr = r * T + T - offset;
-      if (outN >= 0) { nodeB(outN)[bucketOf(dep)]++; depB(outN)[bucketOf(dep)]++; }
-      if (inN >= 0) nodeB(inN)[bucketOf(arr)]++;
-      for (let t = dep; t < arr; t += 60) { const mi = Math.floor((((t % CYCLE_S) + CYCLE_S) % CYCLE_S) / 60); owMin[mi]++; pick.on[mi]++; }
+      if (outNb) { outNb[bucketOf(dep)]++; outDb![bucketOf(dep)]++; }
+      if (inNb) inNb[bucketOf(arr)]++;
+      for (let t = dep; t < arr; t += 60) {
+        const mi = Math.floor((((t % CYCLE_S) + CYCLE_S) % CYCLE_S) / 60);
+        const no = ++owMin[mi]; if (no > owMax) owMax = no;
+        const nt = ++pick.on[mi]; if (nt > curTkMax) curTkMax = nt;
+      }
     }
+    trackMax.set(pick.track, curTkMax);
     p.outing = true; p.period = T; p.offset = offset; p.legSeconds = D;
     p.segStart = Float64Array.from(segs, (q) => q.a);
     p.segEnd = Float64Array.from(segs, (q) => q.e);

@@ -38,8 +38,12 @@ function asternArc(L: SimLayout, start: Vec2, h: number, straight: number, loa: 
   // the full run out of the slip first; a shorter one when the fairway behind her is narrow
   for (const sk of [1, 0.7, 0.45]) {
     const run = straight * sk;
+    const needStraight = best && best.rank >= 1 ? atBerth + 0.299999 : -Infinity;
     let straightOk = Infinity;
-    for (let k = 1; k <= 6; k++) straightOk = Math.min(straightOk, hullClearance(L.hard, start[0] + d0x * (run * k) / 6, start[1] + d0z * (run * k) / 6, h, loa, beam) - atBerth);
+    for (let k = 1; k <= 6; k++) {
+      straightOk = Math.min(straightOk, hullClearance(L.hard, start[0] + d0x * (run * k) / 6, start[1] + d0z * (run * k) / 6, h, loa, beam, undefined, needStraight) - atBerth);
+      if (best && best.rank >= 1 && straightOk - 0.3 < 0) break;
+    }
     if (best && best.rank >= 1 && straightOk - 0.3 < 0) continue;
     // widest turn that fits: a tight fairway gets a slow, tight turn (warped round on her lines)
     for (const rk of [1.25, 0.9, 0.65, 0.45]) {
@@ -52,12 +56,13 @@ function asternArc(L: SimLayout, start: Vec2, h: number, straight: number, loa: 
           let px = start[0] + d0x * run, pz = start[1] + d0z * run, m = m0;
           const rev: Vec2[] = [start, [px, pz]];
           const steps = Math.max(4, Math.ceil((phi * R) / 0.75)), stepL = (phi * R) / steps;
+          const needArc = best && best.rank >= 1 ? 0.299999 : -Infinity;
           let worst = Math.min(straightOk - 0.3, 3);
           for (let k = 0; k < steps; k++) {
             m += (side * phi) / steps;
             px += Math.sin(m) * stepL; pz += Math.cos(m) * stepL;
             rev.push([px, pz]);
-            worst = Math.min(worst, hullClearance(L.hard, px, pz, m + Math.PI, loa, beam) - 0.3);
+            worst = Math.min(worst, hullClearance(L.hard, px, pz, m + Math.PI, loa, beam, undefined, needArc) - 0.3);
             if (worst < 0 && best && best.rank >= 1) break;
           }
           const clear = worst >= 0;
@@ -95,7 +100,7 @@ function forwardArc(L: SimLayout, p0: Vec2, h: number, target: Vec2, loa: number
   const runOff = (len: number): Vec2[] | null => {
     for (let k = 1; k <= Math.ceil(len / 2); k++) {
       const t = Math.min(len, k * 2);
-      if (hullClearance(L.hard, p0[0] + fx * t, p0[1] + fz * t, h, loa, beam) < c0) return null;
+      if (hullClearance(L.hard, p0[0] + fx * t, p0[1] + fz * t, h, loa, beam, undefined, c0) < c0) return null;
     }
     return [p0, [p0[0] + fx * len, p0[1] + fz * len]];
   };
@@ -118,7 +123,10 @@ function forwardArc(L: SimLayout, p0: Vec2, h: number, target: Vec2, loa: number
     let x = p1[0], z = p1[1], m = h;
     // the whole hull, all along: the run off, then each chord of the arc
     let worst = Infinity;
-    for (let k = 1; k <= 4; k++) worst = Math.min(worst, hullClearance(L.hard, p0[0] + (p1[0] - p0[0]) * k / 4, p0[1] + (p1[1] - p0[1]) * k / 4, h, loa, beam) - margin);
+    for (let k = 1; k <= 4; k++) {
+      worst = Math.min(worst, hullClearance(L.hard, p0[0] + (p1[0] - p0[0]) * k / 4, p0[1] + (p1[1] - p0[1]) * k / 4, h, loa, beam, undefined, margin) - margin);
+      if (worst < 0) break;
+    }
     const pts: Vec2[] = [p0, p1];
     for (let k = 0; k < steps && worst >= 0; k++) {
       const m0 = m;
@@ -126,7 +134,7 @@ function forwardArc(L: SimLayout, p0: Vec2, h: number, target: Vec2, loa: number
       const x0 = x, z0 = z;
       x += (Math.sin(m) * (sweep * R)) / steps; z += (Math.cos(m) * (sweep * R)) / steps;
       pts.push([x, z]);
-      for (let q = 1; q <= 3; q++) worst = Math.min(worst, hullClearance(L.hard, x0 + (x - x0) * q / 3, z0 + (z - z0) * q / 3, m0 + (m - m0) * q / 3, loa, beam) - margin);
+      for (let q = 1; q <= 3 && worst >= 0; q++) worst = Math.min(worst, hullClearance(L.hard, x0 + (x - x0) * q / 3, z0 + (z - z0) * q / 3, m0 + (m - m0) * q / 3, loa, beam, undefined, margin) - margin);
     }
     if (worst >= 0) return { pts, ok: true };
   }

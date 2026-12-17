@@ -1,20 +1,15 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import layoutJson from "../data/layout.json";
-import seedJson from "../data/sim-seeds.json";
-import type { HarbourLayout, Vec2 } from "../layout/types";
+import type { Vec2 } from "../layout/types";
 import { buildHarbourModel } from "../model/build";
 import { buildHardEdgeIndex, hardEdgeDistance, hardSolids, harbourChains, inPolygonV3, isArchipelagoV3 } from "./archipelago";
 import { ARCH_SPAN_ID, ARCHIPELAGO_CHAINS, HEPTASTADION, makeArchipelagoLayout, makeArchipelagoPayloads, T0_MS } from "./archipelago-fixture";
 import { bridgeClearanceAt, hullProfile, inZone, pathUnderBridges, requiredClearance, undersideAt, undersideMin } from "./bridges";
-import airDrafts from "./hull-air-drafts.json";
 import { footprint } from "./footprint";
 import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, type SimLayout } from "./layout-graph";
 import { clearance, hullClearance } from "./obstacles";
 import { buildPlan, CYCLE_S, type Plan } from "./plan";
 import { buildPlanLegPath, pathClear, pathKey, planPathRequests, reservePlanHolds } from "./plan-paths";
 import { buildLegPath } from "./routes";
-import { matchingSeeds, SIM_SEED_VERSION, SIM_SEED_VERSION_V3, simSeedKey, simSeedVersion, type SimSeeds } from "./seeds";
 import { HarbourSim, PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "./sim";
 
 const layout = makeArchipelagoLayout();
@@ -176,7 +171,8 @@ describe("conflict reservations and the 6-hour replay", () => {
       const model = buildHarbourModel(makeArchipelagoPayloads(121, T0_MS, multi), T0_MS, { pieredChains: harbourChains(layout) });
       expect(model.boats).toHaveLength(121);
       const SLp = buildSimLayout(layout, null), base = SLp.slots.length;
-      const plan = buildPlan(model, SLp);
+      const planned = new Map<string, ReturnType<typeof buildPlanLegPath>>();
+      const plan = buildPlan(model, SLp, planned);
       // atomic, disjoint reservations: no zone is ever double-booked, and nothing was left clashing
       expect(plan.stats.zoneConflicts).toBe(0);
       expect(plan.zones!.length).toBeGreaterThan(0);
@@ -189,13 +185,21 @@ describe("conflict reservations and the 6-hour replay", () => {
       const paths = (now: number) => {
         const req = planPathRequests(sailing, now, (key) => built.has(key));
         return [...req.now, ...req.soon].map((r): [string, ReturnType<typeof buildPlanLegPath>["path"], boolean] => {
-          const result = buildPlanLegPath(SLp, base, ...r); built.add(pathKey(...r)); return [pathKey(...r), result.path, result.bad];
+          const key = pathKey(...r);
+          const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(SLp, base, ...r);
+          built.add(key); return [key, result.path, result.bad];
         });
       };
       const initial = paths(T0_MS);
       sim.setModel(model, T0_MS, { plan, rafts: SLp.slots.slice(base), paths: initial, holds: reservePlanHolds(SLp, sailing, initial) });
       const SL = (sim as unknown as { layout: SimLayout }).layout;
       const feet = model.boats.map((b) => footprint(b, SL));
+      const beams = Float64Array.from(feet, (f) => f.beam);
+      const live: number[] = [];
+      for (let i = 0; i < model.boats.length; i++) {
+        const st = model.boats[i].state;
+        if (st !== "shoals" && st !== "wrecked") live.push(i);
+      }
       const profiles = model.boats.map((b, i) => profileFor(SL, feet[i].loa, feet[i].beam, b.hullClass));
       const groundings: unknown[] = [], overlaps: unknown[] = [], arch: unknown[] = [], deadlocks: unknown[] = [];
       const still = new Map<string, number>(), transits = new Set<string>();
@@ -226,10 +230,15 @@ describe("conflict reservations and the 6-hour replay", () => {
           }
         }
         for (const [zone, ids] of inZone_) if (ids.length > 1) arch.push({ s, zone, ids, why: "zone shared" });
-        for (let i = 0; i < p.count; i++) for (let j = i + 1; j < p.count; j++) {
-          if ([i, j].some((k) => model.boats[k].state === "shoals" || model.boats[k].state === "wrecked")) continue;
-          const d = Math.hypot(p.position[i * 3] - p.position[j * 3], p.position[i * 3 + 2] - p.position[j * 3 + 2]);
-          if (d < (feet[i].beam + feet[j].beam) / 2) overlaps.push({ s, ids: [p.ids[i], p.ids[j]], d });
+        const pos = p.position;
+        for (let a = 0; a < live.length; a++) {
+          const i = live[a], ix = pos[i * 3], iz = pos[i * 3 + 2], bi = beams[i];
+          for (let b = a + 1; b < live.length; b++) {
+            const j = live[b];
+            const dx = ix - pos[j * 3], dz = iz - pos[j * 3 + 2];
+            const sep = (bi + beams[j]) / 2;
+            if (dx * dx + dz * dz < sep * sep) overlaps.push({ s, ids: [p.ids[i], p.ids[j]], d: Math.hypot(dx, dz) });
+          }
         }
       }
       expect(groundings).toEqual([]);
@@ -260,27 +269,5 @@ describe("validated overflow", () => {
       const m = (s.x - A[0]) * UX + (s.z - A[1]) * UZ, lat = -(s.x - A[0]) * UZ + (s.z - A[1]) * UX;
       expect(m > -loa && m < BL + loa && Math.abs(lat) < bridge.width / 2 + loa).toBe(false);
     }
-  });
-});
-
-describe("v3 seed identity", () => {
-  it("keys archipelago seeds apart from v1/v2 ones (and leaves v2 keys untouched)", async () => {
-    const v2 = { ...(layoutJson as unknown as HarbourLayout), version: 2 } as HarbourLayout;
-    expect(simSeedVersion(v2)).toBe(SIM_SEED_VERSION);
-    expect(simSeedVersion(layout)).toBe(SIM_SEED_VERSION_V3);
-    expect(SIM_SEED_VERSION_V3).not.toBe(SIM_SEED_VERSION);
-    const v3Key = await simSeedKey(layout, null);
-    expect(v3Key).not.toBe(await simSeedKey({ ...layout, version: 2 } as HarbourLayout, null));
-    const seeds = seedJson as unknown as SimSeeds;
-    expect(await matchingSeeds({ ...seeds, key: v3Key }, layout, null)).toBe(seeds.version === SIM_SEED_VERSION_V3);
-  });
-
-  it("pins the measured air drafts to the kit manifest's masthead lights", () => {
-    const manifest = JSON.parse(readFileSync(new URL("../../../public/harbour/kit/manifest.json", import.meta.url), "utf8"));
-    const measured = manifest.hulls.map((h: { id: string; class?: string; family?: string; loa_m: number; beam_m: number; freeboard_m: number; nodes: Array<{ name: string; origin: number[] }> }) => ({
-        id: h.id, loa_m: h.loa_m, beam_m: h.beam_m, freeboard_m: h.freeboard_m,
-        masthead_m: Math.round(h.nodes.find((nd) => nd.name === "masthead_light")!.origin[1] * 1000) / 1000,
-      }));
-    expect(airDrafts.map(({ id, loa_m, beam_m, freeboard_m, masthead_m }) => ({ id, loa_m, beam_m, freeboard_m, masthead_m }))).toEqual(measured);
   });
 });

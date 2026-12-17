@@ -6,7 +6,7 @@ import { EV_LAUNCH, EV_REJOIN, EV_TO_SHOALS, EV_TOW, HarbourSim, PH_SAILING, win
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
 
 const layout = makeLayout();
-const model = () => buildHarbourModel(makePayloads(), T0_MS, { pieredChains: PIERED });
+const model = () => buildHarbourModel(makePayloads({ n: 300 }), T0_MS, { pieredChains: PIERED });
 
 describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
   it("07-M5 veer: small, slow and periodic with the 6 h cycle", () => {
@@ -39,7 +39,7 @@ describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
 
   it("07-M6 a death: canvas struck, a tug tows her to Wreck Cove, casts off and rows home; events fire once", () => {
     const opts = { pieredChains: PIERED, dead: [] };
-    const first = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const first = buildHarbourModel(makePayloads({ n: 300 }), T0_MS, opts);
     const victim = first.boats.find((b) => b.state === "circuit" && b.hullClass === "medium")!.id;
     const sim = new HarbourSim(first, layout, T0_MS, null, buildPlan);
     const events: SimEvent[] = [];
@@ -47,7 +47,7 @@ describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
     const t1 = T0_MS + 300_000;
     sim.poseAt(t1);
     const dead = [{ ...DEAD_STABLECOINS[0], id: victim }];
-    sim.setModel(buildHarbourModel(makePayloads({ nowMs: t1 }), t1, { pieredChains: PIERED, dead }), t1);
+    sim.setModel(buildHarbourModel(makePayloads({ n: 300, nowMs: t1 }), t1, { pieredChains: PIERED, dead }), t1);
     expect(events.filter((e) => e.kind === "tow").map((e) => e.id)).toEqual([victim]);
     const vi = sim.indexOf(victim);
     let towed = 0, home = 0, lastTug = -1, maxGap = 0;
@@ -76,12 +76,12 @@ describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
 
   it("07-M7 adrift to the Shoals: half-loose canvas, slower than her pace, then sheeted home on recovery", () => {
     const opts = { pieredChains: PIERED, dead: [] };
-    const first = buildHarbourModel(makePayloads(), T0_MS, opts);
+    const first = buildHarbourModel(makePayloads({ n: 300 }), T0_MS, opts);
     const victim = first.boats.find((b) => b.state === "circuit" && b.hullClass === "small")!.id;
     const sim = new HarbourSim(first, layout, T0_MS, null, buildPlan);
     const t1 = T0_MS + 120_000;
     sim.poseAt(t1);
-    sim.setModel(buildHarbourModel(makePayloads({ depegIds: [victim], nowMs: t1 }), t1, opts), t1);
+    sim.setModel(buildHarbourModel(makePayloads({ n: 300, depegIds: [victim], nowMs: t1 }), t1, opts), t1);
     const vi = sim.indexOf(victim);
     let adrift = 0, maxSail = 0, s = 0;
     for (; s < 3600; s += 5) {
@@ -93,7 +93,7 @@ describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
     expect(maxSail).toBeLessThan(0.4);
     const t2 = t1 + 60 * 60_000;
     sim.poseAt(t2);
-    sim.setModel(buildHarbourModel(makePayloads({ nowMs: t2 }), t2, opts), t2);
+    sim.setModel(buildHarbourModel(makePayloads({ n: 300, nowMs: t2 }), t2, opts), t2);
     let p = sim.poseAt(t2 + 2000);
     expect(p.event[vi]).toBe(EV_REJOIN);
     const early = p.sailState[vi];

@@ -293,11 +293,16 @@ export function inZone(zn: ConflictZone, x: number, z: number, pad = 0): boolean
 /** Sample-index ranges [i0, i1] (first in to last out) a sampled path spends in each zone it enters. */
 export function pathZoneRanges(zones: readonly ConflictZone[], pts: ArrayLike<number>, n: number, pad = 0): Array<{ zone: number; i0: number; i1: number }> {
   const out: Array<{ zone: number; i0: number; i1: number }> = [];
-  zones.forEach((zn, k) => {
+  for (let k = 0; k < zones.length; k++) {
+    const zn = zones[k];
+    const minX = zn.minX - pad, maxX = zn.maxX + pad, minZ = zn.minZ - pad, maxZ = zn.maxZ + pad;
     let i0 = -1, i1 = -1;
-    for (let i = 0; i < n; i++) if (inZone(zn, pts[i * 2], pts[i * 2 + 1], pad)) { if (i0 < 0) i0 = i; i1 = i; }
+    for (let i = 0; i < n; i++) {
+      const x = pts[i * 2], z = pts[i * 2 + 1];
+      if (x >= minX && x <= maxX && z >= minZ && z <= maxZ && inZone(zn, x, z, pad)) { if (i0 < 0) i0 = i; i1 = i; }
+    }
     if (i0 >= 0) out.push({ zone: k, i0, i1 });
-  });
+  }
   return out;
 }
 

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import { buildSimLayout } from "./layout-graph";
-import { buildPlan } from "./plan";
-import { buildPlanLegPath, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
+import { CYCLE_S } from "./plan";
+import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
 import { HarbourSim } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
+import { memoPlanner } from "./test-planner";
+
+const planFor = memoPlanner("plan-paths");
 
 /** The worker must not import playback merely to discover the first paths. */
 describe("allocation-only worker parity", () => {
@@ -22,9 +25,9 @@ describe("allocation-only worker parity", () => {
     const payloads = makePayloads(state === "shoals" ? { depegIds: ["coin-small-3"] } : {});
     const now = state === "stale" ? T0_MS + 7_200_000 : T0_MS;
     const model = buildHarbourModel(payloads, now, opts);
-    const direct = new HarbourSim(model, layout, now, null, buildPlan);
     const L = buildSimLayout(layout), base = L.slots.length;
-    const plan = buildPlan(model, L);
+    const plan = planFor(model, L);
+    const direct = new HarbourSim(model, layout, now, null, planFor);
     const sailing = plan.boats.filter((_, i) => model.boats[i].state !== "shoals" && model.boats[i].state !== "wrecked");
     const requests = planPathRequests(sailing, now, () => false);
     const prepared: PreparedPlan = {
@@ -45,8 +48,7 @@ describe("allocation-only worker parity", () => {
   }, 60_000);
 });
 
-it("transfers every route array once without cloning the live layout", async () => {
-  const { pathBuffers } = await import("./plan-paths");
+it("transfers every route array once without cloning the live layout", () => {
   const L = buildSimLayout(makeLayout({ berthsPerClass: 1 }));
   const slots = [...L.pools.values()].map((p) => p.get("medium")![0]);
   const result = buildPlanLegPath(L, L.slots.length, slots[0], slots[1], "medium", 0);
@@ -67,8 +69,7 @@ it("invalidates allocation when the rendered rig family changes at unchanged sup
   expect(after.rig).not.toBe(before.rig); expect(b.planKey).not.toBe(a.planKey);
 });
 
-it("prefetches before the dock quarter-window can require a borrowed departure path", async () => {
-  const { CYCLE_S } = await import("./plan");
+it("prefetches before the dock quarter-window can require a borrowed departure path", () => {
   const plan = {
     id: "long-dock", cls: "medium" as const, loa: 13, beam: 4, kind: "circuit" as const,
     period: CYCLE_S, offset: 0, staticSlot: -1, outing: false, dwell: new Map(), legSeconds: 200,

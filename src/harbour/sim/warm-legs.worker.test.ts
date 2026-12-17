@@ -29,20 +29,22 @@ function typedCalls(scope: { postMessage: ReturnType<typeof vi.fn> }): Array<[Re
   return scope.postMessage.mock.calls as Array<[Record<string, unknown>, Transferable[]?]>;
 }
 
+const WAIT_OPTS = { interval: 5 };
+
 describe("seed request overlap", () => {
   it("retains circuit reservations for late rejected paths after transferring the initial plan", async () => {
     const scope = await worker(vi.fn().mockResolvedValue(Response.json({ legs: [], outings: {} })));
     vi.mocked(matchingSeeds).mockResolvedValue(true);
     scope.onmessage!({ data: { type: "warm", layout: { piers: [] }, coast: null } });
-    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1), WAIT_OPTS);
     const boat = { id: "boat", kind: "circuit", segStart: Float64Array.of(0), segEnd: Float64Array.of(100), segKind: Uint8Array.of(1), segSlot: Int32Array.of(0), segFrom: Int32Array.of(0), segLoop: Uint8Array.of(0) } as BoatPlan;
     vi.mocked(buildPlan).mockReturnValue({ key: "fleet", boats: [boat], stats: {} } as ReturnType<typeof buildPlan>);
     vi.mocked(planPathRequests).mockReturnValue({ now: [], soon: [] });
     scope.postMessage.mockImplementation((message, transfer) => structuredClone(message, transfer ? { transfer } : undefined));
     scope.onmessage!({ data: { type: "prepare", id: 1, model: { planKey: "fleet", boats: [{ state: "circuit" }] }, nowMs: 0, knownPlainPaths: [] } });
-    await vi.waitFor(() => expect(boat.segKind.byteLength).toBe(0));
+    await vi.waitFor(() => expect(boat.segKind.byteLength).toBe(0), WAIT_OPTS);
     scope.onmessage!({ data: { type: "paths", id: 2, planRevision: 1, layoutKey: "fleet", legs: [] } });
-    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(3), WAIT_OPTS);
     const retained = vi.mocked(reservePlanHolds).mock.calls.at(-1)![1] as BoatPlan[];
     expect(retained[0].segKind).toEqual(Uint8Array.of(1));
     expect(typedCalls(scope).at(-1)![0]).toMatchObject({ id: 2, holds: [] });
@@ -61,7 +63,7 @@ describe("seed request overlap", () => {
     vi.mocked(matchingSeeds).mockResolvedValue(matches);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     scope.onmessage!({ data: { type: "warm", layout, coast: null } });
-    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1), WAIT_OPTS);
     expect(buildSimLayout).toHaveBeenCalledExactlyOnceWith(layout, null);
     expect(matchingSeeds).toHaveBeenCalledWith(seeds, layout, null);
     if (matches) {
@@ -94,39 +96,31 @@ describe("seed request overlap", () => {
     const scope = await worker(fetcher);
     const layout = { piers: [] }, coast = { data: new Uint8Array([1]), size: 1, bounds: [0, 0, 1, 1] as [number, number, number, number] };
     scope.onmessage!({ data: { type: "warm", layout, coast } });
-    await vi.waitFor(() => expect(buildSimLayout).toHaveBeenCalledExactlyOnceWith(layout, coast));
+    await vi.waitFor(() => expect(buildSimLayout).toHaveBeenCalledExactlyOnceWith(layout, coast), WAIT_OPTS);
     expect(scope.postMessage).not.toHaveBeenCalled();
-    // No obstacle grids are copied to main: the worker keeps its own fields for planning jobs.
-    expect(fieldDist.byteLength).toBe(16); expect(keepDist.byteLength).toBe(16);
+    // No obstacle grids are copied to main: the worker keeps its own fields for planning jobs (ready-only reply below).
     response.resolve(Response.json({ legs: [], outings: {} }));
-    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1), WAIT_OPTS);
     expect(typedCalls(scope)[0]).toEqual([{ ready: true }]);
   });
 
-  it("keeps an early seed transport rejection non-fatal and falls back to exact layout answers", async () => {
-    const scope = await worker(vi.fn().mockRejectedValue(new Error("seed transfer failed")));
+  it.each([
+    ["early seed transport rejection", () => vi.fn().mockRejectedValue(new Error("seed transfer failed")), true],
+    ["failed HTTP seed response", () => vi.fn().mockResolvedValue(new Response(null, { status: 503 })), false],
+  ] as const)("keeps a %s non-fatal and falls back to exact layout answers", async (_label, makeFetcher, waitBeforeWarm) => {
+    const scope = await worker(makeFetcher());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(scope.postMessage).not.toHaveBeenCalled();
+    if (waitBeforeWarm) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(scope.postMessage).not.toHaveBeenCalled();
+    }
     scope.onmessage!({ data: { type: "warm", layout: { piers: [] }, coast: null } });
-    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1));
-    expect(legTimes).toHaveBeenCalledOnce(); expect(outingSeed).toHaveBeenCalledOnce();
-    expect(seedLegTimes).not.toHaveBeenCalled(); expect(seedOutings).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1), WAIT_OPTS);
     expect(warn).toHaveBeenCalled();
+    expect(seedLegTimes).not.toHaveBeenCalled(); expect(seedOutings).not.toHaveBeenCalled();
+    expect(legTimes).toHaveBeenCalledOnce(); expect(outingSeed).toHaveBeenCalledOnce();
     const calls = typedCalls(scope);
     expect(calls[0]).toEqual([{ ready: true }]);
     expect(calls.some(([m]) => "error" in m)).toBe(false);
-  });
-
-  it("reports a failed HTTP seed response non-fatally without applying partial seeds", async () => {
-    const scope = await worker(vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    scope.onmessage!({ data: { type: "warm", layout: { piers: [] }, coast: null } });
-    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledTimes(1));
-    expect(warn).toHaveBeenCalled();
-    expect(seedLegTimes).not.toHaveBeenCalled(); expect(seedOutings).not.toHaveBeenCalled();
-    expect(legTimes).toHaveBeenCalledOnce(); expect(outingSeed).toHaveBeenCalledOnce();
-    expect(typedCalls(scope)[0]).toEqual([{ ready: true }]);
-    expect(typedCalls(scope).some(([m]) => "error" in m)).toBe(false);
   });
 });

@@ -66,30 +66,42 @@ export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): 
   if (L.v3) {
     if (p.unreachable) return false;
     if (L.bridges?.length) {
-      const hull = profileFor(L, loa, beam);
-      for (const part of [p, p.rev]) if (part && !pathUnderBridges(L.bridges, part.pts, part.n, hull, L.seaLevel ?? 0, part === p ? p.hdg : undefined).ok) return false;
+      const hull = profileFor(L, loa, beam), sea = L.seaLevel ?? 0;
+      if (!pathUnderBridges(L.bridges, p.pts, p.n, hull, sea, p.hdg).ok) return false;
+      if (p.rev && !pathUnderBridges(L.bridges, p.rev.pts, p.rev.n, hull, sea, undefined).ok) return false;
     }
   }
-  const clear = (x: number, z: number, h: number) => {
-    if (L.field && clearance(L.field, x, z) > loa / 2 + 4 || hullClearance(L.hard, x, z, h, loa, beam) >= -0.15) return true;
-    return false;
-  };
-  for (const [part, reverse] of [[p, 0], [p.rev, Math.PI]] as const) {
-    if (!part) continue;
+  const field = L.field, hard = L.hard, safeR = loa / 2 + 4;
+  const clFn = clearance, hcFn = hullClearance;
+  const checkPart = (part: { pts: Float32Array; hdg: Float32Array; n: number; ds: number }, reverse: number): boolean => {
+    const pts = part.pts, hdg = part.hdg, steps = Math.max(1, Math.ceil(part.ds));
     for (let k = 0; k < part.n; k++) {
-      const prev = Math.max(0, k - 1), steps = Math.max(1, Math.ceil(part.ds));
-      const h0 = part.hdg[prev], dh = Math.atan2(Math.sin(part.hdg[k] - h0), Math.cos(part.hdg[k] - h0));
+      const prev = k > 0 ? k - 1 : 0;
+      const x0 = pts[prev * 2], z0 = pts[prev * 2 + 1];
+      const dx = pts[k * 2] - x0, dz = pts[k * 2 + 1] - z0;
+      let hReady = false, h0 = 0, dh = 0;
       for (let j = 1; j <= steps; j++) {
         const u = j / steps;
-        if (!clear(part.pts[prev * 2] + (part.pts[k * 2] - part.pts[prev * 2]) * u, part.pts[prev * 2 + 1] + (part.pts[k * 2 + 1] - part.pts[prev * 2 + 1]) * u, h0 + dh * u + reverse)) return false;
+        const x = x0 + dx * u, z = z0 + dz * u;
+        if (field && clFn(field, x, z) > safeR) continue;
+        if (!hReady) { h0 = hdg[prev]; dh = Math.atan2(Math.sin(hdg[k] - h0), Math.cos(hdg[k] - h0)); hReady = true; }
+        if (hcFn(hard, x, z, h0 + dh * u + reverse, loa, beam, undefined, -0.15) < -0.15) return false;
       }
     }
-  }
-  for (const w of [p.w0, p.w1 && new Float32Array([p.pts[(p.n - 1) * 2], p.pts[(p.n - 1) * 2 + 1], p.w1[0], p.w1[1], p.w1[2]])]) {
-    if (!w) continue;
-    const steps = Math.max(1, Math.ceil(Math.hypot(w[2], w[3])));
-    for (let k = 0; k <= steps; k++) if (!clear(w[0] + w[2] * k / steps, w[1] + w[3] * k / steps, w[4])) return false;
-  }
+    return true;
+  };
+  if (!checkPart(p, 0)) return false;
+  if (p.rev && !checkPart(p.rev, Math.PI)) return false;
+  const checkWarp = (wx: number, wz: number, wdx: number, wdz: number, wh: number): boolean => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(wdx, wdz)));
+    for (let k = 0; k <= steps; k++) {
+      const x = wx + wdx * k / steps, z = wz + wdz * k / steps;
+      if (!(field && clFn(field, x, z) > safeR) && hcFn(hard, x, z, wh, loa, beam, undefined, -0.15) < -0.15) return false;
+    }
+    return true;
+  };
+  if (p.w0 && !checkWarp(p.w0[0], p.w0[1], p.w0[2], p.w0[3], p.w0[4])) return false;
+  if (p.w1 && !checkWarp(p.pts[(p.n - 1) * 2], p.pts[(p.n - 1) * 2 + 1], p.w1[0], p.w1[1], p.w1[2])) return false;
   return true;
 }
 
