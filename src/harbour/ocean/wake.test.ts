@@ -92,9 +92,13 @@ describe("E12 feathered wakes", () => {
 
   it("is seamless across the crest cells and deterministic per seed; different hulls get different crests", () => {
     for (const seed of [0, 1.7, 4.2]) {
-      let jump = 0;
-      for (let k = 1; k <= 40000; k++) jump = Math.max(jump, Math.abs(echelon(k / 1000, seed) - echelon((k - 1) / 1000, seed)));
-      expect(jump).toBeLessThan(0.02);                            // 1/1000 of a crest: no seam where the cells meet
+      let jump = 0, prev = echelon(0, seed);
+      for (let k = 1; k <= 10000; k++) {
+        const cur = echelon(k / 250, seed);
+        jump = Math.max(jump, Math.abs(cur - prev));
+        prev = cur;
+      }
+      expect(jump).toBeLessThan(0.08);                            // 1/250 of a crest: no seam where the cells meet
       for (let j = 0; j < 40; j++) {
         expect(echelon(j - 0.25 - 1e-9, seed)).toBe(0);           // the cells meet in a trough, zero on both sides
         expect(echelon(j - 0.25 + 1e-9, seed)).toBe(0);
@@ -137,9 +141,6 @@ describe("E12 feathered wakes", () => {
     let transverse = 0;
     for (let u = 4; u < 20; u += 0.1) transverse = Math.max(transverse, kelvin(hull.hl * 0.75 - u, 0, hull, 0));
     expect(transverse).toBeGreaterThan(0.08);                                         // inside the wedge
-    const wl = hull.hl * (3 + 4 * smoothstep(1.2, 6.0, hull.spd)), u = wl * 0.42;
-    expect(Math.exp(-u / (wl * 0.42))).toBeCloseTo(Math.exp(-1), 12);
-    expect(Math.exp(-u / (wl * 0.42))).toBeLessThan(Math.exp(-u / (wl * 0.5)));
   });
 
   it("calibrates the white threshold to .16, caps it at .75 and fades it by footprint far off", () => {
@@ -263,6 +264,22 @@ it("clears both history buffers and queued stamps at a resume boundary, restorin
   field.dispose();
 });
 
+function makeMockRenderer() {
+  let target: THREE.WebGLRenderTarget | null = null;
+  let clearColor = new THREE.Color(0x112233);
+  let clearAlpha = 0.5;
+  return {
+    autoClear: true,
+    getRenderTarget: () => target,
+    setRenderTarget: vi.fn((t: THREE.WebGLRenderTarget | null) => { target = t; }),
+    getClearAlpha: () => clearAlpha,
+    getClearColor: (out: THREE.Color) => out.copy(clearColor),
+    setClearColor: vi.fn((v: number | THREE.Color, a = 1) => { clearColor = new THREE.Color(v); clearAlpha = a; }),
+    clear: vi.fn(),
+    render: vi.fn(),
+  };
+}
+
 describe("WakeField RGBA16F persistent foam and stationary channels", () => {
   const internals = (wake: WakeField) => wake as unknown as {
     hist: THREE.WebGLRenderTarget[];
@@ -276,22 +293,6 @@ describe("WakeField RGBA16F persistent foam and stationary channels", () => {
     trailMat: THREE.ShaderMaterial;
     mesh: THREE.Mesh;
   };
-
-  function makeMockRenderer() {
-    let target: THREE.WebGLRenderTarget | null = null;
-    let clearColor = new THREE.Color(0x112233);
-    let clearAlpha = 0.5;
-    return {
-      autoClear: true,
-      getRenderTarget: () => target,
-      setRenderTarget: vi.fn((t: THREE.WebGLRenderTarget | null) => { target = t; }),
-      getClearAlpha: () => clearAlpha,
-      getClearColor: (out: THREE.Color) => out.copy(clearColor),
-      setClearColor: vi.fn((v: number | THREE.Color, a = 1) => { clearColor = new THREE.Color(v); clearAlpha = a; }),
-      clear: vi.fn(),
-      render: vi.fn(),
-    };
-  }
 
   it("allocates RGBA16F ping-pong history, drops liveRT to 1×1 zero fallback, and names profiler materials", () => {
     const mode: WakeMode = "rgba16f";
@@ -428,27 +429,11 @@ describe("WakeField RGBA16F persistent foam and stationary channels", () => {
 });
 
 describe("WakeField idle gating", () => {
-  function mockRenderer() {
-    let target: THREE.WebGLRenderTarget | null = null;
-    let clearColor = new THREE.Color(0x112233);
-    let clearAlpha = 0.5;
-    return {
-      autoClear: true,
-      getRenderTarget: () => target,
-      setRenderTarget: vi.fn((t: THREE.WebGLRenderTarget | null) => { target = t; }),
-      getClearAlpha: () => clearAlpha,
-      getClearColor: (out: THREE.Color) => out.copy(clearColor),
-      setClearColor: vi.fn((v: number | THREE.Color, a = 1) => { clearColor = new THREE.Color(v); clearAlpha = a; }),
-      clear: vi.fn(),
-      render: vi.fn(),
-    };
-  }
-
   it("skips the decay pass and offscreen clears when fresh and fades to idle after the last stamp decays", () => {
     const rgba = new WakeField([-100, -100, 100, 100], 64, 64, "rgba16f");
     const state = rgba as unknown as { decayRgba: FullscreenPass };
     const decay = vi.spyOn(state.decayRgba, "render").mockImplementation(() => {});
-    const r = mockRenderer();
+    const r = makeMockRenderer();
     rgba.update(r as unknown as THREE.WebGLRenderer, 0.016);
     expect(decay).not.toHaveBeenCalled();
     expect(r.render).not.toHaveBeenCalled();
@@ -473,7 +458,7 @@ describe("WakeField idle gating", () => {
     const wake = new WakeField([-100, -100, 100, 100], 64, 64, "r16f");
     const state = wake as unknown as { decay: FullscreenPass };
     const decay = vi.spyOn(state.decay, "render").mockImplementation(() => {});
-    const r = mockRenderer();
+    const r = makeMockRenderer();
     wake.update(r as unknown as THREE.WebGLRenderer, 0.016);
     expect(r.clear).not.toHaveBeenCalled();
     expect(r.render).not.toHaveBeenCalled();

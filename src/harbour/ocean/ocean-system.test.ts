@@ -20,7 +20,38 @@ vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THRE
 const sdfImageMock = vi.hoisted(() => vi.fn());
 vi.mock("./sdf-image", () => ({ loadSdfImage: sdfImageMock }));
 const defaultSdf = () => ({ width: 1, height: 1, data: new Uint8Array(4), coast: new Uint8Array(1) });
-beforeEach(() => { sdfImageMock.mockReset(); sdfImageMock.mockImplementation(async () => defaultSdf()); });
+const defaultLayout = (sea: [number, number, number, number] = [-500, -500, 500, 500]) => ({
+  bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: sea },
+});
+function makeQuality(initial: string) {
+  const listeners = new Set<(q: QualitySettings) => void>();
+  const quality = { tier: initial, onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
+  const setTier = (tier: keyof typeof TIERS) => { quality.tier = tier; for (const fn of listeners) fn(TIERS[tier]); };
+  return { quality, setTier };
+}
+function makeCtx(opts: {
+  sea?: [number, number, number, number];
+  layout?: unknown;
+  quality?: unknown;
+  services?: Array<[string, unknown]>;
+  renderer?: THREE.WebGLRenderer;
+  extra?: Record<string, unknown>;
+} = {}): EngineContext {
+  const services = new Map<string, unknown>([["layout", opts.layout ?? defaultLayout(opts.sea)], ...(opts.services ?? [])]);
+  if (opts.quality !== undefined) services.set("quality", opts.quality);
+  return {
+    scene: new THREE.Scene(),
+    uniforms: createWorldUniforms(),
+    ...(opts.renderer ? { renderer: opts.renderer } : {}),
+    ...opts.extra,
+    services: services as Services,
+  } as unknown as EngineContext;
+}
+beforeEach(() => {
+  vi.stubGlobal("location", { search: "", hash: "" });
+  sdfImageMock.mockReset();
+  sdfImageMock.mockImplementation(async () => defaultSdf());
+});
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** Evaluate top-level #ifdef/#ifndef/#else/#endif blocks for HB_LITE and count active fragment samplers. */
@@ -49,12 +80,8 @@ function countActiveSamplers(src: string, lite: boolean): number {
 
 describe("ocean feature preparation", () => {
   it("prepares full/lite recipes without changing live defines, and compiles zero variants between High and Medium", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const listeners = new Set<(q: QualitySettings) => void>();
-    const quality = { tier: "medium", onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
-    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: new Map<string, unknown>([
-      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] } }], ["quality", quality],
-    ]) as Services } as unknown as EngineContext;
+    const { quality, setTier } = makeQuality("medium");
+    const ctx = makeCtx({ sea: [-10, -10, 10, 10], quality });
     const system = new OceanSystem(); await system.init(ctx);
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const ocean = ctx.services.get("ocean")!, defines = { ...material.defines };
@@ -71,45 +98,36 @@ describe("ocean feature preparation", () => {
     expect(keys).toEqual(new Set(["hb_ocean_0", "hb_ocean_1"]));
 
     // High <-> Medium triggers ZERO material recompiles
-    quality.tier = "high";
-    for (const fn of listeners) fn(TIERS.high);
+    setTier("high");
     expect(material.version).toBe(version);
-    quality.tier = "medium";
-    for (const fn of listeners) fn(TIERS.medium);
+    setTier("medium");
     expect(material.version).toBe(version);
 
     // Crossing to Low and back invalidates once per crossing
-    for (const [index, tier] of ["low", "medium"].entries()) {
-      quality.tier = tier;
-      for (const fn of listeners) fn(TIERS[tier as "low" | "medium"]);
-      for (const fn of listeners) fn(TIERS[tier as "low" | "medium"]);
+    for (const [index, tier] of (["low", "medium"] as const).entries()) {
+      setTier(tier);
+      setTier(tier);
       expect(material.version).toBe(version + index + 1);
     }
     system.dispose(ctx);
   });
 
   it.each(["low", "medium", "high"] as const)("starts %s with the right wake mode/size and rebinds textures on each tier crossing", async (tier) => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const listeners = new Set<(q: QualitySettings) => void>();
-    const quality = { tier: tier as string, onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
-    const ctx = { scene: new THREE.Scene(), renderer: {} as THREE.WebGLRenderer, uniforms: createWorldUniforms(), services: new Map<string, unknown>([
-      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-1000, -1000, 1000, 1000] } }], ["quality", quality],
-    ]) as Services } as unknown as EngineContext;
+    const { quality, setTier } = makeQuality(tier);
+    const ctx = makeCtx({ sea: [-1000, -1000, 1000, 1000], quality, renderer: {} as THREE.WebGLRenderer });
     const system = new OceanSystem(); await system.init(ctx);
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const wake = ctx.services.get("wake")!, ocean = ctx.services.get("ocean")!, sizeOf = (texture: THREE.Texture) => (texture.image as { width: number }).width;
     expect(sizeOf(wake.texture)).toBe(1024);
     expect(material.uniforms.uWakeRgba.value).toBe(tier === "low" ? 0 : 1);
-    const blit = vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
+    vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
     for (const targetTier of ["low", "medium", "high", "low"] as const) {
       await ocean.prepareTier?.(targetTier);
-      quality.tier = targetTier;
-      for (const listener of listeners) listener(TIERS[targetTier]);
+      setTier(targetTier);
       expect(sizeOf(wake.texture)).toBe(1024);
       expect(material.uniforms.uWake.value).toBe(wake.texture);
       expect(material.uniforms.uWakeRgba.value).toBe(targetTier === "low" ? 0 : 1);
       expect(material.uniforms.uRibbonsOn.value).toBe(targetTier === "low" ? 0 : 1);
-      blit.mockClear();
     }
     system.dispose(ctx);
   });
@@ -117,10 +135,7 @@ describe("ocean feature preparation", () => {
 
 describe("E02 the retired mainland in the CPU sea", () => {
   it("fades the SDF's coast to open water beyond the island's coasts, like the shaders, for hulls and dolphins", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: new Map<string, unknown>([
-      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-1000, -1000, 1000, 1000] } }],
-    ]) as Services } as unknown as EngineContext;
+    const ctx = makeCtx({ sea: [-1000, -1000, 1000, 1000] });
     const system = new OceanSystem(); await system.init(ctx);
     const ocean = ctx.services.get("ocean")!;
     expect(ocean.coastAt(0, 100)).toBe(-64);
@@ -139,10 +154,7 @@ describe("E02 the retired mainland in the CPU sea", () => {
 
 describe("a fixed point's kept swell (P-PERF)", () => {
   it("gives a buoy the height heightAt gives, at every sea time; a moved point or a new SDF re-takes its damping", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: new Map<string, unknown>([
-      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-1000, -1000, 1000, 1000] } }],
-    ]) as Services } as unknown as EngineContext;
+    const ctx = makeCtx({ sea: [-1000, -1000, 1000, 1000] });
     const system = new OceanSystem(); await system.init(ctx);
     const ocean = ctx.services.get("ocean")!;
     const internals = system as unknown as { coastR: Uint8Array; time: number };
@@ -171,13 +183,9 @@ describe("Painted sea, wake and light fields", () => {
   });
 
   it("toggles wakeCollars.enabled on High, exposes dampAt, decouples uDynPoolBounds from uWakeBounds, and binds hero night glints", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
     vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
-    const listeners = new Set<(q: QualitySettings) => void>();
-    const quality = { tier: "medium", onChange: (fn: (q: QualitySettings) => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
-    const ctx = { scene: new THREE.Scene(), renderer: {} as THREE.WebGLRenderer, uniforms: createWorldUniforms(), services: new Map<string, unknown>([
-      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-500, -500, 500, 500] } }], ["quality", quality],
-    ]) as Services } as unknown as EngineContext;
+    const { quality, setTier } = makeQuality("medium");
+    const ctx = makeCtx({ quality, renderer: {} as THREE.WebGLRenderer });
     const system = new OceanSystem(); await system.init(ctx);
     const mat = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const ocean = ctx.services.get("ocean")!;
@@ -191,13 +199,11 @@ describe("Painted sea, wake and light fields", () => {
     expect(collars.enabled).toBe(false);
     expect(ribbons.active).toBe(true);
     expect(mat.uniforms.uProjGridOn.value).toBe(1);
-    quality.tier = "high";
-    for (const fn of listeners) fn(TIERS.high);
+    setTier("high");
     expect(collars.enabled).toBe(true);
     expect(ribbons.active).toBe(true);
     expect(mat.uniforms.uProjGridOn.value).toBe(1);
-    quality.tier = "low";
-    for (const fn of listeners) fn(TIERS.low);
+    setTier("low");
     expect(collars.enabled).toBe(false);
     expect(ribbons.active).toBe(false);
     expect(mat.uniforms.uProjGridOn.value).toBe(0);
@@ -225,17 +231,9 @@ describe("Painted sea, wake and light fields", () => {
   });
 
   it("handles aborted init and partial dispose safely without throwing or leaking services", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
     const ac = new AbortController();
     ac.abort();
-    const ctx = {
-      signal: ac.signal,
-      scene: new THREE.Scene(),
-      uniforms: createWorldUniforms(),
-      services: new Map<string, unknown>([
-        ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-500, -500, 500, 500] } }],
-      ]) as Services,
-    } as unknown as EngineContext;
+    const ctx = makeCtx({ extra: { signal: ac.signal } });
     const system = new OceanSystem();
     await expect(system.init(ctx)).rejects.toThrow();
     expect(() => system.dispose(ctx)).not.toThrow();
@@ -246,14 +244,7 @@ describe("Painted sea, wake and light fields", () => {
 
 describe("Ocean render order and wave sampling", () => {
   it("configures ocean as first transparent draw (renderOrder -10, depthWrite true, NoBlending)", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const ctx = {
-      scene: new THREE.Scene(),
-      uniforms: createWorldUniforms(),
-      services: new Map<string, unknown>([
-        ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-500, -500, 500, 500] } }],
-      ]) as Services,
-    } as unknown as EngineContext;
+    const ctx = makeCtx();
     const system = new OceanSystem();
     await system.init(ctx);
     const mesh = ctx.scene.getObjectByName("ocean") as THREE.Mesh;
@@ -271,7 +262,6 @@ describe("Ocean render order and wave sampling", () => {
   });
 
   it("renders live ribbons only for the main colour draw, and releases preparation registrations", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
     const render = vi.spyOn(WakeRibbons.prototype, "render").mockImplementation(() => {});
     const quality = { tier: "high", onChange: () => () => {} };
     const mainCamera = new THREE.PerspectiveCamera();
@@ -283,19 +273,11 @@ describe("Ocean render order and wave sampling", () => {
     const registeredPrep: unknown[] = [];
     const preparation = { register: (entry: unknown) => { registeredPrep.push(entry); return () => { registeredPrep.pop(); }; } };
 
-    const ctx = {
-      scene: new THREE.Scene(),
-      camera: mainCamera,
-      rig: { target: new THREE.Vector3(), distance: 400 },
-      composer: { inputBuffer },
-      renderer,
-      uniforms: createWorldUniforms(),
-      services: new Map<string, unknown>([
-        ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-500, -500, 500, 500] } }],
-        ["quality", quality],
-        ["preparation", preparation],
-      ]) as Services,
-    } as unknown as EngineContext;
+    const ctx = makeCtx({
+      quality, renderer,
+      services: [["preparation", preparation]],
+      extra: { camera: mainCamera, rig: { target: new THREE.Vector3(), distance: 400 }, composer: { inputBuffer } },
+    });
 
     const system = new OceanSystem();
     await system.init(ctx);
@@ -325,7 +307,6 @@ describe("Ocean render order and wave sampling", () => {
 
   it("defers the projected grid, ribbons and spray on Low startup", async () => {
     vi.resetModules();
-    vi.stubGlobal("location", { search: "", hash: "" });
     vi.doMock("../engine/extras", () => ({ extraEnabled: () => true }));
     vi.doMock("./projected-grid", () => { throw new Error("projected-grid loaded on low"); });
     vi.doMock("./wake-ribbons", () => { throw new Error("wake-ribbons loaded on low"); });
@@ -333,14 +314,7 @@ describe("Ocean render order and wave sampling", () => {
     try {
       const { OceanSystem: FreshOceanSystem } = await import("./ocean-system");
       const quality = { tier: "low" as const, dpr: 1, onChange: () => () => {} };
-      const ctx = {
-        scene: new THREE.Scene(),
-        uniforms: createWorldUniforms(),
-        services: new Map<string, unknown>([
-          ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-500, -500, 500, 500] } }],
-          ["quality", quality],
-        ]) as Services,
-      } as unknown as EngineContext;
+      const ctx = makeCtx({ quality });
       const system = new FreshOceanSystem();
       await system.init(ctx);
       const mat = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
@@ -359,7 +333,6 @@ describe("Ocean render order and wave sampling", () => {
   it("keeps CPU buoyancy shoaling continuous across shipped shoreline texel boundaries (bilinear + mip2 parity)", async () => {
     const { default: sharp } = await import("sharp");
 
-    vi.stubGlobal("location", { search: "", hash: "" });
     const layout = (await import("../data/layout.json")).default as unknown as {
       version?: number;
       bounds: { min: [number, number, number]; max: [number, number, number] };
@@ -373,14 +346,7 @@ describe("Ocean render order and wave sampling", () => {
     for (let j = 0; j < h; j++) sdfData.set(raw.subarray((h - 1 - j) * row, (h - j) * row), j * row);
     for (let i = 0; i < coastR.length; i++) coastR[i] = sdfData[i * 4];
 
-    const ctx = {
-      scene: new THREE.Scene(),
-      uniforms: createWorldUniforms(),
-      services: new Map<string, unknown>([
-        ["layout", layout],
-        ["quality", { tier: "high", dpr: 1.5, onChange: () => () => {} }],
-      ]) as Services,
-    } as unknown as EngineContext;
+    const ctx = makeCtx({ layout, quality: { tier: "high", dpr: 1.5, onChange: () => () => {} } });
     const system = new OceanSystem();
     await system.init(ctx);
     const ocean = ctx.services.get("ocean")!;
@@ -512,12 +478,9 @@ describe("Ocean render order and wave sampling", () => {
 
 describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
   it("starts off and follows unknown → current → banked/stale → recovery every frame", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
     type Readings = { psi: { lit: boolean; score: number | null; reach: number; stale?: boolean } } | undefined;
-    const services = new Map<string, unknown>([
-      ["layout", { version: 3, bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] } }],
-    ]);
-    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: services as Services } as unknown as EngineContext;
+    const ctx = makeCtx({ layout: { version: 3, ...defaultLayout([-10, -10, 10, 10]) } });
+    const services = ctx.services as unknown as Map<string, unknown>;
     const system = new OceanSystem(); await system.init(ctx);
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const psiOn = () => material.uniforms.uPsiOn!.value as number;
@@ -539,13 +502,8 @@ describe("woodblock sea: the engraved PSI arc tracks the live reading", () => {
 
 describe("woodblock sea: the Koi Lagoon hole", () => {
   it("seeds uWbKoiHole from the Stroll Garden's hole and follows setKoiLagoon (null disables: 1/rx = 0)", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
     const hole: Array<[number, number]> = [[-178, 80], [-160, 68], [-142, 80], [-160, 92]];
-    const services = new Map<string, unknown>([
-      ["layout", { version: 3, bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] },
-        islands: [{ id: "stroll-garden", land: [{ holes: [hole] }] }] }],
-    ]);
-    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: services as Services } as unknown as EngineContext;
+    const ctx = makeCtx({ layout: { version: 3, ...defaultLayout([-10, -10, 10, 10]), islands: [{ id: "stroll-garden", land: [{ holes: [hole] }] }] } });
     const system = new OceanSystem(); await system.init(ctx);
     const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
     const u = () => (material.uniforms.uWbKoiHole!.value as THREE.Vector4).toArray();
@@ -563,7 +521,6 @@ describe("woodblock sea: the Koi Lagoon hole", () => {
 
 describe("worker-decoded SDF mip binding", () => {
   it("binds the exact returned mip chain and mip-2 bytes to GPU and CPU with generation disabled", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
     const data = new Uint8Array(4 * 4 * 4).fill(255);
     const mips = [
       { data, width: 4, height: 4 },
@@ -571,9 +528,7 @@ describe("worker-decoded SDF mip binding", () => {
       { data: new Uint8Array(1 * 1 * 4).fill(120), width: 1, height: 1 },
     ];
     sdfImageMock.mockResolvedValueOnce({ width: 4, height: 4, data, coast: new Uint8Array(16).fill(255), mipmaps: mips });
-    const ctx = { scene: new THREE.Scene(), uniforms: createWorldUniforms(), services: new Map<string, unknown>([
-      ["layout", { bounds: { min: [-10, 0, -10], max: [10, 10, 10] }, sea: { bounds: [-10, -10, 10, 10] } }],
-    ]) as Services } as unknown as EngineContext;
+    const ctx = makeCtx({ sea: [-10, -10, 10, 10] });
     const system = new OceanSystem(); await system.init(ctx);
     const priv = system as unknown as { sdfTex: THREE.DataTexture; coastMip2Data: Uint8Array; coastMip2Size: number };
     expect(priv.sdfTex.generateMipmaps).toBe(false);

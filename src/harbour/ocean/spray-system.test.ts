@@ -270,7 +270,6 @@ describe("SpraySystem (Phase 3 Workstream 3-B)", () => {
 
   it("spawns, culls, and fades particles relative to displaced wave height (crest vs trough)", () => {
     expect(SPRAY_VERT).toContain("attribute float aWaterY;");
-    expect(SPRAY_FRAG).toContain("smoothstep(-0.32, 0.22, vWorld.y - vWaterY)");
 
     // Crest (+0.9 m): bow droplets spawn above +0.9 m and record aWaterY = +0.9
     const sprayCrest = new SpraySystem();

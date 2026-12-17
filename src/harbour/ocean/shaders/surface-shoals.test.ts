@@ -174,13 +174,16 @@ describe("woodblock Shoals reef", () => {
     expect(SHOALS_KEY_NIGHT_Y).toBeGreaterThan(ceil);
     for (const y of [nightPlate(sand, 1), SHOALS_KEY_NIGHT_Y, curlY, 0.3, 1, 10]) expect(shoalsNightShoulder(y, B)).toBeLessThanOrEqual(ceil);
     // smooth and monotonic: no flat clip, no fold
-    let prev = 0;
+    let prev = 0, monotone = true, maxStep = 0;
     for (let y = 0; y <= 0.5; y += 1e-4) {
       const v = shoalsNightShoulder(y, B);
-      expect(v).toBeGreaterThanOrEqual(prev);
-      expect(v - prev).toBeLessThanOrEqual(1e-4 + 1e-12);
+      if (!(v >= prev)) monotone = false;
+      const step = v - prev;
+      if (!(step <= maxStep)) maxStep = step;
       prev = v;
     }
+    expect(monotone).toBe(true);
+    expect(maxStep).toBeLessThanOrEqual(1e-4 + 1e-12);
     // the trough (>= 0.145), the sea-glass plate (~0.158) and everything up to the knee print untouched
     const trough = nightPlate(lip, -1), glassNight = nightPlate(glass, -1);
     expect(trough).toBeGreaterThanOrEqual(SHOALS_NIGHT_FLOOR);

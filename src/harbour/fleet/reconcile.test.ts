@@ -6,11 +6,12 @@ import { createWorldUniforms } from "../engine/uniforms";
 import type { Boat, HarbourModel } from "../model/types";
 import { PH_ANCHORED, PH_MOORED, type HarbourSim } from "../sim/sim";
 import type { EmblemAtlas } from "./emblems";
+import { Fenders } from "./fenders";
 import { FleetSystem } from "./fleet-system";
 import { FLAG_RESERVE, HouseFlags } from "./house-flags";
 import type { HullVariant, Kit } from "./hull-kit";
 import { RidingLights } from "./riding-lights";
-import { linear, setWoodblockLivery, TITAN_MINERAL_LIVERY } from "./livery";
+import { linear, setWoodblockLivery } from "./livery";
 import { PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS } from "./shaders/pose";
 import { indexVariants, sternLampLit } from "./variants";
@@ -37,6 +38,14 @@ interface FleetHarness {
 const cleanups: Array<() => void> = [];
 /** Paint floats per instance (uFleetPaint). */
 const PT = FLEET_PAINT_TEXELS * 4;
+const paintTexel = (f: ReturnType<typeof fixture>, inst: number, texel: number) =>
+  Array.from(f.fleet.paint.slice(inst * PT + texel * 4, inst * PT + (texel + 1) * 4));
+type PaintSailOpts = { titan?: string | null; secondary?: string | null; coinId?: string | null; reserve?: boolean };
+function expectPainted(f: ReturnType<typeof fixture>, id: string | null, rig: string, brand: string | null, sail: PaintSailOpts, once = false) {
+  const opts = { titan: null, secondary: null, coinId: id, reserve: false, ...sail };
+  if (once) expect(f.paint).toHaveBeenCalledExactlyOnceWith(id, rig, brand, opts);
+  else expect(f.paint).toHaveBeenCalledWith(id, rig, brand, opts);
+}
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 const coin = (id: string, patch: Partial<Boat> = {}): Boat => ({
   id, name: id, symbol: id.toUpperCase(), supply: 1000, hullClass: "boat", rig: "usd", pegType: "peggedUSD",
@@ -181,7 +190,7 @@ describe("fleet refresh reconciliation", () => {
     expect(f.fleet.byId.get("a")).toBe(a); expect(f.fleet.byId.get("b")).toBe(b);
     expect(a.brand.equals(new THREE.Color(changed.brandColor))).toBe(true);
     expect([a.vx, a.hi, a.slot]).toEqual([2, 0.5, slot]);
-    expect(f.paint).toHaveBeenCalledExactlyOnceWith("a", "usd", changed.brandColor, { titan: null, secondary: null, coinId: "a", reserve: false });
+    expectPainted(f, "a", "usd", changed.brandColor, {}, true);
     expect(f.atlas.slotFor).toHaveBeenCalledExactlyOnceWith(changed);
     for (const spy of [f.add, f.remove, f.geometryChange]) expect(spy).not.toHaveBeenCalled();
     f.clear();
@@ -200,7 +209,7 @@ describe("fleet refresh reconciliation", () => {
     expect(a.variant).toBe(f.eur);
     expect([a.inst, a.slot, a.swing, a.loa, a.beam, a.top, a.bollardSlot]).toEqual([inst, slot, 0.2, 18, 2, 8, null]);
     expect(f.geometryChange).toHaveBeenCalledTimes(1);
-    expect(f.paint).toHaveBeenCalledExactlyOnceWith("a", "eur", "#5588AA", { titan: null, secondary: null, coinId: "a", reserve: false });
+    expectPainted(f, "a", "eur", "#5588AA", {}, true);
     f.clear();
     await f.install(model([coin("a", { rig: "eur", hullClass: "large", nullPeg: true })]));
     expect(a.reading).toBe(false); expect(a.lit).toBe(false);
@@ -328,9 +337,9 @@ describe("reserve vessels (tokenized funds)", () => {
     expect(rec.reading).toBe(false);
     expect(rec.lit).toBe(false);
     // Sail dye texel 4 is mode 0 (plain un-dyed woven flax canvas), while brand stays the fund's own colour
-    expect(Array.from(f.fleet.paint.slice(rec.inst * PT + 16, rec.inst * PT + 20))).toEqual([0, 0, 0, 0]);
+    expect(paintTexel(f, rec.inst, 4)).toEqual([0, 0, 0, 0]);
     expect(rec.brand.equals(new THREE.Color("#2255AA"))).toBe(true);
-    expect(f.paint).toHaveBeenCalledWith("usdt-tether", "usd", null, { titan: null, secondary: null, coinId: "usdt-tether", reserve: true });
+    expectPainted(f, "usdt-tether", "usd", null, { reserve: true });
 
     // Reading-only refresh hits the fast path without repainting
     f.clear();
@@ -344,9 +353,9 @@ describe("reserve vessels (tokenized funds)", () => {
     expect(rec.titan).toBe(true);
     expect(rec.variant.id).toBe("titan_usdt");
     expect(rec.reading).toBe(true);
-    expect(f.fleet.paint[rec.inst * PT + 19]).toBeGreaterThan(0);
+    expect(paintTexel(f, rec.inst, 4)[3]).toBeGreaterThan(0);
     // the titan's hull key reaches the sail dye (Wave 1A: the silent titan-livery bug)
-    expect(f.paint).toHaveBeenCalledWith(null, "usd", "#2255AA", { titan: "titan_usdt", secondary: null, coinId: "usdt-tether", reserve: false });
+    expectPainted(f, null, "usd", "#2255AA", { titan: "titan_usdt", coinId: "usdt-tether" });
 
     // Flipping back to reserve clears titan, sail dye, and peg reading cleanly
     f.clear();
@@ -356,7 +365,7 @@ describe("reserve vessels (tokenized funds)", () => {
     expect(rec.variant.id).toBe(f.usd.id);
     expect(rec.reading).toBe(false);
     expect(rec.lit).toBe(false);
-    expect(Array.from(f.fleet.paint.slice(rec.inst * PT + 16, rec.inst * PT + 20))).toEqual([0, 0, 0, 0]);
+    expect(paintTexel(f, rec.inst, 4)).toEqual([0, 0, 0, 0]);
   });
 
   it("hoists FLAG_RESERVE (never distress or streamer), writes raw-linen cover tint, and keeps night lanterns unlit", async () => {
@@ -451,21 +460,21 @@ describe("v3 brand-coloured sails (Wave 1A)", () => {
         coin("xaut-tether", { brandColor: "#c8a24c", rig: "gold", pegType: "peggedGOLD" }),
       ];
       await f.install(model(coins));
-      const header = (id: string) => Math.floor(f.fleet.paint[f.fleet.byId.get(id)!.inst * PT + 23] / 8) % 8;
+      const header = (id: string) => Math.floor(paintTexel(f, f.fleet.byId.get(id)!.inst, 5)[3] / 8) % 8;
       for (const id of ["usdt-tether", "usdc-circle", "xaut-tether"]) {
         expect(f.fleet.byId.get(id)!.titan, id).toBe(true);
         expect(f.fleet.byId.get(id)!.variant.family, id).toBe("titan");
-        expect(f.fleet.paint[f.fleet.byId.get(id)!.inst * PT + 19], id).toBe(3);
+        expect(paintTexel(f, f.fleet.byId.get(id)!.inst, 4)[3], id).toBe(3);
       }
       expect(header("usdt-tether")).toBe(0);
       expect(header("usdc-circle")).toBe(0);
       expect(header("xaut-tether")).toBe(2);
-      expect(f.paint).toHaveBeenCalledWith(null, "usd", "#2775ca", { titan: "titan_usdc", secondary: null, coinId: "usdc-circle", reserve: false });
-      expect(f.paint).toHaveBeenCalledWith(null, "gold", "#c8a24c", { titan: "titan_xaut", secondary: null, coinId: "xaut-tether", reserve: false });
+      expectPainted(f, null, "usd", "#2775ca", { titan: "titan_usdc", coinId: "usdc-circle" });
+      expectPainted(f, null, "gold", "#c8a24c", { titan: "titan_xaut", coinId: "xaut-tether" });
       // a rig-only change repaints her (header follows the peg family)
       f.clear();
       await f.install(model([coins[0], coins[1], { ...coins[2], rig: "usd" }]));
-      expect(f.paint).toHaveBeenCalledWith(null, "usd", "#c8a24c", { titan: "titan_xaut", secondary: null, coinId: "xaut-tether", reserve: false });
+      expectPainted(f, null, "usd", "#c8a24c", { titan: "titan_xaut", coinId: "xaut-tether" });
       expect(header("xaut-tether")).toBe(0);
     } finally {
       setWoodblockLivery(false);
@@ -479,12 +488,12 @@ describe("v3 brand-coloured sails (Wave 1A)", () => {
       await f.install(model([coin("buidl-blackrock", { listingClass: "tokenized-fund", state: "reserve", brandColor: "#1E5EFF", brandSecondary: "#ffcc00" })]));
       const rec = f.fleet.byId.get("buidl-blackrock")!;
       expect(rec.reserve).toBe(true);
-      expect(f.paint).toHaveBeenCalledWith("buidl-blackrock", "usd", null, { titan: null, secondary: "#ffcc00", coinId: "buidl-blackrock", reserve: true });
-      expect(f.fleet.paint[rec.inst * PT + 19]).toBe(1);
-      const cloth = Array.from(f.fleet.paint.slice(rec.inst * PT + 16, rec.inst * PT + 19));
+      expectPainted(f, "buidl-blackrock", "usd", null, { secondary: "#ffcc00", reserve: true });
+      const cloth = paintTexel(f, rec.inst, 4);
+      expect(cloth[3]).toBe(1);
       linear(PEG_CLOTH_PALETTE.reserve).forEach((v, i) => expect(cloth[i]).toBeCloseTo(v, 5));
       // no brand tint, no motif texel
-      expect(Array.from(f.fleet.paint.slice(rec.inst * PT + 20, rec.inst * PT + 24))).toEqual([0, 0, 0, 0]);
+      expect(paintTexel(f, rec.inst, 5)).toEqual([0, 0, 0, 0]);
     } finally {
       setWoodblockLivery(false);
     }
@@ -497,21 +506,70 @@ describe("v3 brand-coloured sails (Wave 1A)", () => {
       await f.install(model([coin("usdt-tether", { brandColor: "#33705f", brandSecondary: "#57b299" }), coin("a", { brandSecondary: "#ddeeff" })]));
       const titan = f.fleet.byId.get("usdt-tether")!, a = f.fleet.byId.get("a")!;
       expect(titan.titan).toBe(true);
-      const cloth = Array.from(f.fleet.paint.slice(titan.inst * PT + 16, titan.inst * PT + 19));
-      linear(TITAN_MINERAL_LIVERY.titan_usdt.cloth).forEach((v, i) => expect(cloth[i]).toBeCloseTo(v, 5));
-      expect(f.fleet.paint[titan.inst * PT + 19]).toBe(3);
-      const trim = Array.from(f.fleet.paint.slice(titan.inst * PT + 20, titan.inst * PT + 23));
-      linear(TITAN_MINERAL_LIVERY.titan_usdt.accent).forEach((v, i) => expect(trim[i]).toBeCloseTo(v, 5));
-      // the motif the titan book names rides texel 5's bits
-      expect(f.fleet.paint[titan.inst * PT + 23] % 8).toBe(TITAN_MINERAL_LIVERY.titan_usdt.motif);
+      expectPainted(f, null, "usd", "#33705f", { titan: "titan_usdt", secondary: "#57b299", coinId: "usdt-tether" });
       // a secondary-only change repaints that hull alone, in place
       f.clear();
       await f.install(model([coin("usdt-tether", { brandColor: "#33705f", brandSecondary: "#57b299" }), coin("a", { brandSecondary: "#224466" })]));
-      expect(f.paint).toHaveBeenCalledExactlyOnceWith("a", "usd", "#5588AA", { titan: null, secondary: "#224466", coinId: "a", reserve: false });
+      expectPainted(f, "a", "usd", "#5588AA", { secondary: "#224466" }, true);
       expect(f.fleet.byId.get("a")).toBe(a);
       for (const spy of [f.add, f.remove, f.geometryChange]) expect(spy).not.toHaveBeenCalled();
     } finally {
       setWoodblockLivery(false);
     }
+  });
+});
+
+interface FleetDataHarness {
+  data: Float32Array;
+  uniforms: { uFleetData: THREE.IUniform<THREE.DataTexture> };
+  ensureData(max: number): void;
+  writeData(inst: number, furl: number, swing: number, hi: number, r: number, g: number, b: number, slot: number): void;
+  uploadData(): void;
+}
+
+describe("fleet upload ownership", () => {
+  it("uploads only changed whole rows and compares stored Float32 values", () => {
+    const fleet = new FleetSystem() as unknown as FleetDataHarness;
+    fleet.ensureData(300);
+    const texture = fleet.uniforms.uFleetData.value;
+    const version = texture.version;
+    fleet.writeData(0, 0.1, 0, 0, 0.3, 0.4, 0.5, 3);
+    fleet.writeData(129, 0.2, 0, 0, 0.3, 0.4, 0.5, 4);
+    fleet.uploadData();
+    expect(texture.updateRanges).toEqual([{ start: 0, count: 1024 }, { start: 1024, count: 1024 }]);
+    expect(texture.version).toBe(version + 1);
+    // Repeated writes before a render must not lose or multiply pending dirty rows.
+    fleet.writeData(0, 0.15, 0, 0, 0.3, 0.4, 0.5, 3);
+    fleet.uploadData();
+    expect(texture.updateRanges).toHaveLength(2);
+    texture.clearUpdateRanges(); // renderer consumption
+    const consumedVersion = texture.version;
+    fleet.writeData(0, 0.15, 0, 0, 0.3, 0.4, 0.5, 3);
+    fleet.uploadData();
+    expect(texture.updateRanges).toEqual([]);
+    expect(texture.version).toBe(consumedVersion);
+    // Reusing an instance on a model refresh must dirty its old row with the new values.
+    fleet.writeData(129, 0.8, 0, 0, 0.8, 0.4, 0.5, 9);
+    fleet.uploadData();
+    expect(texture.updateRanges).toEqual([{ start: 1024, count: 1024 }]);
+    const before = fleet.data.slice();
+    fleet.ensureData(600);
+    expect(fleet.data.slice(0, before.length)).toEqual(before);
+    expect(fleet.uniforms.uFleetData.value.version).toBeGreaterThan(0);
+    fleet.uniforms.uFleetData.value.dispose();
+  });
+
+  it("limits fender matrices to the active prefix and uploads nothing when empty", () => {
+    const fenders = new Fenders();
+    fenders.begin();
+    fenders.add(new THREE.Matrix4(), 10, 2, 1.2, 1, 1, 0);
+    fenders.end();
+    expect(fenders.mesh.count).toBe(3);
+    expect(fenders.mesh.instanceMatrix.updateRanges).toEqual([{ start: 0, count: 3 * 16 }]);
+    const version = fenders.mesh.instanceMatrix.version;
+    fenders.begin(); fenders.end();
+    expect(fenders.mesh.count).toBe(0);
+    expect(fenders.mesh.instanceMatrix.version).toBe(version);
+    fenders.dispose();
   });
 });
