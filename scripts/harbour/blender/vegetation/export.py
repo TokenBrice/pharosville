@@ -1,7 +1,13 @@
-"""Export all 18 PharosVille vegetation prototypes to meshopt-compressed GLB and verify contract.
+"""Export the 18 PharosVille vegetation prototype nodes to a meshopt-compressed GLB and verify the contract.
+
+Only prototypes archipelago-flora.bin plants ship sculpted LOD0 + `_lod` LOD1. The zero-instance "shelf" prototypes
+ship LOD0 alone, and the runtime-procedural pines share one 4-triangle stub (see veg_prototypes.build_shipped).
 
 Usage:
-    blender -b --factory-startup -P scripts/harbour/blender/vegetation/export.py
+    blender -b --factory-startup -P scripts/harbour/blender/vegetation/export.py [-- --no-compress | --no-publish]
+
+    --no-compress  publish public/harbour/flora/vegetation.glb only (`npm run harbour:compress` writes the .gz)
+    --no-publish   leave public/ untouched (preview in outputs/ only)
 
 Outputs:
     outputs/terrain-veg-overhaul/vegetation.raw.glb      (uncompressed Blender export)
@@ -20,6 +26,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 OUT_DIR = os.path.join(ROOT, 'outputs', 'terrain-veg-overhaul')
+FLORA_BIN = os.path.join(ROOT, 'public', 'harbour', 'archipelago-flora.bin')
 sys.path.insert(0, HERE)
 
 import bpy
@@ -62,7 +69,9 @@ def export_raw_glb(objs, path):
 
 
 def run_meshopt(src, dst):
-    subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/meshopt.mjs'), src, dst, 'medium'],
+    # 'high' = 'medium' quantization (14-bit positions, 8-bit COLOR_0, raw FLOAT32 _SWAY) plus the 8-bit OCTAHEDRAL
+    # filter on NORMAL in place of 10-bit int16 normals (decoded error: mean 0.36 deg, max 1.15 deg); as the ports kit.
+    subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/meshopt.mjs'), src, dst, 'high'],
                    check=True, timeout=600)
 
 
@@ -113,6 +122,7 @@ def parse_glb_summary(path, read_raw_sway=False):
         extensions_used=gltf.get('extensionsUsed', []),
         materials=[m['name'] for m in gltf.get('materials', [])],
         nodes=[n['name'] for n in gltf.get('nodes', [])],
+        node_mesh={n['name']: gltf['meshes'][n['mesh']]['name'] for n in gltf.get('nodes', []) if 'mesh' in n},
         meshes=meshes,
     )
 
@@ -135,11 +145,37 @@ def compressed_sizes(path):
     return dict(raw=len(data), gzip9=gz, brotli11=br)
 
 
+def cli_flags():
+    argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    return set(argv)
+
+
+def flora_counts(path=FLORA_BIN):
+    """Records per HBVG protoId in archipelago-flora.bin (16 B header + N x 20 B records, protoId at +16)."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    assert data[:4] == b'HBVG', f'{path}: bad HBVG magic'
+    version, proto_count, count = struct.unpack_from('<HHI', data, 4)
+    assert version == 1 and proto_count == len(vp.PROTOTYPE_NAMES), f'{path}: HBVG v{version} / {proto_count} prototypes'
+    assert len(data) == 16 + 20 * count, f'{path}: {len(data)} B for {count} records'
+    counts = [0] * proto_count
+    for i in range(count):
+        counts[data[16 + 20 * i + 16]] += 1
+    return dict(zip(vp.PROTOTYPE_NAMES, counts))
+
+
 def main():
+    flags = cli_flags()
     os.makedirs(OUT_DIR, exist_ok=True)
+    planted = flora_counts()
+    for name in vp.SHELF_PROTOTYPES:
+        assert planted[name] == 0, (
+            f'{name}: {planted[name]} records in archipelago-flora.bin, but it ships LOD0 alone with no _lod: '
+            f'drop it from veg_prototypes.SHELF_PROTOTYPES'
+        )
     reset_scene()
     mat = vp.ensure_export_material()
-    objs = vp.build_all(mat=mat, include_lod=True)
+    objs = vp.build_shipped(mat=mat)
     bpy.context.view_layer.update()
 
     bl_stats = {o.name: vp.compute_stats(o) for o in objs}
@@ -154,12 +190,30 @@ def main():
     raw_bytes = os.path.getsize(raw_glb)
     wire = compressed_sizes(preview_glb)
 
+    # Node table: every HBVG name, `_lod` only for planted sculpted prototypes, the pines on the one shared stub.
+    sculpted = [n for n in vp.PROTOTYPE_NAMES if n not in vp.RUNTIME_PROCEDURAL_PROTOTYPES and n not in vp.SHELF_PROTOTYPES]
+    expected_nodes = set(vp.PROTOTYPE_NAMES) | {f'{n}_lod' for n in sculpted}
+    assert set(glb_info['node_mesh']) == expected_nodes, (
+        f"GLB nodes drifted: extra {sorted(set(glb_info['node_mesh']) - expected_nodes)}, "
+        f"missing {sorted(expected_nodes - set(glb_info['node_mesh']))}"
+    )
+    for name in vp.RUNTIME_PROCEDURAL_PROTOTYPES:
+        assert glb_info['node_mesh'][name] == vp.RUNTIME_STUB_MESH, f'{name}: not on the shared runtime stub'
+    for name in vp.PROTOTYPE_NAMES:
+        if name not in vp.RUNTIME_PROCEDURAL_PROTOTYPES:
+            assert glb_info['node_mesh'][name] == name, f'{name}: node carries mesh {glb_info["node_mesh"][name]}'
+    expected_meshes = set(expected_nodes - set(vp.RUNTIME_PROCEDURAL_PROTOTYPES)) | {vp.RUNTIME_STUB_MESH}
+    assert set(glb_info['meshes']) == expected_meshes, f"GLB meshes drifted: {sorted(glb_info['meshes'])}"
+
     print('\n' + '=' * 138)
-    print('PHAROSVILLE HERO BOTANICAL PROTOTYPE KIT — VERIFICATION TABLE (18 LOD0 + 18 LOD1)')
+    print(
+        f'PHAROSVILLE BOTANICAL PROTOTYPE KIT — VERIFICATION TABLE ({len(sculpted)} planted LOD0+LOD1, '
+        f'{len(vp.SHELF_PROTOTYPES)} shelf, {len(vp.RUNTIME_PROCEDURAL_PROTOTYPES)} runtime-procedural stubs)'
+    )
     print('=' * 138)
     hdr = (
-        f"{'Prototype':<22} {'BlV':>5} {'GlbV':>5} {'Tris':>5} {'LOD1T':>5} {'Ratio':>6} {'v/t':>5} "
-        f"{'H(m)':>5} {'R(m)':>5} {'D/W':>5} {'BndE':>4} {'Sway':>8} {'PIDs (0/8/14)':>15} {'Smooth':>6}"
+        f"{'Prototype':<22} {'Role':>6} {'Inst':>4} {'BlV':>5} {'GlbV':>5} {'Tris':>5} {'LOD1T':>5} {'Ratio':>6} {'v/t':>5} "
+        f"{'H(m)':>5} {'R(m)':>5} {'D/W':>5} {'BndE':>4} {'Sway':>8} {'PIDs (0/8/14)':>15}"
     )
     print(hdr)
     print('-' * 138)
@@ -168,8 +222,8 @@ def main():
     tot_lod_bl_v = tot_lod_glb_v = tot_lod_tris = 0
     rows = []
 
-    def assert_mesh_contract(mesh_name, base_name):
-        s = bl_stats[mesh_name]
+    def assert_mesh_contract(obj_name, mesh_name, base_name):
+        s = bl_stats[obj_name]
         g = glb_info['meshes'].get(mesh_name, {})
         rg = raw_info['meshes'].get(mesh_name, {})
         glb_v = g.get('glb_verts', -1)
@@ -188,6 +242,10 @@ def main():
         assert s['pid_clean'], f'{mesh_name}: unexpected PID cross-contamination ({s["pids"]})'
         assert s['boundary_edges'] == 0, f'{mesh_name}: non-watertight mesh ({s["boundary_edges"]} boundary edges)!'
         assert s['signed_vol'] > 0.0, f'{mesh_name}: inverted normals (signed_vol={s["signed_vol"]})!'
+        assert glb_t == s['tris'], f'{mesh_name}: GLB triangles {glb_t} != Blender {s["tris"]}'
+        if mesh_name == vp.RUNTIME_STUB_MESH:
+            assert s['tris'] == 4 and glb_v == 4, f'{mesh_name}: the runtime stub must stay a 4-vertex tetrahedron'
+            return s, g, glb_v, glb_t, vt
         assert vt <= 0.78, f'{mesh_name}: v/t={vt:.3f} exceeds 0.78 budget!'
         if base_name not in vp.VINEYARD_PROTOTYPES:
             assert glb_v == s['verts'], f'{mesh_name}: tree vertex split detected (bl={s["verts"]}, glb={glb_v})!'
@@ -199,60 +257,54 @@ def main():
         return s, g, glb_v, glb_t, vt
 
     for name in vp.PROTOTYPE_NAMES:
-        s, g, glb_v, glb_t, vt = assert_mesh_contract(name, name)
-        lod_name = f'{name}_lod'
-        sl, gl, lod_glb_v, lod_glb_t, lod_vt = assert_mesh_contract(lod_name, name)
-        ratio = sl['tris'] / max(s['tris'], 1)
-        assert 0.30 <= ratio <= 0.65, f'{lod_name}: tri ratio {ratio:.2f} outside [0.30, 0.65] (lod0={s["tris"]}, lod1={sl["tris"]})'
-        if name in ('pine_broad', 'pine_tiered'):
-            assert s['crown_depth_ratio'] is not None and s['crown_depth_ratio'] <= 0.30, (
-                f"{name}: crown depth/width ratio {s['crown_depth_ratio']} exceeds 0.30!"
-            )
-
-        tot_bl_v += s['verts']
-        tot_glb_v += max(glb_v, 0)
-        tot_tris += s['tris']
-        tot_lod_bl_v += sl['verts']
-        tot_lod_glb_v += max(lod_glb_v, 0)
-        tot_lod_tris += sl['tris']
-
-        p0 = s['pids'].get(0, 0)
-        p8 = s['pids'].get(8, 0)
-        p14 = s['pids'].get(14, 0)
-        pid_str = f"{p0}/{p8}/{p14}"
-        sw_str = f"{s['sway_min']:.0f}..{s['sway_max']:.0f}"
-        dw_str = f"{s['crown_depth_ratio']:.2f}" if s['crown_depth_ratio'] is not None else '  -  '
-        print(
-            f"{name:<22} {s['verts']:>5d} {glb_v:>5d} {s['tris']:>5d} {sl['tris']:>5d} {ratio:>5.1%} {vt:>5.2f} "
-            f"{s['height']:>5.2f} {s['radius']:>5.2f} {dw_str:>5} {s['boundary_edges']:>4d} {sw_str:>8} {pid_str:>15} {'YES' if s['all_smooth'] else 'NO':>6}"
-        )
-
-        rows.append({
+        if name in vp.RUNTIME_PROCEDURAL_PROTOTYPES:
+            role = 'stub'
+            s, g, glb_v, glb_t, vt = assert_mesh_contract(name, vp.RUNTIME_STUB_MESH, name)
+        else:
+            role = 'shelf' if name in vp.SHELF_PROTOTYPES else 'lod0+1'
+            s, g, glb_v, glb_t, vt = assert_mesh_contract(name, name, name)
+        row = {
             **s,
+            'role': role,
+            'instances': planted[name],
             'glb_verts': glb_v,
             'glb_tris': glb_t,
             'glb_v_per_t': round(vt, 3),
             'sway_component_type': g.get('sway_type'),
-            'lod1': {
-                **sl,
-                'glb_verts': lod_glb_v,
-                'glb_tris': lod_glb_t,
-                'glb_v_per_t': round(lod_vt, 3),
-                'tri_ratio': round(ratio, 3),
-            },
-        })
+        }
+        lod_t = ratio = None
+        if name in sculpted:
+            lod_name = f'{name}_lod'
+            sl, gl, lod_glb_v, lod_glb_t, lod_vt = assert_mesh_contract(lod_name, lod_name, name)
+            ratio = sl['tris'] / max(s['tris'], 1)
+            assert 0.30 <= ratio <= 0.65, f'{lod_name}: tri ratio {ratio:.2f} outside [0.30, 0.65] (lod0={s["tris"]}, lod1={sl["tris"]})'
+            lod_t = sl['tris']
+            tot_lod_bl_v += sl['verts']
+            tot_lod_glb_v += max(lod_glb_v, 0)
+            tot_lod_tris += sl['tris']
+            row['lod1'] = {**sl, 'glb_verts': lod_glb_v, 'glb_tris': lod_glb_t, 'glb_v_per_t': round(lod_vt, 3), 'tri_ratio': round(ratio, 3)}
+        if role != 'stub' or name == vp.RUNTIME_PROCEDURAL_PROTOTYPES[0]:  # the shared stub mesh is counted once
+            tot_bl_v += s['verts']
+            tot_glb_v += max(glb_v, 0)
+            tot_tris += s['tris']
+
+        pid_str = f"{s['pids'].get(0, 0)}/{s['pids'].get(8, 0)}/{s['pids'].get(14, 0)}"
+        sw_str = f"{s['sway_min']:.0f}..{s['sway_max']:.0f}"
+        dw_str = f"{s['crown_depth_ratio']:.2f}" if s['crown_depth_ratio'] is not None else '  -  '
+        lod_str = f'{lod_t:>5d}' if lod_t is not None else f"{'-':>5}"
+        ratio_str = f'{ratio:>5.1%}' if ratio is not None else f"{'-':>6}"
+        print(
+            f"{name:<22} {role:>6} {planted[name]:>4d} {s['verts']:>5d} {glb_v:>5d} {s['tris']:>5d} {lod_str} {ratio_str} {vt:>5.2f} "
+            f"{s['height']:>5.2f} {s['radius']:>5.2f} {dw_str:>5} {s['boundary_edges']:>4d} {sw_str:>8} {pid_str:>15}"
+        )
+        rows.append(row)
 
     print('-' * 138)
-    print(
-        f"{'TOTAL LOD0 (18)':<22} {tot_bl_v:>5d} {tot_glb_v:>5d} {tot_tris:>5d} {tot_lod_tris:>5d} "
-        f"{(tot_lod_tris / max(tot_tris, 1)):>5.1%} {(tot_glb_v / max(tot_tris, 1)):>5.2f} "
-        f"{'':>5} {'':>5} {'':>5} {'0':>4} {'':>8} {'':>15} {'ALL':>6}"
-    )
-    print(
-        f"{'TOTAL LOD1 (18)':<22} {tot_lod_bl_v:>5d} {tot_lod_glb_v:>5d} {tot_lod_tris:>5d} {'':>5} "
-        f"{'':>6} {(tot_lod_glb_v / max(tot_lod_tris, 1)):>5.2f}"
-    )
-    print(f"{'TOTAL ALL (36 meshes)':<22} {tot_bl_v + tot_lod_bl_v:>5d} {tot_glb_v + tot_lod_glb_v:>5d} {tot_tris + tot_lod_tris:>5d}")
+    n_all = len(glb_info['meshes'])
+    labels = (f'TOTAL LOD0 ({n_all - len(sculpted)} meshes)', f'TOTAL LOD1 ({len(sculpted)} meshes)', f'TOTAL ALL ({n_all} meshes)')
+    print(f"{labels[0]:<34} {tot_bl_v:>5d} {tot_glb_v:>5d} {tot_tris:>5d}")
+    print(f"{labels[1]:<34} {tot_lod_bl_v:>5d} {tot_lod_glb_v:>5d} {tot_lod_tris:>5d}")
+    print(f"{labels[2]:<34} {tot_bl_v + tot_lod_bl_v:>5d} {tot_glb_v + tot_lod_glb_v:>5d} {tot_tris + tot_lod_tris:>5d}")
     print('=' * 138)
     sw_types = sorted({g.get('sway_type') for g in glb_info['meshes'].values()})
     print(f"GLB Materials : {glb_info['materials']}")
@@ -269,16 +321,22 @@ def main():
     print('=' * 138 + '\n')
     assert budget_ok, f"Brotli-11 size {wire['brotli11'] / 1024:.1f} KB exceeds 185.0 KB budget!"
 
-    # Publish to public/harbour/flora/vegetation.glb (+ deterministic gzip -9 -n sibling)
-    pub_dir = os.path.join(ROOT, 'public', 'harbour', 'flora')
-    os.makedirs(pub_dir, exist_ok=True)
-    pub_glb = os.path.join(pub_dir, 'vegetation.glb')
-    pub_gz = os.path.join(pub_dir, 'vegetation.glb.gz')
-    shutil.copyfile(preview_glb, pub_glb)
-    with open(pub_glb, 'rb') as fin, open(pub_gz, 'wb') as fout:
-        r_gz = subprocess.run(['gzip', '-9', '-n', '-c', pub_glb], capture_output=True, check=True)
-        fout.write(r_gz.stdout)
-    print(f"Published: {pub_glb} ({os.path.getsize(pub_glb):,} B) & {pub_gz} ({os.path.getsize(pub_gz):,} B)")
+    # Publish to public/harbour/flora/vegetation.glb (+ deterministic gzip -9 -n sibling unless --no-compress;
+    # `npm run harbour:compress` owns the .gz otherwise). --no-publish leaves public/ untouched.
+    if '--no-publish' in flags:
+        print(f"Preview only (--no-publish): {preview_glb} ({os.path.getsize(preview_glb):,} B)")
+    else:
+        pub_dir = os.path.join(ROOT, 'public', 'harbour', 'flora')
+        os.makedirs(pub_dir, exist_ok=True)
+        pub_glb = os.path.join(pub_dir, 'vegetation.glb')
+        shutil.copyfile(preview_glb, pub_glb)
+        print(f"Published: {pub_glb} ({os.path.getsize(pub_glb):,} B)")
+        if '--no-compress' not in flags:
+            pub_gz = pub_glb + '.gz'
+            r_gz = subprocess.run(['gzip', '-9', '-n', '-c', pub_glb], capture_output=True, check=True)
+            with open(pub_gz, 'wb') as fout:
+                fout.write(r_gz.stdout)
+            print(f"Published: {pub_gz} ({os.path.getsize(pub_gz):,} B)")
 
     stats_out = dict(
         prototypes=rows,

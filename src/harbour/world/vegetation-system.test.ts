@@ -231,43 +231,59 @@ describe("prototype dequantization to true metres", () => {
     src.geometry.dispose();
   });
 
-  it("loads the shipped public/harbour/flora/vegetation.glb, matches all 18 LOD0 + 18 *_lod LOD1 prototypes, and dequantizes to metre scale", async () => {
+  it("loads the shipped public/harbour/flora/vegetation.glb: a node per HBVG prototype, LOD1 only where archipelago-flora.bin plants it, metre scale", async () => {
     const gltf = await loadVegetation();
     const prototypes = indexPrototypeMeshes(gltf.scene);
+    const planted = parseVegetationInstances(floraBytes()).buckets.map((b) => b.length);
 
+    // The trained pines are procedural (pinePrototypes): their nodes share one 4-triangle stub, with no `_lod`.
+    const stub = prototypes.get("pine_broad")?.geometry;
+    expect(stub?.index!.count).toBe(12);
     let totalLod0Tris = 0;
     let totalLod1Tris = 0;
-    for (const name of VEG_PROTOTYPE_NAMES) {
+    let shelf = 0;
+    for (const [id, name] of VEG_PROTOTYPE_NAMES.entries()) {
       const mesh = prototypes.get(name);
       const lodMesh = prototypes.get(`${name}_lod`);
       expect(mesh, `missing prototype ${name}`).toBeDefined();
-      expect(lodMesh, `missing LOD1 prototype ${name}_lod`).toBeDefined();
+      if (name.startsWith("pine_")) {
+        expect(mesh!.geometry, `${name} rides the shared runtime stub`).toBe(stub);
+        expect(lodMesh, `${name}_lod`).toBeUndefined();
+        continue;
+      }
       const baked = dequantizePrototypeGeometry(mesh!);
-      const bakedLod = dequantizePrototypeGeometry(lodMesh!);
       const pos = baked.attributes.position as THREE.BufferAttribute;
       expect(pos.array).toBeInstanceOf(Float32Array);
       expect(pos.normalized).toBe(false);
       const height = baked.boundingBox!.max.y - baked.boundingBox!.min.y;
-      // Vine rows are ~1.6 m tall; sanctuary cypress / tall plane reach ~12.7 m
+      // Vine rows are ~1.6 m tall; sanctuary cypress / tall plane reach ~12.7 m (unplanted shelf meshes keep full LOD0)
       expect(height).toBeGreaterThan(1.4);
       expect(height).toBeLessThan(14.0);
       expect(baked.attributes._sway).toBeDefined();
       expect(baked.attributes.color).toBeDefined();
+      const t0 = baked.index!.count / 3;
+      baked.dispose();
+
+      // Unplanted prototypes ship one mesh (drawn at every distance if a later compile plants them); planted ones pair LOD1.
+      if (planted[id] === 0) {
+        expect(lodMesh, `unplanted ${name} ships no _lod`).toBeUndefined();
+        shelf++;
+        continue;
+      }
+      expect(lodMesh, `missing LOD1 prototype ${name}_lod`).toBeDefined();
+      const bakedLod = dequantizePrototypeGeometry(lodMesh!);
       expect(bakedLod.attributes._sway).toBeDefined();
       expect(bakedLod.attributes.color).toBeDefined();
-
-      const t0 = baked.index!.count / 3;
       const t1 = bakedLod.index!.count / 3;
       totalLod0Tris += t0;
       totalLod1Tris += t1;
       expect(t1 / t0, `${name}_lod triangle reduction ratio`).toBeGreaterThanOrEqual(0.30);
       expect(t1 / t0, `${name}_lod triangle reduction ratio`).toBeLessThanOrEqual(0.60);
-
-      baked.dispose();
       bakedLod.dispose();
     }
-    expect(totalLod1Tris).toBeGreaterThanOrEqual(6000);
-    expect(totalLod1Tris).toBeLessThanOrEqual(7800);
+    expect(shelf).toBe(5);
+    expect(totalLod1Tris).toBeGreaterThanOrEqual(3000);
+    expect(totalLod1Tris).toBeLessThanOrEqual(4200);
     expect(totalLod1Tris / totalLod0Tris).toBeLessThan(0.50);
     gltf.scene.traverse((o) => {
       const m = o as THREE.Mesh;
