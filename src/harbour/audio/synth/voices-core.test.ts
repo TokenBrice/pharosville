@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { passMagnitudeDb } from "../engine/filters";
-import { BAMBOO_BASE_WEIGHTS, BAMBOO_FLUTE_GAIN_SCALE, bambooHarmonics, bambooVibratoCurve, triggerBambooFlute } from "./bamboo-flute";
+import {
+  BAMBOO_BASE_WEIGHTS, BAMBOO_CHIFF_PEAK, BAMBOO_FLUTE_GAIN_SCALE, BAMBOO_PAN_LIMIT, bambooHarmonics, bambooVibratoCurve, triggerBambooFlute,
+} from "./bamboo-flute";
 import { BAREN_SEC, SHARED_PINK_RATE, SHARED_PINK_SEC, bakeSharedPink, barenEnvelope, triggerBaren } from "./baren";
-import { FELT_TINE_GAIN_SCALE, feltTineHpfHz, feltTineIndex, feltTineSeatHz, triggerFeltTine } from "./felt-tine";
+import {
+  FELT_TINE_GAIN_SCALE, FELT_TINE_PAN_MAX, FELT_TINE_PAN_MIN, feltTineHpfHz, feltTineIndex, feltTineSeatHz, feltTineT60, triggerFeltTine,
+} from "./felt-tine";
 import { SLICE } from "./kit";
 import {
   REED_AIR_GAIN_SCALE, REED_BREATH_DEPTH, REED_BREATH_PERIODS, REED_MELODY_DUCK_DB, REED_PIPE_PANS, REED_PIPE_WEIGHT, REED_POCKET_DUCK_DB,
@@ -271,12 +275,14 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
     expect(tail).toBeLessThan(1e-3);
   });
 
-  it("keeps D3 and G3 fundamentals less than 10 dB below their third partial on cancellation-prone seeds", () => {
-    for (const { hz } of SILK_ROOTS.slice(0, 2)) for (const seed of [2, 7, 11, 4242]) {
+  it("keeps every fundamental within 6 dB of the strongest partial on cancellation-prone seeds", () => {
+    for (const { hz } of SILK_ROOTS) for (const seed of [1, 2, 7, 10, 11, 211, 4242]) {
       const { pcm, sr } = bakeSilkRootNow(hz, seed);
       const p = spectrum(pcm);
       const partial = (k: number) => band(p, sr, k * hz - 40, k * hz + 40);
-      expect(10 * Math.log10(partial(1) / partial(3)), `${hz} Hz seed ${seed}`).toBeGreaterThan(-10);
+      let strongest = partial(1);
+      for (let k = 2; k * hz < sr / 2; k++) strongest = Math.max(strongest, partial(k));
+      expect(10 * Math.log10(partial(1) / strongest), `${hz} Hz seed ${seed}`).toBeGreaterThanOrEqual(-6);
     }
   });
 
@@ -399,6 +405,34 @@ describe("silk pluck — bank and trigger", () => {
     }
   });
 
+  it("sends both baked and live strings through a quiet opposite-side 9 ms body tap before the retract gain", () => {
+    const ctx = new StereoContext(), bank = createSilkPluckBank(asAc(ctx), 7);
+    for (const baked of [false, true]) {
+      if (baked) bank.bakeAllSync();
+      for (const f of [SILK_D3_HZ, 440.49]) {
+        const from = ctx.nodes.length, pan = baked ? 0.4 : -0.4;
+        const v = bank.trigger(1, f, 1, 0.6, { destination: asNode(ctx.destination), pan });
+        const [dry, wet] = ofKind(ctx, FakePanner, from), [delay] = ofKind(ctx, FakeDelay, from);
+        const [lp, body] = ofKind(ctx, FakeBiquad, from), tap = [...body.out][0] as FakeGain;
+        expect(lp.out.has(dry) && lp.out.has(delay)).toBe(true);
+        expect(delay.delayTime.value).toBe(0.009);
+        expect(delay.out.has(body)).toBe(true);
+        expect([body.type, body.frequency.value]).toEqual(["lowpass", 1400]);
+        expect(20 * Math.log10(tap.gain.value)).toBeCloseTo(-14, 6);
+        expect(tap.out.has(wet)).toBe(true);
+        expect(dry.pan.value * wet.pan.value).toBeLessThan(0);
+        expect(Math.abs(wet.pan.value)).toBeLessThanOrEqual(f < 250 ? 0.03 : 0.45);
+        expect(dry.out.has(v?.gain) && wet.out.has(v?.gain)).toBe(true);
+        if (baked) expect(outOf(v).at(1.01)).toBeCloseTo(velocityGain(0.6) * SILK_PLUCK_GAIN_SCALE, 9);
+        else expect(([...ctx.oscs().at(-1)!.out][0] as FakeGain).gain.at(1.002)).toBeCloseTo(0.5, 6);
+        v?.stop(1.1);
+        expect(outOf(v).at(1.14)).toBe(0);
+        ctx.endAll();
+        expect(ALL_DISCONNECTED(created(ctx, from))).toBe(true);
+      }
+    }
+  });
+
   it("the live stand-in rings exactly as long as the baked root will (no length jump once baked)", () => {
     for (const f of [SILK_D3_HZ, SILK_D3_HZ * 9 / 8, SILK_D3_HZ * 2 * 27 / 16, SILK_D3_HZ * 6]) {
       const live = new FakeContext(), baked = new FakeContext();
@@ -417,86 +451,95 @@ describe("silk pluck — bank and trigger", () => {
 // felt tine
 // ---------------------------------------------------------------------------------------------------------
 
-describe("felt tine — live FM", () => {
-  it("FM index decays from the felt thock to 0.12 · f_mod, at the exact lattice frequency, and cleans up", () => {
-    const ctx = new FakeContext(), f = SILK_D3_HZ * 2 * 3 / 2, vel = 0.7;
-    const v = triggerFeltTine(asAc(ctx), 2, f, 0.8, vel, { destination: asNode(ctx.destination) });
-    expect(v).not.toBeNull();
-    const [car, mod] = ctx.oscs();
-    expect(car.frequency.value).toBe(f);
-    expect(mod.frequency.value).toBeCloseTo(f + 0.7, 12);
-    const depth = ofKind(ctx, FakeGain).find((g) => g.out.has(car.frequency)) as FakeGain;
-    const I0 = feltTineIndex(f, vel);
-    expect(I0).toBeCloseTo((0.6 + 1.4 * vel) * Math.min(1, 600 / f), 12);
-    expect(depth.gain.at(2)).toBeCloseTo((I0 + 0.12) * (f + 0.7), 6);
-    expect(depth.gain.at(2 + 0.18)).toBeCloseTo((I0 * Math.exp(-1) + 0.12) * (f + 0.7), 6);
-    const [hp, lp] = ofKind(ctx, FakeBiquad);
-    expect(hp.type).toBe("highpass");
-    expect(lp.type).toBe("lowpass");
-    expect(lp.frequency.value).toBe(feltTineSeatHz(f));
-    const [pn] = ofKind(ctx, FakePanner);
-    expect(pn.pan.value).toBeGreaterThanOrEqual(0.2);
-    expect(pn.pan.value).toBeLessThanOrEqual(0.35);
-    expect(outOf(v).at(2.01)).toBeCloseTo(velocityGain(vel) * FELT_TINE_GAIN_SCALE, 9);
-    expect(car.stoppedAt).toBeLessThanOrEqual(2 + 0.8 + 2.5 + 0.01);
-    expect(outOf(v).at(2 + 0.8 + 2.5)).toBe(0);                     // faded to exact silence before stop
+describe("felt piano — beating strings and shared pink hammer", () => {
+  it("softly attacks, settles, darkens and fades both strings with the same envelope", () => {
+    const ctx = new FakeContext(), f = 440.49, vel = 0.7, start = 2;
+    const v = triggerFeltTine(asAc(ctx), start, f, 0.8, vel, { destination: asNode(ctx.destination) });
+    const [a, b] = ctx.oscs(), [noise] = ofKind(ctx, FakeBufferSource);
+    expect([a.frequency.value, b.frequency.value]).toEqual([f, f]);
+    expect([a.detune.at(start), b.detune.at(start)]).toEqual([-1.8, 1.8]);
+    expect(a.wave).toBe(b.wave);
+    const env = [...a.out][0] as FakeGain;
+    expect(b.out.has(env)).toBe(true);
+    const attack = start + 0.016 - 0.006 * vel;
+    expect(env.gain.at(start)).toBe(0);
+    expect(env.gain.at(attack)).toBeCloseTo(1, 9);
+    expect(env.gain.at(attack + 0.4)).toBeCloseTo(0.42 + 0.58 / Math.E, 9);
+    const settle = attack + 1.2;
+    expect(env.gain.at(settle + feltTineT60(f) / 6.908)).toBeCloseTo(env.gain.at(settle) / Math.E, 9);
+    const [hp, lp, thock, brush] = ofKind(ctx, FakeBiquad);
+    expect([hp.type, hp.frequency.value, lp.type]).toEqual(["highpass", feltTineHpfHz(f), "lowpass"]);
+    expect(env.out.has(hp) && hp.out.has(lp)).toBe(true);
+    expect(lp.frequency.at(start)).toBe(2600);
+    expect(lp.frequency.at(start + 0.32 + 0.23 * vel)).toBeCloseTo(850, 6);
+    expect(noise.loop).toBe(true);
+    expect(noise.offset).toBeCloseTo(start % SHARED_PINK_SEC, 9);
+    expect(noise.stoppedAt).toBeCloseTo(start + 0.02, 9);
+    expect(noise.out.has(thock) && noise.out.has(brush)).toBe(true);
+    expect([thock.type, thock.frequency.value, brush.type, brush.frequency.value]).toEqual(["lowpass", 450, "bandpass", 1400]);
+    const puff = [...thock.out][0] as FakeGain, tip = [...brush.out][0] as FakeGain;
+    expect(tip.gain.value).toBeLessThan(1);
+    expect(tip.out.has(puff) && puff.out.has(hp)).toBe(true);
+    expect(puff.gain.at(start)).toBe(0);
+    expect(puff.gain.at(start + 0.005)).toBeCloseTo(0.32 * feltTineIndex(f, vel), 9);
+    expect(puff.gain.at(start + 0.02)).toBe(0);
+    const end = start + 0.8 + 2.5, level = velocityGain(vel) * FELT_TINE_GAIN_SCALE;
+    expect(outOf(v).at(start + 0.01)).toBeCloseTo(level, 9);
+    expect(outOf(v).at(end - 0.025)).toBeCloseTo(level / 2, 9);
+    expect(outOf(v).at(end)).toBe(0);
+    expect(a.stoppedAt).toBeCloseTo(end + 0.005, 9);
     const nodes = created(ctx, 0);
-    car.end();
-    expect(ALL_DISCONNECTED(nodes)).toBe(false);                         // waits for every source
-    mod.end();
+    expect(v?.nodes).toHaveLength(nodes.length);
+    noise.end();
+    a.end();
+    expect(ALL_DISCONNECTED(nodes)).toBe(false);
+    b.end();
     expect(ALL_DISCONNECTED(nodes)).toBe(true);
   });
 
-  it("truncates at 6 s, folds bass pans, handles s and h", () => {
-    const ctx = new FakeContext();
-    triggerFeltTine(asAc(ctx), 0, SILK_D3_HZ, 10, 1, { destination: asNode(ctx.destination), orn: "s", pan: 1 });
-    const [car] = ctx.oscs();
-    expect(car.stoppedAt).toBeLessThanOrEqual(6.01);
-    expect(car.detune.at(0)).toBe(-15);
-    expect(car.detune.at(0.2)).toBe(0);
-    expect(Math.abs(ofKind(ctx, FakePanner)[0].pan.value)).toBeLessThan(0.03);
-    const from = ctx.nodes.length;
-    triggerFeltTine(asAc(ctx), 0, SILK_D3_HZ * 2, 1, 1, { destination: asNode(ctx.destination), orn: "h" });
-    expect(ofKind(ctx, FakeOsc, from)[0].frequency.value).toBeCloseTo(SILK_D3_HZ * 4, 9);
-    expect(triggerFeltTine(asAc(ctx), 0, 300, 1, 0, { destination: asNode(ctx.destination) })).toBeNull();
+  it("caches one warm wave over the lattice and tilts keyboard placement within the pan limits", () => {
+    const ctx = new FakeContext(), destination = asNode(ctx.destination);
+    const panAt = (f: number, pan = 0) => {
+      const from = ctx.nodes.length;
+      triggerFeltTine(asAc(ctx), 0, f, 1, 1, { destination, pan });
+      return ofKind(ctx, FakePanner, from)[0].pan.value;
+    };
+    expect([FELT_TINE_PAN_MIN, FELT_TINE_PAN_MAX]).toEqual([-0.45, 0.5]);
+    expect(panAt(294)).toBeLessThan(0);
+    expect(panAt(587)).toBeGreaterThan(0);
+    expect(panAt(392, 0.2)).toBeCloseTo(0.2, 9);
+    expect(panAt(392, -1)).toBe(FELT_TINE_PAN_MIN);
+    expect(panAt(392, 1)).toBe(FELT_TINE_PAN_MAX);
+    expect(ctx.waves).toHaveLength(1);
+    const amps = ctx.waves[0].im.slice(1);
+    expect(amps).toHaveLength(10);
+    expect(amps[0]).toBe(1);
+    for (const f of LATTICE) {
+      expect(feltTineHpfHz(f)).toBe(Math.max(40, 0.4 * f));
+      expect(passMagnitudeDb("highpass", f, feltTineHpfHz(f), -3.0103, 48000)).toBeGreaterThan(-0.5);
+      expect(harmonicHighOverWarmDb(f, amps, lpGain(feltTineSeatHz(f)))).toBeLessThanOrEqual(-18);
+    }
   });
 
-  it("highpasses the 0.7 Hz FM sideband: env → HPF max(40, 0.4 f) → seat, freed on end, sub-20 Hz < −40 dB", () => {
-    /** Bessel J_n(x) by its power series (x ≤ 3 here). */
-    const besselJ = (n: number, x: number): number => {
-      let sum = 0, fact = 1;
-      for (let k = 1; k <= n; k++) fact *= k;
-      let term = (x / 2) ** n / fact;
-      for (let m = 0; m < 40; m++) {
-        sum += term;
-        term *= -((x / 2) ** 2) / ((m + 1) * (m + 1 + n));
-      }
-      return sum;
-    };
-    for (const f of [SILK_D3_HZ, SILK_D3_HZ * 1.5, SILK_D3_HZ * 2, SILK_D3_HZ * 3, SILK_D3_HZ * 8]) {
-      const ctx = new FakeContext();
-      triggerFeltTine(asAc(ctx), 0, f, 1, 1, { destination: asNode(ctx.destination) });
-      const [hp, lp] = ofKind(ctx, FakeBiquad);
-      expect(hp.type).toBe("highpass");
-      expect(hp.frequency.value).toBe(feltTineHpfHz(f));
-      expect(hp.frequency.value).toBe(Math.max(40, 0.4 * f));
-      expect(hp.Q.value).toBeCloseTo(-3.0103, 3);
-      const env = ofKind(ctx, FakeGain).find((g) => g.out.has(hp)) as FakeGain;
-      expect(env).toBeDefined();
-      expect(hp.out.has(lp)).toBe(true);
-      // the carrier's fundamental passes the HPF essentially untouched
-      expect(passMagnitudeDb("highpass", f, feltTineHpfHz(f), -3.0103, 48000)).toBeGreaterThan(-0.5);
-      // the folded lower sideband |f − (f + 0.7)| = 0.7 Hz carries J1(I) of the power at any index I ≤ the peak
-      const peak = feltTineIndex(f, 1) + 0.12;
-      let worst = -Infinity;
-      for (let I = 0.12; I <= peak + 1e-9; I += 0.01) worst = Math.max(worst, 20 * Math.log10(Math.abs(besselJ(1, I))));
-      const sub = worst + passMagnitudeDb("highpass", 0.7, feltTineHpfHz(f), -3.0103, 48000);
-      expect(worst).toBeGreaterThan(-40);                                   // without the HPF it would be audible energy
-      expect(sub).toBeLessThan(-40);
-      const nodes = created(ctx, 0);
-      for (const o of ctx.oscs()) o.end();
-      expect(ALL_DISCONNECTED(nodes)).toBe(true);
-    }
+  it("caps long notes, folds bass, scoops both strings and softens octave harmonics even in a minimal context", () => {
+    const ctx = new FakeContext(), destination = asNode(ctx.destination);
+    Object.assign(ctx, { createBuffer: undefined, createBufferSource: undefined, createPeriodicWave: undefined });
+    triggerFeltTine(asAc(ctx), 0, SILK_D3_HZ, 10, 1, { destination, orn: "s", pan: 1 });
+    expect(ctx.sources()).toHaveLength(2);
+    ctx.oscs().forEach((o, i) => {
+      expect(o.stoppedAt).toBeCloseTo(6.005, 9);
+      expect(o.detune.at(0)).toBeCloseTo((i ? 1.8 : -1.8) - 15, 9);
+      expect(o.detune.at(0.09)).toBe(i ? 1.8 : -1.8);
+    });
+    expect(Math.abs(ofKind(ctx, FakePanner)[0].pan.value)).toBeLessThan(0.032);
+    const from = ctx.nodes.length;
+    const h = triggerFeltTine(asAc(ctx), 0, SILK_D3_HZ * 2, 1, 1, { destination, orn: "h" });
+    expect(ofKind(ctx, FakeOsc, from)[0].frequency.value).toBeCloseTo(SILK_D3_HZ * 4, 9);
+    expect(ofKind(ctx, FakeBiquad, from)[1].frequency.at(0)).toBeLessThan(feltTineSeatHz(SILK_D3_HZ * 4));
+    expect(outOf(h).at(0.1)).toBeCloseTo(0.5 * FELT_TINE_GAIN_SCALE, 9);
+    expect(triggerFeltTine(asAc(ctx), 0, 300, 1, 0, { destination })).toBeNull();
+    ctx.endAll();
+    expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
   });
 });
 
@@ -509,7 +552,7 @@ describe("bamboo flute — live fue", () => {
     for (const f of LATTICE.filter((x) => x >= 290)) {
       const h = bambooHarmonics(f);
       expect(h.length).toBe(Math.max(2, Math.floor(3600 / f)));
-      expect(harmonicHighOverWarmDb(f, h, lpGain(2400))).toBeLessThanOrEqual(-18);
+      expect(harmonicHighOverWarmDb(f, h, lpGain(2800))).toBeLessThanOrEqual(-18);
     }
     const h = bambooHarmonics(300);                                        // 2·300 = 600 Hz sits on the 650 Hz bore
     expect(h[1] / BAMBOO_BASE_WEIGHTS[1]).toBeGreaterThan(1.3);
@@ -534,22 +577,28 @@ describe("bamboo flute — live fue", () => {
     expect(noise.stoppedAt).toBe(osc.stoppedAt);
     expect(osc.detune.at(0)).toBe(-40);
     expect(osc.detune.at(0.07)).toBeCloseTo(0, 9);
-    expect(osc.detune.events.some((e) => e.kind === "curve" && Math.abs(e.time - 0.4) < 1e-9)).toBe(true);
+    expect(osc.detune.events.some((e) => e.kind === "curve" && Math.abs(e.time - 0.38) < 1e-9)).toBe(true);
     const curve = bambooVibratoCurve(0.8, 12);
     expect(Math.max(...curve)).toBeLessThanOrEqual(12);
     expect(Math.max(...curve)).toBeGreaterThan(6);
     expect(curve[curve.length - 1]).toBe(0);
-    const [bp, seat] = ofKind(ctx, FakeBiquad);
-    expect(bp.type).toBe("bandpass");
-    expect(bp.frequency.value).toBe(Math.max(1800, Math.min(3200, 2.6 * f)));
-    expect(bp.Q.value).toBe(1.4);
-    expect(seat.frequency.at(0)).toBe(2000);
-    expect(seat.frequency.at(0.6)).toBeCloseTo(950, 3);
-    expect(Math.abs(ofKind(ctx, FakePanner)[0].pan.value)).toBeLessThanOrEqual(0.1);
+    const [body, bp, seat] = ofKind(ctx, FakeBiquad);
+    expect(noise.out.has(body) && noise.out.has(bp)).toBe(true);
+    expect([body.type, body.frequency.value, body.Q.value]).toEqual(["bandpass", 900, 1.2]);
+    expect([bp.type, bp.frequency.value, bp.Q.value]).toEqual(["bandpass", 2000, 1.5]);
+    expect(seat.frequency.at(0)).toBe(1500);
+    expect(seat.frequency.at(0.08)).toBe(1500 + 1300 * 0.8);
+    expect(seat.frequency.at(0.6)).toBeCloseTo(900, 3);
+    expect(BAMBOO_PAN_LIMIT).toBe(0.32);
+    expect(ofKind(ctx, FakePanner)[0].pan.value).toBe(BAMBOO_PAN_LIMIT);
+    const hollow = [...body.out][0] as FakeGain, env = [...osc.out][0] as FakeGain;
+    expect(hollow.out.has(env) && env.out.has(seat)).toBe(true);
     const breath = [...bp.out][0] as FakeGain;
     expect(breath.out.has(seat)).toBe(true);
-    const peak = breath.gain.at(0.008), halo = breath.gain.at(0.9);
-    expect(20 * Math.log10(halo / peak)).toBeCloseTo(-8, 4); // −16 dB meri halo vs −8 dB chiff peak
+    const peak = breath.gain.at(0.014), halo = breath.gain.at(1.2);
+    expect(peak).toBe(BAMBOO_CHIFF_PEAK);
+    expect(20 * Math.log10(halo / peak)).toBeCloseTo(-12, 4);
+    expect(breath.gain.at(0.059)).toBeCloseTo(halo + (peak - halo) / Math.E, 6);
     expect(breath.gain.at(end - 0.08)).toBeCloseTo(halo, 8);
     expect(breath.gain.at(end - 0.04)).toBeCloseTo(halo / 2, 8);
     expect(breath.gain.at(end)).toBe(0);
@@ -561,9 +610,56 @@ describe("bamboo flute — live fue", () => {
     expect(ALL_DISCONNECTED(nodes)).toBe(true);
 
     const ctx2 = new FakeContext();
-    triggerBambooFlute(asAc(ctx2), 0, f, 0.6, 0.8, { destination: asNode(ctx2.destination) });
+    triggerBambooFlute(asAc(ctx2), 0, f, 0.6, 0.72, { destination: asNode(ctx2.destination) });
     expect(ctx2.oscs()[0].detune.events).toHaveLength(0);                 // short, plain: no scoop, no vibrato
-    expect(ofKind(ctx2, FakeBiquad)[1].frequency.value).toBeCloseTo(1800 + 600 * 0.8, 9);
+    expect(ofKind(ctx2, FakePanner)[0].pan.value).toBe(0);
+    const normal = [...ofKind(ctx2, FakeBiquad)[0].out][0] as FakeGain;
+    expect(20 * Math.log10(hollow.gain.value / normal.gain.value)).toBeCloseTo(4, 6);
+  });
+
+  it("releases the body and tone without a late pressure swell on the shortest notes", () => {
+    const ctx = new FakeContext();
+    triggerBambooFlute(asAc(ctx), 0, 660, 0.12, 0.6, { destination: asNode(ctx.destination) });
+    const env = [...ctx.oscs()[0].out][0] as FakeGain;
+    expect(env.gain.at(0.12)).toBeGreaterThan(0.9);
+    expect(env.gain.at(0.42)).toBeLessThan(0.01);
+  });
+
+  it("connects to the previous pitch in either direction, capping wide leaps and ignoring invalid pitches", () => {
+    for (const interval of [-2400, -350, 0, 120, 700, 1800]) {
+      const ctx = new FakeContext(), f = 660, prevFreqHz = f * 2 ** (interval / 1200);
+      triggerBambooFlute(asAc(ctx), 1, f, 0.85, 0.9, {
+        destination: asNode(ctx.destination), prevFreqHz, ...(interval < 0 ? { orn: "p" as const } : {}),
+      });
+      const pitch = ctx.oscs()[0].detune, from = Math.max(-700, Math.min(700, interval));
+      const len = 0.055 + 0.055 * Math.abs(from) / 700;
+      expect(pitch.at(1)).toBeCloseTo(from, 6);
+      expect(pitch.at(1 + len / 2)).toBeCloseTo(from / 2, 6);
+      expect(pitch.at(1 + len)).toBeCloseTo(0, 6);
+      expect(pitch.events.some((e) => e.kind === "curve")).toBe(true);
+    }
+    for (const prevFreqHz of [0, -1, NaN, Infinity]) {
+      const ctx = new FakeContext();
+      triggerBambooFlute(asAc(ctx), 0, 660, 0.5, 0.9, { destination: asNode(ctx.destination), prevFreqHz, orn: "p" });
+      expect(ctx.oscs()[0].detune.at(0)).toBe(-25);
+    }
+  });
+
+  it("settles kari within 90 ms, honours caller pan and varies delayed vibrato deterministically", () => {
+    const note = (start: number, pan: number) => {
+      const ctx = new FakeContext();
+      triggerBambooFlute(asAc(ctx), start, 1100, 1.8, 1, { destination: asNode(ctx.destination), pan });
+      const [osc] = ctx.oscs(), [body, bp, seat] = ofKind(ctx, FakeBiquad);
+      expect([body.frequency.value, bp.frequency.value, seat.frequency.at(start + 0.08)]).toEqual([1600, 3080, 2800]);
+      expect(ofKind(ctx, FakePanner)[0].pan.value).toBe(Math.max(-0.32, pan));
+      expect(osc.detune.at(start)).toBe(10);
+      expect(osc.detune.at(start + 0.09)).toBe(0);
+      expect(osc.detune.at(start + 0.37)).toBe(0);
+      expect(osc.detune.at(start + 1.8)).toBeCloseTo(0, 6);
+      return osc.detune.at(start + 1);
+    };
+    expect(note(1, 0)).toBe(note(1, 0.28));
+    expect(note(1, -0.2)).not.toBe(note(2, -0.5));
   });
 
   it("approaches p from 25 cents below and lifts only the breath by 2 dB over 80 ms", () => {
@@ -573,14 +669,14 @@ describe("bamboo flute — live fue", () => {
     expect(osc.detune.at(1)).toBe(-25);
     expect(osc.detune.at(1.055)).toBeCloseTo(-12.5, 6);
     expect(osc.detune.at(1.11)).toBeCloseTo(0, 6);
-    const [bp, seat] = ofKind(ctx, FakeBiquad);
+    const [, bp, seat] = ofKind(ctx, FakeBiquad);
     const breath = [...bp.out][0] as FakeGain;
     const lift = [...breath.out][0] as FakeGain;
     expect(lift.out.has(seat)).toBe(true);
     expect(lift.gain.at(1)).toBe(1);
     expect(20 * Math.log10(lift.gain.at(1.08))).toBeCloseTo(2, 6);
     expect(lift.gain.at(1.8)).toBeCloseTo(1, 6);
-    expect(20 * Math.log10(breath.gain.at(1.8) / breath.gain.at(1.008))).toBeCloseTo(-12, 4);
+    expect(20 * Math.log10(breath.gain.at(1.8) / breath.gain.at(1.014))).toBeCloseTo(-12, 4);
     ctx.endAll();
     expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
   });
@@ -936,7 +1032,8 @@ describe("baren — the printer's rubbing pad", () => {
     expect(src.loop).toBe(false);
     expect(src.started).toBe(3);
     expect(src.stoppedAt).toBeCloseTo(3 + BAREN_SEC, 2);
-    const [bp] = ofKind(ctx, FakeBiquad);
+    const [bp, lp] = ofKind(ctx, FakeBiquad);
+    expect([lp.type, lp.frequency.value]).toEqual(["lowpass", 1300]);
     expect(bp.type).toBe("bandpass");
     expect(bp.Q.value).toBe(1.1);
     const centre = (bp.frequency.events[0] as { curve: Float32Array }).curve;
@@ -974,7 +1071,10 @@ describe("baren — the printer's rubbing pad", () => {
     // A zero-duration injected noise buffer must not pass NaN as the start offset.
     const empty = { length: 0, sampleRate: SHARED_PINK_RATE, numberOfChannels: 1, duration: 0 } as unknown as AudioBuffer;
     expect(triggerBambooFlute(asAc(ctx), 1, 440.49, 0.3, 0.5, { destination: asNode(ctx.destination), noiseBuffer: empty })).not.toBeNull();
-    const [a, b] = ofKind(ctx, FakeBufferSource);
+    triggerFeltTine(asAc(ctx), 0, 440.49, 0.3, 0.5, { destination: asNode(ctx.destination) });
+    const [a, b, injected, hammer] = ofKind(ctx, FakeBufferSource);
     expect(a.buffer).toBe(b.buffer);
+    expect(a.buffer).toBe(hammer.buffer);
+    expect(injected.offset).toBe(0);
   });
 });

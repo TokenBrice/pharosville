@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { place } from "../engine/spatial";
 import { D4_HZ, ONE_THIRD_HZ as CLOCK_ONE_THIRD_HZ } from "../music/music-clock";
+import { SHARED_PINK_RATE, SHARED_PINK_SEC } from "./baren";
 import { pitchClassFromD } from "./reed-air";
-import { SILK_D3_HZ, velocityGain } from "./silk-pluck";
+import { SILK_D3_HZ, silkBankBytes, velocityGain } from "./silk-pluck";
 import {
   BONSHO_GAIN_SCALE, BONSHO_HZ, BONSHO_RATE, BONSHO_SEC, ONE_THIRD_BLOOM_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, RIN_MAX_SEC, RIN_RATE, RIN_ROOTS,
   STRUCK_BRONZE_GAIN_SCALE, STRUCK_BRONZE_PCM_BUDGET, bonshoSynth, createStruckBronzeBank, rinSamples, rinSynth, struckBronzeBankBytes,
@@ -207,7 +208,7 @@ const BAKES = [
 ];
 
 describe("Phase 2B-A bakes", () => {
-  it("fits every voice and the four together inside the 494,022 B music reserve left by Phase 2A", () => {
+  it("fits all the banks and one shared pink buffer inside the music reserve", () => {
     expect(woodMarimbaBankBytes()).toBeLessThanOrEqual(WOOD_MARIMBA_PCM_BUDGET);
     expect(waterHarpBankBytes()).toBeLessThanOrEqual(165_000);
     expect(waterHarpBankBytes()).toBeLessThanOrEqual(WATER_HARP_PCM_BUDGET);
@@ -216,6 +217,8 @@ describe("Phase 2B-A bakes", () => {
     expect(struckBronzeBankBytes()).toBe(98_000 + 35_200);
     const total = woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes();   // warm bass: 0 B
     expect(total).toBeLessThanOrEqual(450_000);
+    const pinkBytes = Math.round(SHARED_PINK_RATE * SHARED_PINK_SEC) * Float32Array.BYTES_PER_ELEMENT;
+    expect(total + silkBankBytes() + pinkBytes).toBeLessThanOrEqual(2_202_000);
     expect(BAKES.reduce((s, b) => s + b.pcm.length * 4, 0)).toBe(total);
     expect(WOOD_MARIMBA_ROOTS.map((f) => woodMarimbaSamples(f) / WOOD_MARIMBA_RATE)).toEqual([0.72, 0.85 * woodMarimbaT60(WOOD_MARIMBA_ROOTS[1]), 0.85 * woodMarimbaT60(WOOD_MARIMBA_ROOTS[2]), 0.85 * woodMarimbaT60(WOOD_MARIMBA_ROOTS[3])].map((s) => Math.ceil(s * WOOD_MARIMBA_RATE) / WOOD_MARIMBA_RATE));
     expect(WATER_CAVITY_SEC.map((_s, i) => waterCavitySamples(i))).toEqual([13120, 10880, 8960]);
@@ -242,15 +245,15 @@ describe("Phase 2B-A bakes", () => {
     expect(b.pcm[b.pcm.length - 1]).toBe(0);
   });
 
-  it("keeps 3–5 kHz ≥ 18 dB under 200–1200 Hz on every warm (≥ 12 kHz) bake", () => {
+  it("keeps 3–5 kHz ≥ 18 dB under 200–1200 Hz on every pitched bake and the bonshō strike", () => {
     let checked = 0;
     for (const b of BAKES) {
       const p = spectrum(b.pcm), warm = band(p, b.sr, 200, 1200);
-      if (b.sr < 12000 || warm < 0.25 * band(p, b.sr, 0, b.sr)) continue;   // the bright droplet grains have no warm band
+      if (b.name.startsWith("grain")) continue;  // the drops are tested together with their cavity below
       expect(10 * Math.log10(band(p, b.sr, 3000, 5000) / warm), b.name).toBeLessThanOrEqual(-18);
       checked++;
     }
-    expect(checked).toBe(WOOD_MARIMBA_ROOTS.length + WATER_HARP_ROOTS.length);
+    expect(checked).toBe(WOOD_MARIMBA_ROOTS.length + WATER_HARP_ROOTS.length + RIN_ROOTS.length + 1);
   });
 
   it("keeps the struck bronze and the water harp's drops soft at 3–5 kHz (numeric harshness)", () => {
@@ -267,7 +270,9 @@ describe("Phase 2B-A bakes", () => {
         const grain = bakeNow(waterGrainSynth(g, 7)), drop = new Float32Array(cav.length + 192);
         for (let i = 0; i < grain.length; i++) drop[i] += WATER_GRAIN_LEVEL * grain[i];
         for (let i = 0; i < cav.length; i++) drop[i + 128] += cav[i];                 // 8 ms later
-        expect(harsh(drop, WATER_HARP_RATE), `grain ${g} + cavity ${c}`).toBeLessThanOrEqual(-20);
+        const p = spectrum(drop), high = band(p, WATER_HARP_RATE, 3000, 5000);
+        expect(10 * Math.log10(high / band(p, WATER_HARP_RATE, 0, WATER_HARP_RATE)), `grain ${g} + cavity ${c}`).toBeLessThanOrEqual(-20);
+        expect(10 * Math.log10(high / band(p, WATER_HARP_RATE, 200, 1200)), `grain ${g} + cavity ${c}`).toBeLessThanOrEqual(-18);
       }
     }
   });

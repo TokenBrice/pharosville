@@ -1,17 +1,4 @@
-/**
- * Bamboo flute (Phase 2A-B): a live *fue* / *shakuhachi*-inspired voice. 0 bytes PCM beyond the shared 38 KB
- * pink buffer (or one passed in).
- *
- * - Tone: one cached PeriodicWave per (context, quarter-semitone): harmonics up to max(2, ⌊3600 / f0⌋) with
- *   weights [1, 0.22, 0.12, 0.06, 0.035, 0.02, 0.012, 0.008] (then ∝ 1/k²), the two bore resonances
- *   (+4 dB @ 650 Hz, +2.5 dB @ 1.9 kHz, Q 2) folded into the coefficients.
- * - *Utaguchi* chiff: looping pink → bandpass clamp(2.6 · f0, 1800, 3200) Hz (Q 1.4), peaking −8 dB relative to
- *   the tone at 8 ms, decaying (τ 35 ms) to a −20 dB breath halo (−16 dB on *meri*) through the release.
- * - Pitch on `detune`, piecewise ramps and one value curve, no LFO nodes: `s` *meri* scoop −40¢ → 0 over 70 ms;
- *   `p` approaches from −25¢ over 110 ms with a small breath swell. Gentle delayed vibrato (4.8 Hz, 8–12¢)
- *   from 400 ms on notes ≥ 0.85 s.
- * - Seat lowpass 1.8–2.4 kHz (by velocity), gliding 2.0 kHz → 950 Hz on *meri*. Pan ±0.10.
- */
+/** Bamboo flute. One cached bore wave and a single shared pink loop feeding body and lip noise. */
 
 import { BUTTERWORTH_Q_DB, createBandpass, createLowpass } from "../engine/filters";
 import { SHARED_PINK_RMS, sharedPinkBuffer } from "./baren";
@@ -25,16 +12,16 @@ export const BAMBOO_BORE: readonly { readonly hz: number; readonly db: number; r
   { hz: 650, db: 4, q: 2 },
   { hz: 1900, db: 2.5, q: 2 },
 ];
-export const BAMBOO_PAN_LIMIT = 0.1;
-export const BAMBOO_VIBRATO_HZ = 4.8;
-export const BAMBOO_VIBRATO_DELAY_SEC = 0.4;
+export const BAMBOO_PAN_LIMIT = 0.32;
+export const BAMBOO_VIBRATO_HZ = 4.9;
+export const BAMBOO_VIBRATO_DELAY_SEC = 0.38;
 export const BAMBOO_VIBRATO_MIN_NOTE_SEC = 0.85;
 const RELEASE_SEC = 0.42;
-/**
- * Chiff gain that puts the bandpassed noise 8 dB under the tone at its peak: the tone's RMS (~0.72) × 10^(−8/20)
- * over the RMS a Q 1.4 band (~1 octave) keeps of the shared pink buffer (8.6 oct at SHARED_PINK_RMS).
- */
-export const BAMBOO_CHIFF_PEAK = (0.72 * Math.pow(10, -8 / 20)) / (SHARED_PINK_RMS * Math.sqrt(1 / 8.6));
+
+// Relative to a nominal 0.72 RMS tone, the two bands retain about 32% and
+// 28% of the shared pink RMS respectively, before the common seat filter.
+const BODY_GAIN = 0.72 / (0.32 * SHARED_PINK_RMS);
+export const BAMBOO_CHIFF_PEAK = (0.72 * 10 ** (-12 / 20)) / (0.28 * SHARED_PINK_RMS);
 
 /** Analog peaking-EQ magnitude (linear) at `f` for a resonance at `fc`. */
 function peakingMag(f: number, fc: number, db: number, q: number): number {
@@ -69,20 +56,22 @@ function fluteWave(ac: BaseAudioContext, f0: number): PeriodicWave {
 }
 
 /** The vibrato detune curve (cents) for a vibrato segment of `len` s: eased in over 0.5 s, out to 0 over 0.1 s. */
-export function bambooVibratoCurve(len: number, depthCents: number): Float32Array {
+export function bambooVibratoCurve(len: number, depthCents: number, rate = BAMBOO_VIBRATO_HZ): Float32Array {
   const n = Math.max(2, Math.ceil(len * 64)), c = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const t = (i / (n - 1)) * len;
     const ease = Math.min(1, t / 0.5) ** 2 * Math.min(1, Math.max(0, (len - t) / 0.1));
-    c[i] = depthCents * ease * Math.sin(2 * Math.PI * BAMBOO_VIBRATO_HZ * t);
+    c[i] = depthCents * ease * Math.sin(2 * Math.PI * rate * t);
   }
   c[n - 1] = 0;
   return c;
 }
 
 export interface BambooFluteOptions {
-  /** Requested pan; clamped into ±0.10 (default 0). */
+  /** Requested pan; clamped into ±0.32 (default 0). */
   readonly pan?: number;
+  /** Last sounding pitch for a connected approach, in Hz. */
+  readonly prevFreqHz?: number;
   readonly orn?: "s" | "h" | "p" | "r";
   readonly destination: AudioNode;
   /** A pink-noise buffer to use instead of the shared one. */
@@ -103,42 +92,51 @@ export function triggerBambooFlute(
   const osc = ac.createOscillator();
   osc.setPeriodicWave(fluteWave(ac, f));
   osc.frequency.value = f;
-  if (meri || opts.orn === "p") {
-    osc.detune.setValueAtTime(meri ? -40 : -25, start);
-    osc.detune.linearRampToValueAtTime(0, start + (meri ? 0.07 : 0.11));
+  const prev = opts.prevFreqHz ?? 0;
+  const connected = Number.isFinite(prev) && prev > 0;
+  const kari = !connected && opts.orn === undefined && v > 0.72;
+  if (connected || opts.orn === "p" || meri || kari) {
+    const cents = connected ? Math.max(-700, Math.min(700, 1200 * Math.log2(prev / f))) : meri ? -40 : kari ? 10 : -25;
+    const glide = connected ? 0.055 * (1 + Math.abs(cents) / 700) : meri ? 0.07 : kari ? 0.09 : 0.11;
+    osc.detune.setValueAtTime(cents, start);
+    osc.detune.linearRampToValueAtTime(0, start + glide);
   }
   if (held >= BAMBOO_VIBRATO_MIN_NOTE_SEC) {
     const vt = start + BAMBOO_VIBRATO_DELAY_SEC;
-    osc.detune.setValueCurveAtTime(bambooVibratoCurve(noteEnd - vt, 8 + 4 * v), vt, noteEnd - vt);
+    const rate = BAMBOO_VIBRATO_HZ + 0.3 * Math.sin(start * 1.7 + f * 0.13);
+    osc.detune.setValueCurveAtTime(bambooVibratoCurve(noteEnd - vt, 7 + 5 * v, rate), vt, noteEnd - vt);
   }
   const env = ac.createGain();
   env.gain.setValueAtTime(0, start);
   env.gain.setTargetAtTime(1, start, 0.025);
-  env.gain.setTargetAtTime(0.85, start + 0.15, Math.max(0.3, held));
+  if (held > 0.15) env.gain.setTargetAtTime(0.85, start + 0.15, Math.max(0.3, held));
   env.gain.setTargetAtTime(0, noteEnd, 0.06);
 
-  // utaguchi breath
+  // The hollow breath follows the bore's pressure envelope. The lip chiff
+  // speaks a little sooner and trails off into the release.
   const buf = opts.noiseBuffer ?? sharedPinkBuffer(ac);
   const noise = ac.createBufferSource();
   noise.buffer = buf;
   noise.loop = true;
-  const bp = createBandpass(ac, Math.max(1800, Math.min(3200, 2.6 * f)), 1.4);
+  const body = createBandpass(ac, Math.max(900, Math.min(1600, 1.8 * f)), 1.2);
+  const halo = ac.createGain();
+  halo.gain.value = BODY_GAIN * 10 ** ((meri ? -12 : -16) / 20);
+  noise.connect(body).connect(halo).connect(env);
+  const bp = createBandpass(ac, Math.max(2000, Math.min(3200, 2.8 * f)), 1.5);
   const breath = ac.createGain();
-  const peakT = start + 0.008, halo = BAMBOO_CHIFF_PEAK * Math.pow(10, ((meri ? -16 : -20) + 8) / 20);
+  const peakT = start + 0.014, air = BAMBOO_CHIFF_PEAK * 10 ** (-12 / 20);
   const fadeFrom = end - 0.08;
   breath.gain.setValueAtTime(0, start);
   breath.gain.linearRampToValueAtTime(BAMBOO_CHIFF_PEAK, peakT);
-  breath.gain.setTargetAtTime(halo, peakT, 0.035);
-  breath.gain.setValueAtTime(halo + (BAMBOO_CHIFF_PEAK - halo) * Math.exp(-(fadeFrom - peakT) / 0.035), fadeFrom);
+  breath.gain.setTargetAtTime(air, peakT, 0.045);
+  breath.gain.setValueAtTime(air + (BAMBOO_CHIFF_PEAK - air) * Math.exp(-(fadeFrom - peakT) / 0.045), fadeFrom);
   breath.gain.linearRampToValueAtTime(0, end);
   noise.connect(bp).connect(breath);
 
-  // seat, level, place
-  const seat = createLowpass(ac, meri ? 2000 : 1800 + 600 * v, BUTTERWORTH_Q_DB);
-  if (meri) {
-    seat.frequency.setValueAtTime(2000, start);
-    seat.frequency.exponentialRampToValueAtTime(950, start + Math.min(0.6, held));
-  }
+  const seat = createLowpass(ac, 1500, BUTTERWORTH_Q_DB);
+  seat.frequency.setValueAtTime(1500, start);
+  seat.frequency.linearRampToValueAtTime(1500 + 1300 * v, start + 0.08);
+  if (meri) seat.frequency.exponentialRampToValueAtTime(900, start + Math.min(0.6, held));
   const out = ac.createGain();
   out.gain.setValueAtTime(level, start);
   out.gain.setValueAtTime(level, end - 0.05);
@@ -158,5 +156,5 @@ export function triggerBambooFlute(
   const stopAt = end + 0.005;
   osc.start(start); osc.stop(stopAt);
   noise.start(start, buf.duration > 0 ? start % buf.duration : 0); noise.stop(stopAt);
-  return armOneShot(ac, [osc, noise], [osc, env, noise, bp, breath, ...(lift ? [lift] : []), seat, out, pn], out, stopAt);
+  return armOneShot(ac, [osc, noise], [osc, env, noise, body, halo, bp, breath, ...(lift ? [lift] : []), seat, out, pn], out, stopAt);
 }
