@@ -8,6 +8,7 @@ import {
   frontThunderDue, momentCue, passAllowed, STALE_FOG, weatherInputs,
 } from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
+import { VOLUME_DEFAULT_STEP } from "./engine/mix";
 import {
   CLOSE_AFTER_MS, getSoundController, initialLastOn, musicStateOf, SOUND_STORAGE_KEY, TRIM_AFTER_MS,
   type SoundController, type SoundMode, type SoundSnapshot,
@@ -401,6 +402,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
   it("defaults a fresh visitor to off with the harbour and music ready and full default preferences", () => {
     const ctl = mk();
     expect(ctl.mode).toBe("off");
+    expect(ctl.snapshot.volume).toBe(VOLUME_DEFAULT_STEP);
     expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false });
     expect(initialLastOn(ctl.mode)).toBe("harbour-music");
   });
@@ -430,6 +432,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     localStorage.setItem(SOUND_STORAGE_KEY, "{not json");
     localStorage.setItem("harbour.sound", "on");
     ctl = mk();
+    expect(ctl.snapshot.volume).toBe(VOLUME_DEFAULT_STEP);
     expect(ctl.snapshot).toEqual({ mode: "off", status: "off", volume: 10, balance: "balanced", output: "speakers", soften: false, musicCues: false });
   });
 

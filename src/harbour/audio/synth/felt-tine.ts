@@ -47,7 +47,8 @@ export function triggerFeltTine(
   const level = velocityGain(v) * FELT_TINE_GAIN_SCALE * trim * (harmonic ? 0.5 : 1);
   if (!(level > 0)) return null;
   const start = Math.max(at, ac.currentTime), attack = start + 0.028 - 0.008 * v;
-  const end = start + Math.min(Math.max(0.05, dur) + 2.5, FELT_TINE_MAX_SEC), stopAt = end + 0.005;
+  const safeDur = Number.isFinite(dur) ? dur : 0.05;
+  const end = start + Math.min(Math.max(0.05, safeDur) + 2.5, FELT_TINE_MAX_SEC), stopAt = end + 0.005;
   const env = ac.createGain();
   env.gain.setValueAtTime(0, start);
   env.gain.linearRampToValueAtTime(1, attack);

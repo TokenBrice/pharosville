@@ -102,7 +102,7 @@ export const gardenSurfGain = (garden = 0) => db(-9 * c01(garden));
 
 /** Bed reference amplitudes (unity output). Calibrated with estimateBedLufs against BED_SCENES. */
 const A = {
-  sea: 0.85, hush: 0.3, foam: 0.05, shoals: 0.55,
+  sea: 0.72, hush: 0.3, foam: 0.05, shoals: 0.55,
   sub: 0.4, needle: 0.046,
   rainC: 0.088, taki: 0.08, cove: 0.5, burn: 0.45,
 };
@@ -135,12 +135,12 @@ export function bedLevels(i: BedInputs): BedLevels {
   const low = db(-4 * night), high = db(-6 * night);
   const renderedRain = sat(c01(i.rain) * c01(i.precipGate));
   const needle = high * A.needle * Math.sqrt(wind) * (1 - 0.3 * c01(i.snow));
-  const caps = 0.4 + 0.4 * sat(c01(i.seaCaps)) + 0.1 * seaAmp + 0.1 * storm;
+  const caps = 0.4 + 0.5 * sat(c01(i.seaCaps)) + 0.1 * seaAmp;
   const fall = c01(i.waterfall);
   const taki = fall < 0.01 || i.lean ? 0 : A.taki * fall * db(-5 * night);
   return {
     // the storm grows the warm undertow and the sub-gust (never the bright static)
-    seaCore: sea ? low * surf * A.sea * (0.34 + 0.66 * sat(seaAmp)) * (1 + 0.55 * sat(storm)) : A.hush,
+    seaCore: sea ? low * surf * A.sea * (0.45 + 0.55 * sat(seaAmp)) * (1 + 0.85 * sat(storm)) : A.hush,
     foam: sea ? high * surf * A.foam * caps * (0.4 + 0.6 * c01(i.shore)) * db(-6 * c01(i.reserve)) * db(-4 * c01(i.cove)) : 0,
     shoals: sea ? low * surf * A.shoals * c01(i.reef) * (0.5 + 0.5 * seaAmp) * (1 - 0.3 * c01(i.zoom)) : 0,
     subGust: low * A.sub * (wind > 0 ? 0.05 + 0.95 * sat(wind) : 0) * (0.6 + 0.4 * sat(c01(i.gust))) * (1 + 0.5 * sat(storm)),
@@ -201,9 +201,9 @@ export function voicePower(c: Color, filters: readonly Filt[]): number {
   return (NOISE_RMS * NOISE_RMS * s) / TOTAL[c];
 }
 
-/** The droplet loop (Bed C): baked once, 5.3 s at 16 kHz mono (339 KB), RMS NOISE_RMS, its body near 1 kHz (K: +0.7 dB). */
+/** The droplet loop (Bed C): baked once, 5.3 s at 16 kHz mono (339 KB), RMS NOISE_RMS, its body near 1 kHz (K: +1.15 dB). */
 export const DROPLET_SEC = 5.3, DROPLET_RATE = 16000;
-const DROPLET_K = 10 ** (0.7 / 10);
+const DROPLET_K = 10 ** (1.15 / 10);
 
 export type BedVoice = keyof Omit<BedLevels, "formantHz" | "foamLpHz" | "takiLpHz">;
 /** The textured layers whose upper tails can turn a storm into static. */
@@ -260,11 +260,11 @@ export const BED_SCENES: Readonly<Record<HeartScene, BedInputs>> = {
   warning: { ...SCENE_BASE, windNow: 0.75, gust: 0.6, rain: 0.6, storm: 0.65 },
   danger: { ...SCENE_BASE, windNow: 0.95, gust: 0.8, rain: 0.85, storm: 0.95 },
 };
-export const BED_LUFS_TARGET: Readonly<Record<HeartScene, number>> = { calm: -38.5, watch: -37, alert: -34.3, warning: -32.3, danger: -31.4 };
+export const BED_LUFS_TARGET: Readonly<Record<HeartScene, number>> = { calm: -39, watch: -37, alert: -34, warning: -31.9, danger: -31 };
 /** The sea-state axis: a rough sea (big swell, whitecaps) under calm weather. */
 export const ROUGH_SEA_SCENE: BedInputs = { ...SCENE_BASE, seaAmp: 1, seaCaps: 0.85 };
 /** A rough sea is heard over a calm one, but stays well under a storm (it never reads as an alarm). */
-export const ROUGH_SEA_LUFS_TARGET = -35.3;
+export const ROUGH_SEA_LUFS_TARGET = -36.5;
 /** Stale data: the truth rule silences the sea to a flat hush; the foghorn sounds over this floor. */
 export const STALE_SCENE: BedInputs = { ...SCENE_BASE, seaAvailable: false, windNow: 0.15, reef: 0 };
 
@@ -315,8 +315,8 @@ export function bakeDroplets(seed: number, sr = DROPLET_RATE, seconds = DROPLET_
   for (let i = 0; i < n; i++) ss += x[i] * x[i];
   const k = NOISE_RMS / Math.sqrt(ss / n || 1);
   for (let i = 0; i < n; i++) {
-    const v = x[i] * k, excess = Math.abs(v) - 0.65;
-    x[i] = excess > 0 ? Math.sign(v) * (0.65 + 0.3 * Math.tanh(excess / 0.3)) : v;
+    const v = x[i] * k, excess = Math.abs(v) - 0.85;
+    x[i] = excess > 0 ? Math.sign(v) * (0.85 + 0.12 * Math.tanh(excess / 0.12)) : v;
   }
   return x;
 }
@@ -421,7 +421,7 @@ export class AudioBeds {
     for (const side of [-1, 1]) {
       const p = this.keep(ac.createStereoPanner());
       p.pan.value = side * 0.55;
-      this.loop(drops, 1, side < 0 ? 0 : DROPLET_SEC / 2, at, false).connect(p).connect(this.g.droplets);
+      this.loop(drops, side < 0 ? 0.97 : 1.03, side < 0 ? 0 : 0.37 * DROPLET_SEC, at, false).connect(p).connect(this.g.droplets);
     }
     this.g.droplets.connect(gain(Math.SQRT1_2)).connect(dest.ambience);
 
@@ -601,6 +601,7 @@ export class AudioBeds {
       breathe(o, a, 0.27 + k * 0.055, f < 250 ? cpan(centre, LOW_PAN) : centre + (k === 2 ? -0.35 : 0.35));
       sources.push(o);
     }
+    let airSource: AudioBufferSourceNode | null = null;
     if (this.air && this.air.duration > 0) {
       const air = ac.createBufferSource(), bp = ac.createBiquadFilter();
       air.buffer = this.air;
@@ -610,6 +611,7 @@ export class AudioBeds {
       breathe(bp, db(-24), 0.49, centre);
       parts.push(bp);
       sources.push(air);
+      airSource = air;
     }
     const breath = { gate, sources };
     this.breaths.push(breath);
@@ -622,7 +624,9 @@ export class AudioBeds {
         this.breaths = this.breaths.filter((b) => b !== breath);
         for (const n of parts) { n.disconnect(); this.live.delete(n); }
       };
-      s.start(start); s.stop(end);
+      if (s === airSource && this.air) airSource.start(start, this.rnd() * this.air.duration);
+      else s.start(start);
+      s.stop(end);
     }
   }
 

@@ -116,7 +116,7 @@ const BALANCES: readonly BalanceMode[] = ["music", "balanced", "sea"];
 const OUTPUTS: readonly OutputMode[] = ["speakers", "headphones", "mono"];
 const DEFAULTS: SoundPrefs = {
   v: 2, mode: "off",
-  volume: 10, // matches VOLUME_DEFAULT_STEP in engine/mix.ts (kept literal for lazy-chunk isolation)
+  volume: 10, // matches VOLUME_DEFAULT_STEP (literal for lazy-chunk isolation); stored v:2 visitor volumes stay untouched
   balance: "balanced", output: "speakers", soften: false, musicCues: false,
 };
 const clampVolume = (v: unknown): number =>

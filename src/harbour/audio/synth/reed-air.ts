@@ -263,7 +263,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
   if (!chorus) duck.connect(master);
   // Subtle continuous shō-pipe breath noise (0 B extra PCM, reuses the seamless shared pink loop).
   let breathSrc: AudioBufferSourceNode | null = null;
-  const retiringBreath = new Set<AudioBufferSourceNode>();
+  const retiringBreath = new Map<AudioBufferSourceNode, number>();
   const breathNodes: AudioNode[] = [];
   const breathFilter = typeof ac.createBuffer === "function" && typeof ac.createBufferSource === "function"
     ? createBandpass(ac, 950, 0.55) : null;
@@ -280,19 +280,22 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     try { s.disconnect(); } catch { /* already gone */ }
   };
   const stopBreath = (at?: number) => {
-    const list = at === undefined ? [...(breathSrc ? [breathSrc] : []), ...retiringBreath] : (breathSrc ? [breathSrc] : []);
-    if (breathSrc) {
-      if (at !== undefined) retiringBreath.add(breathSrc);
-      breathSrc = null;
-    }
-    for (const s of list) {
-      if (at === undefined) {
+    if (at === undefined) {
+      for (const s of [...(breathSrc ? [breathSrc] : []), ...retiringBreath.keys()]) {
         try { s.stop(); } catch { /* already stopped */ }
         freeBreath(s);
-      } else {
-        s.onended = () => freeBreath(s);
-        try { s.stop(at); } catch { /* already stopped */ }
       }
+      return;
+    }
+    if (breathSrc) {
+      retiringBreath.set(breathSrc, Infinity);
+      breathSrc = null;
+    }
+    for (const [s, stopAt] of retiringBreath) {
+      if (at >= stopAt) continue;
+      retiringBreath.set(s, at);
+      s.onended = () => freeBreath(s);
+      try { s.stop(at); } catch { /* already stopped */ }
     }
   };
   const startBreath = (at: number) => {
@@ -434,13 +437,14 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     n <= 1 ? [2] : Array.from({ length: n }, (_, i) => Math.round((i * (REED_PIPE_PANS.length - 1)) / (n - 1)));
 
   const wake = (freqs: number[], level: number, t: number) => {
+    const t0 = t + REED_WAKE_DELAY_SEC;
     chorus?.start();
-    startBreath(t);
     // silence whatever is still fading, then bloom from zero
     holdMaster(t);
-    master.gain.linearRampToValueAtTime(0, t + REED_WAKE_DELAY_SEC);
+    master.gain.linearRampToValueAtTime(0, t0);
     for (const p of [...retiring]) retirePipe(p, t, REED_WAKE_DELAY_SEC);
-    const t0 = t + REED_WAKE_DELAY_SEC;
+    stopBreath(t0);
+    startBreath(t0);
     for (let i = 1; i <= 32; i++) {
       const prev = bloom.at(-1), t1 = t0 + REED_BLOOM_SEC * i / 32;
       const v1 = level * Math.sin(Math.PI * i / 64) ** 2;
@@ -536,6 +540,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     pause() {
       if (disposed || paused) return;
       for (const p of retiring) stopPipe(p, ac.currentTime + 0.25);
+      stopBreath(ac.currentTime + 0.25);
       if (awake) release(ac.currentTime, 0.2);
       chorus?.pause(ac.currentTime + 0.2);
       paused = true;

@@ -62,9 +62,9 @@ describe("sound feed: independent sea and weather truth", () => {
       services.set("life", { koiRipples } as unknown as ServiceMap["life"]);
       feeder.feed(0);
     };
-    tick(0);
-    tick(1, 10, 7);
-    tick(2, 10);
+    // First defined list with live rings seeds silently without replaying.
+    tick(0, 4, 2);
+    tick(1, 4);
     expect(ripple).not.toHaveBeenCalled();
     tick(3, 18);
     expect(ripple).toHaveBeenCalledWith(0.5);
@@ -79,6 +79,18 @@ describe("sound feed: independent sea and weather truth", () => {
     expect(ripple).toHaveBeenCalledTimes(1);
     tick(21, 11);
     expect(ripple).toHaveBeenCalledTimes(2);
+    // An initially-empty list seeds at -Infinity so the first new ring after sound-on still sounds.
+    const empty = world();
+    const r2 = vi.fn();
+    empty.amb.triggerKoiRipple = r2;
+    (empty.amb.ac as { currentTime: number }).currentTime = 0;
+    empty.services.set("life", { koiRipples: [] } as unknown as ServiceMap["life"]);
+    empty.feeder.feed(0);
+    (empty.amb.ac as { currentTime: number }).currentTime = 1;
+    empty.services.set("life", { koiRipples: [{ t0: 5, x: 0, z: 0, pigment: 0 }] } as unknown as ServiceMap["life"]);
+    empty.feeder.feed(0);
+    expect(r2).toHaveBeenCalledTimes(1);
+    empty.feeder.dispose();
     feeder.dispose();
   });
 

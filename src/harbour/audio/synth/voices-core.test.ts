@@ -10,7 +10,7 @@ import {
 import { SLICE } from "./kit";
 import {
   REED_AIR_GAIN_SCALE, REED_BREATH_DEPTH, REED_BREATH_PERIODS, REED_MELODY_DUCK_DB, REED_PIPE_PANS, REED_PIPE_WEIGHT, REED_POCKET_DUCK_DB,
-  REED_POCKET_HZ, REED_POCKET_Q, REED_SOFT_WEIGHTS, REED_WAVE_LP_HZ, createReedAir, holdRamp, pitchClassFromD, rampAt, reedHarmonics,
+  REED_POCKET_HZ, REED_POCKET_Q, REED_RELEASE_SEC, REED_SOFT_WEIGHTS, REED_WAKE_DELAY_SEC, REED_WAVE_LP_HZ, createReedAir, holdRamp, pitchClassFromD, rampAt, reedHarmonics,
   REED_UNISON_CENTS, reedPipePan, reedPipeWeight, reedSeatHz,
 } from "./reed-air";
 import {
@@ -1014,6 +1014,30 @@ describe("reed air — the five-pipe shō pad", () => {
     reed.resume();
     expect(reed.awake).toBe(true);
     expect(ctx.oscs()).toHaveLength(12);
+    reed.dispose();
+    expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
+  });
+
+  it("starts shō breath at t0, stops retiring breath on rapid re-wake and during pause mid-release", () => {
+    const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 3);
+    reed.setTarget(target([D3, A3]), 1);
+    const [b1] = ofKind(ctx, FakeBufferSource);
+    expect(b1.started).toBeCloseTo(1 + REED_WAKE_DELAY_SEC, 9);
+    ctx.currentTime = 3;
+    reed.setTarget({ ...target([]), active: false }, 3);
+    expect(b1.stoppedAt).toBeCloseTo(3 + REED_RELEASE_SEC + 0.05, 9);
+    // Re-waking before the 3 s release finishes stops b1 right at t0 so b1 and b2 never stack.
+    ctx.currentTime = 3.5;
+    reed.setTarget(target([D3, A3]), 3.5);
+    const [, b2] = ofKind(ctx, FakeBufferSource);
+    expect(b1.stoppedAt).toBeCloseTo(3.5 + REED_WAKE_DELAY_SEC, 9);
+    expect(b2.started).toBeCloseTo(3.5 + REED_WAKE_DELAY_SEC, 9);
+    // Pausing mid-release (when awake is already false) still cuts the retiring breath at now + 0.25.
+    ctx.currentTime = 5;
+    reed.setTarget({ ...target([]), active: false }, 5);
+    ctx.currentTime = 5.2;
+    reed.pause();
+    expect(b2.stoppedAt).toBeCloseTo(5.45, 9);
     reed.dispose();
     expect(ALL_DISCONNECTED(created(ctx, 0))).toBe(true);
   });

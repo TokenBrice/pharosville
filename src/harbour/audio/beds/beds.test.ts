@@ -327,7 +327,8 @@ describe("sculpted beds: the graph", () => {
     expect(core.channelCountMode).toBe("explicit");
     // the droplet loop: 5.3 s at 16 kHz, mono, 339 KB
     const drops = sources.filter((s) => (s.buffer as AudioBuffer).duration === DROPLET_SEC);
-    expect(drops.map((s) => s.started[0])).toEqual([[0, 0], [0, DROPLET_SEC / 2]]);
+    expect(drops.map((s) => s.started[0])).toEqual([[0, 0], [0, 0.37 * DROPLET_SEC]]);
+    expect(drops.map((s) => s.playbackRate.value)).toEqual([0.97, 1.03]);
     expect(drops[0].buffer).toBe(drops[1].buffer);
     expect(drops.map((s) => s.out[0].out[0].pan.value)).toEqual([-0.55, 0.55]);
     expect(84800 * 4).toBeLessThan(340 * 1024);
@@ -624,6 +625,11 @@ describe("sculpted beds: loudness (level model, ambience alone at unity)", () =>
     expect(rough).toBeGreaterThan(estimateBedLufs(BED_SCENES.calm) + 2);
     expect(rough).toBeLessThanOrEqual(estimateBedLufs(BED_SCENES.calm) + 6);
     expect(rough).toBeLessThan(estimateBedLufs(BED_SCENES.danger) - 3);
+    for (const garden of [0, 0.487, 1]) {
+      const r = estimateBedLufs({ ...ROUGH_SEA_SCENE, garden });
+      expect(r, `rough < alert at garden=${garden}`).toBeLessThan(estimateBedLufs({ ...BED_SCENES.alert, garden }));
+      expect(r, `rough < danger - 3 at garden=${garden}`).toBeLessThan(estimateBedLufs({ ...BED_SCENES.danger, garden }) - 3);
+    }
     // the calibration scene is the real heart snapshot
     expect(BED_SCENES.calm).toMatchObject({ shore: 1, waterfall: 0.65, garden: 0.487, reef: 0.17, burn: 0.14, fire: 0.09 });
   });

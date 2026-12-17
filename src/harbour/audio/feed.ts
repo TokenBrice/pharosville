@@ -425,7 +425,8 @@ export class Feeder {
   private lastCivicKind: "mint" | "burn" = "burn";
   /** the next sparse Mint/Burn ripple (wall seconds) */
   private nextCivicAt = 0;
-  private lastKoiRippleT0: number | null = null;
+  private lastKoiRippleT0 = -Infinity;
+  private koiSeeded = false;
   private nextKoiAt = -Infinity;
   /** each hull's last distance from the listener (passing hulls), its last-seen generation, and the recent passes' times */
   private passD = new Map<string, number>();
@@ -617,19 +618,27 @@ export class Feeder {
     inputs.nextBeamAt = this.nextBeamSec ?? (Number.isFinite(this.beamAt) && this.beamAt > now ? this.beamAt : null);
     amb.set(inputs);
     this.last = inputs;
-    // The swim clock can restart. Seed silently and consume even suppressed rings so they never replay.
+    // The swim clock can restart. Seed silently on the first defined list (so an initially-empty list
+    // does not swallow the first new ring) and consume repeats, resets and suppressed rings without replay.
     const rings = life?.koiRipples;
-    if (!rings) this.lastKoiRippleT0 = null;
-    let newest: KoiRipple | undefined;
-    for (const ring of rings ?? []) {
-      if (Number.isFinite(ring.t0) && (!newest || ring.t0 > newest.t0)) newest = ring;
-    }
-    if (newest) {
-      const previous = this.lastKoiRippleT0;
-      this.lastKoiRippleT0 = newest.t0;
-      if (previous !== null && newest.t0 > previous && !reduced && amb.active !== false && now >= this.nextKoiAt) {
-        this.nextKoiAt = now + 6.5;
-        amb.triggerKoiRipple?.(L ? this.place(newest.x, newest.z, 120).pan : 0);
+    if (!rings) {
+      this.koiSeeded = false;
+      this.lastKoiRippleT0 = -Infinity;
+    } else {
+      let newest: KoiRipple | undefined;
+      for (const ring of rings) {
+        if (Number.isFinite(ring.t0) && (!newest || ring.t0 > newest.t0)) newest = ring;
+      }
+      if (!this.koiSeeded) {
+        this.koiSeeded = true;
+        this.lastKoiRippleT0 = newest ? newest.t0 : -Infinity;
+      } else if (newest) {
+        const previous = this.lastKoiRippleT0;
+        this.lastKoiRippleT0 = newest.t0;
+        if (newest.t0 > previous && !reduced && amb.active !== false && now >= this.nextKoiAt) {
+          this.nextKoiAt = now + 6.5;
+          amb.triggerKoiRipple?.(L ? this.place(newest.x, newest.z, 120).pan : 0);
+        }
       }
     }
     this.listen();
