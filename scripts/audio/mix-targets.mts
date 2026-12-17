@@ -272,9 +272,9 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   const diff = stem?.integratedDiff;
   target("music-ambience-integrated", "music − ambience +3 … +9 LU integrated", diff == null || !Number.isFinite(diff) ? null : r1(diff), diff != null && Number.isFinite(diff) && diff >= 3 && diff <= 9);
   const activeDiff = stemRow?.activeDiff ?? stem?.activeDiff ?? null;
-  target("music-ambience-active-lu", "≥ +4 LU", activeDiff == null ? null : r1(activeDiff), activeDiff != null && Number.isFinite(activeDiff) && activeDiff >= 4);
+  target("music-ambience-active-lu", "active Layer B ≥ +4 LU", activeDiff == null ? null : r1(activeDiff), activeDiff != null && Number.isFinite(activeDiff) && activeDiff >= 4);
   const activeShare = stem?.activeShare ?? null;
-  target("music-ambience-active-share", "≥ 70 %", activeShare == null ? null : r3(activeShare), activeShare != null && Number.isFinite(activeShare) && activeShare >= 0.7);
+  target("music-ambience-active-share", "≥ 70 % of active Layer B windows ≥ ambience + 3 LU", activeShare == null ? null : r3(activeShare), activeShare != null && Number.isFinite(activeShare) && activeShare >= 0.7);
   const musicRow = scenes["music-alone"] ?? scenes["music-on"];
   const mFlat = musicRow?.flatness;
   target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && Number.isFinite(mFlat) && mFlat <= 0.22);

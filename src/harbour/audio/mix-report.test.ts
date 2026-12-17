@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, loudnessRange, meter, meterFull, octaveBands,
-  monoFoldLoss, onsets, peaks, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
+  monoFoldLoss, onsets, peaks, phraseSpans, segments, sirenScan, stemSnr, stereo as stereoImage, windows, type StereoImage,
 } from "../../../scripts/audio/loudness.mjs";
 import { SCENES } from "../../../scripts/audio/mix-scenes";
 import { STAGE_REQUIRED_SCENES, mixTargets, type MixRow, type MixStage } from "../../../scripts/audio/mix-targets.mjs";
@@ -391,6 +391,36 @@ describe("offline mix gate: v3 extended meters", () => {
     const opposite = stemSnr(ambience, music, SR);
     expect(opposite.integratedDiff).toBeCloseTo(-7, 1);
     expect(opposite.activeShare).toBe(0);
+    expect(snr.activeDiff).toBeCloseTo(7, 1);
+  });
+
+  it("phraseSpans merges foreground notes (≥ 0.8 s each) across ≤ 1 s gaps into Layer B phrases", () => {
+    expect(phraseSpans([])).toEqual([]);
+    expect(phraseSpans([{ t: 5, dur: 0.2 }, { t: 1, dur: 2 }, { t: 3.5, dur: 1 }, { t: 9, dur: 1 }]))
+      .toEqual([[1, 5.8], [9, 10]]);
+  });
+
+  it("stemSnr with Layer B spans judges the melody while it sings, never the quiet air of ma", () => {
+    // 6 s of melody (−23) then 14 s of ma holding a −46 dBFS-peak pad, over a steady −36 ambience
+    const ambience = stereo(tones([[-36, 20]], 300));
+    const pad = stereo(tones([[-23, 6], [-46, 14]]));
+    const spans = [[0, 6]] as const;
+    // unmasked, the quiet ma windows count as "active music" and sink the share: the Goodhart trap
+    const loose = stemSnr(pad, ambience, SR);
+    expect(loose.activeShare).toBeLessThan(0.7);
+    const masked = stemSnr(pad, ambience, SR, spans);
+    expect(masked.activeShare).toBeGreaterThanOrEqual(0.7);
+    expect(masked.activeDiff).toBeGreaterThanOrEqual(4);
+    // the 3-arg call keeps its old meaning (integratedDiff is unchanged by spans)
+    expect(masked.integratedDiff).toBeCloseTo(loose.integratedDiff, 9);
+    // a melody buried under the ambience still fails, masked or not
+    const buried = stereo(tones([[-40, 6], [-46, 14]]));
+    const b = stemSnr(buried, ambience, SR, spans);
+    expect(b.activeShare).toBeLessThan(0.7);
+    expect(b.activeDiff).toBeLessThan(4);
+    // no Layer B phrase at all: nothing active, nothing passes
+    expect(stemSnr(pad, ambience, SR, []).activeShare).toBe(0);
+    expect(stemSnr(pad, ambience, SR, []).activeDiff).toBeNull();
   });
 
   it("monoFoldLoss folds to dual mono [m, m], never single-channel [m], so dual mono loses ~0 LU", () => {

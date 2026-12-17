@@ -180,7 +180,7 @@ export function bakedBank<O>(
 // ---------------------------------------------------------------------------------------------------------
 
 /** One-line loudness trim (linear, after the velocity law). */
-export const WOOD_MARIMBA_GAIN_SCALE = 0.32;
+export const WOOD_MARIMBA_GAIN_SCALE = 0.5072;
 export const WOOD_MARIMBA_MODES: readonly { readonly r: number; readonly g: number }[] = [{ r: 1, g: 1 }, { r: 3.99, g: 0.28 }, { r: 9.87, g: 0.06 }];
 /** D4 A4 D5 A5: exact 3-limit roots. */
 export const WOOD_MARIMBA_ROOTS: readonly number[] = [2, 3, 4, 6].map((k) => SILK_D3_HZ * k);

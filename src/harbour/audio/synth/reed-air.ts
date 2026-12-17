@@ -1,13 +1,18 @@
 /**
  * Reed air (Phase 2A-B): a live five-pipe *shō*-inspired harmonic pad. 0 bytes PCM, 0 ms startup.
  *
- * - Each pipe is one oscillator on a free-reed PeriodicWave (harmonics k = 1..8 at 1/k, even ones × 0.8, a
- *   1.4 kHz Butterworth lowpass folded into the coefficients): velvety, not an organ.
+ * - Each pipe is one oscillator on a sine-forward soft-pipe PeriodicWave (REED_SOFT_WEIGHTS: the 2nd harmonic
+ *   −13 dB, the 3rd −24 dB, the rest a whisper, an 850 Hz Butterworth lowpass folded into the coefficients):
+ *   a silky halo, never a buzzing harmonium.
+ * - Each pipe's weight tilts down above 200 Hz (REED_PIPE_WEIGHT × min(1, (200 / f)^0.7)), so upper colour
+ *   pipes (G4, B4, C5) nest beneath D3–A3 instead of poking out as one static tone.
  * - Five slots, panned [−0.22, −0.11, 0, +0.11, +0.22]; a pipe under 250 Hz sits at 0.
- * - Each slot breathes on its own coprime period [23.7, 29.3, 37.1, 43.9, 53.1] s (±BREATH_DEPTH), written as
- *   ramps by `update(now, horizon)`: no LFO nodes.
- * - pipeSum → HPF 110 Hz (BW) → melodyPocket (peaking 700 Hz, Q 1, 0 / −4 dB) → seatLp (1100–1600 Hz by
- *   darkness) → masterGain → destination.
+ * - Each slot breathes on its own coprime period [23.7, 29.3, 37.1, 43.9, 53.1] s (±BREATH_DEPTH ≈ ±4 dB),
+ *   written as ramps by `update(now, horizon)`: no LFO nodes.
+ * - pipeSum → HPF 110 Hz (BW) → melodyPocket (peaking 520 Hz, Q 0.7, 0 / −6 dB) → seatLp (600–920 Hz by
+ *   darkness) → melodyDuck (0 / −3.5 dB broadband) → masterGain → destination. While a melody sings the air
+ *   steps back (τ 0.45 s) and returns slowly (τ 1.8 s).
+ * - REED_AIR_GAIN_SCALE keeps the air an atmospheric whisper, well under the melody it surrounds.
  *
  * `setTarget`: shared frequencies hold without re-attacking; moving pipes crossfade over `transitionSec`
  * (default 3 s), staggered 0.6–1.0 s apart; `active: false` releases the master to 0.0001 and then 0 over 3.5 s
@@ -27,17 +32,27 @@ import { clamp01 } from "./kit";
 import { SILK_D3_HZ, contextCache, holdParam, retarget } from "./silk-pluck";
 
 /** One-line loudness trim for Phase 2A-C: masterGain = target.gain × this. */
-export const REED_AIR_GAIN_SCALE = 0.215;
+export const REED_AIR_GAIN_SCALE = 0.068;
 export const REED_PIPE_PANS: readonly number[] = [-0.22, -0.11, 0, 0.11, 0.22];
 export const REED_BREATH_PERIODS: readonly number[] = [23.7, 29.3, 37.1, 43.9, 53.1];
-export const REED_BREATH_DEPTH = 0.16;
+export const REED_BREATH_DEPTH = 0.42;
 export const REED_PIPE_WEIGHT = 0.45;
+/** Above this pitch each pipe's weight tilts down as (REED_TILT_HZ / f)^REED_TILT_EXP. */
+export const REED_TILT_HZ = 200;
+export const REED_TILT_EXP = 0.7;
 export const REED_HPF_HZ = 110;
-export const REED_POCKET_HZ = 700;
-export const REED_POCKET_Q = 1;
-export const REED_POCKET_DUCK_DB = -4;
-export const REED_SEAT_BRIGHT_HZ = 1600;
-export const REED_SEAT_DARK_HZ = 1100;
+export const REED_POCKET_HZ = 520;
+export const REED_POCKET_Q = 0.7;
+export const REED_POCKET_DUCK_DB = -6;
+/** Broadband step-back while a melody phrase sings (dB), and its down / up time constants (s). */
+export const REED_MELODY_DUCK_DB = -3.5;
+export const REED_DUCK_DOWN_TAU = 0.45;
+export const REED_DUCK_UP_TAU = 1.8;
+export const REED_SEAT_BRIGHT_HZ = 920;
+export const REED_SEAT_DARK_HZ = 600;
+/** Soft-pipe harmonic weights (k = 1..8) before the lowpass: sine-forward, steep roll-off. */
+export const REED_SOFT_WEIGHTS: readonly number[] = [1, 0.22, 0.065, 0.018, 0.005, 0.0015, 0, 0];
+export const REED_WAVE_LP_HZ = 850;
 export const REED_RELEASE_SEC = 3.5;
 export const REED_WAKE_DELAY_SEC = 0.25;
 export const REED_BLOOM_SEC = 2;
@@ -48,15 +63,19 @@ const BREATH_STEP_SEC = 1;
 const MAX_HORIZON_SEC = 30;
 const SAME_CENTS = 1;
 
-/** Pure: free-reed harmonic amplitudes at fundamental `f0` (index k − 1 = harmonic k). */
+/** Pure: soft-pipe harmonic amplitudes at fundamental `f0` (index k − 1 = harmonic k). */
 export function reedHarmonics(f0: number): Float32Array {
   const a = new Float32Array(8);
   for (let k = 1; k <= 8; k++) {
-    const lp = 1 / Math.sqrt(1 + Math.pow((k * f0) / 1400, 4));
-    a[k - 1] = 0.5 * (1 / k) * (k % 2 === 0 ? 0.8 : 1) * lp;
+    const lp = 1 / Math.sqrt(1 + Math.pow((k * f0) / REED_WAVE_LP_HZ, 4));
+    a[k - 1] = 0.5 * REED_SOFT_WEIGHTS[k - 1] * lp;
   }
   return a;
 }
+
+/** Pure: a pipe's amplitude at `f` Hz: REED_PIPE_WEIGHT, tilted down above REED_TILT_HZ. */
+export const reedPipeWeight = (f: number): number =>
+  REED_PIPE_WEIGHT * Math.min(1, Math.pow(REED_TILT_HZ / f, REED_TILT_EXP));
 
 const WAVES = new WeakMap<BaseAudioContext, Map<number, PeriodicWave>>();
 const waveKey = (f: number): number => Math.round(48 * Math.log2(f / 440));
@@ -85,7 +104,7 @@ export interface ReedAirTarget {
   readonly freqsHz: readonly number[];
   /** Linear level 0..1 (× REED_AIR_GAIN_SCALE). */
   readonly gain: number;
-  /** 0 bright (seat 1600 Hz) .. 1 dark (1100 Hz). */
+  /** 0 bright (seat 920 Hz) .. 1 dark (600 Hz). */
   readonly darkness: number;
   readonly transitionSec?: number;
 }
@@ -138,9 +157,11 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
   const hpf = createHighpass(ac, REED_HPF_HZ, BUTTERWORTH_Q_DB);
   const pocket = createPeaking(ac, REED_POCKET_HZ, REED_POCKET_Q, 0);
   const seat = createLowpass(ac, REED_SEAT_BRIGHT_HZ, BUTTERWORTH_Q_DB);
+  const duck = ac.createGain();
+  duck.gain.value = 1;
   const master = ac.createGain();
   master.gain.value = 0;
-  sum.connect(hpf).connect(pocket).connect(seat).connect(master).connect(destination);
+  sum.connect(hpf).connect(pocket).connect(seat).connect(duck).connect(master).connect(destination);
   const slots: Slot[] = REED_PIPE_PANS.map((p, index) => {
     const breath = ac.createGain(), pan = ac.createStereoPanner();
     breath.gain.value = 1;
@@ -158,12 +179,13 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     const osc = ac.createOscillator(), amp = ac.createGain();
     osc.setPeriodicWave(reedWave(ac, f));
     osc.frequency.value = f;
-    if (fadeSec > 0) { amp.gain.setValueAtTime(0, at); amp.gain.linearRampToValueAtTime(REED_PIPE_WEIGHT, at + fadeSec); }
-    else amp.gain.setValueAtTime(REED_PIPE_WEIGHT, at);
+    const w = reedPipeWeight(f);
+    if (fadeSec > 0) { amp.gain.setValueAtTime(0, at); amp.gain.linearRampToValueAtTime(w, at + fadeSec); }
+    else amp.gain.setValueAtTime(w, at);
     osc.connect(amp).connect(slot.breath);
     const pipe: Pipe = {
       osc, amp, freq: f, start: at, detune: 0,
-      ampRamp: fadeSec > 0 ? { t0: at, t1: at + fadeSec, v0: 0, v1: REED_PIPE_WEIGHT } : { t0: at, t1: at, v0: REED_PIPE_WEIGHT, v1: REED_PIPE_WEIGHT },
+      ampRamp: fadeSec > 0 ? { t0: at, t1: at + fadeSec, v0: 0, v1: w } : { t0: at, t1: at, v0: w, v1: w },
     };
     osc.onended = () => { try { osc.disconnect(); } catch { /* gone */ } try { amp.disconnect(); } catch { /* gone */ } retiring.delete(pipe); };
     osc.start(at);
@@ -314,7 +336,9 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       if (disposed) return;
       melody = active;
       const t = Math.max(at, ac.currentTime);
-      retarget(pocket.gain, active ? REED_POCKET_DUCK_DB : 0, t, active ? 0.8 : 1.8);
+      const tau = active ? REED_DUCK_DOWN_TAU : REED_DUCK_UP_TAU;
+      retarget(pocket.gain, active ? REED_POCKET_DUCK_DB : 0, t, tau);
+      retarget(duck.gain, active ? 10 ** (REED_MELODY_DUCK_DB / 20) : 1, t, tau);
     },
     setKentoDetuneCents(cents, at) {
       if (disposed) return;
@@ -352,7 +376,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
         try { p.amp.disconnect(); } catch { /* gone */ }
       }
       retiring.clear();
-      for (const n of [sum, hpf, pocket, seat, master, ...slots.flatMap((s) => [s.breath, s.pan])]) { try { n.disconnect(); } catch { /* gone */ } }
+      for (const n of [sum, hpf, pocket, seat, duck, master, ...slots.flatMap((s) => [s.breath, s.pan])]) { try { n.disconnect(); } catch { /* gone */ } }
       awake = false;
     },
     pipes: () => slots.filter((s) => s.pipe).map((s) => ({ slot: s.index, freqHz: (s.pipe as Pipe).freq, detuneCents: (s.pipe as Pipe).detune })),

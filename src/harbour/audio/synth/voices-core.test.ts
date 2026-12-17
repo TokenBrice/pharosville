@@ -5,8 +5,9 @@ import { BAREN_SEC, SHARED_PINK_RATE, SHARED_PINK_SEC, bakeSharedPink, barenEnve
 import { FELT_TINE_GAIN_SCALE, feltTineHpfHz, feltTineIndex, feltTineSeatHz, triggerFeltTine } from "./felt-tine";
 import { SLICE } from "./kit";
 import {
-  REED_AIR_GAIN_SCALE, REED_BREATH_PERIODS, REED_PIPE_PANS, REED_PIPE_WEIGHT, REED_POCKET_DUCK_DB, createReedAir, holdRamp, pitchClassFromD,
-  rampAt, reedHarmonics, reedSeatHz,
+  REED_AIR_GAIN_SCALE, REED_BREATH_DEPTH, REED_BREATH_PERIODS, REED_MELODY_DUCK_DB, REED_PIPE_PANS, REED_PIPE_WEIGHT, REED_POCKET_DUCK_DB,
+  REED_POCKET_HZ, REED_POCKET_Q, REED_SOFT_WEIGHTS, REED_WAVE_LP_HZ, createReedAir, holdRamp, pitchClassFromD, rampAt, reedHarmonics,
+  reedPipeWeight, reedSeatHz,
 } from "./reed-air";
 import {
   SILK_BAKE_MAX_SEC, SILK_D3_HZ, SILK_PCM_BUDGET_BYTES, SILK_PLUCK_GAIN_SCALE, SILK_ROOTS, allpassPhaseDelay, bakeSilkRootNow,
@@ -551,17 +552,39 @@ describe("reed air — the five-pipe shō pad", () => {
   const target = (freqsHz: number[], active = true, gain = 1) => ({ active, freqsHz, gain, darkness: 0.5 });
   const masterOf = (ctx: FakeContext) => ofKind(ctx, FakeGain).find((g) => g.out.has(ctx.destination)) as FakeGain;
 
-  it("builds the velvet free-reed wave and keeps 3–5 kHz ≥ 18 dB down", () => {
-    for (const f of LATTICE) expect(harmonicHighOverWarmDb(f, reedHarmonics(f), lpGain(reedSeatHz(0)))).toBeLessThanOrEqual(-18);
+  it("builds a sine-forward soft-pipe wave (no buzzing 1/k series) and keeps 3–5 kHz ≥ 30 dB down", () => {
+    for (const f of LATTICE) expect(harmonicHighOverWarmDb(f, reedHarmonics(f), lpGain(reedSeatHz(0)))).toBeLessThanOrEqual(-30);
+    const lp = (f: number) => 1 / Math.sqrt(1 + (f / REED_WAVE_LP_HZ) ** 4);
     const h = reedHarmonics(150);
-    expect(h[1] / h[0]).toBeCloseTo(0.4 * (1 / Math.sqrt(1 + (300 / 1400) ** 4)) / (1 / Math.sqrt(1 + (150 / 1400) ** 4)), 6);
+    expect(h[1] / h[0]).toBeCloseTo(REED_SOFT_WEIGHTS[1] * lp(300) / lp(150), 6);
+    // the 2nd harmonic ≥ 13 dB and the 3rd ≥ 24 dB under the fundamental at every pipe pitch
+    for (const f of LATTICE) {
+      const r = reedHarmonics(f);
+      expect(20 * Math.log10(r[1] / r[0])).toBeLessThanOrEqual(-13);
+      expect(20 * Math.log10(r[2] / r[0])).toBeLessThanOrEqual(-24);
+    }
     expect(REED_BREATH_PERIODS).toEqual([23.7, 29.3, 37.1, 43.9, 53.1]);
+  });
+
+  it("tilts upper pipes down so a high colour pipe nests under the D3–A3 floor", () => {
+    expect(reedPipeWeight(D3)).toBe(REED_PIPE_WEIGHT);
+    expect(reedPipeWeight(G4)).toBeLessThan(reedPipeWeight(A3));
+    expect(reedPipeWeight(A3)).toBeLessThanOrEqual(reedPipeWeight(D3));
+    expect(20 * Math.log10(reedPipeWeight(G4) / reedPipeWeight(D3))).toBeLessThanOrEqual(-3.5);
+    expect(reedPipeWeight(B4)).toBeLessThan(reedPipeWeight(G4));
+    const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    reed.setTarget(target([D3, A3, G4]), 0);
+    const amp = (f: number) => ([...(ctx.oscs().find((o) => o.frequency.value === f) as FakeOsc).out][0] as FakeGain).gain.at(1);
+    expect(amp(G4)).toBeLessThan(amp(D3));
+    expect(amp(G4)).toBeCloseTo(reedPipeWeight(G4), 9);
+    reed.dispose();
   });
 
   it("wakes with a 2 s bloom after 0.25 s, pans pipes (low ones centred), chain HPF → pocket → seat → master", () => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     const [hpf, pocket, seat] = ofKind(ctx, FakeBiquad);
-    expect([hpf.type, hpf.frequency.value, pocket.type, pocket.frequency.value, pocket.Q.value, seat.type]).toEqual(["highpass", 110, "peaking", 700, 1, "lowpass"]);
+    expect([hpf.type, hpf.frequency.value, pocket.type, pocket.frequency.value, pocket.Q.value, seat.type]).toEqual(["highpass", 110, "peaking", REED_POCKET_HZ, REED_POCKET_Q, "lowpass"]);
+    expect(seat.out.has(masterOf(ctx))).toBe(false);                     // seat → melodyDuck → master
     reed.setTarget(target([D3, A3, D4, E4, B4]), 1);
     expect(reed.awake).toBe(true);
     expect(ctx.oscs()).toHaveLength(5);
@@ -578,8 +601,9 @@ describe("reed air — the five-pipe shō pad", () => {
     const breath = ofKind(ctx, FakeGain).filter((g) => [...g.out].some((o) => o instanceof FakePanner));
     expect(breath).toHaveLength(5);
     const vals = breath[0].gain.events.map((e) => (e as { value: number }).value);
-    expect(Math.max(...vals)).toBeLessThanOrEqual(1.16 + 1e-9);
-    expect(Math.min(...vals)).toBeGreaterThanOrEqual(0.84 - 1e-9);
+    expect(Math.max(...vals)).toBeLessThanOrEqual(1 + REED_BREATH_DEPTH + 1e-9);
+    expect(Math.min(...vals)).toBeGreaterThanOrEqual(1 - REED_BREATH_DEPTH - 1e-9);
+    expect(Math.max(...vals) - Math.min(...vals)).toBeGreaterThan(0.3);  // the pipes swell and recede, never flat
     reed.dispose();
   });
 
@@ -621,17 +645,26 @@ describe("reed air — the five-pipe shō pad", () => {
     reed.dispose();
   });
 
-  it("ducks the melody pocket to −4 dB with setMelodyActive(true), and back to 0 dB", () => {
+  it("steps back under a melody: pocket −6 dB and a broadband duck (τ 0.45 s down, 1.8 s up), then returns", () => {
     const ctx = new FakeContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
     const pocket = ofKind(ctx, FakeBiquad)[1];
+    const master = masterOf(ctx);
+    const duck = ofKind(ctx, FakeGain).find((g) => g.out.has(master)) as FakeGain;
+    expect(duck).toBeDefined();
+    const ducked = 10 ** (REED_MELODY_DUCK_DB / 20);
+    expect(REED_MELODY_DUCK_DB).toBeLessThanOrEqual(-3.5);
     reed.setMelodyActive(true, 1);
     expect(reed.melodyActive).toBe(true);
-    expect(pocket.gain.at(1.8)).toBeCloseTo(REED_POCKET_DUCK_DB * (1 - Math.exp(-1)), 3);
-    expect(pocket.gain.at(10)).toBeCloseTo(-4, 3);
+    expect(pocket.gain.at(1.45)).toBeCloseTo(REED_POCKET_DUCK_DB * (1 - Math.exp(-1)), 3);
+    expect(pocket.gain.at(10)).toBeCloseTo(REED_POCKET_DUCK_DB, 3);
+    expect(duck.gain.at(1.45)).toBeCloseTo(1 + (ducked - 1) * (1 - Math.exp(-1)), 3);
+    expect(duck.gain.at(10)).toBeCloseTo(ducked, 3);                     // the whole air is quieter while a melody sings
     ctx.currentTime = 10;
     reed.setMelodyActive(false, 10);
-    expect(pocket.gain.at(11.8)).toBeCloseTo(-4 * Math.exp(-1), 2);
+    expect(pocket.gain.at(11.8)).toBeCloseTo(REED_POCKET_DUCK_DB * Math.exp(-1), 2);
+    expect(duck.gain.at(11.8)).toBeCloseTo(1 + (ducked - 1) * Math.exp(-1), 3);
     expect(pocket.gain.at(30)).toBeCloseTo(0, 3);
+    expect(duck.gain.at(30)).toBeCloseTo(1, 3);
     reed.dispose();
   });
 
@@ -678,9 +711,10 @@ describe("reed air — the five-pipe shō pad", () => {
       }
       expect(fadeTo0).toHaveLength(1);
       const cut = fadeTo0[0] - 3;
-      const expected = REED_PIPE_WEIGHT * Math.min(1, Math.max(0, (cut - start) / 3));
+      const w = reedPipeWeight(o.frequency.value);
+      const expected = w * Math.min(1, Math.max(0, (cut - start) / 3));
       expect(amp.gain.at(cut)).toBeCloseTo(expected, 6);                // continuous at the cut
-      expect(amp.gain.at(cut - 0.1)).toBeCloseTo(REED_PIPE_WEIGHT * Math.max(0, (cut - 0.1 - start) / 3), 6);
+      expect(amp.gain.at(cut - 0.1)).toBeCloseTo(w * Math.max(0, (cut - 0.1 - start) / 3), 6);
       expect(amp.gain.at(cut + 1.5)).toBeCloseTo(expected / 2, 6);
     }
     reed.dispose();

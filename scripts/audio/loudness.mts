@@ -421,27 +421,64 @@ export function monoFoldLoss(channels: readonly ArrayLike<number>[], sr: number)
   return before - after;
 }
 
-export interface StemSnr { integratedDiff: number; activeShare: number }
+export interface StemSnr {
+  integratedDiff: number;
+  activeShare: number;
+  /** mean 3 s music − ambience over the active windows that have a finite ambience (null: none) */
+  activeDiff: number | null;
+}
+/** A [start, end] span in seconds (e.g. a Layer B foreground phrase). */
+export type Span = readonly [number, number];
 
 /**
- * Music stem against its ambience: integrated loudness difference (music − ambience, LU) and the
- * fraction of active music 3 s windows (music > −70 LUFS) where music is ≥ ambience + 3 LU.
+ * Layer B phrase spans from foreground notes: each note covers [t, t + max(dur, minDur)], and notes whose spans
+ * are at most `gap` s apart merge into one phrase (the breath between two notes of a phrase is not *ma*).
  */
-export function stemSnr(musicChannels: readonly ArrayLike<number>[], ambienceChannels: readonly ArrayLike<number>[], sr: number): StemSnr {
+export function phraseSpans(notes: ReadonlyArray<{ readonly t: number; readonly dur: number }>, gap = 1, minDur = 0.8): Array<[number, number]> {
+  const raw = notes
+    .filter((n) => Number.isFinite(n.t) && Number.isFinite(n.dur))
+    .map((n): [number, number] => [n.t, n.t + Math.max(n.dur, minDur)])
+    .sort((x, y) => x[0] - y[0]);
+  const out: Array<[number, number]> = [];
+  for (const s of raw) {
+    const last = out[out.length - 1];
+    if (last && s[0] <= last[1] + gap) last[1] = Math.max(last[1], s[1]);
+    else out.push([s[0], s[1]]);
+  }
+  return out;
+}
+
+/**
+ * Music stem against its ambience: integrated loudness difference (music − ambience, LU) and, over the active
+ * 3 s windows (music > −70 LUFS), the share where music is ≥ ambience + 3 LU and the mean difference.
+ * With `activeSpans` (Layer B phrase spans, s), a window is active only when its centre falls inside a span too:
+ * the gate then judges the melody while it sings, never the quiet air or decay tails of *ma*.
+ */
+export function stemSnr(
+  musicChannels: readonly ArrayLike<number>[], ambienceChannels: readonly ArrayLike<number>[], sr: number,
+  activeSpans?: readonly Span[],
+): StemSnr {
   const musicSeg = segments(musicChannels, sr), ambSeg = segments(ambienceChannels, sr);
   const mInt = integrated(windows(musicSeg, 4)), aInt = integrated(windows(ambSeg, 4));
   const integratedDiff = Number.isFinite(mInt) ? (Number.isFinite(aInt) ? mInt - aInt : Infinity) : (Number.isFinite(aInt) ? -Infinity : 0);
   const shortM = windows(musicSeg, 30).map(lufs), shortA = windows(ambSeg, 30).map(lufs);
   const count = Math.min(shortM.length, shortA.length);
-  let active = 0, over = 0;
+  // window k spans segments k … k + 29 (100 ms each): [0.1k, 0.1k + 3] s, centred at 0.1k + 1.5 s
+  const inSpan = (k: number): boolean => {
+    if (!activeSpans) return true;
+    const c = 0.1 * k + 1.5;
+    return activeSpans.some(([a, b]) => c >= a && c <= b);
+  };
+  let active = 0, over = 0, diffSum = 0, diffN = 0;
   for (let k = 0; k < count; k++) {
     const m = shortM[k];
-    if (!(m > -70)) continue;
+    if (!(m > -70) || !inSpan(k)) continue;
     active++;
     const a = shortA[k];
     if (!Number.isFinite(a) || m >= a + 3) over++;
+    if (Number.isFinite(a)) { diffSum += m - a; diffN++; }
   }
-  return { integratedDiff, activeShare: active > 0 ? over / active : 0 };
+  return { integratedDiff, activeShare: active > 0 ? over / active : 0, activeDiff: diffN > 0 ? diffSum / diffN : null };
 }
 
 export interface OnsetInfo { firstOnsetSec: number | null; arrivalCentroidHz: number | null }

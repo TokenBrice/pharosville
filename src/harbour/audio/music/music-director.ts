@@ -711,7 +711,7 @@ export class MusicDirector {
     const darkness = clamp01(look.darkness + input.night * 0.15 + input.rain * 0.15 + (unavailable ? 0.25 : 0));
     let gain = 0;
     if (seg) {
-      gain = look.gain * (seg.kind === "colour" ? 0.62 : 1) * (isSheltered(input) ? 0.85 : 1) * (unavailable ? 0.6 : 1);
+      gain = look.gain * (seg.kind === "colour" ? 0.35 : 1) * (isSheltered(input) ? 0.85 : 1) * (unavailable ? 0.6 : 1);
     }
     const active = seg !== null;
     const prev = this.lastAir;

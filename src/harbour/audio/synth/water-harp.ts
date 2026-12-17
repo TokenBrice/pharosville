@@ -17,7 +17,7 @@ import {
 } from "./wood-marimba";
 
 /** One-line loudness trim (linear, after the velocity law). */
-export const WATER_HARP_GAIN_SCALE = 0.22;
+export const WATER_HARP_GAIN_SCALE = 0.3487;
 export const WATER_HARP_PCM_BUDGET = 170_000;
 export const WATER_HARP_RATE = 16000;
 export const WATER_HARP_PAN = 0.3;

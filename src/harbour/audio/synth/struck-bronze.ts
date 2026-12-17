@@ -20,7 +20,7 @@ import {
 } from "./wood-marimba";
 
 /** One-line loudness trims (linear, after the velocity law). */
-export const STRUCK_BRONZE_GAIN_SCALE = 0.26;
+export const STRUCK_BRONZE_GAIN_SCALE = 0.4121;
 export const BONSHO_GAIN_SCALE = 0.42;
 export const STRUCK_BRONZE_PCM_BUDGET = 145_000;
 

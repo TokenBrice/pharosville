@@ -25,7 +25,7 @@ import { SEA_STATES } from "../../src/harbour/ocean/waves";
 import { showerEnvelope, targetsForLevel } from "../../src/harbour/weather/director";
 import { gust } from "../../src/harbour/weather/gust";
 // @ts-expect-error -- Vite/Node resolve the .mts source; this tsconfig does not enable allowImportingTsExtensions.
-import { cueOverFloor, energyAbove, inScaleShare, integrated, lufs, meterFull, monoFoldLoss, onsets, segments, sirenScan, spectrum, stemSnr, windows, type MeterFull, type OctaveBand } from "./loudness.mts";
+import { cueOverFloor, energyAbove, inScaleShare, integrated, meterFull, monoFoldLoss, onsets, phraseSpans, segments, sirenScan, spectrum, stemSnr, windows, type MeterFull, type OctaveBand } from "./loudness.mts";
 // @ts-expect-error -- same: direct .mts imports are resolved by Vite (and tsx in Node).
 import { V3_SNAPSHOTS, type SnapshotName, type V3Snapshot } from "./v3-snapshots.mts";
 
@@ -231,6 +231,8 @@ export interface Rendered extends RitualHandleCounts {
   phrases: number[];
   /** every note handed to a voice (note telemetry) */
   notesCount: number;
+  /** Layer B foreground phrase spans [start, end] s (foreground notes merged across ≤ 1 s gaps) */
+  layerB: Array<[number, number]>;
   /** when each foghorn blast began (the stale cue) */
   horns: number[];
   /** non-null ritual handle admissions captured on the rendered scene row */
@@ -246,7 +248,7 @@ const STEM_CHANNELS = Object.fromEntries(
 interface RenderRecord { stems: Record<StemName, StereoPair>; info: Rendered }
 const renders = new Map<string, RenderRecord>();
 
-type MuteResolver = (amb: Ambience) => AudioNode | AudioNode[] | undefined;
+type MuteResolver = (amb: Ambience, music: Music | null) => AudioNode | AudioNode[] | undefined;
 interface AmbienceInternals {
   ambGate: AudioNode; ambIn: AudioNode; bedTrim: AudioNode; cueGate: AudioNode; musicGate: AudioNode;
   beds: { g: Record<string, AudioNode> } | null;
@@ -280,6 +282,8 @@ const MUTE_RESOLVERS: Record<string, MuteResolver> = {
   taki: bedVoice("taki"),
   coveBreath: bedVoice("coveBreath"),
   burnBreath: bedVoice("burnBreath"),
+  // the music's reed-air pad (a tuning diagnostic: render with and without it to isolate the air)
+  reedAir: (_a, m) => (m as unknown as { reed: { output: AudioNode } | null } | null)?.reed?.output,
 };
 export const SUPPORTED_MUTE_TARGETS: readonly string[] = Object.keys(MUTE_RESOLVERS);
 
@@ -308,13 +312,14 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   dest.channelCountMode = "explicit";
   dest.channelInterpretation = "discrete";
   const out: Rendered = {
-    sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, horns: [],
+    sr: SR, length: ac.length, limiterMode: "native", log: [], breaths: [], strikes: [], phrases: [], notesCount: 0, layerB: [], horns: [],
     oneThirdCount: 0, lampNoteCount: 0,
   };
   const jobs = new Map<number, Array<() => void>>();
   let amb: Ambience | null = null;
   let probe: ReturnType<typeof wireStemProbe> | null = null;
   let music: Music | null = null;
+  const foreground: Array<{ t: number; dur: number }> = [];
   let hookFailed = false;
   let hookError: unknown = null;
   const fail = (error: unknown) => {
@@ -348,7 +353,10 @@ export async function render(name: string, mute: readonly string[] = []): Promis
           a.setPhraseActive(active, t);
           if (active && t < S.seconds) out.phrases.push(t);
         },
-        onNote: () => { out.notesCount += 1; },
+        onNote: (n) => {
+          out.notesCount += 1;
+          if (n.isForeground) foreground.push({ t: n.t, dur: n.dur });
+        },
       });
     }
     // the controller's feed, four times a second (the music hears the light and the weather)
@@ -388,13 +396,14 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     await a.noiseReady;
     // apply the --mute diagnostic after the beds exist, before the offline clock starts
     for (const target of mute) {
-      const resolved = MUTE_RESOLVERS[target]!(a);
+      const resolved = MUTE_RESOLVERS[target]!(a, music);
       const nodes = Array.isArray(resolved) ? resolved : resolved ? [resolved] : [];
       if (!nodes.length) throw new Error(`--mute target "${target}" is not available in scene ${name}`);
       for (const node of nodes) node.disconnect();
     }
     const buf = await ac.startRendering();
     if (hookFailed) throw hookError;
+    out.layerB = phraseSpans(foreground);
     // read the limiter mode AFTER rendering so a mid-render onprocessorerror fallback to "native" is caught
     out.limiterMode = a.limiterMode;
     const stems = Object.fromEntries(
@@ -454,20 +463,6 @@ const fin = (x: number | null | undefined): number | null => (x != null && Numbe
 
 function stemLufs(pair: StereoPair): number | null {
   return fin(integrated(windows(segments(pair, SR), 4)));
-}
-
-/** Mean 3 s music − ambience loudness difference over windows where the music is audibly active. */
-function activeStemDiff(musicPair: StereoPair, ambiencePair: StereoPair): number | null {
-  const shortM = windows(segments(musicPair, SR), 30).map(lufs);
-  const shortA = windows(segments(ambiencePair, SR), 30).map(lufs);
-  const count = Math.min(shortM.length, shortA.length);
-  let sum = 0, n = 0;
-  for (let k = 0; k < count; k++) {
-    if (!(shortM[k] > -70) || !Number.isFinite(shortA[k])) continue;
-    sum += shortM[k] - shortA[k];
-    n++;
-  }
-  return n > 0 ? sum / n : null;
 }
 
 /** Ambience-stem band shares: 350–900 Hz pocket fraction (0..1) and 2.5–4.5 kHz fatigue share (dB re total). */
@@ -553,10 +548,11 @@ export function meterScene(name: string): SceneMetrics {
   const integratedMaster = fin(m.integrated), laptop = fin(m.laptop);
   const foldLoss = fin(monoFoldLoss(channels, SR));
   const stems = Object.fromEntries(STEM_ORDER.map((stem) => [stem, stemLufs(rec.stems[stem])])) as Record<StemName, number | null>;
-  const snr = stems.music != null ? stemSnr(rec.stems.music, rec.stems.ambience, SR) : null;
+  // active = while a Layer B phrase sings (not the quiet air or decay tails of ma)
+  const snr = stems.music != null ? stemSnr(rec.stems.music, rec.stems.ambience, SR, rec.info.layerB) : null;
   const stemSnrMetrics = snr ? {
     integratedDiff: fin(snr.integratedDiff),
-    activeDiff: fin(activeStemDiff(rec.stems.music, rec.stems.ambience)),
+    activeDiff: fin(snr.activeDiff),
     activeShare: fin(snr.activeShare),
   } : null;
   const { pocketShare, fatigueShareDb } = ambienceShares(rec.stems.ambience);

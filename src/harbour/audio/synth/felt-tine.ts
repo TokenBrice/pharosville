@@ -22,7 +22,7 @@ import { clamp01 } from "./kit";
 import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
 
 /** One-line loudness trim for Phase 2A-C (linear, after the velocity law). */
-export const FELT_TINE_GAIN_SCALE = 0.256;
+export const FELT_TINE_GAIN_SCALE = 0.4057;
 export const FELT_TINE_PAN_MIN = 0.2;
 export const FELT_TINE_PAN_MAX = 0.35;
 export const FELT_TINE_MAX_SEC = 6;
