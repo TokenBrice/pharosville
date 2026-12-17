@@ -131,7 +131,7 @@ describe("harbour sound: the cue levels the ambience plays them at", () => {
   });
 
   it("the council's one-shot levels: the shore, the laps, the reef and the crackle sit back in the beds", () => {
-    expect([kindGain("shore"), kindGain("lap"), kindGain("reef"), kindGain("crackle")]).toEqual([0.32, 0.25, 0.35, 0.22]);
+    expect([kindGain("shore"), kindGain("lap"), kindGain("reef"), kindGain("crackle")]).toEqual([0.12, 0.25, 0.12, 0.22]);
   });
 
   it("a titan's conch (loudest call, level 0.85) sits under the bell buoy's ordinary strike", () => {

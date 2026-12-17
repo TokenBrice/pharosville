@@ -551,6 +551,7 @@ export class Ambience {
     // the bank gets what the Air (at this context's rate), the noise pool, the droplets and the music leave
     this.bank = new ClipBank(ac, bankSeed, {
       budgetBytes: clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: graph.bytes, noiseBytes: NOISE_POOL_BYTES, dropletBytes: DROPLET_BYTES }),
+      ledger: this.engine,
     });
 
     const gain = (v: number) => { const g = ac.createGain(); g.gain.value = v; return g; };
@@ -594,7 +595,7 @@ export class Ambience {
   /** Scheduling (not disposed, not paused): cues received now can sound. */
   get active(): boolean { return !this.disposed && !this.paused; }
   get bytes(): number {
-    return this.engine.bytes + this.bank.bytes + (this.beds ? DROPLET_BYTES : 0);
+    return this.engine.bytes + (this.beds ? DROPLET_BYTES : 0);
   }
 
   /** A music phrase is (or stops) sounding: the ambience's 561 Hz pocket deepens under it. Idempotent. */

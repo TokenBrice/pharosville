@@ -556,7 +556,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
       expect(ctl.snapshot).toMatchObject({ status: "starting", musicLoading: true });
       await vi.dynamicImportSettled();
       expect(Music).toHaveBeenCalledOnce();
-      expect(music.musicOut.disconnect).toHaveBeenCalledBefore(Music);
+      expect(music.musicOut.disconnect.mock.invocationCallOrder[0]).toBeLessThan(Music.mock.invocationCallOrder[0]!);
       expect(ctl.snapshot.status).toBe("playing");
       expect(ctl.snapshot.musicLoading).toBeFalsy();
       await vi.advanceTimersByTimeAsync(900);

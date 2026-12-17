@@ -218,6 +218,7 @@ class Controller implements SoundController {
   private retiringMusic: Music | null = null;
   private generation = 0;
   private musicLoading = false;
+  private musicImport: Promise<typeof import("./music")> | null = null;
   private musicFailed = false;
   private nowSounding = "";
   private ac: AudioContext | null = null;
@@ -422,10 +423,12 @@ class Controller implements SoundController {
     if (this.music || this.musicLoading || this.musicFailed) return;
     const generation = this.generation;
     this.musicLoading = true;
-    void Promise.allSettled([graph, import("./music")]).then(([, score]) => {
+    const scoreMod = (this.musicImport ??= import("./music").finally(() => { this.musicImport = null; }));
+    const loadScore = graph
+      ? Promise.allSettled([graph, scoreMod]).then(([, s]) => (s.status === "fulfilled" ? s.value : Promise.reject(s.reason)))
+      : scoreMod;
+    void loadScore.then(({ Music, daySeed }) => {
       if (generation !== this.generation) return;
-      if (score.status === "rejected") throw score.reason;
-      const { Music, daySeed } = score.value;
       this.musicLoading = false;
       const currentAmb = this.amb, currentAc = this.ac;
       if (this.disposed || this.stopped || !hasMusic(this.mode) || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
