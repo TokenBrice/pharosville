@@ -164,7 +164,13 @@ export function stylisedDepth(coastDist: number, x: number, z: number, enclosure
   const e = Math.max(-1, Math.min(1, enclosure));
   // the 1.06 gain keeps the mean shelf (over the v3 bake) where the radial profile had it
   const reach = DEPTH_REACH_M * 1.06 * Math.exp(1.3 * (n - 0.5)) * (1 + 0.45 * e);
-  return DEPTH_SHELF_M + DEPTH_DROP_M * (1 - Math.exp(-coastDist / reach));
+  const raw = DEPTH_SHELF_M + DEPTH_DROP_M * (1 - Math.exp(-coastDist / reach));
+  // Every shader consumer (WB_SHORE_REACH_M.depth = 22 m, clarity = 21 m) saturates by 22 m;
+  // taper smoothly from 24 m to the open-water floor by 32 m so deep ocean compresses cleanly in NSD1 Brotli.
+  if (raw <= 24) return raw;
+  const t = Math.min(1, (raw - 24) / 8);
+  const s = t * t * (3 - 2 * t);
+  return 24 + (DEPTH_SHELF_M + DEPTH_DROP_M - 24) * s;
 }
 
 /** Gaussian-blur radius (m) of the land fraction that measures a shore's enclosure. */
