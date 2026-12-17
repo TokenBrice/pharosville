@@ -109,7 +109,7 @@ export function Postcard() {
 
   if (phase === "closed") return null;
   // "Pull a Print": the museum woodblock plate (postcard.ts). The dialog keeps its accessible name, Postcard (P).
-  return <dialog ref={dialog} className="hb-postcard hb-paper" aria-label="Postcard"
+  return <dialog ref={dialog} className="hb-postcard hb-paper hb-neat" aria-label="Postcard"
     onCancel={(e) => { e.preventDefault(); close(); }} onClose={() => { if (open.current) close(); }}>
     <h2 className="hb-postcard-title">Pull a Print</h2>
     {phase === "creating" && !card && <p role="status">Pulling a print…</p>}

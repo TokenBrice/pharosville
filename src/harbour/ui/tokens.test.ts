@@ -66,6 +66,17 @@ describe("Pilot's Chart tokens", () => {
     }
   });
 
+  it("tests the dusk paper as well as the night bridge: light grounds, the scarlet deepened inside One Scarlet (P3-07)", () => {
+    expect(paletteBlocks.map((p) => p.name).sort()).toEqual(["dusk", "night"]);
+    const dusk = paletteBlocks.find((p) => p.name === "dusk")!;
+    expect(dusk.own.get("--down")).toBe("#982f23");
+    expect(isAlarmScarlet("#982f23")).toBe(true);
+    // no dusk ground darker than #e2d3b7 (W3 B3/B4): the evening is carried by the paper's warmth, not its darkness
+    const Y = (v: string) => channels(v).map((c) => c / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((y, c, i) => y + c * [0.2126, 0.7152, 0.0722][i], 0);
+    for (const g of ["--paper", "--paper-2", "--paper-3"]) expect(Y(dusk.resolved.get(g)!), g).toBeGreaterThanOrEqual(Y("#e2d3b7"));
+    for (const mark of ["--seal", "--sea-ink", "--c1", "--c2", "--c3", "--c4", "--c5"]) expect(contrast(dusk.resolved.get(mark)!, dusk.resolved.get("--paper")!), mark).toBeGreaterThanOrEqual(3);
+  });
+
   it("keeps text inks at 4.5:1 and marks at 3:1 on the paper across every palette", () => {
     for (const [name, set] of PALETTES) {
       const paper = set.get("--paper")!;
