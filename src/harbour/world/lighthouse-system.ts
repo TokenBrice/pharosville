@@ -4,7 +4,7 @@ import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { PharosFire } from "../beam/fire";
 import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
-import { WB_BEACON_CORE } from "../engine/woodblock-post";
+import { WB_BEACON_CORE } from "./woodblock-palette";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { getHarbourMaterials } from "./materials";
 import { archipelagoHandoff } from "./archipelago-system";
@@ -70,7 +70,7 @@ const PHAROS_LENS_CAP = 0.6;
  * it on WB_FINISHED_BEACON (Y 0.853 at m 2.6, ≤ 0.876 at any m), above the beam shaft's 0.92 B rung. Night only
  * (`night`: smoothstep of uNight) and strictly on a lit PSI reading: unknown, untried or stale PSI keeps it dark.
  */
-export const PHAROS_CORE = { m: WB_BEACON_CORE.m, focus: [0.86, 0.97], night: [0.15, 0.8] } as const;
+export const PHAROS_CORE = { m: WB_BEACON_CORE.m, focus: [0.55, 0.85], night: [0.15, 0.8] } as const;
 
 /** The core's exposed linear colour: the PSI band colour at max channel `m` × `gate` (0 = dark); written into `out`. */
 export function pharosCoreColor(out: THREE.Color, lens: THREE.Color, gate: number): THREE.Color {
@@ -296,7 +296,7 @@ export class LighthouseSystem implements WorldSystem {
     mat.needsUpdate = true;
     this.lensMat = mat;
     const local = root.worldToLocal(this.lantern.clone());
-    const glass = new THREE.Mesh(new THREE.IcosahedronGeometry(1.35, 1), mat);
+    const glass = new THREE.Mesh(new THREE.SphereGeometry(1.35, 14, 10), mat);
     glass.name = "beacon_glass";
     glass.position.set(local.x, local.y - 0.65, local.z);
     glass.castShadow = false;

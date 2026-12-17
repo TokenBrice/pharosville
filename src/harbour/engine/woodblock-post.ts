@@ -32,7 +32,7 @@
  */
 import * as THREE from "three";
 import { BlendFunction, Effect, Pass } from "postprocessing";
-import { WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { WB_BEACON_CORE, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
   WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_DECODE_GLSL, WB_INK_GLSL,
 } from "../world/shaders/woodblock";
@@ -84,7 +84,7 @@ export function woodblockSoftclipRgb(c: readonly [number, number, number], knee 
  * exactly `m` (lighthouse-system PHAROS_CORE: it writes col ÷ uWbExposure and the composite multiplies it back); the ADD
  * bloom only lifts it, and the D1=B rolloff holds the finished Y in [0.853, 0.876] for every m >= 2.6.
  */
-export const WB_BEACON_CORE = { hex: "#FFE0A8", m: 2.6 } as const;
+export { WB_BEACON_CORE };
 
 /** Finished linear Y of the beacon core `hex` at exposed linear max `m` (woodblockSoftclipRgb, Rec. 709 luma). */
 export function woodblockFinishedBeaconY(m: number = WB_BEACON_CORE.m, hex: string = WB_BEACON_CORE.hex): number {

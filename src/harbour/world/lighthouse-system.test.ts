@@ -109,7 +109,7 @@ describe("LighthouseSystem woodblock material swap", () => {
     expect(lensMat.uniforms.uWbEmissiveCap!.value).toBe(0.6);
     const fs = lensMat.fragmentShader;
     const clamp = fs.indexOf("col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;");
-    const coreAt = fs.indexOf("col = max(col, uPharosCore * smoothstep(0.86, 0.97, dot(n, V)));");
+    const coreAt = fs.indexOf(`col = max(col, uPharosCore * smoothstep(${PHAROS_CORE.focus[0].toFixed(2)}, ${PHAROS_CORE.focus[1].toFixed(2)}, dot(n, V)));`);
     expect(clamp).toBeGreaterThan(-1);
     expect(coreAt).toBeGreaterThan(clamp);
     expect(fs).toContain("uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");

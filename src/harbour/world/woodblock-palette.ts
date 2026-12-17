@@ -100,6 +100,11 @@ export const DEWS_AIZURI_SAT: Record<"CALM" | "WATCH" | "ALERT" | "WARNING" | "D
  * B = 0.988 × Y(1, 0.846, 0.631) = 0.853 → 0.85. Across m ∈ [2.5, ∞) it stays in [0.846, 0.876] (pure linear softclip:
  * 0.765). Re-pin it from the real-GPU waterline-night measurement (`npm run preview`, never SwiftShader).
  */
+/**
+ * P1-12 analytical beacon model behind WB_FINISHED_BEACON: kept here (not woodblock-post.ts) so
+ * lighthouse-system does not pull the lazy woodblock-post chunk into harbour-app.
+ */
+export const WB_BEACON_CORE = { hex: "#FFE0A8", m: 2.6 } as const;
 export const WB_FINISHED_BEACON = 0.85;
 
 /**
