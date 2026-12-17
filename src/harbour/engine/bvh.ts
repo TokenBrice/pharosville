@@ -482,34 +482,10 @@ export function quantizationFrame(bvh: OcclusionBVH): QuantizationFrame {
  * box contains its exact source box (no inward shrink, not even sub-millimetre) and its decoded triangles, and raycasts
  * never false-miss; triangle corners are u16 rounded (<= half a step: ~1.2 cm XZ over a 1.5 km world). A decoded line
  * is its own floor and ceiling, so a decoded v2 BVH (which carries its frame) re-serialises to its source bytes exactly.
- * `version: 1` keeps the raw float32 layout (16-byte header, 32-byte nodes, 36-byte triangles).
  */
-export function serializeOcclusionBVH(bvh: OcclusionBVH, version: 1 | 2 = 2): Uint8Array {
+export function serializeOcclusionBVH(bvh: OcclusionBVH): Uint8Array {
   const nodeCount = bvh.nodes.length;
   const triCount = bvh.triangleCount;
-  if (version === 1) {
-    const buf = new ArrayBuffer(V1_HEADER + nodeCount * 32 + triCount * 36);
-    const view = new DataView(buf);
-    view.setUint32(0, MAGIC, true);
-    view.setUint32(4, 1, true);
-    view.setUint32(8, nodeCount, true);
-    view.setUint32(12, triCount, true);
-    let off = V1_HEADER;
-    for (const n of bvh.nodes) {
-      view.setFloat32(off, n.minX, true);
-      view.setFloat32(off + 4, n.minY, true);
-      view.setFloat32(off + 8, n.minZ, true);
-      view.setFloat32(off + 12, n.maxX, true);
-      view.setFloat32(off + 16, n.maxY, true);
-      view.setFloat32(off + 20, n.maxZ, true);
-      view.setInt32(off + 24, n.leftOrFirst, true);
-      view.setInt32(off + 28, n.count, true);
-      off += 32;
-    }
-    const tris = new DataView(buf, off, triCount * 36);
-    for (let i = 0; i < triCount * 9; i++) tris.setFloat32(i * 4, bvh.triangles[i], true);
-    return new Uint8Array(buf);
-  }
 
   const { min, scale } = bvh.quantization ?? quantizationFrame(bvh);
   const buf = new ArrayBuffer(BVH_V2_HEADER_BYTES + nodeCount * BVH_V2_NODE_BYTES + triCount * BVH_V2_TRI_BYTES);

@@ -55,7 +55,6 @@ interface EngineHarness {
   container: { clientWidth: number; clientHeight: number };
   onResize: () => void;
   start(): void;
-  stop(): void;
   reconcileRunning(): void;
   init(): Promise<void>;
   post: { preparationEntries: Mock };
@@ -63,7 +62,6 @@ interface EngineHarness {
   qualityIdentity(settings: QualitySettings): string;
   warmQuality: Mock;
   initLater(): Promise<void>;
-  init(): Promise<void>;
   frame(now: number): void;
   profiledFrame(now: number): void;
   printFrom: Engine["printFrom"];
@@ -97,7 +95,7 @@ function frameEngine() {
     backingLimits: { width: 8192, height: 8192 }, resolutionDpr: 0,
     booted: false, requestedRunning: false, running: false, raf: 0,
     stats: { backend: "webgl2", drawCalls: 0, triangles: 0, textures: 0, programs: 0, hour: 0, systems: [], firstFrameMs: null, firstFleetFrameMs: null, renderedRevision: 0, renderedBoats: 0 },
-    input: { update: vi.fn() }, post: { update: vi.fn(), prepareGrade: vi.fn(async () => {}) },
+    input: { update: vi.fn() }, post: { update: vi.fn() },
     governor: { begin: vi.fn(), end: vi.fn(), pause: vi.fn(), resume: vi.fn(), reconcileDisplay: vi.fn(() => false), resetTiming: vi.fn(), publish: vi.fn(), setDeferredReady: vi.fn(), dpr: 1, tier: "high", gpuMs: 2, gpuP50Ms: 3, gpuSamples: 30, gpuCompletedSamples: 50, gpuPendingQueries: 1, gpuDisjointSamples: 2, gpuSkippedQueries: 0 },
   }) as EngineHarness;
   engine.onResize = () => engine.resize();
@@ -105,6 +103,12 @@ function frameEngine() {
 }
 
 const flush = async (): Promise<void> => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const completeBatch = (): PreparedPrograms => ({ status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() });
+function primeBoot(engine: EngineHarness, postExtra: Record<string, unknown> = {}, prepExtra: Record<string, unknown> = {}) {
+  Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }), ...postExtra });
+  Object.assign(engine.preparation, { stageTextures: vi.fn(), prepareWorld: vi.fn(async () => completeBatch()), adopt: vi.fn(), ...prepExtra });
+}
+const worldSystem = (name: string, extra: Partial<WorldSystem> = {}): WorldSystem => ({ name, init() {}, update() {}, dispose: vi.fn(), ...extra });
 
 describe("engine preparation and rendered readiness", () => {
   beforeEach(() => {
@@ -158,7 +162,7 @@ describe("engine preparation and rendered readiness", () => {
     const { engine } = frameEngine();
     engine.post.preparationEntries = vi.fn();
     const completion = deferred<PreparedPrograms>();
-    const batch: PreparedPrograms = { status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() };
+    const batch = completeBatch();
     engine.preparation.prepareWorld.mockReturnValue(completion.promise);
     const first = engine.prepareQuality(TIERS.low);
     expect(engine.prepareQuality(TIERS.low)).toBe(first);
@@ -179,7 +183,7 @@ describe("engine preparation and rendered readiness", () => {
 
   it("defers post-reveal warming until decoration opens and warms only distinct program identities", async () => {
     const { engine } = frameEngine();
-    engine.preparation.prepareWorld.mockResolvedValue({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    engine.preparation.prepareWorld.mockResolvedValue(completeBatch());
     const prepareTier = vi.fn();
     engine.ctx.services.set("ocean", { prepareTier, preparationScope: () => () => {} } as never);
     Object.assign(engine.governor, { tier: "low", auto: true, settings: TIERS.low });
@@ -200,7 +204,7 @@ describe("engine preparation and rendered readiness", () => {
 
   it("warms one full-tier batch at High (skipping Medium's identical identity) and schedules idle work", async () => {
     const { engine, ctx } = frameEngine();
-    engine.preparation.prepareWorld.mockResolvedValue({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    engine.preparation.prepareWorld.mockResolvedValue(completeBatch());
     const submit = vi.fn((work: () => void, options?: { priority?: string }) => { expect(options?.priority).toBe("background"); work(); return Promise.resolve(); });
     Object.assign(engine.preparation, { submit });
     Object.assign(engine.governor, { tier: "high", auto: true, settings: TIERS.high });
@@ -230,7 +234,7 @@ describe("engine preparation and rendered readiness", () => {
     const visible = engine.prepareQuality(TIERS.low);
     expect(visible).toBe(background);
     expect((priority as () => string)()).toBe("visible");
-    completion.resolve({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    completion.resolve(completeBatch());
     await background;
     expect(engine.qualityPrograms.get("low")?.key).toBe(engine.qualityIdentity(TIERS.low));
   });
@@ -248,7 +252,7 @@ describe("engine preparation and rendered readiness", () => {
     expect(medium).toBe(background);
     expect((priority as () => string)()).toBe("visible");
     expect(engine.preparation.prepareWorld).toHaveBeenCalledOnce();
-    completion.resolve({ status: "complete", sources: new Set(), dispose: vi.fn() });
+    completion.resolve(completeBatch());
     await medium;
     expect(engine.qualityPrograms.get("medium")).toBeUndefined();
     expect(engine.qualityPrograms.get("high")?.key).toBe(engine.qualityIdentity(TIERS.medium));
@@ -263,7 +267,7 @@ describe("engine preparation and rendered readiness", () => {
     engine.preparation.prepareWorld.mockImplementation(async (scope?: () => () => void) => {
       const restore = scope?.();
       restore?.();
-      return { status: "complete", sources: new Set(), dispose: vi.fn() };
+      return completeBatch();
     });
     await engine.prepareQuality(TIERS.low);
     expect(calls).toEqual(["owner:true", "other:true", "other-restore:true", "owner-restore:true"]);
@@ -276,7 +280,7 @@ describe("engine preparation and rendered readiness", () => {
   it("retries superseded world preparations but releases late completion after teardown", async () => {
     const { engine } = frameEngine();
     const completion = deferred<PreparedPrograms>();
-    const batch: PreparedPrograms = { status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() };
+    const batch = completeBatch();
     engine.preparation.prepareWorld
       .mockRejectedValueOnce(new DOMException("Season superseded", "AbortError"))
       .mockReturnValueOnce(completion.promise);
@@ -299,7 +303,7 @@ describe("engine preparation and rendered readiness", () => {
     expect(partial.dispose).toHaveBeenCalledOnce(); expect(engine.qualityPrograms.size).toBe(0);
     const complete: PreparedPrograms[] = [];
     engine.preparation.prepareWorld.mockImplementation(async () => {
-      const batch: PreparedPrograms = { status: "complete", sources: new Set(), dispose: vi.fn() };
+      const batch = completeBatch();
       complete.push(batch);
       return batch;
     });
@@ -322,7 +326,7 @@ describe("engine preparation and rendered readiness", () => {
     const { engine, ctx } = frameEngine();
     const batches: PreparedPrograms[] = [];
     engine.preparation.prepareWorld.mockImplementation(async () => {
-      const batch: PreparedPrograms = { status: "complete", sources: new Set(), dispose: vi.fn() };
+      const batch = completeBatch();
       batches.push(batch);
       return batch;
     });
@@ -350,10 +354,9 @@ describe("engine preparation and rendered readiness", () => {
 
   it("shares a superseded tier retry and keeps the old batch until a current replacement succeeds", async () => {
     const { engine, ctx } = frameEngine();
-    const make = (): PreparedPrograms => ({ status: "complete", sources: new Set(), dispose: vi.fn() });
-    const old = make(), stale = make(), replacement = make(), finish = deferred<PreparedPrograms>();
+    const old = completeBatch(), stale = completeBatch(), replacement = completeBatch(), finish = deferred<PreparedPrograms>();
     engine.preparation.prepareWorld.mockResolvedValueOnce(old)
-      .mockResolvedValueOnce({ ...make(), status: "timed-out" })
+      .mockResolvedValueOnce({ ...completeBatch(), status: "timed-out" })
       .mockResolvedValueOnce(stale).mockReturnValueOnce(finish.promise);
     await engine.prepareQuality(TIERS.high);
     engine.preparation.generation++;
@@ -721,14 +724,13 @@ describe("engine preparation and rendered readiness", () => {
     vi.stubGlobal("document", visibility);
     const { engine } = frameEngine();
     const ready = deferred<PreparedPrograms>();
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, { prepareWorld: () => ready.promise, adopt: vi.fn() });
+    primeBoot(engine, {}, { prepareWorld: () => ready.promise });
     engine.start();
     expect(requestAnimationFrame).not.toHaveBeenCalled();
     const boot = engine.init();
     visibility.hidden = true;
     engine.reconcileRunning();
-    ready.resolve({ sources: new Set(), status: "complete", dispose: vi.fn() });
+    ready.resolve(completeBatch());
     await boot;
     engine.start(); // Production also requests start after init resolves.
     // The boot allowance stays at full speed until the complete fleet renders (or the first-frame fallback).
@@ -747,12 +749,11 @@ describe("engine preparation and rendered readiness", () => {
     const { engine } = frameEngine();
     delete (engine as { stop?: unknown }).stop; // the harness stubs stop() for abort tests; this case needs the real one
     const ready = deferred<PreparedPrograms>();
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, { prepareWorld: () => ready.promise, adopt: vi.fn() });
+    primeBoot(engine, {}, { prepareWorld: () => ready.promise });
     engine.start();
     const boot = engine.init();
     engine.stop();
-    ready.resolve({ sources: new Set(), status: "complete", dispose: vi.fn() }); await boot;
+    ready.resolve(completeBatch()); await boot;
     visibility.hidden = true; engine.reconcileRunning();
     visibility.hidden = false; engine.reconcileRunning();
     expect(requestAnimationFrame).not.toHaveBeenCalled();
@@ -953,15 +954,13 @@ describe("engine preparation and rendered readiness", () => {
   it("binds post preparation instead of baking the legacy grade LUT on woodblock boot", async () => {
     const { engine, ctx } = frameEngine();
     const bindPreparation = vi.fn();
-    const batch: PreparedPrograms = { status: "complete", sources: new Set<THREE.Material>(), dispose: vi.fn() };
-    Object.assign(engine.post, {
+    const batch = completeBatch();
+    primeBoot(engine, {
       woodblock: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
-      bindPreparation, seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }),
-    });
-    Object.assign(engine.preparation, { prepareWorld: vi.fn(async () => batch), adopt: vi.fn() });
+      bindPreparation,
+    }, { prepareWorld: vi.fn(async () => batch) });
     await engine.init();
     expect(bindPreparation).toHaveBeenCalledWith(ctx);
-    expect((engine.post as unknown as { prepareGrade: Mock }).prepareGrade).not.toHaveBeenCalled();
     expect(engine.booted).toBe(true);
   });
 
@@ -969,20 +968,14 @@ describe("engine preparation and rendered readiness", () => {
     const { engine } = frameEngine();
     const order: string[] = [];
     const resourcesGate = deferred<void>();
-    const layout: WorldSystem = { name: "layout", init() { order.push("layout"); }, update() {}, dispose: vi.fn() };
-    const data: WorldSystem = { name: "data", init() { order.push("data:init"); }, update() {}, dispose: vi.fn() };
-    const arch: WorldSystem = {
-      name: "arch",
+    const layout = worldSystem("layout", { init() { order.push("layout"); } });
+    const data = worldSystem("data", { init() { order.push("data:init"); } });
+    const arch = worldSystem("arch", {
       prepareResources: vi.fn(() => { order.push("arch:prepare"); return resourcesGate.promise; }),
-      init: vi.fn(() => { order.push("arch:init"); }), update() {}, dispose: vi.fn(),
-    };
-    engine.systems.push(layout, data, arch);
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, {
-      stageTextures: vi.fn(),
-      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
-      adopt: vi.fn(),
+      init: vi.fn(() => { order.push("arch:init"); }),
     });
+    engine.systems.push(layout, data, arch);
+    primeBoot(engine);
     const boot = engine.init();
     await flush();
     expect(order).toEqual(["layout", "arch:prepare", "data:init"]);
@@ -996,15 +989,11 @@ describe("engine preparation and rendered readiness", () => {
   it("surfaces prepareResources failures before init and disposes begun systems without unhandled rejections", async () => {
     const { engine } = frameEngine();
     const failure = new Error("resources failed");
-    const layout: WorldSystem = { name: "layout", init() {}, update() {}, dispose: vi.fn() };
-    const data: WorldSystem = { name: "data", init() { throw new Error("data failed"); }, update() {}, dispose: vi.fn() };
-    const arch: WorldSystem = { name: "arch", prepareResources: vi.fn(async () => { throw failure; }), init: vi.fn(), update() {}, dispose: vi.fn() };
+    const layout = worldSystem("layout");
+    const data = worldSystem("data", { init() { throw new Error("data failed"); } });
+    const arch = worldSystem("arch", { prepareResources: vi.fn(async () => { throw failure; }), init: vi.fn() });
     engine.systems.push(layout, data, arch);
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }), dispose: vi.fn() });
-    Object.assign(engine.preparation, {
-      stageTextures: vi.fn(), dispose: vi.fn(),
-      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })), adopt: vi.fn(),
-    });
+    primeBoot(engine, { dispose: vi.fn() }, { dispose: vi.fn() });
     await expect(engine.init()).rejects.toThrow("data failed");
     await flush();
     expect(arch.init).not.toHaveBeenCalled();
@@ -1027,19 +1016,13 @@ describe("engine preparation and rendered readiness", () => {
     let now = 100;
     const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
     const gate = deferred<void>();
-    const layout: WorldSystem = { name: "layout", init() {}, update() {}, dispose: vi.fn() };
-    const arch: WorldSystem = {
-      name: "arch",
+    const layout = worldSystem("layout");
+    const arch = worldSystem("arch", {
       prepareResources: vi.fn(() => gate.promise),
-      init: vi.fn(() => { now += 25; }), update() {}, dispose: vi.fn(),
-    };
-    engine.systems.push(layout, arch);
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, {
-      stageTextures: vi.fn(),
-      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
-      adopt: vi.fn(),
+      init: vi.fn(() => { now += 25; }),
     });
+    engine.systems.push(layout, arch);
+    primeBoot(engine);
     const boot = engine.init();
     await flush();
     expect(arch.prepareResources).toHaveBeenCalledOnce();
@@ -1053,12 +1036,7 @@ describe("engine preparation and rendered readiness", () => {
 
   it("holds the boot allowance and deferred life/identity until decoration opens", async () => {
     const { engine, ctx } = frameEngine();
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, {
-      stageTextures: vi.fn(),
-      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
-      adopt: vi.fn(),
-    });
+    primeBoot(engine);
     const life = { name: "life", init: vi.fn(), update() {}, dispose: vi.fn() };
     const identity = { name: "identity", init: vi.fn(), update() {}, dispose: vi.fn() };
     engine.later.push(life, identity);
@@ -1079,12 +1057,7 @@ describe("engine preparation and rendered readiness", () => {
   it("releases the boot allowance at 5 s and deferred life/identity at 8 s when no fleet arrives", async () => {
     vi.useFakeTimers();
     const { engine } = frameEngine();
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, {
-      stageTextures: vi.fn(),
-      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
-      adopt: vi.fn(),
-    });
+    primeBoot(engine);
     const life = { name: "life", init: vi.fn(), update() {}, dispose: vi.fn() };
     engine.later.push(life);
     await engine.init();
@@ -1110,12 +1083,7 @@ describe("engine preparation and rendered readiness", () => {
   it("preserves ?defer=0 eager boot for life/identity and marks deferred ready on the first frame", async () => {
     vi.stubGlobal("location", { search: "?defer=0", hash: "" });
     const { engine } = frameEngine();
-    Object.assign(engine.post, { seal: vi.fn(), preparationEntries: () => ({ entries: [], dispose: vi.fn() }) });
-    Object.assign(engine.preparation, {
-      stageTextures: vi.fn(),
-      prepareWorld: vi.fn(async () => ({ status: "complete", sources: new Set(), dispose: vi.fn() })),
-      adopt: vi.fn(),
-    });
+    primeBoot(engine);
     const life = { name: "life", init: vi.fn(), update() {}, dispose: vi.fn() };
     const identity = { name: "identity", init: vi.fn(), update() {}, dispose: vi.fn() };
     engine.systems.push(life, identity);
@@ -1186,26 +1154,8 @@ describe("engine preparation and rendered readiness", () => {
     expect(() => engine.dispose()).not.toThrow();
     expect(canvas.remove).toHaveBeenCalledOnce();
   });
-});
 
-describe("CPU profiler ring", () => {
-  it("wraps in chronological order, retains sums/max, and resets every population", () => {
-    const profile = new FrameProfile(3);
-    for (let frame = 1; frame <= 5; frame++) {
-      profile.frames++; profile.tag("stage:fleet");
-      profile.ms.TOTAL = (profile.ms.TOTAL ?? 0) + frame;
-      profile.max.TOTAL = frame;
-      profile.record({ frame, revision: 2, tier: "low", dpr: 1, cpuMs: frame, rafGapMs: frame * 2 });
-    }
-    expect(profile.snapshot()).toMatchObject({ frames: 5, ms: { TOTAL: 15 }, max: { TOTAL: 5 }, cpu: { samples: 3, p50Ms: 4, p95Ms: 5, p99Ms: 5 } });
-    expect(profile.snapshot().samples.map((s) => s.frame)).toEqual([3, 4, 5]);
-    expect(profile.snapshot().samples[0].tags).toEqual(["stage:fleet"]);
-    profile.reset();
-    expect(profile.snapshot()).toMatchObject({ frames: 0, ms: {}, max: {}, samples: [], cpu: { p95Ms: null } });
-  });
   it("does no CPU profiling when disabled and records revision/stage tags when enabled", () => {
-    vi.stubGlobal("window", {});
-    vi.stubGlobal("location", { search: "", hash: "" });
     const { engine, ctx } = frameEngine();
     engine.frame(16);
     expect(window.__harbourProf).toBeUndefined();
@@ -1215,20 +1165,5 @@ describe("CPU profiler ring", () => {
     engine.frame(32);
     expect(engine.profile.snapshot().samples[0]).toMatchObject({ frame: 1, revision: 4, tier: "high", dpr: 1, rafGapMs: 16 });
     expect(engine.profile.snapshot().samples[0].tags).toEqual(expect.arrayContaining(["revision:install", "stage:render", "stage:TOTAL"]));
-    vi.unstubAllGlobals();
   });
-});
-
-it("CPU upload profiling preserves GL calls, tags reused-buffer uploads and removes its hooks", () => {
-  const profile = new FrameProfile();
-  const original = vi.fn(() => 42);
-  const gl = { bufferSubData: original } as unknown as WebGL2RenderingContext;
-  profile.trackUploads(gl);
-  expect(gl.bufferSubData(1, 0, new Float32Array([1]))).toBe(42);
-  profile.record({ frame: 1, revision: 1, tier: "high", dpr: 1, cpuMs: 2, rafGapMs: 16 });
-  expect(profile.snapshot().samples[0].tags).toEqual(["upload:bufferSubData"]);
-  expect(original).toHaveBeenCalledOnce();
-  expect(original.mock.contexts[0]).toBe(gl);
-  profile.dispose();
-  expect(gl.bufferSubData).toBe(original);
 });

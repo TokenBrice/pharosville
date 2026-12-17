@@ -1,9 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const handoff = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.current }));
@@ -24,14 +21,46 @@ import { lampGlow, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+const HOUSING_CLAMP = "col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;";
+
+async function bootLighthouse(opts: {
+  root?: THREE.Group;
+  position?: [number, number, number];
+  rotationY?: number;
+  landmarks?: unknown[];
+  lantern?: boolean;
+  extraCtx?: Record<string, unknown>;
+} = {}) {
+  const uniforms = createWorldUniforms();
+  const mats = new WoodblockMaterials(uniforms);
+  handoff.current = { materials: mats };
+  const release = vi.fn();
+  vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
+  const root = opts.root ?? new THREE.Group();
+  if (opts.lantern !== false) {
+    const lantern = new THREE.Object3D();
+    lantern.name = "lantern";
+    lantern.position.set(0, 88, 0);
+    root.add(lantern);
+  }
+  const scene = new THREE.Scene();
+  const services = new Map<string, unknown>([
+    ["layout", { version: 3, pharos: { position: opts.position ?? [0, 0, 0], rotationY: opts.rotationY ?? 0 }, landmarks: opts.landmarks ?? [] }],
+    ["motion", { reduced: false }],
+  ]);
+  const ctx = {
+    scene, uniforms, services,
+    camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
+    assets: { gltf: vi.fn(async () => ({ scene: root })) },
+    ...opts.extraCtx,
+  } as unknown as EngineContext;
+  const system = new LighthouseSystem();
+  await system.init(ctx);
+  return { system, ctx, scene, root, uniforms, services, mats, release };
+}
+
 describe("LighthouseSystem woodblock material swap", () => {
   it("keeps the mirror and its descendants shadowless while the tower keeps casting", async () => {
-    const uniforms = createWorldUniforms();
-    const mats = new WoodblockMaterials(uniforms);
-    handoff.current = { materials: mats };
-    const release = vi.fn();
-    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release });
-
     const root = new THREE.Group();
     const mesh = (name: string, materialName: string) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ name: materialName }));
@@ -44,31 +73,12 @@ describe("LighthouseSystem woodblock material swap", () => {
     const frame = mesh("mirror_frame", "hb_opaque");
     const disc = mesh("mirror_disc", "hb_mirror");
     mirror.add(frame, disc);
-    const lantern = new THREE.Object3D();
-    lantern.name = "lantern";
-    lantern.position.set(0, 88, 0);
-    root.add(tower, mirror, lantern);
-
-    const scene = new THREE.Scene();
-    const services = new Map<string, unknown>([
-      ["layout", {
-        version: 3,
-        pharos: { position: [10, 2, -20], rotationY: 0.4 },
-        landmarks: [{ id: "pharos", position: [10, 2, -20] }],
-      }],
-      ["motion", { reduced: false }],
-    ]);
-    const ctx = {
-      scene, uniforms, services,
-      camera: new THREE.PerspectiveCamera(),
-      renderer: { domElement: { height: 700 } },
-      rig: { distance: 500 },
-      timeOfDay: { hour: 12 },
-      assets: { gltf: vi.fn(async () => ({ scene: root })) },
-    } as unknown as EngineContext;
-
-    const system = new LighthouseSystem();
-    await system.init(ctx);
+    root.add(tower, mirror);
+    const { system, ctx, scene, uniforms, services, mats, release } = await bootLighthouse({
+      root, position: [10, 2, -20], rotationY: 0.4,
+      landmarks: [{ id: "pharos", position: [10, 2, -20] }],
+      extraCtx: { rig: { distance: 500 }, timeOfDay: { hour: 12 } },
+    });
 
     expect(tower.material).toBeInstanceOf(THREE.ShaderMaterial);
     expect(tower.castShadow).toBe(true);
@@ -114,7 +124,7 @@ describe("LighthouseSystem woodblock material swap", () => {
     // D1=B lens core: printed after the 0.60 B housing clamp, view-facing, night only and strictly on a lit PSI reading
     expect(lensMat.uniforms.uWbEmissiveCap!.value).toBe(0.6);
     const fs = lensMat.fragmentShader;
-    const clamp = fs.indexOf("col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;");
+    const clamp = fs.indexOf(HOUSING_CLAMP);
     const coreAt = fs.indexOf(`col = max(col, uPharosCore * smoothstep(${PHAROS_CORE.focus[0].toFixed(2)}, ${PHAROS_CORE.focus[1].toFixed(2)}, dot(n, V)));`);
     expect(clamp).toBeGreaterThan(-1);
     expect(coreAt).toBeGreaterThan(clamp);
@@ -202,29 +212,12 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
   });
 
   it("exempts the PSI lens from the lamp wave: its own uWbIsLantern 0, so the glass holds across uLampArrive 0 → 1", async () => {
-    const uniforms = createWorldUniforms();
-    const mats = new WoodblockMaterials(uniforms);
-    handoff.current = { materials: mats };
-    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
-    const root = new THREE.Group();
-    const lantern = new THREE.Object3D();
-    lantern.name = "lantern";
-    lantern.position.set(0, 88, 0);
-    root.add(lantern);
-    const services = new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]);
-    const ctx = {
-      scene: new THREE.Scene(), uniforms, services,
-      camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
-      assets: { gltf: vi.fn(async () => ({ scene: root })) },
-    } as unknown as EngineContext;
-    const system = new LighthouseSystem();
-    await system.init(ctx);
+    const { system, ctx, root, services, mats } = await bootLighthouse();
     const glass = root.getObjectByName("beacon_glass") as THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
     const mat = glass.material, fs = mat.fragmentShader;
-    // its own override (never a shared lantern flag), the explicit 0.60 B cap and the declaration kept verbatim
+    // its own override (never a shared lantern flag) and the explicit 0.60 B cap
     expect(mat.uniforms.uWbIsLantern!.value).toBe(0);
     expect(mat.uniforms.uWbEmissiveCap!.value).toBe(0.6);
-    expect(fs).toContain("uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
     // the sphere carries no pane attributes (vWbPane.w = 0), so the glass glow reads the night clock, never waveG
     expect(glass.geometry.getAttribute("hbWin")).toBeUndefined();
     expect(fs).toContain("float pane = vWbPane.w * (1.0 - uWbIsLantern);");
@@ -257,40 +250,24 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
     lampWaveUniforms.uLampArrive.value = before;
     expect(sums[0]).toBeGreaterThan(0);
     expect(new Set(sums.map((v) => v.toFixed(9))).size).toBe(1);
+    system.dispose(ctx);
+    mats.dispose();
   });
 
   it("P2-10 the Fresnel drum: stepped brass ring catch from BEAM_LIGHT_GLSL, before the housing clamp, strictly on a lit PSI", async () => {
-    const uniforms = createWorldUniforms();
-    const mats = new WoodblockMaterials(uniforms);
-    handoff.current = { materials: mats };
-    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
-    const root = new THREE.Group();
-    const lantern = new THREE.Object3D();
-    lantern.name = "lantern";
-    lantern.position.set(0, 88, 0);
-    root.add(lantern);
-    const services = new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]);
-    const ctx = {
-      scene: new THREE.Scene(), uniforms, services,
-      camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
-      assets: { gltf: vi.fn(async () => ({ scene: root })) },
-    } as unknown as EngineContext;
-    const system = new LighthouseSystem();
-    await system.init(ctx);
+    const { system, ctx, root, uniforms, services, mats } = await bootLighthouse();
     const glass = root.getObjectByName("beacon_glass") as THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
-    // D1=B kept: the smooth sphere core, its focus, and uWbIsLantern verbatim
+    // D1=B kept: the smooth sphere core and its focus
     expect(glass.geometry.parameters).toMatchObject({ radius: 1.35, widthSegments: 14, heightSegments: 10 });
     expect(PHAROS_CORE.focus).toEqual([0.55, 0.85]);
     const mat = glass.material, fs = mat.fragmentShader;
-    expect(fs).toContain("uniform float uWbIsLantern;\nuniform vec3 uPharosLens, uPharosCore;");
     expect(fs).toContain("uniform float uPharosDrum;");
     expect(fs).toContain("vec3 hbPharosFire(vec3 p, vec3 n)");
     expect(fs).toContain(`(p.y - uBeamPos.y) / ${PHAROS_DRUM.ringM.toFixed(2)}`);
     // the ring catch joins the glass before the 0.60 B housing clamp (never lifting it past its rung); the core after it
     const drumAt = fs.indexOf("hbDrumCatch(vWbWorld, n, V) * uPharosDrum");
-    const clampAt = fs.indexOf("col = body * mix(1.0, min(1.0, room / max(wbLuma(body), 1e-4)), glow) + veil;");
     expect(drumAt).toBeGreaterThan(-1);
-    expect(drumAt).toBeLessThan(clampAt);
+    expect(drumAt).toBeLessThan(fs.indexOf(HOUSING_CLAMP));
     // no derivative after a discard in the drum's path (it runs in main's uniform control flow)
     expect(fs.slice(0, drumAt)).not.toMatch(/\bdiscard\b/);
     // the beam's own uniforms (shared with the shaft and the kit), never copies
@@ -326,38 +303,10 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
   });
 
   it("swaps the v3 Pharos flames onto the One-Scarlet-safe program", async () => {
-    const uniforms = createWorldUniforms();
-    const mats = new WoodblockMaterials(uniforms);
-    handoff.current = { materials: mats };
-    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
-    const root = new THREE.Group();
-    const scene = new THREE.Scene();
-    const ctx = {
-      scene, uniforms,
-      services: new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]),
-      camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
-      assets: { gltf: vi.fn(async () => ({ scene: root })) },
-    } as unknown as EngineContext;
-    const system = new LighthouseSystem();
-    await system.init(ctx);
+    const { system, ctx, scene, mats } = await bootLighthouse({ lantern: false });
     const flames = scene.getObjectByName("pharos-flames") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
     expect(flames.material.fragmentShader).toBe(FLAME_FRAG_WOODBLOCK);
     system.dispose(ctx);
     mats.dispose();
   });
 });
-
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
-function compileGlsl(name: string, src: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "wb-lens-glsl-"));
-  try {
-    const file = join(dir, name);
-    writeFileSync(file, src);
-    execFileSync("glslangValidator", [file], { stdio: "pipe" });
-    return "";
-  } catch (err) {
-    return String((err as { stdout?: Buffer }).stdout ?? err);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-}

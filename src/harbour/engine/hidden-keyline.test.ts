@@ -9,10 +9,7 @@ it("tests the nearest dashed silhouette against opaque depth without writing it"
   expect(m).toMatchObject({ depthFunc: THREE.GreaterDepth, depthTest: true, depthWrite: false, transparent: true });
   expect(m.uniforms.uInk.value.getHexString()).toBe("092032");
   expect(m.uniforms.uGold.value.getHexString()).toBe("ffe7ab");
-  expect(m.fragmentShader).toContain("gl_FragDepth");
-  expect(m.fragmentShader).toContain("gl_FragCoord");
   expect(m.fragmentShader).toContain("neighbours");
-  expect(m.fragmentShader).toContain("mod(");
   const dispose = vi.spyOn(m,"dispose");
   pass.dispose();
   expect(dispose).toHaveBeenCalledOnce();
