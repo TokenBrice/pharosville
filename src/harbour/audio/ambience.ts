@@ -221,10 +221,10 @@ export const BED_TRIM = BED_NOISE_RMS / POOL_NOISE_RMS;
 /** The music's level into its bus (the legacy master's 0.63, so the music keeps its place over the beds). */
 const MUSIC_TRIM = 0.63;
 /**
- * Phase 1's lane shares of the engine's one voice pool (they sum to VOICE_CAP): no music voices yet, so the
- * music lane lends to the world. Phase 2A rebalances these when the music joins the same pool.
+ * The lane shares of the engine's one voice pool (they sum to VOICE_CAP): the music (Phase 2A) holds its eight,
+ * the world five, the UI two and the ceremonial cues five (which may borrow idle music and world capacity).
  */
-export const PHASE1_VOICE_LANES: Readonly<Record<VoiceLane, number>> = { music: 0, world: 13, ui: 2, ceremonial: 5 };
+export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = { music: 8, world: 5, ui: 2, ceremonial: 5 };
 /** The droplet loop's PCM (the beds bake it once). */
 export const DROPLET_BYTES = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
 /** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
@@ -380,6 +380,9 @@ export class Ambience {
   private readonly cueGate: GainNode;
   private readonly musicGate: GainNode;
   private music: MusicInput | null = null;
+  private phraseActive: boolean | null = null;
+  /** The music's formant hint (setMusicFormantHz); null when none. */
+  musicFormantHz: number | null = null;
   private readonly onHorn: ((atSec: number) => void) | undefined;
   private readonly onPlay: AmbienceOptions["onPlay"];
   private readonly breathPhase: number;
@@ -434,7 +437,7 @@ export class Ambience {
       manualTransport: this.manual,
       noise: this.manual ? "sync" : "sliced",
       paused: this.paused && !this.manual,
-      voiceLanes: PHASE1_VOICE_LANES,
+      voiceLanes: HARBOUR_VOICE_LANES,
       governorCooldowns: { foghorn: HORN_COOLDOWN },
       ...(opts.destination !== undefined ? { destination: opts.destination } : {}),
       ...(opts.volumeStep !== undefined ? { volumeStep: opts.volumeStep } : {}),
@@ -491,9 +494,18 @@ export class Ambience {
     return this.engine.bytes + this.bank.bytes + (this.beds ? DROPLET_BYTES : 0);
   }
 
-  /** A music phrase is (or stops) sounding: the ambience's 561 Hz pocket deepens under it. */
+  /** A music phrase is (or stops) sounding: the ambience's 561 Hz pocket deepens under it. Idempotent. */
   setPhraseActive(active: boolean, at = this.ac.currentTime): void {
-    if (!this.disposed) this.engine.graph.setPocket(active ? 1 : 0, at);
+    if (this.disposed || active === this.phraseActive) return;
+    this.phraseActive = active;
+    this.engine.graph.setPocket(active ? 1 : 0, at);
+  }
+  /**
+   * The music's current formant (Hz), for a bed that may later carve around it. Phase 2A keeps it only as a
+   * hint: no bed reads it yet.
+   */
+  setMusicFormantHz(hz: number): void {
+    if (!this.disposed) this.musicFormantHz = Number.isFinite(hz) && hz > 0 ? hz : null;
   }
   setVolumeStep(step: number): void { if (!this.disposed) this.engine.graph.setVolumeStep(step); }
   setBalance(mode: BalanceMode): void { if (!this.disposed) this.engine.graph.setBalance(mode); }

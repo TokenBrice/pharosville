@@ -18,7 +18,9 @@ import { makeRng, type ClipKind } from "../../src/harbour/audio/dsp";
 import { STEM_ORDER, wireStemProbe } from "../../src/harbour/audio/engine/graph";
 import type { LimiterMode } from "../../src/harbour/audio/engine/limiter";
 import { beamBreathPeak, weatherInputs } from "../../src/harbour/audio/feed";
-import { DORIAN, PHRYGIAN, daySeed, Music } from "../../src/harbour/audio/music";
+import { musicStateOf } from "../../src/harbour/audio/controller";
+import { daySeed, Music } from "../../src/harbour/audio/music";
+import { ALLOWED_MIDI_PCS } from "../../src/harbour/audio/music/music-clock";
 import { SEA_STATES } from "../../src/harbour/ocean/waves";
 import { showerEnvelope, targetsForLevel } from "../../src/harbour/weather/director";
 import { gust } from "../../src/harbour/weather/gust";
@@ -34,8 +36,8 @@ export const SEED = 150;
 export const HORN_SPAN = 5;
 /** The music's day (the piece is seeded by the calendar date). */
 const MUSIC_DAY = new Date(2026, 10, 9);
-/** D Dorian ∪ D Phrygian pitch classes (the modes the music can speak), for the 200–2k chroma target. */
-const MUSIC_SCALE_PCS = [...new Set([...DORIAN, ...PHRYGIAN].map((semi) => (50 + semi) % 12))];
+/** The pitch classes Ink & Air's 3-limit lattice can ever sound (every mood's scale), for the 200–2k chroma target. */
+const MUSIC_SCALE_PCS = [...ALLOWED_MIDI_PCS];
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 const sea = (step: number): AmbienceInputs["sea"] => { const s = SEA_STATES[step]; return [s.amp, s.chop, s.caps, s.bands]; };
@@ -235,24 +237,24 @@ export async function render(name: string, mute: readonly string[] = []): Promis
   const jobs = new Map<number, Array<() => void>>();
   let I = S.inputs(0);
   amb.set(I);
-  // the music runs its own 250 ms scheduler; its wall-clock timer would fire at arbitrary render times, so it is
-  // paused and its (private) step driven on the render clock instead
-  let music: Music | null = null, stepMusic = () => {};
+  // the music runs manual (no wall-clock timer, the silk bank baked at once) and is stepped on the render clock,
+  // sharing the ambience's one voice pool and opening its 561 Hz pocket while a phrase sings
+  let music: Music | null = null;
   if (S.music) {
-    music = new Music(ac, amb.musicIn(), daySeed(MUSIC_DAY));
-    music.pause();
-    const m = music as unknown as { step(): void; voice(e: unknown, at: number): void };
-    const voice = m.voice.bind(music);
-    m.voice = (e, t) => { if (!out.phrases.includes(t)) out.phrases.push(t); voice(e, t); };
-    stepMusic = m.step.bind(music);
+    music = new Music(ac, amb.musicIn(), daySeed(MUSIC_DAY), {
+      manual: true,
+      voices: amb.engine.voices,
+      onPhraseActive: (a, t) => amb.setPhraseActive(a, t),
+      onNote: (n) => { out.phrases.push(n.t); },
+    });
   }
   // the controller's feed, four times a second (the music hears the light and the weather)
   for (let t = 0.25; t < S.seconds; t += 0.25) {
     at(ac, jobs, t, () => {
       I = S.inputs(t);
       if (S.stepped) amb.set(I);
-      music?.set({ night: I.night ?? 0, storm: I.storm ?? 0, rain: I.rain ?? 0, attention: I.attention ?? 1 });
-      stepMusic();
+      music?.set(musicStateOf(I));
+      music?.step();
     });
   }
   // the ambience's own scheduler, every 120 ms from its construction

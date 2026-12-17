@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { anniversaryToday } from "../model/anniversary";
 import { attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, frontThunderDue, momentCue, passAllowed, weatherInputs } from "./feed";
 import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
+import { initialLastOn, musicStateOf } from "./controller";
+import { directorInput } from "./music";
 
 describe("harbour sound: weather and season inputs", () => {
   it("absent services read as fair weather with no season colour", () => {
@@ -249,5 +251,32 @@ describe("harbour sound: passing hulls", () => {
     const r2 = [0, 1];
     expect(passAllowed(r2, 9.9)).toBe(false);
     expect(passAllowed(r2, 10)).toBe(true);
+  });
+});
+
+describe("harbour music: what the controller tells the director", () => {
+  it("maps the feed's hour, seasons, weather and data truth onto the director's inputs", () => {
+    const m = musicStateOf({
+      hour: 18.5, night: 0.4, spring: 0.1, summer: 0.2, autumn: 0.7, winter: 0, storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1,
+      attention: 0.5, dewsKnown: true, psiLit: true, pegCurrent: true, reduced: true,
+    });
+    expect(m).toEqual({
+      hour: 18.5, night: 0.4, seasons: [0.1, 0.2, 0.7, 0], storm: 0.3, rain: 0.2, snow: 0.1, fog: 0.1, attention: 0.5,
+      dewsKnown: true, psiLit: true, stale: false, reduced: true,
+    });
+    expect(directorInput(m)).toMatchObject({ hour: 18.5, seasons: [0.1, 0.2, 0.7, 0], stale: false });
+  });
+
+  it("reads stale when the fog veils the data or the peg reading is not current", () => {
+    expect(musicStateOf({ fog: 0.35, pegCurrent: true }).stale).toBe(true);
+    expect(musicStateOf({ fog: 0, pegCurrent: false }).stale).toBe(true);
+    expect(musicStateOf({}).stale).toBe(true);
+    expect(musicStateOf({ fog: 0.2, pegCurrent: true }).stale).toBe(false);
+  });
+
+  it("the speaker's one click opens the music, except for an active ambience-only visitor", () => {
+    expect(initialLastOn("off")).toBe("music");
+    expect(initialLastOn("music")).toBe("music");
+    expect(initialLastOn("ambient")).toBe("ambient");
   });
 });

@@ -11,7 +11,11 @@ import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
 import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP } from "./engine/mix";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { Feeder } from "./feed";
-import { composePhrase, frameDrum, lyreString, makeMotif, MUSIC_GAIN } from "./music";
+import { MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
+import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
+import { CORE_MOVEMENTS } from "./music/movements-core";
+import { compileCell, LEAD_CEILING_MIDI } from "./music/score-kit";
+import { silkBankBytes } from "./synth/silk-pluck";
 
 /**
  * The harbour mix at the Web Audio boundary, on the Phase 1 engine: the 4-bus graph the ambience feeds, the beds'
@@ -162,11 +166,12 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(bank.bytes).toBeLessThanOrEqual(bank.budgetBytes);
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
     expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
-    // the music's share, and what the legacy music actually holds inside it
-    const music = [57, 62, 67, 72, 77, 82].reduce((sum, midi) => sum + lyreString(midi, 16000, midi * 7919).byteLength, 0)
-      + frameDrum(16000, 77).byteLength + 16000 * 2 * 4;
-    expect(music).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
+    // the music's share, and what Ink & Air actually holds inside it (silk roots + the shared pink buffer)
+    const music = silkBankBytes() + MUSIC_PINK_BYTES;
+    expect(music).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
+    expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
     expect(amb.bytes + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    expect(amb.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   }, 120000);
 
   it("exposes the limiter's mode and readiness, and the noise pool's", async () => {
@@ -590,12 +595,20 @@ describe("harbour sound: the Feeder foresees the beam's crossings (E33)", () => 
   });
 });
 
-describe("harbour music: audible over the ambience (E34)", () => {
-  it("plays +6 dB over the first mix, the lyre an octave up (A3 to C6)", () => {
-    expect(20 * Math.log10(MUSIC_GAIN / 0.1)).toBeCloseTo(6, 0);
-    const r = makeRng(4), motifs = [makeMotif(r), makeMotif(r), makeMotif(r)], lyre: number[] = [];
-    for (let k = 0; k < 400; k++) for (const e of composePhrase(r, motifs, k % 2 === 1)) if (e.voice === "lyre") lyre.push(e.midi);
-    expect(Math.min(...lyre)).toBeGreaterThanOrEqual(57);
-    expect(Math.max(...lyre)).toBeLessThanOrEqual(84);
+describe("harbour music: Ink & Air sits above the sea's low roar (E34)", () => {
+  it("every core cell, in every mood, keeps its lead at or under A5 and above the beds' rumble, on the lattice", () => {
+    const midis: number[] = [];
+    for (const mood of MOODS) {
+      for (const m of CORE_MOVEMENTS) {
+        for (const cell of [...m.jo, ...m.ha, ...m.kyu]) {
+          for (const n of compileCell(cell, 0, 0, m.bpm, MODE_SCALES[mood], MODE_FINALS[mood][0]!, { movement: m.id, maSec: 2 })) {
+            if (n.orn !== "h") expect(n.midi).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
+            expect(midiToLatticeHz(n.midi)).toBeGreaterThan(95);
+            midis.push(n.midi);
+          }
+        }
+      }
+    }
+    expect(midis.length).toBeGreaterThan(100);
   });
 });

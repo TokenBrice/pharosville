@@ -7,7 +7,7 @@ import { ClipBank } from "./bank";
 import { AudioBeds } from "./beds/audio-beds";
 import type { ClipKind } from "./dsp";
 import { Feeder } from "./feed";
-import { Music } from "./music";
+import { Music, MUSIC_WEATHER_GAIN } from "./music";
 import { SEA_STATES } from "../ocean/waves";
 import { CLOSE_AFTER_MS, getSoundController, STOP_FADE_MS, TRIM_AFTER_MS, type SoundController } from "./controller";
 
@@ -734,7 +734,8 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     const { ac, amb } = await playing(ctl);
     const pause = vi.spyOn(amb, "pause");
     ac.change("interrupted");
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "paused" });
+    // a fresh visitor's first click is the harbour with its music (Phase 2A)
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "paused" });
     expect(pause).toHaveBeenCalled();
     vi.advanceTimersByTime(5000);
     expect(ac.resume).toHaveBeenCalledOnce();
@@ -788,6 +789,32 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     expect(ac.close).toHaveBeenCalledOnce();
   });
 
+  it("a fresh visitor's first speaker click starts the harbour with its music", async () => {
+    const ctl = controller();
+    expect(ctl.mode).toBe("off");
+    await playing(ctl);
+    expect(ctl.mode).toBe("music");
+    expect((ctl as unknown as { music: Music | null }).music).toBeInstanceOf(Music);
+    expect(localStorage.getItem("harbour.music")).toBe("on");
+  });
+
+  it("an active legacy ambience-only visitor stays on the ambience: no music is ever loaded", async () => {
+    localStorage.setItem("harbour.sound", "on");
+    const ctl = controller();
+    expect(ctl.mode).toBe("ambient");
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.dynamicImportSettled();
+    await settle(ctl);
+    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    ctl.toggle();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    await settle(ctl);
+    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect((ctl as unknown as { music: Music | null }).music).toBeNull();
+    expect(localStorage.getItem("harbour.music")).toBe("off");
+  });
+
   it("disarms remembered-on gestures and cancels a pending start on teardown", async () => {
     localStorage.setItem("harbour.sound", "on");
     controller().dispose();
@@ -815,11 +842,12 @@ describe("harbour music: its own scheduler", () => {
       for (let hour = 0; hour < 6; hour++) {
         for (let minute = 0; minute < 60; minute++) {
           ac.currentTime = hour * 3600 + minute * 60;
-          music.set({ night: hour % 2, storm: 0, rain: 0 });
+          music.set({ night: hour % 2, storm: 0, rain: 0, hour: (9 + hour * 3) % 24 });
           vi.advanceTimersByTime(250);
           const fresh = ac.sources.slice(previous);
+          // a late tick plays at most the next 1.5 s, never the minute it missed
           expect(fresh.length).toBeLessThan(32);
-          for (const source of fresh) expect(source.start.mock.calls[0]![0]).toBeGreaterThanOrEqual(ac.currentTime + 0.1);
+          for (const source of fresh) expect(source.start.mock.calls[0]![0]).toBeGreaterThanOrEqual(ac.currentTime);
           previous = ac.sources.length;
         }
         music.pause(); music.pause();
@@ -838,21 +866,41 @@ describe("harbour music: its own scheduler", () => {
     } finally { await music.dispose(false); }
   });
 
-  it("automates the music gain only when the existing mix target changes", async () => {
+  it("automates the music gain only when the weather's −2 dB target changes, and never mutes", async () => {
     const ac = new AudioContextStub(), music = new Music(audioContext(ac), new AudioNodeStub() as unknown as AudioNode, 7);
-    const graph = music as unknown as { bus: AudioNodeStub };
+    const gain = music.musicOut.gain as unknown as AudioParamStub;
     try {
       vi.advanceTimersByTime(1000);
-      expect(graph.bus.gain.setTargetAtTime).toHaveBeenCalledOnce();
-      const calm = graph.bus.gain.setTargetAtTime.mock.calls[0]![0];
+      expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(gain.value).toBe(1);
       music.set({ storm: 1, rain: 1 });
       vi.advanceTimersByTime(1000);
-      expect(graph.bus.gain.setTargetAtTime).toHaveBeenCalledTimes(2);
-      expect(graph.bus.gain.setTargetAtTime.mock.calls[1]![0]).toBeLessThan(calm);
+      expect(gain.setTargetAtTime).toHaveBeenCalledOnce();
+      expect(gain.setTargetAtTime.mock.calls[0]![0]).toBeCloseTo(MUSIC_WEATHER_GAIN, 6);
+      expect(gain.setTargetAtTime.mock.calls[0]![0]).toBeGreaterThan(0.79);
       music.set({ storm: 0, rain: 0 });
       vi.advanceTimersByTime(1000);
-      expect(graph.bus.gain.setTargetAtTime).toHaveBeenCalledTimes(3);
-      expect(graph.bus.gain.setTargetAtTime.mock.calls[2]![0]).toBe(calm);
+      expect(gain.setTargetAtTime).toHaveBeenCalledTimes(2);
+      expect(gain.setTargetAtTime.mock.calls[1]![0]).toBe(1);
+    } finally { await music.dispose(false); }
+  });
+
+  it("shares the ambience's one voice pool and pocket when the controller builds it", async () => {
+    const ac = new AudioContextStub(), amb = new Ambience(audioContext(ac), { seed: 7, manual: true });
+    ambiences.push(amb);
+    const pocket = vi.spyOn(amb.engine.graph, "setPocket");
+    const music = new Music(audioContext(ac), amb.musicIn(), 7, {
+      manual: true, voices: amb.engine.voices, onPhraseActive: (a, t) => amb.setPhraseActive(a, t),
+    });
+    try {
+      music.set({ hour: 10 });
+      for (let t = 0; t < 120; t += 0.25) { ac.currentTime = t; music.step(); }
+      expect(amb.engine.voices.lanes.music).toBe(8);
+      expect(amb.engine.voices.cap).toBe(20);
+      expect(pocket.mock.calls.map((c) => c[0])).toContain(1);
+      // idempotent: the pocket only moves on a change
+      const levels = pocket.mock.calls.map((c) => c[0]);
+      for (let i = 1; i < levels.length; i++) expect(levels[i]).not.toBe(levels[i - 1]);
     } finally { await music.dispose(false); }
   });
 });

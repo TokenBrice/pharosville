@@ -1,80 +1,237 @@
-import { describe, expect, it } from "vitest";
-import { makeRng } from "./dsp";
-import { composePhrase, daySeed, degreeToMidi, DORIAN, frameDrum, lyreString, makeMotif, musicMute, phraseGap, PHRYGIAN, sounding, MUSIC_GAIN } from "./music";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { VOICE_CAP, VOICE_LANES } from "./engine/mix";
+import { VoicePool } from "./engine/voices";
+import { isLatticeMidi } from "./music/music-clock";
+import type { ScheduledNote } from "./music/score-kit";
+import {
+  daySeed, directorInput, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES, MUSIC_RESUME_RESET_MS, MUSIC_WEATHER_GAIN,
+  type MusicOptions,
+} from "./music";
+import { SILK_PCM_BUDGET_BYTES } from "./synth/silk-pluck";
 
-const motifsFor = (seed: number) => { const r = makeRng(seed); return [makeMotif(r), makeMotif(r), makeMotif(r)]; };
-
-describe("harbour music (D-7): decorative, sparse, modal", () => {
-  it("at least 60 % of the time is silence, by day and by night", () => {
-    for (const night of [false, true]) {
-      const r = makeRng(night ? 2 : 1), motifs = motifsFor(9);
-      let busy = 0, total = 0;
-      for (let k = 0; k < 400; k++) {
-        const ev = composePhrase(r, motifs, night), s = sounding(ev), gap = phraseGap(r, s.span);
-        expect(s.busy / (s.span + gap)).toBeLessThanOrEqual(0.4);
-        busy += s.busy; total += s.span + gap;
-      }
-      expect(busy / total).toBeLessThan(0.4);
-    }
-  });
-
-  it("Dorian on D by day, Phrygian on D at night", () => {
-    expect(degreeToMidi(0, DORIAN)).toBe(50);
-    expect(degreeToMidi(7, DORIAN)).toBe(62);
-    expect(degreeToMidi(1, PHRYGIAN)).toBe(51);
-    const pcs = (night: boolean) => {
-      const r = makeRng(5), m = motifsFor(3), set = new Set<number>();
-      for (let k = 0; k < 200; k++) for (const e of composePhrase(r, m, night)) if (e.voice !== "drum") set.add(((e.midi - 50) % 12 + 12) % 12);
-      return set;
+/** Just enough of a context for the music's voices: every param records its automation. */
+class Param {
+  value: number;
+  readonly calls: Array<[string, ...number[]]> = [];
+  constructor(v = 0) { this.value = v; }
+  setValueAtTime(v: number, t: number) { this.calls.push(["set", v, t]); return this; }
+  linearRampToValueAtTime(v: number, t: number) { this.calls.push(["linear", v, t]); return this; }
+  exponentialRampToValueAtTime(v: number, t: number) { this.calls.push(["exp", v, t]); return this; }
+  setTargetAtTime(v: number, t: number, tau: number) { this.calls.push(["target", v, t, tau]); return this; }
+  setValueCurveAtTime(_c: Float32Array, t: number, d: number) { this.calls.push(["curve", t, d]); return this; }
+  cancelScheduledValues(t: number) { this.calls.push(["cancel", t]); return this; }
+}
+class Node {
+  gain = new Param(1); frequency = new Param(350); Q = new Param(1); detune = new Param(); pan = new Param(); playbackRate = new Param(1);
+  type = ""; buffer: unknown = null; loop = false;
+  onended: ((ev: Event) => void) | null = null;
+  started: number | null = null;
+  stoppedAt: number | null = null;
+  disconnected = false;
+  connect<T>(n: T): T { return n; }
+  disconnect() { this.disconnected = true; }
+  start(t = 0) { this.started = t; }
+  stop(t = 0) { this.stoppedAt = t; }
+  setPeriodicWave() {}
+}
+class Ctx {
+  sampleRate = 48000;
+  currentTime = 0;
+  state = "running";
+  readonly sources: Node[] = [];
+  readonly destination = new Node();
+  private source = () => { const n = new Node(); this.sources.push(n); return n; };
+  createGain = () => new Node(); createBiquadFilter = () => new Node(); createStereoPanner = () => new Node();
+  createOscillator = this.source; createBufferSource = this.source;
+  createPeriodicWave = () => ({});
+  createBuffer(channels: number, length: number, sr: number) {
+    const data = Array.from({ length: channels }, () => new Float32Array(length));
+    return {
+      length, sampleRate: sr, numberOfChannels: channels, duration: length / sr,
+      copyToChannel: (pcm: Float32Array, ch: number, o = 0) => data[ch]!.set(pcm, o), getChannelData: (ch: number) => data[ch]!,
     };
-    for (const pc of pcs(false)) expect(DORIAN).toContain(pc);
-    for (const pc of pcs(true)) expect(PHRYGIAN).toContain(pc);
-  });
+  }
+}
 
-  it("one piece per calendar day: the same day composes the same, another day differently", () => {
+const made: Music[] = [];
+function music(opts: MusicOptions = {}, seed = 7) {
+  const ac = new Ctx(), notes: ScheduledNote[] = [];
+  const m = new Music(ac as unknown as BaseAudioContext, new Node() as unknown as AudioNode, seed, {
+    manual: true, onNote: (n) => notes.push(n), ...opts,
+  });
+  made.push(m);
+  return { ac, m, notes };
+}
+/** Step the music every 250 ms of audio time over [from, to). */
+function run(ac: Ctx, m: Music, from: number, to: number): void {
+  for (let t = from; t < to; t += 0.25) { ac.currentTime = t; m.step(); }
+}
+afterEach(async () => {
+  for (const m of made.splice(0)) await m.dispose(false);
+  vi.restoreAllMocks();
+});
+
+describe("Ink & Air: the music engine (Phase 2A)", () => {
+  it("one piece per calendar day: the same day seeds the same, another day differently", () => {
     const a = daySeed(new Date(2026, 9, 24, 9)), b = daySeed(new Date(2026, 9, 24, 21)), c = daySeed(new Date(2026, 9, 25, 9));
     expect(a).toBe(b);
     expect(a).not.toBe(c);
-    expect(JSON.stringify(motifsFor(a))).toBe(JSON.stringify(motifsFor(b)));
-    expect(JSON.stringify(motifsFor(a))).not.toBe(JSON.stringify(motifsFor(c)));
+    // the legacy hash, unchanged
+    expect(daySeed(new Date(2026, 0, 1))).toBe(daySeed(new Date(2026, 0, 1, 23, 59)));
   });
 
-  it("the weather only mutes it: from a WARNING storm up, and in rain", () => {
-    expect(musicMute(0, 0)).toBe(1);
-    expect(musicMute(0.5, 0)).toBe(1);
-    expect(musicMute(0.75, 0)).toBe(0);
-    expect(musicMute(0, 0.2)).toBe(0);
+  it("opens with the Awakening on its first steps: the baren at once, the hanko tine by 3.5 s", () => {
+    const { ac, m, notes } = music();
+    m.set({ hour: 10, night: 0 });
+    run(ac, m, 0, 3.5);
+    const awakening = notes.filter((n) => n.isAwakening);
+    expect(awakening.length).toBeGreaterThanOrEqual(3);
+    expect(awakening[0]!.voice).toBe("baren");
+    expect(awakening[0]!.t).toBeLessThan(0.1);
+    expect(awakening.some((n) => n.voice === "feltTine" && n.t <= 3.5)).toBe(true);
+    expect(m.nowSounding).not.toBe("");
   });
 
-  it("the lyre string is in tune, decays to silence, has no DC, and stays quiet in the mix", () => {
-    const sr = 16000;
-    for (const midi of [50, 60, 70, 75]) {
-      const x = lyreString(midi, sr, 7), f = 440 * 2 ** ((midi - 69) / 12);
-      let peak = 0, mean = 0;
-      for (const v of x) { expect(Number.isFinite(v)).toBe(true); peak = Math.max(peak, Math.abs(v)); mean += v / x.length; }
-      expect(peak).toBeCloseTo(0.5, 5);
-      expect(Math.abs(mean)).toBeLessThan(1e-3);
-      expect(Math.abs(x[x.length - 1])).toBe(0);
-      // pitch: the autocorrelation peak near one period, refined (within 10 cents)
-      const a0 = 2000, W = 4000, ac = (lag: number) => { let s = 0; for (let i = a0; i < a0 + W; i++) s += x[i] * x[i + lag]; return s; };
-      const P = sr / f; let best = 0, bl = 0;
-      for (let lag = Math.floor(P * 0.9); lag <= Math.ceil(P * 1.1); lag++) { const v = ac(lag); if (v > best) { best = v; bl = lag; } }
-      const y0 = ac(bl - 1), y1 = ac(bl), y2 = ac(bl + 1), lag = bl + (0.5 * (y0 - y2)) / (y0 - 2 * y1 + y2);
-      expect(Math.abs(1200 * Math.log2(P / lag))).toBeLessThan(10);
-      // decay: the last tenth is far below the first
-      const rms = (a: number, b: number) => { let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; return Math.sqrt(s / (b - a)); };
-      expect(rms(Math.floor(x.length * 0.9), x.length)).toBeLessThan(0.05 * rms(0, Math.floor(x.length * 0.1)));
+  it("plays only exact 3-limit lattice pitches, never late and never all at once", () => {
+    const { ac, m, notes } = music();
+    m.set({ hour: 14 });
+    const late: number[] = [];
+    for (let t = 0; t < 900; t += 0.25) {
+      ac.currentTime = t;
+      const before = notes.length;
+      m.step();
+      for (const n of notes.slice(before)) if (n.t < t + 0.01) late.push(n.t);
     }
-    // a note's peak after the bus and the master (0.63), before the glue and the ceiling: heard (E34), never loud
-    expect(0.5 * MUSIC_GAIN * 0.63).toBeLessThan(10 ** (-22 / 20));
+    expect(late).toEqual([]);
+    expect(notes.length).toBeGreaterThan(40);
+    for (const n of notes) if (n.voice !== "baren") expect(isLatticeMidi(n.midi)).toBe(true);
   });
 
-  it("the frame drum is finite, sealed, and no louder than the lyre", () => {
-    const x = frameDrum(16000, 3);
-    let peak = 0;
-    for (const v of x) { expect(Number.isFinite(v)).toBe(true); peak = Math.max(peak, Math.abs(v)); }
-    expect(peak).toBeCloseTo(0.5, 5);
-    expect(Math.abs(x[0])).toBe(0);
-    expect(Math.abs(x[x.length - 1])).toBe(0);
+  it("never mutes in rain or storm: shelters in Rain on the Stone Garden, keeps singing, and steps back 2 dB", () => {
+    const { ac, m, notes } = music();
+    const gain = m.musicOut.gain as unknown as Param;
+    m.set({ hour: 12, rain: 0.6, storm: 0.7 });
+    run(ac, m, 0, 600);
+    const late = notes.filter((n) => n.t > 120);
+    expect(late.length).toBeGreaterThan(10);
+    expect(late.some((n) => n.movement === "rain-stone-garden")).toBe(true);
+    expect(m.nowSounding).toContain("sheltered in rain");
+    const targets = gain.calls.filter((c) => c[0] === "target");
+    expect(targets).toHaveLength(1);
+    expect(targets[0]![1]).toBeCloseTo(MUSIC_WEATHER_GAIN, 6);
+    expect(20 * Math.log10(MUSIC_WEATHER_GAIN)).toBeCloseTo(-2, 6);
+    expect(targets[0]![3]).toBe(2);
+    // fair again: back to unity, still never zero
+    m.set({ rain: 0, storm: 0 });
+    run(ac, m, 600, 601);
+    expect(gain.calls.filter((c) => c[0] === "target").map((c) => c[1])).toEqual([MUSIC_WEATHER_GAIN, 1]);
+  });
+
+  it("holds its PCM inside MUSIC_PCM_BUDGET_BYTES: the silk bank (≤ 1.6 MiB) and the shared 38 KB pink buffer", () => {
+    const { m } = music();
+    expect(m.bytes).toBeGreaterThan(1.4 * 1024 * 1024);
+    expect(m.bytes).toBeLessThanOrEqual(SILK_PCM_BUDGET_BYTES + MUSIC_PINK_BYTES);
+    expect(m.bytes).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
+    expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(2.1 * 1024 * 1024);
+  });
+
+  it("admits every one-shot into the shared pool's music lane (≤ 8 of VOICE_CAP 20) and releases them on dispose", async () => {
+    const ac = new Ctx();
+    const pool = new VoicePool(() => ac.currentTime);
+    const admit = vi.spyOn(pool, "admit");
+    const m = new Music(ac as unknown as BaseAudioContext, new Node() as unknown as AudioNode, 11, { manual: true, voices: pool });
+    m.set({ hour: 9 });
+    let most = 0;
+    for (let t = 0; t < 300; t += 0.25) {
+      ac.currentTime = t;
+      m.step();
+      pool.sweep(t);
+      most = Math.max(most, pool.laneCount("music"));
+      expect(pool.size).toBeLessThanOrEqual(VOICE_CAP);
+    }
+    expect(admit).toHaveBeenCalled();
+    for (const [spec] of admit.mock.calls) expect(spec.lane).toBe("music");
+    expect(most).toBeGreaterThan(0);
+    expect(most).toBeLessThanOrEqual(VOICE_LANES.music);
+    expect(VOICE_LANES).toEqual({ music: 8, world: 5, ui: 2, ceremonial: 5 });
+    await m.dispose(false);
+    expect(pool.laneCount("music")).toBe(0);
+    expect(pool.retiringCount).toBe(0);
+  });
+
+  it("tells the ambience when a phrase sings (the 561 Hz pocket), and lets it go on dispose", async () => {
+    const calls: boolean[] = [];
+    const { ac, m } = music({ onPhraseActive: (a) => calls.push(a) });
+    m.set({ hour: 10 });
+    run(ac, m, 0, 120);
+    expect(calls).toContain(true);
+    expect(calls).toContain(false);
+    // only transitions, never repeats
+    for (let i = 1; i < calls.length; i++) expect(calls[i]).not.toBe(calls[i - 1]);
+    if (calls[calls.length - 1]) {
+      await m.dispose(false);
+      expect(calls[calls.length - 1]).toBe(false);
+    }
+  });
+
+  it("reports the now-sounding label only when it changes", () => {
+    const labels: string[] = [];
+    const { ac, m } = music({ onNowSounding: (l) => labels.push(l) });
+    m.set({ hour: 10 });
+    run(ac, m, 0, 30);
+    expect(labels.length).toBeGreaterThanOrEqual(1);
+    for (let i = 1; i < labels.length; i++) expect(labels[i]).not.toBe(labels[i - 1]);
+  });
+
+  it("returns from a long hidden gap with a fresh, gentle Awakening instead of the stale plan", () => {
+    const { ac, m, notes } = music();
+    let wall = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => wall);
+    const reset = vi.spyOn(m.director, "resetForResume");
+    m.set({ hour: 10 });
+    run(ac, m, 0, 60);
+    m.pause();
+    wall += MUSIC_RESUME_RESET_MS / 2;
+    m.resume();
+    expect(reset).not.toHaveBeenCalled();
+    m.pause();
+    wall += MUSIC_RESUME_RESET_MS + 1;
+    notes.length = 0;
+    m.resume();
+    expect(reset).toHaveBeenCalledOnce();
+    run(ac, m, 60, 64);
+    expect(notes[0]?.isAwakening).toBe(true);
+  });
+
+  it("holds Kentō at 0 cents in Phase 2A unless enabled, and lets setKentoCents drive it", () => {
+    const { ac, m } = music();
+    const reed = (m as unknown as { reed: { setKentoDetuneCents(c: number, t: number): void } }).reed;
+    const kento = vi.spyOn(reed, "setKentoDetuneCents");
+    m.set({ hour: 10, stale: true });
+    run(ac, m, 0, 60);
+    expect(kento).not.toHaveBeenCalled();
+    m.setKentoCents(5);
+    run(ac, m, 60, 70);
+    expect(kento.mock.calls.map((c) => c[0])).toEqual([5]);
+    const on = music({ kentoEnabled: true });
+    const reedOn = (on.m as unknown as { reed: { setKentoDetuneCents(c: number, t: number): void } }).reed;
+    const kentoOn = vi.spyOn(reedOn, "setKentoDetuneCents");
+    on.m.set({ hour: 10, stale: true });
+    run(on.ac, on.m, 0, 60);
+    expect(kentoOn.mock.calls.map((c) => c[0])).toContain(5);
+  });
+
+  it("maps legacy and partial inputs to safe director defaults", () => {
+    const d = directorInput({ night: 1, storm: 0, rain: 0, attention: 1 });
+    expect(d).toMatchObject({ night: 1, hour: 22, dewsKnown: true, psiLit: true, stale: false, fog: 0, snow: 0 });
+    expect(directorInput({}).hour).toBe(12);
+    expect(directorInput({ storm: Number.NaN, attention: 7 })).toMatchObject({ storm: 0, attention: 1 });
+  });
+
+  it("runs on a minimal context without throwing (no PCM, no air)", () => {
+    const bare = { currentTime: 0, sampleRate: 48000, createGain: () => new Node() } as unknown as BaseAudioContext;
+    const m = new Music(bare, new Node() as unknown as AudioNode, 3, { manual: true });
+    made.push(m);
+    expect(() => { m.set({ hour: 10 }); m.step(); m.pause(); m.resume(); }).not.toThrow();
   });
 });

@@ -1,11 +1,13 @@
 import type { EngineContext } from "../engine/types";
 import { worldToday } from "../model/anniversary";
-import type { Ambience, CueName } from "./ambience";
+import type { AmbienceInputs, Ambience, CueName } from "./ambience";
 import type { Feeder } from "./feed";
-import type { Music } from "./music";
+import type { Music, MusicStateInput } from "./music";
 
 /**
- * The opt-in sound switch (D13). Off by default; the visitor's choice is remembered per browser.
+ * The opt-in sound switch (D13). Off by default; the visitor's choice is remembered per browser. The speaker's
+ * one-click toggle opens the harbour WITH its music for a fresh visitor (Phase 2A, decision #1); a returning
+ * visitor who chose the ambience alone keeps exactly that.
  *
  * Autoplay: the page's Permissions-Policy denies autoplay, so the AudioContext is only ever created inside a
  * user gesture: the toggle's own click, or — when the visitor left sound on last time — their first
@@ -20,7 +22,13 @@ const MUSIC_KEY = "harbour.music";
 /** The three sound states: off → the ambience → the ambience with music. */
 export type SoundMode = "off" | "ambient" | "music";
 export type SoundStatus = "off" | "starting" | "playing" | "paused" | "unavailable";
-export interface SoundSnapshot { readonly mode: SoundMode; readonly status: SoundStatus; readonly musicFailed?: boolean }
+export interface SoundSnapshot {
+  readonly mode: SoundMode;
+  readonly status: SoundStatus;
+  readonly musicFailed?: boolean;
+  /** What the music is playing ("Title · subtitle"), only while the music plays. */
+  readonly nowSounding?: string;
+}
 
 export interface SoundController {
   /** the visitor's choice: any sound at all */
@@ -31,7 +39,7 @@ export interface SoundController {
   setMode(mode: SoundMode): void;
   /** audio is actually running (on, and started by a gesture) */
   readonly playing: boolean;
-  /** Call from a click handler: off ↔ the visitor's last sound choice (the ambience unless they picked music). */
+  /** Call from a click handler: off ↔ the visitor's last sound choice (music, unless they kept the ambience alone). */
   toggle(): void;
   readonly snapshot: SoundSnapshot;
   /** Gesture-bound retry that preserves the selected mode. */
@@ -55,15 +63,36 @@ function readChoice(): SoundMode {
     return localStorage.getItem(MUSIC_KEY) === "on" ? "music" : "ambient";
   } catch { return "off"; }
 }
-/** The music's remembered choice survives "off", so the speaker turns back on to what the visitor last chose. */
-function readMusic(): boolean {
-  try { return localStorage.getItem(MUSIC_KEY) === "on"; } catch { return false; }
-}
 function writeChoice(mode: SoundMode): void {
   try {
     localStorage.setItem(KEY, mode !== "off" ? "on" : "off");
     if (mode !== "off") localStorage.setItem(MUSIC_KEY, mode === "music" ? "on" : "off");
   } catch { /* private window: not remembered */ }
+}
+
+/**
+ * What the speaker turns on: the remembered ambience-only choice of an ACTIVE visitor stays ambience (no
+ * surprise music); everyone else, fresh or off, gets the harbour with its music.
+ */
+export function initialLastOn(mode: SoundMode): SoundMode { return mode === "ambient" ? "ambient" : "music"; }
+
+/** The music's view of the world: the controller's feed mapped to the director's inputs (decorative only). */
+export function musicStateOf(i: Partial<AmbienceInputs>): MusicStateInput {
+  const fog = i.fog ?? 0;
+  return {
+    hour: i.hour ?? 9,
+    night: i.night ?? 0,
+    seasons: [i.spring ?? 0, i.summer ?? 0, i.autumn ?? 0, i.winter ?? 0],
+    storm: i.storm ?? 0,
+    rain: i.rain ?? 0,
+    snow: i.snow ?? 0,
+    fog,
+    attention: i.attention ?? 1,
+    dewsKnown: i.dewsKnown ?? false,
+    psiLit: i.psiLit ?? false,
+    stale: fog >= 0.35 || !(i.pegCurrent ?? false),
+    reduced: i.reduced ?? false,
+  };
 }
 
 /** The toggle-off fade before the context is suspended (ms). */
@@ -81,11 +110,12 @@ export const CLOSE_AFTER_MS = 600_000;
 class Controller implements SoundController {
   mode = readChoice();
   /** the last sound chosen this visit (or remembered), for the speaker's one-click toggle */
-  private lastOn: SoundMode = readMusic() ? "music" : "ambient";
+  private lastOn: SoundMode = initialLastOn(this.mode);
   private amb: Ambience | null = null;
   private music: Music | null = null;
   private musicLoading = false;
   private musicFailed = false;
+  private nowSounding = "";
   private ac: AudioContext | null = null;
   private poll = 0;
   private starting = false;
@@ -132,8 +162,10 @@ class Controller implements SoundController {
     const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
       : this.starting ? "starting" : this.amb && this.ac?.state === "running" && !document.hidden ? "playing" : "paused";
     const musicFailed = this.mode === "music" && this.musicFailed;
-    if (this.snapshot.mode === this.mode && this.snapshot.status === status && !!this.snapshot.musicFailed === musicFailed) return;
-    this.snapshot = { mode: this.mode, status, ...(musicFailed ? { musicFailed: true } : {}) };
+    const nowSounding = this.mode === "music" && status === "playing" && this.music ? this.nowSounding : "";
+    if (this.snapshot.mode === this.mode && this.snapshot.status === status && !!this.snapshot.musicFailed === musicFailed
+      && (this.snapshot.nowSounding ?? "") === nowSounding) return;
+    this.snapshot = { mode: this.mode, status, ...(musicFailed ? { musicFailed: true } : {}), ...(nowSounding ? { nowSounding } : {}) };
     for (const fn of this.listeners) fn();
   }
 
@@ -194,6 +226,7 @@ class Controller implements SoundController {
   private tune(): void {
     if (this.mode !== "music" || this.disposed) {
       const m = this.music; this.music = null;
+      this.nowSounding = "";
       if (m) void m.dispose(!this.disposed && !document.hidden);
       return;
     }
@@ -204,7 +237,12 @@ class Controller implements SoundController {
       this.musicLoading = false;
       const currentAmb = this.amb, currentAc = this.ac;
       if (this.disposed || this.mode !== "music" || !currentAmb || !currentAc || currentAc.state === "closed" || this.music) return;
-      this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()));
+      this.nowSounding = "";
+      this.music = new Music(currentAc, currentAmb.musicIn(), daySeed(worldToday()), {
+        voices: currentAmb.engine.voices,
+        onPhraseActive: (active, at) => currentAmb.setPhraseActive(active, at),
+        onNowSounding: (label) => { this.nowSounding = label; this.emit(); },
+      });
       this.reconcile();
     }).catch(() => {
       this.musicLoading = false;
@@ -301,11 +339,11 @@ class Controller implements SoundController {
     clearInterval(this.poll); this.poll = 0;
   }
 
-  /** World → sound (feed.ts), four times a second; the music hears only the light and the weather. */
+  /** World → sound (feed.ts), four times a second; the music hears the hour, the season and the weather. */
   private feed(): void {
     if (!this.amb || this.disposed || this.failed || this.ac?.state !== "running" || document.hidden) return;
     const i = this.feeder?.feed((performance.now() - this.lastInput) / 1000);
-    if (i) this.music?.set({ night: i.night ?? 0, storm: i.storm ?? 0, rain: i.rain ?? 0, attention: i.attention ?? 1 });
+    if (i) this.music?.set(musicStateOf(i));
   }
 
   private cancelStop(): void {
@@ -355,6 +393,7 @@ class Controller implements SoundController {
     this.feeder?.dispose(); this.feeder = null;
     const amb = this.amb, ac = this.ac, music = this.music;
     this.amb = null; this.ac = null; this.music = null;
+    this.nowSounding = "";
     this.starting = false;
     this.failed = false;
     this.musicFailed = false;

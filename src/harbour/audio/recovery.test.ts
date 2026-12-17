@@ -9,10 +9,11 @@ const harness = vi.hoisted(() => ({
     constructor(readonly ac: AudioContext) {}
     pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {});
     fadeIn = vi.fn(); fadeOut = vi.fn(); trim = vi.fn(() => 0);
-    musicIn = vi.fn(() => ({})); cue = vi.fn();
+    musicIn = vi.fn(() => ({})); cue = vi.fn(); setPhraseActive = vi.fn();
+    engine = { voices: {} };
   }),
   Music: vi.fn(class {
-    constructor(readonly ac: AudioContext, readonly destination: unknown) {}
+    constructor(readonly ac: AudioContext, readonly destination: unknown, readonly seed: number, readonly options: unknown) {}
     pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {}); set = vi.fn();
   }),
   Feeder: vi.fn(class { feed = vi.fn(); dispose = vi.fn(); }),
@@ -196,8 +197,9 @@ describe("sound recovery follows the current opted-in owner", () => {
   it("handles construction failure visibly and recreates a closed context only on a gesture", async () => {
     vi.stubGlobal("AudioContext", class { constructor() { throw new Error("device unavailable"); } });
     const ctl = await controller();
+    // a fresh visitor's speaker opens the harbour with its music (Phase 2A default)
     expect(() => ctl.toggle()).not.toThrow();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "unavailable" });
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "unavailable" });
     vi.stubGlobal("AudioContext", Context);
     ctl.retry();
     await vi.dynamicImportSettled();
@@ -219,7 +221,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     vi.stubGlobal("AudioContext", undefined);
     const ctl = await controller();
     ctl.toggle();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "unavailable" });
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "unavailable" });
     class RejectedContext extends Context {
       resume = vi.fn(async () => this.change("running")).mockRejectedValueOnce(new Error("unlock denied"));
     }
@@ -250,7 +252,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     expect(ctl.playing).toBe(true);
     reject(new Error("superseded unlock"));
     await vi.dynamicImportSettled();
-    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "playing" });
     expect(Context.instances).toHaveLength(1);
   });
 
@@ -299,6 +301,64 @@ describe("sound recovery follows the current opted-in owner", () => {
       expect(ctl.playing).toBe(false);
     }
     expect(Context.instances).toHaveLength(1);
+  });
+});
+
+describe("the first click's default (Phase 2A, decision #1)", () => {
+  it("a fresh visitor's speaker opens the harbour WITH its music, built on the shared pool and the pocket", async () => {
+    const ctl = await controller();
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off" });
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot).toMatchObject({ mode: "music", status: "playing" });
+    expect(harness.Music).toHaveBeenCalledOnce();
+    const amb = harness.Ambience.mock.results[0].value;
+    const [, , , options] = harness.Music.mock.calls[0] as unknown as [unknown, unknown, number, {
+      voices: unknown; onPhraseActive(a: boolean, t: number): void; onNowSounding(l: string): void;
+    }];
+    expect(options.voices).toBe(amb.engine.voices);
+    options.onPhraseActive(true, 3);
+    expect(amb.setPhraseActive).toHaveBeenCalledWith(true, 3);
+    options.onNowSounding("Dawn Ink · a test");
+    expect(ctl.snapshot).toEqual({ mode: "music", status: "playing", nowSounding: "Dawn Ink · a test" });
+    expect(localStorage.getItem("harbour.sound")).toBe("on");
+    expect(localStorage.getItem("harbour.music")).toBe("on");
+    // off and on again: back to the music; the label leaves with it
+    ctl.toggle();
+    expect(ctl.snapshot).toEqual({ mode: "off", status: "off" });
+    ctl.toggle();
+    expect(ctl.mode).toBe("music");
+  });
+
+  it.each([[null], ["off"]])("an ACTIVE legacy ambience-only visitor (harbour.music = %s) stays on the ambience: zero surprise music", async (music) => {
+    localStorage.setItem("harbour.sound", "on");
+    if (music) localStorage.setItem("harbour.music", music);
+    const ctl = await controller();
+    expect(ctl.mode).toBe("ambient");
+    window.dispatchEvent(new Event("pointerdown"));
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    ctl.toggle();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot).toEqual({ mode: "ambient", status: "playing" });
+    expect(harness.Music).not.toHaveBeenCalled();
+    expect(localStorage.getItem("harbour.music")).not.toBe("on");
+  });
+
+  it("a returning music visitor comes back to the music; one who turned the sound off gets the music on the next click", async () => {
+    localStorage.setItem("harbour.sound", "on");
+    localStorage.setItem("harbour.music", "on");
+    let ctl = await controller();
+    expect(ctl.mode).toBe("music");
+    ctl.dispose();
+    vi.resetModules();
+    localStorage.setItem("harbour.sound", "off");
+    localStorage.setItem("harbour.music", "off");
+    ctl = await controller();
+    expect(ctl.mode).toBe("off");
+    ctl.toggle();
+    expect(ctl.mode).toBe("music");
   });
 });
 

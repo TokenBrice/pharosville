@@ -5,7 +5,8 @@ import { CLIP_KINDS, CLIP_LAZY, CLIP_MONO, CLIP_RATE, SYNTHS, makeRng, renderNow
 import { HarbourAir } from "./engine/harbour-air";
 import { PCM_BUDGET_BYTES } from "./engine/mix";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
-import { frameDrum, lyreString } from "./music";
+import { MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
+import { silkBankBytes } from "./synth/silk-pluck";
 
 const MiB = 1024 * 1024;
 
@@ -66,11 +67,12 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     expect(air).toBeGreaterThan(1.5 * MiB);
     expect(air).toBeLessThan(2 * MiB);
     expect(NOISE_POOL_BYTES).toBeLessThan(2.6 * MiB);
-    const music = [57, 62, 67, 72, 77, 82].reduce((sum, midi) => sum + lyreString(midi, 16000, midi * 7919).byteLength, 0)
-      + frameDrum(16000, 77).byteLength + 16000 * 2 * 4;
-    // the legacy music holds ~1.12 MiB (six lyre strings, the frame drum, the reed's breath): inside its 2.1 MiB share
-    expect(music).toBeLessThanOrEqual(2.1 * MiB);
-    expect(air + NOISE_POOL_BYTES + bank.bytes + music).toBeLessThanOrEqual(12 * MiB);
+    // Ink & Air holds the silk pluck's nine roots (~1.55 MiB) and the shared 38 KB pink buffer: inside its budget,
+    // which sits inside the engine's 2.1 MiB music reserve
+    const music = silkBankBytes() + MUSIC_PINK_BYTES;
+    expect(music).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
+    expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
+    expect(air + NOISE_POOL_BYTES + bank.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(12 * MiB);
     expect(PCM_BUDGET_BYTES).toBe(12 * MiB);
   }, 60000);
 
@@ -87,7 +89,7 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     for (let i = 0; i < 12; i++) { bank.refresh(); bank.buildAll(); expect(bank.bytes).toBeLessThanOrEqual(budget); }
   }, 60000);
 
-  it.each([48000, 96000])("at %i Hz: Air + noise + the whole warmed bank + droplets + the music's reserve ≤ 12 MiB", (sr) => {
+  it.each([48000, 96000])("at %i Hz: Air + noise + the whole warmed bank + droplets + the music (reserve and budget) ≤ 12 MiB", (sr) => {
     const lane = new HarbourAir(fakeContext(sr));
     const air = lane.bytes;
     lane.dispose();
@@ -101,6 +103,7 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     bank.buildAll();
     expect(bank.bytes).toBeLessThanOrEqual(budget);
     expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   }, 60000);
 });
 

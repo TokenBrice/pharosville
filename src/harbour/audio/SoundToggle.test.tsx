@@ -18,7 +18,7 @@ vi.mock("./controller", () => ({ getSoundController: () => harness.ctl }));
 afterEach(() => { cleanup(); harness.ctl.snapshot = { mode: "off", status: "off" }; vi.clearAllMocks(); });
 
 it("shows the exact By ear contract on demand without starting sound or changing its preference", () => {
-  expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg. Wind, rain and thunder follow early-warning stress. The foghorn means stale data. The Pharos breath follows the beam’s reach and falls silent when its reading is unavailable or stale. Mint and Burn sounds follow their displayed activity and stop when banked. Other harbour sounds and music are decorative.");
+  expect(BY_EAR).toBe("Surf follows sea state: the share of supply off peg, easing to stillness when unavailable. Wind, rain, thunder and musical weight follow early-warning stress; storms soften and deepen the score instead of silencing it. The sea veil and foghorn mean stale data. The Pharos breath follows the beam’s reach and falls silent when its reading is unavailable or stale. Mint and Burn sounds follow their displayed activity and stop when banked. Garden water, passing ships, harbour ceremonies and the diurnal, seasonal score are decorative.");
   render(<SoundToggle />);
   expect(screen.queryByText(BY_EAR)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Sound options" }));
