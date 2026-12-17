@@ -52,19 +52,6 @@ export interface SimLike {
   };
 }
 
-/** Phase 3A ambience additions, read structurally and optionally until the parallel branch merges. */
-export interface Phase3Ambience {
-  oneThird?(): void;
-  bonsho?(level: number, pan: number): void;
-  anniversary?(level: number, pan: number, afterMaSec?: number): void;
-  lampChime?(freqHz: number, pan: number, vel: number, at?: number): void;
-  civicRipple?(kind: "mint" | "burn", pan: number, level?: number, at?: number): void;
-  hover?(): void;
-  selectShip?(opts: { sizeClass: string; activeDepeg?: boolean; pegCurrent?: boolean; finalRel?: number; scale?: readonly number[] | undefined }): void;
-  panelCue?(kind: string, finalRel?: number): void;
-  cameraGlide?(speed: number): void;
-}
-
 /** Controller callbacks the Feeder can forward (optional: older callers keep the direct ambience path). */
 export interface FeederHooks {
   onLampNote?(ev: LampEvent): void;
@@ -612,12 +599,12 @@ export class Feeder {
     else {
       if (!this.prevRecovery && rec) {
         if (this.hooks.onRecovery) this.hooks.onRecovery();
-        else (amb as unknown as Phase3Ambience).oneThird?.();
+        else amb.oneThird();
       }
       this.prevRecovery = rec;
     }
     if (!inputs.reduced && camSpeed > 28) {
-      (amb as unknown as Phase3Ambience).cameraGlide?.(Math.min(1, (camSpeed - 20) / 140));
+      amb.cameraGlide(Math.min(1, (camSpeed - 20) / 140));
     }
     this.beam(amb, inputs);
     // the foreseen beam crossing (the music's kyu and its Awakening may land on it, up to 1.5 s ahead)
@@ -715,8 +702,8 @@ export class Feeder {
       const lvl = 0.45 + 0.4 * (I.cove ?? 0), pan = (I.covePan ?? 0) * 0.6;
       if (this.hooks.onBonsho) this.hooks.onBonsho(lvl, pan);
       else {
-        const p3 = this.amb as unknown as Phase3Ambience;
-        if (p3.bonsho) p3.bonsho(lvl, pan);
+        // structural fakes may omit the Phase 3A method; a real Ambience always carries it
+        if (typeof this.amb.bonsho === "function") this.amb.bonsho(lvl, pan);
         else this.amb.coveBell(lvl, pan);
       }
     } else if (cue === "launch-bell") {
@@ -774,9 +761,7 @@ export class Feeder {
 
   private ringAnniversary(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
     const lvl = 0.55 + 0.45 * (inputs.cove ?? 0), pan = (inputs.covePan ?? 0) * 0.6;
-    const p3 = amb as unknown as Phase3Ambience;
-    if (p3.anniversary) p3.anniversary(lvl, pan, ANNIVERSARY_MA_SEC);
-    else amb.anniversary(lvl, pan);
+    amb.anniversary(lvl, pan, ANNIVERSARY_MA_SEC);
   }
 
   /** Sparse Mint/Burn ripples: at most one every 10–17 s, only while displayed activity is near and audible. */
@@ -797,7 +782,7 @@ export class Feeder {
   /** Dispatch one lamp-wave chime: the controller/music route first, else the ambience's own chime. */
   private lampNote(amb: Ambience, ev: LampEvent): void {
     if (this.hooks.onLampNote) { this.hooks.onLampNote(ev); return; }
-    (amb as unknown as Phase3Ambience).lampChime?.(ev.freqHz, ev.pan, ev.vel, amb.ac.currentTime + ev.atOffsetSec);
+    amb.lampChime(ev.freqHz, ev.pan, ev.vel, amb.ac.currentTime + ev.atOffsetSec);
   }
 
   /**

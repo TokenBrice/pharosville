@@ -186,22 +186,23 @@ export const aggregateBudgets = {
   // the mount-*.css headroom.
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
-  // 2026-12-17 Phase 2B-R2B audio bundle guard (shared audio chunk + pre-minification isolation).
+  // 2026-12-17 Phase 3C audio bundle guard (shared audio chunk + pre-minification isolation).
+  // engine/one-third and music/music-clock fold into audio-shared, so the lazy audio graph emits only
+  // the five audited chunks below (no separate one-third or music-clock chunk).
   // Measured audio JS chunks (all matching audioJsChunkPattern, no duplicated modules):
-  //   ambience 86,889 B raw / 30,384 B gzip
-  //   music 76,377 B raw / 25,586 B gzip
-  //   audio-shared 5,020 B raw / 2,337 B gzip
-  //   feed 14,994 B raw / 6,268 B gzip
+  //   ambience 93,251 B raw / 32,756 B gzip
+  //   music 77,685 B raw / 26,055 B gzip
+  //   audio-shared 9,363 B raw / 4,089 B gzip
+  //   feed 20,498 B raw / 8,272 B gzip
   //   audio-limiter.worklet 3,999 B raw / 1,420 B gzip
-  // Total measured audio JS = 187,279 B raw / 65,995 B gzip. The Wave 2 150 KB / 50 KB
+  // Total measured audio JS = 204,796 B raw / 72,592 B gzip. The Wave 2 150 KB / 50 KB
   // estimate is exceeded by 23 purified clip synths, the 16-file 4-bus engine, 7 movements,
-  // 8 voices and the v3 feed, with zero duplicated modules; this is pending operator waiver on
-  // the local audio-enhancement review. Cap = measured + 5%, rounded up: 196,643 / 69,295 B.
-  // The entry (9,268 / 3,933 B), harbour-app (1,149,980 / 378,788 B) and mount (76,660 / 24,711 B)
-  // chunks carry zero audio engine modules, and aggregate Total JS (3,461,942 / 1,092,363 B)
-  // stays inside 3,525,000 / 1,110,000 B.
-  maxAudioJsRawBytes: 196_643,
-  maxAudioJsGzipBytes: 69_295,
+  // 8 voices and the v3/Phase 3 feed, with zero duplicated modules; this is pending operator waiver on
+  // the local audio-enhancement review. Cap = measured + 5%, rounded up: 215,036 / 76,222 B.
+  // The entry (9,268 / 3,930 B) and harbour-app (1,149,989 / 378,804 B) chunks carry zero audio
+  // engine modules, and aggregate Total JS (3,481,915 / 1,099,881 B) stays inside 3,525,000 / 1,110,000 B.
+  maxAudioJsRawBytes: 215_036,
+  maxAudioJsGzipBytes: 76_222,
 };
 
 export const forbiddenBundleChunks = [

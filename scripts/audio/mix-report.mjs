@@ -8,7 +8,7 @@
  *
  *   node scripts/audio/mix-report.mjs --out outputs/audio/mix-report.json
  *     [--url http://localhost:5203]      use this dev server instead of spawning an ephemeral Vite below
- *     [--stage legacy|p1-ambience|p2-music|p3-full]   target stage (default legacy)
+ *     [--stage p1-ambience|p2-music|p3-full]   target stage (default p3-full)
  *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
  *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
@@ -30,7 +30,7 @@ import { captureLock, connectShared } from "../harbour/shared-browser.mjs";
 import { mixTargets } from "./mix-targets.mts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const VALID_STAGES = new Set(["legacy", "p1-ambience", "p2-music", "p3-full"]);
+const VALID_STAGES = new Set(["p1-ambience", "p2-music", "p3-full"]);
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
@@ -38,8 +38,8 @@ for (let i = 2; i < process.argv.length; i++) {
   const n = process.argv[i + 1];
   if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
 }
-const stage = String(args.stage ?? "legacy");
-if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected legacy|p1-ambience|p2-music|p3-full)`); process.exit(2); }
+const stage = String(args.stage ?? "p3-full");
+if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected p1-ambience|p2-music|p3-full)`); process.exit(2); }
 const explicitUrl = typeof args.url === "string" ? args.url.replace(/\/$/, "") : null;
 const out = resolve(String(args.out ?? "outputs/audio/mix-report.json"));
 const label = String(args.label ?? "");

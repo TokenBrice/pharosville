@@ -470,10 +470,11 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id) {
             const normalizedId = id.replace(/\\/g, "/");
-            // Shared audio-only helpers (engine filters/mix/rng/spatial and the purified synth kit),
-            // imported exclusively by the lazy ambience/music/feed entries. Naming the shared chunk
-            // keeps it accounted once in audioJsChunkPattern and never in index/harbour-app/mount.
-            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|mix|rng|spatial)|synth\/kit)\.ts(?:\?|$)/.test(normalizedId)) {
+            // Shared audio-only helpers (engine filters/mix/one-third/rng/spatial, the purified synth
+            // kit and the music clock), imported exclusively by the lazy ambience/music/feed entries.
+            // Naming the shared chunk keeps it accounted once in audioJsChunkPattern and never in
+            // index/harbour-app/mount.
+            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|mix|one-third|rng|spatial)|synth\/kit|music\/music-clock)\.ts(?:\?|$)/.test(normalizedId)) {
               return "audio-shared";
             }
             if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/")) {

@@ -51,6 +51,11 @@ function dews(level: number, t: number, showers = true): Partial<AmbienceInputs>
 }
 
 interface Breath { period: number; reach: number; first: number }
+/** One deterministic action on the render clock (e.g. a Phase 3 ritual cue), fired once per render. */
+export interface SceneCue {
+  at: number;
+  run(music: Music, amb: Ambience): void;
+}
 interface Scene {
   seconds: number;
   /** false: a silent ambience (never stepped) carries only the music or the breath through the master chain */
@@ -62,6 +67,10 @@ interface Scene {
   strikes?: Array<{ t: number; km: number; intensity: number; pan: number }>;
   breath?: Breath;
   music?: boolean;
+  /** Kentō (Phase 3): let the unavailable-data detune follow the music director. */
+  kento?: boolean;
+  /** Scene cues fired once at their render-clock time (music is guaranteed when present). */
+  cues?: readonly SceneCue[];
   /** Record every clip the scheduler plays, including failed attempts. */
   log?: boolean;
 }
@@ -117,6 +126,52 @@ export const SCENES: Record<string, Scene> = {
   "pharos-crag": { seconds: 40, stepped: true, inputs: day("pharos-crag", 0, 0), breath: beamFor("pharos-crag") },
   waterline: { seconds: 40, stepped: true, inputs: day("waterline", 0, 0), breath: beamFor("waterline") },
   overview: { seconds: 40, stepped: true, inputs: day("overview", 0, 0), breath: beamFor("overview") },
+  // Phase 3 truth/ritual scenes: honest unavailable and stale-kento veils, the recovery One Third, the lamp arrival
+  unavailable: {
+    seconds: 60, stepped: true, music: true, kento: true,
+    inputs: () => ({
+      ...snapshot("heart").inputs,
+      dewsKnown: false, psiLit: false, seaAvailable: false, stale: false, fog: 0,
+      fire: 0, firePan: 0, mintAvailable: false, burnRate: 0,
+    }),
+  },
+  "stale-kento": {
+    seconds: 45, stepped: true, music: true, kento: true,
+    inputs: () => ({
+      ...snapshot("heart").inputs,
+      stale: true, fog: 0.65, dewsKnown: true, psiLit: false, seaAvailable: true,
+      fire: 0, firePan: 0,
+    }),
+  },
+  "recovery-one-third": {
+    seconds: 14, stepped: true, music: true,
+    inputs: (t) => ({
+      ...day("heart", 0, 0, false)(t),
+      storm: t >= 4 ? 0.15 : 1,
+      recovery: t >= 4,
+      dewsKnown: true, psiLit: true, seaAvailable: true, stale: false,
+    }),
+    cues: [{ at: 4, run: (music, amb) => { music.triggerOneThird(4.2, amb.cueIn()); } }],
+  },
+  "lamp-wave": {
+    seconds: 12, stepped: true, music: true,
+    inputs: (t) => ({
+      ...day("heart", 0, 0, false)(t),
+      hour: 18.8, night: 0.6,
+      dewsKnown: true, psiLit: true, seaAvailable: true, stale: false,
+    }),
+    cues: [{
+      at: 2,
+      run: (music) => {
+        // D4 G4 A4 D5 A5 D5, a 6-note arrival cascade from the Pharos outward, panned −0.6 → +0.6
+        const notes = [293.66, 293.66 * 4 / 3, 293.66 * 3 / 2, 587.32, 293.66 * 3, 587.32] as const;
+        for (let i = 0; i < notes.length; i++) {
+          const t = 2 + 0.25 * i, pan = -0.6 + (1.2 * i) / (notes.length - 1);
+          music.triggerLampNote(notes[i]!, pan, 0.24 + 0.12 * (i / (notes.length - 1)), t);
+        }
+      },
+    }],
+  },
 };
 
 /** Lightning as the weather's Lightning draws it at that DEWS level: Poisson-ish, never closer than 3.5 s. */
@@ -250,6 +305,7 @@ export async function render(name: string, mute: readonly string[] = []): Promis
     music = new Music(ac, amb.musicIn(), daySeed(MUSIC_DAY), {
       manual: true,
       voices: amb.engine.voices,
+      kentoEnabled: S.kento === true,
       onPhraseActive: (active, t) => {
         amb.setPhraseActive(active, t);
         if (active && t < S.seconds) out.phrases.push(t);
@@ -279,6 +335,14 @@ export async function render(name: string, mute: readonly string[] = []): Promis
       // the Feeder's mapping of the beam's reach, the night and the stale fog; heard from the fire's side
       at(ac, jobs, t - 0.05, () => amb.beamPass(beamBreathPeak(B.reach, true, I.night ?? 0, I.fog ?? 0), (I.firePan ?? 0) * 0.5, B.period, t));
     }
+  }
+  // deterministic scene cues (the recovery One Third, the lamp arrival cascade) fire once on the render clock
+  for (const cue of S.cues ?? []) {
+    if (!(cue.at > 0) || cue.at >= S.seconds) continue;
+    at(ac, jobs, cue.at, () => {
+      if (!music) throw new Error(`scene ${name} cue needs music`);
+      cue.run(music, amb);
+    });
   }
   // the worklet limiter and the noise pool must be live before the offline clock starts at 0: the limiter's
   // swap-in-place then takes over at t=0 with unity worklet gain and no native branch

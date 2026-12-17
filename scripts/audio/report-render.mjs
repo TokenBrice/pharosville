@@ -325,7 +325,7 @@ export function normalizeReport(report) {
   })) : [];
   return {
     schema: "pharosville.audio.mix-normalized/1",
-    stage: report?.stage ?? "legacy",
+    stage: report?.stage ?? "p3-full",
     label: report?.label ?? "",
     pass: report?.pass === true,
     seed: Number.isFinite(report?.seed) ? report.seed : null,
@@ -345,7 +345,7 @@ export function renderMarkdown(report) {
   lines.push("# PharosVille audio review");
   lines.push("");
   lines.push(`**Result:** ${report?.pass ? "PASS" : "FAIL"}  `);
-  lines.push(`**Stage:** ${report?.stage ?? "legacy"}  `);
+  lines.push(`**Stage:** ${report?.stage ?? "p3-full"}  `);
   if (report?.label) lines.push(`**Label:** ${report.label}  `);
   if (report?.date) lines.push(`**Captured:** ${report.date}  `);
   if (report?.snapshot?.digest) lines.push(`**Layout v3 digest:** \`${report.snapshot.digest}\`  `);

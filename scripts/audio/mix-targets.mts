@@ -2,21 +2,21 @@
  * The offline mix targets, kept pure so the gate can be checked without a browser.
  *
  * Stages:
- *   legacy       — the Phase 0 gate: all v1.7/v1.8 legacy targets unchanged, plus the extended
- *                  spectral/stereo/siren/flatness/crest/onset metrics as INFO when a row carries them.
  *   p1-ambience  — OPUS-AMB-1 ambience table (calm −33 ± 1.5 LUFS, locked danger ceilings, pocket and
  *                  fatigue shares, worklet limiter) + arrival onset, sirenScan, mix flatness, LRA,
  *                  stereo correlation and storm non-mute. Laptop/mono-fold losses are INFO for the
  *                  deliberately mono low sea bed; they gate on music/program scenes from p2-music on.
  *   p2-music     — p1 + program loudness, music/ambience separation, music flatness, in-scale chroma and a
  *                  DANGER-storm music stem that stays audible (never muted).
- *   p3-full     — p2 over the complete scene set (core + music + focus snapshots).
+ *   p3-full     — p2 over the complete scene set (core + music + focus snapshots + Phase 3 truth/ritual
+ *                  scenes: unavailable, stale-kento, recovery-one-third, lamp-wave), plus the honest
+ *                  unavailable veil differing from music-on. p3-full is the default stage.
  *
  * Two loopholes are closed in EVERY stage: a null truePeak always FAILs, and a required scene
  * absent from the report always emits an explicit FAIL target.
  */
 
-export type MixStage = "legacy" | "p1-ambience" | "p2-music" | "p3-full";
+export type MixStage = "p1-ambience" | "p2-music" | "p3-full";
 
 export interface MixRow {
   integrated: number | null;
@@ -73,39 +73,27 @@ export interface MixTarget {
 
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
-const num = (x: number | null | undefined, round: (v: number) => number = (v) => v): number | null | undefined => {
-  if (x === undefined) return undefined;
-  if (x === null || !Number.isFinite(x)) return null;
-  return round(x);
-};
 
 const P1_REQUIRED = [
   "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
   "breath-12", "breath-4", "breath-2.5", "breath-1.2",
 ] as const;
-const LEGACY_REQUIRED = [
-  "first10s", "calm", "breeze", "warning", "storm", "rough", "storm-rough", "storm-near", "stale", "night",
-  "music-alone", "breath-12", "breath-4", "breath-2.5", "breath-1.2",
-] as const;
 const P2_REQUIRED = [...P1_REQUIRED, "music-alone", "music-on", "storm-music"] as const;
-const P3_REQUIRED = [...P2_REQUIRED, "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview"] as const;
+const P3_REQUIRED = [
+  ...P2_REQUIRED, "stroll-garden", "wreck-cove", "pharos-crag", "waterline", "overview",
+  "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
+] as const;
 
 export const STAGE_REQUIRED_SCENES: Record<MixStage, readonly string[]> = {
-  legacy: LEGACY_REQUIRED,
   "p1-ambience": P1_REQUIRED,
   "p2-music": P2_REQUIRED,
   "p3-full": P3_REQUIRED,
 };
 
-/**
- * D Dorian ∪ D Phrygian pitch classes (the modes the legacy music speaks, root D = pitch class 2).
- * Phase 2A switches the score to the zero-F/F♯ 3-limit lattice `MUSIC_SCALE_PHASE2A`.
- */
-const MUSIC_SCALE = [0, 2, 3, 4, 5, 7, 9, 10, 11] as const;
 /** Phase 2A's zero-F/F♯ 3-limit lattice (pitch classes, root D = 2). */
 export const MUSIC_SCALE_PHASE2A = [0, 2, 3, 4, 7, 9, 10, 11] as const;
 
-function chromaShare(row: MixRow, stage: MixStage = "legacy"): number | null | undefined {
+function chromaShare(row: MixRow): number | null | undefined {
   const fromChroma = (scale: readonly number[]): number | null | undefined => {
     if (!Array.isArray(row.chroma12) || row.chroma12.length < 12) return undefined;
     let total = 0, inScale = 0;
@@ -118,13 +106,11 @@ function chromaShare(row: MixRow, stage: MixStage = "legacy"): number | null | u
     return total > 0 ? inScale / total : 0;
   };
   // Phase 2A's zero-F/F♯ lattice is the scale that matters once the music stage gates chroma
-  if (stage === "p2-music" || stage === "p3-full") {
-    const phase2a = fromChroma(MUSIC_SCALE_PHASE2A);
-    if (phase2a !== undefined) return phase2a;
-  }
+  const phase2a = fromChroma(MUSIC_SCALE_PHASE2A);
+  if (phase2a !== undefined) return phase2a;
   if (row.chromaInScale !== undefined) return row.chromaInScale;
   if (row.chromaScaleShare !== undefined) return row.chromaScaleShare;
-  return fromChroma(MUSIC_SCALE);
+  return undefined;
 }
 
 function onsetOf(row: MixRow | undefined): { firstOnsetSec?: number | null; arrivalCentroidHz?: number | null } {
@@ -157,8 +143,6 @@ function programRow(scenes: Record<string, MixRow>, stage: MixStage): MixRow | u
 interface OverCalmLimits {
   breeze: number; warning: number; storm: number; rough: number; stormRough: number;
 }
-/** Legacy v1.8 ceilings, kept unchanged for the legacy stage (Phase 0 council: never loosen legacy gates). */
-const LEGACY_OVER_CALM: OverCalmLimits = { breeze: 6, warning: 6, storm: 6, rough: 6, stormRough: 7 };
 /** OPUS-AMB-1 locked table: calm −33 LUFS; breeze +4, warning +8, storm +9 (danger −24), rough +6, storm-rough +10. */
 const P1_OVER_CALM: OverCalmLimits = { breeze: 4, warning: 8, storm: 9, rough: 6, stormRough: 10 };
 /** Scenes that carry the music programme: laptop/mono-fold losses gate here once music ships (p2/p3). */
@@ -170,28 +154,25 @@ const hasAmbience = (scene: string): boolean => scene !== "music-alone" && !scen
 /** Scenes carrying a music stem: their master siren scan also sees stationary musical notes. */
 const hasMusicStem = (scene: string, row: MixRow): boolean =>
   scene === "music-on" || scene === "storm-music" || MUSIC_PROGRAM_SCENES.has(scene) || scene === "music-alone" ||
+  scene === "unavailable" || scene === "stale-kento" || scene === "recovery-one-third" || scene === "lamp-wave" ||
   row.stemSnr != null || row.stems?.music != null;
 
-function addLegacyGates(
+function addCoreGates(
   scenes: Record<string, MixRow>,
   target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void,
-  includeMusicUnderCalm: boolean,
-  includeCalmTarget = true,
-  limits: OverCalmLimits = LEGACY_OVER_CALM,
 ): void {
   const calm = scenes.calm?.integrated;
-  if (includeCalmTarget && calm != null) target("calm-loudness", "calm −26 ± 2 LUFS", calm, calm >= -28 && calm <= -24);
   for (const s of ["breeze", "warning", "storm", "rough"] as const) {
     if (scenes[s] && calm != null) {
       const v = scenes[s].integrated;
       const over = v == null ? null : Number(v) - calm;
-      target(`${s}-over-calm`, `≤ calm + ${limits[s]} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= limits[s]);
+      target(`${s}-over-calm`, `≤ calm + ${P1_OVER_CALM[s]} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= P1_OVER_CALM[s]);
     }
   }
   if (scenes["storm-rough"] && calm != null) {
     const v = scenes["storm-rough"].integrated;
     const over = v == null ? null : Number(v) - calm;
-    target("storm-rough-over-calm", `both storms at once ≤ calm + ${limits.stormRough} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= limits.stormRough);
+    target("storm-rough-over-calm", `both storms at once ≤ calm + ${P1_OVER_CALM.stormRough} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= P1_OVER_CALM.stormRough);
   }
   const near = scenes["storm-near"]?.integrated, storm = scenes.storm?.integrated;
   if (near != null && storm != null) target("storm-near-over-storm", "LU over storm (reported)", r1(near - storm), null);
@@ -204,47 +185,11 @@ function addLegacyGates(
     // the null-peak loophole is closed in every stage: an unmeasured peak is a FAIL, never a skip
     target(`${s}-true-peak`, "≤ −1 dBTP", row.truePeak, row.truePeak != null && row.truePeak <= -1);
   }
-  if (includeMusicUnderCalm) {
-    const music = scenes["music-alone"];
-    if (music && calm != null) {
-      const off = music.integrated == null ? null : r1(calm - Number(music.integrated));
-      target("music-under-calm", "6 ± 2 LU under the calm ambience", off, off != null && off >= 4 && off <= 8);
-    }
-  }
   const energy = scenes["breath-12"]?.energyAbove250;
   if (scenes["breath-12"]) target("breath-energy-above-250Hz", "≥ 60 %", energy, energy != null && energy >= 0.6);
   for (const s of ["breath-12", "breath-4", "breath-2.5", "breath-1.2"]) {
     const duty = scenes[s]?.duty;
     if (scenes[s]) target(`${s}-one-at-a-time`, "sounding ≤ 85 % of the time", duty, duty != null && duty <= 0.85);
-  }
-}
-
-/** Extended metrics are INFO in legacy; no pass/fail until the later stages lock thresholds. */
-function addInfoMetrics(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void): void {
-  for (const [s, row] of Object.entries(scenes)) {
-    if (row.octaveBands !== undefined && row.octaveBands !== null) {
-      const text = row.octaveBands.map((b) => `${b.hz}:${b.db == null || !Number.isFinite(b.db) ? "-inf" : r1(b.db)}`).join(" ");
-      target(`${s}-octave-bands`, "octave bands 63–8k Hz (dB, reported)", text, null);
-    }
-    if (row.centroid !== undefined) target(`${s}-centroid`, "spectral centroid (Hz, reported)", num(row.centroid, r1), null);
-    if (row.flatness !== undefined) target(`${s}-flatness`, "100–4k spectral flatness (reported)", num(row.flatness, r3), null);
-    if (row.crest !== undefined) target(`${s}-crest`, "crest factor (dB, reported)", num(row.crest, r1), null);
-    if (row.stereo !== undefined && row.stereo !== null) {
-      target(`${s}-stereo-sm`, "side/mid energy ratio (dB, reported)", num(row.stereo.sm, r1), null);
-      target(`${s}-stereo-corr`, "L/R correlation (reported)", num(row.stereo.corr, r3), null);
-    }
-    const share = chromaShare(row);
-    if (share !== undefined) target(`${s}-chroma-in-scale`, "200–2k in-scale chroma share (reported)", num(share, r3), null);
-    if (sirenCountOf(row) !== undefined) target(`${s}-siren-scan`, "sirenScan narrowband peaks (reported)", sirenCountOf(row) ?? null, null);
-    const onset = onsetOf(row);
-    if (onset.firstOnsetSec !== undefined) target(`${s}-arrival-onset`, "first onset (s, reported)", num(onset.firstOnsetSec, r3), null);
-    if (onset.arrivalCentroidHz !== undefined) target(`${s}-arrival-centroid`, "arrival centroid (Hz, reported)", num(onset.arrivalCentroidHz, r1), null);
-    if (row.laptopLoss !== undefined) target(`${s}-laptop-loss`, "laptop loss (LU, reported)", num(row.laptopLoss, r1), null);
-    if (row.monoFoldLoss !== undefined) target(`${s}-mono-fold-loss`, "mono-fold loss (LU, reported)", num(row.monoFoldLoss, r1), null);
-    if (row.stemSnr !== undefined && row.stemSnr !== null) {
-      target(`${s}-stem-integrated`, "music − ambience integrated (LU, reported)", num(row.stemSnr.integratedDiff, r1), null);
-      target(`${s}-stem-active-share`, "active windows music ≥ ambience + 3 LU (share, reported)", num(row.stemSnr.activeShare, r3), null);
-    }
   }
 }
 
@@ -313,7 +258,7 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: (id: string, go
   }
 }
 
-function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void, stage: MixStage): void {
+function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void): void {
   const program = scenes["music-on"] ?? scenes.program ?? scenes.calm ?? scenes["music-alone"];
   const pInt = program?.integrated;
   target("program-loudness", "program −23 ± 1.5 LUFS", pInt == null ? null : r1(pInt), pInt != null && pInt >= -24.5 && pInt <= -21.5);
@@ -330,7 +275,7 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   const mFlat = musicRow?.flatness;
   target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && Number.isFinite(mFlat) && mFlat <= 0.22);
   const chromaRow = scenes["music-alone"] ?? scenes["music-on"] ?? program;
-  const share = chromaRow ? chromaShare(chromaRow, stage) : undefined;
+  const share = chromaRow ? chromaShare(chromaRow) : undefined;
   target("chroma-in-scale", "200–2k chroma ≥ 60 % in scale", share == null ? null : r3(share), share != null && share >= 0.6);
   // A DANGER storm must never silence the music: the post-fader music stem stays finite and > -50 LUFS.
   const stormMusicStem = scenes["storm-music"]?.stems?.music;
@@ -341,8 +286,27 @@ function addMusicStage(scenes: Record<string, MixRow>, target: (id: string, goal
   );
 }
 
+/** Phase 3C: the honest unavailable veil must be audibly different from the current-data music programme. */
+function addP3FullGates(
+  scenes: Record<string, MixRow>,
+  target: (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void,
+): void {
+  const u = scenes.unavailable, m = scenes["music-on"];
+  const finite = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
+  if (!u || !m || !finite(u.integrated) || !finite(m.integrated)) {
+    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", null, false);
+    return;
+  }
+  const integratedDiff = Math.abs(u.integrated - m.integrated);
+  const uMusic = u.stems?.music, mMusic = m.stems?.music, uCentroid = u.centroid, mCentroid = m.centroid;
+  const stemDiff = finite(uMusic) && finite(mMusic) ? Math.abs(uMusic - mMusic) : null;
+  const centroidDiff = finite(uCentroid) && finite(mCentroid) ? Math.abs(uCentroid - mCentroid) : null;
+  const pass = integratedDiff >= 1.5 || (stemDiff != null && stemDiff >= 1.5) || (centroidDiff != null && centroidDiff >= 25);
+  target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", r1(integratedDiff), pass);
+}
+
 export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOptions = {}): MixTarget[] {
-  const stage: MixStage = options.stage ?? "legacy";
+  const stage: MixStage = options.stage ?? "p3-full";
   if (!(stage in STAGE_REQUIRED_SCENES)) throw new Error(`unknown mix stage ${String(stage)}`);
   const T: MixTarget[] = [];
   const target = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => T.push({ id, goal, value, pass });
@@ -353,14 +317,9 @@ export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOpt
     if (!Object.hasOwn(scenes, name) || scenes[name] == null) target(`${name}-missing`, "required scene present", null, false);
   }
 
-  if (stage === "legacy") {
-    addLegacyGates(scenes, target, true);
-    addInfoMetrics(scenes, target);
-    return T;
-  }
-  // music-under-calm only applies to the legacy stage: staged music runs as a -23 LUFS program, not under calm
-  addLegacyGates(scenes, target, false, false, P1_OVER_CALM);
+  addCoreGates(scenes, target);
   addStagedCommon(scenes, target, stage);
-  if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target, stage);
+  if (stage === "p2-music" || stage === "p3-full") addMusicStage(scenes, target);
+  if (stage === "p3-full") addP3FullGates(scenes, target);
   return T;
 }
