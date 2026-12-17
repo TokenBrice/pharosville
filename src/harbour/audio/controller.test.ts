@@ -454,8 +454,8 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
 
   type Rig = {
     amb: Record<string, unknown> | null; music: unknown; ac: unknown; mode: SoundMode; snapshot: SoundSnapshot;
-    prefs: unknown; musicLoading: boolean; musicFailed: boolean; failed: boolean; stopped: boolean; feeder: unknown;
-    tune(): void;
+    musicFailed: boolean;
+    reconcile(): void;
   };
   function modeRig() {
     vi.useFakeTimers();
@@ -468,6 +468,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
       engine: { voices: {} },
     };
     const music = {
+      musicOut: { disconnect: vi.fn() },
       dispose: vi.fn(async () => {}), pause: vi.fn(), resume: vi.fn(), clock: { scale: [0, 2, 5, 7, 9] }, finalRel: 0,
       triggerRin: vi.fn(() => ({})), triggerBonsho: vi.fn(() => ({})), triggerOneThird: vi.fn(() => ({})), triggerLampNote: vi.fn(),
       triggerCivicRipple: vi.fn(), set: vi.fn(),
@@ -477,12 +478,13 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
       close: vi.fn(async () => {}), removeEventListener: vi.fn(), addEventListener: vi.fn(),
     };
     const c = ctl as unknown as Rig;
-    c.amb = amb; c.ac = ac; c.musicLoading = true;
+    c.amb = amb; c.ac = ac;
     return { ctl, c, amb, music, ac };
   }
 
   it("applies stored preferences and each mode's gate plan to the loaded ambience", () => {
     const { ctl, c, amb, music } = modeRig();
+    c.music = music;
     ctl.setMode("harbour-music");
     expect(amb.setVolumeStep).toHaveBeenLastCalledWith(9);
     expect(amb.setBalance).toHaveBeenLastCalledWith("balanced");
@@ -499,11 +501,110 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     expect(amb.setBalance).toHaveBeenLastCalledWith("sea");
     expect(amb.setOutputMode).toHaveBeenLastCalledWith("mono");
     expect(amb.setSoftenSudden).toHaveBeenLastCalledWith(true);
-    c.music = music;
     ctl.setMode("ambience");
     expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: true, music: false, cue: true });
     expect(music.dispose).toHaveBeenCalledOnce();
     expect(c.music).toBeNull();
+  });
+
+  it.each(["music", "harbour-music"] as const)("requests %s before the feeder resolves and tolerates a missing score", async (mode) => {
+    const { ctl, c, amb } = modeRig();
+    c.amb = null;
+    let release = () => {};
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    const requested = vi.fn();
+    vi.doMock("./ambience", () => ({ Ambience: class { constructor() { Object.assign(this, amb); } } }));
+    vi.doMock("./feed", async () => {
+      await ready;
+      return { Feeder: class { feed = vi.fn(); dispose = vi.fn(); } };
+    });
+    vi.doMock("./music", () => { requested(); throw new Error("offline"); });
+    try {
+      ctl.setMode(mode);
+      await vi.waitFor(() => expect(requested).toHaveBeenCalledOnce());
+      expect(c.amb).toBeNull();
+      expect(ctl.snapshot).toMatchObject({ status: "starting", musicLoading: true });
+      release();
+      await vi.dynamicImportSettled();
+      expect(ctl.snapshot).toMatchObject({ mode, status: "playing", musicFailed: true });
+      expect(ctl.snapshot.musicLoading).toBeFalsy();
+      expect(amb.resume).toHaveBeenCalled();
+    } finally {
+      release();
+      vi.doUnmock("./ambience");
+      vi.doUnmock("./feed");
+      vi.doUnmock("./music");
+    }
+  });
+
+  it.each(["off", "ambience"] as const)("cuts the retiring score before reopening the gate from %s", async (mode) => {
+    const { ctl, c, amb, music } = modeRig();
+    c.music = music;
+    music.dispose.mockImplementation(() => new Promise<void>((resolve) => setTimeout(resolve, 900)));
+    const Music = vi.fn(class {
+      pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {});
+    });
+    vi.doMock("./music", () => ({ Music, daySeed: () => 1 }));
+    try {
+      ctl.setMode("harbour-music");
+      ctl.setMode(mode);
+      expect(music.dispose).toHaveBeenCalledExactlyOnceWith(true);
+      vi.advanceTimersByTime(80);
+      amb.setModeGates.mockClear();
+      ctl.setMode("music");
+      expect(music.musicOut.disconnect).toHaveBeenCalledBefore(amb.setModeGates);
+      expect(ctl.snapshot).toMatchObject({ status: "starting", musicLoading: true });
+      await vi.dynamicImportSettled();
+      expect(Music).toHaveBeenCalledOnce();
+      expect(music.musicOut.disconnect).toHaveBeenCalledBefore(Music);
+      expect(ctl.snapshot.status).toBe("playing");
+      expect(ctl.snapshot.musicLoading).toBeFalsy();
+      await vi.advanceTimersByTimeAsync(900);
+      expect(ctl.playing).toBe(true);
+    } finally {
+      vi.doUnmock("./music");
+    }
+  });
+
+  it("ignores a graph resolved after a soft stop that preserves the selected mode", async () => {
+    const { ctl, c } = modeRig();
+    c.amb = null;
+    const Ambience = vi.fn(class {});
+    vi.doMock("./ambience", () => ({ Ambience }));
+    try {
+      ctl.setMode("ambience");
+      ctl.stop();
+      await vi.dynamicImportSettled();
+      expect(Ambience).not.toHaveBeenCalled();
+      expect(ctl.snapshot).toMatchObject({ mode: "ambience", status: "paused" });
+    } finally {
+      vi.doUnmock("./ambience");
+    }
+  });
+
+  it("ignores a late music failure after stop even when the mode is still music", async () => {
+    const { ctl } = modeRig();
+    vi.doMock("./music", () => { throw new Error("late failure"); });
+    try {
+      ctl.setMode("music");
+      ctl.stop();
+      await vi.dynamicImportSettled();
+      expect(ctl.snapshot.musicFailed).toBeFalsy();
+      expect(ctl.snapshot.musicLoading).toBeFalsy();
+    } finally {
+      vi.doUnmock("./music");
+    }
+  });
+
+  it("re-arms the next gesture on WebKit interruption without an automatic resume", () => {
+    const { ctl, c, ac } = modeRig();
+    ctl.setMode("ambience");
+    ac.state = "interrupted";
+    c.reconcile();
+    expect(ctl.snapshot.status).toBe("paused");
+    expect(ac.resume).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event("pointerdown"));
+    expect(ac.resume).toHaveBeenCalledTimes(2);
   });
 
   it("emergency-mutes while playing even when only the music failed", async () => {
@@ -511,7 +612,6 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     vi.doMock("./music", () => { throw new Error("music chunk failed"); });
     try {
       const { ctl, c } = modeRig();
-      c.musicLoading = false;
       ctl.setMode("music");
       await vi.dynamicImportSettled();
       for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -531,17 +631,17 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     expect(ctl.snapshot.status).toBe("off");
   }
 
-  it("setMode('off') works even when the status is unavailable or paused", () => {
+  it("the M shortcut turns sound off when unavailable or paused", () => {
     const { ctl, c } = modeRig();
     ctl.setMode("ambience");
     c.snapshot = { ...ctl.snapshot, status: "paused" };
-    ctl.setMode("off");
+    ctl.toggle();
     expect(ctl.mode).toBe("off");
     expect(ctl.snapshot.status).toBe("off");
     const broken = mk();
     broken.setMode("music");
     expect(broken.snapshot.status).toBe("unavailable");
-    broken.setMode("off");
+    broken.toggle();
     expect(broken.mode).toBe("off");
     expect(broken.snapshot.status).toBe("off");
   });

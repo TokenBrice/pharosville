@@ -17,6 +17,8 @@ export type VoiceLane = keyof typeof VOICE_LANES;
 
 /** Total decoded/synthesised PCM the engine may hold (Air IRs + noise pool + clips + music). */
 export const PCM_BUDGET_BYTES = 12 * 1024 * 1024;
+/** One lazy mono UI grain per context, 40 ms at 16 kHz. */
+export const UI_GRAIN_BYTES = 640 * 4;
 
 export const VOLUME_MAX_STEP = 10;
 export const VOLUME_DEFAULT_STEP = 9;
@@ -45,7 +47,7 @@ export type OutputMode = "speakers" | "headphones" | "mono";
 /** Harbour Air (shared convolution space) return level. */
 export const AIR_RETURN_GAIN = 0.5;
 /** Default post-fader sends into the Air, per bus (the UI/foley bus is always dry). */
-export const AIR_SENDS = { music: 0.25, ambience: 0.12, cue: 0.35 } as const;
+export const AIR_SENDS = { music: 0.55, ambience: 0.12, cue: 0.35 } as const;
 
 /** The ambience "pocket": a gentle dip where the music's fundamentals live, deeper while a phrase sounds. */
 export const POCKET_HZ = 561;

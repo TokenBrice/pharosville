@@ -5,11 +5,11 @@
  * - Tone: one cached PeriodicWave per (context, quarter-semitone): harmonics up to max(2, ⌊3600 / f0⌋) with
  *   weights [1, 0.22, 0.12, 0.06, 0.035, 0.02, 0.012, 0.008] (then ∝ 1/k²), the two bore resonances
  *   (+4 dB @ 650 Hz, +2.5 dB @ 1.9 kHz, Q 2) folded into the coefficients.
- * - *Utaguchi* chiff: the pink buffer → bandpass clamp(2.6 · f0, 1800, 3200) Hz (Q 4), peaking −8 dB relative to
- *   the tone at 8 ms, decaying (τ 35 ms) to a −30 dB breath halo (−24 dB on the *meri* scoop); it fades out with
- *   the note or the buffer, whichever is first, and never loops.
+ * - *Utaguchi* chiff: looping pink → bandpass clamp(2.6 · f0, 1800, 3200) Hz (Q 1.4), peaking −8 dB relative to
+ *   the tone at 8 ms, decaying (τ 35 ms) to a −20 dB breath halo (−16 dB on *meri*) through the release.
  * - Pitch on `detune`, piecewise ramps and one value curve, no LFO nodes: `s` *meri* scoop −40¢ → 0 over 70 ms;
- *   a gentle delayed vibrato (4.8 Hz, 8–12¢) from 400 ms on notes ≥ 0.85 s.
+ *   `p` approaches from −25¢ over 110 ms with a small breath swell. Gentle delayed vibrato (4.8 Hz, 8–12¢)
+ *   from 400 ms on notes ≥ 0.85 s.
  * - Seat lowpass 1.8–2.4 kHz (by velocity), gliding 2.0 kHz → 950 Hz on *meri*. Pan ±0.10.
  */
 
@@ -29,12 +29,12 @@ export const BAMBOO_PAN_LIMIT = 0.1;
 export const BAMBOO_VIBRATO_HZ = 4.8;
 export const BAMBOO_VIBRATO_DELAY_SEC = 0.4;
 export const BAMBOO_VIBRATO_MIN_NOTE_SEC = 0.85;
-const RELEASE_SEC = 0.3;
+const RELEASE_SEC = 0.42;
 /**
  * Chiff gain that puts the bandpassed noise 8 dB under the tone at its peak: the tone's RMS (~0.72) × 10^(−8/20)
- * over the RMS a Q 4 band (~0.36 oct) keeps of the shared pink buffer (8.6 oct at SHARED_PINK_RMS).
+ * over the RMS a Q 1.4 band (~1 octave) keeps of the shared pink buffer (8.6 oct at SHARED_PINK_RMS).
  */
-export const BAMBOO_CHIFF_PEAK = (0.72 * Math.pow(10, -8 / 20)) / (SHARED_PINK_RMS * Math.sqrt(0.36 / 8.6));
+export const BAMBOO_CHIFF_PEAK = (0.72 * Math.pow(10, -8 / 20)) / (SHARED_PINK_RMS * Math.sqrt(1 / 8.6));
 
 /** Analog peaking-EQ magnitude (linear) at `f` for a resonance at `fc`. */
 function peakingMag(f: number, fc: number, db: number, q: number): number {
@@ -103,7 +103,10 @@ export function triggerBambooFlute(
   const osc = ac.createOscillator();
   osc.setPeriodicWave(fluteWave(ac, f));
   osc.frequency.value = f;
-  if (meri) { osc.detune.setValueAtTime(-40, start); osc.detune.linearRampToValueAtTime(0, start + 0.07); }
+  if (meri || opts.orn === "p") {
+    osc.detune.setValueAtTime(meri ? -40 : -25, start);
+    osc.detune.linearRampToValueAtTime(0, start + (meri ? 0.07 : 0.11));
+  }
   if (held >= BAMBOO_VIBRATO_MIN_NOTE_SEC) {
     const vt = start + BAMBOO_VIBRATO_DELAY_SEC;
     osc.detune.setValueCurveAtTime(bambooVibratoCurve(noteEnd - vt, 8 + 4 * v), vt, noteEnd - vt);
@@ -118,16 +121,16 @@ export function triggerBambooFlute(
   const buf = opts.noiseBuffer ?? sharedPinkBuffer(ac);
   const noise = ac.createBufferSource();
   noise.buffer = buf;
-  const bp = createBandpass(ac, Math.max(1800, Math.min(3200, 2.6 * f)), 4);
+  noise.loop = true;
+  const bp = createBandpass(ac, Math.max(1800, Math.min(3200, 2.6 * f)), 1.4);
   const breath = ac.createGain();
-  const peakT = start + 0.008, halo = BAMBOO_CHIFF_PEAK * Math.pow(10, ((meri ? -24 : -30) + 8) / 20);
-  const noiseEnd = Math.max(start + 0.03, Math.min(end, start + buf.duration - 0.02));
-  const fadeFrom = Math.max(peakT + 0.004, noiseEnd - 0.08);
+  const peakT = start + 0.008, halo = BAMBOO_CHIFF_PEAK * Math.pow(10, ((meri ? -16 : -20) + 8) / 20);
+  const fadeFrom = end - 0.08;
   breath.gain.setValueAtTime(0, start);
   breath.gain.linearRampToValueAtTime(BAMBOO_CHIFF_PEAK, peakT);
   breath.gain.setTargetAtTime(halo, peakT, 0.035);
   breath.gain.setValueAtTime(halo + (BAMBOO_CHIFF_PEAK - halo) * Math.exp(-(fadeFrom - peakT) / 0.035), fadeFrom);
-  breath.gain.linearRampToValueAtTime(0, noiseEnd);
+  breath.gain.linearRampToValueAtTime(0, end);
   noise.connect(bp).connect(breath);
 
   // seat, level, place
@@ -143,11 +146,17 @@ export function triggerBambooFlute(
   const pan = Math.max(-BAMBOO_PAN_LIMIT, Math.min(BAMBOO_PAN_LIMIT, Number.isFinite(opts.pan) ? (opts.pan as number) : 0));
   const pn = placedPanner(ac, pan, f);
   osc.connect(env).connect(seat);
-  breath.connect(seat);
+  const lift = opts.orn === "p" ? ac.createGain() : null;
+  if (lift) {
+    lift.gain.setValueAtTime(1, start);
+    lift.gain.linearRampToValueAtTime(10 ** (2 / 20), start + 0.08);
+    lift.gain.setTargetAtTime(1, start + 0.08, 0.035);
+    breath.connect(lift).connect(seat);
+  } else breath.connect(seat);
   seat.connect(out).connect(pn).connect(opts.destination);
 
   const stopAt = end + 0.005;
   osc.start(start); osc.stop(stopAt);
-  noise.start(start); noise.stop(Math.min(stopAt, noiseEnd + 0.005));
-  return armOneShot(ac, [osc, noise], [osc, env, noise, bp, breath, seat, out, pn], out, stopAt);
+  noise.start(start, start % buf.duration); noise.stop(stopAt);
+  return armOneShot(ac, [osc, noise], [osc, env, noise, bp, breath, ...(lift ? [lift] : []), seat, out, pn], out, stopAt);
 }

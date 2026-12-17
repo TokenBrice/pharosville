@@ -41,6 +41,7 @@ const harness = vi.hoisted(() => {
       reset: () => { snapshot = { hover: null, selected: null, ledgerOpen: false, searchOpen: false, model: null }; },
     },
     ctl: {
+      get playing() { return this.snapshot.status === "playing"; },
       snapshot: {
         mode: "off", status: "off", volume: 9, balance: "balanced", output: "speakers", soften: false, musicCues: false,
       } as SoundSnapshot,
@@ -174,18 +175,32 @@ it("the paused speaker resumes in one click and keeps Sound off in the popover",
   expect(harness.ctl.setMode).toHaveBeenCalledWith("off");
 });
 
-it("the unavailable speaker turns sound off like M while the popover keeps Try sound again", async () => {
+it("the unavailable speaker retries the selected mode and the popover keeps Try sound again", async () => {
   harness.ctl.snapshot = fresh({ mode: "music", status: "unavailable" });
   render(<SoundToggle />);
   fireEvent.click(screen.getByRole("button", { name: "Sound" }));
-  expect(harness.ctl.setMode).toHaveBeenCalledExactlyOnceWith("off");
-  expect(harness.ctl.retry).not.toHaveBeenCalled();
+  expect(harness.ctl.setMode).not.toHaveBeenCalled();
+  expect(harness.ctl.retry).toHaveBeenCalledOnce();
   expect(harness.ctl.toggle).not.toHaveBeenCalled();
   const dialog = await openPopover();
   const retry = within(dialog).getByRole("button", { name: "Try sound again" });
   fireEvent.click(retry);
-  expect(harness.ctl.retry).toHaveBeenCalledOnce();
-  expect(harness.ctl.setMode).toHaveBeenCalledTimes(1);
+  expect(harness.ctl.retry).toHaveBeenCalledTimes(2);
+  expect(harness.ctl.setMode).not.toHaveBeenCalled();
+});
+
+it.each(["music", "harbour-music"] as const)("only replaces the far wave with a note for audible %s", (mode) => {
+  harness.ctl.snapshot = fresh({ mode, status: "playing" });
+  render(<SoundToggle />);
+  const speaker = screen.getByRole("button", { name: "Sound" });
+  expect(speaker.querySelector(".hb-sound-note")).toBeTruthy();
+  expect(speaker.querySelectorAll(".hb-sound-waves path")).toHaveLength(1);
+  for (const patch of [{ musicFailed: true }, { volume: 0 }, { musicLoading: true }, { status: "paused" }] as const) {
+    harness.ctl.snapshot = fresh({ mode, status: "playing", ...patch });
+    act(() => harness.ctl.emit());
+    expect(speaker.querySelector(".hb-sound-note")).toBeNull();
+    expect(speaker.querySelectorAll(".hb-sound-waves path")).toHaveLength(2);
+  }
 });
 
 it("reads the live controller status on speaker click instead of the rendered closure", () => {
@@ -240,7 +255,7 @@ it("closes the ErrorBoundary fallback on Escape without bubbling and restores ca
   try {
     const parentKeyDown = vi.fn();
     const bad = fresh({ mode: "harbour-music", status: "playing" });
-    Object.defineProperty(bad, "volume", { get() { throw new Error("snapshot exploded"); } });
+    Object.defineProperty(bad, "balance", { get() { throw new Error("snapshot exploded"); } });
     harness.ctl.snapshot = bad;
     render(<div onKeyDown={parentKeyDown}><SoundToggle /></div>);
     const caret = screen.getByRole("button", { name: "Sound options" });
@@ -466,6 +481,31 @@ it("watches hover and selection in the existing effect: hover brushes and boat s
   expect(harness.ctl.cue).toHaveBeenLastCalledWith("page");
   harness.store.set({ hover: null, selected: { kind: "landmark", id: "shoals" }, ledgerOpen: true, model });
   expect(harness.ctl.cue).toHaveBeenLastCalledWith("page");
+});
+
+it.each(["together", "close first", "ship first"])("plays only the ship cue when a ledger pick closes the ledger (%s)", (order) => {
+  vi.useFakeTimers();
+  try {
+    harness.ctl.snapshot = fresh({ mode: "harbour-music", status: "playing" });
+    const { store, ctl } = harness;
+    store.set({ ...store.getSnapshot(), ledgerOpen: true });
+    render(<SoundToggle />);
+    const selected = { kind: "boat", id: "ship" };
+    if (order === "close first") store.set({ ...store.getSnapshot(), ledgerOpen: false });
+    if (order === "ship first") store.set({ ...store.getSnapshot(), selected });
+    store.set({ ...store.getSnapshot(), selected, ledgerOpen: false });
+    vi.advanceTimersToNextFrame();
+    expect(ctl.selectShip).toHaveBeenCalledOnce();
+    expect(ctl.cue).not.toHaveBeenCalled();
+
+    store.set({ ...store.getSnapshot(), ledgerOpen: true });
+    ctl.cue.mockClear();
+    store.set({ ...store.getSnapshot(), ledgerOpen: false });
+    vi.advanceTimersToNextFrame();
+    expect(ctl.cue).toHaveBeenCalledExactlyOnceWith("close");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("gates the ship sawari inputs: stale peg reading, missing hull class fallback and depeg flag", () => {

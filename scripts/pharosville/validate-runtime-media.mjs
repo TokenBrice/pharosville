@@ -55,6 +55,7 @@ export function findMediaFileProblems(mediaPath, bytes) {
   // The logo sync also plans its JSON URL manifest; it is not an image.
   if (extension === ".json") return [];
   if (bytes.length === 0) return ["file is empty"];
+  if (extension === ".mp3") return findMp3Problems(bytes);
   if (bytes.length < MIN_MEDIA_BYTES) {
     return [`file is only ${bytes.length} bytes, too small to hold an image`];
   }
@@ -67,6 +68,7 @@ export function findMediaFileProblems(mediaPath, bytes) {
   if (!actual) {
     return ["is not a recognizable image: no PNG, JPEG, WebP, or SVG container found"];
   }
+  if (actual === "mp3") return [`is MP3 audio behind a ${extension} image extension`];
   if ((actual === "svg") !== (declared === "svg")) {
     const label = actual === "svg" ? "an SVG" : `a ${actual.toUpperCase()}`;
     return [`is ${label} behind a ${extension} extension, so it is served with the wrong media type`];
@@ -93,11 +95,13 @@ const DECLARED_FORMATS = new Map([
   [".webp", "webp"],
   [".avif", "avif"],
   [".svg", "svg"],
+  [".mp3", "mp3"],
 ]);
 
 const AVIF_BRANDS = new Set(["avif", "avis"]);
 
 function detectMediaFormat(bytes) {
+  if (bytes.toString("latin1", 0, 3) === "ID3" || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return "mp3";
   if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return "png";
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
   if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
@@ -106,6 +110,12 @@ function detectMediaFormat(bytes) {
   if (bytes.length >= 12 && bytes.toString("latin1", 4, 8) === "ftyp") return "avif";
   if (/<svg[\s>]/i.test(bytes.toString("utf8", 0, 4096))) return "svg";
   return null;
+}
+
+/** Header and minimum size only. Decoding is left to the playback engine. */
+export function findMp3Problems(bytes) {
+  if (bytes.length < 128) return [`MP3 is only ${bytes.length} bytes, expected at least 128`];
+  return detectMediaFormat(bytes) === "mp3" ? [] : ["MP3 is missing an ID3 header or MPEG frame sync"];
 }
 
 function findPngProblems(bytes) {
@@ -321,7 +331,7 @@ function main() {
   }
 
   console.log(
-    `PharosVille runtime media validation passed for ${referencedLogos.size} logos and ${referencedHarbourMedia.size} Harbour media files, all structurally decodable.`,
+    `PharosVille runtime media validation passed for ${referencedLogos.size} logos and ${referencedHarbourMedia.size} Harbour media files.`,
   );
 }
 
@@ -342,7 +352,8 @@ function validateStablecoinLogos() {
       errors.push(`data/logos.json ${id} must reference a top-level same-origin logo: ${mediaPath}`);
       continue;
     }
-    if (!DECLARED_FORMATS.has(extname(mediaPath).toLowerCase())) {
+    const extension = extname(mediaPath).toLowerCase();
+    if (!DECLARED_FORMATS.has(extension) || extension === ".mp3") {
       errors.push(`data/logos.json ${id} must reference an image: ${mediaPath}`);
       continue;
     }
@@ -395,7 +406,7 @@ function validateHarbourMedia() {
   ];
   for (const sourcePath of sources) {
     const source = readFileSync(resolve(repoRoot, sourcePath), "utf8");
-    for (const match of source.matchAll(/(?<![\w.])\/harbour\/[A-Za-z0-9._/-]+\.(?:glb|png|jpe?g|webp|avif|json)\b/g)) {
+    for (const match of source.matchAll(/(?<![\w.])\/harbour\/[A-Za-z0-9._/-]+\.(?:glb|png|jpe?g|webp|avif|json|mp3)\b/g)) {
       const mediaPath = match[0];
       if (referencedHarbourMedia.has(mediaPath)) continue;
       if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) {
@@ -425,9 +436,17 @@ function validateHarbourMedia() {
       errors.push(`Retired runtime media must not ship in public/: ${retired}`);
     }
   }
-  // Unbuilt development fetches each GLB's gzip sibling; keep that exact fallback inventory valid.
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
-  for (const glb of walk(join(publicRoot, "harbour")).filter((f) => f.endsWith(".glb"))) {
+  const inventory = walk(join(publicRoot, "harbour"));
+  // Include samples named dynamically by a bank, even when no literal URL appears in the source.
+  for (const file of inventory) {
+    const url = "/" + relative(publicRoot, file).split(sep).join("/");
+    if (url.startsWith("/harbour/audio/") && /\.mp3$/i.test(url) && !referencedHarbourMedia.has(url)) {
+      if (validatePublicPath(url, "Harbour audio")) referencedHarbourMedia.add(url);
+    }
+  }
+  // Unbuilt development fetches each GLB's gzip sibling.
+  for (const glb of inventory.filter((f) => f.endsWith(".glb"))) {
     const gz = `${glb}.gz`, name = relative(publicRoot, gz);
     if (!existsSync(gz)) { errors.push(`${name} is missing: run npm run harbour:compress`); continue; }
     if (!gunzipSync(readFileSync(gz)).equals(readFileSync(glb))) errors.push(`${name} is stale: run npm run harbour:compress`);

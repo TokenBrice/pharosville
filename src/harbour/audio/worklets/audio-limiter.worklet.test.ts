@@ -170,6 +170,17 @@ describe("pharos lookahead limiter DSP", () => {
     expect(peakOf(processorOut)).toBeLessThanOrEqual(LIMITER_CEILING + 1e-6);
   });
 
+  it("releases gain during a one-second input disconnect after a hot block", () => {
+    const processor = new PharosLookaheadLimiterProcessor();
+    const block = new Float32Array(128);
+    const out = [[block]];
+    processor.process([[new Float32Array(128).fill(2)]], out);
+    for (let i = 0; i < SAMPLE_RATE; i += block.length) processor.process([[]], out);
+    processor.process([[new Float32Array(128).fill(0.25)]], out);
+    const first = block[Math.round(SAMPLE_RATE * LIMITER_LOOKAHEAD_SECONDS)]!;
+    expect(Math.abs(20 * Math.log10(first / 0.25))).toBeLessThan(0.05);
+  });
+
   it("drains the 2.5 ms lookahead tail on an empty block and emits no stale samples on the next block", () => {
     const lookahead = Math.max(1, Math.round(SAMPLE_RATE * LIMITER_LOOKAHEAD_SECONDS));
     const block = 128;

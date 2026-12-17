@@ -13,6 +13,7 @@
  * full mode, all four moods and seven movements heard in full mode, and byte-identical replay of the full
  * scheduled score, cell plays, air targets and frames/phrases.
  *
+ * p4-garden currently applies only to mix reports. Keep these score laws until the Phase 1 director lands.
  * No Web Audio, no browser. `runScoreSim` is import-safe and pure; the CLI wrapper only runs when invoked directly.
  *   tsx scripts/audio/score-sim.mts [--fast] [--out outputs/audio/score-sim.json] [--json]
  */

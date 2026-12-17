@@ -199,6 +199,7 @@ export class MusicDirector {
   private lastCell: string | null = null;
   private lastFgEnd: number;
   private timeline: TimelineEntry[] = [];
+  /** Whole cells govern shelter swaps, even when a cell contains a rest. */
   private cellSpans: [number, number][] = [];
   private lastAir: ReedAirTarget | null = null;
   private lastSwap = -Infinity;
@@ -206,8 +207,8 @@ export class MusicDirector {
   private keepSeat = false;
   /** A shelter swap's cut not yet reached: no Layer C note may land at or after it until it passes. */
   private pendingCut: number | null = null;
-  /** Pitched music notes planned or handed out, as [onset, end): the polyphony the music lane will carry. */
-  private spans: [number, number][] = [];
+  /** Pitched notes drive polyphony. Only foreground intervals count as active melody. */
+  private spans: [start: number, end: number, foreground: boolean][] = [];
   /** Foreground notes placed (onset, flute?): the flute's hourly steering. */
   private fgLog: { t: number; flute: boolean }[] = [];
 
@@ -278,7 +279,8 @@ export class MusicDirector {
     while (this.cursor <= toSec) this.planNext();
 
     const air = this.airTarget(fromSec, input);
-    const frame = this.frameAt(fromSec, air, input);
+    const phraseActive = this.spans.some(([a, b, fg]) => fg && a <= fromSec && fromSec < b);
+    const frame = this.frameAt(fromSec, air, input, phraseActive);
     if (this.layerC) {
       const planned = this.layerC.poll(fromSec, toSec, {
         frame,
@@ -295,7 +297,7 @@ export class MusicDirector {
         // nothing of the old movement's frame lands past a shelter cut, and Layer C never makes the eighth voice
         if (cut !== null && n.t >= cut) continue;
         if (this.voicesAt(n.t) >= MUSIC_POLYPHONY - 1) continue;
-        this.spans.push([n.t, n.t + n.dur]);
+        this.spans.push([n.t, n.t + n.dur, false]);
         layerNotes.push(n);
       }
       this.queue.push(layerNotes);
@@ -306,8 +308,7 @@ export class MusicDirector {
       notes.push(n);
     }
     this.prune(fromSec);
-    const inCell = this.cellSpans.some(([a, b]) => a <= fromSec && fromSec < b);
-    return { notes, air, phraseActive: inCell, frame, nowSounding: this.nowSounding(fromSec, input) };
+    return { notes, air, phraseActive, frame, nowSounding: this.nowSounding(fromSec, input) };
   }
 
   /**
@@ -336,7 +337,7 @@ export class MusicDirector {
   /** Into the queue: the polyphony spans and the flute's hourly tally follow every Layer B note. */
   private enqueue(notes: readonly ScheduledNote[]): void {
     for (const n of notes) {
-      if (n.voice !== "baren") this.spans.push([n.t, n.t + n.dur]);
+      if (n.voice !== "baren") this.spans.push([n.t, n.t + n.dur, n.isForeground]);
       if (n.isForeground) this.fgLog.push({ t: n.t, flute: n.voice === "bambooFlute" });
     }
     this.queue.push(notes);
@@ -729,16 +730,15 @@ export class MusicDirector {
     return target;
   }
 
-  private frameAt(t: number, air: ReedAirTarget, input: DirectorInput): HarmonicFrame {
+  private frameAt(t: number, air: ReedAirTarget, input: DirectorInput, phraseActive: boolean): HarmonicFrame {
     const entry = this.entryAt(t);
     const section: Section = entry?.section ?? "jo";
-    const inCell = this.cellSpans.some(([a, b]) => a <= t && t < b);
-    const phase: FramePhase = section === "valley" ? "valley" : inCell ? section : "ma";
+    const phase: FramePhase = section === "valley" ? "valley" : phraseActive ? section : "ma";
     let maUntil = t;
     if (phase === "valley") maUntil = entry?.end ?? t;
     else if (phase === "ma") {
-      const nextCell = this.cellSpans.find(([a]) => a > t);
-      maUntil = nextCell ? nextCell[0] : (entry?.end ?? t);
+      const nextNote = this.spans.find(([a, , fg]) => fg && a > t);
+      maUntil = nextNote?.[0] ?? entry?.end ?? t;
     }
     const finalRel = entry?.finalRel ?? this.clock.finalRel;
     const scale = entry?.scale ?? this.clock.scale;

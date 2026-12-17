@@ -120,7 +120,7 @@ export interface MusicOptions {
   voices?: VoicePool;
   /** Layer B started or stopped singing (the ambience's 561 Hz pocket follows). */
   onPhraseActive?: (active: boolean, at: number) => void;
-  /** Every note handed to a voice (renders, probes). */
+  /** Every score note successfully admitted (renders, probes). */
   onNote?: (note: ScheduledNote) => void;
   /** The "now sounding" label changed. */
   onNowSounding?: (label: string) => void;
@@ -198,6 +198,8 @@ export interface MusicVoiceMeta {
 type BakeableBank = Pick<BakedVoiceBank<unknown>, "work" | "bakeAllSync">;
 
 export class Music {
+  /** A replacement on the same bus finishes the outgoing player's fade before scheduling new notes. */
+  private static readonly fading = new WeakMap<AudioNode, () => void>();
   readonly director: MusicDirector;
   readonly musicOut: GainNode;
   private readonly silk: SilkPluckBank;
@@ -219,6 +221,7 @@ export class Music {
   private paused = false;
   private pausedAt: number | null = null;
   private disposed = false;
+  private finishFade: (() => void) | null = null;
   private baked = false;
   private bakeIndex = 0;
   private phraseActive: boolean | null = null;
@@ -233,10 +236,11 @@ export class Music {
 
   constructor(
     private readonly ac: BaseAudioContext,
-    destination: AudioNode,
+    private readonly destination: AudioNode,
     seed: number,
     private readonly options: MusicOptions = {},
   ) {
+    Music.fading.get(destination)?.();
     this.manual = !!options.manual;
     this.masterGain = Math.max(0, num(options.masterGain, DEFAULT_MASTER_GAIN));
     this.kentoEnabled = !!options.kentoEnabled;
@@ -286,7 +290,7 @@ export class Music {
       }));
     this.registerVoice("baren", (a, at, _hz, n, dest) => triggerBaren(a, dest, at, { gain: n.vel, ...(noise ? { noiseBuffer: noise } : {}) }));
     this.registerVoice("warmBass", (a, at, hz, n, dest) =>
-      triggerWarmBass(a, at, hz, n.dur, n.vel, { destination: dest }));
+      triggerWarmBass(a, at, hz, n.dur, n.vel, { mode: n.dur >= 1.5 ? "drone" : "pluck", destination: dest }));
     this.registerVoice("woodMarimba", (_a, at, hz, n, dest) =>
       marimba ? marimba.trigger(at, hz, n.dur, n.vel, { pan: n.pan ?? VOICE_PAN.woodMarimba, destination: dest }) : null,
     { bytes: () => marimba?.bytes ?? 0, dispose: () => { marimba?.dispose(); } });
@@ -316,6 +320,7 @@ export class Music {
   set(partial: MusicStateInput): void {
     for (const [k, v] of Object.entries(partial)) if (v !== undefined) (this.raw as Record<string, unknown>)[k] = v;
     this.state = directorInput(this.raw);
+    if (!this.manual && !this.polled) this.step();
   }
 
   /** Phase 2B: more movements for the director. */
@@ -445,10 +450,11 @@ export class Music {
     // Kentō follows the director only when enabled (Phase 3); otherwise it holds whatever setKentoCents set (0)
     if (this.kentoEnabled) this.followKento(res.air.kento, now, at);
 
-    if (res.phraseActive !== this.phraseActive) {
-      this.phraseActive = res.phraseActive;
-      this.reed?.setMelodyActive(res.phraseActive, at);
-      this.options.onPhraseActive?.(res.phraseActive, at);
+    const active = res.phraseActive && this.melodyAt(at);
+    if (active !== this.phraseActive) {
+      this.phraseActive = active;
+      this.reed?.setMelodyActive(active, at);
+      this.options.onPhraseActive?.(active, at);
     }
 
     if (res.nowSounding !== this.label) {
@@ -495,12 +501,18 @@ export class Music {
     }
     this.pausedAt = null;
     this.reed?.resume();
-    if (!this.manual && !this.timer) this.timer = window.setInterval(() => this.tick(), TICK_MS);
+    if (!this.manual && !this.timer) {
+      this.timer = window.setInterval(() => this.tick(), TICK_MS);
+      if (!this.polled) this.step(); // the first feed may have arrived while suspended
+    }
   }
 
-  /** Fade out (unless `fade` is false: engine teardown, a hidden tab), then release. */
+  /** Fade out, or finish immediately on teardown, replacement or a second call with fade=false. */
   async dispose(fade = true): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed) {
+      if (!fade) this.finishFade?.();
+      return;
+    }
     this.disposed = true;
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
     if (this.phraseActive) this.options.onPhraseActive?.(false, this.ac.currentTime);
@@ -510,8 +522,23 @@ export class Music {
         holdParam(this.musicOut.gain, now);
         this.musicOut.gain.linearRampToValueAtTime(0, now + 0.8);
       } catch { /* ignore */ }
-      await new Promise((r) => setTimeout(r, 900));
+      return new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.finishFade = null;
+          if (Music.fading.get(this.destination) === finish) Music.fading.delete(this.destination);
+          this.disconnect();
+          resolve();
+        };
+        const timer = setTimeout(finish, 900);
+        this.finishFade = finish;
+        Music.fading.set(this.destination, finish);
+      });
     }
+    this.disconnect();
+  }
+
+  private disconnect(): void {
     for (const h of this.held) this.release(h);
     this.held.clear();
     this.reed?.dispose();
@@ -560,10 +587,17 @@ export class Music {
   private play(n: ScheduledNote): void {
     const trigger = this.triggers.get(n.voice);
     if (!trigger) return;
-    this.options.onNote?.(n);
     let h: SynthVoice | null;
     try { h = trigger(this.ac, n.t, midiToLatticeHz(n.midi), n, this.musicOut); } catch { h = null; }
-    this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1, n);
+    if (this.admit(h, n.t, n.dur, n.isForeground ? 1.5 : 1, n)) this.options.onNote?.(n);
+  }
+
+  /** A planned melody may have missed admission, been stolen, or exhausted its sample. */
+  private melodyAt(at: number): boolean {
+    for (const { note, handle, pooled } of this.held) {
+      if (note?.isForeground && !pooled?.released && note.t <= at && at < Math.min(note.t + note.dur, handle.stopAt)) return true;
+    }
+    return false;
   }
 
   /** Into the shared pool (the music lane unless told otherwise); a voice the pool refuses is stopped at once. */
