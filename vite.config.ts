@@ -261,11 +261,11 @@ export function isCoreAudioModuleId(id: string): boolean {
   return !mountedAudioUiModules.has(relativePath);
 }
 
-const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet)-[A-Za-z0-9_-]+\.js$/;
+const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet)-[A-Za-z0-9_-]+\.js$/;
 
 /**
  * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):
- * any core audio module must live in one of the five audited lazy audio chunks, so neither the
+ * any core audio module must live in one of the six audited lazy audio chunks, so neither the
  * entry/Harbour/mount chunks nor an unlisted audio chunk can escape the Audio JS budget.
  */
 export function enforceCoreAudioIsolation(): Plugin {
@@ -279,8 +279,8 @@ export function enforceCoreAudioIsolation(): Plugin {
         if (coreAudioModules.length > 0 && !audioChunkFileName.test(output.fileName)) {
           this.error(
             `Core audio module(s) landed in unlisted JS chunk ${output.fileName}: ${coreAudioModules.join(", ")}. ` +
-              "Keep audio engine/bank/synth/feed/music modules in the five audited audio chunks " +
-              "(ambience, music, feed, audio-shared, audio-limiter.worklet) so the Audio JS cap covers them.",
+              "Keep audio engine/bank/synth/feed/music modules in the six audited audio chunks " +
+              "(ambience, music, feed, audio-shared, audio-limiter.worklet, audio-reverb.worklet) so the Audio JS cap covers them.",
           );
         }
       }
