@@ -92,6 +92,22 @@ describe("civic worker dirty placements", () => {
       expect(matrix.elements[12]).toBe(6);
     } finally { crew.dispose(); base.dispose(); }
   });
+
+  it("holds the gait / hammer clock under reduced motion and lights the lanternae only with the town's lamps", () => {
+    const { crew, base } = workers();
+    try {
+      const u = (crew as unknown as { u: { uWorkT: { value: number }; uWkLamp: { value: number } } }).u;
+      crew.update(0.5, true);
+      const t = u.uWorkT.value;
+      expect(t).toBeCloseTo(0.5);
+      crew.update(3, false);
+      crew.update(3, false);
+      expect(u.uWorkT.value).toBe(t);
+      expect(u.uWkLamp.value).toBe(0); // by day: dark brass
+      crew.update(0, false, 1);
+      expect(u.uWkLamp.value).toBe(1);
+    } finally { crew.dispose(); base.dispose(); }
+  });
 });
 
 describe("audited merged local transforms", () => {

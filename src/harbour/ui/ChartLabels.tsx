@@ -6,7 +6,7 @@ import { getLayout, isArchipelago, sameHit, type PickHit, type ScreenPoint } fro
 import { devicePx, overlaps, setStyle, useMeasurements } from "./measurements";
 import { archipelagoIslands, chainIslands, ZONE_PANEL } from "./places";
 import { money } from "./format";
-import { portLabel, selectPlace, setPieceCenter, SET_PIECES, shortPort } from "./PortolanStrip";
+import { crestInk, portLabel, selectPlace, setPieceCenter, SET_PIECES, shortPort } from "./PortolanStrip";
 import type { HarbourUIStore } from "./store";
 import type { HarbourLayout, IslandV3 } from "../layout/types";
 
@@ -24,6 +24,32 @@ interface ChartLabel {
   rim?: Array<[number, number, number]> | undefined;
   /** The island's summit: the slip also clears it, should the hill stand above the rim on screen. */
   peak?: [number, number, number] | undefined;
+  /** An island's crest pigment (crestInk: scarlet-safe, mineral), engraved as a lozenge before its name. */
+  crest?: string | undefined;
+}
+
+/**
+ * The engraved crest lozenge an island cartouche wears before its name: a 7 px diamond in the chain's mineral crest
+ * ink, rimmed by a hairline of the slip's own ink (decorative: the name and the aria-label carry the meaning).
+ */
+export function CrestLozenge({ ink }: { ink: string }) {
+  return (
+    <svg className="hb-label-crest" width="7" height="7" viewBox="0 0 8 8" aria-hidden="true" focusable="false" style={{ alignSelf: "center", flex: "none" }}>
+      <path d="M4 .6 7.4 4 4 7.4.6 4Z" fill={ink} stroke="currentColor" strokeWidth=".9" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+/**
+ * The outer-island leader's pinhead: a 4 px crest-ink diamond set inside the leader's paper ring, where it meets the
+ * coast (the leader's own transform turns it with the line). Above the ring (z 1), centred on the leader's bottom end.
+ */
+export function PinDiamond({ ink }: { ink: string }) {
+  return (
+    <svg width="4" height="4" viewBox="0 0 4 4" aria-hidden="true" focusable="false" style={{ position: "absolute", left: "-1.5px", bottom: "-2px", zIndex: 1 }}>
+      <path d="M2 .25 3.75 2 2 3.75.25 2Z" fill={ink} />
+    </svg>
+  );
 }
 
 /** Atlas: the islands letter themselves once the chart is past this share of its Atlas tilt (camera-rig atlasMix). */
@@ -261,16 +287,22 @@ export function ChartLabels({ overlays, tagBox }: { overlays?: RefObject<LabelBo
           refs.current[i] = el;
         }} className="hb-label" data-kind={l.kind} data-on="false" aria-label={l.label}
           onClick={() => (l.kind === "boat" ? store.select(l.hit) : selectPlace(store, l.hit))}>
+          {l.crest && <CrestLozenge ink={l.crest} />}
           <span className="hb-label-name">{l.text}</span>
           {l.figure && <span className="hb-label-fig hb-num">{l.figure}</span>}
-          {(l.kind === "boat" || l.kind === "island") && <i className="hb-label-leader" aria-hidden="true" ref={(el) => { leaders.current[i] = el; }} />}
+          {(l.kind === "boat" || l.kind === "island") && (
+            <i className="hb-label-leader" aria-hidden="true" ref={(el) => { leaders.current[i] = el; }}>
+              {l.crest && l.rim?.length ? <PinDiamond ink={l.crest} /> : null}
+            </i>
+          )}
         </button>
       ))}
     </div>
   );
 }
 
-function buildLabels(store: HarbourUIStore, model: ReturnType<HarbourUIStore["getSnapshot"]>["model"]): { labels: ChartLabel[]; waterlineCut: number } {
+/** The chart's names in priority order, from the installed layout and the model (exported for the cartouche gate). */
+export function buildLabels(store: HarbourUIStore, model: ReturnType<HarbourUIStore["getSnapshot"]>["model"]): { labels: ChartLabel[]; waterlineCut: number } {
   const L = store.ctx ? getLayout(store.ctx) : null;
   const out: ChartLabel[] = [];
   const presets = L?.camera?.presets ?? {};
@@ -285,6 +317,9 @@ function buildLabels(store: HarbourUIStore, model: ReturnType<HarbourUIStore["ge
   if (L?.version === 3) {
     const harbourAnchor = new Map(raw.filter((l) => l.kind === "harbour").map((l) => [l.id, l.anchor]));
     const slug = (c: string) => c.toLowerCase().replace(/\s+/g, "-");
+    // the islands' supply is the stablecoin register's: its freshness is spoken in every cartouche's name (never read
+    // as current when it is not), as the Portolan Strip's ports say it
+    const supply = model?.truth.stablecoins?.state ?? "unavailable";
     for (const isl of chainIslands(L)) {
       const chain = isl.chain!, h = model?.harbours.find((x) => x.chain === chain);
       const centre: [number, number, number] = [isl.center[0], isl.maxElevation + 4, isl.center[1]];
@@ -299,8 +334,8 @@ function buildLabels(store: HarbourUIStore, model: ReturnType<HarbourUIStore["ge
         rim = islandRim(isl);
         peak = [isl.center[0], isl.maxElevation, isl.center[1]];
       }
-      out.push({ key: `island:${chain}`, text: shortPort(chain), figure: h ? money(h.supplyUsd) : undefined, kind: "island", at, rim, peak,
-        hit: { kind: "harbour", id: chain }, label: h ? portLabel({ chain, supplyUsd: h.supplyUsd, share: h.share, visitors: h.visitors }) : `${chain} harbour` });
+      out.push({ key: `island:${chain}`, text: shortPort(chain), figure: h ? money(h.supplyUsd) : undefined, kind: "island", at, rim, peak, crest: crestInk(chain),
+        hit: { kind: "harbour", id: chain }, label: h ? portLabel({ chain, supplyUsd: h.supplyUsd, share: h.share, visitors: h.visitors }, supply) : `${chain} harbour` });
     }
     for (const z of raw) {
       if (z.kind === "harbour" || z.kind === "landmark" || z.kind === "pier") continue;

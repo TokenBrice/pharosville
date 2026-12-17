@@ -16,7 +16,7 @@ import { applyFlowOverrides, civicFlows, workLevels, type CivicFlows, type FlowS
 import { woodblockCivicFireActive } from "./fx";
 import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
 import { Shipyard } from "./shipyard";
-import { Workers, type WorkerSlot } from "./workers";
+import { fillStaffage, STAFFAGE, STAFFAGE_CAP, staffageStations, Workers, type WorkerSlot } from "./workers";
 import { gradeTally, launchedIds, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
 import { paintCrestFlag, paintFrieze, paintGradeBoard, paintRegisterFlag, paintWeatherBoard } from "./paint";
 
@@ -70,7 +70,8 @@ export interface CivicService {
 /** Civic kind → the id the UI already uses for that place (ui/places.ts CIVIC_PANEL_ID). */
 const PANEL_ID: Record<string, string> = { customs: "customs-house", stormstation: "storm-mast", shipyard: "slipway" };
 const TOP: Record<string, number> = { mint: 33, burn: 22, shipyard: 22, customs: 30, registry: 22, chartroom: 12, stormstation: 10, harbourmaster: 30, keeperslog: 10 };
-const WORKERS = MINT_WORKERS + 30;
+const YARD_WORKERS = 30;
+const WORKERS = MINT_WORKERS + YARD_WORKERS + STAFFAGE;
 const MOVING_NO_SHADOW = /^(press_\d+|wheel|crane_\d+_wheel)$/;
 /** Compact build-time projection; the full narrative book still installs lazily with DetailPanels. */
 const PRELAUNCH_COINS = prelaunchBook.coins as unknown as PrelaunchCoin[];
@@ -114,6 +115,10 @@ export class CivicSystem implements WorldSystem {
   private unregisterWorkers: (() => void) | null = null;
   private mintSlots: WorkerSlot[] = [];
   private yardSlots: WorkerSlot[] = [];
+  /** The Acropolis staffage (never the Stroll Garden): its slots and stations, checked against the ground once. */
+  private staffSlots: WorkerSlot[] = [];
+  private staffStations: Array<[number, number, number, number]> = [];
+  private staffGrounded = false;
   private motion: MotionService | null = null;
   private flows: CivicFlows = civicFlows(null);
   private model: HarbourModel | null = null;
@@ -258,7 +263,9 @@ export class CivicSystem implements WorldSystem {
     const sun = ctx.services.get("sun");
     this.unregisterWorkers = sun && castsInPassA(this.workers.mesh, mats) ? sun.casters.figures(this.workers.mesh, 1.75) : null;
     this.mintSlots = this.workers.slots.slice(0, MINT_WORKERS);
-    this.yardSlots = this.workers.slots.slice(MINT_WORKERS);
+    this.yardSlots = this.workers.slots.slice(MINT_WORKERS, MINT_WORKERS + YARD_WORKERS);
+    this.staffSlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS);
+    this.staffStations = staffageStations(plots, manifest.kinds);
 
     // the painted boards and flags (one atlas, one draw)
     this.boards = new CivicBoards(2048, ctx.renderer, ctx.services.get("preparation"), ctx.signal);
@@ -389,13 +396,21 @@ export class CivicSystem implements WorldSystem {
 
     if (this.workers) {
       const tier = ctx.services.get("quality")?.tier ?? "high";
-      const slots = this.workers.slots, mintSlots = this.mintSlots, yardSlots = this.yardSlots;
+      const mintSlots = this.mintSlots, yardSlots = this.yardSlots;
       if (this.mint) this.mint.workers(mintSlots, dt, moving); else mintSlots.forEach((s) => { s.visible = false; });
       if (this.yard) this.yard.workers(yardSlots); else yardSlots.forEach((s) => { s.visible = false; });
-      if (tier === "low") slots.forEach((s, i) => { if (i % 2) s.visible = false; });
+      if (tier === "low") for (const crew of [mintSlots, yardSlots]) crew.forEach((s, i) => { if (i % 2) s.visible = false; });
       // a quiet yard at night: half the gang has gone home
       if (u.uNight.value > 0.5) yardSlots.forEach((s, i) => { if (i % 2) s.visible = false; });
-      this.workers.update(dt, moving);
+      const ground = this.staffGrounded ? null : ctx.services.get("ground");
+      if (ground) {
+        this.staffGrounded = true;
+        // a station whose ground reads > 1.5 m off its entrance (a terrace edge, a stair) is dropped: never afloat or buried
+        this.staffStations = this.staffStations.filter((p) => Math.abs(ground.heightAt(p[0], p[2]) - p[1]) <= 1.5);
+      }
+      fillStaffage(this.staffSlots, this.staffStations, STAFFAGE_CAP[tier]);
+      const wg = u.uWindowGlow?.value ?? 0;
+      this.workers.update(dt, moving, THREE.MathUtils.smoothstep(wg, 0.18, 0.5));
     }
   }
 
