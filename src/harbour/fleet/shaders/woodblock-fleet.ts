@@ -13,6 +13,7 @@
  *     with distance and toward the Atlas (WB_BATTEN_CRISP);
  *   - a crisp double concentric mon-crest ring around the emblem roundel (sumi ink, or pale kinari on dark cloth);
  *   - a subtle sunlit paper-gold (#ffe7ab) rim on the leech and crest, by day under a clear sky only;
+ *   - backlit shōji linen (P2-07): looking toward the sun by day, the cloth glows a little toward its sunlit step;
  *   - a night silhouette rim, warm paper-gold (#ffe7ab) toward the key light and cool moon-cyan (#9ad2de) away; DEWS
  *     storms (uAizuriSat) take the gold out of both rims, so no yellow rim prints in a storm;
  *   - the fleet's own lamps (lantern glass, Titan windows, the USDS brazier) in amber and on the night ladder;
@@ -43,6 +44,13 @@ export { WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP };
  * tint, never the One Scarlet), and the rib-derivative / uAtlasMix bands over which the crispening fades out.
  */
 export const WB_BATTEN_CRISP = { ink: 0.8, lip: 0.18, timber: "#9a6a40", timberMix: 0.45, nearQw: [0.04, 0.12], atlas: [0.3, 0.8] } as const;
+/**
+ * P2-07 backlit shōji linen: looking toward the sun by day (pow(max(dot(-V, sun), 0), `power`) × (1 − uNight) × clear
+ * sky) the light comes through the cloth, and the cloth is lifted up to `lift` of the way toward its own warm kinari
+ * sunlit step (uWbClothSun): never past it, so the step the CPU twin (composedClothHex, sun) clears of the One Scarlet
+ * bounds it, and by night (uNight) it is gone before the Law 4 cloth cap.
+ */
+export const WB_SHOJI_BACKLIGHT = { lift: 0.42, power: 3 } as const;
 /** Day leech / crest rim strength and the uAizuriSat over which it (and the night rim's gold) fades in. */
 export const WOODBLOCK_SAIL_RIM = 0.22;
 export const WOODBLOCK_RIM_CLEAR: readonly [number, number] = [0.7, 0.95];
@@ -159,6 +167,10 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
       vec3 cloth = mix(mix(shade, mid, wbMid), sun, wbSun) * mix(1.0, mix(${f3(WB_NIGHT_CLOTH.floor)}, ${f3(WB_NIGHT_CLOTH.dark)}, wbDark), uNight);
       // Law 4: the night pulls the cloth's chroma toward moonlit indigo (constant luminance)
       cloth = wbAizuri(cloth, 1.0 - ${f3(WB_NIGHT_CLOTH.indigo)} * uNight);
+      // P2-07 backlit shōji linen: toward the sun by day the light shines through the cloth, a warm translucent lift
+      // toward its own kinari sunlit step (never past it), clear sky only; gone by night
+      float wbShoji = pow(max(dot(-wbV, normalize(uSunDir)), 0.0), ${WB_SHOJI_BACKLIGHT.power.toFixed(1)}) * (1.0 - uNight) * wbClear;
+      cloth = mix(cloth, c0 * ${f3(WOODBLOCK_CLOTH_RAMP.sun)} * wbHue(uWbClothSun, ${f3(WOODBLOCK_CLOTH_RAMP.sunHue)}), ${f3(WB_SHOJI_BACKLIGHT.lift)} * wbShoji);
       // bold curved batten ribs: cool sumi-indigo strokes
       float e = abs(fract(q + 0.5) - 0.5), w = min(qw * 1.2, 0.25) + 1e-3;
       float seam = (1.0 - smoothstep(0.045, 0.045 + w, e)) * (1.0 - smoothstep(0.15, 0.3, qw));

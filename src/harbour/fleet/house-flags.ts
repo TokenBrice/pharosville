@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { WorldUniforms } from "../engine/uniforms";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../world/aerial";
 import type { EmblemAtlas } from "./emblems";
+import { linear, mineralPigment } from "./livery";
 import { PRINT_FULL_PX, PRINT_INK_SAT, PRINT_SOFT_PX } from "./shaders/print";
 
 /**
@@ -77,15 +78,30 @@ void main() {
 
 /** The v2 distress chequer's red (linear); the v3 woodblock press prints it in the reserved One Scarlet instead. */
 export const DISTRESS_RED_GLSL = "vec3(0.62, 0.07, 0.05)";
+/** The v2 reserve ensign's ochre-brass ledger bars (linear). */
+export const RESERVE_BARS_GLSL = "vec3(0.26, 0.16, 0.06)";
+/**
+ * P2-07 Reserve Anchorage serenity (v3): the reserve ensign's ledger bars print in calm Prussian ink on its parchment
+ * field (#e2d7be, the v2 field already prints it) instead of the warm ochre-brass, so the anchorage reads stately and
+ * cool, its one warm note the hoist's brand stripe.
+ */
+export const WB_RESERVE_ENSIGN = { field: "#e2d7be", bars: "#1f3b4d" } as const;
 
-/** v3 woodblock flag options: `distress` = the sRGB hex of the distress chequer's red (the reserved One Scarlet). */
+/**
+ * v3 woodblock flag options: `distress` = the sRGB hex of the distress chequer's red (the reserved One Scarlet). Its
+ * presence marks the v3 press: the reserve ensign takes WB_RESERVE_ENSIGN's bars and a highlighted hull's flag flies
+ * her mineral pigment (P2-07, D3=A: the hover reads by the keyline and the unhazed print, never a neon pop).
+ */
 export interface HouseFlagOptions { distress?: string }
 
-/** The flag program's fragment source: v2 verbatim, or with the distress red reprinted for the woodblock press. */
+const glslLinear = (hex: string) => `vec3(${linear(hex).map((v) => v.toFixed(4)).join(", ")})`;
+
+/** The flag program's fragment source: v2 verbatim, or with the distress red and reserve bars reprinted for the woodblock press. */
 export function houseFlagFragment(opts: HouseFlagOptions = {}): string {
   if (!opts.distress) return FRAG;
   const c = new THREE.Color(opts.distress);
-  return FRAG.replace(DISTRESS_RED_GLSL, `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`);
+  return FRAG.replace(DISTRESS_RED_GLSL, `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`)
+    .replace(RESERVE_BARS_GLSL, glslLinear(WB_RESERVE_ENSIGN.bars));
 }
 
 const FRAG = /* glsl */ `
@@ -168,7 +184,7 @@ void main() {
       c = vec3(0.76, 0.67, 0.50);
       float ay = abs(ym);
       float bars = smoothstep(0.25 - ax, 0.25 + ax, ay) * (1.0 - smoothstep(0.34 - ax, 0.34 + ax, ay));
-      c = mix(c, vec3(0.26, 0.16, 0.06), bars);
+      c = mix(c, ${RESERVE_BARS_GLSL}, bars);
       float hoist = 1.0 - smoothstep(0.16 - ax, 0.16 + ax, x);
       c = mix(c, mix(vec3(lum), brand, 0.9) * 0.92, hoist);
       cx = 0.56; R = 0.22;
@@ -232,6 +248,9 @@ export class HouseFlags {
   private readonly phaseAttr: THREE.InstancedBufferAttribute;
   private readonly brandAttr: THREE.InstancedBufferAttribute;
   private readonly mat: THREE.ShaderMaterial;
+  /** v3 press (opts.distress): a highlighted flag flies her mineral pigment (cached per brand, linear). */
+  private readonly woodblock: boolean;
+  private readonly pigments = new Map<number, THREE.Color>();
   private n = 0;
   /** Static per-plume attributes (emblem slot and phase): re-uploaded only when a value changes. */
   private slotPhaseDirty = true;
@@ -244,6 +263,7 @@ export class HouseFlags {
   /** `screen`: the fleet's (CSS viewport height px, effective DPR), for the print law. */
   constructor(u: WorldUniforms, atlas: EmblemAtlas, max = 1024, screen: THREE.IUniform<THREE.Vector2> = { value: new THREE.Vector2(1000, 1) }, opts: HouseFlagOptions = {}) {
     // a unit flag in its own xy plane, hoist on the local origin, flying along +x
+    this.woodblock = !!opts.distress;
     const g = new THREE.PlaneGeometry(1, 0.72, 10, 3);
     g.translate(0.5, -0.36, 0);
     this.mat = new THREE.ShaderMaterial({
@@ -292,8 +312,17 @@ export class HouseFlags {
     if (this.slotAttr.getX(this.n) !== slot) { this.slotAttr.setX(this.n, slot); this.slotPhaseDirty = true; }
     const fp = Math.fround(phase);
     if (this.phaseAttr.getX(this.n) !== fp) { this.phaseAttr.setX(this.n, fp); this.slotPhaseDirty = true; }
-    this.brandAttr.setXYZW(this.n, brand.r, brand.g, brand.b, style + (hi ? FLAG_HI : 0));
+    const dye = hi && this.woodblock && style !== FLAG_DISTRESS ? this.pigment(brand) : brand;
+    this.brandAttr.setXYZW(this.n, dye.r, dye.g, dye.b, style + (hi ? FLAG_HI : 0));
     this.n++;
+  }
+
+  /** The brand (linear) as the v3 mineral pigment (livery mineralPigment, firewalled), cached per brand. */
+  private pigment(brand: THREE.Color): THREE.Color {
+    const key = brand.getHex();
+    let c = this.pigments.get(key);
+    if (!c) { c = new THREE.Color(mineralPigment(`#${brand.getHexString()}`)); this.pigments.set(key, c); }
+    return c;
   }
 
   end(light: THREE.Color, wind: number): void {

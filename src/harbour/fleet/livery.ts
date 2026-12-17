@@ -81,6 +81,8 @@ const DYE_L: [number, number] = [0.38, 0.62];
  * flag flies the brand itself.
  */
 export function flagPigment(hex: string, out = new THREE.Color()): THREE.Color {
+  // P2-07 (D3=A): on the v3 press her colours fly in the same OKLCH mineral pigment as her sail (v2 untouched)
+  if (woodblockPress && HEX6.test(hex)) return out.set(mineralPigment(hex));
   const hsl = { h: 0, s: 0, l: 0 };
   new THREE.Color(hex).getHSL(hsl, THREE.SRGBColorSpace);
   return out.setHSL(hsl.h, Math.min(hsl.s, DYE_MAX_SAT), hsl.l, THREE.SRGBColorSpace);
@@ -90,14 +92,14 @@ export function flagPigment(hex: string, out = new THREE.Color()): THREE.Color {
 
 /**
  * Brand-Colored Sails (v3 woodblock press, Wave 1A). The sail field is the coin's OWN brand, printed as crisp
- * woodblock mineral pigment (BRAND_SAIL: chroma ≤ 0.62, lightness [0.40, 0.68], navies lifted off the indigo sea),
+ * woodblock mineral pigment (P2-07: the 360° OKLCH hue-banded envelope, MINERAL_PIGMENT_BANDS, stood off the indigo sea),
  * and its secondary brand colour prints one of six bold geometric motifs (SAIL_MOTIFS, ≥ 33 % of the cloth) chosen
  * by the coin's hash. Pale brands keep a crisp off-white canvas with a bold secondary motif; grey / black brands
  * promote a chromatic secondary, else print deep sumi ink with a bright cream motif. Every dyed sail carries a thin
  * cream border so dark cloth silhouettes against the dusk sea. Non-USD coins add a peg-currency header band
  * (PEG_CLOTH_PALETTE[family]) so the peg family still reads at a glance. The ten Titans wear bespoke brand-forward
- * liveries. Reserve Anchorage funds keep RESERVE_LINEN with zero brand tint. Nothing here may enter
- * isAlarmScarlet(): every primary AND secondary runs through scarletSafe().
+ * liveries (no far or hover chroma lift: Titan serenity). Reserve Anchorage funds keep RESERVE_LINEN with zero brand
+ * tint. Nothing here may enter isAlarmScarlet(): every primary AND secondary runs through scarletSafe().
  */
 export type PegCloth = keyof typeof PEG_CLOTH_PALETTE;
 
@@ -106,13 +108,13 @@ export function pegClothFor(family: string, reserve = false): PegCloth {
   return family === "usd" || family === "eur" || family === "gold" || family === "fiat" || family === "other" ? family : "other";
 }
 
-/** Woodblock brand-cloth law (HSL on the sRGB brand). */
+/**
+ * Woodblock brand-cloth law. The field prints through the OKLCH mineral envelope (MINERAL_PIGMENT_BANDS); the HSL
+ * terms below classify a brand (pale, grey, chromatic) and pre-cap trims before their mineral chroma cap.
+ */
 export const BRAND_SAIL = {
+  /** HSL saturation pre-cap of a trim / derived shade (its mineral chroma cap follows). */
   maxSat: 0.62,
-  l: [0.4, 0.68] as readonly [number, number],
-  /** Navies and dark blues (hue band, degrees) keep at least `blueMinL` so they never sink into the indigo sea. */
-  blueHue: [190, 260] as readonly [number, number],
-  blueMinL: 0.46,
   /** Above this lightness a brand is "pale": crisp off-white canvas + a bold secondary motif. */
   paleL: 0.8,
   /** Achromatic: HSL saturation or RGB chroma under these. Dark achromatic: lightness under `darkL`. */
@@ -122,8 +124,11 @@ export const BRAND_SAIL = {
   /** Trim (secondary motif) lightness range, and the least sRGB distance it keeps from the field. */
   trimL: [0.22, 0.9] as readonly [number, number],
   trimMinDist: 64,
-  /** Far chroma lift (fleet-far.ts) applied to brand cloth when every lift keeps both colours outside the One Scarlet band (chromaLiftSafe). */
-  farChroma: 0.15,
+  /**
+   * Far chroma lift (fleet-far.ts) applied to brand cloth when every lift keeps both colours outside the One Scarlet band
+   * (chromaLiftSafe). P2-07 (D3=A): 0.15 → 0.04, so a distant cluster harmonises like Edo woodblock ink, not confetti.
+   */
+  farChroma: 0.04,
   /** The least sRGB distance a brand field keeps from the indigo seas (INDIGO_SEAS) and from RESERVE_LINEN. */
   seaMinDist: 56, reserveMinDist: 52,
 } as const;
@@ -184,11 +189,11 @@ export const TITAN_MINERAL_LIVERY: Readonly<Record<string, { cloth: string; acce
   titan_usdt: { cloth: "#2f7a64", accent: "#e9e3cf", motif: 5 },   // emerald-jade & ivory frame
   titan_usdc: { cloth: "#274a81", accent: "#e8e4d8", motif: 0 },   // cobalt & marble head band
   titan_usde: { cloth: "#2d3138", accent: "#b9bec4", motif: 4 },   // obsidian & satin-silver diagonal
-  titan_dai: { cloth: "#c99a45", accent: "#5a4630", motif: 1 },    // golden ochre & bronze foot band
-  titan_usds: { cloth: "#2f6f6a", accent: "#d9b45a", motif: 3 },   // verdigris & warm-gold panel
+  titan_dai: { cloth: "#c59b52", accent: "#5a4630", motif: 1 },    // golden ochre & bronze foot band
+  titan_usds: { cloth: "#2f6f6a", accent: "#d5b567", motif: 3 },   // verdigris & warm-gold panel
   titan_rlusd: { cloth: "#2c4f8a", accent: "#8fd1c1", motif: 2 },  // cobalt & seafoam panels
   titan_usd1: { cloth: "#c8a65a", accent: "#f1ece0", motif: 5 },   // warm gilt & marble frame
-  titan_xaut: { cloth: "#c8a24c", accent: "#6b5326", motif: 1 },   // bullion gold & umber foot band
+  titan_xaut: { cloth: "#c5a356", accent: "#6b5326", motif: 1 },   // bullion gold & umber foot band
   titan_usdg: { cloth: "#5d7344", accent: "#ece6d6", motif: 3 },   // laurel olive & bone-white panel
   titan_pyusd: { cloth: "#2d5d8c", accent: "#c3c8cc", motif: 0 },  // sapphire & silver head band
 };
@@ -281,31 +286,171 @@ export function hexDistance(a: string, b: string): number {
 const isGrey = (h: { s: number; chroma: number }) => h.s < BRAND_SAIL.greyS || h.chroma < BRAND_SAIL.greyChroma;
 const isChromatic = (h: { s: number; chroma: number }) => h.s >= BRAND_SAIL.chromaticS && h.chroma >= BRAND_SAIL.chromaticChroma;
 
-/** A brand colour as woodblock field pigment: chroma ≤ 0.62, lightness [0.40, 0.68] (navies ≥ 0.46), firewalled. */
-export function brandFieldPigment(hex: string): string {
-  const { hDeg, s, l } = hexToHsl(hex);
-  let lo = BRAND_SAIL.l[0];
-  if (hDeg >= BRAND_SAIL.blueHue[0] && hDeg <= BRAND_SAIL.blueHue[1] && s > 0.05) lo = Math.max(lo, BRAND_SAIL.blueMinL);
-  const sat = Math.min(s, BRAND_SAIL.maxSat);
-  let lit = Math.min(Math.max(l, lo), BRAND_SAIL.l[1]);
-  let out = scarletSafe(hexOfHsl(hDeg, sat, lit));
-  // stand off the indigo sea (lighter) and off the Reserve Anchorage linen (deeper), inside the lightness range
-  const nearSea = (c: string) => INDIGO_SEAS.some((sea) => hexDistance(c, sea) < BRAND_SAIL.seaMinDist);
-  while (nearSea(out) && lit < BRAND_SAIL.l[1]) { lit = Math.min(BRAND_SAIL.l[1], lit + 0.02); out = scarletSafe(hexOfHsl(hDeg, sat, lit)); }
-  while (hexDistance(out, PEG_CLOTH_PALETTE.reserve) < BRAND_SAIL.reserveMinDist && lit > BRAND_SAIL.l[0]) {
-    lit = Math.max(BRAND_SAIL.l[0], lit - 0.02); out = scarletSafe(hexOfHsl(hDeg, sat, lit));
+// ------------------------------------------------------------------------------------------------ OKLCH mineral pigment
+
+/**
+ * P2-07 (D3=A): an exact, zero-dependency sRGB ↔ OKLab ↔ OKLCH (Björn Ottosson's OKLab matrices, the CSS Color 4
+ * reference) and the 360° hue-banded mineral pigment envelope every v3 brand dye prints through (sails, house flags,
+ * bunting; exported so the PortolanStrip badges, P3-07, print the very same pigment). Every hue keeps its coin's
+ * identity, but at Edo mineral strength: no neon lime, no neon magenta, never the One Scarlet.
+ */
+export type Oklab = [L: number, a: number, b: number];
+export interface Oklch { L: number; C: number; /** Hue, degrees [0, 360). */ h: number }
+
+/** Linear sRGB → OKLab. */
+export function linearToOklab(rgb: readonly [number, number, number]): Oklab {
+  const [r, g, b] = rgb;
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+/** OKLab → linear sRGB (unclamped: out of gamut reads < 0 or > 1). */
+export function oklabToLinear(lab: readonly [number, number, number]): [number, number, number] {
+  const [L, a, b] = lab;
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+}
+/** sRGB hex → OKLCH. */
+export function hexToOklch(hex: string): Oklch {
+  const [L, a, b] = linearToOklab(linear(hex));
+  const C = Math.hypot(a, b);
+  const h = C < 1e-7 ? 0 : (Math.atan2(b, a) * 180) / Math.PI;
+  return { L, C, h: h < 0 ? h + 360 : h };
+}
+/** Linear sRGB → sRGB hex (clamped to [0, 1]). */
+function linearHex(rgb: readonly number[]): string {
+  const enc = (v: number) => { const c = Math.min(1, Math.max(0, v)); return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055; };
+  return `#${rgb.map((v) => Math.round(enc(v) * 255).toString(16).padStart(2, "0")).join("")}`;
+}
+/** OKLCH → sRGB hex, mapped into the sRGB gamut by lowering chroma at constant lightness and hue (never clipped). */
+export function oklchToHex(L: number, C: number, h: number): string {
+  const L0 = Math.min(1, Math.max(0, L)), hr = (h * Math.PI) / 180, ca = Math.cos(hr), sa = Math.sin(hr);
+  const at = (c: number) => oklabToLinear([L0, c * ca, c * sa]);
+  const inGamut = (rgb: readonly number[]) => rgb.every((v) => v >= -1e-6 && v <= 1 + 1e-6);
+  let rgb = at(Math.max(0, C));
+  if (!inGamut(rgb)) {
+    let lo = 0, hi = Math.max(0, C);
+    for (let i = 0; i < 28; i++) { const mid = (lo + hi) / 2; if (inGamut(at(mid))) lo = mid; else hi = mid; }
+    rgb = at(lo);
+  }
+  return linearHex(rgb);
+}
+
+/** One hue band of the mineral book: OKLCH hue [from, to), the chroma ceiling and the lightness range it prints at. */
+export interface MineralBand { from: number; to: number; cMax: number; l: readonly [number, number]; ink: string }
+/**
+ * The 360° OKLCH hue-banded mineral pigment book (Wave 3 W3-06 M2 closes the 100°–135° hole). Bands are OKLCH hue, not
+ * HSL: the rose / magenta / red bands (330°–360°, 0°–35°) print muted suō, plum, terracotta and earth, and still pass
+ * scarletSafe() after (H ≥ 36° or S ≤ 0.44, never isAlarmScarlet).
+ */
+export const MINERAL_PIGMENT_BANDS: readonly MineralBand[] = [
+  { from: 0, to: 35, cMax: 0.085, l: [0.46, 0.66], ink: "suō / bengara rose-earth" },
+  { from: 35, to: 70, cMax: 0.095, l: [0.48, 0.72], ink: "kaki / taisha terracotta" },
+  { from: 70, to: 100, cMax: 0.105, l: [0.52, 0.78], ink: "ōdo yellow ochre" },
+  { from: 100, to: 135, cMax: 0.085, l: [0.48, 0.7], ink: "uguisu olive" },
+  { from: 135, to: 200, cMax: 0.095, l: [0.46, 0.7], ink: "rokushō verdigris" },
+  { from: 200, to: 235, cMax: 0.085, l: [0.48, 0.72], ink: "asagi pale indigo" },
+  { from: 235, to: 275, cMax: 0.11, l: [0.42, 0.72], ink: "ai / gunjō indigo" },
+  { from: 275, to: 330, cMax: 0.09, l: [0.44, 0.7], ink: "murasaki / kikyō plum" },
+  { from: 330, to: 360, cMax: 0.085, l: [0.46, 0.66], ink: "suō / ebicha plum-rose" },
+];
+/** Under this OKLCH chroma a colour is achromatic: it bypasses the band (black brands stay sumi, white stays paper). */
+export const MINERAL_ACHROMATIC_C = 0.02;
+/** The OKLCH lightness range of an achromatic brand field (a grey brand's cloth; sumi and pale canvas aside). */
+export const MINERAL_NEUTRAL_L: readonly [number, number] = [0.42, 0.72];
+/** The mineral band of an OKLCH hue (degrees, any turn). */
+export function mineralBandFor(h: number): MineralBand {
+  const hh = ((h % 360) + 360) % 360;
+  return MINERAL_PIGMENT_BANDS.find((b) => hh >= b.from && hh < b.to) ?? MINERAL_PIGMENT_BANDS[0];
+}
+/** Hue (degrees) either side of a band edge over which the envelope holds both neighbours' law (8-bit hue drift). */
+const MINERAL_EDGE_DEG = 2;
+/**
+ * The envelope at an OKLCH hue: its band's chroma ceiling and lightness range, and within MINERAL_EDGE_DEG of a band
+ * edge the stricter of both neighbours (lower ceiling, intersected range), so an 8-bit hex or the firewall's small hue
+ * turn can never land a pigment in a band whose law it breaks.
+ */
+export function mineralEnvelopeAt(h: number): { cMax: number; l: readonly [number, number] } {
+  const near = [mineralBandFor(h - MINERAL_EDGE_DEG), mineralBandFor(h), mineralBandFor(h + MINERAL_EDGE_DEG)];
+  return {
+    cMax: Math.min(...near.map((b) => b.cMax)),
+    l: [Math.max(...near.map((b) => b.l[0])), Math.min(...near.map((b) => b.l[1]))],
+  };
+}
+/** A colour's chroma capped at its band's ceiling (OKLCH lightness and hue kept), not yet firewalled. */
+function mineralChroma(hex: string): string {
+  const { L, C, h } = hexToOklch(hex);
+  if (C < MINERAL_ACHROMATIC_C) return hex.toLowerCase();
+  const cap = mineralEnvelopeAt(h).cMax;
+  return C <= cap ? hex.toLowerCase() : oklchToHex(L, cap, h);
+}
+/**
+ * The mineral pigment envelope (P2-07, D3=A): the brand's OKLCH hue kept, its chroma capped and its lightness held in
+ * its hue band (MINERAL_PIGMENT_BANDS), then the One Scarlet firewall (scarletSafe). Achromatic colours keep their
+ * lightness (sumi stays sumi). `lightness` false keeps the colour's own lightness (trims, flags of a pale brand).
+ */
+export function mineralPigment(hex: string, opts: { lightness?: boolean } = {}): string {
+  const { L, C, h } = hexToOklch(hex);
+  if (C < MINERAL_ACHROMATIC_C) return scarletSafe(hex);
+  const band = mineralEnvelopeAt(h);
+  return firewalledAt(opts.lightness === false ? L : Math.min(Math.max(L, band.l[0]), band.l[1]), Math.min(C, band.cMax), h);
+}
+/**
+ * OKLCH (L, C, h) through the One Scarlet firewall at the OKLCH lightness asked: scarletSafe lowers HSL saturation at
+ * constant HSL lightness, which darkens a warm red-brown, so the target is re-aimed until the firewalled pigment
+ * prints at L (a few steps; it can only take chroma out).
+ */
+function firewalledAt(L: number, C: number, h: number): string {
+  let aim = L, out = scarletSafe(oklchToHex(aim, C, h));
+  for (let i = 0; i < 6; i++) {
+    const dl = L - hexToOklch(out).L;
+    if (Math.abs(dl) < 0.004) break;
+    aim = Math.min(1, Math.max(0, aim + dl));
+    out = scarletSafe(oklchToHex(aim, C, h));
   }
   return out;
 }
-/** A secondary brand colour as trim pigment: the same chroma cap over a wider value range, firewalled. */
+
+/**
+ * A brand colour as woodblock field pigment: the mineral envelope (mineralPigment), then stood off the indigo seas
+ * (lighter) and off Reserve Anchorage's linen (deeper), inside its band's lightness range; firewalled.
+ */
+export function brandFieldPigment(hex: string): string {
+  const { L, C, h } = hexToOklch(hex);
+  // an achromatic field (a mid / light grey brand that reached the field) holds the cloth's neutral range instead
+  const grey = C < MINERAL_ACHROMATIC_C;
+  const band = mineralEnvelopeAt(h);
+  const l = grey ? MINERAL_NEUTRAL_L : band.l, c = grey ? C : Math.min(C, band.cMax);
+  let lit = Math.min(Math.max(L, l[0]), l[1]);
+  const at = (x: number) => firewalledAt(x, c, h);
+  let out = grey ? at(lit) : mineralPigment(hex);
+  const nearSea = (x: string) => INDIGO_SEAS.some((sea) => hexDistance(x, sea) < BRAND_SAIL.seaMinDist);
+  while (nearSea(out) && lit < l[1]) { lit = Math.min(l[1], lit + 0.015); out = at(lit); }
+  while (hexDistance(out, PEG_CLOTH_PALETTE.reserve) < BRAND_SAIL.reserveMinDist && lit > l[0]) {
+    lit = Math.max(l[0], lit - 0.015); out = at(lit);
+  }
+  return out;
+}
+/** A secondary brand colour as trim pigment: its HSL value held in a wide range, the mineral chroma cap, firewalled. */
 function trimPigment(hex: string, l: readonly [number, number] = BRAND_SAIL.trimL): string {
   const h = hexToHsl(hex);
-  return scarletSafe(hexOfHsl(h.hDeg, Math.min(h.s, BRAND_SAIL.maxSat), Math.min(Math.max(h.l, l[0]), l[1])));
+  return scarletSafe(mineralChroma(hexOfHsl(h.hDeg, Math.min(h.s, BRAND_SAIL.maxSat), Math.min(Math.max(h.l, l[0]), l[1]))));
 }
-/** A bold shade of the field's own hue that stands off it: darker on light cloth, lighter on dark. */
+/** A bold shade of the field's own hue that stands off it: darker on light cloth, lighter on dark (mineral chroma). */
 function contrastShade(field: string): string {
   const { hDeg, s, l } = hexToHsl(field);
-  return scarletSafe(hexOfHsl(hDeg, Math.min(s, BRAND_SAIL.maxSat), l >= 0.55 ? Math.max(0.15, l - 0.3) : Math.min(0.92, l + 0.32)));
+  return scarletSafe(mineralChroma(hexOfHsl(hDeg, Math.min(s, BRAND_SAIL.maxSat), l >= 0.55 ? Math.max(0.15, l - 0.3) : Math.min(0.92, l + 0.32))));
 }
 /** CPU twin of the far chroma lift (linear luma mix, fleet-far.ts): the hex it prints. */
 export function farChromaLift(hex: string, k = BRAND_SAIL.farChroma): string {
@@ -380,7 +525,7 @@ export function brandSailCloth(primary: string, secondary?: string | null): { cl
   if (p.l > BRAND_SAIL.paleL) {
     // pale / white brand: crisp off-white canvas, a bold motif in the secondary (else a deep shade of the brand, else sumi)
     const ink = s && s.l <= 0.72 && !isGrey(s) ? trimPigment(sec!, [0.22, 0.6])
-      : !isGrey(p) ? scarletSafe(hexOfHsl(p.hDeg, Math.min(p.s, BRAND_SAIL.maxSat), 0.42))
+      : !isGrey(p) ? scarletSafe(mineralChroma(hexOfHsl(p.hDeg, Math.min(p.s, BRAND_SAIL.maxSat), 0.42)))
         : s && s.l <= 0.6 ? trimPigment(sec!, [0.22, 0.5]) : SUMI_CLOTH;
     return { cloth: PALE_CANVAS, accent: ink };
   }
@@ -420,7 +565,9 @@ export function woodblockSailDye(brandHex: string | null, family: string, opts: 
   const motif = titan?.motif ?? hash(`${opts.id ?? brandHex ?? family}#motif`) % SAIL_MOTIFS.length;
   const header = pegHeaderFor(family);
   const dark = hexToHsl(cloth).l < WB_NIGHT_CLOTH.darkL;
-  const farLift = chromaLiftSafe(cloth) && chromaLiftSafe(accent);
+  // P2-07 Titan serenity: a Titan's bespoke livery keeps its calm, stately mineral poise near and far and hovered
+  // (no chroma lift: her hover reads by the keyline and the kento ring, never a neon pop)
+  const farLift = !titan && chromaLiftSafe(cloth) && chromaLiftSafe(accent);
   const [r, g, b] = linear(accent);
   return { rgb: linear(cloth), mode: 3, ext: [r, g, b, packSailBits(motif, header, dark, farLift)], cloth, accent, motif, header, dark, farLift };
 }

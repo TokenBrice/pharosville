@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { KINDS, type LightsService } from "../lights/lights-service";
-import { StormCones } from "./storm-cones";
+import { isAlarmScarlet } from "../world/woodblock-palette";
+import { StormCones, STORM_SIGNAL_LANTERN_HEX, STORM_SIGNAL_PENNANT_HEX } from "./storm-cones";
 
 describe("D11 the storm signal's lanterns", () => {
   it("glow as analytical lights: their state shows at once, never held back by the lamp round or the arrival beat", () => {
@@ -82,6 +83,27 @@ describe("D11 the storm signal's lanterns", () => {
     cones.update(1 / 60, 15, 0.5, false, camera);
     expect(p[2]).toBeLessThan(0.1);
     expect(p[3]).toBe(0);
+    cones.dispose(); kit.dispose(); lantern.dispose();
+  });
+});
+
+describe("P2-07 the storm signal keeps the real alarm", () => {
+  it("prints its pennant and night lanterns in alarm scarlet and its canvas through the caller's (Pass A kit) material", () => {
+    expect(isAlarmScarlet(STORM_SIGNAL_PENNANT_HEX)).toBe(true);
+    expect(isAlarmScarlet(STORM_SIGNAL_LANTERN_HEX)).toBe(true);
+    const rig = { slots: [[0, 12, 0], [0, 9, 0]] as const, foot: [0, 1, 0] as const, masthead: [0, 14, 0] as const };
+    const kit = new THREE.MeshStandardMaterial(), lantern = new THREE.MeshStandardMaterial(), parent = new THREE.Group();
+    kit.userData.wbMrt = true;
+    const cones = new StormCones(parent, rig, kit, lantern);
+    const canvas = parent.getObjectByName("storm_signal") as THREE.Mesh;
+    expect(canvas.material).toBe(kit);
+    expect((canvas.material as THREE.Material).userData.wbMrt).toBe(true);
+    expect(canvas.castShadow).toBe(true);
+    // the pennant's vertex colour is the alarm red itself (linear), never a mineral pigment
+    const col = canvas.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const red = new THREE.Color(STORM_SIGNAL_PENNANT_HEX);
+    const last = col.count - 1;
+    expect([col.getX(last), col.getY(last), col.getZ(last)].map((v) => v.toFixed(4))).toEqual([red.r, red.g, red.b].map((v) => v.toFixed(4)));
     cones.dispose(); kit.dispose(); lantern.dispose();
   });
 });

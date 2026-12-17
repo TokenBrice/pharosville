@@ -3,6 +3,9 @@ import type { WakeCollarService } from "../engine/services";
 import { wavesGLSL } from "./waves";
 import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { SEA_PALETTE } from "./ocean-material";
+import { WB_WAKE_INK_GLSL, wbWakeInkColor } from "./wake";
+import { woodblockLiveryActive } from "../fleet/livery";
+import { woodblockGlobals } from "../world/shaders/woodblock";
 
 /**
  * High-only 1-draw instanced hull waterline collars (`wakeCollars` service, seam S-3, D-7).
@@ -15,7 +18,13 @@ import { SEA_PALETTE } from "./ocean-material";
  *
  * Uses a subdivided per-instance XZ grid riding the exact `hbOceanDisp` + SDF coast damping & shoaling as `OCEAN_VERT`,
  * drawn at `renderOrder = 61` with alpha-preserving `CustomBlending` (`ZeroFactor` / `OneFactor` on alpha).
+ *
+ * v3 (P2-08, the woodblock press: `uWbPress`, a uniform branch, zero `#define`s): the bow mustache and whiskers print as
+ * crisp flat-stepped cream ink (WB_WAKE_INK ÷ exposure, ≤ 0.12 B by night) broken into short dry-brush dashes, with a
+ * thin Prussian trough just outside the whiskers; the moored lap ring and the oar rings stay soft (never crisp
+ * concentric rings). Derivatives and the noise taps run before the first discard (uniform control flow).
  */
+export const WB_COLLAR_STROKE = { dryGap: 0.35, trough: 0.32, step: [0.24, 0.32], inkA: 0.88 } as const;
 const MAX_COLLARS = 1024;
 const SEG_X = 6;
 const SEG_Z = 4;
@@ -97,6 +106,8 @@ uniform vec3 uAmbient;
 uniform vec3 uFoamCol;
 uniform vec3 uFoamNight;
 uniform sampler2D uNoise;
+uniform float uWbPress, uWbExposure, uWbLadderRef;
+uniform vec3 uWbInk;
 
 varying vec2 vLocal;
 varying vec2 vQuadUv;
@@ -106,6 +117,7 @@ varying float vOarPhase;
 varying float vCamD;
 
 ${wavesGLSL()}
+${WB_WAKE_INK_GLSL}
 
 void main() {
   float hl = max(vMeta.x, 0.4);
@@ -117,6 +129,11 @@ void main() {
   float distFade = 1.0 - smoothstep(520.0, 1080.0, vCamD);
   // Seamless fade inside the instanced quad boundary so whiskers/ripples never clip against a quad edge
   float edgeFade = (1.0 - smoothstep(0.72, 1.0, abs(vQuadUv.x))) * (1.0 - smoothstep(0.72, 1.0, abs(vQuadUv.y)));
+  // derivatives and the noise taps before the first discard (uniform control flow)
+  float fp = length(fwidth(vWorld.xz));
+  float pxFade = 1.0 - smoothstep(0.55, 1.25, fp);
+  vec4 nW = texture2D(uNoise, vWorld.xz * 0.14 + vec2(uTime * 0.012, -uTime * 0.009));
+  vec4 nFine = texture2D(uNoise, vWorld.xz * 0.36 - vec2(uTime * 0.02, uTime * 0.015));
   if (distFade * edgeFade <= 0.004) discard;
 
   vec2 q = vLocal;
@@ -128,11 +145,6 @@ void main() {
   float scaleM = min(hb, hl * 0.45);
   float dM = (e - 1.0) * scaleM;
 
-  float fp = length(fwidth(vWorld.xz));
-  float pxFade = 1.0 - smoothstep(0.55, 1.25, fp);
-
-  vec4 nW = texture2D(uNoise, vWorld.xz * 0.14 + vec2(uTime * 0.012, -uTime * 0.009));
-  vec4 nFine = texture2D(uNoise, vWorld.xz * 0.36 - vec2(uTime * 0.02, uTime * 0.015));
   float foamNoise = smoothstep(0.24, 0.78, nW.g * 0.58 + nFine.r * 0.52);
 
   // 1. Crisp dark waterline contact AO meniscus hugging the hull outline
@@ -145,6 +157,7 @@ void main() {
   // 2. Curved foaming bow mustache & cutwater whiskers when under way (speed > 0.4 m/s)
   float moveK = smoothstep(0.35, 1.35, spd);
   float bowFoam = 0.0;
+  float wbTrough = 0.0;
   if (moveK > 0.005) {
     float s = hl * 1.02 - q.x;
     float spread = 0.26 + 0.08 * smoothstep(1.0, 4.2, spd);
@@ -163,6 +176,19 @@ void main() {
     float bowCurl = exp(-dot(nose, nose)) * 0.88;
     float advN = texture2D(uNoise, vec2(q.x * 0.30 + uTime * spd * 0.22, q.y * 0.38)).b;
     float lacy = 0.28 + 0.72 * smoothstep(0.28, 0.80, advN * 0.60 + nFine.g * 0.50);
+    if (uWbPress > 0.5) {
+      // P2-08 dry-brush: the whiskers break into short dashes down their length (a gap ≤ 0.35 of a dash), the
+      // dashes (not noise holes) carry the break-up, and a thin Prussian trough runs just outside each whisker
+      float wdU = max(s, 0.0) / max(hb * 0.55 + 0.45, 0.6);
+      float wdR = fract(sin(floor(wdU) * 12.9898 + step(0.0, q.y) * 78.233) * 43758.5453);
+      float wdGap = ${WB_COLLAR_STROKE.dryGap.toFixed(2)} * smoothstep(0.15, 1.2, s / hl) * (0.55 + 0.45 * wdR);
+      float wDash = smoothstep(wdGap, wdGap + 0.06, fract(wdU));
+      mainArm *= wDash;
+      outerArm *= wDash;
+      lacy = 0.72 + 0.28 * lacy;
+      float tU = (abs(q.y) - whiskerY - wThick * 1.25) / max(wThick * 0.55, 0.08);
+      wbTrough = exp(-tU * tU) * smoothstep(-0.24, 0.14, s) * aftFade * wDash * moveK * ${WB_COLLAR_STROKE.trough.toFixed(2)};
+    }
     bowFoam = clamp((mainArm * 0.92 + outerArm + bowCurl) * lacy, 0.0, 1.0) * moveK;
   }
 
@@ -208,11 +234,18 @@ void main() {
   }
 
   float foamA = clamp(max(bowFoam * 0.82, max(lapFoam, oarFoam * 0.78)), 0.0, 0.86) * distFade * edgeFade;
+  if (uWbPress > 0.5) {
+    // P2-08: the mustache and whiskers flat-stepped into one printed cream tone; lap and oar rings stay soft
+    float wbInkA = smoothstep(${WB_COLLAR_STROKE.step[0].toFixed(2)}, ${WB_COLLAR_STROKE.step[1].toFixed(2)}, bowFoam * 0.82) * ${WB_COLLAR_STROKE.inkA.toFixed(2)};
+    foamA = clamp(max(wbInkA, max(lapFoam, oarFoam * 0.78)), 0.0, ${WB_COLLAR_STROKE.inkA.toFixed(2)}) * distFade * edgeFade;
+    menA = max(menA, wbTrough * distFade * edgeFade);
+  }
   float outA = clamp(foamA + menA * (1.0 - foamA), 0.0, 0.90);
   if (outA < 0.005) discard;
 
   float ndl = max(uSunDir.y, 0.0);
   vec3 foamLit = mix(uFoamCol, uFoamNight, uNight * 0.6) * (uAmbient * 1.1 + uSunColor * (0.25 + 0.75 * ndl) * 0.3183);
+  if (uWbPress > 0.5) foamLit = wbWakeInk(uWbInk);
   vec3 menCol = mix(vec3(0.015, 0.045, 0.072), vec3(0.004, 0.010, 0.022), uNight) * (0.45 + 0.55 * clamp(dot(uAmbient, vec3(0.3333)), 0.0, 1.5));
   vec3 outRgb = (foamLit * foamA + menCol * menA * (1.0 - foamA)) / max(outA, 1e-4);
 
@@ -264,8 +297,13 @@ export class WakeCollars implements WakeCollarService {
   private active = false;
   private count = 0;
   private dirty = false;
+  private readonly night: THREE.IUniform<number>;
+  /** P2-08: 1 while the v3 woodblock press is on, and its ink for the live night level (flush). */
+  private readonly wbPress: THREE.IUniform<number> = { value: 0 };
+  private readonly wbInk: THREE.IUniform<THREE.Color> = { value: new THREE.Color() };
 
   constructor(shared: WakeCollarUniforms) {
+    this.night = shared.uNight;
     this.geo = createCollarGrid();
     this.bufA = new Float32Array(MAX_COLLARS * 4);
     this.bufB = new Float32Array(MAX_COLLARS * 4);
@@ -286,6 +324,10 @@ export class WakeCollars implements WakeCollarService {
         ...shared,
         uFoamCol: { value: new THREE.Color(SEA_PALETTE.foam) },
         uFoamNight: { value: new THREE.Color(SEA_PALETTE.foamNight) },
+        uWbPress: this.wbPress,
+        uWbInk: this.wbInk,
+        uWbExposure: woodblockGlobals.uWbExposure,
+        uWbLadderRef: woodblockGlobals.uWbLadderRef,
       },
       transparent: true,
       depthTest: true,
@@ -349,6 +391,8 @@ export class WakeCollars implements WakeCollarService {
 
   /** Upload all instances pushed this frame immediately before draw. */
   flush(): void {
+    this.wbPress.value = woodblockLiveryActive() ? 1 : 0;
+    if (this.wbPress.value > 0) wbWakeInkColor(this.wbInk.value, this.night.value);
     if (!this.active || this.count === 0) {
       this.geo.instanceCount = 0;
       this.mesh.visible = false;

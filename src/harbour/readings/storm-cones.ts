@@ -21,7 +21,14 @@ const HOIST_SEC = 2.4;
 const HAUL_PERIOD = 0.9;
 const haulRate = (time: number) => 0.3 + 1.6 * Math.max(0, Math.sin((2 * Math.PI * time) / HAUL_PERIOD));
 const LANTERN_R = 0.34;  // the night signal: a red lantern on each hoisted shape
-const LANTERN_HEX = "#FF4430";
+/**
+ * The storm signal's analytical reds (P2-07: they stay the real alarm, never a decorative pigment): the night
+ * lantern's glow and the Danger pennant. The canvas shapes print through the kit material, which already joins the
+ * woodblock press's Pass A (wbMrt) on v3; nothing here is routed through the decorative mineral envelope.
+ */
+export const STORM_SIGNAL_LANTERN_HEX = "#FF4430";
+export const STORM_SIGNAL_PENNANT_HEX = "#C8231B";
+const LANTERN_HEX = STORM_SIGNAL_LANTERN_HEX;
 const PENNANT_L = 7.5, PENNANT_H = 2.0, PENNANT_SEG = 14;
 
 /** Where the station's rig puts the signal (plot frame, metres): halyard slot centres top first, the stowed foot, the masthead. */
@@ -131,7 +138,7 @@ export class StormCones {
     verts += n * 2;
     const col = new Float32Array(verts * 4);
     this.shapes.forEach((d, i) => col.set(d.col, this.base[i] * 4));
-    const red = new THREE.Color("#C8231B");
+    const red = new THREE.Color(STORM_SIGNAL_PENNANT_HEX);
     for (let i = 0; i < n * 2; i++) col.set([red.r, red.g, red.b, 0], (this.penBase + i) * 4);
     const pos = new THREE.BufferAttribute(new Float32Array(verts * 3), 3).setUsage(THREE.DynamicDrawUsage);
     const nrm = new THREE.BufferAttribute(new Float32Array(verts * 3), 3).setUsage(THREE.DynamicDrawUsage);

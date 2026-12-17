@@ -7,10 +7,14 @@ import {
   WAKE_DECAY_RGBA_FRAG,
   WAKE_IDLE_SECONDS,
   WAKE_STATIONARY_FRAG,
+  WB_WAKE_INK,
+  WB_WAKE_INK_GLSL,
   WakeField,
+  wbWakeInkColor,
   type WakeMode,
   type WakeService,
 } from "./wake";
+import { inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { FullscreenPass } from "./gpu-bake";
 
 /**
@@ -489,5 +493,51 @@ describe("WakeField idle gating", () => {
     expect(r.render.mock.calls.length).toBe(settledRenders);
     decay.mockRestore();
     wake.dispose();
+  });
+});
+
+/** P2-08 the v3 wake & spray ink (WakeCollars, SpraySystem), and a TS twin of its GLSL night cap. */
+describe("P2-08 woodblock wake ink (WB_WAKE_INK)", () => {
+  const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  /** TS twin of WB_WAKE_INK_GLSL wbWakeInk(ink): the display luminance (× exposure) of the printed ink. */
+  const printedY = (ink: THREE.Color, exposure: number, ladderRef: number, night: number) => {
+    const inv = 1 / Math.max(exposure, 1e-3);
+    const y = luma(ink) * inv * exposure;
+    const cap = Math.min(1, (WB_WAKE_INK.nightCap * ladderRef) / Math.max(y, 1e-4));
+    const k = 1 + (cap - 1) * Math.min(1, Math.max(0, night));
+    return luma(ink) * inv * k * exposure;
+  };
+
+  it("keeps both inks outside the One Scarlet and the One Warm-Hue guard", () => {
+    for (const hex of [WB_WAKE_INK.day, WB_WAKE_INK.night]) {
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+      expect(inWarmHueGuard(hex), hex).toBe(false);
+    }
+  });
+
+  it("caps the printed ink by night at 0.12 × uWbLadderRef, ratio-only, at any exposure; day ink is ÷ exposure only", () => {
+    expect(WB_WAKE_INK.nightCap).toBe(0.12);
+    expect(WB_WAKE_INK_GLSL).toContain("vec3 c = ink / max(uWbExposure, 1e-3);");
+    expect(WB_WAKE_INK_GLSL).toContain("min(1.0, 0.12 * uWbLadderRef / max(y, 1e-4))");
+    expect(WB_WAKE_INK_GLSL).toContain("clamp(uNight, 0.0, 1.0)");
+    expect(WB_WAKE_INK_GLSL).not.toMatch(/\b(fwidth|dFdx|dFdy)\b/);
+    const ink = new THREE.Color();
+    for (const exposure of [0.8, 1, 1.34, 2]) {
+      for (const ref of [WB_FINISHED_BEACON, 0.5, 1]) {
+        expect(printedY(wbWakeInkColor(ink, 1), exposure, ref, 1)).toBeLessThanOrEqual(0.12 * ref + 1e-9);
+        // by day the print is the pigment itself after the post's exposure (a stroke, never pushed past it)
+        expect(printedY(wbWakeInkColor(ink, 0), exposure, ref, 0)).toBeCloseTo(luma(new THREE.Color(WB_WAKE_INK.day)), 9);
+      }
+    }
+    // the night ink alone would print well above the cap: the cap, not the pigment, holds it
+    expect(luma(wbWakeInkColor(ink, 1)) * 1.34).toBeGreaterThan(0.12 * WB_FINISHED_BEACON);
+  });
+
+  it("lerps day → night ink in linear light without allocating, and tolerates a non-finite night", () => {
+    const out = new THREE.Color();
+    expect(wbWakeInkColor(out, 0).equals(new THREE.Color(WB_WAKE_INK.day))).toBe(true);
+    expect(wbWakeInkColor(out, 1).equals(new THREE.Color(WB_WAKE_INK.night))).toBe(true);
+    expect(wbWakeInkColor(out, Number.NaN).equals(new THREE.Color(WB_WAKE_INK.day))).toBe(true);
+    expect(wbWakeInkColor(out, 0.5)).toBe(out);
   });
 });
