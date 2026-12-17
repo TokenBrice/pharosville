@@ -372,6 +372,8 @@ export class WeatherSystem implements WorldSystem {
     this.precip.update({
       camera: cam, distance: rig.distance, target: this.target, rain: s.rain, snow: s.snow, wind: this.windVec,
       spray, stormSea, flash: this.lightning.flash, ambient: this.amb, time: ptime, viewport: this.viewport, budget: this.precipBudget[tier],
+      // reduced motion: a static density print (the DEWS count and alpha stay, the phase holds)
+      reduced,
       ...this.sheets(ctx, frame, tier),
     });
 

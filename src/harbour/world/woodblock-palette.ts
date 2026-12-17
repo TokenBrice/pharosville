@@ -110,17 +110,31 @@ export interface WoodblockMoodPalette {
   contourCream: string;
 }
 
-export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm" | "stale", WoodblockMoodPalette> = {
+/**
+ * P1-05 Four (+ Blue Hour) unmistakable hour plates. Every warm pigment obeys the One Warm-Hue rule (H >= 36°, or
+ * HSL S <= 0.44 inside the guard hue band: {@link inWarmHueGuard}), so a golden hour can never print One Scarlet.
+ * - dawn *asagiri*: persimmon-mist peach paper, a rose-pearl horizon (DAWN_HORIZON_ROSE, S 0.38) and cool morning indigo.
+ * - noon: radiant Hiroshige cerulean, warm ivory limestone, cool teal shade.
+ * - dusk: liquid-gold amber against deep Prussian shade (a saturated gold, never dawn's pearl-rose).
+ * - blueHour *tasogare*: the brief cobalt / indigo hinge between dusk and night (and again before first light).
+ * - night *bero-ai*: velvet Prussian indigo; the bright `#2175a1` cyan horizon bar is retired for a deep indigo
+ *   (NIGHT_HORIZON_INDIGO) that One Horizon (P1-07) can merge sea, sky and fog into.
+ * The night ladder values (NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON) belong to the P1-12 night calibration.
+ */
+export const DAWN_HORIZON_ROSE = "#d8b9a8";
+export const NIGHT_HORIZON_INDIGO = "#1b3f66";
+
+export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "blueHour" | "night" | "storm" | "stale", WoodblockMoodPalette> = {
   dawn: {
-    inkShadow: "#12293d",
-    coolShadow: "#2b4d63",
-    sunPlaneTint: "#fae0c3",
-    paperHighlight: "#ffe9c6",
-    skyZenith: "#3a5a8c",
-    skyHorizon: "#f2be9b",
+    inkShadow: "#152a46",
+    coolShadow: "#34506e",
+    sunPlaneTint: "#f8e4c4",
+    paperHighlight: "#fdecd0",
+    skyZenith: "#3d5a94",
+    skyHorizon: DAWN_HORIZON_ROSE,
     seaDeep: "#164663",
-    seaMid: "#3c8c96",
-    contourCream: "#f5deb8",
+    seaMid: "#5a8a9e",
+    contourCream: "#f3e3c8",
   },
   // Wave 2 radiant Hiroshige Mediterranean noon: crisp Prussian-cerulean zenith over a luminous parchment horizon,
   // sunlit ivory limestone and cool saturated Prussian-teal shade (never the warm putty of an overcast afternoon)
@@ -138,13 +152,24 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm
   dusk: {
     inkShadow: "#092032",
     coolShadow: "#1e324a",
-    sunPlaneTint: "#f5c17d",
+    sunPlaneTint: "#f5c77d",
     paperHighlight: "#ffe7ab",
     skyZenith: "#2e617c",
-    skyHorizon: "#f3cd9c",
+    skyHorizon: "#f4cb88",
     seaDeep: "#0c4663",
-    seaMid: "#218591",
+    seaMid: "#1f6f84",
     contourCream: "#f8e7be",
+  },
+  blueHour: {
+    inkShadow: "#060f26",
+    coolShadow: "#0e2244",
+    sunPlaneTint: "#4d6a85",
+    paperHighlight: "#f3dca6",
+    skyZenith: "#14305e",
+    skyHorizon: "#3d6a8f",
+    seaDeep: "#071a3a",
+    seaMid: "#1d4a72",
+    contourCream: "#9cc0cc",
   },
   // Law 4 deep velvet night (Phase 4): unlit stone sinks ~35 % into Prussian slate (core, shade and the moonlit plane),
   // so shoji windows (0.35), civic fires (0.45) and the PSI beam (1.0) command the frame
@@ -153,8 +178,8 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "night" | "storm
     coolShadow: "#081526",
     sunPlaneTint: "#5c7c94",
     paperHighlight: "#f7dfa5",
-    skyZenith: "#050e29",
-    skyHorizon: "#2175a1",
+    skyZenith: "#061033",
+    skyHorizon: NIGHT_HORIZON_INDIGO,
     seaDeep: "#030c25",
     seaMid: "#143e61",
     contourCream: "#6bcdcc",
@@ -211,4 +236,15 @@ export function isAlarmScarlet(hex: string): boolean {
     chroma >= ALARM_SCARLET_BAND.minChroma &&
     l <= ALARM_SCARLET_BAND.maxLightness
   );
+}
+
+/**
+ * The One Warm-Hue rule for decorative pigments (mirrors livery.ts SCARLET_GUARD, kept here so the palette tests need no
+ * fleet import): true when a colour sits in the guard hue band [335°..360°) ∪ [0°..36°) above Bengara-ochre chroma
+ * (HSL S > 0.44). A decorative warm hex must return false (H >= 36°, or S <= 0.44).
+ */
+export function inWarmHueGuard(hex: string): boolean {
+  const { hDeg, s, chroma } = hexToHsl(hex);
+  if (chroma < 0.02) return false;
+  return (hDeg >= 335 || hDeg < 36) && s > 0.44;
 }

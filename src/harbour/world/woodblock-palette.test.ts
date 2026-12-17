@@ -1,13 +1,19 @@
+import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
   ALARM_SCARLET_BAND,
+  DAWN_HORIZON_ROSE,
   DEWS_AIZURI_SAT,
+  NIGHT_HORIZON_INDIGO,
   NIGHT_LUMINANCE_LADDER,
   PEG_CLOTH_PALETTE,
   WOODBLOCK_MOODS,
   WOODBLOCK_TOKENS,
+  hexToHsl,
+  inWarmHueGuard,
   isAlarmScarlet,
 } from "./woodblock-palette";
+import { BLUE_HOUR_NIGHT, blueHourShare, moodWeights } from "./woodblock-materials";
 
 describe("woodblock-palette semantic firewall", () => {
   it("keeps canonical alarm scarlet inside the reserved band", () => {
@@ -43,5 +49,82 @@ describe("woodblock-palette semantic firewall", () => {
     expect(NIGHT_LUMINANCE_LADDER.selectedShip).toBeGreaterThan(NIGHT_LUMINANCE_LADDER.civicDataFire);
     expect(NIGHT_LUMINANCE_LADDER.civicDataFire).toBeGreaterThan(NIGHT_LUMINANCE_LADDER.inhabitedWindow);
     expect(NIGHT_LUMINANCE_LADDER.inhabitedWindow).toBeGreaterThan(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
+  });
+});
+
+describe("P1-05 four (+ Blue Hour) hour plates", () => {
+  const PLATES = ["dawn", "noon", "dusk", "blueHour", "night"] as const;
+  const hueGap = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
+
+  it("prints every plate pigment outside One Scarlet and inside the One Warm-Hue rule (H >= 36° or S <= 0.44)", () => {
+    for (const plate of PLATES) {
+      for (const [k, hex] of Object.entries(WOODBLOCK_MOODS[plate])) {
+        const { hDeg, s } = hexToHsl(hex);
+        expect(isAlarmScarlet(hex), `${plate}.${k} ${hex} is alarm scarlet`).toBe(false);
+        expect(inWarmHueGuard(hex), `${plate}.${k} ${hex} (H ${hDeg.toFixed(1)}°, S ${s.toFixed(2)}) breaks the warm-hue rule`).toBe(false);
+      }
+    }
+    // the verified rose-pearl dawn horizon: a warm hue held at Bengara chroma
+    expect(WOODBLOCK_MOODS.dawn.skyHorizon).toBe(DAWN_HORIZON_ROSE);
+    expect(DAWN_HORIZON_ROSE).toBe("#d8b9a8");
+    expect(hexToHsl(DAWN_HORIZON_ROSE).s).toBeLessThanOrEqual(0.44);
+    // the guard itself: the old dusk tint (34°) and a dawn rose above Bengara chroma are caught
+    expect(inWarmHueGuard("#f5c17d")).toBe(true);
+    expect(inWarmHueGuard("#e8a88e")).toBe(true);
+  });
+
+  it("keeps dawn and dusk distinct plates: pearl-rose vs saturated liquid gold", () => {
+    const dawn = WOODBLOCK_MOODS.dawn, dusk = WOODBLOCK_MOODS.dusk;
+    for (const k of ["inkShadow", "sunPlaneTint", "paperHighlight", "skyZenith", "skyHorizon", "seaMid", "contourCream"] as const) {
+      expect(dawn[k], k).not.toBe(dusk[k]);
+    }
+    // dusk's gold is the stronger chroma on the lit plane and the horizon; dawn's horizon is the rosier, quieter hue
+    expect(hexToHsl(dusk.sunPlaneTint).chroma).toBeGreaterThan(hexToHsl(dawn.sunPlaneTint).chroma * 1.5);
+    expect(hexToHsl(dusk.skyHorizon).chroma).toBeGreaterThan(hexToHsl(dawn.skyHorizon).chroma);
+    expect(hexToHsl(dawn.skyHorizon).hDeg).toBeLessThan(hexToHsl(dusk.skyHorizon).hDeg - 10);
+    // the cool morning indigo zenith is not dusk's teal-Prussian one
+    expect(hueGap(hexToHsl(dawn.skyZenith).hDeg, hexToHsl(dusk.skyZenith).hDeg)).toBeGreaterThan(15);
+  });
+
+  it("gives the blue hour its own cobalt plate between dusk and night", () => {
+    const bh = WOODBLOCK_MOODS.blueHour, night = WOODBLOCK_MOODS.night, dusk = WOODBLOCK_MOODS.dusk;
+    for (const k of ["skyZenith", "skyHorizon", "sunPlaneTint", "coolShadow"] as const) {
+      const { hDeg } = hexToHsl(bh[k]);
+      expect(hDeg, `blueHour.${k}`).toBeGreaterThan(200);
+      expect(hDeg, `blueHour.${k}`).toBeLessThan(235);
+    }
+    const Y = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    // its sky sits between dusk's and night's
+    expect(Y(bh.skyHorizon)).toBeLessThan(Y(dusk.skyHorizon));
+    expect(Y(bh.skyHorizon)).toBeGreaterThan(Y(night.skyHorizon));
+    expect(Y(bh.skyZenith)).toBeGreaterThan(Y(night.skyZenith));
+  });
+
+  it("retires the bright #2175a1 cyan night horizon for a deep velvet indigo", () => {
+    const n = WOODBLOCK_MOODS.night;
+    expect(n.skyHorizon.toLowerCase()).not.toBe("#2175a1");
+    expect(n.skyHorizon).toBe(NIGHT_HORIZON_INDIGO);
+    const { hDeg, l } = hexToHsl(n.skyHorizon);
+    expect(hDeg).toBeGreaterThan(205);   // indigo, not cyan (#2175a1 is 200.6°)
+    expect(l).toBeLessThan(hexToHsl("#2175a1").l);
+  });
+});
+
+describe("P1-05 the light clock's blue hour", () => {
+  it("opens a brief blue hour between dusk and night (and before first light), the weights still summing to 1", () => {
+    expect(moodWeights({ night: 0, sunY: 0.9, hour: 12 }).blueHour).toBe(0);
+    expect(moodWeights({ night: 0.45, sunY: 0.02, hour: 19.7 }).blueHour).toBe(0);  // the dusk key keeps its plate
+    expect(moodWeights({ night: 1, sunY: -0.3, hour: 23 }).blueHour).toBe(0);      // full night keeps its plate
+    expect(moodWeights({ night: 0.85, sunY: -0.05, hour: 20.7 }).blueHour).toBeCloseTo(1, 6);
+    expect(moodWeights({ night: 0.85, sunY: -0.05, hour: 4.9 }).blueHour).toBeCloseTo(1, 6);
+    for (let i = 0; i <= 40; i++) {
+      const night = i / 40;
+      for (const hour of [5, 20]) {
+        const w = moodWeights({ night, sunY: 0.05, hour, storm: 0.3, stale: 0.2 });
+        expect(Object.values(w).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+        expect(w.blueHour).toBeCloseTo(blueHourShare(night) * (1 - 0.3 * 0.85) * (1 - 0.2 * 0.8), 9);
+      }
+    }
+    for (const n of BLUE_HOUR_NIGHT) expect(n).toBeGreaterThan(0.45);
   });
 });

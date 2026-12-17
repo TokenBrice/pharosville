@@ -225,12 +225,16 @@ void main() {
 }`;
 
 /**
- * v3 woodblock rain (Hiroshige's Ōhashi needles): the FALL program's fragment for the archipelago only, leaving the
- * v2 FALL_VERT / FALL_FRAG strings byte-identical. A drop is a crisp diagonal woodcut needle — a hard-edged silver core
- * (#cfdce3) tapering to an ink-thin tail, its slant the live wind's (the CPU slants the fall harder, WOODBLOCK_RAIN) —
- * never a soft white blotch, however heavy the storm. Snow keeps the v2 flake.
+ * v3 woodblock rain (Hiroshige's Ōhashi *yūdachi* / *murasame* sheets): the FALL program's fragment for the archipelago
+ * only, leaving the v2 FALL_VERT / FALL_FRAG strings byte-identical. A drop is a fine cut line, not a slash: full width
+ * along most of its length and tapering only at the tail, a hard edge with a silver core (#cfdce3), printed in three
+ * close tones (silver, pale slate, sumi-slate: RAIN_SHEET_TONES) so the sheet reads tonal, never as white confetti or a
+ * neon stroke. Every needle leans at one near-vertical woodcut angle down the live wind (the CPU sets it,
+ * woodblockNeedleDrift), so the drops print as one cohesive sheet. Snow keeps the v2 flake.
  */
 export const RAIN_NEEDLE_HEX = "#cfdce3";
+/** v3 rain sheet: the three printed tones (× RAIN_NEEDLE_HEX) a needle takes by seed: 55 % silver, 27 % slate, 18 % sumi. */
+export const RAIN_SHEET_TONES = { silver: 1, slate: 0.84, sumi: 0.68 } as const;
 export const FALL_FRAG_WOODBLOCK = /* glsl */ `
 uniform float uDownpour;
 uniform vec3 uNeedleCol;
@@ -250,21 +254,52 @@ void main() {
     a = pow(body, 1.4) * vA;
     c = vLight * 1.3 + 0.05;
   } else {
-    // a cut needle: full width at the head, a hair at the tail; a hard edge, not a gaussian bloom
-    float hw = mix(0.22, 0.95, vUv.y);
-    float across = 1.0 - smoothstep(hw * 0.55, hw, abs(vUv.x));
-    float along = smoothstep(0.0, 0.22, vUv.y) * (1.0 - smoothstep(0.94, 1.0, vUv.y));
-    a = across * along * vA * mix(1.15, 1.0, uDownpour);
-    // silver core, ink-dark edges: the print's two inks, lit by the sky, the lamps, the beam and the flash
+    // a fine cut line: full width for most of its length, a hair at the tail; a hard edge, not a gaussian bloom
+    float hw = mix(0.3, 0.82, smoothstep(0.0, 0.45, vUv.y));
+    float across = 1.0 - smoothstep(hw * 0.6, hw, abs(vUv.x));
+    float along = smoothstep(0.0, 0.3, vUv.y) * (1.0 - smoothstep(0.93, 1.0, vUv.y));
+    a = across * along * vA * mix(1.1, 0.96, uDownpour);
+    // three close printed tones by seed (silver ${RAIN_SHEET_TONES.silver}, pale slate ×${RAIN_SHEET_TONES.slate}, sumi-slate ×${RAIN_SHEET_TONES.sumi}),
+    // a silver core and darker cut edges, lit by the sky, the lamps, the beam and the flash (soft-capped: no neon)
+    float tone = mix(1.0, mix(${RAIN_SHEET_TONES.slate.toFixed(2)}, ${RAIN_SHEET_TONES.sumi.toFixed(2)}, step(0.82, vSeed)), step(0.55, vSeed));
     float core = 1.0 - smoothstep(0.0, hw * 0.6, abs(vUv.x));
-    vec3 softL = vLight / (1.0 + vLight * 0.42);
-    c = uNeedleCol * mix(0.55, 1.0, core) * (0.62 + 0.55 * softL) * (0.86 + 0.14 * vSeed);
+    vec3 softL = min(vLight / (1.0 + vLight * 0.42), vec3(1.6));
+    c = uNeedleCol * tone * mix(0.6, 1.0, core) * (0.62 + 0.5 * softL);
   }
   if (a < 0.002) discard;
   gl_FragColor = vec4(c, a);
 }`;
-/** v3 woodblock rain: how much harder the live wind slants the needles, and how much longer each needle is cut. */
-export const WOODBLOCK_RAIN = { slant: 1.55, exposure: 1.35 } as const;
+/**
+ * v3 woodblock rain: the needles' woodcut lean off vertical (deg), from a still-air minSlantDeg to maxSlantDeg in a full
+ * DEWS wind, always down the live wind (Hiroshige's near-vertical *yūdachi*, never a sideways slash), and how much
+ * longer each needle is cut.
+ */
+export const WOODBLOCK_RAIN = { minSlantDeg: 7, maxSlantDeg: 15, exposure: 1.35 } as const;
+/** Fallback lean direction (xz) in still air: the prevailing wind's quarter. */
+const STILL_LEAN = new THREE.Vector2(0.8, -0.6);
+/** The v3 needles' lean (deg off vertical) for a wind vector (0..~1 per axis). */
+export function woodblockNeedleSlantDeg(wind: THREE.Vector2): number {
+  const W = WOODBLOCK_RAIN;
+  return W.minSlantDeg + (W.maxSlantDeg - W.minSlantDeg) * Math.min(1, wind.length());
+}
+/** The v3 needles' horizontal drift (m/s on xz) for a mean rain fall speed: tan(lean) × fall, down the wind. */
+export function woodblockNeedleDrift(wind: THREE.Vector2, fall: number, out = new THREE.Vector2()): THREE.Vector2 {
+  const dir = wind.lengthSq() > 1e-8 ? out.copy(wind).normalize() : out.copy(STILL_LEAN).normalize();
+  return dir.multiplyScalar(Math.tan(THREE.MathUtils.degToRad(woodblockNeedleSlantDeg(wind))) * fall);
+}
+
+/**
+ * The fall box: from the ground to RAIN_BOX.lift × the camera height (at least minHeight m), so the rain fills the
+ * whole frame, its top strip included, from the high Heart / Atlas cameras (the box used to stop at 0.95 × the camera
+ * height and fade from 0.9 of that, leaving the upper frame dry). The same DEWS count over the taller box is spread
+ * thinner, so each drop's alpha is lifted by √(box / legacy box), capped at alphaCap, to keep the band's density.
+ */
+export const RAIN_BOX = { lift: 1.65, minHeight: 160, legacyLift: 0.95, legacyMin: 40, alphaCap: 1.3 } as const;
+export function rainBoxHeight(camY: number): number { return Math.max(camY * RAIN_BOX.lift, RAIN_BOX.minHeight); }
+export function rainBoxAlphaK(camY: number): number {
+  const legacy = Math.max(camY * RAIN_BOX.legacyLift, RAIN_BOX.legacyMin);
+  return Math.min(RAIN_BOX.alphaCap, Math.max(1, Math.sqrt(rainBoxHeight(camY) / legacy)));
+}
 
 const GROUND_VERT = /* glsl */ `
 ${COMMON}
@@ -509,6 +544,11 @@ export interface PrecipFrame {
   ambient: THREE.Color;
   /** Precip clock (s): frozen under reduced motion. */
   time: number;
+  /**
+   * Reduced motion: the fall, splashes and squalls hold one print phase (a static density print: the same DEWS count,
+   * alpha and box, nothing moving) and resume from it, without a jump, when motion returns.
+   */
+  reduced?: boolean | undefined;
   viewport: THREE.Vector2;
   budget: PrecipBudget;
   /** E25 (M+): the shared gust field (dir x, dir z, -, clock) the rain sheets follow, and their strength (0 = none). */
@@ -532,6 +572,10 @@ export class Precipitation {
   private fallbackSdf: THREE.DataTexture | null = null;
   private sprayCount = 0;
   private boxScale = 0;
+  /** The printed phase (s) and its offset from the frame clock (reduced motion holds it). */
+  private printTime = 0;
+  private printOffset = 0;
+  private held = false;
   /** v3: the needle rain's own drift (the slant), apart from the splashes' and squalls' shared wind. */
   private readonly needleWind: THREE.IUniform<THREE.Vector2> | null;
   readonly woodblock: boolean;
@@ -706,9 +750,15 @@ export class Precipitation {
     const S = 650 * scale;
     const cam = f.camera.position;
     const cx = cam.x + (f.target.x - cam.x) * 0.72, cz = cam.z + (f.target.z - cam.z) * 0.72;
-    const size = this.common.uBoxSize.value.set(S * 1.25, Math.max(cam.y * 0.95, 40), S * 1.25);
+    const size = this.common.uBoxSize.value.set(S * 1.25, rainBoxHeight(cam.y), S * 1.25);
     this.common.uBoxMin.value.set(cx - size.x / 2, 0, cz - size.z / 2);
-    this.common.uPTime.value = f.time;
+    // reduced motion: hold the print phase (a static density print); on release, continue from it
+    if (f.reduced) this.held = true;
+    else {
+      if (this.held) { this.held = false; this.printOffset = f.time - this.printTime; }
+      this.printTime = f.time - this.printOffset;
+    }
+    this.common.uPTime.value = this.printTime;
     this.common.uAmbRain.value.copy(f.ambient);
     this.common.uFlashK.value = f.flash;
     this.common.uCam.value.copy(cam);
@@ -723,18 +773,21 @@ export class Precipitation {
     this.fall.visible = nFall > 0;
     fu.uSnowFrac.value = precip > 1e-4 ? f.snow / precip : 0;
     fu.uFall.value.set(0.13 * S, 0.016 * S, (0.029 + 0.015 * rain01) * (this.woodblock ? WOODBLOCK_RAIN.exposure : 1));
-    // v3: the needles lean with the live wind, harder than the drift the splashes and squalls share
-    // (snow shares the draw: its flakes keep the common drift)
-    const slant = 1 + (WOODBLOCK_RAIN.slant - 1) * (1 - fu.uSnowFrac.value);
-    this.needleWind?.value.set(f.wind.x * windSpeed * slant, f.wind.y * windSpeed * slant);
+    // v3: the needles lean at one near-vertical woodcut angle down the live wind (one cohesive sheet), apart from the
+    // drift the splashes and squalls share (snow shares the draw: by its share, the flakes keep the common drift)
+    if (this.needleWind) {
+      woodblockNeedleDrift(f.wind, fu.uFall.value.x, this.needleWind.value).lerp(this.common.uWindV.value as THREE.Vector2, fu.uSnowFrac.value);
+    }
     fu.uSize.value.set(0.56 + 0.44 * rain01, 0.0006 * S);
     fu.uSnowDrive.value = Math.min(1, Math.max(0, (f.wind.length() - 0.5) / 0.5));
     fu.uViewport.value.set(f.viewport.x / 2, f.viewport.y / 2);
     fu.uNearFade.value = D * 0.28;
     if (extraEnabled("precip")) fu.uDepthK.value.set(FAR_FADE[0] * D, FAR_FADE[1] * D, FAR_FLOOR, FAR_STREAK);
-    fu.uSheets.value.set(f.gust?.x ?? 0, f.gust?.y ?? 0, f.gust?.w ?? 0, extraEnabled("precip") ? f.sheets ?? 0 : 0);
-    // barely a whisper in WATCH drizzle, heavy slate-silver curtains in WARNING/DANGER
-    fu.uRainAlpha.value = 0.036 + 0.44 * Math.pow(rain01, 1.35);
+    // the gust sheets hold their clock with the print phase under reduced motion
+    const gustClock = this.held ? fu.uSheets.value.z : f.gust?.w ?? 0;
+    fu.uSheets.value.set(f.gust?.x ?? 0, f.gust?.y ?? 0, gustClock, extraEnabled("precip") ? f.sheets ?? 0 : 0);
+    // barely a whisper in WATCH drizzle, heavy slate-silver curtains in WARNING/DANGER (density kept over the tall box)
+    fu.uRainAlpha.value = (0.036 + 0.44 * Math.pow(rain01, 1.35)) * rainBoxAlphaK(cam.y);
     const downpour = Math.max(0, (rain01 - 0.3) / 0.7);
     this.common.uDownpour.value = downpour;
 

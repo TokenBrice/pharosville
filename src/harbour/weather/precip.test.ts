@@ -2,7 +2,10 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { getBeamUniforms } from "../beam/uniforms";
 import { Lightning } from "./lightning";
-import { FAR_FLOOR, FAR_STREAK, farDepthAlpha, farStreakShare, PRECIP_BUDGET, Precipitation, SQUALL_COUNT, SQUALL_FRAG, SQUALL_THRESHOLD, SQUALL_VERT } from "./precip";
+import {
+  FAR_FLOOR, FAR_STREAK, farDepthAlpha, farStreakShare, PRECIP_BUDGET, Precipitation, RAIN_BOX, rainBoxAlphaK, rainBoxHeight, SQUALL_COUNT, SQUALL_FRAG,
+  SQUALL_THRESHOLD, SQUALL_VERT, type PrecipFrame,
+} from "./precip";
 import { WeatherSystem } from "./weather-system";
 import * as oceanTextures from "../ocean/textures";
 import type { EngineContext } from "../engine/types";
@@ -302,5 +305,62 @@ describe("atmospheric rain, splashes and storm lightning", () => {
     // Disposal detaches squall mesh from scene
     p.dispose();
     expect(scene.getObjectByName("weather-squall")).toBeUndefined();
+  });
+});
+
+describe("P1-09 Hiroshige rain sheets: a full-frame box and a static print under reduced motion", () => {
+  const frameAt = (camY: number, over: Partial<PrecipFrame> = {}): PrecipFrame => {
+    const camera = new THREE.PerspectiveCamera(30, 1.6, 1, 8000);
+    camera.position.set(0, camY, camY * 1.6);
+    return {
+      camera, distance: 650, target: new THREE.Vector3(), rain: 0.8, snow: 0, wind: new THREE.Vector2(0.6, -0.3), spray: 0, flash: 0,
+      ambient: new THREE.Color(0.3, 0.32, 0.36), time: 4, viewport: new THREE.Vector2(1600, 1000), budget: PRECIP_BUDGET.high, ...over,
+    };
+  };
+
+  it("raises the rain box (and its top fade) above high Heart / Atlas cameras", () => {
+    const p = makePrecip();
+    const u = (p.fall.material as THREE.ShaderMaterial).uniforms;
+    for (const camY of [60, 180, 420, 900, 1600]) {
+      p.update(frameAt(camY));
+      const top = (u.uBoxMin!.value as THREE.Vector3).y + (u.uBoxSize!.value as THREE.Vector3).y;
+      expect(top).toBe(rainBoxHeight(camY));
+      // the shader's top face fade starts at 0.9 of the box: still above the camera (no dry strip in the upper frame)
+      expect(0.9 * top).toBeGreaterThan(camY);
+      expect(top).toBeGreaterThanOrEqual(RAIN_BOX.minHeight);
+    }
+    p.dispose();
+  });
+
+  it("keeps the band's density over the taller box: a bounded alpha lift, never below the legacy alpha", () => {
+    for (const camY of [10, 60, 260, 900]) {
+      const k = rainBoxAlphaK(camY);
+      expect(k).toBeGreaterThanOrEqual(1);
+      expect(k).toBeLessThanOrEqual(RAIN_BOX.alphaCap);
+    }
+  });
+
+  it("holds one print phase under reduced motion with the DEWS density intact, and resumes without a jump", () => {
+    const p = makePrecip();
+    const u = (p.fall.material as THREE.ShaderMaterial).uniforms;
+    const geo = p.fall.geometry as THREE.InstancedBufferGeometry;
+    p.update(frameAt(300, { time: 4 }));
+    const live = { t: u.uPTime!.value as number, n: geo.instanceCount, a: u.uRainAlpha!.value as number };
+    expect(live.t).toBe(4);
+    // reduced motion: the clock keeps ticking (or eases out), the printed phase does not
+    for (const time of [4.2, 9, 60]) {
+      p.update(frameAt(300, { time, reduced: true }));
+      expect(u.uPTime!.value).toBe(live.t);
+      expect(geo.instanceCount).toBe(live.n);
+      expect(geo.instanceCount).toBeGreaterThan(0);
+      expect(u.uRainAlpha!.value).toBe(live.a);
+      expect(p.fall.visible).toBe(true);
+    }
+    // motion returns: continue from the held phase (no jump), then advance with the clock
+    p.update(frameAt(300, { time: 61 }));
+    expect(u.uPTime!.value).toBe(live.t);
+    p.update(frameAt(300, { time: 62.5 }));
+    expect(u.uPTime!.value).toBeCloseTo(live.t + 1.5, 9);
+    p.dispose();
   });
 });

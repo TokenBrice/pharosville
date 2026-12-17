@@ -41,11 +41,25 @@ const smooth = (x: number, a: number, b: number) => { const t = Math.min(1, Math
  * stone, sea and sky always print in the same hour.
  */
 export const LOW_SUN_TOP = 0.36;
+/**
+ * P1-05 Blue Hour (*tasogare*): a brief cobalt plate on the hinge between dusk and night (and before first light). It
+ * opens once the light clock's night share passes BLUE_HOUR_NIGHT[0], is full by [1], and closes by [3] (from [2]),
+ * so full night (1) and the golden hours (night <= 0.5) keep their own plates.
+ */
+export const BLUE_HOUR_NIGHT = [0.5, 0.8, 0.86, 0.94] as const;
+export function blueHourShare(night: number): number {
+  const B = BLUE_HOUR_NIGHT;
+  return smooth(night, B[0], B[1]) * (1 - smooth(night, B[2], B[3]));
+}
 export function moodWeights(s: { night: number; sunY: number; hour: number; storm?: number; stale?: number }): MoodWeights {
   const night = Math.min(1, Math.max(0, s.night)), day = 1 - night;
   const low = (1 - smooth(s.sunY, 0.1, LOW_SUN_TOP)) * day;
   const morning = s.hour < 12 ? 1 : 0;
-  const w: MoodWeights = { dawn: low * morning, dusk: low * (1 - morning), noon: day - low, night, storm: 0, stale: 0 };
+  // the blue hour takes its share from every hour plate alike (the sum stays 1)
+  const bh = blueHourShare(night), keep = 1 - bh;
+  const w: MoodWeights = {
+    dawn: low * morning * keep, dusk: low * (1 - morning) * keep, noon: (day - low) * keep, blueHour: bh, night: night * keep, storm: 0, stale: 0,
+  };
   const storm = Math.min(1, Math.max(0, s.storm ?? 0)) * 0.85, stale = Math.min(1, Math.max(0, s.stale ?? 0)) * 0.8;
   for (const k of MOOD_KEYS) w[k] *= (1 - storm) * (1 - stale);
   w.storm += storm * (1 - stale);
