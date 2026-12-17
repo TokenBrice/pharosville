@@ -63,7 +63,7 @@
  *     [--frame-eval "js"]   awaited before each screenshot; window.__captureFrameIndex is 0 for the initial frame
  *     [--preset <name>]     apply a named camera preset after load via window.__harbourFittedPreset(name) (fitted to
  *                           the viewport aspect via home()/fitPresetToAspect semantics by default; e.g. heart, atlas)
- *     [--fitted]            explicitly assert default fitted-home semantics (the default unless --raw-preset is set);
+ *     [--fitted]            apply the fitted preset (home unless --preset names one) after load; conflicts with --raw-preset;
  *                           page exposes window.__harbourFittedPreset(name, overrides) to --eval/--frame-eval scripts
  *     [--raw-preset]        opt out of aspect fitting (applies raw layout.camera.presets[name] instead of fitted home)
  *     [--gpu-drain-timeout ms] async query drain after timing (default 15000); pending counts remain in the report
@@ -249,6 +249,18 @@ export function installFittedPresetHelper(options = {}) {
   };
 }
 
+/**
+ * The camera-preset step a capture's flags ask for: `--preset`, `--fitted` or `--raw-preset` each apply one after load
+ * (`home` unless --preset names another); `--fitted` with `--raw-preset` is a contradiction and throws.
+ */
+export function presetPlan(args) {
+  if (args.fitted && args["raw-preset"]) {
+    throw new Error("--fitted and --raw-preset conflict: --fitted applies the aspect-fitted home() preset, --raw-preset the authored one; pass one");
+  }
+  const apply = !!(args.preset || args.fitted || args["raw-preset"]);
+  return { apply, preset: typeof args.preset === "string" ? args.preset : "home", raw: !!args["raw-preset"] };
+}
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -268,6 +280,8 @@ if (args.help) {
   console.log((await readFile(new URL(import.meta.url), "utf8")).split("/**")[1].split("*/")[0].replace(/^ \* ?/gm, ""));
   process.exit(0);
 }
+let presetStep;
+try { presetStep = presetPlan(args); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); }
 const url = args.url ?? "http://localhost:5190/";
 const outPath = resolve(args.out ?? "outputs/harbour/shot.png");
 const width = Number(args.width ?? 1600);
@@ -492,10 +506,10 @@ if (args.profile) {
   await writeFile(resolve(args.profile), JSON.stringify(profile));
 }
 
-if (args.preset || args["raw-preset"]) {
+if (presetStep.apply) {
   await page.evaluate(({ preset, raw }) => {
     window.__harbourFittedPreset(preset || "home", { raw, apply: true });
-  }, { preset: typeof args.preset === "string" ? args.preset : "home", raw: !!args["raw-preset"] });
+  }, { preset: presetStep.preset, raw: presetStep.raw });
   if (!args.eval) await page.waitForTimeout(Math.min(Number(args["eval-wait"] ?? 400), 400));
 }
 

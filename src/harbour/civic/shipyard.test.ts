@@ -6,7 +6,7 @@ import type { HarbourMaterials } from "../world/materials";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import type { CivicBoards } from "./boards";
 import type { ManifestKind } from "./assemble";
-import { Shipyard, SIGNAL } from "./shipyard";
+import { liveryRole, Shipyard, SIGNAL } from "./shipyard";
 import type { PrelaunchCoin } from "./yard";
 
 function coloredBox(name: string, material: THREE.Material): THREE.Mesh {
@@ -257,5 +257,19 @@ describe("Shipyard grounding and ghost-sail stripping (P0-08)", () => {
       material.dispose();
       g.dispose();
     }
+  });
+});
+
+describe("shipyard livery paint codes", () => {
+  it("matches pose.ts's 4.995 deck/trim boundary on both branches (LOD deck margins stay deck)", () => {
+    // deck edge: the margin codes up to 4.98 (and anything under 4.995) are deck, never washed-out trim
+    for (const r of [3.5, 4.0, 4.5, 4.75, 4.98, 4.994]) expect(liveryRole(r), String(r)).toBe("deck");
+    // trim edge: from 4.995 on it is trim, up to the coachroof
+    for (const r of [4.995, 5.0, 6.0, 6.499]) expect(liveryRole(r), String(r)).toBe("stripe");
+    expect(liveryRole(6.5)).toBe("roof");
+    expect(liveryRole(1.5)).toBe("topside");
+    expect(liveryRole(3.0)).toBe("stripe");
+    expect(liveryRole(0.5)).toBeNull();
+    expect(liveryRole(7.5)).toBeNull();
   });
 });

@@ -184,6 +184,25 @@ export function fittedLabelViews(layout: IdentityLayout, aspect: number): PlaceV
   return views;
 }
 
+/**
+ * The v3 Atlas's fit at `aspect`: fitted overview distance / authored overview distance (≥ 1; 1 when nothing is
+ * fitted). A narrow window backs the Atlas far out (600×720: ~2,240 m for the authored 1,280 m), past the lettering's
+ * far fade; the lettering reads its fade on the fit-normalised distance (letteringDistance) so the fitted Atlas still
+ * prints its names. v2 keeps its raw distance (1).
+ */
+export function atlasFitScale(layout: IdentityLayout, aspect: number): number {
+  const full = layout as unknown as Partial<HarbourLayout> & { camera?: { presets?: Record<string, { target: [number, number, number]; distance: number; fovDeg: number; pitchDeg: number; yawDeg: number }> } };
+  const overview = full.camera?.presets?.overview;
+  if (full.version !== 3 || !overview || !Array.isArray(full.landmarks) || !(Number.isFinite(aspect) && aspect > 0)) return 1;
+  const fitted = fitPresetToAspect({ ...overview, target: [...overview.target] as [number, number, number] }, aspect, heroPoints(full as HarbourLayout), footPoints(full as HarbourLayout));
+  return Math.max(1, fitted.distance / overview.distance);
+}
+
+/** The distance the lettering's fade bands read: the rig distance normalised by the Atlas fit (atlasFitScale). */
+export function letteringDistance(rigDistance: number, fitScale: number): number {
+  return rigDistance / Math.max(1, fitScale);
+}
+
 /** Rows of the height field pooled per step of sightGridSteps. */
 const SIGHT_ROWS_PER_STEP = 32;
 
@@ -247,6 +266,9 @@ export class IdentitySystem implements WorldSystem {
   private disposed = false;
   private readonly light = new THREE.Color();
   private labels: LabelSpec[] = [];
+  private fitLayout: IdentityLayout | null = null;
+  private fitAspect = NaN;
+  private fitScale = 1;
 
   async init(ctx: EngineContext): Promise<void> {
     const layout = ctx.services.get("layout");
@@ -277,6 +299,7 @@ export class IdentitySystem implements WorldSystem {
   private *dressSteps(ctx: EngineContext, layout: IdentityLayout, font: ChartFont | null, sdfTex: THREE.Texture | null, atlas: CrestAtlas | null, crestTex: THREE.Texture | null): Generator<void, void> {
     if (font && sdfTex) {
       yield;
+      this.fitLayout = layout;
       this.lettering = new ChartLettering(this.labels, font, sdfTex, ctx.uniforms, ctx.services.get("ocean"), layout.seaLevel ?? 0);
       ctx.scene.add(this.lettering.mesh);
     }
@@ -326,7 +349,14 @@ export class IdentitySystem implements WorldSystem {
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
-    if (this.lettering) this.lettering.camDist.value = ctx.rig.distance;
+    if (this.lettering) {
+      const aspect = ctx.camera.aspect;
+      if (aspect !== this.fitAspect) {
+        this.fitAspect = aspect;
+        this.fitScale = this.fitLayout ? atlasFitScale(this.fitLayout, aspect) : 1;
+      }
+      this.lettering.camDist.value = letteringDistance(ctx.rig.distance, this.fitScale);
+    }
     const u = ctx.uniforms;
     if (this.dresser && !this.scanning && !this.dresser.complete && (this.scanIn -= frame.delta) <= 0) {
       // the offices arrive whenever their placer has loaded them: look twice a second, then less often

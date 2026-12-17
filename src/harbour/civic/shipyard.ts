@@ -143,6 +143,19 @@ function releaseSource(assets: AssetStore, url: string): void {
 }
 
 /**
+ * The livery role of a hull vertex's paint code (_paint.x), with fleet/shaders/pose.ts's boundaries: the deck runs
+ * to 4.995 (its margin codes 4.0 … 4.98 are deck, never trim), the trim from there to 6.5.
+ */
+export function liveryRole(r: number): "topside" | "stripe" | "deck" | "roof" | null {
+  if (r >= 1 && r < 2) return "topside";
+  if (r >= 2.5 && r < 3.5) return "stripe";
+  if (r >= 3.5 && r < 4.995) return "deck";
+  if (r >= 4.995 && r < 6.5) return "stripe";
+  if (r >= 6.5 && r < 7.5) return "roof";
+  return null;
+}
+
+/**
  * Paint one hull geometry (hull frame: y up from the waterline, vec4 colour) in its coin's livery. Out of the
  * water the brand mask would paint the whole bottom: the brand colour keeps to the boot-top line at the
  * waterline, the underbody below it is red lead (a hull on the stocks).
@@ -156,8 +169,8 @@ function paintLivery(g: THREE.BufferGeometry, coinId: string, family: string, br
   for (let i = 0; i < col.count; i++) {
     let c: THREE.Color | null = null;
     const r = paint ? paint.getX(i) : 0;
-    if (r >= 1 && r < 2) c = top; else if (r >= 2.5 && r < 3.5) c = stripe; else if (r >= 3.5 && r < 4.5) c = deck;
-    else if (r >= 4.5 && r < 6.5) c = stripe; else if (r >= 6.5 && r < 7.5) c = roof;
+    const role = liveryRole(r);
+    if (role === "topside") c = top; else if (role === "stripe") c = stripe; else if (role === "deck") c = deck; else if (role === "roof") c = roof;
     if (bm && bm.getX(i) > 0.5) { const y = pos.getY(i); c = y > -0.28 ? brand : RED_LEAD; }
     else if (r >= 1 && r < 2 && pos.getY(i) < -0.28) c = RED_LEAD;
     if (c) col.setXYZ(i, c.r, c.g, c.b);
