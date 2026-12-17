@@ -145,15 +145,33 @@ function vnoise(x: number, y: number): number {
 export const DEPTH_SHELF_M = 1.2, DEPTH_DROP_M = 38, DEPTH_REACH_M = 55;
 
 /**
+ * The baked depth taper (m): every shader consumer of the depth channel (WB_SHORE_REACH_M.depth 22 m, clarity 21 m)
+ * saturates by 22 m, so past `from` m the v3 bake's depth eases (smoothstep over `span` m of untapered depth, C1 at
+ * both ends, monotonic) onto the open-water floor (DEPTH_SHELF_M + DEPTH_DROP_M) and the deep sea compresses cleanly
+ * in NSD1 Brotli. Measured bound on the v3 bake (804108e7): over the 91,394 samples with coast < 56 m the Shoals /
+ * shore weight moves by at most ΔshoalK = 0.000194, and only 10 mip-5 texels (whose box filter mixes in tapered deep
+ * water) read below 22 m differently. Never applied to the v2 runtime fallback ({@link buildSeaSdf}).
+ */
+export const DEPTH_TAPER_M = { from: 24, span: 8 } as const;
+
+/** The depth taper on an untapered depth (m): identity up to DEPTH_TAPER_M.from, the open-water floor by from + span. */
+export function taperDepth(raw: number): number {
+  const T = DEPTH_TAPER_M;
+  if (!(raw > T.from)) return raw;
+  const t = Math.min(1, (raw - T.from) / T.span), s = t * t * (3 - 2 * t);
+  return T.from + (DEPTH_SHELF_M + DEPTH_DROP_M - T.from) * s;
+}
+
+/**
  * Stylised bathymetry (m) from coast distance (m, + over sea), world position and the shore's enclosure (-1 an
- * exposed headland or islet, 0 a straight shore, +1 a cove: {@link shoreEnclosure}). The profile keeps the shelf a
- * ship's pilot reads (1.2 m at the waterline, ~39 m in the deep, rising monotonically off the shore), but its reach
- * is no longer a pure function of coast distance: a low-frequency, domain-warped value-noise field and the
+ * exposed headland or islet, 0 a straight shore, +1 a cove: {@link shoreEnclosure}), untapered. The profile keeps the
+ * shelf a ship's pilot reads (1.2 m at the waterline, ~39 m in the deep, rising monotonically off the shore), but its
+ * reach is no longer a pure function of coast distance: a low-frequency, domain-warped value-noise field and the
  * enclosure stretch it (wide sandy shelves in coves) or pinch it (steep drops off headlands and islets), so the
  * depth contours stop printing as concentric rings round convex shores (the Hyperliquid bullseye). Deterministic,
- * and exactly 0 on land (coastDist <= 0).
+ * and exactly 0 on land (coastDist <= 0). The v2 runtime fallback ({@link buildSeaSdf}) bakes this directly.
  */
-export function stylisedDepth(coastDist: number, x: number, z: number, enclosure = 0): number {
+export function untaperedDepth(coastDist: number, x: number, z: number, enclosure = 0): number {
   if (!(coastDist > 0)) return 0;
   // domain warp (±40 m at a ~250 m wavelength), then two smooth octaves (~140 m and ~60 m) set a log-normal reach
   // (x0.52..x1.92 of the mean): the isobaths wander by ~40% round an islet, yet the reach changes slowly enough
@@ -164,13 +182,12 @@ export function stylisedDepth(coastDist: number, x: number, z: number, enclosure
   const e = Math.max(-1, Math.min(1, enclosure));
   // the 1.06 gain keeps the mean shelf (over the v3 bake) where the radial profile had it
   const reach = DEPTH_REACH_M * 1.06 * Math.exp(1.3 * (n - 0.5)) * (1 + 0.45 * e);
-  const raw = DEPTH_SHELF_M + DEPTH_DROP_M * (1 - Math.exp(-coastDist / reach));
-  // Every shader consumer (WB_SHORE_REACH_M.depth = 22 m, clarity = 21 m) saturates by 22 m;
-  // taper smoothly from 24 m to the open-water floor by 32 m so deep ocean compresses cleanly in NSD1 Brotli.
-  if (raw <= 24) return raw;
-  const t = Math.min(1, (raw - 24) / 8);
-  const s = t * t * (3 - 2 * t);
-  return 24 + (DEPTH_SHELF_M + DEPTH_DROP_M - 24) * s;
+  return DEPTH_SHELF_M + DEPTH_DROP_M * (1 - Math.exp(-coastDist / reach));
+}
+
+/** The v3 bake's stylised bathymetry (m): {@link untaperedDepth} under the Brotli depth taper ({@link taperDepth}). */
+export function stylisedDepth(coastDist: number, x: number, z: number, enclosure = 0): number {
+  return taperDepth(untaperedDepth(coastDist, x, z, enclosure));
 }
 
 /** Gaussian-blur radius (m) of the land fraction that measures a shore's enclosure. */
@@ -299,7 +316,8 @@ export function buildSeaSdf(input: SeaSdfInput, landOverride?: Uint8Array): Uint
     const sd = signed[k];
     const x = minX + (i + 0.5) * sx, z = minZ + (j + 0.5) * sz;
     out[k * 4] = c01(0.5 + sd / SDF_COAST_RANGE);
-    out[k * 4 + 1] = c01(stylisedDepth(sd, x, z, enclosure[k]) / SDF_DEPTH_RANGE);
+    // the v2 runtime fallback keeps the original untapered profile (the taper is the v3 bake's Brotli budget only)
+    out[k * 4 + 1] = c01(untaperedDepth(sd, x, z, enclosure[k]) / SDF_DEPTH_RANGE);
     out[k * 4 + 2] = c01((toStruct[k] * cell) / SDF_STRUCT_RANGE);
     out[k * 4 + 3] = 255;
   }

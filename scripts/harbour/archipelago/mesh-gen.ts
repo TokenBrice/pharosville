@@ -71,6 +71,8 @@ const P = {
   bengara: ink.bengaraOchre, bengaraLit: ink.bengaraOchreLit, bengaraDark: "#6e3b2d", gold: LANTERN_GOLD,
   /** warm ochre voussoirs alternating with the limestone (ablaq) and the lanterns' brass */
   ochre: "#c39a5e", ochreSoft: "#cfae78", brass: "#c9a056", brassLit: "#d8b36a",
+  /** the main archivolt's ablaq course: the limestone itself, warmed by a faint ochre wash (~22% toward ochreSoft) */
+  limeOchre: "#e4d6bb",
   /** mossy garden-terrace stone */
   mossStone: "#8d8c6c",
   sand: "#d8bd8b", sandWet: "#b9a172", earth: "#9a8462", moss: "#829261", mossDeep: "#6c7d50", lawn: "#77905a",
@@ -2255,12 +2257,14 @@ function heptastadion(m: Mesher, b: BridgeV3, lanterns: Vec3[]) {
   spandrel(W1, mid - 40, () => 26, P.limeShade);
   spandrel(mid + 40, E0, () => 26, P.limeShade);
   for (let i = 1; i < main.length; i++) spandrel(main[i - 1], main[i], U, P.lime);
-  // the main archivolt on the certified soffit: deep alternating limestone and soft-ochre voussoirs, ochre keystone
+  // the main archivolt on the certified soffit: one limestone course whose alternate 4 m voussoirs take only a faint
+  // ochre wash (limeOchre: no abrupt lime / ochre banding across faces that share a normal), the strong ochre
+  // pigment reserved for the keystone
   const mainPts = span.underside.map(([s, y]): Vec2 => [s, y]);
   m.as("ornament");
   for (const sd of [-1, 1]) for (let i = 1; i < mainPts.length; i++) {
     const [s0, y0] = mainPts[i - 1], [s1, y1] = mainPts[i], ro = sd * (half + 0.32), key = Math.abs((s0 + s1) / 2 - mid) < 4;
-    const depth = key ? 2.2 : 1.8, col = key ? P.ochre : i % 2 ? P.ochreSoft : P.lime;
+    const depth = key ? 2.2 : 1.8, col = key ? P.ochre : i % 2 ? P.limeOchre : P.lime;
     const nrm = (k: number): Vec2 => {
       const a = mainPts[Math.max(0, k - 1)], c = mainPts[Math.min(mainPts.length - 1, k + 1)], ts = c[0] - a[0], ty = c[1] - a[1], l = Math.hypot(ts, ty);
       return [-ty / l, ts / l];

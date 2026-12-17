@@ -2,13 +2,13 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { WB_SHOALS_INK_MAX_Y } from "../../fleet/shaders/woodblock-fleet";
 import { WOODBLOCK_SHOALS_INVERSION } from "../../fleet/livery";
-import { isAlarmScarlet, NIGHT_LUMINANCE_LADDER, WOODBLOCK_MOODS } from "../../world/woodblock-palette";
+import { isAlarmScarlet, nightRungY, WB_FINISHED_BEACON, WOODBLOCK_MOODS } from "../../world/woodblock-palette";
 import { WB_NIGHT_VALUE } from "../../world/woodblock-materials";
 import { aizuri } from "../../world/shaders/woodblock";
 import {
   OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK, SHOALS_BULGE, SHOALS_CRESCENT, SHOALS_CURL_RANK, SHOALS_CURLS, SHOALS_DAY_COVER, SHOALS_DROP_OFF,
   SHOALS_KEY_NIGHT_Y, SHOALS_LIP_LINEAR, SHOALS_MOON_BOKASHI, SHOALS_MOON_SILVER, SHOALS_MOON_SILVER_MIX, SHOALS_NIGHT_COVER, SHOALS_NIGHT_FLOOR,
-  SHOALS_NIGHT_PLATE, SHOALS_NIGHT_VALUE, SHOALS_PIGMENTS, SHOALS_SCALLOP, SHOALS_SPIT, SHOALS_STORM_AQUA, SHOALS_STORM_VALUE, SHOALS_TIERS,
+  SHOALS_NIGHT_KNEE, SHOALS_NIGHT_PLATE, SHOALS_NIGHT_VALUE, SHOALS_PIGMENTS, shoalsNightShoulder, SHOALS_SCALLOP, SHOALS_SPIT, SHOALS_STORM_AQUA, SHOALS_STORM_VALUE, SHOALS_TIERS,
   WB_SEA_NIGHT, WB_SEA_STORM,
 } from "./surface";
 
@@ -124,7 +124,8 @@ describe("woodblock Shoals reef", () => {
     // L* ~80 by day for the reef the hulls sit on; Law 4: the night shelf's bright side never outshines a decorative lantern
     const lStar = (v: number) => (v > 216 / 24389 ? 116 * Math.cbrt(v) - 16 : (24389 / 27) * v);
     expect(lStar(glass!)).toBeGreaterThan(75);
-    expect(nightPlate(sand!, 1)).toBeLessThanOrEqual(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
+    // (absolute Y against the rung's absolute ceiling, 0.235 × B: the bright side runs past it, the shoulder holds it)
+    expect(shoalsNightShoulder(nightPlate(sand!, 1), WB_FINISHED_BEACON)).toBeLessThanOrEqual(nightRungY("decorativeLanternMax"));
     expect(OCEAN_SURFACE_WOODBLOCK).toContain(`mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight)`);
     expect(OCEAN_SURFACE_WOODBLOCK).toContain(`${SHOALS_NIGHT_PLATE.toFixed(2)}), uNight)`);
   });
@@ -160,6 +161,47 @@ describe("woodblock Shoals reef", () => {
     // the drop-off and its halo feather strictly outside the lip
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("float inDrop = (1.0 - inLip)");
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("float halo = (1.0 - inLip)");
+  });
+
+  it("Law 4: a soft shoulder holds the night plate's bright side (and its keylines, curls) under the lantern rung", () => {
+    const B = WB_FINISHED_BEACON, ceil = nightRungY("decorativeLanternMax");
+    expect(ceil).toBeCloseTo(0.235 * 0.85, 9);   // 0.19975
+    const sand = luminance(new THREE.Color(SHOALS_PIGMENTS.sandbar)), glass = luminance(new THREE.Color(SHOALS_PIGMENTS.seaGlass));
+    const lip = SHOALS_LIP_LINEAR[0] * 0.2126 + SHOALS_LIP_LINEAR[1] * 0.7152 + SHOALS_LIP_LINEAR[2] * 0.0722;
+    // the raw bright side, the 0.20 pale keyline and the night curls all ran over the rung before the shoulder
+    const curlY = luminance(new THREE.Color(WOODBLOCK_MOODS.night.contourCream)) * 0.35;
+    expect(nightPlate(sand, 1)).toBeGreaterThan(ceil);
+    expect(SHOALS_KEY_NIGHT_Y).toBeGreaterThan(ceil);
+    for (const y of [nightPlate(sand, 1), SHOALS_KEY_NIGHT_Y, curlY, 0.3, 1, 10]) expect(shoalsNightShoulder(y, B)).toBeLessThanOrEqual(ceil);
+    // smooth and monotonic: no flat clip, no fold
+    let prev = 0;
+    for (let y = 0; y <= 0.5; y += 1e-4) {
+      const v = shoalsNightShoulder(y, B);
+      expect(v).toBeGreaterThanOrEqual(prev);
+      expect(v - prev).toBeLessThanOrEqual(1e-4 + 1e-12);
+      prev = v;
+    }
+    // the trough (>= 0.145), the sea-glass plate (~0.158) and everything up to the knee print untouched
+    const trough = nightPlate(lip, -1), glassNight = nightPlate(glass, -1);
+    expect(trough).toBeGreaterThanOrEqual(SHOALS_NIGHT_FLOOR);
+    for (const y of [SHOALS_NIGHT_FLOOR, trough, glassNight, SHOALS_NIGHT_KNEE * ceil]) {
+      expect(y).toBeLessThanOrEqual(SHOALS_NIGHT_KNEE * ceil);
+      expect(shoalsNightShoulder(y, B)).toBe(y);
+    }
+    // so every inverted hull keeps >= 3.2:1 on the glass and >= 3:1 on the trough, with the bright side <= the rung
+    for (const hull of inverted) {
+      expect(contrast(glassNight, hull)).toBeGreaterThanOrEqual(3.2);
+      expect(contrast(trough, hull)).toBeGreaterThanOrEqual(3);
+      expect(contrast(shoalsNightShoulder(nightPlate(sand, 1), B), hull)).toBeGreaterThanOrEqual(3.2);
+    }
+    // the shader: after the curls, inside the lip, by night, on display Y (× exposure) against 0.235 × uWbLadderRef
+    const w = OCEAN_SURFACE_WOODBLOCK;
+    const at = w.indexOf("float shCap = 0.235 * uWbLadderRef");
+    expect(at).toBeGreaterThan(w.indexOf("col = mix(col, uWbContourCream * mix(1.0, 0.35, uNight) / uWbExposure, curl"));
+    expect(w).toContain(`shKnee = ${SHOALS_NIGHT_KNEE.toFixed(3)} * shCap`);
+    expect(w).toContain("float shY = wbLuma(col) * uWbExposure;");
+    expect(w).toContain("col *= mix(1.0, min(shY, shTo) / max(shY, 1e-5), inLip * uNight);");
+    expect(OCEAN_SURFACE).not.toContain("shCap");
   });
 
   it("keeps dark distressed hulls >= 3.2:1 on the composed reef, by night and in a full night storm (Law 5)", () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
 import {
   buildSeaSdf, DEPTH_DROP_M, DEPTH_SHELF_M, distanceTransform, landMaskFromHeights, SDF_COAST_RANGE, SDF_DEPTH_RANGE, SDF_ISLAND_RADII, sdfMainlandFade,
-  shoreEnclosure, stylisedDepth, type SeaSdfInput,
+  shoreEnclosure, stylisedDepth, taperDepth, DEPTH_TAPER_M, untaperedDepth, type SeaSdfInput,
 } from "./sea-sdf";
 import { waveHeight } from "./waves";
 import { VERT_PARS as FLEET_VERT_PARS } from "../fleet/shaders/pose";
@@ -56,6 +56,53 @@ describe("sea SDF fallback", () => {
     const n = 16, m = new Uint8Array(n * n); m[0] = 1;
     const d = distanceTransform(m, n, 1);
     expect(d[3 * n + 4]).toBeCloseTo(5, 5);
+  });
+});
+
+describe("NSD1 depth taper (v3 bake only)", () => {
+  it("matches the untapered profile wherever it is <= 24 m, and stays continuous and monotonic across the taper", () => {
+    expect(DEPTH_TAPER_M.from).toBe(24);
+    for (const [x, z, e] of [[0, 0, 0], [-504.7, -316.4, 0.6], [123.4, -77.7, -0.8], [-235, -180, 0.2]] as const) {
+      let prev = stylisedDepth(0.02, x, z, e);
+      for (let d = 0.04; d <= 400; d += 0.02) {
+        const raw = untaperedDepth(d, x, z, e), v = stylisedDepth(d, x, z, e);
+        if (raw <= DEPTH_TAPER_M.from) expect(v).toBe(raw);
+        expect(v).toBeGreaterThanOrEqual(prev);
+        expect(v - prev).toBeLessThan(0.1);   // continuous: no jump at the taper's knee or floor
+        prev = v;
+      }
+    }
+    // the taper itself: identity, C0 / C1 at both ends, the open-water floor by from + span
+    const floor = DEPTH_SHELF_M + DEPTH_DROP_M, a = DEPTH_TAPER_M.from, b = a + DEPTH_TAPER_M.span;
+    expect(taperDepth(a)).toBe(a);
+    expect(taperDepth(a + 1e-6) - a).toBeLessThan(1e-6);
+    expect(taperDepth(b)).toBeCloseTo(floor, 9);
+    expect(floor - taperDepth(b - 1e-4)).toBeLessThan(1e-4);
+    for (let r = a; r < floor; r += 0.01) expect(taperDepth(r + 0.01)).toBeGreaterThanOrEqual(taperDepth(r));
+  });
+
+  it("leaves the v2 runtime fallback (buildSeaSdf) on the original untapered depth", () => {
+    // a 200 m chart round a 60 m island, ~1.3 m texels: open water well past the taper's 24 m
+    const n = 160, inp: SeaSdfInput = { ...input(n), size: n };
+    const [minX, minZ, maxX, maxZ] = inp.bounds, sx = (maxX - minX) / n, sz = (maxZ - minZ) / n, cell = Math.sqrt(sx * sz);
+    const land = new Uint8Array(n * n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = minX + (i + 0.5) * sx, z = minZ + (j + 0.5) * sz;
+      land[j * n + i] = Math.abs(x) < 30 && Math.abs(z) < 30 ? 1 : 0;
+    }
+    const d = buildSeaSdf(inp, land);
+    const toLand = distanceTransform(land, n, 1), toSea = distanceTransform(land, n, 0), signed = new Float32Array(n * n);
+    for (let k = 0; k < n * n; k++) signed[k] = land[k] ? -(toSea[k]! - 0.5) * cell : (toLand[k]! - 0.5) * cell;
+    const enc = shoreEnclosure(land, n, signed, cell);
+    const c01 = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
+    let differs = 0;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const k = j * n + i, x = minX + (i + 0.5) * sx, z = minZ + (j + 0.5) * sz;
+      expect(d[k * 4 + 1]).toBe(c01(untaperedDepth(signed[k]!, x, z, enc[k]) / SDF_DEPTH_RANGE));
+      if (c01(stylisedDepth(signed[k]!, x, z, enc[k]) / SDF_DEPTH_RANGE) !== d[k * 4 + 1]) differs++;
+    }
+    // the taper would have changed the deep water: the fallback really is the untapered profile
+    expect(differs).toBeGreaterThan(0);
   });
 });
 

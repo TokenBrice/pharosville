@@ -192,11 +192,10 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     // the fleet's lamps: amber, never the One Scarlet's red-orange, and held on the night ladder
     bool wbFire = vFleetMisc.z < 0.5 && vPaintA.w < 0.5 && vFleetRig.z < 0.5 && vFleetMisc.w < 0.01 && vHbLocal.y > 3.5
       && ((hbVc.r > 0.78 && hbVc.g > 0.14 && hbVc.g < 0.42 && hbVc.b < 0.06) || (hbVc.r > 0.94 && hbVc.g > 0.52 && hbVc.g < 0.78 && hbVc.b < 0.16));
-    if (vFleetMisc.z > 3.5 || wbFire) {
+    bool wbLamp = vFleetMisc.z > 3.5 || wbFire;
+    if (wbLamp) {
       float wbY = wbLuma(outgoingLight);
       outgoingLight = mix(outgoingLight, uWbLampAmber * (wbY / max(wbLuma(uWbLampAmber), 1e-4)), ${f3(WB_LAMP_AMBER_PULL)});
-      float wbCap = vFleetMisc.x > 0.05 ? ${f3(WB_FLEET_LAMP_CAPS.selected)} : vFleetMisc.z > 4.5 ? ${f3(WB_FLEET_LAMP_CAPS.window)} : ${f3(WB_FLEET_LAMP_CAPS.lantern)};
-      outgoingLight *= min(1.0, wbCap * uWbLadderRef / max(wbY * wbExp, 1e-4));
     }
     // VIS-COVE-A3: an unselected wreck piece or hulk, not its lantern glass or windows (WB_WRECK_NIGHT)
     float wbWreck = (!wbSail && vFleetMisc.z < 3.5 && (vFleetBrand.a < -8.5 || abs(vFleetBrand.a + 2.0) < 0.5))
@@ -204,9 +203,15 @@ export const WOODBLOCK_FLEET_FINISH = /* glsl */ `
     float wbWreckK = wbWreck * uNight;
     if (wbWreck > 0.0) outgoingLight = wbAizuri(outgoingLight, 1.0 - ${f3(WB_WRECK_NIGHT.indigo)} * wbWreckK);
     // night silhouette rim light (no gold in a storm; a wreck's is cool only, no warm source lights her)
-    float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight);
+    // (never on the lamps' glass, windows or fire: they hold their own rung, WB_FLEET_LAMP_CAPS)
+    float wbRim = pow(1.0 - clamp(abs(dot(wbN, wbV)), 0.0, 1.0), 3.0) * smoothstep(0.2, 0.8, uNight) * (wbLamp ? 0.0 : 1.0);
     vec3 wbRimCol = mix(uWbRimCool, uWbRimWarm, smoothstep(-0.2, 0.4, dot(wbN, normalize(uSunDir))) * wbClear * (1.0 - wbWreck));
     outgoingLight += wbRimCol * wbRim * 0.22 / wbExp;
+    // the lamps' night-ladder cap is the last word on their luminance: after the rim, on the recomputed display Y
+    if (wbLamp) {
+      float wbCap = vFleetMisc.x > 0.05 ? ${f3(WB_FLEET_LAMP_CAPS.selected)} : vFleetMisc.z > 4.5 ? ${f3(WB_FLEET_LAMP_CAPS.window)} : ${f3(WB_FLEET_LAMP_CAPS.lantern)};
+      outgoingLight *= min(1.0, wbCap * uWbLadderRef / max(wbLuma(outgoingLight) * wbExp, 1e-4));
+    }
     // the wreck's cap holds after the rim (a grazing cool rim alone adds ~0.13 display Y)
     if (wbWreck > 0.0) {
       float wbWreckY = wbLuma(outgoingLight) * wbExp;
