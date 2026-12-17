@@ -44,7 +44,7 @@ jobs:
       BRANCH: sync/pharos-watch
       SOURCE_DIR: ${{ github.workspace }}/.pharos-watch-source
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: main
           persist-credentials: false
@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: echo "BRANCH_LEASE=$(git ls-remote --heads "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$BRANCH" | cut -f1)" >> "$GITHUB_ENV"
       - name: Check out pharos-watch (read-only token)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: TokenBrice/pharos-watch
           ref: ${{ inputs.ref || 'main' }}
