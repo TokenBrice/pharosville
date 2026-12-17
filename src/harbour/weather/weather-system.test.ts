@@ -109,3 +109,36 @@ describe("P3-03 the 3-band flat woodblock recovery rainbow", () => {
     bow.dispose();
   });
 });
+
+import { WeatherDirector, type DirectorInput } from "./director";
+
+describe("P3-03 the bow (and its rainbowApex) is gone one frame after the readings turn stale or go missing", () => {
+  const input = (level: number | null, extra: Partial<DirectorInput> = {}): DirectorInput =>
+    ({ level, band: null, snowShare: 0, sunUp: 1, time: 0, still: true, ...extra });
+  const recovered = () => {
+    const d = new WeatherDirector();
+    for (let t = 0; t < 60; t += 0.1) d.step(0.1, input(3, { time: t }));
+    for (let t = 60; t < 180; t += 0.1) d.step(0.1, input(1, { time: t }));
+    return d;
+  };
+  // the weather system feeds director.state.rainbow to Rainbow.update; rainbowApex reads apex.visible
+  const apexOf = (bow: Rainbow, strength: number) => {
+    const cam = new THREE.PerspectiveCamera(40, 1.6, 1, 5000);
+    cam.position.set(0, 20, 300); cam.lookAt(0, 30, 0); cam.updateMatrixWorld();
+    bow.update(strength, cam, new THREE.Vector3(0.6, 0.5, 0.6).normalize(), new THREE.Color(1, 1, 1), 400, 3000);
+    return bow.apex.visible ? bow.apex : null;
+  };
+
+  for (const [name, invalid] of [["stale", input(1, { stale: true, time: 180 })], ["null", input(null, { time: 180 })]] as const) {
+    it(`${name}: a strong bow drops to 0 and rainbowApex to null on the very next frame`, () => {
+      const d = recovered(), bow = new Rainbow();
+      expect(d.state.rainbow).toBeGreaterThan(0.5);
+      expect(apexOf(bow, d.state.rainbow)).not.toBeNull();
+      d.step(0.1, { ...invalid, forceRainbow: true });
+      expect(d.state.rainbow).toBe(0);
+      expect(apexOf(bow, d.state.rainbow)).toBeNull();
+      expect(bow.mesh.visible).toBe(false);
+      bow.dispose();
+    });
+  }
+});

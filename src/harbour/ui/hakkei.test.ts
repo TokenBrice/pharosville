@@ -146,3 +146,47 @@ describe("P3-06 the Eight Views as eight prints (HAKKEI_POSE)", () => {
     expect(hakkeiFrame(centred, ANCHOR, { towardLight: true }, { ...ENV, light: { x: 0.01, z: 0.02 } }).yawDeg).toBeCloseTo(BASE.yawDeg, 9);
   });
 });
+
+import { hakkeiPoseFor, LIGHT_FIELD } from "./watch";
+
+describe("P3-06 a print is the place's: hakkeiPoseFor and the painted light", () => {
+  it("frames a live condition at a place with that place's print (the Shoals, the Storm Mast); a ship has none", () => {
+    const stops = rankWatch([coin("d", { activeDepeg: true, pegDeviationBps: 310 })], { fleet: true, peg: true }, { shoals: "3 boats off peg", station: "Station: Alert; two cones." });
+    const by = (reason: string) => stops.find((s) => s.reason === reason)!;
+    expect(hakkeiPoseFor(by("shoals"))).toBe(HAKKEI_POSE["Wild Geese over The Shoals"]);
+    expect(hakkeiPoseFor(by("station"))).toBe(HAKKEI_POSE["Clearing Weather at The Storm Mast"]);
+    expect(hakkeiPoseFor(by("depeg"))).toBeUndefined();
+    // its own title first; a named-view vantage keeps its view (no pose)
+    expect(hakkeiPoseFor({ id: "pharos", kind: "landmark", hakkeiTitle: HAKKEI_TITLE.pharos })).toBe(HAKKEI_POSE["Evening Glow at The Pharos"]);
+    expect(hakkeiPoseFor({ id: "heptastadion-arch", kind: "landmark", hakkeiTitle: "Arch of the Heptastadion" })).toBeUndefined();
+    // every place-stop the Eight Views can print, condition or vantage, has its place's pose wherever the place has one
+    for (const v of VANTAGES) {
+      const pose = HAKKEI_POSE[v.title];
+      if (pose && !v.stop.view) expect(hakkeiPoseFor({ id: v.stop.id, kind: v.stop.kind }), v.title).toBe(pose);
+    }
+  });
+
+  it("turned to the light, keeps the painted disc inside the upper field (pitch against its elevation)", () => {
+    const ENV: HakkeiEnv = { minDistance: 95, maxDistance: 1280, bounds: { min: { x: -760, y: -760 }, max: { x: 760, y: 760 } }, aspect: 16 / 10 };
+    const BASE: CameraPreset = { target: [0, 0, 0], distance: 300, pitchDeg: 22, yawDeg: 40, fovDeg: 38 };
+    const r = Math.PI / 180, dir = (az: number, el: number) => ({ x: Math.sin(az * r) * Math.cos(el * r), y: Math.sin(el * r), z: -Math.cos(az * r) * Math.cos(el * r) });
+    // the painted moon at −6.1°, 11° up: the lens looks along its bearing and pitches no lower than it can stay in frame
+    const p = hakkeiFrame(BASE, [0, 0, 0], HAKKEI_POSE["Autumn Moon over Reserve Anchorage"]!, { ...ENV, light: dir(-6.1, 11) });
+    expect(Math.atan2(-Math.sin(p.yawDeg * r), Math.cos(p.yawDeg * r)) / r).toBeCloseTo(-6.1, 6);
+    expect(p.pitchDeg).toBeCloseTo(LIGHT_FIELD * 19 - 11, 9);
+    // the disc's NDC height in that frame stays under the top edge
+    const cam = new THREE.PerspectiveCamera(p.fovDeg, ENV.aspect, 1, 1e6), t = new THREE.Vector3(...p.target);
+    cam.position.set(Math.cos(p.pitchDeg * r) * Math.sin(p.yawDeg * r), Math.sin(p.pitchDeg * r), Math.cos(p.pitchDeg * r) * Math.cos(p.yawDeg * r)).multiplyScalar(p.distance).add(t);
+    cam.lookAt(t); cam.updateMatrixWorld(); cam.updateProjectionMatrix();
+    const m = dir(-6.1, 11), disc = new THREE.Vector3(m.x, m.y, m.z).multiplyScalar(1e5).add(cam.position).project(cam);
+    expect(Math.abs(disc.x)).toBeLessThan(0.02);
+    expect(disc.y).toBeGreaterThan(0.5);
+    expect(disc.y).toBeLessThan(0.85);
+    // a low disc keeps the authored pitch; one too high to frame, or below the horizon, leaves it alone
+    expect(hakkeiFrame(BASE, [0, 0, 0], { towardLight: true, pitchDeg: 9 }, { ...ENV, light: dir(30, 3) }).pitchDeg).toBe(9);
+    expect(hakkeiFrame(BASE, [0, 0, 0], { towardLight: true }, { ...ENV, light: dir(30, 60) }).pitchDeg).toBe(22);
+    expect(hakkeiFrame(BASE, [0, 0, 0], { towardLight: true }, { ...ENV, light: dir(30, -8) }).pitchDeg).toBe(22);
+    // no towardLight: the light never touches the pitch
+    expect(hakkeiFrame(BASE, [0, 0, 0], {}, { ...ENV, light: dir(-6.1, 11) }).pitchDeg).toBe(22);
+  });
+});
